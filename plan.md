@@ -12,7 +12,9 @@ First Contact is a noncommercial game. Include noncommercial assets in the short
 
 ## Local playtest
 
-**4.1 soldier detail** — The upper body now has 53,124 triangles, up from 32,482. Inspect the face, wraparound glasses, helmet and collar at the 15 m station with H enabled. The four reference soldiers and remote players share this model. Facial animation is outside the current range test.
+**4.1 soldier detail** — The torso assembly has 77,084 triangles, including the scanned head. The carrier, harness and pockets follow the chest and hips. Upper sleeves, forearms, left and right cargo trousers and fitted knee guards use separate meshes. Inspect the face, wraparound glasses, helmet and collar at the 15 m station with H enabled. The four reference soldiers and remote players share this model. Facial animation is outside the current range test.
+
+**4.1 woodland** — Both sides of the range have a clearing and a second belt of firs beyond the walkable boundary. The 188 distant trees use an 8,788-triangle mesh that shares textures with the 70,406-triangle near mesh. Check both horizons and the view behind the barn.
 
 **4.1 concealment check** — At spawn, look left toward the barn. Try spotting the four stationary soldiers unaided, then through the sights. Press H to hide left-side undergrowth and reveal distance signs at 15, 30, 50 and 70 metres. Press H again to restore cover. The soldiers are visual references only, without AI or hit detection. Four shrub varieties and ferns share warmer sunlight, cooler shade and gradual distance haze.
 

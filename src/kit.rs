@@ -97,7 +97,14 @@ pub fn soldier(body: &mut ChildSpawnerCommands, assets: &AssetServer) {
     for sign in [-1., 1.] {
         body.spawn((
             Joint::Thigh(sign),
-            model(assets, "thigh"),
+            model(
+                assets,
+                if sign < 0. {
+                    "thigh-left"
+                } else {
+                    "thigh-right"
+                },
+            ),
             Transform::from_xyz(sign * 0.115, 0.855, 0.),
         ));
         body.spawn((
@@ -128,7 +135,7 @@ pub fn soldier(body: &mut ChildSpawnerCommands, assets: &AssetServer) {
             let elbow = vec3(side * 0.238, 0.214, -0.21);
             let hand = rifle + grasp;
             upper.spawn((model(assets, name), Transform::from_translation(hand)));
-            upper.spawn((model(assets, "sleeve"), segment(shoulder, elbow)));
+            upper.spawn((model(assets, "upper-arm"), segment(shoulder, elbow)));
             upper.spawn((
                 model(assets, "sleeve"),
                 segment(elbow, hand + vec3(side * 0.07, -0.04, 0.06)),
