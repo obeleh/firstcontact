@@ -27,26 +27,73 @@ impl Throttle {
     }
 }
 
+/// Lines kept for scrolling back.
+#[cfg(feature = "client")]
+const HISTORY: usize = 50;
+/// Recent lines shown over the game while chat is closed.
+#[cfg(feature = "client")]
+const RECENT: usize = 5;
+/// Lines shown at once while chat is open.
+#[cfg(feature = "client")]
+pub const PAGE: usize = 10;
+
+/// A player's message, or a server notice when `sender` is empty.
+#[cfg(feature = "client")]
+pub struct Line {
+    pub sender: Option<String>,
+    pub text: String,
+}
+
 #[cfg(feature = "client")]
 #[derive(Default)]
-pub struct Log(std::collections::VecDeque<(Instant, String)>);
+pub struct Log {
+    lines: std::collections::VecDeque<(Instant, Line)>,
+    /// How many lines the open view sits above the newest one.
+    scroll: usize,
+}
 
 #[cfg(feature = "client")]
 impl Log {
     pub fn push(&mut self, sender: String, text: String) {
-        self.notice(format!("{sender}  {text}"));
+        self.add(Some(sender), text);
     }
     pub fn notice(&mut self, line: String) {
-        if self.0.len() == 5 {
-            self.0.pop_front();
-        }
-        self.0.push_back((Instant::now(), line));
+        self.add(None, line);
     }
-    pub fn lines(&self, open: bool) -> impl Iterator<Item = &str> {
-        self.0
-            .iter()
+    fn add(&mut self, sender: Option<String>, text: String) {
+        if self.lines.len() == HISTORY {
+            self.lines.pop_front();
+        }
+        self.lines
+            .push_back((Instant::now(), Line { sender, text }));
+        // Keep a scrolled-back view on the same lines.
+        if self.scroll > 0 {
+            self.scroll = (self.scroll + 1).min(self.max_scroll());
+        }
+    }
+    fn max_scroll(&self) -> usize {
+        self.lines.len().saturating_sub(PAGE)
+    }
+    /// Move the open view `by` lines towards older (positive) or newer messages.
+    pub fn scroll(&mut self, by: isize) {
+        self.scroll = self.scroll.saturating_add_signed(by).min(self.max_scroll());
+    }
+    /// The number of lines between the open view and the newest message.
+    pub fn scrolled(&self) -> usize {
+        self.scroll
+    }
+    /// A page of history while chat is open, else the last few fresh lines.
+    pub fn lines(&self, open: bool) -> impl Iterator<Item = &Line> {
+        let len = self.lines.len();
+        let (end, count) = if open {
+            (len - self.scroll, PAGE)
+        } else {
+            (len, RECENT)
+        };
+        self.lines
+            .range(end.saturating_sub(count)..end)
             .filter(move |(t, _)| open || t.elapsed() < Duration::from_secs(12))
-            .map(|(_, text)| text.as_str())
+            .map(|(_, line)| line)
     }
 }
 
@@ -63,6 +110,34 @@ mod tests {
         assert!(gate.accept(&"é".repeat(LIMIT), now));
         assert!(!gate.accept("spam", now));
         assert!(gate.accept("again", now + Duration::from_secs(1)));
+    }
+
+    #[cfg(feature = "client")]
+    #[test]
+    fn history_scrolls_and_keeps_notices_apart() {
+        let mut log = Log::default();
+        for i in 0..60 {
+            log.push("Finch".into(), format!("m{i}"));
+        }
+        log.notice("Finch killed Bot 1.".into());
+        let text = |log: &Log, open| log.lines(open).map(|l| l.text.clone()).collect::<Vec<_>>();
+        assert_eq!(
+            text(&log, false),
+            ["m56", "m57", "m58", "m59", "Finch killed Bot 1."]
+        );
+        let open = text(&log, true);
+        assert_eq!((open.len(), open[0].as_str()), (PAGE, "m51"));
+        assert!(log.lines(true).last().unwrap().sender.is_none());
+        log.scroll(1000);
+        assert_eq!(log.scrolled(), HISTORY - PAGE);
+        assert_eq!(text(&log, true)[0], "m11");
+        // A new message does not move a scrolled-back view.
+        log.scroll(-35);
+        let before = text(&log, true);
+        log.push("Swift".into(), "new".into());
+        assert_eq!(text(&log, true), before);
+        log.scroll(-1000);
+        assert_eq!(text(&log, true).last().unwrap(), "new");
     }
 }
 
@@ -96,10 +171,11 @@ fn chat_two_clients() {
         std::thread::sleep(std::time::Duration::from_secs_f32(crate::net::DT));
     }
     for (link, _, _) in peers {
-        assert_eq!(
-            link.messages(true).collect::<Vec<_>>(),
-            ["P1  hello", "P2  hi"]
-        );
+        let lines: Vec<_> = link
+            .messages(true)
+            .map(|l| format!("{}  {}", l.sender.as_deref().unwrap_or(""), l.text))
+            .collect();
+        assert_eq!(lines, ["P1  hello", "P2  hi"]);
         assert!(link.udp());
     }
 }

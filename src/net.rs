@@ -1276,8 +1276,14 @@ mod prediction {
                 self.error = Some(e.to_string());
             }
         }
-        pub fn messages(&self, open: bool) -> impl Iterator<Item = &str> {
+        pub fn messages(&self, open: bool) -> impl Iterator<Item = &chat::Line> {
             self.channel.log.lines(open)
+        }
+        pub fn chat_log(&mut self) -> &mut chat::Log {
+            &mut self.channel.log
+        }
+        pub fn chat_scrolled(&self) -> usize {
+            self.channel.log.scrolled()
         }
         pub fn connected_to(&self, addr: &str) -> bool {
             self.address == addr && self.error.is_none()

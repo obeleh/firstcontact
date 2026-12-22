@@ -454,14 +454,24 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
 #[derive(Component)]
 struct ChatLabel;
 
+/// One styled run in the chat panel: a sender name or a message body.
+#[derive(Component)]
+struct ChatSpan;
+
 fn chat_label(mut commands: Commands) {
+    let font = TextFont {
+        font_size: 13.,
+        ..default()
+    };
+    // A page of lines plus the prompt, each a name and a body.
+    let spans = (0..2 * (net::chat::PAGE + 1))
+        .map(|_| (ChatSpan, TextSpan::default(), font.clone()))
+        .collect::<Vec<_>>();
     commands.spawn((
         ChatLabel,
         Text::new(""),
-        TextFont {
-            font_size: 13.,
-            ..default()
-        },
+        font,
+        Children::spawn(spans),
         TextColor(scene::color(hud_style::TEXT_PRIMARY)),
         Node {
             position_type: PositionType::Absolute,
@@ -482,34 +492,64 @@ fn chat_display(
     prefs: Res<settings::Settings>,
     link: Option<Res<net::Client>>,
     c: Res<Controls>,
-    mut label: Single<(&mut Text, &mut Node), With<ChatLabel>>,
+    mut label: Single<(&mut Node, &Children), With<ChatLabel>>,
+    mut spans: Query<(&mut TextSpan, &mut TextColor), With<ChatSpan>>,
 ) {
     let Some(link) = link else {
-        label.0 .0.clear();
-        label.1.display = Display::None;
+        label.0.display = Display::None;
         return;
     };
-    label.1.display = Display::Flex;
-    let mut lines: Vec<_> = link.messages(c.draft.is_some()).collect();
-    let prompt;
-    if let Some(text) = &c.draft {
-        prompt = format!(
-            "> {text}_  {}",
-            if c.waiting {
-                "Wait a second and retry"
-            } else {
-                "Enter sends | Esc cancels"
+    label.0.display = Display::Flex;
+    let open = c.draft.is_some();
+    let (name, body, notice, hint) = (
+        scene::color(hud_style::ACCENT_NORMAL),
+        scene::color(hud_style::TEXT_PRIMARY),
+        scene::color(hud_style::WARN_AMBER),
+        scene::color(hud_style::TEXT_SECONDARY),
+    );
+    let mut runs: Vec<(String, Color)> = vec![];
+    for line in link.messages(open) {
+        match &line.sender {
+            Some(sender) => {
+                runs.push((format!("{sender}  "), name));
+                runs.push((format!("{}\n", line.text), body));
             }
-        );
-        lines.push(&prompt);
-    } else {
-        lines.push(if prefs.bound(KeyCode::Tab) {
-            "Enter | Chat"
-        } else {
-            "Enter | Chat    Tab | Scores"
-        });
+            None => {
+                runs.push((String::new(), notice));
+                runs.push((format!("{}\n", line.text), notice));
+            }
+        }
     }
-    label.0 .0 = lines.join("\n");
+    let prompt = if let Some(text) = &c.draft {
+        let scrolled = link.chat_scrolled();
+        let status = if c.waiting {
+            "Wait a second and retry".to_owned()
+        } else if scrolled > 0 {
+            format!("{scrolled} newer below | PgDn")
+        } else {
+            "Enter sends | Esc cancels | PgUp history".to_owned()
+        };
+        runs.push(("> ".into(), name));
+        format!("{text}_  {status}")
+    } else if prefs.bound(KeyCode::Tab) {
+        runs.push((String::new(), hint));
+        "Enter | Chat".into()
+    } else {
+        runs.push((String::new(), hint));
+        "Enter | Chat    Tab | Scores".into()
+    };
+    runs.push((prompt, if open { body } else { hint }));
+    let mut runs = runs.into_iter();
+    for &child in label.1 {
+        let Ok((mut span, mut color)) = spans.get_mut(child) else {
+            continue;
+        };
+        let (text, tint) = runs.next().unwrap_or_default();
+        if span.0 != text {
+            span.0 = text;
+        }
+        color.0 = tint;
+    }
 }
 
 fn input(
@@ -588,6 +628,12 @@ fn input(
         c.movement = Vec2::ZERO;
         c.peek = 0;
         p.jog = false;
+        let page = net::chat::PAGE as isize - 1;
+        if keys.just_pressed(PageUp) {
+            session.chat_log().scroll(page);
+        } else if keys.just_pressed(PageDown) {
+            session.chat_log().scroll(-page);
+        }
         if keys.just_pressed(Escape) {
             c.draft = None;
         } else if let Some(mut draft) = c.draft.take() {
@@ -619,6 +665,7 @@ fn input(
         } else {
             c.waiting = false;
             c.draft = Some(String::new());
+            session.chat_log().scroll(-(net::chat::PAGE as isize * 10));
         }
         keyboard.clear();
         return;
