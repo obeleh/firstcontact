@@ -27,6 +27,8 @@ mod kit;
 use crate::{net, sim};
 #[path = "match_hud.rs"]
 mod match_hud;
+#[path = "match_lobby.rs"]
+mod match_lobby;
 #[path = "scene.rs"]
 mod scene;
 #[path = "sky.rs"]
@@ -387,6 +389,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
         .init_resource::<wounds::WoundQueue>()
         .init_resource::<foliage::ProcessedFoliage>()
         .init_resource::<surfaces::SurfaceMaps>()
+        .init_resource::<match_lobby::MatchLobby>()
         .init_resource::<settings::Settings>()
         .add_plugins(
             DefaultPlugins
@@ -420,6 +423,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
                 settings::setup,
                 scoreboard::setup,
                 match_hud::setup,
+                match_lobby::setup,
                 kit::setup_bands,
             ),
         )
@@ -456,7 +460,12 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
                 scene::resize_world,
                 crawl_audio,
                 scene::concealment,
-                (scoreboard::update, match_hud::update, kit::team_bands),
+                (
+                    scoreboard::update,
+                    match_hud::update,
+                    match_lobby::update,
+                    kit::team_bands,
+                ),
             ),
         )
         .add_systems(
@@ -586,6 +595,7 @@ fn input(
     mut p: ResMut<Player>,
     mut c: ResMut<Controls>,
     mut nvg: ResMut<night_vision::NightVision>,
+    match_lobby: Res<match_lobby::MatchLobby>,
 ) {
     use KeyCode::*;
     if c.feedback {
@@ -689,7 +699,7 @@ fn input(
         return;
     }
     keyboard.clear();
-    if !window.focused || keys.just_pressed(Escape) {
+    if !window.focused || keys.just_pressed(Escape) || match_lobby.open {
         cursor.visible = true;
         cursor.grab_mode = CursorGrabMode::None;
         c.active = false;

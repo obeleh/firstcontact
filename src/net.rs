@@ -894,6 +894,7 @@ struct Peer {
     idle_ticks: u16,
     team: Option<Team>,
     allow_respawn: bool,
+    ready: bool,
 }
 impl Peer {
     /// Stand up fresh at `feet`, keeping the view direction.
@@ -1717,6 +1718,28 @@ pub(crate) fn serve_with_art(
                         }
                     }
                 }
+            } else if matches!(
+                text.split_whitespace().next(),
+                Some("/ready") | Some("/unready")
+            ) {
+                let want_ready = text.split_whitespace().next() == Some("/ready");
+                if let Some(peer) = peers.iter_mut().find(|p| p.id == sender) {
+                    peer.ready = want_ready;
+                    if let Some(g) = &mut game
+                        && g.phase == Phase::Countdown
+                        && !peers.is_empty()
+                        && peers.iter().all(|p| p.ready)
+                    {
+                        g.until = g.until.min(tick + 64 * 3);
+                    }
+                    Ok(if want_ready {
+                        "marked ready".into()
+                    } else {
+                        "marked not ready".into()
+                    })
+                } else {
+                    Err("Player not found.".into())
+                }
             } else if text.split_whitespace().next() == Some("/plant") {
                 match (&mut game, peers.iter().find(|p| p.id == sender)) {
                     (Some(g), Some(p)) if p.team.is_some() => {
@@ -1999,6 +2022,9 @@ pub(crate) fn serve_with_art(
                 let notice = transport::Reply::Notice(g.announcement());
                 peers.retain_mut(|p| p.wire.send(&notice).is_ok());
                 if phase == Phase::Live {
+                    for p in &mut peers {
+                        p.ready = false;
+                    }
                     start_match(&mut peers, &mut bots, &mut scores, &map, tick);
                     rescore = true;
                 }
@@ -2126,6 +2152,7 @@ pub(crate) fn serve_with_art(
                 held: Input { yaw, ..default() },
                 team,
                 allow_respawn: true,
+                ready: false,
             });
             println!("join {id} {team:?}");
         }
@@ -2877,6 +2904,7 @@ mod tests {
             down_since: None,
             team: None,
             allow_respawn: true,
+            ready: false,
         };
         (sender, peer)
     }
