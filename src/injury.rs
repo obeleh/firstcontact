@@ -137,6 +137,58 @@ pub struct Strike {
     pub count: u8,
 }
 
+pub const CRAWL_STRIDE_MULT: f32 = 3.0;
+const CRAWL_CYCLE_DIST: f32 = std::f32::consts::TAU / (4.8 * CRAWL_STRIDE_MULT);
+
+fn smoothstep(x: f32) -> f32 {
+    let u = x.clamp(0., 1.);
+    u * u * (3. - 2. * u)
+}
+
+/// Returns `(along_dir_meters, lift_fraction)` for a prone crawl limb.
+///
+/// During the planted stance window `u in [0, duty)`, the local offset sweeps
+/// linearly backward at `-1.0 m` per metre of ground travel (`lift == 0.0`),
+/// keeping the planted knee or elbow stationary in world space. During
+/// `u in [duty, 1)`, the limb lifts slightly and recovers forward.
+pub fn crawl_step(stride: f32, side: f32, phase_offset: f32, duty: f32) -> (f32, f32) {
+    let side_shift = if side < 0. { 0. } else { std::f32::consts::PI };
+    let phase = stride * CRAWL_STRIDE_MULT + side_shift + phase_offset;
+    let u = phase.rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU;
+    if u < duty {
+        let along = (0.5 * duty - u) * CRAWL_CYCLE_DIST;
+        (along, 0.)
+    } else {
+        let s = (u - duty) / (1. - duty);
+        let along = (-0.5 * duty + smoothstep(s) * duty) * CRAWL_CYCLE_DIST;
+        let lift = (s * std::f32::consts::PI).sin();
+        (along, lift)
+    }
+}
+
+pub fn crawl_blend(prone: f32, movement: Vec3) -> f32 {
+    let ground_speed = movement.xz().length() * 3.;
+    (prone * (ground_speed / 0.30).clamp(0., 1.)).clamp(0., 1.)
+}
+
+/// Local elbow position inside `Joint::Arms` during prone crawling.
+/// Coordinates contralaterally with the opposite leg (`phase_offset = PI`) and
+/// uses a compact planted pull (`duty = 0.30`) so the rifle stays steady.
+#[cfg_attr(not(feature = "client"), allow(dead_code))]
+pub fn crawl_elbow(side: f32, prone: f32, stride: f32, movement: Vec3) -> Vec3 {
+    let rest = vec3(side * 0.238, 0.214, -0.21);
+    let blend = crawl_blend(prone, movement);
+    if blend <= 0. {
+        return rest;
+    }
+    let dir = vec3(movement.x, 0., movement.z).normalize_or_zero();
+    if dir == Vec3::ZERO {
+        return rest;
+    }
+    let (along, lift) = crawl_step(stride, side, std::f32::consts::PI, 0.30);
+    rest + (dir * along + vec3(side * 0.015 * lift, 0.025 * lift, 0.)) * blend
+}
+
 // Local joint transforms are shared by the rendered figure and the hit volumes.
 pub struct Rig {
     pub chest: Transform,
@@ -170,22 +222,44 @@ impl Rig {
     pub fn leg(&self, side: f32, stride: f32, movement: Vec3) -> [Vec3; 3] {
         let start = self.chest.translation + Vec3::X * side * 0.103;
         let lift = (stride.cos() * side).max(0.) * movement.length();
-        let foot = vec3(
+        let foot_stand = vec3(
             side * (0.14 + 0.08 * self.prone),
             0.066 + lift * 0.11,
             0.72 * self.prone,
         ) + movement * stride.sin() * side * 0.205;
-        let line = foot - start;
+        let line = foot_stand - start;
         let bend = Vec3::NEG_Z
             .lerp(Vec3::NEG_Y, self.prone)
             .reject_from_normalized(line.normalize())
             .normalize_or_zero();
-        let knee = start.lerp(foot, 0.5)
+        let knee_stand = start.lerp(foot_stand, 0.5)
             + bend
                 * (0.4f32.powi(2) - line.length_squared() * 0.25)
                     .max(0.)
                     .sqrt();
-        [start, knee, foot]
+        if self.prone <= 0. {
+            return [start, knee_stand, foot_stand];
+        }
+        let blend = crawl_blend(self.prone, movement);
+        let dir = vec3(movement.x, 0., movement.z).normalize_or_zero();
+        let (along, crawl_lift) = if blend > 0. && dir != Vec3::ZERO {
+            crawl_step(stride, side, 0., 0.50)
+        } else {
+            (0., 0.)
+        };
+        let knee_rest = vec3(side * 0.21, 0.11, 0.31);
+        let flare = crawl_lift * 0.06;
+        let mut knee_prone =
+            knee_rest + (dir * along + vec3(side * flare, crawl_lift * 0.055, 0.)) * blend;
+        knee_prone.y = knee_prone.y.max(0.08);
+        let mut foot_prone =
+            knee_prone + vec3(-side * 0.02, -0.044 + crawl_lift * 0.035, 0.37);
+        foot_prone.y = foot_prone.y.max(0.05);
+        [
+            start,
+            knee_stand.lerp(knee_prone, self.prone),
+            foot_stand.lerp(foot_prone, self.prone),
+        ]
     }
 }
 
@@ -492,5 +566,58 @@ mod tests {
             assert_eq!(near.health.hp, expected);
             assert_eq!(far.health.hp, 100);
         }
+    }
+    #[test]
+    fn prone_crawl_plants_knees_and_elbows_without_sliding_in_all_directions() {
+        let rig = Rig::new(0.68, 0., 0.);
+        assert!((rig.prone - 1.).abs() < 1e-5);
+        // Test forward (-Z), backward (+Z), left (-X) and right (+X) crawling.
+        for dir in [Vec3::NEG_Z, Vec3::Z, Vec3::NEG_X, Vec3::X] {
+            let movement = dir * (0.85 / 3.0);
+            // Advance 0.08 m within the left knee's planted push window (u in [0.05, 0.25]).
+            let d0 = 0.03;
+            let d1 = 0.11;
+            let s0 = d0 * 4.8;
+            let s1 = d1 * 4.8;
+            let world_knee_0 = dir * d0 + rig.leg(-1., s0, movement)[1];
+            let world_knee_1 = dir * d1 + rig.leg(-1., s1, movement)[1];
+            assert!(
+                (world_knee_1 - world_knee_0).dot(dir).abs() < 1e-4,
+                "planted knee slid along {dir}: {world_knee_0} -> {world_knee_1}"
+            );
+
+            // Right elbow shares the same planted push phase (contralateral to left knee).
+            let world_elbow_0 = dir * d0 + crawl_elbow(1., rig.prone, s0, movement);
+            let world_elbow_1 = dir * d1 + crawl_elbow(1., rig.prone, s1, movement);
+            assert!(
+                (world_elbow_1 - world_elbow_0).dot(dir).abs() < 1e-4,
+                "planted elbow slid along {dir}: {world_elbow_0} -> {world_elbow_1}"
+            );
+        }
+    }
+    #[test]
+    fn prone_crawl_alternates_limbs_clears_ground_and_settles_at_rest() {
+        let rig = Rig::new(0.68, 0., 0.);
+        let movement = Vec3::NEG_Z * (0.85 / 3.0);
+        let rest_left = rig.leg(-1., 1.2, Vec3::ZERO);
+        let rest_elbow = crawl_elbow(-1., rig.prone, 1.2, Vec3::ZERO);
+        // Resting pose is independent of stride and keeps knees/feet above ground.
+        assert_eq!(rest_left, rig.leg(-1., 3.7, Vec3::ZERO));
+        assert_eq!(rest_elbow, crawl_elbow(-1., rig.prone, 3.7, Vec3::ZERO));
+        assert!(rest_left[1].y >= 0.08 && rest_left[2].y >= 0.05);
+
+        // Across a full crawl cycle, limbs stay above ground and alternate sides.
+        let mut max_left_z = f32::NEG_INFINITY;
+        let mut min_left_z = f32::INFINITY;
+        for step in 0..40 {
+            let stride = step as f32 * 0.15;
+            let [_, lk, lf] = rig.leg(-1., stride, movement);
+            let [_, rk, rf] = rig.leg(1., stride, movement);
+            assert!(lk.y >= 0.08 && lf.y >= 0.05);
+            assert!(rk.y >= 0.08 && rf.y >= 0.05);
+            max_left_z = max_left_z.max(lk.z);
+            min_left_z = min_left_z.min(lk.z);
+        }
+        assert!(max_left_z - min_left_z > 0.18, "crawl legs must visibly cycle");
     }
 }

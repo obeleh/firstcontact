@@ -14,6 +14,13 @@ pub enum ViewPart {
     Magazine,
     Hand,
     Sleeve,
+    GripSleeve,
+}
+
+#[derive(Component)]
+pub enum ArmJoint {
+    Upper(f32),
+    Forearm(f32),
 }
 
 const SUPPORT: Vec3 = Vec3::new(0., -0.086, -0.535);
@@ -26,11 +33,14 @@ fn segment(start: Vec3, end: Vec3) -> Transform {
         .with_rotation(Quat::from_rotation_arc(Vec3::Y, axis.normalize_or(Vec3::Y)))
         .with_scale(vec3(1., axis.length() / 0.34, 1.))
 }
-fn forearm(hand: Vec3, side: f32) -> Transform {
+fn forearm_with_elbow(hand: Vec3, side: f32, elbow_shift: Vec3) -> Transform {
     segment(
-        vec3(side * 0.215, -0.25, -0.1),
+        vec3(side * 0.215, -0.25, -0.1) + elbow_shift,
         hand + vec3(side * 0.07, -0.04, 0.06),
     )
+}
+fn forearm(hand: Vec3, side: f32) -> Transform {
+    forearm_with_elbow(hand, side, Vec3::ZERO)
 }
 pub fn view(gun: &mut ChildSpawnerCommands, assets: &AssetServer) {
     gun.spawn(model(assets, "rifle"));
@@ -50,7 +60,11 @@ pub fn view(gun: &mut ChildSpawnerCommands, assets: &AssetServer) {
         forearm(SUPPORT, -1.),
     ));
     gun.spawn((model(assets, "grip"), Transform::from_translation(GRIP)));
-    gun.spawn((model(assets, "sleeve"), forearm(GRIP, 1.)));
+    gun.spawn((
+        model(assets, "sleeve"),
+        ViewPart::GripSleeve,
+        forearm(GRIP, 1.),
+    ));
 }
 fn smooth(x: f32) -> f32 {
     let u = x.clamp(0., 1.);
@@ -59,6 +73,7 @@ fn smooth(x: f32) -> f32 {
 pub fn animate(
     c: Res<Controls>,
     fixed: Res<Time<Fixed>>,
+    p: Res<Player>,
     mut parts: Query<(&ViewPart, &mut Transform)>,
 ) {
     let t = c.reload_view.progress(fixed.overstep_fraction());
@@ -66,6 +81,22 @@ pub fn animate(
     let pull = smooth((t - 0.22) / 0.22) * smooth((0.77 - t) / 0.23);
     let mag = MAG + vec3(-0.06, -0.22, 0.035) * pull;
     let hand = SUPPORT.lerp(mag - Vec3::Y * 0.055, reach);
+    let prone = ((1.25 - p.height) / 0.57).clamp(0., 1.);
+    let local_move = (Quat::from_rotation_y(p.yaw).inverse() * p.speed).clamp_length_max(3.) / 3.;
+    let fp_crawl = if c.reload_view.elapsed.is_none() {
+        injury::crawl_blend(prone, local_move) * (1. - 0.65 * p.ads.clamp(0., 1.))
+    } else {
+        0.
+    };
+    let dir = vec3(local_move.x, 0., local_move.z).normalize_or_zero();
+    let elbow_shift = |side: f32| {
+        if fp_crawl <= 0. || dir == Vec3::ZERO {
+            return Vec3::ZERO;
+        }
+        let (along, lift) = injury::crawl_step(p.stride, side, std::f32::consts::PI, 0.30);
+        // Subtle first-person forearm pull that never shifts the rifle or aim point.
+        (dir * (along * 0.22) + vec3(side * 0.006 * lift, 0.010 * lift, 0.)) * fp_crawl
+    };
     for (part, mut pose) in &mut parts {
         *pose =
             match part {
@@ -73,7 +104,8 @@ pub fn animate(
                     .with_rotation(Quat::from_rotation_x(-0.28 * pull)),
                 ViewPart::Hand => Transform::from_translation(hand)
                     .with_rotation(Quat::from_rotation_x(1.25 * reach)),
-                ViewPart::Sleeve => forearm(hand, -1.),
+                ViewPart::Sleeve => forearm_with_elbow(hand, -1., elbow_shift(-1.)),
+                ViewPart::GripSleeve => forearm_with_elbow(GRIP, 1., elbow_shift(1.)),
             };
     }
 }
@@ -144,8 +176,13 @@ pub fn soldier(
             let elbow = vec3(side * 0.238, 0.214, -0.21);
             let hand = rifle + grasp;
             upper.spawn((model(assets, name), Transform::from_translation(hand)));
-            upper.spawn((model(assets, "upper-arm"), segment(shoulder, elbow)));
             upper.spawn((
+                ArmJoint::Upper(side),
+                model(assets, "upper-arm"),
+                segment(shoulder, elbow),
+            ));
+            upper.spawn((
+                ArmJoint::Forearm(side),
                 model(assets, "sleeve"),
                 segment(elbow, hand + vec3(side * 0.07, -0.04, 0.06)),
             ));
@@ -157,7 +194,8 @@ pub fn remotes(
     link: Option<ResMut<net::Client>>,
     mut commands: Commands,
     mut existing: Query<(Entity, &mut Remote, &mut Transform, &Children)>,
-    mut joints: Query<(&Joint, &mut Transform), Without<Remote>>,
+    mut joints: Query<(&Joint, &mut Transform, Option<&Children>), (Without<Remote>, Without<ArmJoint>)>,
+    mut arm_joints: Query<(&ArmJoint, &mut Transform), (Without<Remote>, Without<Joint>)>,
     assets: Res<AssetServer>,
     flash_assets: Res<muzzle_flash::FlashAssets>,
     mut flashes: ResMut<muzzle_flash::MuzzleFlashes>,
@@ -190,8 +228,19 @@ pub fn remotes(
             let rig = Rig::new(actor.height, pose.lean, 0.);
             let movement = (root.rotation.inverse() * pose.speed).clamp_length_max(3.) / 3.;
             for child in children.iter() {
-                if let Ok((joint, mut transform)) = joints.get_mut(child) {
+                if let Ok((joint, mut transform, arm_children)) = joints.get_mut(child) {
                     *transform = joint.pose(&rig, pose.stride, movement);
+                    if matches!(joint, Joint::Arms)
+                        && let Some(arm_children) = arm_children
+                    {
+                        update_arm_joints(
+                            arm_children,
+                            &mut arm_joints,
+                            rig.prone,
+                            pose.stride,
+                            movement,
+                        );
+                    }
                 }
             }
         } else {
@@ -215,10 +264,15 @@ pub fn remotes(
                 1. - (-dt * 18.).exp()
             };
             for child in children.iter() {
-                if let Ok((joint, mut pose_t)) = joints.get_mut(child) {
+                if let Ok((joint, mut pose_t, arm_children)) = joints.get_mut(child) {
                     let goal = joint.pose(&rig, 0., Vec3::ZERO);
                     pose_t.translation = pose_t.translation.lerp(goal.translation, blend);
                     pose_t.rotation = pose_t.rotation.slerp(goal.rotation, blend);
+                    if matches!(joint, Joint::Arms)
+                        && let Some(arm_children) = arm_children
+                    {
+                        update_arm_joints(arm_children, &mut arm_joints, 0., 0., Vec3::ZERO);
+                    }
                 }
             }
         }
@@ -247,6 +301,33 @@ pub fn remotes(
                 Visibility::default(),
             ))
             .with_children(|body| soldier(body, &assets, Some((pose.id, &flash_assets))));
+    }
+}
+
+fn update_arm_joints(
+    children: &Children,
+    arm_joints: &mut Query<(&ArmJoint, &mut Transform), (Without<Remote>, Without<Joint>)>,
+    prone: f32,
+    stride: f32,
+    movement: Vec3,
+) {
+    let rifle = muzzle_flash::THIRD_PERSON_RIFLE;
+    for child in children.iter() {
+        if let Ok((part, mut transform)) = arm_joints.get_mut(child) {
+            match *part {
+                ArmJoint::Upper(side) => {
+                    let shoulder = vec3(side * 0.208, 0.446, -0.015);
+                    let elbow = injury::crawl_elbow(side, prone, stride, movement);
+                    *transform = segment(shoulder, elbow);
+                }
+                ArmJoint::Forearm(side) => {
+                    let grasp = if side < 0. { SUPPORT } else { GRIP };
+                    let hand = rifle + grasp;
+                    let elbow = injury::crawl_elbow(side, prone, stride, movement);
+                    *transform = segment(elbow, hand + vec3(side * 0.07, -0.04, 0.06));
+                }
+            }
+        }
     }
 }
 
