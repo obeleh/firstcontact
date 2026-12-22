@@ -288,24 +288,7 @@ pub fn setup(
         BackgroundColor(Color::srgba(0.04, 0.06, 0.05, 0.76)),
         Hud,
     ));
-    commands.spawn((
-        InjuryStatus,
-        Text::default(),
-        TextFont {
-            font_size: 17.,
-            ..default()
-        },
-        TextColor(color(0xffc7aa)),
-        BackgroundColor(Color::srgba(0.21, 0.025, 0.015, 0.93)),
-        Node {
-            position_type: PositionType::Absolute,
-            right: px(18),
-            bottom: px(18),
-            padding: UiRect::axes(px(14), px(9)),
-            ..default()
-        },
-        Visibility::Hidden,
-    ));
+    vitals::spawn(&mut commands, &mut images);
     commands.spawn((
         Reticle,
         BackgroundColor(Color::WHITE),
@@ -802,36 +785,6 @@ fn spawn_map(
                 0xe1d6ac,
             ));
         }
-    }
-}
-
-#[derive(Component)]
-pub struct InjuryStatus;
-pub fn injury_status(
-    player: Res<Player>,
-    mut status: Single<(&mut Text, &mut Visibility), With<InjuryStatus>>,
-    mut previous: Local<(u8, u8, Option<injury::Region>)>,
-) {
-    let h = player.health;
-    if *previous == (h.hp, h.hits, h.last) {
-        return;
-    }
-    *previous = (h.hp, h.hits, h.last);
-    let (text, visible) = &mut *status;
-    **visible = Visibility::Hidden;
-    if h.hp == 0 || h.hp == 100 {
-        return;
-    }
-    **visible = Visibility::Visible;
-    text.0 = format!("INJURED   {} HP", h.hp);
-    if let Some(region) = h.last {
-        text.0.push_str(&format!("  /  {} hit", region.label()));
-    }
-    if h.legs > 0 {
-        text.0.push_str("\nSlow walk  /  No sprint or jump");
-    }
-    if h.arms > 0 {
-        text.0.push_str("\nArm injury  /  Unsteady aim");
     }
 }
 

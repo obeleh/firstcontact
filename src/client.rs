@@ -1,3 +1,5 @@
+#[path = "vitals.rs"]
+mod vitals;
 use crate::injury;
 use bevy::audio::AddAudioSource;
 #[path = "directional.rs"]
@@ -325,7 +327,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
                 scene::fps,
                 scene::hit_arcs,
                 directional::update,
-                scene::injury_status,
+                vitals::update,
                 scene::resize_world,
                 crawl_audio,
                 scene::concealment,

@@ -579,6 +579,23 @@ impl Player {
                     * 2.2;
             }
             self.velocity = 3.4;
+            // A directed jump can clear a waist-high ledge. Sample the
+            // obstacle face, then check for a solid landing and headroom.
+            let dir = self.speed.with_y(0.).normalize_or_zero();
+            if dir != Vec3::ZERO
+                && let Some(face) = map.ray(
+                    self.feet + Vec3::Y * 0.68,
+                    dir,
+                    (self.speed.length() * 0.44 + 0.25).min(2.2),
+                )
+                && let Some(top) =
+                    map.ray(face.point + dir * 0.31 + Vec3::Y * 0.4, Vec3::NEG_Y, 0.42)
+                && top.normal.y > 0.85
+                && top.point.y - self.feet.y <= 1.0
+                && !map.overlaps(top.point + Vec3::Y * 0.06, self.height)
+            {
+                self.velocity = ((top.point.y - self.feet.y + 0.085) * 2. * 9.81).sqrt();
+            }
         }
     }
 
@@ -913,6 +930,36 @@ mod tests {
         }
     }
 
+    #[test]
+    fn embassy_planter_jump_from_standstill_and_approach() {
+        let map = Level::Embassy.build();
+        for x in [-42., 42.] {
+            for (gap, speed) in [(0.26, 0.), (1., 3.8)] {
+                let mut p = Player {
+                    feet: vec3(x, 0.007, -17. + 1.2 + gap),
+                    speed: Vec3::NEG_Z * speed,
+                    ..default()
+                };
+                p.try_jump(&map, Vec2::NEG_Y);
+                assert!(p.velocity > 4., "{:?}", p.feet);
+                for _ in 0..48 {
+                    p.walk(&map, Vec2::X, false, crate::net::DT);
+                    if p.grounded(&map) {
+                        break;
+                    }
+                }
+                assert!(
+                    (p.feet.y - 0.92).abs() < 0.01 && p.grounded(&map),
+                    "{:?}",
+                    p.feet
+                );
+                assert_eq!(p.feet.x, x);
+            }
+        }
+        let mut p = Player::default();
+        p.try_jump(&Range::layout(), Vec2::NEG_Y);
+        assert_eq!(p.velocity, 3.4);
+    }
     #[test]
     fn bank_and_doorway() {
         let map = Range::layout();

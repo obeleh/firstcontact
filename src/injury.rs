@@ -23,6 +23,19 @@ pub enum Region {
     Shin,
 }
 impl Region {
+    pub fn bit(self, right: bool) -> u16 {
+        let side = if right
+            && matches!(
+                self,
+                Self::UpperArm | Self::Forearm | Self::Thigh | Self::Shin
+            ) {
+            4
+        } else {
+            0
+        };
+        1 << (self as u16 + side)
+    }
+
     #[cfg(feature = "client")]
     pub fn label(self) -> &'static str {
         match self {
@@ -53,6 +66,7 @@ impl Region {
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct Health {
     pub hp: u8,
+    pub wounds: u16,
     pub hits: u8,
     pub last: Option<Region>,
     pub arms: u8,
@@ -62,6 +76,7 @@ impl Default for Health {
     fn default() -> Self {
         Self {
             hp: 100,
+            wounds: 0,
             hits: 0,
             last: None,
             arms: 0,
@@ -70,10 +85,11 @@ impl Default for Health {
     }
 }
 impl Health {
-    pub fn wound(&mut self, region: Region) {
+    pub fn wound(&mut self, region: Region, right: bool) {
         if self.hp == 0 {
             return;
         }
+        self.wounds |= region.bit(right);
         self.hp = self.hp.saturating_sub(region.damage());
         self.hits += 1;
         self.last = Some(region);
@@ -175,7 +191,7 @@ impl Body {
             movement: (yaw.inverse() * p.speed).clamp_length_max(3.) / 3.,
         }
     }
-    fn cast(&self, origin: Vec3, dir: Vec3, mut limit: f32) -> Option<(f32, Region)> {
+    fn cast(&self, origin: Vec3, dir: Vec3, mut limit: f32) -> Option<(f32, Region, bool)> {
         let inv = self.root.rotation.inverse();
         let start = inv * (origin - self.root.translation);
         let ray = inv * dir;
@@ -183,7 +199,7 @@ impl Body {
             return None;
         }
         let mut region = None;
-        let mut test = |part: Region, a: Vec3, b: Vec3, r: f32| {
+        let mut test = |part: Region, right: bool, a: Vec3, b: Vec3, r: f32| {
             let axis = b - a;
             let shape = Collider::capsule(r, axis.length());
             let orientation = Quat::from_rotation_arc(Vec3::Y, axis.normalize());
@@ -192,7 +208,7 @@ impl Body {
             {
                 if distance < limit {
                     limit = distance;
-                    region = Some(part);
+                    region = Some((part, right));
                 }
             }
         };
@@ -200,24 +216,28 @@ impl Body {
         let arm = |x, y, z| self.rig.arms.transform_point(vec3(x, y, z));
         test(
             Region::Head,
+            false,
             chest(0., 0.60, -0.035),
             chest(0., 0.719, -0.03),
             0.105,
         );
         test(
             Region::Chest,
+            false,
             chest(-0.066, 0.36, 0.),
             chest(0.066, 0.36, 0.),
             0.138,
         );
         test(
             Region::Abdomen,
+            false,
             chest(-0.064, 0.182, 0.),
             chest(0.064, 0.182, 0.),
             0.113,
         );
         test(
             Region::Pelvis,
+            false,
             chest(-0.071, 0.02, 0.),
             chest(0.071, 0.02, 0.),
             0.105,
@@ -231,16 +251,17 @@ impl Body {
             };
             test(
                 Region::UpperArm,
+                side > 0.,
                 arm(side * 0.208, 0.446, -0.015),
                 elbow,
                 0.074,
             );
-            test(Region::Forearm, elbow, hand, 0.061);
+            test(Region::Forearm, side > 0., elbow, hand, 0.061);
             let [hip, knee, foot] = self.rig.leg(side, self.stride, self.movement);
-            test(Region::Thigh, hip, knee, 0.083);
-            test(Region::Shin, knee, foot, 0.068);
+            test(Region::Thigh, side > 0., hip, knee, 0.083);
+            test(Region::Shin, side > 0., knee, foot, 0.068);
         }
-        region.map(|part| (limit, part))
+        region.map(|(part, right)| (limit, part, right))
     }
 }
 
@@ -279,7 +300,7 @@ pub fn resolve<'a>(
     let sight = (shot.aim - shot.eye).normalize_or_zero();
     let mut range = shot.aim.distance(shot.eye);
     for (_, body, _) in &bodies {
-        if let Some((distance, _)) = body.cast(shot.eye, sight, range) {
+        if let Some((distance, _, _)) = body.cast(shot.eye, sight, range) {
             range = distance;
         }
     }
@@ -298,18 +319,18 @@ pub fn resolve<'a>(
             let length = start.distance(stop);
             if length > 0.0001 && travel < best {
                 let ray = (stop - start) / length;
-                if let Some((d, region)) = body.cast(start, ray, length.min(best - travel)) {
+                if let Some((d, region, right)) = body.cast(start, ray, length.min(best - travel)) {
                     best = travel + d;
-                    nearest = Some((id, health, region, start + ray * d));
+                    nearest = Some((id, health, region, right, start + ray * d));
                     break;
                 }
             }
             travel += length;
         }
     }
-    if let Some((id, health, region, point)) = nearest {
+    if let Some((id, health, region, right, point)) = nearest {
         let previous = health.hp;
-        health.wound(region);
+        health.wound(region, right);
         shot.hit = None;
         shot.end = point;
         shot.strike = Some(Strike {
@@ -406,8 +427,8 @@ mod tests {
         let map = Range::layout();
         let mut p = Player::default();
         let mut healthy = p.clone();
-        p.health.wound(Region::UpperArm);
-        p.health.wound(Region::Shin);
+        p.health.wound(Region::UpperArm, false);
+        p.health.wound(Region::Shin, false);
         let input = Input {
             movement: Vec2::NEG_Y,
             aim: true,
@@ -419,7 +440,7 @@ mod tests {
         }
         assert!(p.speed.length() < healthy.speed.length() * 0.6);
         assert!(p.ads < healthy.ads && p.rot() != healthy.rot());
-        p.health.wound(Region::Chest);
+        p.health.wound(Region::Chest, false);
         let feet = p.feet;
         assert!(
             Input {

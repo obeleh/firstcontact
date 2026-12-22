@@ -351,7 +351,7 @@ mod tests {
         let mut hits = 0;
         let mut health = Health::default();
         // Non-lethal flinch: no collapse.
-        health.wound(Region::UpperArm);
+        health.wound(Region::UpperArm, false);
         if health.hits != hits {
             let fell = health.hp == 0 && hits < health.hits;
             hits = health.hits;
@@ -364,7 +364,7 @@ mod tests {
         assert!(collapse.is_none());
 
         // Lethal hit: collapse starts with the reported region.
-        health.wound(Region::Head);
+        health.wound(Region::Head, false);
         if health.hits != hits {
             let fell = health.hp == 0 && hits < health.hits;
             hits = health.hits;
