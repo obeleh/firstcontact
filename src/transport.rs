@@ -117,6 +117,12 @@ pub(super) fn bind(addr: SocketAddr) -> io::Result<UdpSocket> {
 #[cfg(feature = "client")]
 #[derive(Default)]
 pub(super) struct Channel {
+    tick: u64,
+    up: u64,
+    down: u64,
+    incoming: std::collections::VecDeque<(u64, bool, Reply)>,
+    outgoing: std::collections::VecDeque<(u64, Request)>,
+    datagrams: std::collections::VecDeque<(u64, Vec<u8>)>,
     socket: Option<UdpSocket>,
     key: Token,
     proof: Token,
@@ -127,7 +133,7 @@ pub(super) struct Channel {
 
 #[cfg(feature = "client")]
 impl Channel {
-    pub fn open(addr: SocketAddr) -> Self {
+    pub fn open(addr: SocketAddr, latency_ms: u64) -> Self {
         let socket = bind(
             if addr.is_ipv4() {
                 "0.0.0.0:0"
@@ -139,7 +145,11 @@ impl Channel {
         )
         .ok()
         .filter(|s| s.connect(addr).is_ok());
+        // Quantize once at the fixed 64 Hz rate. Wall-clock sleeps would stall the renderer.
+        let ticks = (latency_ms * 64 + 500) / 1000;
         Self {
+            up: ticks / 2,
+            down: ticks - ticks / 2,
             socket,
             ..Self::default()
         }
@@ -149,40 +159,61 @@ impl Channel {
             .is_some_and(|t| t.elapsed() < Duration::from_millis(250))
     }
     pub fn frames(&mut self, wire: &mut Wire) -> io::Result<Vec<Snapshot>> {
+        self.tick += 1;
         let mut frames = vec![];
         for _ in 0..64 {
             let Some(reply) = wire.receive::<Reply>(32768)? else {
                 break;
             };
-            match reply {
-                Reply::Chat(id, text) => self.log.push(id, text),
-                Reply::Challenge(_) => (),
-                Reply::Frame(state) => {
-                    self.key = state.key;
-                    frames.push(*state);
-                }
-            }
+            self.incoming
+                .push_back((self.tick + self.down, false, reply));
         }
         if let Some(socket) = &self.socket {
             let mut buf = [0; MTU + 1];
             for _ in 0..64 {
                 let Ok(n) = socket.recv(&mut buf) else { break };
-                match decode(&buf[..n]) {
-                    Ok(Reply::Challenge(token)) => self.proof = token,
-                    Ok(Reply::Frame(state)) if state.key == self.key && state.events.is_empty() => {
-                        self.seen = Some(Instant::now());
-                        self.received += 1;
-                        frames.push(*state)
-                    }
-                    _ => (),
+                if n <= MTU
+                    && let Ok(reply) = decode(&buf[..n])
+                {
+                    self.incoming
+                        .push_back((self.tick + self.down, true, reply));
                 }
+            }
+        }
+        while self
+            .incoming
+            .front()
+            .is_some_and(|(due, _, _)| *due <= self.tick)
+        {
+            match self.incoming.pop_front().unwrap() {
+                (_, false, Reply::Chat(id, text)) => self.log.push(id, text),
+                (_, false, Reply::Frame(state)) => {
+                    self.key = state.key;
+                    frames.push(*state);
+                }
+                (_, true, Reply::Challenge(token)) => self.proof = token,
+                (_, true, Reply::Frame(state))
+                    if state.key == self.key && state.events.is_empty() =>
+                {
+                    self.seen = Some(Instant::now());
+                    self.received += 1;
+                    frames.push(*state);
+                }
+                _ => (),
             }
         }
         frames.sort_by_key(|s| s.tick);
         Ok(frames)
     }
+    pub fn reliable(&mut self, wire: &mut Wire, request: Request) -> io::Result<()> {
+        if self.up == 0 {
+            return wire.send(&request);
+        }
+        self.outgoing.push_back((self.tick + self.up, request));
+        Ok(())
+    }
     pub fn send(
-        &self,
+        &mut self,
         wire: &mut Wire,
         pending: &std::collections::VecDeque<(Input, Instant)>,
     ) -> io::Result<()> {
@@ -195,13 +226,33 @@ impl Channel {
         if let Some(socket) = &self.socket
             && self.key != [0; 16]
         {
-            let _ = socket.send(&encode(&batch)?);
+            let data = encode(&batch)?;
+            if self.up == 0 {
+                let _ = socket.send(&data);
+            } else {
+                self.datagrams.push_back((self.tick + self.up, data));
+                while self
+                    .datagrams
+                    .front()
+                    .is_some_and(|(due, _)| *due <= self.tick)
+                {
+                    let (_, data) = self.datagrams.pop_front().unwrap();
+                    let _ = socket.send(&data);
+                }
+            }
         }
         if !self.active() || seq % 16 == 0 || pending.len() > 10 {
             batch.inputs = pending.iter().take(16).map(|p| p.0).collect();
-            wire.send(&Request::Inputs(batch))
-        } else {
-            wire.flush()
+            self.reliable(wire, Request::Inputs(batch))?;
         }
+        while self
+            .outgoing
+            .front()
+            .is_some_and(|(due, _)| *due <= self.tick)
+        {
+            let (_, request) = self.outgoing.pop_front().unwrap();
+            wire.send(&request)?;
+        }
+        wire.flush()
     }
 }

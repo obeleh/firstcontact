@@ -695,7 +695,7 @@ fn display(
         "STAND"
     };
     let help = if c.active {
-        "WASD move   Shift jog   Q/E peek   Z down   Space up/jump   RMB sights   LMB fire   B mode   R reload  \n  C recoil   H reveal soldiers   F inspect   T reset   Esc release"
+        "WASD move   Shift run   Q/E peek   Z down   Space up/jump   RMB sights   LMB fire   B mode   R reload  \n  C recoil   H reveal soldiers   F inspect   T reset   Esc release"
     } else {
         "Click to enter the range"
     };
@@ -744,6 +744,10 @@ fn display(
                 link.ack_ms,
                 link.correction
             ));
+            if link.latency_ms > 0 {
+                hud.0
+                    .push_str(&format!("  |  simulated +{} ms RTT", link.latency_ms));
+            }
         }
     }
     for mark in &c.marks {

@@ -497,7 +497,7 @@ impl Player {
             } else if self.height < 1.6 {
                 1.7
             } else if self.health.legs == 0 && self.jog && self.ads < 0.1 {
-                5.6
+                6.0
             } else {
                 3.8
             };
@@ -922,6 +922,12 @@ mod tests {
             p.walk(&map, Vec2::NEG_Y, false, 1. / 64.);
         }
         assert!((-3.8..-3.4).contains(&p.feet.z));
+        p.jog = true;
+        for _ in 0..16 {
+            p.walk(&map, Vec2::NEG_Y, false, 1. / 64.);
+        }
+        assert_eq!(p.speed.z, -6.);
+        p.jog = false;
         p.feet = vec3(8., 0., 0.);
         for _ in 0..128 {
             p.walk(&map, Vec2::NEG_Y, false, 1. / 64.);

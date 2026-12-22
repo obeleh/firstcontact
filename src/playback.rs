@@ -139,7 +139,11 @@ fn measure_walk() {
         sim::{Player, Range},
     };
     use std::time::{Duration, Instant};
-    let mut link = Client::connect(&std::env::var("RANGE_TEST_ADDR").unwrap()).unwrap();
+    let ms = std::env::var("RANGE_TEST_LATENCY")
+        .unwrap_or_else(|_| "0".into())
+        .parse()
+        .unwrap();
+    let mut link = Client::with_latency(&std::env::var("RANGE_TEST_ADDR").unwrap(), ms).unwrap();
     let mut player = Player::default();
     let mut map = Range::layout();
     let mut view = View::default();

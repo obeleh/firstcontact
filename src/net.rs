@@ -431,6 +431,7 @@ mod prediction {
     #[derive(Resource)]
     pub struct Client {
         channel: transport::Channel,
+        pub latency_ms: u64,
         authoritative_tick: u64,
         wire: Wire,
         address: String,
@@ -450,10 +451,15 @@ mod prediction {
         pub error: Option<String>,
     }
     impl Client {
+        #[cfg(test)]
         pub fn connect(address: &str) -> io::Result<Self> {
+            Self::with_latency(address, 0)
+        }
+        pub fn with_latency(address: &str, latency_ms: u64) -> io::Result<Self> {
             let stream = TcpStream::connect(address)?;
             Ok(Self {
-                channel: transport::Channel::open(stream.peer_addr()?),
+                latency_ms,
+                channel: transport::Channel::open(stream.peer_addr()?, latency_ms),
                 authoritative_tick: 0,
                 wire: Wire::new(stream)?,
                 address: address.into(),
@@ -474,7 +480,10 @@ mod prediction {
             })
         }
         pub fn say(&mut self, text: String) {
-            if let Err(e) = self.wire.send(&transport::Request::Chat(text)) {
+            if let Err(e) = self
+                .channel
+                .reliable(&mut self.wire, transport::Request::Chat(text))
+            {
                 self.error = Some(e.to_string());
             }
         }
@@ -497,7 +506,8 @@ mod prediction {
                 }
             } else if requested && self.retry.is_none() && self.error.is_some() {
                 let address = self.address.clone();
-                self.retry = Some(std::thread::spawn(move || Self::connect(&address)));
+                let ms = self.latency_ms;
+                self.retry = Some(std::thread::spawn(move || Self::with_latency(&address, ms)));
             }
         }
         pub fn update(

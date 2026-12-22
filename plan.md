@@ -151,6 +151,9 @@ Two rendered clients recorded all four server-confirmed moving plate hits at ide
 | 5.7 | Update installed previews and sync assets with Git. | Staged Git assets match 45 source files. Verify downloaded archives on both desktop systems. | 5.4 | IN PROGRESS |
 | 5.8 | Binary UDP gameplay with TCP fallback. | Compare walk and shot delay with loss and verify on Linux. | 5.6 | IN PROGRESS |
 | 5.9 | Add reliable text chat. | Two local clients received ordered text over TCP while UDP remained active. Verify keyboard interaction manually. | 5.8 | DONE |
+| 5.10 | Simulated latency and run speed. | Verify zero default, 60 ms run, 6 m/s Shift. | 5.8 | IN PROGRESS |
+| 5.11 | Grounded death animation. | Inspect impact direction, settling and respawn. | 5.6 | IN PROGRESS |
+| 5.12 | In-game server browser. | Retrieve the hosted list and join a server without typing an address. | 5.5 | IN PROGRESS |
 
 ## Handoff
 
