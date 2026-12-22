@@ -1,8 +1,8 @@
-//! Team match banner (#7, #11): the team score, the phase and its clock at the
+//! Team match banner: team scores, living players, and the phase clock at the
 //! top centre. Hidden on free-for-all servers.
 
 use super::{hud_style, scene};
-use crate::net::{self, Match, Phase, Team};
+use crate::net::{self, Match, Phase, Score, Team};
 use bevy::prelude::*;
 
 pub const RED: u32 = 0xff6a55;
@@ -18,7 +18,7 @@ pub fn team_color(team: Team) -> Color {
 #[derive(Component)]
 pub(super) struct Banner;
 
-/// The spans in order: red score, separator, blue score, status line.
+/// The spans in order: red score, separator, blue score, living players, status line.
 #[derive(Component)]
 pub(super) struct Part(usize);
 
@@ -59,6 +59,7 @@ pub(super) fn setup(mut commands: Commands) {
                             (scene::color(hud_style::TEXT_MUTED), 22.),
                             (team_color(Team::Blue), 22.),
                             (scene::color(hud_style::TEXT_PRIMARY), 13.),
+                            (scene::color(hud_style::TEXT_PRIMARY), 13.),
                         ];
                         for (i, (color, size)) in parts.into_iter().enumerate() {
                             text.spawn((
@@ -93,6 +94,16 @@ pub fn status(game: Match, mine: Option<Team>) -> String {
     }
 }
 
+fn living_players(scores: &[Score]) -> [usize; 2] {
+    let mut counts = [0; 2];
+    for player in scores.iter().filter(|player| player.alive) {
+        if let Some(team) = player.team {
+            counts[team.index()] += 1;
+        }
+    }
+    counts
+}
+
 /// Centre the banner, but keep it clear of the chat panel, which may take
 /// the left 42% of a narrow window.
 fn banner_left(window: f32, banner: f32) -> f32 {
@@ -118,7 +129,7 @@ pub(super) fn update(
     let game = link
         .as_ref()
         .filter(|l| l.error.is_none() && !l.retrying() && l.id != 0)
-        .and_then(|l| Some((l.game()?, l.team(l.id))));
+        .and_then(|l| Some((l.game()?, l.team(l.id), living_players(l.scores()))));
     let display = if game.is_some() {
         Display::Flex
     } else {
@@ -127,7 +138,7 @@ pub(super) fn update(
     if node.display != display {
         node.display = display;
     }
-    let Some((game, mine)) = game else {
+    let Some((game, mine, [red_alive, blue_alive])) = game else {
         return;
     };
     let [red, blue] = game.score;
@@ -136,6 +147,7 @@ pub(super) fn update(
             0 => format!("RED {red}"),
             1 => "  :  ".into(),
             2 => format!("{blue} BLUE"),
+            3 => format!("\nRED {red_alive} alive  |  BLUE {blue_alive} alive"),
             _ => format!("\n{}", status(game, mine)),
         };
         if span.0 != text {
@@ -147,6 +159,32 @@ pub(super) fn update(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn living_players_follow_the_server_roster() {
+        let player = |id, team, alive, bot| Score {
+            id,
+            name: String::new(),
+            bot,
+            alive,
+            kills: 0,
+            deaths: 0,
+            team,
+        };
+        let mut scores = vec![
+            player(1, Some(Team::Red), true, false),
+            player(2, Some(Team::Blue), true, true),
+            player(3, None, true, false),
+        ];
+        assert_eq!(living_players(&scores), [1, 1]);
+        scores[0].alive = false;
+        assert_eq!(living_players(&scores), [0, 1]);
+        scores[0].alive = true;
+        scores.remove(1);
+        scores.push(player(4, Some(Team::Red), true, false));
+        assert_eq!(living_players(&scores), [2, 0]);
+        assert_eq!(living_players(&[]), [0, 0]);
+    }
 
     #[test]
     fn the_status_line_follows_the_match() {
