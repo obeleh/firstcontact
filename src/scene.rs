@@ -218,12 +218,8 @@ pub fn setup(
             ..default()
         },
     ));
-    let flash_mesh = meshes.add(Sphere::new(0.5).mesh().uv(16, 10));
-    let flash_material = materials.add(StandardMaterial {
-        base_color: color(0xffaa43),
-        emissive: LinearRgba::rgb(65000., 26000., 3600.),
-        ..default()
-    });
+    let flash_assets = muzzle_flash::init_assets(&mut meshes, &mut materials);
+    commands.insert_resource(flash_assets.clone());
     commands
         .spawn((
             Camera3d::default(),
@@ -249,13 +245,7 @@ pub fn setup(
             cam.spawn((Rifle, Transform::default(), Visibility::default()))
                 .with_children(|gun| {
                     kit::view(gun, &assets);
-                    gun.spawn((
-                        Flash,
-                        Visibility::Hidden,
-                        Mesh3d(flash_mesh),
-                        MeshMaterial3d(flash_material),
-                        Transform::from_translation(MUZZLE).with_scale(vec3(0.09, 0.09, 0.18)),
-                    ));
+                    muzzle_flash::spawn_local(gun, &flash_assets);
                 });
         });
     commands.spawn((
@@ -773,7 +763,7 @@ fn spawn_map(
         let depth = -pos.z;
         commands
             .spawn((root, kit::Dummy::new(i), Visibility::default()))
-            .with_children(|body| kit::soldier(body, assets));
+            .with_children(|body| kit::soldier(body, assets, None));
         labels.push((x, depth, Some(distance)));
         let towards = -pos.normalize();
         let across = Vec3::Y.cross(towards);

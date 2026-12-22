@@ -59,9 +59,7 @@ fn smooth(x: f32) -> f32 {
 pub fn animate(
     c: Res<Controls>,
     fixed: Res<Time<Fixed>>,
-    p: Res<Player>,
     mut parts: Query<(&ViewPart, &mut Transform)>,
-    mut flash: Single<&mut Visibility, With<scene::Flash>>,
 ) {
     let t = c.reload_view.progress(fixed.overstep_fraction());
     let reach = smooth(t / 0.22) * smooth((1. - t) / 0.23);
@@ -78,11 +76,6 @@ pub fn animate(
                 ViewPart::Sleeve => forearm(hand, -1.),
             };
     }
-    **flash = if p.flash > 0.034 {
-        Visibility::Visible
-    } else {
-        Visibility::Hidden
-    };
 }
 
 #[derive(Component)]
@@ -102,7 +95,11 @@ pub enum Joint {
     Shin(f32),
 }
 
-pub fn soldier(body: &mut ChildSpawnerCommands, assets: &AssetServer) {
+pub fn soldier(
+    body: &mut ChildSpawnerCommands,
+    assets: &AssetServer,
+    remote_flash: Option<(u64, &muzzle_flash::FlashAssets)>,
+) {
     for sign in [-1., 1.] {
         body.spawn((
             Joint::Thigh(sign),
@@ -133,12 +130,15 @@ pub fn soldier(body: &mut ChildSpawnerCommands, assets: &AssetServer) {
         Visibility::default(),
     ))
     .with_children(|upper| {
-        let rifle = vec3(0.123, 0.52, 0.02);
+        let rifle = muzzle_flash::THIRD_PERSON_RIFLE;
         upper.spawn((model(assets, "rifle"), Transform::from_translation(rifle)));
         upper.spawn((
             model(assets, "magazine"),
             Transform::from_translation(rifle + MAG),
         ));
+        if let Some((id, flash_assets)) = remote_flash {
+            muzzle_flash::spawn_remote(upper, id, flash_assets);
+        }
         for (side, grasp, name) in [(-1., SUPPORT, "support"), (1., GRIP, "grip")] {
             let shoulder = vec3(side * 0.208, 0.446, -0.015);
             let elbow = vec3(side * 0.238, 0.214, -0.21);
@@ -159,6 +159,8 @@ pub fn remotes(
     mut existing: Query<(Entity, &mut Remote, &mut Transform, &Children)>,
     mut joints: Query<(&Joint, &mut Transform), Without<Remote>>,
     assets: Res<AssetServer>,
+    flash_assets: Res<muzzle_flash::FlashAssets>,
+    mut flashes: ResMut<muzzle_flash::MuzzleFlashes>,
     time: Res<Time>,
 ) {
     let Some(mut link) = link else { return };
@@ -170,6 +172,7 @@ pub fn remotes(
     let dt = time.delta_secs();
     for (entity, mut actor, mut root, children) in &mut existing {
         let Some(pose) = poses.iter().find(|p| p.id == actor.id) else {
+            flashes.clear_remote(actor.id);
             commands.entity(entity).despawn();
             continue;
         };
@@ -198,6 +201,7 @@ pub fn remotes(
                 actor.rest_yaw = pose.yaw;
                 actor.collapse = Some(Collapse::new(None, pose.speed, pose.yaw));
                 actor.alive = false;
+                flashes.clear_remote(actor.id);
             }
             let base = Transform::from_translation(actor.rest_feet)
                 .with_rotation(Quat::from_rotation_y(actor.rest_yaw));
@@ -242,7 +246,7 @@ pub fn remotes(
                     .with_rotation(Quat::from_rotation_y(pose.yaw)),
                 Visibility::default(),
             ))
-            .with_children(|body| soldier(body, &assets));
+            .with_children(|body| soldier(body, &assets, Some((pose.id, &flash_assets))));
     }
 }
 

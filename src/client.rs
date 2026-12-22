@@ -1,5 +1,7 @@
 #[path = "ammo_hud.rs"]
 mod ammo_hud;
+#[path = "muzzle_flash.rs"]
+mod muzzle_flash;
 #[path = "vitals.rs"]
 mod vitals;
 use crate::injury;
@@ -290,6 +292,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
         .insert_resource(world)
         .insert_resource(player)
         .init_resource::<Controls>()
+        .init_resource::<muzzle_flash::MuzzleFlashes>()
         .init_resource::<settings::Settings>()
         .add_plugins(
             DefaultPlugins
@@ -338,6 +341,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
                 display,
                 kit::animate,
                 kit::remotes,
+                muzzle_flash::update.after(kit::remotes),
                 kit::react,
                 respawn_message,
                 scene::fps,
@@ -667,6 +671,7 @@ fn simulate(
     audio: Res<RangeAudio>,
     clips: Res<Assets<AudioSource>>,
     mut voices: ResMut<Assets<directional::Voice>>,
+    mut flashes: ResMut<muzzle_flash::MuzzleFlashes>,
 ) {
     c.previous_ads = p.ads;
     c.previous_gait = p.gait_sway();
@@ -725,6 +730,8 @@ fn simulate(
                         if !link.predicted_ids.contains(&e.seq) {
                             reports += 1;
                         }
+                    } else {
+                        flashes.trigger_remote(e.shooter);
                     }
                     shots.push((
                         e.shot,
@@ -742,6 +749,7 @@ fn simulate(
                 c.marks.clear();
                 p.last = None;
                 link.others.clear();
+                flashes.clear_all_remotes();
                 link.error = Some(err.to_string());
                 return;
             }
@@ -772,6 +780,7 @@ fn simulate(
         c.previous_weapon = p.weapon_offset();
         c.marks.clear();
         c.incoming = default();
+        flashes.clear_local();
         p.last = None;
     }
     if p.health.hp == 0 {
@@ -780,6 +789,7 @@ fn simulate(
         if was_alive {
             c.sounds.clear();
         }
+        flashes.clear_local();
         p.flash = 0.;
     }
     let now = c.elapsed;
@@ -826,6 +836,7 @@ fn simulate(
         "shot.ogg"
     };
     for _ in 0..reports {
+        flashes.trigger_local();
         let mut shot = Sound::distant(rifle_sound, now, 0., 1.);
         shot.speed = [1., 0.988, 1.014, 0.995, 1.008][p.ammo as usize % 5];
         c.sounds.push(shot);
