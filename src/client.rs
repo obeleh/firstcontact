@@ -39,8 +39,47 @@ struct Controls {
     reload: bool,
     debug: bool,
     elapsed: f32,
+    sounds: Vec<Sound>,
+    step_index: u32,
     marks: std::collections::VecDeque<Impact>,
 }
+#[derive(Resource)]
+struct RangeAudio(std::collections::HashMap<&'static str, Handle<AudioSource>>);
+
+fn preload_audio(mut commands: Commands, assets: Res<AssetServer>) {
+    let paths = [
+        "shot.ogg",
+        "metal.ogg",
+        "dirt.ogg",
+        "grass.ogg",
+        "wood.ogg",
+        "stone.ogg",
+    ];
+    commands.insert_resource(RangeAudio(
+        paths
+            .into_iter()
+            .map(|path| (path, assets.load(path)))
+            .collect(),
+    ));
+}
+
+struct Sound {
+    path: &'static str,
+    at: f32,
+    volume: f32,
+    speed: f32,
+}
+impl Sound {
+    fn distant(path: &'static str, now: f32, distance: f32, volume: f32) -> Self {
+        Self {
+            path,
+            at: now + distance / 343.,
+            volume: volume / (1. + distance / 22.),
+            speed: 1.,
+        }
+    }
+}
+
 struct Impact {
     hit: Hit,
     local: bool,
@@ -102,7 +141,7 @@ pub fn run(link: Option<net::Client>) {
                     ..default()
                 }),
         )
-        .add_systems(Startup, scene::setup)
+        .add_systems(Startup, (scene::setup, preload_audio))
         .add_systems(PreUpdate, input.after(bevy::input::InputSystems))
         .add_systems(FixedUpdate, simulate)
         .add_systems(Update, (display, kit::animate, kit::remotes, scene::fps))
@@ -189,7 +228,7 @@ fn simulate(
     mut plate: Single<&mut Transform, With<scene::Moving>>,
     link: Option<ResMut<net::Client>>,
     mut commands: Commands,
-    assets: Res<AssetServer>,
+    audio: Res<RangeAudio>,
 ) {
     if !c.active && link.is_none() {
         return;
@@ -225,8 +264,6 @@ fn simulate(
                         if !link.predicted_ids.contains(&e.seq) {
                             reports += 1;
                         }
-                    } else {
-                        reports += 1;
                     }
                     shots.push((
                         e.shot,
@@ -251,35 +288,54 @@ fn simulate(
             shots.push((shot, plate.translation.x, true));
         }
     }
-    let mut play = |path: &'static str| {
-        commands.spawn((
-            AudioPlayer::new(assets.load(path)),
-            PlaybackSettings::DESPAWN,
-        ));
-    };
-    if p.steps > 1.65 {
-        p.steps = 0.;
-        play(
-            if (p.feet.x.abs() < 8. && (-106.0..2.).contains(&p.feet.z))
-                || ((p.feet.x - 11.).abs() < 1.5 && (-16.5..2.5).contains(&p.feet.z))
-            {
-                "dirt.ogg"
-            } else {
-                "grass.ogg"
-            },
-        );
-    }
+    let now = c.elapsed;
     for _ in 0..reports {
-        play("shot.ogg");
+        let mut shot = Sound::distant("shot.ogg", now, 0., 1.);
+        shot.speed = [1., 0.988, 1.014, 0.995, 1.008][p.ammo as usize % 5];
+        c.sounds.push(shot);
+    }
+    if p.steps > 1.65 && p.velocity == 0. {
+        p.steps = 0.;
+        let path = if (p.feet.x.abs() < 8. && (-106.0..2.).contains(&p.feet.z))
+            || ((p.feet.x - 11.).abs() < 1.5 && (-16.5..2.5).contains(&p.feet.z))
+        {
+            "dirt.ogg"
+        } else {
+            "grass.ogg"
+        };
+        let speed = [0.94, 1.04, 0.98, 1.07][c.step_index as usize % 4];
+        c.step_index = c.step_index.wrapping_add(1);
+        c.sounds.push(Sound {
+            path,
+            at: now,
+            speed,
+            volume: if p.jog { 0.72 } else { 0.45 },
+        });
     }
     for (shot, plate_x, local) in shots {
+        if !local {
+            c.sounds.push(Sound::distant(
+                "shot.ogg",
+                now,
+                p.eye().distance(shot.eye),
+                0.8,
+            ));
+        }
         if let Some(h) = shot.hit {
-            play(match h.name {
-                "board" | "moving plate" => "metal.ogg",
-                "trunk" | "post" | "timber" | "beam" | "backstop" => "wood.ogg",
-                "brick" | "wall" | "lintel" => "stone.ogg",
-                _ => "dirt.ogg",
-            });
+            let (path, gain) = match h.name {
+                "board" | "moving plate" => ("metal.ogg", 1.),
+                "trunk" | "post" | "timber" | "beam" | "backstop" => ("wood.ogg", 0.24),
+                "brick" | "wall" | "lintel" => ("stone.ogg", 0.35),
+                _ => ("dirt.ogg", 0.45),
+            };
+            // Only the sound is delayed. Hit resolution stays instantaneous.
+            let arrival = now + shot.eye.distance(h.point) / 850.;
+            c.sounds.push(Sound::distant(
+                path,
+                arrival,
+                p.eye().distance(h.point),
+                gain,
+            ));
             if c.marks.len() >= 100 {
                 c.marks.pop_front();
             }
@@ -287,6 +343,18 @@ fn simulate(
             c.marks.push_back(mark);
         }
     }
+    c.sounds.retain(|sound| {
+        if sound.at > now {
+            return true;
+        }
+        commands.spawn((
+            AudioPlayer::new(audio.0[sound.path].clone()),
+            PlaybackSettings::DESPAWN
+                .with_volume(bevy::audio::Volume::Linear(sound.volume))
+                .with_speed(sound.speed),
+        ));
+        false
+    });
     c.fire = false;
     c.reload = false;
     c.jump = false;
