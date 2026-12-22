@@ -137,6 +137,7 @@ class Directory(BaseHTTPRequestHandler):
 
 def announce():
     # The companion shares the game pod's network namespace. Never occupy a player slot.
+    bots = int(os.environ.get("BOT_COUNT", "0"))
     url = os.environ["LOBBY_URL"]
     headers = {"Authorization": "Bearer " + os.environ["ANNOUNCE_TOKEN"]}
     if os.environ.get("PLAYER_NAMES") == "1":
@@ -149,7 +150,7 @@ def announce():
                 sockets = [row.split() for row in list(table)[1:]]
             states = [row[3] for row in sockets if row[1].endswith(":129A")]  # TCP 4762
             if "0A" in states:
-                with urlopen(Request(url, str(min(states.count("01"), 4)).encode(), headers), timeout=5) as response:
+                with urlopen(Request(url, str(min(states.count("01") + bots, 4)).encode(), headers), timeout=5) as response:
                     if response.status != 204:
                         print("Unexpected heartbeat status", response.status, flush=True)
         except OSError as error:

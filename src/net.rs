@@ -300,6 +300,7 @@ struct Computer {
     brain: crate::bot::Bot,
     player: Player,
     down_ticks: u16,
+    spawn_feet: Vec3,
 }
 impl Computer {
     fn new(level: Level, index: usize, skill: u8, tick: u64) -> Self {
@@ -314,9 +315,56 @@ impl Computer {
             id,
             skill,
             brain: crate::bot::Bot::new(skill, (index as u64 + 1) * 7919 + tick),
+            spawn_feet: player.feet,
             player,
             down_ticks: 0,
         }
+    }
+}
+const RANGE_STARTS: [(f32, f32); 12] = [
+    (-12., -18.),
+    (4., -16.),
+    (-5., -26.),
+    (2., -30.),
+    (-14., -33.),
+    (5., -39.),
+    (-3., -43.),
+    (12., -45.),
+    (-13., -48.),
+    (1., -53.),
+    (-6., -57.),
+    (10., -55.),
+];
+
+impl Computer {
+    fn respawn(&mut self, map: &Range, index: usize, tick: u64, occupied: &[Vec3]) {
+        self.down_ticks = self.down_ticks.saturating_add(1);
+        if self.down_ticks < 64 * 5 {
+            return;
+        }
+        let mut next = Self::new(map.3, index, self.skill, tick);
+        if map.3 == Level::Range {
+            let available: Vec<_> = RANGE_STARTS
+                .iter()
+                .map(|&(x, z)| vec3(x, 0., z))
+                .filter(|&p| {
+                    p.distance(self.spawn_feet) > 5.
+                        && p.distance(self.player.feet) > 5.
+                        && occupied.iter().all(|other| p.distance(*other) >= 10.)
+                        && !map.overlaps(p + Vec3::Y * 0.015, next.player.height)
+                })
+                .collect();
+            if available.is_empty() {
+                return;
+            }
+            let seed = getrandom::u32().unwrap_or(tick as u32);
+            let feet = available[seed as usize % available.len()];
+            next.spawn_feet = feet;
+            next.player.feet = feet;
+            next.player.yaw = feet.x.atan2(feet.z);
+        }
+        println!("bot {} respawned at {:?}", self.id, next.player.feet);
+        *self = next;
     }
 }
 pub fn serve(listener: TcpListener, level: Level, skills: &[u8]) -> io::Result<()> {
@@ -389,30 +437,42 @@ pub fn serve(listener: TcpListener, level: Level, skills: &[u8]) -> io::Result<(
             }
         });
         // Observe once, then apply everyone's input before resolving any shot.
-        if !bots.is_empty() && !peers.is_empty() {
+        if !bots.is_empty() {
+            let ready = peers.iter().any(|p| p.ack >= 128);
             let mut actions = [Input::default(); 3];
             for i in 0..bots.len() {
                 let (left, rest) = bots.split_at_mut(i);
                 let (bot, right) = rest.split_first_mut().unwrap();
-                if bot.player.health.hp == 0 {
+                if bot.player.health.hp == 0 || !ready {
                     continue;
                 }
                 let mut opponents = Vec::with_capacity(3);
                 opponents.extend(
                     peers
                         .iter()
+                        // Allow two seconds of acknowledged inputs for the scene to load.
+                        .filter(|p| p.ack >= 128)
                         .map(|p| (p.id, &p.player))
                         .chain(left.iter().chain(right.iter()).map(|b| (b.id, &b.player)))
                         .filter(|(_, p)| p.health.hp > 0),
                 );
                 actions[i] = bot.brain.think(&map, &bot.player, &opponents);
             }
+            let mut occupied: Vec<_> = peers.iter().map(|p| p.player.feet).collect();
+            occupied.extend(
+                bots.iter()
+                    .filter(|b| b.player.health.hp > 0)
+                    .map(|b| b.player.feet),
+            );
             for (i, (b, action)) in bots.iter_mut().zip(actions).enumerate() {
                 if b.player.health.hp == 0 {
-                    b.down_ticks += 1;
-                    if b.down_ticks >= 64 * 5 {
-                        *b = Computer::new(level, i, b.skill, tick);
+                    b.respawn(&map, i, tick, &occupied);
+                    if b.player.health.hp > 0 {
+                        occupied.push(b.player.feet);
                     }
+                    continue;
+                }
+                if !ready {
                     continue;
                 }
                 if let Some(shot) = action.apply(&mut b.player, &map) {
@@ -727,6 +787,30 @@ mod prediction {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn range_bot_respawns_clear_of_players_and_previous_site() {
+        let map = Range::layout();
+        let mut bot = Computer::new(Level::Range, 0, 3, 0);
+        let occupied = [
+            vec3(-12., 0., -18.),
+            vec3(2., 0., -30.),
+            vec3(10., 0., -55.),
+        ];
+        for i in 0..12 {
+            let old = bot.player.feet;
+            bot.player.health.hp = 0;
+            for t in 1..320 {
+                bot.respawn(&map, 0, i * 320 + t, &occupied);
+            }
+            assert_eq!(bot.player.health.hp, 0);
+            bot.respawn(&map, 0, (i + 1) * 320, &occupied);
+            assert_eq!(bot.player.health.hp, 100);
+            assert!(bot.player.feet.distance(old) > 5.);
+            assert!(occupied.iter().all(|p| p.distance(bot.player.feet) >= 10.));
+            assert!(!map.overlaps(bot.player.feet + Vec3::Y * 0.015, 1.75));
+        }
+    }
+
     #[test]
     fn buffered_trigger_edges_are_single_use_and_replays_are_rejected() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();

@@ -379,7 +379,7 @@ impl Range {
             hit,
         }
     }
-    fn overlaps(&self, feet: Vec3, height: f32) -> bool {
+    pub(crate) fn overlaps(&self, feet: Vec3, height: f32) -> bool {
         const RADIUS: f32 = 0.25;
         let body = Collider::capsule(RADIUS, height - 2. * RADIUS);
         let center = feet + Vec3::Y * height * 0.5;
