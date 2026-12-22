@@ -145,7 +145,7 @@ Two rendered clients recorded all four server-confirmed moving plate hits at ide
 | 5.1 | Run the simulation on a headless Linux server and connect two clients. | Both players see each other move, crouch, leave and rejoin. The server runs without a GPU. | 4.2 | DONE |
 | 5.2 | Add client prediction, reconciliation and remote interpolation. Give the server authority over ammo, timing and hits. | Repeat the range checks with two clients. Match shot IDs across server and clients. Both see the same final impacts, including blocked shots. | 5.1 | DONE |
 | 5.3 | Repeat with measured latency, jitter and packet loss, then four clients. | Record corrections and shot acknowledgement times. Verify no duplicate shots, permanent divergence or stale impacts after reconnect. | 5.2 | DONE |
-| 5.4 | Publish desktop previews and Linux server images. | Check download contents and connect to a container. | 5.3 | IN PROGRESS |
+| 5.4 | Publish desktop previews and Linux server images. | Check download contents and connect to a container. | 5.3 | DONE |
 | 5.5 | Host the lobby and range. | Local Mac client joined and left, stale listing expired. Hosted client joined via TCP 30762 and fired. GET /v1/servers showed 1/4. | 5.3 | DONE |
 | 5.6 | Smooth local and remote movement. | Tested interpolation and reconnect to VPS. | 5.3 | DONE |
 | 5.7 | Update installed previews and sync assets with Git. | Staged Git assets match 45 source files. Verify downloaded archives on both desktop systems. | 5.4 | IN PROGRESS |
@@ -154,12 +154,18 @@ Two rendered clients recorded all four server-confirmed moving plate hits at ide
 | 5.10 | Simulated latency and run speed. | 17 shots confirmed at both 0 and 60 ms, Shift reached 6 m/s in movement test. | 5.8 | DONE |
 | 5.11 | Grounded death animation. | Verified standing, fall, grounded pose and T reset in rendered frames. Remote falls use momentum. | 5.6 | DONE |
 | 5.12 | In-game server browser. | Live discover_and_join test retrieved a server and joined over UDP. | 5.5 | DONE |
-| 5.13 | Web lobby with build-matched downloads. | Show only released clients corresponding to the announced game revision. | 5.5 | IN PROGRESS |
+| 5.13 | Web lobby with build-matched downloads. | Show only released clients corresponding to the announced game revision. | 5.5 | DONE |
 | 5.14 | PostgreSQL accounts and email verification. | CI tested redemption, replay rejection, login and logout. Verified live PostgreSQL TLS and SMTP login. No external email sent. | 5.13 | DONE |
-| 5.15 | Join from the web or copy an OS-specific command. | Test listed destinations and platform changes. | 5.12 | IN PROGRESS |
-| 5.16 | Increase prone peek reach to 21 cm. | Check both directions and cover clipping. | 5.1 | IN PROGRESS |
-| 5.17 | Preserve the lobby origin for account requests. | Check browser POST origin and rejection of foreign origins. | 5.14 | IN PROGRESS |
+| 5.15 | Join from the web or copy an OS-specific command. | Test listed destinations and platform changes. | 5.12 | DONE |
+| 5.16 | Increase prone peek reach to 21 cm. | Check both directions and cover clipping. | 5.1 | DONE |
+| 5.17 | Preserve the lobby origin for account requests. | Check browser POST origin and rejection of foreign origins. | 5.14 | DONE |
 
 ## Handoff
 
 Use local main and keep the reference clones outside project history. Record each completed task’s commit, run command, observed result and remaining gaps. Only move to the next stage when its prerequisite has been demonstrated. Future mission design can use the proven multiplayer range as a starting point.
+
+### Range preview 2bd4fbf and lobby 6392226 verification
+
+- `cargo test --locked --offline` passed 33 tests with three opt-in tests skipped. Prone Q/E reaches 21 cm each way. The Mac URL launcher connected to the deployed range.
+- Headless Chrome rendered Join and Download game. The platform selector produced the expected host and port commands. All three live links passed `unzip -tq`. Both `--update-assets` and `--update` succeeded in a disposable Apple silicon install. Windows execution remains unverified. The preview tag was pushed manually before publication after an older workflow received HTTP 403 creating a release.
+- Signup CI passed with mock mail. Live empty JSON with redacted Origin and same-origin Fetch Metadata reached field validation. Cross-site and same-site probes returned 403. No test email was sent.
