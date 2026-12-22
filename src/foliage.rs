@@ -136,6 +136,52 @@ pub fn generate_coverage_preserving_mips(
     (out, mip_count)
 }
 
+/// Build a full RGBA8 box-filtered mipmap chain (mip 0 down to 1x1) for opaque
+/// lit textures (bushes, walls, distant facades) so trilinear + anisotropic
+/// filtering eliminates texture shimmering in motion (Issue #29).
+pub fn generate_opaque_mips(rgba: &[u8], width: u32, height: u32) -> (Vec<u8>, u32) {
+    assert_eq!(rgba.len(), (width as usize) * (height as usize) * 4);
+    let mut out = Vec::with_capacity((rgba.len() * 4) / 3 + 16);
+    out.extend_from_slice(rgba);
+
+    let mut prev = rgba.to_vec();
+    let mut mw = width;
+    let mut mh = height;
+    let mut mip_count = 1u32;
+
+    while mw > 1 || mh > 1 {
+        let nw = (mw / 2).max(1);
+        let nh = (mh / 2).max(1);
+        let mut next = Vec::with_capacity((nw * nh * 4) as usize);
+        for y in 0..nh {
+            let sy0 = (y * 2).min(mh - 1);
+            let sy1 = (y * 2 + 1).min(mh - 1);
+            for x in 0..nw {
+                let sx0 = (x * 2).min(mw - 1);
+                let sx1 = (x * 2 + 1).min(mw - 1);
+                let coords = [(sx0, sy0), (sx1, sy0), (sx0, sy1), (sx1, sy1)];
+                let mut sum = [0u32; 4];
+                for (sx, sy) in coords {
+                    let i = ((sy * mw + sx) * 4) as usize;
+                    for ch in 0..4 {
+                        sum[ch] += prev[i + ch] as u32;
+                    }
+                }
+                for s in sum {
+                    next.push(((s + 2) / 4) as u8);
+                }
+            }
+        }
+        out.extend_from_slice(&next);
+        prev = next;
+        mw = nw;
+        mh = nh;
+        mip_count += 1;
+    }
+
+    (out, mip_count)
+}
+
 pub fn tune_foliage_material(mat: &mut StandardMaterial) -> Option<(Handle<Image>, f32)> {
     let AlphaMode::Mask(cutoff) = mat.alpha_mode else {
         return None;
@@ -178,25 +224,32 @@ pub fn enhance_foliage(
         return;
     }
 
-    let mut pending_images: Vec<(Handle<Image>, f32)> = Vec::new();
+    let mut pending_images: Vec<(Handle<Image>, Option<f32>)> = Vec::new();
     let mat_ids: Vec<AssetId<StandardMaterial>> = materials
         .iter()
         .filter(|(id, mat)| {
-            !processed.materials.contains(id) && matches!(mat.alpha_mode, AlphaMode::Mask(_))
+            !processed.materials.contains(id)
+                && !mat.unlit
+                && mat.base_color_texture.is_some()
         })
         .map(|(id, _)| id)
         .collect();
 
     for id in mat_ids {
-        if let Some(mat) = materials.get_mut(id)
-            && let Some((tex, cutoff)) = tune_foliage_material(mat)
-        {
-            if images.contains(&tex) {
+        if let Some(mat) = materials.get_mut(id) {
+            if let Some((tex, cutoff)) = tune_foliage_material(mat) {
+                if images.contains(&tex) {
+                    processed.materials.insert(id);
+                    pending_images.push((tex, Some(cutoff)));
+                }
+            } else if let Some(tex) = mat.base_color_texture.clone() {
+                if images.contains(&tex) {
+                    processed.materials.insert(id);
+                    pending_images.push((tex, None));
+                }
+            } else {
                 processed.materials.insert(id);
-                pending_images.push((tex, cutoff));
             }
-        } else {
-            processed.materials.insert(id);
         }
     }
 
@@ -219,7 +272,7 @@ pub fn enhance_foliage(
         }
         let w = img.width();
         let h = img.height();
-        if w < 32 || h < 32 {
+        if w < 64 || h < 64 {
             continue;
         }
         let Some(ref data) = img.data else {
@@ -228,15 +281,22 @@ pub fn enhance_foliage(
         if data.len() != (w as usize) * (h as usize) * 4 {
             continue;
         }
-        let (mips, mip_count) = generate_coverage_preserving_mips(data, w, h, cutoff);
+        let (mips, mip_count) = match cutoff {
+            Some(c) => generate_coverage_preserving_mips(data, w, h, c),
+            None => generate_opaque_mips(data, w, h),
+        };
         img.data = Some(mips);
         img.texture_descriptor.mip_level_count = mip_count;
+        let existing = match &img.sampler {
+            ImageSampler::Descriptor(d) => d.clone(),
+            ImageSampler::Default => ImageSamplerDescriptor::linear(),
+        };
         img.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
             mag_filter: ImageFilterMode::Linear,
             min_filter: ImageFilterMode::Linear,
             mipmap_filter: ImageFilterMode::Linear,
-            anisotropy_clamp: 8,
-            ..default()
+            anisotropy_clamp: existing.anisotropy_clamp.max(scene::TEXTURE_ANISOTROPY),
+            ..existing
         });
     }
 }
@@ -386,5 +446,28 @@ mod tests {
         assert!(cutoff <= 0.18);
         assert_eq!(mat.cull_mode, None);
         assert!(!mat.double_sided);
+    }
+
+    #[test]
+    fn opaque_mipmaps_filter_high_frequency_patterns_to_reduce_distant_shimmering() {
+        let w = 64u32;
+        let h = 64u32;
+        let mut rgba = vec![0u8; (w * h * 4) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let i = ((y * w + x) * 4) as usize;
+                let v = if (x + y) % 2 == 0 { 240u8 } else { 20u8 };
+                rgba[i] = v;
+                rgba[i + 1] = v;
+                rgba[i + 2] = v;
+                rgba[i + 3] = 255;
+            }
+        }
+        let (mips, mip_count) = generate_opaque_mips(&rgba, w, h);
+        assert_eq!(mip_count, 7); // 64, 32, 16, 8, 4, 2, 1
+        // Mip 1 (32x32) averages alternating 240/20 texels cleanly to 130 (zero aliasing).
+        let mip1_start = (w * h * 4) as usize;
+        assert_eq!(mips[mip1_start], 130);
+        assert_eq!(mips[mip1_start + 3], 255);
     }
 }

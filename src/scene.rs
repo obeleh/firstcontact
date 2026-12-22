@@ -6,6 +6,8 @@ pub fn color(rgb: u32) -> Color {
 pub const SHADOW_MAP_SIZE: usize = 4096;
 pub const SHADOW_DEPTH_BIAS: f32 = 0.015;
 pub const SHADOW_NORMAL_BIAS: f32 = 0.85;
+pub const TEXTURE_ANISOTROPY: u16 = 8;
+pub const WORLD_MSAA: Msaa = Msaa::Sample4;
 
 pub fn shadow_cascade_config() -> bevy::light::CascadeShadowConfig {
     bevy::light::CascadeShadowConfigBuilder {
@@ -236,8 +238,7 @@ pub fn setup(
                 ..default()
             },
             bevy::camera::RenderTarget::Image(target.into()),
-            Msaa::Off,
-            bevy::anti_alias::fxaa::Fxaa::default(),
+            WORLD_MSAA,
             bevy::camera::Exposure { ev100: 13.25 },
             Transform::default(),
             DistanceFog {
@@ -555,7 +556,7 @@ fn spawn_map(
                 settings.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
                     address_mode_u: ImageAddressMode::Repeat,
                     address_mode_v: ImageAddressMode::Repeat,
-                    anisotropy_clamp: 4,
+                    anisotropy_clamp: TEXTURE_ANISOTROPY,
                     ..ImageSamplerDescriptor::linear()
                 });
             },
@@ -908,7 +909,7 @@ fn spawn_map_visuals(
                         settings.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
                             address_mode_u: ImageAddressMode::Repeat,
                             address_mode_v: ImageAddressMode::Repeat,
-                            anisotropy_clamp: 4,
+                            anisotropy_clamp: TEXTURE_ANISOTROPY,
                             ..ImageSamplerDescriptor::linear()
                         });
                     })
@@ -989,7 +990,7 @@ fn load_repeating_texture(assets: &AssetServer, path: &'static str) -> Handle<Im
         settings.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
             address_mode_u: ImageAddressMode::Repeat,
             address_mode_v: ImageAddressMode::Repeat,
-            anisotropy_clamp: 4,
+            anisotropy_clamp: TEXTURE_ANISOTROPY,
             ..ImageSamplerDescriptor::linear()
         });
     })
@@ -1486,4 +1487,6 @@ fn shadow_cascades_and_contact_bias_ground_near_boots_and_reduce_distant_popping
     assert!(cfg.overlap_proportion >= 0.25, "overlap should prevent cascade popping");
     assert!(SHADOW_MAP_SIZE >= 4096);
     assert!(SHADOW_NORMAL_BIAS < 1.2, "normal bias should stay tight to prevent peter-panning boots");
+    assert_eq!(WORLD_MSAA, Msaa::Sample4);
+    assert!(TEXTURE_ANISOTROPY >= 8);
 }
