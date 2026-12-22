@@ -130,7 +130,7 @@ class Directory(BaseHTTPRequestHandler):
             return self.send_error(400)
         name = server["name"]
         if self.headers.get("X-Game-Map") == "embassy" and name == "First Contact Range":
-            name = "First Contact Embassy"
+            name = "First Contact Embassy - Deathmatch"
         entry = dict(nicknames=self.headers.get("X-Player-Names") == "1", revision=revision, name=name, address=server["address"], players=int(count), capacity=4)
         with lock:
             active[entry["address"]] = (time.monotonic() + TTL, entry)

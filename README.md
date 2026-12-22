@@ -60,6 +60,6 @@ Start an offline preview with `./first-contact --map embassy`. To host the distr
 
 ## Controls and nickname
 
-Press **F1** to configure your keys. Click a binding, press the new key and select **Apply**. **F2** opens the server list. **F3** cycles between High (4.6 megapixels), Native (full display resolution) and Performance (2.3 megapixels). High and Performance never exceed the window resolution. Enter opens chat during a match and respawns you when down.
+Press **F1** to configure your keys. Click a binding, press the new key and select **Apply**. **F2** opens the server list. **F3** cycles between High (4.6 megapixels), Native (full display resolution) and Performance (2.3 megapixels). High and Performance never exceed the window resolution. Enter opens chat during a match. Hold Tab for Deathmatch scores. After death, wait for the three-second countdown and click the left mouse button to respawn. Use Join on the signed-in website for your verified nickname. F2 and direct connections play as guests.
 
 Sign in to the [web lobby](https://firstcontact.kubemaster.com/), choose a unique nickname and use **Join** to play under that name. Changes take effect on your next web join. Direct connections, reconnects and F2 joins use guest numbers. The game receives a single-use ticket valid for 90 seconds. Avoid sharing the launch URL. Operators enable this by setting PLAYER_NAMES=1 on the announcement companion and providing the registered per-server token as FC_JOIN_KEY to the game server.

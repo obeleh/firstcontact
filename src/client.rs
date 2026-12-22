@@ -9,6 +9,8 @@ mod kit;
 use crate::{net, sim};
 #[path = "scene.rs"]
 mod scene;
+#[path = "scoreboard.rs"]
+mod scoreboard;
 #[path = "settings.rs"]
 mod settings;
 use bevy::{
@@ -50,6 +52,7 @@ struct Controls {
     fire: bool,
     held: bool,
     respawn: bool,
+    down_since: Option<std::time::Instant>,
     hits: u32,
     incoming: [Option<(Vec3, f32)>; 3],
     semi: bool,
@@ -308,7 +311,15 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
                 }),
         )
         .add_audio_source::<directional::Voice>()
-        .add_systems(Startup, (scene::setup, preload_audio, settings::setup))
+        .add_systems(
+            Startup,
+            (
+                scene::setup,
+                preload_audio,
+                settings::setup,
+                scoreboard::setup,
+            ),
+        )
         .add_systems(
             PreUpdate,
             (browser::browse, input, scene::scenery)
@@ -324,13 +335,16 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
                 kit::animate,
                 kit::remotes,
                 kit::react,
+                respawn_message,
                 scene::fps,
+                scene::reticle.after(display),
                 scene::hit_arcs,
                 directional::update,
                 vitals::update,
                 scene::resize_world,
                 crawl_audio,
                 scene::concealment,
+                scoreboard::update,
             ),
         )
         .run();
@@ -359,6 +373,7 @@ fn chat_label(mut commands: Commands) {
 }
 
 fn chat_display(
+    prefs: Res<settings::Settings>,
     link: Option<Res<net::Client>>,
     c: Res<Controls>,
     mut label: Single<&mut Text, With<ChatLabel>>,
@@ -375,12 +390,16 @@ fn chat_display(
             if c.waiting {
                 "Wait a second and retry"
             } else {
-                "Enter sends • Esc cancels"
+                "Enter sends | Esc cancels"
             }
         );
         lines.push(&prompt);
     } else {
-        lines.push("Enter • Chat");
+        lines.push(if prefs.bound(KeyCode::Tab) {
+            "Enter | Chat"
+        } else {
+            "Enter | Chat    Tab | Scores"
+        });
     }
     label.0 = lines.join("\n");
 }
@@ -514,8 +533,18 @@ fn input(
         }
         return;
     }
-    if !offline && p.health.hp == 0 {
-        c.respawn |= keys.just_pressed(Enter);
+    if p.health.hp == 0 {
+        if mouse.just_pressed(MouseButton::Left) && respawn_wait(c.down_since) == 0 {
+            if offline {
+                *p = map.3.spawn(0);
+                *c = Controls {
+                    active: true,
+                    ..default()
+                };
+                return;
+            }
+            c.respawn = true;
+        }
         c.held = false;
         c.fire = false;
         c.stance = Stance::Standing;
@@ -726,6 +755,11 @@ fn simulate(
     }
     c.view.step(before, shift, was_alive != (p.health.hp > 0));
     c.view.predict_walk(&p, &map);
+    if p.health.hp == 0 {
+        c.down_since.get_or_insert_with(std::time::Instant::now);
+    } else {
+        c.down_since = None;
+    }
     if !was_alive && p.health.hp > 0 {
         c.hits = 0;
         c.previous_ads = p.ads;
@@ -920,6 +954,32 @@ impl DeathView {
     }
 }
 
+fn respawn_wait(start: Option<std::time::Instant>) -> u64 {
+    net::RESPAWN_DELAY
+        .as_secs()
+        .saturating_sub(start.map_or(0, |t| t.elapsed().as_secs()))
+}
+#[derive(Component)]
+struct DownPrompt;
+fn respawn_message(
+    c: Res<Controls>,
+    p: Res<Player>,
+    mut prompt: Single<(&mut Text, &mut Node), With<DownPrompt>>,
+) {
+    let (text, node) = &mut *prompt;
+    if p.health.hp > 0 {
+        node.display = Display::None;
+        return;
+    }
+    node.display = Display::Flex;
+    let wait = respawn_wait(c.down_since);
+    text.0 = if wait == 0 {
+        "Left-click to respawn".into()
+    } else {
+        format!("Respawn in {wait}...")
+    };
+}
+
 fn display(
     prefs: Res<settings::Settings>,
     fixed: Res<Time<Fixed>>,
@@ -1046,17 +1106,17 @@ fn display(
     if let Some(link) = link {
         hud.0 = hud.0.replace("T reset   ", "");
         if link.retrying() {
-            hud.0 = " Reconnecting… ".into();
+            hud.0 = " Reconnecting... ".into();
         } else if let Some(err) = &link.error {
-            hud.0 = format!(" Disconnected ({err})  •  Press Enter to rejoin ");
+            hud.0 = format!(" Disconnected ({err})  |  Press Enter to rejoin ");
         } else if p.health.hp == 0 {
             hud.0 = format!(
-                " DOWN   {}   {} hits taken   Enter to respawn ",
+                " DOWN   {}   {} hits taken ",
                 p.health.last.map_or("", |region| region.label()),
                 p.health.hits
             );
         } else if link.id == 0 {
-            hud.0 = format!(" Joining {:?}… ", map.3);
+            hud.0 = format!(" Joining {:?}... ", map.3);
         } else {
             hud.0.push_str(&format!(
                 "\n  {} {}  |  {} online  |  {}  |  sync {:.0} mm  |  smoothing {:.0} mm",

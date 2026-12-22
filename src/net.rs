@@ -171,7 +171,84 @@ struct Snapshot {
 pub mod chat;
 #[path = "identity.rs"]
 mod identity;
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Score {
+    pub id: u64,
+    pub name: String,
+    pub bot: bool,
+    pub alive: bool,
+    pub kills: u32,
+    pub deaths: u32,
+}
+
+// A life ends once, regardless of how many ticks the body stays down.
+// Only a lethal weapon hit supplies a killer. Fatal falls count as deaths.
+fn update_scores<'a>(
+    scores: &mut Vec<Score>,
+    roster: impl Iterator<Item = (u64, Option<&'a str>, bool, bool, Option<u64>)> + Clone,
+) -> bool {
+    let count = scores.len();
+    scores.retain(|row| roster.clone().any(|r| r.0 == row.id));
+    let mut dirty = count != scores.len();
+    for (id, name, bot, _, _) in roster.clone() {
+        if let Some(row) = scores.iter_mut().find(|r| r.id == id) {
+            if let Some(name) = name
+                && name != row.name
+            {
+                row.name = name.to_owned();
+                dirty = true;
+            }
+        } else {
+            let name = name.map(str::to_owned).unwrap_or_else(|| {
+                if bot {
+                    format!("Bot {}", u64::MAX - id + 1)
+                } else {
+                    format!("P{id}")
+                }
+            });
+            scores.push(Score {
+                id,
+                name,
+                bot,
+                alive: true,
+                kills: 0,
+                deaths: 0,
+            });
+            dirty = true;
+        }
+    }
+    for (id, _, _, alive, killer) in roster {
+        let row = scores.iter_mut().find(|r| r.id == id).unwrap();
+        if row.alive == alive {
+            continue;
+        }
+        dirty = true;
+        row.alive = alive;
+        if !alive {
+            row.deaths += 1;
+            if let Some(k) = killer
+                && k != id
+                && let Some(shooter) = scores.iter_mut().find(|r| r.id == k)
+            {
+                shooter.kills += 1;
+            }
+        }
+    }
+    if dirty {
+        scores.sort_by_key(|r| (std::cmp::Reverse(r.kills), r.deaths, r.id));
+    }
+    dirty
+}
+
+fn kill_line(scores: &[Score], shooter: u64, victim: u64) -> Option<String> {
+    let name = |id| scores.iter().find(|r| r.id == id).map(|r| r.name.as_str());
+    Some(format!("{} killed {}.", name(shooter)?, name(victim)?))
+}
+
+pub const RESPAWN_DELAY: Duration = Duration::from_secs(3);
+
 struct Peer {
+    down_since: Option<Instant>,
     name: Option<String>,
     throttle: chat::Throttle,
     message: Option<String>,
@@ -300,7 +377,12 @@ impl Peer {
         if self.idle_ticks > 2 {
             self.held.movement = Vec2::ZERO;
         }
-        if self.held.respawn && self.player.health.hp == 0 {
+        if std::mem::take(&mut self.held.respawn)
+            && self.player.health.hp == 0
+            && self
+                .down_since
+                .is_some_and(|t| t.elapsed() >= RESPAWN_DELAY)
+        {
             let Some(feet) = respawn_site(
                 map,
                 self.player.feet,
@@ -323,7 +405,7 @@ impl Peer {
                 ..default()
             };
         }
-        self.held.respawn = false;
+
         let shot = self.held.apply(&mut self.player, map);
         // Aim inputs are absolute. Keep the shot's settled aim on ticks without a packet.
         self.held.pitch = self.player.pitch;
@@ -497,6 +579,7 @@ pub fn serve(listener: TcpListener, level: Level, skills: &[u8]) -> io::Result<(
     let catch_up = std::env::var_os("FC_DISABLE_CATCH_UP").is_none();
     let mut tickets = identity::Tickets::from_env();
     let mut peers = Vec::<Peer>::new();
+    let mut scores = Vec::new();
     let mut waiting = None;
     let mut next = Instant::now();
     let (mut tick, mut id, mut shot_id) = (0u64, 0u64, 0u64);
@@ -681,6 +764,46 @@ pub fn serve(listener: TcpListener, level: Level, skills: &[u8]) -> io::Result<(
                 event.id, event.shooter, event.seq, event.shot.hit, event.shot.strike
             );
         }
+        for peer in &mut peers {
+            if peer.player.health.hp == 0 {
+                peer.down_since.get_or_insert_with(Instant::now);
+            } else {
+                peer.down_since = None;
+            }
+        }
+        let roster = peers
+            .iter()
+            .map(|p| {
+                (
+                    p.id,
+                    p.name.as_deref(),
+                    false,
+                    p.player.health.hp > 0,
+                    p.killer.map(|k| k.0),
+                )
+            })
+            .chain(bots.iter().map(|b| {
+                (
+                    b.id,
+                    None,
+                    true,
+                    b.player.health.hp > 0,
+                    b.killer.map(|k| k.0),
+                )
+            }));
+        if update_scores(&mut scores, roster) {
+            for event in &events {
+                if let Some(victim) = event.victim
+                    && event.shot.strike.is_some_and(|s| s.remaining == 0)
+                    && let Some(line) = kill_line(&scores, event.shooter, victim)
+                {
+                    let notice = transport::Reply::Kill(line);
+                    peers.retain_mut(|p| p.wire.send(&notice).is_ok());
+                }
+            }
+            let board = transport::Reply::Scores(scores.clone());
+            peers.retain_mut(|p| p.wire.send(&board).is_ok());
+        }
         let poses: Vec<_> = peers
             .iter()
             .map(|p| (p.id, &p.player))
@@ -744,6 +867,7 @@ pub fn serve(listener: TcpListener, level: Level, skills: &[u8]) -> io::Result<(
                         ack: 0,
                         killer: None,
                         idle_ticks: 0,
+                        down_since: None,
                         held: Input { yaw, ..default() },
                     });
                     println!("join {id}");
@@ -825,6 +949,9 @@ mod prediction {
         }
         pub fn identify(&mut self, ticket: String) -> io::Result<()> {
             self.wire.send(&transport::Request::Identify(ticket))
+        }
+        pub fn scores(&self) -> &[Score] {
+            &self.channel.scores
         }
         pub fn display_name(&self) -> String {
             self.channel
@@ -966,6 +1093,24 @@ mod prediction {
 mod tests {
     use super::*;
     #[test]
+    fn deathmatch_scores_track_lives_and_disconnects() {
+        let mut board = vec![];
+        let bot = (u64::MAX, None, true, true, None);
+        let victim = (1, Some("Scout"), false, false, Some(u64::MAX));
+        assert!(update_scores(&mut board, [victim, bot].into_iter()));
+        assert!(!update_scores(&mut board, [victim, bot].into_iter()));
+        assert_eq!((board[0].kills, board[1].deaths), (1, 1));
+        assert_eq!(
+            kill_line(&board, u64::MAX, 1).as_deref(),
+            Some("Bot 1 killed Scout.")
+        );
+        update_scores(&mut board, [(1, None, false, true, None), bot].into_iter());
+        update_scores(&mut board, [(1, None, false, false, None), bot].into_iter());
+        assert_eq!((board[0].kills, board[1].deaths), (1, 2));
+        update_scores(&mut board, [bot].into_iter());
+        assert_eq!(board.len(), 1);
+    }
+    #[test]
     fn embassy_respawn_sites_fit_a_standing_player() {
         let map = Level::Embassy.build();
         for (x, z) in EMBASSY_STARTS {
@@ -1044,6 +1189,7 @@ mod tests {
             held: Input::default(),
             killer: None,
             idle_ticks: 0,
+            down_since: None,
         };
         let map = Range::layout();
         assert!(

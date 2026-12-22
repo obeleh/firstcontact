@@ -514,6 +514,11 @@ impl Default for Settings {
 }
 
 impl Settings {
+    pub(super) fn bound(&self, key: KeyCode) -> bool {
+        self.bindings
+            .iter()
+            .any(|b| b.primary == key || b.alt == Some(key))
+    }
     fn index_of(&self, default_key: KeyCode) -> Option<usize> {
         ACTIONS
             .iter()

@@ -34,11 +34,13 @@ pub struct Log(std::collections::VecDeque<(Instant, String)>);
 #[cfg(feature = "client")]
 impl Log {
     pub fn push(&mut self, sender: String, text: String) {
+        self.notice(format!("{sender}  {text}"));
+    }
+    pub fn notice(&mut self, line: String) {
         if self.0.len() == 5 {
             self.0.pop_front();
         }
-        self.0
-            .push_back((Instant::now(), format!("{sender}  {text}")));
+        self.0.push_back((Instant::now(), line));
     }
     pub fn lines(&self, open: bool) -> impl Iterator<Item = &str> {
         self.0

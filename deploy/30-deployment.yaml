@@ -38,7 +38,7 @@ spec:
           env:
             - {name: LOBBY_URL, value: "http://lobby:8080/v1/announce"}
             - {name: GAME_MAP, value: "embassy"}
-            - {name: BOT_COUNT, value: "1"}
+            - {name: BOT_COUNT, value: "0"}
             - {name: PLAYER_NAMES, value: "1"}
             - {name: GAME_REVISION, value: "GAME_TAG"}
             - name: ANNOUNCE_TOKEN
@@ -52,7 +52,7 @@ spec:
             limits: {cpu: 100m, memory: 64Mi}
         - name: firstcontact
           image: ghcr.io/obeleh/firstcontact:GAME_TAG
-          args: ["0.0.0.0:4762", "--map", "embassy", "--bots", "3"]
+          args: ["0.0.0.0:4762", "--map", "embassy"]
           imagePullPolicy: IfNotPresent
           env:
             - name: FC_JOIN_KEY

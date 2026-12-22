@@ -37,6 +37,7 @@ function showSession(address, name) {
   profile.hidden = !address;
   profile.textContent = playerName ? 'Edit nickname' : 'Choose nickname';
   sessionVersion++;
+  document.querySelectorAll('article .join').forEach(labelJoin);
   who.textContent = address ? (playerName ? 'Playing as ' + playerName : 'Signed in as ' + address) : 'No account needed to download or play.';
   signin.hidden = signup.hidden = Boolean(address);
   logout.hidden = !address;
@@ -47,7 +48,7 @@ function openAccount(next) {
   if (next !== 'verify') verificationToken = '';
   const titles = {nickname: profile.textContent, signup: 'Create account', login: 'Sign in', verify: 'Choose a password'};
   const help = {
-    nickname: 'Use 3–20 letters or numbers, with optional underscores and hyphens. Your public name appears in chat when you use Join. Terminal connections play as guests.',
+    nickname: 'Use 3–20 letters or numbers, with optional underscores and hyphens. Use Join here to show your nickname in the HUD, chat and scoreboard. Terminal and F2 connections play as guests.',
     signup: 'Enter your email to receive a verification link. You’ll choose a password after verification.',
     login: 'Sign in to your lobby account. You can also download and play without signing in.',
     verify: 'Use 12 to 128 characters to finish setting up your account.'
@@ -139,7 +140,7 @@ if (verifying) {
   openAccount(verificationToken ? 'verify' : 'signup');
   if (!verificationToken) message.textContent = 'Missing verification link. Request a new one.';
 }
-accountRequest('me').then(data => {
+const sessionReady = accountRequest('me').then(data => {
   if (!sessionVersion) showSession(data.email, data.nickname);
 }).catch(() => {});
 
@@ -182,6 +183,11 @@ function safeAddress(address) {
     && !/\s/.test(address) && Number(address.split(':')[1]) <= 65535;
 }
 
+function labelJoin(join) {
+  const named = playerName && join.dataset.names === 'true';
+  join.firstChild.textContent = named ? 'Join as ' + playerName + ' ' : 'Join as guest ';
+}
+
 function createRow(server) {
   const row = document.querySelector('#row').content.firstElementChild.cloneNode(true);
   const select = row.querySelector('select');
@@ -221,9 +227,11 @@ function createRow(server) {
   enableCopy(command, connect);
   row.querySelector('.join').onclick = async event => {
     if (!event.currentTarget.hasAttribute('href')) return;
-    if (playerName && event.currentTarget.dataset.names === 'true') {
-      event.preventDefault();
-      const target = event.currentTarget;
+    event.preventDefault();
+    const target = event.currentTarget;
+    await sessionReady;
+    if (!target.isConnected || !target.hasAttribute('href')) return;
+    if (playerName && target.dataset.names === 'true') {
       const session = sessionVersion;
       feedback.textContent = 'Joining as ' + playerName + '…';
       try {
@@ -234,6 +242,8 @@ function createRow(server) {
         feedback.textContent = error.message;
         return;
       }
+    } else {
+      location.href = target.href;
     }
     const link = document.createElement('a');
     link.href = '#setup';
@@ -261,6 +271,7 @@ function render(servers) {
     const full = server.players >= server.capacity;
     const join = row.querySelector('.join');
     join.dataset.names = String(server.nicknames === true);
+    labelJoin(join);
     if (full || !safeAddress(server.address)) {
       join.removeAttribute('href');
       join.setAttribute('aria-disabled', 'true');

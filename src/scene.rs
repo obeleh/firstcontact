@@ -288,24 +288,106 @@ pub fn setup(
         BackgroundColor(Color::srgba(0.04, 0.06, 0.05, 0.76)),
         Hud,
     ));
-    vitals::spawn(&mut commands, &mut images);
     commands.spawn((
-        Reticle,
-        BackgroundColor(Color::WHITE),
+        DownPrompt,
+        Text::new(""),
+        TextFont {
+            font_size: 22.,
+            ..default()
+        },
+        TextLayout::new_with_justify(Justify::Center),
+        BackgroundColor(Color::srgba(0.03, 0.04, 0.04, 0.88)),
         Node {
             position_type: PositionType::Absolute,
-            left: percent(50),
-            top: percent(50),
-            width: px(3),
-            height: px(3),
-            margin: UiRect {
-                left: px(-1.5),
-                top: px(-1.5),
-                ..default()
-            },
+            display: Display::None,
+            left: percent(50.),
+            bottom: percent(28.),
+            margin: UiRect::left(px(-140)),
+            width: px(280),
+            padding: UiRect::vertical(px(10)),
             ..default()
         },
     ));
+    vitals::spawn(&mut commands, &mut images);
+    commands
+        .spawn((
+            Reticle,
+            BackgroundColor(Color::WHITE),
+            Node {
+                position_type: PositionType::Absolute,
+                left: percent(50),
+                top: percent(50),
+                width: px(3),
+                height: px(3),
+                margin: UiRect {
+                    left: px(-1.5),
+                    top: px(-1.5),
+                    ..default()
+                },
+                ..default()
+            },
+        ))
+        .with_children(|dot| {
+            for axis in [Vec2::X, Vec2::NEG_X, Vec2::Y, Vec2::NEG_Y] {
+                let size = Vec2::splat(1.5) + axis.abs() * 5.;
+                dot.spawn((
+                    RecoilMark(axis),
+                    BackgroundColor(Color::srgba(1., 1., 0.96, 0.9)),
+                    Node {
+                        position_type: PositionType::Absolute,
+                        width: px(size.x),
+                        height: px(size.y),
+                        ..default()
+                    },
+                    Outline {
+                        width: px(1),
+                        offset: px(0),
+                        color: Color::srgba(0., 0., 0., 0.55),
+                    },
+                ));
+            }
+        });
+}
+
+#[derive(Component)]
+pub struct RecoilMark(Vec2);
+
+fn recoil_radius(p: &Player, height: f32, fov: f32) -> f32 {
+    // Project the recoverable angular offset onto the HUD. The dot remains the aim point.
+    let angle = p.recoil.hypot(p.kick);
+    9. + 0.5 * height * angle.tan() / (0.5 * fov).tan()
+}
+
+pub fn reticle(
+    p: Res<Player>,
+    window: Single<&Window>,
+    lens: Single<&Projection, With<Camera3d>>,
+    mut marks: Query<(&RecoilMark, &mut Node)>,
+) {
+    let Projection::Perspective(lens) = &**lens else {
+        return;
+    };
+    let radius = recoil_radius(&p, window.height(), lens.fov);
+    for (mark, mut node) in &mut marks {
+        let corner = Vec2::splat(0.75) + mark.0 * radius - mark.0.abs() * 2.5;
+        node.left = px(corner.x);
+        node.top = px(corner.y);
+    }
+}
+
+#[test]
+fn recoil_marks_recover_and_follow_zoom() {
+    let mut p = Player::default();
+    let map = Range::layout();
+    let r = |p: &Player| recoil_radius(p, 720., 1.05);
+    let resting = r(&p);
+    p.tick(&map, true, false, net::DT);
+    let peak = r(&p);
+    assert!(peak > resting && recoil_radius(&p, 720., 0.54) > peak);
+    for _ in 0..64 {
+        p.tick(&map, false, false, net::DT);
+    }
+    assert!((r(&p) - resting).abs() < 0.01);
 }
 
 #[derive(Component)]

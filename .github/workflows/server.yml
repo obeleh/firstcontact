@@ -64,7 +64,7 @@ jobs:
           import socket
           with socket.create_connection(('127.0.0.1',4762),5) as conn:
               data=conn.makefile('rb').read(6)
-              assert len(data)==6 and data[2:]==b'FC04'
+              assert len(data)==6 and data[2:]==b'FC05'
           PY
           docker buildx imagetools create -t "$IMAGE:$GITHUB_SHA" -t "$IMAGE:latest" \
             "$IMAGE:$GITHUB_SHA-amd64" "$IMAGE:$GITHUB_SHA-arm64"

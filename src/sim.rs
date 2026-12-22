@@ -565,10 +565,52 @@ impl Player {
     }
     fn grounded(&self, map: &Range) -> bool {
         self.velocity == 0.
-            && map
+            && (map
                 .ray(self.feet + Vec3::Y * 0.05, Vec3::NEG_Y, 0.08)
                 .is_some_and(|hit| hit.normal.y > 0.75)
+                // A ledge can stop the bottom rim while the center ray misses.
+                // Allow steering if lowering the capsule would be blocked.
+                || map.overlaps(self.feet - Vec3::Y * 0.015,self.height))
     }
+    // Resolve pre-existing penetration by pushing out along the contact
+    // normal of the deepest overlap. Capped per tick so it can only rescue
+    // a trapped player — never translate one through solid geometry.
+    pub(crate) fn unstick(&mut self, map: &Range) {
+        const RADIUS: f32 = 0.25;
+        const MAX_PUSH: f32 = 0.5;
+        const SKIN: f32 = 0.02;
+        let clearance = Vec3::Y * 0.015;
+        if !map.overlaps(self.feet + clearance, self.height) {
+            return;
+        }
+        let body = Collider::capsule(RADIUS, self.height - 2. * RADIUS);
+        let center = self.feet + clearance + Vec3::Y * self.height * 0.5;
+        let mut best: Option<(f32, Vec3)> = None;
+        for s in &map.0 {
+            if let Ok(Some(contact)) = avian3d::collision::collider::contact_query::contact(
+                &body,
+                center,
+                Quat::IDENTITY,
+                &s.collider,
+                s.pose.translation,
+                s.pose.rotation,
+                0.0,
+            ) && contact.penetration > 0.005
+                && best.is_none_or(|(p, _)| contact.penetration > p)
+            {
+                best = Some((contact.penetration, -contact.local_normal1));
+            }
+        }
+        let Some((penetration, direction)) = best else {
+            return;
+        };
+        let distance = (penetration + SKIN).min(MAX_PUSH);
+        let candidate = self.feet + direction * distance;
+        if !map.overlaps(candidate + clearance, self.height) {
+            self.feet = candidate;
+        }
+    }
+
     pub fn try_jump(&mut self, map: &Range, movement: Vec2) {
         if self.health.legs == 0 && self.height >= 1.75 && self.grounded(map) {
             // A player pressed against a step has zero ground speed. Capture
@@ -600,6 +642,7 @@ impl Player {
     }
 
     pub fn walk(&mut self, map: &Range, movement: Vec2, duck: bool, dt: f32) {
+        self.unstick(map);
         let before = self.feet;
         let desired = if self.prone {
             0.68
@@ -1208,6 +1251,104 @@ mod tests {
             }
             assert!((p.speed.x - side * 2.28).abs() < 0.001);
         }
+    }
+    #[test]
+    fn unstick_frees_players_trapped_inside_props() {
+        // A capsule biased to one side of a wall must escape through the
+        // nearest face in a single walk tick without crossing the wall.
+        let mut map = Range::default();
+        map.block("ground", vec3(0., -0.5, 0.), vec3(40., 1., 40.), 0);
+        map.block("wall", vec3(0., 1.6, 0.), vec3(0.4, 3.2, 4.), 0);
+        for (start, side) in [
+            (vec3(0.1, 0., 0.), 1.),
+            (vec3(-0.1, 0., 0.5), -1.),
+            (vec3(0.08, 0., -0.5), 1.),
+        ] {
+            let mut p = Player {
+                feet: start,
+                ..default()
+            };
+            assert!(map.overlaps(p.feet + Vec3::Y * 0.015, p.height));
+            p.walk(&map, Vec2::ZERO, false, crate::net::DT);
+            assert!(
+                !map.overlaps(p.feet + Vec3::Y * 0.015, p.height),
+                "still trapped at {:?} from {start:?}",
+                p.feet
+            );
+            assert!(
+                p.feet.x * side > 0.2 && p.feet.x * side < 0.5 + 0.03,
+                "pushed wrong way from {start:?} to {:?}",
+                p.feet
+            );
+            assert!((p.feet.z - start.z).abs() < 0.001);
+        }
+        // Not trapped: unstick alone must leave feet untouched.
+        let mut p = Player {
+            feet: vec3(2., 0., 0.),
+            ..default()
+        };
+        p.unstick(&map);
+        assert_eq!(p.feet, vec3(2., 0., 0.));
+    }
+
+    #[test]
+    fn unstick_does_not_teleport_through_walls() {
+        // A player standing flush against a wall is not trapped — unstick
+        // must be a no-op and walk must still refuse to cross the wall.
+        let mut map = Range::default();
+        map.block("ground", vec3(0., -0.5, 0.), vec3(40., 1., 40.), 0);
+        map.block("wall", vec3(0., 1.6, 0.), vec3(0.4, 3.2, 4.), 0);
+        let mut p = Player {
+            feet: vec3(-0.46, 0., 0.),
+            ..default()
+        };
+        let before = p.feet;
+        p.unstick(&map);
+        assert_eq!(p.feet, before, "unstick nudged a non-trapped player");
+        for _ in 0..40 {
+            p.walk(&map, Vec2::X, false, crate::net::DT);
+        }
+        assert!(p.feet.x < -0.2, "walked through the wall to {:?}", p.feet);
+    }
+
+    #[test]
+    fn unstick_resolves_embassy_wall_entrapment() {
+        // Drop a player straddling an Embassy facade wall and confirm
+        // walking a few ticks lifts them out without crossing to the
+        // other side.
+        let map = Level::Embassy.build();
+        let mut p = Player {
+            feet: vec3(-9.0, 0., -17.95),
+            ..default()
+        };
+        assert!(map.overlaps(p.feet + Vec3::Y * 0.015, p.height));
+        for _ in 0..8 {
+            p.walk(&map, Vec2::ZERO, false, crate::net::DT);
+        }
+        assert!(
+            !map.overlaps(p.feet + Vec3::Y * 0.015, p.height),
+            "stuck at {:?}",
+            p.feet
+        );
+    }
+
+    #[test]
+    fn can_walk_off_a_prop_when_only_the_capsule_rim_is_supported() {
+        let mut map = Range::default();
+        map.block("ground", vec3(0., -0.5, 0.), vec3(10., 1., 10.), 0);
+        map.block("box", vec3(0., 0.5, 0.), vec3(2., 1., 2.), 0);
+        let mut p = Player {
+            feet: vec3(1.1, 1.1, 0.),
+            ..default()
+        };
+        for _ in 0..24 {
+            p.walk(&map, Vec2::ZERO, false, crate::net::DT);
+        }
+        assert!(p.feet.y > 0.8);
+        for _ in 0..64 {
+            p.walk(&map, Vec2::X, false, crate::net::DT);
+        }
+        assert!(p.feet.x > 1.3 && p.feet.y < 0.01, "{:?}", p.feet);
     }
     #[test]
     fn movement() {

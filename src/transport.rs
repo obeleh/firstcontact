@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const VERSION: &[u8] = b"FC04";
+const VERSION: &[u8] = b"FC05";
 const MTU: usize = 1200;
 type Token = [u8; 16];
 
@@ -50,6 +50,8 @@ pub(super) enum Reply {
     Welcome(super::Level, u8),
     Identity(String),
     NamedChat(String, String),
+    Scores(Vec<super::Score>),
+    Kill(String),
 }
 
 pub(super) struct Route {
@@ -134,6 +136,7 @@ pub(super) struct Channel {
     pub received: u64,
     pub log: super::chat::Log,
     pub name: Option<String>,
+    pub scores: Vec<super::Score>,
 }
 
 #[cfg(feature = "client")]
@@ -208,6 +211,8 @@ impl Channel {
             match self.incoming.pop_front().unwrap() {
                 (_, false, Reply::Chat(id, text)) => self.log.push(format!("P{id}"), text),
                 (_, false, Reply::NamedChat(name, text)) => self.log.push(name, text),
+                (_, false, Reply::Kill(line)) => self.log.notice(line),
+                (_, false, Reply::Scores(rows)) => self.scores = rows,
                 (_, false, Reply::Identity(name)) => self.name = Some(name),
                 (_, false, Reply::Frame(state)) => {
                     self.key = state.key;

@@ -141,7 +141,7 @@ pub(super) fn setup(mut commands: Commands) {
                     ))
                     .with_children(|button| {
                         button.spawn((
-                            Text::new("JOIN SERVER    /    ENTER"),
+                            Text::new("JOIN AS GUEST    /    ENTER"),
                             TextFont {
                                 font_size: 16.,
                                 ..default()
