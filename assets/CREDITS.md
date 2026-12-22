@@ -23,7 +23,7 @@ Additional Poly Haven assets under the same CC0 terms (use, modification and red
 
 ## Original First Contact assets
 
-The modular rifle, magazine, gloves, sleeves and soldier parts in `kit/` and procedural cloud texture `sky.jpg` were generated for this project without third-party source art.
+The modular rifle, magazine, gloves, sleeves, uniform and equipment in `kit/` and procedural cloud texture `sky.jpg` were generated for this project without third-party source art.
 
 ## Reload and crawl recordings
 
@@ -40,3 +40,9 @@ The following [Poly Haven CC0 assets](https://polyhaven.com/license) were packed
 - [Fern 02](https://polyhaven.com/a/fern_02) by Rob Tuytel and Rico Cilliers
 
 WhiteFire43's [Clothing Ruffle 03-1](https://freesound.org/people/WhiteFire43/sounds/641381/) and [03-2](https://freesound.org/people/WhiteFire43/sounds/641380/) were excerpted, filtered and level adjusted for crouch, stand, prone and rise. [CC0](https://creativecommons.org/publicdomain/zero/1.0/) permits modification and redistribution without attribution.
+
+## Soldier head
+
+[Infinite, 3D Head Scan by Lee Perry-Smith](https://github.com/mrdoob/three.js/tree/dev/examples/models/gltf/LeePerrySmith), based on work at [Triplegangers](https://www.triplegangers.com/). The [source license](https://github.com/mrdoob/three.js/blob/dev/examples/models/gltf/LeePerrySmith/LeePerrySmith_License.txt) is [Creative Commons Attribution 3.0 Unported](https://creativecommons.org/licenses/by/3.0/). Modification and redistribution are permitted with attribution. Keep these credits with the game and any redistribution of the adapted model.
+
+The head was cropped at the neck, scaled, rotated and fitted into the uniform in `kit/torso.glb` with its color and tangent-space normal textures. The collar, headset, glasses, chin strap and helmet are original additions.

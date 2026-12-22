@@ -12,6 +12,8 @@ First Contact is a noncommercial game. Include noncommercial assets in the short
 
 ## Local playtest
 
+**4.1 soldier detail** — The upper body now has 53,124 triangles, up from 32,482. Inspect the face, wraparound glasses, helmet and collar at the 15 m station with H enabled. The four reference soldiers and remote players share this model. Facial animation is outside the current range test.
+
 **4.1 concealment check** — At spawn, look left toward the barn. Try spotting the four stationary soldiers unaided, then through the sights. Press H to hide left-side undergrowth and reveal distance signs at 15, 30, 50 and 70 metres. Press H again to restore cover. The soldiers are visual references only, without AI or hit detection. Four shrub varieties and ferns share warmer sunlight, cooler shade and gradual distance haze.
 
 **3.3 recoil and stance check** — With no mouse correction, the local server measured 0.17° of lasting rise after the first shot and 8.99° after a 20-round burst. Pausing resets the extra climb on the next shot. Calibration disables recoil. Z twice followed by Space twice triggered four distinct clothing sounds in the rendered client.
@@ -30,7 +32,7 @@ Build c57fd9c uses Bevy 0.18.0 and Avian 0.5.0. Shots follow a straight ray from
 
 Seven tests passed with `cargo test --locked --offline`. On Apple M5 Pro with Metal, a temporary scripted run fired from the hip and through the sights, recorded 18 rounds remaining and a centre hit at 10 m, then walked through the range house. Reviewed three in-engine views. Across frames 240–600 after the screenshot captures, 361 debug frame samples measured 16.61 ms median, 21.17 ms p99 and 22.00 ms maximum. Earlier screenshot capture frames included stalls. The script was removed before rebuilding.
 
-Claude reviewed the implementation. Follow-up fixes covered near misses, moving targets, recoil recovery, rotated collision bounds, tree width, distant fog and shadow reach. The rifle, hands and remote soldier use original modular models with procedural animation. Tree collisions approximate the trunks and small decorative rocks have no collision. Physical controls, sound, recoil feel and the final visual direction still need player review.
+Claude reviewed the implementation. Follow-up fixes covered near misses, moving targets, recoil recovery, rotated collision bounds, tree width, distant fog and shadow reach. The rifle, hands and uniform use original modular models with procedural animation. The shared soldier model incorporates a licensed head scan documented in assets/CREDITS.md. Tree collisions approximate the trunks and small decorative rocks have no collision. Physical controls, sound, recoil feel and the final visual direction still need player review.
 
 ## Stage 1 — A local shooting range
 
