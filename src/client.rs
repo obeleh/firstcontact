@@ -1,3 +1,5 @@
+#[path = "ambience.rs"]
+mod ambience;
 #[path = "feedback.rs"]
 mod feedback;
 #[path = "foliage.rs"]
@@ -343,6 +345,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
     let mut app = App::new();
     crate::map_art::register(&mut app);
     settings::install(&mut app);
+    ambience::install(&mut app);
     app.add_systems(
         PreUpdate,
         |link: Option<Res<net::Client>>, time: Res<Time<Real>>| {
