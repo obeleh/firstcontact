@@ -1,9 +1,6 @@
 //! Standalone offline CLI for converting source maps into First Contact's
 //! versioned `.map.json` format (Issue #56).
 
-#[allow(dead_code)]
-#[path = "../embassy.rs"]
-mod embassy;
 #[path = "../gr1_map.rs"]
 mod gr1_map;
 #[allow(dead_code)]

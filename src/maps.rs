@@ -57,7 +57,7 @@ pub const MAX_SCALE: f32 = 100.0;
 /// trip loss on legitimate unit quats.
 pub const QUAT_NORM_TOL: f32 = 1.0e-3;
 
-#[derive(Serialize, Deserialize, PartialEq, Debug)]
+#[derive(Default, Serialize, Deserialize, PartialEq, Debug)]
 pub struct MapFile {
     pub schema: u32,
     pub id: String,

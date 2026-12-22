@@ -684,6 +684,7 @@ fn convert_gr1(opts: &ConvertOptions, kind: SourceKind) -> Result<ConversionRepo
         spawns: vec![SpawnData { pos: [0., 0.], yaw: 0. }; SPAWN_SLOTS],
         solids: solids.clone(),
         scenery: scenery.clone(),
+        ..MapFile::default()
     };
     let probe_range = probe_file
         .to_range(level)
@@ -757,6 +758,7 @@ fn convert_gr1(opts: &ConvertOptions, kind: SourceKind) -> Result<ConversionRepo
         spawns,
         solids,
         scenery,
+        ..MapFile::default()
     };
     let range = map_file
         .to_range(level)
@@ -946,6 +948,7 @@ pub fn convert(opts: &ConvertOptions) -> Result<ConversionReport, String> {
         spawns,
         solids,
         scenery,
+        ..MapFile::default()
     };
 
     // Validate with the real #34 loader and build the collision Range.
