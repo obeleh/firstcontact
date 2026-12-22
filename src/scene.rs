@@ -180,6 +180,39 @@ pub fn setup(
             rgb,
         ));
     }
+    let [bush, scrub, groundcover, fern] = [
+        "shrub_02.glb",
+        "shrub_03.glb",
+        "shrub_04.glb",
+        "fern_02.glb",
+    ]
+    .map(|path| assets.load(GltfAssetLabel::Scene(0).from_asset(path)));
+    // Mix low ferns, spreading shrubs and taller bushes along the woodland edges.
+    for side in [-1., 1.] {
+        for j in 0..44 {
+            let t = j as f32;
+            let x = if side < 0. { -15. } else { 20. };
+            let z = 6. - t * 2.45 + (t * 1.7).sin();
+            if side < 0. && (-26.0..-16.0).contains(&z) {
+                continue;
+            }
+            let (model, size) = [
+                (&bush, 1.1),
+                (&fern, 1.6),
+                (&scrub, 3.2),
+                (&groundcover, 3.6),
+            ][j % 4];
+            let mut plant = commands.spawn((
+                SceneRoot(model.clone()),
+                Transform::from_xyz(x + 1.6 * (t * 2.7).cos(), -0.025, z)
+                    .with_rotation(Quat::from_rotation_y(t * 2.4))
+                    .with_scale(Vec3::splat(size * (1. + 0.19 * t.sin()))),
+            ));
+            if side < 0. {
+                plant.insert(Concealment::Plants);
+            }
+        }
+    }
     // A second treeline beyond the walkable boundary breaks up the bare horizon.
     for j in 0..28 {
         let t = j as f32;
@@ -212,23 +245,20 @@ pub fn setup(
                 Visibility::default(),
             ))
             .with_children(|bed| {
-                // The shrub asset is a row of plants extending along local -X.
-                for (j, (side, forward, scale)) in [
-                    (0.08, 0.9, [2.8, 3.8, 4.6, 5.1][i]),
-                    (0.5, 1.35, [2.2, 3.2, 3.9, 4.6][i]),
-                    (1.0, -0.9, 4.9),
-                    (-0.65, 0.35, 4.2),
-                    (-0.25, -1.7, 5.3),
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    let base = pos + towards * forward + across * side - Vec3::Y * 0.04;
+                let height = [0.64, 0.84, 0.96, 1.12][i];
+                for (model, side, forward, angle, size) in [
+                    (&bush, -0.5, 0.86, 1.35, height),
+                    (&fern, 0.18, 1.35, 2.1, 1.55),
+                    (&scrub, -0.8, 0.54, 2.6, 3.6 * height),
+                    (&groundcover, -0.48, 1.8, 0.4, 3.3),
+                    (&shrub, 0.22, -1.35, -0.3, 3.6),
+                ] {
+                    let base = pos + towards * forward + across * side - Vec3::Y * 0.025;
                     bed.spawn((
-                        SceneRoot(shrub.clone()),
+                        SceneRoot(model.clone()),
                         Transform::from_translation(base)
-                            .with_rotation(Quat::from_rotation_y(0.52 * (j as f32 - 2.) - 0.25))
-                            .with_scale(vec3(3.2, scale, 3.5)),
+                            .with_rotation(Quat::from_rotation_y(angle))
+                            .with_scale(Vec3::splat(size)),
                     ));
                 }
                 for j in 0..28 {

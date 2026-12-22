@@ -31,3 +31,12 @@ Both recordings use [CC0](https://creativecommons.org/publicdomain/zero/1.0/), a
 
 - [Assault Rifle Reload](https://freesound.org/people/qubodup/sounds/815879/) by qubodup, split into magazine removal, insertion and bolt cues with reduced gain.
 - [Crawling 1](https://freesound.org/people/heavenly-roads/sounds/510214/) by heavenly-roads, high-pass filtered, level adjusted and faded for looping.
+
+## Woodland and stance update
+
+The following [Poly Haven CC0 assets](https://polyhaven.com/license) were packed as GLB files with 1K textures. Modification and redistribution are permitted without attribution.
+
+- [Shrub 02](https://polyhaven.com/a/shrub_02), [Shrub 03](https://polyhaven.com/a/shrub_03) and [Shrub 04](https://polyhaven.com/a/shrub_04) by Rico Cilliers
+- [Fern 02](https://polyhaven.com/a/fern_02) by Rob Tuytel and Rico Cilliers
+
+WhiteFire43's [Clothing Ruffle 03-1](https://freesound.org/people/WhiteFire43/sounds/641381/) and [03-2](https://freesound.org/people/WhiteFire43/sounds/641380/) were excerpted, filtered and level adjusted for crouch, stand, prone and rise. [CC0](https://creativecommons.org/publicdomain/zero/1.0/) permits modification and redistribution without attribution.

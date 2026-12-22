@@ -95,6 +95,10 @@ fn preload_audio(mut commands: Commands, assets: Res<AssetServer>) {
         PlaybackSettings::LOOP.paused(),
     ));
     let paths = [
+        "stand.ogg",
+        "crouch.ogg",
+        "prone.ogg",
+        "rise.ogg",
         "reload-out.ogg",
         "reload-in.ogg",
         "reload-bolt.ogg",
@@ -308,6 +312,7 @@ fn simulate(
     if !c.active && link.is_none() {
         return;
     }
+    let previous_height = p.height;
     let input = net::Input {
         seq: 0,
         movement: c.movement,
@@ -364,6 +369,16 @@ fn simulate(
         }
     }
     let now = c.elapsed;
+    // Crossings follow actual body movement, including delayed clearance under cover.
+    for (height, lower, raise, volume) in [
+        (1.50, "crouch.ogg", "stand.ogg", 0.39),
+        (0.97, "prone.ogg", "rise.ogg", 0.56),
+    ] {
+        if (previous_height < height) != (p.height < height) {
+            let path = if p.height < height { lower } else { raise };
+            c.sounds.push(Sound::distant(path, now, 0., volume));
+        }
+    }
     if p.reload <= 0. {
         c.reload_stage = 0;
     } else {
