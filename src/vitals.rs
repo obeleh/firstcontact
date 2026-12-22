@@ -4,9 +4,13 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use injury::{Health, Region};
 
 #[derive(Component)]
+pub struct VitalsPanel;
+#[derive(Component)]
 pub struct BodyMap;
 #[derive(Component)]
 pub struct Readout;
+#[derive(Component)]
+pub struct InjuryNote;
 
 const WIDTH: u32 = 144;
 const HEIGHT: u32 = 288;
@@ -129,16 +133,18 @@ pub fn spawn(commands: &mut Commands, images: &mut Assets<Image>) {
     ));
     commands
         .spawn((
+            VitalsPanel,
             Node {
                 position_type: PositionType::Absolute,
-                right: px(16),
-                bottom: px(16),
+                right: px(hud_style::MARGIN),
+                bottom: px(hud_style::MARGIN),
                 align_items: AlignItems::Center,
-                padding: UiRect::all(px(8)),
-                column_gap: px(6),
+                padding: UiRect::axes(px(hud_style::PAD_X), px(hud_style::PAD_Y)),
+                column_gap: px(8),
                 ..default()
             },
-            BackgroundColor(Color::srgba(0.025, 0.04, 0.035, 0.83)),
+            BackgroundColor(hud_style::PANEL_BG),
+            hud_style::panel_outline(hud_style::BORDER_NORMAL),
             bevy::ui::FocusPolicy::Pass,
         ))
         .with_children(|panel| {
@@ -151,22 +157,42 @@ pub fn spawn(commands: &mut Commands, images: &mut Assets<Image>) {
                     ..default()
                 },
             ));
-            panel.spawn((
-                Readout,
-                Text::new("100 HP"),
-                TextFont {
-                    font_size: 15.,
+            panel
+                .spawn(Node {
+                    flex_direction: FlexDirection::Column,
+                    row_gap: px(3),
                     ..default()
-                },
-                TextColor(scene::color(0xd3ebde)),
-            ));
+                })
+                .with_children(|col| {
+                    col.spawn((
+                        Readout,
+                        Text::new("100 HP"),
+                        TextFont {
+                            font_size: 20.,
+                            ..default()
+                        },
+                        TextColor(scene::color(hud_style::TEXT_PRIMARY)),
+                    ));
+                    col.spawn(hud_style::accent_bar(scene::color(hud_style::ACCENT_NORMAL)));
+                    col.spawn((
+                        InjuryNote,
+                        Text::new("HEALTHY"),
+                        TextFont {
+                            font_size: 12.,
+                            ..default()
+                        },
+                        TextColor(scene::color(hud_style::TEXT_SECONDARY)),
+                    ));
+                });
         });
 }
 
 pub fn update(
     p: Res<Player>,
+    mut panel: Single<&mut Outline, With<VitalsPanel>>,
     body: Single<&ImageNode, With<BodyMap>>,
-    mut text: Single<(&mut Text, &mut TextColor), With<Readout>>,
+    mut text: Single<(&mut Text, &mut TextColor), (With<Readout>, Without<InjuryNote>)>,
+    mut note: Single<(&mut Text, &mut TextColor), (With<InjuryNote>, Without<Readout>)>,
     mut images: ResMut<Assets<Image>>,
     mut last: Local<Option<(u8, u16, Option<Region>)>>,
 ) {
@@ -180,22 +206,42 @@ pub fn update(
     };
     *last = key;
     image.data = Some(pixels(h));
+    let injured = h.wounds != 0 || h.legs > 0 || h.arms > 0;
+    panel.color = hud_style::health_border(h.hp, injured);
+
     let (label, color) = &mut *text;
-    color.0 = scene::color(if h.hp == 100 { 0xd3ebde } else { 0xffb49a });
+    color.0 = scene::color(if h.hp == 0 {
+        hud_style::ALERT_RED
+    } else if h.hp < 100 {
+        hud_style::INJURY_PEACH
+    } else {
+        hud_style::TEXT_PRIMARY
+    });
     label.0 = format!("{} HP", h.hp);
+
+    let (sub, sub_color) = &mut *note;
+    let mut lines = Vec::new();
     if let Some(part) = h.last {
-        label.0.push_str(&format!("\n{} hit", part.label()));
+        lines.push(format!("{} hit", part.label()));
     }
     if h.hp == 0 {
-        label.0.push_str("\nDOWN");
-        return;
+        lines.push("DOWN".to_owned());
+        sub_color.0 = scene::color(hud_style::ALERT_RED);
+    } else {
+        if h.legs > 0 {
+            lines.push("Slow walk · No sprint/jump".to_owned());
+        }
+        if h.arms > 0 {
+            lines.push("Unsteady aim".to_owned());
+        }
+        if lines.is_empty() {
+            lines.push("HEALTHY".to_owned());
+            sub_color.0 = scene::color(hud_style::TEXT_SECONDARY);
+        } else {
+            sub_color.0 = scene::color(hud_style::INJURY_PEACH);
+        }
     }
-    if h.legs > 0 {
-        label.0.push_str("\nSlow walk\nNo sprint or jump");
-    }
-    if h.arms > 0 {
-        label.0.push_str("\nUnsteady aim");
-    }
+    sub.0 = lines.join("\n");
 }
 
 #[test]

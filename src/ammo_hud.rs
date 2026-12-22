@@ -148,32 +148,32 @@ impl AmmoPresentation {
 fn palette(tone: AmmoTone) -> (Color, Color, Color, Color, Color) {
     match tone {
         AmmoTone::Normal => (
-            scene::color(0xd3ebde),
-            scene::color(0x8ba397),
-            scene::color(0x9fb3a8),
-            scene::color(0x7cc4a0),
-            Color::srgba(0.45, 0.62, 0.54, 0.35),
+            scene::color(hud_style::TEXT_PRIMARY),
+            scene::color(hud_style::TEXT_SECONDARY),
+            scene::color(hud_style::TEXT_SECONDARY),
+            scene::color(hud_style::ACCENT_NORMAL),
+            hud_style::BORDER_NORMAL,
         ),
         AmmoTone::Low => (
-            scene::color(0xffb84d),
+            scene::color(hud_style::WARN_AMBER),
             scene::color(0xc9a36b),
-            scene::color(0xffb84d),
-            scene::color(0xffb84d),
-            Color::srgba(1.0, 0.72, 0.30, 0.70),
+            scene::color(hud_style::WARN_AMBER),
+            scene::color(hud_style::WARN_AMBER),
+            hud_style::BORDER_WARN,
         ),
         AmmoTone::Empty => (
-            scene::color(0xff5c4d),
+            scene::color(hud_style::ALERT_RED),
             scene::color(0xc47b74),
             scene::color(0xff786b),
-            scene::color(0xff5c4d),
-            Color::srgba(1.0, 0.36, 0.30, 0.85),
+            scene::color(hud_style::ALERT_RED),
+            hud_style::BORDER_ALERT,
         ),
         AmmoTone::Reloading => (
-            scene::color(0x8ba397),
-            scene::color(0x6e8278),
+            scene::color(hud_style::TEXT_SECONDARY),
+            scene::color(hud_style::TEXT_MUTED),
             scene::color(0xffc966),
             scene::color(0xffc966),
-            Color::srgba(1.0, 0.79, 0.40, 0.65),
+            hud_style::BORDER_WARN,
         ),
     }
 }
@@ -195,12 +195,8 @@ pub fn spawn(commands: &mut Commands) {
                 row_gap: px(4),
                 ..default()
             },
-            BackgroundColor(Color::srgba(0.025, 0.04, 0.035, 0.85)),
-            Outline {
-                width: px(1),
-                offset: px(0),
-                color: border_col,
-            },
+            BackgroundColor(hud_style::PANEL_BG),
+            hud_style::panel_outline(border_col),
             bevy::ui::FocusPolicy::Pass,
         ))
         .with_children(|panel| {

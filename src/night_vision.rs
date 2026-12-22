@@ -131,24 +131,20 @@ pub fn spawn(commands: &mut Commands) {
         NvgBadge,
         Text::new("NVG"),
         TextFont {
-            font_size: 13.,
+            font_size: 12.,
             ..default()
         },
         TextColor(scene::color(0x88ff9e)),
         Node {
             position_type: PositionType::Absolute,
             display: Display::None,
-            top: px(48),
-            right: px(16),
-            padding: UiRect::axes(px(8), px(3)),
+            top: px(46),
+            right: px(hud_style::MARGIN),
+            padding: UiRect::axes(px(10), px(4)),
             ..default()
         },
-        BackgroundColor(Color::srgba(0.02, 0.08, 0.03, 0.82)),
-        Outline {
-            width: px(1),
-            offset: px(0),
-            color: Color::srgba(0.45, 1.0, 0.56, 0.55),
-        },
+        BackgroundColor(hud_style::PANEL_BG),
+        hud_style::panel_outline(Color::srgba(0.45, 1.0, 0.56, 0.55)),
         bevy::ui::FocusPolicy::Pass,
     ));
 }

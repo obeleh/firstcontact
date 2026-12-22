@@ -1,5 +1,7 @@
 #[path = "ammo_hud.rs"]
 mod ammo_hud;
+#[path = "hud_style.rs"]
+mod hud_style;
 #[path = "muzzle_flash.rs"]
 mod muzzle_flash;
 #[path = "night_vision.rs"]
@@ -27,6 +29,10 @@ use bevy::{
 use sim::*;
 #[derive(Component)]
 struct Hud;
+#[derive(Component)]
+struct StanceLabel;
+#[derive(Component)]
+struct DownPromptPanel;
 #[derive(Default, Clone, Copy, PartialEq, Debug)]
 enum Stance {
     #[default]
@@ -378,18 +384,22 @@ fn chat_label(mut commands: Commands) {
         ChatLabel,
         Text::new(""),
         TextFont {
-            font_size: 16.,
+            font_size: 13.,
             ..default()
         },
+        TextColor(scene::color(hud_style::TEXT_PRIMARY)),
         Node {
             position_type: PositionType::Absolute,
+            display: Display::None,
             top: px(14),
-            left: px(18),
+            left: px(hud_style::MARGIN),
             max_width: percent(42.),
-            padding: UiRect::axes(px(8), px(5)),
+            padding: UiRect::axes(px(10), px(6)),
             ..default()
         },
-        BackgroundColor(Color::srgba(0.04, 0.06, 0.05, 0.76)),
+        BackgroundColor(hud_style::PANEL_BG_SUBTLE),
+        hud_style::panel_outline(hud_style::BORDER_NORMAL),
+        bevy::ui::FocusPolicy::Pass,
     ));
 }
 
@@ -397,12 +407,14 @@ fn chat_display(
     prefs: Res<settings::Settings>,
     link: Option<Res<net::Client>>,
     c: Res<Controls>,
-    mut label: Single<&mut Text, With<ChatLabel>>,
+    mut label: Single<(&mut Text, &mut Node), With<ChatLabel>>,
 ) {
     let Some(link) = link else {
-        label.0.clear();
+        label.0 .0.clear();
+        label.1.display = Display::None;
         return;
     };
+    label.1.display = Display::Flex;
     let mut lines: Vec<_> = link.messages(c.draft.is_some()).collect();
     let prompt;
     if let Some(text) = &c.draft {
@@ -422,7 +434,7 @@ fn chat_display(
             "Enter | Chat    Tab | Scores"
         });
     }
-    label.0 = lines.join("\n");
+    label.0 .0 = lines.join("\n");
 }
 
 fn input(
@@ -1000,19 +1012,19 @@ struct DownPrompt;
 fn respawn_message(
     c: Res<Controls>,
     p: Res<Player>,
-    mut prompt: Single<(&mut Text, &mut Node), With<DownPrompt>>,
+    mut panel: Single<&mut Node, With<DownPromptPanel>>,
+    mut prompt: Single<&mut Text, With<DownPrompt>>,
 ) {
-    let (text, node) = &mut *prompt;
     if p.health.hp > 0 {
-        node.display = Display::None;
+        panel.display = Display::None;
         return;
     }
-    node.display = Display::Flex;
+    panel.display = Display::Flex;
     let wait = respawn_wait(c.down_since);
-    text.0 = if wait == 0 {
-        "Left-click to respawn".into()
+    prompt.0 = if wait == 0 {
+        "LEFT-CLICK TO RESPAWN".into()
     } else {
-        format!("Respawn in {wait}...")
+        format!("RESPAWN IN {wait}...")
     };
 }
 
@@ -1028,7 +1040,8 @@ fn display(
     mut rig_visibility: Query<&mut Visibility, Or<(With<scene::Rifle>, With<scene::Reticle>)>>,
     mut dot: Single<&mut BackgroundColor, With<scene::Reticle>>,
     mut death: Local<Option<DeathView>>,
-    mut hud: Single<&mut Text, With<Hud>>,
+    mut stance_label: Single<&mut Text, (With<StanceLabel>, Without<Hud>)>,
+    mut hud: Single<&mut Text, (With<Hud>, Without<StanceLabel>)>,
     mut gizmos: Gizmos,
     time: Res<Time>,
 ) {
@@ -1130,8 +1143,9 @@ fn display(
             map.3
         )
     };
+    stance_label.0 = format!("{stance}   ·   {mode}");
     hud.0 = format!(
-        "  {mode}   {stance}   {state}   {:02} / {}     {result}     {:.1} ms  \n  {help}  ",
+        "{state}   {:02} / {}   {result}   {:.1} ms\n{help}",
         p.ammo,
         MAGAZINE_CAPACITY,
         time.delta_secs() * 1000.

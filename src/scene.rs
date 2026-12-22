@@ -152,17 +152,20 @@ pub fn setup(
         Fps,
         Text::new("— FPS"),
         TextFont {
-            font_size: 17.,
+            font_size: 13.,
             ..default()
         },
+        TextColor(color(hud_style::TEXT_SECONDARY)),
         Node {
             position_type: PositionType::Absolute,
             top: px(14),
-            right: px(16),
-            padding: UiRect::axes(px(9), px(5)),
+            right: px(hud_style::MARGIN),
+            padding: UiRect::axes(px(10), px(5)),
             ..default()
         },
-        BackgroundColor(Color::srgba(0.04, 0.06, 0.05, 0.76)),
+        BackgroundColor(hud_style::PANEL_BG_SUBTLE),
+        hud_style::panel_outline(hud_style::BORDER_NORMAL),
+        bevy::ui::FocusPolicy::Pass,
     ));
     commands.spawn((
         // UV spheres use +Z for the north pole.
@@ -264,41 +267,75 @@ pub fn setup(
         },
         Transform::from_xyz(8., 6., 3.).looking_at(Vec3::ZERO, Vec3::Y),
     ));
-    commands.spawn((
-        Text::new(""),
-        TextFont {
-            font_size: 16.,
-            ..default()
-        },
-        Node {
-            position_type: PositionType::Absolute,
-            left: px(18),
-            bottom: px(16),
-            ..default()
-        },
-        BackgroundColor(Color::srgba(0.04, 0.06, 0.05, 0.76)),
-        Hud,
-    ));
-    commands.spawn((
-        DownPrompt,
-        Text::new(""),
-        TextFont {
-            font_size: 22.,
-            ..default()
-        },
-        TextLayout::new_with_justify(Justify::Center),
-        BackgroundColor(Color::srgba(0.03, 0.04, 0.04, 0.88)),
-        Node {
-            position_type: PositionType::Absolute,
-            display: Display::None,
-            left: percent(50.),
-            bottom: percent(28.),
-            margin: UiRect::left(px(-140)),
-            width: px(280),
-            padding: UiRect::vertical(px(10)),
-            ..default()
-        },
-    ));
+    commands
+        .spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                left: px(hud_style::MARGIN),
+                bottom: px(hud_style::MARGIN),
+                padding: UiRect::axes(px(hud_style::PAD_X), px(hud_style::PAD_Y)),
+                flex_direction: FlexDirection::Column,
+                row_gap: px(4),
+                ..default()
+            },
+            BackgroundColor(hud_style::PANEL_BG_SUBTLE),
+            hud_style::panel_outline(hud_style::BORDER_NORMAL),
+            bevy::ui::FocusPolicy::Pass,
+        ))
+        .with_children(|panel| {
+            panel.spawn((
+                StanceLabel,
+                Text::new("STAND"),
+                TextFont {
+                    font_size: 18.,
+                    ..default()
+                },
+                TextColor(color(hud_style::TEXT_PRIMARY)),
+            ));
+            panel.spawn(hud_style::accent_bar(color(hud_style::ACCENT_NORMAL)));
+            panel.spawn((
+                Hud,
+                Text::new(""),
+                TextFont {
+                    font_size: 12.,
+                    ..default()
+                },
+                TextColor(color(hud_style::TEXT_SECONDARY)),
+            ));
+        });
+    commands
+        .spawn((
+            DownPromptPanel,
+            Node {
+                position_type: PositionType::Absolute,
+                display: Display::None,
+                left: percent(50.),
+                bottom: percent(28.),
+                margin: UiRect::left(px(-150)),
+                width: px(300),
+                padding: UiRect::axes(px(hud_style::PAD_X), px(10)),
+                flex_direction: FlexDirection::Column,
+                align_items: AlignItems::Center,
+                row_gap: px(6),
+                ..default()
+            },
+            BackgroundColor(hud_style::PANEL_BG),
+            hud_style::panel_outline(hud_style::BORDER_ALERT),
+            bevy::ui::FocusPolicy::Pass,
+        ))
+        .with_children(|card| {
+            card.spawn(hud_style::accent_bar(color(hud_style::ALERT_RED)));
+            card.spawn((
+                DownPrompt,
+                Text::new(""),
+                TextFont {
+                    font_size: 20.,
+                    ..default()
+                },
+                TextColor(color(hud_style::TEXT_PRIMARY)),
+                TextLayout::new_with_justify(Justify::Center),
+            ));
+        });
     vitals::spawn(&mut commands, &mut images);
     ammo_hud::spawn(&mut commands);
     night_vision::spawn(&mut commands);

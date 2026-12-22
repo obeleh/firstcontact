@@ -1,0 +1,78 @@
+//! Shared visual tokens and panel builders for the combat HUD (Issue #60).
+//!
+//! Uses the bottom-right ammunition (#39) and vitals panels as the reference:
+//! translucent charcoal backdrops, pale mint primary readouts, muted sage
+//! secondary/diagnostic labels, thin accent bars, and preserved amber/coral
+//! injury and warning colors.
+
+use super::*;
+
+pub const MARGIN: f32 = 16.;
+pub const PAD_X: f32 = 12.;
+pub const PAD_Y: f32 = 8.;
+pub const ACCENT_HEIGHT: f32 = 2.;
+
+pub const PANEL_BG: Color = Color::srgba(0.025, 0.04, 0.035, 0.85);
+pub const PANEL_BG_SUBTLE: Color = Color::srgba(0.025, 0.04, 0.035, 0.78);
+
+pub const TEXT_PRIMARY: u32 = 0xd3ebde;
+pub const TEXT_SECONDARY: u32 = 0x8ba397;
+pub const TEXT_MUTED: u32 = 0x6e8278;
+
+pub const ACCENT_NORMAL: u32 = 0x7cc4a0;
+pub const WARN_AMBER: u32 = 0xffb84d;
+pub const ALERT_RED: u32 = 0xff5c4d;
+pub const INJURY_PEACH: u32 = 0xffb49a;
+
+pub const BORDER_NORMAL: Color = Color::srgba(0.45, 0.62, 0.54, 0.38);
+pub const BORDER_WARN: Color = Color::srgba(1.0, 0.72, 0.30, 0.72);
+pub const BORDER_ALERT: Color = Color::srgba(1.0, 0.36, 0.30, 0.85);
+
+pub fn panel_outline(color: Color) -> Outline {
+    Outline {
+        width: px(1),
+        offset: px(0),
+        color,
+    }
+}
+
+pub fn accent_bar(color: Color) -> impl Bundle {
+    (
+        Node {
+            width: percent(100.),
+            height: px(ACCENT_HEIGHT),
+            ..default()
+        },
+        BackgroundColor(color),
+    )
+}
+
+pub fn health_border(hp: u8, injured: bool) -> Color {
+    if hp == 0 {
+        BORDER_ALERT
+    } else if injured || hp < 100 {
+        BORDER_WARN
+    } else {
+        BORDER_NORMAL
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn health_border_preserves_normal_warning_and_down_states() {
+        assert_eq!(health_border(100, false), BORDER_NORMAL);
+        assert_eq!(health_border(72, true), BORDER_WARN);
+        assert_eq!(health_border(0, true), BORDER_ALERT);
+    }
+
+    #[test]
+    fn panel_backdrop_stays_opaque_enough_for_bright_sky_and_nvg_legibility() {
+        let bg = PANEL_BG.to_srgba();
+        assert!(bg.alpha >= 0.80, "primary HUD panel alpha too low: {}", bg.alpha);
+        let subtle = PANEL_BG_SUBTLE.to_srgba();
+        assert!(subtle.alpha >= 0.74, "secondary HUD panel alpha too low: {}", subtle.alpha);
+    }
+}
