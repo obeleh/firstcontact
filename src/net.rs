@@ -9,6 +9,7 @@ use std::{
 };
 
 pub const DT: f32 = 1. / 64.;
+const MAX_PLAYERS: usize = 20;
 const TICK: Duration = Duration::from_nanos(15_625_000);
 // At most a quarter second of discarded deadlines, recovered over up to eight
 // normal ticks when movement is uninterrupted.
@@ -1090,7 +1091,7 @@ impl Peer {
                 occupied,
                 self.killer.map(|(_, eye)| eye),
                 self.team,
-            ) else {
+            ).or_else(|| free_start(map, self.spawn_feet, occupied)) else {
                 return Ok(None);
             };
             occupied.push(feet);
@@ -1176,6 +1177,33 @@ const EMBASSY_STARTS: [(f32, f32); 16] = [
     (-4., -38.),
     (4., -38.),
 ];
+
+// When the widely spaced sites fill up, search around authored starts.
+// Require standing clearance, separation and a walkable landing surface.
+fn free_start(map: &Range, preferred: Vec3, occupied: &[Vec3]) -> Option<Vec3> {
+    let clear = |p: Vec3| occupied.iter().all(|q| p.distance(*q) >= 2.)
+        && !map.overlaps(p + Vec3::Y * 0.015, 1.75);
+    if clear(preferred) {
+        return Some(preferred);
+    }
+    for i in 0..maps::SPAWN_SLOTS {
+        let (x, z, _) = maps::spawn(map.3, i).ok()?;
+        let y = map.surface_height(x, z).unwrap_or(0.);
+        for ring in 0..=3 {
+            for j in 0..(ring * 8).max(1) {
+                let angle = std::f32::consts::TAU * j as f32 / (ring * 8).max(1) as f32;
+                let origin = vec3(x, y + 0.6, z)
+                    + vec3(angle.cos(), 0., angle.sin()) * (ring as f32 * 2.5);
+                if let Some(hit) = map.ray(origin, Vec3::NEG_Y, 1.2)
+                    && hit.normal.y > 0.75 && clear(hit.point)
+                {
+                    return Some(hit.point);
+                }
+            }
+        }
+    }
+    None
+}
 
 fn respawn_site(
     map: &Range,
@@ -1264,7 +1292,7 @@ impl Computer {
             occupied,
             self.killer.map(|(_, eye)| eye),
             self.team,
-        ) else {
+        ).or_else(|| free_start(map, self.spawn_feet, occupied)) else {
             return;
         };
         self.place(map.3, tick, feet);
@@ -1350,12 +1378,14 @@ fn start_match(
     let mut occupied = vec![];
     for p in peers.iter_mut() {
         let feet = respawn_site(map, p.player.feet, p.player.feet, &occupied, None, p.team)
+            .or_else(|| free_start(map, p.spawn_feet, &occupied))
             .unwrap_or(p.spawn_feet);
         occupied.push(feet);
         p.place(feet);
     }
     for b in bots.iter_mut() {
         let feet = respawn_site(map, b.player.feet, b.player.feet, &occupied, None, b.team)
+            .or_else(|| free_start(map, b.spawn_feet, &occupied))
             .unwrap_or(b.spawn_feet);
         occupied.push(feet);
         b.place(map.3, tick, feet);
@@ -1400,6 +1430,12 @@ pub(crate) fn serve_with_art(
         }
     };
     publish_bots(bots.len());
+    if let Some(path) = &bot_file {
+        let capacity = std::path::Path::new(path).with_file_name("capacity");
+        if let Err(e) = std::fs::write(capacity, MAX_PLAYERS.to_string()) {
+            println!("cannot publish game capacity: {e}");
+        }
+    }
     listener.set_nonblocking(true)?;
     let udp = transport::bind(listener.local_addr()?).ok();
     println!("UDP enabled: {}", udp.is_some());
@@ -1487,7 +1523,7 @@ pub(crate) fn serve_with_art(
                     .map(|b| b.player.feet),
             )
             .collect();
-        let mut live_eyes = [None; 4];
+        let mut live_eyes = [None; MAX_PLAYERS];
         for (slot, (id, p)) in live_eyes.iter_mut().zip(
             peers
                 .iter()
@@ -2061,14 +2097,14 @@ pub(crate) fn serve_with_art(
             }
         }
         if let Some((socket, arrived)) = waiting.take() {
-            if let Some(slot) = (0..4).find(|s| {
+            if let Some(slot) = (0..MAX_PLAYERS).find(|s| {
                 !bots.iter().any(|b| 3 - b.index == *s)
                     && !peers.iter().any(|p| p.slot == *s)
                     && !joining.iter().any(|p| p.slot == *s)
             }) {
                 if let Ok(mut wire) = Wire::new(socket)
                     && wire
-                        .send(&transport::Reply::Welcome(level, slot as u8, revision))
+                        .send(&transport::Reply::Welcome(level, (slot % maps::SPAWN_SLOTS) as u8, revision))
                         .is_ok()
                 {
                     joining.push(map_join::Joining::new(wire, slot));
@@ -2093,7 +2129,13 @@ pub(crate) fn serve_with_art(
             let wire = pending.wire;
             let admin = local_admins && wire.socket.peer_addr().is_ok_and(|a| a.ip().is_loopback());
             id += 1;
-            let mut player = level.spawn(slot);
+            // Welcome carries a map spawn index, independent of the connection slot.
+            let (x, z, yaw) = maps::spawn(level, slot % maps::SPAWN_SLOTS)?;
+            let mut player = Player {
+                feet: vec3(x, map.surface_height(x, z).unwrap_or(0.), z),
+                yaw,
+                ..default()
+            };
             let team = game.as_ref().map(|_| {
                 let members = peers
                     .iter()
@@ -2101,13 +2143,16 @@ pub(crate) fn serve_with_art(
                     .chain(bots.iter().filter_map(|b| b.team.map(|t| (t, false))));
                 smaller_team(members, true)
             });
+            let occupied = alive_feet(&peers, &bots);
+            if team.is_some() || occupied.iter().any(|p| p.distance(player.feet) < 2.) {
+                let Some(feet) = respawn_site(&map, player.feet, player.feet, &occupied, None, team)
+                    .or_else(|| free_start(&map, player.feet, &occupied))
+                else {
+                    continue;
+                };
+                player.feet = feet;
+            }
             if team.is_some() {
-                let occupied = alive_feet(&peers, &bots);
-                if let Some(feet) =
-                    respawn_site(&map, player.feet, player.feet, &occupied, None, team)
-                {
-                    player.feet = feet;
-                }
                 // Everyone hears the match state again, the newcomer included.
                 announced = None;
             }

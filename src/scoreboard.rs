@@ -240,7 +240,7 @@ pub(super) fn update(
             };
             rows.spawn((
                 Node {
-                    padding: UiRect::axes(px(10), px(5)),
+                    padding: UiRect::axes(px(10), px(if scores.len() > 12 { 1 } else { 5 })),
                     column_gap: px(8),
                     align_items: AlignItems::Center,
                     ..default()

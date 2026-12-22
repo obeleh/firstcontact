@@ -444,7 +444,7 @@ pub fn remotes(
         return;
     };
     let poses = if link.error.is_some() {
-        vec![]
+        &[][..]
     } else {
         link.playback.sample(time.delta_secs())
     };

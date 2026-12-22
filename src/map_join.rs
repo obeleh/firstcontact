@@ -288,6 +288,50 @@ pub(super) fn prepare(
 mod tests {
     use super::*;
     use std::net::{TcpListener, TcpStream};
+    #[cfg(feature = "client")]
+    #[test]
+    fn twenty_clients_share_embassy_over_udp() {
+        use crate::net::{DT, GameMode, Input, Level, serve_with_art, transport::Channel};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            serve_with_art(listener, Level::Embassy, &[], GameMode::Deathmatch, vec![]).unwrap();
+        });
+        // Use the installed map path without hashing the entire art set
+        // serially for every client while the first clients are waiting.
+        let mut clients: Vec<_> = (0..20)
+            .map(|_| {
+                let mut wire = Wire::new(TcpStream::connect(addr).unwrap()).unwrap();
+                let mut channel = Channel::open(addr, 0);
+                let (level, _, revision) = channel.welcome(&mut wire).unwrap();
+                assert_eq!(revision, level.revision().unwrap());
+                wire.send(&Request::Ready(revision)).unwrap();
+                (wire, channel, false)
+            })
+            .collect();
+        for seq in 1..=160 {
+            let input = Input { seq, ..Default::default() };
+            let batch = std::collections::VecDeque::from([(input, Instant::now())]);
+            for (wire, channel, ready) in &mut clients {
+                for frame in channel.frames(wire).unwrap() {
+                    if frame.others.len() == 19 && channel.active() {
+                        assert!(frame.others.iter().all(|p| p.feet.distance(frame.player.feet) > 0.5));
+                        *ready = true;
+                    }
+                }
+                channel.send(wire, &batch).unwrap();
+            }
+            if clients.iter().all(|(_, c, ready)| *ready && c.scores.len() == 20) {
+                let mut extra = TcpStream::connect(addr).unwrap();
+                extra.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                assert_eq!(std::io::Read::read(&mut extra, &mut [0; 1]).unwrap(), 0);
+                return;
+            }
+            std::thread::sleep(Duration::from_secs_f32(DT));
+        }
+        panic!("not all 20 clients received the full roster and UDP snapshots");
+    }
+
     fn pair() -> (Wire, Wire) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let receiver = TcpStream::connect(listener.local_addr().unwrap()).unwrap();

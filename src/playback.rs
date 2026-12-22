@@ -56,6 +56,7 @@ impl View {
 pub struct Playback {
     frames: VecDeque<(u64, Vec<Pose>)>,
     cursor: Option<f64>,
+    rendered: Vec<Pose>,
 }
 
 impl Playback {
@@ -66,57 +67,62 @@ impl Playback {
         }
     }
 
-    pub fn sample(&mut self, seconds: f32) -> Vec<Pose> {
+    pub fn sample(&mut self, seconds: f32) -> &[Pose] {
         let Some((tick, latest)) = self.frames.back() else {
-            return vec![];
+            return &[];
         };
         // Stay three ticks behind the server. Slew the clock instead of jumping on packet bursts.
         let goal = *tick as f64 - 3.;
         let cursor = self.cursor.get_or_insert(goal);
-        let rate = (1. + (goal - *cursor) * 0.04).clamp(0.90, 1.10);
+        // Do not modulate apparent running speed on every 64 Hz packet
+        // boundary. A pair of batched updates fits inside this window.
+        let error = goal - *cursor;
+        let drift = error - error.clamp(-2., 1.);
+        let rate = (1. + drift * 0.04).clamp(0.90, 1.10);
         *cursor = (*cursor + seconds as f64 / DT as f64 * rate).clamp(goal - 5., *tick as f64 + 2.);
         let Some((a, earlier)) = self.frames.iter().rev().find(|(t, _)| *t as f64 <= *cursor)
         else {
-            return self.frames.front().unwrap().1.clone();
+            return &self.frames.front().unwrap().1;
         };
+        self.rendered.clear();
         let Some((b, later)) = self.frames.iter().find(|(t, _)| *t as f64 > *cursor) else {
             let dt = (*cursor - *tick as f64) as f32 * DT;
-            return latest
-                .iter()
-                .map(|p| Pose {
-                    feet: p.feet + p.speed * dt,
-                    ..*p
-                })
-                .collect();
+            self.rendered.extend(latest.iter().map(|p| Pose {
+                feet: if p.alive {
+                    p.feet + p.speed * dt
+                } else {
+                    p.feet
+                },
+                ..*p
+            }));
+            return &self.rendered;
         };
         let t = (*cursor - *a as f64) as f32 / (b - a) as f32;
-        earlier
-            .iter()
-            .map(|p| {
-                let Some(q) = later.iter().find(|q| q.id == p.id && q.alive == p.alive) else {
-                    return *p;
-                };
-                if p.feet.distance(q.feet) > 1. {
-                    return *p;
-                }
-                let turn = q.yaw - p.yaw;
-                Pose {
-                    feet: p.feet.lerp(q.feet, t),
-                    speed: p.speed.lerp(q.speed, t),
-                    height: p.height.lerp(q.height, t),
-                    lean: p.lean.lerp(q.lean, t),
-                    stride: p.stride.lerp(q.stride, t),
-                    yaw: p.yaw + turn.sin().atan2(turn.cos()) * t,
-                    // Do not blend across the start or end of a reload.
-                    reload: if p.reload > 0. && q.reload > 0. {
-                        p.reload + (q.reload - p.reload) * t
-                    } else {
-                        p.reload
-                    },
-                    ..*p
-                }
-            })
-            .collect()
+        self.rendered.extend(earlier.iter().map(|p| {
+            let Some(q) = later.iter().find(|q| q.id == p.id && q.alive == p.alive) else {
+                return *p;
+            };
+            if p.feet.distance(q.feet) > 1. {
+                return *p;
+            }
+            let turn = q.yaw - p.yaw;
+            Pose {
+                feet: p.feet.lerp(q.feet, t),
+                speed: p.speed.lerp(q.speed, t),
+                height: p.height.lerp(q.height, t),
+                lean: p.lean.lerp(q.lean, t),
+                stride: p.stride.lerp(q.stride, t),
+                yaw: p.yaw + turn.sin().atan2(turn.cos()) * t,
+                // Do not blend across the start or end of a reload.
+                reload: if p.reload > 0. && q.reload > 0. {
+                    p.reload + (q.reload - p.reload) * t
+                } else {
+                    p.reload
+                },
+                ..*p
+            }
+        }));
+        &self.rendered
     }
 }
 
@@ -170,6 +176,23 @@ mod tests {
             );
         }
         assert_eq!(buffer.sample(DT * 0.5)[0].feet.x, 3.5 * DT);
+        // Two snapshots arriving together must not pulse the render clock.
+        let mut paired = Playback {
+            frames: buffer.frames.clone(),
+            ..default()
+        };
+        for frame in 0..64 {
+            if frame > 0 && frame % 4 == 0 {
+                for _ in 0..2 {
+                    let (tick, poses) = paired.frames.back().unwrap();
+                    let mut pose = poses[0];
+                    pose.feet.x += DT;
+                    paired.push(tick + 1, vec![pose]);
+                }
+            }
+            let expected = (3.5 + frame as f32 * 0.5) * DT;
+            assert_eq!(paired.sample(DT * 0.5)[0].feet.x, expected);
+        }
         assert_eq!(buffer.sample(2.)[0].feet.x, 8. * DT);
         assert_eq!(buffer.sample(2.)[0].feet.x, 8. * DT);
     }
@@ -232,6 +255,7 @@ fn measure_walk() {
             t.finish(&view, old_offset, link.shift, false);
         }
         for f in [0., 0.5] {
+            std::hint::black_box(link.playback.sample(DT * 0.5));
             let eye = view.eye(player.eye(), f);
             if tick >= 128 && tick % 128 >= 32 {
                 errors.push(

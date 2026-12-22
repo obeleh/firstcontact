@@ -11,6 +11,7 @@ from threading import Lock, Thread
 from urllib.request import Request, urlopen
 
 GAME_VERSION = re.compile(r"(?:0|[1-9][0-9]{0,9})(?:[.](?:0|[1-9][0-9]{0,9})){2}")
+MAX_PLAYERS = 20
 TTL = 45
 lock = Lock()
 active = {}
@@ -132,10 +133,13 @@ class Directory(BaseHTTPRequestHandler):
                 break
         else:
             return self.send_error(401)
-        if self.headers.get("Transfer-Encoding") or self.headers.get("Content-Length") not in ("1",):
+        length = self.headers.get("Content-Length")
+        capacity = self.headers.get("X-Game-Capacity", "4")
+        if (self.headers.get("Transfer-Encoding") or length not in ("1", "2")
+                or capacity not in ("4", str(MAX_PLAYERS))):
             return self.send_error(400)
-        count = self.rfile.read(1)
-        if count not in (b"0", b"1", b"2", b"3", b"4"):
+        count = self.rfile.read(int(length))
+        if not re.fullmatch(rb"0|[1-9][0-9]?", count) or int(count) > int(capacity):
             return self.send_error(400)
         revision = self.headers.get("X-Game-Revision")
         if revision is not None and not re.fullmatch("[0-9a-f]{40}", revision):
@@ -146,7 +150,7 @@ class Directory(BaseHTTPRequestHandler):
         name = server["name"]
         if self.headers.get("X-Game-Map") == "embassy" and name == "First Contact Range":
             name = "First Contact Embassy - Deathmatch"
-        entry = dict(nicknames=self.headers.get("X-Player-Names") == "1", revision=revision, version=version, name=name, address=server["address"], players=int(count), capacity=4)
+        entry = dict(nicknames=self.headers.get("X-Player-Names") == "1", revision=revision, version=version, name=name, address=server["address"], players=int(count), capacity=int(capacity))
         level = self.headers.get("X-Game-Map", "range")
         admins = {v.strip().casefold() for v in self.headers.get("X-Map-Admins", "").split(",")
                   if "@" in v and level in ("range", "embassy", "castle")}
@@ -194,7 +198,15 @@ def announce():
                     bots = int(Path(bot_file).read_text(encoding="ascii")) if bot_file else bots
                 except (OSError, ValueError):
                     pass
-                count = str(min(states.count("01") + bots, 4)).encode()
+                capacity = 4
+                if bot_file:
+                    try:
+                        if Path(bot_file).with_name("capacity").read_text(encoding="ascii").strip() == str(MAX_PLAYERS):
+                            capacity = MAX_PLAYERS
+                    except OSError:
+                        pass
+                headers["X-Game-Capacity"] = str(capacity)
+                count = str(min(states.count("01") + bots, capacity)).encode()
                 with urlopen(Request(url, count, headers | game_version_headers()), timeout=5) as response:
                     if response.status != 204:
                         print("Unexpected heartbeat status", response.status, flush=True)
