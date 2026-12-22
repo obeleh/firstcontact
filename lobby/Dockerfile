@@ -1,5 +1,6 @@
+FROM --platform=$BUILDPLATFORM ghcr.io/astral-sh/uv:0.11.21 AS uv
 FROM --platform=$BUILDPLATFORM python:3.13-slim AS deps
-COPY --from=ghcr.io/astral-sh/uv:0.11.21 /uv /usr/local/bin/uv
+COPY --from=uv /uv /usr/local/bin/uv
 ARG TARGETARCH
 COPY requirements.txt /
 RUN case "$TARGETARCH" in amd64) arch=x86_64;; arm64) arch=aarch64;; *) exit 1;; esac && \

@@ -2,6 +2,7 @@ name: Publish First Contact
 on:
   push:
     branches: [main]
+    paths: ["src/**", "assets/**", "Cargo.toml", "Cargo.lock", "Dockerfile"]
   workflow_dispatch:
 
 permissions:
