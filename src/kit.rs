@@ -1,6 +1,10 @@
 use super::*;
 use crate::injury::{self, Rig};
 
+#[path = "kit_collapse.rs"]
+mod collapse;
+use collapse::Collapse;
+
 pub fn model(assets: &AssetServer, name: &str) -> SceneRoot {
     SceneRoot(assets.load(GltfAssetLabel::Scene(0).from_asset(format!("kit/{name}.glb"))))
 }
@@ -83,6 +87,10 @@ pub fn animate(
 pub struct Remote {
     id: u64,
     height: f32,
+    alive: bool,
+    collapse: Option<Collapse>,
+    rest_feet: Vec3,
+    rest_yaw: f32,
 }
 #[derive(Component)]
 pub enum Joint {
@@ -157,24 +165,65 @@ pub fn remotes(
     } else {
         link.playback.sample(time.delta_secs())
     };
+    let dt = time.delta_secs();
     for (entity, mut actor, mut root, children) in &mut existing {
-        let Some(pose) = poses.iter().find(|p| p.id == actor.id && p.alive) else {
+        let Some(pose) = poses.iter().find(|p| p.id == actor.id) else {
             commands.entity(entity).despawn();
             continue;
         };
-        root.translation = pose.feet;
-        root.rotation = Quat::from_rotation_y(pose.yaw);
-        actor.height = pose.height;
-        let rig = Rig::new(actor.height, pose.lean, 0.);
-        let movement = (root.rotation.inverse() * pose.speed).clamp_length_max(3.) / 3.;
-        for child in children.iter() {
-            if let Ok((joint, mut transform)) = joints.get_mut(child) {
-                *transform = joint.pose(&rig, pose.stride, movement);
+        if pose.alive {
+            if !actor.alive || actor.collapse.is_some() {
+                // Respawn: clear any collapse and resume live animation cleanly.
+                actor.collapse = None;
+                actor.alive = true;
+            }
+            root.translation = pose.feet;
+            root.rotation = Quat::from_rotation_y(pose.yaw);
+            actor.height = pose.height;
+            actor.rest_feet = pose.feet;
+            actor.rest_yaw = pose.yaw;
+            let rig = Rig::new(actor.height, pose.lean, 0.);
+            let movement = (root.rotation.inverse() * pose.speed).clamp_length_max(3.) / 3.;
+            for child in children.iter() {
+                if let Ok((joint, mut transform)) = joints.get_mut(child) {
+                    *transform = joint.pose(&rig, pose.stride, movement);
+                }
+            }
+        } else {
+            if actor.alive || actor.collapse.is_none() {
+                // Fresh death: snapshot last live pose and seed the collapse.
+                actor.rest_feet = pose.feet;
+                actor.rest_yaw = pose.yaw;
+                actor.collapse = Some(Collapse::new(None, pose.speed, pose.yaw));
+                actor.alive = false;
+            }
+            let base = Transform::from_translation(actor.rest_feet)
+                .with_rotation(Quat::from_rotation_y(actor.rest_yaw));
+            let collapse = actor.collapse.as_mut().unwrap();
+            collapse.step(dt);
+            *root = collapse::root_adjust(collapse, base);
+            let rig = collapse::collapsed_rig(injury::Health::default(), collapse);
+            let blend = if collapse.settled() {
+                1.
+            } else {
+                1. - (-dt * 18.).exp()
+            };
+            for child in children.iter() {
+                if let Ok((joint, mut pose_t)) = joints.get_mut(child) {
+                    let goal = joint.pose(&rig, 0., Vec3::ZERO);
+                    pose_t.translation = pose_t.translation.lerp(goal.translation, blend);
+                    pose_t.rotation = pose_t.rotation.slerp(goal.rotation, blend);
+                }
             }
         }
     }
-    for pose in poses.iter().filter(|p| p.alive) {
+    for pose in poses.iter() {
         if existing.iter().any(|(_, actor, _, _)| actor.id == pose.id) {
+            continue;
+        }
+        if !pose.alive {
+            // Don't spawn an already-dead peer we never saw alive. The server stops
+            // tracking disconnected peers, so their dead body wouldn't ever clear.
             continue;
         }
         commands
@@ -182,6 +231,10 @@ pub fn remotes(
                 Remote {
                     id: pose.id,
                     height: pose.height,
+                    alive: true,
+                    collapse: None,
+                    rest_feet: pose.feet,
+                    rest_yaw: pose.yaw,
                 },
                 Transform::from_translation(pose.feet)
                     .with_rotation(Quat::from_rotation_y(pose.yaw)),
@@ -215,6 +268,7 @@ pub struct Dummy {
     index: usize,
     hits: u8,
     elapsed: f32,
+    collapse: Option<Collapse>,
 }
 impl Dummy {
     pub fn new(index: usize) -> Self {
@@ -222,6 +276,7 @@ impl Dummy {
             index,
             hits: 0,
             elapsed: 1.,
+            collapse: None,
         }
     }
 }
@@ -232,33 +287,47 @@ pub fn react(
     mut figures: Query<(&mut Dummy, &mut Transform, &Children)>,
     mut joints: Query<(&Joint, &mut Transform), Without<Dummy>>,
 ) {
+    let dt = time.delta_secs();
     for (mut dummy, mut root, children) in &mut figures {
         let health = map.2[dummy.index];
         if dummy.hits != health.hits {
+            let fell = health.hp == 0 && dummy.hits < health.hits;
             dummy.hits = health.hits;
             dummy.elapsed = 0.;
+            if fell && dummy.collapse.is_none() {
+                dummy.collapse = Some(Collapse::new(health.last, Vec3::ZERO, 0.));
+            } else if health.hits == 0 {
+                // T reset or respawn restores the standing dummy cleanly.
+                dummy.collapse = None;
+            }
         }
-        let dt = time.delta_secs();
+        if health.hp != 0 && dummy.collapse.is_some() {
+            dummy.collapse = None;
+        }
         dummy.elapsed += dt;
-        let fall = if health.hp == 0 {
-            smooth(dummy.elapsed / 0.55)
+        let base = injury::station(dummy.index);
+        let (root_target, rig) = if let Some(collapse) = dummy.collapse.as_mut() {
+            collapse.step(dt);
+            (
+                collapse::root_adjust(collapse, base),
+                collapse::collapsed_rig(health, collapse),
+            )
         } else {
-            0.
+            let flinch = if health.hits > 0 {
+                0.11 * (dummy.elapsed * 19.).sin() * (-dummy.elapsed * 8.).exp()
+            } else {
+                0.
+            };
+            let mut r = base;
+            r.rotate_local_x(flinch);
+            (r, Rig::dummy(health))
         };
-        let flinch = if health.hits > 0 {
-            0.11 * (dummy.elapsed * 19.).sin() * (-dummy.elapsed * 8.).exp()
-        } else {
-            0.
-        };
-        *root = injury::station(dummy.index);
-        root.rotate_local_x(1.57 * fall + flinch);
-        root.translation.y += 0.19 * fall;
-        let rig = Rig::dummy(health);
-        let blend = if health.hits == 0 {
-            1.
-        } else {
-            1. - (-dt * 17.).exp()
-        };
+        *root = root_target;
+        let settled = dummy
+            .collapse
+            .as_ref()
+            .map_or(health.hits == 0, |c| c.settled());
+        let blend = if settled { 1. } else { 1. - (-dt * 17.).exp() };
         for child in children.iter() {
             if let Ok((joint, mut pose)) = joints.get_mut(child) {
                 let goal = joint.pose(&rig, 0., Vec3::ZERO);
@@ -266,5 +335,52 @@ pub fn react(
                 pose.rotation = pose.rotation.slerp(goal.rotation, blend);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::injury::{Health, Region};
+
+    #[test]
+    fn dummy_collapse_initialises_once_on_lethal_hit_and_clears_on_reset() {
+        let mut collapse: Option<Collapse> = None;
+        let mut hits = 0;
+        let mut health = Health::default();
+        // Non-lethal flinch: no collapse.
+        health.wound(Region::UpperArm);
+        if health.hits != hits {
+            let fell = health.hp == 0 && hits < health.hits;
+            hits = health.hits;
+            if fell && collapse.is_none() {
+                collapse = Some(Collapse::new(health.last, Vec3::ZERO, 0.));
+            } else if health.hits == 0 {
+                collapse = None;
+            }
+        }
+        assert!(collapse.is_none());
+
+        // Lethal hit: collapse starts with the reported region.
+        health.wound(Region::Head);
+        if health.hits != hits {
+            let fell = health.hp == 0 && hits < health.hits;
+            hits = health.hits;
+            if fell && collapse.is_none() {
+                collapse = Some(Collapse::new(health.last, Vec3::ZERO, 0.));
+            }
+        }
+        assert_eq!(collapse.as_ref().map(|c| c.region), Some(Some(Region::Head)));
+
+        // Reset: hits goes back to 0, collapse clears.
+        health = Health::default();
+        if health.hits != hits {
+            hits = health.hits;
+            if health.hits == 0 {
+                collapse = None;
+            }
+        }
+        assert!(collapse.is_none());
+        let _ = hits;
     }
 }
