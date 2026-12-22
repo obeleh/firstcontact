@@ -1,83 +1,86 @@
 # Operation First Contact
 
-**Draft · 22 December 2026 · Local development · Next task 1.1**
+**Active milestone — local engine and shooting range · Next task 1.1**
 
-Build an original tactical co-op FPS in Rust and Bevy. Capture the patience, tension and freedom of approach of the first Ghost Recon. Give the squad time to study the ground, choose a route and change its mind when a patrol appears. Reuse existing technology and compatible assets wherever that gets us to a convincing playable mission sooner.
+Build an original tactical FPS in Rust and Bevy. The first Ghost Recon is the reference for deliberate movement, atmosphere and readable terrain. The first playable should answer one question: **when I aim and fire, can I explain exactly where the shot landed and why?**
 
-[Original discussion](https://chatgpt.com/c/6b2a2942-d94c-83eb-bf02-2246a3562d28) · [Local product spec](plans/first-contact/spec.md) · [AI development rules](AGENTS.md)
+[Original discussion](https://chatgpt.com/c/6b2a2942-d94c-83eb-bf02-2246a3562d28) · [AI development rules](AGENTS.md)
 
-## What the first mission should feel like
+## Stage 1 — A local shooting range
 
-From a wooded ridge, the squad can see an old relay station on the edge of a village. The road is quick and exposed. A shallow stream winds through the trees and conceals the approach, but the banks block the view of a moving patrol. Players can split up, wait or change course. Once the first shot breaks the quiet, they must decide whether to press on or regroup.
+Launch directly into a small outdoor range on the development machine. Walk, crouch, aim down sights, shoot, reload and reset in seconds. One player, one rifle, one map. Run the simulation in-process and offline. Save networking for stage 2. Missions, enemy AI and co-op objectives stay outside both stages.
 
-**Proposed objective:** recover a field recorder and carry it to extraction. A downed carrier leaves it where a teammate can recover it. Everyone gets one life. Extraction with the recorder wins. Losing the whole squad ends the attempt. This premise gives us a way to test cooperation, navigation and shared mission state in a single outing.
+### Phase 1 — Establish the engine loop
 
-Start with four players on a dedicated Linux server, then test six on roughly 1 km² of rolling woodland and village terrain. The objective, setting details and scale are working proposals. Leave the tactical map, squad commands, extra missions and progression for later.
+The local [Chenzhui template](references/chenzhui-fps-template) at 157e8d1 pins Bevy 0.18.0, Lightyear 0.26.3 and Avian 0.5.0. [Noob Tube](references/noob-tube) at e191d4d declares Bevy 0.19.1 with a Git patch, Lightyear 0.29 and Avian 0.7. Its workspace declares AGPL-3.0-or-later. Keep the dependency sets separate during comparison. The manifests have been inspected. Runtime behavior remains unverified.
+
+Use the references to assess controller and collision code reuse. Start with a compatible Bevy and Avian pair, pin the resolved versions and record the choice. Prefer the smallest working setup that can run locally without a server. Keep input, fixed-step simulation and presentation separate. Simulation owns ammunition, weapon timing and hit results. The view and audio consume those results.
+
+| Task | Work | Pass condition | Needs | State |
+| --- | --- | --- | --- | --- |
+| 1.1 | Launch a window with a lit floor, scale markers, mouse look and keyboard movement. Document the local run command. | A clean build opens directly into the scene. Losing focus releases the mouse and clears held inputs. | — | TODO |
+| 1.2 | Add a colliding player body, gravity, crouch, slopes and a first-person camera. | Walk a measured path at two frame caps. Speed stays consistent, walls stop the body and a low ceiling prevents standing. | 1.1 | TODO |
+
+### Phase 2 — Build the first test map
+
+Start with simple geometry at one metre per world unit. Keep a flat calibration lane beside a rough woodland lane. Mark distances from the firing line. Put contrasting target boards in front of a solid backstop so a miss leaves a visible mark. Keep target positions and lighting repeatable between runs.
+
+| Task | Work | Pass condition | Needs | State |
+| --- | --- | --- | --- | --- |
+| 2.1 | Place boards at 10, 25, 50 and 100 m as initial test distances. Add a reset action. | Distances match world coordinates. Reset restores the same position, orientation and target state without relaunching. | 1.2 | TODO |
+| 2.2 | Add a low wall, doorway, tree trunk, grassy bank and elevated target. Provide a toggle for collider outlines. | Check from standing and crouched views that solid surfaces align with their collision shapes. Grass leaves the shot path clear. | 2.1 | TODO |
+
+### Phase 3 — Make every shot accountable
+
+Start with a semi-automatic rifle and instantaneous hitscan. Disable random spread and recoil for calibration. Resolve the intended aim point from the centre of the view, then check the path from the muzzle to that point for nearer obstructions. Exclude the shooter. Prevent the muzzle from passing through solid cover. Use the first solid impact for both the target response and the visible mark. Treat projectile travel, drop and penetration as later design decisions.
+
+| Task | Work | Pass condition | Needs | State |
+| --- | --- | --- | --- | --- |
+| 3.1 | Add hip fire, sight alignment, trigger handling, magazine and reload. | One valid press produces one shot and consumes one round. Holding the trigger, firing empty or firing during reload adds no shots. Reset restores ammunition. | 2.2 | TODO |
+| 3.2 | Resolve collisions and show a toggleable last-shot view with aim point, muzzle path, hit object, distance and impact. | Centre and edge hits, near misses, backstop hits and blocked shots pass the checks below. Reset clears marks and diagnostics. | 3.1 | TODO |
+| 3.3 | Add shot sound, impact cues, recoil and recovery. Keep a calibration toggle. | Recoil affects subsequent aim consistently. Each shot produces one report and the visible impact agrees with the recorded result. | 3.2 | TODO |
+
+### Phase 4 — Validate feel and visual clarity
+
+| Task | Work | Pass condition | Needs | State |
+| --- | --- | --- | --- | --- |
+| 4.1 | Dress the woodland lane using the asset direction below. Keep the calibration lane intact. | Compare the three views and repeat the cover tests after dressing. Record any mismatch between visible and physical surfaces. | 3.3 | TODO |
+| 4.2 | Run the full range checklist on the local machine. Record hardware, frame caps, frame times, shot results and feedback on aim and recoil. | Explain every discrepancy, fix reproducible errors and rerun. Review the feel with Sjuul before starting networking. | 4.1 | TODO |
+
+### Range checklist
+
+1. **Precision.** With recoil and spread disabled, fire five aimed shots at each board centre from the marked line. Each group should overlap at the intended point. Repeat just inside and outside each edge. Misses should reach the backstop.
+2. **Cover.** Aim over the low wall while the muzzle is obstructed. The wall must take the hit. Step clear and repeat. Check the doorway edge, tree trunk and elevated target from both stances.
+3. **Timing.** Repeat the same trigger sequence at two sustainable frame caps. Compare shot counts, ammunition, reload duration and impact positions. Check a quick click between simulation ticks and a held trigger across reload.
+4. **Feel.** Enable recoil, hide diagnostics and move between lanes. Check that the sights settle predictably, footsteps match the surface and the player can distinguish a hit from a miss. Record subjective feedback separately from collision failures.
 
 ## How the scene should look and sound
 
-Aim for **grounded, moderately detailed realism**. Avoid a faceted low-poly look. High polygon counts carry no extra value on their own. Spend detail where the player sees it most often, especially hands, equipment, doorways, tree trunks and the outline of a moving soldier. Use smooth contours, natural proportions and believable material response. Avoid retro pixel effects and exaggerated wear.
+Aim for **grounded, moderately detailed realism**. Avoid a faceted low-poly look. High polygon counts carry no extra value on their own. Spend detail where the player sees it most often, especially hands, equipment, doorways, tree trunks and the silhouette of a target. Use smooth contours, natural proportions and believable material response. Avoid retro pixel effects and exaggerated wear.
 
-Build one small stretch of the actual mission first. A damp track crosses a stand of pines, passes a broken plaster wall and ends at a brick relay building. Use overcast daylight, muted greens, cool grey stone and weathered red tile. A rusty antenna gives players a landmark from the ridge. Keep the same sky, exposure and scale while comparing assets.
+Build one short section of the test range first. A damp track crosses a stand of pines, passes a broken plaster wall and ends at a brick relay building. Use overcast daylight, muted greens, cool grey stone and weathered red tile. A rusty antenna gives players a landmark from the ridge. Keep the same sky, exposure and scale while comparing assets.
 
 | Layer | First combination to try | Acceptance check |
 | --- | --- | --- |
 | Ground and forest | Sample [Poly Haven](https://polyhaven.com/) soil, rock and bark with one consistent family of pine, birch, fern and grass models. Blend leaf litter into the track. | Roots meet the ground, foliage holds up in motion and distant tree changes preserve the skyline. |
-| Village | Build simple original modular walls, roofs and openings in Blender. Try [PanelkaPack](https://kureca.itch.io/panelka-pack) surfaces on concrete outbuildings and selected [FPS Buildings](https://github.com/petroulacl/fps-buildings-env-kit) props where they match. | Doors fit the soldier, brick sizes agree across buildings and the village looks lived in without repeated stains. |
-| People and equipment | Start with one realistically proportioned soldier, one shared skeleton and a rifle. Test [Mixamo](https://www.mixamo.com/) movement against the rig. Fit first-person hands and third-person poses together. | Boots plant on the slope, hands follow the weapon and crouching changes both silhouette and exposure. |
-| Sound | Combine a quiet wind bed, local tree movement, gravel and leaf footsteps, and a distinct indoor room tone. | A teammate can hear the change from track to forest and locate another player by sound. |
+| Range building | Build simple original modular walls, roofs and openings in Blender. Try [PanelkaPack](https://kureca.itch.io/panelka-pack) surfaces on concrete outbuildings and selected [FPS Buildings](https://github.com/petroulacl/fps-buildings-env-kit) props where they match. | The doorway fits the player and its visible edges match the collider. |
+| Hands and rifle | Fit one pair of first-person hands to the rifle. Defer the full character rig to multiplayer. | Hands follow the weapon during reload and sights stay aligned while crouching. |
+| Sound | Combine a quiet wind bed, local tree movement, gravel and leaf footsteps, and a distinct indoor room tone. | Footsteps change with the surface and shots sound distinct from distant impacts. |
 
 These are candidates awaiting in-engine review. For every sample, record source URL, author, license, attribution, modification and redistribution terms before inclusion. Keep restricted originals outside Git. Prefer an original replacement when rights or visual fit are unclear. Normalize models in Blender to metres, align pivots and texture density, and export GLB with consistent roughness and normal maps. Use separate collision shapes. Keep older PSX packs out of the default set.
 
-Capture the same three views after each art pass, at arm’s length, across the track and from the ridge. Compare them side by side and walk the route in motion. Check material consistency, camouflage, shadow transitions and whether a change in foliage detail reveals a hidden player. Get Sjuul’s visual review before extending this set across the map.
+Capture the same three views after each art pass, at arm’s length, across the track and from the firing line. Compare them side by side and walk the route in motion. Check material consistency, camouflage, shadow transitions and whether a change in foliage detail changes the apparent edge of cover. Get Sjuul’s visual review before expanding the asset set.
 
-## Build sequence
+## Stage 2 — Multiplayer networking on the same range
 
-Each row ends in an observable result. Work down the dependency column. Asset sampling can start alongside the network trial. Once the first client runs, the art scene and gameplay can advance independently until phase 4.
+Start after the local range passes phase 4. Keep the same rifle, map and shot checks so differences can be traced to networking. Evaluate Lightyear against the pinned engine versions here.
 
-### Phase 1 — Pick a playable foundation
+| Task | Work | Pass condition | Needs | State |
+| --- | --- | --- | --- | --- |
+| 5.1 | Run the simulation on a headless Linux server and connect two clients. | Both players see each other move, crouch, leave and rejoin. The server runs without a GPU. | 4.2 | TODO |
+| 5.2 | Add client prediction, reconciliation and remote interpolation. Give the server authority over ammo, timing and hits. | Repeat the range checks with two clients. Match shot IDs across server and clients. Both see the same final impacts, including blocked shots. | 5.1 | TODO |
+| 5.3 | Repeat with measured latency, jitter and packet loss, then four clients. | Record corrections and shot acknowledgement times. Verify no duplicate shots, permanent divergence or stale impacts after reconnect. | 5.2 | TODO |
 
-The local [Chenzhui template](references/chenzhui-fps-template) at 157e8d1 pins Bevy 0.18.0, Lightyear 0.26.3 and Avian 0.5.0. [Noob Tube](references/noob-tube) at e191d4d declares Bevy 0.19.1 with a Git patch, Lightyear 0.29 and Avian 0.7. Its workspace declares AGPL-3.0-or-later. Keep the dependency sets separate during comparison. The manifests have been inspected. Runtime behavior remains unverified.
+## Handoff
 
-| Task | Work and completion evidence | Needs | State |
-| --- | --- | --- | --- |
-| 1.1 | Check code and asset terms independently. Run each candidate on Linux without a server GPU. Record commands, revisions, blockers and what four clients see when moving together. | — | TODO |
-| 1.2 | Repeat with delay and packet loss, a small outdoor scene and one replicated moving NPC. Compare corrections, missing features and adaptation cost. Choose one supported dependency set and document why. If neither fits, start from the smallest working Bevy example. | 1.1 | TODO |
-| 1.3 | Bring up our own local client and server using the chosen foundation. From a clean checkout, two clients can join, walk, disconnect and rejoin. Record the launch commands. | 1.2 | TODO |
-
-### Phase 2 — Prove the visual direction
-
-| Task | Work and completion evidence | Needs | State |
-| --- | --- | --- | --- |
-| 2.1 | Gather a small licensed sample for each layer above. Assemble the track, wall, soldier and building in Blender. Verify scale against a doorway and export the scene. | — | TODO |
-| 2.2 | Walk through the scene in Bevy. Capture the three comparison views and a moving pass with sound. Record which assets to keep, replace or adjust after review. | 1.3, 2.1 | TODO |
-
-### Phase 3 — Make one encounter worth replaying
-
-| Task | Work and completion evidence | Needs | State |
-| --- | --- | --- | --- |
-| 3.1 | Add walking, crouching, aiming, firing and reloading with one weapon. Use server decisions for hits and life state. Two clients agree on cover, ammunition and casualties during a delayed connection. | 1.3 | TODO |
-| 3.2 | Give one patrol a route, sight and hearing, a last known position and a return to patrol. Demonstrate an unnoticed approach, a sound investigation and loss of contact behind a wall. | 3.1 | TODO |
-| 3.3 | Implement pickup, drop, extraction, defeat and restart. Test simultaneous pickup, carrier disconnect and squad wipe. Four clients agree on a single result and restart with a fresh objective. | 3.2 | TODO |
-
-### Phase 4 — Turn the encounter into a mission
-
-| Task | Work and completion evidence | Needs | State |
-| --- | --- | --- | --- |
-| 4.1 | Join the ridge, stream and village in a playable terrain blockout. Run four players down each route. Record where they make different decisions and revise any route that offers no useful tradeoff. | 3.3 | TODO |
-| 4.2 | Extend the reviewed art set across the terrain. Align cover, navigation, lighting and audio. Walk both paths at standing and crouched height and check that patrols respect the same solid cover as players. | 2.2, 4.1 | TODO |
-| 4.3 | Add briefing, objective feedback, spectator view for eliminated players and debrief. A new group can join, finish and restart from the game UI without developer commands. | 4.2 | TODO |
-
-### Phase 5 — Validate a full squad session
-
-| Task | Work and completion evidence | Needs | State |
-| --- | --- | --- | --- |
-| 5.1 | Play full missions with four and six clients on a headless Linux server, then repeat under measured latency and loss. Save outcomes for victory, defeat, disconnect and restart. Reproduce and fix any state divergence. | 4.3 | TODO |
-| 5.2 | Profile the forest, village and longest sightline on agreed hardware. Record frame times, memory, server tick time and network traffic. Tune foliage instancing, LOD and shadows against the same route and visual captures. | 5.1 | TODO |
-| 5.3 | Rebuild from clean local Git, follow the recorded setup and run a complete session. Record remaining defects and ask playtesters which route they chose, what gave them away and whether they understood the result. | 5.2 | TODO |
-
-## Engineering decisions and handoff
-
-The server owns AI, hits, mission state and player life. Clients handle input, prediction, rendering, UI and sound. Share movement rules and protocol types. Load objectives, patrols and spawns from RON so mission edits can be tested without recompiling. Keep the server independent of rendering assets.
-
-Use local main with one buildable commit per completed task. Keep the original clones under references/ for comparison. Record the chosen foundation after 1.2, the approved asset combination after 2.2 and target hardware before 5.2. The handoff for each task includes the commit, run command, observed result, known gaps and next task. Keep all work local until Sjuul authorizes publishing.
+Use local main and keep the reference clones outside project history. Record each completed task’s commit, run command, observed result and remaining gaps. Only move to the next stage when its prerequisite has been demonstrated. Future mission design can use the proven multiplayer range as a starting point.
