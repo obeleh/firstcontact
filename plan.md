@@ -1,6 +1,6 @@
 # Operation First Contact
 
-**Active milestone — local engine and shooting range · Playable build c57fd9c · Playtest pending**
+**Stage 2 implemented · Local multiplayer build d194866 · Player feedback pending**
 
 Build an original tactical FPS in Rust and Bevy. The first Ghost Recon is the reference for deliberate movement, atmosphere and readable terrain. The first playable should answer one question: **when I aim and fire, can I explain exactly where the shot landed and why?**
 
@@ -22,7 +22,7 @@ Claude reviewed the implementation. Follow-up fixes covered near misses, moving 
 
 ## Stage 1 — A local shooting range
 
-Launch directly into a small outdoor range on the development machine. Walk, crouch, aim down sights, shoot, reload and reset in seconds. One player, one rifle, one map. Run the simulation in-process and offline. Save networking for stage 2. Missions, enemy AI and co-op objectives stay outside both stages.
+Launch directly into a small outdoor range on the development machine. Walk, crouch, aim down sights, shoot, reload and reset in seconds. One player, one rifle, one map. Run the simulation in-process and offline. Use the separate multiplayer mode for stage 2. Missions, enemy AI and co-op objectives stay outside both stages.
 
 ### Phase 1 — Establish the engine loop
 
@@ -87,13 +87,35 @@ Capture the same three views after each art pass, at arm’s length, across the 
 
 ## Stage 2 — Multiplayer networking on the same range
 
-Start after the local range passes phase 4. Keep the same rifle, map and shot checks so differences can be traced to networking. Evaluate Lightyear against the pinned engine versions here.
+The same range runs in-process offline or on a 64 Hz authoritative server. The reference template pins Lightyear 0.26.3 for Bevy 0.18. We chose ordered TCP messages for this four-player LAN prototype to reuse the existing fixed-step simulation. A delayed TCP packet can stall later snapshots. Both sides should use the same build. The protocol is intended for trusted local play.
+
+From the project directory, start one server and run the client command in each separate terminal. Both commands default to 127.0.0.1:4762. For the first build on a fresh machine, let Cargo download dependencies.
+
+```sh
+cargo run --locked --no-default-features -- --server
+cargo run --locked -- --connect
+```
+
+For LAN use, pass the server's LAN address and port after each flag. Close the client and run the connect command again for a fresh session. The server holds up to four slots. Online play disables the local reset shortcut. Remote players are simple visual avatars. They do not take damage. Launch without arguments for the offline range.
+
+### Verification on 22 December 2026
+
+Two rendered Mac clients joined the headless Linux server and observed movement, crouching and identical shots. Four scripted clients using the real prediction and socket code ran separate clean and impaired trials. Each trial produced 24 shots and 96 matching impact records, including 20 observations of blocked shots. Every client ended with 14 rounds before the reconnect check. The replacement joined with 20 rounds and no past shots.
+
+| Server egress | Median shot acknowledgement | p95 | Maximum |
+| --- | --- | --- | --- |
+| Local baseline | 17.2 ms | 32.1 ms | 32.3 ms |
+| 35 ms delay, 8 ms jitter, 2% configured loss | 59.7 ms | 90.5 ms | 137.7 ms |
+
+Linux netem recorded 40 additional drops in the final impaired trial. Across 2,036 correction samples in that trial the median was zero. The 4 m maximum occurred on replacement at the spawn point. All four clients settled within 1 mm. Eight automated tests pass on both macOS and headless Linux. Temporary input drivers were removed. Claude reviewed prediction, catch-up and sound. Local firing feedback is immediate, and the server confirms the final impact at its simulation tick. Moving targets can shift while the input travels.
+
+### Milestones
 
 | Task | Work | Pass condition | Needs | State |
 | --- | --- | --- | --- | --- |
-| 5.1 | Run the simulation on a headless Linux server and connect two clients. | Both players see each other move, crouch, leave and rejoin. The server runs without a GPU. | 4.2 | TODO |
-| 5.2 | Add client prediction, reconciliation and remote interpolation. Give the server authority over ammo, timing and hits. | Repeat the range checks with two clients. Match shot IDs across server and clients. Both see the same final impacts, including blocked shots. | 5.1 | TODO |
-| 5.3 | Repeat with measured latency, jitter and packet loss, then four clients. | Record corrections and shot acknowledgement times. Verify no duplicate shots, permanent divergence or stale impacts after reconnect. | 5.2 | TODO |
+| 5.1 | Run the simulation on a headless Linux server and connect two clients. | Both players see each other move, crouch, leave and rejoin. The server runs without a GPU. | 4.2 | DONE |
+| 5.2 | Add client prediction, reconciliation and remote interpolation. Give the server authority over ammo, timing and hits. | Repeat the range checks with two clients. Match shot IDs across server and clients. Both see the same final impacts, including blocked shots. | 5.1 | DONE |
+| 5.3 | Repeat with measured latency, jitter and packet loss, then four clients. | Record corrections and shot acknowledgement times. Verify no duplicate shots, permanent divergence or stale impacts after reconnect. | 5.2 | DONE |
 
 ## Handoff
 
