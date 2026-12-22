@@ -415,7 +415,7 @@ impl Player {
     }
     pub fn peek(&mut self, map: &Range, direction: i8, dt: f32) {
         let reach = if self.height < 1. {
-            0.16
+            0.21
         } else if self.height < 1.6 {
             0.35
         } else {
@@ -813,6 +813,13 @@ mod tests {
             p.peek(&map, 0, 1. / 64.);
         }
         assert_eq!(p.lean, 0.);
+        p.height = 0.55;
+        for direction in [-1, 1] {
+            for _ in 0..40 {
+                p.peek(&map, direction, 1. / 64.);
+            }
+            assert_eq!(p.lean, direction as f32 * 0.21);
+        }
         p.height = 1.25;
         p.feet = vec3(5.7, 0., -4.);
         p.peek(&map, 1, 0.2);
