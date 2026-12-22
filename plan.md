@@ -6,6 +6,10 @@ Build an original tactical FPS in Rust and Bevy. The first Ghost Recon is the re
 
 [Original discussion](https://chatgpt.com/c/6b2a2942-d94c-83eb-bf02-2246a3562d28) · [AI development rules](AGENTS.md)
 
+## Licensing direction
+
+First Contact is a noncommercial game. Include noncommercial assets in the shortlist when their terms cover our intended use. Record permission for modification, packaging with the game and sharing source files separately. Record any attribution requirements. Check the terms of code and artwork independently.
+
 ## Local playtest
 
 Run `cargo run --locked --offline` from the project root on this Mac. Click once to capture the mouse. WASD moves, Shift crouches, right mouse aims, left mouse fires, R reloads, C toggles recoil, F inspects collisions and shot data, T resets and Escape releases the mouse. Walk right to reach the wall and doorway.
