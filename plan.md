@@ -148,8 +148,9 @@ Two rendered clients recorded all four server-confirmed moving plate hits at ide
 | 5.4 | Publish desktop previews and Linux server images. | Check download contents and connect to a container. | 5.3 | IN PROGRESS |
 | 5.5 | Host the lobby and range. | Local Mac client joined and left, stale listing expired. Hosted client joined via TCP 30762 and fired. GET /v1/servers showed 1/4. | 5.3 | DONE |
 | 5.6 | Smooth local and remote movement. | Tested interpolation and reconnect to VPS. | 5.3 | DONE |
-| 5.7 | Update installed previews and sync assets with Git. | Test staging and recovery on a disposable install. | 5.4 | TODO |
+| 5.7 | Update installed previews and sync assets with Git. | Staged Git assets match 45 source files. Verify downloaded archives on both desktop systems. | 5.4 | IN PROGRESS |
 | 5.8 | Binary UDP gameplay with TCP fallback. | Compare walk and shot delay with loss and verify on Linux. | 5.6 | IN PROGRESS |
+| 5.9 | Add reliable text chat. | Two local clients received ordered text over TCP while UDP remained active. Verify keyboard interaction manually. | 5.8 | DONE |
 
 ## Handoff
 

@@ -163,7 +163,11 @@ struct Snapshot {
     others: Vec<Pose>,
     events: Vec<Event>,
 }
+#[path = "chat.rs"]
+pub mod chat;
 struct Peer {
+    throttle: chat::Throttle,
+    message: Option<String>,
     catch_up: bool,
     credit: u8,
     route: transport::Route,
@@ -198,10 +202,17 @@ impl Peer {
     fn step(&mut self, map: &Range) -> io::Result<Option<Shot>> {
         self.idle_ticks = self.idle_ticks.saturating_add(1);
         for _ in 0..16 {
-            let Some(batch) = self.wire.receive::<transport::Batch>(2048)? else {
+            let Some(request) = self.wire.receive::<transport::Request>(2048)? else {
                 break;
             };
-            self.enqueue(batch.inputs)?;
+            match request {
+                transport::Request::Inputs(batch) => self.enqueue(batch.inputs)?,
+                transport::Request::Chat(text) => {
+                    if self.player.health.hp > 0 && self.throttle.accept(&text, Instant::now()) {
+                        self.message = Some(text.trim().to_owned());
+                    }
+                }
+            }
         }
         // For short gaps the client keeps predicting. Only spend time the server
         // actually missed, at most two extra movement steps. Stop before action edges.
@@ -327,6 +338,17 @@ pub fn serve(address: &str) -> io::Result<()> {
                 false
             }
         });
+        let messages: Vec<_> = peers
+            .iter_mut()
+            .filter_map(|peer| {
+                peer.message
+                    .take()
+                    .map(|text| transport::Reply::Chat(peer.id, text))
+            })
+            .collect();
+        if !messages.is_empty() {
+            peers.retain_mut(|peer| messages.iter().all(|msg| peer.wire.send(msg).is_ok()));
+        }
         // Resolve after all movement so the order of connected peers cannot shift hitboxes.
         for event in &mut events {
             let targets = peers
@@ -377,6 +399,8 @@ pub fn serve(address: &str) -> io::Result<()> {
                 let player = spawn(slot);
                 if let Ok(wire) = Wire::new(socket) {
                     peers.push(Peer {
+                        throttle: default(),
+                        message: None,
                         catch_up,
                         credit: 0,
                         route: transport::Route::new()?,
@@ -448,6 +472,14 @@ mod prediction {
                 ack_ms: 0.,
                 error: None,
             })
+        }
+        pub fn say(&mut self, text: String) {
+            if let Err(e) = self.wire.send(&transport::Request::Chat(text)) {
+                self.error = Some(e.to_string());
+            }
+        }
+        pub fn messages(&self, open: bool) -> impl Iterator<Item = &str> {
+            self.channel.log.lines(open)
         }
         pub fn udp(&self) -> bool {
             self.channel.active()
@@ -563,6 +595,8 @@ mod tests {
         let _sender = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let wire = Wire::new(listener.accept().unwrap().0).unwrap();
         let mut peer = Peer {
+            throttle: default(),
+            message: None,
             catch_up: true,
             credit: 0,
             queue: default(),

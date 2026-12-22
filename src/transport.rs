@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const VERSION: &[u8] = b"FC01";
+const VERSION: &[u8] = b"FC02";
 const MTU: usize = 1200;
 type Token = [u8; 16];
 
@@ -36,7 +36,14 @@ pub(super) struct Batch {
 }
 
 #[derive(Serialize, Deserialize)]
+pub(super) enum Request {
+    Inputs(Batch),
+    Chat(String),
+}
+
+#[derive(Serialize, Deserialize)]
 pub(super) enum Reply {
+    Chat(u64, String),
     Challenge(Token),
     Frame(Box<Snapshot>),
 }
@@ -115,6 +122,7 @@ pub(super) struct Channel {
     proof: Token,
     seen: Option<Instant>,
     pub received: u64,
+    pub log: super::chat::Log,
 }
 
 #[cfg(feature = "client")]
@@ -146,9 +154,13 @@ impl Channel {
             let Some(reply) = wire.receive::<Reply>(32768)? else {
                 break;
             };
-            if let Reply::Frame(state) = reply {
-                self.key = state.key;
-                frames.push(*state);
+            match reply {
+                Reply::Chat(id, text) => self.log.push(id, text),
+                Reply::Challenge(_) => (),
+                Reply::Frame(state) => {
+                    self.key = state.key;
+                    frames.push(*state);
+                }
             }
         }
         if let Some(socket) = &self.socket {
@@ -187,7 +199,7 @@ impl Channel {
         }
         if !self.active() || seq % 16 == 0 || pending.len() > 10 {
             batch.inputs = pending.iter().take(16).map(|p| p.0).collect();
-            wire.send(&batch)
+            wire.send(&Request::Inputs(batch))
         } else {
             wire.flush()
         }

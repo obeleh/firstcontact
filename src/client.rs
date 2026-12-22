@@ -30,6 +30,9 @@ impl Stance {
 }
 #[derive(Resource, Default)]
 struct Controls {
+    draft: Option<String>,
+    throttle: net::chat::Throttle,
+    waiting: bool,
     view: crate::playback::View,
     active: bool,
     movement: Vec2,
@@ -168,7 +171,9 @@ impl Impact {
 pub fn run(link: Option<net::Client>) {
     let mut app = App::new();
     if let Some(link) = link {
-        app.insert_resource(link);
+        app.insert_resource(link)
+            .add_systems(Startup, chat_label)
+            .add_systems(Update, chat_display);
     }
     app.insert_resource(ClearColor(scene::color(0xc3ced0)))
         .insert_resource(GlobalAmbientLight {
@@ -219,8 +224,55 @@ pub fn run(link: Option<net::Client>) {
         )
         .run();
 }
+#[derive(Component)]
+struct ChatLabel;
+
+fn chat_label(mut commands: Commands) {
+    commands.spawn((
+        ChatLabel,
+        Text::new(""),
+        TextFont {
+            font_size: 16.,
+            ..default()
+        },
+        Node {
+            position_type: PositionType::Absolute,
+            top: px(14),
+            left: px(18),
+            max_width: percent(42.),
+            padding: UiRect::axes(px(8), px(5)),
+            ..default()
+        },
+        BackgroundColor(Color::srgba(0.04, 0.06, 0.05, 0.76)),
+    ));
+}
+
+fn chat_display(
+    link: Res<net::Client>,
+    c: Res<Controls>,
+    mut label: Single<&mut Text, With<ChatLabel>>,
+) {
+    let mut lines: Vec<_> = link.messages(c.draft.is_some()).collect();
+    let prompt;
+    if let Some(text) = &c.draft {
+        prompt = format!(
+            "> {text}_  {}",
+            if c.waiting {
+                "Wait a second and retry"
+            } else {
+                "Enter sends • Esc cancels"
+            }
+        );
+        lines.push(&prompt);
+    } else {
+        lines.push("Enter • Chat");
+    }
+    label.0 = lines.join("\n");
+}
+
 fn input(
-    link: Option<ResMut<net::Client>>,
+    mut keyboard: MessageReader<bevy::input::keyboard::KeyboardInput>,
+    mut link: Option<ResMut<net::Client>>,
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
     motion: Res<AccumulatedMouseMotion>,
@@ -232,7 +284,7 @@ fn input(
 ) {
     use KeyCode::*;
     let offline = link.is_none();
-    if let Some(mut session) = link.filter(|session| session.error.is_some()) {
+    if let Some(session) = link.as_mut().filter(|session| session.error.is_some()) {
         cursor.visible = true;
         cursor.grab_mode = CursorGrabMode::None;
         *c = default();
@@ -240,6 +292,59 @@ fn input(
         session.reconnect(window.focused && keys.just_pressed(KeyCode::Enter));
         return;
     }
+    if !window.focused || p.health.hp == 0 {
+        c.draft = None;
+    }
+    if let Some(session) = link.as_mut()
+        && c.active
+        && window.focused
+        && p.health.hp > 0
+        && (c.draft.is_some() || keys.just_pressed(Enter))
+    {
+        c.fire = false;
+        c.held = false;
+        c.reload = false;
+        c.jump = false;
+        c.aim = false;
+        c.movement = Vec2::ZERO;
+        c.peek = 0;
+        p.jog = false;
+        if keys.just_pressed(Escape) {
+            c.draft = None;
+        } else if let Some(mut draft) = c.draft.take() {
+            for event in keyboard.read().filter(|e| e.state.is_pressed()) {
+                if event.key_code == Backspace {
+                    draft.pop();
+                } else if event.key_code != Enter
+                    && let Some(text) = &event.text
+                {
+                    let room = net::chat::LIMIT - draft.chars().count();
+                    draft.extend(
+                        text.chars()
+                            .filter(|ch| net::chat::printable(*ch))
+                            .take(room),
+                    );
+                }
+            }
+            if keys.just_pressed(Enter) {
+                if draft.trim().is_empty() {
+                    return;
+                }
+                if c.throttle.accept(&draft, std::time::Instant::now()) {
+                    session.say(draft);
+                    return;
+                }
+                c.waiting = true;
+            }
+            c.draft = Some(draft);
+        } else {
+            c.waiting = false;
+            c.draft = Some(String::new());
+        }
+        keyboard.clear();
+        return;
+    }
+    keyboard.clear();
     if !window.focused || keys.just_pressed(Escape) {
         cursor.visible = true;
         cursor.grab_mode = CursorGrabMode::None;

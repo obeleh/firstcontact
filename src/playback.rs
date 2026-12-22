@@ -12,7 +12,12 @@ pub struct View {
 impl View {
     pub fn step(&mut self, before: Vec3, correction: Vec3, reset: bool) {
         let start = before + self.offset;
-        self.offset = (self.offset - correction) * (-DT / 0.065).exp();
+        // Preserve the predicted path. Ease ordinary corrections at a bounded
+        // speed, with faster convergence if the camera gets far from the body.
+        self.offset -= correction;
+        let error = self.offset.length();
+        let speed = 0.32 + (error - 0.12).max(0.) * 10.;
+        self.offset -= (self.offset * (1. - (-DT / 0.065).exp())).clamp_length_max(speed * DT);
         if reset || self.offset.length() > 0.35 {
             *self = Self::default();
         } else {

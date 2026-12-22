@@ -21,3 +21,11 @@ Each server needs a separate random bearer token registered with the lobby opera
 The Linux companion shares the server network namespace and sends a one-byte player count (ASCII 0–4) to POST /v1/announce every ten seconds with Authorization set to Bearer followed by its token. Use HTTPS outside the cluster. Counts approximate occupancy from established connections. Entries expire after 45 seconds. The directory runs as a single in-memory replica.
 
 The deploy folder targets K3s with Traefik. Apply the namespace, provision both Secrets, then substitute immutable commit tags for GAME_TAG and LOBBY_TAG before applying the remaining manifests.
+
+Press Enter while alive to open range chat, Enter to send, or Escape to cancel. Messages go to every player on that server via TCP. The limit is 120 characters and one message per second.
+
+## Updating
+
+Close the game first. From the extracted preview folder run `./first-contact --update` on macOS or `.\first-contact.exe --update` on Windows. The updater verifies the SHA-256 digest published by GitHub, then replaces the executable, assets and README. It keeps the old files in a timestamped backup directory. To roll back, close the game and move those files back into the installation directory. Remove old backups when you no longer need them.
+
+Use `--update-assets` instead to refresh only the assets from the latest published preview commit. This requires Git. It caches repository objects in .first-contact-git and restores the assets directory from the tagged revision. Local asset edits are moved into the backup. Use the complete update if the network version or game code changed. Ordinary launches work offline.
