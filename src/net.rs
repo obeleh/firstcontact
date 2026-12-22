@@ -10,6 +10,8 @@ use std::{
 
 pub const DT: f32 = 1. / 64.;
 const TICK: Duration = Duration::from_nanos(15_625_000);
+#[path = "transport.rs"]
+mod transport;
 const LIMIT: usize = 256 * 1024;
 
 // TCP preserves input order and delivers every shot once per connection.
@@ -34,15 +36,18 @@ impl Wire {
     fn receive<T: DeserializeOwned>(&mut self, max: usize) -> io::Result<Option<T>> {
         let mut buf = [0; 8192];
         loop {
-            if let Some(end) = self.input.iter().position(|b| *b == b'\n') {
-                if end > max {
-                    return Err(io::Error::other("oversize message"));
+            if self.input.len() >= 2 {
+                let size = u16::from_be_bytes([self.input[0], self.input[1]]) as usize;
+                if size > max {
+                    return Err(io::Error::other("oversize frame"));
                 }
-                let item = serde_json::from_slice(&self.input[..end])?;
-                self.input.drain(..=end);
-                return Ok(Some(item));
+                if self.input.len() >= size + 2 {
+                    let item = transport::decode(&self.input[2..size + 2])?;
+                    self.input.drain(..size + 2);
+                    return Ok(Some(item));
+                }
             }
-            if self.input.len() > max || self.last_read.elapsed() > Duration::from_secs(8) {
+            if self.input.len() > max + 2 || self.last_read.elapsed() > Duration::from_secs(8) {
                 return Err(io::Error::other("invalid or stalled connection"));
             }
             match self.socket.read(&mut buf) {
@@ -57,8 +62,13 @@ impl Wire {
         }
     }
     fn send(&mut self, item: &impl Serialize) -> io::Result<()> {
-        serde_json::to_writer(&mut self.output, item)?;
-        self.output.push(b'\n');
+        let data = transport::encode(item)?;
+        let len = u16::try_from(data.len()).map_err(io::Error::other)?;
+        self.output.extend(len.to_be_bytes());
+        self.output.extend(data);
+        self.flush()
+    }
+    fn flush(&mut self) -> io::Result<()> {
         if self.output.len() > LIMIT {
             return Err(io::Error::other("send backlog"));
         }
@@ -144,6 +154,7 @@ pub struct Pose {
 }
 #[derive(Serialize, Deserialize)]
 struct Snapshot {
+    key: [u8; 16],
     targets: [Health; 4],
     tick: u64,
     id: u64,
@@ -153,6 +164,10 @@ struct Snapshot {
     events: Vec<Event>,
 }
 struct Peer {
+    catch_up: bool,
+    credit: u8,
+    route: transport::Route,
+    queue: std::collections::BTreeMap<u64, Input>,
     wire: Wire,
     id: u64,
     slot: usize,
@@ -162,23 +177,62 @@ struct Peer {
     idle_ticks: u16,
 }
 impl Peer {
-    fn step(&mut self, map: &Range) -> io::Result<Option<Shot>> {
-        self.idle_ticks = self.idle_ticks.saturating_add(1);
-        // Coalesce stale movement after a stall. Stop at each trigger or
-        // reload or jump edge so only one action can consume a server tick.
-        for _ in 0..32 {
-            let Some(cmd) = self.wire.receive::<Input>(1024)? else {
-                break;
-            };
-            self.idle_ticks = 0;
-            if cmd.seq != self.ack + 1
+    fn enqueue(&mut self, commands: Vec<Input>) -> io::Result<()> {
+        for cmd in commands {
+            if cmd.seq <= self.ack {
+                continue;
+            }
+            if cmd.seq - self.ack > 256
                 || !cmd.movement.is_finite()
                 || cmd.movement.abs().max_element() > 1.
                 || !cmd.yaw.is_finite()
                 || !cmd.pitch.is_finite()
+                || !(-1..=1).contains(&cmd.peek)
             {
                 return Err(io::Error::other("invalid input"));
             }
+            self.queue.entry(cmd.seq).or_insert(cmd);
+        }
+        Ok(())
+    }
+    fn step(&mut self, map: &Range) -> io::Result<Option<Shot>> {
+        self.idle_ticks = self.idle_ticks.saturating_add(1);
+        for _ in 0..16 {
+            let Some(batch) = self.wire.receive::<transport::Batch>(2048)? else {
+                break;
+            };
+            self.enqueue(batch.inputs)?;
+        }
+        // For short gaps the client keeps predicting. Only spend time the server
+        // actually missed, at most two extra movement steps. Stop before action edges.
+        if self.catch_up {
+            if !self.queue.contains_key(&(self.ack + 1)) && self.credit < 2 {
+                self.credit += 1;
+                return Ok(None);
+            }
+            while self.credit > 0 && self.queue.contains_key(&(self.ack + 2)) {
+                let Some(cmd) = self.queue.get(&(self.ack + 1)) else {
+                    break;
+                };
+                if cmd.fire || cmd.reload || cmd.jump || cmd.respawn {
+                    break;
+                }
+                let cmd = self.queue.remove(&(self.ack + 1)).unwrap();
+                self.ack = cmd.seq;
+                self.credit -= 1;
+                cmd.apply(&mut self.player, map);
+            }
+            if self.queue.contains_key(&(self.ack + 1)) {
+                self.credit = 0;
+            }
+        }
+        // Preserve one simulation step per command through small network bursts.
+        // Bound catch-up after a stall without consuming two edges on one tick.
+        for _ in 0..32 {
+            let Some(cmd) = self.queue.remove(&(self.ack + 1)) else {
+                break;
+            };
+            self.idle_ticks = 0;
             self.ack = cmd.seq;
             self.held = cmd;
             if cmd.fire || cmd.reload || cmd.jump || cmd.respawn {
@@ -212,7 +266,10 @@ fn spawn(slot: usize) -> Player {
 pub fn serve(address: &str) -> io::Result<()> {
     let listener = TcpListener::bind(address)?;
     listener.set_nonblocking(true)?;
+    let udp = transport::bind(listener.local_addr()?).ok();
+    println!("UDP enabled: {}", udp.is_some());
     let mut map = Range::layout();
+    let catch_up = std::env::var_os("FC_DISABLE_CATCH_UP").is_none();
     let mut peers = Vec::<Peer>::new();
     let mut waiting = None;
     let mut next = Instant::now();
@@ -227,6 +284,30 @@ pub fn serve(address: &str) -> io::Result<()> {
         tick += 1;
         map.move_plate(tick as f32 * DT);
         let mut events = vec![];
+        if let Some(socket) = &udp {
+            let mut buf = [0; 1201];
+            for _ in 0..64 {
+                let Ok((n, addr)) = socket.recv_from(&mut buf) else {
+                    break;
+                };
+                if n > 1200 {
+                    continue;
+                }
+                let Ok(batch) = transport::decode::<transport::Batch>(&buf[..n]) else {
+                    continue;
+                };
+                if let Some(peer) = peers.iter_mut().find(|p| p.route.key == batch.key)
+                    && peer
+                        .wire
+                        .socket
+                        .peer_addr()
+                        .is_ok_and(|a| a.ip() == addr.ip())
+                    && peer.route.accept(socket, addr, &batch)
+                {
+                    let _ = peer.enqueue(batch.inputs);
+                }
+            }
+        }
         peers.retain_mut(|peer| match peer.step(&map) {
             Ok(shot) => {
                 if let Some(shot) = shot {
@@ -273,6 +354,7 @@ pub fn serve(address: &str) -> io::Result<()> {
             .collect();
         peers.retain_mut(|p| {
             let state = Snapshot {
+                key: p.route.key,
                 targets: map.2,
                 tick,
                 id: p.id,
@@ -281,7 +363,7 @@ pub fn serve(address: &str) -> io::Result<()> {
                 others: poses.iter().copied().filter(|v| v.id != p.id).collect(),
                 events: events.clone(),
             };
-            p.wire.send(&state).is_ok()
+            p.route.send(udp.as_ref(), &mut p.wire, state).is_ok()
         });
         // Let a retiring connection release its slot before admitting its replacement.
         if waiting.is_none() {
@@ -295,6 +377,10 @@ pub fn serve(address: &str) -> io::Result<()> {
                 let player = spawn(slot);
                 if let Ok(wire) = Wire::new(socket) {
                     peers.push(Peer {
+                        catch_up,
+                        credit: 0,
+                        route: transport::Route::new()?,
+                        queue: default(),
                         wire,
                         id,
                         slot,
@@ -320,6 +406,8 @@ mod prediction {
     use std::collections::VecDeque;
     #[derive(Resource)]
     pub struct Client {
+        channel: transport::Channel,
+        authoritative_tick: u64,
         wire: Wire,
         address: String,
         retry: Option<std::thread::JoinHandle<io::Result<Self>>>,
@@ -339,8 +427,11 @@ mod prediction {
     }
     impl Client {
         pub fn connect(address: &str) -> io::Result<Self> {
+            let stream = TcpStream::connect(address)?;
             Ok(Self {
-                wire: Wire::new(TcpStream::connect(address)?)?,
+                channel: transport::Channel::open(stream.peer_addr()?),
+                authoritative_tick: 0,
+                wire: Wire::new(stream)?,
                 address: address.into(),
                 retry: None,
                 id: 0,
@@ -357,6 +448,9 @@ mod prediction {
                 ack_ms: 0.,
                 error: None,
             })
+        }
+        pub fn udp(&self) -> bool {
+            self.channel.active()
         }
         pub fn retrying(&self) -> bool {
             self.retry.is_some()
@@ -383,7 +477,7 @@ mod prediction {
             let mut events = vec![];
             self.shift = Vec3::ZERO;
             let mut latest = None;
-            while let Some(mut state) = self.wire.receive::<Snapshot>(32768)? {
+            for mut state in self.channel.frames(&mut self.wire)? {
                 self.id = state.id;
                 for mut event in state.events.drain(..) {
                     event.tick = state.tick;
@@ -411,6 +505,10 @@ mod prediction {
                     );
                     events.push(event);
                 }
+                if state.tick <= self.authoritative_tick {
+                    continue;
+                }
+                self.authoritative_tick = state.tick;
                 self.playback.push(state.tick, state.others.clone());
                 latest = Some(state);
             }
@@ -438,8 +536,8 @@ mod prediction {
             }
             self.seq += 1;
             cmd.seq = self.seq;
-            self.wire.send(&cmd)?;
             self.pending.push_back((cmd, Instant::now()));
+            self.channel.send(&mut self.wire, &self.pending)?;
             self.tick += 1;
             map.move_plate(self.tick as f32 * DT);
             let last = p.last;
@@ -463,20 +561,12 @@ mod tests {
     fn buffered_trigger_edges_are_single_use_and_replays_are_rejected() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let _sender = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-        let mut wire = Wire::new(listener.accept().unwrap().0).unwrap();
-        for (seq, fire) in [(1, false), (2, true), (3, true), (3, true)] {
-            serde_json::to_writer(
-                &mut wire.input,
-                &Input {
-                    seq,
-                    fire,
-                    ..default()
-                },
-            )
-            .unwrap();
-            wire.input.push(b'\n');
-        }
+        let wire = Wire::new(listener.accept().unwrap().0).unwrap();
         let mut peer = Peer {
+            catch_up: true,
+            credit: 0,
+            queue: default(),
+            route: transport::Route::new().unwrap(),
             wire,
             id: 1,
             slot: 0,
@@ -486,6 +576,16 @@ mod tests {
             idle_ticks: 0,
         };
         let map = Range::layout();
+        assert!(peer.step(&map).unwrap().is_none());
+        assert_eq!(peer.credit, 1);
+        for (seq, fire) in [(2, true), (1, false), (3, true), (3, true)] {
+            peer.enqueue(vec![Input {
+                seq,
+                fire,
+                ..default()
+            }])
+            .unwrap();
+        }
         assert!(peer.step(&map).unwrap().is_some());
         assert_eq!((peer.ack, peer.player.ammo), (2, 19));
         assert!(peer.held.pitch > 0.);
@@ -494,7 +594,14 @@ mod tests {
         // The second edge is consumed, but the rifle is still cycling.
         assert!(peer.step(&map).unwrap().is_none());
         assert_eq!((peer.ack, peer.player.ammo), (3, 19));
-        assert!(peer.step(&map).is_err());
+        peer.enqueue(vec![Input {
+            seq: 3,
+            fire: true,
+            ..default()
+        }])
+        .unwrap();
+        assert!(peer.step(&map).unwrap().is_none());
+        assert_eq!(peer.ack, 3);
         assert_eq!(peer.player.ammo, 19);
     }
 }

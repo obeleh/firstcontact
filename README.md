@@ -8,13 +8,13 @@ To join a server, run `./first-contact --connect HOST:4762` or `.\first-contact.
 
 ## Linux server
 
-Run `docker run --rm -p 4762:4762 ghcr.io/obeleh/firstcontact:latest` on amd64 or arm64. The server listens on TCP 4762. Use the full Git commit in place of latest to pin a build.
+Run `docker run --rm -p 4762:4762 -p 4762:4762/udp ghcr.io/obeleh/firstcontact:latest` on amd64 or arm64. The server listens on TCP and UDP 4762. Use the full Git commit in place of latest to pin a build.
 
 To build the image locally on Linux, run `cargo build --locked --release --no-default-features` then `docker build -f Dockerfile target/release`.
 
 ## Multiplayer preview
 
-Run `./first-contact --connect firstcontact.kubemaster.com:30762` to join the hosted range. The [lobby](https://firstcontact.kubemaster.com/v1/servers) returns a JSON list of active servers. Gameplay uses plain TCP and has no account authentication.
+Run `./first-contact --connect firstcontact.kubemaster.com:30762` to join the hosted range. The [lobby](https://firstcontact.kubemaster.com/v1/servers) returns a JSON list of active servers. Gameplay uses binary UDP inputs and snapshots with TCP session setup, reliable shot confirmations and fallback. Gameplay is unencrypted and has no account authentication.
 
 Each server needs a separate random bearer token registered with the lobby operator. The lobby reads REGISTRY as an array of objects with name, address and token from the server-registry Secret (key registry). The game pod reads only its own range-key Secret (key token). Use at least 32 random bytes per token. Never commit these Secrets.
 

@@ -18,11 +18,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: macos-15, target: macos-arm64 }
-          - { os: macos-15-intel, target: macos-x64 }
+          - { os: macos-15-intel, target: macos-arm64, triple: aarch64-apple-darwin }
+          - { os: macos-15-intel, target: macos-x64, triple: x86_64-apple-darwin }
           - { os: windows-2025, target: windows-x64 }
-          - { os: ubuntu-24.04, target: linux-amd64 }
-          - { os: ubuntu-24.04-arm, target: linux-arm64 }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -30,18 +28,16 @@ jobs:
           persist-credentials: false
       - run: rustup default stable
       - uses: Swatinem/rust-cache@v2.9.3
-      - if: runner.os == 'Linux'
-        run: |
-          cargo test --locked --release --no-default-features
-          cargo build --locked --release --no-default-features
-          mkdir dist
-          cp target/release/first-contact Dockerfile dist/
-      - if: runner.os != 'Linux'
+        with:
+          key: ${{ matrix.target }}
+      - if: runner.os == 'Windows'
         run: cargo build --release --locked
       - if: runner.os == 'macOS'
         run: |
           mkdir dist
-          cp target/release/first-contact .
+          rustup target add ${{ matrix.triple }}
+          cargo build --release --locked --target ${{ matrix.triple }}
+          cp target/${{ matrix.triple }}/release/first-contact .
           codesign --force --sign - first-contact
           zip -qr dist/first-contact-${{ matrix.target }}.zip first-contact assets README.md
       - if: runner.os == 'Windows'
@@ -59,7 +55,6 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: write
-      packages: write
     env:
       GH_TOKEN: ${{ github.token }}
       IMAGE: ghcr.io/obeleh/firstcontact
@@ -72,22 +67,9 @@ jobs:
             unzip -Z1 "$zip" | grep -Fx assets/CREDITS.md
             unzip -Z1 "$zip" | grep -Fx assets/fir.glb
           done
-      - name: Publish Linux server
-        run: |
-          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          docker buildx create --use
-          for arch in amd64 arm64; do
-            docker buildx build --platform linux/$arch --push \
-              --label org.opencontainers.image.source="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
-              --label org.opencontainers.image.revision="$GITHUB_SHA" \
-              -t "$IMAGE:$GITHUB_SHA-$arch" linux-$arch
-          done
-          docker run -d --name range -p 127.0.0.1:4762:4762 "$IMAGE:$GITHUB_SHA-amd64"
-          timeout 10 bash -c 'read -r line < /dev/tcp/127.0.0.1/4762 && jq -e . <<< "$line" >/dev/null'
-          docker buildx imagetools create -t "$IMAGE:$GITHUB_SHA" -t "$IMAGE:latest" \
-            "$IMAGE:$GITHUB_SHA-amd64" "$IMAGE:$GITHUB_SHA-arm64"
       - name: Publish desktop preview
         run: |
+          if gh release view "preview-$GITHUB_SHA" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then exit 0; fi
           gh release create "preview-$GITHUB_SHA" */*.zip --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" --prerelease --title "First Contact preview ${GITHUB_SHA:0:8}" \
             --notes "Extract the full archive before starting the game. Linux server image: $IMAGE:$GITHUB_SHA"

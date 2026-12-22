@@ -16,3 +16,8 @@ spec:
       targetPort: game-tcp
       nodePort: 30762
       protocol: TCP
+    - name: game-udp
+      port: 4762
+      targetPort: 4762
+      nodePort: 30762
+      protocol: UDP

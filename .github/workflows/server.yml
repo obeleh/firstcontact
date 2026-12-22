@@ -1,0 +1,69 @@
+name: Linux range
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: range-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, target: linux-amd64 }
+          - { os: ubuntu-24.04-arm, target: linux-arm64 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup default stable
+      - uses: Swatinem/rust-cache@v2.9.3
+      - run: |
+          cargo test --locked --release --no-default-features
+          cargo build --locked --release --no-default-features
+          mkdir dist
+          cp target/release/first-contact Dockerfile dist/
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.target }}
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      packages: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      IMAGE: ghcr.io/obeleh/firstcontact
+    steps:
+      - uses: actions/download-artifact@v8
+      - name: Publish Linux server
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker buildx create --use
+          for arch in amd64 arm64; do
+            docker buildx build --platform linux/$arch --push \
+              --label org.opencontainers.image.source="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+              --label org.opencontainers.image.revision="$GITHUB_SHA" \
+              -t "$IMAGE:$GITHUB_SHA-$arch" linux-$arch
+          done
+          docker run -d --name range -p 127.0.0.1:4762:4762 "$IMAGE:$GITHUB_SHA-amd64"
+          python3 - <<'PY'
+          import socket
+          with socket.create_connection(('127.0.0.1',4762),5) as conn:
+              data=conn.makefile('rb').read(6)
+              assert len(data)==6 and data[2:]==b'FC01'
+          PY
+          docker buildx imagetools create -t "$IMAGE:$GITHUB_SHA" -t "$IMAGE:latest" \
+            "$IMAGE:$GITHUB_SHA-amd64" "$IMAGE:$GITHUB_SHA-arm64"

@@ -124,3 +124,80 @@ mod tests {
         assert_eq!(buffer.sample(2.)[0].feet.x, 8. * DT);
     }
 }
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires a running range at RANGE_TEST_ADDR"]
+fn measure_walk() {
+    use crate::{
+        net::{Client, Input},
+        sim::{Player, Range},
+    };
+    use std::time::{Duration, Instant};
+    let mut link = Client::connect(&std::env::var("RANGE_TEST_ADDR").unwrap()).unwrap();
+    let mut player = Player::default();
+    let mut map = Range::layout();
+    let mut view = View::default();
+    let mut last = Vec3::ZERO;
+    let mut errors = Vec::new();
+    let mut corrections = Vec::new();
+    let start = Instant::now();
+    let mut shots = vec![];
+    for tick in 0..832 {
+        let target = start + Duration::from_secs_f32(tick as f32 * DT);
+        std::thread::sleep(target.saturating_duration_since(Instant::now()));
+        let movement = match tick / 128 {
+            0 => Vec2::ZERO,
+            1 | 5 => Vec2::NEG_Y,
+            2 | 6 => Vec2::Y,
+            3 => Vec2::X,
+            _ => Vec2::NEG_X,
+        };
+        let before = player.eye();
+        let events = link
+            .update(
+                Input {
+                    movement,
+                    fire: std::env::var_os("RANGE_TEST_FIRE").is_some() && tick % 48 == 32,
+                    calibration: true,
+                    ..default()
+                },
+                &mut player,
+                &mut map,
+            )
+            .unwrap();
+        for event in events {
+            if event.shooter == link.id {
+                shots.push((tick + 1 - event.seq) as f32 * DT * 1000.);
+            }
+        }
+        view.step(before, link.shift, false);
+        for f in [0., 0.5] {
+            let eye = view.eye(player.eye(), f);
+            if tick >= 128 && tick % 128 >= 32 {
+                errors.push(
+                    ((eye - last) - vec3(movement.x, 0., movement.y) * 3.8 * DT / 2.).length()
+                        * 1000.,
+                );
+                corrections.push(link.correction * 1000.);
+            }
+            last = eye;
+        }
+    }
+    println!("Shot confirmations (ms): {shots:?}");
+    println!("UDP active: {}", link.udp());
+    for (name, mut samples) in [
+        ("frame travel error", errors),
+        ("reconciliation", corrections),
+    ] {
+        samples.sort_by(f32::total_cmp);
+        let n = samples.len();
+        println!(
+            "{name} n={n} median={:.3} p95={:.3} p99={:.3} max={:.3} mm",
+            samples[n / 2],
+            samples[n * 95 / 100],
+            samples[n * 99 / 100],
+            samples[n - 1]
+        );
+    }
+}

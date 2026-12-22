@@ -147,8 +147,9 @@ Two rendered clients recorded all four server-confirmed moving plate hits at ide
 | 5.3 | Repeat with measured latency, jitter and packet loss, then four clients. | Record corrections and shot acknowledgement times. Verify no duplicate shots, permanent divergence or stale impacts after reconnect. | 5.2 | DONE |
 | 5.4 | Publish desktop previews and Linux server images. | Check download contents and connect to a container. | 5.3 | IN PROGRESS |
 | 5.5 | Host the lobby and range. | Local Mac client joined and left, stale listing expired. Hosted client joined via TCP 30762 and fired. GET /v1/servers showed 1/4. | 5.3 | DONE |
-| 5.6 | Smooth local and remote movement. | Test delayed snapshots and abrupt corrections. | 5.3 | IN PROGRESS |
+| 5.6 | Smooth local and remote movement. | Tested interpolation and reconnect to VPS. | 5.3 | DONE |
 | 5.7 | Update installed previews and sync assets with Git. | Test staging and recovery on a disposable install. | 5.4 | TODO |
+| 5.8 | Binary UDP gameplay with TCP fallback. | Compare walk and shot delay with loss and verify on Linux. | 5.6 | IN PROGRESS |
 
 ## Handoff
 

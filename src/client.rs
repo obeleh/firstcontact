@@ -631,8 +631,9 @@ fn display(
             hud.0 = " Joining range… ".into();
         } else {
             hud.0.push_str(&format!(
-                "\n  P{}  |  {} online  |  shot #{}  |  ack {:.0} ms  |  correction {:.3} m",
+                "\n  P{} {}  |  {} online  |  shot #{}  |  ack {:.0} ms  |  correction {:.3} m",
                 link.id,
+                if link.udp() { "UDP" } else { "TCP" },
                 link.others.len() + 1,
                 link.last_event,
                 link.ack_ms,
