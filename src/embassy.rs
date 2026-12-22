@@ -1938,6 +1938,79 @@ pub fn decorate(
             );
         }
     }
+    // Sedan and taxi trim follows the existing body and glass dimensions.
+    let sedan_paint = mat(materials, 0x303438, 0.38, 0.32);
+    let taxi_paint = mat(materials, 0xcf9d34, 0.43, 0.27);
+    let silver_trim = mat(materials, 0x777e81, 0.42, 0.65);
+    for (x, z, half_length, cabin, paint) in [
+        (-14., 3.4, 2.15, 2.4, &sedan_paint),
+        (6., 3.2, 2.05, 2.3, &taxi_paint),
+    ] {
+        let mut trim = |material: &Handle<StandardMaterial>, offset: Vec3, size: Vec3| {
+            spawn(
+                commands,
+                &cube,
+                material,
+                vec3(x, 0., z) + offset,
+                size,
+                Quat::IDENTITY,
+            );
+        };
+        trim(paint, vec3(0., 1.396, 0.), vec3(cabin + 0.04, 0.06, 1.64));
+        for side in [-1., 1.] {
+            trim(
+                paint,
+                vec3(0., 0.875, side * 0.815),
+                vec3(cabin, 0.09, 0.07),
+            );
+            for pillar in [-1., 0., 1.] {
+                trim(
+                    paint,
+                    vec3(pillar * (cabin / 2. - 0.025), 1.13, side * 0.805),
+                    vec3(0.08, 0.48, 0.04),
+                );
+            }
+            trim(
+                &iron,
+                vec3(0., 0.48, side * 0.854),
+                vec3(0.018, 0.68, 0.014),
+            );
+            for door in [-0.86, 0.31] {
+                trim(
+                    &silver_trim,
+                    vec3(door, 0.72, side * 0.867),
+                    vec3(0.19, 0.035, 0.035),
+                );
+            }
+            trim(&iron, vec3(0., 0.22, side * 0.854), vec3(1.75, 0.09, 0.04));
+            trim(
+                &iron,
+                vec3(side * (half_length + 0.025), 0.27, 0.),
+                vec3(0.12, 0.18, 1.66),
+            );
+        }
+        trim(
+            &iron,
+            vec3(half_length + 0.018, 0.59, 0.),
+            vec3(0.045, 0.23, 0.74),
+        );
+        for y in [0.52, 0.59, 0.66] {
+            trim(
+                &silver_trim,
+                vec3(half_length + 0.046, y, 0.),
+                vec3(0.02, 0.018, 0.68),
+            );
+        }
+        trim(
+            &paper_cream,
+            vec3(-half_length - 0.018, 0.56, 0.),
+            vec3(0.042, 0.14, 0.32),
+        );
+        if x > 0. {
+            trim(&iron, vec3(0., 1.44, 0.), vec3(0.41, 0.055, 0.62));
+            trim(paint, vec3(0., 1.51, 0.), vec3(0.34, 0.13, 0.54));
+        }
+    }
     // Delivery truck extras.
     for sign in [-1.0_f32, 1.0] {
         spawn(
