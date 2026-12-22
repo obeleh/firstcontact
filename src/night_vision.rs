@@ -190,7 +190,12 @@ pub fn update(
         overlay.1 .0 = Color::srgba(0.62, 1.0, 0.70, nvg.overlay_alpha());
         badge.display = Display::Flex;
     } else {
-        ambient.brightness = NORMAL_AMBIENT_BRIGHTNESS;
+        ambient.brightness = map
+            .5
+            .environment
+            .as_ref()
+            .and_then(|environment| environment.ambient_brightness)
+            .unwrap_or(NORMAL_AMBIENT_BRIGHTNESS);
         ambient.color = scene::color(NORMAL_AMBIENT_COLOR);
         viewport.color = Color::WHITE;
         overlay.0.display = Display::None;
@@ -305,6 +310,18 @@ mod tests {
 
         // Initially OFF -> normal vision.
         app.update();
+        let normal_ambient = app
+            .world()
+            .resource::<Range>()
+            .5
+            .environment
+            .as_ref()
+            .and_then(|environment| environment.ambient_brightness)
+            .expect("Embassy configures its normal ambient light");
+        assert_eq!(
+            app.world().resource::<GlobalAmbientLight>().brightness,
+            normal_ambient
+        );
         assert_eq!(
             app.world_mut()
                 .query_filtered::<&bevy::camera::Exposure, With<Camera3d>>()
@@ -353,6 +370,10 @@ mod tests {
         // Toggle OFF -> exact normal vision restored.
         app.world_mut().resource_mut::<NightVision>().toggle(0.18);
         app.update();
+        assert_eq!(
+            app.world().resource::<GlobalAmbientLight>().brightness,
+            normal_ambient
+        );
         assert_eq!(
             app.world_mut()
                 .query_filtered::<&bevy::camera::Exposure, With<Camera3d>>()
