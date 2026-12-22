@@ -1,0 +1,80 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: firstcontact
+  namespace: firstcontact
+  labels:
+    app.kubernetes.io/name: firstcontact
+    app.kubernetes.io/component: game-server
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: firstcontact
+      app.kubernetes.io/component: game-server
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: firstcontact
+        app.kubernetes.io/component: game-server
+    spec:
+      serviceAccountName: firstcontact
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 20
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: announce
+          image: ghcr.io/obeleh/firstcontact-lobby:LOBBY_TAG
+          args: ["announce"]
+          env:
+            - {name: LOBBY_URL, value: "http://lobby:8080/v1/announce"}
+            - name: ANNOUNCE_TOKEN
+              valueFrom:
+                secretKeyRef: {name: range-key, key: token}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          resources:
+            limits: {cpu: 100m, memory: 64Mi}
+        - name: firstcontact
+          image: ghcr.io/obeleh/firstcontact:GAME_TAG
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: game-tcp
+              containerPort: 4762
+              protocol: TCP
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "1"
+              memory: "512Mi"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            medium: Memory
+            sizeLimit: 32Mi

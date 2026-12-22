@@ -1,0 +1,72 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+  namespace: firstcontact
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+    - Egress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-dns-egress
+  namespace: firstcontact
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: firstcontact
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-game-ingress
+  namespace: firstcontact
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: firstcontact
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: 4762
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: announcements, namespace: firstcontact}
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: firstcontact}
+  egress:
+    - to:
+        - podSelector:
+            matchLabels: {app: lobby}
+      ports: [{port: 8080}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: directory, namespace: firstcontact}
+spec:
+  podSelector:
+    matchLabels: {app: lobby}
+  ingress:
+    - ports: [{port: 8080}]

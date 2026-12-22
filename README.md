@@ -11,3 +11,13 @@ To join a server, run `./first-contact --connect HOST:4762` or `.\first-contact.
 Run `docker run --rm -p 4762:4762 ghcr.io/obeleh/firstcontact:latest` on amd64 or arm64. The server listens on TCP 4762. Use the full Git commit in place of latest to pin a build.
 
 To build the image locally on Linux, run `cargo build --locked --release --no-default-features` then `docker build -f Dockerfile target/release`.
+
+## Multiplayer preview
+
+Run `./first-contact --connect firstcontact.kubemaster.com:30762` to join the hosted range. The [lobby](https://firstcontact.kubemaster.com/v1/servers) returns a JSON list of active servers. Gameplay uses plain TCP and has no account authentication.
+
+Each server needs a separate random bearer token registered with the lobby operator. The lobby reads REGISTRY as an array of objects with name, address and token from the server-registry Secret (key registry). The game pod reads only its own range-key Secret (key token). Use at least 32 random bytes per token. Never commit these Secrets.
+
+The Linux companion shares the server network namespace and sends a one-byte player count (ASCII 0–4) to POST /v1/announce every ten seconds with Authorization set to Bearer followed by its token. Use HTTPS outside the cluster. Counts approximate occupancy from established connections. Entries expire after 45 seconds. The directory runs as a single in-memory replica.
+
+The deploy folder targets K3s with Traefik. Apply the namespace, provision both Secrets, then substitute immutable commit tags for GAME_TAG and LOBBY_TAG before applying the remaining manifests.
