@@ -158,6 +158,7 @@ Two rendered clients recorded all four server-confirmed moving plate hits at ide
 | 5.14 | PostgreSQL accounts and email verification. | CI tested redemption, replay rejection, login and logout. Verified live PostgreSQL TLS and SMTP login. No external email sent. | 5.13 | DONE |
 | 5.15 | Join from the web or copy an OS-specific command. | Test listed destinations and platform changes. | 5.12 | IN PROGRESS |
 | 5.16 | Increase prone peek reach to 21 cm. | Check both directions and cover clipping. | 5.1 | IN PROGRESS |
+| 5.17 | Preserve the lobby origin for account requests. | Check browser POST origin and rejection of foreign origins. | 5.14 | IN PROGRESS |
 
 ## Handoff
 

@@ -19,7 +19,7 @@ let sessionVersion = 0;
 let pending;
 
 async function accountRequest(path, body, signal) {
-  const options = {signal, cache: 'no-store', redirect: 'error', mode: 'same-origin'};
+  const options = {signal, cache: 'no-store', redirect: 'error', mode: 'same-origin', referrerPolicy: 'same-origin'};
   if (body) Object.assign(options, {
     method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)
   });

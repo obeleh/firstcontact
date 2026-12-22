@@ -119,7 +119,7 @@ def route(request):
                                    (session,)).fetchone()
         return respond(request, 200, {"email": row[0] if row else None})
     if request.headers.get("Origin") != ORIGIN or request.headers.get_content_type() != "application/json":
-        return respond(request, 403, {"error": "Use the First Contact lobby."})
+        return respond(request, 403, {"error": "Open https://firstcontact.kubemaster.com/ directly in your browser and retry. Your browser blocked site verification."})
     length = int(request.headers.get("Content-Length", "0"))
     if request.headers.get("Transfer-Encoding") or not 1 <= length <= 4096:
         return respond(request, 400, {"error": "Invalid request."})
