@@ -1,0 +1,151 @@
+//! Standalone offline CLI for converting source maps into First Contact's
+//! versioned `.map.json` format (Issue #56).
+
+#[allow(dead_code)]
+#[path = "../embassy.rs"]
+mod embassy;
+#[allow(dead_code)]
+#[path = "../injury.rs"]
+mod injury;
+#[allow(dead_code)]
+#[path = "../sim.rs"]
+mod sim;
+#[path = "../map_convert.rs"]
+mod map_convert;
+
+use map_convert::{ConvertOptions, convert, inspect_source, parse_level};
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+const USAGE: &str = "\
+fc-map-convert — offline map converter for First Contact (schema v2)
+
+USAGE:
+    fc-map-convert --input <source-map> --output <destination.map.json> [OPTIONS]
+    fc-map-convert --input <source-map> --inspect
+
+OPTIONS:
+    -i, --input <PATH>           Source map file or directory (read-only)
+    -o, --output <PATH>          Destination .map.json file path
+        --id <range|embassy>     Override target First Contact level id
+        --scale <FLOAT>          Uniform coordinate scale multiplier (default: 1.0)
+        --yaw-offset-deg <FLOAT> Rotate map around Y axis in degrees (default: 0.0)
+        --force                  Allow overwriting an existing --output file
+        --dry-run                Convert and validate against #34 without writing output
+        --inspect                Inspect source path and companion files without converting
+    -h, --help                   Show this help text
+";
+
+fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Option<ConvertOptions>, String> {
+    let mut opts = ConvertOptions::default();
+    let mut iter = args.into_iter();
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "-h" | "--help" => return Ok(None),
+            "-i" | "--input" => {
+                let val = iter
+                    .next()
+                    .ok_or_else(|| format!("missing value for {arg}"))?;
+                opts.input = PathBuf::from(val);
+            }
+            "-o" | "--output" => {
+                let val = iter
+                    .next()
+                    .ok_or_else(|| format!("missing value for {arg}"))?;
+                opts.output = Some(PathBuf::from(val));
+            }
+            "--id" => {
+                let val = iter
+                    .next()
+                    .ok_or_else(|| "missing value for --id".to_owned())?;
+                opts.level_override = Some(parse_level(&val)?);
+            }
+            "--scale" => {
+                let val = iter
+                    .next()
+                    .ok_or_else(|| "missing value for --scale".to_owned())?;
+                opts.scale = val
+                    .parse::<f32>()
+                    .map_err(|_| format!("invalid --scale '{val}'"))?;
+            }
+            "--yaw-offset-deg" => {
+                let val = iter
+                    .next()
+                    .ok_or_else(|| "missing value for --yaw-offset-deg".to_owned())?;
+                opts.yaw_offset_deg = val
+                    .parse::<f32>()
+                    .map_err(|_| format!("invalid --yaw-offset-deg '{val}'"))?;
+            }
+            "--force" => opts.force = true,
+            "--dry-run" => opts.dry_run = true,
+            "--inspect" => opts.inspect = true,
+            other => return Err(format!("unknown argument '{other}' (try --help)")),
+        }
+    }
+    if opts.input.as_os_str().is_empty() {
+        return Err("missing required --input <source-map> (try --help)".to_owned());
+    }
+    Ok(Some(opts))
+}
+
+fn main() -> ExitCode {
+    let opts = match parse_args(std::env::args().skip(1)) {
+        Ok(Some(opts)) => opts,
+        Ok(None) => {
+            print!("{USAGE}");
+            return ExitCode::SUCCESS;
+        }
+        Err(err) => {
+            eprintln!("error: {err}");
+            return ExitCode::from(2);
+        }
+    };
+
+    if opts.inspect {
+        match inspect_source(&opts.input) {
+            Ok(report) => {
+                println!("source: {}", report.source_path.display());
+                println!("kind: {:?}", report.kind);
+                if !report.companions_found.is_empty() {
+                    println!("companions: {}", report.companions_found.join(", "));
+                }
+                if !report.missing_assets.is_empty() {
+                    println!("missing_assets: {}", report.missing_assets.join(", "));
+                }
+                for note in &report.notes {
+                    println!("note: {note}");
+                }
+                return ExitCode::SUCCESS;
+            }
+            Err(err) => {
+                eprintln!("inspect failed: {err}");
+                return ExitCode::from(1);
+            }
+        }
+    }
+
+    match convert(&opts) {
+        Ok(report) => {
+            println!(
+                "converted {:?} revision {} ({} spawns, {} solids, {} scenery){}",
+                report.level,
+                report.revision_short,
+                report.spawns,
+                report.solids,
+                report.scenery,
+                if report.wrote_output { "" } else { " [dry-run]" }
+            );
+            for w in &report.warnings {
+                eprintln!("warning: {w}");
+            }
+            for u in &report.unsupported {
+                eprintln!("unsupported: {u}");
+            }
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("conversion failed: {err}");
+            ExitCode::from(1)
+        }
+    }
+}

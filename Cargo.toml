@@ -3,6 +3,15 @@ name = "first-contact"
 version = "0.1.0"
 edition = "2024"
 
+[[bin]]
+name = "first-contact"
+path = "src/main.rs"
+
+[[bin]]
+name = "fc-map-convert"
+path = "src/bin/fc-map-convert.rs"
+test = false
+
 [features]
 default = ["client"]
 client = ["bevy/default", "bevy/jpeg", "avian3d/default"]

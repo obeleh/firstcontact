@@ -4,6 +4,8 @@ mod client;
 #[cfg(any(test, feature = "client"))]
 mod embassy;
 mod injury;
+#[cfg(test)]
+mod map_convert;
 mod net;
 #[cfg(feature = "client")]
 mod playback;
