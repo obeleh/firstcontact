@@ -1893,6 +1893,7 @@ mod tests {
         assert_eq!(left, [(2, u64::MAX - 2)]);
     }
 
+    #[cfg(feature = "client")]
     #[test]
     fn a_local_host_manages_bots_without_restarting_the_match() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1932,6 +1933,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "client")]
     #[test]
     fn server_reports_the_shot_then_the_landing_after_its_flight() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
