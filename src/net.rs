@@ -284,6 +284,31 @@ impl Game {
         self.phase = next;
         Some(next)
     }
+    /// Run an admin's `/match` action. Returns the new phase and what happened.
+    fn force(&mut self, text: &str, tick: u64) -> Result<(Phase, &'static str), String> {
+        let mut words = text.split_whitespace().skip(1);
+        let action = match (words.next(), words.next()) {
+            (Some(action), None) => action,
+            _ => return Err(MATCH_USAGE.into()),
+        };
+        let running = self.phase == Phase::Live;
+        let (next, done) = match action {
+            "start" if running => return Err("The match is running. Use /match restart.".into()),
+            "start" => (Phase::Live, "started the match"),
+            "restart" if running => (Phase::Live, "restarted the match"),
+            "end" if running || self.phase == Phase::Countdown => {
+                (Phase::Warmup, "ended the match")
+            }
+            "restart" | "end" => return Err("No match is running.".into()),
+            _ => return Err(MATCH_USAGE.into()),
+        };
+        if next == Phase::Live {
+            self.until = tick + MATCH_TICKS;
+            self.score = [0; 2];
+        }
+        self.phase = next;
+        Ok((next, done))
+    }
     fn state(&self, tick: u64) -> Match {
         let timed = matches!(self.phase, Phase::Countdown | Phase::Live | Phase::Over(_));
         Match {
@@ -341,6 +366,7 @@ fn smaller_team(members: impl Iterator<Item = (Team, bool)>, human: bool) -> Tea
     }
 }
 
+const MATCH_USAGE: &str = "Use /match start, /match restart or /match end.";
 const TEAM_USAGE: &str = "Use /team red, /team blue or /team auto.";
 
 /// Pick a side for a player. `humans` counts the players, bots excluded, on
@@ -1168,6 +1194,7 @@ pub(crate) fn serve_with_art(
             })
             .collect();
         for (sender, admin, name, text) in orders {
+            let mut follow_up = None;
             let result = if text.split_whitespace().next() == Some("/team") {
                 let mut humans = [0; 2];
                 for team in peers.iter().filter_map(|p| p.team) {
@@ -1188,6 +1215,19 @@ pub(crate) fn serve_with_art(
                         format!("joined {}", team.name())
                     }),
                 }
+            } else if text.split_whitespace().next() == Some("/match") {
+                match &mut game {
+                    None => Err("Match control needs a team server (--mode team).".into()),
+                    Some(_) if !admin => Err("Only server admins can control the match.".into()),
+                    Some(g) => g.force(&text, tick).map(|(phase, done)| {
+                        if phase == Phase::Live {
+                            start_match(&mut peers, &mut bots, &mut scores, &map, tick);
+                            rescore = true;
+                        }
+                        follow_up = Some(g.announcement());
+                        done.to_owned()
+                    }),
+                }
             } else if admin {
                 let taken = |slot| {
                     peers.iter().any(|p| p.slot == slot) || joining.iter().any(|j| j.slot == slot)
@@ -1200,8 +1240,11 @@ pub(crate) fn serve_with_art(
             match result {
                 Ok(done) => {
                     publish_bots(bots.len());
-                    let notice = transport::Reply::Notice(format!("{name} {done}."));
-                    peers.retain_mut(|p| p.wire.send(&notice).is_ok());
+                    let notices: Vec<_> = std::iter::once(format!("{name} {done}."))
+                        .chain(follow_up)
+                        .map(transport::Reply::Notice)
+                        .collect();
+                    peers.retain_mut(|p| notices.iter().all(|n| p.wire.send(n).is_ok()));
                 }
                 Err(e) => {
                     if let Some(p) = peers.iter_mut().find(|p| p.id == sender) {
@@ -1964,6 +2007,27 @@ mod tests {
         );
     }
     #[test]
+    fn admins_start_restart_and_end_a_match() {
+        let mut game = Game::default();
+        assert!(game.force("/match restart", 5).is_err());
+        assert!(game.force("/match end", 5).is_err());
+        assert!(game.force("/match stop", 5).is_err());
+        // Start from the warmup even though one team is still empty.
+        assert_eq!(
+            game.force("/match start", 5),
+            Ok((Phase::Live, "started the match"))
+        );
+        assert_eq!(game.state(5).seconds, (MATCH_TICKS / 64) as u32);
+        assert!(game.force("/match start", 6).is_err());
+        game.score = [7, 3];
+        assert_eq!(game.force("/match restart", 640).unwrap().0, Phase::Live);
+        assert_eq!((game.score, game.state(640).seconds), ([0, 0], 600));
+        assert_eq!(game.force("/match end", 700).unwrap().0, Phase::Warmup);
+        assert_eq!(game.advance(701, [1, 0]), None, "back to team selection");
+        game.advance(702, [1, 1]);
+        assert_eq!(game.force("/match end", 703).unwrap().0, Phase::Warmup);
+    }
+    #[test]
     fn players_pick_sides_without_stranding_a_team() {
         let members = |list: &[(Team, bool)]| smaller_team(list.iter().copied(), true);
         assert_eq!(members(&[]), Team::Red);
@@ -2511,6 +2575,52 @@ mod tests {
                 .lines(true)
                 .any(|l| l.text.contains("joined RED")),
         );
+    }
+
+    #[cfg(feature = "client")]
+    #[test]
+    fn a_local_admin_forces_the_match_through_its_phases() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            let _ = serve(listener, Level::Range, &[], true);
+        });
+        let mut client = Client::with_latency(&addr, 0).unwrap();
+        let (mut map, mut player) = client.world();
+        let mut phases = vec![];
+        // Chat allows one message a second.
+        for tick in 0..240 {
+            match tick {
+                16 => client.say("/match start".into()),
+                96 => client.say("/match restart".into()),
+                176 => client.say("/match end".into()),
+                _ => {}
+            }
+            client.update(default(), &mut player, &mut map).unwrap();
+            if let Some(game) = client.game()
+                && phases.last() != Some(&game.phase)
+            {
+                phases.push(game.phase);
+            }
+            std::thread::sleep(Duration::from_secs_f32(DT));
+        }
+        // Alone on red, so the warmup only ends when the admin starts it.
+        assert_eq!(phases, [Phase::Warmup, Phase::Live, Phase::Warmup]);
+        let notices: Vec<_> = client
+            .chat_log()
+            .lines(true)
+            .map(|l| l.text.clone())
+            .collect();
+        for done in [
+            "started the match.",
+            "restarted the match.",
+            "ended the match.",
+        ] {
+            assert!(
+                notices.iter().any(|n| n.ends_with(done)),
+                "{done} in {notices:?}"
+            );
+        }
     }
 
     #[cfg(feature = "client")]
