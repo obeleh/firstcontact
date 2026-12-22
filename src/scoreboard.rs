@@ -32,9 +32,12 @@ const TEXT_FAINT: Color = Color::srgb(0.38, 0.43, 0.40);
 const COL_K: f32 = 46.;
 const COL_D: f32 = 46.;
 const COL_KD: f32 = 60.;
+const COL_TEAM: f32 = 34.;
 
 #[derive(Component)]
 pub(super) struct Root;
+#[derive(Component)]
+pub(super) struct Title;
 #[derive(Component)]
 pub(super) struct Summary;
 #[derive(Component)]
@@ -80,7 +83,7 @@ pub(super) fn setup(mut commands: Commands) {
                 ..default()
             },))
                 .with_children(|head| {
-                    head.spawn(chip("/// DEATHMATCH", AMBER, 14.));
+                    head.spawn((Title, chip("/// DEATHMATCH", AMBER, 14.)));
                     head.spawn(Node {
                         flex_grow: 1.,
                         ..default()
@@ -141,10 +144,11 @@ pub(super) fn update(
     keys: Res<ButtonInput<KeyCode>>,
     window: Query<&Window>,
     mut commands: Commands,
-    mut drawn: Local<(u64, Vec<net::Score>)>,
+    mut drawn: Local<(u64, Vec<net::Score>, Option<[i32; 2]>)>,
     mut root: Query<&mut Node, (With<Root>, Without<Table>)>,
-    mut summary: Query<&mut Text, (With<Summary>, Without<Hint>)>,
-    mut hint: Query<&mut Text, (With<Hint>, Without<Summary>)>,
+    mut title: Query<&mut Text, (With<Title>, Without<Summary>, Without<Hint>)>,
+    mut summary: Query<&mut Text, (With<Summary>, Without<Hint>, Without<Title>)>,
+    mut hint: Query<&mut Text, (With<Hint>, Without<Summary>, Without<Title>)>,
     table_q: Query<(Entity, Option<&Children>), With<Table>>,
 ) {
     let Ok(mut root_node) = root.single_mut() else {
@@ -168,13 +172,25 @@ pub(super) fn update(
     }
     let link = session.unwrap();
     let scores = link.scores();
-    if drawn.0 == link.id && drawn.1 == scores {
+    let teams = link.game().map(|g| g.score);
+    if drawn.0 == link.id && drawn.1 == scores && drawn.2 == teams {
         return;
     }
-    *drawn = (link.id, scores.to_vec());
+    *drawn = (link.id, scores.to_vec(), teams);
     let alive = scores.iter().filter(|s| s.alive).count();
+    if let Ok(mut t) = title.single_mut() {
+        t.0 = if teams.is_some() {
+            "/// TEAM DEATHMATCH"
+        } else {
+            "/// DEATHMATCH"
+        }
+        .into();
+    }
     if let Ok(mut t) = summary.single_mut() {
-        t.0 = format!("{} alive  |  {} players", alive, scores.len());
+        t.0 = match teams {
+            Some([red, blue]) => format!("RED {red}  |  BLUE {blue}  |  {alive} alive"),
+            None => format!("{} alive  |  {} players", alive, scores.len()),
+        };
     }
     if let Ok(mut t) = hint.single_mut() {
         t.0 = if link.verified_name().is_some() {
@@ -237,6 +253,15 @@ pub(super) fn update(
                     ..default()
                 })
                 .with_children(|c| {
+                    if let Some(team) = s.team {
+                        c.spawn((
+                            chip(&team.name()[..3], super::match_hud::team_color(team), 11.),
+                            Node {
+                                width: px(COL_TEAM),
+                                ..default()
+                            },
+                        ));
+                    }
                     c.spawn(chip(&name, name_color, 13.));
                 });
                 for (value, width) in [

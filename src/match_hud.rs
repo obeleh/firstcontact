@@ -1,0 +1,174 @@
+//! Team match banner (#7, #11): the team score, the phase and its clock at the
+//! top centre. Hidden on free-for-all servers.
+
+use super::{hud_style, scene};
+use crate::net::{self, Match, Phase, Team};
+use bevy::prelude::*;
+
+pub const RED: u32 = 0xff6a55;
+pub const BLUE: u32 = 0x5aa8ff;
+
+pub fn team_color(team: Team) -> Color {
+    scene::color(match team {
+        Team::Red => RED,
+        Team::Blue => BLUE,
+    })
+}
+
+#[derive(Component)]
+pub(super) struct Banner;
+
+/// The spans in order: red score, separator, blue score, status line.
+#[derive(Component)]
+pub(super) struct Part(usize);
+
+pub(super) fn setup(mut commands: Commands) {
+    let font = |size: f32| TextFont {
+        font_size: size,
+        ..default()
+    };
+    commands
+        .spawn((
+            Banner,
+            Node {
+                position_type: PositionType::Absolute,
+                top: px(hud_style::MARGIN),
+                display: Display::None,
+                ..default()
+            },
+        ))
+        .with_children(|row| {
+            row.spawn((
+                Node {
+                    padding: UiRect::axes(px(hud_style::PAD_X), px(hud_style::PAD_Y)),
+                    ..default()
+                },
+                BackgroundColor(hud_style::PANEL_BG_SUBTLE),
+                hud_style::panel_outline(hud_style::BORDER_NORMAL),
+            ))
+            .with_children(|panel| {
+                panel
+                    .spawn((
+                        Text::default(),
+                        font(13.),
+                        TextLayout::new_with_justify(Justify::Center),
+                    ))
+                    .with_children(|text| {
+                        let parts = [
+                            (team_color(Team::Red), 22.),
+                            (scene::color(hud_style::TEXT_MUTED), 22.),
+                            (team_color(Team::Blue), 22.),
+                            (scene::color(hud_style::TEXT_PRIMARY), 13.),
+                        ];
+                        for (i, (color, size)) in parts.into_iter().enumerate() {
+                            text.spawn((
+                                Part(i),
+                                TextSpan::default(),
+                                font(size),
+                                TextColor(color),
+                            ));
+                        }
+                    });
+            });
+        });
+}
+
+fn clock(seconds: u32) -> String {
+    format!("{}:{:02}", seconds / 60, seconds % 60)
+}
+
+/// The line under the score.
+pub fn status(game: Match, mine: Option<Team>) -> String {
+    let side = mine.map_or(String::new(), |t| format!("  |  you are {}", t.name()));
+    match game.phase {
+        Phase::Warmup => {
+            format!("WARMUP  |  waiting for both teams{side}  |  /team red or /team blue")
+        }
+        Phase::Countdown => format!("Match starts in {}{side}", clock(game.seconds)),
+        Phase::Live => format!("{}  |  first to {}{side}", clock(game.seconds), game.limit),
+        Phase::Over(winner) => format!(
+            "{}  |  next match soon",
+            winner.map_or("DRAW".into(), |t| format!("{} WINS", t.name()))
+        ),
+    }
+}
+
+/// Centre the banner, but keep it clear of the chat panel, which may take
+/// the left 42% of a narrow window.
+fn banner_left(window: f32, banner: f32) -> f32 {
+    ((window - banner) / 2.).max(window * 0.42 + hud_style::MARGIN + 12.)
+}
+
+pub(super) fn update(
+    link: Option<Res<net::Client>>,
+    window: Query<&Window>,
+    mut banner: Query<(&mut Node, &ComputedNode), With<Banner>>,
+    mut parts: Query<(&Part, &mut TextSpan)>,
+) {
+    let Ok((mut node, size)) = banner.single_mut() else {
+        return;
+    };
+    if let Ok(window) = window.single() {
+        let width = size.size().x * size.inverse_scale_factor();
+        let left = px(banner_left(window.width(), width));
+        if node.left != left {
+            node.left = left;
+        }
+    }
+    let game = link
+        .as_ref()
+        .filter(|l| l.error.is_none() && !l.retrying() && l.id != 0)
+        .and_then(|l| Some((l.game()?, l.team(l.id))));
+    let display = if game.is_some() {
+        Display::Flex
+    } else {
+        Display::None
+    };
+    if node.display != display {
+        node.display = display;
+    }
+    let Some((game, mine)) = game else {
+        return;
+    };
+    let [red, blue] = game.score;
+    for (part, mut span) in &mut parts {
+        let text = match part.0 {
+            0 => format!("RED {red}"),
+            1 => "  :  ".into(),
+            2 => format!("{blue} BLUE"),
+            _ => format!("\n{}", status(game, mine)),
+        };
+        if span.0 != text {
+            span.0 = text;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_status_line_follows_the_match() {
+        let mut game = Match {
+            limit: 30,
+            ..default()
+        };
+        assert!(status(game, Some(Team::Red)).contains("waiting for both teams"));
+        game.phase = Phase::Countdown;
+        game.seconds = 12;
+        assert_eq!(
+            status(game, Some(Team::Blue)),
+            "Match starts in 0:12  |  you are BLUE"
+        );
+        assert_eq!(banner_left(3000., 300.), 1350.);
+        assert!(banner_left(1280., 300.) > 1280. * 0.42 + 16.);
+        game.phase = Phase::Live;
+        game.seconds = 451;
+        assert_eq!(status(game, None), "7:31  |  first to 30");
+        game.phase = Phase::Over(Some(Team::Red));
+        assert!(status(game, None).starts_with("RED WINS"));
+        game.phase = Phase::Over(None);
+        assert!(status(game, None).starts_with("DRAW"));
+    }
+}

@@ -58,6 +58,14 @@ The 104 × 102 m district includes two outer streets, covered passages, a rear g
 
 Start an offline preview with `./first-contact --map embassy`. To host the district, run `./first-contact --server 0.0.0.0:4762 --map embassy`. For Docker, append `0.0.0.0:4762 --map embassy` after the image name. Connect normally with `--connect HOST:4762`. The server chooses the map and assigns one of four spawn positions. Omitting the map starts the training range.
 
+## Team Deathmatch
+
+Add `--mode team` to a server, for example `./first-contact --server 0.0.0.0:4762 --map embassy --mode team`. For a local practice match against bots, run `./first-contact --map embassy --bots 2,3 --mode team`. Without the flag the server runs free-for-all Deathmatch.
+
+Players join during a warmup and land on the team with fewer players. Type `/team red`, `/team blue` or `/team auto` in chat to change sides. You cannot leave the other team with fewer players than yours. Bots take the smaller side and change sides to keep the teams within one member of each other. Remote soldiers wear an armband in their team's colour.
+
+When both teams have a member and at least one human has joined, a 15-second countdown starts. The match then clears the scores and places each team on its own half of the map. Each kill scores one point for the killer's team. Friendly fire is on, and a teamkill takes one point away. The first team to 30 wins, or the team with the most points after 10 minutes. A draw is possible. Switching sides during a match counts as a death. Players who join mid-match spawn straight away on their team's half. The result stays on screen for 10 seconds, and then the next warmup starts. A banner at the top shows the team score, the clock and your team, and the Tab scoreboard groups players by team.
+
 ## Controls and nickname
 
 Press **F1** to configure your keys. Click a binding, press the new key and select **Apply**. **F2** opens the server list. **F3** cycles between High (4.6 megapixels), Native (full display resolution) and Performance (2.3 megapixels). High and Performance never exceed the window resolution. Enter opens chat during a match. Hold Tab for Deathmatch scores. After death, wait for the three-second countdown and click the left mouse button to respawn. Use Join on the signed-in website for your verified nickname. F2 and direct connections play as guests.

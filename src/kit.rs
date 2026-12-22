@@ -281,10 +281,68 @@ pub enum Joint {
     Shin(f32),
 }
 
+/// The armband that marks a remote soldier's team. Hidden without teams.
+#[derive(Component)]
+pub struct TeamBand(u64);
+
+#[derive(Resource)]
+pub struct Bands {
+    mesh: Handle<Mesh>,
+    red: Handle<StandardMaterial>,
+    blue: Handle<StandardMaterial>,
+}
+
+pub fn setup_bands(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let cloth = |color: u32| StandardMaterial {
+        base_color: super::scene::color(color),
+        perceptual_roughness: 0.9,
+        ..default()
+    };
+    commands.insert_resource(Bands {
+        mesh: meshes.add(Cylinder::new(0.092, 0.05)),
+        red: materials.add(cloth(super::match_hud::RED)),
+        blue: materials.add(cloth(super::match_hud::BLUE)),
+    });
+}
+
+/// Show each remote soldier's armband in their team's colour.
+pub fn team_bands(
+    link: Option<Res<net::Client>>,
+    bands: Res<Bands>,
+    mut marks: Query<(
+        &TeamBand,
+        &mut Visibility,
+        &mut MeshMaterial3d<StandardMaterial>,
+    )>,
+) {
+    let Some(link) = link else {
+        return;
+    };
+    for (band, mut visible, mut material) in &mut marks {
+        let team = link.team(band.0);
+        visible.set_if_neq(if team.is_some() {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
+        let wanted = match team {
+            Some(net::Team::Blue) => &bands.blue,
+            _ => &bands.red,
+        };
+        if material.0 != *wanted {
+            material.0 = wanted.clone();
+        }
+    }
+}
+
 pub fn soldier(
     body: &mut ChildSpawnerCommands,
     assets: &AssetServer,
-    remote_flash: Option<(u64, &muzzle_flash::FlashAssets)>,
+    remote: Option<(u64, &muzzle_flash::FlashAssets, &Bands)>,
 ) {
     for sign in [-1., 1.] {
         body.spawn((
@@ -323,7 +381,7 @@ pub fn soldier(
             model(assets, "magazine"),
             Transform::from_translation(rifle + MAG),
         ));
-        if let Some((id, flash_assets)) = remote_flash {
+        if let Some((id, flash_assets, _)) = remote {
             muzzle_flash::spawn_remote(upper, id, flash_assets);
         }
         for (side, grasp, name) in [(-1., SUPPORT, "support"), (1., GRIP, "grip")] {
@@ -334,11 +392,21 @@ pub fn soldier(
             if side < 0. {
                 grip.insert(ArmJoint::SupportHand);
             }
-            upper.spawn((
+            let mut arm = upper.spawn((
                 ArmJoint::Upper(side),
                 model(assets, "upper-arm"),
                 segment(shoulder, elbow),
             ));
+            if let Some((id, _, bands)) = remote {
+                // Round the sleeve below the shoulder pad, on both sides.
+                arm.with_child((
+                    TeamBand(id),
+                    Mesh3d(bands.mesh.clone()),
+                    MeshMaterial3d(bands.red.clone()),
+                    Transform::from_xyz(0., 0.035, 0.),
+                    Visibility::Hidden,
+                ));
+            }
             upper.spawn((
                 ArmJoint::Forearm(side),
                 model(assets, "sleeve"),
@@ -358,6 +426,7 @@ pub fn remotes(
     mut wound_queue: ResMut<wounds::WoundQueue>,
     assets: Res<AssetServer>,
     flash_assets: Res<muzzle_flash::FlashAssets>,
+    bands: Res<Bands>,
     mut flashes: ResMut<muzzle_flash::MuzzleFlashes>,
     time: Res<Time>,
 ) {
@@ -477,7 +546,7 @@ pub fn remotes(
                     .with_rotation(Quat::from_rotation_y(pose.yaw)),
                 Visibility::default(),
             ))
-            .with_children(|body| soldier(body, &assets, Some((pose.id, &flash_assets))));
+            .with_children(|body| soldier(body, &assets, Some((pose.id, &flash_assets, &bands))));
     }
 }
 

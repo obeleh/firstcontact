@@ -397,7 +397,7 @@ mod tests {
                 }
             }
             std::thread::spawn(move || {
-                crate::net::serve_with_art(listener, level, &[], art).unwrap()
+                crate::net::serve_with_art(listener, level, &[], false, art).unwrap()
             });
             let original = include_bytes!("../assets/maps/embassy.map.json");
             let mut stale = original.to_vec();

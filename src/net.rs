@@ -192,25 +192,213 @@ pub struct Score {
     pub name: String,
     pub bot: bool,
     pub alive: bool,
-    pub kills: u32,
+    /// A teamkill takes one away, so this can go negative.
+    pub kills: i32,
     pub deaths: u32,
+    pub team: Option<Team>,
 }
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Team {
+    Red,
+    Blue,
+}
+impl Team {
+    pub fn name(self) -> &'static str {
+        match self {
+            Team::Red => "RED",
+            Team::Blue => "BLUE",
+        }
+    }
+    pub fn index(self) -> usize {
+        self as usize
+    }
+    fn parse(word: &str) -> Option<Self> {
+        match word {
+            "red" | "RED" | "Red" => Some(Team::Red),
+            "blue" | "BLUE" | "Blue" => Some(Team::Blue),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum Phase {
+    /// Players join and pick a team. Kills do not count for the teams.
+    #[default]
+    Warmup,
+    Countdown,
+    Live,
+    /// The result, with no winner on a draw.
+    Over(Option<Team>),
+}
+
+/// The team match as the server last announced it.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Match {
+    pub phase: Phase,
+    /// Seconds left in a timed phase when the server sent this.
+    pub seconds: u32,
+    pub score: [i32; 2],
+    pub limit: i32,
+}
+
+const COUNTDOWN_TICKS: u64 = 64 * 15;
+const MATCH_TICKS: u64 = 64 * 600;
+const RESULT_TICKS: u64 = 64 * 10;
+const SCORE_LIMIT: i32 = 30;
+
+#[derive(Default)]
+struct Game {
+    phase: Phase,
+    until: u64,
+    score: [i32; 2],
+}
+impl Game {
+    /// Move to the next phase when its condition holds. Returns the new phase.
+    fn advance(&mut self, tick: u64, sizes: [usize; 2]) -> Option<Phase> {
+        let manned = sizes.iter().all(|&n| n > 0);
+        let next = match self.phase {
+            Phase::Warmup if manned => {
+                self.until = tick + COUNTDOWN_TICKS;
+                Phase::Countdown
+            }
+            Phase::Countdown if !manned => Phase::Warmup,
+            Phase::Countdown if tick >= self.until => {
+                self.until = tick + MATCH_TICKS;
+                self.score = [0; 2];
+                Phase::Live
+            }
+            Phase::Live if tick >= self.until || self.score.iter().any(|&s| s >= SCORE_LIMIT) => {
+                self.until = tick + RESULT_TICKS;
+                let [red, blue] = self.score;
+                Phase::Over(match red.cmp(&blue) {
+                    std::cmp::Ordering::Greater => Some(Team::Red),
+                    std::cmp::Ordering::Less => Some(Team::Blue),
+                    std::cmp::Ordering::Equal => None,
+                })
+            }
+            Phase::Over(_) if tick >= self.until => Phase::Warmup,
+            _ => return None,
+        };
+        self.phase = next;
+        Some(next)
+    }
+    fn state(&self, tick: u64) -> Match {
+        let timed = matches!(self.phase, Phase::Countdown | Phase::Live | Phase::Over(_));
+        Match {
+            phase: self.phase,
+            seconds: if timed {
+                (self.until.saturating_sub(tick)).div_ceil(64) as u32
+            } else {
+                0
+            },
+            score: self.score,
+            limit: SCORE_LIMIT,
+        }
+    }
+    fn announcement(&self) -> String {
+        match self.phase {
+            Phase::Warmup => "Warmup. The match starts when both teams have a player.".into(),
+            Phase::Countdown => format!(
+                "Match starts in {} seconds. Pick a side with /team red or /team blue.",
+                COUNTDOWN_TICKS / 64
+            ),
+            Phase::Live => format!(
+                "Match started. First team to {SCORE_LIMIT} kills or the most after {} minutes wins.",
+                MATCH_TICKS / 64 / 60
+            ),
+            Phase::Over(winner) => {
+                let [red, blue] = self.score;
+                match winner {
+                    Some(team) => format!("{} wins {red} to {blue}.", team.name()),
+                    None => format!("Draw, {red} to {blue}."),
+                }
+            }
+        }
+    }
+}
+
+/// The side a new member should join: fewer humans first, then fewer members.
+fn smaller_team(members: impl Iterator<Item = (Team, bool)>, human: bool) -> Team {
+    let mut humans = [0; 2];
+    let mut total = [0; 2];
+    for (team, is_human) in members {
+        humans[team.index()] += usize::from(is_human);
+        total[team.index()] += 1;
+    }
+    let key = |t: Team| {
+        if human {
+            (humans[t.index()], total[t.index()])
+        } else {
+            (total[t.index()], 0)
+        }
+    };
+    if key(Team::Blue) < key(Team::Red) {
+        Team::Blue
+    } else {
+        Team::Red
+    }
+}
+
+const TEAM_USAGE: &str = "Use /team red, /team blue or /team auto.";
+
+/// Pick a side for a player. `humans` counts the players, bots excluded, on
+/// each team. A player may not leave the other team short of humans.
+fn team_choice(text: &str, current: Team, humans: [usize; 2]) -> Result<Team, String> {
+    let mut words = text.split_whitespace().skip(1);
+    let target = match (words.next(), words.next()) {
+        (Some("auto"), None) => {
+            let other = if current == Team::Red {
+                Team::Blue
+            } else {
+                Team::Red
+            };
+            if humans[other.index()] + 1 < humans[current.index()] {
+                other
+            } else {
+                current
+            }
+        }
+        (Some(word), None) => Team::parse(word).ok_or(TEAM_USAGE)?,
+        _ => return Err(TEAM_USAGE.into()),
+    };
+    if target == current {
+        return Err(format!("You are on {}.", current.name()));
+    }
+    if humans[target.index()] >= humans[current.index()] {
+        return Err(format!(
+            "{} would outnumber {}.",
+            target.name(),
+            current.name()
+        ));
+    }
+    Ok(target)
+}
+
+type Roster<'a> = (u64, Option<&'a str>, bool, bool, Option<u64>, Option<Team>);
 
 // A life ends once, regardless of how many ticks the body stays down.
 // Only a lethal weapon hit supplies a killer. Fatal falls count as deaths.
+// `tally` collects each team's change: a kill adds one, a teamkill takes one.
 fn update_scores<'a>(
     scores: &mut Vec<Score>,
-    roster: impl Iterator<Item = (u64, Option<&'a str>, bool, bool, Option<u64>)> + Clone,
+    roster: impl Iterator<Item = Roster<'a>> + Clone,
+    tally: &mut [i32; 2],
 ) -> bool {
     let count = scores.len();
     scores.retain(|row| roster.clone().any(|r| r.0 == row.id));
     let mut dirty = count != scores.len();
-    for (id, name, bot, _, _) in roster.clone() {
+    for (id, name, bot, _, _, team) in roster.clone() {
         if let Some(row) = scores.iter_mut().find(|r| r.id == id) {
             if let Some(name) = name
                 && name != row.name
             {
                 row.name = name.to_owned();
+                dirty = true;
+            }
+            if row.team != team {
+                row.team = team;
                 dirty = true;
             }
         } else {
@@ -228,11 +416,12 @@ fn update_scores<'a>(
                 alive: true,
                 kills: 0,
                 deaths: 0,
+                team,
             });
             dirty = true;
         }
     }
-    for (id, _, _, alive, killer) in roster {
+    for (id, _, _, alive, killer, team) in roster {
         let row = scores.iter_mut().find(|r| r.id == id).unwrap();
         if row.alive == alive {
             continue;
@@ -245,12 +434,16 @@ fn update_scores<'a>(
                 && k != id
                 && let Some(shooter) = scores.iter_mut().find(|r| r.id == k)
             {
-                shooter.kills += 1;
+                let friendly = team.is_some() && shooter.team == team;
+                shooter.kills += if friendly { -1 } else { 1 };
+                if let Some(side) = shooter.team {
+                    tally[side.index()] += if friendly { -1 } else { 1 };
+                }
             }
         }
     }
     if dirty {
-        scores.sort_by_key(|r| (std::cmp::Reverse(r.kills), r.deaths, r.id));
+        scores.sort_by_key(|r| (r.team, std::cmp::Reverse(r.kills), r.deaths, r.id));
     }
     dirty
 }
@@ -349,8 +542,24 @@ struct Peer {
     held: Input,
     killer: Option<(u64, Vec3)>,
     idle_ticks: u16,
+    team: Option<Team>,
 }
 impl Peer {
+    /// Stand up fresh at `feet`, keeping the view direction.
+    fn place(&mut self, feet: Vec3) {
+        self.killer = None;
+        self.down_since = None;
+        self.spawn_feet = feet;
+        self.player = Player {
+            feet,
+            yaw: self.player.yaw,
+            ..default()
+        };
+        self.held = Input {
+            yaw: self.player.yaw,
+            ..default()
+        };
+    }
     fn enqueue(&mut self, commands: Vec<Input>) -> io::Result<()> {
         for cmd in commands {
             if cmd.seq <= self.ack {
@@ -511,21 +720,12 @@ impl Peer {
                 self.spawn_feet,
                 occupied,
                 self.killer.map(|(_, eye)| eye),
+                self.team,
             ) else {
                 return Ok(None);
             };
-            self.killer = None;
-            self.spawn_feet = feet;
             occupied.push(feet);
-            self.player = Player {
-                feet,
-                yaw: self.player.yaw,
-                ..default()
-            };
-            self.held = Input {
-                yaw: self.player.yaw,
-                ..default()
-            };
+            self.place(feet);
         }
 
         let shot = self.held.apply(&mut self.player, map);
@@ -547,6 +747,7 @@ struct Computer {
     down_ticks: u16,
     killer: Option<(u64, Vec3)>,
     spawn_feet: Vec3,
+    team: Option<Team>,
 }
 impl Computer {
     fn new(level: Level, index: usize, skill: u8, tick: u64) -> Self {
@@ -569,6 +770,7 @@ impl Computer {
             spawn_feet: player.feet,
             player,
             down_ticks: 0,
+            team: None,
         }
     }
 }
@@ -612,6 +814,7 @@ fn respawn_site(
     previous: Vec3,
     occupied: &[Vec3],
     killer: Option<Vec3>,
+    side: Option<Team>,
 ) -> Option<Vec3> {
     let sites: &[_] = match map.3 {
         Level::Range => &RANGE_STARTS,
@@ -628,6 +831,16 @@ fn respawn_site(
                 && !map.overlaps(p + Vec3::Y * 0.015, 1.75)
         })
         .collect();
+    // Teams start on opposite halves. Fall back to any free site when the
+    // home half is full.
+    let home = |p: &Vec3| match side {
+        Some(Team::Red) => p.x < 0.,
+        Some(Team::Blue) => p.x >= 0.,
+        None => true,
+    };
+    if available.iter().any(home) {
+        available.retain(home);
+    }
     if available.is_empty() {
         return None;
     }
@@ -675,28 +888,117 @@ impl Computer {
         if self.down_ticks < 64 * 5 {
             return;
         }
-        let mut next = Self::new(map.3, self.index, self.skill, tick);
         let Some(feet) = respawn_site(
             map,
             self.player.feet,
             self.spawn_feet,
             occupied,
             self.killer.map(|(_, eye)| eye),
+            self.team,
         ) else {
             return;
         };
-        next.spawn_feet = feet;
-        next.player.feet = feet;
-        next.player.yaw = feet.x.atan2(feet.z);
-        println!("bot {} respawned at {:?}", self.id, next.player.feet);
-        *self = next;
+        self.place(map.3, tick, feet);
+        println!("bot {} respawned at {:?}", self.id, feet);
+    }
+    fn place(&mut self, level: Level, tick: u64, feet: Vec3) {
+        let team = self.team;
+        *self = Self::new(level, self.index, self.skill, tick);
+        self.team = team;
+        self.spawn_feet = feet;
+        self.player.feet = feet;
+        self.player.yaw = feet.x.atan2(feet.z);
     }
 }
-pub fn serve(listener: TcpListener, level: Level, skills: &[u8]) -> io::Result<()> {
+fn alive_feet(peers: &[Peer], bots: &[Computer]) -> Vec<Vec3> {
+    peers
+        .iter()
+        .map(|p| &p.player)
+        .chain(bots.iter().map(|b| &b.player))
+        .filter(|p| p.health.hp > 0)
+        .map(|p| p.feet)
+        .collect()
+}
+
+/// Give new bots a side and move bots until the teams differ by at most one.
+fn balance_bots(peers: &[Peer], bots: &mut [Computer], map: &Range, tick: u64) {
+    loop {
+        let members = |bots: &[Computer]| {
+            peers
+                .iter()
+                .filter_map(|p| p.team.map(|t| (t, true)))
+                .chain(bots.iter().filter_map(|b| b.team.map(|t| (t, false))))
+                .collect::<Vec<_>>()
+        };
+        let mut total = [0usize; 2];
+        for (team, _) in members(bots) {
+            total[team.index()] += 1;
+        }
+        let (big, small) = if total[0] > total[1] {
+            (Team::Red, Team::Blue)
+        } else {
+            (Team::Blue, Team::Red)
+        };
+        let at = if let Some(at) = bots.iter().position(|b| b.team.is_none()) {
+            bots[at].team = Some(smaller_team(members(bots).into_iter(), false));
+            at
+        } else if total[big.index()] > total[small.index()] + 1
+            && let Some(at) = bots.iter().rposition(|b| b.team == Some(big))
+        {
+            bots[at].team = Some(small);
+            at
+        } else {
+            return;
+        };
+        let occupied = alive_feet(peers, bots);
+        let bot = &mut bots[at];
+        if let Some(feet) = respawn_site(
+            map,
+            bot.player.feet,
+            bot.spawn_feet,
+            &occupied,
+            None,
+            bot.team,
+        ) {
+            bot.place(map.3, tick, feet);
+        }
+        println!("bot {} plays for {:?}", bot.id, bot.team);
+    }
+}
+
+/// Clear the board and stand everyone up fresh on their own side.
+fn start_match(
+    peers: &mut [Peer],
+    bots: &mut [Computer],
+    scores: &mut [Score],
+    map: &Range,
+    tick: u64,
+) {
+    for row in scores.iter_mut() {
+        row.kills = 0;
+        row.deaths = 0;
+    }
+    let mut occupied = vec![];
+    for p in peers.iter_mut() {
+        let feet = respawn_site(map, p.player.feet, p.player.feet, &occupied, None, p.team)
+            .unwrap_or(p.spawn_feet);
+        occupied.push(feet);
+        p.place(feet);
+    }
+    for b in bots.iter_mut() {
+        let feet = respawn_site(map, b.player.feet, b.player.feet, &occupied, None, b.team)
+            .unwrap_or(b.spawn_feet);
+        occupied.push(feet);
+        b.place(map.3, tick, feet);
+    }
+}
+
+pub fn serve(listener: TcpListener, level: Level, skills: &[u8], teams: bool) -> io::Result<()> {
     serve_with_art(
         listener,
         level,
         skills,
+        teams,
         crate::map_art::preload(std::path::Path::new("assets")),
     )
 }
@@ -704,6 +1006,7 @@ pub(crate) fn serve_with_art(
     listener: TcpListener,
     level: Level,
     skills: &[u8],
+    teams: bool,
     art: Vec<Option<Vec<u8>>>,
 ) -> io::Result<()> {
     let revision = level.revision().map_err(|e| {
@@ -739,6 +1042,9 @@ pub(crate) fn serve_with_art(
     let local_admins = !tickets.configured();
     let mut peers = Vec::<Peer>::new();
     let mut scores = Vec::new();
+    let mut game = teams.then(Game::default);
+    let mut announced = None;
+    let mut rescore = false;
     let bytes = maps::bytes(level)?;
     if bytes.len() > map_join::MAX_BYTES {
         return Err(io::Error::other("multiplayer map exceeds 2 MiB"));
@@ -851,6 +1157,9 @@ pub(crate) fn serve_with_art(
                 }
             },
         );
+        if game.is_some() {
+            balance_bots(&peers, &mut bots, &map, tick);
+        }
         let orders: Vec<_> = peers
             .iter_mut()
             .filter_map(|p| {
@@ -859,7 +1168,27 @@ pub(crate) fn serve_with_art(
             })
             .collect();
         for (sender, admin, name, text) in orders {
-            let result = if admin {
+            let result = if text.split_whitespace().next() == Some("/team") {
+                let mut humans = [0; 2];
+                for team in peers.iter().filter_map(|p| p.team) {
+                    humans[team.index()] += 1;
+                }
+                let live = game.as_ref().is_some_and(|g| g.phase == Phase::Live);
+                let peer = peers.iter_mut().find(|p| p.id == sender);
+                match peer.as_ref().and_then(|p| p.team) {
+                    None => Err("Teams are off on this server.".into()),
+                    Some(current) => team_choice(&text, current, humans).map(|team| {
+                        let peer = peer.unwrap();
+                        peer.team = Some(team);
+                        if live && peer.player.health.hp > 0 {
+                            // Switching sides mid-match costs a life.
+                            peer.player.health.hp = 0;
+                            peer.killer = None;
+                        }
+                        format!("joined {}", team.name())
+                    }),
+                }
+            } else if admin {
                 let taken = |slot| {
                     peers.iter().any(|p| p.slot == slot) || joining.iter().any(|j| j.slot == slot)
                 };
@@ -891,14 +1220,21 @@ pub(crate) fn serve_with_art(
                 if bot.player.health.hp == 0 || !ready {
                     continue;
                 }
+                let side = bot.team;
+                let foe = |team: Option<Team>| side.is_none() || team != side;
                 let mut opponents = Vec::with_capacity(3);
                 opponents.extend(
                     peers
                         .iter()
                         // Allow two seconds of acknowledged inputs for the scene to load.
-                        .filter(|p| p.ack >= 128)
+                        .filter(|p| p.ack >= 128 && foe(p.team))
                         .map(|p| (p.id, &p.player))
-                        .chain(left.iter().chain(right.iter()).map(|b| (b.id, &b.player)))
+                        .chain(
+                            left.iter()
+                                .chain(right.iter())
+                                .filter(|b| foe(b.team))
+                                .map(|b| (b.id, &b.player)),
+                        )
                         .filter(|(_, p)| p.health.hp > 0),
                 );
                 actions[i] = bot.brain.think(&map, &bot.player, &opponents);
@@ -938,9 +1274,20 @@ pub(crate) fn serve_with_art(
                 }
             }
         }
-        // Bots hear this tick's gunfire before they next think.
+        // Bots hear this tick's gunfire before they next think. They ignore
+        // their own team's shots.
+        let sides: Vec<_> = peers
+            .iter()
+            .map(|p| (p.id, p.team))
+            .chain(bots.iter().map(|b| (b.id, b.team)))
+            .collect();
         for b in bots.iter_mut().filter(|b| b.player.health.hp > 0) {
-            for e in events.iter().filter(|e| e.shooter != b.id) {
+            let side = b.team;
+            let friend = |id| side.is_some() && sides.contains(&(id, side));
+            for e in events
+                .iter()
+                .filter(|e| e.shooter != b.id && !friend(e.shooter))
+            {
                 b.brain.hear(&map, &b.player, e.shooter, e.shot.muzzle);
             }
         }
@@ -1029,6 +1376,7 @@ pub(crate) fn serve_with_art(
                     false,
                     p.player.health.hp > 0,
                     p.killer.map(|k| k.0),
+                    p.team,
                 )
             })
             .chain(bots.iter().map(|b| {
@@ -1038,9 +1386,11 @@ pub(crate) fn serve_with_art(
                     true,
                     b.player.health.hp > 0,
                     b.killer.map(|k| k.0),
+                    b.team,
                 )
             }));
-        if update_scores(&mut scores, roster) {
+        let mut tally = [0; 2];
+        if update_scores(&mut scores, roster, &mut tally) || std::mem::take(&mut rescore) {
             for event in &events {
                 if let Some(victim) = event.victim
                     && event.shot.strike.is_some_and(|s| s.remaining == 0)
@@ -1052,6 +1402,41 @@ pub(crate) fn serve_with_art(
             }
             let board = transport::Reply::Scores(scores.clone());
             peers.retain_mut(|p| p.wire.send(&board).is_ok());
+        }
+        if let Some(g) = &mut game {
+            if g.phase == Phase::Live {
+                for (score, change) in g.score.iter_mut().zip(tally) {
+                    *score += change;
+                }
+            }
+            let mut sizes = [0; 2];
+            for team in peers
+                .iter()
+                .map(|p| p.team)
+                .chain(bots.iter().map(|b| b.team))
+                .flatten()
+            {
+                sizes[team.index()] += 1;
+            }
+            // Bots alone never start a match.
+            if peers.is_empty() {
+                sizes = [0; 2];
+            }
+            if let Some(phase) = g.advance(tick, sizes) {
+                println!("match {phase:?} {:?}", g.score);
+                let notice = transport::Reply::Notice(g.announcement());
+                peers.retain_mut(|p| p.wire.send(&notice).is_ok());
+                if phase == Phase::Live {
+                    start_match(&mut peers, &mut bots, &mut scores, &map, tick);
+                    rescore = true;
+                }
+            }
+            let state = g.state(tick);
+            if announced != Some(state) {
+                announced = Some(state);
+                let reply = transport::Reply::Match(state);
+                peers.retain_mut(|p| p.wire.send(&reply).is_ok());
+            }
         }
         let poses: Vec<_> = peers
             .iter()
@@ -1126,7 +1511,24 @@ pub(crate) fn serve_with_art(
             let wire = pending.wire;
             let admin = local_admins && wire.socket.peer_addr().is_ok_and(|a| a.ip().is_loopback());
             id += 1;
-            let player = level.spawn(slot);
+            let mut player = level.spawn(slot);
+            let team = game.as_ref().map(|_| {
+                let members = peers
+                    .iter()
+                    .filter_map(|p| p.team.map(|t| (t, true)))
+                    .chain(bots.iter().filter_map(|b| b.team.map(|t| (t, false))));
+                smaller_team(members, true)
+            });
+            if team.is_some() {
+                let occupied = alive_feet(&peers, &bots);
+                if let Some(feet) =
+                    respawn_site(&map, player.feet, player.feet, &occupied, None, team)
+                {
+                    player.feet = feet;
+                }
+                // Everyone hears the match state again, the newcomer included.
+                announced = None;
+            }
             let yaw = player.yaw;
             peers.push(Peer {
                 stats: None,
@@ -1150,8 +1552,9 @@ pub(crate) fn serve_with_art(
                 idle_ticks: 0,
                 down_since: None,
                 held: Input { yaw, ..default() },
+                team,
             });
-            println!("join {id}");
+            println!("join {id} {team:?}");
         }
     }
 }
@@ -1264,6 +1667,13 @@ mod prediction {
         }
         pub fn verified_name(&self) -> Option<&str> {
             self.channel.name.as_deref()
+        }
+        /// The team match, or `None` on a free-for-all server.
+        pub fn game(&self) -> Option<Match> {
+            self.channel.game
+        }
+        pub fn team(&self, id: u64) -> Option<Team> {
+            self.channel.scores.iter().find(|r| r.id == id)?.team
         }
         pub fn display_name(&self) -> String {
             self.channel
@@ -1456,20 +1866,134 @@ mod tests {
     #[test]
     fn deathmatch_scores_track_lives_and_disconnects() {
         let mut board = vec![];
-        let bot = (u64::MAX, None, true, true, None);
-        let victim = (1, Some("Scout"), false, false, Some(u64::MAX));
-        assert!(update_scores(&mut board, [victim, bot].into_iter()));
-        assert!(!update_scores(&mut board, [victim, bot].into_iter()));
+        let tally = &mut [0; 2];
+        let bot = (u64::MAX, None, true, true, None, None);
+        let victim = (1, Some("Scout"), false, false, Some(u64::MAX), None);
+        assert!(update_scores(&mut board, [victim, bot].into_iter(), tally));
+        assert!(!update_scores(&mut board, [victim, bot].into_iter(), tally));
         assert_eq!((board[0].kills, board[1].deaths), (1, 1));
         assert_eq!(
             kill_line(&board, u64::MAX, 1).as_deref(),
             Some("Bot 1 killed Scout.")
         );
-        update_scores(&mut board, [(1, None, false, true, None), bot].into_iter());
-        update_scores(&mut board, [(1, None, false, false, None), bot].into_iter());
+        update_scores(
+            &mut board,
+            [(1, None, false, true, None, None), bot].into_iter(),
+            tally,
+        );
+        update_scores(
+            &mut board,
+            [(1, None, false, false, None, None), bot].into_iter(),
+            tally,
+        );
         assert_eq!((board[0].kills, board[1].deaths), (1, 2));
-        update_scores(&mut board, [bot].into_iter());
+        update_scores(&mut board, [bot].into_iter(), tally);
         assert_eq!(board.len(), 1);
+        assert_eq!(*tally, [0, 0]);
+    }
+    #[test]
+    fn team_kills_score_for_the_side_and_teamkills_cost_one() {
+        let (red, blue) = (Some(Team::Red), Some(Team::Blue));
+        let mut board = vec![];
+        let mut tally = [0; 2];
+        let roster = |a: bool, b: bool, c: bool, killer| {
+            [
+                (1, Some("A"), false, a, killer, red),
+                (2, Some("B"), false, b, killer, red),
+                (3, Some("C"), false, c, killer, blue),
+            ]
+        };
+        update_scores(
+            &mut board,
+            roster(true, true, true, None).into_iter(),
+            &mut tally,
+        );
+        // A kills C, then A kills teammate B.
+        update_scores(
+            &mut board,
+            roster(true, true, false, Some(1)).into_iter(),
+            &mut tally,
+        );
+        assert_eq!(tally, [1, 0]);
+        update_scores(
+            &mut board,
+            roster(true, false, false, Some(1)).into_iter(),
+            &mut tally,
+        );
+        assert_eq!(tally, [0, 0]);
+        let a = board.iter().find(|r| r.id == 1).unwrap();
+        assert_eq!((a.kills, a.team), (0, red));
+        // Rows group by team, red first.
+        let order: Vec<_> = board.iter().map(|r| r.team).collect();
+        assert_eq!(order, [red, red, blue]);
+    }
+    #[test]
+    fn a_team_match_waits_counts_down_plays_and_reports() {
+        let mut game = Game::default();
+        assert_eq!(game.advance(1, [1, 0]), None);
+        assert_eq!(game.advance(2, [1, 1]), Some(Phase::Countdown));
+        assert_eq!(game.state(2).seconds, 15);
+        // Someone leaves during the countdown.
+        assert_eq!(game.advance(3, [0, 1]), Some(Phase::Warmup));
+        assert_eq!(game.advance(10, [2, 1]), Some(Phase::Countdown));
+        assert_eq!(game.advance(10 + COUNTDOWN_TICKS - 1, [2, 1]), None);
+        game.score = [4, 2];
+        assert_eq!(
+            game.advance(10 + COUNTDOWN_TICKS, [2, 1]),
+            Some(Phase::Live)
+        );
+        assert_eq!(game.score, [0, 0], "warmup kills do not count");
+        let start = 10 + COUNTDOWN_TICKS;
+        game.score = [12, SCORE_LIMIT];
+        assert_eq!(
+            game.advance(start + 64, [2, 1]),
+            Some(Phase::Over(Some(Team::Blue)))
+        );
+        assert_eq!(game.announcement(), "BLUE wins 12 to 30.");
+        assert_eq!(
+            game.advance(start + 64 + RESULT_TICKS, [2, 1]),
+            Some(Phase::Warmup)
+        );
+        // A drawn match runs out the clock.
+        game.advance(0, [1, 1]);
+        game.advance(COUNTDOWN_TICKS, [1, 1]);
+        game.score = [3, 3];
+        assert_eq!(
+            game.advance(COUNTDOWN_TICKS + MATCH_TICKS, [1, 1]),
+            Some(Phase::Over(None))
+        );
+    }
+    #[test]
+    fn players_pick_sides_without_stranding_a_team() {
+        let members = |list: &[(Team, bool)]| smaller_team(list.iter().copied(), true);
+        assert_eq!(members(&[]), Team::Red);
+        assert_eq!(members(&[(Team::Red, true)]), Team::Blue);
+        // A newcomer joins the side with fewer people, even when bots fill it.
+        assert_eq!(
+            members(&[(Team::Red, true), (Team::Blue, false), (Team::Blue, false)]),
+            Team::Blue
+        );
+        assert_eq!(
+            smaller_team([(Team::Red, true), (Team::Blue, false)].into_iter(), false),
+            Team::Red
+        );
+        assert_eq!(team_choice("/team blue", Team::Red, [1, 0]), Ok(Team::Blue));
+        assert!(team_choice("/team blue", Team::Red, [1, 1]).is_err());
+        assert!(team_choice("/team red", Team::Red, [1, 0]).is_err());
+        assert!(team_choice("/team green", Team::Red, [3, 0]).is_err());
+        assert_eq!(team_choice("/team auto", Team::Red, [3, 1]), Ok(Team::Blue));
+        assert!(team_choice("/team auto", Team::Red, [1, 1]).is_err());
+    }
+    #[test]
+    fn teams_respawn_on_their_own_half() {
+        let map = Level::Embassy.build();
+        for _ in 0..16 {
+            let red =
+                respawn_site(&map, Vec3::ZERO, Vec3::ZERO, &[], None, Some(Team::Red)).unwrap();
+            let blue =
+                respawn_site(&map, Vec3::ZERO, Vec3::ZERO, &[], None, Some(Team::Blue)).unwrap();
+            assert!(red.x < 0. && blue.x >= 0., "{red} {blue}");
+        }
     }
     #[test]
     fn verified_lobby_nicknames_and_guest_labels_flow_through_scoreboard_and_kill_messages() {
@@ -1477,7 +2001,12 @@ mod tests {
         // Direct connection without a valid lobby ticket is clearly marked as a guest.
         assert!(update_scores(
             &mut board,
-            [(1, None, false, true, None), (2, None, false, true, None)].into_iter()
+            [
+                (1, None, false, true, None, None),
+                (2, None, false, true, None, None)
+            ]
+            .into_iter(),
+            &mut [0; 2]
         ));
         assert_eq!(board[0].name, "Guest P1");
         assert_eq!(board[1].name, "Guest P2");
@@ -1487,11 +2016,12 @@ mod tests {
         assert!(update_scores(
             &mut board,
             [
-                (1, Some("Finch"), false, true, None),
-                (2, Some("Viper"), false, false, Some(1)),
-                (3, None, false, true, None),
+                (1, Some("Finch"), false, true, None, None),
+                (2, Some("Viper"), false, false, Some(1), None),
+                (3, None, false, true, None, None),
             ]
-            .into_iter()
+            .into_iter(),
+            &mut [0; 2]
         ));
         assert_eq!(
             kill_line(&board, 1, 2).as_deref(),
@@ -1515,7 +2045,8 @@ mod tests {
         for x in [-26., 26.] {
             let eye = vec3(x, 1.55, 6.8);
             for _ in 0..12 {
-                let site = respawn_site(&map, Vec3::ZERO, Vec3::ZERO, &[], Some(eye)).unwrap();
+                let site =
+                    respawn_site(&map, Vec3::ZERO, Vec3::ZERO, &[], Some(eye), None).unwrap();
                 assert!(site.xz().distance(eye.xz()) >= 30.);
                 assert!((site.xz() - vec2(0., -14.)).dot(eye.xz() - vec2(0., -14.)) < 0.);
             }
@@ -1525,11 +2056,11 @@ mod tests {
             .map(|&(x, z)| vec3(x, 0., z))
             .collect();
         assert_eq!(
-            respawn_site(&map, Vec3::ZERO, Vec3::ZERO, &occupied, Some(Vec3::Y)),
+            respawn_site(&map, Vec3::ZERO, Vec3::ZERO, &occupied, Some(Vec3::Y), None),
             None
         );
         let close = vec3(0., 1.55, -23.);
-        let fallback = respawn_site(&map, Vec3::ZERO, Vec3::ZERO, &[], Some(close)).unwrap();
+        let fallback = respawn_site(&map, Vec3::ZERO, Vec3::ZERO, &[], Some(close), None).unwrap();
         assert!(fallback.xz().distance(close.xz()) > 25.);
     }
 
@@ -1583,6 +2114,7 @@ mod tests {
             killer: None,
             idle_ticks: 0,
             down_since: None,
+            team: None,
         };
         (sender, peer)
     }
@@ -1772,15 +2304,15 @@ mod tests {
 
     #[test]
     fn welcome_wire_carries_protocol_tag_and_revision() {
-        // Guards the FC11 handshake: the first bytes must identify the
+        // Guards the FC12 handshake: the first bytes must identify the
         // protocol, and the Welcome payload must round-trip the slot and
         // the 32-byte map revision so the client can validate before gameplay.
         let revision = [0xABu8; 32];
         let encoded =
             transport::encode(&transport::Reply::Welcome(Level::Embassy, 3, revision)).unwrap();
         assert!(
-            encoded.starts_with(b"FC11"),
-            "expected FC11 tag, got {:?}",
+            encoded.starts_with(b"FC12"),
+            "expected FC12 tag, got {:?}",
             &encoded[..4.min(encoded.len())]
         );
         match transport::decode::<transport::Reply>(&encoded).unwrap() {
@@ -1943,11 +2475,51 @@ mod tests {
 
     #[cfg(feature = "client")]
     #[test]
+    fn a_team_server_seats_players_and_balances_bots() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            let _ = serve(listener, Level::Embassy, &[2], true);
+        });
+        let mut client = Client::with_latency(&addr, 0).unwrap();
+        let (mut map, mut player) = client.world();
+        let bot = u64::MAX;
+        let mut sides = vec![];
+        for tick in 0..192 {
+            if tick == 64 {
+                client.say("/team red".into());
+            }
+            client.update(default(), &mut player, &mut map).unwrap();
+            let now = (
+                client.team(client.id),
+                client.team(bot),
+                client.game().map(|g| g.phase),
+            );
+            if now.0.is_some() && sides.last() != Some(&now) {
+                sides.push(now);
+            }
+            std::thread::sleep(Duration::from_secs_f32(DT));
+        }
+        // The bot fills red first. The newcomer joins blue, which starts the
+        // countdown, then moves to red and the bot changes sides to balance.
+        let (red, blue, countdown) = (Some(Team::Red), Some(Team::Blue), Some(Phase::Countdown));
+        assert_eq!(sides.first(), Some(&(blue, red, countdown)));
+        assert_eq!(sides.last(), Some(&(red, blue, countdown)));
+        assert!(
+            client
+                .chat_log()
+                .lines(true)
+                .any(|l| l.text.contains("joined RED")),
+        );
+    }
+
+    #[cfg(feature = "client")]
+    #[test]
     fn a_local_host_manages_bots_without_restarting_the_match() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap().to_string();
         std::thread::spawn(move || {
-            let _ = serve(listener, Level::Range, &[2]);
+            let _ = serve(listener, Level::Range, &[2], false);
         });
         let mut client = Client::with_latency(&addr, 0).unwrap();
         let (mut map, mut player) = client.world();
@@ -1987,7 +2559,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap().to_string();
         std::thread::spawn(move || {
-            let _ = serve(listener, Level::Range, &[]);
+            let _ = serve(listener, Level::Range, &[], false);
         });
         let mut shooter = Client::with_latency(&addr, 0).unwrap();
         let (mut map_a, mut a) = shooter.world();
@@ -2027,7 +2599,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap().to_string();
         std::thread::spawn(move || {
-            let _ = serve(listener, Level::Range, &[]);
+            let _ = serve(listener, Level::Range, &[], false);
         });
         let mut client = Client::with_latency(&addr, 0).unwrap();
         let (mut map, mut player) = client.world();

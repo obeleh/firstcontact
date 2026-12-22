@@ -23,6 +23,8 @@ mod directional;
 #[path = "kit.rs"]
 mod kit;
 use crate::{net, sim};
+#[path = "match_hud.rs"]
+mod match_hud;
 #[path = "scene.rs"]
 mod scene;
 #[path = "sky.rs"]
@@ -413,6 +415,8 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
                 preload_audio,
                 settings::setup,
                 scoreboard::setup,
+                match_hud::setup,
+                kit::setup_bands,
             ),
         )
         .add_systems(
@@ -448,7 +452,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
                 scene::resize_world,
                 crawl_audio,
                 scene::concealment,
-                scoreboard::update,
+                (scoreboard::update, match_hud::update, kit::team_bands),
             ),
         )
         .add_systems(
