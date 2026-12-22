@@ -9,6 +9,8 @@ mod injury;
 #[cfg(test)]
 mod map_convert;
 mod net;
+#[cfg(test)]
+mod rsb;
 #[cfg(feature = "client")]
 mod playback;
 mod sim;

@@ -6,6 +6,7 @@
 //! user-supplied sample files are provided.
 
 use crate::gr1_map;
+use crate::rsb;
 use crate::sim::Level;
 use crate::sim::maps::{
     MAX_SCENERY, MAX_SIZE, MAX_SOLIDS, MIN_SCALE, MIN_SIZE, MapFile, SCHEMA, SPAWN_SLOTS,
@@ -25,6 +26,7 @@ pub struct ConvertOptions {
     pub input: PathBuf,
     pub output: Option<PathBuf>,
     pub mission: Option<PathBuf>,
+    pub textures_out: Option<PathBuf>,
     pub level_override: Option<Level>,
     pub scale: f32,
     pub yaw_offset_deg: f32,
@@ -39,6 +41,7 @@ impl Default for ConvertOptions {
             input: PathBuf::new(),
             output: None,
             mission: None,
+            textures_out: None,
             level_override: None,
             scale: 1.0,
             yaw_offset_deg: 0.0,
@@ -72,6 +75,7 @@ pub struct ConversionReport {
     pub solids: usize,
     pub scenery: usize,
     pub spawns: usize,
+    pub textures_converted: usize,
     pub warnings: Vec<String>,
     pub unsupported: Vec<String>,
     pub missing_assets: Vec<String>,
@@ -428,6 +432,18 @@ fn classify_gr1_scenery(name: &str) -> &'static str {
     }
 }
 
+fn index_dir_ci(dir: &Path) -> std::collections::HashMap<String, PathBuf> {
+    let mut map = std::collections::HashMap::new();
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            if let Some(name) = entry.file_name().to_str() {
+                map.insert(name.to_ascii_lowercase(), entry.path());
+            }
+        }
+    }
+    map
+}
+
 fn convert_gr1(opts: &ConvertOptions, kind: SourceKind) -> Result<ConversionReport, String> {
     let (map_path, _env) = resolve_gr1_paths(&opts.input, kind)?;
     let raw = fs::read(&map_path)
@@ -477,14 +493,62 @@ fn convert_gr1(opts: &ConvertOptions, kind: SourceKind) -> Result<ConversionRepo
     };
 
     let parent = map_path.parent().unwrap_or_else(|| Path::new("."));
+    let dir_files = index_dir_ci(parent);
     let mut missing_assets = Vec::new();
-    for tex in &gr1.textures {
-        if !tex.filename.is_empty() && !parent.join(&tex.filename).exists() {
-            missing_assets.push(tex.filename.clone());
-        }
-    }
     let mut warnings = Vec::new();
     let mut unsupported = Vec::new();
+    let mut texture_colors: Vec<Option<u32>> = vec![None; gr1.textures.len()];
+    let mut textures_converted = 0usize;
+    let mut written_textures: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+    for (idx, tex) in gr1.textures.iter().enumerate() {
+        if tex.filename.is_empty() {
+            continue;
+        }
+        let lookup_name = Path::new(&tex.filename.replace('\\', "/"))
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(&tex.filename)
+            .to_ascii_lowercase();
+        let Some(found_path) = dir_files.get(&lookup_name) else {
+            missing_assets.push(tex.filename.clone());
+            continue;
+        };
+        let Ok(rsb_bytes) = fs::read(found_path) else {
+            missing_assets.push(tex.filename.clone());
+            continue;
+        };
+        match rsb::parse_rsb(&rsb_bytes) {
+            Ok(img) => {
+                let [r, g, b] = img.average_rgb();
+                texture_colors[idx] = Some((u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b));
+                if let Some(tex_dir) = opts.textures_out.as_deref()
+                    && !opts.dry_run
+                    && written_textures.insert(lookup_name.clone())
+                {
+                    let stem = Path::new(&lookup_name)
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("texture");
+                    let dest = tex_dir.join(format!("{stem}.png"));
+                    if dest.exists() && !opts.force {
+                        return Err(format!(
+                            "texture output '{}' already exists (pass --force to overwrite)",
+                            dest.display()
+                        ));
+                    }
+                    let png = img.to_png_bytes();
+                    write_atomic(&dest, &png).map_err(|e| {
+                        format!("failed to write converted texture '{}': {e}", dest.display())
+                    })?;
+                    textures_converted += 1;
+                }
+            }
+            Err(err) => {
+                unsupported.push(format!("texture '{}': {err}", tex.filename));
+            }
+        }
+    }
     if !missing_assets.is_empty() {
         warnings.push(format!(
             "missing {} companion .rsb texture(s)",
@@ -503,8 +567,6 @@ fn convert_gr1(opts: &ConvertOptions, kind: SourceKind) -> Result<ConversionRepo
     }];
     let mut scenery = Vec::new();
 
-    // Identify the largest horizontal room (usually room "1", outer terrain) so we
-    // don't emit a giant solid block that buries the entire playable space.
     let terrain_area = (max_x - min_x) * (max_y - min_y);
     for g in &gr1.geometries {
         let dx = (g.max[0] - g.min[0]).abs() * scale;
@@ -530,7 +592,55 @@ fn convert_gr1(opts: &ConvertOptions, kind: SourceKind) -> Result<ConversionRepo
             continue;
         }
 
-        // Skip huge outer-envelope terrain shells (> 50% of total map area); ground plane covers them.
+        // Prefer decomposed wall & elevated-floor slabs so hollow rooms stay hollow.
+        if !g.slabs.is_empty() {
+            for slab in &g.slabs {
+                if solids.len() >= MAX_SOLIDS {
+                    unsupported.push(format!("geometry '{}' slab skipped (MAX_SOLIDS)", g.name));
+                    break;
+                }
+                let sdx = (slab.max[0] - slab.min[0]).abs() * scale;
+                let sdy = (slab.max[1] - slab.min[1]).abs() * scale;
+                let sdz = (slab.max[2] - slab.min[2]).abs() * scale;
+                // Skip ground-level horizontal faces already represented by the ground plane.
+                if slab.is_floor && (0.5 * (slab.min[2] + slab.max[2]) - floor_z) * scale < 0.45 {
+                    continue;
+                }
+                let scx = 0.5 * (slab.min[0] + slab.max[0]);
+                let scy = 0.5 * (slab.min[1] + slab.max[1]);
+                let scz = 0.5 * (slab.min[2] + slab.max[2]);
+                let spos = to_fc(scx, scy, scz);
+                let sx = sdx.clamp(0.30, MAX_SIZE);
+                let sy = sdz.clamp(0.25, MAX_SIZE);
+                let sz = sdy.clamp(0.30, MAX_SIZE);
+                let tex_name = slab
+                    .texture_index
+                    .and_then(|i| gr1.textures.get(i))
+                    .map(|t| t.filename.as_str());
+                let mat = slab.material_index.and_then(|i| gr1.materials.get(i));
+                let (solid_name, fallback_color) =
+                    classify_gr1_solid(tex_name.unwrap_or(&g.name), mat.map(|m| m.name.as_str()));
+                let tex_color = slab
+                    .texture_index
+                    .and_then(|i| texture_colors.get(i).copied().flatten());
+                let color = tex_color
+                    .or_else(|| {
+                        mat.map(|m| rgb_to_u32(m.diffuse_rgb))
+                            .filter(|&c| c != 0 && c != 0xffffff)
+                    })
+                    .unwrap_or(fallback_color);
+                solids.push(SolidData {
+                    name: solid_name.to_owned(),
+                    pos: [spos.x, spos.y.max(sy * 0.5), spos.z],
+                    rot: yaw_rot.to_array(),
+                    size: [sx, sy, sz],
+                    color,
+                });
+            }
+            continue;
+        }
+
+        // Fallback for vertex-only meshes without face arrays: skip outer terrain shell.
         if dx * dy > terrain_area * 0.5 * scale * scale {
             continue;
         }
@@ -541,12 +651,21 @@ fn convert_gr1(opts: &ConvertOptions, kind: SourceKind) -> Result<ConversionRepo
         let sx = dx.clamp(MIN_SIZE.max(0.2), MAX_SIZE);
         let sy = dz.clamp(MIN_SIZE.max(0.2), MAX_SIZE);
         let sz = dy.clamp(MIN_SIZE.max(0.2), MAX_SIZE);
+        let tex_name = g
+            .primary_texture
+            .and_then(|i| gr1.textures.get(i))
+            .map(|t| t.filename.as_str());
         let mat = g.primary_material.and_then(|idx| gr1.materials.get(idx));
         let (solid_name, fallback_color) =
-            classify_gr1_solid(&g.name, mat.map(|m| m.name.as_str()));
-        let color = mat
-            .map(|m| rgb_to_u32(m.diffuse_rgb))
-            .filter(|&c| c != 0 && c != 0xffffff)
+            classify_gr1_solid(tex_name.unwrap_or(&g.name), mat.map(|m| m.name.as_str()));
+        let tex_color = g
+            .primary_texture
+            .and_then(|i| texture_colors.get(i).copied().flatten());
+        let color = tex_color
+            .or_else(|| {
+                mat.map(|m| rgb_to_u32(m.diffuse_rgb))
+                    .filter(|&c| c != 0 && c != 0xffffff)
+            })
             .unwrap_or(fallback_color);
         let pos_y = (fc_pos.y).max(sy * 0.5);
         solids.push(SolidData {
@@ -669,6 +788,7 @@ fn convert_gr1(opts: &ConvertOptions, kind: SourceKind) -> Result<ConversionRepo
         solids: map_file.solids.len(),
         scenery: map_file.scenery.len(),
         spawns: map_file.spawns.len(),
+        textures_converted,
         warnings,
         unsupported,
         missing_assets,
@@ -862,6 +982,7 @@ pub fn convert(opts: &ConvertOptions) -> Result<ConversionReport, String> {
         solids: map_file.solids.len(),
         scenery: map_file.scenery.len(),
         spawns: map_file.spawns.len(),
+        textures_converted: 0,
         warnings,
         unsupported,
         missing_assets,
@@ -1058,18 +1179,29 @@ mod tests {
 
         let gr1_path = dir.join("sample.map");
         fs::write(&gr1_path, crate::gr1_map::build_synthetic_gr1_map_bytes()).unwrap();
+        // Write a companion RSB with mixed case to exercise case-insensitive lookup + PNG export.
+        fs::write(
+            dir.join("Stone_Wall.RSB"),
+            crate::rsb::build_synthetic_rsb_rgb565(4, 4, [180, 140, 110]),
+        )
+        .unwrap();
         let gr1_out = dir.join("gr1_out.map.json");
+        let tex_dir = dir.join("pngs");
         let gr1_rep = convert(&ConvertOptions {
             input: gr1_path.clone(),
             output: Some(gr1_out.clone()),
+            textures_out: Some(tex_dir.clone()),
             ..default_opts()
         })
-        .expect("convert synthetic GR1 BeginMapv4.0 binary");
+        .expect("convert synthetic GR1 BeginMapv4.0 binary + RSB textures");
         assert!(gr1_rep.wrote_output);
         assert_eq!(gr1_rep.spawns, 4);
         assert!(gr1_rep.solids >= 2);
         assert_eq!(gr1_rep.scenery, 1);
-        assert_eq!(gr1_rep.missing_assets, vec!["stone_wall.rsb"]);
+        assert_eq!(gr1_rep.textures_converted, 1);
+        assert!(gr1_rep.missing_assets.is_empty());
+        let png_bytes = fs::read(tex_dir.join("stone_wall.png")).expect("converted PNG exists");
+        assert!(png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
 
         let info = inspect_source(&gr1_path).expect("inspect gr1 path");
         assert_eq!(info.kind, SourceKind::Gr1Map);

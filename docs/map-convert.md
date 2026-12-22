@@ -30,6 +30,7 @@ fc-map-convert --input <source-map> --inspect
 | `-i, --input <PATH>` | Read-only source map file (`.map`, `.env`, or synthetic `.json`). |
 | `-o, --output <PATH>` | Destination `.map.json` file path. |
 | `--mission <PATH>` | Optional Ghost Recon 1 `.mis` companion file for spawn zones (`Map Base`, `Insertion Zone`, `Map Point`). |
+| `--textures-out <DIR>` | Decode companion GR1 `.rsb` bitmaps (RGB565, ARGB4444, ARGB1555, BGR888, BGRA8888) into RGBA8 `.png` files in `DIR` (case-insensitive companion lookup). |
 | `--id <range\|embassy>` | Override the target First Contact level ID. |
 | `--scale <FLOAT>` | Uniform coordinate scale multiplier (default: `1.0`). |
 | `--yaw-offset-deg <FLOAT>` | Rotate spawns, solids, and scenery around the Y axis in degrees (default: `0.0`). |
@@ -85,8 +86,8 @@ fc-map-convert \
 ```
 
 - Converts GR1 Z-up `(x, y, z)` coordinates to First Contact Y-up `(x, z, -y)` normalized to ground `y = 0`, applying `--scale` and `--yaw-offset-deg`.
-- Extracts `MaterialList` diffuse colors and reports missing `.rsb` companion textures.
-- Maps room/object bounding volumes (`MN = 4`) to `#34` solid cuboids and foliage/prop meshes (`MN = 35` / `++*`) to `#34` scenery placements.
+- Extracts `MaterialList` diffuse colors, decodes companion `.rsb` textures (case-insensitively) to sample real average surface RGB colors, and optionally exports RGBA8 `.png` files via `--textures-out <DIR>`.
+- Decomposes room triangle faces (`MN = 4`) into thin coplanar wall and elevated-floor slabs so hollow interiors stay walkable, and maps foliage/prop meshes (`MN = 35` / `++*`) to `#34` scenery placements.
 - Selects up to 4 clear standing-player spawns from `.mis` `Map Base` / `Insertion Zone` / `Map Point` entries, filling remaining slots with verified non-overlapping perimeter spawns.
 
 ## Current Limitations

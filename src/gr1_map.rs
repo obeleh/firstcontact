@@ -20,12 +20,23 @@ pub struct Gr1Texture {
 }
 
 #[derive(Debug, Clone)]
+pub struct Gr1Slab {
+    pub min: [f32; 3],
+    pub max: [f32; 3],
+    pub material_index: Option<usize>,
+    pub texture_index: Option<usize>,
+    pub is_floor: bool,
+}
+
+#[derive(Debug, Clone)]
 pub struct Gr1Geometry {
     pub name: String,
     pub kind_mn: u32,
     pub min: [f32; 3],
     pub max: [f32; 3],
     pub primary_material: Option<usize>,
+    pub primary_texture: Option<usize>,
+    pub slabs: Vec<Gr1Slab>,
 }
 
 #[derive(Debug, Clone)]
@@ -212,12 +223,14 @@ pub fn parse_gr1_map(bytes: &[u8]) -> Result<Gr1Map, String> {
                     "implausible vertex count {vcount} in geometry '{name}'"
                 ));
             }
+            let mut verts = Vec::with_capacity(vcount);
             let mut min = [f32::INFINITY; 3];
             let mut max = [f32::NEG_INFINITY; 3];
             for _ in 0..vcount {
                 let x = r.read_f32()?;
                 let y = r.read_f32()?;
                 let z = r.read_f32()?;
+                verts.push([x, y, z]);
                 if x.is_finite() && y.is_finite() && z.is_finite() {
                     min[0] = min[0].min(x);
                     min[1] = min[1].min(y);
@@ -227,19 +240,161 @@ pub fn parse_gr1_map(bytes: &[u8]) -> Result<Gr1Map, String> {
                     max[2] = max[2].max(z);
                 }
             }
-            // Peek primary material index from the first sub-mesh if present.
             let mut primary_material = None;
-            if r.pos + 11 <= obj_end {
-                let submesh_count = r.read_u32()?;
-                if submesh_count > 0 && r.pos + 7 <= obj_end {
+            let mut primary_texture = None;
+            let mut slabs = Vec::new();
+            if r.pos + 4 <= obj_end {
+                let submesh_count = r.read_u32()? as usize;
+                let mut clusters: std::collections::BTreeMap<(u8, i32, i32, i32), Gr1Slab> =
+                    std::collections::BTreeMap::new();
+                for _ in 0..submesh_count {
+                    if r.pos + 11 > obj_end {
+                        break;
+                    }
                     let _m = r.read_u8()?;
                     let _detailed_dark = r.read_u8()?;
-                    let _detail_tex = r.read_u8()?;
+                    let detail_tex = r.read_u8()?;
                     let mat_idx = r.read_u32()? as usize;
-                    if mat_idx < materials.len() {
-                        primary_material = Some(mat_idx);
+                    let is_tex = r.read_u32()?;
+                    let mat_opt = (mat_idx < materials.len()).then_some(mat_idx);
+                    let mut tex_opt = None;
+                    if is_tex > 0 {
+                        let tidx = r.read_u32()? as usize;
+                        tex_opt = (tidx < textures.len()).then_some(tidx);
+                        if detail_tex != 0 || is_tex > 1 {
+                            let _detail_idx = r.read_u32()?;
+                        }
+                    }
+                    if primary_material.is_none() {
+                        primary_material = mat_opt;
+                    }
+                    if primary_texture.is_none() {
+                        primary_texture = tex_opt;
+                    }
+                    // Skip MAP block (6 * u32 = 24 bytes)
+                    if r.pos + 28 > obj_end {
+                        break;
+                    }
+                    let _ = r.read_bytes(24)?;
+                    let face_count = r.read_u32()? as usize;
+                    let faces_bytes = face_count.saturating_mul(16 + 6 + 6);
+                    if r.pos + faces_bytes > obj_end {
+                        break;
+                    }
+                    let mut normals = Vec::with_capacity(face_count);
+                    for _ in 0..face_count {
+                        let nx = r.read_f32()?;
+                        let ny = r.read_f32()?;
+                        let nz = r.read_f32()?;
+                        let _d = r.read_f32()?;
+                        normals.push([nx, ny, nz]);
+                    }
+                    let mut tris = Vec::with_capacity(face_count);
+                    for _ in 0..face_count {
+                        let b = r.read_bytes(6)?;
+                        tris.push([
+                            u16::from_le_bytes([b[0], b[1]]) as usize,
+                            u16::from_le_bytes([b[2], b[3]]) as usize,
+                            u16::from_le_bytes([b[4], b[5]]) as usize,
+                        ]);
+                    }
+                    // Skip texture indices (face_count * 6)
+                    let _ = r.read_bytes(face_count * 6)?;
+                    // Skip TEXTURE_VERTICIES to reach next submesh cleanly
+                    if r.pos + 8 <= obj_end {
+                        let tvc = r.read_u32()? as usize;
+                        let tc = r.read_u32()? as usize;
+                        let skip = tvc
+                            .saturating_mul(12)
+                            .saturating_add(if tc > 0 {
+                                tvc.saturating_mul(tc).saturating_mul(8)
+                            } else {
+                                0
+                            })
+                            .saturating_add(tvc.saturating_mul(16));
+                        if r.pos + skip <= obj_end {
+                            let _ = r.read_bytes(skip)?;
+                        } else {
+                            r.pos = obj_end;
+                        }
+                    }
+
+                    // Decompose room faces (MN == 4) into coplanar wall & floor slabs.
+                    if kind_mn == 4 {
+                        for (tri, n) in tris.iter().zip(normals.iter()) {
+                            let (Some(&a), Some(&b), Some(&c)) =
+                                (verts.get(tri[0]), verts.get(tri[1]), verts.get(tri[2]))
+                            else {
+                                continue;
+                            };
+                            let cx = (a[0] + b[0] + c[0]) / 3.0;
+                            let cy = (a[1] + b[1] + c[1]) / 3.0;
+                            let cz = (a[2] + b[2] + c[2]) / 3.0;
+                            if !(cx.is_finite() && cy.is_finite() && cz.is_finite()) {
+                                continue;
+                            }
+                            let tmin = [
+                                a[0].min(b[0]).min(c[0]),
+                                a[1].min(b[1]).min(c[1]),
+                                a[2].min(b[2]).min(c[2]),
+                            ];
+                            let tmax = [
+                                a[0].max(b[0]).max(c[0]),
+                                a[1].max(b[1]).max(c[1]),
+                                a[2].max(b[2]).max(c[2]),
+                            ];
+                            let (key, is_floor) = if n[0].abs() >= 0.7 {
+                                (
+                                    (
+                                        0u8,
+                                        (cx * 2.0).round() as i32,
+                                        (cy / 10.0).floor() as i32,
+                                        (cz / 6.0).floor() as i32,
+                                    ),
+                                    false,
+                                )
+                            } else if n[1].abs() >= 0.7 {
+                                (
+                                    (
+                                        1u8,
+                                        (cy * 2.0).round() as i32,
+                                        (cx / 10.0).floor() as i32,
+                                        (cz / 6.0).floor() as i32,
+                                    ),
+                                    false,
+                                )
+                            } else if n[2].abs() >= 0.7 {
+                                (
+                                    (
+                                        2u8,
+                                        (cz * 2.0).round() as i32,
+                                        (cx / 10.0).floor() as i32,
+                                        (cy / 10.0).floor() as i32,
+                                    ),
+                                    true,
+                                )
+                            } else {
+                                continue;
+                            };
+                            clusters
+                                .entry(key)
+                                .and_modify(|slab| {
+                                    for k in 0..3 {
+                                        slab.min[k] = slab.min[k].min(tmin[k]);
+                                        slab.max[k] = slab.max[k].max(tmax[k]);
+                                    }
+                                })
+                                .or_insert(Gr1Slab {
+                                    min: tmin,
+                                    max: tmax,
+                                    material_index: mat_opt,
+                                    texture_index: tex_opt,
+                                    is_floor,
+                                });
+                        }
                     }
                 }
+                slabs.extend(clusters.into_values());
             }
             if vcount > 0 && min[0].is_finite() {
                 geometries.push(Gr1Geometry {
@@ -248,6 +403,8 @@ pub fn parse_gr1_map(bytes: &[u8]) -> Result<Gr1Map, String> {
                     min,
                     max,
                     primary_material,
+                    primary_texture,
+                    slabs,
                 });
             }
             r.pos = obj_end;

@@ -9,6 +9,8 @@ mod gr1_map;
 #[allow(dead_code)]
 #[path = "../injury.rs"]
 mod injury;
+#[path = "../rsb.rs"]
+mod rsb;
 #[allow(dead_code)]
 #[path = "../sim.rs"]
 mod sim;
@@ -30,6 +32,7 @@ OPTIONS:
     -i, --input <PATH>           Source map file (.map, .env, or synthetic .json)
     -o, --output <PATH>          Destination .map.json file path
         --mission <PATH>         Optional GR1 .mis companion file for spawn zones
+        --textures-out <DIR>     Decode companion GR1 .rsb textures to RGBA .png files in DIR
         --id <range|embassy>     Override target First Contact level id
         --scale <FLOAT>          Uniform coordinate scale multiplier (default: 1.0)
         --yaw-offset-deg <FLOAT> Rotate map around Y axis in degrees (default: 0.0)
@@ -62,6 +65,12 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Option<ConvertO
                     .next()
                     .ok_or_else(|| "missing value for --mission".to_owned())?;
                 opts.mission = Some(PathBuf::from(val));
+            }
+            "--textures-out" => {
+                let val = iter
+                    .next()
+                    .ok_or_else(|| "missing value for --textures-out".to_owned())?;
+                opts.textures_out = Some(PathBuf::from(val));
             }
             "--id" => {
                 let val = iter
@@ -136,12 +145,13 @@ fn main() -> ExitCode {
     match convert(&opts) {
         Ok(report) => {
             println!(
-                "converted {:?} revision {} ({} spawns, {} solids, {} scenery){}",
+                "converted {:?} revision {} ({} spawns, {} solids, {} scenery, {} textures){}",
                 report.level,
                 report.revision_short,
                 report.spawns,
                 report.solids,
                 report.scenery,
+                report.textures_converted,
                 if report.wrote_output { "" } else { " [dry-run]" }
             );
             for w in &report.warnings {
