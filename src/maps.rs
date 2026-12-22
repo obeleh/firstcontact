@@ -398,6 +398,7 @@ pub struct CollisionMesh {
 
 #[derive(Default)]
 pub struct MapDetails {
+    pub(crate) nearby: crate::sim::NearbySolids,
     pub decorations: Vec<Decoration>,
     pub lights: Vec<MapLight>,
     pub models: Vec<MapModel>,
@@ -757,6 +758,7 @@ impl MapFile {
             Some(Collider::trimesh(verts, cm.indices.clone()))
         });
         range.5 = MapDetails {
+            nearby: Default::default(),
             decorations: self.decorations.clone(),
             lights: self.lights.clone(),
             models: self.models.clone(),
@@ -826,6 +828,7 @@ impl MapFile {
                 }
             }
         }
+        range.5.nearby = crate::sim::NearbySolids::build(&range.0);
         Ok(range)
     }
 }

@@ -298,6 +298,50 @@ impl Level {
     }
 }
 
+/// Keep map order for equal-distance hits. Padding covers the capsule and
+/// rays travelling at most one metre horizontally from the origin cell.
+#[derive(Default)]
+pub(crate) struct NearbySolids {
+    cells: std::collections::HashMap<(i32, i32), Vec<usize>>,
+    count: usize,
+}
+
+impl NearbySolids {
+    fn cell(p: Vec3) -> (i32, i32) {
+        ((p.x / 8.).floor() as i32, (p.z / 8.).floor() as i32)
+    }
+
+    pub(crate) fn build(solids: &[Solid]) -> Self {
+        let mut grid = Self::default();
+        // Fall back to the full scan for maps with many oversized objects.
+        let mut budget = 131_072usize;
+        for (i, s) in solids.iter().enumerate() {
+            let extent =
+                Mat3::from_quat(s.pose.rotation).abs() * (s.size * 0.5) + Vec3::splat(1.01);
+            let mut low = s.pose.translation - extent;
+            let mut high = s.pose.translation + extent;
+            // The only moving solid sweeps the full plate_x interval.
+            if s.name == "moving plate" {
+                low.x = low.x.min(2.8 - extent.x);
+                high.x = high.x.max(5.2 + extent.x);
+            }
+            let (x0, z0) = Self::cell(low);
+            let (x1, z1) = Self::cell(high);
+            for x in x0..=x1 {
+                for z in z0..=z1 {
+                    if budget == 0 {
+                        return Self::default();
+                    }
+                    budget -= 1;
+                    grid.cells.entry((x, z)).or_default().push(i);
+                }
+            }
+        }
+        grid.count = solids.len();
+        grid
+    }
+}
+
 #[derive(Resource, Default)]
 pub struct Range(
     pub Vec<Solid>,
@@ -354,7 +398,7 @@ impl Range {
         }
     }
     pub fn ray(&self, origin: Vec3, dir: Vec3, limit: f32) -> Option<Hit> {
-        let mut hit = Self::ray_solids(&self.0, origin, dir, limit);
+        let mut hit = self.ray_solids(origin, dir, limit);
         if let Some(terrain) = &self.5.terrain {
             let max_dist = hit.map_or(limit, |h| origin.distance(h.point));
             if let Some((distance, normal)) = terrain.cast_ray(origin, dir, max_dist) {
@@ -445,7 +489,20 @@ impl Range {
         .filter(|h| h.normal.y > WALKABLE_NORMAL_Y)
         .map(|h| h.point.y)
     }
-    pub fn ray_solids(solids: &[Solid], origin: Vec3, dir: Vec3, limit: f32) -> Option<Hit> {
+    fn candidates(&self, point: Vec3, near: bool) -> impl Iterator<Item = (usize, &Solid)> {
+        let grid = &self.5.nearby;
+        let ids = (near && grid.count == self.0.len()).then(|| {
+            grid.cells
+                .get(&NearbySolids::cell(point))
+                .map_or(&[][..], Vec::as_slice)
+        });
+        (0..ids.map_or(self.0.len(), |v| v.len())).map(move |i| {
+            let id = ids.map_or(i, |v| v[i]);
+            (id, &self.0[id])
+        })
+    }
+
+    fn ray_solids(&self, origin: Vec3, dir: Vec3, limit: f32) -> Option<Hit> {
         let mut best = limit;
         let mut hit = None;
         let inv = Vec3::new(
@@ -453,7 +510,8 @@ impl Range {
             if dir.y.abs() > 1e-8 { 1. / dir.y } else { f32::INFINITY },
             if dir.z.abs() > 1e-8 { 1. / dir.z } else { f32::INFINITY },
         );
-        for (surface, s) in solids.iter().enumerate() {
+        let near = dir.x.abs().max(dir.z.abs()) * limit.abs() <= 1.;
+        for (surface, s) in self.candidates(origin, near) {
             // Fast world-space AABB slab reject before invoking Parry3D cuboid raycast.
             let extent = if s.pose.rotation == Quat::IDENTITY {
                 s.size * 0.5
@@ -553,7 +611,7 @@ impl Range {
         {
             return true;
         }
-        self.0.iter().any(|s| {
+        self.candidates(feet, true).any(|(_, s)| {
             let relative = s.pose.translation - center;
             let extent = Mat3::from_quat(s.pose.rotation).abs() * (s.size * 0.5);
             if relative.x.abs() > extent.x + RADIUS
@@ -1144,6 +1202,43 @@ impl Player {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nearby_queries_match_full_scans_at_edges_and_on_moving_targets() {
+        for level in [Level::Range, Level::Embassy] {
+            let file = maps::fixture(level);
+            let mut map = file.to_range(level).unwrap();
+            let mut linear = file.to_range(level).unwrap();
+            linear.5.nearby = Default::default();
+            assert!(!map.5.nearby.cells.is_empty());
+            for time in [1.16, 3.49] {
+                let plate = map.move_plate(time);
+                linear.move_plate(time);
+                let points = map.0.iter().step_by(7).map(|s| s.pose.translation).chain([
+                    plate,
+                    Vec3::new(-8., 1., 8.),
+                    Vec3::new(0., 0., -8.),
+                ]);
+                for p in points {
+                    assert_eq!(map.overlaps(p, 1.8), linear.overlaps(p, 1.8));
+                    for (dir, distance) in [
+                        (Vec3::NEG_Y, 50.),
+                        (Vec3::X, 1.),
+                        (Vec3::NEG_Z, 0.9),
+                        (Vec3::Z, 90.),
+                    ] {
+                        let query = |range: &Range| {
+                            range
+                                .ray(p - dir * distance, dir, distance)
+                                .map(|hit| (hit.surface, hit.point, hit.normal))
+                        };
+                        assert_eq!(query(&map), query(&linear));
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn rifle_variants_have_distinct_capacity_cadence_recoil_handling_and_optics() {
         let map = Range::layout();
