@@ -1,10 +1,20 @@
 # Operation First Contact
 
-**Active milestone — local engine and shooting range · Next task 1.1**
+**Active milestone — local engine and shooting range · Playable build 62a6a4a · Playtest pending**
 
 Build an original tactical FPS in Rust and Bevy. The first Ghost Recon is the reference for deliberate movement, atmosphere and readable terrain. The first playable should answer one question: **when I aim and fire, can I explain exactly where the shot landed and why?**
 
 [Original discussion](https://chatgpt.com/c/6b2a2942-d94c-83eb-bf02-2246a3562d28) · [AI development rules](AGENTS.md)
+
+## Local playtest
+
+Run `cargo run --locked --offline` from the project root on this Mac. Click once to capture the mouse. WASD moves, Shift crouches, right mouse aims, left mouse fires, R reloads, C toggles recoil, F inspects collisions and shot data, T resets and Escape releases the mouse. Walk right to reach the wall and doorway.
+
+Build 62a6a4a uses Bevy 0.18.0 and Avian 0.5.0. The muzzle path converges with the sight line by 8 m. The range uses original procedural geometry and [two ground materials](assets/CREDITS.md). Trees, weapon, glove and building are prototype geometry.
+
+On Apple M5 Pro with Metal, `cargo test --locked --offline` passed five tests. Temporary scripted inputs in the rendered game at 60 and 30 FPS caps each left 17 rounds after three shots and gave the same final hit at (0, 1.55, -10). Sample frame times were 15.6 and 38.1 ms respectively. These are individual samples. Reviewed firing line, sight and woodland views. The scripted inputs were removed for play.
+
+Pending review covers physical controls and focus changes, sound and recoil feel, movement in the dressed scene, and asset quality. Check these before networking.
 
 ## Stage 1 — A local shooting range
 
@@ -18,8 +28,8 @@ Use the references to assess controller and collision code reuse. Start with a c
 
 | Task | Work | Pass condition | Needs | State |
 | --- | --- | --- | --- | --- |
-| 1.1 | Launch a window with a lit floor, scale markers, mouse look and keyboard movement. Document the local run command. | A clean build opens directly into the scene. Losing focus releases the mouse and clears held inputs. | — | TODO |
-| 1.2 | Add a colliding player body, gravity, crouch, slopes and a first-person camera. | Walk a measured path at two frame caps. Speed stays consistent, walls stop the body and a low ceiling prevents standing. | 1.1 | TODO |
+| 1.1 | Launch a window with a lit floor, scale markers, mouse look and keyboard movement. Document the local run command. | A clean build opens directly into the scene. Losing focus releases the mouse and clears held inputs. | — | IN PROGRESS |
+| 1.2 | Add a colliding player body, gravity, crouch, slopes and a first-person camera. | Walk a measured path at two frame caps. Speed stays consistent, walls stop the body and a low ceiling prevents standing. | 1.1 | DONE |
 
 ### Phase 2 — Build the first test map
 
@@ -27,8 +37,8 @@ Start with simple geometry at one metre per world unit. Keep a flat calibration 
 
 | Task | Work | Pass condition | Needs | State |
 | --- | --- | --- | --- | --- |
-| 2.1 | Place boards at 10, 25, 50 and 100 m as initial test distances. Add a reset action. | Distances match world coordinates. Reset restores the same position, orientation and target state without relaunching. | 1.2 | TODO |
-| 2.2 | Add a low wall, doorway, tree trunk, grassy bank and elevated target. Provide a toggle for collider outlines. | Check from standing and crouched views that solid surfaces align with their collision shapes. Grass leaves the shot path clear. | 2.1 | TODO |
+| 2.1 | Place boards at 10, 25, 50 and 100 m as initial test distances. Add a reset action. | Distances match world coordinates. Reset restores the same position, orientation and target state without relaunching. | 1.2 | DONE |
+| 2.2 | Add a low wall, doorway, tree trunk, grassy bank and elevated target. Provide a toggle for collider outlines. | Check from standing and crouched views that solid surfaces align with their collision shapes. Grass leaves the shot path clear. | 2.1 | DONE |
 
 ### Phase 3 — Make every shot accountable
 
@@ -36,16 +46,16 @@ Start with a semi-automatic rifle and instantaneous hitscan. Disable random spre
 
 | Task | Work | Pass condition | Needs | State |
 | --- | --- | --- | --- | --- |
-| 3.1 | Add hip fire, sight alignment, trigger handling, magazine and reload. | One valid press produces one shot and consumes one round. Holding the trigger, firing empty or firing during reload adds no shots. Reset restores ammunition. | 2.2 | TODO |
-| 3.2 | Resolve collisions and show a toggleable last-shot view with aim point, muzzle path, hit object, distance and impact. | Centre and edge hits, near misses, backstop hits and blocked shots pass the checks below. Reset clears marks and diagnostics. | 3.1 | TODO |
-| 3.3 | Add shot sound, impact cues, recoil and recovery. Keep a calibration toggle. | Recoil affects subsequent aim consistently. Each shot produces one report and the visible impact agrees with the recorded result. | 3.2 | TODO |
+| 3.1 | Add hip fire, sight alignment, trigger handling, magazine and reload. | One valid press produces one shot and consumes one round. Holding the trigger, firing empty or firing during reload adds no shots. Reset restores ammunition. | 2.2 | DONE |
+| 3.2 | Resolve collisions and show a toggleable last-shot view with aim point, muzzle path, hit object, distance and impact. | Centre and edge hits, near misses, backstop hits and blocked shots pass the checks below. Reset clears marks and diagnostics. | 3.1 | DONE |
+| 3.3 | Add shot sound, impact cues, recoil and recovery. Keep a calibration toggle. | Recoil affects subsequent aim consistently. Each shot produces one report and the visible impact agrees with the recorded result. | 3.2 | IN PROGRESS |
 
 ### Phase 4 — Validate feel and visual clarity
 
 | Task | Work | Pass condition | Needs | State |
 | --- | --- | --- | --- | --- |
-| 4.1 | Dress the woodland lane using the asset direction below. Keep the calibration lane intact. | Compare the three views and repeat the cover tests after dressing. Record any mismatch between visible and physical surfaces. | 3.3 | TODO |
-| 4.2 | Run the full range checklist on the local machine. Record hardware, frame caps, frame times, shot results and feedback on aim and recoil. | Explain every discrepancy, fix reproducible errors and rerun. Review the feel with Sjuul before starting networking. | 4.1 | TODO |
+| 4.1 | Dress the woodland lane using the asset direction below. Keep the calibration lane intact. | Compare the three views and repeat the cover tests after dressing. Record any mismatch between visible and physical surfaces. | 3.3 | IN PROGRESS |
+| 4.2 | Run the full range checklist on the local machine. Record hardware, frame caps, frame times, shot results and feedback on aim and recoil. | Explain every discrepancy, fix reproducible errors and rerun. Review the feel with Sjuul before starting networking. | 4.1 | IN PROGRESS |
 
 ### Range checklist
 
