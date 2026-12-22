@@ -8,6 +8,67 @@ pub mod maps;
 pub const RELOAD_SECONDS: f32 = 1.5;
 pub const MAGAZINE_CAPACITY: u8 = 20;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RifleVariant {
+    #[default]
+    Service,
+    Carbine,
+    Marksman,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct RifleSpecs {
+    pub label: &'static str,
+    pub capacity: u8,
+    pub cooldown: f32,
+    pub reload_seconds: f32,
+    pub recoil_scale: f32,
+    pub ads_speed: f32,
+    pub ads_zoom: f32,
+    pub auto_capable: bool,
+    pub barrel_scale: f32,
+}
+
+impl RifleVariant {
+    pub const fn specs(self) -> RifleSpecs {
+        match self {
+            Self::Service => RifleSpecs {
+                label: "M16A4",
+                capacity: MAGAZINE_CAPACITY,
+                cooldown: 6. / 64.,
+                reload_seconds: RELOAD_SECONDS,
+                recoil_scale: 1.0,
+                ads_speed: 1.0,
+                ads_zoom: 0.51,
+                auto_capable: true,
+                barrel_scale: 1.0,
+            },
+            Self::Carbine => RifleSpecs {
+                label: "M4A1",
+                capacity: 30,
+                cooldown: 5. / 64.,
+                reload_seconds: 1.35,
+                recoil_scale: 1.12,
+                ads_speed: 1.25,
+                ads_zoom: 0.42,
+                auto_capable: true,
+                barrel_scale: 0.88,
+            },
+            Self::Marksman => RifleSpecs {
+                label: "MK12",
+                capacity: 10,
+                cooldown: 14. / 64.,
+                reload_seconds: 1.65,
+                recoil_scale: 0.72,
+                ads_speed: 0.82,
+                ads_zoom: 0.68,
+                auto_capable: false,
+                barrel_scale: 1.14,
+            },
+        }
+    }
+}
+
 #[cfg_attr(not(feature = "client"), allow(dead_code))]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct AmmoReadout {
@@ -367,6 +428,8 @@ pub struct Player {
     pub jumped: bool,
     /// Seconds left to regain balance after landing a jump.
     pub recovery: f32,
+    #[serde(skip)]
+    pub rifle: RifleVariant,
 }
 impl Default for Player {
     fn default() -> Self {
@@ -397,6 +460,7 @@ impl Default for Player {
             flash: 0.,
             jumped: false,
             recovery: 0.,
+            rifle: RifleVariant::Service,
         }
     }
 }
@@ -419,10 +483,22 @@ fn slope_lift(normal_y: f32) -> f32 {
 
 impl Player {
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
+    pub fn select_rifle(&mut self, variant: RifleVariant) {
+        if self.rifle == variant {
+            return;
+        }
+        self.rifle = variant;
+        self.ammo = variant.specs().capacity;
+        self.reload = 0.;
+        self.cooldown = 0.;
+        self.burst = 0.;
+        self.recoil = 0.;
+    }
+    #[cfg_attr(not(feature = "client"), allow(dead_code))]
     pub fn ammo_readout(&self) -> AmmoReadout {
         AmmoReadout {
             in_magazine: self.ammo,
-            capacity: MAGAZINE_CAPACITY,
+            capacity: self.rifle.specs().capacity,
             reserve: None,
             reloading: self.reload > 0.,
         }
@@ -763,32 +839,34 @@ impl Player {
         }
         self.flash = (self.flash - dt).max(0.);
         self.cooldown = (self.cooldown - dt).max(0.);
-        if reload && self.ammo < MAGAZINE_CAPACITY && self.reload <= 0. {
-            self.reload = RELOAD_SECONDS;
+        let specs = self.rifle.specs();
+        if reload && self.ammo < specs.capacity && self.reload <= 0. {
+            self.reload = specs.reload_seconds;
         }
         if self.reload > 0. {
             self.reload -= dt;
             if self.reload <= 0. {
-                self.ammo = MAGAZINE_CAPACITY;
+                self.ammo = specs.capacity;
             }
             return None;
         }
         if !fire || self.ammo == 0 || self.cooldown > 0. {
             return None;
         }
-        self.cooldown = 6. / 64.; // 640 rounds per minute at 64 Hz.
+        self.cooldown = specs.cooldown;
         self.ammo -= 1;
         let shot = map.shoot(self.eye(), self.rot(), self.barrel());
         self.last = Some(shot);
         self.flash = 0.07;
         if !self.calibration {
             // Resolve this shot before changing aim. Only the transient part settles.
-            let rise = 0.003 + 0.006 * self.burst;
-            let drift = (0.001 + 0.002 * self.burst) * (self.ammo as f32 * 0.73).sin();
+            let rise = (0.003 + 0.006 * self.burst) * specs.recoil_scale;
+            let drift =
+                (0.001 + 0.002 * self.burst) * specs.recoil_scale * (self.ammo as f32 * 0.73).sin();
             self.pitch = (self.pitch + rise).min(1.47);
             self.yaw += drift;
-            self.recoil = (self.recoil + 0.022).min(0.085);
-            self.kick += 0.007 * (self.ammo as f32 * 2.4).sin();
+            self.recoil = (self.recoil + 0.022 * specs.recoil_scale).min(0.085);
+            self.kick += 0.007 * specs.recoil_scale * (self.ammo as f32 * 2.4).sin();
             self.burst = (self.burst + 0.30).min(1.15);
         }
         Some(shot)
@@ -798,6 +876,36 @@ impl Player {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rifle_variants_have_distinct_capacity_cadence_recoil_handling_and_optics() {
+        let map = Range::layout();
+        let service = RifleVariant::Service.specs();
+        let carbine = RifleVariant::Carbine.specs();
+        let marksman = RifleVariant::Marksman.specs();
+
+        assert_eq!((service.capacity, carbine.capacity, marksman.capacity), (20, 30, 10));
+        assert!(carbine.cooldown < service.cooldown && service.cooldown < marksman.cooldown);
+        assert!(carbine.ads_speed > service.ads_speed && service.ads_speed > marksman.ads_speed);
+        assert!(marksman.ads_zoom > service.ads_zoom && service.ads_zoom > carbine.ads_zoom);
+        assert!(service.auto_capable && carbine.auto_capable && !marksman.auto_capable);
+
+        let mut p_carbine = Player::default();
+        p_carbine.select_rifle(RifleVariant::Carbine);
+        assert_eq!(p_carbine.ammo_readout().capacity, 30);
+        assert_eq!(p_carbine.ammo_readout().in_magazine, 30);
+        p_carbine.tick(&map, true, false, 1. / 64.).expect("carbine fires");
+
+        let mut p_dmr = Player::default();
+        p_dmr.select_rifle(RifleVariant::Marksman);
+        assert_eq!(p_dmr.ammo_readout().capacity, 10);
+        p_dmr.tick(&map, true, false, 1. / 64.).expect("dmr fires");
+        assert!(
+            p_dmr.pitch < p_carbine.pitch,
+            "marksman rifle should climb less per shot than carbine: {} vs {}",
+            p_dmr.pitch,
+            p_carbine.pitch
+        );
+    }
     #[test]
     fn calibration_and_edges() {
         let map = Range::layout();

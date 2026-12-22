@@ -763,9 +763,34 @@ fn input(
         (p.pitch - motion.delta.y * scale * if prefs.invert { -1. } else { 1. }).clamp(-1.47, 1.47);
     let down = |k| prefs.pressed(&keys, k) as u8 as f32;
     c.movement = vec2(down(KeyD) - down(KeyA), down(KeyS) - down(KeyW));
+    if link.is_none() {
+        let picked = if keys.just_pressed(Digit1) {
+            Some(RifleVariant::Service)
+        } else if keys.just_pressed(Digit2) {
+            Some(RifleVariant::Carbine)
+        } else if keys.just_pressed(Digit3) {
+            Some(RifleVariant::Marksman)
+        } else {
+            None
+        };
+        if let Some(variant) = picked {
+            p.select_rifle(variant);
+            if !variant.specs().auto_capable {
+                c.semi = true;
+            }
+            c.held = false;
+        }
+    }
     if prefs.just_pressed(&keys, KeyB) {
-        c.semi = !c.semi;
+        if p.rifle.specs().auto_capable {
+            c.semi = !c.semi;
+        } else {
+            c.semi = true;
+        }
         c.held = false;
+    }
+    if !p.rifle.specs().auto_capable {
+        c.semi = true;
     }
     // A click used to capture the cursor must never start a burst.
     if mouse.just_pressed(MouseButton::Left) {
@@ -1283,7 +1308,7 @@ fn display(
     }
     if let Projection::Perspective(lens) = &mut *camera.1 {
         lens.fov = 1.05
-            - 0.51
+            - p.rifle.specs().ads_zoom
                 * c.previous_ads.lerp(p.ads, fraction)
                 * death.as_ref().map_or(1., |v| 1. - v.fall.progress());
         lens.near = 0.025;
@@ -1294,6 +1319,7 @@ fn display(
     rifle.translation =
         c.previous_weapon.lerp(p.weapon_offset(), fraction) + vec3(-0.09, 0.015, -0.13) * reload;
     rifle.rotation = Quat::from_euler(EulerRot::XYZ, 0.16 * reload, -0.07 * reload, 0.72 * reload);
+    rifle.scale = vec3(1.0, 1.0, p.rifle.specs().barrel_scale);
     let offset = p.rot() * p.barrel();
     let obstruction = map.ray(p.eye(), offset.normalize(), offset.length() + 0.04);
     dot.0 = if obstruction.is_some_and(|h| p.eye().distance(h.point) <= offset.length()) {
@@ -1362,11 +1388,12 @@ fn display(
             map.3
         )
     };
-    stance_label.0 = format!("{stance}   /   {mode}");
+    let rifle_specs = p.rifle.specs();
+    stance_label.0 = format!("{stance}   /   {}   /   {mode}", rifle_specs.label);
     hud.0 = format!(
         "{state}   {:02} / {}   {result}   {:.1} ms\n{help}",
         p.ammo,
-        MAGAZINE_CAPACITY,
+        rifle_specs.capacity,
         time.delta_secs() * 1000.
     );
     hud.0.push_str(&format!(

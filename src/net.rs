@@ -130,7 +130,7 @@ impl Input {
         }
         p.calibration = self.calibration;
         let zoom = if self.aim && p.reload <= 0. { 1. } else { 0. };
-        let step = DT * 6. * p.health.steadiness();
+        let step = DT * 6. * p.health.steadiness() * p.rifle.specs().ads_speed;
         p.ads += (zoom - p.ads).clamp(-step, step);
         if self.jump && !self.duck && !self.prone {
             p.try_jump(map, self.movement);
