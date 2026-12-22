@@ -4,11 +4,13 @@ This guide is for an agent asked to "solve the GitHub issues one by one". The ag
 
 ## One issue per session at a time
 
-Several sessions often work the backlog at once, and they all use the same GitHub account. A claim comment does not stop another session from taking the same issue. In December 2026, sessions duplicated #36 and #10. In both cases a second session shipped the issue minutes after the first one had claimed it.
+Several sessions often work the backlog at once, and they all use the same GitHub account, which can comment on issues but cannot assign or label them. A claim comment is therefore the lock, and it only works if every session follows the same rule: **the oldest open claim on an issue wins.** In December 2026, sessions duplicated #36 and #10 because a second session started without reading the first one's claim.
 
-- Ask Sjuul which issue numbers or areas this session owns before you start. Stay inside that set.
-- Before you claim an issue, read its comments, `git worktree list` and `git log origin/main --oneline -30`. Skip an issue with a recent claim, a worktree or branch named after it, or a commit that mentions it.
-- Claim it with `gh issue comment N -R obeleh/firstcontact -b "Working on this: <approach>"`. State any rules you are deciding, such as win conditions or limits, so the issue records them.
+- Make a claim token for your session once, for example `claim-$(date +%s)-$RANDOM`, and use it in every claim and release comment.
+- Before you claim an issue, read its comments, `git worktree list` and `git log origin/main --oneline -30`. Skip an issue with an open claim, a worktree or branch named after it, or a commit that mentions it.
+- Claim it with `gh issue comment N -R obeleh/firstcontact -b "CLAIM <token>: <approach>"`. State any rules you are deciding, such as win conditions or limits, so the issue records them.
+- Wait a few seconds, then list the comments again with `gh issue view N -R obeleh/firstcontact --comments`. If an older `CLAIM` comment from another token has no matching `RELEASE` comment, you lost the race: post `RELEASE <token>: lost the claim race` and pick another issue. Do not write any code before this check passes.
+- If you stop working on an issue without landing it, post `RELEASE <token>: <reason and where the work stands>`. A claim with no release and no progress comment for 24 hours is stale; mention that in your own claim when you take it over.
 - Run `git fetch` and `git log HEAD..origin/main --oneline` again before you push. If another session has landed the same issue, stop. Do not merge your version over theirs. Report the overlap, and offer any missing pieces as a follow-up.
 
 ## Choosing an issue
