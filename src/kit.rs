@@ -151,7 +151,9 @@ pub fn remotes(
         let prone = smooth((1.25 - actor.height) / 0.57);
         let hip = 0.855 - 0.33 * crouch - 0.335 * prone;
         let lean = 0.08 + 0.38 * crouch + 0.98 * prone;
-        let roll = Quat::from_rotation_z(-pose.lean);
+        let shift = pose.lean * 0.24;
+        let pelvis = vec3(shift, hip, 0.);
+        let roll = Quat::from_rotation_z(-1.16 * pose.lean);
         let torso = roll * Quat::from_rotation_x(-lean);
         for child in children.iter() {
             let Ok((joint, mut transform)) = joints.get_mut(child) else {
@@ -161,19 +163,19 @@ pub fn remotes(
                 Joint::Arms => {
                     // Follow the shoulder while keeping the rifle level under torso lean.
                     let pivot = vec3(0., 0.446, -0.015);
-                    transform.translation = Vec3::Y * hip + torso * pivot - roll * pivot;
+                    transform.translation = pelvis + torso * pivot - roll * pivot;
                     transform.rotation = roll;
                     continue;
                 }
                 Joint::Chest => {
-                    *transform = Transform::from_xyz(0., hip, 0.).with_rotation(torso);
+                    *transform = Transform::from_translation(pelvis).with_rotation(torso);
                     continue;
                 }
                 Joint::Thigh(s) | Joint::Shin(s) => s,
             };
             let phase = actor.stride.sin() * side;
             let lift = (actor.stride.cos() * side).max(0.) * actor.movement.length();
-            let start = vec3(side * 0.103, hip, 0.);
+            let start = pelvis + Vec3::X * side * 0.103;
             let foot = vec3(
                 side * (0.14 + 0.08 * prone),
                 0.066 + lift * 0.11,

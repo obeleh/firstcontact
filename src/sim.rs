@@ -347,9 +347,11 @@ pub struct Player {
     pub speed: Vec3,
     pub ads: f32,
     pub lean: f32,
+    pub lean_speed: f32,
     pub kick: f32,
     pub velocity: f32,
     pub ammo: u8,
+    pub cooldown: f32,
     pub reload: f32,
     pub recoil: f32,
     pub calibration: bool,
@@ -370,9 +372,11 @@ impl Default for Player {
             speed: Vec3::ZERO,
             ads: 0.,
             lean: 0.,
+            lean_speed: 0.,
             kick: 0.,
             velocity: 0.,
             ammo: 20,
+            cooldown: 0.,
             reload: 0.,
             recoil: 0.,
             calibration: false,
@@ -387,29 +391,56 @@ impl Player {
         self.feet + Vec3::Y * (self.height - 0.2)
     }
     pub fn eye(&self) -> Vec3 {
+        // The head moves in a shallow arc as weight shifts over the outside foot.
         self.upright_eye() + Quat::from_rotation_y(self.yaw) * Vec3::X * self.lean
+            - Vec3::Y * (0.46 * self.lean * self.lean)
     }
     pub fn peek(&mut self, map: &Range, direction: i8, dt: f32) {
-        let target = direction.signum() as f32 * 0.32;
-        self.lean += (target - self.lean).clamp(-2. * dt, 2. * dt);
-        if self.lean.abs() < 0.0001 {
-            self.lean = 0.;
+        let reach = if self.height < 1. {
+            0.16
+        } else if self.height < 1.6 {
+            0.35
+        } else {
+            0.42
+        };
+        let target = direction.signum() as f32 * reach;
+        // Exact critically damped response, including mid-peek reversals.
+        let rate = if direction == 0 { 28. } else { 22. };
+        let error = self.lean - target;
+        let impulse = (self.lean_speed + rate * error) * dt;
+        let decay = (-rate * dt).exp();
+        self.lean = target + (error + impulse) * decay;
+        self.lean_speed = (self.lean_speed - rate * impulse) * decay;
+        if (self.lean - target).abs() < 0.0005 && self.lean_speed.abs() < 0.01 {
+            self.lean = target;
+            self.lean_speed = 0.;
+        }
+        if self.lean == 0. {
             return;
         }
-        let origin = self.upright_eye();
         let side = Quat::from_rotation_y(self.yaw) * Vec3::X * self.lean.signum();
-        // Keep the near plane clear even when turning or walking mid-peek.
-        if let Some(hit) = map.ray(origin, side, self.lean.abs() + 0.08) {
-            self.lean = self.lean.signum() * (hit.point.distance(origin) - 0.08).max(0.);
+        // Sweep across the head at several heights, including the bottom of the arc.
+        for depth in [-0.06, 0.04, 0.14] {
+            let origin = self.upright_eye() - Vec3::Y * depth;
+            if let Some(hit) = map.ray(origin, side, self.lean.abs() + 0.10) {
+                self.lean = self.lean.signum() * (hit.point.distance(origin) - 0.10).max(0.);
+                self.lean_speed = 0.;
+            }
         }
     }
     pub fn rot(&self) -> Quat {
         Quat::from_rotation_y(self.yaw + self.kick)
             * Quat::from_rotation_x(self.pitch + self.recoil)
-            * Quat::from_rotation_z(-0.55 * self.lean)
+            * Quat::from_rotation_z(-0.125 * self.lean)
     }
     pub fn weapon_offset(&self) -> Vec3 {
-        vec3(0.13, -0.085, 0.) * (1. - self.ads) + Vec3::Z * self.flash
+        // At low ready the shoulder trails the head. ADS keeps the sights centered.
+        vec3(
+            0.13 - 0.17 * self.lean - 0.009 * self.lean_speed,
+            -0.085 + 0.055 * self.lean.abs(),
+            0.06 * self.lean.abs(),
+        ) * (1. - self.ads)
+            + Vec3::Z * self.flash
     }
     pub fn barrel(&self) -> Vec3 {
         self.weapon_offset() + MUZZLE
@@ -517,6 +548,7 @@ impl Player {
             self.recoil = 0.;
         }
         self.flash = (self.flash - dt).max(0.);
+        self.cooldown = (self.cooldown - dt).max(0.);
         if reload && self.ammo < 20 && self.reload <= 0. {
             self.reload = 1.5;
         }
@@ -527,9 +559,10 @@ impl Player {
             }
             return None;
         }
-        if !fire || self.ammo == 0 {
+        if !fire || self.ammo == 0 || self.cooldown > 0. {
             return None;
         }
+        self.cooldown = 6. / 64.; // 640 rounds per minute at 64 Hz.
         self.ammo -= 1;
         let shot = map.shoot(self.eye(), self.rot(), self.barrel());
         self.last = Some(shot);
@@ -607,6 +640,30 @@ mod tests {
         assert!((s.muzzle.y - 1.52).abs() < 0.001);
     }
     #[test]
+    fn automatic_fire_stops_on_release_reload_and_empty() {
+        let map = Range::layout();
+        let mut p = Player::default();
+        let dt = 1. / 64.;
+        let shots: Vec<_> = (0..20)
+            .filter(|_| p.tick(&map, true, false, dt).is_some())
+            .collect();
+        assert_eq!(shots, [0, 6, 12, 18]);
+        for _ in 0..10 {
+            assert!(p.tick(&map, false, false, dt).is_none());
+        }
+        assert!(p.tick(&map, true, true, dt).is_none());
+        assert_eq!(p.ammo, 16);
+        for _ in 0..95 {
+            assert!(p.tick(&map, true, false, dt).is_none());
+        }
+        assert_eq!(p.ammo, 20);
+        for _ in 0..150 {
+            p.tick(&map, true, false, dt);
+        }
+        assert_eq!(p.ammo, 0);
+        assert!(p.tick(&map, true, false, dt).is_none());
+    }
+    #[test]
     fn magazine_reload_recovery() {
         let map = Range::layout();
         let mut p = Player {
@@ -674,16 +731,45 @@ mod tests {
     fn peek_respects_cover_and_shifts_shot_origin() {
         let map = Range::layout();
         let mut p = Player::default();
-        p.peek(&map, -1, 0.2);
+        for _ in 0..32 {
+            p.peek(&map, -1, 1. / 64.);
+        }
         let shot = p.tick(&map, true, false, 1. / 64.).unwrap();
-        assert_eq!(shot.eye.x, -0.32);
+        assert_eq!(shot.eye.x, -0.42);
+        assert!(shot.eye.y < 1.48);
         assert!(p.recoil > 0.);
-        p.peek(&map, 0, 0.2);
+        for _ in 0..32 {
+            p.peek(&map, 0, 1. / 64.);
+        }
         assert_eq!(p.lean, 0.);
         p.height = 1.25;
         p.feet = vec3(5.7, 0., -4.);
         p.peek(&map, 1, 0.2);
-        assert!((5.9..5.93).contains(&p.eye().x));
+        assert!((5.89..5.91).contains(&p.eye().x));
+    }
+    #[test]
+    fn peek_clears_doorway_without_moving_feet_or_losing_ads() {
+        let map = Range::layout();
+        for side in [-1, 1] {
+            let feet = vec3(11. - side as f32 * 1.1, 0., -14.);
+            let mut p = Player {
+                feet,
+                ads: 1.,
+                ..default()
+            };
+            assert_eq!(map.ray(p.eye(), Vec3::NEG_Z, 2.).unwrap().name, "brick");
+            for _ in 0..20 {
+                p.peek(&map, side, 1. / 64.);
+            }
+            assert_eq!(p.feet, feet);
+            assert!(map.ray(p.eye(), Vec3::NEG_Z, 2.).is_none());
+            assert_eq!(p.barrel(), MUZZLE);
+            assert!((p.rot() * Vec3::Y).x.abs() < 0.055);
+            assert_ne!(
+                map.shoot(p.eye(), p.rot(), p.barrel()).hit.map(|h| h.name),
+                Some("brick")
+            );
+        }
     }
     #[test]
     fn jump_requires_standing_and_landing() {

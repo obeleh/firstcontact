@@ -24,3 +24,10 @@ Additional Poly Haven assets under the same CC0 terms (use, modification and red
 ## Original First Contact assets
 
 The modular rifle, magazine, gloves, sleeves and soldier parts in `kit/` and procedural cloud texture `sky.jpg` were generated for this project without third-party source art.
+
+## Reload and crawl recordings
+
+Both recordings use [CC0](https://creativecommons.org/publicdomain/zero/1.0/), allowing modification and redistribution without attribution.
+
+- [Assault Rifle Reload](https://freesound.org/people/qubodup/sounds/815879/) by qubodup, split into magazine removal, insertion and bolt cues with reduced gain.
+- [Crawling 1](https://freesound.org/people/heavenly-roads/sounds/510214/) by heavenly-roads, high-pass filtered, level adjusted and faded for looping.

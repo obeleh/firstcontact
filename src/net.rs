@@ -446,9 +446,10 @@ mod tests {
         let map = Range::layout();
         assert!(peer.step(&map).unwrap().is_some());
         assert_eq!((peer.ack, peer.player.ammo), (2, 19));
-        assert!(peer.step(&map).unwrap().is_some());
-        assert_eq!((peer.ack, peer.player.ammo), (3, 18));
+        // The second edge is consumed, but the rifle is still cycling.
+        assert!(peer.step(&map).unwrap().is_none());
+        assert_eq!((peer.ack, peer.player.ammo), (3, 19));
         assert!(peer.step(&map).is_err());
-        assert_eq!(peer.player.ammo, 18);
+        assert_eq!(peer.player.ammo, 19);
     }
 }

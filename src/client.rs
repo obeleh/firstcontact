@@ -36,6 +36,9 @@ struct Controls {
     jump: bool,
     aim: bool,
     fire: bool,
+    held: bool,
+    semi: bool,
+    reload_stage: usize,
     reload: bool,
     debug: bool,
     elapsed: f32,
@@ -49,8 +52,57 @@ struct RangeAudio(std::collections::HashMap<&'static str, Handle<AudioSource>>);
 const GRAVEL: [&str; 4] = ["gravel0.ogg", "gravel1.ogg", "gravel2.ogg", "gravel3.ogg"];
 const GRASS: [&str; 4] = ["grass0.ogg", "grass1.ogg", "grass2.ogg", "grass3.ogg"];
 
+#[derive(Component)]
+struct CrawlAudio;
+
+fn crawl_audio(
+    p: Res<Player>,
+    controls: Res<Controls>,
+    mut sinks: Query<&mut AudioSink, With<CrawlAudio>>,
+    time: Res<Time<Real>>,
+    mut gain: Local<f32>,
+) {
+    let Ok(mut sink) = sinks.single_mut() else {
+        return;
+    };
+    let speed = p.speed.length();
+    let moving = controls.active && p.height < 1. && p.velocity == 0. && speed > 0.1;
+    let target = if moving {
+        0.78 * (speed / 0.85).min(1.)
+    } else {
+        0.
+    };
+    let ramp = 6. * time.delta_secs();
+    *gain += (target - *gain).clamp(-ramp, ramp);
+    sink.set_volume(bevy::audio::Volume::Linear(*gain));
+    if *gain == 0. {
+        if !sink.is_paused() {
+            sink.pause();
+        }
+    } else {
+        sink.set_speed((speed / 0.85).clamp(0.82, 1.12));
+        if sink.is_paused() {
+            sink.play();
+        }
+    }
+}
+
 fn preload_audio(mut commands: Commands, assets: Res<AssetServer>) {
-    let paths = ["shot.ogg", "metal.ogg", "dirt.ogg", "wood.ogg", "stone.ogg"];
+    commands.spawn((
+        CrawlAudio,
+        AudioPlayer::new(assets.load("crawl.ogg")),
+        PlaybackSettings::LOOP.paused(),
+    ));
+    let paths = [
+        "reload-out.ogg",
+        "reload-in.ogg",
+        "reload-bolt.ogg",
+        "shot.ogg",
+        "metal.ogg",
+        "dirt.ogg",
+        "wood.ogg",
+        "stone.ogg",
+    ];
     commands.insert_resource(RangeAudio(
         paths
             .into_iter()
@@ -142,7 +194,10 @@ pub fn run(link: Option<net::Client>) {
         .add_systems(Startup, (scene::setup, preload_audio))
         .add_systems(PreUpdate, input.after(bevy::input::InputSystems))
         .add_systems(FixedUpdate, simulate)
-        .add_systems(Update, (display, kit::animate, kit::remotes, scene::fps))
+        .add_systems(
+            Update,
+            (display, kit::animate, kit::remotes, scene::fps, crawl_audio),
+        )
         .run();
 }
 fn input(
@@ -170,6 +225,7 @@ fn input(
         cursor.grab_mode = CursorGrabMode::None;
         c.active = false;
         c.fire = false;
+        c.held = false;
         c.reload = false;
         c.jump = false;
         c.aim = false;
@@ -216,7 +272,16 @@ fn input(
     p.pitch = (p.pitch - motion.delta.y * scale).clamp(-1.47, 1.47);
     let down = |k| keys.pressed(k) as u8 as f32;
     c.movement = vec2(down(KeyD) - down(KeyA), down(KeyS) - down(KeyW));
-    c.fire |= mouse.just_pressed(MouseButton::Left);
+    if keys.just_pressed(KeyB) {
+        c.semi = !c.semi;
+        c.held = false;
+    }
+    // A click used to capture the cursor must never start a burst.
+    if mouse.just_pressed(MouseButton::Left) {
+        c.fire = true;
+        c.held = !c.semi;
+    }
+    c.held &= mouse.pressed(MouseButton::Left);
     c.reload |= keys.just_pressed(KeyR);
 }
 fn simulate(
@@ -242,7 +307,7 @@ fn simulate(
         prone: c.stance == Stance::Prone,
         jog: p.jog,
         aim: c.aim,
-        fire: c.fire,
+        fire: c.fire || c.held,
         reload: c.reload,
         calibration: p.calibration,
     };
@@ -287,6 +352,26 @@ fn simulate(
         }
     }
     let now = c.elapsed;
+    if p.reload <= 0. {
+        c.reload_stage = 0;
+    } else {
+        c.held = false;
+        // Match the hand reaching, seating the magazine and returning to the grip.
+        let cues = [
+            (1.22, "reload-out.ogg"),
+            (0.56, "reload-in.ogg"),
+            (0.37, "reload-bolt.ogg"),
+        ];
+        while let Some(&(remaining, path)) = cues.get(c.reload_stage) {
+            if p.reload > remaining {
+                break;
+            }
+            c.reload_stage += 1;
+            if c.reload_stage < 3 || p.ammo == 0 {
+                c.sounds.push(Sound::distant(path, now, 0., 0.48));
+            }
+        }
+    }
     for _ in 0..reports {
         let mut shot = Sound::distant("shot.ogg", now, 0., 1.);
         shot.speed = [1., 0.988, 1.014, 0.995, 1.008][p.ammo as usize % 5];
@@ -408,8 +493,10 @@ fn display(
         "RELOADING"
     } else if p.ammo == 0 {
         "EMPTY"
-    } else {
+    } else if c.semi {
         "SEMI"
+    } else {
+        "AUTO"
     };
     let result = p.last.map_or(String::new(), |s| match s.hit {
         Some(h) => format!("{}  {:.2} m", h.name, s.eye.distance(h.point)),
@@ -423,7 +510,7 @@ fn display(
         "STAND"
     };
     let help = if c.active {
-        "WASD move   Shift jog   Q/E peek   Z down   Space up/jump   RMB sights   LMB fire   R reload   C recoil   F inspect   T reset   Esc release"
+        "WASD move   Shift jog   Q/E peek   Z down   Space up/jump   RMB sights   LMB fire   B mode   R reload   C recoil   F inspect   T reset   Esc release"
     } else {
         "Click to enter the range"
     };

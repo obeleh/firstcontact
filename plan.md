@@ -12,13 +12,15 @@ First Contact is a noncommercial game. Include noncommercial assets in the short
 
 ## Local playtest
 
-**3.3 and 4.1 playtest update** — Recorded gravel and grass steps alternate feet with small changes in stride, pitch and loudness. Jogging is louder and crouching quieter. Crawling has no separate sound yet. The rifle uses an outdoor recording and impacts arrive after a distance-dependent delay. Two rendered clients showed the updated soldier, smoother shading and additional gear detail. A six-second audio preview covered both surfaces. Check the mix in the range with the rifle firing.
+**1.2 and 3.3 update** — Standing peeks ease out up to 42 cm with a small head dip and about 3° of camera roll. Crouch and prone reduce reach. The rifle trails the head at low ready and stays centered through the sights. Both sides of the doorway passed the sightline and shot checks. A local Linux server fired six rounds at six-tick intervals and reloaded to 20. The rendered client triggered magazine release, insertion and the empty-reload bolt cue. Check the feel of the weight shift and audio levels in play.
+
+**3.3 and 4.1 playtest update** — Recorded gravel and grass steps alternate feet with small changes in stride, pitch and loudness. Jogging is louder and crouching quieter. Prone movement fades a separate crawl recording in and out with speed. The rifle uses an outdoor recording and impacts arrive after a distance-dependent delay. Two rendered clients showed the updated soldier, smoother shading and additional gear detail. A six-second audio preview covered both surfaces. Check the mix in the range with the rifle firing.
 
 **1.2 and 3.3 playtest update** — The HUD shows stance and FPS. Rendering requests unsynchronized presentation, with a 64 Hz simulation. Diagonal walking keeps 3.8 m/s forward speed and adds 2.28 m/s sideways. Revisit the resulting 17% diagonal speed increase after playtesting.
 
 `cargo test --locked --offline` passed 13 tests on Mac. Adding `--no-default-features` passed 11 tests on Linux. A live local server run confirmed forward and diagonal speed, crouch, prone, jump, peek and recoil recovery. Check cloud placement, lean feel and recoil strength in the latest build.
 
-Run `cargo run --locked --offline` from the project root on this Mac. Click once to capture the mouse. WASD moves, hold Shift to jog, hold Q/E to peek left/right, tap Z to lower one stance and Space to raise one stance or jump when fully standing, right mouse aims, left mouse fires, R reloads, C toggles between default recoil and calibration, F inspects collisions and shot data, T resets and Escape releases the mouse. Walk right to reach the wall and doorway.
+Run `cargo run --locked --offline` from the project root on this Mac. Click once to capture the mouse. WASD moves, hold Shift to jog, hold Q/E to peek left/right, tap Z to lower one stance and Space to raise one stance or jump when fully standing, right mouse aims, hold left mouse for automatic fire, B toggles semi-auto, R reloads, C toggles between default recoil and calibration, F inspects collisions and shot data, T resets and Escape releases the mouse. Walk right to reach the wall and doorway.
 
 Build c57fd9c uses Bevy 0.18.0 and Avian 0.5.0. Shots follow a straight ray from the rifle muzzle with a close-cover check. The moving plate travels at 18 m. The 100 m board sits farther left to give hip fire a clear path past the 10 m board. See [asset credits](assets/CREDITS.md) for the woodland models and surface materials.
 
@@ -52,7 +54,7 @@ Start with simple geometry at one metre per world unit. Keep a flat calibration 
 
 ### Phase 3 — Make every shot accountable
 
-Start with a semi-automatic rifle and instantaneous hitscan. Disable random spread and recoil for calibration. Resolve the intended aim point from the centre of the view, then check the path from the muzzle to that point for nearer obstructions. Exclude the shooter. Prevent the muzzle from passing through solid cover. Use the first solid impact for both the target response and the visible mark. Treat projectile travel, drop and penetration as later design decisions.
+Use a select-fire rifle with instantaneous hitscan. Both modes share a six-tick firing interval at 64 Hz. Disable random spread and recoil for calibration. Resolve the intended aim point from the centre of the view, then check the path from the muzzle to that point for nearer obstructions. Exclude the shooter. Prevent the muzzle from passing through solid cover. Use the first solid impact for both the target response and the visible mark. Treat projectile travel, drop and penetration as later design decisions.
 
 | Task | Work | Pass condition | Needs | State |
 | --- | --- | --- | --- | --- |
