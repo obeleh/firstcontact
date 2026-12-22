@@ -39,6 +39,8 @@ mod surfaces;
 mod scoreboard;
 #[path = "server_controls.rs"]
 mod server_controls;
+#[path = "level_editor.rs"]
+mod level_editor;
 #[path = "settings.rs"]
 mod settings;
 use bevy::{
@@ -418,6 +420,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
         .init_resource::<surfaces::SurfaceMaps>()
         .init_resource::<match_lobby::MatchLobby>()
         .init_resource::<server_controls::ServerControls>()
+        .init_resource::<level_editor::LevelEditor>()
         .init_resource::<settings::Settings>()
         .add_plugins(
             DefaultPlugins
@@ -453,6 +456,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
                 match_hud::setup,
                 match_lobby::setup,
                 server_controls::setup,
+                level_editor::setup,
                 kit::setup_bands,
             ),
         )
@@ -494,6 +498,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
                     match_hud::update,
                     match_lobby::update,
                     server_controls::update,
+                    level_editor::update,
                     kit::team_bands,
                 ),
             ),
@@ -625,7 +630,11 @@ fn input(
     mut p: ResMut<Player>,
     mut c: ResMut<Controls>,
     mut nvg: ResMut<night_vision::NightVision>,
-    overlays: (Res<match_lobby::MatchLobby>, Res<server_controls::ServerControls>),
+    overlays: (
+        Res<match_lobby::MatchLobby>,
+        Res<server_controls::ServerControls>,
+        Res<level_editor::LevelEditor>,
+    ),
 ) {
     use KeyCode::*;
     if c.feedback {
@@ -729,7 +738,12 @@ fn input(
         return;
     }
     keyboard.clear();
-    if !window.focused || keys.just_pressed(Escape) || overlays.0.open || overlays.1.open {
+    if !window.focused
+        || keys.just_pressed(Escape)
+        || overlays.0.open
+        || overlays.1.open
+        || overlays.2.open
+    {
         cursor.visible = true;
         cursor.grab_mode = CursorGrabMode::None;
         c.active = false;
