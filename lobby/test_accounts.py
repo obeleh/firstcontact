@@ -153,7 +153,12 @@ class Accounts(unittest.TestCase):
                     conn.execute("INSERT INTO players(email,password_hash,nickname) VALUES (%s,'unused',%s)",
                                  ("other"+address, nickname.lower()))
                 conn.rollback()
-            self.assertEqual(call("join", {"address":"example.com:4762"}, session)[0], 200)
+            status, joined, _ = call("join", {"address":"example.com:4762"}, session)
+            self.assertEqual((status, joined["ticket"].count(".")), (200, 4))
+            self.assertEqual(heartbeat(address), 204)
+            payload = call("join", {"address":"example.com:4762"}, session)[1]["ticket"].rsplit(".", 1)[0]
+            self.assertTrue(payload.endswith(".admin"))
+            self.assertEqual(heartbeat(""), 204)
             self.assertEqual(call("logout", {}, session)[0], 204)
             self.assertIsNone(call("me", cookie=session)[1]["email"])
             self.assertEqual(call("login", {"email": address, "password": password})[0], 200)

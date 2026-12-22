@@ -51,7 +51,7 @@ pub(super) enum Reply {
     Identity(String),
     NamedChat(String, String),
     Scores(Vec<super::Score>),
-    Kill(String),
+    Notice(String),
 }
 
 pub(super) struct Route {
@@ -215,7 +215,7 @@ impl Channel {
             match self.incoming.pop_front().unwrap() {
                 (_, false, Reply::Chat(id, text)) => self.log.push(format!("P{id}"), text),
                 (_, false, Reply::NamedChat(name, text)) => self.log.push(name, text),
-                (_, false, Reply::Kill(line)) => self.log.notice(line),
+                (_, false, Reply::Notice(line)) => self.log.notice(line),
                 (_, false, Reply::Scores(rows)) => self.scores = rows,
                 (_, false, Reply::Identity(name)) => self.name = Some(name),
                 (_, false, Reply::Frame(state)) => {

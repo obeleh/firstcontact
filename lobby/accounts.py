@@ -186,6 +186,9 @@ def route(request, registry, admin_servers):
                 if not allowed(conn, "join:"+email, 24, 60):
                     return respond(request, 429, {"error": "Wait a minute before joining again."})
                 payload = f"fc1.{name}.{int(time.time())+90}.{secrets.token_hex(16)}"
+                # The server's announced admins may manage its bots in game.
+                if server["address"] in admin_servers(email, uploads=False):
+                    payload += ".admin"
                 signature = hmac.new(server["token"].encode(), payload.encode(), "sha256").hexdigest()
                 result = {"ticket": payload+"."+signature}
         return respond(request, 200, result)

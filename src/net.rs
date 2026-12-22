@@ -258,6 +258,52 @@ fn kill_line(scores: &[Score], shooter: u64, victim: u64) -> Option<String> {
     Some(format!("{} killed {}.", name(shooter)?, name(victim)?))
 }
 
+const BOT_USAGE: &str = "Use /bot add [skill 1-5] or /bot remove [bot number].";
+
+/// Run an admin's `/bot` command. Each bot keeps the player slot matching its
+/// index, so `taken` reports the slots humans hold or are joining into.
+fn bot_command(
+    text: &str,
+    bots: &mut Vec<Computer>,
+    taken: impl Fn(usize) -> bool,
+    level: Level,
+    tick: u64,
+) -> Result<String, String> {
+    let mut words = text.split_whitespace();
+    if words.next() != Some("/bot") {
+        return Err(format!("Unknown command. {BOT_USAGE}"));
+    }
+    match (words.next(), words.next(), words.next()) {
+        (Some("add"), skill, None) => {
+            let skill = match skill {
+                None => 3,
+                Some(s) => s
+                    .parse()
+                    .ok()
+                    .filter(|s| (1..=5).contains(s))
+                    .ok_or("Bot skill must be 1 to 5.")?,
+            };
+            let index = (0..3)
+                .find(|&i| !bots.iter().any(|b| b.index == i) && !taken(3 - i))
+                .ok_or("The server is full.")?;
+            bots.push(Computer::new(level, index, skill, tick));
+            Ok(format!("added Bot {} (skill {skill})", index + 1))
+        }
+        (Some("remove"), number, None) => {
+            let at = match number {
+                None => bots.len().checked_sub(1),
+                Some(n) => n
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|n| bots.iter().position(|b| b.index + 1 == n)),
+            }
+            .ok_or("No such bot.")?;
+            Ok(format!("removed Bot {}", bots.remove(at).index + 1))
+        }
+        _ => Err(BOT_USAGE.into()),
+    }
+}
+
 pub const RESPAWN_DELAY: Duration = Duration::from_secs(3);
 
 fn map_file_name(level: Level) -> &'static str {
@@ -283,8 +329,10 @@ struct Peer {
     stats: Option<net_trace::ServerRow>,
     down_since: Option<Instant>,
     name: Option<String>,
+    admin: bool,
     throttle: chat::Throttle,
     message: Option<String>,
+    command: Option<String>,
     catch_up: bool,
     credit: u8,
     backlog_ticks: u8,
@@ -347,11 +395,17 @@ impl Peer {
                     if self.name.is_some() {
                         return Err(io::Error::other("already identified"));
                     }
-                    let name = tickets
+                    let (name, admin) = tickets
                         .redeem(&ticket)
                         .ok_or_else(|| io::Error::other("expired join, retry from lobby"))?;
                     self.wire.send(&transport::Reply::Identity(name.clone()))?;
                     self.name = Some(name);
+                    self.admin |= admin;
+                }
+                transport::Request::Chat(text) if text.trim_start().starts_with('/') => {
+                    if self.throttle.accept(&text, Instant::now()) {
+                        self.command = Some(text.trim().to_owned());
+                    }
                 }
                 transport::Request::Chat(text) => {
                     if self.player.health.hp > 0 && self.throttle.accept(&text, Instant::now()) {
@@ -484,6 +538,7 @@ impl Peer {
 }
 struct Computer {
     id: u64,
+    index: usize,
     skill: u8,
     brain: crate::bot::Bot,
     player: Player,
@@ -505,6 +560,7 @@ impl Computer {
         }
         Self {
             id,
+            index,
             skill,
             brain: crate::bot::Bot::new(skill, (index as u64 + 1) * 7919 + tick),
             killer: None,
@@ -612,12 +668,12 @@ fn respawn_site(
 }
 
 impl Computer {
-    fn respawn(&mut self, map: &Range, index: usize, tick: u64, occupied: &[Vec3]) {
+    fn respawn(&mut self, map: &Range, tick: u64, occupied: &[Vec3]) {
         self.down_ticks = self.down_ticks.saturating_add(1);
         if self.down_ticks < 64 * 5 {
             return;
         }
-        let mut next = Self::new(map.3, index, self.skill, tick);
+        let mut next = Self::new(map.3, self.index, self.skill, tick);
         let Some(feet) = respawn_site(
             map,
             self.player.feet,
@@ -660,12 +716,25 @@ pub(crate) fn serve_with_art(
         .enumerate()
         .map(|(i, &s)| Computer::new(level, i, s, 0))
         .collect();
+    // The lobby heartbeat in the same pod adds this to its connection count.
+    let bot_file = std::env::var_os("FC_BOT_COUNT_FILE");
+    let publish_bots = |count: usize| {
+        if let Some(path) = &bot_file
+            && let Err(e) = std::fs::write(path, count.to_string())
+        {
+            println!("cannot publish bot count: {e}");
+        }
+    };
+    publish_bots(bots.len());
     listener.set_nonblocking(true)?;
     let udp = transport::bind(listener.local_addr()?).ok();
     println!("UDP enabled: {}", udp.is_some());
     let mut map = level.build();
     let catch_up = std::env::var_os("FC_DISABLE_CATCH_UP").is_none();
     let mut tickets = identity::Tickets::from_env();
+    // Without lobby tickets this is a local or development server, so whoever
+    // runs it on this machine controls it.
+    let local_admins = !tickets.configured();
     let mut peers = Vec::<Peer>::new();
     let mut scores = Vec::new();
     let bytes = maps::bytes(level)?;
@@ -780,6 +849,36 @@ pub(crate) fn serve_with_art(
                 }
             },
         );
+        let orders: Vec<_> = peers
+            .iter_mut()
+            .filter_map(|p| {
+                let name = p.name.clone().unwrap_or_else(|| format!("P{}", p.id));
+                p.command.take().map(|text| (p.id, p.admin, name, text))
+            })
+            .collect();
+        for (sender, admin, name, text) in orders {
+            let result = if admin {
+                let taken = |slot| {
+                    peers.iter().any(|p| p.slot == slot) || joining.iter().any(|j| j.slot == slot)
+                };
+                bot_command(&text, &mut bots, taken, level, tick)
+            } else {
+                Err("Only server admins can manage bots.".into())
+            };
+            println!("command {sender} {name} {text:?}: {result:?}");
+            match result {
+                Ok(done) => {
+                    publish_bots(bots.len());
+                    let notice = transport::Reply::Notice(format!("{name} {done}."));
+                    peers.retain_mut(|p| p.wire.send(&notice).is_ok());
+                }
+                Err(e) => {
+                    if let Some(p) = peers.iter_mut().find(|p| p.id == sender) {
+                        let _ = p.wire.send(&transport::Reply::Notice(e));
+                    }
+                }
+            }
+        }
         // Observe once, then apply everyone's input before resolving any shot.
         if !bots.is_empty() {
             let ready = peers.iter().any(|p| p.ack >= 128);
@@ -812,9 +911,9 @@ pub(crate) fn serve_with_art(
                     .filter(|b| b.player.health.hp > 0)
                     .map(|b| b.player.feet),
             );
-            for (i, (b, action)) in bots.iter_mut().zip(actions).enumerate() {
+            for (b, action) in bots.iter_mut().zip(actions) {
                 if b.player.health.hp == 0 {
-                    b.respawn(&map, i, tick, &occupied);
+                    b.respawn(&map, tick, &occupied);
                     if b.player.health.hp > 0 {
                         occupied.push(b.player.feet);
                     }
@@ -939,7 +1038,7 @@ pub(crate) fn serve_with_art(
                     && event.shot.strike.is_some_and(|s| s.remaining == 0)
                     && let Some(line) = kill_line(&scores, event.shooter, victim)
                 {
-                    let notice = transport::Reply::Kill(line);
+                    let notice = transport::Reply::Notice(line);
                     peers.retain_mut(|p| p.wire.send(&notice).is_ok());
                 }
             }
@@ -986,8 +1085,10 @@ pub(crate) fn serve_with_art(
             }
         }
         if let Some((socket, arrived)) = waiting.take() {
-            if let Some(slot) = (0..4 - bots.len()).find(|s| {
-                !peers.iter().any(|p| p.slot == *s) && !joining.iter().any(|p| p.slot == *s)
+            if let Some(slot) = (0..4).find(|s| {
+                !bots.iter().any(|b| 3 - b.index == *s)
+                    && !peers.iter().any(|p| p.slot == *s)
+                    && !joining.iter().any(|p| p.slot == *s)
             }) {
                 if let Ok(mut wire) = Wire::new(socket)
                     && wire
@@ -1014,14 +1115,17 @@ pub(crate) fn serve_with_art(
             let pending = joining.swap_remove(i);
             let slot = pending.slot;
             let wire = pending.wire;
+            let admin = local_admins && wire.socket.peer_addr().is_ok_and(|a| a.ip().is_loopback());
             id += 1;
             let player = level.spawn(slot);
             let yaw = player.yaw;
             peers.push(Peer {
                 stats: None,
                 name: None,
+                admin,
                 throttle: default(),
                 message: None,
+                command: None,
                 catch_up,
                 credit: 0,
                 backlog_ticks: 0,
@@ -1394,10 +1498,10 @@ mod tests {
             let old = bot.player.feet;
             bot.player.health.hp = 0;
             for t in 1..320 {
-                bot.respawn(&map, 0, i * 320 + t, &occupied);
+                bot.respawn(&map, i * 320 + t, &occupied);
             }
             assert_eq!(bot.player.health.hp, 0);
-            bot.respawn(&map, 0, (i + 1) * 320, &occupied);
+            bot.respawn(&map, (i + 1) * 320, &occupied);
             assert_eq!(bot.player.health.hp, 100);
             assert!(bot.player.feet.distance(old) > 5.);
             assert!(occupied.iter().all(|p| p.distance(bot.player.feet) >= 10.));
@@ -1412,8 +1516,10 @@ mod tests {
         let peer = Peer {
             stats: None,
             name: None,
+            admin: false,
             throttle: default(),
             message: None,
+            command: None,
             catch_up: true,
             credit: 0,
             backlog_ticks: 0,
@@ -1762,6 +1868,70 @@ mod tests {
     }
 
     #[cfg(feature = "client")]
+    #[test]
+    fn admins_add_bots_into_free_slots_and_remove_them_by_number() {
+        let mut bots = vec![Computer::new(Level::Range, 0, 3, 0)];
+        // A human holds slot 2, which belongs to the second bot.
+        let taken = |slot| slot == 2;
+        let run =
+            |text: &str, bots: &mut Vec<Computer>| bot_command(text, bots, taken, Level::Range, 9);
+        assert_eq!(run("/bot add", &mut bots).unwrap(), "added Bot 3 (skill 3)");
+        assert_eq!(
+            run("/bot add 5", &mut bots).unwrap_err(),
+            "The server is full."
+        );
+        assert!(run("/bot add 6", &mut bots).is_err());
+        assert!(run("/bot remove 2", &mut bots).is_err());
+        assert!(run("/kick Bot", &mut bots).is_err());
+        assert_eq!(run("/bot remove 1", &mut bots).unwrap(), "removed Bot 1");
+        assert_eq!(
+            run("/bot add 5", &mut bots).unwrap(),
+            "added Bot 1 (skill 5)"
+        );
+        assert_eq!(run("/bot remove", &mut bots).unwrap(), "removed Bot 1");
+        let left: Vec<_> = bots.iter().map(|b| (b.index, b.id)).collect();
+        assert_eq!(left, [(2, u64::MAX - 2)]);
+    }
+
+    #[test]
+    fn a_local_host_manages_bots_without_restarting_the_match() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            let _ = serve(listener, Level::Range, &[2]);
+        });
+        let mut client = Client::with_latency(&addr, 0).unwrap();
+        let (mut map, mut player) = client.world();
+        let mut seen = vec![];
+        for tick in 0..256 {
+            match tick {
+                16 => client.say("/bot add 4".into()),
+                96 => client.say("/bot remove 1".into()),
+                _ => {}
+            }
+            client.update(default(), &mut player, &mut map).unwrap();
+            let bots: Vec<_> = client
+                .scores()
+                .iter()
+                .filter(|r| r.bot)
+                .map(|r| r.name.clone())
+                .collect();
+            if seen.last() != Some(&bots) {
+                seen.push(bots);
+            }
+            std::thread::sleep(Duration::from_secs_f32(DT));
+        }
+        assert_eq!(
+            seen,
+            [
+                vec![],
+                vec!["Bot 1".to_owned()],
+                vec!["Bot 2".into(), "Bot 1".into()],
+                vec!["Bot 2".into()]
+            ]
+        );
+    }
+
     #[test]
     fn server_reports_the_shot_then_the_landing_after_its_flight() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();

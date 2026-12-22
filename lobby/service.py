@@ -18,8 +18,8 @@ active = {}
 permissions = {}
 
 
-def admin_servers(email):
-    if not email or not os.getenv("FC_PACKAGES"):
+def admin_servers(email, uploads=True):
+    if not email or (uploads and not os.getenv("FC_PACKAGES")):
         return {}
     with lock:
         return {address: level for address, (level, admins) in permissions.items()
@@ -172,6 +172,8 @@ def game_version_headers():
 def announce():
     # The companion shares the game pod's network namespace. Never occupy a player slot.
     bots = int(os.environ.get("BOT_COUNT", "0"))
+    # The game server rewrites this file when an admin adds or removes bots.
+    bot_file = os.getenv("BOT_COUNT_FILE")
     url = os.environ["LOBBY_URL"]
     headers = {"Authorization": "Bearer " + os.environ["ANNOUNCE_TOKEN"]}
     if admins := os.getenv("FC_MAP_ADMINS"):
@@ -188,6 +190,10 @@ def announce():
                 sockets = [row.split() for row in list(table)[1:]]
             states = [row[3] for row in sockets if row[1].endswith(":129A")]  # TCP 4762
             if "0A" in states:
+                try:
+                    bots = int(Path(bot_file).read_text(encoding="ascii")) if bot_file else bots
+                except (OSError, ValueError):
+                    pass
                 count = str(min(states.count("01") + bots, 4)).encode()
                 with urlopen(Request(url, count, headers | game_version_headers()), timeout=5) as response:
                     if response.status != 204:
