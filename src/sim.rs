@@ -354,6 +354,7 @@ pub struct Player {
     pub cooldown: f32,
     pub reload: f32,
     pub recoil: f32,
+    pub burst: f32,
     pub calibration: bool,
     #[serde(skip)]
     pub last: Option<Shot>,
@@ -379,6 +380,7 @@ impl Default for Player {
             cooldown: 0.,
             reload: 0.,
             recoil: 0.,
+            burst: 0.,
             calibration: false,
             last: None,
             steps: 0.,
@@ -542,6 +544,12 @@ impl Player {
         self.steps += (self.feet - before).xz().length();
     }
     pub fn tick(&mut self, map: &Range, fire: bool, reload: bool, dt: f32) -> Option<Shot> {
+        // Firing cadence controls how much of the next kick stays in the aim.
+        self.burst = if self.calibration {
+            0.
+        } else {
+            (self.burst - dt * 1.6).max(0.)
+        };
         self.kick *= (-12. * dt).exp();
         self.recoil *= (-13. * dt).exp();
         if self.recoil < 0.0005 {
@@ -568,8 +576,14 @@ impl Player {
         self.last = Some(shot);
         self.flash = 0.07;
         if !self.calibration {
-            self.recoil = (self.recoil + 0.025).min(0.085);
-            self.kick += 0.008 * (self.ammo as f32 * 2.4).sin();
+            // Resolve this shot before changing aim. Only the transient part settles.
+            let rise = 0.003 + 0.006 * self.burst;
+            let drift = (0.001 + 0.002 * self.burst) * (self.ammo as f32 * 0.73).sin();
+            self.pitch = (self.pitch + rise).min(1.47);
+            self.yaw += drift;
+            self.recoil = (self.recoil + 0.022).min(0.085);
+            self.kick += 0.007 * (self.ammo as f32 * 2.4).sin();
+            self.burst = (self.burst + 0.30).min(1.15);
         }
         Some(shot)
     }
@@ -662,6 +676,39 @@ mod tests {
         }
         assert_eq!(p.ammo, 0);
         assert!(p.tick(&map, true, false, dt).is_none());
+    }
+    #[test]
+    fn burst_climbs_and_only_transient_recoil_recovers() {
+        let map = Range::layout();
+        let dt = 1. / 64.;
+        let settled = |rounds: usize, spacing: usize, calibration: bool| {
+            let mut p = Player {
+                calibration,
+                ..default()
+            };
+            for i in 0..(rounds - 1) * spacing + 1 {
+                let fire = i % spacing == 0;
+                assert_eq!(p.tick(&map, fire, false, dt).is_some(), fire);
+            }
+            let peak = p.pitch + p.recoil;
+            for _ in 0..64 {
+                p.tick(&map, false, false, dt);
+            }
+            assert_eq!(p.burst, 0.);
+            assert_eq!(p.recoil, 0.);
+            if !calibration {
+                assert!(peak > p.pitch);
+            }
+            p
+        };
+        let single = settled(1, 6, false);
+        let short = settled(5, 6, false);
+        let long = settled(20, 6, false);
+        assert!(single.pitch > 0. && single.yaw != 0.);
+        assert!(short.pitch > 5. * single.pitch);
+        assert!(long.pitch > 4. * short.pitch);
+        assert!(settled(5, 32, false).pitch < short.pitch);
+        assert_eq!(settled(20, 6, true).rot(), Quat::IDENTITY);
     }
     #[test]
     fn magazine_reload_recovery() {

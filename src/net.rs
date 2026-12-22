@@ -178,6 +178,9 @@ impl Peer {
             self.held.movement = Vec2::ZERO;
         }
         let shot = self.held.apply(&mut self.player, map);
+        // Aim inputs are absolute. Keep the shot's settled aim on ticks without a packet.
+        self.held.pitch = self.player.pitch;
+        self.held.yaw = self.player.yaw;
         self.held.fire = false;
         self.held.reload = false;
         self.held.jump = false;
@@ -446,6 +449,9 @@ mod tests {
         let map = Range::layout();
         assert!(peer.step(&map).unwrap().is_some());
         assert_eq!((peer.ack, peer.player.ammo), (2, 19));
+        assert!(peer.held.pitch > 0.);
+        assert_eq!(peer.held.pitch, peer.player.pitch);
+        assert_eq!(peer.held.yaw, peer.player.yaw);
         // The second edge is consumed, but the rifle is still cycling.
         assert!(peer.step(&map).unwrap().is_none());
         assert_eq!((peer.ack, peer.player.ammo), (3, 19));
