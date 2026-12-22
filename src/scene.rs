@@ -222,7 +222,7 @@ pub fn setup(
             ..default()
         },
     ));
-    let flash_assets = muzzle_flash::init_assets(&mut meshes, &mut materials);
+    let flash_assets = muzzle_flash::init_assets(&mut meshes, &mut materials, &mut images);
     commands.insert_resource(flash_assets.clone());
     commands
         .spawn((

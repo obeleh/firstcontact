@@ -9,6 +9,7 @@
 use super::*;
 use bevy::asset::RenderAssetUsages;
 use bevy::mesh::{Indices, PrimitiveTopology};
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use std::collections::HashMap;
 
 pub const FLASH_DURATION: f32 = 0.045;
@@ -25,8 +26,10 @@ const FLASH_LIGHT_RANGE: f32 = 5.5;
 
 #[derive(Resource, Clone)]
 pub struct FlashAssets {
-    pub mesh: Handle<Mesh>,
-    pub material: Handle<StandardMaterial>,
+    pub plume_mesh: Handle<Mesh>,
+    pub plume_material: Handle<StandardMaterial>,
+    pub star_mesh: Handle<Mesh>,
+    pub star_material: Handle<StandardMaterial>,
 }
 
 #[derive(Component)]
@@ -67,7 +70,17 @@ impl FlashTimer {
     }
 
     pub fn roll(&self) -> f32 {
-        self.shots as f32 * 1.17
+        self.shots as f32 * 2.399_963_2
+    }
+
+    /// Subtle deterministic per-round variation `(xy_scale, z_scale, light_mult)`
+    /// so consecutive shots in a burst never look like identical stamps.
+    pub fn variation(&self) -> (f32, f32, f32) {
+        let s = self.shots as f32;
+        let xy = 1.0 + 0.13 * (s * 1.91 + 0.4).sin();
+        let z = 1.0 + 0.16 * (s * 2.73 + 1.1).cos();
+        let light = 1.0 + 0.11 * (s * 3.17).sin();
+        (xy, z, light)
     }
 
     #[cfg(test)]
@@ -112,47 +125,113 @@ impl MuzzleFlashes {
     }
 }
 
-/// Build an additive-blended crossed-fin star mesh pointing along `-Z` so the
-/// flash reads clearly from side/front angles while staying translucent and
-/// compact enough down the barrel to preserve sight readability.
-fn flash_mesh() -> Mesh {
+const TEX_SIZE: u32 = 128;
+
+/// Soft-feathered axial muzzle plume texture: incandescent white-yellow core
+/// near the muzzle port (`v ≈ 0.18`), irregular flame tongues tapering forward,
+/// and guaranteed zero alpha on all four borders so no hard quad edges appear.
+fn axial_plume_pixels() -> Vec<u8> {
+    let mut data = vec![0u8; (TEX_SIZE * TEX_SIZE * 4) as usize];
+    for py in 0..TEX_SIZE {
+        let v = (py as f32 + 0.5) / TEX_SIZE as f32; // 0 = breech, 1 = tip
+        for px in 0..TEX_SIZE {
+            let u = (px as f32 + 0.5) / TEX_SIZE as f32; // 0..1 across width
+            let du = (u - 0.5) * 2.0; // -1..1
+            let edge_fade = (1. - du.abs()).clamp(0., 1.).powf(0.65)
+                * (v / 0.10).clamp(0., 1.)
+                * ((1. - v) / 0.18).clamp(0., 1.);
+
+            // Irregular plume envelope tapering from muzzle toward tip.
+            let ripple = 1.0
+                + 0.18 * (v * 14.0 + du * 3.0).sin()
+                + 0.10 * (v * 29.0 - du * 5.0).cos();
+            let half_width = ((0.16 + 0.52 * (v * 2.8).min(1.0)) * (1.0 - v * 0.78) * ripple)
+                .clamp(0.05, 0.92);
+            let radial = (du.abs() / half_width).clamp(0., 2.);
+            let plume = (1.0 - radial).clamp(0., 1.).powf(1.85) * edge_fade;
+
+            // Hot compact core right at the muzzle port.
+            let core_d = (du * 2.6).hypot((v - 0.17) * 4.4);
+            let core = (1.0 - core_d).clamp(0., 1.).powf(2.1);
+
+            let energy = (plume * 0.85 + core * 1.15).clamp(0., 1.);
+            let r = (255. * (0.95 + 0.05 * core)).clamp(0., 255.) as u8;
+            let g = (255. * (0.48 + 0.48 * core + 0.16 * plume)).clamp(0., 255.) as u8;
+            let b = (255. * (0.10 + 0.78 * core * core)).clamp(0., 255.) as u8;
+            let a = if px == 0 || px == TEX_SIZE - 1 || py == 0 || py == TEX_SIZE - 1 {
+                0
+            } else {
+                (255. * energy).clamp(0., 255.) as u8
+            };
+            let idx = ((py * TEX_SIZE + px) * 4) as usize;
+            data[idx..idx + 4].copy_from_slice(&[r, g, b, a]);
+        }
+    }
+    data
+}
+
+/// Soft-feathered asymmetric radial muzzle-brake star texture with bright core
+/// and organic feathered lobes.
+fn radial_star_pixels() -> Vec<u8> {
+    let mut data = vec![0u8; (TEX_SIZE * TEX_SIZE * 4) as usize];
+    for py in 0..TEX_SIZE {
+        let y = ((py as f32 + 0.5) / TEX_SIZE as f32) * 2.0 - 1.0;
+        for px in 0..TEX_SIZE {
+            let x = ((px as f32 + 0.5) / TEX_SIZE as f32) * 2.0 - 1.0;
+            let r = x.hypot(y);
+            let angle = y.atan2(x);
+
+            // Asymmetric 5-lobe star with subtle higher-frequency irregular edges.
+            let lobes = 0.52
+                + 0.24 * (angle * 5.0 + 0.4).cos()
+                + 0.12 * (angle * 3.0 - 0.9).sin()
+                + 0.08 * (angle * 8.0 + 1.3).cos();
+            let halo = (1.0 - r / lobes.clamp(0.25, 0.94)).clamp(0., 1.).powf(1.9);
+            let core = (1.0 - r / 0.34).clamp(0., 1.).powf(2.2);
+
+            let energy = (halo * 0.78 + core * 1.1).clamp(0., 1.);
+            let cr = 255u8;
+            let cg = (255. * (0.52 + 0.46 * core)).clamp(0., 255.) as u8;
+            let cb = (255. * (0.12 + 0.80 * core * core)).clamp(0., 255.) as u8;
+            let a = if r >= 0.96 {
+                0
+            } else {
+                (255. * energy).clamp(0., 255.) as u8
+            };
+            let idx = ((py * TEX_SIZE + px) * 4) as usize;
+            data[idx..idx + 4].copy_from_slice(&[cr, cg, cb, a]);
+        }
+    }
+    data
+}
+
+fn plume_mesh() -> Mesh {
     let mut positions = Vec::new();
     let mut normals = Vec::new();
     let mut uvs = Vec::new();
     let mut indices = Vec::new();
 
-    // Three axial diamond fins rotated 60° apart around the barrel axis (-Z).
-    for fin in 0..3 {
-        let angle = fin as f32 * (std::f32::consts::PI / 3.);
+    // Four crossed axial quads (45° apart) along -Z mapped cleanly to the soft plume texture.
+    for fin in 0..4 {
+        let angle = fin as f32 * (std::f32::consts::FRAC_PI_4);
         let (s, c) = angle.sin_cos();
         let base = positions.len() as u32;
-        let radius = 0.095;
-        let length = 0.24;
-        let mid_z = -0.055;
+        let radius = 0.115;
+        let z0 = 0.015;
+        let z1 = -0.28;
         let pts = [
-            [0., 0., 0.015],
-            [c * radius, s * radius, mid_z],
-            [0., 0., -length],
-            [-c * radius, -s * radius, mid_z],
+            ([-c * radius, -s * radius, z0], [0., 0.]),
+            ([c * radius, s * radius, z0], [1., 0.]),
+            ([c * radius, s * radius, z1], [1., 1.]),
+            ([-c * radius, -s * radius, z1], [0., 1.]),
         ];
-        for p in pts {
+        for (p, uv) in pts {
             positions.push(p);
             normals.push([0., 0., 1.]);
-            uvs.push([0.5, 0.5]);
+            uvs.push(uv);
         }
         indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
     }
-
-    // Small perpendicular star plane near the muzzle port for front-on visibility.
-    let base = positions.len() as u32;
-    let r = 0.085;
-    let z = -0.03;
-    for p in [[r, 0., z], [0., r, z], [-r, 0., z], [0., -r, z]] {
-        positions.push(p);
-        normals.push([0., 0., 1.]);
-        uvs.push([0.5, 0.5]);
-    }
-    indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
 
     let mut mesh = Mesh::new(
         PrimitiveTopology::TriangleList,
@@ -165,32 +244,91 @@ fn flash_mesh() -> Mesh {
     mesh
 }
 
+fn star_mesh() -> Mesh {
+    let r = 0.125;
+    let z = -0.035;
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::default(),
+    );
+    mesh.insert_attribute(
+        Mesh::ATTRIBUTE_POSITION,
+        vec![[-r, -r, z], [r, -r, z], [r, r, z], [-r, r, z]],
+    );
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0., 0., 1.]; 4]);
+    mesh.insert_attribute(
+        Mesh::ATTRIBUTE_UV_0,
+        vec![[0., 0.], [1., 0.], [1., 1.], [0., 1.]],
+    );
+    mesh.insert_indices(Indices::U32(vec![0, 1, 2, 0, 2, 3]));
+    mesh
+}
+
 pub fn init_assets(
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
+    images: &mut Assets<Image>,
 ) -> FlashAssets {
-    let mesh = meshes.add(flash_mesh());
-    let material = materials.add(StandardMaterial {
-        base_color: Color::srgba(1.0, 0.78, 0.36, 0.70),
-        emissive: LinearRgba::rgb(28., 13., 2.2),
+    let make_image = |pixels: Vec<u8>| {
+        Image::new(
+            Extent3d {
+                width: TEX_SIZE,
+                height: TEX_SIZE,
+                depth_or_array_layers: 1,
+            },
+            TextureDimension::D2,
+            pixels,
+            TextureFormat::Rgba8UnormSrgb,
+            default(),
+        )
+    };
+    let plume_tex = images.add(make_image(axial_plume_pixels()));
+    let star_tex = images.add(make_image(radial_star_pixels()));
+
+    let plume_material = materials.add(StandardMaterial {
+        base_color: Color::WHITE,
+        base_color_texture: Some(plume_tex.clone()),
+        emissive: LinearRgba::rgb(24., 12., 2.4),
+        emissive_texture: Some(plume_tex),
         alpha_mode: AlphaMode::Add,
         unlit: true,
         cull_mode: None,
         ..default()
     });
-    FlashAssets { mesh, material }
+    let star_material = materials.add(StandardMaterial {
+        base_color: Color::WHITE,
+        base_color_texture: Some(star_tex.clone()),
+        emissive: LinearRgba::rgb(30., 16., 3.2),
+        emissive_texture: Some(star_tex),
+        alpha_mode: AlphaMode::Add,
+        unlit: true,
+        cull_mode: None,
+        ..default()
+    });
+    FlashAssets {
+        plume_mesh: meshes.add(plume_mesh()),
+        plume_material,
+        star_mesh: meshes.add(star_mesh()),
+        star_material,
+    }
 }
 
 pub fn spawn_local(gun: &mut ChildSpawnerCommands, assets: &FlashAssets) {
     gun.spawn((
         scene::Flash,
         Visibility::Hidden,
-        Mesh3d(assets.mesh.clone()),
-        MeshMaterial3d(assets.material.clone()),
+        Mesh3d(assets.plume_mesh.clone()),
+        MeshMaterial3d(assets.plume_material.clone()),
         Transform::from_translation(FIRST_PERSON_OFFSET),
         bevy::light::NotShadowCaster,
     ))
     .with_children(|flash| {
+        flash.spawn((
+            Mesh3d(assets.star_mesh.clone()),
+            MeshMaterial3d(assets.star_material.clone()),
+            Transform::default(),
+            bevy::light::NotShadowCaster,
+        ));
         flash.spawn((
             LocalFlashLight,
             PointLight {
@@ -210,12 +348,18 @@ pub fn spawn_remote(upper: &mut ChildSpawnerCommands, id: u64, assets: &FlashAss
         .spawn((
             RemoteFlash(id),
             Visibility::Hidden,
-            Mesh3d(assets.mesh.clone()),
-            MeshMaterial3d(assets.material.clone()),
+            Mesh3d(assets.plume_mesh.clone()),
+            MeshMaterial3d(assets.plume_material.clone()),
             Transform::from_translation(THIRD_PERSON_OFFSET),
             bevy::light::NotShadowCaster,
         ))
         .with_children(|flash| {
+            flash.spawn((
+                Mesh3d(assets.star_mesh.clone()),
+                MeshMaterial3d(assets.star_material.clone()),
+                Transform::default(),
+                bevy::light::NotShadowCaster,
+            ));
             flash.spawn((
                 RemoteFlashLight(id),
                 PointLight {
@@ -285,11 +429,13 @@ pub fn update(
         flashes.local.intensity()
     };
     if local_intensity > 0. {
+        let (v_xy, v_z, v_light) = flashes.local.variation();
         *local_flash.0 = Visibility::Visible;
         local_flash.1.translation = FIRST_PERSON_OFFSET;
         local_flash.1.rotation = Quat::from_rotation_z(flashes.local.roll());
-        local_flash.1.scale = local_scale(local_intensity, p.ads);
-        local_light.intensity = LOCAL_LIGHT_LUMENS * local_intensity;
+        let base_s = local_scale(local_intensity, p.ads);
+        local_flash.1.scale = vec3(base_s.x * v_xy, base_s.y * v_xy, base_s.z * v_z);
+        local_light.intensity = LOCAL_LIGHT_LUMENS * local_intensity * v_light;
     } else {
         *local_flash.0 = Visibility::Hidden;
         local_light.intensity = 0.;
@@ -299,21 +445,17 @@ pub fn update(
     let observer = p.eye();
     let mut visible_intensity: HashMap<u64, f32> = HashMap::new();
     for (remote, global, mut vis, mut transform) in &mut remote_flashes {
-        let intensity = flashes
-            .remotes
-            .get(&remote.0)
-            .map_or(0., FlashTimer::intensity);
+        let timer = flashes.remotes.get(&remote.0).copied();
+        let intensity = timer.map_or(0., |t| t.intensity());
         if intensity > 0. && flash_visible_from(&map, observer, global.translation()) {
+            let t = timer.unwrap();
+            let (v_xy, v_z, v_light) = t.variation();
             *vis = Visibility::Visible;
-            let roll = flashes
-                .remotes
-                .get(&remote.0)
-                .map_or(0., FlashTimer::roll);
             transform.translation = THIRD_PERSON_OFFSET;
-            transform.rotation = Quat::from_rotation_z(roll);
-            let s = 0.7 + 0.45 * intensity;
-            transform.scale = vec3(s, s, s * 1.15);
-            visible_intensity.insert(remote.0, intensity);
+            transform.rotation = Quat::from_rotation_z(t.roll());
+            let s = 0.72 + 0.45 * intensity;
+            transform.scale = vec3(s * v_xy, s * v_xy, s * 1.15 * v_z);
+            visible_intensity.insert(remote.0, intensity * v_light);
         } else {
             *vis = Visibility::Hidden;
         }
@@ -503,5 +645,37 @@ mod tests {
         // Leaning shifts the muzzle laterally in the lean direction.
         assert!(lean_right.x > stand.x + 0.15);
         assert!(lean_left.x < stand.x - 0.15);
+    }
+
+    #[test]
+    fn procedural_flash_textures_have_bright_core_soft_edges_and_round_variation() {
+        let plume = axial_plume_pixels();
+        let star = radial_star_pixels();
+        let px = |buf: &[u8], x: u32, y: u32| {
+            let i = ((y * TEX_SIZE + x) * 4) as usize;
+            [buf[i], buf[i + 1], buf[i + 2], buf[i + 3]]
+        };
+        // Hot white-yellow core near muzzle port in plume and center of radial star.
+        let plume_core = px(&plume, TEX_SIZE / 2, TEX_SIZE / 6);
+        let star_core = px(&star, TEX_SIZE / 2, TEX_SIZE / 2);
+        assert!(plume_core[0] > 235 && plume_core[1] > 200 && plume_core[3] > 200);
+        assert!(star_core[0] == 255 && star_core[1] > 230 && star_core[3] > 230);
+
+        // Zero alpha on outer corners so no hard quad edges appear.
+        for &(x, y) in &[(0, 0), (TEX_SIZE - 1, 0), (0, TEX_SIZE - 1), (TEX_SIZE - 1, TEX_SIZE - 1)] {
+            assert_eq!(px(&plume, x, y)[3], 0);
+            assert_eq!(px(&star, x, y)[3], 0);
+        }
+
+        // Consecutive rounds vary subtly in roll and scale while staying bounded.
+        let mut timer = FlashTimer::default();
+        timer.trigger();
+        let v1 = (timer.roll(), timer.variation());
+        timer.trigger();
+        let v2 = (timer.roll(), timer.variation());
+        assert_ne!(v1.0, v2.0);
+        assert_ne!(v1.1, v2.1);
+        assert!((0.84..=1.16).contains(&v2.1 .0));
+        assert!((0.82..=1.18).contains(&v2.1 .1));
     }
 }
