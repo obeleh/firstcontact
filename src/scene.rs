@@ -10,6 +10,23 @@ pub struct Flash;
 #[derive(Component)]
 pub struct Moving;
 
+#[derive(Component)]
+pub enum Concealment {
+    Plants,
+    Markers,
+}
+
+pub fn concealment(controls: Res<Controls>, mut query: Query<(&Concealment, &mut Visibility)>) {
+    for (group, mut visible) in &mut query {
+        let show = controls.reveal == matches!(group, Concealment::Markers);
+        visible.set_if_neq(if show {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
+    }
+}
+
 pub fn setup(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -123,7 +140,10 @@ pub fn setup(
             "grass" => &grass,
             _ => unreachable!(),
         };
-        commands.spawn((SceneRoot(asset.clone()), *pose));
+        let mut plant = commands.spawn((SceneRoot(asset.clone()), *pose));
+        if pose.translation.x < 0. && matches!(*name, "grass" | "shrub") {
+            plant.insert(Concealment::Plants);
+        }
     }
     for s in &map.0 {
         if s.name == "trunk" {
@@ -160,9 +180,77 @@ pub fn setup(
             rgb,
         ));
     }
-    // Seven-segment range markers on the target frames.
-    for (x, d) in BOARDS {
-        let label = format!("{}", d as u32);
+    // A second treeline beyond the walkable boundary breaks up the bare horizon.
+    for j in 0..28 {
+        let t = j as f32;
+        commands.spawn((
+            SceneRoot(fir.clone()),
+            Transform::from_xyz(-31. + 5. * (t * 2.7).cos(), -0.18, 8. - 4.1 * t)
+                .with_rotation(Quat::from_rotation_y(t * 2.4))
+                .with_scale(Vec3::splat(1.05 + 0.28 * t.sin())),
+        ));
+    }
+    // Distances measured from the default spawn. Keep the centre lanes clear.
+    let stations = [(15_f32, -9_f32), (30., -9.3), (50., -9.5), (70., -10.8)];
+    let mut labels = Vec::new();
+    for (i, (distance, x)) in stations.into_iter().enumerate() {
+        let depth = (distance * distance - x * x).sqrt();
+        let pos = vec3(x, 0., -depth);
+        commands
+            .spawn((
+                Transform::from_translation(pos).looking_at(Vec3::ZERO, Vec3::Y),
+                Visibility::default(),
+            ))
+            .with_children(|body| kit::soldier(body, &assets));
+        labels.push((x, depth, Some(distance)));
+        let towards = -pos.normalize();
+        let across = Vec3::Y.cross(towards);
+        commands
+            .spawn((
+                Concealment::Plants,
+                Transform::default(),
+                Visibility::default(),
+            ))
+            .with_children(|bed| {
+                // The shrub asset is a row of plants extending along local -X.
+                for (j, (side, forward, scale)) in [
+                    (0.08, 0.9, [2.8, 3.8, 4.6, 5.1][i]),
+                    (0.5, 1.35, [2.2, 3.2, 3.9, 4.6][i]),
+                    (1.0, -0.9, 4.9),
+                    (-0.65, 0.35, 4.2),
+                    (-0.25, -1.7, 5.3),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let base = pos + towards * forward + across * side - Vec3::Y * 0.04;
+                    bed.spawn((
+                        SceneRoot(shrub.clone()),
+                        Transform::from_translation(base)
+                            .with_rotation(Quat::from_rotation_y(0.52 * (j as f32 - 2.) - 0.25))
+                            .with_scale(vec3(3.2, scale, 3.5)),
+                    ));
+                }
+                for j in 0..28 {
+                    let a = j as f32 * 2.4;
+                    let base =
+                        pos + vec3(a.cos() * 1.45, 0., a.sin() * 1.3) * (0.35 + j as f32 / 36.);
+                    bed.spawn((
+                        SceneRoot(grass.clone()),
+                        Transform::from_translation(base)
+                            .with_rotation(Quat::from_rotation_y(a))
+                            .with_scale(Vec3::splat(1.7 + 0.9 * a.sin())),
+                    ));
+                }
+            });
+    }
+    // Seven-segment range markers. Hide the soldier labels until reveal.
+    for (x, d, station) in BOARDS.map(|(x, d)| (x, d, None)).into_iter().chain(labels) {
+        let number = station.unwrap_or(d);
+        let scale = station.map_or(1., |m| (m / 17.).max(1.));
+        let y = 2.44 + (scale - 1.) * 0.45;
+        let marker = station.is_some();
+        let label = format!("{}", number as u32);
         for (i, digit) in label.bytes().enumerate() {
             let mask = [63, 6, 91, 79, 102, 109, 125, 7, 127, 111][(digit - b'0') as usize];
             for (j, (u, v)) in [
@@ -185,19 +273,31 @@ pub fn setup(
                 } else {
                     vec3(0.022, 0.108, 0.01)
                 };
-                let center = x + (i as f32 - (label.len() - 1) as f32 * 0.5) * 0.18;
-                commands.spawn(part(
+                let center = x + (i as f32 - (label.len() - 1) as f32 * 0.5) * 0.18 * scale;
+                let mut sign = commands.spawn(part(
                     &cube,
-                    at(vec3(center + u * 0.11, 2.44 + v * 0.11, -d + 0.01), w),
+                    at(
+                        vec3(center + u * 0.11 * scale, y + v * 0.11 * scale, -d + 0.01),
+                        w * scale,
+                    ),
                     0xffcf63,
                 ));
+                if marker {
+                    sign.insert((Concealment::Markers, Visibility::Hidden));
+                }
             }
         }
-        commands.spawn(part(
+        let mut sign = commands.spawn(part(
             &cube,
-            at(vec3(x, 2.44, -d - 0.02), vec3(0.69, 0.36, 0.04)),
+            at(
+                vec3(x, y, -d - 0.02),
+                vec3(0.69 * scale, 0.36 * scale, 0.04),
+            ),
             0x252928,
         ));
+        if marker {
+            sign.insert((Concealment::Markers, Visibility::Hidden));
+        }
     }
     for i in 0..21 {
         for x in [-7.8, 7.8] {
@@ -211,13 +311,13 @@ pub fn setup(
     commands
         .spawn((
             Camera3d::default(),
-            bevy::camera::Exposure { ev100: 13.6 },
+            bevy::camera::Exposure { ev100: 13.25 },
             Transform::default(),
             DistanceFog {
                 color: color(0xc3ced0),
                 falloff: FogFalloff::Linear {
-                    start: 65.,
-                    end: 290.,
+                    start: 20.,
+                    end: 430.,
                 },
                 ..default()
             },
@@ -240,11 +340,12 @@ pub fn setup(
         }
         .build(),
         DirectionalLight {
-            illuminance: 90000.,
+            illuminance: 76500.,
+            color: color(0xffefd9),
             shadows_enabled: true,
             ..default()
         },
-        Transform::from_xyz(7., 8., 4.).looking_at(Vec3::ZERO, Vec3::Y),
+        Transform::from_xyz(8., 6., 3.).looking_at(Vec3::ZERO, Vec3::Y),
     ));
     commands.spawn((
         Text::new(""),

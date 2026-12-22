@@ -41,6 +41,7 @@ struct Controls {
     reload_stage: usize,
     reload: bool,
     debug: bool,
+    reveal: bool,
     elapsed: f32,
     sounds: Vec<Sound>,
     step_index: u32,
@@ -162,7 +163,8 @@ pub fn run(link: Option<net::Client>) {
     }
     app.insert_resource(ClearColor(scene::color(0xc3ced0)))
         .insert_resource(GlobalAmbientLight {
-            brightness: 3200.,
+            brightness: 5300.,
+            color: scene::color(0xc7dafa),
             ..default()
         })
         .insert_resource(Range::layout())
@@ -196,7 +198,14 @@ pub fn run(link: Option<net::Client>) {
         .add_systems(FixedUpdate, simulate)
         .add_systems(
             Update,
-            (display, kit::animate, kit::remotes, scene::fps, crawl_audio),
+            (
+                display,
+                kit::animate,
+                kit::remotes,
+                scene::fps,
+                crawl_audio,
+                scene::concealment,
+            ),
         )
         .run();
 }
@@ -255,6 +264,9 @@ fn input(
         p.calibration = !p.calibration;
         p.recoil = 0.;
         p.kick = 0.;
+    }
+    if keys.just_pressed(KeyH) {
+        c.reveal = !c.reveal;
     }
     if keys.just_pressed(KeyF) {
         c.debug = !c.debug;
@@ -510,7 +522,7 @@ fn display(
         "STAND"
     };
     let help = if c.active {
-        "WASD move   Shift jog   Q/E peek   Z down   Space up/jump   RMB sights   LMB fire   B mode   R reload   C recoil   F inspect   T reset   Esc release"
+        "WASD move   Shift jog   Q/E peek   Z down   Space up/jump   RMB sights   LMB fire   B mode   R reload  \n  C recoil   H reveal soldiers   F inspect   T reset   Esc release"
     } else {
         "Click to enter the range"
     };

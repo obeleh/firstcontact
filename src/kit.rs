@@ -93,32 +93,48 @@ pub enum Joint {
     Shin(f32),
 }
 
-fn soldier(body: &mut ChildSpawnerCommands, assets: &AssetServer) {
+pub fn soldier(body: &mut ChildSpawnerCommands, assets: &AssetServer) {
     for sign in [-1., 1.] {
-        body.spawn((Joint::Thigh(sign), model(assets, "thigh")));
-        body.spawn((Joint::Shin(sign), model(assets, "shin")));
+        body.spawn((
+            Joint::Thigh(sign),
+            model(assets, "thigh"),
+            Transform::from_xyz(sign * 0.115, 0.855, 0.),
+        ));
+        body.spawn((
+            Joint::Shin(sign),
+            model(assets, "shin"),
+            Transform::from_xyz(sign * 0.115, 0.46, 0.),
+        ));
     }
-    body.spawn((Joint::Chest, model(assets, "torso")));
-    body.spawn((Joint::Arms, Transform::default(), Visibility::default()))
-        .with_children(|upper| {
-            let rifle = vec3(0.123, 0.52, 0.02);
-            upper.spawn((model(assets, "rifle"), Transform::from_translation(rifle)));
+    body.spawn((
+        Joint::Chest,
+        model(assets, "torso"),
+        Transform::from_xyz(0., 0.855, 0.),
+    ));
+    body.spawn((
+        Joint::Arms,
+        Transform::from_xyz(0., 0.855, 0.),
+        Visibility::default(),
+    ))
+    .with_children(|upper| {
+        let rifle = vec3(0.123, 0.52, 0.02);
+        upper.spawn((model(assets, "rifle"), Transform::from_translation(rifle)));
+        upper.spawn((
+            model(assets, "magazine"),
+            Transform::from_translation(rifle + MAG),
+        ));
+        for (side, grasp, name) in [(-1., SUPPORT, "support"), (1., GRIP, "grip")] {
+            let shoulder = vec3(side * 0.208, 0.446, -0.015);
+            let elbow = vec3(side * 0.238, 0.214, -0.21);
+            let hand = rifle + grasp;
+            upper.spawn((model(assets, name), Transform::from_translation(hand)));
+            upper.spawn((model(assets, "sleeve"), segment(shoulder, elbow)));
             upper.spawn((
-                model(assets, "magazine"),
-                Transform::from_translation(rifle + MAG),
+                model(assets, "sleeve"),
+                segment(elbow, hand + vec3(side * 0.07, -0.04, 0.06)),
             ));
-            for (side, grasp, name) in [(-1., SUPPORT, "support"), (1., GRIP, "grip")] {
-                let shoulder = vec3(side * 0.208, 0.446, -0.015);
-                let elbow = vec3(side * 0.238, 0.214, -0.21);
-                let hand = rifle + grasp;
-                upper.spawn((model(assets, name), Transform::from_translation(hand)));
-                upper.spawn((model(assets, "sleeve"), segment(shoulder, elbow)));
-                upper.spawn((
-                    model(assets, "sleeve"),
-                    segment(elbow, hand + vec3(side * 0.07, -0.04, 0.06)),
-                ));
-            }
-        });
+        }
+    });
 }
 
 pub fn remotes(
