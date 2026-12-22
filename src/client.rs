@@ -757,7 +757,12 @@ fn input(
     p.jog = prefs.pressed(&keys, ShiftLeft);
     c.peek = prefs.pressed(&keys, KeyE) as i8 - prefs.pressed(&keys, KeyQ) as i8;
     c.aim = mouse.pressed(MouseButton::Right);
-    let scale = prefs.sensitivity * if c.aim { 0.0007 } else { 0.002 };
+    let aim_fov_scale = if c.aim {
+        ((1.05 - p.rifle.specs().ads_zoom) / (1.05 - 0.51)).clamp(0.28, 1.15)
+    } else {
+        1.0
+    };
+    let scale = prefs.sensitivity * if c.aim { 0.0007 * aim_fov_scale } else { 0.002 };
     p.yaw -= motion.delta.x * scale;
     p.pitch =
         (p.pitch - motion.delta.y * scale * if prefs.invert { -1. } else { 1. }).clamp(-1.47, 1.47);
@@ -770,6 +775,10 @@ fn input(
             Some(RifleVariant::Carbine)
         } else if keys.just_pressed(Digit3) {
             Some(RifleVariant::Marksman)
+        } else if keys.just_pressed(Digit4) {
+            Some(RifleVariant::SniperBolt)
+        } else if keys.just_pressed(Digit5) {
+            Some(RifleVariant::SniperHeavy)
         } else {
             None
         };
@@ -1281,7 +1290,10 @@ fn display(
     map: Res<Range>,
     mut camera: Single<(&mut Transform, &mut Projection), With<Camera3d>>,
     mut rifle: Single<&mut Transform, (With<scene::Rifle>, Without<Camera3d>)>,
-    mut rig_visibility: Query<&mut Visibility, Or<(With<scene::Rifle>, With<scene::Reticle>)>>,
+    mut rig_visibility: Query<
+        (&mut Visibility, Has<scene::Rifle>),
+        Or<(With<scene::Rifle>, With<scene::Reticle>)>,
+    >,
     mut dot: Single<&mut BackgroundColor, With<scene::Reticle>>,
     mut death: Local<Option<DeathView>>,
     mut stance_label: Single<&mut Text, (With<StanceLabel>, Without<Hud>)>,
@@ -1291,8 +1303,9 @@ fn display(
 ) {
     let fraction = fixed.overstep_fraction();
     let dead = p.health.hp == 0;
-    for mut visibility in &mut rig_visibility {
-        visibility.set_if_neq(if dead {
+    let scoped_ads = p.rifle.specs().scoped && p.ads > 0.85;
+    for (mut visibility, is_rifle) in &mut rig_visibility {
+        visibility.set_if_neq(if dead || (is_rifle && scoped_ads) {
             Visibility::Hidden
         } else {
             Visibility::Inherited

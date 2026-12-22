@@ -14,6 +14,8 @@ pub enum RifleVariant {
     Service,
     Carbine,
     Marksman,
+    SniperBolt,
+    SniperHeavy,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -27,6 +29,7 @@ pub struct RifleSpecs {
     pub ads_zoom: f32,
     pub auto_capable: bool,
     pub barrel_scale: f32,
+    pub scoped: bool,
 }
 
 impl RifleVariant {
@@ -42,6 +45,7 @@ impl RifleVariant {
                 ads_zoom: 0.51,
                 auto_capable: true,
                 barrel_scale: 1.0,
+                scoped: false,
             },
             Self::Carbine => RifleSpecs {
                 label: "M4A1",
@@ -53,6 +57,7 @@ impl RifleVariant {
                 ads_zoom: 0.42,
                 auto_capable: true,
                 barrel_scale: 0.88,
+                scoped: false,
             },
             Self::Marksman => RifleSpecs {
                 label: "MK12",
@@ -64,6 +69,31 @@ impl RifleVariant {
                 ads_zoom: 0.68,
                 auto_capable: false,
                 barrel_scale: 1.14,
+                scoped: false,
+            },
+            Self::SniperBolt => RifleSpecs {
+                label: "M24 SWS",
+                capacity: 5,
+                cooldown: 76. / 64.,
+                reload_seconds: 2.15,
+                recoil_scale: 1.45,
+                ads_speed: 0.68,
+                ads_zoom: 0.84,
+                auto_capable: false,
+                barrel_scale: 1.26,
+                scoped: true,
+            },
+            Self::SniperHeavy => RifleSpecs {
+                label: "M82A1",
+                capacity: 10,
+                cooldown: 42. / 64.,
+                reload_seconds: 2.60,
+                recoil_scale: 2.15,
+                ads_speed: 0.54,
+                ads_zoom: 0.90,
+                auto_capable: false,
+                barrel_scale: 1.38,
+                scoped: true,
             },
         }
     }
@@ -904,6 +934,36 @@ mod tests {
             "marksman rifle should climb less per shot than carbine: {} vs {}",
             p_dmr.pitch,
             p_carbine.pitch
+        );
+    }
+    #[test]
+    fn sniper_rifle_variants_have_distinct_optics_handling_capacity_and_firing_cadence() {
+        let map = Range::layout();
+        let bolt = RifleVariant::SniperBolt.specs();
+        let heavy = RifleVariant::SniperHeavy.specs();
+        let service = RifleVariant::Service.specs();
+
+        assert!(bolt.scoped && heavy.scoped && !service.scoped);
+        assert!(!bolt.auto_capable && !heavy.auto_capable);
+        assert_eq!((bolt.capacity, heavy.capacity), (5, 10));
+        // Heavy sniper has deeper zoom, slower ADS handling, faster semi-auto cycle, and heavier recoil than bolt-action.
+        assert!(heavy.ads_zoom > bolt.ads_zoom && bolt.ads_zoom > service.ads_zoom);
+        assert!(heavy.ads_speed < bolt.ads_speed && bolt.ads_speed < service.ads_speed);
+        assert!(bolt.cooldown > heavy.cooldown && heavy.cooldown > service.cooldown);
+
+        let mut p_bolt = Player::default();
+        p_bolt.select_rifle(RifleVariant::SniperBolt);
+        p_bolt.tick(&map, true, false, 1. / 64.).expect("bolt sniper fires");
+        assert!(p_bolt.tick(&map, true, false, 1. / 64.).is_none(), "bolt cycle blocks immediate follow-up");
+
+        let mut p_heavy = Player::default();
+        p_heavy.select_rifle(RifleVariant::SniperHeavy);
+        p_heavy.tick(&map, true, false, 1. / 64.).expect("heavy sniper fires");
+        assert!(
+            p_heavy.pitch > p_bolt.pitch,
+            "heavy .50 sniper should kick harder than bolt-action: {} vs {}",
+            p_heavy.pitch,
+            p_bolt.pitch
         );
     }
     #[test]
