@@ -22,7 +22,7 @@ FILES = {
     "/verify-email": ("index.html", "text/html"),
     "/web/style.css": ("style.css", "text/css"),
     "/web/lobby.js": ("lobby.js", "text/javascript"),
-    "/web/range.svg": ("range.svg", "image/svg+xml"),
+    "/web/range.jpg": ("range.jpg", "image/jpeg"),
 }
 
 
