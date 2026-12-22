@@ -111,3 +111,7 @@ The report matches fresh client updates by peer, server tick and input acknowled
 - `tick_us` is the interval between simulation starts, `late_us` the delay past the scheduled start, and `rescheduled` marks a clock reset after a long stall.
 - `udp_batches` and `tcp_batches` count accepted input batches. `new_inputs` excludes duplicate sequence numbers, `queued` and `first_queued` describe the remaining queue. `waiting` marks a simulation hold for a missing input. `catch_up` counts extra movement steps. `skipped` counts acknowledged inputs retired without their own simulation step.
 - `send_at_us` measures elapsed time from server tracing startup to the snapshot send attempt completing. `send_us` measures the time from tick start to that point. Check `route` and `tcp_backlog` before interpreting a gap. A successful socket write does not prove delivery. The client observes snapshots when it processes them.
+
+## Local commits
+
+Install the required hooks with `python3 scripts/fc_version.py install`. Stage changes and run `git fc-commit "fix(net): describe the change"` to bump and commit automatically. See [CLAUDE.md](CLAUDE.md).

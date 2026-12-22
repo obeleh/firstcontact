@@ -210,3 +210,7 @@ DONE · Integrated the six Embassy commits through 7c36d59 and the local façade
 ### #37 Server trace correlation
 
 Codex · Local verification passed with 60 ms simulated latency. An injected 180 ms local server pause yielded a 189.6 ms send interval and a 196.8 ms client observation gap at tick 1265. The same tick retired four inputs and produced a 237.5 mm correction. Verify hosted capture by matching peer, tick and acknowledgement. Do not infer the cause of earlier live incidents from a synthetic pause.
+
+## #64 Conventional Commits
+
+DONE locally. Install with `python3 scripts/fc_version.py install`, then use `git fc-commit` after staging. Verified with `sh scripts/test-version.sh` in a disposable repository including a linked worktree and merge. The checks reject missing, incomplete and mismatched bumps. Preview distribution continues to use commit SHAs.
