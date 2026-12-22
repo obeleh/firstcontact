@@ -18,6 +18,7 @@ pub struct AmmoReadout {
 }
 // Walk-in brush on alternating sides of the lanes. The open rear of each
 // pocket lets a player settle behind its leaves without clipping a trunk.
+#[cfg(test)]
 pub const HIDEOUTS: [(f32, f32); 7] = [
     (-7.8, -6.0),
     (7.4, -12.0),
@@ -29,14 +30,8 @@ pub const HIDEOUTS: [(f32, f32); 7] = [
 ];
 
 pub const MUZZLE: Vec3 = Vec3::new(0., -0.075, -0.78);
-#[cfg(any(test, feature = "client"))]
-pub const BOARDS: [(f32, f32); 4] = [(0., 10.), (-3., 25.), (5., 50.), (-7.5, 100.)];
-/// Rust baseline for the Range spawns. The runtime reads spawns from
-/// `assets/maps/range.map.json`; this table only exists so the parity
-/// test and the `export_maps_to_disk` regeneration share one source.
 #[cfg(test)]
-pub(crate) const RANGE_SPAWNS: [(f32, f32, f32); 4] =
-    [(0., 0., 0.), (2., 0., 0.), (-2., 0., 0.), (4., 0., 0.)];
+pub const BOARDS: [(f32, f32); 4] = [(0., 10.), (-3., 25.), (5., 50.), (-7.5, 100.)];
 pub struct Solid {
     pub name: &'static str,
     pub pose: Transform,
@@ -101,6 +96,7 @@ pub struct Range(
     pub [Health; 4],
     pub Level,
     pub Option<[u8; 32]>,
+    #[cfg_attr(not(feature = "client"), allow(dead_code))] pub maps::MapDetails,
 );
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Hit {
@@ -123,229 +119,7 @@ impl Range {
     }
     #[cfg(test)]
     pub fn layout() -> Self {
-        let mut map = Self::default();
-        map.block(
-            "ground",
-            vec3(0., -0.5, -50.),
-            vec3(160., 1., 170.),
-            0x74734b,
-        );
-        map.block(
-            "backstop",
-            vec3(0., 6., -108.),
-            vec3(46., 12., 1.),
-            0x584d40,
-        );
-        for (x, d) in BOARDS {
-            map.block(
-                "board",
-                vec3(x, 1.55, -d - 0.05),
-                vec3(1., 1.4, 0.1),
-                0xeee7d2,
-            );
-            map.block(
-                "post",
-                vec3(x, 0.425, -d - 0.05),
-                vec3(0.13, 0.85, 0.1),
-                0x63452f,
-            );
-        }
-        map.block("wall", vec3(8., 0.76, -4.), vec3(4., 1.52, 0.3), 0x958c76);
-        for x in [9., 13.] {
-            map.block("brick", vec3(x, 1.6, -15.), vec3(2.5, 3.2, 0.5), 0x986451);
-        }
-        map.block("lintel", vec3(11., 2.7, -15.), vec3(1.5, 1., 0.5), 0x82786a);
-        map.block(
-            "crawlspace",
-            vec3(15., 1.45, -15.),
-            vec3(1.5, 0.2, 1.),
-            0x675949,
-        );
-        map.block("bank", vec3(11., 0., -25.), vec3(9., 0.4, 12.), 0x666739);
-        map.0.last_mut().unwrap().pose.rotate_x(0.24);
-        map.block(
-            "platform",
-            vec3(11., 0.81, -34.),
-            vec3(9., 1.62, 6.4),
-            0x68643d,
-        );
-        map.block("board", vec3(11., 2.32, -34.), vec3(1., 1.4, 0.1), 0xeee7d2);
-        // A 1.62 m bank needs intermediate footholds from either side.
-        for side in [-1., 1.] {
-            for (offset, height) in [(5.25, 1.08), (6.75, 0.54)] {
-                map.block(
-                    "wood",
-                    vec3(11. + side * offset, height * 0.5, -30.5),
-                    vec3(1.5, height, 3.),
-                    0x675949,
-                );
-            }
-        }
-        let mut seed = 2718u32;
-        let mut random = || {
-            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-            seed as f32 / u32::MAX as f32
-        };
-        for i in 0..24 {
-            let x = i as f32 * 4. - 46.;
-            map.1.push((
-                "fir",
-                Transform::from_xyz(x, -0.2, -114. - random() * 8.)
-                    .with_scale(Vec3::splat(0.9 + random() * 0.55))
-                    .with_rotation(Quat::from_rotation_y(random() * 6.)),
-            ));
-        }
-        for side in [-1., 1.] {
-            let edge = if side < 0. { -9. } else { 16. };
-            for i in 0..42 {
-                let x = edge + side * (random() * 11. + 1.);
-                let z = 10. - i as f32 * 2.85 + random() * 2.;
-                if x < 0. && x > -18. && (-25.0..-16.0).contains(&z) {
-                    continue;
-                }
-                let scale = 0.56 + random() * 0.5;
-                map.1.push((
-                    "fir",
-                    Transform::from_xyz(x, -0.12, z)
-                        .with_scale(Vec3::splat(scale))
-                        .with_rotation(Quat::from_rotation_y(random() * std::f32::consts::TAU)),
-                ));
-                map.block(
-                    "trunk",
-                    vec3(x, 3. * scale, z),
-                    vec3(0.32, 6., 0.32) * scale,
-                    0x554435,
-                );
-            }
-            for i in 0..55 {
-                let z = 6. - i as f32 * 1.72 + random();
-                let x = edge + side * (random() * 5. - 0.45);
-                if x < 0. && x > -18. && (-26.0..-16.0).contains(&z) {
-                    continue;
-                }
-                map.1.push((
-                    "shrub",
-                    Transform::from_xyz(x, -0.05, z)
-                        .with_rotation(Quat::from_rotation_y(random() * std::f32::consts::TAU))
-                        .with_scale(Vec3::splat(1.7 + random() * 2.2)),
-                ));
-            }
-            for _ in 0..390 {
-                let x = edge + side * (random() * 6. - 0.6);
-                let z = 6. - random() * 95.;
-                if x < 0. && x > -18. && (-25.0..-16.0).contains(&z) {
-                    continue;
-                }
-                map.1.push((
-                    "grass",
-                    Transform::from_xyz(x, 0., z)
-                        .with_scale(Vec3::splat(1.2 + random() * 1.3))
-                        .with_rotation(Quat::from_rotation_y(random() * std::f32::consts::TAU)),
-                ));
-            }
-            for _ in 0..26 {
-                let x = edge + side * (1. + random() * 5.);
-                let z = 5. - random() * 80.;
-                map.1.push((
-                    "rock",
-                    Transform::from_xyz(x, -0.04, z).with_scale(Vec3::splat(0.6 + random() * 0.8)),
-                ));
-            }
-        }
-        for (x, z) in HIDEOUTS {
-            for (dx, dz, scale) in [(1.48, -0.65, 0.82), (2.65, 1.8, 0.66)] {
-                let x = x + x.signum() * dx;
-                let z = z + dz;
-                map.1.push((
-                    "fir",
-                    Transform::from_xyz(x, -0.12, z)
-                        .with_rotation(Quat::from_rotation_y(z))
-                        .with_scale(Vec3::splat(scale)),
-                ));
-                map.block(
-                    "trunk",
-                    vec3(x, 3. * scale, z),
-                    vec3(0.32, 6., 0.32) * scale,
-                    0x554435,
-                );
-            }
-        }
-        // A brick range house and a timber barn leave the centre sightline open.
-        for (x, z, paint) in [(11., -15., 0x986451), (-14., -19., 0x675949)] {
-            for sign in [-1., 1.] {
-                map.block(
-                    "siding",
-                    vec3(x + sign * 3.1, 1.6, z - 2.),
-                    vec3(0.3, 3.2, 4.),
-                    paint,
-                );
-                map.block(
-                    "roof",
-                    vec3(x + sign * 1.72, 3.83, z - 2.),
-                    vec3(3.9, 0.19, 5.1),
-                    0x6a4839,
-                );
-                map.0.last_mut().unwrap().pose.rotate_z(-sign * 0.36);
-                if x < 0. {
-                    map.block(
-                        "timber",
-                        vec3(x + sign * 2.25, 1.6, z),
-                        vec3(1.7, 3.2, 0.25),
-                        paint,
-                    );
-                }
-                map.block(
-                    "beam",
-                    vec3(x + sign * 1.48, 1.6, z + 0.29),
-                    vec3(0.16, 3.2, 0.18),
-                    0x63452f,
-                );
-            }
-            for i in 0..8 {
-                map.block(
-                    "gable",
-                    vec3(x, 3.3 + i as f32 * 0.14, z),
-                    vec3(6. - i as f32 * 0.75, 0.15, 0.16),
-                    0x675949,
-                );
-            }
-            map.block("ridge", vec3(x, 3.13, z), vec3(6.6, 0.22, 0.55), 0x63452f);
-            map.block(
-                "threshold",
-                vec3(x, 0.065, z),
-                vec3(2.85, 0.13, 0.54),
-                0x675949,
-            );
-        }
-        for i in 0..9 {
-            map.block(
-                "step",
-                vec3(13.5, 0.09 * (i + 1) as f32, -26. - i as f32 * 0.59),
-                vec3(1.6, 0.18 * (i + 1) as f32, 0.59),
-                0x675949,
-            );
-        }
-        map.block(
-            "moving plate",
-            vec3(4., 1.45, -18.),
-            vec3(0.7, 0.9, 0.1),
-            0xd84e25,
-        );
-        map.block(
-            "rail",
-            vec3(4., 0.89, -18.),
-            vec3(3.35, 0.09, 0.18),
-            0x333532,
-        );
-        for x in [2.4, 5.6] {
-            map.block(
-                "rail support",
-                vec3(x, 0.45, -18.),
-                vec3(0.08, 0.9, 0.12),
-                0x333532,
-            );
-        }
-        map
+        maps::fixture(Level::Range).to_range(Level::Range).unwrap()
     }
     pub fn plate_x(seconds: f32) -> f32 {
         4. + 1.2 * (seconds * 1.35).sin()
@@ -1441,6 +1215,17 @@ mod level_tests {
     }
 
     #[test]
+    fn compound_fence_stops_shots_on_iron_but_leaves_gaps() {
+        let map = Level::Embassy.build();
+        for (x, y) in [(-12.2, 1.58), (-12., 1.98)] {
+            let hit = map.ray(vec3(x, y, -9.), Vec3::NEG_Z, 2.).unwrap();
+            assert_eq!(hit.name, "metal");
+            assert!((hit.point.z + 10.).abs() <= 0.05);
+        }
+        assert!(map.ray(vec3(-12., 1.58, -9.), Vec3::NEG_Z, 2.).is_none());
+    }
+
+    #[test]
     fn embassy_spawns_are_clear_and_screened() {
         let map = Level::Embassy.build();
         for i in 0..4 {
@@ -1467,7 +1252,7 @@ mod level_tests {
     #[test]
     fn embassy_outer_streets_connect_to_both_alleys() {
         let map = Level::Embassy.build();
-        for (side, z) in crate::embassy::PASSAGES {
+        for (side, z) in [(-1_f32, -25.), (1., -27.)] {
             let mut p = Player {
                 feet: vec3(side * 46., 0., z),
                 ..default()
@@ -1482,7 +1267,7 @@ mod level_tests {
     #[test]
     fn embassy_flanks_and_gallery_are_walkable() {
         let map = Level::Embassy.build();
-        for (side, z) in crate::embassy::SIDE_ENTRIES {
+        for (side, z) in [(-1_f32, -27.5), (1., -23.8)] {
             let mut p = Player {
                 feet: vec3(side * 22., 0., z),
                 ..default()

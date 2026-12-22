@@ -392,7 +392,7 @@ pub fn react(
             dummy.collapse = None;
         }
         dummy.elapsed += dt;
-        let base = injury::station(dummy.index);
+        let base = injury::station(map.5.stations[dummy.index]);
         let (root_target, rig) = if let Some(collapse) = dummy.collapse.as_mut() {
             collapse.step(dt);
             (

@@ -207,6 +207,14 @@ mod tests {
                 let (mut map, mut player) = client.world();
                 assert_eq!(map.3, Level::Embassy);
                 assert!(!map.0.is_empty());
+                assert_eq!(
+                    map.5.decorations,
+                    crate::sim::maps::fixture(Level::Embassy).decorations
+                );
+                assert_eq!(
+                    map.5.lights,
+                    crate::sim::maps::fixture(Level::Embassy).lights
+                );
                 for _ in 0..128 {
                     client
                         .update(Default::default(), &mut player, &mut map)

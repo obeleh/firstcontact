@@ -70,7 +70,13 @@ Use F2, the website Join button or `--connect HOST:PORT` with a compatible game 
 
 The client checks the SHA-256 digest and validates the layout before use. Each map can be up to 2 MiB. The client keeps the latest downloaded revision per level in the user cache and leaves `assets/maps` untouched. Set `FIRST_CONTACT_MAP_CACHE` to choose a different cache directory. If saving fails, the current session can still use the validated map.
 
-Servers read `assets/maps/range.map.json` or `assets/maps/embassy.map.json` at startup. Restart the server to publish layout edits. Clients still need the game’s models, textures and sounds installed. This protocol carries only map data and supports the two existing level types.
+Servers read `assets/maps/range.map.json` or `assets/maps/embassy.map.json` at startup. Edit these files to change spawns, solid geometry, scenery, decorations or lights. Restart the server to publish the new revision. Clients fetch the server's map on join. They need a game build that supports the visual fields and the bundled models, textures and sounds.
+
+- `solids` are rendered and participate in gameplay collision. `decorations` are rendered primitives with no collision.
+- `scenery` and `models` place bundled plants and rocks. A model can participate in the Range's concealment display.
+- `lights` place point lights. `hideouts` give Range bots places where foliage obstructs their view. `stations` place Range training dummies.
+
+Run `cargo test --locked --offline` to validate both shipped map files and check map transfer and gameplay.
 
 ## Local movement traces (#37)
 

@@ -1,8 +1,6 @@
 mod bot;
 #[cfg(feature = "client")]
 mod client;
-#[cfg(any(test, feature = "client"))]
-mod embassy;
 #[cfg(test)]
 mod gr1_map;
 mod injury;

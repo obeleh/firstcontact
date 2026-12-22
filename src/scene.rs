@@ -610,204 +610,28 @@ fn spawn_map(
         }
     }
     if map.3 == Level::Embassy {
-        let marble = meshes.add(tiled_box(vec3(6.4, 0.01, 5.4)));
-        commands.spawn(part(
-            &marble,
-            at(vec3(0., 0.005, -29.), vec3(25.6, 0.01, 21.6)),
-            0xffffff,
-        ));
-        crate::embassy::decorate(commands, meshes, materials, assets);
+        spawn_map_visuals(commands, meshes, materials, assets, &map.5);
         return;
     }
-    for (x, z, w, l, rgb) in [
-        (0., 0., 18., 0.09, 0xefcf78),
-        (0., -52., 16., 108., 0x92846a),
-        (11., -7., 3., 19., 0x796c56),
-    ] {
-        commands.spawn(part(
-            &cube,
-            at(
-                vec3(x, if l < 1. { 0.008 } else { 0.002 }, z),
-                vec3(w, 0.004, l),
-            ),
-            rgb,
-        ));
-    }
-    let [bush, scrub, groundcover, fern] = [
-        "shrub_02.glb",
-        "shrub_03.glb",
-        "shrub_04.glb",
-        "fern_02.glb",
-    ]
-    .map(|path| assets.load(GltfAssetLabel::Scene(0).from_asset(path)));
-    for (i, (x, z)) in HIDEOUTS.into_iter().enumerate() {
-        let towards = -vec3(x, 0., z).normalize();
-        let across = Vec3::Y.cross(towards);
-        let height = [1.24, 1.15, 1.32][i % 3];
-        for (model, side, front, angle, size) in [
-            (&bush, -0.36, 1.1, 1.36, height),
-            (&bush, 0.34, 0.85, -1.7, height * 0.93),
-            (&bush, 0.19, 1.25, 0.08, height * 0.92),
-            (&bush, 0.53, 0.65, 3.2, height * 0.84),
-            (&bush, -0.61, 0.6, 2.1, height * 0.88),
-            (&bush, -0.30, -1.2, -1.1, height * 0.91),
-            (&scrub, 0.87, 0.15, 0.34, 3.8),
-            (&scrub, -0.90, -0.3, 3.26, 3.4),
-            (&groundcover, -0.7, 1.52, 0.7, 3.8),
-            (&fern, 0.1, 1.68, 0.9, 1.6),
-            (&shrub, 0.42, -1.2, 0.2, 3.8),
-        ] {
-            let at = vec3(x, -0.025, z) + towards * front + across * side;
-            commands.spawn((
-                Concealment::Plants,
-                SceneRoot(model.clone()),
-                Transform::from_translation(at)
-                    .with_rotation(Quat::from_rotation_y(angle + 0.06 * i as f32))
-                    .with_scale(Vec3::splat(size)),
-            ));
-        }
-    }
-    // Mix low ferns, spreading shrubs and taller bushes along the woodland edges.
-    for side in [-1., 1.] {
-        for j in 0..44 {
-            let t = j as f32;
-            let x = if side < 0. { -15. } else { 20. };
-            let z = 6. - t * 2.45 + (t * 1.7).sin();
-            if side < 0. && (-26.0..-16.0).contains(&z) {
-                continue;
-            }
-            let (model, size) = [
-                (&bush, 1.1),
-                (&fern, 1.6),
-                (&scrub, 3.2),
-                (&groundcover, 3.6),
-            ][j % 4];
-            let mut plant = commands.spawn((
-                SceneRoot(model.clone()),
-                Transform::from_xyz(x + 1.6 * (t * 2.7).cos(), -0.025, z)
-                    .with_rotation(Quat::from_rotation_y(t * 2.4))
-                    .with_scale(Vec3::splat(size * (1. + 0.19 * t.sin()))),
-            ));
-            if side < 0. {
-                plant.insert(Concealment::Plants);
-            }
-        }
-    }
-    // Knee-to-waist cover between the grass and the taller woodland bushes.
-    for side in [-1., 1.] {
-        for j in 0..24 {
-            let t = j as f32;
-            let x = if side < 0. { -10.8 } else { 17.6 };
-            let z = 4. - t * 4.4 + 1.4 * (t * 2.7).sin();
-            if side < 0. && (-26.0..-16.0).contains(&z) {
-                continue;
-            }
-            let mut shrub = commands.spawn((
-                SceneRoot(bush.clone()),
-                Transform::from_xyz(x + 0.6 * t.cos(), -0.02, z)
-                    .with_rotation(Quat::from_rotation_y(1.55 + 0.24 * t.sin()))
-                    .with_scale(Vec3::splat(0.48 + 0.09 * (t * 1.6).cos())),
-            ));
-            if side < 0. {
-                shrub.insert(Concealment::Plants);
-            }
-        }
-    }
-    // Decorative firs stay beyond the playable boundary and inside the ground mesh.
-    let mut tree = |x: f32, z: f32, t: f32, size: f32| {
-        commands.spawn((
-            SceneRoot(distant.clone()),
-            Transform::from_xyz(x, -0.18, z)
-                .with_rotation(Quat::from_rotation_y(t * 2.4))
-                .with_scale(vec3(size * 1.24, size, size * 1.24)),
-        ));
-    };
-    for side in [-1., 1.] {
-        for j in 0..34 {
-            let t = j as f32 + side;
-            tree(
-                side * (30. + 5. * (t * 2.7).cos()),
-                10. - 3.55 * j as f32 + t.sin(),
-                t,
-                1.05 + 0.28 * t.sin(),
-            );
-        }
-    }
-    // Leave a clearing before the deeper woodland. Stagger the canopy in depth
-    // and height so the skyline reads as groves rather than a straight fence.
-    for j in 0..150 {
-        let t = j as f32;
-        let side = if j >= 110 { 1. } else { -1. };
-        let x = side * (64. + 12. * (t * 1.39).sin() + 3. * (t * 3.1).cos());
-        let z = 30. - (if j >= 110 { 3.7 * (t - 110.) } else { 1.4 * t }) + 3. * (t * 2.7).sin();
-        tree(
-            x,
-            z,
-            t,
-            1.28 + 0.28 * (t * 0.17).cos() + 0.31 * (t * 2.16).sin(),
-        );
-    }
-    for j in 0..38 {
-        let t = j as f32;
-        tree(
-            -62. + 3.4 * t,
-            -127. + 5. * (t * 2.11).sin(),
-            t,
-            1.1 + 0.37 * (t * 1.77).cos(),
-        );
-    }
-    // Distances measured from the default spawn. Keep the centre lanes clear.
-    let stations = crate::injury::STATIONS;
     let mut labels = Vec::new();
-    for (i, (distance, x)) in stations.into_iter().enumerate() {
-        let root = crate::injury::station(i);
-        let pos = root.translation;
-        let depth = -pos.z;
+    for (i, &[x, z]) in map.5.stations.iter().enumerate() {
+        let root = crate::injury::station([x, z]);
+        labels.push((x, -z, Some(Vec2::new(x, z).length().round())));
         commands
             .spawn((root, kit::Dummy::new(i), Visibility::default()))
             .with_children(|body| kit::soldier(body, assets, None));
-        labels.push((x, depth, Some(distance)));
-        let towards = -pos.normalize();
-        let across = Vec3::Y.cross(towards);
-        commands
-            .spawn((
-                Concealment::Plants,
-                Transform::default(),
-                Visibility::default(),
-            ))
-            .with_children(|bed| {
-                let height = [0.64, 0.84, 0.96, 1.12][i];
-                for (model, side, forward, angle, size) in [
-                    (&bush, -0.5, 0.86, 1.35, height),
-                    (&fern, 0.18, 1.35, 2.1, 1.55),
-                    (&bush, 0.35, 0.86, 1.51, 0.50),
-                    (&scrub, -0.8, 0.54, 2.6, 3.6 * height),
-                    (&groundcover, -0.48, 1.8, 0.4, 3.3),
-                    (&shrub, 0.22, -1.35, -0.3, 3.6),
-                ] {
-                    let base = pos + towards * forward + across * side - Vec3::Y * 0.025;
-                    bed.spawn((
-                        SceneRoot(model.clone()),
-                        Transform::from_translation(base)
-                            .with_rotation(Quat::from_rotation_y(angle))
-                            .with_scale(Vec3::splat(size)),
-                    ));
-                }
-                for j in 0..28 {
-                    let a = j as f32 * 2.4;
-                    let base =
-                        pos + vec3(a.cos() * 1.45, 0., a.sin() * 1.3) * (0.35 + j as f32 / 36.);
-                    bed.spawn((
-                        SceneRoot(grass.clone()),
-                        Transform::from_translation(base)
-                            .with_rotation(Quat::from_rotation_y(a))
-                            .with_scale(Vec3::splat(1.7 + 0.9 * a.sin())),
-                    ));
-                }
-            });
     }
     // Seven-segment range markers. Hide the soldier labels until reveal.
-    for (x, d, station) in BOARDS.map(|(x, d)| (x, d, None)).into_iter().chain(labels) {
+    for (x, d, station) in map
+        .0
+        .iter()
+        .filter(|solid| solid.name == "board")
+        .map(|solid| {
+            let p = solid.pose.translation;
+            (p.x, (-p.z).round(), None)
+        })
+        .chain(labels)
+    {
         let number = station.unwrap_or(d);
         let scale = station.map_or(1., |m| (m / 17.).max(1.));
         let y = 2.44 + (scale - 1.) * 0.45;
@@ -861,14 +685,107 @@ fn spawn_map(
             sign.insert((Concealment::Markers, Visibility::Hidden));
         }
     }
-    for i in 0..21 {
-        for x in [-7.8, 7.8] {
-            commands.spawn(part(
-                &cube,
-                at(vec3(x, 0.01, -5. * i as f32), vec3(0.32, 0.01, 0.065)),
-                0xe1d6ac,
-            ));
+    spawn_map_visuals(commands, meshes, materials, assets, &map.5);
+}
+
+fn spawn_map_visuals(
+    commands: &mut ChildSpawnerCommands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    assets: &AssetServer,
+    visuals: &crate::sim::maps::MapDetails,
+) {
+    use crate::sim::maps::{Model, Shape, Texture};
+
+    let cube = meshes.add(Cuboid::default());
+    let cylinder = meshes.add(Cylinder::new(0.5, 1.0));
+    let sphere = meshes.add(Sphere::new(0.5).mesh().uv(14, 10));
+    let mut palette = Vec::new();
+    for prop in &visuals.decorations {
+        let m = &prop.material;
+        let material = if let Some((_, handle)) = palette.iter().find(|(key, _)| *key == m) {
+            Handle::clone(handle)
+        } else {
+            let texture = match m.texture {
+                Some(Texture::Soil) => Some("fc-ground.jpg"),
+                Some(Texture::Marble) => Some("marble_tiles.jpg"),
+                Some(Texture::Paving) => Some("concrete_pavement_02.jpg"),
+                Some(Texture::Track) => Some("fc-track.jpg"),
+                None => None,
+            };
+            let handle = materials.add(StandardMaterial {
+                base_color: color(m.color),
+                base_color_texture: texture.map(|path| {
+                    use bevy::image::{
+                        ImageAddressMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor,
+                    };
+                    assets.load_with_settings(path, |settings: &mut ImageLoaderSettings| {
+                        settings.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+                            address_mode_u: ImageAddressMode::Repeat,
+                            address_mode_v: ImageAddressMode::Repeat,
+                            anisotropy_clamp: 4,
+                            ..ImageSamplerDescriptor::linear()
+                        });
+                    })
+                }),
+                perceptual_roughness: m.roughness,
+                metallic: m.metallic,
+                emissive: m
+                    .emissive
+                    .map_or(LinearRgba::BLACK, |[r, g, b]| LinearRgba::rgb(r, g, b)),
+                ..default()
+            });
+            palette.push((m, handle.clone()));
+            handle
+        };
+        let mesh = match prop.shape {
+            Shape::Box => prop.texture_repeats.map_or_else(
+                || cube.clone(),
+                |r| meshes.add(tiled_box(Vec3::from_array(r))),
+            ),
+            Shape::Cylinder => cylinder.clone(),
+            Shape::Sphere => sphere.clone(),
+        };
+        commands.spawn((
+            Mesh3d(mesh),
+            MeshMaterial3d(material),
+            Transform::from_translation(Vec3::from_array(prop.pos))
+                .with_rotation(Quat::from_array(prop.rot))
+                .with_scale(Vec3::from_array(prop.size)),
+        ));
+    }
+    for model in &visuals.models {
+        let (asset, scene) = match model.name {
+            Model::Shrub02 => ("shrub_02.glb", 0),
+            Model::Shrub03 => ("shrub_03.glb", 0),
+            Model::Shrub04 => ("shrub_04.glb", 0),
+            Model::Fern02 => ("fern_02.glb", 0),
+            Model::Shrub => ("shrub.glb", 0),
+            Model::Grass => ("grass.glb", 0),
+            Model::DistantFir => ("fir.glb", 1),
+        };
+        let mut entity = commands.spawn((
+            SceneRoot(assets.load(GltfAssetLabel::Scene(scene).from_asset(asset))),
+            Transform::from_translation(Vec3::from_array(model.pos))
+                .with_rotation(Quat::from_array(model.rot))
+                .with_scale(Vec3::from_array(model.scale)),
+        ));
+        if model.concealment {
+            entity.insert(Concealment::Plants);
         }
+    }
+    for light in &visuals.lights {
+        let [r, g, b] = light.color;
+        commands.spawn((
+            PointLight {
+                color: Color::srgb(r, g, b),
+                intensity: light.intensity,
+                range: light.range,
+                radius: light.radius,
+                ..default()
+            },
+            Transform::from_translation(Vec3::from_array(light.pos)),
+        ));
     }
 }
 

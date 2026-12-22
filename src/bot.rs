@@ -566,7 +566,7 @@ fn line_of_sight(map: &Range, from: Vec3, opp: &Player) -> bool {
     // A dense shrub can break visual contact without stopping a shot.
     if map.3 == crate::sim::Level::Range && from.distance(opp.eye()) > 4. {
         let delta = opp.eye() - from;
-        for (x, z) in crate::sim::HIDEOUTS {
+        for &[x, z] in &map.5.hideouts {
             let center = Vec3::new(x, 1., z);
             let near =
                 from + delta * ((center - from).dot(delta) / delta.length_squared()).clamp(0., 1.);

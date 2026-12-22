@@ -31,7 +31,7 @@ pub const SPAWN_SLOTS: usize = 4;
 // server pushes a map we have not yet seen, and the geometric ranges we
 // will accept for positions, sizes, rotations and scales. The two
 // shipped maps (`range` and `embassy`) both fit comfortably within these
-// limits; the parity test exercises the shipped files to prove it.
+// limits; the shipped-map test checks that they load.
 pub const MAX_SOLIDS: usize = 2_048;
 pub const MAX_SCENERY: usize = 4_096;
 /// Maximum absolute value of any position component. Embassy is
@@ -64,6 +64,16 @@ pub struct MapFile {
     pub spawns: Vec<SpawnData>,
     pub solids: Vec<SolidData>,
     pub scenery: Vec<SceneryData>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub decorations: Vec<Decoration>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lights: Vec<MapLight>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<MapModel>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hideouts: Vec<[f32; 2]>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stations: Vec<[f32; 2]>,
 }
 
 #[derive(Serialize, Deserialize, PartialEq, Debug, Clone, Copy)]
@@ -89,6 +99,89 @@ pub struct SceneryData {
     pub pos: [f32; 3],
     pub rot: [f32; 4],
     pub scale: [f32; 3],
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Shape {
+    Box,
+    Cylinder,
+    Sphere,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Texture {
+    Soil,
+    Marble,
+    Paving,
+    Track,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DecorationMaterial {
+    pub color: u32,
+    pub roughness: f32,
+    pub metallic: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emissive: Option<[f32; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub texture: Option<Texture>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Decoration {
+    pub shape: Shape,
+    pub material: DecorationMaterial,
+    pub pos: [f32; 3],
+    pub size: [f32; 3],
+    pub rot: [f32; 4],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub texture_repeats: Option<[f32; 3]>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MapLight {
+    pub pos: [f32; 3],
+    pub color: [f32; 3],
+    pub intensity: f32,
+    pub range: f32,
+    pub radius: f32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Model {
+    Shrub02,
+    Shrub03,
+    Shrub04,
+    Fern02,
+    Shrub,
+    Grass,
+    DistantFir,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MapModel {
+    pub name: Model,
+    pub pos: [f32; 3],
+    pub rot: [f32; 4],
+    pub scale: [f32; 3],
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub concealment: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+#[derive(Default)]
+pub struct MapDetails {
+    pub decorations: Vec<Decoration>,
+    pub lights: Vec<MapLight>,
+    pub models: Vec<MapModel>,
+    pub hideouts: Vec<[f32; 2]>,
+    pub stations: Vec<[f32; 2]>,
 }
 
 pub fn id(level: Level) -> &'static str {
@@ -270,6 +363,86 @@ impl MapFile {
             }
             check_quat("scenery", i, &p.name, p.rot)?;
         }
+        self.validate_visuals()?;
+        Ok(())
+    }
+
+    fn validate_visuals(&self) -> io::Result<()> {
+        fn bounded(value: f32, min: f32, max: f32) -> bool {
+            value.is_finite() && (min..=max).contains(&value)
+        }
+        if self.decorations.len() > 4096 || self.models.len() > 4096 || self.lights.len() > 24 {
+            return Err(invalid(
+                "map exceeds decoration, model, or light count limit",
+            ));
+        }
+        if self.hideouts.len() > 64 {
+            return Err(invalid("map exceeds hideout count limit"));
+        }
+        for (i, pos) in self.hideouts.iter().enumerate() {
+            for &v in pos {
+                check_coord("hideout", i, "", v, MAX_COORD)?;
+            }
+        }
+        if self.stations.len() > SPAWN_SLOTS || (self.id != "range" && !self.stations.is_empty()) {
+            return Err(invalid("invalid training station count"));
+        }
+        for (i, pos) in self.stations.iter().enumerate() {
+            for &v in pos {
+                check_coord("station", i, "", v, MAX_COORD)?;
+            }
+            if *pos == [0., 0.] {
+                return Err(invalid("training station cannot face itself at the origin"));
+            }
+        }
+        for (i, prop) in self.decorations.iter().enumerate() {
+            for v in prop.pos {
+                check_coord("decoration", i, "", v, MAX_COORD)?;
+            }
+            check_quat("decoration", i, "", prop.rot)?;
+            if !prop
+                .size
+                .into_iter()
+                .all(|v| bounded(v, MIN_SIZE, MAX_SIZE))
+                || !bounded(prop.material.roughness, 0., 1.)
+                || !bounded(prop.material.metallic, 0., 1.)
+                || prop.material.color > 0xffffff
+                || prop
+                    .material
+                    .emissive
+                    .is_some_and(|rgb| !rgb.into_iter().all(|v| bounded(v, 0., 100_000.)))
+                || prop
+                    .texture_repeats
+                    .is_some_and(|size| !size.into_iter().all(|v| bounded(v, MIN_SCALE, MAX_SCALE)))
+            {
+                return Err(invalid(format!("invalid decoration {i} size or material")));
+            }
+        }
+        for (i, model) in self.models.iter().enumerate() {
+            for v in model.pos {
+                check_coord("model", i, "", v, MAX_COORD)?;
+            }
+            check_quat("model", i, "", model.rot)?;
+            if !model
+                .scale
+                .into_iter()
+                .all(|v| bounded(v, MIN_SCALE, MAX_SCALE))
+            {
+                return Err(invalid(format!("invalid model {i} scale")));
+            }
+        }
+        for (i, light) in self.lights.iter().enumerate() {
+            for v in light.pos {
+                check_coord("light", i, "", v, MAX_COORD)?;
+            }
+            if !light.color.into_iter().all(|v| bounded(v, 0., 1.))
+                || !bounded(light.intensity, 0., 2_000_000.)
+                || !bounded(light.range, 0., 25.)
+                || !bounded(light.radius, 0., 5.)
+            {
+                return Err(invalid(format!("invalid light {i}")));
+            }
+        }
         Ok(())
     }
 
@@ -277,6 +450,13 @@ impl MapFile {
         self.validate(level)?;
         let mut range = Range::default();
         range.3 = level;
+        range.5 = MapDetails {
+            decorations: self.decorations.clone(),
+            lights: self.lights.clone(),
+            models: self.models.clone(),
+            hideouts: self.hideouts.clone(),
+            stations: self.stations.clone(),
+        };
         for s in &self.solids {
             let name = intern_solid(&s.name).unwrap();
             let pose = Transform {
@@ -418,206 +598,59 @@ pub fn spawn(level: Level, slot: usize) -> io::Result<(f32, f32, f32)> {
 // --- test-only builders from the Rust baseline ---
 //
 // The on-disk JSON is the runtime source of truth. The Rust builders in
-// `sim::Range::layout`, `crate::embassy::layout`, `sim::RANGE_SPAWNS`
-// and `crate::embassy::SPAWNS` remain as test-only baselines so the
-// parity tests can prove the JSON matches what the game was built from.
 #[cfg(test)]
-impl MapFile {
-    pub fn from_rust(level: Level) -> Self {
-        let (range, spawns) = rust_baseline(level);
-        Self::from_parts(level, &range, &spawns)
-    }
-
-    pub fn from_parts(level: Level, range: &Range, spawns: &[(f32, f32, f32)]) -> Self {
-        let solids = range
-            .0
-            .iter()
-            .map(|s| SolidData {
-                name: s.name.to_string(),
-                pos: s.pose.translation.to_array(),
-                rot: s.pose.rotation.to_array(),
-                size: s.size.to_array(),
-                color: s.color,
-            })
-            .collect();
-        let scenery = range
-            .1
-            .iter()
-            .map(|(name, t)| SceneryData {
-                name: (*name).to_string(),
-                pos: t.translation.to_array(),
-                rot: t.rotation.to_array(),
-                scale: t.scale.to_array(),
-            })
-            .collect();
-        let spawns = spawns
-            .iter()
-            .map(|&(x, z, yaw)| SpawnData { pos: [x, z], yaw })
-            .collect();
-        Self {
-            schema: SCHEMA,
-            id: id(level).to_string(),
-            spawns,
-            solids,
-            scenery,
-        }
-    }
-}
-
-#[cfg(test)]
-pub(crate) fn rust_baseline(level: Level) -> (Range, Vec<(f32, f32, f32)>) {
-    match level {
-        Level::Range => (Range::layout(), crate::sim::RANGE_SPAWNS.to_vec()),
-        Level::Embassy => {
-            let mut range = crate::embassy::layout();
-            range.3 = Level::Embassy;
-            (range, crate::embassy::SPAWNS.to_vec())
-        }
-    }
+pub(crate) fn fixture(level: Level) -> MapFile {
+    let source = match level {
+        Level::Range => include_bytes!("../assets/maps/range.map.json").as_slice(),
+        Level::Embassy => include_bytes!("../assets/maps/embassy.map.json").as_slice(),
+    };
+    serde_json::from_slice(source).expect("bundled map fixture")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn approx_eq_v3(a: Vec3, b: Vec3, tol: f32) -> bool {
-        (a - b).abs().max_element() <= tol
-    }
-
-    fn approx_eq_q(a: Quat, b: Quat, tol: f32) -> bool {
-        (a.x - b.x)
-            .abs()
-            .max((a.y - b.y).abs())
-            .max((a.z - b.z).abs())
-            .max((a.w - b.w).abs())
-            <= tol
-            || (a.x + b.x)
-                .abs()
-                .max((a.y + b.y).abs())
-                .max((a.z + b.z).abs())
-                .max((a.w + b.w).abs())
-                <= tol
-    }
-
-    #[test]
-    fn export_round_trip_range() {
-        let (rust, rust_spawns) = rust_baseline(Level::Range);
-        let file = MapFile::from_rust(Level::Range);
-        file.validate(Level::Range).expect("rust Range validates");
-        let bytes = to_bytes(&file);
-        let parsed: MapFile = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(file, parsed);
-        let rebuilt = parsed.to_range(Level::Range).unwrap();
-        assert_eq!(rebuilt.0.len(), rust.0.len());
-        assert_eq!(rebuilt.1.len(), rust.1.len());
-        assert_eq!(rebuilt.3, Level::Range);
-        for (a, b) in rebuilt.0.iter().zip(rust.0.iter()) {
-            assert_eq!(a.name, b.name);
-            assert_eq!(a.color, b.color);
-            assert!(approx_eq_v3(a.pose.translation, b.pose.translation, 1e-5));
-            assert!(approx_eq_v3(a.size, b.size, 1e-5));
-            assert!(approx_eq_q(a.pose.rotation, b.pose.rotation, 1e-5));
-        }
-        for ((an, at), (bn, bt)) in rebuilt.1.iter().zip(rust.1.iter()) {
-            assert_eq!(an, bn);
-            assert!(approx_eq_v3(at.translation, bt.translation, 1e-5));
-            assert!(approx_eq_v3(at.scale, bt.scale, 1e-5));
-            assert!(approx_eq_q(at.rotation, bt.rotation, 1e-5));
-        }
-        assert_eq!(parsed.spawns.len(), rust_spawns.len());
-        for (a, &(x, z, yaw)) in parsed.spawns.iter().zip(rust_spawns.iter()) {
-            assert!((a.pos[0] - x).abs() <= 1e-5);
-            assert!((a.pos[1] - z).abs() <= 1e-5);
-            assert!((a.yaw - yaw).abs() <= 1e-5);
-        }
-    }
-
-    #[test]
-    fn export_round_trip_embassy() {
-        let (rust, rust_spawns) = rust_baseline(Level::Embassy);
-        let file = MapFile::from_rust(Level::Embassy);
-        file.validate(Level::Embassy)
-            .expect("rust Embassy validates");
-        let rebuilt = file.to_range(Level::Embassy).unwrap();
-        assert_eq!(rebuilt.0.len(), rust.0.len());
-        assert_eq!(rebuilt.1.len(), rust.1.len());
-        assert_eq!(rebuilt.3, Level::Embassy);
-        for (a, b) in rebuilt.0.iter().zip(rust.0.iter()) {
-            assert_eq!(a.name, b.name, "solid name mismatch");
-            assert_eq!(a.color, b.color);
-        }
-        assert_eq!(file.spawns.len(), rust_spawns.len());
-        for (a, &(x, z, yaw)) in file.spawns.iter().zip(rust_spawns.iter()) {
-            assert!((a.pos[0] - x).abs() <= 1e-5);
-            assert!((a.pos[1] - z).abs() <= 1e-5);
-            assert!((a.yaw - yaw).abs() <= 1e-5);
-        }
-    }
-
     #[test]
     fn validation_rejects_wrong_schema_and_id() {
-        let mut rust = MapFile::from_rust(Level::Range);
+        let mut rust = fixture(Level::Range);
         rust.schema = 99;
         assert!(rust.validate(Level::Range).is_err());
-        let mut rust = MapFile::from_rust(Level::Range);
+        let mut rust = fixture(Level::Range);
         rust.id = "embassy".into();
         assert!(rust.validate(Level::Range).is_err());
     }
 
     #[test]
     fn validation_rejects_unknown_name() {
-        let mut rust = MapFile::from_rust(Level::Range);
+        let mut rust = fixture(Level::Range);
         rust.solids[0].name = "weird".into();
         assert!(rust.validate(Level::Range).is_err());
-        let mut rust = MapFile::from_rust(Level::Range);
+        let mut rust = fixture(Level::Range);
         rust.scenery[0].name = "weirder".into();
         assert!(rust.validate(Level::Range).is_err());
     }
 
     #[test]
     fn validation_rejects_missing_or_non_finite_spawns() {
-        let mut rust = MapFile::from_rust(Level::Range);
+        let mut rust = fixture(Level::Range);
         rust.spawns.pop();
         assert!(rust.validate(Level::Range).is_err());
-        let mut rust = MapFile::from_rust(Level::Range);
+        let mut rust = fixture(Level::Range);
         rust.spawns[0].yaw = f32::NAN;
         assert!(rust.validate(Level::Range).is_err());
     }
 
     #[test]
-    fn disk_matches_rust_build_for_both_levels() {
+    fn shipped_files_load_with_their_visuals() {
         for level in [Level::Range, Level::Embassy] {
-            let (rust, rust_spawns) = rust_baseline(level);
-            let p = path(level);
-            if !p.exists() {
-                panic!(
-                    "missing {}. Run: cargo test --offline -- --ignored export_maps_to_disk",
-                    p.display()
-                );
-            }
-            let disk = load(level).expect("load from disk");
-            assert_eq!(disk.0.len(), rust.0.len(), "solid count {level:?}");
-            assert_eq!(disk.1.len(), rust.1.len(), "scenery count {level:?}");
-            for (i, (a, b)) in disk.0.iter().zip(rust.0.iter()).enumerate() {
-                assert_eq!(a.name, b.name, "solid {i} name {level:?}");
-                assert_eq!(a.color, b.color, "solid {i} color {level:?}");
-                assert!(
-                    approx_eq_v3(a.pose.translation, b.pose.translation, 1e-4),
-                    "solid {i} pos"
-                );
-                assert!(approx_eq_v3(a.size, b.size, 1e-4), "solid {i} size");
-                assert!(
-                    approx_eq_q(a.pose.rotation, b.pose.rotation, 1e-4),
-                    "solid {i} rot"
-                );
-            }
-            assert_eq!(disk.3, level);
-            for (slot, &(x, z, yaw)) in rust_spawns.iter().enumerate() {
-                let got = spawn(level, slot).expect("disk spawn");
-                assert!((got.0 - x).abs() < 1e-4, "spawn {slot} x {level:?}");
-                assert!((got.1 - z).abs() < 1e-4, "spawn {slot} z {level:?}");
-                assert!((got.2 - yaw).abs() < 1e-4, "spawn {slot} yaw {level:?}");
-            }
+            let file = fixture(level);
+            let range = load(level).unwrap();
+            assert_eq!(range.3, level);
+            assert!(!range.5.decorations.is_empty());
+            assert_eq!(range.5.decorations, file.decorations);
+            assert_eq!(range.5.lights, file.lights);
+            assert_eq!(range.5.models, file.models);
         }
     }
 
@@ -639,35 +672,26 @@ mod tests {
 
     #[test]
     fn revision_matches_bytes_that_produced_loaded_contents() {
-        // The handshake contract: both sides hash the exact bytes they
-        // parsed. Re-serializing what we parsed must match the bytes on
-        // disk, so revision cannot drift from the live layout.
         for level in [Level::Range, Level::Embassy] {
-            let p = path(level);
-            if !p.exists() {
-                continue;
-            }
-            let bytes = std::fs::read(&p).unwrap();
-            let parsed_file: MapFile = serde_json::from_slice(&bytes).unwrap();
-            parsed_file.validate(level).unwrap();
-            let re_serialized = to_bytes(&parsed_file);
-            assert_eq!(bytes, re_serialized, "{} not canonical", p.display());
+            let on_disk = std::fs::read(path(level)).unwrap();
+            assert!(bytes(level).unwrap() == on_disk);
+            let digest: [u8; 32] = Sha256::digest(&on_disk).into();
+            assert_eq!(revision(level).unwrap(), digest);
+            assert_eq!(parsed(level).unwrap(), &fixture(level));
         }
     }
 
-    /// Run once with `cargo test --offline -- --ignored export_maps_to_disk`
-    /// to regenerate the JSON files from the Rust builders. The parity
-    /// test above will then confirm the bytes on disk still match.
     #[test]
-    #[ignore]
-    fn export_maps_to_disk() {
-        std::fs::create_dir_all("assets/maps").unwrap();
-        for level in [Level::Range, Level::Embassy] {
-            let file = MapFile::from_rust(level);
-            file.validate(level).unwrap();
-            let bytes = to_bytes(&file);
-            std::fs::write(path(level), bytes).unwrap();
-        }
+    fn rejects_invalid_visual_data_before_building_the_world() {
+        let mut map = fixture(Level::Embassy);
+        map.decorations[0].size[2] = 0.;
+        assert!(map.to_range(Level::Embassy).is_err());
+        let mut map = fixture(Level::Embassy);
+        map.lights[0].range = 100.;
+        assert!(map.to_range(Level::Embassy).is_err());
+        let mut map = fixture(Level::Range);
+        map.models[0].rot = [0.; 4];
+        assert!(map.to_range(Level::Range).is_err());
     }
 
     // --- Hardened-validator tests ------------------------------------
@@ -679,7 +703,7 @@ mod tests {
     #[test]
     fn validation_rejects_swapped_name_types() {
         // Scenery name used in solids.
-        let mut rust = MapFile::from_rust(Level::Range);
+        let mut rust = fixture(Level::Range);
         rust.solids[0].name = "fir".into();
         let err = rust.validate(Level::Range).unwrap_err();
         assert!(
@@ -687,7 +711,7 @@ mod tests {
             "unexpected error: {err}"
         );
         // Solid name used in scenery.
-        let mut rust = MapFile::from_rust(Level::Range);
+        let mut rust = fixture(Level::Range);
         rust.scenery[0].name = "brick".into();
         let err = rust.validate(Level::Range).unwrap_err();
         assert!(
@@ -698,7 +722,7 @@ mod tests {
 
     #[test]
     fn validation_rejects_oversize_counts() {
-        let mut rust = MapFile::from_rust(Level::Range);
+        let mut rust = fixture(Level::Range);
         rust.solids = (0..MAX_SOLIDS + 1)
             .map(|_| SolidData {
                 name: "wall".into(),
@@ -710,7 +734,7 @@ mod tests {
             .collect();
         assert!(rust.validate(Level::Range).is_err());
 
-        let mut rust = MapFile::from_rust(Level::Range);
+        let mut rust = fixture(Level::Range);
         rust.scenery = (0..MAX_SCENERY + 1)
             .map(|_| SceneryData {
                 name: "grass".into(),
@@ -724,66 +748,66 @@ mod tests {
 
     #[test]
     fn validation_rejects_out_of_range_positions_and_sizes() {
-        let mut rust = MapFile::from_rust(Level::Range);
+        let mut rust = fixture(Level::Range);
         rust.solids[0].pos[0] = MAX_COORD * 2.0;
         assert!(rust.validate(Level::Range).is_err());
 
-        let mut rust = MapFile::from_rust(Level::Range);
+        let mut rust = fixture(Level::Range);
         rust.solids[0].pos[1] = f32::INFINITY;
         assert!(rust.validate(Level::Range).is_err());
 
-        let mut rust = MapFile::from_rust(Level::Range);
+        let mut rust = fixture(Level::Range);
         rust.solids[0].size[2] = MAX_SIZE * 10.0;
         assert!(rust.validate(Level::Range).is_err());
 
-        let mut rust = MapFile::from_rust(Level::Range);
+        let mut rust = fixture(Level::Range);
         rust.solids[0].size[0] = 0.0;
         assert!(rust.validate(Level::Range).is_err());
 
-        let mut rust = MapFile::from_rust(Level::Range);
+        let mut rust = fixture(Level::Range);
         rust.solids[0].size[0] = -1.0;
         assert!(rust.validate(Level::Range).is_err());
     }
 
     #[test]
     fn validation_rejects_bad_scenery_scale_and_pos() {
-        let mut rust = MapFile::from_rust(Level::Range);
+        let mut rust = fixture(Level::Range);
         rust.scenery[0].scale[0] = MAX_SCALE * 10.0;
         assert!(rust.validate(Level::Range).is_err());
 
-        let mut rust = MapFile::from_rust(Level::Range);
+        let mut rust = fixture(Level::Range);
         rust.scenery[0].scale[1] = 0.0;
         assert!(rust.validate(Level::Range).is_err());
 
-        let mut rust = MapFile::from_rust(Level::Range);
+        let mut rust = fixture(Level::Range);
         rust.scenery[0].scale[2] = f32::NAN;
         assert!(rust.validate(Level::Range).is_err());
 
-        let mut rust = MapFile::from_rust(Level::Range);
+        let mut rust = fixture(Level::Range);
         rust.scenery[0].pos[2] = -MAX_COORD * 2.0;
         assert!(rust.validate(Level::Range).is_err());
     }
 
     #[test]
     fn validation_rejects_non_unit_quat() {
-        let mut rust = MapFile::from_rust(Level::Range);
+        let mut rust = fixture(Level::Range);
         rust.solids[0].rot = [2.0, 0.0, 0.0, 0.0];
         assert!(rust.validate(Level::Range).is_err());
 
-        let mut rust = MapFile::from_rust(Level::Range);
+        let mut rust = fixture(Level::Range);
         rust.solids[0].rot = [0.0, 0.0, 0.0, 0.0];
         assert!(rust.validate(Level::Range).is_err());
 
-        let mut rust = MapFile::from_rust(Level::Range);
+        let mut rust = fixture(Level::Range);
         rust.scenery[0].rot = [1.0, 1.0, 1.0, 1.0];
         assert!(rust.validate(Level::Range).is_err());
 
-        let mut rust = MapFile::from_rust(Level::Range);
+        let mut rust = fixture(Level::Range);
         rust.scenery[0].rot = [f32::NAN, 0.0, 0.0, 1.0];
         assert!(rust.validate(Level::Range).is_err());
 
         // A legitimate rotation around Y stays within tolerance.
-        let mut rust = MapFile::from_rust(Level::Range);
+        let mut rust = fixture(Level::Range);
         let q = Quat::from_rotation_y(0.5);
         rust.solids[0].rot = q.to_array();
         rust.validate(Level::Range).expect("unit quat is accepted");
@@ -791,15 +815,15 @@ mod tests {
 
     #[test]
     fn validation_rejects_bad_spawns() {
-        let mut rust = MapFile::from_rust(Level::Range);
+        let mut rust = fixture(Level::Range);
         rust.spawns[0].pos[0] = MAX_SPAWN_COORD * 2.0;
         assert!(rust.validate(Level::Range).is_err());
 
-        let mut rust = MapFile::from_rust(Level::Range);
+        let mut rust = fixture(Level::Range);
         rust.spawns[0].yaw = MAX_YAW * 10.0;
         assert!(rust.validate(Level::Range).is_err());
 
-        let mut rust = MapFile::from_rust(Level::Range);
+        let mut rust = fixture(Level::Range);
         rust.spawns[0].yaw = f32::INFINITY;
         assert!(rust.validate(Level::Range).is_err());
     }
@@ -881,13 +905,13 @@ mod tests {
         assert_eq!(err2.kind(), io::ErrorKind::Interrupted);
         assert_eq!(attempts.get(), 2, "second call must re-invoke the loader");
 
-        let good_map = MapFile::from_rust(Level::Range);
+        let good_map = fixture(Level::Range);
         let good_bytes = to_bytes(&good_map);
         let got = match cached_with(cell, || {
             attempts.set(attempts.get() + 1);
             Ok(Cached {
                 bytes: good_bytes.clone(),
-                map: MapFile::from_rust(Level::Range),
+                map: fixture(Level::Range),
             })
         }) {
             Ok(c) => c,

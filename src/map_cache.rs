@@ -242,7 +242,7 @@ mod tests {
     }
 
     fn sample(level: Level) -> (MapFile, Vec<u8>, [u8; 32]) {
-        let file = MapFile::from_rust(level);
+        let file = crate::sim::maps::fixture(level);
         let bytes = to_bytes(&file);
         let mut hasher = Sha256::new();
         hasher.update(&bytes);

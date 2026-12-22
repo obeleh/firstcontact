@@ -3,12 +3,8 @@ use avian3d::prelude::Collider;
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
-pub const STATIONS: [(f32, f32); 4] = [(15., -9.), (30., -9.3), (50., -9.5), (70., -10.8)];
-
-pub fn station(i: usize) -> Transform {
-    let (distance, x) = STATIONS[i];
-    Transform::from_xyz(x, 0., -(distance * distance - x * x).sqrt())
-        .looking_at(Vec3::ZERO, Vec3::Y)
+pub fn station([x, z]: [f32; 2]) -> Transform {
+    Transform::from_xyz(x, 0., z).looking_at(Vec3::ZERO, Vec3::Y)
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
@@ -361,16 +357,11 @@ pub fn resolve<'a>(
 ) -> Option<u64> {
     let mut nearest = None;
     let mut best = f32::INFINITY;
-    let count = if map.3 == crate::sim::Level::Range {
-        STATIONS.len()
-    } else {
-        0
-    };
-    let dummies = map.2.iter_mut().take(count).enumerate().map(|(i, h)| {
+    let dummies = map.2.iter_mut().zip(&map.5.stations).map(|(h, &pos)| {
         (
             None,
             Body {
-                root: station(i),
+                root: station(pos),
                 rig: Rig::dummy(*h),
                 stride: 0.,
                 movement: Vec3::ZERO,
@@ -447,7 +438,7 @@ mod tests {
     fn station_headshots_and_reset() {
         let mut map = Range::layout();
         for i in 0..4 {
-            let head = station(i).transform_point(vec3(0., 1.53, -0.08));
+            let head = station(map.5.stations[i]).transform_point(vec3(0., 1.53, -0.08));
             let hit = shoot(&mut map, Player::default().eye(), head);
             assert_eq!(
                 hit.strike.map(|s| s.region),
@@ -468,7 +459,7 @@ mod tests {
     #[test]
     fn arm_and_leg_change_dummy_pose_and_hits_accumulate() {
         let mut map = Range::layout();
-        let root = station(0);
+        let root = station(map.5.stations[0]);
         let origin = root.transform_point(vec3(0., 1.4, -3.));
         for (i, (point, region, hp)) in [
             (vec3(-0.233, 1.19, -0.15), Region::UpperArm, 72),
