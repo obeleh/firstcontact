@@ -250,6 +250,7 @@ pub enum GameMode {
     Team,
     Elimination,
     Capture,
+    SearchAndDestroy,
 }
 
 const COUNTDOWN_TICKS: u64 = 64 * 15;
@@ -261,6 +262,8 @@ const ELIMINATION_RESET_TICKS: u64 = 64 * 5;
 const ELIMINATION_WIN_ROUNDS: i32 = 5;
 const CAPTURE_ZONE_RADIUS: f32 = 4.5;
 const CAPTURE_HOLD_TICKS: i32 = 64 * 12;
+const SND_BOMB_TICKS: u64 = 64 * 35;
+const SND_HALFTIME_ROUNDS: u32 = 4;
 
 /// True when a living player (standing, crouching, or prone) is inside the
 /// central smoke capture zone.
@@ -275,6 +278,11 @@ struct Game {
     score: [i32; 2],
     elimination: bool,
     capture: bool,
+    snd: bool,
+    attackers: Option<Team>,
+    bomb_until: Option<u64>,
+    bomb_defused: bool,
+    rounds_played: u32,
     capture_ticks: [i32; 2],
     round_reset: bool,
     round_notice: Option<String>,
@@ -292,11 +300,63 @@ impl Game {
             ..Self::default()
         }
     }
+    fn new_snd() -> Self {
+        Self {
+            snd: true,
+            attackers: Some(Team::Red),
+            ..Self::default()
+        }
+    }
+    fn defenders(&self) -> Team {
+        match self.attackers.unwrap_or(Team::Red) {
+            Team::Red => Team::Blue,
+            Team::Blue => Team::Red,
+        }
+    }
+    fn plant_bomb(&mut self, tick: u64, team: Team, feet: Vec3, alive: bool) -> Result<String, String> {
+        if !self.snd || self.phase != Phase::Live {
+            return Err("No active Search & Destroy round.".into());
+        }
+        if !alive {
+            return Err("Cannot plant while downed.".into());
+        }
+        if Some(team) != self.attackers {
+            return Err("Only attackers can plant at the site.".into());
+        }
+        if self.bomb_until.is_some() {
+            return Err("Bomb is already planted.".into());
+        }
+        if !in_capture_zone(feet, true) {
+            return Err("Move into the bomb site (within 4.5 m of center) to plant.".into());
+        }
+        self.bomb_until = Some(tick + SND_BOMB_TICKS);
+        self.until = tick + SND_BOMB_TICKS;
+        Ok(format!("Bomb planted! {} seconds to detonation.", SND_BOMB_TICKS / 64))
+    }
+    fn defuse_bomb(&mut self, team: Team, feet: Vec3, alive: bool) -> Result<String, String> {
+        if !self.snd || self.phase != Phase::Live {
+            return Err("No active Search & Destroy round.".into());
+        }
+        if !alive {
+            return Err("Cannot defuse while downed.".into());
+        }
+        if team != self.defenders() {
+            return Err("Only defenders can defuse the bomb.".into());
+        }
+        if self.bomb_until.is_none() {
+            return Err("No bomb is planted.".into());
+        }
+        if !in_capture_zone(feet, true) {
+            return Err("Move into the bomb site to defuse.".into());
+        }
+        self.bomb_defused = true;
+        Ok("Bomb defused!".into())
+    }
     fn round_based(&self) -> bool {
-        self.elimination || self.capture
+        self.elimination || self.capture || self.snd
     }
     fn allow_respawn(&self) -> bool {
-        !(self.elimination && self.phase == Phase::Live)
+        !((self.elimination || self.snd) && self.phase == Phase::Live)
     }
     fn round_ticks(&self) -> u64 {
         if self.round_based() {
@@ -343,11 +403,73 @@ impl Game {
                 self.until = tick + self.round_ticks();
                 if !self.round_reset {
                     self.score = [0; 2];
+                    self.rounds_played = 0;
+                    if self.snd {
+                        self.attackers = Some(Team::Red);
+                    }
                 }
+                self.bomb_until = None;
+                self.bomb_defused = false;
                 self.capture_ticks = [0, 0];
                 self.round_reset = false;
                 self.round_notice = None;
                 Phase::Live
+            }
+            Phase::Live if self.snd => {
+                let atk = self.attackers.unwrap_or(Team::Red);
+                let def = self.defenders();
+                let atk_alive = living[atk.index()];
+                let def_alive = living[def.index()];
+                let planted = self.bomb_until.is_some();
+                let reason_winner = if self.bomb_defused {
+                    Some((def, "bomb defused"))
+                } else if self.bomb_until.is_some_and(|t| tick >= t) {
+                    Some((atk, "target destroyed"))
+                } else if def_alive == 0 {
+                    Some((atk, "defenders eliminated"))
+                } else if !planted && atk_alive == 0 {
+                    Some((def, "attackers eliminated"))
+                } else if !planted && tick >= self.until {
+                    Some((def, "time expired"))
+                } else {
+                    None
+                };
+                let (winner, reason) = reason_winner?;
+                self.score[winner.index()] += 1;
+                self.rounds_played += 1;
+                self.bomb_until = None;
+                self.bomb_defused = false;
+                if self.score.iter().any(|&s| s >= ELIMINATION_WIN_ROUNDS) {
+                    self.until = tick + RESULT_TICKS;
+                    self.round_reset = false;
+                    self.round_notice = None;
+                    Phase::Over(Some(winner))
+                } else {
+                    let swapped = if self.rounds_played == SND_HALFTIME_ROUNDS {
+                        self.attackers = Some(def);
+                        true
+                    } else {
+                        false
+                    };
+                    self.until = tick + ELIMINATION_RESET_TICKS;
+                    self.round_reset = true;
+                    let [red, blue] = self.score;
+                    let swap_msg = if swapped {
+                        format!(
+                            " Halftime side swap: {} attacking, {} defending.",
+                            self.attackers.unwrap().name(),
+                            self.defenders().name()
+                        )
+                    } else {
+                        String::new()
+                    };
+                    self.round_notice = Some(format!(
+                        "{} wins the round ({reason}; {red} to {blue}).{swap_msg} Next round in {} seconds.",
+                        winner.name(),
+                        ELIMINATION_RESET_TICKS / 64
+                    ));
+                    Phase::Countdown
+                }
             }
             Phase::Live if self.capture => {
                 let [red_z, blue_z] = in_zone;
@@ -518,6 +640,11 @@ impl Game {
             Phase::Countdown => format!(
                 "Match starts in {} seconds. Pick a side with /team red or /team blue.",
                 COUNTDOWN_TICKS / 64
+            ),
+            Phase::Live if self.snd => format!(
+                "Search & Destroy live. {} attacking (/plant at site), {} defending (/defuse). First to {ELIMINATION_WIN_ROUNDS} wins.",
+                self.attackers.unwrap_or(Team::Red).name(),
+                self.defenders().name()
             ),
             Phase::Live if self.capture => format!(
                 "Capture round live. Hold the smoke zone uncontested for {} seconds (prone counts); first to {ELIMINATION_WIN_ROUNDS} wins.",
@@ -1279,6 +1406,7 @@ pub(crate) fn serve_with_art(
         GameMode::Team => Some(Game::new(false)),
         GameMode::Elimination => Some(Game::new(true)),
         GameMode::Capture => Some(Game::new_capture()),
+        GameMode::SearchAndDestroy => Some(Game::new_snd()),
     };
     let mut announced = None;
     let mut rescore = false;
@@ -1588,6 +1716,20 @@ pub(crate) fn serve_with_art(
                             Err("No injured teammate within 3 m.".into())
                         }
                     }
+                }
+            } else if text.split_whitespace().next() == Some("/plant") {
+                match (&mut game, peers.iter().find(|p| p.id == sender)) {
+                    (Some(g), Some(p)) if p.team.is_some() => {
+                        g.plant_bomb(tick, p.team.unwrap(), p.player.feet, p.player.health.hp > 0)
+                    }
+                    _ => Err("Planting is only available in Search & Destroy.".into()),
+                }
+            } else if text.split_whitespace().next() == Some("/defuse") {
+                match (&mut game, peers.iter().find(|p| p.id == sender)) {
+                    (Some(g), Some(p)) if p.team.is_some() => {
+                        g.defuse_bomb(p.team.unwrap(), p.player.feet, p.player.health.hp > 0)
+                    }
+                    _ => Err("Defusing is only available in Search & Destroy.".into()),
                 }
             } else if text.split_whitespace().next() == Some("/match") {
                 match &mut game {
@@ -2534,6 +2676,53 @@ mod tests {
         assert_eq!(won, Some(Phase::Countdown));
         assert_eq!(game.score, [1, 0]);
         assert!(game.announcement().contains("RED captured the smoke zone"));
+    }
+
+    #[test]
+    fn search_and_destroy_models_plant_detonation_defuse_elimination_and_halftime_side_swap() {
+        let mut game = Game::new_snd();
+        assert_eq!(game.attackers, Some(Team::Red));
+        assert_eq!(game.advance_with_living(1, [2, 2], [2, 2], [0, 0]), Some(Phase::Countdown));
+        let mut t = 1 + COUNTDOWN_TICKS;
+        assert_eq!(game.advance_with_living(t, [2, 2], [2, 2], [0, 0]), Some(Phase::Live));
+        assert!(!game.allow_respawn(), "S&D disables respawns during live rounds");
+
+        // Defenders cannot plant; attackers outside site cannot plant.
+        assert!(game.plant_bomb(t + 10, Team::Blue, Vec3::ZERO, true).is_err());
+        assert!(game.plant_bomb(t + 10, Team::Red, vec3(10., 0., 0.), true).is_err());
+
+        // Round 1: Red plants at site, even if all Red players die afterward defenders must defuse; detonation awards Red.
+        assert!(game.plant_bomb(t + 10, Team::Red, Vec3::ZERO, true).is_ok());
+        assert_eq!(game.advance_with_living(t + 20, [2, 2], [0, 1], [0, 0]), None);
+        t += 10 + SND_BOMB_TICKS;
+        assert_eq!(game.advance_with_living(t, [2, 2], [0, 1], [0, 0]), Some(Phase::Countdown));
+        assert_eq!(game.score, [1, 0]);
+        assert!(game.announcement().contains("target destroyed"));
+
+        // Round 2: Red plants, Blue defuses -> Blue wins round.
+        t += ELIMINATION_RESET_TICKS;
+        assert_eq!(game.advance_with_living(t, [2, 2], [2, 2], [0, 0]), Some(Phase::Live));
+        assert!(game.plant_bomb(t + 10, Team::Red, Vec3::ZERO, true).is_ok());
+        assert!(game.defuse_bomb(Team::Blue, Vec3::ZERO, true).is_ok());
+        assert_eq!(game.advance_with_living(t + 11, [2, 2], [1, 1], [0, 0]), Some(Phase::Countdown));
+        assert_eq!(game.score, [1, 1]);
+        assert!(game.announcement().contains("bomb defused"));
+
+        // Round 3: Timer expires before plant -> Defenders (Blue) win.
+        t += 11 + ELIMINATION_RESET_TICKS;
+        assert_eq!(game.advance_with_living(t, [2, 2], [2, 2], [0, 0]), Some(Phase::Live));
+        t += ELIMINATION_ROUND_TICKS;
+        assert_eq!(game.advance_with_living(t, [2, 2], [1, 1], [0, 0]), Some(Phase::Countdown));
+        assert_eq!(game.score, [1, 2]);
+
+        // Round 4 (halftime): Red eliminates Blue -> Red wins round 4 and sides swap (Blue attacks, Red defends)!
+        t += ELIMINATION_RESET_TICKS;
+        assert_eq!(game.advance_with_living(t, [2, 2], [2, 2], [0, 0]), Some(Phase::Live));
+        t += 64;
+        assert_eq!(game.advance_with_living(t, [2, 2], [1, 0], [0, 0]), Some(Phase::Countdown));
+        assert_eq!(game.score, [2, 2]);
+        assert_eq!(game.attackers, Some(Team::Blue), "halftime should swap attackers to Blue");
+        assert!(game.announcement().contains("Halftime side swap"));
     }
     #[test]
     fn players_pick_sides_without_stranding_a_team() {

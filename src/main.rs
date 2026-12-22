@@ -219,10 +219,11 @@ fn team_mode(args: &mut Vec<String>) -> std::io::Result<net::GameMode> {
         Some("team") => net::GameMode::Team,
         Some("elimination") => net::GameMode::Elimination,
         Some("capture") => net::GameMode::Capture,
+        Some("snd") | Some("search") => net::GameMode::SearchAndDestroy,
         Some("deathmatch") => net::GameMode::Deathmatch,
         _ => {
             return Err(std::io::Error::other(
-                "expected --mode team, --mode elimination, --mode capture, or --mode deathmatch",
+                "expected --mode team, --mode elimination, --mode capture, --mode snd, or --mode deathmatch",
             ));
         }
     };
