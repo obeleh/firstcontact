@@ -891,7 +891,12 @@ fn convert_gr1(opts: &ConvertOptions, kind: SourceKind) -> Result<ConversionRepo
                     }
                     indices.extend_from_slice(&[a, c, b]);
                 }
-                if col_verts.len() + positions.len() <= 98_000
+                let passthrough = is_passthrough_material(
+                    &glb_materials[mat_idx].name,
+                    glb_materials[mat_idx].alpha_mask,
+                );
+                if !passthrough
+                    && col_verts.len() + positions.len() <= 98_000
                     && col_indices.len() + sm.indices.len() <= 148_000
                 {
                     let base = col_verts.len() as u32;
@@ -1215,6 +1220,20 @@ pub fn convert(opts: &ConvertOptions) -> Result<ConversionReport, String> {
     })
 }
 
+/// Alpha-masked foliage, grass, hanging cloth (e.g. drying lines), roots, and
+/// flame cards are visual-only pass-through geometry, not solid player barriers.
+/// Structural alpha-masked barriers (fences, gates, grates, windows) stay solid.
+pub fn is_passthrough_material(name: &str, alpha_mask: bool) -> bool {
+    if !alpha_mask {
+        return false;
+    }
+    let lower = name.to_ascii_lowercase();
+    let structural = [
+        "window", "glass", "fence", "gate", "grate", "rail", "wire", "bar", "door", "mesh",
+    ];
+    !structural.iter().any(|kw| lower.contains(kw))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1432,6 +1451,20 @@ mod tests {
         assert_eq!(info.kind, SourceKind::Gr1Map);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn alpha_masked_grass_clotheslines_and_foliage_are_passthrough_while_walls_and_windows_stay_solid() {
+        assert!(is_passthrough_material("mp06_grass_hirez2.rsb", true));
+        assert!(is_passthrough_material("mp06_alpha_1.rsb", true));
+        assert!(is_passthrough_material("mp06_bigtree01.rsb", true));
+        assert!(is_passthrough_material("mp06_tree_line.rsb", true));
+        assert!(is_passthrough_material("mp06_roots.rsb", true));
+        assert!(is_passthrough_material("mp06_lantern_fire.rsb", true));
+        assert!(!is_passthrough_material("mp06_iv_truck_window.rsb", true));
+        assert!(!is_passthrough_material("iron_fence.rsb", true));
+        assert!(!is_passthrough_material("mp06_castle_wall_1.rsb", false));
+        assert!(!is_passthrough_material("mp06_ground_detail.rsb", false));
     }
 
     fn default_opts() -> ConvertOptions {
