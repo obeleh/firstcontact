@@ -168,6 +168,95 @@ class Accounts(unittest.TestCase):
             self.assertEqual(call("signup", {"email": address})[0], 202)
             self.assertTrue(delivery.empty())
 
+    def test_clans(self):
+        accounts.setup()
+        service.accounts = accounts
+        service.registry = []
+        server = service.ThreadingHTTPServer(("127.0.0.1", 0), service.Directory)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+
+        def call(path, body=None, cookie=""):
+            conn = http.client.HTTPConnection(*server.server_address, timeout=5)
+            conn.request("GET" if body is None else "POST", "/v1/" + path,
+                         None if body is None else json.dumps(body),
+                         {"Content-Type": "application/json", "Cookie": cookie, "Origin": accounts.ORIGIN})
+            res = conn.getresponse()
+            result = res.status, json.loads(res.read() or b"{}")
+            conn.close()
+            return result
+
+        def player(nickname=True):
+            email, token = secrets.token_hex(8) + "@example.com", secrets.token_urlsafe(32)
+            name = "C_" + secrets.token_hex(6) if nickname else None
+            with accounts.db() as conn:
+                conn.execute("INSERT INTO players(email,password_hash,nickname) VALUES (%s,'unused',%s)", (email, name))
+                conn.execute("INSERT INTO sessions(digest,email) VALUES (%s,%s)", (accounts.digest(token), email))
+            return name, accounts.COOKIE + "=" + token
+
+        def clan(cookie, action, **fields):
+            return call("clan", dict(action=action, **fields), cookie)
+
+        def roster(tag):
+            entry, = [c for c in call("clans")[1]["clans"] if c["tag"] == tag]
+            return [(m["nickname"], m["role"], m["canSchedule"]) for m in entry["members"]]
+
+        (lead, a), (second, b), (third, c) = player(), player(), player()
+        tag = secrets.token_hex(2).upper()
+        name = "Clan " + tag
+        self.assertEqual(clan("", "create", name=name, tag=tag)[0], 401)
+        self.assertEqual(clan(player(nickname=False)[1], "create", name=name, tag=tag)[0], 400)
+        self.assertEqual(clan(a, "create", name="x", tag=tag)[0], 400)
+        status, body = clan(a, "create", name=name, tag=tag.lower())
+        self.assertEqual((status, body["clan"]), (200, {"name": name, "tag": tag, "role": "leader", "canSchedule": True}))
+        self.assertEqual(clan(b, "create", name=name.upper(), tag=secrets.token_hex(2))[0], 409)
+        self.assertEqual(clan(b, "create", name="Other " + tag, tag=tag.lower())[0], 409)
+        self.assertEqual(clan(a, "create", name="Other " + tag, tag=secrets.token_hex(2))[0], 409)
+
+        # Only leaders and officers invite. An invitation is joined only once accepted.
+        self.assertEqual(clan(b, "invite", nickname=third)[0], 409)
+        self.assertEqual(clan(a, "invite", nickname="Missing_" + tag)[0], 404)
+        self.assertEqual(clan(a, "invite", nickname=second.lower())[0], 200)
+        self.assertEqual(call("me", cookie=b)[1]["clanInvites"], [{"name": name, "tag": tag}])
+        self.assertEqual(roster(tag), [(lead, "leader", True)])
+        self.assertEqual(clan(b, "accept", tag=tag)[0], 200)
+        me = call("me", cookie=b)[1]
+        self.assertEqual((me["clan"]["role"], me["clan"]["canSchedule"], me["clanInvites"]), ("member", False, []))
+        self.assertEqual(clan(b, "accept", tag=tag)[0], 404)
+        self.assertEqual(clan(b, "invite", nickname=third)[0], 403)
+        self.assertEqual(clan(b, "promote", nickname=lead)[0], 403)
+        self.assertEqual(clan(b, "remove", nickname=lead)[0], 403)
+
+        # The leader appoints officers, who may invite and schedule but not outrank.
+        self.assertEqual(clan(a, "promote", nickname=second)[0], 200)
+        self.assertEqual(clan(b, "invite", nickname=third)[0], 200)
+        self.assertEqual(clan(c, "decline", tag=tag)[0], 200)
+        self.assertEqual(clan(c, "accept", tag=tag)[0], 404)
+        self.assertEqual(clan(b, "invite", nickname=third)[0], 200)
+        self.assertEqual(clan(c, "accept", tag=tag)[0], 200)
+        self.assertEqual(roster(tag), [(lead, "leader", True), (second, "officer", True), (third, "member", False)])
+        self.assertNotIn("@", json.dumps(call("clans")[1]))
+        self.assertEqual(clan(b, "remove", nickname=lead)[0], 403)
+        self.assertEqual(clan(b, "demote", nickname=third)[0], 403)
+        self.assertEqual(clan(b, "remove", nickname=third)[0], 200)
+        self.assertIsNone(call("me", cookie=c)[1]["clan"])
+
+        # Leadership must pass on before the leader leaves; the last member disbands the clan.
+        self.assertEqual(clan(a, "leave")[0], 409)
+        self.assertEqual(clan(a, "transfer", nickname=second)[0], 200)
+        self.assertEqual(roster(tag), [(second, "leader", True), (lead, "officer", True)])
+        self.assertEqual(clan(a, "leave")[0], 200)
+        self.assertEqual(clan(a, "leave")[0], 409)
+        self.assertEqual(clan(b, "invite", nickname=lead)[0], 200)
+        with accounts.db() as conn:
+            conn.execute("UPDATE clan_invites SET created=now()-interval '8 days'")
+        self.assertEqual(call("me", cookie=a)[1]["clanInvites"], [])
+        self.assertEqual(clan(a, "accept", tag=tag)[0], 404)
+        self.assertEqual(clan(b, "leave")[0], 200)
+        self.assertNotIn(tag, [c["tag"] for c in call("clans")[1]["clans"]])
+        self.assertEqual(clan(a, "create", name=name, tag=tag)[0], 200)
+
     def test_compiled_version_heartbeat(self):
         token = secrets.token_hex(32)
         server = service.ThreadingHTTPServer(("127.0.0.1", 0), service.Directory)

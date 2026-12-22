@@ -13,6 +13,7 @@ from http.cookies import SimpleCookie, CookieError
 from threading import BoundedSemaphore, Thread
 from urllib.parse import unquote, urlsplit
 
+import clans
 import feedback
 import packages
 import psycopg
@@ -49,6 +50,7 @@ def setup():
             CREATE TABLE IF NOT EXISTS attempts(
                 bucket bytea PRIMARY KEY, started timestamptz NOT NULL, hits integer NOT NULL);
         """)
+        conn.execute(clans.SCHEMA)
 
 
 def digest(value):
@@ -109,6 +111,9 @@ def handle(request, registry, admin_servers):
             return feedback.submit(request, db, respond, ORIGIN)
         if match := re.fullmatch(r"/feedback/([0-9a-f]{32})[.]jpg", request.path):
             return feedback.serve(request, db, match[1])
+        if request.path == "/v1/clans" and request.command == "GET":
+            with db() as conn:
+                return respond(request, 200, {"clans": clans.listing(conn)})
         route(request, registry, admin_servers)
     except (ValueError, KeyError, TypeError, CookieError, RecursionError):
         respond(request, 400, {"error": "Check your email address and form fields."})
@@ -125,15 +130,18 @@ def route(request, registry, admin_servers):
     session = digest(cookie.value) if cookie else None
     if path in ("/v1/me", "/v1/map-package"):
         row = None
+        clan = {"clan": None, "clanInvites": []}
         if session:
             with db() as conn:
                 row = conn.execute("SELECT email,nickname FROM sessions JOIN players USING(email) WHERE digest=%s AND created>now()-interval '7 days'",
                                    (session,)).fetchone()
+                if row and path == "/v1/me":
+                    clan = clans.mine(conn, row[0])
         allowed_maps = admin_servers(row[0] if row else None)
         if path == "/v1/me":
             return respond(request, 200, {"email": row[0] if row else None,
                                           "nickname": row[1] if row else None,
-                                          "mapAdmin": allowed_maps})
+                                          "mapAdmin": allowed_maps, **clan})
     # Some browsers redact Origin under a no-referrer policy. Only accept that
     # case when browser-controlled Fetch Metadata confirms the exact same origin.
     origin = request.headers.get("Origin")
@@ -154,7 +162,7 @@ def route(request, registry, admin_servers):
     data = json.loads(request.rfile.read(length))
     if not isinstance(data, dict) or not all(isinstance(v, str) for v in data.values()):
         raise ValueError
-    if path in ("/v1/nickname", "/v1/join", "/v1/feedback-code"):
+    if path in ("/v1/nickname", "/v1/join", "/v1/feedback-code", "/v1/clan"):
         with db() as conn:
             row = conn.execute("""
                 SELECT email,nickname FROM sessions JOIN players USING(email)
@@ -163,13 +171,16 @@ def route(request, registry, admin_servers):
             if not row:
                 return respond(request, 401, {"error": "Sign in again to continue."})
             email, name = row
+            status = 200
             if path == "/v1/feedback-code":
                 if not os.getenv(feedback.TOKEN):
                     return respond(request, 503, {"error": "Feedback posting is disabled."})
                 if not allowed(conn, "feedback:"+email, 5, 3600):
                     return respond(request, 429, {"error": "Five codes per hour. Try later."})
                 return respond(request, 200, {"code": feedback.issue_code(conn)})
-            if path == "/v1/nickname":
+            if path == "/v1/clan":
+                status, result = clans.act(conn, email, name, data, allowed)
+            elif path == "/v1/nickname":
                 name = data["nickname"].strip()
                 if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{2,19}", name) or re.fullmatch(r"[Pp][0-9]+", name):
                     return respond(request, 400, {"error": "Use 3–20 letters, digits, underscores or hyphens. Guest IDs like P123 are reserved."})
@@ -191,7 +202,7 @@ def route(request, registry, admin_servers):
                     payload += ".admin"
                 signature = hmac.new(server["token"].encode(), payload.encode(), "sha256").hexdigest()
                 result = {"ticket": payload+"."+signature}
-        return respond(request, 200, result)
+        return respond(request, status, result)
     if path == "/v1/logout":
         with db() as conn:
             conn.execute("DELETE FROM sessions WHERE digest=%s", (session,))

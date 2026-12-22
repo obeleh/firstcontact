@@ -47,6 +47,25 @@
 </div>
 <p id="status" role="status">Looking for servers…</p>
 <section id="servers" aria-label="Game servers"></section>
+<section id="clans" aria-labelledby="clans-title">
+<div class="toolbar">
+<h2 id="clans-title">Clans</h2>
+</div>
+<p id="clan-intro">Sign in and choose a nickname to create or join a clan.</p>
+<div id="clan-invites"></div>
+<form id="clan-create" class="clan-form" hidden>
+<label>Clan name<input name="name" required minlength="3" maxlength="24" pattern="[A-Za-z0-9][A-Za-z0-9 _\-]{1,22}[A-Za-z0-9]"></label>
+<label>Tag<input name="tag" required minlength="2" maxlength="5" pattern="[A-Za-z0-9]{2,5}"></label>
+<button type="submit">Create clan</button>
+</form>
+<form id="clan-invite" class="clan-form" hidden>
+<label>Invite by nickname<input name="nickname" required minlength="3" maxlength="20" autocomplete="off"></label>
+<button type="submit">Send invitation</button>
+<button type="button" id="clan-leave">Leave clan</button>
+</form>
+<p id="clan-status" role="status"></p>
+<div id="clan-list"></div>
+</section>
 <noscript>Enable JavaScript to view live servers and matching game downloads.</noscript>
 <footer>
 <h3>How to join</h3>

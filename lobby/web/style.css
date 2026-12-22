@@ -86,3 +86,22 @@ button,.button,select{border-radius:3px}
 .map-admin input{display:block;width:100%;margin:8px 0;color:var(--white)}
 .map-admin label,.map-admin button{display:block;margin-top:12px}
 .map-admin [role=status]{color:var(--muted);font-size:14px}
+#clans{margin-top:32px}
+#clan-intro,#clan-status{color:var(--muted);font-size:15px}
+#clan-status:not(:empty){margin-top:12px}
+.clan-form{display:flex;flex-wrap:wrap;align-items:end;gap:12px;margin-top:12px}
+.clan-form[hidden],.clan-form [hidden]{display:none}
+.clan-form label{flex:1 1 180px}
+.clan-form input{margin-top:6px}
+.invite,.clan{margin-top:16px;padding:16px 20px;border:1px solid var(--line);border-radius:3px;background:#1a201e}
+.invite{display:flex;flex-wrap:wrap;align-items:center;gap:12px;border-color:#ffac5370}
+.invite p{flex:1 1 200px}
+.clan.own{border-color:var(--accent)}
+.clan h3{font-size:22px;margin:0 0 8px}
+.clan h3 span{font:bold 14px var(--mono);color:var(--accent);margin-left:8px}
+.clan ul{list-style:none;margin:0;padding:0}
+.clan li{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:6px 0;border-top:1px solid #39413c80}
+.clan li .rank{font:bold 12px var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--muted);min-width:7em}
+.clan li .rank.schedules{color:#a7e4b7}
+.clan li strong{flex:1 1 140px;overflow-wrap:anywhere}
+.clan li button{min-height:32px;padding:4px 10px;font-size:13px}

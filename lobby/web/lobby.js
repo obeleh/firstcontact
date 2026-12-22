@@ -197,7 +197,10 @@ form.onsubmit = async event => {
       showSession(data.email, data.nickname, data.mapAdmin);
       const version = sessionVersion;
       accountRequest('me').then(me => {
-        if (version === sessionVersion) showSession(me.email, me.nickname, me.mapAdmin);
+        if (version === sessionVersion) {
+          showSession(me.email, me.nickname, me.mapAdmin);
+          showClan(me);
+        }
       }).catch(() => {});
       if (!data.nickname) openAccount('nickname');
       else dialog.close();
@@ -218,6 +221,7 @@ logout.onclick = async () => {
   try {
     await accountRequest('logout', {});
     showSession(null);
+    showClan({});
   } catch {
     who.textContent = 'Could not sign out. Please try again.';
   } finally {
@@ -230,8 +234,150 @@ if (verifying) {
   if (!verificationToken) message.textContent = 'Missing verification link. Request a new one.';
 }
 const sessionReady = accountRequest('me').then(data => {
-  if (!sessionVersion) showSession(data.email, data.nickname, data.mapAdmin);
+  if (!sessionVersion) {
+    showSession(data.email, data.nickname, data.mapAdmin);
+    showClan(data);
+  }
 }).catch(() => {});
+
+const clanIntro = document.querySelector('#clan-intro');
+const clanInvites = document.querySelector('#clan-invites');
+const clanCreate = document.querySelector('#clan-create');
+const clanInvite = document.querySelector('#clan-invite');
+const clanStatus = document.querySelector('#clan-status');
+const clanList = document.querySelector('#clan-list');
+const ranks = {leader: 'Leader', officer: 'Officer', member: 'Member'};
+let myClan = null;
+let clans = [];
+
+function showClan(me) {
+  myClan = me.clan || null;
+  const named = Boolean(me.email && me.nickname);
+  clanIntro.textContent = !me.email ? 'Sign in and choose a nickname to create or join a clan.' :
+    !me.nickname ? 'Choose a nickname before you create or join a clan.' :
+    myClan ? 'You are ' + ranks[myClan.role].toLowerCase() + ' of ' + myClan.name + ' [' + myClan.tag + ']. ' +
+      (myClan.canSchedule ? 'You can invite players and schedule matches for your clan.' :
+        'Your leader and officers invite players and schedule matches.') :
+    'Create a clan, or accept an invitation from a clan leader or officer. Your clan stays the same whichever side you play in a round.';
+  clanCreate.hidden = !named || Boolean(myClan);
+  clanInvite.hidden = !myClan;
+  clanInvite.querySelector('label').hidden = clanInvite.querySelector('[type=submit]').hidden = !myClan?.canSchedule;
+  clanInvites.replaceChildren(...(named ? me.clanInvites || [] : []).map(invite => {
+    const row = document.createElement('div');
+    row.className = 'invite';
+    const text = document.createElement('p');
+    text.textContent = 'Invitation to join ' + invite.name + ' [' + invite.tag + ']' +
+      (myClan ? '. Leave your clan to accept.' : '');
+    const accept = clanButton('Accept', {action: 'accept', tag: invite.tag});
+    accept.disabled = Boolean(myClan);
+    row.append(text, accept, clanButton('Decline', {action: 'decline', tag: invite.tag}));
+    return row;
+  }));
+  renderClans();
+}
+
+async function clanAction(body, button) {
+  if (button) button.disabled = true;
+  clanStatus.textContent = 'Please wait…';
+  const version = sessionVersion;
+  try {
+    await accountRequest('clan', body);
+    if (version !== sessionVersion) return;
+    clanStatus.textContent = '';
+    showClan(await accountRequest('me'));
+    loadClans();
+    return true;
+  } catch (error) {
+    if (version === sessionVersion) clanStatus.textContent = error.message;
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+
+function clanButton(label, body, confirmText) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.textContent = label;
+  button.onclick = () => {
+    if (!confirmText || confirm(confirmText)) clanAction(body, button);
+  };
+  return button;
+}
+
+function renderClans() {
+  clanList.replaceChildren(...clans.map(clan => {
+    const own = myClan && clan.tag === myClan.tag;
+    const card = document.createElement('div');
+    card.className = own ? 'clan own' : 'clan';
+    const title = document.createElement('h3');
+    const tag = document.createElement('span');
+    tag.textContent = '[' + clan.tag + ']';
+    title.append(clan.name, tag);
+    const roster = document.createElement('ul');
+    for (const member of clan.members) {
+      const row = document.createElement('li');
+      const rank = document.createElement('span');
+      rank.className = member.canSchedule ? 'rank schedules' : 'rank';
+      rank.textContent = ranks[member.role];
+      rank.title = member.canSchedule ? 'Can schedule clan matches' : '';
+      const name = document.createElement('strong');
+      name.textContent = member.nickname;
+      row.append(rank, name);
+      const self = member.nickname.toLowerCase() === playerName.toLowerCase();
+      if (own && !self) {
+        const target = {nickname: member.nickname};
+        if (myClan.role === 'leader') {
+          row.append(member.role === 'officer'
+            ? clanButton('Demote', {action: 'demote', ...target})
+            : clanButton('Make officer', {action: 'promote', ...target}),
+          clanButton('Make leader', {action: 'transfer', ...target},
+            'Make ' + member.nickname + ' leader? You will become an officer.'));
+        }
+        if (myClan.role === 'leader' || (myClan.role === 'officer' && member.role === 'member')) {
+          row.append(clanButton('Remove', {action: 'remove', ...target},
+            'Remove ' + member.nickname + ' from ' + clan.name + '?'));
+        }
+      }
+      roster.append(row);
+    }
+    card.append(title, roster);
+    return card;
+  }));
+  if (!clans.length) {
+    const empty = document.createElement('p');
+    empty.className = 'note';
+    empty.textContent = 'No clans yet.';
+    clanList.append(empty);
+  }
+}
+
+async function loadClans() {
+  try {
+    clans = (await accountRequest('clans')).clans;
+    renderClans();
+  } catch {}
+}
+
+clanCreate.onsubmit = async event => {
+  event.preventDefault();
+  const fields = clanCreate.elements;
+  if (await clanAction({action: 'create', name: fields.name.value.trim(), tag: fields.tag.value.trim()},
+    clanCreate.querySelector('button'))) clanCreate.reset();
+};
+clanInvite.onsubmit = async event => {
+  event.preventDefault();
+  const nickname = clanInvite.elements.nickname.value.trim();
+  if (await clanAction({action: 'invite', nickname}, clanInvite.querySelector('[type=submit]'))) {
+    clanInvite.reset();
+    clanStatus.textContent = 'Invited ' + nickname + '. They can accept from this page.';
+  }
+};
+document.querySelector('#clan-leave').onclick = event => {
+  const text = myClan?.role === 'leader' ? 'Leave ' + myClan.name + '? If you are the last member, the clan is disbanded.'
+    : 'Leave ' + (myClan?.name || 'your clan') + '?';
+  if (confirm(text)) clanAction({action: 'leave'}, event.currentTarget);
+};
+loadClans();
 
 
 const platforms = {
