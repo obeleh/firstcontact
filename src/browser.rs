@@ -617,7 +617,7 @@ fn disconnect_returns_to_in_game_lobby_and_dropped_connection_shows_reason() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap().to_string();
     let server_thread = std::thread::spawn(move || {
-        let _ = net::serve(listener, super::Level::Embassy, &[], false);
+        let _ = net::serve(listener, super::Level::Embassy, &[], net::GameMode::Deathmatch);
     });
     let session = net::Client::with_latency(&addr, 0).expect("connect to local embassy server");
     let (embassy_map, embassy_player) = session.world();

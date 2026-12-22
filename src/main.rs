@@ -28,7 +28,7 @@ fn main() -> std::io::Result<()> {
     #[cfg(feature = "client")]
     let latency = latency_arg(&mut args)?;
     let skills = bot_skills(&mut args)?;
-    let teams = team_mode(&mut args)?;
+    let game_mode = team_mode(&mut args)?;
     let level = if let Some(i) = args.iter().position(|v| v == "--map") {
         let level = match args.get(i + 1).map(String::as_str) {
             Some("embassy") => sim::Level::Embassy,
@@ -53,9 +53,11 @@ fn main() -> std::io::Result<()> {
     if !skills.is_empty() && !(args.is_empty() || args[0] == "--server") {
         return Err(std::io::Error::other("bots are configured by the host"));
     }
-    if teams && !(args.first().map(String::as_str) == Some("--server") || !skills.is_empty()) {
+    if game_mode != net::GameMode::Deathmatch
+        && !(args.first().map(String::as_str) == Some("--server") || !skills.is_empty())
+    {
         return Err(std::io::Error::other(
-            "--mode team needs --server, or --bots for a practice match",
+            "--mode team/elimination needs --server, or --bots for a practice match",
         ));
     }
     let mut args = args.into_iter();
@@ -104,7 +106,7 @@ fn main() -> std::io::Result<()> {
                 std::net::TcpListener::bind(&address)?,
                 level,
                 &skills,
-                teams,
+                game_mode,
                 art,
             )
         }
@@ -123,7 +125,7 @@ fn main() -> std::io::Result<()> {
             let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
             let local = listener.local_addr()?.to_string();
             std::thread::spawn(move || {
-                if let Err(e) = net::serve(listener, level, &skills, teams) {
+                if let Err(e) = net::serve(listener, level, &skills, game_mode) {
                     eprintln!("Practice server stopped: {e}");
                 }
             });
@@ -207,22 +209,24 @@ fn enable_join() -> std::io::Result<()> {
     Ok(())
 }
 
-/// `--mode team` runs Team Deathmatch; `--mode deathmatch` is the default.
-fn team_mode(args: &mut Vec<String>) -> std::io::Result<bool> {
+/// `--mode team` runs Team Deathmatch, `--mode elimination` runs round-based
+/// Team vs Team Elimination, and `--mode deathmatch` is the default.
+fn team_mode(args: &mut Vec<String>) -> std::io::Result<net::GameMode> {
     let Some(i) = args.iter().position(|v| v == "--mode") else {
-        return Ok(false);
+        return Ok(net::GameMode::Deathmatch);
     };
-    let teams = match args.get(i + 1).map(String::as_str) {
-        Some("team") => true,
-        Some("deathmatch") => false,
+    let mode = match args.get(i + 1).map(String::as_str) {
+        Some("team") => net::GameMode::Team,
+        Some("elimination") => net::GameMode::Elimination,
+        Some("deathmatch") => net::GameMode::Deathmatch,
         _ => {
             return Err(std::io::Error::other(
-                "expected --mode team or --mode deathmatch",
+                "expected --mode team, --mode elimination, or --mode deathmatch",
             ));
         }
     };
     args.drain(i..=i + 1);
-    Ok(teams)
+    Ok(mode)
 }
 fn bot_skills(args: &mut Vec<String>) -> std::io::Result<Vec<u8>> {
     let Some(i) = args.iter().position(|v| v == "--bots") else {

@@ -243,31 +243,128 @@ pub struct Match {
     pub limit: i32,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GameMode {
+    #[default]
+    Deathmatch,
+    Team,
+    Elimination,
+}
+
 const COUNTDOWN_TICKS: u64 = 64 * 15;
 const MATCH_TICKS: u64 = 64 * 600;
 const RESULT_TICKS: u64 = 64 * 10;
 const SCORE_LIMIT: i32 = 30;
+const ELIMINATION_ROUND_TICKS: u64 = 64 * 180;
+const ELIMINATION_RESET_TICKS: u64 = 64 * 5;
+const ELIMINATION_WIN_ROUNDS: i32 = 5;
 
 #[derive(Default)]
 struct Game {
     phase: Phase,
     until: u64,
     score: [i32; 2],
+    elimination: bool,
+    round_reset: bool,
+    round_notice: Option<String>,
 }
 impl Game {
-    /// Move to the next phase when its condition holds. Returns the new phase.
+    fn new(elimination: bool) -> Self {
+        Self {
+            elimination,
+            ..Self::default()
+        }
+    }
+    fn allow_respawn(&self) -> bool {
+        !(self.elimination && self.phase == Phase::Live)
+    }
+    fn round_ticks(&self) -> u64 {
+        if self.elimination {
+            ELIMINATION_ROUND_TICKS
+        } else {
+            MATCH_TICKS
+        }
+    }
+    fn score_limit(&self) -> i32 {
+        if self.elimination {
+            ELIMINATION_WIN_ROUNDS
+        } else {
+            SCORE_LIMIT
+        }
+    }
+    #[cfg_attr(not(test), allow(dead_code))]
     fn advance(&mut self, tick: u64, sizes: [usize; 2]) -> Option<Phase> {
+        self.advance_with_living(tick, sizes, sizes)
+    }
+    /// Move to the next phase when its condition holds. Returns the new phase.
+    fn advance_with_living(
+        &mut self,
+        tick: u64,
+        sizes: [usize; 2],
+        living: [usize; 2],
+    ) -> Option<Phase> {
         let manned = sizes.iter().all(|&n| n > 0);
         let next = match self.phase {
             Phase::Warmup if manned => {
                 self.until = tick + COUNTDOWN_TICKS;
+                self.round_reset = false;
+                self.round_notice = None;
                 Phase::Countdown
             }
-            Phase::Countdown if !manned => Phase::Warmup,
+            Phase::Countdown if !manned => {
+                self.round_reset = false;
+                self.round_notice = None;
+                Phase::Warmup
+            }
             Phase::Countdown if tick >= self.until => {
-                self.until = tick + MATCH_TICKS;
-                self.score = [0; 2];
+                self.until = tick + self.round_ticks();
+                if !self.round_reset {
+                    self.score = [0; 2];
+                }
+                self.round_reset = false;
+                self.round_notice = None;
                 Phase::Live
+            }
+            Phase::Live if self.elimination => {
+                let [red_alive, blue_alive] = living;
+                let expired = tick >= self.until;
+                let round_winner = match (red_alive, blue_alive, expired) {
+                    (0, 0, _) => Some(None),
+                    (r, 0, _) if r > 0 => Some(Some(Team::Red)),
+                    (0, b, _) if b > 0 => Some(Some(Team::Blue)),
+                    (r, b, true) => Some(match r.cmp(&b) {
+                        std::cmp::Ordering::Greater => Some(Team::Red),
+                        std::cmp::Ordering::Less => Some(Team::Blue),
+                        std::cmp::Ordering::Equal => None,
+                    }),
+                    _ => None,
+                };
+                let winner = round_winner?;
+                if let Some(team) = winner {
+                    self.score[team.index()] += 1;
+                }
+                if self.score.iter().any(|&s| s >= ELIMINATION_WIN_ROUNDS) {
+                    self.until = tick + RESULT_TICKS;
+                    self.round_reset = false;
+                    self.round_notice = None;
+                    Phase::Over(winner)
+                } else {
+                    self.until = tick + ELIMINATION_RESET_TICKS;
+                    self.round_reset = true;
+                    let [red, blue] = self.score;
+                    self.round_notice = Some(match winner {
+                        Some(t) => format!(
+                            "{} wins the round ({red} to {blue}). Next round in {} seconds.",
+                            t.name(),
+                            ELIMINATION_RESET_TICKS / 64
+                        ),
+                        None => format!(
+                            "Round draw ({red} to {blue}). Next round in {} seconds.",
+                            ELIMINATION_RESET_TICKS / 64
+                        ),
+                    });
+                    Phase::Countdown
+                }
             }
             Phase::Live if tick >= self.until || self.score.iter().any(|&s| s >= SCORE_LIMIT) => {
                 self.until = tick + RESULT_TICKS;
@@ -278,7 +375,11 @@ impl Game {
                     std::cmp::Ordering::Equal => None,
                 })
             }
-            Phase::Over(_) if tick >= self.until => Phase::Warmup,
+            Phase::Over(_) if tick >= self.until => {
+                self.round_reset = false;
+                self.round_notice = None;
+                Phase::Warmup
+            }
             _ => return None,
         };
         self.phase = next;
@@ -302,8 +403,10 @@ impl Game {
             "restart" | "end" => return Err("No match is running.".into()),
             _ => return Err(MATCH_USAGE.into()),
         };
+        self.round_reset = false;
+        self.round_notice = None;
         if next == Phase::Live {
-            self.until = tick + MATCH_TICKS;
+            self.until = tick + self.round_ticks();
             self.score = [0; 2];
         }
         self.phase = next;
@@ -319,15 +422,21 @@ impl Game {
                 0
             },
             score: self.score,
-            limit: SCORE_LIMIT,
+            limit: self.score_limit(),
         }
     }
     fn announcement(&self) -> String {
+        if let Some(note) = &self.round_notice {
+            return note.clone();
+        }
         match self.phase {
             Phase::Warmup => "Warmup. The match starts when both teams have a player.".into(),
             Phase::Countdown => format!(
                 "Match starts in {} seconds. Pick a side with /team red or /team blue.",
                 COUNTDOWN_TICKS / 64
+            ),
+            Phase::Live if self.elimination => format!(
+                "Elimination round live. Last team standing wins the round; first to {ELIMINATION_WIN_ROUNDS} rounds wins."
             ),
             Phase::Live => format!(
                 "Match started. First team to {SCORE_LIMIT} kills or the most after {} minutes wins.",
@@ -569,6 +678,7 @@ struct Peer {
     killer: Option<(u64, Vec3)>,
     idle_ticks: u16,
     team: Option<Team>,
+    allow_respawn: bool,
 }
 impl Peer {
     /// Stand up fresh at `feet`, keeping the view direction.
@@ -735,6 +845,7 @@ impl Peer {
             self.held.movement = Vec2::ZERO;
         }
         if std::mem::take(&mut self.held.respawn)
+            && self.allow_respawn
             && self.player.health.hp == 0
             && self
                 .down_since
@@ -1019,12 +1130,12 @@ fn start_match(
     }
 }
 
-pub fn serve(listener: TcpListener, level: Level, skills: &[u8], teams: bool) -> io::Result<()> {
+pub fn serve(listener: TcpListener, level: Level, skills: &[u8], mode: GameMode) -> io::Result<()> {
     serve_with_art(
         listener,
         level,
         skills,
-        teams,
+        mode,
         crate::map_art::preload(std::path::Path::new("assets")),
     )
 }
@@ -1032,7 +1143,7 @@ pub(crate) fn serve_with_art(
     listener: TcpListener,
     level: Level,
     skills: &[u8],
-    teams: bool,
+    mode: GameMode,
     art: Vec<Option<Vec<u8>>>,
 ) -> io::Result<()> {
     let revision = level.revision().map_err(|e| {
@@ -1068,7 +1179,11 @@ pub(crate) fn serve_with_art(
     let local_admins = !tickets.configured();
     let mut peers = Vec::<Peer>::new();
     let mut scores = Vec::new();
-    let mut game = teams.then(Game::default);
+    let mut game = match mode {
+        GameMode::Deathmatch => None,
+        GameMode::Team => Some(Game::new(false)),
+        GameMode::Elimination => Some(Game::new(true)),
+    };
     let mut announced = None;
     let mut rescore = false;
     let bytes = maps::bytes(level)?;
@@ -1159,6 +1274,10 @@ pub(crate) fn serve_with_art(
             if let Some((_, eye)) = live_eyes.iter().flatten().find(|(id, _)| *id == killer.0) {
                 killer.1 = *eye;
             }
+        }
+        let allow_respawn = game.as_ref().is_none_or(Game::allow_respawn);
+        for peer in &mut peers {
+            peer.allow_respawn = allow_respawn;
         }
         peers.retain_mut(
             |peer| match peer.step(&map, &mut tickets, &mut occupied, missed) {
@@ -1294,9 +1413,11 @@ pub(crate) fn serve_with_art(
             );
             for (b, action) in bots.iter_mut().zip(actions) {
                 if b.player.health.hp == 0 {
-                    b.respawn(&map, tick, &occupied);
-                    if b.player.health.hp > 0 {
-                        occupied.push(b.player.feet);
+                    if allow_respawn {
+                        b.respawn(&map, tick, &occupied);
+                        if b.player.health.hp > 0 {
+                            occupied.push(b.player.feet);
+                        }
                     }
                     continue;
                 }
@@ -1447,25 +1568,31 @@ pub(crate) fn serve_with_art(
             peers.retain_mut(|p| p.wire.send(&board).is_ok());
         }
         if let Some(g) = &mut game {
-            if g.phase == Phase::Live {
+            if g.phase == Phase::Live && !g.elimination {
                 for (score, change) in g.score.iter_mut().zip(tally) {
                     *score += change;
                 }
             }
             let mut sizes = [0; 2];
-            for team in peers
+            let mut living = [0; 2];
+            for (team, alive) in peers
                 .iter()
-                .map(|p| p.team)
-                .chain(bots.iter().map(|b| b.team))
-                .flatten()
+                .map(|p| (p.team, p.player.health.hp > 0))
+                .chain(bots.iter().map(|b| (b.team, b.player.health.hp > 0)))
             {
-                sizes[team.index()] += 1;
+                if let Some(team) = team {
+                    sizes[team.index()] += 1;
+                    if alive {
+                        living[team.index()] += 1;
+                    }
+                }
             }
             // Bots alone never start a match.
             if peers.is_empty() {
                 sizes = [0; 2];
+                living = [0; 2];
             }
-            if let Some(phase) = g.advance(tick, sizes) {
+            if let Some(phase) = g.advance_with_living(tick, sizes, living) {
                 println!("match {phase:?} {:?}", g.score);
                 let notice = transport::Reply::Notice(g.announcement());
                 peers.retain_mut(|p| p.wire.send(&notice).is_ok());
@@ -1596,6 +1723,7 @@ pub(crate) fn serve_with_art(
                 down_since: None,
                 held: Input { yaw, ..default() },
                 team,
+                allow_respawn: true,
             });
             println!("join {id} {team:?}");
         }
@@ -2027,6 +2155,85 @@ mod tests {
         game.advance(702, [1, 1]);
         assert_eq!(game.force("/match end", 703).unwrap().0, Phase::Warmup);
     }
+
+    #[test]
+    fn elimination_round_win_draw_no_respawn_and_match_victory_rules() {
+        let mut game = Game::new(true);
+        assert!(game.allow_respawn(), "warmup allows respawn");
+        assert_eq!(game.advance_with_living(1, [2, 2], [2, 2]), Some(Phase::Countdown));
+        assert!(game.allow_respawn(), "countdown allows respawn");
+        assert_eq!(
+            game.advance_with_living(1 + COUNTDOWN_TICKS, [2, 2], [2, 2]),
+            Some(Phase::Live)
+        );
+        assert!(!game.allow_respawn(), "live elimination round disables respawns");
+        assert_eq!(game.state(1 + COUNTDOWN_TICKS).limit, ELIMINATION_WIN_ROUNDS);
+
+        // Round 1: Red eliminates all Blue players -> Red wins round, enters 5s reset countdown.
+        let r1 = 1 + COUNTDOWN_TICKS + 120;
+        assert_eq!(
+            game.advance_with_living(r1, [2, 2], [1, 0]),
+            Some(Phase::Countdown)
+        );
+        assert_eq!(game.score, [1, 0]);
+        assert!(game.announcement().contains("RED wins the round"));
+        // Next round starts with round score preserved!
+        let r2_start = r1 + ELIMINATION_RESET_TICKS;
+        assert_eq!(
+            game.advance_with_living(r2_start, [2, 2], [2, 2]),
+            Some(Phase::Live)
+        );
+        assert_eq!(game.score, [1, 0], "round scores must persist across rounds");
+
+        // Round 2: Simultaneous last-player elimination -> Round draw (no points).
+        let r2_end = r2_start + 64;
+        assert_eq!(
+            game.advance_with_living(r2_end, [2, 2], [0, 0]),
+            Some(Phase::Countdown)
+        );
+        assert_eq!(game.score, [1, 0]);
+        assert!(game.announcement().contains("Round draw"));
+
+        // Round 3: Timer expires with more Blue survivors -> Blue wins round.
+        let r3_start = r2_end + ELIMINATION_RESET_TICKS;
+        assert_eq!(
+            game.advance_with_living(r3_start, [2, 2], [2, 2]),
+            Some(Phase::Live)
+        );
+        let r3_end = r3_start + ELIMINATION_ROUND_TICKS;
+        assert_eq!(
+            game.advance_with_living(r3_end, [2, 2], [1, 2]),
+            Some(Phase::Countdown)
+        );
+        assert_eq!(game.score, [1, 1]);
+
+        // Round 4: Timer expires tied on living players -> Round draw.
+        let r4_start = r3_end + ELIMINATION_RESET_TICKS;
+        assert_eq!(
+            game.advance_with_living(r4_start, [2, 2], [2, 2]),
+            Some(Phase::Live)
+        );
+        let r4_end = r4_start + ELIMINATION_ROUND_TICKS;
+        assert_eq!(
+            game.advance_with_living(r4_end, [2, 2], [1, 1]),
+            Some(Phase::Countdown)
+        );
+        assert_eq!(game.score, [1, 1]);
+
+        // Reaching ELIMINATION_WIN_ROUNDS (5) wins the match!
+        game.score = [ELIMINATION_WIN_ROUNDS - 1, 1];
+        let final_start = r4_end + ELIMINATION_RESET_TICKS;
+        assert_eq!(
+            game.advance_with_living(final_start, [2, 2], [2, 2]),
+            Some(Phase::Live)
+        );
+        assert_eq!(
+            game.advance_with_living(final_start + 64, [2, 2], [2, 0]),
+            Some(Phase::Over(Some(Team::Red)))
+        );
+        assert_eq!(game.score, [ELIMINATION_WIN_ROUNDS, 1]);
+        assert_eq!(game.announcement(), "RED wins 5 to 1.");
+    }
     #[test]
     fn players_pick_sides_without_stranding_a_team() {
         let members = |list: &[(Team, bool)]| smaller_team(list.iter().copied(), true);
@@ -2179,6 +2386,7 @@ mod tests {
             idle_ticks: 0,
             down_since: None,
             team: None,
+            allow_respawn: true,
         };
         (sender, peer)
     }
@@ -2543,7 +2751,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap().to_string();
         std::thread::spawn(move || {
-            let _ = serve(listener, Level::Embassy, &[2], true);
+            let _ = serve(listener, Level::Embassy, &[2], GameMode::Team);
         });
         let mut client = Client::with_latency(&addr, 0).unwrap();
         let (mut map, mut player) = client.world();
@@ -2583,7 +2791,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap().to_string();
         std::thread::spawn(move || {
-            let _ = serve(listener, Level::Range, &[], true);
+            let _ = serve(listener, Level::Range, &[], GameMode::Team);
         });
         let mut client = Client::with_latency(&addr, 0).unwrap();
         let (mut map, mut player) = client.world();
@@ -2629,7 +2837,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap().to_string();
         std::thread::spawn(move || {
-            let _ = serve(listener, Level::Range, &[2], false);
+            let _ = serve(listener, Level::Range, &[2], GameMode::Deathmatch);
         });
         let mut client = Client::with_latency(&addr, 0).unwrap();
         let (mut map, mut player) = client.world();
@@ -2669,7 +2877,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap().to_string();
         std::thread::spawn(move || {
-            let _ = serve(listener, Level::Range, &[], false);
+            let _ = serve(listener, Level::Range, &[], GameMode::Deathmatch);
         });
         let mut shooter = Client::with_latency(&addr, 0).unwrap();
         let (mut map_a, mut a) = shooter.world();
@@ -2709,7 +2917,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap().to_string();
         std::thread::spawn(move || {
-            let _ = serve(listener, Level::Range, &[], false);
+            let _ = serve(listener, Level::Range, &[], GameMode::Deathmatch);
         });
         let mut client = Client::with_latency(&addr, 0).unwrap();
         let (mut map, mut player) = client.world();
