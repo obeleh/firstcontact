@@ -178,3 +178,5 @@ Use local main and keep the reference clones outside project history. Record eac
 - Signup CI passed with mock mail. Live empty JSON with redacted Origin and same-origin Fetch Metadata reached field validation. Cross-site and same-site probes returned 403. No test email was sent.
 
 Tasks 5.18 and 5.19 passed 35 tests with cargo test --locked --offline. An instrumented range shot and partial reload produced one metal cue, one magazine removal and one insertion. All 50 rendered reload samples advanced. The simulated corrections test covers 60, 120, 144 and 240 Hz.
+
+5.20 IN PROGRESS — Expanded the district beyond the first overview to 104 × 102 m. Both covered passages lead to the embassy alleys. Local cargo test --locked --offline passed 64 tests, with 3 opt-in tests skipped. Adding --no-default-features passed 37 tests. The ignored chat_two_clients test passed against the local Embassy server. Captured the gate, west passage and hall. The hall is dark and needs a lighting pass. Human balance testing remains open.

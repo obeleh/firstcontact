@@ -1,8 +1,8 @@
 //! Embassy District — an original tactical multiplayer map.
 //!
 //! Two storeys, a central gate and rear service yard. Both alleys
-//! feed into the hall through staggered side entrances. The café and
-//! townhouses across the avenue are scenery beyond the road closure.
+//! feed into the hall through staggered side entrances. Covered passages link the outer
+//! streets to both alleys. The café and shops open onto the avenue.
 //! Material naming convention for every solid: one of `metal`, `stone`,
 //! `wood`, `asphalt`, `dirt`, `glass`, `brick`, `ground`, `trunk`. The
 //! color field carries the intended tint for the renderer to key off.
@@ -57,6 +57,116 @@ fn side_fences() -> impl Iterator<Item = (f32, f32, f32)> {
     SIDE_ENTRIES.into_iter().flat_map(|(side, z)| {
         [(-45., z - 1.3), (z + 1.3, -10.)].map(|(a, b)| (side * 20., (a + b) * 0.5, b - a))
     })
+}
+
+// Outer streets lead back toward the embassy through covered passages.
+// Offset the archways from the doors to break long views into the hall.
+pub const PASSAGES: [(f32, f32); 2] = [(-1., -25.), (1., -27.)];
+
+fn district(map: &mut Range) {
+    for z in [-65., 37.] {
+        map.block("brick", vec3(0., 3., z), vec3(105., 6., 1.), BRICK_D);
+    }
+    for (side, passage) in PASSAGES {
+        let x = |n: f32| side * n;
+        let tint = if side < 0. { BRICK } else { PLASTER_U };
+        map.block("brick", vec3(x(52.), 3., -14.), vec3(1., 6., 102.), STONE_W);
+        map.block(
+            "asphalt",
+            vec3(x(45.), 0.002, -14.),
+            vec3(9., 0.01, 98.),
+            ASPHALT,
+        );
+        map.block("brick", vec3(x(37.), 4., 20.), vec3(9., 8., 16.), PLASTER);
+        map.block(
+            "metal",
+            vec3(x(21.), 1., 6.5),
+            vec3(1.4, 2., 2.5),
+            MUNI_GREEN,
+        );
+        for (start, end) in [(-48., passage - 2.), (passage + 2., -10.)] {
+            map.block(
+                "brick",
+                vec3(x(35.), 4., (start + end) * 0.5),
+                vec3(10., 8., end - start),
+                tint,
+            );
+        }
+        map.block(
+            "brick",
+            vec3(x(35.), 5.6, passage),
+            vec3(10., 4.8, 4.),
+            tint,
+        );
+        map.block(
+            "stone",
+            vec3(x(35.), 8.1, -29.),
+            vec3(10.6, 0.2, 38.6),
+            STONE,
+        );
+        for edge in [29.9, 40.1] {
+            map.block(
+                "stone",
+                vec3(x(edge), 3.4, passage),
+                vec3(0.35, 0.4, 5.),
+                STONE,
+            );
+            for z in [passage - 2.2, passage + 2.2] {
+                map.block("stone", vec3(x(edge), 1.6, z), vec3(0.4, 3.2, 0.4), STONE);
+            }
+            for i in 0..9 {
+                map.block(
+                    "glass",
+                    vec3(x(edge), 5.7, -13. - 4. * i as f32),
+                    vec3(0.12, 1.8, 1.4),
+                    GLASS,
+                );
+            }
+        }
+        // Street corners, staggered planters and a rear garden screen.
+        for (offset, z) in [
+            (49., -42.),
+            (42., -17.),
+            (49., -4.),
+            (43., 9.),
+            (49., 23.),
+            (36., 32.),
+            (18., 32.),
+            (8., -60.),
+            (32., -56.),
+        ] {
+            map.block(
+                "stone",
+                vec3(x(offset), 0.46, z),
+                vec3(3.6, 0.92, 2.4),
+                CURB,
+            );
+            map.1.push((
+                "fir",
+                Transform::from_xyz(x(offset), 0.92, z).with_scale(Vec3::splat(0.85)),
+            ));
+            for dx in [-1., 1.] {
+                map.1.push((
+                    "shrub",
+                    Transform::from_xyz(x(offset) + dx, 1.1, z).with_scale(Vec3::splat(0.7)),
+                ));
+            }
+        }
+        map.block(
+            "stone",
+            vec3(x(17.), 1.4, -53.),
+            vec3(20., 2.8, 0.6),
+            STONE_W,
+        );
+        map.block("brick", vec3(x(23.), 2.5, -61.), vec3(9., 5., 7.), tint);
+        map.block("metal", vec3(x(23.), 2., -57.45), vec3(5., 4., 0.12), METAL);
+        // Recesses in the outer street break up the skyline.
+        for (z, h) in [(-56., 8.), (-34., 11.), (-10., 7.), (14., 10.), (31., 6.)] {
+            map.block("brick", vec3(x(51.), h * 0.5, z), vec3(2., h, 9.), tint);
+        }
+    }
+    map.block("stone", vec3(0., 1.3, -57.), vec3(8., 2.6, 0.6), STONE_W);
+    map.block("stone", vec3(0., 1.3, 34.), vec3(11., 2.6, 0.6), STONE_W);
 }
 
 /// Build the diplomatic district layout. Solids are the collider soup;
@@ -656,14 +766,6 @@ pub fn layout() -> Range {
     // =========================================================
     //  Alleys flanking the embassy compound
     // =========================================================
-    // Outer walls suggesting neighbouring buildings closing each alley.
-    map.block(
-        "brick",
-        vec3(-30.0, 3.0, -27.5),
-        vec3(0.4, 6.0, 35.0),
-        BRICK,
-    );
-    map.block("brick", vec3(30.0, 3.0, -27.5), vec3(0.4, 6.0, 35.0), BRICK);
     // West alley clutter.
     map.block(
         "metal",
@@ -967,59 +1069,7 @@ pub fn layout() -> Range {
         }
     }
 
-    // Close the district with neighbouring blocks and street barricades.
-    for side in [-1., 1.] {
-        map.block(
-            "brick",
-            vec3(side * 35., 4., -29.),
-            vec3(9.6, 8., 38.),
-            BRICK,
-        );
-        map.block(
-            "brick",
-            vec3(side * 37., 4., 20.),
-            vec3(9., 8., 16.),
-            PLASTER,
-        );
-        // Close the rear alley ends and the avenue at the parked vehicles.
-        map.block(
-            "brick",
-            vec3(side * 30., 3., -49.),
-            vec3(0.4, 6., 8.),
-            BRICK,
-        );
-        map.block(
-            "stone",
-            vec3(side * 30., 1.5, -4.),
-            vec3(0.5, 3., 12.),
-            STONE_D,
-        );
-        map.block(
-            "stone",
-            vec3(side * 30., 1.5, 7.),
-            vec3(0.5, 3., 5.),
-            STONE_D,
-        );
-        let end = if side > 0. { 2.3 } else { 2.8 };
-        map.block(
-            "stone",
-            vec3(side * 30., 1.5, (2. + end) * 0.5),
-            vec3(0.5, 3., end - 2.),
-            STONE_D,
-        );
-        map.block(
-            "metal",
-            vec3(side * 21., 1., 6.5),
-            vec3(1.4, 2., 2.5),
-            MUNI_GREEN,
-        );
-    }
-    map.block("brick", vec3(0., 3., -53.), vec3(80., 6., 1.), BRICK);
-    for i in -5..=5 {
-        let x = i as f32 * 5.5;
-        map.block("stone", vec3(x, 1.1, 9.), vec3(5.5, 2.2, 0.6), STONE_W);
-        map.block("metal", vec3(x, 2.23, 9.), vec3(5.5, 0.06, 0.66), METAL);
-    }
+    district(&mut map);
     let trunks: Vec<_> = map
         .1
         .iter()

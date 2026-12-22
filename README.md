@@ -54,7 +54,7 @@ On macOS open First Contact.app once from the extracted folder. On Windows run `
 
 [Embassy ground plan](docs/embassy.png) · [Interactive map](docs/embassy.html) (open locally)
 
-The main gate faces the portico. Enter from the west alley under the mezzanine or cut in from the east to the atrium. Both alleys continue to the service yard.
+The 104 × 102 m district includes two outer streets, covered passages, a rear garden and a café across the avenue. The main gate faces the portico. Enter from the west alley under the mezzanine or cut in from the east to the atrium. Both alleys continue to the service yard.
 
 Start an offline preview with `./first-contact --map embassy`. To host the district, run `./first-contact --server 0.0.0.0:4762 --map embassy`. For Docker, append `0.0.0.0:4762 --map embassy` after the image name. Connect normally with `--connect HOST:4762`. The server chooses the map and assigns one of four spawn positions. Omitting the map starts the training range.
 

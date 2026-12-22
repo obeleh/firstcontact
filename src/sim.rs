@@ -1056,6 +1056,21 @@ mod level_tests {
     }
 
     #[test]
+    fn embassy_outer_streets_connect_to_both_alleys() {
+        let map = Level::Embassy.build();
+        for (side, z) in crate::embassy::PASSAGES {
+            let mut p = Player {
+                feet: vec3(side * 46., 0., z),
+                ..default()
+            };
+            for _ in 0..420 {
+                p.walk(&map, Vec2::X * -side, false, crate::net::DT);
+            }
+            assert!(p.feet.x.abs() < 22.5, "passage blocked at {:?}", p.feet);
+        }
+    }
+
+    #[test]
     fn embassy_flanks_and_gallery_are_walkable() {
         let map = Level::Embassy.build();
         for (side, z) in crate::embassy::SIDE_ENTRIES {
