@@ -201,7 +201,13 @@ pub fn remotes(
     mut flashes: ResMut<muzzle_flash::MuzzleFlashes>,
     time: Res<Time>,
 ) {
-    let Some(mut link) = link else { return };
+    let Some(mut link) = link else {
+        for (entity, actor, _, _) in &existing {
+            flashes.clear_remote(actor.id);
+            commands.entity(entity).despawn();
+        }
+        return;
+    };
     let poses = if link.error.is_some() {
         vec![]
     } else {
