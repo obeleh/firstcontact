@@ -665,6 +665,19 @@ fn spawn_map(
         });
         (trunk_mesh, trunk_mat, crown_mesh, crown_mat)
     });
+    let wheel_mesh = map
+        .1
+        .iter()
+        .any(|(n, _)| matches!(*n, "car" | "bus" | "tank"))
+        .then(|| {
+            let m = meshes.add(Cylinder::new(0.36, 0.28));
+            let mat = materials.add(StandardMaterial {
+                base_color: color(0x1f2120),
+                perceptual_roughness: 0.92,
+                ..default()
+            });
+            (m, mat)
+        });
     let mut tiles = std::collections::HashMap::new();
     let mut part = |mesh: &Handle<Mesh>, pose: Transform, rgb: u32| {
         let mat = palette.entry(rgb).or_insert_with(|| {
@@ -696,6 +709,48 @@ fn spawn_map(
     let grass = assets.load(GltfAssetLabel::Scene(0).from_asset(crate::map_art::path("grass.glb")));
     let rock = assets.load(GltfAssetLabel::Scene(0).from_asset(crate::map_art::path("rock.glb")));
     for (name, pose) in &map.1 {
+        if matches!(*name, "car" | "bus" | "tank") {
+            let boxes = crate::sim::maps::vehicle_cover_boxes(name);
+            for &(local_pos, local_size, rgb) in boxes {
+                let world_pos =
+                    pose.translation + pose.rotation * (Vec3::from_array(local_pos) * pose.scale);
+                let world_size = Vec3::from_array(local_size) * pose.scale.abs();
+                commands.spawn(part(
+                    &cube,
+                    Transform {
+                        translation: world_pos,
+                        rotation: pose.rotation,
+                        scale: world_size,
+                    },
+                    rgb,
+                ));
+            }
+            if let Some((w_mesh, w_mat)) = &wheel_mesh {
+                let wheel_offsets: &[(f32, f32)] = match *name {
+                    "car" => &[(-0.92, -1.3), (0.92, -1.3), (-0.92, 1.3), (0.92, 1.3)],
+                    "bus" => &[(-1.26, -3.4), (1.26, -3.4), (-1.26, 3.4), (1.26, 3.4)],
+                    "tank" => &[
+                        (-1.72, -2.4), (1.72, -2.4), (-1.72, -0.8), (1.72, -0.8),
+                        (-1.72, 0.8), (1.72, 0.8), (-1.72, 2.4), (1.72, 2.4),
+                    ],
+                    _ => &[],
+                };
+                for &(wx, wz) in wheel_offsets {
+                    let pos = pose.translation
+                        + pose.rotation * (vec3(wx, 0.36, wz) * pose.scale);
+                    commands.spawn((
+                        Mesh3d(w_mesh.clone()),
+                        MeshMaterial3d(w_mat.clone()),
+                        Transform {
+                            translation: pos,
+                            rotation: pose.rotation * Quat::from_rotation_z(std::f32::consts::FRAC_PI_2),
+                            scale: pose.scale,
+                        },
+                    ));
+                }
+            }
+            continue;
+        }
         if *name == "birch" {
             if let Some((trunk_mesh, trunk_mat, crown_mesh, crown_mat)) = &birch_assets {
                 let mut tree = commands.spawn((

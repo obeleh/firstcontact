@@ -457,7 +457,30 @@ fn intern_solid(name: &str) -> Option<&'static str> {
     })
 }
 
-/// Closed vocabulary for scenery names (renderer-only placements).
+/// Shared geometry + solid cover boxes `(local_center, size, rgb)` for static
+/// non-drivable vehicles so visible geometry and solid metal cover match 1:1
+/// on both client and server (Issue #19).
+pub fn vehicle_cover_boxes(kind: &str) -> &'static [([f32; 3], [f32; 3], u32)] {
+    match kind {
+        "car" => &[
+            ([0.0, 0.52, 0.0], [1.80, 0.72, 4.20], 0x3b4a56),
+            ([0.0, 1.16, 0.15], [1.58, 0.56, 2.05], 0x2a333b),
+        ],
+        "bus" => &[
+            ([0.0, 0.95, 0.0], [2.50, 1.50, 10.20], 0x8b6a38),
+            ([0.0, 2.30, 0.0], [2.44, 1.20, 9.95], 0x343c40),
+        ],
+        "tank" => &[
+            ([0.0, 0.85, 0.0], [3.40, 1.30, 6.80], 0x475038),
+            ([0.0, 1.90, -0.30], [2.35, 0.82, 2.95], 0x3d4631),
+            ([0.0, 1.95, -3.55], [0.22, 0.22, 3.60], 0x2f3528),
+        ],
+        _ => &[],
+    }
+}
+
+/// Closed vocabulary for scenery names (renderer-only placements, plus static
+/// vehicles and trees that synthesize matching collision-only solids).
 fn intern_scenery(name: &str) -> Option<&'static str> {
     Some(match name {
         "fir" => "fir",
@@ -471,6 +494,9 @@ fn intern_scenery(name: &str) -> Option<&'static str> {
         "ground_cover" => "ground_cover",
         "rock" => "rock",
         "camo_net" => "camo_net",
+        "car" => "car",
+        "bus" => "bus",
+        "tank" => "tank",
         _ => return None,
     })
 }
@@ -792,6 +818,27 @@ impl MapFile {
                 scale: Vec3::from_array(p.scale),
             };
             range.1.push((name, t));
+            // Synthesize exact solid metal cover matching visible vehicle hulls/turrets (Issue #19).
+            let vehicle_boxes = vehicle_cover_boxes(name);
+            if !vehicle_boxes.is_empty() {
+                for &(local_pos, local_size, rgb) in vehicle_boxes {
+                    let scaled_size = Vec3::from_array(local_size) * t.scale.abs().max(Vec3::splat(0.25));
+                    let world_pos =
+                        t.translation + t.rotation * (Vec3::from_array(local_pos) * t.scale);
+                    range.0.push(Solid {
+                        name: "metal",
+                        pose: Transform {
+                            translation: world_pos,
+                            rotation: t.rotation,
+                            scale: Vec3::ONE,
+                        },
+                        size: scaled_size,
+                        color: rgb,
+                        collision_only: true,
+                        collider: Collider::cuboid(scaled_size.x, scaled_size.y, scaled_size.z),
+                    });
+                }
+            }
             // Ensure every placed tree species (`fir`, `pine`, `birch`) has a solid
             // trunk collider while keeping soft foliage (`shrub`, `hedge`, `grass`,
             // `tall_grass`, `fern`, `ground_cover`) passable (Issues #84, #26).
@@ -1272,6 +1319,60 @@ mod tests {
         assert!(crate::sim::foliage_concealment_height("tall_grass") >= 0.68);
         assert!(crate::sim::foliage_concealment_height("fern") >= 0.68);
         assert!(crate::sim::foliage_concealment_height("ground_cover") > 0.0);
+    }
+
+    #[test]
+    fn static_vehicles_match_solid_metal_cover_to_visible_geometry_for_car_bus_and_tank() {
+        let mut map = fixture(Level::Castle);
+        map.solids = vec![SolidData {
+            name: "ground".into(),
+            pos: [0., -0.5, 0.],
+            rot: [0., 0., 0., 1.],
+            size: [80., 1., 80.],
+            color: 0x667755,
+            collision_only: false,
+        }];
+        map.collision_mesh = None;
+        map.terrain = None;
+        map.scenery = vec![
+            SceneryData {
+                name: "car".into(),
+                pos: [0., 0., -6.],
+                rot: [0., 0., 0., 1.],
+                scale: [1., 1., 1.],
+            },
+            SceneryData {
+                name: "bus".into(),
+                pos: [10., 0., -8.],
+                rot: [0., 0., 0., 1.],
+                scale: [1., 1., 1.],
+            },
+            SceneryData {
+                name: "tank".into(),
+                pos: [-10., 0., -8.],
+                rot: [0., 0., 0., 1.],
+                scale: [1., 1., 1.],
+            },
+        ];
+        let world = map.to_range(Level::Castle).expect("vehicles validate");
+        // Car (2 boxes) + Bus (2 boxes) + Tank (3 boxes) = 7 solid metal cover boxes.
+        assert_eq!(world.0.iter().filter(|s| s.name == "metal").count(), 7);
+        // Rifle shot into the car, bus, and tank hits solid metal cover.
+        for (x, y) in [(0., 0.6), (10., 1.2), (-10., 1.9)] {
+            let hit = world
+                .ray(Vec3::new(x, y, 0.), Vec3::NEG_Z, 12.)
+                .expect("vehicle should stop shot");
+            assert_eq!(hit.name, "metal");
+        }
+        // Sprinting player stops at the car body.
+        let mut p = crate::sim::Player {
+            jog: true,
+            ..Default::default()
+        };
+        for _ in 0..120 {
+            p.walk(&world, bevy::prelude::Vec2::NEG_Y, false, crate::net::DT);
+        }
+        assert!(p.feet.z > -4.2, "car should block movement: {:?}", p.feet);
     }
 
     #[test]
