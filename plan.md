@@ -96,7 +96,7 @@ cargo run --locked --no-default-features -- --server
 cargo run --locked -- --connect
 ```
 
-For LAN use, pass the server's LAN address and port after each flag. Close the client and run the connect command again for a fresh session. The server holds up to four slots. Online play disables the local reset shortcut. Remote players are simple visual avatars. They do not take damage. Launch without arguments for the offline range.
+For LAN use, pass the server's LAN address and port after each flag. After a disconnect, press Enter to rejoin with a fresh session, then click to capture the mouse. Local hits are orange and other players’ hits are blue. Marks follow the plate while inspection retains the original hit coordinates. The server holds up to four slots. Online play disables the local reset shortcut. Remote players are simple visual avatars. They do not take damage. Launch without arguments for the offline range.
 
 ### Verification on 22 December 2026
 
@@ -108,6 +108,10 @@ Two rendered Mac clients joined the headless Linux server and observed movement,
 | 35 ms delay, 8 ms jitter, 2% configured loss | 59.7 ms | 90.5 ms | 137.7 ms |
 
 Linux netem recorded 40 additional drops in the final impaired trial. Across 2,036 correction samples in that trial the median was zero. The 4 m maximum occurred on replacement at the spawn point. All four clients settled within 1 mm. Eight automated tests pass on both macOS and headless Linux. Temporary input drivers were removed. Claude reviewed prediction, catch-up and sound. Local firing feedback is immediate, and the server confirms the final impact at its simulation tick. Moving targets can shift while the input travels.
+
+### Follow-up verification
+
+Two rendered clients recorded all four server-confirmed moving plate hits at identical offsets as the plate moved. A forced disconnect after one shot rejoined with a new player ID, 20 rounds and no previous shot history. The reconnect check invoked the reconnect action programmatically. Nine client tests passed with `cargo test --locked --offline`.
 
 ### Milestones
 

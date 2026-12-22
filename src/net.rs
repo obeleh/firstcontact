@@ -109,6 +109,8 @@ impl Input {
 }
 #[derive(Serialize, Deserialize, Clone, Copy)]
 pub struct Event {
+    #[serde(skip)]
+    pub tick: u64,
     pub id: u64,
     pub shooter: u64,
     pub seq: u64,
@@ -199,6 +201,7 @@ pub fn serve(address: &str) -> io::Result<()> {
                         peer.id, peer.ack, peer.player.ammo, shot.hit
                     );
                     events.push(Event {
+                        tick,
                         id: shot_id,
                         shooter: peer.id,
                         seq: peer.ack,
@@ -276,6 +279,8 @@ mod prediction {
     #[derive(Resource)]
     pub struct Client {
         wire: Wire,
+        address: String,
+        retry: Option<std::thread::JoinHandle<io::Result<Self>>>,
         pub id: u64,
         seq: u64,
         pending: VecDeque<(Input, Instant)>,
@@ -292,6 +297,8 @@ mod prediction {
         pub fn connect(address: &str) -> io::Result<Self> {
             Ok(Self {
                 wire: Wire::new(TcpStream::connect(address)?)?,
+                address: address.into(),
+                retry: None,
                 id: 0,
                 seq: 0,
                 pending: default(),
@@ -305,6 +312,22 @@ mod prediction {
                 error: None,
             })
         }
+        pub fn retrying(&self) -> bool {
+            self.retry.is_some()
+        }
+        pub fn reconnect(&mut self, requested: bool) {
+            if self.retry.as_ref().is_some_and(|job| job.is_finished()) {
+                let job = self.retry.take().unwrap();
+                match job.join() {
+                    Ok(Ok(new)) => *self = new,
+                    Ok(Err(err)) => self.error = Some(err.to_string()),
+                    Err(_) => self.error = Some("connection failed".into()),
+                }
+            } else if requested && self.retry.is_none() && self.error.is_some() {
+                let address = self.address.clone();
+                self.retry = Some(std::thread::spawn(move || Self::connect(&address)));
+            }
+        }
         pub fn update(
             &mut self,
             mut cmd: Input,
@@ -316,6 +339,7 @@ mod prediction {
             while let Some(mut state) = self.wire.receive::<Snapshot>(32768)? {
                 self.id = state.id;
                 for mut event in state.events.drain(..) {
+                    event.tick = state.tick;
                     if event.id <= self.last_event {
                         continue;
                     }

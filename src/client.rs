@@ -19,7 +19,32 @@ struct Controls {
     reload: bool,
     debug: bool,
     elapsed: f32,
-    marks: std::collections::VecDeque<Hit>,
+    marks: std::collections::VecDeque<Impact>,
+}
+struct Impact {
+    hit: Hit,
+    local: bool,
+    confirmed: f32,
+}
+impl Impact {
+    fn new(mut hit: Hit, plate_x: f32, local: bool, confirmed: f32) -> Self {
+        // Preserve the server's original world-space point for shot inspection.
+        if hit.name == "moving plate" {
+            hit.point.x -= plate_x;
+        }
+        Self {
+            hit,
+            local,
+            confirmed,
+        }
+    }
+    fn position(&self, map: &Range) -> Vec3 {
+        let mut point = self.hit.point;
+        if self.hit.name == "moving plate" {
+            point.x += map.0[self.hit.surface].pose.translation.x;
+        }
+        point
+    }
 }
 pub fn run(link: Option<net::Client>) {
     let mut app = App::new();
@@ -63,7 +88,7 @@ pub fn run(link: Option<net::Client>) {
         .run();
 }
 fn input(
-    link: Option<Res<net::Client>>,
+    link: Option<ResMut<net::Client>>,
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
     motion: Res<AccumulatedMouseMotion>,
@@ -73,6 +98,15 @@ fn input(
     mut c: ResMut<Controls>,
 ) {
     use KeyCode::*;
+    let offline = link.is_none();
+    if let Some(mut session) = link.filter(|session| session.error.is_some()) {
+        cursor.visible = true;
+        cursor.grab_mode = CursorGrabMode::None;
+        *c = default();
+        *p = default();
+        session.reconnect(window.focused && keys.just_pressed(KeyCode::Enter));
+        return;
+    }
     if !window.focused || keys.just_pressed(Escape) {
         cursor.visible = true;
         cursor.grab_mode = CursorGrabMode::None;
@@ -93,7 +127,7 @@ fn input(
         }
         return;
     }
-    if keys.just_pressed(KeyT) && link.is_none() {
+    if keys.just_pressed(KeyT) && offline {
         *p = default();
         *c = Controls {
             active: true,
@@ -149,6 +183,7 @@ fn simulate(
         calibration: p.calibration,
     };
     let mut shots = vec![];
+    c.elapsed += net::DT;
     let mut reports = 0;
     if let Some(mut link) = link {
         if link.error.is_some() {
@@ -166,7 +201,11 @@ fn simulate(
                     } else {
                         reports += 1;
                     }
-                    shots.push(e.shot);
+                    shots.push((
+                        e.shot,
+                        Range::plate_x(e.tick as f32 * net::DT),
+                        e.shooter == link.id,
+                    ));
                 }
                 plate.translation = map.move_plate(link.tick as f32 * net::DT);
             }
@@ -179,11 +218,10 @@ fn simulate(
             }
         }
     } else {
-        c.elapsed += net::DT;
         plate.translation = map.move_plate(c.elapsed);
         if let Some(shot) = input.apply(&mut p, &map) {
             reports += 1;
-            shots.push(shot);
+            shots.push((shot, plate.translation.x, true));
         }
     }
     let mut play = |path: &'static str| {
@@ -207,7 +245,7 @@ fn simulate(
     for _ in 0..reports {
         play("shot.ogg");
     }
-    for shot in shots {
+    for (shot, plate_x, local) in shots {
         if let Some(h) = shot.hit {
             play(match h.name {
                 "board" | "moving plate" => "metal.ogg",
@@ -218,7 +256,8 @@ fn simulate(
             if c.marks.len() >= 100 {
                 c.marks.pop_front();
             }
-            c.marks.push_back(h);
+            let mark = Impact::new(h, plate_x, local, c.elapsed);
+            c.marks.push_back(mark);
         }
     }
     c.fire = false;
@@ -276,8 +315,12 @@ fn display(
     );
     if let Some(link) = link {
         hud.0 = hud.0.replace("T reset   ", "");
-        if let Some(err) = &link.error {
-            hud.0 = format!(" Disconnected ({err})  •  Relaunch with --connect to rejoin ");
+        if link.retrying() {
+            hud.0 = " Reconnecting… ".into();
+        } else if let Some(err) = &link.error {
+            hud.0 = format!(" Disconnected ({err})  •  Press Enter to rejoin ");
+        } else if link.id == 0 {
+            hud.0 = " Joining range… ".into();
         } else {
             hud.0.push_str(&format!(
                 "\n  P{}  |  {} online  |  shot #{}  |  ack {:.0} ms  |  correction {:.3} m",
@@ -289,17 +332,18 @@ fn display(
             ));
         }
     }
-    for hit in &c.marks {
-        if hit.name == "moving plate" {
+    for mark in &c.marks {
+        let h = mark.hit;
+        let point = mark.position(&map);
+        gizmos.sphere(
+            point + h.normal * 0.012,
+            0.023,
+            scene::color(if mark.local { 0xff4020 } else { 0x50caff }),
+        );
+        let age = c.elapsed - mark.confirmed;
+        if age > 0.09 {
             continue;
         }
-        gizmos.sphere(
-            hit.point + hit.normal * 0.012,
-            0.023,
-            scene::color(0xff4020),
-        );
-    }
-    if let Some(h) = p.last.and_then(|s| s.hit).filter(|_| p.flash > 0.) {
         let tint = match h.name {
             "board" | "moving plate" => 0xffcc66,
             "wall" | "brick" => 0xd8cdba,
@@ -308,8 +352,8 @@ fn display(
         for i in 0..8 {
             let angle = i as f32 * 2.4;
             gizmos.line(
-                h.point,
-                h.point + (h.normal + vec3(angle.sin(), angle.cos(), 0.)) * (0.07 - p.flash) * 3.,
+                point,
+                point + (h.normal + vec3(angle.sin(), angle.cos(), 0.)) * age * 3.,
                 scene::color(tint),
             );
         }
@@ -411,5 +455,22 @@ fn remotes(
                     Transform::from_xyz(0.2, 1.31, -0.36),
                 ));
             });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn delayed_plate_mark_tracks_the_original_contact() {
+        let mut map = Range::layout();
+        let original = map.move_plate(0.5);
+        let hit = map
+            .ray(original + vec3(0.18, 0., 1.), Vec3::NEG_Z, 2.)
+            .unwrap();
+        let now = map.move_plate(1.7);
+        let mark = Impact::new(hit, original.x, false, 1.7);
+        assert!(mark.position(&map).distance(now + vec3(0.18, 0., 0.05)) < 0.001);
+        assert!((hit.point.x - original.x - 0.18).abs() < 0.001);
     }
 }

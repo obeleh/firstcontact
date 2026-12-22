@@ -227,13 +227,16 @@ impl Range {
         }
         map
     }
+    pub fn plate_x(seconds: f32) -> f32 {
+        4. + 1.2 * (seconds * 1.35).sin()
+    }
     pub fn move_plate(&mut self, seconds: f32) -> Vec3 {
         let plate = self
             .0
             .iter_mut()
             .find(|s| s.name == "moving plate")
             .unwrap();
-        plate.pose.translation.x = 4. + 1.2 * (seconds * 1.35).sin();
+        plate.pose.translation.x = Self::plate_x(seconds);
         plate.pose.translation
     }
     pub fn ray(&self, origin: Vec3, dir: Vec3, limit: f32) -> Option<Hit> {
