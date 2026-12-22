@@ -160,6 +160,7 @@ Two rendered clients recorded all four server-confirmed moving plate hits at ide
 | 5.16 | Increase prone peek reach to 21 cm. | Check both directions and cover clipping. | 5.1 | DONE |
 | 5.17 | Preserve the lobby origin for account requests. | Check browser POST origin and rejection of foreign origins. | 5.14 | DONE |
 | 5.18 | Distinct audible impacts for six materials. | Check world hits, character strikes and misses. | 3.3 | DONE |
+| 5.19 | Smooth the reload across render frames and timing corrections. | Compare 60, 120, 144 and 240 Hz. | 3.3 | DONE |
 
 ## Handoff
 
@@ -170,3 +171,5 @@ Use local main and keep the reference clones outside project history. Record eac
 - `cargo test --locked --offline` passed 33 tests with three opt-in tests skipped. Prone Q/E reaches 21 cm each way. The Mac URL launcher connected to the deployed range.
 - Headless Chrome rendered Join and Download game. The platform selector produced the expected host and port commands. All three live links passed `unzip -tq`. Both `--update-assets` and `--update` succeeded in a disposable Apple silicon install. Windows execution remains unverified. The preview tag was pushed manually before publication after an older workflow received HTTP 403 creating a release.
 - Signup CI passed with mock mail. Live empty JSON with redacted Origin and same-origin Fetch Metadata reached field validation. Cross-site and same-site probes returned 403. No test email was sent.
+
+Tasks 5.18 and 5.19 passed 35 tests with cargo test --locked --offline. An instrumented range shot and partial reload produced one metal cue, one magazine removal and one insertion. All 50 rendered reload samples advanced. The simulated corrections test covers 60, 120, 144 and 240 Hz.

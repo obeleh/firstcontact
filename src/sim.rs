@@ -2,6 +2,7 @@ use crate::injury::{Health, Strike};
 use avian3d::prelude::Collider;
 use bevy::prelude::*;
 
+pub const RELOAD_SECONDS: f32 = 1.5;
 pub const MUZZLE: Vec3 = Vec3::new(0., -0.075, -0.78);
 pub const BOARDS: [(f32, f32); 4] = [(0., 10.), (-3., 25.), (5., 50.), (-7.5, 100.)];
 pub struct Solid {
@@ -582,7 +583,7 @@ impl Player {
         self.flash = (self.flash - dt).max(0.);
         self.cooldown = (self.cooldown - dt).max(0.);
         if reload && self.ammo < 20 && self.reload <= 0. {
-            self.reload = 1.5;
+            self.reload = RELOAD_SECONDS;
         }
         if self.reload > 0. {
             self.reload -= dt;

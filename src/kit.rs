@@ -57,11 +57,13 @@ fn smooth(x: f32) -> f32 {
     u * u * (3. - 2. * u)
 }
 pub fn animate(
+    c: Res<Controls>,
+    fixed: Res<Time<Fixed>>,
     p: Res<Player>,
     mut parts: Query<(&ViewPart, &mut Transform)>,
     mut flash: Single<&mut Visibility, With<scene::Flash>>,
 ) {
-    let t = (1. - p.reload / 1.5).clamp(0., 1.);
+    let t = c.reload_view.progress(fixed.overstep_fraction());
     let reach = smooth(t / 0.22) * smooth((1. - t) / 0.23);
     let pull = smooth((t - 0.22) / 0.22) * smooth((0.77 - t) / 0.23);
     let mag = MAG + vec3(-0.06, -0.22, 0.035) * pull;
@@ -370,7 +372,10 @@ mod tests {
                 collapse = Some(Collapse::new(health.last, Vec3::ZERO, 0.));
             }
         }
-        assert_eq!(collapse.as_ref().map(|c| c.region), Some(Some(Region::Head)));
+        assert_eq!(
+            collapse.as_ref().map(|c| c.region),
+            Some(Some(Region::Head))
+        );
 
         // Reset: hits goes back to 0, collapse clears.
         health = Health::default();

@@ -46,6 +46,9 @@ struct Controls {
     hits: u32,
     semi: bool,
     reload_stage: usize,
+    reload_view: ReloadView,
+    previous_ads: f32,
+    previous_weapon: Vec3,
     reload: bool,
     debug: bool,
     reveal: bool,
@@ -127,6 +130,31 @@ fn preload_audio(mut commands: Commands, assets: Res<AssetServer>) {
             .map(|path| (path, assets.load(path)))
             .collect(),
     ));
+}
+
+// Server corrections may repeat, skip or briefly clear a reload tick. Once
+// started, the hands, gun and audio run forward together on the client clock.
+#[derive(Default)]
+struct ReloadView {
+    paused: bool,
+    elapsed: Option<f32>,
+}
+impl ReloadView {
+    fn step(&mut self, remaining: f32, cancel: bool) {
+        self.elapsed = match self.elapsed {
+            _ if cancel => None,
+            Some(t) if t < RELOAD_SECONDS => Some((t + net::DT).min(RELOAD_SECONDS)),
+            Some(_) if remaining > 0. => Some(RELOAD_SECONDS),
+            None if remaining > 0. => Some((RELOAD_SECONDS - remaining - net::DT).max(0.)),
+            _ => None,
+        };
+    }
+
+    fn progress(&self, fraction: f32) -> f32 {
+        let fraction = if self.paused { 1. } else { fraction };
+        self.elapsed
+            .map_or(1., |t| ((t + fraction * net::DT) / RELOAD_SECONDS).min(1.))
+    }
 }
 
 struct Sound {
@@ -479,7 +507,10 @@ fn simulate(
     mut commands: Commands,
     audio: Res<RangeAudio>,
 ) {
-    if !c.active && link.is_none() {
+    c.previous_ads = p.ads;
+    c.previous_weapon = p.weapon_offset();
+    c.reload_view.paused = !c.active && link.is_none();
+    if c.reload_view.paused {
         return;
     }
     let before = p.eye();
@@ -567,10 +598,14 @@ fn simulate(
             c.sounds.push(Sound::distant(path, now, 0., volume));
         }
     }
-    if p.reload <= 0. {
-        c.reload_stage = 0;
-    } else {
+    c.reload_view.step(
+        p.reload,
+        p.health.hp == 0 || (reports > 0 && p.reload <= 0.),
+    );
+    if p.reload > 0. {
         c.held = false;
+    }
+    if let Some(elapsed) = c.reload_view.elapsed {
         // Match the hand reaching, seating the magazine and returning to the grip.
         let cues = [
             (1.22, "reload-out.ogg"),
@@ -578,7 +613,7 @@ fn simulate(
             (0.37, "reload-bolt.ogg"),
         ];
         while let Some(&(remaining, path)) = cues.get(c.reload_stage) {
-            if p.reload > remaining {
+            if RELOAD_SECONDS - elapsed > remaining {
                 break;
             }
             c.reload_stage += 1;
@@ -586,6 +621,8 @@ fn simulate(
                 c.sounds.push(Sound::distant(path, now, 0., 0.48));
             }
         }
+    } else {
+        c.reload_stage = 0;
     }
     for _ in 0..reports {
         let mut shot = Sound::distant("shot.ogg", now, 0., 1.);
@@ -674,14 +711,18 @@ fn display(
     mut gizmos: Gizmos,
     time: Res<Time>,
 ) {
-    camera.0.translation = c.view.eye(p.eye(), fixed.overstep_fraction());
+    let fraction = fixed.overstep_fraction();
+    camera.0.translation = c.view.eye(p.eye(), fraction);
     camera.0.rotation = p.rot();
     if let Projection::Perspective(lens) = &mut *camera.1 {
-        lens.fov = 1.05 - 0.51 * p.ads;
+        lens.fov = 1.05 - 0.51 * c.previous_ads.lerp(p.ads, fraction);
         lens.near = 0.025;
     }
-    let reload = (std::f32::consts::PI * p.reload.max(0.) / 1.5).sin();
-    rifle.translation = p.weapon_offset() + vec3(-0.09, 0.015, -0.13) * reload;
+    let reload = (std::f32::consts::PI * c.reload_view.progress(fraction))
+        .sin()
+        .max(0.);
+    rifle.translation =
+        c.previous_weapon.lerp(p.weapon_offset(), fraction) + vec3(-0.09, 0.015, -0.13) * reload;
     rifle.rotation = Quat::from_euler(EulerRot::XYZ, 0.16 * reload, -0.07 * reload, 0.72 * reload);
     let offset = p.rot() * p.barrel();
     if let Some(h) = map.ray(p.eye(), offset.normalize(), offset.length() + 0.04) {
@@ -834,6 +875,32 @@ fn display(
 mod tests {
     use super::*;
     #[test]
+    fn reload_does_not_rewind_or_stutter_on_corrected_ticks() {
+        for fps in [60, 120, 144, 240] {
+            let mut view = ReloadView::default();
+            let mut next = 0;
+            for frame in 0..=fps * 3 / 2 {
+                let t = frame as f32 / fps as f32;
+                while next <= (t / net::DT) as usize {
+                    let remaining = match next {
+                        23 => 0.,
+                        24 => 1.4,
+                        68 => 0.08,
+                        _ => RELOAD_SECONDS - (next + 1) as f32 * net::DT,
+                    };
+                    view.step(remaining, false);
+                    next += 1;
+                }
+                assert!(
+                    (view.progress((t / net::DT).fract()) - t / RELOAD_SECONDS).abs() < 0.00001
+                );
+            }
+            view.step(0., false);
+            assert!(view.elapsed.is_none());
+        }
+    }
+
+    #[test]
     fn impacts_follow_the_hit_not_the_shooter() {
         let map = Range::layout();
         let mut shot = map.shoot(Player::default().eye(), Quat::IDENTITY, MUZZLE);
@@ -886,7 +953,6 @@ mod tests {
         }
     }
 
-    use super::*;
     #[test]
     fn delayed_plate_mark_tracks_the_original_contact() {
         let mut map = Range::layout();
