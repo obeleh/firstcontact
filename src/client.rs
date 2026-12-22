@@ -445,7 +445,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
                 scoreboard::update,
             ),
         )
-        .add_systems(Update, foliage::enhance_foliage)
+        .add_systems(Update, (foliage::enhance_foliage, foliage::sway.after(display)))
         .run();
 }
 #[derive(Component)]

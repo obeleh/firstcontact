@@ -241,9 +241,80 @@ pub fn enhance_foliage(
     }
 }
 
+/// Affects only the renderer's scene root. The map transform and any trunk
+/// collider stay at the authored position, as does each plant's pivot.
+#[derive(Component)]
+pub(super) struct WindSway {
+    rest: Quat,
+    strength: f32,
+    phase: f32,
+    at_rest: bool,
+}
+
+impl WindSway {
+    pub fn new(pose: Transform, strength: f32) -> Self {
+        Self {
+            rest: pose.rotation,
+            strength,
+            phase: pose.translation.x * 0.36 + pose.translation.z * 0.21,
+            at_rest: true,
+        }
+    }
+
+    fn rotation(&self, time: f32, weight: f32) -> Quat {
+        let t = time * 1.65 + self.phase;
+        let gust = (time * 0.44 + self.phase * 0.43).sin() * 0.32 + 0.68;
+        let tilt = self.strength * weight * gust;
+        Quat::from_rotation_z(t.sin() * tilt)
+            * Quat::from_rotation_x((t * 0.73 + 0.8).sin() * (tilt * 0.55))
+            * self.rest
+    }
+}
+
+fn wind_weight(distance_squared: f32) -> f32 {
+    // Smoothstep in squared distance avoids a square root per scene instance.
+    let t = ((distance_squared - 16. * 16.) / (52. * 52. - 16. * 16.)).clamp(0., 1.);
+    1. - t * t * (3. - 2. * t)
+}
+
+pub(super) fn sway(
+    time: Res<Time>,
+    player: Res<Player>,
+    mut plants: Query<(&mut Transform, &mut WindSway)>,
+) {
+    let eye = player.eye();
+    let time = time.elapsed_secs();
+    for (mut transform, mut wind) in &mut plants {
+        let weight = wind_weight(eye.distance_squared(transform.translation));
+        if weight == 0. {
+            if !wind.at_rest {
+                transform.rotation = wind.rest;
+                wind.at_rest = true;
+            }
+        } else {
+            transform.rotation = wind.rotation(time, weight);
+            if wind.at_rest {
+                wind.at_rest = false;
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wind_fades_smoothly_and_restores_the_authored_rotation() {
+        let rest = Transform::from_rotation(Quat::from_rotation_y(0.42));
+        let wind = WindSway::new(rest, 0.018);
+        assert_eq!(wind_weight(16. * 16.), 1.);
+        assert_eq!(wind_weight(52. * 52.), 0.);
+        assert!(wind_weight(24. * 24.) > wind_weight(40. * 40.));
+        assert_eq!(wind.rotation(4., 0.), rest.rotation);
+        assert_ne!(wind.rotation(4., 1.), wind.rotation(5., 1.));
+        assert!(wind.rotation(4., 1.).angle_between(rest.rotation) < 0.025);
+    }
 
     #[test]
     fn coverage_preserving_mips_prevent_thin_needles_from_disappearing_at_distance() {

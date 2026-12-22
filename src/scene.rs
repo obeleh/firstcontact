@@ -648,6 +648,15 @@ fn spawn_map(
             _ => unreachable!(),
         };
         let mut plant = commands.spawn((SceneRoot(asset.clone()), *pose));
+        let motion = match *name {
+            "fir" => Some(0.006),
+            "shrub" => Some(0.010),
+            "grass" => Some(0.045),
+            _ => None,
+        };
+        if let Some(strength) = motion {
+            plant.insert(super::foliage::WindSway::new(*pose, strength));
+        }
         if map.3 == Level::Range && pose.translation.x < 0. && matches!(*name, "grass" | "shrub") {
             plant.insert(Concealment::Plants);
         }
@@ -928,11 +937,18 @@ fn spawn_map_visuals(
             Model::Grass => ("grass.glb", 0),
             Model::DistantFir => ("fir.glb", 1),
         };
+        let pose = Transform::from_translation(Vec3::from_array(model.pos))
+            .with_rotation(Quat::from_array(model.rot))
+            .with_scale(Vec3::from_array(model.scale));
+        let strength = match model.name {
+            Model::DistantFir => 0.006,
+            Model::Shrub | Model::Shrub02 | Model::Shrub03 | Model::Shrub04 => 0.010,
+            Model::Fern02 | Model::Grass => 0.045,
+        };
         let mut entity = commands.spawn((
             SceneRoot(assets.load(GltfAssetLabel::Scene(scene).from_asset(crate::map_art::path(asset)))),
-            Transform::from_translation(Vec3::from_array(model.pos))
-                .with_rotation(Quat::from_array(model.rot))
-                .with_scale(Vec3::from_array(model.scale)),
+            pose,
+            super::foliage::WindSway::new(pose, strength),
         ));
         if model.concealment {
             entity.insert(Concealment::Plants);
