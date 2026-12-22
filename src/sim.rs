@@ -602,7 +602,7 @@ impl Player {
                 0.85
             } else if self.height < 1.6 {
                 1.7
-            } else if self.health.legs == 0 && self.jog && self.ads < 0.1 {
+            } else if self.health.legs == 0 && self.jog && self.ads < 0.1 && self.lean == 0. {
                 6.0
             } else {
                 3.8
@@ -612,7 +612,8 @@ impl Player {
             let facing = Quat::from_rotation_y(self.yaw);
             let local = facing.inverse() * self.speed;
             let lean = (self.lean.abs() / self.peek_reach()).min(1.);
-            let lateral = movement.x * (1. - 0.4 * movement.y.abs()) * (1. - 0.45 * lean);
+            // A full peek leaves a slow side step, about a crouched walk.
+            let lateral = movement.x * (1. - 0.4 * movement.y.abs()) * (1. - 0.7 * lean);
             // Pace stays reduced until balance returns, so the next takeoff
             // cannot carry the speed of the previous jump.
             let balance = if self.recovery > 0. {
@@ -1152,18 +1153,29 @@ mod tests {
         }
     }
     #[test]
-    fn peeking_slows_only_strafing() {
+    fn peeking_slows_strafing_and_stops_sprinting() {
         let map = Range::layout();
         for side in [-1., 1.] {
+            for jog in [false, true] {
+                let mut p = Player {
+                    lean: side * 0.42,
+                    jog,
+                    ..default()
+                };
+                for _ in 0..24 {
+                    p.walk(&map, vec2(side, -1.), false, crate::net::DT);
+                }
+                assert!((p.speed.x - side * 3.8 * 0.6 * 0.3).abs() < 0.001);
+                assert!((p.speed.z + 3.8).abs() < 0.001);
+            }
             let mut p = Player {
                 lean: side * 0.42,
                 ..default()
             };
-            for _ in 0..16 {
-                p.walk(&map, vec2(side, -1.), false, crate::net::DT);
+            for _ in 0..24 {
+                p.walk(&map, vec2(side, 0.), false, crate::net::DT);
             }
-            assert!((p.speed.x - side * 3.8 * 0.6 * 0.55).abs() < 0.001);
-            assert!((p.speed.z + 3.8).abs() < 0.001);
+            assert!((p.speed.x - side * 3.8 * 0.3).abs() < 0.001);
         }
     }
     #[test]
