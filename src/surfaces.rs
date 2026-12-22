@@ -117,6 +117,35 @@ pub fn build_gunmetal_pixels(size: u32) -> (Vec<u8>, Vec<u8>) {
     (norm, rough)
 }
 
+/// Seamless `128x128` woven ripstop tactical fabric normal & roughness textures
+/// for untextured matte soldier uniforms, vest straps, sleeves, and gloves (Issue #32).
+pub fn build_fabric_pixels(size: u32) -> (Vec<u8>, Vec<u8>) {
+    let mut height = vec![0.0f32; (size * size) as usize];
+    for y in 0..size {
+        let fy = y as f32 / size as f32 * std::f32::consts::TAU;
+        for x in 0..size {
+            let fx = x as f32 / size as f32 * std::f32::consts::TAU;
+            // Ripstop cross-hatch weave + subtle cloth fold undulation.
+            let warp = (fx * 32.0).sin() * 0.16;
+            let weft = (fy * 32.0).sin() * 0.16;
+            let rip_x = if (x % 16) == 0 { 0.14 } else { 0.0 };
+            let rip_y = if (y % 16) == 0 { 0.14 } else { 0.0 };
+            let fold = (fx * 2.0 + fy * 3.0).sin() * 0.14 + (fx * 3.0 - fy * 2.0).cos() * 0.10;
+            height[(y * size + x) as usize] = (0.5 + warp + weft + rip_x + rip_y + fold).clamp(0.0, 1.0);
+        }
+    }
+    let mut fake_rgba = vec![0u8; (size * size * 4) as usize];
+    for (i, &h) in height.iter().enumerate() {
+        let v = (h * 255.0).round() as u8;
+        fake_rgba[i * 4] = v;
+        fake_rgba[i * 4 + 1] = v;
+        fake_rgba[i * 4 + 2] = v;
+        fake_rgba[i * 4 + 3] = 255;
+    }
+    let (norm, rough, _, _) = derive_normal_and_roughness(&fake_rgba, size, size, 0.72);
+    (norm, rough)
+}
+
 fn make_linear_map_image(
     rgba: &[u8],
     width: u32,
@@ -154,6 +183,7 @@ pub struct SurfaceMaps {
     processed_materials: HashSet<AssetId<StandardMaterial>>,
     derived_maps: HashMap<AssetId<Image>, (Handle<Image>, Handle<Image>)>,
     gunmetal: Option<(Handle<Image>, Handle<Image>)>,
+    fabric: Option<(Handle<Image>, Handle<Image>)>,
 }
 
 pub fn enhance_surfaces(
@@ -197,6 +227,25 @@ pub fn enhance_surfaces(
         (n, r)
     }).clone();
 
+    let fabric = state.fabric.get_or_insert_with(|| {
+        let (n_px, r_px) = build_fabric_pixels(128);
+        let n = images.add(make_linear_map_image(
+            &n_px,
+            128,
+            128,
+            ImageAddressMode::Repeat,
+            ImageAddressMode::Repeat,
+        ));
+        let r = images.add(make_linear_map_image(
+            &r_px,
+            128,
+            128,
+            ImageAddressMode::Repeat,
+            ImageAddressMode::Repeat,
+        ));
+        (n, r)
+    }).clone();
+
     let candidates: Vec<AssetId<StandardMaterial>> = materials
         .iter()
         .filter(|(id, mat)| {
@@ -209,19 +258,25 @@ pub fn enhance_surfaces(
         .collect();
 
     for mat_id in candidates {
-        let (base_tex, metallic) = match materials.get(mat_id) {
-            Some(m) => (m.base_color_texture.clone(), m.metallic),
+        let (base_tex, metallic, roughness) = match materials.get(mat_id) {
+            Some(m) => (m.base_color_texture.clone(), m.metallic, m.perceptual_roughness),
             None => continue,
         };
 
-        // 1. Untextured metallic rifle/hardware finishes: attach brushed gunmetal micro-detail.
+        // 1. Untextured kit materials: metallic rifle hardware gets brushed gunmetal;
+        // matte soldier uniforms/vests/gloves get ripstop fabric weave.
         if base_tex.is_none() {
-            if metallic >= 0.35
-                && let Some(mat) = materials.get_mut(mat_id)
-            {
-                mat.normal_map_texture = Some(gunmetal.0.clone());
-                if mat.metallic_roughness_texture.is_none() {
-                    mat.metallic_roughness_texture = Some(gunmetal.1.clone());
+            if let Some(mat) = materials.get_mut(mat_id) {
+                if metallic >= 0.35 {
+                    mat.normal_map_texture = Some(gunmetal.0.clone());
+                    if mat.metallic_roughness_texture.is_none() {
+                        mat.metallic_roughness_texture = Some(gunmetal.1.clone());
+                    }
+                } else if metallic < 0.1 && roughness >= 0.75 {
+                    mat.normal_map_texture = Some(fabric.0.clone());
+                    if mat.metallic_roughness_texture.is_none() {
+                        mat.metallic_roughness_texture = Some(fabric.1.clone());
+                    }
                 }
             }
             state.processed_materials.insert(mat_id);
@@ -326,5 +381,16 @@ mod tests {
         let min_z = norm.chunks_exact(4).map(|p| p[2]).min().unwrap();
         assert!(min_z > 180, "gunmetal normals should stay subtle and upward-facing: {min_z}");
         assert!(rough.chunks_exact(4).all(|p| p[2] == 255));
+    }
+
+    #[test]
+    fn tactical_fabric_maps_have_valid_ripstop_weave_and_matte_roughness() {
+        let (norm, rough) = build_fabric_pixels(128);
+        assert_eq!(norm.len(), 128 * 128 * 4);
+        assert_eq!(rough.len(), 128 * 128 * 4);
+        let min_z = norm.chunks_exact(4).map(|p| p[2]).min().unwrap();
+        let min_rough = rough.chunks_exact(4).map(|p| p[1]).min().unwrap();
+        assert!(min_z > 180, "fabric normals should stay subtle and upward-facing: {min_z}");
+        assert!(min_rough >= 180, "uniform fabric should stay matte: {min_rough}");
     }
 }

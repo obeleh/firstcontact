@@ -73,13 +73,15 @@ fn smooth(x: f32) -> f32 {
     u * u * (3. - 2. * u)
 }
 /// Magazine and support hand in rifle space at reload progress `t`, where 1
-/// is at rest: the hand reaches down, strips and seats the magazine, then
-/// returns to the handguard. Returns (magazine, its tilt, hand, its tilt).
+/// is at rest: the hand reaches down along a clean outward arc (avoiding
+/// receiver/handguard clipping), strips and seats the magazine, then returns.
+/// Returns (magazine, its tilt, hand, its tilt).
 fn reload_pose(t: f32) -> (Vec3, f32, Vec3, f32) {
     let reach = smooth(t / 0.22) * smooth((1. - t) / 0.23);
     let pull = smooth((t - 0.22) / 0.22) * smooth((0.77 - t) / 0.23);
     let mag = MAG + vec3(-0.06, -0.22, 0.035) * pull;
-    let hand = SUPPORT.lerp(mag - Vec3::Y * 0.055, reach);
+    let clearance_arc = vec3(-0.028, -0.038, 0.0) * (reach * (1. - reach) * 4.0);
+    let hand = SUPPORT.lerp(mag - Vec3::Y * 0.055, reach) + clearance_arc;
     (mag, -0.28 * pull, hand, 1.25 * reach)
 }
 /// Progress through a reload from the seconds left on its timer.
@@ -106,13 +108,16 @@ pub fn animate(
         0.
     };
     let dir = vec3(local_move.x, 0., local_move.z).normalize_or_zero();
+    let ads = p.ads.clamp(0., 1.);
     let elbow_shift = |side: f32| {
+        // Tuck elbows gently inward & downward during ADS so forearms stay clear of the camera/stock.
+        let ads_tuck = vec3(side * -0.018, -0.014, 0.012) * ads;
         if fp_crawl <= 0. || dir == Vec3::ZERO {
-            return Vec3::ZERO;
+            return ads_tuck;
         }
         let (along, lift) = injury::crawl_step(p.stride, side, std::f32::consts::PI, 0.30);
         // Subtle first-person forearm pull that never shifts the rifle or aim point.
-        (dir * (along * 0.22) + vec3(side * 0.006 * lift, 0.010 * lift, 0.)) * fp_crawl
+        ads_tuck + (dir * (along * 0.22) + vec3(side * 0.006 * lift, 0.010 * lift, 0.)) * fp_crawl
     };
     for (part, mut pose) in &mut parts {
         *pose = match part {
@@ -857,5 +862,27 @@ mod tests {
                 .collapse
                 .is_none()
         );
+    }
+
+    #[test]
+    fn reload_hand_clears_receiver_throughout_arc_and_returns_to_support() {
+        let (mag0, _, hand0, _) = reload_pose(0.0);
+        let (mag1, _, hand1, _) = reload_pose(1.0);
+        assert_eq!(mag0, MAG);
+        assert_eq!(mag1, MAG);
+        assert_eq!(hand0, SUPPORT);
+        assert_eq!(hand1, SUPPORT);
+
+        // Mid-reach (t = 0.11) arcs slightly outward & downward to avoid clipping the receiver.
+        let (_, _, mid_reach, _) = reload_pose(0.11);
+        assert!(mid_reach.x < -0.015, "expected outward clearance arc: {mid_reach}");
+        assert!(mid_reach.y < SUPPORT.y - 0.025, "expected downward clearance arc: {mid_reach}");
+
+        for step in 0..=100 {
+            let t = step as f32 / 100.0;
+            let (_, _, hand, _) = reload_pose(t);
+            assert!(hand.y <= SUPPORT.y + 1e-5, "hand clipped above handguard at t={t}: {hand}");
+            assert!(hand.x <= 1e-5, "hand crossed right through receiver at t={t}: {hand}");
+        }
     }
 }
