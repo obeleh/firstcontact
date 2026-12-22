@@ -229,7 +229,7 @@ pub fn setup(
     ));
     let flash_assets = muzzle_flash::init_assets(&mut meshes, &mut materials, &mut images);
     commands.insert_resource(flash_assets.clone());
-    commands.insert_resource(wounds::init_assets(&mut meshes, &mut materials));
+    commands.insert_resource(wounds::init_assets(&mut meshes, &mut materials, &mut images));
     commands
         .spawn((
             Camera3d::default(),
