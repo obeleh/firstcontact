@@ -2392,6 +2392,90 @@ pub fn decorate(
     // =========================================================
     //  Outer district facades — recessed window frames + muntins
     // =========================================================
+    // Give the outer townhouse blocks a stone base and a floor band.
+    // Split the long runs at the covered passage to leave its trim clear.
+    for (side, passage) in PASSAGES {
+        for (face, outward) in [(30., -side), (40., side)] {
+            let x = side * face;
+            for (start, end) in [(-48., passage - 2.65), (passage + 2.65, -10.)] {
+                let z = (start + end) / 2.;
+                for (y, height, depth) in [(0.35, 0.7, 0.16), (3.95, 0.16, 0.13)] {
+                    spawn(
+                        commands,
+                        &cube,
+                        &frame_stone,
+                        vec3(x + outward * 0.045, y, z),
+                        vec3(depth, height, end - start),
+                        Quat::IDENTITY,
+                    );
+                }
+            }
+            // Small shuttered service windows on the lower floor.
+            for z in [-14., -20., -33., -39., -45.] {
+                if (z - passage).abs() < 3.5 {
+                    continue;
+                }
+                spawn(
+                    commands,
+                    &cube,
+                    &frame_stone,
+                    vec3(x + outward * 0.05, 2.25, z),
+                    vec3(0.16, 1.15, 1.2),
+                    Quat::IDENTITY,
+                );
+                spawn(
+                    commands,
+                    &cube,
+                    &shutter_green,
+                    vec3(x + outward * 0.135, 2.25, z),
+                    vec3(0.035, 0.93, 0.98),
+                    Quat::IDENTITY,
+                );
+                for y in [2.02, 2.25, 2.48] {
+                    spawn(
+                        commands,
+                        &cube,
+                        &dark_wood,
+                        vec3(x + outward * 0.16, y, z),
+                        vec3(0.025, 0.04, 0.94),
+                        Quat::IDENTITY,
+                    );
+                }
+            }
+        }
+        // End elevations carry the same stone courses and upper windows.
+        for (end, outward) in [(-10., 1.), (-48., -1.)] {
+            for (y, height, depth) in [(0.35, 0.7, 0.16), (3.95, 0.16, 0.13)] {
+                spawn(
+                    commands,
+                    &cube,
+                    &frame_stone,
+                    vec3(side * 35., y, end + outward * 0.045),
+                    vec3(10., height, depth),
+                    Quat::IDENTITY,
+                );
+            }
+            for x in [32.4, 35., 37.6].map(|x| side * x) {
+                for (material, y, offset, size) in [
+                    (&frame_stone, 5.7, 0.05, vec3(1.38, 1.78, 0.16)),
+                    (&glass_bright, 5.7, 0.14, vec3(1.12, 1.51, 0.035)),
+                    (&dark_wood, 5.7, 0.17, vec3(0.045, 1.51, 0.03)),
+                    (&dark_wood, 5.7, 0.166, vec3(1.12, 0.045, 0.023)),
+                    (&frame_stone, 4.8, 0.11, vec3(1.57, 0.16, 0.27)),
+                ] {
+                    spawn(
+                        commands,
+                        &cube,
+                        material,
+                        vec3(x, y, end + outward * offset),
+                        size,
+                        Quat::IDENTITY,
+                    );
+                }
+            }
+        }
+    }
+
     // Set the crown ends into the lintel without protruding below it.
     for (side, z) in PASSAGES {
         for edge in [29.9, 40.1] {
