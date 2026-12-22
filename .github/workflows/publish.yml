@@ -85,3 +85,31 @@ jobs:
           gh release create "preview-$GITHUB_SHA" */*.zip --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" --prerelease --title "First Contact v$version (${GITHUB_SHA:0:8})" \
             --notes "Extract the full archive before starting the game. Linux server image: $IMAGE:$GITHUB_SHA"
+
+  # One-time migration on the first push after the old naming scheme.
+  version-existing-titles:
+    if: github.ref == 'refs/heads/main' && github.event.before == '479a788f6a10861143d42af40b297386db9e99ee'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          sparse-checkout: Cargo.toml
+          sparse-checkout-cone-mode: false
+      - name: Rename only generated preview titles
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release list --limit 100 --json tagName,name,isDraft --jq '.[] | select(.isDraft == false) | [.tagName,.name] | @tsv' |
+          while IFS=$'\t' read -r tag name; do
+            [[ "$tag" =~ ^preview-([0-9a-f]{40})$ ]] || continue
+            sha=${BASH_REMATCH[1]}
+            [[ "$name" == "First Contact preview ${sha:0:8}" ]] || continue
+            [[ "$(git rev-parse "$tag^{commit}")" == "$sha" ]] || continue
+            version=$(git show "$sha:Cargo.toml" | python3 -c 'import sys,tomllib; print(tomllib.load(sys.stdin.buffer)["package"]["version"])')
+            [[ "$version" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]
+            gh release edit "$tag" --title "First Contact v$version (${sha:0:8})"
+          done
