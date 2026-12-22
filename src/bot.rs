@@ -11,6 +11,7 @@ use bevy::math::{Quat, Vec2, Vec3};
 const MEMORY_CAP: usize = 8;
 const FORGET_SECS: f32 = 6.0;
 const STUCK_TICKS: u16 = 32;
+const HEARING_RANGE: f32 = 150.;
 
 struct Cover {
     hide: Vec3,
@@ -252,6 +253,43 @@ impl Bot {
             reload,
             calibration: false,
         }
+    }
+
+    /// Register a gunshot fired from `source`. The bot learns roughly where
+    /// it came from, never an exact target: bearing and range errors grow with
+    /// distance and through solid cover, which also halves how far it carries.
+    pub fn hear(&mut self, map: &Range, me: &Player, shooter: u64, source: Vec3) {
+        let eye = me.eye();
+        let to = source - eye;
+        let distance = to.length();
+        let muffled = distance > 0.5 && map.ray(eye, to / distance, distance * 0.995).is_some();
+        let reach = if muffled { 0.5 } else { 1. } * HEARING_RANGE;
+        if distance > reach || self.memories.iter().any(|m| m.id == shooter && m.visible) {
+            return;
+        }
+        let ear = 1.25 - 0.125 * self.skill as f32;
+        let spread = (0.06 + 0.002 * distance + if muffled { 0.3 } else { 0. }) * ear;
+        let bearing = spread * self.signed();
+        let scale = 1. + (if muffled { 0.4 } else { 0.15 }) * self.signed();
+        let heard = Quat::from_rotation_y(bearing) * to.with_y(0.) * scale;
+        let feet = (eye + heard).with_y(me.feet.y);
+        let now = self.tick;
+        // Repeated shots narrow down the estimate.
+        if let Some(m) = self.memories.iter_mut().find(|m| m.id == shooter) {
+            m.feet = m.feet.lerp(feet, 0.35);
+            m.last_tick = now;
+            return;
+        }
+        if self.memories.len() >= MEMORY_CAP {
+            return;
+        }
+        self.memories.push(Memory {
+            id: shooter,
+            feet,
+            height: me.height,
+            last_tick: now,
+            visible: false,
+        });
     }
 
     fn update_memories(&mut self, map: &Range, me: &Player, opponents: &[(u64, &Player)]) {
@@ -628,6 +666,48 @@ mod tests {
             }
         }
         panic!("cover cycle failed at {:?}, hidden={hidden}", me.feet);
+    }
+
+    #[test]
+    fn gunfire_behind_turns_an_unaware_bot_without_firing() {
+        let map = Range::layout();
+        let mut bot = fresh(3);
+        let mut me = Player {
+            feet: vec3(-2., 0., -5.),
+            ..Default::default()
+        };
+        bot.hear(&map, &me, 9, vec3(-2., 1.5, 25.));
+        for _ in 0..64 {
+            let out = bot.think(&map, &me, &[]);
+            assert!(!out.fire && !out.aim);
+            me.yaw = out.yaw;
+        }
+        let pi = std::f32::consts::PI;
+        let off = ((me.yaw - pi + pi).rem_euclid(std::f32::consts::TAU) - pi).abs();
+        assert!(off < 0.4, "{}", me.yaw);
+    }
+
+    #[test]
+    fn walls_and_distance_blur_or_mute_gunfire() {
+        let mut map = Range::default();
+        map.block("wall", vec3(0., 1.5, -20.), vec3(6., 3., 0.4), 0);
+        let me = Player::default();
+        let error = |map: &Range, source: Vec3| {
+            let mut total = 0.;
+            for seed in 0..64 {
+                let mut bot = Bot::new(3, seed);
+                bot.hear(map, &me, 9, source);
+                let heard = bot.memories.first().map(|m| m.feet)?;
+                total += (heard - me.feet).angle_between(source.with_y(0.) - me.feet);
+            }
+            Some(total / 64.)
+        };
+        let open = error(&map, vec3(30., 1.5, -30.)).unwrap();
+        let muffled = error(&map, vec3(0., 1.5, -42.)).unwrap();
+        assert!(muffled > open * 2., "{open} {muffled}");
+        assert!(error(&map, vec3(0., 1.5, -100.)).is_none());
+        assert!(error(&map, vec3(100., 1.5, -100.)).is_some());
+        assert!(error(&map, vec3(0., 1.5, -200.)).is_none());
     }
 
     #[test]

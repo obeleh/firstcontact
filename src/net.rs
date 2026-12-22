@@ -938,6 +938,12 @@ pub(crate) fn serve_with_art(
                 }
             }
         }
+        // Bots hear this tick's gunfire before they next think.
+        for b in bots.iter_mut().filter(|b| b.player.health.hp > 0) {
+            for e in events.iter().filter(|e| e.shooter != b.id) {
+                b.brain.hear(&map, &b.player, e.shooter, e.shot.muzzle);
+            }
+        }
         let messages: Vec<_> = peers
             .iter_mut()
             .filter_map(|peer| {
