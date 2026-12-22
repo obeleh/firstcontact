@@ -1,6 +1,6 @@
 //! Discovery runs off the render thread. A successful selection hands the live
 //! connection to the same prediction code as a direct --connect launch.
-use super::{Controls, Level, Player, Range, muzzle_flash, net};
+use super::{Controls, Player, Range, muzzle_flash, net};
 use bevy::{
     prelude::*,
     window::{CursorGrabMode, CursorOptions},
@@ -82,6 +82,8 @@ impl Browser {
 #[derive(Component)]
 pub(super) struct ServerPanel;
 #[derive(Component)]
+pub(super) struct Card;
+#[derive(Component)]
 pub(super) struct List;
 #[derive(Component)]
 pub(super) struct Join;
@@ -89,6 +91,52 @@ pub(super) struct Join;
 pub(super) struct Disconnect;
 #[derive(Component)]
 pub(super) struct FooterHint;
+
+fn truncate_name(name: &str, max_chars: usize) -> String {
+    let count = name.chars().count();
+    if count <= max_chars {
+        return name.to_owned();
+    }
+    if max_chars <= 3 {
+        return name.chars().take(max_chars).collect();
+    }
+    let mut out: String = name.chars().take(max_chars - 3).collect();
+    out.push_str("...");
+    out
+}
+
+/// Format a server row so the `{players}/{capacity} PLAYERS` count stays on one
+/// line, aligned across rows, shortening long server names only when needed.
+fn format_server_row(
+    selected: bool,
+    name: &str,
+    players: u8,
+    capacity: u8,
+    tag: &str,
+    address: &str,
+    max_cols: usize,
+) -> String {
+    let count = if tag.is_empty() {
+        format!("{players}/{capacity} PLAYERS")
+    } else {
+        format!("{players}/{capacity} PLAYERS {tag}")
+    };
+    let prefix = if selected { "> " } else { "  " };
+    // Reserve space for prefix + at least 2 spaces + count so count never wraps.
+    let name_budget = max_cols.saturating_sub(prefix.len() + count.len() + 2).max(10);
+    let shown = truncate_name(name, name_budget);
+    let pad = name_budget.saturating_sub(shown.chars().count()) + 2;
+    format!("{prefix}{shown}{:pad$}{count}\n  {address}", "")
+}
+
+fn browser_layout(width: f32, height: f32) -> (f32, f32, f32, usize) {
+    if width < 860. || height < 460. {
+        // Compact layout verified at 758 x 360 so count stays on one line and all controls fit.
+        (16., 10., 15., 46)
+    } else {
+        (28., 18., 18., 50)
+    }
+}
 pub(super) fn setup(mut commands: Commands) {
     commands
         .spawn((
@@ -107,6 +155,7 @@ pub(super) fn setup(mut commands: Commands) {
         ))
         .with_children(|root| {
             root.spawn((
+                Card,
                 Node {
                     width: px(650),
                     max_width: percent(95),
@@ -168,7 +217,7 @@ pub(super) fn setup(mut commands: Commands) {
                     ))
                     .with_children(|button| {
                         button.spawn((
-                            Text::new("DISCONNECT TO OFFLINE RANGE    /    D"),
+                            Text::new("DISCONNECT TO LOBBY    /    D"),
                             TextFont {
                                 font_size: 15.,
                                 ..default()
@@ -195,13 +244,17 @@ pub(super) fn browse(
     mut commands: Commands,
     mut b: ResMut<Browser>,
     keys: Res<ButtonInput<KeyCode>>,
-    mut panel: Single<&mut Node, (With<ServerPanel>, Without<Disconnect>)>,
-    mut text: Single<&mut Text, (With<List>, Without<FooterHint>)>,
+    window: Single<&Window>,
+    mut layout_nodes: Query<
+        (&mut Node, Option<&ServerPanel>, Option<&Card>),
+        (Or<(With<ServerPanel>, With<Card>)>, Without<Disconnect>),
+    >,
+    mut text: Single<(&mut Text, &mut TextFont), (With<List>, Without<FooterHint>)>,
     mut hint: Single<&mut Text, (With<FooterHint>, Without<List>)>,
     mut join: Single<(&Interaction, &mut BackgroundColor), (With<Join>, Without<Disconnect>)>,
     mut disconnect: Single<
         (&Interaction, &mut Node, &mut BackgroundColor),
-        (With<Disconnect>, Without<Join>, Without<ServerPanel>),
+        (With<Disconnect>, Without<Join>, Without<ServerPanel>, Without<Card>),
     >,
     mut c: ResMut<Controls>,
     mut cursor: Single<&mut CursorOptions>,
@@ -211,7 +264,35 @@ pub(super) fn browse(
     link: Option<Res<net::Client>>,
 ) {
     use KeyCode::*;
+    let set_panel = |nodes: &mut Query<
+        (&mut Node, Option<&ServerPanel>, Option<&Card>),
+        (Or<(With<ServerPanel>, With<Card>)>, Without<Disconnect>),
+    >,
+                     display: Display| {
+        for (mut node, panel_tag, _) in nodes.iter_mut() {
+            if panel_tag.is_some() {
+                node.display = display;
+            }
+        }
+    };
     if prefs.open || c.feedback {
+        return;
+    }
+    // Unexpected disconnect or server shutdown: return cleanly to the in-game lobby
+    // with the failure reason and refresh the server list (#67).
+    if let Some(err) = link.as_ref().and_then(|l| l.error.as_deref()) {
+        let reason = err.to_owned();
+        commands.remove_resource::<net::Client>();
+        flashes.clear_all_remotes();
+        flashes.clear_local();
+        *c = default();
+        p.jog = false;
+        cursor.visible = true;
+        cursor.grab_mode = CursorGrabMode::None;
+        b.joining = None;
+        b.refresh();
+        b.status = format!("Disconnected: {reason}. Select a server or press R to retry.");
+        set_panel(&mut layout_nodes, Display::Flex);
         return;
     }
     if keys.just_pressed(F2) && !b.open && c.draft.is_none() {
@@ -228,10 +309,21 @@ pub(super) fn browse(
         cursor.visible = true;
         cursor.grab_mode = CursorGrabMode::None;
     }
-    panel.display = if b.open { Display::Flex } else { Display::None };
+    set_panel(
+        &mut layout_nodes,
+        if b.open { Display::Flex } else { Display::None },
+    );
     if !b.open {
         return;
     }
+    let (pad, gap, list_font, max_cols) = browser_layout(window.width(), window.height());
+    for (mut node, _, card_tag) in layout_nodes.iter_mut() {
+        if card_tag.is_some() {
+            node.padding = UiRect::all(px(pad));
+            node.row_gap = px(gap);
+        }
+    }
+    text.1.font_size = list_font;
     if b.joining.is_some() {
         let n = b.progress.load(std::sync::atomic::Ordering::Relaxed);
         if n > 0 {
@@ -242,18 +334,18 @@ pub(super) fn browse(
         b.open = false;
         b.joining = None;
         b.lookup = None;
-        panel.display = Display::None;
+        set_panel(&mut layout_nodes, Display::None);
         return;
     }
     if b.lookup.as_ref().is_some_and(|job| job.is_finished()) {
         match b.lookup.take().unwrap().join() {
             Ok(Ok(servers)) => {
                 b.servers = servers;
-                b.status = if b.servers.is_empty() {
-                    "No live servers. Press R to retry.".into()
-                } else {
-                    String::new()
-                };
+                if b.servers.is_empty() {
+                    b.status = "No live servers. Press R to retry.".into();
+                } else if b.status == "Looking for servers…" {
+                    b.status.clear();
+                }
             }
             _ => b.status = "Server list unavailable. Press R to retry.".into(),
         }
@@ -265,7 +357,7 @@ pub(super) fn browse(
                 commands.insert_resource(session);
                 *c = default();
                 b.open = false;
-                panel.display = Display::None;
+                set_panel(&mut layout_nodes, Display::None);
                 return;
             }
             // Surface the underlying message — a revision mismatch tells
@@ -289,33 +381,27 @@ pub(super) fn browse(
         Color::srgb(0.45, 0.16, 0.15)
     };
     hint.0 = if connected {
-        "Up / Down   Select     R   Refresh     D   Disconnect     Esc   Close".into()
+        "Up/Down Select   R Refresh   D Disconnect   Esc Close".into()
     } else {
-        "Up / Down   Select       R   Refresh       Esc   Close".into()
+        "Up/Down Select   R Refresh   Esc Close".into()
     };
     if connected
         && b.joining.is_none()
         && (keys.just_pressed(KeyD) || *disconnect.0 == Interaction::Pressed)
     {
+        // Disconnect directly to the in-game lobby (#67): release cursor, clear
+        // match controls/HUD, and refresh the server list without spawning into
+        // the offline range.
         commands.remove_resource::<net::Client>();
         flashes.clear_all_remotes();
         flashes.clear_local();
         *c = default();
+        p.jog = false;
+        cursor.visible = true;
+        cursor.grab_mode = CursorGrabMode::None;
         b.joining = None;
-        b.lookup = None;
-        match crate::sim::maps::load(Level::Range) {
-            Ok(range) => {
-                *map = range;
-                *p = Level::Range.spawn(0);
-                b.open = false;
-                b.status.clear();
-                panel.display = Display::None;
-            }
-            Err(_) => {
-                *p = Player::default();
-                b.status = "Disconnected. Local Range map unavailable.".into();
-            }
-        }
+        b.refresh();
+        b.status = "Disconnected. Choose a server or press Esc for offline play.".into();
         return;
     }
     let idle = b.joining.is_none() && b.lookup.is_none();
@@ -346,7 +432,7 @@ pub(super) fn browse(
         let addr = b.servers[b.selected].address.clone();
         if link.as_ref().is_some_and(|l| l.connected_to(&addr)) {
             b.open = false;
-            panel.display = Display::None;
+            set_panel(&mut layout_nodes, Display::None);
             return;
         }
         let latency = b.latency;
@@ -374,20 +460,20 @@ pub(super) fn browse(
         } else {
             ""
         };
-        lines.push(format!(
-            "{}  {}     {}/{} PLAYERS {}\n     {}",
-            if i == b.selected { ">" } else { " " },
-            s.name,
+        lines.push(format_server_row(
+            i == b.selected,
+            &s.name,
             s.players,
             s.capacity,
             tag,
-            s.address
+            &s.address,
+            max_cols,
         ));
     }
     if !b.status.is_empty() {
         lines.push(b.status.clone())
     }
-    text.0 = lines.join("\n\n");
+    text.0 .0 = lines.join("\n\n");
 }
 
 #[cfg(test)]
@@ -455,7 +541,41 @@ fn web_join_only_accepts_a_listed_open_server() {
 }
 
 #[test]
-fn disconnect_button_visibility_and_clean_return_to_offline_range() {
+fn server_row_keeps_player_count_on_one_line_and_aligned_at_758x360() {
+    let (_, _, _, small_cols) = browser_layout(758., 360.);
+    let long_row = format_server_row(
+        true,
+        "First Contact Embassy - Deathmatch",
+        0,
+        4,
+        "",
+        "firstcontact.kubemaster.com:30762",
+        small_cols,
+    );
+    let short_row = format_server_row(
+        false,
+        "Range",
+        4,
+        4,
+        "FULL",
+        "127.0.0.1:4762",
+        small_cols,
+    );
+    let long_line1 = long_row.lines().next().unwrap();
+    let short_line1 = short_row.lines().next().unwrap();
+    assert!(long_line1.contains("0/4 PLAYERS"), "{long_line1}");
+    assert!(short_line1.contains("4/4 PLAYERS FULL"), "{short_line1}");
+    assert!(long_line1.chars().count() <= small_cols, "{long_line1}");
+    assert!(short_line1.chars().count() <= small_cols, "{short_line1}");
+    // Count column aligns at the same start offset for consistent non-full rows.
+    let short_open = format_server_row(false, "Range", 0, 4, "", "127.0.0.1:4762", small_cols);
+    let col_long = long_line1.find("0/4 PLAYERS").unwrap();
+    let col_short = short_open.lines().next().unwrap().find("0/4 PLAYERS").unwrap();
+    assert_eq!(col_long, col_short);
+}
+
+#[test]
+fn disconnect_returns_to_in_game_lobby_and_dropped_connection_shows_reason() {
     let mut app = App::new();
     app.insert_resource(Browser {
         open: true,
@@ -468,7 +588,10 @@ fn disconnect_button_visibility_and_clean_return_to_offline_range() {
     .insert_resource(Range::layout())
     .insert_resource(muzzle_flash::MuzzleFlashes::default())
     .add_systems(Startup, (setup, |mut commands: Commands| {
-        commands.spawn(CursorOptions::default());
+        commands.spawn(Window {
+            resolution: (758, 360).into(),
+            ..default()
+        });
     }))
     .add_systems(Update, browse);
 
@@ -494,7 +617,7 @@ fn disconnect_button_visibility_and_clean_return_to_offline_range() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap().to_string();
     let server_thread = std::thread::spawn(move || {
-        let _ = net::serve(listener, Level::Embassy, &[]);
+        let _ = net::serve(listener, super::Level::Embassy, &[]);
     });
     let session = net::Client::with_latency(&addr, 0).expect("connect to local embassy server");
     let (embassy_map, embassy_player) = session.world();
@@ -518,15 +641,40 @@ fn disconnect_button_visibility_and_clean_return_to_offline_range() {
         .0
         .clone();
     assert_eq!(disc_display, Display::Flex);
-    assert!(footer.contains("D   Disconnect"));
+    assert!(footer.contains("D Disconnect"));
 
-    // Press D -> disconnects cleanly, removes net::Client, closes browser, returns to Range.
+    // Press D -> removes net::Client, keeps in-game lobby open, refreshes list, releases cursor (#67).
     app.world_mut()
         .resource_mut::<ButtonInput<KeyCode>>()
         .press(KeyCode::KeyD);
     app.update();
     assert!(app.world().get_resource::<net::Client>().is_none());
-    assert!(!app.world().resource::<Browser>().open);
-    assert_eq!(app.world().resource::<Range>().3, Level::Range);
+    assert!(app.world().resource::<Browser>().open);
+    assert!(app.world().resource::<Browser>().status.contains("Disconnected"));
+    assert!(
+        app.world_mut()
+            .query::<&CursorOptions>()
+            .single(app.world())
+            .unwrap()
+            .visible
+    );
+
+    // Unexpected connection drop while lobby is closed -> opens lobby and displays reason (#67).
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .release(KeyCode::KeyD);
+    app.world_mut().resource_mut::<Browser>().open = false;
+    let mut dropped = net::Client::with_latency(&addr, 0).expect("rejoin local server");
+    dropped.error = Some("server closed connection".into());
+    app.world_mut().insert_resource(dropped);
+    app.update();
+    assert!(app.world().get_resource::<net::Client>().is_none());
+    assert!(app.world().resource::<Browser>().open);
+    assert!(
+        app.world()
+            .resource::<Browser>()
+            .status
+            .contains("server closed connection")
+    );
     drop(server_thread);
 }
