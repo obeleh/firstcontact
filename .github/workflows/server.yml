@@ -2,7 +2,7 @@ name: Linux range
 on:
   push:
     branches: [main]
-    paths: ["packaging/**", "src/**", "assets/**", "Cargo.toml", "Cargo.lock", "Dockerfile", "scripts/fc_version.py", "scripts/test-version.sh"]
+    paths: ["packaging/**", "src/**", "assets/**", "Cargo.toml", "Cargo.lock", "Dockerfile", "scripts/fc_version.py", "scripts/test-version.sh", ".github/workflows/server.yml"]
   workflow_dispatch:
 
 permissions:
@@ -35,6 +35,13 @@ jobs:
           cargo build --locked --release --no-default-features
           mkdir -p dist/assets/maps
           cp target/release/first-contact Dockerfile dist/
+          python3 - <<'PY'
+          import pathlib, re
+          source = pathlib.Path("src/transport.rs").read_text()
+          match = re.search(r'^const VERSION: &\[u8\] = b"(FC[0-9]{2})";$', source, re.MULTILINE)
+          assert match, "transport protocol tag missing from source"
+          pathlib.Path("dist/protocol-tag").write_bytes(match[1].encode("ascii"))
+          PY
           cp assets/CREDITS.md assets/*.jpg assets/*.glb dist/assets/
           cp assets/maps/range.map.json assets/maps/embassy.map.json dist/assets/maps/
       - uses: actions/upload-artifact@v7
@@ -84,7 +91,8 @@ jobs:
               size = int.from_bytes(stream.read(2), 'big')
               data = stream.read(size)
           assert len(data) == 39, f"short welcome prefix {data!r}"
-          assert data[:4] == b'FC08', f"unexpected protocol tag {data!r}"
+          expected_tag = pathlib.Path("linux-amd64/protocol-tag").read_bytes()
+          assert data[:4] == expected_tag, f"expected protocol {expected_tag!r}, got {data[:4]!r}"
           assert data[4:7] == bytes([3, 0, 0]), "expected Range Welcome in slot zero"
           assert data[7:] == hashlib.sha256(pathlib.Path("linux-amd64/assets/maps/range.map.json").read_bytes()).digest()
           PY
