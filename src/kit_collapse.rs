@@ -114,7 +114,7 @@ impl Collapse {
             && self.roll_vel == 0.
     }
 
-    fn progress(&self) -> f32 {
+    pub fn progress(&self) -> f32 {
         let u = self.fall.clamp(0., 1.);
         u * u * (3. - 2. * u)
     }

@@ -130,6 +130,17 @@ impl Range {
             0x68643d,
         );
         map.block("board", vec3(11., 2.32, -34.), vec3(1., 1.4, 0.1), 0xeee7d2);
+        // A 1.62 m bank needs intermediate footholds from either side.
+        for side in [-1., 1.] {
+            for (offset, height) in [(5.25, 1.08), (6.75, 0.54)] {
+                map.block(
+                    "wood",
+                    vec3(11. + side * offset, height * 0.5, -30.5),
+                    vec3(1.5, height, 3.),
+                    0x675949,
+                );
+            }
+        }
         let mut seed = 2718u32;
         let mut random = || {
             seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
@@ -513,10 +524,23 @@ impl Player {
             }
         }
     }
+    pub fn gait_sway(&self) -> Vec2 {
+        if self.calibration || self.velocity != 0. {
+            return Vec2::ZERO;
+        }
+        let pace = (self.speed.xz().length() / 6.).min(1.);
+        let amplitude = 0.0055 * pace * pace * (1. - 0.65 * self.ads);
+        vec2((self.stride * 0.5).sin(), 0.72 * self.stride.sin()) * amplitude
+    }
     pub fn rot(&self) -> Quat {
+        self.view_rotation(self.gait_sway())
+    }
+    pub fn view_rotation(&self, gait: Vec2) -> Quat {
         let sway = (1. - self.health.steadiness()) * 0.026;
-        Quat::from_rotation_y(self.yaw + self.kick + sway * (self.sway_time * 5.2).sin())
-            * Quat::from_rotation_x(self.pitch + self.recoil + sway * (self.sway_time * 7.1).cos())
+        Quat::from_rotation_y(self.yaw + gait.x + self.kick + sway * (self.sway_time * 5.2).sin())
+            * Quat::from_rotation_x(
+                self.pitch + gait.y + self.recoil + sway * (self.sway_time * 7.1).cos(),
+            )
             * Quat::from_rotation_z(-0.125 * self.lean)
     }
     pub fn weapon_offset(&self) -> Vec3 {
@@ -537,8 +561,15 @@ impl Player {
                 .ray(self.feet + Vec3::Y * 0.05, Vec3::NEG_Y, 0.08)
                 .is_some_and(|hit| hit.normal.y > 0.75)
     }
-    pub fn try_jump(&mut self, map: &Range) {
+    pub fn try_jump(&mut self, map: &Range, movement: Vec2) {
         if self.health.legs == 0 && self.height >= 1.75 && self.grounded(map) {
+            // A player pressed against a step has zero ground speed. Capture
+            // the push-off once, before the airborne momentum lock starts.
+            if self.speed.length_squared() < 0.01 {
+                self.speed = Quat::from_rotation_y(self.yaw)
+                    * vec3(movement.x, 0., movement.y).clamp_length_max(1.)
+                    * 2.2;
+            }
             self.velocity = 3.4;
         }
     }
@@ -609,6 +640,9 @@ impl Player {
             }
             if !map.overlaps(candidate + clearance, self.height) {
                 self.feet = candidate;
+            } else if self.velocity > 0. {
+                // Keep the takeoff impulse while rising past a ledge.
+                continue;
             } else if step.x != 0. {
                 self.speed.x = 0.;
             } else {
@@ -823,6 +857,54 @@ mod tests {
         assert_eq!(p.ammo, 20);
     }
     #[test]
+    fn gait_sway_is_speed_dependent_and_shared_with_rounds() {
+        let mut p = Player {
+            stride: 1.5,
+            ..default()
+        };
+        assert_eq!(p.gait_sway(), Vec2::ZERO);
+        p.speed = Vec3::NEG_Z * 3.8;
+        let walk = p.gait_sway().length();
+        p.speed = Vec3::NEG_Z * 6.;
+        assert!(p.gait_sway().length() > walk * 2.);
+        p.ads = 1.;
+        assert!(p.gait_sway().length() < walk);
+        let direction = p.rot() * Vec3::NEG_Z;
+        let shot = p
+            .tick(&Range::layout(), true, false, crate::net::DT)
+            .unwrap();
+        assert!(((shot.aim - shot.eye).normalize() - direction).length() < 0.0001);
+        p.calibration = true;
+        assert_eq!(p.gait_sway(), Vec2::ZERO);
+    }
+
+    #[test]
+    fn jump_onto_high_bank_from_either_side() {
+        let map = Range::layout();
+        for side in [-1., 1.] {
+            let mut p = Player {
+                feet: vec3(11. + side * 7.8, 0., -30.5),
+                ..default()
+            };
+            let dir = Vec2::X * -side;
+            for expected in [0.54, 1.08, 1.55] {
+                for _ in 0..30 {
+                    p.walk(&map, dir, false, crate::net::DT);
+                }
+                p.try_jump(&map, dir);
+                for _ in 0..45 {
+                    p.walk(&map, Vec2::ZERO, false, crate::net::DT);
+                }
+                assert!(
+                    p.feet.y >= expected - 0.03 && p.grounded(&map),
+                    "{:?} expected {expected}",
+                    p.feet
+                );
+            }
+        }
+    }
+
+    #[test]
     fn bank_and_doorway() {
         let map = Range::layout();
         let mut p = Player {
@@ -926,7 +1008,7 @@ mod tests {
                 p.walk(&map, movement, false, dt);
             }
             let takeoff = p.speed;
-            p.try_jump(&map);
+            p.try_jump(&map, Vec2::ZERO);
             assert!(p.velocity > 0.);
             for tick in 0..60 {
                 p.yaw += 0.1;
@@ -955,22 +1037,22 @@ mod tests {
         let map = Range::layout();
         let mut p = Player::default();
         p.height = 1.25;
-        p.try_jump(&map);
+        p.try_jump(&map, Vec2::ZERO);
         assert_eq!(p.velocity, 0.);
         p.height = 1.75;
-        p.try_jump(&map);
+        p.try_jump(&map, Vec2::ZERO);
         for _ in 0..20 {
             p.walk(&map, Vec2::ZERO, false, 1. / 64.);
         }
         assert!(p.feet.y > 0.5);
         let speed = p.velocity;
-        p.try_jump(&map);
+        p.try_jump(&map, Vec2::ZERO);
         assert_eq!(speed, p.velocity);
         for _ in 0..35 {
             p.walk(&map, Vec2::ZERO, false, 1. / 64.);
         }
         assert!(p.feet.y.abs() < 0.01);
-        p.try_jump(&map);
+        p.try_jump(&map, Vec2::ZERO);
         assert!(p.velocity > 0.);
     }
     #[test]

@@ -50,6 +50,7 @@ struct Controls {
     reload_stage: usize,
     reload_view: ReloadView,
     previous_ads: f32,
+    previous_gait: Vec2,
     previous_weapon: Vec3,
     reload: bool,
     debug: bool,
@@ -123,6 +124,7 @@ fn preload_audio(mut commands: Commands, assets: Res<AssetServer>) {
         "stone.ogg",
         "grit.ogg",
         "body.ogg",
+        "wound.ogg",
     ];
     commands.insert_resource(RangeAudio(
         paths
@@ -174,6 +176,21 @@ impl Sound {
             speed: 1.,
         }
     }
+}
+
+fn wound_sounds(previous: u8, health: injury::Health, now: f32) -> impl Iterator<Item = Sound> {
+    (previous..health.hits)
+        .enumerate()
+        .map(move |(i, hit)| Sound {
+            path: "wound.ogg",
+            at: now + i as f32 * 0.035,
+            speed: if health.hp == 0 && hit + 1 == health.hits {
+                0.83
+            } else {
+                [1., 0.94, 1.05, 0.98][hit as usize % 4]
+            },
+            volume: 0.87,
+        })
 }
 
 fn on_gravel(point: Vec3) -> bool {
@@ -294,6 +311,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
                 kit::remotes,
                 kit::react,
                 scene::fps,
+                scene::resize_world,
                 crawl_audio,
                 scene::concealment,
             ),
@@ -538,6 +556,7 @@ fn simulate(
     audio: Res<RangeAudio>,
 ) {
     c.previous_ads = p.ads;
+    c.previous_gait = p.gait_sway();
     c.previous_weapon = p.weapon_offset();
     c.reload_view.paused = !c.active && link.is_none();
     if c.reload_view.paused {
@@ -546,6 +565,7 @@ fn simulate(
     let before = p.eye();
     let mut shift = Vec3::ZERO;
     let was_alive = p.health.hp > 0;
+    let previous_hits = p.health.hits;
     let previous_height = p.height;
     let input = net::Input {
         respawn: std::mem::take(&mut c.respawn),
@@ -614,15 +634,22 @@ fn simulate(
     c.view.step(before, shift, was_alive != (p.health.hp > 0));
     if !was_alive && p.health.hp > 0 {
         c.hits = 0;
+        c.previous_ads = p.ads;
+        c.previous_gait = p.gait_sway();
+        c.previous_weapon = p.weapon_offset();
+        c.marks.clear();
         p.last = None;
     }
     if p.health.hp == 0 {
         c.held = false;
         c.aim = false;
-        c.sounds.clear();
+        if was_alive {
+            c.sounds.clear();
+        }
         p.flash = 0.;
     }
     let now = c.elapsed;
+    c.sounds.extend(wound_sounds(previous_hits, p.health, now));
     // Crossings follow actual body movement, including delayed clearance under cover.
     for (height, lower, raise, volume) in [
         (1.50, "crouch.ogg", "stand.ogg", 0.39),
@@ -710,7 +737,10 @@ fn simulate(
                 0.8,
             ));
         }
-        if let Some(sound) = impact_sound(&shot, p.eye(), now, c.impact_index) {
+        // The victim hears the close impact from the authoritative hit count,
+        // even if the corresponding shot event arrived late or was lost.
+        let close_strike = !local && shot.strike.is_some() && shot.end.distance(p.eye()) < 2.;
+        if !close_strike && let Some(sound) = impact_sound(&shot, p.eye(), now, c.impact_index) {
             c.impact_index = c.impact_index.wrapping_add(1);
             c.sounds.push(sound);
         }
@@ -738,6 +768,49 @@ fn simulate(
     c.reload = false;
     c.jump = false;
 }
+struct DeathView {
+    fall: kit::collapse::Collapse,
+    start: Transform,
+    base: Transform,
+}
+impl DeathView {
+    fn new(p: &Player, start: Transform) -> Self {
+        Self {
+            fall: kit::collapse::Collapse::new(None, p.speed, p.yaw),
+            start,
+            base: Transform::from_translation(p.feet).with_rotation(Quat::from_rotation_y(p.yaw)),
+        }
+    }
+
+    fn pose(&mut self, map: &Range, dt: f32) -> Transform {
+        let steps = (dt * 60.).ceil().clamp(1., 16.) as usize;
+        for _ in 0..steps {
+            self.fall.step(dt / steps as f32);
+        }
+        let t = self.fall.progress();
+        let rig = kit::collapse::collapsed_rig(injury::Health::default(), &self.fall);
+        let mut base = self.base;
+        // A fatal hit can occur mid-jump.
+        if let Some(floor) = map.ray(base.translation + Vec3::Y * 0.05, Vec3::NEG_Y, 10.) {
+            base.translation.y = base.translation.y.lerp(floor.point.y, t);
+        }
+        let root = kit::collapse::root_adjust(&self.fall, base);
+        let head = root.transform_point(rig.chest.transform_point(vec3(0., 0.68, -0.09)));
+        let mut eye = self.start.translation.lerp(head, t);
+        // Keep the near plane on the player's side of nearby walls and steps.
+        let anchor = base.translation + Vec3::Y * 0.22;
+        let delta = eye - anchor;
+        if delta.length() > 0.001
+            && let Some(hit) = map.ray(anchor, delta.normalize(), delta.length())
+        {
+            eye = anchor + delta.normalize() * (anchor.distance(hit.point) - 0.07).max(0.);
+        }
+        eye.y = eye.y.max(base.translation.y + 0.14);
+        let rest = root.rotation * Quat::from_rotation_x(-0.09) * Quat::from_rotation_z(-1.15);
+        Transform::from_translation(eye).with_rotation(self.start.rotation.slerp(rest, t))
+    }
+}
+
 fn display(
     prefs: Res<settings::Settings>,
     fixed: Res<Time<Fixed>>,
@@ -747,15 +820,34 @@ fn display(
     map: Res<Range>,
     mut camera: Single<(&mut Transform, &mut Projection), With<Camera3d>>,
     mut rifle: Single<&mut Transform, (With<scene::Rifle>, Without<Camera3d>)>,
+    mut rig_visibility: Query<&mut Visibility, Or<(With<scene::Rifle>, With<scene::Reticle>)>>,
+    mut death: Local<Option<DeathView>>,
     mut hud: Single<&mut Text, With<Hud>>,
     mut gizmos: Gizmos,
     time: Res<Time>,
 ) {
     let fraction = fixed.overstep_fraction();
-    camera.0.translation = c.view.eye(p.eye(), fraction);
-    camera.0.rotation = p.rot();
+    let dead = p.health.hp == 0;
+    for mut visibility in &mut rig_visibility {
+        visibility.set_if_neq(if dead {
+            Visibility::Hidden
+        } else {
+            Visibility::Inherited
+        });
+    }
+    if dead {
+        let view = death.get_or_insert_with(|| DeathView::new(&p, *camera.0));
+        *camera.0 = view.pose(&map, time.delta_secs());
+    } else {
+        *death = None;
+        camera.0.translation = c.view.eye(p.eye(), fraction);
+        camera.0.rotation = p.view_rotation(c.previous_gait.lerp(p.gait_sway(), fraction));
+    }
     if let Projection::Perspective(lens) = &mut *camera.1 {
-        lens.fov = 1.05 - 0.51 * c.previous_ads.lerp(p.ads, fraction);
+        lens.fov = 1.05
+            - 0.51
+                * c.previous_ads.lerp(p.ads, fraction)
+                * death.as_ref().map_or(1., |v| 1. - v.fall.progress());
         lens.near = 0.025;
     }
     let reload = (std::f32::consts::PI * c.reload_view.progress(fraction))
@@ -951,6 +1043,28 @@ mod tests {
             view.step(0., false);
             assert!(view.elapsed.is_none());
         }
+    }
+
+    #[test]
+    fn death_camera_settles_at_the_head_and_duplicate_hits_are_silent() {
+        let map = Range::layout();
+        let p = Player::default();
+        let mut view = DeathView::new(&p, Transform::from_translation(p.eye()));
+        assert_eq!(view.pose(&map, 0.).translation, p.eye());
+        for _ in 0..180 {
+            view.pose(&map, 1. / 60.);
+        }
+        let rest = view.pose(&map, 1. / 60.);
+        assert!((0.13..0.45).contains(&rest.translation.y), "{rest:?}");
+        assert!(rest.translation.z < -0.5);
+        let health = injury::Health {
+            hp: 0,
+            hits: 3,
+            ..default()
+        };
+        assert_eq!(wound_sounds(1, health, 1.).count(), 2);
+        assert_eq!(wound_sounds(3, health, 1.).count(), 0);
+        assert_eq!(wound_sounds(3, default(), 1.).count(), 0);
     }
 
     #[test]

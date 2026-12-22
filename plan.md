@@ -182,3 +182,10 @@ Tasks 5.18 and 5.19 passed 35 tests with cargo test --locked --offline. An instr
 5.20 IN PROGRESS — Expanded the district beyond the first overview to 104 × 102 m. Both covered passages lead to the embassy alleys. Local cargo test --locked --offline passed 64 tests, with 3 opt-in tests skipped. Adding --no-default-features passed 37 tests. The ignored chat_two_clients test passed against the local Embassy server. Captured the gate, west passage and hall. The hall is dark and needs a lighting pass. Human balance testing remains open.
 
 5.6 reopened in #37. The server now queues short bursts instead of acknowledging a batch after one movement step. Local A/B runs of measure_walk against 5179a89 and the candidate with 100 ms round trip, packet reordering and four consecutive UDP losses per 59 packets showed maximum correction 219.140 mm and 0.000 mm respectively (1,024 steady movement samples each). Live comparison and subjective rendering review pending.
+
+### Embassy playtest
+
+- 5.20 and 5.23 IN PROGRESS. The next hosted playtest uses Embassy with one skill-3 bot. Check the avenue and both side routes. The bot chooses nearby solid cover after taking damage or firing a burst, then moves back out. It has no global pathfinder.
+- Player feedback (#40–42). The fir canopy uses the original branch mesh and masked twigs. A push-off and two footholds allow climbing the range bank. On a fatal hit, follow the collapsing head until Enter requests a random server-selected respawn. The local Embassy smoke test recorded a bot kill and a respawn at a different site with full health.
+- Aim follows stride and movement speed. Aiming reduces sway. Calibration keeps the static zero. Use cargo test --locked --offline and cargo test --locked --offline --no-default-features to check simulation and presentation.
+- On the M5 Pro, nine-second stationary 3456 × 2234 debug captures measured 13.3 to 55.9 FPS on Range and 64.8 to 70.9 on Embassy. These are isolated window-size comparisons. Live fullscreen frame rates depend on the scene. The world now scales to at most approximately 2.3 million pixels and the HUD retains window resolution.

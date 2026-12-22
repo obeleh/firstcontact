@@ -16,11 +16,11 @@ pub const SIDE_ENTRIES: [(f32, f32); 2] = [(-1., -27.5), (1., -23.8)];
 /// pocket of hard cover and sees the shared street or courtyard.
 pub const SPAWNS: [(f32, f32, f32); 4] = [
     // Southwest street corner — tucked immediately south of the parked
-    // bus body, facing north toward the embassy portico.
-    (-26.0, 5.6, 0.0),
+    // bus body, looking diagonally past the bus toward the gate.
+    (-26.0, 6.8, -1.08),
     // Southeast street corner — tucked immediately south of the box
     // truck, facing the courtyard gate and the flag.
-    (26.0, 5.6, 0.0),
+    (26.0, 6.8, 1.08),
     // Northwest rear courtyard — behind the parked service van sitting
     // in the service-yard mouth, facing south across the loading dock.
     (-9.0, -48.0, std::f32::consts::PI),
@@ -371,17 +371,12 @@ pub fn layout() -> Range {
     }
 
     // -- Front balcony slab projecting from the second-storey door --
-    map.block(
-        "stone",
-        vec3(0.0, 3.3, -17.2),
-        vec3(6.0, 0.15, 1.6),
-        STONE_D,
-    );
+    map.block("stone", vec3(0.0, 3.3, -17.3), vec3(6.0, 0.2, 1.8), STONE_D);
 
     // -- Embassy plaque above the main entrance --
     map.block(
         "stone",
-        vec3(0.0, 3.45, -17.78),
+        vec3(0.0, 3.20, -17.78),
         vec3(6.0, 0.4, 0.08),
         STONE_D,
     );

@@ -4,6 +4,8 @@ pub fn color(rgb: u32) -> Color {
 }
 #[derive(Component)]
 pub struct Rifle;
+#[derive(Component)]
+pub struct Reticle;
 
 #[derive(Component)]
 pub struct Flash;
@@ -27,7 +29,41 @@ pub fn concealment(controls: Res<Controls>, mut query: Query<(&Concealment, &mut
     }
 }
 
+// Keep UI, crosshair and menus at window resolution. Limit only the
+// 3D framebuffer, whose shading cost otherwise scales with Retina pixels.
+#[derive(Resource)]
+pub(super) struct WorldImage(Handle<Image>);
+
+fn world_size(size: UVec2) -> UVec2 {
+    let size = size.max(UVec2::ONE).as_vec2();
+    let ratio = (2_304_000. / (size.x * size.y)).sqrt().min(1.);
+    (size * ratio).round().as_uvec2().max(UVec2::ONE)
+}
+
+fn world_texture(size: UVec2) -> Image {
+    use bevy::render::render_resource::TextureFormat;
+    Image::new_target_texture(
+        size.x,
+        size.y,
+        TextureFormat::Rgba8Unorm,
+        Some(TextureFormat::Rgba8UnormSrgb),
+    )
+}
+
+pub(super) fn resize_world(
+    window: Single<&Window>,
+    target: Res<WorldImage>,
+    mut images: ResMut<Assets<Image>>,
+) {
+    let size = world_size(window.physical_size());
+    if images.get(&target.0).is_some_and(|im| im.size() != size) {
+        *images.get_mut(&target.0).unwrap() = world_texture(size);
+    }
+}
+
 pub fn setup(
+    window: Single<&Window>,
+    mut images: ResMut<Assets<Image>>,
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
@@ -62,6 +98,20 @@ pub fn setup(
         })),
         bevy::light::NotShadowCaster,
     ));
+    let target = images.add(world_texture(world_size(window.physical_size())));
+    commands.insert_resource(WorldImage(target.clone()));
+    commands.spawn((Camera2d, IsDefaultUiCamera, Msaa::Off));
+    commands.spawn((
+        ImageNode::new(target.clone()),
+        GlobalZIndex(-100),
+        bevy::ui::FocusPolicy::Pass,
+        Node {
+            position_type: PositionType::Absolute,
+            width: percent(100),
+            height: percent(100),
+            ..default()
+        },
+    ));
     let flash_mesh = meshes.add(Sphere::new(0.5).mesh().uv(16, 10));
     let flash_material = materials.add(StandardMaterial {
         base_color: color(0xffaa43),
@@ -71,6 +121,13 @@ pub fn setup(
     commands
         .spawn((
             Camera3d::default(),
+            Camera {
+                order: -1,
+                ..default()
+            },
+            bevy::camera::RenderTarget::Image(target.into()),
+            Msaa::Off,
+            bevy::anti_alias::fxaa::Fxaa::default(),
             bevy::camera::Exposure { ev100: 13.25 },
             Transform::default(),
             DistanceFog {
@@ -97,7 +154,8 @@ pub fn setup(
         });
     commands.spawn((
         bevy::light::CascadeShadowConfigBuilder {
-            maximum_distance: 115.,
+            maximum_distance: 75.,
+            num_cascades: 3,
             ..default()
         }
         .build(),
@@ -125,6 +183,7 @@ pub fn setup(
         Hud,
     ));
     commands.spawn((
+        Reticle,
         BackgroundColor(Color::WHITE),
         Node {
             position_type: PositionType::Absolute,
@@ -275,11 +334,13 @@ fn spawn_map(
     };
     let at = |p, size| Transform::from_translation(p).with_scale(size);
     let shrub = assets.load(GltfAssetLabel::Scene(0).from_asset("shrub.glb"));
+    let distant = assets.load(GltfAssetLabel::Scene(1).from_asset("fir.glb"));
     let fir = assets.load(GltfAssetLabel::Scene(0).from_asset("fir.glb"));
     let grass = assets.load(GltfAssetLabel::Scene(0).from_asset("grass.glb"));
     let rock = assets.load(GltfAssetLabel::Scene(0).from_asset("rock.glb"));
     for (name, pose) in &map.1 {
         let asset = match *name {
+            "fir" if pose.translation.z < -108. => &distant,
             "fir" => &fir,
             "shrub" => &shrub,
             "rock" => &rock,
@@ -411,14 +472,9 @@ fn spawn_map(
         }
     }
     // Decorative firs stay beyond the playable boundary and inside the ground mesh.
-    let distant = assets.load(GltfAssetLabel::Scene(1).from_asset("fir.glb"));
     let mut tree = |x: f32, z: f32, t: f32, size: f32| {
         commands.spawn((
-            SceneRoot(if x.abs() > 45. || z < -120. {
-                distant.clone()
-            } else {
-                fir.clone()
-            }),
+            SceneRoot(distant.clone()),
             Transform::from_xyz(x, -0.18, z)
                 .with_rotation(Quat::from_rotation_y(t * 2.4))
                 .with_scale(vec3(size * 1.24, size, size * 1.24)),

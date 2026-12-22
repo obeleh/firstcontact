@@ -125,7 +125,7 @@ impl Input {
         let step = DT * 6. * p.health.steadiness();
         p.ads += (zoom - p.ads).clamp(-step, step);
         if self.jump && !self.duck && !self.prone {
-            p.try_jump(map);
+            p.try_jump(map, self.movement);
         }
         p.walk(map, self.movement, self.duck, DT);
         p.peek(map, self.peek, DT);
@@ -202,7 +202,12 @@ impl Peer {
         }
         Ok(())
     }
-    fn step(&mut self, map: &Range, tickets: &mut identity::Tickets) -> io::Result<Option<Shot>> {
+    fn step(
+        &mut self,
+        map: &Range,
+        tickets: &mut identity::Tickets,
+        occupied: &mut Vec<Vec3>,
+    ) -> io::Result<Option<Shot>> {
         self.idle_ticks = self.idle_ticks.saturating_add(1);
         for _ in 0..16 {
             let Some(request) = self.wire.receive::<transport::Request>(2048)? else {
@@ -277,7 +282,15 @@ impl Peer {
             self.held.movement = Vec2::ZERO;
         }
         if self.held.respawn && self.player.health.hp == 0 {
-            self.player = map.3.spawn(self.slot);
+            let Some(feet) = respawn_site(map, self.player.feet, self.player.feet, occupied) else {
+                return Ok(None);
+            };
+            occupied.push(feet);
+            self.player = Player {
+                feet,
+                yaw: self.player.yaw,
+                ..default()
+            };
             self.held = Input {
                 yaw: self.player.yaw,
                 ..default()
@@ -310,6 +323,9 @@ impl Computer {
             // The normal range spawn line is for cooperative shooting practice.
             player.feet = [vec3(-4., 0., -23.), vec3(6., 0., -35.), vec3(10., 0., -11.)][index];
             player.yaw = std::f32::consts::PI;
+        } else if index == 0 {
+            player.feet = vec3(-12., 0., -3.);
+            player.yaw = std::f32::consts::FRAC_PI_2;
         }
         Self {
             id,
@@ -336,6 +352,46 @@ const RANGE_STARTS: [(f32, f32); 12] = [
     (10., -55.),
 ];
 
+const EMBASSY_STARTS: [(f32, f32); 16] = [
+    (-22., -18.),
+    (22., -18.),
+    (-22., -35.),
+    (22., -35.),
+    (-11., -2.),
+    (11., -2.),
+    (-33., -2.),
+    (33., -2.),
+    (-16., -27.),
+    (16., -24.),
+    (-5., -23.),
+    (5., -23.),
+    (-13., -49.),
+    (13., -49.),
+    (-4., -38.),
+    (4., -38.),
+];
+
+fn respawn_site(map: &Range, death: Vec3, previous: Vec3, occupied: &[Vec3]) -> Option<Vec3> {
+    let sites: &[_] = match map.3 {
+        Level::Range => &RANGE_STARTS,
+        Level::Embassy => &EMBASSY_STARTS,
+    };
+    let available: Vec<_> = sites
+        .iter()
+        .map(|&(x, z)| vec3(x, 0., z))
+        .filter(|&p| {
+            p.distance(previous) > 5.
+                && p.distance(death) > 5.
+                && occupied.iter().all(|other| p.distance(*other) >= 10.)
+                && !map.overlaps(p + Vec3::Y * 0.015, 1.75)
+        })
+        .collect();
+    if available.is_empty() {
+        return None;
+    }
+    Some(available[getrandom::u32().unwrap_or_default() as usize % available.len()])
+}
+
 impl Computer {
     fn respawn(&mut self, map: &Range, index: usize, tick: u64, occupied: &[Vec3]) {
         self.down_ticks = self.down_ticks.saturating_add(1);
@@ -343,26 +399,12 @@ impl Computer {
             return;
         }
         let mut next = Self::new(map.3, index, self.skill, tick);
-        if map.3 == Level::Range {
-            let available: Vec<_> = RANGE_STARTS
-                .iter()
-                .map(|&(x, z)| vec3(x, 0., z))
-                .filter(|&p| {
-                    p.distance(self.spawn_feet) > 5.
-                        && p.distance(self.player.feet) > 5.
-                        && occupied.iter().all(|other| p.distance(*other) >= 10.)
-                        && !map.overlaps(p + Vec3::Y * 0.015, next.player.height)
-                })
-                .collect();
-            if available.is_empty() {
-                return;
-            }
-            let seed = getrandom::u32().unwrap_or(tick as u32);
-            let feet = available[seed as usize % available.len()];
-            next.spawn_feet = feet;
-            next.player.feet = feet;
-            next.player.yaw = feet.x.atan2(feet.z);
-        }
+        let Some(feet) = respawn_site(map, self.player.feet, self.spawn_feet, occupied) else {
+            return;
+        };
+        next.spawn_feet = feet;
+        next.player.feet = feet;
+        next.player.yaw = feet.x.atan2(feet.z);
         println!("bot {} respawned at {:?}", self.id, next.player.feet);
         *self = next;
     }
@@ -417,7 +459,17 @@ pub fn serve(listener: TcpListener, level: Level, skills: &[u8]) -> io::Result<(
                 }
             }
         }
-        peers.retain_mut(|peer| match peer.step(&map, &mut tickets) {
+        let mut occupied: Vec<_> = peers
+            .iter()
+            .filter(|p| p.player.health.hp > 0)
+            .map(|p| p.player.feet)
+            .chain(
+                bots.iter()
+                    .filter(|b| b.player.health.hp > 0)
+                    .map(|b| b.player.feet),
+            )
+            .collect();
+        peers.retain_mut(|peer| match peer.step(&map, &mut tickets, &mut occupied) {
             Ok(shot) => {
                 if let Some(shot) = shot {
                     shot_id += 1;
@@ -788,6 +840,14 @@ mod prediction {
 mod tests {
     use super::*;
     #[test]
+    fn embassy_respawn_sites_fit_a_standing_player() {
+        let map = Level::Embassy.build();
+        for (x, z) in EMBASSY_STARTS {
+            assert!(!map.overlaps(vec3(x, 0.015, z), 1.75), "blocked at {x},{z}");
+        }
+    }
+
+    #[test]
     fn range_bot_respawns_clear_of_players_and_previous_site() {
         let map = Range::layout();
         let mut bot = Computer::new(Level::Range, 0, 3, 0);
@@ -833,7 +893,11 @@ mod tests {
             idle_ticks: 0,
         };
         let map = Range::layout();
-        assert!(peer.step(&map, &mut default()).unwrap().is_none());
+        assert!(
+            peer.step(&map, &mut default(), &mut vec![])
+                .unwrap()
+                .is_none()
+        );
         assert_eq!(peer.credit, 1);
         let mut predicted = peer.player.clone();
         for seq in 1..=6 {
@@ -847,11 +911,19 @@ mod tests {
         }
         // One missed tick allows exactly one extra step, not the entire batch.
         for ack in 2..=6 {
-            assert!(peer.step(&map, &mut default()).unwrap().is_none());
+            assert!(
+                peer.step(&map, &mut default(), &mut vec![])
+                    .unwrap()
+                    .is_none()
+            );
             assert_eq!(peer.ack, ack);
         }
         assert_eq!(peer.player.feet, predicted.feet);
-        assert!(peer.step(&map, &mut default()).unwrap().is_none());
+        assert!(
+            peer.step(&map, &mut default(), &mut vec![])
+                .unwrap()
+                .is_none()
+        );
         for (seq, fire) in [(8, true), (7, false), (9, true), (9, true)] {
             peer.enqueue(vec![Input {
                 seq,
@@ -860,13 +932,21 @@ mod tests {
             }])
             .unwrap();
         }
-        assert!(peer.step(&map, &mut default()).unwrap().is_some());
+        assert!(
+            peer.step(&map, &mut default(), &mut vec![])
+                .unwrap()
+                .is_some()
+        );
         assert_eq!((peer.ack, peer.player.ammo), (8, 19));
         assert!(peer.held.pitch > 0.);
         assert_eq!(peer.held.pitch, peer.player.pitch);
         assert_eq!(peer.held.yaw, peer.player.yaw);
         // The second edge is consumed, but the rifle is still cycling.
-        assert!(peer.step(&map, &mut default()).unwrap().is_none());
+        assert!(
+            peer.step(&map, &mut default(), &mut vec![])
+                .unwrap()
+                .is_none()
+        );
         assert_eq!((peer.ack, peer.player.ammo), (9, 19));
         peer.enqueue(vec![Input {
             seq: 9,
@@ -874,7 +954,11 @@ mod tests {
             ..default()
         }])
         .unwrap();
-        assert!(peer.step(&map, &mut default()).unwrap().is_none());
+        assert!(
+            peer.step(&map, &mut default(), &mut vec![])
+                .unwrap()
+                .is_none()
+        );
         assert_eq!(peer.ack, 9);
         assert_eq!(peer.player.ammo, 19);
     }

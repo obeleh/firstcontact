@@ -128,7 +128,10 @@ class Directory(BaseHTTPRequestHandler):
         revision = self.headers.get("X-Game-Revision")
         if revision is not None and not re.fullmatch("[0-9a-f]{40}", revision):
             return self.send_error(400)
-        entry = dict(nicknames=self.headers.get("X-Player-Names") == "1", revision=revision, name=server["name"], address=server["address"], players=int(count), capacity=4)
+        name = server["name"]
+        if self.headers.get("X-Game-Map") == "embassy" and name == "First Contact Range":
+            name = "First Contact Embassy"
+        entry = dict(nicknames=self.headers.get("X-Player-Names") == "1", revision=revision, name=name, address=server["address"], players=int(count), capacity=4)
         with lock:
             active[entry["address"]] = (time.monotonic() + TTL, entry)
         self.send_response(204)
@@ -140,6 +143,8 @@ def announce():
     bots = int(os.environ.get("BOT_COUNT", "0"))
     url = os.environ["LOBBY_URL"]
     headers = {"Authorization": "Bearer " + os.environ["ANNOUNCE_TOKEN"]}
+    if os.environ.get("GAME_MAP") == "embassy":
+        headers["X-Game-Map"] = "embassy"
     if os.environ.get("PLAYER_NAMES") == "1":
         headers["X-Player-Names"] = "1"
     if revision := os.environ.get("GAME_REVISION"):

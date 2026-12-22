@@ -2,7 +2,7 @@ use super::*;
 use crate::injury::{self, Rig};
 
 #[path = "kit_collapse.rs"]
-mod collapse;
+pub(super) mod collapse;
 use collapse::Collapse;
 
 pub fn model(assets: &AssetServer, name: &str) -> SceneRoot {

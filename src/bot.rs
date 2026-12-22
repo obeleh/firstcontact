@@ -12,7 +12,17 @@ const MEMORY_CAP: usize = 8;
 const FORGET_SECS: f32 = 6.0;
 const STUCK_TICKS: u16 = 32;
 
+struct Cover {
+    hide: Vec3,
+    expose: Vec3,
+    deadline: u32,
+    hold_until: Option<u32>,
+}
+
 pub struct Bot {
+    cover: Option<Cover>,
+    next_cover: u32,
+    hits: u8,
     skill: u8,
     rng: u64,
     tick: u32,
@@ -119,6 +129,9 @@ impl Bot {
         Self {
             skill,
             rng,
+            cover: None,
+            next_cover: 0,
+            hits: 0,
             tick: 0,
             memories: Vec::new(),
             noise_yaw: 0.0,
@@ -176,7 +189,52 @@ impl Bot {
         let aim = matches!(target.as_ref(), Some(m) if m.visible) && me.reload <= 0.0;
         let reload = me.reload <= 0.0 && me.ammo < 20 && (me.ammo == 0 || !los);
 
-        let (movement, jog) = self.move_decision(map, me, target.as_ref(), &params);
+        let wounded = me.health.hits > self.hits;
+        self.hits = me.health.hits;
+        if self.cover.is_none()
+            && self.tick >= self.next_cover
+            && (wounded || me.ammo == 0 || (fire && self.burst_remaining == 0))
+            && let Some(enemy) = target.as_ref()
+        {
+            self.next_cover = self.tick + 64;
+            let eye = enemy.feet + Vec3::Y * (enemy.height - 0.12);
+            if let Some(hide) = find_cover(map, me.feet, eye) {
+                self.cover = Some(Cover {
+                    hide,
+                    expose: me.feet,
+                    deadline: self.tick + 180,
+                    hold_until: None,
+                });
+            }
+        }
+        let mut duck = false;
+        let mut movement_override = None;
+        if let Some(cover) = &mut self.cover {
+            let to_hide = (cover.hide - me.feet).with_y(0.);
+            let to_open = (cover.expose - me.feet).with_y(0.);
+            if cover.hold_until.is_none() && to_hide.length() < 0.45 {
+                cover.hold_until = Some(self.tick + 64);
+            }
+            let returning = cover
+                .hold_until
+                .is_some_and(|t| self.tick >= t && me.reload <= 0.);
+            if self.tick >= cover.deadline || (returning && to_open.length() < 0.4) {
+                self.cover = None;
+                self.next_cover = self.tick + 80;
+            } else {
+                duck = cover.hold_until.is_some() && !returning;
+                let goal = if returning { to_open } else { to_hide };
+                let local =
+                    Quat::from_rotation_y(yaw).inverse() * (goal * 1.6).clamp_length_max(1.);
+                movement_override =
+                    Some((Vec2::new(local.x, local.z), !duck && goal.length() > 1.2));
+            }
+        }
+        let (movement, jog) = movement_override
+            .unwrap_or_else(|| self.move_decision(map, me, target.as_ref(), &params));
+        let aim = aim && !jog;
+        let reload = reload || (duck && me.ammo < 12 && me.reload <= 0.);
+        let fire = fire && !duck && !jog;
 
         Input {
             respawn: false,
@@ -186,7 +244,7 @@ impl Bot {
             pitch,
             peek: 0,
             jump: false,
-            duck: false,
+            duck,
             prone: false,
             jog,
             aim,
@@ -420,11 +478,73 @@ impl Bot {
             .rng
             .wrapping_mul(6_364_136_223_846_793_005)
             .wrapping_add(1_442_695_040_888_963_407);
-        ((self.rng >> 33) as u32) as f32 * (1.0 / 4_294_967_296.0)
+        ((self.rng >> 32) as u32) as f32 * (1.0 / 4_294_967_296.0)
     }
     fn signed(&mut self) -> f32 {
         self.rand() * 2.0 - 1.0
     }
+}
+
+// Use only the last observed threat. Test solid cover, not the foliage
+// visibility shortcut. Reject paths too narrow for the player's capsule.
+fn find_cover(map: &Range, start: Vec3, threat: Vec3) -> Option<Vec3> {
+    let mut best = None;
+    let mut distance = 9.;
+    for s in &map.0 {
+        let c = s.pose.translation;
+        let h = s.size * 0.5;
+        if c.y + h.y < start.y + 1.22
+            || c.y - h.y > start.y + 0.35
+            || (c - start).with_y(0.).length() > distance + h.x.max(h.z) + 1.
+            || h.x.max(h.z) < 0.42
+            || s.pose.rotation != Quat::IDENTITY
+        {
+            continue;
+        }
+        let away = c - threat;
+        let candidates = [
+            Vec3::new(
+                c.x + away.x.signum() * (h.x + 0.65),
+                start.y,
+                start
+                    .z
+                    .clamp(c.z - (h.z - 0.5).max(0.), c.z + (h.z - 0.5).max(0.)),
+            ),
+            Vec3::new(
+                start
+                    .x
+                    .clamp(c.x - (h.x - 0.5).max(0.), c.x + (h.x - 0.5).max(0.)),
+                start.y,
+                c.z + away.z.signum() * (h.z + 0.65),
+            ),
+        ];
+        for site in candidates {
+            let delta = site - start;
+            let length = delta.length();
+            if length < 0.05 || length >= distance || map.overlaps(site + Vec3::Y * 0.02, 1.75) {
+                continue;
+            }
+            let edge = (threat - site).cross(Vec3::Y).normalize_or_zero() * 0.22;
+            if ![edge, -edge, Vec3::NEG_Y * 0.68].iter().all(|off| {
+                let d = site + Vec3::Y * 1.23 + *off - threat;
+                d.length_squared() > 0.0001 && map.ray(threat, d.normalize(), d.length()).is_some()
+            }) {
+                continue;
+            }
+            let steps = (length / 0.25).ceil() as usize;
+            if (1..=steps).any(|i| {
+                map.overlaps(
+                    start + delta * (i as f32 / steps as f32) + Vec3::Y * 0.02,
+                    1.75,
+                )
+            }) {
+                continue;
+            }
+            distance = length;
+            best = Some(site);
+        }
+    }
+    best
 }
 
 fn forward_vec(yaw: f32, pitch: f32) -> Vec3 {
@@ -483,6 +603,31 @@ mod tests {
 
     fn fresh(skill: u8) -> Bot {
         Bot::new(skill, 42)
+    }
+
+    #[test]
+    fn wounded_bot_hides_then_leaves_cover() {
+        let mut map = Range::layout();
+        map.block("wall", vec3(2., 1., -2.), vec3(2., 2., 0.4), 0);
+        let mut me = Player::default();
+        me.health.hits = 1;
+        let enemy = Player {
+            feet: vec3(0., 0., -8.),
+            ..Default::default()
+        };
+        let mut bot = Bot::new(3, 77);
+        let mut hidden = false;
+        for _ in 0..180 {
+            let cmd = bot.think(&map, &me, &[(1, &enemy)]);
+            cmd.apply(&mut me, &map);
+            if cmd.duck && !line_of_sight(&map, enemy.eye(), &me) {
+                hidden = true;
+            }
+            if hidden && !cmd.duck && line_of_sight(&map, enemy.eye(), &me) {
+                return;
+            }
+        }
+        panic!("cover cycle failed at {:?}, hidden={hidden}", me.feet);
     }
 
     #[test]
