@@ -998,7 +998,7 @@ fn convert_gr1(opts: &ConvertOptions, kind: SourceKind) -> Result<ConversionRepo
         }
     }
 
-    let map_file = MapFile {
+    let mut map_file = MapFile {
         schema: SCHEMA,
         id: crate::sim::maps::id(level).to_owned(),
         spawns,
@@ -1012,9 +1012,50 @@ fn convert_gr1(opts: &ConvertOptions, kind: SourceKind) -> Result<ConversionRepo
     let range = map_file
         .to_range(level)
         .map_err(|e| format!("output failed #34 map validation: {e}"))?;
+    // When exact trimesh collision is present, relocate any fallback spawn that
+    // overlaps the trimesh onto a clear, grounded, well-separated walkable point.
+    if map_file.collision_mesh.is_some() {
+        let is_clear = |x: f32, z: f32| -> bool {
+            let Some(y) = range.surface_height(x, z) else {
+                return false;
+            };
+            !range.overlaps(Vec3::new(x, y + 0.015, z), 1.75)
+                && !range.overlaps(Vec3::new(x, y + 0.05, z), 1.75)
+        };
+        let mut accepted: Vec<[f32; 2]> = Vec::new();
+        for spawn in &mut map_file.spawns {
+            if is_clear(spawn.pos[0], spawn.pos[1]) {
+                accepted.push(spawn.pos);
+                continue;
+            }
+            let mut found = None;
+            'search: for ring in 1..=24 {
+                let r = ring as f32 * 3.5;
+                for step in 0..16 {
+                    let ang = step as f32 * (std::f32::consts::TAU / 16.0);
+                    let cx = (spawn.pos[0] * 0.5 + ang.cos() * r).clamp(-half_w, half_w);
+                    let cz = (spawn.pos[1] * 0.5 + ang.sin() * r).clamp(-half_d, half_d);
+                    if accepted
+                        .iter()
+                        .any(|&[ax, az]| (ax - cx).hypot(az - cz) < 8.0)
+                    {
+                        continue;
+                    }
+                    if is_clear(cx, cz) {
+                        found = Some([cx, cz]);
+                        break 'search;
+                    }
+                }
+            }
+            if let Some(pos) = found {
+                spawn.pos = pos;
+                accepted.push(pos);
+            }
+        }
+    }
     for (i, spawn) in map_file.spawns.iter().enumerate() {
         let ground_y = range.surface_height(spawn.pos[0], spawn.pos[1]).unwrap_or(0.);
-        let feet = Vec3::new(spawn.pos[0], ground_y + 0.05, spawn.pos[1]);
+        let feet = Vec3::new(spawn.pos[0], ground_y + 0.015, spawn.pos[1]);
         if range.overlaps(feet, 1.75) {
             return Err(format!(
                 "spawn {i} at ({:.2}, {:.2}, y={:.2}) overlaps solid geometry",
