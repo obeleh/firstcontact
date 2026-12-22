@@ -86,11 +86,25 @@ impl Default for Health {
 }
 impl Health {
     pub fn wound(&mut self, region: Region, right: bool) {
+        self.damage(region, right, region.damage());
+    }
+    pub fn land(&mut self, drop_m: f32, right: bool) {
+        if drop_m < 2. {
+            return;
+        }
+        let damage = if drop_m >= 8. {
+            100
+        } else {
+            (12. + (drop_m - 2.) * 14.5).round().min(99.) as u8
+        };
+        self.damage(Region::Shin, right, damage);
+    }
+    fn damage(&mut self, region: Region, right: bool, amount: u8) {
         if self.hp == 0 {
             return;
         }
         self.wounds |= region.bit(right);
-        self.hp = self.hp.saturating_sub(region.damage());
+        self.hp = self.hp.saturating_sub(amount);
         self.hits += 1;
         self.last = Some(region);
         match region {

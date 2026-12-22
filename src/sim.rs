@@ -681,6 +681,8 @@ impl Player {
             .map_or(0., |h| h.point.y);
         let previous_y = self.feet.y;
         self.feet.y += self.velocity * dt;
+        let impact = -self.velocity;
+        let predicted_y = self.feet.y;
         if self.feet.y <= ground {
             self.feet.y = ground;
             self.velocity = 0.;
@@ -688,6 +690,11 @@ impl Player {
         if self.feet.y != previous_y && map.overlaps(self.feet + clearance, self.height) {
             self.feet.y = previous_y;
             self.velocity = 0.;
+        }
+        if self.velocity == 0. && impact > 0. {
+            // Sum semi-implicit gravity steps from the apex, excluding travel below the floor.
+            let drop_m = impact * (impact + 9.81 * dt) / (2. * 9.81) - (self.feet.y - predicted_y);
+            self.health.land(drop_m + 0.0001, self.stride.sin() >= 0.);
         }
         let distance = (self.feet - before).xz().length();
         self.steps += distance;
@@ -1135,6 +1142,35 @@ mod tests {
         assert_eq!(p.speed, Vec3::ZERO);
     }
     #[test]
+    fn landing_thresholds_and_single_impact() {
+        let map = Range::layout();
+        for (height, hp) in [(1.99, 100), (2., 88), (7.99, 1), (8., 0)] {
+            let mut p = Player::default();
+            p.feet.y = height;
+            for _ in 0..100 {
+                p.walk(&map, Vec2::ZERO, false, crate::net::DT);
+            }
+            assert_eq!(p.health.hp, hp, "{height} {:?}", p.feet);
+            assert_eq!(p.health.legs, u8::from(hp < 100));
+        }
+    }
+    #[test]
+    fn embassy_stairs_safe_gallery_fall_injures() {
+        let map = Level::Embassy.build();
+        for (x, injured) in [(-9., false), (5., true)] {
+            let mut p = Player {
+                feet: vec3(x, 3.4, -27.),
+                ..default()
+            };
+            for _ in 0..132 {
+                p.walk(&map, Vec2::Y, false, crate::net::DT);
+            }
+            assert!(p.feet.y < 0.1, "{:?}", p.feet);
+            assert_eq!(p.health.legs, u8::from(injured), "{:?}", p.feet);
+            assert!(p.health.hp > 0);
+        }
+    }
+    #[test]
     fn jump_requires_standing_and_landing() {
         let map = Range::layout();
         let mut p = Player::default();
@@ -1154,6 +1190,7 @@ mod tests {
             p.walk(&map, Vec2::ZERO, false, 1. / 64.);
         }
         assert!(p.feet.y.abs() < 0.01);
+        assert_eq!(p.health.hp, 100);
         p.try_jump(&map, Vec2::ZERO);
         assert!(p.velocity > 0.);
     }

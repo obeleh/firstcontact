@@ -128,6 +128,9 @@ impl Input {
             p.try_jump(map, self.movement);
         }
         p.walk(map, self.movement, self.duck, DT);
+        if p.health.hp == 0 {
+            return None;
+        }
         p.peek(map, self.peek, DT);
         p.tick(map, self.fire, self.reload, DT)
     }
