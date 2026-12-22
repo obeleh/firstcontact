@@ -118,8 +118,14 @@ def route(request):
                 row = conn.execute("SELECT email FROM sessions WHERE digest=%s AND created>now()-interval '7 days'",
                                    (session,)).fetchone()
         return respond(request, 200, {"email": row[0] if row else None})
-    if request.headers.get("Origin") != ORIGIN or request.headers.get_content_type() != "application/json":
-        return respond(request, 403, {"error": "Open https://firstcontact.kubemaster.com/ directly in your browser and retry. Your browser blocked site verification."})
+    # Some browsers redact Origin under a no-referrer policy. Only accept that
+    # case when browser-controlled Fetch Metadata confirms the exact same origin.
+    origin = request.headers.get("Origin")
+    site = request.headers.get("Sec-Fetch-Site")
+    if (origin != ORIGIN and not (origin in (None, "null") and site == "same-origin")) or site not in (None, "same-origin"):
+        return respond(request, 403, {"error": "Open https://firstcontact.kubemaster.com/ directly in your browser and retry. We could not verify the request came from this page."})
+    if request.headers.get_content_type() != "application/json":
+        return respond(request, 415, {"error": "Reload the lobby and try again."})
     length = int(request.headers.get("Content-Length", "0"))
     if request.headers.get("Transfer-Encoding") or not 1 <= length <= 4096:
         return respond(request, 400, {"error": "Invalid request."})

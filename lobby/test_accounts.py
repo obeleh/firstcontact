@@ -22,11 +22,12 @@ class Accounts(unittest.TestCase):
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
 
-        def call(path, body=None, cookie="", origin=accounts.ORIGIN):
+        def call(path, body=None, cookie="", origin=accounts.ORIGIN, site=None):
             conn = http.client.HTTPConnection(*server.server_address, timeout=5)
             conn.request("GET" if body is None else "POST", "/v1/" + path,
                          None if body is None else json.dumps(body),
-                         {"Content-Type": "application/json", "Cookie": cookie, "Origin": origin})
+                         {"Content-Type": "application/json", "Cookie": cookie, "Origin": origin,
+                          **({"Sec-Fetch-Site": site} if site else {})})
             res = conn.getresponse()
             result = res.status, json.loads(res.read() or b"{}"), res.getheader("Set-Cookie", "")
             conn.close()
@@ -37,7 +38,9 @@ class Accounts(unittest.TestCase):
         with patch.dict(os.environ, SIGNUP_SMTP_URL="unused", SIGNUP_EMAIL_FROM="unused"), \
                 patch.object(accounts, "send", lambda email, token: delivery.put(token)):
             self.assertEqual(call("signup", {"email": address}, origin="https://invalid.example")[0], 403)
-            self.assertEqual(call("signup", {"email": address})[0], 202)
+            for site in (None, "cross-site", "same-site"):
+                self.assertEqual(call("signup", {"email": address}, origin="null", site=site)[0], 403)
+            self.assertEqual(call("signup", {"email": address}, origin="null", site="same-origin")[0], 202)
             token = delivery.get(timeout=3)
             self.assertEqual(call("login", {"email": address, "password": password})[0], 401)
             verify = {"token": token, "password": password}
