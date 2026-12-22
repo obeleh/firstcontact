@@ -650,6 +650,21 @@ fn spawn_map(
         });
         (net_mesh, net_mat, pole_mesh, pole_mat)
     });
+    let birch_assets = map.1.iter().any(|(n, _)| *n == "birch").then(|| {
+        let trunk_mesh = meshes.add(Cylinder::new(0.11, 5.2));
+        let trunk_mat = materials.add(StandardMaterial {
+            base_color: color(0xd8d3c6),
+            perceptual_roughness: 0.88,
+            ..default()
+        });
+        let crown_mesh = meshes.add(Sphere::new(1.35).mesh().ico(2).unwrap());
+        let crown_mat = materials.add(StandardMaterial {
+            base_color: color(0x6d7f3e),
+            perceptual_roughness: 0.90,
+            ..default()
+        });
+        (trunk_mesh, trunk_mat, crown_mesh, crown_mat)
+    });
     let mut tiles = std::collections::HashMap::new();
     let mut part = |mesh: &Handle<Mesh>, pose: Transform, rgb: u32| {
         let mat = palette.entry(rgb).or_insert_with(|| {
@@ -673,11 +688,42 @@ fn spawn_map(
     };
     let at = |p, size| Transform::from_translation(p).with_scale(size);
     let shrub = assets.load(GltfAssetLabel::Scene(0).from_asset(crate::map_art::path("shrub.glb")));
+    let hedge = assets.load(GltfAssetLabel::Scene(0).from_asset(crate::map_art::path("shrub_03.glb")));
+    let ground_cover = assets.load(GltfAssetLabel::Scene(0).from_asset(crate::map_art::path("shrub_04.glb")));
+    let fern = assets.load(GltfAssetLabel::Scene(0).from_asset(crate::map_art::path("fern_02.glb")));
     let distant = assets.load(GltfAssetLabel::Scene(1).from_asset(crate::map_art::path("fir.glb")));
     let fir = assets.load(GltfAssetLabel::Scene(0).from_asset(crate::map_art::path("fir.glb")));
     let grass = assets.load(GltfAssetLabel::Scene(0).from_asset(crate::map_art::path("grass.glb")));
     let rock = assets.load(GltfAssetLabel::Scene(0).from_asset(crate::map_art::path("rock.glb")));
     for (name, pose) in &map.1 {
+        if *name == "birch" {
+            if let Some((trunk_mesh, trunk_mat, crown_mesh, crown_mat)) = &birch_assets {
+                let mut tree = commands.spawn((
+                    *pose,
+                    Visibility::default(),
+                    super::foliage::WindSway::new(*pose, 0.011),
+                ));
+                tree.with_children(|b| {
+                    b.spawn((
+                        Mesh3d(trunk_mesh.clone()),
+                        MeshMaterial3d(trunk_mat.clone()),
+                        Transform::from_xyz(0., 2.6, 0.),
+                    ));
+                    for (ox, oy, oz, s) in [
+                        (0.0, 4.9, 0.0, 1.05),
+                        (0.65, 4.3, 0.35, 0.78),
+                        (-0.6, 4.1, -0.4, 0.82),
+                    ] {
+                        b.spawn((
+                            Mesh3d(crown_mesh.clone()),
+                            MeshMaterial3d(crown_mat.clone()),
+                            Transform::from_xyz(ox, oy, oz).with_scale(Vec3::splat(s)),
+                        ));
+                    }
+                });
+            }
+            continue;
+        }
         if *name == "camo_net" {
             if let Some((net_mesh, net_mat, pole_mesh, pole_mat)) = &camo_net_assets {
                 commands
@@ -699,25 +745,40 @@ fn spawn_map(
             }
             continue;
         }
-        let asset = match *name {
-            "fir" if pose.translation.z < -108. => &distant,
-            "fir" => &fir,
-            "shrub" => &shrub,
-            "rock" => &rock,
-            "grass" => &grass,
+        let (asset, scale_mul) = match *name {
+            "fir" if pose.translation.z < -108. => (&distant, Vec3::ONE),
+            "fir" => (&fir, Vec3::ONE),
+            "pine" => (&fir, vec3(1.15, 1.25, 1.15)),
+            "shrub" => (&shrub, Vec3::ONE),
+            "hedge" => (&hedge, vec3(1.55, 1.15, 0.95)),
+            "fern" => (&fern, Vec3::ONE),
+            "ground_cover" => (&ground_cover, vec3(1.35, 0.45, 1.35)),
+            "tall_grass" => (&grass, vec3(1.1, 1.65, 1.1)),
+            "rock" => (&rock, Vec3::ONE),
+            "grass" => (&grass, Vec3::ONE),
             _ => unreachable!(),
         };
-        let mut plant = commands.spawn((SceneRoot(asset.clone()), *pose));
+        let mut adjusted = *pose;
+        adjusted.scale *= scale_mul;
+        let mut plant = commands.spawn((SceneRoot(asset.clone()), adjusted));
         let motion = match *name {
             "fir" => Some(0.006),
+            "pine" => Some(0.007),
             "shrub" => Some(0.010),
+            "hedge" => Some(0.006),
+            "ground_cover" => Some(0.018),
+            "fern" => Some(0.032),
             "grass" => Some(0.045),
+            "tall_grass" => Some(0.055),
             _ => None,
         };
         if let Some(strength) = motion {
-            plant.insert(super::foliage::WindSway::new(*pose, strength));
+            plant.insert(super::foliage::WindSway::new(adjusted, strength));
         }
-        if map.3 == Level::Range && pose.translation.x < 0. && matches!(*name, "grass" | "shrub") {
+        if map.3 == Level::Range
+            && pose.translation.x < 0.
+            && matches!(*name, "grass" | "tall_grass" | "shrub" | "hedge" | "fern" | "ground_cover")
+        {
             plant.insert(Concealment::Plants);
         }
     }

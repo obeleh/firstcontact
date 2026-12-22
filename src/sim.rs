@@ -88,6 +88,21 @@ impl UnitRole {
     }
 }
 
+/// Effective concealment height (metres) for each foliage species across
+/// prone (0.68 m), crouched (1.25 m), and standing (1.75 m) stances (Issue #26).
+pub fn foliage_concealment_height(name: &str) -> f32 {
+    match name {
+        "fir" | "pine" | "birch" => 4.5,
+        "hedge" => 1.45,
+        "shrub" => 1.25,
+        "tall_grass" => 0.95,
+        "fern" => 0.72,
+        "grass" => 0.55,
+        "ground_cover" => 0.40,
+        _ => 0.0,
+    }
+}
+
 /// Computes 40mm blast damage at `target_feet` with cover occlusion via `map.ray`.
 pub fn grenade_blast_damage(map: &Range, blast: Vec3, target_feet: Vec3, target_height: f32) -> u8 {
     let torso = target_feet + Vec3::Y * (target_height * 0.55);

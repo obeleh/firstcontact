@@ -461,8 +461,14 @@ fn intern_solid(name: &str) -> Option<&'static str> {
 fn intern_scenery(name: &str) -> Option<&'static str> {
     Some(match name {
         "fir" => "fir",
+        "pine" => "pine",
+        "birch" => "birch",
         "shrub" => "shrub",
+        "hedge" => "hedge",
         "grass" => "grass",
+        "tall_grass" => "tall_grass",
+        "fern" => "fern",
+        "ground_cover" => "ground_cover",
         "rock" => "rock",
         "camo_net" => "camo_net",
         _ => return None,
@@ -786,11 +792,10 @@ impl MapFile {
                 scale: Vec3::from_array(p.scale),
             };
             range.1.push((name, t));
-            // Ensure every placed fir tree has a solid trunk collider even on
-            // imported maps whose coarse solids were replaced by a collision_mesh
-            // (Issue #84). Existing maps that already author explicit trunk solids
-            // within 0.8 m are untouched.
-            if name == "fir" {
+            // Ensure every placed tree species (`fir`, `pine`, `birch`) has a solid
+            // trunk collider while keeping soft foliage (`shrub`, `hedge`, `grass`,
+            // `tall_grass`, `fern`, `ground_cover`) passable (Issues #84, #26).
+            if matches!(name, "fir" | "pine" | "birch") {
                 let has_trunk = range.0.iter().any(|s| {
                     let d = s.pose.translation - t.translation;
                     s.name == "trunk" && (d.x * d.x + d.z * d.z) < 0.64
@@ -798,7 +803,12 @@ impl MapFile {
                 if !has_trunk {
                     let xz = t.scale.x.max(t.scale.z).clamp(0.4, 3.0);
                     let h = (4.2 * t.scale.y.clamp(0.4, 3.0)).clamp(2.4, 10.0);
-                    let w = (0.34 * xz).clamp(0.24, 0.85);
+                    let trunk_ratio = match name {
+                        "birch" => 0.24,
+                        "pine" => 0.40,
+                        _ => 0.34,
+                    };
+                    let w = (trunk_ratio * xz).clamp(0.20, 0.90);
                     let size = Vec3::new(w, h, w);
                     let pose = Transform {
                         translation: t.translation + Vec3::Y * (h * 0.5),
@@ -1222,6 +1232,46 @@ mod tests {
             p.walk(&world, bevy::prelude::Vec2::NEG_Y, false, crate::net::DT);
         }
         assert!(p.feet.z < -4.0, "shrub should remain passable: {:?}", p.feet);
+    }
+
+    #[test]
+    fn foliage_library_separates_solid_tree_trunks_from_passable_soft_foliage_and_concealment_heights() {
+        let mut map = fixture(Level::Castle);
+        map.solids = vec![SolidData {
+            name: "ground".into(),
+            pos: [0., -0.5, 0.],
+            rot: [0., 0., 0., 1.],
+            size: [60., 1., 60.],
+            color: 0x667755,
+            collision_only: false,
+        }];
+        map.collision_mesh = None;
+        map.terrain = None;
+        map.scenery = [
+            ("pine", [-6., 0., -4.]),
+            ("birch", [-2., 0., -4.]),
+            ("hedge", [2., 0., -4.]),
+            ("tall_grass", [5., 0., -4.]),
+            ("fern", [8., 0., -4.]),
+            ("ground_cover", [11., 0., -4.]),
+        ]
+        .into_iter()
+        .map(|(name, pos)| SceneryData {
+            name: name.into(),
+            pos,
+            rot: [0., 0., 0., 1.],
+            scale: [1., 1., 1.],
+        })
+        .collect();
+        let world = map.to_range(Level::Castle).expect("all foliage species validate");
+        // Only the 2 tree species (pine, birch) synthesize solid trunks; soft foliage stays passable.
+        assert_eq!(world.0.iter().filter(|s| s.name == "trunk").count(), 2);
+        // Concealment heights cover standing/crouched/prone tiers cleanly.
+        assert!(crate::sim::foliage_concealment_height("pine") > 3.0);
+        assert!(crate::sim::foliage_concealment_height("hedge") >= 1.25);
+        assert!(crate::sim::foliage_concealment_height("tall_grass") >= 0.68);
+        assert!(crate::sim::foliage_concealment_height("fern") >= 0.68);
+        assert!(crate::sim::foliage_concealment_height("ground_cover") > 0.0);
     }
 
     #[test]
