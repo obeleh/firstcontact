@@ -256,6 +256,7 @@ fn map_file_name(level: Level) -> &'static str {
     match level {
         Level::Range => "range",
         Level::Embassy => "embassy",
+        Level::Castle => "castle",
     }
 }
 
@@ -532,6 +533,7 @@ fn respawn_site(
     let sites: &[_] = match map.3 {
         Level::Range => &RANGE_STARTS,
         Level::Embassy => &EMBASSY_STARTS,
+        Level::Castle => &[],
     };
     let mut available: Vec<_> = sites
         .iter()
@@ -552,6 +554,7 @@ fn respawn_site(
         let center = match map.3 {
             Level::Embassy => vec2(0., -14.),
             Level::Range => vec2(0., -47.5),
+            Level::Castle => vec2(0., 0.),
         };
         let origin = eye.xz();
         let mirror = center * 2. - origin;

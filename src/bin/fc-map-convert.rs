@@ -30,7 +30,7 @@ OPTIONS:
     -o, --output <PATH>          Destination .map.json file path
         --mission <PATH>         Optional GR1 .mis companion file for spawn zones
         --textures-out <DIR>     Decode companion GR1 .rsb textures to RGBA .png files in DIR
-        --id <range|embassy>     Override target First Contact level id
+        --id <range|embassy|castle> Override target First Contact level id
         --scale <FLOAT>          Uniform coordinate scale multiplier (default: 1.0)
         --yaw-offset-deg <FLOAT> Rotate map around Y axis in degrees (default: 0.0)
         --force                  Allow overwriting an existing --output file

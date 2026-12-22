@@ -45,6 +45,7 @@ pub enum Level {
     #[default]
     Range,
     Embassy,
+    Castle,
 }
 
 impl Level {

@@ -23,9 +23,10 @@ fn main() -> std::io::Result<()> {
         let level = match args.get(i + 1).map(String::as_str) {
             Some("embassy") => sim::Level::Embassy,
             Some("range") => sim::Level::Range,
+            Some("castle") => sim::Level::Castle,
             _ => {
                 return Err(std::io::Error::other(
-                    "expected --map range or --map embassy",
+                    "expected --map range, --map embassy, or --map castle",
                 ));
             }
         };
@@ -54,6 +55,7 @@ fn main() -> std::io::Result<()> {
                 match level {
                     sim::Level::Range => "range",
                     sim::Level::Embassy => "embassy",
+                    sim::Level::Castle => "castle",
                 }
             ))
         })?;

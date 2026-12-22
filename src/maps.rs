@@ -188,6 +188,7 @@ pub fn id(level: Level) -> &'static str {
     match level {
         Level::Range => "range",
         Level::Embassy => "embassy",
+        Level::Castle => "castle",
     }
 }
 
@@ -514,6 +515,10 @@ fn cell(level: Level) -> &'static OnceLock<Cached> {
             static CELL: OnceLock<Cached> = OnceLock::new();
             &CELL
         }
+        Level::Castle => {
+            static CELL: OnceLock<Cached> = OnceLock::new();
+            &CELL
+        }
     }
 }
 
@@ -603,6 +608,7 @@ pub(crate) fn fixture(level: Level) -> MapFile {
     let source = match level {
         Level::Range => include_bytes!("../assets/maps/range.map.json").as_slice(),
         Level::Embassy => include_bytes!("../assets/maps/embassy.map.json").as_slice(),
+        Level::Castle => include_bytes!("../assets/maps/castle.map.json").as_slice(),
     };
     serde_json::from_slice(source).expect("bundled map fixture")
 }

@@ -130,8 +130,9 @@ pub fn parse_level(s: &str) -> Result<Level, String> {
     match s.to_ascii_lowercase().as_str() {
         "range" => Ok(Level::Range),
         "embassy" => Ok(Level::Embassy),
+        "castle" => Ok(Level::Castle),
         other => Err(format!(
-            "unsupported map id '{other}' (expected 'range' or 'embassy')"
+            "unsupported map id '{other}' (expected 'range', 'embassy', or 'castle')"
         )),
     }
 }
