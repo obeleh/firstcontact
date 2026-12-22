@@ -37,6 +37,8 @@ mod sky;
 mod surfaces;
 #[path = "scoreboard.rs"]
 mod scoreboard;
+#[path = "server_controls.rs"]
+mod server_controls;
 #[path = "settings.rs"]
 mod settings;
 use bevy::{
@@ -390,6 +392,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
         .init_resource::<foliage::ProcessedFoliage>()
         .init_resource::<surfaces::SurfaceMaps>()
         .init_resource::<match_lobby::MatchLobby>()
+        .init_resource::<server_controls::ServerControls>()
         .init_resource::<settings::Settings>()
         .add_plugins(
             DefaultPlugins
@@ -424,6 +427,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
                 scoreboard::setup,
                 match_hud::setup,
                 match_lobby::setup,
+                server_controls::setup,
                 kit::setup_bands,
             ),
         )
@@ -464,6 +468,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
                     scoreboard::update,
                     match_hud::update,
                     match_lobby::update,
+                    server_controls::update,
                     kit::team_bands,
                 ),
             ),
@@ -595,7 +600,7 @@ fn input(
     mut p: ResMut<Player>,
     mut c: ResMut<Controls>,
     mut nvg: ResMut<night_vision::NightVision>,
-    match_lobby: Res<match_lobby::MatchLobby>,
+    overlays: (Res<match_lobby::MatchLobby>, Res<server_controls::ServerControls>),
 ) {
     use KeyCode::*;
     if c.feedback {
@@ -699,7 +704,7 @@ fn input(
         return;
     }
     keyboard.clear();
-    if !window.focused || keys.just_pressed(Escape) || match_lobby.open {
+    if !window.focused || keys.just_pressed(Escape) || overlays.0.open || overlays.1.open {
         cursor.visible = true;
         cursor.grab_mode = CursorGrabMode::None;
         c.active = false;
