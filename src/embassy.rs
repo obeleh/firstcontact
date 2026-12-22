@@ -11,6 +11,7 @@
 use crate::sim::Range;
 use bevy::prelude::*;
 
+#[cfg(test)]
 pub const SIDE_ENTRIES: [(f32, f32); 2] = [(-1., -27.5), (1., -23.8)];
 
 /// Default-yaw player spawns face −Z (north). Each spawn sits in a
@@ -62,6 +63,7 @@ mod baseline_colors {
     pub(super) const CAR_CHARCOAL: u32 = 0x24282a; // sedan body (keyed to metal palette)
     pub(super) const MUNI_GREEN: u32 = 0x3a4a30; // municipal paint (phone booth, benches)
 }
+#[cfg(test)]
 fn side_fences() -> impl Iterator<Item = (f32, f32, f32)> {
     SIDE_ENTRIES.into_iter().flat_map(|(side, z)| {
         [(-45., z - 1.3), (z + 1.3, -10.)].map(|(a, b)| (side * 20., (a + b) * 0.5, b - a))
@@ -413,7 +415,7 @@ pub fn layout() -> Range {
     );
 
     // =========================================================
-    //  Compound perimeter — stone base + iron fence (decorative)
+    //  Compound perimeter — stone base + iron fence
     // =========================================================
     // South wall with a central 4 m vehicle/pedestrian gate.
     map.block(
@@ -444,6 +446,31 @@ pub fn layout() -> Range {
         vec3(17.0, 1.2, 0.4),
         STONE_W,
     );
+    // Use individual metal solids so shots can hit the iron and pass
+    // through the gaps between pickets.
+    let fence_lengths = [
+        (-12.0, -10.0, 16.0, true),
+        (12.0, -10.0, 16.0, true),
+        (-11.5, -45.0, 17.0, true),
+        (11.5, -45.0, 17.0, true),
+    ];
+    for (cx, cz, len, axis_x) in fence_lengths
+        .into_iter()
+        .chain(side_fences().map(|(x, z, l)| (x, z, l, false)))
+    {
+        let (sx, sz) = if axis_x { (len, 0.08) } else { (0.08, len) };
+        map.block("metal", vec3(cx, 1.98, cz), vec3(sx, 0.08, sz), METAL);
+        let count = (len / 0.4) as i32;
+        for i in 0..count {
+            let offset = ((i as f32 + 0.5) / count as f32 - 0.5) * len;
+            let (x, z) = if axis_x {
+                (cx + offset, cz)
+            } else {
+                (cx, cz + offset)
+            };
+            map.block("metal", vec3(x, 1.58, z), vec3(0.045, 0.8, 0.045), METAL);
+        }
+    }
     // Four tall corner piers (raise the silhouette to 2 m).
     for (cx, cz) in [(-20.0, -10.0), (-20.0, -45.0), (20.0, -10.0), (20.0, -45.0)] {
         map.block("stone", vec3(cx, 1.1, cz), vec3(0.7, 2.2, 0.7), STONE);
@@ -1105,6 +1132,17 @@ pub fn layout() -> Range {
     map
 }
 
+#[test]
+fn compound_fence_stops_shots_on_iron_but_leaves_gaps() {
+    let map = layout();
+    for (x, y) in [(-12.2, 1.58), (-12., 1.98)] {
+        let hit = map.ray(vec3(x, y, -9.), Vec3::NEG_Z, 2.).unwrap();
+        assert_eq!(hit.name, "metal");
+        assert!((hit.point.z + 10.).abs() <= 0.05);
+    }
+    assert!(map.ray(vec3(-12., 1.58, -9.), Vec3::NEG_Z, 2.).is_none());
+}
+
 // The shrub asset is a strip spanning x = -2.45 to 0.13 m from its origin.
 #[cfg(test)]
 fn planter_shrub(center: Vec3, scale: f32, yaw: f32) -> Transform {
@@ -1412,50 +1450,6 @@ pub fn decorate(
         );
     }
 
-    // =========================================================
-    //  Compound iron fence running along the perimeter wall tops
-    // =========================================================
-    // Railing top bar and pickets. Batched across many spawns.
-    let fence_lengths = [
-        // (centre-x, z, length, axis_is_x)
-        (-12.0, -10.0, 16.0, true),
-        (12.0, -10.0, 16.0, true),
-        (-11.5, -45.0, 17.0, true),
-        (11.5, -45.0, 17.0, true),
-    ];
-    for (cx, cz, len, axis_x) in fence_lengths
-        .into_iter()
-        .chain(side_fences().map(|(x, z, l)| (x, z, l, false)))
-    {
-        // Top rail.
-        let (sx, sz) = if axis_x { (len, 0.08) } else { (0.08, len) };
-        spawn(
-            commands,
-            &cube,
-            &iron,
-            vec3(cx, 1.98, cz),
-            vec3(sx, 0.08, sz),
-            Quat::IDENTITY,
-        );
-        // Pickets every 0.4 m.
-        let count = (len / 0.4) as i32;
-        for i in 0..count {
-            let t = (i as f32 + 0.5) / count as f32 - 0.5;
-            let (px, pz) = if axis_x {
-                (cx + t * len, cz)
-            } else {
-                (cx, cz + t * len)
-            };
-            spawn(
-                commands,
-                &cube,
-                &iron,
-                vec3(px, 1.58, pz),
-                vec3(0.045, 0.8, 0.045),
-                Quat::IDENTITY,
-            );
-        }
-    }
     // Decorative finials on the four corner piers.
     for (cx, cz) in [(-20.0, -10.0), (-20.0, -45.0), (20.0, -10.0), (20.0, -45.0)] {
         spawn(
