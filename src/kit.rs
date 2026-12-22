@@ -1,4 +1,5 @@
 use super::*;
+use crate::injury::{self, Rig};
 
 pub fn model(assets: &AssetServer, name: &str) -> SceneRoot {
     SceneRoot(assets.load(GltfAssetLabel::Scene(0).from_asset(format!("kit/{name}.glb"))))
@@ -82,8 +83,6 @@ pub fn animate(
 pub struct Remote {
     id: u64,
     height: f32,
-    stride: f32,
-    movement: Vec3,
 }
 #[derive(Component)]
 pub enum Joint {
@@ -155,7 +154,7 @@ pub fn remotes(
     let Some(link) = link else { return };
     let blend = 1. - (-time.delta_secs() * 20.).exp();
     for (entity, mut actor, mut root, children) in &mut existing {
-        let Some(pose) = link.others.iter().find(|p| p.id == actor.id) else {
+        let Some(pose) = link.others.iter().find(|p| p.id == actor.id && p.alive) else {
             commands.entity(entity).despawn();
             continue;
         };
@@ -163,68 +162,15 @@ pub fn remotes(
         root.translation += delta;
         root.rotation = root.rotation.slerp(Quat::from_rotation_y(pose.yaw), blend);
         actor.height += (pose.height - actor.height) * blend;
-        let local = root.rotation.inverse() * delta;
-        let distance = local.xz().length();
-        actor.stride += distance * 4.8;
-        let velocity = local / time.delta_secs().max(0.001);
-        actor.movement = actor
-            .movement
-            .lerp(velocity.clamp_length_max(3.) / 3., blend);
-        let crouch = ((1.75 - actor.height) / 0.5).clamp(0., 1.);
-        let prone = smooth((1.25 - actor.height) / 0.57);
-        let hip = 0.855 - 0.33 * crouch - 0.335 * prone;
-        let lean = 0.08 + 0.38 * crouch + 0.98 * prone;
-        let shift = pose.lean * 0.24;
-        let pelvis = vec3(shift, hip, 0.);
-        let roll = Quat::from_rotation_z(-1.16 * pose.lean);
-        let torso = roll * Quat::from_rotation_x(-lean);
+        let rig = Rig::new(actor.height, pose.lean, 0.);
+        let movement = (root.rotation.inverse() * pose.speed).clamp_length_max(3.) / 3.;
         for child in children.iter() {
-            let Ok((joint, mut transform)) = joints.get_mut(child) else {
-                continue;
-            };
-            let side = match *joint {
-                Joint::Arms => {
-                    // Follow the shoulder while keeping the rifle level under torso lean.
-                    let pivot = vec3(0., 0.446, -0.015);
-                    transform.translation = pelvis + torso * pivot - roll * pivot;
-                    transform.rotation = roll;
-                    continue;
-                }
-                Joint::Chest => {
-                    *transform = Transform::from_translation(pelvis).with_rotation(torso);
-                    continue;
-                }
-                Joint::Thigh(s) | Joint::Shin(s) => s,
-            };
-            let phase = actor.stride.sin() * side;
-            let lift = (actor.stride.cos() * side).max(0.) * actor.movement.length();
-            let start = pelvis + Vec3::X * side * 0.103;
-            let foot = vec3(
-                side * (0.14 + 0.08 * prone),
-                0.066 + lift * 0.11,
-                0.72 * prone,
-            ) + actor.movement * phase * 0.205;
-            // Bend each knee toward the front of the body while preserving leg length.
-            let line = foot - start;
-            let bend = Vec3::NEG_Z
-                .lerp(Vec3::NEG_Y, prone)
-                .reject_from_normalized(line.normalize())
-                .normalize_or_zero();
-            let knee = start.lerp(foot, 0.5)
-                + bend
-                    * (0.4f32.powi(2) - line.length_squared() * 0.25)
-                        .max(0.)
-                        .sqrt();
-            let (a, b) = if matches!(joint, Joint::Thigh(_)) {
-                (start, knee)
-            } else {
-                (knee, foot)
-            };
-            *transform = Transform::from_translation(a)
-                .with_rotation(Quat::from_rotation_arc(Vec3::NEG_Y, (b - a).normalize()));
+            if let Ok((joint, mut transform)) = joints.get_mut(child) {
+                *transform = joint.pose(&rig, pose.stride, movement);
+            }
         }
     }
-    for pose in &link.others {
+    for pose in link.others.iter().filter(|p| p.alive) {
         if existing.iter().any(|(_, actor, _, _)| actor.id == pose.id) {
             continue;
         }
@@ -233,13 +179,89 @@ pub fn remotes(
                 Remote {
                     id: pose.id,
                     height: pose.height,
-                    stride: 0.,
-                    movement: Vec3::ZERO,
                 },
                 Transform::from_translation(pose.feet)
                     .with_rotation(Quat::from_rotation_y(pose.yaw)),
                 Visibility::default(),
             ))
             .with_children(|body| soldier(body, &assets));
+    }
+}
+
+impl Joint {
+    fn pose(&self, rig: &Rig, stride: f32, movement: Vec3) -> Transform {
+        match *self {
+            Self::Chest => rig.chest,
+            Self::Arms => rig.arms,
+            Self::Thigh(side) | Self::Shin(side) => {
+                let [start, knee, foot] = rig.leg(side, stride, movement);
+                let (a, b) = if matches!(self, Self::Thigh(_)) {
+                    (start, knee)
+                } else {
+                    (knee, foot)
+                };
+                Transform::from_translation(a)
+                    .with_rotation(Quat::from_rotation_arc(Vec3::NEG_Y, (b - a).normalize()))
+            }
+        }
+    }
+}
+
+#[derive(Component)]
+pub struct Dummy {
+    index: usize,
+    hits: u8,
+    elapsed: f32,
+}
+impl Dummy {
+    pub fn new(index: usize) -> Self {
+        Self {
+            index,
+            hits: 0,
+            elapsed: 1.,
+        }
+    }
+}
+
+pub fn react(
+    map: Res<Range>,
+    time: Res<Time>,
+    mut figures: Query<(&mut Dummy, &mut Transform, &Children)>,
+    mut joints: Query<(&Joint, &mut Transform), Without<Dummy>>,
+) {
+    for (mut dummy, mut root, children) in &mut figures {
+        let health = map.2[dummy.index];
+        if dummy.hits != health.hits {
+            dummy.hits = health.hits;
+            dummy.elapsed = 0.;
+        }
+        let dt = time.delta_secs();
+        dummy.elapsed += dt;
+        let fall = if health.hp == 0 {
+            smooth(dummy.elapsed / 0.55)
+        } else {
+            0.
+        };
+        let flinch = if health.hits > 0 {
+            0.11 * (dummy.elapsed * 19.).sin() * (-dummy.elapsed * 8.).exp()
+        } else {
+            0.
+        };
+        *root = injury::station(dummy.index);
+        root.rotate_local_x(1.57 * fall + flinch);
+        root.translation.y += 0.19 * fall;
+        let rig = Rig::dummy(health);
+        let blend = if health.hits == 0 {
+            1.
+        } else {
+            1. - (-dt * 17.).exp()
+        };
+        for child in children.iter() {
+            if let Ok((joint, mut pose)) = joints.get_mut(child) {
+                let goal = joint.pose(&rig, 0., Vec3::ZERO);
+                pose.translation = pose.translation.lerp(goal.translation, blend);
+                pose.rotation = pose.rotation.slerp(goal.rotation, blend);
+            }
+        }
     }
 }

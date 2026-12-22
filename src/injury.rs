@@ -1,0 +1,447 @@
+use crate::sim::{Player, Range, Shot};
+use avian3d::prelude::Collider;
+use bevy::prelude::*;
+use serde::{Deserialize, Serialize};
+
+pub const STATIONS: [(f32, f32); 4] = [(15., -9.), (30., -9.3), (50., -9.5), (70., -10.8)];
+
+pub fn station(i: usize) -> Transform {
+    let (distance, x) = STATIONS[i];
+    Transform::from_xyz(x, 0., -(distance * distance - x * x).sqrt())
+        .looking_at(Vec3::ZERO, Vec3::Y)
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+pub enum Region {
+    Head,
+    Chest,
+    Abdomen,
+    Pelvis,
+    UpperArm,
+    Forearm,
+    Thigh,
+    Shin,
+}
+impl Region {
+    #[cfg(feature = "client")]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Head => "Head",
+            Self::Chest => "Chest",
+            Self::Abdomen => "Abdomen",
+            Self::Pelvis => "Pelvis",
+            Self::UpperArm => "Upper arm",
+            Self::Forearm => "Forearm",
+            Self::Thigh => "Thigh",
+            Self::Shin => "Lower leg",
+        }
+    }
+    pub fn damage(self) -> u8 {
+        match self {
+            Self::Head => 100,
+            Self::Chest => 85,
+            Self::Abdomen => 60,
+            Self::Pelvis => 55,
+            Self::UpperArm => 28,
+            Self::Forearm => 20,
+            Self::Thigh => 40,
+            Self::Shin => 30,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct Health {
+    pub hp: u8,
+    pub hits: u8,
+    pub last: Option<Region>,
+    pub arms: u8,
+    pub legs: u8,
+}
+impl Default for Health {
+    fn default() -> Self {
+        Self {
+            hp: 100,
+            hits: 0,
+            last: None,
+            arms: 0,
+            legs: 0,
+        }
+    }
+}
+impl Health {
+    pub fn wound(&mut self, region: Region) {
+        if self.hp == 0 {
+            return;
+        }
+        self.hp = self.hp.saturating_sub(region.damage());
+        self.hits += 1;
+        self.last = Some(region);
+        match region {
+            Region::UpperArm | Region::Forearm => self.arms += 1,
+            Region::Thigh | Region::Shin | Region::Pelvis => self.legs += 1,
+            _ => {}
+        }
+    }
+    pub fn pace(self) -> f32 {
+        match self.legs {
+            0 => 1.,
+            1 => 0.56,
+            _ => 0.32,
+        }
+    }
+    pub fn steadiness(self) -> f32 {
+        match self.arms {
+            0 => 1.,
+            1 => 0.58,
+            _ => 0.36,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct Strike {
+    pub region: Region,
+    pub damage: u8,
+    pub remaining: u8,
+    pub count: u8,
+}
+
+// Local joint transforms are shared by the rendered figure and the hit volumes.
+pub struct Rig {
+    pub chest: Transform,
+    pub arms: Transform,
+    pub prone: f32,
+}
+impl Rig {
+    pub fn new(height: f32, lean: f32, drop: f32) -> Self {
+        let crouch = ((1.75 - height) / 0.5).clamp(0., 1.);
+        let t = ((1.25 - height) / 0.57).clamp(0., 1.);
+        let prone = t * t * (3. - 2. * t);
+        let pelvis = vec3(lean * 0.24, 0.855 - 0.33 * crouch - 0.335 * prone, 0.);
+        let roll = Quat::from_rotation_z(-1.16 * lean);
+        let torso = roll * Quat::from_rotation_x(-0.08 - 0.38 * crouch - 0.98 * prone);
+        let pivot = vec3(0., 0.446, -0.015);
+        let rotation = roll * Quat::from_rotation_x(-drop);
+        Self {
+            chest: Transform::from_translation(pelvis).with_rotation(torso),
+            arms: Transform::from_translation(pelvis + torso * pivot - rotation * pivot)
+                .with_rotation(rotation),
+            prone,
+        }
+    }
+    pub fn dummy(h: Health) -> Self {
+        Self::new(
+            if h.legs > 0 { 1.25 } else { 1.75 },
+            0.,
+            0.42 * h.arms.min(2) as f32,
+        )
+    }
+    pub fn leg(&self, side: f32, stride: f32, movement: Vec3) -> [Vec3; 3] {
+        let start = self.chest.translation + Vec3::X * side * 0.103;
+        let lift = (stride.cos() * side).max(0.) * movement.length();
+        let foot = vec3(
+            side * (0.14 + 0.08 * self.prone),
+            0.066 + lift * 0.11,
+            0.72 * self.prone,
+        ) + movement * stride.sin() * side * 0.205;
+        let line = foot - start;
+        let bend = Vec3::NEG_Z
+            .lerp(Vec3::NEG_Y, self.prone)
+            .reject_from_normalized(line.normalize())
+            .normalize_or_zero();
+        let knee = start.lerp(foot, 0.5)
+            + bend
+                * (0.4f32.powi(2) - line.length_squared() * 0.25)
+                    .max(0.)
+                    .sqrt();
+        [start, knee, foot]
+    }
+}
+
+pub struct Body {
+    root: Transform,
+    rig: Rig,
+    stride: f32,
+    movement: Vec3,
+}
+impl Body {
+    pub fn player(p: &Player) -> Self {
+        let yaw = Quat::from_rotation_y(p.yaw);
+        Self {
+            root: Transform::from_translation(p.feet).with_rotation(yaw),
+            rig: Rig::new(p.height, p.lean, 0.),
+            stride: p.stride,
+            movement: (yaw.inverse() * p.speed).clamp_length_max(3.) / 3.,
+        }
+    }
+    fn cast(&self, origin: Vec3, dir: Vec3, mut limit: f32) -> Option<(f32, Region)> {
+        let inv = self.root.rotation.inverse();
+        let start = inv * (origin - self.root.translation);
+        let ray = inv * dir;
+        if (start + ray * (-start.dot(ray)).clamp(0., limit)).length_squared() > 4. {
+            return None;
+        }
+        let mut region = None;
+        let mut test = |part: Region, a: Vec3, b: Vec3, r: f32| {
+            let axis = b - a;
+            let shape = Collider::capsule(r, axis.length());
+            let orientation = Quat::from_rotation_arc(Vec3::Y, axis.normalize());
+            if let Some((distance, _)) =
+                shape.cast_ray(a.lerp(b, 0.5), orientation, start, ray, limit, true)
+            {
+                if distance < limit {
+                    limit = distance;
+                    region = Some(part);
+                }
+            }
+        };
+        let chest = |x, y, z| self.rig.chest.transform_point(vec3(x, y, z));
+        let arm = |x, y, z| self.rig.arms.transform_point(vec3(x, y, z));
+        test(
+            Region::Head,
+            chest(0., 0.60, -0.035),
+            chest(0., 0.719, -0.03),
+            0.105,
+        );
+        test(
+            Region::Chest,
+            chest(-0.066, 0.36, 0.),
+            chest(0.066, 0.36, 0.),
+            0.138,
+        );
+        test(
+            Region::Abdomen,
+            chest(-0.064, 0.182, 0.),
+            chest(0.064, 0.182, 0.),
+            0.113,
+        );
+        test(
+            Region::Pelvis,
+            chest(-0.071, 0.02, 0.),
+            chest(0.071, 0.02, 0.),
+            0.105,
+        );
+        for side in [-1., 1.] {
+            let elbow = arm(side * 0.238, 0.214, -0.21);
+            let hand = if side < 0. {
+                arm(0.123, 0.434, -0.515)
+            } else {
+                arm(0.123, 0.386, -0.264)
+            };
+            test(
+                Region::UpperArm,
+                arm(side * 0.208, 0.446, -0.015),
+                elbow,
+                0.074,
+            );
+            test(Region::Forearm, elbow, hand, 0.061);
+            let [hip, knee, foot] = self.rig.leg(side, self.stride, self.movement);
+            test(Region::Thigh, hip, knee, 0.083);
+            test(Region::Shin, knee, foot, 0.068);
+        }
+        region.map(|part| (limit, part))
+    }
+}
+
+// The muzzle path stops at the first solid. Only one body can take damage per shot.
+pub fn resolve<'a>(
+    map: &'a mut Range,
+    shot: &mut Shot,
+    players: impl Iterator<Item = (Body, &'a mut Health)>,
+) {
+    let mut nearest = None;
+    let mut best = f32::INFINITY;
+    let dummies = map.2.iter_mut().enumerate().map(|(i, h)| {
+        (
+            Body {
+                root: station(i),
+                rig: Rig::dummy(*h),
+                stride: 0.,
+                movement: Vec3::ZERO,
+            },
+            h,
+        )
+    });
+    let bodies: Vec<_> = players.chain(dummies).filter(|(_, h)| h.hp > 0).collect();
+    // Converge the bore on the nearest visible body, not the scenery behind it.
+    // Recheck the new path for cover that the sights can see over.
+    let sight = (shot.aim - shot.eye).normalize_or_zero();
+    let mut range = shot.aim.distance(shot.eye);
+    for (body, _) in &bodies {
+        if let Some((distance, _)) = body.cast(shot.eye, sight, range) {
+            range = distance;
+        }
+    }
+    if range < shot.aim.distance(shot.eye) && !shot.hit.is_some_and(|h| h.point == shot.muzzle) {
+        shot.aim = shot.eye + sight * range;
+        let dir = (shot.aim - shot.muzzle).normalize_or_zero();
+        if dir.dot(sight) > 0. {
+            shot.end = shot.muzzle + dir * 250.;
+            shot.hit = Range::ray_solids(&map.0, shot.muzzle, dir, 250.);
+        }
+    }
+    let end = shot.hit.map_or(shot.end, |h| h.point);
+    for (body, health) in bodies {
+        let mut travel = 0.;
+        for (start, stop) in [(shot.eye, shot.muzzle), (shot.muzzle, end)] {
+            let length = start.distance(stop);
+            if length > 0.0001 && travel < best {
+                let ray = (stop - start) / length;
+                if let Some((d, region)) = body.cast(start, ray, length.min(best - travel)) {
+                    best = travel + d;
+                    nearest = Some((health, region, start + ray * d));
+                    break;
+                }
+            }
+            travel += length;
+        }
+    }
+    if let Some((health, region, point)) = nearest {
+        let previous = health.hp;
+        health.wound(region);
+        shot.hit = None;
+        shot.end = point;
+        shot.strike = Some(Strike {
+            region,
+            damage: previous - health.hp,
+            remaining: health.hp,
+            count: health.hits,
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{net::Input, sim::MUZZLE};
+
+    fn shoot(map: &mut Range, origin: Vec3, point: Vec3) -> Shot {
+        let rot = Quat::from_rotation_arc(Vec3::NEG_Z, (point - origin).normalize());
+        let mut shot = map.shoot(origin, rot, MUZZLE);
+        resolve(map, &mut shot, std::iter::empty());
+        shot
+    }
+    #[test]
+    fn station_headshots_and_reset() {
+        let mut map = Range::layout();
+        for i in 0..4 {
+            let head = station(i).transform_point(vec3(0., 1.53, -0.08));
+            let hit = shoot(&mut map, Player::default().eye(), head);
+            assert_eq!(
+                hit.strike.map(|s| s.region),
+                Some(Region::Head),
+                "station {i} {:?}",
+                hit.hit
+            );
+            assert_eq!(map.2[i].hp, 0);
+            assert!(
+                shoot(&mut map, Player::default().eye(), head)
+                    .strike
+                    .is_none()
+            );
+        }
+        map.2 = default();
+        assert_eq!(map.2[0].hp, 100);
+    }
+    #[test]
+    fn arm_and_leg_change_dummy_pose_and_hits_accumulate() {
+        let mut map = Range::layout();
+        let root = station(0);
+        let origin = root.transform_point(vec3(0., 1.4, -3.));
+        for (i, (point, region, hp)) in [
+            (vec3(-0.233, 1.19, -0.15), Region::UpperArm, 72),
+            (vec3(0.115, 0.64, -0.03), Region::Thigh, 32),
+            (vec3(0., 1.10, -0.30), Region::Head, 0),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let result = shoot(&mut map, origin, root.transform_point(point))
+                .strike
+                .unwrap();
+            assert_eq!(
+                (result.region, result.remaining, result.count),
+                (region, hp, i as u8 + 1)
+            );
+        }
+    }
+    #[test]
+    fn torso_and_limbs_use_separate_volumes() {
+        let body = Body::player(&Player::default());
+        // From behind, clear of the arms and rifle.
+        for (x, y, region) in [
+            (0., 1.54, Region::Head),
+            (0., 1.23, Region::Chest),
+            (0., 1.03, Region::Abdomen),
+            (0., 0.87, Region::Pelvis),
+            (0.23, 1.22, Region::UpperArm),
+            (0.12, 0.64, Region::Thigh),
+            (0.14, 0.23, Region::Shin),
+        ] {
+            assert_eq!(
+                body.cast(vec3(x, y, 3.), Vec3::NEG_Z, 5.).map(|h| h.1),
+                Some(region)
+            );
+        }
+        assert_eq!(
+            body.cast(vec3(0., 1.2, -3.), Vec3::Z, 5.).map(|h| h.1),
+            Some(Region::Forearm)
+        );
+    }
+    #[test]
+    fn injuries_affect_control_and_death_blocks_input() {
+        let map = Range::layout();
+        let mut p = Player::default();
+        let mut healthy = p.clone();
+        p.health.wound(Region::UpperArm);
+        p.health.wound(Region::Shin);
+        let input = Input {
+            movement: Vec2::NEG_Y,
+            aim: true,
+            ..default()
+        };
+        for _ in 0..12 {
+            input.apply(&mut p, &map);
+            input.apply(&mut healthy, &map);
+        }
+        assert!(p.speed.length() < healthy.speed.length() * 0.6);
+        assert!(p.ads < healthy.ads && p.rot() != healthy.rot());
+        p.health.wound(Region::Chest);
+        let feet = p.feet;
+        assert!(
+            Input {
+                fire: true,
+                ..input
+            }
+            .apply(&mut p, &map)
+            .is_none()
+        );
+        assert_eq!(p.feet, feet);
+        assert_eq!(p.ammo, 20);
+    }
+    #[test]
+    fn closest_body_wins_and_solid_cover_stops_shots() {
+        let mut map = Range::layout();
+        let mut near = Player {
+            feet: vec3(8., 0., -5.),
+            ..default()
+        };
+        let mut far = Player {
+            feet: vec3(8., 0., -7.),
+            ..default()
+        };
+        for (z, expected) in [(-2., 100), (-4.18, 15)] {
+            let mut shot = map.shoot(vec3(8., 1.2, z), Quat::IDENTITY, MUZZLE);
+            resolve(
+                &mut map,
+                &mut shot,
+                [&mut far, &mut near]
+                    .into_iter()
+                    .map(|p| (Body::player(p), &mut p.health)),
+            );
+            assert_eq!(near.health.hp, expected);
+            assert_eq!(far.health.hp, 100);
+        }
+    }
+}

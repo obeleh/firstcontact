@@ -1,3 +1,4 @@
+use crate::injury;
 #[path = "kit.rs"]
 mod kit;
 use crate::{net, sim};
@@ -37,6 +38,8 @@ struct Controls {
     aim: bool,
     fire: bool,
     held: bool,
+    respawn: bool,
+    hits: u32,
     semi: bool,
     reload_stage: usize,
     reload: bool,
@@ -67,7 +70,8 @@ fn crawl_audio(
         return;
     };
     let speed = p.speed.length();
-    let moving = controls.active && p.height < 1. && p.velocity == 0. && speed > 0.1;
+    let moving =
+        controls.active && p.health.hp > 0 && p.height < 1. && p.velocity == 0. && speed > 0.1;
     let target = if moving {
         0.78 * (speed / 0.85).min(1.)
     } else {
@@ -206,6 +210,7 @@ pub fn run(link: Option<net::Client>) {
                 display,
                 kit::animate,
                 kit::remotes,
+                kit::react,
                 scene::fps,
                 crawl_audio,
                 scene::concealment,
@@ -220,6 +225,7 @@ fn input(
     motion: Res<AccumulatedMouseMotion>,
     window: Single<&Window>,
     mut cursor: Single<&mut CursorOptions>,
+    mut map: ResMut<Range>,
     mut p: ResMut<Player>,
     mut c: ResMut<Controls>,
 ) {
@@ -256,7 +262,16 @@ fn input(
         }
         return;
     }
+    if !offline && p.health.hp == 0 {
+        c.respawn |= keys.just_pressed(Enter);
+        c.held = false;
+        c.fire = false;
+        c.stance = Stance::Standing;
+        c.movement = Vec2::ZERO;
+        return;
+    }
     if keys.just_pressed(KeyT) && offline {
+        map.2 = default();
         *p = default();
         *c = Controls {
             active: true,
@@ -312,8 +327,10 @@ fn simulate(
     if !c.active && link.is_none() {
         return;
     }
+    let was_alive = p.health.hp > 0;
     let previous_height = p.height;
     let input = net::Input {
+        respawn: std::mem::take(&mut c.respawn),
         seq: 0,
         movement: c.movement,
         yaw: p.yaw,
@@ -363,10 +380,22 @@ fn simulate(
         }
     } else {
         plate.translation = map.move_plate(c.elapsed);
-        if let Some(shot) = input.apply(&mut p, &map) {
+        if let Some(mut shot) = input.apply(&mut p, &map) {
+            injury::resolve(&mut map, &mut shot, std::iter::empty());
+            p.last = Some(shot);
             reports += 1;
             shots.push((shot, plate.translation.x, true));
         }
+    }
+    if !was_alive && p.health.hp > 0 {
+        c.hits = 0;
+        p.last = None;
+    }
+    if p.health.hp == 0 {
+        c.held = false;
+        c.aim = false;
+        c.sounds.clear();
+        p.flash = 0.;
     }
     let now = c.elapsed;
     // Crossings follow actual body movement, including delayed clearance under cover.
@@ -406,7 +435,7 @@ fn simulate(
     }
     let (stride, volume) = if p.height < 1.6 {
         (0.95, 0.24)
-    } else if p.jog && p.ads < 0.1 {
+    } else if p.jog && p.health.legs == 0 && p.ads < 0.1 {
         (1.84, 0.78)
     } else {
         (1.60, 0.52)
@@ -441,6 +470,9 @@ fn simulate(
         });
     }
     for (shot, plate_x, local) in shots {
+        if local && shot.strike.is_some() {
+            c.hits += 1;
+        }
         if !local {
             c.sounds.push(Sound::distant(
                 "shot.ogg",
@@ -525,9 +557,24 @@ fn display(
     } else {
         "AUTO"
     };
-    let result = p.last.map_or(String::new(), |s| match s.hit {
-        Some(h) => format!("{}  {:.2} m", h.name, s.eye.distance(h.point)),
-        None => "miss".into(),
+    let result = p.last.map_or(String::new(), |s| {
+        if let Some(hit) = s.strike {
+            return format!(
+                "{} -{} HP   hit {}   {}",
+                hit.region.label(),
+                hit.damage,
+                hit.count,
+                if hit.remaining == 0 {
+                    "DOWN".to_owned()
+                } else {
+                    format!("{} HP left", hit.remaining)
+                }
+            );
+        }
+        match s.hit {
+            Some(h) => format!("{}  {:.2} m", h.name, s.eye.distance(h.point)),
+            None => "miss".into(),
+        }
     });
     let stance = if p.height < 1. {
         "PRONE"
@@ -546,12 +593,34 @@ fn display(
         p.ammo,
         time.delta_secs() * 1000.
     );
+    hud.0.push_str(&format!(
+        "\n  Hits {}   HP {}   Taken {}  {} {}",
+        c.hits,
+        p.health.hp,
+        p.health.hits,
+        if p.health.arms > 0 {
+            "ARM • unsteady aim"
+        } else {
+            ""
+        },
+        if p.health.legs > 0 {
+            "Reduced mobility"
+        } else {
+            ""
+        }
+    ));
     if let Some(link) = link {
         hud.0 = hud.0.replace("T reset   ", "");
         if link.retrying() {
             hud.0 = " Reconnecting… ".into();
         } else if let Some(err) = &link.error {
             hud.0 = format!(" Disconnected ({err})  •  Press Enter to rejoin ");
+        } else if p.health.hp == 0 {
+            hud.0 = format!(
+                " DOWN   {}   {} hits taken   Enter to respawn ",
+                p.health.last.map_or("", |region| region.label()),
+                p.health.hits
+            );
         } else if link.id == 0 {
             hud.0 = " Joining range… ".into();
         } else {

@@ -1,5 +1,6 @@
 #[cfg(feature = "client")]
 mod client;
+mod injury;
 mod net;
 mod sim;
 fn main() -> std::io::Result<()> {

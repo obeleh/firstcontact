@@ -213,6 +213,26 @@ pub fn setup(
             }
         }
     }
+    // Knee-to-waist cover between the grass and the taller woodland bushes.
+    for side in [-1., 1.] {
+        for j in 0..24 {
+            let t = j as f32;
+            let x = if side < 0. { -10.8 } else { 17.6 };
+            let z = 4. - t * 4.4 + 1.4 * (t * 2.7).sin();
+            if side < 0. && (-26.0..-16.0).contains(&z) {
+                continue;
+            }
+            let mut shrub = commands.spawn((
+                SceneRoot(bush.clone()),
+                Transform::from_xyz(x + 0.6 * t.cos(), -0.02, z)
+                    .with_rotation(Quat::from_rotation_y(1.55 + 0.24 * t.sin()))
+                    .with_scale(Vec3::splat(0.48 + 0.09 * (t * 1.6).cos())),
+            ));
+            if side < 0. {
+                shrub.insert(Concealment::Plants);
+            }
+        }
+    }
     // Decorative firs stay beyond the playable boundary and inside the ground mesh.
     let distant = assets.load(GltfAssetLabel::Scene(1).from_asset("fir.glb"));
     let mut tree = |x: f32, z: f32, t: f32, size: f32| {
@@ -262,16 +282,14 @@ pub fn setup(
         );
     }
     // Distances measured from the default spawn. Keep the centre lanes clear.
-    let stations = [(15_f32, -9_f32), (30., -9.3), (50., -9.5), (70., -10.8)];
+    let stations = crate::injury::STATIONS;
     let mut labels = Vec::new();
     for (i, (distance, x)) in stations.into_iter().enumerate() {
-        let depth = (distance * distance - x * x).sqrt();
-        let pos = vec3(x, 0., -depth);
+        let root = crate::injury::station(i);
+        let pos = root.translation;
+        let depth = -pos.z;
         commands
-            .spawn((
-                Transform::from_translation(pos).looking_at(Vec3::ZERO, Vec3::Y),
-                Visibility::default(),
-            ))
+            .spawn((root, kit::Dummy::new(i), Visibility::default()))
             .with_children(|body| kit::soldier(body, &assets));
         labels.push((x, depth, Some(distance)));
         let towards = -pos.normalize();
@@ -287,6 +305,7 @@ pub fn setup(
                 for (model, side, forward, angle, size) in [
                     (&bush, -0.5, 0.86, 1.35, height),
                     (&fern, 0.18, 1.35, 2.1, 1.55),
+                    (&bush, 0.35, 0.86, 1.51, 0.50),
                     (&scrub, -0.8, 0.54, 2.6, 3.6 * height),
                     (&groundcover, -0.48, 1.8, 0.4, 3.3),
                     (&shrub, 0.22, -1.35, -0.3, 3.6),

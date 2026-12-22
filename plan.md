@@ -12,13 +12,20 @@ First Contact is a noncommercial game. Include noncommercial assets in the short
 
 ## Local playtest
 
+**3.4 body hits and injury effects · DONE** — Press H, look left at the 15 m dummy and select semi-auto with B. Shoot the upper arm, then the thigh, then the head. Watch the rifle drop, the stance buckle and the dummy fall. The HUD shows hit region, HP lost, target hit count and HP left. T resets all four dummies and the shooter offline. Dead dummies stop intercepting shots.
+
+The 100 HP scale is a first gameplay tuning pass. A head hit is lethal. Chest hits cost 85, abdomen 60, pelvis 55, thigh 40, lower leg 30, upper arm 28 and forearm 20. The closest region along the shot path takes the hit. No penetration, armor, bleeding or medical simulation is modeled.
+
+An arm injury introduces aim sway and reduces sight transition speed to 58%, then 36% on further hits. Leg or pelvis damage disables jumping and jogging, with speed reduced to 56% and then 32%. Injuries last until reset or respawn. Both connected clients observed the same 72 → 32 → 0 HP sequence on the local Linux server. An attempted shot while down was rejected, and Enter restored a fresh player. Rendered offline checks confirmed all three dummy reactions.
+
+
 **1.2 airborne movement** — Jumping preserves horizontal takeoff velocity until landing or collision. Aim stays free. A local Linux server test held strafe and turned 180° after takeoff. Forward speed remained 3.8 m/s across all 43 airborne snapshots, then ground steering resumed.
 
 **4.1 soldier detail** — The torso assembly has 77,084 triangles, including the scanned head. The carrier, harness and pockets follow the chest and hips. Upper sleeves, forearms, left and right cargo trousers and fitted knee guards use separate meshes. Inspect the face, wraparound glasses, helmet and collar at the 15 m station with H enabled. The four reference soldiers and remote players share this model. Facial animation is outside the current range test.
 
 **4.1 woodland** — Both sides of the range have a clearing and a second belt of firs beyond the walkable boundary. The 188 distant trees use an 8,788-triangle mesh that shares textures with the 70,406-triangle near mesh. Check both horizons and the view behind the barn.
 
-**4.1 concealment check** — At spawn, look left toward the barn. Try spotting the four stationary soldiers unaided, then through the sights. Press H to hide left-side undergrowth and reveal distance signs at 15, 30, 50 and 70 metres. Press H again to restore cover. The soldiers are visual references only, without AI or hit detection. Four shrub varieties and ferns share warmer sunlight, cooler shade and gradual distance haze.
+**4.1 concealment check** — At spawn, look left toward the barn. Try spotting the four stationary soldiers unaided, then through the sights. Press H to hide left-side undergrowth and reveal distance signs at 15, 30, 50 and 70 metres. Press H again to restore cover. The soldiers react to hits but have no AI. Knee-to-waist shrubs fill the space between ground cover and taller bushes. Four shrub varieties and ferns share warmer sunlight, cooler shade and gradual distance haze.
 
 **3.3 recoil and stance check** — With no mouse correction, the local server measured 0.17° of lasting rise after the first shot and 8.99° after a 20-round burst. Pausing resets the extra climb on the next shot. Calibration disables recoil. Z twice followed by Space twice triggered four distinct clothing sounds in the rendered client.
 
@@ -28,7 +35,7 @@ First Contact is a noncommercial game. Include noncommercial assets in the short
 
 **1.2 and 3.3 playtest update** — The HUD shows stance and FPS. Rendering requests unsynchronized presentation, with a 64 Hz simulation. Diagonal walking keeps 3.8 m/s forward speed and adds 2.28 m/s sideways. Revisit the resulting 17% diagonal speed increase after playtesting.
 
-`cargo test --locked --offline` passed 17 tests on Mac. Adding `--no-default-features` passed 15 tests on Linux. A live local server run confirmed forward and diagonal speed, crouch, prone, jump, peek and recoil recovery. Check cloud placement, lean feel and recoil strength in the latest build.
+`cargo test --locked --offline` passed 22 tests on Mac. Adding `--no-default-features` passed 20 tests on Linux. A live local server run confirmed forward and diagonal speed, crouch, prone, jump, peek and recoil recovery. Check cloud placement, lean feel and recoil strength in the latest build.
 
 Run `cargo run --locked --offline` from the project root on this Mac. Click once to capture the mouse. WASD moves, hold Shift to jog, hold Q/E to peek left/right, tap Z to lower one stance and Space to raise one stance or jump when fully standing, right mouse aims, hold left mouse for automatic fire, B toggles semi-auto, R reloads, C toggles between default recoil and calibration, F inspects collisions and shot data, T resets and Escape releases the mouse. Walk right to reach the wall and doorway.
 
@@ -114,7 +121,7 @@ cargo run --locked --no-default-features -- --server
 cargo run --locked -- --connect
 ```
 
-For LAN use, pass the server's LAN address and port after each flag. After a disconnect, press Enter to rejoin with a fresh session, then click to capture the mouse. Local hits are orange and other players’ hits are blue. Marks follow the plate while inspection retains the original hit coordinates. The server holds up to four slots. Online play disables the local reset shortcut. Remote players are simple visual avatars. They do not take damage. Launch without arguments for the offline range.
+For LAN use, pass the server's LAN address and port after each flag. After a disconnect, press Enter to rejoin with a fresh session, then click to capture the mouse. Local hits are orange and other players’ hits are blue. Marks follow the plate while inspection retains the original hit coordinates. The server holds up to four slots. Online play disables the local reset shortcut. The server resolves hits against other players and shared dummies. Enter respawns a downed player. Launch without arguments for the offline range.
 
 ### Verification on 22 December 2026
 

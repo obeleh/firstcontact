@@ -1,3 +1,4 @@
+use crate::injury::{self, Body, Health};
 use crate::sim::*;
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -78,6 +79,8 @@ impl Wire {
 #[derive(Clone, Copy, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct Input {
+    #[serde(default)]
+    pub respawn: bool,
     pub seq: u64,
     pub movement: Vec2,
     pub yaw: f32,
@@ -96,6 +99,9 @@ pub struct Input {
 }
 impl Input {
     pub fn apply(self, p: &mut Player, map: &Range) -> Option<Shot> {
+        if p.health.hp == 0 {
+            return None;
+        }
         p.yaw = self.yaw;
         p.pitch = self.pitch.clamp(-1.47, 1.47);
         p.prone = self.prone;
@@ -106,7 +112,8 @@ impl Input {
         }
         p.calibration = self.calibration;
         let zoom = if self.aim && p.reload <= 0. { 1. } else { 0. };
-        p.ads += (zoom - p.ads).clamp(-DT * 6., DT * 6.);
+        let step = DT * 6. * p.health.steadiness();
+        p.ads += (zoom - p.ads).clamp(-step, step);
         if self.jump && !self.duck && !self.prone {
             p.try_jump(map);
         }
@@ -126,6 +133,9 @@ pub struct Event {
 }
 #[derive(Serialize, Deserialize, Clone, Copy)]
 pub struct Pose {
+    pub stride: f32,
+    pub speed: Vec3,
+    pub alive: bool,
     pub id: u64,
     pub feet: Vec3,
     pub height: f32,
@@ -134,6 +144,7 @@ pub struct Pose {
 }
 #[derive(Serialize, Deserialize)]
 struct Snapshot {
+    targets: [Health; 4],
     tick: u64,
     id: u64,
     ack: u64,
@@ -170,13 +181,18 @@ impl Peer {
             }
             self.ack = cmd.seq;
             self.held = cmd;
-            if cmd.fire || cmd.reload || cmd.jump {
+            if cmd.fire || cmd.reload || cmd.jump || cmd.respawn {
                 break;
             }
         }
         if self.idle_ticks > 2 {
             self.held.movement = Vec2::ZERO;
         }
+        if self.held.respawn && self.player.health.hp == 0 {
+            self.player = spawn(self.slot);
+            self.held = Input::default();
+        }
+        self.held.respawn = false;
         let shot = self.held.apply(&mut self.player, map);
         // Aim inputs are absolute. Keep the shot's settled aim on ticks without a packet.
         self.held.pitch = self.player.pitch;
@@ -185,6 +201,12 @@ impl Peer {
         self.held.reload = false;
         self.held.jump = false;
         Ok(shot)
+    }
+}
+fn spawn(slot: usize) -> Player {
+    Player {
+        feet: Vec3::X * [0., 2., -2., 4.][slot],
+        ..default()
     }
 }
 pub fn serve(address: &str) -> io::Result<()> {
@@ -209,10 +231,6 @@ pub fn serve(address: &str) -> io::Result<()> {
             Ok(shot) => {
                 if let Some(shot) = shot {
                     shot_id += 1;
-                    println!(
-                        "shot {shot_id} player {} seq {} ammo {} hit {:?}",
-                        peer.id, peer.ack, peer.player.ammo, shot.hit
-                    );
                     events.push(Event {
                         tick,
                         id: shot_id,
@@ -228,9 +246,24 @@ pub fn serve(address: &str) -> io::Result<()> {
                 false
             }
         });
+        // Resolve after all movement so the order of connected peers cannot shift hitboxes.
+        for event in &mut events {
+            let targets = peers
+                .iter_mut()
+                .filter(|p| p.id != event.shooter)
+                .map(|p| (Body::player(&p.player), &mut p.player.health));
+            injury::resolve(&mut map, &mut event.shot, targets);
+            println!(
+                "shot {} player {} seq {} hit {:?} strike {:?}",
+                event.id, event.shooter, event.seq, event.shot.hit, event.shot.strike
+            );
+        }
         let poses: Vec<_> = peers
             .iter()
             .map(|p| Pose {
+                stride: p.player.stride,
+                speed: p.player.speed,
+                alive: p.player.health.hp > 0,
                 id: p.id,
                 feet: p.player.feet,
                 height: p.player.height,
@@ -240,6 +273,7 @@ pub fn serve(address: &str) -> io::Result<()> {
             .collect();
         peers.retain_mut(|p| {
             let state = Snapshot {
+                targets: map.2,
                 tick,
                 id: p.id,
                 ack: p.ack,
@@ -258,10 +292,7 @@ pub fn serve(address: &str) -> io::Result<()> {
         if let Some((socket, arrived)) = waiting.take() {
             if let Some(slot) = (0..4).find(|s| !peers.iter().any(|p| p.slot == *s)) {
                 id += 1;
-                let player = Player {
-                    feet: Vec3::X * [0., 2., -2., 4.][slot],
-                    ..default()
-                };
+                let player = spawn(slot);
                 if let Ok(wire) = Wire::new(socket) {
                     peers.push(Peer {
                         wire,
@@ -378,6 +409,7 @@ mod prediction {
                 latest = Some(state);
             }
             if let Some(state) = latest {
+                map.2 = state.targets;
                 self.others = state.others;
                 self.pending.retain(|(i, _)| i.seq > state.ack);
                 let before = p.feet;

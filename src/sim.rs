@@ -1,3 +1,4 @@
+use crate::injury::{Health, Strike};
 use avian3d::prelude::Collider;
 use bevy::prelude::*;
 
@@ -12,7 +13,11 @@ pub struct Solid {
     pub collider: Collider,
 }
 #[derive(Resource, Default)]
-pub struct Range(pub Vec<Solid>, pub Vec<(&'static str, Transform)>);
+pub struct Range(
+    pub Vec<Solid>,
+    pub Vec<(&'static str, Transform)>,
+    pub [Health; 4],
+);
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Hit {
     pub surface: usize,
@@ -240,9 +245,12 @@ impl Range {
         plate.pose.translation
     }
     pub fn ray(&self, origin: Vec3, dir: Vec3, limit: f32) -> Option<Hit> {
+        Self::ray_solids(&self.0, origin, dir, limit)
+    }
+    pub fn ray_solids(solids: &[Solid], origin: Vec3, dir: Vec3, limit: f32) -> Option<Hit> {
         let mut best = limit;
         let mut hit = None;
-        for (surface, s) in self.0.iter().enumerate() {
+        for (surface, s) in solids.iter().enumerate() {
             if let Some((distance, normal)) =
                 s.collider
                     .cast_ray(s.pose.translation, s.pose.rotation, origin, dir, best, true)
@@ -296,6 +304,7 @@ impl Range {
             }
         });
         Shot {
+            strike: None,
             eye,
             end: muzzle + direction * 250.,
             aim,
@@ -330,6 +339,7 @@ impl Range {
 }
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct Shot {
+    pub strike: Option<Strike>,
     pub eye: Vec3,
     pub aim: Vec3,
     pub end: Vec3,
@@ -338,6 +348,9 @@ pub struct Shot {
 }
 #[derive(Resource, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Player {
+    pub health: Health,
+    pub stride: f32,
+    pub sway_time: f32,
     pub feet: Vec3,
     pub yaw: f32,
     pub pitch: f32,
@@ -364,6 +377,9 @@ pub struct Player {
 impl Default for Player {
     fn default() -> Self {
         Self {
+            health: default(),
+            stride: 0.,
+            sway_time: 0.,
             feet: Vec3::ZERO,
             yaw: 0.,
             pitch: 0.,
@@ -431,8 +447,9 @@ impl Player {
         }
     }
     pub fn rot(&self) -> Quat {
-        Quat::from_rotation_y(self.yaw + self.kick)
-            * Quat::from_rotation_x(self.pitch + self.recoil)
+        let sway = (1. - self.health.steadiness()) * 0.026;
+        Quat::from_rotation_y(self.yaw + self.kick + sway * (self.sway_time * 5.2).sin())
+            * Quat::from_rotation_x(self.pitch + self.recoil + sway * (self.sway_time * 7.1).cos())
             * Quat::from_rotation_z(-0.125 * self.lean)
     }
     pub fn weapon_offset(&self) -> Vec3 {
@@ -454,7 +471,7 @@ impl Player {
                 .is_some_and(|hit| hit.normal.y > 0.75)
     }
     pub fn try_jump(&mut self, map: &Range) {
-        if self.height >= 1.75 && self.grounded(map) {
+        if self.health.legs == 0 && self.height >= 1.75 && self.grounded(map) {
             self.velocity = 3.4;
         }
     }
@@ -479,7 +496,7 @@ impl Player {
                 0.85
             } else if self.height < 1.6 {
                 1.7
-            } else if self.jog && self.ads < 0.1 {
+            } else if self.health.legs == 0 && self.jog && self.ads < 0.1 {
                 5.6
             } else {
                 3.8
@@ -490,7 +507,7 @@ impl Player {
             let local = facing.inverse() * self.speed;
             let lateral = movement.x * (1. - 0.4 * movement.y.abs());
             let approach = |current: f32, target: f32| {
-                current + (target * pace - current).clamp(-24. * dt, 24. * dt)
+                current + (target * pace * self.health.pace() - current).clamp(-24. * dt, 24. * dt)
             };
             self.speed = facing
                 * vec3(
@@ -545,9 +562,12 @@ impl Player {
             self.feet.y = previous_y;
             self.velocity = 0.;
         }
-        self.steps += (self.feet - before).xz().length();
+        let distance = (self.feet - before).xz().length();
+        self.steps += distance;
+        self.stride += distance * 4.8;
     }
     pub fn tick(&mut self, map: &Range, fire: bool, reload: bool, dt: f32) -> Option<Shot> {
+        self.sway_time = (self.sway_time + dt) % 62.83185;
         // Firing cadence controls how much of the next kick stays in the aim.
         self.burst = if self.calibration {
             0.
