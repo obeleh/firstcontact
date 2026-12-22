@@ -785,6 +785,35 @@ impl MapFile {
                 scale: Vec3::from_array(p.scale),
             };
             range.1.push((name, t));
+            // Ensure every placed fir tree has a solid trunk collider even on
+            // imported maps whose coarse solids were replaced by a collision_mesh
+            // (Issue #84). Existing maps that already author explicit trunk solids
+            // within 0.8 m are untouched.
+            if name == "fir" {
+                let has_trunk = range.0.iter().any(|s| {
+                    let d = s.pose.translation - t.translation;
+                    s.name == "trunk" && (d.x * d.x + d.z * d.z) < 0.64
+                });
+                if !has_trunk {
+                    let xz = t.scale.x.max(t.scale.z).clamp(0.4, 3.0);
+                    let h = (4.2 * t.scale.y.clamp(0.4, 3.0)).clamp(2.4, 10.0);
+                    let w = (0.34 * xz).clamp(0.24, 0.85);
+                    let size = Vec3::new(w, h, w);
+                    let pose = Transform {
+                        translation: t.translation + Vec3::Y * (h * 0.5),
+                        rotation: t.rotation,
+                        scale: Vec3::ONE,
+                    };
+                    range.0.push(Solid {
+                        name: "trunk",
+                        pose,
+                        size,
+                        color: 0x574231,
+                        collision_only: true,
+                        collider: Collider::cuboid(size.x, size.y, size.z),
+                    });
+                }
+            }
         }
         Ok(range)
     }
@@ -1135,6 +1164,63 @@ mod tests {
             err.to_string().contains("non-scenery"),
             "unexpected error: {err}"
         );
+    }
+
+    #[test]
+    fn fir_scenery_without_explicit_trunk_synthesizes_blocking_trunk_while_shrubs_stay_passable() {
+        let mut map = fixture(Level::Castle);
+        map.solids = vec![SolidData {
+            name: "ground".into(),
+            pos: [0., -0.5, 0.],
+            rot: [0., 0., 0., 1.],
+            size: [40., 1., 40.],
+            color: 0x667755,
+            collision_only: false,
+        }];
+        map.collision_mesh = None;
+        map.terrain = None;
+        map.scenery = vec![
+            SceneryData {
+                name: "fir".into(),
+                pos: [0., 0., -3.],
+                rot: [0., 0., 0., 1.],
+                scale: [1.5, 1.5, 1.5],
+            },
+            SceneryData {
+                name: "shrub".into(),
+                pos: [3., 0., -3.],
+                rot: [0., 0., 0., 1.],
+                scale: [1., 1., 1.],
+            },
+        ];
+        let world = map.to_range(Level::Castle).expect("castle loads");
+        assert_eq!(world.0.iter().filter(|s| s.name == "trunk").count(), 1);
+        // Standing, crouching, and sprinting players stop at the fir trunk.
+        for (duck, jog) in [(false, false), (true, false), (false, true)] {
+            let mut p = crate::sim::Player::default();
+            p.jog = jog;
+            if duck {
+                p.height = 1.25;
+            }
+            for _ in 0..120 {
+                p.walk(&world, bevy::prelude::Vec2::NEG_Y, false, crate::net::DT);
+            }
+            assert!(
+                p.feet.z > -2.6,
+                "player (duck={duck}, jog={jog}) walked through fir trunk: {:?}",
+                p.feet
+            );
+        }
+        // Shrub remains passable.
+        let mut p = crate::sim::Player {
+            feet: Vec3::new(3., 0., 0.),
+            jog: true,
+            ..Default::default()
+        };
+        for _ in 0..120 {
+            p.walk(&world, bevy::prelude::Vec2::NEG_Y, false, crate::net::DT);
+        }
+        assert!(p.feet.z < -4.0, "shrub should remain passable: {:?}", p.feet);
     }
 
     #[test]

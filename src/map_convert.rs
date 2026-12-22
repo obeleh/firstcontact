@@ -891,17 +891,40 @@ fn convert_gr1(opts: &ConvertOptions, kind: SourceKind) -> Result<ConversionRepo
                     }
                     indices.extend_from_slice(&[a, c, b]);
                 }
-                let passthrough = is_passthrough_material(
-                    &glb_materials[mat_idx].name,
-                    glb_materials[mat_idx].alpha_mask,
-                );
-                if !passthrough
+                let mat_name = &glb_materials[mat_idx].name;
+                let mat_alpha = glb_materials[mat_idx].alpha_mask;
+                let passthrough = is_passthrough_material(mat_name, mat_alpha);
+                let tree_trunk_only = passthrough && is_combined_tree_material(mat_name);
+                if (!passthrough || tree_trunk_only)
                     && col_verts.len() + positions.len() <= 98_000
                     && col_indices.len() + sm.indices.len() <= 148_000
                 {
+                    let min_y = positions
+                        .iter()
+                        .map(|p| p[1])
+                        .fold(f32::INFINITY, f32::min);
+                    let max_y = positions
+                        .iter()
+                        .map(|p| p[1])
+                        .fold(f32::NEG_INFINITY, f32::max);
+                    let trunk_top = min_y + (max_y - min_y) * 0.42;
                     let base = col_verts.len() as u32;
-                    col_verts.extend_from_slice(&positions);
+                    let mut pushed_any = false;
                     for &[a, b, c] in &sm.indices {
+                        if tree_trunk_only {
+                            let pa = Vec3::from_array(positions[a as usize]);
+                            let pb = Vec3::from_array(positions[c as usize]);
+                            let pc = Vec3::from_array(positions[b as usize]);
+                            let centroid_y = (pa.y + pb.y + pc.y) / 3.0;
+                            let face_n = (pb - pa).cross(pc - pa).normalize_or(Vec3::Y);
+                            if centroid_y > trunk_top || face_n.y.abs() >= 0.45 {
+                                continue;
+                            }
+                        }
+                        if !pushed_any {
+                            col_verts.extend_from_slice(&positions);
+                            pushed_any = true;
+                        }
                         col_indices.push([base + a, base + c, base + b]);
                     }
                 }
@@ -957,8 +980,9 @@ fn convert_gr1(opts: &ConvertOptions, kind: SourceKind) -> Result<ConversionRepo
             });
             visual_scene = Some(rel);
             if !col_indices.is_empty() {
-                // Exact trimesh replaces coarse slab proxies for both collision and raycasts.
-                solids.retain(|s| s.name == "ground" && s.pos[1] < 0.);
+                // Exact trimesh replaces coarse slab proxies for both collision and raycasts,
+                // while preserving explicit trunk colliders and the safety floor.
+                solids.retain(|s| s.name == "trunk" || (s.name == "ground" && s.pos[1] < 0.));
                 for s in &mut solids {
                     s.collision_only = true;
                 }
@@ -1234,6 +1258,15 @@ pub fn is_passthrough_material(name: &str, alpha_mask: bool) -> bool {
     !structural.iter().any(|kw| lower.contains(kw))
 }
 
+/// Combined trunk+canopy tree textures (e.g. `mp06_bigtree01.rsb`) use alpha
+/// masking for their leaves while sharing the same material for their lower
+/// vertical trunk triangles (Issue #84). Exclude distant billboard `tree_line`
+/// strips.
+pub fn is_combined_tree_material(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.contains("tree") && !lower.contains("tree_line") && !lower.contains("treeline")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1465,6 +1498,10 @@ mod tests {
         assert!(!is_passthrough_material("iron_fence.rsb", true));
         assert!(!is_passthrough_material("mp06_castle_wall_1.rsb", false));
         assert!(!is_passthrough_material("mp06_ground_detail.rsb", false));
+        assert!(is_combined_tree_material("mp06_bigtree01.rsb"));
+        assert!(!is_combined_tree_material("mp06_tree_line.rsb"));
+        assert!(!is_combined_tree_material("mp06_grass_hirez2.rsb"));
+        assert!(!is_combined_tree_material("mp06_alpha_1.rsb"));
     }
 
     fn default_opts() -> ConvertOptions {
