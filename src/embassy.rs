@@ -1188,6 +1188,7 @@ pub fn decorate(
     let glass = mat(materials, 0x3b5e68, 0.18, 0.1);
     let glass_bright = mat(materials, 0x7a97a0, 0.2, 0.15);
     let frame_stone = mat(materials, 0xdccca6, 0.82, 0.0);
+    let plinth_stone = mat(materials, 0x8f7d5e, 0.9, 0.0);
     let flag_red = mat(materials, 0xa0331f, 0.9, 0.0);
     let flag_white = mat(materials, 0xdfd3b2, 0.9, 0.0);
     let flag_navy = mat(materials, 0x1e3a5a, 0.9, 0.0);
@@ -1231,21 +1232,23 @@ pub fn decorate(
             vec3(1.3, 1.8, 0.1),
             Quat::IDENTITY,
         );
-        // Glazing (set back a touch).
+        // Glazing. Sits south of the frame's south face (z = -17.73) so
+        // the pane is visible from the street rather than buried in the
+        // solid wall slab (face at z = -17.80).
         spawn(
             commands,
             &cube,
             &glass,
-            vec3(cx, 4.7, -17.82),
+            vec3(cx, 4.7, -17.70),
             vec3(1.1, 1.6, 0.04),
             Quat::IDENTITY,
         );
-        // Muntin cross.
+        // Muntin cross, applied on top of the glass.
         spawn(
             commands,
             &cube,
             &dark_wood,
-            vec3(cx, 4.7, -17.8),
+            vec3(cx, 4.7, -17.68),
             vec3(1.1, 0.04, 0.06),
             Quat::IDENTITY,
         );
@@ -1253,22 +1256,23 @@ pub fn decorate(
             commands,
             &cube,
             &dark_wood,
-            vec3(cx, 4.7, -17.8),
+            vec3(cx, 4.7, -17.68),
             vec3(0.04, 1.6, 0.06),
             Quat::IDENTITY,
         );
-        // Shutters, left and right.
+        // Shutters, left and right. Hinged south of the frame so they
+        // project clear of both the frame and the stone wall slab.
         for sign in [-1.0_f32, 1.0] {
             spawn(
                 commands,
                 &cube,
                 &shutter_green,
-                vec3(cx + sign * 0.75, 4.7, -17.74),
-                vec3(0.4, 1.8, 0.04),
+                vec3(cx + sign * 0.78, 4.7, -17.66),
+                vec3(0.38, 1.76, 0.04),
                 Quat::IDENTITY,
             );
         }
-        // Lower sill.
+        // Lower sill, projecting well south of the wall face.
         spawn(
             commands,
             &cube,
@@ -1277,7 +1281,170 @@ pub fn decorate(
             vec3(1.5, 0.08, 0.2),
             Quat::IDENTITY,
         );
+        // Lintel above the window, projecting further than the frame.
+        spawn(
+            commands,
+            &cube,
+            &frame_stone,
+            vec3(cx, 5.66, -17.72),
+            vec3(1.55, 0.14, 0.18),
+            Quat::IDENTITY,
+        );
+        // Keystone centred on the lintel, projecting further again.
+        spawn(
+            commands,
+            &cube,
+            &plinth_stone,
+            vec3(cx, 5.82, -17.68),
+            vec3(0.24, 0.26, 0.22),
+            Quat::IDENTITY,
+        );
     }
+
+    // ---------------------------------------------------------------
+    //  South-facade enrichment: horizontal courses + ground windows
+    // ---------------------------------------------------------------
+    // The south walls read as two tall flat stone slabs either side of
+    // the entrance. A protruding base course, a thin belt between the
+    // two storeys and a row of ground-floor windows give them the same
+    // grain as the upper storey. Everything sits in the decorate pass
+    // so colliders, routes and sightlines stay as they were.
+    for sign in [-1.0_f32, 1.0] {
+        // Base plinth in the darker limestone.
+        spawn(
+            commands,
+            &cube,
+            &plinth_stone,
+            vec3(sign * 9.0, 0.32, -17.84),
+            vec3(8.0, 0.64, 0.14),
+            Quat::IDENTITY,
+        );
+        // Chamfer strip above the plinth so the top edge reads as a drip.
+        // Matches the plinth's 3 cm projection south of the wall face.
+        spawn(
+            commands,
+            &cube,
+            &frame_stone,
+            vec3(sign * 9.0, 0.68, -17.82),
+            vec3(8.0, 0.06, 0.1),
+            Quat::IDENTITY,
+        );
+        // Belt (string) course between the two storeys. Kept clear of
+        // the central balcony door opening on the upper wall.
+        spawn(
+            commands,
+            &cube,
+            &frame_stone,
+            vec3(sign * 8.75, 3.48, -17.84),
+            vec3(8.5, 0.14, 0.14),
+            Quat::IDENTITY,
+        );
+        // Thin plinth-coloured capping strip sitting on the belt and
+        // projecting a touch further so it reads as a separate course.
+        spawn(
+            commands,
+            &cube,
+            &plinth_stone,
+            vec3(sign * 8.75, 3.565, -17.81),
+            vec3(8.5, 0.05, 0.1),
+            Quat::IDENTITY,
+        );
+    }
+
+    // Ground-floor south windows. Two per side, positioned between the
+    // portico columns (cx ±4.5 and ±7.5) so columns never cover them.
+    for cx in [-11.0_f32, -6.0, 6.0, 11.0] {
+        // Projecting stone sill, matching the upper-window sill.
+        spawn(
+            commands,
+            &cube,
+            &frame_stone,
+            vec3(cx, 0.94, -17.74),
+            vec3(1.5, 0.08, 0.2),
+            Quat::IDENTITY,
+        );
+        // Flat reveal panel (reads as the recessed border).
+        spawn(
+            commands,
+            &cube,
+            &frame_stone,
+            vec3(cx, 1.78, -17.78),
+            vec3(1.2, 1.6, 0.1),
+            Quat::IDENTITY,
+        );
+        // Glazing, south of the frame so the pane is visible from the
+        // street rather than buried behind the stone wall slab.
+        spawn(
+            commands,
+            &cube,
+            &glass,
+            vec3(cx, 1.78, -17.70),
+            vec3(1.0, 1.4, 0.04),
+            Quat::IDENTITY,
+        );
+        // Two-over-two muntin cross, applied on top of the glass.
+        spawn(
+            commands,
+            &cube,
+            &dark_wood,
+            vec3(cx, 1.78, -17.68),
+            vec3(1.0, 0.04, 0.06),
+            Quat::IDENTITY,
+        );
+        spawn(
+            commands,
+            &cube,
+            &dark_wood,
+            vec3(cx, 1.78, -17.68),
+            vec3(0.04, 1.4, 0.06),
+            Quat::IDENTITY,
+        );
+        // Shutters hinged south of the frame so they project clear.
+        for sign in [-1.0_f32, 1.0] {
+            spawn(
+                commands,
+                &cube,
+                &shutter_green,
+                vec3(cx + sign * 0.73, 1.78, -17.66),
+                vec3(0.36, 1.56, 0.04),
+                Quat::IDENTITY,
+            );
+        }
+        // Lintel + understated keystone, both projecting past the frame.
+        spawn(
+            commands,
+            &cube,
+            &frame_stone,
+            vec3(cx, 2.66, -17.72),
+            vec3(1.5, 0.14, 0.18),
+            Quat::IDENTITY,
+        );
+        spawn(
+            commands,
+            &cube,
+            &plinth_stone,
+            vec3(cx, 2.82, -17.68),
+            vec3(0.22, 0.24, 0.22),
+            Quat::IDENTITY,
+        );
+    }
+
+    // Entrance architrave — thin jambs sitting just inside the opening
+    // edges so they don't overlap the x = ±5 wall-slab seam. Projecting
+    // south of the wall face keeps them visible from the portico. The
+    // existing cross-beam, plaque and keystone finish the top; anything
+    // spanning the opening would collide with them.
+    for sign in [-1.0_f32, 1.0] {
+        spawn(
+            commands,
+            &cube,
+            &frame_stone,
+            vec3(sign * 4.86, 1.4, -17.72),
+            vec3(0.24, 2.8, 0.16),
+            Quat::IDENTITY,
+        );
+    }
+
     // Ground-floor side windows on east and west walls.
     for (sx, sz) in [
         (-13.0, -25.0),

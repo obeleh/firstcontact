@@ -202,3 +202,7 @@ Tasks 5.18 and 5.19 passed 35 tests with cargo test --locked --offline. An instr
 ## #37 Local netcode diagnostics
 
 DONE · Codex added opt-in client movement traces and scripts/net_report.py. The offline client suite passed. A loopback run of the ignored measure_walk test with 60 ms simulated latency logged 832 ticks with zero dropped rows. Live Embassy confirmed a 1.75 m reset after 447 ms without a newer snapshot. TODO · Compare client scheduling with server send timing before tuning smoothing.
+
+## #1 Embassy and #37 client logging release
+
+DONE · Integrated the six Embassy commits through 7c36d59 and the local façade fixes with client diagnostics. Offline client and headless tests passed, including fence collision and map parity. A local render confirmed the south windows and front fence. Verify the hosted map hash 9f774ff3f3a3 on join.
