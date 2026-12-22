@@ -61,6 +61,56 @@ pub(super) fn resize_world(
     }
 }
 
+#[derive(Component)]
+pub(super) struct HitArc(usize, f32);
+
+fn bearing(source: Vec3, yaw: f32) -> f32 {
+    let relative = Quat::from_rotation_y(-yaw) * source;
+    relative.x.atan2(-relative.z)
+}
+
+pub(super) fn hit_arcs(
+    player: Res<Player>,
+    controls: Res<Controls>,
+    mut arcs: Query<(
+        &HitArc,
+        &mut UiTransform,
+        &mut BackgroundColor,
+        &mut Visibility,
+    )>,
+) {
+    for (segment, mut transform, mut color, mut visible) in &mut arcs {
+        let Some((source, at)) =
+            controls.incoming[segment.0].filter(|(_, t)| controls.elapsed - t < 1.1)
+        else {
+            visible.set_if_neq(Visibility::Hidden);
+            continue;
+        };
+        let strength = ((1.1 - (controls.elapsed - at)) / 0.78).clamp(0., 1.);
+        let angle = bearing(source, player.yaw) + segment.1 * 0.48;
+        let (sin, cos) = angle.sin_cos();
+        transform.translation = bevy::ui::Val2 {
+            x: px(sin * 94.),
+            y: px(-cos * 94.),
+        };
+        transform.rotation = Rot2::radians(angle);
+        let taper = 1. - 0.84 * segment.1.abs();
+        transform.scale = vec2(1., taper);
+        color.0 = Color::srgba(1., 0.12, 0.055, strength * (0.6 + 0.4 * taper));
+        visible.set_if_neq(Visibility::Inherited);
+    }
+}
+
+#[test]
+fn hit_direction_tracks_view_rotation() {
+    use std::f32::consts::{FRAC_PI_2, PI};
+    assert_eq!(bearing(Vec3::NEG_Z, 0.), 0.);
+    assert_eq!(bearing(Vec3::X, 0.), FRAC_PI_2);
+    assert_eq!(bearing(Vec3::NEG_X, 0.), -FRAC_PI_2);
+    assert!((bearing(Vec3::Z, 0.).abs() - PI).abs() < 0.00001);
+    assert!((bearing(Vec3::NEG_Z, FRAC_PI_2) - FRAC_PI_2).abs() < 0.0001);
+}
+
 pub fn setup(
     window: Single<&Window>,
     mut images: ResMut<Assets<Image>>,
@@ -98,6 +148,29 @@ pub fn setup(
         })),
         bevy::light::NotShadowCaster,
     ));
+    for slot in 0..3 {
+        for i in -8..=8 {
+            commands.spawn((
+                HitArc(slot, i as f32 / 8.),
+                Visibility::Hidden,
+                bevy::ui::FocusPolicy::Pass,
+                BackgroundColor(Color::NONE),
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: percent(50),
+                    top: percent(50),
+                    width: px(6.4),
+                    height: px(8.),
+                    margin: UiRect {
+                        left: px(-3.2),
+                        top: px(-4.),
+                        ..default()
+                    },
+                    ..default()
+                },
+            ));
+        }
+    }
     let target = images.add(world_texture(world_size(window.physical_size())));
     commands.insert_resource(WorldImage(target.clone()));
     commands.spawn((Camera2d, IsDefaultUiCamera, Msaa::Off));
@@ -183,6 +256,24 @@ pub fn setup(
         Hud,
     ));
     commands.spawn((
+        InjuryStatus,
+        Text::default(),
+        TextFont {
+            font_size: 17.,
+            ..default()
+        },
+        TextColor(color(0xffc7aa)),
+        BackgroundColor(Color::srgba(0.21, 0.025, 0.015, 0.93)),
+        Node {
+            position_type: PositionType::Absolute,
+            right: px(18),
+            bottom: px(18),
+            padding: UiRect::axes(px(14), px(9)),
+            ..default()
+        },
+        Visibility::Hidden,
+    ));
+    commands.spawn((
         Reticle,
         BackgroundColor(Color::WHITE),
         Node {
@@ -257,15 +348,18 @@ fn spawn_map(
         ImageAddressMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor,
     };
     for (rgb, file) in [
+        (0xd6b997, "clay_plaster.jpg"),
+        (0xc39f7c, "clay_plaster.jpg"),
+        (0xffffff, "marble_tiles.jpg"),
         (0x8f4a35, "brick.jpg"),
         (0x5e3523, "brick.jpg"),
         (0x6a4a32, "wood.jpg"),
         (0x3f2c1e, "wood.jpg"),
-        (0x2b2d2a, "fc-track.jpg"),
-        (0xbfa987, "fc-track.jpg"),
-        (0xcbb591, "fc-track.jpg"),
-        (0xa99a7b, "fc-track.jpg"),
-        (0x8f7d5e, "fc-track.jpg"),
+        (0x2b2d2a, "asphalt_02.jpg"),
+        (0xbfa987, "old_sandstone_02.jpg"),
+        (0xcbb591, "clay_plaster.jpg"),
+        (0xa99a7b, "old_sandstone_02.jpg"),
+        (0x8f7d5e, "clay_plaster.jpg"),
         (0x986451, "brick.jpg"),
         (0x958c76, "brick.jpg"),
         (0x675949, "wood.jpg"),
@@ -300,18 +394,25 @@ fn spawn_map(
             materials.add(StandardMaterial {
                 base_color_texture: Some(texture),
                 base_color: match rgb {
-                    0x2b2d2a => color(0x5f6570),
-                    0xbfa987 => color(0xa6a7a4),
+                    0x2b2d2a => color(0xbcc0c5),
+                    0xc39f7c => color(0xe4b48c),
+                    0xbfa987 => color(0x8799ad),
                     0x5e3523 | 0x3f2c1e => color(0x825c48),
-                    0xcbb591 | 0xa99a7b | 0x8f7d5e => Color::linear_rgb(1.7, 1.66, 1.5),
+                    0xcbb591 | 0xa99a7b | 0x8f7d5e => Color::linear_rgb(1.25, 1.18, 1.04),
                     _ => Color::WHITE,
                 },
-                uv_transform: bevy::math::Affine2::from_scale(size / 5.),
-                perceptual_roughness: 0.94,
+                uv_transform: if map.3 == Level::Embassy {
+                    default()
+                } else {
+                    bevy::math::Affine2::from_scale(size / 5.)
+                },
+                perceptual_roughness: if rgb == 0xffffff { 0.44 } else { 0.94 },
                 ..default()
             }),
         );
     }
+    let textured: std::collections::HashSet<_> = palette.keys().copied().collect();
+    let mut tiles = std::collections::HashMap::new();
     let mut part = |mesh: &Handle<Mesh>, pose: Transform, rgb: u32| {
         let mat = palette.entry(rgb).or_insert_with(|| {
             materials.add(StandardMaterial {
@@ -356,7 +457,20 @@ fn spawn_map(
         if s.name == "trunk" {
             continue;
         }
-        let mut entity = commands.spawn(part(&cube, s.pose.with_scale(s.size), s.color));
+        let shape = if map.3 == Level::Embassy && textured.contains(&s.color) {
+            let period = match s.color {
+                0x8f4a35 | 0x5e3523 => 1.8,
+                0x2b2d2a => 6.,
+                0xbfa987 | 0xa99a7b => 3.,
+                _ => 2.5,
+            };
+            tiles
+                .entry((s.size.to_array().map(f32::to_bits), f32::to_bits(period)))
+                .or_insert_with(|| meshes.add(tiled_box(s.size / period)))
+        } else {
+            &cube
+        };
+        let mut entity = commands.spawn(part(shape, s.pose.with_scale(s.size), s.color));
         if s.name == "moving plate" {
             entity.insert(Moving);
         }
@@ -374,6 +488,12 @@ fn spawn_map(
         }
     }
     if map.3 == Level::Embassy {
+        let marble = meshes.add(tiled_box(vec3(6.4, 0.01, 5.4)));
+        commands.spawn(part(
+            &marble,
+            at(vec3(0., 0.005, -29.), vec3(25.6, 0.01, 21.6)),
+            0xffffff,
+        ));
         crate::embassy::decorate(commands, meshes, materials, assets);
         return;
     }
@@ -628,4 +748,65 @@ fn spawn_map(
             ));
         }
     }
+}
+
+#[derive(Component)]
+pub struct InjuryStatus;
+pub fn injury_status(
+    player: Res<Player>,
+    mut status: Single<(&mut Text, &mut Visibility), With<InjuryStatus>>,
+    mut previous: Local<(u8, u8, Option<injury::Region>)>,
+) {
+    let h = player.health;
+    if *previous == (h.hp, h.hits, h.last) {
+        return;
+    }
+    *previous = (h.hp, h.hits, h.last);
+    let (text, visible) = &mut *status;
+    **visible = Visibility::Hidden;
+    if h.hp == 0 || h.hp == 100 {
+        return;
+    }
+    **visible = Visibility::Visible;
+    text.0 = format!("INJURED   {} HP", h.hp);
+    if let Some(region) = h.last {
+        text.0.push_str(&format!("  /  {} hit", region.label()));
+    }
+    if h.legs > 0 {
+        text.0.push_str("\nSlow walk  /  No sprint or jump");
+    }
+    if h.arms > 0 {
+        text.0.push_str("\nArm injury  /  Unsteady aim");
+    }
+}
+
+// Project each face in metres, keeping masonry courses horizontal on all walls.
+fn tiled_box(repeats: Vec3) -> Mesh {
+    let mut mesh = Mesh::from(Cuboid::default());
+    let positions = mesh
+        .attribute(Mesh::ATTRIBUTE_POSITION)
+        .unwrap()
+        .as_float3()
+        .unwrap();
+    let normals = mesh
+        .attribute(Mesh::ATTRIBUTE_NORMAL)
+        .unwrap()
+        .as_float3()
+        .unwrap();
+    let uv: Vec<[f32; 2]> = positions
+        .iter()
+        .zip(normals)
+        .map(|(p, n)| {
+            let v = (Vec3::from_array(*p) + Vec3::splat(0.5)) * repeats;
+            if n[1] != 0. {
+                [v.x, v.z]
+            } else if n[0] != 0. {
+                [-n[0] * v.z, -v.y]
+            } else {
+                [n[2] * v.x, -v.y]
+            }
+        })
+        .collect();
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uv);
+    mesh
 }

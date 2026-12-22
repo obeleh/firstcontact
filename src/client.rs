@@ -46,6 +46,7 @@ struct Controls {
     held: bool,
     respawn: bool,
     hits: u32,
+    incoming: [Option<(Vec3, f32)>; 3],
     semi: bool,
     reload_stage: usize,
     reload_view: ReloadView,
@@ -58,6 +59,7 @@ struct Controls {
     elapsed: f32,
     sounds: Vec<Sound>,
     step_index: u32,
+    walkers: std::collections::HashMap<u64, (Vec3, f32, usize)>,
     impact_index: usize,
     marks: std::collections::VecDeque<Impact>,
 }
@@ -109,6 +111,7 @@ fn preload_audio(mut commands: Commands, assets: Res<AssetServer>) {
         AudioPlayer::new(assets.load("crawl.ogg")),
         PlaybackSettings::LOOP.paused(),
     ));
+    commands.spawn((SpatialListener::new(0.94), Transform::default()));
     let paths = [
         "stand.ogg",
         "crouch.ogg",
@@ -161,7 +164,22 @@ impl ReloadView {
     }
 }
 
+#[derive(Component)]
+struct Emitter(Vec3);
+
+// Rodio also applies inverse-square attenuation. Use a short virtual listening
+// radius so our world-distance falloff and propagation delay stay independent.
+fn pan_position(source: Vec3, eye: Vec3, yaw: f32) -> Vec3 {
+    Quat::from_rotation_y(-yaw) * (source - eye).normalize_or_zero() * 1.15
+}
+fn spatial_audio(player: Res<Player>, mut voices: Query<(&Emitter, &mut Transform)>) {
+    for (source, mut pose) in &mut voices {
+        pose.translation = pan_position(source.0, player.eye(), player.yaw);
+    }
+}
+
 struct Sound {
+    source: Option<Vec3>,
     path: &'static str,
     at: f32,
     volume: f32,
@@ -170,6 +188,7 @@ struct Sound {
 impl Sound {
     fn distant(path: &'static str, now: f32, distance: f32, volume: f32) -> Self {
         Self {
+            source: None,
             path,
             at: now + distance / 343.,
             volume: volume / (1. + distance / 22.),
@@ -182,6 +201,7 @@ fn wound_sounds(previous: u8, health: injury::Health, now: f32) -> impl Iterator
     (previous..health.hits)
         .enumerate()
         .map(move |(i, hit)| Sound {
+            source: None,
             path: "wound.ogg",
             at: now + i as f32 * 0.035,
             speed: if health.hp == 0 && hit + 1 == health.hits {
@@ -218,6 +238,7 @@ fn impact_sound(shot: &Shot, listener: Vec3, now: f32, index: usize) -> Option<S
     // Only the sound is delayed. Hit resolution stays instantaneous.
     let arrival = now + shot.muzzle.distance(point) / 850.;
     let mut sound = Sound::distant(path, arrival, listener.distance(point), gain);
+    sound.source = Some(point);
     sound.speed = [1., 0.95, 1.04, 0.98, 1.07, 0.93, 1.02][index % 7];
     Some(sound)
 }
@@ -311,6 +332,9 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
                 kit::remotes,
                 kit::react,
                 scene::fps,
+                scene::hit_arcs,
+                spatial_audio,
+                scene::injury_status,
                 scene::resize_world,
                 crawl_audio,
                 scene::concealment,
@@ -546,6 +570,61 @@ fn input(
     c.held &= mouse.pressed(MouseButton::Left);
     c.reload |= prefs.just_pressed(&keys, KeyR);
 }
+fn remote_steps(c: &mut Controls, others: &[net::Pose], map: &Range, eye: Vec3) {
+    c.walkers.retain(|id, _| {
+        others
+            .iter()
+            .any(|o| o.id == *id && o.alive && o.height >= 1.)
+    });
+    for o in others.iter().filter(|o| o.alive && o.height >= 1.) {
+        let (last, progress, index) = c.walkers.entry(o.id).or_insert((o.feet, 0., 0));
+        let travel = (o.feet - *last).xz().length();
+        *last = o.feet;
+        if travel > 2. || o.speed.length_squared() < 0.01 {
+            *progress = 0.;
+            continue;
+        }
+        if travel == 0. {
+            continue;
+        }
+        let (stride, gain) = if o.height < 1.6 {
+            (0.95, 0.32)
+        } else if o.speed.length() > 4.2 {
+            (1.84, 0.95)
+        } else {
+            (1.6, 0.65)
+        };
+        *progress += travel;
+        if *progress < stride {
+            continue;
+        }
+        *progress %= stride;
+        let distance = eye.distance(o.feet);
+        if distance >= 32.
+            || !map
+                .ray(o.feet + Vec3::Y * 0.08, Vec3::NEG_Y, 0.16)
+                .is_some_and(|h| h.normal.y > 0.75)
+        {
+            continue;
+        }
+        let surface = if map.3 == Level::Embassy || on_gravel(o.feet) {
+            GRAVEL
+        } else {
+            GRASS
+        };
+        let mut sound = Sound::distant(
+            surface[*index % 4],
+            c.elapsed,
+            distance,
+            gain * (1. - distance / 32.).powi(2),
+        );
+        sound.source = Some(o.feet);
+        sound.speed = [0.96, 1.02, 0.99, 1.04, 0.94][*index % 5];
+        *index += 1;
+        c.sounds.push(sound);
+    }
+}
+
 fn simulate(
     mut p: ResMut<Player>,
     mut c: ResMut<Controls>,
@@ -592,8 +671,21 @@ fn simulate(
         }
         match link.update(input, &mut p, &mut map) {
             Ok(events) => {
+                remote_steps(&mut c, &link.others, &map, p.eye());
                 reports = usize::from(link.predicted_fire);
                 for e in events {
+                    if e.victim == Some(link.id) && (was_alive || p.health.hp == 0) {
+                        let source = (e.shot.eye - e.shot.end).with_y(0.).normalize_or_zero();
+                        if source != Vec3::ZERO {
+                            let slot = c
+                                .incoming
+                                .iter()
+                                .position(|v| v.is_some_and(|(dir, _)| dir.dot(source) > 0.88))
+                                .unwrap_or(2);
+                            c.incoming[..=slot].rotate_right(1);
+                            c.incoming[0] = Some((source, c.elapsed));
+                        }
+                    }
                     if e.shooter == link.id {
                         p.last = Some(e.shot);
                         if !link.predicted_ids.contains(&e.seq) {
@@ -604,6 +696,7 @@ fn simulate(
                         e.shot,
                         Range::plate_x(e.tick as f32 * net::DT),
                         e.shooter == link.id,
+                        e.victim == Some(link.id),
                     ));
                 }
                 shift = link.shift;
@@ -628,7 +721,7 @@ fn simulate(
             injury::resolve(&mut map, &mut shot, std::iter::empty());
             p.last = Some(shot);
             reports += 1;
-            shots.push((shot, position.x, true));
+            shots.push((shot, position.x, true, false));
         }
     }
     c.view.step(before, shift, was_alive != (p.health.hp > 0));
@@ -638,6 +731,7 @@ fn simulate(
         c.previous_gait = p.gait_sway();
         c.previous_weapon = p.weapon_offset();
         c.marks.clear();
+        c.incoming = default();
         p.last = None;
     }
     if p.health.hp == 0 {
@@ -719,27 +813,25 @@ fn simulate(
         let speed = [0.95, 1.01, 0.97, 0.99, 0.93][index % 5];
         c.step_index = c.step_index.wrapping_add(1);
         c.sounds.push(Sound {
+            source: None,
             path: surface[sample],
             at: now,
             speed,
             volume,
         });
     }
-    for (shot, plate_x, local) in shots {
+    for (shot, plate_x, local, incoming) in shots {
         if local && shot.strike.is_some() {
             c.hits += 1;
         }
         if !local {
-            c.sounds.push(Sound::distant(
-                "shot.ogg",
-                now,
-                p.eye().distance(shot.eye),
-                0.8,
-            ));
+            let mut report = Sound::distant("shot.ogg", now, p.eye().distance(shot.eye), 0.8);
+            report.source = Some(shot.eye);
+            c.sounds.push(report);
         }
         // The victim hears the close impact from the authoritative hit count,
         // even if the corresponding shot event arrived late or was lost.
-        let close_strike = !local && shot.strike.is_some() && shot.end.distance(p.eye()) < 2.;
+        let close_strike = incoming;
         if !close_strike && let Some(sound) = impact_sound(&shot, p.eye(), now, c.impact_index) {
             c.impact_index = c.impact_index.wrapping_add(1);
             c.sounds.push(sound);
@@ -756,12 +848,19 @@ fn simulate(
         if sound.at > now {
             return true;
         }
-        commands.spawn((
+        let mut voice = commands.spawn((
             AudioPlayer::new(audio.0[sound.path].clone()),
             PlaybackSettings::DESPAWN
                 .with_volume(bevy::audio::Volume::Linear(sound.volume))
-                .with_speed(sound.speed),
+                .with_speed(sound.speed)
+                .with_spatial(sound.source.is_some()),
         ));
+        if let Some(source) = sound.source {
+            voice.insert((
+                Emitter(source),
+                Transform::from_translation(pan_position(source, p.eye(), p.yaw)),
+            ));
+        }
         false
     });
     c.fire = false;
@@ -821,6 +920,7 @@ fn display(
     mut camera: Single<(&mut Transform, &mut Projection), With<Camera3d>>,
     mut rifle: Single<&mut Transform, (With<scene::Rifle>, Without<Camera3d>)>,
     mut rig_visibility: Query<&mut Visibility, Or<(With<scene::Rifle>, With<scene::Reticle>)>>,
+    mut dot: Single<&mut BackgroundColor, With<scene::Reticle>>,
     mut death: Local<Option<DeathView>>,
     mut hud: Single<&mut Text, With<Hud>>,
     mut gizmos: Gizmos,
@@ -857,7 +957,13 @@ fn display(
         c.previous_weapon.lerp(p.weapon_offset(), fraction) + vec3(-0.09, 0.015, -0.13) * reload;
     rifle.rotation = Quat::from_euler(EulerRot::XYZ, 0.16 * reload, -0.07 * reload, 0.72 * reload);
     let offset = p.rot() * p.barrel();
-    if let Some(h) = map.ray(p.eye(), offset.normalize(), offset.length() + 0.04) {
+    let obstruction = map.ray(p.eye(), offset.normalize(), offset.length() + 0.04);
+    dot.0 = if obstruction.is_some_and(|h| p.eye().distance(h.point) <= offset.length()) {
+        scene::color(0xff5726)
+    } else {
+        Color::WHITE
+    };
+    if let Some(h) = obstruction {
         rifle.translation.z += (offset.length() - p.eye().distance(h.point) + 0.04).max(0.);
     }
     let mode = if p.calibration {
@@ -924,20 +1030,8 @@ fn display(
         time.delta_secs() * 1000.
     );
     hud.0.push_str(&format!(
-        "\n  Hits {}   HP {}   Taken {}  {} {}",
-        c.hits,
-        p.health.hp,
-        p.health.hits,
-        if p.health.arms > 0 {
-            "ARM • unsteady aim"
-        } else {
-            ""
-        },
-        if p.health.legs > 0 {
-            "Reduced mobility"
-        } else {
-            ""
-        }
+        "\n  Hits {}   HP {}   Taken {}",
+        c.hits, p.health.hp, p.health.hits
     ));
     if let Some(link) = link {
         hud.0 = hud.0.replace("T reset   ", "");
@@ -1132,4 +1226,39 @@ mod tests {
         assert!(mark.position(&map).distance(now + vec3(0.18, 0., 0.05)) < 0.001);
         assert!((hit.point.x - original.x - 0.18).abs() < 0.001);
     }
+}
+
+#[test]
+fn sound_tracks_listener_turn() {
+    let source = Vec3::X * 12.;
+    assert!(pan_position(source, Vec3::ZERO, 0.).x > 1.);
+    assert!(pan_position(source, Vec3::ZERO, std::f32::consts::PI).x < -1.);
+    assert_eq!(pan_position(source, source, 0.), Vec3::ZERO);
+}
+
+#[test]
+fn remote_footfalls_use_motion_and_reset_on_death() {
+    let mut map = Range::default();
+    map.block("ground", vec3(0., -0.5, 0.), vec3(90., 1., 90.), 0);
+    let mut c = Controls::default();
+    let mut o = net::Pose {
+        id: 2,
+        feet: Vec3::X * 3.,
+        height: 1.75,
+        alive: true,
+        speed: Vec3::X * 3.8,
+        lean: 0.,
+        yaw: 0.,
+        stride: 0.,
+    };
+    let eye = Vec3::Y * 1.6;
+    for x in [3., 3., 3.8, 4.7, 4.7, 15.] {
+        o.feet.x = x;
+        remote_steps(&mut c, &[o], &map, eye);
+    }
+    assert_eq!(c.sounds.len(), 1);
+    assert_eq!(c.sounds[0].source, Some(Vec3::X * 4.7));
+    o.alive = false;
+    remote_steps(&mut c, &[o], &map, eye);
+    assert!(c.walkers.is_empty());
 }

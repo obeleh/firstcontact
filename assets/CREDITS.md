@@ -50,3 +50,12 @@ The head was cropped at the neck, scaled, rotated and fitted into the uniform in
 The second scene in `fir.glb` uses a further simplified version of the same CC0 Fir Tree 01 model for distant woods. Both scenes share the original material textures.
 
 The close fir uses the original CC0 Poly Haven Fir Tree 01 branch geometry. Both detail levels use its diffuse texture with the twig opacity mask. Distant trees omit the branch mesh. The local wound sound layers the original synthesized body impact with a decaying bass pulse and filtered noise.
+
+### Embassy architectural finishes
+
+Poly Haven CC0, 1K diffuse maps
+
+- [Asphalt 02](https://polyhaven.com/a/asphalt_02) by Rob Tuytel
+- [Clay Plaster](https://polyhaven.com/a/clay_plaster) by Amal Kumar
+- [Marble Tiles](https://polyhaven.com/a/marble_tiles) by Charlotte Baglioni
+- [Old Sandstone 02](https://polyhaven.com/a/old_sandstone_02) by Dimitrios Savva

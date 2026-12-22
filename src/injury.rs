@@ -248,8 +248,8 @@ impl Body {
 pub fn resolve<'a>(
     map: &'a mut Range,
     shot: &mut Shot,
-    players: impl Iterator<Item = (Body, &'a mut Health)>,
-) {
+    players: impl Iterator<Item = (u64, Body, &'a mut Health)>,
+) -> Option<u64> {
     let mut nearest = None;
     let mut best = f32::INFINITY;
     let count = if map.3 == crate::sim::Level::Range {
@@ -259,6 +259,7 @@ pub fn resolve<'a>(
     };
     let dummies = map.2.iter_mut().take(count).enumerate().map(|(i, h)| {
         (
+            None,
             Body {
                 root: station(i),
                 rig: Rig::dummy(*h),
@@ -268,12 +269,16 @@ pub fn resolve<'a>(
             h,
         )
     });
-    let bodies: Vec<_> = players.chain(dummies).filter(|(_, h)| h.hp > 0).collect();
+    let bodies: Vec<_> = players
+        .map(|(id, b, h)| (Some(id), b, h))
+        .chain(dummies)
+        .filter(|(_, _, h)| h.hp > 0)
+        .collect();
     // Converge the bore on the nearest visible body, not the scenery behind it.
     // Recheck the new path for cover that the sights can see over.
     let sight = (shot.aim - shot.eye).normalize_or_zero();
     let mut range = shot.aim.distance(shot.eye);
-    for (body, _) in &bodies {
+    for (_, body, _) in &bodies {
         if let Some((distance, _)) = body.cast(shot.eye, sight, range) {
             range = distance;
         }
@@ -287,7 +292,7 @@ pub fn resolve<'a>(
         }
     }
     let end = shot.hit.map_or(shot.end, |h| h.point);
-    for (body, health) in bodies {
+    for (id, body, health) in bodies {
         let mut travel = 0.;
         for (start, stop) in [(shot.eye, shot.muzzle), (shot.muzzle, end)] {
             let length = start.distance(stop);
@@ -295,14 +300,14 @@ pub fn resolve<'a>(
                 let ray = (stop - start) / length;
                 if let Some((d, region)) = body.cast(start, ray, length.min(best - travel)) {
                     best = travel + d;
-                    nearest = Some((health, region, start + ray * d));
+                    nearest = Some((id, health, region, start + ray * d));
                     break;
                 }
             }
             travel += length;
         }
     }
-    if let Some((health, region, point)) = nearest {
+    if let Some((id, health, region, point)) = nearest {
         let previous = health.hp;
         health.wound(region);
         shot.hit = None;
@@ -313,7 +318,9 @@ pub fn resolve<'a>(
             remaining: health.hp,
             count: health.hits,
         });
+        return id;
     }
+    None
 }
 
 #[cfg(test)]
@@ -438,13 +445,15 @@ mod tests {
         };
         for (z, expected) in [(-2., 100), (-4.18, 15)] {
             let mut shot = map.shoot(vec3(8., 1.2, z), Quat::IDENTITY, MUZZLE);
-            resolve(
+            let victim = resolve(
                 &mut map,
                 &mut shot,
                 [&mut far, &mut near]
                     .into_iter()
-                    .map(|p| (Body::player(p), &mut p.health)),
+                    .enumerate()
+                    .map(|(i, p)| (i as u64, Body::player(p), &mut p.health)),
             );
+            assert_eq!(victim, (expected < 100).then_some(1));
             assert_eq!(near.health.hp, expected);
             assert_eq!(far.health.hp, 100);
         }

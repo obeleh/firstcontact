@@ -134,6 +134,7 @@ impl Input {
 }
 #[derive(Serialize, Deserialize, Clone, Copy)]
 pub struct Event {
+    pub victim: Option<u64>,
     #[serde(skip)]
     pub tick: u64,
     pub id: u64,
@@ -474,6 +475,7 @@ pub fn serve(listener: TcpListener, level: Level, skills: &[u8]) -> io::Result<(
                 if let Some(shot) = shot {
                     shot_id += 1;
                     events.push(Event {
+                        victim: None,
                         tick,
                         id: shot_id,
                         shooter: peer.id,
@@ -530,6 +532,7 @@ pub fn serve(listener: TcpListener, level: Level, skills: &[u8]) -> io::Result<(
                 if let Some(shot) = action.apply(&mut b.player, &map) {
                     shot_id += 1;
                     events.push(Event {
+                        victim: None,
                         id: shot_id,
                         tick,
                         shooter: b.id,
@@ -556,12 +559,12 @@ pub fn serve(listener: TcpListener, level: Level, skills: &[u8]) -> io::Result<(
             let targets = peers
                 .iter_mut()
                 .filter(|p| p.id != event.shooter)
-                .map(|p| (Body::player(&p.player), &mut p.player.health));
+                .map(|p| (p.id, Body::player(&p.player), &mut p.player.health));
             let computers = bots
                 .iter_mut()
                 .filter(|b| b.id != event.shooter)
-                .map(|b| (Body::player(&b.player), &mut b.player.health));
-            injury::resolve(&mut map, &mut event.shot, targets.chain(computers));
+                .map(|b| (b.id, Body::player(&b.player), &mut b.player.health));
+            event.victim = injury::resolve(&mut map, &mut event.shot, targets.chain(computers));
             println!(
                 "shot {} player {} seq {} hit {:?} strike {:?}",
                 event.id, event.shooter, event.seq, event.shot.hit, event.shot.strike

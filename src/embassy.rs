@@ -1120,7 +1120,10 @@ pub fn decorate(
     let awning_red = mat(materials, 0x7a2b22, 0.95, 0.0);
     let awning_green = mat(materials, 0x33573a, 0.95, 0.0);
     let copper_green = mat(materials, 0x5a7a6a, 0.55, 0.45);
-    let lamp_glass = mat(materials, 0xffeab4, 0.15, 0.0);
+    let lamp_glass = materials.add(StandardMaterial {
+        emissive: LinearRgba::rgb(12500., 8800., 4500.),
+        ..default()
+    });
     let bulb = mat(materials, 0xffdb94, 0.2, 0.0);
     let paper_cream = mat(materials, 0xe5dcc0, 0.9, 0.0);
 
@@ -1256,7 +1259,7 @@ pub fn decorate(
         commands,
         &cube,
         &frame_stone,
-        vec3(0.0, 3.0, -17.74),
+        vec3(0.0, 3.29, -17.74),
         vec3(0.7, 1.0, 0.18),
         Quat::IDENTITY,
     );
@@ -2116,23 +2119,96 @@ pub fn decorate(
     }
 
     // =========================================================
-    //  Alley details — scaffolding, ivy, cables, utility boxes
+    //  Outer district facades — recessed window frames + muntins
     // =========================================================
-    // Ivy climbing the outer alley walls (shared mesh).
-    for side in [-1.0_f32, 1.0] {
-        for i in 0..18 {
-            let z = -14.0 - i as f32 * 1.9;
-            let y = 1.5 + ((i as f32 * 0.83).sin() * 0.7 + 1.2);
-            spawn(
-                commands,
-                &sphere,
-                &awning_green,
-                vec3(side * 29.78, y, z),
-                vec3(0.7, 0.9, 0.3),
-                Quat::IDENTITY,
-            );
+    // Segmental masonry crowns above the four passage entrances.
+    for (side, z) in PASSAGES {
+        for edge in [29.9, 40.1] {
+            for i in 0..15 {
+                let angle = (i as f32 - 7.) * 0.095;
+                let pos = vec3(
+                    side * edge,
+                    0.87 + 3.16 * angle.cos(),
+                    z + 3.16 * angle.sin(),
+                );
+                spawn(
+                    commands,
+                    &cube,
+                    if i == 7 { &paper_cream } else { &frame_stone },
+                    pos,
+                    vec3(0.29, 0.33, 0.285),
+                    Quat::from_rotation_x(angle),
+                );
+            }
         }
     }
+    // Each outer townhouse facade carries a run of nine tall windows.
+    // The layout code drops them as thin glass slabs; wrap each one in
+    // a stone reveal (lintel, jambs, sill) and a dark muntin cross so
+    // they read as inset windows instead of flat gray panels.
+    for side in [-1.0_f32, 1.0] {
+        for &edge in &[29.9_f32, 40.1_f32] {
+            let xw = side * edge;
+            // Outward normal: inner edge (29.9) faces the alley; outer
+            // edge (40.1) faces the far street.
+            let outward = if edge < 35.0 { -side } else { side };
+            for i in 0..9 {
+                let z = -13.0 - 4.0 * i as f32;
+                // Top lintel.
+                spawn(
+                    commands,
+                    &cube,
+                    &frame_stone,
+                    vec3(xw, 6.68, z),
+                    vec3(0.2, 0.18, 1.7),
+                    Quat::IDENTITY,
+                );
+                // Protruding sill below the opening.
+                spawn(
+                    commands,
+                    &cube,
+                    &frame_stone,
+                    vec3(xw + outward * 0.04, 4.72, z),
+                    vec3(0.26, 0.16, 1.85),
+                    Quat::IDENTITY,
+                );
+                // Side jambs framing the glass.
+                for sign in [-1.0_f32, 1.0] {
+                    spawn(
+                        commands,
+                        &cube,
+                        &frame_stone,
+                        vec3(xw, 5.7, z + sign * 0.78),
+                        vec3(0.2, 1.8, 0.12),
+                        Quat::IDENTITY,
+                    );
+                }
+                // Muntin cross — sits just outside the glass on the
+                // visible face so the window reads as two-over-two.
+                let mx = xw + outward * 0.07;
+                spawn(
+                    commands,
+                    &cube,
+                    &dark_wood,
+                    vec3(mx, 5.7, z),
+                    vec3(0.03, 1.8, 0.04),
+                    Quat::IDENTITY,
+                );
+                spawn(
+                    commands,
+                    &cube,
+                    &dark_wood,
+                    vec3(mx, 5.7, z),
+                    vec3(0.03, 0.04, 1.4),
+                    Quat::IDENTITY,
+                );
+            }
+        }
+    }
+
+    // =========================================================
+    //  Alley details — scaffolding, cables, utility boxes
+    // =========================================================
     // Telephone cables between poles in alleys.
     for side in [-1.0_f32, 1.0] {
         spawn(
@@ -2242,34 +2318,77 @@ pub fn decorate(
     // =========================================================
     //  Interior detailing inside the embassy hall
     // =========================================================
-    // Chandelier hanging from the mezzanine ceiling (visual only).
-    spawn(
-        commands,
-        &cube,
-        &iron,
-        vec3(0.0, 5.9, -25.0),
-        vec3(0.08, 1.2, 0.08),
-        Quat::IDENTITY,
-    );
-    for k in 0..6 {
-        let a = k as f32 * (std::f32::consts::TAU / 6.0);
-        spawn(
-            commands,
-            &sphere,
-            &lamp_glass,
-            vec3(a.cos() * 0.6, 4.7, -25.0 + a.sin() * 0.6),
-            vec3(0.14, 0.14, 0.14),
-            Quat::IDENTITY,
-        );
+    // Pendant fixtures flank the bridge. Lower lights fill the covered gallery.
+    for side in [-1., 1.] {
+        let x = side * 5.4;
+        for (z, y, power) in [
+            (-22.8, 4.55, 780000.),
+            (-29., 2.85, 580000.),
+            (-35., 2.85, 310000.),
+        ] {
+            commands.spawn((
+                PointLight {
+                    color: Color::srgb(1., 0.86, 0.68),
+                    intensity: power,
+                    range: 9.,
+                    radius: 0.32,
+                    shadows_enabled: false,
+                    ..default()
+                },
+                Transform::from_xyz(x, y, z),
+            ));
+            let height = if y > 3. { 6.2 - y } else { 3.2 - y };
+            spawn(
+                commands,
+                &cyl,
+                &brass,
+                vec3(x, y + height / 2., z),
+                vec3(0.055, height, 0.055),
+                Quat::IDENTITY,
+            );
+            spawn(
+                commands,
+                &cyl,
+                &brass,
+                vec3(x, y + 0.07, z),
+                vec3(0.65, 0.09, 0.65),
+                Quat::IDENTITY,
+            );
+            spawn(
+                commands,
+                &sphere,
+                &lamp_glass,
+                vec3(x, y, z),
+                vec3(0.56, 0.24, 0.56),
+                Quat::IDENTITY,
+            );
+        }
+        for (y, h, d, m) in [
+            (0.45, 0.9, 0.06, &dark_wood),
+            (0.92, 0.045, 0.1, &brass),
+            (0.08, 0.16, 0.12, &iron),
+            (2.53, 0.14, 0.12, &dark_wood),
+        ] {
+            spawn(
+                commands,
+                &cube,
+                m,
+                vec3(side * 7.4, y, -31.85 + d / 2.),
+                vec3(10.8, h, d),
+                Quat::IDENTITY,
+            );
+        }
+        for i in 0..10 {
+            spawn(
+                commands,
+                &cube,
+                &dark_wood,
+                vec3(side * (2.08 + i as f32 * 1.16), 0.48, -31.77),
+                vec3(0.07, 0.8, 0.045),
+                Quat::IDENTITY,
+            );
+        }
     }
-    spawn(
-        commands,
-        &sphere,
-        &brass,
-        vec3(0.0, 4.9, -25.0),
-        vec3(0.5, 0.25, 0.5),
-        Quat::IDENTITY,
-    );
     // Reception counter top ledger + desk lamp.
     spawn(
         commands,
@@ -2295,21 +2414,23 @@ pub fn decorate(
         vec3(0.08, 0.3, 0.08),
         Quat::IDENTITY,
     );
-    // Portrait on the interior partition wall.
-    spawn(
-        commands,
-        &cube,
-        &brass,
-        vec3(0.0, 1.9, -32.17),
-        vec3(1.6, 1.1, 0.05),
-        Quat::IDENTITY,
-    );
+    // Frame the office doorway without covering its opening.
+    for side in [-1., 1.] {
+        spawn(
+            commands,
+            &cube,
+            &dark_wood,
+            vec3(side * 2.1, 1.15, -31.74),
+            vec3(0.2, 2.3, 0.12),
+            Quat::IDENTITY,
+        );
+    }
     spawn(
         commands,
         &cube,
         &dark_wood,
-        vec3(0.0, 1.9, -32.2),
-        vec3(1.8, 1.3, 0.04),
+        vec3(0., 2.39, -31.74),
+        vec3(4.4, 0.18, 0.12),
         Quat::IDENTITY,
     );
     // Flag on a stand inside the entrance hall.
@@ -2330,23 +2451,38 @@ pub fn decorate(
         Quat::IDENTITY,
     );
 
-    // Entry rug drawn as a thin coloured slab on the hall floor.
-    spawn(
-        commands,
-        &cube,
-        &flag_red,
-        vec3(0.0, 0.015, -24.0),
-        vec3(4.0, 0.02, 10.0),
-        Quat::IDENTITY,
-    );
-    spawn(
-        commands,
-        &cube,
-        &paper_cream,
-        vec3(0.0, 0.02, -24.0),
-        vec3(3.6, 0.021, 9.6),
-        Quat::IDENTITY,
-    );
+    // A woven runner with thin bands and lozenges along its edges.
+    for (i, (width, length, m)) in [
+        (4., 10., &dark_wood),
+        (3.92, 9.92, &paper_cream),
+        (3.84, 9.84, &flag_red),
+        (3.42, 9.42, &paper_cream),
+        (3.36, 9.36, &flag_red),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        spawn(
+            commands,
+            &cube,
+            m,
+            vec3(0., 0.016 + i as f32 * 0.003, -24.),
+            vec3(width, 0.006, length),
+            Quat::IDENTITY,
+        );
+    }
+    for side in [-1., 1.] {
+        for i in 0..24 {
+            spawn(
+                commands,
+                &cube,
+                &paper_cream,
+                vec3(side * 1.815, 0.027, -19.4 - i as f32 * 0.4),
+                vec3(0.09, 0.004, 0.09),
+                Quat::from_rotation_y(PI / 4.),
+            );
+        }
+    }
 
     // =========================================================
     //  Rooftop details — chimneys, antennas, vents

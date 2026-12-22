@@ -544,16 +544,22 @@ impl Player {
             * Quat::from_rotation_z(-0.125 * self.lean)
     }
     pub fn weapon_offset(&self) -> Vec3 {
-        // At low ready the shoulder trails the head. ADS keeps the sights centered.
+        // Tuck the rifle under the sight line early in a peek. Keeping a
+        // right-shoulder offset here leaves the barrel behind left corners.
+        let tuck = (self.lean.abs() / 0.12).min(1.);
+        let tuck = tuck * tuck * (3. - 2. * tuck);
         vec3(
-            0.13 - 0.17 * self.lean - 0.009 * self.lean_speed,
+            0.13 * (1. - tuck),
             -0.085 + 0.055 * self.lean.abs(),
             0.06 * self.lean.abs(),
         ) * (1. - self.ads)
             + Vec3::Z * self.flash
     }
     pub fn barrel(&self) -> Vec3 {
-        self.weapon_offset() + MUZZLE
+        let mut bore = self.weapon_offset() + MUZZLE;
+        // Compensate for camera roll so even a narrow vertical gap is usable.
+        bore.x += bore.y * (-0.125 * self.lean).tan();
+        bore
     }
     fn grounded(&self, map: &Range) -> bool {
         self.velocity == 0.
@@ -990,12 +996,43 @@ mod tests {
             }
             assert_eq!(p.feet, feet);
             assert!(map.ray(p.eye(), Vec3::NEG_Z, 2.).is_none());
-            assert_eq!(p.barrel(), MUZZLE);
+            assert!((p.rot() * p.barrel()).x.abs() < 0.0001);
             assert!((p.rot() * Vec3::Y).x.abs() < 0.055);
             assert_ne!(
                 map.shoot(p.eye(), p.rot(), p.barrel()).hit.map(|h| h.name),
                 Some("brick")
             );
+        }
+    }
+    #[test]
+    fn peek_shots_clear_both_edges_but_stop_on_solid_cover() {
+        for side in [-1., 1.] {
+            for lean in [0.21, 0.35, 0.42] {
+                for ads in [0., 1.] {
+                    let p = Player {
+                        lean: lean * side,
+                        ads,
+                        ..default()
+                    };
+                    let eye = p.eye();
+                    let mut map = Range::default();
+                    map.block(
+                        "wall",
+                        eye + vec3(-side * 1.01, 0., -0.65),
+                        vec3(2., 3., 0.4),
+                        0,
+                    );
+                    map.block("target", eye + Vec3::NEG_Z * 10., Vec3::ONE, 0);
+                    let hit = map.shoot(eye, p.rot(), p.barrel()).hit.unwrap();
+                    assert_eq!(hit.name, "target");
+                    assert!((hit.point - eye).xy().length() < 0.001);
+                    map.block("cover", eye + Vec3::NEG_Z * 0.4, Vec3::ONE * 0.3, 0);
+                    assert_eq!(
+                        map.shoot(eye, p.rot(), p.barrel()).hit.unwrap().name,
+                        "cover"
+                    );
+                }
+            }
         }
     }
     #[test]
