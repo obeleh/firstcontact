@@ -271,6 +271,7 @@ fn short_revision(bytes: &[u8; 32]) -> String {
 }
 
 struct Peer {
+    stats: Option<net_trace::ServerRow>,
     down_since: Option<Instant>,
     name: Option<String>,
     throttle: chat::Throttle,
@@ -305,7 +306,12 @@ impl Peer {
             {
                 return Err(io::Error::other("invalid input"));
             }
-            self.queue.entry(cmd.seq).or_insert(cmd);
+            if let std::collections::btree_map::Entry::Vacant(slot) = self.queue.entry(cmd.seq) {
+                slot.insert(cmd);
+                if let Some(stats) = &mut self.stats {
+                    stats.new_inputs += 1;
+                }
+            }
         }
         Ok(())
     }
@@ -321,7 +327,12 @@ impl Peer {
                 break;
             };
             match request {
-                transport::Request::Inputs(batch) => self.enqueue(batch.inputs)?,
+                transport::Request::Inputs(batch) => {
+                    if let Some(stats) = &mut self.stats {
+                        stats.tcp_batches += 1;
+                    }
+                    self.enqueue(batch.inputs)?;
+                }
                 transport::Request::Identify(ticket) => {
                     if self.name.is_some() {
                         return Err(io::Error::other("already identified"));
@@ -345,6 +356,9 @@ impl Peer {
             if !self.queue.contains_key(&(self.ack + 1)) && self.credit < 6 {
                 self.backlog_ticks = 0;
                 self.credit += 1;
+                if let Some(stats) = &mut self.stats {
+                    stats.waiting = true;
+                }
                 return Ok(None);
             }
             for _ in 0..2 {
@@ -360,6 +374,9 @@ impl Peer {
                 let cmd = self.queue.remove(&(self.ack + 1)).unwrap();
                 self.ack = cmd.seq;
                 self.credit -= 1;
+                if let Some(stats) = &mut self.stats {
+                    stats.catch_up += 1;
+                }
                 cmd.apply(&mut self.player, map);
             }
             if !self.queue.contains_key(&(self.ack + 2)) && self.queue.contains_key(&(self.ack + 1))
@@ -616,16 +633,23 @@ pub fn serve(listener: TcpListener, level: Level, skills: &[u8]) -> io::Result<(
     }
     let mut joining = Vec::<map_join::Joining>::new();
     let mut waiting = None;
+    let mut trace = net_trace::Server::open(level);
     let mut next = Instant::now();
     let (mut tick, mut id, mut shot_id) = (0u64, 0u64, 0u64);
     println!("{level:?} server listening on {}", listener.local_addr()?);
     loop {
         std::thread::sleep(next.saturating_duration_since(Instant::now()));
+        let due = next;
+        let now = Instant::now();
         next += TICK;
-        if next + TICK * 4 < Instant::now() {
+        let rescheduled = next + TICK * 4 < now;
+        if rescheduled {
             next = Instant::now() + TICK;
         }
         tick += 1;
+        if let Some(t) = &mut trace {
+            t.begin(now, due, rescheduled, tick, &mut peers);
+        }
         map.move_plate(tick as f32 * DT);
         let mut events = vec![];
         if let Some(socket) = &udp {
@@ -648,6 +672,9 @@ pub fn serve(listener: TcpListener, level: Level, skills: &[u8]) -> io::Result<(
                         .is_ok_and(|a| a.ip() == addr.ip())
                     && peer.route.accept(socket, addr, &batch)
                 {
+                    if let Some(stats) = &mut peer.stats {
+                        stats.udp_batches += 1;
+                    }
                     let _ = peer.enqueue(batch.inputs);
                 }
             }
@@ -865,7 +892,11 @@ pub fn serve(listener: TcpListener, level: Level, skills: &[u8]) -> io::Result<(
                 others: poses.iter().copied().filter(|v| v.id != p.id).collect(),
                 events: events.clone(),
             };
-            p.route.send(udp.as_ref(), &mut p.wire, state).is_ok()
+            let result = p.route.send(udp.as_ref(), &mut p.wire, state);
+            if let Some(t) = &mut trace {
+                t.sent(p, result.as_ref().copied().unwrap_or("error"));
+            }
+            result.is_ok()
         });
         // Let a retiring connection release its slot before admitting its replacement.
         if waiting.is_none() {
@@ -906,6 +937,7 @@ pub fn serve(listener: TcpListener, level: Level, skills: &[u8]) -> io::Result<(
             let player = level.spawn(slot);
             let yaw = player.yaw;
             peers.push(Peer {
+                stats: None,
                 name: None,
                 throttle: default(),
                 message: None,
@@ -930,7 +962,6 @@ pub fn serve(listener: TcpListener, level: Level, skills: &[u8]) -> io::Result<(
     }
 }
 
-#[cfg(feature = "client")]
 #[path = "net_trace.rs"]
 mod net_trace;
 #[cfg(feature = "client")]
@@ -1192,6 +1223,7 @@ mod prediction {
             p.last = last;
             if let Some(t) = &mut self.trace {
                 let r = &mut t.row;
+                r.peer = self.id;
                 r.seq = self.seq;
                 r.server_tick = self.authoritative_tick;
                 r.tick_delta = self.authoritative_tick - previous_tick;
@@ -1297,6 +1329,7 @@ mod tests {
         let _sender = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let wire = Wire::new(listener.accept().unwrap().0).unwrap();
         let mut peer = Peer {
+            stats: None,
             name: None,
             throttle: default(),
             message: None,

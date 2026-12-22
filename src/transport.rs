@@ -97,7 +97,7 @@ impl Route {
         udp: Option<&UdpSocket>,
         wire: &mut Wire,
         state: Snapshot,
-    ) -> io::Result<()> {
+    ) -> io::Result<&'static str> {
         if let (Some(socket), Some((addr, seen))) = (udp, self.ready)
             && seen.elapsed() < Duration::from_millis(250)
             && state.events.is_empty()
@@ -106,11 +106,11 @@ impl Route {
             let frame = Reply::Frame(Box::new(state));
             let bytes = encode(&frame)?;
             if bytes.len() <= MTU && socket.send_to(&bytes, addr).is_ok() {
-                return wire.flush();
+                return wire.flush().map(|_| "udp");
             }
-            return wire.send(&frame);
+            return wire.send(&frame).map(|_| "tcp_fallback");
         }
-        wire.send(&Reply::Frame(Box::new(state)))
+        wire.send(&Reply::Frame(Box::new(state))).map(|_| "tcp")
     }
 }
 

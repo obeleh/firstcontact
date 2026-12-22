@@ -1,19 +1,21 @@
-//! Optional client-only fixed tick samples. The game loop never waits for disk.
+//! Optional client and server fixed tick samples. The game loop never waits for disk.
+#[cfg(feature = "client")]
 use bevy::math::Vec3;
 use serde::Serialize;
+#[cfg(feature = "client")]
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::{
     fs::{self, File},
     io::{self, BufWriter, Write},
     path::{Path, PathBuf},
-    sync::{
-        atomic::{AtomicU32, Ordering::Relaxed},
-        mpsc::{self, SyncSender},
-    },
+    sync::mpsc::{self, SyncSender},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+#[cfg(feature = "client")]
 #[derive(Default, Serialize)]
 pub struct Sample {
+    pub peer: u64,
     pub ms: u64,
     pub step_ms: f32,
     pub frames: u32,
@@ -47,6 +49,7 @@ pub struct Sample {
     pub dropped: u64,
 }
 
+#[cfg(feature = "client")]
 pub struct Trace {
     tx: SyncSender<Sample>,
     start: Instant,
@@ -59,22 +62,14 @@ pub struct Trace {
     ack: u64,
 }
 
+#[cfg(feature = "client")]
 impl Trace {
     pub fn open(level: crate::sim::Level, latency: u64) -> Option<Self> {
-        let dir = PathBuf::from(std::env::var_os("FIRST_CONTACT_NET_LOG")?);
-        if dir.as_os_str().is_empty() {
-            return None;
-        }
-        let (tx, rx) = mpsc::sync_channel(512);
-        let tag = format!("{level:?}-{latency}ms");
-        std::thread::Builder::new()
-            .name("net-log".into())
-            .spawn(move || {
-                if let Err(e) = write_loop(&dir, &tag, rx) {
-                    eprintln!("Network log disabled: {e}");
-                }
-            })
-            .ok()?;
+        let tx = writer(
+            "FIRST_CONTACT_NET_LOG",
+            format!("{level:?}-{latency}ms"),
+            8 * 1024 * 1024,
+        )?;
         let start = Instant::now();
         Some(Self {
             tx,
@@ -127,7 +122,115 @@ impl Trace {
     }
 }
 
-const LIMIT: u64 = 8 * 1024 * 1024;
+fn writer<T: Serialize + Send + 'static>(
+    variable: &str,
+    tag: String,
+    limit: u64,
+) -> Option<SyncSender<T>> {
+    let dir = PathBuf::from(std::env::var_os(variable)?);
+    if dir.as_os_str().is_empty() {
+        return None;
+    }
+    let (tx, rx) = mpsc::sync_channel(512);
+    std::thread::Builder::new()
+        .name("net-log".into())
+        .spawn(move || {
+            if let Err(e) = write_loop(&dir, &tag, rx, limit) {
+                eprintln!("Network log disabled: {e}");
+            }
+        })
+        .ok()?;
+    Some(tx)
+}
+
+#[derive(Default, Serialize)]
+pub struct ServerRow {
+    pub peer: u64,
+    pub server_tick: u64,
+    pub ack: u64,
+    pub ack_delta: u64,
+    pub tick_us: u64,
+    pub late_us: u64,
+    pub rescheduled: bool,
+    pub udp_batches: u16,
+    pub tcp_batches: u16,
+    pub new_inputs: usize,
+    pub queued: usize,
+    pub first_queued: Option<u64>,
+    pub credit: u8,
+    pub waiting: bool,
+    pub catch_up: u8,
+    pub skipped: u64,
+    pub send_at_us: u64,
+    pub send_us: u64,
+    pub route: &'static str,
+    pub tcp_backlog: usize,
+    pub dropped: u64,
+}
+pub struct Server {
+    tx: SyncSender<ServerRow>,
+    start: Instant,
+    last: Instant,
+    dropped: u64,
+}
+impl Server {
+    pub fn open(level: crate::sim::Level) -> Option<Self> {
+        let tx = writer(
+            "FIRST_CONTACT_SERVER_LOG",
+            format!("{level:?}-server"),
+            4 * 1024 * 1024,
+        )?;
+        let start = Instant::now();
+        Some(Self {
+            tx,
+            start,
+            last: start,
+            dropped: 0,
+        })
+    }
+    pub fn begin(
+        &mut self,
+        now: Instant,
+        due: Instant,
+        rescheduled: bool,
+        tick: u64,
+        peers: &mut [super::Peer],
+    ) {
+        for p in peers {
+            p.stats = Some(ServerRow {
+                peer: p.id,
+                server_tick: tick,
+                ack: p.ack,
+                tick_us: (now - self.last).as_micros() as u64,
+                late_us: now.saturating_duration_since(due).as_micros() as u64,
+                rescheduled,
+                ..Default::default()
+            });
+        }
+        self.last = now;
+    }
+    pub fn sent(&mut self, p: &mut super::Peer, route: &'static str) {
+        let Some(mut row) = p.stats.take() else {
+            return;
+        };
+        let now = Instant::now();
+        row.send_at_us = (now - self.start).as_micros() as u64;
+        row.send_us = (now - self.last).as_micros() as u64;
+        row.route = route;
+        row.tcp_backlog = p.wire.output.len();
+        row.ack_delta = p.ack - row.ack;
+        row.ack = p.ack;
+        row.queued = p.queue.len();
+        row.first_queued = p.queue.keys().next().copied();
+        row.credit = p.credit;
+        row.skipped = row.ack_delta.saturating_sub(1 + u64::from(row.catch_up));
+        row.dropped = self.dropped;
+        if self.tx.try_send(row).is_err() {
+            self.dropped += 1;
+        }
+    }
+}
+
 fn segment(dir: &Path, tag: &str) -> io::Result<BufWriter<File>> {
     fs::create_dir_all(dir)?;
     let stamp = SystemTime::now()
@@ -136,6 +239,7 @@ fn segment(dir: &Path, tag: &str) -> io::Result<BufWriter<File>> {
         .as_nanos();
     let path = dir.join(format!("fc-net-{stamp}-{tag}.jsonl"));
     let file = File::create_new(&path)?;
+    let server = tag.ends_with("-server");
     let mut logs: Vec<_> = fs::read_dir(dir)?
         .flatten()
         .map(|e| e.path())
@@ -145,14 +249,21 @@ fn segment(dir: &Path, tag: &str) -> io::Result<BufWriter<File>> {
             };
             let Some(rest) = name
                 .strip_prefix("fc-net-")
-                .and_then(|n| n.strip_suffix("ms.jsonl"))
+                .and_then(|n| n.strip_suffix(".jsonl"))
             else {
                 return false;
             };
             let mut fields = rest.split('-');
             fields.next().is_some_and(|s| s.parse::<u128>().is_ok())
                 && matches!(fields.next(), Some("Range" | "Embassy"))
-                && fields.next().is_some_and(|s| s.parse::<u64>().is_ok())
+                && fields.next().is_some_and(|s| {
+                    if server {
+                        s == "server"
+                    } else {
+                        s.strip_suffix("ms")
+                            .is_some_and(|v| v.parse::<u64>().is_ok())
+                    }
+                })
                 && fields.next().is_none()
         })
         .collect();
@@ -165,7 +276,12 @@ fn segment(dir: &Path, tag: &str) -> io::Result<BufWriter<File>> {
     Ok(BufWriter::new(file))
 }
 
-fn write_loop(dir: &Path, tag: &str, rx: mpsc::Receiver<Sample>) -> io::Result<()> {
+fn write_loop<T: Serialize>(
+    dir: &Path,
+    tag: &str,
+    rx: mpsc::Receiver<T>,
+    limit: u64,
+) -> io::Result<()> {
     let mut file = segment(dir, tag)?;
     let mut size = 0;
     let mut flush = Instant::now();
@@ -173,7 +289,7 @@ fn write_loop(dir: &Path, tag: &str, rx: mpsc::Receiver<Sample>) -> io::Result<(
         match rx.recv_timeout(Duration::from_millis(500)) {
             Ok(row) => {
                 let line = serde_json::to_vec(&row)?;
-                if size + line.len() as u64 + 1 > LIMIT {
+                if size + line.len() as u64 + 1 > limit {
                     file.flush()?;
                     file = segment(dir, tag)?;
                     size = 0;
@@ -200,8 +316,15 @@ fn keep_four_segments_without_removing_unrelated_files() {
     File::create_new(&unrelated).unwrap();
     for _ in 0..6 {
         drop(segment(&dir, "Embassy-60ms").unwrap());
+        drop(segment(&dir, "Embassy-server").unwrap());
     }
     assert!(unrelated.is_file());
-    assert_eq!(fs::read_dir(&dir).unwrap().count(), 5);
+    let names: Vec<_> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|f| f.unwrap().file_name().to_string_lossy().to_string())
+        .collect();
+    for suffix in ["-server.jsonl", "-60ms.jsonl"] {
+        assert_eq!(names.iter().filter(|n| n.ends_with(suffix)).count(), 4);
+    }
     fs::remove_dir_all(dir).unwrap();
 }

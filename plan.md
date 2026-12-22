@@ -206,3 +206,7 @@ DONE · Codex added opt-in client movement traces and scripts/net_report.py. The
 ## #1 Embassy and #37 client logging release
 
 DONE · Integrated the six Embassy commits through 7c36d59 and the local façade fixes with client diagnostics. Offline client and headless tests passed, including fence collision and map parity. A local render confirmed the south windows and front fence. Verify the hosted map hash 9f774ff3f3a3 on join.
+
+### #37 Server trace correlation
+
+Codex · Local verification passed with 60 ms simulated latency. An injected 180 ms local server pause yielded a 189.6 ms send interval and a 196.8 ms client observation gap at tick 1265. The same tick retired four inputs and produced a 237.5 mm correction. Verify hosted capture by matching peer, tick and acknowledgement. Do not infer the cause of earlier live incidents from a synthetic pause.

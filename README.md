@@ -88,3 +88,20 @@ Each row represents one successful local simulation step. Start with the worst c
 - `snapshots` counts processed snapshots before filtering. `udp_frames` counts accepted UDP snapshots, and `stale` counts discarded ticks across both transports. `tick_delta` is the advance of the latest authoritative tick. `since_snapshot_ms` measures time since the previous advance or trace start. Updates can arrive in batches. Gaps alone do not prove packet loss.
 - `shift_mm` is the signed eye correction after replay. `correction_mm` is its length. `offset_mm` is the remaining smoothing vector. `applied_mm` measures the net correction at the simulation endpoint including offset decay. It excludes normal movement, prediction lead, gait and render interpolation. `reset` indicates a smoothing reset. Separate life transitions and initial spawn from movement.
 - Compare `step_ms` with `frames` and `max_frame_ms` to identify a local stall or several catch-up ticks in one frame. These are client processing times, not wire arrival timestamps. The report excludes initial placement, death and respawn from its percentiles.
+
+### Matching server traces
+
+Set `FIRST_CONTACT_SERVER_LOG` to a writable directory on the game server. The hosted deployment uses `/tmp/net-trace` in the game container. Samples cover connected players only and rotate through four 4 MiB files on the pod's temporary volume. A pod replacement clears this history. Copy traces before restarting. No player names, IPs, chat, input contents or positions are included. The peer number is local to one server process.
+
+Capture a single run while the problem is happening. Use the same client session and server instance. From a workstation with the game cluster selected, run:
+
+```sh
+kubectl -n firstcontact exec deploy/firstcontact -c firstcontact -- sh -c 'cat /tmp/net-trace/*-server.jsonl' > server.jsonl
+python3 scripts/net_report.py ~/Library/Logs/FirstContact server.jsonl
+```
+
+The report matches fresh client updates by peer, server tick and input acknowledgement. The client must have peer logging enabled. Use one server run per capture because ticks and peer numbers restart. Compare durations on each host independently. Clock synchronization is unnecessary.
+
+- `tick_us` is the interval between simulation starts, `late_us` the delay past the scheduled start, and `rescheduled` marks a clock reset after a long stall.
+- `udp_batches` and `tcp_batches` count accepted input batches. `new_inputs` excludes duplicate sequence numbers, `queued` and `first_queued` describe the remaining queue. `waiting` marks a simulation hold for a missing input. `catch_up` counts extra movement steps. `skipped` counts acknowledged inputs retired without their own simulation step.
+- `send_at_us` measures elapsed time from server tracing startup to the snapshot send attempt completing. `send_us` measures the time from tick start to that point. Check `route` and `tcp_backlog` before interpreting a gap. A successful socket write does not prove delivery. The client observes snapshots when it processes them.
