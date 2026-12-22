@@ -44,12 +44,12 @@ fn find_in(
     level: Level,
     revision: [u8; 32],
 ) -> io::Result<Option<MapFile>> {
-    if let Some(file) = read_candidate(bundled, level, revision)? {
+    if let Some(file) = read_candidate(bundled, level, revision) {
         return Ok(Some(file));
     }
     if let Some(dir) = cache {
         let path = cache_file_path(dir, level, revision);
-        if let Ok(Some(file)) = read_candidate(&path, level, revision) {
+        if let Some(file) = read_candidate(&path, level, revision) {
             return Ok(Some(file));
         }
     }
@@ -72,23 +72,17 @@ fn accept_in(
     Ok(file)
 }
 
-fn read_candidate(path: &Path, level: Level, revision: [u8; 32]) -> io::Result<Option<MapFile>> {
-    let meta = match fs::metadata(path) {
-        Ok(m) => m,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e),
-    };
+// A missing, unreadable, oversized, stale or corrupt candidate must
+// never abort the join — the caller can still download from the server,
+// which is the authority. Strict revision and validation checks live in
+// `parse_verified` and continue to apply to any bytes we do accept.
+fn read_candidate(path: &Path, level: Level, revision: [u8; 32]) -> Option<MapFile> {
+    let meta = fs::metadata(path).ok()?;
     if !meta.is_file() || meta.len() > MAX_BYTES as u64 {
-        return Ok(None);
+        return None;
     }
-    let bytes = match fs::read(path) {
-        Ok(b) => b,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e),
-    };
-    // Stale or corrupt caches should not escalate — treat them as
-    // missing so the caller can refetch and `accept` will overwrite.
-    Ok(parse_verified(level, revision, &bytes).ok())
+    let bytes = fs::read(path).ok()?;
+    parse_verified(level, revision, &bytes).ok()
 }
 
 fn parse_verified(level: Level, revision: [u8; 32], bytes: &[u8]) -> io::Result<MapFile> {
@@ -393,6 +387,52 @@ mod tests {
         assert!(other.exists(), "other levels must not be pruned");
         let kept = cache_file_path(dir.path(), Level::Range, revision);
         assert!(kept.exists());
+    }
+
+    // A bundled map that the local user cannot read (permissions,
+    // partial installation, I/O glitch) must never abort the join — the
+    // server copy is authoritative. Unix-only because we rely on mode
+    // bits to produce the error without elevated privileges.
+    #[cfg(unix)]
+    #[test]
+    fn find_treats_unreadable_bundled_as_missing() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TmpDir::new("unreadable-bundled");
+        let bundled = dir.join("bundled.map.json");
+        let (_, bytes, revision) = sample(Level::Range);
+        fs::write(&bundled, &bytes).unwrap();
+        fs::set_permissions(&bundled, fs::Permissions::from_mode(0o000)).unwrap();
+        // Skip gracefully if the test harness runs with privileges that
+        // ignore the mode bits (e.g. root in CI).
+        if fs::read(&bundled).is_ok() {
+            fs::set_permissions(&bundled, fs::Permissions::from_mode(0o644)).unwrap();
+            return;
+        }
+        let missing_cache = dir.join("no-such-cache");
+        let found = find_in(&bundled, Some(&missing_cache), Level::Range, revision).unwrap();
+        fs::set_permissions(&bundled, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(found.is_none(), "unreadable bundled file must soft-fail");
+    }
+
+    // An unreadable cache entry sitting beside a missing bundle must
+    // also fall through to download, not propagate the I/O error.
+    #[cfg(unix)]
+    #[test]
+    fn find_treats_unreadable_cache_as_missing() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TmpDir::new("unreadable-cache");
+        let missing_bundle = dir.join("nonexistent.map.json");
+        let (_, bytes, revision) = sample(Level::Range);
+        let cached = cache_file_path(dir.path(), Level::Range, revision);
+        fs::write(&cached, &bytes).unwrap();
+        fs::set_permissions(&cached, fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::read(&cached).is_ok() {
+            fs::set_permissions(&cached, fs::Permissions::from_mode(0o644)).unwrap();
+            return;
+        }
+        let found = find_in(&missing_bundle, Some(dir.path()), Level::Range, revision).unwrap();
+        fs::set_permissions(&cached, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(found.is_none(), "unreadable cache file must soft-fail");
     }
 
     #[test]

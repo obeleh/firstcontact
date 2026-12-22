@@ -324,24 +324,42 @@ struct Cached {
     map: MapFile,
 }
 
-fn cell(level: Level) -> &'static OnceLock<io::Result<Cached>> {
+fn cell(level: Level) -> &'static OnceLock<Cached> {
     match level {
         Level::Range => {
-            static CELL: OnceLock<io::Result<Cached>> = OnceLock::new();
+            static CELL: OnceLock<Cached> = OnceLock::new();
             &CELL
         }
         Level::Embassy => {
-            static CELL: OnceLock<io::Result<Cached>> = OnceLock::new();
+            static CELL: OnceLock<Cached> = OnceLock::new();
             &CELL
         }
     }
 }
 
 fn cached(level: Level) -> io::Result<&'static Cached> {
-    match cell(level).get_or_init(|| load_fresh(level)) {
-        Ok(c) => Ok(c),
-        Err(e) => Err(io::Error::new(e.kind(), e.to_string())),
+    cached_with(cell(level), || load_fresh(level))
+}
+
+/// Core of the per-level cache. Only successful loads are stored, so a
+/// transient I/O error on the first call (asset tree still being
+/// written, filesystem hiccup, race with a concurrent agent) does not
+/// poison the cell for the rest of the process. Successful loads remain
+/// immutable `&'static` snapshots, and a lost race between two
+/// concurrent initializers resolves to whichever `Cached` won `set()` —
+/// both callers observe the same value going forward.
+fn cached_with<F>(cell: &'static OnceLock<Cached>, load: F) -> io::Result<&'static Cached>
+where
+    F: FnOnce() -> io::Result<Cached>,
+{
+    if let Some(c) = cell.get() {
+        return Ok(c);
     }
+    let fresh = load()?;
+    let _ = cell.set(fresh);
+    Ok(cell
+        .get()
+        .expect("cell populated by set() above or a racing initializer"))
 }
 
 fn load_fresh(level: Level) -> io::Result<Cached> {
@@ -826,6 +844,73 @@ mod tests {
             let fresh: MapFile = serde_json::from_slice(b).unwrap();
             assert_eq!(&fresh, parsed(level).unwrap());
         }
+    }
+
+    #[test]
+    fn transient_load_failure_is_not_cached_permanently() {
+        // Regression: previously `cached()` stored
+        // `OnceLock<io::Result<Cached>>`, so the first `Err` was
+        // memoised and every later caller got the stale failure even
+        // after the map file was readable. We now only cache `Cached`
+        // on success; failures must leave the cell untouched so the
+        // next caller retries.
+        use std::cell::Cell;
+        use std::sync::OnceLock;
+
+        let cell: &'static OnceLock<Cached> = Box::leak(Box::new(OnceLock::new()));
+        let attempts = Cell::new(0u32);
+
+        let err1 = match cached_with(cell, || {
+            attempts.set(attempts.get() + 1);
+            Err(io::Error::new(io::ErrorKind::NotFound, "first attempt"))
+        }) {
+            Err(e) => e,
+            Ok(_) => panic!("first attempt must surface the transient error"),
+        };
+        assert_eq!(err1.kind(), io::ErrorKind::NotFound);
+        assert_eq!(attempts.get(), 1);
+        assert!(cell.get().is_none(), "failed load must not populate cell");
+
+        let err2 = match cached_with(cell, || {
+            attempts.set(attempts.get() + 1);
+            Err(io::Error::new(io::ErrorKind::Interrupted, "still flaky"))
+        }) {
+            Err(e) => e,
+            Ok(_) => panic!("second attempt is also a fresh error"),
+        };
+        assert_eq!(err2.kind(), io::ErrorKind::Interrupted);
+        assert_eq!(attempts.get(), 2, "second call must re-invoke the loader");
+
+        let good_map = MapFile::from_rust(Level::Range);
+        let good_bytes = to_bytes(&good_map);
+        let got = match cached_with(cell, || {
+            attempts.set(attempts.get() + 1);
+            Ok(Cached {
+                bytes: good_bytes.clone(),
+                map: MapFile::from_rust(Level::Range),
+            })
+        }) {
+            Ok(c) => c,
+            Err(e) => panic!("recovery should succeed once the loader works: {e}"),
+        };
+        assert_eq!(attempts.get(), 3);
+        assert_eq!(got.bytes, good_bytes);
+        assert_eq!(got.map, good_map);
+
+        // Subsequent calls must not invoke the loader at all; the
+        // returned reference is the same immutable snapshot every
+        // time.
+        let again = match cached_with(cell, || {
+            panic!("loader must not run after a successful load is cached");
+        }) {
+            Ok(c) => c,
+            Err(e) => panic!("cached snapshot should be served without error: {e}"),
+        };
+        assert_eq!(
+            got as *const Cached, again as *const Cached,
+            "repeated calls must hand back the same &'static Cached"
+        );
+        assert_eq!(attempts.get(), 3);
     }
 
     #[test]
