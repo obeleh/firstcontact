@@ -10,6 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Lock, Thread
 from urllib.request import Request, urlopen
 
+GAME_VERSION = re.compile(r"(?:0|[1-9][0-9]{0,9})(?:[.](?:0|[1-9][0-9]{0,9})){2}")
 TTL = 45
 lock = Lock()
 active = {}
@@ -128,14 +129,29 @@ class Directory(BaseHTTPRequestHandler):
         revision = self.headers.get("X-Game-Revision")
         if revision is not None and not re.fullmatch("[0-9a-f]{40}", revision):
             return self.send_error(400)
+        version = self.headers.get("X-Game-Version")
+        if version is not None and not GAME_VERSION.fullmatch(version):
+            return self.send_error(400)
         name = server["name"]
         if self.headers.get("X-Game-Map") == "embassy" and name == "First Contact Range":
             name = "First Contact Embassy - Deathmatch"
-        entry = dict(nicknames=self.headers.get("X-Player-Names") == "1", revision=revision, name=name, address=server["address"], players=int(count), capacity=4)
+        entry = dict(nicknames=self.headers.get("X-Player-Names") == "1", revision=revision, version=version, name=name, address=server["address"], players=int(count), capacity=4)
         with lock:
             active[entry["address"]] = (time.monotonic() + TTL, entry)
         self.send_response(204)
         self.end_headers()
+
+
+def game_version_headers():
+    path = os.getenv("FC_VERSION_FILE")
+    if path:
+        try:
+            version = Path(path).read_text(encoding="ascii").strip()
+            if GAME_VERSION.fullmatch(version):
+                return {"X-Game-Version": version}
+        except (OSError, UnicodeError):
+            pass
+    return {}
 
 
 def announce():
@@ -155,7 +171,8 @@ def announce():
                 sockets = [row.split() for row in list(table)[1:]]
             states = [row[3] for row in sockets if row[1].endswith(":129A")]  # TCP 4762
             if "0A" in states:
-                with urlopen(Request(url, str(min(states.count("01") + bots, 4)).encode(), headers), timeout=5) as response:
+                count = str(min(states.count("01") + bots, 4)).encode()
+                with urlopen(Request(url, count, headers | game_version_headers()), timeout=5) as response:
                     if response.status != 204:
                         print("Unexpected heartbeat status", response.status, flush=True)
         except OSError as error:

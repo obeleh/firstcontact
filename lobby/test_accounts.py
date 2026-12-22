@@ -5,6 +5,8 @@ import os
 import queue
 import secrets
 import threading
+import tempfile
+from pathlib import Path
 import unittest
 from unittest.mock import patch
 
@@ -67,6 +69,35 @@ class Accounts(unittest.TestCase):
             self.assertEqual(call("login", {"email": address, "password": password})[0], 200)
             self.assertEqual(call("signup", {"email": address})[0], 202)
             self.assertTrue(delivery.empty())
+
+    def test_compiled_version_heartbeat(self):
+        token = secrets.token_hex(32)
+        server = service.ThreadingHTTPServer(("127.0.0.1", 0), service.Directory)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        registry = [dict(address="example.com:4762", name="Test", token=token)]
+
+        def announce(headers):
+            conn = http.client.HTTPConnection(*server.server_address, timeout=5)
+            conn.request("POST", "/v1/announce", b"0", {"Authorization": "Bearer " + token,
+                         "X-Game-Revision": "a"*40, **headers})
+            response = conn.getresponse()
+            response.read()
+            conn.close()
+            return response.status
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(service, "registry", registry, create=True), \
+                patch.object(service, "active", {}), patch.dict(os.environ, FC_VERSION_FILE=tmp+"/version"):
+            path = Path(tmp, "version")
+            for value in (None, "0.2.0", "1.0.1", "invalid"):
+                if value:
+                    path.write_text(value)
+                self.assertEqual(announce(service.game_version_headers()), 204)
+                entry = service.active["example.com:4762"][1]
+                self.assertEqual(entry["version"], None if value == "invalid" else value)
+                self.assertEqual(entry["revision"], "a"*40)
+            self.assertEqual(announce({"X-Game-Version": "bad"}), 400)
 
     def test_exact_release(self):
         revision = "a"*40

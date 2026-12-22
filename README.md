@@ -115,3 +115,5 @@ The report matches fresh client updates by peer, server tick and input acknowled
 ## Local commits
 
 Install the required hooks with `python3 scripts/fc_version.py install`. Stage changes and run `git fc-commit "fix(net): describe the change"` to bump and commit automatically. See [CLAUDE.md](CLAUDE.md).
+
+Both desktop and headless binaries report the compiled Cargo package version with `first-contact --version`. The client window title includes it too. For a hosted game, set `FC_VERSION_FILE` to the same shared file in the server and announcement containers. The server writes its version on startup. The companion reads it for each heartbeat and supplies `X-Game-Version`. The lobby displays the version beside the build ID and keeps using the full revision to select compatible downloads. Older servers show only the build ID.

@@ -14,8 +14,14 @@ mod playback;
 mod sim;
 #[cfg(feature = "client")]
 mod update;
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 fn main() -> std::io::Result<()> {
     let mut args: Vec<_> = std::env::args().skip(1).collect();
+    if args.len() == 1 && matches!(args[0].as_str(), "--version" | "-V") {
+        println!("First Contact {VERSION}");
+        return Ok(());
+    }
     #[cfg(feature = "client")]
     let latency = latency_arg(&mut args)?;
     let skills = bot_skills(&mut args)?;
@@ -75,7 +81,13 @@ fn main() -> std::io::Result<()> {
         Some("--update" | "--update-assets") => {
             update::update(mode.as_deref() == Some("--update-assets"))
         }
-        Some("--server") => net::serve(std::net::TcpListener::bind(&address)?, level, &skills),
+        Some("--server") => {
+            println!("First Contact {VERSION}");
+            if let Some(path) = std::env::var_os("FC_VERSION_FILE") {
+                std::fs::write(path, VERSION)?;
+            }
+            net::serve(std::net::TcpListener::bind(&address)?, level, &skills)
+        }
         #[cfg(feature = "client")]
         Some("--connect") => {
             client::run(

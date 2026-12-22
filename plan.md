@@ -214,3 +214,7 @@ Codex · Local verification passed with 60 ms simulated latency. An injected 180
 ## #64 Conventional Commits
 
 DONE locally. Install with `python3 scripts/fc_version.py install`, then use `git fc-commit` after staging. Verified with `sh scripts/test-version.sh` in a disposable repository including a linked worktree and merge. The checks reject missing, incomplete and mismatched bumps. Preview distribution continues to use commit SHAs.
+
+## #66 Compiled game version
+
+DONE locally. Desktop and headless `first-contact --version` reported 0.2.0. Verified the server's version file through an authenticated local heartbeat and Chrome server card at 390 and 1280 px. All three lobby tests passed with isolated PostgreSQL. Release TODO. Roll out the new lobby, announcement companion and game server with the shared version volume.

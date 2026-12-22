@@ -283,7 +283,8 @@ function render(servers) {
     occupancy.textContent = (full ? 'Full' : 'Online') + '  /  ' +
       server.players + ' of ' + server.capacity + ' players';
     const build = row.querySelector('.build');
-    build.textContent = server.revision ? 'Build ' + server.revision.slice(0, 8) : 'Build unknown';
+    const buildId = server.revision ? 'Build ' + server.revision.slice(0, 8) : 'Build unknown';
+    build.textContent = server.version ? 'Version ' + server.version + ' · ' + buildId : buildId;
     build.title = server.revision || '';
     row.querySelector('select').onchange = () => {
       row.querySelector('.feedback').replaceChildren();

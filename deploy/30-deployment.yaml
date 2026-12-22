@@ -35,7 +35,10 @@ spec:
         - name: announce
           image: ghcr.io/obeleh/firstcontact-lobby:LOBBY_TAG
           args: ["announce"]
+          volumeMounts:
+            - {name: game-version, mountPath: /run/game, readOnly: true}
           env:
+            - {name: FC_VERSION_FILE, value: /run/game/version}
             - {name: LOBBY_URL, value: "http://lobby:8080/v1/announce"}
             - {name: GAME_MAP, value: "embassy"}
             - {name: BOT_COUNT, value: "0"}
@@ -55,6 +58,7 @@ spec:
           args: ["0.0.0.0:4762", "--map", "embassy"]
           imagePullPolicy: IfNotPresent
           env:
+            - {name: FC_VERSION_FILE, value: /run/game/version}
             - {name: FIRST_CONTACT_SERVER_LOG, value: /tmp/net-trace}
             - name: FC_JOIN_KEY
               valueFrom:
@@ -81,9 +85,12 @@ spec:
             seccompProfile:
               type: RuntimeDefault
           volumeMounts:
+            - {name: game-version, mountPath: /run/game}
             - name: tmp
               mountPath: /tmp
       volumes:
+        - name: game-version
+          emptyDir: {}
         - name: tmp
           emptyDir:
             medium: Memory
