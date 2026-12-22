@@ -81,6 +81,7 @@ impl Default for Health {
     }
 }
 impl Health {
+    #[cfg(test)]
     pub fn wound(&mut self, region: Region, right: bool) {
         self.damage(region, right, region.damage());
     }

@@ -168,6 +168,8 @@ pub struct Pose {
     pub lean: f32,
     /// In the air after a takeoff; clears on the landing that follows.
     pub jumped: bool,
+    /// Seconds left on the server's reload timer, zero when not reloading.
+    pub reload: f32,
 }
 #[derive(Serialize, Deserialize)]
 struct Snapshot {
@@ -1059,6 +1061,7 @@ pub(crate) fn serve_with_art(
                 yaw: p.yaw,
                 lean: p.lean,
                 jumped: p.jumped,
+                reload: p.reload.max(0.),
             })
             .collect();
         peers.retain_mut(|p| {
@@ -1724,15 +1727,15 @@ mod tests {
 
     #[test]
     fn welcome_wire_carries_protocol_tag_and_revision() {
-        // Guards the FC10 handshake: the first bytes must identify the
+        // Guards the FC11 handshake: the first bytes must identify the
         // protocol, and the Welcome payload must round-trip the slot and
         // the 32-byte map revision so the client can validate before gameplay.
         let revision = [0xABu8; 32];
         let encoded =
             transport::encode(&transport::Reply::Welcome(Level::Embassy, 3, revision)).unwrap();
         assert!(
-            encoded.starts_with(b"FC10"),
-            "expected FC10 tag, got {:?}",
+            encoded.starts_with(b"FC11"),
+            "expected FC11 tag, got {:?}",
             &encoded[..4.min(encoded.len())]
         );
         match transport::decode::<transport::Reply>(&encoded).unwrap() {
@@ -1747,9 +1750,9 @@ mod tests {
 
     #[test]
     fn decoding_rejects_prior_protocol_tags() {
-        // A client speaking FC09 (or any other tag) must not be silently
+        // A client speaking FC10 (or any other tag) must not be silently
         // accepted — it would bypass the revision handshake entirely.
-        let mut legacy = b"FC09".to_vec();
+        let mut legacy = b"FC10".to_vec();
         legacy.extend_from_slice(&[0; 8]);
         assert!(transport::decode::<transport::Reply>(&legacy).is_err());
     }
@@ -1931,6 +1934,46 @@ mod tests {
                 vec!["Bot 2".into()]
             ]
         );
+    }
+
+    #[cfg(feature = "client")]
+    #[test]
+    fn a_lagged_observer_sees_one_uninterrupted_reload() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            let _ = serve(listener, Level::Range, &[]);
+        });
+        let mut shooter = Client::with_latency(&addr, 0).unwrap();
+        let (mut map_a, mut a) = shooter.world();
+        let mut observer = Client::with_latency(&addr, 120).unwrap();
+        let (mut map_b, mut b) = observer.world();
+        let mut seen = vec![];
+        for tick in 0..400 {
+            // Walk while reloading so the shooter's prediction is corrected.
+            let input = Input {
+                fire: tick == 40,
+                reload: tick == 60,
+                movement: if tick > 50 { Vec2::X } else { Vec2::ZERO },
+                yaw: a.yaw,
+                pitch: 0.2,
+                ..default()
+            };
+            shooter.update(input, &mut a, &mut map_a).unwrap();
+            observer.update(default(), &mut b, &mut map_b).unwrap();
+            if let Some(pose) = observer.playback.sample(DT).first() {
+                seen.push(pose.reload);
+            }
+            std::thread::sleep(Duration::from_secs_f32(DT));
+        }
+        let reloading: Vec<_> = seen.iter().copied().filter(|&r| r > 0.).collect();
+        assert!(reloading.len() > 64, "{seen:?}");
+        assert!(reloading[0] > crate::sim::RELOAD_SECONDS - 0.1, "{seen:?}");
+        assert!(reloading.windows(2).all(|w| w[1] <= w[0]), "{seen:?}");
+        // One contiguous run: the timer never restarts after it ends.
+        let start = seen.iter().position(|&r| r > 0.).unwrap();
+        let end = start + reloading.len();
+        assert!(seen[end..].iter().all(|&r| r == 0.), "{seen:?}");
     }
 
     #[cfg(feature = "client")]

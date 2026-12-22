@@ -107,6 +107,12 @@ impl Playback {
                     lean: p.lean.lerp(q.lean, t),
                     stride: p.stride.lerp(q.stride, t),
                     yaw: p.yaw + turn.sin().atan2(turn.cos()) * t,
+                    // Do not blend across the start or end of a reload.
+                    reload: if p.reload > 0. && q.reload > 0. {
+                        p.reload + (q.reload - p.reload) * t
+                    } else {
+                        p.reload
+                    },
                     ..*p
                 }
             })
@@ -159,6 +165,7 @@ mod tests {
                     lean: 0.,
                     yaw: 0.,
                     jumped: false,
+                    reload: 0.,
                 }],
             );
         }

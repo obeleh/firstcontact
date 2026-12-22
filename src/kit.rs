@@ -21,6 +21,8 @@ pub enum ViewPart {
 pub enum ArmJoint {
     Upper(f32),
     Forearm(f32),
+    Magazine,
+    SupportHand,
 }
 
 const SUPPORT: Vec3 = Vec3::new(0., -0.086, -0.535);
@@ -70,17 +72,32 @@ fn smooth(x: f32) -> f32 {
     let u = x.clamp(0., 1.);
     u * u * (3. - 2. * u)
 }
+/// Magazine and support hand in rifle space at reload progress `t`, where 1
+/// is at rest: the hand reaches down, strips and seats the magazine, then
+/// returns to the handguard. Returns (magazine, its tilt, hand, its tilt).
+fn reload_pose(t: f32) -> (Vec3, f32, Vec3, f32) {
+    let reach = smooth(t / 0.22) * smooth((1. - t) / 0.23);
+    let pull = smooth((t - 0.22) / 0.22) * smooth((0.77 - t) / 0.23);
+    let mag = MAG + vec3(-0.06, -0.22, 0.035) * pull;
+    let hand = SUPPORT.lerp(mag - Vec3::Y * 0.055, reach);
+    (mag, -0.28 * pull, hand, 1.25 * reach)
+}
+/// Progress through a reload from the seconds left on its timer.
+fn reload_progress(remaining: f32) -> f32 {
+    if remaining > 0. {
+        (1. - remaining / crate::sim::RELOAD_SECONDS).clamp(0., 1.)
+    } else {
+        1.
+    }
+}
 pub fn animate(
     c: Res<Controls>,
     fixed: Res<Time<Fixed>>,
     p: Res<Player>,
     mut parts: Query<(&ViewPart, &mut Transform)>,
 ) {
-    let t = c.reload_view.progress(fixed.overstep_fraction());
-    let reach = smooth(t / 0.22) * smooth((1. - t) / 0.23);
-    let pull = smooth((t - 0.22) / 0.22) * smooth((0.77 - t) / 0.23);
-    let mag = MAG + vec3(-0.06, -0.22, 0.035) * pull;
-    let hand = SUPPORT.lerp(mag - Vec3::Y * 0.055, reach);
+    let (mag, mag_tilt, hand, hand_tilt) =
+        reload_pose(c.reload_view.progress(fixed.overstep_fraction()));
     let prone = ((1.25 - p.height) / 0.57).clamp(0., 1.);
     let local_move = (Quat::from_rotation_y(p.yaw).inverse() * p.speed).clamp_length_max(3.) / 3.;
     let fp_crawl = if c.reload_view.elapsed.is_none() {
@@ -98,15 +115,16 @@ pub fn animate(
         (dir * (along * 0.22) + vec3(side * 0.006 * lift, 0.010 * lift, 0.)) * fp_crawl
     };
     for (part, mut pose) in &mut parts {
-        *pose =
-            match part {
-                ViewPart::Magazine => Transform::from_translation(mag)
-                    .with_rotation(Quat::from_rotation_x(-0.28 * pull)),
-                ViewPart::Hand => Transform::from_translation(hand)
-                    .with_rotation(Quat::from_rotation_x(1.25 * reach)),
-                ViewPart::Sleeve => forearm_with_elbow(hand, -1., elbow_shift(-1.)),
-                ViewPart::GripSleeve => forearm_with_elbow(GRIP, 1., elbow_shift(1.)),
-            };
+        *pose = match part {
+            ViewPart::Magazine => {
+                Transform::from_translation(mag).with_rotation(Quat::from_rotation_x(mag_tilt))
+            }
+            ViewPart::Hand => {
+                Transform::from_translation(hand).with_rotation(Quat::from_rotation_x(hand_tilt))
+            }
+            ViewPart::Sleeve => forearm_with_elbow(hand, -1., elbow_shift(-1.)),
+            ViewPart::GripSleeve => forearm_with_elbow(GRIP, 1., elbow_shift(1.)),
+        };
     }
 }
 
@@ -203,6 +221,7 @@ pub fn local_shadow(
                         rig.prone,
                         p.stride,
                         movement,
+                        reload_progress(p.reload),
                     );
                 }
             }
@@ -233,7 +252,7 @@ pub fn local_shadow(
                 if matches!(joint, Joint::Arms)
                     && let Some(arm_children) = arm_children
                 {
-                    update_arm_joints(arm_children, &mut arm_joints, 0., 0., Vec3::ZERO);
+                    update_arm_joints(arm_children, &mut arm_joints, 0., 0., Vec3::ZERO, 1.);
                 }
             }
         }
@@ -300,6 +319,7 @@ pub fn soldier(
         let rifle = muzzle_flash::THIRD_PERSON_RIFLE;
         upper.spawn((model(assets, "rifle"), Transform::from_translation(rifle)));
         upper.spawn((
+            ArmJoint::Magazine,
             model(assets, "magazine"),
             Transform::from_translation(rifle + MAG),
         ));
@@ -310,7 +330,10 @@ pub fn soldier(
             let shoulder = vec3(side * 0.208, 0.446, -0.015);
             let elbow = vec3(side * 0.238, 0.214, -0.21);
             let hand = rifle + grasp;
-            upper.spawn((model(assets, name), Transform::from_translation(hand)));
+            let mut grip = upper.spawn((model(assets, name), Transform::from_translation(hand)));
+            if side < 0. {
+                grip.insert(ArmJoint::SupportHand);
+            }
             upper.spawn((
                 ArmJoint::Upper(side),
                 model(assets, "upper-arm"),
@@ -392,6 +415,7 @@ pub fn remotes(
                             rig.prone,
                             pose.stride,
                             movement,
+                            reload_progress(pose.reload),
                         );
                     }
                 }
@@ -424,7 +448,7 @@ pub fn remotes(
                     if matches!(joint, Joint::Arms)
                         && let Some(arm_children) = arm_children
                     {
-                        update_arm_joints(arm_children, &mut arm_joints, 0., 0., Vec3::ZERO);
+                        update_arm_joints(arm_children, &mut arm_joints, 0., 0., Vec3::ZERO, 1.);
                     }
                 }
             }
@@ -463,8 +487,10 @@ fn update_arm_joints<F: bevy::ecs::query::QueryFilter>(
     prone: f32,
     stride: f32,
     movement: Vec3,
+    reload: f32,
 ) {
     let rifle = muzzle_flash::THIRD_PERSON_RIFLE;
+    let (mag, mag_tilt, support, support_tilt) = reload_pose(reload);
     for child in children.iter() {
         if let Ok((part, mut transform)) = arm_joints.get_mut(child) {
             match *part {
@@ -473,8 +499,16 @@ fn update_arm_joints<F: bevy::ecs::query::QueryFilter>(
                     let elbow = injury::crawl_elbow(side, prone, stride, movement);
                     *transform = segment(shoulder, elbow);
                 }
+                ArmJoint::Magazine => {
+                    *transform = Transform::from_translation(rifle + mag)
+                        .with_rotation(Quat::from_rotation_x(mag_tilt));
+                }
+                ArmJoint::SupportHand => {
+                    *transform = Transform::from_translation(rifle + support)
+                        .with_rotation(Quat::from_rotation_x(support_tilt));
+                }
                 ArmJoint::Forearm(side) => {
-                    let grasp = if side < 0. { SUPPORT } else { GRIP };
+                    let grasp = if side < 0. { support } else { GRIP };
                     let hand = rifle + grasp;
                     let elbow = injury::crawl_elbow(side, prone, stride, movement);
                     *transform = segment(elbow, hand + vec3(side * 0.07, -0.04, 0.06));
@@ -592,6 +626,17 @@ pub fn react(
 mod tests {
     use super::*;
     use crate::injury::{Health, Region};
+
+    #[test]
+    fn third_person_reload_swaps_the_magazine_then_returns_to_aim() {
+        let (mag, _, hand, _) = reload_pose(reload_progress(0.));
+        assert_eq!((mag, hand), (MAG, SUPPORT));
+        assert_eq!(reload_pose(0.).2, SUPPORT);
+        // Halfway through, the support hand holds the magazine below the well.
+        let (mag, tilt, hand, _) = reload_pose(reload_progress(crate::sim::RELOAD_SECONDS / 2.));
+        assert!(mag.y < MAG.y - 0.2 && tilt < 0., "{mag}");
+        assert!(hand.distance(mag) < 0.06, "{hand} {mag}");
+    }
 
     #[test]
     fn dummy_collapse_initialises_once_on_lethal_hit_and_clears_on_reset() {

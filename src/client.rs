@@ -1516,6 +1516,7 @@ fn remote_footfalls_use_motion_and_reset_on_death() {
         yaw: 0.,
         stride: 0.,
         jumped: false,
+        reload: 0.,
     };
     let eye = Vec3::Y * 1.6;
     for x in [3., 3., 3.8, 4.7, 4.7, 15.] {
@@ -1545,6 +1546,7 @@ fn remote_hops_play_one_takeoff_and_one_landing() {
         yaw: 0.,
         stride: 0.,
         jumped: false,
+        reload: 0.,
     };
     let eye = Vec3::Y * 1.6;
     remote_steps(&mut c, &[o], &map, eye);
