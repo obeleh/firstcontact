@@ -15,20 +15,168 @@ use std::{io::Write, process::Stdio, thread::JoinHandle, time::Instant};
 #[derive(Component)]
 pub(super) struct Overlay;
 
+#[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
+enum Tool {
+    #[default]
+    Crop,
+    Draw,
+}
+
+const MARK_RED: [u8; 3] = [232, 36, 36];
+
 #[derive(Resource, Default)]
 pub(super) struct Editor {
     capture: Option<(Entity, Instant)>,
     original: Option<Handle<Image>>,
+    canvas: Option<Handle<Image>>,
     preview: Option<Handle<Image>>,
     jpeg: Vec<u8>,
+    tool: Tool,
     start: Option<Vec2>,
+    drawing: bool,
     crop: Option<Rect>,
+    strokes: Vec<Vec<Vec2>>,
     note: String,
     code: String,
     map: String,
     status: String,
     job: Option<JoinHandle<Result<u64, String>>>,
     posted: bool,
+}
+
+fn tool_buttons(window: Vec2) -> (Rect, Rect) {
+    let draw = Rect::from_corners(Vec2::new(window.x - 132., 16.), Vec2::new(window.x - 32., 48.));
+    let crop = Rect::from_corners(Vec2::new(window.x - 242., 16.), Vec2::new(window.x - 142., 48.));
+    (crop, draw)
+}
+
+fn stroke_radius(width: u32, height: u32) -> f32 {
+    (width.min(height) as f32 * 0.0045).clamp(2.2, 5.5)
+}
+
+fn paint_segment(
+    width: u32,
+    height: u32,
+    a: Vec2,
+    b: Vec2,
+    radius: f32,
+    mut blend: impl FnMut(u32, u32, f32),
+) {
+    if width == 0 || height == 0 {
+        return;
+    }
+    let min_x = (a.x.min(b.x) - radius - 1.).floor().max(0.) as u32;
+    let max_x = (a.x.max(b.x) + radius + 1.)
+        .ceil()
+        .clamp(0., (width - 1) as f32) as u32;
+    let min_y = (a.y.min(b.y) - radius - 1.).floor().max(0.) as u32;
+    let max_y = (a.y.max(b.y) + radius + 1.)
+        .ceil()
+        .clamp(0., (height - 1) as f32) as u32;
+    let ab = b - a;
+    let len_sq = ab.length_squared();
+    for py in min_y..=max_y {
+        for px in min_x..=max_x {
+            let p = Vec2::new(px as f32 + 0.5, py as f32 + 0.5);
+            let t = if len_sq > 1e-6 {
+                ((p - a).dot(ab) / len_sq).clamp(0., 1.)
+            } else {
+                0.
+            };
+            let d = p.distance(a + ab * t);
+            let alpha = (radius + 0.65 - d).clamp(0., 1.);
+            if alpha > 0. {
+                blend(px, py, alpha);
+            }
+        }
+    }
+}
+
+fn paint_segment_rgba(img: &mut Image, a: Vec2, b: Vec2, radius: f32) {
+    let w = img.width();
+    let h = img.height();
+    let Some(data) = img.data.as_mut() else {
+        return;
+    };
+    if data.len() != (w as usize * h as usize * 4) {
+        return;
+    }
+    paint_segment(w, h, a, b, radius, |px, py, alpha| {
+        let i = ((py * w + px) * 4) as usize;
+        for ch in 0..3 {
+            let bg = data[i + ch] as f32;
+            data[i + ch] = (bg + (MARK_RED[ch] as f32 - bg) * alpha).round() as u8;
+        }
+    });
+}
+
+fn paint_strokes_rgb(img: &mut RgbImage, strokes: &[Vec<Vec2>], crop_min: Vec2, crop_size: Vec2, src_size: Vec2) {
+    let w = img.width();
+    let h = img.height();
+    if w == 0 || h == 0 || crop_size.x <= 0. || crop_size.y <= 0. {
+        return;
+    }
+    let pic_size = Vec2::new(w as f32, h as f32);
+    let radius = stroke_radius(w, h);
+    let to_pic = |uv: Vec2| ((uv * src_size - crop_min) / crop_size) * pic_size;
+    for stroke in strokes {
+        if stroke.is_empty() {
+            continue;
+        }
+        if stroke.len() == 1 {
+            let p = to_pic(stroke[0]);
+            paint_segment(w, h, p, p, radius, |px, py, alpha| {
+                let pixel = img.get_pixel_mut(px, py);
+                for ch in 0..3 {
+                    let bg = pixel.0[ch] as f32;
+                    pixel.0[ch] = (bg + (MARK_RED[ch] as f32 - bg) * alpha).round() as u8;
+                }
+            });
+            continue;
+        }
+        for pair in stroke.windows(2) {
+            let a = to_pic(pair[0]);
+            let b = to_pic(pair[1]);
+            paint_segment(w, h, a, b, radius, |px, py, alpha| {
+                let pixel = img.get_pixel_mut(px, py);
+                for ch in 0..3 {
+                    let bg = pixel.0[ch] as f32;
+                    pixel.0[ch] = (bg + (MARK_RED[ch] as f32 - bg) * alpha).round() as u8;
+                }
+            });
+        }
+    }
+}
+
+fn rebuild_canvas(
+    editor: &Editor,
+    images: &mut Assets<Image>,
+) {
+    let (Some(orig_h), Some(canvas_h)) = (&editor.original, &editor.canvas) else {
+        return;
+    };
+    let Some(orig_data) = images.get(orig_h).and_then(|i| i.data.clone()) else {
+        return;
+    };
+    let Some(canvas) = images.get_mut(canvas_h) else {
+        return;
+    };
+    canvas.data = Some(orig_data);
+    let size = canvas.size().as_vec2();
+    let radius = stroke_radius(canvas.width(), canvas.height());
+    for stroke in &editor.strokes {
+        if stroke.is_empty() {
+            continue;
+        }
+        if stroke.len() == 1 {
+            let p = stroke[0] * size;
+            paint_segment_rgba(canvas, p, p, radius);
+            continue;
+        }
+        for pair in stroke.windows(2) {
+            paint_segment_rgba(canvas, pair[0] * size, pair[1] * size, radius);
+        }
+    }
 }
 
 fn bounds(window: Vec2, size: Vec2) -> Rect {
@@ -38,13 +186,13 @@ fn bounds(window: Vec2, size: Vec2) -> Rect {
     Rect::from_corners(min, min + extent)
 }
 
-fn annotated(src: &RgbImage, crop: Option<Rect>, note: &str) -> RgbImage {
+fn annotated(src: &RgbImage, crop: Option<Rect>, strokes: &[Vec<Vec2>], note: &str) -> RgbImage {
     let rect = crop.unwrap_or(Rect::new(0., 0., 1., 1.));
     let size = Vec2::new(src.width() as f32, src.height() as f32);
     let min = (rect.min * size).floor().as_uvec2();
     let max = (rect.max * size).ceil().as_uvec2().min(size.as_uvec2());
     let part = imageops::crop_imm(src, min.x, min.y, max.x - min.x, max.y - min.y).to_image();
-    let picture = if part.width() > 1600 || part.height() > 1000 {
+    let mut picture = if part.width() > 1600 || part.height() > 1000 {
         imageops::thumbnail(
             &part,
             (part.width() as f32 * (1600. / part.width() as f32).min(1000. / part.height() as f32))
@@ -55,6 +203,13 @@ fn annotated(src: &RgbImage, crop: Option<Rect>, note: &str) -> RgbImage {
     } else {
         part
     };
+    paint_strokes_rgb(
+        &mut picture,
+        strokes,
+        min.as_vec2(),
+        (max - min).as_vec2(),
+        size,
+    );
     let width = picture.width().max(640);
     let font = FontRef::try_from_slice(bevy::text::DEFAULT_FONT_DATA).unwrap();
     let scaled = font.as_scaled(24.);
@@ -138,7 +293,11 @@ fn captured(
     }
     editor.capture = None;
     match event.image.clone().try_into_dynamic() {
-        Ok(img) => editor.original = Some(images.add(Image::from_dynamic(img, true, default()))),
+        Ok(img) => {
+            let base = Image::from_dynamic(img, true, default());
+            editor.canvas = Some(images.add(base.clone()));
+            editor.original = Some(images.add(base));
+        }
         Err(_) => editor.status = "Unsupported window format. Press Esc to close.".into(),
     }
 }
@@ -246,7 +405,12 @@ pub(super) fn edit(
         keyboard.clear();
         return;
     }
-    let Some(original) = editor.original.as_ref().and_then(|h| images.get(h)) else {
+    let Some(orig_size) = editor
+        .original
+        .as_ref()
+        .and_then(|h| images.get(h))
+        .map(|i| i.size().as_vec2())
+    else {
         keyboard.clear();
         return;
     };
@@ -258,7 +422,11 @@ pub(super) fn edit(
         keyboard.clear();
         return;
     }
+    let ctrl = keys.pressed(ControlLeft) || keys.pressed(ControlRight);
     for e in keyboard.read().filter(|e| e.state.is_pressed()) {
+        if ctrl {
+            continue;
+        }
         let field = if review {
             &mut editor.code
         } else {
@@ -279,7 +447,7 @@ pub(super) fn edit(
         }
     }
     if review {
-        if keys.just_pressed(Enter) && (keys.pressed(ControlLeft) || keys.pressed(ControlRight)) {
+        if keys.just_pressed(Enter) && ctrl {
             if editor.code.len() != 12 {
                 editor.status = "Enter your 12-character lobby code first.".into();
                 return;
@@ -294,33 +462,109 @@ pub(super) fn edit(
         }
         return;
     }
-    let frame = bounds(window.size(), original.size().as_vec2());
-    if mouse.just_pressed(MouseButton::Right) {
-        editor.crop = None;
+    if keys.just_pressed(Tab) {
+        editor.tool = match editor.tool {
+            Tool::Crop => Tool::Draw,
+            Tool::Draw => Tool::Crop,
+        };
         editor.start = None;
+        editor.drawing = false;
     }
-    if let Some(pos) = window.cursor_position() {
-        let uv = ((pos - frame.min) / frame.size()).clamp(Vec2::ZERO, Vec2::ONE);
-        if mouse.just_pressed(MouseButton::Left) && frame.contains(pos) {
-            editor.start = Some(uv);
+    if ctrl && keys.just_pressed(KeyZ) && !editor.strokes.is_empty() {
+        editor.strokes.pop();
+        editor.drawing = false;
+        rebuild_canvas(&editor, &mut images);
+    }
+    let frame = bounds(window.size(), orig_size);
+    let (crop_btn, draw_btn) = tool_buttons(window.size());
+    let mut clicked_toolbar = false;
+    if mouse.just_pressed(MouseButton::Left)
+        && let Some(pos) = window.cursor_position()
+    {
+        if crop_btn.contains(pos) {
+            editor.tool = Tool::Crop;
+            editor.start = None;
+            editor.drawing = false;
+            clicked_toolbar = true;
+        } else if draw_btn.contains(pos) {
+            editor.tool = Tool::Draw;
+            editor.start = None;
+            editor.drawing = false;
+            clicked_toolbar = true;
         }
-        if let Some(start) = editor.start {
-            let r = Rect::from_corners(start, uv);
-            if (r.size() * original.size().as_vec2()).min_element() >= 12. {
-                editor.crop = Some(r);
+    }
+    if mouse.just_pressed(MouseButton::Right) {
+        match editor.tool {
+            Tool::Crop => {
+                editor.crop = None;
+                editor.start = None;
+            }
+            Tool::Draw => {
+                editor.drawing = false;
+                if editor.strokes.pop().is_some() {
+                    rebuild_canvas(&editor, &mut images);
+                }
             }
         }
     }
-    if editor.start.is_some() && !mouse.pressed(MouseButton::Left) {
+    if !clicked_toolbar && let Some(pos) = window.cursor_position() {
+        let uv = ((pos - frame.min) / frame.size()).clamp(Vec2::ZERO, Vec2::ONE);
+        match editor.tool {
+            Tool::Crop => {
+                if mouse.just_pressed(MouseButton::Left) && frame.contains(pos) {
+                    editor.start = Some(uv);
+                }
+                if let Some(start) = editor.start {
+                    let r = Rect::from_corners(start, uv);
+                    if (r.size() * orig_size).min_element() >= 12. {
+                        editor.crop = Some(r);
+                    }
+                }
+            }
+            Tool::Draw => {
+                if mouse.just_pressed(MouseButton::Left) && frame.contains(pos) {
+                    editor.drawing = true;
+                    editor.strokes.push(vec![uv]);
+                    if let Some(canvas_h) = &editor.canvas
+                        && let Some(canvas) = images.get_mut(canvas_h)
+                    {
+                        let p = uv * orig_size;
+                        let r = stroke_radius(canvas.width(), canvas.height());
+                        paint_segment_rgba(canvas, p, p, r);
+                    }
+                } else if editor.drawing && mouse.pressed(MouseButton::Left) {
+                    let prev = editor.strokes.last().and_then(|s| s.last().copied());
+                    if let Some(prev_uv) = prev
+                        && (uv - prev_uv).abs().max_element() * orig_size.max_element() >= 1.5
+                    {
+                        if let Some(stroke) = editor.strokes.last_mut() {
+                            stroke.push(uv);
+                        }
+                        if let Some(canvas_h) = &editor.canvas
+                            && let Some(canvas) = images.get_mut(canvas_h)
+                        {
+                            let r = stroke_radius(canvas.width(), canvas.height());
+                            paint_segment_rgba(canvas, prev_uv * orig_size, uv * orig_size, r);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if !mouse.pressed(MouseButton::Left) {
         editor.start = None;
+        editor.drawing = false;
     }
     if keys.just_pressed(Enter) {
         if editor.note.trim().is_empty() {
             editor.status = "Describe the change before reviewing.".into();
             return;
         }
+        let Some(original) = editor.original.as_ref().and_then(|h| images.get(h)) else {
+            return;
+        };
         let src = original.clone().try_into_dynamic().unwrap().into_rgb8();
-        let marked = annotated(&src, editor.crop, editor.note.trim());
+        let marked = annotated(&src, editor.crop, &editor.strokes, editor.note.trim());
         let mut bytes = Vec::new();
         if image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 90)
             .encode_image(&marked)
@@ -389,7 +633,45 @@ pub(super) fn draw(
         let review=editor.preview.is_some();
         let title=if review {"REVIEW PUBLIC REPORT"} else {"CAPTURE FEEDBACK"};
         ui.spawn(text(format!("{}    /    {}    /    v{}",title,editor.map,crate::VERSION),20.,20.,accent));
-        if let Some(handle)=editor.preview.as_ref().or(editor.original.as_ref())
+        if !review {
+            let (crop_btn, draw_btn) = tool_buttons(win);
+            let btn_specs = [
+                (crop_btn, "Crop", editor.tool == Tool::Crop, accent),
+                (
+                    draw_btn,
+                    "Draw",
+                    editor.tool == Tool::Draw,
+                    Color::srgb(0.91, 0.22, 0.22),
+                ),
+            ];
+            for (rect, label, active, active_color) in btn_specs {
+                let border = if active { active_color } else { Color::srgba(0.69, 0.79, 0.74, 0.35) };
+                let bg = if active {
+                    Color::srgba(0.14, 0.19, 0.17, 0.96)
+                } else {
+                    Color::srgba(0.07, 0.10, 0.09, 0.86)
+                };
+                ui.spawn((
+                    Node {
+                        border: UiRect::all(px(2.)),
+                        justify_content: JustifyContent::Center,
+                        align_items: AlignItems::Center,
+                        ..at(rect.min.x, rect.min.y, rect.width(), rect.height())
+                    },
+                    BorderColor::all(border),
+                    BackgroundColor(bg),
+                ))
+                .with_child((
+                    Text::new(label),
+                    TextFont {
+                        font_size: 15.,
+                        ..default()
+                    },
+                    TextColor(if active { Color::WHITE } else { muted }),
+                ));
+            }
+        }
+        if let Some(handle)=editor.preview.as_ref().or(editor.canvas.as_ref()).or(editor.original.as_ref())
             && let Some(img)=images.get(handle) {
             let frame=bounds(win,img.size().as_vec2());
             ui.spawn((ImageNode::new(handle.clone()),at(frame.min.x,frame.min.y,frame.width(),frame.height())));
@@ -414,7 +696,11 @@ pub(super) fn draw(
             ui.spawn(text(format!("Feedback code from the signed-in lobby    {}_", "*".repeat(editor.code.len())),bottom+34.,18.,Color::WHITE));
             ui.spawn(text("Ctrl + Enter  Publish issue     /     F6  Save image     /     Esc  Edit".into(),bottom+76.,16.,accent));
         } else {
-            ui.spawn(text("Drag to crop    /    Right-click to reset    /    Enter to review    /    Esc to discard".into(),bottom,16.,muted));
+            let hint = match editor.tool {
+                Tool::Crop => "Crop mode (Tab or click Draw)    /    Drag to crop    /    Right-click reset    /    Enter review    /    Esc discard",
+                Tool::Draw => "Draw mode (Tab or click Crop)    /    Drag red line    /    Right-click / Ctrl+Z undo    /    Enter review    /    Esc discard",
+            };
+            ui.spawn(text(hint.into(),bottom,16.,muted));
             ui.spawn(text(if editor.note.is_empty() {"What should change?  _".into()}else{format!("{}_",editor.note)},bottom+30.,16.,Color::WHITE));
         }
         ui.spawn(text(editor.status.clone(),win.y-36.,15.,accent));
@@ -434,10 +720,40 @@ mod tests {
             }
         });
         let crop = Rect::from_corners(Vec2::splat(0.75), Vec2::splat(0.25));
-        let result = annotated(&photo, Some(crop), "Move this wall");
+        let result = annotated(&photo, Some(crop), &[], "Move this wall");
         assert_eq!(result.width(), 800);
         assert!(result.height() > 400);
         assert!(result.pixels().take(800 * 400).all(|p| p.0 == [12, 32, 90]));
         assert!(result.pixels().skip(800 * 401).any(|p| p.0[1] > 200));
+    }
+
+    #[test]
+    fn freehand_red_strokes_stay_aligned_across_crop_and_downscale_and_support_multiple_strokes() {
+        let photo = RgbImage::from_pixel(2400, 1200, Rgb([20, 40, 80]));
+        // Crop to [0.25..0.75] x [0.25..0.75] => 1200 x 600 (no downscale), and also test
+        // full-frame downscale (2400 x 1200 -> 1600 x 800).
+        let strokes = vec![
+            vec![Vec2::new(0.30, 0.50), Vec2::new(0.70, 0.50)],
+            vec![Vec2::new(0.50, 0.30), Vec2::new(0.50, 0.70)],
+        ];
+
+        // 1. Cropped view: center of crop is (600, 300) where both strokes intersect.
+        let crop = Rect::from_corners(Vec2::splat(0.25), Vec2::splat(0.75));
+        let cropped = annotated(&photo, Some(crop), &strokes, "Circle this spot");
+        assert_eq!(cropped.width(), 1200);
+        let mid_h = cropped.get_pixel(300, 300).0; // uv (0.375, 0.50) on stroke 1
+        let mid_v = cropped.get_pixel(600, 150).0; // uv (0.50, 0.375) on stroke 2
+        let bg = cropped.get_pixel(100, 100).0; // off both strokes
+        assert!(mid_h[0] > 200 && mid_h[1] < 80 && mid_h[2] < 80, "stroke 1 missing: {mid_h:?}");
+        assert!(mid_v[0] > 200 && mid_v[1] < 80 && mid_v[2] < 80, "stroke 2 missing: {mid_v:?}");
+        assert_eq!(bg, [20, 40, 80], "background should remain clean");
+
+        // 2. Full-frame downscaled view (2400x1200 -> 1600x800): uv (0.5, 0.5) maps to (800, 400).
+        let scaled = annotated(&photo, None, &strokes, "Full frame check");
+        assert_eq!(scaled.width(), 1600);
+        let center = scaled.get_pixel(800, 400).0;
+        let corner = scaled.get_pixel(40, 40).0;
+        assert!(center[0] > 200 && center[1] < 80 && center[2] < 80, "scaled center missing: {center:?}");
+        assert_eq!(corner, [20, 40, 80]);
     }
 }
