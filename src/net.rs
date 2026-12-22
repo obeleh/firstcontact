@@ -10,6 +10,9 @@ use std::{
 
 pub const DT: f32 = 1. / 64.;
 const TICK: Duration = Duration::from_nanos(15_625_000);
+// At most a quarter second of discarded deadlines, recovered over up to eight
+// normal ticks when movement is uninterrupted.
+const MAX_RECOVERY: u8 = 16;
 #[cfg(feature = "client")]
 #[path = "map_cache.rs"]
 mod map_cache;
@@ -321,6 +324,7 @@ impl Peer {
         map: &Range,
         tickets: &mut identity::Tickets,
         occupied: &mut Vec<Vec3>,
+        missed: u8,
     ) -> io::Result<Option<Shot>> {
         self.idle_ticks = self.idle_ticks.saturating_add(1);
         for _ in 0..16 {
@@ -354,6 +358,16 @@ impl Peer {
         // For short gaps the client keeps predicting. Only spend time the server
         // actually missed, at most two extra movement steps. Stop before action edges.
         if self.catch_up {
+            // A scheduler reset discards deadlines without running the usual
+            // wait ticks. Only credit consecutive inputs already here, reserving
+            // one for this tick. An idle peer cannot bank a pause for later.
+            if missed > 0 {
+                let available = (1..=u64::from(MAX_RECOVERY) + 1)
+                    .take_while(|n| self.queue.contains_key(&(self.ack + n)))
+                    .count()
+                    .saturating_sub(1) as u8;
+                self.credit += missed.min(available.saturating_sub(self.credit));
+            }
             if !self.queue.contains_key(&(self.ack + 1)) && self.credit < 6 {
                 self.backlog_ticks = 0;
                 self.credit += 1;
@@ -385,15 +399,21 @@ impl Peer {
                 self.credit = 0;
             }
         }
-        // A short burst usually precedes a gap. If three consecutive
-        // commands stay queued for eight ticks, retire one stale movement
-        // sample every four ticks. Never advance the simulation clock extra
-        // or skip a trigger, jump, respawn or reload.
-        self.backlog_ticks = if (1..=3).all(|n| self.queue.contains_key(&(self.ack + n))) {
-            self.backlog_ticks.saturating_add(1)
+        // A pause can land between peers, after we sampled the clock. Allow
+        // one tick for the scheduler to notice before trimming a new burst.
+        // Keep a hard limit even then, and exclude funded recovery steps.
+        let queue_limit = 8 + usize::from(if self.backlog_ticks == 0 && self.credit == 0 {
+            MAX_RECOVERY
         } else {
-            0
-        };
+            self.credit
+        });
+        // Drain a persistent unfunded backlog every four ticks after eight.
+        self.backlog_ticks =
+            if self.credit == 0 && (1..=3).all(|n| self.queue.contains_key(&(self.ack + n))) {
+                self.backlog_ticks.saturating_add(1)
+            } else {
+                0
+            };
         let drain = self.catch_up && self.backlog_ticks >= 8;
         let first = self.ack + 1;
         for _ in 0..32 {
@@ -407,7 +427,7 @@ impl Peer {
                 || cmd.reload
                 || cmd.jump
                 || cmd.respawn
-                || (self.catch_up && self.queue.len() < 8 && !(drain && cmd.seq == first))
+                || (self.catch_up && self.queue.len() < queue_limit && !(drain && cmd.seq == first))
             {
                 break;
             }
@@ -645,13 +665,17 @@ pub fn serve(listener: TcpListener, level: Level, skills: &[u8]) -> io::Result<(
         let due = next;
         let now = Instant::now();
         next += TICK;
-        let rescheduled = next + TICK * 4 < now;
-        if rescheduled {
-            next = Instant::now() + TICK;
-        }
+        let missed = if next + TICK * 4 < now {
+            // Keep the fractional tick so repeated pauses don't accumulate drift.
+            let late = (now - due).as_nanos();
+            next = now + TICK - Duration::from_nanos((late % TICK.as_nanos()) as u64);
+            (late / TICK.as_nanos()).min(u128::from(MAX_RECOVERY)) as u8
+        } else {
+            0
+        };
         tick += 1;
         if let Some(t) = &mut trace {
-            t.begin(now, due, rescheduled, tick, &mut peers);
+            t.begin(now, due, missed > 0, tick, &mut peers);
         }
         map.move_plate(tick as f32 * DT);
         let mut events = vec![];
@@ -714,26 +738,28 @@ pub fn serve(listener: TcpListener, level: Level, skills: &[u8]) -> io::Result<(
                 killer.1 = *eye;
             }
         }
-        peers.retain_mut(|peer| match peer.step(&map, &mut tickets, &mut occupied) {
-            Ok(shot) => {
-                if let Some(shot) = shot {
-                    shot_id += 1;
-                    events.push(Event {
-                        victim: None,
-                        tick,
-                        id: shot_id,
-                        shooter: peer.id,
-                        seq: peer.ack,
-                        shot,
-                    });
+        peers.retain_mut(
+            |peer| match peer.step(&map, &mut tickets, &mut occupied, missed) {
+                Ok(shot) => {
+                    if let Some(shot) = shot {
+                        shot_id += 1;
+                        events.push(Event {
+                            victim: None,
+                            tick,
+                            id: shot_id,
+                            shooter: peer.id,
+                            seq: peer.ack,
+                            shot,
+                        });
+                    }
+                    true
                 }
-                true
-            }
-            Err(e) => {
-                println!("leave {} {e}", peer.id);
-                false
-            }
-        });
+                Err(e) => {
+                    println!("leave {} {e}", peer.id);
+                    false
+                }
+            },
+        );
         // Observe once, then apply everyone's input before resolving any shot.
         if !bots.is_empty() {
             let ready = peers.iter().any(|p| p.ack >= 128);
@@ -1326,12 +1352,11 @@ mod tests {
         }
     }
 
-    #[test]
-    fn buffered_trigger_edges_are_single_use_and_replays_are_rejected() {
+    fn connected_peer() -> (TcpStream, Peer) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let _sender = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let sender = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let wire = Wire::new(listener.accept().unwrap().0).unwrap();
-        let mut peer = Peer {
+        let peer = Peer {
             stats: None,
             name: None,
             throttle: default(),
@@ -1352,9 +1377,79 @@ mod tests {
             idle_ticks: 0,
             down_since: None,
         };
+        (sender, peer)
+    }
+
+    #[test]
+    fn rescheduled_walk_matches_prediction_without_a_single_tick_burst() {
+        let (_sender, mut peer) = connected_peer();
+        let map = Range::layout();
+        let mut predicted = peer.player.clone();
+        // Twelve inputs arrived during a pause; one more arrives each tick.
+        for i in 0..6 {
+            let first = if i == 0 { 1 } else { 12 + i };
+            for seq in first..=12 + i {
+                let cmd = Input {
+                    seq,
+                    movement: Vec2::NEG_Y,
+                    ..default()
+                };
+                peer.enqueue(vec![cmd]).unwrap();
+            }
+            let before = peer.ack;
+            let missed = if i == 0 { 11 } else { 0 };
+            peer.step(&map, &mut default(), &mut vec![], missed)
+                .unwrap();
+            assert!(peer.ack - before <= 3);
+            for seq in before + 1..=peer.ack {
+                Input {
+                    seq,
+                    movement: Vec2::NEG_Y,
+                    ..default()
+                }
+                .apply(&mut predicted, &map);
+            }
+            assert_eq!(peer.player.feet, predicted.feet);
+        }
+        assert_eq!(peer.ack, 17);
+        assert_eq!(peer.credit, 0);
+    }
+
+    #[test]
+    fn burst_between_peers_survives_until_the_next_clock_sample() {
+        let (_sender, mut peer) = connected_peer();
+        let map = Range::layout();
+        peer.enqueue((1..=13).map(|seq| Input { seq, ..default() }).collect())
+            .unwrap();
+        peer.step(&map, &mut default(), &mut vec![], 0).unwrap();
+        assert_eq!(peer.ack, 1);
+        peer.step(&map, &mut default(), &mut vec![], 11).unwrap();
+        assert_eq!(peer.ack, 4);
+    }
+
+    #[test]
+    fn pause_without_contiguous_inputs_cannot_fund_a_later_burst() {
+        let (_sender, mut peer) = connected_peer();
+        let map = Range::layout();
+        for seq in [1, 3, 4, 5] {
+            peer.enqueue(vec![Input { seq, ..default() }]).unwrap();
+        }
+        peer.step(&map, &mut default(), &mut vec![], 11).unwrap();
+        peer.enqueue(vec![Input {
+            seq: 2,
+            ..default()
+        }])
+        .unwrap();
+        peer.step(&map, &mut default(), &mut vec![], 0).unwrap();
+        assert_eq!(peer.ack, 2);
+    }
+
+    #[test]
+    fn buffered_trigger_edges_are_single_use_and_replays_are_rejected() {
+        let (_sender, mut peer) = connected_peer();
         let map = Range::layout();
         assert!(
-            peer.step(&map, &mut default(), &mut vec![])
+            peer.step(&map, &mut default(), &mut vec![], 0)
                 .unwrap()
                 .is_none()
         );
@@ -1372,7 +1467,7 @@ mod tests {
         // One missed tick allows exactly one extra step, not the entire batch.
         for ack in 2..=6 {
             assert!(
-                peer.step(&map, &mut default(), &mut vec![])
+                peer.step(&map, &mut default(), &mut vec![], 0)
                     .unwrap()
                     .is_none()
             );
@@ -1380,7 +1475,7 @@ mod tests {
         }
         assert_eq!(peer.player.feet, predicted.feet);
         assert!(
-            peer.step(&map, &mut default(), &mut vec![])
+            peer.step(&map, &mut default(), &mut vec![], 0)
                 .unwrap()
                 .is_none()
         );
@@ -1393,7 +1488,7 @@ mod tests {
             .unwrap();
         }
         assert!(
-            peer.step(&map, &mut default(), &mut vec![])
+            peer.step(&map, &mut default(), &mut vec![], 0)
                 .unwrap()
                 .is_some()
         );
@@ -1403,7 +1498,7 @@ mod tests {
         assert_eq!(peer.held.yaw, peer.player.yaw);
         // The second edge is consumed, but the rifle is still cycling.
         assert!(
-            peer.step(&map, &mut default(), &mut vec![])
+            peer.step(&map, &mut default(), &mut vec![], 0)
                 .unwrap()
                 .is_none()
         );
@@ -1415,7 +1510,7 @@ mod tests {
         }])
         .unwrap();
         assert!(
-            peer.step(&map, &mut default(), &mut vec![])
+            peer.step(&map, &mut default(), &mut vec![], 0)
                 .unwrap()
                 .is_none()
         );
@@ -1436,7 +1531,7 @@ mod tests {
                     .collect(),
             )
             .unwrap();
-            let shot = peer.step(&map, &mut default(), &mut vec![]).unwrap();
+            let shot = peer.step(&map, &mut default(), &mut vec![], 0).unwrap();
             assert_eq!(shot.is_some(), i == 7);
         }
         assert_eq!(peer.ack, 18);
