@@ -63,6 +63,7 @@ class Accounts(unittest.TestCase):
             with patch.dict(os.environ, FC_GITHUB_ISSUES_TOKEN="test-only"), \
                     patch("feedback.HTTPSConnection") as github:
                 code = call("feedback-code", {}, session)[1]["code"]
+                self.assertRegex(code, r"^[a-hj-km-np-z2-9]{8}$")
                 self.assertEqual(call("feedback-code", {}, session, "https://invalid.example")[0], 403)
                 image = io.BytesIO()
                 Image.new("RGB", (240, 150)).save(image, "JPEG")
@@ -70,6 +71,8 @@ class Accounts(unittest.TestCase):
                             jpeg=base64.b64encode(image.getvalue()).decode())
                 expired = call("feedback-code", {}, session)[1]["code"]
                 with accounts.db() as conn:
+                    remaining = conn.execute("SELECT expires - now() FROM feedback_codes WHERE digest=%s", (accounts.digest(code),)).fetchone()[0]
+                    self.assertAlmostEqual(remaining.total_seconds(), 86400, delta=60)
                     conn.execute("UPDATE feedback_codes SET expires=now() WHERE digest=%s", (accounts.digest(expired),))
                 self.assertEqual(call("feedback", dict(data, code=expired))[0], 403)
                 github.assert_not_called()

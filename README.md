@@ -123,7 +123,7 @@ Both desktop and headless binaries report the compiled Cargo package version wit
 Press **F8** while playing to capture just the game window. Drag in either direction to crop, right-click to reset the crop and type a note of up to 240 characters. **Enter** shows the cropped image with a caption attached underneath. Check for private details, including chat and player names. **Esc** returns to editing or discards the draft. The match continues during editing.
 
 - **F6** on the review screen saves a JPEG to `Pictures/First Contact` under your home folder, without uploading.
-- To publish, sign in at https://firstcontact.kubemaster.com/ and select **Feedback code**. Type the 12 characters in the review screen and press **Ctrl+Enter**. Codes are single-use, valid for 10 minutes and limited to five per hour per account.
+- To publish, sign in at https://firstcontact.kubemaster.com/ and select **Feedback code**. Select **Copy code**, paste the eight visible characters on the review screen with **Cmd+V** or **Ctrl+V** and press **Ctrl+Enter**. Codes are single-use, valid for 24 hours and limited to five per hour per account.
 - The report creates a **public** GitHub issue in `obeleh/firstcontact` with the note, map, game version and cropped screenshot. The original screenshot stays in memory. The public image is served by the lobby. If submission times out, check the issue list before retrying.
 
 Only the lobby receives `FC_GITHUB_ISSUES_TOKEN`, from key `token` in the optional Kubernetes Secret `firstcontact-feedback`. Restrict it to this repository with Issues read/write. Removing the variable disables posting. The lobby stores re-encoded JPEGs in PostgreSQL with a 512 MiB storage threshold. Closing a GitHub issue does not delete its linked image.

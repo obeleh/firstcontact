@@ -20,9 +20,9 @@ TOKEN = "FC_GITHUB_ISSUES_TOKEN"
 
 
 def issue_code(conn):
-    code = secrets.token_hex(6)
+    code = "".join(secrets.choice("abcdefghjkmnpqrstuvwxyz23456789") for _ in range(8))
     conn.execute("DELETE FROM feedback_codes WHERE expires < now()")
-    conn.execute("INSERT INTO feedback_codes VALUES (%s,now()+interval '10 minutes')",
+    conn.execute("INSERT INTO feedback_codes VALUES (%s,now()+interval '24 hours')",
                  (hashlib.sha256(code.encode()).digest(),))
     return code
 
@@ -55,7 +55,7 @@ def submit(request, db, reply, origin):
         return reply(request, 400, {"error": "Invalid report size."})
     data = json.loads(request.rfile.read(length))
     code, level, version, note = (data[key] for key in ("code", "map", "version", "note"))
-    if not (re.fullmatch("[0-9a-f]{12}", code) and re.fullmatch("[A-Za-z0-9_-]{1,48}", level)
+    if not (re.fullmatch("[a-z2-9]{8}", code) and re.fullmatch("[A-Za-z0-9_-]{1,48}", level)
             and re.fullmatch(r"[0-9]{1,10}(?:\.[0-9]{1,10}){2}", version)
             and isinstance(note, str) and 1 <= len(note) <= 240 and note.isprintable() and note.strip()):
         return reply(request, 400, {"error": "Invalid feedback."})

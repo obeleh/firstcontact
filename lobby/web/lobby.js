@@ -41,8 +41,23 @@ feedbackCode.onclick = async () => {
   feedbackStatus.textContent = 'Requesting a one-time code…';
   try {
     const {code} = await accountRequest('feedback-code', {});
-    if (version === sessionVersion) feedbackStatus.textContent =
-      'In-game feedback code  ' + code + '  ·  Valid once for 10 minutes. Press F8 in the game to capture a screenshot. Reports are public.';
+    if (version !== sessionVersion) return;
+    const value = document.createElement('code');
+    value.textContent = code;
+    const copy = document.createElement('button');
+    copy.type = 'button';
+    copy.textContent = 'Copy code';
+    copy.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(code);
+        copy.textContent = 'Copied!';
+      } catch {
+        window.getSelection().selectAllChildren(value);
+        copy.textContent = 'Press Cmd/Ctrl+C';
+      }
+    };
+    feedbackStatus.replaceChildren(value, ' ', copy,
+      ' Valid once for 24 hours. Press F8, add a note, then press Enter and paste the code. Reports are public.');
   } catch (error) {
     if (version === sessionVersion) feedbackStatus.textContent = error.message;
   } finally { feedbackCode.disabled = false; }

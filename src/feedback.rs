@@ -316,6 +316,17 @@ fn save(bytes: &[u8]) -> std::io::Result<String> {
     Ok(format!("Saved to {}", path.display()))
 }
 
+const CODE_LEN: usize = 8;
+
+fn code_character(ch: char) -> bool {
+    ch.is_ascii_alphabetic() || ('2'..='9').contains(&ch)
+}
+
+fn feedback_code(text: &str) -> Option<String> {
+    let code = text.trim();
+    (code.len() == CODE_LEN && code.chars().all(code_character)).then(|| code.to_ascii_lowercase())
+}
+
 pub(super) fn edit(
     mut commands: Commands,
     mut editor: ResMut<Editor>,
@@ -422,9 +433,36 @@ pub(super) fn edit(
         keyboard.clear();
         return;
     }
-    let ctrl = keys.pressed(ControlLeft) || keys.pressed(ControlRight);
+    let shortcut = keys.any_pressed([SuperLeft, SuperRight, ControlLeft, ControlRight]);
+    if review && shortcut && keys.just_pressed(KeyC) {
+        keyboard.clear();
+        if editor.code.len() == CODE_LEN {
+            editor.status = match arboard::Clipboard::new()
+                .and_then(|mut clipboard| clipboard.set_text(editor.code.clone()))
+            {
+                Ok(()) => "Code copied.".into(),
+                Err(_) => "Could not copy the code.".into(),
+            };
+        }
+        return;
+    }
+    if review && shortcut && keys.just_pressed(KeyV) {
+        keyboard.clear();
+        match arboard::Clipboard::new().and_then(|mut clipboard| clipboard.get_text()) {
+            Ok(text) => {
+                if let Some(code) = feedback_code(&text) {
+                    editor.code = code;
+                    editor.status.clear();
+                } else {
+                    editor.status = "Copy only the 8-character feedback code.".into();
+                }
+            }
+            Err(_) => editor.status = "Cannot read clipboard. Type the code instead.".into(),
+        }
+        return;
+    }
     for e in keyboard.read().filter(|e| e.state.is_pressed()) {
-        if ctrl {
+        if shortcut {
             continue;
         }
         let field = if review {
@@ -437,7 +475,7 @@ pub(super) fn edit(
         } else if let Some(s) = &e.text {
             for ch in s.chars().filter(|ch| !ch.is_control()) {
                 if review {
-                    if ch.is_ascii_hexdigit() && field.len() < 12 {
+                    if code_character(ch) && field.len() < CODE_LEN {
                         field.push(ch.to_ascii_lowercase());
                     }
                 } else if field.chars().count() < 240 {
@@ -447,9 +485,9 @@ pub(super) fn edit(
         }
     }
     if review {
-        if keys.just_pressed(Enter) && ctrl {
-            if editor.code.len() != 12 {
-                editor.status = "Enter your 12-character lobby code first.".into();
+        if keys.just_pressed(Enter) && shortcut {
+            if editor.code.len() != CODE_LEN {
+                editor.status = "Enter your 8-character lobby code first.".into();
                 return;
             }
             let body = serde_json::to_vec(
@@ -470,7 +508,7 @@ pub(super) fn edit(
         editor.start = None;
         editor.drawing = false;
     }
-    if ctrl && keys.just_pressed(KeyZ) && !editor.strokes.is_empty() {
+    if shortcut && keys.just_pressed(KeyZ) && !editor.strokes.is_empty() {
         editor.strokes.pop();
         editor.drawing = false;
         rebuild_canvas(&editor, &mut images);
@@ -693,7 +731,7 @@ pub(super) fn draw(
             ui.spawn(text("Report posted    /    F6 save image    /    Esc close".into(),bottom,17.,muted));
         } else if review {
             ui.spawn(text("Public on obeleh/firstcontact  /  Check the crop for private details before sending.".into(),bottom,16.,muted));
-            ui.spawn(text(format!("Feedback code from the signed-in lobby    {}_", "*".repeat(editor.code.len())),bottom+34.,18.,Color::WHITE));
+            ui.spawn(text(format!("Lobby code (Cmd+V / Ctrl+V)    {}_", editor.code),bottom+34.,18.,Color::WHITE));
             ui.spawn(text("Ctrl + Enter  Publish issue     /     F6  Save image     /     Esc  Edit".into(),bottom+76.,16.,accent));
         } else {
             let hint = match editor.tool {
@@ -710,6 +748,14 @@ pub(super) fn draw(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn clipboard_requires_one_complete_code() {
+        assert_eq!(feedback_code("  AB23XY9Z\r\n").as_deref(), Some("ab23xy9z"));
+        for invalid in ["", "ab23xy9", "ab23xy9!", "ab23xy9z0", "token ab23xy9z"] {
+            assert_eq!(feedback_code(invalid), None);
+        }
+    }
+
     #[test]
     fn drag_crop_excludes_outer_pixels_and_attaches_caption() {
         let photo = RgbImage::from_fn(1600, 800, |x, y| {

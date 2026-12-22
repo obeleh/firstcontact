@@ -1,6 +1,6 @@
 [package]
 name = "first-contact"
-version = "0.13.0"
+version = "0.13.1"
 edition = "2024"
 
 [[bin]]
@@ -14,9 +14,10 @@ test = false
 
 [features]
 default = ["client"]
-client = ["dep:image", "dep:ab_glyph", "dep:base64", "bevy/default", "bevy/jpeg", "avian3d/default"]
+client = ["dep:arboard", "dep:image", "dep:ab_glyph", "dep:base64", "bevy/default", "bevy/jpeg", "avian3d/default"]
 
 [dependencies]
+arboard = { version = "3.6", default-features = false, optional = true }
 bevy = { version = "=0.18.0", default-features = false, features = ["std", "serialize"] }
 avian3d = { version = "=0.5.0", default-features = false, features = ["3d","parry-f32"] }
 serde = { version = "1", features = ["derive"] }
