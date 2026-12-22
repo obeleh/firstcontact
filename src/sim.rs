@@ -1,7 +1,8 @@
 use avian3d::prelude::Collider;
 use bevy::prelude::*;
 
-pub const BOARDS: [(f32, f32); 4] = [(0., 10.), (-3., 25.), (5., 50.), (-6., 100.)];
+pub const MUZZLE: Vec3 = Vec3::new(0., -0.075, -0.78);
+pub const BOARDS: [(f32, f32); 4] = [(0., 10.), (-3., 25.), (5., 50.), (-7.5, 100.)];
 pub struct Solid {
     pub name: &'static str,
     pub pose: Transform,
@@ -37,8 +38,8 @@ impl Range {
         );
         map.block(
             "backstop",
-            vec3(0., 5., -108.),
-            vec3(46., 10., 1.),
+            vec3(0., 6., -108.),
+            vec3(46., 12., 1.),
             0x584d40,
         );
         for (x, d) in BOARDS {
@@ -95,33 +96,81 @@ impl Range {
         }
         hit
     }
-    pub fn shoot(&self, eye: Vec3, rot: Quat) -> Shot {
+    pub fn shoot(&self, eye: Vec3, rot: Quat, offset: Vec3) -> Shot {
         let forward = rot * Vec3::NEG_Z;
-        let aim = self
-            .ray(eye, forward, 250.)
-            .map_or(eye + forward * 250., |h| h.point);
-        let offset = rot * vec3(0., -0.16, -0.65);
-        let muzzle = eye + offset;
-        let obstruction = self.ray(eye, offset.normalize(), offset.length());
-        // Zero at eight metres so distant scenery behind a near miss cannot
-        // change where the round crosses the edge of a calibration board.
-        let zero = eye + forward * eye.distance(aim).min(8.);
-        let delta = zero - muzzle;
-        let hit = obstruction
-            .or_else(|| self.ray(muzzle, delta.normalize_or_zero(), delta.length() + 0.002))
-            .or_else(|| self.ray(zero, forward, 250.));
+        let sight = self.ray(eye, forward, 250.);
+        let aim = sight.map_or(eye + forward * 250., |h| h.point);
+        let barrel = rot * offset;
+        let obstruction = self.ray(eye, barrel.normalize(), barrel.length());
+        let muzzle = eye + barrel;
+        // Keep the zero on the target plane as the reticle passes its edge.
+        // Otherwise a near miss switches the zero to the distant backstop.
+        let mut distance = eye.distance(aim);
+        if forward.z < -0.001 && !sight.is_some_and(|h| matches!(h.name, "board" | "moving plate"))
+        {
+            for board in self
+                .0
+                .iter()
+                .filter(|s| matches!(s.name, "board" | "moving plate"))
+            {
+                let front = board.pose.translation.z + board.size.z * 0.5;
+                let t = (front - eye.z) / forward.z;
+                if t > 1. && t < distance {
+                    let local = (eye + forward * t - board.pose.translation).abs();
+                    let margin = board.size * 0.5 + Vec3::splat(0.18);
+                    if local.x < margin.x && local.y < margin.y {
+                        distance = t;
+                    }
+                }
+            }
+        }
+        let direction = (eye + forward * distance - muzzle).normalize_or_zero();
+        // Very close sight obstructions can be behind the muzzle.
+        let hit = obstruction.or_else(|| {
+            if direction.dot(forward) <= 0. {
+                sight
+            } else {
+                self.ray(muzzle, direction, 250.)
+            }
+        });
         Shot {
             eye,
+            end: muzzle + direction * 250.,
             aim,
             muzzle: obstruction.map_or(muzzle, |h| h.point),
             hit,
         }
+    }
+    fn overlaps(&self, feet: Vec3, height: f32) -> bool {
+        const RADIUS: f32 = 0.25;
+        let body = Collider::capsule(RADIUS, height - 2. * RADIUS);
+        let center = feet + Vec3::Y * height * 0.5;
+        self.0.iter().any(|s| {
+            let relative = s.pose.translation - center;
+            let extent = Mat3::from_quat(s.pose.rotation).abs() * (s.size * 0.5);
+            if relative.x.abs() > extent.x + RADIUS
+                || relative.z.abs() > extent.z + RADIUS
+                || relative.y.abs() > extent.y + height * 0.5
+            {
+                return false;
+            }
+            avian3d::collision::collider::contact_query::intersection_test(
+                &body,
+                center,
+                Quat::IDENTITY,
+                &s.collider,
+                s.pose.translation,
+                s.pose.rotation,
+            )
+            .unwrap_or(true)
+        })
     }
 }
 #[derive(Clone, Copy)]
 pub struct Shot {
     pub eye: Vec3,
     pub aim: Vec3,
+    pub end: Vec3,
     pub muzzle: Vec3,
     pub hit: Option<Hit>,
 }
@@ -130,7 +179,12 @@ pub struct Player {
     pub feet: Vec3,
     pub yaw: f32,
     pub pitch: f32,
-    pub crouch: bool,
+    pub height: f32,
+    pub prone: bool,
+    pub jog: bool,
+    pub speed: Vec3,
+    pub ads: f32,
+    pub kick: f32,
     pub velocity: f32,
     pub ammo: u8,
     pub reload: f32,
@@ -146,7 +200,12 @@ impl Default for Player {
             feet: Vec3::ZERO,
             yaw: 0.,
             pitch: 0.,
-            crouch: false,
+            height: 1.75,
+            prone: false,
+            jog: false,
+            speed: Vec3::ZERO,
+            ads: 0.,
+            kick: 0.,
             velocity: 0.,
             ammo: 20,
             reload: 0.,
@@ -160,56 +219,98 @@ impl Default for Player {
 }
 impl Player {
     pub fn eye(&self) -> Vec3 {
-        self.feet + Vec3::Y * if self.crouch { 1.05 } else { 1.55 }
+        self.feet + Vec3::Y * (self.height - 0.2)
     }
     pub fn rot(&self) -> Quat {
-        Quat::from_rotation_y(self.yaw) * Quat::from_rotation_x(self.pitch + self.recoil)
+        Quat::from_rotation_y(self.yaw + self.kick)
+            * Quat::from_rotation_x(self.pitch + self.recoil)
+    }
+    pub fn weapon_offset(&self) -> Vec3 {
+        vec3(0.13, -0.085, 0.) * (1. - self.ads) + Vec3::Z * self.flash
+    }
+    pub fn barrel(&self) -> Vec3 {
+        self.weapon_offset() + MUZZLE
     }
     pub fn walk(&mut self, map: &Range, movement: Vec2, duck: bool, dt: f32) {
         let before = self.feet;
-        let blocked = |p: Vec3, height: f32| {
-            map.0.iter().any(|s| {
-                let local = s.pose.rotation.inverse() * (p - s.pose.translation);
-                let half = s.size * 0.5;
-                if s.name == "bank" {
-                    // Walk up the incline but block entry through its raised sides.
-                    return local.x.abs() < half.x
-                        && local.z.abs() < half.z
-                        && local.y + 0.08 < half.y;
-                }
-                local.x.abs() < half.x + 0.27
-                    && local.z.abs() < half.z + 0.27
-                    && local.y + height > -half.y
-                    && local.y + 0.08 < half.y
-            })
+        let desired = if self.prone {
+            0.68
+        } else if duck {
+            1.25
+        } else {
+            1.75
         };
-        self.crouch = duck || blocked(self.feet, 1.75);
-        let delta = Quat::from_rotation_y(self.yaw)
-            * movement.normalize_or_zero().extend(0.).xzy()
-            * dt
-            * if self.crouch { 1.7 } else { 3.8 };
+        let height = self.height + (desired - self.height).clamp(-dt * 3., dt * 3.);
+        let clearance = Vec3::Y * 0.015;
+        if height <= self.height || !map.overlaps(self.feet + clearance, height) {
+            self.height = height;
+        }
+        let pace = if self.height < 1. {
+            0.85
+        } else if self.height < 1.6 {
+            1.7
+        } else if self.jog && self.ads < 0.1 {
+            5.6
+        } else {
+            3.8
+        };
+        let wish =
+            Quat::from_rotation_y(self.yaw) * movement.normalize_or_zero().extend(0.).xzy() * pace;
+        self.speed = self.speed.move_towards(wish, dt * 24.);
+        let delta = self.speed * dt;
         for step in [Vec3::X * delta.x, Vec3::Z * delta.z] {
+            if step == Vec3::ZERO {
+                continue;
+            }
             let next = self.feet + step;
-            if !blocked(next, if self.crouch { 1.2 } else { 1.75 })
-                && next.x.abs() < 22.
-                && (-107.0..12.).contains(&next.z)
-            {
-                self.feet = next;
+            if next.x.abs() >= 22. || !(-107.0..12.).contains(&next.z) {
+                continue;
+            }
+            let floor = map.ray(next + Vec3::Y * 0.21, Vec3::NEG_Y, 0.42);
+            let mut candidate = next;
+            if let Some(h) = floor.filter(|h| h.normal.y > 0.75) {
+                candidate.y = candidate.y.max(h.point.y);
+            }
+            // The leading rim of the capsule reaches a step before its centre.
+            if map.overlaps(candidate + clearance, self.height) {
+                let toe = next + step.normalize() * 0.25;
+                if let Some(top) = map
+                    .ray(toe + Vec3::Y * 0.21, Vec3::NEG_Y, 0.21)
+                    .filter(|h| h.normal.y > 0.75 && h.point.y > candidate.y)
+                {
+                    candidate.y = top.point.y;
+                }
+            }
+            if !map.overlaps(candidate + clearance, self.height) {
+                self.feet = candidate;
+            } else if step.x != 0. {
+                self.speed.x = 0.;
+            } else {
+                self.speed.z = 0.;
             }
         }
         self.velocity -= 9.81 * dt;
         let ground = map
             .ray(self.feet + Vec3::Y * 0.1, Vec3::NEG_Y, 10.)
             .map_or(0., |h| h.point.y);
+        let previous_y = self.feet.y;
         self.feet.y += self.velocity * dt;
         if self.feet.y <= ground {
             self.feet.y = ground;
             self.velocity = 0.;
         }
+        if self.feet.y < previous_y && map.overlaps(self.feet + clearance, self.height) {
+            self.feet.y = previous_y;
+            self.velocity = 0.;
+        }
         self.steps += (self.feet - before).xz().length();
     }
     pub fn tick(&mut self, map: &Range, fire: bool, reload: bool, dt: f32) -> Option<Shot> {
-        self.recoil = (self.recoil - dt * 0.12).max(0.);
+        self.kick *= (-12. * dt).exp();
+        self.recoil *= (-13. * dt).exp();
+        if self.recoil < 0.0005 {
+            self.recoil = 0.;
+        }
         self.flash = (self.flash - dt).max(0.);
         if reload && self.ammo < 20 && self.reload <= 0. {
             self.reload = 1.5;
@@ -225,11 +326,12 @@ impl Player {
             return None;
         }
         self.ammo -= 1;
-        let shot = map.shoot(self.eye(), self.rot());
+        let shot = map.shoot(self.eye(), self.rot(), self.barrel());
         self.last = Some(shot);
         self.flash = 0.07;
         if !self.calibration {
-            self.recoil += 0.025;
+            self.recoil = (self.recoil + 0.025).min(0.085);
+            self.kick += 0.008 * (self.ammo as f32 * 2.4).sin();
         }
         Some(shot)
     }
@@ -257,7 +359,7 @@ mod tests {
                 let point = vec3(x + offset.x, eye.y + offset.y, -d);
                 let rot = Quat::from_rotation_arc(Vec3::NEG_Z, (point - eye).normalize());
                 for _ in 0..5 {
-                    let h = map.shoot(eye, rot).hit.unwrap();
+                    let h = map.shoot(eye, rot, MUZZLE).hit.unwrap();
                     if offset.x.abs() < 0.5 && offset.y.abs() < 0.7 {
                         assert_eq!(h.name, "board", "{point}");
                         assert!(point.distance(h.point) < 0.002);
@@ -269,14 +371,35 @@ mod tests {
         }
     }
     #[test]
+    fn moving_plate_and_hip_fire() {
+        let mut map = Range::layout();
+        map.block("moving plate", vec3(4., 1.45, -18.), vec3(0.7, 0.9, 0.1), 0);
+        let player = Player::default();
+        for muzzle in [player.barrel(), MUZZLE] {
+            for (x, d) in BOARDS {
+                let target = vec3(x, 1.55, -d);
+                let rot = Quat::from_rotation_arc(Vec3::NEG_Z, (target - player.eye()).normalize());
+                let hit = map.shoot(player.eye(), rot, muzzle).hit.unwrap();
+                assert!(hit.point.distance(target) < 0.002, "{target} vs {hit:?}");
+            }
+            for dx in [-0.38, 0., 0.38] {
+                let target = vec3(4. + dx, 1.45, -17.95);
+                let rot = Quat::from_rotation_arc(Vec3::NEG_Z, (target - player.eye()).normalize());
+                let hit = map.shoot(player.eye(), rot, muzzle).hit.unwrap();
+                assert_eq!(hit.name == "moving plate", dx == 0.);
+            }
+        }
+    }
+    #[test]
     fn muzzle_and_cover() {
         let map = Range::layout();
-        let s = map.shoot(vec3(8., 1.55, -3.), Quat::IDENTITY);
+        let s = map.shoot(vec3(8., 1.55, -3.), Quat::IDENTITY, MUZZLE);
         assert!(s.aim.z < -5.);
         assert_eq!(s.hit.unwrap().name, "wall");
-        let s = map.shoot(vec3(8., 1.55, -3.7), Quat::IDENTITY);
+        let s = map.shoot(vec3(8., 1.55, -3.7), Quat::IDENTITY, MUZZLE);
         assert_eq!(s.hit.unwrap().name, "wall");
-        assert!(s.muzzle.z >= -3.851);
+        assert!(s.muzzle.distance(s.hit.unwrap().point) < 0.001);
+        assert!((s.muzzle.y - 1.52).abs() < 0.001);
     }
     #[test]
     fn magazine_reload_recovery() {
@@ -318,8 +441,29 @@ mod tests {
             let eye = vec3(11., height, -12.);
             let aim = vec3(11., 2.32, -34.);
             let rot = Quat::from_rotation_arc(Vec3::NEG_Z, (aim - eye).normalize());
-            assert_eq!(map.shoot(eye, rot).hit.unwrap().name, "board");
+            assert_eq!(map.shoot(eye, rot, MUZZLE).hit.unwrap().name, "board");
         }
+    }
+    #[test]
+    fn low_step_and_prone_clearance() {
+        let mut map = Range::layout();
+        map.block("threshold", vec3(0., 0.065, -1.5), vec3(2., 0.13, 0.54), 0);
+        map.block("ceiling", vec3(0., 1., -4.), vec3(2., 0.2, 2.), 0);
+        let mut p = Player::default();
+        for _ in 0..45 {
+            p.walk(&map, Vec2::NEG_Y, false, 1. / 64.);
+        }
+        assert!(p.feet.z < -2., "{:?}", p.feet);
+        p.prone = true;
+        for _ in 0..110 {
+            p.walk(&map, Vec2::NEG_Y, false, 1. / 64.);
+        }
+        assert!(p.feet.z < -3.);
+        p.prone = false;
+        for _ in 0..40 {
+            p.walk(&map, Vec2::ZERO, false, 1. / 64.);
+        }
+        assert!(p.height < 0.9);
     }
     #[test]
     fn movement() {
@@ -328,14 +472,15 @@ mod tests {
         for _ in 0..64 {
             p.walk(&map, Vec2::NEG_Y, false, 1. / 64.);
         }
-        assert!((p.feet.z + 3.8).abs() < 0.001);
+        assert!((-3.8..-3.4).contains(&p.feet.z));
         p.feet = vec3(8., 0., 0.);
         for _ in 0..128 {
             p.walk(&map, Vec2::NEG_Y, false, 1. / 64.);
         }
         assert!(p.feet.z > -3.6);
+        p.height = 1.25;
         p.feet = vec3(15., 0., -15.);
         p.walk(&map, Vec2::ZERO, false, 1. / 64.);
-        assert!(p.crouch);
+        assert!(p.height < 1.35);
     }
 }
