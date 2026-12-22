@@ -1,0 +1,307 @@
+//! Discovery runs off the render thread. A successful selection hands the live
+//! connection to the same prediction code as a direct --connect launch.
+use super::{Controls, Player, Range, net};
+use bevy::{
+    prelude::*,
+    window::{CursorGrabMode, CursorOptions},
+};
+use serde::Deserialize;
+use std::{
+    io,
+    thread::{self, JoinHandle},
+};
+const DIRECTORY: &str = "https://firstcontact.kubemaster.com/v1/servers";
+
+#[derive(Deserialize)]
+struct Listing {
+    servers: Vec<Server>,
+}
+#[derive(Deserialize)]
+struct Server {
+    name: String,
+    address: String,
+    players: u8,
+    capacity: u8,
+}
+
+fn discover() -> io::Result<Vec<Server>> {
+    let response = crate::update::curl()
+        .args(["--max-time", "8", "--max-filesize", "65536", DIRECTORY])
+        .output()?;
+    if !response.status.success() {
+        return Err(io::Error::other("Directory unavailable"));
+    }
+    let mut list = serde_json::from_slice::<Listing>(&response.stdout)?.servers;
+    list.retain(|s| {
+        s.capacity > 0
+            && s.players <= s.capacity
+            && s.name.len() <= 64
+            && !s.name.chars().any(char::is_control)
+            && s.address.len() < 256
+            && s.address.rsplit_once(':').is_some_and(|(host, port)| {
+                !host.is_empty()
+                    && host
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || b".-".contains(&c))
+                    && port.parse::<u16>().is_ok_and(|p| p != 0)
+            })
+    });
+    Ok(list)
+}
+
+#[derive(Resource, Default)]
+pub(super) struct Browser {
+    pub open: bool,
+    latency: u64,
+    servers: Vec<Server>,
+    selected: usize,
+    lookup: Option<JoinHandle<io::Result<Vec<Server>>>>,
+    joining: Option<JoinHandle<io::Result<net::Client>>>,
+    status: String,
+}
+impl Browser {
+    pub fn new(open: bool, latency: u64) -> Self {
+        let mut browser = Self {
+            latency,
+            ..default()
+        };
+        if open {
+            browser.refresh()
+        }
+        browser
+    }
+    fn refresh(&mut self) {
+        self.open = true;
+        self.selected = 0;
+        self.servers.clear();
+        self.status = "Looking for servers…".into();
+        self.lookup = Some(thread::spawn(discover));
+    }
+}
+#[derive(Component)]
+pub(super) struct ServerPanel;
+#[derive(Component)]
+pub(super) struct List;
+#[derive(Component)]
+pub(super) struct Join;
+pub(super) fn setup(mut commands: Commands) {
+    commands
+        .spawn((
+            ServerPanel,
+            GlobalZIndex(20),
+            Node {
+                position_type: PositionType::Absolute,
+                width: percent(100),
+                height: percent(100),
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::Center,
+                display: Display::None,
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0.01, 0.02, 0.018, 0.62)),
+        ))
+        .with_children(|root| {
+            root.spawn((
+                Node {
+                    width: px(650),
+                    max_width: percent(95),
+                    padding: UiRect::all(px(28)),
+                    flex_direction: FlexDirection::Column,
+                    row_gap: px(18),
+                    ..default()
+                },
+                BackgroundColor(Color::srgb(0.062, 0.085, 0.082)),
+            ))
+            .with_children(|panel| {
+                panel.spawn((
+                    Text::new("FIRST CONTACT    /    SERVER BROWSER"),
+                    TextFont {
+                        font_size: 18.,
+                        ..default()
+                    },
+                    TextColor(Color::srgb(0.78, 0.86, 0.55)),
+                ));
+                panel.spawn((
+                    List,
+                    Text::new(""),
+                    TextFont {
+                        font_size: 20.,
+                        ..default()
+                    },
+                ));
+                panel
+                    .spawn((
+                        Join,
+                        Button,
+                        Node {
+                            padding: UiRect::axes(px(18), px(12)),
+                            justify_content: JustifyContent::Center,
+                            ..default()
+                        },
+                    ))
+                    .with_children(|button| {
+                        button.spawn((
+                            Text::new("JOIN SERVER    /    ENTER"),
+                            TextFont {
+                                font_size: 16.,
+                                ..default()
+                            },
+                            TextColor(Color::BLACK),
+                        ));
+                    });
+                panel.spawn((
+                    Text::new("Up / Down   Select       R   Refresh       Esc   Close"),
+                    TextFont {
+                        font_size: 15.,
+                        ..default()
+                    },
+                    TextColor(Color::srgb(0.71, 0.76, 0.73)),
+                ));
+            });
+        });
+}
+
+pub(super) fn browse(
+    mut commands: Commands,
+    mut b: ResMut<Browser>,
+    keys: Res<ButtonInput<KeyCode>>,
+    mut panel: Single<&mut Node, With<ServerPanel>>,
+    mut text: Single<&mut Text, With<List>>,
+    mut join: Single<(&Interaction, &mut BackgroundColor), With<Join>>,
+    mut c: ResMut<Controls>,
+    mut cursor: Single<&mut CursorOptions>,
+    mut p: ResMut<Player>,
+    mut map: ResMut<Range>,
+    link: Option<Res<net::Client>>,
+) {
+    use KeyCode::*;
+    if keys.just_pressed(F2) && !b.open && c.draft.is_none() {
+        b.refresh();
+        c.active = false;
+        c.fire = false;
+        c.held = false;
+        c.aim = false;
+        c.movement = Vec2::ZERO;
+        c.peek = 0;
+        c.jump = false;
+        c.reload = false;
+        p.jog = false;
+        cursor.visible = true;
+        cursor.grab_mode = CursorGrabMode::None;
+    }
+    panel.display = if b.open { Display::Flex } else { Display::None };
+    if !b.open {
+        return;
+    }
+    if keys.just_pressed(Escape) {
+        b.open = false;
+        b.joining = None;
+        b.lookup = None;
+        panel.display = Display::None;
+        return;
+    }
+    if b.lookup.as_ref().is_some_and(|job| job.is_finished()) {
+        match b.lookup.take().unwrap().join() {
+            Ok(Ok(servers)) => {
+                b.servers = servers;
+                b.status = if b.servers.is_empty() {
+                    "No live servers. Press R to retry.".into()
+                } else {
+                    String::new()
+                };
+            }
+            _ => b.status = "Server list unavailable. Press R to retry.".into(),
+        }
+    }
+    if b.joining.as_ref().is_some_and(|job| job.is_finished()) {
+        match b.joining.take().unwrap().join() {
+            Ok(Ok(session)) => {
+                commands.insert_resource(session);
+                *p = default();
+                *map = Range::layout();
+                *c = default();
+                b.open = false;
+                panel.display = Display::None;
+                return;
+            }
+            _ => b.status = "Could not connect. Refresh and retry.".into(),
+        }
+    }
+    let idle = b.joining.is_none() && b.lookup.is_none();
+    if idle && keys.just_pressed(KeyR) {
+        b.refresh()
+    }
+    let n = b.servers.len();
+    if idle && n > 0 {
+        if keys.just_pressed(ArrowDown) {
+            b.selected = (b.selected + 1) % n;
+        }
+        if keys.just_pressed(ArrowUp) {
+            b.selected = (b.selected + n - 1) % n;
+        }
+    }
+    let available = idle
+        && b.servers
+            .get(b.selected)
+            .is_some_and(|s| s.players < s.capacity);
+    join.1.0 = if !available {
+        Color::srgb(0.32, 0.36, 0.32)
+    } else if *join.0 == Interaction::Hovered {
+        Color::srgb(0.87, 0.95, 0.65)
+    } else {
+        Color::srgb(0.73, 0.84, 0.50)
+    };
+    if available && (keys.just_pressed(Enter) || *join.0 == Interaction::Pressed) {
+        let addr = b.servers[b.selected].address.clone();
+        if link.is_some_and(|l| l.connected_to(&addr)) {
+            b.open = false;
+            panel.display = Display::None;
+            return;
+        }
+        let latency = b.latency;
+        b.status = "Joining…".into();
+        b.joining = Some(thread::spawn(move || {
+            net::Client::with_latency(&addr, latency)
+        }));
+    }
+    let mut lines = vec![];
+    for (i, s) in b
+        .servers
+        .iter()
+        .enumerate()
+        .skip(b.selected / 5 * 5)
+        .take(5)
+    {
+        lines.push(format!(
+            "{}  {}     {}/{} {}\n     {}",
+            if i == b.selected { "▶" } else { " " },
+            s.name,
+            s.players,
+            s.capacity,
+            if s.players >= s.capacity { "FULL" } else { "" },
+            s.address
+        ));
+    }
+    if !b.status.is_empty() {
+        lines.push(b.status.clone())
+    }
+    text.0 = lines.join("\n\n");
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "uses the deployed directory and range"]
+fn discover_and_join() {
+    let servers = discover().unwrap();
+    let server = servers.iter().find(|s| s.players < s.capacity).unwrap();
+    let mut client = net::Client::with_latency(&server.address, 0).unwrap();
+    let mut player = Player::default();
+    let mut range = Range::layout();
+    for _ in 0..96 {
+        client
+            .update(net::Input::default(), &mut player, &mut range)
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_secs_f32(net::DT));
+    }
+    assert!(client.id > 0 && client.udp());
+}

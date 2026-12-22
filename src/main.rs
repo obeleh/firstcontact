@@ -22,12 +22,16 @@ fn main() -> std::io::Result<()> {
         Some("--server") => net::serve(&address),
         #[cfg(feature = "client")]
         Some("--connect") => {
-            client::run(Some(net::Client::with_latency(&address, latency)?));
+            client::run(
+                Some(net::Client::with_latency(&address, latency)?),
+                false,
+                latency,
+            );
             Ok(())
         }
         #[cfg(feature = "client")]
-        None => {
-            client::run(None);
+        None | Some("--lobby") => {
+            client::run(None, mode.is_some(), latency);
             Ok(())
         }
         _ => {
@@ -50,7 +54,11 @@ fn latency_arg(args: &mut Vec<String>) -> std::io::Result<u64> {
         .filter(|v: &u64| *v <= 1000)
         .ok_or_else(invalid)?;
     args.drain(index..=index + 1);
-    if args.first().map(String::as_str) != Some("--connect") || args.len() > 2 {
+    if !matches!(
+        args.first().map(String::as_str),
+        Some("--connect" | "--lobby")
+    ) || args.len() > 2
+    {
         return Err(invalid());
     }
     Ok(ms)

@@ -29,3 +29,11 @@ Press Enter while alive to open range chat, Enter to send, or Escape to cancel. 
 Close the game first. From the extracted preview folder run `./first-contact --update` on macOS or `.\first-contact.exe --update` on Windows. The updater verifies the SHA-256 digest published by GitHub, then replaces the executable, assets and README. It keeps the old files in a timestamped backup directory. To roll back, close the game and move those files back into the installation directory. Remove old backups when you no longer need them.
 
 Use `--update-assets` instead to refresh only the assets from the latest published preview commit. This requires Git. It caches repository objects in .first-contact-git and restores the assets directory from the tagged revision. Local asset edits are moved into the backup. Use the complete update if the network version or game code changed. Ordinary launches work offline.
+
+## Find a game
+
+Press **F2** or start with `--lobby` to browse the live server list. Select with Up and Down, then click Join or press Enter. R refreshes and Escape closes the list. The directory uses HTTPS. After selection the client opens its own TCP and UDP connections to the game server. Offline play needs no network access.
+
+For testing, append `--latency-ms 60` to `--lobby` or `--connect HOST:PORT` to add round-trip latency. The default is zero. Simulation rounds to the nearest 64 Hz tick, so 60 ms adds four ticks (62.5 ms) split evenly between outgoing and incoming messages. Real network and simulation time are additional. Set FC_DISABLE_CATCH_UP on a test server to compare the previous input handling.
+
+On Linux, expose TCP and UDP with the same external port. Use server-side apply for the dual-protocol Kubernetes Service.

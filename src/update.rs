@@ -16,7 +16,7 @@ fn run(command: &mut Command) -> io::Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-fn curl() -> Command {
+pub(crate) fn curl() -> Command {
     #[cfg(windows)]
     let mut c =
         Command::new(Path::new(&env::var_os("SystemRoot").unwrap()).join("System32/curl.exe"));

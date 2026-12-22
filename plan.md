@@ -149,11 +149,12 @@ Two rendered clients recorded all four server-confirmed moving plate hits at ide
 | 5.5 | Host the lobby and range. | Local Mac client joined and left, stale listing expired. Hosted client joined via TCP 30762 and fired. GET /v1/servers showed 1/4. | 5.3 | DONE |
 | 5.6 | Smooth local and remote movement. | Tested interpolation and reconnect to VPS. | 5.3 | DONE |
 | 5.7 | Update installed previews and sync assets with Git. | Staged Git assets match 45 source files. Verify downloaded archives on both desktop systems. | 5.4 | IN PROGRESS |
-| 5.8 | Binary UDP gameplay with TCP fallback. | Compare walk and shot delay with loss and verify on Linux. | 5.6 | IN PROGRESS |
+| 5.8 | Binary UDP gameplay with TCP fallback. | Measured 170 shot confirmations in delay and loss tests. Linux VPS joined via UDP with TCP chat. | 5.6 | DONE |
 | 5.9 | Add reliable text chat. | Two local clients received ordered text over TCP while UDP remained active. Verify keyboard interaction manually. | 5.8 | DONE |
-| 5.10 | Simulated latency and run speed. | Verify zero default, 60 ms run, 6 m/s Shift. | 5.8 | IN PROGRESS |
+| 5.10 | Simulated latency and run speed. | 17 shots confirmed at both 0 and 60 ms, Shift reached 6 m/s in movement test. | 5.8 | DONE |
 | 5.11 | Grounded death animation. | Inspect impact direction, settling and respawn. | 5.6 | IN PROGRESS |
-| 5.12 | In-game server browser. | Retrieve the hosted list and join a server without typing an address. | 5.5 | IN PROGRESS |
+| 5.12 | In-game server browser. | Live discover_and_join test retrieved a server and joined over UDP. | 5.5 | DONE |
+| 5.13 | Web lobby with build-matched downloads. | Show only released clients corresponding to the announced game revision. | 5.5 | IN PROGRESS |
 
 ## Handoff
 

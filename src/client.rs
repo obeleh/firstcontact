@@ -168,13 +168,16 @@ impl Impact {
         point
     }
 }
-pub fn run(link: Option<net::Client>) {
+#[path = "browser.rs"]
+mod browser;
+pub fn run(link: Option<net::Client>, lobby: bool, latency: u64) {
     let mut app = App::new();
     if let Some(link) = link {
-        app.insert_resource(link)
-            .add_systems(Startup, chat_label)
-            .add_systems(Update, chat_display);
+        app.insert_resource(link);
     }
+    app.insert_resource(browser::Browser::new(lobby, latency))
+        .add_systems(Startup, (chat_label, browser::setup))
+        .add_systems(Update, chat_display);
     app.insert_resource(ClearColor(scene::color(0xc3ced0)))
         .insert_resource(GlobalAmbientLight {
             brightness: 5300.,
@@ -208,7 +211,13 @@ pub fn run(link: Option<net::Client>) {
                 }),
         )
         .add_systems(Startup, (scene::setup, preload_audio))
-        .add_systems(PreUpdate, input.after(bevy::input::InputSystems))
+        .add_systems(
+            PreUpdate,
+            (browser::browse, input)
+                .chain()
+                .after(bevy::input::InputSystems)
+                .after(bevy::ui::UiSystems::Focus),
+        )
         .add_systems(FixedUpdate, simulate)
         .add_systems(
             Update,
@@ -248,10 +257,14 @@ fn chat_label(mut commands: Commands) {
 }
 
 fn chat_display(
-    link: Res<net::Client>,
+    link: Option<Res<net::Client>>,
     c: Res<Controls>,
     mut label: Single<&mut Text, With<ChatLabel>>,
 ) {
+    let Some(link) = link else {
+        label.0.clear();
+        return;
+    };
     let mut lines: Vec<_> = link.messages(c.draft.is_some()).collect();
     let prompt;
     if let Some(text) = &c.draft {
@@ -271,6 +284,7 @@ fn chat_display(
 }
 
 fn input(
+    browser: Res<browser::Browser>,
     mut keyboard: MessageReader<bevy::input::keyboard::KeyboardInput>,
     mut link: Option<ResMut<net::Client>>,
     keys: Res<ButtonInput<KeyCode>>,
@@ -283,6 +297,10 @@ fn input(
     mut c: ResMut<Controls>,
 ) {
     use KeyCode::*;
+    if browser.open || keys.just_pressed(KeyCode::F2) {
+        keyboard.clear();
+        return;
+    }
     let offline = link.is_none();
     if let Some(session) = link.as_mut().filter(|session| session.error.is_some()) {
         cursor.visible = true;
@@ -695,9 +713,9 @@ fn display(
         "STAND"
     };
     let help = if c.active {
-        "WASD move   Shift run   Q/E peek   Z down   Space up/jump   RMB sights   LMB fire   B mode   R reload  \n  C recoil   H reveal soldiers   F inspect   T reset   Esc release"
+        "WASD move   Shift run   Q/E peek   Z down   Space up/jump   RMB sights   LMB fire   B mode   R reload  \n  C recoil   H reveal soldiers   F inspect   T reset   Esc release   F2 Servers"
     } else {
-        "Click to enter the range"
+        "Click to enter the range   F2 Server browser"
     };
     hud.0 = format!(
         "  {mode}   {stance}   {state}   {:02} / 20     {result}     {:.1} ms  \n  {help}  ",

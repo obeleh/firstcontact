@@ -490,6 +490,9 @@ mod prediction {
         pub fn messages(&self, open: bool) -> impl Iterator<Item = &str> {
             self.channel.log.lines(open)
         }
+        pub fn connected_to(&self, addr: &str) -> bool {
+            self.address == addr && self.error.is_none()
+        }
         pub fn udp(&self) -> bool {
             self.channel.active()
         }
