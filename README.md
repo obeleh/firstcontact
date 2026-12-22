@@ -76,7 +76,7 @@ Servers read `assets/maps/range.map.json` or `assets/maps/embassy.map.json` at s
 - `scenery` and `models` place bundled plants and rocks. A model can participate in the Range's concealment display.
 - `lights` place point lights. `hideouts` give Range bots places where foliage obstructs their view. `stations` place Range training dummies.
 
-Run `cargo test --locked --offline` to validate both shipped map files and check map transfer and gameplay.
+Run `cargo test --locked --offline` to validate the shipped map files and check map transfer and gameplay. See the [map authoring guide](docs/map-format.md) for a starter file, field reference, and playtest steps.
 
 ## Local movement traces (#37)
 

@@ -1,0 +1,65 @@
+# Author a First Contact map
+
+Use the [Embassy map](../assets/maps/embassy.map.json) for a multiplayer district and the [Range map](../assets/maps/range.map.json) for a training layout. You can create a new layout entirely in JSON by replacing a shipped map in a worktree. The game currently recognizes the IDs `embassy`, `range`, and `castle`. Another selectable ID requires game code changes and a client update.
+
+## Start with a playable room
+
+Save this example as `assets/maps/embassy.map.json` in a scratch worktree. It defines a floor, one piece of cover, a plant, a light fixture, and four spawn slots. Add enclosing walls and screen those spawns before using it for a multiplayer match.
+
+```json
+{
+  "schema": 2,
+  "id": "embassy",
+  "spawns": [
+    {"pos": [-5, 5], "yaw": 0},
+    {"pos": [5, 5], "yaw": 0},
+    {"pos": [-5, -5], "yaw": 3.1415927},
+    {"pos": [5, -5], "yaw": 3.1415927}
+  ],
+  "solids": [
+    {"name": "ground", "pos": [0, -0.5, 0], "size": [18, 1, 18], "rot": [0, 0, 0, 1], "color": 10066064},
+    {"name": "stone", "pos": [0, 0.6, 0], "size": [3, 1.2, 0.5], "rot": [0, 0, 0, 1], "color": 11115130}
+  ],
+  "scenery": [
+    {"name": "grass", "pos": [3, 0, -3], "rot": [0, 0, 0, 1], "scale": [1, 1, 1]}
+  ],
+  "decorations": [
+    {"shape": "box", "pos": [0, 1.24, 0], "size": [0.4, 0.08, 0.2], "rot": [0, 0, 0, 1],
+     "material": {"color": 16773064, "roughness": 0.45, "metallic": 0, "emissive": [800, 620, 450]}}
+  ],
+  "lights": [
+    {"pos": [0, 1.4, 0], "color": [1, 0.86, 0.72], "intensity": 40000, "range": 6, "radius": 0.15}
+  ]
+}
+```
+
+## Coordinates and geometry
+
+Use metres in `[x, y, z]` order, with Y pointing up. Solid and decoration positions are the centres of their primitives. Sizes are full widths along the primitive's local axes. A box at `y = -0.5` with height 1 has a top face at ground level.
+
+Use a unit quaternion in `[x, y, z, w]` order. `[0, 0, 0, 1]` is upright with no rotation. To rotate around Y by angle θ in radians, use `[0, sin(θ/2), 0, cos(θ/2)]`. Spawn positions use `[x, z]` at ground level. Spawn yaw is in radians, and zero faces negative Z.
+
+| Field | Use |
+| --- | --- |
+| `schema`, `id` | Schema 2 and the level ID matching the file name. |
+| `spawns` | Exactly four entries. Leave standing clearance and verify where a newly spawned player can be seen. |
+| `solids` | Rendered cuboids that block movement and shots. Use ordinary names such as `stone`, `wood`, `metal`, `glass`, `brick`, or `ground`. Reserve names such as `board`, `moving plate`, and `trunk` for their existing game behaviours. |
+| `scenery` | A bundled `fir`, `shrub`, `grass`, or `rock` with position, rotation and per-axis scale. Add a corresponding solid when the scenery needs physical cover. |
+| `decorations` | A `box`, `sphere`, or `cylinder` with position, rotation, size, and material. Use it for details players can walk or shoot through. Keep furniture that should block players in `solids`. |
+| `models` | Bundled renderer models. Accepted names are `shrub02`, `shrub03`, `shrub04`, `fern02`, `shrub`, `grass`, and `distant_fir`. Use the same transforms as scenery. Optional `concealment: true` puts a model in the Range concealment display. |
+| `lights` | Point lights with position, sRGB color in 0–1, intensity in lumens, range in metres, and source radius in metres. A visible lamp and its light each need an entry. |
+| `environment` | Optional per-map overrides for sun, ambient light, and fog. Set `ambient_brightness` for diffuse fill. |
+| `hideouts`, `stations` | `[x, z]` points for Range bot concealment and training dummies. Dummies face the origin. There are at most four training stations. |
+
+The first five fields through `scenery` are required. Later arrays can be omitted. Colors on solids and decoration materials are decimal RGB integers. For example, `0xffffff` in a design tool becomes `16777215` in JSON. Solid colors can also select textures from the game's palette. A decoration material requires `color`, `roughness`, and `metallic`. The latter two range from 0 to 1. Optional fields include linear RGB `emissive` and a bundled `texture` named `soil`, `marble`, `paving`, or `track`. On textured boxes, `texture_repeats` sets the repetition along each local axis. The format does not load arbitrary local paths or URLs from a server map.
+
+Keep materials and asset names consistent with the bundled maps. Give adjoining surfaces separate planes or an intentional seam to avoid flicker. Keep scenery roots within the soil bed and view the result from both directions along the intended route.
+
+## Validate and playtest
+
+1. Check JSON syntax with `python3 -m json.tool assets/maps/embassy.map.json > /dev/null`.
+2. Run `cargo test --locked --offline`. The map loader validates the shipped maps, and the suite checks Embassy traversal, spawns, fence hits and downloads. A scratch layout may deliberately fail route tests that describe the shipped Embassy.
+3. Preview with `cargo run --locked --offline --bin first-contact -- --map embassy`. Walk the layout from each approach. Shoot at cover and through intended gaps. Verify floor transitions, door clearance and lighting from player height.
+4. To check a multiplayer map locally, start `cargo run --locked --offline --bin first-contact -- --server 127.0.0.1:4762 --map embassy` and join it with `--connect 127.0.0.1:4762` from a second process. Restart the server after map edits to publish the next revision.
+
+A map transfer is limited to 8 MiB. The loader allows up to 8,192 solids and scenery entries each, 4,096 entries each in models and decorations, and 24 point lights. Coordinates, sizes and materials also have limits. See [the map loader](../src/maps.rs) for the full list and validation errors. The server sends the exact JSON it loaded, and the client caches it by revision. Future map-only changes work with clients that already support the fields and have the bundled assets.

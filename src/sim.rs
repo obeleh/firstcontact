@@ -1683,6 +1683,22 @@ mod level_tests {
     }
 
     #[test]
+    fn embassy_avenue_curb_is_walkable_from_the_road() {
+        let map = Level::Embassy.build();
+        let mut player = Player {
+            feet: vec3(1.15, 0.007, -5.3),
+            ..default()
+        };
+        let mut highest = player.feet.y;
+        for _ in 0..110 {
+            player.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
+            highest = highest.max(player.feet.y);
+        }
+        assert!((0.11..0.13).contains(&highest), "curb height {highest}");
+        assert!(player.feet.z < -10.5, "gate approach blocked");
+    }
+
+    #[test]
     fn embassy_spawns_are_clear_and_screened() {
         let map = Level::Embassy.build();
         for i in 0..4 {
