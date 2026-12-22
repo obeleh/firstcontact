@@ -19,8 +19,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: macos-15-intel, target: macos-arm64, triple: aarch64-apple-darwin }
-          - { os: macos-15-intel, target: macos-x64, triple: x86_64-apple-darwin }
+          # Apple silicon builds both Mac targets about three times faster than Intel runners.
+          - { os: macos-15, target: macos-arm64, triple: aarch64-apple-darwin, arch: arm64 }
+          - { os: macos-15, target: macos-x64, triple: x86_64-apple-darwin, arch: x86_64 }
           - { os: windows-2025, target: windows-x64 }
     runs-on: ${{ matrix.os }}
     steps:
@@ -39,9 +40,11 @@ jobs:
           rustup target add ${{ matrix.triple }}
           cargo build --release --locked --target ${{ matrix.triple }}
           cp target/${{ matrix.triple }}/release/first-contact .
+          lipo first-contact -verify_arch ${{ matrix.arch }}
           codesign --force --sign - first-contact
           triple=${{ matrix.triple }}
           bash packaging/mac-launcher.sh "First Contact.app" "${triple%%-*}"
+          lipo "First Contact.app/Contents/MacOS/Join" -verify_arch ${{ matrix.arch }}
           zip -qr dist/first-contact-${{ matrix.target }}.zip first-contact "First Contact.app" assets README.md -x "assets/maps/castle.map.json"
       - if: runner.os == 'Windows'
         run: |
