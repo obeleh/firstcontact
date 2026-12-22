@@ -2166,14 +2166,14 @@ pub fn decorate(
     // =========================================================
     //  Outer district facades — recessed window frames + muntins
     // =========================================================
-    // Segmental masonry crowns above the four passage entrances.
+    // Set the crown ends into the lintel without protruding below it.
     for (side, z) in PASSAGES {
         for edge in [29.9, 40.1] {
             for i in 0..15 {
                 let angle = (i as f32 - 7.) * 0.095;
                 let pos = vec3(
                     side * edge,
-                    0.87 + 3.16 * angle.cos(),
+                    1.10 + 3.16 * angle.cos(),
                     z + 3.16 * angle.sin(),
                 );
                 spawn(
@@ -2254,24 +2254,29 @@ pub fn decorate(
     // =========================================================
     //  Alley details — scaffolding, cables, utility boxes
     // =========================================================
-    // Telephone cables between poles in alleys.
+    // Telephone cables run along the inner townhouse walls. Brackets
+    // secure both ends and span from the cable to the masonry face.
     for side in [-1.0_f32, 1.0] {
-        spawn(
-            commands,
-            &cube,
-            &iron,
-            vec3(side * 28.0, 4.4, -22.0),
-            vec3(0.04, 0.04, 20.0),
-            Quat::IDENTITY,
-        );
-        spawn(
-            commands,
-            &cube,
-            &iron,
-            vec3(side * 28.0, 4.2, -22.0),
-            vec3(0.04, 0.04, 20.0),
-            Quat::IDENTITY,
-        );
+        for y in [4.2, 4.4] {
+            spawn(
+                commands,
+                &cube,
+                &iron,
+                vec3(side * 29.7, y, -22.0),
+                vec3(0.04, 0.04, 20.0),
+                Quat::IDENTITY,
+            );
+            for z in [-32.0, -12.0] {
+                spawn(
+                    commands,
+                    &cube,
+                    &iron,
+                    vec3(side * 29.86, y, z),
+                    vec3(0.36, 0.07, 0.08),
+                    Quat::IDENTITY,
+                );
+            }
+        }
     }
     // Utility boxes at the embassy perimeter corners.
     for (cx, cz) in [(-19.2, -13.0), (19.2, -13.0)] {
