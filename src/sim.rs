@@ -631,6 +631,7 @@ impl Player {
                     approach(local.z, movement.y),
                 );
         }
+        const MAX_STEP_UP: f32 = 0.36;
         let delta = self.speed * dt;
         for step in [Vec3::X * delta.x, Vec3::Z * delta.z] {
             if step == Vec3::ZERO {
@@ -640,19 +641,42 @@ impl Player {
             if map.3 == Level::Range && (next.x.abs() >= 22. || !(-107.0..12.).contains(&next.z)) {
                 continue;
             }
-            let floor = map.ray(next + Vec3::Y * 0.21, Vec3::NEG_Y, 0.42);
+            let floor = map.ray(next + Vec3::Y * MAX_STEP_UP, Vec3::NEG_Y, MAX_STEP_UP + 0.21);
             let mut candidate = next;
             if let Some(h) = floor.filter(|h| h.normal.y > 0.75) {
                 candidate.y = candidate.y.max(h.point.y + slope_lift(h.normal.y));
             }
             // The leading rim of the capsule reaches a step before its centre.
+            // Probe across the leading rim so straight, angled, and near-jamb
+            // doorway thresholds climb smoothly whenever headroom permits.
             if map.overlaps(candidate + clearance, self.height) {
-                let toe = next + step.normalize() * 0.25;
-                if let Some(top) = map
-                    .ray(toe + Vec3::Y * 0.21, Vec3::NEG_Y, 0.21)
-                    .filter(|h| h.normal.y > 0.75 && h.point.y + slope_lift(h.normal.y) > candidate.y)
-                {
-                    candidate.y = top.point.y + slope_lift(top.normal.y);
+                let forward = step.normalize();
+                let side = Vec3::new(-forward.z, 0., forward.x);
+                let mut best_y: Option<f32> = None;
+                for offset in [
+                    forward * 0.25,
+                    forward * 0.14,
+                    forward * 0.25 + side * 0.15,
+                    forward * 0.25 - side * 0.15,
+                ] {
+                    let toe = next + offset;
+                    if let Some(top) = map
+                        .ray(toe + Vec3::Y * (MAX_STEP_UP + 0.02), Vec3::NEG_Y, MAX_STEP_UP + 0.04)
+                        .filter(|h| h.normal.y > 0.75)
+                    {
+                        let y = top.point.y + slope_lift(top.normal.y);
+                        if y > candidate.y && y <= self.feet.y + MAX_STEP_UP + 0.02 {
+                            let lifted = Vec3::new(next.x, y, next.z);
+                            if !map.overlaps(lifted + clearance, self.height)
+                                && best_y.is_none_or(|b| y < b)
+                            {
+                                best_y = Some(y);
+                            }
+                        }
+                    }
+                }
+                if let Some(y) = best_y {
+                    candidate.y = y;
                 }
             }
             if !map.overlaps(candidate + clearance, self.height) {
@@ -1019,6 +1043,62 @@ mod tests {
             p.walk(&map, Vec2::ZERO, false, 1. / 64.);
         }
         assert!(p.height < 0.9);
+    }
+    #[test]
+    fn low_doorway_threshold_climbs_straight_angled_and_near_jamb_while_blocking_high_ledge_and_low_headroom() {
+        let mut map = Range::layout();
+        // Narrow stone doorway with 0.30 m raised passage floor and flanking door jambs.
+        map.block("threshold", vec3(0., 0.15, -3.5), vec3(1.2, 0.30, 3.0), 0);
+        map.block("wall", vec3(-1.1, 1.4, -2.1), vec3(1.0, 2.8, 0.4), 0);
+        map.block("wall", vec3(1.1, 1.4, -2.1), vec3(1.0, 2.8, 0.4), 0);
+
+        // 1. Straight on through the doorway without jumping.
+        let mut p = Player::default();
+        for _ in 0..60 {
+            p.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
+        }
+        assert!(p.feet.z < -2.6 && p.feet.y >= 0.29, "straight entry failed: {:?}", p.feet);
+
+        // 2. Angled approach near the right door jamb where there is room to pass.
+        let mut angled = Player {
+            feet: vec3(-0.2, 0., -0.8),
+            ..default()
+        };
+        for _ in 0..60 {
+            angled.walk(&map, vec2(0.32, -1.0).normalize(), false, crate::net::DT);
+        }
+        assert!(
+            angled.feet.z < -2.5 && angled.feet.y >= 0.29,
+            "angled near-jamb entry failed: {:?}",
+            angled.feet
+        );
+
+        // 3. High ledge (0.55 m) still blocks walking without jumping.
+        let mut high = Range::layout();
+        high.block("wall", vec3(0., 0.275, -2.0), vec3(3.0, 0.55, 1.0), 0);
+        let mut blocked = Player::default();
+        for _ in 0..80 {
+            blocked.walk(&high, Vec2::NEG_Y, false, crate::net::DT);
+        }
+        assert!(
+            blocked.feet.z > -1.55 && blocked.feet.y < 0.1,
+            "high ledge should block walking: {:?}",
+            blocked.feet
+        );
+
+        // 4. Low step with insufficient standing headroom (< 1.75 m above raised floor) still blocks.
+        let mut low_lintel = Range::layout();
+        low_lintel.block("threshold", vec3(0., 0.15, -3.5), vec3(2.0, 0.30, 3.0), 0);
+        low_lintel.block("lintel", vec3(0., 2.0, -2.1), vec3(2.0, 0.4, 0.6), 0); // bottom at y=1.80 -> only 1.50m headroom above 0.30m floor
+        let mut duck_needed = Player::default();
+        for _ in 0..80 {
+            duck_needed.walk(&low_lintel, Vec2::NEG_Y, false, crate::net::DT);
+        }
+        assert!(
+            duck_needed.feet.z > -2.05,
+            "insufficient headroom should block standing step-up: {:?}",
+            duck_needed.feet
+        );
     }
     #[test]
     fn peek_respects_cover_and_shifts_shot_origin() {
