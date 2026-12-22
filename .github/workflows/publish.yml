@@ -69,6 +69,8 @@ jobs:
             unzip -tq "$zip"
             unzip -Z1 "$zip" | grep -Fx assets/CREDITS.md
             unzip -Z1 "$zip" | grep -Fx assets/fir.glb
+            unzip -Z1 "$zip" | grep -Fx assets/maps/range.map.json
+            unzip -Z1 "$zip" | grep -Fx assets/maps/embassy.map.json
           done
       - name: Publish desktop preview
         run: |

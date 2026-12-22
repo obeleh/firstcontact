@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const VERSION: &[u8] = b"FC05";
+const VERSION: &[u8] = b"FC07";
 const MTU: usize = 1200;
 type Token = [u8; 16];
 
@@ -47,7 +47,7 @@ pub(super) enum Reply {
     Chat(u64, String),
     Challenge(Token),
     Frame(Box<Snapshot>),
-    Welcome(super::Level, u8),
+    Welcome(super::Level, u8, [u8; 32]),
     Identity(String),
     NamedChat(String, String),
     Scores(Vec<super::Score>),
@@ -162,15 +162,19 @@ impl Channel {
             ..Self::default()
         }
     }
-    // Older range servers start with a normal frame. Preserve that frame.
-    pub fn welcome(&mut self, wire: &mut Wire) -> io::Result<(super::Level, usize)> {
+    // FC07 requires Welcome as the first message so the client can validate
+    // the shared map revision before any gameplay state arrives.
+    pub fn welcome(&mut self, wire: &mut Wire) -> io::Result<(super::Level, usize, [u8; 32])> {
         loop {
             match wire.receive::<Reply>(32768)? {
-                Some(Reply::Welcome(level, slot)) if slot < 4 => return Ok((level, slot as usize)),
+                Some(Reply::Welcome(level, slot, revision)) if slot < 4 => {
+                    return Ok((level, slot as usize, revision));
+                }
                 Some(Reply::Welcome(..)) => return Err(io::Error::other("invalid spawn slot")),
-                Some(first) => {
-                    self.incoming.push_back((1 + self.down, false, first));
-                    return Ok((super::Level::Range, 0));
+                Some(_) => {
+                    return Err(io::Error::other(
+                        "server did not send a map handshake; update the client preview",
+                    ));
                 }
                 None => std::thread::sleep(Duration::from_millis(2)),
             }

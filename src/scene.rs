@@ -414,7 +414,7 @@ pub fn fps(
 }
 
 #[derive(Component)]
-pub struct Scenery(Level);
+pub struct Scenery(Level, Option<[u8; 32]>);
 
 pub fn scenery(
     mut commands: Commands,
@@ -425,13 +425,17 @@ pub fn scenery(
     assets: Res<AssetServer>,
 ) {
     for (entity, level) in &current {
-        if level.0 == map.3 {
+        if level.0 == map.3 && level.1 == map.4 {
             return;
         }
         commands.entity(entity).despawn();
     }
     commands
-        .spawn((Scenery(map.3), Transform::default(), Visibility::default()))
+        .spawn((
+            Scenery(map.3, map.4),
+            Transform::default(),
+            Visibility::default(),
+        ))
         .with_children(|root| {
             spawn_map(root, &map, &mut meshes, &mut materials, &assets);
         });
@@ -562,6 +566,8 @@ fn spawn_map(
             plant.insert(Concealment::Plants);
         }
     }
+    // Bound generated geometry even for densely overlapping downloaded walls.
+    let mut mesh_budget = 1_200_000;
     for (index, s) in map.0.iter().enumerate() {
         if s.name == "trunk" {
             continue;
@@ -574,7 +580,10 @@ fn spawn_map(
                 0xbfa987 | 0xa99a7b => 3.,
                 _ => 2.5,
             };
-            if let Some(mesh) = trim_shared_faces(s, &map.0[..index], period) {
+            if mesh_budget > 0
+                && let Some(mesh) = trim_shared_faces(s, &map.0[..index], period)
+            {
+                mesh_budget -= mesh.count_vertices() as i64;
                 if mesh.count_vertices() == 0 {
                     continue;
                 }
@@ -971,6 +980,9 @@ fn trim_shared_faces(
                     }
                 }
             }
+            if out.len() > 256 {
+                return None;
+            }
             pieces = out;
         }
         let positive = face % 2 == 1;
@@ -982,6 +994,9 @@ fn trim_shared_faces(
             let mut cells = Vec::new();
             for r in pieces {
                 let count = (r.size() / 0.58).ceil().max(Vec2::ONE).as_uvec2();
+                if cells.len() + count.x as usize * count.y as usize > 8192 {
+                    return None;
+                }
                 let step = r.size() / count.as_vec2();
                 for i in 0..count.x {
                     for j in 0..count.y {

@@ -31,8 +31,9 @@ jobs:
       - run: |
           cargo test --locked --release --no-default-features
           cargo build --locked --release --no-default-features
-          mkdir dist
+          mkdir -p dist/assets/maps
           cp target/release/first-contact Dockerfile dist/
+          cp assets/maps/range.map.json assets/maps/embassy.map.json dist/assets/maps/
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.target }}
@@ -60,11 +61,27 @@ jobs:
               -t "$IMAGE:$GITHUB_SHA-$arch" linux-$arch
           done
           docker run -d --name range -p 127.0.0.1:4762:4762 "$IMAGE:$GITHUB_SHA-amd64"
+          docker exec range test -f /opt/first-contact/assets/maps/range.map.json
+          docker exec range test -f /opt/first-contact/assets/maps/embassy.map.json
           python3 - <<'PY'
-          import socket
-          with socket.create_connection(('127.0.0.1',4762),5) as conn:
-              data=conn.makefile('rb').read(6)
-              assert len(data)==6 and data[2:]==b'FC05'
+          import socket, time, hashlib, pathlib
+          # Postcard Welcome holds the variant, level, slot and SHA256.
+          for _ in range(20):
+              try:
+                  conn = socket.create_connection(('127.0.0.1', 4762), 2)
+                  break
+              except OSError:
+                  time.sleep(0.5)
+          else:
+              raise SystemExit("server never accepted a smoke connection")
+          with conn:
+              stream = conn.makefile('rb')
+              size = int.from_bytes(stream.read(2), 'big')
+              data = stream.read(size)
+          assert len(data) == 39, f"short welcome prefix {data!r}"
+          assert data[:4] == b'FC07', f"unexpected protocol tag {data!r}"
+          assert data[4:7] == bytes([3, 0, 0]), "expected Range Welcome in slot zero"
+          assert data[7:] == hashlib.sha256(pathlib.Path("linux-amd64/assets/maps/range.map.json").read_bytes()).digest()
           PY
           docker buildx imagetools create -t "$IMAGE:$GITHUB_SHA" -t "$IMAGE:latest" \
             "$IMAGE:$GITHUB_SHA-amd64" "$IMAGE:$GITHUB_SHA-arm64"

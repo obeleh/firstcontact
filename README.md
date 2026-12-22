@@ -63,3 +63,11 @@ Start an offline preview with `./first-contact --map embassy`. To host the distr
 Press **F1** to configure your keys. Click a binding, press the new key and select **Apply**. **F2** opens the server list. **F3** cycles between High (4.6 megapixels), Native (full display resolution) and Performance (2.3 megapixels). High and Performance never exceed the window resolution. Enter opens chat during a match. Hold Tab for Deathmatch scores. After death, wait for the three-second countdown and click the left mouse button to respawn. Use Join on the signed-in website for your verified nickname. F2 and direct connections play as guests.
 
 Sign in to the [web lobby](https://firstcontact.kubemaster.com/), choose a unique nickname and use **Join** to play under that name. Changes take effect on your next web join. Direct connections, reconnects and F2 joins use guest numbers. The game receives a single-use ticket valid for 90 seconds. Avoid sharing the launch URL. Operators enable this by setting PLAYER_NAMES=1 on the announcement companion and providing the registered per-server token as FC_JOIN_KEY to the game server.
+
+## Multiplayer map downloads
+
+Use F2, the website Join button or `--connect HOST:PORT` with a compatible game build. If the installed Range or Embassy layout differs from the server’s version or is missing, the client downloads the matching JSON over the game’s TCP connection before spawning. F2 shows download progress. Gameplay continues over UDP when available.
+
+The client checks the SHA-256 digest and validates the layout before use. Each map can be up to 2 MiB. The client keeps the latest downloaded revision per level in the user cache and leaves `assets/maps` untouched. Set `FIRST_CONTACT_MAP_CACHE` to choose a different cache directory. If saving fails, the current session can still use the validated map.
+
+Servers read `assets/maps/range.map.json` or `assets/maps/embassy.map.json` at startup. Restart the server to publish layout edits. Clients still need the game’s models, textures and sounds installed. This protocol carries only map data and supports the two existing level types.

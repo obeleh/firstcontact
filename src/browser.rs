@@ -58,6 +58,7 @@ pub(super) struct Browser {
     lookup: Option<JoinHandle<io::Result<Vec<Server>>>>,
     joining: Option<JoinHandle<io::Result<net::Client>>>,
     status: String,
+    progress: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 impl Browser {
     pub fn new(open: bool, latency: u64) -> Self {
@@ -197,7 +198,13 @@ pub(super) fn browse(
     if !b.open {
         return;
     }
-    if keys.just_pressed(Escape) {
+    if b.joining.is_some() {
+        let n = b.progress.load(std::sync::atomic::Ordering::Relaxed);
+        if n > 0 {
+            b.status = format!("Downloading map   {n}%");
+        }
+    }
+    if keys.just_pressed(Escape) && (link.is_some() || !map.0.is_empty()) {
         b.open = false;
         b.joining = None;
         b.lookup = None;
@@ -220,15 +227,18 @@ pub(super) fn browse(
     if b.joining.as_ref().is_some_and(|job| job.is_finished()) {
         match b.joining.take().unwrap().join() {
             Ok(Ok(session)) => {
-                *p = session.level.spawn(session.slot);
-                *map = session.level.build();
+                (*map, *p) = session.world();
                 commands.insert_resource(session);
                 *c = default();
                 b.open = false;
                 panel.display = Display::None;
                 return;
             }
-            _ => b.status = "Could not connect. Refresh and retry.".into(),
+            // Surface the underlying message — a revision mismatch tells
+            // the player to update, which they cannot do if the UI just
+            // says "retry".
+            Ok(Err(err)) => b.status = err.to_string(),
+            Err(_) => b.status = "Could not connect. Refresh and retry.".into(),
         }
     }
     let idle = b.joining.is_none() && b.lookup.is_none();
@@ -263,9 +273,13 @@ pub(super) fn browse(
             return;
         }
         let latency = b.latency;
-        b.status = "Joining…".into();
+        b.status = "Joining...".into();
+        b.progress = default();
+        let progress = b.progress.clone();
         b.joining = Some(thread::spawn(move || {
-            net::Client::with_latency(&addr, latency)
+            net::Client::join(&addr, latency, |n| {
+                progress.store(n, std::sync::atomic::Ordering::Relaxed)
+            })
         }));
     }
     let mut lines = vec![];
@@ -299,8 +313,9 @@ fn discover_and_join() {
     let servers = discover().unwrap();
     let server = servers.iter().find(|s| s.players < s.capacity).unwrap();
     let mut client = net::Client::with_latency(&server.address, 0).unwrap();
-    let mut player = Player::default();
-    let mut range = Range::layout();
+    // Build from the same disk pipeline the live game uses so the test
+    // exercises the real startup path instead of the Rust-only baseline.
+    let (mut range, mut player) = client.world();
     for _ in 0..96 {
         client
             .update(net::Input::default(), &mut player, &mut range)

@@ -2,6 +2,9 @@ use crate::injury::{Health, Strike};
 use avian3d::prelude::Collider;
 use bevy::prelude::*;
 
+#[path = "maps.rs"]
+pub mod maps;
+
 pub const RELOAD_SECONDS: f32 = 1.5;
 // Walk-in brush on alternating sides of the lanes. The open rear of each
 // pocket lets a player settle behind its leaves without clipping a trunk.
@@ -16,7 +19,14 @@ pub const HIDEOUTS: [(f32, f32); 7] = [
 ];
 
 pub const MUZZLE: Vec3 = Vec3::new(0., -0.075, -0.78);
+#[cfg(any(test, feature = "client"))]
 pub const BOARDS: [(f32, f32); 4] = [(0., 10.), (-3., 25.), (5., 50.), (-7.5, 100.)];
+/// Rust baseline for the Range spawns. The runtime reads spawns from
+/// `assets/maps/range.map.json`; this table only exists so the parity
+/// test and the `export_maps_to_disk` regeneration share one source.
+#[cfg(test)]
+pub(crate) const RANGE_SPAWNS: [(f32, f32, f32); 4] =
+    [(0., 0., 0.), (2., 0., 0.), (-2., 0., 0.), (4., 0., 0.)];
 pub struct Solid {
     pub name: &'static str,
     pub pose: Transform,
@@ -33,22 +43,39 @@ pub enum Level {
 }
 
 impl Level {
+    /// Build the live `Range` from the validated on-disk map. Panics
+    /// loudly with the underlying I/O or parse error — the runtime has
+    /// no silent fallback to the Rust builders, so a missing or bad
+    /// `assets/maps/<id>.map.json` is a fatal install problem rather
+    /// than a divergence between server and client.
     pub fn build(self) -> Range {
-        match self {
-            Self::Range => Range::layout(),
-            Self::Embassy => {
-                let mut map = crate::embassy::layout();
-                map.3 = self;
-                map
-            }
-        }
+        maps::load(self).unwrap_or_else(|e| {
+            panic!(
+                "failed to load {}: {e}. Reinstall the preview or run \
+                 --update-assets to restore the file.",
+                maps::path(self).display()
+            )
+        })
     }
 
+    /// SHA256 of the exact bytes of `assets/maps/<level>.map.json`. The
+    /// client and server compare this on handshake to detect mismatched
+    /// map revisions. Because `build` and `spawn` parse the same bytes,
+    /// a matching revision guarantees matching layout and spawn tables.
+    pub fn revision(self) -> std::io::Result<[u8; 32]> {
+        maps::revision(self)
+    }
+
+    /// Resolve a player spawn from the validated on-disk map. Panics
+    /// with the same install-error message as `build` on failure.
     pub fn spawn(self, slot: usize) -> Player {
-        let (x, z, yaw) = match self {
-            Self::Range => ([0., 2., -2., 4.][slot], 0., 0.),
-            Self::Embassy => crate::embassy::SPAWNS[slot],
-        };
+        let (x, z, yaw) = maps::spawn(self, slot).unwrap_or_else(|e| {
+            panic!(
+                "failed to load spawn {slot} from {}: {e}. Reinstall \
+                 the preview or run --update-assets to restore the file.",
+                maps::path(self).display()
+            )
+        });
         Player {
             feet: vec3(x, 0., z),
             yaw,
@@ -63,6 +90,7 @@ pub struct Range(
     pub Vec<(&'static str, Transform)>,
     pub [Health; 4],
     pub Level,
+    pub Option<[u8; 32]>,
 );
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Hit {
@@ -73,6 +101,7 @@ pub struct Hit {
     pub normal: Vec3,
 }
 impl Range {
+    #[cfg(test)]
     pub fn block(&mut self, name: &'static str, p: Vec3, size: Vec3, color: u32) {
         self.0.push(Solid {
             name,
@@ -82,6 +111,7 @@ impl Range {
             collider: Collider::cuboid(size.x, size.y, size.z),
         });
     }
+    #[cfg(test)]
     pub fn layout() -> Self {
         let mut map = Self::default();
         map.block(
@@ -314,11 +344,9 @@ impl Range {
         if self.3 != Level::Range {
             return Vec3::ZERO;
         }
-        let plate = self
-            .0
-            .iter_mut()
-            .find(|s| s.name == "moving plate")
-            .unwrap();
+        let Some(plate) = self.0.iter_mut().find(|s| s.name == "moving plate") else {
+            return Vec3::ZERO;
+        };
         plate.pose.translation.x = Self::plate_x(seconds);
         plate.pose.translation
     }

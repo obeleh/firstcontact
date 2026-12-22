@@ -7,6 +7,7 @@
 //! `wood`, `asphalt`, `dirt`, `glass`, `brick`, `ground`, `trunk`. The
 //! color field carries the intended tint for the renderer to key off.
 
+#[cfg(test)]
 use crate::sim::Range;
 use bevy::prelude::*;
 
@@ -14,7 +15,12 @@ pub const SIDE_ENTRIES: [(f32, f32); 2] = [(-1., -27.5), (1., -23.8)];
 
 /// Default-yaw player spawns face −Z (north). Each spawn sits in a
 /// pocket of hard cover and sees the shared street or courtyard.
-pub const SPAWNS: [(f32, f32, f32); 4] = [
+///
+/// Runtime spawns come from `assets/maps/embassy.map.json`; this table
+/// is the test-only baseline the parity test and the
+/// `export_maps_to_disk` regeneration share.
+#[cfg(test)]
+pub(crate) const SPAWNS: [(f32, f32, f32); 4] = [
     // Southwest street corner — tucked immediately south of the parked
     // bus body, looking diagonally past the bus toward the gate.
     (-26.0, 6.8, -1.08),
@@ -29,30 +35,33 @@ pub const SPAWNS: [(f32, f32, f32); 4] = [
     (9.0, -48.0, std::f32::consts::PI),
 ];
 
-// --- Tint palette (keyed by the renderer; also passed to `block`) ---
-const STONE: u32 = 0xcbb591; // warm limestone embassy facade
-const STONE_D: u32 = 0x8f7d5e; // shadowed stone / plinth
-const STONE_W: u32 = 0xa99a7b; // weathered compound wall
-const BRICK: u32 = 0x8f4a35; // deep red brick townhouse
-const BRICK_D: u32 = 0x5e3523; // scorched brick band
-const PLASTER: u32 = 0xd6b997; // warm townhouse plaster (named "brick")
-const PLASTER_U: u32 = 0xc39f7c; // upper-floor plaster (ochre)
-const WOOD: u32 = 0x6a4a32; // doors, shutters, beams
-const WOOD_D: u32 = 0x3f2c1e; // dark wood (desks, counters)
-const METAL: u32 = 0x333532; // iron railings, gates, poles
-const ASPHALT: u32 = 0x2b2d2a; // avenue tarmac
-const CURB: u32 = 0xbfa987; // pavement / curb stone
-const GLASS: u32 = 0x3b5760; // window & shopfront glass
-const SLATE: u32 = 0x3d4248; // slate roof panels (named "metal")
-const COPPER: u32 = 0x5a7a6a; // oxidized copper roofing
-const CRIMSON: u32 = 0xa0331f; // flag / awning red
-const NAVY: u32 = 0x1e3a5a; // flag blue
-const CREAM: u32 = 0xe0d3b4; // flag white / linen
-const TAXI_YEL: u32 = 0xc48730; // taxi body
-const BUS_CREAM: u32 = 0xd4cdb7; // bus body
-const CAR_CHARCOAL: u32 = 0x24282a; // sedan body (keyed to metal palette)
-const MUNI_GREEN: u32 = 0x3a4a30; // municipal paint (phone booth, benches)
-
+#[cfg(test)]
+use baseline_colors::*;
+#[cfg(test)]
+mod baseline_colors {
+    pub(super) const STONE: u32 = 0xcbb591; // warm limestone embassy facade
+    pub(super) const STONE_D: u32 = 0x8f7d5e; // shadowed stone / plinth
+    pub(super) const STONE_W: u32 = 0xa99a7b; // weathered compound wall
+    pub(super) const BRICK: u32 = 0x8f4a35; // deep red brick townhouse
+    pub(super) const BRICK_D: u32 = 0x5e3523; // scorched brick band
+    pub(super) const PLASTER: u32 = 0xd6b997; // warm townhouse plaster (named "brick")
+    pub(super) const PLASTER_U: u32 = 0xc39f7c; // upper-floor plaster (ochre)
+    pub(super) const WOOD: u32 = 0x6a4a32; // doors, shutters, beams
+    pub(super) const WOOD_D: u32 = 0x3f2c1e; // dark wood (desks, counters)
+    pub(super) const METAL: u32 = 0x333532; // iron railings, gates, poles
+    pub(super) const ASPHALT: u32 = 0x2b2d2a; // avenue tarmac
+    pub(super) const CURB: u32 = 0xbfa987; // pavement / curb stone
+    pub(super) const GLASS: u32 = 0x3b5760; // window & shopfront glass
+    pub(super) const SLATE: u32 = 0x3d4248; // slate roof panels (named "metal")
+    pub(super) const COPPER: u32 = 0x5a7a6a; // oxidized copper roofing
+    pub(super) const CRIMSON: u32 = 0xa0331f; // flag / awning red
+    pub(super) const NAVY: u32 = 0x1e3a5a; // flag blue
+    pub(super) const CREAM: u32 = 0xe0d3b4; // flag white / linen
+    pub(super) const TAXI_YEL: u32 = 0xc48730; // taxi body
+    pub(super) const BUS_CREAM: u32 = 0xd4cdb7; // bus body
+    pub(super) const CAR_CHARCOAL: u32 = 0x24282a; // sedan body (keyed to metal palette)
+    pub(super) const MUNI_GREEN: u32 = 0x3a4a30; // municipal paint (phone booth, benches)
+}
 fn side_fences() -> impl Iterator<Item = (f32, f32, f32)> {
     SIDE_ENTRIES.into_iter().flat_map(|(side, z)| {
         [(-45., z - 1.3), (z + 1.3, -10.)].map(|(a, b)| (side * 20., (a + b) * 0.5, b - a))
@@ -63,6 +72,7 @@ fn side_fences() -> impl Iterator<Item = (f32, f32, f32)> {
 // Offset the archways from the doors to break long views into the hall.
 pub const PASSAGES: [(f32, f32); 2] = [(-1., -25.), (1., -27.)];
 
+#[cfg(test)]
 fn district(map: &mut Range) {
     for z in [-65., 37.] {
         map.block("brick", vec3(0., 3., z), vec3(105., 6., 1.), BRICK_D);
@@ -177,6 +187,7 @@ fn district(map: &mut Range) {
 /// Build the diplomatic district layout. Solids are the collider soup;
 /// the second vector carries decorative plant placements the renderer
 /// draws with existing foliage assets.
+#[cfg(test)]
 pub fn layout() -> Range {
     let mut map = Range::default();
 

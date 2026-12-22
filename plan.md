@@ -10,6 +10,15 @@ Build an original tactical FPS in Rust and Bevy. The first Ghost Recon is the re
 
 First Contact is a noncommercial game. Include noncommercial assets in the shortlist when their terms cover our intended use. Record permission for modification, packaging with the game and sharing source files separately. Record any attribution requirements. Check the terms of code and artwork independently.
 
+## Multiplayer maps
+
+| Issue | Owner | Local implementation | Release |
+| --- | --- | --- | --- |
+| #34 | Codex | DONE · Loaded Range and Embassy layouts from versioned JSON. Editing Range cover changed the rendered obstacle and shot distance from 10 m to 3.875 m without rebuilding. | TODO |
+| #54 | Codex | DONE · Joined Embassy over TCP with missing, cached, stale and matching layouts. All four sessions reached UDP gameplay. | TODO |
+
+Passed `cargo test --locked --offline` with and without `--no-default-features`. Verify desktop packages and the Linux image together before rolling out FC07. Clients need the installed art assets.
+
 ## Local playtest
 
 **3.4 body hits and injury effects · DONE** — Press H, look left at the 15 m dummy and select semi-auto with B. Shoot the upper arm, then the thigh, then the head. Watch the rifle drop, the stance buckle and the dummy fall. The HUD shows hit region, HP lost, target hit count and HP left. T resets all four dummies and the shooter offline. Dead dummies stop intercepting shots.

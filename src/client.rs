@@ -266,9 +266,11 @@ impl Impact {
 #[path = "browser.rs"]
 pub(crate) mod browser;
 pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
-    let (level, slot) = link
-        .as_ref()
-        .map_or((level, 0), |session| (session.level, session.slot));
+    let (world, player) = match &link {
+        Some(session) => session.world(),
+        None if lobby && level.revision().is_err() => (Range::default(), Player::default()),
+        None => (level.build(), level.spawn(0)),
+    };
     let mut app = App::new();
     settings::install(&mut app);
     if let Some(link) = link {
@@ -283,8 +285,8 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
             color: scene::color(0xc7dafa),
             ..default()
         })
-        .insert_resource(level.build())
-        .insert_resource(level.spawn(slot))
+        .insert_resource(world)
+        .insert_resource(player)
         .init_resource::<Controls>()
         .init_resource::<settings::Settings>()
         .add_plugins(

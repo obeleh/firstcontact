@@ -1,6 +1,7 @@
 mod bot;
 #[cfg(feature = "client")]
 mod client;
+#[cfg(any(test, feature = "client"))]
 mod embassy;
 mod injury;
 mod net;
@@ -40,6 +41,19 @@ fn main() -> std::io::Result<()> {
     let mut args = args.into_iter();
     let mode = args.next();
     let address = args.next().unwrap_or_else(|| "127.0.0.1:4762".into());
+    // Multiplayer sessions resolve their map from the server handshake.
+    if mode.is_none() || mode.as_deref() == Some("--server") {
+        level.revision().map_err(|e| {
+            std::io::Error::other(format!(
+                "cannot load {level:?} map: {e}. Run `first-contact --update-assets` \
+                 or reinstall the preview so assets/maps/{}.map.json is present.",
+                match level {
+                    sim::Level::Range => "range",
+                    sim::Level::Embassy => "embassy",
+                }
+            ))
+        })?;
+    }
     match mode.as_deref() {
         #[cfg(all(feature = "client", windows))]
         Some("--enable-web-join") => enable_join(),

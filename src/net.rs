@@ -10,6 +10,11 @@ use std::{
 
 pub const DT: f32 = 1. / 64.;
 const TICK: Duration = Duration::from_nanos(15_625_000);
+#[cfg(feature = "client")]
+#[path = "map_cache.rs"]
+mod map_cache;
+#[path = "map_join.rs"]
+mod map_join;
 #[path = "transport.rs"]
 mod transport;
 const LIMIT: usize = 256 * 1024;
@@ -246,6 +251,24 @@ fn kill_line(scores: &[Score], shooter: u64, victim: u64) -> Option<String> {
 }
 
 pub const RESPAWN_DELAY: Duration = Duration::from_secs(3);
+
+fn map_file_name(level: Level) -> &'static str {
+    match level {
+        Level::Range => "range",
+        Level::Embassy => "embassy",
+    }
+}
+
+fn short_revision(bytes: &[u8; 32]) -> String {
+    bytes
+        .iter()
+        .take(6)
+        .fold(String::with_capacity(12), |mut acc, b| {
+            use std::fmt::Write;
+            let _ = write!(acc, "{b:02x}");
+            acc
+        })
+}
 
 struct Peer {
     down_since: Option<Instant>,
@@ -567,6 +590,13 @@ impl Computer {
     }
 }
 pub fn serve(listener: TcpListener, level: Level, skills: &[u8]) -> io::Result<()> {
+    let revision = level.revision().map_err(|e| {
+        io::Error::other(format!(
+            "cannot load map {level:?} revision: {e}. Deploy assets/maps/{}.map.json alongside the server binary.",
+            map_file_name(level)
+        ))
+    })?;
+    println!("map {level:?} revision {}", short_revision(&revision));
     let mut bots: Vec<_> = skills
         .iter()
         .enumerate()
@@ -580,6 +610,11 @@ pub fn serve(listener: TcpListener, level: Level, skills: &[u8]) -> io::Result<(
     let mut tickets = identity::Tickets::from_env();
     let mut peers = Vec::<Peer>::new();
     let mut scores = Vec::new();
+    let bytes = maps::bytes(level)?;
+    if bytes.len() > map_join::MAX_BYTES {
+        return Err(io::Error::other("multiplayer map exceeds 2 MiB"));
+    }
+    let mut joining = Vec::<map_join::Joining>::new();
     let mut waiting = None;
     let mut next = Instant::now();
     let (mut tick, mut id, mut shot_id) = (0u64, 0u64, 0u64);
@@ -839,42 +874,58 @@ pub fn serve(listener: TcpListener, level: Level, skills: &[u8]) -> io::Result<(
             }
         }
         if let Some((socket, arrived)) = waiting.take() {
-            if let Some(slot) = (0..4 - bots.len()).find(|s| !peers.iter().any(|p| p.slot == *s)) {
-                id += 1;
-                let player = level.spawn(slot);
-                let yaw = player.yaw;
-                if let Ok(mut wire) = Wire::new(socket) {
-                    if wire
-                        .send(&transport::Reply::Welcome(level, slot as u8))
-                        .is_err()
-                    {
-                        continue;
-                    }
-                    peers.push(Peer {
-                        name: None,
-                        throttle: default(),
-                        message: None,
-                        catch_up,
-                        credit: 0,
-                        backlog_ticks: 0,
-                        spawn_feet: player.feet,
-                        route: transport::Route::new()?,
-                        queue: default(),
-                        wire,
-                        id,
-                        slot,
-                        player,
-                        ack: 0,
-                        killer: None,
-                        idle_ticks: 0,
-                        down_since: None,
-                        held: Input { yaw, ..default() },
-                    });
-                    println!("join {id}");
+            if let Some(slot) = (0..4 - bots.len()).find(|s| {
+                !peers.iter().any(|p| p.slot == *s) && !joining.iter().any(|p| p.slot == *s)
+            }) {
+                if let Ok(mut wire) = Wire::new(socket)
+                    && wire
+                        .send(&transport::Reply::Welcome(level, slot as u8, revision))
+                        .is_ok()
+                {
+                    joining.push(map_join::Joining::new(wire, slot));
                 }
             } else if tick - arrived < 16 {
                 waiting = Some((socket, arrived));
             }
+        }
+        // A downloading player reserves a slot but cannot be shot or spawn
+        // until its client has validated the exact layout used for simulation.
+        for i in (0..joining.len()).rev() {
+            match joining[i].advance(bytes, revision) {
+                Ok(false) => continue,
+                Err(_) => {
+                    joining.swap_remove(i);
+                    continue;
+                }
+                Ok(true) => {}
+            }
+            let pending = joining.swap_remove(i);
+            let slot = pending.slot;
+            let wire = pending.wire;
+            id += 1;
+            let player = level.spawn(slot);
+            let yaw = player.yaw;
+            peers.push(Peer {
+                name: None,
+                throttle: default(),
+                message: None,
+                catch_up,
+                credit: 0,
+                backlog_ticks: 0,
+                spawn_feet: player.feet,
+                route: transport::Route::new()?,
+                queue: default(),
+                wire,
+                id,
+                slot,
+                player,
+                ack: 0,
+                killer: None,
+                idle_ticks: 0,
+                down_since: None,
+                held: Input { yaw, ..default() },
+            });
+            println!("join {id}");
         }
     }
 }
@@ -887,6 +938,8 @@ mod prediction {
     use std::collections::VecDeque;
     #[derive(Resource)]
     pub struct Client {
+        file: maps::MapFile,
+        revision: [u8; 32],
         pub level: Level,
         pub slot: usize,
         channel: transport::Channel,
@@ -913,16 +966,42 @@ mod prediction {
         pub error: Option<String>,
     }
     impl Client {
+        pub fn world(&self) -> (Range, Player) {
+            let mut world = self
+                .file
+                .to_range(self.level)
+                .expect("validated session map");
+            world.4 = Some(self.revision);
+            let spawn = &self.file.spawns[self.slot];
+            (
+                world,
+                Player {
+                    feet: vec3(spawn.pos[0], 0., spawn.pos[1]),
+                    yaw: spawn.yaw,
+                    ..default()
+                },
+            )
+        }
         #[cfg(test)]
         pub fn connect(address: &str) -> io::Result<Self> {
             Self::with_latency(address, 0)
         }
         pub fn with_latency(address: &str, latency_ms: u64) -> io::Result<Self> {
+            Self::join(address, latency_ms, |_| {})
+        }
+        pub fn join(
+            address: &str,
+            latency_ms: u64,
+            progress: impl FnMut(usize),
+        ) -> io::Result<Self> {
             let stream = TcpStream::connect(address)?;
             let mut channel = transport::Channel::open(stream.peer_addr()?, latency_ms);
             let mut wire = Wire::new(stream)?;
-            let (level, slot) = channel.welcome(&mut wire)?;
+            let (level, slot, server_revision) = channel.welcome(&mut wire)?;
+            let file = map_join::prepare(&mut wire, level, server_revision, progress)?;
             Ok(Self {
+                file,
+                revision: server_revision,
                 level,
                 slot,
                 latency_ms,
@@ -999,9 +1078,8 @@ mod prediction {
             p: &mut Player,
             map: &mut Range,
         ) -> io::Result<Vec<Event>> {
-            if map.3 != self.level {
-                *map = self.level.build();
-                *p = self.level.spawn(self.slot);
+            if map.3 != self.level || map.4 != Some(self.revision) {
+                (*map, *p) = self.world();
                 cmd.yaw = p.yaw;
             }
             let mut events = vec![];
@@ -1279,5 +1357,150 @@ mod tests {
             assert_eq!(shot.is_some(), i == 7);
         }
         assert_eq!(peer.ack, 18);
+    }
+
+    #[test]
+    fn welcome_wire_carries_protocol_tag_and_revision() {
+        // Guards the FC07 handshake: the first bytes must identify the
+        // protocol, and the Welcome payload must round-trip the slot and
+        // the 32-byte map revision so the client can validate before gameplay.
+        let revision = [0xABu8; 32];
+        let encoded =
+            transport::encode(&transport::Reply::Welcome(Level::Embassy, 3, revision)).unwrap();
+        assert!(
+            encoded.starts_with(b"FC07"),
+            "expected FC07 tag, got {:?}",
+            &encoded[..4.min(encoded.len())]
+        );
+        match transport::decode::<transport::Reply>(&encoded).unwrap() {
+            transport::Reply::Welcome(level, slot, got) => {
+                assert_eq!(level, Level::Embassy);
+                assert_eq!(slot, 3);
+                assert_eq!(got, revision);
+            }
+            _ => panic!("expected Welcome"),
+        }
+    }
+
+    #[test]
+    fn decoding_rejects_prior_protocol_tags() {
+        // A client speaking FC06 (or any other tag) must not be silently
+        // accepted — it would bypass the revision handshake entirely.
+        let mut legacy = b"FC06".to_vec();
+        legacy.extend_from_slice(&[0; 8]);
+        assert!(transport::decode::<transport::Reply>(&legacy).is_err());
+    }
+
+    #[cfg(feature = "client")]
+    fn fake_welcome_server(revision: [u8; 32]) -> (String, std::thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let handle = std::thread::spawn(move || {
+            let (socket, _) = listener.accept().unwrap();
+            let mut wire = Wire::new(socket).expect("wire");
+            let _ = wire.send(&transport::Reply::Welcome(Level::Range, 0, revision));
+            // Keep the stream open so the client-side welcome() does not race the EOF.
+            std::thread::sleep(Duration::from_millis(500));
+        });
+        (addr, handle)
+    }
+
+    #[cfg(feature = "client")]
+    #[test]
+    fn client_rejects_mismatch_when_server_does_not_supply_map() {
+        // Exercises the whole handshake: the mismatch must abort the join
+        // before any gameplay state is exchanged, and the error must be
+        // actionable so the player knows what to do next.
+        let local = Level::Range.revision().unwrap();
+        let mut bogus = local;
+        bogus[0] ^= 0xFF;
+        let (addr, handle) = fake_welcome_server(bogus);
+        let err = match Client::with_latency(&addr, 0) {
+            Ok(_) => panic!("mismatched revision was accepted"),
+            Err(err) => err,
+        };
+        let msg = err.to_string();
+        assert!(
+            msg.contains("revision mismatch"),
+            "missing revision mismatch phrasing: {msg}"
+        );
+        assert!(
+            msg.contains("--update-assets") || msg.contains("reinstall"),
+            "mismatch error must tell the player how to recover: {msg}"
+        );
+        let _ = handle.join();
+    }
+
+    #[test]
+    fn modified_cover_on_disk_changes_shot_collision() {
+        // Regression for the whole map-data-on-disk pipeline: a changed
+        // cover position in the JSON must change what the server's
+        // collision ray hits, without recompilation. This half runs in
+        // process via the public `MapFile` API; the matching subprocess
+        // test in `tests/map_regression.rs` proves a fresh process picks
+        // up the same disk edit.
+        use crate::sim::maps::MapFile;
+        let bytes = std::fs::read(crate::sim::maps::path(Level::Range)).expect("range map on disk");
+        let original: MapFile = serde_json::from_slice(&bytes).expect("parse range map");
+        original.validate(Level::Range).expect("original validates");
+
+        // Pick the lane-10 target board (BOARDS[0] = (0, 10)): it sits at
+        // (0, 1.5, -10) with a ~1.5m wide face. A shot from the firing
+        // line down the lane hits it at point.z ≈ -10.
+        let board_index = original
+            .solids
+            .iter()
+            .position(|s| s.name == "board" && s.pos[0].abs() < 0.1 && (s.pos[2] + 10.).abs() < 0.1)
+            .expect("lane 10 board in disk map");
+        let baseline_range = original.to_range(Level::Range).unwrap();
+        let eye = vec3(0., 1.6, 0.);
+        let aim = Vec3::NEG_Z;
+        let baseline = baseline_range
+            .ray(eye, aim, 250.)
+            .expect("ray hits something downrange");
+        assert_eq!(
+            baseline.name, "board",
+            "baseline should hit the first lane board"
+        );
+        assert!(
+            (baseline.point.z + 10.).abs() < 0.2,
+            "baseline z {}",
+            baseline.point.z
+        );
+
+        // Move the board 20m to the side so the ray can no longer reach it.
+        let mut shifted = original;
+        shifted.solids[board_index].pos[0] += 20.;
+        shifted
+            .validate(Level::Range)
+            .expect("edited copy validates");
+        let shifted_range = shifted.to_range(Level::Range).unwrap();
+        let shifted_hit = shifted_range
+            .ray(eye, aim, 250.)
+            .expect("still hits backstop");
+        assert_ne!(
+            shifted_hit.surface, baseline.surface,
+            "moved board should not be the first surface hit any more"
+        );
+        assert!(
+            (shifted_hit.point - baseline.point).length() > 1.0,
+            "shifted hit {:?} too close to baseline {:?}",
+            shifted_hit.point,
+            baseline.point
+        );
+    }
+
+    #[cfg(feature = "client")]
+    #[test]
+    fn client_accepts_matching_map_revision() {
+        // Pair of the mismatch test: when the revisions line up the
+        // handshake must succeed through the same code path without
+        // tripping the gameplay guard.
+        let local = Level::Range.revision().unwrap();
+        let (addr, handle) = fake_welcome_server(local);
+        let client = Client::with_latency(&addr, 0).expect("matching revision accepted");
+        assert_eq!(client.level, Level::Range);
+        drop(client);
+        let _ = handle.join();
     }
 }
