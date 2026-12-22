@@ -13,6 +13,8 @@ const TICK: Duration = Duration::from_nanos(15_625_000);
 // At most a quarter second of discarded deadlines, recovered over up to eight
 // normal ticks when movement is uninterrupted.
 const MAX_RECOVERY: u8 = 16;
+// At 64 Hz, allow up to 94 ms for a split input batch to arrive.
+const INPUT_GRACE: u8 = 6;
 #[cfg(feature = "client")]
 #[path = "map_cache.rs"]
 mod map_cache;
@@ -557,6 +559,7 @@ struct Peer {
     catch_up: bool,
     credit: u8,
     backlog_ticks: u8,
+    recovery_grace: u8,
     spawn_feet: Vec3,
     route: transport::Route,
     queue: std::collections::BTreeMap<u64, Input>,
@@ -664,9 +667,10 @@ impl Peer {
                     .saturating_sub(1) as u8;
                 self.credit += missed.min(available.saturating_sub(self.credit));
             }
-            if !self.queue.contains_key(&(self.ack + 1)) && self.credit < 6 {
+            if !self.queue.contains_key(&(self.ack + 1)) && self.credit < INPUT_GRACE {
                 self.backlog_ticks = 0;
                 self.credit += 1;
+                self.recovery_grace = INPUT_GRACE;
                 if let Some(stats) = &mut self.stats {
                     stats.waiting = true;
                 }
@@ -690,7 +694,13 @@ impl Peer {
                 }
                 cmd.apply(&mut self.player, map);
             }
-            if !self.queue.contains_key(&(self.ack + 2)) && self.queue.contains_key(&(self.ack + 1))
+            // The first packet after a gap may cover only part of the wait.
+            // Retain unspent steps for the rest of the batch, without granting
+            // any new steps or extending the two-extra-steps-per-tick limit.
+            self.recovery_grace = self.recovery_grace.saturating_sub(1);
+            if self.recovery_grace == 0
+                && self.queue.contains_key(&(self.ack + 1))
+                && !self.queue.contains_key(&(self.ack + 2))
             {
                 self.credit = 0;
             }
@@ -1583,6 +1593,7 @@ pub(crate) fn serve_with_art(
                 catch_up,
                 credit: 0,
                 backlog_ticks: 0,
+                recovery_grace: 0,
                 spawn_feet: player.feet,
                 route: transport::Route::new()?,
                 queue: default(),
@@ -2166,6 +2177,7 @@ mod tests {
             catch_up: true,
             credit: 0,
             backlog_ticks: 0,
+            recovery_grace: 0,
             spawn_feet: Vec3::ZERO,
             queue: default(),
             route: transport::Route::new().unwrap(),
@@ -2181,6 +2193,59 @@ mod tests {
             team: None,
         };
         (sender, peer)
+    }
+
+    #[test]
+    fn split_delivery_recovers_waited_movement_without_losing_fire() {
+        let (_sender, mut peer) = connected_peer();
+        let map = Range::layout();
+        let mut predicted = peer.player.clone();
+        let mut seq = 0;
+        // Three waits, then two partial packets. Previously the first packet
+        // exhausted the queue and discarded the final waited step.
+        for (tick, count) in [0, 0, 0, 3, 2, 1].into_iter().enumerate() {
+            for _ in 0..count {
+                seq += 1;
+                let input = Input {
+                    seq,
+                    movement: Vec2::NEG_Y,
+                    jog: true,
+                    fire: seq == 5,
+                    ..default()
+                };
+                input.apply(&mut predicted, &map);
+                peer.enqueue(vec![input]).unwrap();
+            }
+            let before = peer.ack;
+            let shot = peer.step(&map, &mut default(), &mut vec![], 0).unwrap();
+            assert_eq!(shot.is_some(), tick == 4);
+            assert!(peer.ack - before <= 3);
+            assert!(peer.ack <= tick as u64 + 1);
+            assert_eq!(peer.player.feet, predicted.feet);
+        }
+        assert_eq!(peer.credit, 0);
+        assert_eq!(peer.player.ammo, 19);
+    }
+
+    #[test]
+    fn expired_wait_does_not_accelerate_a_later_burst() {
+        let (_sender, mut peer) = connected_peer();
+        let map = Range::layout();
+        peer.step(&map, &mut default(), &mut vec![], 0).unwrap();
+        for seq in 1..=u64::from(INPUT_GRACE) {
+            peer.enqueue(vec![Input { seq, ..default() }]).unwrap();
+            peer.step(&map, &mut default(), &mut vec![], 0).unwrap();
+        }
+        assert_eq!(peer.credit, 0);
+        let before = peer.ack;
+        peer.enqueue(
+            (before + 1..=before + 4)
+                .map(|seq| Input { seq, ..default() })
+                .collect(),
+        )
+        .unwrap();
+        peer.step(&map, &mut default(), &mut vec![], 0).unwrap();
+        assert_eq!(peer.ack, before + 1);
     }
 
     #[test]

@@ -233,3 +233,9 @@ Local implementation DONE · Release TODO. Verified a signed-in Chrome upload of
 #63 follow-up DONE locally. Added Castle, standalone JSON, archive reference checks and spawn elevation validation. Chrome upload to an isolated lobby produced revision 40d68af118e6 for a synthetic Castle slot layout, matching the restarted local server. Embassy ZIP revision 900ce54e36b4 also matched. Passed all 96 headless checks with `cargo test --locked --offline --no-default-features` and 3 PostgreSQL tests with `python -B lobby/test_accounts.py`. Hosted rollout and #58 art transfer remain TODO.
 
 #58 and #63 integration · Local DONE. Verified TCP recovery of missing catalog files, scene digest validation, private admin ZIP staging and cached reconnect. The client joined Castle slot revision 1a01d53130b5 with a test scene. Passed cargo test --locked --offline with and without --no-default-features and isolated lobby PostgreSQL tests. Hosted verification pending.
+
+### #37 Split input delivery — local verification
+
+The server keeps unspent movement time for up to six ticks after waiting for input. Catch-up stays capped at two extra steps per tick and stops at actions. Replaying 28,656 synthetic running commands with recorded Embassy arrival counts and server timings reduced skipped inputs from 1,131 to 801. In the subset aligned with movement, skips fell from 29 to zero. This replay assumes ordered arrivals and cannot reconstruct exact player actions. The largest burst still skipped 20 inputs.
+
+Two local clients using measure_walk with 60 ms simulated latency, firing and five 180 ms server stops showed no corrections on either build. Run cargo test --locked --offline with and without --no-default-features for the split delivery, firing and stale credit regressions. Live paired telemetry after a future deployment remains pending.
