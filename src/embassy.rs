@@ -528,6 +528,13 @@ pub fn layout() -> Range {
         vec3(3.6, 0.15, 3.0),
         COPPER,
     );
+    // Generator cabinet at the back, leaving the open side clear.
+    map.block(
+        "metal",
+        vec3(-5.6, 0.64, -48.55),
+        vec3(1.7, 1.28, 1.1),
+        MUNI_GREEN,
+    );
     // Dumpster against the west service wall.
     map.block(
         "metal",
@@ -2301,29 +2308,50 @@ pub fn decorate(
     // =========================================================
     //  Rear service courtyard — generator pipes, barrels, crates
     // =========================================================
-    // Generator vents + exhaust stack (next to shed).
+    // Generator service panel faces the opening. The exhaust rises from
+    // the cabinet through a roof flashing plate.
     spawn(
         commands,
         &cube,
         &iron,
-        vec3(-5.6, 2.25, -48.0),
-        vec3(1.6, 0.3, 1.0),
+        vec3(-5.6, 0.75, -47.99),
+        vec3(1.54, 0.87, 0.04),
+        Quat::IDENTITY,
+    );
+    for row in 0..5 {
+        spawn(
+            commands,
+            &cube,
+            &frame_stone,
+            vec3(-5.91, 0.49 + row as f32 * 0.115, -47.959),
+            vec3(0.7, 0.035, 0.025),
+            Quat::IDENTITY,
+        );
+    }
+    for (x, material) in [(-5.4, &lamp_glass), (-5.18, &flag_red)] {
+        spawn(
+            commands,
+            &sphere,
+            material,
+            vec3(x, 0.94, -47.955),
+            vec3(0.09, 0.09, 0.07),
+            Quat::IDENTITY,
+        );
+    }
+    spawn(
+        commands,
+        &cube,
+        &iron,
+        vec3(-5.15, 2.34, -48.8),
+        vec3(0.46, 0.06, 0.46),
         Quat::IDENTITY,
     );
     spawn(
         commands,
         &cyl,
         &iron,
-        vec3(-3.8, 3.1, -49.3),
-        vec3(0.3, 1.8, 0.3),
-        Quat::IDENTITY,
-    );
-    spawn(
-        commands,
-        &cube,
-        &flag_red,
-        vec3(-5.6, 1.4, -47.5),
-        vec3(1.4, 0.15, 0.02),
+        vec3(-5.15, 2.12, -48.8),
+        vec3(0.22, 1.72, 0.22),
         Quat::IDENTITY,
     );
     // Oil drums.
