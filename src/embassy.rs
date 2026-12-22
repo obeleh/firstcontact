@@ -2130,7 +2130,7 @@ pub fn decorate(
         Quat::IDENTITY,
     );
 
-    // Dirt mounds inside street planters + bright blooms.
+    // Soil bed under the street planters’ flowering shrubs.
     for (cx, cz) in [
         (-35.0_f32, 11.3_f32),
         (-20.0, -6.5),
@@ -2147,21 +2147,6 @@ pub fn decorate(
             vec3(1.4, 0.08, 1.4),
             Quat::IDENTITY,
         );
-        for k in 0..4 {
-            let a = k as f32 * (PI / 2.0);
-            spawn(
-                commands,
-                &sphere,
-                if k % 2 == 0 {
-                    &flag_red
-                } else {
-                    &awning_yellow
-                },
-                vec3(cx + a.cos() * 0.45, 0.74, cz + a.sin() * 0.45),
-                vec3(0.22, 0.2, 0.22),
-                Quat::IDENTITY,
-            );
-        }
     }
 
     // =========================================================
