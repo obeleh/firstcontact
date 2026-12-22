@@ -344,14 +344,25 @@ impl Range {
         plate.pose.translation.x = Self::plate_x(seconds);
         plate.pose.translation
     }
-    /// The name of a hit's surface. Terrain and the collision mesh follow the solids.
+    /// The name of a hit's surface. Terrain and per-material collision trimesh
+    /// categories (`stone`, `grass`, `dirt`, `wood`, `metal`, `glass`) follow the solids.
     pub fn surface_name(&self, surface: usize) -> Option<&'static str> {
         match surface.checked_sub(self.0.len()) {
             None => Some(self.0[surface].name),
             Some(0) => self.5.terrain.as_ref().map(|_| "ground"),
-            Some(1) => self.5.collision_trimesh.as_ref().map(|_| "stone"),
+            Some(n) if (1..=maps::PHYSICAL_SURFACES.len()).contains(&n) => self
+                .5
+                .collision_trimesh
+                .as_ref()
+                .map(|_| maps::PHYSICAL_SURFACES[n - 1]),
             Some(_) => None,
         }
+    }
+    /// Physical surface directly underneath `feet`, used for footsteps and jump landings (#94).
+    #[cfg_attr(not(feature = "client"), allow(dead_code))]
+    pub fn ground_surface(&self, feet: Vec3) -> Option<&'static str> {
+        self.ray(feet + Vec3::Y * 0.15, Vec3::NEG_Y, 0.45)
+            .map(|h| h.name)
     }
     pub fn ray(&self, origin: Vec3, dir: Vec3, limit: f32) -> Option<Hit> {
         let mut hit = Self::ray_solids(&self.0, origin, dir, limit);
@@ -367,10 +378,17 @@ impl Range {
             }
         }
         if let Some(trimesh) = &self.5.collision_trimesh {
+            use avian3d::parry::math::Isometry;
+            use avian3d::parry::query::Ray;
+            use avian3d::parry::shape::FeatureId;
             let max_dist = hit.map_or(limit, |h| origin.distance(h.point));
-            if let Some((distance, raw_normal)) =
-                trimesh.cast_ray(Vec3::ZERO, Quat::IDENTITY, origin, dir, max_dist, true)
-            {
+            if let Some(inter) = trimesh.shape_scaled().cast_ray_and_get_normal(
+                &Isometry::identity(),
+                &Ray::new(origin.into(), dir.into()),
+                max_dist,
+                true,
+            ) {
+                let raw_normal: Vec3 = inter.normal.into();
                 // Imported trimeshes can contain mixed triangle winding; orient the
                 // hit normal back toward the ray origin so walkable slopes stay valid.
                 let normal = if raw_normal.dot(dir) > 0. {
@@ -378,10 +396,20 @@ impl Range {
                 } else {
                     raw_normal
                 };
+                let tri_mats = &self.5.collision_tri_materials;
+                let mat_name = match (inter.feature, tri_mats.len()) {
+                    (FeatureId::Face(f), n) if n > 0 => tri_mats[(f as usize) % n],
+                    _ => "stone",
+                };
+                let mat_offset = maps::PHYSICAL_SURFACES
+                    .iter()
+                    .position(|&m| m == mat_name)
+                    .unwrap_or(0)
+                    + 1;
                 hit = Some(Hit {
-                    surface: self.0.len() + 1,
-                    name: "stone",
-                    point: origin + dir * distance,
+                    surface: self.0.len() + mat_offset,
+                    name: mat_name,
+                    point: origin + dir * inter.time_of_impact,
                     normal,
                 });
             }
@@ -1329,6 +1357,57 @@ mod tests {
             p.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
         }
         assert!(p.feet.z < -8.0, "player should move freely under camo net: {:?}", p.feet);
+    }
+    #[test]
+    fn collision_trimesh_per_triangle_physical_materials_resolve_consistently_for_rays_and_ground() {
+        let mut file = maps::MapFile {
+            schema: maps::SCHEMA,
+            id: "castle".into(),
+            spawns: vec![
+                maps::SpawnData { pos: [-2., -2.], yaw: 0. },
+                maps::SpawnData { pos: [2., -2.], yaw: 0. },
+                maps::SpawnData { pos: [-2., 2.], yaw: 0. },
+                maps::SpawnData { pos: [2., 2.], yaw: 0. },
+            ],
+            solids: vec![maps::SolidData {
+                name: "ground".into(),
+                pos: [0., -2.0, 0.],
+                rot: [0., 0., 0., 1.],
+                size: [40., 1., 40.],
+                color: 0x556644,
+                collision_only: true,
+            }],
+            collision_mesh: Some(maps::CollisionMesh {
+                // Two adjacent floor quads at y = 0: x in [-4, 0] is grass, x in [0, 4] is metal.
+                vertices: vec![
+                    [-4., 0., -4.], [0., 0., -4.], [0., 0., 4.], [-4., 0., 4.],
+                    [0., 0., -4.], [4., 0., -4.], [4., 0., 4.], [0., 0., 4.],
+                ],
+                indices: vec![[0, 1, 2], [0, 2, 3], [4, 5, 6], [4, 6, 7]],
+                materials: vec!["grass".into(), "metal".into()],
+                tri_materials: vec![0, 0, 1, 1],
+            }),
+            ..maps::MapFile::default()
+        };
+        let range = file.to_range(Level::Castle).expect("multi-material trimesh validates");
+
+        let grass_hit = range
+            .ray(vec3(-2., 1.0, 0.), Vec3::NEG_Y, 2.0)
+            .expect("hits grass triangle");
+        assert_eq!(grass_hit.name, "grass");
+        assert_eq!(range.surface_name(grass_hit.surface), Some("grass"));
+        assert_eq!(range.ground_surface(vec3(-2., 0., 0.)), Some("grass"));
+
+        let metal_hit = range
+            .ray(vec3(2., 1.0, 0.), Vec3::NEG_Y, 2.0)
+            .expect("hits metal triangle");
+        assert_eq!(metal_hit.name, "metal");
+        assert_eq!(range.surface_name(metal_hit.surface), Some("metal"));
+        assert_eq!(range.ground_surface(vec3(2., 0., 0.)), Some("metal"));
+
+        // Mismatched tri_materials length is rejected by map validation.
+        file.collision_mesh.as_mut().unwrap().tri_materials.pop();
+        assert!(file.to_range(Level::Castle).is_err());
     }
     #[test]
     fn calibration_and_edges() {

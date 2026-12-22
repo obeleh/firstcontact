@@ -396,10 +396,12 @@ fn penetration(surface: &str) -> f32 {
     match surface {
         "glass" => 0.6,
         "wood" | "post" | "timber" | "beam" | "gable" | "ridge" | "threshold" | "step"
-        | "crawlspace" | "siding" | "trunk" => 0.35,
-        "stone" | "brick" | "wall" | "lintel" | "roof" => 0.08,
-        "metal" | "board" | "moving plate" | "rail" | "rail support" => 0.012,
-        "ground" | "asphalt" | "backstop" => 0.,
+        | "crawlspace" | "siding" | "trunk" | "counter" => 0.35,
+        "stone" | "brick" | "wall" | "lintel" | "roof" | "facade" | "stucco" | "concrete"
+        | "cobble" | "parapet" | "column" | "balcony" | "arch" | "floor" | "ceiling"
+        | "partition" | "stair" => 0.08,
+        "metal" | "board" | "moving plate" | "rail" | "rail support" | "shutter" => 0.012,
+        "ground" | "grass" | "dirt" | "asphalt" | "backstop" | "bank" => 0.,
         _ => 0.05,
     }
 }

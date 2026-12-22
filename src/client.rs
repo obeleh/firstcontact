@@ -256,14 +256,43 @@ fn on_gravel(point: Vec3) -> bool {
 /// The impact cue and gain for a struck surface.
 fn surface_cue(h: &Hit) -> (&'static str, f32) {
     match h.name {
-        "metal" | "board" | "moving plate" | "rail" | "rail support" => ("metal.ogg", 0.8),
-        "stone" | "glass" | "brick" | "wall" | "lintel" | "roof" => ("stone.ogg", 0.68),
+        "metal" | "board" | "moving plate" | "rail" | "rail support" | "shutter" => {
+            ("metal.ogg", 0.8)
+        }
+        "stone" | "glass" | "brick" | "wall" | "lintel" | "roof" | "facade" | "stucco"
+        | "concrete" | "cobble" | "parapet" | "column" | "balcony" | "arch" | "floor"
+        | "ceiling" | "partition" | "stair" => ("stone.ogg", 0.68),
         "siding" if h.point.x > 0. => ("stone.ogg", 0.68),
         "wood" | "trunk" | "post" | "timber" | "beam" | "backstop" | "siding" | "gable"
-        | "ridge" | "threshold" | "step" | "crawlspace" => ("wood.ogg", 0.64),
+        | "ridge" | "threshold" | "step" | "crawlspace" | "counter" => ("wood.ogg", 0.64),
         "asphalt" => ("grit.ogg", 0.60),
         "ground" if on_gravel(h.point) => ("grit.ogg", 0.60),
+        "grass" => ("dirt.ogg", 0.44),
+        "dirt" => ("dirt.ogg", 0.56),
         _ => ("dirt.ogg", 0.56),
+    }
+}
+
+/// Select soft (`GRASS`) vs hard (`GRAVEL`) footstep bank from the actual physical
+/// surface underneath `feet` (#94). `on_gravel` only applies on `Level::Range`.
+fn footstep_bank(map: &Range, feet: Vec3) -> [&'static str; 4] {
+    if let Some(surface) = map.ground_surface(feet) {
+        return match surface {
+            "grass" | "dirt" | "bank" => GRASS,
+            "ground" => {
+                if map.3 == Level::Embassy || (map.3 == Level::Range && on_gravel(feet)) {
+                    GRAVEL
+                } else {
+                    GRASS
+                }
+            }
+            _ => GRAVEL,
+        };
+    }
+    if map.3 == Level::Embassy || (map.3 == Level::Range && on_gravel(feet)) {
+        GRAVEL
+    } else {
+        GRASS
     }
 }
 
@@ -277,11 +306,7 @@ fn hop_sounds(
     distance: f32,
     index: usize,
 ) -> Vec<Sound> {
-    let steps = if map.3 == Level::Embassy || on_gravel(feet) {
-        GRAVEL
-    } else {
-        GRASS
-    };
+    let steps = footstep_bank(map, feet);
     let pitch = [1., 0.96, 1.03, 0.98, 1.05][index % 5];
     let source = (distance > 0.).then_some(feet);
     let fade = (1. - distance / 32.).powi(2);
@@ -919,11 +944,7 @@ fn remote_steps(c: &mut Controls, others: &[net::Pose], map: &Range, eye: Vec3) 
         {
             continue;
         }
-        let surface = if map.3 == Level::Embassy || on_gravel(o.feet) {
-            GRAVEL
-        } else {
-            GRASS
-        };
+        let surface = footstep_bank(map, o.feet);
         let mut sound = Sound::distant(
             surface[*index % 4],
             c.elapsed,
@@ -1177,11 +1198,7 @@ fn simulate(
         p.steps = 0.;
     } else if p.steps >= stride {
         p.steps %= stride;
-        let surface = if map.3 == Level::Embassy || on_gravel(p.feet) {
-            GRAVEL
-        } else {
-            GRASS
-        };
+        let surface = footstep_bank(&map, p.feet);
         let sample = foot + 2 * [0, 0, 1, 1, 0, 1, 1, 0, 1, 1, 0, 0, 1, 0][index % 14];
         let volume = volume * [0.89, 0.98, 0.86, 1.0, 0.94, 0.92, 0.84, 0.96, 0.91][index % 9];
         let speed = [0.95, 1.01, 0.97, 0.99, 0.93][index % 5];
@@ -1604,6 +1621,49 @@ mod tests {
         assert_eq!(wound_sounds(1, health, 1.).count(), 2);
         assert_eq!(wound_sounds(3, health, 1.).count(), 0);
         assert_eq!(wound_sounds(3, default(), 1.).count(), 0);
+    }
+
+    #[test]
+    fn landing_on_converted_grass_trimesh_uses_soft_grass_and_dirt_audio_never_metal_or_stone() {
+        let file = crate::sim::maps::MapFile {
+            schema: crate::sim::maps::SCHEMA,
+            id: "castle".into(),
+            spawns: vec![
+                crate::sim::maps::SpawnData { pos: [-2., -2.], yaw: 0. },
+                crate::sim::maps::SpawnData { pos: [2., -2.], yaw: 0. },
+                crate::sim::maps::SpawnData { pos: [-2., 2.], yaw: 0. },
+                crate::sim::maps::SpawnData { pos: [2., 2.], yaw: 0. },
+            ],
+            solids: vec![crate::sim::maps::SolidData {
+                name: "ground".into(),
+                pos: [0., -2.0, 0.],
+                rot: [0., 0., 0., 1.],
+                size: [40., 1., 40.],
+                color: 0x556644,
+                collision_only: true,
+            }],
+            collision_mesh: Some(crate::sim::maps::CollisionMesh {
+                vertices: vec![
+                    [-4., 0., -4.], [0., 0., -4.], [0., 0., 4.], [-4., 0., 4.],
+                    [0., 0., -4.], [4., 0., -4.], [4., 0., 4.], [0., 0., 4.],
+                ],
+                indices: vec![[0, 1, 2], [0, 2, 3], [4, 5, 6], [4, 6, 7]],
+                materials: vec!["grass".into(), "metal".into()],
+                tri_materials: vec![0, 0, 1, 1],
+            }),
+            ..crate::sim::maps::MapFile::default()
+        };
+        let map = file.to_range(Level::Castle).unwrap();
+        // Landing on grass at (-2, 0, 0) (even inside Range's old gravel x/z box!) must play grass steps + dirt thud.
+        let grass_land = hop_sounds(&map, vec3(-2., 0., 0.), true, 1.0, 0., 0);
+        assert!(grass_land.iter().any(|s| s.path.starts_with("grass")));
+        assert!(grass_land.iter().any(|s| s.path == "dirt.ogg"));
+        assert!(!grass_land.iter().any(|s| s.path == "metal.ogg" || s.path == "stone.ogg"));
+
+        // Landing on metal plate at (2, 0, 0) plays hard steps + metal thud.
+        let metal_land = hop_sounds(&map, vec3(2., 0., 0.), true, 1.0, 0., 0);
+        assert!(metal_land.iter().any(|s| s.path.starts_with("gravel")));
+        assert!(metal_land.iter().any(|s| s.path == "metal.ogg"));
     }
 
     #[test]

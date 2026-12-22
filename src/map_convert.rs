@@ -36,6 +36,9 @@ pub struct ConvertOptions {
     pub force: bool,
     pub dry_run: bool,
     pub inspect: bool,
+    /// Optional per-surface physical material overrides (`(pattern, category)`),
+    /// checked case-insensitively before heuristic classification (#94).
+    pub material_overrides: Vec<(String, String)>,
 }
 
 impl Default for ConvertOptions {
@@ -53,6 +56,7 @@ impl Default for ConvertOptions {
             force: false,
             dry_run: false,
             inspect: false,
+            material_overrides: Vec::new(),
         }
     }
 }
@@ -84,6 +88,7 @@ pub struct ConversionReport {
     pub warnings: Vec<String>,
     pub unsupported: Vec<String>,
     pub missing_assets: Vec<String>,
+    pub unknown_materials: Vec<String>,
     pub wrote_output: bool,
 }
 
@@ -396,6 +401,102 @@ fn rgb_to_u32(rgb: [f32; 3]) -> u32 {
     let g = (rgb[1].clamp(0., 1.) * 255.).round() as u32;
     let b = (rgb[2].clamp(0., 1.) * 255.).round() as u32;
     (r << 16) | (g << 8) | b
+}
+
+/// Result of classifying a converted surface texture/object into one of the six
+/// canonical physical categories (`grass`, `dirt`, `stone`, `wood`, `metal`, `glass`) (#94).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MaterialClassification {
+    pub category: &'static str,
+    pub matched: bool,
+}
+
+/// Classify a converted map texture/object name into a canonical physical
+/// material (`"grass"`, `"dirt"`, `"stone"`, `"wood"`, `"metal"`, `"glass"`).
+/// Explicit `overrides` win first; unmatched opaque names (such as `texset_*`
+/// atlases) return `matched: false` so the converter flags them for review.
+pub fn classify_physical_material(
+    obj_name: &str,
+    tex_name: Option<&str>,
+    overrides: &[(String, String)],
+) -> MaterialClassification {
+    let lower = format!(
+        "{} {}",
+        obj_name.to_ascii_lowercase(),
+        tex_name.unwrap_or("").to_ascii_lowercase()
+    );
+    for (pat, cat) in overrides {
+        if !pat.is_empty()
+            && lower.contains(&pat.to_ascii_lowercase())
+            && let Some(canon) = crate::sim::maps::intern_physical_surface(cat)
+        {
+            return MaterialClassification {
+                category: canon,
+                matched: true,
+            };
+        }
+    }
+    let has = |keys: &[&str]| keys.iter().any(|k| lower.contains(k));
+    if has(&["window", "glass", "lantern"]) {
+        MaterialClassification {
+            category: "glass",
+            matched: true,
+        }
+    } else if has(&[
+        "grass", "lawn", "meadow", "turf", "moss", "clover", "fern",
+    ]) {
+        MaterialClassification {
+            category: "grass",
+            matched: true,
+        }
+    } else if has(&[
+        "ground", "terrain", "dirt", "soil", "mud", "gravel", "sand", "crater", "roots",
+        "uproot", "barren", "riverside", "lake", "river", "water", "nylon", "comm_bag",
+        "tire", "maps.rsb",
+    ]) {
+        MaterialClassification {
+            category: "dirt",
+            matched: true,
+        }
+    } else if has(&[
+        "wood", "plwood", "plywd", "plank", "timber", "hardwood", "hrdwood", "boards",
+        "shed", "shack", "crate", "pallatte", "pallet", "fence", "post", "trunk",
+        "bigtree", "tree_line", "treelinel", "doorwindowtrim", "houserooftrim", "shing",
+    ]) && !has(&["latch", "chain_fence"])
+    {
+        MaterialClassification {
+            category: "wood",
+            matched: true,
+        }
+    } else if has(&[
+        "metal", "steel", "iron", "ibeam", "vbeam", "barrel", "ammo_can", "beercan",
+        "radio", "truck_m35", "ship_", "container", "boxcar", "torpedocar", "fuelcar",
+        "foodcar", "rrtracks", "rail", "grill", "ladder", "crane", "duct", "vent",
+        "ac_unit", "antenna", "chain", "siren", "copier", "shutter", "latch", "pole_tex",
+        "signs",
+    ]) {
+        MaterialClassification {
+            category: "metal",
+            matched: true,
+        }
+    } else if has(&[
+        "stone", "rock", "brick", "masonry", "concrete", "conctere", "cement", "cinder",
+        "stucco", "castle", "asphalt", "parking", "street", "road", "walk_way", "porch",
+        "wall", "ceiling", "cieling", "floor", "roof", "tile", "cave", "cracks", "plaster",
+        "bldg",
+    ]) {
+        MaterialClassification {
+            category: "stone",
+            matched: true,
+        }
+    } else {
+        // Flag unknown atlases (e.g. `mp06_texset_*`) for review and fall back to
+        // `"stone"` (never `"metal"`).
+        MaterialClassification {
+            category: "stone",
+            matched: false,
+        }
+    }
 }
 
 fn classify_gr1_solid(name: &str, mat_name: Option<&str>) -> (&'static str, u32) {
@@ -789,6 +890,7 @@ fn convert_gr1(opts: &ConvertOptions, kind: SourceKind) -> Result<ConversionRepo
     // Optional full-fidelity .glb visual mesh + collision trimesh export.
     let mut visual_scene = None;
     let mut collision_mesh = None;
+    let mut unknown_materials: Vec<String> = Vec::new();
     if let Some(glb_out) = opts.visual_glb_out.as_deref() {
         let mut glb_materials: Vec<glb::GlbMaterial> = Vec::new();
         let mut mat_map: std::collections::HashMap<Option<usize>, usize> =
@@ -796,6 +898,13 @@ fn convert_gr1(opts: &ConvertOptions, kind: SourceKind) -> Result<ConversionRepo
         let mut glb_primitives: Vec<glb::GlbPrimitive> = Vec::new();
         let mut col_verts: Vec<[f32; 3]> = Vec::new();
         let mut col_indices: Vec<[u32; 3]> = Vec::new();
+        let mut col_tri_materials: Vec<u8> = Vec::new();
+        let col_palette: Vec<String> = crate::sim::maps::PHYSICAL_SURFACES
+            .iter()
+            .map(|&s| s.to_owned())
+            .collect();
+        let mut unknown_mat_set: std::collections::BTreeSet<String> =
+            std::collections::BTreeSet::new();
 
         let to_fc_norm = |nx: f32, ny: f32, nz: f32| -> [f32; 3] {
             (yaw_rot * Vec3::new(nx, nz, -ny))
@@ -895,10 +1004,25 @@ fn convert_gr1(opts: &ConvertOptions, kind: SourceKind) -> Result<ConversionRepo
                 let mat_alpha = glb_materials[mat_idx].alpha_mask;
                 let passthrough = is_passthrough_material(mat_name, mat_alpha);
                 let tree_trunk_only = passthrough && is_combined_tree_material(mat_name);
+                let phys_class = if tree_trunk_only {
+                    MaterialClassification {
+                        category: "wood",
+                        matched: true,
+                    }
+                } else {
+                    classify_physical_material(&g.name, Some(mat_name), &opts.material_overrides)
+                };
+                let phys_idx = crate::sim::maps::PHYSICAL_SURFACES
+                    .iter()
+                    .position(|&m| m == phys_class.category)
+                    .unwrap_or(0) as u8;
                 if (!passthrough || tree_trunk_only)
                     && col_verts.len() + positions.len() <= 98_000
                     && col_indices.len() + sm.indices.len() <= 148_000
                 {
+                    if !phys_class.matched {
+                        unknown_mat_set.insert(mat_name.clone());
+                    }
                     let min_y = positions
                         .iter()
                         .map(|p| p[1])
@@ -926,6 +1050,7 @@ fn convert_gr1(opts: &ConvertOptions, kind: SourceKind) -> Result<ConversionRepo
                             pushed_any = true;
                         }
                         col_indices.push([base + a, base + c, base + b]);
+                        col_tri_materials.push(phys_idx);
                     }
                 }
                 let (prim_uvs, prim_colors) = if use_detail {
@@ -989,7 +1114,10 @@ fn convert_gr1(opts: &ConvertOptions, kind: SourceKind) -> Result<ConversionRepo
                 collision_mesh = Some(CollisionMesh {
                     vertices: col_verts,
                     indices: col_indices,
+                    materials: col_palette,
+                    tri_materials: col_tri_materials,
                 });
+                unknown_materials = unknown_mat_set.into_iter().collect();
             } else {
                 for s in &mut solids {
                     s.collision_only = true;
@@ -1085,6 +1213,7 @@ fn convert_gr1(opts: &ConvertOptions, kind: SourceKind) -> Result<ConversionRepo
         warnings,
         unsupported,
         missing_assets,
+        unknown_materials,
         wrote_output,
     })
 }
@@ -1281,6 +1410,7 @@ pub fn convert(opts: &ConvertOptions) -> Result<ConversionReport, String> {
         warnings,
         unsupported,
         missing_assets,
+        unknown_materials: Vec::new(),
         wrote_output,
     })
 }
@@ -1543,6 +1673,45 @@ mod tests {
         assert!(!is_combined_tree_material("mp06_tree_line.rsb"));
         assert!(!is_combined_tree_material("mp06_grass_hirez2.rsb"));
         assert!(!is_combined_tree_material("mp06_alpha_1.rsb"));
+    }
+
+    #[test]
+    fn physical_material_classifier_maps_categories_supports_overrides_and_flags_unknowns() {
+        let none: Vec<(String, String)> = Vec::new();
+        assert_eq!(
+            classify_physical_material("terrain", Some("mp06_grass_hirez2.rsb"), &none),
+            MaterialClassification { category: "grass", matched: true }
+        );
+        assert_eq!(
+            classify_physical_material("ground", Some("mp06_ground_detail.rsb"), &none),
+            MaterialClassification { category: "dirt", matched: true }
+        );
+        assert_eq!(
+            classify_physical_material("wall", Some("mp06_castle_wall_1.rsb"), &none),
+            MaterialClassification { category: "stone", matched: true }
+        );
+        assert_eq!(
+            classify_physical_material("floor", Some("mp06_oldhardwood01.rsb"), &none),
+            MaterialClassification { category: "wood", matched: true }
+        );
+        assert_eq!(
+            classify_physical_material("prop", Some("mp06_ibeam.rsb"), &none),
+            MaterialClassification { category: "metal", matched: true }
+        );
+        assert_eq!(
+            classify_physical_material("truck", Some("mp06_iv_truck_window.rsb"), &none),
+            MaterialClassification { category: "glass", matched: true }
+        );
+        // Opaque numbered texture atlases are flagged as unmatched for review (and never default to metal).
+        let unk = classify_physical_material("prop", Some("mp06_texset_7.rsb"), &none);
+        assert!(!unk.matched);
+        assert_eq!(unk.category, "stone");
+        // Per-surface override wins and marks the surface matched.
+        let overrides = vec![("mp06_texset_7".to_owned(), "wood".to_owned())];
+        assert_eq!(
+            classify_physical_material("prop", Some("mp06_texset_7.rsb"), &overrides),
+            MaterialClassification { category: "wood", matched: true }
+        );
     }
 
     fn default_opts() -> ConvertOptions {

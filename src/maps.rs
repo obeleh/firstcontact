@@ -401,10 +401,32 @@ pub struct MapEnvironment {
     pub ambient_brightness: Option<f32>,
 }
 
+/// Canonical physical material categories for collision trimesh triangles (#94).
+pub const PHYSICAL_SURFACES: [&str; 6] = ["stone", "grass", "dirt", "wood", "metal", "glass"];
+
+pub fn intern_physical_surface(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "stone" => "stone",
+        "grass" => "grass",
+        "dirt" => "dirt",
+        "wood" => "wood",
+        "metal" => "metal",
+        "glass" => "glass",
+        _ => return None,
+    })
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CollisionMesh {
     pub vertices: Vec<[f32; 3]>,
     pub indices: Vec<[u32; 3]>,
+    /// Optional palette of physical material names (`"grass"`, `"dirt"`, `"stone"`,
+    /// `"wood"`, `"metal"`, `"glass"`). Empty for legacy maps (falls back to `"stone"`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub materials: Vec<String>,
+    /// Optional per-triangle index into `materials` (length == `indices.len()`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tri_materials: Vec<u8>,
 }
 
 #[derive(Default)]
@@ -418,6 +440,7 @@ pub struct MapDetails {
     pub visual_scene: Option<String>,
     pub environment: Option<MapEnvironment>,
     pub collision_trimesh: Option<Collider>,
+    pub collision_tri_materials: Vec<&'static str>,
 }
 
 pub fn id(level: Level) -> &'static str {
@@ -793,6 +816,31 @@ impl MapFile {
                     return Err(invalid(format!("collision_mesh triangle {i} index out of range")));
                 }
             }
+            if !cm.tri_materials.is_empty() {
+                if cm.tri_materials.len() != cm.indices.len() {
+                    return Err(invalid(
+                        "collision_mesh tri_materials length must match indices length",
+                    ));
+                }
+                if cm.materials.is_empty() || cm.materials.len() > 255 {
+                    return Err(invalid("collision_mesh materials palette is empty or too large"));
+                }
+                for m in &cm.materials {
+                    if intern_physical_surface(m).is_none() {
+                        return Err(invalid(format!(
+                            "collision_mesh unknown physical material '{m}'"
+                        )));
+                    }
+                }
+                let mlen = cm.materials.len();
+                for (i, &midx) in cm.tri_materials.iter().enumerate() {
+                    if (midx as usize) >= mlen {
+                        return Err(invalid(format!(
+                            "collision_mesh triangle {i} material index {midx} out of range"
+                        )));
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -801,13 +849,23 @@ impl MapFile {
         self.validate(level)?;
         let mut range = Range::default();
         range.3 = level;
-        let collision_trimesh = self.collision_mesh.as_ref().and_then(|cm| {
-            if cm.indices.is_empty() {
-                return None;
+        let (collision_trimesh, collision_tri_materials) = match self.collision_mesh.as_ref() {
+            Some(cm) if !cm.indices.is_empty() => {
+                let verts: Vec<Vec3> = cm.vertices.iter().copied().map(Vec3::from_array).collect();
+                let palette: Vec<&'static str> = cm
+                    .materials
+                    .iter()
+                    .filter_map(|m| intern_physical_surface(m))
+                    .collect();
+                let tri_mats: Vec<&'static str> = cm
+                    .tri_materials
+                    .iter()
+                    .map(|&idx| palette.get(idx as usize).copied().unwrap_or("stone"))
+                    .collect();
+                (Some(Collider::trimesh(verts, cm.indices.clone())), tri_mats)
             }
-            let verts: Vec<Vec3> = cm.vertices.iter().copied().map(Vec3::from_array).collect();
-            Some(Collider::trimesh(verts, cm.indices.clone()))
-        });
+            _ => (None, Vec::new()),
+        };
         range.5 = MapDetails {
             decorations: self.decorations.clone(),
             lights: self.lights.clone(),
@@ -818,6 +876,7 @@ impl MapFile {
             visual_scene: self.visual_scene.clone(),
             environment: self.environment.clone(),
             collision_trimesh,
+            collision_tri_materials,
         };
         for s in &self.solids {
             let name = intern_solid(&s.name).unwrap();

@@ -37,6 +37,7 @@ OPTIONS:
         --id <range|embassy|castle> Override target First Contact level id
         --scale <FLOAT>          Uniform coordinate scale multiplier (default: 1.0)
         --yaw-offset-deg <FLOAT> Rotate map around Y axis in degrees (default: 0.0)
+        --material-override <PAT=CAT> Override physical material for matching texture/object (grass|dirt|stone|wood|metal|glass)
         --force                  Allow overwriting an existing --output file
         --dry-run                Convert and validate against #34 without writing output
         --inspect                Inspect source path and companion files without converting
@@ -107,6 +108,21 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Option<ConvertO
                     .parse::<f32>()
                     .map_err(|_| format!("invalid --yaw-offset-deg '{val}'"))?;
             }
+            "--material-override" => {
+                let val = iter
+                    .next()
+                    .ok_or_else(|| "missing value for --material-override".to_owned())?;
+                let (pat, cat) = val.split_once('=').ok_or_else(|| {
+                    format!("expected PATTERN=CATEGORY for --material-override, got '{val}'")
+                })?;
+                if sim::maps::intern_physical_surface(cat).is_none() {
+                    return Err(format!(
+                        "invalid physical material '{cat}' (expected grass|dirt|stone|wood|metal|glass)"
+                    ));
+                }
+                opts.material_overrides
+                    .push((pat.to_owned(), cat.to_owned()));
+            }
             "--force" => opts.force = true,
             "--dry-run" => opts.dry_run = true,
             "--inspect" => opts.inspect = true,
@@ -172,6 +188,13 @@ fn main() -> ExitCode {
             }
             for u in &report.unsupported {
                 eprintln!("unsupported: {u}");
+            }
+            if !report.unknown_materials.is_empty() {
+                eprintln!(
+                    "unknown_materials ({}): {}",
+                    report.unknown_materials.len(),
+                    report.unknown_materials.join(", ")
+                );
             }
             ExitCode::SUCCESS
         }
