@@ -16,6 +16,7 @@ from urllib.parse import unquote, urlsplit
 import clans
 import feedback
 import fixtures
+import ladder
 import packages
 import psycopg
 from argon2 import PasswordHasher
@@ -131,6 +132,9 @@ def handle(request, registry, admin_servers):
         if request.path == "/v1/fixtures" and request.command == "GET":
             with db() as conn:
                 return respond(request, 200, {"fixtures": fixtures.listing(conn)})
+        if request.path == "/v1/ladder" and request.command == "GET":
+            with db() as conn:
+                return respond(request, 200, {"ladder": ladder.table(conn), "initial": ladder.INITIAL, "k": ladder.K})
         route(request, registry, admin_servers)
     except (ValueError, KeyError, TypeError, CookieError, RecursionError):
         respond(request, 400, {"error": "Check your email address and form fields."})

@@ -105,7 +105,7 @@ button,.button,select{border-radius:3px}
 .clan li .rank.schedules{color:#a7e4b7}
 .clan li strong{flex:1 1 140px;overflow-wrap:anywhere}
 .clan li button{min-height:32px;padding:4px 10px;font-size:13px}
-#fixtures-title{font-size:clamp(20px,2.4vw,26px);margin-top:32px}
+.clan-subtitle{font-size:clamp(20px,2.4vw,26px);margin-top:32px}
 #fixture-intro,#fixture-status{color:var(--muted);font-size:15px;margin-top:6px}
 #fixture-status:not(:empty){margin-top:12px}
 .clan-form select{margin-top:6px}
@@ -119,3 +119,13 @@ button,.button,select{border-radius:3px}
 .fixture .row input{width:auto;margin:0;padding:6px 8px;font-size:14px}
 .fixture .row input[type=number]{width:5em}
 .fixture button{min-height:32px;padding:4px 10px;font-size:13px}
+#ladder-intro{color:var(--muted);font-size:15px;margin-top:6px}
+#ladder{width:100%;border-collapse:collapse;margin-top:12px;font-size:15px}
+#ladder th{font:bold 12px var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--muted);text-align:left;padding:8px}
+#ladder td{padding:8px;border-top:1px solid var(--line)}
+#ladder td:nth-child(n+3),#ladder th:nth-child(n+3){text-align:right;font-family:var(--mono)}
+#ladder tr.own td{color:var(--accent)}
+#ladder .tag{font:bold 13px var(--mono);color:var(--accent);margin-left:8px}
+.clan-form label.check{flex:0 0 auto;display:flex;align-items:center;gap:8px;min-height:44px}
+.clan-form label.check input{width:auto;margin:0}
+.fixture .kind{font:bold 11px var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--muted);margin-left:8px}

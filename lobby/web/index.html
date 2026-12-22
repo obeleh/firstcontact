@@ -65,11 +65,18 @@
 </form>
 <p id="clan-status" role="status"></p>
 <div id="clan-list"></div>
-<h3 id="fixtures-title">Clan matches</h3>
+<h3 id="ladder-title" class="clan-subtitle">Ladder</h3>
+<p id="ladder-intro">Elo ratings from confirmed ranked matches. Every clan starts at 1500 and each match moves up to 32 points. A reported score counts once the other clan confirms it, or after 72 hours unless disputed. A forfeit counts as a loss.</p>
+<table id="ladder">
+<thead><tr><th scope="col">#</th><th scope="col">Clan</th><th scope="col">Rating</th><th scope="col">Played</th><th scope="col">W–D–L</th></tr></thead>
+<tbody></tbody>
+</table>
+<h3 id="fixtures-title" class="clan-subtitle">Clan matches</h3>
 <p id="fixture-intro">Leaders and officers agree match times. Every member of both clans then gets a calendar invitation by email, and later changes update that same event.</p>
 <form id="fixture-propose" class="clan-form" hidden>
 <label>Opponent<select name="opponent" required></select></label>
 <label>Start time (your time zone)<input name="starts" type="datetime-local" required></label>
+<label class="check"><input name="friendly" type="checkbox"> Friendly (unranked)</label>
 <button type="submit">Propose match</button>
 </form>
 <p id="fixture-status" role="status"></p>

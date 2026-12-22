@@ -96,7 +96,7 @@ class Directory(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        if self.path in ("/v1/me", "/v1/clans", "/v1/fixtures") or self.path.startswith("/feedback/"):
+        if self.path in ("/v1/me", "/v1/clans", "/v1/fixtures", "/v1/ladder") or self.path.startswith("/feedback/"):
             return accounts.handle(self, registry, admin_servers)
         path = self.path.partition("?")[0]
         if path in FILES:

@@ -378,7 +378,8 @@ class Accounts(unittest.TestCase):
         self.assertEqual(fixture(lead, "confirm", id=str(number))[0], 409)
         self.assertEqual(fixture(rival, "cancel", id=str(number))[0], 409)
         self.assertEqual(fixture(rival, "confirm", id=str(number))[0], 200)
-        self.assertEqual(find(number)["result"], {"home": 3, "away": 1, "confirmed": True, "reportedBy": home})
+        result = find(number)["result"]
+        self.assertEqual((result["home"], result["away"], result["confirmed"], result["reportedBy"]), (3, 1, True, home))
 
         # Cancelling an agreed fixture cancels the same calendar event.
         fixture(rival, "propose", opponent=home, starts=at(30))
@@ -390,6 +391,122 @@ class Accounts(unittest.TestCase):
         self.assertIn("STATUS:CANCELLED", event)
         self.assertEqual(find(number)["status"], "cancelled")
         self.assertEqual(fixture(lead, "reschedule", id=str(number), starts=at(40))[0], 409)
+
+    def test_ladder(self):
+        accounts.setup()
+        service.accounts = accounts
+        service.registry = []
+        server = service.ThreadingHTTPServer(("127.0.0.1", 0), service.Directory)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.enterContext(patch.object(accounts, "invite", lambda messages: None))
+
+        def call(path, body=None, cookie=""):
+            conn = http.client.HTTPConnection(*server.server_address, timeout=5)
+            conn.request("GET" if body is None else "POST", "/v1/" + path,
+                         None if body is None else json.dumps(body),
+                         {"Content-Type": "application/json", "Cookie": cookie, "Origin": accounts.ORIGIN})
+            res = conn.getresponse()
+            result = res.status, json.loads(res.read() or b"{}")
+            conn.close()
+            return result
+
+        def clan():
+            tag = secrets.token_hex(2).upper()
+            email, token = secrets.token_hex(8) + "@example.com", secrets.token_urlsafe(32)
+            with accounts.db() as conn:
+                clan_id = conn.execute("INSERT INTO clans(name,tag) VALUES (%s,%s) RETURNING id", ("Ladder " + tag, tag)).fetchone()[0]
+                conn.execute("INSERT INTO players(email,password_hash,nickname) VALUES (%s,'unused',%s)", (email, "L_" + secrets.token_hex(6)))
+                conn.execute("INSERT INTO sessions(digest,email) VALUES (%s,%s)", (accounts.digest(token), email))
+                conn.execute("INSERT INTO clan_members(email,clan,role) VALUES (%s,%s,'leader')", (email, clan_id))
+            return tag, clan_id, accounts.COOKIE + "=" + token
+
+        def match(home, away, ranked=True, hours=-1):
+            with accounts.db() as conn:
+                return str(conn.execute("""
+                    INSERT INTO fixtures(uid,home,away,status,starts,ranked) VALUES (%s,%s,%s,'agreed',now()+make_interval(hours=>%s),%s)
+                    RETURNING id""", (secrets.token_hex(16), home[1], away[1], hours, ranked)).fetchone()[0])
+
+        def fixture(side, action, number, **fields):
+            return call("fixture", dict(action=action, id=number, **fields), side[2])[0]
+
+        def standings():
+            table = {entry["tag"]: entry for entry in call("ladder")[1]["ladder"]}
+            return {tag: (table[tag]["rating"], table[tag]["won"], table[tag]["drawn"], table[tag]["lost"]) for tag in tags}
+
+        def result(number):
+            entry, = [f for f in call("fixtures")[1]["fixtures"] if f["id"] == int(number)]
+            return entry["result"]
+
+        def age(number, hours):
+            with accounts.db() as conn:
+                conn.execute("UPDATE fixtures SET reported_at=now()-make_interval(hours=>%s) WHERE id=%s", (hours, int(number)))
+
+        a, b, c = clan(), clan(), clan()
+        tags = [a[0], b[0], c[0]]
+        self.assertEqual(call("ladder")[1]["initial"], 1500)
+        self.assertEqual(standings(), {a[0]: (1500, 0, 0, 0), b[0]: (1500, 0, 0, 0), c[0]: (1500, 0, 0, 0)})
+
+        # An undisputed report counts by itself after 72 hours, and then cannot be disputed.
+        first = match(b, a)
+        self.assertEqual(fixture(b, "report", first, home="1", away="0"), 200)
+        age(first, 71)
+        self.assertEqual(standings()[b[0]], (1500, 0, 0, 0))
+        age(first, 73)
+        self.assertEqual(standings(), {a[0]: (1484, 0, 0, 1), b[0]: (1516, 1, 0, 0), c[0]: (1500, 0, 0, 0)})
+        self.assertEqual(fixture(a, "report", first, home="0", away="1"), 409)
+        self.assertEqual(result(first)["ratingChange"], 16)
+
+        # Confirmation counts at once. The lower-rated winner gains more than 16 points.
+        second = match(a, b)
+        self.assertEqual(fixture(a, "report", second, home="2", away="1"), 200)
+        self.assertIsNone(result(second)["ratingChange"])
+        self.assertEqual(fixture(b, "confirm", second), 200)
+        self.assertEqual(standings()[a[0]], (1501, 1, 0, 1))
+        self.assertEqual(standings()[b[0]], (1499, 1, 0, 1))
+
+        # Friendlies never move ratings.
+        status, body = call("fixture", dict(action="propose", opponent=c[0], friendly="1",
+                                            starts=(datetime.now(timezone.utc) + timedelta(days=1)).isoformat()), a[2])
+        self.assertEqual(status, 200)
+        self.assertFalse(max(body["fixtures"], key=lambda f: f["id"])["ranked"])
+        friendly = match(a, c, ranked=False)
+        fixture(a, "report", friendly, home="3", away="0")
+        self.assertEqual(fixture(c, "confirm", friendly), 200)
+        self.assertEqual(standings()[a[0]], (1501, 1, 0, 1))
+        self.assertTrue(result(friendly)["confirmed"])
+        self.assertIsNone(result(friendly)["ratingChange"])
+
+        # Matching reports from both clans confirm a draw.
+        draw = match(b, c)
+        fixture(b, "report", draw, home="1", away="1")
+        self.assertEqual(fixture(c, "report", draw, home="1", away="1"), 200)
+        self.assertEqual(standings()[c[0]], (1500, 0, 1, 0))
+        self.assertTrue(result(draw)["confirmed"])
+
+        # A conflicting report disputes the result, which never counts by itself.
+        disputed = match(a, c)
+        fixture(a, "report", disputed, home="5", away="0")
+        self.assertEqual(fixture(c, "report", disputed, home="0", away="5"), 200)
+        age(disputed, 96)
+        self.assertEqual(result(disputed)["disputed"], True)
+        self.assertEqual(standings()[c[0]], (1500, 0, 1, 0))
+        self.assertEqual(fixture(c, "confirm", disputed), 409)
+        self.assertEqual(fixture(a, "confirm", disputed), 200)
+        self.assertEqual(standings()[a[0]], (1485, 1, 0, 2))
+        self.assertEqual(standings()[c[0]], (1516, 1, 1, 0))
+
+        # A forfeit is a ranked loss without a score, even before the start time.
+        forfeit = match(c, b, hours=24)
+        self.assertEqual(fixture(c, "forfeit", forfeit), 200)
+        self.assertEqual(fixture(c, "forfeit", forfeit), 409)
+        self.assertEqual(fixture(b, "report", forfeit, home="0", away="3"), 409)
+        self.assertEqual(result(forfeit)["forfeitBy"], c[0])
+        self.assertEqual(result(forfeit)["ratingChange"], -17)
+        ladder = standings()
+        self.assertEqual(ladder, {a[0]: (1485, 1, 0, 2), b[0]: (1516, 2, 1, 1), c[0]: (1499, 1, 1, 1)})
+        self.assertEqual([e["tag"] for e in call("ladder")[1]["ladder"] if e["tag"] in tags], [b[0], c[0], a[0]])
 
     def test_compiled_version_heartbeat(self):
         token = secrets.token_hex(32)

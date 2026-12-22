@@ -277,6 +277,7 @@ function showClan(me) {
   renderClans();
   renderOpponents();
   renderFixtures();
+  renderLadder();
 }
 
 async function clanAction(body, button) {
@@ -392,6 +393,7 @@ async function fixtureAction(body, button) {
     if (version !== sessionVersion) return;
     fixtureStatus.textContent = '';
     renderFixtures();
+    loadLadder();
     return true;
   } catch (error) {
     if (version === sessionVersion) fixtureStatus.textContent = error.message;
@@ -427,6 +429,10 @@ function renderFixtures() {
     card.className = ours ? 'fixture own' : 'fixture';
     const title = document.createElement('h4');
     title.textContent = fixture.home.name + ' [' + fixture.home.tag + '] vs ' + fixture.away.name + ' [' + fixture.away.tag + ']';
+    const kind = document.createElement('span');
+    kind.className = 'kind';
+    kind.textContent = fixture.ranked ? 'Ranked' : 'Friendly';
+    title.append(kind);
     const when = document.createElement('div');
     when.className = fixture.status === 'agreed' ? 'when' : 'when open';
     when.textContent = statuses[fixture.status] + (fixture.starts ? ' · ' + localTime(fixture.starts) : '');
@@ -439,8 +445,13 @@ function renderFixtures() {
     if (fixture.proposed) note('[' + fixture.proposedBy + '] proposes ' + localTime(fixture.proposed) + '.');
     const result = fixture.result;
     if (result) {
-      note('Result ' + fixture.home.tag + ' ' + result.home + ' – ' + result.away + ' ' + fixture.away.tag +
-        (result.confirmed ? ' · confirmed by both clans' : ' · reported by [' + result.reportedBy + '], awaiting confirmation'));
+      const change = result.ratingChange;
+      const signed = value => (value > 0 ? '+' : value < 0 ? '−' : '±') + Math.abs(value);
+      note((result.forfeitBy ? '[' + result.forfeitBy + '] forfeited' :
+        'Result ' + fixture.home.tag + ' ' + result.home + ' – ' + result.away + ' ' + fixture.away.tag) +
+        (result.confirmed ? ' · counted' : result.disputed ? ' · disputed, latest report by [' + result.reportedBy + ']' :
+          ' · reported by [' + result.reportedBy + '], awaiting confirmation') +
+        (change == null ? '' : ' · ' + fixture.home.tag + ' ' + signed(change) + ', ' + fixture.away.tag + ' ' + signed(-change)));
     }
     if (!manage) return card;
     const id = String(fixture.id);
@@ -462,7 +473,11 @@ function renderFixtures() {
       actions.append(input, move, fixtureButton('Cancel match', {action: 'cancel', id},
         'Cancel this match? Both clans receive a calendar cancellation if it was agreed.'));
     }
-    card.append(actions);
+    if (fixture.status === 'agreed' && !result?.confirmed) {
+      actions.append(fixtureButton('Forfeit', {action: 'forfeit', id},
+        'Forfeit this match? It counts as a loss for your clan' + (fixture.ranked ? ' and changes both ratings.' : '.')));
+    }
+    if (actions.childElementCount) card.append(actions);
     const started = fixture.status === 'agreed' && new Date(fixture.starts) <= new Date();
     if (started && !result?.confirmed) {
       const scores = document.createElement('div');
@@ -508,12 +523,43 @@ fixturePropose.onsubmit = async event => {
   event.preventDefault();
   const fields = fixturePropose.elements;
   if (await fixtureAction({action: 'propose', opponent: fields.opponent.value,
-    starts: new Date(fields.starts.value).toISOString()}, fixturePropose.querySelector('button'))) {
+    starts: new Date(fields.starts.value).toISOString(), friendly: fields.friendly.checked ? '1' : '0'}, fixturePropose.querySelector('button'))) {
     fixturePropose.reset();
     renderOpponents();
   }
 };
 loadFixtures();
+
+const ladderRows = document.querySelector('#ladder tbody');
+let ladder = [];
+
+function renderLadder() {
+  ladderRows.replaceChildren(...ladder.map((entry, index) => {
+    const row = document.createElement('tr');
+    if (entry.tag === myClan?.tag) row.className = 'own';
+    const cell = value => {
+      const td = document.createElement('td');
+      td.append(value);
+      return td;
+    };
+    const tag = document.createElement('span');
+    tag.className = 'tag';
+    tag.textContent = '[' + entry.tag + ']';
+    const name = cell(entry.name);
+    name.append(tag);
+    row.append(cell(String(index + 1)), name, cell(String(entry.rating)), cell(String(entry.played)),
+      cell(entry.won + '–' + entry.drawn + '–' + entry.lost));
+    return row;
+  }));
+}
+
+async function loadLadder() {
+  try {
+    ladder = (await accountRequest('ladder')).ladder;
+    renderLadder();
+  } catch {}
+}
+loadLadder();
 
 clanCreate.onsubmit = async event => {
   event.preventDefault();

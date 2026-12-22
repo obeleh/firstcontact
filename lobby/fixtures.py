@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 
 import clans
+import ladder
 
 SCHEMA = """
     CREATE TABLE IF NOT EXISTS fixtures(
@@ -17,13 +18,19 @@ SCHEMA = """
         home_score integer, away_score integer, reported_by bigint,
         confirmed boolean NOT NULL DEFAULT false,
         created timestamptz NOT NULL DEFAULT now());
+    ALTER TABLE fixtures ADD COLUMN IF NOT EXISTS ranked boolean NOT NULL DEFAULT true;
+    ALTER TABLE fixtures ADD COLUMN IF NOT EXISTS disputed boolean NOT NULL DEFAULT false;
+    ALTER TABLE fixtures ADD COLUMN IF NOT EXISTS reported_at timestamptz;
+    ALTER TABLE fixtures ADD COLUMN IF NOT EXISTS confirmed_at timestamptz;
+    ALTER TABLE fixtures ADD COLUMN IF NOT EXISTS forfeit_by bigint;
 """
 HORIZON = timedelta(days=90)
 LENGTH = timedelta(hours=1)
-COLUMNS = """f.id, f.status, f.starts, f.pending, f.home_score, f.away_score, f.confirmed,
-    h.name, h.tag, a.name, a.tag, p.tag, r.tag"""
+COLUMNS = f"""f.id, f.status, f.starts, f.pending, f.home_score, f.away_score, {ladder.COUNTED},
+    h.name, h.tag, a.name, a.tag, p.tag, r.tag, f.ranked, f.disputed, x.tag"""
 JOINS = """fixtures f JOIN clans h ON h.id=f.home JOIN clans a ON a.id=f.away
-    LEFT JOIN clans p ON p.id=f.pending_by LEFT JOIN clans r ON r.id=f.reported_by"""
+    LEFT JOIN clans p ON p.id=f.pending_by LEFT JOIN clans r ON r.id=f.reported_by
+    LEFT JOIN clans x ON x.id=f.forfeit_by"""
 
 
 def stamp(value):
@@ -33,14 +40,17 @@ def stamp(value):
 def listing(conn):
     rows = conn.execute(f"""
         SELECT {COLUMNS} FROM {JOINS}
-        WHERE coalesce(f.starts, f.pending, f.created) > now()-interval '30 days' OR (f.status='agreed' AND NOT f.confirmed)
+        WHERE coalesce(f.starts, f.pending, f.created) > now()-interval '30 days'
+          OR (f.status='agreed' AND NOT {ladder.COUNTED})
         ORDER BY coalesce(f.starts, f.pending, f.created) LIMIT 200
     """).fetchall()
+    changes = ladder.replay(conn)[2]
     return [{"id": row[0], "status": row[1], "starts": stamp(row[2]), "proposed": stamp(row[3]),
              "home": {"name": row[7], "tag": row[8]}, "away": {"name": row[9], "tag": row[10]},
-             "proposedBy": row[11],
-             "result": None if row[4] is None else {
-                 "home": row[4], "away": row[5], "confirmed": row[6], "reportedBy": row[12]}}
+             "proposedBy": row[11], "ranked": row[13],
+             "result": None if row[4] is None and row[15] is None else {
+                 "home": row[4], "away": row[5], "confirmed": row[6], "reportedBy": row[12],
+                 "disputed": row[14], "forfeitBy": row[15], "ratingChange": changes.get(row[0])}}
             for row in rows]
 
 
@@ -111,16 +121,18 @@ def act(conn, email, data, allowed):
         if not allowed(conn, "fixture:"+email, 20, 3600):
             return 429, {"error": "Twenty proposals per hour. Try later."}, []
         conn.execute("""
-            INSERT INTO fixtures(uid,home,away,status,pending,pending_by) VALUES (%s,%s,%s,'proposed',%s,%s)
-        """, (secrets.token_hex(16), mine, opponent[0], when, mine))
+            INSERT INTO fixtures(uid,home,away,status,pending,pending_by,ranked)
+            VALUES (%s,%s,%s,'proposed',%s,%s,%s)
+        """, (secrets.token_hex(16), mine, opponent[0], when, mine, data.get("friendly") != "1"))
         return 200, {"fixtures": listing(conn)}, []
-    row = conn.execute("""
-        SELECT id, home, away, status, starts, pending, pending_by, reported_by, confirmed FROM fixtures
-        WHERE id=%s AND %s IN (home, away) FOR UPDATE
+    row = conn.execute(f"""
+        SELECT f.id, f.status, f.starts, f.pending, f.pending_by, f.reported_by, {ladder.COUNTED},
+          f.home_score, f.away_score FROM fixtures f
+        WHERE f.id=%s AND %s IN (f.home, f.away) FOR UPDATE
     """, (int(data["id"]), mine)).fetchone()
     if not row:
         return 404, {"error": "That fixture does not involve your clan."}, []
-    fixture, home, away, status, starts, pending, pending_by, reported_by, confirmed = row
+    fixture, status, starts, pending, pending_by, reported_by, confirmed, *reported = row
     messages = []
     if status not in ("proposed", "agreed"):
         return 409, {"error": "That fixture is closed."}, []
@@ -164,14 +176,26 @@ def act(conn, email, data, allowed):
         scores = int(data["home"]), int(data["away"])
         if not all(0 <= score <= 999 for score in scores):
             return 400, {"error": "Scores must be 0 to 999."}, []
-        conn.execute("""
-            UPDATE fixtures SET home_score=%s, away_score=%s, reported_by=%s, pending=NULL, pending_by=NULL
-            WHERE id=%s
-        """, (*scores, mine, fixture))
+        if reported_by and reported_by != mine and list(scores) == reported:
+            conn.execute("UPDATE fixtures SET confirmed=true, confirmed_at=now(), disputed=false WHERE id=%s", (fixture,))
+        else:
+            # A different score from the other clan disputes the report until one side confirms.
+            conn.execute("""
+                UPDATE fixtures SET home_score=%s, away_score=%s, reported_by=%s, reported_at=now(),
+                  disputed=disputed OR (reported_by IS NOT NULL AND reported_by<>%s),
+                  pending=NULL, pending_by=NULL WHERE id=%s
+            """, (*scores, mine, mine, fixture))
     elif action == "confirm":
         if confirmed or not reported_by or reported_by == mine:
             return 409, {"error": "Only the other clan can confirm a reported score."}, []
-        conn.execute("UPDATE fixtures SET confirmed=true WHERE id=%s", (fixture,))
+        conn.execute("UPDATE fixtures SET confirmed=true, confirmed_at=now(), disputed=false WHERE id=%s", (fixture,))
+    elif action == "forfeit":
+        if status != "agreed" or confirmed:
+            return 409, {"error": "Only an agreed match without a counted result can be forfeited."}, []
+        conn.execute("""
+            UPDATE fixtures SET forfeit_by=%s, confirmed=true, confirmed_at=now(), disputed=false,
+              home_score=NULL, away_score=NULL, reported_by=NULL, pending=NULL, pending_by=NULL WHERE id=%s
+        """, (mine, fixture))
     else:
         return 400, {"error": "Unknown fixture action."}, []
     return 200, {"fixtures": listing(conn)}, messages
