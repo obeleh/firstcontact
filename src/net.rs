@@ -1219,12 +1219,13 @@ mod prediction {
                         continue;
                     }
                     self.last_event = event.id;
-                    if let Some(h) = &mut event.shot.hit {
+                    for h in [&mut event.shot.hit, &mut event.shot.entry]
+                        .into_iter()
+                        .flatten()
+                    {
                         h.name = map
-                            .0
-                            .get(h.surface)
-                            .ok_or_else(|| io::Error::other("range version mismatch"))?
-                            .name;
+                            .surface_name(h.surface)
+                            .ok_or_else(|| io::Error::other("range version mismatch"))?;
                     }
                     if event.shooter == self.id {
                         self.confirmation = self
@@ -1617,15 +1618,15 @@ mod tests {
 
     #[test]
     fn welcome_wire_carries_protocol_tag_and_revision() {
-        // Guards the FC09 handshake: the first bytes must identify the
+        // Guards the FC10 handshake: the first bytes must identify the
         // protocol, and the Welcome payload must round-trip the slot and
         // the 32-byte map revision so the client can validate before gameplay.
         let revision = [0xABu8; 32];
         let encoded =
             transport::encode(&transport::Reply::Welcome(Level::Embassy, 3, revision)).unwrap();
         assert!(
-            encoded.starts_with(b"FC09"),
-            "expected FC09 tag, got {:?}",
+            encoded.starts_with(b"FC10"),
+            "expected FC10 tag, got {:?}",
             &encoded[..4.min(encoded.len())]
         );
         match transport::decode::<transport::Reply>(&encoded).unwrap() {
@@ -1640,9 +1641,9 @@ mod tests {
 
     #[test]
     fn decoding_rejects_prior_protocol_tags() {
-        // A client speaking FC08 (or any other tag) must not be silently
+        // A client speaking FC09 (or any other tag) must not be silently
         // accepted — it would bypass the revision handshake entirely.
-        let mut legacy = b"FC08".to_vec();
+        let mut legacy = b"FC09".to_vec();
         legacy.extend_from_slice(&[0; 8]);
         assert!(transport::decode::<transport::Reply>(&legacy).is_err());
     }

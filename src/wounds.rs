@@ -274,6 +274,7 @@ mod tests {
             end: Vec3::NEG_Z * 10.,
             muzzle: Vec3::NEG_Z * 0.8,
             hit: None,
+            entry: None,
         };
         queue.record_confirmed_strike(Some(2), &miss, 1.0);
         assert!(queue.pending.is_empty());
@@ -292,6 +293,7 @@ mod tests {
             end: vec3(0., 1.2, -10.),
             muzzle: vec3(0., 1.2, -0.8),
             hit: None,
+            entry: None,
         };
         queue.record_confirmed_strike(Some(2), &hit, 1.0);
         assert_eq!(queue.pending.len(), 1);

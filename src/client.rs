@@ -1062,7 +1062,22 @@ fn simulate(
                 c.sounds.push(sound);
             }
         }
-        if let Some(h) = shot.hit {
+        // Cover the bullet passed through is marked and heard as well.
+        if let Some(h) = shot.entry {
+            let pierced = Shot {
+                hit: Some(h),
+                strike: None,
+                ..shot
+            };
+            if let Some(mut sound) = impact_sound(&pierced, p.eye(), now, c.impact_index) {
+                if map.3 == Level::Embassy {
+                    sound.volume *= 0.72;
+                }
+                c.impact_index = c.impact_index.wrapping_add(1);
+                c.sounds.push(sound);
+            }
+        }
+        for h in shot.entry.into_iter().chain(shot.hit) {
             if c.marks.len() >= 100 {
                 c.marks.pop_front();
             }

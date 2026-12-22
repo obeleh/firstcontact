@@ -1,4 +1,4 @@
-use crate::sim::{Player, Range, Shot};
+use crate::sim::{Hit, Player, Range, Shot};
 use avian3d::prelude::Collider;
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -83,6 +83,13 @@ impl Default for Health {
 impl Health {
     pub fn wound(&mut self, region: Region, right: bool) {
         self.damage(region, right, region.damage());
+    }
+    /// A wound from a bullet that kept only `energy` of its muzzle energy.
+    pub fn wound_with(&mut self, region: Region, right: bool, energy: f32) {
+        let amount = (region.damage() as f32 * energy.clamp(0., 1.))
+            .round()
+            .max(1.);
+        self.damage(region, right, amount as u8);
     }
     pub fn land(&mut self, drop_m: f32, right: bool) {
         if drop_m < 2. {
@@ -358,6 +365,43 @@ pub const MUZZLE_SPEED: f32 = 850.;
 pub const ZERO_RANGE: f32 = 100.;
 const FLIGHT_RANGE: f32 = 250.;
 const GRAVITY: f32 = 9.81;
+/// A bullet with less of its muzzle energy than this is spent.
+const SPENT: f32 = 0.03;
+
+/// Depth of a material a bullet can pass through at full muzzle energy. The
+/// depth falls in proportion to the energy left. Ground and berms stop it.
+fn penetration(surface: &str) -> f32 {
+    match surface {
+        "glass" => 0.6,
+        "wood" | "post" | "timber" | "beam" | "gable" | "ridge" | "threshold" | "step"
+        | "crawlspace" | "siding" | "trunk" => 0.35,
+        "stone" | "brick" | "wall" | "lintel" | "roof" => 0.08,
+        "metal" | "board" | "moving plate" | "rail" | "rail support" => 0.012,
+        "ground" | "asphalt" | "backstop" => 0.,
+        _ => 0.05,
+    }
+}
+
+/// Where a bullet with `energy` leaves the solid it entered at `h`, and the
+/// share of that energy it keeps. None if it stops inside.
+fn pierce(map: &Range, h: &Hit, ray: Vec3, energy: f32) -> Option<(Vec3, f32)> {
+    let s = map.0.get(h.surface)?;
+    let depth = penetration(h.name) * energy;
+    if depth <= 0. {
+        return None;
+    }
+    // Look back from the deepest reachable point for the far face.
+    let far = h.point + ray * depth;
+    let (back, _) =
+        s.collider
+            .cast_ray(s.pose.translation, s.pose.rotation, far, -ray, depth, true)?;
+    if back <= 0. {
+        return None;
+    }
+    let exit = far - ray * back;
+    let kept = 1. - exit.distance(h.point) / depth;
+    (kept * energy > SPENT).then_some((exit, kept))
+}
 
 /// Fall below the bore line after flying `distance` metres.
 pub fn bullet_drop(distance: f32) -> f32 {
@@ -374,6 +418,8 @@ pub struct Flight {
     velocity: Vec3,
     travelled: f32,
     in_barrel: bool,
+    /// Share of the muzzle energy left after the surfaces passed so far.
+    energy: f32,
 }
 
 fn dummies(map: &mut Range) -> impl Iterator<Item = (Option<u64>, Body, &mut Health)> {
@@ -423,39 +469,67 @@ pub fn launch(map: &Range, mut shot: Shot, bodies: impl Iterator<Item = Body>) -
         velocity: direction * MUZZLE_SPEED,
         travelled: 0.,
         in_barrel: true,
+        energy: 1.,
     }
 }
 
 /// Advances a bullet by `dt`. The first call also checks the barrel, from the
 /// eye to the muzzle. Returns the victim, if any, once the bullet lands. The
-/// path stops at the first solid and only one body can take damage.
+/// bullet passes through surfaces it can pierce, losing energy and damage.
+/// Only one body can take damage.
 pub fn fly<'a>(
     map: &'a mut Range,
     flight: &mut Flight,
     players: impl Iterator<Item = (u64, Body, &'a mut Health)>,
     dt: f32,
 ) -> Option<Option<u64>> {
-    let barrel =
-        std::mem::take(&mut flight.in_barrel).then_some((flight.shot.eye, flight.shot.muzzle));
+    let barrel = std::mem::take(&mut flight.in_barrel).then(|| {
+        let (eye, muzzle) = (flight.shot.eye, flight.shot.muzzle);
+        // Reach just past the muzzle so a blocked barrel finds its obstruction.
+        let ray = (muzzle - eye).normalize_or_zero();
+        (eye, ray, eye.distance(muzzle) + 0.01, false)
+    });
     let velocity = flight.velocity - Vec3::Y * GRAVITY * dt;
     let next = flight.position + (flight.velocity + velocity) * 0.5 * dt;
-    let path = barrel.into_iter().chain([(flight.position, next)]);
-    // The first solid along the path ends it; bodies are only checked up to there.
-    let mut segments = vec![];
-    let mut solid = None;
-    for (start, stop) in path {
-        let length = start.distance(stop);
-        if length < 0.0001 {
-            continue;
-        }
-        let ray = (stop - start) / length;
-        match map.ray(start, ray, length) {
-            Some(h) => {
-                segments.push((start, ray, start.distance(h.point)));
-                solid = Some(h);
+    let step = next - flight.position;
+    let flight_path = (
+        flight.position,
+        step.normalize_or_zero(),
+        step.length(),
+        true,
+    );
+    // Clear stretches of the path with the energy along each. The first
+    // surface the bullet cannot pass through ends it.
+    let mut stretches = vec![];
+    let mut stop = None;
+    let mut end = next;
+    let mut travelled = 0.;
+    let mut slow = 1.;
+    'path: for (mut start, ray, mut length, can_pierce) in barrel.into_iter().chain([flight_path]) {
+        while length > 0.0001 {
+            let Some(h) = map.ray(start, ray, length) else {
+                stretches.push((start, ray, length, flight.energy));
+                travelled += length;
                 break;
-            }
-            None => segments.push((start, ray, length)),
+            };
+            let reach = start.distance(h.point);
+            stretches.push((start, ray, reach, flight.energy));
+            travelled += reach;
+            let pierced = can_pierce
+                .then(|| pierce(map, &h, ray, flight.energy))
+                .flatten();
+            let Some((exit, kept)) = pierced else {
+                stop = Some(h);
+                break 'path;
+            };
+            flight.shot.entry.get_or_insert(h);
+            flight.energy *= kept;
+            slow *= kept.sqrt();
+            // The rest of this tick's travel slows with the bullet.
+            length = (length - start.distance(exit)) * kept.sqrt();
+            travelled += exit.distance(h.point);
+            start = exit + ray * 0.001;
+            end = start + ray * length;
         }
     }
     let bodies: Vec<_> = players
@@ -464,22 +538,22 @@ pub fn fly<'a>(
         .filter(|(_, _, h)| h.hp > 0)
         .collect();
     let mut nearest = None;
-    for (start, ray, length) in segments {
+    for (start, ray, length, energy) in stretches {
         let mut best = length;
         for (i, (_, body, _)) in bodies.iter().enumerate() {
             if let Some((d, region, right)) = body.cast(start, ray, best) {
                 best = d;
-                nearest = Some((i, region, right, start + ray * d));
+                nearest = Some((i, region, right, start + ray * d, energy));
             }
         }
         if nearest.is_some() {
             break;
         }
     }
-    if let Some((i, region, right, point)) = nearest {
+    if let Some((i, region, right, point, energy)) = nearest {
         let (id, _, health) = bodies.into_iter().nth(i).unwrap();
         let previous = health.hp;
-        health.wound(region, right);
+        health.wound_with(region, right, energy);
         flight.shot.hit = None;
         flight.shot.end = point;
         flight.shot.strike = Some(Strike {
@@ -490,16 +564,16 @@ pub fn fly<'a>(
         });
         return Some(id);
     }
-    if let Some(h) = solid {
+    if let Some(h) = stop {
         flight.shot.hit = Some(h);
         flight.shot.end = h.point;
         return Some(None);
     }
-    flight.travelled += flight.position.distance(next);
-    flight.position = next;
-    flight.velocity = velocity;
+    flight.travelled += travelled;
+    flight.position = end;
+    flight.velocity = velocity * slow;
     if flight.travelled >= FLIGHT_RANGE {
-        flight.shot.end = next;
+        flight.shot.end = end;
         return Some(None);
     }
     None
@@ -600,6 +674,68 @@ mod tests {
             };
             assert!((ticks as f32 * dt - expected).abs() < 2. * dt, "{ticks}");
         }
+    }
+    /// Fires straight down -Z at a standing player 20 m away behind the
+    /// given panels and returns the chest damage, if the bullet got through.
+    fn through(panels: &[(&'static str, f32, f32)]) -> (Option<u8>, Shot) {
+        let mut map = Range::default();
+        for (i, &(name, thickness, yaw)) in panels.iter().enumerate() {
+            map.block(
+                name,
+                vec3(0., 1., -8. - i as f32),
+                vec3(3., 3., thickness),
+                0,
+            );
+            map.0.last_mut().unwrap().pose.rotation = Quat::from_rotation_y(yaw);
+        }
+        let mut target = Player {
+            feet: vec3(0., 0., -20.),
+            ..default()
+        };
+        let eye = vec3(0., 1.35, 0.);
+        let mut shot = map.shoot(eye, Quat::IDENTITY, MUZZLE);
+        // Aim at the target, not the panel in front of it.
+        shot.aim = eye + Vec3::NEG_Z * 20.;
+        let body = Body::player(&target);
+        let victim = resolve(
+            &mut map,
+            &mut shot,
+            [(9, body, &mut target.health)].into_iter(),
+        );
+        (victim.map(|_| shot.strike.unwrap().damage), shot)
+    }
+    #[test]
+    fn panels_stop_or_slow_bullets_by_material_and_thickness() {
+        // Nothing in the way: full chest damage.
+        assert_eq!(through(&[]).0, Some(85));
+        // Thin wood lets the bullet through with less damage; thick wood stops it.
+        let (thin, shot) = through(&[("wood", 0.02, 0.)]);
+        assert!(thin.is_some_and(|d| d < 85 && d > 70), "{thin:?}");
+        assert_eq!(shot.entry.map(|h| h.name), Some("wood"));
+        let (thick, shot) = through(&[("wood", 0.5, 0.)]);
+        assert_eq!(thick, None);
+        assert_eq!(shot.hit.map(|h| h.name), Some("wood"));
+        // A sheet of metal passes; a plate of it stops the bullet.
+        assert!(through(&[("metal", 0.004, 0.)]).0.is_some());
+        assert_eq!(through(&[("metal", 0.02, 0.)]).0, None);
+        // Brick stops what the same thickness of wood would let through.
+        assert!(through(&[("wood", 0.15, 0.)]).0.is_some());
+        assert_eq!(through(&[("brick", 0.15, 0.)]).0, None);
+    }
+    #[test]
+    fn angled_and_layered_cover_costs_more_energy() {
+        let (square, _) = through(&[("wood", 0.2, 0.)]);
+        assert!(square.is_some());
+        // At 60 degrees the path through the same panel doubles.
+        assert_eq!(through(&[("wood", 0.2, 1.05)]).0, None);
+        // Each layer takes what the previous ones left.
+        let (one, _) = through(&[("wood", 0.15, 0.)]);
+        let (two, _) = through(&[("wood", 0.15, 0.), ("wood", 0.15, 0.)]);
+        assert!(two.unwrap() < one.unwrap(), "{one:?} {two:?}");
+        assert_eq!(
+            through(&[("wood", 0.15, 0.), ("wood", 0.15, 0.), ("wood", 0.15, 0.)]).0,
+            None
+        );
     }
     #[test]
     fn station_headshots_and_reset() {

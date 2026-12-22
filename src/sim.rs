@@ -142,6 +142,15 @@ impl Range {
         plate.pose.translation.x = Self::plate_x(seconds);
         plate.pose.translation
     }
+    /// The name of a hit's surface. Terrain and the collision mesh follow the solids.
+    pub fn surface_name(&self, surface: usize) -> Option<&'static str> {
+        match surface.checked_sub(self.0.len()) {
+            None => Some(self.0[surface].name),
+            Some(0) => self.5.terrain.as_ref().map(|_| "ground"),
+            Some(1) => self.5.collision_trimesh.as_ref().map(|_| "stone"),
+            Some(_) => None,
+        }
+    }
     pub fn ray(&self, origin: Vec3, dir: Vec3, limit: f32) -> Option<Hit> {
         let mut hit = Self::ray_solids(&self.0, origin, dir, limit);
         if let Some(terrain) = &self.5.terrain {
@@ -161,7 +170,7 @@ impl Range {
                 trimesh.cast_ray(Vec3::ZERO, Quat::IDENTITY, origin, dir, max_dist, true)
             {
                 hit = Some(Hit {
-                    surface: self.0.len(),
+                    surface: self.0.len() + 1,
                     name: "stone",
                     point: origin + dir * distance,
                     normal,
@@ -263,6 +272,7 @@ impl Range {
             aim,
             muzzle: obstruction.map_or(muzzle, |h| h.point),
             hit,
+            entry: None,
         }
     }
     pub(crate) fn overlaps(&self, feet: Vec3, height: f32) -> bool {
@@ -316,6 +326,8 @@ pub struct Shot {
     pub end: Vec3,
     pub muzzle: Vec3,
     pub hit: Option<Hit>,
+    /// The first surface the bullet passed through, if any.
+    pub entry: Option<Hit>,
 }
 #[derive(Resource, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Player {
