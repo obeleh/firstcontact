@@ -1,0 +1,422 @@
+use crate::sim::*;
+use bevy::prelude::*;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::{
+    io::{self, Read, Write},
+    net::{TcpListener, TcpStream},
+    time::{Duration, Instant},
+};
+
+pub const DT: f32 = 1. / 64.;
+const TICK: Duration = Duration::from_nanos(15_625_000);
+const LIMIT: usize = 256 * 1024;
+
+// TCP preserves input order and delivers every shot once per connection.
+// Keep partial frames across ticks. Drop stalled peers instead of blocking the range.
+struct Wire {
+    socket: TcpStream,
+    input: Vec<u8>,
+    output: Vec<u8>,
+    last_read: Instant,
+}
+impl Wire {
+    fn new(socket: TcpStream) -> io::Result<Self> {
+        socket.set_nonblocking(true)?;
+        socket.set_nodelay(true)?;
+        Ok(Self {
+            socket,
+            input: vec![],
+            output: vec![],
+            last_read: Instant::now(),
+        })
+    }
+    fn receive<T: DeserializeOwned>(&mut self, max: usize) -> io::Result<Option<T>> {
+        let mut buf = [0; 8192];
+        loop {
+            if let Some(end) = self.input.iter().position(|b| *b == b'\n') {
+                if end > max {
+                    return Err(io::Error::other("oversize message"));
+                }
+                let item = serde_json::from_slice(&self.input[..end])?;
+                self.input.drain(..=end);
+                return Ok(Some(item));
+            }
+            if self.input.len() > max || self.last_read.elapsed() > Duration::from_secs(8) {
+                return Err(io::Error::other("invalid or stalled connection"));
+            }
+            match self.socket.read(&mut buf) {
+                Ok(0) => return Err(io::Error::other("disconnected")),
+                Ok(n) => {
+                    self.input.extend_from_slice(&buf[..n]);
+                    self.last_read = Instant::now();
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(None),
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    fn send(&mut self, item: &impl Serialize) -> io::Result<()> {
+        serde_json::to_writer(&mut self.output, item)?;
+        self.output.push(b'\n');
+        if self.output.len() > LIMIT {
+            return Err(io::Error::other("send backlog"));
+        }
+        while !self.output.is_empty() {
+            match self.socket.write(&self.output) {
+                Ok(0) => return Err(io::Error::other("closed socket")),
+                Ok(n) => {
+                    self.output.drain(..n);
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct Input {
+    pub seq: u64,
+    pub movement: Vec2,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub duck: bool,
+    pub prone: bool,
+    pub jog: bool,
+    pub aim: bool,
+    pub fire: bool,
+    pub reload: bool,
+    pub calibration: bool,
+}
+impl Input {
+    pub fn apply(self, p: &mut Player, map: &Range) -> Option<Shot> {
+        p.yaw = self.yaw;
+        p.pitch = self.pitch.clamp(-1.47, 1.47);
+        p.prone = self.prone;
+        p.jog = self.jog;
+        if self.calibration {
+            p.recoil = 0.;
+            p.kick = 0.;
+        }
+        p.calibration = self.calibration;
+        let zoom = if self.aim && p.reload <= 0. { 1. } else { 0. };
+        p.ads += (zoom - p.ads).clamp(-DT * 6., DT * 6.);
+        p.walk(map, self.movement, self.duck, DT);
+        p.tick(map, self.fire, self.reload, DT)
+    }
+}
+#[derive(Serialize, Deserialize, Clone, Copy)]
+pub struct Event {
+    pub id: u64,
+    pub shooter: u64,
+    pub seq: u64,
+    pub shot: Shot,
+}
+#[derive(Serialize, Deserialize, Clone, Copy)]
+pub struct Pose {
+    pub id: u64,
+    pub feet: Vec3,
+    pub height: f32,
+    pub yaw: f32,
+}
+#[derive(Serialize, Deserialize)]
+struct Snapshot {
+    tick: u64,
+    id: u64,
+    ack: u64,
+    player: Player,
+    others: Vec<Pose>,
+    events: Vec<Event>,
+}
+struct Peer {
+    wire: Wire,
+    id: u64,
+    slot: usize,
+    ack: u64,
+    player: Player,
+    held: Input,
+    idle_ticks: u16,
+}
+impl Peer {
+    fn step(&mut self, map: &Range) -> io::Result<Option<Shot>> {
+        self.idle_ticks = self.idle_ticks.saturating_add(1);
+        // Coalesce stale movement after a stall. Stop at each trigger or
+        // reload edge so only one action can consume a server tick.
+        for _ in 0..32 {
+            let Some(cmd) = self.wire.receive::<Input>(1024)? else {
+                break;
+            };
+            self.idle_ticks = 0;
+            if cmd.seq != self.ack + 1
+                || !cmd.movement.is_finite()
+                || cmd.movement.length_squared() > 2.01
+                || !cmd.yaw.is_finite()
+                || !cmd.pitch.is_finite()
+            {
+                return Err(io::Error::other("invalid input"));
+            }
+            self.ack = cmd.seq;
+            self.held = cmd;
+            if cmd.fire || cmd.reload {
+                break;
+            }
+        }
+        if self.idle_ticks > 2 {
+            self.held.movement = Vec2::ZERO;
+        }
+        let shot = self.held.apply(&mut self.player, map);
+        self.held.fire = false;
+        self.held.reload = false;
+        Ok(shot)
+    }
+}
+pub fn serve(address: &str) -> io::Result<()> {
+    let listener = TcpListener::bind(address)?;
+    listener.set_nonblocking(true)?;
+    let mut map = Range::layout();
+    let mut peers = Vec::<Peer>::new();
+    let mut waiting = None;
+    let mut next = Instant::now();
+    let (mut tick, mut id, mut shot_id) = (0u64, 0u64, 0u64);
+    println!("Range server listening on {}", listener.local_addr()?);
+    loop {
+        std::thread::sleep(next.saturating_duration_since(Instant::now()));
+        next += TICK;
+        if next + TICK * 4 < Instant::now() {
+            next = Instant::now() + TICK;
+        }
+        tick += 1;
+        map.move_plate(tick as f32 * DT);
+        let mut events = vec![];
+        peers.retain_mut(|peer| match peer.step(&map) {
+            Ok(shot) => {
+                if let Some(shot) = shot {
+                    shot_id += 1;
+                    println!(
+                        "shot {shot_id} player {} seq {} ammo {} hit {:?}",
+                        peer.id, peer.ack, peer.player.ammo, shot.hit
+                    );
+                    events.push(Event {
+                        id: shot_id,
+                        shooter: peer.id,
+                        seq: peer.ack,
+                        shot,
+                    });
+                }
+                true
+            }
+            Err(e) => {
+                println!("leave {} {e}", peer.id);
+                false
+            }
+        });
+        let poses: Vec<_> = peers
+            .iter()
+            .map(|p| Pose {
+                id: p.id,
+                feet: p.player.feet,
+                height: p.player.height,
+                yaw: p.player.yaw,
+            })
+            .collect();
+        peers.retain_mut(|p| {
+            let state = Snapshot {
+                tick,
+                id: p.id,
+                ack: p.ack,
+                player: p.player.clone(),
+                others: poses.iter().copied().filter(|v| v.id != p.id).collect(),
+                events: events.clone(),
+            };
+            p.wire.send(&state).is_ok()
+        });
+        // Let a retiring connection release its slot before admitting its replacement.
+        if waiting.is_none() {
+            if let Ok((socket, _)) = listener.accept() {
+                waiting = Some((socket, tick));
+            }
+        }
+        if let Some((socket, arrived)) = waiting.take() {
+            if let Some(slot) = (0..4).find(|s| !peers.iter().any(|p| p.slot == *s)) {
+                id += 1;
+                let player = Player {
+                    feet: Vec3::X * [0., 2., -2., 4.][slot],
+                    ..default()
+                };
+                if let Ok(wire) = Wire::new(socket) {
+                    peers.push(Peer {
+                        wire,
+                        id,
+                        slot,
+                        player,
+                        ack: 0,
+                        idle_ticks: 0,
+                        held: Input {
+                            calibration: true,
+                            ..default()
+                        },
+                    });
+                    println!("join {id}");
+                }
+            } else if tick - arrived < 16 {
+                waiting = Some((socket, arrived));
+            }
+        }
+    }
+}
+
+#[cfg(feature = "client")]
+pub use prediction::Client;
+#[cfg(feature = "client")]
+mod prediction {
+    use super::*;
+    use std::collections::VecDeque;
+    #[derive(Resource)]
+    pub struct Client {
+        wire: Wire,
+        pub id: u64,
+        seq: u64,
+        pending: VecDeque<(Input, Instant)>,
+        pub others: Vec<Pose>,
+        pub tick: u64,
+        pub last_event: u64,
+        pub correction: f32,
+        pub predicted_fire: bool,
+        pub predicted_ids: VecDeque<u64>,
+        pub ack_ms: f32,
+        pub error: Option<String>,
+    }
+    impl Client {
+        pub fn connect(address: &str) -> io::Result<Self> {
+            Ok(Self {
+                wire: Wire::new(TcpStream::connect(address)?)?,
+                id: 0,
+                seq: 0,
+                pending: default(),
+                others: vec![],
+                tick: 0,
+                last_event: 0,
+                correction: 0.,
+                predicted_fire: false,
+                predicted_ids: default(),
+                ack_ms: 0.,
+                error: None,
+            })
+        }
+        pub fn update(
+            &mut self,
+            mut cmd: Input,
+            p: &mut Player,
+            map: &mut Range,
+        ) -> io::Result<Vec<Event>> {
+            let mut events = vec![];
+            let mut latest = None;
+            while let Some(mut state) = self.wire.receive::<Snapshot>(32768)? {
+                self.id = state.id;
+                for mut event in state.events.drain(..) {
+                    if event.id <= self.last_event {
+                        continue;
+                    }
+                    self.last_event = event.id;
+                    if let Some(h) = &mut event.shot.hit {
+                        h.name = map
+                            .0
+                            .get(h.surface)
+                            .ok_or_else(|| io::Error::other("range version mismatch"))?
+                            .name;
+                    }
+                    if event.shooter == self.id {
+                        if let Some((_, sent)) =
+                            self.pending.iter().find(|(i, _)| i.seq == event.seq)
+                        {
+                            self.ack_ms = sent.elapsed().as_secs_f32() * 1000.;
+                        }
+                    }
+                    println!(
+                        "client {} shot {} by {} hit {:?} ack_ms {:.1}",
+                        self.id, event.id, event.shooter, event.shot.hit, self.ack_ms
+                    );
+                    events.push(event);
+                }
+                latest = Some(state);
+            }
+            if let Some(state) = latest {
+                self.others = state.others;
+                self.pending.retain(|(i, _)| i.seq > state.ack);
+                let before = p.feet;
+                let steps = p.steps;
+                let last = p.last;
+                *p = state.player;
+                self.tick = state.tick;
+                for (input, _) in &self.pending {
+                    self.tick += 1;
+                    map.move_plate(self.tick as f32 * DT);
+                    input.apply(p, map);
+                }
+                self.correction = before.distance(p.feet);
+                p.steps = steps;
+                p.last = last;
+            }
+            if self.pending.len() >= 256 {
+                return Err(io::Error::other("input acknowledgements stalled"));
+            }
+            self.seq += 1;
+            cmd.seq = self.seq;
+            self.wire.send(&cmd)?;
+            self.pending.push_back((cmd, Instant::now()));
+            self.tick += 1;
+            map.move_plate(self.tick as f32 * DT);
+            let last = p.last;
+            self.predicted_fire = cmd.apply(p, map).is_some();
+            if self.predicted_fire {
+                self.predicted_ids.push_back(cmd.seq);
+            }
+            while self.predicted_ids.len() > 256 {
+                self.predicted_ids.pop_front();
+            }
+            p.last = last;
+            Ok(events)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn buffered_trigger_edges_are_single_use_and_replays_are_rejected() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let _sender = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let mut wire = Wire::new(listener.accept().unwrap().0).unwrap();
+        for (seq, fire) in [(1, false), (2, true), (3, true), (3, true)] {
+            serde_json::to_writer(
+                &mut wire.input,
+                &Input {
+                    seq,
+                    fire,
+                    ..default()
+                },
+            )
+            .unwrap();
+            wire.input.push(b'\n');
+        }
+        let mut peer = Peer {
+            wire,
+            id: 1,
+            slot: 0,
+            ack: 0,
+            player: Player::default(),
+            held: Input::default(),
+            idle_ticks: 0,
+        };
+        let map = Range::layout();
+        assert!(peer.step(&map).unwrap().is_some());
+        assert_eq!((peer.ack, peer.player.ammo), (2, 19));
+        assert!(peer.step(&map).unwrap().is_some());
+        assert_eq!((peer.ack, peer.player.ammo), (3, 18));
+        assert!(peer.step(&map).is_err());
+        assert_eq!(peer.player.ammo, 18);
+    }
+}

@@ -7,13 +7,16 @@ pub struct Solid {
     pub name: &'static str,
     pub pose: Transform,
     pub size: Vec3,
+    #[cfg_attr(not(feature = "client"), allow(dead_code))]
     pub color: u32,
     pub collider: Collider,
 }
 #[derive(Resource, Default)]
-pub struct Range(pub Vec<Solid>);
-#[derive(Clone, Copy, Debug)]
+pub struct Range(pub Vec<Solid>, pub Vec<(&'static str, Transform)>);
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Hit {
+    pub surface: usize,
+    #[serde(skip)]
     pub name: &'static str,
     pub point: Vec3,
     pub normal: Vec3,
@@ -76,18 +79,174 @@ impl Range {
             0x68643d,
         );
         map.block("board", vec3(11., 2.32, -34.), vec3(1., 1.4, 0.1), 0xeee7d2);
+        let mut seed = 2718u32;
+        let mut random = || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            seed as f32 / u32::MAX as f32
+        };
+        for i in 0..24 {
+            let x = i as f32 * 4. - 46.;
+            map.1.push((
+                "fir",
+                Transform::from_xyz(x, -0.2, -114. - random() * 8.)
+                    .with_scale(Vec3::splat(0.9 + random() * 0.55))
+                    .with_rotation(Quat::from_rotation_y(random() * 6.)),
+            ));
+        }
+        for side in [-1., 1.] {
+            let edge = if side < 0. { -9. } else { 16. };
+            for i in 0..42 {
+                let x = edge + side * (random() * 11. + 1.);
+                let z = 10. - i as f32 * 2.85 + random() * 2.;
+                if x < 0. && x > -18. && (-25.0..-16.0).contains(&z) {
+                    continue;
+                }
+                let scale = 0.56 + random() * 0.5;
+                map.1.push((
+                    "fir",
+                    Transform::from_xyz(x, -0.12, z)
+                        .with_scale(Vec3::splat(scale))
+                        .with_rotation(Quat::from_rotation_y(random() * std::f32::consts::TAU)),
+                ));
+                map.block(
+                    "trunk",
+                    vec3(x, 3. * scale, z),
+                    vec3(0.32, 6., 0.32) * scale,
+                    0x554435,
+                );
+            }
+            for i in 0..55 {
+                let z = 6. - i as f32 * 1.72 + random();
+                let x = edge + side * (random() * 5. - 0.45);
+                if x < 0. && x > -18. && (-26.0..-16.0).contains(&z) {
+                    continue;
+                }
+                map.1.push((
+                    "shrub",
+                    Transform::from_xyz(x, -0.05, z)
+                        .with_rotation(Quat::from_rotation_y(random() * std::f32::consts::TAU))
+                        .with_scale(Vec3::splat(1.7 + random() * 2.2)),
+                ));
+            }
+            for _ in 0..390 {
+                let x = edge + side * (random() * 6. - 0.6);
+                let z = 6. - random() * 95.;
+                if x < 0. && x > -18. && (-25.0..-16.0).contains(&z) {
+                    continue;
+                }
+                map.1.push((
+                    "grass",
+                    Transform::from_xyz(x, 0., z)
+                        .with_scale(Vec3::splat(1.2 + random() * 1.3))
+                        .with_rotation(Quat::from_rotation_y(random() * std::f32::consts::TAU)),
+                ));
+            }
+            for _ in 0..26 {
+                let x = edge + side * (1. + random() * 5.);
+                let z = 5. - random() * 80.;
+                map.1.push((
+                    "rock",
+                    Transform::from_xyz(x, -0.04, z).with_scale(Vec3::splat(0.6 + random() * 0.8)),
+                ));
+            }
+        }
+        // A brick range house and a timber barn leave the centre sightline open.
+        for (x, z, paint) in [(11., -15., 0x986451), (-14., -19., 0x675949)] {
+            for sign in [-1., 1.] {
+                map.block(
+                    "siding",
+                    vec3(x + sign * 3.1, 1.6, z - 2.),
+                    vec3(0.3, 3.2, 4.),
+                    paint,
+                );
+                map.block(
+                    "roof",
+                    vec3(x + sign * 1.72, 3.83, z - 2.),
+                    vec3(3.9, 0.19, 5.1),
+                    0x6a4839,
+                );
+                map.0.last_mut().unwrap().pose.rotate_z(-sign * 0.36);
+                if x < 0. {
+                    map.block(
+                        "timber",
+                        vec3(x + sign * 2.25, 1.6, z),
+                        vec3(1.7, 3.2, 0.25),
+                        paint,
+                    );
+                }
+                map.block(
+                    "beam",
+                    vec3(x + sign * 1.48, 1.6, z + 0.29),
+                    vec3(0.16, 3.2, 0.18),
+                    0x63452f,
+                );
+            }
+            for i in 0..8 {
+                map.block(
+                    "gable",
+                    vec3(x, 3.3 + i as f32 * 0.14, z),
+                    vec3(6. - i as f32 * 0.75, 0.15, 0.16),
+                    0x675949,
+                );
+            }
+            map.block("ridge", vec3(x, 3.13, z), vec3(6.6, 0.22, 0.55), 0x63452f);
+            map.block(
+                "threshold",
+                vec3(x, 0.065, z),
+                vec3(2.85, 0.13, 0.54),
+                0x675949,
+            );
+        }
+        for i in 0..9 {
+            map.block(
+                "step",
+                vec3(13.5, 0.09 * (i + 1) as f32, -26. - i as f32 * 0.59),
+                vec3(1.6, 0.18 * (i + 1) as f32, 0.59),
+                0x675949,
+            );
+        }
+        map.block(
+            "moving plate",
+            vec3(4., 1.45, -18.),
+            vec3(0.7, 0.9, 0.1),
+            0xd84e25,
+        );
+        map.block(
+            "rail",
+            vec3(4., 0.89, -18.),
+            vec3(3.35, 0.09, 0.18),
+            0x333532,
+        );
+        for x in [2.4, 5.6] {
+            map.block(
+                "rail support",
+                vec3(x, 0.45, -18.),
+                vec3(0.08, 0.9, 0.12),
+                0x333532,
+            );
+        }
         map
+    }
+    pub fn move_plate(&mut self, seconds: f32) -> Vec3 {
+        let plate = self
+            .0
+            .iter_mut()
+            .find(|s| s.name == "moving plate")
+            .unwrap();
+        plate.pose.translation.x = 4. + 1.2 * (seconds * 1.35).sin();
+        plate.pose.translation
     }
     pub fn ray(&self, origin: Vec3, dir: Vec3, limit: f32) -> Option<Hit> {
         let mut best = limit;
         let mut hit = None;
-        for s in &self.0 {
+        for (surface, s) in self.0.iter().enumerate() {
             if let Some((distance, normal)) =
                 s.collider
                     .cast_ray(s.pose.translation, s.pose.rotation, origin, dir, best, true)
             {
                 best = distance;
                 hit = Some(Hit {
+                    surface,
                     name: s.name,
                     point: origin + dir * distance,
                     normal,
@@ -166,7 +325,7 @@ impl Range {
         })
     }
 }
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct Shot {
     pub eye: Vec3,
     pub aim: Vec3,
@@ -174,7 +333,7 @@ pub struct Shot {
     pub muzzle: Vec3,
     pub hit: Option<Hit>,
 }
-#[derive(Resource)]
+#[derive(Resource, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Player {
     pub feet: Vec3,
     pub yaw: f32,
@@ -190,6 +349,7 @@ pub struct Player {
     pub reload: f32,
     pub recoil: f32,
     pub calibration: bool,
+    #[serde(skip)]
     pub last: Option<Shot>,
     pub steps: f32,
     pub flash: f32,
@@ -372,8 +532,8 @@ mod tests {
     }
     #[test]
     fn moving_plate_and_hip_fire() {
-        let mut map = Range::layout();
-        map.block("moving plate", vec3(4., 1.45, -18.), vec3(0.7, 0.9, 0.1), 0);
+        let map = Range::layout();
+
         let player = Player::default();
         for muzzle in [player.barrel(), MUZZLE] {
             for (x, d) in BOARDS {
