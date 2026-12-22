@@ -34,9 +34,37 @@ pub fn concealment(controls: Res<Controls>, mut query: Query<(&Concealment, &mut
 #[derive(Resource)]
 pub(super) struct WorldImage(Handle<Image>);
 
-fn world_size(size: UVec2) -> UVec2 {
+#[derive(Resource, Default, Clone, Copy)]
+pub(super) enum Detail {
+    #[default]
+    High,
+    Native,
+    Performance,
+}
+impl Detail {
+    pub fn cycle(&mut self) {
+        *self = match self {
+            Self::High => Self::Native,
+            Self::Native => Self::Performance,
+            Self::Performance => Self::High,
+        };
+    }
+    fn label(self) -> &'static str {
+        match self {
+            Self::High => "High",
+            Self::Native => "Native",
+            Self::Performance => "Performance",
+        }
+    }
+}
+fn world_size(size: UVec2, detail: Detail) -> UVec2 {
     let size = size.max(UVec2::ONE).as_vec2();
-    let ratio = (2_304_000. / (size.x * size.y)).sqrt().min(1.);
+    let budget = match detail {
+        Detail::Native => return size.as_uvec2(),
+        Detail::High => 4_608_000.,
+        Detail::Performance => 2_304_000.,
+    };
+    let ratio = (budget / (size.x * size.y)).sqrt().min(1.);
     (size * ratio).round().as_uvec2().max(UVec2::ONE)
 }
 
@@ -53,9 +81,10 @@ fn world_texture(size: UVec2) -> Image {
 pub(super) fn resize_world(
     window: Single<&Window>,
     target: Res<WorldImage>,
+    detail: Res<Detail>,
     mut images: ResMut<Assets<Image>>,
 ) {
-    let size = world_size(window.physical_size());
+    let size = world_size(window.physical_size(), *detail);
     if images.get(&target.0).is_some_and(|im| im.size() != size) {
         *images.get_mut(&target.0).unwrap() = world_texture(size);
     }
@@ -171,7 +200,11 @@ pub fn setup(
             ));
         }
     }
-    let target = images.add(world_texture(world_size(window.physical_size())));
+    let target = images.add(world_texture(world_size(
+        window.physical_size(),
+        Detail::default(),
+    )));
+    commands.insert_resource(Detail::default());
     commands.insert_resource(WorldImage(target.clone()));
     commands.spawn((Camera2d, IsDefaultUiCamera, Msaa::Off));
     commands.spawn((
@@ -296,6 +329,7 @@ pub fn setup(
 pub struct Fps;
 
 pub fn fps(
+    detail: Res<Detail>,
     time: Res<Time<Real>>,
     mut label: Single<&mut Text, With<Fps>>,
     mut elapsed: Local<f32>,
@@ -304,7 +338,11 @@ pub fn fps(
     *elapsed += time.delta_secs();
     *frames += 1;
     if *elapsed >= 0.5 {
-        label.0 = format!("{:.0} FPS", *frames as f32 / *elapsed);
+        label.0 = format!(
+            "{:.0} FPS  /  F3 {}",
+            *frames as f32 / *elapsed,
+            detail.label()
+        );
         *elapsed = 0.;
         *frames = 0;
     }
@@ -378,7 +416,8 @@ fn spawn_map(
             settings.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
                 address_mode_u: ImageAddressMode::Repeat,
                 address_mode_v: ImageAddressMode::Repeat,
-                ..default()
+                anisotropy_clamp: 4,
+                ..ImageSamplerDescriptor::linear()
             });
         });
         let size = match rgb {
@@ -798,9 +837,9 @@ pub fn injury_status(
 
 // Project each face in metres, keeping masonry courses horizontal on all walls.
 fn tiled_box(repeats: Vec3) -> Mesh {
-    project_uv(Mesh::from(Cuboid::default()), repeats)
+    project_uv(Mesh::from(Cuboid::default()), repeats, Vec3::ZERO)
 }
-fn project_uv(mut mesh: Mesh, repeats: Vec3) -> Mesh {
+fn project_uv(mut mesh: Mesh, repeats: Vec3, origin: Vec3) -> Mesh {
     let positions = mesh
         .attribute(Mesh::ATTRIBUTE_POSITION)
         .unwrap()
@@ -815,7 +854,7 @@ fn project_uv(mut mesh: Mesh, repeats: Vec3) -> Mesh {
         .iter()
         .zip(normals)
         .map(|(p, n)| {
-            let v = (Vec3::from_array(*p) + Vec3::splat(0.5)) * repeats;
+            let v = (Vec3::from_array(*p) + Vec3::splat(0.5)) * repeats + origin;
             if n[1] != 0. {
                 [v.x, v.z]
             } else if n[0] != 0. {
@@ -863,7 +902,11 @@ fn trim_shared_faces(
             }
         }
     }
-    if planes.iter().all(Vec::is_empty) {
+    let masonry = matches!(
+        s.color,
+        0x8f4a35 | 0x5e3523 | 0xd6b997 | 0xc39f7c | 0xa99a7b | 0xcbb591
+    );
+    if !masonry && planes.iter().all(Vec::is_empty) {
         return None;
     }
     let mut vertices = Vec::new();
@@ -898,6 +941,25 @@ fn trim_shared_faces(
         let positive = face % 2 == 1;
         let mut normal = Vec3::ZERO;
         normal[axis] = if positive { 1. } else { -1. };
+        // Interpolate weathering over small patches on vertical walls only.
+        // Generate once at load time, without extra textures or draw passes.
+        if masonry && axis != 1 {
+            let mut cells = Vec::new();
+            for r in pieces {
+                let count = (r.size() / 0.58).ceil().max(Vec2::ONE).as_uvec2();
+                let step = r.size() / count.as_vec2();
+                for i in 0..count.x {
+                    for j in 0..count.y {
+                        let lo = r.min + step * vec2(i as f32, j as f32);
+                        cells.push(Rect {
+                            min: lo,
+                            max: lo + step,
+                        });
+                    }
+                }
+            }
+            pieces = cells;
+        }
         for r in pieces {
             let order = if positive {
                 [0, 1, 3, 0, 3, 2]
@@ -914,9 +976,19 @@ fn trim_shared_faces(
         }
     }
     let mut mesh = Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, default());
+    if masonry {
+        let colors: Vec<_> = vertices
+            .iter()
+            .map(|p| {
+                let world = s.pose.translation + Vec3::from_array(*p) * s.size;
+                wall_weathering(world)
+            })
+            .collect();
+        mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
+    }
     mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, vertices);
     mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
-    Some(project_uv(mesh, s.size / period))
+    Some(project_uv(mesh, s.size / period, min / period))
 }
 
 #[test]
@@ -942,4 +1014,47 @@ fn shared_faces_preserve_uncovered_area() {
         .sum();
     // Two end caps plus four half-faces, in unit cube coordinates.
     assert!((area - 4.).abs() < 0.0001);
+}
+
+#[test]
+fn retina_modes_preserve_aspect_and_small_windows() {
+    let size = uvec2(3456, 2234);
+    assert_eq!(world_size(size, Detail::Native), size);
+    for mode in [Detail::High, Detail::Performance] {
+        let small = uvec2(1280, 720);
+        assert_eq!(world_size(small, mode), small);
+        let reduced = world_size(size, mode);
+        assert!((reduced.x as f32 / reduced.y as f32 - 3456. / 2234.).abs() < 0.001);
+    }
+    assert!(world_size(size, Detail::High).x > world_size(size, Detail::Performance).x);
+}
+
+// Mix broad exposure changes, narrow rain streaks and a damp base in
+// world space. Adjacent walls share the pattern across mesh boundaries.
+fn wall_weathering(p: Vec3) -> [f32; 4] {
+    let noise = |q: Vec3| {
+        let i = q.floor();
+        let f = q - i;
+        let t = f * f * (Vec3::splat(3.) - f * 2.);
+        let hash = |v: Vec3| {
+            let mut x = (v.x as i32 as u32).wrapping_mul(73856093)
+                ^ (v.y as i32 as u32).wrapping_mul(19349663)
+                ^ (v.z as i32 as u32).wrapping_mul(83492791);
+            x = (x ^ (x >> 16)).wrapping_mul(0x7feb352d);
+            (x ^ (x >> 15)) as f32 / u32::MAX as f32
+        };
+        let row = |v| hash(v).lerp(hash(v + Vec3::X), t.x);
+        let plane = |v| row(v).lerp(row(v + Vec3::Y), t.y);
+        plane(i).lerp(plane(i + Vec3::Z), t.z)
+    };
+    let patch = noise(p * vec3(0.23, 0.42, 0.23));
+    let rain = noise(p * vec3(1.38, 0.24, 1.38));
+    let damp = (1. - p.y.max(0.) / (0.45 + rain * 1.7)).max(0.);
+    let shade = 0.56 + 0.58 * patch + 0.3 * rain - 0.31 * damp;
+    [
+        shade * (1. - 0.15 * damp),
+        shade,
+        shade * (1.09 - 0.16 * patch),
+        1.,
+    ]
 }

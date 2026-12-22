@@ -19,14 +19,19 @@ use std::path::PathBuf;
 // Key catalogue
 // ---------------------------------------------------------------------------
 //
-// Only keys that make sense as gameplay bindings are rebindable. F1/F2/Escape
+// Only keys that make sense as gameplay bindings are rebindable. F1/F2/F3/Escape
 // and Enter/NumpadEnter are reserved by the client (menu, server browser,
 // chat, release cursor) and must never leak into a slot.
 
 fn reserved(k: KeyCode) -> bool {
     matches!(
         k,
-        KeyCode::F1 | KeyCode::F2 | KeyCode::Escape | KeyCode::Enter | KeyCode::NumpadEnter
+        KeyCode::F1
+            | KeyCode::F2
+            | KeyCode::F3
+            | KeyCode::Escape
+            | KeyCode::Enter
+            | KeyCode::NumpadEnter
     )
 }
 

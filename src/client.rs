@@ -1,4 +1,7 @@
 use crate::injury;
+use bevy::audio::AddAudioSource;
+#[path = "directional.rs"]
+mod directional;
 #[path = "kit.rs"]
 mod kit;
 use crate::{net, sim};
@@ -111,7 +114,7 @@ fn preload_audio(mut commands: Commands, assets: Res<AssetServer>) {
         AudioPlayer::new(assets.load("crawl.ogg")),
         PlaybackSettings::LOOP.paused(),
     ));
-    commands.spawn((SpatialListener::new(0.94), Transform::default()));
+
     let paths = [
         "stand.ogg",
         "crouch.ogg",
@@ -162,20 +165,6 @@ impl ReloadView {
         let fraction = if self.paused { 1. } else { fraction };
         self.elapsed
             .map_or(1., |t| ((t + fraction * net::DT) / RELOAD_SECONDS).min(1.))
-    }
-}
-
-#[derive(Component)]
-struct Emitter(Vec3);
-
-// Rodio also applies inverse-square attenuation. Use a short virtual listening
-// radius so our world-distance falloff and propagation delay stay independent.
-fn pan_position(source: Vec3, eye: Vec3, yaw: f32) -> Vec3 {
-    Quat::from_rotation_y(-yaw) * (source - eye).normalize_or_zero() * 1.15
-}
-fn spatial_audio(player: Res<Player>, mut voices: Query<(&Emitter, &mut Transform)>) {
-    for (source, mut pose) in &mut voices {
-        pose.translation = pan_position(source.0, player.eye(), player.yaw);
     }
 }
 
@@ -316,6 +305,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
                     ..default()
                 }),
         )
+        .add_audio_source::<directional::Voice>()
         .add_systems(Startup, (scene::setup, preload_audio, settings::setup))
         .add_systems(
             PreUpdate,
@@ -334,7 +324,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
                 kit::react,
                 scene::fps,
                 scene::hit_arcs,
-                spatial_audio,
+                directional::update,
                 scene::injury_status,
                 scene::resize_world,
                 crawl_audio,
@@ -394,6 +384,7 @@ fn chat_display(
 }
 
 fn input(
+    mut detail: ResMut<scene::Detail>,
     mut prefs: ResMut<settings::Settings>,
     mut menu_was_open: Local<bool>,
     browser: Res<browser::Browser>,
@@ -409,6 +400,10 @@ fn input(
     mut c: ResMut<Controls>,
 ) {
     use KeyCode::*;
+    if !prefs.open && !browser.open && c.draft.is_none() && window.focused && keys.just_pressed(F3)
+    {
+        detail.cycle();
+    }
     if !browser.open && c.draft.is_none() && window.focused && keys.just_pressed(F1) {
         prefs.open = true;
     }
@@ -634,6 +629,8 @@ fn simulate(
     link: Option<ResMut<net::Client>>,
     mut commands: Commands,
     audio: Res<RangeAudio>,
+    clips: Res<Assets<AudioSource>>,
+    mut voices: ResMut<Assets<directional::Voice>>,
 ) {
     c.previous_ads = p.ads;
     c.previous_gait = p.gait_sway();
@@ -859,18 +856,18 @@ fn simulate(
         if sound.at > now {
             return true;
         }
-        let mut voice = commands.spawn((
-            AudioPlayer::new(audio.0[sound.path].clone()),
-            PlaybackSettings::DESPAWN
-                .with_volume(bevy::audio::Volume::Linear(sound.volume))
-                .with_speed(sound.speed)
-                .with_spatial(sound.source.is_some()),
-        ));
+        let settings = PlaybackSettings::DESPAWN
+            .with_volume(bevy::audio::Volume::Linear(sound.volume))
+            .with_speed(sound.speed);
+        let clip = &audio.0[sound.path];
         if let Some(source) = sound.source {
-            voice.insert((
-                Emitter(source),
-                Transform::from_translation(pan_position(source, p.eye(), p.yaw)),
-            ));
+            let Some(data) = clips.get(clip) else {
+                return now - sound.at < 0.25;
+            };
+            let (voice, emitter) = directional::Voice::new(data.clone(), source, &p);
+            commands.spawn((AudioPlayer(voices.add(voice)), settings, emitter));
+        } else {
+            commands.spawn((AudioPlayer::new(clip.clone()), settings));
         }
         false
     });
@@ -1060,13 +1057,16 @@ fn display(
             hud.0 = format!(" Joining {:?}… ", map.3);
         } else {
             hud.0.push_str(&format!(
-                "\n  {} {}  |  {} online  |  shot #{}  |  ack {:.0} ms  |  sync {:.0} mm  |  smoothing {:.0} mm",
+                "\n  {} {}  |  {} online  |  {}  |  sync {:.0} mm  |  smoothing {:.0} mm",
                 link.display_name(),
                 if link.udp() { "UDP" } else { "TCP" },
                 link.others.len() + 1,
-                link.last_event,
-                link.ack_ms,
-                link.correction*1000.,c.view.residual()*1000.
+                link.confirmation.map_or_else(
+                    || "Shot RTT --".to_string(),
+                    |(id, ms)| format!("Shot #{id} RTT {ms:.0} ms")
+                ),
+                link.correction * 1000.,
+                c.view.residual() * 1000.
             ));
             if link.latency_ms > 0 {
                 hud.0
@@ -1237,14 +1237,6 @@ mod tests {
         assert!(mark.position(&map).distance(now + vec3(0.18, 0., 0.05)) < 0.001);
         assert!((hit.point.x - original.x - 0.18).abs() < 0.001);
     }
-}
-
-#[test]
-fn sound_tracks_listener_turn() {
-    let source = Vec3::X * 12.;
-    assert!(pan_position(source, Vec3::ZERO, 0.).x > 1.);
-    assert!(pan_position(source, Vec3::ZERO, std::f32::consts::PI).x < -1.);
-    assert_eq!(pan_position(source, source, 0.), Vec3::ZERO);
 }
 
 #[test]

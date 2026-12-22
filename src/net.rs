@@ -174,6 +174,8 @@ struct Peer {
     message: Option<String>,
     catch_up: bool,
     credit: u8,
+    backlog_ticks: u8,
+    spawn_feet: Vec3,
     route: transport::Route,
     queue: std::collections::BTreeMap<u64, Input>,
     wire: Wire,
@@ -182,6 +184,7 @@ struct Peer {
     ack: u64,
     player: Player,
     held: Input,
+    killer: Option<(u64, Vec3)>,
     idle_ticks: u16,
 }
 impl Peer {
@@ -237,6 +240,7 @@ impl Peer {
         // actually missed, at most two extra movement steps. Stop before action edges.
         if self.catch_up {
             if !self.queue.contains_key(&(self.ack + 1)) && self.credit < 6 {
+                self.backlog_ticks = 0;
                 self.credit += 1;
                 return Ok(None);
             }
@@ -260,9 +264,17 @@ impl Peer {
                 self.credit = 0;
             }
         }
-        // Consume one normal input per tick. A burst can precede a gap, so
-        // leave subsequent commands queued. Only coalesce stale movement
-        // beyond the 125 ms backlog limit, never crossing an action edge.
+        // A short burst usually precedes a gap. If three consecutive
+        // commands stay queued for eight ticks, retire one stale movement
+        // sample every four ticks. Never advance the simulation clock extra
+        // or skip a trigger, jump, respawn or reload.
+        self.backlog_ticks = if (1..=3).all(|n| self.queue.contains_key(&(self.ack + n))) {
+            self.backlog_ticks.saturating_add(1)
+        } else {
+            0
+        };
+        let drain = self.catch_up && self.backlog_ticks >= 8;
+        let first = self.ack + 1;
         for _ in 0..32 {
             let Some(cmd) = self.queue.remove(&(self.ack + 1)) else {
                 break;
@@ -274,18 +286,29 @@ impl Peer {
                 || cmd.reload
                 || cmd.jump
                 || cmd.respawn
-                || (self.catch_up && self.queue.len() < 8)
+                || (self.catch_up && self.queue.len() < 8 && !(drain && cmd.seq == first))
             {
                 break;
             }
+        }
+        if drain && self.ack > first {
+            self.backlog_ticks = 4;
         }
         if self.idle_ticks > 2 {
             self.held.movement = Vec2::ZERO;
         }
         if self.held.respawn && self.player.health.hp == 0 {
-            let Some(feet) = respawn_site(map, self.player.feet, self.player.feet, occupied) else {
+            let Some(feet) = respawn_site(
+                map,
+                self.player.feet,
+                self.spawn_feet,
+                occupied,
+                self.killer.map(|(_, eye)| eye),
+            ) else {
                 return Ok(None);
             };
+            self.killer = None;
+            self.spawn_feet = feet;
             occupied.push(feet);
             self.player = Player {
                 feet,
@@ -314,6 +337,7 @@ struct Computer {
     brain: crate::bot::Bot,
     player: Player,
     down_ticks: u16,
+    killer: Option<(u64, Vec3)>,
     spawn_feet: Vec3,
 }
 impl Computer {
@@ -332,6 +356,7 @@ impl Computer {
             id,
             skill,
             brain: crate::bot::Bot::new(skill, (index as u64 + 1) * 7919 + tick),
+            killer: None,
             spawn_feet: player.feet,
             player,
             down_ticks: 0,
@@ -372,12 +397,18 @@ const EMBASSY_STARTS: [(f32, f32); 16] = [
     (4., -38.),
 ];
 
-fn respawn_site(map: &Range, death: Vec3, previous: Vec3, occupied: &[Vec3]) -> Option<Vec3> {
+fn respawn_site(
+    map: &Range,
+    death: Vec3,
+    previous: Vec3,
+    occupied: &[Vec3],
+    killer: Option<Vec3>,
+) -> Option<Vec3> {
     let sites: &[_] = match map.3 {
         Level::Range => &RANGE_STARTS,
         Level::Embassy => &EMBASSY_STARTS,
     };
-    let available: Vec<_> = sites
+    let mut available: Vec<_> = sites
         .iter()
         .map(|&(x, z)| vec3(x, 0., z))
         .filter(|&p| {
@@ -390,6 +421,40 @@ fn respawn_site(map: &Range, death: Vec3, previous: Vec3, occupied: &[Vec3]) -> 
     if available.is_empty() {
         return None;
     }
+    if let Some(eye) = killer {
+        // Use the playable area centre, not the world origin. Keep the
+        // existing clearance filters even if every distant site is occupied.
+        let center = match map.3 {
+            Level::Embassy => vec2(0., -14.),
+            Level::Range => vec2(0., -47.5),
+        };
+        let origin = eye.xz();
+        let mirror = center * 2. - origin;
+        let farthest = available
+            .iter()
+            .map(|p| p.xz().distance(origin))
+            .fold(0., f32::max);
+        let threshold = if farthest >= 30. { 30. } else { farthest * 0.9 };
+        available.retain(|p| p.xz().distance(origin) >= threshold);
+        let opposite = |p: &Vec3| (p.xz() - center).dot(origin - center) < 0.;
+        if available.iter().any(opposite) {
+            available.retain(opposite);
+        }
+        let hidden = |p: &Vec3| {
+            let ray = *p + Vec3::Y * 1.55 - eye;
+            map.ray(eye, ray.normalize_or_zero(), ray.length())
+                .is_some()
+        };
+        if available.iter().any(hidden) {
+            available.retain(hidden);
+        }
+        available.sort_by(|a, b| {
+            a.xz()
+                .distance_squared(mirror)
+                .total_cmp(&b.xz().distance_squared(mirror))
+        });
+        available.truncate(3);
+    }
     Some(available[getrandom::u32().unwrap_or_default() as usize % available.len()])
 }
 
@@ -400,7 +465,13 @@ impl Computer {
             return;
         }
         let mut next = Self::new(map.3, index, self.skill, tick);
-        let Some(feet) = respawn_site(map, self.player.feet, self.spawn_feet, occupied) else {
+        let Some(feet) = respawn_site(
+            map,
+            self.player.feet,
+            self.spawn_feet,
+            occupied,
+            self.killer.map(|(_, eye)| eye),
+        ) else {
             return;
         };
         next.spawn_feet = feet;
@@ -470,6 +541,28 @@ pub fn serve(listener: TcpListener, level: Level, skills: &[u8]) -> io::Result<(
                     .map(|b| b.player.feet),
             )
             .collect();
+        let mut live_eyes = [None; 4];
+        for (slot, (id, p)) in live_eyes.iter_mut().zip(
+            peers
+                .iter()
+                .map(|p| (p.id, &p.player))
+                .chain(bots.iter().map(|b| (b.id, &b.player)))
+                .filter(|(_, p)| p.health.hp > 0),
+        ) {
+            *slot = Some((id, p.eye()));
+        }
+        // Follow a moving killer while the victim waits. Retain the last
+        // known location if the killer leaves or is down.
+        for killer in peers
+            .iter_mut()
+            .map(|p| &mut p.killer)
+            .chain(bots.iter_mut().map(|b| &mut b.killer))
+            .flatten()
+        {
+            if let Some((_, eye)) = live_eyes.iter().flatten().find(|(id, _)| *id == killer.0) {
+                killer.1 = *eye;
+            }
+        }
         peers.retain_mut(|peer| match peer.step(&map, &mut tickets, &mut occupied) {
             Ok(shot) => {
                 if let Some(shot) = shot {
@@ -512,7 +605,11 @@ pub fn serve(listener: TcpListener, level: Level, skills: &[u8]) -> io::Result<(
                 );
                 actions[i] = bot.brain.think(&map, &bot.player, &opponents);
             }
-            let mut occupied: Vec<_> = peers.iter().map(|p| p.player.feet).collect();
+            let mut occupied: Vec<_> = peers
+                .iter()
+                .filter(|p| p.player.health.hp > 0)
+                .map(|p| p.player.feet)
+                .collect();
             occupied.extend(
                 bots.iter()
                     .filter(|b| b.player.health.hp > 0)
@@ -565,6 +662,17 @@ pub fn serve(listener: TcpListener, level: Level, skills: &[u8]) -> io::Result<(
                 .filter(|b| b.id != event.shooter)
                 .map(|b| (b.id, Body::player(&b.player), &mut b.player.health));
             event.victim = injury::resolve(&mut map, &mut event.shot, targets.chain(computers));
+            if let Some(victim) = event.victim
+                && event.shot.strike.is_some_and(|s| s.remaining == 0)
+            {
+                let killer = Some((event.shooter, event.shot.eye));
+                if let Some(p) = peers.iter_mut().find(|p| p.id == victim) {
+                    p.killer = killer;
+                }
+                if let Some(b) = bots.iter_mut().find(|b| b.id == victim) {
+                    b.killer = killer;
+                }
+            }
             println!(
                 "shot {} player {} seq {} hit {:?} strike {:?}",
                 event.id, event.shooter, event.seq, event.shot.hit, event.shot.strike
@@ -622,6 +730,8 @@ pub fn serve(listener: TcpListener, level: Level, skills: &[u8]) -> io::Result<(
                         message: None,
                         catch_up,
                         credit: 0,
+                        backlog_ticks: 0,
+                        spawn_feet: player.feet,
                         route: transport::Route::new()?,
                         queue: default(),
                         wire,
@@ -629,6 +739,7 @@ pub fn serve(listener: TcpListener, level: Level, skills: &[u8]) -> io::Result<(
                         slot,
                         player,
                         ack: 0,
+                        killer: None,
                         idle_ticks: 0,
                         held: Input { yaw, ..default() },
                     });
@@ -668,7 +779,10 @@ mod prediction {
         pub playback: crate::playback::Playback,
         pub predicted_fire: bool,
         pub predicted_ids: VecDeque<u64>,
-        pub ack_ms: f32,
+        // The UDP snapshot can acknowledge an input before its reliable
+        // shot event arrives, so keep fire timing separate from replay.
+        fire_times: VecDeque<(u64, Instant)>,
+        pub confirmation: Option<(u64, f32)>,
         pub error: Option<String>,
     }
     impl Client {
@@ -701,7 +815,8 @@ mod prediction {
                 playback: default(),
                 predicted_fire: false,
                 predicted_ids: default(),
-                ack_ms: 0.,
+                fire_times: default(),
+                confirmation: None,
                 error: None,
             })
         }
@@ -779,16 +894,13 @@ mod prediction {
                             .name;
                     }
                     if event.shooter == self.id {
-                        if let Some((_, sent)) =
-                            self.pending.iter().find(|(i, _)| i.seq == event.seq)
-                        {
-                            self.ack_ms = sent.elapsed().as_secs_f32() * 1000.;
-                        }
+                        self.confirmation = self
+                            .fire_times
+                            .iter()
+                            .find(|(seq, _)| *seq == event.seq)
+                            .map(|(_, sent)| (event.id, sent.elapsed().as_secs_f32() * 1000.));
+                        self.fire_times.retain(|(seq, _)| *seq > event.seq);
                     }
-                    println!(
-                        "client {} shot {} by {} hit {:?} ack_ms {:.1}",
-                        self.id, event.id, event.shooter, event.shot.hit, self.ack_ms
-                    );
                     events.push(event);
                 }
                 if state.tick <= self.authoritative_tick {
@@ -822,7 +934,14 @@ mod prediction {
             }
             self.seq += 1;
             cmd.seq = self.seq;
-            self.pending.push_back((cmd, Instant::now()));
+            let sent = Instant::now();
+            if cmd.fire {
+                if self.fire_times.len() >= 256 {
+                    self.fire_times.pop_front();
+                }
+                self.fire_times.push_back((cmd.seq, sent));
+            }
+            self.pending.push_back((cmd, sent));
             self.channel.send(&mut self.wire, &self.pending)?;
             self.tick += 1;
             map.move_plate(self.tick as f32 * DT);
@@ -849,6 +968,30 @@ mod tests {
         for (x, z) in EMBASSY_STARTS {
             assert!(!map.overlaps(vec3(x, 0.015, z), 1.75), "blocked at {x},{z}");
         }
+    }
+
+    #[test]
+    fn embassy_respawn_prefers_far_opposite_sites_and_never_ignores_occupants() {
+        let map = Level::Embassy.build();
+        for x in [-26., 26.] {
+            let eye = vec3(x, 1.55, 6.8);
+            for _ in 0..12 {
+                let site = respawn_site(&map, Vec3::ZERO, Vec3::ZERO, &[], Some(eye)).unwrap();
+                assert!(site.xz().distance(eye.xz()) >= 30.);
+                assert!((site.xz() - vec2(0., -14.)).dot(eye.xz() - vec2(0., -14.)) < 0.);
+            }
+        }
+        let occupied: Vec<_> = EMBASSY_STARTS
+            .iter()
+            .map(|&(x, z)| vec3(x, 0., z))
+            .collect();
+        assert_eq!(
+            respawn_site(&map, Vec3::ZERO, Vec3::ZERO, &occupied, Some(Vec3::Y)),
+            None
+        );
+        let close = vec3(0., 1.55, -23.);
+        let fallback = respawn_site(&map, Vec3::ZERO, Vec3::ZERO, &[], Some(close)).unwrap();
+        assert!(fallback.xz().distance(close.xz()) > 25.);
     }
 
     #[test]
@@ -886,6 +1029,8 @@ mod tests {
             message: None,
             catch_up: true,
             credit: 0,
+            backlog_ticks: 0,
+            spawn_feet: Vec3::ZERO,
             queue: default(),
             route: transport::Route::new().unwrap(),
             wire,
@@ -894,6 +1039,7 @@ mod tests {
             ack: 0,
             player: Player::default(),
             held: Input::default(),
+            killer: None,
             idle_ticks: 0,
         };
         let map = Range::layout();
@@ -965,5 +1111,24 @@ mod tests {
         );
         assert_eq!(peer.ack, 9);
         assert_eq!(peer.player.ammo, 19);
+        // A persistent four-command delay must drain even with no gap
+        // credits. A fire command at the drain boundary must be delivered.
+        peer.credit = 0;
+        for i in 0..8 {
+            let from = if i == 0 { 10 } else { 13 + i };
+            peer.enqueue(
+                (from..=13 + i)
+                    .map(|seq| Input {
+                        seq,
+                        fire: seq == 18,
+                        ..default()
+                    })
+                    .collect(),
+            )
+            .unwrap();
+            let shot = peer.step(&map, &mut default(), &mut vec![]).unwrap();
+            assert_eq!(shot.is_some(), i == 7);
+        }
+        assert_eq!(peer.ack, 18);
     }
 }

@@ -1418,8 +1418,8 @@ pub fn decorate(
                 commands,
                 &cube,
                 &iron,
-                vec3(px, 1.65, pz),
-                vec3(0.045, 0.75, 0.045),
+                vec3(px, 1.58, pz),
+                vec3(0.045, 0.8, 0.045),
                 Quat::IDENTITY,
             );
         }
