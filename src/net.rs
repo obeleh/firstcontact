@@ -695,6 +695,7 @@ impl Peer {
             rifle,
             role,
             medkits: role.specs().medkits,
+            grenades: role.specs().grenades,
             ..default()
         };
         self.held = Input {
@@ -1356,7 +1357,87 @@ pub(crate) fn serve_with_art(
                             Err("Player not found.".into())
                         }
                     }
-                    _ => Err("Usage: /role rifleman | /role sniper | /role medic".into()),
+                    _ => Err("Usage: /role rifleman | /role sniper | /role medic | /role grenadier".into()),
+                }
+            } else if matches!(
+                text.split_whitespace().next(),
+                Some("/gl") | Some("/grenade")
+            ) {
+                let shooter_idx = peers.iter().position(|p| p.id == sender);
+                match shooter_idx {
+                    None => Err("Player not found.".into()),
+                    Some(si) if peers[si].player.health.hp == 0 => {
+                        Err("Cannot launch grenades while downed.".into())
+                    }
+                    Some(si) if peers[si].player.role != UnitRole::Grenadier => {
+                        Err("Switch to Grenadier (/role grenadier) to use the 40mm launcher.".into())
+                    }
+                    Some(si) if peers[si].player.grenades == 0 => {
+                        Err("No 40mm rounds remaining this life.".into())
+                    }
+                    Some(si) if peers[si].player.grenade_reload > 0. => {
+                        Err("Reloading 40mm launcher.".into())
+                    }
+                    Some(si) => {
+                        let shooter_id = peers[si].id;
+                        let shooter_eye = peers[si].player.eye();
+                        if let Some(blast) = peers[si].player.fire_grenade(&map) {
+                            let mut hits = 0usize;
+                            if blast.armed {
+                                for p in &mut peers {
+                                    if p.player.health.hp == 0 {
+                                        continue;
+                                    }
+                                    let dmg = grenade_blast_damage(
+                                        &map,
+                                        blast.impact,
+                                        p.player.feet,
+                                        p.player.height,
+                                    );
+                                    if dmg > 0 {
+                                        p.player.health.hp = p.player.health.hp.saturating_sub(dmg);
+                                        p.player.health.hits += 1;
+                                        if p.player.health.hp == 0 {
+                                            p.killer = Some((shooter_id, shooter_eye));
+                                        }
+                                        hits += 1;
+                                    }
+                                }
+                                for b in &mut bots {
+                                    if b.player.health.hp == 0 {
+                                        continue;
+                                    }
+                                    let dmg = grenade_blast_damage(
+                                        &map,
+                                        blast.impact,
+                                        b.player.feet,
+                                        b.player.height,
+                                    );
+                                    if dmg > 0 {
+                                        b.player.health.hp = b.player.health.hp.saturating_sub(dmg);
+                                        b.player.health.hits += 1;
+                                        if b.player.health.hp == 0 {
+                                            b.killer = Some((shooter_id, shooter_eye));
+                                        }
+                                        hits += 1;
+                                    }
+                                }
+                            }
+                            if !blast.armed {
+                                Ok(format!(
+                                    "40mm dud at {:.0} m (too close to arm; {} left)",
+                                    blast.distance, peers[si].player.grenades
+                                ))
+                            } else {
+                                Ok(format!(
+                                    "40mm impact at {:.0} m ({hits} hit, {} left)",
+                                    blast.distance, peers[si].player.grenades
+                                ))
+                            }
+                        } else {
+                            Err("Could not fire 40mm launcher.".into())
+                        }
+                    }
                 }
             } else if text.split_whitespace().next() == Some("/heal") {
                 let medic_idx = peers.iter().position(|p| p.id == sender);

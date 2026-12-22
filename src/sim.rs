@@ -8,12 +8,25 @@ pub mod maps;
 pub const RELOAD_SECONDS: f32 = 1.5;
 pub const MAGAZINE_CAPACITY: u8 = 20;
 
+pub const GRENADE_SPEED: f32 = 42.0;
+pub const GRENADE_RELOAD_SECONDS: f32 = 2.4;
+pub const GRENADE_ARM_DIST: f32 = 6.0;
+pub const GRENADE_BLAST_RADIUS: f32 = 5.5;
+
+#[derive(Clone, Copy, Debug)]
+pub struct GrenadeBlast {
+    pub impact: Vec3,
+    pub armed: bool,
+    pub distance: f32,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum UnitRole {
     #[default]
     Rifleman,
     Sniper,
     Medic,
+    Grenadier,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -23,6 +36,7 @@ pub struct RoleSpecs {
     pub pace_scale: f32,
     pub sway_scale: f32,
     pub medkits: u8,
+    pub grenades: u8,
 }
 
 impl UnitRole {
@@ -34,6 +48,7 @@ impl UnitRole {
                 pace_scale: 1.0,
                 sway_scale: 1.0,
                 medkits: 0,
+                grenades: 0,
             },
             Self::Sniper => RoleSpecs {
                 label: "SNIPER",
@@ -41,6 +56,7 @@ impl UnitRole {
                 pace_scale: 0.94,
                 sway_scale: 0.72,
                 medkits: 0,
+                grenades: 0,
             },
             Self::Medic => RoleSpecs {
                 label: "MEDIC",
@@ -48,6 +64,15 @@ impl UnitRole {
                 pace_scale: 1.04,
                 sway_scale: 1.0,
                 medkits: 3,
+                grenades: 0,
+            },
+            Self::Grenadier => RoleSpecs {
+                label: "GRENADIER",
+                default_rifle: RifleVariant::Service,
+                pace_scale: 0.95,
+                sway_scale: 1.06,
+                medkits: 0,
+                grenades: 4,
             },
         }
     }
@@ -57,9 +82,26 @@ impl UnitRole {
             "rifleman" => Some(Self::Rifleman),
             "sniper" => Some(Self::Sniper),
             "medic" => Some(Self::Medic),
+            "grenadier" => Some(Self::Grenadier),
             _ => None,
         }
     }
+}
+
+/// Computes 40mm blast damage at `target_feet` with cover occlusion via `map.ray`.
+pub fn grenade_blast_damage(map: &Range, blast: Vec3, target_feet: Vec3, target_height: f32) -> u8 {
+    let torso = target_feet + Vec3::Y * (target_height * 0.55);
+    let dist = blast.distance(torso);
+    if dist >= GRENADE_BLAST_RADIUS {
+        return 0;
+    }
+    let origin = blast + Vec3::Y * 0.15;
+    let delta = torso - origin;
+    let len = delta.length();
+    if len > 0.1 && map.ray(origin, delta / len, len - 0.08).is_some() {
+        return 0;
+    }
+    (100.0 * (1.0 - dist / GRENADE_BLAST_RADIUS)).round().clamp(1., 100.) as u8
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -518,6 +560,10 @@ pub struct Player {
     pub role: UnitRole,
     #[serde(skip)]
     pub medkits: u8,
+    #[serde(skip)]
+    pub grenades: u8,
+    #[serde(skip)]
+    pub grenade_reload: f32,
 }
 impl Default for Player {
     fn default() -> Self {
@@ -551,6 +597,8 @@ impl Default for Player {
             rifle: RifleVariant::Service,
             role: UnitRole::Rifleman,
             medkits: 0,
+            grenades: 0,
+            grenade_reload: 0.,
         }
     }
 }
@@ -575,7 +623,50 @@ impl Player {
     pub fn select_role(&mut self, role: UnitRole) {
         self.role = role;
         self.medkits = role.specs().medkits;
+        self.grenades = role.specs().grenades;
+        self.grenade_reload = 0.;
         self.select_rifle(role.specs().default_rifle);
+    }
+    pub fn fire_grenade(&mut self, map: &Range) -> Option<GrenadeBlast> {
+        if self.health.hp == 0
+            || self.role != UnitRole::Grenadier
+            || self.grenades == 0
+            || self.grenade_reload > 0.
+        {
+            return None;
+        }
+        self.grenades -= 1;
+        self.grenade_reload = GRENADE_RELOAD_SECONDS;
+        let forward = self.rot() * Vec3::NEG_Z;
+        let mut pos = self.eye() + forward * 0.6;
+        let mut vel = forward * GRENADE_SPEED + Vec3::Y * 3.5;
+        let dt = 0.02f32;
+        let mut travel = 0.0f32;
+        for _ in 0..200 {
+            let step = vel * dt + Vec3::NEG_Y * (0.5 * 9.81 * dt * dt);
+            let len = step.length();
+            if len > 1e-4
+                && let Some(hit) = map.ray(pos, step / len, len)
+            {
+                travel += pos.distance(hit.point);
+                return Some(GrenadeBlast {
+                    impact: hit.point,
+                    armed: travel >= GRENADE_ARM_DIST,
+                    distance: self.eye().distance(hit.point),
+                });
+            }
+            pos += step;
+            vel.y -= 9.81 * dt;
+            travel += len;
+            if pos.y < -50. {
+                break;
+            }
+        }
+        Some(GrenadeBlast {
+            impact: pos,
+            armed: travel >= GRENADE_ARM_DIST,
+            distance: self.eye().distance(pos),
+        })
     }
     pub fn treat_target(&mut self, target: &mut Health) -> bool {
         if self.health.hp == 0 || self.role != UnitRole::Medic || self.medkits == 0 {
@@ -595,6 +686,7 @@ impl Player {
         self.rifle = variant;
         self.role = match variant {
             RifleVariant::SniperBolt | RifleVariant::SniperHeavy => UnitRole::Sniper,
+            RifleVariant::Service if self.role == UnitRole::Grenadier => UnitRole::Grenadier,
             RifleVariant::Carbine if self.role == UnitRole::Medic => UnitRole::Medic,
             RifleVariant::Marksman if self.role == UnitRole::Sniper => UnitRole::Sniper,
             RifleVariant::Service | RifleVariant::Carbine | RifleVariant::Marksman => {
@@ -952,6 +1044,7 @@ impl Player {
         }
         self.flash = (self.flash - dt).max(0.);
         self.cooldown = (self.cooldown - dt).max(0.);
+        self.grenade_reload = (self.grenade_reload - dt).max(0.);
         let specs = self.rifle.specs();
         if reload && self.ammo < specs.capacity && self.reload <= 0. {
             self.reload = specs.reload_seconds;
@@ -1115,6 +1208,39 @@ mod tests {
         assert!(!medic.treat_target(&mut dead));
         assert_eq!(dead.hp, 0);
         assert_eq!(medic.medkits, 1);
+    }
+    #[test]
+    fn grenadier_role_and_40mm_launcher_model_ballistic_arc_arming_reload_and_cover_blocked_splash() {
+        assert_eq!(UnitRole::parse("grenadier"), Some(UnitRole::Grenadier));
+        let mut map = Range::layout();
+        let mut g = Player::default();
+        g.select_role(UnitRole::Grenadier);
+        assert_eq!(g.role, UnitRole::Grenadier);
+        assert_eq!(g.grenades, 4);
+        assert!(g.role.specs().pace_scale < UnitRole::Rifleman.specs().pace_scale);
+
+        // Armed shot downrange lands via parabolic arc and starts 2.4s breech reload.
+        let blast = g.fire_grenade(&map).expect("fires 40mm round");
+        assert!(blast.armed && blast.distance >= GRENADE_ARM_DIST);
+        assert_eq!(g.grenades, 3);
+        assert!(g.fire_grenade(&map).is_none(), "breech reload blocks immediate second round");
+
+        // After reload completes, firing at a close wall (< 6 m) produces an unarmed dud.
+        for _ in 0..160 {
+            g.tick(&map, false, false, 1. / 64.);
+        }
+        map.block("wall", vec3(0., 1.5, -2.5), vec3(4., 3., 0.5), 0);
+        let dud = g.fire_grenade(&map).expect("fires into close wall");
+        assert!(!dud.armed, "close impact (< 6 m) should not arm: {:?}", dud);
+
+        // Splash damage falls off with distance and is blocked by solid cover.
+        let open_dmg = grenade_blast_damage(&map, vec3(0., 0.2, -10.), vec3(1.5, 0., -10.), 1.75);
+        let far_dmg = grenade_blast_damage(&map, vec3(0., 0.2, -10.), vec3(4.5, 0., -10.), 1.75);
+        let out_dmg = grenade_blast_damage(&map, vec3(0., 0.2, -10.), vec3(8.0, 0., -10.), 1.75);
+        assert!(open_dmg > far_dmg && far_dmg > 0 && out_dmg == 0);
+        // Solid wall between blast (z = -1) and target (z = -4) blocks blast damage completely.
+        let blocked_dmg = grenade_blast_damage(&map, vec3(0., 0.5, -1.0), vec3(0., 0., -4.0), 1.75);
+        assert_eq!(blocked_dmg, 0, "solid cover should block 40mm splash damage");
     }
     #[test]
     fn calibration_and_edges() {

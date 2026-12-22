@@ -786,6 +786,38 @@ fn input(
             p.select_role(UnitRole::Medic);
             c.held = false;
         }
+        if keys.just_pressed(Digit7) {
+            p.select_role(UnitRole::Grenadier);
+            c.held = false;
+        }
+        if keys.just_pressed(KeyG)
+            && let Some(blast) = p.fire_grenade(&map)
+            && blast.armed
+        {
+            let hits: Vec<(usize, u8)> = map
+                .2
+                .iter()
+                .zip(&map.5.stations)
+                .enumerate()
+                .filter_map(|(i, (health, &station))| {
+                    if health.hp == 0 {
+                        return None;
+                    }
+                    let dmg = grenade_blast_damage(
+                        &map,
+                        blast.impact,
+                        vec3(station[0], 0., station[1]),
+                        1.75,
+                    );
+                    (dmg > 0).then_some((i, dmg))
+                })
+                .collect();
+            for (i, dmg) in hits {
+                map.2[i].hp = map.2[i].hp.saturating_sub(dmg);
+                map.2[i].hits += 1;
+                c.hits += 1;
+            }
+        }
         if let Some(variant) = picked {
             p.select_rifle(variant);
             if !variant.specs().auto_capable {
@@ -1406,10 +1438,12 @@ fn display(
         )
     };
     let rifle_specs = p.rifle.specs();
-    let role_tag = if p.role == UnitRole::Medic {
-        format!("{} ({}, {} MED)", p.role.specs().label, rifle_specs.label, p.medkits)
-    } else {
-        format!("{} ({})", p.role.specs().label, rifle_specs.label)
+    let role_tag = match p.role {
+        UnitRole::Medic => format!("{} ({}, {} MED)", p.role.specs().label, rifle_specs.label, p.medkits),
+        UnitRole::Grenadier => {
+            format!("{} ({}, {}x40mm)", p.role.specs().label, rifle_specs.label, p.grenades)
+        }
+        _ => format!("{} ({})", p.role.specs().label, rifle_specs.label),
     };
     stance_label.0 = format!("{stance}   /   {role_tag}   /   {mode}");
     hud.0 = format!(
