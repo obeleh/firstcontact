@@ -2028,13 +2028,13 @@ pub fn decorate(
         );
     }
 
-    // Phone booth glazing and signage.
+    // Keep panes 5 mm clear of the 0.45 m half-width shell and the sign 5 mm beyond the glass.
     for sign in [-1.0_f32, 1.0] {
         spawn(
             commands,
             &cube,
             &glass_bright,
-            vec3(-32.0 + sign * 0.46, 1.2, -7.0),
+            vec3(-32.0 + sign * 0.465, 1.2, -7.0),
             vec3(0.02, 1.8, 0.78),
             Quat::IDENTITY,
         );
@@ -2043,7 +2043,7 @@ pub fn decorate(
         commands,
         &cube,
         &glass_bright,
-        vec3(-32.0, 1.2, -6.56),
+        vec3(-32.0, 1.2, -6.535),
         vec3(0.76, 1.8, 0.02),
         Quat::IDENTITY,
     );
@@ -2051,7 +2051,7 @@ pub fn decorate(
         commands,
         &cube,
         &paper_cream,
-        vec3(-32.0, 2.0, -6.57),
+        vec3(-32.0, 2.0, -6.515),
         vec3(0.8, 0.22, 0.01),
         Quat::IDENTITY,
     );
