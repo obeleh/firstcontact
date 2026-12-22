@@ -1012,6 +1012,27 @@ fn spawn_map(
     spawn_map_visuals(commands, meshes, materials, assets, &map.5);
 }
 
+fn texture_asset_path(tex: &crate::sim::maps::Texture) -> &'static str {
+    use crate::sim::maps::Texture;
+    match tex {
+        Texture::Soil => "fc-ground.jpg",
+        Texture::Marble => "marble_tiles.jpg",
+        Texture::Paving => "concrete_pavement_02.jpg",
+        Texture::Track => "fc-track.jpg",
+        Texture::Asphalt => "asphalt_02.jpg",
+        Texture::Cobblestone => "cobblestone_square.jpg",
+        Texture::Brick => "brick.jpg",
+        Texture::RedBrick => "red_brick_03.jpg",
+        Texture::Sandstone => "old_sandstone_02.jpg",
+        Texture::Concrete => "cracked_concrete_wall.jpg",
+        Texture::Plaster => "clay_plaster.jpg",
+        Texture::Wood => "wood.jpg",
+        Texture::Planks => "wood_plank_wall.jpg",
+        Texture::RoofTile => "grey_roof_tiles.jpg",
+        Texture::MetalShutter => "painted_metal_shutter.jpg",
+    }
+}
+
 fn spawn_map_visuals(
     commands: &mut ChildSpawnerCommands,
     meshes: &mut Assets<Mesh>,
@@ -1019,7 +1040,7 @@ fn spawn_map_visuals(
     assets: &AssetServer,
     visuals: &crate::sim::maps::MapDetails,
 ) {
-    use crate::sim::maps::{Model, Shape, Texture};
+    use crate::sim::maps::{Model, Shape};
 
     let cube = meshes.add(Cuboid::default());
     let cylinder = meshes.add(Cylinder::new(0.5, 1.0));
@@ -1031,12 +1052,7 @@ fn spawn_map_visuals(
         ));
     }
     if let Some(terrain) = &visuals.terrain {
-        let tex_path = match terrain.texture {
-            Texture::Soil => "fc-ground.jpg",
-            Texture::Marble => "marble_tiles.jpg",
-            Texture::Paving => "concrete_pavement_02.jpg",
-            Texture::Track => "fc-track.jpg",
-        };
+        let tex_path = texture_asset_path(&terrain.texture);
         let mat = materials.add(StandardMaterial {
             base_color: color(terrain.color),
             base_color_texture: Some(load_repeating_texture(assets, tex_path)),
@@ -1055,13 +1071,7 @@ fn spawn_map_visuals(
         let material = if let Some((_, handle)) = palette.iter().find(|(key, _)| *key == m) {
             Handle::clone(handle)
         } else {
-            let texture = match m.texture {
-                Some(Texture::Soil) => Some("fc-ground.jpg"),
-                Some(Texture::Marble) => Some("marble_tiles.jpg"),
-                Some(Texture::Paving) => Some("concrete_pavement_02.jpg"),
-                Some(Texture::Track) => Some("fc-track.jpg"),
-                None => None,
-            };
+            let texture = m.texture.as_ref().map(texture_asset_path);
             let handle = materials.add(StandardMaterial {
                 base_color: color(m.color),
                 base_color_texture: texture.map(|path| {

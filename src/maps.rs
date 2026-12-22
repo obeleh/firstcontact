@@ -129,6 +129,17 @@ pub enum Texture {
     Marble,
     Paving,
     Track,
+    Asphalt,
+    Cobblestone,
+    Brick,
+    RedBrick,
+    Sandstone,
+    Concrete,
+    Plaster,
+    Wood,
+    Planks,
+    RoofTile,
+    MetalShutter,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -453,6 +464,21 @@ fn intern_solid(name: &str) -> Option<&'static str> {
         "asphalt" => "asphalt",
         "stone" => "stone",
         "glass" => "glass",
+        // Expanded building facade and interior pieces (#21).
+        "facade" => "facade",
+        "stucco" => "stucco",
+        "concrete" => "concrete",
+        "cobble" => "cobble",
+        "shutter" => "shutter",
+        "parapet" => "parapet",
+        "column" => "column",
+        "balcony" => "balcony",
+        "arch" => "arch",
+        "floor" => "floor",
+        "ceiling" => "ceiling",
+        "counter" => "counter",
+        "partition" => "partition",
+        "stair" => "stair",
         _ => return None,
     })
 }
@@ -1373,6 +1399,53 @@ mod tests {
             p.walk(&world, bevy::prelude::Vec2::NEG_Y, false, crate::net::DT);
         }
         assert!(p.feet.z > -4.2, "car should block movement: {:?}", p.feet);
+    }
+
+    #[test]
+    fn expanded_texture_library_and_building_assets_validate_and_round_trip() {
+        let textures = [
+            Texture::Soil,
+            Texture::Marble,
+            Texture::Paving,
+            Texture::Track,
+            Texture::Asphalt,
+            Texture::Cobblestone,
+            Texture::Brick,
+            Texture::RedBrick,
+            Texture::Sandstone,
+            Texture::Concrete,
+            Texture::Plaster,
+            Texture::Wood,
+            Texture::Planks,
+            Texture::RoofTile,
+            Texture::MetalShutter,
+        ];
+        for t in &textures {
+            let json = serde_json::to_string(t).unwrap();
+            let back: Texture = serde_json::from_str(&json).unwrap();
+            assert_eq!(&back, t);
+        }
+        let mut map = fixture(Level::Castle);
+        map.solids = [
+            "facade", "stucco", "concrete", "cobble", "shutter", "parapet", "column", "balcony",
+            "arch", "floor", "ceiling", "counter", "partition", "stair",
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, name)| SolidData {
+            name: name.into(),
+            pos: [i as f32 * 3.0, 1.0, -10.0],
+            rot: [0., 0., 0., 1.],
+            size: [2.0, 2.0, 0.5],
+            color: 0xaaaaaa,
+            collision_only: false,
+        })
+        .collect();
+        map.collision_mesh = None;
+        map.terrain = None;
+        map.scenery.clear();
+        let world = map.to_range(Level::Castle).expect("all building pieces validate");
+        assert_eq!(world.0.len(), 14);
     }
 
     #[test]

@@ -279,6 +279,17 @@ mod client {
             Texture::Track => "fc-track.jpg",
             Texture::Marble => "marble_tiles.jpg",
             Texture::Paving => "concrete_pavement_02.jpg",
+            Texture::Asphalt => "asphalt_02.jpg",
+            Texture::Cobblestone => "cobblestone_square.jpg",
+            Texture::Brick => "brick.jpg",
+            Texture::RedBrick => "red_brick_03.jpg",
+            Texture::Sandstone => "old_sandstone_02.jpg",
+            Texture::Concrete => "cracked_concrete_wall.jpg",
+            Texture::Plaster => "clay_plaster.jpg",
+            Texture::Wood => "wood.jpg",
+            Texture::Planks => "wood_plank_wall.jpg",
+            Texture::RoofTile => "grey_roof_tiles.jpg",
+            Texture::MetalShutter => "painted_metal_shutter.jpg",
         };
         if file.models.iter().any(|m| {
             name == match m.name {
@@ -346,17 +357,24 @@ pub fn fallback_surface(name: &str) -> (&'static str, f32, f32) {
         "ground" | "bank" => ("fc-ground.jpg", 8.0, 0.95),
         "backstop" => ("fc-track.jpg", 5.0, 0.95),
         "brick" => ("red_brick_03.jpg", 2.0, 0.92),
-        "stone" | "threshold" | "step" => ("cobblestone_square.jpg", 2.6, 0.92),
-        "wall" | "lintel" | "crawlspace" | "gable" => ("old_sandstone_02.jpg", 3.2, 0.90),
-        "platform" => ("concrete_pavement_02.jpg", 3.5, 0.92),
-        "asphalt" => ("asphalt_02.jpg", 6.0, 0.94),
+        "facade" => ("large_red_bricks.jpg", 2.6, 0.90),
+        "stone" | "threshold" | "step" | "cobble" => ("cobblestone_square.jpg", 2.6, 0.92),
+        "wall" | "lintel" | "crawlspace" | "gable" | "parapet" | "column" | "arch" => {
+            ("old_sandstone_02.jpg", 3.2, 0.90)
+        }
+        "concrete" => ("cracked_concrete_wall.jpg", 3.4, 0.91),
+        "stucco" | "ceiling" | "partition" => ("clay_plaster.jpg", 3.0, 0.92),
+        "platform" | "balcony" | "stair" => ("concrete_pavement_02.jpg", 3.5, 0.92),
+        "asphalt" => ("asphalt_02.jpg", 6.0, 0.80),
         "wood" | "siding" | "timber" | "beam" | "post" | "board" => {
             ("wood_plank_wall.jpg", 2.4, 0.88)
         }
+        "counter" => ("wood.jpg", 2.0, 0.82),
         "roof" | "ridge" => ("grey_roof_tiles.jpg", 2.4, 0.86),
-        "metal" | "rail" | "rail support" | "moving plate" => {
-            ("painted_metal_shutter.jpg", 2.5, 0.55)
+        "metal" | "rail" | "rail support" | "moving plate" | "shutter" => {
+            ("painted_metal_shutter.jpg", 2.5, 0.54)
         }
+        "floor" => ("marble_tiles.jpg", 2.4, 0.40),
         "glass" => ("marble_tiles.jpg", 2.5, 0.25),
         _ => ("clay_plaster.jpg", 3.0, 0.92),
     }
