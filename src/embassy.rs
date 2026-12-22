@@ -1454,32 +1454,76 @@ pub fn decorate(
         (13.0, -32.0),
         (13.0, -38.0),
     ] {
-        let sign = f32::signum(sx);
+        let side = f32::signum(sx);
+        for (material, y, offset, size) in [
+            (&frame_stone, 1.6, 0.22, vec3(0.10, 1.4, 1.0)),
+            (&glass, 1.6, 0.28, vec3(0.04, 1.2, 0.8)),
+            (&dark_wood, 1.6, 0.307, vec3(0.03, 1.2, 0.04)),
+            (&frame_stone, 0.87, 0.27, vec3(0.22, 0.13, 1.14)),
+        ] {
+            spawn(
+                commands,
+                &cube,
+                material,
+                vec3(sx + side * offset, y, sz),
+                size,
+                Quat::IDENTITY,
+            );
+        }
+    }
+
+    // Upper side elevations overlook the alleys. Keep the floor band
+    // above the side-door canopies and below the window sills.
+    for side in [-1., 1.] {
         spawn(
             commands,
             &cube,
             &frame_stone,
-            vec3(sx - sign * 0.22, 1.6, sz),
-            vec3(0.1, 1.4, 1.0),
+            vec3(side * 13.23, 3.28, -29.),
+            vec3(0.15, 0.15, 22.),
             Quat::IDENTITY,
         );
-        spawn(
-            commands,
-            &cube,
-            &glass,
-            vec3(sx - sign * 0.24, 1.6, sz),
-            vec3(0.04, 1.2, 0.8),
-            Quat::IDENTITY,
-        );
-        spawn(
-            commands,
-            &cube,
-            &dark_wood,
-            vec3(sx - sign * 0.26, 1.6, sz),
-            vec3(0.06, 1.2, 0.04),
-            Quat::IDENTITY,
-        );
+        for z in [-21., -26.3, -31.7, -37.] {
+            for (material, y, offset, size) in [
+                (&frame_stone, 4.7, 0.23, vec3(0.14, 1.66, 1.38)),
+                (&glass, 4.7, 0.31, vec3(0.04, 1.40, 1.11)),
+                (&dark_wood, 4.7, 0.342, vec3(0.035, 1.40, 0.047)),
+                (&dark_wood, 4.7, 0.337, vec3(0.031, 0.045, 1.11)),
+                (&frame_stone, 3.84, 0.29, vec3(0.24, 0.14, 1.55)),
+            ] {
+                spawn(
+                    commands,
+                    &cube,
+                    material,
+                    vec3(side * (13. + offset), y, z),
+                    size,
+                    Quat::IDENTITY,
+                );
+            }
+        }
     }
+
+    // Stepped column bases and an inset band on the portico fascia.
+    for x in [-7.5, -4.5, -1.5, 1.5, 4.5, 7.5] {
+        for (y, height, width) in [(0.12, 0.24, 0.96), (0.32, 0.16, 0.81)] {
+            spawn(
+                commands,
+                &cube,
+                &frame_stone,
+                vec3(x, y, -16.3),
+                vec3(width, height, width),
+                Quat::IDENTITY,
+            );
+        }
+    }
+    spawn(
+        commands,
+        &cube,
+        &frame_stone,
+        vec3(0., 5.13, -14.68),
+        vec3(17.9, 0.11, 0.08),
+        Quat::IDENTITY,
+    );
     // Cornice below the roof slab, wrapping the whole facade.
     for (cx, cz, sx, sz) in [
         (0.0, -17.78, 26.2, 0.3),
