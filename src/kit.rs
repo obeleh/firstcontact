@@ -249,6 +249,11 @@ pub struct Remote {
     rest_feet: Vec3,
     rest_yaw: f32,
 }
+impl Remote {
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+}
 #[derive(Component)]
 pub enum Joint {
     Chest,
@@ -326,6 +331,8 @@ pub fn remotes(
     mut existing: Query<(Entity, &mut Remote, &mut Transform, &Children)>,
     mut joints: Query<(&Joint, &mut Transform, Option<&Children>), (Without<Remote>, Without<ArmJoint>)>,
     mut arm_joints: Query<(&ArmJoint, &mut Transform), (Without<Remote>, Without<Joint>)>,
+    wound_marks: Query<(Entity, &wounds::WoundMark)>,
+    mut wound_queue: ResMut<wounds::WoundQueue>,
     assets: Res<AssetServer>,
     flash_assets: Res<muzzle_flash::FlashAssets>,
     mut flashes: ResMut<muzzle_flash::MuzzleFlashes>,
@@ -334,6 +341,7 @@ pub fn remotes(
     let Some(mut link) = link else {
         for (entity, actor, _, _) in &existing {
             flashes.clear_remote(actor.id);
+            wound_queue.clear_remote(actor.id);
             commands.entity(entity).despawn();
         }
         return;
@@ -347,14 +355,21 @@ pub fn remotes(
     for (entity, mut actor, mut root, children) in &mut existing {
         let Some(pose) = poses.iter().find(|p| p.id == actor.id) else {
             flashes.clear_remote(actor.id);
+            wound_queue.clear_remote(actor.id);
             commands.entity(entity).despawn();
             continue;
         };
         if pose.alive {
             if !actor.alive || actor.collapse.is_some() {
-                // Respawn: clear any collapse and resume live animation cleanly.
+                // Respawn: clear any collapse, wound marks, and flinch cleanly.
                 actor.collapse = None;
                 actor.alive = true;
+                wound_queue.clear_remote(actor.id);
+                wounds::despawn_owner_marks(
+                    &mut commands,
+                    wounds::WoundOwner::Remote(actor.id),
+                    &wound_marks,
+                );
             }
             root.translation = pose.feet;
             root.rotation = Quat::from_rotation_y(pose.yaw);
@@ -365,7 +380,9 @@ pub fn remotes(
             let movement = (root.rotation.inverse() * pose.speed).clamp_length_max(3.) / 3.;
             for child in children.iter() {
                 if let Ok((joint, mut transform, arm_children)) = joints.get_mut(child) {
-                    *transform = joint.pose(&rig, pose.stride, movement);
+                    let mut posed = joint.pose(&rig, pose.stride, movement);
+                    posed.rotation *= wound_queue.flinch_for(actor.id, joint);
+                    *transform = posed;
                     if matches!(joint, Joint::Arms)
                         && let Some(arm_children) = arm_children
                     {
@@ -502,13 +519,18 @@ impl Dummy {
             collapse: None,
         }
     }
+    pub fn index(&self) -> usize {
+        self.index
+    }
 }
 
 pub fn react(
+    mut commands: Commands,
     map: Res<Range>,
     time: Res<Time>,
     mut figures: Query<(&mut Dummy, &mut Transform, &Children)>,
     mut joints: Query<(&Joint, &mut Transform), Without<Dummy>>,
+    wound_marks: Query<(Entity, &wounds::WoundMark)>,
 ) {
     let dt = time.delta_secs();
     for (mut dummy, mut root, children) in &mut figures {
@@ -520,8 +542,13 @@ pub fn react(
             if fell && dummy.collapse.is_none() {
                 dummy.collapse = Some(Collapse::new(health.last, Vec3::ZERO, 0.));
             } else if health.hits == 0 {
-                // T reset or respawn restores the standing dummy cleanly.
+                // T reset or respawn restores the standing dummy and clears wound marks.
                 dummy.collapse = None;
+                wounds::despawn_owner_marks(
+                    &mut commands,
+                    wounds::WoundOwner::Dummy(dummy.index),
+                    &wound_marks,
+                );
             }
         }
         if health.hp != 0 && dummy.collapse.is_some() {

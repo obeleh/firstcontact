@@ -10,6 +10,8 @@ mod muzzle_flash;
 mod night_vision;
 #[path = "vitals.rs"]
 mod vitals;
+#[path = "wounds.rs"]
+mod wounds;
 use crate::injury;
 use bevy::audio::AddAudioSource;
 #[path = "directional.rs"]
@@ -230,7 +232,7 @@ fn on_gravel(point: Vec3) -> bool {
 
 fn impact_sound(shot: &Shot, listener: Vec3, now: f32, index: usize) -> Option<Sound> {
     let (point, path, gain) = if shot.strike.is_some() {
-        (shot.end, "body.ogg", 0.54)
+        (shot.end, "body.ogg", 0.38)
     } else {
         let h = shot.hit?;
         let (path, gain) = match h.name {
@@ -315,6 +317,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
         .add_systems(Update, feedback::draw)
         .init_resource::<muzzle_flash::MuzzleFlashes>()
         .init_resource::<night_vision::NightVision>()
+        .init_resource::<wounds::WoundQueue>()
         .init_resource::<settings::Settings>()
         .add_plugins(
             DefaultPlugins
@@ -365,6 +368,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
                 kit::local_shadow,
                 kit::shadow_layers,
                 kit::remotes,
+                wounds::attach_marks.after(kit::remotes),
                 muzzle_flash::update.after(kit::remotes),
                 night_vision::update.after(muzzle_flash::update),
                 kit::react,
@@ -712,6 +716,7 @@ fn simulate(
     clips: Res<Assets<AudioSource>>,
     mut voices: ResMut<Assets<directional::Voice>>,
     mut flashes: ResMut<muzzle_flash::MuzzleFlashes>,
+    mut wound_queue: ResMut<wounds::WoundQueue>,
 ) {
     c.previous_ads = p.ads;
     c.previous_gait = p.gait_sway();
@@ -773,6 +778,9 @@ fn simulate(
                     } else {
                         flashes.trigger_remote(e.shooter);
                     }
+                    if e.shot.strike.is_some() && e.victim != Some(link.id) {
+                        wound_queue.record_confirmed_strike(e.victim, &e.shot, c.elapsed);
+                    }
                     shots.push((
                         e.shot,
                         Range::plate_x(e.tick as f32 * net::DT),
@@ -801,6 +809,9 @@ fn simulate(
         }
         if let Some(mut shot) = input.apply(&mut p, &map) {
             injury::resolve(&mut map, &mut shot, std::iter::empty());
+            if shot.strike.is_some() {
+                wound_queue.record_confirmed_strike(None, &shot, c.elapsed);
+            }
             p.last = Some(shot);
             reports += 1;
             shots.push((shot, position.x, true, false));
@@ -934,11 +945,15 @@ fn simulate(
         let close_strike = incoming;
         if !close_strike && let Some(mut sound) = impact_sound(&shot, p.eye(), now, c.impact_index)
         {
-            if map.3 == Level::Embassy && sound.path != "body.ogg" {
-                sound.volume *= 0.72;
+            if sound.path == "body.ogg" && !wound_queue.allow_body_audio(now) {
+                // Rate-limit burst body impacts so footsteps stay audible.
+            } else {
+                if map.3 == Level::Embassy && sound.path != "body.ogg" {
+                    sound.volume *= 0.72;
+                }
+                c.impact_index = c.impact_index.wrapping_add(1);
+                c.sounds.push(sound);
             }
-            c.impact_index = c.impact_index.wrapping_add(1);
-            c.sounds.push(sound);
         }
         if let Some(h) = shot.hit {
             if c.marks.len() >= 100 {
