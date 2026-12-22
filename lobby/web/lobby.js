@@ -262,6 +262,7 @@ function showClan(me) {
   clanCreate.hidden = !named || Boolean(myClan);
   clanInvite.hidden = !myClan;
   clanInvite.querySelector('label').hidden = clanInvite.querySelector('[type=submit]').hidden = !myClan?.canSchedule;
+  fixturePropose.hidden = !myClan?.canSchedule;
   clanInvites.replaceChildren(...(named ? me.clanInvites || [] : []).map(invite => {
     const row = document.createElement('div');
     row.className = 'invite';
@@ -274,6 +275,8 @@ function showClan(me) {
     return row;
   }));
   renderClans();
+  renderOpponents();
+  renderFixtures();
 }
 
 async function clanAction(body, button) {
@@ -286,6 +289,7 @@ async function clanAction(body, button) {
     clanStatus.textContent = '';
     showClan(await accountRequest('me'));
     loadClans();
+    loadFixtures();
     return true;
   } catch (error) {
     if (version === sessionVersion) clanStatus.textContent = error.message;
@@ -355,8 +359,161 @@ async function loadClans() {
   try {
     clans = (await accountRequest('clans')).clans;
     renderClans();
+    renderOpponents();
   } catch {}
 }
+
+const fixturePropose = document.querySelector('#fixture-propose');
+const fixtureStatus = document.querySelector('#fixture-status');
+const fixtureList = document.querySelector('#fixture-list');
+const statuses = {proposed: 'Awaiting agreement', agreed: 'Agreed', declined: 'Declined', cancelled: 'Cancelled'};
+let fixtures = [];
+
+function localTime(value) {
+  return new Date(value).toLocaleString(undefined, {
+    weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZoneName: 'short'
+  });
+}
+
+function renderOpponents() {
+  const select = fixturePropose.elements.opponent;
+  const chosen = select.value;
+  select.replaceChildren(...clans.filter(clan => clan.tag !== myClan?.tag)
+    .map(clan => new Option(clan.name + ' [' + clan.tag + ']', clan.tag)));
+  if ([...select.options].some(option => option.value === chosen)) select.value = chosen;
+}
+
+async function fixtureAction(body, button) {
+  if (button) button.disabled = true;
+  fixtureStatus.textContent = 'Please wait…';
+  const version = sessionVersion;
+  try {
+    fixtures = (await accountRequest('fixture', body)).fixtures;
+    if (version !== sessionVersion) return;
+    fixtureStatus.textContent = '';
+    renderFixtures();
+    return true;
+  } catch (error) {
+    if (version === sessionVersion) fixtureStatus.textContent = error.message;
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+
+function fixtureButton(label, body, confirmText) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.textContent = label;
+  button.onclick = () => {
+    if (!confirmText || confirm(confirmText)) fixtureAction(body, button);
+  };
+  return button;
+}
+
+function timeInput() {
+  const input = document.createElement('input');
+  input.type = 'datetime-local';
+  input.required = true;
+  input.setAttribute('aria-label', 'New start time in your time zone');
+  return input;
+}
+
+function renderFixtures() {
+  const tag = myClan?.tag;
+  fixtureList.replaceChildren(...fixtures.map(fixture => {
+    const ours = tag && (fixture.home.tag === tag || fixture.away.tag === tag);
+    const manage = ours && myClan.canSchedule && (fixture.status === 'proposed' || fixture.status === 'agreed');
+    const card = document.createElement('div');
+    card.className = ours ? 'fixture own' : 'fixture';
+    const title = document.createElement('h4');
+    title.textContent = fixture.home.name + ' [' + fixture.home.tag + '] vs ' + fixture.away.name + ' [' + fixture.away.tag + ']';
+    const when = document.createElement('div');
+    when.className = fixture.status === 'agreed' ? 'when' : 'when open';
+    when.textContent = statuses[fixture.status] + (fixture.starts ? ' · ' + localTime(fixture.starts) : '');
+    card.append(title, when);
+    const note = text => {
+      const line = document.createElement('p');
+      line.textContent = text;
+      card.append(line);
+    };
+    if (fixture.proposed) note('[' + fixture.proposedBy + '] proposes ' + localTime(fixture.proposed) + '.');
+    const result = fixture.result;
+    if (result) {
+      note('Result ' + fixture.home.tag + ' ' + result.home + ' – ' + result.away + ' ' + fixture.away.tag +
+        (result.confirmed ? ' · confirmed by both clans' : ' · reported by [' + result.reportedBy + '], awaiting confirmation'));
+    }
+    if (!manage) return card;
+    const id = String(fixture.id);
+    const actions = document.createElement('div');
+    actions.className = 'row';
+    if (fixture.proposed && fixture.proposedBy !== tag) {
+      actions.append(fixtureButton('Accept time', {action: 'accept', id}),
+        fixtureButton('Decline', {action: 'decline', id}));
+    }
+    if (!result) {
+      const input = timeInput();
+      const move = document.createElement('button');
+      move.type = 'button';
+      move.textContent = 'Propose new time';
+      move.onclick = () => {
+        if (!input.value) return input.reportValidity();
+        fixtureAction({action: 'reschedule', id, starts: new Date(input.value).toISOString()}, move);
+      };
+      actions.append(input, move, fixtureButton('Cancel match', {action: 'cancel', id},
+        'Cancel this match? Both clans receive a calendar cancellation if it was agreed.'));
+    }
+    card.append(actions);
+    const started = fixture.status === 'agreed' && new Date(fixture.starts) <= new Date();
+    if (started && !result?.confirmed) {
+      const scores = document.createElement('div');
+      scores.className = 'row';
+      const score = side => {
+        const input = document.createElement('input');
+        input.type = 'number';
+        input.min = '0';
+        input.max = '999';
+        input.setAttribute('aria-label', side + ' score');
+        return input;
+      };
+      const home = score(fixture.home.tag), away = score(fixture.away.tag);
+      const report = document.createElement('button');
+      report.type = 'button';
+      report.textContent = result ? 'Correct score' : 'Report score';
+      report.onclick = () => {
+        if (home.value === '' || away.value === '') return;
+        fixtureAction({action: 'report', id, home: home.value, away: away.value}, report);
+      };
+      scores.append(fixture.home.tag, home, away, fixture.away.tag, report);
+      if (result && result.reportedBy !== tag) scores.append(fixtureButton('Confirm result', {action: 'confirm', id}));
+      card.append(scores);
+    }
+    return card;
+  }));
+  if (!fixtures.length) {
+    const empty = document.createElement('p');
+    empty.className = 'note';
+    empty.textContent = 'No clan matches scheduled.';
+    fixtureList.append(empty);
+  }
+}
+
+async function loadFixtures() {
+  try {
+    fixtures = (await accountRequest('fixtures')).fixtures;
+    renderFixtures();
+  } catch {}
+}
+
+fixturePropose.onsubmit = async event => {
+  event.preventDefault();
+  const fields = fixturePropose.elements;
+  if (await fixtureAction({action: 'propose', opponent: fields.opponent.value,
+    starts: new Date(fields.starts.value).toISOString()}, fixturePropose.querySelector('button'))) {
+    fixturePropose.reset();
+    renderOpponents();
+  }
+};
+loadFixtures();
 
 clanCreate.onsubmit = async event => {
   event.preventDefault();

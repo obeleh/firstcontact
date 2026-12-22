@@ -105,3 +105,17 @@ button,.button,select{border-radius:3px}
 .clan li .rank.schedules{color:#a7e4b7}
 .clan li strong{flex:1 1 140px;overflow-wrap:anywhere}
 .clan li button{min-height:32px;padding:4px 10px;font-size:13px}
+#fixtures-title{font-size:clamp(20px,2.4vw,26px);margin-top:32px}
+#fixture-intro,#fixture-status{color:var(--muted);font-size:15px;margin-top:6px}
+#fixture-status:not(:empty){margin-top:12px}
+.clan-form select{margin-top:6px}
+.fixture{margin-top:16px;padding:16px 20px;border:1px solid var(--line);border-radius:3px;background:#1a201e}
+.fixture.own{border-color:var(--accent)}
+.fixture h4{margin:0;font-size:18px}
+.fixture .when{font:bold 13px var(--mono);letter-spacing:.05em;color:#a7e4b7;margin-top:6px}
+.fixture .when.open{color:var(--accent)}
+.fixture p{color:var(--muted);font-size:14px;margin-top:6px}
+.fixture .row{display:flex;flex-wrap:wrap;align-items:end;gap:8px;margin-top:10px}
+.fixture .row input{width:auto;margin:0;padding:6px 8px;font-size:14px}
+.fixture .row input[type=number]{width:5em}
+.fixture button{min-height:32px;padding:4px 10px;font-size:13px}

@@ -10,6 +10,7 @@ import queue
 import secrets
 import threading
 import tempfile
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import unittest
 from unittest.mock import patch
@@ -256,6 +257,139 @@ class Accounts(unittest.TestCase):
         self.assertEqual(clan(b, "leave")[0], 200)
         self.assertNotIn(tag, [c["tag"] for c in call("clans")[1]["clans"]])
         self.assertEqual(clan(a, "create", name=name, tag=tag)[0], 200)
+
+    def test_fixtures(self):
+        accounts.setup()
+        service.accounts = accounts
+        service.registry = []
+        server = service.ThreadingHTTPServer(("127.0.0.1", 0), service.Directory)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        outbox = queue.Queue()
+        self.enterContext(patch.object(accounts, "invite", outbox.put))
+
+        def call(path, body=None, cookie=""):
+            conn = http.client.HTTPConnection(*server.server_address, timeout=5)
+            conn.request("GET" if body is None else "POST", "/v1/" + path,
+                         None if body is None else json.dumps(body),
+                         {"Content-Type": "application/json", "Cookie": cookie, "Origin": accounts.ORIGIN})
+            res = conn.getresponse()
+            result = res.status, json.loads(res.read() or b"{}")
+            conn.close()
+            return result
+
+        def clan(*roles):
+            tag = secrets.token_hex(2).upper()
+            members = []
+            with accounts.db() as conn:
+                clan_id = conn.execute("INSERT INTO clans(name,tag) VALUES (%s,%s) RETURNING id", ("Clan " + tag, tag)).fetchone()[0]
+                for role in roles:
+                    email, token = secrets.token_hex(8) + "@example.com", secrets.token_urlsafe(32)
+                    conn.execute("INSERT INTO players(email,password_hash,nickname) VALUES (%s,'unused',%s)", (email, "F_" + secrets.token_hex(6)))
+                    conn.execute("INSERT INTO sessions(digest,email) VALUES (%s,%s)", (accounts.digest(token), email))
+                    conn.execute("INSERT INTO clan_members(email,clan,role) VALUES (%s,%s,%s)", (email, clan_id, role))
+                    members.append((email, accounts.COOKIE + "=" + token))
+            return tag, members
+
+        def at(hours):
+            return (datetime.now(timezone.utc) + timedelta(hours=hours)).isoformat()
+
+        def fixture(cookie, action, **fields):
+            return call("fixture", dict(action=action, **fields), cookie)
+
+        def find(number):
+            entry, = [f for f in call("fixtures")[1]["fixtures"] if f["id"] == number]
+            return entry
+
+        def invitations(method, sequence, uid=None):
+            messages = outbox.get(timeout=3)
+            recipients = sorted(m["To"] for m in messages)
+            self.assertEqual(recipients, everyone)
+            uids = set()
+            for message in messages:
+                part, = [p for p in message.iter_attachments() if p.get_content_type() == "text/calendar"]
+                self.assertEqual(part.get_param("method"), method)
+                event = part.get_content()
+                self.assertTrue(all(len(line.encode()) <= 75 for line in event.splitlines()))
+                unfolded = event.replace("\r\n ", "").replace("\n ", "")
+                self.assertIn("METHOD:" + method, unfolded)
+                self.assertIn(f"SEQUENCE:{sequence}", unfolded)
+                self.assertIn("ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION:mailto:" + message["To"], unfolded)
+                self.assertEqual(unfolded.count("mailto:"), 2)
+                uids.add(next(line for line in unfolded.splitlines() if line.startswith("UID:")))
+            self.assertEqual(len(uids), 1)
+            self.assertTrue(uid is None or uids == {uid})
+            return uids.pop(), unfolded
+
+        home, [(_, lead), (_, officer), (_, member)] = clan("leader", "officer", "member")
+        away, [(_, rival), (_, recruit)] = clan("leader", "member")
+        with accounts.db() as conn:
+            everyone = sorted(row[0] for row in conn.execute(
+                "SELECT email FROM clan_members m JOIN clans c ON c.id=m.clan WHERE c.tag IN (%s,%s)", (home, away)))
+
+        # Only leaders and officers schedule, for a future time within 90 days.
+        self.assertEqual(fixture(member, "propose", opponent=away, starts=at(24))[0], 403)
+        self.assertEqual(fixture(lead, "propose", opponent=home, starts=at(24))[0], 404)
+        self.assertEqual(fixture(lead, "propose", opponent=away, starts=at(-1))[0], 400)
+        self.assertEqual(fixture(lead, "propose", opponent=away, starts=at(24 * 91))[0], 400)
+        self.assertEqual(fixture(lead, "propose", opponent=away, starts=at(24)[:16])[0], 400)
+        status, body = fixture(lead, "propose", opponent=away.lower(), starts=at(24))
+        self.assertEqual(status, 200)
+        number = max(f["id"] for f in body["fixtures"])
+        self.assertEqual(fixture(lead, "accept", id=str(number))[0], 409)
+        self.assertEqual(fixture(recruit, "decline", id=str(number))[0], 403)
+        self.assertEqual(fixture(rival, "decline", id=str(number))[0], 200)
+        self.assertEqual(find(number)["status"], "declined")
+        self.assertEqual(fixture(rival, "accept", id=str(number))[0], 409)
+
+        # Agreeing sends each member their own invitation; a new agreed time updates the same event.
+        first = at(48)
+        fixture(officer, "propose", opponent=away, starts=first)
+        number = max(f["id"] for f in call("fixtures")[1]["fixtures"])
+        self.assertEqual(find(number)["proposedBy"], home)
+        self.assertTrue(outbox.empty())
+        self.assertEqual(fixture(rival, "accept", id=str(number))[0], 200)
+        uid, event = invitations("REQUEST", 0)
+        entry = find(number)
+        self.assertEqual((entry["status"], entry["starts"][:16], entry["proposed"]), ("agreed", first[:16], None))
+        self.assertEqual(entry["home"]["tag"], home)
+        second = at(72)
+        self.assertEqual(fixture(rival, "reschedule", id=str(number), starts=second)[0], 200)
+        entry = find(number)
+        self.assertEqual((entry["starts"][:16], entry["proposed"][:16], entry["proposedBy"]), (first[:16], second[:16], away))
+        self.assertEqual(fixture(rival, "accept", id=str(number))[0], 409)
+        self.assertEqual(fixture(officer, "accept", id=str(number))[0], 200)
+        _, event = invitations("REQUEST", 1, uid)
+        self.assertIn("DTSTART:" + datetime.fromisoformat(second).astimezone(timezone.utc).strftime("%Y%m%dT%H%M00Z"), event)
+        self.assertEqual(fixture(lead, "reschedule", id=str(number), starts=at(96))[0], 200)
+        self.assertEqual(fixture(rival, "decline", id=str(number))[0], 200)
+        entry = find(number)
+        self.assertEqual((entry["status"], entry["starts"][:16], entry["proposed"]), ("agreed", second[:16], None))
+        self.assertTrue(outbox.empty())
+        self.assertNotIn("@", json.dumps(call("fixtures")[1]))
+
+        # The fixture keeps its clans and records a result the other side confirms.
+        self.assertEqual(fixture(lead, "report", id=str(number), home="3", away="1")[0], 409)
+        with accounts.db() as conn:
+            conn.execute("UPDATE fixtures SET starts=now()-interval '2 hours' WHERE id=%s", (number,))
+        self.assertEqual(fixture(lead, "report", id=str(number), home="-1", away="1")[0], 400)
+        self.assertEqual(fixture(lead, "report", id=str(number), home="3", away="1")[0], 200)
+        self.assertEqual(fixture(lead, "confirm", id=str(number))[0], 409)
+        self.assertEqual(fixture(rival, "cancel", id=str(number))[0], 409)
+        self.assertEqual(fixture(rival, "confirm", id=str(number))[0], 200)
+        self.assertEqual(find(number)["result"], {"home": 3, "away": 1, "confirmed": True, "reportedBy": home})
+
+        # Cancelling an agreed fixture cancels the same calendar event.
+        fixture(rival, "propose", opponent=home, starts=at(30))
+        number = max(f["id"] for f in call("fixtures")[1]["fixtures"])
+        self.assertEqual(fixture(lead, "accept", id=str(number))[0], 200)
+        uid, _ = invitations("REQUEST", 0)
+        self.assertEqual(fixture(officer, "cancel", id=str(number))[0], 200)
+        _, event = invitations("CANCEL", 1, uid)
+        self.assertIn("STATUS:CANCELLED", event)
+        self.assertEqual(find(number)["status"], "cancelled")
+        self.assertEqual(fixture(lead, "reschedule", id=str(number), starts=at(40))[0], 409)
 
     def test_compiled_version_heartbeat(self):
         token = secrets.token_hex(32)

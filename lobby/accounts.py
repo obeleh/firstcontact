@@ -15,6 +15,7 @@ from urllib.parse import unquote, urlsplit
 
 import clans
 import feedback
+import fixtures
 import packages
 import psycopg
 from argon2 import PasswordHasher
@@ -51,6 +52,7 @@ def setup():
                 bucket bytea PRIMARY KEY, started timestamptz NOT NULL, hits integer NOT NULL);
         """)
         conn.execute(clans.SCHEMA)
+        conn.execute(fixtures.SCHEMA)
 
 
 def digest(value):
@@ -67,23 +69,35 @@ def allowed(conn, key, limit, seconds):
     """, (digest(key), seconds, seconds, limit)).fetchone()[0]
 
 
+def mail(messages):
+    smtp = urlsplit(os.environ["SIGNUP_SMTP_URL"])
+    if smtp.scheme != "smtps" or not smtp.username or not smtp.password:
+        raise ValueError("Invalid mail configuration")
+    with smtplib.SMTP_SSL(smtp.hostname, smtp.port or 465, timeout=10,
+                          context=ssl.create_default_context()) as connection:
+        connection.login(unquote(smtp.username), unquote(smtp.password))
+        for message in messages:
+            message["From"] = "First Contact <" + os.environ["SIGNUP_EMAIL_FROM"] + ">"
+            connection.send_message(message)
+
+
+def invite(messages):
+    try:
+        mail(messages)
+    except Exception as error:
+        print("Calendar invitation delivery failed", type(error).__name__, flush=True)
+
+
 def send(email, token):
     try:
-        smtp = urlsplit(os.environ["SIGNUP_SMTP_URL"])
-        if smtp.scheme != "smtps" or not smtp.username or not smtp.password:
-            raise ValueError("Invalid mail configuration")
         message = EmailMessage()
-        message["From"] = "First Contact <" + os.environ["SIGNUP_EMAIL_FROM"] + ">"
         message["To"] = email
         message["Subject"] = "Verify your First Contact email"
         message.set_content(
             "Open this link to choose a password for First Contact. It expires in 30 minutes.\n\n"
             f"{ORIGIN}/verify-email#{token}\n\nIf you did not request this, ignore this email."
         )
-        with smtplib.SMTP_SSL(smtp.hostname, smtp.port or 465, timeout=10,
-                              context=ssl.create_default_context()) as mail:
-            mail.login(unquote(smtp.username), unquote(smtp.password))
-            mail.send_message(message)
+        mail([message])
     except Exception as error:
         print("Verification delivery failed", type(error).__name__, flush=True)
         with db() as conn:
@@ -114,6 +128,9 @@ def handle(request, registry, admin_servers):
         if request.path == "/v1/clans" and request.command == "GET":
             with db() as conn:
                 return respond(request, 200, {"clans": clans.listing(conn)})
+        if request.path == "/v1/fixtures" and request.command == "GET":
+            with db() as conn:
+                return respond(request, 200, {"fixtures": fixtures.listing(conn)})
         route(request, registry, admin_servers)
     except (ValueError, KeyError, TypeError, CookieError, RecursionError):
         respond(request, 400, {"error": "Check your email address and form fields."})
@@ -162,7 +179,7 @@ def route(request, registry, admin_servers):
     data = json.loads(request.rfile.read(length))
     if not isinstance(data, dict) or not all(isinstance(v, str) for v in data.values()):
         raise ValueError
-    if path in ("/v1/nickname", "/v1/join", "/v1/feedback-code", "/v1/clan"):
+    if path in ("/v1/nickname", "/v1/join", "/v1/feedback-code", "/v1/clan", "/v1/fixture"):
         with db() as conn:
             row = conn.execute("""
                 SELECT email,nickname FROM sessions JOIN players USING(email)
@@ -171,7 +188,7 @@ def route(request, registry, admin_servers):
             if not row:
                 return respond(request, 401, {"error": "Sign in again to continue."})
             email, name = row
-            status = 200
+            status, outbox = 200, []
             if path == "/v1/feedback-code":
                 if not os.getenv(feedback.TOKEN):
                     return respond(request, 503, {"error": "Feedback posting is disabled."})
@@ -180,6 +197,8 @@ def route(request, registry, admin_servers):
                 return respond(request, 200, {"code": feedback.issue_code(conn)})
             if path == "/v1/clan":
                 status, result = clans.act(conn, email, name, data, allowed)
+            elif path == "/v1/fixture":
+                status, result, outbox = fixtures.act(conn, email, data, allowed)
             elif path == "/v1/nickname":
                 name = data["nickname"].strip()
                 if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{2,19}", name) or re.fullmatch(r"[Pp][0-9]+", name):
@@ -202,6 +221,9 @@ def route(request, registry, admin_servers):
                     payload += ".admin"
                 signature = hmac.new(server["token"].encode(), payload.encode(), "sha256").hexdigest()
                 result = {"ticket": payload+"."+signature}
+        # Invitations leave only after the fixture change is committed.
+        if outbox:
+            Thread(target=invite, args=(outbox,), daemon=True).start()
         return respond(request, status, result)
     if path == "/v1/logout":
         with db() as conn:
