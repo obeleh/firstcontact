@@ -2,6 +2,8 @@
 
 `fc-map-convert` is a standalone, offline CLI that converts user-supplied map sources into First Contact's versioned `.map.json` format (schema v2 from Issue #34), validates the output directly through the `#34` loader and standing-player spawn-safety checks, and writes deterministically without modifying source files.
 
+For a full step-by-step Ghost Recon 1 conversion walkthrough (including `.glb` visual scenes, exact trimesh collision, `.rsb → .png` textures, and local playtesting), see [docs/gr1-map-conversion-guide.md](gr1-map-conversion-guide.md).
+
 ## Building
 
 Build the headless offline binary without GPU/client dependencies:
@@ -31,7 +33,9 @@ fc-map-convert --input <source-map> --inspect
 | `-o, --output <PATH>` | Destination `.map.json` file path. |
 | `--mission <PATH>` | Optional Ghost Recon 1 `.mis` companion file for spawn zones (`Map Base`, `Insertion Zone`, `Map Point`). |
 | `--textures-out <DIR>` | Decode companion GR1 `.rsb` bitmaps (RGB565, ARGB4444, ARGB1555, BGR888, BGRA8888) into RGBA8 `.png` files in `DIR` (case-insensitive companion lookup). |
-| `--id <range\|embassy>` | Override the target First Contact level ID. |
+| `--visual-glb-out <PATH>` | Export full triangle geometry, normals, UVs, and embedded PNG textures to a `.glb` file (and emit an exact `collision_mesh` trimesh). |
+| `--visual-scene <REL>` | Relative asset path written into `MapFile.visual_scene` (e.g. `maps/castle.glb`). |
+| `--id <range\|embassy\|castle>` | Override the target First Contact level ID. |
 | `--scale <FLOAT>` | Uniform coordinate scale multiplier (default: `1.0`). |
 | `--yaw-offset-deg <FLOAT>` | Rotate spawns, solids, and scenery around the Y axis in degrees (default: `0.0`). |
 | `--force` | Allow overwriting an existing `--output` file. Without `--force`, existing files are never overwritten. |
