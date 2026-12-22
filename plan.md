@@ -12,6 +12,8 @@ First Contact is a noncommercial game. Include noncommercial assets in the short
 
 ## Local playtest
 
+**1.2 airborne movement** — Jumping preserves horizontal takeoff velocity until landing or collision. Aim stays free. A local Linux server test held strafe and turned 180° after takeoff. Forward speed remained 3.8 m/s across all 43 airborne snapshots, then ground steering resumed.
+
 **4.1 soldier detail** — The torso assembly has 77,084 triangles, including the scanned head. The carrier, harness and pockets follow the chest and hips. Upper sleeves, forearms, left and right cargo trousers and fitted knee guards use separate meshes. Inspect the face, wraparound glasses, helmet and collar at the 15 m station with H enabled. The four reference soldiers and remote players share this model. Facial animation is outside the current range test.
 
 **4.1 woodland** — Both sides of the range have a clearing and a second belt of firs beyond the walkable boundary. The 188 distant trees use an 8,788-triangle mesh that shares textures with the 70,406-triangle near mesh. Check both horizons and the view behind the barn.
@@ -26,7 +28,7 @@ First Contact is a noncommercial game. Include noncommercial assets in the short
 
 **1.2 and 3.3 playtest update** — The HUD shows stance and FPS. Rendering requests unsynchronized presentation, with a 64 Hz simulation. Diagonal walking keeps 3.8 m/s forward speed and adds 2.28 m/s sideways. Revisit the resulting 17% diagonal speed increase after playtesting.
 
-`cargo test --locked --offline` passed 16 tests on Mac. Adding `--no-default-features` passed 14 tests on Linux. A live local server run confirmed forward and diagonal speed, crouch, prone, jump, peek and recoil recovery. Check cloud placement, lean feel and recoil strength in the latest build.
+`cargo test --locked --offline` passed 17 tests on Mac. Adding `--no-default-features` passed 15 tests on Linux. A live local server run confirmed forward and diagonal speed, crouch, prone, jump, peek and recoil recovery. Check cloud placement, lean feel and recoil strength in the latest build.
 
 Run `cargo run --locked --offline` from the project root on this Mac. Click once to capture the mouse. WASD moves, hold Shift to jog, hold Q/E to peek left/right, tap Z to lower one stance and Space to raise one stance or jump when fully standing, right mouse aims, hold left mouse for automatic fire, B toggles semi-auto, R reloads, C toggles between default recoil and calibration, F inspects collisions and shot data, T resets and Escape releases the mouse. Walk right to reach the wall and doorway.
 

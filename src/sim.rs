@@ -447,13 +447,14 @@ impl Player {
     pub fn barrel(&self) -> Vec3 {
         self.weapon_offset() + MUZZLE
     }
-    pub fn try_jump(&mut self, map: &Range) {
-        if self.height >= 1.75
-            && self.velocity == 0.
+    fn grounded(&self, map: &Range) -> bool {
+        self.velocity == 0.
             && map
                 .ray(self.feet + Vec3::Y * 0.05, Vec3::NEG_Y, 0.08)
                 .is_some_and(|hit| hit.normal.y > 0.75)
-        {
+    }
+    pub fn try_jump(&mut self, map: &Range) {
+        if self.height >= 1.75 && self.grounded(map) {
             self.velocity = 3.4;
         }
     }
@@ -472,29 +473,32 @@ impl Player {
         if height <= self.height || !map.overlaps(self.feet + clearance, height) {
             self.height = height;
         }
-        let pace = if self.height < 1. {
-            0.85
-        } else if self.height < 1.6 {
-            1.7
-        } else if self.jog && self.ads < 0.1 {
-            5.6
-        } else {
-            3.8
-        };
-        // A strafe changes lateral velocity independently of forward drive.
-        // Reduce lateral travel while advancing to limit the diagonal bonus.
-        let facing = Quat::from_rotation_y(self.yaw);
-        let local = facing.inverse() * self.speed;
-        let lateral = movement.x * (1. - 0.4 * movement.y.abs());
-        let approach = |current: f32, target: f32| {
-            current + (target * pace - current).clamp(-24. * dt, 24. * dt)
-        };
-        self.speed = facing
-            * vec3(
-                approach(local.x, lateral),
-                0.,
-                approach(local.z, movement.y),
-            );
+        // Preserve world-space momentum while airborne, even when looking around.
+        if self.grounded(map) {
+            let pace = if self.height < 1. {
+                0.85
+            } else if self.height < 1.6 {
+                1.7
+            } else if self.jog && self.ads < 0.1 {
+                5.6
+            } else {
+                3.8
+            };
+            // A strafe changes lateral velocity independently of forward drive.
+            // Reduce lateral travel while advancing to limit the diagonal bonus.
+            let facing = Quat::from_rotation_y(self.yaw);
+            let local = facing.inverse() * self.speed;
+            let lateral = movement.x * (1. - 0.4 * movement.y.abs());
+            let approach = |current: f32, target: f32| {
+                current + (target * pace - current).clamp(-24. * dt, 24. * dt)
+            };
+            self.speed = facing
+                * vec3(
+                    approach(local.x, lateral),
+                    0.,
+                    approach(local.z, movement.y),
+                );
+        }
         let delta = self.speed * dt;
         for step in [Vec3::X * delta.x, Vec3::Z * delta.z] {
             if step == Vec3::ZERO {
@@ -817,6 +821,40 @@ mod tests {
                 Some("brick")
             );
         }
+    }
+    #[test]
+    fn airborne_momentum_survives_turning_braking_and_strafing() {
+        let map = Range::layout();
+        let dt = 1. / 64.;
+        for movement in [Vec2::ZERO, Vec2::NEG_Y, Vec2::new(1., -1.)] {
+            let mut p = Player::default();
+            for _ in 0..15 {
+                p.walk(&map, movement, false, dt);
+            }
+            let takeoff = p.speed;
+            p.try_jump(&map);
+            assert!(p.velocity > 0.);
+            for tick in 0..60 {
+                p.yaw += 0.1;
+                p.jog = true;
+                let input = [Vec2::X, Vec2::Y, Vec2::ZERO][tick % 3];
+                p.walk(&map, input, false, dt);
+                assert_eq!(p.speed, takeoff);
+                if p.grounded(&map) {
+                    break;
+                }
+            }
+            assert!(p.grounded(&map));
+            p.walk(&map, Vec2::NEG_X, false, dt);
+            assert_ne!(p.speed, takeoff);
+        }
+        // Zero vertical speed at the apex or after hitting a ceiling isn't ground contact.
+        let mut p = Player {
+            feet: Vec3::Y,
+            ..default()
+        };
+        p.walk(&map, Vec2::X, false, dt);
+        assert_eq!(p.speed, Vec3::ZERO);
     }
     #[test]
     fn jump_requires_standing_and_landing() {
