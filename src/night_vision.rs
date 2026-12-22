@@ -8,6 +8,7 @@
 use super::*;
 
 pub const NORMAL_EV100: f32 = 13.25;
+pub const NORMAL_INDOOR_EV100: f32 = 12.40;
 pub const NORMAL_AMBIENT_BRIGHTNESS: f32 = 5300.;
 pub const NORMAL_AMBIENT_COLOR: u32 = 0xc7dafa;
 
@@ -101,6 +102,7 @@ pub fn fit_tubes(
 pub struct NightVision {
     pub enabled: bool,
     pub adapted_light: f32,
+    pub normal_light: f32,
     pub glare: f32,
 }
 
@@ -109,6 +111,7 @@ impl Default for NightVision {
         Self {
             enabled: false,
             adapted_light: 1.0,
+            normal_light: 1.0,
             glare: 0.0,
         }
     }
@@ -128,6 +131,10 @@ impl NightVision {
 
     pub fn step(&mut self, dt: f32, scene_light: f32, flash_intensity: f32) {
         let dt = dt.max(0.);
+        // Smooth human eye adaptation across portico/doorway transitions (~0.55 s).
+        let eye_rate = 1. - (-dt / 0.55).exp();
+        self.normal_light += (scene_light - self.normal_light) * eye_rate;
+
         if !self.enabled {
             self.adapted_light = scene_light;
             self.glare = 0.;
@@ -146,14 +153,32 @@ impl NightVision {
             .clamp(0., 0.85);
     }
 
+    pub fn indoor_factor(&self) -> f32 {
+        ((1.0 - self.normal_light) / 0.82).clamp(0.0, 1.0)
+    }
+
     /// Target camera EV100: lower EV100 amplifies dark interiors while
-    /// auto-gating upward in bright outdoor light.
+    /// preserving highlight detail outdoors.
     pub fn exposure_ev100(&self) -> f32 {
         if !self.enabled {
-            return NORMAL_EV100;
+            let indoor = self.indoor_factor();
+            return NORMAL_EV100 - (NORMAL_EV100 - NORMAL_INDOOR_EV100) * indoor;
         }
         let t = self.adapted_light.clamp(0., 1.);
         NVG_INDOOR_EV100 + (NVG_OUTDOOR_EV100 - NVG_INDOOR_EV100) * t - self.glare * 0.9
+    }
+
+    pub fn normal_ambient(&self, base_brightness: f32) -> (f32, Color) {
+        let indoor = self.indoor_factor();
+        let brightness = base_brightness * (1.0 + 0.38 * indoor);
+        let out_c = scene::color(NORMAL_AMBIENT_COLOR).to_srgba();
+        let in_c = scene::color(0xdce2e8).to_srgba();
+        let color = Color::srgb(
+            out_c.red + (in_c.red - out_c.red) * indoor,
+            out_c.green + (in_c.green - out_c.green) * indoor,
+            out_c.blue + (in_c.blue - out_c.blue) * indoor,
+        );
+        (brightness, color)
     }
 
     pub fn overlay_alpha(&self) -> f32 {
@@ -251,11 +276,7 @@ pub fn update(
     mut badge: Single<&mut Node, (With<NvgBadge>, Without<GlareOverlay>, Without<TubeMask>)>,
     mut tubes: Single<&mut Node, (With<TubeMask>, Without<GlareOverlay>, Without<NvgBadge>)>,
 ) {
-    let scene_light = if nvg.enabled {
-        scene_brightness(&map, p.eye())
-    } else {
-        1.0
-    };
+    let scene_light = scene_brightness(&map, p.eye());
     let local_flash = if p.health.hp == 0 {
         0.
     } else {
@@ -280,13 +301,15 @@ pub fn update(
         badge.display = Display::Flex;
         tubes.display = Display::Flex;
     } else {
-        ambient.brightness = map
+        let base_ambient = map
             .5
             .environment
             .as_ref()
             .and_then(|environment| environment.ambient_brightness)
             .unwrap_or(NORMAL_AMBIENT_BRIGHTNESS);
-        ambient.color = scene::color(NORMAL_AMBIENT_COLOR);
+        let (brightness, color) = nvg.normal_ambient(base_ambient);
+        ambient.brightness = brightness;
+        ambient.color = color;
         viewport.color = Color::WHITE;
         overlay.0.display = Display::None;
         overlay.1 .0 = Color::NONE;
@@ -314,10 +337,14 @@ mod tests {
         assert!(nvg.exposure_ev100() < NORMAL_EV100 - 1.5);
         assert!(nvg.overlay_alpha() > 0.);
 
-        // Switching off restores exact normal exposure and clears overlay.
+        // Switching off restores normal adapted exposure (no NVG amplification) and clears overlay.
         nvg.toggle(0.2);
         assert!(!nvg.enabled);
-        assert_eq!(nvg.exposure_ev100(), NORMAL_EV100);
+        assert!(
+            (NORMAL_INDOOR_EV100..=NORMAL_EV100).contains(&nvg.exposure_ev100()),
+            "expected normal adapted EV100, got {}",
+            nvg.exposure_ev100()
+        );
         assert_eq!(nvg.overlay_alpha(), 0.);
     }
 
@@ -410,18 +437,24 @@ mod tests {
             .as_ref()
             .and_then(|environment| environment.ambient_brightness)
             .expect("Embassy configures its normal ambient light");
-        assert_eq!(
-            app.world().resource::<GlobalAmbientLight>().brightness,
-            normal_ambient
-        );
-        assert_eq!(
-            app.world_mut()
+        let check_normal_lighting = |app: &mut App| {
+            let bright = app.world().resource::<GlobalAmbientLight>().brightness;
+            assert!(
+                (normal_ambient..=normal_ambient * 1.40).contains(&bright),
+                "normal indoor ambient should stay balanced: {bright}"
+            );
+            let ev = app
+                .world_mut()
                 .query_filtered::<&bevy::camera::Exposure, With<Camera3d>>()
                 .single(app.world())
                 .unwrap()
-                .ev100,
-            NORMAL_EV100
-        );
+                .ev100;
+            assert!(
+                (NORMAL_INDOOR_EV100..=NORMAL_EV100).contains(&ev),
+                "normal EV100 should stay in indoor..outdoor range: {ev}"
+            );
+        };
+        check_normal_lighting(&mut app);
         assert_eq!(
             app.world_mut()
                 .query_filtered::<&Node, With<GlareOverlay>>()
@@ -468,21 +501,10 @@ mod tests {
         };
         assert_eq!(tubes(&mut app), Display::Flex);
 
-        // Toggle OFF -> exact normal vision restored.
+        // Toggle OFF -> normal adapted vision restored.
         app.world_mut().resource_mut::<NightVision>().toggle(0.18);
         app.update();
-        assert_eq!(
-            app.world().resource::<GlobalAmbientLight>().brightness,
-            normal_ambient
-        );
-        assert_eq!(
-            app.world_mut()
-                .query_filtered::<&bevy::camera::Exposure, With<Camera3d>>()
-                .single(app.world())
-                .unwrap()
-                .ev100,
-            NORMAL_EV100
-        );
+        check_normal_lighting(&mut app);
         assert_eq!(
             app.world_mut()
                 .query_filtered::<&ImageNode, With<WorldViewport>>()
@@ -500,6 +522,45 @@ mod tests {
             Display::None
         );
         assert_eq!(tubes(&mut app), Display::None);
+    }
+
+    #[test]
+    fn indoor_outdoor_eye_adaptation_balances_embassy_hall_smoothly_without_jumps() {
+        let mut nvg = NightVision::default();
+        assert_eq!(nvg.exposure_ev100(), NORMAL_EV100);
+        assert_eq!(nvg.normal_ambient(8000.).0, 8000.);
+
+        // Walk from bright courtyard (1.0) into Embassy hall (0.18) at 60 Hz.
+        let mut prev_ev = nvg.exposure_ev100();
+        for _ in 0..120 {
+            nvg.step(1. / 60., 0.18, 0.);
+            let ev = nvg.exposure_ev100();
+            assert!((ev - prev_ev).abs() < 0.05, "abrupt EV jump entering hall: {prev_ev} -> {ev}");
+            prev_ev = ev;
+        }
+        assert!(
+            nvg.exposure_ev100() < NORMAL_EV100 - 0.65,
+            "hall should brighten smoothly: {}",
+            nvg.exposure_ev100()
+        );
+        assert!(
+            nvg.normal_ambient(8000.).0 > 10_000.,
+            "indirect ambient bounce should lift indoors: {}",
+            nvg.normal_ambient(8000.).0
+        );
+
+        // Walk back out through the portico into bright courtyard (1.0).
+        for _ in 0..150 {
+            nvg.step(1. / 60., 1.0, 0.);
+            let ev = nvg.exposure_ev100();
+            assert!((ev - prev_ev).abs() < 0.05, "abrupt EV jump exiting hall: {prev_ev} -> {ev}");
+            prev_ev = ev;
+        }
+        assert!(
+            (nvg.exposure_ev100() - NORMAL_EV100).abs() < 0.08,
+            "courtyard exposure should restore cleanly: {}",
+            nvg.exposure_ev100()
+        );
     }
 
     #[test]
