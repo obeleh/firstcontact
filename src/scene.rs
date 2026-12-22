@@ -309,6 +309,7 @@ pub fn setup(
         },
     ));
     vitals::spawn(&mut commands, &mut images);
+    ammo_hud::spawn(&mut commands);
     commands
         .spawn((
             Reticle,

@@ -1,3 +1,5 @@
+#[path = "ammo_hud.rs"]
+mod ammo_hud;
 #[path = "vitals.rs"]
 mod vitals;
 use crate::injury;
@@ -343,6 +345,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
                 scene::hit_arcs,
                 directional::update,
                 vitals::update,
+                ammo_hud::update,
                 scene::resize_world,
                 crawl_audio,
                 scene::concealment,
@@ -1097,8 +1100,9 @@ fn display(
         )
     };
     hud.0 = format!(
-        "  {mode}   {stance}   {state}   {:02} / 20     {result}     {:.1} ms  \n  {help}  ",
+        "  {mode}   {stance}   {state}   {:02} / {}     {result}     {:.1} ms  \n  {help}  ",
         p.ammo,
+        MAGAZINE_CAPACITY,
         time.delta_secs() * 1000.
     );
     hud.0.push_str(&format!(

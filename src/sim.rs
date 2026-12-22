@@ -6,6 +6,16 @@ use bevy::prelude::*;
 pub mod maps;
 
 pub const RELOAD_SECONDS: f32 = 1.5;
+pub const MAGAZINE_CAPACITY: u8 = 20;
+
+#[cfg_attr(not(feature = "client"), allow(dead_code))]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct AmmoReadout {
+    pub in_magazine: u8,
+    pub capacity: u8,
+    pub reserve: Option<u16>,
+    pub reloading: bool,
+}
 // Walk-in brush on alternating sides of the lanes. The open rear of each
 // pocket lets a player settle behind its leaves without clipping a trunk.
 pub const HIDEOUTS: [(f32, f32); 7] = [
@@ -498,7 +508,7 @@ impl Default for Player {
             lean_speed: 0.,
             kick: 0.,
             velocity: 0.,
-            ammo: 20,
+            ammo: MAGAZINE_CAPACITY,
             cooldown: 0.,
             reload: 0.,
             recoil: 0.,
@@ -511,6 +521,15 @@ impl Default for Player {
     }
 }
 impl Player {
+    #[cfg_attr(not(feature = "client"), allow(dead_code))]
+    pub fn ammo_readout(&self) -> AmmoReadout {
+        AmmoReadout {
+            in_magazine: self.ammo,
+            capacity: MAGAZINE_CAPACITY,
+            reserve: None,
+            reloading: self.reload > 0.,
+        }
+    }
     fn upright_eye(&self) -> Vec3 {
         self.feet + Vec3::Y * (self.height - 0.2)
     }
@@ -786,13 +805,13 @@ impl Player {
         }
         self.flash = (self.flash - dt).max(0.);
         self.cooldown = (self.cooldown - dt).max(0.);
-        if reload && self.ammo < 20 && self.reload <= 0. {
+        if reload && self.ammo < MAGAZINE_CAPACITY && self.reload <= 0. {
             self.reload = RELOAD_SECONDS;
         }
         if self.reload > 0. {
             self.reload -= dt;
             if self.reload <= 0. {
-                self.ammo = 20;
+                self.ammo = MAGAZINE_CAPACITY;
             }
             return None;
         }
