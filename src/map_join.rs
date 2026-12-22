@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(super) const MAX_BYTES: usize = 2 * 1024 * 1024;
+pub(super) const MAX_BYTES: usize = 8 * 1024 * 1024;
 const BLOCK: usize = 24 * 1024;
 const DEADLINE: Duration = Duration::from_secs(30);
 

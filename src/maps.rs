@@ -32,8 +32,8 @@ pub const SPAWN_SLOTS: usize = 4;
 // will accept for positions, sizes, rotations and scales. The two
 // shipped maps (`range` and `embassy`) both fit comfortably within these
 // limits; the shipped-map test checks that they load.
-pub const MAX_SOLIDS: usize = 2_048;
-pub const MAX_SCENERY: usize = 4_096;
+pub const MAX_SOLIDS: usize = 8_192;
+pub const MAX_SCENERY: usize = 8_192;
 /// Maximum absolute value of any position component. Embassy is
 /// 104 × 102 m and Range is ~190 m end-to-end; 2 km is generous.
 pub const MAX_COORD: f32 = 2_000.0;
