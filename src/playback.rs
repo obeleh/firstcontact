@@ -158,6 +158,7 @@ mod tests {
                     height: 1.75,
                     lean: 0.,
                     yaw: 0.,
+                    jumped: false,
                 }],
             );
         }

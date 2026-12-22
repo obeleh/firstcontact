@@ -344,6 +344,10 @@ pub struct Player {
     pub last: Option<Shot>,
     pub steps: f32,
     pub flash: f32,
+    /// Set at takeoff and cleared by the landing it causes.
+    pub jumped: bool,
+    /// Seconds left to regain balance after landing a jump.
+    pub recovery: f32,
 }
 impl Default for Player {
     fn default() -> Self {
@@ -372,11 +376,20 @@ impl Default for Player {
             last: None,
             steps: 0.,
             flash: 0.,
+            jumped: false,
+            recovery: 0.,
         }
     }
 }
 /// Vertical distance between a tilted plane (directly under the capsule axis)
 /// and the lowest pole of a tangent capsule of radius 0.25 m. Zero on flat ground.
+/// Balance time after every jump landing. It blocks the next takeoff and
+/// holds ground pace at [`LANDING_CARRY`], so chained jumps cover less
+/// ground than sprinting.
+pub const RECOVERY_SECONDS: f32 = 0.4;
+/// Share of horizontal speed kept through a jump landing and its recovery.
+const LANDING_CARRY: f32 = 0.55;
+
 fn slope_lift(normal_y: f32) -> f32 {
     (0.25 * (1. / normal_y.clamp(0.75, 1.0) - 1.)).max(0.)
 }
@@ -446,7 +459,8 @@ impl Player {
         self.view_rotation(self.gait_sway())
     }
     pub fn view_rotation(&self, gait: Vec2) -> Quat {
-        let sway = (1. - self.health.steadiness()) * 0.026;
+        let sway =
+            (1. - self.health.steadiness()) * 0.026 + 0.014 * self.recovery / RECOVERY_SECONDS;
         Quat::from_rotation_y(self.yaw + gait.x + self.kick + sway * (self.sway_time * 5.2).sin())
             * Quat::from_rotation_x(
                 self.pitch + gait.y + self.recoil + sway * (self.sway_time * 7.1).cos(),
@@ -522,7 +536,9 @@ impl Player {
     }
 
     pub fn try_jump(&mut self, map: &Range, movement: Vec2) {
-        if self.health.legs == 0 && self.height >= 1.75 && self.grounded(map) {
+        if self.health.legs == 0 && self.height >= 1.75 && self.recovery == 0. && self.grounded(map)
+        {
+            self.jumped = true;
             // A player pressed against a step has zero ground speed. Capture
             // the push-off once, before the airborne momentum lock starts.
             if self.speed.length_squared() < 0.01 {
@@ -566,6 +582,7 @@ impl Player {
         if height <= self.height || !map.overlaps(self.feet + clearance, height) {
             self.height = height;
         }
+        self.recovery = (self.recovery - dt).max(0.);
         // Preserve world-space momentum while airborne, even when looking around.
         let was_grounded = self.grounded(map);
         if was_grounded {
@@ -584,8 +601,16 @@ impl Player {
             let local = facing.inverse() * self.speed;
             let lean = (self.lean.abs() / self.peek_reach()).min(1.);
             let lateral = movement.x * (1. - 0.4 * movement.y.abs()) * (1. - 0.45 * lean);
+            // Pace stays reduced until balance returns, so the next takeoff
+            // cannot carry the speed of the previous jump.
+            let balance = if self.recovery > 0. {
+                LANDING_CARRY
+            } else {
+                1.
+            };
+            let pace = pace * self.health.pace() * balance;
             let approach = |current: f32, target: f32| {
-                current + (target * pace * self.health.pace() - current).clamp(-24. * dt, 24. * dt)
+                current + (target * pace - current).clamp(-24. * dt, 24. * dt)
             };
             self.speed = facing
                 * vec3(
@@ -663,6 +688,11 @@ impl Player {
             // Sum semi-implicit gravity steps from the apex, excluding travel below the floor.
             let drop_m = impact * (impact + 9.81 * dt) / (2. * 9.81) - (self.feet.y - predicted_y);
             self.health.land(drop_m + 0.0001, self.stride.sin() >= 0.);
+            if self.jumped {
+                self.jumped = false;
+                self.recovery = RECOVERY_SECONDS;
+                self.speed *= LANDING_CARRY;
+            }
         }
         let distance = (self.feet - before).xz().length();
         self.steps += distance;
@@ -1092,10 +1122,12 @@ mod tests {
                 p.jog = true;
                 let input = [Vec2::X, Vec2::Y, Vec2::ZERO][tick % 3];
                 p.walk(&map, input, false, dt);
-                assert_eq!(p.speed, takeoff);
                 if p.grounded(&map) {
+                    // The landing absorbs part of the carried speed.
+                    assert_eq!(p.speed, takeoff * LANDING_CARRY);
                     break;
                 }
+                assert_eq!(p.speed, takeoff);
             }
             assert!(p.grounded(&map));
             p.walk(&map, Vec2::NEG_X, false, dt);
@@ -1159,8 +1191,64 @@ mod tests {
         }
         assert!(p.feet.y.abs() < 0.01);
         assert_eq!(p.health.hp, 100);
+        // Balance returns before the next takeoff, even after a jump in place.
+        assert!(p.recovery > 0.);
+        p.try_jump(&map, Vec2::ZERO);
+        assert_eq!(p.velocity, 0.);
+        while p.recovery > 0. {
+            p.walk(&map, Vec2::ZERO, false, 1. / 64.);
+        }
         p.try_jump(&map, Vec2::ZERO);
         assert!(p.velocity > 0.);
+    }
+    #[test]
+    fn chained_jumps_cover_less_ground_than_sprinting() {
+        let map = Range::layout();
+        let dt = crate::net::DT;
+        let run = |hop: bool, ticks: usize| {
+            // An open lane on the Range, clear of the firing line.
+            let mut p = Player {
+                jog: true,
+                feet: vec3(-5., 0., 0.),
+                ..default()
+            };
+            for _ in 0..64 {
+                p.walk(&map, Vec2::NEG_Y, false, dt);
+            }
+            let start = p.feet;
+            let mut jumps = 0;
+            for _ in 0..ticks {
+                if hop && p.velocity == 0. {
+                    let before = p.jumped;
+                    p.try_jump(&map, Vec2::NEG_Y);
+                    jumps += usize::from(!before && p.jumped);
+                }
+                p.walk(&map, Vec2::NEG_Y, false, dt);
+            }
+            ((p.feet - start).xz().length(), jumps, p)
+        };
+        // Three seconds of holding jump while sprinting.
+        let (sprint, _, _) = run(false, 192);
+        let (hops, jumps, _) = run(true, 192);
+        assert!(jumps >= 2, "{jumps}");
+        assert!(hops < 0.7 * sprint, "hops {hops} sprint {sprint}");
+        // The first jump still carries full sprint speed until it lands.
+        let (first, _, p) = run(true, 40);
+        assert!(p.velocity != 0. && p.recovery == 0.);
+        assert!((first - 40. * dt * 6.).abs() < 0.05, "{first}");
+    }
+    #[test]
+    fn walking_down_stairs_needs_no_recovery() {
+        let map = Level::Embassy.build();
+        let mut p = Player {
+            feet: vec3(-9., 3.4, -27.),
+            ..default()
+        };
+        for _ in 0..132 {
+            p.walk(&map, Vec2::Y, false, crate::net::DT);
+            assert_eq!(p.recovery, 0.);
+        }
+        assert!(p.feet.y < 0.1, "{:?}", p.feet);
     }
     #[test]
     fn strafing_keeps_forward_speed() {

@@ -163,6 +163,8 @@ pub struct Pose {
     pub height: f32,
     pub yaw: f32,
     pub lean: f32,
+    /// In the air after a takeoff; clears on the landing that follows.
+    pub jumped: bool,
 }
 #[derive(Serialize, Deserialize)]
 struct Snapshot {
@@ -908,6 +910,7 @@ pub fn serve(listener: TcpListener, level: Level, skills: &[u8]) -> io::Result<(
                 height: p.height,
                 yaw: p.yaw,
                 lean: p.lean,
+                jumped: p.jumped,
             })
             .collect();
         peers.retain_mut(|p| {
@@ -1416,6 +1419,32 @@ mod tests {
     }
 
     #[test]
+    fn chained_jump_landings_match_prediction() {
+        let (_sender, mut peer) = connected_peer();
+        let map = Range::layout();
+        peer.player.feet = Vec3::X * -5.;
+        let mut predicted = peer.player.clone();
+        let mut landings = 0;
+        for seq in 1..=192 {
+            let cmd = Input {
+                seq,
+                movement: Vec2::NEG_Y,
+                jog: true,
+                jump: true,
+                ..default()
+            };
+            peer.enqueue(vec![cmd]).unwrap();
+            peer.step(&map, &mut default(), &mut vec![], 0).unwrap();
+            let recovering = predicted.recovery;
+            cmd.apply(&mut predicted, &map);
+            landings += usize::from(predicted.recovery > recovering);
+            assert_eq!(peer.player.feet, predicted.feet);
+            assert_eq!(peer.player.recovery, predicted.recovery);
+        }
+        assert!(landings >= 2, "{landings}");
+    }
+
+    #[test]
     fn burst_between_peers_survives_until_the_next_clock_sample() {
         let (_sender, mut peer) = connected_peer();
         let map = Range::layout();
@@ -1539,15 +1568,15 @@ mod tests {
 
     #[test]
     fn welcome_wire_carries_protocol_tag_and_revision() {
-        // Guards the FC07 handshake: the first bytes must identify the
+        // Guards the FC08 handshake: the first bytes must identify the
         // protocol, and the Welcome payload must round-trip the slot and
         // the 32-byte map revision so the client can validate before gameplay.
         let revision = [0xABu8; 32];
         let encoded =
             transport::encode(&transport::Reply::Welcome(Level::Embassy, 3, revision)).unwrap();
         assert!(
-            encoded.starts_with(b"FC07"),
-            "expected FC07 tag, got {:?}",
+            encoded.starts_with(b"FC08"),
+            "expected FC08 tag, got {:?}",
             &encoded[..4.min(encoded.len())]
         );
         match transport::decode::<transport::Reply>(&encoded).unwrap() {
@@ -1562,9 +1591,9 @@ mod tests {
 
     #[test]
     fn decoding_rejects_prior_protocol_tags() {
-        // A client speaking FC06 (or any other tag) must not be silently
+        // A client speaking FC07 (or any other tag) must not be silently
         // accepted — it would bypass the revision handshake entirely.
-        let mut legacy = b"FC06".to_vec();
+        let mut legacy = b"FC07".to_vec();
         legacy.extend_from_slice(&[0; 8]);
         assert!(transport::decode::<transport::Reply>(&legacy).is_err());
     }

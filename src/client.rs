@@ -84,8 +84,12 @@ struct Controls {
     elapsed: f32,
     sounds: Vec<Sound>,
     step_index: u32,
-    walkers: std::collections::HashMap<u64, (Vec3, f32, usize)>,
+    walkers: std::collections::HashMap<u64, (Vec3, f32, usize, bool)>,
     impact_index: usize,
+    hop_index: usize,
+    /// Elapsed time of the last local takeoff and landing cues. A network
+    /// correction can replay a transition; the gap keeps each cue single.
+    hop_cues: (f32, f32),
     marks: std::collections::VecDeque<Impact>,
 }
 #[derive(Resource)]
@@ -230,21 +234,64 @@ fn on_gravel(point: Vec3) -> bool {
         || ((point.x - 11.).abs() < 1.5 && (-16.5..2.5).contains(&point.z))
 }
 
+/// The impact cue and gain for a struck surface.
+fn surface_cue(h: &Hit) -> (&'static str, f32) {
+    match h.name {
+        "metal" | "board" | "moving plate" | "rail" | "rail support" => ("metal.ogg", 0.8),
+        "stone" | "glass" | "brick" | "wall" | "lintel" | "roof" => ("stone.ogg", 0.68),
+        "siding" if h.point.x > 0. => ("stone.ogg", 0.68),
+        "wood" | "trunk" | "post" | "timber" | "beam" | "backstop" | "siding" | "gable"
+        | "ridge" | "threshold" | "step" | "crawlspace" => ("wood.ogg", 0.64),
+        "asphalt" => ("grit.ogg", 0.60),
+        "ground" if on_gravel(h.point) => ("grit.ogg", 0.60),
+        _ => ("dirt.ogg", 0.56),
+    }
+}
+
+/// A takeoff is one firm push-off step. A landing is both feet striking the
+/// ground at once plus a low thud from the surface underneath.
+fn hop_sounds(
+    map: &Range,
+    feet: Vec3,
+    landing: bool,
+    now: f32,
+    distance: f32,
+    index: usize,
+) -> Vec<Sound> {
+    let steps = if map.3 == Level::Embassy || on_gravel(feet) {
+        GRAVEL
+    } else {
+        GRASS
+    };
+    let pitch = [1., 0.96, 1.03, 0.98, 1.05][index % 5];
+    let source = (distance > 0.).then_some(feet);
+    let fade = (1. - distance / 32.).powi(2);
+    let cue = |path, delay: f32, speed: f32, volume: f32| {
+        let mut sound = Sound::distant(path, now + delay, distance, volume * fade);
+        sound.source = source;
+        sound.speed = speed * pitch;
+        sound
+    };
+    if !landing {
+        return vec![cue(steps[index % 4], 0., 1.08, 0.7)];
+    }
+    let mut sounds = vec![
+        cue(steps[2 * (index % 2)], 0., 0.88, 0.95),
+        cue(steps[2 * (index % 2) + 1], 0.028, 0.91, 0.85),
+    ];
+    if let Some(h) = map.ray(feet + Vec3::Y * 0.1, Vec3::NEG_Y, 0.4) {
+        let (path, gain) = surface_cue(&h);
+        sounds.push(cue(path, 0.008, 0.72, 0.55 * gain));
+    }
+    sounds
+}
+
 fn impact_sound(shot: &Shot, listener: Vec3, now: f32, index: usize) -> Option<Sound> {
     let (point, path, gain) = if shot.strike.is_some() {
         (shot.end, "body.ogg", 0.38)
     } else {
         let h = shot.hit?;
-        let (path, gain) = match h.name {
-            "metal" | "board" | "moving plate" | "rail" | "rail support" => ("metal.ogg", 0.8),
-            "stone" | "glass" | "brick" | "wall" | "lintel" | "roof" => ("stone.ogg", 0.68),
-            "siding" if h.point.x > 0. => ("stone.ogg", 0.68),
-            "wood" | "trunk" | "post" | "timber" | "beam" | "backstop" | "siding" | "gable"
-            | "ridge" | "threshold" | "step" | "crawlspace" => ("wood.ogg", 0.64),
-            "asphalt" => ("grit.ogg", 0.60),
-            "ground" if on_gravel(h.point) => ("grit.ogg", 0.60),
-            _ => ("dirt.ogg", 0.56),
-        };
+        let (path, gain) = surface_cue(&h);
         (h.point, path, gain)
     };
     // Only the sound is delayed. Hit resolution stays instantaneous.
@@ -657,9 +704,27 @@ fn remote_steps(c: &mut Controls, others: &[net::Pose], map: &Range, eye: Vec3) 
             .any(|o| o.id == *id && o.alive && o.height >= 1.)
     });
     for o in others.iter().filter(|o| o.alive && o.height >= 1.) {
-        let (last, progress, index) = c.walkers.entry(o.id).or_insert((o.feet, 0., 0));
+        let (last, progress, index, jumped) =
+            c.walkers.entry(o.id).or_insert((o.feet, 0., 0, o.jumped));
         let travel = (o.feet - *last).xz().length();
         *last = o.feet;
+        if *jumped != o.jumped {
+            *jumped = o.jumped;
+            let distance = eye.distance(o.feet);
+            if distance < 32. {
+                let hop = hop_sounds(
+                    map,
+                    o.feet,
+                    !o.jumped,
+                    c.elapsed,
+                    distance.max(0.01),
+                    *index,
+                );
+                *index += 1;
+                c.sounds.extend(hop);
+            }
+            continue;
+        }
         if travel > 2. || o.speed.length_squared() < 0.01 {
             *progress = 0.;
             continue;
@@ -730,6 +795,7 @@ fn simulate(
     let was_alive = p.health.hp > 0;
     let previous_hits = p.health.hits;
     let previous_height = p.height;
+    let previous_hop = (p.jumped, p.recovery);
     let input = net::Input {
         respawn: std::mem::take(&mut c.respawn),
         seq: 0,
@@ -849,6 +915,18 @@ fn simulate(
     }
     let now = c.elapsed;
     c.sounds.extend(wound_sounds(previous_hits, p.health, now));
+    let takeoff = !previous_hop.0 && p.jumped && now - c.hop_cues.0 > 0.3;
+    let landing = p.recovery > previous_hop.1 && now - c.hop_cues.1 > 0.3;
+    if takeoff || landing {
+        if takeoff {
+            c.hop_cues.0 = now;
+        } else {
+            c.hop_cues.1 = now;
+        }
+        let hop = hop_sounds(&map, p.feet, landing, now, 0., c.hop_index);
+        c.hop_index = c.hop_index.wrapping_add(1);
+        c.sounds.extend(hop);
+    }
     // Crossings follow actual body movement, including delayed clearance under cover.
     for (height, lower, raise, volume) in [
         (1.50, "crouch.ogg", "stand.ogg", 0.39),
@@ -1393,6 +1471,7 @@ fn remote_footfalls_use_motion_and_reset_on_death() {
         lean: 0.,
         yaw: 0.,
         stride: 0.,
+        jumped: false,
     };
     let eye = Vec3::Y * 1.6;
     for x in [3., 3., 3.8, 4.7, 4.7, 15.] {
@@ -1404,4 +1483,46 @@ fn remote_footfalls_use_motion_and_reset_on_death() {
     o.alive = false;
     remote_steps(&mut c, &[o], &map, eye);
     assert!(c.walkers.is_empty());
+}
+
+#[test]
+fn remote_hops_play_one_takeoff_and_one_landing() {
+    let mut map = Range::default();
+    map.block("ground", vec3(0., -0.5, 0.), vec3(90., 1., 90.), 0);
+    let mut c = Controls::default();
+    let mut o = net::Pose {
+        id: 2,
+        // Grass, off the gravel paths.
+        feet: vec3(6., 0., 8.),
+        height: 1.75,
+        alive: true,
+        speed: Vec3::ZERO,
+        lean: 0.,
+        yaw: 0.,
+        stride: 0.,
+        jumped: false,
+    };
+    let eye = Vec3::Y * 1.6;
+    remote_steps(&mut c, &[o], &map, eye);
+    assert!(c.sounds.is_empty());
+    // A jump in place: takeoff, a held airborne pose, then the landing.
+    for (jumped, y) in [(true, 0.2), (true, 0.5), (false, 0.)] {
+        o.jumped = jumped;
+        o.feet.y = y;
+        remote_steps(&mut c, &[o], &map, eye);
+    }
+    let (takeoff, landing) = c.sounds.split_at(1);
+    assert_eq!(takeoff.len(), 1);
+    // Both feet plus the surface thud, all placed at the opponent.
+    assert_eq!(landing.len(), 3);
+    assert!(c.sounds.iter().all(|s| s.source.is_some()));
+    assert!(landing.iter().any(|s| s.path == "dirt.ogg"));
+    // Opponents beyond earshot stay silent.
+    c.sounds.clear();
+    o.feet.x = 40.;
+    for jumped in [true, false] {
+        o.jumped = jumped;
+        remote_steps(&mut c, &[o], &map, eye);
+    }
+    assert!(c.sounds.is_empty());
 }
