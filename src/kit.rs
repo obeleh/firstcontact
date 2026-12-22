@@ -144,24 +144,27 @@ pub fn soldier(body: &mut ChildSpawnerCommands, assets: &AssetServer) {
 }
 
 pub fn remotes(
-    link: Option<Res<net::Client>>,
+    link: Option<ResMut<net::Client>>,
     mut commands: Commands,
     mut existing: Query<(Entity, &mut Remote, &mut Transform, &Children)>,
     mut joints: Query<(&Joint, &mut Transform), Without<Remote>>,
     assets: Res<AssetServer>,
     time: Res<Time>,
 ) {
-    let Some(link) = link else { return };
-    let blend = 1. - (-time.delta_secs() * 20.).exp();
+    let Some(mut link) = link else { return };
+    let poses = if link.error.is_some() {
+        vec![]
+    } else {
+        link.playback.sample(time.delta_secs())
+    };
     for (entity, mut actor, mut root, children) in &mut existing {
-        let Some(pose) = link.others.iter().find(|p| p.id == actor.id && p.alive) else {
+        let Some(pose) = poses.iter().find(|p| p.id == actor.id && p.alive) else {
             commands.entity(entity).despawn();
             continue;
         };
-        let delta = (pose.feet - root.translation) * blend;
-        root.translation += delta;
-        root.rotation = root.rotation.slerp(Quat::from_rotation_y(pose.yaw), blend);
-        actor.height += (pose.height - actor.height) * blend;
+        root.translation = pose.feet;
+        root.rotation = Quat::from_rotation_y(pose.yaw);
+        actor.height = pose.height;
         let rig = Rig::new(actor.height, pose.lean, 0.);
         let movement = (root.rotation.inverse() * pose.speed).clamp_length_max(3.) / 3.;
         for child in children.iter() {
@@ -170,7 +173,7 @@ pub fn remotes(
             }
         }
     }
-    for pose in link.others.iter().filter(|p| p.alive) {
+    for pose in poses.iter().filter(|p| p.alive) {
         if existing.iter().any(|(_, actor, _, _)| actor.id == pose.id) {
             continue;
         }

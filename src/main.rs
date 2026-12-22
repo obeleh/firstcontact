@@ -2,6 +2,8 @@
 mod client;
 mod injury;
 mod net;
+#[cfg(feature = "client")]
+mod playback;
 mod sim;
 fn main() -> std::io::Result<()> {
     let mut args = std::env::args().skip(1);

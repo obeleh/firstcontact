@@ -1,0 +1,126 @@
+//! Render-only movement. The simulation, collision and shooting use authoritative poses.
+use crate::net::{DT, Pose};
+use bevy::prelude::*;
+use std::collections::VecDeque;
+
+#[derive(Default)]
+pub struct View {
+    previous: Option<Vec3>,
+    offset: Vec3,
+}
+
+impl View {
+    pub fn step(&mut self, before: Vec3, correction: Vec3, reset: bool) {
+        let start = before + self.offset;
+        self.offset = (self.offset - correction) * (-DT / 0.065).exp();
+        if reset || self.offset.length() > 0.35 {
+            *self = Self::default();
+        } else {
+            self.previous = Some(start);
+        }
+    }
+
+    pub fn eye(&self, current: Vec3, fraction: f32) -> Vec3 {
+        self.previous
+            .map_or(current, |from| from.lerp(current + self.offset, fraction))
+    }
+}
+
+#[derive(Default)]
+pub struct Playback {
+    frames: VecDeque<(u64, Vec<Pose>)>,
+    cursor: Option<f64>,
+}
+
+impl Playback {
+    pub fn push(&mut self, tick: u64, poses: Vec<Pose>) {
+        self.frames.push_back((tick, poses));
+        if self.frames.len() > 16 {
+            self.frames.pop_front();
+        }
+    }
+
+    pub fn sample(&mut self, seconds: f32) -> Vec<Pose> {
+        let Some((tick, latest)) = self.frames.back() else {
+            return vec![];
+        };
+        // Stay three ticks behind the server. Slew the clock instead of jumping on packet bursts.
+        let goal = *tick as f64 - 3.;
+        let cursor = self.cursor.get_or_insert(goal);
+        let rate = (1. + (goal - *cursor) * 0.04).clamp(0.90, 1.10);
+        *cursor = (*cursor + seconds as f64 / DT as f64 * rate).clamp(goal - 5., *tick as f64 + 2.);
+        let Some((a, earlier)) = self.frames.iter().rev().find(|(t, _)| *t as f64 <= *cursor)
+        else {
+            return self.frames.front().unwrap().1.clone();
+        };
+        let Some((b, later)) = self.frames.iter().find(|(t, _)| *t as f64 > *cursor) else {
+            let dt = (*cursor - *tick as f64) as f32 * DT;
+            return latest
+                .iter()
+                .map(|p| Pose {
+                    feet: p.feet + p.speed * dt,
+                    ..*p
+                })
+                .collect();
+        };
+        let t = (*cursor - *a as f64) as f32 / (b - a) as f32;
+        earlier
+            .iter()
+            .map(|p| {
+                let Some(q) = later.iter().find(|q| q.id == p.id && q.alive == p.alive) else {
+                    return *p;
+                };
+                if p.feet.distance(q.feet) > 1. {
+                    return *p;
+                }
+                let turn = q.yaw - p.yaw;
+                Pose {
+                    feet: p.feet.lerp(q.feet, t),
+                    speed: p.speed.lerp(q.speed, t),
+                    height: p.height.lerp(q.height, t),
+                    lean: p.lean.lerp(q.lean, t),
+                    stride: p.stride.lerp(q.stride, t),
+                    yaw: p.yaw + turn.sin().atan2(turn.cos()) * t,
+                    ..*p
+                }
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn small_corrections_are_continuous_but_respawns_snap() {
+        let mut view = View::default();
+        view.step(Vec3::ZERO, Vec3::X * 0.1, false);
+        assert_eq!(view.eye(Vec3::X * 0.1, 0.), Vec3::ZERO);
+        assert!(view.eye(Vec3::X * 0.1, 1.).x < 0.03);
+        view.step(Vec3::ZERO, Vec3::X, true);
+        assert_eq!(view.eye(Vec3::X, 0.), Vec3::X);
+    }
+
+    #[test]
+    fn remote_motion_interpolates_bursts_and_freezes_after_two_missing_ticks() {
+        let mut buffer = Playback::default();
+        for tick in 1..=6 {
+            buffer.push(
+                tick,
+                vec![Pose {
+                    id: 1,
+                    alive: true,
+                    feet: Vec3::X * tick as f32 * DT,
+                    speed: Vec3::X,
+                    stride: 0.,
+                    height: 1.75,
+                    lean: 0.,
+                    yaw: 0.,
+                }],
+            );
+        }
+        assert_eq!(buffer.sample(DT * 0.5)[0].feet.x, 3.5 * DT);
+        assert_eq!(buffer.sample(2.)[0].feet.x, 8. * DT);
+        assert_eq!(buffer.sample(2.)[0].feet.x, 8. * DT);
+    }
+}

@@ -330,6 +330,8 @@ mod prediction {
         pub tick: u64,
         pub last_event: u64,
         pub correction: f32,
+        pub shift: Vec3,
+        pub playback: crate::playback::Playback,
         pub predicted_fire: bool,
         pub predicted_ids: VecDeque<u64>,
         pub ack_ms: f32,
@@ -348,6 +350,8 @@ mod prediction {
                 tick: 0,
                 last_event: 0,
                 correction: 0.,
+                shift: Vec3::ZERO,
+                playback: default(),
                 predicted_fire: false,
                 predicted_ids: default(),
                 ack_ms: 0.,
@@ -377,6 +381,7 @@ mod prediction {
             map: &mut Range,
         ) -> io::Result<Vec<Event>> {
             let mut events = vec![];
+            self.shift = Vec3::ZERO;
             let mut latest = None;
             while let Some(mut state) = self.wire.receive::<Snapshot>(32768)? {
                 self.id = state.id;
@@ -406,13 +411,14 @@ mod prediction {
                     );
                     events.push(event);
                 }
+                self.playback.push(state.tick, state.others.clone());
                 latest = Some(state);
             }
             if let Some(state) = latest {
                 map.2 = state.targets;
                 self.others = state.others;
                 self.pending.retain(|(i, _)| i.seq > state.ack);
-                let before = p.feet;
+                let before = p.eye();
                 let steps = p.steps;
                 let last = p.last;
                 *p = state.player;
@@ -422,7 +428,8 @@ mod prediction {
                     map.move_plate(self.tick as f32 * DT);
                     input.apply(p, map);
                 }
-                self.correction = before.distance(p.feet);
+                self.shift = p.eye() - before;
+                self.correction = self.shift.length();
                 p.steps = steps;
                 p.last = last;
             }

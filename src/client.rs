@@ -30,6 +30,7 @@ impl Stance {
 }
 #[derive(Resource, Default)]
 struct Controls {
+    view: crate::playback::View,
     active: bool,
     movement: Vec2,
     stance: Stance,
@@ -327,6 +328,8 @@ fn simulate(
     if !c.active && link.is_none() {
         return;
     }
+    let before = p.eye();
+    let mut shift = Vec3::ZERO;
     let was_alive = p.health.hp > 0;
     let previous_height = p.height;
     let input = net::Input {
@@ -368,6 +371,7 @@ fn simulate(
                         e.shooter == link.id,
                     ));
                 }
+                shift = link.shift;
                 plate.translation = map.move_plate(link.tick as f32 * net::DT);
             }
             Err(err) => {
@@ -387,6 +391,7 @@ fn simulate(
             shots.push((shot, plate.translation.x, true));
         }
     }
+    c.view.step(before, shift, was_alive != (p.health.hp > 0));
     if !was_alive && p.health.hp > 0 {
         c.hits = 0;
         p.last = None;
@@ -520,6 +525,7 @@ fn simulate(
     c.jump = false;
 }
 fn display(
+    fixed: Res<Time<Fixed>>,
     link: Option<Res<net::Client>>,
     p: Res<Player>,
     c: Res<Controls>,
@@ -530,7 +536,7 @@ fn display(
     mut gizmos: Gizmos,
     time: Res<Time>,
 ) {
-    camera.0.translation = p.eye();
+    camera.0.translation = c.view.eye(p.eye(), fixed.overstep_fraction());
     camera.0.rotation = p.rot();
     if let Projection::Perspective(lens) = &mut *camera.1 {
         lens.fov = 1.05 - 0.51 * p.ads;
