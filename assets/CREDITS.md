@@ -46,3 +46,5 @@ WhiteFire43's [Clothing Ruffle 03-1](https://freesound.org/people/WhiteFire43/so
 [Infinite, 3D Head Scan by Lee Perry-Smith](https://github.com/mrdoob/three.js/tree/dev/examples/models/gltf/LeePerrySmith), based on work at [Triplegangers](https://www.triplegangers.com/). The [source license](https://github.com/mrdoob/three.js/blob/dev/examples/models/gltf/LeePerrySmith/LeePerrySmith_License.txt) is [Creative Commons Attribution 3.0 Unported](https://creativecommons.org/licenses/by/3.0/). Modification and redistribution are permitted with attribution. Keep these credits with the game and any redistribution of the adapted model.
 
 The head was cropped at the neck, scaled, rotated and fitted into the uniform in `kit/torso.glb` with its color and tangent-space normal textures. The collar, headset, glasses, chin strap and helmet are original additions.
+
+The second scene in `fir.glb` uses a further simplified version of the same CC0 Fir Tree 01 model for distant woods. Both scenes share the original material textures.

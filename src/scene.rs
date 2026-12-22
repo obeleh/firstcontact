@@ -213,15 +213,53 @@ pub fn setup(
             }
         }
     }
-    // A second treeline beyond the walkable boundary breaks up the bare horizon.
-    for j in 0..28 {
-        let t = j as f32;
+    // Decorative firs stay beyond the playable boundary and inside the ground mesh.
+    let distant = assets.load(GltfAssetLabel::Scene(1).from_asset("fir.glb"));
+    let mut tree = |x: f32, z: f32, t: f32, size: f32| {
         commands.spawn((
-            SceneRoot(fir.clone()),
-            Transform::from_xyz(-31. + 5. * (t * 2.7).cos(), -0.18, 8. - 4.1 * t)
+            SceneRoot(if x.abs() > 45. || z < -120. {
+                distant.clone()
+            } else {
+                fir.clone()
+            }),
+            Transform::from_xyz(x, -0.18, z)
                 .with_rotation(Quat::from_rotation_y(t * 2.4))
-                .with_scale(Vec3::splat(1.05 + 0.28 * t.sin())),
+                .with_scale(vec3(size * 1.24, size, size * 1.24)),
         ));
+    };
+    for side in [-1., 1.] {
+        for j in 0..34 {
+            let t = j as f32 + side;
+            tree(
+                side * (30. + 5. * (t * 2.7).cos()),
+                10. - 3.55 * j as f32 + t.sin(),
+                t,
+                1.05 + 0.28 * t.sin(),
+            );
+        }
+    }
+    // Leave a clearing before the deeper woodland. Stagger the canopy in depth
+    // and height so the skyline reads as groves rather than a straight fence.
+    for j in 0..150 {
+        let t = j as f32;
+        let side = if j >= 110 { 1. } else { -1. };
+        let x = side * (64. + 12. * (t * 1.39).sin() + 3. * (t * 3.1).cos());
+        let z = 30. - (if j >= 110 { 3.7 * (t - 110.) } else { 1.4 * t }) + 3. * (t * 2.7).sin();
+        tree(
+            x,
+            z,
+            t,
+            1.28 + 0.28 * (t * 0.17).cos() + 0.31 * (t * 2.16).sin(),
+        );
+    }
+    for j in 0..38 {
+        let t = j as f32;
+        tree(
+            -62. + 3.4 * t,
+            -127. + 5. * (t * 2.11).sin(),
+            t,
+            1.1 + 0.37 * (t * 1.77).cos(),
+        );
     }
     // Distances measured from the default spawn. Keep the centre lanes clear.
     let stations = [(15_f32, -9_f32), (30., -9.3), (50., -9.5), (70., -10.8)];
