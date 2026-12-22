@@ -491,15 +491,17 @@ impl Player {
         self.upright_eye() + Quat::from_rotation_y(self.yaw) * Vec3::X * self.lean
             - Vec3::Y * (0.46 * self.lean * self.lean)
     }
-    pub fn peek(&mut self, map: &Range, direction: i8, dt: f32) {
-        let reach = if self.height < 1. {
+    fn peek_reach(&self) -> f32 {
+        if self.height < 1. {
             0.21
         } else if self.height < 1.6 {
             0.35
         } else {
             0.42
-        };
-        let target = direction.signum() as f32 * reach;
+        }
+    }
+    pub fn peek(&mut self, map: &Range, direction: i8, dt: f32) {
+        let target = direction.signum() as f32 * self.peek_reach();
         // Exact critically damped response, including mid-peek reversals.
         let rate = if direction == 0 { 28. } else { 22. };
         let error = self.lean - target;
@@ -609,7 +611,8 @@ impl Player {
             // Reduce lateral travel while advancing to limit the diagonal bonus.
             let facing = Quat::from_rotation_y(self.yaw);
             let local = facing.inverse() * self.speed;
-            let lateral = movement.x * (1. - 0.4 * movement.y.abs());
+            let lean = (self.lean.abs() / self.peek_reach()).min(1.);
+            let lateral = movement.x * (1. - 0.4 * movement.y.abs()) * (1. - 0.45 * lean);
             let approach = |current: f32, target: f32| {
                 current + (target * pace * self.health.pace() - current).clamp(-24. * dt, 24. * dt)
             };
@@ -1002,6 +1005,21 @@ mod tests {
                 map.shoot(p.eye(), p.rot(), p.barrel()).hit.map(|h| h.name),
                 Some("brick")
             );
+        }
+    }
+    #[test]
+    fn peeking_slows_only_strafing() {
+        let map = Range::layout();
+        for side in [-1., 1.] {
+            let mut p = Player {
+                lean: side * 0.42,
+                ..default()
+            };
+            for _ in 0..16 {
+                p.walk(&map, vec2(side, -1.), false, crate::net::DT);
+            }
+            assert!((p.speed.x - side * 3.8 * 0.6 * 0.55).abs() < 0.001);
+            assert!((p.speed.z + 3.8).abs() < 0.001);
         }
     }
     #[test]

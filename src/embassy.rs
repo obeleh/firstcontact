@@ -159,7 +159,12 @@ fn district(map: &mut Range) {
             STONE_W,
         );
         map.block("brick", vec3(x(23.), 2.5, -61.), vec3(9., 5., 7.), tint);
-        map.block("metal", vec3(x(23.), 2., -57.45), vec3(5., 4., 0.12), METAL);
+        map.block(
+            "metal",
+            vec3(x(23.), 2., -57.45),
+            vec3(5., 4., 0.12),
+            0x42484a,
+        );
         // Recesses in the outer street break up the skyline.
         for (z, h) in [(-56., 8.), (-34., 11.), (-10., 7.), (14., 10.), (31., 6.)] {
             map.block("brick", vec3(x(51.), h * 0.5, z), vec3(2., h, 9.), tint);
@@ -184,7 +189,7 @@ pub fn layout() -> Range {
         "ground",
         vec3(0.0, -0.5, -10.0),
         vec3(110.0, 1.0, 120.0),
-        CURB,
+        0x999890,
     );
     // Avenue asphalt painted across the ground (thin slab, flush walk).
     map.block(
@@ -197,7 +202,7 @@ pub fn layout() -> Range {
     for dx in [-28.0, -10.0, 8.0, 26.0] {
         map.block(
             "asphalt",
-            vec3(dx, 0.004, 2.0),
+            vec3(dx, 0.009, 2.0),
             vec3(2.4, 0.006, 0.18),
             CREAM,
         );
@@ -227,7 +232,7 @@ pub fn layout() -> Range {
         "stone",
         vec3(0.0, 0.008, -48.0),
         vec3(28.0, 0.012, 8.0),
-        CURB,
+        0x909090,
     );
 
     // =========================================================
@@ -627,11 +632,11 @@ pub fn layout() -> Range {
     // North facade: café opens with wide shopfront, upper floor solid.
     map.block(
         "brick",
-        vec3(-21.0, 1.3, 12.0),
-        vec3(2.2, 2.6, 0.4),
+        vec3(-20.95, 1.2, 12.0),
+        vec3(2.1, 2.4, 0.4),
         PLASTER,
     );
-    map.block("brick", vec3(-7.0, 1.3, 12.0), vec3(2.0, 2.6, 0.4), PLASTER);
+    map.block("brick", vec3(-7.0, 1.2, 12.0), vec3(2.0, 2.4, 0.4), PLASTER);
     map.block(
         "brick",
         vec3(-14.0, 2.5, 12.0),
@@ -671,8 +676,8 @@ pub fn layout() -> Range {
         PLASTER,
     );
     // North facade with doorway at x=3.5.
-    map.block("brick", vec3(-3.5, 1.3, 12.0), vec3(5.0, 2.6, 0.4), PLASTER);
-    map.block("brick", vec3(6.5, 1.3, 12.0), vec3(7.0, 2.6, 0.4), PLASTER);
+    map.block("brick", vec3(-3.5, 1.2, 12.0), vec3(5.0, 2.4, 0.4), PLASTER);
+    map.block("brick", vec3(6.5, 1.2, 12.0), vec3(7.0, 2.4, 0.4), PLASTER);
     map.block("brick", vec3(2.0, 2.5, 12.0), vec3(16.0, 0.2, 0.4), BRICK_D);
     map.block(
         "brick",
@@ -703,8 +708,8 @@ pub fn layout() -> Range {
     map.block("brick", vec3(12.0, 1.9, 20.0), vec3(0.4, 3.8, 16.0), BRICK);
     map.block("brick", vec3(30.0, 1.9, 20.0), vec3(0.4, 3.8, 16.0), BRICK);
     // Shop front with awning-covered doorway at x=22.
-    map.block("brick", vec3(16.5, 1.3, 12.0), vec3(5.0, 2.6, 0.4), PLASTER);
-    map.block("brick", vec3(26.5, 1.3, 12.0), vec3(5.0, 2.6, 0.4), PLASTER);
+    map.block("brick", vec3(16.5, 1.2, 12.0), vec3(5.0, 2.4, 0.4), PLASTER);
+    map.block("brick", vec3(26.5, 1.2, 12.0), vec3(5.0, 2.4, 0.4), PLASTER);
     map.block(
         "brick",
         vec3(21.0, 2.5, 12.0),
@@ -1562,48 +1567,25 @@ pub fn decorate(
                 Quat::IDENTITY,
             );
         }
-        // Ground-floor door frame + door at the centre of A and C (B is café).
+        // Keep the passage clear across the full collision opening.
         if cx != -14.0 {
-            spawn(
-                commands,
-                &cube,
-                &frame_stone,
-                vec3(cx, 1.3, 11.78),
-                vec3(2.4, 2.6, 0.12),
-                Quat::IDENTITY,
-            );
+            let door = if cx < 0. { -28. } else { 1. };
+            for side in [-1., 1.] {
+                spawn(
+                    commands,
+                    &cube,
+                    &frame_stone,
+                    vec3(door + side * 1.09, 1.2, 11.76),
+                    vec3(0.18, 2.4, 0.12),
+                    Quat::IDENTITY,
+                );
+            }
             spawn(
                 commands,
                 &cube,
                 &dark_wood,
-                vec3(cx, 1.3, 11.72),
-                vec3(2.0, 2.4, 0.08),
-                Quat::IDENTITY,
-            );
-            spawn(
-                commands,
-                &sphere,
-                &brass,
-                vec3(cx - 0.5, 1.2, 11.68),
-                vec3(0.1, 0.1, 0.08),
-                Quat::IDENTITY,
-            );
-            // Fanlight glass above the door.
-            spawn(
-                commands,
-                &cube,
-                &glass_bright,
-                vec3(cx, 2.3, 11.72),
-                vec3(2.0, 0.4, 0.04),
-                Quat::IDENTITY,
-            );
-            // House number plate.
-            spawn(
-                commands,
-                &cube,
-                &brass,
-                vec3(cx + 1.4, 2.4, 11.72),
-                vec3(0.35, 0.22, 0.03),
+                vec3(door, 2.5, 11.74),
+                vec3(2.4, 0.2, 0.12),
                 Quat::IDENTITY,
             );
             // Flanking ground-floor windows.
@@ -1678,23 +1660,22 @@ pub fn decorate(
         }
     }
 
-    // Café shopfront (townhouse B) — glass panels and awning.
-    for i in 0..5 {
-        let x = -19.0 + i as f32 * 2.6;
+    // Mount glass on the solid end panels, clear of the café opening.
+    for x in [-20.95, -7.] {
         spawn(
             commands,
             &cube,
-            &glass_bright,
-            vec3(x, 1.3, 11.86),
-            vec3(2.2, 2.4, 0.04),
+            &dark_wood,
+            vec3(x, 1.4, 11.75),
+            vec3(1.7, 1.7, 0.12),
             Quat::IDENTITY,
         );
         spawn(
             commands,
             &cube,
-            &dark_wood,
-            vec3(x, 1.3, 11.84),
-            vec3(0.06, 2.4, 0.08),
+            &glass_bright,
+            vec3(x, 1.4, 11.68),
+            vec3(1.5, 1.5, 0.04),
             Quat::IDENTITY,
         );
     }
@@ -1786,13 +1767,13 @@ pub fn decorate(
 
     // Corner shop awning over townhouse D.
     for i in 0..10 {
-        let x = 12.5 + i as f32 * 1.7;
+        let x = 13.35 + i as f32 * 1.7;
         spawn(
             commands,
             &cube,
             &awning_yellow,
             vec3(x, 2.65, 10.9),
-            vec3(1.5, 0.05, 1.9),
+            vec3(1.7, 0.05, 1.9),
             Quat::from_rotation_x(-0.22),
         );
     }

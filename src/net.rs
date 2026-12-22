@@ -761,6 +761,7 @@ mod prediction {
             }
             let mut events = vec![];
             self.shift = Vec3::ZERO;
+            self.correction = 0.;
             let mut latest = None;
             for mut state in self.channel.frames(&mut self.wire)? {
                 self.id = state.id;

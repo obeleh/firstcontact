@@ -121,6 +121,7 @@ fn preload_audio(mut commands: Commands, assets: Res<AssetServer>) {
         "reload-in.ogg",
         "reload-bolt.ogg",
         "shot.ogg",
+        "shot-embassy.ogg",
         "metal.ogg",
         "dirt.ogg",
         "wood.ogg",
@@ -725,6 +726,7 @@ fn simulate(
         }
     }
     c.view.step(before, shift, was_alive != (p.health.hp > 0));
+    c.view.predict_walk(&p, &map);
     if !was_alive && p.health.hp > 0 {
         c.hits = 0;
         c.previous_ads = p.ads;
@@ -780,8 +782,13 @@ fn simulate(
     } else {
         c.reload_stage = 0;
     }
+    let rifle_sound = if map.3 == Level::Embassy {
+        "shot-embassy.ogg"
+    } else {
+        "shot.ogg"
+    };
     for _ in 0..reports {
-        let mut shot = Sound::distant("shot.ogg", now, 0., 1.);
+        let mut shot = Sound::distant(rifle_sound, now, 0., 1.);
         shot.speed = [1., 0.988, 1.014, 0.995, 1.008][p.ammo as usize % 5];
         c.sounds.push(shot);
     }
@@ -825,14 +832,18 @@ fn simulate(
             c.hits += 1;
         }
         if !local {
-            let mut report = Sound::distant("shot.ogg", now, p.eye().distance(shot.eye), 0.8);
+            let mut report = Sound::distant(rifle_sound, now, p.eye().distance(shot.eye), 0.8);
             report.source = Some(shot.eye);
             c.sounds.push(report);
         }
         // The victim hears the close impact from the authoritative hit count,
         // even if the corresponding shot event arrived late or was lost.
         let close_strike = incoming;
-        if !close_strike && let Some(sound) = impact_sound(&shot, p.eye(), now, c.impact_index) {
+        if !close_strike && let Some(mut sound) = impact_sound(&shot, p.eye(), now, c.impact_index)
+        {
+            if map.3 == Level::Embassy && sound.path != "body.ogg" {
+                sound.volume *= 0.72;
+            }
             c.impact_index = c.impact_index.wrapping_add(1);
             c.sounds.push(sound);
         }
@@ -1049,13 +1060,13 @@ fn display(
             hud.0 = format!(" Joining {:?}… ", map.3);
         } else {
             hud.0.push_str(&format!(
-                "\n  {} {}  |  {} online  |  shot #{}  |  ack {:.0} ms  |  correction {:.3} m",
+                "\n  {} {}  |  {} online  |  shot #{}  |  ack {:.0} ms  |  sync {:.0} mm  |  smoothing {:.0} mm",
                 link.display_name(),
                 if link.udp() { "UDP" } else { "TCP" },
                 link.others.len() + 1,
                 link.last_event,
                 link.ack_ms,
-                link.correction
+                link.correction*1000.,c.view.residual()*1000.
             ));
             if link.latency_ms > 0 {
                 hud.0

@@ -351,12 +351,16 @@ fn spawn_map(
         (0xd6b997, "clay_plaster.jpg"),
         (0xc39f7c, "clay_plaster.jpg"),
         (0xffffff, "marble_tiles.jpg"),
-        (0x8f4a35, "brick.jpg"),
-        (0x5e3523, "brick.jpg"),
-        (0x6a4a32, "wood.jpg"),
+        (0x8f4a35, "red_brick_03.jpg"),
+        (0x5e3523, "large_red_bricks.jpg"),
+        (0x999890, "cobblestone_square.jpg"),
+        (0x909090, "cracked_concrete_wall.jpg"),
+        (0x42484a, "painted_metal_shutter.jpg"),
+        (0x3d4248, "grey_roof_tiles.jpg"),
+        (0x6a4a32, "wood_plank_wall.jpg"),
         (0x3f2c1e, "wood.jpg"),
         (0x2b2d2a, "asphalt_02.jpg"),
-        (0xbfa987, "old_sandstone_02.jpg"),
+        (0xbfa987, "concrete_pavement_02.jpg"),
         (0xcbb591, "clay_plaster.jpg"),
         (0xa99a7b, "old_sandstone_02.jpg"),
         (0x8f7d5e, "clay_plaster.jpg"),
@@ -397,7 +401,8 @@ fn spawn_map(
                     0x2b2d2a => color(0xbcc0c5),
                     0xc39f7c => color(0xe4b48c),
                     0xbfa987 => color(0x8799ad),
-                    0x5e3523 | 0x3f2c1e => color(0x825c48),
+                    0x5e3523 => color(0xc9bab1),
+                    0x3f2c1e => color(0x825c48),
                     0xcbb591 | 0xa99a7b | 0x8f7d5e => Color::linear_rgb(1.25, 1.18, 1.04),
                     _ => Color::WHITE,
                 },
@@ -453,20 +458,31 @@ fn spawn_map(
             plant.insert(Concealment::Plants);
         }
     }
-    for s in &map.0 {
+    for (index, s) in map.0.iter().enumerate() {
         if s.name == "trunk" {
             continue;
         }
-        let shape = if map.3 == Level::Embassy && textured.contains(&s.color) {
+        let clipped;
+        let shape = if map.3 == Level::Embassy {
             let period = match s.color {
                 0x8f4a35 | 0x5e3523 => 1.8,
                 0x2b2d2a => 6.,
                 0xbfa987 | 0xa99a7b => 3.,
                 _ => 2.5,
             };
-            tiles
-                .entry((s.size.to_array().map(f32::to_bits), f32::to_bits(period)))
-                .or_insert_with(|| meshes.add(tiled_box(s.size / period)))
+            if let Some(mesh) = trim_shared_faces(s, &map.0[..index], period) {
+                if mesh.count_vertices() == 0 {
+                    continue;
+                }
+                clipped = meshes.add(mesh);
+                &clipped
+            } else if !textured.contains(&s.color) {
+                &cube
+            } else {
+                tiles
+                    .entry((s.size.to_array().map(f32::to_bits), f32::to_bits(period)))
+                    .or_insert_with(|| meshes.add(tiled_box(s.size / period)))
+            }
         } else {
             &cube
         };
@@ -782,7 +798,9 @@ pub fn injury_status(
 
 // Project each face in metres, keeping masonry courses horizontal on all walls.
 fn tiled_box(repeats: Vec3) -> Mesh {
-    let mut mesh = Mesh::from(Cuboid::default());
+    project_uv(Mesh::from(Cuboid::default()), repeats)
+}
+fn project_uv(mut mesh: Mesh, repeats: Vec3) -> Mesh {
     let positions = mesh
         .attribute(Mesh::ATTRIBUTE_POSITION)
         .unwrap()
@@ -809,4 +827,119 @@ fn tiled_box(repeats: Vec3) -> Mesh {
         .collect();
     mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uv);
     mesh
+}
+
+// Give the first solid ownership of a shared plane. Subtract just the
+// overlapping rectangle from later faces, leaving collision geometry intact.
+fn trim_shared_faces(
+    s: &crate::sim::Solid,
+    earlier: &[crate::sim::Solid],
+    period: f32,
+) -> Option<Mesh> {
+    if s.pose.rotation != Quat::IDENTITY {
+        return None;
+    }
+    let mut planes: [Vec<Rect>; 6] = default();
+    let min = s.pose.translation - s.size * 0.5;
+    let max = min + s.size;
+    for b in earlier {
+        if b.pose.rotation != Quat::IDENTITY {
+            continue;
+        }
+        let lo = b.pose.translation - b.size * 0.5;
+        let hi = lo + b.size;
+        if min.cmpge(hi).any() || max.cmple(lo).any() {
+            continue;
+        }
+        for axis in 0..3 {
+            let u = (axis + 1) % 3;
+            let v = (axis + 2) % 3;
+            let rect = Rect::new(lo[u], lo[v], hi[u], hi[v]);
+            if (min[axis] - lo[axis]).abs() < 0.0001 {
+                planes[axis * 2].push(rect);
+            }
+            if (max[axis] - hi[axis]).abs() < 0.0001 {
+                planes[axis * 2 + 1].push(rect);
+            }
+        }
+    }
+    if planes.iter().all(Vec::is_empty) {
+        return None;
+    }
+    let mut vertices = Vec::new();
+    let mut normals = Vec::new();
+    for (face, cuts) in planes.into_iter().enumerate() {
+        let axis = face / 2;
+        let u = (axis + 1) % 3;
+        let v = (axis + 2) % 3;
+        let mut pieces = vec![Rect::new(min[u], min[v], max[u], max[v])];
+        for cut in cuts {
+            let mut out = Vec::new();
+            for r in pieces {
+                let a = r.min.max(cut.min);
+                let b = r.max.min(cut.max);
+                if a.cmpge(b).any() {
+                    out.push(r);
+                    continue;
+                }
+                for (lo, hi) in [
+                    (r.min, vec2(a.x, r.max.y)),
+                    (vec2(b.x, r.min.y), r.max),
+                    (vec2(a.x, r.min.y), vec2(b.x, a.y)),
+                    (vec2(a.x, b.y), vec2(b.x, r.max.y)),
+                ] {
+                    if (hi - lo).min_element() > 0.00001 {
+                        out.push(Rect { min: lo, max: hi });
+                    }
+                }
+            }
+            pieces = out;
+        }
+        let positive = face % 2 == 1;
+        let mut normal = Vec3::ZERO;
+        normal[axis] = if positive { 1. } else { -1. };
+        for r in pieces {
+            let order = if positive {
+                [0, 1, 3, 0, 3, 2]
+            } else {
+                [0, 3, 1, 0, 2, 3]
+            };
+            for i in order {
+                let mut p = normal * 0.5;
+                p[u] = ((if i & 1 == 0 { r.min.x } else { r.max.x }) - min[u]) / s.size[u] - 0.5;
+                p[v] = ((if i & 2 == 0 { r.min.y } else { r.max.y }) - min[v]) / s.size[v] - 0.5;
+                vertices.push(p.to_array());
+                normals.push(normal.to_array());
+            }
+        }
+    }
+    let mut mesh = Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, default());
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, vertices);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
+    Some(project_uv(mesh, s.size / period))
+}
+
+#[test]
+fn shared_faces_preserve_uncovered_area() {
+    let mut map = Range::default();
+    map.block("wall", Vec3::X, Vec3::splat(2.), 0);
+    map.block("wall", Vec3::ZERO, Vec3::splat(2.), 0);
+    let mesh = trim_shared_faces(&map.0[1], &map.0[..1], 1.).unwrap();
+    let points = mesh
+        .attribute(Mesh::ATTRIBUTE_POSITION)
+        .unwrap()
+        .as_float3()
+        .unwrap();
+    let area: f32 = points
+        .chunks_exact(3)
+        .map(|t| {
+            let a = Vec3::from_array(t[0]);
+            (Vec3::from_array(t[1]) - a)
+                .cross(Vec3::from_array(t[2]) - a)
+                .length()
+                / 2.
+        })
+        .sum();
+    // Two end caps plus four half-faces, in unit cube coordinates.
+    assert!((area - 4.).abs() < 0.0001);
 }

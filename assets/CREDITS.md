@@ -59,3 +59,13 @@ Poly Haven CC0, 1K diffuse maps
 - [Clay Plaster](https://polyhaven.com/a/clay_plaster) by Amal Kumar
 - [Marble Tiles](https://polyhaven.com/a/marble_tiles) by Charlotte Baglioni
 - [Old Sandstone 02](https://polyhaven.com/a/old_sandstone_02) by Dimitrios Savva
+- [Large Red Bricks](https://polyhaven.com/a/large_red_bricks) by Rob Tuytel (2K)
+- [Red Brick 03](https://polyhaven.com/a/red_brick_03) by Rob Tuytel (2K)
+- [Wood Plank Wall](https://polyhaven.com/a/wood_plank_wall) by Dimitrios Savva (2K)
+- [Cracked Concrete Wall](https://polyhaven.com/a/cracked_concrete_wall) by Dimitrios Savva, Rico Cilliers (2K)
+- [Concrete Pavement 02](https://polyhaven.com/a/concrete_pavement_02) by Charlotte Baglioni (1K)
+- [Grey Roof Tiles](https://polyhaven.com/a/grey_roof_tiles) by Rob Tuytel (1K)
+- [Cobblestone Square](https://polyhaven.com/a/cobblestone_square) by Rob Tuytel (1K)
+- [Painted Metal Shutter](https://polyhaven.com/a/painted_metal_shutter) by Dario Barresi, Rico Cilliers, Charlotte Baglioni (1K)
+
+The Embassy mix in shot-embassy.ogg uses the same credited rifle recording as shot.ogg, with the reverberant tail attenuated and faded earlier.

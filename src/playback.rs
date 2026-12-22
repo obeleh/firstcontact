@@ -7,11 +7,13 @@ use std::collections::VecDeque;
 pub struct View {
     previous: Option<Vec3>,
     offset: Vec3,
+    lead: Vec3,
 }
 
 impl View {
     pub fn step(&mut self, before: Vec3, correction: Vec3, reset: bool) {
-        let start = before + self.offset;
+        let start = before + self.offset + self.lead;
+        self.lead = Vec3::ZERO;
         // Preserve the predicted path. Ease ordinary corrections at a bounded
         // speed, with faster convergence if the camera gets far from the body.
         self.offset -= correction;
@@ -25,9 +27,25 @@ impl View {
         }
     }
 
+    // Recover three quarters of the one-tick interpolation delay in open
+    // space. Predict only horizontal travel, never a peek or collision.
+    pub fn predict_walk(&mut self, p: &crate::sim::Player, map: &crate::sim::Range) {
+        if self.previous.is_none() || p.health.hp == 0 || p.lean.abs() > 0.001 || p.velocity != 0. {
+            return;
+        }
+        let lead = (p.speed.with_y(0.) * (DT * 0.75)).clamp_length_max(0.07);
+        if lead != Vec3::ZERO && !map.overlaps(p.feet + lead + Vec3::Y * 0.015, p.height) {
+            self.lead = lead;
+        }
+    }
+    pub fn residual(&self) -> f32 {
+        self.offset.length()
+    }
+
     pub fn eye(&self, current: Vec3, fraction: f32) -> Vec3 {
-        self.previous
-            .map_or(current, |from| from.lerp(current + self.offset, fraction))
+        self.previous.map_or(current, |from| {
+            from.lerp(current + self.offset + self.lead, fraction)
+        })
     }
 }
 
@@ -107,6 +125,22 @@ mod tests {
     }
 
     #[test]
+    fn walk_prediction_is_local_and_stops_before_walls() {
+        let mut map = crate::sim::Range::default();
+        let p = crate::sim::Player {
+            speed: Vec3::X * 3.8,
+            ..default()
+        };
+        let mut view = View::default();
+        view.step(p.eye(), Vec3::ZERO, false);
+        view.predict_walk(&p, &map);
+        assert!((view.eye(p.eye(), 1.).x - p.eye().x - 3.8 * DT * 0.75).abs() < 0.0001);
+        map.block("wall", p.feet + vec3(0.37, 1., 0.), vec3(0.2, 2., 2.), 0);
+        view.step(p.eye(), Vec3::ZERO, false);
+        view.predict_walk(&p, &map);
+        assert_eq!(view.eye(p.eye(), 1.), p.eye());
+    }
+    #[test]
     fn remote_motion_interpolates_bursts_and_freezes_after_two_missing_ticks() {
         let mut buffer = Playback::default();
         for tick in 1..=6 {
@@ -181,6 +215,7 @@ fn measure_walk() {
             }
         }
         view.step(before, link.shift, false);
+        view.predict_walk(&player, &map);
         for f in [0., 0.5] {
             let eye = view.eye(player.eye(), f);
             if tick >= 128 && tick % 128 >= 32 {
