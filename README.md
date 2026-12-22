@@ -45,3 +45,7 @@ The [HTTPS lobby](https://firstcontact.kubemaster.com/) shows live listings and 
 The cluster needs CloudNativePG, local-path storage and a Traefik letsencrypt resolver. Apply deploy/00-namespace.yaml and deploy/05-postgres.yaml. Once the accounts cluster is ready run deploy/sync-database.py on the K3s host. Repeat after database credential or CA rotation, then restart the lobby. Provide the firstcontact-smtp Secret with SIGNUP_EMAIL_FROM and SIGNUP_SMTP_URL (authenticated smtps URL, port 465). Apply the network policies and services, substitute GAME_TAG and LOBBY_TAG in the deployment manifests and use kubectl apply --server-side. Never store credentials in this repository.
 
 The database has a single persistent instance. Off-host backups and failover are not configured. Registration links expire after 30 minutes. Web sessions expire after seven days.
+
+## Join from the web
+
+On macOS open First Contact.app once from the extracted folder. On Windows run `.\first-contact.exe --enable-web-join` from that folder once to register the firstcontact URL scheme for your user account. Keep the executable in place. The Join button on the web lobby opens the game, which independently fetches the directory and accepts only an exact, available listing. If a browser blocks launching the app, choose your platform, click Copy command, then paste into a terminal in the extracted folder.

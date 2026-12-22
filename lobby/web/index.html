@@ -46,12 +46,11 @@
 <noscript>Enable JavaScript to view live servers and matching game downloads.</noscript>
 <footer>
 <h3>How to join</h3>
-<p>Download the game for your system and extract the entire ZIP. Start First Contact, press <kbd>F2</kbd> and select the server you downloaded it from.</p>
-<details><summary>Connect from a terminal</summary>
-<p>Open a terminal in the extracted folder. Replace HOST:PORT with the copied address.</p>
-<p>macOS</p><code>./first-contact --connect HOST:PORT</code>
-<p>Windows PowerShell</p><code>.\first-contact.exe --connect HOST:PORT</code>
-</details>
+<p>Extract the entire ZIP into its own folder. Open the game and press <kbd>F2</kbd> to browse servers, or run the copied command in that folder.</p>
+<details id="setup"><summary>Enable Join from your browser</summary>
+<p>On macOS, open <strong>First Contact.app</strong> once. Keep it beside the first-contact executable and assets folder.</p>
+<p>On Windows, run <code>.\first-contact.exe --enable-web-join</code> once in PowerShell from the extracted folder. Repeat if you move it.</p>
+<p>Then click Join and allow the browser to open First Contact.</p></details>
 </footer>
 </main>
 <template id="row">
@@ -59,7 +58,13 @@
 <div class="info">
 <p class="population"></p>
 <h3></h3>
-<div class="address"><code></code><button class="copy">Copy address</button></div>
+<div class="address"><code></code></div>
+<div class="actions">
+<a class="button join">Join <span aria-hidden="true">↗</span></a>
+<button class="copy">Copy address</button>
+<button class="command">Copy command</button>
+</div>
+<p class="feedback" role="status"></p>
 <p class="build"></p>
 </div>
 <div class="download">

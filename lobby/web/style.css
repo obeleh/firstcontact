@@ -71,3 +71,13 @@ button,.button,select{border-radius:3px}
 .download{background:#090f0e38}
 .button:not([aria-disabled=true]){clip-path:polygon(0 0,100% 0,100% calc(100% - 11px),calc(100% - 11px) 100%,0 100%)}
 @media(max-width:760px){header{background-position:100% 40%;padding:36px 0}.range-tag{font-size:10px}.identity{font-size:10px}h1{font-size:clamp(38px,11vw,62px)}header:before{background:linear-gradient(90deg,#050907df, #0509077d 45%,transparent 93%)}.wrap{width:91%}.address code{font-size:12px}.account-actions{gap:8px}.info,.download{padding:18px}}
+.actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:18px}
+.actions .button{width:auto;margin:0;padding:10px 24px;min-width:118px}
+.actions button{font-size:14px;min-width:116px;padding:8px 11px;text-decoration:none;color:var(--white);border:1px solid #536159}
+.actions button:hover{border-color:var(--accent)}
+.feedback{font-size:14px;color:var(--muted)}
+.feedback:not(:empty){margin-top:12px}
+.feedback a{color:var(--accent)}
+.download .button:not([aria-disabled=true]){background:transparent;color:var(--accent);border:1px solid var(--accent);clip-path:none}
+.download .button:not([aria-disabled=true]):hover{background:#ffac5315}
+@media(max-width:540px){.actions .button{width:100%}.actions button{flex:1;min-width:0;font-size:13px;padding:6px}.address code{font-size:13px}}

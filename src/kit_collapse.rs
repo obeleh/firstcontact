@@ -23,6 +23,7 @@ pub struct Collapse {
     pub slide: Vec3,
     pub slide_vel: Vec3,
     pub pitch_hint: f32,
+    #[cfg(test)]
     pub region: Option<Region>,
 }
 
@@ -41,8 +42,8 @@ impl Collapse {
         };
         // Inherited movement slides a short distance on impact in body-local space.
         let local_motion = Quat::from_rotation_y(yaw).inverse() * prior_speed;
-        let slide_vel = Vec3::new(local_motion.x * 0.35, 0., local_motion.z * 0.35)
-            .clamp_length_max(2.5);
+        let slide_vel =
+            Vec3::new(local_motion.x * 0.35, 0., local_motion.z * 0.35).clamp_length_max(2.5);
         Self {
             t: 0.,
             fall: 0.,
@@ -52,6 +53,7 @@ impl Collapse {
             slide: Vec3::ZERO,
             slide_vel,
             pitch_hint: 0.,
+            #[cfg(test)]
             region,
         }
     }
@@ -162,7 +164,11 @@ mod tests {
             c.step(1. / 64.);
             ticks += 1;
         }
-        assert!(c.settled(), "did not settle in {ticks} ticks, fall={}", c.fall);
+        assert!(
+            c.settled(),
+            "did not settle in {ticks} ticks, fall={}",
+            c.fall
+        );
         assert!(ticks as f32 / 64. < 2.5, "settle too slow: {ticks} ticks");
     }
 

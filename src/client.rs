@@ -169,7 +169,7 @@ impl Impact {
     }
 }
 #[path = "browser.rs"]
-mod browser;
+pub(crate) mod browser;
 pub fn run(link: Option<net::Client>, lobby: bool, latency: u64) {
     let mut app = App::new();
     if let Some(link) = link {

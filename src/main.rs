@@ -15,6 +15,16 @@ fn main() -> std::io::Result<()> {
     let mode = args.next();
     let address = args.next().unwrap_or_else(|| "127.0.0.1:4762".into());
     match mode.as_deref() {
+        #[cfg(all(feature = "client", windows))]
+        Some("--enable-web-join") => enable_join(),
+        #[cfg(feature = "client")]
+        Some("--join-url") if args.next().is_none() => {
+            match client::browser::from_url(&address) {
+                Ok(session) => client::run(Some(session), false, 0),
+                Err(_) => client::run(None, true, 0),
+            }
+            Ok(())
+        }
         #[cfg(feature = "client")]
         Some("--update" | "--update-assets") => {
             update::update(mode.as_deref() == Some("--update-assets"))
@@ -73,4 +83,35 @@ fn latency_is_opt_in() {
     assert_eq!(args.len(), 2);
     args.push("--latency-ms".into());
     assert!(latency_arg(&mut args).is_err());
+}
+
+#[cfg(all(feature = "client", windows))]
+fn enable_join() -> std::io::Result<()> {
+    use std::{env, path::Path, process::Command};
+    let reg = Path::new(&env::var_os("SystemRoot").unwrap()).join("System32/reg.exe");
+    let key = r"HKCU\Software\Classes\firstcontact";
+    let launch = format!(r#""{}" --join-url "%1""#, env::current_exe()?.display());
+    for (path, name, value) in [
+        (key.to_owned(), None, "URL:First Contact"),
+        (key.to_owned(), Some("URL Protocol"), ""),
+        (format!(r"{key}\shell\open\command"), None, launch.as_str()),
+    ] {
+        let mut command = Command::new(&reg);
+        command.args(["add", &path]);
+        if let Some(name) = name {
+            command.args(["/v", name]);
+        } else {
+            command.arg("/ve");
+        }
+        if !command
+            .args(["/t", "REG_SZ", "/d", value, "/f"])
+            .status()?
+            .success()
+        {
+            return Err(std::io::Error::other(
+                "Could not register First Contact links",
+            ));
+        }
+    }
+    Ok(())
 }

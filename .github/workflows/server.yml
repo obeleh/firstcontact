@@ -2,7 +2,7 @@ name: Linux range
 on:
   push:
     branches: [main]
-    paths: ["src/**", "assets/**", "Cargo.toml", "Cargo.lock", "Dockerfile"]
+    paths: ["packaging/**", "src/**", "assets/**", "Cargo.toml", "Cargo.lock", "Dockerfile"]
   workflow_dispatch:
 
 permissions:

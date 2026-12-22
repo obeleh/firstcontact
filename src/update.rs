@@ -193,6 +193,10 @@ pub fn update(only_assets: bool) -> io::Result<()> {
         } else {
             archive(&stage, sha, release)?;
             files.push("README.md");
+            #[cfg(target_os = "macos")]
+            if root.join("First Contact.app").exists() {
+                files.push("First Contact.app");
+            }
             files.push(if cfg!(windows) {
                 "first-contact.exe"
             } else {

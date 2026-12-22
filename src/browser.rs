@@ -114,12 +114,12 @@ pub(super) fn setup(mut commands: Commands) {
             ))
             .with_children(|panel| {
                 panel.spawn((
-                    Text::new("FIRST CONTACT    /    SERVER BROWSER"),
+                    Text::new("///  FIRST CONTACT    /    SERVER BROWSER"),
                     TextFont {
                         font_size: 18.,
                         ..default()
                     },
-                    TextColor(Color::srgb(0.78, 0.86, 0.55)),
+                    TextColor(Color::srgb(1., 0.68, 0.33)),
                 ));
                 panel.spawn((
                     List,
@@ -247,9 +247,9 @@ pub(super) fn browse(
     join.1.0 = if !available {
         Color::srgb(0.32, 0.36, 0.32)
     } else if *join.0 == Interaction::Hovered {
-        Color::srgb(0.87, 0.95, 0.65)
+        Color::srgb(1., 0.79, 0.53)
     } else {
-        Color::srgb(0.73, 0.84, 0.50)
+        Color::srgb(1., 0.68, 0.33)
     };
     if available && (keys.just_pressed(Enter) || *join.0 == Interaction::Pressed) {
         let addr = b.servers[b.selected].address.clone();
@@ -273,8 +273,8 @@ pub(super) fn browse(
         .take(5)
     {
         lines.push(format!(
-            "{}  {}     {}/{} {}\n     {}",
-            if i == b.selected { "▶" } else { " " },
+            "{}  {}     {}/{} PLAYERS {}\n     {}",
+            if i == b.selected { ">" } else { " " },
             s.name,
             s.players,
             s.capacity,
@@ -304,4 +304,34 @@ fn discover_and_join() {
         std::thread::sleep(std::time::Duration::from_secs_f32(net::DT));
     }
     assert!(client.id > 0 && client.udp());
+}
+
+fn listed<'a>(url: &str, servers: &'a [Server]) -> io::Result<&'a str> {
+    let target = url.strip_prefix("firstcontact://join/");
+    servers
+        .iter()
+        .find(|s| Some(s.address.as_str()) == target && s.players < s.capacity)
+        .map(|s| s.address.as_str())
+        .ok_or_else(|| io::Error::other("Server unavailable or full"))
+}
+
+pub(crate) fn from_url(url: &str) -> io::Result<net::Client> {
+    let servers = discover()?;
+    net::Client::with_latency(listed(url, &servers)?, 0)
+}
+
+#[test]
+fn web_join_only_accepts_a_listed_open_server() {
+    let mut list = [Server {
+        name: "Range".into(),
+        address: "range.example:4762".into(),
+        players: 1,
+        capacity: 4,
+    }];
+    let link = "firstcontact://join/range.example:4762";
+    assert!(listed(link, &list).is_ok());
+    assert!(listed("firstcontact://join/127.0.0.1:4762", &list).is_err());
+    assert!(listed(&format!("{link}?launch=true"), &list).is_err());
+    list[0].players = 4;
+    assert!(listed(link, &list).is_err());
 }

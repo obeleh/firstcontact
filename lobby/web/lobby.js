@@ -151,7 +151,7 @@ function matchingDownload(server, platform) {
 }
 
 function updateDownload(row, server) {
-  const button = row.querySelector('a');
+  const button = row.querySelector('.download a');
   const url = matchingDownload(server, row.querySelector('select').value);
   if (url) {
     button.href = url;
@@ -165,6 +165,11 @@ function updateDownload(row, server) {
       'No version reported. Downloads unavailable.';
 }
 
+function safeAddress(address) {
+  return typeof address === 'string' && /^[a-z0-9][a-z0-9.-]*:[1-9][0-9]{0,4}$/i.test(address)
+    && !/\s/.test(address) && Number(address.split(':')[1]) <= 65535;
+}
+
 function createRow(server) {
   const row = document.querySelector('#row').content.firstElementChild.cloneNode(true);
   const select = row.querySelector('select');
@@ -173,17 +178,42 @@ function createRow(server) {
   }
   select.value = preferred;
   row.querySelector('code').textContent = server.address;
+  const feedback = row.querySelector('.feedback');
+  const safe = safeAddress(server.address);
   const copy = row.querySelector('.copy');
-  copy.onclick = async () => {
-    try {
-      await navigator.clipboard.writeText(server.address);
-      copy.textContent = 'Copied!';
-    } catch {
-      const selection = window.getSelection();
-      selection.selectAllChildren(row.querySelector('code'));
-      copy.textContent = 'Address selected';
-    }
-    setTimeout(() => { copy.textContent = 'Copy address'; }, 2200);
+  const command = row.querySelector('.command');
+  command.disabled = !safe;
+  const connect = () => (select.value === 'windows-x64' ? '.\\first-contact.exe' : './first-contact') +
+    ' --connect ' + server.address;
+  function enableCopy(button, getValue) {
+    const label = button.textContent;
+    let timer;
+    button.onclick = async () => {
+      const value = getValue();
+      feedback.replaceChildren();
+      try {
+        await navigator.clipboard.writeText(value);
+        button.textContent = 'Copied!';
+      } catch {
+        const code = document.createElement('code');
+        code.textContent = value;
+        feedback.append(code);
+        window.getSelection().selectAllChildren(code);
+        button.textContent = 'Press Ctrl/Cmd+C';
+      }
+      clearTimeout(timer);
+      timer = setTimeout(() => { button.textContent = label; }, 2000);
+    };
+  }
+  enableCopy(copy, () => server.address);
+  enableCopy(command, connect);
+  row.querySelector('.join').onclick = event => {
+    if (!event.currentTarget.hasAttribute('href')) return;
+    const link = document.createElement('a');
+    link.href = '#setup';
+    link.textContent = 'Enable browser joining';
+    link.onclick = () => { document.querySelector('#setup').open = true; };
+    feedback.replaceChildren('Game didn’t open? ', link);
   };
   list.append(row);
   return row;
@@ -203,13 +233,24 @@ function render(servers) {
     row.querySelector('h3').textContent = server.name;
     const occupancy = row.querySelector('.population');
     const full = server.players >= server.capacity;
+    const join = row.querySelector('.join');
+    if (full || !safeAddress(server.address)) {
+      join.removeAttribute('href');
+      join.setAttribute('aria-disabled', 'true');
+    } else {
+      join.href = 'firstcontact://join/' + server.address;
+      join.removeAttribute('aria-disabled');
+    }
     occupancy.classList.toggle('full', full);
     occupancy.textContent = (full ? 'Full' : 'Online') + '  /  ' +
       server.players + ' of ' + server.capacity + ' players';
     const build = row.querySelector('.build');
     build.textContent = server.revision ? 'Build ' + server.revision.slice(0, 8) : 'Build unknown';
     build.title = server.revision || '';
-    row.querySelector('select').onchange = () => updateDownload(row, server);
+    row.querySelector('select').onchange = () => {
+      row.querySelector('.feedback').replaceChildren();
+      updateDownload(row, server);
+    };
     updateDownload(row, server);
   }
 }

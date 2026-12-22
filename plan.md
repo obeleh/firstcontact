@@ -152,10 +152,11 @@ Two rendered clients recorded all four server-confirmed moving plate hits at ide
 | 5.8 | Binary UDP gameplay with TCP fallback. | Measured 170 shot confirmations in delay and loss tests. Linux VPS joined via UDP with TCP chat. | 5.6 | DONE |
 | 5.9 | Add reliable text chat. | Two local clients received ordered text over TCP while UDP remained active. Verify keyboard interaction manually. | 5.8 | DONE |
 | 5.10 | Simulated latency and run speed. | 17 shots confirmed at both 0 and 60 ms, Shift reached 6 m/s in movement test. | 5.8 | DONE |
-| 5.11 | Grounded death animation. | Inspect impact direction, settling and respawn. | 5.6 | IN PROGRESS |
+| 5.11 | Grounded death animation. | Verified standing, fall, grounded pose and T reset in rendered frames. Remote falls use momentum. | 5.6 | DONE |
 | 5.12 | In-game server browser. | Live discover_and_join test retrieved a server and joined over UDP. | 5.5 | DONE |
 | 5.13 | Web lobby with build-matched downloads. | Show only released clients corresponding to the announced game revision. | 5.5 | IN PROGRESS |
-| 5.14 | PostgreSQL accounts and email verification. | Check single-use links, login, session expiry and logout over HTTPS. | 5.13 | IN PROGRESS |
+| 5.14 | PostgreSQL accounts and email verification. | CI tested redemption, replay rejection, login and logout. Verified live PostgreSQL TLS and SMTP login. No external email sent. | 5.13 | DONE |
+| 5.15 | Join from the web or copy an OS-specific command. | Test listed destinations and platform changes. | 5.12 | IN PROGRESS |
 
 ## Handoff
 

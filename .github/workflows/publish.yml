@@ -2,7 +2,7 @@ name: Publish First Contact
 on:
   push:
     branches: [main]
-    paths: ["src/**", "assets/**", "Cargo.toml", "Cargo.lock", "Dockerfile"]
+    paths: ["packaging/**", "src/**", "assets/**", "Cargo.toml", "Cargo.lock", "Dockerfile"]
   workflow_dispatch:
 
 permissions:
@@ -40,7 +40,9 @@ jobs:
           cargo build --release --locked --target ${{ matrix.triple }}
           cp target/${{ matrix.triple }}/release/first-contact .
           codesign --force --sign - first-contact
-          zip -qr dist/first-contact-${{ matrix.target }}.zip first-contact assets README.md
+          triple=${{ matrix.triple }}
+          bash packaging/mac-launcher.sh "First Contact.app" "${triple%%-*}"
+          zip -qr dist/first-contact-${{ matrix.target }}.zip first-contact "First Contact.app" assets README.md
       - if: runner.os == 'Windows'
         run: |
           mkdir dist
