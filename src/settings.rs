@@ -377,11 +377,17 @@ struct SavedConfig {
     sensitivity: f32,
     #[serde(default)]
     invert: bool,
+    #[serde(default = "default_volume")]
+    volume: f32,
     #[serde(default)]
     bindings: std::collections::BTreeMap<String, StoredBinding>,
 }
 
 fn default_sensitivity() -> f32 {
+    1.0
+}
+
+fn default_volume() -> f32 {
     1.0
 }
 
@@ -410,6 +416,7 @@ fn load_saved() -> SavedConfig {
         return SavedConfig {
             sensitivity: 1.0,
             invert: false,
+            volume: 1.0,
             bindings: Default::default(),
         };
     };
@@ -418,12 +425,14 @@ fn load_saved() -> SavedConfig {
             serde_json::from_slice::<SavedConfig>(&bytes).unwrap_or_else(|_| SavedConfig {
                 sensitivity: 1.0,
                 invert: false,
+                volume: 1.0,
                 bindings: Default::default(),
             })
         }
         Err(_) => SavedConfig {
             sensitivity: 1.0,
             invert: false,
+            volume: 1.0,
             bindings: Default::default(),
         },
     }
@@ -457,7 +466,7 @@ fn bindings_from_saved(cfg: &SavedConfig) -> Vec<Binding> {
     out
 }
 
-fn saved_from(sensitivity: f32, invert: bool, bindings: &[Binding]) -> SavedConfig {
+fn saved_from(sensitivity: f32, invert: bool, volume: f32, bindings: &[Binding]) -> SavedConfig {
     let mut map = std::collections::BTreeMap::new();
     for (i, action) in ACTIONS.iter().enumerate() {
         map.insert(
@@ -471,6 +480,7 @@ fn saved_from(sensitivity: f32, invert: bool, bindings: &[Binding]) -> SavedConf
     SavedConfig {
         sensitivity,
         invert,
+        volume,
         bindings: map,
     }
 }
@@ -484,11 +494,13 @@ pub(super) struct Settings {
     pub open: bool,
     pub sensitivity: f32,
     pub invert: bool,
+    volume: f32,
     // Active (persisted) state.
     bindings: Vec<Binding>,
     // Draft (uncommitted) state — mirrors active until the user edits.
     draft_sensitivity: f32,
     draft_invert: bool,
+    draft_volume: f32,
     draft_bindings: Vec<Binding>,
     // UI state.
     category: Category,
@@ -507,8 +519,10 @@ impl Default for Settings {
             open: false,
             sensitivity: saved.sensitivity.clamp(0.1, 4.0),
             invert: saved.invert,
+            volume: saved.volume.clamp(0., 1.),
             draft_sensitivity: saved.sensitivity.clamp(0.1, 4.0),
             draft_invert: saved.invert,
+            draft_volume: saved.volume.clamp(0., 1.),
             draft_bindings: bindings.clone(),
             bindings,
             category: Category::Movement,
@@ -559,6 +573,12 @@ impl Settings {
         }
     }
 
+    /// Master volume from 0 (muted) to 1. Follows the slider while the menu is
+    /// open, so the player hears a change before applying it.
+    pub fn volume(&self) -> f32 {
+        self.draft_volume
+    }
+
     fn set_status(&mut self, text: impl Into<String>) {
         self.status = text.into();
         self.status_at = self.elapsed;
@@ -567,8 +587,14 @@ impl Settings {
     fn apply(&mut self) {
         self.sensitivity = self.draft_sensitivity.clamp(0.1, 4.0);
         self.invert = self.draft_invert;
+        self.volume = self.draft_volume;
         self.bindings = self.draft_bindings.clone();
-        match save_config(&saved_from(self.sensitivity, self.invert, &self.bindings)) {
+        match save_config(&saved_from(
+            self.sensitivity,
+            self.invert,
+            self.volume,
+            &self.bindings,
+        )) {
             Ok(()) => self.set_status("Saved."),
             Err(err) => self.set_status(format!("Save failed: {err}")),
         }
@@ -577,6 +603,7 @@ impl Settings {
     fn cancel(&mut self) {
         self.draft_sensitivity = self.sensitivity;
         self.draft_invert = self.invert;
+        self.draft_volume = self.volume;
         self.draft_bindings = self.bindings.clone();
         self.capturing = None;
         self.status.clear();
@@ -586,6 +613,7 @@ impl Settings {
         self.draft_bindings = default_bindings();
         self.draft_sensitivity = 1.0;
         self.draft_invert = false;
+        self.draft_volume = 1.0;
         self.capturing = None;
         self.set_status("Defaults restored. Apply to save.");
     }
@@ -593,6 +621,7 @@ impl Settings {
     fn draft_changed(&self) -> bool {
         self.draft_sensitivity != self.sensitivity
             || self.draft_invert != self.invert
+            || self.draft_volume != self.volume
             || self.draft_bindings != self.bindings
     }
 
@@ -730,6 +759,14 @@ struct SensFill;
 struct SensMinus;
 #[derive(Component)]
 struct SensPlus;
+#[derive(Component)]
+struct VolumeValue;
+#[derive(Component)]
+struct VolumeFill;
+#[derive(Component)]
+struct VolumeMinus;
+#[derive(Component)]
+struct VolumePlus;
 #[derive(Component)]
 struct InvertButton;
 #[derive(Component)]
@@ -1144,6 +1181,7 @@ fn build_details(body: &mut ChildSpawnerCommands) {
         build_diagram(side);
         build_sensitivity(side);
         build_invert(side);
+        build_audio(side);
     });
 }
 
@@ -1270,6 +1308,29 @@ fn build_diagram(side: &mut ChildSpawnerCommands) {
 }
 
 fn build_sensitivity(side: &mut ChildSpawnerCommands) {
+    let markers = (SensValue, SensFill, SensMinus, SensPlus);
+    build_slider(side, "Mouse sensitivity", "1.00", markers);
+}
+
+fn build_audio(side: &mut ChildSpawnerCommands) {
+    side.spawn((
+        text_small("AUDIO", pal::TEXT_FAINT, 11.),
+        Node {
+            margin: UiRect::top(px(14)),
+            ..default()
+        },
+    ));
+    let markers = (VolumeValue, VolumeFill, VolumeMinus, VolumePlus);
+    build_slider(side, "Master volume", "100%", markers);
+}
+
+/// A labelled value with a `-` button, a fill bar and a `+` button.
+fn build_slider<V: Component, F: Component, M: Component, P: Component>(
+    side: &mut ChildSpawnerCommands,
+    label: &str,
+    initial: &str,
+    (value, fill, minus, plus): (V, F, M, P),
+) {
     side.spawn(Node {
         flex_direction: FlexDirection::Column,
         row_gap: px(4),
@@ -1288,11 +1349,11 @@ fn build_sensitivity(side: &mut ChildSpawnerCommands) {
                 ..default()
             })
             .with_children(|c| {
-                c.spawn(text_small("Mouse sensitivity", pal::TEXT, 12.));
+                c.spawn(text_small(label, pal::TEXT, 12.));
             });
             head.spawn((
-                SensValue,
-                Text::new("1.00"),
+                value,
+                Text::new(initial),
                 TextFont {
                     font_size: 13.,
                     ..default()
@@ -1309,7 +1370,7 @@ fn build_sensitivity(side: &mut ChildSpawnerCommands) {
         .with_children(|slider| {
             slider
                 .spawn((
-                    SensMinus,
+                    minus,
                     Button,
                     Node {
                         width: px(22),
@@ -1334,7 +1395,7 @@ fn build_sensitivity(side: &mut ChildSpawnerCommands) {
                 ))
                 .with_children(|track| {
                     track.spawn((
-                        SensFill,
+                        fill,
                         Node {
                             width: percent(25.),
                             height: percent(100),
@@ -1345,7 +1406,7 @@ fn build_sensitivity(side: &mut ChildSpawnerCommands) {
                 });
             slider
                 .spawn((
-                    SensPlus,
+                    plus,
                     Button,
                     Node {
                         width: px(22),
@@ -1478,6 +1539,8 @@ type InteractionTuple<'a> = (
     Option<&'a SensMinus>,
     Option<&'a SensPlus>,
     Option<&'a InvertButton>,
+    Option<&'a VolumeMinus>,
+    Option<&'a VolumePlus>,
 );
 
 type TextTuple<'a> = (
@@ -1491,6 +1554,7 @@ type TextTuple<'a> = (
     Option<&'a SensValue>,
     Option<&'a InvertLabel>,
     Option<&'a StatusLabel>,
+    Option<&'a VolumeValue>,
 );
 
 type BgTuple<'a> = (
@@ -1508,6 +1572,7 @@ type NodeTuple<'a> = (
     Option<&'a CaptureBanner>,
     Option<&'a SensFill>,
     Option<&'a DetailPeek>,
+    Option<&'a VolumeFill>,
 );
 
 pub(super) fn install(app: &mut App) {
@@ -1530,7 +1595,7 @@ fn menu(
 
     // Always reflect `open` on the overlay even when closed so the UI is
     // consistent on the very first frame.
-    for (mut node, root, group, banner, _fill, _peek) in nodes.iter_mut() {
+    for (mut node, root, group, banner, ..) in nodes.iter_mut() {
         if root.is_some() {
             node.display = if s.open { Display::Flex } else { Display::None };
         } else if let Some(CategoryGroup(cat)) = group {
@@ -1599,7 +1664,9 @@ fn menu(
     let mut requested_select: Option<usize> = None;
     let mut action = Action::None;
     let mut right_click_target: Option<(usize, Slot)> = None;
-    for (interaction, slot, row, tab, def, cancel, apply, dec, inc, invert) in interactions.iter() {
+    for (interaction, slot, row, tab, def, cancel, apply, dec, inc, invert, quieter, louder) in
+        interactions.iter()
+    {
         let pressed = *interaction == Interaction::Pressed && mouse.just_pressed(MouseButton::Left);
         let hovered_or_pressed =
             *interaction == Interaction::Hovered || *interaction == Interaction::Pressed;
@@ -1639,6 +1706,12 @@ fn menu(
         }
         if invert.is_some() && pressed {
             action = Action::ToggleInvert;
+        }
+        if quieter.is_some() && pressed {
+            action = Action::Volume(-VOLUME_STEP);
+        }
+        if louder.is_some() && pressed {
+            action = Action::Volume(VOLUME_STEP);
         }
     }
 
@@ -1685,6 +1758,7 @@ fn menu(
         sens_val,
         invert_lbl,
         status,
+        volume,
     ) in texts.iter_mut()
     {
         if let Some(SlotLabel { index, slot }) = slot_label {
@@ -1717,6 +1791,9 @@ fn menu(
         }
         if status.is_some() {
             text.0 = s.status.clone();
+        }
+        if volume.is_some() {
+            text.0 = volume_label(s.draft_volume);
         }
     }
 
@@ -1788,9 +1865,12 @@ fn menu(
     // Node-driven mutations (slider fill width, peek diagram visibility).
     let fill_frac = (s.draft_sensitivity.clamp(0.1, 4.0) / 4.0) * 100.0;
     let peek_visible = matches!(selected_action.name, "Peek left" | "Peek right");
-    for (mut node, _root, _group, _banner, fill, peek) in nodes.iter_mut() {
+    for (mut node, _root, _group, _banner, fill, peek, volume_fill) in nodes.iter_mut() {
         if fill.is_some() {
             node.width = percent(fill_frac);
+        }
+        if volume_fill.is_some() {
+            node.width = percent(s.draft_volume * 100.);
         }
         if peek.is_some() {
             node.display = if peek_visible {
@@ -1809,6 +1889,17 @@ enum Action {
     Apply,
     Sensitivity(f32),
     ToggleInvert,
+    Volume(f32),
+}
+
+const VOLUME_STEP: f32 = 0.05;
+
+fn volume_label(volume: f32) -> String {
+    if volume == 0. {
+        "Muted".into()
+    } else {
+        format!("{:.0}%", volume * 100.)
+    }
 }
 
 fn static_dispatch(s: &mut Settings, action: Action) {
@@ -1829,6 +1920,11 @@ fn static_dispatch(s: &mut Settings, action: Action) {
         Action::ToggleInvert => {
             s.draft_invert = !s.draft_invert;
         }
+        Action::Volume(delta) => {
+            // Whole steps, so repeated presses land exactly on 0% and 100%.
+            let steps = ((s.draft_volume + delta) / VOLUME_STEP).round();
+            s.draft_volume = (steps * VOLUME_STEP).clamp(0., 1.);
+        }
     }
 }
 
@@ -1842,6 +1938,7 @@ impl Settings {
         let saved = SavedConfig {
             sensitivity: 1.0,
             invert: false,
+            volume: 1.0,
             bindings: Default::default(),
         };
         let bindings = bindings_from_saved(&saved);
@@ -1849,8 +1946,10 @@ impl Settings {
             open: false,
             sensitivity: 1.0,
             invert: false,
+            volume: 1.0,
             draft_sensitivity: 1.0,
             draft_invert: false,
+            draft_volume: 1.0,
             draft_bindings: bindings.clone(),
             bindings,
             category: Category::Movement,
@@ -1969,6 +2068,28 @@ mod tests {
     }
 
     #[test]
+    fn volume_steps_to_mute_and_back_and_only_apply_saves_it() {
+        let mut s = Settings::fresh();
+        for _ in 0..25 {
+            static_dispatch(&mut s, Action::Volume(-VOLUME_STEP));
+        }
+        assert_eq!(s.volume(), 0.);
+        assert_eq!(volume_label(s.volume()), "Muted");
+        assert!(s.draft_changed());
+        static_dispatch(&mut s, Action::Volume(VOLUME_STEP));
+        assert_eq!(volume_label(s.volume()), "5%");
+        s.cancel();
+        assert_eq!(s.volume(), 1.);
+        for _ in 0..3 {
+            static_dispatch(&mut s, Action::Volume(VOLUME_STEP));
+        }
+        assert_eq!(volume_label(s.volume()), "100%");
+        // Settings written before the volume existed load at full volume.
+        let old: SavedConfig = serde_json::from_str(r#"{"sensitivity":1.5}"#).unwrap();
+        assert_eq!(old.volume, 1.);
+    }
+
+    #[test]
     fn clear_alt_removes_only_the_alt() {
         let mut s = Settings::fresh();
         let sprint = s.index_of(KeyCode::ShiftLeft).unwrap();
@@ -1982,15 +2103,17 @@ mod tests {
         let mut bindings = default_bindings();
         bindings[0].primary = KeyCode::ArrowUp;
         bindings[1].primary = KeyCode::ArrowDown;
-        let saved = saved_from(1.75, true, &bindings);
+        let saved = saved_from(1.75, true, 0.4, &bindings);
         let restored = bindings_from_saved(&saved);
         assert_eq!(restored[0].primary, KeyCode::ArrowUp);
         assert_eq!(restored[1].primary, KeyCode::ArrowDown);
         assert_eq!(saved.sensitivity, 1.75);
         assert!(saved.invert);
+        assert_eq!(saved.volume, 0.4);
         // JSON round-trips without dropping a slot.
         let json = serde_json::to_vec(&saved).unwrap();
         let back: SavedConfig = serde_json::from_slice(&json).unwrap();
+        assert_eq!(back.volume, 0.4);
         let again = bindings_from_saved(&back);
         assert_eq!(again, restored);
     }

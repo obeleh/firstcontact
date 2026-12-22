@@ -1,5 +1,5 @@
 //! Low-level environmental beds and occasional positional outdoor cues.
-use super::{browser::Browser, directional};
+use super::{browser::Browser, directional, volume};
 use crate::sim::{Level, Player, Range};
 use bevy::{
     audio::{AudioSink, AudioSinkPlayback, Volume},
@@ -108,6 +108,7 @@ fn update(
     mut ambience: ResMut<Ambience>,
     clips: Res<Assets<AudioSource>>,
     mut voices: ResMut<Assets<directional::Voice>>,
+    master: Res<volume::MasterVolume>,
     mut beds: Query<(&Bed, &mut AudioSink), Without<OutdoorCue>>,
     mut cues: Query<(Entity, &OutdoorCue, Option<&mut AudioSink>)>,
 ) {
@@ -142,7 +143,7 @@ fn update(
             Bed::Street => 1,
             Bed::Room => 2,
         };
-        sink.set_volume(Volume::Linear(ambience.levels[i]));
+        sink.set_volume(Volume::Linear(ambience.levels[i] * master.audible()));
     }
     if browser.open || map.3 != Level::Range {
         for (_, _, sink) in &mut cues {
@@ -154,10 +155,9 @@ fn update(
     }
     for (_, cue, sink) in &mut cues {
         if let Some(mut sink) = sink {
-            sink.set_volume(Volume::Linear(cue_volume(
-                cue.gain,
-                eye.distance(cue.position),
-            )));
+            sink.set_volume(Volume::Linear(
+                cue_volume(cue.gain, eye.distance(cue.position)) * master.audible(),
+            ));
         }
     }
     ambience.next_cue -= dt;

@@ -14,6 +14,8 @@ mod muzzle_flash;
 mod night_vision;
 #[path = "vitals.rs"]
 mod vitals;
+#[path = "volume.rs"]
+mod volume;
 #[path = "wounds.rs"]
 mod wounds;
 use crate::injury;
@@ -118,6 +120,7 @@ fn crawl_audio(
     controls: Res<Controls>,
     mut sinks: Query<&mut AudioSink, With<CrawlAudio>>,
     time: Res<Time<Real>>,
+    master: Res<volume::MasterVolume>,
     mut gain: Local<f32>,
 ) {
     let Ok(mut sink) = sinks.single_mut() else {
@@ -133,7 +136,7 @@ fn crawl_audio(
     };
     let ramp = 6. * time.delta_secs();
     *gain += (target - *gain).clamp(-ramp, ramp);
-    sink.set_volume(bevy::audio::Volume::Linear(*gain));
+    sink.set_volume(bevy::audio::Volume::Linear(*gain * master.audible()));
     if *gain == 0. {
         if !sink.is_paused() {
             sink.pause();
@@ -349,6 +352,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
     let mut app = App::new();
     crate::map_art::register(&mut app);
     settings::install(&mut app);
+    volume::install(&mut app);
     ambience::install(&mut app);
     app.add_systems(
         PreUpdate,
