@@ -1,5 +1,8 @@
 """First Contact accounts. PostgreSQL transactions own link redemption and sessions."""
 import hashlib
+import hmac
+import re
+import time
 import json
 import os
 import secrets
@@ -32,6 +35,8 @@ def setup():
             CREATE TABLE IF NOT EXISTS players(
                 email text PRIMARY KEY, password_hash text NOT NULL,
                 verified_at timestamptz NOT NULL DEFAULT now());
+            ALTER TABLE players ADD COLUMN IF NOT EXISTS nickname text;
+            CREATE UNIQUE INDEX IF NOT EXISTS player_nicknames ON players(lower(nickname));
             CREATE TABLE IF NOT EXISTS signups(
                 digest bytea PRIMARY KEY, email text UNIQUE NOT NULL,
                 created timestamptz NOT NULL DEFAULT now());
@@ -93,11 +98,11 @@ def respond(request, code, body=None, cookie=None):
     request.wfile.write(data)
 
 
-def handle(request):
+def handle(request, registry=()):
     if not workers.acquire(blocking=False):
         return respond(request, 429, {"error": "Please try again later."})
     try:
-        route(request)
+        route(request, registry)
     except (ValueError, KeyError, TypeError, CookieError, RecursionError):
         respond(request, 400, {"error": "Check your email address and form fields."})
     except psycopg.Error as error:
@@ -107,7 +112,7 @@ def handle(request):
         workers.release()
 
 
-def route(request):
+def route(request, registry):
     path = request.path
     cookie = SimpleCookie(request.headers.get("Cookie", "")).get(COOKIE)
     session = digest(cookie.value) if cookie else None
@@ -115,9 +120,9 @@ def route(request):
         row = None
         if session:
             with db() as conn:
-                row = conn.execute("SELECT email FROM sessions WHERE digest=%s AND created>now()-interval '7 days'",
+                row = conn.execute("SELECT email,nickname FROM sessions JOIN players USING(email) WHERE digest=%s AND created>now()-interval '7 days'",
                                    (session,)).fetchone()
-        return respond(request, 200, {"email": row[0] if row else None})
+        return respond(request, 200, {"email": row[0] if row else None, "nickname": row[1] if row else None})
     # Some browsers redact Origin under a no-referrer policy. Only accept that
     # case when browser-controlled Fetch Metadata confirms the exact same origin.
     origin = request.headers.get("Origin")
@@ -132,6 +137,35 @@ def route(request):
     data = json.loads(request.rfile.read(length))
     if not isinstance(data, dict) or not all(isinstance(v, str) for v in data.values()):
         raise ValueError
+    if path in ("/v1/nickname", "/v1/join"):
+        with db() as conn:
+            row = conn.execute("""
+                SELECT email,nickname FROM sessions JOIN players USING(email)
+                WHERE digest=%s AND created>now()-interval '7 days' FOR UPDATE
+            """, (session,)).fetchone()
+            if not row:
+                return respond(request, 401, {"error": "Sign in again to continue."})
+            email, name = row
+            if path == "/v1/nickname":
+                name = data["nickname"].strip()
+                if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{2,19}", name) or re.fullmatch(r"[Pp][0-9]+", name):
+                    return respond(request, 400, {"error": "Use 3–20 letters, digits, underscores or hyphens. Guest IDs like P123 are reserved."})
+                try:
+                    conn.execute("UPDATE players SET nickname=%s WHERE email=%s", (name,email))
+                except psycopg.errors.UniqueViolation:
+                    conn.rollback()
+                    return respond(request, 409, {"error": "That nickname is taken."})
+                result = {"email": email, "nickname": name}
+            else:
+                server = next((s for s in registry if s["address"] == data["address"]), None)
+                if not server or not name:
+                    return respond(request, 400, {"error": "Choose a nickname and refresh the server list."})
+                if not allowed(conn, "join:"+email, 24, 60):
+                    return respond(request, 429, {"error": "Wait a minute before joining again."})
+                payload = f"fc1.{name}.{int(time.time())+90}.{secrets.token_hex(16)}"
+                signature = hmac.new(server["token"].encode(), payload.encode(), "sha256").hexdigest()
+                result = {"ticket": payload+"."+signature}
+        return respond(request, 200, result)
     if path == "/v1/logout":
         with db() as conn:
             conn.execute("DELETE FROM sessions WHERE digest=%s", (session,))
@@ -184,7 +218,8 @@ def route(request):
                     raise VerifyMismatchError
             except VerifyMismatchError:
                 return respond(request, 401, {"error": "Incorrect email or password."})
+        nickname = conn.execute("SELECT nickname FROM players WHERE email=%s", (email,)).fetchone()[0]
         token = secrets.token_urlsafe(32)
         conn.execute("DELETE FROM sessions WHERE digest=%s OR created < now()-interval '7 days'", (session,))
         conn.execute("INSERT INTO sessions(digest,email) VALUES(%s,%s)", (digest(token), email))
-    respond(request, 200, {"email": email}, token)
+    respond(request, 200, {"email": email, "nickname": nickname}, token)

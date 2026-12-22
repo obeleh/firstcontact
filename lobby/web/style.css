@@ -46,7 +46,7 @@ details p{margin:12px 0 4px}
 #account,.account-actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
 #account{padding:18px 0;border-bottom:1px solid var(--line);justify-content:space-between}
 #who,#instructions{font-size:15px;color:var(--muted);overflow-wrap:anywhere}
-#signup,#switch,#message{color:var(--accent)}
+#signup,#profile,#switch,#message{color:var(--accent)}
 dialog{background:#1a201e;border:1px solid var(--line);border-radius:8px;color:var(--white);width:min(440px,94%);padding:clamp(18px,4vw,32px)}
 dialog::backdrop{background:#06100dda}
 dialog h2{padding-right:36px;margin-bottom:12px;line-height:1.2}
@@ -66,7 +66,7 @@ article:before,article:after{position:absolute;content:'';height:12px;width:12px
 article:before{left:-1px;top:-1px;border-width:2px 0 0 2px}
 article:after{right:-1px;bottom:-1px;border-width:0 2px 2px 0}
 button,.button,select{border-radius:3px}
-#signup{border-color:#ffac5370}
+#signup,#profile{border-color:#ffac5370}
 #signup:hover{background:#ffac5312}
 .download{background:#090f0e38}
 .button:not([aria-disabled=true]){clip-path:polygon(0 0,100% 0,100% calc(100% - 11px),calc(100% - 11px) 100%,0 100%)}

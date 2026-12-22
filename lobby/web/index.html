@@ -22,6 +22,7 @@
 <div class="account-actions">
 <button id="signin">Sign in</button>
 <button id="signup">Create account</button>
+<button id="profile" hidden>Choose nickname</button>
 <button id="logout" hidden>Sign out</button>
 </div>
 </section>
@@ -31,6 +32,7 @@
 <p id="instructions"></p>
 <form id="credentials" method="post">
 <label>Email address<input name="email" type="email" autocomplete="username" required maxlength="254"></label>
+<label hidden>In-game nickname<input name="nickname" autocomplete="nickname" required disabled minlength="3" maxlength="20"></label>
 <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
 <button type="submit"></button>
 </form>

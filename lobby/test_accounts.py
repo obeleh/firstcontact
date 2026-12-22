@@ -17,6 +17,7 @@ class Accounts(unittest.TestCase):
         accounts.setup()
         delivery = queue.Queue()
         service.accounts = accounts
+        service.registry = [dict(address="example.com:4762", token=secrets.token_hex(32))]
         server = service.ThreadingHTTPServer(("127.0.0.1", 0), service.Directory)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)
@@ -45,11 +46,22 @@ class Accounts(unittest.TestCase):
             self.assertEqual(call("login", {"email": address, "password": password})[0], 401)
             verify = {"token": token, "password": password}
             status, body, cookie = call("verify", verify)
-            self.assertEqual((status, body), (200, {"email": address}))
+            self.assertEqual((status, body), (200, {"email": address, "nickname": None}))
             self.assertTrue(all(attr in cookie for attr in ("Secure", "HttpOnly", "SameSite=Lax")))
             self.assertEqual(call("verify", verify)[0], 400)
             session = cookie.split(";")[0]
             self.assertEqual(call("me", cookie=session)[1]["email"], address)
+            nickname = "Test_" + secrets.token_hex(4)
+            self.assertEqual(call("nickname", {"nickname": nickname})[0], 401)
+            self.assertEqual(call("nickname", {"nickname": "P123"}, session)[0], 400)
+            self.assertEqual(call("nickname", {"nickname": nickname}, session)[0], 200)
+            self.assertEqual(call("me", cookie=session)[1]["nickname"], nickname)
+            with accounts.db() as conn:
+                with self.assertRaises(accounts.psycopg.errors.UniqueViolation):
+                    conn.execute("INSERT INTO players(email,password_hash,nickname) VALUES (%s,'unused',%s)",
+                                 ("other"+address, nickname.lower()))
+                conn.rollback()
+            self.assertEqual(call("join", {"address":"example.com:4762"}, session)[0], 200)
             self.assertEqual(call("logout", {}, session)[0], 204)
             self.assertIsNone(call("me", cookie=session)[1]["email"])
             self.assertEqual(call("login", {"email": address, "password": password})[0], 200)

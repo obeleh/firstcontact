@@ -110,8 +110,8 @@ class Directory(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_POST(self):
-        if self.path in ("/v1/signup", "/v1/login", "/v1/verify", "/v1/logout"):
-            return accounts.handle(self)
+        if self.path in ("/v1/signup", "/v1/login", "/v1/verify", "/v1/logout", "/v1/nickname", "/v1/join"):
+            return accounts.handle(self, registry)
         if self.path != "/v1/announce":
             return self.send_error(404)
         auth = self.headers.get("Authorization", "").encode()
@@ -128,7 +128,7 @@ class Directory(BaseHTTPRequestHandler):
         revision = self.headers.get("X-Game-Revision")
         if revision is not None and not re.fullmatch("[0-9a-f]{40}", revision):
             return self.send_error(400)
-        entry = dict(revision=revision, name=server["name"], address=server["address"], players=int(count), capacity=4)
+        entry = dict(nicknames=self.headers.get("X-Player-Names") == "1", revision=revision, name=server["name"], address=server["address"], players=int(count), capacity=4)
         with lock:
             active[entry["address"]] = (time.monotonic() + TTL, entry)
         self.send_response(204)
@@ -139,6 +139,8 @@ def announce():
     # The companion shares the game pod's network namespace. Never occupy a player slot.
     url = os.environ["LOBBY_URL"]
     headers = {"Authorization": "Bearer " + os.environ["ANNOUNCE_TOKEN"]}
+    if os.environ.get("PLAYER_NAMES") == "1":
+        headers["X-Player-Names"] = "1"
     if revision := os.environ.get("GAME_REVISION"):
         headers["X-Game-Revision"] = revision
     while True:

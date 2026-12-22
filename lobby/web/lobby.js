@@ -7,6 +7,9 @@ const dialog = document.querySelector('#auth');
 const form = document.querySelector('#credentials');
 const email = form.elements.email;
 const password = form.elements.password;
+const nickname = form.elements.nickname;
+const profile = document.querySelector('#profile');
+let playerName = '';
 const submit = form.querySelector('button');
 const message = document.querySelector('#message');
 const alternate = document.querySelector('#switch');
@@ -29,9 +32,12 @@ async function accountRequest(path, body, signal) {
   return data;
 }
 
-function showSession(address) {
+function showSession(address, name) {
+  playerName = name || '';
+  profile.hidden = !address;
+  profile.textContent = playerName ? 'Edit nickname' : 'Choose nickname';
   sessionVersion++;
-  who.textContent = address ? 'Signed in as ' + address : 'No account needed to download or play.';
+  who.textContent = address ? (playerName ? 'Playing as ' + playerName : 'Signed in as ' + address) : 'No account needed to download or play.';
   signin.hidden = signup.hidden = Boolean(address);
   logout.hidden = !address;
 }
@@ -39,8 +45,9 @@ function showSession(address) {
 function openAccount(next) {
   mode = next;
   if (next !== 'verify') verificationToken = '';
-  const titles = {signup: 'Create account', login: 'Sign in', verify: 'Choose a password'};
+  const titles = {nickname: profile.textContent, signup: 'Create account', login: 'Sign in', verify: 'Choose a password'};
   const help = {
+    nickname: 'Use 3–20 letters or numbers, with optional underscores and hyphens. Your public name appears in chat when you use Join. Terminal connections play as guests.',
     signup: 'Enter your email to receive a verification link. You’ll choose a password after verification.',
     login: 'Sign in to your lobby account. You can also download and play without signing in.',
     verify: 'Use 12 to 128 characters to finish setting up your account.'
@@ -50,18 +57,22 @@ function openAccount(next) {
   message.textContent = '';
   form.reset();
   form.hidden = false;
-  email.parentElement.hidden = email.disabled = next === 'verify';
-  password.parentElement.hidden = password.disabled = next === 'signup';
+  email.parentElement.hidden = email.disabled = next === 'verify' || next === 'nickname';
+  nickname.parentElement.hidden = nickname.disabled = next !== 'nickname';
+  if (!nickname.disabled) nickname.value = playerName;
+  alternate.hidden = next === 'nickname';
+  password.parentElement.hidden = password.disabled = next === 'signup' || next === 'nickname';
   password.autocomplete = next === 'verify' ? 'new-password' : 'current-password';
-  submit.textContent = next === 'signup' ? 'Send verification link' :
+  submit.textContent = next === 'nickname' ? 'Save nickname' : next === 'signup' ? 'Send verification link' :
     next === 'verify' ? 'Finish registration' : 'Sign in';
   alternate.textContent = next === 'signup' ? 'Sign in instead' :
     next === 'verify' ? 'Request a new link' : 'Create account';
   alternate.disabled = submit.disabled = false;
   if (!dialog.open) dialog.showModal();
-  (email.disabled ? password : email).focus();
+  (!nickname.disabled ? nickname : email.disabled ? password : email).focus();
 }
 
+profile.onclick = () => openAccount('nickname');
 signin.onclick = () => openAccount('login');
 signup.onclick = () => openAccount('signup');
 alternate.onclick = () => openAccount(mode === 'signup' ? 'login' : 'signup');
@@ -83,8 +94,8 @@ form.onsubmit = async event => {
       return;
     }
   }
-  const body = mode === 'verify' ? {token: verificationToken} : {email: email.value.trim()};
-  if (mode !== 'signup') body.password = password.value;
+  const body = mode === 'nickname' ? {nickname: nickname.value.trim()} : mode === 'verify' ? {token: verificationToken} : {email: email.value.trim()};
+  if (!password.disabled) body.password = password.value;
   message.textContent = 'Please wait…';
   alternate.disabled = submit.disabled = true;
   const controller = new AbortController();
@@ -97,8 +108,9 @@ form.onsubmit = async event => {
       message.textContent = 'If this address can be registered, a verification link will arrive by email. Check your spam folder too.';
     } else {
       if (!data.email) throw new Error('Unable to confirm your session.');
-      showSession(data.email);
-      dialog.close();
+      showSession(data.email, data.nickname);
+      if (!data.nickname) openAccount('nickname');
+      else dialog.close();
     }
   } catch (error) {
     if (!controller.signal.aborted) message.textContent = error.message;
@@ -128,7 +140,7 @@ if (verifying) {
   if (!verificationToken) message.textContent = 'Missing verification link. Request a new one.';
 }
 accountRequest('me').then(data => {
-  if (!sessionVersion) showSession(data.email);
+  if (!sessionVersion) showSession(data.email, data.nickname);
 }).catch(() => {});
 
 
@@ -207,8 +219,22 @@ function createRow(server) {
   }
   enableCopy(copy, () => server.address);
   enableCopy(command, connect);
-  row.querySelector('.join').onclick = event => {
+  row.querySelector('.join').onclick = async event => {
     if (!event.currentTarget.hasAttribute('href')) return;
+    if (playerName && event.currentTarget.dataset.names === 'true') {
+      event.preventDefault();
+      const target = event.currentTarget;
+      const session = sessionVersion;
+      feedback.textContent = 'Joining as ' + playerName + '…';
+      try {
+        const {ticket} = await accountRequest('join', {address: server.address});
+        if (session !== sessionVersion || !target.isConnected || !target.hasAttribute('href')) return;
+        location.href = target.href + '?ticket=' + encodeURIComponent(ticket);
+      } catch (error) {
+        feedback.textContent = error.message;
+        return;
+      }
+    }
     const link = document.createElement('a');
     link.href = '#setup';
     link.textContent = 'Enable browser joining';
@@ -234,6 +260,7 @@ function render(servers) {
     const occupancy = row.querySelector('.population');
     const full = server.players >= server.capacity;
     const join = row.querySelector('.join');
+    join.dataset.names = String(server.nicknames === true);
     if (full || !safeAddress(server.address)) {
       join.removeAttribute('href');
       join.setAttribute('aria-disabled', 'true');
