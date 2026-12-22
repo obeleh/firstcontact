@@ -52,6 +52,7 @@ struct Controls {
     elapsed: f32,
     sounds: Vec<Sound>,
     step_index: u32,
+    impact_index: usize,
     marks: std::collections::VecDeque<Impact>,
 }
 #[derive(Resource)]
@@ -115,6 +116,8 @@ fn preload_audio(mut commands: Commands, assets: Res<AssetServer>) {
         "dirt.ogg",
         "wood.ogg",
         "stone.ogg",
+        "grit.ogg",
+        "body.ogg",
     ];
     commands.insert_resource(RangeAudio(
         paths
@@ -141,6 +144,34 @@ impl Sound {
             speed: 1.,
         }
     }
+}
+
+fn on_gravel(point: Vec3) -> bool {
+    (point.x.abs() < 8. && (-106.0..2.).contains(&point.z))
+        || ((point.x - 11.).abs() < 1.5 && (-16.5..2.5).contains(&point.z))
+}
+
+fn impact_sound(shot: &Shot, listener: Vec3, now: f32, index: usize) -> Option<Sound> {
+    let (point, path, gain) = if shot.strike.is_some() {
+        (shot.end, "body.ogg", 0.54)
+    } else {
+        let h = shot.hit?;
+        let (path, gain) = match h.name {
+            "board" | "moving plate" | "rail" | "rail support" => ("metal.ogg", 0.8),
+            "brick" | "wall" | "lintel" | "roof" => ("stone.ogg", 0.68),
+            "siding" if h.point.x > 0. => ("stone.ogg", 0.68),
+            "trunk" | "post" | "timber" | "beam" | "backstop" | "siding" | "gable" | "ridge"
+            | "threshold" | "step" | "crawlspace" => ("wood.ogg", 0.64),
+            "ground" if on_gravel(h.point) => ("grit.ogg", 0.60),
+            _ => ("dirt.ogg", 0.56),
+        };
+        (h.point, path, gain)
+    };
+    // Only the sound is delayed. Hit resolution stays instantaneous.
+    let arrival = now + shot.muzzle.distance(point) / 850.;
+    let mut sound = Sound::distant(path, arrival, listener.distance(point), gain);
+    sound.speed = [1., 0.95, 1.04, 0.98, 1.07, 0.93, 1.02][index % 7];
+    Some(sound)
 }
 
 struct Impact {
@@ -579,13 +610,7 @@ fn simulate(
         p.steps = 0.;
     } else if p.steps >= stride {
         p.steps %= stride;
-        let surface = if (p.feet.x.abs() < 8. && (-106.0..2.).contains(&p.feet.z))
-            || ((p.feet.x - 11.).abs() < 1.5 && (-16.5..2.5).contains(&p.feet.z))
-        {
-            GRAVEL
-        } else {
-            GRASS
-        };
+        let surface = if on_gravel(p.feet) { GRAVEL } else { GRASS };
         let sample = foot + 2 * [0, 0, 1, 1, 0, 1, 1, 0, 1, 1, 0, 0, 1, 0][index % 14];
         let volume = volume * [0.89, 0.98, 0.86, 1.0, 0.94, 0.92, 0.84, 0.96, 0.91][index % 9];
         let speed = [0.95, 1.01, 0.97, 0.99, 0.93][index % 5];
@@ -609,21 +634,11 @@ fn simulate(
                 0.8,
             ));
         }
+        if let Some(sound) = impact_sound(&shot, p.eye(), now, c.impact_index) {
+            c.impact_index = c.impact_index.wrapping_add(1);
+            c.sounds.push(sound);
+        }
         if let Some(h) = shot.hit {
-            let (path, gain) = match h.name {
-                "board" | "moving plate" => ("metal.ogg", 1.),
-                "trunk" | "post" | "timber" | "beam" | "backstop" => ("wood.ogg", 0.24),
-                "brick" | "wall" | "lintel" => ("stone.ogg", 0.35),
-                _ => ("dirt.ogg", 0.45),
-            };
-            // Only the sound is delayed. Hit resolution stays instantaneous.
-            let arrival = now + shot.eye.distance(h.point) / 850.;
-            c.sounds.push(Sound::distant(
-                path,
-                arrival,
-                p.eye().distance(h.point),
-                gain,
-            ));
             if c.marks.len() >= 100 {
                 c.marks.pop_front();
             }
@@ -817,6 +832,43 @@ fn display(
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    #[test]
+    fn impacts_follow_the_hit_not_the_shooter() {
+        let map = Range::layout();
+        let mut shot = map.shoot(Player::default().eye(), Quat::IDENTITY, MUZZLE);
+        let hit = shot.hit.unwrap();
+        for (name, x, path) in [
+            ("board", 0., "metal.ogg"),
+            ("rail", 4., "metal.ogg"),
+            ("siding", -12., "wood.ogg"),
+            ("siding", 11., "stone.ogg"),
+            ("ground", 0., "grit.ogg"),
+            ("ground", -12., "dirt.ogg"),
+        ] {
+            shot.hit = Some(Hit {
+                name,
+                point: vec3(x, 0., -10.),
+                ..hit
+            });
+            let sound = impact_sound(&shot, shot.eye, 1., 0).unwrap();
+            assert_eq!(sound.path, path);
+            assert!(sound.at > 1.);
+        }
+        shot.hit = None;
+        assert!(impact_sound(&shot, shot.eye, 1., 0).is_none());
+        shot.strike = Some(injury::Strike {
+            region: injury::Region::Chest,
+            damage: 50,
+            remaining: 50,
+            count: 1,
+        });
+        assert_eq!(
+            impact_sound(&shot, shot.eye, 1., 0).unwrap().path,
+            "body.ogg"
+        );
+    }
+
     #[test]
     fn stance_steps_stop_at_each_end() {
         use super::Stance::*;

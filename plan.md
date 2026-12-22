@@ -159,6 +159,7 @@ Two rendered clients recorded all four server-confirmed moving plate hits at ide
 | 5.15 | Join from the web or copy an OS-specific command. | Test listed destinations and platform changes. | 5.12 | DONE |
 | 5.16 | Increase prone peek reach to 21 cm. | Check both directions and cover clipping. | 5.1 | DONE |
 | 5.17 | Preserve the lobby origin for account requests. | Check browser POST origin and rejection of foreign origins. | 5.14 | DONE |
+| 5.18 | Distinct audible impacts for six materials. | Check world hits, character strikes and misses. | 3.3 | DONE |
 
 ## Handoff
 

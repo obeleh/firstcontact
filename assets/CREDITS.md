@@ -5,7 +5,7 @@ Poly Haven 1K diffuse maps, unmodified except filenames. [CC0](https://polyhaven
 
 [Semi-Auto Rifle Shot (Open Field/Mixed)](https://freesound.org/people/EvanBoyerman/sounds/378204/) by EvanBoyerman, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/). The high-quality stereo preview was trimmed, faded, reduced by 7 dB and encoded as shot.ogg. Playback speed varies slightly. Modification and redistribution are permitted with attribution. Include this credit with distributed builds.
 
-The four impact cues are original synthesized noise and tone envelopes.
+The six impact cues (metal, wood, stone, dirt, grit and body) are original synthesized noise bursts, resonances and debris transients.
 
 Footsteps were excerpted, filtered, faded and level adjusted from these [CC0](https://creativecommons.org/publicdomain/zero/1.0/) recordings. Modification and redistribution are permitted without attribution.
 
