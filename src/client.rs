@@ -88,6 +88,8 @@ struct Controls {
     step_index: u32,
     walkers: std::collections::HashMap<u64, (Vec3, f32, usize, bool)>,
     impact_index: usize,
+    /// Offline bullets still in the air.
+    flights: Vec<injury::Flight>,
     hop_index: usize,
     /// Elapsed time of the last local takeoff and landing cues. A network
     /// correction can replay a transition; the gap keeps each cue single.
@@ -296,9 +298,8 @@ fn impact_sound(shot: &Shot, listener: Vec3, now: f32, index: usize) -> Option<S
         let (path, gain) = surface_cue(&h);
         (h.point, path, gain)
     };
-    // Only the sound is delayed. Hit resolution stays instantaneous.
-    let arrival = now + shot.muzzle.distance(point) / 850.;
-    let mut sound = Sound::distant(path, arrival, listener.distance(point), gain);
+    // The bullet's flight already passed before the landing was reported.
+    let mut sound = Sound::distant(path, now, listener.distance(point), gain);
     sound.source = Some(point);
     sound.speed = [1., 0.95, 1.04, 0.98, 1.07, 0.93, 1.02][index % 7];
     Some(sound)
@@ -826,7 +827,19 @@ fn simulate(
             Ok(events) => {
                 remote_steps(&mut c, &link.others, &map, p.eye());
                 reports = usize::from(link.predicted_fire);
+                c.flights.clear();
                 for e in events {
+                    if !e.landed {
+                        if e.shooter == link.id {
+                            if !link.predicted_ids.contains(&e.seq) {
+                                reports += 1;
+                            }
+                        } else {
+                            flashes.trigger_remote(e.shooter);
+                        }
+                        shots.push((e.shot, 0., e.shooter == link.id, false, false));
+                        continue;
+                    }
                     if e.victim == Some(link.id) && (was_alive || p.health.hp == 0) {
                         let source = (e.shot.eye - e.shot.end).with_y(0.).normalize_or_zero();
                         if source != Vec3::ZERO {
@@ -841,11 +854,6 @@ fn simulate(
                     }
                     if e.shooter == link.id {
                         p.last = Some(e.shot);
-                        if !link.predicted_ids.contains(&e.seq) {
-                            reports += 1;
-                        }
-                    } else {
-                        flashes.trigger_remote(e.shooter);
                     }
                     if e.shot.strike.is_some() && e.victim != Some(link.id) {
                         wound_queue.record_confirmed_strike(e.victim, &e.shot, c.elapsed);
@@ -855,6 +863,7 @@ fn simulate(
                         Range::plate_x(e.tick as f32 * net::DT),
                         e.shooter == link.id,
                         e.victim == Some(link.id),
+                        true,
                     ));
                 }
                 shift = link.shift;
@@ -876,15 +885,25 @@ fn simulate(
         if let Ok(mut pose) = plate.single_mut() {
             pose.translation = position;
         }
-        if let Some(mut shot) = input.apply(&mut p, &map) {
-            injury::resolve(&mut map, &mut shot, std::iter::empty());
+        if let Some(shot) = input.apply(&mut p, &map) {
+            reports += 1;
+            let flight = injury::launch(&map, shot, std::iter::empty());
+            c.flights.push(flight);
+        }
+        let mut flights = std::mem::take(&mut c.flights);
+        flights.retain_mut(|flight| {
+            if injury::fly(&mut map, flight, std::iter::empty(), net::DT).is_none() {
+                return true;
+            }
+            let shot = flight.shot;
             if shot.strike.is_some() {
                 wound_queue.record_confirmed_strike(None, &shot, c.elapsed);
             }
             p.last = Some(shot);
-            reports += 1;
-            shots.push((shot, position.x, true, false));
-        }
+            shots.push((shot, position.x, true, false, true));
+            false
+        });
+        c.flights = flights;
     }
     let old_offset = c.view.smoothing().0;
     c.view.step(before, shift, was_alive != (p.health.hp > 0));
@@ -1012,14 +1031,17 @@ fn simulate(
             volume,
         });
     }
-    for (shot, plate_x, local, incoming) in shots {
+    for (shot, plate_x, local, incoming, landed) in shots {
+        if !landed {
+            if !local {
+                let mut report = Sound::distant(rifle_sound, now, p.eye().distance(shot.eye), 0.8);
+                report.source = Some(shot.eye);
+                c.sounds.push(report);
+            }
+            continue;
+        }
         if local && shot.strike.is_some() {
             c.hits += 1;
-        }
-        if !local {
-            let mut report = Sound::distant(rifle_sound, now, p.eye().distance(shot.eye), 0.8);
-            report.source = Some(shot.eye);
-            c.sounds.push(report);
         }
         // The victim hears the close impact from the authoritative hit count,
         // even if the corresponding shot event arrived late or was lost.

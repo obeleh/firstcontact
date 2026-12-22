@@ -152,6 +152,9 @@ pub struct Event {
     pub shooter: u64,
     pub seq: u64,
     pub shot: Shot,
+    /// False when the shot is fired, true when its bullet lands. A landed
+    /// event carries the hit, the strike and the victim.
+    pub landed: bool,
 }
 #[derive(Serialize, Deserialize, Clone, Copy)]
 pub struct Pose {
@@ -674,6 +677,7 @@ pub(crate) fn serve_with_art(
     let mut trace = net_trace::Server::open(level);
     let mut next = Instant::now();
     let (mut tick, mut id, mut shot_id) = (0u64, 0u64, 0u64);
+    let mut flights: Vec<(Event, injury::Flight)> = vec![];
     println!("{level:?} server listening on {}", listener.local_addr()?);
     loop {
         std::thread::sleep(next.saturating_duration_since(Instant::now()));
@@ -765,6 +769,7 @@ pub(crate) fn serve_with_art(
                             shooter: peer.id,
                             seq: peer.ack,
                             shot,
+                            landed: false,
                         });
                     }
                     true
@@ -827,6 +832,7 @@ pub(crate) fn serve_with_art(
                         shooter: b.id,
                         seq: tick,
                         shot,
+                        landed: false,
                     });
                 }
             }
@@ -843,17 +849,45 @@ pub(crate) fn serve_with_art(
         if !messages.is_empty() {
             peers.retain_mut(|peer| messages.iter().all(|msg| peer.wire.send(msg).is_ok()));
         }
-        // Resolve after all movement so the order of connected peers cannot shift hitboxes.
+        // Launch and fly after all movement so the order of connected peers
+        // cannot shift hitboxes.
         for event in &mut events {
+            let bodies = peers
+                .iter()
+                .filter(|p| p.id != event.shooter)
+                .map(|p| &p.player)
+                .chain(
+                    bots.iter()
+                        .filter(|b| b.id != event.shooter)
+                        .map(|b| &b.player),
+                )
+                .filter(|p| p.health.hp > 0)
+                .map(Body::player);
+            let flight = injury::launch(&map, event.shot, bodies);
+            event.shot = flight.shot;
+            flights.push((*event, flight));
+        }
+        flights.retain_mut(|(fired, flight)| {
             let targets = peers
                 .iter_mut()
-                .filter(|p| p.id != event.shooter)
+                .filter(|p| p.id != fired.shooter)
                 .map(|p| (p.id, Body::player(&p.player), &mut p.player.health));
             let computers = bots
                 .iter_mut()
-                .filter(|b| b.id != event.shooter)
+                .filter(|b| b.id != fired.shooter)
                 .map(|b| (b.id, Body::player(&b.player), &mut b.player.health));
-            event.victim = injury::resolve(&mut map, &mut event.shot, targets.chain(computers));
+            let Some(victim) = injury::fly(&mut map, flight, targets.chain(computers), DT) else {
+                return true;
+            };
+            shot_id += 1;
+            let event = Event {
+                victim,
+                id: shot_id,
+                tick,
+                shot: flight.shot,
+                landed: true,
+                ..*fired
+            };
             if let Some(victim) = event.victim
                 && event.shot.strike.is_some_and(|s| s.remaining == 0)
             {
@@ -869,7 +903,9 @@ pub(crate) fn serve_with_art(
                 "shot {} player {} seq {} hit {:?} strike {:?}",
                 event.id, event.shooter, event.seq, event.shot.hit, event.shot.strike
             );
-        }
+            events.push(event);
+            false
+        });
         for peer in &mut peers {
             if peer.player.health.hp == 0 {
                 peer.down_since.get_or_insert_with(Instant::now);
@@ -1581,15 +1617,15 @@ mod tests {
 
     #[test]
     fn welcome_wire_carries_protocol_tag_and_revision() {
-        // Guards the FC08 handshake: the first bytes must identify the
+        // Guards the FC09 handshake: the first bytes must identify the
         // protocol, and the Welcome payload must round-trip the slot and
         // the 32-byte map revision so the client can validate before gameplay.
         let revision = [0xABu8; 32];
         let encoded =
             transport::encode(&transport::Reply::Welcome(Level::Embassy, 3, revision)).unwrap();
         assert!(
-            encoded.starts_with(b"FC08"),
-            "expected FC08 tag, got {:?}",
+            encoded.starts_with(b"FC09"),
+            "expected FC09 tag, got {:?}",
             &encoded[..4.min(encoded.len())]
         );
         match transport::decode::<transport::Reply>(&encoded).unwrap() {
@@ -1604,9 +1640,9 @@ mod tests {
 
     #[test]
     fn decoding_rejects_prior_protocol_tags() {
-        // A client speaking FC07 (or any other tag) must not be silently
+        // A client speaking FC08 (or any other tag) must not be silently
         // accepted — it would bypass the revision handshake entirely.
-        let mut legacy = b"FC07".to_vec();
+        let mut legacy = b"FC08".to_vec();
         legacy.extend_from_slice(&[0; 8]);
         assert!(transport::decode::<transport::Reply>(&legacy).is_err());
     }
@@ -1722,5 +1758,51 @@ mod tests {
         assert_eq!(client.level, Level::Range);
         drop(client);
         let _ = handle.join();
+    }
+
+    #[cfg(feature = "client")]
+    #[test]
+    fn server_reports_the_shot_then_the_landing_after_its_flight() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            let _ = serve(listener, Level::Range, &[]);
+        });
+        let mut client = Client::with_latency(&addr, 0).unwrap();
+        let (mut map, mut player) = client.world();
+        let (mut fired, mut landed) = (None, None);
+        for tick in 0..192 {
+            // Aim high down the Range, over the near boards.
+            let input = Input {
+                fire: tick == 32,
+                yaw: player.yaw,
+                pitch: 0.2,
+                ..default()
+            };
+            for e in client.update(input, &mut player, &mut map).unwrap() {
+                if e.landed {
+                    landed = Some(e);
+                } else {
+                    fired = Some(e);
+                }
+            }
+            if landed.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_secs_f32(DT));
+        }
+        let (fired, landed) = (fired.unwrap(), landed.unwrap());
+        assert_eq!((fired.seq, fired.shooter), (landed.seq, landed.shooter));
+        assert!(fired.shot.hit.is_none() && landed.id > fired.id);
+        // The bullet is in the air for several ticks.
+        let distance = landed.shot.muzzle.distance(landed.shot.end);
+        assert!(distance > 30., "{distance}");
+        let flight = (distance / injury::MUZZLE_SPEED / DT) as u64;
+        assert!(
+            landed.tick >= fired.tick + flight,
+            "{} {}",
+            fired.tick,
+            landed.tick
+        );
     }
 }

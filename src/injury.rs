@@ -186,6 +186,7 @@ pub fn crawl_elbow(side: f32, prone: f32, stride: f32, movement: Vec3) -> Vec3 {
 }
 
 // Local joint transforms are shared by the rendered figure and the hit volumes.
+#[derive(Clone, Copy)]
 pub struct Rig {
     pub chest: Transform,
     pub arms: Transform,
@@ -259,6 +260,7 @@ impl Rig {
     }
 }
 
+#[derive(Clone, Copy)]
 pub struct Body {
     root: Transform,
     rig: Rig,
@@ -349,15 +351,33 @@ impl Body {
     }
 }
 
-// The muzzle path stops at the first solid. Only one body can take damage per shot.
-pub fn resolve<'a>(
-    map: &'a mut Range,
-    shot: &mut Shot,
-    players: impl Iterator<Item = (u64, Body, &'a mut Health)>,
-) -> Option<u64> {
-    let mut nearest = None;
-    let mut best = f32::INFINITY;
-    let dummies = map.2.iter_mut().zip(&map.5.stations).map(|(h, &pos)| {
+/// Bullet speed. Flight time and the arrival of distant impact sounds use it.
+pub const MUZZLE_SPEED: f32 = 850.;
+/// The sights are zeroed at this range. Closer shots strike the aim point;
+/// farther shots fall below it.
+pub const ZERO_RANGE: f32 = 100.;
+const FLIGHT_RANGE: f32 = 250.;
+const GRAVITY: f32 = 9.81;
+
+/// Fall below the bore line after flying `distance` metres.
+pub fn bullet_drop(distance: f32) -> f32 {
+    let t = distance / MUZZLE_SPEED;
+    0.5 * GRAVITY * t * t
+}
+
+/// A bullet in flight. The shot records where it started and, once it lands,
+/// what it struck.
+#[derive(Clone, Copy)]
+pub struct Flight {
+    pub shot: Shot,
+    position: Vec3,
+    velocity: Vec3,
+    travelled: f32,
+    in_barrel: bool,
+}
+
+fn dummies(map: &mut Range) -> impl Iterator<Item = (Option<u64>, Body, &mut Health)> {
+    map.2.iter_mut().zip(&map.5.stations).map(|(h, &pos)| {
         (
             None,
             Body {
@@ -368,59 +388,144 @@ pub fn resolve<'a>(
             },
             h,
         )
-    });
-    let bodies: Vec<_> = players
-        .map(|(id, b, h)| (Some(id), b, h))
-        .chain(dummies)
-        .filter(|(_, _, h)| h.hp > 0)
-        .collect();
+    })
+}
+
+/// Fires `shot` from the muzzle. `bodies` are the live players the sights can see.
+pub fn launch(map: &Range, mut shot: Shot, bodies: impl Iterator<Item = Body>) -> Flight {
     // Converge the bore on the nearest visible body, not the scenery behind it.
-    // Recheck the new path for cover that the sights can see over.
     let sight = (shot.aim - shot.eye).normalize_or_zero();
     let mut range = shot.aim.distance(shot.eye);
-    for (_, body, _) in &bodies {
+    let stations = map.2.iter().zip(&map.5.stations).filter(|(h, _)| h.hp > 0);
+    let stations = stations.map(|(h, &pos)| Body {
+        root: station(pos),
+        rig: Rig::dummy(*h),
+        stride: 0.,
+        movement: Vec3::ZERO,
+    });
+    for body in bodies.chain(stations) {
         if let Some((distance, _, _)) = body.cast(shot.eye, sight, range) {
             range = distance;
         }
     }
-    if range < shot.aim.distance(shot.eye) && !shot.hit.is_some_and(|h| h.point == shot.muzzle) {
-        shot.aim = shot.eye + sight * range;
-        let dir = (shot.aim - shot.muzzle).normalize_or_zero();
-        if dir.dot(sight) > 0. {
-            shot.end = shot.muzzle + dir * 250.;
-            shot.hit = Range::ray_solids(&map.0, shot.muzzle, dir, 250.);
-        }
+    shot.aim = shot.eye + sight * range;
+    // Raise the bore by the drop at the aim point, up to the zero range.
+    let lift = Vec3::Y * bullet_drop(range.min(ZERO_RANGE));
+    let mut direction = (shot.aim + lift - shot.muzzle).normalize_or_zero();
+    if direction.dot(sight) <= 0. {
+        direction = sight;
     }
-    let end = shot.hit.map_or(shot.end, |h| h.point);
-    for (id, body, health) in bodies {
-        let mut travel = 0.;
-        for (start, stop) in [(shot.eye, shot.muzzle), (shot.muzzle, end)] {
-            let length = start.distance(stop);
-            if length > 0.0001 && travel < best {
-                let ray = (stop - start) / length;
-                if let Some((d, region, right)) = body.cast(start, ray, length.min(best - travel)) {
-                    best = travel + d;
-                    nearest = Some((id, health, region, right, start + ray * d));
-                    break;
-                }
+    shot.hit = None;
+    shot.end = shot.muzzle + direction * FLIGHT_RANGE;
+    Flight {
+        shot,
+        position: shot.muzzle,
+        velocity: direction * MUZZLE_SPEED,
+        travelled: 0.,
+        in_barrel: true,
+    }
+}
+
+/// Advances a bullet by `dt`. The first call also checks the barrel, from the
+/// eye to the muzzle. Returns the victim, if any, once the bullet lands. The
+/// path stops at the first solid and only one body can take damage.
+pub fn fly<'a>(
+    map: &'a mut Range,
+    flight: &mut Flight,
+    players: impl Iterator<Item = (u64, Body, &'a mut Health)>,
+    dt: f32,
+) -> Option<Option<u64>> {
+    let barrel =
+        std::mem::take(&mut flight.in_barrel).then_some((flight.shot.eye, flight.shot.muzzle));
+    let velocity = flight.velocity - Vec3::Y * GRAVITY * dt;
+    let next = flight.position + (flight.velocity + velocity) * 0.5 * dt;
+    let path = barrel.into_iter().chain([(flight.position, next)]);
+    // The first solid along the path ends it; bodies are only checked up to there.
+    let mut segments = vec![];
+    let mut solid = None;
+    for (start, stop) in path {
+        let length = start.distance(stop);
+        if length < 0.0001 {
+            continue;
+        }
+        let ray = (stop - start) / length;
+        match map.ray(start, ray, length) {
+            Some(h) => {
+                segments.push((start, ray, start.distance(h.point)));
+                solid = Some(h);
+                break;
             }
-            travel += length;
+            None => segments.push((start, ray, length)),
         }
     }
-    if let Some((id, health, region, right, point)) = nearest {
+    let bodies: Vec<_> = players
+        .map(|(id, b, h)| (Some(id), b, h))
+        .chain(dummies(map))
+        .filter(|(_, _, h)| h.hp > 0)
+        .collect();
+    let mut nearest = None;
+    for (start, ray, length) in segments {
+        let mut best = length;
+        for (i, (_, body, _)) in bodies.iter().enumerate() {
+            if let Some((d, region, right)) = body.cast(start, ray, best) {
+                best = d;
+                nearest = Some((i, region, right, start + ray * d));
+            }
+        }
+        if nearest.is_some() {
+            break;
+        }
+    }
+    if let Some((i, region, right, point)) = nearest {
+        let (id, _, health) = bodies.into_iter().nth(i).unwrap();
         let previous = health.hp;
         health.wound(region, right);
-        shot.hit = None;
-        shot.end = point;
-        shot.strike = Some(Strike {
+        flight.shot.hit = None;
+        flight.shot.end = point;
+        flight.shot.strike = Some(Strike {
             region,
             damage: previous - health.hp,
             remaining: health.hp,
             count: health.hits,
         });
-        return id;
+        return Some(id);
+    }
+    if let Some(h) = solid {
+        flight.shot.hit = Some(h);
+        flight.shot.end = h.point;
+        return Some(None);
+    }
+    flight.travelled += flight.position.distance(next);
+    flight.position = next;
+    flight.velocity = velocity;
+    if flight.travelled >= FLIGHT_RANGE {
+        flight.shot.end = next;
+        return Some(None);
     }
     None
+}
+
+/// Flies a shot to its end through a world that holds still.
+#[cfg(test)]
+pub fn resolve<'a>(
+    map: &'a mut Range,
+    shot: &mut Shot,
+    players: impl Iterator<Item = (u64, Body, &'a mut Health)>,
+) -> Option<u64> {
+    let mut players: Vec<_> = players.collect();
+    let live = players
+        .iter()
+        .filter(|(_, _, h)| h.hp > 0)
+        .map(|(_, b, _)| *b);
+    let mut flight = launch(map, *shot, live.collect::<Vec<_>>().into_iter());
+    loop {
+        let targets = players.iter_mut().map(|(id, b, h)| (*id, *b, &mut **h));
+        // One 64 Hz simulation tick per step, as in live play.
+        if let Some(victim) = fly(map, &mut flight, targets, 1. / 64.) {
+            *shot = flight.shot;
+            return victim;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -433,6 +538,68 @@ mod tests {
         let mut shot = map.shoot(origin, rot, MUZZLE);
         resolve(map, &mut shot, std::iter::empty());
         shot
+    }
+    #[test]
+    fn bullets_strike_the_aim_point_up_to_the_zero_then_drop() {
+        let eye = vec3(0., 1.6, 0.);
+        for distance in [25., 100., 200., 249.] {
+            let mut map = Range::default();
+            map.block("wall", vec3(0., 0., -distance), vec3(60., 60., 0.2), 0);
+            let mut shot = map.shoot(eye, Quat::IDENTITY, MUZZLE);
+            resolve(&mut map, &mut shot, std::iter::empty());
+            let below = bullet_drop(distance) - bullet_drop(distance.min(ZERO_RANGE));
+            let point = shot.hit.unwrap().point;
+            assert!(
+                (point.y - (eye.y - below)).abs() < 0.003 && point.x.abs() < 0.003,
+                "{distance} m: {point}"
+            );
+        }
+        assert!(bullet_drop(249.) - bullet_drop(ZERO_RANGE) > 0.3);
+    }
+    #[test]
+    fn bullets_take_time_so_crossing_targets_need_lead() {
+        let dt = 1. / 64.;
+        let shooter = vec3(0., 1.6, 0.);
+        let start = vec3(-1., 0., -170.);
+        let speed = 6.;
+        let flight_time = 170. / MUZZLE_SPEED;
+        for (lead, hits) in [(0., false), (speed * flight_time, true)] {
+            let mut map = Range::default();
+            let mut target = Player {
+                feet: start,
+                speed: Vec3::X * speed,
+                ..default()
+            };
+            let chest = start + vec3(lead, 1.3, 0.);
+            let rot = Quat::from_rotation_arc(Vec3::NEG_Z, (chest - shooter).normalize());
+            let shot = map.shoot(shooter, rot, MUZZLE);
+            let mut flight = launch(&map, shot, std::iter::empty());
+            let mut ticks = 0;
+            let victim = loop {
+                ticks += 1;
+                target.feet += target.speed * dt;
+                let body = Body::player(&target);
+                let mut health = target.health;
+                let landed = fly(
+                    &mut map,
+                    &mut flight,
+                    [(7, body, &mut health)].into_iter(),
+                    dt,
+                );
+                target.health = health;
+                if let Some(victim) = landed {
+                    break victim;
+                }
+            };
+            assert_eq!(victim.is_some(), hits, "lead {lead}");
+            // A hit lands after the flight time; a miss flies on to full range.
+            let expected = if hits {
+                flight_time
+            } else {
+                250. / MUZZLE_SPEED
+            };
+            assert!((ticks as f32 * dt - expected).abs() < 2. * dt, "{ticks}");
+        }
     }
     #[test]
     fn station_headshots_and_reset() {

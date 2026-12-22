@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const VERSION: &[u8] = b"FC08";
+const VERSION: &[u8] = b"FC09";
 const MTU: usize = 1200;
 type Token = [u8; 16];
 
