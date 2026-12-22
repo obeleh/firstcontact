@@ -1,6 +1,6 @@
 # Operation First Contact
 
-**Active milestone — local engine and shooting range · Playable build 62a6a4a · Playtest pending**
+**Active milestone — local engine and shooting range · Playable build c57fd9c · Playtest pending**
 
 Build an original tactical FPS in Rust and Bevy. The first Ghost Recon is the reference for deliberate movement, atmosphere and readable terrain. The first playable should answer one question: **when I aim and fire, can I explain exactly where the shot landed and why?**
 
@@ -12,13 +12,13 @@ First Contact is a noncommercial game. Include noncommercial assets in the short
 
 ## Local playtest
 
-Run `cargo run --locked --offline` from the project root on this Mac. Click once to capture the mouse. WASD moves, Shift crouches, right mouse aims, left mouse fires, R reloads, C toggles recoil, F inspects collisions and shot data, T resets and Escape releases the mouse. Walk right to reach the wall and doorway.
+Run `cargo run --locked --offline` from the project root on this Mac. Click once to capture the mouse. WASD moves, hold Q to jog, Z toggles prone, Shift crouches, right mouse aims, left mouse fires, R reloads, C toggles recoil, F inspects collisions and shot data, T resets and Escape releases the mouse. Walk right to reach the wall and doorway.
 
-Build 62a6a4a uses Bevy 0.18.0 and Avian 0.5.0. The muzzle path converges with the sight line by 8 m. The range uses original procedural geometry and [two ground materials](assets/CREDITS.md). Trees, weapon, glove and building are prototype geometry.
+Build c57fd9c uses Bevy 0.18.0 and Avian 0.5.0. Shots follow a straight ray from the rifle muzzle with a close-cover check. The moving plate travels at 18 m. The 100 m board sits farther left to give hip fire a clear path past the 10 m board. See [asset credits](assets/CREDITS.md) for the woodland models and surface materials.
 
-On Apple M5 Pro with Metal, `cargo test --locked --offline` passed five tests. Temporary scripted inputs in the rendered game at 60 and 30 FPS caps each left 17 rounds after three shots and gave the same final hit at (0, 1.55, -10). Sample frame times were 15.6 and 38.1 ms respectively. These are individual samples. Reviewed firing line, sight and woodland views. The scripted inputs were removed for play.
+Seven tests passed with `cargo test --locked --offline`. On Apple M5 Pro with Metal, a temporary scripted run fired from the hip and through the sights, recorded 18 rounds remaining and a centre hit at 10 m, then walked through the range house. Reviewed three in-engine views. Across frames 240–600 after the screenshot captures, 361 debug frame samples measured 16.61 ms median, 21.17 ms p99 and 22.00 ms maximum. Earlier screenshot capture frames included stalls. The script was removed before rebuilding.
 
-Pending review covers physical controls and focus changes, sound and recoil feel, movement in the dressed scene, and asset quality. Check these before networking.
+Claude reviewed the implementation. Follow-up fixes covered near misses, moving targets, recoil recovery, rotated collision bounds, tree width, distant fog and shadow reach. The rifle, hands and reload remain procedural. Tree collisions approximate the trunks and small decorative rocks have no collision. Physical controls, sound, recoil feel and the final visual direction still need player review.
 
 ## Stage 1 — A local shooting range
 
