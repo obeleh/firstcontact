@@ -334,6 +334,13 @@ const ACTIONS: &[ActionSpec] = {
             default_primary: KeyT,
             default_alt: None,
         },
+        ActionSpec {
+            category: Category::Utility,
+            name: "Night vision",
+            detail: "Toggle night vision goggles for low-light visibility.",
+            default_primary: KeyN,
+            default_alt: None,
+        },
     ]
 };
 

@@ -2,6 +2,8 @@
 mod ammo_hud;
 #[path = "muzzle_flash.rs"]
 mod muzzle_flash;
+#[path = "night_vision.rs"]
+mod night_vision;
 #[path = "vitals.rs"]
 mod vitals;
 use crate::injury;
@@ -293,6 +295,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
         .insert_resource(player)
         .init_resource::<Controls>()
         .init_resource::<muzzle_flash::MuzzleFlashes>()
+        .init_resource::<night_vision::NightVision>()
         .init_resource::<settings::Settings>()
         .add_plugins(
             DefaultPlugins
@@ -342,6 +345,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
                 kit::animate,
                 kit::remotes,
                 muzzle_flash::update.after(kit::remotes),
+                night_vision::update.after(muzzle_flash::update),
                 kit::react,
                 respawn_message,
                 scene::fps,
@@ -428,6 +432,7 @@ fn input(
     mut map: ResMut<Range>,
     mut p: ResMut<Player>,
     mut c: ResMut<Controls>,
+    mut nvg: ResMut<night_vision::NightVision>,
 ) {
     use KeyCode::*;
     if !prefs.open && !browser.open && c.draft.is_none() && window.focused && keys.just_pressed(F3)
@@ -579,6 +584,9 @@ fn input(
     }
     if prefs.just_pressed(&keys, KeyF) {
         c.debug = !c.debug;
+    }
+    if prefs.just_pressed(&keys, KeyN) {
+        nvg.toggle(night_vision::scene_brightness(&map, p.eye()));
     }
     if prefs.just_pressed(&keys, KeyZ) != prefs.just_pressed(&keys, Space) {
         let down = prefs.just_pressed(&keys, KeyZ);

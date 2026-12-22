@@ -208,6 +208,7 @@ pub fn setup(
     commands.insert_resource(WorldImage(target.clone()));
     commands.spawn((Camera2d, IsDefaultUiCamera, Msaa::Off));
     commands.spawn((
+        night_vision::WorldViewport,
         ImageNode::new(target.clone()),
         GlobalZIndex(-100),
         bevy::ui::FocusPolicy::Pass,
@@ -300,6 +301,7 @@ pub fn setup(
     ));
     vitals::spawn(&mut commands, &mut images);
     ammo_hud::spawn(&mut commands);
+    night_vision::spawn(&mut commands);
     commands
         .spawn((
             Reticle,

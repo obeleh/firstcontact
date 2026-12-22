@@ -1,0 +1,381 @@
+//! Toggleable night vision goggles with indoor/outdoor auto-gating and
+//! muzzle-flash glare.
+//!
+//! Renders strictly above the 3D `WorldImage` (`GlobalZIndex(-100)`) and below
+//! all HUD/reticle layers (`GlobalZIndex(0)`), so the HUD and reticle always
+//! remain sharp and readable.
+
+use super::*;
+
+pub const NORMAL_EV100: f32 = 13.25;
+pub const NORMAL_AMBIENT_BRIGHTNESS: f32 = 5300.;
+pub const NORMAL_AMBIENT_COLOR: u32 = 0xc7dafa;
+
+const NVG_INDOOR_EV100: f32 = 11.15;
+const NVG_OUTDOOR_EV100: f32 = 12.65;
+const NVG_AMBIENT_BRIGHTNESS: f32 = 10200.;
+const NVG_AMBIENT_COLOR: u32 = 0x8ef2a4;
+const NVG_WORLD_TINT: Color = Color::srgb(0.42, 1.0, 0.56);
+
+#[derive(Component)]
+pub struct WorldViewport;
+
+#[derive(Component)]
+pub struct GlareOverlay;
+
+#[derive(Component)]
+pub struct NvgBadge;
+
+#[derive(Resource, Debug, Clone)]
+pub struct NightVision {
+    pub enabled: bool,
+    pub adapted_light: f32,
+    pub glare: f32,
+}
+
+impl Default for NightVision {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            adapted_light: 1.0,
+            glare: 0.0,
+        }
+    }
+}
+
+impl NightVision {
+    pub fn toggle(&mut self, current_scene_light: f32) {
+        self.enabled = !self.enabled;
+        if self.enabled {
+            // Brief startup bloom when switching the tube on in bright light.
+            self.adapted_light = (current_scene_light * 0.45).clamp(0.15, 0.65);
+            self.glare = (current_scene_light * 0.35).clamp(0.08, 0.40);
+        } else {
+            self.glare = 0.;
+        }
+    }
+
+    pub fn step(&mut self, dt: f32, scene_light: f32, flash_intensity: f32) {
+        let dt = dt.max(0.);
+        if !self.enabled {
+            self.adapted_light = scene_light;
+            self.glare = 0.;
+            return;
+        }
+        // Bright sudden transitions (dark interior -> bright sunlight) briefly bloom
+        // until the tube auto-gates over ~0.65 s.
+        let excess = (scene_light - self.adapted_light).max(0.);
+        let adapt_rate = 1. - (-dt / 0.65).exp();
+        self.adapted_light += (scene_light - self.adapted_light) * adapt_rate;
+
+        let decay = (-dt / 0.28).exp();
+        self.glare = (self.glare * decay)
+            .max(excess * 0.72)
+            .max(flash_intensity * 0.65)
+            .clamp(0., 0.85);
+    }
+
+    /// Target camera EV100: lower EV100 amplifies dark interiors while
+    /// auto-gating upward in bright outdoor light.
+    pub fn exposure_ev100(&self) -> f32 {
+        if !self.enabled {
+            return NORMAL_EV100;
+        }
+        let t = self.adapted_light.clamp(0., 1.);
+        NVG_INDOOR_EV100 + (NVG_OUTDOOR_EV100 - NVG_INDOOR_EV100) * t - self.glare * 0.9
+    }
+
+    pub fn overlay_alpha(&self) -> f32 {
+        if !self.enabled {
+            return 0.;
+        }
+        (0.05 + self.glare * 0.62).clamp(0., 0.62)
+    }
+}
+
+/// Estimate ambient sky exposure at `eye`: returns ~0.18 under a solid ceiling
+/// (dark interior) and 1.0 under open sky (bright outdoors).
+pub fn scene_brightness(map: &Range, eye: Vec3) -> f32 {
+    let probes = [
+        Vec3::Y,
+        vec3(0.35, 1.0, 0.0).normalize(),
+        vec3(-0.35, 1.0, 0.0).normalize(),
+        vec3(0.0, 1.0, 0.35).normalize(),
+        vec3(0.0, 1.0, -0.35).normalize(),
+    ];
+    let mut open = 0usize;
+    for dir in probes {
+        if map.ray(eye, dir, 18.).is_none() {
+            open += 1;
+        }
+    }
+    0.18 + 0.82 * (open as f32 / probes.len() as f32)
+}
+
+pub fn spawn(commands: &mut Commands) {
+    // Fullscreen glare/phosphor wash strictly between WorldViewport (-100) and HUD (0).
+    commands.spawn((
+        GlareOverlay,
+        GlobalZIndex(-50),
+        bevy::ui::FocusPolicy::Pass,
+        Node {
+            position_type: PositionType::Absolute,
+            display: Display::None,
+            width: percent(100.),
+            height: percent(100.),
+            ..default()
+        },
+        BackgroundColor(Color::NONE),
+    ));
+    commands.spawn((
+        NvgBadge,
+        Text::new("NVG"),
+        TextFont {
+            font_size: 13.,
+            ..default()
+        },
+        TextColor(scene::color(0x88ff9e)),
+        Node {
+            position_type: PositionType::Absolute,
+            display: Display::None,
+            top: px(48),
+            right: px(16),
+            padding: UiRect::axes(px(8), px(3)),
+            ..default()
+        },
+        BackgroundColor(Color::srgba(0.02, 0.08, 0.03, 0.82)),
+        Outline {
+            width: px(1),
+            offset: px(0),
+            color: Color::srgba(0.45, 1.0, 0.56, 0.55),
+        },
+        bevy::ui::FocusPolicy::Pass,
+    ));
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn update(
+    time: Res<Time>,
+    map: Res<Range>,
+    p: Res<Player>,
+    flashes: Res<muzzle_flash::MuzzleFlashes>,
+    mut nvg: ResMut<NightVision>,
+    mut exposure: Single<&mut bevy::camera::Exposure, With<Camera3d>>,
+    mut ambient: ResMut<GlobalAmbientLight>,
+    mut viewport: Single<&mut ImageNode, With<WorldViewport>>,
+    mut overlay: Single<(&mut Node, &mut BackgroundColor), (With<GlareOverlay>, Without<NvgBadge>)>,
+    mut badge: Single<&mut Node, (With<NvgBadge>, Without<GlareOverlay>)>,
+) {
+    let scene_light = scene_brightness(&map, p.eye());
+    let local_flash = if p.health.hp == 0 {
+        0.
+    } else {
+        flashes.local.intensity()
+    };
+    let remote_flash = flashes
+        .remotes
+        .values()
+        .map(muzzle_flash::FlashTimer::intensity)
+        .fold(0.0f32, f32::max);
+    let flash_intensity = local_flash.max(remote_flash * 0.75);
+
+    nvg.step(time.delta_secs(), scene_light, flash_intensity);
+
+    exposure.ev100 = nvg.exposure_ev100();
+    if nvg.enabled {
+        ambient.brightness = NVG_AMBIENT_BRIGHTNESS;
+        ambient.color = scene::color(NVG_AMBIENT_COLOR);
+        viewport.color = NVG_WORLD_TINT;
+        overlay.0.display = Display::Flex;
+        overlay.1 .0 = Color::srgba(0.62, 1.0, 0.70, nvg.overlay_alpha());
+        badge.display = Display::Flex;
+    } else {
+        ambient.brightness = NORMAL_AMBIENT_BRIGHTNESS;
+        ambient.color = scene::color(NORMAL_AMBIENT_COLOR);
+        viewport.color = Color::WHITE;
+        overlay.0.display = Display::None;
+        overlay.1 .0 = Color::NONE;
+        badge.display = Display::None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn toggle_amplifies_low_light_and_restores_exact_normal_vision_when_off() {
+        let mut nvg = NightVision::default();
+        assert_eq!(nvg.exposure_ev100(), NORMAL_EV100);
+        assert_eq!(nvg.overlay_alpha(), 0.);
+
+        nvg.toggle(0.2);
+        assert!(nvg.enabled);
+        for _ in 0..60 {
+            nvg.step(1. / 60., 0.2, 0.);
+        }
+        // Lower EV100 means brighter amplification in dark areas.
+        assert!(nvg.exposure_ev100() < NORMAL_EV100 - 1.5);
+        assert!(nvg.overlay_alpha() > 0.);
+
+        // Switching off restores exact normal exposure and clears overlay.
+        nvg.toggle(0.2);
+        assert!(!nvg.enabled);
+        assert_eq!(nvg.exposure_ev100(), NORMAL_EV100);
+        assert_eq!(nvg.overlay_alpha(), 0.);
+    }
+
+    #[test]
+    fn indoor_to_outdoor_transition_and_muzzle_flash_briefly_bloom_then_recover() {
+        let mut nvg = NightVision::default();
+        nvg.toggle(0.18);
+        // Settle inside a dark interior.
+        for _ in 0..120 {
+            nvg.step(1. / 60., 0.18, 0.);
+        }
+        let settled_indoor_glare = nvg.glare;
+        let settled_indoor_ev = nvg.exposure_ev100();
+        assert!(settled_indoor_glare < 0.05);
+
+        // Step suddenly into bright outdoor sunlight -> brief bloom spike.
+        nvg.step(1. / 60., 1.0, 0.);
+        let sun_bloom = nvg.glare;
+        assert!(sun_bloom > 0.45, "expected bright outdoor bloom, got {sun_bloom}");
+
+        // Auto-gating adapts over ~2 seconds: glare drops and EV100 rises for outdoors.
+        for _ in 0..180 {
+            nvg.step(1. / 60., 1.0, 0.);
+        }
+        assert!(nvg.glare < 0.08);
+        assert!(nvg.exposure_ev100() > settled_indoor_ev + 0.8);
+
+        // A muzzle flash briefly spikes glare and then decays back down.
+        nvg.step(1. / 60., 0.2, 1.0);
+        assert!(nvg.glare > 0.55);
+        for _ in 0..90 {
+            nvg.step(1. / 60., 0.2, 0.);
+        }
+        assert!(nvg.glare < 0.08);
+    }
+
+    #[test]
+    fn scene_brightness_distinguishes_embassy_interior_from_open_sky() {
+        let map = Level::Embassy.build();
+        let outdoor = scene_brightness(&map, vec3(0., 1.6, 0.));
+        // Inside the west covered passage and Embassy hall (roofed interiors).
+        let passage = scene_brightness(&map, vec3(-35., 1.6, -25.));
+        let hall = scene_brightness(&map, vec3(0., 1.6, -25.));
+        assert!(
+            outdoor > passage + 0.5,
+            "expected outdoor ({outdoor}) > passage ({passage})"
+        );
+        assert!(
+            outdoor > hall + 0.5,
+            "expected outdoor ({outdoor}) > hall ({hall})"
+        );
+    }
+
+    #[test]
+    fn ecs_update_toggles_camera_ambient_viewport_and_restores_normal_vision() {
+        let mut app = App::new();
+        let mut time = Time::<()>::default();
+        time.advance_by(std::time::Duration::from_secs_f32(1. / 60.));
+        app.insert_resource(time)
+            .insert_resource(Level::Embassy.build())
+            .insert_resource(Player {
+                feet: vec3(0., 0., -25.),
+                ..default()
+            })
+            .insert_resource(muzzle_flash::MuzzleFlashes::default())
+            .insert_resource(NightVision::default())
+            .insert_resource(GlobalAmbientLight {
+                brightness: NORMAL_AMBIENT_BRIGHTNESS,
+                color: scene::color(NORMAL_AMBIENT_COLOR),
+                ..default()
+            })
+            .add_systems(Startup, |mut commands: Commands| {
+                commands.spawn((
+                    Camera3d::default(),
+                    bevy::camera::Exposure { ev100: NORMAL_EV100 },
+                ));
+                commands.spawn((WorldViewport, ImageNode::default()));
+                spawn(&mut commands);
+            })
+            .add_systems(Update, update);
+
+        // Initially OFF -> normal vision.
+        app.update();
+        assert_eq!(
+            app.world_mut()
+                .query_filtered::<&bevy::camera::Exposure, With<Camera3d>>()
+                .single(app.world())
+                .unwrap()
+                .ev100,
+            NORMAL_EV100
+        );
+        assert_eq!(
+            app.world_mut()
+                .query_filtered::<&Node, With<GlareOverlay>>()
+                .single(app.world())
+                .unwrap()
+                .display,
+            Display::None
+        );
+
+        // Toggle ON indoors -> amplified EV100, phosphor viewport tint, overlay & badge visible.
+        app.world_mut().resource_mut::<NightVision>().toggle(0.18);
+        app.update();
+        assert!(
+            app.world_mut()
+                .query_filtered::<&bevy::camera::Exposure, With<Camera3d>>()
+                .single(app.world())
+                .unwrap()
+                .ev100
+                < NORMAL_EV100 - 1.0
+        );
+        assert_eq!(
+            app.world_mut()
+                .query_filtered::<&ImageNode, With<WorldViewport>>()
+                .single(app.world())
+                .unwrap()
+                .color,
+            NVG_WORLD_TINT
+        );
+        assert_eq!(
+            app.world_mut()
+                .query_filtered::<&Node, With<NvgBadge>>()
+                .single(app.world())
+                .unwrap()
+                .display,
+            Display::Flex
+        );
+
+        // Toggle OFF -> exact normal vision restored.
+        app.world_mut().resource_mut::<NightVision>().toggle(0.18);
+        app.update();
+        assert_eq!(
+            app.world_mut()
+                .query_filtered::<&bevy::camera::Exposure, With<Camera3d>>()
+                .single(app.world())
+                .unwrap()
+                .ev100,
+            NORMAL_EV100
+        );
+        assert_eq!(
+            app.world_mut()
+                .query_filtered::<&ImageNode, With<WorldViewport>>()
+                .single(app.world())
+                .unwrap()
+                .color,
+            Color::WHITE
+        );
+        assert_eq!(
+            app.world_mut()
+                .query_filtered::<&Node, With<GlareOverlay>>()
+                .single(app.world())
+                .unwrap()
+                .display,
+            Display::None
+        );
+    }
+}
