@@ -5,7 +5,12 @@ Poly Haven 1K diffuse maps, unmodified except filenames. [CC0](https://polyhaven
 
 [Semi-Auto Rifle Shot (Open Field/Mixed)](https://freesound.org/people/EvanBoyerman/sounds/378204/) by EvanBoyerman, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/). The high-quality stereo preview was trimmed, faded, reduced by 7 dB and encoded as shot.ogg. Playback speed varies slightly. Modification and redistribution are permitted with attribution. Include this credit with distributed builds.
 
-The five footstep and impact OGG cues are original synthesized noise and tone envelopes.
+The four impact cues are original synthesized noise and tone envelopes.
+
+Footsteps were excerpted, filtered, faded and level adjusted from these [CC0](https://creativecommons.org/publicdomain/zero/1.0/) recordings. Modification and redistribution are permitted without attribution.
+
+- [Hiking Boot Footsteps on Gravel](https://freesound.org/people/Fission9/sounds/521588/) by Fission9, split into gravel0–3.ogg
+- Grassy Footstep [1](https://freesound.org/people/OwlStorm/sounds/151230/), [2](https://freesound.org/people/OwlStorm/sounds/151229/), [3](https://freesound.org/people/OwlStorm/sounds/151228/) and [4](https://freesound.org/people/OwlStorm/sounds/151235/) by Ashe Kirk (OwlStorm), grass0–3.ogg
 
 Additional Poly Haven assets under the same CC0 terms (use, modification and redistribution permitted, attribution optional). Selected model variants are simplified with gltfpack and repositioned for instancing.
 

@@ -46,18 +46,16 @@ struct Controls {
 #[derive(Resource)]
 struct RangeAudio(std::collections::HashMap<&'static str, Handle<AudioSource>>);
 
+const GRAVEL: [&str; 4] = ["gravel0.ogg", "gravel1.ogg", "gravel2.ogg", "gravel3.ogg"];
+const GRASS: [&str; 4] = ["grass0.ogg", "grass1.ogg", "grass2.ogg", "grass3.ogg"];
+
 fn preload_audio(mut commands: Commands, assets: Res<AssetServer>) {
-    let paths = [
-        "shot.ogg",
-        "metal.ogg",
-        "dirt.ogg",
-        "grass.ogg",
-        "wood.ogg",
-        "stone.ogg",
-    ];
+    let paths = ["shot.ogg", "metal.ogg", "dirt.ogg", "wood.ogg", "stone.ogg"];
     commands.insert_resource(RangeAudio(
         paths
             .into_iter()
+            .chain(GRAVEL)
+            .chain(GRASS)
             .map(|path| (path, assets.load(path)))
             .collect(),
     ));
@@ -294,22 +292,40 @@ fn simulate(
         shot.speed = [1., 0.988, 1.014, 0.995, 1.008][p.ammo as usize % 5];
         c.sounds.push(shot);
     }
-    if p.steps > 1.65 && p.velocity == 0. {
+    let (stride, volume) = if p.height < 1.6 {
+        (0.95, 0.24)
+    } else if p.jog && p.ads < 0.1 {
+        (1.84, 0.78)
+    } else {
+        (1.60, 0.52)
+    };
+    // Sample once per footfall so frame rate never changes the gait.
+    let index = c.step_index as usize;
+    let foot = index % 2;
+    let stride = stride
+        * [
+            0.96, 1.03, 1.01, 1.05, 0.97, 0.99, 0.95, 1.02, 0.98, 1.04, 1.0, 0.99,
+        ][index % 12];
+    if p.velocity != 0. || p.height < 1. || p.speed.length_squared() < 0.01 {
         p.steps = 0.;
-        let path = if (p.feet.x.abs() < 8. && (-106.0..2.).contains(&p.feet.z))
+    } else if p.steps >= stride {
+        p.steps %= stride;
+        let surface = if (p.feet.x.abs() < 8. && (-106.0..2.).contains(&p.feet.z))
             || ((p.feet.x - 11.).abs() < 1.5 && (-16.5..2.5).contains(&p.feet.z))
         {
-            "dirt.ogg"
+            GRAVEL
         } else {
-            "grass.ogg"
+            GRASS
         };
-        let speed = [0.94, 1.04, 0.98, 1.07][c.step_index as usize % 4];
+        let sample = foot + 2 * [0, 0, 1, 1, 0, 1, 1, 0, 1, 1, 0, 0, 1, 0][index % 14];
+        let volume = volume * [0.89, 0.98, 0.86, 1.0, 0.94, 0.92, 0.84, 0.96, 0.91][index % 9];
+        let speed = [0.95, 1.01, 0.97, 0.99, 0.93][index % 5];
         c.step_index = c.step_index.wrapping_add(1);
         c.sounds.push(Sound {
-            path,
+            path: surface[sample],
             at: now,
             speed,
-            volume: if p.jog { 0.72 } else { 0.45 },
+            volume,
         });
     }
     for (shot, plate_x, local) in shots {

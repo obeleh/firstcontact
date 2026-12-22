@@ -12,6 +12,8 @@ First Contact is a noncommercial game. Include noncommercial assets in the short
 
 ## Local playtest
 
+**3.3 and 4.1 playtest update** — Recorded gravel and grass steps alternate feet with small changes in stride, pitch and loudness. Jogging is louder and crouching quieter. Crawling has no separate sound yet. The rifle uses an outdoor recording and impacts arrive after a distance-dependent delay. Two rendered clients showed the updated soldier, smoother shading and additional gear detail. A six-second audio preview covered both surfaces. Check the mix in the range with the rifle firing.
+
 **1.2 and 3.3 playtest update** — The HUD shows stance and FPS. Rendering requests unsynchronized presentation, with a 64 Hz simulation. Diagonal walking keeps 3.8 m/s forward speed and adds 2.28 m/s sideways. Revisit the resulting 17% diagonal speed increase after playtesting.
 
 `cargo test --locked --offline` passed 13 tests on Mac. Adding `--no-default-features` passed 11 tests on Linux. A live local server run confirmed forward and diagonal speed, crouch, prone, jump, peek and recoil recovery. Check cloud placement, lean feel and recoil strength in the latest build.
