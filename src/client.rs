@@ -424,7 +424,10 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
                 kit::remotes,
                 wounds::attach_marks.after(kit::remotes),
                 muzzle_flash::update.after(kit::remotes),
-                night_vision::update.after(muzzle_flash::update),
+                (
+                    night_vision::update.after(muzzle_flash::update),
+                    night_vision::fit_tubes,
+                ),
                 kit::react,
                 respawn_message,
                 scene::fps,

@@ -26,6 +26,77 @@ pub struct GlareOverlay;
 #[derive(Component)]
 pub struct NvgBadge;
 
+/// The goggle housing: two overlapping tubes that narrow the visible field.
+#[derive(Component)]
+pub struct TubeMask;
+
+const MASK_HEIGHT: u32 = 270;
+
+fn ramp(from: f32, to: f32, x: f32) -> f32 {
+    let u = ((x - from) / (to - from)).clamp(0., 1.);
+    u * u * (3. - 2. * u)
+}
+
+/// Housing opacity for each pixel of a `width` x `height` view, row by row.
+/// The tubes stay round on any aspect ratio and darken towards their rims.
+fn tube_mask(width: u32, height: u32) -> Vec<u8> {
+    let (w, h) = (width as f32, height as f32);
+    let scale = h.min(w / 1.78);
+    let radius = 0.5 * scale;
+    let tubes = [-0.36, 0.36].map(|x| vec2(w / 2. + x * scale, h / 2.));
+    let mut alpha = Vec::with_capacity((width * height) as usize);
+    for y in 0..height {
+        for x in 0..width {
+            let p = vec2(x as f32 + 0.5, y as f32 + 0.5);
+            let dark = tubes
+                .iter()
+                .map(|c| {
+                    let d = p.distance(*c) / radius;
+                    0.4 * ramp(0.6, 1., d) + 0.6 * ramp(0.95, 1., d)
+                })
+                .fold(1f32, f32::min);
+            alpha.push((dark * 255.).round() as u8);
+        }
+    }
+    alpha
+}
+
+fn tube_image(width: u32, height: u32) -> Image {
+    use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+    Image::new(
+        Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        tube_mask(width, height)
+            .into_iter()
+            .flat_map(|a| [0, 0, 0, a])
+            .collect(),
+        TextureFormat::Rgba8UnormSrgb,
+        default(),
+    )
+}
+
+/// Redraw the housing when the window's aspect ratio changes.
+pub fn fit_tubes(
+    window: Single<&Window>,
+    nvg: Res<NightVision>,
+    mut images: ResMut<Assets<Image>>,
+    mut mask: Single<&mut ImageNode, With<TubeMask>>,
+) {
+    let size = window.size();
+    if !nvg.enabled || size.min_element() < 1. {
+        return;
+    }
+    let width = (MASK_HEIGHT as f32 * size.x / size.y).round().max(1.) as u32;
+    let current = images.get(&mask.image).map(|i| i.width());
+    if current != Some(width) {
+        mask.image = images.add(tube_image(width, MASK_HEIGHT));
+    }
+}
+
 #[derive(Resource, Debug, Clone)]
 pub struct NightVision {
     pub enabled: bool,
@@ -113,6 +184,20 @@ pub fn scene_brightness(map: &Range, eye: Vec3) -> f32 {
 }
 
 pub fn spawn(commands: &mut Commands) {
+    // Between the glare wash and the HUD, so readouts stay clear of the housing.
+    commands.spawn((
+        TubeMask,
+        ImageNode::default(),
+        GlobalZIndex(-40),
+        bevy::ui::FocusPolicy::Pass,
+        Node {
+            position_type: PositionType::Absolute,
+            display: Display::None,
+            width: percent(100.),
+            height: percent(100.),
+            ..default()
+        },
+    ));
     // Fullscreen glare/phosphor wash strictly between WorldViewport (-100) and HUD (0).
     commands.spawn((
         GlareOverlay,
@@ -159,8 +244,12 @@ pub fn update(
     mut exposure: Single<&mut bevy::camera::Exposure, With<Camera3d>>,
     mut ambient: ResMut<GlobalAmbientLight>,
     mut viewport: Single<&mut ImageNode, With<WorldViewport>>,
-    mut overlay: Single<(&mut Node, &mut BackgroundColor), (With<GlareOverlay>, Without<NvgBadge>)>,
-    mut badge: Single<&mut Node, (With<NvgBadge>, Without<GlareOverlay>)>,
+    mut overlay: Single<
+        (&mut Node, &mut BackgroundColor),
+        (With<GlareOverlay>, Without<NvgBadge>, Without<TubeMask>),
+    >,
+    mut badge: Single<&mut Node, (With<NvgBadge>, Without<GlareOverlay>, Without<TubeMask>)>,
+    mut tubes: Single<&mut Node, (With<TubeMask>, Without<GlareOverlay>, Without<NvgBadge>)>,
 ) {
     let scene_light = if nvg.enabled {
         scene_brightness(&map, p.eye())
@@ -189,6 +278,7 @@ pub fn update(
         overlay.0.display = Display::Flex;
         overlay.1 .0 = Color::srgba(0.62, 1.0, 0.70, nvg.overlay_alpha());
         badge.display = Display::Flex;
+        tubes.display = Display::Flex;
     } else {
         ambient.brightness = map
             .5
@@ -201,6 +291,7 @@ pub fn update(
         overlay.0.display = Display::None;
         overlay.1 .0 = Color::NONE;
         badge.display = Display::None;
+        tubes.display = Display::None;
     }
 }
 
@@ -292,6 +383,7 @@ mod tests {
                 ..default()
             })
             .insert_resource(muzzle_flash::MuzzleFlashes::default())
+            .init_resource::<Assets<Image>>()
             .insert_resource(NightVision::default())
             .insert_resource(GlobalAmbientLight {
                 brightness: NORMAL_AMBIENT_BRIGHTNESS,
@@ -367,6 +459,15 @@ mod tests {
             Display::Flex
         );
 
+        let tubes = |app: &mut App| {
+            app.world_mut()
+                .query_filtered::<&Node, With<TubeMask>>()
+                .single(app.world())
+                .unwrap()
+                .display
+        };
+        assert_eq!(tubes(&mut app), Display::Flex);
+
         // Toggle OFF -> exact normal vision restored.
         app.world_mut().resource_mut::<NightVision>().toggle(0.18);
         app.update();
@@ -398,5 +499,28 @@ mod tests {
                 .display,
             Display::None
         );
+        assert_eq!(tubes(&mut app), Display::None);
+    }
+
+    #[test]
+    fn goggle_tubes_frame_the_centre_and_black_out_the_edges() {
+        for (width, height) in [(480, 270), (360, 270), (640, 270)] {
+            let mask = tube_mask(width, height);
+            let at = |x: u32, y: u32| mask[(y * width + x) as usize];
+            let (cx, cy) = (width / 2, height / 2);
+            let scale = (height as f32).min(width as f32 / 1.78);
+            let tube = (0.36 * scale) as u32;
+            // Clear through both tubes, barely shaded where they overlap.
+            assert_eq!((at(cx - tube, cy), at(cx + tube, cy)), (0, 0));
+            assert!(at(cx, cy) < 40, "{}", at(cx, cy));
+            // The housing covers the corners and the notch above the bridge.
+            assert_eq!(
+                (at(0, 0), at(width - 1, height - 1), at(cx, 2)),
+                (255, 255, 255)
+            );
+            // Rims darken before the housing starts.
+            let rim = at(cx + tube + (0.45 * scale) as u32, cy);
+            assert!(rim > 40 && rim < 255, "{rim}");
+        }
     }
 }
