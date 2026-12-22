@@ -74,7 +74,7 @@ pub struct SpawnData {
     pub yaw: f32,
 }
 
-#[derive(Serialize, Deserialize, PartialEq, Debug)]
+#[derive(Serialize, Deserialize, PartialEq, Debug, Clone)]
 pub struct SolidData {
     pub name: String,
     pub pos: [f32; 3],
@@ -83,7 +83,7 @@ pub struct SolidData {
     pub color: u32,
 }
 
-#[derive(Serialize, Deserialize, PartialEq, Debug)]
+#[derive(Serialize, Deserialize, PartialEq, Debug, Clone)]
 pub struct SceneryData {
     pub name: String,
     pub pos: [f32; 3],

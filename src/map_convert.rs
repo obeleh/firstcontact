@@ -5,8 +5,12 @@
 //! parsing is cleanly isolated behind `SourceKind::Gr1Pending` until
 //! user-supplied sample files are provided.
 
+use crate::gr1_map;
 use crate::sim::Level;
-use crate::sim::maps::{MapFile, SCHEMA, SceneryData, SolidData, SpawnData};
+use crate::sim::maps::{
+    MAX_SCENERY, MAX_SIZE, MAX_SOLIDS, MIN_SCALE, MIN_SIZE, MapFile, SCHEMA, SPAWN_SLOTS,
+    SceneryData, SolidData, SpawnData,
+};
 use bevy::math::{EulerRot, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -20,6 +24,7 @@ pub const SYNTHETIC_FORMAT: &str = "fc-source-v1";
 pub struct ConvertOptions {
     pub input: PathBuf,
     pub output: Option<PathBuf>,
+    pub mission: Option<PathBuf>,
     pub level_override: Option<Level>,
     pub scale: f32,
     pub yaw_offset_deg: f32,
@@ -33,6 +38,7 @@ impl Default for ConvertOptions {
         Self {
             input: PathBuf::new(),
             output: None,
+            mission: None,
             level_override: None,
             scale: 1.0,
             yaw_offset_deg: 0.0,
@@ -46,7 +52,8 @@ impl Default for ConvertOptions {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SourceKind {
     SyntheticJson,
-    Gr1Pending,
+    Gr1Map,
+    Gr1Env,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -130,7 +137,10 @@ pub fn detect_source_kind(path: &Path) -> Result<SourceKind, String> {
         return Err(format!("input path '{}' does not exist", path.display()));
     }
     if path.is_dir() {
-        return Ok(SourceKind::Gr1Pending);
+        return Err(format!(
+            "input path '{}' is a directory; pass a .map, .env, or synthetic .json file",
+            path.display()
+        ));
     }
     match path
         .extension()
@@ -139,9 +149,10 @@ pub fn detect_source_kind(path: &Path) -> Result<SourceKind, String> {
         .as_deref()
     {
         Some("json") => Ok(SourceKind::SyntheticJson),
-        Some("map" | "env" | "sht" | "qob" | "rsb") => Ok(SourceKind::Gr1Pending),
+        Some("map") => Ok(SourceKind::Gr1Map),
+        Some("env") => Ok(SourceKind::Gr1Env),
         Some(ext) => Err(format!(
-            "unsupported input extension '.{ext}' (expected synthetic '.json' or GR1 map file)"
+            "unsupported input extension '.{ext}' (expected '.map', '.env', or synthetic '.json')"
         )),
         None => Err(format!(
             "cannot determine input format for '{}' (missing file extension)",
@@ -153,38 +164,47 @@ pub fn detect_source_kind(path: &Path) -> Result<SourceKind, String> {
 pub fn inspect_source(path: &Path) -> Result<InspectionReport, String> {
     let kind = detect_source_kind(path)?;
     match kind {
-        SourceKind::Gr1Pending => {
+        SourceKind::Gr1Map | SourceKind::Gr1Env => {
+            let (map_path, env_opt) = resolve_gr1_paths(path, kind)?;
+            let raw = fs::read(&map_path)
+                .map_err(|e| format!("failed to read GR1 map '{}': {e}", map_path.display()))?;
+            let gr1 = gr1_map::parse_gr1_map(&raw)?;
+            let parent = map_path.parent().unwrap_or_else(|| Path::new("."));
             let mut companions_found = Vec::new();
-            let mut notes = vec![
-                "GR1 binary parsing is pending user-supplied sample files (Issue #56).".to_owned(),
-            ];
-            if path.is_dir() {
-                if let Ok(entries) = fs::read_dir(path) {
-                    for entry in entries.flatten() {
-                        if let Some(name) = entry.file_name().to_str() {
-                            companions_found.push(name.to_owned());
-                        }
-                    }
-                    companions_found.sort();
-                }
-            } else if let Some(parent) = path.parent()
-                && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
-            {
-                for ext in ["map", "env", "sht", "cel", "mis"] {
+            let mut missing_assets = Vec::new();
+            if let Some(stem) = map_path.file_stem().and_then(|s| s.to_str()) {
+                for ext in ["map", "env", "sht", "mis"] {
                     let candidate = parent.join(format!("{stem}.{ext}"));
                     if candidate.exists() {
                         companions_found.push(format!("{stem}.{ext}"));
                     }
                 }
             }
-            if companions_found.is_empty() {
-                notes.push("No companion files found alongside input.".to_owned());
+            for tex in &gr1.textures {
+                if !tex.filename.is_empty() && !parent.join(&tex.filename).exists() {
+                    missing_assets.push(tex.filename.clone());
+                }
+            }
+            let mut notes = vec![format!(
+                "GR1 {} ({} materials, {} textures, {} geometry objects)",
+                gr1.signature,
+                gr1.materials.len(),
+                gr1.textures.len(),
+                gr1.geometries.len()
+            )];
+            if let Some(env) = env_opt {
+                if let Some(sky) = env.skybox_file {
+                    notes.push(format!("Skybox: {sky}"));
+                }
+                if let Some(cm) = env.command_map_bitmap {
+                    notes.push(format!("Command map bitmap: {cm}"));
+                }
             }
             Ok(InspectionReport {
                 kind,
-                source_path: path.to_path_buf(),
+                source_path: map_path,
                 companions_found,
-                missing_assets: Vec::new(),
+                missing_assets,
                 notes,
             })
         }
@@ -332,6 +352,330 @@ fn write_atomic(output: &Path, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
+fn resolve_gr1_paths(
+    path: &Path,
+    kind: SourceKind,
+) -> Result<(PathBuf, Option<gr1_map::Gr1Env>), String> {
+    match kind {
+        SourceKind::Gr1Map => Ok((path.to_path_buf(), None)),
+        SourceKind::Gr1Env => {
+            let text = fs::read_to_string(path)
+                .map_err(|e| format!("failed to read GR1 .env '{}': {e}", path.display()))?;
+            let env = gr1_map::parse_gr1_env(&text);
+            let map_path = gr1_map::resolve_env_map_path(path, &env).ok_or_else(|| {
+                format!(
+                    "GR1 .env '{}' does not specify <MapFileName>",
+                    path.display()
+                )
+            })?;
+            if !map_path.exists() {
+                return Err(format!(
+                    "GR1 .env '{}' references missing map file '{}'",
+                    path.display(),
+                    map_path.display()
+                ));
+            }
+            Ok((map_path, Some(env)))
+        }
+        SourceKind::SyntheticJson => Err("internal error: expected GR1 source".to_owned()),
+    }
+}
+
+fn rgb_to_u32(rgb: [f32; 3]) -> u32 {
+    let r = (rgb[0].clamp(0., 1.) * 255.).round() as u32;
+    let g = (rgb[1].clamp(0., 1.) * 255.).round() as u32;
+    let b = (rgb[2].clamp(0., 1.) * 255.).round() as u32;
+    (r << 16) | (g << 8) | b
+}
+
+fn classify_gr1_solid(name: &str, mat_name: Option<&str>) -> (&'static str, u32) {
+    let lower = format!(
+        "{} {}",
+        name.to_ascii_lowercase(),
+        mat_name.unwrap_or("").to_ascii_lowercase()
+    );
+    if lower.contains("ground") || lower.contains("terrain") || lower.contains("grass") {
+        ("ground", 0x5c6b4d)
+    } else if lower.contains("wood") || lower.contains("plank") || lower.contains("timber") {
+        ("wood", 0x7c5a3d)
+    } else if lower.contains("brick") || lower.contains("masonry") {
+        ("brick", 0x8f5646)
+    } else if lower.contains("metal") || lower.contains("steel") || lower.contains("iron") {
+        ("metal", 0x5e656b)
+    } else if lower.contains("asphalt") || lower.contains("road") {
+        ("asphalt", 0x45484c)
+    } else if lower.contains("glass") || lower.contains("window") {
+        ("glass", 0x88a8b5)
+    } else if lower.contains("roof") || lower.contains("tile") {
+        ("roof", 0x6d473b)
+    } else if lower.contains("stone") || lower.contains("castle") {
+        ("stone", 0xa99a7b)
+    } else {
+        ("wall", 0x958c76)
+    }
+}
+
+fn classify_gr1_scenery(name: &str) -> &'static str {
+    let lower = name.to_ascii_lowercase();
+    if lower.contains("shrub") || lower.contains("bush") {
+        "shrub"
+    } else if lower.contains("rock") || lower.contains("boulder") {
+        "rock"
+    } else if lower.contains("grass") || lower.contains("fern") {
+        "grass"
+    } else {
+        "fir"
+    }
+}
+
+fn convert_gr1(opts: &ConvertOptions, kind: SourceKind) -> Result<ConversionReport, String> {
+    let (map_path, _env) = resolve_gr1_paths(&opts.input, kind)?;
+    let raw = fs::read(&map_path)
+        .map_err(|e| format!("failed to read GR1 map '{}': {e}", map_path.display()))?;
+    let gr1 = gr1_map::parse_gr1_map(&raw)?;
+    if gr1.geometries.is_empty() {
+        return Err(format!(
+            "GR1 map '{}' contains no geometry objects",
+            map_path.display()
+        ));
+    }
+
+    let level = opts.level_override.unwrap_or(Level::Range);
+    let scale = opts.scale;
+    let yaw_rad = opts.yaw_offset_deg.to_radians();
+    let yaw_rot = Quat::from_rotation_y(yaw_rad);
+
+    // GR1 is Z-up (x, y, z) -> First Contact Y-up (x, z, -y).
+    // Normalize vertical floor so the primary room floor sits at y = 0.
+    let mut min_x = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    let mut floor_z = f32::INFINITY;
+    for g in &gr1.geometries {
+        min_x = min_x.min(g.min[0]);
+        max_x = max_x.max(g.max[0]);
+        min_y = min_y.min(g.min[1]);
+        max_y = max_y.max(g.max[1]);
+        if g.kind_mn == 4 {
+            floor_z = floor_z.min(g.min[2]);
+        }
+    }
+    if !floor_z.is_finite() {
+        floor_z = 0.;
+    }
+    let center_x = 0.5 * (min_x + max_x);
+    let center_y = 0.5 * (min_y + max_y);
+
+    let to_fc = |gx: f32, gy: f32, gz: f32| -> Vec3 {
+        let local = Vec3::new(
+            (gx - center_x) * scale,
+            (gz - floor_z) * scale,
+            -(gy - center_y) * scale,
+        );
+        yaw_rot * local
+    };
+
+    let parent = map_path.parent().unwrap_or_else(|| Path::new("."));
+    let mut missing_assets = Vec::new();
+    for tex in &gr1.textures {
+        if !tex.filename.is_empty() && !parent.join(&tex.filename).exists() {
+            missing_assets.push(tex.filename.clone());
+        }
+    }
+    let mut warnings = Vec::new();
+    let mut unsupported = Vec::new();
+    if !missing_assets.is_empty() {
+        warnings.push(format!(
+            "missing {} companion .rsb texture(s)",
+            missing_assets.len()
+        ));
+    }
+
+    let ground_w = ((max_x - min_x) * scale + 16.).clamp(20., MAX_SIZE);
+    let ground_d = ((max_y - min_y) * scale + 16.).clamp(20., MAX_SIZE);
+    let mut solids = vec![SolidData {
+        name: "ground".to_owned(),
+        pos: [0., -0.25, 0.],
+        rot: Quat::IDENTITY.to_array(),
+        size: [ground_w, 0.5, ground_d],
+        color: 0x5c6b4d,
+    }];
+    let mut scenery = Vec::new();
+
+    // Identify the largest horizontal room (usually room "1", outer terrain) so we
+    // don't emit a giant solid block that buries the entire playable space.
+    let terrain_area = (max_x - min_x) * (max_y - min_y);
+    for g in &gr1.geometries {
+        let dx = (g.max[0] - g.min[0]).abs() * scale;
+        let dy = (g.max[1] - g.min[1]).abs() * scale;
+        let dz = (g.max[2] - g.min[2]).abs() * scale;
+        let cx = 0.5 * (g.min[0] + g.max[0]);
+        let cy = 0.5 * (g.min[1] + g.max[1]);
+        let cz = 0.5 * (g.min[2] + g.max[2]);
+        let fc_pos = to_fc(cx, cy, cz);
+
+        if g.kind_mn == 35 || g.name.starts_with("++") {
+            if scenery.len() >= MAX_SCENERY {
+                unsupported.push(format!("scenery '{}' skipped (MAX_SCENERY)", g.name));
+                continue;
+            }
+            let s = (dz / 6.0).clamp(0.4, 3.0).clamp(MIN_SCALE, 100.0);
+            scenery.push(SceneryData {
+                name: classify_gr1_scenery(&g.name).to_owned(),
+                pos: [fc_pos.x, 0., fc_pos.z],
+                rot: yaw_rot.to_array(),
+                scale: [s, s, s],
+            });
+            continue;
+        }
+
+        // Skip huge outer-envelope terrain shells (> 50% of total map area); ground plane covers them.
+        if dx * dy > terrain_area * 0.5 * scale * scale {
+            continue;
+        }
+        if solids.len() >= MAX_SOLIDS {
+            unsupported.push(format!("geometry '{}' skipped (MAX_SOLIDS)", g.name));
+            continue;
+        }
+        let sx = dx.clamp(MIN_SIZE.max(0.2), MAX_SIZE);
+        let sy = dz.clamp(MIN_SIZE.max(0.2), MAX_SIZE);
+        let sz = dy.clamp(MIN_SIZE.max(0.2), MAX_SIZE);
+        let mat = g.primary_material.and_then(|idx| gr1.materials.get(idx));
+        let (solid_name, fallback_color) =
+            classify_gr1_solid(&g.name, mat.map(|m| m.name.as_str()));
+        let color = mat
+            .map(|m| rgb_to_u32(m.diffuse_rgb))
+            .filter(|&c| c != 0 && c != 0xffffff)
+            .unwrap_or(fallback_color);
+        let pos_y = (fc_pos.y).max(sy * 0.5);
+        solids.push(SolidData {
+            name: solid_name.to_owned(),
+            pos: [fc_pos.x, pos_y, fc_pos.z],
+            rot: yaw_rot.to_array(),
+            size: [sx, sy, sz],
+            color,
+        });
+    }
+
+    // Build a temporary Range to verify spawn clearance before choosing final spawns.
+    let probe_file = MapFile {
+        schema: SCHEMA,
+        id: crate::sim::maps::id(level).to_owned(),
+        spawns: vec![SpawnData { pos: [0., 0.], yaw: 0. }; SPAWN_SLOTS],
+        solids: solids.clone(),
+        scenery: scenery.clone(),
+    };
+    let probe_range = probe_file
+        .to_range(level)
+        .map_err(|e| format!("converted GR1 geometry failed #34 validation: {e}"))?;
+
+    // Collect candidate spawns from companion .mis file if available.
+    let mission_path = opts.mission.clone().or_else(|| {
+        let stem = map_path.file_stem()?.to_str()?;
+        let sibling = parent.join(format!("{stem}.mis"));
+        sibling.exists().then_some(sibling)
+    });
+    let mut spawns = Vec::new();
+    if let Some(mis_path) = mission_path {
+        let mis_text = fs::read_to_string(&mis_path)
+            .map_err(|e| format!("failed to read GR1 .mis '{}': {e}", mis_path.display()))?;
+        let mut zones = gr1_map::parse_gr1_mission_zones(&mis_text);
+        // Prefer multiplayer "Map Base" zones first, then insertion/map points.
+        zones.sort_by_key(|z| {
+            let l = z.name.to_ascii_lowercase();
+            if l.contains("map base") {
+                0
+            } else if l.contains("insertion") {
+                1
+            } else if l.contains("map point") {
+                2
+            } else {
+                3
+            }
+        });
+        for z in zones {
+            if spawns.len() >= SPAWN_SLOTS {
+                break;
+            }
+            let p = to_fc(z.center[0], z.center[1], z.center[2]);
+            let feet = Vec3::new(p.x, 0.015, p.z);
+            if !probe_range.overlaps(feet, 1.75) {
+                spawns.push(SpawnData {
+                    pos: [p.x, p.z],
+                    yaw: z.yaw_rad + yaw_rad,
+                });
+            }
+        }
+    }
+
+    // Fill any remaining spawn slots with clear perimeter positions on the ground plane.
+    let half_w = (ground_w * 0.35).min(45.0).max(8.0);
+    let half_d = (ground_d * 0.35).min(45.0).max(8.0);
+    let fallback_candidates = [
+        ([-half_w, half_d], 0.0f32),
+        ([half_w, half_d], 0.0),
+        ([-half_w, -half_d], std::f32::consts::PI),
+        ([half_w, -half_d], std::f32::consts::PI),
+        ([0., half_d], 0.0),
+        ([0., -half_d], std::f32::consts::PI),
+        ([-half_w, 0.], -std::f32::consts::FRAC_PI_2),
+        ([half_w, 0.], std::f32::consts::FRAC_PI_2),
+    ];
+    for (pos, yaw) in fallback_candidates {
+        if spawns.len() >= SPAWN_SLOTS {
+            break;
+        }
+        let feet = Vec3::new(pos[0], 0.015, pos[1]);
+        if !probe_range.overlaps(feet, 1.75) {
+            spawns.push(SpawnData { pos, yaw });
+        }
+    }
+
+    let map_file = MapFile {
+        schema: SCHEMA,
+        id: crate::sim::maps::id(level).to_owned(),
+        spawns,
+        solids,
+        scenery,
+    };
+    let range = map_file
+        .to_range(level)
+        .map_err(|e| format!("output failed #34 map validation: {e}"))?;
+    for (i, spawn) in map_file.spawns.iter().enumerate() {
+        let feet = Vec3::new(spawn.pos[0], 0.015, spawn.pos[1]);
+        if range.overlaps(feet, 1.75) {
+            return Err(format!(
+                "spawn {i} at ({:.2}, {:.2}) overlaps solid geometry",
+                spawn.pos[0], spawn.pos[1]
+            ));
+        }
+    }
+
+    let bytes = serialize_map_bytes(&map_file)?;
+    let revision_short = sha256_short(&bytes);
+    let wrote_output = if opts.dry_run {
+        false
+    } else {
+        let output = opts.output.as_deref().unwrap();
+        write_atomic(output, &bytes)
+            .map_err(|e| format!("failed to write '{}': {e}", output.display()))?;
+        true
+    };
+
+    Ok(ConversionReport {
+        level,
+        revision_short,
+        solids: map_file.solids.len(),
+        scenery: map_file.scenery.len(),
+        spawns: map_file.spawns.len(),
+        warnings,
+        unsupported,
+        missing_assets,
+        wrote_output,
+    })
+}
+
 pub fn convert(opts: &ConvertOptions) -> Result<ConversionReport, String> {
     if !opts.scale.is_finite() || opts.scale <= 0.0 {
         return Err(format!(
@@ -353,11 +697,8 @@ pub fn convert(opts: &ConvertOptions) -> Result<ConversionReport, String> {
     }
 
     let kind = detect_source_kind(&opts.input)?;
-    if kind == SourceKind::Gr1Pending {
-        return Err(format!(
-            "GR1 source '{}' recognized, but GR1 binary parsing is pending user-supplied sample files (Issue #56). Run with --inspect to view detected companion files.",
-            opts.input.display()
-        ));
+    if matches!(kind, SourceKind::Gr1Map | SourceKind::Gr1Env) {
+        return convert_gr1(opts, kind);
     }
 
     let raw = fs::read_to_string(&opts.input)
@@ -716,17 +1057,22 @@ mod tests {
         assert_eq!(rep.unsupported.len(), 2);
 
         let gr1_path = dir.join("sample.map");
-        fs::write(&gr1_path, b"stub").unwrap();
-        let gr1_err = convert(&ConvertOptions {
+        fs::write(&gr1_path, crate::gr1_map::build_synthetic_gr1_map_bytes()).unwrap();
+        let gr1_out = dir.join("gr1_out.map.json");
+        let gr1_rep = convert(&ConvertOptions {
             input: gr1_path.clone(),
-            output: Some(dir.join("out.map.json")),
+            output: Some(gr1_out.clone()),
             ..default_opts()
         })
-        .unwrap_err();
-        assert!(gr1_err.contains("pending user-supplied sample files"), "{gr1_err}");
+        .expect("convert synthetic GR1 BeginMapv4.0 binary");
+        assert!(gr1_rep.wrote_output);
+        assert_eq!(gr1_rep.spawns, 4);
+        assert!(gr1_rep.solids >= 2);
+        assert_eq!(gr1_rep.scenery, 1);
+        assert_eq!(gr1_rep.missing_assets, vec!["stone_wall.rsb"]);
 
         let info = inspect_source(&gr1_path).expect("inspect gr1 path");
-        assert_eq!(info.kind, SourceKind::Gr1Pending);
+        assert_eq!(info.kind, SourceKind::Gr1Map);
 
         let _ = fs::remove_dir_all(&dir);
     }

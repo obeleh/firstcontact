@@ -151,21 +151,10 @@ fn cli_converts_synthetic_fixture_and_headless_server_loads_matching_revision() 
 }
 
 #[test]
-fn cli_reports_gr1_pending_with_nonzero_exit_and_supports_inspect() {
+fn cli_rejects_corrupt_gr1_map_with_nonzero_exit() {
     let dir = temp_dir("gr1");
-    let sample = dir.join("embassy.map");
-    let env_companion = dir.join("embassy.env");
-    std::fs::write(&sample, b"placeholder").unwrap();
-    std::fs::write(&env_companion, b"placeholder").unwrap();
-
-    let inspect = Command::new(CONVERTER)
-        .args(["--input", sample.to_str().unwrap(), "--inspect"])
-        .output()
-        .expect("run --inspect");
-    assert!(inspect.status.success());
-    let out = String::from_utf8_lossy(&inspect.stdout);
-    assert!(out.contains("Gr1Pending"), "{out}");
-    assert!(out.contains("embassy.env"), "{out}");
+    let sample = dir.join("corrupt.map");
+    std::fs::write(&sample, b"\x04\x00\x00\x00BAD\x00").unwrap();
 
     let convert = Command::new(CONVERTER)
         .args([
@@ -175,10 +164,10 @@ fn cli_reports_gr1_pending_with_nonzero_exit_and_supports_inspect() {
             dir.join("out.map.json").to_str().unwrap(),
         ])
         .output()
-        .expect("run convert on gr1 stub");
+        .expect("run convert on corrupt gr1 file");
     assert!(!convert.status.success());
     let err = String::from_utf8_lossy(&convert.stderr);
-    assert!(err.contains("pending user-supplied sample files"), "{err}");
+    assert!(err.contains("not a Ghost Recon 1 .map file"), "{err}");
 
     let _ = std::fs::remove_dir_all(&dir);
 }

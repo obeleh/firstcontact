@@ -27,8 +27,9 @@ fc-map-convert --input <source-map> --inspect
 
 | Flag | Description |
 | --- | --- |
-| `-i, --input <PATH>` | Read-only source map file or directory. |
+| `-i, --input <PATH>` | Read-only source map file (`.map`, `.env`, or synthetic `.json`). |
 | `-o, --output <PATH>` | Destination `.map.json` file path. |
+| `--mission <PATH>` | Optional Ghost Recon 1 `.mis` companion file for spawn zones (`Map Base`, `Insertion Zone`, `Map Point`). |
 | `--id <range\|embassy>` | Override the target First Contact level ID. |
 | `--scale <FLOAT>` | Uniform coordinate scale multiplier (default: `1.0`). |
 | `--yaw-offset-deg <FLOAT>` | Rotate spawns, solids, and scenery around the Y axis in degrees (default: `0.0`). |
@@ -71,7 +72,25 @@ Until user-supplied Ghost Recon 1 sample files are available, the converter supp
 }
 ```
 
-## Current Limitations & Pending Work
+## Ghost Recon 1 (`BeginMapv4.0`) Support
 
-- **GR1 binary parsing (`.map`, `.env`, `.sht`, `.qob`, `.rsb`):** Currently detected and inspectable via `--inspect`, and returns an actionable nonzero error during conversion pending user-supplied sample files.
+`fc-map-convert` parses Ghost Recon 1 binary `.map` files (`BeginMapv4.0`), XML `.env` environment files (`<MapFileName>`, `<SkyboxFileName>`, `<CMBitmap>`), and optional `.mis` mission files (`<Zone>` spawn bases/points):
+
+```sh
+fc-map-convert \
+  --input /path/to/mp_castle.env \
+  --mission /path/to/mp06_castle.mis \
+  --id embassy \
+  --output /tmp/embassy.map.json
+```
+
+- Converts GR1 Z-up `(x, y, z)` coordinates to First Contact Y-up `(x, z, -y)` normalized to ground `y = 0`, applying `--scale` and `--yaw-offset-deg`.
+- Extracts `MaterialList` diffuse colors and reports missing `.rsb` companion textures.
+- Maps room/object bounding volumes (`MN = 4`) to `#34` solid cuboids and foliage/prop meshes (`MN = 35` / `++*`) to `#34` scenery placements.
+- Selects up to 4 clear standing-player spawns from `.mis` `Map Base` / `Insertion Zone` / `Map Point` entries, filling remaining slots with verified non-overlapping perimeter spawns.
+
+## Current Limitations
+
+- **Geometry approximation:** First Contact schema v2 (`#34`) represents collision solids as oriented cuboids (`SolidData`), so GR1 triangle-mesh rooms are approximated by bounding volumes rather than raw triangle soup.
+- **Textures & lighting:** `.rsb` textures, `.pob` skyboxes, and `.sht` 2D sherman collision tables are inspected/reported rather than converted.
 - **Asset redistribution:** Original game files and derived proprietary assets must remain outside the public repository and releases unless redistribution rights are confirmed.

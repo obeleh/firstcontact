@@ -4,6 +4,8 @@
 #[allow(dead_code)]
 #[path = "../embassy.rs"]
 mod embassy;
+#[path = "../gr1_map.rs"]
+mod gr1_map;
 #[allow(dead_code)]
 #[path = "../injury.rs"]
 mod injury;
@@ -25,8 +27,9 @@ USAGE:
     fc-map-convert --input <source-map> --inspect
 
 OPTIONS:
-    -i, --input <PATH>           Source map file or directory (read-only)
+    -i, --input <PATH>           Source map file (.map, .env, or synthetic .json)
     -o, --output <PATH>          Destination .map.json file path
+        --mission <PATH>         Optional GR1 .mis companion file for spawn zones
         --id <range|embassy>     Override target First Contact level id
         --scale <FLOAT>          Uniform coordinate scale multiplier (default: 1.0)
         --yaw-offset-deg <FLOAT> Rotate map around Y axis in degrees (default: 0.0)
@@ -53,6 +56,12 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Option<ConvertO
                     .next()
                     .ok_or_else(|| format!("missing value for {arg}"))?;
                 opts.output = Some(PathBuf::from(val));
+            }
+            "--mission" => {
+                let val = iter
+                    .next()
+                    .ok_or_else(|| "missing value for --mission".to_owned())?;
+                opts.mission = Some(PathBuf::from(val));
             }
             "--id" => {
                 let val = iter

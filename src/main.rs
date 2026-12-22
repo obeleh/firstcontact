@@ -3,6 +3,8 @@ mod bot;
 mod client;
 #[cfg(any(test, feature = "client"))]
 mod embassy;
+#[cfg(test)]
+mod gr1_map;
 mod injury;
 #[cfg(test)]
 mod map_convert;
