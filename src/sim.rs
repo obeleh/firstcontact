@@ -13,6 +13,7 @@ pub enum UnitRole {
     #[default]
     Rifleman,
     Sniper,
+    Medic,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -21,6 +22,7 @@ pub struct RoleSpecs {
     pub default_rifle: RifleVariant,
     pub pace_scale: f32,
     pub sway_scale: f32,
+    pub medkits: u8,
 }
 
 impl UnitRole {
@@ -31,12 +33,21 @@ impl UnitRole {
                 default_rifle: RifleVariant::Service,
                 pace_scale: 1.0,
                 sway_scale: 1.0,
+                medkits: 0,
             },
             Self::Sniper => RoleSpecs {
                 label: "SNIPER",
                 default_rifle: RifleVariant::SniperBolt,
                 pace_scale: 0.94,
                 sway_scale: 0.72,
+                medkits: 0,
+            },
+            Self::Medic => RoleSpecs {
+                label: "MEDIC",
+                default_rifle: RifleVariant::Carbine,
+                pace_scale: 1.04,
+                sway_scale: 1.0,
+                medkits: 3,
             },
         }
     }
@@ -45,6 +56,7 @@ impl UnitRole {
         match token.trim().to_ascii_lowercase().as_str() {
             "rifleman" => Some(Self::Rifleman),
             "sniper" => Some(Self::Sniper),
+            "medic" => Some(Self::Medic),
             _ => None,
         }
     }
@@ -504,6 +516,8 @@ pub struct Player {
     pub rifle: RifleVariant,
     #[serde(skip)]
     pub role: UnitRole,
+    #[serde(skip)]
+    pub medkits: u8,
 }
 impl Default for Player {
     fn default() -> Self {
@@ -536,6 +550,7 @@ impl Default for Player {
             recovery: 0.,
             rifle: RifleVariant::Service,
             role: UnitRole::Rifleman,
+            medkits: 0,
         }
     }
 }
@@ -559,7 +574,19 @@ fn slope_lift(normal_y: f32) -> f32 {
 impl Player {
     pub fn select_role(&mut self, role: UnitRole) {
         self.role = role;
+        self.medkits = role.specs().medkits;
         self.select_rifle(role.specs().default_rifle);
+    }
+    pub fn treat_target(&mut self, target: &mut Health) -> bool {
+        if self.health.hp == 0 || self.role != UnitRole::Medic || self.medkits == 0 {
+            return false;
+        }
+        if target.treat() {
+            self.medkits -= 1;
+            true
+        } else {
+            false
+        }
     }
     pub fn select_rifle(&mut self, variant: RifleVariant) {
         if self.rifle == variant {
@@ -568,12 +595,10 @@ impl Player {
         self.rifle = variant;
         self.role = match variant {
             RifleVariant::SniperBolt | RifleVariant::SniperHeavy => UnitRole::Sniper,
+            RifleVariant::Carbine if self.role == UnitRole::Medic => UnitRole::Medic,
+            RifleVariant::Marksman if self.role == UnitRole::Sniper => UnitRole::Sniper,
             RifleVariant::Service | RifleVariant::Carbine | RifleVariant::Marksman => {
-                if self.role == UnitRole::Sniper && variant == RifleVariant::Marksman {
-                    UnitRole::Sniper
-                } else {
-                    UnitRole::Rifleman
-                }
+                UnitRole::Rifleman
             }
         };
         self.ammo = variant.specs().capacity;
@@ -1047,6 +1072,49 @@ mod tests {
         assert_eq!(p.role, UnitRole::Rifleman);
         assert_eq!(p.rifle, RifleVariant::Service);
         assert_eq!(p.ammo, MAGAZINE_CAPACITY);
+    }
+    #[test]
+    fn medic_role_treats_health_and_limb_injuries_consumes_medkits_and_never_revives_dead() {
+        assert_eq!(UnitRole::parse("medic"), Some(UnitRole::Medic));
+        let mut medic = Player::default();
+        medic.select_role(UnitRole::Medic);
+        assert_eq!(medic.role, UnitRole::Medic);
+        assert_eq!(medic.rifle, RifleVariant::Carbine);
+        assert_eq!(medic.medkits, 3);
+        assert!(medic.role.specs().pace_scale > 1.0);
+
+        // Uninjured teammate does not waste a medkit.
+        let mut healthy = Health::default();
+        assert!(!medic.treat_target(&mut healthy));
+        assert_eq!(medic.medkits, 3);
+
+        // Injured teammate with leg + arm wounds recovers +40 HP and stabilizes legs first, then arms.
+        let mut patient = Health::default();
+        patient.wound(crate::injury::Region::Shin, true);
+        patient.wound(crate::injury::Region::Forearm, false);
+        let hp_before = patient.hp;
+        assert!(patient.pace() < 1.0 && patient.steadiness() < 1.0);
+
+        assert!(medic.treat_target(&mut patient));
+        assert_eq!(medic.medkits, 2);
+        assert_eq!(patient.hp, (hp_before + 40).min(100));
+        assert_eq!(patient.legs, 0, "first treatment stabilizes leg injury");
+        assert_eq!(patient.pace(), 1.0);
+
+        assert!(medic.treat_target(&mut patient));
+        assert_eq!(medic.medkits, 1);
+        assert_eq!(patient.arms, 0, "second treatment stabilizes arm injury");
+        assert_eq!(patient.steadiness(), 1.0);
+
+        // Dead players (hp == 0) cannot be revived.
+        let mut dead = Health {
+            hp: 0,
+            legs: 1,
+            ..default()
+        };
+        assert!(!medic.treat_target(&mut dead));
+        assert_eq!(dead.hp, 0);
+        assert_eq!(medic.medkits, 1);
     }
     #[test]
     fn calibration_and_edges() {

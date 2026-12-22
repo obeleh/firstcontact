@@ -683,12 +683,18 @@ struct Peer {
 impl Peer {
     /// Stand up fresh at `feet`, keeping the view direction.
     fn place(&mut self, feet: Vec3) {
+        let role = self.player.role;
+        let rifle = self.player.rifle;
         self.killer = None;
         self.down_since = None;
         self.spawn_feet = feet;
         self.player = Player {
             feet,
             yaw: self.player.yaw,
+            ammo: rifle.specs().capacity,
+            rifle,
+            role,
+            medkits: role.specs().medkits,
             ..default()
         };
         self.held = Input {
@@ -1350,7 +1356,68 @@ pub(crate) fn serve_with_art(
                             Err("Player not found.".into())
                         }
                     }
-                    _ => Err("Usage: /role rifleman | /role sniper".into()),
+                    _ => Err("Usage: /role rifleman | /role sniper | /role medic".into()),
+                }
+            } else if text.split_whitespace().next() == Some("/heal") {
+                let medic_idx = peers.iter().position(|p| p.id == sender);
+                match medic_idx {
+                    None => Err("Player not found.".into()),
+                    Some(mi) if peers[mi].player.health.hp == 0 => {
+                        Err("Cannot treat while downed.".into())
+                    }
+                    Some(mi) if peers[mi].player.role != UnitRole::Medic => {
+                        Err("Switch to Medic (/role medic) to treat teammates.".into())
+                    }
+                    Some(mi) if peers[mi].player.medkits == 0 => {
+                        Err("No medkits remaining this life.".into())
+                    }
+                    Some(mi) => {
+                        let medic_pos = peers[mi].player.feet;
+                        let medic_team = peers[mi].team;
+                        let teammate_idx = peers
+                            .iter()
+                            .enumerate()
+                            .filter(|&(i, p)| {
+                                i != mi
+                                    && medic_team.is_some()
+                                    && p.team == medic_team
+                                    && p.player.health.needs_treatment()
+                                    && p.player.feet.distance(medic_pos) <= 3.2
+                            })
+                            .min_by(|(_, a), (_, b)| {
+                                a.player
+                                    .feet
+                                    .distance_squared(medic_pos)
+                                    .total_cmp(&b.player.feet.distance_squared(medic_pos))
+                            })
+                            .map(|(i, _)| i);
+                        if let Some(ti) = teammate_idx {
+                            let target_name = peers[ti]
+                                .name
+                                .clone()
+                                .unwrap_or_else(|| format!("Guest P{}", peers[ti].id));
+                            let mut target_health = peers[ti].player.health;
+                            if peers[mi].player.treat_target(&mut target_health) {
+                                peers[ti].player.health = target_health;
+                                Ok(format!(
+                                    "treated {target_name} ({} HP, {} medkits left)",
+                                    peers[ti].player.health.hp, peers[mi].player.medkits
+                                ))
+                            } else {
+                                Err("Target does not need treatment.".into())
+                            }
+                        } else if peers[mi].player.health.needs_treatment() {
+                            let mut self_health = peers[mi].player.health;
+                            peers[mi].player.treat_target(&mut self_health);
+                            peers[mi].player.health = self_health;
+                            Ok(format!(
+                                "treated self ({} HP, {} medkits left)",
+                                peers[mi].player.health.hp, peers[mi].player.medkits
+                            ))
+                        } else {
+                            Err("No injured teammate within 3 m.".into())
+                        }
+                    }
                 }
             } else if text.split_whitespace().next() == Some("/match") {
                 match &mut game {

@@ -131,6 +131,27 @@ impl Health {
             _ => 0.36,
         }
     }
+    pub fn needs_treatment(self) -> bool {
+        self.hp > 0 && (self.hp < 100 || self.arms > 0 || self.legs > 0)
+    }
+    /// Field medic treatment: restores +40 HP (capped at 100) and stabilizes one
+    /// limb injury (legs first for mobility, then arms for steadiness). Never
+    /// revives a dead (`hp == 0`) player or wastes a kit on an uninjured player.
+    pub fn treat(&mut self) -> bool {
+        if !self.needs_treatment() {
+            return false;
+        }
+        self.hp = self.hp.saturating_add(40).min(100);
+        if self.legs > 0 {
+            self.legs -= 1;
+        } else if self.arms > 0 {
+            self.arms -= 1;
+        }
+        if self.hp == 100 && self.legs == 0 && self.arms == 0 {
+            self.wounds = 0;
+        }
+        true
+    }
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]

@@ -782,6 +782,10 @@ fn input(
         } else {
             None
         };
+        if keys.just_pressed(Digit6) {
+            p.select_role(UnitRole::Medic);
+            c.held = false;
+        }
         if let Some(variant) = picked {
             p.select_rifle(variant);
             if !variant.specs().auto_capable {
@@ -1402,11 +1406,12 @@ fn display(
         )
     };
     let rifle_specs = p.rifle.specs();
-    stance_label.0 = format!(
-        "{stance}   /   {} ({})   /   {mode}",
-        p.role.specs().label,
-        rifle_specs.label
-    );
+    let role_tag = if p.role == UnitRole::Medic {
+        format!("{} ({}, {} MED)", p.role.specs().label, rifle_specs.label, p.medkits)
+    } else {
+        format!("{} ({})", p.role.specs().label, rifle_specs.label)
+    };
+    stance_label.0 = format!("{stance}   /   {role_tag}   /   {mode}");
     hud.0 = format!(
         "{state}   {:02} / {}   {result}   {:.1} ms\n{help}",
         p.ammo,
