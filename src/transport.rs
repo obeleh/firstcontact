@@ -213,7 +213,15 @@ impl Channel {
             .is_some_and(|(due, _, _)| *due <= self.tick)
         {
             match self.incoming.pop_front().unwrap() {
-                (_, false, Reply::Chat(id, text)) => self.log.push(format!("P{id}"), text),
+                (_, false, Reply::Chat(id, text)) => {
+                    let sender = self
+                        .scores
+                        .iter()
+                        .find(|r| r.id == id)
+                        .map(|r| r.name.clone())
+                        .unwrap_or_else(|| format!("Guest P{id}"));
+                    self.log.push(sender, text);
+                }
                 (_, false, Reply::NamedChat(name, text)) => self.log.push(name, text),
                 (_, false, Reply::Notice(line)) => self.log.notice(line),
                 (_, false, Reply::Scores(rows)) => self.scores = rows,

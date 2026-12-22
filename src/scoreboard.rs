@@ -177,7 +177,11 @@ pub(super) fn update(
         t.0 = format!("{} alive  |  {} players", alive, scores.len());
     }
     if let Ok(mut t) = hint.single_mut() {
-        t.0 = "Hold TAB  |  Release to hide".into();
+        t.0 = if link.verified_name().is_some() {
+            "Hold TAB  |  Release to hide".into()
+        } else {
+            "Hold TAB  |  Guest session — join from lobby for your nickname".into()
+        };
     }
     let Ok((table_e, children)) = table_q.single() else {
         return;

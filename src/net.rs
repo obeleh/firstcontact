@@ -218,7 +218,7 @@ fn update_scores<'a>(
                 if bot {
                     format!("Bot {}", u64::MAX - id + 1)
                 } else {
-                    format!("P{id}")
+                    format!("Guest P{id}")
                 }
             });
             scores.push(Score {
@@ -854,7 +854,7 @@ pub(crate) fn serve_with_art(
         let orders: Vec<_> = peers
             .iter_mut()
             .filter_map(|p| {
-                let name = p.name.clone().unwrap_or_else(|| format!("P{}", p.id));
+                let name = p.name.clone().unwrap_or_else(|| format!("Guest P{}", p.id));
                 p.command.take().map(|text| (p.id, p.admin, name, text))
             })
             .collect();
@@ -1262,11 +1262,14 @@ mod prediction {
         pub fn scores(&self) -> &[Score] {
             &self.channel.scores
         }
+        pub fn verified_name(&self) -> Option<&str> {
+            self.channel.name.as_deref()
+        }
         pub fn display_name(&self) -> String {
             self.channel
                 .name
                 .clone()
-                .unwrap_or_else(|| format!("P{}", self.id))
+                .unwrap_or_else(|| format!("Guest P{}", self.id))
         }
         pub fn say(&mut self, text: String) {
             if let Err(e) = self
@@ -1467,6 +1470,36 @@ mod tests {
         assert_eq!((board[0].kills, board[1].deaths), (1, 2));
         update_scores(&mut board, [bot].into_iter());
         assert_eq!(board.len(), 1);
+    }
+    #[test]
+    fn verified_lobby_nicknames_and_guest_labels_flow_through_scoreboard_and_kill_messages() {
+        let mut board = vec![];
+        // Direct connection without a valid lobby ticket is clearly marked as a guest.
+        assert!(update_scores(
+            &mut board,
+            [(1, None, false, true, None), (2, None, false, true, None)].into_iter()
+        ));
+        assert_eq!(board[0].name, "Guest P1");
+        assert_eq!(board[1].name, "Guest P2");
+
+        // Once verified by the server, lobby nicknames replace guest labels on the scoreboard
+        // and in kill messages while unverified connections remain clearly marked as guests.
+        assert!(update_scores(
+            &mut board,
+            [
+                (1, Some("Finch"), false, true, None),
+                (2, Some("Viper"), false, false, Some(1)),
+                (3, None, false, true, None),
+            ]
+            .into_iter()
+        ));
+        assert_eq!(
+            kill_line(&board, 1, 2).as_deref(),
+            Some("Finch killed Viper.")
+        );
+        assert!(board.iter().any(|r| r.id == 1 && r.name == "Finch"));
+        assert!(board.iter().any(|r| r.id == 2 && r.name == "Viper"));
+        assert!(board.iter().any(|r| r.id == 3 && r.name == "Guest P3"));
     }
     #[test]
     fn embassy_respawn_sites_fit_a_standing_player() {
