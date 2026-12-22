@@ -82,6 +82,10 @@ pub struct Input {
     pub movement: Vec2,
     pub yaw: f32,
     pub pitch: f32,
+    #[serde(default)]
+    pub peek: i8,
+    #[serde(default)]
+    pub jump: bool,
     pub duck: bool,
     pub prone: bool,
     pub jog: bool,
@@ -103,7 +107,11 @@ impl Input {
         p.calibration = self.calibration;
         let zoom = if self.aim && p.reload <= 0. { 1. } else { 0. };
         p.ads += (zoom - p.ads).clamp(-DT * 6., DT * 6.);
+        if self.jump && !self.duck && !self.prone {
+            p.try_jump(map);
+        }
         p.walk(map, self.movement, self.duck, DT);
+        p.peek(map, self.peek, DT);
         p.tick(map, self.fire, self.reload, DT)
     }
 }
@@ -122,6 +130,7 @@ pub struct Pose {
     pub feet: Vec3,
     pub height: f32,
     pub yaw: f32,
+    pub lean: f32,
 }
 #[derive(Serialize, Deserialize)]
 struct Snapshot {
@@ -145,7 +154,7 @@ impl Peer {
     fn step(&mut self, map: &Range) -> io::Result<Option<Shot>> {
         self.idle_ticks = self.idle_ticks.saturating_add(1);
         // Coalesce stale movement after a stall. Stop at each trigger or
-        // reload edge so only one action can consume a server tick.
+        // reload or jump edge so only one action can consume a server tick.
         for _ in 0..32 {
             let Some(cmd) = self.wire.receive::<Input>(1024)? else {
                 break;
@@ -153,7 +162,7 @@ impl Peer {
             self.idle_ticks = 0;
             if cmd.seq != self.ack + 1
                 || !cmd.movement.is_finite()
-                || cmd.movement.length_squared() > 2.01
+                || cmd.movement.abs().max_element() > 1.
                 || !cmd.yaw.is_finite()
                 || !cmd.pitch.is_finite()
             {
@@ -161,7 +170,7 @@ impl Peer {
             }
             self.ack = cmd.seq;
             self.held = cmd;
-            if cmd.fire || cmd.reload {
+            if cmd.fire || cmd.reload || cmd.jump {
                 break;
             }
         }
@@ -171,6 +180,7 @@ impl Peer {
         let shot = self.held.apply(&mut self.player, map);
         self.held.fire = false;
         self.held.reload = false;
+        self.held.jump = false;
         Ok(shot)
     }
 }
@@ -222,6 +232,7 @@ pub fn serve(address: &str) -> io::Result<()> {
                 feet: p.player.feet,
                 height: p.player.height,
                 yaw: p.player.yaw,
+                lean: p.player.lean,
             })
             .collect();
         peers.retain_mut(|p| {
@@ -256,10 +267,7 @@ pub fn serve(address: &str) -> io::Result<()> {
                         player,
                         ack: 0,
                         idle_ticks: 0,
-                        held: Input {
-                            calibration: true,
-                            ..default()
-                        },
+                        held: Input::default(),
                     });
                     println!("join {id}");
                 }

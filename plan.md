@@ -1,6 +1,6 @@
 # Operation First Contact
 
-**Stage 2 implemented · Local multiplayer build d194866 · Player feedback pending**
+**Stage 2 implemented · Local multiplayer playtest · Player feedback pending**
 
 Build an original tactical FPS in Rust and Bevy. The first Ghost Recon is the reference for deliberate movement, atmosphere and readable terrain. The first playable should answer one question: **when I aim and fire, can I explain exactly where the shot landed and why?**
 
@@ -12,13 +12,17 @@ First Contact is a noncommercial game. Include noncommercial assets in the short
 
 ## Local playtest
 
-Run `cargo run --locked --offline` from the project root on this Mac. Click once to capture the mouse. WASD moves, hold Q to jog, Z toggles prone, Shift crouches, right mouse aims, left mouse fires, R reloads, C toggles recoil, F inspects collisions and shot data, T resets and Escape releases the mouse. Walk right to reach the wall and doorway.
+**1.2 and 3.3 playtest update** — The HUD shows stance and FPS. Rendering requests unsynchronized presentation, with a 64 Hz simulation. Diagonal walking keeps 3.8 m/s forward speed and adds 2.28 m/s sideways. Revisit the resulting 17% diagonal speed increase after playtesting.
+
+`cargo test --locked --offline` passed 13 tests on Mac. Adding `--no-default-features` passed 11 tests on Linux. A live local server run confirmed forward and diagonal speed, crouch, prone, jump, peek and recoil recovery. Check cloud placement, lean feel and recoil strength in the latest build.
+
+Run `cargo run --locked --offline` from the project root on this Mac. Click once to capture the mouse. WASD moves, hold Shift to jog, hold Q/E to peek left/right, tap Z to lower one stance and Space to raise one stance or jump when fully standing, right mouse aims, left mouse fires, R reloads, C toggles between default recoil and calibration, F inspects collisions and shot data, T resets and Escape releases the mouse. Walk right to reach the wall and doorway.
 
 Build c57fd9c uses Bevy 0.18.0 and Avian 0.5.0. Shots follow a straight ray from the rifle muzzle with a close-cover check. The moving plate travels at 18 m. The 100 m board sits farther left to give hip fire a clear path past the 10 m board. See [asset credits](assets/CREDITS.md) for the woodland models and surface materials.
 
 Seven tests passed with `cargo test --locked --offline`. On Apple M5 Pro with Metal, a temporary scripted run fired from the hip and through the sights, recorded 18 rounds remaining and a centre hit at 10 m, then walked through the range house. Reviewed three in-engine views. Across frames 240–600 after the screenshot captures, 361 debug frame samples measured 16.61 ms median, 21.17 ms p99 and 22.00 ms maximum. Earlier screenshot capture frames included stalls. The script was removed before rebuilding.
 
-Claude reviewed the implementation. Follow-up fixes covered near misses, moving targets, recoil recovery, rotated collision bounds, tree width, distant fog and shadow reach. The rifle, hands and reload remain procedural. Tree collisions approximate the trunks and small decorative rocks have no collision. Physical controls, sound, recoil feel and the final visual direction still need player review.
+Claude reviewed the implementation. Follow-up fixes covered near misses, moving targets, recoil recovery, rotated collision bounds, tree width, distant fog and shadow reach. The rifle, hands and remote soldier use original modular models with procedural animation. Tree collisions approximate the trunks and small decorative rocks have no collision. Physical controls, sound, recoil feel and the final visual direction still need player review.
 
 ## Stage 1 — A local shooting range
 

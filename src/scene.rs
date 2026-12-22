@@ -4,8 +4,7 @@ pub fn color(rgb: u32) -> Color {
 }
 #[derive(Component)]
 pub struct Rifle;
-#[derive(Component)]
-pub struct Magazine;
+
 #[derive(Component)]
 pub struct Flash;
 #[derive(Component)]
@@ -17,8 +16,36 @@ pub fn setup(
     mut materials: ResMut<Assets<StandardMaterial>>,
     map: Res<Range>,
     assets: Res<AssetServer>,
-    mut media: ResMut<Assets<bevy::pbr::ScatteringMedium>>,
 ) {
+    commands.spawn((
+        Fps,
+        Text::new("— FPS"),
+        TextFont {
+            font_size: 17.,
+            ..default()
+        },
+        Node {
+            position_type: PositionType::Absolute,
+            top: px(14),
+            right: px(16),
+            padding: UiRect::axes(px(9), px(5)),
+            ..default()
+        },
+        BackgroundColor(Color::srgba(0.04, 0.06, 0.05, 0.76)),
+    ));
+    commands.spawn((
+        // UV spheres use +Z for the north pole.
+        Transform::from_rotation(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2)),
+        Mesh3d(meshes.add(Sphere::new(700.).mesh().uv(96, 48))),
+        MeshMaterial3d(materials.add(StandardMaterial {
+            base_color_texture: Some(assets.load("sky.jpg")),
+            unlit: true,
+            fog_enabled: false,
+            cull_mode: Some(bevy::render::render_resource::Face::Front),
+            ..default()
+        })),
+        bevy::light::NotShadowCaster,
+    ));
     let cube = meshes.add(Cuboid::default());
     let disc = meshes.add(Cylinder::new(0.5, 1.));
     let foliage = meshes.add(Sphere::new(0.5).mesh().uv(16, 10));
@@ -184,7 +211,6 @@ pub fn setup(
     commands
         .spawn((
             Camera3d::default(),
-            bevy::pbr::Atmosphere::earthlike(media.add(bevy::pbr::ScatteringMedium::default())),
             bevy::camera::Exposure { ev100: 13.6 },
             Transform::default(),
             DistanceFog {
@@ -199,110 +225,12 @@ pub fn setup(
         .with_children(|cam| {
             cam.spawn((Rifle, Transform::default(), Visibility::default()))
                 .with_children(|gun| {
-                    for (x, y, z, w, h, l, c) in [
-                        (0., -0.085, -0.39, 0.085, 0.1, 0.33, 0x252928),
-                        (0., -0.075, -0.65, 0.044, 0.045, 0.26, 0x333532),
-                        (0., -0.08, -0.54, 0.09, 0.085, 0.2, 0x56533e),
-                        (0., -0.026, -0.65, 0.006, 0.047, 0.007, 0x141614),
-                        (-0.024, -0.02, -0.35, 0.008, 0.05, 0.03, 0x161816),
-                        (0.024, -0.02, -0.35, 0.008, 0.05, 0.03, 0x161816),
-                    ] {
-                        gun.spawn(part(&cube, at(vec3(x, y, z), vec3(w, h, l)), c));
-                    }
-                    gun.spawn((
-                        Magazine,
-                        part(
-                            &cube,
-                            at(vec3(0., -0.16, -0.39), vec3(0.065, 0.16, 0.09)),
-                            0x232423,
-                        ),
-                    ));
+                    kit::view(gun, &assets);
                     gun.spawn((
                         Flash,
                         Visibility::Hidden,
                         part(&foliage, at(MUZZLE, vec3(0.09, 0.09, 0.18)), 0xffaa43),
                     ));
-                    // Receiver, sight drum and front barrel sleeve.
-                    for (center, size, rotation, paint) in [
-                        (
-                            vec3(0., -0.064, -0.36),
-                            vec3(0.081, 0.29, 0.081),
-                            Quat::from_rotation_x(std::f32::consts::FRAC_PI_2),
-                            0x333532,
-                        ),
-                        (
-                            vec3(0., -0.032, -0.35),
-                            vec3(0.043, 0.086, 0.043),
-                            Quat::from_rotation_z(std::f32::consts::FRAC_PI_2),
-                            0x333532,
-                        ),
-                        (
-                            vec3(0., -0.075, -0.75),
-                            vec3(0.049, 0.06, 0.049),
-                            Quat::from_rotation_x(std::f32::consts::FRAC_PI_2),
-                            0x252928,
-                        ),
-                    ] {
-                        gun.spawn(part(&disc, at(center, size).with_rotation(rotation), paint));
-                    }
-                    for z in [-0.28, -0.38, -0.45] {
-                        gun.spawn(part(
-                            &disc,
-                            at(vec3(-0.044, -0.078, z), vec3(0.014, 0.012, 0.014))
-                                .with_rotation(Quat::from_rotation_z(std::f32::consts::FRAC_PI_2)),
-                            0x464845,
-                        ));
-                    }
-                    for i in 0..21 {
-                        gun.spawn(part(
-                            &cube,
-                            at(
-                                vec3(0., -0.032, -0.28 - i as f32 * 0.014),
-                                vec3(0.058, 0.009, 0.007),
-                            ),
-                            0x464845,
-                        ));
-                    }
-                    for i in 0..8 {
-                        gun.spawn(part(
-                            &disc,
-                            at(
-                                vec3(0., -0.075, -0.46 - i as f32 * 0.022),
-                                vec3(0.114, 0.012, 0.114),
-                            )
-                            .with_rotation(Quat::from_rotation_x(std::f32::consts::FRAC_PI_2)),
-                            0x30342f,
-                        ));
-                    }
-                    for side in [-1., 1.] {
-                        let reach = if side < 0. { -0.54 } else { -0.24 };
-                        gun.spawn(part(
-                            &foliage,
-                            at(
-                                vec3(side * 0.13, -0.205, reach + 0.105),
-                                vec3(0.115, 0.145, 0.34),
-                            )
-                            .with_rotation(
-                                Quat::from_rotation_y(side * 0.56) * Quat::from_rotation_x(0.65),
-                            ),
-                            0x474d35,
-                        ));
-                        gun.spawn(part(
-                            &foliage,
-                            at(vec3(side * 0.05, -0.114, reach), vec3(0.098, 0.114, 0.17)),
-                            0x453f33,
-                        ));
-                        for i in 0..4 {
-                            gun.spawn(part(
-                                &foliage,
-                                at(
-                                    vec3(side * 0.042, -0.084, reach - 0.057 + i as f32 * 0.032),
-                                    vec3(0.061, 0.089, 0.032),
-                                ),
-                                0x635842,
-                            ));
-                        }
-                    }
                 });
         });
     commands.spawn((
@@ -349,4 +277,22 @@ pub fn setup(
             ..default()
         },
     ));
+}
+
+#[derive(Component)]
+pub struct Fps;
+
+pub fn fps(
+    time: Res<Time<Real>>,
+    mut label: Single<&mut Text, With<Fps>>,
+    mut elapsed: Local<f32>,
+    mut frames: Local<u32>,
+) {
+    *elapsed += time.delta_secs();
+    *frames += 1;
+    if *elapsed >= 0.5 {
+        label.0 = format!("{:.0} FPS", *frames as f32 / *elapsed);
+        *elapsed = 0.;
+        *frames = 0;
+    }
 }

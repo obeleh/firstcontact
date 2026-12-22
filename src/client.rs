@@ -1,3 +1,5 @@
+#[path = "kit.rs"]
+mod kit;
 use crate::{net, sim};
 #[path = "scene.rs"]
 mod scene;
@@ -9,11 +11,29 @@ use bevy::{
 use sim::*;
 #[derive(Component)]
 struct Hud;
+#[derive(Default, Clone, Copy, PartialEq, Debug)]
+enum Stance {
+    #[default]
+    Standing,
+    Crouched,
+    Prone,
+}
+impl Stance {
+    fn step(self, down: bool) -> Self {
+        match (self, down) {
+            (Self::Standing, true) | (Self::Prone, false) => Self::Crouched,
+            (_, true) => Self::Prone,
+            (_, false) => Self::Standing,
+        }
+    }
+}
 #[derive(Resource, Default)]
 struct Controls {
     active: bool,
     movement: Vec2,
-    duck: bool,
+    stance: Stance,
+    peek: i8,
+    jump: bool,
     aim: bool,
     fire: bool,
     reload: bool,
@@ -75,6 +95,7 @@ pub fn run(link: Option<net::Client>) {
                 })
                 .set(WindowPlugin {
                     primary_window: Some(Window {
+                        present_mode: bevy::window::PresentMode::AutoNoVsync,
                         title: "First Contact — Range".into(),
                         ..default()
                     }),
@@ -84,7 +105,7 @@ pub fn run(link: Option<net::Client>) {
         .add_systems(Startup, scene::setup)
         .add_systems(PreUpdate, input.after(bevy::input::InputSystems))
         .add_systems(FixedUpdate, simulate)
-        .add_systems(Update, (display, animate, remotes))
+        .add_systems(Update, (display, kit::animate, kit::remotes, scene::fps))
         .run();
 }
 fn input(
@@ -113,9 +134,11 @@ fn input(
         c.active = false;
         c.fire = false;
         c.reload = false;
+        c.jump = false;
         c.aim = false;
         c.movement = Vec2::ZERO;
-        c.duck = false;
+        c.peek = 0;
+
         p.jog = false;
         return;
     }
@@ -143,17 +166,19 @@ fn input(
     if keys.just_pressed(KeyF) {
         c.debug = !c.debug;
     }
-    if keys.just_pressed(KeyZ) {
-        p.prone = !p.prone;
+    if keys.just_pressed(KeyZ) != keys.just_pressed(Space) {
+        let down = keys.just_pressed(KeyZ);
+        c.jump = !down && c.stance == Stance::Standing && p.height >= 1.75;
+        c.stance = c.stance.step(down);
     }
-    p.jog = keys.pressed(KeyQ);
+    p.jog = keys.pressed(ShiftLeft) || keys.pressed(ShiftRight);
+    c.peek = keys.pressed(KeyE) as i8 - keys.pressed(KeyQ) as i8;
     c.aim = mouse.pressed(MouseButton::Right);
     let scale = if c.aim { 0.0007 } else { 0.002 };
     p.yaw -= motion.delta.x * scale;
     p.pitch = (p.pitch - motion.delta.y * scale).clamp(-1.47, 1.47);
     let down = |k| keys.pressed(k) as u8 as f32;
     c.movement = vec2(down(KeyD) - down(KeyA), down(KeyS) - down(KeyW));
-    c.duck = keys.pressed(ControlLeft) || keys.pressed(ShiftLeft);
     c.fire |= mouse.just_pressed(MouseButton::Left);
     c.reload |= keys.just_pressed(KeyR);
 }
@@ -171,11 +196,13 @@ fn simulate(
     }
     let input = net::Input {
         seq: 0,
-        movement: c.movement.normalize_or_zero(),
+        movement: c.movement,
         yaw: p.yaw,
         pitch: p.pitch,
-        duck: c.duck,
-        prone: p.prone,
+        peek: c.peek,
+        jump: c.jump,
+        duck: c.stance == Stance::Crouched,
+        prone: c.stance == Stance::Prone,
         jog: p.jog,
         aim: c.aim,
         fire: c.fire,
@@ -262,6 +289,7 @@ fn simulate(
     }
     c.fire = false;
     c.reload = false;
+    c.jump = false;
 }
 fn display(
     link: Option<Res<net::Client>>,
@@ -281,8 +309,8 @@ fn display(
         lens.near = 0.025;
     }
     let reload = (std::f32::consts::PI * p.reload.max(0.) / 1.5).sin();
-    rifle.translation = p.weapon_offset();
-    rifle.rotation = Quat::from_euler(EulerRot::XYZ, -0.5 * reload, 0., 0.6 * reload);
+    rifle.translation = p.weapon_offset() + vec3(-0.09, 0.015, -0.13) * reload;
+    rifle.rotation = Quat::from_euler(EulerRot::XYZ, 0.16 * reload, -0.07 * reload, 0.72 * reload);
     let offset = p.rot() * p.barrel();
     if let Some(h) = map.ray(p.eye(), offset.normalize(), offset.length() + 0.04) {
         rifle.translation.z += (offset.length() - p.eye().distance(h.point) + 0.04).max(0.);
@@ -303,13 +331,20 @@ fn display(
         Some(h) => format!("{}  {:.2} m", h.name, s.eye.distance(h.point)),
         None => "miss".into(),
     });
+    let stance = if p.height < 1. {
+        "PRONE"
+    } else if p.height < 1.6 {
+        "CROUCH"
+    } else {
+        "STAND"
+    };
     let help = if c.active {
-        "WASD move   Q jog   Shift crouch   Z prone   RMB sights   LMB fire   R reload   C recoil   F inspect   T reset   Esc release"
+        "WASD move   Shift jog   Q/E peek   Z down   Space up/jump   RMB sights   LMB fire   R reload   C recoil   F inspect   T reset   Esc release"
     } else {
         "Click to enter the range"
     };
     hud.0 = format!(
-        "  {mode}     {state}   {:02} / 20     {result}     {:.1} ms  \n  {help}  ",
+        "  {mode}   {stance}   {state}   {:02} / 20     {result}     {:.1} ms  \n  {help}  ",
         p.ammo,
         time.delta_secs() * 1000.
     );
@@ -379,87 +414,25 @@ fn display(
     }
 }
 
-fn animate(
-    p: Res<Player>,
-    mut mag: Single<&mut Transform, With<scene::Magazine>>,
-    mut flash: Single<&mut Visibility, With<scene::Flash>>,
-) {
-    let t = (1. - p.reload / 1.5).clamp(0., 1.);
-    let down = (std::f32::consts::PI * t).sin().powi(3);
-    mag.translation.y = -0.16 - down * 0.24;
-    mag.rotation = Quat::from_rotation_x(-down * 0.32);
-    **flash = if p.flash > 0.034 {
-        Visibility::Visible
-    } else {
-        Visibility::Hidden
-    };
-}
-
-#[derive(Component)]
-struct Remote(u64);
-
-fn remotes(
-    link: Option<Res<net::Client>>,
-    mut commands: Commands,
-    mut existing: Query<(Entity, &Remote, &mut Transform)>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-    time: Res<Time>,
-) {
-    let Some(link) = link else { return };
-    let blend = 1. - (-time.delta_secs() * 20.).exp();
-    for (entity, id, mut transform) in &mut existing {
-        if let Some(pose) = link.others.iter().find(|p| p.id == id.0) {
-            transform.translation = transform.translation.lerp(pose.feet, blend);
-            transform.rotation = transform
-                .rotation
-                .slerp(Quat::from_rotation_y(pose.yaw), blend);
-            transform.scale.y += (pose.height / 1.75 - transform.scale.y) * blend;
-        } else {
-            commands.entity(entity).despawn();
-        }
-    }
-    for pose in &link.others {
-        if existing.iter().any(|(_, id, _)| id.0 == pose.id) {
-            continue;
-        }
-        let uniform = materials.add(scene::color(0x485039));
-        let dark = materials.add(scene::color(0x292c26));
-        commands
-            .spawn((
-                Remote(pose.id),
-                Transform::from_translation(pose.feet).with_scale(vec3(1., pose.height / 1.75, 1.)),
-                Visibility::default(),
-            ))
-            .with_children(|body| {
-                for x in [-0.13, 0.13] {
-                    body.spawn((
-                        Mesh3d(meshes.add(Capsule3d::new(0.11, 0.61))),
-                        MeshMaterial3d(dark.clone()),
-                        Transform::from_xyz(x, 0.42, 0.),
-                    ));
-                }
-                body.spawn((
-                    Mesh3d(meshes.add(Capsule3d::new(0.25, 0.36))),
-                    MeshMaterial3d(uniform.clone()),
-                    Transform::from_xyz(0., 1.1, 0.),
-                ));
-                body.spawn((
-                    Mesh3d(meshes.add(Sphere::new(0.16))),
-                    MeshMaterial3d(uniform),
-                    Transform::from_xyz(0., 1.59, 0.),
-                ));
-                body.spawn((
-                    Mesh3d(meshes.add(Cuboid::new(0.09, 0.12, 0.82))),
-                    MeshMaterial3d(dark),
-                    Transform::from_xyz(0.2, 1.31, -0.36),
-                ));
-            });
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn stance_steps_stop_at_each_end() {
+        use super::Stance::*;
+        let mut stance = Standing;
+        for (down, expected) in [
+            (true, Crouched),
+            (true, Prone),
+            (true, Prone),
+            (false, Crouched),
+            (false, Standing),
+            (false, Standing),
+        ] {
+            stance = stance.step(down);
+            assert_eq!(stance, expected);
+        }
+    }
+
     use super::*;
     #[test]
     fn delayed_plate_mark_tracks_the_original_contact() {

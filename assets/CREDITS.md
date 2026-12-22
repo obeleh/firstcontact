@@ -12,3 +12,8 @@ Additional Poly Haven assets under the same CC0 terms (use, modification and red
 - [Red Brick 03](https://polyhaven.com/a/red_brick_03) — Rob Tuytel
 - [Weathered Brown Planks](https://polyhaven.com/a/weathered_brown_planks) — Dimitrios Savva and Rico Cilliers
 - [Shrub 01](https://polyhaven.com/a/shrub_01) — Rico Cilliers
+
+
+## Original First Contact assets
+
+The modular rifle, magazine, gloves, sleeves and soldier parts in `kit/` and procedural cloud texture `sky.jpg` were generated for this project without third-party source art.

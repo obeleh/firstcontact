@@ -346,6 +346,7 @@ pub struct Player {
     pub jog: bool,
     pub speed: Vec3,
     pub ads: f32,
+    pub lean: f32,
     pub kick: f32,
     pub velocity: f32,
     pub ammo: u8,
@@ -368,12 +369,13 @@ impl Default for Player {
             jog: false,
             speed: Vec3::ZERO,
             ads: 0.,
+            lean: 0.,
             kick: 0.,
             velocity: 0.,
             ammo: 20,
             reload: 0.,
             recoil: 0.,
-            calibration: true,
+            calibration: false,
             last: None,
             steps: 0.,
             flash: 0.,
@@ -381,12 +383,30 @@ impl Default for Player {
     }
 }
 impl Player {
-    pub fn eye(&self) -> Vec3 {
+    fn upright_eye(&self) -> Vec3 {
         self.feet + Vec3::Y * (self.height - 0.2)
+    }
+    pub fn eye(&self) -> Vec3 {
+        self.upright_eye() + Quat::from_rotation_y(self.yaw) * Vec3::X * self.lean
+    }
+    pub fn peek(&mut self, map: &Range, direction: i8, dt: f32) {
+        let target = direction.signum() as f32 * 0.32;
+        self.lean += (target - self.lean).clamp(-2. * dt, 2. * dt);
+        if self.lean.abs() < 0.0001 {
+            self.lean = 0.;
+            return;
+        }
+        let origin = self.upright_eye();
+        let side = Quat::from_rotation_y(self.yaw) * Vec3::X * self.lean.signum();
+        // Keep the near plane clear even when turning or walking mid-peek.
+        if let Some(hit) = map.ray(origin, side, self.lean.abs() + 0.08) {
+            self.lean = self.lean.signum() * (hit.point.distance(origin) - 0.08).max(0.);
+        }
     }
     pub fn rot(&self) -> Quat {
         Quat::from_rotation_y(self.yaw + self.kick)
             * Quat::from_rotation_x(self.pitch + self.recoil)
+            * Quat::from_rotation_z(-0.55 * self.lean)
     }
     pub fn weapon_offset(&self) -> Vec3 {
         vec3(0.13, -0.085, 0.) * (1. - self.ads) + Vec3::Z * self.flash
@@ -394,6 +414,17 @@ impl Player {
     pub fn barrel(&self) -> Vec3 {
         self.weapon_offset() + MUZZLE
     }
+    pub fn try_jump(&mut self, map: &Range) {
+        if self.height >= 1.75
+            && self.velocity == 0.
+            && map
+                .ray(self.feet + Vec3::Y * 0.05, Vec3::NEG_Y, 0.08)
+                .is_some_and(|hit| hit.normal.y > 0.75)
+        {
+            self.velocity = 3.4;
+        }
+    }
+
     pub fn walk(&mut self, map: &Range, movement: Vec2, duck: bool, dt: f32) {
         let before = self.feet;
         let desired = if self.prone {
@@ -417,9 +448,20 @@ impl Player {
         } else {
             3.8
         };
-        let wish =
-            Quat::from_rotation_y(self.yaw) * movement.normalize_or_zero().extend(0.).xzy() * pace;
-        self.speed = self.speed.move_towards(wish, dt * 24.);
+        // A strafe changes lateral velocity independently of forward drive.
+        // Reduce lateral travel while advancing to limit the diagonal bonus.
+        let facing = Quat::from_rotation_y(self.yaw);
+        let local = facing.inverse() * self.speed;
+        let lateral = movement.x * (1. - 0.4 * movement.y.abs());
+        let approach = |current: f32, target: f32| {
+            current + (target * pace - current).clamp(-24. * dt, 24. * dt)
+        };
+        self.speed = facing
+            * vec3(
+                approach(local.x, lateral),
+                0.,
+                approach(local.z, movement.y),
+            );
         let delta = self.speed * dt;
         for step in [Vec3::X * delta.x, Vec3::Z * delta.z] {
             if step == Vec3::ZERO {
@@ -462,7 +504,7 @@ impl Player {
             self.feet.y = ground;
             self.velocity = 0.;
         }
-        if self.feet.y < previous_y && map.overlaps(self.feet + clearance, self.height) {
+        if self.feet.y != previous_y && map.overlaps(self.feet + clearance, self.height) {
             self.feet.y = previous_y;
             self.velocity = 0.;
         }
@@ -627,6 +669,59 @@ mod tests {
             p.walk(&map, Vec2::ZERO, false, 1. / 64.);
         }
         assert!(p.height < 0.9);
+    }
+    #[test]
+    fn peek_respects_cover_and_shifts_shot_origin() {
+        let map = Range::layout();
+        let mut p = Player::default();
+        p.peek(&map, -1, 0.2);
+        let shot = p.tick(&map, true, false, 1. / 64.).unwrap();
+        assert_eq!(shot.eye.x, -0.32);
+        assert!(p.recoil > 0.);
+        p.peek(&map, 0, 0.2);
+        assert_eq!(p.lean, 0.);
+        p.height = 1.25;
+        p.feet = vec3(5.7, 0., -4.);
+        p.peek(&map, 1, 0.2);
+        assert!((5.9..5.93).contains(&p.eye().x));
+    }
+    #[test]
+    fn jump_requires_standing_and_landing() {
+        let map = Range::layout();
+        let mut p = Player::default();
+        p.height = 1.25;
+        p.try_jump(&map);
+        assert_eq!(p.velocity, 0.);
+        p.height = 1.75;
+        p.try_jump(&map);
+        for _ in 0..20 {
+            p.walk(&map, Vec2::ZERO, false, 1. / 64.);
+        }
+        assert!(p.feet.y > 0.5);
+        let speed = p.velocity;
+        p.try_jump(&map);
+        assert_eq!(speed, p.velocity);
+        for _ in 0..35 {
+            p.walk(&map, Vec2::ZERO, false, 1. / 64.);
+        }
+        assert!(p.feet.y.abs() < 0.01);
+        p.try_jump(&map);
+        assert!(p.velocity > 0.);
+    }
+    #[test]
+    fn strafing_keeps_forward_speed() {
+        let map = Range::layout();
+        for side in [-1., 1.] {
+            let mut p = Player::default();
+            for _ in 0..32 {
+                p.walk(&map, Vec2::NEG_Y, false, 1. / 64.);
+            }
+            for _ in 0..32 {
+                p.walk(&map, vec2(side, -1.), false, 1. / 64.);
+                assert!((p.speed.z + 3.8).abs() < 0.001);
+            }
+            assert!((p.speed.x - side * 2.28).abs() < 0.001);
+        }
     }
     #[test]
     fn movement() {
