@@ -11,6 +11,7 @@
 use crate::sim::Range;
 use bevy::prelude::*;
 
+#[cfg(test)]
 pub const SIDE_ENTRIES: [(f32, f32); 2] = [(-1., -27.5), (1., -23.8)];
 
 /// Default-yaw player spawns face −Z (north). Each spawn sits in a
@@ -62,6 +63,7 @@ mod baseline_colors {
     pub(super) const CAR_CHARCOAL: u32 = 0x24282a; // sedan body (keyed to metal palette)
     pub(super) const MUNI_GREEN: u32 = 0x3a4a30; // municipal paint (phone booth, benches)
 }
+#[cfg(test)]
 fn side_fences() -> impl Iterator<Item = (f32, f32, f32)> {
     SIDE_ENTRIES.into_iter().flat_map(|(side, z)| {
         [(-45., z - 1.3), (z + 1.3, -10.)].map(|(a, b)| (side * 20., (a + b) * 0.5, b - a))
@@ -153,12 +155,12 @@ fn district(map: &mut Range) {
             );
             map.1.push((
                 "fir",
-                Transform::from_xyz(x(offset), 0.92, z).with_scale(Vec3::splat(0.85)),
+                Transform::from_xyz(x(offset), 0.74, z).with_scale(Vec3::splat(0.85)),
             ));
-            for dx in [-1., 1.] {
+            for dz in [-0.65, 0.65] {
                 map.1.push((
                     "shrub",
-                    Transform::from_xyz(x(offset) + dx, 1.1, z).with_scale(Vec3::splat(0.7)),
+                    planter_shrub(vec3(x(offset), 0.92, z + dz), 0.7, 0.),
                 ));
             }
         }
@@ -413,7 +415,7 @@ pub fn layout() -> Range {
     );
 
     // =========================================================
-    //  Compound perimeter — stone base + iron fence (decorative)
+    //  Compound perimeter — stone base + iron fence
     // =========================================================
     // South wall with a central 4 m vehicle/pedestrian gate.
     map.block(
@@ -444,6 +446,31 @@ pub fn layout() -> Range {
         vec3(17.0, 1.2, 0.4),
         STONE_W,
     );
+    // Use individual metal solids so shots can hit the iron and pass
+    // through the gaps between pickets.
+    let fence_lengths = [
+        (-12.0, -10.0, 16.0, true),
+        (12.0, -10.0, 16.0, true),
+        (-11.5, -45.0, 17.0, true),
+        (11.5, -45.0, 17.0, true),
+    ];
+    for (cx, cz, len, axis_x) in fence_lengths
+        .into_iter()
+        .chain(side_fences().map(|(x, z, l)| (x, z, l, false)))
+    {
+        let (sx, sz) = if axis_x { (len, 0.08) } else { (0.08, len) };
+        map.block("metal", vec3(cx, 1.98, cz), vec3(sx, 0.08, sz), METAL);
+        let count = (len / 0.4) as i32;
+        for i in 0..count {
+            let offset = ((i as f32 + 0.5) / count as f32 - 0.5) * len;
+            let (x, z) = if axis_x {
+                (cx + offset, cz)
+            } else {
+                (cx, cz + offset)
+            };
+            map.block("metal", vec3(x, 1.58, z), vec3(0.045, 0.8, 0.045), METAL);
+        }
+    }
     // Four tall corner piers (raise the silhouette to 2 m).
     for (cx, cz) in [(-20.0, -10.0), (-20.0, -45.0), (20.0, -10.0), (20.0, -45.0)] {
         map.block("stone", vec3(cx, 1.1, cz), vec3(0.7, 2.2, 0.7), STONE);
@@ -527,6 +554,13 @@ pub fn layout() -> Range {
         vec3(-5.6, 2.25, -48.0),
         vec3(3.6, 0.15, 3.0),
         COPPER,
+    );
+    // Generator cabinet at the back, leaving the open side clear.
+    map.block(
+        "metal",
+        vec3(-5.6, 0.64, -48.55),
+        vec3(1.7, 1.28, 1.1),
+        MUNI_GREEN,
     );
     // Dumpster against the west service wall.
     map.block(
@@ -718,6 +752,11 @@ pub fn layout() -> Range {
     map.block("brick", vec3(21.0, 1.9, 28.0), vec3(18.0, 3.8, 0.4), BRICK);
     map.block("brick", vec3(12.0, 1.9, 20.0), vec3(0.4, 3.8, 16.0), BRICK);
     map.block("brick", vec3(30.0, 1.9, 20.0), vec3(0.4, 3.8, 16.0), BRICK);
+    // Corner-shop fixtures leave the approach from x = 19–24 open.
+    map.block("wood", vec3(16., 0.53, 16.), vec3(4., 1.06, 1.2), WOOD_D);
+    for x in [16., 21., 26.] {
+        map.block("wood", vec3(x, 0.9, 27.1), vec3(3.2, 1.8, 0.8), WOOD);
+    }
     // Shop front with awning-covered doorway at x=22.
     map.block("brick", vec3(16.5, 1.2, 12.0), vec3(5.0, 2.4, 0.4), PLASTER);
     map.block("brick", vec3(26.5, 1.2, 12.0), vec3(5.0, 2.4, 0.4), PLASTER);
@@ -976,7 +1015,7 @@ pub fn layout() -> Range {
     ] {
         map.1.push((
             "fir",
-            Transform::from_xyz(cx, 0.6, cz)
+            Transform::from_xyz(cx, 0.48, cz)
                 .with_scale(Vec3::splat(0.58))
                 .with_rotation(Quat::from_rotation_y(rng() * 6.28)),
         ));
@@ -997,9 +1036,11 @@ pub fn layout() -> Range {
             let a = k as f32 * (std::f32::consts::TAU / 6.0);
             map.1.push((
                 "shrub",
-                Transform::from_xyz(cx + a.cos() * 1.1, 0.6, cz + a.sin() * 0.65)
-                    .with_scale(Vec3::splat(1.2 + rng() * 0.3))
-                    .with_rotation(Quat::from_rotation_y(a)),
+                planter_shrub(
+                    vec3(cx + a.cos() * 1.1, 0.6, cz + a.sin() * 0.65),
+                    0.22 + rng() * 0.04,
+                    a,
+                ),
             ));
         }
     }
@@ -1013,15 +1054,13 @@ pub fn layout() -> Range {
         (26.0, -6.5),
     ] {
         for _ in 0..4 {
-            let dx = (rng() - 0.5) * 1.1;
-            let dz = (rng() - 0.5) * 1.1;
-            let scale = 0.38 + rng() * 0.15;
+            let dx = (rng() - 0.5) * 0.7;
+            let dz = (rng() - 0.5) * 0.7;
+            let scale = 0.26 + rng() * 0.08;
             let yaw = rng() * 6.28;
             map.1.push((
                 "shrub",
-                Transform::from_xyz(cx + dx, 0.6, cz + dz)
-                    .with_scale(Vec3::splat(scale))
-                    .with_rotation(Quat::from_rotation_y(yaw)),
+                planter_shrub(vec3(cx + dx, 0.66, cz + dz), scale, yaw),
             ));
         }
     }
@@ -1091,6 +1130,26 @@ pub fn layout() -> Range {
         map.block("trunk", root + Vec3::Y * 3., vec3(0.22, 6., 0.22), WOOD);
     }
     map
+}
+
+#[test]
+fn compound_fence_stops_shots_on_iron_but_leaves_gaps() {
+    let map = layout();
+    for (x, y) in [(-12.2, 1.58), (-12., 1.98)] {
+        let hit = map.ray(vec3(x, y, -9.), Vec3::NEG_Z, 2.).unwrap();
+        assert_eq!(hit.name, "metal");
+        assert!((hit.point.z + 10.).abs() <= 0.05);
+    }
+    assert!(map.ray(vec3(-12., 1.58, -9.), Vec3::NEG_Z, 2.).is_none());
+}
+
+// The shrub asset is a strip spanning x = -2.45 to 0.13 m from its origin.
+#[cfg(test)]
+fn planter_shrub(center: Vec3, scale: f32, yaw: f32) -> Transform {
+    let rotation = Quat::from_rotation_y(yaw);
+    Transform::from_translation(center + rotation * (Vec3::X * (1.16 * scale)))
+        .with_scale(Vec3::splat(scale))
+        .with_rotation(rotation)
 }
 
 // =============================================================
@@ -1391,50 +1450,6 @@ pub fn decorate(
         );
     }
 
-    // =========================================================
-    //  Compound iron fence running along the perimeter wall tops
-    // =========================================================
-    // Railing top bar and pickets. Batched across many spawns.
-    let fence_lengths = [
-        // (centre-x, z, length, axis_is_x)
-        (-12.0, -10.0, 16.0, true),
-        (12.0, -10.0, 16.0, true),
-        (-11.5, -45.0, 17.0, true),
-        (11.5, -45.0, 17.0, true),
-    ];
-    for (cx, cz, len, axis_x) in fence_lengths
-        .into_iter()
-        .chain(side_fences().map(|(x, z, l)| (x, z, l, false)))
-    {
-        // Top rail.
-        let (sx, sz) = if axis_x { (len, 0.08) } else { (0.08, len) };
-        spawn(
-            commands,
-            &cube,
-            &iron,
-            vec3(cx, 1.98, cz),
-            vec3(sx, 0.08, sz),
-            Quat::IDENTITY,
-        );
-        // Pickets every 0.4 m.
-        let count = (len / 0.4) as i32;
-        for i in 0..count {
-            let t = (i as f32 + 0.5) / count as f32 - 0.5;
-            let (px, pz) = if axis_x {
-                (cx + t * len, cz)
-            } else {
-                (cx, cz + t * len)
-            };
-            spawn(
-                commands,
-                &cube,
-                &iron,
-                vec3(px, 1.58, pz),
-                vec3(0.045, 0.8, 0.045),
-                Quat::IDENTITY,
-            );
-        }
-    }
     // Decorative finials on the four corner piers.
     for (cx, cz) in [(-20.0, -10.0), (-20.0, -45.0), (20.0, -10.0), (20.0, -45.0)] {
         spawn(
@@ -1754,14 +1769,15 @@ pub fn decorate(
         Quat::IDENTITY,
     );
 
-    // Café terrace chairs (small boxes, decorative).
+    // Terrace chairs sit at the ends of the tables. The narrow gaps
+    // towards the wall and terrace edge do not have room for seats.
     for cx in [-18.0, -14.0, -10.0] {
-        for (ox, oz) in [(0.5, 0.0), (-0.5, 0.0), (0.0, 0.5), (0.0, -0.5)] {
+        for side in [-1.0, 1.0] {
             spawn(
                 commands,
                 &cube,
                 &warm_wood,
-                vec3(cx + ox, 0.75, 11.6 + oz),
+                vec3(cx + side * 0.75, 0.46, 11.6),
                 vec3(0.4, 0.06, 0.4),
                 Quat::IDENTITY,
             );
@@ -1769,8 +1785,8 @@ pub fn decorate(
                 commands,
                 &cube,
                 &warm_wood,
-                vec3(cx + ox, 0.95, 11.6 + oz - 0.2),
-                vec3(0.4, 0.4, 0.06),
+                vec3(cx + side * 0.92, 0.65, 11.6),
+                vec3(0.06, 0.4, 0.4),
                 Quat::IDENTITY,
             );
         }
@@ -1797,17 +1813,61 @@ pub fn decorate(
         Quat::IDENTITY,
     );
 
+    // Corner-shop checkout and packaged goods. The layout defines the
+    // counter and shelf bodies so their visible cover has collision.
+    spawn(
+        commands,
+        &cube,
+        &dark_wood,
+        vec3(16., 1.1, 16.),
+        vec3(4.08, 0.08, 1.28),
+        Quat::IDENTITY,
+    );
+    spawn(
+        commands,
+        &cube,
+        &iron,
+        vec3(16.9, 1.27, 16.),
+        vec3(0.52, 0.26, 0.38),
+        Quat::from_rotation_x(-0.15),
+    );
+    let packages = [&paper_cream, &awning_red, &awning_yellow, &shutter_green];
+    for (shelf, x) in [16., 21., 26.].into_iter().enumerate() {
+        for row in 0..3 {
+            let y = 0.35 + row as f32 * 0.54;
+            spawn(
+                commands,
+                &cube,
+                &dark_wood,
+                vec3(x, y, 26.63),
+                vec3(3.2, 0.05, 0.16),
+                Quat::IDENTITY,
+            );
+            for item in 0..6 {
+                let height = 0.18 + ((item + row) % 3) as f32 * 0.07;
+                spawn(
+                    commands,
+                    &cube,
+                    packages[(shelf + row + item) % packages.len()],
+                    vec3(x - 1.25 + item as f32 * 0.5, y + 0.025 + height / 2., 26.61),
+                    vec3(0.27, height, 0.18),
+                    Quat::IDENTITY,
+                );
+            }
+        }
+    }
+
     // =========================================================
     //  Vehicle details (wheels, grilles, mirrors)
     // =========================================================
     let vehicles = [
-        // (origin-x, y, z, half-length, is_truck)
-        (-14.0_f32, 0.0_f32, 3.4_f32, 2.15_f32, false),
-        (6.0_f32, 0.0_f32, 3.2_f32, 2.05_f32, false),
-        (23.0_f32, 0.0_f32, 3.4_f32, 0.95_f32, false),
-        (-30.0_f32, 0.0_f32, 4.0_f32, 5.0_f32, true),
+        // (origin-x, z, half-length, half-width, is_bus)
+        (-14.0_f32, 3.4_f32, 2.15_f32, 0.85_f32, false),
+        (6.0_f32, 3.2_f32, 2.05_f32, 0.85_f32, false),
+        (23.0_f32, 3.4_f32, 0.95_f32, 1.0_f32, false),
+        (-30.0_f32, 4.0_f32, 5.0_f32, 1.2_f32, true),
     ];
-    for (ox, _oy, oz, half, is_bus) in vehicles {
+    for (ox, oz, half, half_width, is_bus) in vehicles {
         let wheel_y = 0.35;
         let axle_set = if is_bus { 3 } else { 2 };
         for a in 0..axle_set {
@@ -1821,17 +1881,17 @@ pub fn decorate(
                     commands,
                     &cyl,
                     &iron,
-                    vec3(ox + t, wheel_y, oz + sign * 0.85),
+                    vec3(ox + t, wheel_y, oz + sign * half_width),
                     vec3(0.7, 0.3, 0.7),
-                    Quat::from_rotation_z(FRAC_PI_2),
+                    Quat::from_rotation_x(FRAC_PI_2),
                 );
                 spawn(
                     commands,
                     &cyl,
                     &brass,
-                    vec3(ox + t, wheel_y, oz + sign * 0.87),
+                    vec3(ox + t, wheel_y, oz + sign * (half_width + 0.15)),
                     vec3(0.3, 0.1, 0.3),
-                    Quat::from_rotation_z(FRAC_PI_2),
+                    Quat::from_rotation_x(FRAC_PI_2),
                 );
             }
         }
@@ -1859,14 +1919,96 @@ pub fn decorate(
         }
         // Side mirrors.
         for sign in [-1.0_f32, 1.0] {
+            let mirror_x = ox + half * 0.6;
             spawn(
                 commands,
                 &cube,
                 &iron,
-                vec3(ox + half * 0.6, 1.1, oz + sign * 0.95),
+                vec3(mirror_x, 1.1, oz + sign * (half_width + 0.065)),
+                vec3(0.06, 0.04, 0.15),
+                Quat::IDENTITY,
+            );
+            spawn(
+                commands,
+                &cube,
+                &iron,
+                vec3(mirror_x, 1.1, oz + sign * (half_width + 0.16)),
                 vec3(0.18, 0.1, 0.1),
                 Quat::IDENTITY,
             );
+        }
+    }
+    // Sedan and taxi trim follows the existing body and glass dimensions.
+    let sedan_paint = mat(materials, 0x303438, 0.38, 0.32);
+    let taxi_paint = mat(materials, 0xcf9d34, 0.43, 0.27);
+    let silver_trim = mat(materials, 0x777e81, 0.42, 0.65);
+    for (x, z, half_length, cabin, paint) in [
+        (-14., 3.4, 2.15, 2.4, &sedan_paint),
+        (6., 3.2, 2.05, 2.3, &taxi_paint),
+    ] {
+        let mut trim = |material: &Handle<StandardMaterial>, offset: Vec3, size: Vec3| {
+            spawn(
+                commands,
+                &cube,
+                material,
+                vec3(x, 0., z) + offset,
+                size,
+                Quat::IDENTITY,
+            );
+        };
+        trim(paint, vec3(0., 1.396, 0.), vec3(cabin + 0.04, 0.06, 1.64));
+        for side in [-1., 1.] {
+            trim(
+                paint,
+                vec3(0., 0.875, side * 0.815),
+                vec3(cabin, 0.09, 0.07),
+            );
+            for pillar in [-1., 0., 1.] {
+                trim(
+                    paint,
+                    vec3(pillar * (cabin / 2. - 0.025), 1.13, side * 0.805),
+                    vec3(0.08, 0.48, 0.04),
+                );
+            }
+            trim(
+                &iron,
+                vec3(0., 0.48, side * 0.854),
+                vec3(0.018, 0.68, 0.014),
+            );
+            for door in [-0.86, 0.31] {
+                trim(
+                    &silver_trim,
+                    vec3(door, 0.72, side * 0.867),
+                    vec3(0.19, 0.035, 0.035),
+                );
+            }
+            trim(&iron, vec3(0., 0.22, side * 0.854), vec3(1.75, 0.09, 0.04));
+            trim(
+                &iron,
+                vec3(side * (half_length + 0.025), 0.27, 0.),
+                vec3(0.12, 0.18, 1.66),
+            );
+        }
+        trim(
+            &iron,
+            vec3(half_length + 0.018, 0.59, 0.),
+            vec3(0.045, 0.23, 0.74),
+        );
+        for y in [0.52, 0.59, 0.66] {
+            trim(
+                &silver_trim,
+                vec3(half_length + 0.046, y, 0.),
+                vec3(0.02, 0.018, 0.68),
+            );
+        }
+        trim(
+            &paper_cream,
+            vec3(-half_length - 0.018, 0.56, 0.),
+            vec3(0.042, 0.14, 0.32),
+        );
+        if x > 0. {
+            trim(&iron, vec3(0., 1.44, 0.), vec3(0.41, 0.055, 0.62));
+            trim(paint, vec3(0., 1.51, 0.), vec3(0.34, 0.13, 0.54));
         }
     }
     // Delivery truck extras.
@@ -1875,9 +2017,9 @@ pub fn decorate(
             commands,
             &cyl,
             &iron,
-            vec3(27.2, 0.35, 3.4 + sign * 0.85),
+            vec3(27.2, 0.35, 3.4 + sign * 1.1),
             vec3(0.7, 0.4, 0.7),
-            Quat::from_rotation_z(FRAC_PI_2),
+            Quat::from_rotation_x(FRAC_PI_2),
         );
     }
     // Truck rear doors + crimson stripe.
@@ -1968,39 +2110,24 @@ pub fn decorate(
         }
     }
 
-    // Bench slats and iron legs.
-    for &cx in &[-20.0_f32, 14.0, 28.0] {
-        for i in 0..3 {
-            let y = 0.3 + i as f32 * 0.14;
-            spawn(
-                commands,
-                &cube,
-                &warm_wood,
-                vec3(cx, y, 11.5),
-                vec3(2.2, 0.08, 0.4),
-                Quat::IDENTITY,
-            );
-        }
-        // Backrest.
+    // The map block is the bench base. Seat and backrest sit above it.
+    for cx in [-20.0, 14.0, 28.0] {
         spawn(
             commands,
             &cube,
             &warm_wood,
-            vec3(cx, 0.75, 11.75),
-            vec3(2.2, 0.6, 0.06),
+            vec3(cx, 0.54, 11.5),
+            vec3(2.24, 0.08, 0.45),
             Quat::IDENTITY,
         );
-        // Cast-iron legs.
-        for sign in [-1.0_f32, 1.0] {
-            spawn(
-                commands,
-                &cube,
-                &iron,
-                vec3(cx + sign * 0.95, 0.2, 11.5),
-                vec3(0.1, 0.4, 0.4),
-                Quat::IDENTITY,
-            );
-        }
+        spawn(
+            commands,
+            &cube,
+            &warm_wood,
+            vec3(cx, 0.79, 11.69),
+            vec3(2.24, 0.42, 0.06),
+            Quat::IDENTITY,
+        );
     }
 
     // Trash bin lids + reflective stripe.
@@ -2071,12 +2198,12 @@ pub fn decorate(
         commands,
         &cube,
         &brass,
-        vec3(32.0, 2.1, -6.0),
-        vec3(2.2, 0.08, 2.2),
+        vec3(32.0, 2.038, -6.0),
+        vec3(2.17, 0.08, 2.17),
         Quat::IDENTITY,
     );
 
-    // Dirt mounds inside street planters + bright blooms.
+    // Soil bed under the street planters’ flowering shrubs.
     for (cx, cz) in [
         (-35.0_f32, 11.3_f32),
         (-20.0, -6.5),
@@ -2093,34 +2220,19 @@ pub fn decorate(
             vec3(1.4, 0.08, 1.4),
             Quat::IDENTITY,
         );
-        for k in 0..4 {
-            let a = k as f32 * (PI / 2.0);
-            spawn(
-                commands,
-                &sphere,
-                if k % 2 == 0 {
-                    &flag_red
-                } else {
-                    &awning_yellow
-                },
-                vec3(cx + a.cos() * 0.45, 0.74, cz + a.sin() * 0.45),
-                vec3(0.22, 0.2, 0.22),
-                Quat::IDENTITY,
-            );
-        }
     }
 
     // =========================================================
     //  Outer district facades — recessed window frames + muntins
     // =========================================================
-    // Segmental masonry crowns above the four passage entrances.
+    // Set the crown ends into the lintel without protruding below it.
     for (side, z) in PASSAGES {
         for edge in [29.9, 40.1] {
             for i in 0..15 {
                 let angle = (i as f32 - 7.) * 0.095;
                 let pos = vec3(
                     side * edge,
-                    0.87 + 3.16 * angle.cos(),
+                    1.10 + 3.16 * angle.cos(),
                     z + 3.16 * angle.sin(),
                 );
                 spawn(
@@ -2201,24 +2313,29 @@ pub fn decorate(
     // =========================================================
     //  Alley details — scaffolding, cables, utility boxes
     // =========================================================
-    // Telephone cables between poles in alleys.
+    // Telephone cables run along the inner townhouse walls. Brackets
+    // secure both ends and span from the cable to the masonry face.
     for side in [-1.0_f32, 1.0] {
-        spawn(
-            commands,
-            &cube,
-            &iron,
-            vec3(side * 28.0, 4.4, -22.0),
-            vec3(0.04, 0.04, 20.0),
-            Quat::IDENTITY,
-        );
-        spawn(
-            commands,
-            &cube,
-            &iron,
-            vec3(side * 28.0, 4.2, -22.0),
-            vec3(0.04, 0.04, 20.0),
-            Quat::IDENTITY,
-        );
+        for y in [4.2, 4.4] {
+            spawn(
+                commands,
+                &cube,
+                &iron,
+                vec3(side * 29.7, y, -22.0),
+                vec3(0.04, 0.04, 20.0),
+                Quat::IDENTITY,
+            );
+            for z in [-32.0, -12.0] {
+                spawn(
+                    commands,
+                    &cube,
+                    &iron,
+                    vec3(side * 29.86, y, z),
+                    vec3(0.36, 0.07, 0.08),
+                    Quat::IDENTITY,
+                );
+            }
+        }
     }
     // Utility boxes at the embassy perimeter corners.
     for (cx, cz) in [(-19.2, -13.0), (19.2, -13.0)] {
@@ -2243,29 +2360,50 @@ pub fn decorate(
     // =========================================================
     //  Rear service courtyard — generator pipes, barrels, crates
     // =========================================================
-    // Generator vents + exhaust stack (next to shed).
+    // Generator service panel faces the opening. The exhaust rises from
+    // the cabinet through a roof flashing plate.
     spawn(
         commands,
         &cube,
         &iron,
-        vec3(-5.6, 2.25, -48.0),
-        vec3(1.6, 0.3, 1.0),
+        vec3(-5.6, 0.75, -47.99),
+        vec3(1.54, 0.87, 0.04),
+        Quat::IDENTITY,
+    );
+    for row in 0..5 {
+        spawn(
+            commands,
+            &cube,
+            &frame_stone,
+            vec3(-5.91, 0.49 + row as f32 * 0.115, -47.959),
+            vec3(0.7, 0.035, 0.025),
+            Quat::IDENTITY,
+        );
+    }
+    for (x, material) in [(-5.4, &lamp_glass), (-5.18, &flag_red)] {
+        spawn(
+            commands,
+            &sphere,
+            material,
+            vec3(x, 0.94, -47.955),
+            vec3(0.09, 0.09, 0.07),
+            Quat::IDENTITY,
+        );
+    }
+    spawn(
+        commands,
+        &cube,
+        &iron,
+        vec3(-5.15, 2.34, -48.8),
+        vec3(0.46, 0.06, 0.46),
         Quat::IDENTITY,
     );
     spawn(
         commands,
         &cyl,
         &iron,
-        vec3(-3.8, 3.1, -49.3),
-        vec3(0.3, 1.8, 0.3),
-        Quat::IDENTITY,
-    );
-    spawn(
-        commands,
-        &cube,
-        &flag_red,
-        vec3(-5.6, 1.4, -47.5),
-        vec3(1.4, 0.15, 0.02),
+        vec3(-5.15, 2.12, -48.8),
+        vec3(0.22, 1.72, 0.22),
         Quat::IDENTITY,
     );
     // Oil drums.
