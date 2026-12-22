@@ -1,23 +1,40 @@
 # Working through the issue backlog
 
-This guide is for an agent asked to "solve the GitHub issues one by one". The agent picks an issue, implements it, verifies it, lands it on `main`, closes it and moves to the next. Run the loop only when Sjuul has asked for it. That request is the permission to push to `main` that [AGENTS.md](../AGENTS.md) otherwise withholds.
+This guide is for an agent asked to "solve the GitHub issues one by one". The agent picks an issue, implements it, verifies it, lands it on `main`, closes it and moves to the next. Run the loop only when the maintainer has asked for it. That request is the permission to push to `main` that [AGENTS.md](../AGENTS.md) otherwise withholds.
 
-## One issue per session at a time
+## Claiming an issue
 
-Several sessions often work the backlog at once, and they all use the same GitHub account, which can comment on issues but cannot assign or label them. A claim comment is therefore the lock, and it only works if every session follows the same rule: **the oldest open claim on an issue wins.** In December 2026, sessions duplicated #36 and #10 because a second session started without reading the first one's claim.
+Several sessions may work the backlog at once. Claim every issue on GitHub before you write code, so any session can see from the issue list alone that it is taken.
 
-- Make a claim token for your session once, for example `claim-$(date +%s)-$RANDOM`, and use it in every claim and release comment.
-- Before you claim an issue, read its comments, `git worktree list` and `git log origin/main --oneline -30`. Skip an issue with an open claim, a worktree or branch named after it, or a commit that mentions it.
-- Claim it with `gh issue comment N -R obeleh/firstcontact -b "CLAIM <token>: <approach>"`. State any rules you are deciding, such as win conditions or limits, so the issue records them.
-- Wait a few seconds, then list the comments again with `gh issue view N -R obeleh/firstcontact --comments`. If an older `CLAIM` comment from another token has no matching `RELEASE` comment, you lost the race: post `RELEASE <token>: lost the claim race` and pick another issue. Do not write any code before this check passes.
-- If you stop working on an issue without landing it, post `RELEASE <token>: <reason and where the work stands>`. A claim with no release and no progress comment for 24 hours is stale; mention that in your own claim when you take it over.
+A claim has two parts. The assignee and the `in progress` label mark the issue as taken. A `CLAIM` comment says which session took it. Sessions may share one GitHub account, in which case the assignee cannot tell them apart. When two sessions claim at once, **the oldest open `CLAIM` comment wins.**
+
+- Make a claim token for your session once, for example `claim-$(date +%s)-$RANDOM`. Use it in every claim and release comment.
+- Find unclaimed issues with `gh issue list -R obeleh/firstcontact --search "no:assignee -label:\"in progress\"" --limit 100`.
+- Before you claim an issue, also check `git worktree list` and `git log origin/main --oneline -30`. Skip an issue with a worktree or branch named after it, or a commit that mentions it.
+- Claim it:
+
+  ```sh
+  gh issue edit N -R obeleh/firstcontact --add-assignee @me --add-label "in progress"
+  gh issue comment N -R obeleh/firstcontact -b "CLAIM <token>: <approach>"
+  ```
+
+  State any rules you are deciding in the comment, such as win conditions or limits, so the issue records them.
+- Wait a few seconds, then read the comments again with `gh issue view N -R obeleh/firstcontact --comments`. If another token has an older `CLAIM` comment with no matching `RELEASE`, you lost the race. Post `RELEASE <token>: lost the claim race`, leave the assignee and label alone, and pick another issue. Do not write code until this check passes.
+- If you stop working on an issue without landing it, release it:
+
+  ```sh
+  gh issue comment N -R obeleh/firstcontact -b "RELEASE <token>: <reason and where the work stands>"
+  gh issue edit N -R obeleh/firstcontact --remove-assignee @me --remove-label "in progress"
+  ```
+
+- A claim with no release and no progress comment for 24 hours is stale. You may take it over; say so in your `CLAIM` comment.
 - Run `git fetch` and `git log HEAD..origin/main --oneline` again before you push. If another session has landed the same issue, stop. Do not merge your version over theirs. Report the overlap, and offer any missing pieces as a follow-up.
 
 ## Choosing an issue
 
 - Take issues whose requirements can be met in code and verified locally.
-- Skip design questions, issues that need new art, models, sounds or paid packs (asset work needs Sjuul's permission), and items marked `[In progress]` by someone else.
-- Do the groundwork first when issues depend on each other. Team issues (#8–#14, #35, #36) needed the team match from #7 and #11.
+- Skip design questions, issues that need new art, models, sounds or paid packs (asset work needs the maintainer's permission), and issues that are already claimed.
+- When issues depend on each other, do the groundwork issue first.
 
 ## Setting up a worktree
 
@@ -51,13 +68,13 @@ cargo test --no-default-features
 cargo build --release --no-default-features
 ```
 
-The full client suite can occasionally fail the map-join test under load. Rerun the suite before you treat that test as broken, and say in your report that it flaked.
+If a test fails only when the machine is busy, rerun the suite before you treat it as broken, and say in your report that it flaked.
 
 A compile and passing tests do not prove a player-visible change. Start the game through its normal entry point and look at the result:
 
 - `tmp/target/debug/first-contact --map embassy --bots 2,3 --mode team` runs a local practice match with bots.
 - Capture the window with `screencapture -x -o -l <window-id> tmp/shot.png`. Find the window ID by process ID and by a title that starts with "First Contact".
-- To show a state on demand, such as a held scoreboard or a bot posed in front of the camera, add a temporary environment-variable hack. First save your real work with `git diff > tmp/real.patch`. Afterwards revert with `git checkout -- .` and restore with `git apply tmp/real.patch`. Never commit the hack. Before running `git checkout -- .`, remove any intent-to-add (`git add -N`) files from the index: checkout replaces their contents with an empty blob.
+- To show a state on demand, add a temporary environment-variable hack. First save your real work with `git diff > tmp/real.patch`. Afterwards revert with `git checkout -- .` and restore with `git apply tmp/real.patch`. Never commit the hack. Before running `git checkout -- .`, remove any intent-to-add (`git add -N`) files from the index: checkout replaces their contents with an empty blob.
 - Stop only the game process you started. Another session's game may be running, so never use a broad `pkill`.
 - If plain `main` misbehaves, for example the client crashes at startup, confirm that on `main` without your changes. Fix it first as a separate `fix:` commit.
 
@@ -72,7 +89,7 @@ The crate is not `rustfmt`-clean. Running `cargo fmt` over everything rewrites c
 
 ## Committing, landing and closing
 
-- Stage only your files, never `tmp/`. Commit with `git fc-commit -m "type(scope): summary" -m "body"` (see [CLAUDE.md](../CLAUDE.md)). End the body with `Closes #N` on its own line, one line for each issue the commit finishes. Pushing to `main` then closes the issues on GitHub. The shared account cannot edit or close issues directly.
+- Stage only your files, never `tmp/`. Commit with `git fc-commit -m "type(scope): summary" -m "body"` (see [CLAUDE.md](../CLAUDE.md)). End the body with `Closes #N` on its own line, one line for each issue the commit finishes. Pushing to `main` then closes the issues on GitHub.
 - Do not add a `Co-Authored-By` trailer.
 - Push with `git push origin HEAD:main`.
 - When the push is rejected because `main` moved:
@@ -81,8 +98,8 @@ The crate is not `rustfmt`-clean. Running `cargo fmt` over everything rewrites c
   - Resolve any conflicts and rerun the checks.
   - Commit again with `git fc-commit`, which recalculates the version bump.
   - Push again. If `main` has moved once more, repeat these steps.
-- After the push, confirm with `gh issue view N --json state` that each issue is closed.
+- After the push, confirm with `gh issue view N --json state` that each issue is closed. Then remove its label with `gh issue edit N -R obeleh/firstcontact --remove-label "in progress"`, so closed issues do not show up as active work.
 
 ## Reporting
 
-End each issue with a short report. List the commit SHA, what a player will notice, the checks you ran and their results, and anything left open. If the work duplicated another session or you cannot close an issue, say so and tell Sjuul what action is needed.
+End each issue with a short report. List the commit SHA, what a player will notice, the checks you ran and their results, and anything left open. If the work duplicated another session or you cannot close an issue, say so and state what action the maintainer needs to take.
