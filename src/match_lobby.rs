@@ -39,6 +39,9 @@ pub(super) enum LobbyButton {
     JoinBlue,
     ToggleReady,
     AdminStart,
+    MapRange,
+    MapEmbassy,
+    MapCastle,
 }
 
 pub fn should_show(
@@ -259,6 +262,26 @@ pub(super) fn setup(mut commands: Commands) {
                 ));
             });
 
+            // Admin map switcher row (#92).
+            root.spawn(Node {
+                column_gap: px(8),
+                align_items: AlignItems::Center,
+                ..default()
+            })
+            .with_children(|maps_row| {
+                maps_row.spawn((
+                    Text::new("Switch map (Admin):"),
+                    TextFont {
+                        font_size: 12.,
+                        ..default()
+                    },
+                    TextColor(scene::color(hud_style::TEXT_MUTED)),
+                ));
+                maps_row.spawn(btn("Range", LobbyButton::MapRange, hud_style::BORDER_NORMAL));
+                maps_row.spawn(btn("Embassy", LobbyButton::MapEmbassy, hud_style::BORDER_NORMAL));
+                maps_row.spawn(btn("Castle", LobbyButton::MapCastle, hud_style::BORDER_NORMAL));
+            });
+
             root.spawn((
                 Text::new("F4 toggle lobby   |   Chat commands /team red, /team blue, /ready, /match start also work"),
                 TextFont {
@@ -335,6 +358,9 @@ pub(super) fn update(
                 link.say(if lobby.ready { "/ready" } else { "/unready" }.into());
             }
             LobbyButton::AdminStart => link.say("/match start".into()),
+            LobbyButton::MapRange => link.say("/map range".into()),
+            LobbyButton::MapEmbassy => link.say("/map embassy".into()),
+            LobbyButton::MapCastle => link.say("/map castle".into()),
         }
     }
 

@@ -1353,6 +1353,44 @@ fn start_match(
     }
 }
 
+pub fn parse_level(name: &str) -> Option<Level> {
+    match name.trim().to_ascii_lowercase().as_str() {
+        "range" => Some(Level::Range),
+        "embassy" => Some(Level::Embassy),
+        "castle" => Some(Level::Castle),
+        _ => None,
+    }
+}
+
+/// Validates an admin `/map <name>` request before mutating live server state (Issue #92).
+/// Keeps the current map active on any validation or permission failure.
+fn validate_map_switch(
+    current: Level,
+    text: &str,
+    admin: bool,
+) -> Result<(Level, [u8; 32], &'static [u8]), String> {
+    if !admin {
+        return Err("Only server admins can switch maps.".into());
+    }
+    let mut words = text.split_whitespace().skip(1);
+    let target = match (words.next().and_then(parse_level), words.next()) {
+        (Some(lvl), None) => lvl,
+        _ => return Err("Usage: /map range | /map embassy | /map castle".into()),
+    };
+    if target == current {
+        return Err(format!("Already playing {target:?}."));
+    }
+    let rev = target
+        .revision()
+        .map_err(|e| format!("Cannot switch to {target:?}: {e}"))?;
+    let bytes = maps::bytes(target)
+        .map_err(|e| format!("Cannot read {target:?} layout: {e}"))?;
+    if bytes.len() > map_join::MAX_BYTES {
+        return Err(format!("Cannot switch to {target:?}: layout exceeds transfer limit."));
+    }
+    Ok((target, rev, bytes))
+}
+
 pub fn serve(listener: TcpListener, level: Level, skills: &[u8], mode: GameMode) -> io::Result<()> {
     serve_with_art(
         listener,
@@ -1364,12 +1402,12 @@ pub fn serve(listener: TcpListener, level: Level, skills: &[u8], mode: GameMode)
 }
 pub(crate) fn serve_with_art(
     listener: TcpListener,
-    level: Level,
+    mut level: Level,
     skills: &[u8],
     mode: GameMode,
-    art: Vec<Option<Vec<u8>>>,
+    mut art: Vec<Option<Vec<u8>>>,
 ) -> io::Result<()> {
-    let revision = level.revision().map_err(|e| {
+    let mut revision = level.revision().map_err(|e| {
         io::Error::other(format!(
             "cannot load map {level:?} revision: {e}. Deploy assets/maps/{}.map.json alongside the server binary.",
             map_file_name(level)
@@ -1411,7 +1449,7 @@ pub(crate) fn serve_with_art(
     };
     let mut announced = None;
     let mut rescore = false;
-    let bytes = maps::bytes(level)?;
+    let mut bytes = maps::bytes(level)?;
     if bytes.len() > map_join::MAX_BYTES {
         return Err(io::Error::other("multiplayer map exceeds 2 MiB"));
     }
@@ -1753,6 +1791,45 @@ pub(crate) fn serve_with_art(
                         g.defuse_bomb(p.team.unwrap(), p.player.feet, p.player.health.hp > 0)
                     }
                     _ => Err("Defusing is only available in Search & Destroy.".into()),
+                }
+            } else if text.split_whitespace().next() == Some("/map") {
+                match validate_map_switch(level, &text, admin) {
+                    Ok((target, new_rev, new_bytes)) => {
+                        let scene = maps::load_package(target, crate::map_art::read_scene);
+                        if art.len() > crate::map_art::SCENE_ID {
+                            art[crate::map_art::SCENE_ID] = scene;
+                        }
+                        level = target;
+                        revision = new_rev;
+                        bytes = new_bytes;
+                        map = level.build();
+                        println!("switched map to {level:?} revision {}", short_revision(&revision));
+                        if let Some(g) = &mut game {
+                            g.phase = Phase::Warmup;
+                            g.score = [0; 2];
+                            g.round_reset = false;
+                            g.round_notice = None;
+                            g.bomb_until = None;
+                            g.bomb_defused = false;
+                            g.capture_ticks = [0, 0];
+                        }
+                        for (i, b) in bots.iter_mut().enumerate() {
+                            let skill = b.brain.skill();
+                            *b = Computer::new(level, i, skill, tick);
+                        }
+                        let note = transport::Reply::Notice(format!(
+                            "Admin switched map to {level:?}. Press Enter to rejoin on {level:?}."
+                        ));
+                        for p in &mut peers {
+                            let _ = p.wire.send(&note);
+                        }
+                        peers.clear();
+                        joining.clear();
+                        scores.clear();
+                        announced = None;
+                        Ok(format!("switched map to {level:?}"))
+                    }
+                    Err(e) => Err(e),
                 }
             } else if text.split_whitespace().next() == Some("/match") {
                 match &mut game {
@@ -2750,6 +2827,26 @@ mod tests {
         assert_eq!(game.score, [2, 2]);
         assert_eq!(game.attackers, Some(Team::Blue), "halftime should swap attackers to Blue");
         assert!(game.announcement().contains("Halftime side swap"));
+    }
+
+    #[test]
+    fn admin_map_switch_validates_target_rejects_guests_and_keeps_current_map_on_error() {
+        assert_eq!(parse_level("range"), Some(Level::Range));
+        assert_eq!(parse_level("EMBASSY"), Some(Level::Embassy));
+        assert_eq!(parse_level("castle"), Some(Level::Castle));
+        assert_eq!(parse_level("unknown"), None);
+
+        // Guests / non-admins cannot switch maps.
+        assert!(validate_map_switch(Level::Embassy, "/map range", false).is_err());
+        // Unknown or same map rejected with actionable error.
+        assert!(validate_map_switch(Level::Embassy, "/map embassy", true).is_err());
+        assert!(validate_map_switch(Level::Embassy, "/map moon", true).is_err());
+        // Authorized admin switching to a valid bundled map succeeds with matching revision.
+        let (target, rev, bytes) =
+            validate_map_switch(Level::Embassy, "/map range", true).expect("valid admin map switch");
+        assert_eq!(target, Level::Range);
+        assert_eq!(rev, Level::Range.revision().unwrap());
+        assert!(!bytes.is_empty());
     }
     #[test]
     fn players_pick_sides_without_stranding_a_team() {

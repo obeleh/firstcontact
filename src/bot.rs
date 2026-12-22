@@ -120,6 +120,9 @@ fn params_for(skill: u8) -> Params {
 }
 
 impl Bot {
+    pub fn skill(&self) -> u8 {
+        self.skill
+    }
     pub fn new(skill: u8, seed: u64) -> Self {
         let skill = skill.clamp(1, 5);
         let mut rng = seed ^ 0x9E37_79B9_7F4A_7C15;
