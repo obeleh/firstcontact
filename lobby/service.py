@@ -14,6 +14,17 @@ GAME_VERSION = re.compile(r"(?:0|[1-9][0-9]{0,9})(?:[.](?:0|[1-9][0-9]{0,9})){2}
 TTL = 45
 lock = Lock()
 active = {}
+# Private heartbeat metadata must never be serialized into /v1/servers.
+permissions = {}
+
+
+def admin_servers(email):
+    if not email or not os.getenv("FC_PACKAGES"):
+        return {}
+    with lock:
+        return {address: level for address, (level, admins) in permissions.items()
+                if address in active and active[address][0] > time.monotonic() and email.casefold() in admins}
+
 
 
 downloads = {}
@@ -86,7 +97,7 @@ class Directory(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/v1/me" or self.path.startswith("/feedback/"):
-            return accounts.handle(self)
+            return accounts.handle(self, registry, admin_servers)
         path = self.path.partition("?")[0]
         if path in FILES:
             name, mime = FILES[path]
@@ -111,8 +122,8 @@ class Directory(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_POST(self):
-        if self.path in ("/v1/feedback", "/v1/feedback-code", "/v1/signup", "/v1/login", "/v1/verify", "/v1/logout", "/v1/nickname", "/v1/join"):
-            return accounts.handle(self, registry)
+        if self.path in ("/v1/map-package", "/v1/feedback", "/v1/feedback-code", "/v1/signup", "/v1/login", "/v1/verify", "/v1/logout", "/v1/nickname", "/v1/join"):
+            return accounts.handle(self, registry, admin_servers)
         if self.path != "/v1/announce":
             return self.send_error(404)
         auth = self.headers.get("Authorization", "").encode()
@@ -136,7 +147,11 @@ class Directory(BaseHTTPRequestHandler):
         if self.headers.get("X-Game-Map") == "embassy" and name == "First Contact Range":
             name = "First Contact Embassy - Deathmatch"
         entry = dict(nicknames=self.headers.get("X-Player-Names") == "1", revision=revision, version=version, name=name, address=server["address"], players=int(count), capacity=4)
+        level = self.headers.get("X-Game-Map", "range")
+        admins = {v.strip().casefold() for v in self.headers.get("X-Map-Admins", "").split(",")
+                  if "@" in v and level in ("range", "embassy", "castle")}
         with lock:
+            permissions[entry["address"]] = (level, admins)
             active[entry["address"]] = (time.monotonic() + TTL, entry)
         self.send_response(204)
         self.end_headers()
@@ -159,8 +174,10 @@ def announce():
     bots = int(os.environ.get("BOT_COUNT", "0"))
     url = os.environ["LOBBY_URL"]
     headers = {"Authorization": "Bearer " + os.environ["ANNOUNCE_TOKEN"]}
-    if os.environ.get("GAME_MAP") == "embassy":
-        headers["X-Game-Map"] = "embassy"
+    if admins := os.getenv("FC_MAP_ADMINS"):
+        headers["X-Map-Admins"] = admins
+    if os.environ.get("GAME_MAP") in ("embassy", "castle"):
+        headers["X-Game-Map"] = os.environ["GAME_MAP"]
     if os.environ.get("PLAYER_NAMES") == "1":
         headers["X-Player-Names"] = "1"
     if revision := os.environ.get("GAME_REVISION"):

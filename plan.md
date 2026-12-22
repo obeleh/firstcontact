@@ -16,8 +16,9 @@ First Contact is a noncommercial game. Include noncommercial assets in the short
 | --- | --- | --- | --- |
 | #34 | Codex | DONE · Loaded Range and Embassy layouts from versioned JSON. Editing Range cover changed the rendered obstacle and shot distance from 10 m to 3.875 m without rebuilding. | TODO |
 | #54 | Codex | DONE · Joined Embassy over TCP with missing, cached, stale and matching layouts. All four sessions reached UDP gameplay. | TODO |
+| #58 | Codex | DONE · Verified local TCP scene downloads, cached rejoin and UDP play. | TODO |
 
-Passed `cargo test --locked --offline` with and without `--no-default-features`. Verify desktop packages and the Linux image together before rolling out FC07. Clients need the installed art assets.
+Passed `cargo test --locked --offline` with and without `--no-default-features`. Verify desktop packages and the Linux image together before rolling out FC07. Issue #58 adds recovery of missing catalog textures and scenery. Audio, player and weapon assets still ship with the client.
 
 ## Local playtest
 
@@ -224,3 +225,11 @@ DONE locally. Desktop and headless `first-contact --version` reported 0.2.0. Ver
 Local editor DONE. Verified an F8 capture, crop and caption preview in the Metal client with synthetic controls. The PostgreSQL-backed lobby tests cover sign-in, expiry, one-time codes, issue construction and JPEG retrieval with GitHub mocked. No real player feedback is sent by tests.
 
 #66 release titles DONE locally. Tested the publish step with a stub GitHub CLI and the Cargo manifest from e1d919b5. Expected First Contact v0.4.0 (e1d919b5). Existing preview tags and download links are unchanged.
+
+## #63 Lobby map packages
+
+Local implementation DONE · Release TODO. Verified a signed-in Chrome upload of an Embassy ZIP with a GLB on isolated PostgreSQL. The headless server started with the matching revision 900ce54e36b4. Checked with `cargo test --locked --no-default-features` and `python -B lobby/test_accounts.py`. Configure server admin emails and shared storage before deployment. Client art transfer remains #58.
+
+#63 follow-up DONE locally. Added Castle, standalone JSON, archive reference checks and spawn elevation validation. Chrome upload to an isolated lobby produced revision 40d68af118e6 for a synthetic Castle slot layout, matching the restarted local server. Embassy ZIP revision 900ce54e36b4 also matched. Passed all 96 headless checks with `cargo test --locked --offline --no-default-features` and 3 PostgreSQL tests with `python -B lobby/test_accounts.py`. Hosted rollout and #58 art transfer remain TODO.
+
+#58 and #63 integration · Local DONE. Verified TCP recovery of missing catalog files, scene digest validation, private admin ZIP staging and cached reconnect. The client joined Castle slot revision 1a01d53130b5 with a test scene. Passed cargo test --locked --offline with and without --no-default-features and isolated lobby PostgreSQL tests. Hosted verification pending.

@@ -12,7 +12,7 @@
 //! `accept` takes bytes freshly received from the server, verifies the
 //! hash and the parse, and — only once validated — writes them into the
 //! user cache. The write is atomic (temp file + rename), capped at
-//! 2 MiB, bounded to one entry per level, and silently falls back to an
+//! 8 MiB, bounded to one entry per level, and silently falls back to an
 //! in-memory result if the cache directory is not writable. The shipped
 //! files under `assets/maps/` are never touched.
 
@@ -110,7 +110,12 @@ fn parse_verified(level: Level, revision: [u8; 32], bytes: &[u8]) -> io::Result<
 fn write_cached(dir: &Path, level: Level, revision: [u8; 32], bytes: &[u8]) -> io::Result<()> {
     fs::create_dir_all(dir)?;
     let final_path = cache_file_path(dir, level, revision);
-    let tmp = tmp_path(&final_path);
+    write_atomic(&final_path, bytes)?;
+    prune_level(dir, level, &final_path);
+    Ok(())
+}
+pub(super) fn write_atomic(final_path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let tmp = tmp_path(final_path);
     let mut output = fs::File::create_new(&tmp)?;
     let result = std::io::Write::write_all(&mut output, bytes);
     drop(output);
@@ -122,7 +127,6 @@ fn write_cached(dir: &Path, level: Level, revision: [u8; 32], bytes: &[u8]) -> i
         let _ = fs::remove_file(&tmp);
         return Err(e);
     }
-    prune_level(dir, level, &final_path);
     Ok(())
 }
 
@@ -174,7 +178,7 @@ fn hex(bytes: &[u8]) -> String {
     s
 }
 
-fn cache_dir() -> Option<PathBuf> {
+pub(super) fn cache_dir() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("FIRST_CONTACT_MAP_CACHE") {
         return Some(PathBuf::from(p));
     }

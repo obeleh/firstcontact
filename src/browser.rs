@@ -327,7 +327,7 @@ pub(super) fn browse(
     if b.joining.is_some() {
         let n = b.progress.load(std::sync::atomic::Ordering::Relaxed);
         if n > 0 {
-            b.status = format!("Downloading map   {n}%");
+            b.status = format!("Downloading map and assets   {n}%");
         }
     }
     if keys.just_pressed(Escape) && (link.is_some() || !map.0.is_empty()) {

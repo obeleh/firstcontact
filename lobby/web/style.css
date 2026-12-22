@@ -81,3 +81,8 @@ button,.button,select{border-radius:3px}
 .download .button:not([aria-disabled=true]){background:transparent;color:var(--accent);border:1px solid var(--accent);clip-path:none}
 .download .button:not([aria-disabled=true]):hover{background:#ffac5315}
 @media(max-width:540px){.actions .button{width:100%}.actions button{flex:1;min-width:0;font-size:13px;padding:6px}.address code{font-size:13px}}
+.map-admin{margin-top:16px;border-top:1px solid var(--line);padding-top:12px}
+.map-admin summary{cursor:pointer;color:var(--accent);font-weight:bold}
+.map-admin input{display:block;width:100%;margin:8px 0;color:var(--white)}
+.map-admin label,.map-admin button{display:block;margin-top:12px}
+.map-admin [role=status]{color:var(--muted);font-size:14px}

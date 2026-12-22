@@ -632,6 +632,19 @@ impl Computer {
     }
 }
 pub fn serve(listener: TcpListener, level: Level, skills: &[u8]) -> io::Result<()> {
+    serve_with_art(
+        listener,
+        level,
+        skills,
+        crate::map_art::preload(std::path::Path::new("assets")),
+    )
+}
+pub(crate) fn serve_with_art(
+    listener: TcpListener,
+    level: Level,
+    skills: &[u8],
+    art: Vec<Option<Vec<u8>>>,
+) -> io::Result<()> {
     let revision = level.revision().map_err(|e| {
         io::Error::other(format!(
             "cannot load map {level:?} revision: {e}. Deploy assets/maps/{}.map.json alongside the server binary.",
@@ -954,7 +967,7 @@ pub fn serve(listener: TcpListener, level: Level, skills: &[u8]) -> io::Result<(
         // A downloading player reserves a slot but cannot be shot or spawn
         // until its client has validated the exact layout used for simulation.
         for i in (0..joining.len()).rev() {
-            match joining[i].advance(bytes, revision) {
+            match joining[i].advance(bytes, revision, &art) {
                 Ok(false) => continue,
                 Err(_) => {
                     joining.swap_remove(i);

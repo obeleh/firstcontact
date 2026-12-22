@@ -850,6 +850,45 @@ where
         .expect("cell populated by set() above or a racing initializer"))
 }
 
+/// Only dedicated servers opt in. Pin the validated bytes for the entire match.
+pub fn load_package(
+    level: Level,
+    read_scene: impl FnOnce(&std::path::Path, &str) -> io::Result<Vec<u8>>,
+) -> Option<Vec<u8>> {
+    let (Some(root), Ok(key)) = (std::env::var_os("FC_PACKAGES"), std::env::var("FC_JOIN_KEY")) else {
+        return None;
+    };
+    let folder = PathBuf::from(root)
+        .join(format!("{:x}", Sha256::digest(key.as_bytes())))
+        .join(id(level))
+        .join("current");
+    let load = || -> io::Result<(Cached, Option<Vec<u8>>)> {
+        let folder = folder.canonicalize()?;
+        let bytes = std::fs::read(folder.join(path(level)))?;
+        let map: MapFile = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+        let world = map.to_range(level)?;
+        for spawn in &map.spawns {
+            let [x, z] = spawn.pos;
+            let y = world.surface_height(x, z).unwrap_or(0.);
+            if world.overlaps(Vec3::new(x, y + 0.015, z), 1.75) {
+                return Err(invalid("blocked package spawn"));
+            }
+        }
+        let scene = map.visual_scene.as_deref()
+            .map(|name| read_scene(&folder.join("assets"), name)).transpose()?;
+        Ok((Cached { bytes, map }, scene))
+    };
+    match load() {
+        Ok((package, scene)) => {
+            cell(level).set(package).ok()?;
+            println!("Loaded uploaded {} package", id(level));
+            scene
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => { eprintln!("Rejected uploaded map ({e}), using bundled {}", id(level)); None }
+    }
+}
+
 fn load_fresh(level: Level) -> io::Result<Cached> {
     let path = path(level);
     let bytes = std::fs::read(&path)

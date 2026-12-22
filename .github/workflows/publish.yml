@@ -42,10 +42,11 @@ jobs:
           codesign --force --sign - first-contact
           triple=${{ matrix.triple }}
           bash packaging/mac-launcher.sh "First Contact.app" "${triple%%-*}"
-          zip -qr dist/first-contact-${{ matrix.target }}.zip first-contact "First Contact.app" assets README.md
+          zip -qr dist/first-contact-${{ matrix.target }}.zip first-contact "First Contact.app" assets README.md -x "assets/maps/castle.map.json"
       - if: runner.os == 'Windows'
         run: |
           mkdir dist
+          if (Test-Path assets/maps/castle.map.json) { Remove-Item -LiteralPath assets/maps/castle.map.json }
           Compress-Archive -Path target/release/first-contact.exe,assets,README.md -DestinationPath dist/first-contact-windows-x64.zip
       - uses: actions/upload-artifact@v7
         with:

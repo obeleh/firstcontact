@@ -13,6 +13,8 @@ spec:
       automountServiceAccountToken: false
       terminationGracePeriodSeconds: 5
       volumes:
+        - name: packages
+          persistentVolumeClaim: {claimName: map-packages}
         - name: postgres-ca
           secret:
             secretName: accounts-client
@@ -20,13 +22,16 @@ spec:
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
+        fsGroup: 65532
         seccompProfile: {type: RuntimeDefault}
       containers:
         - name: lobby
           image: ghcr.io/obeleh/firstcontact-lobby:LOBBY_TAG
           volumeMounts:
+            - {name: packages, mountPath: /packages}
             - {name: postgres-ca, mountPath: /etc/firstcontact, readOnly: true}
           env:
+            - {name: FC_PACKAGES, value: /packages}
             - {name: PGHOST, value: accounts-rw.firstcontact-db.svc}
             - {name: PGDATABASE, value: firstcontact}
             - {name: PGUSER, value: firstcontact}

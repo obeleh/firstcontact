@@ -1,0 +1,375 @@
+//! Fixed catalog plus one content-addressed, self-contained scene per uploaded map.
+use sha2::{Digest, Sha256};
+use std::path::Path;
+#[cfg(feature = "client")]
+pub const PALETTE: &[(u32, &str)] = &[
+    (0xd6b997, "clay_plaster.jpg"),
+    (0xc39f7c, "clay_plaster.jpg"),
+    (0xffffff, "marble_tiles.jpg"),
+    (0x8f4a35, "red_brick_03.jpg"),
+    (0x5e3523, "large_red_bricks.jpg"),
+    (0x999890, "cobblestone_square.jpg"),
+    (0x909090, "cracked_concrete_wall.jpg"),
+    (0x42484a, "painted_metal_shutter.jpg"),
+    (0x3d4248, "grey_roof_tiles.jpg"),
+    (0x6a4a32, "wood_plank_wall.jpg"),
+    (0x3f2c1e, "wood.jpg"),
+    (0x2b2d2a, "asphalt_02.jpg"),
+    (0xbfa987, "concrete_pavement_02.jpg"),
+    (0xcbb591, "clay_plaster.jpg"),
+    (0xa99a7b, "old_sandstone_02.jpg"),
+    (0x8f7d5e, "clay_plaster.jpg"),
+    (0x986451, "brick.jpg"),
+    (0x958c76, "brick.jpg"),
+    (0x675949, "wood.jpg"),
+    (0x584d40, "wood.jpg"),
+    (0x63452f, "wood.jpg"),
+    (0x74734b, "fc-ground.jpg"),
+    (0x92846a, "fc-track.jpg"),
+    (0x796c56, "fc-track.jpg"),
+    (0x666739, "fc-ground.jpg"),
+];
+// Indices are wire IDs. Changing the catalog length also changes the reserved scene ID.
+// Each entry pins the exact byte length and SHA-256 of a reviewed game asset.
+pub const FILES: &[(&str, usize, &str)] = &[
+    (
+        "asphalt_02.jpg",
+        731707,
+        "1aa5ce99f58a625c71d48cfc3e68b65ca85ccb00f39e045c0a928608a0ea25ed",
+    ),
+    (
+        "brick.jpg",
+        694500,
+        "9c58254c099b2d211478f50a427fcdde622af24249ff2e94da41fb836f8c857f",
+    ),
+    (
+        "clay_plaster.jpg",
+        354209,
+        "82e43c68bddebb55a18577ae3cb0d01c02c23f086d342a854ff8a174d9f4fd73",
+    ),
+    (
+        "cobblestone_square.jpg",
+        646791,
+        "cd86b70654034629c7f93bd50f49d2e822af16181f378a6ddea788c3cc829999",
+    ),
+    (
+        "concrete_pavement_02.jpg",
+        1052909,
+        "e129ee6b59b6ed7f65b4c4c5ba9eb583d13d040ec26bef5d5d4e0080fe342e7a",
+    ),
+    (
+        "cracked_concrete_wall.jpg",
+        4359623,
+        "8e5939548a3362b70fd90e612222f8ab4c0e743c1409fdd244a77cf701c93b5e",
+    ),
+    (
+        "fc-ground.jpg",
+        716010,
+        "7f30b163739435c11f500f3818c7bb4922bab5f2734cc9ba6dd36817f0c9a8ab",
+    ),
+    (
+        "fc-track.jpg",
+        843188,
+        "d570c10b1d5302f4fde9e0e94f4cbab0d5e112fc3fe2b3b91c38a98bd3ddaf4b",
+    ),
+    (
+        "fern_02.glb",
+        1135564,
+        "bce04a9935f952048a11ec582c5f7ea7aac34afe4fde38442a3f93181103a2f3",
+    ),
+    (
+        "fir.glb",
+        13699583,
+        "79cb300a1d3d7d4420b2bc3b333887a599cd533d7c09d9e6191844a0c43d2501",
+    ),
+    (
+        "grass.glb",
+        2061188,
+        "73cef64ac2ce348a96c45eec9c5119b93c098a3328ced48c4fca49a8fe3eb380",
+    ),
+    (
+        "grey_roof_tiles.jpg",
+        596156,
+        "f61107b70cf56074c9db09384a332620c94c678ed2baabfae78029a8242e49a3",
+    ),
+    (
+        "large_red_bricks.jpg",
+        2341344,
+        "e3f36de915e73c4dac7dacea0d6b5559367f3c4c202eb19d466c49d3eac24f81",
+    ),
+    (
+        "marble_tiles.jpg",
+        957660,
+        "679a968691429536b9f39622472380b5b9ced855f6423c4bb51774f4d7818963",
+    ),
+    (
+        "old_sandstone_02.jpg",
+        747284,
+        "a58111224570bb33eba3c348bc7e3207255b5efb07f9cf274209c56b71d6825c",
+    ),
+    (
+        "painted_metal_shutter.jpg",
+        627333,
+        "278394aabcb5a5bd560d9904358682acc5af23666b22bd1f12558789da4aa4d2",
+    ),
+    (
+        "red_brick_03.jpg",
+        2969950,
+        "c37ef11bb94a533d1c758c5c7d7199264e90f19b23946766c7c59aa189c11ff6",
+    ),
+    (
+        "rock.glb",
+        1790292,
+        "2c1c6b49d4a4f339ad4c1ff87b0b3346799db8b5805fa596a47bfb257386fb86",
+    ),
+    (
+        "shrub.glb",
+        2322012,
+        "8e239a9102753f60cf7f3c640c0634adcabce0e6b7e9cc8b1e34c6476af0eaf7",
+    ),
+    (
+        "shrub_02.glb",
+        1960100,
+        "182bd8cf59cb4c940f1fc9c72ff34664cfbf8b7f08cbc6bc3ef0cd39f69fc344",
+    ),
+    (
+        "shrub_03.glb",
+        1623260,
+        "0b67daae69e12ebfe0e36cb43d501f431f135998e69f0b2af845b6dbb1a86dd4",
+    ),
+    (
+        "shrub_04.glb",
+        1906404,
+        "4bf2ccc2ffa9e93107ac8028852a7583ba120709584ef2d98b3cb154fb63c9ed",
+    ),
+    (
+        "sky.jpg",
+        216576,
+        "25ffeac4fc619f33d991bac1a0d50f853ede1f21d11b9aea88118461eaab231c",
+    ),
+    (
+        "wood.jpg",
+        226049,
+        "94833feda44e025a9139f7b5723ea84e4f0258d3b54939a79e1013c133085e29",
+    ),
+    (
+        "wood_plank_wall.jpg",
+        2161450,
+        "4c880b3c5c43c8aecfbfc21115ee345e7e7e0d8893e888171bb131ef83b71cf0",
+    ),
+];
+pub fn valid(i: usize, bytes: &[u8]) -> bool {
+    let (_, size, hash) = FILES[i];
+    bytes.len() == size && format!("{:x}", Sha256::digest(bytes)) == hash
+}
+pub fn read(dir: &Path, i: usize) -> Option<Vec<u8>> {
+    let path = dir.join(FILES[i].0);
+    let meta = std::fs::metadata(&path).ok()?;
+    if !meta.is_file() || meta.len() != FILES[i].1 as u64 {
+        return None;
+    }
+    let bytes = std::fs::read(path).ok()?;
+    valid(i, &bytes).then_some(bytes)
+}
+pub const SCENE_LIMIT: usize = 64 * 1024 * 1024;
+pub const SCENE_ID: usize = FILES.len();
+
+// Never interpret a peer-provided scene name as a filesystem path.
+pub fn scene_name(name: &str) -> bool {
+    name.strip_prefix("fc-")
+        .and_then(|v| v.strip_suffix(".glb"))
+        .is_some_and(|v| v.len() == 64 && v.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+pub fn valid_scene(name: &str, data: &[u8]) -> bool {
+    if !(20..=SCENE_LIMIT).contains(&data.len())
+        || &data[..8] != b"glTF\x02\0\0\0"
+        || u32::from_le_bytes(data[8..12].try_into().unwrap()) as usize != data.len()
+        || &data[16..20] != b"JSON"
+        || format!("fc-{:x}.glb", Sha256::digest(data)) != name
+    {
+        return false;
+    }
+    let n = u32::from_le_bytes(data[12..16].try_into().unwrap()) as usize;
+    if n > 4 * 1024 * 1024 || n + 28 > data.len() {
+        return false;
+    }
+    let Ok(doc) = serde_json::from_slice::<serde_json::Value>(&data[20..20 + n]) else {
+        return false;
+    };
+    // Prevent scene references from opening additional, unverified resources.
+    doc["asset"]["version"] == "2.0"
+        && doc["scenes"][0].is_object()
+        && doc["buffers"]
+            .as_array()
+            .is_some_and(|v| v.len() == 1 && v[0].get("uri").is_none())
+        && (doc.get("images").is_none()
+            || doc["images"].as_array().is_some_and(|images| {
+                images
+                    .iter()
+                    .all(|im| im.get("uri").is_none() && im["bufferView"].is_u64())
+            }))
+}
+
+pub fn read_scene(dir: &Path, name: &str) -> std::io::Result<Vec<u8>> {
+    if !scene_name(name) {
+        return Err(std::io::Error::other("invalid scene name"));
+    }
+    let path = dir.join(name);
+    let meta = std::fs::symlink_metadata(&path)?;
+    if !meta.is_file() || meta.len() > SCENE_LIMIT as u64 {
+        return Err(std::io::Error::other("invalid scene size"));
+    }
+    let bytes = std::fs::read(path)?;
+    if !valid_scene(name, &bytes) {
+        return Err(std::io::Error::other("invalid GLB scene"));
+    }
+    Ok(bytes)
+}
+
+// Preload once, so a client request never does disk I/O in the simulation tick.
+pub fn preload(dir: &Path) -> Vec<Option<Vec<u8>>> {
+    (0..FILES.len()).map(|i| read(dir, i)).collect()
+}
+
+#[cfg(feature = "client")]
+mod client {
+    use super::*;
+    use crate::sim::{Level, maps::MapFile};
+    use bevy::asset::{
+        AssetApp,
+        io::{
+            AssetSourceBuilder,
+            memory::{Dir, MemoryAssetReader},
+        },
+    };
+    static ART: std::sync::LazyLock<Dir> = std::sync::LazyLock::new(Dir::default);
+    pub fn register(app: &mut bevy::app::App) {
+        app.register_asset_source(
+            "mapart",
+            AssetSourceBuilder::new(|| Box::new(MemoryAssetReader { root: ART.clone() })),
+        );
+    }
+    pub fn install(i: usize, bytes: Vec<u8>) {
+        ART.insert_asset(Path::new(FILES[i].0), bytes);
+    }
+    pub fn install_scene(name: &str, bytes: Vec<u8>) {
+        static LAST: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+        let mut last = LAST.lock().unwrap();
+        if let Some(old) = last.replace(name.to_owned()) {
+            ART.remove_asset(Path::new(&old));
+        }
+        ART.insert_asset(Path::new(name), bytes);
+    }
+    pub fn installed(name: &str) -> bool {
+        ART.get_asset(Path::new(name)).is_some()
+    }
+    pub fn path(name: &str) -> String {
+        if installed(name) {
+            format!("mapart://{name}")
+        } else {
+            name.to_owned()
+        }
+    }
+    pub fn required(file: &MapFile, level: Level, i: usize) -> bool {
+        let name = FILES[i].0;
+        use crate::sim::maps::{Model, Texture};
+        let texture = |t: &Texture| match t {
+            Texture::Soil => "fc-ground.jpg",
+            Texture::Track => "fc-track.jpg",
+            Texture::Marble => "marble_tiles.jpg",
+            Texture::Paving => "concrete_pavement_02.jpg",
+        };
+        if file.models.iter().any(|m| {
+            name == match m.name {
+                Model::Shrub02 => "shrub_02.glb",
+                Model::Shrub03 => "shrub_03.glb",
+                Model::Shrub04 => "shrub_04.glb",
+                Model::Fern02 => "fern_02.glb",
+                Model::Shrub => "shrub.glb",
+                Model::Grass => "grass.glb",
+                Model::DistantFir => "fir.glb",
+            }
+        }) || file
+            .decorations
+            .iter()
+            .any(|d| d.material.texture.as_ref().map(texture) == Some(name))
+            || file
+                .terrain
+                .as_ref()
+                .is_some_and(|t| texture(&t.texture) == name)
+            || (level != Level::Range
+                && file
+                    .solids
+                    .iter()
+                    .any(|s| !s.collision_only && fallback_surface(&s.name).0 == name))
+        {
+            return true;
+        }
+        match name {
+            "sky.jpg" => true,
+            "marble_tiles.jpg" if level == Level::Embassy => true,
+            "fc-track.jpg" | "shrub_02.glb" | "shrub_03.glb" | "shrub_04.glb" | "fern_02.glb"
+                if level == Level::Range =>
+            {
+                true
+            }
+            _ => {
+                file.scenery
+                    .iter()
+                    .any(|s| Some(s.name.as_str()) == name.strip_suffix(".glb"))
+                    || PALETTE.iter().any(|&(rgb, texture)| {
+                        texture == name && file.solids.iter().any(|s| s.color == rgb)
+                    })
+            }
+        }
+    }
+}
+#[cfg(feature = "client")]
+pub use client::*;
+
+#[test]
+fn catalog_matches_shipped_art() {
+    for (i, (name, _, _)) in FILES.iter().enumerate() {
+        assert!(
+            read(Path::new("assets"), i).is_some(),
+            "invalid catalog entry {name}"
+        );
+    }
+}
+
+#[cfg(feature = "client")]
+/// Map any `#34` semantic solid name to a bundled original tiled texture,
+/// world-space repeat period (metres), and perceptual roughness.
+pub fn fallback_surface(name: &str) -> (&'static str, f32, f32) {
+    match name {
+        "ground" | "bank" => ("fc-ground.jpg", 8.0, 0.95),
+        "backstop" => ("fc-track.jpg", 5.0, 0.95),
+        "brick" => ("red_brick_03.jpg", 2.0, 0.92),
+        "stone" | "threshold" | "step" => ("cobblestone_square.jpg", 2.6, 0.92),
+        "wall" | "lintel" | "crawlspace" | "gable" => ("old_sandstone_02.jpg", 3.2, 0.90),
+        "platform" => ("concrete_pavement_02.jpg", 3.5, 0.92),
+        "asphalt" => ("asphalt_02.jpg", 6.0, 0.94),
+        "wood" | "siding" | "timber" | "beam" | "post" | "board" => {
+            ("wood_plank_wall.jpg", 2.4, 0.88)
+        }
+        "roof" | "ridge" => ("grey_roof_tiles.jpg", 2.4, 0.86),
+        "metal" | "rail" | "rail support" | "moving plate" => {
+            ("painted_metal_shutter.jpg", 2.5, 0.55)
+        }
+        "glass" => ("marble_tiles.jpg", 2.5, 0.25),
+        _ => ("clay_plaster.jpg", 3.0, 0.92),
+    }
+}
+
+#[test]
+fn scene_hash_and_resource_boundaries() {
+    let source = include_bytes!("../assets/shrub.glb");
+    let name = format!("fc-{:x}.glb", Sha256::digest(source));
+    assert!(valid_scene(&name, source));
+    assert!(!valid_scene(&name, &source[..source.len() - 1]));
+    assert!(!scene_name(&format!("../{name}")));
+    let mut changed = source.to_vec();
+    *changed.last_mut().unwrap() ^= 1;
+    assert!(!valid_scene(&name, &changed));
+}

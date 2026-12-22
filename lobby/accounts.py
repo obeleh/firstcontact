@@ -14,6 +14,7 @@ from threading import BoundedSemaphore, Thread
 from urllib.parse import unquote, urlsplit
 
 import feedback
+import packages
 import psycopg
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError
@@ -100,7 +101,7 @@ def respond(request, code, body=None, cookie=None):
     request.wfile.write(data)
 
 
-def handle(request, registry=()):
+def handle(request, registry, admin_servers):
     if not workers.acquire(blocking=False):
         return respond(request, 429, {"error": "Please try again later."})
     try:
@@ -108,7 +109,7 @@ def handle(request, registry=()):
             return feedback.submit(request, db, respond, ORIGIN)
         if match := re.fullmatch(r"/feedback/([0-9a-f]{32})[.]jpg", request.path):
             return feedback.serve(request, db, match[1])
-        route(request, registry)
+        route(request, registry, admin_servers)
     except (ValueError, KeyError, TypeError, CookieError, RecursionError):
         respond(request, 400, {"error": "Check your email address and form fields."})
     except psycopg.Error as error:
@@ -118,23 +119,33 @@ def handle(request, registry=()):
         workers.release()
 
 
-def route(request, registry):
+def route(request, registry, admin_servers):
     path = request.path
     cookie = SimpleCookie(request.headers.get("Cookie", "")).get(COOKIE)
     session = digest(cookie.value) if cookie else None
-    if path == "/v1/me":
+    if path in ("/v1/me", "/v1/map-package"):
         row = None
         if session:
             with db() as conn:
                 row = conn.execute("SELECT email,nickname FROM sessions JOIN players USING(email) WHERE digest=%s AND created>now()-interval '7 days'",
                                    (session,)).fetchone()
-        return respond(request, 200, {"email": row[0] if row else None, "nickname": row[1] if row else None})
+        allowed_maps = admin_servers(row[0] if row else None)
+        if path == "/v1/me":
+            return respond(request, 200, {"email": row[0] if row else None,
+                                          "nickname": row[1] if row else None,
+                                          "mapAdmin": allowed_maps})
     # Some browsers redact Origin under a no-referrer policy. Only accept that
     # case when browser-controlled Fetch Metadata confirms the exact same origin.
     origin = request.headers.get("Origin")
     site = request.headers.get("Sec-Fetch-Site")
     if (origin != ORIGIN and not (origin in (None, "null") and site == "same-origin")) or site not in (None, "same-origin"):
         return respond(request, 403, {"error": "Open https://firstcontact.kubemaster.com/ directly in your browser and retry. We could not verify the request came from this page."})
+    if path == "/v1/map-package":
+        address = request.headers.get("X-Game-Server")
+        if address not in allowed_maps:
+            return respond(request, 403, {"error": "Server administrator access required."})
+        server = next(s for s in registry if s["address"] == address)
+        return packages.upload(request, server, allowed_maps[address], respond)
     if request.headers.get_content_type() != "application/json":
         return respond(request, 415, {"error": "Reload the lobby and try again."})
     length = int(request.headers.get("Content-Length", "0"))

@@ -3,6 +3,7 @@ import base64
 import io
 from PIL import Image
 import http.client
+import zipfile
 import json
 import os
 import queue
@@ -22,7 +23,7 @@ class Accounts(unittest.TestCase):
         accounts.setup()
         delivery = queue.Queue()
         service.accounts = accounts
-        service.registry = [dict(address="example.com:4762", token=secrets.token_hex(32))]
+        service.registry = [dict(name="Test", address="example.com:4762", token=secrets.token_hex(32))]
         server = service.ThreadingHTTPServer(("127.0.0.1", 0), service.Directory)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)
@@ -90,6 +91,58 @@ class Accounts(unittest.TestCase):
                 self.assertEqual(result.status, 200)
                 self.assertEqual(Image.open(io.BytesIO(result.read())).size, (240, 150))
                 conn.close()
+            with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, FC_PACKAGES=root):
+                host = service.registry[0]["address"]
+                def post(path, body, **headers):
+                    conn = http.client.HTTPConnection(*server.server_address, timeout=5)
+                    conn.request("POST", "/v1/" + path, body, headers)
+                    response = conn.getresponse()
+                    response.read()
+                    conn.close()
+                    return response.status
+
+                def heartbeat(admins, level="embassy"):
+                    return post("announce", b"0", Authorization="Bearer " + service.registry[0]["token"],
+                                **{"X-Map-Admins": admins, "X-Game-Map": level})
+
+                def upload(extra="assets/texture.png", target=host, origin=accounts.ORIGIN):
+                    archive = io.BytesIO()
+                    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as z:
+                        z.writestr("assets/maps/embassy.map.json", json.dumps(dict(
+                            schema=2, id="embassy", solids=[], scenery=[], spawns=[dict(pos=[i, 0], yaw=0) for i in range(4)])))
+                        z.writestr(extra, b"example")
+                    return post("map-package", archive.getvalue(), Cookie=session, Origin=origin,
+                                **{"X-Game-Server": target, "Content-Type": "application/zip"})
+
+                self.assertEqual(heartbeat("other@example.com"), 204)
+                self.assertEqual(upload(), 403)
+                self.assertEqual(heartbeat("other@example.com," + address.upper()), 204)
+                self.assertEqual(call("me", cookie=session)[1]["mapAdmin"], {host: "embassy"})
+                self.assertNotIn(address.lower(), json.dumps(call("servers")[1]).lower())
+                self.assertEqual(upload(target="another.example:4762"), 403)
+                self.assertEqual(upload(origin="https://invalid.example"), 403)
+                self.assertEqual(upload(), 201)
+                selected, = Path(root).glob("*/embassy/current")
+                before = selected.resolve()
+                self.assertEqual((selected / "assets/texture.png").read_bytes(), b"example")
+                for bad in ("assets/../escape.png", "/assets/file.png", "assets/file.exe"):
+                    self.assertEqual(upload(bad), 400)
+                    self.assertEqual(selected.resolve(), before)
+                def raw_upload(level, **extra):
+                    payload = dict(schema=2, id=level, solids=[], scenery=[], spawns=[dict(pos=[i, 0], yaw=0) for i in range(4)], **extra)
+                    return post("map-package", json.dumps(payload).encode(), Cookie=session,
+                                Origin=accounts.ORIGIN, **{"X-Game-Server": host, "Content-Type": "application/json"})
+
+                self.assertEqual(heartbeat(address, "castle"), 204)
+                self.assertEqual(raw_upload("embassy"), 400)
+                self.assertEqual(raw_upload("castle", visual_scene="maps/missing.glb"), 400)
+                self.assertEqual(raw_upload("castle", stations=[{}]), 400)
+                self.assertEqual(raw_upload("castle"), 201)
+                selected, = Path(root).glob("*/castle/current/assets/maps/castle.map.json")
+                self.assertEqual(json.loads(selected.read_bytes())["id"], "castle")
+                self.assertEqual(heartbeat(""), 204)
+                self.assertEqual(raw_upload("castle"), 403)
+                self.assertEqual(upload(), 403)
             nickname = "Test_" + secrets.token_hex(4)
             self.assertEqual(call("nickname", {"nickname": nickname})[0], 401)
             self.assertEqual(call("nickname", {"nickname": "P123"}, session)[0], 400)

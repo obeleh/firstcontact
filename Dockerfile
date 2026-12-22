@@ -1,6 +1,6 @@
 FROM debian:bookworm-slim
 COPY --chmod=755 first-contact /usr/local/bin/first-contact
-COPY assets/maps/ /opt/first-contact/assets/maps/
+COPY assets/ /opt/first-contact/assets/
 WORKDIR /opt/first-contact
 USER 65532:65532
 EXPOSE 4762/tcp 4762/udp

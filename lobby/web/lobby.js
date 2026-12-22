@@ -48,7 +48,58 @@ feedbackCode.onclick = async () => {
   } finally { feedbackCode.disabled = false; }
 };
 
-function showSession(address, name) {
+let mapAdmins = new Map();
+
+function mapControls(row, address) {
+  const panel = row.querySelector('.map-admin');
+  const level = mapAdmins.get(address);
+  panel.hidden = !level;
+  if (!level) {
+    panel.open = false;
+    panel.querySelector('form').reset();
+    panel.querySelector('[role=status]').textContent = '';
+    return;
+  }
+  panel.querySelector('.note').textContent =
+    'Choose ' + level + '.map.json or a ZIP with assets/maps/' + level +
+    '.map.json and a self-contained GLB under assets/ if referenced. Joining players receive the layout and scene. Takes effect on restart.';
+  panel.querySelector('form').onsubmit = async event => {
+    event.preventDefault();
+    const button = panel.querySelector('button');
+    const status = panel.querySelector('[role=status]');
+    const file = panel.querySelector('input').files[0];
+    if (!file || button.disabled) return;
+    const raw = file.name.toLowerCase().endsWith('.map.json');
+    if (!raw && !file.name.toLowerCase().endsWith('.zip')) {
+      status.textContent = 'Select a .map.json or .zip file.';
+      return;
+    }
+    if (file.size > (raw ? 8 : 128) * 1024 ** 2) {
+      status.textContent = 'Maximum size is 8 MiB for JSON or 128 MiB for ZIP.';
+      return;
+    }
+    button.disabled = true;
+    status.textContent = 'Uploading package…';
+    try {
+      const result = await fetch('/v1/map-package', {
+        method: 'POST', mode: 'same-origin', redirect: 'error', body: file,
+        headers: {'Content-Type': raw ? 'application/json' : 'application/zip', 'X-Game-Server': address}
+      });
+      const data = await result.json();
+      if (!result.ok) throw new Error(data.error || 'Upload failed.');
+      status.textContent = 'Staged ' + data.revision.slice(0, 12) + ' for the next server restart. Current match unchanged.';
+      panel.querySelector('form').reset();
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      button.disabled = false;
+    }
+  };
+}
+
+function showSession(address, name, permissions = {}) {
+  mapAdmins = new Map(Object.entries(permissions));
+  rows.forEach(mapControls);
   feedbackCode.hidden = !address;
   feedbackStatus.hidden = true;
   feedbackStatus.textContent = '';
@@ -128,7 +179,11 @@ form.onsubmit = async event => {
       message.textContent = 'If this address can be registered, a verification link will arrive by email. Check your spam folder too.';
     } else {
       if (!data.email) throw new Error('Unable to confirm your session.');
-      showSession(data.email, data.nickname);
+      showSession(data.email, data.nickname, data.mapAdmin);
+      const version = sessionVersion;
+      accountRequest('me').then(me => {
+        if (version === sessionVersion) showSession(me.email, me.nickname, me.mapAdmin);
+      }).catch(() => {});
       if (!data.nickname) openAccount('nickname');
       else dialog.close();
     }
@@ -160,7 +215,7 @@ if (verifying) {
   if (!verificationToken) message.textContent = 'Missing verification link. Request a new one.';
 }
 const sessionReady = accountRequest('me').then(data => {
-  if (!sessionVersion) showSession(data.email, data.nickname);
+  if (!sessionVersion) showSession(data.email, data.nickname, data.mapAdmin);
 }).catch(() => {});
 
 
@@ -192,7 +247,7 @@ function updateDownload(row, server) {
     button.removeAttribute('href');
     button.setAttribute('aria-disabled', 'true');
   }
-  row.querySelector('.note').textContent = url ? 'ZIP archive · Matches this server' :
+  row.querySelector('.download .note').textContent = url ? 'ZIP archive · Matches this server' :
     server.revision ? 'Matching download pending. This page checks automatically.' :
       'No version reported. Downloads unavailable.';
 }
@@ -285,6 +340,7 @@ function render(servers) {
   for (const server of servers) {
     const row = rows.get(server.address) || createRow(server);
     rows.set(server.address, row);
+    mapControls(row, server.address);
     row.querySelector('h3').textContent = server.name;
     const occupancy = row.querySelector('.population');
     const full = server.players >= server.capacity;

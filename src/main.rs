@@ -8,6 +8,7 @@ mod gr1_map;
 mod injury;
 #[cfg(test)]
 mod map_convert;
+mod map_art;
 mod net;
 #[cfg(test)]
 mod rsb;
@@ -54,6 +55,9 @@ fn main() -> std::io::Result<()> {
     let mut args = args.into_iter();
     let mode = args.next();
     let address = args.next().unwrap_or_else(|| "127.0.0.1:4762".into());
+    let scene = if mode.as_deref() == Some("--server") {
+        sim::maps::load_package(level, map_art::read_scene)
+    } else { None };
     // Multiplayer sessions resolve their map from the server handshake.
     if mode.is_none() || mode.as_deref() == Some("--server") {
         level.revision().map_err(|e| {
@@ -88,7 +92,9 @@ fn main() -> std::io::Result<()> {
             if let Some(path) = std::env::var_os("FC_VERSION_FILE") {
                 std::fs::write(path, VERSION)?;
             }
-            net::serve(std::net::TcpListener::bind(&address)?, level, &skills)
+            let mut art = map_art::preload(std::path::Path::new("assets"));
+            art.push(scene);
+            net::serve_with_art(std::net::TcpListener::bind(&address)?, level, &skills, art)
         }
         #[cfg(feature = "client")]
         Some("--connect") => {

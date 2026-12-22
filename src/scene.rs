@@ -167,19 +167,6 @@ pub fn setup(
         hud_style::panel_outline(hud_style::BORDER_NORMAL),
         bevy::ui::FocusPolicy::Pass,
     ));
-    commands.spawn((
-        // UV spheres use +Z for the north pole.
-        Transform::from_rotation(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2)),
-        Mesh3d(meshes.add(Sphere::new(700.).mesh().uv(96, 48))),
-        MeshMaterial3d(materials.add(StandardMaterial {
-            base_color_texture: Some(assets.load("sky.jpg")),
-            unlit: true,
-            fog_enabled: false,
-            cull_mode: Some(bevy::render::render_resource::Face::Front),
-            ..default()
-        })),
-        bevy::light::NotShadowCaster,
-    ));
     for slot in 0..3 {
         for i in -8..=8 {
             commands.spawn((
@@ -510,47 +497,45 @@ fn spawn_map(
     materials: &mut Assets<StandardMaterial>,
     assets: &AssetServer,
 ) {
+    commands.spawn((
+        // UV spheres use +Z for the north pole.
+        Transform::from_rotation(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2)),
+        Mesh3d(meshes.add(Sphere::new(700.).mesh().uv(96, 48))),
+        MeshMaterial3d(materials.add(StandardMaterial {
+            base_color_texture: Some(assets.load(crate::map_art::path("sky.jpg"))),
+            unlit: true,
+            fog_enabled: false,
+            cull_mode: Some(bevy::render::render_resource::Face::Front),
+            ..default()
+        })),
+        bevy::light::NotShadowCaster,
+    ));
     let cube = meshes.add(Cuboid::default());
     let disc = meshes.add(Cylinder::new(0.5, 1.));
     let mut palette = std::collections::HashMap::new();
     use bevy::image::{
         ImageAddressMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor,
     };
-    for (rgb, file) in [
-        (0xd6b997, "clay_plaster.jpg"),
-        (0xc39f7c, "clay_plaster.jpg"),
-        (0xffffff, "marble_tiles.jpg"),
-        (0x8f4a35, "red_brick_03.jpg"),
-        (0x5e3523, "large_red_bricks.jpg"),
-        (0x999890, "cobblestone_square.jpg"),
-        (0x909090, "cracked_concrete_wall.jpg"),
-        (0x42484a, "painted_metal_shutter.jpg"),
-        (0x3d4248, "grey_roof_tiles.jpg"),
-        (0x6a4a32, "wood_plank_wall.jpg"),
-        (0x3f2c1e, "wood.jpg"),
-        (0x2b2d2a, "asphalt_02.jpg"),
-        (0xbfa987, "concrete_pavement_02.jpg"),
-        (0xcbb591, "clay_plaster.jpg"),
-        (0xa99a7b, "old_sandstone_02.jpg"),
-        (0x8f7d5e, "clay_plaster.jpg"),
-        (0x986451, "brick.jpg"),
-        (0x958c76, "brick.jpg"),
-        (0x675949, "wood.jpg"),
-        (0x584d40, "wood.jpg"),
-        (0x63452f, "wood.jpg"),
-        (0x74734b, "fc-ground.jpg"),
-        (0x92846a, "fc-track.jpg"),
-        (0x796c56, "fc-track.jpg"),
-        (0x666739, "fc-ground.jpg"),
-    ] {
-        let texture = assets.load_with_settings(file, |settings: &mut ImageLoaderSettings| {
-            settings.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
-                address_mode_u: ImageAddressMode::Repeat,
-                address_mode_v: ImageAddressMode::Repeat,
-                anisotropy_clamp: 4,
-                ..ImageSamplerDescriptor::linear()
-            });
-        });
+    for &(rgb, file) in crate::map_art::PALETTE {
+        if !map.0.iter().any(|solid| solid.color == rgb)
+            && !matches!(
+                (map.3, rgb),
+                (Level::Embassy, 0xffffff) | (Level::Range, 0x92846a | 0x796c56)
+            )
+        {
+            continue;
+        }
+        let texture = assets.load_with_settings(
+            crate::map_art::path(file),
+            |settings: &mut ImageLoaderSettings| {
+                settings.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+                    address_mode_u: ImageAddressMode::Repeat,
+                    address_mode_v: ImageAddressMode::Repeat,
+                    anisotropy_clamp: 4,
+                    ..ImageSamplerDescriptor::linear()
+                });
+            },
+        );
         let size = match rgb {
             0x8f4a35 => vec2(28., 10.),
             0x2b2d2a => vec2(90., 16.),
@@ -636,11 +621,11 @@ fn spawn_map(
         (Mesh3d(mesh.clone()), MeshMaterial3d(mat.clone()), pose)
     };
     let at = |p, size| Transform::from_translation(p).with_scale(size);
-    let shrub = assets.load(GltfAssetLabel::Scene(0).from_asset("shrub.glb"));
-    let distant = assets.load(GltfAssetLabel::Scene(1).from_asset("fir.glb"));
-    let fir = assets.load(GltfAssetLabel::Scene(0).from_asset("fir.glb"));
-    let grass = assets.load(GltfAssetLabel::Scene(0).from_asset("grass.glb"));
-    let rock = assets.load(GltfAssetLabel::Scene(0).from_asset("rock.glb"));
+    let shrub = assets.load(GltfAssetLabel::Scene(0).from_asset(crate::map_art::path("shrub.glb")));
+    let distant = assets.load(GltfAssetLabel::Scene(1).from_asset(crate::map_art::path("fir.glb")));
+    let fir = assets.load(GltfAssetLabel::Scene(0).from_asset(crate::map_art::path("fir.glb")));
+    let grass = assets.load(GltfAssetLabel::Scene(0).from_asset(crate::map_art::path("grass.glb")));
+    let rock = assets.load(GltfAssetLabel::Scene(0).from_asset(crate::map_art::path("rock.glb")));
     for (name, pose) in &map.1 {
         let asset = match *name {
             "fir" if pose.translation.z < -108. => &distant,
@@ -844,7 +829,7 @@ fn spawn_map_visuals(
     let sphere = meshes.add(Sphere::new(0.5).mesh().uv(14, 10));
     if let Some(scene_path) = &visuals.visual_scene {
         commands.spawn((
-            SceneRoot(assets.load(GltfAssetLabel::Scene(0).from_asset(scene_path.clone()))),
+            SceneRoot(assets.load(GltfAssetLabel::Scene(0).from_asset(crate::map_art::path(scene_path)))),
             Transform::default(),
         ));
     }
@@ -886,7 +871,7 @@ fn spawn_map_visuals(
                     use bevy::image::{
                         ImageAddressMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor,
                     };
-                    assets.load_with_settings(path, |settings: &mut ImageLoaderSettings| {
+                    assets.load_with_settings(crate::map_art::path(path), |settings: &mut ImageLoaderSettings| {
                         settings.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
                             address_mode_u: ImageAddressMode::Repeat,
                             address_mode_v: ImageAddressMode::Repeat,
@@ -932,7 +917,7 @@ fn spawn_map_visuals(
             Model::DistantFir => ("fir.glb", 1),
         };
         let mut entity = commands.spawn((
-            SceneRoot(assets.load(GltfAssetLabel::Scene(scene).from_asset(asset))),
+            SceneRoot(assets.load(GltfAssetLabel::Scene(scene).from_asset(crate::map_art::path(asset)))),
             Transform::from_translation(Vec3::from_array(model.pos))
                 .with_rotation(Quat::from_array(model.rot))
                 .with_scale(Vec3::from_array(model.scale)),
@@ -960,7 +945,7 @@ fn load_repeating_texture(assets: &AssetServer, path: &'static str) -> Handle<Im
     use bevy::image::{
         ImageAddressMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor,
     };
-    assets.load_with_settings(path, |settings: &mut ImageLoaderSettings| {
+    assets.load_with_settings(crate::map_art::path(path), |settings: &mut ImageLoaderSettings| {
         settings.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
             address_mode_u: ImageAddressMode::Repeat,
             address_mode_v: ImageAddressMode::Repeat,
@@ -981,24 +966,7 @@ fn soft_surface_tint(rgb: u32) -> Color {
     )
 }
 
-/// Map any `#34` semantic solid name to a bundled original tiled texture,
-/// world-space repeat period (metres), and perceptual roughness.
-fn fallback_surface(name: &str) -> (&'static str, f32, f32) {
-    match name {
-        "ground" | "bank" => ("fc-ground.jpg", 8.0, 0.95),
-        "backstop" => ("fc-track.jpg", 5.0, 0.95),
-        "brick" => ("red_brick_03.jpg", 2.0, 0.92),
-        "stone" | "threshold" | "step" => ("cobblestone_square.jpg", 2.6, 0.92),
-        "wall" | "lintel" | "crawlspace" | "gable" => ("old_sandstone_02.jpg", 3.2, 0.90),
-        "platform" => ("concrete_pavement_02.jpg", 3.5, 0.92),
-        "asphalt" => ("asphalt_02.jpg", 6.0, 0.94),
-        "wood" | "siding" | "timber" | "beam" | "post" | "board" => ("wood_plank_wall.jpg", 2.4, 0.88),
-        "roof" | "ridge" => ("grey_roof_tiles.jpg", 2.4, 0.86),
-        "metal" | "rail" | "rail support" | "moving plate" => ("painted_metal_shutter.jpg", 2.5, 0.55),
-        "glass" => ("marble_tiles.jpg", 2.5, 0.25),
-        _ => ("clay_plaster.jpg", 3.0, 0.92),
-    }
-}
+use crate::map_art::fallback_surface;
 
 /// Merge many static solids of the same semantic surface into a single world-space
 /// mesh with world-scale tiling UVs and per-solid vertex-color tinting.

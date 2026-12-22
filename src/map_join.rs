@@ -1,5 +1,6 @@
 //! TCP-only pre-game phase. Keep downloads out of the roster and simulation.
 use super::Wire;
+use crate::map_art;
 use serde::{Deserialize, Serialize};
 use std::{
     io,
@@ -14,6 +15,8 @@ const DEADLINE: Duration = Duration::from_secs(30);
 enum Request {
     Download,
     Ready([u8; 32]),
+    Asset(u8),
+    SceneReady([u8; 32]),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -27,6 +30,8 @@ pub(super) struct Joining {
     pub slot: usize,
     started: Instant,
     offset: Option<usize>,
+    asset: Option<usize>,
+    requested: [bool; map_art::SCENE_ID + 1],
 }
 impl Joining {
     pub fn new(wire: Wire, slot: usize) -> Self {
@@ -35,27 +40,54 @@ impl Joining {
             slot,
             started: Instant::now(),
             offset: None,
+            asset: None,
+            requested: [false; map_art::SCENE_ID + 1],
         }
     }
 
-    // One bounded chunk per tick, with backpressure for slow receivers.
-    pub fn advance(&mut self, bytes: &[u8], revision: [u8; 32]) -> io::Result<bool> {
-        if self.started.elapsed() > DEADLINE {
+    // Up to two bounded chunks per tick, with backpressure for slow receivers.
+    pub fn advance(
+        &mut self,
+        bytes: &[u8],
+        revision: [u8; 32],
+        art: &[Option<Vec<u8>>],
+    ) -> io::Result<bool> {
+        // Full art sets can exceed 30 seconds. Keep the shorter layout-only deadline.
+        let limit = if self.asset.is_some() {
+            Duration::from_secs(180)
+        } else {
+            DEADLINE
+        };
+        if self.started.elapsed() > limit {
             return Err(io::Error::other("map join timed out"));
         }
         self.wire.flush()?;
         if !self.wire.output.is_empty() {
             return Ok(false);
         }
-        if let Some(offset) = self.offset
-            && offset < bytes.len()
+        let payload = match self.asset {
+            Some(i) => art
+                .get(i)
+                .and_then(Option::as_deref)
+                .ok_or_else(|| io::Error::other("missing server asset"))?,
+            None => bytes,
+        };
+        if let Some(mut offset) = self.offset
+            && offset < payload.len()
         {
-            let end = (offset + BLOCK).min(bytes.len());
-            self.wire.send(&Chunk {
-                total: bytes.len() as u32,
-                data: bytes[offset..end].to_vec(),
-            })?;
-            self.offset = Some(end);
+            for _ in 0..2 {
+                let end = (offset + BLOCK).min(payload.len());
+                self.wire.send(&Chunk {
+                    total: payload.len() as u32,
+                    data: payload[offset..end].to_vec(),
+                })?;
+                offset = end;
+                if offset == payload.len() || !self.wire.output.is_empty() {
+                    break;
+                }
+            }
+            self.offset = Some(offset);
+            self.wire.last_read = Instant::now();
             return Ok(false);
         }
         match self.wire.receive::<Request>(64)? {
@@ -65,20 +97,51 @@ impl Joining {
                 println!("sending map ({} bytes) to slot {}", bytes.len(), self.slot);
                 Ok(false)
             }
-            Some(Request::Ready(hash)) if hash == revision => Ok(true),
+            Some(Request::Asset(id)) => {
+                let i = id as usize;
+                if i >= self.requested.len() || self.requested[i] {
+                    return Err(io::Error::other("invalid or duplicate asset request"));
+                }
+                self.requested[i] = true;
+                self.asset = Some(i);
+                self.offset = Some(0);
+                Ok(false)
+            }
+            Some(Request::Ready(hash))
+                if hash == revision && art.get(map_art::SCENE_ID).is_none_or(Option::is_none) =>
+            {
+                Ok(true)
+            }
+            Some(Request::SceneReady(hash))
+                if hash == revision && art.get(map_art::SCENE_ID).is_some_and(Option::is_some) =>
+            {
+                Ok(true)
+            }
             _ => Err(io::Error::other("invalid map join request")),
         }
     }
 }
 
 #[cfg(feature = "client")]
-fn download(wire: &mut Wire, mut progress: impl FnMut(usize)) -> io::Result<Vec<u8>> {
-    wire.send(&Request::Download)?;
+fn download(
+    wire: &mut Wire,
+    request: Request,
+    limit: usize,
+    mut progress: impl FnMut(usize),
+) -> io::Result<Vec<u8>> {
+    wire.send(&request)?;
+    let scene = matches!(request, Request::Asset(id) if id as usize == map_art::SCENE_ID);
     let start = Instant::now();
     let mut bytes = Vec::new();
     let mut expected = None;
     loop {
-        if start.elapsed() > DEADLINE {
+        if start.elapsed()
+            > (if scene {
+                Duration::from_secs(120)
+            } else {
+                DEADLINE
+            })
+        {
             return Err(io::Error::other("map transfer timed out"));
         }
         wire.flush()?;
@@ -88,7 +151,8 @@ fn download(wire: &mut Wire, mut progress: impl FnMut(usize)) -> io::Result<Vec<
         };
         let total = chunk.total as usize;
         if total == 0
-            || total > MAX_BYTES
+            || total > limit
+            || (!scene && matches!(request, Request::Asset(_)) && total != limit)
             || *expected.get_or_insert(total) != total
             || chunk.data.len() != (total - bytes.len()).min(BLOCK)
         {
@@ -107,18 +171,116 @@ pub(super) fn prepare(
     wire: &mut Wire,
     level: crate::sim::Level,
     revision: [u8; 32],
-    progress: impl FnMut(usize),
+    mut progress: impl FnMut(usize),
 ) -> io::Result<crate::sim::maps::MapFile> {
     use super::map_cache;
-    let file = match map_cache::find(level, revision)? {
+    let local = map_cache::find(level, revision)?;
+    let downloaded = local.is_none();
+    let file = match local {
         Some(file) => file,
         None => {
             println!("Downloading {level:?} map from server...");
-            download(wire,progress).and_then(|bytes|map_cache::accept(level,revision,&bytes))
+            download(wire, Request::Download, MAX_BYTES, |n| progress(n / 2))
+                .and_then(|bytes| map_cache::accept(level, revision, &bytes))
                 .map_err(|e|io::Error::other(format!("{level:?} map revision mismatch. Download failed ({e}). Retry or reinstall the matching preview.")))?
         }
     };
-    wire.send(&Request::Ready(revision))?;
+    let dir = map_cache::cache_dir().map(|p| p.join("art"));
+    let mut missing = Vec::new();
+    let scene = file.visual_scene.as_deref();
+    if scene.is_some_and(|name| !map_art::scene_name(name)) {
+        return Err(io::Error::other(
+            "Server scene needs a verified map package",
+        ));
+    }
+    let end = if scene.is_some() { 60 } else { 100 };
+    for (i, &(name, _, _)) in map_art::FILES.iter().enumerate() {
+        if !map_art::required(&file, level, i)
+            || map_art::installed(name)
+            || map_art::read(std::path::Path::new("assets"), i).is_some()
+        {
+            continue;
+        }
+        if let Some(bytes) = dir.as_deref().and_then(|d| map_art::read(d, i)) {
+            map_art::install(i, bytes);
+        } else {
+            missing.push(i);
+        }
+    }
+    let total: usize = missing.iter().map(|&i| map_art::FILES[i].1).sum();
+    let mut done = 0;
+    let base = if downloaded { 50 } else { 0 };
+    for i in missing {
+        let (name, size, _) = map_art::FILES[i];
+        println!("Downloading {name} ({size} bytes)");
+        let bytes = download(wire, Request::Asset(i as u8), size, |n| {
+            progress(base + ((end - base) * (done + size * n / 100)) / total)
+        })
+        .map_err(|e| {
+            io::Error::other(format!(
+                "Cannot download {name}: {e}. Update the game assets or use a compatible server."
+            ))
+        })?;
+        if !map_art::valid(i, &bytes) {
+            return Err(io::Error::other(format!("Invalid asset digest for {name}")));
+        }
+        if let Some(dir) = &dir {
+            let _ = std::fs::create_dir_all(dir)
+                .and_then(|_| map_cache::write_atomic(&dir.join(name), &bytes));
+        }
+        map_art::install(i, bytes);
+        done += size;
+    }
+    if let Some(name) = scene {
+        if !map_art::installed(name) {
+            let cache = dir
+                .as_ref()
+                .map(|root| root.join(crate::sim::maps::id(level)));
+            let bytes = if let Some(bytes) = cache
+                .as_ref()
+                .and_then(|d| map_art::read_scene(d, name).ok())
+            {
+                bytes
+            } else {
+                println!("Downloading map scene for verification");
+                let bytes = download(
+                    wire,
+                    Request::Asset(map_art::SCENE_ID as u8),
+                    map_art::SCENE_LIMIT,
+                    |n| progress(end + (100 - end) * n / 100),
+                )?;
+                if !map_art::valid_scene(name, &bytes) {
+                    return Err(io::Error::other(
+                        "Invalid scene digest or external GLB resources",
+                    ));
+                }
+                if let Some(dir) = cache {
+                    if std::fs::create_dir_all(&dir)
+                        .and_then(|_| map_cache::write_atomic(&dir.join(name), &bytes))
+                        .is_ok()
+                        && let Ok(entries) = std::fs::read_dir(&dir)
+                    {
+                        for entry in entries.flatten() {
+                            if let Some(old) = entry.file_name().to_str()
+                                && old != name
+                                && map_art::scene_name(old)
+                            {
+                                let _ = std::fs::remove_file(entry.path());
+                            }
+                        }
+                    }
+                }
+                bytes
+            };
+            map_art::install_scene(name, bytes);
+        }
+        wire.send(&Request::SceneReady(revision))?;
+    } else {
+        wire.send(&Request::Ready(revision))?;
+    }
+    if downloaded || total > 0 || scene.is_some() {
+        progress(100);
+    }
     Ok(file)
 }
 
@@ -136,13 +298,36 @@ mod tests {
     }
 
     #[test]
+    fn rejects_unknown_and_repeated_asset_requests() {
+        for id in [u8::MAX, 0] {
+            let (server, mut client) = pair();
+            let mut join = Joining::new(server, 0);
+            join.requested[0] = true;
+            client.send(&Request::Asset(id)).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(1);
+            loop {
+                match join.advance(&[], [0; 32], &[]) {
+                    Ok(false) if Instant::now() < deadline => {
+                        std::thread::sleep(Duration::from_millis(1))
+                    }
+                    Err(err) => {
+                        assert_eq!(err.to_string(), "invalid or duplicate asset request");
+                        break;
+                    }
+                    result => panic!("expected asset rejection, got {result:?}"),
+                }
+            }
+        }
+    }
+
+    #[test]
     fn only_a_matching_ready_message_admits_a_player() {
         let (server, mut client) = pair();
         let mut join = Joining::new(server, 0);
         client.send(&Request::Ready([1; 32])).unwrap();
         let deadline = Instant::now() + Duration::from_secs(1);
         loop {
-            match join.advance(&[1, 2], [0; 32]) {
+            match join.advance(&[1, 2], [0; 32], &[]) {
                 Ok(false) if Instant::now() < deadline => {
                     std::thread::sleep(Duration::from_millis(1))
                 }
@@ -166,7 +351,12 @@ mod tests {
                     data: vec![0; 100],
                 })
                 .unwrap();
-            assert!(download(&mut client, |_| panic!("invalid block accepted")).is_err());
+            assert!(
+                download(&mut client, Request::Download, MAX_BYTES, |_| panic!(
+                    "invalid block accepted"
+                ))
+                .is_err()
+            );
         }
     }
 
@@ -182,13 +372,33 @@ mod tests {
             let level = Level::Embassy;
             let file = crate::sim::maps::path(level);
             fs::create_dir("assets").unwrap();
+            // The cache file has the expected length but the wrong digest.
+            fs::create_dir_all("cache/art").unwrap();
+            fs::write(
+                "cache/art/sky.jpg",
+                vec![0; include_bytes!("../assets/sky.jpg").len()],
+            )
+            .unwrap();
             fs::create_dir("assets/maps").unwrap();
             fs::write(&file, include_bytes!("../assets/maps/embassy.map.json")).unwrap();
             level.revision().unwrap();
             fs::remove_file(&file).unwrap();
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let address = listener.local_addr().unwrap().to_string();
-            std::thread::spawn(move || crate::net::serve(listener, level, &[]).unwrap());
+            let art =
+                map_art::preload(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets"));
+            for (i, &(name, _, _)) in map_art::FILES.iter().enumerate() {
+                if name != "sky.jpg" && name != "grass.glb" {
+                    fs::write(
+                        std::path::Path::new("assets").join(name),
+                        art[i].as_ref().unwrap(),
+                    )
+                    .unwrap();
+                }
+            }
+            std::thread::spawn(move || {
+                crate::net::serve_with_art(listener, level, &[], art).unwrap()
+            });
             let original = include_bytes!("../assets/maps/embassy.map.json");
             let mut stale = original.to_vec();
             stale.push(b' ');
@@ -227,9 +437,15 @@ mod tests {
                 assert!(client.udp() && client.id != 0);
                 if i == 1 {
                     assert!(!file.exists());
+                    assert!(map_art::installed("grass.glb"));
+                    assert_eq!(map_art::path("sky.jpg"), "mapart://sky.jpg");
+                    assert_eq!(
+                        fs::read("cache/art/sky.jpg").unwrap(),
+                        include_bytes!("../assets/sky.jpg").as_slice()
+                    );
                     let path = fs::read_dir("cache")
                         .unwrap()
-                        .next()
+                        .find(|f| f.as_ref().unwrap().path().is_file())
                         .unwrap()
                         .unwrap()
                         .path();

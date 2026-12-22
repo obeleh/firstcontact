@@ -44,6 +44,9 @@ spec:
             - {name: BOT_COUNT, value: "0"}
             - {name: PLAYER_NAMES, value: "1"}
             - {name: GAME_REVISION, value: "GAME_TAG"}
+            - name: FC_MAP_ADMINS
+              valueFrom:
+                secretKeyRef: {name: range-key, key: map-admins, optional: true}
             - name: ANNOUNCE_TOKEN
               valueFrom:
                 secretKeyRef: {name: range-key, key: token}
@@ -59,6 +62,7 @@ spec:
           imagePullPolicy: IfNotPresent
           env:
             - {name: FC_VERSION_FILE, value: /run/game/version}
+            - {name: FC_PACKAGES, value: /packages}
             - {name: FIRST_CONTACT_SERVER_LOG, value: /tmp/net-trace}
             - name: FC_JOIN_KEY
               valueFrom:
@@ -85,12 +89,15 @@ spec:
             seccompProfile:
               type: RuntimeDefault
           volumeMounts:
+            - {name: packages, mountPath: /packages, readOnly: true}
             - {name: game-version, mountPath: /run/game}
             - name: tmp
               mountPath: /tmp
       volumes:
         - name: game-version
           emptyDir: {}
+        - name: packages
+          persistentVolumeClaim: {claimName: map-packages, readOnly: true}
         - name: tmp
           emptyDir:
             medium: Memory

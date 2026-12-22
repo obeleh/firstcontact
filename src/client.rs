@@ -336,6 +336,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
         None => (level.build(), level.spawn(0)),
     };
     let mut app = App::new();
+    crate::map_art::register(&mut app);
     settings::install(&mut app);
     app.add_systems(
         PreUpdate,
@@ -369,7 +370,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
         .add_plugins(
             DefaultPlugins
                 .set(AssetPlugin {
-                    file_path: if std::path::Path::new("assets/fir.glb").exists() {
+                    file_path: if std::path::Path::new("assets").is_dir() {
                         std::env::current_dir()
                             .unwrap()
                             .join("assets")
