@@ -1,0 +1,319 @@
+//! Coverage-preserving foliage mipmaps and canopy material tuning (Issues #57, #40).
+//!
+//! glTF PNG foliage textures (such as `fir.glb`'s `fir_tree_01_twig`) load with a
+//! single mip level (`mip_level_count = 1`). At gameplay distances, sampling a
+//! 1024x1024 pine-needle alpha mask without mipmaps causes most screen pixels to
+//! land in the transparent gaps between thin needles, turning dense canopies into
+//! bare branches and scattered dark specks. Generating a coverage-preserving alpha
+//! mip pyramid and keeping upward-lit normals on undersides keeps tree leaves
+//! clearly visible from below, at eye level, and at distance.
+
+use super::*;
+use bevy::image::{ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
+use bevy::render::render_resource::TextureFormat;
+use std::collections::HashSet;
+
+const COVERAGE_BOOST: f32 = 1.08;
+
+/// Build a full RGBA8 mipmap chain (mip 0 down to 1x1) whose alpha channel is
+/// scaled per mip level to preserve mip-0 alpha-test coverage at `cutoff`.
+pub fn generate_coverage_preserving_mips(
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    cutoff: f32,
+) -> (Vec<u8>, u32) {
+    assert_eq!(rgba.len(), (width as usize) * (height as usize) * 4);
+    let cutoff = cutoff.clamp(0.02, 0.95);
+    let target_coverage = {
+        let total = (width as usize * height as usize).max(1);
+        let pass = rgba
+            .chunks_exact(4)
+            .filter(|px| (px[3] as f32 / 255.0) >= cutoff)
+            .count();
+        pass as f32 / total as f32
+    };
+
+    let mut out = Vec::with_capacity((rgba.len() * 4) / 3 + 16);
+    out.extend_from_slice(rgba);
+
+    let mut prev = rgba.to_vec();
+    let mut mw = width;
+    let mut mh = height;
+    let mut mip_count = 1u32;
+
+    while mw > 1 || mh > 1 {
+        let nw = (mw / 2).max(1);
+        let nh = (mh / 2).max(1);
+        let mut next_rgb = Vec::with_capacity((nw * nh * 3) as usize);
+        let mut next_a = Vec::with_capacity((nw * nh) as usize);
+
+        for y in 0..nh {
+            let sy0 = (y * 2).min(mh - 1);
+            let sy1 = (y * 2 + 1).min(mh - 1);
+            for x in 0..nw {
+                let sx0 = (x * 2).min(mw - 1);
+                let sx1 = (x * 2 + 1).min(mw - 1);
+                let coords = [(sx0, sy0), (sx1, sy0), (sx0, sy1), (sx1, sy1)];
+
+                let mut w_sum = 0.0f32;
+                let mut r_w = 0.0f32;
+                let mut g_w = 0.0f32;
+                let mut b_w = 0.0f32;
+                let mut r_avg = 0.0f32;
+                let mut g_avg = 0.0f32;
+                let mut b_avg = 0.0f32;
+                let mut a_sum = 0.0f32;
+
+                for (sx, sy) in coords {
+                    let i = ((sy * mw + sx) * 4) as usize;
+                    let r = prev[i] as f32;
+                    let g = prev[i + 1] as f32;
+                    let b = prev[i + 2] as f32;
+                    let a = prev[i + 3] as f32 / 255.0;
+                    r_avg += r;
+                    g_avg += g;
+                    b_avg += b;
+                    a_sum += a;
+                    if a > 0.01 {
+                        w_sum += a;
+                        r_w += r * a;
+                        g_w += g * a;
+                        b_w += b * a;
+                    }
+                }
+
+                let (r, g, b) = if w_sum > 1e-4 {
+                    (r_w / w_sum, g_w / w_sum, b_w / w_sum)
+                } else {
+                    (r_avg * 0.25, g_avg * 0.25, b_avg * 0.25)
+                };
+                next_rgb.push(r.round().clamp(0.0, 255.0) as u8);
+                next_rgb.push(g.round().clamp(0.0, 255.0) as u8);
+                next_rgb.push(b.round().clamp(0.0, 255.0) as u8);
+                next_a.push(a_sum * 0.25);
+            }
+        }
+
+        // Scale alpha on this mip level so alpha-test coverage stays consistent with mip 0.
+        let scale = if target_coverage > 0.01 && nw >= 4 && nh >= 4 {
+            let desired = (target_coverage * COVERAGE_BOOST).min(0.95);
+            let mut lo = 0.5f32;
+            let mut hi = 4.5f32;
+            for _ in 0..12 {
+                let mid = 0.5 * (lo + hi);
+                let pass = next_a
+                    .iter()
+                    .filter(|&&a| (a * mid).min(1.0) >= cutoff)
+                    .count();
+                let cov = pass as f32 / next_a.len() as f32;
+                if cov < desired {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            0.5 * (lo + hi)
+        } else {
+            1.0
+        };
+
+        let mut next = Vec::with_capacity((nw * nh * 4) as usize);
+        for (idx, &a) in next_a.iter().enumerate() {
+            next.push(next_rgb[idx * 3]);
+            next.push(next_rgb[idx * 3 + 1]);
+            next.push(next_rgb[idx * 3 + 2]);
+            next.push(((a * scale).clamp(0.0, 1.0) * 255.0).round() as u8);
+        }
+
+        out.extend_from_slice(&next);
+        prev = next;
+        mw = nw;
+        mh = nh;
+        mip_count += 1;
+    }
+
+    (out, mip_count)
+}
+
+pub fn tune_foliage_material(mat: &mut StandardMaterial) -> Option<(Handle<Image>, f32)> {
+    let AlphaMode::Mask(cutoff) = mat.alpha_mode else {
+        return None;
+    };
+    let tuned_cutoff = cutoff.min(0.18);
+    mat.alpha_mode = AlphaMode::Mask(tuned_cutoff);
+    // Render both sides of leaf/twig cards (never backface-cull from underneath),
+    // and keep the upward-facing normal so looking straight up through a sunlit
+    // canopy reads as lit foliage instead of black silhouettes against the sky.
+    mat.cull_mode = None;
+    mat.double_sided = false;
+    mat.base_color_texture.clone().map(|h| (h, tuned_cutoff))
+}
+
+#[derive(Resource, Default)]
+pub struct ProcessedFoliage {
+    materials: HashSet<AssetId<StandardMaterial>>,
+    images: HashSet<AssetId<Image>>,
+}
+
+pub fn enhance_foliage(
+    mut processed: ResMut<ProcessedFoliage>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut images: ResMut<Assets<Image>>,
+    mut mat_events: MessageReader<AssetEvent<StandardMaterial>>,
+    mut img_events: MessageReader<AssetEvent<Image>>,
+) {
+    let mut dirty = false;
+    for ev in mat_events.read() {
+        if matches!(ev, AssetEvent::Added { .. } | AssetEvent::Modified { .. }) {
+            dirty = true;
+        }
+    }
+    for ev in img_events.read() {
+        if matches!(ev, AssetEvent::Added { .. } | AssetEvent::Modified { .. }) {
+            dirty = true;
+        }
+    }
+    if !dirty {
+        return;
+    }
+
+    let mut pending_images: Vec<(Handle<Image>, f32)> = Vec::new();
+    let mat_ids: Vec<AssetId<StandardMaterial>> = materials
+        .iter()
+        .filter(|(id, mat)| {
+            !processed.materials.contains(id) && matches!(mat.alpha_mode, AlphaMode::Mask(_))
+        })
+        .map(|(id, _)| id)
+        .collect();
+
+    for id in mat_ids {
+        if let Some(mat) = materials.get_mut(id)
+            && let Some((tex, cutoff)) = tune_foliage_material(mat)
+        {
+            if images.contains(&tex) {
+                processed.materials.insert(id);
+                pending_images.push((tex, cutoff));
+            }
+        } else {
+            processed.materials.insert(id);
+        }
+    }
+
+    for (tex, cutoff) in pending_images {
+        let img_id = tex.id();
+        if !processed.images.insert(img_id) {
+            continue;
+        }
+        let Some(img) = images.get_mut(&tex) else {
+            continue;
+        };
+        if img.texture_descriptor.mip_level_count > 1 {
+            continue;
+        }
+        if !matches!(
+            img.texture_descriptor.format,
+            TextureFormat::Rgba8UnormSrgb | TextureFormat::Rgba8Unorm
+        ) {
+            continue;
+        }
+        let w = img.width();
+        let h = img.height();
+        if w < 32 || h < 32 {
+            continue;
+        }
+        let Some(ref data) = img.data else {
+            continue;
+        };
+        if data.len() != (w as usize) * (h as usize) * 4 {
+            continue;
+        }
+        let (mips, mip_count) = generate_coverage_preserving_mips(data, w, h, cutoff);
+        img.data = Some(mips);
+        img.texture_descriptor.mip_level_count = mip_count;
+        img.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+            mag_filter: ImageFilterMode::Linear,
+            min_filter: ImageFilterMode::Linear,
+            mipmap_filter: ImageFilterMode::Linear,
+            anisotropy_clamp: 8,
+            ..default()
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn coverage_preserving_mips_prevent_thin_needles_from_disappearing_at_distance() {
+        // Synthetic 128x128 pine-needle mask: 2px-wide green needles every 8px (~25% coverage).
+        let w = 128u32;
+        let h = 128u32;
+        let mut rgba = vec![0u8; (w * h * 4) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let i = ((y * w + x) * 4) as usize;
+                let on_needle = (x % 8) < 2;
+                rgba[i] = 74;
+                rgba[i + 1] = 104;
+                rgba[i + 2] = 52;
+                rgba[i + 3] = if on_needle { 245 } else { 0 };
+            }
+        }
+        let cutoff = 0.18;
+        let (mips, mip_count) = generate_coverage_preserving_mips(&rgba, w, h, cutoff);
+        assert_eq!(mip_count, 8); // 128, 64, 32, 16, 8, 4, 2, 1
+
+        // Verify byte length matches exact mip pyramid size.
+        let mut expected_bytes = 0usize;
+        let mut mw = w;
+        let mut mh = h;
+        for _ in 0..mip_count {
+            expected_bytes += (mw * mh * 4) as usize;
+            mw = (mw / 2).max(1);
+            mh = (mh / 2).max(1);
+        }
+        assert_eq!(mips.len(), expected_bytes);
+
+        // Verify mip 1..=4 preserve visible needle coverage (>= 20%) and green color.
+        let mut offset = 0usize;
+        mw = w;
+        mh = h;
+        for level in 0..5 {
+            let len = (mw * mh * 4) as usize;
+            let slice = &mips[offset..offset + len];
+            let pass = slice
+                .chunks_exact(4)
+                .filter(|px| (px[3] as f32 / 255.0) >= cutoff)
+                .count();
+            let cov = pass as f32 / (mw * mh) as f32;
+            assert!(
+                cov >= 0.20,
+                "mip {level} ({mw}x{mh}) lost foliage coverage: {cov:.3}"
+            );
+            // Green channel remains dominant on opaque pixels (no black halo bleed).
+            for px in slice.chunks_exact(4).filter(|px| px[3] >= 46) {
+                assert!(px[1] > px[0] && px[1] > px[2], "bad needle RGB at mip {level}: {px:?}");
+            }
+            offset += len;
+            mw = (mw / 2).max(1);
+            mh = (mh / 2).max(1);
+        }
+    }
+
+    #[test]
+    fn foliage_material_tuning_disables_backface_culling_and_keeps_upward_lit_undersides() {
+        let mut mat = StandardMaterial {
+            alpha_mode: AlphaMode::Mask(0.5),
+            cull_mode: Some(bevy::render::render_resource::Face::Back),
+            double_sided: true,
+            base_color_texture: Some(Handle::default()),
+            ..default()
+        };
+        let (_, cutoff) = tune_foliage_material(&mut mat).expect("masked foliage material");
+        assert!(cutoff <= 0.18);
+        assert_eq!(mat.cull_mode, None);
+        assert!(!mat.double_sided);
+    }
+}

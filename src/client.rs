@@ -1,5 +1,7 @@
 #[path = "feedback.rs"]
 mod feedback;
+#[path = "foliage.rs"]
+mod foliage;
 #[path = "ammo_hud.rs"]
 mod ammo_hud;
 #[path = "hud_style.rs"]
@@ -369,6 +371,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
         .init_resource::<muzzle_flash::MuzzleFlashes>()
         .init_resource::<night_vision::NightVision>()
         .init_resource::<wounds::WoundQueue>()
+        .init_resource::<foliage::ProcessedFoliage>()
         .init_resource::<settings::Settings>()
         .add_plugins(
             DefaultPlugins
@@ -436,6 +439,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
                 scoreboard::update,
             ),
         )
+        .add_systems(Update, foliage::enhance_foliage)
         .run();
 }
 #[derive(Component)]
