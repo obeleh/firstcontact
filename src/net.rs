@@ -249,6 +249,7 @@ pub enum GameMode {
     Deathmatch,
     Team,
     Elimination,
+    Capture,
 }
 
 const COUNTDOWN_TICKS: u64 = 64 * 15;
@@ -258,6 +259,14 @@ const SCORE_LIMIT: i32 = 30;
 const ELIMINATION_ROUND_TICKS: u64 = 64 * 180;
 const ELIMINATION_RESET_TICKS: u64 = 64 * 5;
 const ELIMINATION_WIN_ROUNDS: i32 = 5;
+const CAPTURE_ZONE_RADIUS: f32 = 4.5;
+const CAPTURE_HOLD_TICKS: i32 = 64 * 12;
+
+/// True when a living player (standing, crouching, or prone) is inside the
+/// central smoke capture zone.
+fn in_capture_zone(feet: Vec3, alive: bool) -> bool {
+    alive && feet.x.hypot(feet.z) <= CAPTURE_ZONE_RADIUS
+}
 
 #[derive(Default)]
 struct Game {
@@ -265,6 +274,8 @@ struct Game {
     until: u64,
     score: [i32; 2],
     elimination: bool,
+    capture: bool,
+    capture_ticks: [i32; 2],
     round_reset: bool,
     round_notice: Option<String>,
 }
@@ -275,18 +286,27 @@ impl Game {
             ..Self::default()
         }
     }
+    fn new_capture() -> Self {
+        Self {
+            capture: true,
+            ..Self::default()
+        }
+    }
+    fn round_based(&self) -> bool {
+        self.elimination || self.capture
+    }
     fn allow_respawn(&self) -> bool {
         !(self.elimination && self.phase == Phase::Live)
     }
     fn round_ticks(&self) -> u64 {
-        if self.elimination {
+        if self.round_based() {
             ELIMINATION_ROUND_TICKS
         } else {
             MATCH_TICKS
         }
     }
     fn score_limit(&self) -> i32 {
-        if self.elimination {
+        if self.round_based() {
             ELIMINATION_WIN_ROUNDS
         } else {
             SCORE_LIMIT
@@ -294,14 +314,15 @@ impl Game {
     }
     #[cfg_attr(not(test), allow(dead_code))]
     fn advance(&mut self, tick: u64, sizes: [usize; 2]) -> Option<Phase> {
-        self.advance_with_living(tick, sizes, sizes)
+        self.advance_with_living(tick, sizes, sizes, [0, 0])
     }
-    /// Move to the next phase when its condition holds. Returns the new phase.
+    #[cfg_attr(not(test), allow(dead_code))]
     fn advance_with_living(
         &mut self,
         tick: u64,
         sizes: [usize; 2],
         living: [usize; 2],
+        in_zone: [usize; 2],
     ) -> Option<Phase> {
         let manned = sizes.iter().all(|&n| n > 0);
         let next = match self.phase {
@@ -309,11 +330,13 @@ impl Game {
                 self.until = tick + COUNTDOWN_TICKS;
                 self.round_reset = false;
                 self.round_notice = None;
+                self.capture_ticks = [0, 0];
                 Phase::Countdown
             }
             Phase::Countdown if !manned => {
                 self.round_reset = false;
                 self.round_notice = None;
+                self.capture_ticks = [0, 0];
                 Phase::Warmup
             }
             Phase::Countdown if tick >= self.until => {
@@ -321,9 +344,70 @@ impl Game {
                 if !self.round_reset {
                     self.score = [0; 2];
                 }
+                self.capture_ticks = [0, 0];
                 self.round_reset = false;
                 self.round_notice = None;
                 Phase::Live
+            }
+            Phase::Live if self.capture => {
+                let [red_z, blue_z] = in_zone;
+                match (red_z > 0, blue_z > 0) {
+                    (true, false) => {
+                        self.capture_ticks[0] = (self.capture_ticks[0] + 1).min(CAPTURE_HOLD_TICKS);
+                        self.capture_ticks[1] = (self.capture_ticks[1] - 1).max(0);
+                    }
+                    (false, true) => {
+                        self.capture_ticks[1] = (self.capture_ticks[1] + 1).min(CAPTURE_HOLD_TICKS);
+                        self.capture_ticks[0] = (self.capture_ticks[0] - 1).max(0);
+                    }
+                    (true, true) => {} // Contested: pause without resetting
+                    (false, false) => {
+                        for c in &mut self.capture_ticks {
+                            *c = (*c - 1).max(0);
+                        }
+                    }
+                }
+                let expired = tick >= self.until;
+                let round_winner = if self.capture_ticks[0] >= CAPTURE_HOLD_TICKS {
+                    Some(Some(Team::Red))
+                } else if self.capture_ticks[1] >= CAPTURE_HOLD_TICKS {
+                    Some(Some(Team::Blue))
+                } else if expired {
+                    Some(match self.capture_ticks[0].cmp(&self.capture_ticks[1]) {
+                        std::cmp::Ordering::Greater => Some(Team::Red),
+                        std::cmp::Ordering::Less => Some(Team::Blue),
+                        std::cmp::Ordering::Equal => None,
+                    })
+                } else {
+                    None
+                };
+                let winner = round_winner?;
+                self.capture_ticks = [0, 0];
+                if let Some(team) = winner {
+                    self.score[team.index()] += 1;
+                }
+                if self.score.iter().any(|&s| s >= ELIMINATION_WIN_ROUNDS) {
+                    self.until = tick + RESULT_TICKS;
+                    self.round_reset = false;
+                    self.round_notice = None;
+                    Phase::Over(winner)
+                } else {
+                    self.until = tick + ELIMINATION_RESET_TICKS;
+                    self.round_reset = true;
+                    let [red, blue] = self.score;
+                    self.round_notice = Some(match winner {
+                        Some(t) => format!(
+                            "{} captured the smoke zone ({red} to {blue}). Next round in {} seconds.",
+                            t.name(),
+                            ELIMINATION_RESET_TICKS / 64
+                        ),
+                        None => format!(
+                            "Capture round draw ({red} to {blue}). Next round in {} seconds.",
+                            ELIMINATION_RESET_TICKS / 64
+                        ),
+                    });
+                    Phase::Countdown
+                }
             }
             Phase::Live if self.elimination => {
                 let [red_alive, blue_alive] = living;
@@ -434,6 +518,10 @@ impl Game {
             Phase::Countdown => format!(
                 "Match starts in {} seconds. Pick a side with /team red or /team blue.",
                 COUNTDOWN_TICKS / 64
+            ),
+            Phase::Live if self.capture => format!(
+                "Capture round live. Hold the smoke zone uncontested for {} seconds (prone counts); first to {ELIMINATION_WIN_ROUNDS} wins.",
+                CAPTURE_HOLD_TICKS / 64
             ),
             Phase::Live if self.elimination => format!(
                 "Elimination round live. Last team standing wins the round; first to {ELIMINATION_WIN_ROUNDS} rounds wins."
@@ -1190,6 +1278,7 @@ pub(crate) fn serve_with_art(
         GameMode::Deathmatch => None,
         GameMode::Team => Some(Game::new(false)),
         GameMode::Elimination => Some(Game::new(true)),
+        GameMode::Capture => Some(Game::new_capture()),
     };
     let mut announced = None;
     let mut rescore = false;
@@ -1734,22 +1823,26 @@ pub(crate) fn serve_with_art(
             peers.retain_mut(|p| p.wire.send(&board).is_ok());
         }
         if let Some(g) = &mut game {
-            if g.phase == Phase::Live && !g.elimination {
+            if g.phase == Phase::Live && !g.round_based() {
                 for (score, change) in g.score.iter_mut().zip(tally) {
                     *score += change;
                 }
             }
             let mut sizes = [0; 2];
             let mut living = [0; 2];
-            for (team, alive) in peers
+            let mut in_zone = [0; 2];
+            for (team, alive, feet) in peers
                 .iter()
-                .map(|p| (p.team, p.player.health.hp > 0))
-                .chain(bots.iter().map(|b| (b.team, b.player.health.hp > 0)))
+                .map(|p| (p.team, p.player.health.hp > 0, p.player.feet))
+                .chain(bots.iter().map(|b| (b.team, b.player.health.hp > 0, b.player.feet)))
             {
                 if let Some(team) = team {
                     sizes[team.index()] += 1;
                     if alive {
                         living[team.index()] += 1;
+                        if in_capture_zone(feet, true) {
+                            in_zone[team.index()] += 1;
+                        }
                     }
                 }
             }
@@ -1757,8 +1850,9 @@ pub(crate) fn serve_with_art(
             if peers.is_empty() {
                 sizes = [0; 2];
                 living = [0; 2];
+                in_zone = [0; 2];
             }
-            if let Some(phase) = g.advance_with_living(tick, sizes, living) {
+            if let Some(phase) = g.advance_with_living(tick, sizes, living, in_zone) {
                 println!("match {phase:?} {:?}", g.score);
                 let notice = transport::Reply::Notice(g.announcement());
                 peers.retain_mut(|p| p.wire.send(&notice).is_ok());
@@ -2326,10 +2420,10 @@ mod tests {
     fn elimination_round_win_draw_no_respawn_and_match_victory_rules() {
         let mut game = Game::new(true);
         assert!(game.allow_respawn(), "warmup allows respawn");
-        assert_eq!(game.advance_with_living(1, [2, 2], [2, 2]), Some(Phase::Countdown));
+        assert_eq!(game.advance_with_living(1, [2, 2], [2, 2], [0, 0]), Some(Phase::Countdown));
         assert!(game.allow_respawn(), "countdown allows respawn");
         assert_eq!(
-            game.advance_with_living(1 + COUNTDOWN_TICKS, [2, 2], [2, 2]),
+            game.advance_with_living(1 + COUNTDOWN_TICKS, [2, 2], [2, 2], [0, 0]),
             Some(Phase::Live)
         );
         assert!(!game.allow_respawn(), "live elimination round disables respawns");
@@ -2338,7 +2432,7 @@ mod tests {
         // Round 1: Red eliminates all Blue players -> Red wins round, enters 5s reset countdown.
         let r1 = 1 + COUNTDOWN_TICKS + 120;
         assert_eq!(
-            game.advance_with_living(r1, [2, 2], [1, 0]),
+            game.advance_with_living(r1, [2, 2], [1, 0], [0, 0]),
             Some(Phase::Countdown)
         );
         assert_eq!(game.score, [1, 0]);
@@ -2346,7 +2440,7 @@ mod tests {
         // Next round starts with round score preserved!
         let r2_start = r1 + ELIMINATION_RESET_TICKS;
         assert_eq!(
-            game.advance_with_living(r2_start, [2, 2], [2, 2]),
+            game.advance_with_living(r2_start, [2, 2], [2, 2], [0, 0]),
             Some(Phase::Live)
         );
         assert_eq!(game.score, [1, 0], "round scores must persist across rounds");
@@ -2354,7 +2448,7 @@ mod tests {
         // Round 2: Simultaneous last-player elimination -> Round draw (no points).
         let r2_end = r2_start + 64;
         assert_eq!(
-            game.advance_with_living(r2_end, [2, 2], [0, 0]),
+            game.advance_with_living(r2_end, [2, 2], [0, 0], [0, 0]),
             Some(Phase::Countdown)
         );
         assert_eq!(game.score, [1, 0]);
@@ -2363,12 +2457,12 @@ mod tests {
         // Round 3: Timer expires with more Blue survivors -> Blue wins round.
         let r3_start = r2_end + ELIMINATION_RESET_TICKS;
         assert_eq!(
-            game.advance_with_living(r3_start, [2, 2], [2, 2]),
+            game.advance_with_living(r3_start, [2, 2], [2, 2], [0, 0]),
             Some(Phase::Live)
         );
         let r3_end = r3_start + ELIMINATION_ROUND_TICKS;
         assert_eq!(
-            game.advance_with_living(r3_end, [2, 2], [1, 2]),
+            game.advance_with_living(r3_end, [2, 2], [1, 2], [0, 0]),
             Some(Phase::Countdown)
         );
         assert_eq!(game.score, [1, 1]);
@@ -2376,12 +2470,12 @@ mod tests {
         // Round 4: Timer expires tied on living players -> Round draw.
         let r4_start = r3_end + ELIMINATION_RESET_TICKS;
         assert_eq!(
-            game.advance_with_living(r4_start, [2, 2], [2, 2]),
+            game.advance_with_living(r4_start, [2, 2], [2, 2], [0, 0]),
             Some(Phase::Live)
         );
         let r4_end = r4_start + ELIMINATION_ROUND_TICKS;
         assert_eq!(
-            game.advance_with_living(r4_end, [2, 2], [1, 1]),
+            game.advance_with_living(r4_end, [2, 2], [1, 1], [0, 0]),
             Some(Phase::Countdown)
         );
         assert_eq!(game.score, [1, 1]);
@@ -2390,15 +2484,56 @@ mod tests {
         game.score = [ELIMINATION_WIN_ROUNDS - 1, 1];
         let final_start = r4_end + ELIMINATION_RESET_TICKS;
         assert_eq!(
-            game.advance_with_living(final_start, [2, 2], [2, 2]),
+            game.advance_with_living(final_start, [2, 2], [2, 2], [0, 0]),
             Some(Phase::Live)
         );
         assert_eq!(
-            game.advance_with_living(final_start + 64, [2, 2], [2, 0]),
+            game.advance_with_living(final_start + 64, [2, 2], [2, 0], [0, 0]),
             Some(Phase::Over(Some(Team::Red)))
         );
         assert_eq!(game.score, [ELIMINATION_WIN_ROUNDS, 1]);
         assert_eq!(game.announcement(), "RED wins 5 to 1.");
+    }
+
+    #[test]
+    fn capture_smoke_zone_counts_prone_players_pauses_when_contested_and_awards_round_after_hold() {
+        // Living prone player inside 4.5 m smoke zone counts; dead or outside does not.
+        assert!(in_capture_zone(vec3(2.0, 0., -2.0), true));
+        assert!(!in_capture_zone(vec3(2.0, 0., -2.0), false));
+        assert!(!in_capture_zone(vec3(6.0, 0., 0.), true));
+
+        let mut game = Game::new_capture();
+        assert_eq!(game.advance_with_living(1, [2, 2], [2, 2], [0, 0]), Some(Phase::Countdown));
+        let start = 1 + COUNTDOWN_TICKS;
+        assert_eq!(game.advance_with_living(start, [2, 2], [2, 2], [0, 0]), Some(Phase::Live));
+
+        // Red holds smoke zone uncontested for half the hold duration.
+        let half = (CAPTURE_HOLD_TICKS / 2) as u64;
+        for dt in 1..=half {
+            assert_eq!(game.advance_with_living(start + dt, [2, 2], [2, 2], [1, 0]), None);
+        }
+        let mid_progress = game.capture_ticks[0];
+        assert_eq!(mid_progress, half as i32);
+
+        // Blue enters the smoke zone -> contested, progress pauses cleanly without resetting.
+        for dt in 1..=30 {
+            assert_eq!(game.advance_with_living(start + half + dt, [2, 2], [2, 2], [1, 1]), None);
+        }
+        assert_eq!(game.capture_ticks[0], mid_progress);
+
+        // Red clears Blue and finishes the uncontested hold -> Red captures round!
+        let mut tick = start + half + 30;
+        let mut won = None;
+        for _ in 0..CAPTURE_HOLD_TICKS {
+            tick += 1;
+            if let Some(phase) = game.advance_with_living(tick, [2, 2], [2, 2], [1, 0]) {
+                won = Some(phase);
+                break;
+            }
+        }
+        assert_eq!(won, Some(Phase::Countdown));
+        assert_eq!(game.score, [1, 0]);
+        assert!(game.announcement().contains("RED captured the smoke zone"));
     }
     #[test]
     fn players_pick_sides_without_stranding_a_team() {

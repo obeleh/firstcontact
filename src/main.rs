@@ -218,10 +218,11 @@ fn team_mode(args: &mut Vec<String>) -> std::io::Result<net::GameMode> {
     let mode = match args.get(i + 1).map(String::as_str) {
         Some("team") => net::GameMode::Team,
         Some("elimination") => net::GameMode::Elimination,
+        Some("capture") => net::GameMode::Capture,
         Some("deathmatch") => net::GameMode::Deathmatch,
         _ => {
             return Err(std::io::Error::other(
-                "expected --mode team, --mode elimination, or --mode deathmatch",
+                "expected --mode team, --mode elimination, --mode capture, or --mode deathmatch",
             ));
         }
     };
