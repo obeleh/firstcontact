@@ -40,7 +40,7 @@ On Linux, expose TCP and UDP with the same external port. Use server-side apply 
 
 ## Lobby operations
 
-The [HTTPS lobby](https://firstcontact.kubemaster.com/) shows live listings and checks for GitHub release assets that match the revision in each X-Game-Revision heartbeat header. The game image tag and GAME_REVISION must both use the same full commit ID. Accounts are optional and separate from gameplay.
+The [HTTPS lobby](https://firstcontact.kubemaster.com/) shows live listings and checks for GitHub release assets that match the revision in each X-Game-Revision heartbeat header. The game image tag and GAME_REVISION must both use the same full commit ID. Accounts are optional. A verified account can reserve a nickname.
 
 The cluster needs CloudNativePG, local-path storage and a Traefik letsencrypt resolver. Apply deploy/00-namespace.yaml and deploy/05-postgres.yaml. Once the accounts cluster is ready run deploy/sync-database.py on the K3s host. Repeat after database credential or CA rotation, then restart the lobby. Provide the firstcontact-smtp Secret with SIGNUP_EMAIL_FROM and SIGNUP_SMTP_URL (authenticated smtps URL, port 465). Apply the network policies and services, substitute GAME_TAG and LOBBY_TAG in the deployment manifests and use kubectl apply --server-side. Never store credentials in this repository.
 
@@ -49,3 +49,17 @@ The database has a single persistent instance. Off-host backups and failover are
 ## Join from the web
 
 On macOS open First Contact.app once from the extracted folder. On Windows run `.\first-contact.exe --enable-web-join` from that folder once to register the firstcontact URL scheme for your user account. Keep the executable in place. The Join button on the web lobby opens the game, which independently fetches the directory and accepts only an exact, available listing. If a browser blocks launching the app, choose your platform, click Copy command, then paste into a terminal in the extracted folder.
+
+## Playing the embassy district
+
+[Embassy ground plan](docs/embassy.png) · [Interactive map](docs/embassy.html) (open locally)
+
+The main gate faces the portico. Enter from the west alley under the mezzanine or cut in from the east to the atrium. Both alleys continue to the service yard.
+
+Start an offline preview with `./first-contact --map embassy`. To host the district, run `./first-contact --server 0.0.0.0:4762 --map embassy`. For Docker, append `0.0.0.0:4762 --map embassy` after the image name. Connect normally with `--connect HOST:4762`. The server chooses the map and assigns one of four spawn positions. Omitting the map starts the training range.
+
+## Controls and nickname
+
+Press **F1** to configure your keys. Click a binding, press the new key and select **Apply**. **F2** opens the server list. Enter opens chat during a match and respawns you when down.
+
+Sign in to the [web lobby](https://firstcontact.kubemaster.com/), choose a unique nickname and use **Join** to play under that name. Changes take effect on your next web join. Direct connections, reconnects and F2 joins use guest numbers. The game receives a single-use ticket valid for 90 seconds. Avoid sharing the launch URL. Operators enable this by setting PLAYER_NAMES=1 on the announcement companion and providing the registered per-server token as FC_JOIN_KEY to the game server.

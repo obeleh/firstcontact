@@ -37,6 +37,7 @@ spec:
           args: ["announce"]
           env:
             - {name: LOBBY_URL, value: "http://lobby:8080/v1/announce"}
+            - {name: PLAYER_NAMES, value: "1"}
             - {name: GAME_REVISION, value: "GAME_TAG"}
             - name: ANNOUNCE_TOKEN
               valueFrom:
@@ -50,6 +51,10 @@ spec:
         - name: firstcontact
           image: ghcr.io/obeleh/firstcontact:GAME_TAG
           imagePullPolicy: IfNotPresent
+          env:
+            - name: FC_JOIN_KEY
+              valueFrom:
+                secretKeyRef: {name: range-key, key: token}
           ports:
             - name: game-tcp
               containerPort: 4762

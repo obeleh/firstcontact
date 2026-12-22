@@ -1,5 +1,7 @@
+mod bot;
 #[cfg(feature = "client")]
 mod client;
+mod embassy;
 mod injury;
 mod net;
 #[cfg(feature = "client")]
@@ -11,6 +13,30 @@ fn main() -> std::io::Result<()> {
     let mut args: Vec<_> = std::env::args().skip(1).collect();
     #[cfg(feature = "client")]
     let latency = latency_arg(&mut args)?;
+    let skills = bot_skills(&mut args)?;
+    let level = if let Some(i) = args.iter().position(|v| v == "--map") {
+        let level = match args.get(i + 1).map(String::as_str) {
+            Some("embassy") => sim::Level::Embassy,
+            Some("range") => sim::Level::Range,
+            _ => {
+                return Err(std::io::Error::other(
+                    "expected --map range or --map embassy",
+                ));
+            }
+        };
+        args.drain(i..=i + 1);
+        if !args.is_empty() && args[0] != "--server" {
+            return Err(std::io::Error::other(
+                "only offline and server modes select a map",
+            ));
+        }
+        level
+    } else {
+        sim::Level::Range
+    };
+    if !skills.is_empty() && !(args.is_empty() || args[0] == "--server") {
+        return Err(std::io::Error::other("bots are configured by the host"));
+    }
     let mut args = args.into_iter();
     let mode = args.next();
     let address = args.next().unwrap_or_else(|| "127.0.0.1:4762".into());
@@ -20,8 +46,8 @@ fn main() -> std::io::Result<()> {
         #[cfg(feature = "client")]
         Some("--join-url") if args.next().is_none() => {
             match client::browser::from_url(&address) {
-                Ok(session) => client::run(Some(session), false, 0),
-                Err(_) => client::run(None, true, 0),
+                Ok(session) => client::run(Some(session), false, 0, level),
+                Err(_) => client::run(None, true, 0, level),
             }
             Ok(())
         }
@@ -29,19 +55,32 @@ fn main() -> std::io::Result<()> {
         Some("--update" | "--update-assets") => {
             update::update(mode.as_deref() == Some("--update-assets"))
         }
-        Some("--server") => net::serve(&address),
+        Some("--server") => net::serve(std::net::TcpListener::bind(&address)?, level, &skills),
         #[cfg(feature = "client")]
         Some("--connect") => {
             client::run(
                 Some(net::Client::with_latency(&address, latency)?),
                 false,
                 latency,
+                level,
             );
             Ok(())
         }
         #[cfg(feature = "client")]
+        None if !skills.is_empty() => {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+            let local = listener.local_addr()?.to_string();
+            std::thread::spawn(move || {
+                if let Err(e) = net::serve(listener, level, &skills) {
+                    eprintln!("Practice server stopped: {e}");
+                }
+            });
+            client::run(Some(net::Client::with_latency(&local, 0)?), false, 0, level);
+            Ok(())
+        }
+        #[cfg(feature = "client")]
         None | Some("--lobby") => {
-            client::run(None, mode.is_some(), latency);
+            client::run(None, mode.is_some(), latency, level);
             Ok(())
         }
         _ => {
@@ -114,4 +153,39 @@ fn enable_join() -> std::io::Result<()> {
         }
     }
     Ok(())
+}
+
+fn bot_skills(args: &mut Vec<String>) -> std::io::Result<Vec<u8>> {
+    let Some(i) = args.iter().position(|v| v == "--bots") else {
+        return Ok(vec![]);
+    };
+    let invalid = || {
+        std::io::Error::other("use --bots with one to three skills from 1 to 5, e.g. --bots 2,4")
+    };
+    let skills = args
+        .get(i + 1)
+        .ok_or_else(invalid)?
+        .split(',')
+        .map(|v| {
+            v.parse::<u8>()
+                .ok()
+                .filter(|v| (1..=5).contains(v))
+                .ok_or_else(invalid)
+        })
+        .collect::<std::io::Result<Vec<_>>>()?;
+    if skills.len() > 3 {
+        return Err(invalid());
+    }
+    args.drain(i..=i + 1);
+    Ok(skills)
+}
+#[test]
+fn bot_slots_leave_room_for_a_player() {
+    for spec in ["0", "6", "1,2,3,4", "2,", ""] {
+        assert!(bot_skills(&mut vec!["--bots".into(), spec.into()]).is_err());
+    }
+    assert_eq!(
+        bot_skills(&mut vec!["--bots".into(), "1,3,5".into()]).unwrap(),
+        [1, 3, 5]
+    );
 }

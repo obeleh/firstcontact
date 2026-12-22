@@ -161,6 +161,11 @@ Two rendered clients recorded all four server-confirmed moving plate hits at ide
 | 5.17 | Preserve the lobby origin for account requests. | Check browser POST origin and rejection of foreign origins. | 5.14 | DONE |
 | 5.18 | Distinct audible impacts for six materials. | Check world hits, character strikes and misses. | 3.3 | DONE |
 | 5.19 | Smooth the reload across render frames and timing corrections. | Compare 60, 120, 144 and 240 Hz. | 3.3 | DONE |
+| 5.20 | Original detailed diplomatic district multiplayer map. | Test multiple clients, cover, spawn safety and street and interior views. | 5.12 | IN PROGRESS |
+| 5.21 | Pick an account nickname and use it in multiplayer. | Verify uniqueness, session checks, guest fallback, chat and HUD. | 5.14 | IN PROGRESS |
+| 5.22 | In-game HUD settings and persistent key mappings. | Remap, conflict, cancel, restore defaults and restart. | 3.3 | IN PROGRESS |
+| 5.23 | Optional conventional AI players at five skill levels. | Check sight, reaction, movement, fire, reload and multiplayer damage. | 5.20 | IN PROGRESS |
+| 5.24 | Plant human-height cover inside the range. | Check movement, trunk collisions, views and calibration lanes. | 3.2 | IN PROGRESS |
 
 ## Handoff
 

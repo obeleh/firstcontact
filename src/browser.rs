@@ -162,6 +162,7 @@ pub(super) fn setup(mut commands: Commands) {
 }
 
 pub(super) fn browse(
+    prefs: Res<super::settings::Settings>,
     mut commands: Commands,
     mut b: ResMut<Browser>,
     keys: Res<ButtonInput<KeyCode>>,
@@ -175,6 +176,9 @@ pub(super) fn browse(
     link: Option<Res<net::Client>>,
 ) {
     use KeyCode::*;
+    if prefs.open {
+        return;
+    }
     if keys.just_pressed(F2) && !b.open && c.draft.is_none() {
         b.refresh();
         c.active = false;
@@ -216,9 +220,9 @@ pub(super) fn browse(
     if b.joining.as_ref().is_some_and(|job| job.is_finished()) {
         match b.joining.take().unwrap().join() {
             Ok(Ok(session)) => {
+                *p = session.level.spawn(session.slot);
+                *map = session.level.build();
                 commands.insert_resource(session);
-                *p = default();
-                *map = Range::layout();
                 *c = default();
                 b.open = false;
                 panel.display = Display::None;
@@ -317,7 +321,22 @@ fn listed<'a>(url: &str, servers: &'a [Server]) -> io::Result<&'a str> {
 
 pub(crate) fn from_url(url: &str) -> io::Result<net::Client> {
     let servers = discover()?;
-    net::Client::with_latency(listed(url, &servers)?, 0)
+    let (url, ticket) = url
+        .split_once("?ticket=")
+        .map_or((url, None), |(url, t)| (url, Some(t)));
+    let mut client = net::Client::with_latency(listed(url, &servers)?, 0)?;
+    if let Some(t) = ticket {
+        if t.len() > 160
+            || !t.starts_with("fc1.")
+            || !t
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+        {
+            return Err(io::Error::other("invalid join link"));
+        }
+        client.identify(t.to_owned())?;
+    }
+    Ok(client)
 }
 
 #[test]

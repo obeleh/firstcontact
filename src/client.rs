@@ -4,6 +4,8 @@ mod kit;
 use crate::{net, sim};
 #[path = "scene.rs"]
 mod scene;
+#[path = "settings.rs"]
+mod settings;
 use bevy::{
     input::mouse::AccumulatedMouseMotion,
     prelude::*,
@@ -185,11 +187,12 @@ fn impact_sound(shot: &Shot, listener: Vec3, now: f32, index: usize) -> Option<S
     } else {
         let h = shot.hit?;
         let (path, gain) = match h.name {
-            "board" | "moving plate" | "rail" | "rail support" => ("metal.ogg", 0.8),
-            "brick" | "wall" | "lintel" | "roof" => ("stone.ogg", 0.68),
+            "metal" | "board" | "moving plate" | "rail" | "rail support" => ("metal.ogg", 0.8),
+            "stone" | "glass" | "brick" | "wall" | "lintel" | "roof" => ("stone.ogg", 0.68),
             "siding" if h.point.x > 0. => ("stone.ogg", 0.68),
-            "trunk" | "post" | "timber" | "beam" | "backstop" | "siding" | "gable" | "ridge"
-            | "threshold" | "step" | "crawlspace" => ("wood.ogg", 0.64),
+            "wood" | "trunk" | "post" | "timber" | "beam" | "backstop" | "siding" | "gable"
+            | "ridge" | "threshold" | "step" | "crawlspace" => ("wood.ogg", 0.64),
+            "asphalt" => ("grit.ogg", 0.60),
             "ground" if on_gravel(h.point) => ("grit.ogg", 0.60),
             _ => ("dirt.ogg", 0.56),
         };
@@ -229,8 +232,12 @@ impl Impact {
 }
 #[path = "browser.rs"]
 pub(crate) mod browser;
-pub fn run(link: Option<net::Client>, lobby: bool, latency: u64) {
+pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
+    let (level, slot) = link
+        .as_ref()
+        .map_or((level, 0), |session| (session.level, session.slot));
     let mut app = App::new();
+    settings::install(&mut app);
     if let Some(link) = link {
         app.insert_resource(link);
     }
@@ -243,9 +250,10 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64) {
             color: scene::color(0xc7dafa),
             ..default()
         })
-        .insert_resource(Range::layout())
-        .init_resource::<Player>()
+        .insert_resource(level.build())
+        .insert_resource(level.spawn(slot))
         .init_resource::<Controls>()
+        .init_resource::<settings::Settings>()
         .add_plugins(
             DefaultPlugins
                 .set(AssetPlugin {
@@ -263,16 +271,16 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64) {
                 .set(WindowPlugin {
                     primary_window: Some(Window {
                         present_mode: bevy::window::PresentMode::AutoNoVsync,
-                        title: "First Contact — Range".into(),
+                        title: "First Contact".into(),
                         ..default()
                     }),
                     ..default()
                 }),
         )
-        .add_systems(Startup, (scene::setup, preload_audio))
+        .add_systems(Startup, (scene::setup, preload_audio, settings::setup))
         .add_systems(
             PreUpdate,
-            (browser::browse, input)
+            (browser::browse, input, scene::scenery)
                 .chain()
                 .after(bevy::input::InputSystems)
                 .after(bevy::ui::UiSystems::Focus),
@@ -343,6 +351,8 @@ fn chat_display(
 }
 
 fn input(
+    mut prefs: ResMut<settings::Settings>,
+    mut menu_was_open: Local<bool>,
     browser: Res<browser::Browser>,
     mut keyboard: MessageReader<bevy::input::keyboard::KeyboardInput>,
     mut link: Option<ResMut<net::Client>>,
@@ -356,6 +366,25 @@ fn input(
     mut c: ResMut<Controls>,
 ) {
     use KeyCode::*;
+    if !browser.open && c.draft.is_none() && window.focused && keys.just_pressed(F1) {
+        prefs.open = true;
+    }
+    // Consume the closing click as well as clicks used to edit bindings.
+    if std::mem::replace(&mut *menu_was_open, prefs.open) || prefs.open {
+        cursor.visible = true;
+        cursor.grab_mode = CursorGrabMode::None;
+        c.active = false;
+        c.fire = false;
+        c.held = false;
+        c.jump = false;
+        c.reload = false;
+        c.aim = false;
+        c.peek = 0;
+        c.movement = Vec2::ZERO;
+        p.jog = false;
+        keyboard.clear();
+        return;
+    }
     if browser.open || keys.just_pressed(KeyCode::F2) {
         keyboard.clear();
         return;
@@ -453,40 +482,41 @@ fn input(
         c.movement = Vec2::ZERO;
         return;
     }
-    if keys.just_pressed(KeyT) && offline {
+    if prefs.just_pressed(&keys, KeyT) && offline {
         map.2 = default();
-        *p = default();
+        *p = map.3.spawn(0);
         *c = Controls {
             active: true,
             ..default()
         };
         return;
     }
-    if keys.just_pressed(KeyC) {
+    if prefs.just_pressed(&keys, KeyC) {
         p.calibration = !p.calibration;
         p.recoil = 0.;
         p.kick = 0.;
     }
-    if keys.just_pressed(KeyH) {
+    if offline && prefs.just_pressed(&keys, KeyH) {
         c.reveal = !c.reveal;
     }
-    if keys.just_pressed(KeyF) {
+    if prefs.just_pressed(&keys, KeyF) {
         c.debug = !c.debug;
     }
-    if keys.just_pressed(KeyZ) != keys.just_pressed(Space) {
-        let down = keys.just_pressed(KeyZ);
+    if prefs.just_pressed(&keys, KeyZ) != prefs.just_pressed(&keys, Space) {
+        let down = prefs.just_pressed(&keys, KeyZ);
         c.jump = !down && c.stance == Stance::Standing && p.height >= 1.75;
         c.stance = c.stance.step(down);
     }
-    p.jog = keys.pressed(ShiftLeft) || keys.pressed(ShiftRight);
-    c.peek = keys.pressed(KeyE) as i8 - keys.pressed(KeyQ) as i8;
+    p.jog = prefs.pressed(&keys, ShiftLeft);
+    c.peek = prefs.pressed(&keys, KeyE) as i8 - prefs.pressed(&keys, KeyQ) as i8;
     c.aim = mouse.pressed(MouseButton::Right);
-    let scale = if c.aim { 0.0007 } else { 0.002 };
+    let scale = prefs.sensitivity * if c.aim { 0.0007 } else { 0.002 };
     p.yaw -= motion.delta.x * scale;
-    p.pitch = (p.pitch - motion.delta.y * scale).clamp(-1.47, 1.47);
-    let down = |k| keys.pressed(k) as u8 as f32;
+    p.pitch =
+        (p.pitch - motion.delta.y * scale * if prefs.invert { -1. } else { 1. }).clamp(-1.47, 1.47);
+    let down = |k| prefs.pressed(&keys, k) as u8 as f32;
     c.movement = vec2(down(KeyD) - down(KeyA), down(KeyS) - down(KeyW));
-    if keys.just_pressed(KeyB) {
+    if prefs.just_pressed(&keys, KeyB) {
         c.semi = !c.semi;
         c.held = false;
     }
@@ -496,13 +526,13 @@ fn input(
         c.held = !c.semi;
     }
     c.held &= mouse.pressed(MouseButton::Left);
-    c.reload |= keys.just_pressed(KeyR);
+    c.reload |= prefs.just_pressed(&keys, KeyR);
 }
 fn simulate(
     mut p: ResMut<Player>,
     mut c: ResMut<Controls>,
     mut map: ResMut<Range>,
-    mut plate: Single<&mut Transform, With<scene::Moving>>,
+    mut plate: Query<&mut Transform, With<scene::Moving>>,
     link: Option<ResMut<net::Client>>,
     mut commands: Commands,
     audio: Res<RangeAudio>,
@@ -557,7 +587,9 @@ fn simulate(
                     ));
                 }
                 shift = link.shift;
-                plate.translation = map.move_plate(link.tick as f32 * net::DT);
+                if let Ok(mut pose) = plate.single_mut() {
+                    pose.translation = map.move_plate(link.tick as f32 * net::DT);
+                }
             }
             Err(err) => {
                 c.marks.clear();
@@ -568,12 +600,15 @@ fn simulate(
             }
         }
     } else {
-        plate.translation = map.move_plate(c.elapsed);
+        let position = map.move_plate(c.elapsed);
+        if let Ok(mut pose) = plate.single_mut() {
+            pose.translation = position;
+        }
         if let Some(mut shot) = input.apply(&mut p, &map) {
             injury::resolve(&mut map, &mut shot, std::iter::empty());
             p.last = Some(shot);
             reports += 1;
-            shots.push((shot, plate.translation.x, true));
+            shots.push((shot, position.x, true));
         }
     }
     c.view.step(before, shift, was_alive != (p.health.hp > 0));
@@ -647,7 +682,11 @@ fn simulate(
         p.steps = 0.;
     } else if p.steps >= stride {
         p.steps %= stride;
-        let surface = if on_gravel(p.feet) { GRAVEL } else { GRASS };
+        let surface = if map.3 == Level::Embassy || on_gravel(p.feet) {
+            GRAVEL
+        } else {
+            GRASS
+        };
         let sample = foot + 2 * [0, 0, 1, 1, 0, 1, 1, 0, 1, 1, 0, 0, 1, 0][index % 14];
         let volume = volume * [0.89, 0.98, 0.86, 1.0, 0.94, 0.92, 0.84, 0.96, 0.91][index % 9];
         let speed = [0.95, 1.01, 0.97, 0.99, 0.93][index % 5];
@@ -700,6 +739,7 @@ fn simulate(
     c.jump = false;
 }
 fn display(
+    prefs: Res<settings::Settings>,
     fixed: Res<Time<Fixed>>,
     link: Option<Res<net::Client>>,
     p: Res<Player>,
@@ -768,10 +808,23 @@ fn display(
     } else {
         "STAND"
     };
+    use KeyCode::*;
     let help = if c.active {
-        "WASD move   Shift run   Q/E peek   Z down   Space up/jump   RMB sights   LMB fire   B mode   R reload  \n  C recoil   H reveal soldiers   F inspect   T reset   Esc release   F2 Servers"
+        format!(
+            "{} run   {}/{} peek   {} down   {} up/jump   {} mode   {} reload   F1 Settings   F2 Servers",
+            prefs.label(ShiftLeft),
+            prefs.label(KeyQ),
+            prefs.label(KeyE),
+            prefs.label(KeyZ),
+            prefs.label(Space),
+            prefs.label(KeyB),
+            prefs.label(KeyR)
+        )
     } else {
-        "Click to enter the range   F2 Server browser"
+        format!(
+            "Click to enter {:?}   F1 Settings   F2 Server browser",
+            map.3
+        )
     };
     hud.0 = format!(
         "  {mode}   {stance}   {state}   {:02} / 20     {result}     {:.1} ms  \n  {help}  ",
@@ -807,11 +860,11 @@ fn display(
                 p.health.hits
             );
         } else if link.id == 0 {
-            hud.0 = " Joining range… ".into();
+            hud.0 = format!(" Joining {:?}… ", map.3);
         } else {
             hud.0.push_str(&format!(
-                "\n  P{} {}  |  {} online  |  shot #{}  |  ack {:.0} ms  |  correction {:.3} m",
-                link.id,
+                "\n  {} {}  |  {} online  |  shot #{}  |  ack {:.0} ms  |  correction {:.3} m",
+                link.display_name(),
                 if link.udp() { "UDP" } else { "TCP" },
                 link.others.len() + 1,
                 link.last_event,

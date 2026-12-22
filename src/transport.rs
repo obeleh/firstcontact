@@ -39,6 +39,7 @@ pub(super) struct Batch {
 pub(super) enum Request {
     Inputs(Batch),
     Chat(String),
+    Identify(String),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -46,6 +47,9 @@ pub(super) enum Reply {
     Chat(u64, String),
     Challenge(Token),
     Frame(Box<Snapshot>),
+    Welcome(super::Level, u8),
+    Identity(String),
+    NamedChat(String, String),
 }
 
 pub(super) struct Route {
@@ -129,6 +133,7 @@ pub(super) struct Channel {
     seen: Option<Instant>,
     pub received: u64,
     pub log: super::chat::Log,
+    pub name: Option<String>,
 }
 
 #[cfg(feature = "client")]
@@ -154,6 +159,21 @@ impl Channel {
             ..Self::default()
         }
     }
+    // Older range servers start with a normal frame. Preserve that frame.
+    pub fn welcome(&mut self, wire: &mut Wire) -> io::Result<(super::Level, usize)> {
+        loop {
+            match wire.receive::<Reply>(32768)? {
+                Some(Reply::Welcome(level, slot)) if slot < 4 => return Ok((level, slot as usize)),
+                Some(Reply::Welcome(..)) => return Err(io::Error::other("invalid spawn slot")),
+                Some(first) => {
+                    self.incoming.push_back((1 + self.down, false, first));
+                    return Ok((super::Level::Range, 0));
+                }
+                None => std::thread::sleep(Duration::from_millis(2)),
+            }
+        }
+    }
+
     pub fn active(&self) -> bool {
         self.seen
             .is_some_and(|t| t.elapsed() < Duration::from_millis(250))
@@ -186,7 +206,9 @@ impl Channel {
             .is_some_and(|(due, _, _)| *due <= self.tick)
         {
             match self.incoming.pop_front().unwrap() {
-                (_, false, Reply::Chat(id, text)) => self.log.push(id, text),
+                (_, false, Reply::Chat(id, text)) => self.log.push(format!("P{id}"), text),
+                (_, false, Reply::NamedChat(name, text)) => self.log.push(name, text),
+                (_, false, Reply::Identity(name)) => self.name = Some(name),
                 (_, false, Reply::Frame(state)) => {
                     self.key = state.key;
                     frames.push(*state);

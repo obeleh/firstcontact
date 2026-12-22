@@ -1,0 +1,2411 @@
+//! Embassy District — an original tactical multiplayer map.
+//!
+//! Two storeys, a central gate and rear service yard. Both alleys
+//! feed into the hall through staggered side entrances. The café and
+//! townhouses across the avenue are scenery beyond the road closure.
+//! Material naming convention for every solid: one of `metal`, `stone`,
+//! `wood`, `asphalt`, `dirt`, `glass`, `brick`, `ground`, `trunk`. The
+//! color field carries the intended tint for the renderer to key off.
+
+use crate::sim::Range;
+use bevy::prelude::*;
+
+pub const SIDE_ENTRIES: [(f32, f32); 2] = [(-1., -27.5), (1., -23.8)];
+
+/// Default-yaw player spawns face −Z (north). Each spawn sits in a
+/// pocket of hard cover and sees the shared street or courtyard.
+pub const SPAWNS: [(f32, f32, f32); 4] = [
+    // Southwest street corner — tucked immediately south of the parked
+    // bus body, facing north toward the embassy portico.
+    (-26.0, 5.6, 0.0),
+    // Southeast street corner — tucked immediately south of the box
+    // truck, facing the courtyard gate and the flag.
+    (26.0, 5.6, 0.0),
+    // Northwest rear courtyard — behind the parked service van sitting
+    // in the service-yard mouth, facing south across the loading dock.
+    (-9.0, -48.0, std::f32::consts::PI),
+    // Northeast rear courtyard — behind the second van and the cargo
+    // crates, facing south across the loading dock.
+    (9.0, -48.0, std::f32::consts::PI),
+];
+
+// --- Tint palette (keyed by the renderer; also passed to `block`) ---
+const STONE: u32 = 0xcbb591; // warm limestone embassy facade
+const STONE_D: u32 = 0x8f7d5e; // shadowed stone / plinth
+const STONE_W: u32 = 0xa99a7b; // weathered compound wall
+const BRICK: u32 = 0x8f4a35; // deep red brick townhouse
+const BRICK_D: u32 = 0x5e3523; // scorched brick band
+const PLASTER: u32 = 0xd6b997; // warm townhouse plaster (named "brick")
+const PLASTER_U: u32 = 0xc39f7c; // upper-floor plaster (ochre)
+const WOOD: u32 = 0x6a4a32; // doors, shutters, beams
+const WOOD_D: u32 = 0x3f2c1e; // dark wood (desks, counters)
+const METAL: u32 = 0x333532; // iron railings, gates, poles
+const ASPHALT: u32 = 0x2b2d2a; // avenue tarmac
+const CURB: u32 = 0xbfa987; // pavement / curb stone
+const GLASS: u32 = 0x3b5760; // window & shopfront glass
+const SLATE: u32 = 0x3d4248; // slate roof panels (named "metal")
+const COPPER: u32 = 0x5a7a6a; // oxidized copper roofing
+const CRIMSON: u32 = 0xa0331f; // flag / awning red
+const NAVY: u32 = 0x1e3a5a; // flag blue
+const CREAM: u32 = 0xe0d3b4; // flag white / linen
+const TAXI_YEL: u32 = 0xc48730; // taxi body
+const BUS_CREAM: u32 = 0xd4cdb7; // bus body
+const CAR_CHARCOAL: u32 = 0x24282a; // sedan body (keyed to metal palette)
+const MUNI_GREEN: u32 = 0x3a4a30; // municipal paint (phone booth, benches)
+
+fn side_fences() -> impl Iterator<Item = (f32, f32, f32)> {
+    SIDE_ENTRIES.into_iter().flat_map(|(side, z)| {
+        [(-45., z - 1.3), (z + 1.3, -10.)].map(|(a, b)| (side * 20., (a + b) * 0.5, b - a))
+    })
+}
+
+/// Build the diplomatic district layout. Solids are the collider soup;
+/// the second vector carries decorative plant placements the renderer
+/// draws with existing foliage assets.
+pub fn layout() -> Range {
+    let mut map = Range::default();
+
+    // =========================================================
+    //  Ground, paving and the central avenue
+    // =========================================================
+
+    // Large flat cobble / packed earth ground plate underfoot.
+    map.block(
+        "ground",
+        vec3(0.0, -0.5, -10.0),
+        vec3(110.0, 1.0, 120.0),
+        CURB,
+    );
+    // Avenue asphalt painted across the ground (thin slab, flush walk).
+    map.block(
+        "asphalt",
+        vec3(0.0, 0.002, 2.0),
+        vec3(90.0, 0.01, 16.0),
+        ASPHALT,
+    );
+    // Painted centre line — split into dashes with four short panels.
+    for dx in [-28.0, -10.0, 8.0, 26.0] {
+        map.block(
+            "asphalt",
+            vec3(dx, 0.004, 2.0),
+            vec3(2.4, 0.006, 0.18),
+            CREAM,
+        );
+    }
+    // North and south kerb strips (flush pavements).
+    map.block(
+        "stone",
+        vec3(0.0, 0.006, -7.5),
+        vec3(90.0, 0.015, 3.5),
+        CURB,
+    );
+    map.block(
+        "stone",
+        vec3(0.0, 0.006, 11.0),
+        vec3(90.0, 0.015, 3.0),
+        CURB,
+    );
+    // Plaza paving in front of the embassy portico.
+    map.block(
+        "stone",
+        vec3(0.0, 0.01, -12.5),
+        vec3(30.0, 0.018, 4.0),
+        STONE,
+    );
+    // Rear service yard concrete pad.
+    map.block(
+        "stone",
+        vec3(0.0, 0.008, -48.0),
+        vec3(28.0, 0.012, 8.0),
+        CURB,
+    );
+
+    // =========================================================
+    //  Embassy residence — 2 storeys with an enterable hall
+    // =========================================================
+    //
+    // Outer footprint x ∈ [-13, 13], z ∈ [-40, -18]. Entrance
+    // facing south (toward the street). A central portico with six
+    // columns shelters the main doors. A ramp inside climbs to a
+    // mezzanine floor. The south balcony overlooks the avenue.
+
+    // -- Ground-floor exterior walls (y ∈ [0, 3.2]) --
+    // South facade, split around the main entrance (10 m × 2.8 m opening).
+    map.block("stone", vec3(-9.0, 1.6, -18.0), vec3(8.0, 3.2, 0.4), STONE);
+    map.block("stone", vec3(9.0, 1.6, -18.0), vec3(8.0, 3.2, 0.4), STONE);
+    map.block("stone", vec3(0.0, 3.0, -18.0), vec3(10.0, 0.4, 0.4), STONE);
+    // Stagger the doors to avoid a straight shot across both alleys.
+    for (side, door) in SIDE_ENTRIES {
+        for (start, end) in [(-40., door - 1.1), (door + 1.1, -18.)] {
+            map.block(
+                "stone",
+                vec3(side * 13., 1.6, (start + end) * 0.5),
+                vec3(0.4, 3.2, end - start),
+                STONE,
+            );
+        }
+        map.block(
+            "stone",
+            vec3(side * 13., 2.8, door),
+            vec3(0.4, 0.8, 2.2),
+            STONE,
+        );
+        map.block(
+            "metal",
+            vec3(side * 13.8, 2.55, door),
+            vec3(1.6, 0.14, 3.),
+            COPPER,
+        );
+    }
+    // North service wall, split around a 2 m × 2.2 m service door.
+    map.block("stone", vec3(-7.0, 1.6, -40.0), vec3(12.0, 3.2, 0.4), STONE);
+    map.block("stone", vec3(7.0, 1.6, -40.0), vec3(12.0, 3.2, 0.4), STONE);
+    map.block("stone", vec3(0.0, 2.7, -40.0), vec3(2.0, 1.0, 0.4), STONE);
+
+    // -- Interior partition dividing the atrium from back offices --
+    map.block(
+        "stone",
+        vec3(-7.5, 1.3, -32.0),
+        vec3(11.0, 2.6, 0.3),
+        PLASTER,
+    );
+    map.block(
+        "stone",
+        vec3(7.5, 1.3, -32.0),
+        vec3(11.0, 2.6, 0.3),
+        PLASTER,
+    );
+    map.block(
+        "stone",
+        vec3(0.0, 2.45, -32.0),
+        vec3(4.0, 0.3, 0.3),
+        PLASTER,
+    );
+
+    // Reception counter dominating the rear hall.
+    map.block("wood", vec3(0.0, 0.42, -34.0), vec3(6.0, 0.84, 1.1), WOOD_D);
+    // Low bench pair inside the entry hall.
+    map.block("wood", vec3(-10.0, 0.22, -26.0), vec3(2.6, 0.44, 0.6), WOOD);
+    map.block("wood", vec3(10.0, 0.22, -26.0), vec3(2.6, 0.44, 0.6), WOOD);
+
+    // -- Mezzanine slab covering the rear half of the atrium --
+    map.block(
+        "stone",
+        vec3(0.0, 3.3, -33.0),
+        vec3(25.6, 0.2, 13.6),
+        STONE_D,
+    );
+    // -- Narrow bridge from the mezzanine edge to the south balcony door --
+    map.block("stone", vec3(0.0, 3.3, -22.2), vec3(3.2, 0.2, 8.0), STONE_D);
+
+    // -- Interior ramp from ground to mezzanine, west side --
+    // Leave room to turn in from the hall below the foot of the ramp.
+    map.block(
+        "stone",
+        vec3(-9.0, 1.515, -22.95),
+        vec3(1.8, 0.3, 7.55),
+        STONE_D,
+    );
+    map.0.last_mut().unwrap().pose.rotate_x(0.482);
+
+    // -- Second-storey exterior walls (y ∈ [3.2, 6.2]) --
+    // South facade, split around a 3 m × 2.1 m balcony door.
+    map.block("stone", vec3(-8.75, 4.7, -18.0), vec3(8.5, 3.0, 0.4), STONE);
+    map.block("stone", vec3(8.75, 4.7, -18.0), vec3(8.5, 3.0, 0.4), STONE);
+    map.block("stone", vec3(0.0, 5.75, -18.0), vec3(9.0, 0.9, 0.4), STONE);
+    // Side walls, back wall.
+    map.block(
+        "stone",
+        vec3(-13.0, 4.7, -29.0),
+        vec3(0.4, 3.0, 22.0),
+        STONE,
+    );
+    map.block("stone", vec3(13.0, 4.7, -29.0), vec3(0.4, 3.0, 22.0), STONE);
+    map.block("stone", vec3(0.0, 4.7, -40.0), vec3(26.0, 3.0, 0.4), STONE);
+
+    // -- Roof slab and south parapet --
+    map.block(
+        "stone",
+        vec3(0.0, 6.3, -29.0),
+        vec3(26.0, 0.2, 22.0),
+        STONE_D,
+    );
+    map.block("stone", vec3(0.0, 6.7, -18.0), vec3(26.0, 0.8, 0.3), STONE);
+    map.block("stone", vec3(0.0, 6.7, -40.0), vec3(26.0, 0.8, 0.3), STONE);
+    map.block(
+        "stone",
+        vec3(-13.0, 6.7, -29.0),
+        vec3(0.3, 0.8, 22.0),
+        STONE,
+    );
+    map.block("stone", vec3(13.0, 6.7, -29.0), vec3(0.3, 0.8, 22.0), STONE);
+
+    // -- Portico columns, roof and pediment --
+    for cx in [-7.5, -4.5, -1.5, 1.5, 4.5, 7.5] {
+        map.block("stone", vec3(cx, 2.5, -16.3), vec3(0.7, 5.0, 0.7), STONE);
+    }
+    map.block(
+        "stone",
+        vec3(0.0, 5.15, -16.3),
+        vec3(18.0, 0.3, 3.2),
+        STONE_D,
+    );
+    // Stacked pediment bands reading as a shallow triangle.
+    for (band, len) in [(0, 16.0), (1, 12.0), (2, 8.0)] {
+        map.block(
+            "stone",
+            vec3(0.0, 5.45 + band as f32 * 0.3, -16.3),
+            vec3(len, 0.3, 0.6),
+            STONE,
+        );
+    }
+
+    // -- Front balcony slab projecting from the second-storey door --
+    map.block(
+        "stone",
+        vec3(0.0, 3.3, -17.2),
+        vec3(6.0, 0.15, 1.6),
+        STONE_D,
+    );
+
+    // -- Embassy plaque above the main entrance --
+    map.block(
+        "stone",
+        vec3(0.0, 3.45, -17.78),
+        vec3(6.0, 0.4, 0.08),
+        STONE_D,
+    );
+
+    // -- Flag pole beside the portico, west side --
+    map.block(
+        "metal",
+        vec3(-11.0, 4.0, -16.0),
+        vec3(0.18, 8.0, 0.18),
+        METAL,
+    );
+    // Furled national flag (red/white/navy horizontal bands rendered as one body).
+    map.block(
+        "wood",
+        vec3(-9.9, 7.4, -16.0),
+        vec3(2.0, 0.9, 0.05),
+        CRIMSON,
+    );
+
+    // =========================================================
+    //  Compound perimeter — stone base + iron fence (decorative)
+    // =========================================================
+    // South wall with a central 4 m vehicle/pedestrian gate.
+    map.block(
+        "stone",
+        vec3(-12.0, 0.6, -10.0),
+        vec3(16.0, 1.2, 0.4),
+        STONE_W,
+    );
+    map.block(
+        "stone",
+        vec3(12.0, 0.6, -10.0),
+        vec3(16.0, 1.2, 0.4),
+        STONE_W,
+    );
+    for (x, z, len) in side_fences() {
+        map.block("stone", vec3(x, 0.6, z), vec3(0.4, 1.2, len), STONE_W);
+    }
+    // North service-gate wall, 3 m opening.
+    map.block(
+        "stone",
+        vec3(-11.5, 0.6, -45.0),
+        vec3(17.0, 1.2, 0.4),
+        STONE_W,
+    );
+    map.block(
+        "stone",
+        vec3(11.5, 0.6, -45.0),
+        vec3(17.0, 1.2, 0.4),
+        STONE_W,
+    );
+    // Four tall corner piers (raise the silhouette to 2 m).
+    for (cx, cz) in [(-20.0, -10.0), (-20.0, -45.0), (20.0, -10.0), (20.0, -45.0)] {
+        map.block("stone", vec3(cx, 1.1, cz), vec3(0.7, 2.2, 0.7), STONE);
+    }
+    // Front gatehouse pillars flanking the main gate.
+    map.block("stone", vec3(-2.3, 1.3, -10.0), vec3(0.5, 2.6, 0.5), STONE);
+    map.block("stone", vec3(2.3, 1.3, -10.0), vec3(0.5, 2.6, 0.5), STONE);
+    // Rear service-gate posts.
+    map.block(
+        "stone",
+        vec3(-1.7, 1.3, -45.0),
+        vec3(0.45, 2.6, 0.45),
+        STONE,
+    );
+    map.block("stone", vec3(1.7, 1.3, -45.0), vec3(0.45, 2.6, 0.45), STONE);
+
+    // -- Small guard booth west of the main gate --
+    map.block(
+        "brick",
+        vec3(-5.5, 1.1, -11.3),
+        vec3(0.2, 2.2, 1.6),
+        PLASTER,
+    );
+    map.block(
+        "brick",
+        vec3(-3.9, 1.1, -11.3),
+        vec3(0.2, 2.2, 1.6),
+        PLASTER,
+    );
+    map.block(
+        "brick",
+        vec3(-4.7, 1.1, -12.1),
+        vec3(1.8, 2.2, 0.2),
+        PLASTER,
+    );
+    map.block(
+        "metal",
+        vec3(-4.7, 2.25, -11.3),
+        vec3(2.0, 0.15, 2.0),
+        COPPER,
+    );
+
+    // -- Anti-vehicle barriers along the gate approach --
+    for (cx, cz) in [
+        (-5.0, -8.6),
+        (-2.5, -8.6),
+        (0.0, -8.6),
+        (2.5, -8.6),
+        (5.0, -8.6),
+    ] {
+        map.block("metal", vec3(cx, 0.4, cz), vec3(0.4, 0.8, 0.4), METAL);
+    }
+    // Low concrete barricades between kerb and fence line.
+    map.block(
+        "stone",
+        vec3(-9.0, 0.35, -8.3),
+        vec3(2.6, 0.7, 0.5),
+        STONE_W,
+    );
+    map.block("stone", vec3(9.0, 0.35, -8.3), vec3(2.6, 0.7, 0.5), STONE_W);
+
+    // -- Courtyard planters inside the compound --
+    for (cx, cz) in [(-15.0, -14.0), (15.0, -14.0), (-15.0, -36.0), (15.0, -36.0)] {
+        map.block("stone", vec3(cx, 0.3, cz), vec3(3.2, 0.6, 2.0), STONE_W);
+    }
+    // Low ornamental fountain basin at the centre of the courtyard.
+    map.block("stone", vec3(0.0, 0.3, -14.0), vec3(3.4, 0.6, 3.4), STONE_W);
+    map.block("stone", vec3(0.0, 0.8, -14.0), vec3(0.6, 1.2, 0.6), STONE);
+
+    // =========================================================
+    //  Rear service courtyard (behind the embassy)
+    // =========================================================
+    // Elevated loading dock (climb up for a raised position).
+    map.block("stone", vec3(0.0, 0.5, -48.0), vec3(8.0, 1.0, 2.2), STONE_D);
+    // Generator shed, open to the south.
+    map.block("metal", vec3(-7.3, 1.1, -48.0), vec3(0.2, 2.2, 2.8), METAL);
+    map.block("metal", vec3(-3.9, 1.1, -48.0), vec3(0.2, 2.2, 2.8), METAL);
+    map.block("metal", vec3(-5.6, 1.1, -49.3), vec3(3.6, 2.2, 0.2), METAL);
+    map.block(
+        "metal",
+        vec3(-5.6, 2.25, -48.0),
+        vec3(3.6, 0.15, 3.0),
+        COPPER,
+    );
+    // Dumpster against the west service wall.
+    map.block(
+        "metal",
+        vec3(6.0, 0.55, -47.0),
+        vec3(1.8, 1.1, 1.2),
+        MUNI_GREEN,
+    );
+    // Stacked crates near the east perimeter for climbable cover.
+    map.block("wood", vec3(10.0, 0.4, -46.5), vec3(1.4, 0.8, 1.4), WOOD);
+    map.block("wood", vec3(10.0, 1.1, -46.5), vec3(1.2, 0.6, 1.2), WOOD);
+    // Two parked service vans sit between the back doors and the rear
+    // spawns so new players are not immediately visible from inside.
+    map.block(
+        "metal",
+        vec3(-4.5, 1.0, -44.0),
+        vec3(2.5, 2.0, 2.5),
+        BUS_CREAM,
+    );
+    map.block("glass", vec3(-4.5, 1.5, -42.8), vec3(2.2, 0.8, 0.08), GLASS);
+    map.block(
+        "metal",
+        vec3(4.5, 1.0, -44.0),
+        vec3(2.5, 2.0, 2.5),
+        CAR_CHARCOAL,
+    );
+    map.block("glass", vec3(4.5, 1.5, -42.8), vec3(2.2, 0.8, 0.08), GLASS);
+
+    // =========================================================
+    //  Townhouse row (south of the avenue)
+    // =========================================================
+    //
+    // Four connected buildings read as a continuous street wall of
+    // facades in weathered plaster over brick. Each has its own
+    // chromatic accent so players can orient themselves instantly.
+
+    // ---- Townhouse A (west), x ∈ [-32, -22], 2 storeys ----
+    // South, east, west exterior walls.
+    map.block(
+        "brick",
+        vec3(-27.0, 2.5, 28.0),
+        vec3(10.0, 5.0, 0.4),
+        PLASTER,
+    );
+    map.block(
+        "brick",
+        vec3(-22.0, 2.5, 20.0),
+        vec3(0.4, 5.0, 16.0),
+        PLASTER,
+    );
+    map.block(
+        "brick",
+        vec3(-32.0, 2.5, 20.0),
+        vec3(0.4, 5.0, 16.0),
+        PLASTER,
+    );
+    // North (street) facade split around a 2 m × 2.2 m doorway at x=-28.
+    map.block(
+        "brick",
+        vec3(-30.5, 1.3, 12.0),
+        vec3(3.0, 2.6, 0.4),
+        PLASTER,
+    );
+    map.block(
+        "brick",
+        vec3(-24.5, 1.3, 12.0),
+        vec3(5.0, 2.6, 0.4),
+        PLASTER,
+    );
+    map.block(
+        "brick",
+        vec3(-28.0, 2.5, 12.0),
+        vec3(2.0, 0.2, 0.4),
+        BRICK_D,
+    );
+    // Upper floor front wall (continuous above the lintel).
+    map.block(
+        "brick",
+        vec3(-27.0, 4.1, 12.0),
+        vec3(10.0, 2.2, 0.4),
+        PLASTER_U,
+    );
+    // Intermediate floor slab.
+    map.block(
+        "brick",
+        vec3(-27.0, 2.65, 20.0),
+        vec3(9.6, 0.2, 15.6),
+        WOOD_D,
+    );
+    // Shallow pitched roof (one tilted slab, ridge along east).
+    map.block(
+        "brick",
+        vec3(-27.0, 5.3, 20.0),
+        vec3(10.4, 0.3, 16.4),
+        BRICK_D,
+    );
+    map.0.last_mut().unwrap().pose.rotate_z(0.08);
+
+    // ---- Townhouse B (café + apartments), x ∈ [-22, -6] ----
+    // South, east, west walls.
+    map.block(
+        "brick",
+        vec3(-14.0, 2.5, 28.0),
+        vec3(16.0, 5.0, 0.4),
+        PLASTER,
+    );
+    map.block(
+        "brick",
+        vec3(-6.0, 2.5, 20.0),
+        vec3(0.4, 5.0, 16.0),
+        PLASTER,
+    );
+    // (no west wall — shared with townhouse A at x = -22)
+    // North facade: café opens with wide shopfront, upper floor solid.
+    map.block(
+        "brick",
+        vec3(-21.0, 1.3, 12.0),
+        vec3(2.2, 2.6, 0.4),
+        PLASTER,
+    );
+    map.block("brick", vec3(-7.0, 1.3, 12.0), vec3(2.0, 2.6, 0.4), PLASTER);
+    map.block(
+        "brick",
+        vec3(-14.0, 2.5, 12.0),
+        vec3(16.0, 0.2, 0.4),
+        BRICK_D,
+    );
+    // Upper floor.
+    map.block(
+        "brick",
+        vec3(-14.0, 4.1, 12.0),
+        vec3(16.0, 2.2, 0.4),
+        PLASTER_U,
+    );
+    map.block(
+        "brick",
+        vec3(-14.0, 2.65, 20.0),
+        vec3(15.6, 0.2, 15.6),
+        WOOD_D,
+    );
+    map.block(
+        "brick",
+        vec3(-14.0, 5.3, 20.0),
+        vec3(16.4, 0.3, 16.4),
+        SLATE,
+    );
+    map.0.last_mut().unwrap().pose.rotate_z(-0.07);
+    // Interior café counter.
+    map.block("wood", vec3(-11.0, 0.55, 15.0), vec3(8.0, 1.1, 0.8), WOOD_D);
+    map.block("wood", vec3(-11.0, 0.55, 18.5), vec3(8.0, 1.1, 0.8), WOOD);
+
+    // ---- Townhouse C (east), x ∈ [-6, 10] ----
+    map.block("brick", vec3(2.0, 2.5, 28.0), vec3(16.0, 5.0, 0.4), PLASTER);
+    map.block(
+        "brick",
+        vec3(10.0, 2.5, 20.0),
+        vec3(0.4, 5.0, 16.0),
+        PLASTER,
+    );
+    // North facade with doorway at x=3.5.
+    map.block("brick", vec3(-3.5, 1.3, 12.0), vec3(5.0, 2.6, 0.4), PLASTER);
+    map.block("brick", vec3(6.5, 1.3, 12.0), vec3(7.0, 2.6, 0.4), PLASTER);
+    map.block("brick", vec3(2.0, 2.5, 12.0), vec3(16.0, 0.2, 0.4), BRICK_D);
+    map.block(
+        "brick",
+        vec3(2.0, 4.1, 12.0),
+        vec3(16.0, 2.2, 0.4),
+        PLASTER_U,
+    );
+    map.block(
+        "brick",
+        vec3(2.0, 2.65, 20.0),
+        vec3(15.6, 0.2, 15.6),
+        WOOD_D,
+    );
+    map.block(
+        "brick",
+        vec3(2.0, 5.3, 20.0),
+        vec3(16.4, 0.3, 16.4),
+        BRICK_D,
+    );
+    map.0.last_mut().unwrap().pose.rotate_z(0.08);
+
+    // Narrow gap x ∈ [10, 12] connects to the corner shop — a usable
+    // pedestrian passage with a low planter blocking vehicles.
+    map.block("stone", vec3(11.0, 0.3, 18.0), vec3(1.8, 0.6, 2.4), STONE_W);
+
+    // ---- Townhouse D (corner shop / single storey), x ∈ [12, 30] ----
+    map.block("brick", vec3(21.0, 1.9, 28.0), vec3(18.0, 3.8, 0.4), BRICK);
+    map.block("brick", vec3(12.0, 1.9, 20.0), vec3(0.4, 3.8, 16.0), BRICK);
+    map.block("brick", vec3(30.0, 1.9, 20.0), vec3(0.4, 3.8, 16.0), BRICK);
+    // Shop front with awning-covered doorway at x=22.
+    map.block("brick", vec3(16.5, 1.3, 12.0), vec3(5.0, 2.6, 0.4), PLASTER);
+    map.block("brick", vec3(26.5, 1.3, 12.0), vec3(5.0, 2.6, 0.4), PLASTER);
+    map.block(
+        "brick",
+        vec3(21.0, 2.5, 12.0),
+        vec3(18.0, 0.2, 0.4),
+        BRICK_D,
+    );
+    map.block(
+        "brick",
+        vec3(21.0, 3.1, 12.0),
+        vec3(18.0, 1.0, 0.4),
+        PLASTER_U,
+    );
+    // Flat roof slab with a low parapet rim.
+    map.block(
+        "brick",
+        vec3(21.0, 3.75, 20.0),
+        vec3(18.0, 0.2, 16.0),
+        BRICK_D,
+    );
+    map.block(
+        "brick",
+        vec3(21.0, 4.15, 28.0),
+        vec3(18.0, 0.8, 0.25),
+        BRICK_D,
+    );
+    map.block(
+        "brick",
+        vec3(21.0, 4.15, 12.0),
+        vec3(18.0, 0.8, 0.25),
+        BRICK_D,
+    );
+
+    // =========================================================
+    //  Café terrace in front of townhouse B
+    // =========================================================
+    // Raised stone terrace edge gives shoulder cover from the street.
+    map.block(
+        "stone",
+        vec3(-14.0, 0.45, 10.4),
+        vec3(14.0, 0.9, 0.5),
+        STONE_W,
+    );
+    // Three round terrace tables (small cuboids) and a bench.
+    map.block("wood", vec3(-18.0, 0.42, 11.6), vec3(1.0, 0.85, 1.0), WOOD);
+    map.block("wood", vec3(-14.0, 0.42, 11.6), vec3(1.0, 0.85, 1.0), WOOD);
+    map.block("wood", vec3(-10.0, 0.42, 11.6), vec3(1.0, 0.85, 1.0), WOOD);
+    map.block(
+        "wood",
+        vec3(-14.0, 0.22, 13.5),
+        vec3(5.0, 0.44, 0.5),
+        WOOD_D,
+    );
+
+    // =========================================================
+    //  Alleys flanking the embassy compound
+    // =========================================================
+    // Outer walls suggesting neighbouring buildings closing each alley.
+    map.block(
+        "brick",
+        vec3(-30.0, 3.0, -27.5),
+        vec3(0.4, 6.0, 35.0),
+        BRICK,
+    );
+    map.block("brick", vec3(30.0, 3.0, -27.5), vec3(0.4, 6.0, 35.0), BRICK);
+    // West alley clutter.
+    map.block(
+        "metal",
+        vec3(-27.0, 0.55, -16.0),
+        vec3(1.8, 1.1, 1.2),
+        MUNI_GREEN,
+    );
+    map.block(
+        "metal",
+        vec3(-27.0, 0.55, -30.0),
+        vec3(1.8, 1.1, 1.2),
+        MUNI_GREEN,
+    );
+    map.block("wood", vec3(-24.0, 0.2, -22.0), vec3(1.6, 0.4, 1.2), WOOD);
+    map.block("wood", vec3(-24.0, 0.7, -22.0), vec3(1.4, 0.4, 1.0), WOOD);
+    map.block("wood", vec3(-24.0, 1.2, -22.0), vec3(1.2, 0.4, 0.9), WOOD);
+    // Scaffolding uprights + a couple of horizontals against the outer wall.
+    map.block(
+        "metal",
+        vec3(-29.0, 2.0, -36.0),
+        vec3(0.14, 4.0, 0.14),
+        METAL,
+    );
+    map.block(
+        "metal",
+        vec3(-29.0, 2.0, -20.0),
+        vec3(0.14, 4.0, 0.14),
+        METAL,
+    );
+    map.block(
+        "metal",
+        vec3(-29.0, 3.6, -28.0),
+        vec3(0.14, 0.12, 16.0),
+        METAL,
+    );
+    // A parked van filling the west alley mid-section (cover + visual block).
+    map.block(
+        "metal",
+        vec3(-26.0, 1.05, -8.0),
+        vec3(1.9, 2.1, 4.0),
+        BUS_CREAM,
+    );
+    // East alley clutter.
+    map.block(
+        "metal",
+        vec3(27.0, 0.55, -18.0),
+        vec3(1.8, 1.1, 1.2),
+        MUNI_GREEN,
+    );
+    map.block("wood", vec3(26.5, 0.4, -30.0), vec3(1.5, 0.8, 1.2), WOOD);
+    map.block("wood", vec3(26.5, 1.1, -30.0), vec3(1.3, 0.6, 1.0), WOOD);
+    map.block("metal", vec3(28.5, 0.3, -36.0), vec3(1.0, 0.6, 1.0), METAL);
+    map.block("metal", vec3(28.5, 0.75, -36.0), vec3(0.7, 0.4, 0.7), METAL);
+    // Parked SUV in east alley.
+    map.block(
+        "metal",
+        vec3(26.0, 0.8, -10.0),
+        vec3(1.9, 1.6, 4.0),
+        CAR_CHARCOAL,
+    );
+
+    // =========================================================
+    //  Vehicles on the main avenue
+    // =========================================================
+    // -- Charcoal sedan parked north kerb, west --
+    map.block(
+        "metal",
+        vec3(-14.0, 0.45, 3.4),
+        vec3(4.3, 0.9, 1.7),
+        CAR_CHARCOAL,
+    );
+    map.block("glass", vec3(-14.0, 1.1, 3.4), vec3(2.4, 0.55, 1.6), GLASS);
+    // -- Taxi cab, middle of the street --
+    map.block("metal", vec3(6.0, 0.45, 3.2), vec3(4.1, 0.9, 1.7), TAXI_YEL);
+    map.block("glass", vec3(6.0, 1.1, 3.2), vec3(2.3, 0.55, 1.6), GLASS);
+    // -- Delivery truck, east end --
+    map.block(
+        "metal",
+        vec3(23.0, 0.9, 3.4),
+        vec3(1.9, 1.8, 2.0),
+        CAR_CHARCOAL,
+    );
+    map.block("glass", vec3(23.0, 1.5, 3.4), vec3(1.7, 0.7, 1.9), GLASS);
+    map.block(
+        "metal",
+        vec3(27.2, 1.4, 3.4),
+        vec3(5.4, 2.8, 2.2),
+        BUS_CREAM,
+    );
+    // -- City bus, west end, parked along the north kerb --
+    map.block(
+        "metal",
+        vec3(-30.0, 1.4, 4.0),
+        vec3(10.0, 2.6, 2.4),
+        BUS_CREAM,
+    );
+    map.block("glass", vec3(-30.0, 2.1, 4.0), vec3(9.6, 0.6, 2.42), GLASS);
+
+    // =========================================================
+    //  Street furniture (lamps, benches, bins, kiosk, hydrant)
+    // =========================================================
+    // Six lamp posts along the avenue.
+    for &(cx, cz) in &[
+        (-36.0, -7.0),
+        (-6.0, -7.0),
+        (18.0, -7.0),
+        (-24.0, 11.5),
+        (0.0, 11.5),
+        (24.0, 11.5),
+    ] {
+        map.block("metal", vec3(cx, 2.6, cz), vec3(0.14, 5.2, 0.14), METAL);
+    }
+    // Three street benches on the south kerb.
+    for &cx in &[-20.0, 14.0, 28.0] {
+        map.block("wood", vec3(cx, 0.25, 11.5), vec3(2.2, 0.5, 0.45), WOOD);
+    }
+    // Four trash bins.
+    for &(cx, cz) in &[(-10.0, -6.5), (12.0, -6.5), (-16.0, 11.3), (20.0, 11.3)] {
+        map.block("metal", vec3(cx, 0.4, cz), vec3(0.5, 0.8, 0.5), MUNI_GREEN);
+    }
+    // Phone booth (box + cap).
+    map.block(
+        "metal",
+        vec3(-32.0, 1.1, -7.0),
+        vec3(0.9, 2.2, 0.9),
+        MUNI_GREEN,
+    );
+    map.block("metal", vec3(-32.0, 2.3, -7.0), vec3(1.0, 0.1, 1.0), METAL);
+    // Newspaper kiosk (hut with awning).
+    map.block("wood", vec3(32.0, 1.0, -6.0), vec3(1.8, 2.0, 1.8), WOOD);
+    map.block(
+        "wood",
+        vec3(32.0, 2.15, -6.0),
+        vec3(2.2, 0.15, 2.2),
+        CRIMSON,
+    );
+    map.block("wood", vec3(32.0, 1.0, -7.1), vec3(2.0, 1.2, 0.08), CREAM);
+    // Fire hydrant.
+    map.block("metal", vec3(-4.0, 0.3, 11.0), vec3(0.3, 0.6, 0.3), CRIMSON);
+    // Six square street planters.
+    for &(cx, cz) in &[
+        (-35.0, 11.3),
+        (-20.0, -6.5),
+        (-2.0, 11.3),
+        (10.0, 11.3),
+        (26.0, -6.5),
+        (36.0, 11.3),
+    ] {
+        map.block("stone", vec3(cx, 0.3, cz), vec3(1.6, 0.6, 1.6), STONE_W);
+    }
+    // Six concrete bollards close to the bus stop line.
+    for cx in [-34.0, -31.0, -28.0, 14.0, 17.0, 20.0] {
+        map.block("stone", vec3(cx, 0.35, -6.0), vec3(0.3, 0.7, 0.3), STONE_W);
+    }
+    // Two mailboxes outside townhouses.
+    map.block(
+        "metal",
+        vec3(-24.0, 0.6, 11.3),
+        vec3(0.4, 1.2, 0.4),
+        CRIMSON,
+    );
+    map.block("metal", vec3(2.0, 0.6, 11.3), vec3(0.4, 1.2, 0.4), NAVY);
+
+    // =========================================================
+    //  Map plant placements — rendered with existing foliage
+    // =========================================================
+    // "fir" doubles as upright trees (olive, cypress, plane).
+    // "shrub" fills planters, hedges and ivy. "grass" is scattered
+    // tufts; "rock" places weathered kerbstones.
+    let mut rng = {
+        let mut seed = 101_911u32;
+        move || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            seed as f32 / u32::MAX as f32
+        }
+    };
+    // Cypress columns spaced along the compound perimeter walls.
+    for i in 0..10 {
+        let z = -12.0 - i as f32 * 3.4;
+        for side in [-1.0_f32, 1.0] {
+            map.1.push((
+                "fir",
+                Transform::from_xyz(side * 18.7, -0.1, z)
+                    .with_scale(Vec3::splat(0.7 + rng() * 0.15))
+                    .with_rotation(Quat::from_rotation_y(rng() * 6.28)),
+            ));
+        }
+    }
+    // Olive trees in street planters.
+    for (cx, cz) in [
+        (-35.0, 11.3),
+        (-2.0, 11.3),
+        (10.0, 11.3),
+        (36.0, 11.3),
+        (-20.0, -6.5),
+        (26.0, -6.5),
+    ] {
+        map.1.push((
+            "fir",
+            Transform::from_xyz(cx, 0.6, cz)
+                .with_scale(Vec3::splat(0.58))
+                .with_rotation(Quat::from_rotation_y(rng() * 6.28)),
+        ));
+    }
+    // Boxwood hedges inside the compound (around the fountain).
+    for i in 0..24 {
+        let a = i as f32 * (std::f32::consts::TAU / 24.0);
+        map.1.push((
+            "shrub",
+            Transform::from_xyz(a.cos() * 4.5, 0.0, -14.0 + a.sin() * 4.5)
+                .with_scale(Vec3::splat(0.95 + rng() * 0.2))
+                .with_rotation(Quat::from_rotation_y(a + rng() * 0.4)),
+        ));
+    }
+    // Lush shrubs in the four corner courtyard planters.
+    for (cx, cz) in [(-15.0, -14.0), (15.0, -14.0), (-15.0, -36.0), (15.0, -36.0)] {
+        for k in 0..6 {
+            let a = k as f32 * (std::f32::consts::TAU / 6.0);
+            map.1.push((
+                "shrub",
+                Transform::from_xyz(cx + a.cos() * 1.1, 0.6, cz + a.sin() * 0.65)
+                    .with_scale(Vec3::splat(1.2 + rng() * 0.3))
+                    .with_rotation(Quat::from_rotation_y(a)),
+            ));
+        }
+    }
+    // Street planter overflow.
+    for (cx, cz) in [
+        (-35.0, 11.3),
+        (-2.0, 11.3),
+        (10.0, 11.3),
+        (36.0, 11.3),
+        (-20.0, -6.5),
+        (26.0, -6.5),
+    ] {
+        for _ in 0..4 {
+            let dx = (rng() - 0.5) * 1.1;
+            let dz = (rng() - 0.5) * 1.1;
+            let scale = 0.38 + rng() * 0.15;
+            let yaw = rng() * 6.28;
+            map.1.push((
+                "shrub",
+                Transform::from_xyz(cx + dx, 0.6, cz + dz)
+                    .with_scale(Vec3::splat(scale))
+                    .with_rotation(Quat::from_rotation_y(yaw)),
+            ));
+        }
+    }
+    // Grass tufts breaking up the plaza joints and service yard edges.
+    for _ in 0..60 {
+        let x = -14.0 + rng() * 28.0;
+        let z = -14.5 - rng() * 1.5;
+        map.1.push((
+            "grass",
+            Transform::from_xyz(x, 0.02, z)
+                .with_scale(Vec3::splat(0.4 + rng() * 0.5))
+                .with_rotation(Quat::from_rotation_y(rng() * 6.28)),
+        ));
+    }
+    // Service yard weeds.
+    for _ in 0..40 {
+        let x = -12.0 + rng() * 24.0;
+        let z = -50.5 + rng() * 2.2;
+        map.1.push((
+            "grass",
+            Transform::from_xyz(x, 0.0, z)
+                .with_scale(Vec3::splat(0.5 + rng() * 0.7))
+                .with_rotation(Quat::from_rotation_y(rng() * 6.28)),
+        ));
+    }
+    // Alley weed tufts along the outer walls.
+    for side in [-1.0_f32, 1.0] {
+        for _ in 0..24 {
+            let z = -10.0 - rng() * 35.0;
+            let x = side * (29.0 - rng() * 0.6);
+            map.1.push((
+                "grass",
+                Transform::from_xyz(x, 0.0, z)
+                    .with_scale(Vec3::splat(0.5 + rng() * 0.8))
+                    .with_rotation(Quat::from_rotation_y(rng() * 6.28)),
+            ));
+        }
+    }
+    // Decorative rubble rocks in the service yard and alleys.
+    for _ in 0..18 {
+        let x = -12.0 + rng() * 24.0;
+        let z = -46.0 - rng() * 4.5;
+        map.1.push((
+            "rock",
+            Transform::from_xyz(x, 0.0, z).with_scale(Vec3::splat(0.4 + rng() * 0.5)),
+        ));
+    }
+    for side in [-1.0_f32, 1.0] {
+        for _ in 0..10 {
+            let z = -10.0 - rng() * 32.0;
+            let x = side * (24.5 + rng() * 0.8);
+            map.1.push((
+                "rock",
+                Transform::from_xyz(x, 0.0, z).with_scale(Vec3::splat(0.35 + rng() * 0.4)),
+            ));
+        }
+    }
+
+    // Close the district with neighbouring blocks and street barricades.
+    for side in [-1., 1.] {
+        map.block(
+            "brick",
+            vec3(side * 35., 4., -29.),
+            vec3(9.6, 8., 38.),
+            BRICK,
+        );
+        map.block(
+            "brick",
+            vec3(side * 37., 4., 20.),
+            vec3(9., 8., 16.),
+            PLASTER,
+        );
+        // Close the rear alley ends and the avenue at the parked vehicles.
+        map.block(
+            "brick",
+            vec3(side * 30., 3., -49.),
+            vec3(0.4, 6., 8.),
+            BRICK,
+        );
+        map.block(
+            "stone",
+            vec3(side * 30., 1.5, -4.),
+            vec3(0.5, 3., 12.),
+            STONE_D,
+        );
+        map.block(
+            "stone",
+            vec3(side * 30., 1.5, 7.),
+            vec3(0.5, 3., 5.),
+            STONE_D,
+        );
+        let end = if side > 0. { 2.3 } else { 2.8 };
+        map.block(
+            "stone",
+            vec3(side * 30., 1.5, (2. + end) * 0.5),
+            vec3(0.5, 3., end - 2.),
+            STONE_D,
+        );
+        map.block(
+            "metal",
+            vec3(side * 21., 1., 6.5),
+            vec3(1.4, 2., 2.5),
+            MUNI_GREEN,
+        );
+    }
+    map.block("brick", vec3(0., 3., -53.), vec3(80., 6., 1.), BRICK);
+    for i in -5..=5 {
+        let x = i as f32 * 5.5;
+        map.block("stone", vec3(x, 1.1, 9.), vec3(5.5, 2.2, 0.6), STONE_W);
+        map.block("metal", vec3(x, 2.23, 9.), vec3(5.5, 0.06, 0.66), METAL);
+    }
+    let trunks: Vec<_> = map
+        .1
+        .iter()
+        .filter(|(name, _)| *name == "fir")
+        .map(|(_, t)| t.translation)
+        .collect();
+    for root in trunks {
+        map.block("trunk", root + Vec3::Y * 3., vec3(0.22, 6., 0.22), WOOD);
+    }
+    map
+}
+
+// =============================================================
+//  Decorative pass — rendered only on the client
+// =============================================================
+
+#[cfg(feature = "client")]
+pub fn decorate(
+    commands: &mut ChildSpawnerCommands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    _assets: &AssetServer,
+) {
+    use std::f32::consts::{FRAC_PI_2, PI};
+
+    // -- Shared geometry (batched by Bevy when mesh + material match) --
+    let cube = meshes.add(Cuboid::default());
+    let cyl = meshes.add(Cylinder::new(0.5, 1.0));
+    let sphere = meshes.add(Sphere::new(0.5).mesh().uv(14, 10));
+
+    // -- Shared palette --
+    let mat = |m: &mut Assets<StandardMaterial>, rgb: u32, rough: f32, metal: f32| {
+        m.add(StandardMaterial {
+            base_color: Color::srgb_u8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8),
+            perceptual_roughness: rough,
+            metallic: metal,
+            ..default()
+        })
+    };
+    let iron = mat(materials, 0x1a1b1d, 0.55, 0.85);
+    let brass = mat(materials, 0xa6822c, 0.42, 0.75);
+    let dark_wood = mat(materials, 0x2c1e14, 0.75, 0.0);
+    let warm_wood = mat(materials, 0x6a4a32, 0.85, 0.0);
+    let shutter_green = mat(materials, 0x2d4432, 0.85, 0.0);
+    let shutter_red = mat(materials, 0x6d2a22, 0.85, 0.0);
+    let glass = mat(materials, 0x3b5e68, 0.18, 0.1);
+    let glass_bright = mat(materials, 0x7a97a0, 0.2, 0.15);
+    let frame_stone = mat(materials, 0xdccca6, 0.82, 0.0);
+    let flag_red = mat(materials, 0xa0331f, 0.9, 0.0);
+    let flag_white = mat(materials, 0xdfd3b2, 0.9, 0.0);
+    let flag_navy = mat(materials, 0x1e3a5a, 0.9, 0.0);
+    let awning_yellow = mat(materials, 0xb9892a, 0.95, 0.0);
+    let awning_red = mat(materials, 0x7a2b22, 0.95, 0.0);
+    let awning_green = mat(materials, 0x33573a, 0.95, 0.0);
+    let copper_green = mat(materials, 0x5a7a6a, 0.55, 0.45);
+    let lamp_glass = mat(materials, 0xffeab4, 0.15, 0.0);
+    let bulb = mat(materials, 0xffdb94, 0.2, 0.0);
+    let paper_cream = mat(materials, 0xe5dcc0, 0.9, 0.0);
+
+    let spawn = |cmd: &mut ChildSpawnerCommands,
+                 mesh: &Handle<Mesh>,
+                 mat: &Handle<StandardMaterial>,
+                 pos: Vec3,
+                 size: Vec3,
+                 rot: Quat| {
+        cmd.spawn((
+            Mesh3d(mesh.clone()),
+            MeshMaterial3d(mat.clone()),
+            Transform::from_translation(pos)
+                .with_rotation(rot)
+                .with_scale(size),
+        ));
+    };
+
+    // =========================================================
+    //  Embassy facade — windows, shutters, cornice, frames
+    // =========================================================
+    // South-facing windows on the second storey (three high windows).
+    for cx in [-9.0, -6.0, 6.0, 9.0] {
+        // Window reveal frame.
+        spawn(
+            commands,
+            &cube,
+            &frame_stone,
+            vec3(cx, 4.7, -17.78),
+            vec3(1.3, 1.8, 0.1),
+            Quat::IDENTITY,
+        );
+        // Glazing (set back a touch).
+        spawn(
+            commands,
+            &cube,
+            &glass,
+            vec3(cx, 4.7, -17.82),
+            vec3(1.1, 1.6, 0.04),
+            Quat::IDENTITY,
+        );
+        // Muntin cross.
+        spawn(
+            commands,
+            &cube,
+            &dark_wood,
+            vec3(cx, 4.7, -17.8),
+            vec3(1.1, 0.04, 0.06),
+            Quat::IDENTITY,
+        );
+        spawn(
+            commands,
+            &cube,
+            &dark_wood,
+            vec3(cx, 4.7, -17.8),
+            vec3(0.04, 1.6, 0.06),
+            Quat::IDENTITY,
+        );
+        // Shutters, left and right.
+        for sign in [-1.0_f32, 1.0] {
+            spawn(
+                commands,
+                &cube,
+                &shutter_green,
+                vec3(cx + sign * 0.75, 4.7, -17.74),
+                vec3(0.4, 1.8, 0.04),
+                Quat::IDENTITY,
+            );
+        }
+        // Lower sill.
+        spawn(
+            commands,
+            &cube,
+            &frame_stone,
+            vec3(cx, 3.76, -17.74),
+            vec3(1.5, 0.08, 0.2),
+            Quat::IDENTITY,
+        );
+    }
+    // Ground-floor side windows on east and west walls.
+    for (sx, sz) in [
+        (-13.0, -25.0),
+        (-13.0, -32.0),
+        (-13.0, -38.0),
+        (13.0, -21.0),
+        (13.0, -32.0),
+        (13.0, -38.0),
+    ] {
+        let sign = f32::signum(sx);
+        spawn(
+            commands,
+            &cube,
+            &frame_stone,
+            vec3(sx - sign * 0.22, 1.6, sz),
+            vec3(0.1, 1.4, 1.0),
+            Quat::IDENTITY,
+        );
+        spawn(
+            commands,
+            &cube,
+            &glass,
+            vec3(sx - sign * 0.24, 1.6, sz),
+            vec3(0.04, 1.2, 0.8),
+            Quat::IDENTITY,
+        );
+        spawn(
+            commands,
+            &cube,
+            &dark_wood,
+            vec3(sx - sign * 0.26, 1.6, sz),
+            vec3(0.06, 1.2, 0.04),
+            Quat::IDENTITY,
+        );
+    }
+    // Cornice below the roof slab, wrapping the whole facade.
+    for (cx, cz, sx, sz) in [
+        (0.0, -17.78, 26.2, 0.3),
+        (0.0, -40.22, 26.2, 0.3),
+        (-13.22, -29.0, 0.3, 22.4),
+        (13.22, -29.0, 0.3, 22.4),
+    ] {
+        spawn(
+            commands,
+            &cube,
+            &frame_stone,
+            vec3(cx, 6.1, cz),
+            vec3(sx, 0.2, sz),
+            Quat::IDENTITY,
+        );
+    }
+    // Keystone over the main entrance.
+    spawn(
+        commands,
+        &cube,
+        &frame_stone,
+        vec3(0.0, 3.0, -17.74),
+        vec3(0.7, 1.0, 0.18),
+        Quat::IDENTITY,
+    );
+    // Wooden double doors set back into the opening.
+    for sign in [-1.0_f32, 1.0] {
+        spawn(
+            commands,
+            &cube,
+            &dark_wood,
+            vec3(sign * 1.25, 1.4, -18.16),
+            vec3(2.4, 2.8, 0.08),
+            Quat::IDENTITY,
+        );
+        spawn(
+            commands,
+            &sphere,
+            &brass,
+            vec3(sign * 0.2, 1.4, -18.07),
+            vec3(0.14, 0.14, 0.14),
+            Quat::IDENTITY,
+        );
+    }
+    // Door knocker ring.
+    spawn(
+        commands,
+        &sphere,
+        &brass,
+        vec3(0.0, 1.4, -18.05),
+        vec3(0.12, 0.12, 0.08),
+        Quat::IDENTITY,
+    );
+
+    // Portico iron railing between the columns on the balcony.
+    for i in 0..13 {
+        let x = -3.0 + i as f32 * 0.5;
+        spawn(
+            commands,
+            &cube,
+            &iron,
+            vec3(x, 3.75, -16.4),
+            vec3(0.04, 0.8, 0.04),
+            Quat::IDENTITY,
+        );
+    }
+    // Railing top rail across the balcony.
+    spawn(
+        commands,
+        &cube,
+        &iron,
+        vec3(0.0, 4.14, -16.4),
+        vec3(6.2, 0.07, 0.07),
+        Quat::IDENTITY,
+    );
+    // Portico column capitals and bases.
+    for cx in [-7.5, -4.5, -1.5, 1.5, 4.5, 7.5] {
+        spawn(
+            commands,
+            &cube,
+            &frame_stone,
+            vec3(cx, 4.95, -16.3),
+            vec3(1.0, 0.25, 1.0),
+            Quat::IDENTITY,
+        );
+        spawn(
+            commands,
+            &cube,
+            &frame_stone,
+            vec3(cx, 0.15, -16.3),
+            vec3(1.0, 0.3, 1.0),
+            Quat::IDENTITY,
+        );
+    }
+
+    // Flag folds — three coloured bands hanging below the pole top.
+    for (y, m) in [(7.65, &flag_red), (7.4, &flag_white), (7.15, &flag_navy)] {
+        spawn(
+            commands,
+            &cube,
+            m,
+            vec3(-9.9, y, -16.0),
+            vec3(2.0, 0.25, 0.05),
+            Quat::IDENTITY,
+        );
+    }
+    // Pole finial.
+    spawn(
+        commands,
+        &sphere,
+        &brass,
+        vec3(-11.0, 8.1, -16.0),
+        vec3(0.22, 0.22, 0.22),
+        Quat::IDENTITY,
+    );
+
+    // Embassy plaque lettering — small raised blocks reading as a crest.
+    for (dx, dy, dz) in [
+        (-2.5, 0.0, 0.03),
+        (-1.5, 0.0, 0.03),
+        (-0.5, 0.0, 0.03),
+        (0.5, 0.0, 0.03),
+        (1.5, 0.0, 0.03),
+        (2.5, 0.0, 0.03),
+        (0.0, 0.15, 0.03),
+        (0.0, -0.15, 0.03),
+    ] {
+        spawn(
+            commands,
+            &cube,
+            &brass,
+            vec3(dx, 3.45 + dy, -17.82 + dz),
+            vec3(0.5, 0.12, 0.04),
+            Quat::IDENTITY,
+        );
+    }
+
+    // =========================================================
+    //  Compound iron fence running along the perimeter wall tops
+    // =========================================================
+    // Railing top bar and pickets. Batched across many spawns.
+    let fence_lengths = [
+        // (centre-x, z, length, axis_is_x)
+        (-12.0, -10.0, 16.0, true),
+        (12.0, -10.0, 16.0, true),
+        (-11.5, -45.0, 17.0, true),
+        (11.5, -45.0, 17.0, true),
+    ];
+    for (cx, cz, len, axis_x) in fence_lengths
+        .into_iter()
+        .chain(side_fences().map(|(x, z, l)| (x, z, l, false)))
+    {
+        // Top rail.
+        let (sx, sz) = if axis_x { (len, 0.08) } else { (0.08, len) };
+        spawn(
+            commands,
+            &cube,
+            &iron,
+            vec3(cx, 1.98, cz),
+            vec3(sx, 0.08, sz),
+            Quat::IDENTITY,
+        );
+        // Pickets every 0.4 m.
+        let count = (len / 0.4) as i32;
+        for i in 0..count {
+            let t = (i as f32 + 0.5) / count as f32 - 0.5;
+            let (px, pz) = if axis_x {
+                (cx + t * len, cz)
+            } else {
+                (cx, cz + t * len)
+            };
+            spawn(
+                commands,
+                &cube,
+                &iron,
+                vec3(px, 1.65, pz),
+                vec3(0.045, 0.75, 0.045),
+                Quat::IDENTITY,
+            );
+        }
+    }
+    // Decorative finials on the four corner piers.
+    for (cx, cz) in [(-20.0, -10.0), (-20.0, -45.0), (20.0, -10.0), (20.0, -45.0)] {
+        spawn(
+            commands,
+            &sphere,
+            &brass,
+            vec3(cx, 2.3, cz),
+            vec3(0.3, 0.3, 0.3),
+            Quat::IDENTITY,
+        );
+    }
+
+    // Gold-leaf scroll above the main gate (linking the pillars).
+    spawn(
+        commands,
+        &cube,
+        &iron,
+        vec3(0.0, 2.6, -10.0),
+        vec3(4.6, 0.3, 0.08),
+        Quat::IDENTITY,
+    );
+    for i in 0..5 {
+        let x = -2.0 + i as f32 * 1.0;
+        spawn(
+            commands,
+            &sphere,
+            &brass,
+            vec3(x, 2.6, -9.96),
+            vec3(0.16, 0.16, 0.06),
+            Quat::IDENTITY,
+        );
+    }
+
+    // =========================================================
+    //  Townhouse facades — awnings, shutters, window boxes, signs
+    // =========================================================
+    let townhouses = [
+        // (centre-x, left-edge, right-edge, upper-colour, lower-colour, awning)
+        (
+            -27.0_f32,
+            -32.0_f32,
+            -22.0_f32,
+            &shutter_green,
+            &shutter_red,
+            &awning_red,
+        ),
+        (
+            -14.0_f32,
+            -22.0_f32,
+            -6.0_f32,
+            &shutter_red,
+            &shutter_green,
+            &awning_yellow,
+        ),
+        (
+            2.0_f32,
+            -6.0_f32,
+            10.0_f32,
+            &shutter_green,
+            &shutter_red,
+            &awning_green,
+        ),
+    ];
+    for (cx, left, right, upper_s, lower_s, _awning) in townhouses {
+        // Upper-floor window row (two windows per facade).
+        let w_count = if (right - left) > 12.0 { 3 } else { 2 };
+        for i in 0..w_count {
+            let t = (i as f32 + 0.5) / w_count as f32;
+            let x = left + t * (right - left);
+            // Frame + glass + sill.
+            spawn(
+                commands,
+                &cube,
+                &frame_stone,
+                vec3(x, 4.1, 11.78),
+                vec3(1.1, 1.6, 0.1),
+                Quat::IDENTITY,
+            );
+            spawn(
+                commands,
+                &cube,
+                &glass_bright,
+                vec3(x, 4.1, 11.82),
+                vec3(0.9, 1.4, 0.04),
+                Quat::IDENTITY,
+            );
+            spawn(
+                commands,
+                &cube,
+                &dark_wood,
+                vec3(x, 4.1, 11.8),
+                vec3(0.9, 0.04, 0.05),
+                Quat::IDENTITY,
+            );
+            spawn(
+                commands,
+                &cube,
+                &dark_wood,
+                vec3(x, 4.1, 11.8),
+                vec3(0.04, 1.4, 0.05),
+                Quat::IDENTITY,
+            );
+            // Shutters flanking.
+            for sign in [-1.0_f32, 1.0] {
+                spawn(
+                    commands,
+                    &cube,
+                    upper_s,
+                    vec3(x + sign * 0.65, 4.1, 11.74),
+                    vec3(0.34, 1.6, 0.04),
+                    Quat::IDENTITY,
+                );
+            }
+            // Flower window box under the sill.
+            spawn(
+                commands,
+                &cube,
+                &warm_wood,
+                vec3(x, 3.26, 11.68),
+                vec3(1.0, 0.18, 0.28),
+                Quat::IDENTITY,
+            );
+            // Three red geranium blooms in the window box.
+            for k in 0..3 {
+                spawn(
+                    commands,
+                    &sphere,
+                    &flag_red,
+                    vec3(x - 0.3 + k as f32 * 0.3, 3.4, 11.66),
+                    vec3(0.16, 0.14, 0.16),
+                    Quat::IDENTITY,
+                );
+            }
+            // Small cornice bracket above each window.
+            spawn(
+                commands,
+                &cube,
+                &frame_stone,
+                vec3(x, 4.95, 11.78),
+                vec3(1.4, 0.12, 0.18),
+                Quat::IDENTITY,
+            );
+        }
+        // Ground-floor door frame + door at the centre of A and C (B is café).
+        if cx != -14.0 {
+            spawn(
+                commands,
+                &cube,
+                &frame_stone,
+                vec3(cx, 1.3, 11.78),
+                vec3(2.4, 2.6, 0.12),
+                Quat::IDENTITY,
+            );
+            spawn(
+                commands,
+                &cube,
+                &dark_wood,
+                vec3(cx, 1.3, 11.72),
+                vec3(2.0, 2.4, 0.08),
+                Quat::IDENTITY,
+            );
+            spawn(
+                commands,
+                &sphere,
+                &brass,
+                vec3(cx - 0.5, 1.2, 11.68),
+                vec3(0.1, 0.1, 0.08),
+                Quat::IDENTITY,
+            );
+            // Fanlight glass above the door.
+            spawn(
+                commands,
+                &cube,
+                &glass_bright,
+                vec3(cx, 2.3, 11.72),
+                vec3(2.0, 0.4, 0.04),
+                Quat::IDENTITY,
+            );
+            // House number plate.
+            spawn(
+                commands,
+                &cube,
+                &brass,
+                vec3(cx + 1.4, 2.4, 11.72),
+                vec3(0.35, 0.22, 0.03),
+                Quat::IDENTITY,
+            );
+            // Flanking ground-floor windows.
+            for sign in [-1.0_f32, 1.0] {
+                let wx = cx + sign * 3.6;
+                if wx < left + 0.8 || wx > right - 0.8 {
+                    continue;
+                }
+                spawn(
+                    commands,
+                    &cube,
+                    &frame_stone,
+                    vec3(wx, 1.6, 11.78),
+                    vec3(1.1, 1.6, 0.1),
+                    Quat::IDENTITY,
+                );
+                spawn(
+                    commands,
+                    &cube,
+                    &glass_bright,
+                    vec3(wx, 1.6, 11.82),
+                    vec3(0.9, 1.4, 0.04),
+                    Quat::IDENTITY,
+                );
+                spawn(
+                    commands,
+                    &cube,
+                    &dark_wood,
+                    vec3(wx, 1.6, 11.8),
+                    vec3(0.9, 0.04, 0.05),
+                    Quat::IDENTITY,
+                );
+                spawn(
+                    commands,
+                    &cube,
+                    &dark_wood,
+                    vec3(wx, 1.6, 11.8),
+                    vec3(0.04, 1.4, 0.05),
+                    Quat::IDENTITY,
+                );
+                for sign2 in [-1.0_f32, 1.0] {
+                    spawn(
+                        commands,
+                        &cube,
+                        lower_s,
+                        vec3(wx + sign2 * 0.65, 1.6, 11.74),
+                        vec3(0.34, 1.6, 0.04),
+                        Quat::IDENTITY,
+                    );
+                }
+            }
+        }
+        // Painted cornice band above the ground floor.
+        spawn(
+            commands,
+            &cube,
+            &frame_stone,
+            vec3(cx, 2.8, 11.78),
+            vec3(right - left - 0.4, 0.2, 0.18),
+            Quat::IDENTITY,
+        );
+        // Downspout at each end of the facade.
+        for &x in &[left + 0.3, right - 0.3] {
+            spawn(
+                commands,
+                &cyl,
+                &iron,
+                vec3(x, 2.6, 11.74),
+                vec3(0.12, 5.4, 0.12),
+                Quat::IDENTITY,
+            );
+        }
+    }
+
+    // Café shopfront (townhouse B) — glass panels and awning.
+    for i in 0..5 {
+        let x = -19.0 + i as f32 * 2.6;
+        spawn(
+            commands,
+            &cube,
+            &glass_bright,
+            vec3(x, 1.3, 11.86),
+            vec3(2.2, 2.4, 0.04),
+            Quat::IDENTITY,
+        );
+        spawn(
+            commands,
+            &cube,
+            &dark_wood,
+            vec3(x, 1.3, 11.84),
+            vec3(0.06, 2.4, 0.08),
+            Quat::IDENTITY,
+        );
+    }
+    // Horizontal awning poles.
+    spawn(
+        commands,
+        &cube,
+        &dark_wood,
+        vec3(-14.0, 2.72, 11.86),
+        vec3(16.0, 0.08, 0.1),
+        Quat::IDENTITY,
+    );
+    // Striped awning fabric (red + cream stripes).
+    for i in 0..8 {
+        let x = -19.0 + i as f32 * 1.4;
+        let colour = if i % 2 == 0 {
+            &awning_red
+        } else {
+            &paper_cream
+        };
+        spawn(
+            commands,
+            &cube,
+            colour,
+            vec3(x, 2.65, 10.6),
+            vec3(1.3, 0.05, 2.1),
+            Quat::from_rotation_x(-0.22),
+        );
+    }
+    // Café sign across the storefront.
+    spawn(
+        commands,
+        &cube,
+        &dark_wood,
+        vec3(-14.0, 3.0, 11.78),
+        vec3(10.0, 0.5, 0.1),
+        Quat::IDENTITY,
+    );
+    for i in 0..9 {
+        let x = -18.0 + i as f32 * 1.0;
+        spawn(
+            commands,
+            &cube,
+            &brass,
+            vec3(x, 3.0, 11.73),
+            vec3(0.5, 0.26, 0.04),
+            Quat::IDENTITY,
+        );
+    }
+    // Hanging lantern over café entrance.
+    spawn(
+        commands,
+        &cube,
+        &iron,
+        vec3(-14.0, 2.5, 11.4),
+        vec3(0.35, 0.5, 0.35),
+        Quat::IDENTITY,
+    );
+    spawn(
+        commands,
+        &sphere,
+        &lamp_glass,
+        vec3(-14.0, 2.4, 11.4),
+        vec3(0.3, 0.3, 0.3),
+        Quat::IDENTITY,
+    );
+
+    // Café terrace chairs (small boxes, decorative).
+    for cx in [-18.0, -14.0, -10.0] {
+        for (ox, oz) in [(0.5, 0.0), (-0.5, 0.0), (0.0, 0.5), (0.0, -0.5)] {
+            spawn(
+                commands,
+                &cube,
+                &warm_wood,
+                vec3(cx + ox, 0.75, 11.6 + oz),
+                vec3(0.4, 0.06, 0.4),
+                Quat::IDENTITY,
+            );
+            spawn(
+                commands,
+                &cube,
+                &warm_wood,
+                vec3(cx + ox, 0.95, 11.6 + oz - 0.2),
+                vec3(0.4, 0.4, 0.06),
+                Quat::IDENTITY,
+            );
+        }
+    }
+
+    // Corner shop awning over townhouse D.
+    for i in 0..10 {
+        let x = 12.5 + i as f32 * 1.7;
+        spawn(
+            commands,
+            &cube,
+            &awning_yellow,
+            vec3(x, 2.65, 10.9),
+            vec3(1.5, 0.05, 1.9),
+            Quat::from_rotation_x(-0.22),
+        );
+    }
+    spawn(
+        commands,
+        &cube,
+        &dark_wood,
+        vec3(21.0, 3.1, 11.78),
+        vec3(17.0, 0.4, 0.1),
+        Quat::IDENTITY,
+    );
+
+    // =========================================================
+    //  Vehicle details (wheels, grilles, mirrors)
+    // =========================================================
+    let vehicles = [
+        // (origin-x, y, z, half-length, is_truck)
+        (-14.0_f32, 0.0_f32, 3.4_f32, 2.15_f32, false),
+        (6.0_f32, 0.0_f32, 3.2_f32, 2.05_f32, false),
+        (23.0_f32, 0.0_f32, 3.4_f32, 0.95_f32, false),
+        (-30.0_f32, 0.0_f32, 4.0_f32, 5.0_f32, true),
+    ];
+    for (ox, _oy, oz, half, is_bus) in vehicles {
+        let wheel_y = 0.35;
+        let axle_set = if is_bus { 3 } else { 2 };
+        for a in 0..axle_set {
+            let t = if axle_set == 1 {
+                0.0
+            } else {
+                (a as f32 / (axle_set as f32 - 1.0) - 0.5) * (half * 1.5)
+            };
+            for sign in [-1.0_f32, 1.0] {
+                spawn(
+                    commands,
+                    &cyl,
+                    &iron,
+                    vec3(ox + t, wheel_y, oz + sign * 0.85),
+                    vec3(0.7, 0.3, 0.7),
+                    Quat::from_rotation_z(FRAC_PI_2),
+                );
+                spawn(
+                    commands,
+                    &cyl,
+                    &brass,
+                    vec3(ox + t, wheel_y, oz + sign * 0.87),
+                    vec3(0.3, 0.1, 0.3),
+                    Quat::from_rotation_z(FRAC_PI_2),
+                );
+            }
+        }
+        // Headlights (front).
+        for sign in [-1.0_f32, 1.0] {
+            spawn(
+                commands,
+                &sphere,
+                &bulb,
+                vec3(ox + half - 0.02, 0.6, oz + sign * 0.6),
+                vec3(0.18, 0.18, 0.18),
+                Quat::IDENTITY,
+            );
+        }
+        // Rear lights.
+        for sign in [-1.0_f32, 1.0] {
+            spawn(
+                commands,
+                &sphere,
+                &flag_red,
+                vec3(ox - half + 0.02, 0.6, oz + sign * 0.6),
+                vec3(0.14, 0.14, 0.14),
+                Quat::IDENTITY,
+            );
+        }
+        // Side mirrors.
+        for sign in [-1.0_f32, 1.0] {
+            spawn(
+                commands,
+                &cube,
+                &iron,
+                vec3(ox + half * 0.6, 1.1, oz + sign * 0.95),
+                vec3(0.18, 0.1, 0.1),
+                Quat::IDENTITY,
+            );
+        }
+    }
+    // Delivery truck extras.
+    for sign in [-1.0_f32, 1.0] {
+        spawn(
+            commands,
+            &cyl,
+            &iron,
+            vec3(27.2, 0.35, 3.4 + sign * 0.85),
+            vec3(0.7, 0.4, 0.7),
+            Quat::from_rotation_z(FRAC_PI_2),
+        );
+    }
+    // Truck rear doors + crimson stripe.
+    spawn(
+        commands,
+        &cube,
+        &dark_wood,
+        vec3(29.9, 1.4, 3.4),
+        vec3(0.08, 2.4, 1.9),
+        Quat::IDENTITY,
+    );
+    spawn(
+        commands,
+        &cube,
+        &flag_red,
+        vec3(27.2, 1.2, 4.52),
+        vec3(5.4, 0.3, 0.02),
+        Quat::IDENTITY,
+    );
+
+    // =========================================================
+    //  Street furniture ornaments
+    // =========================================================
+    // Lamp post arms and lanterns.
+    for (cx, cz) in [
+        (-36.0_f32, -7.0_f32),
+        (-6.0, -7.0),
+        (18.0, -7.0),
+        (-24.0, 11.5),
+        (0.0, 11.5),
+        (24.0, 11.5),
+    ] {
+        // Decorative base.
+        spawn(
+            commands,
+            &cube,
+            &iron,
+            vec3(cx, 0.35, cz),
+            vec3(0.35, 0.7, 0.35),
+            Quat::IDENTITY,
+        );
+        // Horizontal arm.
+        let arm_dz = if cz < 0.0 { 0.6 } else { -0.6 };
+        spawn(
+            commands,
+            &cube,
+            &iron,
+            vec3(cx, 5.1, cz + arm_dz),
+            vec3(0.07, 0.07, arm_dz.abs() * 2.0),
+            Quat::IDENTITY,
+        );
+        // Lantern housing + bulb.
+        spawn(
+            commands,
+            &cube,
+            &iron,
+            vec3(cx, 4.9, cz + arm_dz * 1.4),
+            vec3(0.3, 0.4, 0.3),
+            Quat::IDENTITY,
+        );
+        spawn(
+            commands,
+            &sphere,
+            &lamp_glass,
+            vec3(cx, 4.75, cz + arm_dz * 1.4),
+            vec3(0.24, 0.24, 0.24),
+            Quat::IDENTITY,
+        );
+        // Decorative scroll on the arm.
+        spawn(
+            commands,
+            &cube,
+            &iron,
+            vec3(cx, 5.0, cz + arm_dz * 0.6),
+            vec3(0.06, 0.3, 0.06),
+            Quat::IDENTITY,
+        );
+        // Flag bracket catching the street signage.
+        if cz < 0.0 {
+            spawn(
+                commands,
+                &cube,
+                &paper_cream,
+                vec3(cx, 3.6, cz),
+                vec3(0.9, 0.3, 0.04),
+                Quat::IDENTITY,
+            );
+        }
+    }
+
+    // Bench slats and iron legs.
+    for &cx in &[-20.0_f32, 14.0, 28.0] {
+        for i in 0..3 {
+            let y = 0.3 + i as f32 * 0.14;
+            spawn(
+                commands,
+                &cube,
+                &warm_wood,
+                vec3(cx, y, 11.5),
+                vec3(2.2, 0.08, 0.4),
+                Quat::IDENTITY,
+            );
+        }
+        // Backrest.
+        spawn(
+            commands,
+            &cube,
+            &warm_wood,
+            vec3(cx, 0.75, 11.75),
+            vec3(2.2, 0.6, 0.06),
+            Quat::IDENTITY,
+        );
+        // Cast-iron legs.
+        for sign in [-1.0_f32, 1.0] {
+            spawn(
+                commands,
+                &cube,
+                &iron,
+                vec3(cx + sign * 0.95, 0.2, 11.5),
+                vec3(0.1, 0.4, 0.4),
+                Quat::IDENTITY,
+            );
+        }
+    }
+
+    // Trash bin lids + reflective stripe.
+    for &(cx, cz) in &[
+        (-10.0_f32, -6.5_f32),
+        (12.0, -6.5),
+        (-16.0, 11.3),
+        (20.0, 11.3),
+    ] {
+        spawn(
+            commands,
+            &cube,
+            &iron,
+            vec3(cx, 0.82, cz),
+            vec3(0.58, 0.08, 0.58),
+            Quat::IDENTITY,
+        );
+        spawn(
+            commands,
+            &cube,
+            &paper_cream,
+            vec3(cx, 0.4, cz + 0.26),
+            vec3(0.42, 0.1, 0.02),
+            Quat::IDENTITY,
+        );
+    }
+
+    // Phone booth glazing and signage.
+    for sign in [-1.0_f32, 1.0] {
+        spawn(
+            commands,
+            &cube,
+            &glass_bright,
+            vec3(-32.0 + sign * 0.46, 1.2, -7.0),
+            vec3(0.02, 1.8, 0.78),
+            Quat::IDENTITY,
+        );
+    }
+    spawn(
+        commands,
+        &cube,
+        &glass_bright,
+        vec3(-32.0, 1.2, -6.56),
+        vec3(0.76, 1.8, 0.02),
+        Quat::IDENTITY,
+    );
+    spawn(
+        commands,
+        &cube,
+        &paper_cream,
+        vec3(-32.0, 2.0, -6.57),
+        vec3(0.8, 0.22, 0.01),
+        Quat::IDENTITY,
+    );
+
+    // Kiosk magazines + decorative trim.
+    for i in 0..4 {
+        spawn(
+            commands,
+            &cube,
+            &paper_cream,
+            vec3(31.0 + i as f32 * 0.25, 1.6, -7.1),
+            vec3(0.22, 0.3, 0.02),
+            Quat::IDENTITY,
+        );
+    }
+    spawn(
+        commands,
+        &cube,
+        &brass,
+        vec3(32.0, 2.1, -6.0),
+        vec3(2.2, 0.08, 2.2),
+        Quat::IDENTITY,
+    );
+
+    // Dirt mounds inside street planters + bright blooms.
+    for (cx, cz) in [
+        (-35.0_f32, 11.3_f32),
+        (-20.0, -6.5),
+        (-2.0, 11.3),
+        (10.0, 11.3),
+        (26.0, -6.5),
+        (36.0, 11.3),
+    ] {
+        spawn(
+            commands,
+            &cube,
+            &dark_wood,
+            vec3(cx, 0.62, cz),
+            vec3(1.4, 0.08, 1.4),
+            Quat::IDENTITY,
+        );
+        for k in 0..4 {
+            let a = k as f32 * (PI / 2.0);
+            spawn(
+                commands,
+                &sphere,
+                if k % 2 == 0 {
+                    &flag_red
+                } else {
+                    &awning_yellow
+                },
+                vec3(cx + a.cos() * 0.45, 0.74, cz + a.sin() * 0.45),
+                vec3(0.22, 0.2, 0.22),
+                Quat::IDENTITY,
+            );
+        }
+    }
+
+    // =========================================================
+    //  Alley details — scaffolding, ivy, cables, utility boxes
+    // =========================================================
+    // Ivy climbing the outer alley walls (shared mesh).
+    for side in [-1.0_f32, 1.0] {
+        for i in 0..18 {
+            let z = -14.0 - i as f32 * 1.9;
+            let y = 1.5 + ((i as f32 * 0.83).sin() * 0.7 + 1.2);
+            spawn(
+                commands,
+                &sphere,
+                &awning_green,
+                vec3(side * 29.78, y, z),
+                vec3(0.7, 0.9, 0.3),
+                Quat::IDENTITY,
+            );
+        }
+    }
+    // Telephone cables between poles in alleys.
+    for side in [-1.0_f32, 1.0] {
+        spawn(
+            commands,
+            &cube,
+            &iron,
+            vec3(side * 28.0, 4.4, -22.0),
+            vec3(0.04, 0.04, 20.0),
+            Quat::IDENTITY,
+        );
+        spawn(
+            commands,
+            &cube,
+            &iron,
+            vec3(side * 28.0, 4.2, -22.0),
+            vec3(0.04, 0.04, 20.0),
+            Quat::IDENTITY,
+        );
+    }
+    // Utility boxes at the embassy perimeter corners.
+    for (cx, cz) in [(-19.2, -13.0), (19.2, -13.0)] {
+        spawn(
+            commands,
+            &cube,
+            &iron,
+            vec3(cx, 0.7, cz),
+            vec3(0.5, 1.4, 0.3),
+            Quat::IDENTITY,
+        );
+        spawn(
+            commands,
+            &cube,
+            &flag_red,
+            vec3(cx, 1.3, cz - 0.16),
+            vec3(0.3, 0.2, 0.02),
+            Quat::IDENTITY,
+        );
+    }
+
+    // =========================================================
+    //  Rear service courtyard — generator pipes, barrels, crates
+    // =========================================================
+    // Generator vents + exhaust stack (next to shed).
+    spawn(
+        commands,
+        &cube,
+        &iron,
+        vec3(-5.6, 2.25, -48.0),
+        vec3(1.6, 0.3, 1.0),
+        Quat::IDENTITY,
+    );
+    spawn(
+        commands,
+        &cyl,
+        &iron,
+        vec3(-3.8, 3.1, -49.3),
+        vec3(0.3, 1.8, 0.3),
+        Quat::IDENTITY,
+    );
+    spawn(
+        commands,
+        &cube,
+        &flag_red,
+        vec3(-5.6, 1.4, -47.5),
+        vec3(1.4, 0.15, 0.02),
+        Quat::IDENTITY,
+    );
+    // Oil drums.
+    for i in 0..4 {
+        spawn(
+            commands,
+            &cyl,
+            &iron,
+            vec3(
+                4.5 + (i % 2) as f32 * 0.9,
+                0.45,
+                -46.0 + (i / 2) as f32 * 0.9,
+            ),
+            vec3(0.5, 0.9, 0.5),
+            Quat::IDENTITY,
+        );
+        spawn(
+            commands,
+            &cube,
+            &flag_white,
+            vec3(
+                4.5 + (i % 2) as f32 * 0.9,
+                0.5,
+                -45.75 + (i / 2) as f32 * 0.9,
+            ),
+            vec3(0.4, 0.14, 0.02),
+            Quat::IDENTITY,
+        );
+    }
+    // Loading dock bumpers.
+    for cx in [-3.0, 0.0, 3.0] {
+        spawn(
+            commands,
+            &cube,
+            &dark_wood,
+            vec3(cx, 0.7, -46.8),
+            vec3(0.4, 0.4, 0.2),
+            Quat::IDENTITY,
+        );
+    }
+
+    // =========================================================
+    //  Interior detailing inside the embassy hall
+    // =========================================================
+    // Chandelier hanging from the mezzanine ceiling (visual only).
+    spawn(
+        commands,
+        &cube,
+        &iron,
+        vec3(0.0, 5.9, -25.0),
+        vec3(0.08, 1.2, 0.08),
+        Quat::IDENTITY,
+    );
+    for k in 0..6 {
+        let a = k as f32 * (std::f32::consts::TAU / 6.0);
+        spawn(
+            commands,
+            &sphere,
+            &lamp_glass,
+            vec3(a.cos() * 0.6, 4.7, -25.0 + a.sin() * 0.6),
+            vec3(0.14, 0.14, 0.14),
+            Quat::IDENTITY,
+        );
+    }
+    spawn(
+        commands,
+        &sphere,
+        &brass,
+        vec3(0.0, 4.9, -25.0),
+        vec3(0.5, 0.25, 0.5),
+        Quat::IDENTITY,
+    );
+    // Reception counter top ledger + desk lamp.
+    spawn(
+        commands,
+        &cube,
+        &paper_cream,
+        vec3(-1.5, 0.86, -34.0),
+        vec3(0.8, 0.02, 0.4),
+        Quat::IDENTITY,
+    );
+    spawn(
+        commands,
+        &sphere,
+        &lamp_glass,
+        vec3(1.6, 1.05, -34.2),
+        vec3(0.2, 0.25, 0.2),
+        Quat::IDENTITY,
+    );
+    spawn(
+        commands,
+        &cube,
+        &dark_wood,
+        vec3(1.6, 0.9, -34.2),
+        vec3(0.08, 0.3, 0.08),
+        Quat::IDENTITY,
+    );
+    // Portrait on the interior partition wall.
+    spawn(
+        commands,
+        &cube,
+        &brass,
+        vec3(0.0, 1.9, -32.17),
+        vec3(1.6, 1.1, 0.05),
+        Quat::IDENTITY,
+    );
+    spawn(
+        commands,
+        &cube,
+        &dark_wood,
+        vec3(0.0, 1.9, -32.2),
+        vec3(1.8, 1.3, 0.04),
+        Quat::IDENTITY,
+    );
+    // Flag on a stand inside the entrance hall.
+    spawn(
+        commands,
+        &cube,
+        &iron,
+        vec3(-5.5, 1.5, -22.0),
+        vec3(0.08, 3.0, 0.08),
+        Quat::IDENTITY,
+    );
+    spawn(
+        commands,
+        &cube,
+        &flag_red,
+        vec3(-4.6, 2.5, -22.0),
+        vec3(1.6, 0.9, 0.04),
+        Quat::IDENTITY,
+    );
+
+    // Entry rug drawn as a thin coloured slab on the hall floor.
+    spawn(
+        commands,
+        &cube,
+        &flag_red,
+        vec3(0.0, 0.015, -24.0),
+        vec3(4.0, 0.02, 10.0),
+        Quat::IDENTITY,
+    );
+    spawn(
+        commands,
+        &cube,
+        &paper_cream,
+        vec3(0.0, 0.02, -24.0),
+        vec3(3.6, 0.021, 9.6),
+        Quat::IDENTITY,
+    );
+
+    // =========================================================
+    //  Rooftop details — chimneys, antennas, vents
+    // =========================================================
+    for (cx, cz) in [
+        (-28.0_f32, 26.0_f32),
+        (-7.0, 26.0),
+        (6.0, 26.0),
+        (26.0, 26.0),
+    ] {
+        spawn(
+            commands,
+            &cube,
+            &iron,
+            vec3(cx, 5.9, cz),
+            vec3(0.7, 1.0, 0.7),
+            Quat::IDENTITY,
+        );
+        spawn(
+            commands,
+            &cyl,
+            &iron,
+            vec3(cx, 6.5, cz),
+            vec3(0.3, 0.6, 0.3),
+            Quat::IDENTITY,
+        );
+    }
+    // Rusty TV antenna on townhouse C.
+    spawn(
+        commands,
+        &cube,
+        &iron,
+        vec3(2.0, 6.5, 22.0),
+        vec3(0.06, 2.8, 0.06),
+        Quat::IDENTITY,
+    );
+    for i in 0..4 {
+        spawn(
+            commands,
+            &cube,
+            &iron,
+            vec3(2.0, 7.0 + i as f32 * 0.3, 22.0),
+            vec3(1.0 - i as f32 * 0.14, 0.04, 0.04),
+            Quat::IDENTITY,
+        );
+    }
+    // AC unit on corner shop roof.
+    spawn(
+        commands,
+        &cube,
+        &iron,
+        vec3(26.0, 4.2, 18.0),
+        vec3(1.4, 1.0, 1.0),
+        Quat::IDENTITY,
+    );
+    spawn(
+        commands,
+        &cube,
+        &copper_green,
+        vec3(26.0, 4.7, 18.5),
+        vec3(1.2, 0.1, 0.1),
+        Quat::IDENTITY,
+    );
+
+    // =========================================================
+    //  Mezzanine balustrade (second-floor edge railings)
+    // =========================================================
+    // South edge of the mezzanine (facing into the atrium void).
+    for i in 0..21 {
+        let x = -10.0 + i as f32 * 1.0;
+        if x.abs() < 1.6 || (x + 9.).abs() < 1. {
+            continue;
+        }
+        spawn(
+            commands,
+            &cube,
+            &iron,
+            vec3(x, 3.75, -26.0),
+            vec3(0.04, 0.8, 0.04),
+            Quat::IDENTITY,
+        );
+    }
+    for (x, width) in [(-5., 6.), (6., 8.)] {
+        spawn(
+            commands,
+            &cube,
+            &dark_wood,
+            vec3(x, 4.15, -26.),
+            vec3(width, 0.08, 0.1),
+            Quat::IDENTITY,
+        );
+    }
+    // Railing along the ramp.
+    for i in 0..9 {
+        let t = i as f32 / 8.0;
+        let z = -19.7 - t * 6.5;
+        let y = 0.2 + t * 3.3;
+        spawn(
+            commands,
+            &cube,
+            &iron,
+            vec3(-8.0, y + 0.5, z),
+            vec3(0.04, 1.0, 0.04),
+            Quat::IDENTITY,
+        );
+    }
+}

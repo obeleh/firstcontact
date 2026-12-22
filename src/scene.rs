@@ -31,7 +31,6 @@ pub fn setup(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
-    map: Res<Range>,
     assets: Res<AssetServer>,
 ) {
     commands.spawn((
@@ -63,14 +62,151 @@ pub fn setup(
         })),
         bevy::light::NotShadowCaster,
     ));
+    let flash_mesh = meshes.add(Sphere::new(0.5).mesh().uv(16, 10));
+    let flash_material = materials.add(StandardMaterial {
+        base_color: color(0xffaa43),
+        emissive: LinearRgba::rgb(65000., 26000., 3600.),
+        ..default()
+    });
+    commands
+        .spawn((
+            Camera3d::default(),
+            bevy::camera::Exposure { ev100: 13.25 },
+            Transform::default(),
+            DistanceFog {
+                color: color(0xc3ced0),
+                falloff: FogFalloff::Linear {
+                    start: 20.,
+                    end: 430.,
+                },
+                ..default()
+            },
+        ))
+        .with_children(|cam| {
+            cam.spawn((Rifle, Transform::default(), Visibility::default()))
+                .with_children(|gun| {
+                    kit::view(gun, &assets);
+                    gun.spawn((
+                        Flash,
+                        Visibility::Hidden,
+                        Mesh3d(flash_mesh),
+                        MeshMaterial3d(flash_material),
+                        Transform::from_translation(MUZZLE).with_scale(vec3(0.09, 0.09, 0.18)),
+                    ));
+                });
+        });
+    commands.spawn((
+        bevy::light::CascadeShadowConfigBuilder {
+            maximum_distance: 115.,
+            ..default()
+        }
+        .build(),
+        DirectionalLight {
+            illuminance: 76500.,
+            color: color(0xffefd9),
+            shadows_enabled: true,
+            ..default()
+        },
+        Transform::from_xyz(8., 6., 3.).looking_at(Vec3::ZERO, Vec3::Y),
+    ));
+    commands.spawn((
+        Text::new(""),
+        TextFont {
+            font_size: 16.,
+            ..default()
+        },
+        Node {
+            position_type: PositionType::Absolute,
+            left: px(18),
+            bottom: px(16),
+            ..default()
+        },
+        BackgroundColor(Color::srgba(0.04, 0.06, 0.05, 0.76)),
+        Hud,
+    ));
+    commands.spawn((
+        BackgroundColor(Color::WHITE),
+        Node {
+            position_type: PositionType::Absolute,
+            left: percent(50),
+            top: percent(50),
+            width: px(3),
+            height: px(3),
+            margin: UiRect {
+                left: px(-1.5),
+                top: px(-1.5),
+                ..default()
+            },
+            ..default()
+        },
+    ));
+}
+
+#[derive(Component)]
+pub struct Fps;
+
+pub fn fps(
+    time: Res<Time<Real>>,
+    mut label: Single<&mut Text, With<Fps>>,
+    mut elapsed: Local<f32>,
+    mut frames: Local<u32>,
+) {
+    *elapsed += time.delta_secs();
+    *frames += 1;
+    if *elapsed >= 0.5 {
+        label.0 = format!("{:.0} FPS", *frames as f32 / *elapsed);
+        *elapsed = 0.;
+        *frames = 0;
+    }
+}
+
+#[derive(Component)]
+pub struct Scenery(Level);
+
+pub fn scenery(
+    mut commands: Commands,
+    current: Query<(Entity, &Scenery)>,
+    map: Res<Range>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    assets: Res<AssetServer>,
+) {
+    for (entity, level) in &current {
+        if level.0 == map.3 {
+            return;
+        }
+        commands.entity(entity).despawn();
+    }
+    commands
+        .spawn((Scenery(map.3), Transform::default(), Visibility::default()))
+        .with_children(|root| {
+            spawn_map(root, &map, &mut meshes, &mut materials, &assets);
+        });
+}
+
+fn spawn_map(
+    commands: &mut ChildSpawnerCommands,
+    map: &Range,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    assets: &AssetServer,
+) {
     let cube = meshes.add(Cuboid::default());
     let disc = meshes.add(Cylinder::new(0.5, 1.));
-    let foliage = meshes.add(Sphere::new(0.5).mesh().uv(16, 10));
     let mut palette = std::collections::HashMap::new();
     use bevy::image::{
         ImageAddressMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor,
     };
     for (rgb, file) in [
+        (0x8f4a35, "brick.jpg"),
+        (0x5e3523, "brick.jpg"),
+        (0x6a4a32, "wood.jpg"),
+        (0x3f2c1e, "wood.jpg"),
+        (0x2b2d2a, "fc-track.jpg"),
+        (0xbfa987, "fc-track.jpg"),
+        (0xcbb591, "fc-track.jpg"),
+        (0xa99a7b, "fc-track.jpg"),
+        (0x8f7d5e, "fc-track.jpg"),
         (0x986451, "brick.jpg"),
         (0x958c76, "brick.jpg"),
         (0x675949, "wood.jpg"),
@@ -89,6 +225,9 @@ pub fn setup(
             });
         });
         let size = match rgb {
+            0x8f4a35 => vec2(28., 10.),
+            0x2b2d2a => vec2(90., 16.),
+            0xbfa987 => vec2(100., 100.),
             0x986451 | 0x958c76 => vec2(11., 9.),
             0x584d40 => vec2(70., 16.),
             0x675949 | 0x63452f => vec2(5., 5.),
@@ -101,6 +240,13 @@ pub fn setup(
             rgb,
             materials.add(StandardMaterial {
                 base_color_texture: Some(texture),
+                base_color: match rgb {
+                    0x2b2d2a => color(0x5f6570),
+                    0xbfa987 => color(0xa6a7a4),
+                    0x5e3523 | 0x3f2c1e => color(0x825c48),
+                    0xcbb591 | 0xa99a7b | 0x8f7d5e => Color::linear_rgb(1.7, 1.66, 1.5),
+                    _ => Color::WHITE,
+                },
                 uv_transform: bevy::math::Affine2::from_scale(size / 5.),
                 perceptual_roughness: 0.94,
                 ..default()
@@ -141,7 +287,7 @@ pub fn setup(
             _ => unreachable!(),
         };
         let mut plant = commands.spawn((SceneRoot(asset.clone()), *pose));
-        if pose.translation.x < 0. && matches!(*name, "grass" | "shrub") {
+        if map.3 == Level::Range && pose.translation.x < 0. && matches!(*name, "grass" | "shrub") {
             plant.insert(Concealment::Plants);
         }
     }
@@ -166,6 +312,10 @@ pub fn setup(
             }
         }
     }
+    if map.3 == Level::Embassy {
+        crate::embassy::decorate(commands, meshes, materials, assets);
+        return;
+    }
     for (x, z, w, l, rgb) in [
         (0., 0., 18., 0.09, 0xefcf78),
         (0., -52., 16., 108., 0x92846a),
@@ -187,6 +337,33 @@ pub fn setup(
         "fern_02.glb",
     ]
     .map(|path| assets.load(GltfAssetLabel::Scene(0).from_asset(path)));
+    for (i, (x, z)) in HIDEOUTS.into_iter().enumerate() {
+        let towards = -vec3(x, 0., z).normalize();
+        let across = Vec3::Y.cross(towards);
+        let height = [1.24, 1.15, 1.32][i % 3];
+        for (model, side, front, angle, size) in [
+            (&bush, -0.36, 1.1, 1.36, height),
+            (&bush, 0.34, 0.85, -1.7, height * 0.93),
+            (&bush, 0.19, 1.25, 0.08, height * 0.92),
+            (&bush, 0.53, 0.65, 3.2, height * 0.84),
+            (&bush, -0.61, 0.6, 2.1, height * 0.88),
+            (&bush, -0.30, -1.2, -1.1, height * 0.91),
+            (&scrub, 0.87, 0.15, 0.34, 3.8),
+            (&scrub, -0.90, -0.3, 3.26, 3.4),
+            (&groundcover, -0.7, 1.52, 0.7, 3.8),
+            (&fern, 0.1, 1.68, 0.9, 1.6),
+            (&shrub, 0.42, -1.2, 0.2, 3.8),
+        ] {
+            let at = vec3(x, -0.025, z) + towards * front + across * side;
+            commands.spawn((
+                Concealment::Plants,
+                SceneRoot(model.clone()),
+                Transform::from_translation(at)
+                    .with_rotation(Quat::from_rotation_y(angle + 0.06 * i as f32))
+                    .with_scale(Vec3::splat(size)),
+            ));
+        }
+    }
     // Mix low ferns, spreading shrubs and taller bushes along the woodland edges.
     for side in [-1., 1.] {
         for j in 0..44 {
@@ -290,7 +467,7 @@ pub fn setup(
         let depth = -pos.z;
         commands
             .spawn((root, kit::Dummy::new(i), Visibility::default()))
-            .with_children(|body| kit::soldier(body, &assets));
+            .with_children(|body| kit::soldier(body, assets));
         labels.push((x, depth, Some(distance)));
         let towards = -pos.normalize();
         let across = Vec3::Y.cross(towards);
@@ -394,93 +571,5 @@ pub fn setup(
                 0xe1d6ac,
             ));
         }
-    }
-    commands
-        .spawn((
-            Camera3d::default(),
-            bevy::camera::Exposure { ev100: 13.25 },
-            Transform::default(),
-            DistanceFog {
-                color: color(0xc3ced0),
-                falloff: FogFalloff::Linear {
-                    start: 20.,
-                    end: 430.,
-                },
-                ..default()
-            },
-        ))
-        .with_children(|cam| {
-            cam.spawn((Rifle, Transform::default(), Visibility::default()))
-                .with_children(|gun| {
-                    kit::view(gun, &assets);
-                    gun.spawn((
-                        Flash,
-                        Visibility::Hidden,
-                        part(&foliage, at(MUZZLE, vec3(0.09, 0.09, 0.18)), 0xffaa43),
-                    ));
-                });
-        });
-    commands.spawn((
-        bevy::light::CascadeShadowConfigBuilder {
-            maximum_distance: 115.,
-            ..default()
-        }
-        .build(),
-        DirectionalLight {
-            illuminance: 76500.,
-            color: color(0xffefd9),
-            shadows_enabled: true,
-            ..default()
-        },
-        Transform::from_xyz(8., 6., 3.).looking_at(Vec3::ZERO, Vec3::Y),
-    ));
-    commands.spawn((
-        Text::new(""),
-        TextFont {
-            font_size: 16.,
-            ..default()
-        },
-        Node {
-            position_type: PositionType::Absolute,
-            left: px(18),
-            bottom: px(16),
-            ..default()
-        },
-        BackgroundColor(Color::srgba(0.04, 0.06, 0.05, 0.76)),
-        Hud,
-    ));
-    commands.spawn((
-        BackgroundColor(Color::WHITE),
-        Node {
-            position_type: PositionType::Absolute,
-            left: percent(50),
-            top: percent(50),
-            width: px(3),
-            height: px(3),
-            margin: UiRect {
-                left: px(-1.5),
-                top: px(-1.5),
-                ..default()
-            },
-            ..default()
-        },
-    ));
-}
-
-#[derive(Component)]
-pub struct Fps;
-
-pub fn fps(
-    time: Res<Time<Real>>,
-    mut label: Single<&mut Text, With<Fps>>,
-    mut elapsed: Local<f32>,
-    mut frames: Local<u32>,
-) {
-    *elapsed += time.delta_secs();
-    *frames += 1;
-    if *elapsed >= 0.5 {
-        label.0 = format!("{:.0} FPS", *frames as f32 / *elapsed);
-        *elapsed = 0.;
-        *frames = 0;
     }
 }

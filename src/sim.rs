@@ -3,6 +3,18 @@ use avian3d::prelude::Collider;
 use bevy::prelude::*;
 
 pub const RELOAD_SECONDS: f32 = 1.5;
+// Walk-in brush on alternating sides of the lanes. The open rear of each
+// pocket lets a player settle behind its leaves without clipping a trunk.
+pub const HIDEOUTS: [(f32, f32); 7] = [
+    (-7.8, -6.0),
+    (7.4, -12.0),
+    (-6.6, -21.0),
+    (9.1, -40.0),
+    (-10.0, -54.0),
+    (7.8, -64.0),
+    (11.4, -83.0),
+];
+
 pub const MUZZLE: Vec3 = Vec3::new(0., -0.075, -0.78);
 pub const BOARDS: [(f32, f32); 4] = [(0., 10.), (-3., 25.), (5., 50.), (-7.5, 100.)];
 pub struct Solid {
@@ -13,11 +25,44 @@ pub struct Solid {
     pub color: u32,
     pub collider: Collider,
 }
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
+pub enum Level {
+    #[default]
+    Range,
+    Embassy,
+}
+
+impl Level {
+    pub fn build(self) -> Range {
+        match self {
+            Self::Range => Range::layout(),
+            Self::Embassy => {
+                let mut map = crate::embassy::layout();
+                map.3 = self;
+                map
+            }
+        }
+    }
+
+    pub fn spawn(self, slot: usize) -> Player {
+        let (x, z, yaw) = match self {
+            Self::Range => ([0., 2., -2., 4.][slot], 0., 0.),
+            Self::Embassy => crate::embassy::SPAWNS[slot],
+        };
+        Player {
+            feet: vec3(x, 0., z),
+            yaw,
+            ..default()
+        }
+    }
+}
+
 #[derive(Resource, Default)]
 pub struct Range(
     pub Vec<Solid>,
     pub Vec<(&'static str, Transform)>,
     pub [Health; 4],
+    pub Level,
 );
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Hit {
@@ -156,6 +201,24 @@ impl Range {
                 ));
             }
         }
+        for (x, z) in HIDEOUTS {
+            for (dx, dz, scale) in [(1.48, -0.65, 0.82), (2.65, 1.8, 0.66)] {
+                let x = x + x.signum() * dx;
+                let z = z + dz;
+                map.1.push((
+                    "fir",
+                    Transform::from_xyz(x, -0.12, z)
+                        .with_rotation(Quat::from_rotation_y(z))
+                        .with_scale(Vec3::splat(scale)),
+                ));
+                map.block(
+                    "trunk",
+                    vec3(x, 3. * scale, z),
+                    vec3(0.32, 6., 0.32) * scale,
+                    0x554435,
+                );
+            }
+        }
         // A brick range house and a timber barn leave the centre sightline open.
         for (x, z, paint) in [(11., -15., 0x986451), (-14., -19., 0x675949)] {
             for sign in [-1., 1.] {
@@ -237,6 +300,9 @@ impl Range {
         4. + 1.2 * (seconds * 1.35).sin()
     }
     pub fn move_plate(&mut self, seconds: f32) -> Vec3 {
+        if self.3 != Level::Range {
+            return Vec3::ZERO;
+        }
         let plate = self
             .0
             .iter_mut()
@@ -523,7 +589,7 @@ impl Player {
                 continue;
             }
             let next = self.feet + step;
-            if next.x.abs() >= 22. || !(-107.0..12.).contains(&next.z) {
+            if map.3 == Level::Range && (next.x.abs() >= 22. || !(-107.0..12.).contains(&next.z)) {
                 continue;
             }
             let floor = map.ray(next + Vec3::Y * 0.21, Vec3::NEG_Y, 0.42);
@@ -945,5 +1011,84 @@ mod tests {
         p.feet = vec3(15., 0., -15.);
         p.walk(&map, Vec2::ZERO, false, 1. / 64.);
         assert!(p.height < 1.35);
+    }
+}
+
+#[cfg(test)]
+mod level_tests {
+    use super::*;
+    #[test]
+    fn walk_in_concealment_leaves_room_and_has_solid_tree_cover() {
+        let map = Range::layout();
+        for (x, z) in HIDEOUTS {
+            let at = vec3(x, 0.02, z);
+            assert!(!map.overlaps(at, 1.75), "{at}");
+            let toward = vec3(x.signum() * 1.48, 0., -0.65);
+            assert_eq!(
+                map.ray(at + Vec3::Y, toward.normalize(), 1.8).unwrap().name,
+                "trunk"
+            );
+        }
+    }
+
+    #[test]
+    fn embassy_spawns_are_clear_and_screened() {
+        let map = Level::Embassy.build();
+        for i in 0..4 {
+            let mut p = Level::Embassy.spawn(i);
+            for _ in 0..5 {
+                p.walk(&map, Vec2::ZERO, false, crate::net::DT);
+            }
+            assert!(
+                !map.overlaps(p.feet + Vec3::Y * 0.015, p.height),
+                "spawn {i} {:?}",
+                p.feet
+            );
+            for j in i + 1..4 {
+                let delta = Level::Embassy.spawn(j).eye() - p.eye();
+                assert!(
+                    map.ray(p.eye(), delta.normalize(), delta.length())
+                        .is_some(),
+                    "line of sight {i} to {j}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn embassy_flanks_and_gallery_are_walkable() {
+        let map = Level::Embassy.build();
+        for (side, z) in crate::embassy::SIDE_ENTRIES {
+            let mut p = Player {
+                feet: vec3(side * 22., 0., z),
+                ..default()
+            };
+            for _ in 0..200 {
+                p.walk(&map, Vec2::X * -side, false, crate::net::DT);
+            }
+            assert!(
+                p.feet.x.abs() < 11.5,
+                "side entrance blocked at {:?}",
+                p.feet
+            );
+        }
+        for (x, z, steps, end, y) in [
+            (-22., -2., 820, -46., 0.),
+            (22., -2., 820, -46., 0.),
+            (-9., -18.55, 212, -27., 3.35),
+        ] {
+            let mut p = Player {
+                feet: vec3(x, 0., z),
+                ..default()
+            };
+            for _ in 0..steps {
+                p.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
+            }
+            assert!(
+                p.feet.z < end && p.feet.y >= y - 0.01,
+                "blocked at {:?}",
+                p.feet
+            );
+        }
     }
 }

@@ -165,7 +165,10 @@ struct Snapshot {
 }
 #[path = "chat.rs"]
 pub mod chat;
+#[path = "identity.rs"]
+mod identity;
 struct Peer {
+    name: Option<String>,
     throttle: chat::Throttle,
     message: Option<String>,
     catch_up: bool,
@@ -199,7 +202,7 @@ impl Peer {
         }
         Ok(())
     }
-    fn step(&mut self, map: &Range) -> io::Result<Option<Shot>> {
+    fn step(&mut self, map: &Range, tickets: &mut identity::Tickets) -> io::Result<Option<Shot>> {
         self.idle_ticks = self.idle_ticks.saturating_add(1);
         for _ in 0..16 {
             let Some(request) = self.wire.receive::<transport::Request>(2048)? else {
@@ -207,6 +210,16 @@ impl Peer {
             };
             match request {
                 transport::Request::Inputs(batch) => self.enqueue(batch.inputs)?,
+                transport::Request::Identify(ticket) => {
+                    if self.name.is_some() {
+                        return Err(io::Error::other("already identified"));
+                    }
+                    let name = tickets
+                        .redeem(&ticket)
+                        .ok_or_else(|| io::Error::other("expired join, retry from lobby"))?;
+                    self.wire.send(&transport::Reply::Identity(name.clone()))?;
+                    self.name = Some(name);
+                }
                 transport::Request::Chat(text) => {
                     if self.player.health.hp > 0 && self.throttle.accept(&text, Instant::now()) {
                         self.message = Some(text.trim().to_owned());
@@ -254,8 +267,11 @@ impl Peer {
             self.held.movement = Vec2::ZERO;
         }
         if self.held.respawn && self.player.health.hp == 0 {
-            self.player = spawn(self.slot);
-            self.held = Input::default();
+            self.player = map.3.spawn(self.slot);
+            self.held = Input {
+                yaw: self.player.yaw,
+                ..default()
+            };
         }
         self.held.respawn = false;
         let shot = self.held.apply(&mut self.player, map);
@@ -268,24 +284,48 @@ impl Peer {
         Ok(shot)
     }
 }
-fn spawn(slot: usize) -> Player {
-    Player {
-        feet: Vec3::X * [0., 2., -2., 4.][slot],
-        ..default()
+struct Computer {
+    id: u64,
+    skill: u8,
+    brain: crate::bot::Bot,
+    player: Player,
+    down_ticks: u16,
+}
+impl Computer {
+    fn new(level: Level, index: usize, skill: u8, tick: u64) -> Self {
+        let id = u64::MAX - index as u64;
+        let mut player = level.spawn(3 - index);
+        if level == Level::Range {
+            // The normal range spawn line is for cooperative shooting practice.
+            player.feet = [vec3(-4., 0., -23.), vec3(6., 0., -35.), vec3(10., 0., -11.)][index];
+            player.yaw = std::f32::consts::PI;
+        }
+        Self {
+            id,
+            skill,
+            brain: crate::bot::Bot::new(skill, (index as u64 + 1) * 7919 + tick),
+            player,
+            down_ticks: 0,
+        }
     }
 }
-pub fn serve(address: &str) -> io::Result<()> {
-    let listener = TcpListener::bind(address)?;
+pub fn serve(listener: TcpListener, level: Level, skills: &[u8]) -> io::Result<()> {
+    let mut bots: Vec<_> = skills
+        .iter()
+        .enumerate()
+        .map(|(i, &s)| Computer::new(level, i, s, 0))
+        .collect();
     listener.set_nonblocking(true)?;
     let udp = transport::bind(listener.local_addr()?).ok();
     println!("UDP enabled: {}", udp.is_some());
-    let mut map = Range::layout();
+    let mut map = level.build();
     let catch_up = std::env::var_os("FC_DISABLE_CATCH_UP").is_none();
+    let mut tickets = identity::Tickets::from_env();
     let mut peers = Vec::<Peer>::new();
     let mut waiting = None;
     let mut next = Instant::now();
     let (mut tick, mut id, mut shot_id) = (0u64, 0u64, 0u64);
-    println!("Range server listening on {}", listener.local_addr()?);
+    println!("{level:?} server listening on {}", listener.local_addr()?);
     loop {
         std::thread::sleep(next.saturating_duration_since(Instant::now()));
         next += TICK;
@@ -319,7 +359,7 @@ pub fn serve(address: &str) -> io::Result<()> {
                 }
             }
         }
-        peers.retain_mut(|peer| match peer.step(&map) {
+        peers.retain_mut(|peer| match peer.step(&map, &mut tickets) {
             Ok(shot) => {
                 if let Some(shot) = shot {
                     shot_id += 1;
@@ -338,12 +378,52 @@ pub fn serve(address: &str) -> io::Result<()> {
                 false
             }
         });
+        // Observe once, then apply everyone's input before resolving any shot.
+        if !bots.is_empty() && !peers.is_empty() {
+            let mut actions = [Input::default(); 3];
+            for i in 0..bots.len() {
+                let (left, rest) = bots.split_at_mut(i);
+                let (bot, right) = rest.split_first_mut().unwrap();
+                if bot.player.health.hp == 0 {
+                    continue;
+                }
+                let mut opponents = Vec::with_capacity(3);
+                opponents.extend(
+                    peers
+                        .iter()
+                        .map(|p| (p.id, &p.player))
+                        .chain(left.iter().chain(right.iter()).map(|b| (b.id, &b.player)))
+                        .filter(|(_, p)| p.health.hp > 0),
+                );
+                actions[i] = bot.brain.think(&map, &bot.player, &opponents);
+            }
+            for (i, (b, action)) in bots.iter_mut().zip(actions).enumerate() {
+                if b.player.health.hp == 0 {
+                    b.down_ticks += 1;
+                    if b.down_ticks >= 64 * 5 {
+                        *b = Computer::new(level, i, b.skill, tick);
+                    }
+                    continue;
+                }
+                if let Some(shot) = action.apply(&mut b.player, &map) {
+                    shot_id += 1;
+                    events.push(Event {
+                        id: shot_id,
+                        tick,
+                        shooter: b.id,
+                        seq: tick,
+                        shot,
+                    });
+                }
+            }
+        }
         let messages: Vec<_> = peers
             .iter_mut()
             .filter_map(|peer| {
-                peer.message
-                    .take()
-                    .map(|text| transport::Reply::Chat(peer.id, text))
+                peer.message.take().map(|text| match &peer.name {
+                    Some(name) => transport::Reply::NamedChat(name.clone(), text),
+                    None => transport::Reply::Chat(peer.id, text),
+                })
             })
             .collect();
         if !messages.is_empty() {
@@ -355,7 +435,11 @@ pub fn serve(address: &str) -> io::Result<()> {
                 .iter_mut()
                 .filter(|p| p.id != event.shooter)
                 .map(|p| (Body::player(&p.player), &mut p.player.health));
-            injury::resolve(&mut map, &mut event.shot, targets);
+            let computers = bots
+                .iter_mut()
+                .filter(|b| b.id != event.shooter)
+                .map(|b| (Body::player(&b.player), &mut b.player.health));
+            injury::resolve(&mut map, &mut event.shot, targets.chain(computers));
             println!(
                 "shot {} player {} seq {} hit {:?} strike {:?}",
                 event.id, event.shooter, event.seq, event.shot.hit, event.shot.strike
@@ -363,15 +447,17 @@ pub fn serve(address: &str) -> io::Result<()> {
         }
         let poses: Vec<_> = peers
             .iter()
-            .map(|p| Pose {
-                stride: p.player.stride,
-                speed: p.player.speed,
-                alive: p.player.health.hp > 0,
-                id: p.id,
-                feet: p.player.feet,
-                height: p.player.height,
-                yaw: p.player.yaw,
-                lean: p.player.lean,
+            .map(|p| (p.id, &p.player))
+            .chain(bots.iter().map(|b| (b.id, &b.player)))
+            .map(|(id, p)| Pose {
+                id,
+                stride: p.stride,
+                speed: p.speed,
+                alive: p.health.hp > 0,
+                feet: p.feet,
+                height: p.height,
+                yaw: p.yaw,
+                lean: p.lean,
             })
             .collect();
         peers.retain_mut(|p| {
@@ -394,11 +480,19 @@ pub fn serve(address: &str) -> io::Result<()> {
             }
         }
         if let Some((socket, arrived)) = waiting.take() {
-            if let Some(slot) = (0..4).find(|s| !peers.iter().any(|p| p.slot == *s)) {
+            if let Some(slot) = (0..4 - bots.len()).find(|s| !peers.iter().any(|p| p.slot == *s)) {
                 id += 1;
-                let player = spawn(slot);
-                if let Ok(wire) = Wire::new(socket) {
+                let player = level.spawn(slot);
+                let yaw = player.yaw;
+                if let Ok(mut wire) = Wire::new(socket) {
+                    if wire
+                        .send(&transport::Reply::Welcome(level, slot as u8))
+                        .is_err()
+                    {
+                        continue;
+                    }
                     peers.push(Peer {
+                        name: None,
                         throttle: default(),
                         message: None,
                         catch_up,
@@ -411,7 +505,7 @@ pub fn serve(address: &str) -> io::Result<()> {
                         player,
                         ack: 0,
                         idle_ticks: 0,
-                        held: Input::default(),
+                        held: Input { yaw, ..default() },
                     });
                     println!("join {id}");
                 }
@@ -430,6 +524,8 @@ mod prediction {
     use std::collections::VecDeque;
     #[derive(Resource)]
     pub struct Client {
+        pub level: Level,
+        pub slot: usize,
         channel: transport::Channel,
         pub latency_ms: u64,
         authoritative_tick: u64,
@@ -457,11 +553,16 @@ mod prediction {
         }
         pub fn with_latency(address: &str, latency_ms: u64) -> io::Result<Self> {
             let stream = TcpStream::connect(address)?;
+            let mut channel = transport::Channel::open(stream.peer_addr()?, latency_ms);
+            let mut wire = Wire::new(stream)?;
+            let (level, slot) = channel.welcome(&mut wire)?;
             Ok(Self {
+                level,
+                slot,
                 latency_ms,
-                channel: transport::Channel::open(stream.peer_addr()?, latency_ms),
+                channel,
                 authoritative_tick: 0,
-                wire: Wire::new(stream)?,
+                wire,
                 address: address.into(),
                 retry: None,
                 id: 0,
@@ -478,6 +579,15 @@ mod prediction {
                 ack_ms: 0.,
                 error: None,
             })
+        }
+        pub fn identify(&mut self, ticket: String) -> io::Result<()> {
+            self.wire.send(&transport::Request::Identify(ticket))
+        }
+        pub fn display_name(&self) -> String {
+            self.channel
+                .name
+                .clone()
+                .unwrap_or_else(|| format!("P{}", self.id))
         }
         pub fn say(&mut self, text: String) {
             if let Err(e) = self
@@ -519,6 +629,11 @@ mod prediction {
             p: &mut Player,
             map: &mut Range,
         ) -> io::Result<Vec<Event>> {
+            if map.3 != self.level {
+                *map = self.level.build();
+                *p = self.level.spawn(self.slot);
+                cmd.yaw = p.yaw;
+            }
             let mut events = vec![];
             self.shift = Vec3::ZERO;
             let mut latest = None;
@@ -608,6 +723,7 @@ mod tests {
         let _sender = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let wire = Wire::new(listener.accept().unwrap().0).unwrap();
         let mut peer = Peer {
+            name: None,
             throttle: default(),
             message: None,
             catch_up: true,
@@ -623,7 +739,7 @@ mod tests {
             idle_ticks: 0,
         };
         let map = Range::layout();
-        assert!(peer.step(&map).unwrap().is_none());
+        assert!(peer.step(&map, &mut default()).unwrap().is_none());
         assert_eq!(peer.credit, 1);
         for (seq, fire) in [(2, true), (1, false), (3, true), (3, true)] {
             peer.enqueue(vec![Input {
@@ -633,13 +749,13 @@ mod tests {
             }])
             .unwrap();
         }
-        assert!(peer.step(&map).unwrap().is_some());
+        assert!(peer.step(&map, &mut default()).unwrap().is_some());
         assert_eq!((peer.ack, peer.player.ammo), (2, 19));
         assert!(peer.held.pitch > 0.);
         assert_eq!(peer.held.pitch, peer.player.pitch);
         assert_eq!(peer.held.yaw, peer.player.yaw);
         // The second edge is consumed, but the rifle is still cycling.
-        assert!(peer.step(&map).unwrap().is_none());
+        assert!(peer.step(&map, &mut default()).unwrap().is_none());
         assert_eq!((peer.ack, peer.player.ammo), (3, 19));
         peer.enqueue(vec![Input {
             seq: 3,
@@ -647,7 +763,7 @@ mod tests {
             ..default()
         }])
         .unwrap();
-        assert!(peer.step(&map).unwrap().is_none());
+        assert!(peer.step(&map, &mut default()).unwrap().is_none());
         assert_eq!(peer.ack, 3);
         assert_eq!(peer.player.ammo, 19);
     }

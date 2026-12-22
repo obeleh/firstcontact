@@ -1,0 +1,690 @@
+//! Conventional AI opponents for First Contact. No LLM at runtime, no
+//! graph pathfinding. Only `crate::sim` and `crate::net` types cross
+//! this module's boundary. `Bot::think` is called once per 64 Hz server
+//! tick and returns the same `Input` a human client would produce.
+//! Each bot is re-created on respawn, so no cross-life state is kept.
+
+use crate::net::{DT, Input};
+use crate::sim::{Player, Range};
+use bevy::math::{Quat, Vec2, Vec3};
+
+const MEMORY_CAP: usize = 8;
+const FORGET_SECS: f32 = 6.0;
+const STUCK_TICKS: u16 = 32;
+
+pub struct Bot {
+    skill: u8,
+    rng: u64,
+    tick: u32,
+    memories: Vec<Memory>,
+    noise_yaw: f32,
+    noise_pitch: f32,
+    noise_target_yaw: f32,
+    noise_target_pitch: f32,
+    noise_hold: u16,
+    patrol_yaw: f32,
+    patrol_hold: u16,
+    strafe_sign: f32,
+    strafe_hold: u16,
+    reaction: f32,
+    burst_remaining: u16,
+    burst_rest: u16,
+    stuck_ticks: u16,
+    last_feet: Vec3,
+}
+
+#[derive(Clone)]
+struct Memory {
+    id: u64,
+    feet: Vec3,
+    height: f32,
+    last_tick: u32,
+    visible: bool,
+}
+
+struct Params {
+    reaction: f32,
+    aim_noise: f32,
+    turn_rate: f32,
+    burst: (u16, u16),
+    rest: (u16, u16),
+    fire_cone: f32,
+    engage_range: f32,
+    desired_distance: f32,
+}
+
+fn params_for(skill: u8) -> Params {
+    match skill.clamp(1, 5) {
+        1 => Params {
+            reaction: 0.55,
+            aim_noise: 0.035,
+            turn_rate: 1.6,
+            burst: (10, 20),
+            rest: (30, 55),
+            fire_cone: 0.055,
+            engage_range: 30.0,
+            desired_distance: 18.0,
+        },
+        2 => Params {
+            reaction: 0.38,
+            aim_noise: 0.022,
+            turn_rate: 2.6,
+            burst: (14, 28),
+            rest: (22, 40),
+            fire_cone: 0.035,
+            engage_range: 45.0,
+            desired_distance: 22.0,
+        },
+        3 => Params {
+            reaction: 0.26,
+            aim_noise: 0.013,
+            turn_rate: 3.8,
+            burst: (18, 32),
+            rest: (16, 28),
+            fire_cone: 0.022,
+            engage_range: 60.0,
+            desired_distance: 26.0,
+        },
+        4 => Params {
+            reaction: 0.17,
+            aim_noise: 0.008,
+            turn_rate: 5.2,
+            burst: (22, 40),
+            rest: (10, 18),
+            fire_cone: 0.014,
+            engage_range: 75.0,
+            desired_distance: 30.0,
+        },
+        _ => Params {
+            reaction: 0.10,
+            aim_noise: 0.0045,
+            turn_rate: 7.0,
+            burst: (26, 48),
+            rest: (6, 12),
+            fire_cone: 0.009,
+            engage_range: 90.0,
+            desired_distance: 34.0,
+        },
+    }
+}
+
+impl Bot {
+    pub fn new(skill: u8, seed: u64) -> Self {
+        let skill = skill.clamp(1, 5);
+        let mut rng = seed ^ 0x9E37_79B9_7F4A_7C15;
+        rng ^= (skill as u64).wrapping_shl(32);
+        if rng == 0 {
+            rng = 0xDEAD_BEEF_CAFE_BABE;
+        }
+        Self {
+            skill,
+            rng,
+            tick: 0,
+            memories: Vec::new(),
+            noise_yaw: 0.0,
+            noise_pitch: 0.0,
+            noise_target_yaw: 0.0,
+            noise_target_pitch: 0.0,
+            noise_hold: 0,
+            patrol_yaw: 0.0,
+            patrol_hold: 0,
+            strafe_sign: 1.0,
+            strafe_hold: 0,
+            reaction: params_for(skill).reaction,
+            burst_remaining: 0,
+            burst_rest: 0,
+            stuck_ticks: 0,
+            last_feet: Vec3::ZERO,
+        }
+    }
+
+    pub fn think(&mut self, map: &Range, me: &Player, opponents: &[(u64, &Player)]) -> Input {
+        self.tick = self.tick.wrapping_add(1);
+        let params = params_for(self.skill);
+
+        self.update_memories(map, me, opponents);
+        let target = self.pick_target(me).cloned();
+
+        let (desired_yaw, desired_pitch, aim_point, los, dist) =
+            self.aim_target(me, target.as_ref(), &params);
+
+        let max_delta = params.turn_rate * DT;
+        let yaw = step_angle(me.yaw, desired_yaw, max_delta);
+        let pitch_delta = (desired_pitch - me.pitch).clamp(-max_delta, max_delta);
+        let pitch = (me.pitch + pitch_delta).clamp(-1.47, 1.47);
+
+        if los {
+            self.reaction = (self.reaction - DT).max(0.0);
+        } else {
+            self.reaction = params.reaction;
+        }
+
+        let forward = forward_vec(yaw, pitch);
+        let to_aim = (aim_point - me.eye()).normalize_or_zero();
+        let cos = forward.dot(to_aim).clamp(-1.0, 1.0);
+        let aim_err = cos.acos();
+        let ads_ready = me.ads > 0.6 || dist < 10.0;
+        let want_fire = los
+            && self.reaction <= 0.0
+            && me.ammo > 0
+            && me.reload <= 0.0
+            && dist <= params.engage_range
+            && aim_err < params.fire_cone
+            && ads_ready;
+        let fire = self.burst_tick(want_fire, &params);
+
+        let aim = matches!(target.as_ref(), Some(m) if m.visible) && me.reload <= 0.0;
+        let reload = me.reload <= 0.0 && me.ammo < 20 && (me.ammo == 0 || !los);
+
+        let (movement, jog) = self.move_decision(map, me, target.as_ref(), &params);
+
+        Input {
+            respawn: false,
+            seq: 0,
+            movement,
+            yaw,
+            pitch,
+            peek: 0,
+            jump: false,
+            duck: false,
+            prone: false,
+            jog,
+            aim,
+            fire,
+            reload,
+            calibration: false,
+        }
+    }
+
+    fn update_memories(&mut self, map: &Range, me: &Player, opponents: &[(u64, &Player)]) {
+        let now = self.tick;
+        self.memories.retain(|m| {
+            let age = (now.saturating_sub(m.last_tick)) as f32 * DT;
+            age < FORGET_SECS
+        });
+        for m in &mut self.memories {
+            m.visible = false;
+        }
+        let eye = me.eye();
+        for (id, opp) in opponents {
+            if opp.health.hp == 0 {
+                self.memories.retain(|m| m.id != *id);
+                continue;
+            }
+            let toward = opp.eye() - eye;
+            if forward_vec(me.yaw, me.pitch).dot(toward.normalize_or_zero()) < 0.42
+                || !line_of_sight(map, eye, opp)
+            {
+                continue;
+            }
+            if let Some(m) = self.memories.iter_mut().find(|m| m.id == *id) {
+                m.feet = opp.feet;
+                m.height = opp.height;
+                m.last_tick = now;
+                m.visible = true;
+            } else {
+                if self.memories.len() >= MEMORY_CAP {
+                    if let Some((i, _)) = self
+                        .memories
+                        .iter()
+                        .enumerate()
+                        .min_by_key(|(_, m)| m.last_tick)
+                    {
+                        self.memories.swap_remove(i);
+                    }
+                }
+                self.memories.push(Memory {
+                    id: *id,
+                    feet: opp.feet,
+                    height: opp.height,
+                    last_tick: now,
+                    visible: true,
+                });
+            }
+        }
+    }
+
+    fn pick_target(&self, me: &Player) -> Option<&Memory> {
+        let nearest_visible = self.memories.iter().filter(|m| m.visible).min_by(|a, b| {
+            me.feet
+                .distance_squared(a.feet)
+                .total_cmp(&me.feet.distance_squared(b.feet))
+        });
+        nearest_visible.or_else(|| self.memories.iter().max_by_key(|m| m.last_tick))
+    }
+
+    fn aim_target(
+        &mut self,
+        me: &Player,
+        target: Option<&Memory>,
+        params: &Params,
+    ) -> (f32, f32, Vec3, bool, f32) {
+        let (ny, np) = self.aim_noise(params);
+        match target {
+            Some(mem) if mem.visible => {
+                let aim_point = mem.feet + Vec3::Y * mem.height * 0.55;
+                let to = aim_point - me.eye();
+                let dist = to.length();
+                let dir = if dist > 1e-4 { to / dist } else { Vec3::NEG_Z };
+                let yaw = (-dir.x).atan2(-dir.z) + ny;
+                let pitch = dir.y.clamp(-1.0, 1.0).asin() + np;
+                (yaw, pitch, aim_point, true, dist)
+            }
+            Some(mem) => {
+                let aim_point = mem.feet + Vec3::Y * mem.height * 0.55;
+                let to = aim_point - me.eye();
+                let yaw = (-to.x).atan2(-to.z);
+                (yaw, 0.0, aim_point, false, to.length())
+            }
+            None => {
+                let yaw = self.patrol_yaw;
+                (yaw, 0.0, me.eye() + forward_vec(yaw, 0.0), false, 0.0)
+            }
+        }
+    }
+
+    fn move_decision(
+        &mut self,
+        map: &Range,
+        me: &Player,
+        target: Option<&Memory>,
+        params: &Params,
+    ) -> (Vec2, bool) {
+        let world_dir = match target {
+            Some(mem) if mem.visible => {
+                let to = Vec2::new(mem.feet.x - me.feet.x, mem.feet.z - me.feet.z);
+                let dist = to.length().max(0.01);
+                let forward = to / dist;
+                let advance = if dist > params.desired_distance + 4.0 {
+                    0.9
+                } else if dist < params.desired_distance - 4.0 {
+                    -0.7
+                } else {
+                    0.0
+                };
+                self.tick_strafe();
+                let right = Vec2::new(forward.y, -forward.x);
+                let v = forward * advance + right * self.strafe_sign * 0.8;
+                Vec3::new(v.x, 0.0, v.y)
+            }
+            Some(mem) => {
+                let to = Vec2::new(mem.feet.x - me.feet.x, mem.feet.z - me.feet.z);
+                if to.length() < 3.0 {
+                    self.patrol_dir()
+                } else {
+                    let f = to.normalize();
+                    Vec3::new(f.x, 0.0, f.y)
+                }
+            }
+            None => self.patrol_dir(),
+        };
+
+        if (me.feet - self.last_feet).length_squared() < 0.0004 {
+            self.stuck_ticks = self.stuck_ticks.saturating_add(1);
+        } else {
+            self.stuck_ticks = 0;
+        }
+        self.last_feet = me.feet;
+        if self.stuck_ticks > STUCK_TICKS {
+            self.patrol_hold = 0;
+            self.strafe_hold = 0;
+            self.strafe_sign = -self.strafe_sign;
+            self.stuck_ticks = 0;
+        }
+
+        let dir = world_dir.normalize_or_zero();
+        let adjusted = self.avoid_obstacles(map, me, dir);
+        let local = Quat::from_rotation_y(me.yaw).inverse() * adjusted;
+        let movement = Vec2::new(local.x.clamp(-1.0, 1.0), local.z.clamp(-1.0, 1.0));
+
+        // Jog when sprinting between engagements, not while engaged (less steady).
+        let jog = !matches!(target, Some(m) if m.visible);
+        (movement, jog)
+    }
+
+    fn avoid_obstacles(&self, map: &Range, me: &Player, desired: Vec3) -> Vec3 {
+        if desired.length_squared() < 1e-4 {
+            return Vec3::ZERO;
+        }
+        let origin = me.feet + Vec3::Y * 0.8;
+        for &offset in &[0.0_f32, -0.45, 0.45, -1.0, 1.0, -1.57, 1.57] {
+            let d = Quat::from_rotation_y(offset) * desired;
+            if map.ray(origin, d, 1.4).is_none() {
+                return d;
+            }
+        }
+        Vec3::ZERO
+    }
+
+    fn patrol_dir(&mut self) -> Vec3 {
+        if self.patrol_hold == 0 {
+            self.patrol_yaw = self.signed() * std::f32::consts::PI;
+            self.patrol_hold = 128 + (self.rand() * 192.0) as u16;
+        }
+        self.patrol_hold -= 1;
+        Quat::from_rotation_y(self.patrol_yaw) * Vec3::NEG_Z
+    }
+
+    fn tick_strafe(&mut self) {
+        if self.strafe_hold == 0 {
+            self.strafe_sign = if self.signed() > 0.0 { 1.0 } else { -1.0 };
+            self.strafe_hold = 20 + (self.rand() * 40.0) as u16;
+        }
+        self.strafe_hold -= 1;
+    }
+
+    fn aim_noise(&mut self, params: &Params) -> (f32, f32) {
+        if self.noise_hold == 0 {
+            let theta = self.rand() * std::f32::consts::TAU;
+            let r = self.rand().sqrt() * params.aim_noise;
+            self.noise_target_yaw = r * theta.cos();
+            self.noise_target_pitch = r * theta.sin();
+            self.noise_hold = 10 + (self.rand() * 13.0) as u16;
+        }
+        self.noise_hold -= 1;
+        let alpha = (DT * 8.0).min(1.0);
+        self.noise_yaw += (self.noise_target_yaw - self.noise_yaw) * alpha;
+        self.noise_pitch += (self.noise_target_pitch - self.noise_pitch) * alpha;
+        (self.noise_yaw, self.noise_pitch)
+    }
+
+    fn burst_tick(&mut self, want_fire: bool, params: &Params) -> bool {
+        if self.burst_rest > 0 {
+            self.burst_rest -= 1;
+            return false;
+        }
+        if !want_fire {
+            self.burst_remaining = 0;
+            return false;
+        }
+        if self.burst_remaining == 0 {
+            let (lo, hi) = params.burst;
+            self.burst_remaining = lo + (self.rand() * (hi - lo + 1) as f32) as u16;
+            if self.burst_remaining == 0 {
+                self.burst_remaining = 1;
+            }
+        }
+        self.burst_remaining -= 1;
+        if self.burst_remaining == 0 {
+            let (lo, hi) = params.rest;
+            self.burst_rest = lo + (self.rand() * (hi - lo + 1) as f32) as u16;
+            if self.burst_rest == 0 {
+                self.burst_rest = 1;
+            }
+        }
+        true
+    }
+
+    fn rand(&mut self) -> f32 {
+        self.rng = self
+            .rng
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        ((self.rng >> 33) as u32) as f32 * (1.0 / 4_294_967_296.0)
+    }
+    fn signed(&mut self) -> f32 {
+        self.rand() * 2.0 - 1.0
+    }
+}
+
+fn forward_vec(yaw: f32, pitch: f32) -> Vec3 {
+    Quat::from_rotation_y(yaw) * Quat::from_rotation_x(pitch) * Vec3::NEG_Z
+}
+
+fn step_angle(current: f32, target: f32, max_delta: f32) -> f32 {
+    let tau = std::f32::consts::TAU;
+    let pi = std::f32::consts::PI;
+    let raw = target - current;
+    if !raw.is_finite() {
+        return current;
+    }
+    let wrapped = (raw + pi).rem_euclid(tau) - pi;
+    current + wrapped.clamp(-max_delta, max_delta)
+}
+
+fn line_of_sight(map: &Range, from: Vec3, opp: &Player) -> bool {
+    // A dense shrub can break visual contact without stopping a shot.
+    if map.3 == crate::sim::Level::Range && from.distance(opp.eye()) > 4. {
+        let delta = opp.eye() - from;
+        for (x, z) in crate::sim::HIDEOUTS {
+            let center = Vec3::new(x, 1., z);
+            let near =
+                from + delta * ((center - from).dot(delta) / delta.length_squared()).clamp(0., 1.);
+            if near.y < 1.8 && (near - center).with_y(0.).length_squared() < 1.25 {
+                return false;
+            }
+        }
+    }
+    // Three samples along the torso. Any clear sample counts as visible.
+    let candidates = [
+        opp.feet + Vec3::Y * opp.height * 0.55,
+        opp.eye(),
+        opp.feet + Vec3::Y * opp.height * 0.3,
+    ];
+    for to in candidates {
+        let d = to - from;
+        let dist = d.length();
+        if dist < 1e-3 {
+            return true;
+        }
+        let dir = d / dist;
+        if map.ray(from, dir, dist * 0.995).is_none() {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sim::{Player, Range};
+    use bevy::math::vec3;
+
+    fn fresh(skill: u8) -> Bot {
+        Bot::new(skill, 42)
+    }
+
+    #[test]
+    fn alone_patrols_without_firing_or_aiming() {
+        let map = Range::layout();
+        let mut bot = fresh(3);
+        let me = Player {
+            feet: vec3(-2., 0., -5.),
+            ..Default::default()
+        };
+        let out = bot.think(&map, &me, &[]);
+        assert!(!out.fire);
+        assert!(!out.aim);
+        assert!(!out.reload);
+    }
+
+    #[test]
+    fn empty_magazine_triggers_reload_even_without_targets() {
+        let map = Range::layout();
+        let mut bot = fresh(3);
+        let me = Player {
+            feet: vec3(-2., 0., -5.),
+            ammo: 0,
+            ..Default::default()
+        };
+        let out = bot.think(&map, &me, &[]);
+        assert!(out.reload);
+    }
+
+    #[test]
+    fn visible_target_steers_yaw_and_requests_ads() {
+        let map = Range::layout();
+        let mut bot = fresh(5);
+        let me = Player {
+            feet: vec3(-2., 0., -5.),
+            yaw: 0.6,
+            ..Default::default()
+        };
+        let target = Player {
+            feet: vec3(-2., 0., -20.),
+            ..Default::default()
+        };
+        let out = bot.think(&map, &me, &[(1, &target)]);
+        assert!(out.aim, "bot should raise sights on acquired target");
+        // Target is at negative Z; desired yaw ≈ 0. Current yaw is 0.6 radians.
+        // The bot should move yaw a step toward 0.
+        assert!((out.yaw - me.yaw).abs() > 0.0);
+    }
+
+    #[test]
+    fn turn_rate_scales_with_skill() {
+        let map = Range::layout();
+        let me = Player {
+            feet: vec3(-2., 0., -5.),
+            yaw: 0.6,
+            ..Default::default()
+        };
+        let target = Player {
+            feet: vec3(-2., 0., -20.),
+            ..Default::default()
+        };
+        let mut rookie = Bot::new(1, 7);
+        let mut expert = Bot::new(5, 7);
+        let a = rookie.think(&map, &me, &[(1, &target)]);
+        let b = expert.think(&map, &me, &[(1, &target)]);
+        // Shortest-angle delta from current yaw to new yaw.
+        let delta = |to: f32| {
+            let pi = std::f32::consts::PI;
+            ((to - me.yaw + pi).rem_euclid(std::f32::consts::TAU) - pi).abs()
+        };
+        assert!(
+            delta(b.yaw) > delta(a.yaw),
+            "expert {} vs rookie {}",
+            delta(b.yaw),
+            delta(a.yaw)
+        );
+    }
+
+    #[test]
+    fn wall_blocks_line_of_sight_and_prevents_fire() {
+        // Range house siding at x = 11 - 3.1 = 7.9, z = -17, big solid Y 0..3.2.
+        let map = Range::layout();
+        let mut bot = fresh(5);
+        let me = Player {
+            feet: vec3(6., 0., -17.),
+            yaw: -std::f32::consts::FRAC_PI_2,
+            ..Default::default()
+        };
+        let target = Player {
+            feet: vec3(10., 0., -17.),
+            ..Default::default()
+        };
+        for _ in 0..128 {
+            let out = bot.think(&map, &me, &[(1, &target)]);
+            assert!(!out.fire, "siding should keep bot from firing");
+            assert!(!out.aim, "unseen target should not raise sights");
+        }
+    }
+
+    #[test]
+    fn reaction_delays_firing_after_acquisition() {
+        let map = Range::layout();
+        let mut bot = fresh(3);
+        let me = Player {
+            feet: vec3(-2., 0., -5.),
+            ..Default::default()
+        };
+        let target = Player {
+            feet: vec3(-2., 0., -12.),
+            ..Default::default()
+        };
+        // Within the reaction window (params.reaction = 0.26s ≈ 17 ticks).
+        for _ in 0..6 {
+            assert!(!bot.think(&map, &me, &[(1, &target)]).fire);
+        }
+    }
+
+    #[test]
+    fn dropped_opponents_leave_memory() {
+        let map = Range::layout();
+        let mut bot = fresh(4);
+        let me = Player {
+            feet: vec3(-2., 0., -5.),
+            ..Default::default()
+        };
+        let seen = Player {
+            feet: vec3(-2., 0., -15.),
+            ..Default::default()
+        };
+        let _ = bot.think(&map, &me, &[(7, &seen)]);
+        assert!(bot.memories.iter().any(|m| m.id == 7 && m.visible));
+        // Second tick with no opponents: memory stays but goes stale.
+        let _ = bot.think(&map, &me, &[]);
+        let mem = bot.memories.iter().find(|m| m.id == 7).unwrap();
+        assert!(!mem.visible);
+        assert_eq!(mem.feet, vec3(-2., 0., -15.));
+    }
+
+    #[test]
+    fn dead_opponents_are_dropped_from_memory() {
+        let map = Range::layout();
+        let mut bot = fresh(4);
+        let me = Player {
+            feet: vec3(-2., 0., -5.),
+            ..Default::default()
+        };
+        let mut target = Player {
+            feet: vec3(-2., 0., -12.),
+            ..Default::default()
+        };
+        let _ = bot.think(&map, &me, &[(3, &target)]);
+        assert!(bot.memories.iter().any(|m| m.id == 3));
+        target.health.hp = 0;
+        let _ = bot.think(&map, &me, &[(3, &target)]);
+        assert!(bot.memories.iter().all(|m| m.id != 3));
+    }
+
+    #[test]
+    fn movement_is_bounded_and_valid() {
+        let map = Range::layout();
+        let mut bot = fresh(3);
+        let me = Player {
+            feet: vec3(-2., 0., -5.),
+            ..Default::default()
+        };
+        for _ in 0..200 {
+            let out = bot.think(&map, &me, &[]);
+            assert!(out.movement.is_finite());
+            assert!(out.movement.abs().max_element() <= 1.0);
+            assert!((-1..=1).contains(&out.peek));
+            assert!(out.yaw.is_finite() && out.pitch.is_finite());
+            assert!(out.pitch.abs() <= 1.47);
+        }
+    }
+
+    #[test]
+    fn burst_pattern_alternates_fire_and_rest() {
+        let map = Range::layout();
+        let mut bot = fresh(5);
+        // Short, unobstructed line of fire.
+        let mut me = Player {
+            feet: vec3(-2., 0., -5.),
+            ads: 1.0,
+            ..Default::default()
+        };
+        let target = Player {
+            feet: vec3(-2., 0., -12.),
+            ..Default::default()
+        };
+        // Burn through reaction + warm-up.
+        for _ in 0..8 {
+            let input = bot.think(&map, &me, &[(1, &target)]);
+            me.pitch = input.pitch;
+            me.yaw = input.yaw;
+        }
+        let mut fire_seq = Vec::with_capacity(240);
+        for _ in 0..240 {
+            fire_seq.push(bot.think(&map, &me, &[(1, &target)]).fire);
+        }
+        let fired = fire_seq.iter().filter(|v| **v).count();
+        let rested = fire_seq.iter().filter(|v| !**v).count();
+        assert!(fired > 0, "expected the bot to open fire at least once");
+        assert!(rested > 0, "expected the bot to pause between bursts");
+    }
+}

@@ -252,7 +252,12 @@ pub fn resolve<'a>(
 ) {
     let mut nearest = None;
     let mut best = f32::INFINITY;
-    let dummies = map.2.iter_mut().enumerate().map(|(i, h)| {
+    let count = if map.3 == crate::sim::Level::Range {
+        STATIONS.len()
+    } else {
+        0
+    };
+    let dummies = map.2.iter_mut().take(count).enumerate().map(|(i, h)| {
         (
             Body {
                 root: station(i),
