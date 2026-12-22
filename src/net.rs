@@ -230,11 +230,14 @@ impl Peer {
         // For short gaps the client keeps predicting. Only spend time the server
         // actually missed, at most two extra movement steps. Stop before action edges.
         if self.catch_up {
-            if !self.queue.contains_key(&(self.ack + 1)) && self.credit < 2 {
+            if !self.queue.contains_key(&(self.ack + 1)) && self.credit < 6 {
                 self.credit += 1;
                 return Ok(None);
             }
-            while self.credit > 0 && self.queue.contains_key(&(self.ack + 2)) {
+            for _ in 0..2 {
+                if self.credit == 0 || !self.queue.contains_key(&(self.ack + 2)) {
+                    break;
+                }
                 let Some(cmd) = self.queue.get(&(self.ack + 1)) else {
                     break;
                 };
@@ -246,12 +249,14 @@ impl Peer {
                 self.credit -= 1;
                 cmd.apply(&mut self.player, map);
             }
-            if self.queue.contains_key(&(self.ack + 1)) {
+            if !self.queue.contains_key(&(self.ack + 2)) && self.queue.contains_key(&(self.ack + 1))
+            {
                 self.credit = 0;
             }
         }
-        // Preserve one simulation step per command through small network bursts.
-        // Bound catch-up after a stall without consuming two edges on one tick.
+        // Consume one normal input per tick. A burst can precede a gap, so
+        // leave subsequent commands queued. Only coalesce stale movement
+        // beyond the 125 ms backlog limit, never crossing an action edge.
         for _ in 0..32 {
             let Some(cmd) = self.queue.remove(&(self.ack + 1)) else {
                 break;
@@ -259,7 +264,12 @@ impl Peer {
             self.idle_ticks = 0;
             self.ack = cmd.seq;
             self.held = cmd;
-            if cmd.fire || cmd.reload || cmd.jump || cmd.respawn {
+            if cmd.fire
+                || cmd.reload
+                || cmd.jump
+                || cmd.respawn
+                || (self.catch_up && self.queue.len() < 8)
+            {
                 break;
             }
         }
@@ -741,7 +751,24 @@ mod tests {
         let map = Range::layout();
         assert!(peer.step(&map, &mut default()).unwrap().is_none());
         assert_eq!(peer.credit, 1);
-        for (seq, fire) in [(2, true), (1, false), (3, true), (3, true)] {
+        let mut predicted = peer.player.clone();
+        for seq in 1..=6 {
+            let cmd = Input {
+                seq,
+                movement: Vec2::NEG_Y,
+                ..default()
+            };
+            cmd.apply(&mut predicted, &map);
+            peer.enqueue(vec![cmd]).unwrap();
+        }
+        // One missed tick allows exactly one extra step, not the entire batch.
+        for ack in 2..=6 {
+            assert!(peer.step(&map, &mut default()).unwrap().is_none());
+            assert_eq!(peer.ack, ack);
+        }
+        assert_eq!(peer.player.feet, predicted.feet);
+        assert!(peer.step(&map, &mut default()).unwrap().is_none());
+        for (seq, fire) in [(8, true), (7, false), (9, true), (9, true)] {
             peer.enqueue(vec![Input {
                 seq,
                 fire,
@@ -750,21 +777,21 @@ mod tests {
             .unwrap();
         }
         assert!(peer.step(&map, &mut default()).unwrap().is_some());
-        assert_eq!((peer.ack, peer.player.ammo), (2, 19));
+        assert_eq!((peer.ack, peer.player.ammo), (8, 19));
         assert!(peer.held.pitch > 0.);
         assert_eq!(peer.held.pitch, peer.player.pitch);
         assert_eq!(peer.held.yaw, peer.player.yaw);
         // The second edge is consumed, but the rifle is still cycling.
         assert!(peer.step(&map, &mut default()).unwrap().is_none());
-        assert_eq!((peer.ack, peer.player.ammo), (3, 19));
+        assert_eq!((peer.ack, peer.player.ammo), (9, 19));
         peer.enqueue(vec![Input {
-            seq: 3,
+            seq: 9,
             fire: true,
             ..default()
         }])
         .unwrap();
         assert!(peer.step(&map, &mut default()).unwrap().is_none());
-        assert_eq!(peer.ack, 3);
+        assert_eq!(peer.ack, 9);
         assert_eq!(peer.player.ammo, 19);
     }
 }
