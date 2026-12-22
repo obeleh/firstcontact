@@ -154,6 +154,7 @@ fn make_linear_map_image(
     address_v: ImageAddressMode,
 ) -> Image {
     let (mips, mip_count) = foliage::generate_opaque_mips(rgba, width, height);
+    // Image::new checks the data against the base level only.
     let mut image = Image::new(
         Extent3d {
             width,
@@ -161,10 +162,11 @@ fn make_linear_map_image(
             depth_or_array_layers: 1,
         },
         TextureDimension::D2,
-        mips,
+        rgba.to_vec(),
         TextureFormat::Rgba8Unorm,
         default(),
     );
+    image.data = Some(mips);
     image.texture_descriptor.mip_level_count = mip_count;
     image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
         address_mode_u: address_u,
@@ -381,6 +383,21 @@ mod tests {
         let min_z = norm.chunks_exact(4).map(|p| p[2]).min().unwrap();
         assert!(min_z > 180, "gunmetal normals should stay subtle and upward-facing: {min_z}");
         assert!(rough.chunks_exact(4).all(|p| p[2] == 255));
+    }
+
+    #[test]
+    fn derived_maps_carry_their_full_mip_chain() {
+        let (norm, _) = build_fabric_pixels(128);
+        let image = make_linear_map_image(
+            &norm,
+            128,
+            128,
+            ImageAddressMode::Repeat,
+            ImageAddressMode::Repeat,
+        );
+        assert_eq!(image.texture_descriptor.mip_level_count, 8);
+        let texels: usize = (0..8).map(|level| (128usize >> level).pow(2)).sum();
+        assert_eq!(image.data.unwrap().len(), texels * 4);
     }
 
     #[test]
