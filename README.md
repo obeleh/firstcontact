@@ -37,3 +37,11 @@ Press **F2** or start with `--lobby` to browse the live server list. Select with
 For testing, append `--latency-ms 60` to `--lobby` or `--connect HOST:PORT` to add round-trip latency. The default is zero. Simulation rounds to the nearest 64 Hz tick, so 60 ms adds four ticks (62.5 ms) split evenly between outgoing and incoming messages. Real network and simulation time are additional. Set FC_DISABLE_CATCH_UP on a test server to compare the previous input handling.
 
 On Linux, expose TCP and UDP with the same external port. Use server-side apply for the dual-protocol Kubernetes Service.
+
+## Lobby operations
+
+The [HTTPS lobby](https://firstcontact.kubemaster.com/) shows live listings and checks for GitHub release assets that match the revision in each X-Game-Revision heartbeat header. The game image tag and GAME_REVISION must both use the same full commit ID. Accounts are optional and separate from gameplay.
+
+The cluster needs CloudNativePG, local-path storage and a Traefik letsencrypt resolver. Apply deploy/00-namespace.yaml and deploy/05-postgres.yaml. Once the accounts cluster is ready run deploy/sync-database.py on the K3s host. Repeat after database credential or CA rotation, then restart the lobby. Provide the firstcontact-smtp Secret with SIGNUP_EMAIL_FROM and SIGNUP_SMTP_URL (authenticated smtps URL, port 465). Apply the network policies and services, substitute GAME_TAG and LOBBY_TAG in the deployment manifests and use kubectl apply --server-side. Never store credentials in this repository.
+
+The database has a single persistent instance. Off-host backups and failover are not configured. Registration links expire after 30 minutes. Web sessions expire after seven days.

@@ -155,6 +155,7 @@ Two rendered clients recorded all four server-confirmed moving plate hits at ide
 | 5.11 | Grounded death animation. | Inspect impact direction, settling and respawn. | 5.6 | IN PROGRESS |
 | 5.12 | In-game server browser. | Live discover_and_join test retrieved a server and joined over UDP. | 5.5 | DONE |
 | 5.13 | Web lobby with build-matched downloads. | Show only released clients corresponding to the announced game revision. | 5.5 | IN PROGRESS |
+| 5.14 | PostgreSQL accounts and email verification. | Check single-use links, login, session expiry and logout over HTTPS. | 5.13 | IN PROGRESS |
 
 ## Handoff
 

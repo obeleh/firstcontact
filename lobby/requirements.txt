@@ -1,0 +1,20 @@
+argon2-cffi==25.1.0
+    # via -r lobby/requirements.in
+argon2-cffi-bindings==26.2.0
+    # via argon2-cffi
+cffi==2.1.1
+    # via argon2-cffi-bindings
+dnspython==2.9.2
+    # via email-validator
+email-validator==2.4.0
+    # via -r lobby/requirements.in
+idna==3.22
+    # via email-validator
+psycopg==3.3.10
+    # via -r lobby/requirements.in
+psycopg-binary==3.3.10 ; implementation_name != 'pypy'
+    # via psycopg
+pycparser==3.12 ; implementation_name != 'PyPy'
+    # via cffi
+tzdata==2026.6 ; sys_platform == 'win32'
+    # via psycopg

@@ -11,10 +11,26 @@ jobs:
   publish:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_DB: firstcontact
+        ports:
+          - 127.0.0.1:5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 2s
+          --health-timeout 5s --health-retries 20
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - name: Verify registration and version matching with local mail capture
+        run: |
+          docker build -t lobby-test lobby
+          docker run --rm --network host -e PGHOST=127.0.0.1 -e PGUSER=postgres -e PGDATABASE=firstcontact \
+            -v "$PWD/lobby/test_accounts.py:/test_accounts.py:ro" --entrypoint python lobby-test -B /test_accounts.py
       - run: |
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           docker buildx create --use

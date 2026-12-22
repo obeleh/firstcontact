@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta name="referrer" content="no-referrer">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>First Contact · Multiplayer lobby</title>
+<link rel="stylesheet" href="/web/style.css">
+<script defer src="/web/lobby.js"></script>
+</head>
+<body>
+<header>
+<div class="wrap">
+<p class="identity"><span class="mark" aria-hidden="true"></span>Multiplayer lobby</p>
+<h1>First<br>Contact</h1>
+</div>
+</header>
+<main class="wrap">
+<section id="account" aria-label="Lobby account">
+<p id="who">No account needed to download or play.</p>
+<div class="account-actions">
+<button id="signin">Sign in</button>
+<button id="signup">Create account</button>
+<button id="logout" hidden>Sign out</button>
+</div>
+</section>
+<dialog id="auth" aria-labelledby="form-title">
+<button id="close" aria-label="Close">×</button>
+<h2 id="form-title"></h2>
+<p id="instructions"></p>
+<form id="credentials" method="post">
+<label>Email address<input name="email" type="email" autocomplete="username" required maxlength="254"></label>
+<label>Password<input name="password" type="password" autocomplete="current-password" required></label>
+<button type="submit"></button>
+</form>
+<p id="message" role="status"></p>
+<button id="switch"></button>
+</dialog>
+<div class="toolbar">
+<h2>Game servers</h2>
+<button id="refresh"><span aria-hidden="true">↻</span> Refresh</button>
+</div>
+<p id="status" role="status">Looking for servers…</p>
+<section id="servers" aria-label="Game servers"></section>
+<noscript>Enable JavaScript to view live servers and matching game downloads.</noscript>
+<footer>
+<h3>How to join</h3>
+<p>Download the game for your system and extract the entire ZIP. Start First Contact, press <kbd>F2</kbd> and select the server you downloaded it from.</p>
+<details><summary>Connect from a terminal</summary>
+<p>Open a terminal in the extracted folder. Replace HOST:PORT with the copied address.</p>
+<p>macOS</p><code>./first-contact --connect HOST:PORT</code>
+<p>Windows PowerShell</p><code>.\first-contact.exe --connect HOST:PORT</code>
+</details>
+</footer>
+</main>
+<template id="row">
+<article>
+<div class="info">
+<p class="population"></p>
+<h3></h3>
+<div class="address"><code></code><button class="copy">Copy address</button></div>
+<p class="build"></p>
+</div>
+<div class="download">
+<label>Game platform<select></select></label>
+<a class="button">Download game <span aria-hidden="true">↓</span></a>
+<p class="note"></p>
+</div>
+</article>
+</template>
+</body>
+</html>

@@ -1,0 +1,241 @@
+'use strict';
+const verifying = location.pathname === '/verify-email';
+let verificationToken = verifying ? location.hash.slice(1) : '';
+if (verifying) history.replaceState(null, '', '/');
+
+const dialog = document.querySelector('#auth');
+const form = document.querySelector('#credentials');
+const email = form.elements.email;
+const password = form.elements.password;
+const submit = form.querySelector('button');
+const message = document.querySelector('#message');
+const alternate = document.querySelector('#switch');
+const signin = document.querySelector('#signin');
+const signup = document.querySelector('#signup');
+const logout = document.querySelector('#logout');
+const who = document.querySelector('#who');
+let mode;
+let sessionVersion = 0;
+let pending;
+
+async function accountRequest(path, body, signal) {
+  const options = {signal, cache: 'no-store', redirect: 'error', mode: 'same-origin'};
+  if (body) Object.assign(options, {
+    method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)
+  });
+  const result = await fetch('/v1/' + path, options);
+  const data = await result.json().catch(() => ({}));
+  if (!result.ok) throw new Error(data.error || 'Request failed. Please try again.');
+  return data;
+}
+
+function showSession(address) {
+  sessionVersion++;
+  who.textContent = address ? 'Signed in as ' + address : 'No account needed to download or play.';
+  signin.hidden = signup.hidden = Boolean(address);
+  logout.hidden = !address;
+}
+
+function openAccount(next) {
+  mode = next;
+  if (next !== 'verify') verificationToken = '';
+  const titles = {signup: 'Create account', login: 'Sign in', verify: 'Choose a password'};
+  const help = {
+    signup: 'Enter your email to receive a verification link. You’ll choose a password after verification.',
+    login: 'Sign in to your lobby account. You can also download and play without signing in.',
+    verify: 'Use 12 to 128 characters to finish setting up your account.'
+  };
+  document.querySelector('#form-title').textContent = titles[next];
+  document.querySelector('#instructions').textContent = help[next];
+  message.textContent = '';
+  form.reset();
+  form.hidden = false;
+  email.parentElement.hidden = email.disabled = next === 'verify';
+  password.parentElement.hidden = password.disabled = next === 'signup';
+  password.autocomplete = next === 'verify' ? 'new-password' : 'current-password';
+  submit.textContent = next === 'signup' ? 'Send verification link' :
+    next === 'verify' ? 'Finish registration' : 'Sign in';
+  alternate.textContent = next === 'signup' ? 'Sign in instead' :
+    next === 'verify' ? 'Request a new link' : 'Create account';
+  alternate.disabled = submit.disabled = false;
+  if (!dialog.open) dialog.showModal();
+  (email.disabled ? password : email).focus();
+}
+
+signin.onclick = () => openAccount('login');
+signup.onclick = () => openAccount('signup');
+alternate.onclick = () => openAccount(mode === 'signup' ? 'login' : 'signup');
+document.querySelector('#close').onclick = () => dialog.close();
+dialog.onclose = () => {
+  pending?.abort();
+  pending = null;
+  form.reset();
+  verificationToken = '';
+};
+
+form.onsubmit = async event => {
+  event.preventDefault();
+  if (pending) return;
+  if (mode === 'verify') {
+    const length = Array.from(password.value).length;
+    if (length < 12 || length > 128) {
+      message.textContent = 'Your password must be 12 to 128 characters long.';
+      return;
+    }
+  }
+  const body = mode === 'verify' ? {token: verificationToken} : {email: email.value.trim()};
+  if (mode !== 'signup') body.password = password.value;
+  message.textContent = 'Please wait…';
+  alternate.disabled = submit.disabled = true;
+  const controller = new AbortController();
+  pending = controller;
+  try {
+    const data = await accountRequest(mode, body, controller.signal);
+    if (controller.signal.aborted) return;
+    if (mode === 'signup') {
+      form.hidden = true;
+      message.textContent = 'If this address can be registered, a verification link will arrive by email. Check your spam folder too.';
+    } else {
+      if (!data.email) throw new Error('Unable to confirm your session.');
+      showSession(data.email);
+      dialog.close();
+    }
+  } catch (error) {
+    if (!controller.signal.aborted) message.textContent = error.message;
+  } finally {
+    if (pending === controller) {
+      pending = null;
+      password.value = '';
+      alternate.disabled = submit.disabled = false;
+    }
+  }
+};
+
+logout.onclick = async () => {
+  logout.disabled = true;
+  try {
+    await accountRequest('logout', {});
+    showSession(null);
+  } catch {
+    who.textContent = 'Could not sign out. Please try again.';
+  } finally {
+    logout.disabled = false;
+  }
+};
+
+if (verifying) {
+  openAccount(verificationToken ? 'verify' : 'signup');
+  if (!verificationToken) message.textContent = 'Missing verification link. Request a new one.';
+}
+accountRequest('me').then(data => {
+  if (!sessionVersion) showSession(data.email);
+}).catch(() => {});
+
+
+const platforms = {
+  'windows-x64': 'Windows · 64-bit',
+  'macos-arm64': 'macOS · Apple silicon',
+  'macos-x64': 'macOS · Intel',
+};
+const preferred = /Mac/.test(navigator.platform) ? 'macos-arm64' : 'windows-x64';
+const list = document.querySelector('#servers');
+const statusLine = document.querySelector('#status');
+const refresh = document.querySelector('#refresh');
+const rows = new Map();
+
+function matchingDownload(server, platform) {
+  if (!Object.hasOwn(platforms, platform) || !/^[a-f0-9]{40}$/.test(server.revision)) return null;
+  const url = 'https://github.com/obeleh/firstcontact/releases/download/' +
+    'preview-' + server.revision + '/first-contact-' + platform + '.zip';
+  return server.downloads?.[platform] === url ? url : null;
+}
+
+function updateDownload(row, server) {
+  const button = row.querySelector('a');
+  const url = matchingDownload(server, row.querySelector('select').value);
+  if (url) {
+    button.href = url;
+    button.removeAttribute('aria-disabled');
+  } else {
+    button.removeAttribute('href');
+    button.setAttribute('aria-disabled', 'true');
+  }
+  row.querySelector('.note').textContent = url ? 'ZIP archive · Matches this server' :
+    server.revision ? 'Matching download pending. This page checks automatically.' :
+      'No version reported. Downloads unavailable.';
+}
+
+function createRow(server) {
+  const row = document.querySelector('#row').content.firstElementChild.cloneNode(true);
+  const select = row.querySelector('select');
+  for (const [platform, label] of Object.entries(platforms)) {
+    select.add(new Option(label, platform));
+  }
+  select.value = preferred;
+  row.querySelector('code').textContent = server.address;
+  const copy = row.querySelector('.copy');
+  copy.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(server.address);
+      copy.textContent = 'Copied!';
+    } catch {
+      const selection = window.getSelection();
+      selection.selectAllChildren(row.querySelector('code'));
+      copy.textContent = 'Address selected';
+    }
+    setTimeout(() => { copy.textContent = 'Copy address'; }, 2200);
+  };
+  list.append(row);
+  return row;
+}
+
+function render(servers) {
+  const live = new Set(servers.map(server => server.address));
+  for (const [address, row] of rows) {
+    if (!live.has(address)) {
+      row.remove();
+      rows.delete(address);
+    }
+  }
+  for (const server of servers) {
+    const row = rows.get(server.address) || createRow(server);
+    rows.set(server.address, row);
+    row.querySelector('h3').textContent = server.name;
+    const occupancy = row.querySelector('.population');
+    const full = server.players >= server.capacity;
+    occupancy.classList.toggle('full', full);
+    occupancy.textContent = (full ? 'Full' : 'Online') + '  /  ' +
+      server.players + ' of ' + server.capacity + ' players';
+    const build = row.querySelector('.build');
+    build.textContent = server.revision ? 'Build ' + server.revision.slice(0, 8) : 'Build unknown';
+    build.title = server.revision || '';
+    row.querySelector('select').onchange = () => updateDownload(row, server);
+    updateDownload(row, server);
+  }
+}
+
+async function loadServers() {
+  if (refresh.disabled) return;
+  refresh.disabled = true;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 8000);
+  try {
+    const response = await fetch('/v1/servers', {cache: 'no-store', signal: controller.signal});
+    if (!response.ok) throw new Error();
+    const {servers} = await response.json();
+    render(servers);
+    statusLine.textContent = servers.length
+      ? 'Updated ' + new Date().toLocaleTimeString() + ' · Refreshes every 10 seconds'
+      : 'No servers online. Checking again in 10 seconds.';
+  } catch {
+    render([]);
+    statusLine.textContent = 'Lobby unavailable. Retrying in 10 seconds.';
+  } finally {
+    clearTimeout(timeout);
+    refresh.disabled = false;
+  }
+}
+
+refresh.addEventListener('click', loadServers);
+loadServers();
+setInterval(loadServers, 10000);

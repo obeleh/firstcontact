@@ -1,0 +1,35 @@
+apiVersion: v1
+kind: Namespace
+metadata: {name: firstcontact-db}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: postgres-ingress, namespace: firstcontact-db}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: {}
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: cnpg-system}
+    - from:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: firstcontact}
+          podSelector:
+            matchLabels: {app: lobby}
+      ports: [{port: 5432, protocol: TCP}]
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata: {name: accounts, namespace: firstcontact-db}
+spec:
+  instances: 1
+  imageName: ghcr.io/cloudnative-pg/postgresql:18.7-system-trixie
+  bootstrap:
+    initdb:
+      database: firstcontact
+      owner: firstcontact
+  storage:
+    size: 5Gi
+    storageClass: local-path

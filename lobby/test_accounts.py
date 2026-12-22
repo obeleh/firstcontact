@@ -1,0 +1,65 @@
+"""Integration check against an isolated PostgreSQL instance. Never opens SMTP."""
+import http.client
+import json
+import os
+import queue
+import secrets
+import threading
+import unittest
+from unittest.mock import patch
+
+import accounts
+import service
+
+
+class Accounts(unittest.TestCase):
+    def test_registration(self):
+        accounts.setup()
+        delivery = queue.Queue()
+        service.accounts = accounts
+        server = service.ThreadingHTTPServer(("127.0.0.1", 0), service.Directory)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+
+        def call(path, body=None, cookie="", origin=accounts.ORIGIN):
+            conn = http.client.HTTPConnection(*server.server_address, timeout=5)
+            conn.request("GET" if body is None else "POST", "/v1/" + path,
+                         None if body is None else json.dumps(body),
+                         {"Content-Type": "application/json", "Cookie": cookie, "Origin": origin})
+            res = conn.getresponse()
+            result = res.status, json.loads(res.read() or b"{}"), res.getheader("Set-Cookie", "")
+            conn.close()
+            return result
+
+        address = secrets.token_hex(8) + "@example.com"
+        password = secrets.token_urlsafe(24)
+        with patch.dict(os.environ, SIGNUP_SMTP_URL="unused", SIGNUP_EMAIL_FROM="unused"), \
+                patch.object(accounts, "send", lambda email, token: delivery.put(token)):
+            self.assertEqual(call("signup", {"email": address}, origin="https://invalid.example")[0], 403)
+            self.assertEqual(call("signup", {"email": address})[0], 202)
+            token = delivery.get(timeout=3)
+            self.assertEqual(call("login", {"email": address, "password": password})[0], 401)
+            verify = {"token": token, "password": password}
+            status, body, cookie = call("verify", verify)
+            self.assertEqual((status, body), (200, {"email": address}))
+            self.assertTrue(all(attr in cookie for attr in ("Secure", "HttpOnly", "SameSite=Lax")))
+            self.assertEqual(call("verify", verify)[0], 400)
+            session = cookie.split(";")[0]
+            self.assertEqual(call("me", cookie=session)[1]["email"], address)
+            self.assertEqual(call("logout", {}, session)[0], 204)
+            self.assertIsNone(call("me", cookie=session)[1]["email"])
+            self.assertEqual(call("login", {"email": address, "password": password})[0], 200)
+            self.assertEqual(call("signup", {"email": address})[0], 202)
+            self.assertTrue(delivery.empty())
+
+    def test_exact_release(self):
+        revision = "a"*40
+        release = {"tag_name": "preview-"+revision, "draft": False,
+                   "assets": [{"name": "first-contact-windows-x64.zip", "size": 1, "state": "uploaded"}]}
+        self.assertEqual(list(service.release_files(revision, release)), ["windows-x64"])
+        self.assertFalse(service.release_files("b"*40, release))
+
+
+if __name__ == "__main__":
+    unittest.main()

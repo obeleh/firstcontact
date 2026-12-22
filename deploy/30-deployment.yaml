@@ -37,6 +37,7 @@ spec:
           args: ["announce"]
           env:
             - {name: LOBBY_URL, value: "http://lobby:8080/v1/announce"}
+            - {name: GAME_REVISION, value: "GAME_TAG"}
             - name: ANNOUNCE_TOKEN
               valueFrom:
                 secretKeyRef: {name: range-key, key: token}

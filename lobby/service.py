@@ -2,10 +2,12 @@
 import hmac
 import json
 import os
+import re
+from pathlib import Path
 import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from threading import Lock
+from threading import Lock, Thread
 from urllib.request import Request, urlopen
 
 TTL = 45
@@ -13,7 +15,66 @@ lock = Lock()
 active = {}
 
 
+downloads = {}
+WEB = Path(__file__).parent / "web"
+FILES = {
+    "/": ("index.html", "text/html"),
+    "/verify-email": ("index.html", "text/html"),
+    "/web/style.css": ("style.css", "text/css"),
+    "/web/lobby.js": ("lobby.js", "text/javascript"),
+    "/web/range.svg": ("range.svg", "image/svg+xml"),
+}
+
+
+def release_files(revision, release):
+    tag = "preview-" + revision
+    if release.get("tag_name") != tag or release.get("draft", True):
+        return {}
+    uploaded = {a["name"] for a in release["assets"] if a.get("state") == "uploaded" and a.get("size", 0) > 0}
+    base = f"https://github.com/obeleh/firstcontact/releases/download/{tag}"
+    return {
+        platform: f"{base}/first-contact-{platform}.zip"
+        for platform in ("macos-arm64", "macos-x64", "windows-x64")
+        if f"first-contact-{platform}.zip" in uploaded
+    }
+
+
+def check_releases():
+    # Keep GitHub off the browser and heartbeat paths. Rate-limit checks globally.
+    checked = {}
+    while True:
+        with lock:
+            revisions = {s["revision"] for expiry, s in active.values() if expiry > time.monotonic() and s["revision"]}
+        for stale in set(checked) - revisions:
+            checked.pop(stale)
+            with lock:
+                downloads.pop(stale, None)
+        if not revisions:
+            time.sleep(3)
+            continue
+        revision = min(revisions, key=lambda rev: checked.get(rev, 0))
+        checked[revision] = time.monotonic()
+        try:
+            url = f"https://api.github.com/repos/obeleh/firstcontact/releases/tags/preview-{revision}"
+            with urlopen(Request(url, headers={"User-Agent": "firstcontact-directory"}), timeout=8) as response:
+                files = release_files(revision, json.load(response))
+            with lock:
+                downloads[revision] = files
+        except (OSError, ValueError, KeyError) as error:
+            if getattr(error, "code", None) == 404:
+                with lock:
+                    downloads.pop(revision, None)
+            else:
+                print("Release lookup failed", type(error).__name__, flush=True)
+        time.sleep(90)
+
+
 class Directory(BaseHTTPRequestHandler):
+    def end_headers(self):
+        self.send_header("Strict-Transport-Security", "max-age=31536000")
+        self.send_header("Referrer-Policy", "no-referrer")
+        super().end_headers()
+
     def setup(self):
         super().setup()
         self.connection.settimeout(5)
@@ -23,19 +84,34 @@ class Directory(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        if self.path not in ("/", "/v1/servers"):
+        if self.path == "/v1/me":
+            return accounts.handle(self)
+        path = self.path.partition("?")[0]
+        if path in FILES:
+            name, mime = FILES[path]
+            data = (WEB / name).read_bytes()
+        elif path == "/v1/servers":
+            with lock:
+                servers = [
+                    dict(entry, downloads=downloads.get(entry["revision"], {}))
+                    for expiry, entry in active.values() if expiry > time.monotonic()
+                ]
+            data = json.dumps({"servers": servers}).encode()
+            mime = "application/json"
+        else:
             return self.send_error(404)
-        with lock:
-            servers = [entry for expiry, entry in active.values() if expiry > time.monotonic()]
-        data = json.dumps({"servers": servers}).encode()
         self.send_response(200)
-        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Type", mime + "; charset=utf-8")
+        self.send_header("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'")
+        self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
 
     def do_POST(self):
+        if self.path in ("/v1/signup", "/v1/login", "/v1/verify", "/v1/logout"):
+            return accounts.handle(self)
         if self.path != "/v1/announce":
             return self.send_error(404)
         auth = self.headers.get("Authorization", "").encode()
@@ -49,7 +125,10 @@ class Directory(BaseHTTPRequestHandler):
         count = self.rfile.read(1)
         if count not in (b"0", b"1", b"2", b"3", b"4"):
             return self.send_error(400)
-        entry = dict(name=server["name"], address=server["address"], players=int(count), capacity=4)
+        revision = self.headers.get("X-Game-Revision")
+        if revision is not None and not re.fullmatch("[0-9a-f]{40}", revision):
+            return self.send_error(400)
+        entry = dict(revision=revision, name=server["name"], address=server["address"], players=int(count), capacity=4)
         with lock:
             active[entry["address"]] = (time.monotonic() + TTL, entry)
         self.send_response(204)
@@ -60,6 +139,8 @@ def announce():
     # The companion shares the game pod's network namespace. Never occupy a player slot.
     url = os.environ["LOBBY_URL"]
     headers = {"Authorization": "Bearer " + os.environ["ANNOUNCE_TOKEN"]}
+    if revision := os.environ.get("GAME_REVISION"):
+        headers["X-Game-Revision"] = revision
     while True:
         try:
             with open("/proc/net/tcp") as table:
@@ -78,7 +159,10 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["announce"]:
         announce()
     else:
+        import accounts
+        accounts.setup()
         registry = json.loads(os.environ["REGISTRY"])
         if not registry or any(len(server["token"]) < 32 for server in registry):
             raise ValueError("Configure a strong token per server")
+        Thread(target=check_releases, daemon=True).start()
         ThreadingHTTPServer(("0.0.0.0", 8080), Directory).serve_forever()

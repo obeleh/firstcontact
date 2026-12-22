@@ -1,0 +1,58 @@
+:root{color-scheme:dark;--base:#101917;--line:#36453f;--white:#f6f5e8;--accent:#ffad5c;--muted:#aec0b6;--mono:ui-monospace,Menlo,Consolas,monospace}
+*{box-sizing:border-box}
+body{margin:0;background:var(--base);color:var(--white);font:16px/1.5 system-ui,sans-serif}
+.wrap{width:min(1060px,90%);margin:auto}
+header{background:#32443e url('/web/range.svg') center/cover no-repeat;padding:clamp(28px,4vw,60px) 0}
+.identity,.population,.build,footer h3{font: bold 12px/1.6 var(--mono);letter-spacing:.11em;text-transform:uppercase}
+.identity,.population,.toolbar,.address,.button,#refresh{display:flex;align-items:center;gap:12px}
+h1,h2,h3,p{margin:0}
+.mark{width:24px;height:20px;transform:skew(-22deg);background:repeating-linear-gradient(90deg,var(--accent) 0 5px,transparent 5px 8px);margin-left:4px}
+h1{font:1000 clamp(58px,8vw,114px)/.83 'Arial Black',Arial,sans-serif;text-transform:uppercase;letter-spacing:-.055em;margin:22px 0 0 -0.035em}
+.toolbar,.address,.button{justify-content:space-between}
+.toolbar{margin:32px 0 4px}
+h2{font-size:clamp(23px,3vw,32px);letter-spacing:-.04em}
+#status,.note,footer,.build,code,label{color:var(--muted)}
+#status,.note,label{font-size:14px}
+button,.button,select{font:600 15px system-ui;color:inherit;cursor:pointer;background:transparent;border:1px solid var(--line);border-radius:5px;padding:10px 15px;min-height:44px}
+button:hover,select:hover{border-color:var(--accent)}
+:focus-visible{outline:3px solid #fff;outline-offset:3px}
+#refresh span{font:24px/20px Arial;color:var(--accent)}
+button:disabled{opacity:.6;cursor:progress}
+article{margin:20px 0;background:#192623;border:1px solid var(--line);border-radius:8px;display:grid;grid-template-columns:1.55fr 1fr}
+.info,.download{padding:clamp(20px,3vw,36px);min-width:0}
+.info{align-self:center}
+.population{color:#a7e4b7}
+.population.full{color:var(--accent)}
+.population:before{content:'';background:currentColor;width:8px;height:8px;border-radius:50%;box-shadow:0 0 0 4px #ffffff0a}
+h3{font-size:clamp(23px,3vw,32px);letter-spacing:-.04em;margin:8px 0;overflow-wrap:anywhere}
+code,kbd{font:14px/1.6 var(--mono);overflow-wrap:anywhere}
+.address{flex-wrap:wrap;justify-content:start;gap:4px 14px}
+.copy{border:0;color:var(--accent);font-size:13px;padding:4px 0;text-decoration:underline;text-underline-offset:4px}
+.build{margin-top:16px;letter-spacing:.05em}
+.download{border-left:1px solid var(--line)}
+select,.button{width:100%;color:var(--white);background:var(--base);margin-top:7px}
+.button{background:var(--accent);color:#15201b;text-decoration:none;border:none;margin-top:12px;font-size:16px}
+.button:hover{background:#ffc789}
+.button span{font:24px/1 Arial}
+.button[aria-disabled=true]{background:var(--line);color:#c3d2c8;cursor:default}
+.note{margin-top:10px}
+footer{border-top:1px solid var(--line);padding:16px 0 60px;margin-top:32px;font-size:15px}
+footer h3,kbd{color:var(--white)}
+footer p{max-width:76ch}
+kbd{border:1px solid var(--line);padding:2px 6px;border-radius:4px}
+summary{cursor:pointer;color:var(--accent);margin-top:16px}
+details p{margin:12px 0 4px}
+@media(max-width:760px){article{grid-template-columns:1fr}.download{border:0;border-top:1px solid var(--line)}.toolbar{margin-top:22px}#refresh{padding:8px;gap:5px}header{background-position:59% center}}
+#account,.account-actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+#account{padding:18px 0;border-bottom:1px solid var(--line);justify-content:space-between}
+#who,#instructions{font-size:15px;color:var(--muted);overflow-wrap:anywhere}
+#signup,#switch,#message{color:var(--accent)}
+dialog{background:#192623;border:1px solid var(--line);border-radius:8px;color:var(--white);width:min(440px,94%);padding:clamp(18px,4vw,32px)}
+dialog::backdrop{background:#06100dda}
+dialog h2{padding-right:36px;margin-bottom:12px;line-height:1.2}
+#credentials label:not([hidden]),input{display:block;width:100%;margin-top:16px}
+input{border:1px solid var(--line);border-radius:5px;margin-top:6px;padding:12px;font:16px system-ui;background:var(--base);color:var(--white)}
+#credentials button{margin-top:20px;background:var(--accent);color:var(--base);width:100%}
+#close{position:absolute;top:8px;right:10px;font-size:24px;border:0}
+#switch{border:0;padding:6px 0;text-decoration:underline;text-underline-offset:4px}
+#message:not(:empty){margin:14px 0}

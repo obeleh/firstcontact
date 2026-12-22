@@ -3,7 +3,7 @@ kind: Deployment
 metadata: {name: lobby, namespace: firstcontact}
 spec:
   replicas: 1
-  strategy: {type: Recreate}
+  strategy: {type: RollingUpdate, rollingUpdate: {maxUnavailable: 0, maxSurge: 1}}
   selector:
     matchLabels: {app: lobby}
   template:
@@ -11,6 +11,12 @@ spec:
       labels: {app: lobby}
     spec:
       automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 5
+      volumes:
+        - name: postgres-ca
+          secret:
+            secretName: accounts-client
+            items: [{key: ca.crt, path: ca.crt}]
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
@@ -18,7 +24,23 @@ spec:
       containers:
         - name: lobby
           image: ghcr.io/obeleh/firstcontact-lobby:LOBBY_TAG
+          volumeMounts:
+            - {name: postgres-ca, mountPath: /etc/firstcontact, readOnly: true}
           env:
+            - {name: PGHOST, value: accounts-rw.firstcontact-db.svc}
+            - {name: PGDATABASE, value: firstcontact}
+            - {name: PGUSER, value: firstcontact}
+            - {name: PGSSLMODE, value: verify-full}
+            - {name: PGSSLROOTCERT, value: /etc/firstcontact/ca.crt}
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef: {name: accounts-client, key: PGPASSWORD}
+            - name: SIGNUP_EMAIL_FROM
+              valueFrom:
+                secretKeyRef: {name: firstcontact-smtp, key: SIGNUP_EMAIL_FROM}
+            - name: SIGNUP_SMTP_URL
+              valueFrom:
+                secretKeyRef: {name: firstcontact-smtp, key: SIGNUP_SMTP_URL}
             - name: REGISTRY
               valueFrom:
                 secretKeyRef: {name: server-registry, key: registry}
@@ -27,7 +49,7 @@ spec:
             readOnlyRootFilesystem: true
             capabilities: {drop: ["ALL"]}
           resources:
-            limits: {cpu: 250m, memory: 96Mi}
+            limits: {cpu: 1, memory: 384Mi}
           readinessProbe:
             httpGet: {path: /v1/servers, port: 8080}
 ---
