@@ -32,7 +32,26 @@ async function accountRequest(path, body, signal) {
   return data;
 }
 
+const feedbackCode = document.querySelector('#feedback-code');
+const feedbackStatus = document.querySelector('#feedback-status');
+feedbackCode.onclick = async () => {
+  const version = sessionVersion;
+  feedbackCode.disabled = true;
+  feedbackStatus.hidden = false;
+  feedbackStatus.textContent = 'Requesting a one-time code…';
+  try {
+    const {code} = await accountRequest('feedback-code', {});
+    if (version === sessionVersion) feedbackStatus.textContent =
+      'In-game feedback code  ' + code + '  ·  Valid once for 10 minutes. Press F8 in the game to capture a screenshot. Reports are public.';
+  } catch (error) {
+    if (version === sessionVersion) feedbackStatus.textContent = error.message;
+  } finally { feedbackCode.disabled = false; }
+};
+
 function showSession(address, name) {
+  feedbackCode.hidden = !address;
+  feedbackStatus.hidden = true;
+  feedbackStatus.textContent = '';
   playerName = name || '';
   profile.hidden = !address;
   profile.textContent = playerName ? 'Edit nickname' : 'Choose nickname';

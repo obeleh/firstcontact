@@ -29,6 +29,7 @@ fn reserved(k: KeyCode) -> bool {
         KeyCode::F1
             | KeyCode::F2
             | KeyCode::F3
+            | KeyCode::F8
             | KeyCode::Escape
             | KeyCode::Enter
             | KeyCode::NumpadEnter

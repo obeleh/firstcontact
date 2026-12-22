@@ -85,7 +85,7 @@ class Directory(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        if self.path == "/v1/me":
+        if self.path == "/v1/me" or self.path.startswith("/feedback/"):
             return accounts.handle(self)
         path = self.path.partition("?")[0]
         if path in FILES:
@@ -111,7 +111,7 @@ class Directory(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_POST(self):
-        if self.path in ("/v1/signup", "/v1/login", "/v1/verify", "/v1/logout", "/v1/nickname", "/v1/join"):
+        if self.path in ("/v1/feedback", "/v1/feedback-code", "/v1/signup", "/v1/login", "/v1/verify", "/v1/logout", "/v1/nickname", "/v1/join"):
             return accounts.handle(self, registry)
         if self.path != "/v1/announce":
             return self.send_error(404)

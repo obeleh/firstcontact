@@ -1,6 +1,6 @@
 [package]
 name = "first-contact"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 
 [[bin]]
@@ -14,7 +14,7 @@ test = false
 
 [features]
 default = ["client"]
-client = ["bevy/default", "bevy/jpeg", "avian3d/default"]
+client = ["dep:image", "dep:ab_glyph", "dep:base64", "bevy/default", "bevy/jpeg", "avian3d/default"]
 
 [dependencies]
 bevy = { version = "=0.18.0", default-features = false, features = ["std", "serialize"] }
@@ -25,3 +25,6 @@ postcard = { version = "1", default-features = false, features = ["use-std"] }
 getrandom = "0.3"
 hmac = "0.12.1"
 sha2 = "0.10.9"
+image = { version = "0.25", default-features = false, features = ["jpeg"], optional = true }
+ab_glyph = { version = "0.2", optional = true }
+base64 = { version = "0.22", optional = true }

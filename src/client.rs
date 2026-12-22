@@ -1,3 +1,5 @@
+#[path = "feedback.rs"]
+mod feedback;
 #[path = "ammo_hud.rs"]
 mod ammo_hud;
 #[path = "hud_style.rs"]
@@ -51,6 +53,7 @@ impl Stance {
 }
 #[derive(Resource, Default)]
 struct Controls {
+    feedback: bool,
     draft: Option<String>,
     throttle: net::chat::Throttle,
     waiting: bool,
@@ -308,6 +311,8 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
         .insert_resource(world)
         .insert_resource(player)
         .init_resource::<Controls>()
+        .init_resource::<feedback::Editor>()
+        .add_systems(Update, feedback::draw)
         .init_resource::<muzzle_flash::MuzzleFlashes>()
         .init_resource::<night_vision::NightVision>()
         .init_resource::<settings::Settings>()
@@ -346,7 +351,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
         )
         .add_systems(
             PreUpdate,
-            (browser::browse, input, scene::scenery)
+            (feedback::edit, browser::browse, input, scene::scenery)
                 .chain()
                 .after(bevy::input::InputSystems)
                 .after(bevy::ui::UiSystems::Focus),
@@ -455,6 +460,11 @@ fn input(
     mut nvg: ResMut<night_vision::NightVision>,
 ) {
     use KeyCode::*;
+    if c.feedback {
+        keyboard.clear();
+        p.jog = false;
+        return;
+    }
     if !prefs.open && !browser.open && c.draft.is_none() && window.focused && keys.just_pressed(F3)
     {
         detail.cycle();
@@ -1139,7 +1149,7 @@ fn display(
         )
     } else {
         format!(
-            "Click to enter {:?}   F1 Settings   F2 Server browser",
+            "Click to enter {:?}   F1 Settings   F2 Server browser   F8 Feedback",
             map.3
         )
     };

@@ -2527,12 +2527,15 @@ checksum = "4bdf85a5bc8b49a7a104626cda0d7687a65acf630529b5486b88f92a0d1160c1"
 
 [[package]]
 name = "first-contact"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
+ "ab_glyph",
  "avian3d",
+ "base64",
  "bevy",
  "getrandom 0.3.4",
  "hmac",
+ "image",
  "postcard",
  "serde",
  "serde_json",

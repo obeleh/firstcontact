@@ -1,4 +1,7 @@
 """Integration check against an isolated PostgreSQL instance. Never opens SMTP."""
+import base64
+import io
+from PIL import Image
 import http.client
 import json
 import os
@@ -53,6 +56,40 @@ class Accounts(unittest.TestCase):
             self.assertEqual(call("verify", verify)[0], 400)
             session = cookie.split(";")[0]
             self.assertEqual(call("me", cookie=session)[1]["email"], address)
+            self.assertEqual(call("feedback-code", {})[0], 401)
+            with patch.dict(os.environ, FC_GITHUB_ISSUES_TOKEN=""):
+                self.assertEqual(call("feedback-code", {}, session)[0], 503)
+            with patch.dict(os.environ, FC_GITHUB_ISSUES_TOKEN="test-only"), \
+                    patch("feedback.HTTPSConnection") as github:
+                code = call("feedback-code", {}, session)[1]["code"]
+                self.assertEqual(call("feedback-code", {}, session, "https://invalid.example")[0], 403)
+                image = io.BytesIO()
+                Image.new("RGB", (240, 150)).save(image, "JPEG")
+                data = dict(code=code, map="Range", version="0.3.0", note="Fix @example wall",
+                            jpeg=base64.b64encode(image.getvalue()).decode())
+                expired = call("feedback-code", {}, session)[1]["code"]
+                with accounts.db() as conn:
+                    conn.execute("UPDATE feedback_codes SET expires=now() WHERE digest=%s", (accounts.digest(expired),))
+                self.assertEqual(call("feedback", dict(data, code=expired))[0], 403)
+                github.assert_not_called()
+                response = github.return_value.getresponse.return_value
+                response.status = 201
+                response.read.return_value = b'{"number":42}'
+                self.assertEqual(call("feedback", data)[:2], (201, {"number": 42}))
+                self.assertEqual(call("feedback", data)[0], 403)
+                github.return_value.request.assert_called_once()
+                method, endpoint, payload, _ = github.return_value.request.call_args.args
+                self.assertEqual((method, endpoint), ("POST", "/repos/obeleh/firstcontact/issues"))
+                self.assertNotIn(address, payload)
+                self.assertNotIn(code, payload)
+                self.assertNotIn("@example", payload)
+                path = json.loads(payload)["body"].split(accounts.ORIGIN)[1].rstrip(")")
+                conn = http.client.HTTPConnection(*server.server_address, timeout=5)
+                conn.request("GET", path)
+                result = conn.getresponse()
+                self.assertEqual(result.status, 200)
+                self.assertEqual(Image.open(io.BytesIO(result.read())).size, (240, 150))
+                conn.close()
             nickname = "Test_" + secrets.token_hex(4)
             self.assertEqual(call("nickname", {"nickname": nickname})[0], 401)
             self.assertEqual(call("nickname", {"nickname": "P123"}, session)[0], 400)

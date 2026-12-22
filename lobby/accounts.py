@@ -13,6 +13,7 @@ from http.cookies import SimpleCookie, CookieError
 from threading import BoundedSemaphore, Thread
 from urllib.parse import unquote, urlsplit
 
+import feedback
 import psycopg
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError
@@ -31,6 +32,7 @@ def db():
 
 def setup():
     with db() as conn:
+        conn.execute(feedback.SCHEMA)
         conn.execute("""
             CREATE TABLE IF NOT EXISTS players(
                 email text PRIMARY KEY, password_hash text NOT NULL,
@@ -102,6 +104,10 @@ def handle(request, registry=()):
     if not workers.acquire(blocking=False):
         return respond(request, 429, {"error": "Please try again later."})
     try:
+        if request.path == "/v1/feedback":
+            return feedback.submit(request, db, respond, ORIGIN)
+        if match := re.fullmatch(r"/feedback/([0-9a-f]{32})[.]jpg", request.path):
+            return feedback.serve(request, db, match[1])
         route(request, registry)
     except (ValueError, KeyError, TypeError, CookieError, RecursionError):
         respond(request, 400, {"error": "Check your email address and form fields."})
@@ -137,7 +143,7 @@ def route(request, registry):
     data = json.loads(request.rfile.read(length))
     if not isinstance(data, dict) or not all(isinstance(v, str) for v in data.values()):
         raise ValueError
-    if path in ("/v1/nickname", "/v1/join"):
+    if path in ("/v1/nickname", "/v1/join", "/v1/feedback-code"):
         with db() as conn:
             row = conn.execute("""
                 SELECT email,nickname FROM sessions JOIN players USING(email)
@@ -146,6 +152,12 @@ def route(request, registry):
             if not row:
                 return respond(request, 401, {"error": "Sign in again to continue."})
             email, name = row
+            if path == "/v1/feedback-code":
+                if not os.getenv(feedback.TOKEN):
+                    return respond(request, 503, {"error": "Feedback posting is disabled."})
+                if not allowed(conn, "feedback:"+email, 5, 3600):
+                    return respond(request, 429, {"error": "Five codes per hour. Try later."})
+                return respond(request, 200, {"code": feedback.issue_code(conn)})
             if path == "/v1/nickname":
                 name = data["nickname"].strip()
                 if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{2,19}", name) or re.fullmatch(r"[Pp][0-9]+", name):

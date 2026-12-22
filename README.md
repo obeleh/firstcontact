@@ -117,3 +117,13 @@ The report matches fresh client updates by peer, server tick and input acknowled
 Install the required hooks with `python3 scripts/fc_version.py install`. Stage changes and run `git fc-commit "fix(net): describe the change"` to bump and commit automatically. See [CLAUDE.md](CLAUDE.md).
 
 Both desktop and headless binaries report the compiled Cargo package version with `first-contact --version`. The client window title includes it too. For a hosted game, set `FC_VERSION_FILE` to the same shared file in the server and announcement containers. The server writes its version on startup. The companion reads it for each heartbeat and supplies `X-Game-Version`. The lobby displays the version beside the build ID and keeps using the full revision to select compatible downloads. Older servers show only the build ID.
+
+## In-game feedback
+
+Press **F8** while playing to capture just the game window. Drag in either direction to crop, right-click to reset the crop and type a note of up to 240 characters. **Enter** shows the cropped image with a caption attached underneath. Check for private details, including chat and player names. **Esc** returns to editing or discards the draft. The match continues during editing.
+
+- **F6** on the review screen saves a JPEG to `Pictures/First Contact` under your home folder, without uploading.
+- To publish, sign in at https://firstcontact.kubemaster.com/ and select **Feedback code**. Type the 12 characters in the review screen and press **Ctrl+Enter**. Codes are single-use, valid for 10 minutes and limited to five per hour per account.
+- The report creates a **public** GitHub issue in `obeleh/firstcontact` with the note, map, game version and cropped screenshot. The original screenshot stays in memory. The public image is served by the lobby. If submission times out, check the issue list before retrying.
+
+Only the lobby receives `FC_GITHUB_ISSUES_TOKEN`, from key `token` in the optional Kubernetes Secret `firstcontact-feedback`. Restrict it to this repository with Issues read/write. Removing the variable disables posting. The lobby stores re-encoded JPEGs in PostgreSQL with a 512 MiB storage threshold. Closing a GitHub issue does not delete its linked image.

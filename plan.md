@@ -218,3 +218,7 @@ DONE locally. Install with `python3 scripts/fc_version.py install`, then use `gi
 ## #66 Compiled game version
 
 DONE locally. Desktop and headless `first-contact --version` reported 0.2.0. Verified the server's version file through an authenticated local heartbeat and Chrome server card at 390 and 1280 px. All three lobby tests passed with isolated PostgreSQL. Release TODO. Roll out the new lobby, announcement companion and game server with the shared version volume.
+
+## #68 In-game feedback
+
+Local editor DONE. Verified an F8 capture, crop and caption preview in the Metal client with synthetic controls. The PostgreSQL-backed lobby tests cover sign-in, expiry, one-time codes, issue construction and JPEG retrieval with GitHub mocked. No real player feedback is sent by tests.

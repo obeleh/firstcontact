@@ -211,7 +211,7 @@ pub(super) fn browse(
     link: Option<Res<net::Client>>,
 ) {
     use KeyCode::*;
-    if prefs.open {
+    if prefs.open || c.feedback {
         return;
     }
     if keys.just_pressed(F2) && !b.open && c.draft.is_none() {

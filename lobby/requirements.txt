@@ -10,6 +10,8 @@ email-validator==2.4.0
     # via -r lobby/requirements.in
 idna==3.22
     # via email-validator
+pillow==12.3.0
+    # via -r lobby/requirements.in
 psycopg==3.3.10
     # via -r lobby/requirements.in
 psycopg-binary==3.3.10 ; implementation_name != 'pypy'
