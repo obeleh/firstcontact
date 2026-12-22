@@ -626,7 +626,7 @@ fn line_of_sight(map: &Range, from: Vec3, opp: &Player) -> bool {
             return true;
         }
         let dir = d / dist;
-        if map.ray(from, dir, dist * 0.995).is_none() {
+        if map.ray(from, dir, dist * 0.995).is_none() && !map.sight_blocked_by_camo_net(from, to) {
             return true;
         }
     }

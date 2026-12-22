@@ -373,6 +373,53 @@ impl Range {
         }
         hit
     }
+    /// Camouflage nets break visual sightlines beyond 8 m without stopping
+    /// bullets or blocking player movement (Issue #20).
+    pub fn sight_blocked_by_camo_net(&self, from: Vec3, to: Vec3) -> bool {
+        let delta = to - from;
+        let dist = delta.length();
+        if dist <= 8.0 {
+            return false;
+        }
+        let dir = delta / dist;
+        for (name, pose) in &self.1 {
+            if *name != "camo_net" {
+                continue;
+            }
+            let inv_rot = pose.rotation.inverse();
+            let half = Vec3::new(2.2, 1.15, 2.2) * pose.scale.abs().max(Vec3::splat(0.25));
+            let center = pose.translation + pose.rotation * Vec3::new(0., half.y, 0.);
+            let local_origin = inv_rot * (from - center);
+            let local_dir = inv_rot * dir;
+            let mut tmin = 0.0f32;
+            let mut tmax = dist;
+            let mut hit = true;
+            for axis in 0..3 {
+                let o = local_origin[axis];
+                let d = local_dir[axis];
+                let h = half[axis];
+                if d.abs() < 1e-6 {
+                    if o.abs() > h {
+                        hit = false;
+                        break;
+                    }
+                } else {
+                    let t1 = (-h - o) / d;
+                    let t2 = (h - o) / d;
+                    tmin = tmin.max(t1.min(t2));
+                    tmax = tmax.min(t1.max(t2));
+                    if tmin > tmax {
+                        hit = false;
+                        break;
+                    }
+                }
+            }
+            if hit {
+                return true;
+            }
+        }
+        false
+    }
     #[allow(dead_code)]
     pub fn surface_height(&self, x: f32, z: f32) -> Option<f32> {
         self.ray(
@@ -1241,6 +1288,32 @@ mod tests {
         // Solid wall between blast (z = -1) and target (z = -4) blocks blast damage completely.
         let blocked_dmg = grenade_blast_damage(&map, vec3(0., 0.5, -1.0), vec3(0., 0., -4.0), 1.75);
         assert_eq!(blocked_dmg, 0, "solid cover should block 40mm splash damage");
+    }
+    #[test]
+    fn camo_net_conceals_at_range_allows_close_sight_and_never_blocks_bullets_or_movement() {
+        let mut map = Range::layout();
+        map.1.push(("camo_net", Transform::from_xyz(0., 0., -6.)));
+
+        // Distant sightline (> 8 m) across the camo net is concealed.
+        assert!(map.sight_blocked_by_camo_net(vec3(0., 1.5, 0.), vec3(0., 1.5, -12.)));
+        // Close sightline (<= 8 m) can see through the mesh gaps.
+        assert!(!map.sight_blocked_by_camo_net(vec3(0., 1.5, -3.), vec3(0., 1.5, -9.)));
+        // Bullets pass cleanly through the camo net at z = -6 and strike the 10 m target board behind it.
+        let hit = map
+            .ray(vec3(0., 1.5, 0.), Vec3::NEG_Z, 12.)
+            .expect("bullet should pass through camo net to hit board behind it");
+        assert_eq!(hit.name, "board");
+        assert!(hit.point.z < -9.5);
+        // Player can walk straight under/through the camo net.
+        let mut p = Player {
+            feet: vec3(0., 0., -3.),
+            jog: true,
+            ..default()
+        };
+        for _ in 0..120 {
+            p.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
+        }
+        assert!(p.feet.z < -8.0, "player should move freely under camo net: {:?}", p.feet);
     }
     #[test]
     fn calibration_and_edges() {

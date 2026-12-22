@@ -464,6 +464,7 @@ fn intern_scenery(name: &str) -> Option<&'static str> {
         "shrub" => "shrub",
         "grass" => "grass",
         "rock" => "rock",
+        "camo_net" => "camo_net",
         _ => return None,
     })
 }

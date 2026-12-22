@@ -631,6 +631,25 @@ fn spawn_map(
             });
         }
     }
+    let camo_net_assets = map.1.iter().any(|(n, _)| *n == "camo_net").then(|| {
+        let net_mesh = meshes.add(build_camo_net_mesh());
+        let net_mat = materials.add(StandardMaterial {
+            base_color: color(0x4b5836),
+            perceptual_roughness: 0.92,
+            alpha_mode: AlphaMode::Blend,
+            cull_mode: None,
+            double_sided: false,
+            ..default()
+        });
+        let pole_mesh = meshes.add(Cylinder::new(0.035, 2.3));
+        let pole_mat = materials.add(StandardMaterial {
+            base_color: color(0x3f4338),
+            perceptual_roughness: 0.78,
+            metallic: 0.25,
+            ..default()
+        });
+        (net_mesh, net_mat, pole_mesh, pole_mat)
+    });
     let mut tiles = std::collections::HashMap::new();
     let mut part = |mesh: &Handle<Mesh>, pose: Transform, rgb: u32| {
         let mat = palette.entry(rgb).or_insert_with(|| {
@@ -659,6 +678,27 @@ fn spawn_map(
     let grass = assets.load(GltfAssetLabel::Scene(0).from_asset(crate::map_art::path("grass.glb")));
     let rock = assets.load(GltfAssetLabel::Scene(0).from_asset(crate::map_art::path("rock.glb")));
     for (name, pose) in &map.1 {
+        if *name == "camo_net" {
+            if let Some((net_mesh, net_mat, pole_mesh, pole_mat)) = &camo_net_assets {
+                commands
+                    .spawn((*pose, Visibility::default(), Concealment::Plants))
+                    .with_children(|net| {
+                        net.spawn((
+                            Mesh3d(net_mesh.clone()),
+                            MeshMaterial3d(net_mat.clone()),
+                            Transform::from_xyz(0., 2.25, 0.),
+                        ));
+                        for (px, pz) in [(-2.1, -2.1), (2.1, -2.1), (-2.1, 2.1), (2.1, 2.1)] {
+                            net.spawn((
+                                Mesh3d(pole_mesh.clone()),
+                                MeshMaterial3d(pole_mat.clone()),
+                                Transform::from_xyz(px, 1.15, pz),
+                            ));
+                        }
+                    });
+            }
+            continue;
+        }
         let asset = match *name {
             "fir" if pose.translation.z < -108. => &distant,
             "fir" => &fir,
@@ -1483,6 +1523,57 @@ fn wall_weathering(p: Vec3) -> [f32; 4] {
         shade * (1.09 - 0.16 * patch),
         1.,
     ]
+}
+
+/// Sagged 4.4 m x 4.4 m woodland camouflage net canopy with per-vertex
+/// disruptive camo pattern and semi-open mesh alpha (Issue #20).
+fn build_camo_net_mesh() -> Mesh {
+    use bevy::asset::RenderAssetUsages;
+    use bevy::mesh::{Indices, PrimitiveTopology};
+    let n = 6usize;
+    let half = 2.2f32;
+    let mut positions = Vec::with_capacity((n + 1) * (n + 1));
+    let mut normals = Vec::with_capacity((n + 1) * (n + 1));
+    let mut uvs = Vec::with_capacity((n + 1) * (n + 1));
+    let mut colors = Vec::with_capacity((n + 1) * (n + 1));
+    for iz in 0..=n {
+        let vz = iz as f32 / n as f32;
+        let z = -half + vz * (2.0 * half);
+        for ix in 0..=n {
+            let ux = ix as f32 / n as f32;
+            let x = -half + ux * (2.0 * half);
+            // Natural catenary sag away from the four corner poles.
+            let sag = -0.32 * (ux * std::f32::consts::PI).sin() * (vz * std::f32::consts::PI).sin();
+            positions.push([x, sag, z]);
+            normals.push([0., 1., 0.]);
+            uvs.push([ux * 3., vz * 3.]);
+            let patch = ((ix * 7 + iz * 13) % 4) as u8;
+            let col = match patch {
+                0 => [0.24, 0.30, 0.16, 0.84], // dark woodland green
+                1 => [0.34, 0.38, 0.21, 0.78], // olive drab
+                2 => [0.38, 0.32, 0.20, 0.82], // dry bark brown
+                _ => [0.46, 0.43, 0.28, 0.74], // khaki/tan mesh gap
+            };
+            colors.push(col);
+        }
+    }
+    let mut indices = Vec::with_capacity(n * n * 6);
+    for iz in 0..n {
+        for ix in 0..n {
+            let a = (iz * (n + 1) + ix) as u32;
+            let b = a + 1;
+            let c = a + (n + 1) as u32;
+            let d = c + 1;
+            indices.extend_from_slice(&[a, c, b, b, c, d]);
+        }
+    }
+    let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
+    mesh.insert_indices(Indices::U32(indices));
+    mesh
 }
 
 #[test]
