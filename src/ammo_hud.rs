@@ -109,7 +109,7 @@ impl AmmoPresentation {
         };
 
         let capacity_text = match readout.reserve {
-            Some(reserve) => format!("/ {}  ·  {reserve}", readout.capacity),
+            Some(reserve) => format!("/ {}  |  {reserve}", readout.capacity),
             None => format!("/ {}", readout.capacity),
         };
 
@@ -120,10 +120,10 @@ impl AmmoPresentation {
                 if readout.reserve == Some(0) {
                     "NO AMMO".to_owned()
                 } else {
-                    format!("EMPTY  ·  {reload_key}")
+                    format!("EMPTY  /  {reload_key}")
                 }
             }
-            AmmoTone::Low => format!("LOW  ·  {fire_mode}"),
+            AmmoTone::Low => format!("LOW  /  {fire_mode}"),
             AmmoTone::Normal => fire_mode.to_owned(),
         };
 
@@ -366,7 +366,7 @@ mod tests {
         let low = AmmoPresentation::from_state(p.ammo_readout(), true, 0., "R");
         assert_eq!(low.tone, AmmoTone::Low);
         assert_eq!(low.count_text, "05");
-        assert_eq!(low.status_text, "LOW  ·  SEMI");
+        assert_eq!(low.status_text, "LOW  /  SEMI");
         assert!((low.bar_fraction - 0.25).abs() < 1e-5);
 
         // Fire remaining rounds until empty.
@@ -377,7 +377,7 @@ mod tests {
         let empty = AmmoPresentation::from_state(p.ammo_readout(), false, 0., "G");
         assert_eq!(empty.tone, AmmoTone::Empty);
         assert_eq!(empty.count_text, "00");
-        assert_eq!(empty.status_text, "EMPTY  ·  G");
+        assert_eq!(empty.status_text, "EMPTY  /  G");
         assert_eq!(empty.bar_fraction, 0.);
 
         // Begin reload and verify reloading state + progress bar.
@@ -411,7 +411,7 @@ mod tests {
         );
         assert_eq!(sniper.tone, AmmoTone::Normal);
         assert_eq!(sniper.count_text, "5");
-        assert_eq!(sniper.capacity_text, "/ 5  ·  25");
+        assert_eq!(sniper.capacity_text, "/ 5  |  25");
 
         // Single-shot launcher: 1/1 is normal, not low.
         let launcher_loaded = AmmoPresentation::from_state(
@@ -503,7 +503,7 @@ mod tests {
         app.update();
         assert_eq!(
             read_ui(app.world_mut()),
-            ("04".into(), 30., "LOW  ·  SEMI".into(), percent(20.))
+            ("04".into(), 30., "LOW  /  SEMI".into(), percent(20.))
         );
 
         // Empty.
@@ -511,7 +511,7 @@ mod tests {
         app.update();
         assert_eq!(
             read_ui(app.world_mut()),
-            ("00".into(), 30., "EMPTY  ·  R".into(), percent(0.))
+            ("00".into(), 30., "EMPTY  /  R".into(), percent(0.))
         );
 
         // Reloading halfway.

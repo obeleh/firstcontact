@@ -237,10 +237,10 @@ pub fn setup(
             bevy::camera::Exposure { ev100: 13.25 },
             Transform::default(),
             DistanceFog {
-                color: color(0xc3ced0),
+                color: color(0xc7d2d7),
                 falloff: FogFalloff::Linear {
-                    start: 20.,
-                    end: 430.,
+                    start: 55.,
+                    end: 380.,
                 },
                 ..default()
             },
@@ -254,8 +254,8 @@ pub fn setup(
         });
     commands.spawn((
         bevy::light::CascadeShadowConfigBuilder {
-            maximum_distance: 75.,
-            num_cascades: 3,
+            maximum_distance: 125.,
+            num_cascades: 4,
             ..default()
         }
         .build(),
@@ -453,6 +453,9 @@ pub fn scenery(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     assets: Res<AssetServer>,
+    mut fog: Query<&mut DistanceFog, With<Camera3d>>,
+    mut sun: Query<(&mut DirectionalLight, &mut Transform)>,
+    mut ambient: ResMut<GlobalAmbientLight>,
 ) {
     for (entity, level) in &current {
         if level.0 == map.3 && level.1 == map.4 {
@@ -460,6 +463,26 @@ pub fn scenery(
         }
         commands.entity(entity).despawn();
     }
+    // Apply per-map environment lighting/fog when specified; restore defaults otherwise.
+    let env = map.5.environment.as_ref();
+    for mut f in &mut fog {
+        f.color = color(env.and_then(|e| e.fog_color).unwrap_or(0xc7d2d7));
+        f.falloff = FogFalloff::Linear {
+            start: env.and_then(|e| e.fog_start).unwrap_or(55.),
+            end: env.and_then(|e| e.fog_end).unwrap_or(380.),
+        };
+    }
+    for (mut light, mut tf) in &mut sun {
+        light.illuminance = env.and_then(|e| e.sun_illuminance).unwrap_or(76500.);
+        let dir = env
+            .and_then(|e| e.sun_direction)
+            .map(Vec3::from_array)
+            .unwrap_or(vec3(8., 6., 3.));
+        *tf = Transform::from_translation(dir).looking_at(Vec3::ZERO, Vec3::Y);
+    }
+    ambient.brightness = env
+        .and_then(|e| e.ambient_brightness)
+        .unwrap_or(night_vision::NORMAL_AMBIENT_BRIGHTNESS);
     commands
         .spawn((
             Scenery(map.3, map.4),
@@ -555,6 +578,33 @@ fn spawn_map(
         );
     }
     let textured: std::collections::HashSet<_> = palette.keys().copied().collect();
+    let mut fallback_palette: std::collections::HashMap<(&'static str, u32), Handle<StandardMaterial>> =
+        std::collections::HashMap::new();
+    if map.3 != Level::Range {
+        for s in &map.0 {
+            if s.name == "trunk" || s.collision_only || textured.contains(&s.color) {
+                continue;
+            }
+            fallback_palette.entry((s.name, s.color)).or_insert_with(|| {
+                let (tex_path, _period, roughness) = fallback_surface(s.name);
+                let texture = load_repeating_texture(assets, tex_path);
+                materials.add(StandardMaterial {
+                    base_color_texture: Some(texture),
+                    base_color: soft_surface_tint(s.color),
+                    perceptual_roughness: roughness,
+                    metallic: if matches!(
+                        s.name,
+                        "metal" | "rail" | "rail support" | "moving plate"
+                    ) {
+                        0.45
+                    } else {
+                        0.
+                    },
+                    ..default()
+                })
+            });
+        }
+    }
     let mut tiles = std::collections::HashMap::new();
     let mut part = |mesh: &Handle<Mesh>, pose: Transform, rgb: u32| {
         let mat = palette.entry(rgb).or_insert_with(|| {
@@ -596,10 +646,45 @@ fn spawn_map(
             plant.insert(Concealment::Plants);
         }
     }
+    if map.3 != Level::Range && map.3 != Level::Embassy {
+        // Merge static fallback-textured solids by semantic surface type into one
+        // batched mesh per material (~6-10 draw calls instead of thousands).
+        let mut buckets: std::collections::BTreeMap<&'static str, Vec<&crate::sim::Solid>> =
+            std::collections::BTreeMap::new();
+        for s in &map.0 {
+            if s.name == "trunk" || s.collision_only || s.name == "moving plate" || s.name == "board"
+            {
+                continue;
+            }
+            buckets.entry(s.name).or_default().push(s);
+        }
+        for (name, group) in buckets {
+            let (tex_path, period, roughness) = fallback_surface(name);
+            let mesh = meshes.add(build_batched_surface_mesh(&group, period));
+            let mat = materials.add(StandardMaterial {
+                base_color: Color::WHITE,
+                base_color_texture: Some(load_repeating_texture(assets, tex_path)),
+                perceptual_roughness: roughness,
+                metallic: if matches!(name, "metal" | "rail" | "rail support" | "moving plate") {
+                    0.45
+                } else {
+                    0.
+                },
+                ..default()
+            });
+            commands.spawn((
+                Mesh3d(mesh),
+                MeshMaterial3d(mat),
+                Transform::default(),
+            ));
+        }
+        spawn_map_visuals(commands, meshes, materials, assets, &map.5);
+        return;
+    }
     // Bound generated geometry even for densely overlapping downloaded walls.
     let mut mesh_budget = 1_200_000;
     for (index, s) in map.0.iter().enumerate() {
-        if s.name == "trunk" {
+        if s.name == "trunk" || s.collision_only {
             continue;
         }
         let clipped;
@@ -608,7 +693,7 @@ fn spawn_map(
                 0x8f4a35 | 0x5e3523 => 1.8,
                 0x2b2d2a => 6.,
                 0xbfa987 | 0xa99a7b => 3.,
-                _ => 2.5,
+                _ => fallback_surface(s.name).1,
             };
             if mesh_budget > 0
                 && let Some(mesh) = trim_shared_faces(s, &map.0[..index], period)
@@ -619,17 +704,28 @@ fn spawn_map(
                 }
                 clipped = meshes.add(mesh);
                 &clipped
-            } else if !textured.contains(&s.color) {
-                &cube
             } else {
                 tiles
                     .entry((s.size.to_array().map(f32::to_bits), f32::to_bits(period)))
                     .or_insert_with(|| meshes.add(tiled_box(s.size / period)))
             }
+        } else if map.3 != Level::Range {
+            let period = fallback_surface(s.name).1;
+            tiles
+                .entry((s.size.to_array().map(f32::to_bits), f32::to_bits(period)))
+                .or_insert_with(|| meshes.add(tiled_box(s.size / period)))
         } else {
             &cube
         };
-        let mut entity = commands.spawn(part(shape, s.pose.with_scale(s.size), s.color));
+        let mut entity = if let Some(mat) = fallback_palette.get(&(s.name, s.color)) {
+            commands.spawn((
+                Mesh3d(shape.clone()),
+                MeshMaterial3d(mat.clone()),
+                s.pose.with_scale(s.size),
+            ))
+        } else {
+            commands.spawn(part(shape, s.pose.with_scale(s.size), s.color))
+        };
         if s.name == "moving plate" {
             entity.insert(Moving);
         }
@@ -646,7 +742,7 @@ fn spawn_map(
             }
         }
     }
-    if map.3 == Level::Embassy {
+    if map.3 != Level::Range {
         spawn_map_visuals(commands, meshes, materials, assets, &map.5);
         return;
     }
@@ -737,6 +833,31 @@ fn spawn_map_visuals(
     let cube = meshes.add(Cuboid::default());
     let cylinder = meshes.add(Cylinder::new(0.5, 1.0));
     let sphere = meshes.add(Sphere::new(0.5).mesh().uv(14, 10));
+    if let Some(scene_path) = &visuals.visual_scene {
+        commands.spawn((
+            SceneRoot(assets.load(GltfAssetLabel::Scene(0).from_asset(scene_path.clone()))),
+            Transform::default(),
+        ));
+    }
+    if let Some(terrain) = &visuals.terrain {
+        let tex_path = match terrain.texture {
+            Texture::Soil => "fc-ground.jpg",
+            Texture::Marble => "marble_tiles.jpg",
+            Texture::Paving => "concrete_pavement_02.jpg",
+            Texture::Track => "fc-track.jpg",
+        };
+        let mat = materials.add(StandardMaterial {
+            base_color: color(terrain.color),
+            base_color_texture: Some(load_repeating_texture(assets, tex_path)),
+            perceptual_roughness: 0.94,
+            ..default()
+        });
+        commands.spawn((
+            Mesh3d(meshes.add(build_terrain_mesh(terrain))),
+            MeshMaterial3d(mat),
+            Transform::default(),
+        ));
+    }
     let mut palette = Vec::new();
     for prop in &visuals.decorations {
         let m = &prop.material;
@@ -824,6 +945,249 @@ fn spawn_map_visuals(
             Transform::from_translation(Vec3::from_array(light.pos)),
         ));
     }
+}
+
+fn load_repeating_texture(assets: &AssetServer, path: &'static str) -> Handle<Image> {
+    use bevy::image::{
+        ImageAddressMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor,
+    };
+    assets.load_with_settings(path, |settings: &mut ImageLoaderSettings| {
+        settings.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+            address_mode_u: ImageAddressMode::Repeat,
+            address_mode_v: ImageAddressMode::Repeat,
+            anisotropy_clamp: 4,
+            ..ImageSamplerDescriptor::linear()
+        });
+    })
+}
+
+/// Lift dark fallback tints gently toward neutral white so tiled PBR textures
+/// keep surface detail readable instead of crushing into flat dark slabs.
+fn soft_surface_tint(rgb: u32) -> Color {
+    let c = color(rgb).to_srgba();
+    Color::srgb(
+        0.55 + 0.45 * c.red,
+        0.55 + 0.45 * c.green,
+        0.55 + 0.45 * c.blue,
+    )
+}
+
+/// Map any `#34` semantic solid name to a bundled original tiled texture,
+/// world-space repeat period (metres), and perceptual roughness.
+fn fallback_surface(name: &str) -> (&'static str, f32, f32) {
+    match name {
+        "ground" | "bank" => ("fc-ground.jpg", 8.0, 0.95),
+        "backstop" => ("fc-track.jpg", 5.0, 0.95),
+        "brick" => ("red_brick_03.jpg", 2.0, 0.92),
+        "stone" | "threshold" | "step" => ("cobblestone_square.jpg", 2.6, 0.92),
+        "wall" | "lintel" | "crawlspace" | "gable" => ("old_sandstone_02.jpg", 3.2, 0.90),
+        "platform" => ("concrete_pavement_02.jpg", 3.5, 0.92),
+        "asphalt" => ("asphalt_02.jpg", 6.0, 0.94),
+        "wood" | "siding" | "timber" | "beam" | "post" | "board" => ("wood_plank_wall.jpg", 2.4, 0.88),
+        "roof" | "ridge" => ("grey_roof_tiles.jpg", 2.4, 0.86),
+        "metal" | "rail" | "rail support" | "moving plate" => ("painted_metal_shutter.jpg", 2.5, 0.55),
+        "glass" => ("marble_tiles.jpg", 2.5, 0.25),
+        _ => ("clay_plaster.jpg", 3.0, 0.92),
+    }
+}
+
+/// Merge many static solids of the same semantic surface into a single world-space
+/// mesh with world-scale tiling UVs and per-solid vertex-color tinting.
+fn build_batched_surface_mesh(solids: &[&crate::sim::Solid], period: f32) -> Mesh {
+    use bevy::asset::RenderAssetUsages;
+    use bevy::mesh::{Indices, PrimitiveTopology};
+
+    // Unit cube faces: (normal, 4 corners in CCW order, u-axis, v-axis)
+    const FACES: [(Vec3, [Vec3; 4], Vec3, Vec3); 6] = [
+        (
+            Vec3::Y,
+            [
+                vec3(-0.5, 0.5, -0.5),
+                vec3(-0.5, 0.5, 0.5),
+                vec3(0.5, 0.5, 0.5),
+                vec3(0.5, 0.5, -0.5),
+            ],
+            Vec3::X,
+            Vec3::Z,
+        ),
+        (
+            Vec3::NEG_Y,
+            [
+                vec3(-0.5, -0.5, 0.5),
+                vec3(-0.5, -0.5, -0.5),
+                vec3(0.5, -0.5, -0.5),
+                vec3(0.5, -0.5, 0.5),
+            ],
+            Vec3::X,
+            Vec3::Z,
+        ),
+        (
+            Vec3::Z,
+            [
+                vec3(-0.5, -0.5, 0.5),
+                vec3(0.5, -0.5, 0.5),
+                vec3(0.5, 0.5, 0.5),
+                vec3(-0.5, 0.5, 0.5),
+            ],
+            Vec3::X,
+            Vec3::Y,
+        ),
+        (
+            Vec3::NEG_Z,
+            [
+                vec3(0.5, -0.5, -0.5),
+                vec3(-0.5, -0.5, -0.5),
+                vec3(-0.5, 0.5, -0.5),
+                vec3(0.5, 0.5, -0.5),
+            ],
+            Vec3::X,
+            Vec3::Y,
+        ),
+        (
+            Vec3::X,
+            [
+                vec3(0.5, -0.5, 0.5),
+                vec3(0.5, -0.5, -0.5),
+                vec3(0.5, 0.5, -0.5),
+                vec3(0.5, 0.5, 0.5),
+            ],
+            Vec3::Z,
+            Vec3::Y,
+        ),
+        (
+            Vec3::NEG_X,
+            [
+                vec3(-0.5, -0.5, -0.5),
+                vec3(-0.5, -0.5, 0.5),
+                vec3(-0.5, 0.5, 0.5),
+                vec3(-0.5, 0.5, -0.5),
+            ],
+            Vec3::Z,
+            Vec3::Y,
+        ),
+    ];
+
+    let vcap = solids.len() * 24;
+    let icap = solids.len() * 36;
+    let mut positions = Vec::with_capacity(vcap);
+    let mut normals = Vec::with_capacity(vcap);
+    let mut uvs = Vec::with_capacity(vcap);
+    let mut colors = Vec::with_capacity(vcap);
+    let mut indices = Vec::with_capacity(icap);
+
+    for s in solids {
+        let tint = soft_surface_tint(s.color).to_linear();
+        let inv_period = 1. / period.max(0.25);
+        // Subtle deterministic per-solid tonal variation so adjacent blocks read as distinct masonry.
+        let hash = (s.pose.translation.x * 0.37 + s.pose.translation.z * 0.61 + s.pose.translation.y * 0.23).sin();
+        let block_var = 1.0 + 0.06 * hash;
+        for (local_n, corners, u_axis, v_axis) in FACES {
+            let base = positions.len() as u32;
+            let world_n = (s.pose.rotation * local_n).normalize_or(local_n);
+            let face_shade = if world_n.y > 0.7 {
+                1.04
+            } else if world_n.y < -0.7 {
+                0.72
+            } else {
+                0.96
+            };
+            for c in corners {
+                let scaled = c * s.size;
+                let world_p = s.pose.translation + s.pose.rotation * scaled;
+                // Ground-contact AO darkening on the lower edge of vertical walls.
+                let contact_ao = if world_n.y.abs() < 0.5 && c.y < 0.0 {
+                    0.78
+                } else {
+                    1.0
+                };
+                let weather = wall_weathering(world_p);
+                let shade = face_shade * contact_ao * block_var;
+                positions.push(world_p.to_array());
+                normals.push(world_n.to_array());
+                uvs.push([
+                    (scaled.dot(u_axis) + s.pose.translation.dot(u_axis)) * inv_period,
+                    (scaled.dot(v_axis) + s.pose.translation.dot(v_axis)) * inv_period,
+                ]);
+                colors.push([
+                    (tint.red * weather[0] * shade).clamp(0., 1.2),
+                    (tint.green * weather[1] * shade).clamp(0., 1.2),
+                    (tint.blue * weather[2] * shade).clamp(0., 1.2),
+                    1.0,
+                ]);
+            }
+            indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+        }
+    }
+
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::default(),
+    );
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
+    mesh.insert_indices(Indices::U32(indices));
+    mesh
+}
+
+/// Build a smooth, continuous heightfield terrain mesh with averaged vertex
+/// normals and world-scale tiling UVs.
+fn build_terrain_mesh(terrain: &crate::sim::maps::TerrainMesh) -> Mesh {
+    use bevy::asset::RenderAssetUsages;
+    use bevy::mesh::{Indices, PrimitiveTopology};
+
+    let cols = terrain.cols;
+    let rows = terrain.rows;
+    let n = cols * rows;
+    let mut positions = Vec::with_capacity(n);
+    let mut uvs = Vec::with_capacity(n);
+    let mut normals = vec![Vec3::ZERO; n];
+
+    for r in 0..rows {
+        for c in 0..cols {
+            let x = terrain.origin[0] + c as f32 * terrain.cell_size;
+            let z = terrain.origin[1] + r as f32 * terrain.cell_size;
+            let y = terrain.heights[r * cols + c];
+            positions.push([x, y, z]);
+            uvs.push([x / terrain.uv_scale, z / terrain.uv_scale]);
+        }
+    }
+
+    let mut indices = Vec::with_capacity((cols - 1) * (rows - 1) * 6);
+    for r in 0..(rows - 1) {
+        for c in 0..(cols - 1) {
+            let i00 = r * cols + c;
+            let i10 = i00 + 1;
+            let i01 = i00 + cols;
+            let i11 = i01 + 1;
+            for [a, b, d] in [[i00, i01, i10], [i10, i01, i11]] {
+                indices.extend_from_slice(&[a as u32, b as u32, d as u32]);
+                let pa = Vec3::from_array(positions[a]);
+                let pb = Vec3::from_array(positions[b]);
+                let pd = Vec3::from_array(positions[d]);
+                let fn_vec = (pb - pa).cross(pd - pa);
+                normals[a] += fn_vec;
+                normals[b] += fn_vec;
+                normals[d] += fn_vec;
+            }
+        }
+    }
+
+    let norm_arr: Vec<[f32; 3]> = normals
+        .into_iter()
+        .map(|v| v.normalize_or(Vec3::Y).to_array())
+        .collect();
+
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::default(),
+    );
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, norm_arr);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+    mesh.insert_indices(Indices::U32(indices));
+    mesh
 }
 
 // Project each face in metres, keeping masonry courses horizontal on all walls.
@@ -1024,6 +1388,46 @@ fn retina_modes_preserve_aspect_and_small_windows() {
         assert!((reduced.x as f32 / reduced.y as f32 - 3456. / 2234.).abs() < 0.001);
     }
     assert!(world_size(size, Detail::High).x > world_size(size, Detail::Performance).x);
+}
+
+#[test]
+fn fallback_surfaces_use_bundled_tiling_textures_and_terrain_mesh_is_smooth() {
+    for name in [
+        "ground", "bank", "brick", "stone", "wall", "wood", "metal", "asphalt", "roof", "glass",
+        "platform", "step",
+    ] {
+        let (path, period, roughness) = fallback_surface(name);
+        assert!(
+            std::path::Path::new("assets").join(path).exists(),
+            "missing bundled fallback texture assets/{path} for solid '{name}'"
+        );
+        assert!(period > 0.5 && period <= 10.0);
+        assert!((0.1..=1.0).contains(&roughness));
+    }
+
+    // Sloped original terrain grid: verify smooth unit normals and world-scale UVs.
+    let terrain = crate::sim::maps::TerrainMesh {
+        origin: [-6., -6.],
+        cell_size: 4.0,
+        cols: 4,
+        rows: 4,
+        heights: (0..16).map(|i| (i / 4) as f32 * 0.5).collect(),
+        texture: crate::sim::maps::Texture::Soil,
+        color: 0xffffff,
+        uv_scale: 4.0,
+    };
+    let mesh = build_terrain_mesh(&terrain);
+    assert_eq!(mesh.count_vertices(), 16);
+    let normals = mesh
+        .attribute(Mesh::ATTRIBUTE_NORMAL)
+        .unwrap()
+        .as_float3()
+        .unwrap();
+    for n in normals {
+        let v = Vec3::from_array(*n);
+        assert!((v.length() - 1.0).abs() < 1e-4);
+        assert!(v.y > 0.9, "sloped terrain normal should point mostly upward: {v}");
+    }
 }
 
 // Mix broad exposure changes, narrow rain streaks and a damp base in

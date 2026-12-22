@@ -74,6 +74,14 @@ pub struct MapFile {
     pub hideouts: Vec<[f32; 2]>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stations: Vec<[f32; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terrain: Option<TerrainMesh>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visual_scene: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment: Option<MapEnvironment>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collision_mesh: Option<CollisionMesh>,
 }
 
 #[derive(Serialize, Deserialize, PartialEq, Debug, Clone, Copy)]
@@ -91,6 +99,11 @@ pub struct SolidData {
     pub rot: [f32; 4],
     pub size: [f32; 3],
     pub color: u32,
+    /// When `true`, this solid provides physics/shot collision only and is not
+    /// rendered directly (e.g. terrain/building collision proxies paired with
+    /// a smooth `terrain` mesh or separate visual `decorations`/`models`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub collision_only: bool,
 }
 
 #[derive(Serialize, Deserialize, PartialEq, Debug, Clone)]
@@ -175,6 +188,214 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TerrainMesh {
+    /// World-space `(x, z)` origin of grid cell `(0, 0)`.
+    pub origin: [f32; 2],
+    /// Horizontal spacing between grid samples in metres.
+    pub cell_size: f32,
+    /// Number of vertices along X (`>= 2`).
+    pub cols: usize,
+    /// Number of vertices along Z (`>= 2`).
+    pub rows: usize,
+    /// Row-major (`z * cols + x`) elevation samples in metres.
+    pub heights: Vec<f32>,
+    #[serde(default = "default_terrain_texture")]
+    pub texture: Texture,
+    #[serde(default = "default_terrain_color")]
+    pub color: u32,
+    /// World metres per texture repeat.
+    #[serde(default = "default_terrain_uv_scale")]
+    pub uv_scale: f32,
+}
+
+fn default_terrain_texture() -> Texture {
+    Texture::Soil
+}
+fn default_terrain_color() -> u32 {
+    0xffffff
+}
+fn default_terrain_uv_scale() -> f32 {
+    6.0
+}
+
+fn ray_triangle(origin: Vec3, dir: Vec3, v0: Vec3, v1: Vec3, v2: Vec3, limit: f32) -> Option<(f32, Vec3)> {
+    let e1 = v1 - v0;
+    let e2 = v2 - v0;
+    let h = dir.cross(e2);
+    let a = e1.dot(h);
+    if a.abs() < 1e-7 {
+        return None;
+    }
+    let f = 1.0 / a;
+    let s = origin - v0;
+    let u = f * s.dot(h);
+    if !(0.0..=1.0).contains(&u) {
+        return None;
+    }
+    let q = s.cross(e1);
+    let v = f * dir.dot(q);
+    if v < 0.0 || u + v > 1.0 {
+        return None;
+    }
+    let t = f * e2.dot(q);
+    if t < 0.0 || t > limit {
+        return None;
+    }
+    let mut n = e1.cross(e2).normalize_or(Vec3::Y);
+    if n.y < 0.0 {
+        n = -n;
+    }
+    Some((t, n))
+}
+
+impl TerrainMesh {
+    fn vertex(&self, c: usize, r: usize) -> Vec3 {
+        Vec3::new(
+            self.origin[0] + c as f32 * self.cell_size,
+            self.heights[r * self.cols + c],
+            self.origin[1] + r as f32 * self.cell_size,
+        )
+    }
+
+    /// Exact height and triangle normal at `(x, z)` matching `scene::build_terrain_mesh`
+    /// (`[i00, i01, i10]` and `[i10, i01, i11]`).
+    pub fn sample(&self, x: f32, z: f32) -> Option<(f32, Vec3)> {
+        let fx = (x - self.origin[0]) / self.cell_size;
+        let fz = (z - self.origin[1]) / self.cell_size;
+        let max_c = (self.cols - 1) as f32;
+        let max_r = (self.rows - 1) as f32;
+        if fx < 0. || fz < 0. || fx > max_c || fz > max_r {
+            return None;
+        }
+        let c = (fx.floor() as usize).min(self.cols - 2);
+        let r = (fz.floor() as usize).min(self.rows - 2);
+        let u = (fx - c as f32).clamp(0., 1.);
+        let v = (fz - r as f32).clamp(0., 1.);
+        let v00 = self.vertex(c, r);
+        let v10 = self.vertex(c + 1, r);
+        let v01 = self.vertex(c, r + 1);
+        let v11 = self.vertex(c + 1, r + 1);
+        let (y, n) = if u + v <= 1.0 {
+            let y = v00.y + (v10.y - v00.y) * u + (v01.y - v00.y) * v;
+            let n = (v01 - v00).cross(v10 - v00).normalize_or(Vec3::Y);
+            (y, n)
+        } else {
+            let u2 = 1.0 - u;
+            let v2 = 1.0 - v;
+            let y = v11.y + (v01.y - v11.y) * u2 + (v10.y - v11.y) * v2;
+            let n = (v01 - v10).cross(v11 - v10).normalize_or(Vec3::Y);
+            (y, n)
+        };
+        Some((y, if n.y < 0. { -n } else { n }))
+    }
+
+    /// Exact ray intersection against the triangulated terrain grid.
+    pub fn cast_ray(&self, origin: Vec3, dir: Vec3, limit: f32) -> Option<(f32, Vec3)> {
+        let min_x = self.origin[0];
+        let min_z = self.origin[1];
+        let max_x = min_x + (self.cols - 1) as f32 * self.cell_size;
+        let max_z = min_z + (self.rows - 1) as f32 * self.cell_size;
+
+        // Fast vertical-ray path (ground probes & spawn height queries).
+        if dir.x.abs() < 1e-6 && dir.z.abs() < 1e-6 && dir.y < 0. {
+            let (y, n) = self.sample(origin.x, origin.z)?;
+            let dist = (origin.y - y) / (-dir.y);
+            if dist >= 0. && dist <= limit {
+                return Some((dist, n));
+            }
+            return None;
+        }
+
+        // Clip ray XZ span to terrain bounds.
+        let end = origin + dir * limit;
+        let seg_min_x = origin.x.min(end.x).max(min_x);
+        let seg_max_x = origin.x.max(end.x).min(max_x);
+        let seg_min_z = origin.z.min(end.z).max(min_z);
+        let seg_max_z = origin.z.max(end.z).min(max_z);
+        if seg_min_x > seg_max_x || seg_min_z > seg_max_z {
+            return None;
+        }
+        let c0 = (((seg_min_x - min_x) / self.cell_size).floor() as isize).max(0) as usize;
+        let c1 = (((seg_max_x - min_x) / self.cell_size).floor() as isize)
+            .clamp(0, (self.cols - 2) as isize) as usize;
+        let r0 = (((seg_min_z - min_z) / self.cell_size).floor() as isize).max(0) as usize;
+        let r1 = (((seg_max_z - min_z) / self.cell_size).floor() as isize)
+            .clamp(0, (self.rows - 2) as isize) as usize;
+
+        let mut best = limit;
+        let mut hit = None;
+        for r in r0..=r1 {
+            for c in c0..=c1 {
+                let v00 = self.vertex(c, r);
+                let v10 = self.vertex(c + 1, r);
+                let v01 = self.vertex(c, r + 1);
+                let v11 = self.vertex(c + 1, r + 1);
+                for (a, b, d) in [(v00, v01, v10), (v10, v01, v11)] {
+                    if let Some((t, n)) = ray_triangle(origin, dir, a, b, d, best) {
+                        best = t;
+                        hit = Some((t, n));
+                    }
+                }
+            }
+        }
+        hit
+    }
+
+    /// Check whether a player capsule `(feet, height, radius)` penetrates below
+    /// the terrain surface or into a steep terrain slope.
+    pub fn overlaps_capsule(&self, feet: Vec3, _height: f32, radius: f32) -> bool {
+        let lower_center = feet + Vec3::Y * radius;
+        // Sample center plus 8 perimeter points around the capsule foot ring.
+        for &(dx, dz) in &[
+            (0., 0.),
+            (radius, 0.),
+            (-radius, 0.),
+            (0., radius),
+            (0., -radius),
+            (radius * 0.707, radius * 0.707),
+            (-radius * 0.707, radius * 0.707),
+            (radius * 0.707, -radius * 0.707),
+            (-radius * 0.707, -radius * 0.707),
+        ] {
+            if let Some((y, normal)) = self.sample(feet.x + dx, feet.z + dz) {
+                let surf = Vec3::new(feet.x + dx, y, feet.z + dz);
+                // Distance from lower capsule hemisphere center to the tangent plane.
+                let signed_dist = (lower_center - surf).dot(normal);
+                if signed_dist < radius - 0.002 {
+                    return true;
+                }
+                if dx == 0. && dz == 0. && feet.y < y - 0.002 {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MapEnvironment {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fog_color: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fog_start: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fog_end: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sun_direction: Option<[f32; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sun_illuminance: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ambient_brightness: Option<f32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CollisionMesh {
+    pub vertices: Vec<[f32; 3]>,
+    pub indices: Vec<[u32; 3]>,
+}
+
 #[derive(Default)]
 pub struct MapDetails {
     pub decorations: Vec<Decoration>,
@@ -182,6 +403,10 @@ pub struct MapDetails {
     pub models: Vec<MapModel>,
     pub hideouts: Vec<[f32; 2]>,
     pub stations: Vec<[f32; 2]>,
+    pub terrain: Option<TerrainMesh>,
+    pub visual_scene: Option<String>,
+    pub environment: Option<MapEnvironment>,
+    pub collision_trimesh: Option<Collider>,
 }
 
 pub fn id(level: Level) -> &'static str {
@@ -444,6 +669,72 @@ impl MapFile {
                 return Err(invalid(format!("invalid light {i}")));
             }
         }
+        if let Some(terrain) = &self.terrain {
+            for v in terrain.origin {
+                check_coord("terrain", 0, "origin", v, MAX_COORD)?;
+            }
+            if !bounded(terrain.cell_size, 0.5, 64.)
+                || terrain.cols < 2
+                || terrain.rows < 2
+                || terrain.cols > 257
+                || terrain.rows > 257
+                || terrain.cols.saturating_mul(terrain.rows) > 65_536
+                || terrain.heights.len() != terrain.cols * terrain.rows
+                || terrain.color > 0xffffff
+                || !bounded(terrain.uv_scale, 0.25, 100.)
+            {
+                return Err(invalid("invalid terrain grid dimensions or parameters"));
+            }
+            for (i, &h) in terrain.heights.iter().enumerate() {
+                if !h.is_finite() || h.abs() > MAX_COORD {
+                    return Err(invalid(format!(
+                        "terrain height sample {i} ({h}) outside ±{MAX_COORD}"
+                    )));
+                }
+            }
+        }
+        if let Some(scene) = &self.visual_scene {
+            if scene.is_empty()
+                || scene.len() > 256
+                || scene.starts_with('/')
+                || scene.contains("..")
+                || scene.contains('\\')
+                || !scene.to_ascii_lowercase().ends_with(".glb")
+            {
+                return Err(invalid(format!(
+                    "invalid visual_scene path '{scene}' (must be a safe relative .glb path)"
+                )));
+            }
+        }
+        if let Some(env) = &self.environment {
+            if env.fog_color.is_some_and(|c| c > 0xffffff)
+                || env.fog_start.is_some_and(|v| !bounded(v, 0., 2000.))
+                || env.fog_end.is_some_and(|v| !bounded(v, 1., 4000.))
+                || env.sun_illuminance.is_some_and(|v| !bounded(v, 0., 500_000.))
+                || env.ambient_brightness.is_some_and(|v| !bounded(v, 0., 100_000.))
+                || env
+                    .sun_direction
+                    .is_some_and(|d| !d.iter().all(|v| v.is_finite()) || Vec3::from_array(d).length_squared() < 1e-4)
+            {
+                return Err(invalid("invalid map environment parameters"));
+            }
+        }
+        if let Some(cm) = &self.collision_mesh {
+            if cm.vertices.len() > 100_000 || cm.indices.len() > 150_000 {
+                return Err(invalid("collision_mesh exceeds vertex/triangle budget"));
+            }
+            for (i, v) in cm.vertices.iter().enumerate() {
+                for c in *v {
+                    check_coord("collision_mesh", i, "vertex", c, MAX_COORD)?;
+                }
+            }
+            let n = cm.vertices.len() as u32;
+            for (i, tri) in cm.indices.iter().enumerate() {
+                if tri.iter().any(|&idx| idx >= n) {
+                    return Err(invalid(format!("collision_mesh triangle {i} index out of range")));
+                }
+            }
+        }
         Ok(())
     }
 
@@ -451,12 +742,23 @@ impl MapFile {
         self.validate(level)?;
         let mut range = Range::default();
         range.3 = level;
+        let collision_trimesh = self.collision_mesh.as_ref().and_then(|cm| {
+            if cm.indices.is_empty() {
+                return None;
+            }
+            let verts: Vec<Vec3> = cm.vertices.iter().copied().map(Vec3::from_array).collect();
+            Some(Collider::trimesh(verts, cm.indices.clone()))
+        });
         range.5 = MapDetails {
             decorations: self.decorations.clone(),
             lights: self.lights.clone(),
             models: self.models.clone(),
             hideouts: self.hideouts.clone(),
             stations: self.stations.clone(),
+            terrain: self.terrain.clone(),
+            visual_scene: self.visual_scene.clone(),
+            environment: self.environment.clone(),
+            collision_trimesh,
         };
         for s in &self.solids {
             let name = intern_solid(&s.name).unwrap();
@@ -471,6 +773,7 @@ impl MapFile {
                 pose,
                 size,
                 color: s.color,
+                collision_only: s.collision_only,
                 collider: Collider::cuboid(size.x, size.y, size.z),
             });
         }
@@ -698,6 +1001,75 @@ mod tests {
         let mut map = fixture(Level::Range);
         map.models[0].rot = [0.; 4];
         assert!(map.to_range(Level::Range).is_err());
+
+        // Malformed terrain grid must be rejected before building the world.
+        let mut map = fixture(Level::Range);
+        map.terrain = Some(TerrainMesh {
+            origin: [-10., -10.],
+            cell_size: 2.0,
+            cols: 3,
+            rows: 3,
+            heights: vec![0.; 8], // wrong length (expected 9)
+            texture: Texture::Soil,
+            color: 0xffffff,
+            uv_scale: 6.0,
+        });
+        assert!(map.to_range(Level::Range).is_err());
+    }
+
+    #[test]
+    fn collision_only_solids_preserve_physics_and_terrain_validates() {
+        let map = MapFile {
+            schema: SCHEMA,
+            id: "range".into(),
+            spawns: vec![
+                SpawnData { pos: [-4., 4.], yaw: 0. },
+                SpawnData { pos: [4., 4.], yaw: 0. },
+                SpawnData { pos: [-4., -4.], yaw: std::f32::consts::PI },
+                SpawnData { pos: [4., -4.], yaw: std::f32::consts::PI },
+            ],
+            solids: vec![
+                SolidData {
+                    name: "ground".into(),
+                    pos: [0., -0.25, 0.],
+                    rot: [0., 0., 0., 1.],
+                    size: [30., 0.5, 30.],
+                    color: 0x5c6b4d,
+                    collision_only: true,
+                },
+                SolidData {
+                    name: "stone".into(),
+                    pos: [0., 1.0, -3.],
+                    rot: [0., 0., 0., 1.],
+                    size: [4., 2.0, 0.5],
+                    color: 0x8a7e6d,
+                    collision_only: true,
+                },
+            ],
+            scenery: vec![],
+            terrain: Some(TerrainMesh {
+                origin: [-15., -15.],
+                cell_size: 5.0,
+                cols: 7,
+                rows: 7,
+                heights: vec![0.; 49],
+                texture: Texture::Soil,
+                color: 0xffffff,
+                uv_scale: 6.0,
+            }),
+            ..Default::default()
+        };
+        let range = map.to_range(Level::Range).expect("valid original test layout");
+        assert!(range.0.iter().all(|s| s.collision_only));
+        assert!(range.5.terrain.is_some());
+        // Collision-only wall still stops shots and blocks movement.
+        let hit = range
+            .ray(Vec3::new(0., 1.0, 0.), Vec3::NEG_Z, 10.)
+            .expect("collision_only wall must stop rays");
+        assert_eq!(hit.name, "stone");
+        assert!(range.overlaps(Vec3::new(0., 0.015, -3.), 1.75));
+        // Clear spawn on collision_only ground remains unobstructed.
+        assert!(!range.overlaps(Vec3::new(-4., 0.015, 4.), 1.75));
     }
 
     // --- Hardened-validator tests ------------------------------------
@@ -736,6 +1108,7 @@ mod tests {
                 rot: [0.0, 0.0, 0.0, 1.0],
                 size: [1.0, 1.0, 1.0],
                 color: 0,
+                collision_only: false,
             })
             .collect();
         assert!(rust.validate(Level::Range).is_err());

@@ -2,6 +2,8 @@ mod bot;
 #[cfg(feature = "client")]
 mod client;
 #[cfg(test)]
+mod glb;
+#[cfg(test)]
 mod gr1_map;
 mod injury;
 #[cfg(test)]

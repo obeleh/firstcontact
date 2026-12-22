@@ -1153,7 +1153,7 @@ fn display(
             map.3
         )
     };
-    stance_label.0 = format!("{stance}   ·   {mode}");
+    stance_label.0 = format!("{stance}   /   {mode}");
     hud.0 = format!(
         "{state}   {:02} / {}   {result}   {:.1} ms\n{help}",
         p.ammo,

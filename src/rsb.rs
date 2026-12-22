@@ -51,6 +51,40 @@ impl RsbImage {
     pub fn to_png_bytes(&self) -> Vec<u8> {
         encode_png_rgba(self.width, self.height, &self.rgba)
     }
+
+    /// Sample RGB at wrapped `(u, v)` in linear `[0..1]` space (for baking macro
+    /// ground colors into `COLOR_0` when pairing with a repeating detail texture).
+    pub fn sample_rgb_linear(&self, u: f32, v: f32) -> [f32; 3] {
+        let u = u.rem_euclid(1.0);
+        let v = v.rem_euclid(1.0);
+        let x = ((u * self.width as f32).floor() as u32).min(self.width.saturating_sub(1));
+        let y = ((v * self.height as f32).floor() as u32).min(self.height.saturating_sub(1));
+        let idx = ((y * self.width + x) * 4) as usize;
+        let to_lin = |c: u8| {
+            let s = f32::from(c) / 255.0;
+            s.powf(2.2)
+        };
+        [
+            to_lin(self.rgba[idx]),
+            to_lin(self.rgba[idx + 1]),
+            to_lin(self.rgba[idx + 2]),
+        ]
+    }
+
+    /// Encode a grayscale detail texture brightened to match DirectX `MODULATE2X`
+    /// so `macro_color * detail` preserves natural daylight brightness and crisp
+    /// grass/soil micro-detail.
+    pub fn to_modulate2x_png_bytes(&self) -> Vec<u8> {
+        let mut boosted = Vec::with_capacity(self.rgba.len());
+        for px in self.rgba.chunks_exact(4) {
+            for &c in &px[..3] {
+                let v = ((f32::from(c) / 255.0) * 1.85).clamp(0., 1.);
+                boosted.push((v * 255.0).round() as u8);
+            }
+            boosted.push(px[3]);
+        }
+        encode_png_rgba(self.width, self.height, &boosted)
+    }
 }
 
 fn read_u32(bytes: &[u8], off: usize) -> Result<u32, String> {

@@ -29,6 +29,18 @@ pub struct Gr1Slab {
 }
 
 #[derive(Debug, Clone)]
+pub struct Gr1Submesh {
+    pub positions: Vec<[f32; 3]>,
+    pub normals: Vec<[f32; 3]>,
+    pub uvs: Vec<[f32; 2]>,
+    pub detail_uvs: Option<Vec<[f32; 2]>>,
+    pub indices: Vec<[u32; 3]>,
+    pub material_index: Option<usize>,
+    pub texture_index: Option<usize>,
+    pub detail_texture_index: Option<usize>,
+}
+
+#[derive(Debug, Clone)]
 pub struct Gr1Geometry {
     pub name: String,
     pub kind_mn: u32,
@@ -37,6 +49,7 @@ pub struct Gr1Geometry {
     pub primary_material: Option<usize>,
     pub primary_texture: Option<usize>,
     pub slabs: Vec<Gr1Slab>,
+    pub submeshes: Vec<Gr1Submesh>,
 }
 
 #[derive(Debug, Clone)]
@@ -52,6 +65,9 @@ pub struct Gr1Env {
     pub map_file: Option<String>,
     pub skybox_file: Option<String>,
     pub command_map_bitmap: Option<String>,
+    pub fog_near: Option<f32>,
+    pub fog_far: Option<f32>,
+    pub fog_color: Option<u32>,
 }
 
 #[derive(Debug, Clone)]
@@ -243,6 +259,7 @@ pub fn parse_gr1_map(bytes: &[u8]) -> Result<Gr1Map, String> {
             let mut primary_material = None;
             let mut primary_texture = None;
             let mut slabs = Vec::new();
+            let mut submeshes = Vec::new();
             if r.pos + 4 <= obj_end {
                 let submesh_count = r.read_u32()? as usize;
                 let mut clusters: std::collections::BTreeMap<(u8, i32, i32, i32), Gr1Slab> =
@@ -258,11 +275,13 @@ pub fn parse_gr1_map(bytes: &[u8]) -> Result<Gr1Map, String> {
                     let is_tex = r.read_u32()?;
                     let mat_opt = (mat_idx < materials.len()).then_some(mat_idx);
                     let mut tex_opt = None;
+                    let mut detail_tex_opt = None;
                     if is_tex > 0 {
                         let tidx = r.read_u32()? as usize;
                         tex_opt = (tidx < textures.len()).then_some(tidx);
                         if detail_tex != 0 || is_tex > 1 {
-                            let _detail_idx = r.read_u32()?;
+                            let didx = r.read_u32()? as usize;
+                            detail_tex_opt = (didx < textures.len()).then_some(didx);
                         }
                     }
                     if primary_material.is_none() {
@@ -298,13 +317,22 @@ pub fn parse_gr1_map(bytes: &[u8]) -> Result<Gr1Map, String> {
                             u16::from_le_bytes([b[4], b[5]]) as usize,
                         ]);
                     }
-                    // Skip texture indices (face_count * 6)
-                    let _ = r.read_bytes(face_count * 6)?;
-                    // Skip TEXTURE_VERTICIES to reach next submesh cleanly
+                    let mut tex_tris = Vec::with_capacity(face_count);
+                    for _ in 0..face_count {
+                        let b = r.read_bytes(6)?;
+                        tex_tris.push([
+                            u16::from_le_bytes([b[0], b[1]]) as usize,
+                            u16::from_le_bytes([b[2], b[3]]) as usize,
+                            u16::from_le_bytes([b[4], b[5]]) as usize,
+                        ]);
+                    }
+                    let mut vert_normals: Vec<[f32; 3]> = Vec::new();
+                    let mut vert_uvs: Vec<[f32; 2]> = Vec::new();
+                    let mut vert_detail_uvs: Vec<[f32; 2]> = Vec::new();
                     if r.pos + 8 <= obj_end {
                         let tvc = r.read_u32()? as usize;
                         let tc = r.read_u32()? as usize;
-                        let skip = tvc
+                        let needed = tvc
                             .saturating_mul(12)
                             .saturating_add(if tc > 0 {
                                 tvc.saturating_mul(tc).saturating_mul(8)
@@ -312,10 +340,92 @@ pub fn parse_gr1_map(bytes: &[u8]) -> Result<Gr1Map, String> {
                                 0
                             })
                             .saturating_add(tvc.saturating_mul(16));
-                        if r.pos + skip <= obj_end {
-                            let _ = r.read_bytes(skip)?;
+                        if r.pos + needed <= obj_end {
+                            vert_normals.reserve(tvc);
+                            for _ in 0..tvc {
+                                vert_normals.push([r.read_f32()?, r.read_f32()?, r.read_f32()?]);
+                            }
+                            if tc > 0 {
+                                vert_uvs.reserve(tvc);
+                                // Darkmapped GR1 rooms with 1 diffuse texture store lightmap UVs in
+                                // channel 0 and the actual diffuse texture UVs in channel 1.
+                                let use_ch1_only = tc >= 2 && is_tex == 1;
+                                let read_both = tc >= 2 && is_tex >= 2 && detail_tex_opt.is_some();
+                                if use_ch1_only {
+                                    let _ = r.read_bytes(tvc * 8)?;
+                                }
+                                for _ in 0..tvc {
+                                    vert_uvs.push([r.read_f32()?, r.read_f32()?]);
+                                }
+                                if read_both {
+                                    vert_detail_uvs.reserve(tvc);
+                                    for _ in 0..tvc {
+                                        vert_detail_uvs.push([r.read_f32()?, r.read_f32()?]);
+                                    }
+                                }
+                                let channels_read = if use_ch1_only || read_both { 2 } else { 1 };
+                                if tc > channels_read {
+                                    let _ = r.read_bytes(tvc * (tc - channels_read) * 8)?;
+                                }
+                            }
+                            // Skip vertex colors (tvc * 16)
+                            let _ = r.read_bytes(tvc * 16)?;
                         } else {
                             r.pos = obj_end;
+                        }
+                    }
+
+                    // Capture real unrolled submesh geometry (with UVs and normals) for .glb / trimesh export.
+                    if kind_mn == 4 && !tris.is_empty() {
+                        let has_detail = !vert_detail_uvs.is_empty() && detail_tex_opt.is_some();
+                        let mut sm_pos = Vec::with_capacity(tris.len() * 3);
+                        let mut sm_norm = Vec::with_capacity(tris.len() * 3);
+                        let mut sm_uv = Vec::with_capacity(tris.len() * 3);
+                        let mut sm_duv = if has_detail {
+                            Vec::with_capacity(tris.len() * 3)
+                        } else {
+                            Vec::new()
+                        };
+                        let mut sm_idx = Vec::with_capacity(tris.len());
+                        for (fi, (tri, ttri)) in tris.iter().zip(tex_tris.iter()).enumerate() {
+                            let (Some(&a), Some(&b), Some(&c)) =
+                                (verts.get(tri[0]), verts.get(tri[1]), verts.get(tri[2]))
+                            else {
+                                continue;
+                            };
+                            if !(a.iter().all(|v| v.is_finite())
+                                && b.iter().all(|v| v.is_finite())
+                                && c.iter().all(|v| v.is_finite()))
+                            {
+                                continue;
+                            }
+                            let fn_def = normals.get(fi).copied().unwrap_or([0., 0., 1.]);
+                            let base_v = sm_pos.len() as u32;
+                            for (corner_i, pos) in [a, b, c].into_iter().enumerate() {
+                                let ti = ttri[corner_i];
+                                let nm = vert_normals.get(ti).copied().unwrap_or(fn_def);
+                                let uv = vert_uvs.get(ti).copied().unwrap_or([0., 0.]);
+                                sm_pos.push(pos);
+                                sm_norm.push(nm);
+                                sm_uv.push([uv[0], uv[1]]);
+                                if has_detail {
+                                    let duv = vert_detail_uvs.get(ti).copied().unwrap_or([0., 0.]);
+                                    sm_duv.push([duv[0], duv[1]]);
+                                }
+                            }
+                            sm_idx.push([base_v, base_v + 1, base_v + 2]);
+                        }
+                        if !sm_idx.is_empty() {
+                            submeshes.push(Gr1Submesh {
+                                positions: sm_pos,
+                                normals: sm_norm,
+                                uvs: sm_uv,
+                                detail_uvs: has_detail.then_some(sm_duv),
+                                indices: sm_idx,
+                                material_index: mat_opt,
+                                texture_index: tex_opt,
+                                detail_texture_index: detail_tex_opt,
+                            });
                         }
                     }
 
@@ -405,6 +515,7 @@ pub fn parse_gr1_map(bytes: &[u8]) -> Result<Gr1Map, String> {
                     primary_material,
                     primary_texture,
                     slabs,
+                    submeshes,
                 });
             }
             r.pos = obj_end;
@@ -428,10 +539,29 @@ fn xml_tag_value(text: &str, tag: &str) -> Option<String> {
 }
 
 pub fn parse_gr1_env(text: &str) -> Gr1Env {
+    let mut fog_near = None;
+    let mut fog_far = None;
+    let mut fog_color = None;
+    for line in text.lines() {
+        let t = line.trim();
+        if t.starts_with("<Fog ") {
+            fog_near = xml_attr(t, "Near").and_then(|s| s.parse::<f32>().ok());
+            fog_far = xml_attr(t, "Far").and_then(|s| s.parse::<f32>().ok());
+            let r = xml_attr(t, "Red").and_then(|s| s.parse::<u32>().ok());
+            let g = xml_attr(t, "Green").and_then(|s| s.parse::<u32>().ok());
+            let b = xml_attr(t, "Blue").and_then(|s| s.parse::<u32>().ok());
+            if let (Some(r), Some(g), Some(b)) = (r, g, b) {
+                fog_color = Some(((r & 0xff) << 16) | ((g & 0xff) << 8) | (b & 0xff));
+            }
+        }
+    }
     Gr1Env {
         map_file: xml_tag_value(text, "MapFileName"),
         skybox_file: xml_tag_value(text, "SkyboxFileName"),
         command_map_bitmap: xml_tag_value(text, "CMBitmap"),
+        fog_near,
+        fog_far,
+        fog_color,
     }
 }
 

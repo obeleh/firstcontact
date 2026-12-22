@@ -229,7 +229,7 @@ pub fn update(
         sub_color.0 = scene::color(hud_style::ALERT_RED);
     } else {
         if h.legs > 0 {
-            lines.push("Slow walk · No sprint/jump".to_owned());
+            lines.push("Slow walk / No sprint".to_owned());
         }
         if h.arms > 0 {
             lines.push("Unsteady aim".to_owned());

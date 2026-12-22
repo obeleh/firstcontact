@@ -38,6 +38,8 @@ pub struct Solid {
     pub size: Vec3,
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
     pub color: u32,
+    #[cfg_attr(not(feature = "client"), allow(dead_code))]
+    pub collision_only: bool,
     pub collider: Collider,
 }
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
@@ -82,8 +84,12 @@ impl Level {
                 maps::path(self).display()
             )
         });
+        let y = maps::load(self)
+            .ok()
+            .and_then(|map| map.surface_height(x, z))
+            .unwrap_or(0.);
         Player {
-            feet: vec3(x, 0., z),
+            feet: vec3(x, y, z),
             yaw,
             ..default()
         }
@@ -115,6 +121,7 @@ impl Range {
             pose: Transform::from_translation(p),
             size,
             color,
+            collision_only: false,
             collider: Collider::cuboid(size.x, size.y, size.z),
         });
     }
@@ -136,12 +143,67 @@ impl Range {
         plate.pose.translation
     }
     pub fn ray(&self, origin: Vec3, dir: Vec3, limit: f32) -> Option<Hit> {
-        Self::ray_solids(&self.0, origin, dir, limit)
+        let mut hit = Self::ray_solids(&self.0, origin, dir, limit);
+        if let Some(terrain) = &self.5.terrain {
+            let max_dist = hit.map_or(limit, |h| origin.distance(h.point));
+            if let Some((distance, normal)) = terrain.cast_ray(origin, dir, max_dist) {
+                hit = Some(Hit {
+                    surface: self.0.len(),
+                    name: "ground",
+                    point: origin + dir * distance,
+                    normal,
+                });
+            }
+        }
+        if let Some(trimesh) = &self.5.collision_trimesh {
+            let max_dist = hit.map_or(limit, |h| origin.distance(h.point));
+            if let Some((distance, normal)) =
+                trimesh.cast_ray(Vec3::ZERO, Quat::IDENTITY, origin, dir, max_dist, true)
+            {
+                hit = Some(Hit {
+                    surface: self.0.len(),
+                    name: "stone",
+                    point: origin + dir * distance,
+                    normal,
+                });
+            }
+        }
+        hit
+    }
+    #[allow(dead_code)]
+    pub fn surface_height(&self, x: f32, z: f32) -> Option<f32> {
+        self.ray(
+            Vec3::new(x, maps::MAX_COORD * 0.5, z),
+            Vec3::NEG_Y,
+            maps::MAX_COORD,
+        )
+        .filter(|h| h.normal.y > 0.75)
+        .map(|h| h.point.y)
     }
     pub fn ray_solids(solids: &[Solid], origin: Vec3, dir: Vec3, limit: f32) -> Option<Hit> {
         let mut best = limit;
         let mut hit = None;
+        let inv = Vec3::new(
+            if dir.x.abs() > 1e-8 { 1. / dir.x } else { f32::INFINITY },
+            if dir.y.abs() > 1e-8 { 1. / dir.y } else { f32::INFINITY },
+            if dir.z.abs() > 1e-8 { 1. / dir.z } else { f32::INFINITY },
+        );
         for (surface, s) in solids.iter().enumerate() {
+            // Fast world-space AABB slab reject before invoking Parry3D cuboid raycast.
+            let extent = if s.pose.rotation == Quat::IDENTITY {
+                s.size * 0.5
+            } else {
+                Mat3::from_quat(s.pose.rotation).abs() * (s.size * 0.5)
+            };
+            let min = s.pose.translation - extent;
+            let max = s.pose.translation + extent;
+            let t1 = (min - origin) * inv;
+            let t2 = (max - origin) * inv;
+            let tmin = t1.min(t2).max_element().max(0.);
+            let tmax = t1.max(t2).min_element().min(best);
+            if tmin > tmax {
+                continue;
+            }
             if let Some((distance, normal)) =
                 s.collider
                     .cast_ray(s.pose.translation, s.pose.rotation, origin, dir, best, true)
@@ -207,6 +269,24 @@ impl Range {
         const RADIUS: f32 = 0.25;
         let body = Collider::capsule(RADIUS, height - 2. * RADIUS);
         let center = feet + Vec3::Y * height * 0.5;
+        if let Some(terrain) = &self.5.terrain
+            && terrain.overlaps_capsule(feet, height, RADIUS)
+        {
+            return true;
+        }
+        if let Some(trimesh) = &self.5.collision_trimesh
+            && avian3d::collision::collider::contact_query::intersection_test(
+                &body,
+                center,
+                Quat::IDENTITY,
+                trimesh,
+                Vec3::ZERO,
+                Quat::IDENTITY,
+            )
+            .unwrap_or(false)
+        {
+            return true;
+        }
         self.0.iter().any(|s| {
             let relative = s.pose.translation - center;
             let extent = Mat3::from_quat(s.pose.rotation).abs() * (s.size * 0.5);
@@ -295,6 +375,12 @@ impl Default for Player {
         }
     }
 }
+/// Vertical distance between a tilted plane (directly under the capsule axis)
+/// and the lowest pole of a tangent capsule of radius 0.25 m. Zero on flat ground.
+fn slope_lift(normal_y: f32) -> f32 {
+    (0.25 * (1. / normal_y.clamp(0.75, 1.0) - 1.)).max(0.)
+}
+
 impl Player {
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
     pub fn ammo_readout(&self) -> AmmoReadout {
@@ -388,11 +474,13 @@ impl Player {
     fn grounded(&self, map: &Range) -> bool {
         self.velocity == 0.
             && (map
-                .ray(self.feet + Vec3::Y * 0.05, Vec3::NEG_Y, 0.08)
-                .is_some_and(|hit| hit.normal.y > 0.75)
+                .ray(self.feet + Vec3::Y * 0.05, Vec3::NEG_Y, 0.15)
+                .is_some_and(|hit| {
+                    hit.normal.y > 0.75 && self.feet.y - (hit.point.y + slope_lift(hit.normal.y)) <= 0.035
+                })
                 // A ledge can stop the bottom rim while the center ray misses.
                 // Allow steering if lowering the capsule would be blocked.
-                || map.overlaps(self.feet - Vec3::Y * 0.015,self.height))
+                || map.overlaps(self.feet - Vec3::Y * 0.015, self.height))
     }
     // Resolve pre-existing penetration by pushing out along the contact
     // normal of the deepest overlap. Capped per tick so it can only rescue
@@ -479,7 +567,8 @@ impl Player {
             self.height = height;
         }
         // Preserve world-space momentum while airborne, even when looking around.
-        if self.grounded(map) {
+        let was_grounded = self.grounded(map);
+        if was_grounded {
             let pace = if self.height < 1. {
                 0.85
             } else if self.height < 1.6 {
@@ -517,16 +606,16 @@ impl Player {
             let floor = map.ray(next + Vec3::Y * 0.21, Vec3::NEG_Y, 0.42);
             let mut candidate = next;
             if let Some(h) = floor.filter(|h| h.normal.y > 0.75) {
-                candidate.y = candidate.y.max(h.point.y);
+                candidate.y = candidate.y.max(h.point.y + slope_lift(h.normal.y));
             }
             // The leading rim of the capsule reaches a step before its centre.
             if map.overlaps(candidate + clearance, self.height) {
                 let toe = next + step.normalize() * 0.25;
                 if let Some(top) = map
                     .ray(toe + Vec3::Y * 0.21, Vec3::NEG_Y, 0.21)
-                    .filter(|h| h.normal.y > 0.75 && h.point.y > candidate.y)
+                    .filter(|h| h.normal.y > 0.75 && h.point.y + slope_lift(h.normal.y) > candidate.y)
                 {
-                    candidate.y = top.point.y;
+                    candidate.y = top.point.y + slope_lift(top.normal.y);
                 }
             }
             if !map.overlaps(candidate + clearance, self.height) {
@@ -543,8 +632,22 @@ impl Player {
         self.velocity -= 9.81 * dt;
         let ground = map
             .ray(self.feet + Vec3::Y * 0.1, Vec3::NEG_Y, 10.)
-            .map_or(0., |h| h.point.y);
+            .filter(|h| h.normal.y > 0.75)
+            .map_or(0., |h| h.point.y + slope_lift(h.normal.y));
         let previous_y = self.feet.y;
+        // Stay smoothly planted when descending walkable slopes (<= 0.22 m/step)
+        // so walking or jogging down ramps and hillsides never micro-bounces.
+        if was_grounded
+            && self.velocity <= 0.
+            && self.feet.y > ground
+            && self.feet.y - ground <= 0.22
+        {
+            let snapped = Vec3::new(self.feet.x, ground, self.feet.z);
+            if !map.overlaps(snapped + clearance, self.height) {
+                self.feet.y = ground;
+                self.velocity = 0.;
+            }
+        }
         self.feet.y += self.velocity * dt;
         let impact = -self.velocity;
         let predicted_y = self.feet.y;
@@ -1111,6 +1214,179 @@ mod tests {
         };
         p.unstick(&map);
         assert_eq!(p.feet, vec3(2., 0., 0.));
+    }
+
+    #[test]
+    fn walkable_rotated_ramp_ascent_descent_without_jitter_and_shot_impacts() {
+        let mut map = Range::default();
+        map.3 = Level::Embassy;
+        map.block("ground", vec3(0., -0.25, 0.), vec3(40., 0.5, 40.), 0x5c6b4d);
+        // Original 25° rotated ramp rising along -Z (from z = -2 to z = -10).
+        let angle = 25_f32.to_radians();
+        let rot = Quat::from_rotation_x(angle);
+        let size = vec3(4., 0.4, 8.);
+        // Place top surface flush with y = 0 at z = -2.
+        let center = vec3(0., 4. * angle.sin() - 0.2 * angle.cos(), -2. - 4. * angle.cos());
+        map.0.push(Solid {
+            name: "stone",
+            pose: Transform::from_translation(center).with_rotation(rot),
+            size,
+            color: 0xa99a7b,
+            collision_only: false,
+            collider: Collider::cuboid(size.x, size.y, size.z),
+        });
+
+        let mut p = Player {
+            feet: vec3(0., 0., -0.5),
+            ..default()
+        };
+        // Ascend the 25° ramp.
+        for _ in 0..140 {
+            p.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
+        }
+        assert!(
+            p.feet.y > 1.8 && p.grounded(&map),
+            "expected smooth ramp ascent, ended at {:?}",
+            p.feet
+        );
+        let peak_y = p.feet.y;
+
+        // Descend the ramp: must remain grounded on every tick without micro-bouncing.
+        let mut prev_y = p.feet.y;
+        for tick in 0..90 {
+            p.walk(&map, Vec2::Y, false, crate::net::DT);
+            assert!(
+                p.grounded(&map),
+                "lost ground contact while descending ramp on tick {tick} at {:?}",
+                p.feet
+            );
+            if p.speed.z > 0.05 {
+                assert!(
+                    p.feet.y <= prev_y + 1e-4,
+                    "upward bounce/jitter on descent tick {tick}: {prev_y} -> {}",
+                    p.feet.y
+                );
+            }
+            prev_y = p.feet.y;
+        }
+        assert!(p.feet.y < peak_y - 1.0, "expected substantial descent");
+
+        // Bullet raycast hits the exact tilted ramp surface with matching normal.
+        let shot = map.shoot(vec3(0., 3.0, -5.), Quat::from_rotation_x(-1.2), MUZZLE);
+        let hit = shot.hit.expect("shot must hit rotated ramp");
+        assert_eq!(hit.name, "stone");
+        assert!(
+            (hit.normal.y - angle.cos()).abs() < 0.02,
+            "expected ramp normal.y ≈ {}, got {:?}",
+            angle.cos(),
+            hit.normal
+        );
+    }
+
+    #[test]
+    fn steep_rotated_ramp_blocks_ascent() {
+        let mut map = Range::default();
+        map.3 = Level::Embassy;
+        map.block("ground", vec3(0., -0.25, 0.), vec3(40., 0.5, 40.), 0x5c6b4d);
+        // Original 55° steep slope (normal.y ≈ 0.57 < 0.75 walkable threshold).
+        let angle = 55_f32.to_radians();
+        let rot = Quat::from_rotation_x(angle);
+        let size = vec3(4., 0.4, 6.);
+        let center = vec3(0., 3. * angle.sin() - 0.2 * angle.cos(), -2. - 3. * angle.cos());
+        map.0.push(Solid {
+            name: "stone",
+            pose: Transform::from_translation(center).with_rotation(rot),
+            size,
+            color: 0xa99a7b,
+            collision_only: false,
+            collider: Collider::cuboid(size.x, size.y, size.z),
+        });
+
+        let mut p = Player {
+            feet: vec3(0., 0., -0.5),
+            ..default()
+        };
+        for _ in 0..120 {
+            p.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
+        }
+        assert!(
+            p.feet.y < 0.5,
+            "55-degree slope should block ascent, reached {:?}",
+            p.feet
+        );
+    }
+
+    #[test]
+    fn sloping_terrain_heightfield_ascent_descent_spawn_clearance_and_shots() {
+        // Original smooth 14° hillside TerrainMesh (rises from y = 0 at z = 0 to y = 3 at z = -12).
+        let cols = 7;
+        let rows = 7;
+        let mut heights = Vec::with_capacity(cols * rows);
+        for r in 0..rows {
+            let z = -16.0 + r as f32 * 4.0;
+            let y = ((-z).clamp(0., 12.) / 12.0) * 3.0;
+            for _ in 0..cols {
+                heights.push(y);
+            }
+        }
+        let terrain = maps::TerrainMesh {
+            origin: [-12., -16.],
+            cell_size: 4.0,
+            cols,
+            rows,
+            heights,
+            texture: maps::Texture::Soil,
+            color: 0xffffff,
+            uv_scale: 6.0,
+        };
+        let mut map = Range::default();
+        map.3 = Level::Embassy;
+        map.5.terrain = Some(terrain.clone());
+
+        // Spawn elevation & clearance match exact terrain triangle height.
+        let h_mid = map.surface_height(0., -6.).expect("terrain surface height");
+        assert!((h_mid - 1.5).abs() < 1e-4, "expected y=1.5 at z=-6, got {h_mid}");
+        assert!(!map.overlaps(vec3(0., h_mid + 0.015, -6.), 1.75));
+        assert!(map.overlaps(vec3(0., h_mid - 0.5, -6.), 1.75));
+
+        // Walk UP the hillside.
+        let mut p = Player {
+            feet: vec3(0., 0., 2.0),
+            ..default()
+        };
+        for _ in 0..200 {
+            p.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
+        }
+        assert!(
+            p.feet.y > 2.2 && p.grounded(&map),
+            "expected terrain ascent, ended at {:?}",
+            p.feet
+        );
+        let peak_y = p.feet.y;
+
+        // Walk DOWN the hillside without losing ground contact or jittering.
+        let mut prev_y = p.feet.y;
+        for tick in 0..100 {
+            p.walk(&map, Vec2::Y, false, crate::net::DT);
+            assert!(
+                p.grounded(&map),
+                "lost ground on terrain descent tick {tick} at {:?}",
+                p.feet
+            );
+            if p.speed.z > 0.05 {
+                assert!(p.feet.y <= prev_y + 1e-4);
+            }
+            prev_y = p.feet.y;
+        }
+        assert!(p.feet.y < peak_y - 1.0);
+
+        // Bullet raycast hits exact sloped terrain triangle with tilted normal.
+        let hit = map
+            .ray(vec3(0., 4.0, -6.), Vec3::NEG_Y, 10.)
+            .expect("raycast hits terrain");
+        assert_eq!(hit.name, "ground");
+        assert!((hit.point.y - 1.5).abs() < 1e-4);
+        assert!(hit.normal.y > 0.95 && hit.normal.z > 0.2);
     }
 
     #[test]

@@ -162,7 +162,11 @@ pub fn update(
     mut overlay: Single<(&mut Node, &mut BackgroundColor), (With<GlareOverlay>, Without<NvgBadge>)>,
     mut badge: Single<&mut Node, (With<NvgBadge>, Without<GlareOverlay>)>,
 ) {
-    let scene_light = scene_brightness(&map, p.eye());
+    let scene_light = if nvg.enabled {
+        scene_brightness(&map, p.eye())
+    } else {
+        1.0
+    };
     let local_flash = if p.health.hp == 0 {
         0.
     } else {

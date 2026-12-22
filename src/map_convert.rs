@@ -5,12 +5,13 @@
 //! parsing is cleanly isolated behind `SourceKind::Gr1Pending` until
 //! user-supplied sample files are provided.
 
+use crate::glb;
 use crate::gr1_map;
 use crate::rsb;
 use crate::sim::Level;
 use crate::sim::maps::{
-    MAX_SCENERY, MAX_SIZE, MAX_SOLIDS, MIN_SCALE, MIN_SIZE, MapFile, SCHEMA, SPAWN_SLOTS,
-    SceneryData, SolidData, SpawnData,
+    CollisionMesh, MAX_SCENERY, MAX_SIZE, MAX_SOLIDS, MIN_SCALE, MIN_SIZE, MapEnvironment,
+    MapFile, SCHEMA, SPAWN_SLOTS, SceneryData, SolidData, SpawnData,
 };
 use bevy::math::{EulerRot, Quat, Vec3};
 use serde::{Deserialize, Serialize};
@@ -27,6 +28,8 @@ pub struct ConvertOptions {
     pub output: Option<PathBuf>,
     pub mission: Option<PathBuf>,
     pub textures_out: Option<PathBuf>,
+    pub visual_glb_out: Option<PathBuf>,
+    pub visual_scene: Option<String>,
     pub level_override: Option<Level>,
     pub scale: f32,
     pub yaw_offset_deg: f32,
@@ -42,6 +45,8 @@ impl Default for ConvertOptions {
             output: None,
             mission: None,
             textures_out: None,
+            visual_glb_out: None,
+            visual_scene: None,
             level_override: None,
             scale: 1.0,
             yaw_offset_deg: 0.0,
@@ -446,7 +451,7 @@ fn index_dir_ci(dir: &Path) -> std::collections::HashMap<String, PathBuf> {
 }
 
 fn convert_gr1(opts: &ConvertOptions, kind: SourceKind) -> Result<ConversionReport, String> {
-    let (map_path, _env) = resolve_gr1_paths(&opts.input, kind)?;
+    let (map_path, env_opt) = resolve_gr1_paths(&opts.input, kind)?;
     let raw = fs::read(&map_path)
         .map_err(|e| format!("failed to read GR1 map '{}': {e}", map_path.display()))?;
     let gr1 = gr1_map::parse_gr1_map(&raw)?;
@@ -499,6 +504,8 @@ fn convert_gr1(opts: &ConvertOptions, kind: SourceKind) -> Result<ConversionRepo
     let mut warnings = Vec::new();
     let mut unsupported = Vec::new();
     let mut texture_colors: Vec<Option<u32>> = vec![None; gr1.textures.len()];
+    let mut texture_pngs: Vec<Option<(Vec<u8>, bool)>> = vec![None; gr1.textures.len()];
+    let mut texture_imgs: Vec<Option<rsb::RsbImage>> = vec![None; gr1.textures.len()];
     let mut textures_converted = 0usize;
     let mut written_textures: std::collections::HashSet<String> = std::collections::HashSet::new();
 
@@ -523,26 +530,35 @@ fn convert_gr1(opts: &ConvertOptions, kind: SourceKind) -> Result<ConversionRepo
             Ok(img) => {
                 let [r, g, b] = img.average_rgb();
                 texture_colors[idx] = Some((u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b));
-                if let Some(tex_dir) = opts.textures_out.as_deref()
-                    && !opts.dry_run
-                    && written_textures.insert(lookup_name.clone())
-                {
-                    let stem = Path::new(&lookup_name)
-                        .file_stem()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("texture");
-                    let dest = tex_dir.join(format!("{stem}.png"));
-                    if dest.exists() && !opts.force {
-                        return Err(format!(
-                            "texture output '{}' already exists (pass --force to overwrite)",
-                            dest.display()
-                        ));
-                    }
+                let has_alpha = img.rgba.chunks_exact(4).any(|px| px[3] < 240);
+                let need_png = opts.visual_glb_out.is_some()
+                    || (opts.textures_out.is_some() && !opts.dry_run);
+                if need_png {
                     let png = img.to_png_bytes();
-                    write_atomic(&dest, &png).map_err(|e| {
-                        format!("failed to write converted texture '{}': {e}", dest.display())
-                    })?;
-                    textures_converted += 1;
+                    if let Some(tex_dir) = opts.textures_out.as_deref()
+                        && !opts.dry_run
+                        && written_textures.insert(lookup_name.clone())
+                    {
+                        let stem = Path::new(&lookup_name)
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("texture");
+                        let dest = tex_dir.join(format!("{stem}.png"));
+                        if dest.exists() && !opts.force {
+                            return Err(format!(
+                                "texture output '{}' already exists (pass --force to overwrite)",
+                                dest.display()
+                            ));
+                        }
+                        write_atomic(&dest, &png).map_err(|e| {
+                            format!("failed to write converted texture '{}': {e}", dest.display())
+                        })?;
+                        textures_converted += 1;
+                    }
+                    if opts.visual_glb_out.is_some() {
+                        texture_pngs[idx] = Some((png, has_alpha));
+                        texture_imgs[idx] = Some(img);
+                    }
                 }
             }
             Err(err) => {
@@ -565,6 +581,7 @@ fn convert_gr1(opts: &ConvertOptions, kind: SourceKind) -> Result<ConversionRepo
         rot: Quat::IDENTITY.to_array(),
         size: [ground_w, 0.5, ground_d],
         color: 0x5c6b4d,
+        collision_only: false,
     }];
     let mut scenery = Vec::new();
 
@@ -636,6 +653,7 @@ fn convert_gr1(opts: &ConvertOptions, kind: SourceKind) -> Result<ConversionRepo
                     rot: yaw_rot.to_array(),
                     size: [sx, sy, sz],
                     color,
+                    collision_only: false,
                 });
             }
             continue;
@@ -675,6 +693,7 @@ fn convert_gr1(opts: &ConvertOptions, kind: SourceKind) -> Result<ConversionRepo
             rot: yaw_rot.to_array(),
             size: [sx, sy, sz],
             color,
+            collision_only: false,
         });
     }
 
@@ -753,23 +772,224 @@ fn convert_gr1(opts: &ConvertOptions, kind: SourceKind) -> Result<ConversionRepo
         }
     }
 
+    let environment = env_opt.as_ref().and_then(|env| {
+        if env.fog_color.is_none() && env.fog_near.is_none() && env.fog_far.is_none() {
+            return None;
+        }
+        Some(MapEnvironment {
+            fog_color: env.fog_color,
+            fog_start: env.fog_near.map(|v| v.max(55.)),
+            fog_end: env.fog_far.map(|f| f.max(240.)),
+            sun_direction: Some([12., 16., 8.]),
+            sun_illuminance: Some(68000.),
+            ambient_brightness: Some(9500.),
+        })
+    });
+
+    // Optional full-fidelity .glb visual mesh + collision trimesh export.
+    let mut visual_scene = None;
+    let mut collision_mesh = None;
+    if let Some(glb_out) = opts.visual_glb_out.as_deref() {
+        let mut glb_materials: Vec<glb::GlbMaterial> = Vec::new();
+        let mut mat_map: std::collections::HashMap<Option<usize>, usize> =
+            std::collections::HashMap::new();
+        let mut glb_primitives: Vec<glb::GlbPrimitive> = Vec::new();
+        let mut col_verts: Vec<[f32; 3]> = Vec::new();
+        let mut col_indices: Vec<[u32; 3]> = Vec::new();
+
+        let to_fc_norm = |nx: f32, ny: f32, nz: f32| -> [f32; 3] {
+            (yaw_rot * Vec3::new(nx, nz, -ny))
+                .normalize_or(Vec3::Y)
+                .to_array()
+        };
+
+        for g in &gr1.geometries {
+            for sm in &g.submeshes {
+                // For 2-texture ground submeshes (macro ground/darkmap + repeating detail),
+                // bake macro color into COLOR_0 and bind the crisp repeating detail texture
+                // on UV channel 1 (brightened for MODULATE2X).
+                let use_detail = sm.detail_texture_index.is_some()
+                    && sm.detail_uvs.is_some()
+                    && sm
+                        .texture_index
+                        .and_then(|ti| texture_imgs.get(ti).and_then(Option::as_ref))
+                        .is_some()
+                    && sm
+                        .detail_texture_index
+                        .and_then(|di| texture_imgs.get(di).and_then(Option::as_ref))
+                        .is_some();
+
+                let mat_key = if use_detail {
+                    sm.detail_texture_index
+                } else {
+                    sm.texture_index
+                };
+                let mat_idx = *mat_map.entry(mat_key).or_insert_with(|| {
+                    let id = glb_materials.len();
+                    let (png, alpha_mask, name) = match mat_key {
+                        Some(ti) => {
+                            let name = gr1
+                                .textures
+                                .get(ti)
+                                .map(|t| t.filename.clone())
+                                .unwrap_or_else(|| format!("tex_{ti}"));
+                            if use_detail
+                                && let Some(img) = texture_imgs.get(ti).and_then(Option::as_ref)
+                            {
+                                (Some(img.to_modulate2x_png_bytes()), false, name)
+                            } else {
+                                let (png, alpha) = texture_pngs
+                                    .get_mut(ti)
+                                    .and_then(Option::take)
+                                    .map_or((None, false), |(p, a)| (Some(p), a));
+                                (png, alpha, name)
+                            }
+                        }
+                        None => (None, false, "default_stone".to_owned()),
+                    };
+                    let base_color = if png.is_some() {
+                        [1., 1., 1., 1.]
+                    } else if let Some(mi) = sm.material_index
+                        && let Some(m) = gr1.materials.get(mi)
+                    {
+                        [m.diffuse_rgb[0], m.diffuse_rgb[1], m.diffuse_rgb[2], 1.]
+                    } else {
+                        [0.65, 0.62, 0.56, 1.]
+                    };
+                    glb_materials.push(glb::GlbMaterial {
+                        name,
+                        base_color,
+                        roughness: 0.90,
+                        png_bytes: png,
+                        alpha_mask,
+                        double_sided: true,
+                    });
+                    id
+                });
+
+                let mut positions = Vec::with_capacity(sm.positions.len());
+                let mut normals = Vec::with_capacity(sm.normals.len());
+                for (p, n) in sm.positions.iter().zip(sm.normals.iter()) {
+                    positions.push(to_fc(p[0], p[1], p[2]).to_array());
+                    normals.push(to_fc_norm(n[0], n[1], n[2]));
+                }
+                let mut indices = Vec::with_capacity(sm.indices.len() * 3);
+                // Flip winding for Z-up -> Y-up right-handed conversion: [a, c, b],
+                // and align vertex normals with outward geometric face normals so
+                // shadows and sunlight never invert on individual triangles.
+                for &[a, b, c] in &sm.indices {
+                    let (ia, ib, ic) = (a as usize, c as usize, b as usize);
+                    let pa = Vec3::from_array(positions[ia]);
+                    let pb = Vec3::from_array(positions[ib]);
+                    let pc = Vec3::from_array(positions[ic]);
+                    let face_n = (pb - pa).cross(pc - pa).normalize_or(Vec3::Y);
+                    for i in [ia, ib, ic] {
+                        let vn = Vec3::from_array(normals[i]);
+                        if vn.dot(face_n) < 0.1 {
+                            normals[i] = face_n.to_array();
+                        }
+                    }
+                    indices.extend_from_slice(&[a, c, b]);
+                }
+                if col_verts.len() + positions.len() <= 98_000
+                    && col_indices.len() + sm.indices.len() <= 148_000
+                {
+                    let base = col_verts.len() as u32;
+                    col_verts.extend_from_slice(&positions);
+                    for &[a, b, c] in &sm.indices {
+                        col_indices.push([base + a, base + c, base + b]);
+                    }
+                }
+                let (prim_uvs, prim_colors) = if use_detail {
+                    let macro_img = texture_imgs[sm.texture_index.unwrap()].as_ref().unwrap();
+                    let cols: Vec<[f32; 4]> = sm
+                        .uvs
+                        .iter()
+                        .map(|&[u, v]| {
+                            let [r, g, b] = macro_img.sample_rgb_linear(u, v);
+                            // Gentle lift so shadowed grass stays natural olive-green instead of black.
+                            [
+                                (r * 1.15 + 0.03).clamp(0., 1.),
+                                (g * 1.18 + 0.04).clamp(0., 1.),
+                                (b * 1.12 + 0.02).clamp(0., 1.),
+                                1.0,
+                            ]
+                        })
+                        .collect();
+                    (sm.detail_uvs.clone().unwrap(), Some(cols))
+                } else {
+                    (sm.uvs.clone(), None)
+                };
+                glb_primitives.push(glb::GlbPrimitive {
+                    positions,
+                    normals,
+                    uvs: prim_uvs,
+                    colors: prim_colors,
+                    indices,
+                    material: mat_idx,
+                });
+            }
+        }
+
+        if !glb_primitives.is_empty() {
+            if !opts.dry_run {
+                if glb_out.exists() && !opts.force {
+                    return Err(format!(
+                        "visual .glb output '{}' already exists (pass --force to overwrite)",
+                        glb_out.display()
+                    ));
+                }
+                let glb_bytes = glb::encode_glb(&glb_materials, &glb_primitives)?;
+                write_atomic(glb_out, &glb_bytes)
+                    .map_err(|e| format!("failed to write '{}': {e}", glb_out.display()))?;
+            }
+            let rel = opts.visual_scene.clone().unwrap_or_else(|| {
+                let fname = glb_out
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("map.glb");
+                format!("maps/{fname}")
+            });
+            visual_scene = Some(rel);
+            if !col_indices.is_empty() {
+                // Exact trimesh replaces coarse slab proxies for both collision and raycasts.
+                solids.retain(|s| s.name == "ground" && s.pos[1] < 0.);
+                for s in &mut solids {
+                    s.collision_only = true;
+                }
+                collision_mesh = Some(CollisionMesh {
+                    vertices: col_verts,
+                    indices: col_indices,
+                });
+            } else {
+                for s in &mut solids {
+                    s.collision_only = true;
+                }
+            }
+        }
+    }
+
     let map_file = MapFile {
         schema: SCHEMA,
         id: crate::sim::maps::id(level).to_owned(),
         spawns,
         solids,
         scenery,
+        visual_scene,
+        environment,
+        collision_mesh,
         ..MapFile::default()
     };
     let range = map_file
         .to_range(level)
         .map_err(|e| format!("output failed #34 map validation: {e}"))?;
     for (i, spawn) in map_file.spawns.iter().enumerate() {
-        let feet = Vec3::new(spawn.pos[0], 0.015, spawn.pos[1]);
+        let ground_y = range.surface_height(spawn.pos[0], spawn.pos[1]).unwrap_or(0.);
+        let feet = Vec3::new(spawn.pos[0], ground_y + 0.05, spawn.pos[1]);
         if range.overlaps(feet, 1.75) {
             return Err(format!(
-                "spawn {i} at ({:.2}, {:.2}) overlaps solid geometry",
-                spawn.pos[0], spawn.pos[1]
+                "spawn {i} at ({:.2}, {:.2}, y={:.2}) overlaps solid geometry",
+                spawn.pos[0], spawn.pos[1], ground_y
             ));
         }
     }
@@ -908,6 +1128,7 @@ pub fn convert(opts: &ConvertOptions) -> Result<ConversionReport, String> {
             rot: rot.to_array(),
             size: size.to_array(),
             color: b.color.unwrap_or(default_color),
+            collision_only: false,
         });
     }
 

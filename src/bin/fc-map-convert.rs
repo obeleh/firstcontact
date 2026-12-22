@@ -1,6 +1,8 @@
 //! Standalone offline CLI for converting source maps into First Contact's
 //! versioned `.map.json` format (Issue #56).
 
+#[path = "../glb.rs"]
+mod glb;
 #[path = "../gr1_map.rs"]
 mod gr1_map;
 #[allow(dead_code)]
@@ -30,6 +32,8 @@ OPTIONS:
     -o, --output <PATH>          Destination .map.json file path
         --mission <PATH>         Optional GR1 .mis companion file for spawn zones
         --textures-out <DIR>     Decode companion GR1 .rsb textures to RGBA .png files in DIR
+        --visual-glb-out <PATH>  Export full triangle mesh + embedded textures to a .glb file
+        --visual-scene <REL>     Relative asset path stored in MapFile.visual_scene (e.g. maps/castle.glb)
         --id <range|embassy|castle> Override target First Contact level id
         --scale <FLOAT>          Uniform coordinate scale multiplier (default: 1.0)
         --yaw-offset-deg <FLOAT> Rotate map around Y axis in degrees (default: 0.0)
@@ -68,6 +72,18 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Option<ConvertO
                     .next()
                     .ok_or_else(|| "missing value for --textures-out".to_owned())?;
                 opts.textures_out = Some(PathBuf::from(val));
+            }
+            "--visual-glb-out" => {
+                let val = iter
+                    .next()
+                    .ok_or_else(|| "missing value for --visual-glb-out".to_owned())?;
+                opts.visual_glb_out = Some(PathBuf::from(val));
+            }
+            "--visual-scene" => {
+                let val = iter
+                    .next()
+                    .ok_or_else(|| "missing value for --visual-scene".to_owned())?;
+                opts.visual_scene = Some(val);
             }
             "--id" => {
                 let val = iter
