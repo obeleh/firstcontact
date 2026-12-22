@@ -166,9 +166,16 @@ impl Range {
         }
         if let Some(trimesh) = &self.5.collision_trimesh {
             let max_dist = hit.map_or(limit, |h| origin.distance(h.point));
-            if let Some((distance, normal)) =
+            if let Some((distance, raw_normal)) =
                 trimesh.cast_ray(Vec3::ZERO, Quat::IDENTITY, origin, dir, max_dist, true)
             {
+                // Imported trimeshes can contain mixed triangle winding; orient the
+                // hit normal back toward the ray origin so walkable slopes stay valid.
+                let normal = if raw_normal.dot(dir) > 0. {
+                    -raw_normal
+                } else {
+                    raw_normal
+                };
                 hit = Some(Hit {
                     surface: self.0.len() + 1,
                     name: "stone",
@@ -186,7 +193,7 @@ impl Range {
             Vec3::NEG_Y,
             maps::MAX_COORD,
         )
-        .filter(|h| h.normal.y > 0.75)
+        .filter(|h| h.normal.y > WALKABLE_NORMAL_Y)
         .map(|h| h.point.y)
     }
     pub fn ray_solids(solids: &[Solid], origin: Vec3, dir: Vec3, limit: f32) -> Option<Hit> {
@@ -402,8 +409,12 @@ pub const RECOVERY_SECONDS: f32 = 0.4;
 /// Share of horizontal speed kept through a jump landing and its recovery.
 const LANDING_CARRY: f32 = 0.55;
 
+/// Minimum upward normal Y for a walkable slope (~49.5°; allows 45° stone aprons
+/// while blocking >= 50° steep slopes and vertical walls).
+pub const WALKABLE_NORMAL_Y: f32 = 0.65;
+
 fn slope_lift(normal_y: f32) -> f32 {
-    (0.25 * (1. / normal_y.clamp(0.75, 1.0) - 1.)).max(0.)
+    (0.25 * (1. / normal_y.clamp(WALKABLE_NORMAL_Y, 1.0) - 1.)).max(0.)
 }
 
 impl Player {
@@ -502,7 +513,7 @@ impl Player {
             && (map
                 .ray(self.feet + Vec3::Y * 0.05, Vec3::NEG_Y, 0.15)
                 .is_some_and(|hit| {
-                    hit.normal.y > 0.75 && self.feet.y - (hit.point.y + slope_lift(hit.normal.y)) <= 0.035
+                    hit.normal.y > WALKABLE_NORMAL_Y && self.feet.y - (hit.point.y + slope_lift(hit.normal.y)) <= 0.035
                 })
                 // A ledge can stop the bottom rim while the center ray misses.
                 // Allow steering if lowering the capsule would be blocked.
@@ -644,12 +655,12 @@ impl Player {
             }
             let floor = map.ray(next + Vec3::Y * MAX_STEP_UP, Vec3::NEG_Y, MAX_STEP_UP + 0.21);
             let mut candidate = next;
-            if let Some(h) = floor.filter(|h| h.normal.y > 0.75) {
+            if let Some(h) = floor.filter(|h| h.normal.y > WALKABLE_NORMAL_Y) {
                 candidate.y = candidate.y.max(h.point.y + slope_lift(h.normal.y));
             }
             // The leading rim of the capsule reaches a step before its centre.
-            // Probe across the leading rim so straight, angled, and near-jamb
-            // doorway thresholds climb smoothly whenever headroom permits.
+            // Probe across the leading and lateral rim so straight, angled,
+            // near-jamb thresholds, and transverse sloped aprons climb smoothly.
             if map.overlaps(candidate + clearance, self.height) {
                 let forward = step.normalize();
                 let side = Vec3::new(-forward.z, 0., forward.x);
@@ -659,11 +670,13 @@ impl Player {
                     forward * 0.14,
                     forward * 0.25 + side * 0.15,
                     forward * 0.25 - side * 0.15,
+                    side * 0.24,
+                    -side * 0.24,
                 ] {
                     let toe = next + offset;
                     if let Some(top) = map
                         .ray(toe + Vec3::Y * (MAX_STEP_UP + 0.02), Vec3::NEG_Y, MAX_STEP_UP + 0.04)
-                        .filter(|h| h.normal.y > 0.75)
+                        .filter(|h| h.normal.y > WALKABLE_NORMAL_Y)
                     {
                         let y = top.point.y + slope_lift(top.normal.y);
                         if y > candidate.y && y <= self.feet.y + MAX_STEP_UP + 0.02 {
@@ -694,7 +707,7 @@ impl Player {
         self.velocity -= 9.81 * dt;
         let ground = map
             .ray(self.feet + Vec3::Y * 0.1, Vec3::NEG_Y, 10.)
-            .filter(|h| h.normal.y > 0.75)
+            .filter(|h| h.normal.y > WALKABLE_NORMAL_Y)
             .map_or(0., |h| h.point.y + slope_lift(h.normal.y));
         let previous_y = self.feet.y;
         // Stay smoothly planted when descending walkable slopes (<= 0.22 m/step)
@@ -1099,6 +1112,81 @@ mod tests {
             duck_needed.feet.z > -2.05,
             "insufficient headroom should block standing step-up: {:?}",
             duck_needed.feet
+        );
+    }
+    #[test]
+    fn imported_trimesh_sloped_stone_apron_is_walkable_in_both_directions_while_wall_blocks() {
+        let mut map = Range::layout();
+        // Imported trimesh: flat courtyard grass (y=0, x in [-4, 0]),
+        // 45° sloped stone apron (x in [0, 1.8], y rising 0 -> 1.8) with mixed winding,
+        // and a vertical stone wall above it at x = 1.8 (y in [1.8, 5.0]).
+        let verts = vec![
+            // Flat grass floor (z in [-6, 6], x in [-4, 0])
+            vec3(-4., 0., -6.),
+            vec3(0., 0., -6.),
+            vec3(0., 0., 6.),
+            vec3(-4., 0., 6.),
+            // Sloped 45° stone apron (x=0,y=0 -> x=1.8,y=1.8), z in [-6, 6]
+            vec3(1.8, 1.8, -6.),
+            vec3(1.8, 1.8, 6.),
+            // Vertical wall above apron at x=1.8, y in [1.8, 5.0]
+            vec3(1.8, 5.0, -6.),
+            vec3(1.8, 5.0, 6.),
+        ];
+        // Intentionally mix triangle winding on the apron (one upward, one inverted)
+        // to match imported GR1 trimeshes.
+        let tris = vec![
+            [0, 2, 1],
+            [0, 3, 2],
+            [1, 4, 2], // inverted winding on apron triangle 1
+            [2, 5, 4], // upward winding on apron triangle 2
+            [4, 5, 6],
+            [5, 7, 6],
+        ];
+        map.5.collision_trimesh = Some(Collider::trimesh(verts, tris));
+
+        // 1. Walk up from flat grass onto the 45° sloped stone apron without jumping.
+        let mut p = Player {
+            feet: vec3(-1.0, 0., 0.),
+            ..default()
+        };
+        for _ in 0..80 {
+            p.walk(&map, Vec2::X, false, crate::net::DT);
+        }
+        assert!(
+            p.feet.x > 0.6 && p.feet.y > 0.5 && p.feet.x < 1.65,
+            "expected player to climb apron and stop at vertical wall: {:?}",
+            p.feet
+        );
+
+        // 2. Traverse along the incline in both +Z and -Z directions without snagging.
+        let start_z = p.feet.z;
+        for _ in 0..60 {
+            p.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
+        }
+        assert!(
+            p.feet.z < start_z - 1.5 && p.feet.y > 0.4,
+            "expected smooth -Z traversal along sloped apron: {:?}",
+            p.feet
+        );
+        let mid_z = p.feet.z;
+        for _ in 0..60 {
+            p.walk(&map, Vec2::Y, false, crate::net::DT);
+        }
+        assert!(
+            p.feet.z > mid_z + 1.5 && p.feet.y > 0.4,
+            "expected smooth +Z traversal along sloped apron: {:?}",
+            p.feet
+        );
+
+        // 3. Descend back onto the flat grass without jumping or snagging.
+        for _ in 0..80 {
+            p.walk(&map, Vec2::NEG_X, false, crate::net::DT);
+        }
+        assert!(
+            p.feet.x < -0.5 && p.feet.y.abs() < 0.05,
+            "expected smooth descent back to grass: {:?}",
+            p.feet
         );
     }
     #[test]

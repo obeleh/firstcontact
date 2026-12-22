@@ -756,7 +756,7 @@ fn remote_steps(c: &mut Controls, others: &[net::Pose], map: &Range, eye: Vec3) 
         if distance >= 32.
             || !map
                 .ray(o.feet + Vec3::Y * 0.08, Vec3::NEG_Y, 0.16)
-                .is_some_and(|h| h.normal.y > 0.75)
+                .is_some_and(|h| h.normal.y > sim::WALKABLE_NORMAL_Y)
         {
             continue;
         }
