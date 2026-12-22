@@ -27,6 +27,8 @@ use crate::{net, sim};
 mod scene;
 #[path = "sky.rs"]
 mod sky;
+#[path = "surfaces.rs"]
+mod surfaces;
 #[path = "scoreboard.rs"]
 mod scoreboard;
 #[path = "settings.rs"]
@@ -378,6 +380,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
         .init_resource::<night_vision::NightVision>()
         .init_resource::<wounds::WoundQueue>()
         .init_resource::<foliage::ProcessedFoliage>()
+        .init_resource::<surfaces::SurfaceMaps>()
         .init_resource::<settings::Settings>()
         .add_plugins(
             DefaultPlugins
@@ -448,7 +451,14 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
                 scoreboard::update,
             ),
         )
-        .add_systems(Update, (foliage::enhance_foliage, foliage::sway.after(display)))
+        .add_systems(
+            Update,
+            (
+                foliage::enhance_foliage,
+                foliage::sway.after(display),
+                surfaces::enhance_surfaces.after(foliage::enhance_foliage),
+            ),
+        )
         .run();
 }
 #[derive(Component)]

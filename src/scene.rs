@@ -591,7 +591,14 @@ fn spawn_map(
                 } else {
                     bevy::math::Affine2::from_scale(size / 5.)
                 },
-                perceptual_roughness: if rgb == 0xffffff { 0.44 } else { 0.94 },
+                perceptual_roughness: match rgb {
+                    0xffffff => 0.38,               // Embassy hall marble
+                    0xbfa987 => 0.54,               // Painted metal shutters
+                    0x2b2d2a => 0.78,               // Asphalt road sheen
+                    0x8f4a35 | 0x986451 | 0x5e3523 => 0.88, // Masonry & brick
+                    _ => 0.92,
+                },
+                metallic: if rgb == 0xbfa987 { 0.35 } else { 0.0 },
                 ..default()
             }),
         );
