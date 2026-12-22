@@ -222,3 +222,5 @@ DONE locally. Desktop and headless `first-contact --version` reported 0.2.0. Ver
 ## #68 In-game feedback
 
 Local editor DONE. Verified an F8 capture, crop and caption preview in the Metal client with synthetic controls. The PostgreSQL-backed lobby tests cover sign-in, expiry, one-time codes, issue construction and JPEG retrieval with GitHub mocked. No real player feedback is sent by tests.
+
+#66 release titles DONE locally. Tested the publish step with a stub GitHub CLI and the Cargo manifest from e1d919b5. Expected First Contact v0.4.0 (e1d919b5). Existing preview tags and download links are unchanged.
