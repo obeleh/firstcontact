@@ -361,6 +361,9 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
         .add_systems(Startup, (chat_label, browser::setup))
         .add_systems(Update, chat_display);
     app.insert_resource(ClearColor(scene::color(0xc3ced0)))
+        .insert_resource(bevy::light::DirectionalLightShadowMap {
+            size: scene::SHADOW_MAP_SIZE,
+        })
         .insert_resource(GlobalAmbientLight {
             brightness: 5300.,
             color: scene::color(0xc7dafa),

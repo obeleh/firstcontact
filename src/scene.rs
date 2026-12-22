@@ -2,6 +2,21 @@ use super::*;
 pub fn color(rgb: u32) -> Color {
     Color::srgb_u8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
 }
+
+pub const SHADOW_MAP_SIZE: usize = 4096;
+pub const SHADOW_DEPTH_BIAS: f32 = 0.015;
+pub const SHADOW_NORMAL_BIAS: f32 = 0.85;
+
+pub fn shadow_cascade_config() -> bevy::light::CascadeShadowConfig {
+    bevy::light::CascadeShadowConfigBuilder {
+        num_cascades: 4,
+        minimum_distance: 0.1,
+        first_cascade_far_bound: 8.5,
+        maximum_distance: 140.,
+        overlap_proportion: 0.25,
+    }
+    .build()
+}
 #[derive(Component)]
 pub struct Rifle;
 #[derive(Component)]
@@ -242,16 +257,13 @@ pub fn setup(
                 });
         });
     commands.spawn((
-        bevy::light::CascadeShadowConfigBuilder {
-            maximum_distance: 125.,
-            num_cascades: 4,
-            ..default()
-        }
-        .build(),
+        shadow_cascade_config(),
         DirectionalLight {
             illuminance: 76500.,
             color: color(0xffefd9),
             shadows_enabled: true,
+            shadow_depth_bias: SHADOW_DEPTH_BIAS,
+            shadow_normal_bias: SHADOW_NORMAL_BIAS,
             ..default()
         },
         bevy::camera::visibility::RenderLayers::from_layers(&[0, 1]),
@@ -1463,4 +1475,15 @@ fn wall_weathering(p: Vec3) -> [f32; 4] {
         shade * (1.09 - 0.16 * patch),
         1.,
     ]
+}
+
+#[test]
+fn shadow_cascades_and_contact_bias_ground_near_boots_and_reduce_distant_popping() {
+    let cfg = shadow_cascade_config();
+    assert_eq!(cfg.bounds.len(), 4);
+    assert!(cfg.bounds[0] <= 9.0, "near cascade should stay tight for boots/props: {:?}", cfg.bounds);
+    assert!(cfg.bounds[3] >= 125.0, "far cascade should cover Range/Embassy trees: {:?}", cfg.bounds);
+    assert!(cfg.overlap_proportion >= 0.25, "overlap should prevent cascade popping");
+    assert!(SHADOW_MAP_SIZE >= 4096);
+    assert!(SHADOW_NORMAL_BIAS < 1.2, "normal bias should stay tight to prevent peter-panning boots");
 }
