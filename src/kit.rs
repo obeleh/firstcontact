@@ -111,6 +111,136 @@ pub fn animate(
 }
 
 #[derive(Component)]
+pub struct LocalShadowBody {
+    alive: bool,
+    collapse: Option<Collapse>,
+    rest_feet: Vec3,
+    rest_yaw: f32,
+}
+
+impl Default for LocalShadowBody {
+    fn default() -> Self {
+        Self {
+            alive: true,
+            collapse: None,
+            rest_feet: Vec3::ZERO,
+            rest_yaw: 0.,
+        }
+    }
+}
+
+/// Tag loaded glTF `Mesh3d` descendants once on spawn:
+/// - First-person `scene::Rifle` meshes get `NotShadowCaster` so they never cast
+///   a duplicate floating weapon shadow.
+/// - `LocalShadowBody` meshes move to `RenderLayers::layer(1)` so `Camera3d`
+///   (layer 0) never sees them while `DirectionalLight` (layers 0 & 1) casts a
+///   full-body + rifle shadow.
+pub fn shadow_layers(
+    mut commands: Commands,
+    added: Query<Entity, Added<Mesh3d>>,
+    parents: Query<&ChildOf>,
+    rifles: Query<(), With<scene::Rifle>>,
+    shadow_bodies: Query<(), With<LocalShadowBody>>,
+) {
+    for entity in &added {
+        let mut cursor = entity;
+        while let Ok(parent) = parents.get(cursor) {
+            let p = parent.parent();
+            if rifles.contains(p) {
+                commands.entity(entity).insert(bevy::light::NotShadowCaster);
+                break;
+            }
+            if shadow_bodies.contains(p) {
+                commands
+                    .entity(entity)
+                    .insert(bevy::camera::visibility::RenderLayers::layer(1));
+                break;
+            }
+            cursor = p;
+        }
+    }
+}
+
+#[allow(clippy::type_complexity)]
+pub fn local_shadow(
+    p: Res<Player>,
+    time: Res<Time>,
+    mut body: Single<
+        (&mut LocalShadowBody, &mut Transform, &Children),
+        (Without<Remote>, Without<Joint>, Without<ArmJoint>),
+    >,
+    mut joints: Query<
+        (&Joint, &mut Transform, Option<&Children>),
+        (Without<LocalShadowBody>, Without<Remote>, Without<ArmJoint>),
+    >,
+    mut arm_joints: Query<
+        (&ArmJoint, &mut Transform),
+        (Without<LocalShadowBody>, Without<Remote>, Without<Joint>),
+    >,
+) {
+    let (actor, root, children) = &mut *body;
+    let dt = time.delta_secs();
+    if p.health.hp > 0 {
+        if !actor.alive || actor.collapse.is_some() {
+            actor.collapse = None;
+            actor.alive = true;
+        }
+        root.translation = p.feet;
+        root.rotation = Quat::from_rotation_y(p.yaw);
+        actor.rest_feet = p.feet;
+        actor.rest_yaw = p.yaw;
+        let rig = Rig::new(p.height, p.lean, 0.);
+        let movement = (root.rotation.inverse() * p.speed).clamp_length_max(3.) / 3.;
+        for child in children.iter() {
+            if let Ok((joint, mut transform, arm_children)) = joints.get_mut(child) {
+                *transform = joint.pose(&rig, p.stride, movement);
+                if matches!(joint, Joint::Arms)
+                    && let Some(arm_children) = arm_children
+                {
+                    update_arm_joints(
+                        arm_children,
+                        &mut arm_joints,
+                        rig.prone,
+                        p.stride,
+                        movement,
+                    );
+                }
+            }
+        }
+    } else {
+        if actor.alive || actor.collapse.is_none() {
+            actor.rest_feet = p.feet;
+            actor.rest_yaw = p.yaw;
+            actor.collapse = Some(Collapse::new(p.health.last, p.speed, p.yaw));
+            actor.alive = false;
+        }
+        let base = Transform::from_translation(actor.rest_feet)
+            .with_rotation(Quat::from_rotation_y(actor.rest_yaw));
+        let collapse = actor.collapse.as_mut().unwrap();
+        collapse.step(dt);
+        **root = collapse::root_adjust(collapse, base);
+        let rig = collapse::collapsed_rig(p.health, collapse);
+        let blend = if collapse.settled() {
+            1.
+        } else {
+            1. - (-dt * 18.).exp()
+        };
+        for child in children.iter() {
+            if let Ok((joint, mut pose_t, arm_children)) = joints.get_mut(child) {
+                let goal = joint.pose(&rig, 0., Vec3::ZERO);
+                pose_t.translation = pose_t.translation.lerp(goal.translation, blend);
+                pose_t.rotation = pose_t.rotation.slerp(goal.rotation, blend);
+                if matches!(joint, Joint::Arms)
+                    && let Some(arm_children) = arm_children
+                {
+                    update_arm_joints(arm_children, &mut arm_joints, 0., 0., Vec3::ZERO);
+                }
+            }
+        }
+    }
+}
+
+#[derive(Component)]
 pub struct Remote {
     id: u64,
     height: f32,
@@ -310,9 +440,9 @@ pub fn remotes(
     }
 }
 
-fn update_arm_joints(
+fn update_arm_joints<F: bevy::ecs::query::QueryFilter>(
     children: &Children,
-    arm_joints: &mut Query<(&ArmJoint, &mut Transform), (Without<Remote>, Without<Joint>)>,
+    arm_joints: &mut Query<(&ArmJoint, &mut Transform), F>,
     prone: f32,
     stride: f32,
     movement: Vec3,
@@ -478,5 +608,113 @@ mod tests {
         }
         assert!(collapse.is_none());
         let _ = hits;
+    }
+
+    #[test]
+    fn shadow_layers_hides_local_body_from_camera_and_suppresses_fp_rifle_shadow() {
+        let mut app = App::new();
+        let fp_mesh = app
+            .world_mut()
+            .spawn(scene::Rifle)
+            .with_child(Mesh3d::default())
+            .id();
+        let fp_child = app.world().get::<Children>(fp_mesh).unwrap()[0];
+        let body = app
+            .world_mut()
+            .spawn(LocalShadowBody::default())
+            .with_child(Mesh3d::default())
+            .id();
+        let body_child = app.world().get::<Children>(body).unwrap()[0];
+
+        app.add_systems(Update, shadow_layers);
+        app.update();
+
+        assert!(app.world().get::<bevy::light::NotShadowCaster>(fp_child).is_some());
+        assert!(app.world().get::<bevy::light::NotShadowCaster>(body_child).is_none());
+        assert_eq!(
+            app.world().get::<bevy::camera::visibility::RenderLayers>(body_child),
+            Some(&bevy::camera::visibility::RenderLayers::layer(1))
+        );
+    }
+
+    #[test]
+    fn local_shadow_tracks_stance_lean_jump_death_and_respawn() {
+        let mut app = App::new();
+        let mut time = Time::<()>::default();
+        time.advance_by(std::time::Duration::from_secs_f32(0.05));
+        app.insert_resource(time)
+            .insert_resource(Player {
+                feet: vec3(3., 0.8, -5.),
+                yaw: 0.5,
+                height: 1.25,
+                lean: 0.3,
+                ..default()
+            })
+            .add_systems(Startup, |mut commands: Commands| {
+                commands
+                    .spawn((
+                        LocalShadowBody::default(),
+                        Transform::default(),
+                        Visibility::default(),
+                    ))
+                    .with_children(|body| {
+                        body.spawn((Joint::Chest, Transform::default()));
+                        body.spawn((Joint::Arms, Transform::default()));
+                    });
+            })
+            .add_systems(Update, local_shadow);
+
+        app.update();
+        let root_t = *app
+            .world_mut()
+            .query_filtered::<&Transform, With<LocalShadowBody>>()
+            .single(app.world())
+            .unwrap();
+        assert_eq!(root_t.translation, vec3(3., 0.8, -5.));
+        let chest_crouch_y = app
+            .world_mut()
+            .query::<(&Joint, &Transform)>()
+            .iter(app.world())
+            .find(|(j, _)| matches!(j, Joint::Chest))
+            .unwrap()
+            .1
+            .translation
+            .y;
+
+        // Going prone lowers the shadow rig's chest significantly.
+        app.world_mut().resource_mut::<Player>().height = 0.68;
+        app.update();
+        let chest_prone_y = app
+            .world_mut()
+            .query::<(&Joint, &Transform)>()
+            .iter(app.world())
+            .find(|(j, _)| matches!(j, Joint::Chest))
+            .unwrap()
+            .1
+            .translation
+            .y;
+        assert!(chest_prone_y < chest_crouch_y - 0.25);
+
+        // Death starts collapse; respawn clears it and restores standing root.
+        app.world_mut().resource_mut::<Player>().health.hp = 0;
+        app.update();
+        assert!(
+            app.world_mut()
+                .query::<&LocalShadowBody>()
+                .single(app.world())
+                .unwrap()
+                .collapse
+                .is_some()
+        );
+        *app.world_mut().resource_mut::<Player>() = Player::default();
+        app.update();
+        assert!(
+            app.world_mut()
+                .query::<&LocalShadowBody>()
+                .single(app.world())
+                .unwrap()
+                .collapse
+                .is_none()
+        );
     }
 }

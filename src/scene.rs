@@ -265,8 +265,16 @@ pub fn setup(
             shadows_enabled: true,
             ..default()
         },
+        bevy::camera::visibility::RenderLayers::from_layers(&[0, 1]),
         Transform::from_xyz(8., 6., 3.).looking_at(Vec3::ZERO, Vec3::Y),
     ));
+    commands
+        .spawn((
+            kit::LocalShadowBody::default(),
+            Transform::default(),
+            Visibility::default(),
+        ))
+        .with_children(|body| kit::soldier(body, &assets, None));
     commands
         .spawn((
             Node {

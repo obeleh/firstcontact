@@ -362,6 +362,8 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
             (
                 display,
                 kit::animate,
+                kit::local_shadow,
+                kit::shadow_layers,
                 kit::remotes,
                 muzzle_flash::update.after(kit::remotes),
                 night_vision::update.after(muzzle_flash::update),
