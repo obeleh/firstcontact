@@ -279,6 +279,14 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
     };
     let mut app = App::new();
     settings::install(&mut app);
+    app.add_systems(
+        PreUpdate,
+        |link: Option<Res<net::Client>>, time: Res<Time<Real>>| {
+            if let Some(t) = link.as_deref().and_then(|l| l.trace.as_ref()) {
+                t.frame(time.delta());
+            }
+        },
+    );
     if let Some(link) = link {
         app.insert_resource(link);
     }
@@ -674,7 +682,7 @@ fn simulate(
     mut c: ResMut<Controls>,
     mut map: ResMut<Range>,
     mut plate: Query<&mut Transform, With<scene::Moving>>,
-    link: Option<ResMut<net::Client>>,
+    mut link: Option<ResMut<net::Client>>,
     mut commands: Commands,
     audio: Res<RangeAudio>,
     clips: Res<Assets<AudioSource>>,
@@ -712,7 +720,7 @@ fn simulate(
     let mut shots = vec![];
     c.elapsed += net::DT;
     let mut reports = 0;
-    if let Some(mut link) = link {
+    if let Some(link) = link.as_deref_mut() {
         if link.error.is_some() {
             return;
         }
@@ -774,8 +782,12 @@ fn simulate(
             shots.push((shot, position.x, true, false));
         }
     }
+    let old_offset = c.view.smoothing().0;
     c.view.step(before, shift, was_alive != (p.health.hp > 0));
     c.view.predict_walk(&p, &map);
+    if let Some(t) = link.as_deref_mut().and_then(|l| l.trace.as_mut()) {
+        t.finish(&c.view, old_offset, shift, was_alive != (p.health.hp > 0));
+    }
     if p.health.hp == 0 {
         c.down_since.get_or_insert_with(std::time::Instant::now);
     } else {

@@ -198,3 +198,7 @@ Tasks 5.18 and 5.19 passed 35 tests with cargo test --locked --offline. An instr
 - Player feedback (#40–42). The fir canopy uses the original branch mesh and masked twigs. A push-off and two footholds allow climbing the range bank. On a fatal hit, follow the collapsing head until Enter requests a random server-selected respawn. The local Embassy smoke test recorded a bot kill and a respawn at a different site with full health.
 - Aim follows stride and movement speed. Aiming reduces sway. Calibration keeps the static zero. Use cargo test --locked --offline and cargo test --locked --offline --no-default-features to check simulation and presentation.
 - On the M5 Pro, nine-second stationary 3456 × 2234 debug captures measured 13.3 to 55.9 FPS on Range and 64.8 to 70.9 on Embassy. These are isolated window-size comparisons. Live fullscreen frame rates depend on the scene. The world now scales to at most approximately 2.3 million pixels and the HUD retains window resolution.
+
+## #37 Local netcode diagnostics
+
+DONE · Codex added opt-in client movement traces and scripts/net_report.py. The offline client suite passed. A loopback run of the ignored measure_walk test with 60 ms simulated latency logged 832 ticks with zero dropped rows. Live Embassy confirmed a 1.75 m reset after 447 ms without a newer snapshot. TODO · Compare client scheduling with server send timing before tuning smoothing.

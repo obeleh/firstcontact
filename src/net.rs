@@ -931,6 +931,9 @@ pub fn serve(listener: TcpListener, level: Level, skills: &[u8]) -> io::Result<(
 }
 
 #[cfg(feature = "client")]
+#[path = "net_trace.rs"]
+mod net_trace;
+#[cfg(feature = "client")]
 pub use prediction::Client;
 #[cfg(feature = "client")]
 mod prediction {
@@ -954,6 +957,7 @@ mod prediction {
         pub others: Vec<Pose>,
         pub tick: u64,
         pub last_event: u64,
+        pub trace: Option<net_trace::Trace>,
         pub correction: f32,
         pub shift: Vec3,
         pub playback: crate::playback::Playback,
@@ -1016,6 +1020,7 @@ mod prediction {
                 others: vec![],
                 tick: 0,
                 last_event: 0,
+                trace: net_trace::Trace::open(level, latency_ms),
                 correction: 0.,
                 shift: Vec3::ZERO,
                 playback: default(),
@@ -1086,7 +1091,15 @@ mod prediction {
             self.shift = Vec3::ZERO;
             self.correction = 0.;
             let mut latest = None;
-            for mut state in self.channel.frames(&mut self.wire)? {
+            let previous_tick = self.authoritative_tick;
+            let udp_before = self.channel.received;
+            let frames = self.channel.frames(&mut self.wire)?;
+            if let Some(t) = &mut self.trace {
+                t.row.snapshots = frames.len();
+                t.row.udp_frames = self.channel.received - udp_before;
+                t.row.udp_active = self.channel.active();
+            }
+            for mut state in frames {
                 self.id = state.id;
                 for mut event in state.events.drain(..) {
                     event.tick = state.tick;
@@ -1112,6 +1125,9 @@ mod prediction {
                     events.push(event);
                 }
                 if state.tick <= self.authoritative_tick {
+                    if let Some(t) = &mut self.trace {
+                        t.row.stale += 1;
+                    }
                     continue;
                 }
                 self.authoritative_tick = state.tick;
@@ -1121,7 +1137,19 @@ mod prediction {
             if let Some(state) = latest {
                 map.2 = state.targets;
                 self.others = state.others;
+                if let Some(t) = &mut self.trace {
+                    t.row.ack = state.ack;
+                    t.row.input_ack_ms = self
+                        .pending
+                        .iter()
+                        .rev()
+                        .find(|(cmd, _)| cmd.seq == state.ack)
+                        .map(|(_, sent)| sent.elapsed().as_secs_f32() * 1000.);
+                }
                 self.pending.retain(|(i, _)| i.seq > state.ack);
+                if let Some(t) = &mut self.trace {
+                    t.row.replayed = self.pending.len();
+                }
                 let before = p.eye();
                 let steps = p.steps;
                 let last = p.last;
@@ -1162,6 +1190,25 @@ mod prediction {
                 self.predicted_ids.pop_front();
             }
             p.last = last;
+            if let Some(t) = &mut self.trace {
+                let r = &mut t.row;
+                r.seq = self.seq;
+                r.server_tick = self.authoritative_tick;
+                r.tick_delta = self.authoritative_tick - previous_tick;
+                r.pending = self.pending.len();
+                r.oldest_input_ms = self
+                    .pending
+                    .front()
+                    .map_or(0., |(_, sent)| sent.elapsed().as_secs_f32() * 1000.);
+                r.shift_mm = (self.shift * 1000.).to_array();
+                r.correction_mm = self.correction * 1000.;
+                r.moving = cmd.movement != Vec2::ZERO;
+                r.speed_mps = p.speed.with_y(0.).length();
+                r.vertical_mps = p.velocity;
+                r.height_m = p.height;
+                r.lean = p.lean;
+                r.alive = p.health.hp > 0;
+            }
             Ok(events)
         }
     }

@@ -71,3 +71,20 @@ Use F2, the website Join button or `--connect HOST:PORT` with a compatible game 
 The client checks the SHA-256 digest and validates the layout before use. Each map can be up to 2 MiB. The client keeps the latest downloaded revision per level in the user cache and leaves `assets/maps` untouched. Set `FIRST_CONTACT_MAP_CACHE` to choose a different cache directory. If saving fails, the current session can still use the validated map.
 
 Servers read `assets/maps/range.map.json` or `assets/maps/embassy.map.json` at startup. Restart the server to publish layout edits. Clients still need the game’s models, textures and sounds installed. This protocol carries only map data and supports the two existing level types.
+
+## Local movement traces (#37)
+
+Set `FIRST_CONTACT_NET_LOG` to a dedicated log directory when launching the desktop client. Logging is off when the variable is absent or empty. Example on macOS:
+
+```sh
+FIRST_CONTACT_NET_LOG="$HOME/Library/Logs/FirstContact" ./first-contact --connect firstcontact.kubemaster.com:30762
+```
+
+From the source checkout run `python3 scripts/net_report.py` for the latest Mac trace, or pass a file or directory. The background writer keeps four 8 MiB JSONL segments. Names contain the Unix start time of the segment in nanoseconds, level and simulated latency. No addresses, identity, chat, absolute coordinates or tickets are recorded. No automatic uploads. The last buffered rows may be lost on abrupt exit. A full queue drops telemetry instead of waiting. Check the cumulative dropped count.
+
+Each row represents one successful local simulation step. Start with the worst correction, including the ticks just after releasing movement. Compare against a healthy run on the same map with the same simulated latency.
+
+- `seq`, `ack`, `pending`, `replayed` describe local input numbering, latest acknowledged input, queue depth including this step, and inputs replayed on reconciliation. `input_ack_ms` is the elapsed time since submitting the acknowledged input locally. It is null without a newly matched acknowledgement. It measures neither ping nor bullet impact time.
+- `snapshots` counts processed snapshots before filtering. `udp_frames` counts accepted UDP snapshots, and `stale` counts discarded ticks across both transports. `tick_delta` is the advance of the latest authoritative tick. `since_snapshot_ms` measures time since the previous advance or trace start. Updates can arrive in batches. Gaps alone do not prove packet loss.
+- `shift_mm` is the signed eye correction after replay. `correction_mm` is its length. `offset_mm` is the remaining smoothing vector. `applied_mm` measures the net correction at the simulation endpoint including offset decay. It excludes normal movement, prediction lead, gait and render interpolation. `reset` indicates a smoothing reset. Separate life transitions and initial spawn from movement.
+- Compare `step_ms` with `frames` and `max_frame_ms` to identify a local stall or several catch-up ticks in one frame. These are client processing times, not wire arrival timestamps. The report excludes initial placement, death and respawn from its percentiles.

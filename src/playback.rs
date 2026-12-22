@@ -38,6 +38,9 @@ impl View {
             self.lead = lead;
         }
     }
+    pub fn smoothing(&self) -> (Vec3, f32, bool) {
+        (self.offset, self.lead.length(), self.previous.is_none())
+    }
     pub fn residual(&self) -> f32 {
         self.offset.length()
     }
@@ -214,8 +217,12 @@ fn measure_walk() {
                 shots.push((tick + 1 - event.seq) as f32 * DT * 1000.);
             }
         }
+        let old_offset = view.smoothing().0;
         view.step(before, link.shift, false);
         view.predict_walk(&player, &map);
+        if let Some(t) = &mut link.trace {
+            t.finish(&view, old_offset, link.shift, false);
+        }
         for f in [0., 0.5] {
             let eye = view.eye(player.eye(), f);
             if tick >= 128 && tick % 128 >= 32 {
