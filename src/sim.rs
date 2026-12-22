@@ -9,6 +9,48 @@ pub const RELOAD_SECONDS: f32 = 1.5;
 pub const MAGAZINE_CAPACITY: u8 = 20;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum UnitRole {
+    #[default]
+    Rifleman,
+    Sniper,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct RoleSpecs {
+    pub label: &'static str,
+    pub default_rifle: RifleVariant,
+    pub pace_scale: f32,
+    pub sway_scale: f32,
+}
+
+impl UnitRole {
+    pub const fn specs(self) -> RoleSpecs {
+        match self {
+            Self::Rifleman => RoleSpecs {
+                label: "RIFLEMAN",
+                default_rifle: RifleVariant::Service,
+                pace_scale: 1.0,
+                sway_scale: 1.0,
+            },
+            Self::Sniper => RoleSpecs {
+                label: "SNIPER",
+                default_rifle: RifleVariant::SniperBolt,
+                pace_scale: 0.94,
+                sway_scale: 0.72,
+            },
+        }
+    }
+
+    pub fn parse(token: &str) -> Option<Self> {
+        match token.trim().to_ascii_lowercase().as_str() {
+            "rifleman" => Some(Self::Rifleman),
+            "sniper" => Some(Self::Sniper),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RifleVariant {
     #[default]
     Service,
@@ -460,6 +502,8 @@ pub struct Player {
     pub recovery: f32,
     #[serde(skip)]
     pub rifle: RifleVariant,
+    #[serde(skip)]
+    pub role: UnitRole,
 }
 impl Default for Player {
     fn default() -> Self {
@@ -491,6 +535,7 @@ impl Default for Player {
             jumped: false,
             recovery: 0.,
             rifle: RifleVariant::Service,
+            role: UnitRole::Rifleman,
         }
     }
 }
@@ -512,12 +557,25 @@ fn slope_lift(normal_y: f32) -> f32 {
 }
 
 impl Player {
-    #[cfg_attr(not(feature = "client"), allow(dead_code))]
+    pub fn select_role(&mut self, role: UnitRole) {
+        self.role = role;
+        self.select_rifle(role.specs().default_rifle);
+    }
     pub fn select_rifle(&mut self, variant: RifleVariant) {
         if self.rifle == variant {
             return;
         }
         self.rifle = variant;
+        self.role = match variant {
+            RifleVariant::SniperBolt | RifleVariant::SniperHeavy => UnitRole::Sniper,
+            RifleVariant::Service | RifleVariant::Carbine | RifleVariant::Marksman => {
+                if self.role == UnitRole::Sniper && variant == RifleVariant::Marksman {
+                    UnitRole::Sniper
+                } else {
+                    UnitRole::Rifleman
+                }
+            }
+        };
         self.ammo = variant.specs().capacity;
         self.reload = 0.;
         self.cooldown = 0.;
@@ -581,7 +639,7 @@ impl Player {
             return Vec2::ZERO;
         }
         let pace = (self.speed.xz().length() / 6.).min(1.);
-        let amplitude = 0.0055 * pace * pace * (1. - 0.65 * self.ads);
+        let amplitude = 0.0055 * pace * pace * (1. - 0.65 * self.ads) * self.role.specs().sway_scale;
         vec2((self.stride * 0.5).sin(), 0.72 * self.stride.sin()) * amplitude
     }
     pub fn rot(&self) -> Quat {
@@ -738,7 +796,7 @@ impl Player {
             } else {
                 1.
             };
-            let pace = pace * self.health.pace() * balance;
+            let pace = pace * self.health.pace() * balance * self.role.specs().pace_scale;
             let approach = |current: f32, target: f32| {
                 current + (target * pace - current).clamp(-24. * dt, 24. * dt)
             };
@@ -965,6 +1023,30 @@ mod tests {
             p_heavy.pitch,
             p_bolt.pitch
         );
+    }
+    #[test]
+    fn unit_roles_apply_distinct_rifleman_and_sniper_loadouts_pace_and_steadiness() {
+        assert_eq!(UnitRole::parse("rifleman"), Some(UnitRole::Rifleman));
+        assert_eq!(UnitRole::parse("SNIPER"), Some(UnitRole::Sniper));
+        assert_eq!(UnitRole::parse("pilot"), None);
+
+        let mut p = Player::default();
+        assert_eq!(p.role, UnitRole::Rifleman);
+        assert_eq!(p.rifle, RifleVariant::Service);
+        assert_eq!(p.role.specs().pace_scale, 1.0);
+        assert_eq!(p.role.specs().sway_scale, 1.0);
+
+        p.select_role(UnitRole::Sniper);
+        assert_eq!(p.role, UnitRole::Sniper);
+        assert_eq!(p.rifle, RifleVariant::SniperBolt);
+        assert_eq!(p.ammo, 5);
+        assert!(p.role.specs().pace_scale < 1.0);
+        assert!(p.role.specs().sway_scale < 0.8);
+
+        p.select_role(UnitRole::Rifleman);
+        assert_eq!(p.role, UnitRole::Rifleman);
+        assert_eq!(p.rifle, RifleVariant::Service);
+        assert_eq!(p.ammo, MAGAZINE_CAPACITY);
     }
     #[test]
     fn calibration_and_edges() {

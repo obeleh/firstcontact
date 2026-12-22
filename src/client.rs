@@ -1402,7 +1402,11 @@ fn display(
         )
     };
     let rifle_specs = p.rifle.specs();
-    stance_label.0 = format!("{stance}   /   {}   /   {mode}", rifle_specs.label);
+    stance_label.0 = format!(
+        "{stance}   /   {} ({})   /   {mode}",
+        p.role.specs().label,
+        rifle_specs.label
+    );
     hud.0 = format!(
         "{state}   {:02} / {}   {result}   {:.1} ms\n{help}",
         p.ammo,

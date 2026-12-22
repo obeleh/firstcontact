@@ -1334,6 +1334,24 @@ pub(crate) fn serve_with_art(
                         format!("joined {}", team.name())
                     }),
                 }
+            } else if text.split_whitespace().next() == Some("/role") {
+                let mut words = text.split_whitespace().skip(1);
+                match (words.next().and_then(UnitRole::parse), words.next()) {
+                    (Some(role), None) => {
+                        if let Some(peer) = peers.iter_mut().find(|p| p.id == sender) {
+                            peer.player.select_role(role);
+                            let specs = role.specs();
+                            Ok(format!(
+                                "switched to {} ({})",
+                                specs.label,
+                                specs.default_rifle.specs().label
+                            ))
+                        } else {
+                            Err("Player not found.".into())
+                        }
+                    }
+                    _ => Err("Usage: /role rifleman | /role sniper".into()),
+                }
             } else if text.split_whitespace().next() == Some("/match") {
                 match &mut game {
                     None => Err("Match control needs a team server (--mode team).".into()),
