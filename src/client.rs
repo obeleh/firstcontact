@@ -21,6 +21,8 @@ mod kit;
 use crate::{net, sim};
 #[path = "scene.rs"]
 mod scene;
+#[path = "sky.rs"]
+mod sky;
 #[path = "scoreboard.rs"]
 mod scoreboard;
 #[path = "settings.rs"]

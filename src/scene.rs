@@ -167,6 +167,7 @@ pub fn setup(
         hud_style::panel_outline(hud_style::BORDER_NORMAL),
         bevy::ui::FocusPolicy::Pass,
     ));
+    commands.insert_resource(SkyTexture(sky::build_sky_image(&mut images)));
     for slot in 0..3 {
         for i in -8..=8 {
             commands.spawn((
@@ -442,6 +443,9 @@ pub fn fps(
 #[derive(Component)]
 pub struct Scenery(Level, Option<[u8; 32]>);
 
+#[derive(Resource)]
+pub struct SkyTexture(pub Handle<Image>);
+
 pub fn scenery(
     mut commands: Commands,
     current: Query<(Entity, &Scenery)>,
@@ -449,6 +453,7 @@ pub fn scenery(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     assets: Res<AssetServer>,
+    sky_tex: Res<SkyTexture>,
     mut fog: Query<&mut DistanceFog, With<Camera3d>>,
     mut sun: Query<(&mut DirectionalLight, &mut Transform)>,
     mut ambient: ResMut<GlobalAmbientLight>,
@@ -486,7 +491,7 @@ pub fn scenery(
             Visibility::default(),
         ))
         .with_children(|root| {
-            spawn_map(root, &map, &mut meshes, &mut materials, &assets);
+            spawn_map(root, &map, &mut meshes, &mut materials, &assets, &sky_tex.0);
         });
 }
 
@@ -496,13 +501,20 @@ fn spawn_map(
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
     assets: &AssetServer,
+    sky_tex: &Handle<Image>,
 ) {
+    let sky_path = crate::map_art::path("sky.jpg");
+    let sky_texture = if sky_path == "sky.jpg" {
+        sky_tex.clone()
+    } else {
+        assets.load(sky_path)
+    };
     commands.spawn((
         // UV spheres use +Z for the north pole.
         Transform::from_rotation(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2)),
         Mesh3d(meshes.add(Sphere::new(700.).mesh().uv(96, 48))),
         MeshMaterial3d(materials.add(StandardMaterial {
-            base_color_texture: Some(assets.load(crate::map_art::path("sky.jpg"))),
+            base_color_texture: Some(sky_texture),
             unlit: true,
             fog_enabled: false,
             cull_mode: Some(bevy::render::render_resource::Face::Front),
