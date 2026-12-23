@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -eu
 cd /work
+mkdir -p /work/cargo /work/project
+ln -s /cache/registry /work/cargo/registry
+ln -s /cache/target /work/project/target
 mkdir -p lists/partial debs/partial tools
 echo 'deb https://deb.debian.org/debian bookworm main' > /work/repos.list
 opts=(-o Dir::Etc::sourcelist=/work/repos.list -o Dir::Etc::sourceparts=- -o Dir::State::lists=/work/lists -o Dir::Cache::archives=/work/debs -o Debug::NoLocking=1 -o Acquire::Languages=none)

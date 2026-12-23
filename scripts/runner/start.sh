@@ -10,6 +10,7 @@ sed "s/NODE_IP/$node/" sandbox.yaml | k apply -f -
 k create -f - <pod.yaml
 trap 'k delete pod cross-check --wait=false </dev/null' EXIT
 k wait --for=condition=Ready pod/cross-check --timeout=300s </dev/null
+k exec -i cross-check -- bash -se <cache.sh
 k exec -i cross-check -- bash -se <prepare.sh
 k exec -i cross-check -- tee /work/guard.sh <guard.sh >/dev/null
 k exec -i cross-check -- tee /work/register.sh <register.sh >/dev/null

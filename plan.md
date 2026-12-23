@@ -253,3 +253,5 @@ GitHub Actions run 51290758714 on fc-linux-cross-02 passed at eb76e79 in 4m18s. 
 #119 — Run gh workflow run publish.yml --ref main -f cross_windows=true -f windows_only=true with a fresh runner to produce a Windows Actions ZIP independently of queued Mac jobs. Actionlint passed. Check the cross job and archive separately from publication.
 
 #119 — Registration previously crashed with exit 139 before the runtime settings took effect. Apply them before config.sh and disable core dumps before reading the registration token. ShellCheck passed. A clean pod registered and accepted cross job 51293280426 with mac skipped.
+
+#119 — Linux cross-compilation is the default for Windows. Run 51293280426 uploaded a verified x64 ZIP 35m22s after push. Hosted Linux is used without an available trusted runner. A replacement pod read 1.9 GiB of build outputs and 143 MiB of crate data from the new 100 GiB PVC. A simulated 90 GiB threshold on disposable Linux storage cleared both cache directories and preserved the unrelated file. ShellCheck and Actionlint passed. Warm end-to-end time pending fresh registration.

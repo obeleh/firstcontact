@@ -10,19 +10,20 @@ on:
         type: boolean
         default: false
       cross_windows:
-        description: Use an online fc-isolated-cross Linux runner for Windows
+        description: Cross-compile Windows on Linux
+        type: boolean
+        default: true
+      self_hosted:
+        description: Force an already registered First Contact builder
         type: boolean
         default: false
 
 permissions:
   contents: read
 
-concurrency:
-  group: ${{ inputs.windows_only && 'windows-artifact' || inputs.cross_windows && 'cross-release' || 'publish' }}-${{ github.ref }}
-  cancel-in-progress: false
-
 jobs:
   mac:
+    concurrency: mac-${{ github.ref }}
     if: github.ref == 'refs/heads/main' && !inputs.windows_only
     runs-on: macos-15
     steps:
@@ -59,24 +60,50 @@ jobs:
           compression-level: 0
           if-no-files-found: error
 
+  select:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.cross_windows)
+    runs-on: ubuntu-24.04
+    outputs:
+      builder: ${{ steps.pick.outputs.builder }}
+    steps:
+      - id: pick
+        env:
+          GH_TOKEN: ${{ secrets.FC_RUNNER_READ_TOKEN }}
+          FORCE: ${{ inputs.self_hosted }}
+        run: |
+          builder=ubuntu-24.04
+          if [[ "$GITHUB_REPOSITORY" == obeleh/firstcontact && "$GITHUB_ACTOR" =~ ^(obeleh|SjuulArtreides)$ ]]; then
+            if [[ "$FORCE" == true ]] || { [[ -n "$GH_TOKEN" ]] &&
+              timeout 15 gh api "repos/$GITHUB_REPOSITORY/actions/runners"                 --jq '.runners[] | select(.status=="online" and .busy==false) | .labels[].name' | grep -Fx fc-isolated-cross; }; then
+              builder=fc-isolated-cross
+            fi
+          fi
+          echo "builder=$builder" >> "$GITHUB_OUTPUT"
+
   cross:
-    if: >-
-      github.event_name == 'workflow_dispatch' && inputs.cross_windows &&
-      github.repository == 'obeleh/firstcontact' && github.ref == 'refs/heads/main' &&
-      (github.actor == 'obeleh' || github.actor == 'SjuulArtreides')
-    runs-on: fc-isolated-cross
+    needs: select
+    runs-on: ${{ needs.select.outputs.builder }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Configure MinGW and Rust
+      - name: Configure persistent Linux builder
+        if: runner.environment == 'self-hosted'
         run: |
           echo /work/tools/usr/bin >> "$GITHUB_PATH"
           echo /usr/local/cargo/bin >> "$GITHUB_PATH"
-          echo RUSTUP_HOME=/work/rustup >> "$GITHUB_ENV"
-          echo CARGO_HOME=/work/cargo >> "$GITHUB_ENV"
+          printf "%s\n" RUSTUP_HOME=/work/rustup CARGO_HOME=/work/cargo CARGO_TARGET_DIR=/work/project/target >> "$GITHUB_ENV"
+      - name: Install hosted Linux cross-toolchain
+        if: runner.environment == 'github-hosted'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends g++-mingw-w64-x86-64-posix
+          sudo update-alternatives --set x86_64-w64-mingw32-gcc /usr/bin/x86_64-w64-mingw32-gcc-posix
+          rustup default 1.96.0
+          rustup target add x86_64-pc-windows-gnu
       - uses: Swatinem/rust-cache@v2.9.3
+        if: runner.environment == 'github-hosted'
         with:
           key: windows-gnu
       - run: bash packaging/windows-cross.sh

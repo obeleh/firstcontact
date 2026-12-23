@@ -26,7 +26,9 @@ spec:
     resources:
       requests: {cpu: "500m", memory: 1Gi}
       limits: {cpu: "3", memory: 9Gi, ephemeral-storage: 24Gi}
-    volumeMounts: [{name: work, mountPath: /work}]
+    volumeMounts: [{name: work, mountPath: /work}, {name: cache, mountPath: /cache}]
   volumes:
   - name: work
     emptyDir: {sizeLimit: 23Gi}
+  - name: cache
+    persistentVolumeClaim: {claimName: windows-rust-cache-100gi}

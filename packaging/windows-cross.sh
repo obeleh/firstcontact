@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-export PATH="/work/tools/usr/bin:/usr/local/cargo/bin:$PATH"
-export CARGO_HOME=/work/cargo RUSTUP_HOME=/work/rustup CARGO_BUILD_JOBS=3
+export CARGO_BUILD_JOBS=3
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
 target=x86_64-pc-windows-gnu
 cargo build --release --locked --bin first-contact --target "$target"
