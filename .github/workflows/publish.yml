@@ -5,6 +5,10 @@ on:
     paths: ["packaging/**", "src/**", "assets/**", "Cargo.toml", "Cargo.lock", "Dockerfile"]
   workflow_dispatch:
     inputs:
+      windows_only:
+        description: Build just the Windows Actions artifact without publishing a release
+        type: boolean
+        default: false
       cross_windows:
         description: Use an online fc-isolated-cross Linux runner for Windows
         type: boolean
@@ -14,12 +18,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: publish-${{ github.ref }}
+  group: ${{ inputs.windows_only && 'windows-artifact' || inputs.cross_windows && 'cross-release' || 'publish' }}-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
   mac:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && !inputs.windows_only
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v7
@@ -112,9 +116,10 @@ jobs:
           if-no-files-found: error
 
   publish:
+    concurrency: release-assets-${{ github.sha }}
     needs: [mac, cross, windows]
     if: >-
-      !cancelled() && needs.mac.result == 'success' &&
+      !cancelled() && !inputs.windows_only && needs.mac.result == 'success' &&
       (needs.cross.result == 'success' || needs.windows.result == 'success')
     runs-on: ubuntu-24.04
     permissions:
