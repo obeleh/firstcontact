@@ -1120,6 +1120,12 @@ impl Range {
     pub fn overlaps(&self, feet: Vec3, height: f32) -> bool {
         self.blocker(feet, height).is_some()
     }
+    /// Whether a player may walk to `feet`. On the Range, players stay
+    /// inside a fixed area around the firing lanes.
+    pub fn in_bounds(&self, feet: Vec3) -> bool {
+        self.3 != Level::Range || (feet.x.abs() < 22. && (-107.0..12.).contains(&feet.z))
+    }
+
     /// Whether a body of `height` can stand at `feet` without touching
     /// anything. The floor it stands on does not count.
     pub fn fits(&self, feet: Vec3, height: f32) -> bool {
@@ -1380,10 +1386,13 @@ pub const WALKABLE_NORMAL_Y: f32 = 0.65;
 /// [`PLAYER_RADIUS`], so a moving player cannot skip a wall however
 /// thin it is (#165).
 const MAX_SWEEP_STEP: f32 = 0.2;
+/// The highest step [`Player::walk`] climbs without jumping.
+pub const MAX_STEP_UP: f32 = 0.36;
 
 /// Vertical distance between a tilted plane (directly under the capsule axis)
 /// and the lowest pole of a tangent player capsule. Zero on flat ground.
-fn slope_lift(normal_y: f32) -> f32 {
+/// How far above a slope of this steepness a standing body's feet rest.
+pub fn slope_lift(normal_y: f32) -> f32 {
     (PLAYER_RADIUS * (1. / normal_y.clamp(WALKABLE_NORMAL_Y, 1.0) - 1.)).max(0.)
 }
 
@@ -1921,13 +1930,12 @@ impl Player {
     /// Moves the feet by `delta`, one horizontal axis at a time, stepping up
     /// onto low ledges and stopping the axis a wall blocks.
     fn slide(&mut self, map: &Range, delta: Vec3, was_grounded: bool) {
-        const MAX_STEP_UP: f32 = 0.36;
         for step in [Vec3::X * delta.x, Vec3::Z * delta.z] {
             if step == Vec3::ZERO {
                 continue;
             }
             let next = self.feet + step;
-            if map.3 == Level::Range && (next.x.abs() >= 22. || !(-107.0..12.).contains(&next.z)) {
+            if !map.in_bounds(next) {
                 continue;
             }
             let floor = map.ray(

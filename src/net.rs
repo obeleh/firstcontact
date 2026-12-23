@@ -2514,6 +2514,8 @@ pub fn serve_with_art(
     let udp = transport::bind(listener.local_addr()?).ok();
     println!("UDP enabled: {}", udp.is_some());
     let mut map = level.build();
+    // Bots' walkable navigation of the map (#177), learned as they route.
+    let mut nav = crate::nav::Nav::default();
     for seated in 1..=bots.len() {
         spread_new_bot(&map, &[], &mut bots[..seated], 0);
     }
@@ -3135,6 +3137,7 @@ pub fn serve_with_art(
                         revision = new_rev;
                         bytes = new_bytes;
                         map = level.build();
+                        nav = crate::nav::Nav::default();
                         println!(
                             "switched map to {current_slug} ({level:?}) revision {}",
                             short_revision(&revision)
@@ -3329,7 +3332,11 @@ pub fn serve_with_art(
         if !bots.is_empty() {
             let ready = peers.iter().any(|p| p.ack >= 128);
             let mut actions = vec![Input::default(); bots.len()];
-            for i in 0..bots.len() {
+            nav.begin_tick();
+            // Bots share the tick's route search budget. Start with a
+            // different bot each tick, so none waits on the others for long.
+            for k in 0..bots.len() {
+                let i = (k + tick as usize) % bots.len();
                 let (left, rest) = bots.split_at_mut(i);
                 let (bot, right) = rest.split_first_mut().unwrap();
                 if bot.player.health.hp == 0 || !ready {
@@ -3353,7 +3360,7 @@ pub fn serve_with_art(
                         .filter(|(_, p)| p.health.hp > 0),
                 );
                 bot.brain.see_smoke(&smokes);
-                actions[i] = bot.brain.think(&map, &bot.player, &opponents);
+                actions[i] = bot.brain.think(&map, &mut nav, &bot.player, &opponents);
             }
             let mut occupied: Vec<_> = peers
                 .iter()

@@ -15,6 +15,8 @@ pub mod bot;
 pub mod hit_audit;
 #[path = "../../../src/map_art.rs"]
 pub mod map_art;
+#[path = "../../../src/nav.rs"]
+pub mod nav;
 #[path = "../../../src/net.rs"]
 pub mod net;
 #[cfg(feature = "client")]
