@@ -37,10 +37,15 @@ pub const HIP_SPREAD: f32 = 0.05;
 /// Extra upward camera kick from a bolt-action shot. It settles back like
 /// other recoil, so the aim itself still climbs less than with the .50.
 const BOLT_KICK: f32 = 0.03;
-/// Eye heights of the prone, kneeling and standing stances.
-const PRONE_HEIGHT: f32 = 0.68;
-const KNEEL_HEIGHT: f32 = 1.25;
-const STAND_HEIGHT: f32 = 1.75;
+/// Body heights of the prone, kneeling and standing stances. The collision
+/// capsule spans the full height (see [`Range::fits`]).
+pub const PRONE_HEIGHT: f32 = 0.68;
+pub const KNEEL_HEIGHT: f32 = 1.25;
+pub const STAND_HEIGHT: f32 = 1.75;
+/// Radius of the player's collision capsule.
+pub const PLAYER_RADIUS: f32 = 0.25;
+/// Gap under the feet for fit checks, so resting on a floor is not an overlap.
+const GROUND_CLEARANCE: f32 = 0.015;
 /// Recoil taken in each stance, relative to standing still.
 const PRONE_RECOIL: f32 = 0.45;
 const KNEEL_RECOIL: f32 = 0.7;
@@ -913,14 +918,18 @@ impl Range {
     pub fn overlaps(&self, feet: Vec3, height: f32) -> bool {
         self.blocker(feet, height).is_some()
     }
+    /// Whether a body of `height` can stand at `feet` without touching
+    /// anything. The floor it stands on does not count.
+    pub fn fits(&self, feet: Vec3, height: f32) -> bool {
+        !self.overlaps(feet + Vec3::Y * GROUND_CLEARANCE, height)
+    }
     /// What a standing body of `height` at `feet` would intersect, checked in
     /// the same order and with the same tests as [`Range::overlaps`] (#181).
     pub fn blocker(&self, feet: Vec3, height: f32) -> Option<Blocker> {
-        const RADIUS: f32 = 0.25;
-        let body = Collider::capsule(RADIUS, height - 2. * RADIUS);
+        let body = Collider::capsule(PLAYER_RADIUS, height - 2. * PLAYER_RADIUS);
         let center = feet + Vec3::Y * height * 0.5;
         if let Some(terrain) = &self.5.terrain
-            && terrain.overlaps_capsule(feet, height, RADIUS)
+            && terrain.overlaps_capsule(feet, height, PLAYER_RADIUS)
         {
             return Some(Blocker::Terrain);
         }
@@ -940,8 +949,8 @@ impl Range {
         let index = self.0.iter().position(|s| {
             let relative = s.pose.translation - center;
             let extent = Mat3::from_quat(s.pose.rotation).abs() * (s.size * 0.5);
-            if relative.x.abs() > extent.x + RADIUS
-                || relative.z.abs() > extent.z + RADIUS
+            if relative.x.abs() > extent.x + PLAYER_RADIUS
+                || relative.z.abs() > extent.z + PLAYER_RADIUS
                 || relative.y.abs() > extent.y + height * 0.5
             {
                 return false;
@@ -1058,7 +1067,7 @@ impl Default for Player {
             feet: Vec3::ZERO,
             yaw: 0.,
             pitch: 0.,
-            height: 1.75,
+            height: STAND_HEIGHT,
             prone: false,
             jog: false,
             speed: Vec3::ZERO,
@@ -1095,8 +1104,6 @@ impl Default for Player {
         }
     }
 }
-/// Vertical distance between a tilted plane (directly under the capsule axis)
-/// and the lowest pole of a tangent capsule of radius 0.25 m. Zero on flat ground.
 /// Balance time after every jump landing. It blocks the next takeoff and
 /// holds ground pace at [`LANDING_CARRY`], so chained jumps cover less
 /// ground than sprinting.
@@ -1107,13 +1114,15 @@ const LANDING_CARRY: f32 = 0.55;
 /// Minimum upward normal Y for a walkable slope (~49.5°; allows 45° stone aprons
 /// while blocking >= 50° steep slopes and vertical walls).
 pub const WALKABLE_NORMAL_Y: f32 = 0.65;
-/// Longest move between two overlap checks. It is shorter than the player
-/// capsule's 0.25 m radius, so a moving player cannot skip a wall however
+/// Longest move between two overlap checks. It is shorter than
+/// [`PLAYER_RADIUS`], so a moving player cannot skip a wall however
 /// thin it is (#165).
 const MAX_SWEEP_STEP: f32 = 0.2;
 
+/// Vertical distance between a tilted plane (directly under the capsule axis)
+/// and the lowest pole of a tangent player capsule. Zero on flat ground.
 fn slope_lift(normal_y: f32) -> f32 {
-    (0.25 * (1. / normal_y.clamp(WALKABLE_NORMAL_Y, 1.0) - 1.)).max(0.)
+    (PLAYER_RADIUS * (1. / normal_y.clamp(WALKABLE_NORMAL_Y, 1.0) - 1.)).max(0.)
 }
 
 /// A repeatable random turn of up to [`HIP_SPREAD`] for a shot fired
@@ -1475,20 +1484,19 @@ impl Player {
                 })
                 // A ledge can stop the bottom rim while the center ray misses.
                 // Allow steering if lowering the capsule would be blocked.
-                || map.overlaps(self.feet - Vec3::Y * 0.015, self.height))
+                || map.overlaps(self.feet - Vec3::Y * GROUND_CLEARANCE, self.height))
     }
     // Resolve pre-existing penetration by pushing out along the contact
     // normal of the deepest overlap. Capped per tick so it can only rescue
     // a trapped player — never translate one through solid geometry.
     pub(crate) fn unstick(&mut self, map: &Range) {
-        const RADIUS: f32 = 0.25;
         const MAX_PUSH: f32 = 0.5;
         const SKIN: f32 = 0.02;
-        let clearance = Vec3::Y * 0.015;
-        if !map.overlaps(self.feet + clearance, self.height) {
+        let clearance = Vec3::Y * GROUND_CLEARANCE;
+        if map.fits(self.feet, self.height) {
             return;
         }
-        let body = Collider::capsule(RADIUS, self.height - 2. * RADIUS);
+        let body = Collider::capsule(PLAYER_RADIUS, self.height - 2. * PLAYER_RADIUS);
         let center = self.feet + clearance + Vec3::Y * self.height * 0.5;
         let mut best: Option<(f32, Vec3)> = None;
         for s in &map.0 {
@@ -1511,13 +1519,16 @@ impl Player {
         };
         let distance = (penetration + SKIN).min(MAX_PUSH);
         let candidate = self.feet + direction * distance;
-        if !map.overlaps(candidate + clearance, self.height) {
+        if map.fits(candidate, self.height) {
             self.feet = candidate;
         }
     }
 
     pub fn try_jump(&mut self, map: &Range, movement: Vec2) {
-        if self.health.legs == 0 && self.height >= 1.75 && self.recovery == 0. && self.grounded(map)
+        if self.health.legs == 0
+            && self.height >= STAND_HEIGHT
+            && self.recovery == 0.
+            && self.grounded(map)
         {
             self.jumped = true;
             // A player pressed against a step has zero ground speed. Capture
@@ -1552,7 +1563,6 @@ impl Player {
     /// onto low ledges and stopping the axis a wall blocks.
     fn slide(&mut self, map: &Range, delta: Vec3, was_grounded: bool) {
         const MAX_STEP_UP: f32 = 0.36;
-        let clearance = Vec3::Y * 0.015;
         for step in [Vec3::X * delta.x, Vec3::Z * delta.z] {
             if step == Vec3::ZERO {
                 continue;
@@ -1585,7 +1595,7 @@ impl Player {
             // The leading rim of the capsule reaches a step before its centre.
             // Probe across the leading and lateral rim so straight, angled,
             // near-jamb thresholds, and transverse sloped aprons climb smoothly.
-            if map.overlaps(candidate + clearance, self.height) {
+            if !map.fits(candidate, self.height) {
                 let forward = step.normalize();
                 let side = Vec3::new(-forward.z, 0., forward.x);
                 let mut best_y: Option<f32> = None;
@@ -1609,9 +1619,7 @@ impl Player {
                         let y = top.point.y + slope_lift(top.normal.y);
                         if y > candidate.y && y <= self.feet.y + MAX_STEP_UP + 0.02 {
                             let lifted = Vec3::new(next.x, y, next.z);
-                            if !map.overlaps(lifted + clearance, self.height)
-                                && best_y.is_none_or(|b| y < b)
-                            {
+                            if map.fits(lifted, self.height) && best_y.is_none_or(|b| y < b) {
                                 best_y = Some(y);
                             }
                         }
@@ -1627,8 +1635,8 @@ impl Player {
                     // blocks the way ahead, so it never lifts the player.
                     for lift in [0.025, 0.05, 0.1] {
                         let lifted = Vec3::new(next.x, self.feet.y + lift, next.z);
-                        if !map.overlaps(lifted + clearance, self.height)
-                            && !map.overlaps(lifted + forward * 0.25 + clearance, self.height)
+                        if map.fits(lifted, self.height)
+                            && map.fits(lifted + forward * PLAYER_RADIUS, self.height)
                             && map
                                 .ray(lifted, Vec3::NEG_Y, lift + MAX_STEP_UP)
                                 .is_some_and(|h| h.normal.y > WALKABLE_NORMAL_Y)
@@ -1639,7 +1647,7 @@ impl Player {
                     }
                 }
             }
-            if !map.overlaps(candidate + clearance, self.height) {
+            if map.fits(candidate, self.height) {
                 self.feet = candidate;
             } else if self.velocity > 0. {
                 // Keep the takeoff impulse while rising past a ledge.
@@ -1673,7 +1681,7 @@ impl Player {
                 || (on_rooftop && climb_dir < 0.0);
             if engage {
                 self.prone = false;
-                self.height = 1.75;
+                self.height = STAND_HEIGHT;
                 self.velocity = 0.0;
                 self.jumped = false;
                 self.recovery = 0.0;
@@ -1703,17 +1711,17 @@ impl Player {
         }
         let before = self.feet;
         let desired = if self.prone {
-            0.68
+            PRONE_HEIGHT
         } else if duck {
-            1.25
+            KNEEL_HEIGHT
         } else {
-            1.75
+            STAND_HEIGHT
         };
         let height = self.height + (desired - self.height).clamp(-dt * 3., dt * 3.);
-        let clearance = Vec3::Y * 0.015;
-        if height <= self.height || !map.overlaps(self.feet + clearance, height) {
+        if height <= self.height || map.fits(self.feet, height) {
             self.height = height;
         }
+        let clearance = Vec3::Y * GROUND_CLEARANCE;
         self.recovery = (self.recovery - dt).max(0.);
         // Preserve world-space momentum while airborne, even when looking around.
         let was_grounded = self.grounded(map);
@@ -3828,6 +3836,50 @@ mod level_tests {
     /// Tick rates the tunneling checks run at (#165): live play, then
     /// progressively coarser steps that move further between checks.
     const TICK_RATES: [f32; 4] = [64., 30., 20., 10.];
+
+    #[test]
+    fn player_body_rules_are_shared_by_fit_checks_and_stances() {
+        // One capsule radius, one floor clearance and one set of stance
+        // heights decide where a player fits (#156). The literals pin the
+        // gameplay values: 0.25 m radius, 0.68/1.25/1.75 m stances.
+        // Positions sit off the block centres to avoid parry's on-axis
+        // false negative.
+        let mut map = Range::default();
+        map.block("ground", vec3(0., -0.5, -10.), vec3(20., 1., 20.), 0);
+        map.block("wall", vec3(0., 1.5, -10.), vec3(0.2, 3., 20.), 0);
+        let at = |x: f32| vec3(x, 0., -10.37);
+        assert!(map.fits(at(-0.355), 1.75));
+        assert!(!map.fits(at(-0.345), 1.75));
+        assert!(map.fits(at(-3.), 1.75), "the floor underfoot is no overlap");
+        assert!(!map.fits(at(-3.) - Vec3::Y * 0.03, 1.75), "sunk");
+
+        // Stances settle on their heights, and a low ceiling holds a
+        // kneeling player down until the way up is clear.
+        map.block("ceiling", vec3(5., 1.9, -10.), vec3(2., 0.2, 20.), 0);
+        let mut p = Player {
+            feet: at(-3.),
+            ..default()
+        };
+        let settle = |p: &mut Player, duck: bool| {
+            for _ in 0..(2. / DT) as usize {
+                p.walk(&map, Vec2::ZERO, duck, DT);
+            }
+        };
+        assert_eq!(p.height, 1.75);
+        settle(&mut p, true);
+        assert_eq!(p.height, 1.25);
+        p.prone = true;
+        settle(&mut p, false);
+        assert_eq!(p.height, 0.68);
+        p.prone = false;
+        p.feet = at(5.31);
+        settle(&mut p, false);
+        assert!(p.height > 1.25 && p.height < 1.8 - 0.015, "{}", p.height);
+        assert!(map.fits(p.feet, p.height));
+        p.feet = at(-3.);
+        settle(&mut p, false);
+        assert_eq!(p.height, 1.75);
+    }
 
     #[test]
     fn fast_knocked_players_never_cross_thin_walls_at_any_tick_rate() {

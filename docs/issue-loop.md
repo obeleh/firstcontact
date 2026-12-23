@@ -86,6 +86,7 @@ The crate is not `rustfmt`-clean. Running `cargo fmt` over everything rewrites c
 
 - Format only your own hunks. One way is to format HEAD's copy of the file and your copy, then apply just the difference between them to the file.
 - Run `rustfmt --edition 2024 --check <file>`. Every diff it reports must lie outside the line ranges you changed.
+- `python3 scripts/lint-changed.py` checks this for every file, and also fails on Clippy warnings in your changed lines. The `Lint changed lines` workflow runs it on each push to `main`.
 - Format new files completely.
 - On macOS, never edit files with `sed -i`. Use the editor tool or a short Python script.
 

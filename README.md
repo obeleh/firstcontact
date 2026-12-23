@@ -75,6 +75,10 @@ cargo test --locked --offline --no-default-features
 # Build headless Linux server binary
 cargo build --locked --release --no-default-features
 
+# Fail on rustfmt or Clippy problems in the lines you changed since origin/main
+# (add --no-default-features for the headless build). CI runs the same check.
+python3 scripts/lint-changed.py
+
 # Install commit hooks and make a Conventional Commit (auto-bumps Cargo version)
 python3 scripts/fc_version.py install
 git fc-commit "fix(net): describe the change"

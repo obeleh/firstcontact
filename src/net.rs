@@ -1843,7 +1843,7 @@ fn respawn_site(
                     && occupied
                         .iter()
                         .all(|(other, _)| p.distance(*other) >= clearance)
-                    && !map.overlaps(p + Vec3::Y * 0.015, 1.75)
+                    && map.fits(p, STAND_HEIGHT)
             })
             .collect()
     };
@@ -4820,7 +4820,7 @@ mod tests {
     fn a_full_servers_snapshot_fits_one_datagram() {
         let pose = |id| Pose {
             stride: 13.7,
-            speed: vec3(3.14, -0.27, -1.73),
+            speed: vec3(3.25, -0.27, -1.73),
             alive: true,
             id,
             feet: vec3(-120.5, 3.2, 88.1),

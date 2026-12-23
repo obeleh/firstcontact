@@ -1,0 +1,38 @@
+name: Lint changed lines
+# Fails on rustfmt or Clippy problems in the lines a push or pull request
+# changes. Older drift is reported but does not fail the job (#156). It runs
+# beside the "Linux range" build, so it does not lengthen the release path.
+on:
+  push:
+    branches: [main]
+    paths: ["src/**", "crates/**", "Cargo.toml", "Cargo.lock", "scripts/lint-changed.py", ".github/workflows/lint.yml"]
+  pull_request:
+    paths: ["src/**", "crates/**", "Cargo.toml", "Cargo.lock", "scripts/lint-changed.py", ".github/workflows/lint.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lint-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  headless:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: rustup default stable && rustup component add rustfmt clippy
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          key: lint
+      - name: Lint the lines this change touches
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          # A new branch or a force push has no usable "before" commit.
+          if ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then BASE=HEAD~1; fi
+          python3 scripts/lint-changed.py "$BASE" --no-default-features
