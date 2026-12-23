@@ -3,6 +3,8 @@
 
 #[path = "../glb.rs"]
 mod glb;
+#[path = "../ktx2_enc.rs"]
+mod ktx2_enc;
 #[path = "../gr1_map.rs"]
 mod gr1_map;
 #[allow(dead_code)]
@@ -31,7 +33,8 @@ OPTIONS:
     -i, --input <PATH>           Source map file (.map, .env, or synthetic .json)
     -o, --output <PATH>          Destination .map.json file path
         --mission <PATH>         Optional GR1 .mis companion file for spawn zones
-        --textures-out <DIR>     Decode companion GR1 .rsb textures to RGBA .png files in DIR
+        --textures-out <DIR>     Decode companion GR1 .rsb textures to RGBA .png (or .ktx2 with --ktx2) in DIR
+        --ktx2                   Pre-encode converted textures to GPU-compressed KTX2 BC3 with mipmaps (#128)
         --visual-glb-out <PATH>  Export full triangle mesh + embedded textures to a .glb file
         --visual-scene <REL>     Relative asset path stored in MapFile.visual_scene (e.g. maps/castle.glb)
         --id <range|embassy|castle> Override target First Contact level id
@@ -123,6 +126,7 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Option<ConvertO
                 opts.material_overrides
                     .push((pat.to_owned(), cat.to_owned()));
             }
+            "--ktx2" => opts.ktx2 = true,
             "--force" => opts.force = true,
             "--dry-run" => opts.dry_run = true,
             "--inspect" => opts.inspect = true,

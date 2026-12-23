@@ -45,7 +45,7 @@ def unpack(source, root, level):
             if item.is_dir():
                 continue
             path = root / name
-            if name != expected and path.suffix.lower() not in {".glb", ".jpg", ".jpeg", ".png", ".webp"}:
+            if name != expected and path.suffix.lower() not in {".glb", ".jpg", ".jpeg", ".png", ".webp", ".ktx2"}:
                 raise ValueError
             remaining -= item.file_size
             if remaining < 0 or not 0 < item.file_size <= (8 if name == expected else 64) * 1024**2:

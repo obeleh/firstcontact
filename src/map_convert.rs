@@ -36,6 +36,8 @@ pub struct ConvertOptions {
     pub force: bool,
     pub dry_run: bool,
     pub inspect: bool,
+    /// Pre-encode converted textures into GPU-compressed KTX2 BC3 with mipmaps (#128).
+    pub ktx2: bool,
     /// Optional per-surface physical material overrides (`(pattern, category)`),
     /// checked case-insensitively before heuristic classification (#94).
     pub material_overrides: Vec<(String, String)>,
@@ -56,6 +58,7 @@ impl Default for ConvertOptions {
             force: false,
             dry_run: false,
             inspect: false,
+            ktx2: false,
             material_overrides: Vec::new(),
         }
     }
@@ -632,10 +635,19 @@ fn convert_gr1(opts: &ConvertOptions, kind: SourceKind) -> Result<ConversionRepo
                 let [r, g, b] = img.average_rgb();
                 texture_colors[idx] = Some((u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b));
                 let has_alpha = img.rgba.chunks_exact(4).any(|px| px[3] < 240);
-                let need_png = opts.visual_glb_out.is_some()
+                let need_tex = opts.visual_glb_out.is_some()
                     || (opts.textures_out.is_some() && !opts.dry_run);
-                if need_png {
-                    let png = img.to_png_bytes();
+                if need_tex {
+                    let encoded = if opts.ktx2 {
+                        crate::ktx2_enc::encode_rgba8_to_ktx2_bc3(
+                            &img.rgba,
+                            img.width,
+                            img.height,
+                            has_alpha,
+                        )?
+                    } else {
+                        img.to_png_bytes()
+                    };
                     if let Some(tex_dir) = opts.textures_out.as_deref()
                         && !opts.dry_run
                         && written_textures.insert(lookup_name.clone())
@@ -644,20 +656,21 @@ fn convert_gr1(opts: &ConvertOptions, kind: SourceKind) -> Result<ConversionRepo
                             .file_stem()
                             .and_then(|s| s.to_str())
                             .unwrap_or("texture");
-                        let dest = tex_dir.join(format!("{stem}.png"));
+                        let ext = if opts.ktx2 { "ktx2" } else { "png" };
+                        let dest = tex_dir.join(format!("{stem}.{ext}"));
                         if dest.exists() && !opts.force {
                             return Err(format!(
                                 "texture output '{}' already exists (pass --force to overwrite)",
                                 dest.display()
                             ));
                         }
-                        write_atomic(&dest, &png).map_err(|e| {
+                        write_atomic(&dest, &encoded).map_err(|e| {
                             format!("failed to write converted texture '{}': {e}", dest.display())
                         })?;
                         textures_converted += 1;
                     }
                     if opts.visual_glb_out.is_some() {
-                        texture_pngs[idx] = Some((png, has_alpha));
+                        texture_pngs[idx] = Some((encoded, has_alpha));
                         texture_imgs[idx] = Some(img);
                     }
                 }
@@ -965,11 +978,17 @@ fn convert_gr1(opts: &ConvertOptions, kind: SourceKind) -> Result<ConversionRepo
                     } else {
                         [0.65, 0.62, 0.56, 1.]
                     };
+                    let (png_bytes, ktx2_bytes) = if opts.ktx2 {
+                        (None, png)
+                    } else {
+                        (png, None)
+                    };
                     glb_materials.push(glb::GlbMaterial {
                         name,
                         base_color,
                         roughness: 0.90,
-                        png_bytes: png,
+                        png_bytes,
+                        ktx2_bytes,
                         alpha_mask,
                         double_sided: true,
                     });

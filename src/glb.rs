@@ -9,6 +9,7 @@ pub struct GlbMaterial {
     pub base_color: [f32; 4],
     pub roughness: f32,
     pub png_bytes: Option<Vec<u8>>,
+    pub ktx2_bytes: Option<Vec<u8>>,
     pub alpha_mask: bool,
     pub double_sided: bool,
 }
@@ -64,14 +65,31 @@ pub fn encode_glb(materials: &[GlbMaterial], primitives: &[GlbPrimitive]) -> Res
     let mut gltf_materials: Vec<serde_json::Value> = Vec::new();
     let mut gltf_primitives: Vec<serde_json::Value> = Vec::new();
 
-    // 1. Materials + embedded PNG images.
+    // 1. Materials + embedded PNG or GPU-compressed KTX2 images (#128).
+    let mut uses_ktx2 = false;
     for mat in materials {
         let mut pbr = json!({
             "baseColorFactor": mat.base_color,
             "metallicFactor": 0.0,
             "roughnessFactor": mat.roughness.clamp(0.05, 1.0),
         });
-        if let Some(png) = &mat.png_bytes {
+        if let Some(ktx2) = &mat.ktx2_bytes {
+            uses_ktx2 = true;
+            let bv = push_view(&mut bin, &mut buffer_views, ktx2, None);
+            let img_idx = images.len();
+            images.push(json!({
+                "bufferView": bv,
+                "mimeType": "image/ktx2",
+            }));
+            let tex_idx = textures.len();
+            textures.push(json!({
+                "sampler": 0,
+                "extensions": {
+                    "KHR_texture_basisu": { "source": img_idx }
+                }
+            }));
+            pbr["baseColorTexture"] = json!({ "index": tex_idx });
+        } else if let Some(png) = &mat.png_bytes {
             let bv = push_view(&mut bin, &mut buffer_views, png, None);
             let img_idx = images.len();
             images.push(json!({
@@ -221,6 +239,10 @@ pub fn encode_glb(materials: &[GlbMaterial], primitives: &[GlbPrimitive]) -> Res
             "wrapT": 10497,    // REPEAT
         }]);
     }
+    if uses_ktx2 {
+        root["extensionsUsed"] = json!(["KHR_texture_basisu"]);
+        root["extensionsRequired"] = json!(["KHR_texture_basisu"]);
+    }
 
     let mut json_bytes =
         serde_json::to_vec(&root).map_err(|e| format!("failed to serialize glTF JSON: {e}"))?;
@@ -255,6 +277,7 @@ mod tests {
             base_color: [1., 1., 1., 1.],
             roughness: 0.9,
             png_bytes: Some(png),
+            ktx2_bytes: None,
             alpha_mask: false,
             double_sided: true,
         }];
@@ -273,5 +296,33 @@ mod tests {
             u32::from_le_bytes(glb[8..12].try_into().unwrap()) as usize,
             glb.len()
         );
+    }
+
+    #[test]
+    fn encodes_valid_glb_with_embedded_ktx2_texture() {
+        let ktx2 = crate::ktx2_enc::encode_rgba8_to_ktx2_bc3(&[180; 64 * 4], 8, 8, false).unwrap();
+        let mats = vec![GlbMaterial {
+            name: "test_ktx2".into(),
+            base_color: [1., 1., 1., 1.],
+            roughness: 0.9,
+            png_bytes: None,
+            ktx2_bytes: Some(ktx2),
+            alpha_mask: false,
+            double_sided: true,
+        }];
+        let prims = vec![GlbPrimitive {
+            positions: vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]],
+            normals: vec![[0., 0., 1.]; 3],
+            uvs: vec![[0., 0.], [1., 0.], [0., 1.]],
+            colors: None,
+            indices: vec![0, 1, 2],
+            material: 0,
+        }];
+        let glb = encode_glb(&mats, &prims).expect("encode ktx2 glb");
+        assert_eq!(&glb[..4], b"glTF");
+        let jlen = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+        let doc: serde_json::Value = serde_json::from_slice(&glb[20..20 + jlen]).unwrap();
+        assert_eq!(doc["images"][0]["mimeType"], "image/ktx2");
+        assert_eq!(doc["extensionsUsed"][0], "KHR_texture_basisu");
     }
 }

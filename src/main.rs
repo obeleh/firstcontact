@@ -4,6 +4,8 @@ mod client;
 #[cfg(test)]
 mod glb;
 #[cfg(test)]
+mod ktx2_enc;
+#[cfg(test)]
 mod gr1_map;
 mod injury;
 #[cfg(test)]
