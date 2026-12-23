@@ -18,9 +18,10 @@ use bevy::math::{Quat, Vec3};
 use bevy::transform::components::Transform;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
 use std::io;
-use std::path::PathBuf;
-use std::sync::OnceLock;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock, RwLock};
 
 pub const SCHEMA: u32 = 2;
 pub const SPAWN_SLOTS: usize = 4;
@@ -443,6 +444,26 @@ pub struct MapDetails {
     pub collision_tri_materials: Vec<&'static str>,
 }
 
+/// True when `slug` is a safe map identifier (`1..=32` lowercase ASCII letters,
+/// digits, `_`, or `-`). Prevents path traversal in bundled and PVC lookups (#129).
+pub fn valid_slug(slug: &str) -> bool {
+    !slug.is_empty()
+        && slug.len() <= 32
+        && slug
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
+}
+
+/// Maps any valid map slug to its `FC07` wire `Level` slot (`Range`, `Embassy`,
+/// or `Castle` for Castle and all custom/uploaded PVC maps like `wilderness`, `river`, `docks`).
+pub fn level_for_slug(slug: &str) -> Level {
+    match slug {
+        "range" => Level::Range,
+        "embassy" => Level::Embassy,
+        _ => Level::Castle,
+    }
+}
+
 pub fn id(level: Level) -> &'static str {
     match level {
         Level::Range => "range",
@@ -589,7 +610,13 @@ impl MapFile {
                 self.schema, SCHEMA
             )));
         }
-        if self.id != id(level) {
+        let id_ok = match level {
+            Level::Range | Level::Embassy => self.id == id(level),
+            Level::Castle => {
+                valid_slug(&self.id) && !matches!(self.id.as_str(), "range" | "embassy")
+            }
+        };
+        if !id_ok {
             return Err(invalid(format!(
                 "map id '{}' does not match requested level {:?}",
                 self.id, level
@@ -977,38 +1004,51 @@ pub fn to_bytes(file: &MapFile) -> Vec<u8> {
 /// `revision()` and the server's map-push can never disagree with what
 /// `parsed()` turned into a `Range`.
 struct Cached {
-    bytes: Vec<u8>,
+    bytes: Arc<[u8]>,
     map: MapFile,
+    slug: String,
 }
 
-fn cell(level: Level) -> &'static OnceLock<Cached> {
-    match level {
-        Level::Range => {
-            static CELL: OnceLock<Cached> = OnceLock::new();
-            &CELL
-        }
-        Level::Embassy => {
-            static CELL: OnceLock<Cached> = OnceLock::new();
-            &CELL
-        }
-        Level::Castle => {
-            static CELL: OnceLock<Cached> = OnceLock::new();
-            &CELL
+struct Registry {
+    slots: [Option<Arc<Cached>>; 3],
+}
+
+impl Registry {
+    fn new() -> Self {
+        Self {
+            slots: [None, None, None],
         }
     }
 }
 
-fn cached(level: Level) -> io::Result<&'static Cached> {
-    cached_with(cell(level), || load_fresh(level))
+fn slot_index(level: Level) -> usize {
+    match level {
+        Level::Range => 0,
+        Level::Embassy => 1,
+        Level::Castle => 2,
+    }
 }
 
-/// Core of the per-level cache. Only successful loads are stored, so a
-/// transient I/O error on the first call (asset tree still being
-/// written, filesystem hiccup, race with a concurrent agent) does not
-/// poison the cell for the rest of the process. Successful loads remain
-/// immutable `&'static` snapshots, and a lost race between two
-/// concurrent initializers resolves to whichever `Cached` won `set()` —
-/// both callers observe the same value going forward.
+fn registry() -> &'static RwLock<Registry> {
+    static REG: OnceLock<RwLock<Registry>> = OnceLock::new();
+    REG.get_or_init(|| RwLock::new(Registry::new()))
+}
+
+fn cached(level: Level) -> io::Result<Arc<Cached>> {
+    let idx = slot_index(level);
+    if let Some(entry) = registry().read().unwrap().slots[idx].clone() {
+        return Ok(entry);
+    }
+    let fresh = Arc::new(load_fresh(level)?);
+    let mut guard = registry().write().unwrap();
+    if let Some(existing) = guard.slots[idx].clone() {
+        return Ok(existing);
+    }
+    guard.slots[idx] = Some(fresh.clone());
+    Ok(fresh)
+}
+
+#[cfg(test)]
 fn cached_with<F>(cell: &'static OnceLock<Cached>, load: F) -> io::Result<&'static Cached>
 where
     F: FnOnce() -> io::Result<Cached>,
@@ -1023,18 +1063,151 @@ where
         .expect("cell populated by set() above or a racing initializer"))
 }
 
+fn packages_root() -> Option<PathBuf> {
+    let (Some(root), Ok(key)) = (std::env::var_os("FC_PACKAGES"), std::env::var("FC_JOIN_KEY"))
+    else {
+        return None;
+    };
+    Some(PathBuf::from(root).join(format!("{:x}", Sha256::digest(key.as_bytes()))))
+}
+
+/// Discover all available map slugs from bundled `assets/maps/*.map.json` and
+/// any staged PVC packages under `FC_PACKAGES` (#129).
+pub fn discover_maps() -> Vec<String> {
+    let mut found = BTreeSet::new();
+    if let Ok(entries) = std::fs::read_dir("assets/maps") {
+        for entry in entries.flatten() {
+            if let Some(name) = entry.file_name().to_str()
+                && let Some(slug) = name.strip_suffix(".map.json")
+                && valid_slug(slug)
+            {
+                found.insert(slug.to_owned());
+            }
+        }
+    }
+    if let Some(root) = packages_root()
+        && let Ok(entries) = std::fs::read_dir(root)
+    {
+        for entry in entries.flatten() {
+            if let Some(slug) = entry.file_name().to_str()
+                && valid_slug(slug)
+            {
+                let map_json = entry
+                    .path()
+                    .join("current")
+                    .join("assets")
+                    .join("maps")
+                    .join(format!("{slug}.map.json"));
+                if map_json.is_file() {
+                    found.insert(slug.to_owned());
+                }
+            }
+        }
+    }
+    found.into_iter().collect()
+}
+
+/// Return the active map slug loaded in `level`'s slot (e.g. `"wilderness"` when
+/// a custom PVC map is active in the `Level::Castle` wire slot).
+#[allow(dead_code)]
+pub fn active_slug(level: Level) -> String {
+    let idx = slot_index(level);
+    registry()
+        .read()
+        .unwrap()
+        .slots[idx]
+        .as_ref()
+        .map(|c| c.slug.clone())
+        .unwrap_or_else(|| id(level).to_owned())
+}
+
+/// Load and validate a map by slug from `FC_PACKAGES` (hot-reloading any newly
+/// staged PVC revision) or bundled `assets/maps/<slug>.map.json`, updating the
+/// dynamic registry atomically (#129).
+pub fn load_slug(
+    slug: &str,
+    read_scene: impl FnOnce(&Path, &str) -> io::Result<Vec<u8>>,
+) -> io::Result<(Level, [u8; 32], Arc<[u8]>, Option<Vec<u8>>)> {
+    let slug = slug.trim().to_ascii_lowercase();
+    if !valid_slug(&slug) {
+        return Err(invalid(format!("invalid map name '{slug}'")));
+    }
+    let level = level_for_slug(&slug);
+
+    // 1. Prefer staged PVC package under FC_PACKAGES when present and valid.
+    if let Some(root) = packages_root() {
+        let folder = root.join(&slug).join("current");
+        let map_rel = PathBuf::from(format!("assets/maps/{slug}.map.json"));
+        let try_pvc = || -> io::Result<(Cached, Option<Vec<u8>>)> {
+            let folder = folder.canonicalize()?;
+            let bytes = std::fs::read(folder.join(&map_rel))?;
+            let map: MapFile = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+            let world = map.to_range(level)?;
+            for spawn in &map.spawns {
+                let [x, z] = spawn.pos;
+                let y = world.surface_height(x, z).unwrap_or(0.);
+                if world.overlaps(Vec3::new(x, y + 0.015, z), 1.75) {
+                    return Err(invalid("blocked package spawn"));
+                }
+            }
+            let scene = map
+                .visual_scene
+                .as_deref()
+                .map(|name| read_scene(&folder.join("assets"), name))
+                .transpose()?;
+            Ok((
+                Cached {
+                    bytes: bytes.into(),
+                    map,
+                    slug: slug.clone(),
+                },
+                scene,
+            ))
+        };
+        match try_pvc() {
+            Ok((package, scene)) => {
+                let rev: [u8; 32] = Sha256::digest(&package.bytes).into();
+                let bytes = package.bytes.clone();
+                registry().write().unwrap().slots[slot_index(level)] = Some(Arc::new(package));
+                println!("Loaded uploaded {slug} package");
+                return Ok((level, rev, bytes, scene));
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => {
+                eprintln!("Rejected uploaded map '{slug}' ({e}), checking bundled maps");
+            }
+        }
+    }
+
+    // 2. Fall back to bundled assets/maps/<slug>.map.json.
+    let bundled = PathBuf::from(format!("assets/maps/{slug}.map.json"));
+    let bytes = std::fs::read(&bundled).map_err(|e| {
+        io::Error::new(
+            e.kind(),
+            format!("cannot read bundled map '{}': {e}", bundled.display()),
+        )
+    })?;
+    let map: MapFile = serde_json::from_slice(&bytes)
+        .map_err(|e| invalid(format!("cannot parse {}: {e}", bundled.display())))?;
+    map.validate(level)?;
+    let rev: [u8; 32] = Sha256::digest(&bytes).into();
+    let bytes_arc: Arc<[u8]> = bytes.into();
+    registry().write().unwrap().slots[slot_index(level)] = Some(Arc::new(Cached {
+        bytes: bytes_arc.clone(),
+        map,
+        slug,
+    }));
+    Ok((level, rev, bytes_arc, None))
+}
+
 /// Only dedicated servers opt in. Pin the validated bytes for the entire match.
 pub fn load_package(
     level: Level,
     read_scene: impl FnOnce(&std::path::Path, &str) -> io::Result<Vec<u8>>,
 ) -> Option<Vec<u8>> {
-    let (Some(root), Ok(key)) = (std::env::var_os("FC_PACKAGES"), std::env::var("FC_JOIN_KEY")) else {
-        return None;
-    };
-    let folder = PathBuf::from(root)
-        .join(format!("{:x}", Sha256::digest(key.as_bytes())))
-        .join(id(level))
-        .join("current");
+    let root = packages_root()?;
+    let slug = id(level);
+    let folder = root.join(slug).join("current");
     let load = || -> io::Result<(Cached, Option<Vec<u8>>)> {
         let folder = folder.canonicalize()?;
         let bytes = std::fs::read(folder.join(path(level)))?;
@@ -1047,26 +1220,31 @@ pub fn load_package(
                 return Err(invalid("blocked package spawn"));
             }
         }
-        let scene = map.visual_scene.as_deref()
-            .map(|name| read_scene(&folder.join("assets"), name)).transpose()?;
-        Ok((Cached { bytes, map }, scene))
+        let scene = map
+            .visual_scene
+            .as_deref()
+            .map(|name| read_scene(&folder.join("assets"), name))
+            .transpose()?;
+        Ok((
+            Cached {
+                bytes: bytes.into(),
+                map,
+                slug: slug.to_owned(),
+            },
+            scene,
+        ))
     };
     match load() {
         Ok((package, scene)) => {
-            if let Err(package) = cell(level).set(package) {
-                // Already loaded in this process (e.g. switching back to a previously
-                // loaded PVC map via /map): only return the scene if the cached bytes
-                // match the uploaded package.
-                if cell(level).get().is_none_or(|c| c.bytes != package.bytes) {
-                    return None;
-                }
-            } else {
-                println!("Loaded uploaded {} package", id(level));
-            }
+            registry().write().unwrap().slots[slot_index(level)] = Some(Arc::new(package));
+            println!("Loaded uploaded {slug} package");
             scene
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-        Err(e) => { eprintln!("Rejected uploaded map ({e}), using bundled {}", id(level)); None }
+        Err(e) => {
+            eprintln!("Rejected uploaded map ({e}), using bundled {slug}");
+            None
+        }
     }
 }
 
@@ -1077,47 +1255,42 @@ fn load_fresh(level: Level) -> io::Result<Cached> {
     let map: MapFile = serde_json::from_slice(&bytes)
         .map_err(|e| invalid(format!("cannot parse {}: {e}", path.display())))?;
     map.validate(level)?;
-    Ok(Cached { bytes, map })
-}
-
-fn parsed(level: Level) -> io::Result<&'static MapFile> {
-    cached(level).map(|c| &c.map)
+    Ok(Cached {
+        bytes: bytes.into(),
+        map,
+        slug: id(level).to_owned(),
+    })
 }
 
 /// SHA256 of the cached map bytes — i.e. the exact bytes that the parsed
-/// `MapFile` was built from. Reading the file from disk a second time
-/// cannot change this value for the lifetime of the process, so the
-/// server's handshake hash, `bytes()` payload and `load()` layout stay
-/// in lock-step.
+/// `MapFile` was built from.
 pub fn revision(level: Level) -> io::Result<[u8; 32]> {
     let bytes = bytes(level)?;
     let mut hasher = Sha256::new();
-    hasher.update(bytes);
+    hasher.update(&*bytes);
     Ok(hasher.finalize().into())
 }
 
-/// Borrow the cached original map bytes. The server sends this exact
-/// slice so a client hashing the payload gets the same `revision()`
-/// value the server published — no re-serialization in the middle.
-pub fn bytes(level: Level) -> io::Result<&'static [u8]> {
-    cached(level).map(|c| c.bytes.as_slice())
+/// Clone the `Arc<[u8]>` of the cached original map bytes. The server sends
+/// this exact slice so a client hashing the payload gets the same `revision()`.
+pub fn bytes(level: Level) -> io::Result<Arc<[u8]>> {
+    cached(level).map(|c| c.bytes.clone())
 }
 
-/// Build a `Range` from the cached parsed data. The MapFile itself is
-/// loaded at most once per process; each call allocates fresh colliders.
+/// Build a `Range` from the cached parsed data.
 pub fn load(level: Level) -> io::Result<Range> {
-    parsed(level)?.to_range(level)
+    cached(level)?.map.to_range(level)
 }
 
 /// Read a validated spawn from the cached map. Returns `(x, z, yaw)`
 /// matching the shape `Level::spawn` consumes.
 pub fn spawn(level: Level, slot: usize) -> io::Result<(f32, f32, f32)> {
-    let file = parsed(level)?;
-    let s = file.spawns.get(slot).ok_or_else(|| {
+    let entry = cached(level)?;
+    let s = entry.map.spawns.get(slot).ok_or_else(|| {
         invalid(format!(
             "spawn slot {slot} out of range for '{}' ({} spawns)",
-            file.id,
-            file.spawns.len()
+            entry.map.id,
+            entry.map.spawns.len()
         ))
     })?;
     Ok((s.pos[0], s.pos[1], s.yaw))
@@ -1178,12 +1351,12 @@ mod tests {
         for level in [Level::Range, Level::Embassy] {
             let on_disk = std::fs::read(path(level)).unwrap();
             let payload = bytes(level).unwrap();
-            assert!(payload == on_disk, "{level:?} payload differs from disk");
-            let digest: [u8; 32] = Sha256::digest(payload).into();
+            assert!(&*payload == on_disk.as_slice(), "{level:?} payload differs from disk");
+            let digest: [u8; 32] = Sha256::digest(&*payload).into();
             assert_eq!(revision(level).unwrap(), digest);
             assert_eq!(level.revision().unwrap(), digest);
-            let fresh: MapFile = serde_json::from_slice(payload).unwrap();
-            assert_eq!(parsed(level).unwrap(), &fresh);
+            let fresh: MapFile = serde_json::from_slice(&payload).unwrap();
+            assert_eq!(cached(level).unwrap().map, fresh);
             assert_eq!(fresh, fixture(level));
         }
     }
@@ -1664,15 +1837,16 @@ mod tests {
         let got = match cached_with(cell, || {
             attempts.set(attempts.get() + 1);
             Ok(Cached {
-                bytes: good_bytes.clone(),
+                bytes: good_bytes.clone().into(),
                 map: fixture(Level::Range),
+                slug: "range".into(),
             })
         }) {
             Ok(c) => c,
             Err(e) => panic!("recovery should succeed once the loader works: {e}"),
         };
         assert_eq!(attempts.get(), 3);
-        assert_eq!(got.bytes, good_bytes);
+        assert_eq!(&*got.bytes, good_bytes.as_slice());
         assert_eq!(got.map, good_map);
 
         // Subsequent calls must not invoke the loader at all; the
@@ -1698,8 +1872,39 @@ mod tests {
             let first = bytes(level).unwrap();
             let before = revision(level).unwrap();
             let second = bytes(level).unwrap();
-            assert!(std::ptr::eq(first, second), "{level:?} bytes must be cached");
+            assert!(
+                Arc::ptr_eq(&first, &second),
+                "{level:?} bytes must be cached"
+            );
             assert_eq!(before, revision(level).unwrap());
         }
+    }
+
+    #[test]
+    fn dynamic_map_registry_discovers_bundled_maps_and_validates_custom_slugs() {
+        assert!(valid_slug("wilderness"));
+        assert!(valid_slug("river"));
+        assert!(valid_slug("docks"));
+        assert!(!valid_slug("../evil"));
+        assert!(!valid_slug("UPPER"));
+        assert!(!valid_slug("has space"));
+
+        assert_eq!(level_for_slug("range"), Level::Range);
+        assert_eq!(level_for_slug("embassy"), Level::Embassy);
+        assert_eq!(level_for_slug("castle"), Level::Castle);
+        assert_eq!(level_for_slug("wilderness"), Level::Castle);
+        assert_eq!(level_for_slug("river"), Level::Castle);
+        assert_eq!(level_for_slug("docks"), Level::Castle);
+
+        let mut custom = fixture(Level::Castle);
+        custom.id = "wilderness".into();
+        custom
+            .validate(Level::Castle)
+            .expect("custom slug validates in Castle wire slot");
+
+        let found = discover_maps();
+        assert!(found.contains(&"range".to_owned()));
+        assert!(found.contains(&"embassy".to_owned()));
+        assert!(found.contains(&"castle".to_owned()));
     }
 }

@@ -29,26 +29,25 @@ fn main() -> std::io::Result<()> {
     let latency = latency_arg(&mut args)?;
     let skills = bot_skills(&mut args)?;
     let game_mode = team_mode(&mut args)?;
-    let level = if let Some(i) = args.iter().position(|v| v == "--map") {
-        let level = match args.get(i + 1).map(String::as_str) {
-            Some("embassy") => sim::Level::Embassy,
-            Some("range") => sim::Level::Range,
-            Some("castle") => sim::Level::Castle,
+    let (map_slug, level) = if let Some(i) = args.iter().position(|v| v == "--map") {
+        let slug = match args.get(i + 1).map(|s| s.trim().to_ascii_lowercase()) {
+            Some(s) if sim::maps::valid_slug(&s) => s,
             _ => {
                 return Err(std::io::Error::other(
-                    "expected --map range, --map embassy, or --map castle",
+                    "expected --map <slug> (e.g. range, embassy, castle, wilderness, river, docks)",
                 ));
             }
         };
+        let level = sim::maps::level_for_slug(&slug);
         args.drain(i..=i + 1);
         if !args.is_empty() && args[0] != "--server" {
             return Err(std::io::Error::other(
                 "only offline and server modes select a map",
             ));
         }
-        level
+        (slug, level)
     } else {
-        sim::Level::Range
+        ("range".to_owned(), sim::Level::Range)
     };
     if !skills.is_empty() && !(args.is_empty() || args[0] == "--server") {
         return Err(std::io::Error::other("bots are configured by the host"));
@@ -64,8 +63,13 @@ fn main() -> std::io::Result<()> {
     let mode = args.next();
     let address = args.next().unwrap_or_else(|| "127.0.0.1:4762".into());
     let scene = if mode.as_deref() == Some("--server") {
-        sim::maps::load_package(level, map_art::read_scene)
-    } else { None };
+        match sim::maps::load_slug(&map_slug, map_art::read_scene) {
+            Ok((_, _, _, scene)) => scene,
+            Err(_) => sim::maps::load_package(level, map_art::read_scene),
+        }
+    } else {
+        None
+    };
     // Multiplayer sessions resolve their map from the server handshake.
     if mode.is_none() || mode.as_deref() == Some("--server") {
         level.revision().map_err(|e| {

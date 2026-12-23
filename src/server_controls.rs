@@ -10,11 +10,18 @@
 
 use super::{Controls, browser, hud_style, scene, settings};
 use crate::net::{self, Match, Phase, Score};
-use crate::sim::{Level, Range};
+use crate::sim::Range;
 use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::prelude::*;
 
-const MAPS: [Level; 3] = [Level::Range, Level::Embassy, Level::Castle];
+const MAPS: [(&str, &str); 6] = [
+    ("range", "Range"),
+    ("embassy", "Embassy"),
+    ("castle", "Castle"),
+    ("wilderness", "Wilderness"),
+    ("river", "River"),
+    ("docks", "Docks"),
+];
 /// Player rows the kick list can show.
 const ROWS: usize = 12;
 const PASSWORD_LIMIT: usize = 64;
@@ -28,7 +35,7 @@ pub enum AdminAction {
     RemoveBot,
     /// Open or close the map dropdown.
     Maps,
-    Pick(Level),
+    Pick(&'static str),
     SwitchMap,
     Kick(usize),
     Login,
@@ -52,9 +59,10 @@ impl AdminAction {
             Self::AddBot => "+ Add Bot",
             Self::RemoveBot => "- Remove Bot",
             Self::Maps => "Map",
-            Self::Pick(Level::Range) => "Range",
-            Self::Pick(Level::Embassy) => "Embassy",
-            Self::Pick(Level::Castle) => "Castle",
+            Self::Pick(slug) => MAPS
+                .iter()
+                .find(|(s, _)| *s == slug)
+                .map_or(slug, |(_, label)| *label),
             Self::SwitchMap => "Switch Map",
             Self::Kick(_) => "Kick",
             Self::Login => "Log In",
@@ -77,7 +85,7 @@ pub(super) struct ServerControls {
     pub pending_confirm: Option<AdminAction>,
     pub feedback: String,
     /// The map picked in the dropdown, if it differs from the current one.
-    pub choice: Option<Level>,
+    pub choice: Option<&'static str>,
     pub maps_open: bool,
     /// Player ids behind the kick rows, top to bottom.
     pub roster: Vec<(u64, String)>,
@@ -105,8 +113,8 @@ impl ServerControls {
                 self.maps_open = !self.maps_open;
                 return None;
             }
-            AdminAction::Pick(level) => {
-                self.choice = Some(level);
+            AdminAction::Pick(slug) => {
+                self.choice = Some(slug);
                 self.maps_open = false;
                 return None;
             }
@@ -117,7 +125,7 @@ impl ServerControls {
             }
             AdminAction::Login => return self.submit(Field::Login),
             AdminAction::SwitchMap => match self.choice {
-                Some(level) => format!("/map {}", format!("{level:?}").to_lowercase()),
+                Some(slug) => format!("/map {slug}"),
                 None => {
                     self.feedback = "Pick another map in the dropdown first.".into();
                     return None;
@@ -345,8 +353,8 @@ pub(super) fn setup(mut commands: Commands) {
                         },
                     ))
                     .with_children(|list| {
-                        for level in MAPS {
-                            list.spawn(btn(AdminAction::Pick(level), calm));
+                        for (slug, _) in MAPS {
+                            list.spawn(btn(AdminAction::Pick(slug), calm));
                         }
                     });
                 // Players (#109)
@@ -501,7 +509,8 @@ pub(super) fn update(
         .take(ROWS)
         .map(|s| (s.id, s.name.clone()))
         .collect();
-    if state.choice == Some(map.3) {
+    let current_slug = crate::sim::maps::id(map.3);
+    if state.choice == Some(current_slug) && current_slug != "castle" {
         state.choice = None;
     }
 
@@ -524,8 +533,8 @@ pub(super) fn update(
     if !state.feedback.is_empty() {
         texts.p1().0 = state.feedback.clone();
     }
-    let picked = state.choice.unwrap_or(map.3);
-    texts.p2().0 = format!(": {picked:?}  [v]");
+    let picked = state.choice.unwrap_or(current_slug);
+    texts.p2().0 = format!(": {}  [v]", AdminAction::Pick(picked).label());
     let active = state.field(admin);
     let masked = format!("{}_", "*".repeat(state.typed.len()));
     let mut new_password_box = None;
@@ -578,7 +587,7 @@ mod tests {
         // Switching map needs a pick from the dropdown, then two clicks.
         ctrl.trigger(AdminAction::Maps);
         assert!(ctrl.maps_open);
-        ctrl.trigger(AdminAction::Pick(Level::Castle));
+        ctrl.trigger(AdminAction::Pick("castle"));
         assert!(!ctrl.maps_open);
         assert_eq!(ctrl.trigger(AdminAction::SwitchMap), None);
         assert_eq!(ctrl.pending_confirm, Some(AdminAction::SwitchMap));

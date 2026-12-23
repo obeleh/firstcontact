@@ -1801,38 +1801,40 @@ pub fn parse_level(name: &str) -> Option<Level> {
     }
 }
 
-/// Validates an admin `/map <name>` request before mutating live server state (Issue #92).
-/// Loads any uploaded package from `FC_PACKAGES` BEFORE reading `revision()`/`bytes()` so
-/// the PVC map is never shadowed by the bundled placeholder, and keeps the current map
+/// Validates an admin `/map <slug>` request against bundled and uploaded PVC maps (#92, #129).
+/// Hot-reloads any newly staged PVC package from `FC_PACKAGES` and keeps the current map
 /// active on any validation or permission failure.
 fn validate_map_switch(
-    current: Level,
+    current_slug: &str,
     text: &str,
     admin: bool,
-) -> Result<(Level, [u8; 32], &'static [u8], Option<Vec<u8>>), String> {
+) -> Result<(String, Level, [u8; 32], std::sync::Arc<[u8]>, Option<Vec<u8>>), String> {
     if !admin {
         return Err("Only server admins can switch maps.".into());
     }
     let mut words = text.split_whitespace().skip(1);
-    let target = match (words.next().and_then(parse_level), words.next()) {
-        (Some(lvl), None) => lvl,
-        _ => return Err("Usage: /map range | /map embassy | /map castle".into()),
+    let raw_slug = match (words.next(), words.next()) {
+        (Some(s), None) => s.trim().to_ascii_lowercase(),
+        _ => {
+            let list = maps::discover_maps().join(", ");
+            return Err(format!("Usage: /map <name> (available: {list})"));
+        }
     };
-    if target == current {
-        return Err(format!("Already playing {target:?}."));
+    if !maps::valid_slug(&raw_slug) {
+        let list = maps::discover_maps().join(", ");
+        return Err(format!("Unknown map '{raw_slug}'. Available: {list}"));
     }
-    // Load uploaded PVC package BEFORE calling revision()/bytes(), otherwise
-    // OnceLock caches the bundled fallback map and rejects the uploaded package.
-    let scene = maps::load_package(target, crate::map_art::read_scene);
-    let rev = target
-        .revision()
-        .map_err(|e| format!("Cannot switch to {target:?}: {e}"))?;
-    let bytes = maps::bytes(target)
-        .map_err(|e| format!("Cannot read {target:?} layout: {e}"))?;
+    if raw_slug == current_slug {
+        return Err(format!("Already playing {raw_slug}."));
+    }
+    let (target, rev, bytes, scene) = maps::load_slug(&raw_slug, crate::map_art::read_scene)
+        .map_err(|e| format!("Cannot switch to '{raw_slug}': {e}"))?;
     if bytes.len() > map_join::MAX_BYTES {
-        return Err(format!("Cannot switch to {target:?}: layout exceeds transfer limit."));
+        return Err(format!(
+            "Cannot switch to '{raw_slug}': layout exceeds transfer limit."
+        ));
     }
-    Ok((target, rev, bytes, scene))
+    Ok((raw_slug, target, rev, bytes, scene))
 }
 
 pub fn serve(listener: TcpListener, level: Level, skills: &[u8], mode: GameMode) -> io::Result<()> {
@@ -1901,6 +1903,7 @@ pub(crate) fn serve_with_art(
     let mut rescore = false;
     // Everyone who damaged each player during their current life.
     let mut damage = std::collections::HashMap::<u64, Vec<u64>>::new();
+    let mut current_slug = maps::active_slug(level);
     let mut bytes = maps::bytes(level)?;
     if bytes.len() > map_join::MAX_BYTES {
         return Err(io::Error::other("multiplayer map exceeds 2 MiB"));
@@ -2352,17 +2355,24 @@ pub(crate) fn serve_with_art(
                         "Usage: /nick <name> (3-20 letters, digits, _ or -; P# reserved)".into(),
                     ),
                 }
+            } else if text.split_whitespace().next() == Some("/maps") {
+                let list = maps::discover_maps().join(", ");
+                Ok(format!("available maps: {list} (current: {current_slug})"))
             } else if text.split_whitespace().next() == Some("/map") {
-                match validate_map_switch(level, &text, admin) {
-                    Ok((target, new_rev, new_bytes, scene)) => {
+                match validate_map_switch(&current_slug, &text, admin) {
+                    Ok((new_slug, target, new_rev, new_bytes, scene)) => {
                         if art.len() > crate::map_art::SCENE_ID {
                             art[crate::map_art::SCENE_ID] = scene;
                         }
+                        current_slug = new_slug;
                         level = target;
                         revision = new_rev;
                         bytes = new_bytes;
                         map = level.build();
-                        println!("switched map to {level:?} revision {}", short_revision(&revision));
+                        println!(
+                            "switched map to {current_slug} ({level:?}) revision {}",
+                            short_revision(&revision)
+                        );
                         if let Some(g) = &mut game {
                             g.phase = Phase::Warmup;
                             g.score = [0; 2];
@@ -2377,7 +2387,7 @@ pub(crate) fn serve_with_art(
                             *b = Computer::new(level, i, skill, tick);
                         }
                         let note = transport::Reply::Notice(format!(
-                            "Admin switched map to {level:?}. Press Enter to rejoin on {level:?}."
+                            "Admin switched map to {current_slug}. Press Enter to rejoin on {current_slug}."
                         ));
                         for p in &mut peers {
                             let _ = p.wire.send(&note);
@@ -2386,7 +2396,7 @@ pub(crate) fn serve_with_art(
                         joining.clear();
                         scores.clear();
                         announced = None;
-                        Ok(format!("switched map to {level:?}"))
+                        Ok(format!("switched map to {current_slug}"))
                     }
                     Err(e) => Err(e),
                 }
@@ -2842,7 +2852,7 @@ pub(crate) fn serve_with_art(
         // A downloading player reserves a slot but cannot be shot or spawn
         // until its client has validated the exact layout used for simulation.
         for i in (0..joining.len()).rev() {
-            match joining[i].advance(bytes, revision, &art) {
+            match joining[i].advance(&bytes, revision, &art) {
                 Ok(false) => continue,
                 Err(_) => {
                     joining.swap_remove(i);
@@ -3723,13 +3733,14 @@ mod tests {
         assert_eq!(parse_level("unknown"), None);
 
         // Guests / non-admins cannot switch maps.
-        assert!(validate_map_switch(Level::Embassy, "/map range", false).is_err());
+        assert!(validate_map_switch("embassy", "/map range", false).is_err());
         // Unknown or same map rejected with actionable error.
-        assert!(validate_map_switch(Level::Embassy, "/map embassy", true).is_err());
-        assert!(validate_map_switch(Level::Embassy, "/map moon", true).is_err());
+        assert!(validate_map_switch("embassy", "/map embassy", true).is_err());
+        assert!(validate_map_switch("embassy", "/map moon", true).is_err());
         // Authorized admin switching to a valid bundled map succeeds with matching revision.
-        let (target, rev, bytes, _scene) =
-            validate_map_switch(Level::Embassy, "/map range", true).expect("valid admin map switch");
+        let (slug, target, rev, bytes, _scene) =
+            validate_map_switch("embassy", "/map range", true).expect("valid admin map switch");
+        assert_eq!(slug, "range");
         assert_eq!(target, Level::Range);
         assert_eq!(rev, Level::Range.revision().unwrap());
         assert!(!bytes.is_empty());
