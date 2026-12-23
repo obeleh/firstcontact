@@ -123,7 +123,9 @@ fn format_server_row(
     };
     let prefix = if selected { "> " } else { "  " };
     // Reserve space for prefix + at least 2 spaces + count so count never wraps.
-    let name_budget = max_cols.saturating_sub(prefix.len() + count.len() + 2).max(10);
+    let name_budget = max_cols
+        .saturating_sub(prefix.len() + count.len() + 2)
+        .max(10);
     let shown = truncate_name(name, name_budget);
     let pad = name_budget.saturating_sub(shown.chars().count()) + 2;
     format!("{prefix}{shown}{:pad$}{count}\n  {address}", "")
@@ -254,7 +256,12 @@ pub(super) fn browse(
     mut join: Single<(&Interaction, &mut BackgroundColor), (With<Join>, Without<Disconnect>)>,
     mut disconnect: Single<
         (&Interaction, &mut Node, &mut BackgroundColor),
-        (With<Disconnect>, Without<Join>, Without<ServerPanel>, Without<Card>),
+        (
+            With<Disconnect>,
+            Without<Join>,
+            Without<ServerPanel>,
+            Without<Card>,
+        ),
     >,
     mut c: ResMut<Controls>,
     mut cursor: Single<&mut CursorOptions>,
@@ -373,7 +380,7 @@ pub(super) fn browse(
     } else {
         Display::None
     };
-    disconnect.2 .0 = if b.joining.is_some() {
+    disconnect.2.0 = if b.joining.is_some() {
         Color::srgb(0.28, 0.22, 0.22)
     } else if *disconnect.0 == Interaction::Hovered {
         Color::srgb(0.68, 0.22, 0.20)
@@ -477,7 +484,7 @@ pub(super) fn browse(
     if !b.status.is_empty() {
         lines.push(b.status.clone())
     }
-    text.0 .0 = lines.join("\n\n");
+    text.0.0 = lines.join("\n\n");
 }
 
 #[cfg(test)]
@@ -556,15 +563,7 @@ fn server_row_keeps_player_count_on_one_line_and_aligned_at_758x360() {
         "firstcontact.kubemaster.com:30762",
         small_cols,
     );
-    let short_row = format_server_row(
-        false,
-        "Range",
-        4,
-        4,
-        "FULL",
-        "127.0.0.1:4762",
-        small_cols,
-    );
+    let short_row = format_server_row(false, "Range", 4, 4, "FULL", "127.0.0.1:4762", small_cols);
     let long_line1 = long_row.lines().next().unwrap();
     let short_line1 = short_row.lines().next().unwrap();
     assert!(long_line1.contains("0/4 PLAYERS"), "{long_line1}");
@@ -574,7 +573,12 @@ fn server_row_keeps_player_count_on_one_line_and_aligned_at_758x360() {
     // Count column aligns at the same start offset for consistent non-full rows.
     let short_open = format_server_row(false, "Range", 0, 4, "", "127.0.0.1:4762", small_cols);
     let col_long = long_line1.find("0/4 PLAYERS").unwrap();
-    let col_short = short_open.lines().next().unwrap().find("0/4 PLAYERS").unwrap();
+    let col_short = short_open
+        .lines()
+        .next()
+        .unwrap()
+        .find("0/4 PLAYERS")
+        .unwrap();
     assert_eq!(col_long, col_short);
 }
 
@@ -591,12 +595,15 @@ fn disconnect_returns_to_in_game_lobby_and_dropped_connection_shows_reason() {
     .insert_resource(Player::default())
     .insert_resource(Range::layout())
     .insert_resource(muzzle_flash::MuzzleFlashes::default())
-    .add_systems(Startup, (setup, |mut commands: Commands| {
-        commands.spawn(Window {
-            resolution: (758, 360).into(),
-            ..default()
-        });
-    }))
+    .add_systems(
+        Startup,
+        (setup, |mut commands: Commands| {
+            commands.spawn(Window {
+                resolution: (758, 360).into(),
+                ..default()
+            });
+        }),
+    )
     .add_systems(Update, browse);
 
     // Offline: Disconnect button is hidden and footer omits Disconnect shortcut.
@@ -621,7 +628,12 @@ fn disconnect_returns_to_in_game_lobby_and_dropped_connection_shows_reason() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap().to_string();
     let server_thread = std::thread::spawn(move || {
-        let _ = net::serve(listener, super::Level::Embassy, &[], net::GameMode::Deathmatch);
+        let _ = net::serve(
+            listener,
+            super::Level::Embassy,
+            &[],
+            net::GameMode::Deathmatch,
+        );
     });
     let session = net::Client::with_latency(&addr, 0).expect("connect to local embassy server");
     let (embassy_map, embassy_player) = session.world();
@@ -654,7 +666,12 @@ fn disconnect_returns_to_in_game_lobby_and_dropped_connection_shows_reason() {
     app.update();
     assert!(app.world().get_resource::<net::Client>().is_none());
     assert!(app.world().resource::<Browser>().open);
-    assert!(app.world().resource::<Browser>().status.contains("Disconnected"));
+    assert!(
+        app.world()
+            .resource::<Browser>()
+            .status
+            .contains("Disconnected")
+    );
     assert!(
         app.world_mut()
             .query::<&CursorOptions>()
