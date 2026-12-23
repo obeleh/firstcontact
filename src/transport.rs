@@ -578,6 +578,7 @@ mod tests {
                     yaw: id as f32 + t * 0.21,
                     lean: -0.123,
                     jumped: false,
+                    shuffle: false,
                     reload: 0.333,
                 })
                 .collect(),

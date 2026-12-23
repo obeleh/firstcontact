@@ -273,6 +273,13 @@ const ACTIONS: &[ActionSpec] = {
         },
         ActionSpec {
             category: Category::Movement,
+            name: "Shuffle walk",
+            detail: "Hold to move slowly and almost silently, standing or crouched. Sprinting overrides it.",
+            default_primary: ControlLeft,
+            default_alt: None,
+        },
+        ActionSpec {
+            category: Category::Movement,
             name: "Peek left",
             detail: "Hold to lean left around cover. Release to return to center.",
             default_primary: KeyQ,
