@@ -174,7 +174,7 @@ fn reveal(dir: &Path) -> std::io::Result<()> {
         .map(drop)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(super) fn update(
     mut form: Local<Form>,
     mut settings: ResMut<Settings>,
