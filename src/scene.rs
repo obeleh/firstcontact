@@ -9,6 +9,124 @@ pub const SHADOW_NORMAL_BIAS: f32 = 0.85;
 pub const TEXTURE_ANISOTROPY: u16 = 8;
 pub const WORLD_MSAA: Msaa = Msaa::Sample4;
 
+/// Shadow map size for a detail preset; Performance halves it.
+pub(super) fn shadow_map_size(detail: Detail) -> usize {
+    match detail {
+        Detail::Performance => SHADOW_MAP_SIZE / 2,
+        Detail::High | Detail::Native => SHADOW_MAP_SIZE,
+    }
+}
+
+pub(super) fn shadow_quality(
+    detail: Res<Detail>,
+    mut map: ResMut<bevy::light::DirectionalLightShadowMap>,
+) {
+    let size = shadow_map_size(*detail);
+    if map.size != size {
+        map.size = size;
+    }
+}
+
+/// Meshes under this entity cast no shadow: low ground foliage, whose
+/// alpha-tested shadows cost every cascade a pass but barely show.
+#[derive(Component)]
+pub struct CastsNoShadow;
+
+pub(super) fn shadowless_meshes(
+    mut commands: Commands,
+    added: Query<Entity, Added<Mesh3d>>,
+    parents: Query<&ChildOf>,
+    shadowless: Query<(), With<CastsNoShadow>>,
+) {
+    for entity in &added {
+        if parents
+            .iter_ancestors(entity)
+            .any(|ancestor| shadowless.contains(ancestor))
+        {
+            commands.entity(entity).insert(bevy::light::NotShadowCaster);
+        }
+    }
+}
+
+/// Camera distances where a fir or pine switches to the distant model, and
+/// where that model stops casting a shadow (#139).
+pub const NEAR_TREE: f32 = 32.;
+pub const SHADOWED_TREE: f32 = 50.;
+const TREE_HYSTERESIS: f32 = 2.;
+
+/// A tree's three models (full, distant, distant without shadow); only
+/// `shown` is visible.
+#[derive(Component)]
+pub struct TreeLod {
+    levels: [Entity; 3],
+    shown: usize,
+}
+
+fn spawn_tree_lods<'a>(
+    commands: &'a mut ChildSpawnerCommands,
+    pose: Transform,
+    near: &Handle<Scene>,
+    distant: &Handle<Scene>,
+) -> EntityCommands<'a> {
+    let mut tree = commands.spawn((pose, Visibility::default()));
+    let mut levels = [Entity::PLACEHOLDER; 3];
+    tree.with_children(|models| {
+        levels = [
+            models
+                .spawn((SceneRoot(near.clone()), Visibility::Inherited))
+                .id(),
+            models
+                .spawn((SceneRoot(distant.clone()), Visibility::Hidden))
+                .id(),
+            models
+                .spawn((
+                    SceneRoot(distant.clone()),
+                    Visibility::Hidden,
+                    CastsNoShadow,
+                ))
+                .id(),
+        ];
+    });
+    tree.insert(TreeLod { levels, shown: 0 });
+    tree
+}
+
+fn tree_level(distance: f32, shown: usize) -> usize {
+    let bounds = [NEAR_TREE, SHADOWED_TREE];
+    let mut level = shown;
+    while level > 0 && distance < bounds[level - 1] - TREE_HYSTERESIS {
+        level -= 1;
+    }
+    while level < 2 && distance > bounds[level] + TREE_HYSTERESIS {
+        level += 1;
+    }
+    level
+}
+
+pub(super) fn tree_lods(
+    player: Res<Player>,
+    mut trees: Query<(&Transform, &mut TreeLod)>,
+    mut visibility: Query<&mut Visibility>,
+) {
+    let eye = player.eye();
+    for (pose, mut tree) in &mut trees {
+        let level = tree_level(eye.distance(pose.translation), tree.shown);
+        if level == tree.shown {
+            continue;
+        }
+        for (index, &model) in tree.levels.iter().enumerate() {
+            if let Ok(mut shown) = visibility.get_mut(model) {
+                shown.set_if_neq(if index == level {
+                    Visibility::Inherited
+                } else {
+                    Visibility::Hidden
+                });
+            }
+        }
+        tree.shown = level;
+    }
+}
+
 pub fn shadow_cascade_config() -> bevy::light::CascadeShadowConfig {
     bevy::light::CascadeShadowConfigBuilder {
         num_cascades: 4,
@@ -967,7 +1085,14 @@ fn spawn_map(
         };
         let mut adjusted = *pose;
         adjusted.scale *= scale_mul;
-        let mut plant = commands.spawn((SceneRoot(asset.clone()), adjusted));
+        let mut plant = if matches!(*name, "fir" | "pine") && asset == &fir {
+            spawn_tree_lods(commands, adjusted, &fir, &distant)
+        } else {
+            commands.spawn((SceneRoot(asset.clone()), adjusted))
+        };
+        if matches!(*name, "grass" | "tall_grass" | "fern" | "ground_cover") {
+            plant.insert(CastsNoShadow);
+        }
         let motion = match *name {
             "fir" if map.3 == Level::Embassy => Some(0.011),
             "fir" => Some(0.006),
@@ -2184,6 +2309,24 @@ fn build_camo_net_mesh() -> Mesh {
     mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
     mesh.insert_indices(Indices::U32(indices));
     mesh
+}
+
+#[test]
+fn trees_switch_models_by_distance_without_flickering_at_a_boundary() {
+    assert_eq!(tree_level(5., 0), 0);
+    assert_eq!(tree_level(40., 0), 1);
+    assert_eq!(tree_level(90., 0), 2, "a far spawn skips straight out");
+    assert_eq!(tree_level(NEAR_TREE + 1., 0), 0, "inside the margin");
+    assert_eq!(tree_level(NEAR_TREE - 1., 1), 1, "inside the margin");
+    assert_eq!(tree_level(SHADOWED_TREE - 1., 2), 2);
+    assert_eq!(tree_level(10., 2), 0);
+}
+
+#[test]
+fn the_performance_preset_halves_the_shadow_map() {
+    assert_eq!(shadow_map_size(Detail::High), SHADOW_MAP_SIZE);
+    assert_eq!(shadow_map_size(Detail::Native), SHADOW_MAP_SIZE);
+    assert_eq!(shadow_map_size(Detail::Performance), SHADOW_MAP_SIZE / 2);
 }
 
 #[test]

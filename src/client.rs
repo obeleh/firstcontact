@@ -591,6 +591,9 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
             (
                 foliage::enhance_foliage,
                 foliage::sway.after(display),
+                scene::tree_lods.after(display),
+                scene::shadowless_meshes,
+                scene::shadow_quality,
                 surfaces::enhance_surfaces.after(foliage::enhance_foliage),
             ),
         )
