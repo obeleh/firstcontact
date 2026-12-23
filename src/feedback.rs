@@ -45,8 +45,14 @@ pub(super) struct Editor {
 }
 
 fn tool_buttons(window: Vec2) -> (Rect, Rect) {
-    let draw = Rect::from_corners(Vec2::new(window.x - 132., 16.), Vec2::new(window.x - 32., 48.));
-    let crop = Rect::from_corners(Vec2::new(window.x - 242., 16.), Vec2::new(window.x - 142., 48.));
+    let draw = Rect::from_corners(
+        Vec2::new(window.x - 132., 16.),
+        Vec2::new(window.x - 32., 48.),
+    );
+    let crop = Rect::from_corners(
+        Vec2::new(window.x - 242., 16.),
+        Vec2::new(window.x - 142., 48.),
+    );
     (crop, draw)
 }
 
@@ -110,7 +116,13 @@ fn paint_segment_rgba(img: &mut Image, a: Vec2, b: Vec2, radius: f32) {
     });
 }
 
-fn paint_strokes_rgb(img: &mut RgbImage, strokes: &[Vec<Vec2>], crop_min: Vec2, crop_size: Vec2, src_size: Vec2) {
+fn paint_strokes_rgb(
+    img: &mut RgbImage,
+    strokes: &[Vec<Vec2>],
+    crop_min: Vec2,
+    crop_size: Vec2,
+    src_size: Vec2,
+) {
     let w = img.width();
     let h = img.height();
     if w == 0 || h == 0 || crop_size.x <= 0. || crop_size.y <= 0. {
@@ -148,10 +160,7 @@ fn paint_strokes_rgb(img: &mut RgbImage, strokes: &[Vec<Vec2>], crop_min: Vec2, 
     }
 }
 
-fn rebuild_canvas(
-    editor: &Editor,
-    images: &mut Assets<Image>,
-) {
+fn rebuild_canvas(editor: &Editor, images: &mut Assets<Image>) {
     let (Some(orig_h), Some(canvas_h)) = (&editor.original, &editor.canvas) else {
         return;
     };
@@ -790,8 +799,14 @@ mod tests {
         let mid_h = cropped.get_pixel(300, 300).0; // uv (0.375, 0.50) on stroke 1
         let mid_v = cropped.get_pixel(600, 150).0; // uv (0.50, 0.375) on stroke 2
         let bg = cropped.get_pixel(100, 100).0; // off both strokes
-        assert!(mid_h[0] > 200 && mid_h[1] < 80 && mid_h[2] < 80, "stroke 1 missing: {mid_h:?}");
-        assert!(mid_v[0] > 200 && mid_v[1] < 80 && mid_v[2] < 80, "stroke 2 missing: {mid_v:?}");
+        assert!(
+            mid_h[0] > 200 && mid_h[1] < 80 && mid_h[2] < 80,
+            "stroke 1 missing: {mid_h:?}"
+        );
+        assert!(
+            mid_v[0] > 200 && mid_v[1] < 80 && mid_v[2] < 80,
+            "stroke 2 missing: {mid_v:?}"
+        );
         assert_eq!(bg, [20, 40, 80], "background should remain clean");
 
         // 2. Full-frame downscaled view (2400x1200 -> 1600x800): uv (0.5, 0.5) maps to (800, 400).
@@ -799,7 +814,10 @@ mod tests {
         assert_eq!(scaled.width(), 1600);
         let center = scaled.get_pixel(800, 400).0;
         let corner = scaled.get_pixel(40, 40).0;
-        assert!(center[0] > 200 && center[1] < 80 && center[2] < 80, "scaled center missing: {center:?}");
+        assert!(
+            center[0] > 200 && center[1] < 80 && center[2] < 80,
+            "scaled center missing: {center:?}"
+        );
         assert_eq!(corner, [20, 40, 80]);
     }
 }
