@@ -739,6 +739,41 @@ mod tests {
         (victim.map(|_| shot.strike.unwrap().damage), shot)
     }
     #[test]
+    fn thin_plates_stop_bullets_and_pierced_panels_record_entry_at_any_tick_rate() {
+        // A bullet covers 13 m a tick at 64 Hz and 85 m at 10 Hz. Its path
+        // is swept, so a thin plate stops it at every rate. Thin brick and glass
+        // are pierced on purpose, which records the entry rather than tunneling.
+        for hz in [64., 30., 20., 10.] {
+            for (name, stops) in [
+                ("metal", true),
+                ("backstop", true),
+                ("brick", false),
+                ("glass", false),
+            ] {
+                let mut map = Range::default();
+                map.block(name, vec3(0., 1., -30.), vec3(3., 3., 0.03), 0);
+                let eye = vec3(0., 1.35, 0.);
+                let mut shot = map.shoot(eye, Quat::IDENTITY, MUZZLE);
+                shot.aim = eye + Vec3::NEG_Z * 60.;
+                let mut flight = launch(&map, shot, std::iter::empty());
+                while fly(&mut map, &mut flight, std::iter::empty(), 1. / hz).is_none() {}
+                let shot = flight.shot;
+                if stops {
+                    let hit = shot.hit.expect("plate stops the bullet");
+                    assert_eq!(hit.name, name, "{hz} Hz");
+                    assert!(
+                        (hit.point.z + 29.985).abs() < 0.01,
+                        "{hz} Hz {name}: {hit:?}"
+                    );
+                    assert!(shot.entry.is_none(), "{hz} Hz {name}");
+                } else {
+                    assert_eq!(shot.entry.map(|h| h.name), Some(name), "{hz} Hz");
+                    assert!(shot.end.z < -200., "{hz} Hz {name}: ended at {}", shot.end);
+                }
+            }
+        }
+    }
+    #[test]
     fn panels_stop_or_slow_bullets_by_material_and_thickness() {
         // Nothing in the way: full chest damage.
         assert_eq!(through(&[]).0, Some(85));

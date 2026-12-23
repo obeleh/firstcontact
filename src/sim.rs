@@ -838,6 +838,21 @@ impl Range {
             entry: None,
         }
     }
+    /// Moves a player capsule from `from` to `to` in steps of at most
+    /// [`MAX_SWEEP_STEP`]. Returns the last clear position before the first
+    /// overlap, or None when the whole path is clear.
+    pub fn sweep(&self, from: Vec3, to: Vec3, height: f32) -> Option<Vec3> {
+        let steps = (from.distance(to) / MAX_SWEEP_STEP).ceil().max(1.) as usize;
+        let mut clear = from;
+        for i in 1..=steps {
+            let at = from.lerp(to, i as f32 / steps as f32);
+            if self.overlaps(at, height) {
+                return Some(clear);
+            }
+            clear = at;
+        }
+        None
+    }
     pub fn overlaps(&self, feet: Vec3, height: f32) -> bool {
         const RADIUS: f32 = 0.25;
         let body = Collider::capsule(RADIUS, height - 2. * RADIUS);
@@ -1012,6 +1027,10 @@ const LANDING_CARRY: f32 = 0.55;
 /// Minimum upward normal Y for a walkable slope (~49.5°; allows 45° stone aprons
 /// while blocking >= 50° steep slopes and vertical walls).
 pub const WALKABLE_NORMAL_Y: f32 = 0.65;
+/// Longest move between two overlap checks. It is shorter than the player
+/// capsule's 0.25 m radius, so a moving player cannot skip a wall however
+/// thin it is (#165).
+const MAX_SWEEP_STEP: f32 = 0.2;
 
 fn slope_lift(normal_y: f32) -> f32 {
     (0.25 * (1. / normal_y.clamp(WALKABLE_NORMAL_Y, 1.0) - 1.)).max(0.)
@@ -1449,6 +1468,98 @@ impl Player {
         }
     }
 
+    /// Moves the feet by `delta`, one horizontal axis at a time, stepping up
+    /// onto low ledges and stopping the axis a wall blocks.
+    fn slide(&mut self, map: &Range, delta: Vec3, was_grounded: bool) {
+        const MAX_STEP_UP: f32 = 0.36;
+        let clearance = Vec3::Y * 0.015;
+        for step in [Vec3::X * delta.x, Vec3::Z * delta.z] {
+            if step == Vec3::ZERO {
+                continue;
+            }
+            let next = self.feet + step;
+            if map.3 == Level::Range && (next.x.abs() >= 22. || !(-107.0..12.).contains(&next.z)) {
+                continue;
+            }
+            let floor = map.ray(
+                next + Vec3::Y * MAX_STEP_UP,
+                Vec3::NEG_Y,
+                MAX_STEP_UP + 0.21,
+            );
+            let mut candidate = next;
+            if let Some(h) = floor.filter(|h| h.normal.y > WALKABLE_NORMAL_Y) {
+                candidate.y = candidate.y.max(h.point.y + slope_lift(h.normal.y));
+            }
+            // The leading rim of the capsule reaches a step before its centre.
+            // Probe across the leading and lateral rim so straight, angled,
+            // near-jamb thresholds, and transverse sloped aprons climb smoothly.
+            if map.overlaps(candidate + clearance, self.height) {
+                let forward = step.normalize();
+                let side = Vec3::new(-forward.z, 0., forward.x);
+                let mut best_y: Option<f32> = None;
+                for offset in [
+                    forward * 0.25,
+                    forward * 0.14,
+                    forward * 0.25 + side * 0.15,
+                    forward * 0.25 - side * 0.15,
+                    side * 0.24,
+                    -side * 0.24,
+                ] {
+                    let toe = next + offset;
+                    if let Some(top) = map
+                        .ray(
+                            toe + Vec3::Y * (MAX_STEP_UP + 0.02),
+                            Vec3::NEG_Y,
+                            MAX_STEP_UP + 0.04,
+                        )
+                        .filter(|h| h.normal.y > WALKABLE_NORMAL_Y)
+                    {
+                        let y = top.point.y + slope_lift(top.normal.y);
+                        if y > candidate.y && y <= self.feet.y + MAX_STEP_UP + 0.02 {
+                            let lifted = Vec3::new(next.x, y, next.z);
+                            if !map.overlaps(lifted + clearance, self.height)
+                                && best_y.is_none_or(|b| y < b)
+                            {
+                                best_y = Some(y);
+                            }
+                        }
+                    }
+                }
+                if let Some(y) = best_y {
+                    candidate.y = y;
+                } else if was_grounded {
+                    // A converted map can leave a wall edge a few centimetres
+                    // above the floor beside it (#141). It has no top to step
+                    // onto, so lift over it when the way ahead is clear and
+                    // walkable floor lies below. A wall that continues upward
+                    // blocks the way ahead, so it never lifts the player.
+                    for lift in [0.025, 0.05, 0.1] {
+                        let lifted = Vec3::new(next.x, self.feet.y + lift, next.z);
+                        if !map.overlaps(lifted + clearance, self.height)
+                            && !map.overlaps(lifted + forward * 0.25 + clearance, self.height)
+                            && map
+                                .ray(lifted, Vec3::NEG_Y, lift + MAX_STEP_UP)
+                                .is_some_and(|h| h.normal.y > WALKABLE_NORMAL_Y)
+                        {
+                            candidate.y = lifted.y;
+                            break;
+                        }
+                    }
+                }
+            }
+            if !map.overlaps(candidate + clearance, self.height) {
+                self.feet = candidate;
+            } else if self.velocity > 0. {
+                // Keep the takeoff impulse while rising past a ledge.
+                continue;
+            } else if step.x != 0. {
+                self.speed.x = 0.;
+            } else {
+                self.speed.z = 0.;
+            }
+        }
+    }
+
     pub fn walk(&mut self, map: &Range, movement: Vec2, duck: bool, dt: f32) {
         self.unstick(map);
         // Climbable ladder movement (#113, #114): climbing up/down overrides gravity
@@ -1555,92 +1666,12 @@ impl Player {
                     approach(local.z, movement.y),
                 );
         }
-        const MAX_STEP_UP: f32 = 0.36;
-        let delta = self.speed * dt;
-        for step in [Vec3::X * delta.x, Vec3::Z * delta.z] {
-            if step == Vec3::ZERO {
-                continue;
-            }
-            let next = self.feet + step;
-            if map.3 == Level::Range && (next.x.abs() >= 22. || !(-107.0..12.).contains(&next.z)) {
-                continue;
-            }
-            let floor = map.ray(
-                next + Vec3::Y * MAX_STEP_UP,
-                Vec3::NEG_Y,
-                MAX_STEP_UP + 0.21,
-            );
-            let mut candidate = next;
-            if let Some(h) = floor.filter(|h| h.normal.y > WALKABLE_NORMAL_Y) {
-                candidate.y = candidate.y.max(h.point.y + slope_lift(h.normal.y));
-            }
-            // The leading rim of the capsule reaches a step before its centre.
-            // Probe across the leading and lateral rim so straight, angled,
-            // near-jamb thresholds, and transverse sloped aprons climb smoothly.
-            if map.overlaps(candidate + clearance, self.height) {
-                let forward = step.normalize();
-                let side = Vec3::new(-forward.z, 0., forward.x);
-                let mut best_y: Option<f32> = None;
-                for offset in [
-                    forward * 0.25,
-                    forward * 0.14,
-                    forward * 0.25 + side * 0.15,
-                    forward * 0.25 - side * 0.15,
-                    side * 0.24,
-                    -side * 0.24,
-                ] {
-                    let toe = next + offset;
-                    if let Some(top) = map
-                        .ray(
-                            toe + Vec3::Y * (MAX_STEP_UP + 0.02),
-                            Vec3::NEG_Y,
-                            MAX_STEP_UP + 0.04,
-                        )
-                        .filter(|h| h.normal.y > WALKABLE_NORMAL_Y)
-                    {
-                        let y = top.point.y + slope_lift(top.normal.y);
-                        if y > candidate.y && y <= self.feet.y + MAX_STEP_UP + 0.02 {
-                            let lifted = Vec3::new(next.x, y, next.z);
-                            if !map.overlaps(lifted + clearance, self.height)
-                                && best_y.is_none_or(|b| y < b)
-                            {
-                                best_y = Some(y);
-                            }
-                        }
-                    }
-                }
-                if let Some(y) = best_y {
-                    candidate.y = y;
-                } else if was_grounded {
-                    // A converted map can leave a wall edge a few centimetres
-                    // above the floor beside it (#141). It has no top to step
-                    // onto, so lift over it when the way ahead is clear and
-                    // walkable floor lies below. A wall that continues upward
-                    // blocks the way ahead, so it never lifts the player.
-                    for lift in [0.025, 0.05, 0.1] {
-                        let lifted = Vec3::new(next.x, self.feet.y + lift, next.z);
-                        if !map.overlaps(lifted + clearance, self.height)
-                            && !map.overlaps(lifted + forward * 0.25 + clearance, self.height)
-                            && map
-                                .ray(lifted, Vec3::NEG_Y, lift + MAX_STEP_UP)
-                                .is_some_and(|h| h.normal.y > WALKABLE_NORMAL_Y)
-                        {
-                            candidate.y = lifted.y;
-                            break;
-                        }
-                    }
-                }
-            }
-            if !map.overlaps(candidate + clearance, self.height) {
-                self.feet = candidate;
-            } else if self.velocity > 0. {
-                // Keep the takeoff impulse while rising past a ledge.
-                continue;
-            } else if step.x != 0. {
-                self.speed.x = 0.;
-            } else {
-                self.speed.z = 0.;
-            }
+        // Sweep the move (#165). Overlaps are only checked where a step
+        // ends, so a step longer than the capsule's radius could carry it
+        // past a thin wall. Split long moves into shorter steps.
+        let substeps = ((self.speed * dt).length() / MAX_SWEEP_STEP).ceil().max(1.);
+        for _ in 0..substeps as usize {
+            self.slide(map, self.speed * dt / substeps, was_grounded);
         }
         self.velocity -= 9.81 * dt;
         let ground = map
@@ -1668,8 +1699,16 @@ impl Player {
             self.feet.y = ground;
             self.velocity = 0.;
         }
-        if self.feet.y != previous_y && map.overlaps(self.feet + clearance, self.height) {
-            self.feet.y = previous_y;
+        // Stop at the last clear height, so a fast rise or fall cannot pass
+        // a thin ceiling or a roof too steep to count as ground (#165).
+        if self.feet.y != previous_y
+            && let Some(clear) = map.sweep(
+                self.feet.with_y(previous_y) + clearance,
+                self.feet + clearance,
+                self.height,
+            )
+        {
+            self.feet.y = clear.y - clearance.y;
             self.velocity = 0.;
         }
         if self.velocity == 0. && impact > 0. {
@@ -3668,6 +3707,122 @@ mod level_tests {
                 "blocked at {:?}",
                 p.feet
             );
+        }
+    }
+
+    /// Tick rates the tunneling checks run at (#165): live play, then
+    /// progressively coarser steps that move further between checks.
+    const TICK_RATES: [f32; 4] = [64., 30., 20., 10.];
+
+    #[test]
+    fn fast_knocked_players_never_cross_thin_walls_at_any_tick_rate() {
+        // A sprinting player thrown by a frag moves far further per tick
+        // than a walk, straight on or diagonally into a 4 cm partition.
+        for yaw in [0., std::f32::consts::FRAC_PI_4] {
+            let mut map = Range::default();
+            map.block("ground", vec3(0., -0.5, -40.), vec3(40., 1., 140.), 0);
+            map.block("partition", vec3(0., 1.5, -40.), vec3(0.04, 3., 140.), 0);
+            let rotation = Quat::from_rotation_y(yaw);
+            map.0[1].pose.rotation = rotation;
+            let normal = rotation * Vec3::X;
+            let along = rotation * Vec3::NEG_Z;
+            for hz in TICK_RATES {
+                for gap in [0.27, 0.3, 0.35, 0.45, 0.6] {
+                    let mut p = Player {
+                        feet: vec3(0., 0., -40.) - normal * gap,
+                        ..default()
+                    };
+                    p.knock(normal * 16. + along * 6. + Vec3::Y * 1.5);
+                    for tick in 0..hz as usize {
+                        p.walk(&map, Vec2::ZERO, false, 1. / hz);
+                        let side = (p.feet - vec3(0., 0., -40.)).dot(normal);
+                        assert!(
+                            side < -0.2,
+                            "{hz} Hz, yaw {yaw}, gap {gap}: crossed to {:?} on tick {tick}",
+                            p.feet
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fast_vertical_motion_never_crosses_thin_ceilings_or_steep_roofs() {
+        for hz in TICK_RATES {
+            // A blast that throws a player upward stops at a thin ceiling.
+            for lift in [8., 15., 25., 32.] {
+                let mut map = Range::default();
+                map.block("ground", vec3(0., -0.5, 0.), vec3(20., 1., 20.), 0);
+                map.block("ceiling", vec3(0., 2.2, 0.), vec3(20., 0.04, 20.), 0);
+                // Off the slab's centre line: Parry's capsule-box test can miss
+                // an overlap when the capsule's axis passes exactly through it.
+                let mut p = Player {
+                    feet: vec3(0.37, 0., 0.11),
+                    ..default()
+                };
+                p.knock(Vec3::Y * lift);
+                for tick in 0..hz as usize {
+                    p.walk(&map, Vec2::ZERO, false, 1. / hz);
+                    assert!(
+                        p.feet.y + p.height < 2.19,
+                        "{hz} Hz, lift {lift}: head through the ceiling at {:?} on tick {tick}",
+                        p.feet
+                    );
+                }
+            }
+            // A long fall onto a roof too steep to stand on still lands on it.
+            for drop in [5., 15., 26., 40.] {
+                let mut map = Range::default();
+                map.block("ground", vec3(0., -0.5, 0.), vec3(20., 1., 20.), 0);
+                map.block("roof", vec3(0., 4., 0.), vec3(8., 0.04, 8.), 0);
+                map.0[1].pose.rotation = Quat::from_rotation_z(1.05);
+                assert!((map.0[1].pose.rotation * Vec3::Y).y < WALKABLE_NORMAL_Y);
+                let mut p = Player {
+                    feet: vec3(0.37, 4. + drop, 0.11),
+                    ..default()
+                };
+                for _ in 0..3 * hz as usize {
+                    p.walk(&map, Vec2::ZERO, false, 1. / hz);
+                }
+                assert!(
+                    p.feet.y > 2.,
+                    "{hz} Hz, drop {drop}: fell through the roof to {:?}",
+                    p.feet
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn thrown_grenades_bounce_off_thin_walls_at_any_tick_rate() {
+        for yaw in [0., std::f32::consts::FRAC_PI_4] {
+            let mut map = Range::default();
+            map.block("ground", vec3(0., -0.5, 0.), vec3(40., 1., 40.), 0);
+            map.block("partition", vec3(0., 1.5, 0.), vec3(20., 3., 0.04), 0);
+            let rotation = Quat::from_rotation_y(yaw);
+            map.0[1].pose.rotation = rotation;
+            let normal = rotation * Vec3::Z;
+            for hz in TICK_RATES {
+                for speed in [FRAG_THROW_SPEED, 30., 60.] {
+                    for smoke in [false, true] {
+                        let mut frag = Frag {
+                            pos: normal * 3. + Vec3::Y,
+                            vel: -normal * speed + rotation * Vec3::X * 2. + Vec3::Y * 2.,
+                            fuse: FRAG_FUSE_SECONDS,
+                            smoke,
+                        };
+                        let mut done = false;
+                        while !done {
+                            done = frag.step(&map, 1. / hz);
+                            assert!(
+                                frag.pos.dot(normal) > 0.02,
+                                "{hz} Hz, yaw {yaw}, {speed} m/s: grenade crossed to {frag:?}"
+                            );
+                        }
+                    }
+                }
+            }
         }
     }
 }
