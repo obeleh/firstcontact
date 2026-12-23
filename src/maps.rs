@@ -1152,16 +1152,6 @@ mod tests {
     }
 
     #[test]
-    fn validation_rejects_missing_or_non_finite_spawns() {
-        let mut rust = fixture(Level::Range);
-        rust.spawns.pop();
-        assert!(rust.validate(Level::Range).is_err());
-        let mut rust = fixture(Level::Range);
-        rust.spawns[0].yaw = f32::NAN;
-        assert!(rust.validate(Level::Range).is_err());
-    }
-
-    #[test]
     fn shipped_files_load_with_their_visuals() {
         for level in [Level::Range, Level::Embassy] {
             let file = fixture(level);
@@ -1175,29 +1165,17 @@ mod tests {
     }
 
     #[test]
-    fn revision_is_stable_sha256_of_bytes() {
-        for level in [Level::Range, Level::Embassy] {
-            let p = path(level);
-            if !p.exists() {
-                continue;
-            }
-            let bytes = std::fs::read(&p).unwrap();
-            let mut hasher = Sha256::new();
-            hasher.update(&bytes);
-            let expected: [u8; 32] = hasher.finalize().into();
-            assert_eq!(revision(level).unwrap(), expected);
-            assert_eq!(level.revision().unwrap(), expected);
-        }
-    }
-
-    #[test]
     fn revision_matches_bytes_that_produced_loaded_contents() {
         for level in [Level::Range, Level::Embassy] {
             let on_disk = std::fs::read(path(level)).unwrap();
-            assert!(bytes(level).unwrap() == on_disk);
-            let digest: [u8; 32] = Sha256::digest(&on_disk).into();
+            let payload = bytes(level).unwrap();
+            assert!(payload == on_disk, "{level:?} payload differs from disk");
+            let digest: [u8; 32] = Sha256::digest(payload).into();
             assert_eq!(revision(level).unwrap(), digest);
-            assert_eq!(parsed(level).unwrap(), &fixture(level));
+            assert_eq!(level.revision().unwrap(), digest);
+            let fresh: MapFile = serde_json::from_slice(payload).unwrap();
+            assert_eq!(parsed(level).unwrap(), &fresh);
+            assert_eq!(fresh, fixture(level));
         }
     }
 
@@ -1603,17 +1581,19 @@ mod tests {
 
     #[test]
     fn validation_rejects_bad_spawns() {
-        let mut rust = fixture(Level::Range);
-        rust.spawns[0].pos[0] = MAX_SPAWN_COORD * 2.0;
-        assert!(rust.validate(Level::Range).is_err());
+        let mut map = fixture(Level::Range);
+        map.spawns.pop();
+        assert!(map.validate(Level::Range).is_err());
 
-        let mut rust = fixture(Level::Range);
-        rust.spawns[0].yaw = MAX_YAW * 10.0;
-        assert!(rust.validate(Level::Range).is_err());
+        let mut map = fixture(Level::Range);
+        map.spawns[0].pos[0] = MAX_SPAWN_COORD * 2.0;
+        assert!(map.validate(Level::Range).is_err());
 
-        let mut rust = fixture(Level::Range);
-        rust.spawns[0].yaw = f32::INFINITY;
-        assert!(rust.validate(Level::Range).is_err());
+        let mut map = fixture(Level::Range);
+        for yaw in [MAX_YAW * 10.0, f32::INFINITY, f32::NAN] {
+            map.spawns[0].yaw = yaw;
+            assert!(map.validate(Level::Range).is_err(), "accepted yaw {yaw}");
+        }
     }
 
     #[test]
@@ -1632,31 +1612,6 @@ mod tests {
     }
 
     // --- Byte-cache / revision drift tests ---------------------------
-
-    #[test]
-    fn bytes_returns_the_exact_cached_payload() {
-        // The server pushes `bytes(level)` to the client; the client
-        // verifies with sha256(bytes) == revision(level). That contract
-        // is this test.
-        for level in [Level::Range, Level::Embassy] {
-            let p = path(level);
-            if !p.exists() {
-                continue;
-            }
-            let b = bytes(level).expect("cached bytes");
-            let mut hasher = Sha256::new();
-            hasher.update(b);
-            let hashed: [u8; 32] = hasher.finalize().into();
-            assert_eq!(
-                hashed,
-                revision(level).unwrap(),
-                "revision must hash exactly bytes() for {level:?}"
-            );
-            // And `parsed()` must come from those same bytes.
-            let fresh: MapFile = serde_json::from_slice(b).unwrap();
-            assert_eq!(&fresh, parsed(level).unwrap());
-        }
-    }
 
     #[test]
     fn transient_load_failure_is_not_cached_permanently() {
@@ -1727,28 +1682,13 @@ mod tests {
 
     #[test]
     fn repeated_bytes_calls_return_same_cached_slice() {
-        // Previously `revision()` re-read the file on every call while
-        // `parsed()` was cached in a OnceLock — swapping the file on
-        // disk after first load would make the handshake hash drift
-        // from the live layout. The fix is that a single `load_fresh`
-        // populates both bytes and parsed data, so `bytes(level)` is a
-        // stable `&'static [u8]` for the lifetime of the process.
+        // A server must keep advertising the same revision for its cached layout.
         for level in [Level::Range, Level::Embassy] {
-            if !path(level).exists() {
-                continue;
-            }
-            let a = bytes(level).unwrap();
-            let b = bytes(level).unwrap();
-            assert_eq!(a.as_ptr(), b.as_ptr(), "bytes() must be cached");
-            assert_eq!(a.len(), b.len());
-            // revision must also be a stable function of exactly those
-            // bytes, so repeated calls return the same hash and the
-            // hash is the one derivable from a.
-            let mut hasher = Sha256::new();
-            hasher.update(a);
-            let hashed: [u8; 32] = hasher.finalize().into();
-            assert_eq!(revision(level).unwrap(), hashed);
-            assert_eq!(revision(level).unwrap(), revision(level).unwrap());
+            let first = bytes(level).unwrap();
+            let before = revision(level).unwrap();
+            let second = bytes(level).unwrap();
+            assert!(std::ptr::eq(first, second), "{level:?} bytes must be cached");
+            assert_eq!(before, revision(level).unwrap());
         }
     }
 }
