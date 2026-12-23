@@ -120,6 +120,7 @@ impl Route {
             let frame = Reply::Frame(Box::new(state));
             let bytes = encode(&frame)?;
             if bytes.len() <= MTU && socket.send_to(&bytes, addr).is_ok() {
+                super::server_metrics::sent(true, bytes.len());
                 return wire.flush().map(|_| "udp");
             }
             return wire.send(&frame).map(|_| "tcp_fallback");

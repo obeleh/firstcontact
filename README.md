@@ -81,4 +81,4 @@ git fc-commit "fix(net): describe the change"
 ```
 
 - **Movement & server trace diagnostics**: set `FIRST_CONTACT_NET_LOG=<dir>` on the client and/or `FIRST_CONTACT_SERVER_LOG=<dir>` on the server, then analyze with `python3 scripts/net_report.py`.
-- **More docs**: [plan.md](plan.md) · [CLAUDE.md](CLAUDE.md) · [docs/map-format.md](docs/map-format.md) · [docs/level-editor.md](docs/level-editor.md)
+- **More docs**: [plan.md](plan.md) · [CLAUDE.md](CLAUDE.md) · [docs/map-format.md](docs/map-format.md) · [docs/level-editor.md](docs/level-editor.md) · [docs/load-testing.md](docs/load-testing.md)

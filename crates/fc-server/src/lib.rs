@@ -17,3 +17,6 @@ pub mod net;
 #[cfg(feature = "client")]
 #[path = "../../../src/playback.rs"]
 pub mod playback;
+#[cfg(feature = "client")]
+#[path = "../../../src/load_test.rs"]
+pub mod load_test;

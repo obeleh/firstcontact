@@ -20,6 +20,8 @@ mod map_cache;
 mod map_join;
 #[path = "map_state.rs"]
 mod map_state;
+#[path = "server_metrics.rs"]
+mod server_metrics;
 #[path = "transport.rs"]
 mod transport;
 const LIMIT: usize = 256 * 1024;
@@ -71,6 +73,7 @@ impl Wire {
             match self.socket.read(&mut buf) {
                 Ok(0) => return Err(io::Error::other("disconnected")),
                 Ok(n) => {
+                    server_metrics::received(false, n);
                     self.input.extend_from_slice(&buf[..n]);
                     self.last_read = Instant::now();
                 }
@@ -82,6 +85,7 @@ impl Wire {
     fn send(&mut self, item: &impl Serialize) -> io::Result<()> {
         let data = transport::encode(item)?;
         let len = u16::try_from(data.len()).map_err(io::Error::other)?;
+        server_metrics::sent(false, 2 + data.len());
         self.output.extend(len.to_be_bytes());
         self.output.extend(data);
         self.flush()
@@ -2242,6 +2246,9 @@ pub fn serve_with_art(
     let mut waiting = None;
     let mut trace = net_trace::Server::open(level);
     let mut next = Instant::now();
+    // Work time per tick for the metrics file (#159).
+    let mut tick_times = server_metrics::TickTimes::default();
+    let mut tick_started: Option<Instant> = None;
     let (mut tick, mut id, mut shot_id) = (0u64, 0u64, 0u64);
     let mut flights: Vec<(Event, injury::Flight)> = vec![];
     let mut frags: Vec<(u64, Frag)> = vec![];
@@ -2250,9 +2257,13 @@ pub fn serve_with_art(
     let mut smokes: Vec<Smoke> = vec![];
     println!("{level:?} server listening on {}", listener.local_addr()?);
     loop {
+        if let Some(started) = tick_started {
+            tick_times.record(started.elapsed());
+        }
         std::thread::sleep(next.saturating_duration_since(Instant::now()));
         let due = next;
         let now = Instant::now();
+        tick_started = Some(now);
         let late_us = now.saturating_duration_since(due).as_micros() as u64;
         if late_us > 1000 {
             late_ticks_total += 1;
@@ -2267,6 +2278,7 @@ pub fn serve_with_art(
         } else {
             0
         };
+        tick_times.skipped(missed);
         tick += 1;
         if tick.is_multiple_of(320)
             && let Some(path) = &metrics_file
@@ -2279,7 +2291,7 @@ pub fn serve_with_art(
                 tick,
                 late_ticks_total,
                 window_max_late_us,
-            );
+            ) + &tick_times.render();
             window_max_late_us = 0;
             let _ = std::fs::write(path, text);
         }
@@ -2296,6 +2308,7 @@ pub fn serve_with_art(
                 let Ok((n, addr)) = socket.recv_from(&mut buf) else {
                     break;
                 };
+                server_metrics::received(true, n);
                 if n > 1200 {
                     continue;
                 }

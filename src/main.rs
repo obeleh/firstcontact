@@ -13,6 +13,10 @@ fn main() -> std::io::Result<()> {
         return Ok(());
     }
     #[cfg(feature = "client")]
+    if args.first().map(String::as_str) == Some("--load-test") {
+        return fc_server::load_test::main(&args[1..]);
+    }
+    #[cfg(feature = "client")]
     let latency = latency_arg(&mut args)?;
     let skills = bot_skills(&mut args)?;
     let game_mode = team_mode(&mut args)?;
