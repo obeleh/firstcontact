@@ -396,6 +396,7 @@ pub fn local_scale(intensity: f32, ads: f32) -> Vec3 {
 }
 
 #[allow(clippy::type_complexity)]
+#[allow(clippy::too_many_arguments)]
 pub fn update(
     time: Res<Time>,
     map: Res<Range>,
