@@ -71,3 +71,5 @@ Poly Haven CC0, 1K diffuse maps
 The Embassy mix in shot-embassy.ogg uses the same credited rifle recording as shot.ogg, with the reverberant tail attenuated and faded earlier.
 
 The `amb-*.ogg` environmental beds and cues were synthesized for First Contact from noise, filters, and oscillators. They contain no third-party recordings.
+
+The hitmarker cues `hit.ogg` and `hit-kill.ogg` were synthesized for First Contact from damped oscillators and a short noise burst by `scripts/make-hit-sounds.py`. They contain no third-party recordings.

@@ -166,6 +166,7 @@ struct Controls {
     marks: std::collections::VecDeque<Impact>,
     tracers: Vec<Tracer>,
     confirmed_shot: Option<Shot>,
+    hitmarker: Hitmarker,
 }
 #[derive(Resource)]
 struct RangeAudio(std::collections::HashMap<&'static str, Handle<AudioSource>>);
@@ -235,6 +236,8 @@ fn preload_audio(mut commands: Commands, assets: Res<AssetServer>) {
         "body.ogg",
         "zing.ogg",
         "wound.ogg",
+        "hit.ogg",
+        "hit-kill.ogg",
     ];
     commands.insert_resource(RangeAudio(
         paths
@@ -287,6 +290,63 @@ impl Sound {
             volume: volume / (1. + distance / 22.),
             speed: 1.,
         }
+    }
+}
+
+/// What one of your rounds did to a player, for the hitmarker cue (#194).
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum HitKind {
+    Body,
+    Head,
+    Kill,
+}
+impl HitKind {
+    /// None when the round did no harm, as on spawn protection.
+    fn of(strike: injury::Strike) -> Option<Self> {
+        Some(if strike.damage == 0 {
+            return None;
+        } else if strike.remaining == 0 {
+            Self::Kill
+        } else if strike.region == injury::Region::Head {
+            Self::Head
+        } else {
+            Self::Body
+        })
+    }
+}
+
+/// Shortest gap between two hitmarker cues. Hits closer together than this
+/// play once, so automatic fire never stacks cues into a volume spike.
+const HITMARKER_GAP: f32 = 0.05;
+
+/// Paces the attacker's hitmarker cue: a tick for a body hit, a brighter
+/// tick for the head and a two-tone confirmation for a kill. The cue is
+/// non-spatial, so it is as loud at 300 m as at 3 m, under the master volume.
+#[derive(Default)]
+struct Hitmarker {
+    last: Option<(f32, HitKind)>,
+}
+impl Hitmarker {
+    fn cue(&mut self, kind: HitKind, now: f32) -> Option<Sound> {
+        if let Some((at, last)) = self.last
+            && now - at < HITMARKER_GAP
+            && kind <= last
+        {
+            return None;
+        }
+        self.last = Some((now, kind));
+        let (path, speed, volume) = match kind {
+            HitKind::Body => ("hit.ogg", 1., 0.42),
+            HitKind::Head => ("hit.ogg", 1.3, 0.5),
+            HitKind::Kill => ("hit-kill.ogg", 1., 0.55),
+        };
+        Some(Sound {
+            source: None,
+            path,
+            at: now,
+            volume,
+            speed,
+        })
     }
 }
 
@@ -1572,6 +1632,12 @@ fn simulate(
         if local && shot.strike.is_some_and(|s| !s.immune()) {
             c.hits += 1;
         }
+        if local
+            && let Some(kind) = shot.strike.and_then(HitKind::of)
+            && let Some(cue) = c.hitmarker.cue(kind, now)
+        {
+            c.sounds.push(cue);
+        }
         // The victim hears the close impact from the authoritative hit count,
         // even if the corresponding shot event arrived late or was lost.
         let close_strike = incoming;
@@ -2104,6 +2170,58 @@ mod tests {
             impact_sound(&shot, shot.eye, 1., 0).unwrap().path,
             "body.ogg"
         );
+    }
+
+    #[test]
+    fn hitmarker_cues_tell_body_head_and_kill_apart_and_never_stack() {
+        let strike = |region, damage, remaining| injury::Strike {
+            region,
+            damage,
+            remaining,
+            count: 1,
+        };
+        use injury::Region::{Chest, Head, Thigh};
+        assert_eq!(HitKind::of(strike(Chest, 35, 65)), Some(HitKind::Body));
+        assert_eq!(HitKind::of(strike(Thigh, 20, 80)), Some(HitKind::Body));
+        assert_eq!(HitKind::of(strike(Head, 60, 40)), Some(HitKind::Head));
+        assert_eq!(HitKind::of(strike(Chest, 50, 0)), Some(HitKind::Kill));
+        assert_eq!(HitKind::of(strike(Head, 100, 0)), Some(HitKind::Kill));
+        // Spawn protection: the round lands but does no harm, so no cue.
+        assert_eq!(HitKind::of(strike(Chest, 0, 100)), None);
+
+        // Each kind sounds different; all play at once, in 2D, at a bounded level.
+        let mut marker = Hitmarker::default();
+        let body = marker.cue(HitKind::Body, 1.).unwrap();
+        let head = Hitmarker::default().cue(HitKind::Head, 1.).unwrap();
+        let kill = Hitmarker::default().cue(HitKind::Kill, 1.).unwrap();
+        assert_eq!((body.path, kill.path), ("hit.ogg", "hit-kill.ogg"));
+        assert!(head.speed > body.speed);
+        for cue in [&body, &head, &kill] {
+            assert!(cue.source.is_none(), "hitmarkers are not positional");
+            assert_eq!(cue.at, 1.);
+            assert!(cue.volume > 0.3 && cue.volume <= 0.55);
+        }
+
+        // Hits closer than the gap play once unless they outrank the last cue;
+        // automatic fire (about 86 ms between rounds) still ticks every hit.
+        assert!(marker.cue(HitKind::Body, 1.01).is_none());
+        assert!(marker.cue(HitKind::Head, 1.02).is_some());
+        assert!(marker.cue(HitKind::Kill, 1.03).is_some());
+        assert!(marker.cue(HitKind::Body, 1.04).is_none());
+        let mut auto = Hitmarker::default();
+        let ticks = (0..10)
+            .filter(|&i| auto.cue(HitKind::Body, 2. + i as f32 * 0.086).is_some())
+            .count();
+        assert_eq!(ticks, 10);
+
+        // The cues ship as short clips, so back-to-back ticks never overlap long.
+        for clip in ["hit.ogg", "hit-kill.ogg"] {
+            let path = format!("{}/../../assets/{clip}", env!("CARGO_MANIFEST_DIR"));
+            let len = std::fs::metadata(&path)
+                .expect("hitmarker clip is shipped")
+                .len();
+            assert!((1_000..20_000).contains(&len), "{clip}: {len} bytes");
+        }
     }
 
     #[test]
