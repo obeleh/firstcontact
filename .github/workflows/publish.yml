@@ -19,9 +19,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Apple silicon builds both Mac targets about three times faster than Intel runners.
-          - { os: macos-15, target: macos-arm64, triple: aarch64-apple-darwin, arch: arm64 }
-          - { os: macos-15, target: macos-x64, triple: x86_64-apple-darwin, arch: x86_64 }
+          # One allocation avoids waiting on a second Mac runner.
+          - { os: macos-15, target: macos-both }
           - { os: windows-2025, target: windows-x64 }
     runs-on: ${{ matrix.os }}
     steps:
@@ -33,20 +32,31 @@ jobs:
         with:
           key: ${{ matrix.target }}
       - if: runner.os == 'Windows'
-        run: cargo build --release --locked
-      - if: runner.os == 'macOS'
+        shell: pwsh
+        run: cargo build --release --locked --bin first-contact
+      - name: Build both Mac clients with shared host dependencies
+        if: runner.os == 'macOS'
+        run: |
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          cargo build --release --locked --bin first-contact --target aarch64-apple-darwin --target x86_64-apple-darwin
+      - name: Sign and package each Mac architecture
+        if: runner.os == 'macOS'
         run: |
           mkdir dist
-          rustup target add ${{ matrix.triple }}
-          cargo build --release --locked --target ${{ matrix.triple }}
-          cp target/${{ matrix.triple }}/release/first-contact .
-          lipo first-contact -verify_arch ${{ matrix.arch }}
-          codesign --force --sign - first-contact
-          triple=${{ matrix.triple }}
-          bash packaging/mac-launcher.sh "First Contact.app" "${triple%%-*}"
-          lipo "First Contact.app/Contents/MacOS/Join" -verify_arch ${{ matrix.arch }}
-          zip -qr dist/first-contact-${{ matrix.target }}.zip first-contact "First Contact.app" assets README.md -x "assets/maps/castle.map.json"
+          for cpu in aarch64 x86_64; do
+            case "$cpu" in
+              aarch64) arch=arm64; suffix=arm64 ;;
+              x86_64) arch=x86_64; suffix=x64 ;;
+            esac
+            cp "target/$cpu-apple-darwin/release/first-contact" first-contact
+            lipo first-contact -verify_arch "$arch"
+            codesign --force --sign - first-contact
+            bash packaging/mac-launcher.sh "First Contact.app" "$cpu"
+            lipo "First Contact.app/Contents/MacOS/Join" -verify_arch "$arch"
+            zip -qr "dist/first-contact-macos-$suffix.zip" first-contact "First Contact.app" assets README.md -x "assets/maps/castle.map.json"
+          done
       - if: runner.os == 'Windows'
+        shell: pwsh
         run: |
           mkdir dist
           if (Test-Path assets/maps/castle.map.json) { Remove-Item -LiteralPath assets/maps/castle.map.json }
@@ -55,6 +65,7 @@ jobs:
         with:
           name: ${{ matrix.target }}
           path: dist/
+          compression-level: 0
           if-no-files-found: error
 
   publish:
@@ -74,7 +85,7 @@ jobs:
       - uses: actions/download-artifact@v8
       - name: Check client archives
         run: |
-          for zip in */*.zip; do
+          for zip in macos-both/first-contact-macos-{arm64,x64}.zip windows-x64/first-contact-windows-x64.zip; do
             unzip -tq "$zip"
             unzip -Z1 "$zip" | grep -Fx assets/CREDITS.md
             unzip -Z1 "$zip" | grep -Fx assets/fir.glb
@@ -86,7 +97,7 @@ jobs:
           if gh release view "preview-$GITHUB_SHA" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then exit 0; fi
           version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
           [[ "$version" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]
-          gh release create "preview-$GITHUB_SHA" */*.zip --repo "$GITHUB_REPOSITORY" \
+          gh release create "preview-$GITHUB_SHA" ./*/*.zip --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" --prerelease --title "First Contact v$version (${GITHUB_SHA:0:8})" \
             --notes "Extract the full archive before starting the game. Linux server image: $IMAGE:$GITHUB_SHA"
 
