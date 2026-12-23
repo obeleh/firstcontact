@@ -13,6 +13,9 @@ pub mod bot;
 #[cfg(feature = "client")]
 #[path = "../../../src/hit_audit.rs"]
 pub mod hit_audit;
+#[cfg(feature = "client")]
+#[path = "../../../src/load_test.rs"]
+pub mod load_test;
 #[path = "../../../src/map_art.rs"]
 pub mod map_art;
 #[path = "../../../src/nav.rs"]
@@ -28,6 +31,3 @@ pub mod replay;
 pub mod rewind;
 #[path = "../../../src/shot_trace.rs"]
 pub mod shot_trace;
-#[cfg(feature = "client")]
-#[path = "../../../src/load_test.rs"]
-pub mod load_test;
