@@ -5,7 +5,7 @@
 //! Each bot is re-created on respawn, so no cross-life state is kept.
 
 use crate::net::{DT, Input};
-use crate::sim::{Player, Range, Smoke, smoke_hides};
+use crate::sim::{Player, Range, Smoke};
 use bevy::math::{Quat, Vec2, Vec3};
 
 const MEMORY_CAP: usize = 8;
@@ -774,39 +774,7 @@ fn step_angle(current: f32, target: f32, max_delta: f32) -> f32 {
 }
 
 fn line_of_sight(map: &Range, smoke: &[Smoke], from: Vec3, opp: &Player) -> bool {
-    // A dense shrub can break visual contact without stopping a shot.
-    if map.3 == crate::sim::Level::Range && from.distance(opp.eye()) > 4. {
-        let delta = opp.eye() - from;
-        for &[x, z] in &map.5.hideouts {
-            let center = Vec3::new(x, 1., z);
-            let near =
-                from + delta * ((center - from).dot(delta) / delta.length_squared()).clamp(0., 1.);
-            if near.y < 1.8 && (near - center).with_y(0.).length_squared() < 1.25 {
-                return false;
-            }
-        }
-    }
-    // Three samples along the torso. Any clear sample counts as visible.
-    let candidates = [
-        opp.feet + Vec3::Y * opp.height * 0.55,
-        opp.eye(),
-        opp.feet + Vec3::Y * opp.height * 0.3,
-    ];
-    for to in candidates {
-        let d = to - from;
-        let dist = d.length();
-        if dist < 1e-3 {
-            return true;
-        }
-        let dir = d / dist;
-        if map.ray(from, dir, dist * 0.995).is_none()
-            && !map.sight_blocked_by_camo_net(from, to)
-            && !smoke_hides(smoke, from, to)
-        {
-            return true;
-        }
-    }
-    false
+    crate::sim::body_visible(map, smoke, from, opp.feet, opp.height, opp.eye())
 }
 
 #[cfg(test)]

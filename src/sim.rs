@@ -195,6 +195,45 @@ pub fn smoke_hides(clouds: &[Smoke], from: Vec3, to: Vec3) -> bool {
     clouds.iter().any(|s| s.blocks(from, to))
 }
 
+/// Whether `from` can see the head `eye` or the torso of a body standing
+/// `height` tall on `feet`: no solid, camouflage net, dense smoke or Range
+/// hideout shrub in the way.
+pub fn body_visible(
+    map: &Range,
+    smoke: &[Smoke],
+    from: Vec3,
+    feet: Vec3,
+    height: f32,
+    eye: Vec3,
+) -> bool {
+    // A dense shrub can break visual contact without stopping a shot.
+    if map.3 == Level::Range && from.distance(eye) > 4. {
+        let delta = eye - from;
+        for &[x, z] in &map.5.hideouts {
+            let center = Vec3::new(x, 1., z);
+            let near =
+                from + delta * ((center - from).dot(delta) / delta.length_squared()).clamp(0., 1.);
+            if near.y < 1.8 && (near - center).with_y(0.).length_squared() < 1.25 {
+                return false;
+            }
+        }
+    }
+    // Any clear sample counts as visible.
+    let candidates = [
+        feet + Vec3::Y * height * 0.55,
+        eye,
+        feet + Vec3::Y * height * 0.3,
+    ];
+    candidates.into_iter().any(|to| {
+        let d = to - from;
+        let dist = d.length();
+        dist < 1e-3
+            || map.ray(from, d / dist, dist * 0.995).is_none()
+                && !map.sight_blocked_by_camo_net(from, to)
+                && !smoke_hides(smoke, from, to)
+    })
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct GrenadeBlast {
     pub impact: Vec3,

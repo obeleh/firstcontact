@@ -277,6 +277,12 @@ impl Remote {
     pub fn id(&self) -> u64 {
         self.id
     }
+    pub fn height(&self) -> f32 {
+        self.height
+    }
+    pub fn alive(&self) -> bool {
+        self.alive
+    }
 }
 #[derive(Component)]
 pub enum Joint {

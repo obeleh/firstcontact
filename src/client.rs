@@ -14,6 +14,8 @@ mod ammo_hud;
 mod hud_style;
 #[path = "console.rs"]
 mod console;
+#[path = "iff.rs"]
+mod iff;
 #[path = "kill_feed.rs"]
 mod kill_feed;
 #[path = "minimap.rs"]
@@ -575,6 +577,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
                 frag::setup,
                 level_editor::setup,
                 kit::setup_bands,
+                iff::setup,
             ),
         )
         .add_systems(
@@ -621,6 +624,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
                     minimap::update,
                     minimap::contacts.after(minimap::update),
                     (frag::update, frag::smoke),
+                    iff::update.after(kit::remotes),
                 ),
             ),
         )

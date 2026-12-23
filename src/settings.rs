@@ -13,6 +13,7 @@
 //! menu system runs in `PreUpdate` before the gameplay input system so the
 //! client sees a consistent snapshot every frame.
 
+use super::iff::Iff;
 use super::scene::Detail;
 use bevy::input::ButtonInput;
 use bevy::prelude::*;
@@ -560,6 +561,13 @@ struct SavedConfig {
     aim: AimBinding,
     #[serde(default, deserialize_with = "read_graphics")]
     graphics: Detail,
+    #[serde(default, deserialize_with = "read_iff")]
+    iff: Iff,
+}
+
+fn read_iff<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Iff, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value.as_str().and_then(Iff::parse).unwrap_or_default())
 }
 
 fn read_graphics<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Detail, D::Error> {
@@ -645,6 +653,7 @@ fn to_text(cfg: &SavedConfig) -> String {
     out += &format!("invert_mouse = {}\n", cfg.invert);
     out += &format!("volume = {:.2}\n", cfg.volume);
     out += &format!("graphics = {}\n", cfg.graphics.label());
+    out += &format!("iff = {}\n", cfg.iff.label());
     out += &format!("aim_down_sights_mode = {:?}\n", cfg.aim.mode);
     out += "\n[keys]\n# action = key[, alternate key]\n";
     out += &format!("aim_down_sights = {}", cfg.aim.primary.name());
@@ -684,6 +693,7 @@ fn from_text(text: &str) -> SavedConfig {
         bindings: Default::default(),
         aim: AimBinding::default(),
         graphics: Detail::default(),
+        iff: Iff::default(),
     };
     let mut keys = false;
     for line in text.lines().map(str::trim) {
@@ -701,6 +711,7 @@ fn from_text(text: &str) -> SavedConfig {
                 "invert_mouse" => cfg.invert = value.parse().unwrap_or(cfg.invert),
                 "volume" => cfg.volume = value.parse().unwrap_or(cfg.volume),
                 "graphics" => cfg.graphics = Detail::parse(value).unwrap_or_default(),
+                "iff" => cfg.iff = Iff::parse(value).unwrap_or_default(),
                 "aim_down_sights_mode" if value.eq_ignore_ascii_case("toggle") => {
                     cfg.aim.mode = AimMode::Toggle
                 }
@@ -760,6 +771,7 @@ fn load_saved() -> SavedConfig {
             bindings: Default::default(),
             aim: AimBinding::default(),
             graphics: Detail::default(),
+            iff: Iff::default(),
         };
     };
     match std::fs::read(&path) {
@@ -771,6 +783,7 @@ fn load_saved() -> SavedConfig {
                 bindings: Default::default(),
                 aim: AimBinding::default(),
                 graphics: Detail::default(),
+                iff: Iff::default(),
             })
         }
         Err(_) => SavedConfig {
@@ -780,6 +793,7 @@ fn load_saved() -> SavedConfig {
             bindings: Default::default(),
             aim: AimBinding::default(),
             graphics: Detail::default(),
+            iff: Iff::default(),
         },
     }
 }
@@ -824,6 +838,7 @@ fn saved_from(
     bindings: &[Binding],
     aim: AimBinding,
     graphics: Detail,
+    iff: Iff,
 ) -> SavedConfig {
     let mut map = std::collections::BTreeMap::new();
     for (i, action) in ACTIONS.iter().enumerate() {
@@ -842,6 +857,7 @@ fn saved_from(
         bindings: map,
         aim,
         graphics,
+        iff,
     }
 }
 
@@ -859,6 +875,7 @@ pub(super) struct Settings {
     bindings: Vec<Binding>,
     aim: AimBinding,
     graphics: Detail,
+    iff: Iff,
     // Draft (uncommitted) state — mirrors active until the user edits.
     draft_sensitivity: f32,
     draft_invert: bool,
@@ -866,6 +883,7 @@ pub(super) struct Settings {
     draft_bindings: Vec<Binding>,
     draft_aim: AimBinding,
     draft_graphics: Detail,
+    draft_iff: Iff,
     // UI state.
     tab: Tab,
     category: Category,
@@ -894,6 +912,8 @@ impl Default for Settings {
             draft_aim: saved.aim.validated(),
             graphics: saved.graphics,
             draft_graphics: saved.graphics,
+            iff: saved.iff,
+            draft_iff: saved.iff,
             tab: Tab::Controls,
             category: Category::Movement,
             selected: Target::Key(0),
@@ -964,6 +984,11 @@ impl Settings {
         self.graphics
     }
 
+    /// When teammate names show in the game view.
+    pub fn iff(&self) -> Iff {
+        self.iff
+    }
+
     pub fn cycle_graphics(&mut self) -> Detail {
         self.graphics.cycle();
         self.draft_graphics = self.graphics;
@@ -983,6 +1008,7 @@ impl Settings {
         self.bindings = self.draft_bindings.clone();
         self.aim = self.draft_aim;
         self.graphics = self.draft_graphics;
+        self.iff = self.draft_iff;
         self.save_active();
     }
 
@@ -994,6 +1020,7 @@ impl Settings {
             &self.bindings,
             self.aim,
             self.graphics,
+            self.iff,
         )) {
             Ok(()) => self.set_status("Saved."),
             Err(err) => self.set_status(format!("Save failed: {err}")),
@@ -1007,6 +1034,7 @@ impl Settings {
         self.draft_bindings = self.bindings.clone();
         self.draft_aim = self.aim;
         self.draft_graphics = self.graphics;
+        self.draft_iff = self.iff;
         self.capturing = None;
         self.status.clear();
     }
@@ -1015,6 +1043,7 @@ impl Settings {
         self.draft_bindings = default_bindings();
         self.draft_aim = AimBinding::default();
         self.draft_graphics = Detail::High;
+        self.draft_iff = Iff::default();
         self.draft_sensitivity = 1.0;
         self.draft_invert = false;
         self.draft_volume = 1.0;
@@ -1029,6 +1058,7 @@ impl Settings {
             || self.draft_bindings != self.bindings
             || self.draft_aim != self.aim
             || self.draft_graphics != self.graphics
+            || self.draft_iff != self.iff
     }
 
     /// Assign `new_key` into (`index`, `slot`) in the draft. Collisions with
@@ -1193,6 +1223,7 @@ impl Target {
 enum Tab {
     Controls,
     Graphics,
+    Hud,
 }
 
 impl Tab {
@@ -1200,6 +1231,7 @@ impl Tab {
         match self {
             Self::Controls => "CONTROLS",
             Self::Graphics => "GRAPHICS",
+            Self::Hud => "HUD",
         }
     }
 }
@@ -1210,6 +1242,8 @@ struct TabButton(Tab);
 struct TabPanel(Tab);
 #[derive(Component)]
 struct PresetButton(Detail);
+#[derive(Component)]
+struct IffButton(Iff);
 
 #[derive(Component)]
 pub(super) struct Root;
@@ -1334,6 +1368,7 @@ fn build_panel(root: &mut ChildSpawnerCommands) {
         build_header(panel);
         build_body(panel);
         build_graphics(panel);
+        build_hud(panel);
         build_footer(panel);
     });
 }
@@ -1360,7 +1395,7 @@ fn build_header(panel: &mut ChildSpawnerCommands) {
                     ..default()
                 })
                 .with_children(|tabs| {
-                    for tab in [Tab::Controls, Tab::Graphics] {
+                    for tab in [Tab::Controls, Tab::Graphics, Tab::Hud] {
                         tabs.spawn((
                             TabButton(tab),
                             Button,
@@ -1474,6 +1509,65 @@ fn build_graphics(panel: &mut ChildSpawnerCommands) {
                     ..default()
                 },
                 TextColor(pal::AMBER_SOFT),
+            ));
+        });
+}
+
+fn build_hud(panel: &mut ChildSpawnerCommands) {
+    panel
+        .spawn((
+            TabPanel(Tab::Hud),
+            Node {
+                width: percent(100),
+                flex_grow: 1.,
+                flex_direction: FlexDirection::Column,
+                padding: UiRect::axes(px(28), px(24)),
+                row_gap: px(12),
+                display: Display::None,
+                ..default()
+            },
+            BackgroundColor(pal::PANEL),
+        ))
+        .with_children(|body| {
+            body.spawn(text_small(
+                "IFF (Identification Friend or Foe)",
+                pal::AMBER,
+                20.,
+            ));
+            body.spawn(text_small(
+                "When teammate names show above soldiers in team matches. Enemies are never \
+                 named, and names never show through walls or smoke.",
+                pal::TEXT_MUTED,
+                13.,
+            ));
+            for (mode, description) in [
+                (Iff::Names, "Always show names above visible teammates."),
+                (
+                    Iff::Friendly,
+                    "Show a teammate's name only while the crosshair is on them.",
+                ),
+                (Iff::Off, "Hide all teammate names in the game view."),
+            ] {
+                body.spawn((
+                    IffButton(mode),
+                    Button,
+                    Node {
+                        padding: UiRect::axes(px(18), px(14)),
+                        flex_direction: FlexDirection::Column,
+                        row_gap: px(6),
+                        ..default()
+                    },
+                    BackgroundColor(pal::ROW),
+                ))
+                .with_children(|card| {
+                    card.spawn(text_small(mode.label(), pal::AMBER, 17.));
+                    card.spawn(text_small(description, pal::TEXT, 13.));
+                });
+            }
+            body.spawn(text_small(
+                "Apply to use and save. The scoreboard and chat always show names.",
+                pal::TEXT_MUTED,
+                13.,
             ));
         });
 }
@@ -2158,6 +2252,7 @@ type BgTuple<'a> = (
     Option<&'a ApplyBtn>,
     Option<&'a TabButton>,
     Option<&'a PresetButton>,
+    Option<&'a IffButton>,
 );
 
 type NodeTuple<'a> = (
@@ -2185,6 +2280,7 @@ fn menu(
     mouse: Res<ButtonInput<MouseButton>>,
     time: Res<Time<Real>>,
     interactions: Query<InteractionTuple>,
+    iff_buttons: Query<(&Interaction, &IffButton)>,
     mut texts: Query<TextTuple>,
     mut bgs: Query<BgTuple>,
     mut nodes: Query<NodeTuple>,
@@ -2282,6 +2378,7 @@ fn menu(
     let mut requested_category: Option<Category> = None;
     let mut requested_tab = None;
     let mut requested_preset = None;
+    let mut requested_iff = None;
     let mut requested_select: Option<Target> = None;
     let mut action = Action::None;
     let mut right_click_target: Option<(Target, Slot)> = None;
@@ -2362,6 +2459,14 @@ fn menu(
             requested_preset = Some(*preset);
         }
     }
+    for (interaction, IffButton(mode)) in &iff_buttons {
+        if !consumed_mouse
+            && *interaction == Interaction::Pressed
+            && mouse.just_pressed(MouseButton::Left)
+        {
+            requested_iff = Some(*mode);
+        }
+    }
 
     s.capturing = next_capture;
     if let Some(tab) = requested_tab {
@@ -2370,6 +2475,9 @@ fn menu(
     }
     if let Some(preset) = requested_preset {
         s.draft_graphics = preset;
+    }
+    if let Some(mode) = requested_iff {
+        s.draft_iff = mode;
     }
     if let Some(cat) = requested_category {
         if cat != s.category {
@@ -2503,7 +2611,7 @@ fn menu(
                 && (*i == Interaction::Hovered || *i == Interaction::Pressed)
         })
     };
-    for (mut bg, slot, row, tab, apply, tab_button, preset) in bgs.iter_mut() {
+    for (mut bg, slot, row, tab, apply, tab_button, preset, iff_button) in bgs.iter_mut() {
         if let Some(SlotButton { target, slot: sl }) = slot {
             // The outer border (parent) is this entity; colour it to indicate
             // capture or hover.
@@ -2546,6 +2654,13 @@ fn menu(
         }
         if let Some(PresetButton(preset)) = preset {
             *bg = BackgroundColor(if *preset == s.draft_graphics {
+                pal::ROW_SELECTED
+            } else {
+                pal::ROW
+            });
+        }
+        if let Some(IffButton(mode)) = iff_button {
+            *bg = BackgroundColor(if *mode == s.draft_iff {
                 pal::ROW_SELECTED
             } else {
                 pal::ROW
@@ -2647,6 +2762,7 @@ impl Settings {
             bindings: Default::default(),
             aim: AimBinding::default(),
             graphics: Detail::default(),
+            iff: Iff::default(),
         };
         let bindings = bindings_from_saved(&saved);
         Self {
@@ -2663,6 +2779,8 @@ impl Settings {
             draft_aim: saved.aim.validated(),
             graphics: saved.graphics,
             draft_graphics: saved.graphics,
+            iff: saved.iff,
+            draft_iff: saved.iff,
             tab: Tab::Controls,
             category: Category::Movement,
             selected: Target::Key(0),
@@ -2784,6 +2902,85 @@ mod tests {
     }
 
     #[test]
+    fn iff_defaults_to_names_and_persists_through_the_hud_tab() {
+        let old = serde_json::from_str::<SavedConfig>(r#"{"sensitivity":1.25}"#).unwrap();
+        assert_eq!(old.iff, Iff::Names);
+        let bogus = serde_json::from_str::<SavedConfig>(r#"{"iff":"bogus"}"#).unwrap();
+        assert_eq!(bogus.iff, Iff::Names);
+        assert_eq!(from_text("volume = 0.5").iff, Iff::Names);
+        let mut settings = Settings::fresh();
+        settings.open = true;
+        let mut app = App::new();
+        app.insert_resource(settings)
+            .insert_resource(Detail::High)
+            .insert_resource(Time::<Real>::default())
+            .insert_resource(ButtonInput::<KeyCode>::default())
+            .insert_resource(ButtonInput::<MouseButton>::default())
+            .add_systems(Startup, setup)
+            .add_systems(Update, menu);
+        app.update();
+        let tab = app
+            .world_mut()
+            .query::<(Entity, &TabButton)>()
+            .iter(app.world())
+            .find(|(_, button)| button.0 == Tab::Hud)
+            .unwrap()
+            .0;
+        let friendly = app
+            .world_mut()
+            .query::<(Entity, &IffButton)>()
+            .iter(app.world())
+            .find(|(_, button)| button.0 == Iff::Friendly)
+            .unwrap()
+            .0;
+        for entity in [tab, friendly] {
+            let world = app.world_mut();
+            world.entity_mut(entity).insert(Interaction::Pressed);
+            world
+                .resource_mut::<ButtonInput<MouseButton>>()
+                .press(MouseButton::Left);
+            app.update();
+            let world = app.world_mut();
+            world.entity_mut(entity).insert(Interaction::None);
+            let mut mouse = world.resource_mut::<ButtonInput<MouseButton>>();
+            mouse.release(MouseButton::Left);
+            mouse.clear();
+        }
+        let mut s = app.world_mut().resource_mut::<Settings>();
+        assert_eq!(s.tab, Tab::Hud);
+        assert_eq!(
+            (s.draft_iff, s.iff()),
+            (Iff::Friendly, Iff::Names),
+            "draft only"
+        );
+        assert!(s.draft_changed());
+        s.cancel();
+        assert_eq!(s.draft_iff, Iff::Names);
+        s.draft_iff = Iff::Off;
+        s.restore_defaults();
+        assert_eq!(s.draft_iff, Iff::Names);
+        for mode in Iff::ALL {
+            let saved = saved_from(
+                1.,
+                false,
+                1.,
+                &s.draft_bindings,
+                s.draft_aim,
+                Detail::High,
+                mode,
+            );
+            let text = to_text(&saved);
+            assert!(text.contains(&format!("iff = {}", mode.label())));
+            assert_eq!(from_text(&text).iff, mode);
+            let json = serde_json::to_string(&saved).unwrap();
+            assert_eq!(
+                serde_json::from_str::<SavedConfig>(&json).unwrap().iff,
+                mode
+            );
+        }
+    }
+
+    #[test]
     fn aim_settings_round_trip_and_default_right_mouse_hold() {
         let old = serde_json::from_str::<SavedConfig>(r#"{"sensitivity":1.25}"#).unwrap();
         assert_eq!(old.aim, AimBinding::default());
@@ -2807,6 +3004,7 @@ mod tests {
             &settings.draft_bindings,
             settings.draft_aim,
             settings.draft_graphics,
+            settings.draft_iff,
         );
         let text = to_text(&saved);
         assert!(text.contains("aim_down_sights = J, MouseRight"));
@@ -2976,6 +3174,7 @@ mod tests {
             &s.draft_bindings,
             s.draft_aim,
             s.draft_graphics,
+            s.draft_iff,
         );
         let text = to_text(&saved);
         assert!(text.contains("\nmove_forward = ArrowUp, 8\n"), "{text}");
@@ -3158,6 +3357,7 @@ mod tests {
             &bindings,
             AimBinding::default(),
             Detail::High,
+            Iff::Names,
         );
         let restored = bindings_from_saved(&saved);
         assert_eq!(restored[0].primary, KeyCode::ArrowUp);
