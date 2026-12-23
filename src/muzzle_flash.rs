@@ -141,11 +141,10 @@ fn axial_plume_pixels() -> Vec<u8> {
                 * ((1. - v) / 0.18).clamp(0., 1.);
 
             // Irregular plume envelope tapering from muzzle toward tip.
-            let ripple = 1.0
-                + 0.18 * (v * 14.0 + du * 3.0).sin()
-                + 0.10 * (v * 29.0 - du * 5.0).cos();
-            let half_width = ((0.16 + 0.52 * (v * 2.8).min(1.0)) * (1.0 - v * 0.78) * ripple)
-                .clamp(0.05, 0.92);
+            let ripple =
+                1.0 + 0.18 * (v * 14.0 + du * 3.0).sin() + 0.10 * (v * 29.0 - du * 5.0).cos();
+            let half_width =
+                ((0.16 + 0.52 * (v * 2.8).min(1.0)) * (1.0 - v * 0.78) * ripple).clamp(0.05, 0.92);
             let radial = (du.abs() / half_width).clamp(0., 2.);
             let plume = (1.0 - radial).clamp(0., 1.).powf(1.85) * edge_fade;
 
@@ -406,18 +405,17 @@ pub fn update(
         (&mut Visibility, &mut Transform),
         (With<scene::Flash>, Without<RemoteFlash>),
     >,
-    mut local_light: Single<
-        &mut PointLight,
-        (With<LocalFlashLight>, Without<RemoteFlashLight>),
-    >,
+    mut local_light: Single<&mut PointLight, (With<LocalFlashLight>, Without<RemoteFlashLight>)>,
     mut remote_flashes: Query<
-        (&RemoteFlash, &GlobalTransform, &mut Visibility, &mut Transform),
+        (
+            &RemoteFlash,
+            &GlobalTransform,
+            &mut Visibility,
+            &mut Transform,
+        ),
         Without<scene::Flash>,
     >,
-    mut remote_lights: Query<
-        (&RemoteFlashLight, &mut PointLight),
-        Without<LocalFlashLight>,
-    >,
+    mut remote_lights: Query<(&RemoteFlashLight, &mut PointLight), Without<LocalFlashLight>>,
 ) {
     flashes.step(time.delta_secs());
 
@@ -613,7 +611,11 @@ mod tests {
             .iter(app.world())
         {
             if remote.0 == 1 {
-                assert_eq!(*vis, Visibility::Hidden, "cover should block remote 1 flash");
+                assert_eq!(
+                    *vis,
+                    Visibility::Hidden,
+                    "cover should block remote 1 flash"
+                );
             } else {
                 assert_eq!(
                     *vis,
@@ -661,7 +663,12 @@ mod tests {
         assert!(star_core[0] == 255 && star_core[1] > 230 && star_core[3] > 230);
 
         // Zero alpha on outer corners so no hard quad edges appear.
-        for &(x, y) in &[(0, 0), (TEX_SIZE - 1, 0), (0, TEX_SIZE - 1), (TEX_SIZE - 1, TEX_SIZE - 1)] {
+        for &(x, y) in &[
+            (0, 0),
+            (TEX_SIZE - 1, 0),
+            (0, TEX_SIZE - 1),
+            (TEX_SIZE - 1, TEX_SIZE - 1),
+        ] {
             assert_eq!(px(&plume, x, y)[3], 0);
             assert_eq!(px(&star, x, y)[3], 0);
         }
@@ -674,7 +681,7 @@ mod tests {
         let v2 = (timer.roll(), timer.variation());
         assert_ne!(v1.0, v2.0);
         assert_ne!(v1.1, v2.1);
-        assert!((0.84..=1.16).contains(&v2.1 .0));
-        assert!((0.82..=1.18).contains(&v2.1 .1));
+        assert!((0.84..=1.16).contains(&v2.1.0));
+        assert!((0.82..=1.18).contains(&v2.1.1));
     }
 }
