@@ -1,9 +1,15 @@
-//! Conventional AI opponents for First Contact. No LLM at runtime, no
-//! graph pathfinding. Only `crate::sim` and `crate::net` types cross
-//! this module's boundary. `Bot::think` is called once per 64 Hz server
-//! tick and returns the same `Input` a human client would produce.
+//! Conventional AI opponents for First Contact. No LLM at runtime. Only
+//! `crate::sim`, `crate::net` and `crate::nav` types cross this module's
+//! boundary. `Bot::think` is called once per 64 Hz server tick and returns
+//! the same `Input` a human client would produce.
 //! Each bot is re-created on respawn, so no cross-life state is kept.
+//!
+//! A bot that is not fighting walks routes planned over the map's walkable
+//! ground ([`crate::nav`], #177): to where it last saw an enemy, or on
+//! patrol from spawn to spawn. While a route is being planned, or when there
+//! is none, it falls back to walking straight and turning away from walls.
 
+use crate::nav::{Nav, Route, SAFE_DROP, Search};
 use crate::net::{DT, Input};
 use crate::sim::{PLAYER_RADIUS, Player, Range, Smoke, WALKABLE_NORMAL_Y};
 use bevy::math::{Quat, Vec2, Vec3};
@@ -12,6 +18,19 @@ const MEMORY_CAP: usize = 8;
 const FORGET_SECS: f32 = 6.0;
 const STUCK_TICKS: u16 = 32;
 const HEARING_RANGE: f32 = 150.;
+/// A remembered enemy this far from the route's destination gets a new route.
+const REPLAN: f32 = 4.;
+/// Ticks a bot walks without routes after its routes keep failing.
+const NAV_REST: u32 = 64 * 5;
+/// Patrol spawns at least this far away, in metres.
+const PATROL_MIN: f32 = 10.;
+
+/// A walk to `to` by route: planned while `search` runs, then followed.
+struct Trip {
+    to: Vec3,
+    search: Option<Search>,
+    route: Option<Route>,
+}
 
 struct Cover {
     hide: Vec3,
@@ -48,6 +67,13 @@ pub struct Bot {
     last_feet: Vec3,
     /// Smoke clouds that hide opponents behind or inside them.
     smoke: Vec<Smoke>,
+    trip: Option<Trip>,
+    /// The spawn the bot patrols to.
+    patrol_to: Option<Vec3>,
+    /// Routes that failed in a row: unplannable, or stuck on.
+    nav_failures: u8,
+    /// No routes are planned before this tick.
+    nav_rest: u32,
 }
 
 #[derive(Clone)]
@@ -240,6 +266,10 @@ impl Bot {
             stuck_ticks: 0,
             last_feet: Vec3::ZERO,
             smoke: Vec::new(),
+            trip: None,
+            patrol_to: None,
+            nav_failures: 0,
+            nav_rest: 0,
         }
     }
 
@@ -249,7 +279,15 @@ impl Bot {
         self.smoke.extend_from_slice(clouds);
     }
 
-    pub fn think(&mut self, map: &Range, me: &Player, opponents: &[(u64, &Player)]) -> Input {
+    /// The bot's input for this tick. Routes are planned on `nav`, which all
+    /// bots on `map` share; call [`Nav::begin_tick`] once per tick first.
+    pub fn think(
+        &mut self,
+        map: &Range,
+        nav: &mut Nav,
+        me: &Player,
+        opponents: &[(u64, &Player)],
+    ) -> Input {
         self.tick = self.tick.wrapping_add(1);
         let params = params_for(self.skill);
 
@@ -357,7 +395,7 @@ impl Bot {
             }
         }
         let (movement, jog) = movement_override
-            .unwrap_or_else(|| self.move_decision(map, me, target.as_ref(), &params));
+            .unwrap_or_else(|| self.move_decision(map, nav, me, target.as_ref(), &params));
         let movement = self.keep_footing(map, me, yaw, movement);
         let aim = aim && !jog;
         let reload = reload || (duck && me.ammo < 12 && me.reload <= 0.);
@@ -559,10 +597,37 @@ impl Bot {
     fn move_decision(
         &mut self,
         map: &Range,
+        nav: &mut Nav,
         me: &Player,
         target: Option<&Memory>,
         params: &Params,
     ) -> (Vec2, bool) {
+        let stuck = (me.feet - self.last_feet).length_squared() < 0.0004;
+        // Walk a route to a remembered enemy, or to the next patrol spawn.
+        let destination = match target {
+            Some(mem) if mem.visible => None,
+            Some(mem) if (mem.feet - me.feet).with_y(0.).length() >= 3. => Some(mem.feet),
+            Some(_) => None,
+            None => self.patrol_goal(map, me),
+        };
+        let routed = match destination {
+            Some(to) => self.travel(map, nav, me, to, stuck),
+            None => {
+                self.trip = None;
+                None
+            }
+        };
+        if let Some((dir, careful)) = routed {
+            self.last_feet = me.feet;
+            if target.is_none() {
+                // Look where it walks.
+                self.patrol_yaw = (-dir.x).atan2(-dir.z);
+            }
+            let local = Quat::from_rotation_y(me.yaw).inverse() * dir;
+            let pace = if careful { 0.5 } else { 1. };
+            let movement = Vec2::new(local.x, local.z).clamp_length_max(1.) * pace;
+            return (movement, !careful);
+        }
         let world_dir = match target {
             Some(mem) if mem.visible => {
                 let to = Vec2::new(mem.feet.x - me.feet.x, mem.feet.z - me.feet.z);
@@ -592,7 +657,7 @@ impl Bot {
             None => self.patrol_dir(),
         };
 
-        if (me.feet - self.last_feet).length_squared() < 0.0004 {
+        if stuck {
             self.stuck_ticks = self.stuck_ticks.saturating_add(1);
         } else {
             self.stuck_ticks = 0;
@@ -659,6 +724,113 @@ impl Bot {
             }
         }
         Vec3::ZERO
+    }
+
+    /// The spawn to patrol to: a random one at least [`PATROL_MIN`] away,
+    /// kept until the bot gets there. None on a map without spawns.
+    fn patrol_goal(&mut self, map: &Range, me: &Player) -> Option<Vec3> {
+        if let Some(to) = self.patrol_to
+            && (to - me.feet).with_y(0.).length() > crate::nav::REACHED + 0.2
+        {
+            return Some(to);
+        }
+        let far: Vec<Vec3> = map
+            .5
+            .spawns
+            .iter()
+            .map(|&[x, z]| Vec3::new(x, map.surface_height(x, z).unwrap_or(me.feet.y), z))
+            .filter(|s| (*s - me.feet).with_y(0.).length() >= PATROL_MIN)
+            .collect();
+        self.patrol_to = (!far.is_empty())
+            .then(|| far[((self.rand() * far.len() as f32) as usize).min(far.len() - 1)]);
+        self.patrol_to
+    }
+
+    /// The direction to walk to reach `to` by route, and whether to slow for
+    /// a sharp turn. None while the route is being planned, once there, and
+    /// when no route can be had: the caller then walks the old way.
+    fn travel(
+        &mut self,
+        map: &Range,
+        nav: &mut Nav,
+        me: &Player,
+        to: Vec3,
+        stuck: bool,
+    ) -> Option<(Vec3, bool)> {
+        if self.tick < self.nav_rest {
+            return None;
+        }
+        if self
+            .trip
+            .as_ref()
+            .is_none_or(|t| t.to.distance(to) > REPLAN)
+        {
+            match nav.plan(map, me.feet, to) {
+                Ok(search) => {
+                    self.trip = Some(Trip {
+                        to,
+                        search: Some(search),
+                        route: None,
+                    });
+                }
+                Err(_) => {
+                    self.route_failed();
+                    return None;
+                }
+            }
+        }
+        let trip = self.trip.as_mut()?;
+        if let Some(search) = &mut trip.search {
+            match nav.advance(map, search)? {
+                Ok(points) => {
+                    trip.route = Some(Route::new(points));
+                    trip.search = None;
+                }
+                Err(_) => {
+                    self.route_failed();
+                    return None;
+                }
+            }
+        }
+        if stuck {
+            self.stuck_ticks = self.stuck_ticks.saturating_add(1);
+            if self.stuck_ticks > STUCK_TICKS {
+                // Something the route did not foresee blocks the way, such
+                // as another soldier: plan again from here.
+                self.stuck_ticks = 0;
+                self.route_failed();
+                return None;
+            }
+        } else {
+            self.stuck_ticks = 0;
+        }
+        let route = self.trip.as_mut()?.route.as_mut()?;
+        match route.steer(nav, map, me.feet) {
+            Some(steer) => {
+                let dir = (steer.point - me.feet).with_y(0.).normalize_or_zero();
+                Some((dir, steer.careful))
+            }
+            None => {
+                self.trip = None;
+                self.nav_failures = 0;
+                if self.patrol_to.is_some_and(|p| p.distance(to) < 0.01) {
+                    self.patrol_to = None;
+                }
+                None
+            }
+        }
+    }
+
+    /// Drops the trip and patrols to another spawn. After repeated
+    /// failures, rests from routing for a while.
+    fn route_failed(&mut self) {
+        self.trip = None;
+        self.patrol_to = None;
+        self.nav_failures += 1;
+        if self.nav_failures >= 3 {
+            self.nav_failures = 0;
+            self.nav_rest = self.tick + NAV_REST;
+        }
     }
 
     fn patrol_dir(&mut self) -> Vec3 {
@@ -794,10 +966,6 @@ fn find_cover(map: &Range, start: Vec3, threat: Vec3) -> Option<Vec3> {
     best
 }
 
-/// The deepest drop a bot walks off. A fall starts to injure at 2 m
-/// ([`crate::injury::Health::land`]); the margin covers momentum and slopes.
-const SAFE_DROP: f32 = 1.8;
-
 /// The height of ground a soldier could walk on after stepping off at `at`:
 /// the first surface within 10 m below, as `Player::walk` finds its floor.
 /// None for a surface too steep to stand on, and for missing ground: past
@@ -870,7 +1038,7 @@ mod tests {
         let mut bot = Bot::new(3, 77);
         let mut hidden = false;
         for _ in 0..180 {
-            let cmd = bot.think(&map, &me, &[(1, &enemy)]);
+            let cmd = bot.think(&map, &mut Nav::default(), &me, &[(1, &enemy)]);
             cmd.apply(&mut me, &map);
             if cmd.duck && !line_of_sight(&map, &[], enemy.eye(), &me) {
                 hidden = true;
@@ -892,7 +1060,7 @@ mod tests {
         };
         bot.hear(&map, &me, 9, vec3(-2., 1.5, 25.));
         for _ in 0..64 {
-            let out = bot.think(&map, &me, &[]);
+            let out = bot.think(&map, &mut Nav::default(), &me, &[]);
             assert!(!out.fire && !out.aim);
             me.yaw = out.yaw;
         }
@@ -932,7 +1100,7 @@ mod tests {
             feet: vec3(-2., 0., -5.),
             ..Default::default()
         };
-        let out = bot.think(&map, &me, &[]);
+        let out = bot.think(&map, &mut Nav::default(), &me, &[]);
         assert!(!out.fire);
         assert!(!out.aim);
         assert!(!out.reload);
@@ -947,7 +1115,7 @@ mod tests {
             ammo: 0,
             ..Default::default()
         };
-        let out = bot.think(&map, &me, &[]);
+        let out = bot.think(&map, &mut Nav::default(), &me, &[]);
         assert!(out.reload);
     }
 
@@ -964,7 +1132,7 @@ mod tests {
             feet: vec3(-2., 0., -20.),
             ..Default::default()
         };
-        let out = bot.think(&map, &me, &[(1, &target)]);
+        let out = bot.think(&map, &mut Nav::default(), &me, &[(1, &target)]);
         assert!(out.aim, "bot should raise sights on acquired target");
         // Target is at negative Z; desired yaw ≈ 0. Current yaw is 0.6 radians.
         // The bot should move yaw a step toward 0.
@@ -987,12 +1155,12 @@ mod tests {
         cloud.age = 5.;
         bot.see_smoke(&[cloud]);
         for _ in 0..64 {
-            let out = bot.think(&map, &me, &[(1, &target)]);
+            let out = bot.think(&map, &mut Nav::default(), &me, &[(1, &target)]);
             assert!(!out.aim && !out.fire, "the bot saw through the smoke");
         }
         cloud.age = crate::sim::SMOKE_SECONDS - 0.5;
         bot.see_smoke(&[cloud]);
-        let out = bot.think(&map, &me, &[(1, &target)]);
+        let out = bot.think(&map, &mut Nav::default(), &me, &[(1, &target)]);
         assert!(out.aim, "thin smoke no longer hides the target");
     }
 
@@ -1010,8 +1178,8 @@ mod tests {
         };
         let mut rookie = Bot::new(1, 7);
         let mut expert = Bot::new(5, 7);
-        let a = rookie.think(&map, &me, &[(1, &target)]);
-        let b = expert.think(&map, &me, &[(1, &target)]);
+        let a = rookie.think(&map, &mut Nav::default(), &me, &[(1, &target)]);
+        let b = expert.think(&map, &mut Nav::default(), &me, &[(1, &target)]);
         // Shortest-angle delta from current yaw to new yaw.
         let delta = |to: f32| {
             let pi = std::f32::consts::PI;
@@ -1040,7 +1208,7 @@ mod tests {
             ..Default::default()
         };
         for _ in 0..128 {
-            let out = bot.think(&map, &me, &[(1, &target)]);
+            let out = bot.think(&map, &mut Nav::default(), &me, &[(1, &target)]);
             assert!(!out.fire, "siding should keep bot from firing");
             assert!(!out.aim, "unseen target should not raise sights");
         }
@@ -1060,7 +1228,10 @@ mod tests {
         };
         // Within the reaction window (params.reaction = 0.26s ≈ 17 ticks).
         for _ in 0..6 {
-            assert!(!bot.think(&map, &me, &[(1, &target)]).fire);
+            assert!(
+                !bot.think(&map, &mut Nav::default(), &me, &[(1, &target)])
+                    .fire
+            );
         }
     }
 
@@ -1086,7 +1257,7 @@ mod tests {
                 bot.hear(&map, &me, 1, target.eye());
             }
             for t in 1..=400 {
-                let out = bot.think(&map, &me, &[(1, &target)]);
+                let out = bot.think(&map, &mut Nav::default(), &me, &[(1, &target)]);
                 me.yaw = out.yaw;
                 me.pitch = out.pitch;
                 if out.fire {
@@ -1136,7 +1307,7 @@ mod tests {
             let mut spotted_at = None;
             let mut fired_at = None;
             for t in 1..=600 {
-                let out = bot.think(&map, &me, &[(1, &target)]);
+                let out = bot.think(&map, &mut Nav::default(), &me, &[(1, &target)]);
                 if spotted_at.is_none() && bot.memories.iter().any(|m| m.id == 1 && m.visible) {
                     spotted_at = Some(t);
                 }
@@ -1190,10 +1361,10 @@ mod tests {
             feet: vec3(-2., 0., -15.),
             ..Default::default()
         };
-        let _ = bot.think(&map, &me, &[(7, &seen)]);
+        let _ = bot.think(&map, &mut Nav::default(), &me, &[(7, &seen)]);
         assert!(bot.memories.iter().any(|m| m.id == 7 && m.visible));
         // Second tick with no opponents: memory stays but goes stale.
-        let _ = bot.think(&map, &me, &[]);
+        let _ = bot.think(&map, &mut Nav::default(), &me, &[]);
         let mem = bot.memories.iter().find(|m| m.id == 7).unwrap();
         assert!(!mem.visible);
         assert_eq!(mem.feet, vec3(-2., 0., -15.));
@@ -1211,10 +1382,10 @@ mod tests {
             feet: vec3(-2., 0., -12.),
             ..Default::default()
         };
-        let _ = bot.think(&map, &me, &[(3, &target)]);
+        let _ = bot.think(&map, &mut Nav::default(), &me, &[(3, &target)]);
         assert!(bot.memories.iter().any(|m| m.id == 3));
         target.health.hp = 0;
-        let _ = bot.think(&map, &me, &[(3, &target)]);
+        let _ = bot.think(&map, &mut Nav::default(), &me, &[(3, &target)]);
         assert!(bot.memories.iter().all(|m| m.id != 3));
     }
 
@@ -1222,6 +1393,7 @@ mod tests {
     /// returns the bot's lowest and final feet.
     fn drive(
         map: &Range,
+        nav: &mut Nav,
         bot: &mut Bot,
         me: &mut Player,
         opponent: Option<Player>,
@@ -1230,7 +1402,8 @@ mod tests {
         let mut lowest = me.feet.y;
         for _ in 0..ticks {
             let opponents: Vec<_> = opponent.iter().map(|o| (7, o)).collect();
-            let input = bot.think(map, me, &opponents);
+            nav.begin_tick();
+            let input = bot.think(map, nav, me, &opponents);
             input.apply(me, map);
             lowest = lowest.min(me.feet.y);
         }
@@ -1262,7 +1435,8 @@ mod tests {
                     feet: vec3(0., top, 0.),
                     ..default()
                 };
-                let (lowest, feet) = drive(&map, &mut bot, &mut me, None, 64 * 30);
+                let (lowest, feet) =
+                    drive(&map, &mut Nav::default(), &mut bot, &mut me, None, 64 * 30);
                 let on = lowest > top - 0.05 && feet.x.abs() < 4.3 && feet.z.abs() < 4.3;
                 assert!(on, "seed {seed} walked off the {top} m edge to {feet}");
             }
@@ -1288,8 +1462,10 @@ mod tests {
                 let start = me.feet;
                 // A roaming bot can turn back toward spawn before the last tick.
                 let mut farthest = 0.0_f32;
+                // A small search budget keeps this debug-build test quick.
+                let mut nav = Nav::with_budget(100);
                 for _ in 0..64 * 10 {
-                    let (_, feet) = drive(&map, &mut bot, &mut me, None, 1);
+                    let (_, feet) = drive(&map, &mut nav, &mut bot, &mut me, None, 1);
                     farthest = farthest.max((feet - start).with_y(0.).length());
                 }
                 assert!(
@@ -1316,7 +1492,14 @@ mod tests {
                 feet: vec3(0., 0., -45.),
                 ..default()
             };
-            let (lowest, feet) = drive(&map, &mut bot, &mut me, Some(enemy), 64 * 12);
+            let (lowest, feet) = drive(
+                &map,
+                &mut Nav::default(),
+                &mut bot,
+                &mut me,
+                Some(enemy),
+                64 * 12,
+            );
             assert!(lowest > 3.95, "seed {seed} chased off the ledge to {feet}");
             assert!(feet.z < -2.5, "seed {seed} never neared the edge: {feet}");
         }
@@ -1332,8 +1515,130 @@ mod tests {
                 feet: on_top - Vec3::Z * 3.,
                 ..default()
             };
-            let (lowest, feet) = drive(&map, &mut bot, &mut me, Some(enemy), 64 * 12);
+            let (lowest, feet) = drive(
+                &map,
+                &mut Nav::default(),
+                &mut bot,
+                &mut me,
+                Some(enemy),
+                64 * 12,
+            );
             assert!(lowest > 3.95, "seed {seed} backed off the ledge to {feet}");
+        }
+    }
+
+    #[test]
+    fn a_bot_walks_through_a_doorway_to_gunfire_it_heard() {
+        // A wall across the yard with one 0.9 m doorway at x = 0. The bot
+        // hears shots from the far side, straight ahead through the wall.
+        let mut map = Range::default();
+        map.block("dirt", vec3(0., -0.5, 0.), vec3(40., 1., 40.), 0);
+        map.block("wall", vec3(-10.45, 1.5, -6.), vec3(20., 3., 0.3), 0);
+        map.block("wall", vec3(10.45, 1.5, -6.), vec3(20., 3., 0.3), 0);
+        let shooter = vec3(8., 1.5, -1.);
+        for seed in 1..=3 {
+            let mut bot = Bot::new(3, seed);
+            let mut me = Player {
+                feet: vec3(8., 0., -10.),
+                // Facing the wall and the gunfire behind it.
+                yaw: std::f32::consts::PI,
+                ..default()
+            };
+            let mut nav = Nav::default();
+            let mut through = None;
+            let mut nearest = f32::MAX;
+            for tick in 0..64 * 8 {
+                if tick % 32 == 0 {
+                    bot.hear(&map, &me, 7, shooter);
+                }
+                nav.begin_tick();
+                let before = me.feet;
+                bot.think(&map, &mut nav, &me, &[]).apply(&mut me, &map);
+                if before.z < -6. && me.feet.z >= -6. {
+                    through = Some(me.feet.x);
+                }
+                if let Some(m) = bot.memories.first() {
+                    nearest = nearest.min((m.feet - me.feet).with_y(0.).length());
+                }
+            }
+            let x = through.unwrap_or_else(|| panic!("seed {seed}: never got through"));
+            assert!(x.abs() < 0.45, "seed {seed}: crossed the wall at x {x}");
+            assert!(
+                nearest < 3.5,
+                "seed {seed}: kept {nearest} m from the gunfire"
+            );
+        }
+    }
+
+    /// Patrols `count` bots from the spawns of `level` for `ticks` and
+    /// returns the most route search probes spent in one tick, the mean
+    /// per tick, and how many routes the bots got.
+    fn patrol_cost(
+        level: crate::sim::Level,
+        count: usize,
+        ticks: usize,
+        budget: usize,
+    ) -> (usize, f32, usize) {
+        let map = level.build();
+        let mut nav = Nav::with_budget(budget);
+        let spawns = map.5.spawns.len().max(1);
+        let mut bots: Vec<(Bot, Player)> = (0..count)
+            .map(|i| {
+                let mut me = level.spawn(i % spawns);
+                // Bots sharing a spawn stand apart.
+                me.feet.x += (i / spawns) as f32 * 0.8;
+                me.walk(&map, Vec2::ZERO, false, DT);
+                (Bot::new(3, i as u64 + 1), me)
+            })
+            .collect();
+        let (mut most, mut sum, mut routes) = (0, 0, 0);
+        for tick in 0..ticks {
+            nav.begin_tick();
+            for k in 0..count {
+                let (bot, me) = &mut bots[(k + tick) % count];
+                let had = bot.trip.as_ref().is_some_and(|t| t.route.is_some());
+                bot.think(&map, &mut nav, me, &[]).apply(me, &map);
+                if !had && bot.trip.as_ref().is_some_and(|t| t.route.is_some()) {
+                    routes += 1;
+                }
+            }
+            most = most.max(nav.tick.probes);
+            sum += nav.tick.probes;
+        }
+        (most, sum as f32 / ticks as f32, routes)
+    }
+
+    #[test]
+    fn many_bots_share_the_route_search_budget() {
+        let budget = 300;
+        let (most, _, routes) = patrol_cost(crate::sim::Level::Range, 8, 96, budget);
+        // A search stops between cells, and following a route probes for
+        // shortcuts outside the budget, so a tick can run a little over.
+        assert!(most <= budget + 600, "{most} probes in one tick");
+        assert!(routes >= 1, "no bot got a route");
+    }
+
+    /// The search cost table in `docs/bots.md`. Run with
+    /// `cargo test --release --no-default-features -p fc-server
+    /// route_search_cost -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn route_search_cost_at_bot_counts() {
+        for level in [crate::sim::Level::Embassy, crate::sim::Level::Castle] {
+            for count in [1, 8, 20] {
+                let ticks = 64 * 30;
+                let millis = |budget| {
+                    let started = std::time::Instant::now();
+                    let cost = patrol_cost(level, count, ticks, budget);
+                    (cost, started.elapsed().as_secs_f64() * 1000. / ticks as f64)
+                };
+                let ((most, mean, routes), routed) = millis(crate::nav::TICK_PROBES);
+                let (_, unrouted) = millis(0);
+                eprintln!(
+                    "{level:?} {count:>2} bots: {routes:>3} routes, probes per tick max {most} \
+                     mean {mean:.0}; {routed:.2} ms per tick, {unrouted:.2} ms without routes"
+                );
+            }
         }
     }
 
@@ -1350,7 +1655,14 @@ mod tests {
             feet: vec3(0., 0.3, 0.),
             ..default()
         };
-        let (_, feet) = drive(&map, &mut bot, &mut me, Some(enemy.clone()), 64 * 8);
+        let (_, feet) = drive(
+            &map,
+            &mut Nav::default(),
+            &mut bot,
+            &mut me,
+            Some(enemy.clone()),
+            64 * 8,
+        );
         assert!(feet.y < 0.05 && feet.z < -5., "stayed on the kerb: {feet}");
 
         // A 3 m deck with a flight of 20 cm steps down to the enemy's side.
@@ -1365,7 +1677,14 @@ mod tests {
             feet: vec3(0., 3., 0.),
             ..default()
         };
-        let (_, feet) = drive(&map, &mut bot, &mut me, Some(enemy), 64 * 12);
+        let (_, feet) = drive(
+            &map,
+            &mut Nav::default(),
+            &mut bot,
+            &mut me,
+            Some(enemy),
+            64 * 12,
+        );
         assert!(feet.y < 0.05 && feet.z < -9., "never walked down: {feet}");
     }
 
@@ -1378,7 +1697,7 @@ mod tests {
             ..Default::default()
         };
         for _ in 0..200 {
-            let out = bot.think(&map, &me, &[]);
+            let out = bot.think(&map, &mut Nav::default(), &me, &[]);
             assert!(out.movement.is_finite());
             assert!(out.movement.abs().max_element() <= 1.0);
             assert!((-1..=1).contains(&out.peek));
@@ -1403,13 +1722,16 @@ mod tests {
         };
         // Burn through reaction + warm-up.
         for _ in 0..8 {
-            let input = bot.think(&map, &me, &[(1, &target)]);
+            let input = bot.think(&map, &mut Nav::default(), &me, &[(1, &target)]);
             me.pitch = input.pitch;
             me.yaw = input.yaw;
         }
         let mut fire_seq = Vec::with_capacity(240);
         for _ in 0..240 {
-            fire_seq.push(bot.think(&map, &me, &[(1, &target)]).fire);
+            fire_seq.push(
+                bot.think(&map, &mut Nav::default(), &me, &[(1, &target)])
+                    .fire,
+            );
         }
         let fired = fire_seq.iter().filter(|v| **v).count();
         let rested = fire_seq.iter().filter(|v| !**v).count();

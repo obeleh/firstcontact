@@ -1,0 +1,90 @@
+# Bot navigation
+
+Bots plan routes over the walkable ground of any map: the bundled native maps and maps converted
+from other formats. The code is in `src/nav.rs` and `src/bot.rs` (#177).
+
+## What a bot walks to
+
+- **A remembered enemy**: one it saw and lost sight of, or one it heard. When the memory moves more
+  than 4 m, the bot plans a new route.
+- **A patrol spawn**: when it knows of no enemy, it walks to a random spawn at least 10 m away, then
+  picks another.
+
+A bot that can see its enemy fights as before: it advances, backs off and strafes without a route.
+Cover and grenades are also not routed.
+
+## The navigation grid
+
+The grid is generated from the map's collision geometry. No markup is needed.
+
+- **Cells** are 0.4 m squares. Each cell has a floor that a standing soldier fits on. A downward ray
+  finds the floor, and the player's own body test checks the room above it. One column can have more
+  than one floor, for example a street and a balcony above it.
+- **Edges** join neighbouring cells. A soldier walking straight from one cell to the other must not
+  touch a wall, and must not:
+  - step up more than 0.36 m (the player's step-up limit, which covers stairs and ramps),
+  - step down more than 1.8 m (a fall starts to injure at 2 m),
+  - cross ground too steep to stand on.
+
+  The check probes for steps the way `Player::slide` does, including the point where the body first
+  meets a step between two samples.
+- **Narrow passages:** cells with little room around them cost more. Routes keep to the middle of a
+  doorway and do not graze corners. A soldier can catch on a grazed corner and stop.
+- **Corners:** a route keeps only its corners. When the way is clear with 0.15 m to spare on each
+  side, a walker heads straight for a later corner. Before a sharp turn, the walker slows down.
+
+The grid is not built in advance. A search asks only for the cells it expands. All bots on a server
+share one grid for the current map, so later routes over known ground cost almost nothing. The grid
+is discarded when the map changes.
+
+## Unreachable destinations
+
+A destination with no floor to stand on is rejected at once (`Nowhere`). A search stops in two
+cases:
+
+- it runs out of reachable ground (`Unreachable`),
+- it reaches 50 000 cells (`TooFar`).
+
+After either result, the grid remembers the explored cells for that destination. A later search
+from those cells fails at once.
+
+When a route fails, or a bot stays stuck on a route for half a second (for example behind another
+soldier), the bot plans again from where it stands. After three failures in a row it stops routing
+for 5 s. While a route is being planned, or when there is none, the bot walks the old way:
+straight, turning away from walls and from drops deeper than 1.8 m.
+
+Routes do not jump. On **Castle**, each gate in the curtain wall has a 0.58 m threshold. A soldier
+must jump to climb it, so a bot outside the walls cannot walk to the spawns inside. Those searches
+end as unreachable or too far, and the bots wander there. Jump edges are possible future work.
+
+## Search cost
+
+Every search on a server draws from one budget of 3000 collision probes per tick. A probe is a ray
+or a body test. Expanding a cell whose edges are already known counts as one probe. A search that
+uses up the budget continues on the next tick, and the bots take turns at being first. So the cost
+per tick is bounded however many bots there are.
+
+To measure the cost, run:
+
+```sh
+cargo test --release --no-default-features -p fc-server route_search_cost -- --ignored --nocapture
+```
+
+The test patrols bots from the spawns for 30 s. Measured on a loaded 8-core development machine:
+
+| Map     | Bots | Routes | Probes per tick, max | Probes per tick, mean | ms per tick | ms without routes |
+|---------|-----:|-------:|---------------------:|----------------------:|------------:|------------------:|
+| Embassy |    1 |      3 |                 3016 |                    56 |        0.04 |              0.01 |
+| Embassy |    8 |     18 |                 3272 |                   283 |        0.24 |              0.08 |
+| Embassy |   20 |     45 |                 3896 |                   318 |        0.44 |              0.22 |
+| Castle  |    1 |      0 |                 3049 |                  1015 |        0.75 |              0.02 |
+| Castle  |    8 |      0 |                 3193 |                  2735 |        2.34 |              0.12 |
+| Castle  |   20 |      1 |                 3695 |                  2464 |        2.91 |              0.32 |
+
+- **"ms per tick"** covers all bots, their thinking and movement included.
+- **Over budget:** a tick can exceed the budget by one cell's probes. Following a route also costs a
+  few probes outside the budget, for the shortcut checks.
+- **Embassy:** each probe takes about 0.7 µs.
+- **Castle:** probes take about 0.9 µs. Its large outdoor ground keeps searches running for most of
+  the 30 s.
+- **Memory:** the grid of a fully explored large map takes tens of megabytes.
