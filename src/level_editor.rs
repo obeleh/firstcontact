@@ -152,7 +152,10 @@ impl EditorSession {
 
     pub fn set_spawn(&mut self, pos: Vec3, yaw: f32) -> io::Result<Range> {
         if self.file.spawns.is_empty() {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "map has no spawn slots"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "map has no spawn slots",
+            ));
         }
         let idx = self.next_spawn % self.file.spawns.len();
         let prev = self.file.spawns[idx].clone();
@@ -297,7 +300,9 @@ pub(super) fn setup(mut commands: Commands) {
         ))
         .with_children(|root| {
             root.spawn((
-                Text::new("LEVEL EDITOR (OFFLINE) — Place geometry, assets & spawns, then F6 to Playtest"),
+                Text::new(
+                    "LEVEL EDITOR (OFFLINE) — Place geometry, assets & spawns, then F6 to Playtest",
+                ),
                 TextFont {
                     font_size: 14.,
                     ..default()
@@ -356,7 +361,9 @@ pub(super) fn setup(mut commands: Commands) {
 
             root.spawn((
                 FeedbackText,
-                Text::new("Places 4 m ahead of your aim on the ground. Save writes schema v2 .map.json."),
+                Text::new(
+                    "Places 4 m ahead of your aim on the ground. Save writes schema v2 .map.json.",
+                ),
                 TextFont {
                     font_size: 12.,
                     ..default()
@@ -409,7 +416,11 @@ pub(super) fn update(
     }
 
     if let Ok(mut node) = root_q.single_mut() {
-        node.display = if state.open { Display::Flex } else { Display::None };
+        node.display = if state.open {
+            Display::Flex
+        } else {
+            Display::None
+        };
     }
     if !state.open {
         return;
@@ -421,7 +432,9 @@ pub(super) fn update(
         .map(|h| h.point)
         .unwrap_or_else(|| {
             let ahead = player.feet + (aim_dir.with_y(0.).normalize_or(Vec3::NEG_Z)) * 4.5;
-            let gy = map.surface_height(ahead.x, ahead.z).unwrap_or(player.feet.y);
+            let gy = map
+                .surface_height(ahead.x, ahead.z)
+                .unwrap_or(player.feet.y);
             Vec3::new(ahead.x, gy, ahead.z)
         });
 
@@ -529,10 +542,22 @@ mod tests {
             schema: crate::sim::maps::SCHEMA,
             id: "castle".into(),
             spawns: vec![
-                SpawnData { pos: [-10., -10.], yaw: 0. },
-                SpawnData { pos: [10., -10.], yaw: 0. },
-                SpawnData { pos: [-10., 10.], yaw: 0. },
-                SpawnData { pos: [10., 10.], yaw: 0. },
+                SpawnData {
+                    pos: [-10., -10.],
+                    yaw: 0.,
+                },
+                SpawnData {
+                    pos: [10., -10.],
+                    yaw: 0.,
+                },
+                SpawnData {
+                    pos: [-10., 10.],
+                    yaw: 0.,
+                },
+                SpawnData {
+                    pos: [10., 10.],
+                    yaw: 0.,
+                },
             ],
             solids: vec![SolidData {
                 name: "ground".into(),
@@ -565,11 +590,10 @@ mod tests {
 
         // Save to disk and reopen as a fresh session (simulating client + server reload).
         let saved_rev = editor.save_to(&save_path).expect("saves .map.json");
-        let reopened = EditorSession::open(Level::Castle, save_path.clone())
-            .expect("reopens saved .map.json");
+        let reopened =
+            EditorSession::open(Level::Castle, save_path.clone()).expect("reopens saved .map.json");
         let reopened_bytes = std::fs::read(&save_path).unwrap();
-        let reopened_rev: [u8; 32] =
-            <sha2::Sha256 as sha2::Digest>::digest(&reopened_bytes).into();
+        let reopened_rev: [u8; 32] = <sha2::Sha256 as sha2::Digest>::digest(&reopened_bytes).into();
         assert_eq!(reopened_rev, saved_rev);
 
         let range = reopened
