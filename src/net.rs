@@ -1442,6 +1442,8 @@ struct Peer {
     admin: bool,
     /// The admin status this client was last told.
     told_admin: bool,
+    /// Owes this client the map list: on join, and when it asks (#204).
+    owe_maps: bool,
     /// Wrong `/login` passwords on this connection.
     failed_logins: u8,
     throttle: chat::Throttle,
@@ -1583,6 +1585,7 @@ impl Peer {
                         self.message = Some(text.trim().to_owned());
                     }
                 }
+                transport::Request::Maps => self.owe_maps = true,
                 transport::Request::Ping(ms) => {
                     // Small jitter would rebroadcast the board for nothing.
                     let ms = ms.min(999);
@@ -2507,6 +2510,15 @@ pub fn serve_with_art(
         for p in peers.iter_mut().filter(|p| p.admin != p.told_admin) {
             p.told_admin = p.admin;
             let _ = p.wire.send(&transport::Reply::Admin(p.admin));
+        }
+        if peers.iter().any(|p| p.owe_maps) {
+            let mut slugs = maps::discover_maps();
+            slugs.truncate(transport::MAX_MAPS);
+            let list = transport::Reply::Maps(slugs, current_slug.clone());
+            for p in peers.iter_mut().filter(|p| p.owe_maps) {
+                p.owe_maps = false;
+                let _ = p.wire.send(&list);
+            }
         }
         let orders: Vec<_> = peers
             .iter_mut()
@@ -3552,6 +3564,7 @@ pub fn serve_with_art(
                 name: restored_name,
                 admin,
                 told_admin: false,
+                owe_maps: true,
                 failed_logins: 0,
                 throttle: default(),
                 message: None,
@@ -3812,6 +3825,26 @@ mod prediction {
         }
         pub fn map_switching(&self) -> Option<&str> {
             self.channel.map_switching.as_deref()
+        }
+        /// The server's switchable map slugs and its current one, once it has said (#204).
+        pub fn maps(&self) -> Option<(&[String], &str)> {
+            self.channel
+                .maps
+                .as_ref()
+                .map(|(slugs, current)| (slugs.as_slice(), current.as_str()))
+        }
+        #[cfg(test)]
+        pub fn forget_maps(&mut self) {
+            self.channel.maps = None;
+        }
+        /// Ask the server for its map list again; uploaded maps can appear at any time.
+        pub fn request_maps(&mut self) {
+            if let Err(e) = self
+                .channel
+                .reliable(&mut self.wire, transport::Request::Maps)
+            {
+                self.error = Some(e.to_string());
+            }
         }
         pub fn reconnect(&mut self, requested: bool) {
             let auto_switch = self.channel.map_switching.is_some();
@@ -5118,6 +5151,7 @@ mod tests {
         let wire = Wire::new(listener.accept().unwrap().0).unwrap();
         let peer = Peer {
             told_admin: false,
+            owe_maps: true,
             failed_logins: 0,
             stats: None,
             name: None,
@@ -5563,8 +5597,8 @@ mod tests {
         let encoded =
             transport::encode(&transport::Reply::Welcome(Level::Embassy, 3, revision)).unwrap();
         assert!(
-            encoded.starts_with(b"FC26"),
-            "expected FC26 tag, got {:?}",
+            encoded.starts_with(b"FC27"),
+            "expected FC27 tag, got {:?}",
             &encoded[..4.min(encoded.len())]
         );
         match transport::decode::<transport::Reply>(&encoded).unwrap() {
@@ -5581,7 +5615,9 @@ mod tests {
     fn decoding_rejects_prior_protocol_tags() {
         // A client speaking FC10 (or any other tag) must not be silently
         // accepted — it would bypass the revision handshake entirely.
-        for tag in [b"FC10", b"FC21", b"FC22", b"FC23", b"FC24", b"FC25"] {
+        for tag in [
+            b"FC10", b"FC21", b"FC22", b"FC23", b"FC24", b"FC25", b"FC26",
+        ] {
             let mut legacy = tag.to_vec();
             legacy.extend_from_slice(&[0; 8]);
             assert!(transport::decode::<transport::Reply>(&legacy).is_err());
@@ -6073,6 +6109,46 @@ mod tests {
             host.chat_log()
                 .lines(true)
                 .any(|l| l.text.contains("kicked Guest P"))
+        );
+    }
+
+    #[cfg(feature = "client")]
+    #[test]
+    fn joining_clients_learn_every_server_map_and_can_ask_again() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            let _ = serve(listener, Level::Range, &[], GameMode::Deathmatch);
+        });
+        let mut client = Client::with_latency(&addr, 0).unwrap();
+        let (mut map, mut player) = client.world();
+        let mut tick = |client: &mut Client, until: &dyn Fn(&Client) -> bool| {
+            for _ in 0..320 {
+                client.update(default(), &mut player, &mut map).unwrap();
+                if until(client) {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_secs_f32(DT));
+            }
+            false
+        };
+        assert!(tick(&mut client, &|c| c.maps().is_some()), "sent on join");
+        let (slugs, current) = client.maps().unwrap();
+        assert_eq!(current, "range");
+        assert_eq!(slugs, maps::discover_maps().as_slice());
+        // Uploaded packages (River, Wilderness) come from the same discovery.
+        for slug in ["range", "embassy", "castle"] {
+            assert!(
+                slugs.iter().any(|s| s == slug),
+                "{slug} missing from {slugs:?}"
+            );
+        }
+
+        client.forget_maps();
+        client.request_maps();
+        assert!(
+            tick(&mut client, &|c| c.maps().is_some()),
+            "sent again on request"
         );
     }
 
