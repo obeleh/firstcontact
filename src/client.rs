@@ -36,6 +36,8 @@ use crate::injury;
 use bevy::audio::AddAudioSource;
 #[path = "directional.rs"]
 mod directional;
+#[path = "impact_prediction.rs"]
+mod impact_prediction;
 #[path = "kit.rs"]
 mod kit;
 use crate::{net, sim};
@@ -190,8 +192,22 @@ struct Controls {
     fired: std::collections::VecDeque<(u64, u64)>,
     confirmed_shot: Option<Shot>,
     hitmarker: Hitmarker,
+    /// The player's own impacts shown before the server confirms them.
+    predictions: impact_prediction::Predictions,
 }
 impl Controls {
+    /// Removes the marks of a predicted impact the server did not confirm.
+    fn retract(&mut self, key: impact_prediction::Key) {
+        self.marks.retain(|m| m.provisional != Some(key));
+    }
+
+    /// Keeps the marks of a predicted impact the server confirmed.
+    fn settle(&mut self, key: impact_prediction::Key) {
+        for mark in self.marks.iter_mut().filter(|m| m.provisional == Some(key)) {
+            mark.provisional = None;
+        }
+    }
+
     /// Starts the tracer of a shot as it is fired, toward where it would
     /// strike the map. Each shot, by shooter and sequence, starts once.
     fn fire_tracer(&mut self, key: (u64, u64), shot: Shot) {
@@ -677,6 +693,8 @@ struct Impact {
     hit: Hit,
     local: bool,
     confirmed: f32,
+    /// The predicted shot this mark shows until the server confirms it (#207).
+    provisional: Option<impact_prediction::Key>,
 }
 impl Impact {
     fn new(mut hit: Hit, plate_x: f32, local: bool, confirmed: f32) -> Self {
@@ -688,6 +706,7 @@ impl Impact {
             hit,
             local,
             confirmed,
+            provisional: None,
         }
     }
     fn position(&self, map: &Range) -> Vec3 {
@@ -1517,6 +1536,15 @@ fn simulate(
                 c.flights.clear();
                 if let Some((seq, shot)) = link.predicted_shot {
                     c.fire_tracer((link.id, seq), shot);
+                    let occupants: Vec<Vec3> = link
+                        .others
+                        .iter()
+                        .filter(|o| o.alive)
+                        .map(|o| o.feet)
+                        .collect();
+                    let landing = injury::predict_static(&map, shot, &occupants, net::DT);
+                    let now = c.elapsed;
+                    c.predictions.predict((link.id, seq), landing, now);
                 }
                 for e in events {
                     let key = (e.shooter, e.seq);
@@ -1527,13 +1555,14 @@ fn simulate(
                     }
                     if !e.landed {
                         if e.shooter == link.id {
+                            c.predictions.accept(key);
                             if !link.predicted_ids.contains(&e.seq) {
                                 reports += 1;
                             }
                         } else {
                             flashes.trigger_remote(e.shooter);
                         }
-                        shots.push((e.shot, 0., e.shooter == link.id, false, false));
+                        shots.push((e.shot, 0., e.shooter == link.id, false, false, None));
                         continue;
                     }
                     if e.victim == Some(link.id) && (was_alive || p.health.hp == 0) {
@@ -1550,6 +1579,16 @@ fn simulate(
                     }
                     if e.shooter == link.id {
                         p.last = Some(e.shot);
+                        let now = c.elapsed;
+                        match c.predictions.confirm(key, &e.shot, e.victim, now) {
+                            impact_prediction::Verdict::Duplicate => {
+                                c.settle(key);
+                                c.confirmed_shot = Some(e.shot);
+                                continue;
+                            }
+                            impact_prediction::Verdict::Correct => c.retract(key),
+                            impact_prediction::Verdict::Show => {}
+                        }
                     }
                     if e.shot.strike.is_some() && e.victim != Some(link.id) {
                         wound_queue.record_confirmed_strike(e.victim, &e.shot, c.elapsed);
@@ -1560,7 +1599,15 @@ fn simulate(
                         e.shooter == link.id,
                         e.victim == Some(link.id),
                         true,
+                        None,
                     ));
+                }
+                let now = c.elapsed;
+                for (key, shot) in c.predictions.arrivals(now) {
+                    shots.push((shot, 0., true, false, true, Some(key)));
+                }
+                for key in c.predictions.expire(now) {
+                    c.retract(key);
                 }
                 grenades.live.clone_from(&link.grenades);
                 grenades.blasts.extend(&link.blasts);
@@ -1572,6 +1619,7 @@ fn simulate(
             }
             Err(err) => {
                 c.marks.clear();
+                c.predictions.clear();
                 c.confirmed_shot = None;
                 p.last = None;
                 link.others.clear();
@@ -1606,7 +1654,7 @@ fn simulate(
                 wound_queue.record_confirmed_strike(None, &shot, c.elapsed);
             }
             p.last = Some(shot);
-            shots.push((shot, position.x, true, false, true));
+            shots.push((shot, position.x, true, false, true, None));
             false
         });
         c.flights = flights;
@@ -1801,7 +1849,7 @@ fn simulate(
         });
     }
     c.tracers.retain(|tracer| tracer.span(now).is_some());
-    for (shot, plate_x, local, incoming, landed) in shots {
+    for (shot, plate_x, local, incoming, landed, provisional) in shots {
         if !landed {
             if !local {
                 let mut report = Sound::distant(rifle_sound, now, p.eye().distance(shot.eye), 0.8);
@@ -1810,7 +1858,7 @@ fn simulate(
             }
             continue;
         }
-        if local {
+        if local && provisional.is_none() {
             c.confirmed_shot = Some(shot);
         }
         if local && shot.strike.is_some_and(|s| !s.immune()) {
@@ -1864,7 +1912,8 @@ fn simulate(
             if c.marks.len() >= 100 {
                 c.marks.pop_front();
             }
-            let mark = Impact::new(h, plate_x, local, c.elapsed);
+            let mut mark = Impact::new(h, plate_x, local, c.elapsed);
+            mark.provisional = provisional;
             c.marks.push_back(mark);
         }
     }
@@ -2245,6 +2294,10 @@ fn display(
                 s.muzzle,
                 s.end
             ));
+        }
+        if online {
+            hud.0.push_str("\n  ");
+            hud.0.push_str(&c.predictions.summary());
         }
     }
 }

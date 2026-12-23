@@ -599,6 +599,74 @@ pub fn fly<'a>(
     players: impl Iterator<Item = (u64, Body, &'a mut Health)>,
     dt: f32,
 ) -> Option<Option<u64>> {
+    let path = trace(map, flight, dt);
+    let bodies: Vec<_> = players
+        .map(|(id, b, h)| (Some(id), b, h))
+        .chain(dummies(map))
+        .filter(|(_, _, h)| h.hp > 0)
+        .collect();
+    let mut nearest = None;
+    for &(start, ray, length, energy) in &path.stretches {
+        let mut best = length;
+        for (i, (_, body, _)) in bodies.iter().enumerate() {
+            if let Some((d, region, right)) = body.cast(start, ray, best) {
+                best = d;
+                nearest = Some((i, region, right, start + ray * d, energy));
+            }
+        }
+        if nearest.is_some() {
+            break;
+        }
+    }
+    if let Some((i, region, right, point, energy)) = nearest {
+        let (id, _, health) = bodies.into_iter().nth(i).unwrap();
+        let previous = health.hp;
+        health.wound_with(region, right, energy * flight.power);
+        flight.shot.hit = None;
+        flight.shot.end = point;
+        flight.shot.strike = Some(Strike {
+            region,
+            damage: previous - health.hp,
+            remaining: health.hp,
+            count: health.hits,
+        });
+        return Some(id);
+    }
+    path.finish(flight).then_some(None)
+}
+
+/// One tick of a bullet's path through the map alone, before any body.
+struct Path {
+    /// Clear stretches: start, direction, length and the energy along each.
+    stretches: Vec<(Vec3, Vec3, f32, f32)>,
+    /// The surface that stops the bullet this tick.
+    stop: Option<Hit>,
+    end: Vec3,
+    travelled: f32,
+    velocity: Vec3,
+}
+
+impl Path {
+    /// Moves the flight to the end of this tick. True once it has landed.
+    fn finish(self, flight: &mut Flight) -> bool {
+        if let Some(h) = self.stop {
+            flight.shot.hit = Some(h);
+            flight.shot.end = h.point;
+            return true;
+        }
+        flight.travelled += self.travelled;
+        flight.position = self.end;
+        flight.velocity = self.velocity;
+        if flight.travelled >= FLIGHT_RANGE {
+            flight.shot.end = self.end;
+            return true;
+        }
+        false
+    }
+}
+
+/// Traces a bullet's next `dt` through the map, piercing what it can.
+fn trace(map: &Range, flight: &mut Flight, dt: f32) -> Path {
     let barrel = std::mem::take(&mut flight.in_barrel).then(|| {
         let (eye, muzzle) = (flight.shot.eye, flight.shot.muzzle);
         // Reach just past the muzzle so a blocked barrel finds its obstruction.
@@ -648,51 +716,55 @@ pub fn fly<'a>(
             end = start + ray * length;
         }
     }
-    let bodies: Vec<_> = players
-        .map(|(id, b, h)| (Some(id), b, h))
-        .chain(dummies(map))
-        .filter(|(_, _, h)| h.hp > 0)
+    Path {
+        stretches,
+        stop,
+        end,
+        travelled,
+        velocity: velocity * slow,
+    }
+}
+
+/// How close to a bullet's path a soldier or live dummy must stand before
+/// a local impact prediction gives way to the server (#207). It covers a
+/// body's reach and the ground a runner covers during the flight.
+pub const INTERCEPT_MARGIN: f32 = 2.5;
+
+/// Where a shot lands when only the map stands in its way, and its flight
+/// time in `dt` ticks (#207). The same ballistics as [`fly`]. None when a
+/// body could intercept it: a soldier at `occupants` or a live dummy within
+/// [`INTERCEPT_MARGIN`] of the path, or the moving plate.
+pub fn predict_static(map: &Range, shot: Shot, occupants: &[Vec3], dt: f32) -> Option<(Shot, f32)> {
+    let stations = map
+        .2
+        .iter()
+        .zip(&map.5.stations)
+        .filter(|(h, _)| h.hp > 0)
+        .map(|(_, &pos)| station(pos).translation);
+    let centres: Vec<Vec3> = occupants
+        .iter()
+        .copied()
+        .chain(stations)
+        .map(|feet| feet + Vec3::Y * 0.9)
         .collect();
-    let mut nearest = None;
-    for (start, ray, length, energy) in stretches {
-        let mut best = length;
-        for (i, (_, body, _)) in bodies.iter().enumerate() {
-            if let Some((d, region, right)) = body.cast(start, ray, best) {
-                best = d;
-                nearest = Some((i, region, right, start + ray * d, energy));
-            }
+    let mut flight = launch(map, shot, std::iter::empty());
+    let mut time = 0.;
+    loop {
+        time += dt;
+        let path = trace(map, &mut flight, dt);
+        let near = |&(start, ray, length, _): &(Vec3, Vec3, f32, f32)| {
+            centres.iter().any(|&c| {
+                let along = (c - start).dot(ray).clamp(0., length);
+                c.distance(start + ray * along) < INTERCEPT_MARGIN
+            })
+        };
+        if path.stretches.iter().any(near) || path.stop.is_some_and(|h| h.name == "moving plate") {
+            return None;
         }
-        if nearest.is_some() {
-            break;
+        if path.finish(&mut flight) {
+            return Some((flight.shot, time));
         }
     }
-    if let Some((i, region, right, point, energy)) = nearest {
-        let (id, _, health) = bodies.into_iter().nth(i).unwrap();
-        let previous = health.hp;
-        health.wound_with(region, right, energy * flight.power);
-        flight.shot.hit = None;
-        flight.shot.end = point;
-        flight.shot.strike = Some(Strike {
-            region,
-            damage: previous - health.hp,
-            remaining: health.hp,
-            count: health.hits,
-        });
-        return Some(id);
-    }
-    if let Some(h) = stop {
-        flight.shot.hit = Some(h);
-        flight.shot.end = h.point;
-        return Some(None);
-    }
-    flight.travelled += travelled;
-    flight.position = end;
-    flight.velocity = velocity * slow;
-    if flight.travelled >= FLIGHT_RANGE {
-        flight.shot.end = end;
-        return Some(None);
-    }
-    None
 }
 
 /// Flies a shot to its end through a world that holds still.
@@ -728,6 +800,40 @@ mod tests {
         let mut shot = map.shoot(origin, rot, MUZZLE);
         resolve(map, &mut shot, std::iter::empty());
         shot
+    }
+    #[test]
+    fn a_static_prediction_lands_where_and_when_the_server_does() {
+        let eye = vec3(0., 1.6, 0.);
+        let mut map = Range::default();
+        map.block("wood", vec3(0., 0., -60.), vec3(60., 60., 0.1), 0);
+        map.block("wall", vec3(0., 0., -120.), vec3(60., 60., 0.2), 0);
+        let shot = map.shoot(eye, Quat::IDENTITY, MUZZLE);
+        let (predicted, time) = predict_static(&map, shot, &[], 1. / 64.).unwrap();
+        let mut landed = shot;
+        assert_eq!(resolve(&mut map, &mut landed, std::iter::empty()), None);
+        // It passes through the wood and lands on the wall behind it.
+        assert_eq!(predicted.entry.map(|h| h.name), Some("wood"));
+        assert_eq!(predicted.hit.map(|h| h.name), Some("wall"));
+        assert_eq!(predicted.hit.map(|h| h.point), landed.hit.map(|h| h.point));
+        // Its flight takes as many ticks as the bullet does.
+        assert!((time - 120. / MUZZLE_SPEED).abs() <= 1. / 64., "{time}");
+        assert!(time > 8. / 64.);
+    }
+    #[test]
+    fn a_body_near_the_path_or_the_moving_plate_defers_the_prediction() {
+        let eye = vec3(0., 1.6, 0.);
+        let mut map = Range::default();
+        map.block("wall", vec3(0., 0., -80.), vec3(60., 60., 0.2), 0);
+        let shot = map.shoot(eye, Quat::IDENTITY, MUZZLE);
+        // A soldier beside the line of fire could step into it.
+        assert!(predict_static(&map, shot, &[vec3(1.5, 0., -40.)], 1. / 64.).is_none());
+        // One well clear of it, or behind the wall, cannot.
+        assert!(predict_static(&map, shot, &[vec3(8., 0., -40.)], 1. / 64.).is_some());
+        assert!(predict_static(&map, shot, &[vec3(0., 0., -90.)], 1. / 64.).is_some());
+        let mut map = Range::default();
+        map.block("moving plate", vec3(0., 0., -80.), vec3(60., 60., 0.2), 0);
+        let shot = map.shoot(eye, Quat::IDENTITY, MUZZLE);
+        assert!(predict_static(&map, shot, &[], 1. / 64.).is_none());
     }
     #[test]
     fn bullets_strike_the_aim_point_up_to_the_zero_then_drop() {
