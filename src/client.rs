@@ -823,7 +823,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
                 (
                     scoreboard::update,
                     match_hud::update,
-                    match_lobby::update,
+                    (match_lobby::update, match_lobby::map_combo),
                     server_controls::update,
                     level_editor::update,
                     kit::team_bands,
