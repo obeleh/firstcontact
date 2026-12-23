@@ -62,8 +62,9 @@ pub const FRAG_BLAST_RADIUS: f32 = 11.0;
 /// Within this distance of the torso a frag deals full damage.
 pub const FRAG_LETHAL_RADIUS: f32 = 3.5;
 /// Launch speed of a full-strength throw: a charged throw or the quick-throw
-/// key.
-const FRAG_THROW_SPEED: f32 = 14.0;
+/// key. Standing on level ground it carries about 16 m at level aim and
+/// 36 m at a 30 degree aim; 14 m/s fell short at 13.5 m and 27 m (#223).
+const FRAG_THROW_SPEED: f32 = 17.0;
 /// Launch speed of a tapped throw, a short toss.
 const FRAG_TOSS_SPEED: f32 = 5.0;
 /// Holding the trigger this long builds a grenade throw to full strength.
@@ -2502,6 +2503,67 @@ mod tests {
         }
         assert!(p.throw_frag(&map).is_none(), "no frags left this life");
     }
+    /// Where a frag first touches open level ground, thrown standing still
+    /// at `pitch` after building the throw for `charge` seconds (0 is the
+    /// quick-throw key): its horizontal carry and the fuse left (#223).
+    fn frag_carry(pitch: f32, charge: f32) -> (f32, f32) {
+        let mut map = Range::default();
+        map.block("ground", vec3(0., -0.5, 0.), vec3(400., 1., 400.), 0);
+        let mut p = Player {
+            feet: Vec3::ZERO,
+            pitch,
+            charge,
+            ..default()
+        };
+        let mut frag = p.throw_frag(&map).expect("throws");
+        loop {
+            let falling = frag.vel.y;
+            if frag.step(&map, 1. / 64.) {
+                return (frag.pos.with_y(0.).length(), 0.);
+            }
+            if falling < 0. && frag.vel.y >= falling + 0.5 {
+                return (frag.pos.with_y(0.).length(), frag.fuse);
+            }
+        }
+    }
+
+    #[test]
+    fn a_full_frag_throw_carries_farther_and_a_tap_still_tosses_short() {
+        // Before #223 a full throw at level aim landed 13.4 m out, and 26.6 m
+        // at a 30 degree aim.
+        let (level, _) = frag_carry(0., 0.);
+        assert!(
+            (15.5..17.).contains(&level),
+            "level full throw {level:.1} m"
+        );
+        let (lobbed, fuse) = frag_carry(0.52, 0.);
+        assert!(
+            (34. ..39.).contains(&lobbed),
+            "30 degree full throw {lobbed:.1} m"
+        );
+        assert!(
+            fuse > 0.3,
+            "lands before the unchanged fuse, {fuse:.2} s left"
+        );
+        // Holding the trigger for the full second is the same full throw.
+        assert_eq!(
+            frag_carry(0., THROW_CHARGE_SECONDS),
+            (level, frag_carry(0., 0.).1)
+        );
+
+        // A tap still tosses a few metres, and the throw grows smoothly.
+        let carries: Vec<f32> = [0.01, 0.25, 0.5, 0.75, 1.]
+            .map(|held| frag_carry(0., held).0)
+            .to_vec();
+        assert!(carries[0] < 6., "tap {:.1} m", carries[0]);
+        assert!(carries.windows(2).all(|w| w[1] > w[0]), "{carries:?}");
+        assert!(
+            (9. ..12.).contains(&carries[2]),
+            "half throw {:.1} m",
+            carries[2]
+        );
+    }
+
     #[test]
     fn a_thrown_smoke_grenade_pours_a_cloud_that_hides_only_while_dense() {
         let map = Range::layout();
