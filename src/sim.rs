@@ -682,6 +682,24 @@ impl Range {
         }
         hit
     }
+    /// The first collision mesh face a ray meets within `depth` after
+    /// entering the mesh at `entry`: the far side of the cover it entered.
+    /// None when no face lies within `depth`, as inside thick cover.
+    pub fn collision_mesh_exit(&self, entry: Vec3, dir: Vec3, depth: f32) -> Option<Vec3> {
+        use avian3d::parry::math::Isometry;
+        use avian3d::parry::query::Ray;
+        // Start just past the entry face so the ray does not find it again.
+        const SKIN: f32 = 0.0005;
+        let trimesh = self.5.collision_trimesh.as_ref()?;
+        let start = entry + dir * SKIN;
+        let distance = trimesh.shape_scaled().cast_ray(
+            &Isometry::identity(),
+            &Ray::new(start.into(), dir.into()),
+            depth - SKIN,
+            false,
+        )?;
+        Some(start + dir * distance)
+    }
     /// Camouflage nets break visual sightlines beyond 8 m without stopping
     /// bullets or blocking player movement (Issue #20).
     pub fn sight_blocked_by_camo_net(&self, from: Vec3, to: Vec3) -> bool {

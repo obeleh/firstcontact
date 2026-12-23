@@ -392,37 +392,49 @@ const SPENT: f32 = 0.03;
 
 /// Depth of a material a bullet can pass through at full muzzle energy. The
 /// depth falls in proportion to the energy left. Ground and berms stop it.
-fn penetration(surface: &str) -> f32 {
-    match surface {
+/// None for a surface nobody has classified (#167).
+fn penetration_class(surface: &str) -> Option<f32> {
+    Some(match surface {
         "glass" => 0.6,
         "wood" | "post" | "timber" | "beam" | "gable" | "ridge" | "threshold" | "step"
         | "crawlspace" | "siding" | "trunk" | "counter" => 0.35,
         "stone" | "brick" | "wall" | "lintel" | "roof" | "facade" | "stucco" | "concrete"
         | "cobble" | "parapet" | "column" | "balcony" | "arch" | "floor" | "ceiling"
-        | "partition" | "stair" => 0.08,
+        | "partition" | "stair" | "platform" => 0.08,
         "metal" | "board" | "moving plate" | "rail" | "rail support" | "shutter" => 0.012,
         "ground" | "grass" | "dirt" | "asphalt" | "backstop" | "bank" => 0.,
-        _ => 0.05,
-    }
+        _ => return None,
+    })
+}
+
+/// [`penetration_class`], with a thin default for an unclassified surface.
+fn penetration(surface: &str) -> f32 {
+    penetration_class(surface).unwrap_or(0.05)
 }
 
 /// Where a bullet with `energy` leaves the solid it entered at `h`, and the
 /// share of that energy it keeps. None if it stops inside.
 fn pierce(map: &Range, h: &Hit, ray: Vec3, energy: f32) -> Option<(Vec3, f32)> {
-    let s = map.0.get(h.surface)?;
     let depth = penetration(h.name) * energy;
     if depth <= 0. {
         return None;
     }
-    // Look back from the deepest reachable point for the far face.
-    let far = h.point + ray * depth;
-    let (back, _) =
-        s.collider
-            .cast_ray(s.pose.translation, s.pose.rotation, far, -ray, depth, true)?;
-    if back <= 0. {
-        return None;
-    }
-    let exit = far - ray * back;
+    let exit = match map.0.get(h.surface) {
+        Some(s) => {
+            // Look back from the deepest reachable point for the far face.
+            let far = h.point + ray * depth;
+            let (back, _) =
+                s.collider
+                    .cast_ray(s.pose.translation, s.pose.rotation, far, -ray, depth, true)?;
+            if back <= 0. {
+                return None;
+            }
+            far - ray * back
+        }
+        // A converted map's collision mesh has no inside to look back
+        // from, so look ahead from the entry for the far face (#167).
+        None => map.collision_mesh_exit(h.point, ray, depth)?,
+    };
     let kept = 1. - exit.distance(h.point) / depth;
     (kept * energy > SPENT).then_some((exit, kept))
 }
@@ -722,6 +734,39 @@ mod tests {
             );
             map.0.last_mut().unwrap().pose.rotation = Quat::from_rotation_y(yaw);
         }
+        fire_at_target(map)
+    }
+    /// The same 3 m panel as [`through`], built the way a converted map
+    /// stores it: a closed box in the collision trimesh with one material.
+    fn through_converted(material: &'static str, thickness: f32) -> (Option<u8>, Shot) {
+        let mut map = Range::default();
+        let (h, t) = (1.5, thickness * 0.5);
+        let corners: Vec<Vec3> = (0..8)
+            .map(|i| {
+                vec3(
+                    if i & 1 == 0 { -h } else { h },
+                    1. + if i & 2 == 0 { -h } else { h },
+                    -8. + if i & 4 == 0 { -t } else { t },
+                )
+            })
+            .collect();
+        let faces = [
+            [0, 1, 3, 2],
+            [4, 6, 7, 5],
+            [0, 4, 5, 1],
+            [2, 3, 7, 6],
+            [0, 2, 6, 4],
+            [1, 5, 7, 3],
+        ];
+        let tris: Vec<[u32; 3]> = faces
+            .iter()
+            .flat_map(|[a, b, c, d]| [[*a, *b, *c], [*a, *c, *d]])
+            .collect();
+        map.5.collision_tri_materials = vec![material; tris.len()];
+        map.5.collision_trimesh = Some(Collider::trimesh(corners, tris));
+        fire_at_target(map)
+    }
+    fn fire_at_target(mut map: Range) -> (Option<u8>, Shot) {
         let mut target = Player {
             feet: vec3(0., 0., -20.),
             ..default()
@@ -737,6 +782,74 @@ mod tests {
             [(9, body, &mut target.health)].into_iter(),
         );
         (victim.map(|_| shot.strike.unwrap().damage), shot)
+    }
+    #[test]
+    fn converted_map_barriers_stop_and_slow_bullets_like_native_ones() {
+        // Matched thin and thick barriers of each converted-map material (#167).
+        for (material, thin, thick) in [
+            ("wood", 0.02, 0.5),
+            ("metal", 0.004, 0.02),
+            ("stone", 0.04, 0.15),
+            ("glass", 0.02, 0.8),
+            ("grass", 0.02, 0.5),
+            ("dirt", 0.02, 0.5),
+        ] {
+            for thickness in [thin, thick] {
+                let (native, native_shot) = through(&[(material, thickness, 0.)]);
+                let (converted, shot) = through_converted(material, thickness);
+                assert_eq!(
+                    converted, native,
+                    "{material} {thickness} m: converted vs native damage"
+                );
+                if converted.is_some() {
+                    // Entry and exit: the entry mark sits on the near face and
+                    // the round keeps flying to the target behind.
+                    let entry = shot.entry.expect("pierced cover records its entry");
+                    assert_eq!(entry.name, material);
+                    assert!((entry.point.z + 8. - thickness * 0.5).abs() < 0.005);
+                    assert_eq!(
+                        native_shot.entry.map(|h| h.name),
+                        Some(material),
+                        "{material} {thickness} m"
+                    );
+                } else {
+                    // Solid cover stops the round on its near face.
+                    let hit = shot.hit.expect("cover stops the bullet");
+                    assert_eq!(hit.name, material, "{material} {thickness} m");
+                    assert!(
+                        (hit.point.z + 8. - thickness * 0.5).abs() < 0.005,
+                        "{material} {thickness} m: {hit:?}"
+                    );
+                    assert!(shot.entry.is_none(), "{material} {thickness} m");
+                }
+            }
+        }
+        // Thin wood, metal, stone and glass let a round through for less
+        // damage; ground materials always stop it.
+        for material in ["wood", "metal", "stone", "glass"] {
+            let thin = through_converted(material, 0.004).0;
+            assert!(thin.is_some_and(|d| d < 85), "{material}: {thin:?}");
+        }
+        for material in ["grass", "dirt"] {
+            assert_eq!(through_converted(material, 0.004).0, None, "{material}");
+        }
+    }
+    #[test]
+    fn every_surface_has_a_penetration_class() {
+        // A new solid or converted-map material must say how deep a round
+        // passes through it rather than fall back to a guess (#167).
+        let names = crate::sim::maps::SOLID_NAMES
+            .iter()
+            .chain(&crate::sim::maps::PHYSICAL_SURFACES)
+            // Synthesized cover: vehicles, tree trunks and terrain.
+            .chain(&["metal", "trunk", "ground"]);
+        for name in names {
+            assert!(
+                penetration_class(name).is_some(),
+                "{name} has no penetration class"
+            );
+        }
+        assert_eq!(penetration_class("unknown"), None);
     }
     #[test]
     fn thin_plates_stop_bullets_and_pierced_panels_record_entry_at_any_tick_rate() {
