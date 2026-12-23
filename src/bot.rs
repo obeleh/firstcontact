@@ -567,6 +567,9 @@ impl Bot {
         let aim = aim && !jog;
         let reload = reload || (holding && me.ammo < 12 && me.reload <= 0.);
         let fire = fire && !holding && !jog;
+        // Open a shut door the bot walks towards and looks at, as the server
+        // checks a player's use of a door (#270).
+        let interact = movement.y < 0. && map.door_for(me).is_some_and(|d| !map.doors()[d].opening);
 
         Input {
             respawn: false,
@@ -588,6 +591,7 @@ impl Bot {
             switch: None,
             // Bots act on the live server state: nothing to rewind.
             shown: None,
+            interact,
         }
     }
 

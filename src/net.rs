@@ -150,6 +150,9 @@ pub struct Input {
     /// within [`rewind::MAX_TICKS`] (#162).
     #[serde(default)]
     pub shown: Option<f64>,
+    /// Open or close the door the player looks at, on this tick (#270).
+    #[serde(default)]
+    pub interact: bool,
 }
 impl Input {
     pub fn apply(self, p: &mut Player, map: &Range) -> Option<Shot> {
@@ -385,6 +388,8 @@ struct Snapshot {
     sensors: Vec<Vec3>,
     /// Enemies this player's side's sensors pick up, and only those.
     contacts: Vec<Contact>,
+    /// How far open each of the map's doors stands, out of 255 (#270).
+    doors: crate::sim::doors::DoorStates,
 }
 
 /// Deployed sensors sent in a snapshot, nearest the player first.
@@ -1651,6 +1656,8 @@ struct Peer {
     launch: Option<GrenadeBlast>,
     /// Where a motion sensor was set down this tick (#209).
     deploy: Option<Vec3>,
+    /// Asked this tick to open or close the door they look at (#270).
+    use_door: bool,
     killer: Option<(u64, Vec3)>,
     idle_ticks: u16,
     team: Option<Team>,
@@ -1811,6 +1818,7 @@ impl Peer {
                     || cmd.jump
                     || cmd.respawn
                     || cmd.throw
+                    || cmd.interact
                     || self.player.charge > 0.
                 {
                     break;
@@ -1857,6 +1865,7 @@ impl Peer {
                 || cmd.jump
                 || cmd.respawn
                 || cmd.throw
+                || cmd.interact
                 || cmd.switch.is_some()
                 // Each input counts while a throw builds, so its release is
                 // never merged away.
@@ -1908,6 +1917,7 @@ impl Peer {
         }
         self.held.throw = false;
         self.held.switch = None;
+        self.use_door |= std::mem::take(&mut self.held.interact);
         // Aim inputs are absolute. Keep the shot's settled aim on ticks without a packet.
         self.held.pitch = self.player.pitch;
         self.held.yaw = self.player.yaw;
@@ -2352,9 +2362,10 @@ fn start_match(
     peers: &mut [Peer],
     bots: &mut [Computer],
     scores: &mut [Score],
-    map: &Range,
+    map: &mut Range,
     tick: u64,
 ) {
+    map.reset_doors();
     for row in scores.iter_mut() {
         row.kills = 0;
         row.deaths = 0;
@@ -2709,6 +2720,14 @@ pub fn serve_with_art(
                 }
             },
         );
+        let mut door_users: Vec<usize> = vec![];
+        for p in &mut peers {
+            if std::mem::take(&mut p.use_door)
+                && let Some(door) = map.door_for(&p.player)
+            {
+                door_users.push(door);
+            }
+        }
         if game.is_some() {
             balance_bots(&peers, &mut bots, &map, tick);
         }
@@ -3251,7 +3270,7 @@ pub fn serve_with_art(
                                                 .and_then(|b| b.team)
                                         });
                                 }
-                                start_match(&mut peers, &mut bots, &mut scores, &map, tick);
+                                start_match(&mut peers, &mut bots, &mut scores, &mut map, tick);
                                 sensors.clear();
                                 rescore = true;
                                 announced = None;
@@ -3285,7 +3304,7 @@ pub fn serve_with_art(
                     Some(_) if !admin => Err("Only server admins can control the match.".into()),
                     Some(g) => g.force(&text, tick).map(|(phase, done)| {
                         if phase == Phase::Live {
-                            start_match(&mut peers, &mut bots, &mut scores, &map, tick);
+                            start_match(&mut peers, &mut bots, &mut scores, &mut map, tick);
                             sensors.clear();
                             rescore = true;
                         }
@@ -3416,6 +3435,11 @@ pub fn serve_with_art(
                 if !ready {
                     continue;
                 }
+                if action.interact
+                    && let Some(door) = map.door_for(&b.player)
+                {
+                    door_users.push(door);
+                }
                 if let Some(shot) = action.apply(&mut b.player, &map) {
                     shot_id += 1;
                     events.push(Event {
@@ -3430,6 +3454,19 @@ pub fn serve_with_art(
                     });
                 }
             }
+        }
+        // Doors move after everyone has, and wait for anyone in their way
+        // (#270). The first soldier to use a door this tick decides it.
+        map.use_doors(&door_users);
+        if !map.doors().is_empty() {
+            let bodies: Vec<_> = peers
+                .iter()
+                .map(|p| &p.player)
+                .chain(bots.iter().map(|b| &b.player))
+                .filter(|p| p.health.hp > 0)
+                .map(|p| (p.feet, p.height))
+                .collect();
+            map.swing_doors(&bodies);
         }
         // Bots hear this tick's gunfire before they next think. They ignore
         // their own team's shots.
@@ -3769,7 +3806,7 @@ pub fn serve_with_art(
                     for p in &mut peers {
                         p.ready = false;
                     }
-                    start_match(&mut peers, &mut bots, &mut scores, &map, tick);
+                    start_match(&mut peers, &mut bots, &mut scores, &mut map, tick);
                     sensors.clear();
                     rescore = true;
                 }
@@ -3801,6 +3838,7 @@ pub fn serve_with_art(
             })
             .collect();
         drop(soldiers);
+        let doors = map.door_states();
         let mut shown = shown.into_iter();
         peers.retain_mut(|p| {
             let (sensors, contacts) = shown.next().unwrap_or_default();
@@ -3818,6 +3856,7 @@ pub fn serve_with_art(
                 smokes: smokes.clone(),
                 sensors,
                 contacts,
+                doors: doors.clone(),
             };
             let result = p.route.send(udp.as_ref(), &mut p.wire, state);
             if let Some(t) = &mut trace {
@@ -3940,6 +3979,7 @@ pub fn serve_with_art(
                 frag: None,
                 launch: None,
                 deploy: None,
+                use_door: false,
                 team,
                 allow_respawn: true,
                 ready: false,
@@ -4371,6 +4411,7 @@ mod prediction {
             }
             if let Some(state) = latest {
                 map.2 = state.targets;
+                map.set_door_states(&state.doors);
                 self.others = state.others;
                 self.grenades = state.grenades;
                 self.smokes = state.smokes;
@@ -5823,6 +5864,7 @@ mod tests {
                 };
                 SENT_CONTACTS
             ],
+            doors: vec![u8::MAX; maps::MAX_DOORS],
         };
         let bytes = transport::encode(&transport::Reply::Frame(Box::new(state))).unwrap();
         assert!(bytes.len() <= transport::MTU, "{} bytes", bytes.len());
@@ -5956,6 +5998,7 @@ mod tests {
             frag: None,
             launch: None,
             deploy: None,
+            use_door: false,
             killer: None,
             idle_ticks: 0,
             down_since: None,
@@ -6379,8 +6422,8 @@ mod tests {
         let encoded =
             transport::encode(&transport::Reply::Welcome(Level::Embassy, 3, revision)).unwrap();
         assert!(
-            encoded.starts_with(b"FC30"),
-            "expected FC30 tag, got {:?}",
+            encoded.starts_with(b"FC31"),
+            "expected FC31 tag, got {:?}",
             &encoded[..4.min(encoded.len())]
         );
         match transport::decode::<transport::Reply>(&encoded).unwrap() {
@@ -7284,6 +7327,156 @@ mod tests {
             scoped,
             "aiming a sniper rifle online looks through the scope"
         );
+    }
+
+    /// Input that walks `p` towards `to` on the ground, or stands still there.
+    #[cfg(feature = "client")]
+    fn walk_towards(p: &Player, to: Vec2) -> Input {
+        let d = to - p.feet.xz();
+        if d.length() < 0.2 {
+            return Input {
+                yaw: p.yaw,
+                ..default()
+            };
+        }
+        Input {
+            yaw: (-d.x).atan2(-d.y),
+            movement: Vec2::NEG_Y,
+            ..default()
+        }
+    }
+
+    /// Input that walks `p` to `to` along a route planned on the nav grid,
+    /// planning it again when the goal moves, and walking straight for the
+    /// last metre.
+    #[cfg(feature = "client")]
+    fn route_towards(
+        nav: &mut crate::nav::Nav,
+        map: &Range,
+        p: &Player,
+        route: &mut Option<(Vec2, crate::nav::Route)>,
+        to: Vec2,
+    ) -> Input {
+        if p.feet.xz().distance(to) < 1. {
+            return walk_towards(p, to);
+        }
+        if route.as_ref().is_none_or(|(goal, _)| *goal != to) {
+            let goal = vec3(to.x, p.feet.y, to.y);
+            *route = nav.route(map, p.feet, goal).ok().map(|r| (to, r));
+        }
+        match route.as_mut().and_then(|(_, r)| r.steer(nav, map, p.feet)) {
+            Some(steer) => walk_towards(p, steer.point.xz()),
+            None => walk_towards(p, to),
+        }
+    }
+
+    /// Input that looks at `at` from where `p` stands, using the door there.
+    #[cfg(feature = "client")]
+    fn use_door_at(p: &Player, at: Vec3) -> Input {
+        let d = at - p.eye();
+        Input {
+            yaw: (-d.x).atan2(-d.z),
+            pitch: d.y.atan2(d.xz().length()),
+            interact: true,
+            ..default()
+        }
+    }
+
+    #[cfg(feature = "client")]
+    #[test]
+    fn a_door_one_player_shuts_waits_for_another_in_its_way_and_reaches_a_late_joiner() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            let _ = serve(listener, Level::Range, &[], GameMode::Deathmatch);
+        });
+        let mut a = Client::with_latency(&addr, 0).unwrap();
+        let mut b = Client::with_latency(&addr, 0).unwrap();
+        let (mut a_map, mut a_p) = a.world();
+        let (mut b_map, mut b_p) = b.world();
+        assert_eq!(a_map.doors().len(), 1, "the Range hut has a door");
+        assert_eq!(a_map.doors()[0].open, 1., "it starts open");
+        // A goes to stand outside the hut's doorway. B goes in, to stand
+        // where the leaf sweeps as it shuts.
+        let outside = vec2(10.9, -14.1);
+        let inside = vec2(11.1, -15.7);
+        let leaf = vec3(10.22, 1.2, -15.6);
+        let mut nav = crate::nav::Nav::default();
+        let (mut a_route, mut b_route) = (None, None);
+        let (mut asked, mut stopped_at, mut b_feet) = (None, None, Vec3::ZERO);
+        for tick in 0..64 * 30 {
+            // Wait for the first snapshots to place both at their spawns.
+            let settled = tick > 32;
+            let a_cmd = match asked {
+                None if !settled => Input::default(),
+                None if a_p.feet.xz().distance(outside) < 0.25
+                    && b_p.feet.xz().distance(inside) < 0.25 =>
+                {
+                    asked = Some(tick);
+                    use_door_at(&a_p, leaf)
+                }
+                None => route_towards(&mut nav, &a_map, &a_p, &mut a_route, outside),
+                Some(_) => Input {
+                    yaw: a_p.yaw,
+                    pitch: a_p.pitch,
+                    ..default()
+                },
+            };
+            a.update(a_cmd, &mut a_p, &mut a_map).unwrap();
+            let b_cmd = if !settled {
+                Input::default()
+            } else if stopped_at.is_some() {
+                // Once the leaf has stopped against B, B steps along the
+                // wall, out of its sweep.
+                walk_towards(&b_p, vec2(12.9, -15.6))
+            } else {
+                route_towards(&mut nav, &b_map, &b_p, &mut b_route, inside)
+            };
+            b.update(b_cmd, &mut b_p, &mut b_map).unwrap();
+            if let Some(at) = asked
+                && stopped_at.is_none()
+                && tick > at + 64
+            {
+                stopped_at = Some(b_map.doors()[0].open);
+                b_feet = b_p.feet;
+            }
+            if stopped_at.is_some() && b_map.doors()[0].open == 0. {
+                break;
+            }
+            std::thread::sleep(Duration::from_secs_f32(DT));
+        }
+        assert!(
+            asked.is_some(),
+            "A at {} and B at {} never got into place",
+            a_p.feet,
+            b_p.feet
+        );
+        let stopped = stopped_at.unwrap();
+        assert!(
+            stopped > 0.1 && stopped < 1.,
+            "the leaf did not wait for B: {stopped}"
+        );
+        assert!(
+            b_feet.xz().distance(inside) < 0.3,
+            "the leaf pushed B to {b_feet}"
+        );
+        assert_eq!(
+            b_map.doors()[0].open,
+            0.,
+            "B sees it shut once out of the way; B at {}, asked {asked:?}",
+            b_p.feet
+        );
+        assert!(!b_map.fits(vec3(11., 0., -15.3), STAND_HEIGHT));
+        // Someone who joins now finds it shut.
+        let mut late = Client::with_latency(&addr, 0).unwrap();
+        let (mut late_map, mut late_p) = late.world();
+        assert_eq!(late_map.doors()[0].open, 1., "a fresh map has it open");
+        for _ in 0..32 {
+            late.update(Input::default(), &mut late_p, &mut late_map)
+                .unwrap();
+            std::thread::sleep(Duration::from_secs_f32(DT));
+        }
+        assert_eq!(late_map.doors()[0].open, 0.);
     }
 
     #[cfg(feature = "client")]

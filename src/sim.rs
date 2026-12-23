@@ -4,6 +4,8 @@ use bevy::prelude::*;
 
 #[path = "map_chart.rs"]
 pub mod chart;
+#[path = "doors.rs"]
+pub mod doors;
 #[path = "maps.rs"]
 pub mod maps;
 #[path = "solid_index.rs"]

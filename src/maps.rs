@@ -88,7 +88,33 @@ pub struct MapFile {
     /// Baked minimap chart (#137). Older clients ignore it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub minimap: Option<MinimapData>,
+    /// Doors players open and close (#270).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub doors: Vec<DoorData>,
 }
+
+/// A door players open and close (#270). The leaf is a box hung on a vertical
+/// hinge: closed, it runs `width` along the yaw's local +X from the hinge.
+#[derive(Serialize, Deserialize, PartialEq, Debug, Clone, Copy)]
+pub struct DoorData {
+    /// The bottom of the hinge, on the floor: `[x, y, z]`.
+    pub hinge: [f32; 3],
+    /// The closed leaf's heading in radians, about +Y.
+    pub yaw: f32,
+    /// Leaf width, height and thickness in metres.
+    pub size: [f32; 3],
+    /// How far the leaf turns about +Y to open, in radians. The sign picks
+    /// the side it swings to.
+    pub swing: f32,
+    /// Whether the door starts each round open.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub open: bool,
+    pub color: u32,
+}
+
+/// Most doors a map may have. A full server's snapshot, with every door,
+/// still fits one datagram.
+pub const MAX_DOORS: usize = 32;
 
 /// Climbable vertical ladder mounted against a wall face (#113, #114).
 #[derive(Serialize, Deserialize, PartialEq, Debug, Clone, Copy)]
@@ -495,6 +521,8 @@ pub struct MapDetails {
     pub collision_tri_materials: Vec<&'static str>,
     pub ladders: Vec<Ladder>,
     pub minimap: Option<MinimapData>,
+    /// The map's doors and where they stand (#270).
+    pub doors: Vec<super::doors::Door>,
 }
 
 /// True when `slug` is a safe map identifier (`1..=32` lowercase ASCII letters,
@@ -960,6 +988,26 @@ impl MapFile {
                 .decode()
                 .map_err(|e| invalid(format!("invalid minimap: {e}")))?;
         }
+        if self.doors.len() > MAX_DOORS {
+            return Err(invalid(format!("too many doors (max {MAX_DOORS})")));
+        }
+        for (i, d) in self.doors.iter().enumerate() {
+            for c in d.hinge {
+                check_coord("door", i, "hinge", c, MAX_COORD)?;
+            }
+            check_coord("door", i, "yaw", d.yaw, MAX_YAW)?;
+            let [w, h, t] = d.size;
+            if ![w, h, t].iter().all(|v| v.is_finite())
+                || !(0.3..=4.).contains(&w)
+                || !(0.5..=5.).contains(&h)
+                || !(0.01..=0.5).contains(&t)
+            {
+                return Err(invalid(format!("door {i} invalid size {:?}", d.size)));
+            }
+            if !d.swing.is_finite() || !(0.1..=std::f32::consts::PI).contains(&d.swing.abs()) {
+                return Err(invalid(format!("door {i} invalid swing {}", d.swing)));
+            }
+        }
         Ok(())
     }
 
@@ -1007,6 +1055,7 @@ impl MapFile {
                 })
                 .collect(),
             minimap: self.minimap.clone(),
+            doors: Vec::new(),
         };
         for s in &self.solids {
             let name = intern_solid(&s.name).unwrap();
@@ -1088,6 +1137,9 @@ impl MapFile {
                     });
                 }
             }
+        }
+        for d in &self.doors {
+            range.add_door(d);
         }
         Ok(range)
     }

@@ -49,6 +49,7 @@ Use a unit quaternion in `[x, y, z, w]` order. `[0, 0, 0, 1]` is upright with no
 | `models` | Bundled renderer models. Accepted names are `privet`, `shrub02`, `shrub03`, `shrub04`, `fern02`, `shrub`, `grass`, and `distant_fir`. Use the same transforms as scenery. Optional `concealment: true` puts a model in the Range concealment display. |
 | `lights` | Point lights with position, sRGB color in 0–1, intensity in lumens, range in metres, and source radius in metres. A visible lamp and its light each need an entry. |
 | `environment` | Optional per-map overrides for sun, ambient light, and fog. Set `ambient_brightness` for diffuse fill. |
+| `doors` | At most 32 hinged doors. Each has a `hinge` point on the floor, a `yaw` in radians for the shut leaf, a leaf `size` of `[width, height, thickness]`, a `swing` in radians (positive turns towards negative Z at zero yaw), an optional `open: true` to start each round open, and a `color`. See [Doors](#doors). |
 | `hideouts`, `stations` | `[x, z]` points for Range bot concealment and training dummies. Dummies face the origin. There are at most four training stations. |
 
 The first five fields through `scenery` are required. Later arrays can be omitted. Colors on solids and decoration materials are decimal RGB integers. For example, `0xffffff` in a design tool becomes `16777215` in JSON. Solid colors can also select textures from the game's palette. A decoration material requires `color`, `roughness`, and `metallic`. The latter two range from 0 to 1. Optional fields include linear RGB `emissive` and a bundled `texture` named `soil`, `marble`, `paving`, or `track`. On textured boxes, `texture_repeats` sets the repetition along each local axis. The format does not load arbitrary local paths or URLs from a server map.
@@ -62,6 +63,20 @@ For a human-sized bush, add this entry to `models` with its base on the ground. 
 Meadow grass grows automatically on the Range grass palette, soil heightfields and imported collision triangles tagged `grass`. For imported maps set `collision_mesh.materials` and give each triangle its palette index in `tri_materials`. Mark paths, buildings and water separately. Visual texture names alone do not control growth. The client samples the uppermost surface, so areas under roofs and overhangs stay clear. Both plants are visual only.
 
 Keep materials and asset names consistent with the bundled maps. Give adjoining surfaces separate planes or an intentional seam to avoid flicker. Keep scenery roots within the soil bed and view the result from both directions along the intended route.
+
+### Doors
+
+A door is a leaf hung on a vertical hinge. Shut, it runs from `hinge` along the direction `yaw` turns +X towards, for `width` metres. Opening turns it by `swing` about the hinge. The leaf stands 2 cm above the hinge height so it clears the floor. Players use it with **V** when they look at it within 2 m. It takes 0.7 s to swing, blocks movement, sight and bullets wherever it stands, and sounds like wood when hit. A leaf never pushes a soldier: it waits until nobody is in its way. The server owns every door, and each new round starts it as the map says.
+
+This door hangs on the inside face of the Range hut's 0.5 m wall, which runs along Z = -15, behind its 1.5 m doorway from X = 10.25 to 11.75. Shut, it covers the opening. It opens inwards, towards negative Z, and lies flat against the brick beside the jamb, so the doorway stays clear:
+
+```json
+{"hinge":[10.22,0,-15.275],"yaw":0,"size":[1.56,2.18,0.05],"swing":1.5707964,"open":true,"color":7031339}
+```
+
+Hang a leaf beside the opening rather than inside it, or an open door narrows the doorway.
+
+Leaf width must be 0.3–4 m, height 0.5–5 m, thickness 0.01–0.5 m, and `|swing|` 0.1–π. Bot routes see a door as it stood when the bots first planned through it. A bot opens a shut door it walks into while looking at it, but a route may still avoid a doorway that was shut at the time. Place doors where a closed one does not cut off the only way between spawns.
 
 ## Validate and playtest
 

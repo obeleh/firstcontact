@@ -186,6 +186,9 @@ pub struct Reticle;
 pub struct Flash;
 #[derive(Component)]
 pub struct Moving;
+/// The leaf of the map's door with this index, drawn where it stands (#270).
+#[derive(Component)]
+pub struct DoorLeaf(pub usize);
 
 #[derive(Component)]
 pub enum Concealment {
@@ -538,6 +541,27 @@ pub fn setup(
                 TextLayout::new_with_justify(Justify::Center),
             ));
         });
+    commands.spawn((
+        DoorPrompt,
+        Text::new(""),
+        TextFont {
+            font_size: 15.,
+            ..default()
+        },
+        TextColor(color(hud_style::TEXT_PRIMARY)),
+        TextLayout::new_with_justify(Justify::Center),
+        Node {
+            position_type: PositionType::Absolute,
+            display: Display::None,
+            left: percent(50.),
+            top: percent(56.),
+            margin: UiRect::left(px(-120)),
+            width: px(240),
+            justify_content: JustifyContent::Center,
+            ..default()
+        },
+        bevy::ui::FocusPolicy::Pass,
+    ));
     vitals::spawn(&mut commands, &mut images);
     ammo_hud::spawn(&mut commands);
     night_vision::spawn(&mut commands);
@@ -828,6 +852,7 @@ fn spawn_map(
         })),
         bevy::light::NotShadowCaster,
     ));
+    spawn_doors(commands, map, meshes, materials, assets);
     let cube = meshes.add(Cuboid::default());
     let disc = meshes.add(Cylinder::new(0.5, 1.));
     let mut palette = std::collections::HashMap::new();
@@ -1382,6 +1407,36 @@ fn texture_asset_path(tex: &crate::sim::maps::Texture) -> &'static str {
 /// The boxes that draw a climbable steel ladder: side rails with grab
 /// extensions, rungs and wall brackets (#113, #114), each with its colour.
 /// Every map draws its ladders from these (#193).
+/// Draws each door leaf as a wooden box; [`DoorLeaf`] keeps it where the
+/// door stands.
+fn spawn_doors(
+    commands: &mut ChildSpawnerCommands,
+    map: &Range,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    assets: &AssetServer,
+) {
+    if map.doors().is_empty() {
+        return;
+    }
+    let (path, period, roughness) = crate::map_art::fallback_surface("wood");
+    let texture = load_repeating_texture(assets, path);
+    for (i, door) in map.doors().iter().enumerate() {
+        let leaf = &map.0[door.solid];
+        commands.spawn((
+            DoorLeaf(i),
+            Mesh3d(meshes.add(tiled_box(leaf.size / period))),
+            MeshMaterial3d(materials.add(StandardMaterial {
+                base_color: color(leaf.color),
+                base_color_texture: Some(texture.clone()),
+                perceptual_roughness: roughness,
+                ..default()
+            })),
+            leaf.pose.with_scale(leaf.size),
+        ));
+    }
+}
+
 fn ladder_parts(ladder: &crate::sim::maps::Ladder) -> Vec<(Transform, u32)> {
     let out = Vec3::new(ladder.normal.x, 0., ladder.normal.y);
     let right = Vec3::Y.cross(out).normalize_or(Vec3::Z);

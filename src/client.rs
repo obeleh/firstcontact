@@ -77,6 +77,9 @@ struct Hud;
 struct StanceLabel;
 #[derive(Component)]
 struct DownPromptPanel;
+/// The open or close offer for the door in view (#270).
+#[derive(Component)]
+struct DoorPrompt;
 #[derive(Default, Clone, Copy, PartialEq, Debug)]
 enum Stance {
     #[default]
@@ -159,6 +162,8 @@ struct Controls {
     respawn: bool,
     /// Throw a frag on the next tick.
     throw: bool,
+    /// Open or close the door in view on the next tick (#270).
+    interact: bool,
     /// Put this weapon in hand on the next tick.
     switch: Option<WeaponSlot>,
     /// Offline frags and smoke grenades still in the air.
@@ -402,6 +407,7 @@ fn preload_audio(mut commands: Commands, assets: Res<AssetServer>) {
         "wound.ogg",
         "hit.ogg",
         "hit-kill.ogg",
+        "amb-tree-creak.ogg",
     ];
     commands.insert_resource(RangeAudio(
         paths
@@ -552,7 +558,7 @@ fn surface_cue(h: &Hit) -> (&'static str, f32) {
         | "ceiling" | "partition" | "stair" => ("stone.ogg", 0.68),
         "siding" if h.point.x > 0. => ("stone.ogg", 0.68),
         "wood" | "trunk" | "post" | "timber" | "beam" | "backstop" | "siding" | "gable"
-        | "ridge" | "threshold" | "step" | "crawlspace" | "counter" => ("wood.ogg", 0.64),
+        | "ridge" | "threshold" | "step" | "crawlspace" | "counter" | "door" => ("wood.ogg", 0.64),
         "asphalt" => ("grit.ogg", 0.60),
         "ground" if on_gravel(h.point) => ("grit.ogg", 0.60),
         "grass" => ("dirt.ogg", 0.44),
@@ -846,7 +852,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
                     scope::update,
                 ),
                 kit::react,
-                respawn_message,
+                (respawn_message, doors),
                 scene::fps,
                 scene::reticle.after(display),
                 scene::hit_arcs,
@@ -1265,6 +1271,9 @@ fn input(
     if prefs.just_pressed(&keys, KeyG) {
         c.throw = true;
     }
+    if prefs.just_pressed(&keys, KeyV) {
+        c.interact = true;
+    }
     if prefs.just_pressed(&keys, KeyN) {
         nvg.toggle(night_vision::scene_brightness(&map, p.eye()));
     }
@@ -1537,6 +1546,7 @@ fn simulate(
         switch: c.switch.take(),
         // The connection stamps the tick the player saw (#162).
         shown: None,
+        interact: std::mem::take(&mut c.interact),
     };
     let mut shots = vec![];
     c.elapsed += net::DT;
@@ -1650,6 +1660,8 @@ fn simulate(
         if let Ok(mut pose) = plate.single_mut() {
             pose.translation = position;
         }
+        // Offline, the game is the server for its doors.
+        let door = input.interact.then(|| map.door_for(&p)).flatten();
         if let Some(shot) = input.apply(&mut p, &map) {
             reports += 1;
             c.shots_fired += 1;
@@ -1677,6 +1689,13 @@ fn simulate(
         c.flights = flights;
         for (key, shot) in landed {
             c.land_tracer(key, shot);
+        }
+        if let Some(door) = door {
+            map.use_door(door);
+        }
+        if !map.doors().is_empty() {
+            let body = (p.health.hp > 0).then_some((p.feet, p.height));
+            map.swing_doors(body.as_slice());
         }
         if input.launches(&p)
             && let Some(blast) = p.fire_grenade(&map)
@@ -2032,6 +2051,57 @@ fn respawn_wait(start: Option<std::time::Instant>) -> u64 {
 }
 #[derive(Component)]
 struct DownPrompt;
+/// Stands each door leaf where the map has it, sounds a leaf as it starts
+/// to swing and as it shuts, and offers the door in view (#270).
+fn doors(
+    map: Res<Range>,
+    p: Res<Player>,
+    prefs: Res<settings::Settings>,
+    mut c: ResMut<Controls>,
+    mut leaves: Query<(&scene::DoorLeaf, &mut Transform)>,
+    prompt: Single<(&mut Text, &mut Node), With<DoorPrompt>>,
+    mut last: Local<Vec<f32>>,
+) {
+    let doors = map.doors();
+    for (leaf, mut pose) in &mut leaves {
+        if let Some(door) = doors.get(leaf.0) {
+            let solid = &map.0[door.solid];
+            *pose = solid.pose.with_scale(solid.size);
+        }
+    }
+    if last.len() != doors.len() {
+        *last = doors.iter().map(|d| d.open).collect();
+    }
+    let now = c.elapsed;
+    for (door, before) in doors.iter().zip(last.iter_mut()) {
+        let (was, open) = (*before, door.open);
+        *before = open;
+        let centre = map.0[door.solid].pose.translation;
+        let sound = if was != open && (was == 0. || was == 1.) {
+            Some(("amb-tree-creak.ogg", 0.5, 1.1))
+        } else if was != open && open == 0. {
+            Some(("wood.ogg", 0.7, 0.7))
+        } else {
+            None
+        };
+        if let Some((path, volume, speed)) = sound {
+            let mut sound = Sound::distant(path, now, p.eye().distance(centre), volume);
+            sound.source = Some(centre);
+            sound.speed = speed;
+            c.sounds.push(sound);
+        }
+    }
+    let (mut text, mut node) = prompt.into_inner();
+    match map.door_for(&p) {
+        Some(door) => {
+            let verb = if doors[door].opening { "Close" } else { "Open" };
+            text.0 = format!("[{}] {verb} door", prefs.label(KeyCode::KeyV));
+            node.display = Display::Flex;
+        }
+        None => node.display = Display::None,
+    }
+}
+
 fn respawn_message(
     c: Res<Controls>,
     p: Res<Player>,
