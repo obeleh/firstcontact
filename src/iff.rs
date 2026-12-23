@@ -1,52 +1,12 @@
-//! Teammate names above soldiers in the game view (IFF). The player picks
+//! Teammate names above soldiers in the game view (IFF). The server decides
 //! when they show: always for visible teammates, only for the teammate under
 //! the crosshair, or never. Opponents are never named, and a name never shows
 //! through walls, camouflage nets or dense smoke.
 
-use super::{frag, kit, match_hud, scene, settings};
-use crate::net::{self, Team};
+use super::{frag, kit, match_hud, scene};
+use crate::net::{self, Iff, Team};
 use crate::sim::{self, Range};
 use bevy::prelude::*;
-use serde::{Deserialize, Serialize};
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
-pub(super) enum Iff {
-    /// Every visible teammate.
-    #[default]
-    Names,
-    /// Only the teammate under the crosshair.
-    Friendly,
-    Off,
-}
-
-impl Iff {
-    pub const ALL: [Self; 3] = [Self::Names, Self::Friendly, Self::Off];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Names => "Names",
-            Self::Friendly => "Friendly",
-            Self::Off => "Off",
-        }
-    }
-
-    pub fn parse(name: &str) -> Option<Self> {
-        Self::ALL
-            .into_iter()
-            .find(|mode| mode.label().eq_ignore_ascii_case(name.trim()))
-    }
-
-    /// Whether a soldier on `theirs` gets a name for a player on `mine`.
-    fn names(self, mine: Option<Team>, theirs: Option<Team>, aimed: bool) -> bool {
-        mine.is_some()
-            && mine == theirs
-            && match self {
-                Self::Names => true,
-                Self::Friendly => aimed,
-                Self::Off => false,
-            }
-    }
-}
 
 /// Half the width of a soldier's body for the crosshair test.
 const BODY_RADIUS: f32 = 0.35;
@@ -137,7 +97,6 @@ pub(super) fn setup(mut commands: Commands) {
 
 pub(super) fn update(
     link: Option<Res<net::Client>>,
-    prefs: Res<settings::Settings>,
     map: Res<Range>,
     grenades: Res<frag::Grenades>,
     camera: Single<(&Camera, &GlobalTransform), With<Camera3d>>,
@@ -155,7 +114,7 @@ pub(super) fn update(
             .filter(|(soldier, _)| soldier.alive())
             .map(|(soldier, at)| (soldier.id(), at.translation(), soldier.height()))
             .collect();
-        let mode = prefs.iff();
+        let mode = link.iff();
         let mine = link.team(link.id);
         let aimed = (mode == Iff::Friendly)
             .then(|| under_crosshair(&map, eye, dir, &bodies))

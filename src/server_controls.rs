@@ -38,6 +38,7 @@ const DEFAULT_BOT_SKILL: u8 = 3;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AdminAction {
     MatchStart,
+    Iff(net::Iff),
     MatchRestart,
     MatchEnd,
     AddBot,
@@ -74,6 +75,7 @@ impl AdminAction {
 
     pub fn label(self) -> &'static str {
         match self {
+            Self::Iff(mode) => mode.label(),
             Self::MatchStart => "Force Start",
             Self::MatchRestart => "Restart Round",
             Self::MatchEnd => "End Match",
@@ -202,6 +204,7 @@ impl ServerControls {
                 format!("/kick {id}")
             }
             AdminAction::Logout => "/logout".into(),
+            AdminAction::Iff(mode) => format!("/iff {}", mode.label()),
             AdminAction::MatchStart => "/match start".into(),
             AdminAction::MatchRestart => "/match restart".into(),
             AdminAction::MatchEnd => "/match end".into(),
@@ -456,10 +459,13 @@ pub(super) fn setup(mut commands: Commands) {
                     row.spawn(btn(AdminAction::MatchRestart, warn));
                     row.spawn(btn(AdminAction::MatchEnd, warn));
                 });
-                // Bot controls (#59)
                 admin.spawn(row()).with_children(|row| {
                     row.spawn(btn(AdminAction::AddBot, amber));
                     row.spawn(btn(AdminAction::RemoveBot, calm));
+                    row.spawn(label("IFF", 13., Color::WHITE));
+                    for mode in net::Iff::ALL {
+                        row.spawn(btn(AdminAction::Iff(mode), calm));
+                    }
                 });
                 admin.spawn(row()).with_children(|row| {
                     row.spawn(label("BOT SKILL", 12., muted));
@@ -715,7 +721,11 @@ pub(super) fn update(
         };
     }
 
-    texts.p0().0 = summarize_server(&map.title(), link.game(), link.scores());
+    texts.p0().0 = format!(
+        "{}   |   IFF: {}",
+        summarize_server(&map.title(), link.game(), link.scores()),
+        link.iff().label()
+    );
     if !state.feedback.is_empty() {
         texts.p1().0 = state.feedback.clone();
     }

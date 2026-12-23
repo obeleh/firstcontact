@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const VERSION: &[u8] = b"FC28";
+const VERSION: &[u8] = b"FC29";
 /// Most map slugs a client keeps from one map list.
 pub(super) const MAX_MAPS: usize = 256;
 /// Largest snapshot sent as one datagram; bigger ones go over TCP.
@@ -98,6 +98,7 @@ pub(super) enum Reply {
     Maps(Vec<String>, String),
     /// Why one of this admin's shots hit or missed (#163).
     Trace(Box<super::shot_trace::ShotTrace>),
+    Iff(super::Iff),
 }
 
 pub(super) struct Route {
@@ -264,6 +265,7 @@ pub(super) struct Channel {
     /// Lines ever added to the console, including ones scrolled out.
     pub printed: u64,
     pub admin: bool,
+    pub iff: Option<super::Iff>,
     /// Joined with a lobby-signed ticket rather than a bare nickname.
     pub lobby: bool,
     /// Set when the server announces an in-place map switch (`"Switching map to <slug>..."`).
@@ -384,6 +386,7 @@ impl Channel {
                     self.log.notice(line);
                 }
                 (_, false, Reply::Console(text)) => self.print(&text),
+                (_, false, Reply::Iff(mode)) => self.iff = Some(mode),
                 (_, false, Reply::Admin(admin)) => self.admin = admin,
                 (_, false, Reply::Maps(mut slugs, current)) => {
                     slugs.truncate(MAX_MAPS);
