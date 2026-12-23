@@ -265,7 +265,7 @@ const ACTIONS: &[ActionSpec] = {
         ActionSpec {
             category: Category::Movement,
             name: "Sprint",
-            detail: "Hold to jog. The rifle lowers and the sights become unusable.",
+            detail: "Hold to jog. The rifle lowers and the sights become unusable. Through a scope, hold breath instead.",
             default_primary: ShiftLeft,
             default_alt: Some(ShiftRight),
         },

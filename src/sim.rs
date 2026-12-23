@@ -17,6 +17,22 @@ pub const FRAG_COUNT: u8 = 2;
 pub const FRAG_COOLDOWN_SECONDS: f32 = 1.0;
 /// Time to bring a newly selected weapon up. Nothing fires until it ends.
 pub const EQUIP_SECONDS: f32 = 0.4;
+/// Aim share past which a scoped rifle looks through its scope.
+pub const SCOPE_ADS: f32 = 0.85;
+/// How long a scoped shooter can hold their breath, and how long a full
+/// breath takes to recover once released.
+pub const BREATH_SECONDS: f32 = 4.;
+pub const BREATH_RECOVERY_SECONDS: f32 = 3.;
+/// Peak drift of the scope picture, in radians, with breath not held.
+const SCOPE_SWAY: f32 = 0.004;
+/// Share of the scope drift left while holding breath.
+const STEADY_SWAY: f32 = 0.06;
+/// Widest angle, in radians, a bolt-action shot fired outside the scope
+/// leaves the sight line.
+pub const HIP_SPREAD: f32 = 0.05;
+/// Extra upward camera kick from a bolt-action shot. It settles back like
+/// other recoil, so the aim itself still climbs less than with the .50.
+const BOLT_KICK: f32 = 0.03;
 pub const FRAG_FUSE_SECONDS: f32 = 3.0;
 pub const FRAG_BLAST_RADIUS: f32 = 8.0;
 const FRAG_THROW_SPEED: f32 = 14.0;
@@ -222,6 +238,11 @@ pub struct RifleSpecs {
     pub auto_capable: bool,
     pub barrel_scale: f32,
     pub scoped: bool,
+    /// Works the bolt after every shot: the shooter drops out of the scope
+    /// and hip shots spread wide.
+    pub bolt_action: bool,
+    /// Multiplies the wound a bullet deals; at 1.85 any torso hit is lethal.
+    pub damage_scale: f32,
 }
 
 impl RifleVariant {
@@ -238,6 +259,8 @@ impl RifleVariant {
                 auto_capable: true,
                 barrel_scale: 1.0,
                 scoped: false,
+                bolt_action: false,
+                damage_scale: 1.0,
             },
             Self::Carbine => RifleSpecs {
                 label: "M4A1",
@@ -250,6 +273,8 @@ impl RifleVariant {
                 auto_capable: true,
                 barrel_scale: 0.88,
                 scoped: false,
+                bolt_action: false,
+                damage_scale: 1.0,
             },
             Self::Marksman => RifleSpecs {
                 label: "MK12",
@@ -262,6 +287,8 @@ impl RifleVariant {
                 auto_capable: false,
                 barrel_scale: 1.14,
                 scoped: false,
+                bolt_action: false,
+                damage_scale: 1.0,
             },
             Self::SniperBolt => RifleSpecs {
                 label: "M24 SWS",
@@ -274,6 +301,8 @@ impl RifleVariant {
                 auto_capable: false,
                 barrel_scale: 1.26,
                 scoped: true,
+                bolt_action: true,
+                damage_scale: 1.85,
             },
             Self::SniperHeavy => RifleSpecs {
                 label: "M82A1",
@@ -286,6 +315,8 @@ impl RifleVariant {
                 auto_capable: false,
                 barrel_scale: 1.38,
                 scoped: true,
+                bolt_action: false,
+                damage_scale: 1.0,
             },
         }
     }
@@ -766,6 +797,13 @@ pub struct Player {
     pub slot: WeaponSlot,
     /// Seconds left to bring the weapon in hand up after a switch.
     pub equip: f32,
+    /// Seconds of held breath left.
+    pub breath: f32,
+    /// Holding breath this tick, which steadies the scope.
+    pub steady: bool,
+    /// The bolt was worked after a shot; aim stays off the scope until the
+    /// aim button is released and pressed again.
+    pub rechamber: bool,
 }
 impl Default for Player {
     fn default() -> Self {
@@ -805,6 +843,9 @@ impl Default for Player {
             frag_cooldown: 0.,
             slot: WeaponSlot::Rifle,
             equip: 0.,
+            breath: BREATH_SECONDS,
+            steady: false,
+            rechamber: false,
         }
     }
 }
@@ -825,6 +866,20 @@ fn slope_lift(normal_y: f32) -> f32 {
     (0.25 * (1. / normal_y.clamp(WALKABLE_NORMAL_Y, 1.0) - 1.)).max(0.)
 }
 
+/// A repeatable random turn of up to [`HIP_SPREAD`] for a shot fired
+/// outside the scope. Server and client derive it from the same state.
+fn hip_spread(time: f32, ammo: u8) -> Quat {
+    let mut seed = time.to_bits() ^ (u32::from(ammo) << 24) ^ 0x9e37_79b9;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed as f32 / u32::MAX as f32
+    };
+    let angle = next() * std::f32::consts::TAU;
+    let radius = HIP_SPREAD * next().sqrt();
+    Quat::from_rotation_y(radius * angle.cos()) * Quat::from_rotation_x(radius * angle.sin())
+}
 impl Player {
     pub fn select_role(&mut self, role: UnitRole) {
         self.role = role;
@@ -874,6 +929,33 @@ impl Player {
     /// The weapon in hand is up and may fire.
     pub fn ready(&self) -> bool {
         self.equip <= 0.
+    }
+    /// Looking through a rifle scope.
+    pub fn scoped(&self) -> bool {
+        self.slot == WeaponSlot::Rifle && self.rifle.specs().scoped && self.ads > SCOPE_ADS
+    }
+    /// Holds breath while `hold` is down and the scope is up, until the
+    /// breath runs out. A released breath recovers over
+    /// [`BREATH_RECOVERY_SECONDS`]; a spent one must be released first.
+    pub fn breathe(&mut self, hold: bool, dt: f32) {
+        self.steady = hold && self.scoped() && self.breath > 0.;
+        if self.steady {
+            self.breath = (self.breath - dt).max(0.);
+        } else if !hold {
+            self.breath =
+                (self.breath + dt * BREATH_SECONDS / BREATH_RECOVERY_SECONDS).min(BREATH_SECONDS);
+        }
+    }
+    /// Drift of the scope picture, zero outside the scope.
+    fn scope_sway(&self) -> Vec2 {
+        if !self.scoped() || self.calibration {
+            return Vec2::ZERO;
+        }
+        let amplitude = SCOPE_SWAY
+            * if self.steady { STEADY_SWAY } else { 1. }
+            * (2. - self.health.steadiness());
+        let t = self.sway_time;
+        vec2((t * 0.9).sin(), 0.7 * (t * 1.3).cos()) * amplitude
     }
     /// Falls back to the rifle once the slot in hand is used up.
     fn drop_empty_slot(&mut self) {
@@ -1061,6 +1143,7 @@ impl Player {
         self.view_rotation(self.gait_sway())
     }
     pub fn view_rotation(&self, gait: Vec2) -> Quat {
+        let gait = gait + self.scope_sway();
         let sway =
             (1. - self.health.steadiness()) * 0.026 + 0.014 * self.recovery / RECOVERY_SECONDS;
         Quat::from_rotation_y(self.yaw + gait.x + self.kick + sway * (self.sway_time * 5.2).sin())
@@ -1368,8 +1451,17 @@ impl Player {
         }
         self.cooldown = specs.cooldown;
         self.ammo -= 1;
-        let shot = map.shoot(self.eye(), self.rot(), self.barrel());
+        let mut rot = self.rot();
+        if specs.bolt_action && !self.scoped() {
+            rot *= hip_spread(self.sway_time, self.ammo);
+        }
+        let shot = map.shoot(self.eye(), rot, self.barrel());
         self.last = Some(shot);
+        if specs.bolt_action {
+            self.ads = 0.;
+            self.rechamber = true;
+            self.steady = false;
+        }
         self.flash = 0.07;
         if !self.calibration {
             // Resolve this shot before changing aim. Only the transient part settles.
@@ -1381,6 +1473,9 @@ impl Player {
             self.recoil = (self.recoil + 0.022 * specs.recoil_scale).min(0.085);
             self.kick += 0.007 * specs.recoil_scale * (self.ammo as f32 * 2.4).sin();
             self.burst = (self.burst + 0.30).min(1.15);
+            if specs.bolt_action {
+                self.recoil = (self.recoil + BOLT_KICK).min(0.085);
+            }
         }
         Some(shot)
     }
@@ -1548,6 +1643,116 @@ mod tests {
         // Solid wall between blast (z = -1) and target (z = -4) blocks blast damage completely.
         let blocked_dmg = grenade_blast_damage(&map, vec3(0., 0.5, -1.0), vec3(0., 0., -4.0), 1.75);
         assert_eq!(blocked_dmg, 0, "solid cover should block 40mm splash damage");
+    }
+    fn sniper() -> Player {
+        let mut p = Player::default();
+        p.select_rifle(RifleVariant::SniperBolt);
+        p
+    }
+    fn aim_input(aim: bool, jog: bool) -> crate::net::Input {
+        crate::net::Input {
+            aim,
+            jog,
+            ..default()
+        }
+    }
+    #[test]
+    fn a_scoped_bolt_shot_goes_dead_centre_and_a_hip_shot_spreads() {
+        let map = Range::layout();
+        let mut scoped = sniper();
+        scoped.ads = 1.;
+        scoped.calibration = true;
+        let shot = scoped.tick(&map, true, false, 1. / 64.).expect("fires");
+        let sight = (shot.aim - shot.eye).normalize();
+        let centre = scoped.rot() * Vec3::NEG_Z;
+        assert!(
+            sight.angle_between(centre) < 1e-4,
+            "scoped shots follow the crosshair"
+        );
+
+        let mut spread = vec![];
+        for i in 0..24 {
+            let mut hip = sniper();
+            hip.calibration = true;
+            hip.sway_time = i as f32 * 0.37;
+            let centre = hip.rot() * Vec3::NEG_Z;
+            let shot = hip.tick(&map, true, false, 1. / 64.).expect("fires");
+            spread.push((shot.aim - shot.eye).normalize().angle_between(centre));
+        }
+        assert!(spread.iter().all(|&a| a <= HIP_SPREAD + 1e-4), "{spread:?}");
+        assert!(
+            spread.iter().filter(|&&a| a > HIP_SPREAD * 0.3).count() > 8,
+            "hip shots leave the sight line: {spread:?}"
+        );
+    }
+    #[test]
+    fn working_the_bolt_drops_the_scope_until_aim_is_pressed_again() {
+        let map = Range::layout();
+        let mut p = sniper();
+        for _ in 0..64 {
+            aim_input(true, false).apply(&mut p, &map);
+        }
+        assert!(p.scoped());
+        let recoil = p.recoil;
+        let fire = crate::net::Input {
+            fire: true,
+            ..aim_input(true, false)
+        };
+        assert!(fire.apply(&mut p, &map).is_some());
+        assert!(!p.scoped() && p.rechamber);
+        assert!(p.recoil > recoil + 0.05, "a heavy kick throws the view up");
+        for _ in 0..64 {
+            aim_input(true, false).apply(&mut p, &map);
+        }
+        assert_eq!(p.ads, 0., "holding aim does not bring the scope back");
+        aim_input(false, false).apply(&mut p, &map);
+        for _ in 0..64 {
+            aim_input(true, false).apply(&mut p, &map);
+        }
+        assert!(p.scoped(), "a fresh press does");
+    }
+    #[test]
+    fn holding_breath_steadies_the_scope_for_four_seconds_then_recovers() {
+        let map = Range::layout();
+        let mut p = sniper();
+        for _ in 0..64 {
+            aim_input(true, false).apply(&mut p, &map);
+        }
+        let drift = |p: &Player| {
+            (0..400)
+                .map(|i| {
+                    let mut q = p.clone();
+                    q.sway_time = i as f32 * 0.02;
+                    q.scope_sway().length()
+                })
+                .fold(0f32, f32::max)
+        };
+        let loose = drift(&p);
+        aim_input(true, true).apply(&mut p, &map);
+        assert!(p.steady && !p.jog, "sprint holds breath through a scope");
+        assert!(drift(&p) < loose * 0.1, "{} vs {loose}", drift(&p));
+        let mut held = 1;
+        while p.steady {
+            aim_input(true, true).apply(&mut p, &map);
+            held += 1;
+        }
+        let seconds = held as f32 / 64.;
+        assert!(
+            (BREATH_SECONDS..BREATH_SECONDS + 0.1).contains(&seconds),
+            "{seconds} s"
+        );
+        for _ in 0..64 {
+            aim_input(true, true).apply(&mut p, &map);
+        }
+        assert!(!p.steady, "a spent breath must be released first");
+        for _ in 0..(BREATH_RECOVERY_SECONDS * 64.) as usize + 1 {
+            aim_input(true, false).apply(&mut p, &map);
+        }
+        assert_eq!(p.breath, BREATH_SECONDS);
+        for _ in 0..64 {
+            aim_input(false, true).apply(&mut p, &map);
+        }
+        assert!(!p.steady && p.jog, "outside the scope the key sprints");
     }
     #[test]
     fn switching_weapons_skips_empty_slots_and_blocks_fire_while_equipping() {

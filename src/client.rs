@@ -20,6 +20,8 @@ mod minimap;
 mod muzzle_flash;
 #[path = "night_vision.rs"]
 mod night_vision;
+#[path = "scope.rs"]
+mod scope;
 #[path = "vitals.rs"]
 mod vitals;
 #[path = "volume.rs"]
@@ -501,6 +503,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
                 (
                     night_vision::update.after(muzzle_flash::update),
                     night_vision::fit_tubes,
+                    scope::update,
                 ),
                 kit::react,
                 respawn_message,
@@ -1225,7 +1228,8 @@ fn simulate(
         }
         if let Some(shot) = input.apply(&mut p, &map) {
             reports += 1;
-            let flight = injury::launch(&map, shot, std::iter::empty());
+            let flight = injury::launch(&map, shot, std::iter::empty())
+                .with_power(p.rifle.specs().damage_scale);
             c.flights.push(flight);
         }
         let mut flights = std::mem::take(&mut c.flights);
@@ -1578,10 +1582,11 @@ fn display(
 ) {
     let fraction = fixed.overstep_fraction();
     let dead = p.health.hp == 0;
-    let scoped_ads = p.rifle.specs().scoped && p.ads > 0.85;
+    // The scope draws its own crosshair.
+    let scoped = p.scoped();
     let stowed = p.slot != WeaponSlot::Rifle;
     for (mut visibility, is_rifle) in &mut rig_visibility {
-        visibility.set_if_neq(if dead || (is_rifle && (scoped_ads || stowed)) {
+        visibility.set_if_neq(if dead || scoped || (is_rifle && stowed) {
             Visibility::Hidden
         } else {
             Visibility::Inherited

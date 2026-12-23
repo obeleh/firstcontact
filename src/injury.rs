@@ -87,9 +87,9 @@ impl Health {
     }
     /// A wound from a bullet that kept only `energy` of its muzzle energy.
     pub fn wound_with(&mut self, region: Region, right: bool, energy: f32) {
-        let amount = (region.damage() as f32 * energy.clamp(0., 1.))
+        let amount = (region.damage() as f32 * energy.max(0.))
             .round()
-            .max(1.);
+            .clamp(1., 255.);
         self.damage(region, right, amount as u8);
     }
     pub fn land(&mut self, drop_m: f32, right: bool) {
@@ -444,6 +444,15 @@ pub struct Flight {
     in_barrel: bool,
     /// Share of the muzzle energy left after the surfaces passed so far.
     energy: f32,
+    /// The rifle's wound multiplier.
+    power: f32,
+}
+impl Flight {
+    /// Scales the wound this bullet deals by the rifle's damage scale.
+    pub fn with_power(mut self, power: f32) -> Self {
+        self.power = power;
+        self
+    }
 }
 
 fn dummies(map: &mut Range) -> impl Iterator<Item = (Option<u64>, Body, &mut Health)> {
@@ -494,6 +503,7 @@ pub fn launch(map: &Range, mut shot: Shot, bodies: impl Iterator<Item = Body>) -
         travelled: 0.,
         in_barrel: true,
         energy: 1.,
+        power: 1.,
     }
 }
 
@@ -577,7 +587,7 @@ pub fn fly<'a>(
     if let Some((i, region, right, point, energy)) = nearest {
         let (id, _, health) = bodies.into_iter().nth(i).unwrap();
         let previous = health.hp;
-        health.wound_with(region, right, energy);
+        health.wound_with(region, right, energy * flight.power);
         flight.shot.hit = None;
         flight.shot.end = point;
         flight.shot.strike = Some(Strike {
@@ -760,6 +770,50 @@ mod tests {
             through(&[("wood", 0.15, 0.), ("wood", 0.15, 0.), ("wood", 0.15, 0.)]).0,
             None
         );
+    }
+    #[test]
+    fn a_bolt_action_round_kills_with_any_torso_hit_and_a_service_round_does_not() {
+        let shooter = vec3(0., 1.6, 0.);
+        let feet = vec3(0., 0., -60.);
+        let bolt = crate::sim::RifleVariant::SniperBolt.specs().damage_scale;
+        let mut torso = vec![];
+        for height in [1.0, 1.15, 1.3, 1.45] {
+            for (power, lethal) in [(1., false), (bolt, true)] {
+                let mut map = Range::default();
+                let target = Player { feet, ..default() };
+                let aim = feet + Vec3::Y * height;
+                let rot = Quat::from_rotation_arc(Vec3::NEG_Z, (aim - shooter).normalize());
+                let shot = map.shoot(shooter, rot, MUZZLE);
+                let mut flight = launch(&map, shot, std::iter::empty()).with_power(power);
+                let mut health = target.health;
+                while fly(
+                    &mut map,
+                    &mut flight,
+                    [(7, Body::player(&target), &mut health)].into_iter(),
+                    1. / 64.,
+                )
+                .is_none()
+                {}
+                let strike = flight.shot.strike.expect("the round strikes the target");
+                if !matches!(
+                    strike.region,
+                    Region::Chest | Region::Abdomen | Region::Pelvis
+                ) {
+                    continue;
+                }
+                torso.push(strike.region);
+                assert_eq!(
+                    health.hp == 0,
+                    lethal,
+                    "{:?} at power {power}: {} hp left",
+                    strike.region,
+                    health.hp
+                );
+            }
+        }
+        for region in [Region::Abdomen, Region::Pelvis] {
+            assert!(torso.contains(&region), "covered {torso:?}");
+        }
     }
     #[test]
     fn station_headshots_and_reset() {

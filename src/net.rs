@@ -129,7 +129,9 @@ impl Input {
         p.yaw = self.yaw;
         p.pitch = self.pitch.clamp(-1.47, 1.47);
         p.prone = self.prone;
-        p.jog = self.jog;
+        // Through a scope the sprint key holds breath instead.
+        p.jog = self.jog && !p.scoped();
+        p.breathe(self.jog, DT);
         if self.calibration {
             p.recoil = 0.;
             p.kick = 0.;
@@ -138,7 +140,8 @@ impl Input {
         if let Some(slot) = self.switch {
             p.switch_weapon(slot);
         }
-        let zoom = if self.aim && p.reload <= 0. && p.slot == WeaponSlot::Rifle {
+        p.rechamber &= self.aim;
+        let zoom = if self.aim && !p.rechamber && p.reload <= 0. && p.slot == WeaponSlot::Rifle {
             1.
         } else {
             0.
@@ -2539,7 +2542,13 @@ pub(crate) fn serve_with_art(
                 )
                 .filter(|p| p.health.hp > 0)
                 .map(Body::player);
-            let flight = injury::launch(&map, event.shot, bodies);
+            let power = peers
+                .iter()
+                .map(|p| (p.id, &p.player))
+                .chain(bots.iter().map(|b| (b.id, &b.player)))
+                .find(|(id, _)| *id == event.shooter)
+                .map_or(1., |(_, p)| p.rifle.specs().damage_scale);
+            let flight = injury::launch(&map, event.shot, bodies).with_power(power);
             event.shot = flight.shot;
             flights.push((*event, flight));
         }
@@ -4073,15 +4082,15 @@ mod tests {
 
     #[test]
     fn welcome_wire_carries_protocol_tag_and_revision() {
-        // Guards the FC18 handshake: the first bytes must identify the
+        // Guards the FC19 handshake: the first bytes must identify the
         // protocol, and the Welcome payload must round-trip the slot and
         // the 32-byte map revision so the client can validate before gameplay.
         let revision = [0xABu8; 32];
         let encoded =
             transport::encode(&transport::Reply::Welcome(Level::Embassy, 3, revision)).unwrap();
         assert!(
-            encoded.starts_with(b"FC18"),
-            "expected FC18 tag, got {:?}",
+            encoded.starts_with(b"FC19"),
+            "expected FC19 tag, got {:?}",
             &encoded[..4.min(encoded.len())]
         );
         match transport::decode::<transport::Reply>(&encoded).unwrap() {
