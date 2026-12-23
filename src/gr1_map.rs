@@ -709,9 +709,24 @@ pub fn build_synthetic_gr1_map_bytes() -> Vec<u8> {
         push_section(dst, mn, 8, name, &obj);
     };
 
-    push_geo(&mut geo_body, 4, "1_ground", &[[-20., -20., 0.], [20., 20., 0.2]]);
-    push_geo(&mut geo_body, 4, "2_wall", &[[-3., -0.25, 0.2], [3., 0.25, 2.4]]);
-    push_geo(&mut geo_body, 35, "++1_pine", &[[9., 9., 0.2], [11., 11., 7.0]]);
+    push_geo(
+        &mut geo_body,
+        4,
+        "1_ground",
+        &[[-20., -20., 0.], [20., 20., 0.2]],
+    );
+    push_geo(
+        &mut geo_body,
+        4,
+        "2_wall",
+        &[[-3., -0.25, 0.2], [3., 0.25, 2.4]],
+    );
+    push_geo(
+        &mut geo_body,
+        35,
+        "++1_pine",
+        &[[9., 9., 0.2], [11., 11., 7.0]],
+    );
 
     push_section(&mut out, 7, 1, "GeometryList", &geo_body);
     out
