@@ -10,10 +10,13 @@ use super::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use std::collections::HashMap;
 
-/// Longest panel side in logical pixels.
-const SIZE: f32 = 176.;
-/// Longest texture side in texels.
-const RES: u32 = 256;
+/// Longest panel side in logical pixels on a 1080-pixel-high window; the
+/// panel keeps this share of the window's shorter side.
+const BASE: f32 = 176.;
+const SHARE: f32 = BASE / 1080.;
+const SIDE: (f32, f32) = (120., 360.);
+/// Longest texture side in texels, matched to the panel's physical pixels.
+const RES: (u32, u32) = (128, 1024);
 
 const OUTLINE: [u8; 4] = [124, 196, 160, 255];
 const GROUND: [u8; 4] = [44, 60, 52, 255];
@@ -44,12 +47,31 @@ pub(super) struct You;
 #[derive(Component)]
 pub(super) struct Blip(usize);
 
-/// World rectangle the texture covers, keyed by the map it was drawn from.
+/// World rectangle the texture covers, keyed by the map it was drawn from
+/// and the texture resolution, and the panel side it is shown at.
 #[derive(Resource, Default)]
 pub(super) struct Drawn {
-    key: Option<(Level, Option<[u8; 32]>, usize)>,
+    key: Option<(Level, Option<[u8; 32]>, usize, u32)>,
     min: Vec2,
     span: Vec2,
+    side: f32,
+}
+
+/// Longest panel side in logical pixels for a window of `size`.
+fn side(size: Vec2) -> f32 {
+    (size.min_element() * SHARE).clamp(SIDE.0, SIDE.1)
+}
+
+/// Texture resolution that gives each physical pixel of the panel a texel.
+fn resolution(side: f32, scale_factor: f32) -> u32 {
+    ((side * scale_factor).round() as u32).clamp(RES.0, RES.1)
+}
+
+/// Where a world point sits on a chart `side` logical pixels across its
+/// longest edge, in logical pixels from the chart's top-left corner.
+fn chart_point(drawn: &Drawn, world: Vec2, side: f32) -> Vec2 {
+    let extent = drawn.span / drawn.span.max_element() * side;
+    ((world - drawn.min) / drawn.span).clamp(Vec2::ZERO, Vec2::ONE) * extent
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -185,12 +207,12 @@ fn bounds(shapes: &[Shape]) -> Option<(Vec2, Vec2)> {
 
 /// Rasterise the map into RGBA texels. Returns the texture size and the
 /// world rectangle it covers.
-fn draw(map: &Range) -> Option<(UVec2, Vec<u8>, Vec2, Vec2)> {
+fn draw(map: &Range, res: u32) -> Option<(UVec2, Vec<u8>, Vec2, Vec2)> {
     let shapes = shapes(map);
     let (min, max) = bounds(&shapes)?;
     let pad = (max - min).max_element() * 0.02;
     let (min, span) = (min - pad, max - min + 2. * pad);
-    let texel = span.max_element() / RES as f32;
+    let texel = span.max_element() / res as f32;
     let size = (span / texel).ceil().as_uvec2().max(UVec2::ONE);
     let mut layers = vec![None; (size.x * size.y) as usize];
     for kind in [Layer::Ground, Layer::Low, Layer::Tree, Layer::Structure] {
@@ -264,8 +286,8 @@ pub(super) fn spawn(column: &mut ChildSpawnerCommands, images: &mut Assets<Image
                     Chart,
                     ImageNode::new(image),
                     Node {
-                        width: px(SIZE),
-                        height: px(SIZE),
+                        width: px(BASE),
+                        height: px(BASE),
                         ..default()
                     },
                 ))
@@ -338,19 +360,31 @@ fn place(drawn: &Drawn, feet: Vec3, yaw: f32) -> (Vec2, f32) {
 pub(super) fn update(
     map: Res<Range>,
     player: Res<Player>,
+    window: Single<&Window>,
     mut drawn: ResMut<Drawn>,
     mut images: ResMut<Assets<Image>>,
-    mut panel: Single<&mut Visibility, With<Minimap>>,
-    chart: Single<(&ImageNode, &mut Node), (With<Chart>, Without<You>)>,
-    you: Single<(&mut Node, &mut UiTransform), With<You>>,
+    panel: Single<
+        (&mut Visibility, &mut Node, &mut Outline),
+        (With<Minimap>, Without<Chart>, Without<You>),
+    >,
+    chart: Single<(&ImageNode, &mut Node), (With<Chart>, Without<Minimap>, Without<You>)>,
+    you: Single<(&mut Node, &mut UiTransform), (With<You>, Without<Minimap>, Without<Chart>)>,
 ) {
-    let key = Some((map.3, map.4, map.0.len()));
+    let (mut visible, mut frame, mut outline) = panel.into_inner();
+    let (image, mut node) = chart.into_inner();
+    let side = side(window.size());
+    let key = Some((
+        map.3,
+        map.4,
+        map.0.len(),
+        resolution(side, window.scale_factor()),
+    ));
     if drawn.key != key {
         drawn.key = key;
-        let (image, mut node) = chart.into_inner();
-        let Some((size, pixels, min, span)) = draw(&map) else {
+        drawn.side = 0.;
+        let Some((size, pixels, min, span)) = draw(&map, key.unwrap().3) else {
             drawn.span = Vec2::ZERO;
-            panel.set_if_neq(Visibility::Hidden);
+            visible.set_if_neq(Visibility::Hidden);
             return;
         };
         (drawn.min, drawn.span) = (min, span);
@@ -367,18 +401,25 @@ pub(super) fn update(
                 default(),
             );
         }
-        let scale = SIZE / size.max_element() as f32;
-        node.width = px(size.x as f32 * scale);
-        node.height = px(size.y as f32 * scale);
-        panel.set_if_neq(Visibility::Inherited);
+        visible.set_if_neq(Visibility::Inherited);
     }
     if drawn.span == Vec2::ZERO {
         return;
     }
+    let (mut marker, mut transform) = you.into_inner();
+    let grow = side / BASE;
+    if drawn.side != side {
+        drawn.side = side;
+        let extent = chart_point(&drawn, drawn.min + drawn.span, side);
+        node.width = px(extent.x);
+        node.height = px(extent.y);
+        frame.padding = UiRect::all(px(4. * grow));
+        outline.width = px(grow.max(1.));
+        transform.scale = Vec2::splat(grow);
+    }
     let (at, turn) = place(&drawn, player.feet, player.yaw);
-    let (mut node, mut transform) = you.into_inner();
-    node.left = percent(at.x * 100.);
-    node.top = percent(at.y * 100.);
+    marker.left = percent(at.x * 100.);
+    marker.top = percent(at.y * 100.);
     transform.rotation = Rot2::radians(turn);
 }
 
@@ -567,7 +608,7 @@ pub(super) fn contacts(
             continue;
         };
         let at = ((mark.at - drawn.min) / drawn.span).clamp(Vec2::ZERO, Vec2::ONE);
-        let size = if mark.exact { 6. } else { 12. };
+        let size = if mark.exact { 6. } else { 12. } * drawn.side / BASE;
         node.left = percent(at.x * 100.);
         node.top = percent(at.y * 100.);
         node.width = px(size);
@@ -624,8 +665,8 @@ mod tests {
     #[test]
     fn every_shipped_map_draws_an_outlined_chart() {
         for level in [Level::Range, Level::Embassy, Level::Castle] {
-            let (size, pixels, _, span) = draw(&level.build()).expect("map draws");
-            assert_eq!(size.max_element(), RES, "{level:?}");
+            let (size, pixels, _, span) = draw(&level.build(), 256).expect("map draws");
+            assert_eq!(size.max_element(), 256, "{level:?}");
             assert!(span.min_element() > 20., "{level:?}");
             let count = |rgba: [u8; 4]| pixels.chunks_exact(4).filter(|p| *p == rgba).count();
             assert!(count(OUTLINE) > 0 && count(GROUND) > 0, "{level:?}");
@@ -708,11 +749,66 @@ mod tests {
             key: None,
             min: vec2(-10., -10.),
             span: vec2(20., 40.),
+            side: BASE,
         };
         let (at, turn) = place(&drawn, vec3(0., 0., 10.), 0.);
         assert_eq!(at, vec2(0.5, 0.5));
         assert_eq!(turn, 0.);
         let (edge, _) = place(&drawn, vec3(99., 0., -99.), 0.);
         assert_eq!(edge, vec2(1., 0.));
+    }
+
+    #[test]
+    fn the_panel_follows_the_shorter_window_side_within_bounds() {
+        assert_eq!(side(vec2(1920., 1080.)), BASE);
+        assert_eq!(side(vec2(1080., 1920.)), BASE, "portrait uses the width");
+        assert_eq!(side(vec2(3840., 2160.)), 2. * BASE);
+        assert_eq!(side(vec2(800., 600.)), SIDE.0, "never too small to read");
+        assert_eq!(side(vec2(7680., 4320.)), SIDE.1, "never swallows the view");
+        assert_eq!(resolution(BASE, 1.), 176);
+        assert_eq!(resolution(BASE, 2.), 352, "one texel per Retina pixel");
+        assert_eq!(resolution(SIDE.1, 4.), RES.1);
+    }
+
+    #[test]
+    fn world_points_land_on_the_same_feature_at_any_panel_size() {
+        let map = Level::Embassy.build();
+        let charts = [(176., 1.), (352., 2.)].map(|(side, scale)| {
+            let (size, pixels, min, span) = draw(&map, resolution(side, scale)).unwrap();
+            let drawn = Drawn {
+                key: None,
+                min,
+                span,
+                side,
+            };
+            (side, size, pixels, drawn)
+        });
+        let (_, _, _, ref first) = charts[0];
+        let corner = first.min + first.span;
+        for (side, size, pixels, drawn) in &charts {
+            assert_eq!(chart_point(drawn, drawn.min, *side), Vec2::ZERO);
+            assert_eq!(chart_point(drawn, corner, *side).max_element(), *side);
+            assert_eq!(chart_point(drawn, corner + 99., *side).max_element(), *side);
+        }
+        let colour = |(side, size, pixels, drawn): &(f32, UVec2, Vec<u8>, Drawn), world: Vec2| {
+            let at = chart_point(drawn, world, *side) / *side * size.max_element() as f32;
+            let texel = at.as_uvec2().min(*size - 1);
+            let i = ((texel.y * size.x + texel.x) * 4) as usize;
+            [pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3]]
+        };
+        let mut matched = 0;
+        for solid in &map.0 {
+            let (polygon, bottom, height) = footprint(solid);
+            if layer(solid.name, bottom, height, area(&polygon)) != Layer::Structure {
+                continue;
+            }
+            let centre = solid.pose.translation.xz();
+            let (a, b) = (colour(&charts[0], centre), colour(&charts[1], centre));
+            if a != OUTLINE && b != OUTLINE {
+                assert_eq!((a, b), (STRUCTURE, STRUCTURE), "{} at {centre}", solid.name);
+                matched += 1;
+            }
+        }
+        assert!(matched > 20, "compared {matched} structures");
     }
 }
