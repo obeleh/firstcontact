@@ -4,3 +4,4 @@
 .DS_Store
 /tmp/
 /settings.cfg
+/admin-password.sha256

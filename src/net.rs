@@ -989,9 +989,12 @@ Commands (type them here or in chat with a leading /):
   /status             players with their id, team and ping
   /kill               end your own life
   /team red|blue|auto change sides
+  /login <password>   become a server admin (F5 opens the admin menu)
 Admins only:
   /map <name>         switch map
   /match start|restart|end
+  /kick <id or name>  disconnect a player
+  /password <new>     change the admin password
   /bot add [skill] | /bot remove [number or name]";
 
 struct StatusRow {
@@ -1055,6 +1058,67 @@ fn status_table(rows: &[StatusRow], admin: bool) -> String {
     out.extend(cells.iter().map(|r| line(r)));
     out.push(rule);
     out.join("\n")
+}
+
+/// Wrong passwords a connection may try before `/login` stops answering.
+const MAX_LOGINS: u8 = 5;
+
+/// The server's admin password (#109), kept as a SHA-256 hash. It starts as
+/// `FC_ADMIN_PASSWORD`, or `admin`, until an admin changes it. A change is
+/// saved to `FC_ADMIN_PASSWORD_FILE` (default `admin-password.sha256`) so it
+/// outlives a restart.
+struct AdminPassword {
+    hash: [u8; 32],
+    file: Option<std::path::PathBuf>,
+}
+
+impl AdminPassword {
+    const DEFAULT: &str = "admin";
+
+    fn digest(password: &str) -> [u8; 32] {
+        use sha2::{Digest, Sha256};
+        Sha256::digest(password.as_bytes()).into()
+    }
+
+    fn from_env() -> Self {
+        let file = std::env::var_os("FC_ADMIN_PASSWORD_FILE")
+            .map_or_else(|| "admin-password.sha256".into(), std::path::PathBuf::from);
+        Self::load(file, std::env::var("FC_ADMIN_PASSWORD").ok())
+    }
+
+    fn load(file: std::path::PathBuf, initial: Option<String>) -> Self {
+        let saved = std::fs::read_to_string(&file).ok().and_then(|text| {
+            let text = text.trim();
+            let bytes: Vec<u8> = (0..text.len())
+                .step_by(2)
+                .filter_map(|i| u8::from_str_radix(text.get(i..i + 2)?, 16).ok())
+                .collect();
+            <[u8; 32]>::try_from(bytes).ok()
+        });
+        let initial = initial.unwrap_or_else(|| Self::DEFAULT.into());
+        Self {
+            hash: saved.unwrap_or_else(|| Self::digest(&initial)),
+            file: Some(file),
+        }
+    }
+
+    fn is_default(&self) -> bool {
+        self.hash == Self::digest(Self::DEFAULT)
+    }
+
+    fn matches(&self, guess: &str) -> bool {
+        Self::digest(guess) == self.hash
+    }
+
+    fn set(&mut self, password: &str) -> io::Result<()> {
+        let hash = Self::digest(password);
+        if let Some(file) = &self.file {
+            let hex: String = hash.iter().map(|b| format!("{b:02x}")).collect();
+            std::fs::write(file, hex + "\n")?;
+        }
+        self.hash = hash;
+        Ok(())
+    }
 }
 
 /// Run an admin's `/bot` command. Each bot keeps the player slot matching its
@@ -1143,6 +1207,10 @@ struct Peer {
     down_since: Option<Instant>,
     name: Option<String>,
     admin: bool,
+    /// The admin status this client was last told.
+    told_admin: bool,
+    /// Wrong `/login` passwords on this connection.
+    failed_logins: u8,
     throttle: chat::Throttle,
     message: Option<String>,
     command: Option<String>,
@@ -1714,6 +1782,12 @@ pub(crate) fn serve_with_art(
     // Without lobby tickets this is a local or development server, so whoever
     // runs it on this machine controls it.
     let local_admins = !tickets.configured();
+    let mut password = AdminPassword::from_env();
+    if password.is_default() {
+        println!(
+            "admin password is the default; change it from the F5 menu or set FC_ADMIN_PASSWORD"
+        );
+    }
     let mut peers = Vec::<Peer>::new();
     let mut scores = Vec::new();
     let mut game = match mode {
@@ -1848,6 +1922,10 @@ pub(crate) fn serve_with_art(
         if game.is_some() {
             balance_bots(&peers, &mut bots, &map, tick);
         }
+        for p in peers.iter_mut().filter(|p| p.admin != p.told_admin) {
+            p.told_admin = p.admin;
+            let _ = p.wire.send(&transport::Reply::Admin(p.admin));
+        }
         let orders: Vec<_> = peers
             .iter_mut()
             .filter_map(|p| {
@@ -1858,7 +1936,78 @@ pub(crate) fn serve_with_art(
         for (sender, admin, name, text) in orders {
             let mut follow_up = None;
             let first = text.split_whitespace().next();
-            let result = if first == Some("/kill") {
+            // Never log or echo a password.
+            let logged = if matches!(first, Some("/login" | "/password")) {
+                format!("{} ***", first.unwrap_or(""))
+            } else {
+                text.clone()
+            };
+            let result = if first == Some("/login") {
+                let guess = text.split_whitespace().nth(1).unwrap_or("");
+                match peers.iter_mut().find(|p| p.id == sender) {
+                    Some(p) if p.admin => Err("You are already an admin.".into()),
+                    Some(p) if p.failed_logins >= MAX_LOGINS => {
+                        Err("Too many wrong passwords. Reconnect to try again.".into())
+                    }
+                    Some(p) if password.matches(guess) => {
+                        p.admin = true;
+                        Ok("is now a server admin".into())
+                    }
+                    Some(p) => {
+                        p.failed_logins += 1;
+                        Err("Wrong admin password.".into())
+                    }
+                    None => Err("Player not found.".into()),
+                }
+            } else if first == Some("/password") {
+                match text.split_whitespace().nth(1) {
+                    _ if !admin => Err("Only server admins can change the admin password.".into()),
+                    Some(new) if text.split_whitespace().count() == 2 && new.len() >= 4 => {
+                        match password.set(new) {
+                            Ok(()) => {
+                                if let Some(p) = peers.iter_mut().find(|p| p.id == sender) {
+                                    let note = "Admin password changed.".to_owned();
+                                    let _ = p.wire.send(&transport::Reply::Notice(note));
+                                }
+                                println!("command {sender} {name} {logged:?}: Ok");
+                                continue;
+                            }
+                            Err(e) => Err(format!("Could not save the admin password: {e}")),
+                        }
+                    }
+                    _ => Err("Usage: /password <new password, 4+ characters, no spaces>".into()),
+                }
+            } else if first == Some("/kick") {
+                let target = text
+                    .split_whitespace()
+                    .skip(1)
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let found = peers.iter().position(|p| {
+                    p.id.to_string() == target
+                        || p.name
+                            .as_deref()
+                            .is_some_and(|n| n.eq_ignore_ascii_case(&target))
+                });
+                match found {
+                    _ if !admin => Err("Only server admins can kick players.".into()),
+                    _ if target.is_empty() => Err("Usage: /kick <player id or name>".into()),
+                    None => Err(format!(
+                        "No player {target}. /status lists ids; /bot remove takes bots."
+                    )),
+                    Some(i) if peers[i].id == sender => Err("You cannot kick yourself.".into()),
+                    Some(i) => {
+                        let mut gone = peers.remove(i);
+                        let note = format!("You were kicked from the server by {name}.");
+                        let _ = gone.wire.send(&transport::Reply::Notice(note));
+                        let _ = gone.wire.flush();
+                        Ok(format!(
+                            "kicked {}",
+                            gone.name.unwrap_or_else(|| format!("Guest P{}", gone.id))
+                        ))
+                    }
+                }
+            } else if first == Some("/kill") {
                 match peers.iter_mut().find(|p| p.id == sender) {
                     Some(p) if p.player.health.hp > 0 => {
                         p.player.health.hp = 0;
@@ -2180,7 +2329,7 @@ pub(crate) fn serve_with_art(
                     first.unwrap_or("")
                 ))
             };
-            println!("command {sender} {name} {text:?}: {result:?}");
+            println!("command {sender} {name} {logged:?}: {result:?}");
             match result {
                 Ok(done) => {
                     publish_bots(bots.len());
@@ -2560,6 +2709,8 @@ pub(crate) fn serve_with_art(
                 stats: None,
                 name: None,
                 admin,
+                told_admin: false,
+                failed_logins: 0,
                 throttle: default(),
                 message: None,
                 command: None,
@@ -2732,6 +2883,10 @@ mod prediction {
                 .map(|(_, at)| *at)
         }
         /// Recent kills, oldest first, with when each arrived.
+        /// Whether the server lets this client use the admin controls.
+        pub fn admin(&self) -> bool {
+            self.channel.admin
+        }
         pub fn console(&self) -> &std::collections::VecDeque<String> {
             &self.channel.console
         }
@@ -3027,6 +3182,21 @@ mod tests {
             Cause::TeamSwitch
         );
         assert_eq!(feed(ended[2], &[(4, Cause::Suicide)]).cause, Cause::Suicide);
+    }
+    #[test]
+    fn admin_password_checks_hashes_and_survives_a_restart() {
+        let dir = std::env::temp_dir().join(format!("fc-admin-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("admin-password.sha256");
+        let mut password = AdminPassword::load(file.clone(), None);
+        assert!(password.is_default() && password.matches("admin"));
+        password.set("hunter22").unwrap();
+        assert!(!password.matches("admin") && password.matches("hunter22"));
+        let saved = std::fs::read_to_string(&file).unwrap();
+        assert!(!saved.contains("hunter22") && saved.trim().len() == 64);
+        let reloaded = AdminPassword::load(file, Some("ignored".into()));
+        assert!(reloaded.matches("hunter22") && !reloaded.is_default());
+        std::fs::remove_dir_all(dir).unwrap();
     }
     #[test]
     fn status_lists_everyone_and_shows_addresses_to_admins_only() {
@@ -3500,6 +3670,8 @@ mod tests {
         let sender = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let wire = Wire::new(listener.accept().unwrap().0).unwrap();
         let peer = Peer {
+            told_admin: false,
+            failed_logins: 0,
             stats: None,
             name: None,
             admin: false,
@@ -3714,15 +3886,15 @@ mod tests {
 
     #[test]
     fn welcome_wire_carries_protocol_tag_and_revision() {
-        // Guards the FC15 handshake: the first bytes must identify the
+        // Guards the FC16 handshake: the first bytes must identify the
         // protocol, and the Welcome payload must round-trip the slot and
         // the 32-byte map revision so the client can validate before gameplay.
         let revision = [0xABu8; 32];
         let encoded =
             transport::encode(&transport::Reply::Welcome(Level::Embassy, 3, revision)).unwrap();
         assert!(
-            encoded.starts_with(b"FC15"),
-            "expected FC15 tag, got {:?}",
+            encoded.starts_with(b"FC16"),
+            "expected FC16 tag, got {:?}",
             &encoded[..4.min(encoded.len())]
         );
         match transport::decode::<transport::Reply>(&encoded).unwrap() {
@@ -3994,6 +4166,42 @@ mod tests {
                 "{done} in {notices:?}"
             );
         }
+    }
+
+    #[cfg(feature = "client")]
+    #[test]
+    fn a_local_admin_learns_their_role_and_kicks_a_player() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            let _ = serve(listener, Level::Range, &[], GameMode::Deathmatch);
+        });
+        let mut host = Client::with_latency(&addr, 0).unwrap();
+        let (mut map, mut player) = host.world();
+        let mut guest = Client::with_latency(&addr, 0).unwrap();
+        let (mut guest_map, mut guest_player) = guest.world();
+        let mut kicked = false;
+        for tick in 0..160 {
+            if tick == 64 {
+                host.say(format!("/kick {}", guest.id));
+            }
+            host.update(default(), &mut player, &mut map).unwrap();
+            if !kicked {
+                kicked = guest
+                    .update(default(), &mut guest_player, &mut guest_map)
+                    .is_err()
+                    || guest.error.is_some();
+            }
+            std::thread::sleep(Duration::from_secs_f32(DT));
+        }
+        assert!(host.admin(), "loopback hosts are told they are admins");
+        assert!(kicked, "the guest's connection ends");
+        assert!(host.scores().iter().all(|r| r.id != guest.id));
+        assert!(
+            host.chat_log()
+                .lines(true)
+                .any(|l| l.text.contains("kicked Guest P"))
+        );
     }
 
     #[cfg(feature = "client")]

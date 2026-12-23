@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const VERSION: &[u8] = b"FC15";
+const VERSION: &[u8] = b"FC16";
 const MTU: usize = 1200;
 type Token = [u8; 16];
 
@@ -58,6 +58,8 @@ pub(super) enum Reply {
     Kill(super::Kill),
     /// Command output for the sender's console only.
     Console(String),
+    /// Whether this client may use the admin controls.
+    Admin(bool),
 }
 
 pub(super) struct Route {
@@ -150,6 +152,7 @@ pub(super) struct Channel {
     pub downed: Vec<(u64, Instant)>,
     /// Console scrollback: command output, echoed commands and notices.
     pub console: std::collections::VecDeque<String>,
+    pub admin: bool,
 }
 
 #[cfg(feature = "client")]
@@ -249,6 +252,7 @@ impl Channel {
                     self.log.notice(line);
                 }
                 (_, false, Reply::Console(text)) => self.print(&text),
+                (_, false, Reply::Admin(admin)) => self.admin = admin,
                 (_, false, Reply::Scores(rows)) => {
                     self.downed = rows
                         .iter()

@@ -717,7 +717,7 @@ fn input(
     if !window.focused || p.health.hp == 0 {
         c.draft = None;
     }
-    let toggle = keys.just_pressed(Backquote) && c.draft.is_none();
+    let toggle = keys.just_pressed(Backquote) && c.draft.is_none() && !overlays.1.open;
     if let Some(session) = link.as_mut()
         && window.focused
         && (c.console.is_some() || toggle)
@@ -750,7 +750,11 @@ fn input(
                 }
                 if keys.just_pressed(Enter) && !line.trim().is_empty() {
                     let order = console::command(&line);
-                    session.echo(&format!("] {order}"));
+                    let shown = match order.split_whitespace().next() {
+                        Some(secret @ ("/login" | "/password")) => format!("{secret} ***"),
+                        _ => order.clone(),
+                    };
+                    session.echo(&format!("] {shown}"));
                     if c.throttle.accept(&order, std::time::Instant::now()) {
                         session.say(order);
                         line.clear();
@@ -768,7 +772,7 @@ fn input(
         && c.active
         && window.focused
         && p.health.hp > 0
-        && (c.draft.is_some() || keys.just_pressed(Enter))
+        && (c.draft.is_some() || (keys.just_pressed(Enter) && !overlays.1.open))
     {
         c.fire = false;
         c.held = false;

@@ -1,16 +1,23 @@
-//! In-game Server Controls menu for authorized server admins (Issue #93).
+//! In-game Server Controls menu for server admins (Issues #93, #109).
 //!
-//! Opened with `F5` during a live server session. Shows the current map, mode,
-//! match phase, human player count, and bot count. Provides buttons to force
-//! start/restart/end the match (#35), add or remove bots (#59), and switch maps
-//! (#92), with two-click confirmation for disruptive actions. Every action is
-//! routed through server-authoritative commands so permissions are always
-//! enforced on the server.
+//! Opened with `F5` during a live server session. Until the server confirms
+//! admin rights it asks for the admin password (default `admin`) and sends
+//! `/login`. Admins see the current map, mode, match phase and player counts,
+//! with buttons to force start/restart/end the match (#35), add or remove
+//! bots (#59), pick a map from a dropdown (#92), kick players and change the
+//! admin password. Disruptive actions need a second click. Every action is a
+//! server command, so the server enforces permissions.
 
 use super::{Controls, browser, hud_style, scene, settings};
 use crate::net::{self, Match, Phase, Score};
-use crate::sim::Range;
+use crate::sim::{Level, Range};
+use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::prelude::*;
+
+const MAPS: [Level; 3] = [Level::Range, Level::Embassy, Level::Castle];
+/// Player rows the kick list can show.
+const ROWS: usize = 12;
+const PASSWORD_LIMIT: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AdminAction {
@@ -19,9 +26,13 @@ pub enum AdminAction {
     MatchEnd,
     AddBot,
     RemoveBot,
-    MapRange,
-    MapEmbassy,
-    MapCastle,
+    /// Open or close the map dropdown.
+    Maps,
+    Pick(Level),
+    SwitchMap,
+    Kick(usize),
+    Login,
+    Password,
     Close,
 }
 
@@ -29,41 +40,35 @@ impl AdminAction {
     pub fn is_disruptive(self) -> bool {
         matches!(
             self,
-            Self::MatchRestart
-                | Self::MatchEnd
-                | Self::MapRange
-                | Self::MapEmbassy
-                | Self::MapCastle
+            Self::MatchRestart | Self::MatchEnd | Self::SwitchMap | Self::Kick(_)
         )
-    }
-
-    pub fn command(self) -> Option<&'static str> {
-        match self {
-            Self::MatchStart => Some("/match start"),
-            Self::MatchRestart => Some("/match restart"),
-            Self::MatchEnd => Some("/match end"),
-            Self::AddBot => Some("/bots add 3"),
-            Self::RemoveBot => Some("/bots remove 1"),
-            Self::MapRange => Some("/map range"),
-            Self::MapEmbassy => Some("/map embassy"),
-            Self::MapCastle => Some("/map castle"),
-            Self::Close => None,
-        }
     }
 
     pub fn label(self) -> &'static str {
         match self {
             Self::MatchStart => "Force Start",
-            Self::MatchRestart => "Restart Match",
+            Self::MatchRestart => "Restart Round",
             Self::MatchEnd => "End Match",
             Self::AddBot => "+ Add Bot",
             Self::RemoveBot => "- Remove Bot",
-            Self::MapRange => "Map: Range",
-            Self::MapEmbassy => "Map: Embassy",
-            Self::MapCastle => "Map: Castle",
+            Self::Maps => "Map",
+            Self::Pick(Level::Range) => "Range",
+            Self::Pick(Level::Embassy) => "Embassy",
+            Self::Pick(Level::Castle) => "Castle",
+            Self::SwitchMap => "Switch Map",
+            Self::Kick(_) => "Kick",
+            Self::Login => "Log In",
+            Self::Password => "Change Password",
             Self::Close => "Close (Esc)",
         }
     }
+}
+
+/// The text field the keyboard types into.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Field {
+    Login,
+    NewPassword,
 }
 
 #[derive(Resource, Default)]
@@ -71,40 +76,117 @@ pub(super) struct ServerControls {
     pub open: bool,
     pub pending_confirm: Option<AdminAction>,
     pub feedback: String,
+    /// The map picked in the dropdown, if it differs from the current one.
+    pub choice: Option<Level>,
+    pub maps_open: bool,
+    /// Player ids behind the kick rows, top to bottom.
+    pub roster: Vec<(u64, String)>,
+    /// Whether the new-password field is showing.
+    pub changing: bool,
+    pub typed: String,
 }
 
 impl ServerControls {
-    /// Two-click confirmation for disruptive actions; immediate dispatch for safe ones.
-    pub fn trigger(&mut self, action: AdminAction) -> Option<&'static str> {
-        if action == AdminAction::Close {
-            self.open = false;
-            self.pending_confirm = None;
-            return None;
-        }
+    /// Handle a button. Disruptive actions need a second click; returns the
+    /// server command to send, if any.
+    pub fn trigger(&mut self, action: AdminAction) -> Option<String> {
         if action.is_disruptive() && self.pending_confirm != Some(action) {
             self.pending_confirm = Some(action);
             self.feedback = format!("Click '{}' again to confirm.", action.label());
             return None;
         }
         self.pending_confirm = None;
-        if let Some(cmd) = action.command() {
-            self.feedback = format!("Sent {cmd}");
-            Some(cmd)
-        } else {
-            None
+        let command = match action {
+            AdminAction::Close => {
+                self.open = false;
+                return None;
+            }
+            AdminAction::Maps => {
+                self.maps_open = !self.maps_open;
+                return None;
+            }
+            AdminAction::Pick(level) => {
+                self.choice = Some(level);
+                self.maps_open = false;
+                return None;
+            }
+            AdminAction::Password => {
+                self.changing = !self.changing;
+                self.typed.clear();
+                return None;
+            }
+            AdminAction::Login => return self.submit(Field::Login),
+            AdminAction::SwitchMap => match self.choice {
+                Some(level) => format!("/map {}", format!("{level:?}").to_lowercase()),
+                None => {
+                    self.feedback = "Pick another map in the dropdown first.".into();
+                    return None;
+                }
+            },
+            AdminAction::Kick(row) => {
+                let (id, _) = self.roster.get(row)?;
+                format!("/kick {id}")
+            }
+            AdminAction::MatchStart => "/match start".into(),
+            AdminAction::MatchRestart => "/match restart".into(),
+            AdminAction::MatchEnd => "/match end".into(),
+            AdminAction::AddBot => "/bots add 3".into(),
+            AdminAction::RemoveBot => "/bots remove".into(),
+        };
+        self.feedback = format!("Sent {command}");
+        Some(command)
+    }
+
+    /// Send what was typed into `field`.
+    fn submit(&mut self, field: Field) -> Option<String> {
+        let typed = std::mem::take(&mut self.typed);
+        if typed.is_empty() {
+            return None;
+        }
+        Some(match field {
+            Field::Login => {
+                self.feedback = "Checking password...".into();
+                format!("/login {typed}")
+            }
+            Field::NewPassword => {
+                self.changing = false;
+                self.feedback = "Saving new password...".into();
+                format!("/password {typed}")
+            }
+        })
+    }
+
+    fn field(&self, admin: bool) -> Option<Field> {
+        match (admin, self.changing) {
+            (false, _) => Some(Field::Login),
+            (true, true) => Some(Field::NewPassword),
+            (true, false) => None,
         }
     }
 }
 
 #[derive(Component)]
 pub(super) struct Root;
-
+#[derive(Component)]
+pub(super) struct LoginView;
+#[derive(Component)]
+pub(super) struct AdminView;
 #[derive(Component)]
 pub(super) struct StatusText;
-
 #[derive(Component)]
 pub(super) struct FeedbackText;
-
+#[derive(Component)]
+pub(super) struct FieldText(Field);
+#[derive(Component)]
+pub(super) struct MapLabel;
+#[derive(Component)]
+pub(super) struct MapList;
+#[derive(Component)]
+pub(super) struct PlayersLabel;
+#[derive(Component)]
+pub(super) struct PlayerRow(usize);
+#[derive(Component)]
+pub(super) struct PlayerName(usize);
 #[derive(Component)]
 pub(super) struct ControlBtn(AdminAction);
 
@@ -124,34 +206,64 @@ pub fn summarize_server(map_name: &str, game: Option<Match>, scores: &[Score]) -
             },
         ),
     };
-    format!("Map: {map_name}   |   Mode: {mode}   |   Phase: {phase}   |   Players: {humans}   |   Bots: {bots}")
+    format!(
+        "Map: {map_name}   |   Mode: {mode}   |   Phase: {phase}   |   Players: {humans}   |   Bots: {bots}"
+    )
+}
+
+fn label(text: &str, size: f32, color: Color) -> impl Bundle {
+    (
+        Text::new(text),
+        TextFont {
+            font_size: size,
+            ..default()
+        },
+        TextColor(color),
+    )
+}
+
+fn btn(action: AdminAction, accent: Color) -> impl Bundle {
+    (
+        Button,
+        ControlBtn(action),
+        Node {
+            padding: UiRect::axes(px(12), px(7)),
+            border: UiRect::all(px(1.5)),
+            ..default()
+        },
+        BackgroundColor(Color::srgba(0.08, 0.11, 0.10, 0.96)),
+        BorderColor::all(accent),
+        children![label(action.label(), 13., Color::WHITE)],
+    )
+}
+
+fn row() -> Node {
+    Node {
+        column_gap: px(8),
+        align_items: AlignItems::Center,
+        ..default()
+    }
+}
+
+fn field(kind: Field) -> impl Bundle {
+    (
+        Node {
+            min_width: px(220),
+            padding: UiRect::axes(px(8), px(6)),
+            border: UiRect::all(px(1.)),
+            ..default()
+        },
+        BackgroundColor(Color::srgba(0., 0., 0., 0.5)),
+        BorderColor::all(hud_style::BORDER_NORMAL),
+        children![(FieldText(kind), label("_", 14., Color::WHITE))],
+    )
 }
 
 pub(super) fn setup(mut commands: Commands) {
-    let btn = |action: AdminAction, accent: Color| {
-        (
-            Button,
-            ControlBtn(action),
-            Node {
-                padding: UiRect::axes(px(12), px(7)),
-                border: UiRect::all(px(1.5)),
-                ..default()
-            },
-            BackgroundColor(Color::srgba(0.08, 0.11, 0.10, 0.96)),
-            BorderColor::all(accent),
-            children![(
-                Text::new(action.label()),
-                TextFont {
-                    font_size: 13.,
-                    ..default()
-                },
-                TextColor(Color::WHITE),
-            )],
-        )
-    };
-
     let amber = scene::color(0xffae53);
     let warn = Color::srgb(0.95, 0.45, 0.35);
+    let calm = hud_style::BORDER_NORMAL;
+    let muted = scene::color(hud_style::TEXT_SECONDARY);
 
     commands
         .spawn((
@@ -161,8 +273,8 @@ pub(super) fn setup(mut commands: Commands) {
                 position_type: PositionType::Absolute,
                 top: px(110),
                 left: percent(50.),
-                margin: UiRect::left(px(-280)),
-                width: px(560),
+                margin: UiRect::left(px(-300)),
+                width: px(600),
                 padding: UiRect::all(px(16)),
                 flex_direction: FlexDirection::Column,
                 row_gap: px(10),
@@ -173,67 +285,131 @@ pub(super) fn setup(mut commands: Commands) {
             hud_style::panel_outline(hud_style::BORDER_NORMAL),
         ))
         .with_children(|root| {
+            root.spawn(label("SERVER CONTROLS (ADMIN)", 16., amber));
             root.spawn((
-                Text::new("SERVER CONTROLS (ADMIN)"),
-                TextFont {
-                    font_size: 16.,
+                LoginView,
+                Node {
+                    flex_direction: FlexDirection::Column,
+                    row_gap: px(8),
                     ..default()
                 },
-                TextColor(amber),
-            ));
+            ))
+            .with_children(|login| {
+                login.spawn(label(
+                    "Enter the server's admin password.",
+                    13.,
+                    Color::WHITE,
+                ));
+                login.spawn(row()).with_children(|row| {
+                    row.spawn(field(Field::Login));
+                    row.spawn(btn(AdminAction::Login, amber));
+                    row.spawn(btn(AdminAction::Close, calm));
+                });
+            });
             root.spawn((
-                StatusText,
-                Text::new(""),
-                TextFont {
-                    font_size: 12.,
+                AdminView,
+                Node {
+                    flex_direction: FlexDirection::Column,
+                    row_gap: px(10),
                     ..default()
                 },
-                TextColor(Color::WHITE),
-            ));
-
-            // Match actions (#35)
-            root.spawn(Node {
-                column_gap: px(8),
-                ..default()
-            })
-            .with_children(|row| {
-                row.spawn(btn(AdminAction::MatchStart, Color::srgb(0.55, 0.85, 0.55)));
-                row.spawn(btn(AdminAction::MatchRestart, warn));
-                row.spawn(btn(AdminAction::MatchEnd, warn));
+            ))
+            .with_children(|admin| {
+                admin.spawn((StatusText, label("", 12., Color::WHITE)));
+                // Match actions (#35)
+                admin.spawn(row()).with_children(|row| {
+                    row.spawn(btn(AdminAction::MatchStart, Color::srgb(0.55, 0.85, 0.55)));
+                    row.spawn(btn(AdminAction::MatchRestart, warn));
+                    row.spawn(btn(AdminAction::MatchEnd, warn));
+                });
+                // Bot controls (#59)
+                admin.spawn(row()).with_children(|row| {
+                    row.spawn(btn(AdminAction::AddBot, amber));
+                    row.spawn(btn(AdminAction::RemoveBot, calm));
+                });
+                // Map dropdown (#92, #109)
+                admin.spawn(row()).with_children(|row| {
+                    row.spawn(btn(AdminAction::Maps, calm))
+                        .with_child((MapLabel, label("", 13., amber)));
+                    row.spawn(btn(AdminAction::SwitchMap, warn));
+                });
+                admin
+                    .spawn((
+                        MapList,
+                        Node {
+                            flex_direction: FlexDirection::Column,
+                            row_gap: px(4),
+                            margin: UiRect::left(px(12)),
+                            display: Display::None,
+                            ..default()
+                        },
+                    ))
+                    .with_children(|list| {
+                        for level in MAPS {
+                            list.spawn(btn(AdminAction::Pick(level), calm));
+                        }
+                    });
+                // Players (#109)
+                admin.spawn((PlayersLabel, label("PLAYERS", 12., muted)));
+                for i in 0..ROWS {
+                    admin
+                        .spawn((
+                            PlayerRow(i),
+                            Node {
+                                display: Display::None,
+                                ..row()
+                            },
+                        ))
+                        .with_children(|row| {
+                            row.spawn((
+                                PlayerName(i),
+                                label("", 13., Color::WHITE),
+                                Node {
+                                    width: px(260),
+                                    ..default()
+                                },
+                            ));
+                            row.spawn(btn(AdminAction::Kick(i), warn));
+                        });
+                }
+                admin.spawn(row()).with_children(|row| {
+                    row.spawn(btn(AdminAction::Password, calm));
+                    row.spawn(field(Field::NewPassword));
+                    row.spawn(btn(AdminAction::Close, calm));
+                });
             });
-
-            // Bot controls (#59)
-            root.spawn(Node {
-                column_gap: px(8),
-                ..default()
-            })
-            .with_children(|row| {
-                row.spawn(btn(AdminAction::AddBot, amber));
-                row.spawn(btn(AdminAction::RemoveBot, hud_style::BORDER_NORMAL));
-            });
-
-            // Map switch controls (#92)
-            root.spawn(Node {
-                column_gap: px(8),
-                ..default()
-            })
-            .with_children(|row| {
-                row.spawn(btn(AdminAction::MapRange, warn));
-                row.spawn(btn(AdminAction::MapEmbassy, warn));
-                row.spawn(btn(AdminAction::MapCastle, warn));
-                row.spawn(btn(AdminAction::Close, hud_style::BORDER_NORMAL));
-            });
-
             root.spawn((
                 FeedbackText,
-                Text::new("Permissions are enforced on the server. F5 or Esc to close."),
-                TextFont {
-                    font_size: 12.,
-                    ..default()
-                },
-                TextColor(amber),
+                label(
+                    "Permissions are enforced on the server. F5 or Esc to close.",
+                    12.,
+                    amber,
+                ),
             ));
         });
+}
+
+/// Type into the active field. Returns true when Enter submits it.
+fn type_into(typed: &mut String, keyboard: &mut MessageReader<KeyboardInput>) -> bool {
+    let mut enter = false;
+    for event in keyboard.read().filter(|e| e.state.is_pressed()) {
+        match &event.logical_key {
+            Key::Enter => enter = true,
+            Key::Backspace => {
+                typed.pop();
+            }
+            _ => {
+                if let Some(text) = &event.text {
+                    typed.extend(
+                        text.chars()
+                            .filter(|c| c.is_ascii_graphic())
+                            .take(PASSWORD_LIMIT.saturating_sub(typed.len())),
+                    );
+                }
+            }
+        }
+    }
+    enter
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -245,51 +421,142 @@ pub(super) fn update(
     browser: Res<browser::Browser>,
     controls: Res<Controls>,
     keys: Res<ButtonInput<KeyCode>>,
-    mut root_q: Query<&mut Node, With<Root>>,
-    mut status_q: Query<&mut Text, (With<StatusText>, Without<FeedbackText>)>,
-    mut feedback_q: Query<&mut Text, (With<FeedbackText>, Without<StatusText>)>,
+    mut keyboard: MessageReader<KeyboardInput>,
+    mut nodes: ParamSet<(
+        Single<&mut Node, With<Root>>,
+        Single<&mut Node, With<LoginView>>,
+        Single<&mut Node, With<AdminView>>,
+        Single<&mut Node, With<MapList>>,
+        Query<(&PlayerRow, &mut Node)>,
+        Query<&mut Node>,
+    )>,
+    mut texts: ParamSet<(
+        Single<&mut Text, With<StatusText>>,
+        Single<&mut Text, With<FeedbackText>>,
+        Single<&mut Text, With<MapLabel>>,
+        Query<(&FieldText, &mut Text, &ChildOf)>,
+        Query<(&PlayerName, &mut Text)>,
+        Single<&mut Text, With<PlayersLabel>>,
+    )>,
     interactions: Query<(&Interaction, &ControlBtn), Changed<Interaction>>,
 ) {
     let online = link
         .as_deref()
         .is_some_and(|l| l.error.is_none() && !l.retrying() && l.id != 0);
-    let occluded = prefs.open || browser.open || controls.feedback || controls.draft.is_some();
+    let occluded = prefs.open
+        || browser.open
+        || controls.feedback
+        || controls.draft.is_some()
+        || controls.console.is_some();
 
+    let was_open = state.open;
     if !online || occluded {
         state.open = false;
-        state.pending_confirm = None;
     } else if keys.just_pressed(KeyCode::F5) {
         state.open = !state.open;
-        state.pending_confirm = None;
     } else if state.open && keys.just_pressed(KeyCode::Escape) {
         state.open = false;
+    }
+    if state.open != was_open {
         state.pending_confirm = None;
+        state.maps_open = false;
+        state.changing = false;
+        state.typed.clear();
     }
 
-    if let Ok(mut node) = root_q.single_mut() {
-        node.display = if state.open { Display::Flex } else { Display::None };
-    }
+    nodes.p0().display = if state.open {
+        Display::Flex
+    } else {
+        Display::None
+    };
     if !state.open {
+        keyboard.clear();
         return;
     }
     let Some(link) = link.as_deref_mut() else {
         return;
     };
+    let admin = link.admin();
 
+    let mut orders = vec![];
+    match state.field(admin) {
+        Some(field) if type_into(&mut state.typed, &mut keyboard) => {
+            orders.extend(state.submit(field));
+        }
+        _ => keyboard.clear(),
+    }
     for (interaction, ControlBtn(action)) in &interactions {
-        if *interaction != Interaction::Pressed {
-            continue;
+        if *interaction == Interaction::Pressed {
+            orders.extend(state.trigger(*action));
         }
-        if let Some(cmd) = state.trigger(*action) {
-            link.say(cmd.into());
-        }
+    }
+    for order in orders {
+        link.say(order);
     }
 
-    if let Ok(mut status) = status_q.single_mut() {
-        status.0 = summarize_server(&format!("{:?}", map.3), link.game(), link.scores());
+    state.roster = link
+        .scores()
+        .iter()
+        .filter(|s| !s.bot && s.id != link.id)
+        .take(ROWS)
+        .map(|s| (s.id, s.name.clone()))
+        .collect();
+    if state.choice == Some(map.3) {
+        state.choice = None;
     }
-    if let Ok(mut fb) = feedback_q.single_mut() && !state.feedback.is_empty() {
-        fb.0 = state.feedback.clone();
+
+    nodes.p1().display = if admin { Display::None } else { Display::Flex };
+    nodes.p2().display = if admin { Display::Flex } else { Display::None };
+    nodes.p3().display = if state.maps_open {
+        Display::Flex
+    } else {
+        Display::None
+    };
+    for (row, mut node) in &mut nodes.p4() {
+        node.display = if row.0 < state.roster.len() {
+            Display::Flex
+        } else {
+            Display::None
+        };
+    }
+
+    texts.p0().0 = summarize_server(&format!("{:?}", map.3), link.game(), link.scores());
+    if !state.feedback.is_empty() {
+        texts.p1().0 = state.feedback.clone();
+    }
+    let picked = state.choice.unwrap_or(map.3);
+    texts.p2().0 = format!(": {picked:?}  [v]");
+    let active = state.field(admin);
+    let masked = format!("{}_", "*".repeat(state.typed.len()));
+    let mut new_password_box = None;
+    for (FieldText(kind), mut text, parent) in &mut texts.p3() {
+        text.0 = if active == Some(*kind) {
+            masked.clone()
+        } else {
+            String::new()
+        };
+        if *kind == Field::NewPassword {
+            new_password_box = Some(parent.parent());
+        }
+    }
+    if let Some(entity) = new_password_box
+        && let Ok(mut node) = nodes.p5().get_mut(entity)
+    {
+        node.display = if state.changing {
+            Display::Flex
+        } else {
+            Display::None
+        };
+    }
+    texts.p5().0 = if state.roster.is_empty() {
+        "PLAYERS: nobody else is connected".into()
+    } else {
+        "PLAYERS".into()
+    };
+    for (PlayerName(i), mut text) in &mut texts.p4() {
+        if let Some((id, name)) = state.roster.get(*i) {
+            text.0 = format!("{name}  (id {id})");
+        }
     }
 }
 
@@ -304,11 +571,21 @@ mod tests {
             ..default()
         };
         // Non-disruptive action dispatches immediately.
-        assert_eq!(ctrl.trigger(AdminAction::AddBot), Some("/bots add 3"));
-        // Disruptive action requires two clicks to confirm.
-        assert_eq!(ctrl.trigger(AdminAction::MapCastle), None);
-        assert_eq!(ctrl.pending_confirm, Some(AdminAction::MapCastle));
-        assert_eq!(ctrl.trigger(AdminAction::MapCastle), Some("/map castle"));
+        assert_eq!(
+            ctrl.trigger(AdminAction::AddBot).as_deref(),
+            Some("/bots add 3")
+        );
+        // Switching map needs a pick from the dropdown, then two clicks.
+        ctrl.trigger(AdminAction::Maps);
+        assert!(ctrl.maps_open);
+        ctrl.trigger(AdminAction::Pick(Level::Castle));
+        assert!(!ctrl.maps_open);
+        assert_eq!(ctrl.trigger(AdminAction::SwitchMap), None);
+        assert_eq!(ctrl.pending_confirm, Some(AdminAction::SwitchMap));
+        assert_eq!(
+            ctrl.trigger(AdminAction::SwitchMap).as_deref(),
+            Some("/map castle")
+        );
         assert_eq!(ctrl.pending_confirm, None);
 
         let scores = vec![
@@ -337,5 +614,45 @@ mod tests {
         assert!(summary.contains("Map: Embassy"));
         assert!(summary.contains("Players: 1"));
         assert!(summary.contains("Bots: 1"));
+    }
+
+    #[test]
+    fn kicks_confirm_and_target_the_row_player() {
+        let mut ctrl = ServerControls {
+            roster: vec![(4, "Viper".into()), (9, "Finch".into())],
+            ..default()
+        };
+        assert_eq!(ctrl.trigger(AdminAction::Kick(1)), None);
+        assert_eq!(
+            ctrl.trigger(AdminAction::Kick(0)),
+            None,
+            "another row re-arms"
+        );
+        assert_eq!(
+            ctrl.trigger(AdminAction::Kick(0)).as_deref(),
+            Some("/kick 4")
+        );
+    }
+
+    #[test]
+    fn passwords_go_to_the_server_and_are_cleared() {
+        let mut ctrl = ServerControls::default();
+        assert_eq!(ctrl.field(false), Some(Field::Login));
+        assert_eq!(ctrl.field(true), None);
+        assert_eq!(ctrl.trigger(AdminAction::Login), None, "nothing typed");
+        ctrl.typed = "admin".into();
+        assert_eq!(
+            ctrl.trigger(AdminAction::Login).as_deref(),
+            Some("/login admin")
+        );
+        assert!(ctrl.typed.is_empty());
+        ctrl.trigger(AdminAction::Password);
+        assert_eq!(ctrl.field(true), Some(Field::NewPassword));
+        ctrl.typed = "hunter22".into();
+        assert_eq!(
+            ctrl.submit(Field::NewPassword).as_deref(),
+            Some("/password hunter22")
+        );
+        assert!(!ctrl.changing && ctrl.typed.is_empty());
     }
 }
