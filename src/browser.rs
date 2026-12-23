@@ -300,7 +300,7 @@ pub(super) fn browse(
         c.active = false;
         c.fire = false;
         c.held = false;
-        c.aim = false;
+        c.aim.block();
         c.movement = Vec2::ZERO;
         c.peek = 0;
         c.jump = false;

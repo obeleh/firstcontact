@@ -365,7 +365,7 @@ pub(super) fn edit(
             c.held = false;
             c.fire = false;
             c.reload = false;
-            c.aim = false;
+            c.aim.block();
             c.jump = false;
             c.respawn = false;
             c.peek = 0;

@@ -417,6 +417,134 @@ fn default_bindings() -> Vec<Binding> {
         .collect()
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+enum AimInput {
+    Key(KeyCode),
+    Mouse(MouseButton),
+}
+
+impl AimInput {
+    fn name(self) -> String {
+        match self {
+            Self::Key(key) => key_name(key),
+            Self::Mouse(MouseButton::Other(number)) => format!("MouseOther{number}"),
+            Self::Mouse(button) => format!("Mouse{button:?}"),
+        }
+    }
+
+    fn parse(name: &str) -> Option<Self> {
+        if let Some(key) = key_from_name(name).filter(|key| !reserved(*key)) {
+            return Some(Self::Key(key));
+        }
+        let name = name.to_ascii_lowercase();
+        let button = match name.as_str() {
+            "mouseleft" => MouseButton::Left,
+            "mouseright" => MouseButton::Right,
+            "mousemiddle" => MouseButton::Middle,
+            "mouseback" => MouseButton::Back,
+            "mouseforward" => MouseButton::Forward,
+            _ => MouseButton::Other(name.strip_prefix("mouseother")?.parse().ok()?),
+        };
+        Some(Self::Mouse(button))
+    }
+
+    fn label(self) -> String {
+        match self {
+            Self::Key(key) => key_label(key),
+            Self::Mouse(MouseButton::Left) => "Mouse 1".into(),
+            Self::Mouse(MouseButton::Right) => "Mouse 2".into(),
+            Self::Mouse(MouseButton::Middle) => "Mouse 3".into(),
+            Self::Mouse(MouseButton::Back) => "Mouse 4".into(),
+            Self::Mouse(MouseButton::Forward) => "Mouse 5".into(),
+            Self::Mouse(MouseButton::Other(number)) => format!("Mouse {number}"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+enum AimMode {
+    #[default]
+    Hold,
+    Toggle,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+struct AimBinding {
+    primary: AimInput,
+    alt: Option<AimInput>,
+    mode: AimMode,
+}
+
+impl Default for AimBinding {
+    fn default() -> Self {
+        Self {
+            primary: AimInput::Mouse(MouseButton::Right),
+            alt: None,
+            mode: AimMode::Hold,
+        }
+    }
+}
+
+impl AimBinding {
+    fn inputs(self) -> impl Iterator<Item = AimInput> {
+        [Some(self.primary), self.alt].into_iter().flatten()
+    }
+
+    fn validated(mut self) -> Self {
+        let allowed = |input| match input {
+            AimInput::Key(key) => !reserved(key) && allowed_keys().contains(&key),
+            AimInput::Mouse(_) => true,
+        };
+        if !allowed(self.primary) {
+            self.primary = Self::default().primary;
+        }
+        self.alt = self.alt.filter(|alt| *alt != self.primary && allowed(*alt));
+        self
+    }
+}
+
+/// Live aim state. An input consumed by a menu, chat or focus change must
+/// be released before it can activate aim again.
+#[derive(Default)]
+pub(super) struct AimState {
+    pub active: bool,
+    blocked: bool,
+}
+
+impl AimState {
+    pub fn block(&mut self) {
+        self.active = false;
+        self.blocked = true;
+    }
+
+    fn update(
+        &mut self,
+        binding: AimBinding,
+        keys: &ButtonInput<KeyCode>,
+        mouse: &ButtonInput<MouseButton>,
+    ) {
+        let held = binding.inputs().any(|input| match input {
+            AimInput::Key(key) => keys.pressed(key),
+            AimInput::Mouse(button) => mouse.pressed(button),
+        });
+        if self.blocked {
+            self.blocked = held;
+            return;
+        }
+        match binding.mode {
+            AimMode::Hold => self.active = held,
+            AimMode::Toggle => {
+                if binding.inputs().any(|input| match input {
+                    AimInput::Key(key) => keys.just_pressed(key),
+                    AimInput::Mouse(button) => mouse.just_pressed(button),
+                }) {
+                    self.active = !self.active;
+                }
+            }
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Default)]
 struct SavedConfig {
     #[serde(default = "default_sensitivity")]
@@ -427,6 +555,8 @@ struct SavedConfig {
     volume: f32,
     #[serde(default)]
     bindings: std::collections::BTreeMap<String, StoredBinding>,
+    #[serde(default)]
+    aim: AimBinding,
 }
 
 fn default_sensitivity() -> f32 {
@@ -506,7 +636,13 @@ fn to_text(cfg: &SavedConfig) -> String {
     out += &format!("sensitivity = {:.2}\n", cfg.sensitivity);
     out += &format!("invert_mouse = {}\n", cfg.invert);
     out += &format!("volume = {:.2}\n", cfg.volume);
+    out += &format!("aim_down_sights_mode = {:?}\n", cfg.aim.mode);
     out += "\n[keys]\n# action = key[, alternate key]\n";
+    out += &format!("aim_down_sights = {}", cfg.aim.primary.name());
+    if let Some(alt) = cfg.aim.alt {
+        out += &format!(", {}", alt.name());
+    }
+    out += "\n";
     for action in ACTIONS {
         let token = key_token(action.default_primary);
         let stored = cfg.bindings.get(&token);
@@ -537,6 +673,7 @@ fn from_text(text: &str) -> SavedConfig {
         invert: false,
         volume: default_volume(),
         bindings: Default::default(),
+        aim: AimBinding::default(),
     };
     let mut keys = false;
     for line in text.lines().map(str::trim) {
@@ -553,7 +690,24 @@ fn from_text(text: &str) -> SavedConfig {
                 "sensitivity" => cfg.sensitivity = value.parse().unwrap_or(cfg.sensitivity),
                 "invert_mouse" => cfg.invert = value.parse().unwrap_or(cfg.invert),
                 "volume" => cfg.volume = value.parse().unwrap_or(cfg.volume),
+                "aim_down_sights_mode" if value.eq_ignore_ascii_case("toggle") => {
+                    cfg.aim.mode = AimMode::Toggle
+                }
+                "aim_down_sights_mode" if value.eq_ignore_ascii_case("hold") => {
+                    cfg.aim.mode = AimMode::Hold
+                }
                 _ => {}
+            }
+            continue;
+        }
+        if name == "aim_down_sights" {
+            let mut parts = value.split(',').map(str::trim);
+            if let Some(primary) = parts.next().and_then(AimInput::parse) {
+                cfg.aim.primary = primary;
+                cfg.aim.alt = parts
+                    .next()
+                    .and_then(AimInput::parse)
+                    .filter(|alt| *alt != primary);
             }
             continue;
         }
@@ -593,6 +747,7 @@ fn load_saved() -> SavedConfig {
             invert: false,
             volume: 1.0,
             bindings: Default::default(),
+            aim: AimBinding::default(),
         };
     };
     match std::fs::read(&path) {
@@ -602,6 +757,7 @@ fn load_saved() -> SavedConfig {
                 invert: false,
                 volume: 1.0,
                 bindings: Default::default(),
+                aim: AimBinding::default(),
             })
         }
         Err(_) => SavedConfig {
@@ -609,6 +765,7 @@ fn load_saved() -> SavedConfig {
             invert: false,
             volume: 1.0,
             bindings: Default::default(),
+            aim: AimBinding::default(),
         },
     }
 }
@@ -646,7 +803,13 @@ fn bindings_from_saved(cfg: &SavedConfig) -> Vec<Binding> {
     out
 }
 
-fn saved_from(sensitivity: f32, invert: bool, volume: f32, bindings: &[Binding]) -> SavedConfig {
+fn saved_from(
+    sensitivity: f32,
+    invert: bool,
+    volume: f32,
+    bindings: &[Binding],
+    aim: AimBinding,
+) -> SavedConfig {
     let mut map = std::collections::BTreeMap::new();
     for (i, action) in ACTIONS.iter().enumerate() {
         map.insert(
@@ -662,6 +825,7 @@ fn saved_from(sensitivity: f32, invert: bool, volume: f32, bindings: &[Binding])
         invert,
         volume,
         bindings: map,
+        aim,
     }
 }
 
@@ -677,15 +841,17 @@ pub(super) struct Settings {
     volume: f32,
     // Active (persisted) state.
     bindings: Vec<Binding>,
+    aim: AimBinding,
     // Draft (uncommitted) state — mirrors active until the user edits.
     draft_sensitivity: f32,
     draft_invert: bool,
     draft_volume: f32,
     draft_bindings: Vec<Binding>,
+    draft_aim: AimBinding,
     // UI state.
     category: Category,
-    selected: usize, // index in ACTIONS of the row the details panel describes
-    capturing: Option<(usize, Slot)>,
+    selected: Target,
+    capturing: Option<(Target, Slot)>,
     status: String,
     status_at: f32, // seconds since start when status was set
     elapsed: f32,
@@ -705,8 +871,10 @@ impl Default for Settings {
             draft_volume: saved.volume.clamp(0., 1.),
             draft_bindings: bindings.clone(),
             bindings,
+            aim: saved.aim.validated(),
+            draft_aim: saved.aim.validated(),
             category: Category::Movement,
-            selected: 0,
+            selected: Target::Key(0),
             capturing: None,
             status: String::new(),
             status_at: -10.,
@@ -717,10 +885,21 @@ impl Default for Settings {
 
 impl Settings {
     pub(super) fn bound(&self, key: KeyCode) -> bool {
-        self.bindings
-            .iter()
-            .any(|b| b.primary == key || b.alt == Some(key))
+        self.aim.inputs().any(|input| input == AimInput::Key(key))
+            || self
+                .bindings
+                .iter()
+                .any(|b| b.primary == key || b.alt == Some(key))
     }
+    pub fn update_aim(
+        &self,
+        aim: &mut AimState,
+        keys: &ButtonInput<KeyCode>,
+        mouse: &ButtonInput<MouseButton>,
+    ) {
+        aim.update(self.aim, keys, mouse);
+    }
+
     fn index_of(&self, default_key: KeyCode) -> Option<usize> {
         ACTIONS
             .iter()
@@ -769,11 +948,13 @@ impl Settings {
         self.invert = self.draft_invert;
         self.volume = self.draft_volume;
         self.bindings = self.draft_bindings.clone();
+        self.aim = self.draft_aim;
         match save_config(&saved_from(
             self.sensitivity,
             self.invert,
             self.volume,
             &self.bindings,
+            self.aim,
         )) {
             Ok(()) => self.set_status("Saved."),
             Err(err) => self.set_status(format!("Save failed: {err}")),
@@ -785,12 +966,14 @@ impl Settings {
         self.draft_invert = self.invert;
         self.draft_volume = self.volume;
         self.draft_bindings = self.bindings.clone();
+        self.draft_aim = self.aim;
         self.capturing = None;
         self.status.clear();
     }
 
     fn restore_defaults(&mut self) {
         self.draft_bindings = default_bindings();
+        self.draft_aim = AimBinding::default();
         self.draft_sensitivity = 1.0;
         self.draft_invert = false;
         self.draft_volume = 1.0;
@@ -803,6 +986,7 @@ impl Settings {
             || self.draft_invert != self.invert
             || self.draft_volume != self.volume
             || self.draft_bindings != self.bindings
+            || self.draft_aim != self.aim
     }
 
     /// Assign `new_key` into (`index`, `slot`) in the draft. Collisions with
@@ -817,6 +1001,13 @@ impl Settings {
                 "{} is reserved. Choose another key.",
                 key_label(new_key)
             ));
+        }
+        if self
+            .draft_aim
+            .inputs()
+            .any(|input| input == AimInput::Key(new_key))
+        {
+            return Err("Already bound to Aim down sights.".into());
         }
         let previous = match slot {
             Slot::Primary => Some(self.draft_bindings[index].primary),
@@ -854,6 +1045,37 @@ impl Settings {
         match slot {
             Slot::Primary => self.draft_bindings[index].primary = new_key,
             Slot::Alt => self.draft_bindings[index].alt = Some(new_key),
+        }
+        Ok(())
+    }
+
+    fn assign_aim(&mut self, slot: Slot, input: AimInput) -> Result<(), String> {
+        if let AimInput::Key(key) = input {
+            if reserved(key) {
+                return Err(format!(
+                    "{} is reserved. Choose another key.",
+                    key_label(key)
+                ));
+            }
+            if let Some(i) = self
+                .draft_bindings
+                .iter()
+                .position(|b| b.primary == key || b.alt == Some(key))
+            {
+                return Err(format!("Already bound to “{}”.", ACTIONS[i].name));
+            }
+        }
+        match slot {
+            Slot::Primary => {
+                self.draft_aim.primary = input;
+                if self.draft_aim.alt == Some(input) {
+                    self.draft_aim.alt = None;
+                }
+            }
+            Slot::Alt if self.draft_aim.primary == input => {
+                return Err("Already the primary aim binding.".into());
+            }
+            Slot::Alt => self.draft_aim.alt = Some(input),
         }
         Ok(())
     }
@@ -901,6 +1123,30 @@ mod pal {
 // UI markers
 // ---------------------------------------------------------------------------
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Target {
+    Key(usize),
+    Aim,
+}
+
+impl Target {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Key(i) => ACTIONS[i].name,
+            Self::Aim => "Aim down sights",
+        }
+    }
+
+    fn detail(self) -> &'static str {
+        match self {
+            Self::Key(i) => ACTIONS[i].detail,
+            Self::Aim => {
+                "Aim with a keyboard key or mouse button. Click Hold or Toggle to change mode. Right-click the alternate binding to clear it."
+            }
+        }
+    }
+}
+
 #[derive(Component)]
 pub(super) struct Root;
 #[derive(Component)]
@@ -910,17 +1156,17 @@ struct CategoryTabLabel(Category);
 #[derive(Component)]
 struct CategoryGroup(Category);
 #[derive(Component)]
-struct RowButton(usize);
+struct RowButton(Target);
 #[derive(Component)]
-struct RowLabel(usize); // text next to selection chevron
+struct RowLabel(Target); // text next to selection chevron
 #[derive(Component)]
 struct SlotButton {
-    index: usize,
+    target: Target,
     slot: Slot,
 }
 #[derive(Component)]
 struct SlotLabel {
-    index: usize,
+    target: Target,
     slot: Slot,
 }
 #[derive(Component)]
@@ -961,6 +1207,12 @@ struct ApplyBtn;
 struct StatusLabel;
 #[derive(Component)]
 struct CaptureBanner;
+#[derive(Component)]
+struct CaptureHint;
+#[derive(Component)]
+struct AimModeButton;
+#[derive(Component)]
+struct AimModeLabel;
 
 // ---------------------------------------------------------------------------
 // Small helpers for building styled nodes
@@ -1165,7 +1417,7 @@ fn build_middle(body: &mut ChildSpawnerCommands) {
                 ..default()
             })
             .with_children(|c| {
-                c.spawn(text_small("MOVEMENT", pal::TEXT_FAINT, 11.));
+                c.spawn(text_small("ACTION", pal::TEXT_FAINT, 11.));
             });
             head.spawn(Node {
                 width: px(84),
@@ -1199,6 +1451,9 @@ fn build_middle(body: &mut ChildSpawnerCommands) {
                 },
             ))
             .with_children(|group| {
+                if cat == Category::Weapons {
+                    build_action_row(group, Target::Aim, 0);
+                }
                 for (row_pos, i) in ACTIONS
                     .iter()
                     .enumerate()
@@ -1206,7 +1461,7 @@ fn build_middle(body: &mut ChildSpawnerCommands) {
                     .map(|(i, _)| i)
                     .enumerate()
                 {
-                    build_action_row(group, i, row_pos);
+                    build_action_row(group, Target::Key(i), row_pos);
                 }
             });
         }
@@ -1234,25 +1489,20 @@ fn build_middle(body: &mut ChildSpawnerCommands) {
             BackgroundColor(pal::ROW_SELECTED),
         ))
         .with_children(|c| {
-            c.spawn(text_small(
-                "Press a key to assign. Esc to cancel. Right-click an alt slot to clear it.",
-                pal::AMBER,
-                12.,
-            ));
+            c.spawn((CaptureHint, text_small("", pal::AMBER, 12.)));
         });
     });
 }
 
-fn build_action_row(group: &mut ChildSpawnerCommands, index: usize, row_pos: usize) {
+fn build_action_row(group: &mut ChildSpawnerCommands, target: Target, row_pos: usize) {
     let bg = if row_pos % 2 == 0 {
         pal::ROW
     } else {
         pal::ROW_ALT
     };
-    let action = &ACTIONS[index];
     group
         .spawn((
-            RowButton(index),
+            RowButton(target),
             Button,
             Node {
                 padding: UiRect::axes(px(8), px(7)),
@@ -1264,8 +1514,8 @@ fn build_action_row(group: &mut ChildSpawnerCommands, index: usize, row_pos: usi
         ))
         .with_children(|row| {
             row.spawn((
-                RowLabel(index),
-                Text::new(action.name),
+                RowLabel(target),
+                Text::new(target.name()),
                 TextFont {
                     font_size: 13.,
                     ..default()
@@ -1276,14 +1526,29 @@ fn build_action_row(group: &mut ChildSpawnerCommands, index: usize, row_pos: usi
                     ..default()
                 },
             ));
-            spawn_slot(row, index, Slot::Primary);
-            spawn_slot(row, index, Slot::Alt);
+            if target == Target::Aim {
+                row.spawn((
+                    AimModeButton,
+                    Button,
+                    Node {
+                        width: px(62),
+                        height: px(28),
+                        justify_content: JustifyContent::Center,
+                        align_items: AlignItems::Center,
+                        ..default()
+                    },
+                    BackgroundColor(pal::KEY_BG),
+                ))
+                .with_child((AimModeLabel, text_small("Hold", pal::TEXT, 12.)));
+            }
+            spawn_slot(row, target, Slot::Primary);
+            spawn_slot(row, target, Slot::Alt);
         });
 }
 
-fn spawn_slot(row: &mut ChildSpawnerCommands, index: usize, slot: Slot) {
+fn spawn_slot(row: &mut ChildSpawnerCommands, target: Target, slot: Slot) {
     row.spawn((
-        SlotButton { index, slot },
+        SlotButton { target, slot },
         Button,
         Node {
             width: px(84),
@@ -1309,7 +1574,7 @@ fn spawn_slot(row: &mut ChildSpawnerCommands, index: usize, slot: Slot) {
             ))
             .with_children(|inner| {
                 inner.spawn((
-                    SlotLabel { index, slot },
+                    SlotLabel { target, slot },
                     Text::new(""),
                     TextFont {
                         font_size: 13.,
@@ -1721,6 +1986,7 @@ type InteractionTuple<'a> = (
     Option<&'a InvertButton>,
     Option<&'a VolumeMinus>,
     Option<&'a VolumePlus>,
+    Option<&'a AimModeButton>,
 );
 
 type TextTuple<'a> = (
@@ -1735,6 +2001,8 @@ type TextTuple<'a> = (
     Option<&'a InvertLabel>,
     Option<&'a StatusLabel>,
     Option<&'a VolumeValue>,
+    Option<&'a AimModeLabel>,
+    Option<&'a CaptureHint>,
 );
 
 type BgTuple<'a> = (
@@ -1799,65 +2067,95 @@ fn menu(
         return;
     }
 
-    // --- 1. Capture: the very next allowed key assigns to the open slot ------
-    if let Some((index, slot)) = s.capturing {
+    // Capture mouse buttons only for ADS, and consume that click so the
+    // same input cannot also activate another settings control.
+    let mut consumed_mouse = false;
+    if let Some((target, slot)) = s.capturing {
         if keys.just_pressed(KeyCode::Escape) {
             s.capturing = None;
             s.set_status("Capture cancelled.");
-        } else if let Some(k) = keys
-            .get_just_pressed()
-            .copied()
-            .find(|k| !reserved(*k) && allowed_keys().contains(k))
-        {
-            match s.assign(index, slot, k) {
-                Ok(()) => {
-                    s.capturing = None;
-                    if s.status.is_empty() {
-                        s.set_status(format!("Bound to {}.", key_label(k)));
-                    }
+        } else {
+            let key = keys
+                .get_just_pressed()
+                .copied()
+                .find(|k| !reserved(*k) && allowed_keys().contains(k));
+            let input = key.map(AimInput::Key).or_else(|| {
+                if target == Target::Aim {
+                    mouse
+                        .get_just_pressed()
+                        .copied()
+                        .next()
+                        .map(AimInput::Mouse)
+                } else {
+                    None
                 }
-                Err(err) => {
-                    s.capturing = None;
-                    s.set_status(err);
+            });
+            if let Some(input) = input {
+                consumed_mouse = matches!(input, AimInput::Mouse(_));
+                let result = match (target, input) {
+                    (Target::Aim, input) => s.assign_aim(slot, input),
+                    (Target::Key(index), AimInput::Key(key)) => s.assign(index, slot, key),
+                    _ => unreachable!(),
+                };
+                s.capturing = None;
+                match result {
+                    Ok(()) if s.status.is_empty() => {
+                        s.set_status(format!("Bound to {}.", input.label()))
+                    }
+                    Ok(()) => {}
+                    Err(err) => s.set_status(err),
                 }
             }
         }
     } else if keys.just_pressed(KeyCode::Escape) {
-        // Escape without active capture closes without saving.
         s.cancel();
         s.open = false;
         return;
     } else if keys.just_pressed(KeyCode::Tab) {
-        // Quick cycle between categories.
         let i = Category::ALL.iter().position(|c| *c == s.category).unwrap();
         let next = Category::ALL[(i + 1) % Category::ALL.len()];
         s.category = next;
         let first = s.category_actions(next).next();
         if let Some(first) = first {
-            s.selected = first;
+            s.selected = Target::Key(first);
         }
     }
 
     // --- 2. Interaction dispatch (left-click / hover) ------------------------
-    let right_just_pressed = mouse.just_pressed(MouseButton::Right);
-    let mut next_capture: Option<(usize, Slot)> = s.capturing;
+    let right_just_pressed = !consumed_mouse && mouse.just_pressed(MouseButton::Right);
+    let mut next_capture: Option<(Target, Slot)> = s.capturing;
     let mut requested_category: Option<Category> = None;
-    let mut requested_select: Option<usize> = None;
+    let mut requested_select: Option<Target> = None;
     let mut action = Action::None;
-    let mut right_click_target: Option<(usize, Slot)> = None;
-    for (interaction, slot, row, tab, def, cancel, apply, dec, inc, invert, quieter, louder) in
-        interactions.iter()
+    let mut right_click_target: Option<(Target, Slot)> = None;
+    for (
+        interaction,
+        slot,
+        row,
+        tab,
+        def,
+        cancel,
+        apply,
+        dec,
+        inc,
+        invert,
+        quieter,
+        louder,
+        aim_mode,
+    ) in interactions.iter()
     {
-        let pressed = *interaction == Interaction::Pressed && mouse.just_pressed(MouseButton::Left);
+        let pressed = !consumed_mouse
+            && *interaction == Interaction::Pressed
+            && mouse.just_pressed(MouseButton::Left);
         let hovered_or_pressed =
             *interaction == Interaction::Hovered || *interaction == Interaction::Pressed;
         if let Some(sb) = slot {
             if hovered_or_pressed && right_just_pressed {
-                right_click_target = Some((sb.index, sb.slot));
+                right_click_target = Some((sb.target, sb.slot));
             }
-            if pressed && next_capture != Some((sb.index, sb.slot)) {
-                next_capture = Some((sb.index, sb.slot));
-                requested_select = Some(sb.index);
+            if pressed && next_capture != Some((sb.target, sb.slot)) {
+                next_capture = Some((sb.target, sb.slot));
+                requested_select = Some(sb.target);
             }
         }
         if let Some(RowButton(i)) = row {
@@ -1894,6 +2192,10 @@ fn menu(
         if louder.is_some() && pressed {
             action = Action::Volume(VOLUME_STEP);
         }
+        if aim_mode.is_some() && pressed {
+            requested_select = Some(Target::Aim);
+            action = Action::ToggleAimMode;
+        }
     }
 
     s.capturing = next_capture;
@@ -1902,7 +2204,7 @@ fn menu(
             s.category = cat;
             let first = s.category_actions(cat).next();
             if let Some(first) = first {
-                s.selected = first;
+                s.selected = Target::Key(first);
             }
             s.capturing = None;
         }
@@ -1910,10 +2212,14 @@ fn menu(
     if let Some(i) = requested_select {
         s.selected = i;
     }
-    if let Some((i, slot)) = right_click_target {
-        match slot {
-            Slot::Alt => s.clear_alt(i),
-            Slot::Primary => s.set_status("Primary cannot be empty."),
+    if let Some((target, slot)) = right_click_target {
+        match (target, slot) {
+            (Target::Key(i), Slot::Alt) => s.clear_alt(i),
+            (Target::Aim, Slot::Alt) => {
+                s.draft_aim.alt = None;
+                s.set_status("Alternate cleared.");
+            }
+            (_, Slot::Primary) => s.set_status("Primary cannot be empty."),
         }
     }
 
@@ -1926,8 +2232,20 @@ fn menu(
     }
 
     // --- 3. Mirror state into text labels -----------------------------------
-    let primary_for_selected = s.draft_bindings[s.selected].primary;
-    let selected_action = &ACTIONS[s.selected];
+    let selected_action = s.selected;
+    let label = |target, slot| match (target, slot) {
+        (Target::Aim, Slot::Primary) => s.draft_aim.primary.label(),
+        (Target::Aim, Slot::Alt) => s
+            .draft_aim
+            .alt
+            .map(AimInput::label)
+            .unwrap_or_else(|| "+".into()),
+        (Target::Key(i), Slot::Primary) => key_label(s.draft_bindings[i].primary),
+        (Target::Key(i), Slot::Alt) => s.draft_bindings[i]
+            .alt
+            .map(key_label)
+            .unwrap_or_else(|| "+".into()),
+    };
     for (
         mut text,
         slot_label,
@@ -1940,29 +2258,27 @@ fn menu(
         invert_lbl,
         status,
         volume,
+        aim_mode,
+        capture_hint,
     ) in texts.iter_mut()
     {
-        if let Some(SlotLabel { index, slot }) = slot_label {
-            let b = &s.draft_bindings[*index];
-            text.0 = match slot {
-                Slot::Primary => key_label(b.primary),
-                Slot::Alt => b.alt.map(key_label).unwrap_or_else(|| "+".into()),
-            };
+        if let Some(SlotLabel { target, slot }) = slot_label {
+            text.0 = label(*target, *slot);
         }
-        if let Some(RowLabel(i)) = row_label {
-            text.0 = ACTIONS[*i].name.into();
+        if let Some(RowLabel(target)) = row_label {
+            text.0 = target.name().into();
         }
         if let Some(CategoryTabLabel(_)) = tab_label {
             // handled via color below
         }
         if title.is_some() {
-            text.0 = selected_action.name.into();
+            text.0 = selected_action.name().into();
         }
         if desc.is_some() {
-            text.0 = selected_action.detail.into();
+            text.0 = selected_action.detail().into();
         }
         if chip.is_some() {
-            text.0 = key_label(primary_for_selected);
+            text.0 = label(selected_action, Slot::Primary);
         }
         if sens_val.is_some() {
             text.0 = format!("{:.2}", s.draft_sensitivity);
@@ -1976,6 +2292,17 @@ fn menu(
         if volume.is_some() {
             text.0 = volume_label(s.draft_volume);
         }
+        if aim_mode.is_some() {
+            text.0 = format!("{:?}", s.draft_aim.mode);
+        }
+        if capture_hint.is_some() {
+            text.0 = if matches!(s.capturing, Some((Target::Aim, _))) {
+                "Press a key or mouse button to assign. Esc to cancel."
+            } else {
+                "Press a key to assign. Esc to cancel. Right-click an alt slot to clear it."
+            }
+            .into();
+        }
     }
 
     let selected_idx = s.selected;
@@ -1983,13 +2310,13 @@ fn menu(
 
     // Marker-driven BackgroundColor updates.
     let capturing = s.capturing;
-    let hovered_by = |ix: usize, sl: Slot| -> bool {
+    let hovered_by = |ix: Target, sl: Slot| -> bool {
         interactions.iter().any(|(i, s, ..)| {
-            s.is_some_and(|b| b.index == ix && b.slot == sl)
+            s.is_some_and(|b| b.target == ix && b.slot == sl)
                 && (*i == Interaction::Hovered || *i == Interaction::Pressed)
         })
     };
-    let row_hovered = |ix: usize| -> bool {
+    let row_hovered = |ix: Target| -> bool {
         interactions.iter().any(|(i, _, r, ..)| {
             r.is_some_and(|RowButton(j)| *j == ix)
                 && (*i == Interaction::Hovered || *i == Interaction::Pressed)
@@ -2002,12 +2329,12 @@ fn menu(
         })
     };
     for (mut bg, slot, row, tab, apply) in bgs.iter_mut() {
-        if let Some(SlotButton { index, slot: sl }) = slot {
+        if let Some(SlotButton { target, slot: sl }) = slot {
             // The outer border (parent) is this entity; colour it to indicate
             // capture or hover.
-            let col = if capturing == Some((*index, *sl)) {
+            let col = if capturing == Some((*target, *sl)) {
                 pal::AMBER
-            } else if hovered_by(*index, *sl) {
+            } else if hovered_by(*target, *sl) {
                 pal::AMBER_SOFT
             } else {
                 pal::KEY_BORDER
@@ -2019,7 +2346,8 @@ fn menu(
                 pal::ROW_SELECTED
             } else if row_hovered(*i) {
                 pal::ROW_HOVER
-            } else if *i % 2 == 0 {
+            } else if matches!(i, Target::Aim) || matches!(i, Target::Key(index) if index % 2 == 0)
+            {
                 pal::ROW
             } else {
                 pal::ROW_ALT
@@ -2045,7 +2373,7 @@ fn menu(
 
     // Node-driven mutations (slider fill width, peek diagram visibility).
     let fill_frac = (s.draft_sensitivity.clamp(0.1, 4.0) / 4.0) * 100.0;
-    let peek_visible = matches!(selected_action.name, "Peek left" | "Peek right");
+    let peek_visible = matches!(selected_action.name(), "Peek left" | "Peek right");
     for (mut node, _root, _group, _banner, fill, peek, volume_fill) in nodes.iter_mut() {
         if fill.is_some() {
             node.width = percent(fill_frac);
@@ -2070,6 +2398,7 @@ enum Action {
     Apply,
     Sensitivity(f32),
     ToggleInvert,
+    ToggleAimMode,
     Volume(f32),
 }
 
@@ -2101,6 +2430,12 @@ fn static_dispatch(s: &mut Settings, action: Action) {
         Action::ToggleInvert => {
             s.draft_invert = !s.draft_invert;
         }
+        Action::ToggleAimMode => {
+            s.draft_aim.mode = match s.draft_aim.mode {
+                AimMode::Hold => AimMode::Toggle,
+                AimMode::Toggle => AimMode::Hold,
+            };
+        }
         Action::Volume(delta) => {
             // Whole steps, so repeated presses land exactly on 0% and 100%.
             let steps = ((s.draft_volume + delta) / VOLUME_STEP).round();
@@ -2121,6 +2456,7 @@ impl Settings {
             invert: false,
             volume: 1.0,
             bindings: Default::default(),
+            aim: AimBinding::default(),
         };
         let bindings = bindings_from_saved(&saved);
         Self {
@@ -2133,8 +2469,10 @@ impl Settings {
             draft_volume: 1.0,
             draft_bindings: bindings.clone(),
             bindings,
+            aim: saved.aim.validated(),
+            draft_aim: saved.aim.validated(),
             category: Category::Movement,
-            selected: 0,
+            selected: Target::Key(0),
             capturing: None,
             status: String::new(),
             status_at: -10.,
@@ -2152,12 +2490,184 @@ mod tests {
     }
 
     #[test]
+    fn aim_settings_round_trip_and_default_right_mouse_hold() {
+        let old = serde_json::from_str::<SavedConfig>(r#"{"sensitivity":1.25}"#).unwrap();
+        assert_eq!(old.aim, AimBinding::default());
+        assert_eq!(
+            from_text("[keys]\nmove_forward = W").aim,
+            AimBinding::default()
+        );
+        let mut settings = Settings::fresh();
+        settings
+            .assign_aim(Slot::Primary, AimInput::Key(KeyCode::KeyJ))
+            .unwrap();
+        settings
+            .assign_aim(Slot::Alt, AimInput::Mouse(MouseButton::Right))
+            .unwrap();
+        static_dispatch(&mut settings, Action::ToggleAimMode);
+        assert!(settings.draft_changed());
+        let saved = saved_from(1., false, 1., &settings.draft_bindings, settings.draft_aim);
+        let text = to_text(&saved);
+        assert!(text.contains("aim_down_sights = J, MouseRight"));
+        assert!(text.contains("aim_down_sights_mode = Toggle"));
+        assert_eq!(from_text(&text).aim, settings.draft_aim);
+        let json = serde_json::to_string(&saved).unwrap();
+        assert_eq!(
+            serde_json::from_str::<SavedConfig>(&json).unwrap().aim,
+            settings.draft_aim
+        );
+        settings.cancel();
+        assert_eq!(settings.draft_aim, AimBinding::default());
+        settings
+            .assign_aim(Slot::Primary, AimInput::Mouse(MouseButton::Middle))
+            .unwrap();
+        settings.restore_defaults();
+        assert_eq!(settings.draft_aim, AimBinding::default());
+    }
+
+    #[test]
+    fn keyboard_only_ads_replaces_right_click_and_toggle_survives_release() {
+        let mut settings = Settings::fresh();
+        let mut aim = AimState::default();
+        let mut keys = ButtonInput::<KeyCode>::default();
+        let mut mouse = ButtonInput::<MouseButton>::default();
+        mouse.press(MouseButton::Right);
+        settings.update_aim(&mut aim, &keys, &mouse);
+        assert!(aim.active);
+        mouse.release(MouseButton::Right);
+        settings.update_aim(&mut aim, &keys, &mouse);
+        assert!(!aim.active);
+        settings
+            .assign_aim(Slot::Primary, AimInput::Key(KeyCode::KeyJ))
+            .unwrap();
+        settings.aim = settings.draft_aim;
+        mouse.press(MouseButton::Right);
+        settings.update_aim(&mut aim, &keys, &mouse);
+        assert!(!aim.active, "right-click was replaced");
+        keys.press(KeyCode::KeyJ);
+        settings.update_aim(&mut aim, &keys, &mouse);
+        assert!(aim.active);
+        keys.release(KeyCode::KeyJ);
+        settings.update_aim(&mut aim, &keys, &mouse);
+        assert!(!aim.active);
+        settings.aim.mode = AimMode::Toggle;
+        keys.press(KeyCode::KeyJ);
+        settings.update_aim(&mut aim, &keys, &mouse);
+        assert!(aim.active);
+        keys.clear_just_pressed(KeyCode::KeyJ);
+        settings.update_aim(&mut aim, &keys, &mouse);
+        assert!(aim.active);
+        keys.release(KeyCode::KeyJ);
+        settings.update_aim(&mut aim, &keys, &mouse);
+        assert!(aim.active);
+        keys.press(KeyCode::KeyJ);
+        settings.update_aim(&mut aim, &keys, &mouse);
+        assert!(!aim.active);
+    }
+
+    #[test]
+    fn suppressed_aim_inputs_must_be_released_before_gameplay_resumes() {
+        let mut settings = Settings::fresh();
+        settings.aim.primary = AimInput::Key(KeyCode::KeyJ);
+        settings.aim.alt = Some(AimInput::Mouse(MouseButton::Right));
+        let mut keys = ButtonInput::<KeyCode>::default();
+        let mut mouse = ButtonInput::<MouseButton>::default();
+        for mode in [AimMode::Hold, AimMode::Toggle] {
+            settings.aim.mode = mode;
+            let mut aim = AimState::default();
+            keys.press(KeyCode::KeyJ);
+            aim.block(); // chat, feedback, menus, or loss of focus
+            settings.update_aim(&mut aim, &keys, &mouse);
+            assert!(!aim.active);
+            keys.release(KeyCode::KeyJ);
+            settings.update_aim(&mut aim, &keys, &mouse);
+            mouse.press(MouseButton::Right);
+            settings.update_aim(&mut aim, &keys, &mouse);
+            assert!(aim.active);
+            aim.block();
+            assert!(!aim.active);
+            mouse.release(MouseButton::Right);
+        }
+    }
+
+    #[test]
+    fn aim_row_captures_keyboard_and_mouse_and_clears_the_alternate() {
+        let mut settings = Settings::fresh();
+        settings.open = true;
+        settings.category = Category::Weapons;
+        let mut app = App::new();
+        app.insert_resource(settings)
+            .insert_resource(Time::<Real>::default())
+            .insert_resource(ButtonInput::<KeyCode>::default())
+            .insert_resource(ButtonInput::<MouseButton>::default())
+            .add_systems(Startup, setup)
+            .add_systems(Update, menu);
+        app.update();
+        let (primary, alt) = {
+            let world = app.world_mut();
+            let mut query = world.query::<(Entity, &SlotButton)>();
+            let mut slots = query.iter(world).filter(|(_, s)| s.target == Target::Aim);
+            let find = |slot: Slot, entries: &[(Entity, Slot)]| {
+                entries.iter().find(|(_, s)| *s == slot).unwrap().0
+            };
+            let entries = slots.by_ref().map(|(e, s)| (e, s.slot)).collect::<Vec<_>>();
+            (find(Slot::Primary, &entries), find(Slot::Alt, &entries))
+        };
+        let click = |app: &mut App, entity: Entity, button: MouseButton| {
+            let world = app.world_mut();
+            world.entity_mut(entity).insert(Interaction::Pressed);
+            let mut mouse = world.resource_mut::<ButtonInput<MouseButton>>();
+            mouse.press(button);
+            app.update();
+            let world = app.world_mut();
+            world.entity_mut(entity).insert(Interaction::None);
+            let mut mouse = world.resource_mut::<ButtonInput<MouseButton>>();
+            mouse.release(button);
+            mouse.clear();
+        };
+        click(&mut app, primary, MouseButton::Left);
+        assert_eq!(
+            app.world().resource::<Settings>().capturing,
+            Some((Target::Aim, Slot::Primary))
+        );
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::KeyJ);
+        app.update();
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .clear();
+        assert_eq!(
+            app.world().resource::<Settings>().draft_aim.primary,
+            AimInput::Key(KeyCode::KeyJ)
+        );
+        click(&mut app, alt, MouseButton::Left);
+        click(&mut app, alt, MouseButton::Right);
+        assert_eq!(
+            app.world().resource::<Settings>().draft_aim.alt,
+            Some(AimInput::Mouse(MouseButton::Right))
+        );
+        click(&mut app, alt, MouseButton::Right);
+        assert_eq!(app.world().resource::<Settings>().draft_aim.alt, None);
+        let mode = app
+            .world_mut()
+            .query_filtered::<Entity, With<AimModeButton>>()
+            .single(app.world())
+            .unwrap();
+        click(&mut app, mode, MouseButton::Left);
+        assert_eq!(
+            app.world().resource::<Settings>().draft_aim.mode,
+            AimMode::Toggle
+        );
+    }
+
+    #[test]
     fn settings_file_round_trips_with_readable_names() {
         let mut s = Settings::fresh();
         let fwd = s.index_of(KeyCode::KeyW).unwrap();
         s.assign(fwd, Slot::Primary, KeyCode::ArrowUp).unwrap();
         s.assign(fwd, Slot::Alt, KeyCode::Digit8).unwrap();
-        let saved = saved_from(1.25, true, 0.5, &s.draft_bindings);
+        let saved = saved_from(1.25, true, 0.5, &s.draft_bindings, s.draft_aim);
         let text = to_text(&saved);
         assert!(text.contains("\nmove_forward = ArrowUp, 8\n"), "{text}");
         assert!(text.contains("\nmove_backward = S\n"), "{text}");
@@ -2332,7 +2842,7 @@ mod tests {
         let mut bindings = default_bindings();
         bindings[0].primary = KeyCode::ArrowUp;
         bindings[1].primary = KeyCode::ArrowDown;
-        let saved = saved_from(1.75, true, 0.4, &bindings);
+        let saved = saved_from(1.75, true, 0.4, &bindings, AimBinding::default());
         let restored = bindings_from_saved(&saved);
         assert_eq!(restored[0].primary, KeyCode::ArrowUp);
         assert_eq!(restored[1].primary, KeyCode::ArrowDown);

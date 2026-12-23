@@ -124,7 +124,7 @@ struct Controls {
     stance: Stance,
     peek: i8,
     jump: bool,
-    aim: bool,
+    aim: settings::AimState,
     fire: bool,
     held: bool,
     respawn: bool,
@@ -770,6 +770,7 @@ fn input(
 ) {
     use KeyCode::*;
     if c.feedback {
+        c.aim.block();
         keyboard.clear();
         p.jog = false;
         return;
@@ -800,7 +801,7 @@ fn input(
         c.held = false;
         c.jump = false;
         c.reload = false;
-        c.aim = false;
+        c.aim.block();
         c.peek = 0;
         c.movement = Vec2::ZERO;
         p.jog = false;
@@ -808,6 +809,7 @@ fn input(
         return;
     }
     if browser.open || keys.just_pressed(KeyCode::F2) {
+        c.aim.block();
         keyboard.clear();
         return;
     }
@@ -832,7 +834,7 @@ fn input(
         c.held = false;
         c.reload = false;
         c.jump = false;
-        c.aim = false;
+        c.aim.block();
         c.movement = Vec2::ZERO;
         c.peek = 0;
         p.jog = false;
@@ -884,7 +886,7 @@ fn input(
         c.held = false;
         c.reload = false;
         c.jump = false;
-        c.aim = false;
+        c.aim.block();
         c.movement = Vec2::ZERO;
         c.peek = 0;
         p.jog = false;
@@ -944,7 +946,7 @@ fn input(
         c.held = false;
         c.reload = false;
         c.jump = false;
-        c.aim = false;
+        c.aim.block();
         c.movement = Vec2::ZERO;
         c.peek = 0;
 
@@ -952,6 +954,7 @@ fn input(
         return;
     }
     if !c.active {
+        c.aim.block();
         if mouse.just_pressed(MouseButton::Left) {
             c.active = true;
             cursor.visible = false;
@@ -960,6 +963,7 @@ fn input(
         return;
     }
     if p.health.hp == 0 {
+        c.aim.block();
         if mouse.just_pressed(MouseButton::Left) && respawn_wait(c.down_since) == 0 {
             if offline {
                 *p = map.3.spawn(0);
@@ -1010,13 +1014,18 @@ fn input(
     }
     p.jog = prefs.pressed(&keys, ShiftLeft);
     c.peek = prefs.pressed(&keys, KeyE) as i8 - prefs.pressed(&keys, KeyQ) as i8;
-    c.aim = mouse.pressed(MouseButton::Right);
-    let aim_fov_scale = if c.aim {
+    prefs.update_aim(&mut c.aim, &keys, &mouse);
+    let aim_fov_scale = if c.aim.active {
         ((1.05 - p.rifle.specs().ads_zoom) / (1.05 - 0.51)).clamp(0.28, 1.15)
     } else {
         1.0
     };
-    let scale = prefs.sensitivity * if c.aim { 0.0007 * aim_fov_scale } else { 0.002 };
+    let scale = prefs.sensitivity
+        * if c.aim.active {
+            0.0007 * aim_fov_scale
+        } else {
+            0.002
+        };
     p.yaw -= motion.delta.x * scale;
     p.pitch =
         (p.pitch - motion.delta.y * scale * if prefs.invert { -1. } else { 1. }).clamp(-1.47, 1.47);
@@ -1049,7 +1058,7 @@ fn input(
     {
         c.switch = Some(slot);
         c.held = false;
-        c.aim = false;
+        c.aim.active = false;
     }
     if picker {
         let picked = if keys.just_pressed(Digit1) {
@@ -1242,7 +1251,7 @@ fn simulate(
         duck: c.stance == Stance::Crouched,
         prone: c.stance == Stance::Prone,
         jog: p.jog,
-        aim: c.aim,
+        aim: c.aim.active,
         fire: c.fire || c.held,
         reload: c.reload,
         calibration: p.calibration,
@@ -1415,7 +1424,7 @@ fn simulate(
     }
     if p.health.hp == 0 {
         c.held = false;
-        c.aim = false;
+        c.aim.block();
         if was_alive {
             c.sounds.clear();
         }
