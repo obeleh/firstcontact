@@ -266,7 +266,10 @@ mod tests {
             .iter()
             .filter(|(name, _)| matches!(*name, "fir" | "pine" | "birch"))
             .count();
-        assert!(tree_count > 0, "Embassy must contain trees for wind sway & creak");
+        assert!(
+            tree_count > 0,
+            "Embassy must contain trees for wind sway & creak"
+        );
         assert!(cue_volume(0.16, 10.) > cue_volume(0.16, 30.));
         assert_eq!(cue_volume(0.16, 50.), 0.);
     }
