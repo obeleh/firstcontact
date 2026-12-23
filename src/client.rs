@@ -8,6 +8,8 @@ mod foliage;
 mod ammo_hud;
 #[path = "hud_style.rs"]
 mod hud_style;
+#[path = "console.rs"]
+mod console;
 #[path = "kill_feed.rs"]
 mod kill_feed;
 #[path = "minimap.rs"]
@@ -79,6 +81,8 @@ impl Stance {
 struct Controls {
     feedback: bool,
     draft: Option<String>,
+    /// The console's input line while it is open.
+    console: Option<String>,
     throttle: net::chat::Throttle,
     waiting: bool,
     view: crate::playback::View,
@@ -401,8 +405,8 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
         app.insert_resource(link);
     }
     app.insert_resource(browser::Browser::new(lobby, latency))
-        .add_systems(Startup, (chat_label, browser::setup))
-        .add_systems(Update, (chat_display, kill_feed::update));
+        .add_systems(Startup, (chat_label, browser::setup, console::setup))
+        .add_systems(Update, (chat_display, kill_feed::update, console::update));
     app.insert_resource(ClearColor(scene::color(0xc3ced0)))
         .insert_resource(bevy::light::DirectionalLightShadowMap {
             size: scene::SHADOW_MAP_SIZE,
@@ -664,11 +668,21 @@ fn input(
         p.jog = false;
         return;
     }
-    if !prefs.open && !browser.open && c.draft.is_none() && window.focused && keys.just_pressed(F3)
+    if !prefs.open
+        && !browser.open
+        && c.draft.is_none()
+        && c.console.is_none()
+        && window.focused
+        && keys.just_pressed(F3)
     {
         detail.cycle();
     }
-    if !browser.open && c.draft.is_none() && window.focused && keys.just_pressed(F1) {
+    if !browser.open
+        && c.draft.is_none()
+        && c.console.is_none()
+        && window.focused
+        && keys.just_pressed(F1)
+    {
         prefs.open = true;
     }
     // Consume the closing click as well as clicks used to edit bindings.
@@ -702,6 +716,53 @@ fn input(
     }
     if !window.focused || p.health.hp == 0 {
         c.draft = None;
+    }
+    let toggle = keys.just_pressed(Backquote) && c.draft.is_none();
+    if let Some(session) = link.as_mut()
+        && window.focused
+        && (c.console.is_some() || toggle)
+    {
+        c.fire = false;
+        c.held = false;
+        c.reload = false;
+        c.jump = false;
+        c.aim = false;
+        c.movement = Vec2::ZERO;
+        c.peek = 0;
+        p.jog = false;
+        match c.console.take() {
+            None => c.console = Some(String::new()),
+            Some(_) if toggle || keys.just_pressed(Escape) => {}
+            Some(mut line) => {
+                for event in keyboard.read().filter(|e| e.state.is_pressed()) {
+                    if event.key_code == Backspace {
+                        line.pop();
+                    } else if event.key_code != Enter
+                        && let Some(text) = &event.text
+                    {
+                        let room = net::chat::LIMIT.saturating_sub(line.chars().count() + 1);
+                        line.extend(
+                            text.chars()
+                                .filter(|ch| *ch != '`' && net::chat::printable(*ch))
+                                .take(room),
+                        );
+                    }
+                }
+                if keys.just_pressed(Enter) && !line.trim().is_empty() {
+                    let order = console::command(&line);
+                    session.echo(&format!("] {order}"));
+                    if c.throttle.accept(&order, std::time::Instant::now()) {
+                        session.say(order);
+                        line.clear();
+                    } else {
+                        session.echo("Wait a second and retry.");
+                    }
+                }
+                c.console = Some(line);
+            }
+        }
+        keyboard.clear();
+        return;
     }
     if let Some(session) = link.as_mut()
         && c.active

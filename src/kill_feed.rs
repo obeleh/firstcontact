@@ -93,6 +93,7 @@ pub fn labels(cause: &Cause) -> (&str, Vec<&'static str>) {
         Cause::Grenade => ("40MM", vec![]),
         Cause::Fall => ("FALL", vec![]),
         Cause::TeamSwitch => ("SWITCHED TEAM", vec![]),
+        Cause::Suicide => ("SUICIDE", vec![]),
     }
 }
 

@@ -62,6 +62,8 @@ Start an offline preview with `./first-contact --map embassy`. To host the distr
 
 Add `--mode team` to a server, for example `./first-contact --server 0.0.0.0:4762 --map embassy --mode team`. For a local practice match against bots, run `./first-contact --map embassy --bots 2,3 --mode team`. Without the flag the server runs free-for-all Deathmatch.
 
+Press `` ` `` (backquote) to open the console, which also works while you are down. It shows command output and server notices. Type a command with or without the leading `/`. `status` lists every player with their id, team and ping in a table. Admins also see addresses. `kill` ends your own life, which the kill feed shows as SUICIDE. `help` lists the commands.
+
 Players join during a warmup and land on the team with fewer players. Type `/team red`, `/team blue` or `/team auto` in chat to change sides. You cannot leave the other team with fewer players than yours. Bots take the smaller side and change sides to keep the teams within one member of each other. Remote soldiers wear an armband in their team's colour.
 
 When both teams have a member and at least one human has joined, a 15-second countdown starts. The match then clears the scores and places each team on its own half of the map. Each kill scores one point for the killer's team. Friendly fire is on, and a teamkill takes one point away. The first team to 30 wins, or the team with the most points after 10 minutes. A draw is possible. Switching sides during a match counts as a death. Players who join mid-match spawn straight away on their team's half. The result stays on screen for 10 seconds, and then the next warmup starts. A banner at the top shows the team score, the clock and your team, and the Tab scoreboard groups players by team.

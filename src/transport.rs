@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const VERSION: &[u8] = b"FC14";
+const VERSION: &[u8] = b"FC15";
 const MTU: usize = 1200;
 type Token = [u8; 16];
 
@@ -56,6 +56,8 @@ pub(super) enum Reply {
     Notice(String),
     Match(super::Match),
     Kill(super::Kill),
+    /// Command output for the sender's console only.
+    Console(String),
 }
 
 pub(super) struct Route {
@@ -146,10 +148,20 @@ pub(super) struct Channel {
     pub kills: Vec<(Instant, super::Kill)>,
     /// Players who are down and when the client learned of it.
     pub downed: Vec<(u64, Instant)>,
+    /// Console scrollback: command output, echoed commands and notices.
+    pub console: std::collections::VecDeque<String>,
 }
 
 #[cfg(feature = "client")]
 impl Channel {
+    pub fn print(&mut self, text: &str) {
+        for line in text.lines() {
+            if self.console.len() == 200 {
+                self.console.pop_front();
+            }
+            self.console.push_back(line.to_owned());
+        }
+    }
     pub fn open(addr: SocketAddr, latency_ms: u64) -> Self {
         let socket = bind(
             if addr.is_ipv4() {
@@ -232,7 +244,11 @@ impl Channel {
                     self.log.push(sender, text);
                 }
                 (_, false, Reply::NamedChat(name, text)) => self.log.push(name, text),
-                (_, false, Reply::Notice(line)) => self.log.notice(line),
+                (_, false, Reply::Notice(line)) => {
+                    self.print(&line);
+                    self.log.notice(line);
+                }
+                (_, false, Reply::Console(text)) => self.print(&text),
                 (_, false, Reply::Scores(rows)) => {
                     self.downed = rows
                         .iter()

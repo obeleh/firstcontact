@@ -222,6 +222,8 @@ pub enum Cause {
     Grenade,
     Fall,
     TeamSwitch,
+    /// The player typed `/kill`.
+    Suicide,
 }
 
 /// One ended life. A fall, a team switch or a player's own grenade has no killer.
@@ -874,7 +876,7 @@ fn kill(
     (victim, killer): (u64, Option<u64>),
     events: &[Event],
     weapon: impl Fn(u64) -> Option<&'static str>,
-    switched: &[u64],
+    chosen: &[(u64, Cause)],
 ) -> Option<Kill> {
     let lethal = events
         .iter()
@@ -892,8 +894,13 @@ fn kill(
             },
         ),
         (None, Some(k)) => (Some(k), Cause::Grenade),
-        (None, None) if switched.contains(&victim) => (None, Cause::TeamSwitch),
-        (None, None) => (None, Cause::Fall),
+        (None, None) => (
+            None,
+            chosen
+                .iter()
+                .find(|(id, _)| *id == victim)
+                .map_or(Cause::Fall, |(_, cause)| cause.clone()),
+        ),
     };
     Some(Kill {
         killer: killer
@@ -975,6 +982,79 @@ fn bot_name(index: usize) -> String {
         "BOT {}",
         BOT_NAMES[(seed / 10 + index * step) % BOT_NAMES.len()]
     )
+}
+
+const HELP: &str = "\
+Commands (type them here or in chat with a leading /):
+  /status             players with their id, team and ping
+  /kill               end your own life
+  /team red|blue|auto change sides
+Admins only:
+  /map <name>         switch map
+  /match start|restart|end
+  /bot add [skill] | /bot remove [number or name]";
+
+struct StatusRow {
+    id: String,
+    name: String,
+    team: Option<Team>,
+    ping: Option<u16>,
+    /// `None` for bots.
+    address: Option<String>,
+}
+
+/// The `/status` reply: an ASCII table of everyone on the server. Only
+/// admins see addresses.
+fn status_table(rows: &[StatusRow], admin: bool) -> String {
+    let mut header = vec!["ID", "NAME", "TEAM", "PING"];
+    if admin {
+        header.push("ADDRESS");
+    }
+    let cells: Vec<Vec<String>> = rows
+        .iter()
+        .map(|row| {
+            let mut cells = vec![
+                row.id.clone(),
+                row.name.clone(),
+                row.team.map_or("-", Team::name).to_owned(),
+                match (row.ping, &row.address) {
+                    (_, None) => "BOT".into(),
+                    (Some(ms), _) => format!("{ms} ms"),
+                    (None, _) => "-".into(),
+                },
+            ];
+            if admin {
+                cells.push(row.address.clone().unwrap_or_else(|| "-".into()));
+            }
+            cells
+        })
+        .collect();
+    let widths: Vec<usize> = (0..header.len())
+        .map(|i| {
+            cells
+                .iter()
+                .map(|r| r[i].chars().count())
+                .chain([header[i].len()])
+                .max()
+                .unwrap_or(0)
+        })
+        .collect();
+    let rule = widths
+        .iter()
+        .fold("+".to_owned(), |line, w| line + &"-".repeat(w + 2) + "+");
+    let line = |cells: &[String]| {
+        cells
+            .iter()
+            .zip(&widths)
+            .fold("|".to_owned(), |line, (cell, w)| {
+                line + &format!(" {cell:<w$} |")
+            })
+    };
+    let header: Vec<String> = header.into_iter().map(str::to_owned).collect();
+    let mut out = vec![rule.clone(), line(&header), rule.clone()];
+    out.extend(cells.iter().map(|r| line(r)));
+    out.push(rule);
+    out.join("\n")
 }
 
 /// Run an admin's `/bot` command. Each bot keeps the player slot matching its
@@ -1677,7 +1757,8 @@ pub(crate) fn serve_with_art(
         }
         map.move_plate(tick as f32 * DT);
         let mut events = vec![];
-        let mut switched = vec![];
+        // Deaths a player chose: a team switch or `/kill`.
+        let mut chosen = vec![];
         if let Some(socket) = &udp {
             let mut buf = [0; 1201];
             for _ in 0..64 {
@@ -1776,7 +1857,47 @@ pub(crate) fn serve_with_art(
             .collect();
         for (sender, admin, name, text) in orders {
             let mut follow_up = None;
-            let result = if text.split_whitespace().next() == Some("/team") {
+            let first = text.split_whitespace().next();
+            let result = if first == Some("/kill") {
+                match peers.iter_mut().find(|p| p.id == sender) {
+                    Some(p) if p.player.health.hp > 0 => {
+                        p.player.health.hp = 0;
+                        p.killer = None;
+                        chosen.push((p.id, Cause::Suicide));
+                        println!("command {sender} {name} \"/kill\": Ok");
+                        continue;
+                    }
+                    _ => Err("You are already down.".into()),
+                }
+            } else if matches!(first, Some("/status" | "/help")) {
+                let out = if first == Some("/help") {
+                    HELP.to_owned()
+                } else {
+                    let rows: Vec<_> = scores
+                        .iter()
+                        .map(|row: &Score| {
+                            let peer = peers.iter().find(|p| p.id == row.id);
+                            let address = peer.and_then(|p| p.wire.socket.peer_addr().ok());
+                            StatusRow {
+                                id: if peer.is_some() {
+                                    row.id.to_string()
+                                } else {
+                                    format!("B{}", u64::MAX - row.id + 1)
+                                },
+                                name: row.name.clone(),
+                                team: row.team,
+                                ping: row.ping,
+                                address: address.map(|a| a.ip().to_string()),
+                            }
+                        })
+                        .collect();
+                    status_table(&rows, admin)
+                };
+                if let Some(p) = peers.iter_mut().find(|p| p.id == sender) {
+                    let _ = p.wire.send(&transport::Reply::Console(out));
+                }
+                continue;
+            } else if text.split_whitespace().next() == Some("/team") {
                 let mut humans = [0; 2];
                 for team in peers.iter().filter_map(|p| p.team) {
                     humans[team.index()] += 1;
@@ -1792,7 +1913,7 @@ pub(crate) fn serve_with_art(
                             // Switching sides mid-match costs a life.
                             peer.player.health.hp = 0;
                             peer.killer = None;
-                            switched.push(peer.id);
+                            chosen.push((peer.id, Cause::TeamSwitch));
                         }
                         format!("joined {}", team.name())
                     }),
@@ -2051,8 +2172,13 @@ pub(crate) fn serve_with_art(
                     peers.iter().any(|p| p.slot == slot) || joining.iter().any(|j| j.slot == slot)
                 };
                 bot_command(&text, &mut bots, taken, level, tick)
-            } else {
+            } else if matches!(first, Some("/bot" | "/bots")) {
                 Err("Only server admins can manage bots.".into())
+            } else {
+                Err(format!(
+                    "Unknown command {}. Type /help.",
+                    first.unwrap_or("")
+                ))
             };
             println!("command {sender} {name} {text:?}: {result:?}");
             match result {
@@ -2280,7 +2406,7 @@ pub(crate) fn serve_with_art(
             };
             let feed: Vec<_> = ended
                 .into_iter()
-                .filter_map(|death| kill(&scores, death, &events, weapon, &switched))
+                .filter_map(|death| kill(&scores, death, &events, weapon, &chosen))
                 .map(transport::Reply::Kill)
                 .collect();
             for row in &feed {
@@ -2606,6 +2732,13 @@ mod prediction {
                 .map(|(_, at)| *at)
         }
         /// Recent kills, oldest first, with when each arrived.
+        pub fn console(&self) -> &std::collections::VecDeque<String> {
+            &self.channel.console
+        }
+        /// Add a line to the console scrollback, such as an echoed command.
+        pub fn echo(&mut self, line: &str) {
+            self.channel.print(line);
+        }
         pub fn kills(&self) -> &[(Instant, Kill)] {
             &self.channel.kills
         }
@@ -2868,8 +3001,9 @@ mod tests {
             landed: true,
         };
         let weapon = |id| (id == 1).then_some("M24 SWS");
-        let feed =
-            |death, switched: &[u64]| kill(&board, death, &[lethal], weapon, switched).unwrap();
+        let feed = |death, chosen: &[(u64, Cause)]| {
+            kill(&board, death, &[lethal], weapon, chosen).unwrap()
+        };
         let shot = feed(ended[0], &[]);
         assert_eq!(
             shot.killer.map(|k| (k.name, k.team)),
@@ -2888,7 +3022,43 @@ mod tests {
         let own = feed(ended[1], &[]);
         assert_eq!((own.killer, own.cause), (None, Cause::Grenade));
         assert_eq!(feed(ended[2], &[]).cause, Cause::Fall);
-        assert_eq!(feed(ended[2], &[4]).cause, Cause::TeamSwitch);
+        assert_eq!(
+            feed(ended[2], &[(4, Cause::TeamSwitch)]).cause,
+            Cause::TeamSwitch
+        );
+        assert_eq!(feed(ended[2], &[(4, Cause::Suicide)]).cause, Cause::Suicide);
+    }
+    #[test]
+    fn status_lists_everyone_and_shows_addresses_to_admins_only() {
+        let rows = [
+            StatusRow {
+                id: "3".into(),
+                name: "Viper".into(),
+                team: Some(Team::Red),
+                ping: Some(24),
+                address: Some("203.0.113.7".into()),
+            },
+            StatusRow {
+                id: "B1".into(),
+                name: "BOT Rambo".into(),
+                team: Some(Team::Blue),
+                ping: None,
+                address: None,
+            },
+        ];
+        assert_eq!(
+            status_table(&rows, true),
+            "\
++----+-----------+------+-------+-------------+
+| ID | NAME      | TEAM | PING  | ADDRESS     |
++----+-----------+------+-------+-------------+
+| 3  | Viper     | RED  | 24 ms | 203.0.113.7 |
+| B1 | BOT Rambo | BLUE | BOT   | -           |
++----+-----------+------+-------+-------------+"
+        );
+        let public = status_table(&rows, false);
+        assert!(!public.contains("203.0.113.7") && !public.contains("ADDRESS"));
+        assert!(public.contains("| Viper     | RED  | 24 ms |"));
     }
     #[test]
     fn assists_go_to_other_enemies_who_damaged_the_victim() {
@@ -3544,15 +3714,15 @@ mod tests {
 
     #[test]
     fn welcome_wire_carries_protocol_tag_and_revision() {
-        // Guards the FC14 handshake: the first bytes must identify the
+        // Guards the FC15 handshake: the first bytes must identify the
         // protocol, and the Welcome payload must round-trip the slot and
         // the 32-byte map revision so the client can validate before gameplay.
         let revision = [0xABu8; 32];
         let encoded =
             transport::encode(&transport::Reply::Welcome(Level::Embassy, 3, revision)).unwrap();
         assert!(
-            encoded.starts_with(b"FC14"),
-            "expected FC14 tag, got {:?}",
+            encoded.starts_with(b"FC15"),
+            "expected FC15 tag, got {:?}",
             &encoded[..4.min(encoded.len())]
         );
         match transport::decode::<transport::Reply>(&encoded).unwrap() {
