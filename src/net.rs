@@ -3044,11 +3044,32 @@ pub(crate) fn serve_with_art(
 #[path = "net_trace.rs"]
 mod net_trace;
 #[cfg(feature = "client")]
-pub use prediction::Client;
+pub use prediction::{Client, Last3};
 #[cfg(feature = "client")]
 mod prediction {
     use super::*;
     use std::collections::VecDeque;
+
+    /// The mean of the last three samples (#135): quick enough to follow a
+    /// change, steady enough to read.
+    #[derive(Clone, Copy, Debug, Default)]
+    pub struct Last3 {
+        samples: [f32; 3],
+        len: usize,
+        next: usize,
+    }
+
+    impl Last3 {
+        pub fn push(&mut self, sample: f32) {
+            self.samples[self.next] = sample;
+            self.next = (self.next + 1) % 3;
+            self.len = (self.len + 1).min(3);
+        }
+        pub fn mean(&self) -> Option<f32> {
+            (self.len > 0).then(|| self.samples[..self.len].iter().sum::<f32>() / self.len as f32)
+        }
+    }
+
     #[derive(Resource)]
     pub struct Client {
         file: maps::MapFile,
@@ -3079,7 +3100,8 @@ mod prediction {
         pub blasts: Vec<Vec3>,
         last_blast: u64,
         /// Smoothed time for an input to come back acknowledged, in ms.
-        rtt: Option<f32>,
+        /// Recent input-ack round trips, in milliseconds.
+        rtt: Last3,
         ping_sent: Option<Instant>,
         // The UDP snapshot can acknowledge an input before its reliable
         // shot event arrives, so keep fire timing separate from replay.
@@ -3147,7 +3169,7 @@ mod prediction {
                 grenades: vec![],
                 blasts: vec![],
                 last_blast: 0,
-                rtt: None,
+                rtt: Last3::default(),
                 ping_sent: None,
                 fire_times: default(),
                 confirmation: None,
@@ -3227,6 +3249,10 @@ mod prediction {
         }
         pub fn connected_to(&self, addr: &str) -> bool {
             self.address == addr && self.error.is_none()
+        }
+        /// The ping the HUD and scoreboard show: the mean input-ack round trip.
+        pub fn ping_ms(&self) -> Option<f32> {
+            self.rtt.mean()
         }
         pub fn udp(&self) -> bool {
             self.channel.active()
@@ -3341,14 +3367,14 @@ mod prediction {
                     .find(|(cmd, _)| cmd.seq == state.ack)
                     .map(|(_, sent)| sent.elapsed().as_secs_f32() * 1000.);
                 if let Some(ms) = ack_ms {
-                    self.rtt = Some(self.rtt.map_or(ms, |rtt| rtt + (ms - rtt) * 0.1));
+                    self.rtt.push(ms);
                 }
                 if let Some(t) = &mut self.trace {
                     t.row.ack = state.ack;
                     t.row.input_ack_ms = ack_ms;
                 }
-                // Report the ping for the scoreboard every two seconds.
-                if let Some(rtt) = self.rtt
+                // Report the ping the HUD shows to the scoreboard every two seconds.
+                if let Some(rtt) = self.rtt.mean()
                     && self
                         .ping_sent
                         .is_none_or(|at| at.elapsed() >= Duration::from_secs(2))

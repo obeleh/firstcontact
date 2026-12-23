@@ -429,6 +429,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
         .insert_resource(world)
         .insert_resource(player)
         .init_resource::<Controls>()
+        .init_resource::<scene::Readouts>()
         .init_resource::<feedback::Editor>()
         .add_systems(Update, feedback::draw)
         .init_resource::<muzzle_flash::MuzzleFlashes>()
@@ -1579,6 +1580,7 @@ fn display(
     mut hud: Single<&mut Text, (With<Hud>, Without<StanceLabel>)>,
     mut gizmos: Gizmos,
     time: Res<Time>,
+    readouts: Res<scene::Readouts>,
 ) {
     let fraction = fixed.overstep_fraction();
     let dead = p.health.hp == 0;
@@ -1695,10 +1697,10 @@ fn display(
     };
     stance_label.0 = format!("{stance}   /   {role_tag}   /   {mode}");
     hud.0 = format!(
-        "{state}   {:02} / {}   {result}   {:.1} ms\n{help}",
+        "{state}   {:02} / {}   {result}   {}\n{help}",
         p.ammo,
         rifle_specs.capacity,
-        time.delta_secs() * 1000.
+        readouts.line()
     );
     hud.0.push_str(&format!(
         "\n  Hits {}   HP {}   Taken {}   Frags {}",

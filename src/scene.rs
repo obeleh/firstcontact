@@ -483,24 +483,89 @@ fn the_resting_reticle_tightens_braced_and_widens_on_the_run() {
 #[derive(Component)]
 pub struct Fps;
 
+/// Frame rate and ping as shown, each the mean of its last three samples
+/// and redrawn at most four times a second so the digits stay readable.
+#[derive(Resource, Default)]
+pub struct Readouts {
+    frames: net::Last3,
+    since: f32,
+    pub fps: u32,
+    pub ping_ms: Option<u32>,
+}
+
+impl Readouts {
+    /// Ping and frame rate for the HUD.
+    pub fn line(&self) -> String {
+        match self.ping_ms {
+            Some(ms) => format!("Ping {ms} ms   FPS {}", self.fps),
+            None => format!("FPS {}", self.fps),
+        }
+    }
+}
+
+/// Frames per second over the last three frames, from their durations.
+fn frame_rate(frames: &net::Last3) -> u32 {
+    frames
+        .mean()
+        .filter(|&seconds| seconds > 0.)
+        .map_or(0, |seconds| (1. / seconds).round() as u32)
+}
+
 pub fn fps(
     detail: Res<Detail>,
     time: Res<Time<Real>>,
+    link: Option<Res<net::Client>>,
+    mut readouts: ResMut<Readouts>,
     mut label: Single<&mut Text, With<Fps>>,
-    mut elapsed: Local<f32>,
-    mut frames: Local<u32>,
 ) {
-    *elapsed += time.delta_secs();
-    *frames += 1;
-    if *elapsed >= 0.5 {
-        label.0 = format!(
-            "{:.0} FPS  /  F3 {}",
-            *frames as f32 / *elapsed,
-            detail.label()
-        );
-        *elapsed = 0.;
-        *frames = 0;
+    readouts.frames.push(time.delta_secs());
+    readouts.since += time.delta_secs();
+    if readouts.since < 0.25 {
+        return;
     }
+    readouts.since = 0.;
+    readouts.fps = frame_rate(&readouts.frames);
+    readouts.ping_ms = link
+        .and_then(|link| link.ping_ms())
+        .map(|ms| ms.round() as u32);
+    label.0 = format!("{} FPS  /  F3 {}", readouts.fps, detail.label());
+}
+
+#[test]
+fn readouts_average_the_last_three_samples() {
+    let mut window = net::Last3::default();
+    assert_eq!(window.mean(), None);
+    window.push(30.);
+    assert_eq!(window.mean(), Some(30.), "one sample");
+    window.push(60.);
+    assert_eq!(window.mean(), Some(45.), "two samples");
+    window.push(90.);
+    assert_eq!(window.mean(), Some(60.), "a full window");
+    window.push(120.);
+    assert_eq!(window.mean(), Some(90.), "the oldest drops out");
+
+    let mut frames = net::Last3::default();
+    assert_eq!(frame_rate(&frames), 0);
+    frames.push(1. / 50.);
+    assert_eq!(frame_rate(&frames), 50, "one frame");
+    frames.push(1. / 100.);
+    assert_eq!(
+        frame_rate(&frames),
+        67,
+        "two frames: 2 over their summed time"
+    );
+    frames.push(1. / 100.);
+    assert_eq!(frame_rate(&frames), 75, "three frames");
+    frames.push(1. / 100.);
+    assert_eq!(frame_rate(&frames), 100, "the slow frame drops out");
+
+    let mut readouts = Readouts {
+        fps: 75,
+        ..default()
+    };
+    assert_eq!(readouts.line(), "FPS 75");
+    readouts.ping_ms = Some(42);
+    assert_eq!(readouts.line(), "Ping 42 ms   FPS 75");
 }
 
 #[derive(Component)]
