@@ -74,7 +74,7 @@ jobs:
           builder=ubuntu-24.04
           if [[ "$GITHUB_REPOSITORY" == obeleh/firstcontact && "$GITHUB_ACTOR" =~ ^(obeleh|SjuulArtreides)$ ]]; then
             if [[ "$FORCE" == true ]] || { [[ -n "$GH_TOKEN" ]] &&
-              timeout 15 gh api "repos/$GITHUB_REPOSITORY/actions/runners"                 --jq '.runners[] | select(.status=="online" and .busy==false) | .labels[].name' | grep -Fx fc-isolated-cross; }; then
+              timeout 15 gh api "repos/$GITHUB_REPOSITORY/actions/runners"  --jq '.runners[] | select(.status=="online" and .busy==false) | .labels[].name' | grep -Fx fc-isolated-cross; }; then
               builder=fc-isolated-cross
             fi
           fi
@@ -142,42 +142,24 @@ jobs:
           compression-level: 0
           if-no-files-found: error
 
-  publish:
-    concurrency: release-assets-${{ github.sha }}
-    needs: [mac, cross, windows]
+  publish-windows:
+    needs: [cross, windows]
     if: >-
-      !cancelled() && !inputs.windows_only && needs.mac.result == 'success' &&
+      !cancelled() && !inputs.windows_only &&
       (needs.cross.result == 'success' || needs.windows.result == 'success')
-    runs-on: ubuntu-24.04
     permissions:
       contents: write
-    env:
-      GH_TOKEN: ${{ github.token }}
-      IMAGE: ghcr.io/obeleh/firstcontact
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-          sparse-checkout: Cargo.toml
-          sparse-checkout-cone-mode: false
-      - uses: actions/download-artifact@v8
-      - name: Check client archives
-        run: |
-          for zip in macos-both/first-contact-macos-{arm64,x64}.zip windows-x64/first-contact-windows-x64.zip; do
-            unzip -tq "$zip"
-            unzip -Z1 "$zip" | grep -Fx assets/CREDITS.md
-            unzip -Z1 "$zip" | grep -Fx assets/fir.glb
-            unzip -Z1 "$zip" | grep -Fx assets/maps/range.map.json
-            unzip -Z1 "$zip" | grep -Fx assets/maps/embassy.map.json
-          done
-      - name: Publish desktop preview
-        run: |
-          if gh release view "preview-$GITHUB_SHA" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then exit 0; fi
-          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
-          [[ "$version" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]
-          gh release create "preview-$GITHUB_SHA" ./*/*.zip --repo "$GITHUB_REPOSITORY" \
-            --target "$GITHUB_SHA" --prerelease --title "First Contact v$version (${GITHUB_SHA:0:8})" \
-            --notes "Extract the full archive before starting the game. Linux server image: $IMAGE:$GITHUB_SHA"
+    uses: ./.github/workflows/desktop-assets.yml
+    with:
+      artifact: windows-x64
+
+  publish-mac:
+    needs: mac
+    permissions:
+      contents: write
+    uses: ./.github/workflows/desktop-assets.yml
+    with:
+      artifact: macos-both
 
   # One-time migration on the first push after the old naming scheme.
   version-existing-titles:

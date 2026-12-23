@@ -1,0 +1,57 @@
+name: Publish desktop archives
+on:
+  workflow_call:
+    inputs:
+      artifact:
+        type: string
+        required: true
+permissions:
+  contents: write
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    concurrency: release-assets-${{ github.sha }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: Cargo.toml
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ inputs.artifact }}
+          path: dist
+      - name: Validate and publish only missing archives
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT: ${{ inputs.artifact }}
+        run: |
+          case "$ARTIFACT" in
+            macos-both) files=(dist/first-contact-macos-{arm64,x64}.zip) ;;
+            windows-x64) files=(dist/first-contact-windows-x64.zip) ;;
+            *) exit 1 ;;
+          esac
+          for zip in "${files[@]}"; do
+            unzip -tq "$zip"
+            unzip -Z1 "$zip" > entries
+            for entry in assets/CREDITS.md assets/fir.glb assets/maps/{range,embassy}.map.json; do
+              grep -Fx "$entry" entries
+            done
+            binary=first-contact
+            if [[ "$ARTIFACT" == windows-x64 ]]; then binary+=.exe; fi
+            grep -Fx "$binary" entries
+          done
+          tag="preview-$GITHUB_SHA"
+          if gh release view "$tag" --json assets --jq '.assets[] | select(.state=="uploaded") | .name' > existing; then
+            for zip in "${files[@]}"; do
+              if ! grep -Fxq "${zip##*/}" existing; then gh release upload "$tag" "$zip"; fi
+            done
+          else
+            version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
+            [[ "$version" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]
+            gh release create "$tag" "${files[@]}" --target "$GITHUB_SHA" --prerelease \
+              --title "First Contact v$version (${GITHUB_SHA:0:8})" \
+              --notes "Windows and macOS downloads appear as their builds finish. Extract the full archive before starting the game. Linux server image: ghcr.io/obeleh/firstcontact:$GITHUB_SHA"
+          fi

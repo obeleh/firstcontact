@@ -4,6 +4,11 @@ on:
     branches: [main]
     paths: ["packaging/**", "src/**", "assets/**", "Cargo.toml", "Cargo.lock", "Dockerfile", "scripts/fc_version.py", "scripts/test-version.sh", ".github/workflows/server.yml"]
   workflow_dispatch:
+    inputs:
+      self_hosted:
+        description: Use an already registered First Contact Linux server builder
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -13,23 +18,46 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build:
+  select:
     if: github.ref == 'refs/heads/main'
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { os: ubuntu-24.04, target: linux-amd64 }
-          - { os: ubuntu-24.04-arm, target: linux-arm64 }
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-24.04
+    outputs:
+      builder: ${{ steps.pick.outputs.builder }}
     steps:
+      - id: pick
+        env:
+          GH_TOKEN: ${{ secrets.FC_RUNNER_READ_TOKEN }}
+          FORCE: ${{ inputs.self_hosted }}
+        run: |
+          builder=ubuntu-24.04
+          if [[ "$GITHUB_REPOSITORY" == obeleh/firstcontact && "$GITHUB_ACTOR" =~ ^(obeleh|SjuulArtreides)$ ]]; then
+            if [[ "$FORCE" == true ]] || { [[ -n "$GH_TOKEN" ]] &&
+              timeout 15 gh api "repos/$GITHUB_REPOSITORY/actions/runners"  --jq '.runners[] | select(.status=="online" and .busy==false) | .labels[].name' | grep -Fx fc-isolated-server; }; then
+              builder=fc-isolated-server
+            fi
+          fi
+          echo "builder=$builder" >> "$GITHUB_OUTPUT"
+
+  arm:
+    if: github.ref == 'refs/heads/main'
+    env:
+      TARGET: linux-arm64
+    runs-on: ubuntu-24.04-arm
+    steps: &server_steps
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - run: sh scripts/test-version.sh
-        if: matrix.target == 'linux-amd64'
+        if: env.TARGET == 'linux-amd64'
+      - if: runner.environment == 'self-hosted'
+        run: |
+          echo /usr/local/cargo/bin >> "$GITHUB_PATH"
+          printf "%s\n" RUSTUP_HOME=/work/rustup CARGO_HOME=/work/cargo CARGO_BUILD_JOBS=3 >> "$GITHUB_ENV"
+          ln -s /cache/target target
       - run: rustup default stable
+        if: runner.environment == 'github-hosted'
       - uses: Swatinem/rust-cache@v2.9.3
+        if: runner.environment == 'github-hosted'
       - run: |
           cargo test --locked --release --no-default-features
           cargo build --locked --release --no-default-features
@@ -46,12 +74,35 @@ jobs:
           cp assets/maps/range.map.json assets/maps/embassy.map.json dist/assets/maps/
       - uses: actions/upload-artifact@v7
         with:
-          name: ${{ matrix.target }}
+          name: ${{ env.TARGET }}
+          overwrite: true
           path: dist/
           if-no-files-found: error
 
+  amd:
+    needs: select
+    env:
+      TARGET: linux-amd64
+    runs-on: ${{ needs.select.outputs.builder }}
+    timeout-minutes: 60
+    steps: *server_steps
+
+  fallback:
+    needs: [select, amd]
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main' &&
+      (needs.select.result == 'failure' ||
+      (needs.select.outputs.builder == 'fc-isolated-server' && needs.amd.result == 'failure'))
+    runs-on: ubuntu-24.04
+    env:
+      TARGET: linux-amd64
+    steps: *server_steps
+
   publish:
-    needs: build
+    needs: [amd, arm, fallback]
+    if: >-
+      !cancelled() && needs.arm.result == 'success' &&
+      (needs.amd.result == 'success' || needs.fallback.result == 'success')
     runs-on: ubuntu-24.04
     permissions:
       packages: write
