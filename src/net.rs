@@ -174,6 +174,14 @@ impl Input {
             return None;
         }
         p.peek(map, self.peek, DT);
+        // Spawn protection runs out, or ends the moment the player attacks.
+        if p.health.shield > 0 {
+            p.health.shield = if self.fire || self.throw {
+                0
+            } else {
+                p.health.shield - 1
+            };
+        }
         p.tick(map, self.fire, self.reload, DT)
     }
     /// Whether this tick throws a frag: the quick-throw key, or the trigger
@@ -1341,6 +1349,22 @@ fn bot_command(
 }
 
 pub const RESPAWN_DELAY: Duration = Duration::from_secs(3);
+/// Seconds of spawn protection after every spawn (#195). The server's
+/// `FC_SPAWN_PROTECTION` (seconds, 0 turns it off) overrides it.
+pub const SPAWN_PROTECTION: f32 = 3.;
+
+/// Spawn protection in ticks, read once from the environment.
+fn spawn_protection_ticks() -> u16 {
+    static TICKS: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
+    *TICKS.get_or_init(|| {
+        let seconds = std::env::var("FC_SPAWN_PROTECTION")
+            .ok()
+            .and_then(|v| v.trim().parse::<f32>().ok())
+            .filter(|s| s.is_finite() && *s >= 0.)
+            .unwrap_or(SPAWN_PROTECTION);
+        (seconds.min(30.) / DT).round() as u16
+    })
+}
 /// Bots come back on their own after this long.
 pub const BOT_RESPAWN_DELAY: Duration = Duration::from_secs(5);
 
@@ -1415,6 +1439,10 @@ impl Peer {
             role,
             medkits: role.specs().medkits,
             grenades: role.specs().grenades,
+            health: Health {
+                shield: spawn_protection_ticks(),
+                ..default()
+            },
             ..default()
         };
         self.held = Input {
@@ -1666,12 +1694,10 @@ fn launcher_hits(
             continue;
         }
         let dmg = grenade_blast_damage(map, blast.impact, player.feet, player.height);
-        if dmg == 0 {
+        if !player.health.blast(dmg) {
             continue;
         }
         damage.entry(id).or_default().push(owner);
-        player.health.hp = player.health.hp.saturating_sub(dmg);
-        player.health.hits += 1;
         if player.health.hp == 0 {
             *killer = Some((owner, owner_eye));
         }
@@ -1705,6 +1731,7 @@ impl Computer {
             player.feet = vec3(-12., 0., -3.);
             player.yaw = std::f32::consts::FRAC_PI_2;
         }
+        player.health.shield = spawn_protection_ticks();
         Self {
             id,
             index,
@@ -1966,6 +1993,7 @@ impl Computer {
         self.spawn_feet = feet;
         self.player.feet = feet;
         self.player.yaw = feet.x.atan2(feet.z);
+        self.player.health.shield = spawn_protection_ticks();
     }
 }
 /// Whether someone stands within respawn clearance of `feet`.
@@ -2416,6 +2444,12 @@ pub fn serve_with_art(
             } else {
                 text.clone()
             };
+            // Planting or defusing is an attack: it ends spawn protection.
+            if matches!(first, Some("/plant" | "/defuse"))
+                && let Some(p) = peers.iter_mut().find(|p| p.id == sender)
+            {
+                p.player.health.shield = 0;
+            }
             let result = if first == Some("/login") {
                 let guess = text.split_whitespace().nth(1).unwrap_or("");
                 match peers.iter_mut().find(|p| p.id == sender) {
@@ -3164,10 +3198,11 @@ pub fn serve_with_art(
                 if dmg == 0 {
                     continue;
                 }
-                damage.entry(id).or_default().push(owner);
                 player.knock(frag_knockback(blast, player.feet, player.height));
-                player.health.hp = player.health.hp.saturating_sub(dmg);
-                player.health.hits += 1;
+                if !player.health.blast(dmg) {
+                    continue;
+                }
+                damage.entry(id).or_default().push(owner);
                 if player.health.hp == 0 {
                     *killer = Some((owner, owner_eye));
                 }
@@ -3413,6 +3448,7 @@ pub fn serve_with_art(
             {
                 player.feet = feet;
             }
+            player.health.shield = spawn_protection_ticks();
             if team.is_some() {
                 // Everyone hears the match state again, the newcomer included.
                 announced = None;
@@ -5011,6 +5047,64 @@ mod tests {
     }
 
     #[test]
+    fn spawn_protection_starts_on_spawn_counts_down_and_ends_on_attack() {
+        let map = Range::layout();
+        let (_sender, mut peer) = connected_peer();
+        peer.place(Vec3::ZERO);
+        let full = spawn_protection_ticks();
+        assert_eq!(full, (SPAWN_PROTECTION / DT).round() as u16);
+        assert_eq!(peer.player.health.shield, full);
+        // Standing still lets it run out one tick at a time.
+        let mut p = peer.player.clone();
+        default::<Input>().apply(&mut p, &map);
+        assert_eq!(p.health.shield, full - 1);
+        for _ in 1..full {
+            default::<Input>().apply(&mut p, &map);
+        }
+        assert!(!p.health.shielded());
+        // Firing or throwing ends it at once.
+        for attack in [
+            Input {
+                fire: true,
+                ..default()
+            },
+            Input {
+                throw: true,
+                ..default()
+            },
+        ] {
+            let mut p = peer.player.clone();
+            attack.apply(&mut p, &map);
+            assert_eq!(p.health.shield, 0);
+        }
+        // Bots spawn protected too.
+        let bot = Computer::new(Level::Range, 0, 3, 0);
+        assert_eq!(bot.player.health.shield, full);
+    }
+
+    #[test]
+    fn a_blast_spares_a_spawn_protected_soldier() {
+        let map = Range::layout();
+        let (_a, mut fresh) = connected_peer();
+        fresh.place(vec3(0., 0., -20.));
+        let (_b, mut exposed) = connected_peer();
+        exposed.id = 2;
+        exposed.player.feet = vec3(1., 0., -20.);
+        let blast = GrenadeBlast {
+            impact: vec3(0.5, 0.1, -20.),
+            armed: true,
+            distance: 20.,
+        };
+        let mut peers = vec![fresh, exposed];
+        let mut damage = default();
+        let hurt = launcher_hits(&map, blast, (9, Vec3::Y), &mut peers, &mut [], &mut damage);
+        assert_eq!(hurt, 1);
+        assert_eq!(peers[0].player.health.hp, 100);
+        assert!(peers[1].player.health.hp < 100);
+        assert!(!damage.contains_key(&1) && damage.contains_key(&2));
+    }
+
+    #[test]
     fn rescheduled_walk_matches_prediction_without_a_single_tick_burst() {
         let (_sender, mut peer) = connected_peer();
         let map = Range::layout();
@@ -5225,15 +5319,15 @@ mod tests {
 
     #[test]
     fn welcome_wire_carries_protocol_tag_and_revision() {
-        // Guards the FC23 handshake: the first bytes must identify the
+        // Guards the handshake: the first bytes must identify the
         // protocol, and the Welcome payload must round-trip the slot and
         // the 32-byte map revision so the client can validate before gameplay.
         let revision = [0xABu8; 32];
         let encoded =
             transport::encode(&transport::Reply::Welcome(Level::Embassy, 3, revision)).unwrap();
         assert!(
-            encoded.starts_with(b"FC23"),
-            "expected FC23 tag, got {:?}",
+            encoded.starts_with(b"FC24"),
+            "expected FC24 tag, got {:?}",
             &encoded[..4.min(encoded.len())]
         );
         match transport::decode::<transport::Reply>(&encoded).unwrap() {
@@ -5250,7 +5344,7 @@ mod tests {
     fn decoding_rejects_prior_protocol_tags() {
         // A client speaking FC10 (or any other tag) must not be silently
         // accepted — it would bypass the revision handshake entirely.
-        for tag in [b"FC10", b"FC21"] {
+        for tag in [b"FC10", b"FC21", b"FC22", b"FC23"] {
             let mut legacy = tag.to_vec();
             legacy.extend_from_slice(&[0; 8]);
             assert!(transport::decode::<transport::Reply>(&legacy).is_err());
@@ -5706,6 +5800,31 @@ mod tests {
         assert!(has("is now known as JohnRambo"), "{seen:?}");
         assert!(has("The name johnrambo is taken."), "{seen:?}");
         assert!(has("Usage: /name"), "{seen:?}");
+    }
+
+    #[cfg(feature = "client")]
+    #[test]
+    fn a_joining_player_sees_spawn_protection_run_out() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            let _ = serve(listener, Level::Range, &[], GameMode::Deathmatch);
+        });
+        let mut client = Client::with_latency(&addr, 0).unwrap();
+        let (mut map, mut player) = client.world();
+        let mut shield = vec![];
+        let limit = spawn_protection_ticks() as usize + 96;
+        for _ in 0..limit {
+            client.update(default(), &mut player, &mut map).unwrap();
+            shield.push(player.health.shield);
+            std::thread::sleep(Duration::from_secs_f32(DT));
+        }
+        // From the first snapshot on, protection only runs down.
+        let first = shield.iter().position(|&s| s > 0).expect("never protected");
+        assert!(shield[first] > spawn_protection_ticks() - 16, "{shield:?}");
+        let held = &shield[first..];
+        assert!(held.windows(2).all(|w| w[1] <= w[0]), "{shield:?}");
+        assert_eq!(*shield.last().unwrap(), 0, "{shield:?}");
     }
 
     #[cfg(feature = "client")]

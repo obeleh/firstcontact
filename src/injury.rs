@@ -67,6 +67,8 @@ pub struct Health {
     pub last: Option<Region>,
     pub arms: u8,
     pub legs: u8,
+    /// Ticks of spawn protection left (#195). While above zero nothing hurts.
+    pub shield: u16,
 }
 impl Default for Health {
     fn default() -> Self {
@@ -77,10 +79,24 @@ impl Default for Health {
             last: None,
             arms: 0,
             legs: 0,
+            shield: 0,
         }
     }
 }
 impl Health {
+    /// Whether spawn protection still absorbs damage.
+    pub fn shielded(self) -> bool {
+        self.shield > 0
+    }
+    /// Blast damage with no wound site. False when it did no harm.
+    pub fn blast(&mut self, amount: u8) -> bool {
+        if self.hp == 0 || self.shielded() || amount == 0 {
+            return false;
+        }
+        self.hp = self.hp.saturating_sub(amount);
+        self.hits += 1;
+        true
+    }
     #[cfg(any(test, feature = "test-support"))]
     pub fn wound(&mut self, region: Region, right: bool) {
         self.damage(region, right, region.damage());
@@ -104,7 +120,7 @@ impl Health {
         self.damage(Region::Shin, right, damage);
     }
     fn damage(&mut self, region: Region, right: bool, amount: u8) {
-        if self.hp == 0 {
+        if self.hp == 0 || self.shielded() {
             return;
         }
         self.wounds |= region.bit(right);
@@ -160,6 +176,13 @@ pub struct Strike {
     pub damage: u8,
     pub remaining: u8,
     pub count: u8,
+}
+impl Strike {
+    /// The bullet struck a spawn-protected body and did no harm (#195).
+    /// Every other strike wounds for at least one point.
+    pub fn immune(self) -> bool {
+        self.damage == 0 && self.remaining > 0
+    }
 }
 
 pub const CRAWL_STRIDE_MULT: f32 = 3.0;
@@ -832,6 +855,42 @@ mod tests {
             [(9, body, &mut target.health)].into_iter(),
         );
         (victim.map(|_| shot.strike.unwrap().damage), shot)
+    }
+    #[test]
+    fn spawn_protection_absorbs_bullets_falls_and_blasts() {
+        let mut health = Health {
+            shield: 10,
+            ..default()
+        };
+        health.wound_with(Region::Head, false, 1.);
+        health.land(9., false);
+        assert!(!health.blast(80));
+        assert_eq!((health.hp, health.hits, health.wounds), (100, 0, 0));
+        // A protected target still stops the round; the strike does no harm.
+        let mut map = Range::default();
+        let mut target = Player {
+            feet: vec3(0., 0., -20.),
+            ..default()
+        };
+        target.health.shield = 10;
+        let eye = vec3(0., 1.35, 0.);
+        let mut shot = map.shoot(eye, Quat::IDENTITY, MUZZLE);
+        shot.aim = eye + Vec3::NEG_Z * 20.;
+        let body = Body::player(&target);
+        let victim = resolve(
+            &mut map,
+            &mut shot,
+            [(9, body, &mut target.health)].into_iter(),
+        );
+        assert_eq!(victim, Some(9));
+        let strike = shot.strike.unwrap();
+        assert!(strike.immune(), "{strike:?}");
+        assert_eq!(target.health.hp, 100);
+        // Once protection is gone the same shot wounds, and is not immune.
+        health.shield = 0;
+        assert!(health.blast(30));
+        assert_eq!(health.hp, 70);
+        assert!(!through(&[]).1.strike.unwrap().immune());
     }
     #[test]
     fn embassy_wall_top_frame_is_wood_that_rounds_pass_through() {

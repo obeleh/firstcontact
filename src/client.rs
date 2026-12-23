@@ -437,6 +437,13 @@ fn near_miss_zing_sound(shot: &Shot, listener: Vec3, now: f32, index: usize) -> 
 
 fn impact_sound(shot: &Shot, listener: Vec3, now: f32, index: usize) -> Option<Sound> {
     let pitch = [1., 0.95, 1.04, 0.98, 1.07, 0.93, 1.02][index % 7];
+    if shot.strike.is_some_and(|s| s.immune()) {
+        // A muted deflection off spawn protection instead of a body hit.
+        let mut sound = Sound::distant("metal.ogg", now, listener.distance(shot.end), 0.35);
+        sound.source = Some(shot.end);
+        sound.speed = 1.3 * pitch;
+        return Some(sound);
+    }
     if shot.strike.is_some() {
         let dist = listener.distance(shot.end);
         let volume = body_hit_volume(dist)?;
@@ -1562,7 +1569,7 @@ fn simulate(
         if let Some(tracer) = Tracer::from_shot(shot, now) {
             c.tracers.push(tracer);
         }
-        if local && shot.strike.is_some() {
+        if local && shot.strike.is_some_and(|s| !s.immune()) {
             c.hits += 1;
         }
         // The victim hears the close impact from the authoritative hit count,
@@ -1788,6 +1795,11 @@ fn display(
         "AUTO"
     };
     let result = p.last.map_or(String::new(), |s| {
+        if let Some(hit) = s.strike
+            && hit.immune()
+        {
+            return "IMMUNE  spawn protected".to_owned();
+        }
         if let Some(hit) = s.strike {
             return format!(
                 "{} -{} HP   hit {}   {}",
@@ -1840,6 +1852,12 @@ fn display(
         _ => format!("{} ({})", p.role.specs().label, rifle_specs.label),
     };
     stance_label.0 = format!("{stance}   /   {role_tag}   /   {mode}");
+    if p.health.shielded() && p.health.hp > 0 {
+        stance_label.0.push_str(&format!(
+            "   /   SPAWN PROTECTED {:.1} s",
+            p.health.shield as f32 * net::DT
+        ));
+    }
     hud.0 = format!(
         "{state}   {:02} / {}   {result}   {}\n{help}",
         p.ammo,

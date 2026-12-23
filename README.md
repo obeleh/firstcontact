@@ -39,6 +39,7 @@ docker run --rm -p 4762:4762 -p 4762:4762/udp \
 - **Maps**: `range`, `embassy`, `castle` (plus uploaded map packages via `FC_PACKAGES` PVC).
 - **Modes**: `--mode deathmatch` (default), `--mode team`, `--mode elimination`, `--mode capture`, `--mode snd`.
 - **Admin**: press **F5** (or run `/login <password>` in chat/console). Default password is `admin` unless `FC_ADMIN_PASSWORD` is set; change it immediately via F5 or `/password <new>` (stored hashed in `admin-password.sha256`). Players on a server's private lobby admin list skip the password when they join from the website; see [docs/server-admins.md](docs/server-admins.md).
+- **Spawn protection**: every spawn and respawn is immune to damage for 3 seconds, or until the player fires, throws or plants/defuses. Set `FC_SPAWN_PROTECTION` to other seconds (`0` turns it off, at most 30).
 - **Common commands**: `/map <range|embassy|castle>`, `/match <start|restart|end>`, `/bot add [1-5]`, `/bot remove [id|name]`, `/team <red|blue|auto>`, `/role <rifleman|sniper|medic|grenadier>`, `/name <name>` (alias `/nick`), `/kick <id|name>`, `/status`, `/help`.
 - Clients automatically download missing or updated maps and bundled/scene `.glb` art over TCP before spawning (verified by SHA-256, cached locally).
 
