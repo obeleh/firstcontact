@@ -5097,6 +5097,7 @@ mod tests {
         // The enemy closes in first; the owner sets the sensor down once
         // they are near, then the enemy stands, shuffles, walks and sprints.
         let mut deployed: Option<u32> = None;
+        let (mut toward, mut turned, mut side) = (true, 0, 1.);
         for tick in 0..1400u32 {
             let near = other.feet.distance(player.feet) < 12.;
             let fire = near && deployed.is_none() && tick > 32;
@@ -5141,9 +5142,33 @@ mod tests {
                     .find(|&side| clear(other.feet, side) && clear(side, target))
                     .unwrap_or(target)
             };
+            // Once the sensor is down the enemy paces to and fro in front
+            // of it, turning back every 50 ticks or when something stops
+            // it, so no obstacle on the range can hold it still.
+            let turn = tick - turned;
+            let stuck = turn > 12 && other.speed.xz().length() < 0.05;
+            if phase == 4 {
+                // On the way in, sidestep for a second when something
+                // stops it, alternating sides.
+                if stuck && tick > 32 {
+                    side = -side;
+                    turned = tick;
+                }
+                toward = true;
+            } else if turn >= 50 || stuck {
+                toward = !toward;
+                turned = tick;
+            }
+            let sidestep = phase == 4 && tick - turned < 60 && turned > 0;
             let to = (target - other.feet).with_y(0.);
             let yaw = if to.length() > 0.5 {
                 (-to.x).atan2(-to.z)
+                    + if toward { 0. } else { std::f32::consts::PI }
+                    + if sidestep {
+                        side * std::f32::consts::FRAC_PI_2
+                    } else {
+                        0.
+                    }
             } else {
                 other.yaw
             };
