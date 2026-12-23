@@ -1,9 +1,14 @@
 //! Bottom-left minimap (#104): the loaded map's ground outline, its
 //! structures and trees, with the local player's position and heading.
 //! North-up: world -Z points up the panel and +X to the right.
+//!
+//! Enemies show as red blips (#105-#108): an exact dot where you or a
+//! teammate last saw them, and a fainter, offset blip where they were
+//! heard walking, sprinting or firing nearby.
 
 use super::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use std::collections::HashMap;
 
 /// Longest panel side in logical pixels.
 const SIZE: f32 = 176.;
@@ -16,15 +21,31 @@ const LOW: [u8; 4] = [86, 106, 96, 255];
 const TREE: [u8; 4] = [70, 124, 82, 255];
 const STRUCTURE: [u8; 4] = [196, 220, 206, 255];
 
+/// A spotted enemy stays marked where they were last seen for `HOLD`
+/// seconds after sight breaks, then fades out over `FADE`.
+const HOLD: f32 = 5.;
+const FADE: f32 = 3.;
+/// A heard enemy's blip fades out over this many seconds.
+const ECHO: f32 = 2.;
+const WALK: (f32, f32) = (0.5, 10.);
+const SPRINT: (f32, f32) = (5., 20.);
+const SHOT_RANGE: f32 = 50.;
+/// Heard blips sit up to this share of the hearing range off the enemy.
+const VAGUE: f32 = 0.25;
+const SCAN: f32 = 0.1;
+const BLIPS: usize = 16;
+
 #[derive(Component)]
 pub(super) struct Minimap;
 #[derive(Component)]
 pub(super) struct Chart;
 #[derive(Component)]
 pub(super) struct You;
+#[derive(Component)]
+pub(super) struct Blip(usize);
 
 /// World rectangle the texture covers, keyed by the map it was drawn from.
-#[derive(Default)]
+#[derive(Resource, Default)]
 pub(super) struct Drawn {
     key: Option<(Level, Option<[u8; 32]>, usize)>,
     min: Vec2,
@@ -249,6 +270,18 @@ pub(super) fn spawn(column: &mut ChildSpawnerCommands, images: &mut Assets<Image
                     },
                 ))
                 .with_children(|chart| {
+                    for slot in 0..BLIPS {
+                        chart.spawn((
+                            Blip(slot),
+                            Node {
+                                position_type: PositionType::Absolute,
+                                border_radius: BorderRadius::MAX,
+                                ..default()
+                            },
+                            BackgroundColor(Color::NONE),
+                            Visibility::Hidden,
+                        ));
+                    }
                     chart
                         .spawn((
                             You,
@@ -305,7 +338,7 @@ fn place(drawn: &Drawn, feet: Vec3, yaw: f32) -> (Vec2, f32) {
 pub(super) fn update(
     map: Res<Range>,
     player: Res<Player>,
-    mut drawn: Local<Drawn>,
+    mut drawn: ResMut<Drawn>,
     mut images: ResMut<Assets<Image>>,
     mut panel: Single<&mut Visibility, With<Minimap>>,
     chart: Single<(&ImageNode, &mut Node), (With<Chart>, Without<You>)>,
@@ -347,6 +380,206 @@ pub(super) fn update(
     node.left = percent(at.x * 100.);
     node.top = percent(at.y * 100.);
     transform.rotation = Rot2::radians(turn);
+}
+
+#[derive(Default)]
+struct Track {
+    seen: Option<(f32, Vec2)>,
+    heard: Option<(f32, Vec2)>,
+    shots: Option<u32>,
+}
+
+/// What you and your team know about each enemy.
+#[derive(Resource, Default)]
+pub(super) struct Contacts {
+    tracks: HashMap<u64, Track>,
+    scanned: f32,
+}
+
+struct Enemy {
+    id: u64,
+    feet: Vec3,
+    speed: f32,
+    alive: bool,
+    shots: Option<u32>,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Mark {
+    at: Vec2,
+    alpha: f32,
+    exact: bool,
+}
+
+/// A stable offset for a heard enemy that changes every two seconds, so
+/// the blip shows roughly where they are without tracking them exactly.
+fn vague(id: u64, now: f32, range: f32) -> Vec2 {
+    let mut h = id ^ ((now / 2.) as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    h = (h ^ (h >> 31)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    h ^= h >> 29;
+    let angle = (h & 0xffff) as f32 / 65536. * std::f32::consts::TAU;
+    let reach = ((h >> 16) & 0xffff) as f32 / 65536.;
+    Vec2::from_angle(angle) * reach * range * VAGUE
+}
+
+impl Contacts {
+    /// Update every track from one look at the enemies. `listeners` are
+    /// the feet of you and your living teammates.
+    fn observe(
+        &mut self,
+        now: f32,
+        listeners: &[Vec3],
+        enemies: &[Enemy],
+        mut sees: impl FnMut(&Enemy) -> bool,
+    ) {
+        self.tracks
+            .retain(|id, _| enemies.iter().any(|e| e.id == *id));
+        for enemy in enemies {
+            let track = self.tracks.entry(enemy.id).or_default();
+            let fired = enemy
+                .shots
+                .is_some_and(|n| track.shots.is_some_and(|m| m != n));
+            if enemy.shots.is_some() {
+                track.shots = enemy.shots;
+            }
+            if !enemy.alive {
+                (track.seen, track.heard) = (None, None);
+                continue;
+            }
+            if sees(enemy) {
+                track.seen = Some((now, enemy.feet.xz()));
+            }
+            let range = if fired {
+                SHOT_RANGE
+            } else if enemy.speed > SPRINT.0 {
+                SPRINT.1
+            } else if enemy.speed > WALK.0 {
+                WALK.1
+            } else {
+                0.
+            };
+            let near = listeners
+                .iter()
+                .any(|l| l.xz().distance(enemy.feet.xz()) <= range);
+            if near {
+                let at = enemy.feet.xz() + vague(enemy.id, now, range);
+                track.heard = Some((now, at));
+            }
+        }
+    }
+
+    fn marks(&self, now: f32) -> Vec<Mark> {
+        let mut marks: Vec<Mark> = self
+            .tracks
+            .values()
+            .filter_map(|track| {
+                if let Some((at, spot)) = track.seen.filter(|(at, _)| now - at < HOLD + FADE) {
+                    let alpha = 1. - ((now - at - HOLD) / FADE).clamp(0., 1.);
+                    return Some(Mark {
+                        at: spot,
+                        alpha,
+                        exact: true,
+                    });
+                }
+                let (at, spot) = track.heard.filter(|(at, _)| now - at < ECHO)?;
+                Some(Mark {
+                    at: spot,
+                    alpha: 0.6 * (1. - (now - at) / ECHO),
+                    exact: false,
+                })
+            })
+            .collect();
+        marks.sort_by(|a, b| b.alpha.total_cmp(&a.alpha));
+        marks.truncate(BLIPS);
+        marks
+    }
+}
+
+/// Whether anyone at `eyes` has a clear sightline to the enemy's torso.
+fn spotted(map: &Range, eyes: &[Vec3], enemy: &Enemy, height: f32) -> bool {
+    let targets = [0.55, 0.9].map(|share| enemy.feet + Vec3::Y * height * share);
+    eyes.iter().any(|&eye| {
+        targets.iter().any(|&to| {
+            let (dir, dist) = (to - eye).normalize_and_length();
+            dist < 1e-3
+                || (map.ray(eye, dir, dist * 0.995).is_none()
+                    && !map.sight_blocked_by_camo_net(eye, to))
+        })
+    })
+}
+
+pub(super) fn contacts(
+    map: Res<Range>,
+    player: Res<Player>,
+    link: Option<Res<net::Client>>,
+    flashes: Res<muzzle_flash::MuzzleFlashes>,
+    time: Res<Time>,
+    drawn: Res<Drawn>,
+    mut contacts: ResMut<Contacts>,
+    mut blips: Query<(&Blip, &mut Node, &mut BackgroundColor, &mut Visibility)>,
+) {
+    let now = time.elapsed_secs();
+    if let Some(link) = link.as_deref()
+        && now - contacts.scanned >= SCAN
+    {
+        contacts.scanned = now;
+        let mine = link.team(link.id);
+        let friend = |id| mine.is_some() && link.team(id) == mine;
+        let mut eyes = vec![];
+        let mut listeners = vec![];
+        if player.health.hp > 0 {
+            eyes.push(player.eye());
+            listeners.push(player.feet);
+        }
+        let mut enemies = vec![];
+        let mut heights = HashMap::new();
+        for pose in &link.others {
+            if friend(pose.id) {
+                if pose.alive {
+                    eyes.push(pose.feet + Vec3::Y * pose.height * 0.92);
+                    listeners.push(pose.feet);
+                }
+                continue;
+            }
+            heights.insert(pose.id, pose.height);
+            enemies.push(Enemy {
+                id: pose.id,
+                feet: pose.feet,
+                speed: pose.speed.xz().length(),
+                alive: pose.alive,
+                shots: flashes.remotes.get(&pose.id).map(|f| f.shots()),
+            });
+        }
+        contacts.observe(now, &listeners, &enemies, |e| {
+            spotted(&map, &eyes, e, heights[&e.id])
+        });
+    } else if link.is_none() {
+        contacts.tracks.clear();
+    }
+    let marks = if drawn.span == Vec2::ZERO {
+        vec![]
+    } else {
+        contacts.marks(now)
+    };
+    for (blip, mut node, mut color, mut visible) in &mut blips {
+        let Some(mark) = marks.get(blip.0) else {
+            visible.set_if_neq(Visibility::Hidden);
+            continue;
+        };
+        let at = ((mark.at - drawn.min) / drawn.span).clamp(Vec2::ZERO, Vec2::ONE);
+        let size = if mark.exact { 6. } else { 12. };
+        node.left = percent(at.x * 100.);
+        node.top = percent(at.y * 100.);
+        node.width = px(size);
+        node.height = px(size);
+        node.margin = UiRect {
+            left: px(-size / 2.),
+            top: px(-size / 2.),
+            ..default()
+        };
+        color.0 = scene::color(hud_style::ALERT_RED).with_alpha(mark.alpha);
+        visible.set_if_neq(Visibility::Inherited);
+    }
 }
 
 #[cfg(test)]
@@ -398,6 +631,75 @@ mod tests {
             assert!(count(OUTLINE) > 0 && count(GROUND) > 0, "{level:?}");
             assert!(count(STRUCTURE) > 50, "{level:?} shows its structures");
         }
+    }
+
+    fn enemy(feet: Vec3, speed: f32, shots: u32) -> Enemy {
+        Enemy {
+            id: 7,
+            feet,
+            speed,
+            alive: true,
+            shots: Some(shots),
+        }
+    }
+
+    #[test]
+    fn spotted_enemies_hold_then_fade_where_last_seen() {
+        let mut intel = Contacts::default();
+        let far = vec3(80., 0., 0.);
+        intel.observe(0., &[Vec3::ZERO], &[enemy(far, 0., 0)], |_| true);
+        intel.observe(1., &[Vec3::ZERO], &[enemy(far + Vec3::X, 0., 0)], |_| false);
+        let at = |t| intel.marks(t).first().copied();
+        assert_eq!(at(1.).unwrap().at, far.xz(), "marked where last seen");
+        assert!(at(1.).unwrap().exact);
+        assert_eq!(at(5.).unwrap().alpha, 1.);
+        assert!((at(6.5).unwrap().alpha - 0.5).abs() < 1e-5);
+        assert_eq!(at(8.), None);
+    }
+
+    #[test]
+    fn unseen_enemies_are_heard_by_gait_and_gunfire() {
+        let heard = |distance: f32, speed: f32, fired: bool| {
+            let mut intel = Contacts::default();
+            let feet = vec3(0., 0., -distance);
+            intel.observe(0., &[Vec3::ZERO], &[enemy(feet, speed, 0)], |_| false);
+            let after = enemy(feet, speed, u32::from(fired));
+            intel.observe(0.1, &[Vec3::ZERO], &[after], |_| false);
+            intel
+                .marks(0.1)
+                .first()
+                .map(|m| (m.exact, m.at.distance(feet.xz())))
+        };
+        assert_eq!(heard(9., 0., false), None, "standing still is silent");
+        let (exact, off) = heard(9., 3., false).expect("walking within 10 m");
+        assert!(!exact && off <= 10. * VAGUE);
+        assert_eq!(heard(12., 3., false), None);
+        assert!(heard(19., 6., false).is_some(), "sprinting within 20 m");
+        assert_eq!(heard(22., 6., false), None);
+        assert!(heard(49., 0., true).is_some(), "firing within 50 m");
+        assert_eq!(heard(52., 0., true), None);
+    }
+
+    #[test]
+    fn a_teammate_hears_for_the_team_and_heard_blips_fade() {
+        let mut intel = Contacts::default();
+        let feet = vec3(100., 0., 0.);
+        let team = [Vec3::ZERO, vec3(95., 0., 0.)];
+        intel.observe(0., &team, &[enemy(feet, 3., 0)], |_| false);
+        assert!((intel.marks(1.)[0].alpha - 0.3).abs() < 1e-5);
+        assert!(intel.marks(2.).is_empty());
+    }
+
+    #[test]
+    fn dead_enemies_drop_off_the_map() {
+        let mut intel = Contacts::default();
+        intel.observe(0., &[Vec3::ZERO], &[enemy(Vec3::X, 3., 0)], |_| true);
+        let mut down = enemy(Vec3::X, 0., 0);
+        down.alive = false;
+        intel.observe(0.1, &[Vec3::ZERO], &[down], |_| true);
+        assert!(intel.marks(0.1).is_empty());
+        intel.observe(0.2, &[Vec3::ZERO], &[], |_| true);
+        assert!(intel.tracks.is_empty());
     }
 
     #[test]

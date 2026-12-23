@@ -83,7 +83,6 @@ impl FlashTimer {
         (xy, z, light)
     }
 
-    #[cfg(test)]
     pub fn shots(&self) -> u32 {
         self.shots
     }

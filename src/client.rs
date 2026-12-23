@@ -423,6 +423,8 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
         .init_resource::<foliage::ProcessedFoliage>()
         .init_resource::<surfaces::SurfaceMaps>()
         .init_resource::<match_lobby::MatchLobby>()
+        .init_resource::<minimap::Drawn>()
+        .init_resource::<minimap::Contacts>()
         .init_resource::<server_controls::ServerControls>()
         .init_resource::<level_editor::LevelEditor>()
         .init_resource::<settings::Settings>()
@@ -505,6 +507,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
                     level_editor::update,
                     kit::team_bands,
                     minimap::update,
+                    minimap::contacts.after(minimap::update),
                 ),
             ),
         )
