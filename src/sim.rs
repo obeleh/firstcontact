@@ -1567,7 +1567,19 @@ impl Player {
                 MAX_STEP_UP + 0.21,
             );
             let mut candidate = next;
-            if let Some(h) = floor.filter(|h| h.normal.y > WALKABLE_NORMAL_Y) {
+            // Slope clearance only lifts a player whose floor stays level or
+            // rises. Over a crest it would bob the feet up before the ground
+            // snap below takes them down the slope (#166).
+            let underfoot = map
+                .ray(
+                    self.feet + Vec3::Y * MAX_STEP_UP,
+                    Vec3::NEG_Y,
+                    MAX_STEP_UP + 0.21,
+                )
+                .map(|h| h.point.y);
+            if let Some(h) = floor.filter(|h| {
+                h.normal.y > WALKABLE_NORMAL_Y && underfoot.is_none_or(|y| h.point.y >= y - 0.001)
+            }) {
                 candidate.y = candidate.y.max(h.point.y + slope_lift(h.normal.y));
             }
             // The leading rim of the capsule reaches a step before its centre.
@@ -1754,10 +1766,11 @@ impl Player {
             self.slide(map, self.speed * dt / substeps, was_grounded);
         }
         self.velocity -= 9.81 * dt;
-        let ground = map
+        let floor = map
             .ray(self.feet + Vec3::Y * 0.1, Vec3::NEG_Y, 10.)
-            .filter(|h| h.normal.y > WALKABLE_NORMAL_Y)
-            .map_or(0., |h| h.point.y + slope_lift(h.normal.y));
+            .filter(|h| h.normal.y > WALKABLE_NORMAL_Y);
+        let surface = floor.map_or(0., |h| h.point.y);
+        let ground = floor.map_or(0., |h| h.point.y + slope_lift(h.normal.y));
         let previous_y = self.feet.y;
         // Stay smoothly planted when descending walkable slopes (<= 0.22 m/step)
         // so walking or jogging down ramps and hillsides never micro-bounces.
@@ -1769,14 +1782,36 @@ impl Player {
             let snapped = Vec3::new(self.feet.x, ground, self.feet.z);
             if !map.overlaps(snapped + clearance, self.height) {
                 self.feet.y = ground;
-                self.velocity = 0.;
+            } else {
+                // At a crest or step edge the capsule's rim still rests on
+                // the higher floor while its centre is over the slope below
+                // (#166). Settle onto the edge instead of falling free.
+                let (mut low, mut high) = (ground, self.feet.y);
+                for _ in 0..8 {
+                    let mid = (low + high) * 0.5;
+                    if map.overlaps(self.feet.with_y(mid) + clearance, self.height) {
+                        low = mid;
+                    } else {
+                        high = mid;
+                    }
+                }
+                self.feet.y = high;
             }
+            self.velocity = 0.;
         }
         self.feet.y += self.velocity * dt;
         let impact = -self.velocity;
         let predicted_y = self.feet.y;
         if self.feet.y <= ground {
-            self.feet.y = ground;
+            // Over a crest the slope clearance below the centre can lie above
+            // feet that rest clear on the edge. Keep them there rather than
+            // bob up before the slope takes them down (#166).
+            let resting = was_grounded
+                && self.feet.y >= surface
+                && !map.overlaps(self.feet + clearance, self.height);
+            if !resting {
+                self.feet.y = ground;
+            }
             self.velocity = 0.;
         }
         // Stop at the last clear height, so a fast rise or fall cannot pass
@@ -3903,6 +3938,102 @@ mod level_tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn walking_over_a_ramp_crest_stays_grounded_without_masking_real_drops() {
+        // #166: at the crest of a ramp the capsule's rim still rests on the
+        // floor above while its centre is over the slope, so the snap down
+        // used to fail and the player fell free for ~25 ticks.
+        for angle in [0.25f32, 0.48, 0.7] {
+            let mut map = Range::default();
+            map.block("floor", vec3(0., -0.5, 0.), vec3(4., 1., 8.), 0);
+            map.block("ramp", vec3(0., -0.5, 0.), vec3(4., 1., 12.), 0);
+            // Hinge the ramp on the floor's +z edge, sloping down toward +z.
+            let rotation = Quat::from_rotation_x(angle);
+            let hinge = vec3(0., 0., 4.);
+            map.0[1].pose = Transform {
+                translation: hinge + rotation * vec3(0., -0.5, 6.),
+                rotation,
+                ..default()
+            };
+            assert!((rotation * Vec3::Y).y > WALKABLE_NORMAL_Y);
+            let drop_per_metre = angle.tan();
+            for jog in [false, true] {
+                let mut p = Player {
+                    feet: vec3(0.31, 0., 2.),
+                    yaw: std::f32::consts::PI,
+                    jog,
+                    ..default()
+                };
+                let mut descent = 0.;
+                for tick in 0..96 {
+                    let before = p.feet;
+                    p.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
+                    let dy = p.feet.y - before.y;
+                    let dz = p.feet.z - before.z;
+                    assert_eq!(
+                        p.velocity, 0.,
+                        "angle {angle}, sprint {jog}: airborne on tick {tick} at {:?}",
+                        p.feet
+                    );
+                    assert!(
+                        // Slope clearance can lift the feet up to 1 cm as
+                        // the centre crosses onto the ramp.
+                        dy <= 0.01 && -dy <= dz * drop_per_metre + 0.002,
+                        "angle {angle}, sprint {jog}: dropped {dy} for {dz} on tick {tick}"
+                    );
+                    descent -= dy;
+                }
+                assert!(
+                    p.feet.z > 5. && descent > 0.5,
+                    "angle {angle}: {:?}",
+                    p.feet
+                );
+                assert_eq!(p.health.legs, 0);
+            }
+        }
+        // A real ledge is still a fall: walking off a 1 m step leaves the ground.
+        let mut map = Range::default();
+        map.block("floor", vec3(0., 0.5, 0.), vec3(4., 1., 8.), 0);
+        map.block("ground", vec3(0., -0.5, 10.), vec3(4., 1., 12.), 0);
+        let mut p = Player {
+            feet: vec3(0.31, 1., 2.),
+            yaw: std::f32::consts::PI,
+            ..default()
+        };
+        let mut airborne = 0;
+        for _ in 0..96 {
+            p.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
+            airborne += usize::from(p.velocity != 0.);
+        }
+        assert!(
+            airborne >= 10,
+            "stepped down a 1 m ledge in {airborne} ticks"
+        );
+        assert!(p.feet.y.abs() < 0.01, "{:?}", p.feet);
+    }
+
+    #[test]
+    fn embassy_gallery_stairs_descend_without_leaving_the_ground() {
+        let map = Level::Embassy.build();
+        for jog in [false, true] {
+            let mut p = Player {
+                feet: vec3(-9., 3.4, -27.),
+                yaw: std::f32::consts::PI,
+                jog,
+                ..default()
+            };
+            for tick in 0..150 {
+                p.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
+                assert_eq!(
+                    p.velocity, 0.,
+                    "sprint {jog}: airborne on tick {tick} at {:?}",
+                    p.feet
+                );
+            }
+            assert!(p.feet.y < 0.01, "sprint {jog}: {:?}", p.feet);
         }
     }
 }
