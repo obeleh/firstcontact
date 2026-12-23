@@ -1761,6 +1761,87 @@ mod tests {
         }
     }
 
+    /// The embassy building's windows are set into the wall (#182): each
+    /// pane sits back near the wall and a reveal of the trim colour frames
+    /// it on all four sides, standing at least 8 cm proud of the glass.
+    #[test]
+    fn embassy_windows_sit_back_in_a_framed_reveal() {
+        const PANES: [u32; 3] = [0x3b5e68, 0x34545e, 0x41646c];
+        const TRIM: u32 = 0xdccca6;
+        let map = fixture(Level::Embassy);
+        let panes: Vec<_> = map
+            .decorations
+            .iter()
+            .filter(|d| PANES.contains(&d.material.color))
+            .collect();
+        assert_eq!(panes.len(), 22);
+        for pane in panes {
+            let thin = if pane.size[0] < pane.size[2] { 0 } else { 2 };
+            let along = 2 - thin;
+            let (a, y) = (pane.pos[along], pane.pos[1]);
+            let (half_a, half_y) = (pane.size[along] / 2., pane.size[1] / 2.);
+            let reveal: Vec<_> = map
+                .decorations
+                .iter()
+                .filter(|d| d.material.color == TRIM)
+                .filter(|d| (d.pos[thin] - pane.pos[thin]).abs() < 0.2)
+                .filter(|d| {
+                    (d.pos[along] - a).abs() <= half_a + d.size[along] / 2. + 0.01
+                        && (d.pos[1] - y).abs() <= half_y + d.size[1] / 2. + 0.01
+                })
+                .filter(|d| (d.pos[thin] - pane.pos[thin]).abs() + d.size[thin] / 2. >= 0.09)
+                .collect();
+            let around = |hit: &dyn Fn(f32, f32) -> bool| {
+                reveal.iter().any(|d| hit(d.pos[along] - a, d.pos[1] - y))
+            };
+            assert!(
+                around(&|_, dy| dy > half_y)
+                    && around(&|_, dy| dy < -half_y)
+                    && around(&|da, _| da > half_a)
+                    && around(&|da, _| da < -half_a),
+                "pane at {:?} is not framed by a reveal",
+                pane.pos
+            );
+        }
+    }
+
+    /// Embassy's sidewalks stop at the side streets' centre lines; each
+    /// bare slab end is finished with a curb across its full depth (#182).
+    #[test]
+    fn embassy_sidewalk_ends_are_curbed() {
+        let map = fixture(Level::Embassy);
+        let ends = map
+            .solids
+            .iter()
+            .filter(|s| s.name == "stone" && s.size[1] < 0.15 && s.size[2] > 2. && s.pos[1] < 0.1);
+        let mut curbed = 0;
+        for walk in ends {
+            for side in [-1., 1.] {
+                let end = walk.pos[0] + side * walk.size[0] / 2.;
+                if (end.abs() - 45.).abs() > 1e-3 {
+                    continue;
+                }
+                let (z0, z1) = (
+                    walk.pos[2] - walk.size[2] / 2.,
+                    walk.pos[2] + walk.size[2] / 2.,
+                );
+                assert!(
+                    map.decorations.iter().any(|d| {
+                        let near = d.pos[0] - side * d.size[0] / 2.;
+                        (near - end) * side >= 0.
+                            && (near - end).abs() < 0.01
+                            && d.pos[1] + d.size[1] / 2. > walk.pos[1] + walk.size[1] / 2.
+                            && d.pos[2] - d.size[2] / 2. <= z0 + 0.01
+                            && d.pos[2] + d.size[2] / 2. >= z1 - 0.01
+                    }),
+                    "sidewalk end at x {end}, z {z0}..{z1} has no curb"
+                );
+                curbed += 1;
+            }
+        }
+        assert_eq!(curbed, 4);
+    }
+
     // --- Hardened-validator tests ------------------------------------
     //
     // These exercise the bounds added to `validate` so the server cannot
