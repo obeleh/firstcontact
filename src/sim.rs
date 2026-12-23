@@ -6,6 +6,8 @@ use bevy::prelude::*;
 pub mod chart;
 #[path = "maps.rs"]
 pub mod maps;
+#[path = "solid_index.rs"]
+pub mod solid_index;
 
 /// One simulation step: the server and every client tick 64 times a second.
 pub const DT: f32 = 1. / 64.;
@@ -594,6 +596,8 @@ pub struct Range(
     pub Level,
     pub Option<[u8; 32]>,
     #[cfg_attr(not(feature = "client"), allow(dead_code))] pub maps::MapDetails,
+    /// Spatial index over `.0` (#158). Move solids through [`Range::solids_mut`].
+    pub solid_index::SolidIndex,
 );
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Hit {
@@ -631,7 +635,15 @@ impl Range {
     pub fn plate_x(seconds: f32) -> f32 {
         4. + 1.2 * (seconds * 1.35).sin()
     }
+    /// The solids, for code that moves or edits them. Drops the spatial
+    /// index, which the next query rebuilds. Adding or removing solids
+    /// through `.0` is also safe; moving one there is not.
+    pub fn solids_mut(&mut self) -> &mut Vec<Solid> {
+        self.6.clear();
+        &mut self.0
+    }
     pub fn move_plate(&mut self, seconds: f32) -> Vec3 {
+        // The plate stays out of the index, so it can move without a rebuild.
         if self.3 != Level::Range {
             return Vec3::ZERO;
         }
@@ -675,7 +687,7 @@ impl Range {
             .map(|h| h.name)
     }
     pub fn ray(&self, origin: Vec3, dir: Vec3, limit: f32) -> Option<Hit> {
-        let mut hit = Self::ray_solids(&self.0, origin, dir, limit);
+        let mut hit = self.ray_solids_indexed(origin, dir, limit);
         if let Some(terrain) = &self.5.terrain {
             let max_dist = hit.map_or(limit, |h| origin.distance(h.point));
             if let Some((distance, normal)) = terrain.cast_ray(origin, dir, max_dist) {
@@ -801,46 +813,45 @@ impl Range {
         .filter(|h| h.normal.y > WALKABLE_NORMAL_Y)
         .map(|h| h.point.y)
     }
+    fn inverse_dir(dir: Vec3) -> Vec3 {
+        let inv = |d: f32| {
+            if d.abs() > 1e-8 {
+                1. / d
+            } else {
+                f32::INFINITY
+            }
+        };
+        Vec3::new(inv(dir.x), inv(dir.y), inv(dir.z))
+    }
+    /// Where a ray meets one solid within `best`, after a world-space AABB
+    /// slab reject that saves the Parry3D cuboid cast.
+    fn ray_solid(s: &Solid, origin: Vec3, dir: Vec3, inv: Vec3, best: f32) -> Option<(f32, Vec3)> {
+        solid_index::tested();
+        let extent = if s.pose.rotation == Quat::IDENTITY {
+            s.size * 0.5
+        } else {
+            Mat3::from_quat(s.pose.rotation).abs() * (s.size * 0.5)
+        };
+        let min = s.pose.translation - extent;
+        let max = s.pose.translation + extent;
+        let t1 = (min - origin) * inv;
+        let t2 = (max - origin) * inv;
+        let tmin = t1.min(t2).max_element().max(0.);
+        let tmax = t1.max(t2).min_element().min(best);
+        if tmin > tmax {
+            return None;
+        }
+        s.collider
+            .cast_ray(s.pose.translation, s.pose.rotation, origin, dir, best, true)
+    }
+    /// The nearest solid a ray meets within `limit`, testing every solid. On
+    /// equal distances the later solid wins.
     pub fn ray_solids(solids: &[Solid], origin: Vec3, dir: Vec3, limit: f32) -> Option<Hit> {
+        let inv = Self::inverse_dir(dir);
         let mut best = limit;
         let mut hit = None;
-        let inv = Vec3::new(
-            if dir.x.abs() > 1e-8 {
-                1. / dir.x
-            } else {
-                f32::INFINITY
-            },
-            if dir.y.abs() > 1e-8 {
-                1. / dir.y
-            } else {
-                f32::INFINITY
-            },
-            if dir.z.abs() > 1e-8 {
-                1. / dir.z
-            } else {
-                f32::INFINITY
-            },
-        );
         for (surface, s) in solids.iter().enumerate() {
-            // Fast world-space AABB slab reject before invoking Parry3D cuboid raycast.
-            let extent = if s.pose.rotation == Quat::IDENTITY {
-                s.size * 0.5
-            } else {
-                Mat3::from_quat(s.pose.rotation).abs() * (s.size * 0.5)
-            };
-            let min = s.pose.translation - extent;
-            let max = s.pose.translation + extent;
-            let t1 = (min - origin) * inv;
-            let t2 = (max - origin) * inv;
-            let tmin = t1.min(t2).max_element().max(0.);
-            let tmax = t1.max(t2).min_element().min(best);
-            if tmin > tmax {
-                continue;
-            }
-            if let Some((distance, normal)) =
-                s.collider
-                    .cast_ray(s.pose.translation, s.pose.rotation, origin, dir, best, true)
-            {
+            if let Some((distance, normal)) = Self::ray_solid(s, origin, dir, inv, best) {
                 best = distance;
                 hit = Some(Hit {
                     surface,
@@ -849,6 +860,58 @@ impl Range {
                     normal,
                 });
             }
+        }
+        hit
+    }
+    /// [`Range::ray_solids`] through the spatial index: the same hit, testing
+    /// only the solids along the ray (#158).
+    ///
+    /// The grid hands out solids in ray order, but which of several solids
+    /// at the same distance the full scan picks depends on its index order.
+    /// So the walk only collects every solid hit within a hair of the
+    /// nearest distance, and the full scan's own pass then runs over those.
+    pub fn ray_solids_indexed(&self, origin: Vec3, dir: Vec3, limit: f32) -> Option<Hit> {
+        /// How far past the nearest hit a solid still counts as a contender.
+        const SLACK: f32 = 1e-3;
+        let inv = Self::inverse_dir(dir);
+        let hit = HITS.with_borrow_mut(|hits| {
+            hits.clear();
+            let mut nearest = limit;
+            self.6.grid(&self.0).along(origin, dir, limit, |i| {
+                let s = &self.0[i as usize];
+                let reach = (nearest + SLACK).min(limit);
+                if let Some((distance, _)) = Self::ray_solid(s, origin, dir, inv, reach) {
+                    nearest = nearest.min(distance);
+                    hits.push(i);
+                }
+                nearest
+            });
+            hits.sort_unstable();
+            hits.dedup();
+            let mut best = limit;
+            let mut hit = None;
+            for &i in hits.iter() {
+                let s = &self.0[i as usize];
+                if let Some((distance, normal)) = Self::ray_solid(s, origin, dir, inv, best) {
+                    best = distance;
+                    hit = Some(Hit {
+                        surface: i as usize,
+                        name: s.name,
+                        point: origin + dir * distance,
+                        normal,
+                    });
+                }
+            }
+            hit
+        });
+        #[cfg(test)]
+        {
+            let full = Self::ray_solids(&self.0, origin, dir, limit);
+            assert_eq!(
+                hit.map(|h| (h.surface, h.point, h.normal)),
+                full.map(|h| (h.surface, h.point, h.normal)),
+                "indexed ray from {origin} along {dir} within {limit}"
+            );
         }
         hit
     }
@@ -946,27 +1009,75 @@ impl Range {
         {
             return Some(Blocker::CollisionMesh);
         }
-        let index = self.0.iter().position(|s| {
-            let relative = s.pose.translation - center;
-            let extent = Mat3::from_quat(s.pose.rotation).abs() * (s.size * 0.5);
-            if relative.x.abs() > extent.x + PLAYER_RADIUS
-                || relative.z.abs() > extent.z + PLAYER_RADIUS
-                || relative.y.abs() > extent.y + height * 0.5
-            {
-                return false;
-            }
-            avian3d::collision::collider::contact_query::intersection_test(
-                &body,
-                center,
-                Quat::IDENTITY,
-                &s.collider,
-                s.pose.translation,
-                s.pose.rotation,
-            )
-            .unwrap_or(true)
-        })?;
+        let index = self.first_touching(&body, center, height);
+        #[cfg(test)]
+        assert_eq!(
+            index,
+            self.0
+                .iter()
+                .position(|s| Self::body_touches(s, &body, center, height)),
+            "indexed overlap at {feet} for height {height}"
+        );
+        let index = index?;
         Some(Blocker::Solid(index, self.0[index].name))
     }
+    /// Whether a standing body of `height` centred at `center` meets solid
+    /// `s`, after a bounding-box reject.
+    fn body_touches(s: &Solid, body: &Collider, center: Vec3, height: f32) -> bool {
+        solid_index::tested();
+        let relative = s.pose.translation - center;
+        let extent = Mat3::from_quat(s.pose.rotation).abs() * (s.size * 0.5);
+        if relative.x.abs() > extent.x + PLAYER_RADIUS
+            || relative.z.abs() > extent.z + PLAYER_RADIUS
+            || relative.y.abs() > extent.y + height * 0.5
+        {
+            return false;
+        }
+        avian3d::collision::collider::contact_query::intersection_test(
+            body,
+            center,
+            Quat::IDENTITY,
+            &s.collider,
+            s.pose.translation,
+            s.pose.rotation,
+        )
+        .unwrap_or(true)
+    }
+    /// The first solid a standing body touches, testing every solid: the
+    /// scan [`Range::blocker`] replaced, kept for tests and benchmarks.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn solid_blocker_exhaustive(&self, feet: Vec3, height: f32) -> Option<usize> {
+        let body = Collider::capsule(PLAYER_RADIUS, height - 2. * PLAYER_RADIUS);
+        let center = feet + Vec3::Y * height * 0.5;
+        self.0
+            .iter()
+            .position(|s| Self::body_touches(s, &body, center, height))
+    }
+    /// The solid part of [`Range::blocker`] through the index.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn solid_blocker_indexed(&self, feet: Vec3, height: f32) -> Option<usize> {
+        let body = Collider::capsule(PLAYER_RADIUS, height - 2. * PLAYER_RADIUS);
+        self.first_touching(&body, feet + Vec3::Y * height * 0.5, height)
+    }
+    /// The first solid in list order that the body touches, as a full scan
+    /// finds it, testing only the solids the index places near the body (#158).
+    fn first_touching(&self, body: &Collider, center: Vec3, height: f32) -> Option<usize> {
+        let reach = Vec2::splat(PLAYER_RADIUS);
+        NEAR.with_borrow_mut(|near| {
+            self.6
+                .grid(&self.0)
+                .near(center.xz() - reach, center.xz() + reach, near);
+            near.iter()
+                .map(|&i| i as usize)
+                .find(|&i| Self::body_touches(&self.0[i], body, center, height))
+        })
+    }
+}
+thread_local! {
+    /// Scratch list of contending solids for [`Range::ray_solids_indexed`].
+    static HITS: std::cell::RefCell<Vec<u32>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// Scratch list of nearby solids for [`Range::blocker`].
+    static NEAR: std::cell::RefCell<Vec<u32>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 /// The part of a map that occupies a body's space (#181).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3891,7 +4002,7 @@ mod level_tests {
             map.block("ground", vec3(0., -0.5, -40.), vec3(40., 1., 140.), 0);
             map.block("partition", vec3(0., 1.5, -40.), vec3(0.04, 3., 140.), 0);
             let rotation = Quat::from_rotation_y(yaw);
-            map.0[1].pose.rotation = rotation;
+            map.solids_mut()[1].pose.rotation = rotation;
             let normal = rotation * Vec3::X;
             let along = rotation * Vec3::NEG_Z;
             for hz in TICK_RATES {
@@ -3944,8 +4055,8 @@ mod level_tests {
                 let mut map = Range::default();
                 map.block("ground", vec3(0., -0.5, 0.), vec3(20., 1., 20.), 0);
                 map.block("roof", vec3(0., 4., 0.), vec3(8., 0.04, 8.), 0);
-                map.0[1].pose.rotation = Quat::from_rotation_z(1.05);
-                assert!((map.0[1].pose.rotation * Vec3::Y).y < WALKABLE_NORMAL_Y);
+                map.solids_mut()[1].pose.rotation = Quat::from_rotation_z(1.05);
+                assert!((map.solids_mut()[1].pose.rotation * Vec3::Y).y < WALKABLE_NORMAL_Y);
                 let mut p = Player {
                     feet: vec3(0.37, 4. + drop, 0.11),
                     ..default()
@@ -3969,7 +4080,7 @@ mod level_tests {
             map.block("ground", vec3(0., -0.5, 0.), vec3(40., 1., 40.), 0);
             map.block("partition", vec3(0., 1.5, 0.), vec3(20., 3., 0.04), 0);
             let rotation = Quat::from_rotation_y(yaw);
-            map.0[1].pose.rotation = rotation;
+            map.solids_mut()[1].pose.rotation = rotation;
             let normal = rotation * Vec3::Z;
             for hz in TICK_RATES {
                 for speed in [FRAG_THROW_SPEED, 30., 60.] {
@@ -4006,7 +4117,7 @@ mod level_tests {
             // Hinge the ramp on the floor's +z edge, sloping down toward +z.
             let rotation = Quat::from_rotation_x(angle);
             let hinge = vec3(0., 0., 4.);
-            map.0[1].pose = Transform {
+            map.solids_mut()[1].pose = Transform {
                 translation: hinge + rotation * vec3(0., -0.5, 6.),
                 rotation,
                 ..default()

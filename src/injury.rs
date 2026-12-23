@@ -805,7 +805,7 @@ mod tests {
                 vec3(3., 3., thickness),
                 0,
             );
-            map.0.last_mut().unwrap().pose.rotation = Quat::from_rotation_y(yaw);
+            map.solids_mut().last_mut().unwrap().pose.rotation = Quat::from_rotation_y(yaw);
         }
         fire_at_target(map)
     }
@@ -917,7 +917,7 @@ mod tests {
             })
             .expect("a post on the north wall");
         // Off the post's axis, level with the posts, from the street.
-        let x = map.0[post].pose.translation.x + 0.01;
+        let x = map.solids_mut()[post].pose.translation.x + 0.01;
         let fire = |map: &mut Range| {
             let mut target = Player {
                 feet: vec3(x, 0., -12.5),
@@ -934,7 +934,7 @@ mod tests {
             )
         };
         let (through, entry) = fire(&mut map);
-        map.0[post].pose.translation.y = -100.;
+        map.solids_mut()[post].pose.translation.y = -100.;
         let (open, _) = fire(&mut map);
         let through = through.expect("the round passes the post") as u32;
         let open = open.expect("the line of fire is clear without the post") as u32;
