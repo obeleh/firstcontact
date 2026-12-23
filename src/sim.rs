@@ -46,7 +46,9 @@ const PRONE_RECOIL: f32 = 0.45;
 const KNEEL_RECOIL: f32 = 0.7;
 const RUN_RECOIL: f32 = 1.5;
 pub const FRAG_FUSE_SECONDS: f32 = 3.0;
-pub const FRAG_BLAST_RADIUS: f32 = 8.0;
+pub const FRAG_BLAST_RADIUS: f32 = 11.0;
+/// Within this distance of the torso a frag deals full damage.
+pub const FRAG_LETHAL_RADIUS: f32 = 3.5;
 const FRAG_THROW_SPEED: f32 = 14.0;
 /// Distance kept between the grenade's centre and any surface.
 const FRAG_RADIUS: f32 = 0.05;
@@ -98,9 +100,17 @@ impl Frag {
     }
 }
 
-/// Frag damage at `target_feet`, scaled linearly to zero at [`FRAG_BLAST_RADIUS`].
+/// Frag damage at `target_feet`: full within [`FRAG_LETHAL_RADIUS`], then
+/// falling linearly to zero at [`FRAG_BLAST_RADIUS`].
 pub fn frag_damage(map: &Range, blast: Vec3, target_feet: Vec3, target_height: f32) -> u8 {
-    blast_damage(map, blast, target_feet, target_height, FRAG_BLAST_RADIUS)
+    blast_damage(
+        map,
+        blast,
+        target_feet,
+        target_height,
+        FRAG_LETHAL_RADIUS,
+        FRAG_BLAST_RADIUS,
+    )
 }
 
 /// The push a frag blast gives a target it can damage.
@@ -204,7 +214,7 @@ pub fn foliage_concealment_height(name: &str) -> f32 {
 
 /// Computes 40mm blast damage at `target_feet` with cover occlusion via `map.ray`.
 pub fn grenade_blast_damage(map: &Range, blast: Vec3, target_feet: Vec3, target_height: f32) -> u8 {
-    blast_damage(map, blast, target_feet, target_height, GRENADE_BLAST_RADIUS)
+    blast_damage(map, blast, target_feet, target_height, 0., GRENADE_BLAST_RADIUS)
 }
 
 fn blast_damage(
@@ -212,6 +222,7 @@ fn blast_damage(
     blast: Vec3,
     target_feet: Vec3,
     target_height: f32,
+    core: f32,
     radius: f32,
 ) -> u8 {
     let torso = target_feet + Vec3::Y * (target_height * 0.55);
@@ -225,7 +236,8 @@ fn blast_damage(
     if len > 0.1 && map.ray(origin, delta / len, len - 0.08).is_some() {
         return 0;
     }
-    (100.0 * (1.0 - dist / radius)).round().clamp(1., 100.) as u8
+    let falloff = (dist - core).max(0.) / (radius - core);
+    (100.0 * (1.0 - falloff)).round().clamp(1., 100.) as u8
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1935,13 +1947,15 @@ mod tests {
         assert!(p.throw_frag(&map).is_none(), "no frags left this life");
     }
     #[test]
-    fn frag_damage_falls_off_to_eight_metres_and_knocks_targets_away() {
+    fn frag_kills_within_three_metres_and_wounds_out_to_eleven() {
         let map = Range::layout();
         let blast = vec3(0., 0.05, -10.);
-        let near = frag_damage(&map, blast, vec3(1., 0., -10.), 1.75);
-        let edge = frag_damage(&map, blast, vec3(7.5, 0., -10.), 1.75);
-        let out = frag_damage(&map, blast, vec3(8.5, 0., -10.), 1.75);
-        assert!(near > edge && edge > 0 && out == 0, "{near} {edge} {out}");
+        let at = |x: f32| frag_damage(&map, blast, vec3(x, 0., -10.), 1.75);
+        assert_eq!(at(1.), 100);
+        assert_eq!(at(3.), 100, "a standing player three metres away dies");
+        let (mid, edge, out) = (at(7.), at(10.5), at(11.));
+        assert!(mid > edge && edge > 0 && out == 0, "{mid} {edge} {out}");
+        assert!((40..=60).contains(&mid), "half damage around seven metres: {mid}");
         let push = frag_knockback(blast, vec3(2., 0., -10.), 1.75);
         assert!(push.x > 0. && push.y > 0. && push.z.abs() < 1e-4, "{push}");
         let mut p = Player {

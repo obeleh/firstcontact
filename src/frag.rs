@@ -90,11 +90,11 @@ pub fn update(
             },
             Mesh3d(looks.ball.clone()),
             MeshMaterial3d(fire),
-            Transform::from_translation(pos).with_scale(Vec3::splat(0.3)),
+            Transform::from_translation(pos).with_scale(Vec3::splat(0.4)),
             PointLight {
                 color: super::scene::color(0xffb060),
                 intensity: FIRE_LUMENS,
-                range: 18.,
+                range: 26.,
                 ..default()
             },
         ));
@@ -111,7 +111,7 @@ pub fn update(
             },
             Mesh3d(looks.ball.clone()),
             MeshMaterial3d(smoke),
-            Transform::from_translation(pos + Vec3::Y * 0.3).with_scale(Vec3::splat(0.5)),
+            Transform::from_translation(pos + Vec3::Y * 0.3).with_scale(Vec3::splat(0.7)),
         ));
     }
     let dt = time.delta_secs();
@@ -130,10 +130,10 @@ pub fn update(
         let grow = 1. - (1. - t) * (1. - t);
         let fade = (1. - t) * (1. - t);
         if burst.smoke {
-            pose.scale = Vec3::splat(0.5 + 2.5 * grow);
+            pose.scale = Vec3::splat(0.7 + 3.6 * grow);
             pose.translation.y += 0.4 * dt;
         } else {
-            pose.scale = Vec3::splat(0.3 + 2.2 * grow);
+            pose.scale = Vec3::splat(0.4 + 3.1 * grow);
         }
         if let Some(material) = materials.get_mut(&material.0) {
             if burst.smoke {
