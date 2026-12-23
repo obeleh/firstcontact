@@ -43,6 +43,7 @@ spec:
             - {name: GAME_MAP, value: "embassy"}
             - {name: BOT_COUNT, value: "0"}
             - {name: BOT_COUNT_FILE, value: /run/game/bots}
+            - {name: CAPACITY_FILE, value: /run/game/capacity}
             - {name: PLAYER_NAMES, value: "1"}
             - {name: GAME_REVISION, value: "GAME_TAG"}
             - name: FC_MAP_ADMINS
@@ -64,6 +65,7 @@ spec:
           env:
             - {name: FC_VERSION_FILE, value: /run/game/version}
             - {name: FC_BOT_COUNT_FILE, value: /run/game/bots}
+            - {name: FC_CAPACITY_FILE, value: /run/game/capacity}
             - {name: FC_METRICS_FILE, value: /run/game/metrics.prom}
             - {name: FC_PACKAGES, value: /packages}
             - {name: FIRST_CONTACT_SERVER_LOG, value: /tmp/net-trace}

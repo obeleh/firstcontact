@@ -543,6 +543,41 @@ class Accounts(unittest.TestCase):
                 self.assertEqual(entry["revision"], "a"*40)
             self.assertEqual(announce({"X-Game-Version": "bad"}), 400)
 
+    def test_heartbeat_reports_capacity(self):
+        token = secrets.token_hex(32)
+        server = service.ThreadingHTTPServer(("127.0.0.1", 0), service.Directory)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        registry = [dict(address="example.com:4762", name="Test", token=token)]
+
+        def announce(count, **headers):
+            conn = http.client.HTTPConnection(*server.server_address, timeout=5)
+            conn.request("POST", "/v1/announce", count, {"Authorization": "Bearer " + token, **headers})
+            response = conn.getresponse()
+            response.read()
+            conn.close()
+            return response.status
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(service, "registry", registry, create=True), \
+                patch.object(service, "active", {}):
+            entry = lambda: service.active["example.com:4762"][1]
+            self.assertEqual(announce(b"20", **{"X-Game-Capacity": "20"}), 204)
+            self.assertEqual((entry()["players"], entry()["capacity"]), (20, 20))
+            # A server from before the header has four seats.
+            self.assertEqual(announce(b"3"), 204)
+            self.assertEqual((entry()["players"], entry()["capacity"]), (3, 4))
+            for count, capacity in ((b"5", None), (b"21", "20"), (b"01", "20"), (b"1", "0"), (b"1", "65"),
+                                    (b"1", "x"), (b"123", "99")):
+                headers = {"X-Game-Capacity": capacity} if capacity else {}
+                self.assertEqual(announce(count, **headers), 400, (count, capacity))
+            path = Path(tmp, "capacity")
+            self.assertEqual(service.server_capacity(None), 4)
+            self.assertEqual(service.server_capacity(str(path)), 4)
+            for text, seats in (("20", 20), ("junk", 4), ("0", 4), ("99", 4)):
+                path.write_text(text)
+                self.assertEqual(service.server_capacity(str(path)), seats)
+
     def test_exact_release(self):
         revision = "a"*40
         release = {"tag_name": "preview-"+revision, "draft": False,

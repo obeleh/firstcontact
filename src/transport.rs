@@ -8,8 +8,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-const VERSION: &[u8] = b"FC21";
-const MTU: usize = 1200;
+const VERSION: &[u8] = b"FC22";
+/// Largest snapshot sent as one datagram; bigger ones go over TCP.
+pub(super) const MTU: usize = 1200;
 type Token = [u8; 16];
 
 pub(super) fn encode(item: &impl Serialize) -> io::Result<Vec<u8>> {
@@ -203,10 +204,12 @@ impl Channel {
     pub fn welcome(&mut self, wire: &mut Wire) -> io::Result<(super::Level, usize, [u8; 32])> {
         loop {
             match wire.receive::<Reply>(32768)? {
-                Some(Reply::Welcome(level, slot, revision)) if slot < 4 => {
+                Some(Reply::Welcome(level, slot, revision)) if (slot as usize) < super::MAX_PLAYERS => {
                     return Ok((level, slot as usize, revision));
                 }
                 Some(Reply::Welcome(..)) => return Err(io::Error::other("invalid spawn slot")),
+                // A full server says so instead of seating the player.
+                Some(Reply::Notice(text)) => return Err(io::Error::other(text)),
                 Some(_) => {
                     return Err(io::Error::other(
                         "server did not send a map handshake; update the client preview",

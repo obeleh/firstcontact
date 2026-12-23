@@ -21,6 +21,14 @@ mod map_join;
 #[path = "transport.rs"]
 mod transport;
 const LIMIT: usize = 256 * 1024;
+/// Seats per server, humans and bots together.
+pub const MAX_PLAYERS: usize = 20;
+/// Bots never take the last seat, so a human can always join.
+const MAX_BOTS: usize = MAX_PLAYERS - 1;
+/// Bots fill seats from the top down, leaving the low seats to humans.
+fn bot_seat(index: usize) -> usize {
+    MAX_PLAYERS - 1 - index
+}
 
 // TCP preserves input order and delivers every shot once per connection.
 // Keep partial frames across ticks. Drop stalled peers instead of blocking the range.
@@ -185,20 +193,74 @@ pub struct Event {
     /// event carries the hit, the strike and the victim.
     pub landed: bool,
 }
+/// Another soldier as a snapshot shows them. Fields only drawn, not
+/// simulated, travel coarsened so a full server's snapshot fits one datagram.
 #[derive(Serialize, Deserialize, Clone, Copy)]
 pub struct Pose {
     pub stride: f32,
+    #[serde(with = "packed::speed")]
     pub speed: Vec3,
     pub alive: bool,
     pub id: u64,
     pub feet: Vec3,
+    #[serde(with = "packed::centimetres")]
     pub height: f32,
     pub yaw: f32,
+    #[serde(with = "packed::signed_centimetres")]
     pub lean: f32,
     /// In the air after a takeoff; clears on the landing that follows.
     pub jumped: bool,
     /// Seconds left on the server's reload timer, zero when not reloading.
+    #[serde(with = "packed::fiftieths")]
     pub reload: f32,
+}
+/// Compact wire forms for [`Pose`] fields.
+mod packed {
+    use bevy::math::Vec3;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    /// Metres as whole centimetres in a byte, 0 to 2.55 m.
+    pub mod centimetres {
+        use super::*;
+        pub fn serialize<S: Serializer>(v: &f32, s: S) -> Result<S::Ok, S::Error> {
+            s.serialize_u8((v * 100.).round().clamp(0., 255.) as u8)
+        }
+        pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
+            Ok(f32::from(u8::deserialize(d)?) / 100.)
+        }
+    }
+    /// Metres either side of zero as centimetres in a signed byte.
+    pub mod signed_centimetres {
+        use super::*;
+        pub fn serialize<S: Serializer>(v: &f32, s: S) -> Result<S::Ok, S::Error> {
+            s.serialize_i8((v * 100.).round().clamp(-127., 127.) as i8)
+        }
+        pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
+            Ok(f32::from(i8::deserialize(d)?) / 100.)
+        }
+    }
+    /// Seconds in fiftieths in a byte, up to 5.1 s.
+    pub mod fiftieths {
+        use super::*;
+        pub fn serialize<S: Serializer>(v: &f32, s: S) -> Result<S::Ok, S::Error> {
+            s.serialize_u8((v * 50.).round().clamp(0., 255.) as u8)
+        }
+        pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
+            Ok(f32::from(u8::deserialize(d)?) / 50.)
+        }
+    }
+    /// A velocity in centimetres per second, one `i16` per axis.
+    pub mod speed {
+        use super::*;
+        pub fn serialize<S: Serializer>(v: &Vec3, s: S) -> Result<S::Ok, S::Error> {
+            let axis = |a: f32| (a * 100.).round().clamp(-32767., 32767.) as i16;
+            serde::Serialize::serialize(&[axis(v.x), axis(v.y), axis(v.z)], s)
+        }
+        pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec3, D::Error> {
+            let [x, y, z] = <[i16; 3]>::deserialize(d)?;
+            Ok(Vec3::new(f32::from(x), f32::from(y), f32::from(z)) / 100.)
+        }
+    }
 }
 #[derive(Serialize, Deserialize)]
 struct Snapshot {
@@ -1233,8 +1295,8 @@ fn bot_command(
                     .filter(|s| (1..=5).contains(s))
                     .ok_or("Bot skill must be 1 to 5.")?,
             };
-            let index = (0..3)
-                .find(|&i| !bots.iter().any(|b| b.index == i) && !taken(3 - i))
+            let index = (0..MAX_BOTS)
+                .find(|&i| !bots.iter().any(|b| b.index == i) && !taken(bot_seat(i)))
                 .ok_or("The server is full.")?;
             bots.push(Computer::new(level, index, skill, tick));
             Ok(format!(
@@ -1619,10 +1681,13 @@ struct Computer {
 impl Computer {
     fn new(level: Level, index: usize, skill: u8, tick: u64) -> Self {
         let id = u64::MAX - index as u64;
-        let mut player = level.spawn(3 - index);
-        if level == Level::Range {
+        let mut player = level.spawn(bot_seat(index));
+        let range_posts = [vec3(-4., 0., -23.), vec3(6., 0., -35.), vec3(10., 0., -11.)];
+        if level == Level::Range
+            && let Some(&post) = range_posts.get(index)
+        {
             // The normal range spawn line is for cooperative shooting practice.
-            player.feet = [vec3(-4., 0., -23.), vec3(6., 0., -35.), vec3(10., 0., -11.)][index];
+            player.feet = post;
             player.yaw = std::f32::consts::PI;
         } else if level == Level::Embassy && index == 0 {
             player.feet = vec3(-12., 0., -3.);
@@ -1716,6 +1781,8 @@ type Occupant = (Vec3, Option<Team>);
 
 /// Enemies closer than this make a respawn site unsafe.
 const SPAWN_THREAT_RANGE: f32 = 30.;
+/// A respawn keeps this far from anyone alive while the map has room.
+const SPAWN_CLEARANCE: f32 = 10.;
 /// Enemies farther than this cannot see a respawn site through the fog.
 const SPAWN_SIGHT_RANGE: f32 = 150.;
 
@@ -1750,7 +1817,7 @@ fn respawn_site(
     killer: Option<Vec3>,
     side: Option<Team>,
 ) -> Option<Vec3> {
-    let sites = match map.3 {
+    let mut sites = match map.3 {
         Level::Range => RANGE_STARTS.map(|(x, z)| vec3(x, 0., z)).to_vec(),
         Level::Embassy => EMBASSY_STARTS.map(|(x, z)| vec3(x, 0., z)).to_vec(),
         Level::Castle => spawn_ring_sites(map),
@@ -1760,15 +1827,32 @@ fn respawn_site(
         Level::Range => vec2(0., -47.5),
         Level::Castle => spawn_center(map),
     };
-    let mut available: Vec<_> = sites
-        .into_iter()
-        .filter(|&p| {
-            p.distance(previous) > 5.
-                && p.distance(death) > 5.
-                && occupied.iter().all(|(other, _)| p.distance(*other) >= 10.)
-                && !map.overlaps(p + Vec3::Y * 0.015, 1.75)
-        })
-        .collect();
+    let free = |sites: &[Vec3], clearance: f32| -> Vec<Vec3> {
+        sites
+            .iter()
+            .copied()
+            .filter(|&p| {
+                p.distance(previous) > 5.
+                    && p.distance(death) > 5.
+                    && occupied
+                        .iter()
+                        .all(|(other, _)| p.distance(*other) >= clearance)
+                    && !map.overlaps(p + Vec3::Y * 0.015, 1.75)
+            })
+            .collect()
+    };
+    let mut available = free(&sites, SPAWN_CLEARANCE);
+    // A crowded map first adds rings round its spawns, then lets people
+    // spawn closer together, so a full server still seats everyone.
+    if available.is_empty() && map.3 != Level::Castle {
+        sites.extend(spawn_ring_sites(map));
+        available = free(&sites, SPAWN_CLEARANCE);
+    }
+    for clearance in [SPAWN_CLEARANCE / 2., SPAWN_CLEARANCE / 4.] {
+        if available.is_empty() {
+            available = free(&sites, clearance);
+        }
+    }
     // In free-for-all every other living player is an enemy.
     let enemies: Vec<_> = occupied
         .iter()
@@ -1872,6 +1956,34 @@ impl Computer {
         self.player.yaw = feet.x.atan2(feet.z);
     }
 }
+/// Whether someone stands within respawn clearance of `feet`.
+fn crowded(feet: Vec3, occupied: &[Occupant]) -> bool {
+    occupied
+        .iter()
+        .any(|(other, _)| other.distance(feet) < SPAWN_CLEARANCE)
+}
+
+/// Moves the newest bot off a seat spawn someone already stands on. Maps
+/// have fewer spawns than seats, so seats share them.
+fn spread_new_bot(map: &Range, peers: &[Peer], bots: &mut [Computer], tick: u64) {
+    let Some((bot, others)) = bots.split_last_mut() else {
+        return;
+    };
+    let occupied = alive_feet(peers, others);
+    if crowded(bot.player.feet, &occupied)
+        && let Some(feet) = respawn_site(
+            map,
+            bot.player.feet,
+            bot.player.feet,
+            &occupied,
+            None,
+            bot.team,
+        )
+    {
+        bot.place(map.3, tick, feet);
+    }
+}
+
 fn alive_feet(peers: &[Peer], bots: &[Computer]) -> Vec<Occupant> {
     peers
         .iter()
@@ -2056,6 +2168,7 @@ pub fn serve_with_art(
     println!("map {level:?} revision {}", short_revision(&revision));
     let mut bots: Vec<_> = skills
         .iter()
+        .take(MAX_BOTS)
         .enumerate()
         .map(|(i, &s)| Computer::new(level, i, s, 0))
         .collect();
@@ -2072,10 +2185,19 @@ pub fn serve_with_art(
         }
     };
     publish_bots(bots.len());
+    // The heartbeat reports this as the server's capacity.
+    if let Some(path) = std::env::var_os("FC_CAPACITY_FILE")
+        && let Err(e) = std::fs::write(path, MAX_PLAYERS.to_string())
+    {
+        println!("cannot publish capacity: {e}");
+    }
     listener.set_nonblocking(true)?;
     let udp = transport::bind(listener.local_addr()?).ok();
     println!("UDP enabled: {}", udp.is_some());
     let mut map = level.build();
+    for seated in 1..=bots.len() {
+        spread_new_bot(&map, &[], &mut bots[..seated], 0);
+    }
     let catch_up = std::env::var_os("FC_DISABLE_CATCH_UP").is_none();
     let mut tickets = identity::Tickets::from_env();
     // Without lobby tickets this is a local or development server, so whoever
@@ -2200,16 +2322,13 @@ pub fn serve_with_art(
                     .map(|b| (b.player.feet, b.team)),
             )
             .collect();
-        let mut live_eyes = [None; 4];
-        for (slot, (id, p)) in live_eyes.iter_mut().zip(
-            peers
-                .iter()
-                .map(|p| (p.id, &p.player))
-                .chain(bots.iter().map(|b| (b.id, &b.player)))
-                .filter(|(_, p)| p.health.hp > 0),
-        ) {
-            *slot = Some((id, p.eye()));
-        }
+        let live_eyes: Vec<_> = peers
+            .iter()
+            .map(|p| (p.id, &p.player))
+            .chain(bots.iter().map(|b| (b.id, &b.player)))
+            .filter(|(_, p)| p.health.hp > 0)
+            .map(|(id, p)| (id, p.eye()))
+            .collect();
         // Follow a moving killer while the victim waits. Retain the last
         // known location if the killer leaves or is down.
         for killer in peers
@@ -2218,7 +2337,7 @@ pub fn serve_with_art(
             .chain(bots.iter_mut().map(|b| &mut b.killer))
             .flatten()
         {
-            if let Some((_, eye)) = live_eyes.iter().flatten().find(|(id, _)| *id == killer.0) {
+            if let Some((_, eye)) = live_eyes.iter().find(|(id, _)| *id == killer.0) {
                 killer.1 = *eye;
             }
         }
@@ -2758,7 +2877,12 @@ pub fn serve_with_art(
                 let taken = |slot| {
                     peers.iter().any(|p| p.slot == slot) || joining.iter().any(|j| j.slot == slot)
                 };
-                bot_command(&text, &mut bots, taken, level, tick)
+                let seated = bots.len();
+                let done = bot_command(&text, &mut bots, taken, level, tick);
+                if bots.len() > seated {
+                    spread_new_bot(&map, &peers, &mut bots, tick);
+                }
+                done
             } else if matches!(first, Some("/bot" | "/bots")) {
                 Err("Only server admins can manage bots.".into())
             } else {
@@ -2787,7 +2911,7 @@ pub fn serve_with_art(
         // Observe once, then apply everyone's input before resolving any shot.
         if !bots.is_empty() {
             let ready = peers.iter().any(|p| p.ack >= 128);
-            let mut actions = [Input::default(); 3];
+            let mut actions = vec![Input::default(); bots.len()];
             for i in 0..bots.len() {
                 let (left, rest) = bots.split_at_mut(i);
                 let (bot, right) = rest.split_first_mut().unwrap();
@@ -2796,7 +2920,7 @@ pub fn serve_with_art(
                 }
                 let side = bot.team;
                 let foe = |team: Option<Team>| side.is_none() || team != side;
-                let mut opponents = Vec::with_capacity(3);
+                let mut opponents = Vec::with_capacity(MAX_PLAYERS);
                 opponents.extend(
                     peers
                         .iter()
@@ -3182,8 +3306,8 @@ pub fn serve_with_art(
             }
         }
         if let Some((socket, arrived)) = waiting.take() {
-            if let Some(slot) = (0..4).find(|s| {
-                !bots.iter().any(|b| 3 - b.index == *s)
+            if let Some(slot) = (0..MAX_PLAYERS).find(|s| {
+                !bots.iter().any(|b| bot_seat(b.index) == *s)
                     && !peers.iter().any(|p| p.slot == *s)
                     && !joining.iter().any(|p| p.slot == *s)
             }) {
@@ -3196,6 +3320,10 @@ pub fn serve_with_art(
                 }
             } else if tick - arrived < 16 {
                 waiting = Some((socket, arrived));
+            } else if let Ok(mut wire) = Wire::new(socket) {
+                // Tell the excess player why before closing.
+                let full = format!("The server is full ({MAX_PLAYERS}/{MAX_PLAYERS} players).");
+                let _ = wire.send(&transport::Reply::Notice(full));
             }
         }
         // A downloading player reserves a slot but cannot be shot or spawn
@@ -3242,13 +3370,15 @@ pub fn serve_with_art(
                     smaller_team(members, true)
                 })
             });
-            if team.is_some() {
-                let occupied = alive_feet(&peers, &bots);
-                if let Some(feet) =
+            // Seats share the map's few spawns, so step off a taken one.
+            let occupied = alive_feet(&peers, &bots);
+            if (team.is_some() || crowded(player.feet, &occupied))
+                && let Some(feet) =
                     respawn_site(&map, player.feet, player.feet, &occupied, None, team)
-                {
-                    player.feet = feet;
-                }
+            {
+                player.feet = feet;
+            }
+            if team.is_some() {
                 // Everyone hears the match state again, the newcomer included.
                 announced = None;
             }
@@ -3366,7 +3496,7 @@ mod prediction {
                 .to_range(self.level)
                 .expect("validated session map");
             world.4 = Some(self.revision);
-            let spawn = &self.file.spawns[self.slot];
+            let spawn = &self.file.spawns[self.slot % self.file.spawns.len()];
             (
                 world,
                 Player {
@@ -4643,6 +4773,81 @@ mod tests {
     }
 
     #[test]
+    fn a_full_server_seats_everyone_clear_of_each_other_on_every_map() {
+        let far = vec3(1e4, 0., 1e4);
+        for level in [Level::Range, Level::Embassy, Level::Castle] {
+            let map = level.build();
+            for teams in [false, true] {
+                let mut occupied: Vec<Occupant> = vec![];
+                for i in 0..MAX_PLAYERS {
+                    let side = teams.then(|| [Team::Gold, Team::Blue][i % 2]);
+                    let site = respawn_site(&map, far, far, &occupied, None, side)
+                        .unwrap_or_else(|| panic!("{level:?} teams {teams}: no site for {i}"));
+                    assert!(
+                        occupied
+                            .iter()
+                            .all(|(o, _)| o.distance(site) >= SPAWN_CLEARANCE / 4.),
+                        "{level:?} teams {teams}: player {i} spawned on someone at {site}"
+                    );
+                    assert!(!map.overlaps(site + Vec3::Y * 0.015, 1.75));
+                    occupied.push((site, side));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_full_servers_snapshot_fits_one_datagram() {
+        let pose = |id| Pose {
+            stride: 13.7,
+            speed: vec3(3.14, -0.27, -1.73),
+            alive: true,
+            id,
+            feet: vec3(-120.5, 3.2, 88.1),
+            height: 1.75,
+            yaw: 2.1,
+            lean: -0.42,
+            jumped: false,
+            reload: 2.15,
+        };
+        // Bot ids are the longest on the wire.
+        let others = (1..MAX_PLAYERS as u64)
+            .map(|i| pose(u64::MAX - i))
+            .collect();
+        let state = Snapshot {
+            key: [7; 16],
+            targets: default(),
+            tick: u32::MAX as u64,
+            id: 5,
+            ack: u32::MAX as u64,
+            player: Player {
+                feet: vec3(-10.2, 1., 40.),
+                speed: vec3(1., 0., 2.),
+                ..default()
+            },
+            others,
+            events: vec![],
+            grenades: vec![Vec3::ONE; 3],
+            blasts: vec![(u32::MAX as u64, Vec3::ONE); 3],
+            smokes: vec![Smoke::new(Vec3::ONE); 2],
+        };
+        let bytes = transport::encode(&transport::Reply::Frame(Box::new(state))).unwrap();
+        assert!(bytes.len() <= transport::MTU, "{} bytes", bytes.len());
+
+        // Packed fields lose only what nobody sees.
+        let sent = pose(9);
+        let got: Pose = transport::decode(&transport::encode(&sent).unwrap()).unwrap();
+        assert!(got.speed.distance(sent.speed) <= 0.01, "{}", got.speed);
+        assert!((got.height - sent.height).abs() <= 0.005);
+        assert!((got.lean - sent.lean).abs() <= 0.005);
+        assert!((got.reload - sent.reload).abs() <= 0.01);
+        assert_eq!(
+            (got.feet, got.yaw, got.stride),
+            (sent.feet, sent.yaw, sent.stride)
+        );
+    }
+
+    #[test]
     fn embassy_respawn_prefers_far_opposite_sites_and_never_ignores_occupants() {
         let map = Level::Embassy.build();
         for x in [-26., 26.] {
@@ -4658,16 +4863,21 @@ mod tests {
             .iter()
             .map(|&(x, z)| vec3(x, 0., z))
             .collect();
-        assert_eq!(
-            respawn_site(
-                &map,
-                Vec3::ZERO,
-                Vec3::ZERO,
-                &unteamed(&occupied),
-                Some(Vec3::Y),
-                None
-            ),
-            None
+        // With every start taken a site off the table still keeps clear.
+        let spare = respawn_site(
+            &map,
+            Vec3::ZERO,
+            Vec3::ZERO,
+            &unteamed(&occupied),
+            Some(Vec3::Y),
+            None,
+        )
+        .expect("a ring site");
+        assert!(
+            occupied
+                .iter()
+                .all(|o| o.distance(spare) >= SPAWN_CLEARANCE),
+            "{spare}"
         );
         let close = vec3(0., 1.55, -23.);
         let fallback = respawn_site(&map, Vec3::ZERO, Vec3::ZERO, &[], Some(close), None).unwrap();
@@ -4975,15 +5185,15 @@ mod tests {
 
     #[test]
     fn welcome_wire_carries_protocol_tag_and_revision() {
-        // Guards the FC21 handshake: the first bytes must identify the
+        // Guards the FC22 handshake: the first bytes must identify the
         // protocol, and the Welcome payload must round-trip the slot and
         // the 32-byte map revision so the client can validate before gameplay.
         let revision = [0xABu8; 32];
         let encoded =
             transport::encode(&transport::Reply::Welcome(Level::Embassy, 3, revision)).unwrap();
         assert!(
-            encoded.starts_with(b"FC21"),
-            "expected FC21 tag, got {:?}",
+            encoded.starts_with(b"FC22"),
+            "expected FC22 tag, got {:?}",
             &encoded[..4.min(encoded.len())]
         );
         match transport::decode::<transport::Reply>(&encoded).unwrap() {
@@ -5000,7 +5210,7 @@ mod tests {
     fn decoding_rejects_prior_protocol_tags() {
         // A client speaking FC10 (or any other tag) must not be silently
         // accepted — it would bypass the revision handshake entirely.
-        for tag in [b"FC10", b"FC20"] {
+        for tag in [b"FC10", b"FC21"] {
             let mut legacy = tag.to_vec();
             legacy.extend_from_slice(&[0; 8]);
             assert!(transport::decode::<transport::Reply>(&legacy).is_err());
@@ -5155,14 +5365,17 @@ mod tests {
     #[test]
     fn admins_add_bots_into_free_slots_and_remove_them_by_number() {
         let mut bots = vec![Computer::new(Level::Range, 0, 3, 0)];
-        // A human holds slot 2, which belongs to the second bot.
-        let taken = |slot| slot == 2;
+        // A human holds the seat that belongs to the second bot.
+        let taken = |slot| slot == bot_seat(1);
         let run =
             |text: &str, bots: &mut Vec<Computer>| bot_command(text, bots, taken, Level::Range, 9);
         assert_eq!(
             run("/bot add", &mut bots).unwrap(),
             format!("added {} (bot 3, skill 3)", bot_name(2))
         );
+        while run("/bot add", &mut bots).is_ok() {}
+        assert_eq!(bots.len(), MAX_PLAYERS - 2, "all but two seats");
+        assert!(bots.iter().all(|b| b.index != 1 && bot_seat(b.index) != 0));
         assert_eq!(
             run("/bot add 5", &mut bots).unwrap_err(),
             "The server is full."
@@ -5190,7 +5403,41 @@ mod tests {
             format!("removed {}", bot_name(0))
         );
         let left: Vec<_> = bots.iter().map(|b| (b.index, b.id)).collect();
-        assert_eq!(left, [(2, u64::MAX - 2)]);
+        assert_eq!(left.len(), MAX_PLAYERS - 3);
+        assert_eq!(left[0], (2, u64::MAX - 2));
+    }
+
+    #[cfg(feature = "client")]
+    #[test]
+    fn a_server_seats_twenty_and_turns_the_next_player_away() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            let _ = serve(listener, Level::Range, &[1; MAX_BOTS], GameMode::Deathmatch);
+        });
+        let mut client = Client::with_latency(&addr, 0).unwrap();
+        let (mut map, mut player) = client.world();
+        let full = Client::with_latency(&addr, 0)
+            .err()
+            .expect("no seat is left");
+        assert_eq!(full.to_string(), "The server is full (20/20 players).");
+        // Bots start thinking once the client has two seconds of inputs in.
+        for _ in 0..200 {
+            let cmd = Input {
+                yaw: player.yaw,
+                ..default()
+            };
+            client.update(cmd, &mut player, &mut map).unwrap();
+            std::thread::sleep(Duration::from_secs_f32(DT));
+        }
+        assert_eq!(client.others.len(), MAX_PLAYERS - 1);
+        let mut everyone: Vec<_> = client.others.iter().map(|o| o.feet).collect();
+        everyone.push(player.feet);
+        for (i, a) in everyone.iter().enumerate() {
+            for b in &everyone[i + 1..] {
+                assert!(a.distance(*b) >= 1., "two soldiers share a spot: {a} {b}");
+            }
+        }
     }
 
     #[cfg(feature = "client")]

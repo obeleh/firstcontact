@@ -12,6 +12,9 @@ from urllib.request import Request, urlopen
 
 GAME_VERSION = re.compile(r"(?:0|[1-9][0-9]{0,9})(?:[.](?:0|[1-9][0-9]{0,9})){2}")
 TTL = 45
+# Seats a server has when its heartbeat does not say, as servers before 20 seats.
+DEFAULT_CAPACITY = 4
+MAX_CAPACITY = 64
 lock = Lock()
 active = {}
 # Private heartbeat metadata must never be serialized into /v1/servers.
@@ -181,10 +184,14 @@ class Directory(BaseHTTPRequestHandler):
                 break
         else:
             return self.send_error(401)
-        if self.headers.get("Transfer-Encoding") or self.headers.get("Content-Length") not in ("1",):
+        length = self.headers.get("Content-Length")
+        if self.headers.get("Transfer-Encoding") or length not in ("1", "2"):
             return self.send_error(400)
-        count = self.rfile.read(1)
-        if count not in (b"0", b"1", b"2", b"3", b"4"):
+        capacity = self.headers.get("X-Game-Capacity", str(DEFAULT_CAPACITY))
+        if not re.fullmatch("[1-9][0-9]?", capacity) or int(capacity) > MAX_CAPACITY:
+            return self.send_error(400)
+        count = self.rfile.read(int(length))
+        if not re.fullmatch(rb"0|[1-9][0-9]?", count) or int(count) > int(capacity):
             return self.send_error(400)
         revision = self.headers.get("X-Game-Revision")
         if revision is not None and not re.fullmatch("[0-9a-f]{40}", revision):
@@ -195,7 +202,7 @@ class Directory(BaseHTTPRequestHandler):
         name = server["name"]
         if self.headers.get("X-Game-Map") == "embassy" and name == "First Contact Range":
             name = "First Contact Embassy - Deathmatch"
-        entry = dict(nicknames=self.headers.get("X-Player-Names") == "1", revision=revision, version=version, name=name, address=server["address"], players=int(count), capacity=4)
+        entry = dict(nicknames=self.headers.get("X-Player-Names") == "1", revision=revision, version=version, name=name, address=server["address"], players=int(count), capacity=int(capacity))
         level = self.headers.get("X-Game-Map", "range")
         admins = {v.strip().casefold() for v in self.headers.get("X-Map-Admins", "").split(",")
                   if "@" in v and level in ("range", "embassy", "castle")}
@@ -218,11 +225,22 @@ def game_version_headers():
     return {}
 
 
+def server_capacity(path):
+    """The seat count the game server published, or the old default."""
+    try:
+        capacity = int(Path(path).read_text(encoding="ascii")) if path else DEFAULT_CAPACITY
+    except (OSError, ValueError):
+        return DEFAULT_CAPACITY
+    return capacity if 1 <= capacity <= MAX_CAPACITY else DEFAULT_CAPACITY
+
+
 def announce():
     # The companion shares the game pod's network namespace. Never occupy a player slot.
     bots = int(os.environ.get("BOT_COUNT", "0"))
     # The game server rewrites this file when an admin adds or removes bots.
     bot_file = os.getenv("BOT_COUNT_FILE")
+    # The game server writes its seat count here when it starts.
+    capacity_file = os.getenv("CAPACITY_FILE")
     url = os.environ["LOBBY_URL"]
     headers = {"Authorization": "Bearer " + os.environ["ANNOUNCE_TOKEN"]}
     if admins := os.getenv("FC_MAP_ADMINS"):
@@ -243,8 +261,10 @@ def announce():
                     bots = int(Path(bot_file).read_text(encoding="ascii")) if bot_file else bots
                 except (OSError, ValueError):
                     pass
-                count = str(min(states.count("01") + bots, 4)).encode()
-                with urlopen(Request(url, count, headers | game_version_headers()), timeout=5) as response:
+                capacity = server_capacity(capacity_file)
+                count = str(min(states.count("01") + bots, capacity)).encode()
+                seats = {"X-Game-Capacity": str(capacity)}
+                with urlopen(Request(url, count, headers | seats | game_version_headers()), timeout=5) as response:
                     if response.status != 204:
                         print("Unexpected heartbeat status", response.status, flush=True)
         except OSError as error:

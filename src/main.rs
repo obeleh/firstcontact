@@ -226,7 +226,10 @@ fn bot_skills(args: &mut Vec<String>) -> std::io::Result<Vec<u8>> {
         return Ok(vec![]);
     };
     let invalid = || {
-        std::io::Error::other("use --bots with one to three skills from 1 to 5, e.g. --bots 2,4")
+        std::io::Error::other(format!(
+            "use --bots with one to {} skills from 1 to 5, e.g. --bots 2,4",
+            net::MAX_PLAYERS - 1
+        ))
     };
     let skills = args
         .get(i + 1)
@@ -239,7 +242,8 @@ fn bot_skills(args: &mut Vec<String>) -> std::io::Result<Vec<u8>> {
                 .ok_or_else(invalid)
         })
         .collect::<std::io::Result<Vec<_>>>()?;
-    if skills.len() > 3 {
+    // Bots never take the last seat.
+    if skills.len() >= net::MAX_PLAYERS {
         return Err(invalid());
     }
     args.drain(i..=i + 1);
@@ -247,11 +251,14 @@ fn bot_skills(args: &mut Vec<String>) -> std::io::Result<Vec<u8>> {
 }
 #[test]
 fn bot_slots_leave_room_for_a_player() {
-    for spec in ["0", "6", "1,2,3,4", "2,", ""] {
+    let seats = |n| vec!["3"; n].join(",");
+    for spec in ["0", "6", "2,", "", &seats(net::MAX_PLAYERS)] {
         assert!(bot_skills(&mut vec!["--bots".into(), spec.into()]).is_err());
     }
     assert_eq!(
         bot_skills(&mut vec!["--bots".into(), "1,3,5".into()]).unwrap(),
         [1, 3, 5]
     );
+    let full = bot_skills(&mut vec!["--bots".into(), seats(net::MAX_PLAYERS - 1)]).unwrap();
+    assert_eq!(full.len(), net::MAX_PLAYERS - 1);
 }

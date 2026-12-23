@@ -1376,13 +1376,11 @@ pub fn load(level: Level) -> io::Result<Range> {
 /// matching the shape `Level::spawn` consumes.
 pub fn spawn(level: Level, slot: usize) -> io::Result<(f32, f32, f32)> {
     let entry = cached(level)?;
-    let s = entry.map.spawns.get(slot).ok_or_else(|| {
-        invalid(format!(
-            "spawn slot {slot} out of range for '{}' ({} spawns)",
-            entry.map.id,
-            entry.map.spawns.len()
-        ))
-    })?;
+    // Servers seat more players than maps have spawns, so seats share them.
+    let spawns = &entry.map.spawns;
+    let s = spawns
+        .get(slot % spawns.len().max(1))
+        .ok_or_else(|| invalid(format!("'{}' has no spawns", entry.map.id)))?;
     Ok((s.pos[0], s.pos[1], s.yaw))
 }
 
