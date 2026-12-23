@@ -403,7 +403,11 @@ pub fn setup(
     ));
     let flash_assets = muzzle_flash::init_assets(&mut meshes, &mut materials, &mut images);
     commands.insert_resource(flash_assets.clone());
-    commands.insert_resource(wounds::init_assets(&mut meshes, &mut materials, &mut images));
+    commands.insert_resource(wounds::init_assets(
+        &mut meshes,
+        &mut materials,
+        &mut images,
+    ));
     commands
         .spawn((
             Camera3d::default(),
@@ -881,9 +885,9 @@ fn spawn_map(
                     bevy::math::Affine2::from_scale(size / 5.)
                 },
                 perceptual_roughness: match rgb {
-                    0xffffff => 0.38,               // Embassy hall marble
-                    0xbfa987 => 0.54,               // Painted metal shutters
-                    0x2b2d2a => 0.78,               // Asphalt road sheen
+                    0xffffff => 0.38,                       // Embassy hall marble
+                    0xbfa987 => 0.54,                       // Painted metal shutters
+                    0x2b2d2a => 0.78,                       // Asphalt road sheen
                     0x8f4a35 | 0x986451 | 0x5e3523 => 0.88, // Masonry & brick
                     _ => 0.92,
                 },
@@ -893,31 +897,35 @@ fn spawn_map(
         );
     }
     let textured: std::collections::HashSet<_> = palette.keys().copied().collect();
-    let mut fallback_palette: std::collections::HashMap<(&'static str, u32), Handle<StandardMaterial>> =
-        std::collections::HashMap::new();
+    let mut fallback_palette: std::collections::HashMap<
+        (&'static str, u32),
+        Handle<StandardMaterial>,
+    > = std::collections::HashMap::new();
     if map.3 != Level::Range {
         for s in &map.0 {
             if s.name == "trunk" || s.collision_only || textured.contains(&s.color) {
                 continue;
             }
-            fallback_palette.entry((s.name, s.color)).or_insert_with(|| {
-                let (tex_path, _period, roughness) = fallback_surface(s.name);
-                let texture = load_repeating_texture(assets, tex_path);
-                materials.add(StandardMaterial {
-                    base_color_texture: Some(texture),
-                    base_color: soft_surface_tint(s.color),
-                    perceptual_roughness: roughness,
-                    metallic: if matches!(
-                        s.name,
-                        "metal" | "rail" | "rail support" | "moving plate"
-                    ) {
-                        0.45
-                    } else {
-                        0.
-                    },
-                    ..default()
-                })
-            });
+            fallback_palette
+                .entry((s.name, s.color))
+                .or_insert_with(|| {
+                    let (tex_path, _period, roughness) = fallback_surface(s.name);
+                    let texture = load_repeating_texture(assets, tex_path);
+                    materials.add(StandardMaterial {
+                        base_color_texture: Some(texture),
+                        base_color: soft_surface_tint(s.color),
+                        perceptual_roughness: roughness,
+                        metallic: if matches!(
+                            s.name,
+                            "metal" | "rail" | "rail support" | "moving plate"
+                        ) {
+                            0.45
+                        } else {
+                            0.
+                        },
+                        ..default()
+                    })
+                });
         }
     }
     let camo_net_assets = map.1.iter().any(|(n, _)| *n == "camo_net").then(|| {
@@ -1022,9 +1030,12 @@ fn spawn_map(
     };
     let at = |p, size| Transform::from_translation(p).with_scale(size);
     let shrub = assets.load(GltfAssetLabel::Scene(0).from_asset(crate::map_art::path("shrub.glb")));
-    let hedge = assets.load(GltfAssetLabel::Scene(0).from_asset(crate::map_art::path("shrub_03.glb")));
-    let ground_cover = assets.load(GltfAssetLabel::Scene(0).from_asset(crate::map_art::path("shrub_04.glb")));
-    let fern = assets.load(GltfAssetLabel::Scene(0).from_asset(crate::map_art::path("fern_02.glb")));
+    let hedge =
+        assets.load(GltfAssetLabel::Scene(0).from_asset(crate::map_art::path("shrub_03.glb")));
+    let ground_cover =
+        assets.load(GltfAssetLabel::Scene(0).from_asset(crate::map_art::path("shrub_04.glb")));
+    let fern =
+        assets.load(GltfAssetLabel::Scene(0).from_asset(crate::map_art::path("fern_02.glb")));
     let distant = assets.load(GltfAssetLabel::Scene(1).from_asset(crate::map_art::path("fir.glb")));
     let fir = assets.load(GltfAssetLabel::Scene(0).from_asset(crate::map_art::path("fir.glb")));
     let grass = assets.load(GltfAssetLabel::Scene(0).from_asset(crate::map_art::path("grass.glb")));
@@ -1051,20 +1062,26 @@ fn spawn_map(
                     "car" => &[(-0.92, -1.3), (0.92, -1.3), (-0.92, 1.3), (0.92, 1.3)],
                     "bus" => &[(-1.26, -3.4), (1.26, -3.4), (-1.26, 3.4), (1.26, 3.4)],
                     "tank" => &[
-                        (-1.72, -2.4), (1.72, -2.4), (-1.72, -0.8), (1.72, -0.8),
-                        (-1.72, 0.8), (1.72, 0.8), (-1.72, 2.4), (1.72, 2.4),
+                        (-1.72, -2.4),
+                        (1.72, -2.4),
+                        (-1.72, -0.8),
+                        (1.72, -0.8),
+                        (-1.72, 0.8),
+                        (1.72, 0.8),
+                        (-1.72, 2.4),
+                        (1.72, 2.4),
                     ],
                     _ => &[],
                 };
                 for &(wx, wz) in wheel_offsets {
-                    let pos = pose.translation
-                        + pose.rotation * (vec3(wx, 0.36, wz) * pose.scale);
+                    let pos = pose.translation + pose.rotation * (vec3(wx, 0.36, wz) * pose.scale);
                     commands.spawn((
                         Mesh3d(w_mesh.clone()),
                         MeshMaterial3d(w_mat.clone()),
                         Transform {
                             translation: pos,
-                            rotation: pose.rotation * Quat::from_rotation_z(std::f32::consts::FRAC_PI_2),
+                            rotation: pose.rotation
+                                * Quat::from_rotation_z(std::f32::consts::FRAC_PI_2),
                             scale: pose.scale,
                         },
                     ));
@@ -1173,7 +1190,10 @@ fn spawn_map(
         let mut buckets: std::collections::BTreeMap<&'static str, Vec<&crate::sim::Solid>> =
             std::collections::BTreeMap::new();
         for s in &map.0 {
-            if s.name == "trunk" || s.collision_only || s.name == "moving plate" || s.name == "board"
+            if s.name == "trunk"
+                || s.collision_only
+                || s.name == "moving plate"
+                || s.name == "board"
             {
                 continue;
             }
@@ -1193,11 +1213,7 @@ fn spawn_map(
                 },
                 ..default()
             });
-            commands.spawn((
-                Mesh3d(mesh),
-                MeshMaterial3d(mat),
-                Transform::default(),
-            ));
+            commands.spawn((Mesh3d(mesh), MeshMaterial3d(mat), Transform::default()));
         }
         spawn_map_visuals(commands, meshes, materials, assets, &map.5);
         return;
@@ -1412,7 +1428,9 @@ fn spawn_map_visuals(
     let sphere = meshes.add(Sphere::new(0.5).mesh().uv(14, 10));
     if let Some(scene_path) = &visuals.visual_scene {
         commands.spawn((
-            SceneRoot(assets.load(GltfAssetLabel::Scene(0).from_asset(crate::map_art::path(scene_path)))),
+            SceneRoot(
+                assets.load(GltfAssetLabel::Scene(0).from_asset(crate::map_art::path(scene_path))),
+            ),
             Transform::default(),
         ));
     }
@@ -1457,14 +1475,17 @@ fn spawn_map_visuals(
                     use bevy::image::{
                         ImageAddressMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor,
                     };
-                    assets.load_with_settings(crate::map_art::path(path), |settings: &mut ImageLoaderSettings| {
-                        settings.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
-                            address_mode_u: ImageAddressMode::Repeat,
-                            address_mode_v: ImageAddressMode::Repeat,
-                            anisotropy_clamp: TEXTURE_ANISOTROPY,
-                            ..ImageSamplerDescriptor::linear()
-                        });
-                    })
+                    assets.load_with_settings(
+                        crate::map_art::path(path),
+                        |settings: &mut ImageLoaderSettings| {
+                            settings.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+                                address_mode_u: ImageAddressMode::Repeat,
+                                address_mode_v: ImageAddressMode::Repeat,
+                                anisotropy_clamp: TEXTURE_ANISOTROPY,
+                                ..ImageSamplerDescriptor::linear()
+                            });
+                        },
+                    )
                 }),
                 perceptual_roughness: m.roughness,
                 metallic: m.metallic,
@@ -1514,7 +1535,9 @@ fn spawn_map_visuals(
             Model::Fern02 | Model::Grass => 0.045,
         };
         let mut entity = commands.spawn((
-            SceneRoot(assets.load(GltfAssetLabel::Scene(scene).from_asset(crate::map_art::path(asset)))),
+            SceneRoot(
+                assets.load(GltfAssetLabel::Scene(scene).from_asset(crate::map_art::path(asset))),
+            ),
             pose,
             super::foliage::WindSway::new(pose, strength),
         ));
@@ -1547,14 +1570,17 @@ fn load_repeating_texture(assets: &AssetServer, path: &'static str) -> Handle<Im
     use bevy::image::{
         ImageAddressMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor,
     };
-    assets.load_with_settings(crate::map_art::path(path), |settings: &mut ImageLoaderSettings| {
-        settings.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
-            address_mode_u: ImageAddressMode::Repeat,
-            address_mode_v: ImageAddressMode::Repeat,
-            anisotropy_clamp: TEXTURE_ANISOTROPY,
-            ..ImageSamplerDescriptor::linear()
-        });
-    })
+    assets.load_with_settings(
+        crate::map_art::path(path),
+        |settings: &mut ImageLoaderSettings| {
+            settings.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+                address_mode_u: ImageAddressMode::Repeat,
+                address_mode_v: ImageAddressMode::Repeat,
+                anisotropy_clamp: TEXTURE_ANISOTROPY,
+                ..ImageSamplerDescriptor::linear()
+            });
+        },
+    )
 }
 
 /// Lift dark fallback tints gently toward neutral white so tiled PBR textures
@@ -1658,7 +1684,10 @@ fn build_batched_surface_mesh(solids: &[&crate::sim::Solid], period: f32) -> Mes
         let tint = soft_surface_tint(s.color).to_linear();
         let inv_period = 1. / period.max(0.25);
         // Subtle deterministic per-solid tonal variation so adjacent blocks read as distinct masonry.
-        let hash = (s.pose.translation.x * 0.37 + s.pose.translation.z * 0.61 + s.pose.translation.y * 0.23).sin();
+        let hash = (s.pose.translation.x * 0.37
+            + s.pose.translation.z * 0.61
+            + s.pose.translation.y * 0.23)
+            .sin();
         let block_var = 1.0 + 0.06 * hash;
         for (local_n, corners, u_axis, v_axis) in FACES {
             let base = positions.len() as u32;
@@ -2005,7 +2034,10 @@ fn fallback_surfaces_use_bundled_tiling_textures_and_terrain_mesh_is_smooth() {
     for n in normals {
         let v = Vec3::from_array(*n);
         assert!((v.length() - 1.0).abs() < 1e-4);
-        assert!(v.y > 0.9, "sloped terrain normal should point mostly upward: {v}");
+        assert!(
+            v.y > 0.9,
+            "sloped terrain normal should point mostly upward: {v}"
+        );
     }
 }
 
@@ -2161,7 +2193,8 @@ fn build_birch_leaf_pixels(size: u32) -> Vec<u8> {
                         // Subtle midrib vein + tip highlight
                         let vein = (1.0 - (dist_x / (wid * 0.08)).clamp(0.0, 1.0)) * 0.08;
                         let tip_lit = t * 0.06;
-                        rgb = base_col + Vec3::new(vein + tip_lit, vein + tip_lit * 1.1, vein * 0.5);
+                        rgb =
+                            base_col + Vec3::new(vein + tip_lit, vein + tip_lit * 1.1, vein * 0.5);
                         alpha = 1.0;
                     }
                 }
@@ -2253,11 +2286,19 @@ fn build_birch_meshes() -> (Mesh, Mesh) {
 
         // Place leaf-card anchors along mid & outer bough and two side sub-twigs.
         for s in [0.42f32, 0.65, 0.84, 1.0] {
-            let pt = p0.lerp(p1, (s * 1.4).min(1.0)).lerp(p2, ((s - 0.3) / 0.7).clamp(0.0, 1.0));
+            let pt = p0
+                .lerp(p1, (s * 1.4).min(1.0))
+                .lerp(p2, ((s - 0.3) / 0.7).clamp(0.0, 1.0));
             leaf_anchors.push((pt, out));
             let side = vec3(-out.z, 0.0, out.x);
-            leaf_anchors.push((pt + side * (0.38 * (1.1 - 0.4 * frac)) + Vec3::Y * 0.14, (out + side * 0.5).normalize()));
-            leaf_anchors.push((pt - side * (0.38 * (1.1 - 0.4 * frac)) - Vec3::Y * 0.10, (out - side * 0.5).normalize()));
+            leaf_anchors.push((
+                pt + side * (0.38 * (1.1 - 0.4 * frac)) + Vec3::Y * 0.14,
+                (out + side * 0.5).normalize(),
+            ));
+            leaf_anchors.push((
+                pt - side * (0.38 * (1.1 - 0.4 * frac)) - Vec3::Y * 0.10,
+                (out - side * 0.5).normalize(),
+            ));
         }
     }
     // Crown leader clusters at the top of the birch.
@@ -2281,7 +2322,8 @@ fn build_birch_meshes() -> (Mesh, Mesh) {
         let half_w = size * 0.44;
         let yaw_j = (seed * 2.7).sin() * 0.7;
         let rot_y = Quat::from_rotation_y(yaw_j);
-        let fwd = (rot_y * vec3(out.x, -0.18 + 0.35 * (seed * 1.9).cos(), out.z)).normalize_or(Vec3::X);
+        let fwd =
+            (rot_y * vec3(out.x, -0.18 + 0.35 * (seed * 1.9).cos(), out.z)).normalize_or(Vec3::X);
         let right0 = Vec3::Y.cross(fwd).normalize_or(Vec3::X);
         let up0 = fwd.cross(right0).normalize_or(Vec3::Y);
         let n = vec3(out.x * 0.35, 0.90, out.z * 0.35).normalize();
@@ -2302,13 +2344,19 @@ fn build_birch_meshes() -> (Mesh, Mesh) {
         }
     }
 
-    let mut trunk = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
+    let mut trunk = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::default(),
+    );
     trunk.insert_attribute(Mesh::ATTRIBUTE_POSITION, t_pos);
     trunk.insert_attribute(Mesh::ATTRIBUTE_NORMAL, t_nrm);
     trunk.insert_attribute(Mesh::ATTRIBUTE_UV_0, t_uv);
     trunk.insert_indices(Indices::U32(t_idx));
 
-    let mut canopy = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
+    let mut canopy = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::default(),
+    );
     canopy.insert_attribute(Mesh::ATTRIBUTE_POSITION, c_pos);
     canopy.insert_attribute(Mesh::ATTRIBUTE_NORMAL, c_nrm);
     canopy.insert_attribute(Mesh::ATTRIBUTE_UV_0, c_uv);
@@ -2359,7 +2407,10 @@ fn build_camo_net_mesh() -> Mesh {
             indices.extend_from_slice(&[a, c, b, b, c, d]);
         }
     }
-    let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::default(),
+    );
     mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
     mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
     mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
@@ -2406,11 +2457,25 @@ fn the_performance_preset_halves_the_shadow_map() {
 fn shadow_cascades_and_contact_bias_ground_near_boots_and_reduce_distant_popping() {
     let cfg = shadow_cascade_config();
     assert_eq!(cfg.bounds.len(), 4);
-    assert!(cfg.bounds[0] <= 9.0, "near cascade should stay tight for boots/props: {:?}", cfg.bounds);
-    assert!(cfg.bounds[3] >= 125.0, "far cascade should cover Range/Embassy trees: {:?}", cfg.bounds);
-    assert!(cfg.overlap_proportion >= 0.25, "overlap should prevent cascade popping");
+    assert!(
+        cfg.bounds[0] <= 9.0,
+        "near cascade should stay tight for boots/props: {:?}",
+        cfg.bounds
+    );
+    assert!(
+        cfg.bounds[3] >= 125.0,
+        "far cascade should cover Range/Embassy trees: {:?}",
+        cfg.bounds
+    );
+    assert!(
+        cfg.overlap_proportion >= 0.25,
+        "overlap should prevent cascade popping"
+    );
     assert!(SHADOW_MAP_SIZE >= 4096);
-    assert!(SHADOW_NORMAL_BIAS < 1.2, "normal bias should stay tight to prevent peter-panning boots");
+    assert!(
+        SHADOW_NORMAL_BIAS < 1.2,
+        "normal bias should stay tight to prevent peter-panning boots"
+    );
     assert_eq!(WORLD_MSAA, Msaa::Sample4);
     assert!(TEXTURE_ANISOTROPY >= 8);
 }
