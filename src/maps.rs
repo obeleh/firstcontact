@@ -1636,6 +1636,79 @@ mod tests {
         assert!(!range.overlaps(Vec3::new(-4., 0.015, 4.), 1.75));
     }
 
+    /// Embassy's car, taxi, truck, bus and van bodies are drawn by rounded
+    /// painted pieces instead of their collision boxes (#239). The pieces
+    /// must reach every face of the box, so no invisible part of a body
+    /// blocks players or shots, and must not stick out of it.
+    #[test]
+    fn embassy_vehicle_bodies_are_rounded_and_fill_their_collision() {
+        let map = fixture(Level::Embassy);
+        let bodies: Vec<_> = map
+            .solids
+            .iter()
+            // Vehicle-sized and on the ground, unlike collision-only poles and rails.
+            .filter(|s| {
+                s.name == "metal"
+                    && s.collision_only
+                    && s.pos[1] - s.size[1] / 2. < 0.5
+                    && s.size[0].min(s.size[2]) > 1.5
+                    && s.size[1] < 3.
+            })
+            .collect();
+        assert!(bodies.len() >= 7, "{} vehicle bodies", bodies.len());
+        for body in bodies {
+            let (lo, hi) = (
+                Vec3::from_array(body.pos) - Vec3::from_array(body.size) / 2.,
+                Vec3::from_array(body.pos) + Vec3::from_array(body.size) / 2.,
+            );
+            let near = 0.01;
+            let paint: Vec<_> = map
+                .decorations
+                .iter()
+                .filter(|d| d.material.color == body.color)
+                .map(|d| {
+                    let half = bevy::math::Mat3::from_quat(Quat::from_array(d.rot)).abs()
+                        * (Vec3::from_array(d.size) / 2.);
+                    let pos = Vec3::from_array(d.pos);
+                    (d, pos - half, pos + half)
+                })
+                .filter(|(_, a, b)| a.cmpge(lo - near).all() && b.cmple(hi + near).all())
+                .collect();
+            let filled_lo = paint.iter().fold(Vec3::MAX, |m, (_, a, _)| m.min(*a));
+            let filled_hi = paint.iter().fold(Vec3::MIN, |m, (_, _, b)| m.max(*b));
+            assert!(
+                filled_lo.abs_diff_eq(lo, near) && filled_hi.abs_diff_eq(hi, near),
+                "body at {:?} drawn over {filled_lo}..{filled_hi}, collides over {lo}..{hi}",
+                body.pos
+            );
+            for shape in [Shape::Cylinder, Shape::Sphere] {
+                assert!(
+                    paint.iter().any(|(d, _, _)| d.shape == shape),
+                    "body at {:?} has no {shape:?} edges",
+                    body.pos
+                );
+            }
+        }
+        // Vehicle windows still stop shots and are drawn as tinted panes of
+        // the same shape.
+        let windows: Vec<_> = map
+            .solids
+            .iter()
+            .filter(|s| s.name == "glass" && s.collision_only)
+            .collect();
+        assert!(windows.len() >= 10, "{} vehicle windows", windows.len());
+        for w in windows {
+            assert!(
+                map.decorations.iter().any(|d| d.shape == Shape::Box
+                    && d.pos == w.pos
+                    && d.size == w.size
+                    && d.rot == w.rot),
+                "window at {:?} is not drawn",
+                w.pos
+            );
+        }
+    }
+
     // --- Hardened-validator tests ------------------------------------
     //
     // These exercise the bounds added to `validate` so the server cannot
