@@ -32,7 +32,6 @@ impl Region {
         1 << (self as u16 + side)
     }
 
-    #[cfg(feature = "client")]
     pub fn label(self) -> &'static str {
         match self {
             Self::Head => "Head",
@@ -390,8 +389,8 @@ impl Body {
     }
 
     /// Visit each capsule in world coordinates, using the same body-relative
-    /// geometry as the authoritative ray test.
-    #[cfg(any(test, feature = "client"))]
+    /// geometry as the authoritative ray test. Shot traces (#163) measure
+    /// near misses against them.
     pub fn visit_volumes(&self, mut visit: impl FnMut(DamageVolume)) {
         self.visit_local(|v| {
             visit(DamageVolume {

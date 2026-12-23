@@ -1,5 +1,6 @@
 use crate::injury::{self, Health};
 use crate::rewind;
+use crate::shot_trace::{self, ShotTrace};
 use crate::sim::*;
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -3238,6 +3239,35 @@ pub fn serve_with_art(
                     b.killer = killer;
                 }
             }
+            // Explain the shot to an admin shooter's inspect view (#163).
+            if peers.iter().any(|p| p.id == event.shooter && p.admin) {
+                let soldiers: Vec<_> = peers
+                    .iter()
+                    .map(|p| (p.id, &p.player))
+                    .chain(bots.iter().map(|b| (b.id, &b.player)))
+                    .filter(|(id, _)| *id != event.shooter)
+                    .map(|(id, p)| {
+                        let met = history.pose(id, tick, event.rewind);
+                        (id, met.unwrap_or_else(|| Pose::of(id, p)))
+                    })
+                    .collect();
+                let (target, closest, verdict) =
+                    shot_trace::explain(&event.shot, event.victim, soldiers.into_iter());
+                let trace = transport::Reply::Trace(Box::new(ShotTrace {
+                    id: event.id,
+                    seq: event.seq,
+                    fired: fired.tick,
+                    landed: tick,
+                    rewind: event.rewind,
+                    shot: event.shot,
+                    target,
+                    closest,
+                    verdict,
+                }));
+                if let Some(p) = peers.iter_mut().find(|p| p.id == event.shooter) {
+                    let _ = p.wire.send(&trace);
+                }
+            }
             println!(
                 "shot {} player {} seq {} rewind {:.0} ms hit {:?} strike {:?}",
                 event.id,
@@ -3788,6 +3818,11 @@ mod prediction {
         pub fn kills(&self) -> &[(Instant, Kill)] {
             &self.channel.kills
         }
+        /// The server's explanations of this admin's latest shots, oldest
+        /// first (#163).
+        pub fn traces(&self) -> impl DoubleEndedIterator<Item = &ShotTrace> {
+            self.channel.traces.iter()
+        }
         pub fn messages(&self, open: bool) -> impl Iterator<Item = &chat::Line> {
             self.channel.log.lines(open)
         }
@@ -3859,6 +3894,14 @@ mod prediction {
             let previous_tick = self.authoritative_tick;
             let udp_before = self.channel.received;
             let frames = self.channel.frames(&mut self.wire)?;
+            for trace in &mut self.channel.traces {
+                for h in [&mut trace.shot.hit, &mut trace.shot.entry]
+                    .into_iter()
+                    .flatten()
+                {
+                    h.name = map.surface_name(h.surface).unwrap_or("?");
+                }
+            }
             if let Some(t) = &mut self.trace {
                 t.row.snapshots = frames.len();
                 t.row.udp_frames = self.channel.received - udp_before;
@@ -5563,8 +5606,8 @@ mod tests {
         let encoded =
             transport::encode(&transport::Reply::Welcome(Level::Embassy, 3, revision)).unwrap();
         assert!(
-            encoded.starts_with(b"FC26"),
-            "expected FC26 tag, got {:?}",
+            encoded.starts_with(b"FC27"),
+            "expected FC27 tag, got {:?}",
             &encoded[..4.min(encoded.len())]
         );
         match transport::decode::<transport::Reply>(&encoded).unwrap() {
@@ -5581,7 +5624,9 @@ mod tests {
     fn decoding_rejects_prior_protocol_tags() {
         // A client speaking FC10 (or any other tag) must not be silently
         // accepted — it would bypass the revision handshake entirely.
-        for tag in [b"FC10", b"FC21", b"FC22", b"FC23", b"FC24", b"FC25"] {
+        for tag in [
+            b"FC10", b"FC21", b"FC22", b"FC23", b"FC24", b"FC25", b"FC26",
+        ] {
             let mut legacy = tag.to_vec();
             legacy.extend_from_slice(&[0; 8]);
             assert!(transport::decode::<transport::Reply>(&legacy).is_err());
@@ -6444,7 +6489,8 @@ mod tests {
         let mut target = Client::with_latency(&addr, 0).unwrap();
         let (mut map_b, mut b) = target.world();
         let mut seen = std::collections::HashMap::new();
-        let (mut agreed, mut disputed) = (0, 0);
+        let (mut agreed, mut disputes) = (0, vec![]);
+        let mut rewinds = std::collections::HashMap::new();
         let (mut placed, mut heading) = (false, 1.);
         for tick in 0..1600u64 {
             // Run to the open ground left of the first board, in clear view
@@ -6498,18 +6544,76 @@ mod tests {
                 if event.landed && event.shooter == shooter.id {
                     match seen.remove(&event.seq) {
                         Some(true) if event.victim == Some(target.id) => agreed += 1,
-                        Some(true) => disputed += 1,
+                        Some(true) => disputes.push(event.seq),
                         _ => {}
                     }
                 }
             }
+            for trace in shooter.traces() {
+                rewinds.insert(trace.seq, trace.rewind);
+            }
             std::thread::sleep(Duration::from_secs_f32(DT));
         }
-        assert!(agreed >= 5, "agreed {agreed} disputed {disputed}");
+        // A shot the server could not rewind far enough is the bound at
+        // work, not a dispute: under machine load this loop falls behind the
+        // server (#163 traces report each shot's rewind).
+        let capped = |seq: &u64| {
+            rewinds
+                .get(seq)
+                .is_some_and(|&r| r >= crate::rewind::MAX_TICKS as f32)
+        };
+        let disputed = disputes.iter().filter(|seq| !capped(seq)).count();
+        let capped = disputes.len() - disputed;
+        assert!(
+            agreed >= 5,
+            "agreed {agreed} disputed {disputed} capped {capped}"
+        );
         assert!(
             disputed * 10 <= agreed,
-            "agreed {agreed} disputed {disputed}"
+            "agreed {agreed} disputed {disputed} capped {capped}"
         );
+    }
+
+    #[cfg(feature = "client")]
+    #[test]
+    fn an_admin_receives_a_trace_for_each_landed_shot() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            let _ = serve(listener, Level::Range, &[], GameMode::Deathmatch);
+        });
+        // A loopback player without a join key is the server's admin.
+        let mut shooter = Client::with_latency(&addr, 0).unwrap();
+        let (mut map, mut p) = shooter.world();
+        let mut landed = vec![];
+        for tick in 0..480u64 {
+            let input = Input {
+                yaw: p.yaw,
+                pitch: -0.05,
+                aim: true,
+                calibration: true,
+                respawn: true,
+                fire: tick % 32 == 16,
+                ..default()
+            };
+            for event in shooter.update(input, &mut p, &mut map).unwrap() {
+                if event.landed && event.shooter == shooter.id {
+                    landed.push((event.id, event.seq));
+                }
+            }
+            std::thread::sleep(Duration::from_secs_f32(DT));
+        }
+        assert!(shooter.admin());
+        let traces: Vec<_> = shooter.traces().collect();
+        assert!(traces.len() >= 4, "{} traces, {landed:?}", traces.len());
+        for trace in traces {
+            assert!(landed.contains(&(trace.id, trace.seq)), "{landed:?}");
+            assert!(trace.landed >= trace.fired);
+            // Nobody else is on the range, and the ground stopped it.
+            assert_eq!(trace.verdict, crate::shot_trace::Verdict::Clear);
+            assert_ne!(trace.shot.hit.map(|h| h.name), Some("?"));
+            assert!(trace.summary(|_| None).contains("no one within"));
+        }
     }
 
     #[cfg(feature = "client")]

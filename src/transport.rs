@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const VERSION: &[u8] = b"FC26";
+const VERSION: &[u8] = b"FC27";
 /// Largest snapshot sent as one datagram; bigger ones go over TCP.
 pub(super) const MTU: usize = 1200;
 type Token = [u8; 16];
@@ -53,6 +53,9 @@ pub(super) struct Delta {
 
 /// Snapshots the server keeps as possible baselines, about one second.
 const BASELINES: usize = 64;
+/// Shot traces a client keeps (#163).
+#[cfg(feature = "client")]
+const TRACES: usize = 8;
 
 pub(super) fn fnv(bytes: &[u8]) -> u32 {
     bytes.iter().fold(0x811c_9dc5, |h, &b| {
@@ -87,6 +90,8 @@ pub(super) enum Reply {
     Console(String),
     /// Whether this client may use the admin controls.
     Admin(bool),
+    /// Why one of this admin's shots hit or missed (#163).
+    Trace(Box<super::shot_trace::ShotTrace>),
 }
 
 pub(super) struct Route {
@@ -244,6 +249,8 @@ pub(super) struct Channel {
     pub game: Option<super::Match>,
     /// Recent kills for the feed, oldest first, with when each arrived.
     pub kills: Vec<(Instant, super::Kill)>,
+    /// Traces of this admin's latest shots, oldest first (#163).
+    pub traces: VecDeque<super::shot_trace::ShotTrace>,
     /// Players who are down and when the client learned of it.
     pub downed: Vec<(u64, Instant)>,
     /// Console scrollback: command output, echoed commands and notices.
@@ -370,6 +377,12 @@ impl Channel {
                 }
                 (_, false, Reply::Console(text)) => self.print(&text),
                 (_, false, Reply::Admin(admin)) => self.admin = admin,
+                (_, false, Reply::Trace(trace)) => {
+                    if self.traces.len() == TRACES {
+                        self.traces.pop_front();
+                    }
+                    self.traces.push_back(*trace);
+                }
                 (_, false, Reply::Scores(rows)) => {
                     self.downed = rows
                         .iter()
