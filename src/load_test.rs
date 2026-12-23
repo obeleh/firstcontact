@@ -68,6 +68,9 @@ pub struct ClientReport {
     pub fire_ticks: u64,
     pub deaths: u64,
     pub respawns: u64,
+    /// Snapshots rebuilt from deltas, and deltas dropped (baseline gone or check failed).
+    pub deltas: u64,
+    pub delta_misses: u64,
     pub error: Option<String>,
 }
 
@@ -184,6 +187,7 @@ fn player(index: usize, address: &str, opts: &Options, stop: &AtomicBool) -> Cli
         }
         std::thread::sleep(next.saturating_duration_since(Instant::now()));
     }
+    (report.deltas, report.delta_misses) = client.snapshot_deltas();
     report
 }
 
@@ -242,6 +246,8 @@ pub fn summary(opts: &Options, reports: &[ClientReport], seconds: f32) -> String
         "fire_ticks": sum(|r| r.fire_ticks),
         "deaths": sum(|r| r.deaths),
         "respawns": sum(|r| r.respawns),
+        "deltas": sum(|r| r.deltas),
+        "delta_misses": sum(|r| r.delta_misses),
         "relayed_udp": RELAYED.load(Ordering::Relaxed),
         "dropped_udp": DROPPED.load(Ordering::Relaxed),
         "errors": errors,
@@ -638,6 +644,9 @@ mod tests {
             assert_eq!(r.error, None);
             assert!(r.updates > 150, "{r:?}");
             assert!(r.fire_ticks > 0, "{r:?}");
+            // Lossy, reordering links still converge on deltas; a miss costs one frame.
+            assert!(r.deltas > r.updates / 2, "{r:?}");
+            assert!(r.delta_misses * 20 < r.deltas, "{r:?}");
         }
         let summary: serde_json::Value =
             serde_json::from_str(&summary(&opts, &reports, 3.)).unwrap();

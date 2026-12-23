@@ -51,7 +51,7 @@ docker run --rm -p 4762:4762 -p 4762:4762/udp \
 - **Procedural & Media Crates**: `image` (JPEG/PNG decoding, derived normal/roughness maps, coverage-preserving foliage mipmaps), `ab_glyph` (screenshot captions), `arboard` (clipboard), `base64`.
 
 ### Networking & Security
-- **Transport**: Custom 64 Hz authoritative client-prediction & reconciliation protocol (`FC07`) using **UDP** for low-latency input batches and world snapshots, paired with **TCP** for session setup, map/asset downloads, chat, and reliable event delivery.
+- **Transport**: Custom 64 Hz authoritative client-prediction & reconciliation protocol (`FC23`) using **UDP** for low-latency input batches and world snapshots, paired with **TCP** for session setup, map/asset downloads, chat, and reliable event delivery. Snapshots travel as lossless patches against the newest one the client acknowledged; set `FC_SNAPSHOT_DELTAS=off` on the server to send them whole.
 - **Serialization**: **Postcard** + **Serde** (compact binary wire messages) and **serde_json** (versioned `.map.json` schema v2).
 - **Identity & Integrity**: **HMAC-SHA256** (`hmac`, `sha2`) for short-lived signed lobby join tickets (`FC_JOIN_KEY`), SHA-256 content addressing for map revisions and `.glb` packages, and `getrandom` for nonces.
 

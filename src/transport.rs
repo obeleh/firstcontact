@@ -1,14 +1,15 @@
 //! Versioned Postcard frames. TCP establishes the session and carries durable events.
 //! Datagram input batches overlap so a single loss doesn't stall the next tick.
-use super::{Input, Snapshot, Wire};
+use super::{Input, Snapshot, Wire, delta};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
+    collections::VecDeque,
     io,
     net::{SocketAddr, UdpSocket},
     time::{Duration, Instant},
 };
 
-const VERSION: &[u8] = b"FC22";
+const VERSION: &[u8] = b"FC23";
 /// Largest snapshot sent as one datagram; bigger ones go over TCP.
 pub(super) const MTU: usize = 1200;
 type Token = [u8; 16];
@@ -34,6 +35,29 @@ pub(super) struct Batch {
     pub key: Token,
     pub proof: Token,
     pub inputs: Vec<Input>,
+    /// The newest snapshot tick the client decoded, the server's delta baseline.
+    pub seen: u64,
+}
+
+/// A snapshot sent as a patch against one the client acknowledged (#160).
+#[derive(Serialize, Deserialize)]
+pub(super) struct Delta {
+    /// The session key in the clear, so a forged datagram cannot borrow it from the baseline.
+    pub key: Token,
+    /// Tick of the baseline snapshot.
+    pub base: u64,
+    /// FNV-1a of the rebuilt snapshot bytes.
+    pub check: u32,
+    pub patch: Vec<u8>,
+}
+
+/// Snapshots the server keeps as possible baselines, about one second.
+const BASELINES: usize = 64;
+
+pub(super) fn fnv(bytes: &[u8]) -> u32 {
+    bytes.iter().fold(0x811c_9dc5, |h, &b| {
+        (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
+    })
 }
 
 #[derive(Serialize, Deserialize)]
@@ -57,6 +81,8 @@ pub(super) enum Reply {
     Notice(String),
     Match(super::Match),
     Kill(super::Kill),
+    /// A snapshot patched against an acknowledged baseline.
+    Delta(Box<Delta>),
     /// Command output for the sender's console only.
     Console(String),
     /// Whether this client may use the admin controls.
@@ -68,6 +94,11 @@ pub(super) struct Route {
     challenge: Token,
     candidate: Option<SocketAddr>,
     pub ready: Option<(SocketAddr, Instant)>,
+    /// Snapshot bodies sent from the acknowledged one on, oldest first.
+    sent: VecDeque<(u64, Vec<u8>)>,
+    /// The newest snapshot tick the client confirmed it decoded.
+    seen: u64,
+    deltas: bool,
 }
 impl Route {
     pub fn new() -> io::Result<Self> {
@@ -78,7 +109,52 @@ impl Route {
             challenge: [0; 16],
             candidate: None,
             ready: None,
+            sent: VecDeque::new(),
+            seen: 0,
+            // FC_SNAPSHOT_DELTAS=off sends every snapshot whole, to compare or roll back.
+            deltas: std::env::var_os("FC_SNAPSHOT_DELTAS").is_none_or(|v| v != "off"),
         })
+    }
+
+    /// Record the client's newest decoded snapshot. Ticks this route never sent are ignored.
+    pub fn acknowledge(&mut self, seen: u64) {
+        if seen > self.seen && self.sent.iter().any(|(tick, _)| *tick == seen) {
+            self.seen = seen;
+            self.sent.retain(|(tick, _)| *tick >= seen);
+        }
+    }
+
+    /// The frame for `state`: a patch against the acknowledged snapshot when
+    /// that is clearly smaller, else the whole snapshot.
+    fn frame(&mut self, state: Snapshot) -> io::Result<(Vec<u8>, bool)> {
+        let body = postcard::to_stdvec(&state).map_err(io::Error::other)?;
+        let base = self
+            .sent
+            .iter()
+            .find(|(tick, _)| *tick == self.seen && self.deltas);
+        let patched = match base {
+            Some((base, old)) => {
+                let patch = delta::encode(old, &body);
+                // A delta also carries the key, baseline tick and check.
+                (patch.len() + 32 < body.len()).then(|| Delta {
+                    key: state.key,
+                    base: *base,
+                    check: fnv(&body),
+                    patch,
+                })
+            }
+            None => None,
+        };
+        let tick = state.tick;
+        let bytes = match patched {
+            Some(d) => (encode(&Reply::Delta(Box::new(d)))?, true),
+            None => (encode(&Reply::Frame(Box::new(state)))?, false),
+        };
+        if self.sent.len() == BASELINES {
+            self.sent.pop_front();
+        }
+        self.sent.push_back((tick, body));
+        Ok(bytes)
     }
 
     pub fn accept(&mut self, socket: &UdpSocket, from: SocketAddr, batch: &Batch) -> bool {
@@ -107,25 +183,31 @@ impl Route {
     }
 
     pub fn send(
-        &self,
+        &mut self,
         udp: Option<&UdpSocket>,
         wire: &mut Wire,
         state: Snapshot,
     ) -> io::Result<&'static str> {
+        use super::server_metrics::{Route as Path, sent, snapshot};
+        let udp_ok = state.events.is_empty() && !state.tick.is_multiple_of(16);
+        let (bytes, patched) = self.frame(state)?;
+        if patched {
+            super::server_metrics::delta();
+        }
         if let (Some(socket), Some((addr, seen))) = (udp, self.ready)
             && seen.elapsed() < Duration::from_millis(250)
-            && state.events.is_empty()
-            && state.tick % 16 != 0
+            && udp_ok
         {
-            let frame = Reply::Frame(Box::new(state));
-            let bytes = encode(&frame)?;
             if bytes.len() <= MTU && socket.send_to(&bytes, addr).is_ok() {
-                super::server_metrics::sent(true, bytes.len());
+                sent(true, bytes.len());
+                snapshot(Path::Udp, bytes.len());
                 return wire.flush().map(|_| "udp");
             }
-            return wire.send(&frame).map(|_| "tcp_fallback");
+            snapshot(Path::TcpFallback, bytes.len());
+            return wire.send_encoded(bytes).map(|_| "tcp_fallback");
         }
-        wire.send(&Reply::Frame(Box::new(state))).map(|_| "tcp")
+        snapshot(Path::Tcp, bytes.len());
+        wire.send_encoded(bytes).map(|_| "tcp")
     }
 }
 
@@ -149,6 +231,13 @@ pub(super) struct Channel {
     proof: Token,
     seen: Option<Instant>,
     pub received: u64,
+    /// Recent decoded snapshot bodies, the baselines deltas patch.
+    history: VecDeque<(u64, Vec<u8>)>,
+    /// The newest snapshot tick decoded; every input batch acknowledges it.
+    pub latest: u64,
+    /// Delta frames rebuilt, and ones dropped because the baseline was gone or the check failed.
+    pub deltas: u64,
+    pub delta_misses: u64,
     pub log: super::chat::Log,
     pub name: Option<String>,
     pub scores: Vec<super::Score>,
@@ -308,6 +397,7 @@ impl Channel {
                 }
                 (_, false, Reply::Frame(state)) => {
                     self.key = state.key;
+                    self.remember(&state, None);
                     frames.push(*state);
                 }
                 (_, true, Reply::Challenge(token)) => self.proof = token,
@@ -316,7 +406,23 @@ impl Channel {
                 {
                     self.seen = Some(Instant::now());
                     self.received += 1;
+                    self.remember(&state, None);
                     frames.push(*state);
+                }
+                (_, udp, Reply::Delta(patch)) if !udp || patch.key == self.key => {
+                    match self.rebuild(&patch) {
+                        Some(state) if !udp || state.events.is_empty() => {
+                            if udp {
+                                self.seen = Some(Instant::now());
+                                self.received += 1;
+                            } else {
+                                self.key = state.key;
+                            }
+                            self.deltas += 1;
+                            frames.push(state);
+                        }
+                        _ => self.delta_misses += 1,
+                    }
                 }
                 _ => (),
             }
@@ -327,6 +433,34 @@ impl Channel {
         }
         Ok(frames)
     }
+    /// Keep a decoded snapshot as a baseline and acknowledge it.
+    fn remember(&mut self, state: &Snapshot, body: Option<Vec<u8>>) {
+        let Some(body) = body.or_else(|| postcard::to_stdvec(state).ok()) else {
+            return;
+        };
+        if self.history.len() == 2 * BASELINES {
+            self.history.pop_front();
+        }
+        self.history.push_back((state.tick, body));
+        self.latest = self.latest.max(state.tick);
+    }
+
+    /// Rebuild a delta frame against the baseline it names, or `None` when
+    /// that baseline is gone or the result fails its check.
+    fn rebuild(&mut self, patch: &Delta) -> Option<Snapshot> {
+        let base = &self.history.iter().find(|(tick, _)| *tick == patch.base)?.1;
+        let body = delta::apply(base, &patch.patch).ok()?;
+        if fnv(&body) != patch.check {
+            return None;
+        }
+        let (state, rest) = postcard::take_from_bytes::<Snapshot>(&body).ok()?;
+        if !rest.is_empty() || state.key != patch.key {
+            return None;
+        }
+        self.remember(&state, Some(body));
+        Some(state)
+    }
+
     pub fn reliable(&mut self, wire: &mut Wire, request: Request) -> io::Result<()> {
         if self.up == 0 {
             return wire.send(&request);
@@ -344,6 +478,7 @@ impl Channel {
             key: self.key,
             proof: self.proof,
             inputs: pending.iter().rev().take(6).map(|p| p.0).collect(),
+            seen: self.latest,
         };
         if let Some(socket) = &self.socket
             && self.key != [0; 16]
@@ -376,5 +511,147 @@ impl Channel {
             wire.send(&request)?;
         }
         wire.flush()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::net::Pose;
+    use bevy::math::Vec3;
+
+    const KEY: Token = [9; 16];
+
+    /// A 20-player snapshot in which everyone moved with `tick`.
+    fn snapshot(tick: u64) -> Snapshot {
+        let t = tick as f32 / 64.;
+        let player = crate::sim::Player {
+            feet: Vec3::new(1. + t, 0., 2.),
+            yaw: t,
+            ..Default::default()
+        };
+        Snapshot {
+            key: KEY,
+            targets: [player.health; 4],
+            tick,
+            id: 1,
+            ack: tick,
+            player,
+            others: (2..21)
+                .map(|id| Pose {
+                    stride: t * 1.37,
+                    speed: Vec3::new(3.217, 0., -1.111),
+                    // Dead or idle players stand still; the rest run.
+                    alive: id % 5 != 0,
+                    id,
+                    feet: Vec3::new(
+                        id as f32 + if id % 4 == 0 { 0. } else { t * 3.3 },
+                        0.25,
+                        -7.5,
+                    ),
+                    height: 1.737,
+                    yaw: id as f32 + t * 0.21,
+                    lean: -0.123,
+                    jumped: false,
+                    reload: 0.333,
+                })
+                .collect(),
+            events: vec![],
+            grenades: vec![],
+            blasts: vec![],
+            smokes: vec![],
+        }
+    }
+
+    fn decoded(bytes: &[u8]) -> Reply {
+        decode(bytes).unwrap()
+    }
+
+    #[test]
+    fn a_decoded_snapshot_encodes_to_the_same_bytes() {
+        // The client keeps re-encoded full frames as baselines.
+        let body = postcard::to_stdvec(&snapshot(77)).unwrap();
+        let again: Snapshot = postcard::from_bytes(&body).unwrap();
+        assert_eq!(postcard::to_stdvec(&again).unwrap(), body);
+    }
+
+    #[test]
+    fn the_server_patches_only_against_an_acknowledged_snapshot_it_still_holds() {
+        let mut route = Route::new().unwrap();
+        let (first, patched) = route.frame(snapshot(1)).unwrap();
+        assert!(!patched, "nothing acknowledged yet");
+        route.acknowledge(99);
+        assert_eq!(route.seen, 0, "a tick never sent is not a baseline");
+        route.acknowledge(1);
+        let (second, patched) = route.frame(snapshot(2)).unwrap();
+        assert!(patched);
+        assert!(
+            second.len() * 2 < first.len(),
+            "{} vs {}",
+            second.len(),
+            first.len()
+        );
+        match decoded(&second) {
+            Reply::Delta(d) => assert_eq!((d.key, d.base), (KEY, 1)),
+            _ => panic!("expected a delta"),
+        }
+        // Without new acknowledgements the baseline ages out after a second.
+        for tick in 3..3 + BASELINES as u64 {
+            route.frame(snapshot(tick)).unwrap();
+        }
+        assert!(!route.frame(snapshot(100)).unwrap().1, "baseline evicted");
+        route.deltas = false;
+        route.acknowledge(100);
+        assert!(
+            !route.frame(snapshot(101)).unwrap().1,
+            "FC_SNAPSHOT_DELTAS=off"
+        );
+    }
+
+    #[cfg(feature = "client")]
+    #[test]
+    fn the_client_rebuilds_deltas_exactly_after_loss_and_reorder() {
+        let mut route = Route::new().unwrap();
+        let mut channel = Channel::default();
+        let Reply::Frame(full) = decoded(&route.frame(snapshot(1)).unwrap().0) else {
+            panic!("expected a full frame");
+        };
+        channel.remember(&full, None);
+        assert_eq!(channel.latest, 1);
+        route.acknowledge(channel.latest);
+        let patches: Vec<_> = (2..6)
+            .map(
+                |tick| match decoded(&route.frame(snapshot(tick)).unwrap().0) {
+                    Reply::Delta(d) => d,
+                    _ => panic!("expected a delta"),
+                },
+            )
+            .collect();
+        // 2 is lost and 5 arrives before 3: each still patches the acknowledged 1.
+        for d in [&patches[3], &patches[1], &patches[2]] {
+            let state = channel.rebuild(d).expect("rebuilt");
+            let expected = snapshot(state.tick);
+            assert_eq!(
+                postcard::to_stdvec(&state).unwrap(),
+                postcard::to_stdvec(&expected).unwrap(),
+                "tick {} converges on the full snapshot",
+                state.tick
+            );
+        }
+        assert_eq!(channel.latest, 5);
+        // A late joiner has no baseline and drops the delta until a full frame arrives.
+        assert!(Channel::default().rebuild(&patches[0]).is_none());
+        let mut tampered = Delta {
+            key: KEY,
+            base: patches[0].base,
+            check: patches[0].check,
+            patch: patches[0].patch.clone(),
+        };
+        let last = tampered.patch.len() - 1;
+        tampered.patch[last] ^= 0x40;
+        assert!(
+            channel.rebuild(&tampered).is_none(),
+            "the check catches a bad patch"
+        );
     }
 }

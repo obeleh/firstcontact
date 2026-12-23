@@ -82,12 +82,14 @@ def wait_for_port(port, server, timeout=30):
     raise RuntimeError("server did not open its port")
 
 
-def run(binary, clients, link, seconds, seed, scratch):
+def run(binary, clients, link, seconds, seed, scratch, full_snapshots=False):
     port = free_port()
     metrics_path = scratch / f"metrics-{clients}-{link}-{port}.prom"
     env = dict(os.environ, FC_METRICS_FILE=str(metrics_path))
-    for key in ("FC_JOIN_KEY", "FC_MAP_STATE_FILE", "FC_BOT_COUNT_FILE"):
+    for key in ("FC_JOIN_KEY", "FC_MAP_STATE_FILE", "FC_BOT_COUNT_FILE", "FC_SNAPSHOT_DELTAS"):
         env.pop(key, None)
+    if full_snapshots:
+        env["FC_SNAPSHOT_DELTAS"] = "off"
     server_log = open(scratch / f"server-{clients}-{link}.log", "w")
     server = subprocess.Popen(
         [binary, "--server", f"127.0.0.1:{port}"],
@@ -150,6 +152,12 @@ def report(clients, link, seconds, samples, gen):
         "firstcontact_server_received_bytes_total", "udp"
     )
     p99 = quantile(a, b, "firstcontact_server_tick_seconds", 0.99)
+    frames = {
+        route: delta("firstcontact_server_snapshots_total", route)
+        for route in ("udp", "tcp", "tcp_fallback")
+    }
+    frame_count = sum(frames.values())
+    snapshot_p99 = quantile(a, b, "firstcontact_server_snapshot_bytes", 0.99)
     expected_updates = clients * seconds * 64
     row.update(
         window_s=round(dt, 1),
@@ -163,6 +171,15 @@ def report(clients, link, seconds, samples, gen):
         udp_peers=int(b.get(("firstcontact_server_udp_peers", None), 0)),
         down_kbps=round(sent / dt / clients / 1000, 2),
         up_kbps=round(received / dt / clients / 1000, 2),
+        snapshot_avg=round(delta("firstcontact_server_snapshot_bytes_sum") / frame_count) if frame_count else None,
+        snapshot_p99=None if snapshot_p99 is None else int(snapshot_p99),
+        snapshot_max=int(b.get(("firstcontact_server_snapshot_max_bytes", None), 0)),
+        udp_share=round(100 * frames["udp"] / frame_count, 1) if frame_count else None,
+        fallback_share=round(100 * frames["tcp_fallback"] / frame_count, 2) if frame_count else None,
+        delta_share=round(100 * delta("firstcontact_server_snapshot_deltas_total") / frame_count, 1)
+        if frame_count
+        else None,
+        delta_misses=gen.get("delta_misses", 0),
         snaps=gen["snaps"],
         placements=gen["placements"],
         max_correction_m=round(gen["max_correction_m"], 3),
@@ -189,7 +206,10 @@ def verdict(row):
 COLUMNS = [
     ("clients", "clients"), ("link", "link"), ("tick_hz", "tick Hz"), ("p99_ms", "p99 ms"),
     ("max_ms", "max ms"), ("late", "late"), ("missed", "missed"), ("udp_peers", "udp"),
-    ("down_kbps", "down kB/s/client"), ("up_kbps", "up kB/s/client"), ("snaps", "snaps"),
+    ("down_kbps", "down kB/s/client"),
+    ("snapshot_avg", "snap avg B"), ("snapshot_p99", "snap p99 B"), ("snapshot_max", "snap max B"),
+    ("udp_share", "udp %"), ("fallback_share", "fallback %"), ("delta_share", "delta %"),
+    ("delta_misses", "delta miss"), ("up_kbps", "up kB/s/client"), ("snaps", "snaps"),
     ("max_correction_m", "max corr m"),
     ("placements", "placed"), ("deaths", "deaths"), ("respawns", "respawns"),
     ("kept_pace", "gen kept pace"),
@@ -205,6 +225,8 @@ def main():
     parser.add_argument("--seconds", type=float, default=30.0, help="generator run time per run")
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--json", action="store_true", help="print one JSON object per run")
+    parser.add_argument("--full-snapshots", action="store_true",
+                        help="run the server with FC_SNAPSHOT_DELTAS=off, to compare against deltas")
     args = parser.parse_args()
     if not Path(args.binary).exists():
         sys.exit(f"{args.binary} not found; run `cargo build --release` first")
@@ -217,7 +239,8 @@ def main():
             for clients in args.clients:
                 print(f"running {clients} client(s), {link} link, {args.seconds:g} s ...", file=sys.stderr)
                 try:
-                    row = run(args.binary, clients, link, args.seconds, args.seed, Path(scratch))
+                    row = run(args.binary, clients, link, args.seconds, args.seed, Path(scratch),
+                              args.full_snapshots)
                 except RuntimeError as e:
                     row = {"clients": clients, "link": link, "errors": [str(e)]}
                 row["problems"] = verdict(row)

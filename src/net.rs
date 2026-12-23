@@ -13,6 +13,8 @@ const TICK: Duration = Duration::from_nanos(15_625_000);
 // At most a quarter second of discarded deadlines, recovered over up to eight
 // normal ticks when movement is uninterrupted.
 const MAX_RECOVERY: u8 = 16;
+#[path = "delta.rs"]
+mod delta;
 #[cfg(feature = "client")]
 #[path = "map_cache.rs"]
 mod map_cache;
@@ -83,7 +85,9 @@ impl Wire {
         }
     }
     fn send(&mut self, item: &impl Serialize) -> io::Result<()> {
-        let data = transport::encode(item)?;
+        self.send_encoded(transport::encode(item)?)
+    }
+    fn send_encoded(&mut self, data: Vec<u8>) -> io::Result<()> {
         let len = u16::try_from(data.len()).map_err(io::Error::other)?;
         server_metrics::sent(false, 2 + data.len());
         self.output.extend(len.to_be_bytes());
@@ -1458,6 +1462,7 @@ impl Peer {
                     if let Some(stats) = &mut self.stats {
                         stats.tcp_batches += 1;
                     }
+                    self.route.acknowledge(batch.seen);
                     self.enqueue(batch.inputs)?;
                 }
                 transport::Request::Identify(ticket) => {
@@ -2327,6 +2332,7 @@ pub fn serve_with_art(
                     if let Some(stats) = &mut peer.stats {
                         stats.udp_batches += 1;
                     }
+                    peer.route.acknowledge(batch.seen);
                     let _ = peer.enqueue(batch.inputs);
                 }
             }
@@ -3538,6 +3544,10 @@ mod prediction {
         #[cfg(test)]
         pub fn connect(address: &str) -> io::Result<Self> {
             Self::with_latency(address, 0)
+        }
+        /// Snapshots rebuilt from deltas, and deltas dropped for a missing baseline or bad check.
+        pub fn snapshot_deltas(&self) -> (u64, u64) {
+            (self.channel.deltas, self.channel.delta_misses)
         }
         pub fn with_latency(address: &str, latency_ms: u64) -> io::Result<Self> {
             Self::join(address, latency_ms, |_| {})
@@ -5215,15 +5225,15 @@ mod tests {
 
     #[test]
     fn welcome_wire_carries_protocol_tag_and_revision() {
-        // Guards the FC22 handshake: the first bytes must identify the
+        // Guards the FC23 handshake: the first bytes must identify the
         // protocol, and the Welcome payload must round-trip the slot and
         // the 32-byte map revision so the client can validate before gameplay.
         let revision = [0xABu8; 32];
         let encoded =
             transport::encode(&transport::Reply::Welcome(Level::Embassy, 3, revision)).unwrap();
         assert!(
-            encoded.starts_with(b"FC22"),
-            "expected FC22 tag, got {:?}",
+            encoded.starts_with(b"FC23"),
+            "expected FC23 tag, got {:?}",
             &encoded[..4.min(encoded.len())]
         );
         match transport::decode::<transport::Reply>(&encoded).unwrap() {

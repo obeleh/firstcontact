@@ -88,6 +88,86 @@ pub fn received(udp: bool, bytes: usize) {
     counter.fetch_add(bytes as u64, Ordering::Relaxed);
 }
 
+/// How a snapshot reached its player.
+#[derive(Clone, Copy)]
+pub enum Route {
+    Udp,
+    Tcp,
+    /// Meant for UDP but over the datagram budget.
+    TcpFallback,
+}
+const ROUTES: [&str; 3] = ["udp", "tcp", "tcp_fallback"];
+/// Upper bounds of the snapshot size buckets, in encoded bytes. 1200 is the UDP budget.
+pub const SNAPSHOT_BUCKETS: [u64; 10] = [200, 400, 600, 800, 1000, 1100, 1200, 1600, 2400, 4800];
+static SNAPSHOTS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+static SNAPSHOT_BYTES: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+static SNAPSHOT_SIZES: [AtomicU64; SNAPSHOT_BUCKETS.len()] =
+    [const { AtomicU64::new(0) }; SNAPSHOT_BUCKETS.len()];
+static SNAPSHOT_MAX: AtomicU64 = AtomicU64::new(0);
+static DELTAS: AtomicU64 = AtomicU64::new(0);
+
+/// Count one snapshot sent as a patch against an acknowledged baseline.
+pub fn delta() {
+    DELTAS.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Count one encoded snapshot frame sent by `route`.
+pub fn snapshot(route: Route, bytes: usize) {
+    let bytes = bytes as u64;
+    SNAPSHOTS[route as usize].fetch_add(1, Ordering::Relaxed);
+    SNAPSHOT_BYTES[route as usize].fetch_add(bytes, Ordering::Relaxed);
+    if let Some(i) = SNAPSHOT_BUCKETS.iter().position(|&b| bytes <= b) {
+        SNAPSHOT_SIZES[i].fetch_add(1, Ordering::Relaxed);
+    }
+    SNAPSHOT_MAX.fetch_max(bytes, Ordering::Relaxed);
+}
+
+fn snapshots() -> String {
+    let load = |c: &AtomicU64| c.load(Ordering::Relaxed);
+    let mut out = String::from(
+        "# HELP firstcontact_server_snapshots_total Snapshot frames sent, by route\n\
+         # TYPE firstcontact_server_snapshots_total counter\n",
+    );
+    for (route, n) in ROUTES.iter().zip(&SNAPSHOTS) {
+        out += &format!(
+            "firstcontact_server_snapshots_total{{route=\"{route}\"}} {}\n",
+            load(n)
+        );
+    }
+    out += "# HELP firstcontact_server_snapshot_route_bytes_total Encoded snapshot bytes, by route\n\
+            # TYPE firstcontact_server_snapshot_route_bytes_total counter\n";
+    for (route, n) in ROUTES.iter().zip(&SNAPSHOT_BYTES) {
+        out += &format!(
+            "firstcontact_server_snapshot_route_bytes_total{{route=\"{route}\"}} {}\n",
+            load(n)
+        );
+    }
+    out += "# HELP firstcontact_server_snapshot_bytes Encoded size of each snapshot frame\n\
+            # TYPE firstcontact_server_snapshot_bytes histogram\n";
+    let mut cumulative = 0;
+    for (bound, n) in SNAPSHOT_BUCKETS.iter().zip(&SNAPSHOT_SIZES) {
+        cumulative += load(n);
+        out +=
+            &format!("firstcontact_server_snapshot_bytes_bucket{{le=\"{bound}\"}} {cumulative}\n");
+    }
+    let count: u64 = SNAPSHOTS.iter().map(load).sum();
+    out += &format!(
+        "firstcontact_server_snapshot_bytes_bucket{{le=\"+Inf\"}} {count}\n\
+         firstcontact_server_snapshot_bytes_sum {}\n\
+         firstcontact_server_snapshot_bytes_count {count}\n\
+         # HELP firstcontact_server_snapshot_max_bytes Largest snapshot frame since the server started\n\
+         # TYPE firstcontact_server_snapshot_max_bytes gauge\n\
+         firstcontact_server_snapshot_max_bytes {}\n\
+         # HELP firstcontact_server_snapshot_deltas_total Snapshots sent as a patch against an acknowledged one\n\
+         # TYPE firstcontact_server_snapshot_deltas_total counter\n\
+         firstcontact_server_snapshot_deltas_total {}\n",
+        SNAPSHOT_BYTES.iter().map(load).sum::<u64>(),
+        load(&SNAPSHOT_MAX),
+        load(&DELTAS),
+    );
+    out
+}
+
 fn traffic() -> String {
     let load = |c: &AtomicU64| c.load(Ordering::Relaxed);
     format!(
@@ -103,7 +183,7 @@ fn traffic() -> String {
         load(&UDP_SENT),
         load(&TCP_RECEIVED),
         load(&UDP_RECEIVED),
-    )
+    ) + &snapshots()
 }
 
 #[cfg(test)]
@@ -137,5 +217,24 @@ mod tests {
                 .contains("firstcontact_server_tick_max_seconds 0\n")
         );
         assert!(text.contains("firstcontact_server_sent_bytes_total{transport=\"udp\"} "));
+        assert!(text.contains("firstcontact_server_snapshot_bytes_bucket{le=\"1200\"} "));
+        assert!(text.contains("firstcontact_server_snapshots_total{route=\"tcp_fallback\"} "));
+    }
+
+    #[test]
+    fn snapshots_are_counted_by_route_and_size() {
+        snapshot(Route::TcpFallback, 1500);
+        let text = snapshots();
+        let value = |line: &str| -> u64 {
+            text.lines()
+                .find_map(|l| l.strip_prefix(line))
+                .and_then(|v| v.trim().parse().ok())
+                .unwrap_or_else(|| panic!("missing {line} in\n{text}"))
+        };
+        assert!(value("firstcontact_server_snapshots_total{route=\"tcp_fallback\"}") >= 1);
+        assert!(value("firstcontact_server_snapshot_max_bytes") >= 1500);
+        let over = value("firstcontact_server_snapshot_bytes_bucket{le=\"1600\"}")
+            - value("firstcontact_server_snapshot_bytes_bucket{le=\"1200\"}");
+        assert!(over >= 1, "1500 bytes lands between 1200 and 1600");
     }
 }
