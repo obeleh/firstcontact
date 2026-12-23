@@ -214,7 +214,14 @@ pub fn foliage_concealment_height(name: &str) -> f32 {
 
 /// Computes 40mm blast damage at `target_feet` with cover occlusion via `map.ray`.
 pub fn grenade_blast_damage(map: &Range, blast: Vec3, target_feet: Vec3, target_height: f32) -> u8 {
-    blast_damage(map, blast, target_feet, target_height, 0., GRENADE_BLAST_RADIUS)
+    blast_damage(
+        map,
+        blast,
+        target_feet,
+        target_height,
+        0.,
+        GRENADE_BLAST_RADIUS,
+    )
 }
 
 fn blast_damage(
@@ -1955,7 +1962,10 @@ mod tests {
         assert_eq!(at(3.), 100, "a standing player three metres away dies");
         let (mid, edge, out) = (at(7.), at(10.5), at(11.));
         assert!(mid > edge && edge > 0 && out == 0, "{mid} {edge} {out}");
-        assert!((40..=60).contains(&mid), "half damage around seven metres: {mid}");
+        assert!(
+            (40..=60).contains(&mid),
+            "half damage around seven metres: {mid}"
+        );
         let push = frag_knockback(blast, vec3(2., 0., -10.), 1.75);
         assert!(push.x > 0. && push.y > 0. && push.z.abs() < 1e-4, "{push}");
         let mut p = Player {

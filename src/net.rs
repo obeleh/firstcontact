@@ -4498,10 +4498,18 @@ mod tests {
             schema: 2,
             id: "riverbed".into(),
             spawns: [(-30., 0.), (-30., 20.), (30., 0.), (30., 20.)]
-                .map(|(x, z)| maps::SpawnData { pos: [x, z], yaw: 0. })
+                .map(|(x, z)| maps::SpawnData {
+                    pos: [x, z],
+                    yaw: 0.,
+                })
                 .to_vec(),
             collision_mesh: Some(maps::CollisionMesh {
-                vertices: vec![[-60., 5., -60.], [-60., 5., 60.], [60., 5., -60.], [60., 5., 60.]],
+                vertices: vec![
+                    [-60., 5., -60.],
+                    [-60., 5., 60.],
+                    [60., 5., -60.],
+                    [60., 5., 60.],
+                ],
                 indices: vec![[0, 1, 2], [2, 1, 3]],
                 materials: vec![],
                 tri_materials: vec![],
@@ -4515,7 +4523,10 @@ mod tests {
             let blue =
                 respawn_site(&map, Vec3::ZERO, Vec3::ZERO, &[], None, Some(Team::Blue)).unwrap();
             assert!(red.x < 0. && blue.x >= 0., "{red} {blue}");
-            assert!((red.y - 5.).abs() < 0.01 && (blue.y - 5.).abs() < 0.01, "{red} {blue}");
+            assert!(
+                (red.y - 5.).abs() < 0.01 && (blue.y - 5.).abs() < 0.01,
+                "{red} {blue}"
+            );
         }
         // Four spawns still seat more players than spawns, ten metres apart.
         let mut occupied = vec![];
