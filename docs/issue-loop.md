@@ -1,6 +1,13 @@
 # Working through the issue backlog
 
-This guide is for an agent asked to "solve the GitHub issues one by one". The agent picks an issue, implements it, verifies it, opens and merges a pull request into `main`, closes it and moves to the next. Run the loop only when the maintainer has asked for it. That request is the authorization under [AGENTS.md](../AGENTS.md) to push the issue branch and merge its pull request.
+This guide is for an agent asked to "solve the GitHub issues one by one". The agent implements and verifies one issue at a time and owns each pull request through merge and issue closure. **Never pause the loop to wait for PR review.** Run the loop only when the maintainer has asked for it. That request is the authorization under [AGENTS.md](../AGENTS.md) to push the issue branch and merge its pull request.
+
+## Keep working during review
+
+- At the start of each iteration and before ending the session, revisit your open PRs, including those from earlier iterations. Address actionable feedback, fix failed checks and merge approved, passing PRs first.
+- When only review or CI is pending, link the PR on its issue and record what is outstanding. Keep the claim, branch and worktree. Skip issues already covered by an open PR, even if the claim looks stale.
+- Immediately pick the next independent issue from fresh `origin/main`. Do not wait, repeatedly poll or ask the maintainer whether to continue. Leave dependent work until the prerequisite merges.
+- If no independent work remains, report pending PR links and what each needs. Resume with those PRs on the next loop. A pending PR is not a completed issue.
 
 ## Claiming an issue
 
@@ -96,7 +103,7 @@ The crate is not `rustfmt`-clean. Running `cargo fmt` over everything rewrites c
 - Do not add a `Co-Authored-By` trailer.
 - The agent owns both opening and merging the pull request. Push the issue branch with `git push -u origin HEAD` and run `gh pr create --base main`. Include the change, verification results and linked issues. Never push directly to `main`.
 - Monitor checks and address failures and review comments. If the branch conflicts with `main`, update it, recalculate the version bump against the new base and rerun the checks.
-- Request any required independent approval and share the PR link with the maintainer. If blocked, record what is pending and resume when it clears. Never bypass branch protection.
+- Request any required independent approval and share the PR link with the maintainer. Continue the loop while review is pending. Never bypass branch protection.
 - Once checks pass and approvals are in place, merge with `gh pr merge N --merge` using the PR number. Verify the merge on `origin/main` and check the resulting CI run.
 - After the merge, confirm with `gh issue view N --json state` that each issue is closed. Then remove its label with `gh issue edit N -R obeleh/firstcontact --remove-label "in progress"`, so closed issues do not show up as active work.
 
