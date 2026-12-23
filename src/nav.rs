@@ -685,7 +685,7 @@ impl Route {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::net::Input;
     use crate::sim::{Level, Player};
@@ -828,7 +828,7 @@ mod tests {
 
     /// A converted map: a terrain hillside with a hut built from a collision
     /// trimesh, its only door facing downhill.
-    fn hillside() -> Range {
+    pub(crate) fn hillside() -> Range {
         use crate::sim::maps::{TerrainMesh, Texture};
         let (cols, rows) = (11, 11);
         let heights = (0..rows)
