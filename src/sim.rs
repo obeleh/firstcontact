@@ -1502,6 +1502,24 @@ impl Player {
                 }
                 if let Some(y) = best_y {
                     candidate.y = y;
+                } else if was_grounded {
+                    // A converted map can leave a wall edge a few centimetres
+                    // above the floor beside it (#141). It has no top to step
+                    // onto, so lift over it when the way ahead is clear and
+                    // walkable floor lies below. A wall that continues upward
+                    // blocks the way ahead, so it never lifts the player.
+                    for lift in [0.025, 0.05, 0.1] {
+                        let lifted = Vec3::new(next.x, self.feet.y + lift, next.z);
+                        if !map.overlaps(lifted + clearance, self.height)
+                            && !map.overlaps(lifted + forward * 0.25 + clearance, self.height)
+                            && map
+                                .ray(lifted, Vec3::NEG_Y, lift + MAX_STEP_UP)
+                                .is_some_and(|h| h.normal.y > WALKABLE_NORMAL_Y)
+                        {
+                            candidate.y = lifted.y;
+                            break;
+                        }
+                    }
                 }
             }
             if !map.overlaps(candidate + clearance, self.height) {
@@ -2091,6 +2109,111 @@ mod tests {
         // Mismatched tri_materials length is rejected by map validation.
         file.collision_mesh.as_mut().unwrap().tri_materials.pop();
         assert!(file.to_range(Level::Castle).is_err());
+    }
+    #[test]
+    fn players_cross_a_groove_whose_walls_stick_out_of_the_floor() {
+        use std::f32::consts::FRAC_PI_2;
+        // Docks (#141): a 0.8 m groove, 0.2 m deep, whose side walls end
+        // 3 cm above the floor around it, with no top to step onto.
+        let quad = |a: [f32; 3], b: [f32; 3], c: [f32; 3], d: [f32; 3]| [a, b, c, d];
+        let quads = [
+            quad([-4., 0., -4.], [0., 0., -4.], [0., 0., 4.], [-4., 0., 4.]),
+            quad(
+                [0., -0.2, -4.],
+                [0.8, -0.2, -4.],
+                [0.8, -0.2, 4.],
+                [0., -0.2, 4.],
+            ),
+            quad([0.8, 0., -4.], [4., 0., -4.], [4., 0., 4.], [0.8, 0., 4.]),
+            quad(
+                [0., -0.2, -4.],
+                [0., 0.03, -4.],
+                [0., 0.03, 4.],
+                [0., -0.2, 4.],
+            ),
+            quad(
+                [0.8, -0.2, -4.],
+                [0.8, 0.03, -4.],
+                [0.8, 0.03, 4.],
+                [0.8, -0.2, 4.],
+            ),
+            // A box beside the groove: its 1 m face still stops a walker.
+            quad([2.5, 0., -4.], [2.5, 1., -4.], [2.5, 1., 4.], [2.5, 0., 4.]),
+        ];
+        let mut vertices = Vec::new();
+        let mut indices = Vec::new();
+        for corners in quads {
+            let at = vertices.len() as u32;
+            vertices.extend(corners);
+            indices.extend([[at, at + 1, at + 2], [at, at + 2, at + 3]]);
+        }
+        let spawn = |x, z| maps::SpawnData {
+            pos: [x, z],
+            yaw: 0.,
+        };
+        let file = maps::MapFile {
+            schema: maps::SCHEMA,
+            id: "castle".into(),
+            spawns: vec![
+                spawn(-2., -2.),
+                spawn(-2., 2.),
+                spawn(2., -2.),
+                spawn(2., 2.),
+            ],
+            solids: vec![maps::SolidData {
+                name: "ground".into(),
+                pos: [0., -2.0, 0.],
+                rot: [0., 0., 0., 1.],
+                size: [40., 1., 40.],
+                color: 0x556644,
+                collision_only: true,
+            }],
+            collision_mesh: Some(maps::CollisionMesh {
+                vertices,
+                indices,
+                materials: vec![],
+                tri_materials: vec![],
+            }),
+            ..maps::MapFile::default()
+        };
+        let map = file.to_range(Level::Castle).expect("groove mesh validates");
+
+        for (prone, duck) in [(false, false), (false, true), (true, false)] {
+            for (from, to, yaw) in [(-1.2, 1.8, -FRAC_PI_2), (1.8, -1.2, FRAC_PI_2)] {
+                let mut p = Player {
+                    feet: vec3(from, 0., 0.),
+                    yaw,
+                    prone,
+                    height: if prone { PRONE_HEIGHT } else { STAND_HEIGHT },
+                    ..default()
+                };
+                for _ in 0..(8. / crate::net::DT) as usize {
+                    p.walk(&map, Vec2::NEG_Y, duck, crate::net::DT);
+                    if (p.feet.x - from).abs() >= (to - from).abs() {
+                        break;
+                    }
+                }
+                assert!(
+                    (p.feet.x - from).abs() >= (to - from).abs() && p.feet.y.abs() < 0.01,
+                    "prone {prone}, duck {duck}: stuck at {:?} crossing from {from}",
+                    p.feet
+                );
+            }
+        }
+
+        let mut p = Player {
+            feet: vec3(1.8, 0., 0.),
+            yaw: -FRAC_PI_2,
+            ..default()
+        };
+        for _ in 0..128 {
+            p.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
+        }
+        assert!(
+            p.feet.x < 2.3 && p.feet.y < 0.01,
+            "walked up the box: {:?}",
+            p.feet
+        );
     }
     #[test]
     fn player_climbs_and_descends_embassy_rooftop_ladder_cleanly() {
