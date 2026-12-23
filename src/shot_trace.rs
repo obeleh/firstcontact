@@ -148,7 +148,7 @@ fn approach(a: Vec3, b: Vec3, pose: &Pose) -> Option<(f32, f32, (Vec3, Vec3))> {
 }
 
 /// The closest points of segments `p0`–`p1` and `q0`–`q1`.
-fn closest(p0: Vec3, p1: Vec3, q0: Vec3, q1: Vec3) -> (Vec3, Vec3) {
+pub(crate) fn closest(p0: Vec3, p1: Vec3, q0: Vec3, q1: Vec3) -> (Vec3, Vec3) {
     let (d1, d2, r) = (p1 - p0, q1 - q0, p0 - q0);
     let (a, e, f) = (d1.length_squared(), d2.length_squared(), d2.dot(r));
     if a <= f32::EPSILON && e <= f32::EPSILON {

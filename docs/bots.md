@@ -36,6 +36,27 @@ Each site is also checked for a standing soldier:
 The nearest site wins, but full cover is worth 1.5 m of extra walking. The bot holds the site for
 a second, reloads there if it needs to, and then returns to where it fired from.
 
+## Team tactics
+
+Bots on a team share what they see and split the work of a fight (#179). Human teammates count as
+teammates too, but they make no callouts.
+
+- **Callouts:** every tick, each bot passes on the enemies it can see. A teammate who hears a callout
+  remembers that enemy at the called position, as if it had heard them. A callout never lets a bot
+  see through walls: it aims and fires only at enemies it sees itself. When nobody on the team sees
+  the enemy any more, the memory fades after 6 s as usual.
+- **Flanking (skill 2 and up):** when a teammate is fighting an enemy that this bot cannot see, the
+  bot does not walk straight at them. It routes to a point 10 m from the enemy, swung 80° round from
+  the teammate's line, on its own side of that line. The teammate holds the enemy's attention from
+  the front while the bot comes in from the side. Once the bot reaches the point, or sees the enemy,
+  it fights as usual.
+- **Covering fire (skill 3 and up):** when a bot loses sight of its target while a teammate is
+  flanking that target, it holds its position. For up to 2 s after it last saw the target, it fires
+  bursts at the target's last position to keep them pinned down. It does not do this with fewer than
+  10 rounds in the magazine.
+- **Friendly fire:** a bot does not fire while a teammate's body is within 0.8 m of its line of fire,
+  out to 2 m past its target.
+
 ## The navigation grid
 
 The grid is generated from the map's collision geometry. No markup is needed.

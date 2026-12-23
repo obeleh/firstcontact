@@ -27,6 +27,42 @@ const NAV_REST: u32 = 64 * 5;
 /// Patrol spawns at least this far away, in metres.
 const PATROL_MIN: f32 = 10.;
 
+/// How far from an enemy a flanking bot takes up its position, in metres.
+const FLANK_RANGE: f32 = 10.;
+/// How far round from its teammate's line a flanking bot swings, in radians.
+const FLANK_ANGLE: f32 = 1.4;
+/// How long after losing sight of a target a bot keeps up covering fire.
+const SUPPRESS_SECS: f32 = 2.;
+/// A teammate this close to the line of fire, in metres, holds it.
+const FRIENDLY_CLEARANCE: f32 = 0.8;
+
+/// A teammate, as a bot knows them (#179).
+#[derive(Clone, Copy, Debug)]
+pub struct Mate {
+    pub id: u64,
+    pub feet: Vec3,
+    pub height: f32,
+    /// The enemy they are fighting in plain sight.
+    pub engaging: Option<u64>,
+    /// The enemy they are working round.
+    pub flanking: Option<u64>,
+}
+
+/// An enemy a teammate can see, called out to the team.
+#[derive(Clone, Copy, Debug)]
+pub struct Callout {
+    pub enemy: u64,
+    pub feet: Vec3,
+    pub height: f32,
+}
+
+/// Working round an enemy a teammate is fighting: walk to `point`, then in.
+struct Flank {
+    enemy: u64,
+    point: Vec3,
+    reached: bool,
+}
+
 /// A walk to `to` by route: planned while `search` runs, then followed.
 struct Trip {
     to: Vec3,
@@ -78,6 +114,11 @@ pub struct Bot {
     nav_failures: u8,
     /// No routes are planned before this tick.
     nav_rest: u32,
+    /// Teammates, as of the last [`Bot::see_team`].
+    mates: Vec<Mate>,
+    flank: Option<Flank>,
+    /// The enemy fought in plain sight on the last tick.
+    engaging: Option<u64>,
 }
 
 #[derive(Clone)]
@@ -274,6 +315,9 @@ impl Bot {
             patrol_to: None,
             nav_failures: 0,
             nav_rest: 0,
+            mates: Vec::new(),
+            flank: None,
+            engaging: None,
         }
     }
 
@@ -281,6 +325,104 @@ impl Bot {
     pub fn see_smoke(&mut self, clouds: &[Smoke]) {
         self.smoke.clear();
         self.smoke.extend_from_slice(clouds);
+    }
+
+    /// Sets the teammates for the next [`Bot::think`] and learns the enemies
+    /// they call out. A callout keeps a memory fresh but never makes the
+    /// enemy visible to this bot: once nobody on the team sees them, the
+    /// memory fades as usual.
+    pub fn see_team(&mut self, mates: &[Mate], callouts: &[Callout]) {
+        self.mates.clear();
+        self.mates.extend_from_slice(mates);
+        let params = params_for(self.skill);
+        for c in callouts {
+            if let Some(m) = self.memories.iter_mut().find(|m| m.id == c.enemy) {
+                if !m.visible {
+                    m.feet = c.feet;
+                    m.height = c.height;
+                }
+                m.last_tick = self.tick;
+            } else if self.memories.len() < MEMORY_CAP {
+                self.memories.push(Memory {
+                    id: c.enemy,
+                    feet: c.feet,
+                    height: c.height,
+                    last_tick: self.tick,
+                    visible: false,
+                    reassess: params.reaction,
+                });
+            }
+        }
+    }
+
+    /// The enemies this bot saw on its last tick, to call out to its team.
+    pub fn callouts(&self) -> impl Iterator<Item = Callout> + '_ {
+        self.memories.iter().filter(|m| m.visible).map(|m| Callout {
+            enemy: m.id,
+            feet: m.feet,
+            height: m.height,
+        })
+    }
+
+    /// The enemy this bot fought in plain sight on its last tick.
+    pub fn engaging(&self) -> Option<u64> {
+        self.engaging
+    }
+
+    /// The enemy this bot is working round.
+    pub fn flanking(&self) -> Option<u64> {
+        self.flank.as_ref().filter(|f| !f.reached).map(|f| f.enemy)
+    }
+
+    /// Where to walk to come at `enemy` from the side, while a teammate
+    /// fights them from the front: [`FLANK_RANGE`] from the enemy, swung
+    /// [`FLANK_ANGLE`] round from the teammate's line on this bot's side of
+    /// it. None for a skill 1 bot, with no teammate fighting the enemy, and
+    /// once there.
+    fn flank_point(&mut self, map: &Range, me: &Player, enemy: &Memory) -> Option<Vec3> {
+        if self.skill < 2 {
+            return None;
+        }
+        if self.flank.as_ref().is_none_or(|f| f.enemy != enemy.id) {
+            self.flank = None;
+            let mate = self.mates.iter().find(|m| m.engaging == Some(enemy.id))?;
+            let from_mate = (mate.feet - enemy.feet).with_y(0.).normalize_or_zero();
+            let mine = (me.feet - enemy.feet).with_y(0.);
+            if from_mate == Vec3::ZERO {
+                return None;
+            }
+            let side = if from_mate.cross(mine).y >= 0. {
+                1.
+            } else {
+                -1.
+            };
+            let at =
+                enemy.feet + Quat::from_rotation_y(side * FLANK_ANGLE) * from_mate * FLANK_RANGE;
+            let floor = map
+                .ray(at + Vec3::Y * 3., Vec3::NEG_Y, 6.)
+                .filter(|h| h.normal.y > WALKABLE_NORMAL_Y)?;
+            self.flank = Some(Flank {
+                enemy: enemy.id,
+                point: at.with_y(floor.point.y),
+                reached: false,
+            });
+        }
+        let flank = self.flank.as_mut()?;
+        if (flank.point - me.feet).with_y(0.).length() < 1.5 {
+            flank.reached = true;
+        }
+        (!flank.reached).then_some(flank.point)
+    }
+
+    /// Whether a teammate stands within [`FRIENDLY_CLEARANCE`] of the line
+    /// of fire from `eye` along `dir`, out to `range`.
+    fn mate_in_line(&self, eye: Vec3, dir: Vec3, range: f32) -> bool {
+        self.mates.iter().any(|m| {
+            let body = (m.feet + Vec3::Y * 0.3, m.feet + Vec3::Y * (m.height - 0.1));
+            let (on_line, on_body) =
+                crate::shot_trace::closest(eye, eye + dir * range, body.0, body.1);
+            on_line.distance(on_body) < FRIENDLY_CLEARANCE
+        })
     }
 
     /// The bot's input for this tick. Routes are planned on `nav`, which all
@@ -352,10 +494,23 @@ impl Bot {
             && aim_err < effective_cone
             && ads_ready
             && in_range_gate;
-        let fire = self.burst_tick(want_fire, &params);
+        // Covering fire: keep a target that just went out of sight pinned
+        // while a teammate works round it.
+        let suppress = !los
+            && self.skill >= 3
+            && target.as_ref().is_some_and(|t| {
+                (self.tick.saturating_sub(t.last_tick)) as f32 * DT <= SUPPRESS_SECS
+                    && self.mates.iter().any(|m| m.flanking == Some(t.id))
+            })
+            && me.ammo >= 10
+            && me.reload <= 0.0
+            && aim_err < params.fire_cone * 2.;
+        let fire = self.burst_tick(want_fire || suppress, &params)
+            && !self.mate_in_line(me.eye(), forward, dist.max(1.) + 2.);
+        self.engaging = target.as_ref().filter(|t| t.visible).map(|t| t.id);
 
         let aim = matches!(target.as_ref(), Some(m) if m.visible) && me.reload <= 0.0;
-        let reload = me.reload <= 0.0 && me.ammo < 20 && (me.ammo == 0 || !los);
+        let reload = me.reload <= 0.0 && me.ammo < 20 && (me.ammo == 0 || (!los && !suppress));
 
         let wounded = me.health.hits > self.hits;
         self.hits = me.health.hits;
@@ -402,8 +557,12 @@ impl Bot {
                     Some((Vec2::new(local.x, local.z), !holding && goal.length() > 1.2));
             }
         }
-        let (movement, jog) = movement_override
-            .unwrap_or_else(|| self.move_decision(map, nav, me, target.as_ref(), &params));
+        let (movement, jog) = match movement_override {
+            Some(order) => order,
+            // Hold the position while covering a teammate.
+            None if suppress => (Vec2::ZERO, false),
+            None => self.move_decision(map, nav, me, target.as_ref(), &params),
+        };
         let movement = self.keep_footing(map, me, yaw, movement);
         let aim = aim && !jog;
         let reload = reload || (holding && me.ammo < 12 && me.reload <= 0.);
@@ -593,7 +752,9 @@ impl Bot {
                 let aim_point = mem.feet + Vec3::Y * mem.height * 0.55;
                 let to = aim_point - me.eye();
                 let yaw = (-to.x).atan2(-to.z);
-                (yaw, 0.0, aim_point, false, to.length())
+                // Level with where they were, ready for covering fire.
+                let pitch = (to.y / to.length().max(1e-3)).clamp(-1.0, 1.0).asin();
+                (yaw, pitch, aim_point, false, to.length())
             }
             None => {
                 let yaw = self.patrol_yaw;
@@ -614,9 +775,13 @@ impl Bot {
         // Walk a route to a remembered enemy, or to the next patrol spawn.
         let destination = match target {
             Some(mem) if mem.visible => None,
-            Some(mem) if (mem.feet - me.feet).with_y(0.).length() >= 3. => Some(mem.feet),
-            Some(_) => None,
-            None => self.patrol_goal(map, me),
+            Some(mem) => self
+                .flank_point(map, me, mem)
+                .or_else(|| ((mem.feet - me.feet).with_y(0.).length() >= 3.).then_some(mem.feet)),
+            None => {
+                self.flank = None;
+                self.patrol_goal(map, me)
+            }
         };
         let routed = match destination {
             Some(to) => self.travel(map, nav, me, to, stuck),
@@ -1139,6 +1304,190 @@ mod tests {
         let blocker = map.ray(threat, head.normalize(), head.length()).unwrap();
         assert_eq!(blocker.name, "stone", "{site:?}");
         assert!(site.at.distance(start) < 4., "{site:?}");
+    }
+
+    /// What a bot tells its teammates.
+    fn as_mate(id: u64, bot: &Bot, me: &Player) -> Mate {
+        Mate {
+            id,
+            feet: me.feet,
+            height: me.height,
+            engaging: bot.engaging(),
+            flanking: bot.flanking(),
+        }
+    }
+
+    fn open_field() -> Range {
+        let mut map = Range::default();
+        map.block("dirt", vec3(0., -0.5, 0.), vec3(80., 1., 80.), 0);
+        map
+    }
+
+    #[test]
+    fn a_pair_fights_from_the_front_and_works_round_the_side() {
+        // A 3 m wall hides the enemy from B; A sees past its left end.
+        let mut map = open_field();
+        map.block("wall", vec3(0., 1.5, -8.), vec3(8., 3., 0.4), 0);
+        let enemy = Player {
+            feet: vec3(0., 0., -15.),
+            ..default()
+        };
+        let mut a = Bot::new(3, 11);
+        let mut b = Bot::new(3, 12);
+        let mut me_a = Player {
+            feet: vec3(-10., 0., 0.),
+            yaw: 0.6,
+            ..default()
+        };
+        // B's shortest way round is the same end of the wall as A's view.
+        let mut me_b = Player {
+            feet: vec3(-2., 0., 0.),
+            ..default()
+        };
+        let mut nav = Nav::default();
+        let (mut a_fired, mut b_saw) = (false, None);
+        for _ in 0..64 * 12 {
+            nav.begin_tick();
+            let (mate_a, mate_b) = (as_mate(1, &a, &me_a), as_mate(2, &b, &me_b));
+            let calls_a: Vec<_> = a.callouts().collect();
+            let calls_b: Vec<_> = b.callouts().collect();
+            a.see_team(&[mate_b], &calls_b);
+            b.see_team(&[mate_a], &calls_a);
+            let cmd_a = a.think(&map, &mut nav, &me_a, &[(9, &enemy)]);
+            let cmd_b = b.think(&map, &mut nav, &me_b, &[(9, &enemy)]);
+            a_fired |= cmd_a.fire;
+            cmd_a.apply(&mut me_a, &map);
+            cmd_b.apply(&mut me_b, &map);
+            if b.engaging() == Some(9) && b_saw.is_none() {
+                b_saw = Some(me_b.feet);
+            }
+        }
+        assert!(a_fired, "A never fired from the front");
+        let seen_from = b_saw.expect("B never got round to see the enemy");
+        let bearing = |p: Vec3| (p - enemy.feet).with_y(0.).normalize();
+        let apart = bearing(seen_from).angle_between(bearing(vec3(-10., 0., 0.)));
+        assert!(
+            apart > 0.9,
+            "B saw the enemy from {seen_from}, only {apart} rad round from A"
+        );
+    }
+
+    #[test]
+    fn covering_fire_only_while_a_teammate_works_round() {
+        let map = open_field();
+        let enemy = Player {
+            feet: vec3(0., 0., -15.),
+            ..default()
+        };
+        let mate = |flanking| Mate {
+            id: 2,
+            feet: vec3(12., 0., -4.),
+            height: STAND_HEIGHT,
+            engaging: None,
+            flanking,
+        };
+        for flanking in [None, Some(9)] {
+            let mut bot = Bot::new(3, 5);
+            let mut me = Player::default();
+            // Fight the enemy in sight for three seconds, then lose them.
+            for _ in 0..64 * 3 {
+                bot.see_team(&[mate(flanking)], &[]);
+                bot.think(&map, &mut Nav::default(), &me, &[(9, &enemy)])
+                    .apply(&mut me, &map);
+                me.ammo = 30;
+            }
+            let mut fired = 0;
+            for tick in 0..64 * 4 {
+                bot.see_team(&[mate(flanking)], &[]);
+                let cmd = bot.think(&map, &mut Nav::default(), &me, &[]);
+                if cmd.fire {
+                    fired += 1;
+                    assert!(tick as f32 * DT <= SUPPRESS_SECS + 0.1, "fired at {tick}");
+                }
+                assert!(!cmd.reload, "reloaded instead of covering");
+                me.ammo = 30;
+            }
+            assert_eq!(
+                fired > 0,
+                flanking.is_some(),
+                "{fired} shots, flanking {flanking:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn no_shot_is_fired_through_a_teammate() {
+        let map = open_field();
+        let enemy = Player {
+            feet: vec3(0., 0., -15.),
+            ..default()
+        };
+        let mut bot = Bot::new(5, 3);
+        let mut me = Player::default();
+        let mut mate = Mate {
+            id: 2,
+            feet: vec3(0.2, 0., -7.),
+            height: STAND_HEIGHT,
+            engaging: Some(9),
+            flanking: None,
+        };
+        for tick in 0..64 * 6 {
+            if tick == 64 * 3 {
+                // The teammate steps out of the line of fire.
+                mate.feet.x = 3.;
+            }
+            bot.see_team(&[mate], &[]);
+            let cmd = bot.think(&map, &mut Nav::default(), &me, &[(9, &enemy)]);
+            if tick < 64 * 3 {
+                assert!(!cmd.fire, "fired through the teammate at {tick}");
+            } else if cmd.fire {
+                return;
+            }
+            // Aim and raise the sights, but stay put behind the teammate.
+            cmd.apply(&mut me, &map);
+            me.feet = Vec3::ZERO;
+            me.ammo = 30;
+        }
+        panic!("never fired once the line was clear");
+    }
+
+    #[test]
+    fn a_called_out_enemy_is_forgotten_when_nobody_sees_them() {
+        let map = open_field();
+        let mut bot = Bot::new(3, 8);
+        let me = Player::default();
+        let call = Callout {
+            enemy: 9,
+            feet: vec3(0., 0., -30.),
+            height: STAND_HEIGHT,
+        };
+        let mate = Mate {
+            id: 2,
+            feet: vec3(-12., 0., -20.),
+            height: STAND_HEIGHT,
+            engaging: Some(9),
+            flanking: None,
+        };
+        for _ in 0..64 {
+            bot.see_team(&[mate], &[call]);
+            bot.think(&map, &mut Nav::default(), &me, &[]);
+        }
+        assert!(bot.memories.iter().any(|m| m.id == 9 && !m.visible));
+        assert_eq!(bot.flanking(), Some(9), "works round the called-out enemy");
+        let quiet = Mate {
+            engaging: None,
+            ..mate
+        };
+        for _ in 0..(64. * (FORGET_SECS + 0.5)) as usize {
+            bot.see_team(&[quiet], &[]);
+            bot.think(&map, &mut Nav::default(), &me, &[]);
+        }
+        assert!(
+            bot.memories.is_empty(),
+            "still remembers {:?}",
+            bot.memories.len()
+        );
+        assert_eq!(bot.flanking(), None);
     }
 
     #[test]
