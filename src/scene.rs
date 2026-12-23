@@ -1166,6 +1166,55 @@ fn spawn_map(
             sign.insert((Concealment::Markers, Visibility::Hidden));
         }
     }
+    // Render climbable industrial steel ladders (side rails, grab extensions, rungs, brackets) (#113, #114).
+    for ladder in &map.5.ladders {
+        let out = Vec3::new(ladder.normal.x, 0., ladder.normal.y);
+        let right = Vec3::Y.cross(out).normalize_or(Vec3::Z);
+        let yaw = out.x.atan2(out.z);
+        let rot = Quat::from_rotation_y(yaw);
+        let rail_h = ladder.height + 0.85;
+        for side in [-0.26f32, 0.26f32] {
+            let rail_pos = ladder.base + right * side + Vec3::Y * (rail_h * 0.5);
+            commands.spawn(part(
+                &cube,
+                Transform {
+                    translation: rail_pos,
+                    rotation: rot,
+                    scale: vec3(0.045, rail_h, 0.045),
+                },
+                0x30342f,
+            ));
+        }
+        let rung_count = (ladder.height / 0.32).floor() as usize;
+        for r in 1..=rung_count {
+            let y = r as f32 * 0.32;
+            let rung_pos = ladder.base + Vec3::Y * y;
+            commands.spawn(part(
+                &cube,
+                Transform {
+                    translation: rung_pos,
+                    rotation: rot,
+                    scale: vec3(0.52, 0.032, 0.032),
+                },
+                0x464845,
+            ));
+        }
+        for frac in [0.15f32, 0.50, 0.85] {
+            let y = ladder.height * frac;
+            for side in [-0.26f32, 0.26f32] {
+                let bracket_pos = ladder.base - out * 0.16 + right * side + Vec3::Y * y;
+                commands.spawn(part(
+                    &cube,
+                    Transform {
+                        translation: bracket_pos,
+                        rotation: rot,
+                        scale: vec3(0.04, 0.04, 0.32),
+                    },
+                    0x252928,
+                ));
+            }
+        }
+    }
     spawn_map_visuals(commands, meshes, materials, assets, &map.5);
 }
 

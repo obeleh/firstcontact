@@ -14,7 +14,7 @@
 
 use crate::sim::{Level, Range, Solid};
 use avian3d::prelude::Collider;
-use bevy::math::{Quat, Vec3};
+use bevy::math::{Quat, Vec2, Vec3};
 use bevy::transform::components::Transform;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -83,6 +83,26 @@ pub struct MapFile {
     pub environment: Option<MapEnvironment>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub collision_mesh: Option<CollisionMesh>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ladders: Vec<LadderData>,
+}
+
+/// Climbable vertical ladder mounted against a wall face (#113, #114).
+#[derive(Serialize, Deserialize, PartialEq, Debug, Clone, Copy)]
+pub struct LadderData {
+    /// Ground-level base position `[x, y, z]` on the front of the ladder.
+    pub pos: [f32; 3],
+    /// Climbable vertical height in metres from `pos[1]` up to the top step-off.
+    pub height: f32,
+    /// Horizontal unit normal `[nx, nz]` pointing outward from the wall toward the climber.
+    pub normal: [f32; 2],
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Ladder {
+    pub base: Vec3,
+    pub height: f32,
+    pub normal: Vec2,
 }
 
 #[derive(Serialize, Deserialize, PartialEq, Debug, Clone, Copy)]
@@ -442,6 +462,7 @@ pub struct MapDetails {
     pub environment: Option<MapEnvironment>,
     pub collision_trimesh: Option<Collider>,
     pub collision_tri_materials: Vec<&'static str>,
+    pub ladders: Vec<Ladder>,
 }
 
 /// True when `slug` is a safe map identifier (`1..=32` lowercase ASCII letters,
@@ -870,6 +891,21 @@ impl MapFile {
                 }
             }
         }
+        if self.ladders.len() > 64 {
+            return Err(invalid("too many ladders (max 64)"));
+        }
+        for (i, l) in self.ladders.iter().enumerate() {
+            for c in l.pos {
+                check_coord("ladder", i, "pos", c, MAX_COORD)?;
+            }
+            if !l.height.is_finite() || !(1.0..=24.0).contains(&l.height) {
+                return Err(invalid(format!("ladder {i} invalid height {}", l.height)));
+            }
+            let nlen = l.normal[0].hypot(l.normal[1]);
+            if !nlen.is_finite() || nlen < 0.5 {
+                return Err(invalid(format!("ladder {i} invalid normal {:?}", l.normal)));
+            }
+        }
         Ok(())
     }
 
@@ -905,6 +941,15 @@ impl MapFile {
             environment: self.environment.clone(),
             collision_trimesh,
             collision_tri_materials,
+            ladders: self
+                .ladders
+                .iter()
+                .map(|l| Ladder {
+                    base: Vec3::from_array(l.pos),
+                    height: l.height,
+                    normal: Vec2::from_array(l.normal).normalize_or(Vec2::X),
+                })
+                .collect(),
         };
         for s in &self.solids {
             let name = intern_solid(&s.name).unwrap();

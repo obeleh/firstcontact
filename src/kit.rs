@@ -475,9 +475,34 @@ pub fn remotes(
             actor.rest_yaw = pose.yaw;
             let rig = Rig::new(actor.height, pose.lean, 0.);
             let movement = (root.rotation.inverse() * pose.speed).clamp_length_max(3.) / 3.;
+            let climbing = pose.speed.y.abs() > 0.35 && pose.speed.xz().length() < 0.25;
             for child in children.iter() {
                 if let Ok((joint, mut transform, arm_children)) = joints.get_mut(child) {
                     let mut posed = joint.pose(&rig, pose.stride, movement);
+                    if climbing {
+                        // Alternating rung climb animation: arms reach upward, knees lift (#113).
+                        let phase = pose.stride.sin();
+                        match joint {
+                            Joint::Arms => {
+                                posed.translation.y += 0.14 + 0.06 * phase.abs();
+                                posed.rotation *= Quat::from_euler(
+                                    EulerRot::XYZ,
+                                    -0.55 + 0.18 * phase,
+                                    0.12 * phase,
+                                    0.14 * phase,
+                                );
+                            }
+                            Joint::Thigh(side) => {
+                                let lift = (phase * *side).max(0.0);
+                                posed.rotation *= Quat::from_rotation_x(-0.65 * lift);
+                            }
+                            Joint::Shin(side) => {
+                                let lift = (phase * *side).max(0.0);
+                                posed.rotation *= Quat::from_rotation_x(0.85 * lift);
+                            }
+                            _ => {}
+                        }
+                    }
                     posed.rotation *= wound_queue.flinch_for(actor.id, joint);
                     *transform = posed;
                     if matches!(joint, Joint::Arms)

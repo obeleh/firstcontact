@@ -502,6 +502,19 @@ impl Range {
             Some(_) => None,
         }
     }
+    /// Returns the climbable ladder currently within grab reach of `feet` (#113).
+    pub fn active_ladder(&self, feet: Vec3) -> Option<&maps::Ladder> {
+        self.5.ladders.iter().find(|l| {
+            let y_ok = feet.y >= l.base.y - 0.15 && feet.y <= l.base.y + l.height + 0.35;
+            if !y_ok {
+                return false;
+            }
+            let rel = Vec2::new(feet.x - l.base.x, feet.z - l.base.z);
+            let fwd = rel.dot(l.normal); // distance outward from ladder face
+            let lat = (rel - l.normal * fwd).length();
+            (-0.45..=0.90).contains(&fwd) && lat <= 0.55
+        })
+    }
     /// Physical surface directly underneath `feet`, used for footsteps and jump landings (#94).
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
     pub fn ground_surface(&self, feet: Vec3) -> Option<&'static str> {
@@ -1280,6 +1293,52 @@ impl Player {
 
     pub fn walk(&mut self, map: &Range, movement: Vec2, duck: bool, dt: f32) {
         self.unstick(map);
+        // Climbable ladder movement (#113, #114): climbing up/down overrides gravity
+        // and steps smoothly onto the rooftop at the top or back onto ground at the base.
+        if let Some(ladder) = map.active_ladder(self.feet).copied() {
+            let climb_dir = if movement.y < -0.1 {
+                if self.pitch < -0.55 { -1.0 } else { 1.0 }
+            } else if movement.y > 0.1 {
+                -1.0
+            } else {
+                0.0
+            };
+            let above_base = self.feet.y > ladder.base.y + 0.08;
+            let on_rooftop = (self.feet.x - ladder.base.x) * ladder.normal.x
+                + (self.feet.z - ladder.base.z) * ladder.normal.y
+                < -0.15;
+            let engage = (above_base && !on_rooftop)
+                || (!on_rooftop && climb_dir > 0.0)
+                || (on_rooftop && climb_dir < 0.0);
+            if engage {
+                self.prone = false;
+                self.height = 1.75;
+                self.velocity = 0.0;
+                self.jumped = false;
+                self.recovery = 0.0;
+                let dy = climb_dir * 2.8 * dt;
+                self.feet.y = (self.feet.y + dy).clamp(ladder.base.y, ladder.base.y + ladder.height + 0.05);
+                // Center gently onto the front rung line while climbing/descending.
+                let rung_x = ladder.base.x + ladder.normal.x * 0.42;
+                let rung_z = ladder.base.z + ladder.normal.y * 0.42;
+                let alpha = (dt * 10.0).min(1.0);
+                self.feet.x += (rung_x - self.feet.x) * alpha;
+                self.feet.z += (rung_z - self.feet.z) * alpha;
+                self.speed = Vec3::new(0.0, climb_dir * 2.8, 0.0);
+                self.steps += dy.abs();
+                self.stride += dy.abs() * 5.2;
+                // Step cleanly onto the rooftop when reaching the top rung.
+                if climb_dir > 0.0 && self.feet.y >= ladder.base.y + ladder.height - 0.02 {
+                    self.feet = Vec3::new(
+                        ladder.base.x - ladder.normal.x * 0.85,
+                        ladder.base.y + ladder.height + 0.02,
+                        ladder.base.z - ladder.normal.y * 0.85,
+                    );
+                    self.speed = Vec3::ZERO;
+                }
+                return;
+            }
+        }
         let before = self.feet;
         let desired = if self.prone {
             0.68
@@ -1999,6 +2058,55 @@ mod tests {
         // Mismatched tri_materials length is rejected by map validation.
         file.collision_mesh.as_mut().unwrap().tri_materials.pop();
         assert!(file.to_range(Level::Castle).is_err());
+    }
+    #[test]
+    fn player_climbs_and_descends_embassy_rooftop_ladder_cleanly() {
+        let map = Level::Embassy.build();
+        let ladder = map
+            .5
+            .ladders
+            .first()
+            .copied()
+            .expect("Embassy must have a climbable rooftop ladder");
+        assert!(ladder.height >= 7.5);
+
+        // Start at the base of the ladder facing the wall and climb with W (movement.y = -1).
+        let mut p = Player {
+            feet: ladder.base + Vec3::new(ladder.normal.x * 0.45, 0.0, ladder.normal.y * 0.45),
+            ..default()
+        };
+        for _ in 0..260 {
+            p.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
+            if p.feet.y >= ladder.base.y + ladder.height {
+                break;
+            }
+        }
+        assert!(
+            p.feet.y >= ladder.base.y + ladder.height,
+            "player should reach the Embassy rooftop: {:?}",
+            p.feet
+        );
+        assert_eq!(p.health.hp, 100, "climbing onto rooftop must not injure player");
+
+        // Now step back onto the top of the ladder and descend cleanly with S (movement.y = +1).
+        p.feet = ladder.base
+            + Vec3::new(
+                ladder.normal.x * 0.35,
+                ladder.height,
+                ladder.normal.y * 0.35,
+            );
+        for _ in 0..260 {
+            p.walk(&map, Vec2::Y, false, crate::net::DT);
+            if p.feet.y <= ladder.base.y + 0.05 {
+                break;
+            }
+        }
+        assert!(
+            p.feet.y <= ladder.base.y + 0.1,
+            "player should descend safely back to ground: {:?}",
+            p.feet
+        );
+        assert_eq!(p.health.hp, 100, "descending ladder must not cause fall damage");
     }
     #[test]
     fn calibration_and_edges() {
