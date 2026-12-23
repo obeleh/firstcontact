@@ -251,3 +251,5 @@ The isolated three-CPU builder completed the initial cargo build --locked --rele
 GitHub Actions run 51290758714 on fc-linux-cross-02 passed at eb76e79 in 4m18s. Both passes reused dependencies (1m58s, then 1m46s after touching src/main.rs). bash packaging/windows-cross.sh and unzip -tq passed in that same checkout.
 
 #119 — Run gh workflow run publish.yml --ref main -f cross_windows=true -f windows_only=true with a fresh runner to produce a Windows Actions ZIP independently of queued Mac jobs. Actionlint passed. Check the cross job and archive separately from publication.
+
+#119 — Registration previously crashed with exit 139 before the runtime settings took effect. Apply them before config.sh and disable core dumps before reading the registration token. ShellCheck passed. A clean pod registered and accepted cross job 51293280426 with mac skipped.

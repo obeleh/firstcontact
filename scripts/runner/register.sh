@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 umask 077
+ulimit -c 0
+export DOTNET_EnableHWIntrinsic=0 COMPlus_EnableHWIntrinsic=0 DOTNET_ReadyToRun=0 DOTNET_PROCESSOR_COUNT=2 DOTNET_gcServer=0 DOTNET_TieredCompilation=0
 cd /work/runner2
 chmod 700 /work/guard.sh
 printf '%s\n' ACTIONS_RUNNER_HOOK_JOB_STARTED=/work/guard.sh DOTNET_TieredCompilation=0 DOTNET_EnableDiagnostics=0 >.env
@@ -11,6 +13,4 @@ export ACTIONS_RUNNER_INPUT_TOKEN
   --no-default-labels --labels fc-isolated-cross --ephemeral --disableupdate --work _work
 unset ACTIONS_RUNNER_INPUT_TOKEN
 grep -qx 'ACTIONS_RUNNER_HOOK_JOB_STARTED=/work/guard.sh' .env
-ulimit -c 0
-export DOTNET_EnableHWIntrinsic=0 COMPlus_EnableHWIntrinsic=0 DOTNET_ReadyToRun=0 DOTNET_PROCESSOR_COUNT=2 DOTNET_gcServer=0 DOTNET_TieredCompilation=0
 exec ./run.sh </dev/null

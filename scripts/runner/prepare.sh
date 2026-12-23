@@ -23,4 +23,3 @@ curl -fsSL --retry 3 https://github.com/actions/runner/releases/download/v2.338.
 echo 'baebf204307bac6193480852732f0aba2ae97b6c5597c244f4d5558390147c40  runner.tar.gz'|sha256sum -c -
 tar -xzf runner.tar.gz
 rm runner.tar.gz
-./bin/Runner.Listener --version
