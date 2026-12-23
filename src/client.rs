@@ -39,6 +39,8 @@ mod directional;
 #[path = "kit.rs"]
 mod kit;
 use crate::{net, sim};
+#[path = "cache_settings.rs"]
+mod cache_settings;
 #[path = "match_hud.rs"]
 mod match_hud;
 #[path = "match_lobby.rs"]

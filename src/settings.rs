@@ -14,6 +14,7 @@
 //! client sees a consistent snapshot every frame.
 
 use super::iff::Iff;
+use super::net;
 use super::scene::Detail;
 use bevy::input::ButtonInput;
 use bevy::prelude::*;
@@ -570,6 +571,9 @@ struct SavedConfig {
     graphics: Detail,
     #[serde(default, deserialize_with = "read_iff")]
     iff: Iff,
+    /// The folder for downloaded maps and their assets (#197).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    map_cache: Option<PathBuf>,
 }
 
 fn read_iff<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Iff, D::Error> {
@@ -662,6 +666,9 @@ fn to_text(cfg: &SavedConfig) -> String {
     out += &format!("graphics = {}\n", cfg.graphics.label());
     out += &format!("iff = {}\n", cfg.iff.label());
     out += &format!("aim_down_sights_mode = {:?}\n", cfg.aim.mode);
+    if let Some(dir) = &cfg.map_cache {
+        out += &format!("map_cache = {}\n", dir.display());
+    }
     out += "\n[keys]\n# action = key[, alternate key]\n";
     out += &format!("aim_down_sights = {}", cfg.aim.primary.name());
     if let Some(alt) = cfg.aim.alt {
@@ -701,6 +708,7 @@ fn from_text(text: &str) -> SavedConfig {
         aim: AimBinding::default(),
         graphics: Detail::default(),
         iff: Iff::default(),
+        map_cache: None,
     };
     let mut keys = false;
     for line in text.lines().map(str::trim) {
@@ -719,6 +727,7 @@ fn from_text(text: &str) -> SavedConfig {
                 "volume" => cfg.volume = value.parse().unwrap_or(cfg.volume),
                 "graphics" => cfg.graphics = Detail::parse(value).unwrap_or_default(),
                 "iff" => cfg.iff = Iff::parse(value).unwrap_or_default(),
+                "map_cache" if !value.is_empty() => cfg.map_cache = Some(PathBuf::from(value)),
                 "aim_down_sights_mode" if value.eq_ignore_ascii_case("toggle") => {
                     cfg.aim.mode = AimMode::Toggle
                 }
@@ -779,6 +788,7 @@ fn load_saved() -> SavedConfig {
             aim: AimBinding::default(),
             graphics: Detail::default(),
             iff: Iff::default(),
+            map_cache: None,
         };
     };
     match std::fs::read(&path) {
@@ -791,6 +801,7 @@ fn load_saved() -> SavedConfig {
                 aim: AimBinding::default(),
                 graphics: Detail::default(),
                 iff: Iff::default(),
+                map_cache: None,
             })
         }
         Err(_) => SavedConfig {
@@ -801,6 +812,7 @@ fn load_saved() -> SavedConfig {
             aim: AimBinding::default(),
             graphics: Detail::default(),
             iff: Iff::default(),
+            map_cache: None,
         },
     }
 }
@@ -865,6 +877,7 @@ fn saved_from(
         aim,
         graphics,
         iff,
+        map_cache: None,
     }
 }
 
@@ -891,6 +904,8 @@ pub(super) struct Settings {
     draft_aim: AimBinding,
     draft_graphics: Detail,
     draft_iff: Iff,
+    /// Applied as soon as it is chosen; see [`Settings::use_map_cache`].
+    map_cache: Option<PathBuf>,
     // UI state.
     tab: Tab,
     category: Category,
@@ -905,6 +920,7 @@ impl Default for Settings {
     fn default() -> Self {
         let saved = load_saved();
         let bindings = bindings_from_saved(&saved);
+        net::map_cache::choose(saved.map_cache.clone());
         Self {
             open: false,
             sensitivity: saved.sensitivity.clamp(0.1, 4.0),
@@ -921,6 +937,7 @@ impl Default for Settings {
             draft_graphics: saved.graphics,
             iff: saved.iff,
             draft_iff: saved.iff,
+            map_cache: saved.map_cache,
             tab: Tab::Controls,
             category: Category::Movement,
             selected: Target::Key(0),
@@ -1003,7 +1020,34 @@ impl Settings {
         self.graphics
     }
 
-    fn set_status(&mut self, text: impl Into<String>) {
+    /// The cache folder the player chose, if any (#197).
+    pub(super) fn map_cache(&self) -> Option<&std::path::Path> {
+        self.map_cache.as_deref()
+    }
+
+    /// Downloads maps and their assets into `dir` from now on, or into the
+    /// platform default for `None`, and saves the choice. A folder that cannot
+    /// be created or written to is refused and nothing changes. Files in the
+    /// previous folder are kept.
+    pub(super) fn use_map_cache(&mut self, dir: Option<PathBuf>) -> Result<(), String> {
+        if let Some(dir) = &dir {
+            if game_root().is_some_and(|root| dir.starts_with(root.join("assets"))) {
+                return Err("Choose a folder outside the game's assets folder.".into());
+            }
+            net::map_cache::prepare(dir)
+                .map_err(|e| format!("Cannot use {}: {e}.", dir.display()))?;
+        }
+        net::map_cache::choose(dir.clone());
+        self.map_cache = dir;
+        self.save_active();
+        Ok(())
+    }
+
+    pub(super) fn storage_open(&self) -> bool {
+        self.open && self.tab == Tab::Storage
+    }
+
+    pub(super) fn set_status(&mut self, text: impl Into<String>) {
         self.status = text.into();
         self.status_at = self.elapsed;
     }
@@ -1020,7 +1064,7 @@ impl Settings {
     }
 
     fn save_active(&mut self) {
-        match save_config(&saved_from(
+        let mut saved = saved_from(
             self.sensitivity,
             self.invert,
             self.volume,
@@ -1028,7 +1072,9 @@ impl Settings {
             self.aim,
             self.graphics,
             self.iff,
-        )) {
+        );
+        saved.map_cache = self.map_cache.clone();
+        match save_config(&saved) {
             Ok(()) => self.set_status("Saved."),
             Err(err) => self.set_status(format!("Save failed: {err}")),
         }
@@ -1177,7 +1223,7 @@ impl Settings {
 // UI colour palette (dark forest / amber)
 // ---------------------------------------------------------------------------
 
-mod pal {
+pub(super) mod pal {
     use bevy::prelude::Color;
     pub const BACKDROP: Color = Color::srgba(0.015, 0.025, 0.022, 0.86);
     pub const PANEL: Color = Color::srgba(0.058, 0.072, 0.066, 0.98);
@@ -1231,6 +1277,7 @@ enum Tab {
     Controls,
     Graphics,
     Hud,
+    Storage,
 }
 
 impl Tab {
@@ -1239,6 +1286,7 @@ impl Tab {
             Self::Controls => "CONTROLS",
             Self::Graphics => "GRAPHICS",
             Self::Hud => "HUD",
+            Self::Storage => "STORAGE",
         }
     }
 }
@@ -1323,7 +1371,7 @@ struct AimModeLabel;
 // Small helpers for building styled nodes
 // ---------------------------------------------------------------------------
 
-fn text_small(s: &str, color: Color, size: f32) -> impl Bundle {
+pub(super) fn text_small(s: &str, color: Color, size: f32) -> impl Bundle {
     (
         Text::new(s),
         TextFont {
@@ -1376,6 +1424,7 @@ fn build_panel(root: &mut ChildSpawnerCommands) {
         build_body(panel);
         build_graphics(panel);
         build_hud(panel);
+        build_storage(panel);
         build_footer(panel);
     });
 }
@@ -1402,7 +1451,7 @@ fn build_header(panel: &mut ChildSpawnerCommands) {
                     ..default()
                 })
                 .with_children(|tabs| {
-                    for tab in [Tab::Controls, Tab::Graphics, Tab::Hud] {
+                    for tab in [Tab::Controls, Tab::Graphics, Tab::Hud, Tab::Storage] {
                         tabs.spawn((
                             TabButton(tab),
                             Button,
@@ -1577,6 +1626,24 @@ fn build_hud(panel: &mut ChildSpawnerCommands) {
                 13.,
             ));
         });
+}
+
+fn build_storage(panel: &mut ChildSpawnerCommands) {
+    panel
+        .spawn((
+            TabPanel(Tab::Storage),
+            Node {
+                width: percent(100),
+                flex_grow: 1.,
+                flex_direction: FlexDirection::Column,
+                padding: UiRect::axes(px(28), px(24)),
+                row_gap: px(12),
+                display: Display::None,
+                ..default()
+            },
+            BackgroundColor(pal::PANEL),
+        ))
+        .with_children(super::cache_settings::build);
 }
 
 fn build_sidebar(body: &mut ChildSpawnerCommands) {
@@ -2277,7 +2344,10 @@ pub(super) fn install(app: &mut App) {
     write_text_if_missing();
     app.add_systems(
         PreUpdate,
-        menu.after(super::browser::browse).before(super::input),
+        (
+            menu.after(super::browser::browse).before(super::input),
+            super::cache_settings::update.after(menu),
+        ),
     );
 }
 fn menu(
@@ -2770,6 +2840,7 @@ impl Settings {
             aim: AimBinding::default(),
             graphics: Detail::default(),
             iff: Iff::default(),
+            map_cache: None,
         };
         let bindings = bindings_from_saved(&saved);
         Self {
@@ -2788,6 +2859,7 @@ impl Settings {
             draft_graphics: saved.graphics,
             iff: saved.iff,
             draft_iff: saved.iff,
+            map_cache: None,
             tab: Tab::Controls,
             category: Category::Movement,
             selected: Target::Key(0),
@@ -2906,6 +2978,75 @@ mod tests {
         assert_eq!(detail, Detail::Native);
         detail.cycle();
         assert_eq!(detail, Detail::Performance);
+    }
+
+    #[test]
+    fn the_map_cache_folder_survives_a_restart() {
+        assert_eq!(from_text("volume = 0.5").map_cache, None);
+        let mut cfg = from_text("volume = 0.5");
+        cfg.map_cache = Some(PathBuf::from("/data/fc maps"));
+        let text = to_text(&cfg);
+        assert!(text.contains("\nmap_cache = /data/fc maps\n"), "{text}");
+        assert_eq!(from_text(&text).map_cache, cfg.map_cache);
+        let json = serde_json::to_string(&cfg).unwrap();
+        assert_eq!(
+            serde_json::from_str::<SavedConfig>(&json)
+                .unwrap()
+                .map_cache,
+            cfg.map_cache
+        );
+        assert!(!to_text(&from_text("")).contains("map_cache"));
+    }
+
+    #[test]
+    fn the_storage_tab_shows_the_folder_and_refuses_one_it_cannot_write() {
+        let mut settings = Settings::fresh();
+        settings.open = true;
+        settings.tab = Tab::Storage;
+        let mut app = App::new();
+        app.insert_resource(settings)
+            .insert_resource(Detail::High)
+            .insert_resource(Time::<Real>::default())
+            .insert_resource(ButtonInput::<KeyCode>::default())
+            .insert_resource(ButtonInput::<MouseButton>::default())
+            .add_message::<bevy::input::keyboard::KeyboardInput>()
+            .add_systems(Startup, setup)
+            .add_systems(
+                Update,
+                (menu, super::super::cache_settings::update.after(menu)),
+            );
+        app.update();
+        let shown = app
+            .world_mut()
+            .query::<(&TabPanel, &Node)>()
+            .iter(app.world())
+            .find(|(panel, _)| panel.0 == Tab::Storage)
+            .map(|(_, node)| node.display);
+        assert_eq!(shown, Some(Display::Flex));
+        let texts: Vec<String> = app
+            .world_mut()
+            .query::<&Text>()
+            .iter(app.world())
+            .map(|t| t.0.clone())
+            .collect();
+        let expected = net::map_cache::location().map_or("In use: none".to_owned(), |(dir, _)| {
+            format!("In use: {}", dir.display())
+        });
+        assert!(texts.contains(&expected), "{texts:?}");
+        // A path below a file cannot be created; nothing changes.
+        let file = std::env::temp_dir().join(format!("fc-cache-file-{}", std::process::id()));
+        std::fs::write(&file, b"").unwrap();
+        let mut s = app.world_mut().resource_mut::<Settings>();
+        let before = net::map_cache::location();
+        let refused = s.use_map_cache(Some(file.join("maps")));
+        let _ = std::fs::remove_file(&file);
+        assert!(refused.unwrap_err().starts_with("Cannot use"));
+        assert_eq!(s.map_cache(), None);
+        assert_eq!(net::map_cache::location(), before);
+        let refused = s.use_map_cache(game_root().map(|root| root.join("assets/maps")));
+        if game_root().is_some() {
+            assert!(refused.unwrap_err().contains("assets"));
+        }
     }
 
     #[test]
