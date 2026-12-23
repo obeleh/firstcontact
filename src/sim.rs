@@ -33,6 +33,14 @@ pub const HIP_SPREAD: f32 = 0.05;
 /// Extra upward camera kick from a bolt-action shot. It settles back like
 /// other recoil, so the aim itself still climbs less than with the .50.
 const BOLT_KICK: f32 = 0.03;
+/// Eye heights of the prone, kneeling and standing stances.
+const PRONE_HEIGHT: f32 = 0.68;
+const KNEEL_HEIGHT: f32 = 1.25;
+const STAND_HEIGHT: f32 = 1.75;
+/// Recoil taken in each stance, relative to standing still.
+const PRONE_RECOIL: f32 = 0.45;
+const KNEEL_RECOIL: f32 = 0.7;
+const RUN_RECOIL: f32 = 1.5;
 pub const FRAG_FUSE_SECONDS: f32 = 3.0;
 pub const FRAG_BLAST_RADIUS: f32 = 8.0;
 const FRAG_THROW_SPEED: f32 = 14.0;
@@ -934,6 +942,24 @@ impl Player {
     pub fn scoped(&self) -> bool {
         self.slot == WeaponSlot::Rifle && self.rifle.specs().scoped && self.ads > SCOPE_ADS
     }
+    /// Share of a shot's recoil the shooter takes: braced on the ground it
+    /// is least, kneeling less than standing, and running adds to it.
+    pub fn stance_recoil(&self) -> f32 {
+        let braced = if self.height < KNEEL_HEIGHT {
+            let t = (self.height - PRONE_HEIGHT) / (KNEEL_HEIGHT - PRONE_HEIGHT);
+            PRONE_RECOIL + (KNEEL_RECOIL - PRONE_RECOIL) * t.max(0.)
+        } else {
+            let t = (self.height - KNEEL_HEIGHT) / (STAND_HEIGHT - KNEEL_HEIGHT);
+            KNEEL_RECOIL + (1. - KNEEL_RECOIL) * t.min(1.)
+        };
+        let pace = vec2(self.speed.x, self.speed.z).length();
+        let running = if self.jog {
+            ((pace - 3.8) / (6. - 3.8)).clamp(0., 1.)
+        } else {
+            0.
+        };
+        braced * (1. + (RUN_RECOIL - 1.) * running)
+    }
     /// Holds breath while `hold` is down and the scope is up, until the
     /// breath runs out. A released breath recovers over
     /// [`BREATH_RECOVERY_SECONDS`]; a spent one must be released first.
@@ -1465,16 +1491,16 @@ impl Player {
         self.flash = 0.07;
         if !self.calibration {
             // Resolve this shot before changing aim. Only the transient part settles.
-            let rise = (0.003 + 0.006 * self.burst) * specs.recoil_scale;
-            let drift =
-                (0.001 + 0.002 * self.burst) * specs.recoil_scale * (self.ammo as f32 * 0.73).sin();
+            let scale = specs.recoil_scale * self.stance_recoil();
+            let rise = (0.003 + 0.006 * self.burst) * scale;
+            let drift = (0.001 + 0.002 * self.burst) * scale * (self.ammo as f32 * 0.73).sin();
             self.pitch = (self.pitch + rise).min(1.47);
             self.yaw += drift;
-            self.recoil = (self.recoil + 0.022 * specs.recoil_scale).min(0.085);
-            self.kick += 0.007 * specs.recoil_scale * (self.ammo as f32 * 2.4).sin();
+            self.recoil = (self.recoil + 0.022 * scale).min(0.085);
+            self.kick += 0.007 * scale * (self.ammo as f32 * 2.4).sin();
             self.burst = (self.burst + 0.30).min(1.15);
             if specs.bolt_action {
-                self.recoil = (self.recoil + BOLT_KICK).min(0.085);
+                self.recoil = (self.recoil + BOLT_KICK * self.stance_recoil()).min(0.085);
             }
         }
         Some(shot)
@@ -2212,6 +2238,36 @@ mod tests {
             let rot = Quat::from_rotation_arc(Vec3::NEG_Z, (aim - eye).normalize());
             assert_eq!(map.shoot(eye, rot, MUZZLE).hit.unwrap().name, "board");
         }
+    }
+    #[test]
+    fn recoil_is_least_prone_and_most_on_the_run() {
+        let map = Range::layout();
+        let kick = |height: f32, jog: bool, pace: f32| {
+            let mut p = Player {
+                calibration: false,
+                height,
+                jog,
+                speed: Vec3::Z * pace,
+                ..default()
+            };
+            p.tick(&map, true, false, crate::net::DT).unwrap();
+            (p.pitch, p.recoil)
+        };
+        let prone = kick(PRONE_HEIGHT, false, 0.);
+        let kneel = kick(KNEEL_HEIGHT, false, 0.);
+        let stand = kick(STAND_HEIGHT, false, 0.);
+        let run = kick(STAND_HEIGHT, true, 6.);
+        for (lower, higher) in [(prone, kneel), (kneel, stand), (stand, run)] {
+            assert!(
+                lower.0 < higher.0 && lower.1 < higher.1,
+                "{lower:?} {higher:?}"
+            );
+        }
+        assert_eq!(
+            kick(STAND_HEIGHT, false, 3.8),
+            stand,
+            "an ordinary run pace"
+        );
     }
     #[test]
     fn low_step_and_prone_clearance() {

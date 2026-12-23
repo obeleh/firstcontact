@@ -419,8 +419,9 @@ pub struct RecoilMark(Vec2);
 
 fn recoil_radius(p: &Player, height: f32, fov: f32) -> f32 {
     // Project the recoverable angular offset onto the HUD. The dot remains the aim point.
+    // At rest the gap previews how hard the stance lets the next shot kick.
     let angle = p.recoil.hypot(p.kick);
-    9. + 0.5 * height * angle.tan() / (0.5 * fov).tan()
+    3. + 6. * p.stance_recoil() + 0.5 * height * angle.tan() / (0.5 * fov).tan()
 }
 
 pub fn reticle(
@@ -453,6 +454,30 @@ fn recoil_marks_recover_and_follow_zoom() {
         p.tick(&map, false, false, net::DT);
     }
     assert!((r(&p) - resting).abs() < 0.01);
+}
+
+#[test]
+fn the_resting_reticle_tightens_braced_and_widens_on_the_run() {
+    let r = |height: f32, jog: bool, pace: f32| {
+        let p = Player {
+            height,
+            jog,
+            speed: Vec3::Z * pace,
+            ..default()
+        };
+        recoil_radius(&p, 720., 1.05)
+    };
+    let (prone, kneel, stand, run) = (
+        r(0.68, false, 0.),
+        r(1.25, false, 0.),
+        r(1.75, false, 0.),
+        r(1.75, true, 6.),
+    );
+    assert!(
+        prone < kneel && kneel < stand && stand < run,
+        "{prone} {kneel} {stand} {run}"
+    );
+    assert_eq!(r(1.75, true, 0.), stand, "holding sprint without running");
 }
 
 #[derive(Component)]
