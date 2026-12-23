@@ -6819,6 +6819,9 @@ mod tests {
         let (mut agreed, mut disputes) = (0, vec![]);
         let mut rewinds = std::collections::HashMap::new();
         let (mut placed, mut heading) = (false, 1.);
+        // Match the server's 64 Hz clock. Sleeping a full tick after processing
+        // both clients makes the shooter drift beyond the rewind window.
+        let mut next = std::time::Instant::now();
         for tick in 0..1600u64 {
             // Run to the open ground left of the first board, in clear view
             // of the shooter's spawn, then strafe across it.
@@ -6879,7 +6882,8 @@ mod tests {
             for trace in shooter.traces() {
                 rewinds.insert(trace.seq, trace.rewind);
             }
-            std::thread::sleep(Duration::from_secs_f32(DT));
+            next += Duration::from_secs_f32(DT);
+            std::thread::sleep(next.saturating_duration_since(std::time::Instant::now()));
         }
         // A shot the server could not rewind far enough is the bound at
         // work, not a dispute: under machine load this loop falls behind the
