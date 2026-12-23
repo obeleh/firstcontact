@@ -161,6 +161,7 @@ impl UnitRole {
 pub fn foliage_concealment_height(name: &str) -> f32 {
     match name {
         "fir" | "pine" | "birch" => 4.5,
+        "bush" => 1.85,
         "hedge" => 1.45,
         "shrub" => 1.25,
         "tall_grass" => 0.95,

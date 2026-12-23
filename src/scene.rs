@@ -489,6 +489,7 @@ pub fn scenery(
     map: Res<Range>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut images: ResMut<Assets<Image>>,
     assets: Res<AssetServer>,
     sky_tex: Res<SkyTexture>,
     mut fog: Query<&mut DistanceFog, With<Camera3d>>,
@@ -528,7 +529,15 @@ pub fn scenery(
             Visibility::default(),
         ))
         .with_children(|root| {
-            spawn_map(root, &map, &mut meshes, &mut materials, &assets, &sky_tex.0);
+            spawn_map(
+                root,
+                &map,
+                &mut meshes,
+                &mut materials,
+                &mut images,
+                &assets,
+                &sky_tex.0,
+            );
         });
 }
 
@@ -537,6 +546,7 @@ fn spawn_map(
     map: &Range,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
+    images: &mut Assets<Image>,
     assets: &AssetServer,
     sky_tex: &Handle<Image>,
 ) {
@@ -675,19 +685,51 @@ fn spawn_map(
         (net_mesh, net_mat, pole_mesh, pole_mat)
     });
     let birch_assets = map.1.iter().any(|(n, _)| *n == "birch").then(|| {
-        let trunk_mesh = meshes.add(Cylinder::new(0.11, 5.2));
+        use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+        let bark_img = Image::new(
+            Extent3d {
+                width: 128,
+                height: 128,
+                depth_or_array_layers: 1,
+            },
+            TextureDimension::D2,
+            build_birch_bark_pixels(128),
+            TextureFormat::Rgba8UnormSrgb,
+            default(),
+        );
+        let leaf_img = Image::new(
+            Extent3d {
+                width: 128,
+                height: 128,
+                depth_or_array_layers: 1,
+            },
+            TextureDimension::D2,
+            build_birch_leaf_pixels(128),
+            TextureFormat::Rgba8UnormSrgb,
+            default(),
+        );
+        let (trunk_mesh, canopy_mesh) = build_birch_meshes();
         let trunk_mat = materials.add(StandardMaterial {
-            base_color: color(0xd8d3c6),
-            perceptual_roughness: 0.88,
-            ..default()
-        });
-        let crown_mesh = meshes.add(Sphere::new(1.35).mesh().ico(2).unwrap());
-        let crown_mat = materials.add(StandardMaterial {
-            base_color: color(0x6d7f3e),
+            base_color: Color::WHITE,
+            base_color_texture: Some(images.add(bark_img)),
             perceptual_roughness: 0.90,
             ..default()
         });
-        (trunk_mesh, trunk_mat, crown_mesh, crown_mat)
+        let canopy_mat = materials.add(StandardMaterial {
+            base_color: Color::WHITE,
+            base_color_texture: Some(images.add(leaf_img)),
+            alpha_mode: AlphaMode::Mask(0.28),
+            perceptual_roughness: 0.88,
+            cull_mode: None,
+            double_sided: false,
+            ..default()
+        });
+        (
+            meshes.add(trunk_mesh),
+            trunk_mat,
+            meshes.add(canopy_mesh),
+            canopy_mat,
+        )
     });
     let wheel_mesh = map
         .1
@@ -776,7 +818,7 @@ fn spawn_map(
             continue;
         }
         if *name == "birch" {
-            if let Some((trunk_mesh, trunk_mat, crown_mesh, crown_mat)) = &birch_assets {
+            if let Some((trunk_mesh, trunk_mat, canopy_mesh, canopy_mat)) = &birch_assets {
                 let mut tree = commands.spawn((
                     *pose,
                     Visibility::default(),
@@ -786,19 +828,13 @@ fn spawn_map(
                     b.spawn((
                         Mesh3d(trunk_mesh.clone()),
                         MeshMaterial3d(trunk_mat.clone()),
-                        Transform::from_xyz(0., 2.6, 0.),
+                        Transform::default(),
                     ));
-                    for (ox, oy, oz, s) in [
-                        (0.0, 4.9, 0.0, 1.05),
-                        (0.65, 4.3, 0.35, 0.78),
-                        (-0.6, 4.1, -0.4, 0.82),
-                    ] {
-                        b.spawn((
-                            Mesh3d(crown_mesh.clone()),
-                            MeshMaterial3d(crown_mat.clone()),
-                            Transform::from_xyz(ox, oy, oz).with_scale(Vec3::splat(s)),
-                        ));
-                    }
+                    b.spawn((
+                        Mesh3d(canopy_mesh.clone()),
+                        MeshMaterial3d(canopy_mat.clone()),
+                        Transform::default(),
+                    ));
                 });
             }
             continue;
@@ -829,6 +865,7 @@ fn spawn_map(
             "fir" => (&fir, Vec3::ONE),
             "pine" => (&fir, vec3(1.15, 1.25, 1.15)),
             "shrub" => (&shrub, Vec3::ONE),
+            "bush" => (&hedge, vec3(1.95, 2.05, 1.95)),
             "hedge" => (&hedge, vec3(1.55, 1.15, 0.95)),
             "fern" => (&fern, Vec3::ONE),
             "ground_cover" => (&ground_cover, vec3(1.35, 0.45, 1.35)),
@@ -844,6 +881,7 @@ fn spawn_map(
             "fir" => Some(0.006),
             "pine" => Some(0.007),
             "shrub" => Some(0.010),
+            "bush" => Some(0.009),
             "hedge" => Some(0.006),
             "ground_cover" => Some(0.018),
             "fern" => Some(0.032),
@@ -856,7 +894,10 @@ fn spawn_map(
         }
         if map.3 == Level::Range
             && pose.translation.x < 0.
-            && matches!(*name, "grass" | "tall_grass" | "shrub" | "hedge" | "fern" | "ground_cover")
+            && matches!(
+                *name,
+                "grass" | "tall_grass" | "shrub" | "bush" | "hedge" | "fern" | "ground_cover"
+            )
         {
             plant.insert(Concealment::Plants);
         }
@@ -1673,6 +1714,284 @@ fn wall_weathering(p: Vec3) -> [f32; 4] {
         shade * (1.09 - 0.16 * patch),
         1.,
     ]
+}
+
+/// Procedural `128x128` RGBA8 silver-birch bark texture with papery ivory grain,
+/// horizontal charcoal lenticel streaks, and dark fissured root bark at the base.
+fn build_birch_bark_pixels(size: u32) -> Vec<u8> {
+    let mut data = vec![0u8; (size * size * 4) as usize];
+    let hash = |x: u32, y: u32, salt: u32| -> f32 {
+        let mut h = x
+            .wrapping_mul(374_761_393)
+            .wrapping_add(y.wrapping_mul(668_265_263))
+            .wrapping_add(salt.wrapping_mul(1_274_126_177));
+        h = (h ^ (h >> 13)).wrapping_mul(1_274_126_177);
+        ((h ^ (h >> 16)) & 0xff) as f32 / 255.0
+    };
+    for py in 0..size {
+        let v = py as f32 / size as f32; // 0 = crown, 1 = root base
+        let band_row = py / 3;
+        let row_seed = hash(band_row, 7, 1);
+        for px in 0..size {
+            let u = px as f32 / size as f32;
+            let grain = hash(px, py, 2) * 0.08 - 0.04;
+            let mut rgb = Vec3::new(0.84, 0.81, 0.75) + Vec3::splat(grain);
+
+            // Horizontal dark lenticel dashes characteristic of silver birch bark.
+            if row_seed > 0.56 {
+                let seg_start = hash(band_row, 11, 3);
+                let seg_len = 0.08 + 0.22 * hash(band_row, 19, 4);
+                let d = (u - seg_start).rem_euclid(1.0);
+                if d < seg_len && (py % 3) != 2 {
+                    let edge = ((d / seg_len) * std::f32::consts::PI).sin();
+                    let dark = (0.55 + 0.35 * edge).clamp(0.0, 0.9);
+                    rgb = rgb.lerp(Vec3::new(0.17, 0.15, 0.13), dark);
+                }
+            }
+
+            // Dark fissured bark near the lower base (bottom 18% of trunk).
+            if v > 0.80 {
+                let t = ((v - 0.80) / 0.20).clamp(0.0, 1.0);
+                let fissure = (u * 26.0 + hash(px / 2, py / 4, 5) * 2.0).sin() * 0.5 + 0.5;
+                let blend = (t * (0.65 + 0.35 * fissure)).clamp(0.0, 0.95);
+                rgb = rgb.lerp(Vec3::new(0.16, 0.14, 0.12), blend);
+            }
+
+            let idx = ((py * size + px) * 4) as usize;
+            data[idx] = (rgb.x.clamp(0.0, 1.0) * 255.0).round() as u8;
+            data[idx + 1] = (rgb.y.clamp(0.0, 1.0) * 255.0).round() as u8;
+            data[idx + 2] = (rgb.z.clamp(0.0, 1.0) * 255.0).round() as u8;
+            data[idx + 3] = 255;
+        }
+    }
+    data
+}
+
+/// Procedural `128x128` RGBA8 alpha-masked deciduous birch-leaf sprig texture:
+/// slender brown twig + 18 individual pointed diamond-ovate birch leaves.
+fn build_birch_leaf_pixels(size: u32) -> Vec<u8> {
+    let mut data = vec![0u8; (size * size * 4) as usize];
+    // Leaf cluster definitions: (cx, cy, angle_rad, length, width, shade_idx)
+    let leaves: &[(f32, f32, f32, f32, f32, u8)] = &[
+        // Main stem pairs (bottom to top, y=0.88 -> 0.14)
+        (0.36, 0.78, -0.78, 0.21, 0.11, 0),
+        (0.64, 0.76, 0.72, 0.21, 0.11, 1),
+        (0.28, 0.64, -0.95, 0.23, 0.12, 2),
+        (0.72, 0.62, 0.88, 0.23, 0.12, 0),
+        (0.38, 0.56, -0.42, 0.20, 0.10, 3),
+        (0.62, 0.54, 0.45, 0.20, 0.10, 1),
+        (0.24, 0.46, -1.05, 0.22, 0.11, 1),
+        (0.76, 0.45, 1.02, 0.22, 0.11, 2),
+        (0.38, 0.38, -0.58, 0.21, 0.11, 0),
+        (0.63, 0.37, 0.55, 0.21, 0.11, 3),
+        (0.29, 0.28, -0.82, 0.19, 0.10, 2),
+        (0.71, 0.28, 0.80, 0.19, 0.10, 1),
+        (0.43, 0.22, -0.35, 0.18, 0.095, 3),
+        (0.58, 0.22, 0.32, 0.18, 0.095, 0),
+        (0.50, 0.13, 0.04, 0.19, 0.095, 3),
+        // Secondary side-shoot leaves for natural irregular silhouette
+        (0.18, 0.56, -1.35, 0.17, 0.09, 0),
+        (0.82, 0.54, 1.32, 0.17, 0.09, 2),
+        (0.50, 0.45, -0.15, 0.18, 0.095, 1),
+    ];
+
+    for py in 0..size {
+        let v = (py as f32 + 0.5) / size as f32;
+        for px in 0..size {
+            let u = (px as f32 + 0.5) / size as f32;
+            let mut rgb = Vec3::ZERO;
+            let mut alpha = 0.0f32;
+
+            // Central slender woody twig from (0.50, 0.96) up to (0.50, 0.18).
+            let stem_x = 0.50 + 0.02 * ((v - 0.5) * 6.0).sin();
+            if (0.18..=0.96).contains(&v) && (u - stem_x).abs() < 0.014 {
+                rgb = Vec3::new(0.28, 0.22, 0.15);
+                alpha = 1.0;
+            }
+
+            for &(cx, cy, ang, len, wid, shade) in leaves {
+                let dx = u - cx;
+                let dy = -(v - cy); // +y = toward leaf tip
+                let ca = ang.cos();
+                let sa = ang.sin();
+                // Rotate into leaf-local frame (lx = across, ly = along stem->tip)
+                let lx = dx * ca + dy * sa;
+                let ly = -dx * sa + dy * ca;
+                let t = (ly / len) + 0.5; // 0 = base, 1 = tip
+                if (0.0..=1.0).contains(&t) {
+                    // Birch ovate-diamond profile (widest around t = 0.35, sharp tip at t = 1)
+                    let base_w = if t < 0.35 {
+                        (t / 0.35).sqrt()
+                    } else {
+                        ((1.0 - t) / 0.65).powf(0.85)
+                    };
+                    let serration = 1.0 + 0.07 * (t * 28.0).sin();
+                    let half_w = wid * 0.5 * base_w * serration;
+                    let dist_x = lx.abs();
+                    if dist_x <= half_w {
+                        let base_col = match shade {
+                            0 => Vec3::new(0.27, 0.37, 0.14),
+                            1 => Vec3::new(0.34, 0.44, 0.18),
+                            2 => Vec3::new(0.22, 0.31, 0.12),
+                            _ => Vec3::new(0.41, 0.50, 0.21),
+                        };
+                        // Subtle midrib vein + tip highlight
+                        let vein = (1.0 - (dist_x / (wid * 0.08)).clamp(0.0, 1.0)) * 0.08;
+                        let tip_lit = t * 0.06;
+                        rgb = base_col + Vec3::new(vein + tip_lit, vein + tip_lit * 1.1, vein * 0.5);
+                        alpha = 1.0;
+                    }
+                }
+            }
+
+            let idx = ((py * size + px) * 4) as usize;
+            data[idx] = (rgb.x.clamp(0.0, 1.0) * 255.0).round() as u8;
+            data[idx + 1] = (rgb.y.clamp(0.0, 1.0) * 255.0).round() as u8;
+            data[idx + 2] = (rgb.z.clamp(0.0, 1.0) * 255.0).round() as u8;
+            data[idx + 3] = (alpha * 255.0).round() as u8;
+        }
+    }
+    data
+}
+
+/// Build a realistic tapered silver-birch trunk + branching boughs mesh and an
+/// airy alpha-masked deciduous leaf-card canopy mesh (zero sphere primitives).
+fn build_birch_meshes() -> (Mesh, Mesh) {
+    use bevy::asset::RenderAssetUsages;
+    use bevy::mesh::{Indices, PrimitiveTopology};
+
+    let mut t_pos: Vec<[f32; 3]> = Vec::new();
+    let mut t_nrm: Vec<[f32; 3]> = Vec::new();
+    let mut t_uv: Vec<[f32; 2]> = Vec::new();
+    let mut t_idx: Vec<u32> = Vec::new();
+
+    let mut push_tube = |pts: &[(Vec3, f32)], sides: usize, v_scale: f32| {
+        let base_v = t_pos.len() as u32;
+        for (ri, &(center, radius)) in pts.iter().enumerate() {
+            let tangent = if ri + 1 < pts.len() {
+                (pts[ri + 1].0 - center).normalize_or(Vec3::Y)
+            } else {
+                (center - pts[ri - 1].0).normalize_or(Vec3::Y)
+            };
+            let ref_up = if tangent.y.abs() > 0.92 {
+                Vec3::X
+            } else {
+                Vec3::Y
+            };
+            let right = tangent.cross(ref_up).normalize_or(Vec3::X);
+            let fwd = right.cross(tangent).normalize_or(Vec3::Z);
+            let v = (1.0 - ri as f32 / (pts.len() - 1).max(1) as f32) * v_scale;
+            for si in 0..=sides {
+                let u = si as f32 / sides as f32;
+                let ang = u * std::f32::consts::TAU;
+                let dir = (right * ang.cos() + fwd * ang.sin()).normalize_or(Vec3::X);
+                t_pos.push((center + dir * radius).to_array());
+                t_nrm.push(dir.to_array());
+                t_uv.push([u, v]);
+            }
+        }
+        let ring = (sides + 1) as u32;
+        for ri in 0..(pts.len() - 1) as u32 {
+            for si in 0..sides as u32 {
+                let a = base_v + ri * ring + si;
+                let b = a + 1;
+                let c = a + ring;
+                let d = c + 1;
+                t_idx.extend_from_slice(&[a, c, b, b, c, d]);
+            }
+        }
+    };
+
+    // Gently curved, tapered 6.6 m silver-birch main trunk.
+    let trunk_pts = [
+        (vec3(0.00, 0.0, 0.00), 0.145),
+        (vec3(0.02, 1.3, -0.01), 0.125),
+        (vec3(0.05, 2.7, 0.02), 0.105),
+        (vec3(0.02, 4.1, 0.05), 0.078),
+        (vec3(-0.02, 5.4, 0.02), 0.050),
+        (vec3(0.00, 6.6, 0.00), 0.022),
+    ];
+    push_tube(&trunk_pts, 8, 1.0);
+
+    // 8 ascending primary boughs radiating around the upper trunk.
+    let mut leaf_anchors: Vec<(Vec3, Vec3)> = Vec::new();
+    for bi in 0..8usize {
+        let frac = bi as f32 / 7.0;
+        let y0 = 2.65 + frac * 2.85;
+        let ang = bi as f32 * 2.39996 + 0.35; // golden angle
+        let out = vec3(ang.cos(), 0.0, ang.sin());
+        let reach = (1.85 - 0.85 * frac) * (0.88 + 0.24 * ((bi as f32 * 1.9).sin() * 0.5 + 0.5));
+        let rise = 1.10 + 0.45 * frac;
+        let p0 = vec3(0.0, y0, 0.0);
+        let p1 = p0 + out * (reach * 0.52) + Vec3::Y * (rise * 0.58);
+        let p2 = p0 + out * reach + Vec3::Y * rise;
+        let r0 = 0.048 * (1.0 - 0.45 * frac);
+        push_tube(&[(p0, r0), (p1, r0 * 0.62), (p2, r0 * 0.25)], 5, 0.65);
+
+        // Place leaf-card anchors along mid & outer bough and two side sub-twigs.
+        for s in [0.42f32, 0.65, 0.84, 1.0] {
+            let pt = p0.lerp(p1, (s * 1.4).min(1.0)).lerp(p2, ((s - 0.3) / 0.7).clamp(0.0, 1.0));
+            leaf_anchors.push((pt, out));
+            let side = vec3(-out.z, 0.0, out.x);
+            leaf_anchors.push((pt + side * (0.38 * (1.1 - 0.4 * frac)) + Vec3::Y * 0.14, (out + side * 0.5).normalize()));
+            leaf_anchors.push((pt - side * (0.38 * (1.1 - 0.4 * frac)) - Vec3::Y * 0.10, (out - side * 0.5).normalize()));
+        }
+    }
+    // Crown leader clusters at the top of the birch.
+    for ci in 0..10usize {
+        let ang = ci as f32 * 2.39996;
+        let r = 0.25 + 0.45 * ((ci as f32 * 1.3).sin() * 0.5 + 0.5);
+        let y = 5.6 + (ci as f32 / 9.0) * 1.45;
+        let out = vec3(ang.cos(), 0.2, ang.sin()).normalize();
+        leaf_anchors.push((vec3(out.x * r, y, out.z * r), out));
+    }
+
+    // Build crossed alpha-masked leaf-sprig cards at every anchor.
+    let mut c_pos: Vec<[f32; 3]> = Vec::new();
+    let mut c_nrm: Vec<[f32; 3]> = Vec::new();
+    let mut c_uv: Vec<[f32; 2]> = Vec::new();
+    let mut c_idx: Vec<u32> = Vec::new();
+
+    for (ai, &(anchor, out)) in leaf_anchors.iter().enumerate() {
+        let seed = ai as f32 * 1.61803;
+        let size = 0.62 + 0.26 * ((seed * 3.1).sin() * 0.5 + 0.5);
+        let half_w = size * 0.44;
+        let yaw_j = (seed * 2.7).sin() * 0.7;
+        let rot_y = Quat::from_rotation_y(yaw_j);
+        let fwd = (rot_y * vec3(out.x, -0.18 + 0.35 * (seed * 1.9).cos(), out.z)).normalize_or(Vec3::X);
+        let right0 = Vec3::Y.cross(fwd).normalize_or(Vec3::X);
+        let up0 = fwd.cross(right0).normalize_or(Vec3::Y);
+        let n = vec3(out.x * 0.35, 0.90, out.z * 0.35).normalize();
+
+        for (ci, tilt) in [0.45f32, -0.45f32].into_iter().enumerate() {
+            let side = (right0 * tilt.cos() + up0 * tilt.sin()).normalize();
+            let stem = anchor - fwd * (size * 0.22);
+            let tip = anchor + fwd * (size * 0.78);
+            let base = c_pos.len() as u32;
+            c_pos.push((stem - side * half_w).to_array());
+            c_pos.push((stem + side * half_w).to_array());
+            c_pos.push((tip + side * half_w).to_array());
+            c_pos.push((tip - side * half_w).to_array());
+            c_nrm.extend_from_slice(&[n.to_array(); 4]);
+            let (u0, u1) = if ci == 0 { (0.0, 1.0) } else { (1.0, 0.0) };
+            c_uv.extend_from_slice(&[[u0, 1.0], [u1, 1.0], [u1, 0.0], [u0, 0.0]]);
+            c_idx.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+        }
+    }
+
+    let mut trunk = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
+    trunk.insert_attribute(Mesh::ATTRIBUTE_POSITION, t_pos);
+    trunk.insert_attribute(Mesh::ATTRIBUTE_NORMAL, t_nrm);
+    trunk.insert_attribute(Mesh::ATTRIBUTE_UV_0, t_uv);
+    trunk.insert_indices(Indices::U32(t_idx));
+
+    let mut canopy = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
+    canopy.insert_attribute(Mesh::ATTRIBUTE_POSITION, c_pos);
+    canopy.insert_attribute(Mesh::ATTRIBUTE_NORMAL, c_nrm);
+    canopy.insert_attribute(Mesh::ATTRIBUTE_UV_0, c_uv);
+    canopy.insert_indices(Indices::U32(c_idx));
+
+    (trunk, canopy)
 }
 
 /// Sagged 4.4 m x 4.4 m woodland camouflage net canopy with per-vertex

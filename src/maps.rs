@@ -536,6 +536,7 @@ fn intern_scenery(name: &str) -> Option<&'static str> {
         "pine" => "pine",
         "birch" => "birch",
         "shrub" => "shrub",
+        "bush" => "bush",
         "hedge" => "hedge",
         "grass" => "grass",
         "tall_grass" => "tall_grass",
@@ -1360,6 +1361,7 @@ mod tests {
         map.scenery = [
             ("pine", [-6., 0., -4.]),
             ("birch", [-2., 0., -4.]),
+            ("bush", [0., 0., -4.]),
             ("hedge", [2., 0., -4.]),
             ("tall_grass", [5., 0., -4.]),
             ("fern", [8., 0., -4.]),
@@ -1378,6 +1380,7 @@ mod tests {
         assert_eq!(world.0.iter().filter(|s| s.name == "trunk").count(), 2);
         // Concealment heights cover standing/crouched/prone tiers cleanly.
         assert!(crate::sim::foliage_concealment_height("pine") > 3.0);
+        assert!(crate::sim::foliage_concealment_height("bush") >= 1.75);
         assert!(crate::sim::foliage_concealment_height("hedge") >= 1.25);
         assert!(crate::sim::foliage_concealment_height("tall_grass") >= 0.68);
         assert!(crate::sim::foliage_concealment_height("fern") >= 0.68);
