@@ -969,6 +969,7 @@ fn spawn_map(
         adjusted.scale *= scale_mul;
         let mut plant = commands.spawn((SceneRoot(asset.clone()), adjusted));
         let motion = match *name {
+            "fir" if map.3 == Level::Embassy => Some(0.011),
             "fir" => Some(0.006),
             "pine" => Some(0.007),
             "shrub" => Some(0.010),

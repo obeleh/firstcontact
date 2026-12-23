@@ -22,6 +22,7 @@ struct OutdoorCue {
 #[derive(Resource)]
 struct Ambience {
     cues: [Handle<AudioSource>; 3],
+    creak: Handle<AudioSource>,
     room: f32,
     shelter: f32,
     next_sample: f32,
@@ -53,6 +54,7 @@ fn setup(mut commands: Commands, assets: Res<AssetServer>) {
             assets.load("amb-range-bird-b.ogg"),
             assets.load("amb-range-rustle.ogg"),
         ],
+        creak: assets.load("amb-tree-creak.ogg"),
         room: 0.,
         shelter: 0.,
         next_sample: 0.,
@@ -145,7 +147,7 @@ fn update(
         };
         sink.set_volume(Volume::Linear(ambience.levels[i] * master.audible()));
     }
-    if browser.open || map.3 != Level::Range {
+    if browser.open || !matches!(map.3, Level::Range | Level::Embassy) {
         for (_, _, sink) in &mut cues {
             if let Some(mut sink) = sink {
                 sink.set_volume(Volume::SILENT);
@@ -153,15 +155,57 @@ fn update(
         }
         return;
     }
+    let indoor_atten = if map.3 == Level::Embassy {
+        1. - ambience.room * 0.78
+    } else {
+        1.
+    };
     for (_, cue, sink) in &mut cues {
         if let Some(mut sink) = sink {
             sink.set_volume(Volume::Linear(
-                cue_volume(cue.gain, eye.distance(cue.position)) * master.audible(),
+                cue_volume(cue.gain, eye.distance(cue.position)) * indoor_atten * master.audible(),
             ));
         }
     }
     ambience.next_cue -= dt;
     if ambience.next_cue > 0. {
+        return;
+    }
+    if map.3 == Level::Embassy {
+        // Periodic faint wind creak from nearby swaying Embassy trees (#115).
+        ambience.next_cue = 9. + 10. * ambience.random();
+        let Some(clip) = clips.get(&ambience.creak) else {
+            return;
+        };
+        let trees = map
+            .1
+            .iter()
+            .filter(|(name, pose)| {
+                matches!(*name, "fir" | "pine" | "birch")
+                    && (4. ..34.).contains(&eye.distance(pose.translation))
+            })
+            .map(|(_, pose)| pose.translation);
+        let mut chosen = None;
+        for (i, tree) in trees.enumerate() {
+            if ambience.random() * ((i + 1) as f32) < 1. {
+                chosen = Some(tree);
+            }
+        }
+        if let Some(tree) = chosen {
+            let position = tree + Vec3::Y * 4.5;
+            let gain = 0.16;
+            let (voice, emitter) = directional::Voice::new(clip.clone(), position, &player);
+            commands.spawn((
+                AudioPlayer(voices.add(voice)),
+                PlaybackSettings::DESPAWN
+                    .with_speed(0.86 + ambience.random() * 0.24)
+                    .with_volume(Volume::Linear(
+                        cue_volume(gain, eye.distance(position)) * indoor_atten * master.audible(),
+                    )),
+                emitter,
+                OutdoorCue { position, gain },
+            ));
+        }
         return;
     }
     ambience.next_cue = 7. + 13. * ambience.random();
@@ -212,6 +256,19 @@ mod tests {
         assert_eq!(targets(Level::Embassy, outside, false), [0., 0.36, 0.]);
         assert_eq!(targets(Level::Embassy, inside, false), [0., 0., 0.30]);
         assert_eq!(targets(Level::Range, inside, true), [0.; 3]);
+    }
+
+    #[test]
+    fn embassy_trees_have_wind_creak_sources_and_fall_off_with_distance() {
+        let map = Level::Embassy.build();
+        let tree_count = map
+            .1
+            .iter()
+            .filter(|(name, _)| matches!(*name, "fir" | "pine" | "birch"))
+            .count();
+        assert!(tree_count > 0, "Embassy must contain trees for wind sway & creak");
+        assert!(cue_volume(0.16, 10.) > cue_volume(0.16, 30.));
+        assert_eq!(cue_volume(0.16, 50.), 0.);
     }
 
     #[test]
