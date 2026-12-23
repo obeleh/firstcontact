@@ -1346,22 +1346,30 @@ impl Peer {
                     self.enqueue(batch.inputs)?;
                 }
                 transport::Request::Identify(ticket) => {
-                    if self.name.is_some() {
-                        return Err(io::Error::other("already identified"));
-                    }
-                    let (name, admin) = if let Some(raw) = ticket.strip_prefix("name:") {
+                    if let Some(raw) = ticket.strip_prefix("name:") {
+                        if self.name.as_deref() == Some(raw) {
+                            continue;
+                        }
+                        if self.name.is_some() {
+                            return Err(io::Error::other("already identified"));
+                        }
                         if !identity::valid_nickname(raw) {
                             return Err(io::Error::other("invalid nickname"));
                         }
-                        (raw.to_owned(), false)
+                        let name = raw.to_owned();
+                        self.wire.send(&transport::Reply::Identity(name.clone()))?;
+                        self.name = Some(name);
                     } else {
-                        tickets
+                        if self.name.is_some() {
+                            return Err(io::Error::other("already identified"));
+                        }
+                        let (name, admin) = tickets
                             .redeem(&ticket)
-                            .ok_or_else(|| io::Error::other("expired join, retry from lobby"))?
-                    };
-                    self.wire.send(&transport::Reply::Identity(name.clone()))?;
-                    self.name = Some(name);
-                    self.admin |= admin;
+                            .ok_or_else(|| io::Error::other("expired join, retry from lobby"))?;
+                        self.wire.send(&transport::Reply::Identity(name.clone()))?;
+                        self.name = Some(name);
+                        self.admin |= admin;
+                    }
                 }
                 transport::Request::Chat(text) if text.trim_start().starts_with('/') => {
                     if self.throttle.accept(&text, Instant::now()) {
@@ -1917,6 +1925,12 @@ pub(crate) fn serve_with_art(
         return Err(io::Error::other("multiplayer map exceeds 2 MiB"));
     }
     let mut joining = Vec::<map_join::Joining>::new();
+    // Preserve player nickname, admin session, and team assignment across
+    // seamless `/map <slug>` transitions for up to 45 seconds (#130).
+    let mut rejoin_grants: std::collections::HashMap<
+        std::net::IpAddr,
+        Vec<(Option<String>, bool, Option<Team>, Instant)>,
+    > = default();
     let mut waiting = None;
     let mut trace = net_trace::Server::open(level);
     let mut next = Instant::now();
@@ -2402,10 +2416,19 @@ pub(crate) fn serve_with_art(
                             let skill = b.brain.skill();
                             *b = Computer::new(level, i, skill, tick);
                         }
+                        let grant_until = Instant::now() + Duration::from_secs(45);
                         let note = transport::Reply::Notice(format!(
-                            "Admin switched map to {current_slug}. Press Enter to rejoin on {current_slug}."
+                            "Switching map to {current_slug}..."
                         ));
                         for p in &mut peers {
+                            if let Ok(addr) = p.wire.socket.peer_addr() {
+                                rejoin_grants.entry(addr.ip()).or_default().push((
+                                    p.name.clone(),
+                                    p.admin,
+                                    p.team,
+                                    grant_until,
+                                ));
+                            }
                             let _ = p.wire.send(&note);
                         }
                         peers.clear();
@@ -2878,16 +2901,36 @@ pub(crate) fn serve_with_art(
             }
             let pending = joining.swap_remove(i);
             let slot = pending.slot;
-            let wire = pending.wire;
-            let admin = local_admins && wire.socket.peer_addr().is_ok_and(|a| a.ip().is_loopback());
+            let mut wire = pending.wire;
+            let peer_ip = wire.socket.peer_addr().ok().map(|a| a.ip());
+            let mut admin = local_admins && peer_ip.is_some_and(|ip| ip.is_loopback());
+            let mut restored_name = None;
+            let mut restored_team = None;
+            if let Some(ip) = peer_ip
+                && let Some(list) = rejoin_grants.get_mut(&ip)
+            {
+                let now_grant = Instant::now();
+                list.retain(|(_, _, _, exp)| *exp > now_grant);
+                if !list.is_empty() {
+                    let (g_name, g_admin, g_team, _) = list.remove(0);
+                    restored_name = g_name;
+                    admin |= g_admin;
+                    restored_team = g_team;
+                }
+            }
+            if let Some(ref name) = restored_name {
+                let _ = wire.send(&transport::Reply::Identity(name.clone()));
+            }
             id += 1;
             let mut player = level.spawn(slot);
             let team = game.as_ref().map(|_| {
-                let members = peers
-                    .iter()
-                    .filter_map(|p| p.team.map(|t| (t, true)))
-                    .chain(bots.iter().filter_map(|b| b.team.map(|t| (t, false))));
-                smaller_team(members, true)
+                restored_team.unwrap_or_else(|| {
+                    let members = peers
+                        .iter()
+                        .filter_map(|p| p.team.map(|t| (t, true)))
+                        .chain(bots.iter().filter_map(|b| b.team.map(|t| (t, false))));
+                    smaller_team(members, true)
+                })
             });
             if team.is_some() {
                 let occupied = alive_feet(&peers, &bots);
@@ -2902,7 +2945,7 @@ pub(crate) fn serve_with_art(
             let yaw = player.yaw;
             peers.push(Peer {
                 stats: None,
-                name: None,
+                name: restored_name,
                 admin,
                 told_admin: false,
                 failed_logins: 0,
@@ -3124,15 +3167,25 @@ mod prediction {
         pub fn retrying(&self) -> bool {
             self.retry.is_some()
         }
+        pub fn map_switching(&self) -> Option<&str> {
+            self.channel.map_switching.as_deref()
+        }
         pub fn reconnect(&mut self, requested: bool) {
+            let auto_switch = self.channel.map_switching.is_some();
             if self.retry.as_ref().is_some_and(|job| job.is_finished()) {
                 let job = self.retry.take().unwrap();
                 match job.join() {
                     Ok(Ok(new)) => *self = new,
-                    Ok(Err(err)) => self.error = Some(err.to_string()),
-                    Err(_) => self.error = Some("connection failed".into()),
+                    Ok(Err(err)) => {
+                        self.channel.map_switching = None;
+                        self.error = Some(err.to_string());
+                    }
+                    Err(_) => {
+                        self.channel.map_switching = None;
+                        self.error = Some("connection failed".into());
+                    }
                 }
-            } else if requested && self.retry.is_none() && self.error.is_some() {
+            } else if (requested || auto_switch) && self.retry.is_none() && self.error.is_some() {
                 let address = self.address.clone();
                 let ms = self.latency_ms;
                 let saved = self.channel.name.clone().or_else(saved_nickname);
@@ -3764,6 +3817,68 @@ mod tests {
         assert_eq!(target, Level::Range);
         assert_eq!(rev, Level::Range.revision().unwrap());
         assert!(!bytes.is_empty());
+    }
+
+    #[cfg(feature = "client")]
+    #[test]
+    fn seamless_map_switch_transitions_connected_client_preserving_name_and_admin() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            let _ = serve(listener, Level::Embassy, &[], GameMode::Deathmatch);
+        });
+
+        let mut client = Client::with_latency(&addr, 0).expect("connect to Embassy server");
+        let (mut map, mut player) = client.world();
+        assert_eq!(map.3, Level::Embassy);
+        client.identify("name:Sjuul".into()).unwrap();
+
+        // Wait until the server confirms nickname + admin status.
+        for _ in 0..80 {
+            let _ = client.update(Input::default(), &mut player, &mut map);
+            if client.verified_name() == Some("Sjuul") && client.admin() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        assert_eq!(client.verified_name(), Some("Sjuul"));
+        assert!(client.admin());
+
+        // Trigger live map switch to Range.
+        client.say("/map range".into());
+        let mut switched = false;
+        for _ in 0..200 {
+            if client.error.is_some() {
+                // Automatic transition without manual Enter (requested = false)!
+                client.reconnect(false);
+            } else if let Err(e) = client.update(Input::default(), &mut player, &mut map) {
+                client.error = Some(e.to_string());
+                assert_eq!(
+                    client.map_switching(),
+                    Some("range"),
+                    "client must detect server map transition notice"
+                );
+                client.reconnect(false);
+            }
+            if client.error.is_none()
+                && !client.retrying()
+                && client.level == Level::Range
+                && client.verified_name() == Some("Sjuul")
+                && client.admin()
+            {
+                switched = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            switched,
+            "client should seamlessly transition to Range keeping nickname & admin (level={:?}, name={:?}, admin={}, err={:?})",
+            client.level,
+            client.verified_name(),
+            client.admin(),
+            client.error
+        );
     }
     #[test]
     fn players_pick_sides_without_stranding_a_team() {

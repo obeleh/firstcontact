@@ -1707,7 +1707,11 @@ fn display(
     if let Some(link) = link {
         hud.0 = hud.0.replace("T reset   ", "");
         if link.retrying() {
-            hud.0 = " Reconnecting... ".into();
+            hud.0 = if let Some(slug) = link.map_switching() {
+                format!(" Switching to {slug}... ")
+            } else {
+                " Reconnecting... ".into()
+            };
         } else if let Some(err) = &link.error {
             hud.0 = format!(" Disconnected ({err})  |  Press Enter to rejoin ");
         } else if p.health.hp == 0 {

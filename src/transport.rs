@@ -155,6 +155,8 @@ pub(super) struct Channel {
     /// Lines ever added to the console, including ones scrolled out.
     pub printed: u64,
     pub admin: bool,
+    /// Set when the server announces an in-place map switch (`"Switching map to <slug>..."`).
+    pub map_switching: Option<String>,
 }
 
 #[cfg(feature = "client")]
@@ -215,12 +217,18 @@ impl Channel {
     pub fn frames(&mut self, wire: &mut Wire) -> io::Result<Vec<Snapshot>> {
         self.tick += 1;
         let mut frames = vec![];
+        let mut tcp_err = None;
         for _ in 0..64 {
-            let Some(reply) = wire.receive::<Reply>(32768)? else {
-                break;
-            };
-            self.incoming
-                .push_back((self.tick + self.down, false, reply));
+            match wire.receive::<Reply>(32768) {
+                Ok(Some(reply)) => self
+                    .incoming
+                    .push_back((self.tick + self.down, false, reply)),
+                Ok(None) => break,
+                Err(e) => {
+                    tcp_err = Some(e);
+                    break;
+                }
+            }
         }
         if let Some(socket) = &self.socket {
             let mut buf = [0; MTU + 1];
@@ -251,6 +259,12 @@ impl Channel {
                 }
                 (_, false, Reply::NamedChat(name, text)) => self.log.push(name, text),
                 (_, false, Reply::Notice(line)) => {
+                    if let Some(rest) = line.strip_prefix("Switching map to ") {
+                        let slug = rest.trim_end_matches('.').trim();
+                        if !slug.is_empty() {
+                            self.map_switching = Some(slug.to_owned());
+                        }
+                    }
                     self.print(&line);
                     self.log.notice(line);
                 }
@@ -295,6 +309,9 @@ impl Channel {
             }
         }
         frames.sort_by_key(|s| s.tick);
+        if let Some(e) = tcp_err {
+            return Err(e);
+        }
         Ok(frames)
     }
     pub fn reliable(&mut self, wire: &mut Wire, request: Request) -> io::Result<()> {
