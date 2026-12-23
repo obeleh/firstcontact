@@ -898,8 +898,15 @@ const MATCH_USAGE: &str = "Use /match start, /match restart or /match end.";
 const TEAM_USAGE: &str = "Use /team gold, /team blue or /team auto.";
 
 /// Pick a side for a player. `humans` counts the players, bots excluded, on
-/// each team. A player may not leave the other team short of humans.
-fn team_choice(text: &str, current: Team, humans: [usize; 2]) -> Result<Team, String> {
+/// each team, and `bots` the bots. A player may not leave the other team short
+/// of humans unless a bot on the chosen team can take the player's old place:
+/// then the second value is true and the caller swaps one bot across.
+fn team_choice(
+    text: &str,
+    current: Team,
+    humans: [usize; 2],
+    bots: [usize; 2],
+) -> Result<(Team, bool), String> {
     let mut words = text.split_whitespace().skip(1);
     let target = match (words.next(), words.next()) {
         (Some("auto"), None) => {
@@ -921,13 +928,16 @@ fn team_choice(text: &str, current: Team, humans: [usize; 2]) -> Result<Team, St
         return Err(format!("You are on {}.", current.name()));
     }
     if humans[target.index()] >= humans[current.index()] {
+        if bots[target.index()] > 0 {
+            return Ok((target, true));
+        }
         return Err(format!(
             "{} would outnumber {}.",
             target.name(),
             current.name()
         ));
     }
-    Ok(target)
+    Ok((target, false))
 }
 
 type Roster<'a> = (u64, Option<&'a str>, bool, bool, Option<u64>, Option<Team>);
@@ -2064,20 +2074,25 @@ fn balance_bots(peers: &[Peer], bots: &mut [Computer], map: &Range, tick: u64) {
         } else {
             return;
         };
-        let occupied = alive_feet(peers, bots);
-        let bot = &mut bots[at];
-        if let Some(feet) = respawn_site(
-            map,
-            bot.player.feet,
-            bot.spawn_feet,
-            &occupied,
-            None,
-            bot.team,
-        ) {
-            bot.place(map.3, tick, feet);
-        }
-        println!("bot {} plays for {:?}", bot.id, bot.team);
+        seat_bot(peers, bots, at, map, tick);
     }
+}
+
+/// Stand a bot that just changed sides up again on its new side.
+fn seat_bot(peers: &[Peer], bots: &mut [Computer], at: usize, map: &Range, tick: u64) {
+    let occupied = alive_feet(peers, bots);
+    let bot = &mut bots[at];
+    if let Some(feet) = respawn_site(
+        map,
+        bot.player.feet,
+        bot.spawn_feet,
+        &occupied,
+        None,
+        bot.team,
+    ) {
+        bot.place(map.3, tick, feet);
+    }
+    println!("bot {} plays for {:?}", bot.id, bot.team);
 }
 
 /// Clear the board and stand everyone up fresh on their own side.
@@ -2567,21 +2582,42 @@ pub fn serve_with_art(
                 for team in peers.iter().filter_map(|p| p.team) {
                     humans[team.index()] += 1;
                 }
+                let mut seated = [0; 2];
+                for team in bots.iter().filter_map(|b| b.team) {
+                    seated[team.index()] += 1;
+                }
                 let live = game.as_ref().is_some_and(|g| g.phase == Phase::Live);
-                let peer = peers.iter_mut().find(|p| p.id == sender);
-                match peer.as_ref().and_then(|p| p.team) {
+                let current = peers.iter().find(|p| p.id == sender).and_then(|p| p.team);
+                match current {
                     None => Err("Teams are off on this server.".into()),
-                    Some(current) => team_choice(&text, current, humans).map(|team| {
-                        let peer = peer.unwrap();
-                        peer.team = Some(team);
-                        if live && peer.player.health.hp > 0 {
-                            // Switching sides mid-match costs a life.
-                            peer.player.health.hp = 0;
-                            peer.killer = None;
-                            chosen.push((peer.id, Cause::TeamSwitch));
-                        }
-                        format!("joined {}", team.name())
-                    }),
+                    Some(current) => {
+                        team_choice(&text, current, humans, seated).map(|(team, swap)| {
+                            // A bot on the full side takes the player's old
+                            // place, so both teams keep their size. Commands
+                            // run one at a time, so no bot moves twice.
+                            let bot = swap
+                                .then(|| bots.iter().rposition(|b| b.team == Some(team)))
+                                .flatten();
+                            if let Some(at) = bot {
+                                bots[at].team = Some(current);
+                                seat_bot(&peers, &mut bots, at, &map, tick);
+                            }
+                            let peer = peers.iter_mut().find(|p| p.id == sender).unwrap();
+                            peer.team = Some(team);
+                            if live && peer.player.health.hp > 0 {
+                                // Switching sides mid-match costs a life.
+                                peer.player.health.hp = 0;
+                                peer.killer = None;
+                                chosen.push((peer.id, Cause::TeamSwitch));
+                            }
+                            match bot {
+                                Some(_) => {
+                                    format!("joined {}, swapping places with a bot", team.name())
+                                }
+                                None => format!("joined {}", team.name()),
+                            }
+                        })
+                    }
                 }
             } else if text.split_whitespace().next() == Some("/role") {
                 let mut words = text.split_whitespace().skip(1);
@@ -4589,18 +4625,26 @@ mod tests {
             Team::Gold
         );
         assert_eq!(
-            team_choice("/team blue", Team::Gold, [1, 0]),
-            Ok(Team::Blue)
+            team_choice("/team blue", Team::Gold, [1, 0], [0, 0]),
+            Ok((Team::Blue, false))
         );
-        assert!(team_choice("/team blue", Team::Gold, [1, 1]).is_err());
-        assert!(team_choice("/team gold", Team::Gold, [1, 0]).is_err());
+        assert!(team_choice("/team blue", Team::Gold, [1, 1], [0, 0]).is_err());
+        assert!(team_choice("/team gold", Team::Gold, [1, 0], [0, 0]).is_err());
         assert_eq!(Team::parse("red"), Team::parse("gold"));
-        assert!(team_choice("/team green", Team::Gold, [3, 0]).is_err());
+        assert!(team_choice("/team green", Team::Gold, [3, 0], [0, 0]).is_err());
         assert_eq!(
-            team_choice("/team auto", Team::Gold, [3, 1]),
-            Ok(Team::Blue)
+            team_choice("/team auto", Team::Gold, [3, 1], [0, 0]),
+            Ok((Team::Blue, false))
         );
-        assert!(team_choice("/team auto", Team::Gold, [1, 1]).is_err());
+        assert!(team_choice("/team auto", Team::Gold, [1, 1], [0, 0]).is_err());
+        // A full side with a bot on it swaps that bot across; a full side of
+        // humans still refuses, and a bot on your own side does not help.
+        assert_eq!(
+            team_choice("/team blue", Team::Gold, [1, 1], [0, 2]),
+            Ok((Team::Blue, true))
+        );
+        assert!(team_choice("/team blue", Team::Gold, [1, 1], [2, 0]).is_err());
+        assert!(team_choice("/team blue", Team::Gold, [1, 3], [0, 0]).is_err());
     }
     fn unteamed(feet: &[Vec3]) -> Vec<Occupant> {
         feet.iter().map(|&p| (p, None)).collect()
@@ -5612,6 +5656,89 @@ mod tests {
                 .lines(true)
                 .any(|l| l.text.contains("joined GOLD")),
         );
+    }
+
+    #[cfg(feature = "client")]
+    #[test]
+    fn a_player_swaps_places_with_a_bot_to_join_a_full_team() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            let _ = serve(listener, Level::Range, &[2, 2], GameMode::Team);
+        });
+        let mut a = Client::with_latency(&addr, 0).unwrap();
+        let (mut map_a, mut player_a) = a.world();
+        let mut b = Client::with_latency(&addr, 0).unwrap();
+        let (mut map_b, mut player_b) = b.world();
+        let bots = [u64::MAX, u64::MAX - 1];
+        let other = |t: Team| {
+            if t == Team::Gold {
+                Team::Blue
+            } else {
+                Team::Gold
+            }
+        };
+        let mut sizes = vec![];
+        let (mut step, mut at, mut start, mut first_swap) = (0, 0, None, None);
+        for tick in 0..640 {
+            a.update(default(), &mut player_a, &mut map_a).unwrap();
+            b.update(default(), &mut player_b, &mut map_b).unwrap();
+            // The server hands out ids after the handshake.
+            let ids = [a.id, b.id];
+            let known = ids.into_iter().chain(bots).all(|id| a.team(id).is_some());
+            match step {
+                // Each human starts on a side of their own, next to a bot.
+                0 if known => {
+                    let (ta, tb) = (a.team(a.id).unwrap(), a.team(b.id));
+                    assert_ne!(Some(ta), tb);
+                    start = Some(ta);
+                    a.say(format!("/team {}", other(ta).name()));
+                }
+                // A swapped with a bot, so B now goes over to A's old side
+                // and the bots rebalance as usual.
+                1 if tick >= at + 96 => {
+                    first_swap = Some(bots.map(|id| a.team(id)));
+                    b.say(format!("/team {}", start.unwrap().name()));
+                }
+                // The other way round: A follows B back with another swap.
+                2 if tick >= at + 96 => a.say(format!("/team {}", start.unwrap().name())),
+                _ => {
+                    // B's plain switch may show uneven sides until the bots
+                    // rebalance; the swaps must never.
+                    if known && step != 2 {
+                        let mut size = [0; 2];
+                        for id in ids.into_iter().chain(bots) {
+                            size[a.team(id).unwrap().index()] += 1;
+                        }
+                        sizes.push(size);
+                    }
+                    std::thread::sleep(Duration::from_secs_f32(DT));
+                    continue;
+                }
+            }
+            (step, at) = (step + 1, tick);
+            std::thread::sleep(Duration::from_secs_f32(DT));
+        }
+        assert_eq!(step, 3, "the clients never learned the teams");
+        let start = start.unwrap();
+        let first_swap = first_swap.unwrap();
+        assert_eq!(
+            first_swap.iter().filter(|&&t| t == Some(start)).count(),
+            2,
+            "the bot from A's new side took A's old place: {first_swap:?}"
+        );
+        assert_eq!([a.team(a.id), a.team(b.id)], [Some(start); 2]);
+        assert!(
+            sizes.iter().all(|&s| s == [2, 2]),
+            "both teams stay at two through each swap: {:?}",
+            sizes.iter().find(|&&s| s != [2, 2])
+        );
+        let swaps = a
+            .chat_log()
+            .lines(true)
+            .filter(|l| l.text.contains("swapping places with a bot"))
+            .count();
+        assert_eq!(swaps, 2);
     }
 
     #[cfg(feature = "client")]
