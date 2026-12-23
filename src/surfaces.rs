@@ -369,10 +369,21 @@ mod tests {
         assert!(norm[center + 2] >= 250);
         // Mortar edge has strong horizontal/vertical normal deflection and higher roughness.
         let edge = ((2 * w + 16) * 4) as usize;
-        assert!((norm[edge + 1] as i32 - 128).abs() > 20, "expected mortar edge relief");
-        let mortar_px = ((0 * w + 0) * 4) as usize;
-        assert!(rough[mortar_px + 1] > rough[center + 1], "mortar should be rougher than brick face");
-        assert_eq!(rough[center + 2], 255, "blue channel must preserve metallic factor");
+        assert!(
+            (norm[edge + 1] as i32 - 128).abs() > 20,
+            "expected mortar edge relief"
+        );
+        // The top-left pixel sits in the mortar joint.
+        let mortar_px = 0;
+        assert!(
+            rough[mortar_px + 1] > rough[center + 1],
+            "mortar should be rougher than brick face"
+        );
+        assert_eq!(
+            rough[center + 2],
+            255,
+            "blue channel must preserve metallic factor"
+        );
     }
 
     #[test]

@@ -175,15 +175,23 @@ impl WoundQueue {
     }
 }
 
+/// Amplitude of the seeded lobe phase offsets. Close to, but deliberately not,
+/// PI: every wound decal's shape is derived from this value.
+#[expect(
+    clippy::approx_constant,
+    reason = "a tuning amplitude, not PI; changing it would reshape every wound decal"
+)]
+const LOBE_PHASE: f32 = 3.14;
+
 /// Procedural `64x64` RGBA8 surface wound decal with irregular feathered edges.
 /// `exposed_skin = false` renders a dark torn fabric entry with muted rust/crimson
 /// cloth seepage; `exposed_skin = true` renders a tighter, glossier dermal mark.
 pub fn build_wound_decal_pixels(size: u32, seed: u32, exposed_skin: bool) -> Vec<u8> {
     let mut data = vec![0u8; (size * size * 4) as usize];
     let half = size as f32 * 0.5;
-    let s1 = (seed as f32 * 1.73 + 0.4).sin() * 3.14;
-    let s2 = (seed as f32 * 2.91 + 1.2).cos() * 3.14;
-    let s3 = (seed as f32 * 4.17 + 2.1).sin() * 3.14;
+    let s1 = (seed as f32 * 1.73 + 0.4).sin() * LOBE_PHASE;
+    let s2 = (seed as f32 * 2.91 + 1.2).cos() * LOBE_PHASE;
+    let s3 = (seed as f32 * 4.17 + 2.1).sin() * LOBE_PHASE;
 
     for py in 0..size {
         for px in 0..size {
