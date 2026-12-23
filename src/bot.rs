@@ -28,6 +28,8 @@ pub struct Bot {
     rng: u64,
     tick: u32,
     memories: Vec<Memory>,
+    /// Detection progress `[0, 1)` for distant/low-profile opponents in LOS (#125).
+    spotting: Vec<(u64, f32)>,
     noise_yaw: f32,
     noise_pitch: f32,
     noise_target_yaw: f32,
@@ -59,6 +61,9 @@ struct Memory {
 struct Params {
     reaction: f32,
     reassess_per_rad: f32,
+    react_per_100m: f32,
+    spot_scale: f32,
+    range_noise_gain: f32,
     hear_delay: f32,
     aim_noise: f32,
     turn_rate: f32,
@@ -74,6 +79,9 @@ fn params_for(skill: u8) -> Params {
         1 => Params {
             reaction: 0.55,
             reassess_per_rad: 0.36,
+            react_per_100m: 0.55,
+            spot_scale: 1.50,
+            range_noise_gain: 1.45,
             hear_delay: 0.22,
             aim_noise: 0.035,
             turn_rate: 1.6,
@@ -86,6 +94,9 @@ fn params_for(skill: u8) -> Params {
         2 => Params {
             reaction: 0.38,
             reassess_per_rad: 0.28,
+            react_per_100m: 0.44,
+            spot_scale: 1.25,
+            range_noise_gain: 1.20,
             hear_delay: 0.17,
             aim_noise: 0.022,
             turn_rate: 2.6,
@@ -98,6 +109,9 @@ fn params_for(skill: u8) -> Params {
         3 => Params {
             reaction: 0.26,
             reassess_per_rad: 0.22,
+            react_per_100m: 0.34,
+            spot_scale: 1.00,
+            range_noise_gain: 0.95,
             hear_delay: 0.12,
             aim_noise: 0.013,
             turn_rate: 3.8,
@@ -110,6 +124,9 @@ fn params_for(skill: u8) -> Params {
         4 => Params {
             reaction: 0.17,
             reassess_per_rad: 0.16,
+            react_per_100m: 0.25,
+            spot_scale: 0.78,
+            range_noise_gain: 0.72,
             hear_delay: 0.08,
             aim_noise: 0.008,
             turn_rate: 5.2,
@@ -122,6 +139,9 @@ fn params_for(skill: u8) -> Params {
         _ => Params {
             reaction: 0.10,
             reassess_per_rad: 0.11,
+            react_per_100m: 0.18,
+            spot_scale: 0.60,
+            range_noise_gain: 0.52,
             hear_delay: 0.05,
             aim_noise: 0.0045,
             turn_rate: 7.0,
@@ -134,11 +154,45 @@ fn params_for(skill: u8) -> Params {
     }
 }
 
-/// Angle-dependent reassessment delay after turning onto a newly noticed target (#124).
-fn reassess_delay(params: &Params, angle_rad: f32) -> f32 {
+/// Angle- and distance-dependent reassessment delay after noticing a target (#124, #125).
+fn reassess_delay(params: &Params, angle_rad: f32, dist: f32) -> f32 {
     let a = angle_rad.abs().min(std::f32::consts::PI);
     let curve = a * (1.0 + 0.25 * (a / std::f32::consts::PI));
-    params.reaction + params.reassess_per_rad * curve
+    params.reaction + params.reassess_per_rad * curve + params.react_per_100m * (dist / 100.0)
+}
+
+/// Seconds required to visually spot an opponent based on distance, stance,
+/// movement, muzzle flash, and centrality in the view cone (#125).
+fn spot_time_secs(params: &Params, dist: f32, view_dot: f32, opp: &Player) -> f32 {
+    // Close standing/moving targets near center of view are spotted immediately.
+    let excess = (dist - 16.0).max(0.0);
+    if excess <= 0.0 && !opp.prone && opp.height >= 1.4 {
+        return 0.0;
+    }
+    let base = 0.04 + (excess / 55.0).powf(1.35) * 0.95;
+    let stance_mul = if opp.prone || opp.height < 1.0 {
+        2.5
+    } else if opp.height < 1.5 {
+        1.55
+    } else {
+        1.0
+    };
+    let motion_mul = if opp.flash > 0.0 {
+        0.40
+    } else if opp.speed.length_squared() > 0.25 {
+        0.65
+    } else {
+        1.0
+    };
+    let periphery_mul = 1.0 + 1.35 * (1.0 - view_dot.clamp(0.42, 1.0));
+    base * stance_mul * motion_mul * periphery_mul * params.spot_scale
+}
+
+/// Superlinear aim-noise multiplier with range, plus gradual penalty past `engage_range` (#125).
+fn range_aim_scale(dist: f32, params: &Params) -> f32 {
+    let base = 1.0 + (dist / 45.0).powf(1.35) * params.range_noise_gain;
+    let over = ((dist - params.engage_range) / 25.0).max(0.0);
+    base + over * 1.5
 }
 
 fn yaw_offset(from_yaw: f32, to_vec: Vec3) -> f32 {
@@ -166,6 +220,7 @@ impl Bot {
             hits: 0,
             tick: 0,
             memories: Vec::new(),
+            spotting: Vec::new(),
             noise_yaw: 0.0,
             noise_pitch: 0.0,
             noise_target_yaw: 0.0,
@@ -232,13 +287,20 @@ impl Bot {
             self.reaction = params.reaction;
         }
         let ads_ready = me.ads > 0.6 || dist < 10.0;
+        // Gradual range limit past `engage_range` instead of a hard cut-off (#125):
+        // fire cone tightens relative to range-scaled noise and long-range shots
+        // become sparser and less accurate.
+        let over_range = (dist - params.engage_range).max(0.0);
+        let range_fire_chance = 1.0 / (1.0 + (over_range / 18.0).powi(2));
+        let in_range_gate = over_range <= 0.0 || (self.signed() * 0.5 + 0.5) < range_fire_chance;
+        let effective_cone = params.fire_cone * (1.0 + (dist / 80.0).min(0.8));
         let want_fire = los
             && self.reaction <= 0.0
             && me.ammo > 0
             && me.reload <= 0.0
-            && dist <= params.engage_range
-            && aim_err < params.fire_cone
-            && ads_ready;
+            && aim_err < effective_cone
+            && ads_ready
+            && in_range_gate;
         let fire = self.burst_tick(want_fire, &params);
 
         let aim = matches!(target.as_ref(), Some(m) if m.visible) && me.reload <= 0.0;
@@ -355,7 +417,7 @@ impl Bot {
             height: me.height,
             last_tick: now,
             visible: false,
-            reassess: reassess_delay(&params, angle),
+            reassess: reassess_delay(&params, angle, distance),
         });
     }
 
@@ -369,23 +431,46 @@ impl Bot {
             m.visible = false;
         }
         let eye = me.eye();
+        let params = params_for(self.skill);
+        let mut seen_this_tick: Vec<u64> = Vec::new();
         for (id, opp) in opponents {
             if opp.health.hp == 0 {
                 self.memories.retain(|m| m.id != *id);
+                self.spotting.retain(|(sid, _)| sid != id);
                 continue;
             }
             let toward = opp.eye() - eye;
-            if forward_vec(me.yaw, me.pitch).dot(toward.normalize_or_zero()) < 0.42
-                || !line_of_sight(map, eye, opp)
-            {
+            let dist = toward.length();
+            let view_dot = forward_vec(me.yaw, me.pitch).dot(toward.normalize_or_zero());
+            if view_dot < 0.42 || !line_of_sight(map, eye, opp) {
                 continue;
             }
+            seen_this_tick.push(*id);
             if let Some(m) = self.memories.iter_mut().find(|m| m.id == *id) {
                 m.feet = opp.feet;
                 m.height = opp.height;
                 m.last_tick = now;
                 m.visible = true;
+                self.spotting.retain(|(sid, _)| sid != id);
             } else {
+                // Distant or low-profile opponents require continuous visual detection time (#125).
+                let spot_secs = spot_time_secs(&params, dist, view_dot, opp);
+                if spot_secs > 0.0 {
+                    let progress = if let Some((_, p)) =
+                        self.spotting.iter_mut().find(|(sid, _)| sid == id)
+                    {
+                        *p += DT / spot_secs;
+                        *p
+                    } else {
+                        let p = DT / spot_secs;
+                        self.spotting.push((*id, p));
+                        p
+                    };
+                    if progress < 1.0 {
+                        continue;
+                    }
+                    self.spotting.retain(|(sid, _)| sid != id);
+                }
                 if self.memories.len() >= MEMORY_CAP {
                     if let Some((i, _)) = self
                         .memories
@@ -397,17 +482,23 @@ impl Bot {
                     }
                 }
                 let angle = yaw_offset(me.yaw, toward);
-                let params = params_for(self.skill);
                 self.memories.push(Memory {
                     id: *id,
                     feet: opp.feet,
                     height: opp.height,
                     last_tick: now,
                     visible: true,
-                    reassess: reassess_delay(&params, angle),
+                    reassess: reassess_delay(&params, angle, dist),
                 });
             }
         }
+        // Decay detection progress for opponents no longer in view/LOS.
+        self.spotting.retain_mut(|(sid, p)| {
+            if !seen_this_tick.contains(sid) {
+                *p -= DT * 0.5;
+            }
+            *p > 0.0
+        });
     }
 
     fn pick_target(&self, me: &Player) -> Option<&Memory> {
@@ -434,8 +525,9 @@ impl Bot {
                 let to = aim_point - me.eye();
                 let dist = to.length();
                 let dir = if dist > 1e-4 { to / dist } else { Vec3::NEG_Z };
-                let yaw = (-dir.x).atan2(-dir.z) + ny;
-                let pitch = dir.y.clamp(-1.0, 1.0).asin() + np;
+                let range_scale = range_aim_scale(dist, params);
+                let yaw = (-dir.x).atan2(-dir.z) + ny * range_scale;
+                let pitch = dir.y.clamp(-1.0, 1.0).asin() + np * range_scale;
                 (yaw, pitch, aim_point, true, dist)
             }
             Some(mem) => {
@@ -945,6 +1037,70 @@ mod tests {
                 "skill 5 should be faster than skill 3 at angle {angle:.2}"
             );
         }
+    }
+
+    #[test]
+    fn distance_and_stance_affect_spotting_reaction_and_accuracy() {
+        let mut map = Range::default();
+        map.block("ground", vec3(0., -0.5, -50.), vec3(200., 1., 200.), 0);
+
+        let measure_spot_and_fire = |dist: f32, prone: bool| -> (usize, usize) {
+            let mut bot = Bot::new(3, 99);
+            let mut me = Player {
+                feet: vec3(0., 0., 0.),
+                yaw: 0.0,
+                ads: 1.0,
+                ..Default::default()
+            };
+            let target = Player {
+                feet: vec3(0., 0., -dist),
+                prone,
+                height: if prone { 0.68 } else { 1.75 },
+                ..Default::default()
+            };
+            let mut spotted_at = None;
+            let mut fired_at = None;
+            for t in 1..=600 {
+                let out = bot.think(&map, &me, &[(1, &target)]);
+                if spotted_at.is_none() && bot.memories.iter().any(|m| m.id == 1 && m.visible) {
+                    spotted_at = Some(t);
+                }
+                if spotted_at.is_some() {
+                    me.yaw = out.yaw;
+                    me.pitch = out.pitch;
+                }
+                if out.fire {
+                    fired_at = Some(t);
+                    break;
+                }
+            }
+            (
+                spotted_at.expect("target should eventually be spotted"),
+                fired_at.expect("bot should eventually fire even past engage_range"),
+            )
+        };
+
+        let (spot_10, fire_10) = measure_spot_and_fire(10.0, false);
+        let (spot_80, fire_80) = measure_spot_and_fire(80.0, false);
+        let (spot_60_stand, _) = measure_spot_and_fire(60.0, false);
+        let (spot_60_prone, _) = measure_spot_and_fire(60.0, true);
+
+        assert!(
+            spot_80 > spot_10,
+            "80 m target must take longer to spot than 10 m: {spot_80} vs {spot_10}"
+        );
+        assert!(
+            fire_80 > fire_10,
+            "80 m target must take longer to fire on than 10 m: {fire_80} vs {fire_10}"
+        );
+        assert!(
+            spot_60_prone > spot_60_stand,
+            "prone target at 60 m must be spotted later than standing: {spot_60_prone} vs {spot_60_stand}"
+        );
+
+        // Aim noise grows superlinearly with distance (and past engage_range).
+        let p = params_for(3);
+        assert!(range_aim_scale(80.0, &p) > range_aim_scale(10.0, &p) * 2.0);
     }
 
     #[test]
