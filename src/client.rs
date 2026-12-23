@@ -49,6 +49,8 @@ mod cache_settings;
 mod match_hud;
 #[path = "match_lobby.rs"]
 mod match_lobby;
+#[path = "meadow.rs"]
+mod meadow;
 #[path = "scene.rs"]
 mod scene;
 #[path = "sky.rs"]
@@ -875,6 +877,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
                 foliage::enhance_foliage,
                 foliage::sway.after(display),
                 scene::tree_lods.after(display),
+                meadow::stream.after(scene::scenery).after(display),
                 scene::shadowless_meshes,
                 scene::shadow_quality,
                 scene::find_flowing_water,

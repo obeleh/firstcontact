@@ -1494,6 +1494,7 @@ fn spawn_map_visuals(
     }
     for model in &visuals.models {
         let (asset, scene) = match model.name {
+            Model::Privet => ("privet.glb", 0),
             Model::Shrub02 => ("shrub_02.glb", 0),
             Model::Shrub03 => ("shrub_03.glb", 0),
             Model::Shrub04 => ("shrub_04.glb", 0),
@@ -1507,7 +1508,9 @@ fn spawn_map_visuals(
             .with_scale(Vec3::from_array(model.scale));
         let strength = match model.name {
             Model::DistantFir => 0.006,
-            Model::Shrub | Model::Shrub02 | Model::Shrub03 | Model::Shrub04 => 0.010,
+            Model::Privet | Model::Shrub | Model::Shrub02 | Model::Shrub03 | Model::Shrub04 => {
+                0.010
+            }
             Model::Fern02 | Model::Grass => 0.045,
         };
         let mut entity = commands.spawn((
