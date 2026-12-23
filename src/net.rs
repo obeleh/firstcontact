@@ -4384,6 +4384,26 @@ mod tests {
     }
     #[cfg(feature = "client")]
     #[test]
+    fn bots_added_at_different_skills_keep_their_own() {
+        let mut bots = vec![Computer::new(Level::Range, 0, 2, 0)];
+        let run = |text: &str, bots: &mut Vec<Computer>| {
+            bot_command(text, bots, |_| false, Level::Range, 9)
+        };
+        assert!(run("/bots add 1", &mut bots).unwrap().ends_with("skill 1)"));
+        assert!(run("/bots add 5", &mut bots).unwrap().ends_with("skill 5)"));
+        assert_eq!(
+            run("/bots add 0", &mut bots).unwrap_err(),
+            "Bot skill must be 1 to 5."
+        );
+        let skills: Vec<_> = bots.iter().map(|b| (b.skill, b.brain.skill())).collect();
+        assert_eq!(
+            skills,
+            [(2, 2), (1, 1), (5, 5)],
+            "the existing bot is unchanged"
+        );
+    }
+
+    #[test]
     fn admins_add_bots_into_free_slots_and_remove_them_by_number() {
         let mut bots = vec![Computer::new(Level::Range, 0, 3, 0)];
         // A human holds slot 2, which belongs to the second bot.

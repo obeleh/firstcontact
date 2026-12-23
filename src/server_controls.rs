@@ -25,6 +25,8 @@ const MAPS: [(&str, &str); 6] = [
 /// Player rows the kick list can show.
 const ROWS: usize = 12;
 const PASSWORD_LIMIT: usize = 64;
+/// Skill of an added bot unless the admin picks another, as with `--bots`.
+const DEFAULT_BOT_SKILL: u8 = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AdminAction {
@@ -32,6 +34,8 @@ pub enum AdminAction {
     MatchRestart,
     MatchEnd,
     AddBot,
+    /// Pick the skill, 1 to 5, the next added bot plays at.
+    Skill(u8),
     RemoveBot,
     /// Open or close the map dropdown.
     Maps,
@@ -58,6 +62,11 @@ impl AdminAction {
             Self::MatchRestart => "Restart Round",
             Self::MatchEnd => "End Match",
             Self::AddBot => "+ Add Bot",
+            Self::Skill(1) => "1",
+            Self::Skill(2) => "2",
+            Self::Skill(3) => "3",
+            Self::Skill(4) => "4",
+            Self::Skill(_) => "5",
             Self::RemoveBot => "- Remove Bot",
             Self::Maps => "Map",
             Self::Pick(slug) => MAPS
@@ -94,6 +103,8 @@ pub(super) struct ServerControls {
     /// Whether the new-password field is showing.
     pub changing: bool,
     pub typed: String,
+    /// Skill picked for the next added bot, if not the default.
+    pub bot_skill: Option<u8>,
     /// The admin grant last seen on this connection, `None` while offline.
     pub granted: Option<bool>,
     /// Console lines printed before the last `/login`, until its answer arrives.
@@ -145,7 +156,12 @@ impl ServerControls {
             AdminAction::MatchStart => "/match start".into(),
             AdminAction::MatchRestart => "/match restart".into(),
             AdminAction::MatchEnd => "/match end".into(),
-            AdminAction::AddBot => "/bots add 3".into(),
+            AdminAction::Skill(skill) => {
+                self.bot_skill = Some(skill.clamp(1, 5));
+                self.feedback = format!("New bots join at skill {}.", self.bot_skill());
+                return None;
+            }
+            AdminAction::AddBot => format!("/bots add {}", self.bot_skill()),
             AdminAction::RemoveBot => "/bots remove".into(),
         };
         self.feedback = format!("Sent {command}");
@@ -194,6 +210,11 @@ impl ServerControls {
         }
     }
 
+    /// Skill the next added bot plays at, 1 (easiest) to 5 (hardest).
+    pub fn bot_skill(&self) -> u8 {
+        self.bot_skill.unwrap_or(DEFAULT_BOT_SKILL)
+    }
+
     fn field(&self, admin: bool) -> Option<Field> {
         match (admin, self.changing) {
             (false, _) => Some(Field::Login),
@@ -221,6 +242,8 @@ pub(super) struct MapLabel;
 pub(super) struct MapList;
 #[derive(Component)]
 pub(super) struct PlayersLabel;
+#[derive(Component)]
+pub(super) struct SkillText;
 #[derive(Component)]
 pub(super) struct PlayerRow(usize);
 #[derive(Component)]
@@ -260,6 +283,8 @@ fn label(text: &str, size: f32, color: Color) -> impl Bundle {
     )
 }
 
+const BUTTON_BACKGROUND: Color = Color::srgba(0.08, 0.11, 0.10, 0.96);
+
 fn btn(action: AdminAction, accent: Color) -> impl Bundle {
     (
         Button,
@@ -269,7 +294,7 @@ fn btn(action: AdminAction, accent: Color) -> impl Bundle {
             border: UiRect::all(px(1.5)),
             ..default()
         },
-        BackgroundColor(Color::srgba(0.08, 0.11, 0.10, 0.96)),
+        BackgroundColor(BUTTON_BACKGROUND),
         BorderColor::all(accent),
         children![label(action.label(), 13., Color::WHITE)],
     )
@@ -364,6 +389,13 @@ pub(super) fn setup(mut commands: Commands) {
                 admin.spawn(row()).with_children(|row| {
                     row.spawn(btn(AdminAction::AddBot, amber));
                     row.spawn(btn(AdminAction::RemoveBot, calm));
+                });
+                admin.spawn(row()).with_children(|row| {
+                    row.spawn(label("BOT SKILL", 12., muted));
+                    for skill in 1..=5 {
+                        row.spawn(btn(AdminAction::Skill(skill), calm));
+                    }
+                    row.spawn((SkillText, label("", 12., muted)));
                 });
                 // Map dropdown (#92, #109)
                 admin.spawn(row()).with_children(|row| {
@@ -476,8 +508,10 @@ pub(super) fn update(
         Query<(&FieldText, &mut Text, &ChildOf)>,
         Query<(&PlayerName, &mut Text)>,
         Single<&mut Text, With<PlayersLabel>>,
+        Single<&mut Text, With<SkillText>>,
     )>,
     interactions: Query<(&Interaction, &ControlBtn), Changed<Interaction>>,
+    mut skill_buttons: Query<(&ControlBtn, &mut BackgroundColor)>,
 ) {
     let online = link
         .as_deref()
@@ -599,6 +633,17 @@ pub(super) fn update(
             Display::None
         };
     }
+    let skill = state.bot_skill();
+    texts.p6().0 = format!("next bot: {skill}  (1 easiest, 5 hardest)");
+    for (ControlBtn(action), mut colour) in &mut skill_buttons {
+        if let AdminAction::Skill(level) = action {
+            colour.0 = if *level == skill {
+                Color::srgba(0.55, 0.42, 0.12, 0.96)
+            } else {
+                BUTTON_BACKGROUND
+            };
+        }
+    }
     texts.p5().0 = if state.roster.is_empty() {
         "PLAYERS: nobody else is connected".into()
     } else {
@@ -682,6 +727,23 @@ mod tests {
         assert_eq!(
             ctrl.trigger(AdminAction::Kick(0)).as_deref(),
             Some("/kick 4")
+        );
+    }
+
+    #[test]
+    fn added_bots_play_at_the_picked_skill() {
+        let mut ctrl = ServerControls::default();
+        assert_eq!(ctrl.bot_skill(), 3, "the --bots default");
+        assert_eq!(ctrl.trigger(AdminAction::Skill(5)), None);
+        assert!(ctrl.feedback.contains("skill 5"), "{}", ctrl.feedback);
+        assert_eq!(
+            ctrl.trigger(AdminAction::AddBot).as_deref(),
+            Some("/bots add 5")
+        );
+        ctrl.trigger(AdminAction::Skill(1));
+        assert_eq!(
+            ctrl.trigger(AdminAction::AddBot).as_deref(),
+            Some("/bots add 1")
         );
     }
 
