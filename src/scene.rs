@@ -1339,55 +1339,6 @@ fn spawn_map(
             sign.insert((Concealment::Markers, Visibility::Hidden));
         }
     }
-    // Render climbable industrial steel ladders (side rails, grab extensions, rungs, brackets) (#113, #114).
-    for ladder in &map.5.ladders {
-        let out = Vec3::new(ladder.normal.x, 0., ladder.normal.y);
-        let right = Vec3::Y.cross(out).normalize_or(Vec3::Z);
-        let yaw = out.x.atan2(out.z);
-        let rot = Quat::from_rotation_y(yaw);
-        let rail_h = ladder.height + 0.85;
-        for side in [-0.26f32, 0.26f32] {
-            let rail_pos = ladder.base + right * side + Vec3::Y * (rail_h * 0.5);
-            commands.spawn(part(
-                &cube,
-                Transform {
-                    translation: rail_pos,
-                    rotation: rot,
-                    scale: vec3(0.045, rail_h, 0.045),
-                },
-                0x30342f,
-            ));
-        }
-        let rung_count = (ladder.height / 0.32).floor() as usize;
-        for r in 1..=rung_count {
-            let y = r as f32 * 0.32;
-            let rung_pos = ladder.base + Vec3::Y * y;
-            commands.spawn(part(
-                &cube,
-                Transform {
-                    translation: rung_pos,
-                    rotation: rot,
-                    scale: vec3(0.52, 0.032, 0.032),
-                },
-                0x464845,
-            ));
-        }
-        for frac in [0.15f32, 0.50, 0.85] {
-            let y = ladder.height * frac;
-            for side in [-0.26f32, 0.26f32] {
-                let bracket_pos = ladder.base - out * 0.16 + right * side + Vec3::Y * y;
-                commands.spawn(part(
-                    &cube,
-                    Transform {
-                        translation: bracket_pos,
-                        rotation: rot,
-                        scale: vec3(0.04, 0.04, 0.32),
-                    },
-                    0x252928,
-                ));
-            }
-        }
-    }
     spawn_map_visuals(commands, meshes, materials, assets, &map.5);
 }
 
@@ -1410,6 +1361,41 @@ fn texture_asset_path(tex: &crate::sim::maps::Texture) -> &'static str {
         Texture::RoofTile => "grey_roof_tiles.jpg",
         Texture::MetalShutter => "painted_metal_shutter.jpg",
     }
+}
+
+/// The boxes that draw a climbable steel ladder: side rails with grab
+/// extensions, rungs and wall brackets (#113, #114), each with its colour.
+/// Every map draws its ladders from these (#193).
+fn ladder_parts(ladder: &crate::sim::maps::Ladder) -> Vec<(Transform, u32)> {
+    let out = Vec3::new(ladder.normal.x, 0., ladder.normal.y);
+    let right = Vec3::Y.cross(out).normalize_or(Vec3::Z);
+    let rot = Quat::from_rotation_y(out.x.atan2(out.z));
+    let part = |translation, scale, rgb| {
+        let pose = Transform {
+            translation,
+            rotation: rot,
+            scale,
+        };
+        (pose, rgb)
+    };
+    let rail_h = ladder.height + 0.85;
+    let mut parts = Vec::new();
+    for side in [-0.26f32, 0.26] {
+        let rail = ladder.base + right * side + Vec3::Y * (rail_h * 0.5);
+        parts.push(part(rail, vec3(0.045, rail_h, 0.045), 0x30342f));
+    }
+    for r in 1..=(ladder.height / 0.32).floor() as usize {
+        let rung = ladder.base + Vec3::Y * (r as f32 * 0.32);
+        parts.push(part(rung, vec3(0.52, 0.032, 0.032), 0x464845));
+    }
+    for frac in [0.15f32, 0.50, 0.85] {
+        for side in [-0.26f32, 0.26] {
+            let bracket =
+                ladder.base - out * 0.16 + right * side + Vec3::Y * (ladder.height * frac);
+            parts.push(part(bracket, vec3(0.04, 0.04, 0.32), 0x252928));
+        }
+    }
+    parts
 }
 
 fn spawn_map_visuals(
@@ -1443,6 +1429,20 @@ fn spawn_map_visuals(
             MeshMaterial3d(mat),
             Transform::default(),
         ));
+    }
+    let mut steel = std::collections::HashMap::new();
+    for ladder in &visuals.ladders {
+        for (pose, rgb) in ladder_parts(ladder) {
+            let mat = steel.entry(rgb).or_insert_with(|| {
+                materials.add(StandardMaterial {
+                    base_color: color(rgb),
+                    metallic: 0.65,
+                    perceptual_roughness: if rgb == 0x464845 { 0.41 } else { 0.78 },
+                    ..default()
+                })
+            });
+            commands.spawn((Mesh3d(cube.clone()), MeshMaterial3d(mat.clone()), pose));
+        }
     }
     let mut palette = Vec::new();
     for prop in &visuals.decorations {
@@ -2410,4 +2410,101 @@ fn shadow_cascades_and_contact_bias_ground_near_boots_and_reduce_distant_popping
     assert!(SHADOW_NORMAL_BIAS < 1.2, "normal bias should stay tight to prevent peter-panning boots");
     assert_eq!(WORLD_MSAA, Msaa::Sample4);
     assert!(TEXTURE_ANISOTROPY >= 8);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_map_draws_its_ladders() {
+        // spawn_map returned before its ladder loop on every map but Range,
+        // so Embassy's ladder could be climbed but was never drawn (#193).
+        let map = Level::Embassy.build();
+        let expected: Vec<Transform> = map
+            .5
+            .ladders
+            .iter()
+            .flat_map(ladder_parts)
+            .map(|(t, _)| t)
+            .collect();
+        assert!(!expected.is_empty());
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Mesh>()
+            .init_asset::<StandardMaterial>()
+            .init_asset::<Image>()
+            .init_asset::<Scene>()
+            .init_asset::<bevy::gltf::Gltf>();
+        let world = app.world_mut();
+        world.resource_scope(|world, mut meshes: Mut<Assets<Mesh>>| {
+            world.resource_scope(|world, mut materials: Mut<Assets<StandardMaterial>>| {
+                world.resource_scope(|world, mut images: Mut<Assets<Image>>| {
+                    let assets = world.resource::<AssetServer>().clone();
+                    let sky = images.add(Image::default());
+                    let mut commands = world.commands();
+                    commands
+                        .spawn(Transform::default())
+                        .with_children(|parent| {
+                            spawn_map(
+                                parent,
+                                &map,
+                                &mut meshes,
+                                &mut materials,
+                                &mut images,
+                                &assets,
+                                &sky,
+                            );
+                        });
+                });
+            });
+        });
+        world.flush();
+        let drawn: Vec<Transform> = world.query::<&Transform>().iter(world).copied().collect();
+        for part in &expected {
+            assert!(drawn.contains(part), "ladder part {part:?} is not drawn");
+        }
+    }
+
+    #[test]
+    fn embassy_ladder_is_drawn_clear_of_the_wall_where_it_is_climbed() {
+        // The Embassy ladder could be climbed but was never drawn (#193).
+        let map = Level::Embassy.build();
+        let [ladder] = map.5.ladders.as_slice() else {
+            panic!("Embassy has one ladder");
+        };
+        let parts = ladder_parts(ladder);
+        let rungs = (ladder.height / 0.32).floor() as usize;
+        assert_eq!(parts.len(), 2 + rungs + 6);
+        let out = Vec3::new(ladder.normal.x, 0., ladder.normal.y);
+        let right = Vec3::Y.cross(out);
+
+        // The rails run from the ground past the top step-off.
+        let rails: Vec<_> = parts.iter().filter(|(_, rgb)| *rgb == 0x30342f).collect();
+        assert_eq!(rails.len(), 2);
+        for (pose, _) in &rails {
+            assert!(pose.translation.y - pose.scale.y * 0.5 <= ladder.base.y + 0.01);
+            assert!(pose.translation.y + pose.scale.y * 0.5 >= ladder.base.y + ladder.height);
+        }
+        // A player is on the ladder exactly between the drawn rails.
+        let climb = ladder.base + out * 0.3 + Vec3::Y * 0.1;
+        assert!(map.active_ladder(climb).is_some());
+        let sides: Vec<f32> = rails
+            .iter()
+            .map(|(pose, _)| (pose.translation - climb).dot(right))
+            .collect();
+        assert!(sides[0] * sides[1] < 0., "rails on both sides: {sides:?}");
+
+        // Rails and rungs stand in front of the facade, not inside it.
+        for (pose, rgb) in &parts {
+            if *rgb == 0x252928 {
+                continue; // Brackets reach back to the wall.
+            }
+            let gap = map
+                .ray(pose.translation, -out, 2.)
+                .map(|hit| hit.point.distance(pose.translation))
+                .expect("the ladder stands against a wall");
+            assert!(gap >= 0.3, "part {pose:?} sits {gap} m from the wall");
+        }
+    }
 }
