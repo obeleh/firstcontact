@@ -102,8 +102,8 @@ pub fn summary(game: Option<Match>, map: &str, players: usize) -> String {
         Phase::Live => clock(game.seconds),
         Phase::Over(_) => "MATCH OVER".into(),
     };
-    let [red, blue] = game.score;
-    format!("RED {red} : {blue} BLUE  |  {time}  |  {map}")
+    let [gold, blue] = game.score;
+    format!("GOLD {gold} : {blue} BLUE  |  {time}  |  {map}")
 }
 
 fn status(row: &Score, respawns: bool, down: Option<Instant>, now: Instant) -> (String, Color) {
@@ -183,13 +183,13 @@ pub fn layout(
         blocks.extend(sorted(None).into_iter().map(|r| Block::Line(line(r))));
         return blocks;
     };
-    let first = mine.unwrap_or(Team::Red);
+    let first = mine.unwrap_or(Team::Gold);
     let order = [
         first,
-        if first == Team::Red {
+        if first == Team::Gold {
             Team::Blue
         } else {
-            Team::Red
+            Team::Gold
         },
     ];
     for team in order {
@@ -525,7 +525,7 @@ mod tests {
             ..default()
         };
         let scores = [
-            row(1, Some(Team::Red), 1, 0),
+            row(1, Some(Team::Gold), 1, 0),
             row(2, Some(Team::Blue), 3, 0),
             row(3, Some(Team::Blue), 0, 0),
         ];
@@ -542,7 +542,7 @@ mod tests {
         );
         assert_eq!(
             summary(Some(game), "Embassy", 3),
-            "RED 4 : 7 BLUE  |  WARMUP  |  Embassy"
+            "GOLD 4 : 7 BLUE  |  WARMUP  |  Embassy"
         );
     }
 

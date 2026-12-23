@@ -491,7 +491,7 @@ mod tests {
         Fighter {
             id,
             name: format!("P{id}"),
-            team: Some(Team::Red),
+            team: Some(Team::Gold),
         }
     }
 

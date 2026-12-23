@@ -25,7 +25,7 @@ pub(super) struct Root;
 pub(super) struct HeaderText;
 
 #[derive(Component)]
-pub(super) struct RedRoster;
+pub(super) struct GoldRoster;
 
 #[derive(Component)]
 pub(super) struct BlueRoster;
@@ -35,7 +35,7 @@ pub(super) struct ReadyBtnLabel;
 
 #[derive(Component, Clone, Copy, PartialEq, Eq)]
 pub(super) enum LobbyButton {
-    JoinRed,
+    JoinGold,
     JoinBlue,
     ToggleReady,
     AdminStart,
@@ -58,7 +58,7 @@ pub fn should_show(
 }
 
 pub fn split_rosters(scores: &[Score], local_id: u64, local_ready: bool) -> (Vec<String>, Vec<String>) {
-    let mut red = Vec::new();
+    let mut gold = Vec::new();
     let mut blue = Vec::new();
     for s in scores {
         let local = s.id == local_id;
@@ -66,18 +66,18 @@ pub fn split_rosters(scores: &[Score], local_id: u64, local_ready: bool) -> (Vec
         let you_tag = if local { " (you)" } else { "" };
         let line = format!("{}{you_tag}{ready_tag}", s.name);
         match s.team {
-            Some(Team::Red) => red.push(line),
+            Some(Team::Gold) => gold.push(line),
             Some(Team::Blue) => blue.push(line),
             None => {}
         }
     }
-    if red.is_empty() {
-        red.push("(empty)".into());
+    if gold.is_empty() {
+        gold.push("(empty)".into());
     }
     if blue.is_empty() {
         blue.push("(empty)".into());
     }
-    (red, blue)
+    (gold, blue)
 }
 
 pub fn header_line(map_name: &str, game: Match) -> String {
@@ -161,20 +161,20 @@ pub(super) fn setup(mut commands: Commands) {
                         border: UiRect::all(px(1.)),
                         ..default()
                     },
-                    BackgroundColor(Color::srgba(0.14, 0.05, 0.05, 0.55)),
-                    BorderColor::all(match_hud::team_color(Team::Red)),
+                    BackgroundColor(Color::srgba(0.14, 0.10, 0.03, 0.55)),
+                    BorderColor::all(match_hud::team_color(Team::Gold)),
                 ))
                 .with_children(|col| {
                     col.spawn((
-                        Text::new("RED TEAM"),
+                        Text::new("GOLD TEAM"),
                         TextFont {
                             font_size: 13.,
                             ..default()
                         },
-                        TextColor(match_hud::team_color(Team::Red)),
+                        TextColor(match_hud::team_color(Team::Gold)),
                     ));
                     col.spawn((
-                        RedRoster,
+                        GoldRoster,
                         Text::new(""),
                         TextFont {
                             font_size: 13.,
@@ -226,9 +226,9 @@ pub(super) fn setup(mut commands: Commands) {
             })
             .with_children(|bar| {
                 bar.spawn(btn(
-                    "Join RED",
-                    LobbyButton::JoinRed,
-                    match_hud::team_color(Team::Red),
+                    "Join GOLD",
+                    LobbyButton::JoinGold,
+                    match_hud::team_color(Team::Gold),
                 ));
                 bar.spawn(btn(
                     "Join BLUE",
@@ -283,7 +283,7 @@ pub(super) fn setup(mut commands: Commands) {
             });
 
             root.spawn((
-                Text::new("F4 toggle lobby   |   Chat commands /team red, /team blue, /ready, /match start also work"),
+                Text::new("F4 toggle lobby   |   Chat commands /team gold, /team blue, /ready, /match start also work"),
                 TextFont {
                     font_size: 11.,
                     ..default()
@@ -303,10 +303,42 @@ pub(super) fn update(
     controls: Res<Controls>,
     keys: Res<ButtonInput<KeyCode>>,
     mut root_q: Query<&mut Node, With<Root>>,
-    mut header_q: Query<&mut Text, (With<HeaderText>, Without<RedRoster>, Without<BlueRoster>, Without<ReadyBtnLabel>)>,
-    mut red_q: Query<&mut Text, (With<RedRoster>, Without<HeaderText>, Without<BlueRoster>, Without<ReadyBtnLabel>)>,
-    mut blue_q: Query<&mut Text, (With<BlueRoster>, Without<HeaderText>, Without<RedRoster>, Without<ReadyBtnLabel>)>,
-    mut ready_q: Query<&mut Text, (With<ReadyBtnLabel>, Without<HeaderText>, Without<RedRoster>, Without<BlueRoster>)>,
+    mut header_q: Query<
+        &mut Text,
+        (
+            With<HeaderText>,
+            Without<GoldRoster>,
+            Without<BlueRoster>,
+            Without<ReadyBtnLabel>,
+        ),
+    >,
+    mut gold_q: Query<
+        &mut Text,
+        (
+            With<GoldRoster>,
+            Without<HeaderText>,
+            Without<BlueRoster>,
+            Without<ReadyBtnLabel>,
+        ),
+    >,
+    mut blue_q: Query<
+        &mut Text,
+        (
+            With<BlueRoster>,
+            Without<HeaderText>,
+            Without<GoldRoster>,
+            Without<ReadyBtnLabel>,
+        ),
+    >,
+    mut ready_q: Query<
+        &mut Text,
+        (
+            With<ReadyBtnLabel>,
+            Without<HeaderText>,
+            Without<GoldRoster>,
+            Without<BlueRoster>,
+        ),
+    >,
     interactions: Query<(&Interaction, &LobbyButton), Changed<Interaction>>,
 ) {
     let occluded = prefs.open || browser.open || controls.feedback || controls.draft.is_some();
@@ -351,7 +383,7 @@ pub(super) fn update(
             continue;
         }
         match action {
-            LobbyButton::JoinRed => link.say("/team red".into()),
+            LobbyButton::JoinGold => link.say("/team gold".into()),
             LobbyButton::JoinBlue => link.say("/team blue".into()),
             LobbyButton::ToggleReady => {
                 lobby.ready = !lobby.ready;
@@ -367,9 +399,9 @@ pub(super) fn update(
     if let Ok(mut h) = header_q.single_mut() {
         h.0 = header_line(&format!("{:?}", map.3), game);
     }
-    let (red, blue) = split_rosters(link.scores(), link.id, lobby.ready);
-    if let Ok(mut r) = red_q.single_mut() {
-        r.0 = red.join("\n");
+    let (gold, blue) = split_rosters(link.scores(), link.id, lobby.ready);
+    if let Ok(mut r) = gold_q.single_mut() {
+        r.0 = gold.join("\n");
     }
     if let Ok(mut b) = blue_q.single_mut() {
         b.0 = blue.join("\n");
@@ -403,7 +435,7 @@ mod tests {
             ..warmup
         };
         let over = Match {
-            phase: Phase::Over(Some(Team::Red)),
+            phase: Phase::Over(Some(Team::Gold)),
             seconds: 8,
             score: [5, 3],
             limit: 5,
@@ -424,7 +456,7 @@ mod tests {
                 alive: true,
                 kills: 2,
                 deaths: 1,
-                team: Some(Team::Red),
+                team: Some(Team::Gold),
                 ..default()
             },
             Score {
@@ -438,8 +470,8 @@ mod tests {
                 ..default()
             },
         ];
-        let (red, blue) = split_rosters(&scores, 1, true);
-        assert_eq!(red, vec!["Finch (you)  [READY]"]);
+        let (gold, blue) = split_rosters(&scores, 1, true);
+        assert_eq!(gold, vec!["Finch (you)  [READY]"]);
         assert_eq!(blue, vec!["Viper"]);
         assert!(header_line("Embassy", countdown).contains("STARTING IN 0:12"));
     }

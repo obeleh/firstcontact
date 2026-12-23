@@ -293,7 +293,7 @@ pub struct TeamBand(u64);
 #[derive(Resource)]
 pub struct Bands {
     mesh: Handle<Mesh>,
-    red: Handle<StandardMaterial>,
+    gold: Handle<StandardMaterial>,
     blue: Handle<StandardMaterial>,
 }
 
@@ -309,7 +309,7 @@ pub fn setup_bands(
     };
     commands.insert_resource(Bands {
         mesh: meshes.add(Cylinder::new(0.092, 0.05)),
-        red: materials.add(cloth(super::match_hud::RED)),
+        gold: materials.add(cloth(super::match_hud::GOLD)),
         blue: materials.add(cloth(super::match_hud::BLUE)),
     });
 }
@@ -336,7 +336,7 @@ pub fn team_bands(
         });
         let wanted = match team {
             Some(net::Team::Blue) => &bands.blue,
-            _ => &bands.red,
+            _ => &bands.gold,
         };
         if material.0 != *wanted {
             material.0 = wanted.clone();
@@ -407,7 +407,7 @@ pub fn soldier(
                 arm.with_child((
                     TeamBand(id),
                     Mesh3d(bands.mesh.clone()),
-                    MeshMaterial3d(bands.red.clone()),
+                    MeshMaterial3d(bands.gold.clone()),
                     Transform::from_xyz(0., 0.035, 0.),
                     Visibility::Hidden,
                 ));

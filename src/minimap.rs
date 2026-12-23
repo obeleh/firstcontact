@@ -2,6 +2,7 @@
 //! structures and trees, with the local player's position and heading.
 //! North-up: world -Z points up the panel and +X to the right.
 //!
+//! Living teammates show in their team color at their current position.
 //! Enemies show as red blips (#105-#108): an exact dot where you or a
 //! teammate last saw them, and a fainter, offset blip where they were
 //! heard walking, sprinting or firing nearby.
@@ -187,7 +188,7 @@ pub(super) fn spawn(column: &mut ChildSpawnerCommands, images: &mut Assets<Image
                                     height: px(8),
                                     ..default()
                                 },
-                                BackgroundColor(scene::color(hud_style::WARN_AMBER)),
+                                BackgroundColor(scene::color(hud_style::TEXT_PRIMARY)),
                             ));
                             marker.spawn((
                                 Node {
@@ -196,7 +197,7 @@ pub(super) fn spawn(column: &mut ChildSpawnerCommands, images: &mut Assets<Image
                                     border_radius: BorderRadius::MAX,
                                     ..default()
                                 },
-                                BackgroundColor(scene::color(hud_style::WARN_AMBER)),
+                                BackgroundColor(scene::color(hud_style::TEXT_PRIMARY)),
                             ));
                         });
                 });
@@ -290,6 +291,7 @@ struct Track {
 pub(super) struct Contacts {
     tracks: HashMap<u64, Track>,
     scanned: f32,
+    team: Option<net::Team>,
 }
 
 struct Enemy {
@@ -305,6 +307,15 @@ struct Mark {
     at: Vec2,
     alpha: f32,
     exact: bool,
+    team: Option<net::Team>,
+}
+
+impl Mark {
+    fn color(self) -> Color {
+        self.team
+            .map_or_else(|| scene::color(hud_style::ALERT_RED), match_hud::team_color)
+            .with_alpha(self.alpha)
+    }
 }
 
 /// A stable offset for a heard enemy that changes every two seconds, so
@@ -375,6 +386,7 @@ impl Contacts {
                         at: spot,
                         alpha,
                         exact: true,
+                        team: None,
                     });
                 }
                 let (at, spot) = track.heard.filter(|(at, _)| now - at < ECHO)?;
@@ -382,12 +394,31 @@ impl Contacts {
                     at: spot,
                     alpha: 0.6 * (1. - (now - at) / ECHO),
                     exact: false,
+                    team: None,
                 })
             })
             .collect();
         marks.sort_by(|a, b| b.alpha.total_cmp(&a.alpha));
         marks.truncate(BLIPS);
         marks
+    }
+}
+
+/// Live teammate locations come straight from the latest remote poses.
+fn friendly_mark(
+    pose: &net::Pose,
+    mine: Option<net::Team>,
+    team: Option<net::Team>,
+) -> Option<Mark> {
+    if pose.alive && mine.is_some() && mine == team {
+        Some(Mark {
+            at: pose.feet.xz(),
+            alpha: 1.,
+            exact: true,
+            team,
+        })
+    } else {
+        None
     }
 }
 
@@ -415,48 +446,65 @@ pub(super) fn contacts(
     mut blips: Query<(&Blip, &mut Node, &mut BackgroundColor, &mut Visibility)>,
 ) {
     let now = time.elapsed_secs();
-    if let Some(link) = link.as_deref()
-        && now - contacts.scanned >= SCAN
+    let mut marks = vec![];
+    if let Some(link) = link
+        .as_deref()
+        .filter(|l| l.error.is_none() && !l.retrying())
     {
-        contacts.scanned = now;
-        let mine = link.team(link.id);
+        let mine = link.game().and_then(|_| link.team(link.id));
         let friend = |id| mine.is_some() && link.team(id) == mine;
-        let mut eyes = vec![];
-        let mut listeners = vec![];
-        if player.health.hp > 0 {
-            eyes.push(player.eye());
-            listeners.push(player.feet);
+        if contacts.team != mine {
+            contacts.tracks.clear();
+            contacts.team = mine;
         }
-        let mut enemies = vec![];
-        let mut heights = HashMap::new();
-        for pose in &link.others {
-            if friend(pose.id) {
-                if pose.alive {
-                    eyes.push(pose.feet + Vec3::Y * pose.height * 0.92);
-                    listeners.push(pose.feet);
-                }
-                continue;
+        // Never display stale red contacts for a dead, disconnected or newly friendly player.
+        contacts.tracks.retain(|id, _| {
+            !friend(*id) && link.others.iter().any(|pose| pose.id == *id && pose.alive)
+        });
+        marks.extend(
+            link.others
+                .iter()
+                .filter_map(|pose| friendly_mark(pose, mine, link.team(pose.id))),
+        );
+        if now - contacts.scanned >= SCAN {
+            contacts.scanned = now;
+            let mut eyes = vec![];
+            let mut listeners = vec![];
+            if player.health.hp > 0 {
+                eyes.push(player.eye());
+                listeners.push(player.feet);
             }
-            heights.insert(pose.id, pose.height);
-            enemies.push(Enemy {
-                id: pose.id,
-                feet: pose.feet,
-                speed: pose.speed.xz().length(),
-                alive: pose.alive,
-                shots: flashes.remotes.get(&pose.id).map(|f| f.shots()),
+            let mut enemies = vec![];
+            let mut heights = HashMap::new();
+            for pose in &link.others {
+                if friend(pose.id) {
+                    if pose.alive {
+                        eyes.push(pose.feet + Vec3::Y * pose.height * 0.92);
+                        listeners.push(pose.feet);
+                    }
+                    continue;
+                }
+                heights.insert(pose.id, pose.height);
+                enemies.push(Enemy {
+                    id: pose.id,
+                    feet: pose.feet,
+                    speed: pose.speed.xz().length(),
+                    alive: pose.alive,
+                    shots: flashes.remotes.get(&pose.id).map(|f| f.shots()),
+                });
+            }
+            contacts.observe(now, &listeners, &enemies, |e| {
+                spotted(&map, &eyes, e, heights[&e.id])
             });
         }
-        contacts.observe(now, &listeners, &enemies, |e| {
-            spotted(&map, &eyes, e, heights[&e.id])
-        });
-    } else if link.is_none() {
-        contacts.tracks.clear();
-    }
-    let marks = if drawn.span == Vec2::ZERO {
-        vec![]
+        marks.extend(contacts.marks(now));
     } else {
-        contacts.marks(now)
-    };
+        contacts.tracks.clear();
+        contacts.team = None;
+    }
+    if drawn.span == Vec2::ZERO {
+        marks.clear();
+    }
     for (blip, mut node, mut color, mut visible) in &mut blips {
         let Some(mark) = marks.get(blip.0) else {
             visible.set_if_neq(Visibility::Hidden);
@@ -473,7 +521,7 @@ pub(super) fn contacts(
             top: px(-size / 2.),
             ..default()
         };
-        color.0 = scene::color(hud_style::ALERT_RED).with_alpha(mark.alpha);
+        color.0 = mark.color();
         visible.set_if_neq(Visibility::Inherited);
     }
 }
@@ -535,6 +583,43 @@ mod tests {
             alive: true,
             shots: Some(shots),
         }
+    }
+
+    #[test]
+    fn living_friends_on_either_team_follow_the_latest_pose_without_detection() {
+        let mut pose = net::Pose {
+            id: 2,
+            stride: 0.,
+            speed: Vec3::ZERO,
+            alive: true,
+            feet: vec3(100., 0., -50.),
+            height: 1.75,
+            yaw: 0.,
+            lean: 0.,
+            jumped: false,
+            reload: 0.,
+        };
+        let red = scene::color(hud_style::ALERT_RED);
+        for (mine, opponent) in [
+            (net::Team::Gold, net::Team::Blue),
+            (net::Team::Blue, net::Team::Gold),
+        ] {
+            let mine = Some(mine);
+            let mark = friendly_mark(&pose, mine, mine).unwrap();
+            assert_eq!(mark.at, pose.feet.xz());
+            assert_ne!(mark.color(), red);
+            assert!(friendly_mark(&pose, mine, Some(opponent)).is_none());
+            assert!(friendly_mark(&pose, None, None).is_none());
+            pose.feet += Vec3::X;
+            assert_eq!(friendly_mark(&pose, mine, mine).unwrap().at, pose.feet.xz());
+            pose.alive = false;
+            assert!(friendly_mark(&pose, mine, mine).is_none());
+            pose.alive = true;
+            assert!(friendly_mark(&pose, mine, mine).is_some());
+        }
+        let mut intel = Contacts::default();
+        intel.observe(0., &[], &[enemy(pose.feet, 0., 0)], |_| true);
+        assert_eq!(intel.marks(0.)[0].color(), red);
     }
 
     #[test]

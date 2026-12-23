@@ -5,12 +5,12 @@ use super::{hud_style, scene};
 use crate::net::{self, Match, Phase, Score, Team};
 use bevy::prelude::*;
 
-pub const RED: u32 = 0xff6a55;
+pub const GOLD: u32 = 0xffc14c;
 pub const BLUE: u32 = 0x5aa8ff;
 
 pub fn team_color(team: Team) -> Color {
     scene::color(match team {
-        Team::Red => RED,
+        Team::Gold => GOLD,
         Team::Blue => BLUE,
     })
 }
@@ -18,7 +18,7 @@ pub fn team_color(team: Team) -> Color {
 #[derive(Component)]
 pub(super) struct Banner;
 
-/// The spans in order: red score, separator, blue score, living players, status line.
+/// The spans in order: gold score, separator, blue score, living players, status line.
 #[derive(Component)]
 pub(super) struct Part(usize);
 
@@ -55,7 +55,7 @@ pub(super) fn setup(mut commands: Commands) {
                     ))
                     .with_children(|text| {
                         let parts = [
-                            (team_color(Team::Red), 22.),
+                            (team_color(Team::Gold), 22.),
                             (scene::color(hud_style::TEXT_MUTED), 22.),
                             (team_color(Team::Blue), 22.),
                             (scene::color(hud_style::TEXT_PRIMARY), 13.),
@@ -83,7 +83,7 @@ pub fn status(game: Match, mine: Option<Team>) -> String {
     let side = mine.map_or(String::new(), |t| format!("  |  you are {}", t.name()));
     match game.phase {
         Phase::Warmup => {
-            format!("WARMUP  |  waiting for both teams{side}  |  /team red or /team blue")
+            format!("WARMUP  |  waiting for both teams{side}  |  /team gold or /team blue")
         }
         Phase::Countdown => format!("Match starts in {}{side}", clock(game.seconds)),
         Phase::Live => format!("{}  |  first to {}{side}", clock(game.seconds), game.limit),
@@ -140,16 +140,16 @@ pub(super) fn update(
     if node.display != display {
         node.display = display;
     }
-    let Some((game, mine, [red_alive, blue_alive])) = game else {
+    let Some((game, mine, [gold_alive, blue_alive])) = game else {
         return;
     };
-    let [red, blue] = game.score;
+    let [gold, blue] = game.score;
     for (part, mut span) in &mut parts {
         let text = match part.0 {
-            0 => format!("RED {red}"),
+            0 => format!("GOLD {gold}"),
             1 => "  :  ".into(),
             2 => format!("{blue} BLUE"),
-            3 => format!("\nRED {red_alive} alive  |  BLUE {blue_alive} alive"),
+            3 => format!("\nGOLD {gold_alive} alive  |  BLUE {blue_alive} alive"),
             _ => format!("\n{}", status(game, mine)),
         };
         if span.0 != text {
@@ -175,7 +175,7 @@ mod tests {
             ..default()
         };
         let mut scores = vec![
-            player(1, Some(Team::Red), true, false),
+            player(1, Some(Team::Gold), true, false),
             player(2, Some(Team::Blue), true, true),
             player(3, None, true, false),
         ];
@@ -184,7 +184,7 @@ mod tests {
         assert_eq!(living_players(&scores), [0, 1]);
         scores[0].alive = true;
         scores.remove(1);
-        scores.push(player(4, Some(Team::Red), true, false));
+        scores.push(player(4, Some(Team::Gold), true, false));
         assert_eq!(living_players(&scores), [2, 0]);
         assert_eq!(living_players(&[]), [0, 0]);
     }
@@ -195,7 +195,7 @@ mod tests {
             limit: 30,
             ..default()
         };
-        assert!(status(game, Some(Team::Red)).contains("waiting for both teams"));
+        assert!(status(game, Some(Team::Gold)).contains("waiting for both teams"));
         game.phase = Phase::Countdown;
         game.seconds = 12;
         assert_eq!(
@@ -207,8 +207,8 @@ mod tests {
         game.phase = Phase::Live;
         game.seconds = 451;
         assert_eq!(status(game, None), "7:31  |  first to 30");
-        game.phase = Phase::Over(Some(Team::Red));
-        assert!(status(game, None).starts_with("RED WINS"));
+        game.phase = Phase::Over(Some(Team::Gold));
+        assert!(status(game, None).starts_with("GOLD WINS"));
         game.phase = Phase::Over(None);
         assert!(status(game, None).starts_with("DRAW"));
     }

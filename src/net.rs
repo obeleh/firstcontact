@@ -271,13 +271,14 @@ pub struct Kill {
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Team {
-    Red,
+    #[serde(alias = "Red")]
+    Gold,
     Blue,
 }
 impl Team {
     pub fn name(self) -> &'static str {
         match self {
-            Team::Red => "RED",
+            Team::Gold => "GOLD",
             Team::Blue => "BLUE",
         }
     }
@@ -286,7 +287,7 @@ impl Team {
     }
     fn parse(word: &str) -> Option<Self> {
         match word {
-            "red" | "RED" | "Red" => Some(Team::Red),
+            "gold" | "GOLD" | "Gold" | "red" | "RED" | "Red" => Some(Team::Gold),
             "blue" | "BLUE" | "Blue" => Some(Team::Blue),
             _ => None,
         }
@@ -410,14 +411,14 @@ impl Game {
     fn new_snd() -> Self {
         Self {
             snd: true,
-            attackers: Some(Team::Red),
+            attackers: Some(Team::Gold),
             ..Self::default()
         }
     }
     fn defenders(&self) -> Team {
-        match self.attackers.unwrap_or(Team::Red) {
-            Team::Red => Team::Blue,
-            Team::Blue => Team::Red,
+        match self.attackers.unwrap_or(Team::Gold) {
+            Team::Gold => Team::Blue,
+            Team::Blue => Team::Gold,
         }
     }
     fn plant_bomb(&mut self, tick: u64, team: Team, feet: Vec3, alive: bool) -> Result<String, String> {
@@ -512,7 +513,7 @@ impl Game {
                     self.score = [0; 2];
                     self.rounds_played = 0;
                     if self.snd {
-                        self.attackers = Some(Team::Red);
+                        self.attackers = Some(Team::Gold);
                     }
                 }
                 self.bomb_until = None;
@@ -523,7 +524,7 @@ impl Game {
                 Phase::Live
             }
             Phase::Live if self.snd => {
-                let atk = self.attackers.unwrap_or(Team::Red);
+                let atk = self.attackers.unwrap_or(Team::Gold);
                 let def = self.defenders();
                 let atk_alive = living[atk.index()];
                 let def_alive = living[def.index()];
@@ -598,12 +599,12 @@ impl Game {
                 }
                 let expired = tick >= self.until;
                 let round_winner = if self.capture_ticks[0] >= CAPTURE_HOLD_TICKS {
-                    Some(Some(Team::Red))
+                    Some(Some(Team::Gold))
                 } else if self.capture_ticks[1] >= CAPTURE_HOLD_TICKS {
                     Some(Some(Team::Blue))
                 } else if expired {
                     Some(match self.capture_ticks[0].cmp(&self.capture_ticks[1]) {
-                        std::cmp::Ordering::Greater => Some(Team::Red),
+                        std::cmp::Ordering::Greater => Some(Team::Gold),
                         std::cmp::Ordering::Less => Some(Team::Blue),
                         std::cmp::Ordering::Equal => None,
                     })
@@ -643,10 +644,10 @@ impl Game {
                 let expired = tick >= self.until;
                 let round_winner = match (red_alive, blue_alive, expired) {
                     (0, 0, _) => Some(None),
-                    (r, 0, _) if r > 0 => Some(Some(Team::Red)),
+                    (r, 0, _) if r > 0 => Some(Some(Team::Gold)),
                     (0, b, _) if b > 0 => Some(Some(Team::Blue)),
                     (r, b, true) => Some(match r.cmp(&b) {
-                        std::cmp::Ordering::Greater => Some(Team::Red),
+                        std::cmp::Ordering::Greater => Some(Team::Gold),
                         std::cmp::Ordering::Less => Some(Team::Blue),
                         std::cmp::Ordering::Equal => None,
                     }),
@@ -683,7 +684,7 @@ impl Game {
                 self.until = tick + RESULT_TICKS;
                 let [red, blue] = self.score;
                 Phase::Over(match red.cmp(&blue) {
-                    std::cmp::Ordering::Greater => Some(Team::Red),
+                    std::cmp::Ordering::Greater => Some(Team::Gold),
                     std::cmp::Ordering::Less => Some(Team::Blue),
                     std::cmp::Ordering::Equal => None,
                 })
@@ -755,12 +756,12 @@ impl Game {
         match self.phase {
             Phase::Warmup => "Warmup. The match starts when both teams have a player.".into(),
             Phase::Countdown => format!(
-                "Match starts in {} seconds. Pick a side with /team red or /team blue.",
+                "Match starts in {} seconds. Pick a side with /team gold or /team blue.",
                 COUNTDOWN_TICKS / 64
             ),
             Phase::Live if self.snd => format!(
                 "Search & Destroy live. {} attacking (/plant at site), {} defending (/defuse). First to {ELIMINATION_WIN_ROUNDS} wins.",
-                self.attackers.unwrap_or(Team::Red).name(),
+                self.attackers.unwrap_or(Team::Gold).name(),
                 self.defenders().name()
             ),
             Phase::Live if self.capture => format!(
@@ -800,15 +801,15 @@ fn smaller_team(members: impl Iterator<Item = (Team, bool)>, human: bool) -> Tea
             (total[t.index()], 0)
         }
     };
-    if key(Team::Blue) < key(Team::Red) {
+    if key(Team::Blue) < key(Team::Gold) {
         Team::Blue
     } else {
-        Team::Red
+        Team::Gold
     }
 }
 
 const MATCH_USAGE: &str = "Use /match start, /match restart or /match end.";
-const TEAM_USAGE: &str = "Use /team red, /team blue or /team auto.";
+const TEAM_USAGE: &str = "Use /team gold, /team blue or /team auto.";
 
 /// Pick a side for a player. `humans` counts the players, bots excluded, on
 /// each team. A player may not leave the other team short of humans.
@@ -816,10 +817,10 @@ fn team_choice(text: &str, current: Team, humans: [usize; 2]) -> Result<Team, St
     let mut words = text.split_whitespace().skip(1);
     let target = match (words.next(), words.next()) {
         (Some("auto"), None) => {
-            let other = if current == Team::Red {
+            let other = if current == Team::Gold {
                 Team::Blue
             } else {
-                Team::Red
+                Team::Gold
             };
             if humans[other.index()] + 1 < humans[current.index()] {
                 other
@@ -1056,7 +1057,7 @@ const HELP: &str = "\
 Commands (type them here or in chat with a leading /):
   /status             players with their id, team and ping
   /kill               end your own life
-  /team red|blue|auto change sides
+  /team gold|blue|auto change sides
   /login <password>   become a server admin until you disconnect (F5 opens the admin menu)
   /logout             give up admin rights on this connection
 Admins only:
@@ -1773,7 +1774,7 @@ fn respawn_site(
     // any safer site will do. Fall back to any free site when the home half
     // is full.
     let home = |p: &Vec3| match side {
-        Some(Team::Red) => p.x < center.x,
+        Some(Team::Gold) => p.x < center.x,
         Some(Team::Blue) => p.x >= center.x,
         None => true,
     };
@@ -1887,9 +1888,9 @@ fn balance_bots(peers: &[Peer], bots: &mut [Computer], map: &Range, tick: u64) {
             total[team.index()] += 1;
         }
         let (big, small) = if total[0] > total[1] {
-            (Team::Red, Team::Blue)
+            (Team::Gold, Team::Blue)
         } else {
-            (Team::Blue, Team::Red)
+            (Team::Blue, Team::Gold)
         };
         let at = if let Some(at) = bots.iter().position(|b| b.team.is_none()) {
             bots[at].team = Some(smaller_team(members(bots).into_iter(), false));
@@ -2671,7 +2672,7 @@ pub fn serve_with_art(
                                         p.ready = false;
                                         if p.team.is_none() {
                                             let pick = if counts[0] <= counts[1] {
-                                                Team::Red
+                                                Team::Gold
                                             } else {
                                                 Team::Blue
                                             };
@@ -2682,7 +2683,7 @@ pub fn serve_with_art(
                                     for b in &mut bots {
                                         if b.team.is_none() {
                                             let pick = if counts[0] <= counts[1] {
-                                                Team::Red
+                                                Team::Gold
                                             } else {
                                                 Team::Blue
                                             };
@@ -3829,10 +3830,10 @@ mod tests {
     fn kill_feed_names_the_cause_of_each_death() {
         let roster = |alive: [bool; 4]| {
             [
-                (1, Some("Finch"), false, alive[0], None, Some(Team::Red)),
+                (1, Some("Finch"), false, alive[0], None, Some(Team::Gold)),
                 (2, Some("Viper"), false, alive[1], Some(1), Some(Team::Blue)),
                 (3, Some("Hawk"), false, alive[2], Some(3), Some(Team::Blue)),
-                (4, Some("Crow"), false, alive[3], None, Some(Team::Red)),
+                (4, Some("Crow"), false, alive[3], None, Some(Team::Gold)),
             ]
         };
         let mut board = vec![];
@@ -3874,7 +3875,7 @@ mod tests {
         let shot = feed(ended[0], &[]);
         assert_eq!(
             shot.killer.map(|k| (k.name, k.team)),
-            Some(("Finch".into(), Some(Team::Red)))
+            Some(("Finch".into(), Some(Team::Gold)))
         );
         assert_eq!(
             shot.cause,
@@ -3916,7 +3917,7 @@ mod tests {
             StatusRow {
                 id: "3".into(),
                 name: "Viper".into(),
-                team: Some(Team::Red),
+                team: Some(Team::Gold),
                 ping: Some(24),
                 address: Some("203.0.113.7".into()),
             },
@@ -3934,17 +3935,17 @@ mod tests {
 +----+-----------+------+-------+-------------+
 | ID | NAME      | TEAM | PING  | ADDRESS     |
 +----+-----------+------+-------+-------------+
-| 3  | Viper     | RED  | 24 ms | 203.0.113.7 |
+| 3  | Viper     | GOLD | 24 ms | 203.0.113.7 |
 | B1 | BOT Rambo | BLUE | BOT   | -           |
 +----+-----------+------+-------+-------------+"
         );
         let public = status_table(&rows, false);
         assert!(!public.contains("203.0.113.7") && !public.contains("ADDRESS"));
-        assert!(public.contains("| Viper     | RED  | 24 ms |"));
+        assert!(public.contains("| Viper     | GOLD | 24 ms |"));
     }
     #[test]
     fn assists_go_to_other_enemies_who_damaged_the_victim() {
-        let (red, blue) = (Some(Team::Red), Some(Team::Blue));
+        let (red, blue) = (Some(Team::Gold), Some(Team::Blue));
         let mut board: Vec<_> = [(1, red), (2, red), (3, blue), (4, blue)]
             .map(|(id, team)| Score {
                 id,
@@ -3974,7 +3975,7 @@ mod tests {
     }
     #[test]
     fn team_kills_score_for_the_side_and_teamkills_cost_one() {
-        let (red, blue) = (Some(Team::Red), Some(Team::Blue));
+        let (red, blue) = (Some(Team::Gold), Some(Team::Blue));
         let mut board = vec![];
         let mut tally = [0; 2];
         let roster = |a: bool, b: bool, c: bool, killer| {
@@ -4079,14 +4080,14 @@ mod tests {
         assert!(!game.allow_respawn(), "live elimination round disables respawns");
         assert_eq!(game.state(1 + COUNTDOWN_TICKS).limit, ELIMINATION_WIN_ROUNDS);
 
-        // Round 1: Red eliminates all Blue players -> Red wins round, enters 5s reset countdown.
+        // Round 1: Gold eliminates all Blue players -> Gold wins round, enters 5s reset countdown.
         let r1 = 1 + COUNTDOWN_TICKS + 120;
         assert_eq!(
             game.advance_with_living(r1, [2, 2], [1, 0], [0, 0]),
             Some(Phase::Countdown)
         );
         assert_eq!(game.score, [1, 0]);
-        assert!(game.announcement().contains("RED wins the round"));
+        assert!(game.announcement().contains("GOLD wins the round"));
         // Next round starts with round score preserved!
         let r2_start = r1 + ELIMINATION_RESET_TICKS;
         assert_eq!(
@@ -4139,10 +4140,10 @@ mod tests {
         );
         assert_eq!(
             game.advance_with_living(final_start + 64, [2, 2], [2, 0], [0, 0]),
-            Some(Phase::Over(Some(Team::Red)))
+            Some(Phase::Over(Some(Team::Gold)))
         );
         assert_eq!(game.score, [ELIMINATION_WIN_ROUNDS, 1]);
-        assert_eq!(game.announcement(), "RED wins 5 to 1.");
+        assert_eq!(game.announcement(), "GOLD wins 5 to 1.");
     }
 
     #[test]
@@ -4183,25 +4184,37 @@ mod tests {
         }
         assert_eq!(won, Some(Phase::Countdown));
         assert_eq!(game.score, [1, 0]);
-        assert!(game.announcement().contains("RED captured the smoke zone"));
+        assert!(game.announcement().contains("GOLD captured the smoke zone"));
     }
 
     #[test]
     fn search_and_destroy_models_plant_detonation_defuse_elimination_and_halftime_side_swap() {
         let mut game = Game::new_snd();
-        assert_eq!(game.attackers, Some(Team::Red));
+        assert_eq!(game.attackers, Some(Team::Gold));
         assert_eq!(game.advance_with_living(1, [2, 2], [2, 2], [0, 0]), Some(Phase::Countdown));
         let mut t = 1 + COUNTDOWN_TICKS;
         assert_eq!(game.advance_with_living(t, [2, 2], [2, 2], [0, 0]), Some(Phase::Live));
         assert!(!game.allow_respawn(), "S&D disables respawns during live rounds");
 
         // Defenders cannot plant; attackers outside site cannot plant.
-        assert!(game.plant_bomb(t + 10, Team::Blue, Vec3::ZERO, true).is_err());
-        assert!(game.plant_bomb(t + 10, Team::Red, vec3(10., 0., 0.), true).is_err());
+        assert!(
+            game.plant_bomb(t + 10, Team::Blue, Vec3::ZERO, true)
+                .is_err()
+        );
+        assert!(
+            game.plant_bomb(t + 10, Team::Gold, vec3(10., 0., 0.), true)
+                .is_err()
+        );
 
         // Round 1: Red plants at site, even if all Red players die afterward defenders must defuse; detonation awards Red.
-        assert!(game.plant_bomb(t + 10, Team::Red, Vec3::ZERO, true).is_ok());
-        assert_eq!(game.advance_with_living(t + 20, [2, 2], [0, 1], [0, 0]), None);
+        assert!(
+            game.plant_bomb(t + 10, Team::Gold, Vec3::ZERO, true)
+                .is_ok()
+        );
+        assert_eq!(
+            game.advance_with_living(t + 20, [2, 2], [0, 1], [0, 0]),
+            None
+        );
         t += 10 + SND_BOMB_TICKS;
         assert_eq!(game.advance_with_living(t, [2, 2], [0, 1], [0, 0]), Some(Phase::Countdown));
         assert_eq!(game.score, [1, 0]);
@@ -4209,8 +4222,14 @@ mod tests {
 
         // Round 2: Red plants, Blue defuses -> Blue wins round.
         t += ELIMINATION_RESET_TICKS;
-        assert_eq!(game.advance_with_living(t, [2, 2], [2, 2], [0, 0]), Some(Phase::Live));
-        assert!(game.plant_bomb(t + 10, Team::Red, Vec3::ZERO, true).is_ok());
+        assert_eq!(
+            game.advance_with_living(t, [2, 2], [2, 2], [0, 0]),
+            Some(Phase::Live)
+        );
+        assert!(
+            game.plant_bomb(t + 10, Team::Gold, Vec3::ZERO, true)
+                .is_ok()
+        );
         assert!(game.defuse_bomb(Team::Blue, Vec3::ZERO, true).is_ok());
         assert_eq!(game.advance_with_living(t + 11, [2, 2], [1, 1], [0, 0]), Some(Phase::Countdown));
         assert_eq!(game.score, [1, 1]);
@@ -4223,7 +4242,7 @@ mod tests {
         assert_eq!(game.advance_with_living(t, [2, 2], [1, 1], [0, 0]), Some(Phase::Countdown));
         assert_eq!(game.score, [1, 2]);
 
-        // Round 4 (halftime): Red eliminates Blue -> Red wins round 4 and sides swap (Blue attacks, Red defends)!
+        // Round 4 (halftime): Gold eliminates Blue -> Gold wins round 4 and sides swap (Blue attacks, Gold defends)!
         t += ELIMINATION_RESET_TICKS;
         assert_eq!(game.advance_with_living(t, [2, 2], [2, 2], [0, 0]), Some(Phase::Live));
         t += 64;
@@ -4329,23 +4348,30 @@ mod tests {
     #[test]
     fn players_pick_sides_without_stranding_a_team() {
         let members = |list: &[(Team, bool)]| smaller_team(list.iter().copied(), true);
-        assert_eq!(members(&[]), Team::Red);
-        assert_eq!(members(&[(Team::Red, true)]), Team::Blue);
+        assert_eq!(members(&[]), Team::Gold);
+        assert_eq!(members(&[(Team::Gold, true)]), Team::Blue);
         // A newcomer joins the side with fewer people, even when bots fill it.
         assert_eq!(
-            members(&[(Team::Red, true), (Team::Blue, false), (Team::Blue, false)]),
+            members(&[(Team::Gold, true), (Team::Blue, false), (Team::Blue, false)]),
             Team::Blue
         );
         assert_eq!(
-            smaller_team([(Team::Red, true), (Team::Blue, false)].into_iter(), false),
-            Team::Red
+            smaller_team([(Team::Gold, true), (Team::Blue, false)].into_iter(), false),
+            Team::Gold
         );
-        assert_eq!(team_choice("/team blue", Team::Red, [1, 0]), Ok(Team::Blue));
-        assert!(team_choice("/team blue", Team::Red, [1, 1]).is_err());
-        assert!(team_choice("/team red", Team::Red, [1, 0]).is_err());
-        assert!(team_choice("/team green", Team::Red, [3, 0]).is_err());
-        assert_eq!(team_choice("/team auto", Team::Red, [3, 1]), Ok(Team::Blue));
-        assert!(team_choice("/team auto", Team::Red, [1, 1]).is_err());
+        assert_eq!(
+            team_choice("/team blue", Team::Gold, [1, 0]),
+            Ok(Team::Blue)
+        );
+        assert!(team_choice("/team blue", Team::Gold, [1, 1]).is_err());
+        assert!(team_choice("/team gold", Team::Gold, [1, 0]).is_err());
+        assert_eq!(Team::parse("red"), Team::parse("gold"));
+        assert!(team_choice("/team green", Team::Gold, [3, 0]).is_err());
+        assert_eq!(
+            team_choice("/team auto", Team::Gold, [3, 1]),
+            Ok(Team::Blue)
+        );
+        assert!(team_choice("/team auto", Team::Gold, [1, 1]).is_err());
     }
     fn unteamed(feet: &[Vec3]) -> Vec<Occupant> {
         feet.iter().map(|&p| (p, None)).collect()
@@ -4397,7 +4423,7 @@ mod tests {
                 Vec3::ZERO,
                 &occupied,
                 killer,
-                Some(Team::Red),
+                Some(Team::Gold),
             )
             .unwrap();
             assert!(near(red, zone(-300., 60.)), "quiet home zone: {red}");
@@ -4411,7 +4437,7 @@ mod tests {
                 Vec3::ZERO,
                 &occupied,
                 None,
-                Some(Team::Red),
+                Some(Team::Gold),
             )
             .unwrap();
             assert!(red.x > 0., "safe zone across the map: {red}");
@@ -4430,7 +4456,7 @@ mod tests {
         // In free-for-all everyone is an enemy, whatever their team.
         let crowd: Vec<Occupant> = [zone(-300., -60.), zone(-300., 60.), zone(300., -60.)]
             .into_iter()
-            .zip([Some(Team::Red), None, Some(Team::Blue)])
+            .zip([Some(Team::Gold), None, Some(Team::Blue)])
             .collect();
         for _ in 0..12 {
             let site = respawn_site(&map, Vec3::ZERO, Vec3::ZERO, &crowd, None, None).unwrap();
@@ -4459,7 +4485,7 @@ mod tests {
                 Vec3::ZERO,
                 &watcher,
                 None,
-                Some(Team::Red),
+                Some(Team::Gold),
             )
             .unwrap();
             assert!(
@@ -4519,7 +4545,7 @@ mod tests {
         let map = file.to_range(Level::Castle).unwrap();
         for _ in 0..16 {
             let red =
-                respawn_site(&map, Vec3::ZERO, Vec3::ZERO, &[], None, Some(Team::Red)).unwrap();
+                respawn_site(&map, Vec3::ZERO, Vec3::ZERO, &[], None, Some(Team::Gold)).unwrap();
             let blue =
                 respawn_site(&map, Vec3::ZERO, Vec3::ZERO, &[], None, Some(Team::Blue)).unwrap();
             assert!(red.x < 0. && blue.x >= 0., "{red} {blue}");
@@ -4543,7 +4569,7 @@ mod tests {
         let map = Level::Embassy.build();
         for _ in 0..16 {
             let red =
-                respawn_site(&map, Vec3::ZERO, Vec3::ZERO, &[], None, Some(Team::Red)).unwrap();
+                respawn_site(&map, Vec3::ZERO, Vec3::ZERO, &[], None, Some(Team::Gold)).unwrap();
             let blue =
                 respawn_site(&map, Vec3::ZERO, Vec3::ZERO, &[], None, Some(Team::Blue)).unwrap();
             assert!(red.x < 0. && blue.x >= 0., "{red} {blue}");
@@ -4637,7 +4663,7 @@ mod tests {
         assert_eq!(spawns.len(), 4);
         for (index, &death) in spawns.iter().enumerate() {
             let others: Vec<_> = (0..4).filter(|&i| i != index).map(|i| spawns[i]).collect();
-            for side in [None, Some(Team::Red), Some(Team::Blue)] {
+            for side in [None, Some(Team::Gold), Some(Team::Blue)] {
                 let site = respawn_site(&map, death, death, &unteamed(&others), None, side)
                     .expect("a free site with every other spawn taken");
                 assert!(others.iter().all(|other| site.distance(*other) >= 10.));
@@ -5156,7 +5182,7 @@ mod tests {
         let mut sides = vec![];
         for tick in 0..192 {
             if tick == 64 {
-                client.say("/team red".into());
+                client.say("/team gold".into());
             }
             client.update(default(), &mut player, &mut map).unwrap();
             let now = (
@@ -5171,14 +5197,14 @@ mod tests {
         }
         // The bot fills red first. The newcomer joins blue, which starts the
         // countdown, then moves to red and the bot changes sides to balance.
-        let (red, blue, countdown) = (Some(Team::Red), Some(Team::Blue), Some(Phase::Countdown));
+        let (red, blue, countdown) = (Some(Team::Gold), Some(Team::Blue), Some(Phase::Countdown));
         assert_eq!(sides.first(), Some(&(blue, red, countdown)));
         assert_eq!(sides.last(), Some(&(red, blue, countdown)));
         assert!(
             client
                 .chat_log()
                 .lines(true)
-                .any(|l| l.text.contains("joined RED")),
+                .any(|l| l.text.contains("joined GOLD")),
         );
     }
 
