@@ -1596,12 +1596,13 @@ impl Player {
         if !self.calibration {
             // Resolve this shot before changing aim. Only the transient part settles.
             let scale = specs.recoil_scale * self.stance_recoil();
-            let rise = (0.003 + 0.006 * self.burst) * scale;
-            let drift = (0.001 + 0.002 * self.burst) * scale * (self.ammo as f32 * 0.73).sin();
+            let buildup = (self.burst / 1.15).powf(1.5);
+            let rise = (0.0018 + 0.0075 * buildup) * scale;
+            let drift = (0.0006 + 0.0027 * buildup) * scale * (self.ammo as f32 * 0.73).sin();
             self.pitch = (self.pitch + rise).min(1.47);
             self.yaw += drift;
-            self.recoil = (self.recoil + 0.022 * scale).min(0.085);
-            self.kick += 0.007 * scale * (self.ammo as f32 * 2.4).sin();
+            self.recoil = (self.recoil + (0.018 + 0.004 * buildup) * scale).min(0.085);
+            self.kick += (0.005 + 0.002 * buildup) * scale * (self.ammo as f32 * 2.4).sin();
             self.burst = (self.burst + 0.30).min(1.15);
             if specs.bolt_action {
                 self.recoil = (self.recoil + BOLT_KICK * self.stance_recoil()).min(0.085);
@@ -2244,7 +2245,15 @@ mod tests {
         let single = settled(1, 6, false);
         let short = settled(5, 6, false);
         let long = settled(20, 6, false);
-        assert!(single.pitch > 0. && single.yaw != 0.);
+        assert!(single.pitch > 0. && single.pitch < 0.003 && single.yaw != 0.);
+        assert!(
+            short.pitch < 0.023,
+            "short burst should climb less than before"
+        );
+        assert!(
+            long.pitch > 0.12,
+            "sustained fire should still climb substantially"
+        );
         assert!(short.pitch > 5. * single.pitch);
         assert!(long.pitch > 4. * short.pitch);
         assert!(settled(5, 32, false).pitch < short.pitch);
