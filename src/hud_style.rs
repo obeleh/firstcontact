@@ -71,8 +71,16 @@ mod tests {
     #[test]
     fn panel_backdrop_stays_opaque_enough_for_bright_sky_and_nvg_legibility() {
         let bg = PANEL_BG.to_srgba();
-        assert!(bg.alpha >= 0.80, "primary HUD panel alpha too low: {}", bg.alpha);
+        assert!(
+            bg.alpha >= 0.80,
+            "primary HUD panel alpha too low: {}",
+            bg.alpha
+        );
         let subtle = PANEL_BG_SUBTLE.to_srgba();
-        assert!(subtle.alpha >= 0.74, "secondary HUD panel alpha too low: {}", subtle.alpha);
+        assert!(
+            subtle.alpha >= 0.74,
+            "secondary HUD panel alpha too low: {}",
+            subtle.alpha
+        );
     }
 }
