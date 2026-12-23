@@ -18,7 +18,7 @@ mod sim;
 #[path = "../map_convert.rs"]
 mod map_convert;
 
-use map_convert::{ConvertOptions, convert, inspect_source, parse_level};
+use map_convert::{ConvertOptions, add_minimap, convert, inspect_source, parse_level};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -28,6 +28,7 @@ fc-map-convert — offline map converter for First Contact (schema v2)
 USAGE:
     fc-map-convert --input <source-map> --output <destination.map.json> [OPTIONS]
     fc-map-convert --input <source-map> --inspect
+    fc-map-convert --add-minimap --input <map.json> [--output <PATH>] [--force] [--dry-run]
 
 OPTIONS:
     -i, --input <PATH>           Source map file (.map, .env, or synthetic .json)
@@ -41,7 +42,9 @@ OPTIONS:
         --scale <FLOAT>          Uniform coordinate scale multiplier (default: 1.0)
         --yaw-offset-deg <FLOAT> Rotate map around Y axis in degrees (default: 0.0)
         --material-override <PAT=CAT> Override physical material for matching texture/object (grass|dirt|stone|wood|metal|glass)
-        --force                  Allow overwriting an existing --output file
+        --no-minimap             Do not bake a minimap chart into the output
+        --add-minimap            Bake a minimap into an existing .map.json (in place unless --output)
+        --force                  Allow overwriting an existing --output file or minimap
         --dry-run                Convert and validate against #34 without writing output
         --inspect                Inspect source path and companion files without converting
     -h, --help                   Show this help text
@@ -127,6 +130,8 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Option<ConvertO
                     .push((pat.to_owned(), cat.to_owned()));
             }
             "--ktx2" => opts.ktx2 = true,
+            "--no-minimap" => opts.minimap = false,
+            "--add-minimap" => opts.add_minimap = true,
             "--force" => opts.force = true,
             "--dry-run" => opts.dry_run = true,
             "--inspect" => opts.inspect = true,
@@ -173,6 +178,35 @@ fn main() -> ExitCode {
                 return ExitCode::from(1);
             }
         }
+    }
+
+    if opts.add_minimap {
+        return match add_minimap(&opts) {
+            Ok(r) => {
+                println!(
+                    "{} minimap for '{}' revision {} ({}x{} cells over {:.0}x{:.0} m from ({:.1}, {:.1}); ground {}, low {}, tree {}, structure {}){}",
+                    if r.replaced { "replaced" } else { "added" },
+                    r.id,
+                    r.revision_short,
+                    r.cols,
+                    r.rows,
+                    r.span[0],
+                    r.span[1],
+                    r.min[0],
+                    r.min[1],
+                    r.cells[0],
+                    r.cells[1],
+                    r.cells[2],
+                    r.cells[3],
+                    if r.wrote_output { "" } else { " [dry-run]" }
+                );
+                ExitCode::SUCCESS
+            }
+            Err(err) => {
+                eprintln!("add-minimap failed: {err}");
+                ExitCode::from(1)
+            }
+        };
     }
 
     match convert(&opts) {

@@ -9,6 +9,7 @@ use crate::glb;
 use crate::gr1_map;
 use crate::rsb;
 use crate::sim::Level;
+use crate::sim::chart;
 use crate::sim::maps::{
     CollisionMesh, MAX_SCENERY, MAX_SIZE, MAX_SOLIDS, MIN_SCALE, MIN_SIZE, MapEnvironment,
     MapFile, SCHEMA, SPAWN_SLOTS, SceneryData, SolidData, SpawnData,
@@ -41,6 +42,10 @@ pub struct ConvertOptions {
     /// Optional per-surface physical material overrides (`(pattern, category)`),
     /// checked case-insensitively before heuristic classification (#94).
     pub material_overrides: Vec<(String, String)>,
+    /// Bake a minimap chart into the output (#137). On by default.
+    pub minimap: bool,
+    /// Add a minimap to an already converted `.map.json` instead of converting.
+    pub add_minimap: bool,
 }
 
 impl Default for ConvertOptions {
@@ -60,6 +65,8 @@ impl Default for ConvertOptions {
             inspect: false,
             ktx2: false,
             material_overrides: Vec::new(),
+            minimap: true,
+            add_minimap: false,
         }
     }
 }
@@ -311,6 +318,22 @@ fn map_scenery_prop(kind: &str) -> Option<&'static str> {
         "rock" | "boulder" => "rock",
         _ => return None,
     })
+}
+
+/// Bake the minimap chart into `file` unless `--no-minimap` was given (#137).
+/// `extra` holds solids that guide the chart without being in the file.
+fn bake_minimap(
+    file: &mut MapFile,
+    extra: &[SolidData],
+    level: Level,
+    opts: &ConvertOptions,
+) -> Result<(), String> {
+    if !opts.minimap {
+        return Ok(());
+    }
+    file.minimap = chart::bake(file, extra);
+    file.validate(level)
+        .map_err(|e| format!("baked minimap failed validation: {e}"))
 }
 
 fn serialize_map_bytes(file: &MapFile) -> Result<Vec<u8>, String> {
@@ -900,6 +923,9 @@ fn convert_gr1(opts: &ConvertOptions, kind: SourceKind) -> Result<ConversionRepo
         })
     });
 
+    // The trimesh export below drops the slabs; keep them to guide the minimap.
+    let chart_solids = solids.clone();
+
     // Optional full-fidelity .glb visual mesh + collision trimesh export.
     let mut visual_scene = None;
     let mut collision_mesh = None;
@@ -1211,6 +1237,7 @@ fn convert_gr1(opts: &ConvertOptions, kind: SourceKind) -> Result<ConversionRepo
         }
     }
 
+    bake_minimap(&mut map_file, &chart_solids, level, opts)?;
     let bytes = serialize_map_bytes(&map_file)?;
     let revision_short = sha256_short(&bytes);
     let wrote_output = if opts.dry_run {
@@ -1382,7 +1409,7 @@ pub fn convert(opts: &ConvertOptions) -> Result<ConversionReport, String> {
         ));
     }
 
-    let map_file = MapFile {
+    let mut map_file = MapFile {
         schema: SCHEMA,
         id: crate::sim::maps::id(level).to_owned(),
         spawns,
@@ -1407,6 +1434,7 @@ pub fn convert(opts: &ConvertOptions) -> Result<ConversionReport, String> {
         }
     }
 
+    bake_minimap(&mut map_file, &[], level, opts)?;
     let bytes = serialize_map_bytes(&map_file)?;
     let revision_short = sha256_short(&bytes);
 
@@ -1430,6 +1458,84 @@ pub fn convert(opts: &ConvertOptions) -> Result<ConversionReport, String> {
         unsupported,
         missing_assets,
         unknown_materials: Vec::new(),
+        wrote_output,
+    })
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct MinimapReport {
+    pub id: String,
+    pub revision_short: String,
+    pub cols: u32,
+    pub rows: u32,
+    pub min: [f32; 2],
+    pub span: [f32; 2],
+    /// Cells per layer: ground, low, tree, structure.
+    pub cells: [usize; 4],
+    pub replaced: bool,
+    pub wrote_output: bool,
+}
+
+/// Bake a minimap into an already converted `.map.json` (#137). Writes back
+/// to the input unless `--output` names another file, and keeps the input's
+/// compact or pretty JSON style. An existing minimap needs `--force`.
+pub fn add_minimap(opts: &ConvertOptions) -> Result<MinimapReport, String> {
+    let raw = fs::read(&opts.input)
+        .map_err(|e| format!("failed to read '{}': {e}", opts.input.display()))?;
+    let mut file: MapFile = serde_json::from_slice(&raw)
+        .map_err(|e| format!("failed to parse map '{}': {e}", opts.input.display()))?;
+    let level = opts
+        .level_override
+        .unwrap_or_else(|| crate::sim::maps::level_for_slug(&file.id));
+    file.validate(level)
+        .map_err(|e| format!("input failed #34 map validation: {e}"))?;
+    let replaced = file.minimap.is_some();
+    if replaced && !opts.force {
+        return Err(format!(
+            "'{}' already has a minimap (pass --force to replace it)",
+            opts.input.display()
+        ));
+    }
+    file.minimap = None;
+    let baked = chart::bake(&file, &[]).ok_or("map has no geometry to chart")?;
+    let grid = baked
+        .decode()
+        .map_err(|e| format!("baked minimap is invalid: {e}"))?;
+    file.minimap = Some(baked);
+    file.validate(level)
+        .map_err(|e| format!("baked minimap failed validation: {e}"))?;
+
+    let pretty = raw.iter().take_while(|b| **b != b'"').any(|b| *b == b'\n');
+    let bytes = if pretty {
+        serialize_map_bytes(&file)?
+    } else {
+        serde_json::to_vec(&file).map_err(|e| format!("failed to serialize output map: {e}"))?
+    };
+    let output = match opts.output.as_deref() {
+        Some(output) => {
+            ensure_safe_output_path(&opts.input, output, opts.force)?;
+            output
+        }
+        None => opts.input.as_path(),
+    };
+    let wrote_output = !opts.dry_run;
+    if wrote_output {
+        write_atomic(output, &bytes)
+            .map_err(|e| format!("failed to write '{}': {e}", output.display()))?;
+    }
+    let mut cells = [0; 4];
+    for layer in grid.cells.iter().flatten() {
+        cells[*layer as usize] += 1;
+    }
+    Ok(MinimapReport {
+        id: file.id,
+        revision_short: sha256_short(&bytes),
+        cols: grid.size.x,
+        rows: grid.size.y,
+        min: grid.min.to_array(),
+        span: grid.span.to_array(),
+        cells,
+        replaced,
         wrote_output,
     })
 }
@@ -1735,5 +1841,118 @@ mod tests {
 
     fn default_opts() -> ConvertOptions {
         ConvertOptions::default()
+    }
+
+    fn convert_courtyard(dir: &Path, minimap: bool) -> MapFile {
+        let src_path = dir.join("courtyard.fcsrc.json");
+        fs::write(
+            &src_path,
+            serde_json::to_vec_pretty(&courtyard_fixture()).unwrap(),
+        )
+        .unwrap();
+        let out = dir.join(format!("courtyard-{minimap}.map.json"));
+        convert(&ConvertOptions {
+            input: src_path,
+            output: Some(out.clone()),
+            minimap,
+            ..default_opts()
+        })
+        .unwrap();
+        serde_json::from_slice(&fs::read(out).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn conversion_bakes_a_minimap_unless_told_not_to() {
+        let dir = temp_dir("minimap-default");
+        let baked = convert_courtyard(&dir, true);
+        let grid = baked
+            .minimap
+            .as_ref()
+            .expect("baked by default")
+            .decode()
+            .unwrap();
+        assert_eq!(grid.size.max_element(), chart::BAKE_RES);
+        assert_eq!(
+            grid.at(bevy::math::vec2(0., 0.)),
+            Some(chart::Layer::Structure),
+            "the wall"
+        );
+        assert_eq!(
+            grid.at(bevy::math::vec2(10., -10.)),
+            Some(chart::Layer::Tree),
+            "the pine"
+        );
+        assert_eq!(convert_courtyard(&dir, false).minimap, None, "--no-minimap");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn add_minimap_charts_an_existing_trimesh_map_and_keeps_its_style() {
+        let dir = temp_dir("minimap-add");
+        let mut map = convert_courtyard(&dir, false);
+        map.id = "riverbed".into();
+        map.collision_mesh = Some(CollisionMesh {
+            vertices: vec![
+                [-30., 0., -30.],
+                [-30., 0., 30.],
+                [30., 0., -30.],
+                [30., 0., 30.],
+            ],
+            indices: vec![[0, 1, 2], [2, 1, 3]],
+            materials: vec![],
+            tri_materials: vec![],
+        });
+        let compact = dir.join("riverbed.map.json");
+        fs::write(&compact, serde_json::to_vec(&map).unwrap()).unwrap();
+        let opts = ConvertOptions {
+            input: compact.clone(),
+            add_minimap: true,
+            ..default_opts()
+        };
+
+        let dry = add_minimap(&ConvertOptions {
+            dry_run: true,
+            ..opts.clone()
+        })
+        .unwrap();
+        assert!(!dry.wrote_output);
+        assert!(
+            !fs::read_to_string(&compact)
+                .unwrap()
+                .contains("\"minimap\"")
+        );
+
+        let report = add_minimap(&opts).unwrap();
+        assert!(report.wrote_output && !report.replaced);
+        assert!(
+            report.span[0] > 60. && report.span[0] < 70.,
+            "bounded by the mesh, not the 40 m floor box"
+        );
+        let raw = fs::read_to_string(&compact).unwrap();
+        assert!(!raw.contains('\n'), "compact input stays compact");
+        let written: MapFile = serde_json::from_str(&raw).unwrap();
+        written.validate(Level::Castle).unwrap();
+        let grid = written.minimap.unwrap().decode().unwrap();
+        assert_eq!(
+            grid.at(bevy::math::vec2(0., 0.)),
+            Some(chart::Layer::Structure)
+        );
+        assert_eq!(
+            grid.at(bevy::math::vec2(-25., 25.)),
+            Some(chart::Layer::Ground),
+            "trimesh ground"
+        );
+
+        let again = add_minimap(&opts).unwrap_err();
+        assert!(again.contains("--force"), "{again}");
+        assert!(
+            add_minimap(&ConvertOptions {
+                force: true,
+                ..opts
+            })
+            .unwrap()
+            .replaced
+        );
+        let _ = fs::remove_dir_all(dir);
     }
 }

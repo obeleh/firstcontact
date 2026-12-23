@@ -4,6 +4,8 @@ use bevy::prelude::*;
 
 #[path = "maps.rs"]
 pub mod maps;
+#[path = "map_chart.rs"]
+pub mod chart;
 
 pub const RELOAD_SECONDS: f32 = 1.5;
 pub const MAGAZINE_CAPACITY: u8 = 20;

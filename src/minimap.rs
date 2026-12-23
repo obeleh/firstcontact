@@ -7,6 +7,7 @@
 //! heard walking, sprinting or firing nearby.
 
 use super::*;
+use crate::sim::chart::{self, Grid, Layer, Shape};
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use std::collections::HashMap;
 
@@ -74,187 +75,41 @@ fn chart_point(drawn: &Drawn, world: Vec2, side: f32) -> Vec2 {
     ((world - drawn.min) / drawn.span).clamp(Vec2::ZERO, Vec2::ONE) * extent
 }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
-enum Layer {
-    Ground,
-    Low,
-    Tree,
-    Structure,
-}
-
-/// Footprints above this many square metres are terrain masses (hills,
-/// cliffs) rather than buildings, so they draw in the low tone.
-const TERRAIN_AREA: f32 = 1_500.;
-
-fn layer(name: &str, bottom: f32, height: f32, area: f32) -> Layer {
-    match name {
-        "ground" | "asphalt" => Layer::Ground,
-        "trunk" => Layer::Tree,
-        _ if area > TERRAIN_AREA => Layer::Low,
-        _ if height >= 1.5 || bottom + height >= 2. => Layer::Structure,
-        _ if height < 0.3 && bottom < 0.5 => Layer::Ground,
-        _ => Layer::Low,
+/// The chart for `map`: its baked minimap when it has one (#137), else
+/// one drawn from its solids and tall foliage.
+fn chart(map: &Range, res: u32) -> Option<Grid> {
+    if let Some(baked) = &map.5.minimap {
+        return baked.decode().ok().map(|grid| grid.resample(res));
     }
-}
-
-/// Footprint of a solid on the ground plane: the convex hull of its
-/// corners projected onto `(x, z)`, plus its vertical bounds.
-fn footprint(solid: &Solid) -> (Vec<Vec2>, f32, f32) {
-    let half = solid.size * 0.5;
-    let mut corners = Vec::with_capacity(8);
-    let (mut low, mut high) = (f32::MAX, f32::MIN);
-    for i in 0..8 {
-        let local = vec3(
-            if i & 1 == 0 { -half.x } else { half.x },
-            if i & 2 == 0 { -half.y } else { half.y },
-            if i & 4 == 0 { -half.z } else { half.z },
-        );
-        let p = solid.pose.transform_point(local);
-        low = low.min(p.y);
-        high = high.max(p.y);
-        corners.push(p.xz());
-    }
-    (hull(corners), low, high - low)
-}
-
-fn hull(mut points: Vec<Vec2>) -> Vec<Vec2> {
-    points.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
-    points.dedup();
-    if points.len() < 3 {
-        return points;
-    }
-    let cross = |o: Vec2, a: Vec2, b: Vec2| (a - o).perp_dot(b - o);
-    let mut out: Vec<Vec2> = Vec::with_capacity(points.len() * 2);
-    for pass in [
-        &points[..],
-        &points.iter().rev().copied().collect::<Vec<_>>()[..],
-    ] {
-        let start = out.len();
-        for &p in pass {
-            while out.len() >= start + 2 && cross(out[out.len() - 2], out[out.len() - 1], p) <= 0. {
-                out.pop();
-            }
-            out.push(p);
-        }
-        out.pop();
-    }
-    out
-}
-
-fn area(polygon: &[Vec2]) -> f32 {
-    let edges = polygon.iter().zip(polygon.iter().cycle().skip(1));
-    edges.map(|(a, b)| a.perp_dot(*b)).sum::<f32>().abs() * 0.5
-}
-
-/// Whether `p` lies inside the counter-clockwise polygon or within `grow`
-/// of its edge, so walls thinner than a texel still show up.
-fn covers(polygon: &[Vec2], p: Vec2, grow: f32) -> bool {
-    let mut edges = polygon.iter().zip(polygon.iter().cycle().skip(1));
-    let inside = polygon.len() >= 3 && edges.clone().all(|(&a, &b)| (b - a).perp_dot(p - a) >= 0.);
-    inside
-        || edges.any(|(&a, &b)| {
-            let along = b - a;
-            let t = ((p - a).dot(along) / along.length_squared().max(1e-6)).clamp(0., 1.);
-            p.distance(a + along * t) <= grow
-        })
-}
-
-struct Shape {
-    layer: Layer,
-    polygon: Vec<Vec2>,
-}
-
-fn shapes(map: &Range) -> Vec<Shape> {
-    let mut out: Vec<Shape> = map
+    let mut shapes: Vec<Shape> = map
         .0
         .iter()
-        .map(|solid| {
-            let (polygon, bottom, height) = footprint(solid);
-            Shape {
-                layer: layer(solid.name, bottom, height, area(&polygon)),
-                polygon,
-            }
-        })
+        .map(|solid| Shape::solid(solid.name, &solid.pose, solid.size))
         .collect();
-    for (name, pose) in &map.1 {
-        if foliage_concealment_height(name) < 4. {
-            continue;
-        }
-        let radius = 1.6 * pose.scale.x.abs().max(pose.scale.z.abs());
-        let polygon = (0..8)
-            .map(|i| {
-                let angle = i as f32 * std::f32::consts::TAU / 8.;
-                pose.translation.xz() + Vec2::from_angle(angle) * radius
-            })
-            .collect();
-        out.push(Shape {
-            layer: Layer::Tree,
-            polygon,
-        });
-    }
-    out
-}
-
-fn bounds(shapes: &[Shape]) -> Option<(Vec2, Vec2)> {
-    let ground = shapes.iter().any(|s| s.layer == Layer::Ground);
-    let points = shapes
-        .iter()
-        .filter(|s| !ground || s.layer == Layer::Ground)
-        .flat_map(|s| s.polygon.iter().copied());
-    let (min, max) = points.fold((Vec2::MAX, Vec2::MIN), |(lo, hi), p| (lo.min(p), hi.max(p)));
-    (min.x < max.x && min.y < max.y).then_some((min, max))
+    shapes.extend(
+        map.1
+            .iter()
+            .filter_map(|(name, pose)| Shape::tree(name, pose)),
+    );
+    let (min, max) = chart::bounds(&shapes)?;
+    let (min, span) = chart::padded(min, max);
+    let mut grid = Grid::new(min, span, res);
+    grid.draw_shapes(&shapes);
+    Some(grid)
 }
 
 /// Rasterise the map into RGBA texels. Returns the texture size and the
 /// world rectangle it covers.
 fn draw(map: &Range, res: u32) -> Option<(UVec2, Vec<u8>, Vec2, Vec2)> {
-    let shapes = shapes(map);
-    let (min, max) = bounds(&shapes)?;
-    let pad = (max - min).max_element() * 0.02;
-    let (min, span) = (min - pad, max - min + 2. * pad);
-    let texel = span.max_element() / res as f32;
-    let size = (span / texel).ceil().as_uvec2().max(UVec2::ONE);
-    let mut layers = vec![None; (size.x * size.y) as usize];
-    for kind in [Layer::Ground, Layer::Low, Layer::Tree, Layer::Structure] {
-        let grow = if kind == Layer::Tree {
-            texel
-        } else {
-            texel * 0.5
-        };
-        for shape in shapes.iter().filter(|s| s.layer == kind) {
-            let (lo, hi) = shape
-                .polygon
-                .iter()
-                .fold((Vec2::MAX, Vec2::MIN), |(lo, hi), &p| {
-                    (lo.min(p), hi.max(p))
-                });
-            let first = ((lo - grow - min) / texel)
-                .floor()
-                .max(Vec2::ZERO)
-                .as_uvec2();
-            let last = ((hi + grow - min) / texel).ceil().as_uvec2().min(size);
-            for y in first.y..last.y {
-                for x in first.x..last.x {
-                    let p = min + (vec2(x as f32, y as f32) + 0.5) * texel;
-                    if covers(&shape.polygon, p, grow) {
-                        layers[(y * size.x + x) as usize] = Some(kind);
-                    }
-                }
-            }
-        }
-    }
-    let at = |x: i64, y: i64| {
-        (x >= 0 && y >= 0 && x < size.x as i64 && y < size.y as i64)
-            .then(|| layers[(y as u32 * size.x + x as u32) as usize])
-            .flatten()
-    };
-    let mut pixels = vec![0; layers.len() * 4];
+    let grid = chart(map, res)?;
+    let size = grid.size;
+    let mut pixels = vec![0; grid.cells.len() * 4];
     for (i, texel) in pixels.chunks_exact_mut(4).enumerate() {
         let (x, y) = ((i as u32 % size.x) as i64, (i as u32 / size.x) as i64);
-        let Some(kind) = layers[i] else { continue };
+        let Some(kind) = grid.cells[i] else { continue };
         let edge = [(-1, 0), (1, 0), (0, -1), (0, 1)]
             .iter()
-            .any(|(dx, dy)| at(x + dx, y + dy).is_none());
+            .any(|(dx, dy)| grid.get(x + dx, y + dy).is_none());
         texel.copy_from_slice(&match kind {
             _ if edge => OUTLINE,
             Layer::Ground => GROUND,
@@ -263,7 +118,7 @@ fn draw(map: &Range, res: u32) -> Option<(UVec2, Vec<u8>, Vec2, Vec2)> {
             Layer::Structure => STRUCTURE,
         });
     }
-    Some((size, pixels, min, span))
+    Some((size, pixels, grid.min, grid.span))
 }
 
 pub(super) fn spawn(column: &mut ChildSpawnerCommands, images: &mut Assets<Image>) {
@@ -629,35 +484,33 @@ mod tests {
 
     #[test]
     fn layers_follow_name_and_height() {
-        assert_eq!(layer("ground", -1., 1., 9e4), Layer::Ground);
-        assert_eq!(layer("trunk", 0., 6., 0.1), Layer::Tree);
-        assert_eq!(layer("brick", 0., 3., 40.), Layer::Structure);
-        assert_eq!(layer("roof", 5.2, 0.3, 700.), Layer::Structure);
-        assert_eq!(layer("wall", 8., 29., 1e4), Layer::Low, "hillside block");
-        assert_eq!(layer("step", 0., 0.4, 2.), Layer::Low);
-        assert_eq!(layer("stone", 0., 0.01, 30.), Layer::Ground);
+        assert_eq!(chart::layer("ground", -1., 1., 9e4), Layer::Ground);
+        assert_eq!(chart::layer("trunk", 0., 6., 0.1), Layer::Tree);
+        assert_eq!(chart::layer("brick", 0., 3., 40.), Layer::Structure);
+        assert_eq!(chart::layer("roof", 5.2, 0.3, 700.), Layer::Structure);
+        assert_eq!(
+            chart::layer("wall", 8., 29., 1e4),
+            Layer::Low,
+            "hillside block"
+        );
+        assert_eq!(chart::layer("step", 0., 0.4, 2.), Layer::Low);
+        assert_eq!(chart::layer("stone", 0., 0.01, 30.), Layer::Ground);
     }
 
     #[test]
     fn rotated_box_projects_to_its_turned_footprint() {
-        let solid = |rot| Solid {
-            name: "wall",
-            pose: Transform::from_rotation(rot),
-            size: vec3(4., 2., 0.2),
-            color: 0,
-            collision_only: false,
-            collider: avian3d::prelude::Collider::cuboid(4., 2., 0.2),
-        };
-        let (flat, _, height) = footprint(&solid(Quat::IDENTITY));
-        assert!(covers(&flat, vec2(1.9, 0.), 0.));
-        assert!(!covers(&flat, vec2(0., 1.), 0.));
+        let size = vec3(4., 2., 0.2);
+        let (flat, _, height) = chart::footprint(&Transform::IDENTITY, size);
+        assert!(chart::covers(&flat, vec2(1.9, 0.), 0.));
+        assert!(!chart::covers(&flat, vec2(0., 1.), 0.));
         assert!((height - 2.).abs() < 1e-5);
-        assert!((area(&flat) - 0.8).abs() < 1e-4);
-        let (turned, _, _) = footprint(&solid(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2)));
-        assert!(covers(&turned, vec2(0., 1.9), 0.));
-        assert!(!covers(&turned, vec2(1.9, 0.), 0.));
+        assert!((chart::area(&flat) - 0.8).abs() < 1e-4);
+        let turn = Transform::from_rotation(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2));
+        let (turned, _, _) = chart::footprint(&turn, size);
+        assert!(chart::covers(&turned, vec2(0., 1.9), 0.));
+        assert!(!chart::covers(&turned, vec2(1.9, 0.), 0.));
         assert!(
-            covers(&turned, vec2(0.3, 0.), 0.25),
+            chart::covers(&turned, vec2(0.3, 0.), 0.25),
             "thin walls grow to a texel"
         );
     }
@@ -798,8 +651,7 @@ mod tests {
         };
         let mut matched = 0;
         for solid in &map.0 {
-            let (polygon, bottom, height) = footprint(solid);
-            if layer(solid.name, bottom, height, area(&polygon)) != Layer::Structure {
+            if Shape::solid(solid.name, &solid.pose, solid.size).layer != Layer::Structure {
                 continue;
             }
             let centre = solid.pose.translation.xz();

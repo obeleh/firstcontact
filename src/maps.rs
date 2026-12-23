@@ -85,6 +85,9 @@ pub struct MapFile {
     pub collision_mesh: Option<CollisionMesh>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ladders: Vec<LadderData>,
+    /// Baked minimap chart (#137). Older clients ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minimap: Option<MinimapData>,
 }
 
 /// Climbable vertical ladder mounted against a wall face (#113, #114).
@@ -450,6 +453,23 @@ pub struct CollisionMesh {
     pub tri_materials: Vec<u8>,
 }
 
+/// Longest side of a baked minimap grid.
+pub const MAX_MINIMAP_SIDE: u32 = 1_024;
+
+/// A north-up minimap grid (#137). `cells` is run-length encoded row by row
+/// from the north-west corner: an optional count, then `.` empty, `g`
+/// ground, `l` low cover, `t` tree or `s` structure.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MinimapData {
+    /// World `(x, z)` of the north-west corner.
+    pub min: [f32; 2],
+    /// World `(x, z)` size the grid covers.
+    pub span: [f32; 2],
+    pub cols: u32,
+    pub rows: u32,
+    pub cells: String,
+}
+
 #[derive(Default)]
 pub struct MapDetails {
     pub decorations: Vec<Decoration>,
@@ -463,6 +483,7 @@ pub struct MapDetails {
     pub collision_trimesh: Option<Collider>,
     pub collision_tri_materials: Vec<&'static str>,
     pub ladders: Vec<Ladder>,
+    pub minimap: Option<MinimapData>,
 }
 
 /// True when `slug` is a safe map identifier (`1..=32` lowercase ASCII letters,
@@ -906,6 +927,11 @@ impl MapFile {
                 return Err(invalid(format!("ladder {i} invalid normal {:?}", l.normal)));
             }
         }
+        if let Some(minimap) = &self.minimap {
+            minimap
+                .decode()
+                .map_err(|e| invalid(format!("invalid minimap: {e}")))?;
+        }
         Ok(())
     }
 
@@ -950,6 +976,7 @@ impl MapFile {
                     normal: Vec2::from_array(l.normal).normalize_or(Vec2::X),
                 })
                 .collect(),
+            minimap: self.minimap.clone(),
         };
         for s in &self.solids {
             let name = intern_solid(&s.name).unwrap();
