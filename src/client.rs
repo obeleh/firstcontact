@@ -2,6 +2,8 @@
 mod ambience;
 #[path = "debug_geometry.rs"]
 mod debug_geometry;
+#[path = "dev_shot.rs"]
+mod dev_shot;
 #[path = "feedback.rs"]
 mod feedback;
 #[path = "foliage.rs"]
@@ -732,6 +734,9 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
         None => (level.build(), level.spawn(0)),
     };
     let mut app = App::new();
+    if let Some(shots) = dev_shot::Shots::from_env() {
+        app.insert_resource(shots);
+    }
     crate::map_art::register(&mut app);
     settings::install(&mut app);
     volume::install(&mut app);
@@ -829,7 +834,8 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
                 .after(bevy::input::InputSystems)
                 .after(bevy::ui::UiSystems::Focus),
         )
-        .add_systems(FixedUpdate, simulate)
+        .add_systems(FixedUpdate, (simulate, dev_shot::pin).chain())
+        .add_systems(Update, dev_shot::update)
         .add_systems(
             Update,
             (
