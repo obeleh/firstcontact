@@ -255,7 +255,14 @@ fn default_terrain_uv_scale() -> f32 {
     6.0
 }
 
-fn ray_triangle(origin: Vec3, dir: Vec3, v0: Vec3, v1: Vec3, v2: Vec3, limit: f32) -> Option<(f32, Vec3)> {
+fn ray_triangle(
+    origin: Vec3,
+    dir: Vec3,
+    v0: Vec3,
+    v1: Vec3,
+    v2: Vec3,
+    limit: f32,
+) -> Option<(f32, Vec3)> {
     let e1 = v1 - v0;
     let e2 = v2 - v0;
     let h = dir.cross(e2);
@@ -876,11 +883,15 @@ impl MapFile {
             if env.fog_color.is_some_and(|c| c > 0xffffff)
                 || env.fog_start.is_some_and(|v| !bounded(v, 0., 2000.))
                 || env.fog_end.is_some_and(|v| !bounded(v, 1., 4000.))
-                || env.sun_illuminance.is_some_and(|v| !bounded(v, 0., 500_000.))
-                || env.ambient_brightness.is_some_and(|v| !bounded(v, 0., 100_000.))
                 || env
-                    .sun_direction
-                    .is_some_and(|d| !d.iter().all(|v| v.is_finite()) || Vec3::from_array(d).length_squared() < 1e-4)
+                    .sun_illuminance
+                    .is_some_and(|v| !bounded(v, 0., 500_000.))
+                || env
+                    .ambient_brightness
+                    .is_some_and(|v| !bounded(v, 0., 100_000.))
+                || env.sun_direction.is_some_and(|d| {
+                    !d.iter().all(|v| v.is_finite()) || Vec3::from_array(d).length_squared() < 1e-4
+                })
             {
                 return Err(invalid("invalid map environment parameters"));
             }
@@ -897,7 +908,9 @@ impl MapFile {
             let n = cm.vertices.len() as u32;
             for (i, tri) in cm.indices.iter().enumerate() {
                 if tri.iter().any(|&idx| idx >= n) {
-                    return Err(invalid(format!("collision_mesh triangle {i} index out of range")));
+                    return Err(invalid(format!(
+                        "collision_mesh triangle {i} index out of range"
+                    )));
                 }
             }
             if !cm.tri_materials.is_empty() {
@@ -907,7 +920,9 @@ impl MapFile {
                     ));
                 }
                 if cm.materials.is_empty() || cm.materials.len() > 255 {
-                    return Err(invalid("collision_mesh materials palette is empty or too large"));
+                    return Err(invalid(
+                        "collision_mesh materials palette is empty or too large",
+                    ));
                 }
                 for m in &cm.materials {
                     if intern_physical_surface(m).is_none() {
@@ -1023,7 +1038,8 @@ impl MapFile {
             let vehicle_boxes = vehicle_cover_boxes(name);
             if !vehicle_boxes.is_empty() {
                 for &(local_pos, local_size, rgb) in vehicle_boxes {
-                    let scaled_size = Vec3::from_array(local_size) * t.scale.abs().max(Vec3::splat(0.25));
+                    let scaled_size =
+                        Vec3::from_array(local_size) * t.scale.abs().max(Vec3::splat(0.25));
                     let world_pos =
                         t.translation + t.rotation * (Vec3::from_array(local_pos) * t.scale);
                     range.0.push(Solid {
@@ -1154,8 +1170,10 @@ where
 }
 
 fn packages_root() -> Option<PathBuf> {
-    let (Some(root), Ok(key)) = (std::env::var_os("FC_PACKAGES"), std::env::var("FC_JOIN_KEY"))
-    else {
+    let (Some(root), Ok(key)) = (
+        std::env::var_os("FC_PACKAGES"),
+        std::env::var("FC_JOIN_KEY"),
+    ) else {
         return None;
     };
     Some(PathBuf::from(root).join(format!("{:x}", Sha256::digest(key.as_bytes()))))
@@ -1337,10 +1355,7 @@ pub fn discover_maps() -> Vec<String> {
 #[allow(dead_code)]
 pub fn active_slug(level: Level) -> String {
     let idx = slot_index(level);
-    registry()
-        .read()
-        .unwrap()
-        .slots[idx]
+    registry().read().unwrap().slots[idx]
         .as_ref()
         .map(|c| c.slug.clone())
         .unwrap_or_else(|| id(level).to_owned())
@@ -1513,7 +1528,10 @@ mod tests {
         for level in [Level::Range, Level::Embassy] {
             let on_disk = std::fs::read(bundled(path(level))).unwrap();
             let payload = bytes(level).unwrap();
-            assert!(&*payload == on_disk.as_slice(), "{level:?} payload differs from disk");
+            assert!(
+                &*payload == on_disk.as_slice(),
+                "{level:?} payload differs from disk"
+            );
             let digest: [u8; 32] = Sha256::digest(&*payload).into();
             assert_eq!(revision(level).unwrap(), digest);
             assert_eq!(level.revision().unwrap(), digest);
@@ -1556,10 +1574,22 @@ mod tests {
             schema: SCHEMA,
             id: "range".into(),
             spawns: vec![
-                SpawnData { pos: [-4., 4.], yaw: 0. },
-                SpawnData { pos: [4., 4.], yaw: 0. },
-                SpawnData { pos: [-4., -4.], yaw: std::f32::consts::PI },
-                SpawnData { pos: [4., -4.], yaw: std::f32::consts::PI },
+                SpawnData {
+                    pos: [-4., 4.],
+                    yaw: 0.,
+                },
+                SpawnData {
+                    pos: [4., 4.],
+                    yaw: 0.,
+                },
+                SpawnData {
+                    pos: [-4., -4.],
+                    yaw: std::f32::consts::PI,
+                },
+                SpawnData {
+                    pos: [4., -4.],
+                    yaw: std::f32::consts::PI,
+                },
             ],
             solids: vec![
                 SolidData {
@@ -1592,7 +1622,9 @@ mod tests {
             }),
             ..Default::default()
         };
-        let range = map.to_range(Level::Range).expect("valid original test layout");
+        let range = map
+            .to_range(Level::Range)
+            .expect("valid original test layout");
         assert!(range.0.iter().all(|s| s.collision_only));
         assert!(range.5.terrain.is_some());
         // Collision-only wall still stops shots and blocks movement.
@@ -1685,11 +1717,16 @@ mod tests {
         for _ in 0..120 {
             p.walk(&world, bevy::prelude::Vec2::NEG_Y, false, crate::net::DT);
         }
-        assert!(p.feet.z < -4.0, "shrub should remain passable: {:?}", p.feet);
+        assert!(
+            p.feet.z < -4.0,
+            "shrub should remain passable: {:?}",
+            p.feet
+        );
     }
 
     #[test]
-    fn foliage_library_separates_solid_tree_trunks_from_passable_soft_foliage_and_concealment_heights() {
+    fn foliage_library_separates_solid_tree_trunks_from_passable_soft_foliage_and_concealment_heights()
+     {
         let mut map = fixture(Level::Castle);
         map.solids = vec![SolidData {
             name: "ground".into(),
@@ -1718,7 +1755,9 @@ mod tests {
             scale: [1., 1., 1.],
         })
         .collect();
-        let world = map.to_range(Level::Castle).expect("all foliage species validate");
+        let world = map
+            .to_range(Level::Castle)
+            .expect("all foliage species validate");
         // Only the 2 tree species (pine, birch) synthesize solid trunks; soft foliage stays passable.
         assert_eq!(world.0.iter().filter(|s| s.name == "trunk").count(), 2);
         // Concealment heights cover standing/crouched/prone tiers cleanly.
@@ -1810,8 +1849,20 @@ mod tests {
         }
         let mut map = fixture(Level::Castle);
         map.solids = [
-            "facade", "stucco", "concrete", "cobble", "shutter", "parapet", "column", "balcony",
-            "arch", "floor", "ceiling", "counter", "partition", "stair",
+            "facade",
+            "stucco",
+            "concrete",
+            "cobble",
+            "shutter",
+            "parapet",
+            "column",
+            "balcony",
+            "arch",
+            "floor",
+            "ceiling",
+            "counter",
+            "partition",
+            "stair",
         ]
         .into_iter()
         .enumerate()
@@ -1827,7 +1878,9 @@ mod tests {
         map.collision_mesh = None;
         map.terrain = None;
         map.scenery.clear();
-        let world = map.to_range(Level::Castle).expect("all building pieces validate");
+        let world = map
+            .to_range(Level::Castle)
+            .expect("all building pieces validate");
         assert_eq!(world.0.len(), 14);
     }
 
