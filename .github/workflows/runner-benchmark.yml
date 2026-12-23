@@ -1,0 +1,39 @@
+name: Benchmark Linux to Windows
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-gnu:
+    if: github.repository == 'obeleh/firstcontact' && github.ref == 'refs/heads/main' && (github.actor == 'obeleh' || github.actor == 'SjuulArtreides')
+    runs-on: fc-isolated-cross
+    timeout-minutes: 100
+    env:
+      CARGO_HOME: /work/cargo
+      RUSTUP_HOME: /work/rustup
+      CARGO_TARGET_DIR: /work/project/target
+      CARGO_BUILD_JOBS: "3"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build Windows client and measure a warm game rebuild
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH="/work/tools/usr/bin:/usr/local/cargo/bin:$PATH"
+          rustc --version
+          target=x86_64-pc-windows-gnu
+          exe="$CARGO_TARGET_DIR/$target/release/first-contact.exe"
+          for pass in initial warm; do
+            if [[ "$pass" == warm ]]; then
+              touch src/main.rs
+            fi
+            start=$(date +%s)
+            cargo build --locked --release --bin first-contact --target "$target"
+            file "$exe" | grep -F 'PE32+ executable'
+            echo "$pass build took $(($(date +%s) - start)) seconds" >> "$GITHUB_STEP_SUMMARY"
+          done
+          x86_64-w64-mingw32-objdump -p "$exe" | grep 'DLL Name'

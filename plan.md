@@ -239,3 +239,5 @@ Local implementation DONE · Release TODO. Verified a signed-in Chrome upload of
 Local checks passed with actionlint 1.7.12 and the workflow packaging and archive scripts using v0.55.0 binaries. Verified both signed Join launchers and games with lipo and codesign, all three ZIPs with unzip, and failure when the arm64 archive was absent. Hosted cold and warm runs still needed to measure the combined cache and check the five-minute target.
 
 #119 · Test cleanup DONE. Combined six overlapping spawn and cache tests into three. Preserved map fixture, on-disk, parsed, hash, slice identity and invalid spawn checks. Passed `cargo test --release --locked --offline --no-default-features` (139 tests), `sh scripts/test-version.sh` and actionlint.
+
+#119 · IN PROGRESS · Manual Windows cross-build benchmark on a single-use Linux worker. Restrict dispatch to main and the two maintainers. Measure the first build with any existing dependencies and a forced warm game rebuild, check PE format and list DLL imports. This job does not publish binaries. Windows gameplay and macOS packaging remain separate checks.
