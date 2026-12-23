@@ -984,7 +984,13 @@ impl Player {
                 0.85
             } else if self.height < 1.6 {
                 1.7
-            } else if self.health.legs == 0 && self.jog && self.ads < 0.1 && self.lean == 0. {
+            } else if self.health.legs == 0
+                && self.jog
+                && movement.y < 0.
+                && self.ads < 0.1
+                && self.lean == 0.
+            {
+                // Sprint only drives forward; backwards and sideways stay at run pace.
                 6.0
             } else {
                 3.8
@@ -1850,6 +1856,29 @@ mod tests {
                 Some("brick")
             );
         }
+    }
+    #[test]
+    fn sprint_needs_the_forward_key() {
+        let map = Range::layout();
+        let pace = |movement: Vec2| {
+            let mut p = Player {
+                jog: true,
+                ..default()
+            };
+            for _ in 0..24 {
+                p.walk(&map, movement, false, crate::net::DT);
+            }
+            p.speed.xz().length()
+        };
+        let forward = pace(vec2(0., -1.));
+        assert!((forward - 6.).abs() < 0.001, "{forward}");
+        for other in [vec2(0., 1.), vec2(1., 0.), vec2(-1., 0.)] {
+            let speed = pace(other);
+            assert!((speed - 3.8).abs() < 0.001, "{other} {speed}");
+            assert!(speed <= forward * 0.65);
+        }
+        // Forward with a strafe still sprints.
+        assert!(pace(vec2(1., -1.)) > 6.);
     }
     #[test]
     fn peeking_slows_strafing_and_stops_sprinting() {

@@ -1212,7 +1212,8 @@ fn simulate(
     }
     let (stride, volume) = if p.height < 1.6 {
         (0.95, 0.24)
-    } else if p.jog && p.health.legs == 0 && p.ads < 0.1 {
+    } else if p.jog && p.speed.xz().length() > 5. {
+        // Sprint gait only at sprint speed, which needs the forward key (#100).
         (1.84, 0.78)
     } else {
         (1.60, 0.52)
