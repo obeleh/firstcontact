@@ -366,6 +366,12 @@ fn wound_sounds(previous: u8, health: injury::Health, now: f32) -> impl Iterator
         })
 }
 
+/// A ten-cell bar for a building grenade throw: `[|||||-----]`.
+fn throw_meter(strength: f32) -> String {
+    let full = (strength.clamp(0., 1.) * 10.).ceil() as usize;
+    format!("[{}{}]", "|".repeat(full), "-".repeat(10 - full))
+}
+
 fn on_gravel(point: Vec3) -> bool {
     (point.x.abs() < 8. && (-106.0..2.).contains(&point.z))
         || ((point.x - 11.).abs() < 1.5 && (-16.5..2.5).contains(&point.z))
@@ -1187,8 +1193,13 @@ fn input(
     if !p.rifle.specs().auto_capable {
         c.semi = true;
     }
-    // Grenades leave the hand one press at a time.
-    let single = c.semi || p.slot != WeaponSlot::Rifle;
+    // A hand grenade builds its throw while the button is held and leaves
+    // the hand on release; the launcher fires one press at a time.
+    let single = match p.slot {
+        WeaponSlot::Rifle => c.semi,
+        WeaponSlot::Frag | WeaponSlot::Smoke => false,
+        WeaponSlot::Launcher => true,
+    };
     // A click used to capture the cursor must never start a burst.
     if mouse.just_pressed(MouseButton::Left) {
         c.fire = true;
@@ -1924,6 +1935,11 @@ fn display(
             p.health.shield as f32 * net::DT
         ));
     }
+    if p.charge > 0. {
+        stance_label
+            .0
+            .push_str(&format!("   /   THROW {}", throw_meter(p.throw_strength())));
+    }
     hud.0 = format!(
         "{state}   {:02} / {}   {result}   {}\n{help}",
         p.ammo,
@@ -2044,6 +2060,17 @@ fn display(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_throw_meter_fills_with_the_hold() {
+        assert_eq!(
+            throw_meter(1. / 64.),
+            "[|---------]",
+            "a tap shows a sliver"
+        );
+        assert_eq!(throw_meter(0.5), "[|||||-----]");
+        assert_eq!(throw_meter(1.), "[||||||||||]");
+        assert_eq!(throw_meter(2.), "[||||||||||]");
+    }
     #[test]
     fn reload_does_not_rewind_or_stutter_on_corrected_ticks() {
         for fps in [60, 120, 144, 240] {

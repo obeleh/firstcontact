@@ -61,7 +61,13 @@ pub const FRAG_FUSE_SECONDS: f32 = 3.0;
 pub const FRAG_BLAST_RADIUS: f32 = 11.0;
 /// Within this distance of the torso a frag deals full damage.
 pub const FRAG_LETHAL_RADIUS: f32 = 3.5;
+/// Launch speed of a full-strength throw: a charged throw or the quick-throw
+/// key.
 const FRAG_THROW_SPEED: f32 = 14.0;
+/// Launch speed of a tapped throw, a short toss.
+const FRAG_TOSS_SPEED: f32 = 5.0;
+/// Holding the trigger this long builds a grenade throw to full strength.
+pub const THROW_CHARGE_SECONDS: f32 = 1.0;
 /// Distance kept between the grenade's centre and any surface.
 const FRAG_RADIUS: f32 = 0.05;
 const FRAG_RESTITUTION: f32 = 0.35;
@@ -1164,6 +1170,9 @@ pub struct Player {
     /// Frag grenades left this life.
     pub frags: u8,
     pub frag_cooldown: f32,
+    /// Seconds the trigger has been held to build a grenade throw, capped at
+    /// [`THROW_CHARGE_SECONDS`]; zero when no throw is building.
+    pub charge: f32,
     /// Smoke grenades left this life.
     pub smokes: u8,
     /// The weapon in hand.
@@ -1215,6 +1224,7 @@ impl Default for Player {
             grenade_reload: 0.,
             frags: FRAG_COUNT,
             frag_cooldown: 0.,
+            charge: 0.,
             smokes: SMOKE_COUNT,
             slot: WeaponSlot::Rifle,
             equip: 0.,
@@ -1287,6 +1297,8 @@ impl Player {
         }
         self.slot = slot;
         self.equip = EQUIP_SECONDS;
+        // Putting the grenade away cancels its throw and keeps it.
+        self.charge = 0.;
         self.ads = 0.;
         self.reload = 0.;
         self.burst = 0.;
@@ -1435,7 +1447,40 @@ impl Player {
     pub fn throw_smoke(&mut self, map: &Range) -> Option<Frag> {
         self.throw_grenade(map, true)
     }
+    /// Whether a frag or smoke grenade in hand could be thrown now.
+    pub fn can_throw_in_hand(&self) -> bool {
+        let left = match self.slot {
+            WeaponSlot::Frag => self.frags,
+            WeaponSlot::Smoke => self.smokes,
+            _ => 0,
+        };
+        self.health.hp > 0 && self.ready() && left > 0 && self.frag_cooldown <= 0.
+    }
+    /// Builds the throw of the grenade in hand while the trigger is held.
+    pub fn charge_throw(&mut self, dt: f32) {
+        self.charge = if self.can_throw_in_hand() {
+            (self.charge + dt).min(THROW_CHARGE_SECONDS)
+        } else {
+            0.
+        };
+    }
+    /// How far a throw has built, from just above 0 for a tap to 1 at full
+    /// strength.
+    pub fn throw_strength(&self) -> f32 {
+        (self.charge / THROW_CHARGE_SECONDS).clamp(0., 1.)
+    }
     fn throw_grenade(&mut self, map: &Range, smoke: bool) -> Option<Frag> {
+        // A built throw sets the launch speed; the quick-throw key, which
+        // builds nothing, throws at full strength.
+        let speed = if self.charge > 0. {
+            // Smoothstep, so strength builds gently from a toss and settles
+            // into the full throw.
+            let t = self.throw_strength();
+            FRAG_TOSS_SPEED + (FRAG_THROW_SPEED - FRAG_TOSS_SPEED) * t * t * (3. - 2. * t)
+        } else {
+            FRAG_THROW_SPEED
+        };
+        self.charge = 0.;
         let (left, slot) = if smoke {
             (&mut self.smokes, WeaponSlot::Smoke)
         } else {
@@ -1459,7 +1504,7 @@ impl Player {
             } else {
                 hand
             },
-            vel: forward * FRAG_THROW_SPEED + Vec3::Y * 3. + self.speed + Vec3::Y * self.velocity,
+            vel: forward * speed + Vec3::Y * 3. + self.speed + Vec3::Y * self.velocity,
             fuse: if smoke {
                 SMOKE_FUSE_SECONDS
             } else {

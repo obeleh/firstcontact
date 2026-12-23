@@ -142,6 +142,8 @@ pub struct Input {
 impl Input {
     pub fn apply(self, p: &mut Player, map: &Range) -> Option<Shot> {
         if p.health.hp == 0 {
+            // Dying drops a building throw; the grenade stays unthrown.
+            p.charge = 0.;
             return None;
         }
         p.yaw = self.yaw;
@@ -171,6 +173,7 @@ impl Input {
         }
         p.walk(map, self.movement, self.duck, DT);
         if p.health.hp == 0 {
+            p.charge = 0.;
             return None;
         }
         p.peek(map, self.peek, DT);
@@ -182,16 +185,25 @@ impl Input {
                 p.health.shield - 1
             };
         }
+        // Holding the trigger with a grenade in hand builds the throw;
+        // releasing it throws (see `throws` and `smokes`).
+        if self.fire && matches!(p.slot, WeaponSlot::Frag | WeaponSlot::Smoke) {
+            p.charge_throw(DT);
+        }
         p.tick(map, self.fire, self.reload, DT)
     }
-    /// Whether this tick throws a frag: the quick-throw key, or the trigger
-    /// with a frag in hand. Call after [`Input::apply`].
+    /// Whether this tick throws a frag: the quick-throw key, or releasing the
+    /// trigger after building a throw with a frag in hand. Call after
+    /// [`Input::apply`].
     pub fn throws(&self, p: &Player) -> bool {
-        self.throw || (self.fire && p.slot == WeaponSlot::Frag && p.ready())
+        self.throw || self.releases(p, WeaponSlot::Frag)
     }
     /// Whether this tick throws the smoke grenade held in hand.
     pub fn smokes(&self, p: &Player) -> bool {
-        self.fire && p.slot == WeaponSlot::Smoke && p.ready()
+        self.releases(p, WeaponSlot::Smoke)
+    }
+    fn releases(&self, p: &Player, slot: WeaponSlot) -> bool {
+        !self.fire && p.slot == slot && p.charge > 0.
     }
     /// Whether this tick fires the 40mm launcher held in hand.
     pub fn launches(&self, p: &Player) -> bool {
@@ -1580,7 +1592,13 @@ impl Peer {
                 let Some(cmd) = self.queue.get(&(self.ack + 1)) else {
                     break;
                 };
-                if cmd.fire || cmd.reload || cmd.jump || cmd.respawn || cmd.throw {
+                if cmd.fire
+                    || cmd.reload
+                    || cmd.jump
+                    || cmd.respawn
+                    || cmd.throw
+                    || self.player.charge > 0.
+                {
                     break;
                 }
                 let cmd = self.queue.remove(&(self.ack + 1)).unwrap();
@@ -1626,6 +1644,9 @@ impl Peer {
                 || cmd.respawn
                 || cmd.throw
                 || cmd.switch.is_some()
+                // Each input counts while a throw builds, so its release is
+                // never merged away.
+                || self.player.charge > 0.
                 || (self.catch_up && self.queue.len() < queue_limit && !(drain && cmd.seq == first))
             {
                 break;
@@ -1672,7 +1693,11 @@ impl Peer {
         // Aim inputs are absolute. Keep the shot's settled aim on ticks without a packet.
         self.held.pitch = self.player.pitch;
         self.held.yaw = self.player.yaw;
-        self.held.fire = false;
+        // A building throw keeps the trigger held through a missing packet,
+        // so a late packet cannot release it early.
+        if self.player.charge <= 0. {
+            self.held.fire = false;
+        }
         self.held.reload = false;
         self.held.jump = false;
         Ok(shot)
@@ -5090,6 +5115,138 @@ mod tests {
         (sender, peer)
     }
 
+    /// Holds the trigger with a frag in hand for `hold` ticks, releases it
+    /// and returns how far from the thrower the grenade first lands, or None
+    /// when nothing was thrown.
+    fn first_landing(map: &Range, yaw: f32, hold: usize) -> Option<f32> {
+        let mut p = Player { yaw, ..default() };
+        let input = |fire| Input {
+            yaw,
+            fire,
+            ..default()
+        };
+        p.health.shield = 0;
+        p.switch_weapon(WeaponSlot::Frag);
+        while !p.ready() {
+            input(false).apply(&mut p, map);
+        }
+        let (mut thrown, mut ticks) = (None, 0);
+        while thrown.is_none() && ticks <= hold {
+            let cmd = input(ticks < hold);
+            cmd.apply(&mut p, map);
+            if cmd.throws(&p) {
+                thrown = p.throw_frag(map);
+            }
+            ticks += 1;
+        }
+        let mut frag = thrown?;
+        let start = p.feet.with_y(0.);
+        let mut falling = false;
+        while !frag.step(map, DT) {
+            if falling && frag.vel.y > -1. {
+                return Some(frag.pos.with_y(0.).distance(start));
+            }
+            falling = frag.vel.y < -1.;
+        }
+        None
+    }
+
+    #[test]
+    fn holding_the_trigger_throws_a_grenade_farther() {
+        // Due east of the range start is open, flat ground.
+        let map = Range::layout();
+        let land = |hold| first_landing(&map, 1.57, hold).expect("lands");
+        let full = (THROW_CHARGE_SECONDS / DT) as usize;
+        let [tap, medium, held, beyond] = [1, full / 2, full, full * 2].map(land);
+        println!("tap {tap:.1} m, half {medium:.1} m, full {held:.1} m, beyond {beyond:.1} m");
+        assert!(tap < 6., "a tap is a short toss: {tap}");
+        assert!(
+            tap + 2. < medium && medium + 2. < held,
+            "{tap} {medium} {held}"
+        );
+        assert_eq!(held, beyond, "holding past full strength adds nothing");
+        // The quick-throw key keeps its full-strength throw.
+        let mut p = Player {
+            yaw: 1.57,
+            ..default()
+        };
+        let quick = p.throw_frag(&map).unwrap();
+        let mut charged = Player {
+            yaw: 1.57,
+            charge: THROW_CHARGE_SECONDS,
+            ..default()
+        };
+        assert_eq!(quick.vel, charged.throw_frag(&map).unwrap().vel);
+    }
+
+    #[test]
+    fn a_building_throw_cancels_on_a_weapon_switch_or_death_and_keeps_the_grenade() {
+        let map = Range::layout();
+        let hold = |p: &mut Player, ticks| {
+            for _ in 0..ticks {
+                Input {
+                    fire: true,
+                    ..default()
+                }
+                .apply(p, &map);
+            }
+        };
+        let mut p = Player::default();
+        p.switch_weapon(WeaponSlot::Frag);
+        hold(&mut p, 64);
+        assert!(p.charge > 0., "the throw builds once the frag is in hand");
+        p.switch_weapon(WeaponSlot::Rifle);
+        let release = Input::default();
+        release.apply(&mut p, &map);
+        assert!(!release.throws(&p), "switching away cancels the throw");
+        assert_eq!((p.charge, p.frags), (0., FRAG_COUNT));
+
+        p.switch_weapon(WeaponSlot::Smoke);
+        hold(&mut p, 64);
+        assert!(p.charge > 0.);
+        p.health.hp = 0;
+        release.apply(&mut p, &map);
+        assert!(!release.smokes(&p), "dying cancels the throw");
+        assert_eq!((p.charge, p.smokes), (0., SMOKE_COUNT));
+    }
+
+    #[test]
+    fn the_server_builds_a_throw_through_missing_packets_and_throws_on_release() {
+        let (_sender, mut peer) = connected_peer();
+        let map = Range::layout();
+        peer.player.switch_weapon(WeaponSlot::Frag);
+        let mut seq = 0;
+        let mut send = |peer: &mut Peer, fire| {
+            seq += 1;
+            peer.enqueue(vec![Input {
+                seq,
+                fire,
+                ..default()
+            }])
+            .unwrap();
+            peer.step(&map, &mut default(), &mut vec![], 0).unwrap();
+        };
+        while !peer.player.ready() {
+            send(&mut peer, false);
+        }
+        for _ in 0..16 {
+            send(&mut peer, true);
+        }
+        // Eight ticks without a packet: the server waits a little for late
+        // input, then simulates the trigger still held. Nothing is thrown
+        // and the throw keeps building.
+        for _ in 0..8 {
+            peer.step(&map, &mut default(), &mut vec![], 0).unwrap();
+        }
+        assert!(peer.frag.is_none(), "a missing packet released the throw");
+        assert_eq!(peer.player.frags, FRAG_COUNT);
+        assert!(peer.player.charge > 16. * DT, "{}", peer.player.charge);
+        send(&mut peer, false);
+        assert!(peer.frag.is_some(), "releasing the trigger throws");
+        assert_eq!(peer.player.frags, FRAG_COUNT - 1);
+        assert_eq!(peer.player.charge, 0.);
+    }
+
     #[test]
     fn spawn_protection_starts_on_spawn_counts_down_and_ends_on_attack() {
         let map = Range::layout();
@@ -5370,8 +5527,8 @@ mod tests {
         let encoded =
             transport::encode(&transport::Reply::Welcome(Level::Embassy, 3, revision)).unwrap();
         assert!(
-            encoded.starts_with(b"FC24"),
-            "expected FC24 tag, got {:?}",
+            encoded.starts_with(b"FC25"),
+            "expected FC25 tag, got {:?}",
             &encoded[..4.min(encoded.len())]
         );
         match transport::decode::<transport::Reply>(&encoded).unwrap() {
@@ -5388,7 +5545,7 @@ mod tests {
     fn decoding_rejects_prior_protocol_tags() {
         // A client speaking FC10 (or any other tag) must not be silently
         // accepted — it would bypass the revision handshake entirely.
-        for tag in [b"FC10", b"FC21", b"FC22", b"FC23"] {
+        for tag in [b"FC10", b"FC21", b"FC22", b"FC23", b"FC24"] {
             let mut legacy = tag.to_vec();
             legacy.extend_from_slice(&[0; 8]);
             assert!(transport::decode::<transport::Reply>(&legacy).is_err());
