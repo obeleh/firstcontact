@@ -22,6 +22,13 @@ const MAPS: [(&str, &str); 6] = [
     ("river", "River"),
     ("docks", "Docks"),
 ];
+const MODES: [(&str, &str); 5] = [
+    ("deathmatch", "Deathmatch"),
+    ("team", "Team Deathmatch"),
+    ("elimination", "Elimination"),
+    ("capture", "Capture"),
+    ("snd", "Search & Destroy"),
+];
 /// Player rows the kick list can show.
 const ROWS: usize = 12;
 const PASSWORD_LIMIT: usize = 64;
@@ -37,6 +44,10 @@ pub enum AdminAction {
     /// Pick the skill, 1 to 5, the next added bot plays at.
     Skill(u8),
     RemoveBot,
+    /// Open or close the mode dropdown.
+    Modes,
+    PickMode(&'static str),
+    SwitchMode,
     /// Open or close the map dropdown.
     Maps,
     Pick(&'static str),
@@ -52,7 +63,12 @@ impl AdminAction {
     pub fn is_disruptive(self) -> bool {
         matches!(
             self,
-            Self::MatchRestart | Self::MatchEnd | Self::SwitchMap | Self::Kick(_) | Self::Logout
+            Self::MatchRestart
+                | Self::MatchEnd
+                | Self::SwitchMode
+                | Self::SwitchMap
+                | Self::Kick(_)
+                | Self::Logout
         )
     }
 
@@ -68,6 +84,12 @@ impl AdminAction {
             Self::Skill(4) => "4",
             Self::Skill(_) => "5",
             Self::RemoveBot => "- Remove Bot",
+            Self::Modes => "Mode",
+            Self::PickMode(slug) => MODES
+                .iter()
+                .find(|(s, _)| *s == slug)
+                .map_or(slug, |(_, label)| *label),
+            Self::SwitchMode => "Switch Mode",
             Self::Maps => "Map",
             Self::Pick(slug) => MAPS
                 .iter()
@@ -95,6 +117,9 @@ pub(super) struct ServerControls {
     pub open: bool,
     pub pending_confirm: Option<AdminAction>,
     pub feedback: String,
+    /// The mode picked in the dropdown, if it differs from the current one.
+    pub mode_choice: Option<&'static str>,
+    pub modes_open: bool,
     /// The map picked in the dropdown, if it differs from the current one.
     pub choice: Option<&'static str>,
     pub maps_open: bool,
@@ -128,8 +153,30 @@ impl ServerControls {
                 self.open = false;
                 return None;
             }
+            AdminAction::Modes => {
+                self.modes_open = !self.modes_open;
+                if self.modes_open {
+                    self.maps_open = false;
+                }
+                return None;
+            }
+            AdminAction::PickMode(slug) => {
+                self.mode_choice = Some(slug);
+                self.modes_open = false;
+                return None;
+            }
+            AdminAction::SwitchMode => match self.mode_choice {
+                Some(slug) => format!("/mode {slug}"),
+                None => {
+                    self.feedback = "Pick another mode in the dropdown first.".into();
+                    return None;
+                }
+            },
             AdminAction::Maps => {
                 self.maps_open = !self.maps_open;
+                if self.maps_open {
+                    self.modes_open = false;
+                }
                 return None;
             }
             AdminAction::Pick(slug) => {
@@ -243,7 +290,12 @@ pub(super) struct FeedbackText;
 #[derive(Component)]
 pub(super) struct FieldText(Field);
 #[derive(Component)]
-pub(super) struct MapLabel;
+pub(super) enum DropdownLabel {
+    Mode,
+    Map,
+}
+#[derive(Component)]
+pub(super) struct ModeList;
 #[derive(Component)]
 pub(super) struct MapList;
 #[derive(Component)]
@@ -265,7 +317,7 @@ pub fn summarize_server(map_name: &str, game: Option<Match>, scores: &[Score]) -
     let (mode, phase) = match game {
         None => ("Deathmatch", "Live".to_owned()),
         Some(g) => (
-            "Team Match",
+            g.mode.label(),
             match g.phase {
                 Phase::Warmup => "Warmup".into(),
                 Phase::Countdown => format!("Countdown (0:{:02})", g.seconds),
@@ -416,10 +468,32 @@ pub(super) fn setup(mut commands: Commands) {
                     }
                     row.spawn((SkillText, label("", 12., muted)));
                 });
+                // Mode dropdown (live /mode switch)
+                admin.spawn(row()).with_children(|row| {
+                    row.spawn(btn(AdminAction::Modes, calm))
+                        .with_child((DropdownLabel::Mode, label("", 13., amber)));
+                    row.spawn(btn(AdminAction::SwitchMode, warn));
+                });
+                admin
+                    .spawn((
+                        ModeList,
+                        Node {
+                            flex_direction: FlexDirection::Column,
+                            row_gap: px(4),
+                            margin: UiRect::left(px(12)),
+                            display: Display::None,
+                            ..default()
+                        },
+                    ))
+                    .with_children(|list| {
+                        for (slug, _) in MODES {
+                            list.spawn(btn(AdminAction::PickMode(slug), calm));
+                        }
+                    });
                 // Map dropdown (#92, #109)
                 admin.spawn(row()).with_children(|row| {
                     row.spawn(btn(AdminAction::Maps, calm))
-                        .with_child((MapLabel, label("", 13., amber)));
+                        .with_child((DropdownLabel::Map, label("", 13., amber)));
                     row.spawn(btn(AdminAction::SwitchMap, warn));
                 });
                 admin
@@ -516,6 +590,7 @@ pub(super) fn update(
         Single<&mut Node, With<Root>>,
         Single<&mut Node, With<LoginView>>,
         Single<&mut Node, With<AdminView>>,
+        Single<&mut Node, With<ModeList>>,
         Single<&mut Node, With<MapList>>,
         Query<(&PlayerRow, &mut Node)>,
         Query<&mut Node>,
@@ -523,7 +598,7 @@ pub(super) fn update(
     mut texts: ParamSet<(
         Single<&mut Text, With<StatusText>>,
         Single<&mut Text, With<FeedbackText>>,
-        Single<&mut Text, With<MapLabel>>,
+        Query<(&DropdownLabel, &mut Text)>,
         Query<(&FieldText, &mut Text, &ChildOf)>,
         Query<(&PlayerName, &mut Text)>,
         Single<&mut Text, With<PlayersLabel>>,
@@ -564,6 +639,7 @@ pub(super) fn update(
     }
     if state.open != was_open {
         state.pending_confirm = None;
+        state.modes_open = false;
         state.maps_open = false;
         state.changing = false;
         state.typed.clear();
@@ -610,6 +686,12 @@ pub(super) fn update(
         .take(ROWS)
         .map(|s| (s.id, s.name.clone()))
         .collect();
+    let current_mode_slug = link
+        .game()
+        .map_or("deathmatch", |g| g.mode.slug());
+    if state.mode_choice == Some(current_mode_slug) {
+        state.mode_choice = None;
+    }
     let current_slug = crate::sim::maps::id(map.3);
     if state.choice == Some(current_slug) && current_slug != "castle" {
         state.choice = None;
@@ -617,12 +699,17 @@ pub(super) fn update(
 
     nodes.p1().display = if admin { Display::None } else { Display::Flex };
     nodes.p2().display = if admin { Display::Flex } else { Display::None };
-    nodes.p3().display = if state.maps_open {
+    nodes.p3().display = if state.modes_open {
         Display::Flex
     } else {
         Display::None
     };
-    for (row, mut node) in &mut nodes.p4() {
+    nodes.p4().display = if state.maps_open {
+        Display::Flex
+    } else {
+        Display::None
+    };
+    for (row, mut node) in &mut nodes.p5() {
         node.display = if row.0 < state.roster.len() {
             Display::Flex
         } else {
@@ -634,8 +721,14 @@ pub(super) fn update(
     if !state.feedback.is_empty() {
         texts.p1().0 = state.feedback.clone();
     }
-    let picked = state.choice.unwrap_or(current_slug);
-    texts.p2().0 = format!(": {}  [v]", AdminAction::Pick(picked).label());
+    let picked_mode = state.mode_choice.unwrap_or(current_mode_slug);
+    let picked_map = state.choice.unwrap_or(current_slug);
+    for (kind, mut text) in &mut texts.p2() {
+        text.0 = match kind {
+            DropdownLabel::Mode => format!(": {}  [v]", AdminAction::PickMode(picked_mode).label()),
+            DropdownLabel::Map => format!(": {}  [v]", AdminAction::Pick(picked_map).label()),
+        };
+    }
     let active = state.field(admin);
     let masked = format!("{}_", "*".repeat(state.typed.len()));
     let mut new_password_box = None;
@@ -650,7 +743,7 @@ pub(super) fn update(
         }
     }
     if let Some(entity) = new_password_box
-        && let Ok(mut node) = nodes.p5().get_mut(entity)
+        && let Ok(mut node) = nodes.p6().get_mut(entity)
     {
         node.display = if state.changing {
             Display::Flex
@@ -697,6 +790,19 @@ mod tests {
             ctrl.trigger(AdminAction::AddBot).as_deref(),
             Some("/bots add 3")
         );
+        // Switching mode needs a pick from the dropdown, then two clicks.
+        ctrl.trigger(AdminAction::Modes);
+        assert!(ctrl.modes_open);
+        ctrl.trigger(AdminAction::PickMode("team"));
+        assert!(!ctrl.modes_open);
+        assert_eq!(ctrl.trigger(AdminAction::SwitchMode), None);
+        assert_eq!(ctrl.pending_confirm, Some(AdminAction::SwitchMode));
+        assert_eq!(
+            ctrl.trigger(AdminAction::SwitchMode).as_deref(),
+            Some("/mode team")
+        );
+        assert_eq!(ctrl.pending_confirm, None);
+
         // Switching map needs a pick from the dropdown, then two clicks.
         ctrl.trigger(AdminAction::Maps);
         assert!(ctrl.maps_open);

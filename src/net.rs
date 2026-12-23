@@ -327,6 +327,39 @@ pub enum GameMode {
     SearchAndDestroy,
 }
 
+impl GameMode {
+    pub fn slug(self) -> &'static str {
+        match self {
+            Self::Deathmatch => "deathmatch",
+            Self::Team => "team",
+            Self::Elimination => "elimination",
+            Self::Capture => "capture",
+            Self::SearchAndDestroy => "snd",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Deathmatch => "Deathmatch",
+            Self::Team => "Team Deathmatch",
+            Self::Elimination => "Elimination",
+            Self::Capture => "Capture",
+            Self::SearchAndDestroy => "Search & Destroy",
+        }
+    }
+}
+
+pub fn parse_mode(name: &str) -> Option<GameMode> {
+    match name.trim().to_ascii_lowercase().as_str() {
+        "deathmatch" | "dm" | "ffa" => Some(GameMode::Deathmatch),
+        "team" | "tdm" | "tvt" => Some(GameMode::Team),
+        "elimination" | "elim" => Some(GameMode::Elimination),
+        "capture" | "cap" => Some(GameMode::Capture),
+        "snd" | "search" => Some(GameMode::SearchAndDestroy),
+        _ => None,
+    }
+}
+
 const COUNTDOWN_TICKS: u64 = 64 * 15;
 const MATCH_TICKS: u64 = 64 * 600;
 const RESULT_TICKS: u64 = 64 * 10;
@@ -1028,6 +1061,7 @@ Commands (type them here or in chat with a leading /):
   /logout             give up admin rights on this connection
 Admins only:
   /map <name>         switch map
+  /mode <mode>        switch mode (deathmatch|team|elimination|capture|snd)
   /match start|restart|end
   /kick <id or name>  disconnect a player
   /password <new>     change the admin password
@@ -2535,6 +2569,106 @@ pub fn serve_with_art(
                         Ok(format!("switched map to {current_slug}"))
                     }
                     Err(e) => Err(e),
+                }
+            } else if text.split_whitespace().next() == Some("/mode") {
+                if !admin {
+                    Err("Only server admins can switch modes.".into())
+                } else {
+                    let mut words = text.split_whitespace().skip(1);
+                    match (words.next(), words.next()) {
+                        (Some(raw), None) => match parse_mode(raw) {
+                            Some(target) => {
+                                game = match target {
+                                    GameMode::Deathmatch => None,
+                                    GameMode::Team => Some(Game::new(false)),
+                                    GameMode::Elimination => Some(Game::new(true)),
+                                    GameMode::Capture => Some(Game::new_capture()),
+                                    GameMode::SearchAndDestroy => Some(Game::new_snd()),
+                                };
+                                damage.clear();
+                                if target == GameMode::Deathmatch {
+                                    for p in &mut peers {
+                                        p.team = None;
+                                        p.allow_respawn = true;
+                                        p.ready = false;
+                                    }
+                                    for b in &mut bots {
+                                        b.team = None;
+                                    }
+                                } else {
+                                    // Preserve existing teams where set, and balance unassigned
+                                    // humans and bots across both sides.
+                                    let mut counts = [0usize; 2];
+                                    for t in peers
+                                        .iter()
+                                        .filter_map(|p| p.team)
+                                        .chain(bots.iter().filter_map(|b| b.team))
+                                    {
+                                        counts[t.index()] += 1;
+                                    }
+                                    for p in &mut peers {
+                                        p.allow_respawn = true;
+                                        p.ready = false;
+                                        if p.team.is_none() {
+                                            let pick = if counts[0] <= counts[1] {
+                                                Team::Red
+                                            } else {
+                                                Team::Blue
+                                            };
+                                            counts[pick.index()] += 1;
+                                            p.team = Some(pick);
+                                        }
+                                    }
+                                    for b in &mut bots {
+                                        if b.team.is_none() {
+                                            let pick = if counts[0] <= counts[1] {
+                                                Team::Red
+                                            } else {
+                                                Team::Blue
+                                            };
+                                            counts[pick.index()] += 1;
+                                            b.team = Some(pick);
+                                        }
+                                    }
+                                }
+                                for row in &mut scores {
+                                    row.assists = 0;
+                                    row.team = peers
+                                        .iter()
+                                        .find(|p| p.id == row.id)
+                                        .and_then(|p| p.team)
+                                        .or_else(|| {
+                                            bots.iter()
+                                                .find(|b| b.id == row.id)
+                                                .and_then(|b| b.team)
+                                        });
+                                }
+                                start_match(&mut peers, &mut bots, &mut scores, &map, tick);
+                                rescore = true;
+                                announced = None;
+                                if target == GameMode::Deathmatch {
+                                    let clear = transport::Reply::Match(Match {
+                                        phase: Phase::Live,
+                                        mode: GameMode::Deathmatch,
+                                        respawns: true,
+                                        ..default()
+                                    });
+                                    peers.retain_mut(|p| p.wire.send(&clear).is_ok());
+                                } else if let Some(g) = &game {
+                                    follow_up = Some(g.announcement());
+                                }
+                                println!("switched mode to {}", target.label());
+                                Ok(format!("switched mode to {}", target.label()))
+                            }
+                            None => Err(
+                                "Unknown mode. Use: /mode deathmatch|team|elimination|capture|snd"
+                                    .into(),
+                            ),
+                        },
+                        _ => Err(
+                            "Usage: /mode <deathmatch|team|elimination|capture|snd>".into(),
+                        ),
+                    }
                 }
             } else if text.split_whitespace().next() == Some("/match") {
                 match &mut game {
@@ -5050,6 +5184,58 @@ mod tests {
             player.ammo,
             player.rifle.specs().capacity,
             "the trigger never fired the rifle while a frag was in hand"
+        );
+    }
+
+    #[cfg(feature = "client")]
+    #[test]
+    fn admin_switches_live_mode_between_deathmatch_and_team_without_disconnect() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            let _ = serve(listener, Level::Range, &[2], GameMode::Deathmatch);
+        });
+        let mut client = Client::with_latency(&addr, 0).unwrap();
+        let (mut map, mut player) = client.world();
+        assert_eq!(client.game(), None);
+
+        client.say("/mode team".into());
+        let mut saw_team = false;
+        for _ in 0..80 {
+            client.update(Input::default(), &mut player, &mut map).unwrap();
+            if client.game().is_some_and(|g| g.mode == GameMode::Team)
+                && client.scores().iter().all(|s| s.team.is_some())
+                && client.scores().len() >= 2
+            {
+                saw_team = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_secs_f32(DT));
+        }
+        assert!(
+            saw_team,
+            "expected live switch to Team Deathmatch with team assignments, got game={:?} scores={:?}",
+            client.game(),
+            client.scores()
+        );
+
+        // Wait past the server's 1s command throttle before sending the second /mode.
+        std::thread::sleep(Duration::from_millis(1100));
+        client.say("/mode deathmatch".into());
+        let mut saw_dm = false;
+        for _ in 0..80 {
+            client.update(Input::default(), &mut player, &mut map).unwrap();
+            if client.game().is_none() && client.scores().iter().all(|s| s.team.is_none()) {
+                saw_dm = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_secs_f32(DT));
+        }
+        assert!(
+            saw_dm,
+            "expected live switch back to Deathmatch with cleared teams, got game={:?} scores={:?}",
+            client.game(),
+            client.scores()
         );
     }
 

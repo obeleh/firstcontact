@@ -288,7 +288,9 @@ impl Channel {
                         .collect();
                     self.scores = rows;
                 }
-                (_, false, Reply::Match(state)) => self.game = Some(state),
+                (_, false, Reply::Match(state)) => {
+                    self.game = (state.mode != super::GameMode::Deathmatch).then_some(state);
+                }
                 (_, false, Reply::Kill(kill)) => {
                     if self.kills.len() == 16 {
                         self.kills.remove(0);
