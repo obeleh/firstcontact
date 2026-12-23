@@ -5,6 +5,10 @@ on:
     paths: ["packaging/**", "src/**", "assets/**", "Cargo.toml", "Cargo.lock", "Dockerfile"]
   workflow_dispatch:
     inputs:
+      mac_test:
+        description: Test both Mac archives on a registered native Mac without publishing
+        type: boolean
+        default: false
       windows_only:
         description: Build just the Windows Actions artifact without publishing a release
         type: boolean
@@ -23,15 +27,19 @@ permissions:
 
 jobs:
   mac:
-    concurrency: mac-${{ github.ref }}
-    if: github.ref == 'refs/heads/main' && !inputs.windows_only
-    runs-on: macos-15
+    concurrency: ${{ inputs.mac_test && 'mac-test' || 'mac' }}-${{ github.ref }}
+    if: >-
+      github.ref == 'refs/heads/main' && !inputs.windows_only &&
+      (!inputs.mac_test || (github.event_name == 'workflow_dispatch' &&
+      github.repository == 'obeleh/firstcontact' && (github.actor == 'obeleh' || github.actor == 'SjuulArtreides')))
+    runs-on: ${{ inputs.mac_test && 'fc-native-mac' || 'macos-15' }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - run: rustup default stable
       - uses: Swatinem/rust-cache@v2.9.3
+        if: runner.environment == 'github-hosted'
         with:
           key: macos-both
       - name: Build both Mac clients with shared host dependencies
@@ -46,7 +54,7 @@ jobs:
               aarch64) arch=arm64; suffix=arm64 ;;
               x86_64) arch=x86_64; suffix=x64 ;;
             esac
-            cp "target/$cpu-apple-darwin/release/first-contact" first-contact
+            cp "${CARGO_TARGET_DIR:-target}/$cpu-apple-darwin/release/first-contact" first-contact
             lipo first-contact -verify_arch "$arch"
             codesign --force --sign - first-contact
             bash packaging/mac-launcher.sh "First Contact.app" "$cpu"
@@ -61,7 +69,7 @@ jobs:
           if-no-files-found: error
 
   select:
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.cross_windows)
+    if: github.ref == 'refs/heads/main' && !inputs.mac_test && (github.event_name == 'push' || inputs.cross_windows)
     runs-on: ubuntu-24.04
     outputs:
       builder: ${{ steps.pick.outputs.builder }}
@@ -117,7 +125,7 @@ jobs:
   windows:
     needs: cross
     if: >-
-      !cancelled() && github.ref == 'refs/heads/main' && needs.cross.result != 'success'
+      !cancelled() && !inputs.mac_test && github.ref == 'refs/heads/main' && needs.cross.result != 'success'
     runs-on: windows-2025
     steps:
       - uses: actions/checkout@v7
@@ -155,6 +163,7 @@ jobs:
 
   publish-mac:
     needs: mac
+    if: ${{ !inputs.mac_test }}
     permissions:
       contents: write
     uses: ./.github/workflows/desktop-assets.yml
