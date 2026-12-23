@@ -2125,12 +2125,17 @@ fn display(
     ));
     if let Some(link) = &link {
         hud.0 = hud.0.replace("T reset   ", "");
-        if link.retrying() {
+        if let Some(progress) = link.join_progress() {
             hud.0 = if let Some(slug) = link.map_switching() {
-                format!(" Switching to {slug}... ")
+                format!(" Switching to {slug}: {} ", progress.label())
             } else {
-                " Reconnecting... ".into()
+                format!(" Reconnecting: {} ", progress.label())
             };
+        } else if let (Some(slug), Some(err)) = (link.map_switching(), &link.error) {
+            hud.0 = format!(
+                " Switching to {slug} failed ({err})  |  trying again (attempt {}) ",
+                link.switch_failures() + 1
+            );
         } else if let Some(err) = &link.error {
             hud.0 = format!(" Disconnected ({err})  |  Press Enter to rejoin ");
         } else if p.health.hp == 0 {

@@ -44,7 +44,7 @@ docker run --rm -p 4762:4762 -p 4762:4762/udp \
 - **Spawn protection**: every spawn and respawn is immune to damage for 3 seconds, or until the player fires, throws or plants/defuses. Set `FC_SPAWN_PROTECTION` to other seconds (`0` turns it off, at most 30).
 - **Common commands**: `/map <range|embassy|castle>`, `/match <start|restart|end>`, `/bot add [1-5]`, `/bot remove [id|name]`, `/team <red|blue|auto>`, `/role <rifleman|sniper|medic|grenadier>`, `/name <name>` (alias `/nick`), `/kick <id|name>`, `/status`, `/help`.
 - **Switching teams**: a player cannot leave their team with fewer humans than the one they join. When a bot plays on the full team, it takes the player's old place instead, so both teams keep their size. Switching during a live round still costs a life.
-- Clients automatically download missing or updated maps and bundled/scene `.glb` art over TCP before spawning (verified by SHA-256, cached locally). F1 Settings › STORAGE shows the cache folder; players can open it, choose another folder, or restore the platform default. `FIRST_CONTACT_MAP_CACHE=<dir>` overrides the choice.
+- Clients automatically download missing or updated maps and bundled/scene `.glb` art over TCP before spawning (verified by SHA-256, cached locally). F1 Settings › STORAGE shows the cache folder; players can open it, choose another folder, or restore the platform default. `FIRST_CONTACT_MAP_CACHE=<dir>` overrides the choice. Joins and map switches load in the background and show their stage (checking the cache, downloading with percent, verifying, loading); a failed switch retries twice before offering a rejoin.
 
 ## Tech Stack
 

@@ -157,6 +157,43 @@ impl Joining {
     }
 }
 
+/// The stage a join has reached (#183).
+#[cfg(feature = "client")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Stage {
+    #[default]
+    Connecting,
+    /// Hashing the bundled or cached map and assets.
+    Checking,
+    Downloading,
+    /// Checking downloaded bytes against the announced digests.
+    Verifying,
+    /// Everything is verified; the world is being built.
+    Loading,
+}
+
+/// How far a join has got: its stage, and how much of the map and its
+/// assets has arrived, in percent.
+#[cfg(feature = "client")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Progress {
+    pub stage: Stage,
+    pub percent: usize,
+}
+
+#[cfg(feature = "client")]
+impl Progress {
+    pub fn label(self) -> String {
+        match self.stage {
+            Stage::Connecting => "connecting".into(),
+            Stage::Checking => "checking cached map".into(),
+            Stage::Downloading => format!("downloading map and assets {}%", self.percent),
+            Stage::Verifying => format!("verifying download {}%", self.percent),
+            Stage::Loading => "loading".into(),
+        }
+    }
+}
+
 #[cfg(feature = "client")]
 fn download(
     wire: &mut Wire,
@@ -303,17 +340,26 @@ pub(super) fn prepare(
     wire: &mut Wire,
     level: crate::sim::Level,
     revision: [u8; 32],
-    mut progress: impl FnMut(usize),
+    report: impl FnMut(Progress),
 ) -> io::Result<crate::sim::maps::MapFile> {
     use super::map_cache;
+    let mut r = Reporter {
+        report,
+        now: Progress::default(),
+    };
+    r.stage(Stage::Checking);
     let local = map_cache::find(level, revision)?;
     let downloaded = local.is_none();
     let file = match local {
         Some(file) => file,
         None => {
             println!("Downloading {level:?} map from server...");
-            download(wire, Request::Download, MAX_BYTES, |n| progress(n / 2))
-                .and_then(|bytes| map_cache::accept(level, revision, &bytes))
+            r.stage(Stage::Downloading);
+            download(wire, Request::Download, MAX_BYTES, |n| r.percent(n / 2))
+                .and_then(|bytes| {
+                    r.stage(Stage::Verifying);
+                    map_cache::accept(level, revision, &bytes)
+                })
                 .map_err(|e|io::Error::other(format!("{level:?} map revision mismatch. Download failed ({e}). Retry or reinstall the matching preview.")))?
         }
     };
@@ -345,14 +391,16 @@ pub(super) fn prepare(
     for i in missing {
         let (name, size, _) = map_art::FILES[i];
         println!("Downloading {name} ({size} bytes)");
+        r.stage(Stage::Downloading);
         let bytes = download(wire, Request::Asset(i as u8), size, |n| {
-            progress(base + ((end - base) * (done + size * n / 100)) / total)
+            r.percent(base + ((end - base) * (done + size * n / 100)) / total)
         })
         .map_err(|e| {
             io::Error::other(format!(
                 "Cannot download {name}: {e}. Update the game assets or use a compatible server."
             ))
         })?;
+        r.stage(Stage::Verifying);
         if !map_art::valid(i, &bytes) {
             return Err(io::Error::other(format!("Invalid asset digest for {name}")));
         }
@@ -375,9 +423,11 @@ pub(super) fn prepare(
                 bytes
             } else {
                 println!("Downloading map scene for verification");
+                r.stage(Stage::Downloading);
                 let bytes = download_scene(wire, name, cache.as_deref(), |n| {
-                    progress(end + (100 - end) * n / 100)
+                    r.percent(end + (100 - end) * n / 100)
                 })?;
+                r.stage(Stage::Verifying);
                 if !map_art::valid_scene(name, &bytes) {
                     if let Some(dir) = &cache {
                         let _ = std::fs::remove_file(dir.join(format!("{name}.part")));
@@ -411,9 +461,28 @@ pub(super) fn prepare(
         wire.send(&Request::Ready(revision))?;
     }
     if downloaded || total > 0 || scene.is_some() {
-        progress(100);
+        r.now.percent = 100;
     }
+    r.stage(Stage::Loading);
     Ok(file)
+}
+
+#[cfg(feature = "client")]
+struct Reporter<F: FnMut(Progress)> {
+    report: F,
+    now: Progress,
+}
+
+#[cfg(feature = "client")]
+impl<F: FnMut(Progress)> Reporter<F> {
+    fn stage(&mut self, stage: Stage) {
+        self.now.stage = stage;
+        (self.report)(self.now);
+    }
+    fn percent(&mut self, percent: usize) {
+        self.now.percent = percent;
+        (self.report)(self.now);
+    }
 }
 
 #[cfg(test)]
@@ -617,9 +686,21 @@ mod tests {
                     fs::write(&file, original).unwrap();
                     fs::remove_dir_all("cache").unwrap();
                 }
-                let mut progress = 0;
-                let mut client = crate::net::Client::join(&address, 0, |p| progress = p).unwrap();
-                assert_eq!(progress, if expected { 100 } else { 0 });
+                let mut seen = Vec::<Progress>::new();
+                let mut client = crate::net::Client::join(&address, 0, |p| seen.push(p)).unwrap();
+                let last = *seen.last().unwrap();
+                assert_eq!(last.percent, if expected { 100 } else { 0 });
+                // #183: each join reports its stages in order, and a
+                // download's share only grows.
+                let stages: Vec<Stage> = seen.iter().map(|p| p.stage).collect();
+                assert_eq!(stages[..2], [Stage::Connecting, Stage::Checking]);
+                assert_eq!(last.stage, Stage::Loading);
+                assert_eq!(stages.contains(&Stage::Downloading), expected, "{stages:?}");
+                assert_eq!(stages.contains(&Stage::Verifying), expected);
+                assert!(
+                    seen.windows(2).all(|w| w[1].percent >= w[0].percent),
+                    "{seen:?}"
+                );
                 let (mut map, mut player) = client.world();
                 assert_eq!(map.3, Level::Embassy);
                 assert!(!map.0.is_empty());
