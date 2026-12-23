@@ -3636,6 +3636,9 @@ mod prediction {
         pub shift: Vec3,
         pub playback: crate::playback::Playback,
         pub predicted_fire: bool,
+        /// The shot this tick's input fired, by its input sequence, so the
+        /// game can draw it as it leaves the rifle (#206).
+        pub predicted_shot: Option<(u64, Shot)>,
         pub predicted_ids: VecDeque<u64>,
         /// Frag grenades from the latest snapshot.
         pub grenades: Vec<Vec3>,
@@ -3714,6 +3717,7 @@ mod prediction {
                 shift: Vec3::ZERO,
                 playback: default(),
                 predicted_fire: false,
+                predicted_shot: None,
                 predicted_ids: default(),
                 grenades: vec![],
                 blasts: vec![],
@@ -3972,7 +3976,8 @@ mod prediction {
             self.tick += 1;
             map.move_plate(self.tick as f32 * DT);
             let last = p.last;
-            self.predicted_fire = cmd.apply(p, map).is_some();
+            self.predicted_shot = cmd.apply(p, map).map(|shot| (cmd.seq, shot));
+            self.predicted_fire = self.predicted_shot.is_some();
             if self.predicted_fire {
                 self.predicted_ids.push_back(cmd.seq);
             }
@@ -6566,6 +6571,7 @@ mod tests {
         let (mut map_b, mut b) = observer.world();
         let mut received_a = vec![];
         let mut received_b = vec![];
+        let mut predicted = vec![];
         for tick in 0..192 {
             let input = Input {
                 fire: tick == 32 || tick == 48 || (64..=82).contains(&tick),
@@ -6574,6 +6580,7 @@ mod tests {
                 ..default()
             };
             let events = shooter.update(input, &mut a, &mut map_a).unwrap();
+            predicted.extend(shooter.predicted_shot);
             received_a.extend(events.into_iter().filter(|e| e.shooter == shooter.id));
             let events = observer.update(default(), &mut b, &mut map_b).unwrap();
             received_b.extend(events.into_iter().filter(|e| e.shooter == shooter.id));
@@ -6597,6 +6604,16 @@ mod tests {
             [false, false, true, false, false, true]
         );
         assert_eq!(launches(&received_b), fired);
+        // The shooter predicts each shot, tracer and all, under the sequence
+        // the server reports it by, so its tracer is drawn once (#206).
+        let foreseen: Vec<_> = predicted.iter().map(|(seq, s)| (*seq, s.tracer)).collect();
+        assert_eq!(foreseen, fired);
+        for ((_, mine), theirs) in predicted
+            .iter()
+            .zip(received_a.iter().filter(|e| !e.landed))
+        {
+            assert!(mine.muzzle.distance(theirs.shot.muzzle) < 0.05);
+        }
         for events in [&received_a, &received_b] {
             let landings = events
                 .iter()

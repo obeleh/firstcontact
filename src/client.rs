@@ -85,21 +85,32 @@ impl Stance {
         }
     }
 }
-/// A short-lived streak between the confirmed muzzle and impact. The slight
-/// arc follows the bullet's gravity drop, and ends exactly at the server hit.
-const TRACER_LIFE: f32 = 0.10;
+/// Length of the glowing streak a tracer round draws as it flies.
+const TRACER_STREAK: f32 = 4.;
+/// A short shot's streak slows to stay up at least this long, so it shows.
+const TRACER_MIN_LIFE: f32 = 0.035;
+/// Fired shots remembered by shooter and sequence, so a late confirmation
+/// never draws a second tracer.
+const TRACER_MEMORY: usize = 256;
 
+/// A tracer round in flight (#206): a short streak that leaves the
+/// firing-time muzzle and runs along the bullet's path to its impact. It is
+/// fixed in the world, so it never follows the shooter. The slight arc
+/// follows the bullet's gravity drop.
 struct Tracer {
+    /// The shooter and their shot sequence.
+    key: (u64, u64),
     start: Vec3,
     end: Vec3,
     created: f32,
 }
 
 impl Tracer {
-    fn from_shot(shot: Shot, now: f32) -> Option<Self> {
-        (shot.tracer && shot.muzzle.distance_squared(shot.end) > 0.01).then_some(Self {
-            start: shot.muzzle,
-            end: shot.end,
+    fn new(key: (u64, u64), start: Vec3, end: Vec3, now: f32) -> Option<Self> {
+        (start.distance_squared(end) > 0.01).then_some(Self {
+            key,
+            start,
+            end,
             created: now,
         })
     }
@@ -109,8 +120,14 @@ impl Tracer {
         self.start.lerp(self.end, t) + Vec3::Y * drop * t * (1. - t)
     }
 
-    fn alpha(&self, now: f32) -> f32 {
-        (1. - (now - self.created) / TRACER_LIFE).clamp(0., 1.)
+    /// The streak's tail and head as fractions of the path, or None once it
+    /// has reached the impact. On its firing frame the streak starts at the
+    /// muzzle; then it runs on at the bullet's speed.
+    fn span(&self, now: f32) -> Option<(f32, f32)> {
+        let length = self.start.distance(self.end);
+        let speed = injury::MUZZLE_SPEED.min(length / TRACER_MIN_LIFE);
+        let tail = speed * (now - self.created).max(0.);
+        (tail < length).then(|| (tail / length, (tail + TRACER_STREAK).min(length) / length))
     }
 }
 
@@ -158,16 +175,49 @@ struct Controls {
     walkers: std::collections::HashMap<u64, (Vec3, f32, usize, bool)>,
     impact_index: usize,
     /// Offline bullets still in the air.
-    flights: Vec<injury::Flight>,
+    flights: Vec<(u64, injury::Flight)>,
+    /// Offline shots fired, numbering them like a server's shot sequence.
+    shots_fired: u64,
     hop_index: usize,
     /// Elapsed time of the last local takeoff and landing cues. A network
     /// correction can replay a transition; the gap keeps each cue single.
     hop_cues: (f32, f32),
     marks: std::collections::VecDeque<Impact>,
     tracers: Vec<Tracer>,
+    /// Shots whose firing has been seen, newest last.
+    fired: std::collections::VecDeque<(u64, u64)>,
     confirmed_shot: Option<Shot>,
     hitmarker: Hitmarker,
 }
+impl Controls {
+    /// Starts the tracer of a shot as it is fired, toward where it would
+    /// strike the map. Each shot, by shooter and sequence, starts once.
+    fn fire_tracer(&mut self, key: (u64, u64), shot: Shot) {
+        if self.fired.contains(&key) {
+            return;
+        }
+        if self.fired.len() == TRACER_MEMORY {
+            self.fired.pop_front();
+        }
+        self.fired.push_back(key);
+        let end = shot.hit.map_or(shot.end, |h| h.point);
+        if shot.tracer {
+            self.tracers
+                .extend(Tracer::new(key, shot.muzzle, end, self.elapsed));
+        }
+    }
+
+    /// Moves a flying tracer's impact to where the server says the shot
+    /// landed. A shot whose firing was never seen starts its tracer now.
+    fn land_tracer(&mut self, key: (u64, u64), shot: Shot) {
+        if !self.fired.contains(&key) {
+            self.fire_tracer(key, Shot { hit: None, ..shot });
+        } else if let Some(tracer) = self.tracers.iter_mut().find(|t| t.key == key) {
+            tracer.end = shot.end;
+        }
+    }
+}
+
 #[derive(Resource)]
 struct RangeAudio(std::collections::HashMap<&'static str, Handle<AudioSource>>);
 
@@ -1446,7 +1496,16 @@ fn simulate(
                 remote_steps(&mut c, &link.others, &map, p.eye());
                 reports = usize::from(link.predicted_fire);
                 c.flights.clear();
+                if let Some((seq, shot)) = link.predicted_shot {
+                    c.fire_tracer((link.id, seq), shot);
+                }
                 for e in events {
+                    let key = (e.shooter, e.seq);
+                    if e.landed {
+                        c.land_tracer(key, e.shot);
+                    } else {
+                        c.fire_tracer(key, e.shot);
+                    }
                     if !e.landed {
                         if e.shooter == link.id {
                             if !link.predicted_ids.contains(&e.seq) {
@@ -1509,16 +1568,21 @@ fn simulate(
         }
         if let Some(shot) = input.apply(&mut p, &map) {
             reports += 1;
+            c.shots_fired += 1;
+            let seq = c.shots_fired;
+            c.fire_tracer((0, seq), shot);
             let flight = injury::launch(&map, shot, std::iter::empty())
                 .with_power(p.rifle.specs().damage_scale);
-            c.flights.push(flight);
+            c.flights.push((seq, flight));
         }
         let mut flights = std::mem::take(&mut c.flights);
-        flights.retain_mut(|flight| {
+        let mut landed = vec![];
+        flights.retain_mut(|(seq, flight)| {
             if injury::fly(&mut map, flight, std::iter::empty(), net::DT).is_none() {
                 return true;
             }
             let shot = flight.shot;
+            landed.push(((0, *seq), shot));
             if shot.strike.is_some() {
                 wound_queue.record_confirmed_strike(None, &shot, c.elapsed);
             }
@@ -1527,6 +1591,9 @@ fn simulate(
             false
         });
         c.flights = flights;
+        for (key, shot) in landed {
+            c.land_tracer(key, shot);
+        }
         if input.launches(&p)
             && let Some(blast) = p.fire_grenade(&map)
         {
@@ -1709,7 +1776,7 @@ fn simulate(
             volume,
         });
     }
-    c.tracers.retain(|tracer| tracer.alpha(now) > 0.);
+    c.tracers.retain(|tracer| tracer.span(now).is_some());
     for (shot, plate_x, local, incoming, landed) in shots {
         if !landed {
             if !local {
@@ -1721,9 +1788,6 @@ fn simulate(
         }
         if local {
             c.confirmed_shot = Some(shot);
-        }
-        if let Some(tracer) = Tracer::from_shot(shot, now) {
-            c.tracers.push(tracer);
         }
         if local && shot.strike.is_some_and(|s| !s.immune()) {
             c.hits += 1;
@@ -2073,10 +2137,12 @@ fn display(
             }
         }
     }
+    let tint = scene::color(0xffbf43).with_alpha(0.8);
     for tracer in &c.tracers {
-        let tint = scene::color(0xffbf43).with_alpha(0.8 * tracer.alpha(c.elapsed));
-        let points = (0..=4).map(|i| tracer.point(i as f32 / 4.));
-        gizmos.linestrip(points, tint);
+        if let Some((tail, head)) = tracer.span(c.elapsed) {
+            let points = (0..=4).map(|i| tracer.point(tail + (head - tail) * i as f32 / 4.));
+            gizmos.linestrip(points, tint);
+        }
     }
     for mark in &c.marks {
         let h = mark.hit;
@@ -2423,19 +2489,78 @@ mod tests {
     }
 
     #[test]
-    fn tracer_uses_confirmed_endpoints_and_expires() {
+    fn a_tracer_streak_leaves_the_muzzle_and_runs_to_the_impact() {
+        let start = vec3(0., 1.5, 0.);
+        let end = vec3(0., 1.4, -100.);
+        let tracer = Tracer::new((1, 1), start, end, 2.).unwrap();
+        assert_eq!(tracer.point(0.), start);
+        assert_eq!(tracer.point(1.), end);
+        assert!(tracer.point(0.5).y > start.lerp(end, 0.5).y, "it arcs");
+        // On the firing frame the streak starts at the muzzle.
+        let (tail, head) = tracer.span(2.).unwrap();
+        assert_eq!(tail, 0.);
+        assert!((head * 100. - TRACER_STREAK).abs() < 1e-3);
+        // A tick later it has left the muzzle at the bullet's speed, so
+        // nothing stays drawn at the firing position as the shooter moves.
+        let (tail, head) = tracer.span(2. + net::DT).unwrap();
+        assert!((tail * 100. - injury::MUZZLE_SPEED * net::DT).abs() < 0.01);
+        assert!(head > tail && head <= 1.);
+        // It ends at the impact once the round arrives, about 118 ms out.
+        assert!(tracer.span(2. + 0.117).is_some());
+        assert!(tracer.span(2. + 0.118).is_none());
+        assert!(Tracer::new((1, 1), start, start, 0.).is_none());
+    }
+
+    #[test]
+    fn a_short_tracer_still_shows_for_a_few_ticks() {
+        let tracer = Tracer::new((1, 1), Vec3::ZERO, Vec3::NEG_Z * 5., 0.).unwrap();
+        let shown = (0..8)
+            .filter(|&tick| tracer.span(tick as f32 * net::DT).is_some())
+            .count();
+        assert_eq!(shown, 3, "about TRACER_MIN_LIFE at 64 Hz");
+    }
+
+    #[test]
+    fn each_shot_draws_one_tracer_however_its_confirmation_arrives() {
         let mut shot = Range::layout().shoot(vec3(0., 1.6, 0.), Quat::IDENTITY, sim::MUZZLE);
-        assert!(Tracer::from_shot(shot, 0.).is_none());
         shot.tracer = true;
-        shot.end = vec3(0., 1.4, -100.);
-        let tracer = Tracer::from_shot(shot, 0.).unwrap();
-        assert_eq!(tracer.point(0.), shot.muzzle);
-        assert_eq!(tracer.point(1.), shot.end);
-        assert!(tracer.point(0.5).y > shot.muzzle.lerp(shot.end, 0.5).y);
-        assert_eq!(tracer.alpha(0.), 1.);
-        assert_eq!(tracer.alpha(TRACER_LIFE), 0.);
-        shot.end = shot.muzzle;
-        assert!(Tracer::from_shot(shot, 0.).is_none());
+        let confirmed = Shot {
+            end: vec3(0.3, 1.2, -8.),
+            ..shot
+        };
+        let mut c = Controls::default();
+        // Fired locally, then the server's fired and landed events: one
+        // tracer, starting when fired and ending at the confirmed impact.
+        c.fire_tracer((7, 1), shot);
+        assert_eq!(c.tracers.len(), 1);
+        let predicted_end = c.tracers[0].end;
+        assert_eq!(Some(predicted_end), shot.hit.map(|h| h.point));
+        c.fire_tracer((7, 1), shot);
+        c.land_tracer((7, 1), confirmed);
+        c.land_tracer((7, 1), confirmed);
+        assert_eq!(c.tracers.len(), 1);
+        assert_eq!(c.tracers[0].end, confirmed.end);
+        assert_eq!(c.tracers[0].start, shot.muzzle);
+        // A late confirmation after the tracer finished adds nothing.
+        c.tracers.clear();
+        c.land_tracer((7, 1), confirmed);
+        assert!(c.tracers.is_empty());
+        // A rejected shot never confirms; its tracer just runs out.
+        // A landing whose firing was never seen still shows its tracer once.
+        c.land_tracer((8, 4), confirmed);
+        c.land_tracer((8, 4), confirmed);
+        assert_eq!(c.tracers.len(), 1);
+        assert_eq!(c.tracers[0].end, confirmed.end);
+        // Rounds without a tracer draw none, even if the confirmation has one.
+        c.fire_tracer(
+            (7, 2),
+            Shot {
+                tracer: false,
+                ..shot
+            },
+        );
+        c.land_tracer((7, 2), confirmed);
+        assert_eq!(c.tracers.len(), 1);
     }
 
     #[test]
