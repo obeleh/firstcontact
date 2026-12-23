@@ -16,6 +16,51 @@ pub struct AmmoCapacity;
 pub struct AmmoStatus;
 #[derive(Component)]
 pub struct AmmoBarFill;
+#[derive(Component)]
+pub struct FireModeBadge;
+#[derive(Component)]
+pub struct FireModeText;
+
+/// How the held weapon fires, shown as a colour-coded badge (#188).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FireMode {
+    Single,
+    Auto,
+    Bolt,
+}
+
+impl FireMode {
+    /// The selector setting of the held weapon. None for grenades, smoke
+    /// and the launcher, which have no fire selector.
+    pub fn of(held: WeaponSlot, specs: RifleSpecs, semi: bool) -> Option<Self> {
+        if held != WeaponSlot::Rifle {
+            None
+        } else if specs.bolt_action {
+            Some(Self::Bolt)
+        } else if semi || !specs.auto_capable {
+            Some(Self::Single)
+        } else {
+            Some(Self::Auto)
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Single => "SEMI",
+            Self::Auto => "AUTO",
+            Self::Bolt => "BOLT",
+        }
+    }
+
+    /// White for single shots, amber for full auto, grey for a bolt.
+    pub fn color(self) -> u32 {
+        match self {
+            Self::Single => hud_style::TEXT_PRIMARY,
+            Self::Auto => hud_style::WARN_AMBER,
+            Self::Bolt => hud_style::TEXT_SECONDARY,
+        }
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum AmmoTone {
@@ -88,7 +133,6 @@ pub fn low_threshold(capacity: u8) -> u8 {
 impl AmmoPresentation {
     pub fn from_state(
         readout: AmmoReadout,
-        semi: bool,
         reload_progress: f32,
         reload_key: &str,
     ) -> Self {
@@ -113,9 +157,9 @@ impl AmmoPresentation {
             None => format!("/ {}", readout.capacity),
         };
 
-        let fire_mode = match readout.held {
-            WeaponSlot::Rifle if semi => "SEMI",
-            WeaponSlot::Rifle => "AUTO",
+        // The rifle's mode is on the badge; other slots name themselves.
+        let held = match readout.held {
+            WeaponSlot::Rifle => "",
             held => held.label(),
         };
         let status_text = match tone {
@@ -127,8 +171,9 @@ impl AmmoPresentation {
                     format!("EMPTY  /  {reload_key}")
                 }
             }
-            AmmoTone::Low => format!("LOW  /  {fire_mode}"),
-            AmmoTone::Normal => fire_mode.to_owned(),
+            AmmoTone::Low if held.is_empty() => "LOW".to_owned(),
+            AmmoTone::Low => format!("LOW  /  {held}"),
+            AmmoTone::Normal => held.to_owned(),
         };
 
         let bar_fraction = if readout.reloading {
@@ -250,28 +295,56 @@ pub fn spawn(commands: &mut Commands) {
                         BackgroundColor(bar_col),
                     ));
                 });
-            panel.spawn((
-                AmmoStatus,
-                Text::new("AUTO"),
-                TextFont {
-                    font_size: layout.status_size,
+            panel
+                .spawn(Node {
+                    align_items: AlignItems::Center,
+                    column_gap: px(6),
                     ..default()
-                },
-                TextColor(status_col),
-            ));
+                })
+                .with_children(|row| {
+                    row.spawn((
+                        AmmoStatus,
+                        Text::new(""),
+                        TextFont {
+                            font_size: layout.status_size,
+                            ..default()
+                        },
+                        TextColor(status_col),
+                    ));
+                    row.spawn((
+                        FireModeBadge,
+                        Node {
+                            padding: UiRect::axes(px(5), px(1)),
+                            border: UiRect::all(px(1)),
+                            ..default()
+                        },
+                        BorderColor::all(scene::color(FireMode::Auto.color())),
+                        Visibility::Hidden,
+                    ))
+                    .with_child((
+                        FireModeText,
+                        Text::new(FireMode::Auto.label()),
+                        TextFont {
+                            font_size: layout.status_size,
+                            ..default()
+                        },
+                        TextColor(scene::color(FireMode::Auto.color())),
+                    ));
+                });
         });
 }
 
 #[derive(PartialEq)]
 pub struct CacheKey {
     readout: AmmoReadout,
-    semi: bool,
+    mode: Option<FireMode>,
+    mode_shown: bool,
     reload_step: u16,
     reload_key: String,
     compact: bool,
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn update(
     p: Res<Player>,
     c: Res<Controls>,
@@ -291,7 +364,31 @@ pub fn update(
         (&mut Text, &mut TextFont, &mut TextColor),
         (With<AmmoStatus>, Without<AmmoCount>, Without<AmmoCapacity>),
     >,
-    mut bar: Single<(&mut Node, &mut BackgroundColor), (With<AmmoBarFill>, Without<AmmoPanel>)>,
+    mut bar: Single<
+        (&mut Node, &mut BackgroundColor),
+        (
+            With<AmmoBarFill>,
+            Without<AmmoPanel>,
+            Without<FireModeBadge>,
+        ),
+    >,
+    mut badge: Single<
+        (&mut Node, &mut Visibility, &mut BorderColor),
+        (
+            With<FireModeBadge>,
+            Without<AmmoPanel>,
+            Without<AmmoBarFill>,
+        ),
+    >,
+    mut badge_text: Single<
+        (&mut Text, &mut TextFont, &mut TextColor),
+        (
+            With<FireModeText>,
+            Without<AmmoCount>,
+            Without<AmmoCapacity>,
+            Without<AmmoStatus>,
+        ),
+    >,
     mut last: Local<Option<CacheKey>>,
 ) {
     let readout = p.ammo_readout();
@@ -306,9 +403,13 @@ pub fn update(
     };
     let reload_key = prefs.label(KeyCode::KeyR).to_owned();
     let compact = window.width() < 900. || window.height() < 600.;
+    let mode = FireMode::of(readout.held, p.rifle.specs(), c.semi);
+    // Hidden, but still laid out, in menus and while down (#188).
+    let mode_shown = c.active && p.health.hp > 0;
     let key = CacheKey {
         readout,
-        semi: c.semi,
+        mode,
+        mode_shown,
         reload_step: (reload_progress * 200.).round() as u16,
         reload_key: reload_key.clone(),
         compact,
@@ -319,7 +420,7 @@ pub fn update(
     *last = Some(key);
 
     let layout = LayoutMetrics::for_window(window.width(), window.height());
-    let view = AmmoPresentation::from_state(readout, c.semi, reload_progress, &reload_key);
+    let view = AmmoPresentation::from_state(readout, reload_progress, &reload_key);
     let (count_col, cap_col, status_col, bar_col, border_col) = palette(view.tone);
 
     panel.0.right = px(layout.right);
@@ -328,20 +429,38 @@ pub fn update(
     panel.0.padding = UiRect::axes(px(layout.pad_x), px(layout.pad_y));
     panel.1.color = border_col;
 
-    count.0 .0 = view.count_text;
+    count.0.0 = view.count_text;
     count.1.font_size = layout.count_size;
-    count.2 .0 = count_col;
+    count.2.0 = count_col;
 
-    capacity.0 .0 = view.capacity_text;
+    capacity.0.0 = view.capacity_text;
     capacity.1.font_size = layout.cap_size;
-    capacity.2 .0 = cap_col;
+    capacity.2.0 = cap_col;
 
-    status.0 .0 = view.status_text;
+    status.0.0 = view.status_text;
     status.1.font_size = layout.status_size;
-    status.2 .0 = status_col;
+    status.2.0 = status_col;
 
     bar.0.width = percent(view.bar_fraction * 100.);
-    bar.1 .0 = bar_col;
+    bar.1.0 = bar_col;
+
+    badge.0.display = if mode.is_some() {
+        Display::Flex
+    } else {
+        Display::None
+    };
+    *badge.1 = if mode_shown {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    };
+    if let Some(mode) = mode {
+        let tint = scene::color(mode.color());
+        *badge.2 = BorderColor::all(tint);
+        badge_text.0.0 = mode.label().to_owned();
+        badge_text.1.font_size = layout.status_size;
+        badge_text.2.0 = tint;
+    }
 }
 
 #[cfg(test)]
@@ -355,11 +474,11 @@ mod tests {
         assert_eq!(p.ammo_readout().in_magazine, MAGAZINE_CAPACITY);
         assert_eq!(p.ammo_readout().capacity, MAGAZINE_CAPACITY);
 
-        let full = AmmoPresentation::from_state(p.ammo_readout(), false, 0., "R");
+        let full = AmmoPresentation::from_state(p.ammo_readout(), 0., "R");
         assert_eq!(full.tone, AmmoTone::Normal);
         assert_eq!(full.count_text, "20");
         assert_eq!(full.capacity_text, "/ 20");
-        assert_eq!(full.status_text, "AUTO");
+        assert_eq!(full.status_text, "");
         assert!((full.bar_fraction - 1.).abs() < 1e-5);
 
         // Fire down to low ammo (5 rounds left on a 20-round mag).
@@ -367,10 +486,10 @@ mod tests {
             p.cooldown = 0.;
             assert!(p.tick(&map, true, false, net::DT).is_some());
         }
-        let low = AmmoPresentation::from_state(p.ammo_readout(), true, 0., "R");
+        let low = AmmoPresentation::from_state(p.ammo_readout(), 0., "R");
         assert_eq!(low.tone, AmmoTone::Low);
         assert_eq!(low.count_text, "05");
-        assert_eq!(low.status_text, "LOW  /  SEMI");
+        assert_eq!(low.status_text, "LOW");
         assert!((low.bar_fraction - 0.25).abs() < 1e-5);
 
         // Fire remaining rounds until empty.
@@ -378,7 +497,7 @@ mod tests {
             p.cooldown = 0.;
             assert!(p.tick(&map, true, false, net::DT).is_some());
         }
-        let empty = AmmoPresentation::from_state(p.ammo_readout(), false, 0., "G");
+        let empty = AmmoPresentation::from_state(p.ammo_readout(), 0., "G");
         assert_eq!(empty.tone, AmmoTone::Empty);
         assert_eq!(empty.count_text, "00");
         assert_eq!(empty.status_text, "EMPTY  /  G");
@@ -386,14 +505,14 @@ mod tests {
 
         // Begin reload and verify reloading state + progress bar.
         p.tick(&map, false, true, net::DT);
-        let reloading = AmmoPresentation::from_state(p.ammo_readout(), false, 0.5, "G");
+        let reloading = AmmoPresentation::from_state(p.ammo_readout(), 0.5, "G");
         assert_eq!(reloading.tone, AmmoTone::Reloading);
         assert_eq!(reloading.status_text, "RELOADING");
         assert!((reloading.bar_fraction - 0.5).abs() < 1e-5);
 
         // Respawn restores full magazine and clears reload state.
         let respawned = Level::Range.spawn(0);
-        let fresh = AmmoPresentation::from_state(respawned.ammo_readout(), false, 0., "R");
+        let fresh = AmmoPresentation::from_state(respawned.ammo_readout(), 0., "R");
         assert_eq!(fresh.tone, AmmoTone::Normal);
         assert_eq!(fresh.count_text, "20");
         assert_eq!(fresh.bar_fraction, 1.);
@@ -410,7 +529,6 @@ mod tests {
                 reloading: false,
                 held: WeaponSlot::Rifle,
             },
-            true,
             0.,
             "R",
         );
@@ -427,7 +545,6 @@ mod tests {
                 reloading: false,
                 held: WeaponSlot::Rifle,
             },
-            true,
             0.,
             "R",
         );
@@ -442,7 +559,6 @@ mod tests {
                 reloading: false,
                 held: WeaponSlot::Rifle,
             },
-            true,
             0.,
             "R",
         );
@@ -477,6 +593,7 @@ mod tests {
             })
             .add_systems(Update, update);
 
+        app.world_mut().resource_mut::<Controls>().active = true;
         app.update();
         let read_ui = |world: &mut World| {
             let count = world
@@ -496,12 +613,34 @@ mod tests {
                 .single(world)
                 .unwrap()
                 .width;
-            (count_text, count_size, status, bar_w)
+            let (badge_node, badge_vis) = world
+                .query_filtered::<(&Node, &Visibility), With<FireModeBadge>>()
+                .single(world)
+                .unwrap();
+            let badge = match (badge_node.display, *badge_vis) {
+                (Display::None, _) => "none".to_owned(),
+                (_, Visibility::Hidden) => "hidden".to_owned(),
+                _ => {
+                    let (text, color) = world
+                        .query_filtered::<(&Text, &TextColor), With<FireModeText>>()
+                        .single(world)
+                        .unwrap();
+                    let amber = color.0 == scene::color(hud_style::WARN_AMBER);
+                    format!("{}{}", text.0, if amber { " amber" } else { "" })
+                }
+            };
+            (count_text, count_size, status, bar_w, badge)
         };
 
         assert_eq!(
             read_ui(app.world_mut()),
-            ("20".into(), 30., "AUTO".into(), percent(100.))
+            (
+                "20".into(),
+                30.,
+                "".into(),
+                percent(100.),
+                "AUTO amber".into()
+            )
         );
 
         // Low ammo + semi-auto.
@@ -510,7 +649,7 @@ mod tests {
         app.update();
         assert_eq!(
             read_ui(app.world_mut()),
-            ("04".into(), 30., "LOW  /  SEMI".into(), percent(20.))
+            ("04".into(), 30., "LOW".into(), percent(20.), "SEMI".into())
         );
 
         // Empty.
@@ -518,7 +657,13 @@ mod tests {
         app.update();
         assert_eq!(
             read_ui(app.world_mut()),
-            ("00".into(), 30., "EMPTY  /  R".into(), percent(0.))
+            (
+                "00".into(),
+                30.,
+                "EMPTY  /  R".into(),
+                percent(0.),
+                "SEMI".into()
+            )
         );
 
         // Reloading halfway.
@@ -526,7 +671,13 @@ mod tests {
         app.update();
         assert_eq!(
             read_ui(app.world_mut()),
-            ("00".into(), 30., "RELOADING".into(), percent(50.))
+            (
+                "00".into(),
+                30.,
+                "RELOADING".into(),
+                percent(50.),
+                "SEMI".into()
+            )
         );
 
         // Respawn restores full magazine and compact window shrinks font size.
@@ -540,7 +691,64 @@ mod tests {
         app.update();
         assert_eq!(
             read_ui(app.world_mut()),
-            ("20".into(), 24., "AUTO".into(), percent(100.))
+            (
+                "20".into(),
+                24.,
+                "".into(),
+                percent(100.),
+                "AUTO amber".into()
+            )
         );
+
+        // A menu hides the badge without moving the panel; a grenade has no
+        // selector, so the badge leaves the layout and the slot is named.
+        app.world_mut().resource_mut::<Controls>().active = false;
+        app.update();
+        assert_eq!(read_ui(app.world_mut()).4, "hidden");
+        app.world_mut().resource_mut::<Controls>().active = true;
+        app.world_mut().resource_mut::<Player>().slot = WeaponSlot::Frag;
+        app.update();
+        let (_, _, status, _, badge) = read_ui(app.world_mut());
+        assert_eq!((status.as_str(), badge.as_str()), ("FRAG", "none"));
+    }
+
+    #[test]
+    fn fire_mode_badge_follows_the_selector_and_the_rifle() {
+        use crate::sim::RifleVariant as Rifle;
+        let service = Rifle::Service.specs();
+        assert_eq!(
+            FireMode::of(WeaponSlot::Rifle, service, false),
+            Some(FireMode::Auto)
+        );
+        assert_eq!(
+            FireMode::of(WeaponSlot::Rifle, service, true),
+            Some(FireMode::Single)
+        );
+        assert_eq!(
+            FireMode::of(WeaponSlot::Rifle, Rifle::SniperBolt.specs(), false),
+            Some(FireMode::Bolt)
+        );
+        for rifle in [
+            Rifle::Service,
+            Rifle::Carbine,
+            Rifle::Marksman,
+            Rifle::SniperBolt,
+            Rifle::SniperHeavy,
+        ] {
+            let specs = rifle.specs();
+            if !specs.auto_capable {
+                // A rifle without full auto never reads AUTO.
+                assert_ne!(
+                    FireMode::of(WeaponSlot::Rifle, specs, false),
+                    Some(FireMode::Auto)
+                );
+            }
+            for slot in [WeaponSlot::Frag, WeaponSlot::Launcher, WeaponSlot::Smoke] {
+                assert_eq!(FireMode::of(slot, specs, false), None);
+            }
+        }
+        // Single and full auto read apart at a glance.
+        assert_ne!(FireMode::Single.color(), FireMode::Auto.color());
+        assert_eq!(FireMode::Auto.color(), hud_style::WARN_AMBER);
     }
 }
