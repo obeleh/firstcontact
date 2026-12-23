@@ -297,7 +297,7 @@ pub fn update(
         ambient.color = scene::color(NVG_AMBIENT_COLOR);
         viewport.color = NVG_WORLD_TINT;
         overlay.0.display = Display::Flex;
-        overlay.1 .0 = Color::srgba(0.62, 1.0, 0.70, nvg.overlay_alpha());
+        overlay.1.0 = Color::srgba(0.62, 1.0, 0.70, nvg.overlay_alpha());
         badge.display = Display::Flex;
         tubes.display = Display::Flex;
     } else {
@@ -312,7 +312,7 @@ pub fn update(
         ambient.color = color;
         viewport.color = Color::WHITE;
         overlay.0.display = Display::None;
-        overlay.1 .0 = Color::NONE;
+        overlay.1.0 = Color::NONE;
         badge.display = Display::None;
         tubes.display = Display::None;
     }
@@ -363,7 +363,10 @@ mod tests {
         // Step suddenly into bright outdoor sunlight -> brief bloom spike.
         nvg.step(1. / 60., 1.0, 0.);
         let sun_bloom = nvg.glare;
-        assert!(sun_bloom > 0.45, "expected bright outdoor bloom, got {sun_bloom}");
+        assert!(
+            sun_bloom > 0.45,
+            "expected bright outdoor bloom, got {sun_bloom}"
+        );
 
         // Auto-gating adapts over ~2 seconds: glare drops and EV100 rises for outdoors.
         for _ in 0..180 {
@@ -420,7 +423,9 @@ mod tests {
             .add_systems(Startup, |mut commands: Commands| {
                 commands.spawn((
                     Camera3d::default(),
-                    bevy::camera::Exposure { ev100: NORMAL_EV100 },
+                    bevy::camera::Exposure {
+                        ev100: NORMAL_EV100,
+                    },
                 ));
                 commands.spawn((WorldViewport, ImageNode::default()));
                 spawn(&mut commands);
@@ -535,7 +540,10 @@ mod tests {
         for _ in 0..120 {
             nvg.step(1. / 60., 0.18, 0.);
             let ev = nvg.exposure_ev100();
-            assert!((ev - prev_ev).abs() < 0.05, "abrupt EV jump entering hall: {prev_ev} -> {ev}");
+            assert!(
+                (ev - prev_ev).abs() < 0.05,
+                "abrupt EV jump entering hall: {prev_ev} -> {ev}"
+            );
             prev_ev = ev;
         }
         assert!(
@@ -553,7 +561,10 @@ mod tests {
         for _ in 0..150 {
             nvg.step(1. / 60., 1.0, 0.);
             let ev = nvg.exposure_ev100();
-            assert!((ev - prev_ev).abs() < 0.05, "abrupt EV jump exiting hall: {prev_ev} -> {ev}");
+            assert!(
+                (ev - prev_ev).abs() < 0.05,
+                "abrupt EV jump exiting hall: {prev_ev} -> {ev}"
+            );
             prev_ev = ev;
         }
         assert!(

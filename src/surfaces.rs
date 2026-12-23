@@ -93,8 +93,8 @@ pub fn build_gunmetal_pixels(size: u32) -> (Vec<u8>, Vec<u8>) {
         for x in 0..size {
             let fx = x as f32 / size as f32 * std::f32::consts::TAU;
             // Fine anisotropic horizontal brush streaks + subtle bead-blasted grain.
-            let streak = (fy * 23.0 + (fx * 2.0).sin() * 0.35).sin() * 0.35
-                + (fy * 41.0 + 1.3).cos() * 0.25;
+            let streak =
+                (fy * 23.0 + (fx * 2.0).sin() * 0.35).sin() * 0.35 + (fy * 41.0 + 1.3).cos() * 0.25;
             let hash = {
                 let mut n = (x as i32)
                     .wrapping_mul(374_761_393)
@@ -131,7 +131,8 @@ pub fn build_fabric_pixels(size: u32) -> (Vec<u8>, Vec<u8>) {
             let rip_x = if (x % 16) == 0 { 0.14 } else { 0.0 };
             let rip_y = if (y % 16) == 0 { 0.14 } else { 0.0 };
             let fold = (fx * 2.0 + fy * 3.0).sin() * 0.14 + (fx * 3.0 - fy * 2.0).cos() * 0.10;
-            height[(y * size + x) as usize] = (0.5 + warp + weft + rip_x + rip_y + fold).clamp(0.0, 1.0);
+            height[(y * size + x) as usize] =
+                (0.5 + warp + weft + rip_x + rip_y + fold).clamp(0.0, 1.0);
         }
     }
     let mut fake_rgba = vec![0u8; (size * size * 4) as usize];
@@ -210,43 +211,49 @@ pub fn enhance_surfaces(
         return;
     }
 
-    let gunmetal = state.gunmetal.get_or_insert_with(|| {
-        let (n_px, r_px) = build_gunmetal_pixels(128);
-        let n = images.add(make_linear_map_image(
-            &n_px,
-            128,
-            128,
-            ImageAddressMode::Repeat,
-            ImageAddressMode::Repeat,
-        ));
-        let r = images.add(make_linear_map_image(
-            &r_px,
-            128,
-            128,
-            ImageAddressMode::Repeat,
-            ImageAddressMode::Repeat,
-        ));
-        (n, r)
-    }).clone();
+    let gunmetal = state
+        .gunmetal
+        .get_or_insert_with(|| {
+            let (n_px, r_px) = build_gunmetal_pixels(128);
+            let n = images.add(make_linear_map_image(
+                &n_px,
+                128,
+                128,
+                ImageAddressMode::Repeat,
+                ImageAddressMode::Repeat,
+            ));
+            let r = images.add(make_linear_map_image(
+                &r_px,
+                128,
+                128,
+                ImageAddressMode::Repeat,
+                ImageAddressMode::Repeat,
+            ));
+            (n, r)
+        })
+        .clone();
 
-    let fabric = state.fabric.get_or_insert_with(|| {
-        let (n_px, r_px) = build_fabric_pixels(128);
-        let n = images.add(make_linear_map_image(
-            &n_px,
-            128,
-            128,
-            ImageAddressMode::Repeat,
-            ImageAddressMode::Repeat,
-        ));
-        let r = images.add(make_linear_map_image(
-            &r_px,
-            128,
-            128,
-            ImageAddressMode::Repeat,
-            ImageAddressMode::Repeat,
-        ));
-        (n, r)
-    }).clone();
+    let fabric = state
+        .fabric
+        .get_or_insert_with(|| {
+            let (n_px, r_px) = build_fabric_pixels(128);
+            let n = images.add(make_linear_map_image(
+                &n_px,
+                128,
+                128,
+                ImageAddressMode::Repeat,
+                ImageAddressMode::Repeat,
+            ));
+            let r = images.add(make_linear_map_image(
+                &r_px,
+                128,
+                128,
+                ImageAddressMode::Repeat,
+                ImageAddressMode::Repeat,
+            ));
+            (n, r)
+        })
+        .clone();
 
     let candidates: Vec<AssetId<StandardMaterial>> = materials
         .iter()
@@ -261,7 +268,11 @@ pub fn enhance_surfaces(
 
     for mat_id in candidates {
         let (base_tex, metallic, roughness) = match materials.get(mat_id) {
-            Some(m) => (m.base_color_texture.clone(), m.metallic, m.perceptual_roughness),
+            Some(m) => (
+                m.base_color_texture.clone(),
+                m.metallic,
+                m.perceptual_roughness,
+            ),
             None => continue,
         };
 
@@ -323,7 +334,9 @@ pub fn enhance_surfaces(
             let (n_px, r_px, nw, nh) = derive_normal_and_roughness(&mip0, w, h, 1.45);
             let n_h = images.add(make_linear_map_image(&n_px, nw, nh, addr_u, addr_v));
             let r_h = images.add(make_linear_map_image(&r_px, nw, nh, addr_u, addr_v));
-            state.derived_maps.insert(tex_id, (n_h.clone(), r_h.clone()));
+            state
+                .derived_maps
+                .insert(tex_id, (n_h.clone(), r_h.clone()));
             Some((n_h, r_h))
         };
 
@@ -392,7 +405,10 @@ mod tests {
         assert_eq!(norm.len(), 128 * 128 * 4);
         assert_eq!(rough.len(), 128 * 128 * 4);
         let min_z = norm.chunks_exact(4).map(|p| p[2]).min().unwrap();
-        assert!(min_z > 180, "gunmetal normals should stay subtle and upward-facing: {min_z}");
+        assert!(
+            min_z > 180,
+            "gunmetal normals should stay subtle and upward-facing: {min_z}"
+        );
         assert!(rough.chunks_exact(4).all(|p| p[2] == 255));
     }
 
@@ -418,7 +434,13 @@ mod tests {
         assert_eq!(rough.len(), 128 * 128 * 4);
         let min_z = norm.chunks_exact(4).map(|p| p[2]).min().unwrap();
         let min_rough = rough.chunks_exact(4).map(|p| p[1]).min().unwrap();
-        assert!(min_z > 180, "fabric normals should stay subtle and upward-facing: {min_z}");
-        assert!(min_rough >= 180, "uniform fabric should stay matte: {min_rough}");
+        assert!(
+            min_z > 180,
+            "fabric normals should stay subtle and upward-facing: {min_z}"
+        );
+        assert!(
+            min_rough >= 180,
+            "uniform fabric should stay matte: {min_rough}"
+        );
     }
 }

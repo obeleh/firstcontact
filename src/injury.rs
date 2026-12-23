@@ -301,8 +301,7 @@ impl Rig {
         let mut knee_prone =
             knee_rest + (dir * along + vec3(side * flare, crawl_lift * 0.055, 0.)) * blend;
         knee_prone.y = knee_prone.y.max(0.08);
-        let mut foot_prone =
-            knee_prone + vec3(-side * 0.02, -0.044 + crawl_lift * 0.035, 0.37);
+        let mut foot_prone = knee_prone + vec3(-side * 0.02, -0.044 + crawl_lift * 0.035, 0.37);
         foot_prone.y = foot_prone.y.max(0.05);
         [
             start,
@@ -381,11 +380,10 @@ impl Body {
             let orientation = Quat::from_rotation_arc(Vec3::Y, axis.normalize());
             if let Some((distance, _)) =
                 shape.cast_ray(a.lerp(b, 0.5), orientation, start, ray, limit, true)
+                && distance < limit
             {
-                if distance < limit {
-                    limit = distance;
-                    region = Some((part, right));
-                }
+                limit = distance;
+                region = Some((part, right));
             }
         });
         region.map(|(part, right)| (limit, part, right))
@@ -1375,6 +1373,9 @@ mod tests {
             max_left_z = max_left_z.max(lk.z);
             min_left_z = min_left_z.min(lk.z);
         }
-        assert!(max_left_z - min_left_z > 0.18, "crawl legs must visibly cycle");
+        assert!(
+            max_left_z - min_left_z > 0.18,
+            "crawl legs must visibly cycle"
+        );
     }
 }

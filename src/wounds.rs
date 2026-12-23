@@ -87,12 +87,7 @@ pub struct WoundQueue {
 }
 
 impl WoundQueue {
-    pub fn record_confirmed_strike(
-        &mut self,
-        victim: Option<u64>,
-        shot: &Shot,
-        now: f32,
-    ) {
+    pub fn record_confirmed_strike(&mut self, victim: Option<u64>, shot: &Shot, now: f32) {
         let Some(strike) = shot.strike else {
             return;
         };
@@ -154,9 +149,10 @@ impl WoundQueue {
             return Quat::IDENTITY;
         }
         match (f.region, joint) {
-            (Region::Head | Region::Chest | Region::Abdomen | Region::Pelvis, kit::Joint::Chest) => {
-                Quat::from_rotation_x(a)
-            }
+            (
+                Region::Head | Region::Chest | Region::Abdomen | Region::Pelvis,
+                kit::Joint::Chest,
+            ) => Quat::from_rotation_x(a),
             (Region::UpperArm | Region::Forearm, kit::Joint::Arms) => {
                 Quat::from_rotation_z(a * 0.9)
             }
@@ -209,9 +205,9 @@ pub fn build_wound_decal_pixels(size: u32, seed: u32, exposed_skin: bool) -> Vec
 
             // Subtle fine grain for cloth fibers / organic splatter edge.
             let grain = {
-                let mut h = (px as u32)
+                let mut h = px
                     .wrapping_mul(374_761_393)
-                    .wrapping_add((py as u32).wrapping_mul(668_265_263))
+                    .wrapping_add(py.wrapping_mul(668_265_263))
                     .wrapping_add(seed.wrapping_mul(2_147_483_647));
                 h = (h ^ (h >> 13)).wrapping_mul(1_274_126_177);
                 ((h ^ (h >> 16)) & 0xff) as f32 / 255.0
@@ -476,7 +472,10 @@ pub fn attach_marks(
         };
 
         // Bound marks per character so bursts never leak entities.
-        let count = existing_marks.iter().filter(|(_, m)| m.owner == owner).count();
+        let count = existing_marks
+            .iter()
+            .filter(|(_, m)| m.owner == owner)
+            .count();
         if count >= MAX_WOUNDS_PER_ACTOR {
             continue;
         }
@@ -663,7 +662,8 @@ mod tests {
         assert_eq!(soak_full_scale(250), soak_full_scale(110), "capped");
     }
     #[test]
-    fn surface_wound_textures_have_irregular_feathered_edges_and_distinct_fabric_vs_skin_appearance() {
+    fn surface_wound_textures_have_irregular_feathered_edges_and_distinct_fabric_vs_skin_appearance()
+     {
         let fabric = build_wound_decal_pixels(64, 1, false);
         let skin = build_wound_decal_pixels(64, 11, true);
         let px = |buf: &[u8], x: u32, y: u32| {
@@ -678,15 +678,28 @@ mod tests {
         let f_center = px(&fabric, 32, 32);
         let s_center = px(&skin, 32, 32);
         assert!(f_center[3] > 180 && s_center[3] > 180);
-        assert!(f_center[0] < s_center[0], "fabric tear should read darker than dermal wound");
+        assert!(
+            f_center[0] < s_center[0],
+            "fabric tear should read darker than dermal wound"
+        );
 
         // Flush surface transform aligns Z to surface normal, stays within 3 mm, and varies per hit.
         let t0 = wound_surface_transform(Vec3::ZERO, Vec3::X, Region::Chest, 0);
         let t1 = wound_surface_transform(Vec3::ZERO, Vec3::X, Region::Chest, 1);
         let t_head = wound_surface_transform(Vec3::ZERO, Vec3::Z, Region::Head, 0);
-        assert!(t0.translation.length() <= 0.003, "mark must rest flush: {:?}", t0.translation);
+        assert!(
+            t0.translation.length() <= 0.003,
+            "mark must rest flush: {:?}",
+            t0.translation
+        );
         assert!((t0.rotation * Vec3::Z).dot(Vec3::X) > 0.99);
-        assert_ne!(t0.rotation, t1.rotation, "consecutive hits should vary orientation");
-        assert!(t_head.scale.x < t0.scale.x, "skin/head marks should be tighter than fabric marks");
+        assert_ne!(
+            t0.rotation, t1.rotation,
+            "consecutive hits should vary orientation"
+        );
+        assert!(
+            t_head.scale.x < t0.scale.x,
+            "skin/head marks should be tighter than fabric marks"
+        );
     }
 }
