@@ -45,6 +45,11 @@ const STAND_HEIGHT: f32 = 1.75;
 const PRONE_RECOIL: f32 = 0.45;
 const KNEEL_RECOIL: f32 = 0.7;
 const RUN_RECOIL: f32 = 1.5;
+/// Side-to-side sway and rifle shove from firing in each stance, on top of
+/// the stance recoil: braced stances steady the weapon most.
+const STAND_FIRE_SWAY: f32 = 0.85;
+const KNEEL_FIRE_SWAY: f32 = 0.6;
+const PRONE_FIRE_SWAY: f32 = 0.35;
 pub const FRAG_FUSE_SECONDS: f32 = 3.0;
 pub const FRAG_BLAST_RADIUS: f32 = 11.0;
 /// Within this distance of the torso a frag deals full damage.
@@ -992,14 +997,22 @@ impl Player {
     }
     /// Share of a shot's recoil the shooter takes: braced on the ground it
     /// is least, kneeling less than standing, and running adds to it.
-    pub fn stance_recoil(&self) -> f32 {
-        let braced = if self.height < KNEEL_HEIGHT {
+    /// Blend per-stance values by eye height, so crouching eases between them.
+    fn by_stance(&self, prone: f32, kneel: f32, stand: f32) -> f32 {
+        if self.height < KNEEL_HEIGHT {
             let t = (self.height - PRONE_HEIGHT) / (KNEEL_HEIGHT - PRONE_HEIGHT);
-            PRONE_RECOIL + (KNEEL_RECOIL - PRONE_RECOIL) * t.max(0.)
+            prone + (kneel - prone) * t.max(0.)
         } else {
             let t = (self.height - KNEEL_HEIGHT) / (STAND_HEIGHT - KNEEL_HEIGHT);
-            KNEEL_RECOIL + (1. - KNEEL_RECOIL) * t.min(1.)
-        };
+            kneel + (stand - kneel) * t.min(1.)
+        }
+    }
+    /// How much firing sways and shoves the rifle in the current stance.
+    pub fn fire_sway(&self) -> f32 {
+        self.by_stance(PRONE_FIRE_SWAY, KNEEL_FIRE_SWAY, STAND_FIRE_SWAY)
+    }
+    pub fn stance_recoil(&self) -> f32 {
+        let braced = self.by_stance(PRONE_RECOIL, KNEEL_RECOIL, 1.);
         let pace = vec2(self.speed.x, self.speed.z).length();
         let running = if self.jog {
             ((pace - 3.8) / (6. - 3.8)).clamp(0., 1.)
@@ -1237,7 +1250,7 @@ impl Player {
             -0.085 + 0.055 * self.lean.abs(),
             0.06 * self.lean.abs(),
         ) * (1. - self.ads)
-            + Vec3::Z * self.flash
+            + Vec3::Z * self.flash * self.fire_sway()
     }
     pub fn barrel(&self) -> Vec3 {
         let mut bore = self.weapon_offset() + MUZZLE;
@@ -1598,11 +1611,12 @@ impl Player {
             let scale = specs.recoil_scale * self.stance_recoil();
             let buildup = (self.burst / 1.15).powf(1.5);
             let rise = (0.0018 + 0.0075 * buildup) * scale;
-            let drift = (0.0006 + 0.0027 * buildup) * scale * (self.ammo as f32 * 0.73).sin();
+            let sway = scale * self.fire_sway();
+            let drift = (0.0006 + 0.0027 * buildup) * sway * (self.ammo as f32 * 0.73).sin();
             self.pitch = (self.pitch + rise).min(1.47);
             self.yaw += drift;
             self.recoil = (self.recoil + (0.018 + 0.004 * buildup) * scale).min(0.085);
-            self.kick += (0.005 + 0.002 * buildup) * scale * (self.ammo as f32 * 2.4).sin();
+            self.kick += (0.005 + 0.002 * buildup) * sway * (self.ammo as f32 * 2.4).sin();
             self.burst = (self.burst + 0.30).min(1.15);
             if specs.bolt_action {
                 self.recoil = (self.recoil + BOLT_KICK * self.stance_recoil()).min(0.085);
@@ -2409,6 +2423,52 @@ mod tests {
             stand,
             "an ordinary run pace"
         );
+    }
+    #[test]
+    fn firing_sways_least_prone_and_still_responds_in_every_stance() {
+        let map = Range::layout();
+        // The same rifle and five-shot sequence in each stance.
+        let burst = |height: f32| {
+            let mut p = Player {
+                calibration: false,
+                height,
+                ..default()
+            };
+            let (mut drift, mut kick, mut shove, mut climb) = (0f32, 0f32, 0f32, 0f32);
+            for _ in 0..5 {
+                let (yaw, pitch) = (p.yaw, p.pitch);
+                p.tick(&map, true, false, crate::net::DT).expect("a shot");
+                drift += (p.yaw - yaw).abs();
+                climb += p.pitch - pitch;
+                kick = kick.max(p.kick.abs());
+                shove = shove.max(p.weapon_offset().z);
+                for _ in 0..12 {
+                    p.tick(&map, false, false, crate::net::DT);
+                }
+            }
+            (drift, kick, shove, climb)
+        };
+        let prone = burst(PRONE_HEIGHT);
+        let kneel = burst(KNEEL_HEIGHT);
+        let stand = burst(STAND_HEIGHT);
+        for (lower, higher) in [(prone, kneel), (kneel, stand)] {
+            assert!(
+                lower.0 < higher.0 && lower.1 < higher.1 && lower.2 < higher.2,
+                "{lower:?} {higher:?}"
+            );
+        }
+        // Standing sways a little less than its recoil alone would give.
+        let p = Player {
+            height: STAND_HEIGHT,
+            ..default()
+        };
+        assert_eq!(p.fire_sway(), STAND_FIRE_SWAY);
+        assert!(STAND_FIRE_SWAY < 1.);
+        // Prone steadies the most, yet every stance still answers a shot.
+        assert!(prone.1 < stand.1 * 0.25, "{prone:?} {stand:?}");
+        for (drift, kick, shove, climb) in [prone, kneel, stand] {
+            assert!(drift > 0. && kick > 0. && shove > 0. && climb > 0.);
+        }
     }
     #[test]
     fn low_step_and_prone_clearance() {
