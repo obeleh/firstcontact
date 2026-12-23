@@ -6,7 +6,10 @@
 //! user's current primary or alternate binding. This keeps call sites readable
 //! and lets new actions be added without touching persistence.
 //!
-//! Persistence lives in the OS user config directory (`settings.json`). The
+//! Persistence lives in `settings.cfg` in the game folder (#102): plain
+//! `key = value` lines with readable action and key names, so players can
+//! edit it in any text editor. When that folder is not writable the game
+//! falls back to `settings.json` in the OS user config directory. The
 //! menu system runs in `PreUpdate` before the gameplay input system so the
 //! client sees a consistent snapshot every frame.
 
@@ -33,6 +36,7 @@ fn reserved(k: KeyCode) -> bool {
             | KeyCode::Escape
             | KeyCode::Enter
             | KeyCode::NumpadEnter
+            | KeyCode::Backquote
     )
 }
 
@@ -411,7 +415,136 @@ fn config_path() -> Option<PathBuf> {
     base.map(|b| b.join("firstcontact").join("settings.json"))
 }
 
+/// The game folder: where `assets/` sits, as the asset loader resolves it.
+fn game_root() -> Option<PathBuf> {
+    let cwd = std::env::current_dir().ok();
+    if cwd.as_ref().is_some_and(|dir| dir.join("assets").is_dir()) {
+        return cwd;
+    }
+    std::env::current_exe().ok()?.parent().map(PathBuf::from)
+}
+
+fn text_path() -> Option<PathBuf> {
+    game_root().map(|root| root.join("settings.cfg"))
+}
+
+/// `Move forward` becomes `move_forward`.
+fn action_id(name: &str) -> String {
+    name.to_lowercase()
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join("_")
+}
+
+/// `KeyW` is written as `W` and `Digit1` as `1`; other keys keep their name.
+fn key_name(k: KeyCode) -> String {
+    let token = key_token(k);
+    match token.strip_prefix("Key").or(token.strip_prefix("Digit")) {
+        Some(short) if short.len() == 1 => short.to_owned(),
+        _ => token,
+    }
+}
+
+fn key_from_name(name: &str) -> Option<KeyCode> {
+    allowed_keys().iter().copied().find(|&k| {
+        name.eq_ignore_ascii_case(&key_name(k)) || name.eq_ignore_ascii_case(&key_token(k))
+    })
+}
+
+fn to_text(cfg: &SavedConfig) -> String {
+    let mut out = String::from(
+        "# First Contact settings. Edit with any text editor while the game is closed.\n\
+         # Lines starting with # are comments. Delete a line to restore its default.\n\
+         # Key names: A-Z, 0-9, Space, Tab, ShiftLeft, ControlLeft, AltLeft, CapsLock,\n\
+         # ArrowUp, Home, PageUp, Insert, Delete, Comma, Period, Slash, Semicolon, Quote,\n\
+         # Minus, Equal, BracketLeft, Backslash and their Right/other variants.\n\
+         # F1, F2, F3, F8, Escape, Enter and ` (Backquote) are reserved.\n\n",
+    );
+    out += &format!("sensitivity = {:.2}\n", cfg.sensitivity);
+    out += &format!("invert_mouse = {}\n", cfg.invert);
+    out += &format!("volume = {:.2}\n", cfg.volume);
+    out += "\n[keys]\n# action = key[, alternate key]\n";
+    for action in ACTIONS {
+        let token = key_token(action.default_primary);
+        let stored = cfg.bindings.get(&token);
+        let key = |t: &str| {
+            key_from_token(t)
+                .map(key_name)
+                .unwrap_or_else(|| t.to_owned())
+        };
+        let primary = stored.map_or_else(|| key_name(action.default_primary), |b| key(&b.primary));
+        let alt = match stored {
+            Some(b) => b.alt.as_deref().map(key),
+            None => action.default_alt.map(key_name),
+        };
+        out += &format!("{} = {primary}", action_id(action.name));
+        if let Some(alt) = alt {
+            out += &format!(", {alt}");
+        }
+        out += "\n";
+    }
+    out
+}
+
+/// Parse `settings.cfg`. Unknown or malformed lines are skipped so one
+/// typo never costs a player the rest of their settings.
+fn from_text(text: &str) -> SavedConfig {
+    let mut cfg = SavedConfig {
+        sensitivity: default_sensitivity(),
+        invert: false,
+        volume: default_volume(),
+        bindings: Default::default(),
+    };
+    let mut keys = false;
+    for line in text.lines().map(str::trim) {
+        if line.starts_with('[') {
+            keys = line.eq_ignore_ascii_case("[keys]");
+            continue;
+        }
+        let Some((name, value)) = line.split_once('=') else {
+            continue;
+        };
+        let (name, value) = (name.trim().to_lowercase(), value.trim());
+        if !keys {
+            match name.as_str() {
+                "sensitivity" => cfg.sensitivity = value.parse().unwrap_or(cfg.sensitivity),
+                "invert_mouse" => cfg.invert = value.parse().unwrap_or(cfg.invert),
+                "volume" => cfg.volume = value.parse().unwrap_or(cfg.volume),
+                _ => {}
+            }
+            continue;
+        }
+        let Some(action) = ACTIONS.iter().find(|a| action_id(a.name) == name) else {
+            continue;
+        };
+        let mut parts = value.split(',').map(str::trim);
+        let Some(primary) = parts.next().and_then(key_from_name) else {
+            continue;
+        };
+        cfg.bindings.insert(
+            key_token(action.default_primary),
+            StoredBinding {
+                primary: key_token(primary),
+                alt: parts.next().and_then(key_from_name).map(key_token),
+            },
+        );
+    }
+    cfg
+}
+
+/// Write `settings.cfg` with the current settings if it is missing, so
+/// players find a file to edit after their first launch.
+fn write_text_if_missing() {
+    if let Some(path) = text_path().filter(|p| !p.exists()) {
+        let _ = std::fs::write(path, to_text(&load_saved()));
+    }
+}
+
 fn load_saved() -> SavedConfig {
+    if let Some(text) = text_path().and_then(|p| std::fs::read_to_string(p).ok()) {
+        return from_text(&text);
+    }
     let Some(path) = config_path() else {
         return SavedConfig {
             sensitivity: 1.0,
@@ -439,6 +572,11 @@ fn load_saved() -> SavedConfig {
 }
 
 fn save_config(cfg: &SavedConfig) -> std::io::Result<()> {
+    if let Some(path) = text_path()
+        && std::fs::write(&path, to_text(cfg)).is_ok()
+    {
+        return Ok(());
+    }
     let path =
         config_path().ok_or_else(|| std::io::Error::other("no config directory available"))?;
     if let Some(parent) = path.parent() {
@@ -1576,6 +1714,7 @@ type NodeTuple<'a> = (
 );
 
 pub(super) fn install(app: &mut App) {
+    write_text_if_missing();
     app.add_systems(
         PreUpdate,
         menu.after(super::browser::browse).before(super::input),
@@ -1968,6 +2107,54 @@ mod tests {
 
     fn press(keys: &mut ButtonInput<KeyCode>, k: KeyCode) {
         keys.press(k);
+    }
+
+    #[test]
+    fn settings_file_round_trips_with_readable_names() {
+        let mut s = Settings::fresh();
+        let fwd = s.index_of(KeyCode::KeyW).unwrap();
+        s.assign(fwd, Slot::Primary, KeyCode::ArrowUp).unwrap();
+        s.assign(fwd, Slot::Alt, KeyCode::Digit8).unwrap();
+        let saved = saved_from(1.25, true, 0.5, &s.draft_bindings);
+        let text = to_text(&saved);
+        assert!(text.contains("\nmove_forward = ArrowUp, 8\n"), "{text}");
+        assert!(text.contains("\nmove_backward = S\n"), "{text}");
+        assert!(text.contains("sensitivity = 1.25\ninvert_mouse = true\nvolume = 0.50\n"));
+        let back = from_text(&text);
+        assert_eq!(
+            (back.sensitivity, back.invert, back.volume),
+            (1.25, true, 0.5)
+        );
+        assert_eq!(bindings_from_saved(&back), s.draft_bindings);
+    }
+
+    #[test]
+    fn hand_edits_parse_loosely_and_skip_mistakes() {
+        let cfg = from_text(
+            "volume = 0.3\nsensitivity = fast\n\n[Keys]\n  Move_Forward = keyi , home\n\
+             strafe_left = Banana\nfly = Space\nmove_backward = Escape\n",
+        );
+        assert_eq!((cfg.volume, cfg.sensitivity), (0.3, 1.0));
+        let bindings = bindings_from_saved(&cfg);
+        let at = |k| ACTIONS.iter().position(|a| a.default_primary == k).unwrap();
+        assert_eq!(bindings[at(KeyCode::KeyW)].primary, KeyCode::KeyI);
+        assert_eq!(bindings[at(KeyCode::KeyW)].alt, Some(KeyCode::Home));
+        assert_eq!(
+            bindings[at(KeyCode::KeyA)].primary,
+            KeyCode::KeyA,
+            "bad key keeps default"
+        );
+        assert_eq!(
+            bindings[at(KeyCode::KeyS)].primary,
+            KeyCode::KeyS,
+            "reserved key refused"
+        );
+    }
+
+    #[test]
+    fn every_action_has_a_unique_file_name() {
+        let ids: std::collections::HashSet<_> = ACTIONS.iter().map(|a| action_id(a.name)).collect();
+        assert_eq!(ids.len(), ACTIONS.len());
     }
 
     #[test]
