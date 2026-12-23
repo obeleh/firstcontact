@@ -289,6 +289,17 @@ impl Rig {
     }
 }
 
+/// A damage capsule, defined by its two segment endpoints and radius.
+/// The exact same volumes are used for bullet intersection and the debug view.
+#[derive(Clone, Copy)]
+pub struct DamageVolume {
+    pub region: Region,
+    pub right: bool,
+    pub a: Vec3,
+    pub b: Vec3,
+    pub radius: f32,
+}
+
 #[derive(Clone, Copy)]
 pub struct Body {
     root: Transform,
@@ -298,12 +309,32 @@ pub struct Body {
 }
 impl Body {
     pub fn player(p: &Player) -> Self {
-        let yaw = Quat::from_rotation_y(p.yaw);
+        Self::from_pose(p.feet, p.yaw, p.height, p.lean, p.stride, p.speed)
+    }
+
+    pub fn from_pose(
+        feet: Vec3,
+        yaw: f32,
+        height: f32,
+        lean: f32,
+        stride: f32,
+        speed: Vec3,
+    ) -> Self {
+        let yaw = Quat::from_rotation_y(yaw);
         Self {
-            root: Transform::from_translation(p.feet).with_rotation(yaw),
-            rig: Rig::new(p.height, p.lean, 0.),
-            stride: p.stride,
-            movement: (yaw.inverse() * p.speed).clamp_length_max(3.) / 3.,
+            root: Transform::from_translation(feet).with_rotation(yaw),
+            rig: Rig::new(height, lean, 0.),
+            stride,
+            movement: (yaw.inverse() * speed).clamp_length_max(3.) / 3.,
+        }
+    }
+
+    pub fn dummy(pos: [f32; 2], health: Health) -> Self {
+        Self {
+            root: station(pos),
+            rig: Rig::dummy(health),
+            stride: 0.,
+            movement: Vec3::ZERO,
         }
     }
     fn cast(&self, origin: Vec3, dir: Vec3, mut limit: f32) -> Option<(f32, Region, bool)> {
@@ -314,9 +345,16 @@ impl Body {
             return None;
         }
         let mut region = None;
-        let mut test = |part: Region, right: bool, a: Vec3, b: Vec3, r: f32| {
+        self.visit_local(|volume| {
+            let DamageVolume {
+                region: part,
+                right,
+                a,
+                b,
+                radius,
+            } = volume;
             let axis = b - a;
-            let shape = Collider::capsule(r, axis.length());
+            let shape = Collider::capsule(radius, axis.length());
             let orientation = Quat::from_rotation_arc(Vec3::Y, axis.normalize());
             if let Some((distance, _)) =
                 shape.cast_ray(a.lerp(b, 0.5), orientation, start, ray, limit, true)
@@ -326,6 +364,32 @@ impl Body {
                     region = Some((part, right));
                 }
             }
+        });
+        region.map(|(part, right)| (limit, part, right))
+    }
+
+    /// Visit each capsule in world coordinates, using the same body-relative
+    /// geometry as the authoritative ray test.
+    #[cfg(any(test, feature = "client"))]
+    pub fn visit_volumes(&self, mut visit: impl FnMut(DamageVolume)) {
+        self.visit_local(|v| {
+            visit(DamageVolume {
+                a: self.root.transform_point(v.a),
+                b: self.root.transform_point(v.b),
+                ..v
+            })
+        });
+    }
+
+    fn visit_local(&self, mut visit: impl FnMut(DamageVolume)) {
+        let mut test = |region, right, a, b, radius| {
+            visit(DamageVolume {
+                region,
+                right,
+                a,
+                b,
+                radius,
+            })
         };
         let chest = |x, y, z| self.rig.chest.transform_point(vec3(x, y, z));
         let arm = |x, y, z| self.rig.arms.transform_point(vec3(x, y, z));
@@ -376,7 +440,6 @@ impl Body {
             test(Region::Thigh, side > 0., hip, knee, 0.083);
             test(Region::Shin, side > 0., knee, foot, 0.068);
         }
-        region.map(|(part, right)| (limit, part, right))
     }
 }
 
@@ -468,18 +531,10 @@ impl Flight {
 }
 
 fn dummies(map: &mut Range) -> impl Iterator<Item = (Option<u64>, Body, &mut Health)> {
-    map.2.iter_mut().zip(&map.5.stations).map(|(h, &pos)| {
-        (
-            None,
-            Body {
-                root: station(pos),
-                rig: Rig::dummy(*h),
-                stride: 0.,
-                movement: Vec3::ZERO,
-            },
-            h,
-        )
-    })
+    map.2
+        .iter_mut()
+        .zip(&map.5.stations)
+        .map(|(h, &pos)| (None, Body::dummy(pos, *h), h))
 }
 
 /// Fires `shot` from the muzzle. `bodies` are the live players the sights can see.
@@ -488,12 +543,7 @@ pub fn launch(map: &Range, mut shot: Shot, bodies: impl Iterator<Item = Body>) -
     let sight = (shot.aim - shot.eye).normalize_or_zero();
     let mut range = shot.aim.distance(shot.eye);
     let stations = map.2.iter().zip(&map.5.stations).filter(|(h, _)| h.hp > 0);
-    let stations = stations.map(|(h, &pos)| Body {
-        root: station(pos),
-        rig: Rig::dummy(*h),
-        stride: 0.,
-        movement: Vec3::ZERO,
-    });
+    let stations = stations.map(|(h, &pos)| Body::dummy(pos, *h));
     for body in bodies.chain(stations) {
         if let Some((distance, _, _)) = body.cast(shot.eye, sight, range) {
             range = distance;
@@ -1007,6 +1057,112 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn world_debug_capsules_match_head_boundary_in_all_stances() {
+        for (height, lean, speed) in [
+            (1.75, 0., Vec3::ZERO),
+            (1.25, 0.3, Vec3::X * 2.),
+            (0.68, -0.3, Vec3::NEG_Z * 0.6),
+        ] {
+            let player = Player {
+                feet: vec3(3., 1., -7.),
+                yaw: 0.6,
+                height,
+                lean,
+                stride: 1.7,
+                speed,
+                ..default()
+            };
+            let body = Body::player(&player);
+            let mut volumes = vec![];
+            body.visit_volumes(|v| volumes.push(v));
+            assert_eq!(volumes.len(), 12);
+            let head = volumes.iter().find(|v| v.region == Region::Head).unwrap();
+            let axis = (head.b - head.a).normalize();
+            let mid = head.a.lerp(head.b, 0.5);
+            let mut verified_boundary = false;
+            for i in 0..8 {
+                let side = Quat::from_axis_angle(axis, i as f32 * std::f32::consts::FRAC_PI_4)
+                    * axis.any_orthonormal_vector();
+                let ray = axis.cross(side).normalize();
+                let results = [-0.002, 0.002].map(|offset| {
+                    let origin = mid + side * (head.radius + offset) - ray * 2.;
+                    let actual = body.cast(origin, ray, 4.);
+                    // Independently raycast the world-space capsules shown by the overlay.
+                    let shown = volumes
+                        .iter()
+                        .filter_map(|v| {
+                            let axis = v.b - v.a;
+                            let shape = Collider::capsule(v.radius, axis.length());
+                            let rot = Quat::from_rotation_arc(Vec3::Y, axis.normalize());
+                            shape
+                                .cast_ray(v.a.lerp(v.b, 0.5), rot, origin, ray, 4., true)
+                                .map(|(distance, _)| (distance, v.region, v.right))
+                        })
+                        .min_by(|a, b| a.0.total_cmp(&b.0));
+                    assert_eq!(actual.map(|h| (h.1, h.2)), shown.map(|h| (h.1, h.2)));
+                    if let (Some(a), Some(b)) = (actual, shown) {
+                        assert!((a.0 - b.0).abs() < 0.0001);
+                    }
+                    actual.map(|h| h.1)
+                });
+                // The front-facing head boundary can be hidden behind another body
+                // region in a prone pose; choose an unobstructed view.
+                verified_boundary |=
+                    results[0] == Some(Region::Head) && results[1] != Some(Region::Head);
+            }
+            assert!(verified_boundary, "height={height}, lean={lean}");
+        }
+    }
+
+    #[test]
+    fn native_and_converted_cover_intercept_the_same_head_shot() {
+        for converted in [false, true] {
+            let mut map = Range::default();
+            let mut target = Player {
+                feet: vec3(0., 0., -10.),
+                ..default()
+            };
+            let eye = vec3(0., 1.54, 0.);
+            let rot = Quat::IDENTITY;
+            let mut shot = map.shoot(eye, rot, MUZZLE);
+            assert_eq!(
+                resolve(
+                    &mut map,
+                    &mut shot,
+                    std::iter::once((1, Body::player(&target), &mut target.health))
+                ),
+                Some(1)
+            );
+            assert_eq!(shot.strike.unwrap().region, Region::Head);
+            target.health = Health::default();
+            if converted {
+                map.5.collision_trimesh = Some(Collider::trimesh(
+                    vec![
+                        vec3(-2., 0., -5.),
+                        vec3(2., 0., -5.),
+                        vec3(-2., 3., -5.),
+                        vec3(2., 3., -5.),
+                    ],
+                    vec![[0, 1, 2], [1, 3, 2]],
+                ));
+            } else {
+                map.block("wall", vec3(0., 1.5, -5.), vec3(4., 3., 0.4), 0);
+            }
+            let mut shot = map.shoot(eye, rot, MUZZLE);
+            assert_eq!(
+                resolve(
+                    &mut map,
+                    &mut shot,
+                    std::iter::once((1, Body::player(&target), &mut target.health))
+                ),
+                None
+            );
+            assert_eq!(target.health.hp, 100);
+            assert!(shot.hit.is_some() && shot.end.z > -6.);
+        }
+    }
+
     #[test]
     fn torso_and_limbs_use_separate_volumes() {
         let body = Body::player(&Player::default());

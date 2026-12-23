@@ -364,7 +364,7 @@ const ACTIONS: &[ActionSpec] = {
         ActionSpec {
             category: Category::Utility,
             name: "Inspect last shot",
-            detail: "Draw the muzzle path, aim ray and impact point from the last shot.",
+            detail: "Draw the muzzle path, aim ray and impact point from the last shot. Offline players and server admins can also inspect damage volumes and collision geometry.",
             default_primary: KeyF,
             default_alt: None,
         },

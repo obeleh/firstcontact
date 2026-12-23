@@ -1,5 +1,7 @@
 #[path = "ambience.rs"]
 mod ambience;
+#[path = "debug_geometry.rs"]
+mod debug_geometry;
 #[path = "feedback.rs"]
 mod feedback;
 #[path = "foliage.rs"]
@@ -161,6 +163,7 @@ struct Controls {
     hop_cues: (f32, f32),
     marks: std::collections::VecDeque<Impact>,
     tracers: Vec<Tracer>,
+    confirmed_shot: Option<Shot>,
 }
 #[derive(Resource)]
 struct RangeAudio(std::collections::HashMap<&'static str, Handle<AudioSource>>);
@@ -633,8 +636,9 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
                 scene::flow_water,
                 surfaces::enhance_surfaces.after(foliage::enhance_foliage),
             ),
-        )
-        .run();
+        );
+    debug_geometry::configure(&mut app);
+    app.run();
 }
 #[derive(Component)]
 struct ChatLabel;
@@ -1323,6 +1327,7 @@ fn simulate(
             }
             Err(err) => {
                 c.marks.clear();
+                c.confirmed_shot = None;
                 p.last = None;
                 link.others.clear();
                 flashes.clear_all_remotes();
@@ -1423,6 +1428,7 @@ fn simulate(
         c.previous_gait = p.gait_sway();
         c.previous_weapon = p.weapon_offset();
         c.marks.clear();
+        c.confirmed_shot = None;
         c.incoming = default();
         flashes.clear_local();
         p.last = None;
@@ -1545,6 +1551,9 @@ fn simulate(
                 c.sounds.push(report);
             }
             continue;
+        }
+        if local {
+            c.confirmed_shot = Some(shot);
         }
         if let Some(tracer) = Tracer::from_shot(shot, now) {
             c.tracers.push(tracer);
@@ -1711,6 +1720,8 @@ fn display(
     time: Res<Time>,
     readouts: Res<scene::Readouts>,
 ) {
+    let inspection_authorized = debug_geometry::authorized(link.as_deref());
+    let online = link.is_some();
     let fraction = fixed.overstep_fraction();
     let dead = p.health.hp == 0;
     // The scope draws its own crosshair.
@@ -1904,21 +1915,38 @@ fn display(
         }
     }
     if c.debug {
-        for s in &map.0 {
-            gizmos.cube(s.pose.with_scale(s.size), scene::color(0x66eac5));
+        if inspection_authorized {
+            hud.0.push_str(if online {
+                "\n  Hitboxes: latest server pose (model interpolated; live hit resolution, no rewind)"
+            } else {
+                "\n  Hitboxes: current simulation pose"
+            });
+            hud.0.push_str("\n  Head yellow | Chest cyan | Abdomen orange | Pelvis purple\n  Upper arm blue | Forearm mint | Thigh pink | Shin green | Collision teal (60m)");
+        } else {
+            hud.0
+                .push_str("\n  Geometry inspection requires server admin.");
         }
-        if let Some(s) = p.last {
+        if let Some(s) = c.confirmed_shot.or(p.last) {
             gizmos.line(s.eye, s.aim, Color::WHITE);
             gizmos.line(
                 s.muzzle,
                 s.hit.map_or(s.end, |h| h.point),
                 scene::color(0xffc435),
             );
+            let result = s.strike.map_or_else(
+                || s.hit.map_or("miss", |h| h.name),
+                |strike| strike.region.label(),
+            );
             hud.0.push_str(&format!(
-                "\n  Aim {:.2}   Muzzle {:.2}   Impact {:.2?}",
+                "\n  {}: aim {:.2}   muzzle {:.2}   impact {:.2} ({result})",
+                if c.confirmed_shot.is_some() {
+                    "Last confirmed shot"
+                } else {
+                    "Predicted shot"
+                },
                 s.aim,
                 s.muzzle,
-                s.hit.map(|h| h.point)
+                s.end
             ));
         }
     }
