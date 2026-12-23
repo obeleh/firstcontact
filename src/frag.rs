@@ -1,11 +1,14 @@
-//! Frag grenades and their explosions as the player sees them.
+//! Frag grenades, their explosions and smoke clouds as the player sees them.
+use crate::sim::{SMOKE_FLAT, Smoke};
 use bevy::prelude::*;
 
-/// Grenades to draw this frame, and explosions not yet shown.
+/// Grenades to draw this frame, explosions not yet shown, and the smoke
+/// clouds hanging in the air.
 #[derive(Resource, Default)]
 pub struct Grenades {
     pub live: Vec<Vec3>,
     pub blasts: Vec<Vec3>,
+    pub smokes: Vec<Smoke>,
 }
 
 #[derive(Resource)]
@@ -25,6 +28,20 @@ pub struct Burst {
     smoke: bool,
 }
 
+/// One billowing ball of a smoke cloud. Every puff of a cloud shares its
+/// material, so the cloud fades as one.
+#[derive(Component)]
+pub struct Puff {
+    /// The canister the cloud pours from; it identifies the cloud.
+    cloud: Vec3,
+    /// Place within the cloud, inside a unit sphere.
+    offset: Vec3,
+    size: f32,
+}
+
+/// Puffs per cloud. Enough overlap that a dense cloud is opaque.
+const PUFFS: usize = 28;
+const SMOKE_ALPHA: f32 = 0.55;
 const FIRE_SECONDS: f32 = 0.35;
 const SMOKE_SECONDS: f32 = 1.8;
 const FIRE_LUMENS: f32 = 400_000.;
@@ -43,6 +60,80 @@ pub fn setup(
         }),
         ball: meshes.add(Sphere::new(1.)),
     });
+}
+
+/// Spreads the puffs of a cloud through a unit sphere, denser near the
+/// ground, the same way every time.
+fn puff_layout() -> [(Vec3, f32); PUFFS] {
+    std::array::from_fn(|i| {
+        let golden = i as f32 * 2.399_963;
+        let lift = (i as f32 + 0.5) / PUFFS as f32;
+        let y = lift * 1.2 - 0.45;
+        let reach = 0.7 * (1. - (y * 0.8).powi(2)).max(0.).sqrt();
+        let offset = vec3(golden.cos() * reach, y, golden.sin() * reach);
+        (offset, 0.42 + 0.1 * (golden * 1.7).sin())
+    })
+}
+
+/// Keeps a set of puffs on every smoke cloud: grown and thinned with the
+/// cloud, slowly turning, and gone with it.
+pub fn smoke(
+    mut commands: Commands,
+    looks: Res<Looks>,
+    grenades: Res<Grenades>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut puffs: Query<(
+        Entity,
+        &Puff,
+        &mut Transform,
+        &MeshMaterial3d<StandardMaterial>,
+    )>,
+) {
+    let mut drawn: Vec<Vec3> = vec![];
+    for (entity, puff, mut pose, material) in &mut puffs {
+        let Some(cloud) = grenades.smokes.iter().find(|s| s.pos == puff.cloud) else {
+            commands.entity(entity).despawn();
+            continue;
+        };
+        if !drawn.contains(&cloud.pos) {
+            drawn.push(cloud.pos);
+            if let Some(material) = materials.get_mut(&material.0) {
+                material.base_color.set_alpha(SMOKE_ALPHA * cloud.density());
+            }
+        }
+        let radius = cloud.radius();
+        let turn = Quat::from_rotation_y(cloud.age * 0.06);
+        let offset = turn * puff.offset * vec3(radius, radius * SMOKE_FLAT, radius);
+        pose.translation = cloud.center() + offset;
+        pose.scale = Vec3::splat(puff.size * radius) * vec3(1., 0.8, 1.);
+    }
+    for cloud in grenades.smokes.iter().filter(|s| !drawn.contains(&s.pos)) {
+        // Double-sided, so a player inside the cloud is blinded too.
+        let material = materials.add(StandardMaterial {
+            base_color: Color::srgba(0.66, 0.66, 0.64, SMOKE_ALPHA * cloud.density()),
+            alpha_mode: AlphaMode::Blend,
+            // Lit puffs show banded outlines where they overlap.
+            unlit: true,
+            cull_mode: None,
+            double_sided: true,
+            ..default()
+        });
+        for (offset, size) in puff_layout() {
+            commands.spawn((
+                Puff {
+                    cloud: cloud.pos,
+                    offset,
+                    size,
+                },
+                Mesh3d(looks.ball.clone()),
+                MeshMaterial3d(material.clone()),
+                Transform::from_translation(cloud.center()).with_scale(Vec3::ZERO),
+                // Puffs would shadow one another in hard-edged discs.
+                bevy::light::NotShadowCaster,
+                bevy::light::NotShadowReceiver,
+            ));
+        }
+    }
 }
 
 pub fn update(

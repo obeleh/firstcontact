@@ -132,8 +132,10 @@ struct Controls {
     throw: bool,
     /// Put this weapon in hand on the next tick.
     switch: Option<WeaponSlot>,
-    /// Offline frags still in the air.
+    /// Offline frags and smoke grenades still in the air.
     frags: Vec<Frag>,
+    /// Offline smoke clouds.
+    smokes: Vec<sim::Smoke>,
     down_since: Option<std::time::Instant>,
     hits: u32,
     incoming: [Option<(Vec3, f32)>; 3],
@@ -612,7 +614,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
                     kit::team_bands,
                     minimap::update,
                     minimap::contacts.after(minimap::update),
-                    frag::update,
+                    (frag::update, frag::smoke),
                 ),
             ),
         )
@@ -1031,6 +1033,8 @@ fn input(
         Some(WeaponSlot::Frag)
     } else if prefs.just_pressed(&keys, Digit3) {
         Some(WeaponSlot::Launcher)
+    } else if prefs.just_pressed(&keys, Digit4) {
+        Some(WeaponSlot::Smoke)
     } else if scroll.delta.y != 0. {
         // Wheel down moves to the next slot, as in most shooters.
         Some(p.cycle_slot(if scroll.delta.y < 0. { 1 } else { -1 }))
@@ -1297,6 +1301,7 @@ fn simulate(
                 }
                 grenades.live.clone_from(&link.grenades);
                 grenades.blasts.extend(&link.blasts);
+                grenades.smokes.clone_from(&link.smokes);
                 shift = link.shift;
                 if let Ok(mut pose) = plate.single_mut() {
                     pose.translation = map.move_plate(link.tick as f32 * net::DT);
@@ -1341,15 +1346,23 @@ fn simulate(
         {
             c.hits += launch_offline(&mut map, blast);
         }
-        if input.throws(&p)
-            && let Some(frag) = p.throw_frag(&map)
-        {
-            c.frags.push(frag);
-        }
+        let thrown = if input.throws(&p) {
+            p.throw_frag(&map)
+        } else if input.smokes(&p) {
+            p.throw_smoke(&map)
+        } else {
+            None
+        };
+        c.frags.extend(thrown);
+        c.smokes.retain_mut(|cloud| !cloud.step(net::DT));
         let mut frags = std::mem::take(&mut c.frags);
         frags.retain_mut(|frag| {
             if !frag.step(&map, net::DT) {
                 return true;
+            }
+            if frag.smoke {
+                c.smokes.push(sim::Smoke::new(frag.pos));
+                return false;
             }
             let blast = frag.pos;
             let hits: Vec<(usize, u8)> = map
@@ -1377,6 +1390,7 @@ fn simulate(
         });
         c.frags = frags;
         grenades.live = c.frags.iter().map(|f| f.pos).collect();
+        grenades.smokes.clone_from(&c.smokes);
     }
     let old_offset = c.view.smoothing().0;
     c.view.step(before, shift, was_alive != (p.health.hp > 0));

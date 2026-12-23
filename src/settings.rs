@@ -320,6 +320,13 @@ const ACTIONS: &[ActionSpec] = {
         },
         ActionSpec {
             category: Category::Weapons,
+            name: "Smoke grenade",
+            detail: "Hold a smoke grenade. Fire throws it; it pours out a cloud that hides you.",
+            default_primary: Digit4,
+            default_alt: None,
+        },
+        ActionSpec {
+            category: Category::Weapons,
             name: "Reload",
             detail: "Insert a fresh magazine. The animation holds through corrections.",
             default_primary: KeyR,

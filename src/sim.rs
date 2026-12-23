@@ -61,12 +61,27 @@ const FRAG_RESTITUTION: f32 = 0.35;
 /// Horizontal speed a player gains at the centre of a frag blast.
 const FRAG_KNOCKBACK: f32 = 7.0;
 
-/// A thrown fragmentation grenade, bouncing until its fuse runs out.
+/// Smoke grenades carried each life.
+pub const SMOKE_COUNT: u8 = 1;
+/// A smoke grenade pours out this long after the throw.
+const SMOKE_FUSE_SECONDS: f32 = 1.5;
+/// Seconds a smoke cloud lasts once it starts pouring out.
+pub const SMOKE_SECONDS: f32 = 24.0;
+/// Horizontal radius of a fully spread smoke cloud.
+pub const SMOKE_RADIUS: f32 = 5.0;
+/// The cloud is this much flatter than it is wide.
+pub const SMOKE_FLAT: f32 = 0.6;
+const SMOKE_POUR_SECONDS: f32 = 3.0;
+const SMOKE_THIN_SECONDS: f32 = 6.0;
+
+/// A thrown grenade, bouncing until its fuse runs out. A frag then
+/// explodes; a smoke grenade starts pouring out a [`Smoke`] cloud.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Frag {
     pub pos: Vec3,
     pub vel: Vec3,
     pub fuse: f32,
+    pub smoke: bool,
 }
 impl Frag {
     /// Advances one step and returns true once the fuse has burnt down.
@@ -124,6 +139,60 @@ pub fn frag_knockback(blast: Vec3, target_feet: Vec3, target_height: f32) -> Vec
     let away = (torso - blast).with_y(0.).normalize_or_zero();
     let strength = FRAG_KNOCKBACK * (1. - blast.distance(torso) / FRAG_BLAST_RADIUS).max(0.);
     away * strength + Vec3::Y * (0.3 * strength)
+}
+
+/// A smoke cloud around the grenade at `pos`, `age` seconds after it
+/// started pouring out. It hides whatever is behind or inside it.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Smoke {
+    pub pos: Vec3,
+    pub age: f32,
+}
+impl Smoke {
+    pub fn new(pos: Vec3) -> Self {
+        Self { pos, age: 0. }
+    }
+    /// Ages the cloud and returns true once it has gone.
+    pub fn step(&mut self, dt: f32) -> bool {
+        self.age += dt;
+        self.age >= SMOKE_SECONDS
+    }
+    /// How thick the cloud is, from 0 to 1: it thickens as it pours out and
+    /// thins over its last seconds.
+    pub fn density(&self) -> f32 {
+        let pour = (self.age / SMOKE_POUR_SECONDS).clamp(0., 1.);
+        let thin = ((SMOKE_SECONDS - self.age) / SMOKE_THIN_SECONDS).clamp(0., 1.);
+        pour.min(thin)
+    }
+    /// Horizontal radius: the cloud spreads as it pours and keeps drifting
+    /// wider while it thins.
+    pub fn radius(&self) -> f32 {
+        let pour = (self.age / SMOKE_POUR_SECONDS).clamp(0., 1.);
+        SMOKE_RADIUS * (0.4 + 0.6 * pour.sqrt() + 0.01 * self.age)
+    }
+    /// The cloud's middle. It sits low around the canister.
+    pub fn center(&self) -> Vec3 {
+        self.pos + Vec3::Y * (0.25 * self.radius())
+    }
+    /// Whether the cloud hides `to` from `from`: the sight line crosses its
+    /// thick core while the smoke is dense.
+    pub fn blocks(&self, from: Vec3, to: Vec3) -> bool {
+        if self.density() < 0.5 {
+            return false;
+        }
+        // Squash height so the flattened cloud becomes a sphere.
+        let squash = vec3(1., 1. / SMOKE_FLAT, 1.);
+        let (a, b, c) = (from * squash, to * squash, self.center() * squash);
+        let delta = b - a;
+        let t = ((c - a).dot(delta) / delta.length_squared().max(1e-6)).clamp(0., 1.);
+        let core = 0.8 * self.radius();
+        (a + delta * t).distance_squared(c) < core * core
+    }
+}
+
+/// Whether any of `clouds` hides `to` from `from`.
+pub fn smoke_hides(clouds: &[Smoke], from: Vec3, to: Vec3) -> bool {
+    clouds.iter().any(|s| s.blocks(from, to))
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -358,24 +427,27 @@ impl RifleVariant {
     }
 }
 
-/// The weapon a soldier holds: the role's rifle, a frag grenade, or the
-/// grenadier's 40mm launcher. The trigger fires whichever is in hand.
+/// The weapon a soldier holds: the role's rifle, a frag grenade, the
+/// grenadier's 40mm launcher or a smoke grenade. The trigger fires whichever
+/// is in hand.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum WeaponSlot {
     #[default]
     Rifle,
     Frag,
     Launcher,
+    Smoke,
 }
 impl WeaponSlot {
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
-    pub const ALL: [Self; 3] = [Self::Rifle, Self::Frag, Self::Launcher];
+    pub const ALL: [Self; 4] = [Self::Rifle, Self::Frag, Self::Launcher, Self::Smoke];
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
     pub const fn label(self) -> &'static str {
         match self {
             Self::Rifle => "RIFLE",
             Self::Frag => "FRAG",
             Self::Launcher => "40MM",
+            Self::Smoke => "SMOKE",
         }
     }
 }
@@ -859,6 +931,8 @@ pub struct Player {
     /// Frag grenades left this life.
     pub frags: u8,
     pub frag_cooldown: f32,
+    /// Smoke grenades left this life.
+    pub smokes: u8,
     /// The weapon in hand.
     pub slot: WeaponSlot,
     /// Seconds left to bring the weapon in hand up after a switch.
@@ -908,6 +982,7 @@ impl Default for Player {
             grenade_reload: 0.,
             frags: FRAG_COUNT,
             frag_cooldown: 0.,
+            smokes: SMOKE_COUNT,
             slot: WeaponSlot::Rifle,
             equip: 0.,
             breath: BREATH_SECONDS,
@@ -963,6 +1038,7 @@ impl Player {
             WeaponSlot::Rifle => true,
             WeaponSlot::Frag => self.frags > 0,
             WeaponSlot::Launcher => self.role == UnitRole::Grenadier && self.grenades > 0,
+            WeaponSlot::Smoke => self.smokes > 0,
         }
     }
     /// Puts `slot` in hand. Selecting the weapon already in hand or an empty
@@ -1105,12 +1181,24 @@ impl Player {
     /// Throws a frag from the eye, lobbed slightly upward and carrying the
     /// thrower's own speed.
     pub fn throw_frag(&mut self, map: &Range) -> Option<Frag> {
-        if self.health.hp == 0 || !self.ready() || self.frags == 0 || self.frag_cooldown > 0. {
+        self.throw_grenade(map, false)
+    }
+    /// Throws a smoke grenade the way a frag is thrown.
+    pub fn throw_smoke(&mut self, map: &Range) -> Option<Frag> {
+        self.throw_grenade(map, true)
+    }
+    fn throw_grenade(&mut self, map: &Range, smoke: bool) -> Option<Frag> {
+        let (left, slot) = if smoke {
+            (&mut self.smokes, WeaponSlot::Smoke)
+        } else {
+            (&mut self.frags, WeaponSlot::Frag)
+        };
+        if self.health.hp == 0 || self.equip > 0. || *left == 0 || self.frag_cooldown > 0. {
             return None;
         }
-        self.frags -= 1;
+        *left -= 1;
         self.frag_cooldown = FRAG_COOLDOWN_SECONDS;
-        if self.slot == WeaponSlot::Frag {
+        if self.slot == slot {
             self.drop_empty_slot();
         }
         let forward = self.rot() * Vec3::NEG_Z;
@@ -1124,7 +1212,12 @@ impl Player {
                 hand
             },
             vel: forward * FRAG_THROW_SPEED + Vec3::Y * 3. + self.speed + Vec3::Y * self.velocity,
-            fuse: FRAG_FUSE_SECONDS,
+            fuse: if smoke {
+                SMOKE_FUSE_SECONDS
+            } else {
+                FRAG_FUSE_SECONDS
+            },
+            smoke,
         })
     }
     /// Pushes the player away from a blast.
@@ -1172,6 +1265,7 @@ impl Player {
             WeaponSlot::Rifle => (self.ammo, self.rifle.specs().capacity),
             WeaponSlot::Frag => (self.frags, FRAG_COUNT),
             WeaponSlot::Launcher => (self.grenades, self.role.specs().grenades),
+            WeaponSlot::Smoke => (self.smokes, SMOKE_COUNT),
         };
         AmmoReadout {
             in_magazine,
@@ -1878,8 +1972,13 @@ mod tests {
             "riflemen carry no launcher"
         );
         assert_eq!(p.cycle_slot(1), WeaponSlot::Frag);
+        assert_eq!(p.cycle_slot(-1), WeaponSlot::Smoke, "the wheel wraps round");
+        let held = Player {
+            slot: WeaponSlot::Smoke,
+            ..p.clone()
+        };
         assert_eq!(
-            p.cycle_slot(-1),
+            held.cycle_slot(-1),
             WeaponSlot::Frag,
             "the wheel skips the empty launcher"
         );
@@ -1994,6 +2093,68 @@ mod tests {
         }
         assert!(p.throw_frag(&map).is_none(), "no frags left this life");
     }
+    #[test]
+    fn a_thrown_smoke_grenade_pours_a_cloud_that_hides_only_while_dense() {
+        let map = Range::layout();
+        let mut p = Player::default();
+        assert!(p.switch_weapon(WeaponSlot::Smoke));
+        assert_eq!(p.ammo_readout().in_magazine, SMOKE_COUNT);
+        p.equip = 0.;
+        let mut canister = p.throw_smoke(&map).expect("throws a smoke grenade");
+        assert!(canister.smoke);
+        assert_eq!(
+            (p.smokes, p.frags),
+            (0, FRAG_COUNT),
+            "a frag is still carried"
+        );
+        assert_eq!(p.slot, WeaponSlot::Rifle, "the rifle comes back");
+        assert!(!p.switch_weapon(WeaponSlot::Smoke), "one smoke a life");
+        let mut fuse = 0;
+        while !canister.step(&map, 1. / 64.) {
+            fuse += 1;
+        }
+        assert!((80..110).contains(&fuse), "pours out after {fuse} ticks");
+        assert!(
+            canister.pos.z < -2.,
+            "a throw carries downrange: {canister:?}"
+        );
+
+        let mut cloud = Smoke::new(canister.pos);
+        let at = cloud.pos;
+        // Two soldiers on either side of the canister, one beside it.
+        let (near, far) = (at + vec3(0., 1.6, 12.), at + vec3(0., 1.6, -12.));
+        let aside = at + vec3(SMOKE_RADIUS * 2., 1.6, -12.);
+        assert!(!cloud.blocks(near, far), "the first wisps hide nothing");
+        while cloud.age < 3. {
+            assert!(!cloud.step(1. / 64.));
+        }
+        assert!(cloud.blocks(near, far), "a dense cloud hides the far side");
+        assert!(
+            cloud.blocks(at + Vec3::Y * 1.6, far),
+            "inside it nothing shows"
+        );
+        assert!(
+            !cloud.blocks(near, aside),
+            "a line past the cloud stays clear"
+        );
+        assert!(
+            !cloud.blocks(near + Vec3::Y * 10., far + Vec3::Y * 10.),
+            "the cloud hugs the ground"
+        );
+        assert!(smoke_hides(&[cloud], near, far) && !smoke_hides(&[], near, far));
+        let mut thinned = 0.;
+        while !cloud.step(1. / 64.) {
+            if !cloud.blocks(near, far) && thinned == 0. {
+                thinned = cloud.age;
+            }
+        }
+        assert!(
+            (SMOKE_SECONDS - 6. ..SMOKE_SECONDS).contains(&thinned),
+            "the cloud thins out near the end, not at {thinned}"
+        );
+        assert_eq!(cloud.density(), 0.);
+    }
+
     #[test]
     fn frag_kills_within_three_metres_and_wounds_out_to_eleven() {
         let map = Range::layout();

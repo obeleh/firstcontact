@@ -163,6 +163,10 @@ impl Input {
     pub fn throws(&self, p: &Player) -> bool {
         self.throw || (self.fire && p.slot == WeaponSlot::Frag && p.ready())
     }
+    /// Whether this tick throws the smoke grenade held in hand.
+    pub fn smokes(&self, p: &Player) -> bool {
+        self.fire && p.slot == WeaponSlot::Smoke && p.ready()
+    }
     /// Whether this tick fires the 40mm launcher held in hand.
     pub fn launches(&self, p: &Player) -> bool {
         self.fire && p.slot == WeaponSlot::Launcher && p.ready()
@@ -211,6 +215,8 @@ struct Snapshot {
     /// Recent frag explosions, repeated for a few ticks so a dropped
     /// snapshot cannot lose one.
     blasts: Vec<(u64, Vec3)>,
+    /// Smoke clouds still hanging in the air.
+    smokes: Vec<Smoke>,
 }
 #[path = "chat.rs"]
 pub mod chat;
@@ -1308,7 +1314,8 @@ struct Peer {
     ack: u64,
     player: Player,
     held: Input,
-    /// A frag thrown this tick, waiting to join the server's list.
+    /// A frag or smoke grenade thrown this tick, waiting to join the
+    /// server's list.
     frag: Option<Frag>,
     /// A 40mm round fired from the hand this tick, waiting to land.
     launch: Option<GrenadeBlast>,
@@ -1542,6 +1549,8 @@ impl Peer {
         let shot = self.held.apply(&mut self.player, map);
         if self.held.throws(&self.player) {
             self.frag = self.player.throw_frag(map);
+        } else if self.held.smokes(&self.player) {
+            self.frag = self.player.throw_smoke(map);
         }
         if self.held.launches(&self.player) {
             self.launch = self.player.fire_grenade(map);
@@ -2111,6 +2120,7 @@ pub fn serve_with_art(
     let mut frags: Vec<(u64, Frag)> = vec![];
     let mut blasts: Vec<(u64, u64, Vec3)> = vec![];
     let mut blast_id = 0u64;
+    let mut smokes: Vec<Smoke> = vec![];
     println!("{level:?} server listening on {}", listener.local_addr()?);
     loop {
         std::thread::sleep(next.saturating_duration_since(Instant::now()));
@@ -2801,6 +2811,7 @@ pub fn serve_with_art(
                         )
                         .filter(|(_, p)| p.health.hp > 0),
                 );
+                bot.brain.see_smoke(&smokes);
                 actions[i] = bot.brain.think(&map, &bot.player, &opponents);
             }
             let mut occupied: Vec<_> = peers
@@ -2961,11 +2972,17 @@ pub fn serve_with_art(
             );
         }
         blasts.retain(|&(_, at, _)| tick - at < 32);
+        smokes.retain_mut(|cloud| !cloud.step(DT));
         frags.retain_mut(|(owner, frag)| {
             if !frag.step(&map, DT) {
                 return true;
             }
             let owner = *owner;
+            if frag.smoke {
+                smokes.push(Smoke::new(frag.pos));
+                println!("smoke {owner} deployed at {}", frag.pos);
+                return false;
+            }
             let blast = frag.pos;
             blast_id += 1;
             blasts.push((blast_id, tick, blast));
@@ -3150,6 +3167,7 @@ pub fn serve_with_art(
                 events: events.clone(),
                 grenades: grenades.clone(),
                 blasts: recent.clone(),
+                smokes: smokes.clone(),
             };
             let result = p.route.send(udp.as_ref(), &mut p.wire, state);
             if let Some(t) = &mut trace {
@@ -3328,6 +3346,8 @@ mod prediction {
         pub grenades: Vec<Vec3>,
         /// Frag explosions first seen in the last update.
         pub blasts: Vec<Vec3>,
+        /// Smoke clouds from the latest snapshot.
+        pub smokes: Vec<Smoke>,
         last_blast: u64,
         /// Smoothed time for an input to come back acknowledged, in ms.
         /// Recent input-ack round trips, in milliseconds.
@@ -3398,6 +3418,7 @@ mod prediction {
                 predicted_ids: default(),
                 grenades: vec![],
                 blasts: vec![],
+                smokes: vec![],
                 last_blast: 0,
                 rtt: Last3::default(),
                 ping_sent: None,
@@ -3590,6 +3611,7 @@ mod prediction {
                 map.2 = state.targets;
                 self.others = state.others;
                 self.grenades = state.grenades;
+                self.smokes = state.smokes;
                 let ack_ms = self
                     .pending
                     .iter()
@@ -4953,15 +4975,15 @@ mod tests {
 
     #[test]
     fn welcome_wire_carries_protocol_tag_and_revision() {
-        // Guards the FC20 handshake: the first bytes must identify the
+        // Guards the FC21 handshake: the first bytes must identify the
         // protocol, and the Welcome payload must round-trip the slot and
         // the 32-byte map revision so the client can validate before gameplay.
         let revision = [0xABu8; 32];
         let encoded =
             transport::encode(&transport::Reply::Welcome(Level::Embassy, 3, revision)).unwrap();
         assert!(
-            encoded.starts_with(b"FC20"),
-            "expected FC20 tag, got {:?}",
+            encoded.starts_with(b"FC21"),
+            "expected FC21 tag, got {:?}",
             &encoded[..4.min(encoded.len())]
         );
         match transport::decode::<transport::Reply>(&encoded).unwrap() {
@@ -4978,9 +5000,11 @@ mod tests {
     fn decoding_rejects_prior_protocol_tags() {
         // A client speaking FC10 (or any other tag) must not be silently
         // accepted — it would bypass the revision handshake entirely.
-        let mut legacy = b"FC10".to_vec();
-        legacy.extend_from_slice(&[0; 8]);
-        assert!(transport::decode::<transport::Reply>(&legacy).is_err());
+        for tag in [b"FC10", b"FC20"] {
+            let mut legacy = tag.to_vec();
+            legacy.extend_from_slice(&[0; 8]);
+            assert!(transport::decode::<transport::Reply>(&legacy).is_err());
+        }
     }
 
     #[cfg(feature = "client")]
@@ -5435,6 +5459,57 @@ mod tests {
             player.rifle.specs().capacity,
             "the trigger never fired the rifle while a frag was in hand"
         );
+    }
+
+    #[cfg(feature = "client")]
+    #[test]
+    fn a_held_smoke_grenade_pours_a_cloud_every_client_sees_without_a_blast() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            let _ = serve(listener, Level::Range, &[], GameMode::Deathmatch);
+        });
+        let mut client = Client::with_latency(&addr, 0).unwrap();
+        let mut watcher = Client::with_latency(&addr, 0).unwrap();
+        let (mut map, mut player) = client.world();
+        let (mut other_map, mut other) = watcher.world();
+        let (mut blasts, mut slots, mut clouds) = (0, vec![], vec![]);
+        for tick in 0..400 {
+            let cmd = Input {
+                switch: (tick == 16).then_some(WeaponSlot::Smoke),
+                fire: tick == 64,
+                yaw: player.yaw,
+                pitch: -0.3,
+                ..default()
+            };
+            client.update(cmd, &mut player, &mut map).unwrap();
+            let idle = Input {
+                yaw: other.yaw,
+                ..default()
+            };
+            watcher.update(idle, &mut other, &mut other_map).unwrap();
+            blasts += client.blasts.len();
+            if slots.last() != Some(&player.slot) {
+                slots.push(player.slot);
+            }
+            if let Some(cloud) = watcher.smokes.first() {
+                clouds.push(*cloud);
+            }
+            std::thread::sleep(Duration::from_secs_f32(DT));
+        }
+        assert_eq!(
+            slots,
+            [WeaponSlot::Rifle, WeaponSlot::Smoke, WeaponSlot::Rifle]
+        );
+        assert_eq!((player.smokes, player.frags), (0, FRAG_COUNT));
+        assert_eq!(blasts, 0, "smoke does not explode");
+        assert_eq!(player.health.hp, 100, "smoke does not hurt");
+        assert!(clouds.len() > 150, "the cloud hangs on: {}", clouds.len());
+        let last = clouds.last().unwrap();
+        assert!(last.age > 2. && last.density() > 0.5, "{last:?}");
+        assert!(last.pos.distance(player.feet) < 15., "{last:?}");
+        let at = |c: &Client| c.smokes.iter().map(|s| s.pos).collect::<Vec<_>>();
+        assert_eq!(at(&client), vec![last.pos], "both clients see one cloud");
     }
 
     #[cfg(feature = "client")]

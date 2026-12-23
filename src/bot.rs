@@ -5,7 +5,7 @@
 //! Each bot is re-created on respawn, so no cross-life state is kept.
 
 use crate::net::{DT, Input};
-use crate::sim::{Player, Range};
+use crate::sim::{Player, Range, Smoke, smoke_hides};
 use bevy::math::{Quat, Vec2, Vec3};
 
 const MEMORY_CAP: usize = 8;
@@ -46,6 +46,8 @@ pub struct Bot {
     burst_rest: u16,
     stuck_ticks: u16,
     last_feet: Vec3,
+    /// Smoke clouds that hide opponents behind or inside them.
+    smoke: Vec<Smoke>,
 }
 
 #[derive(Clone)]
@@ -237,7 +239,14 @@ impl Bot {
             burst_rest: 0,
             stuck_ticks: 0,
             last_feet: Vec3::ZERO,
+            smoke: Vec::new(),
         }
+    }
+
+    /// Sets the smoke clouds the next [`Bot::think`] cannot see through.
+    pub fn see_smoke(&mut self, clouds: &[Smoke]) {
+        self.smoke.clear();
+        self.smoke.extend_from_slice(clouds);
     }
 
     pub fn think(&mut self, map: &Range, me: &Player, opponents: &[(u64, &Player)]) -> Input {
@@ -442,7 +451,7 @@ impl Bot {
             let toward = opp.eye() - eye;
             let dist = toward.length();
             let view_dot = forward_vec(me.yaw, me.pitch).dot(toward.normalize_or_zero());
-            if view_dot < 0.42 || !line_of_sight(map, eye, opp) {
+            if view_dot < 0.42 || !line_of_sight(map, &self.smoke, eye, opp) {
                 continue;
             }
             seen_this_tick.push(*id);
@@ -764,7 +773,7 @@ fn step_angle(current: f32, target: f32, max_delta: f32) -> f32 {
     current + wrapped.clamp(-max_delta, max_delta)
 }
 
-fn line_of_sight(map: &Range, from: Vec3, opp: &Player) -> bool {
+fn line_of_sight(map: &Range, smoke: &[Smoke], from: Vec3, opp: &Player) -> bool {
     // A dense shrub can break visual contact without stopping a shot.
     if map.3 == crate::sim::Level::Range && from.distance(opp.eye()) > 4. {
         let delta = opp.eye() - from;
@@ -790,7 +799,10 @@ fn line_of_sight(map: &Range, from: Vec3, opp: &Player) -> bool {
             return true;
         }
         let dir = d / dist;
-        if map.ray(from, dir, dist * 0.995).is_none() && !map.sight_blocked_by_camo_net(from, to) {
+        if map.ray(from, dir, dist * 0.995).is_none()
+            && !map.sight_blocked_by_camo_net(from, to)
+            && !smoke_hides(smoke, from, to)
+        {
             return true;
         }
     }
@@ -822,10 +834,10 @@ mod tests {
         for _ in 0..180 {
             let cmd = bot.think(&map, &me, &[(1, &enemy)]);
             cmd.apply(&mut me, &map);
-            if cmd.duck && !line_of_sight(&map, enemy.eye(), &me) {
+            if cmd.duck && !line_of_sight(&map, &[], enemy.eye(), &me) {
                 hidden = true;
             }
-            if hidden && !cmd.duck && line_of_sight(&map, enemy.eye(), &me) {
+            if hidden && !cmd.duck && line_of_sight(&map, &[], enemy.eye(), &me) {
                 return;
             }
         }
@@ -919,6 +931,31 @@ mod tests {
         // Target is at negative Z; desired yaw ≈ 0. Current yaw is 0.6 radians.
         // The bot should move yaw a step toward 0.
         assert!((out.yaw - me.yaw).abs() > 0.0);
+    }
+
+    #[test]
+    fn a_dense_smoke_cloud_hides_the_target_until_it_thins() {
+        let map = Range::layout();
+        let me = Player {
+            feet: vec3(-2., 0., -5.),
+            ..Default::default()
+        };
+        let target = Player {
+            feet: vec3(-2., 0., -20.),
+            ..Default::default()
+        };
+        let mut cloud = crate::sim::Smoke::new(vec3(-2., 0., -12.));
+        let mut bot = fresh(5);
+        cloud.age = 5.;
+        bot.see_smoke(&[cloud]);
+        for _ in 0..64 {
+            let out = bot.think(&map, &me, &[(1, &target)]);
+            assert!(!out.aim && !out.fire, "the bot saw through the smoke");
+        }
+        cloud.age = crate::sim::SMOKE_SECONDS - 0.5;
+        bot.see_smoke(&[cloud]);
+        let out = bot.think(&map, &me, &[(1, &target)]);
+        assert!(out.aim, "thin smoke no longer hides the target");
     }
 
     #[test]
