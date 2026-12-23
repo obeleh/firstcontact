@@ -213,6 +213,11 @@ struct Snapshot {
 pub mod chat;
 #[path = "identity.rs"]
 mod identity;
+
+#[cfg(feature = "client")]
+pub fn saved_nickname() -> Option<String> {
+    identity::load_saved_nickname()
+}
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Score {
     pub id: u64,
@@ -1333,9 +1338,16 @@ impl Peer {
                     if self.name.is_some() {
                         return Err(io::Error::other("already identified"));
                     }
-                    let (name, admin) = tickets
-                        .redeem(&ticket)
-                        .ok_or_else(|| io::Error::other("expired join, retry from lobby"))?;
+                    let (name, admin) = if let Some(raw) = ticket.strip_prefix("name:") {
+                        if !identity::valid_nickname(raw) {
+                            return Err(io::Error::other("invalid nickname"));
+                        }
+                        (raw.to_owned(), false)
+                    } else {
+                        tickets
+                            .redeem(&ticket)
+                            .ok_or_else(|| io::Error::other("expired join, retry from lobby"))?
+                    };
                     self.wire.send(&transport::Reply::Identity(name.clone()))?;
                     self.name = Some(name);
                     self.admin |= admin;
@@ -1787,12 +1799,14 @@ pub fn parse_level(name: &str) -> Option<Level> {
 }
 
 /// Validates an admin `/map <name>` request before mutating live server state (Issue #92).
-/// Keeps the current map active on any validation or permission failure.
+/// Loads any uploaded package from `FC_PACKAGES` BEFORE reading `revision()`/`bytes()` so
+/// the PVC map is never shadowed by the bundled placeholder, and keeps the current map
+/// active on any validation or permission failure.
 fn validate_map_switch(
     current: Level,
     text: &str,
     admin: bool,
-) -> Result<(Level, [u8; 32], &'static [u8]), String> {
+) -> Result<(Level, [u8; 32], &'static [u8], Option<Vec<u8>>), String> {
     if !admin {
         return Err("Only server admins can switch maps.".into());
     }
@@ -1804,6 +1818,9 @@ fn validate_map_switch(
     if target == current {
         return Err(format!("Already playing {target:?}."));
     }
+    // Load uploaded PVC package BEFORE calling revision()/bytes(), otherwise
+    // OnceLock caches the bundled fallback map and rejects the uploaded package.
+    let scene = maps::load_package(target, crate::map_art::read_scene);
     let rev = target
         .revision()
         .map_err(|e| format!("Cannot switch to {target:?}: {e}"))?;
@@ -1812,7 +1829,7 @@ fn validate_map_switch(
     if bytes.len() > map_join::MAX_BYTES {
         return Err(format!("Cannot switch to {target:?}: layout exceeds transfer limit."));
     }
-    Ok((target, rev, bytes))
+    Ok((target, rev, bytes, scene))
 }
 
 pub fn serve(listener: TcpListener, level: Level, skills: &[u8], mode: GameMode) -> io::Result<()> {
@@ -2312,10 +2329,29 @@ pub(crate) fn serve_with_art(
                     }
                     _ => Err("Defusing is only available in Search & Destroy.".into()),
                 }
+            } else if text.split_whitespace().next() == Some("/nick") {
+                let mut words = text.split_whitespace().skip(1);
+                match (words.next(), words.next()) {
+                    (Some(raw), None) if identity::valid_nickname(raw) => {
+                        if let Some(peer) = peers.iter_mut().find(|p| p.id == sender) {
+                            peer.name = Some(raw.to_owned());
+                            let _ = peer.wire.send(&transport::Reply::Identity(raw.to_owned()));
+                            if let Some(row) = scores.iter_mut().find(|s| s.id == sender) {
+                                row.name = raw.to_owned();
+                            }
+                            rescore = true;
+                            Ok(format!("is now known as {raw}"))
+                        } else {
+                            Err("Player not found.".into())
+                        }
+                    }
+                    _ => Err(
+                        "Usage: /nick <name> (3-20 letters, digits, _ or -; P# reserved)".into(),
+                    ),
+                }
             } else if text.split_whitespace().next() == Some("/map") {
                 match validate_map_switch(level, &text, admin) {
-                    Ok((target, new_rev, new_bytes)) => {
-                        let scene = maps::load_package(target, crate::map_art::read_scene);
+                    Ok((target, new_rev, new_bytes, scene)) => {
                         if art.len() > crate::map_art::SCENE_ID {
                             art[crate::map_art::SCENE_ID] = scene;
                         }
@@ -3060,7 +3096,14 @@ mod prediction {
             } else if requested && self.retry.is_none() && self.error.is_some() {
                 let address = self.address.clone();
                 let ms = self.latency_ms;
-                self.retry = Some(std::thread::spawn(move || Self::with_latency(&address, ms)));
+                let saved = self.channel.name.clone().or_else(saved_nickname);
+                self.retry = Some(std::thread::spawn(move || {
+                    let mut client = Self::with_latency(&address, ms)?;
+                    if let Some(name) = saved {
+                        let _ = client.identify(format!("name:{name}"));
+                    }
+                    Ok(client)
+                }));
             }
         }
         pub fn update(
@@ -3676,7 +3719,7 @@ mod tests {
         assert!(validate_map_switch(Level::Embassy, "/map embassy", true).is_err());
         assert!(validate_map_switch(Level::Embassy, "/map moon", true).is_err());
         // Authorized admin switching to a valid bundled map succeeds with matching revision.
-        let (target, rev, bytes) =
+        let (target, rev, bytes, _scene) =
             validate_map_switch(Level::Embassy, "/map range", true).expect("valid admin map switch");
         assert_eq!(target, Level::Range);
         assert_eq!(rev, Level::Range.revision().unwrap());

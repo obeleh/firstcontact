@@ -271,7 +271,11 @@ impl Channel {
                     }
                     self.kills.push((Instant::now(), kill));
                 }
-                (_, false, Reply::Identity(name)) => self.name = Some(name),
+                (_, false, Reply::Identity(name)) => {
+                    #[cfg(feature = "client")]
+                    super::identity::save_nickname(&name);
+                    self.name = Some(name);
+                }
                 (_, false, Reply::Frame(state)) => {
                     self.key = state.key;
                     frames.push(*state);

@@ -6,6 +6,59 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+/// Validates a player nickname using the same rules as the lobby (`lobby/accounts.py`):
+/// 3–20 ASCII letters/digits/`_`/`-`, starting with alphanumeric, never `P<digits>`.
+pub fn valid_nickname(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    if !(3..=20).contains(&bytes.len())
+        || !bytes[0].is_ascii_alphanumeric()
+        || !bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    {
+        return false;
+    }
+    if matches!(bytes[0], b'P' | b'p') && bytes[1..].iter().all(u8::is_ascii_digit) {
+        return false;
+    }
+    true
+}
+
+#[cfg(feature = "client")]
+fn nickname_path() -> Option<std::path::PathBuf> {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("APPDATA").map(std::path::PathBuf::from)
+        })
+        .or_else(|| {
+            std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config"))
+        })?;
+    Some(base.join("first-contact").join("nickname.txt"))
+}
+
+#[cfg(feature = "client")]
+pub fn load_saved_nickname() -> Option<String> {
+    let path = nickname_path()?;
+    let raw = std::fs::read_to_string(path).ok()?;
+    let name = raw.trim();
+    valid_nickname(name).then(|| name.to_owned())
+}
+
+#[cfg(feature = "client")]
+pub fn save_nickname(name: &str) {
+    if !valid_nickname(name) {
+        return;
+    }
+    let Some(path) = nickname_path() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(path, name);
+}
+
 #[derive(Default)]
 pub(super) struct Tickets {
     key: Option<String>,
@@ -100,4 +153,11 @@ fn accepts_only_fresh_signed_names_once() {
     let owner = sign(format!("fc1.Finch.{}.{nonce}.owner", now + 90));
     assert!(tickets.redeem(&owner).is_none());
     assert_eq!(tickets.redeem(&admin), Some(("Finch".into(), true)));
+
+    assert!(valid_nickname("Sjuul"));
+    assert!(valid_nickname("Ghost_01"));
+    assert!(!valid_nickname("P2"));
+    assert!(!valid_nickname("p123"));
+    assert!(!valid_nickname("ab"));
+    assert!(!valid_nickname("bad name"));
 }

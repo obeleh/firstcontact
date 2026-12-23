@@ -440,9 +440,13 @@ pub(super) fn browse(
         b.progress = default();
         let progress = b.progress.clone();
         b.joining = Some(thread::spawn(move || {
-            net::Client::join(&addr, latency, |n| {
+            let mut client = net::Client::join(&addr, latency, |n| {
                 progress.store(n, std::sync::atomic::Ordering::Relaxed)
-            })
+            })?;
+            if let Some(name) = net::saved_nickname() {
+                let _ = client.identify(format!("name:{name}"));
+            }
+            Ok(client)
         }));
     }
     let mut lines = vec![];

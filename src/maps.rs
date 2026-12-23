@@ -1053,8 +1053,16 @@ pub fn load_package(
     };
     match load() {
         Ok((package, scene)) => {
-            cell(level).set(package).ok()?;
-            println!("Loaded uploaded {} package", id(level));
+            if let Err(package) = cell(level).set(package) {
+                // Already loaded in this process (e.g. switching back to a previously
+                // loaded PVC map via /map): only return the scene if the cached bytes
+                // match the uploaded package.
+                if cell(level).get().is_none_or(|c| c.bytes != package.bytes) {
+                    return None;
+                }
+            } else {
+                println!("Loaded uploaded {} package", id(level));
+            }
             scene
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
