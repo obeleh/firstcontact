@@ -73,6 +73,8 @@ pub struct Playback {
     fixed: bool,
     /// Seconds rendered past the newest snapshot, since creation.
     pub extrapolated: f64,
+    /// The poses the last [`Playback::sample`] returned.
+    shown: Vec<Pose>,
 }
 
 impl Default for Playback {
@@ -85,6 +87,7 @@ impl Default for Playback {
             delay: 3.,
             fixed: false,
             extrapolated: 0.,
+            shown: vec![],
         }
     }
 }
@@ -150,7 +153,24 @@ impl Playback {
         (self.delay * DT as f64 * 1000.) as f32
     }
 
+    /// The server tick, with its fraction, that the last sample showed.
+    /// Shots carry it so the server can rewind to what the shooter saw (#162).
+    pub fn shown_tick(&self) -> Option<f64> {
+        self.cursor.filter(|_| !self.frames.is_empty())
+    }
+
+    /// The poses the last sample returned: what the player sees and shoots at.
+    pub fn shown(&self) -> &[Pose] {
+        &self.shown
+    }
+
     pub fn sample(&mut self, seconds: f32) -> Vec<Pose> {
+        let poses = self.advance(seconds);
+        self.shown.clone_from(&poses);
+        poses
+    }
+
+    fn advance(&mut self, seconds: f32) -> Vec<Pose> {
         if !self.fixed && !self.offsets.is_empty() {
             let target = self.target();
             self.delay = (self.delay - seconds as f64 * SHRINK_RATE).max(target);
@@ -182,33 +202,7 @@ impl Playback {
                 .collect();
         };
         let t = (*cursor - *a as f64) as f32 / (b - a) as f32;
-        earlier
-            .iter()
-            .map(|p| {
-                let Some(q) = later.iter().find(|q| q.id == p.id && q.alive == p.alive) else {
-                    return *p;
-                };
-                if p.feet.distance(q.feet) > 1. {
-                    return *p;
-                }
-                let turn = q.yaw - p.yaw;
-                Pose {
-                    feet: p.feet.lerp(q.feet, t),
-                    speed: p.speed.lerp(q.speed, t),
-                    height: p.height.lerp(q.height, t),
-                    lean: p.lean.lerp(q.lean, t),
-                    stride: p.stride.lerp(q.stride, t),
-                    yaw: p.yaw + turn.sin().atan2(turn.cos()) * t,
-                    // Do not blend across the start or end of a reload.
-                    reload: if p.reload > 0. && q.reload > 0. {
-                        p.reload + (q.reload - p.reload) * t
-                    } else {
-                        p.reload
-                    },
-                    ..*p
-                }
-            })
-            .collect()
+        crate::rewind::blend(earlier, later, t)
     }
 }
 

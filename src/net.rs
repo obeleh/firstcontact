@@ -1,4 +1,5 @@
-use crate::injury::{self, Body, Health};
+use crate::injury::{self, Health};
+use crate::rewind;
 use crate::sim::*;
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -138,6 +139,11 @@ pub struct Input {
     /// Put this weapon in hand on this tick.
     #[serde(default)]
     pub switch: Option<WeaponSlot>,
+    /// On a trigger pull, the server tick (with its fraction) at which the
+    /// shooter saw the other soldiers. The bullet flies against those poses,
+    /// within [`rewind::MAX_TICKS`] (#162).
+    #[serde(default)]
+    pub shown: Option<f64>,
 }
 impl Input {
     pub fn apply(self, p: &mut Player, map: &Range) -> Option<Shot> {
@@ -222,6 +228,9 @@ pub struct Event {
     /// False when the shot is fired, true when its bullet lands. A landed
     /// event carries the hit, the strike and the victim.
     pub landed: bool,
+    /// Ticks the bullet rewinds other soldiers by: its shooter's view (#162).
+    #[serde(skip)]
+    pub rewind: f32,
 }
 /// Another soldier as a snapshot shows them. Fields only drawn, not
 /// simulated, travel coarsened so a full server's snapshot fits one datagram.
@@ -243,6 +252,23 @@ pub struct Pose {
     /// Seconds left on the server's reload timer, zero when not reloading.
     #[serde(with = "packed::fiftieths")]
     pub reload: f32,
+}
+impl Pose {
+    /// Soldier `id` as a snapshot shows them.
+    pub fn of(id: u64, p: &Player) -> Self {
+        Self {
+            id,
+            stride: p.stride,
+            speed: p.speed,
+            alive: p.health.hp > 0,
+            feet: p.feet,
+            height: p.height,
+            yaw: p.yaw,
+            lean: p.lean,
+            jumped: p.jumped,
+            reload: p.reload.max(0.),
+        }
+    }
 }
 /// Compact wire forms for [`Pose`] fields.
 mod packed {
@@ -1433,6 +1459,8 @@ struct Peer {
     ack: u64,
     player: Player,
     held: Input,
+    /// The tick the shooter saw when this tick's shot was fired.
+    shown: Option<f64>,
     /// A frag or smoke grenade thrown this tick, waiting to join the
     /// server's list.
     frag: Option<Frag>,
@@ -1680,6 +1708,7 @@ impl Peer {
         }
 
         let shot = self.held.apply(&mut self.player, map);
+        self.shown = self.held.shown.take();
         if self.held.throws(&self.player) {
             self.frag = self.player.throw_frag(map);
         } else if self.held.smokes(&self.player) {
@@ -1702,6 +1731,15 @@ impl Peer {
         self.held.jump = false;
         Ok(shot)
     }
+}
+/// Every soldier as a snapshot shows them.
+fn poses(peers: &[Peer], bots: &[Computer]) -> Vec<Pose> {
+    peers
+        .iter()
+        .map(|p| (p.id, &p.player))
+        .chain(bots.iter().map(|b| (b.id, &b.player)))
+        .map(|(id, p)| Pose::of(id, p))
+        .collect()
 }
 /// Applies an armed 40mm blast to every living soldier and returns how many
 /// it hurt. A dud hurts no one.
@@ -2325,6 +2363,7 @@ pub fn serve_with_art(
     let mut tick_started: Option<Instant> = None;
     let (mut tick, mut id, mut shot_id) = (0u64, 0u64, 0u64);
     let mut flights: Vec<(Event, injury::Flight)> = vec![];
+    let mut history = rewind::History::from_env();
     let mut frags: Vec<(u64, Frag)> = vec![];
     let mut blasts: Vec<(u64, u64, Vec3)> = vec![];
     let mut blast_id = 0u64;
@@ -2451,6 +2490,7 @@ pub fn serve_with_art(
                             seq: peer.ack,
                             shot,
                             landed: false,
+                            rewind: history.lag(tick, peer.shown),
                         });
                     }
                     true
@@ -3101,6 +3141,7 @@ pub fn serve_with_art(
                         seq: tick,
                         shot,
                         landed: false,
+                        rewind: 0.,
                     });
                 }
             }
@@ -3135,26 +3176,27 @@ pub fn serve_with_art(
             peers.retain_mut(|peer| messages.iter().all(|msg| peer.wire.send(msg).is_ok()));
         }
         // Launch and fly after all movement so the order of connected peers
-        // cannot shift hitboxes.
+        // cannot shift hitboxes. Bullets meet the poses their shooter saw.
+        history.record(tick, &poses(&peers, &bots));
         for event in &mut events {
-            let bodies = peers
+            let others = peers
                 .iter()
                 .filter(|p| p.id != event.shooter)
-                .map(|p| &p.player)
+                .map(|p| (p.id, &p.player))
                 .chain(
                     bots.iter()
                         .filter(|b| b.id != event.shooter)
-                        .map(|b| &b.player),
-                )
-                .filter(|p| p.health.hp > 0)
-                .map(Body::player);
+                        .map(|b| (b.id, &b.player)),
+                );
             let power = peers
                 .iter()
                 .map(|p| (p.id, &p.player))
                 .chain(bots.iter().map(|b| (b.id, &b.player)))
                 .find(|(id, _)| *id == event.shooter)
                 .map_or(1., |(_, p)| p.rifle.specs().damage_scale);
-            let flight = injury::launch(&map, event.shot, bodies).with_power(power);
+            let flight = history
+                .launch(&map, tick, event.rewind, event.shot, others)
+                .with_power(power);
             event.shot = flight.shot;
             flights.push((*event, flight));
         }
@@ -3162,12 +3204,13 @@ pub fn serve_with_art(
             let targets = peers
                 .iter_mut()
                 .filter(|p| p.id != fired.shooter)
-                .map(|p| (p.id, Body::player(&p.player), &mut p.player.health));
+                .map(|p| (p.id, &mut p.player));
             let computers = bots
                 .iter_mut()
                 .filter(|b| b.id != fired.shooter)
-                .map(|b| (b.id, Body::player(&b.player), &mut b.player.health));
-            let Some(victim) = injury::fly(&mut map, flight, targets.chain(computers), DT) else {
+                .map(|b| (b.id, &mut b.player));
+            let others = targets.chain(computers);
+            let Some(victim) = history.fly(&mut map, tick, fired.rewind, flight, others) else {
                 return true;
             };
             shot_id += 1;
@@ -3196,8 +3239,13 @@ pub fn serve_with_art(
                 }
             }
             println!(
-                "shot {} player {} seq {} hit {:?} strike {:?}",
-                event.id, event.shooter, event.seq, event.shot.hit, event.shot.strike
+                "shot {} player {} seq {} rewind {:.0} ms hit {:?} strike {:?}",
+                event.id,
+                event.shooter,
+                event.seq,
+                rewind::millis(event.rewind),
+                event.shot.hit,
+                event.shot.strike
             );
             events.push(event);
             false
@@ -3393,23 +3441,7 @@ pub fn serve_with_art(
                 peers.retain_mut(|p| p.wire.send(&reply).is_ok());
             }
         }
-        let poses: Vec<_> = peers
-            .iter()
-            .map(|p| (p.id, &p.player))
-            .chain(bots.iter().map(|b| (b.id, &b.player)))
-            .map(|(id, p)| Pose {
-                id,
-                stride: p.stride,
-                speed: p.speed,
-                alive: p.health.hp > 0,
-                feet: p.feet,
-                height: p.height,
-                yaw: p.yaw,
-                lean: p.lean,
-                jumped: p.jumped,
-                reload: p.reload.max(0.),
-            })
-            .collect();
+        let poses = poses(&peers, &bots);
         peers.retain_mut(|p| {
             let state = Snapshot {
                 key: p.route.key,
@@ -3539,6 +3571,7 @@ pub fn serve_with_art(
                 idle_ticks: 0,
                 down_since: None,
                 held: Input { yaw, ..default() },
+                shown: None,
                 frag: None,
                 launch: None,
                 team,
@@ -3593,7 +3626,7 @@ mod prediction {
         address: String,
         retry: Option<std::thread::JoinHandle<io::Result<Self>>>,
         pub id: u64,
-        seq: u64,
+        pub(super) seq: u64,
         pending: VecDeque<(Input, Instant)>,
         pub others: Vec<Pose>,
         pub tick: u64,
@@ -3926,6 +3959,7 @@ mod prediction {
             }
             self.seq += 1;
             cmd.seq = self.seq;
+            cmd.shown = cmd.fire.then(|| self.playback.shown_tick()).flatten();
             let sent = Instant::now();
             if cmd.fire {
                 if self.fire_times.len() >= 256 {
@@ -4157,6 +4191,7 @@ mod tests {
                 entry: Some(wall),
             },
             landed: true,
+            rewind: 0.,
         };
         let weapon = |id| (id == 1).then_some("M24 SWS");
         let feed = |death, chosen: &[(u64, Cause)]| {
@@ -5102,6 +5137,7 @@ mod tests {
             ack: 0,
             player: Player::default(),
             held: Input::default(),
+            shown: None,
             frag: None,
             launch: None,
             killer: None,
@@ -5527,8 +5563,8 @@ mod tests {
         let encoded =
             transport::encode(&transport::Reply::Welcome(Level::Embassy, 3, revision)).unwrap();
         assert!(
-            encoded.starts_with(b"FC25"),
-            "expected FC25 tag, got {:?}",
+            encoded.starts_with(b"FC26"),
+            "expected FC26 tag, got {:?}",
             &encoded[..4.min(encoded.len())]
         );
         match transport::decode::<transport::Reply>(&encoded).unwrap() {
@@ -5545,7 +5581,7 @@ mod tests {
     fn decoding_rejects_prior_protocol_tags() {
         // A client speaking FC10 (or any other tag) must not be silently
         // accepted — it would bypass the revision handshake entirely.
-        for tag in [b"FC10", b"FC21", b"FC22", b"FC23", b"FC24"] {
+        for tag in [b"FC10", b"FC21", b"FC22", b"FC23", b"FC24", b"FC25"] {
             let mut legacy = tag.to_vec();
             legacy.extend_from_slice(&[0; 8]);
             assert!(transport::decode::<transport::Reply>(&legacy).is_err());
@@ -6389,6 +6425,90 @@ mod tests {
                 vec![bot_name(1), bot_name(0)],
                 vec![bot_name(1)]
             ]
+        );
+    }
+
+    /// #162 end to end: a shooter on a 120 ms link aims at the running target
+    /// it is shown. The server rewinds each bullet to that pose, so the shots
+    /// that strike the target on screen strike it on the server too.
+    #[cfg(feature = "client")]
+    #[test]
+    fn a_lagged_shooter_hits_the_running_target_it_sees() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            let _ = serve(listener, Level::Range, &[], GameMode::Deathmatch);
+        });
+        let mut shooter = Client::with_latency(&addr, 120).unwrap();
+        let (mut map_a, mut a) = shooter.world();
+        let mut target = Client::with_latency(&addr, 0).unwrap();
+        let (mut map_b, mut b) = target.world();
+        let mut seen = std::collections::HashMap::new();
+        let (mut agreed, mut disputed) = (0, 0);
+        let (mut placed, mut heading) = (false, 1.);
+        for tick in 0..1600u64 {
+            // Run to the open ground left of the first board, in clear view
+            // of the shooter's spawn, then strafe across it.
+            let lane = -4.;
+            if !placed && (b.feet.x - lane).abs() < 0.3 && b.feet.z >= -6. {
+                placed = true;
+            }
+            if b.feet.x > -2. {
+                heading = -1.;
+            } else if b.feet.x < -6. {
+                heading = 1.;
+            }
+            let movement = if placed {
+                Vec2::X * heading
+            } else if (b.feet.x - lane).abs() >= 0.3 {
+                Vec2::X * (lane - b.feet.x).signum()
+            } else {
+                Vec2::Y
+            };
+            let run = Input {
+                movement,
+                jog: true,
+                respawn: true,
+                ..default()
+            };
+            target.update(run, &mut b, &mut map_b).unwrap();
+            let shown = shooter.playback.sample(DT);
+            let pose = shown.iter().find(|p| p.id == target.id && p.alive);
+            let mut input = Input {
+                yaw: a.yaw,
+                pitch: a.pitch,
+                // Sights up: a bolt-action rifle scatters from the hip.
+                aim: true,
+                calibration: true,
+                respawn: true,
+                ..default()
+            };
+            if let Some(pose) = pose.filter(|_| placed && tick % 16 == 0) {
+                let aim = (pose.feet + Vec3::Y * 1.3 - a.eye()).normalize();
+                input.yaw = (-aim.x).atan2(-aim.z);
+                input.pitch = aim.y.asin();
+                input.fire = true;
+                let mut predicted = a.clone();
+                if let Some(shot) = input.apply(&mut predicted, &map_a) {
+                    let hit = crate::hit_audit::strikes(&mut map_a, shot, pose);
+                    seen.insert(shooter.seq + 1, hit);
+                }
+            }
+            for event in shooter.update(input, &mut a, &mut map_a).unwrap() {
+                if event.landed && event.shooter == shooter.id {
+                    match seen.remove(&event.seq) {
+                        Some(true) if event.victim == Some(target.id) => agreed += 1,
+                        Some(true) => disputed += 1,
+                        _ => {}
+                    }
+                }
+            }
+            std::thread::sleep(Duration::from_secs_f32(DT));
+        }
+        assert!(agreed >= 5, "agreed {agreed} disputed {disputed}");
+        assert!(
+            disputed * 10 <= agreed,
+            "agreed {agreed} disputed {disputed}"
         );
     }
 

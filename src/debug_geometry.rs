@@ -95,9 +95,9 @@ fn draw(
         }
     }
     if let Some(link) = link.as_deref() {
-        // Render the last authoritative snapshot, not the interpolated visual
-        // model. The server resolves bullets against live bodies as they fly.
-        for pose in link.others.iter().filter(|pose| pose.alive) {
+        // Draw the poses playback shows: the server rewinds this player's
+        // bullets to them (#162).
+        for pose in link.playback.shown().iter().filter(|pose| pose.alive) {
             draw_body(
                 &mut bodies,
                 injury::Body::from_pose(

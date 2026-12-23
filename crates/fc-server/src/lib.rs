@@ -10,6 +10,9 @@ pub use fc_sim::{injury, sim};
 
 #[path = "../../../src/bot.rs"]
 pub mod bot;
+#[cfg(feature = "client")]
+#[path = "../../../src/hit_audit.rs"]
+pub mod hit_audit;
 #[path = "../../../src/map_art.rs"]
 pub mod map_art;
 #[path = "../../../src/net.rs"]
@@ -17,6 +20,8 @@ pub mod net;
 #[cfg(feature = "client")]
 #[path = "../../../src/playback.rs"]
 pub mod playback;
+#[path = "../../../src/rewind.rs"]
+pub mod rewind;
 #[cfg(feature = "client")]
 #[path = "../../../src/load_test.rs"]
 pub mod load_test;

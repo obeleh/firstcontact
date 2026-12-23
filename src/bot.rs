@@ -379,6 +379,8 @@ impl Bot {
             calibration: false,
             throw: false,
             switch: None,
+            // Bots act on the live server state: nothing to rewind.
+            shown: None,
         }
     }
 

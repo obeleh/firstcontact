@@ -636,7 +636,8 @@ impl Range {
             None => format!("{:?}", self.3),
         }
     }
-    #[cfg(any(test, feature = "test-support"))]
+    /// A box solid, for tests and the hit registration audit (#162).
+    #[cfg(any(test, feature = "test-support", feature = "client"))]
     pub fn block(&mut self, name: &'static str, p: Vec3, size: Vec3, color: u32) {
         self.0.push(Solid {
             name,

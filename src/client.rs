@@ -1431,6 +1431,8 @@ fn simulate(
         calibration: p.calibration,
         throw: std::mem::take(&mut c.throw),
         switch: c.switch.take(),
+        // The connection stamps the tick the player saw (#162).
+        shown: None,
     };
     let mut shots = vec![];
     c.elapsed += net::DT;
@@ -2105,7 +2107,7 @@ fn display(
     if c.debug {
         if inspection_authorized {
             hud.0.push_str(if online {
-                "\n  Hitboxes: latest server pose (model interpolated; live hit resolution, no rewind)"
+                "\n  Hitboxes: the pose you see; the server rewinds your shots to it (up to 250 ms)"
             } else {
                 "\n  Hitboxes: current simulation pose"
             });
