@@ -73,6 +73,215 @@ pub fn visible(kills: &[(Instant, Kill)], me: u64, now: Instant) -> Vec<&(Instan
     live[live.len().saturating_sub(ROWS)..].to_vec()
 }
 
+/// Monochrome white kill-feed icons tinted and faded with their row (#134).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Icon {
+    Rifle,
+    Sniper,
+    Headshot,
+    Wallbang,
+    Grenade,
+    Fall,
+    TeamSwitch,
+    Suicide,
+}
+
+impl Icon {
+    pub const ALL: [Icon; 8] = [
+        Icon::Rifle,
+        Icon::Sniper,
+        Icon::Headshot,
+        Icon::Wallbang,
+        Icon::Grenade,
+        Icon::Fall,
+        Icon::TeamSwitch,
+        Icon::Suicide,
+    ];
+
+    /// Logical pixel size `(width, height)` in the HUD row.
+    pub fn hud_size(self) -> (f32, f32) {
+        match self {
+            Icon::Rifle | Icon::Sniper => (30., 14.),
+            _ => (15., 15.),
+        }
+    }
+
+    /// Texture pixel dimensions `(width, height)` at 2x resolution for crisp scaling.
+    pub fn tex_size(self) -> (u32, u32) {
+        match self {
+            Icon::Rifle | Icon::Sniper => (60, 28),
+            _ => (30, 30),
+        }
+    }
+}
+
+/// Maps a `Cause` to its primary icon (or fallback weapon text) and modifier icons (#134).
+pub fn row_icons(cause: &Cause) -> (Option<Icon>, Option<&str>, Vec<Icon>) {
+    match cause {
+        Cause::Rifle {
+            weapon,
+            headshot,
+            wallbang,
+        } => {
+            let primary = match weapon.as_str() {
+                "M16A4" | "M4A1" | "MK12" => Some(Icon::Rifle),
+                "M24 SWS" | "M82A1" => Some(Icon::Sniper),
+                _ => None,
+            };
+            let mut mods = Vec::new();
+            if *wallbang {
+                mods.push(Icon::Wallbang);
+            }
+            if *headshot {
+                mods.push(Icon::Headshot);
+            }
+            let fallback = primary.is_none().then_some(weapon.as_str());
+            (primary, fallback, mods)
+        }
+        Cause::Grenade => (Some(Icon::Grenade), None, vec![]),
+        Cause::Fall => (Some(Icon::Fall), None, vec![]),
+        Cause::TeamSwitch => (Some(Icon::TeamSwitch), None, vec![]),
+        Cause::Suicide => (Some(Icon::Suicide), None, vec![]),
+    }
+}
+
+/// Rasterize a crisp white monochrome RGBA8 kill-feed icon (#134).
+pub fn rasterize_icon(icon: Icon) -> Vec<u8> {
+    let (w, h) = icon.tex_size();
+    let mut data = vec![0u8; (w * h * 4) as usize];
+    let set = |data: &mut [u8], x: i32, y: i32| {
+        if x >= 0 && x < w as i32 && y >= 0 && y < h as i32 {
+            let i = ((y as u32 * w + x as u32) * 4) as usize;
+            data[i] = 255;
+            data[i + 1] = 255;
+            data[i + 2] = 255;
+            data[i + 3] = 255;
+        }
+    };
+    let rect = |data: &mut [u8], x0: i32, y0: i32, x1: i32, y1: i32| {
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                set(data, x, y);
+            }
+        }
+    };
+    let circle = |data: &mut [u8], cx: f32, cy: f32, r: f32, filled: bool| {
+        let r2 = r * r;
+        let inner2 = (r - 2.2).max(0.0).powi(2);
+        for y in 0..h as i32 {
+            for x in 0..w as i32 {
+                let d2 = (x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2);
+                if d2 <= r2 && (filled || d2 >= inner2) {
+                    set(data, x, y);
+                }
+            }
+        }
+    };
+
+    match icon {
+        Icon::Rifle => {
+            rect(&mut data, 3, 12, 13, 17);
+            rect(&mut data, 3, 11, 7, 19);
+            rect(&mut data, 14, 10, 31, 16);
+            rect(&mut data, 18, 7, 29, 9);
+            rect(&mut data, 32, 11, 45, 15);
+            rect(&mut data, 46, 12, 56, 14);
+            rect(&mut data, 48, 8, 50, 12);
+            rect(&mut data, 18, 17, 21, 22);
+            rect(&mut data, 27, 17, 31, 24);
+        }
+        Icon::Sniper => {
+            rect(&mut data, 2, 13, 14, 18);
+            rect(&mut data, 2, 12, 6, 20);
+            rect(&mut data, 15, 12, 33, 16);
+            rect(&mut data, 18, 6, 34, 9);
+            rect(&mut data, 22, 9, 24, 12);
+            rect(&mut data, 30, 9, 32, 12);
+            rect(&mut data, 34, 13, 55, 15);
+            rect(&mut data, 55, 12, 58, 16);
+            rect(&mut data, 40, 16, 42, 23);
+            rect(&mut data, 25, 17, 29, 21);
+        }
+        Icon::Headshot => {
+            circle(&mut data, 15.0, 15.0, 10.5, false);
+            circle(&mut data, 15.0, 15.0, 4.2, true);
+            rect(&mut data, 14, 1, 15, 7);
+            rect(&mut data, 14, 22, 15, 28);
+            rect(&mut data, 1, 14, 7, 15);
+            rect(&mut data, 22, 14, 28, 15);
+        }
+        Icon::Wallbang => {
+            rect(&mut data, 13, 4, 17, 25);
+            rect(&mut data, 3, 13, 11, 16);
+            rect(&mut data, 19, 13, 24, 16);
+            rect(&mut data, 24, 11, 26, 18);
+            rect(&mut data, 26, 13, 28, 16);
+        }
+        Icon::Grenade => {
+            circle(&mut data, 15.0, 18.0, 8.2, true);
+            rect(&mut data, 12, 6, 17, 10);
+            rect(&mut data, 18, 6, 22, 13);
+            circle(&mut data, 10.0, 8.0, 2.8, false);
+        }
+        Icon::Fall => {
+            rect(&mut data, 13, 4, 16, 18);
+            rect(&mut data, 9, 14, 20, 16);
+            rect(&mut data, 11, 17, 18, 19);
+            rect(&mut data, 13, 20, 16, 21);
+            rect(&mut data, 4, 24, 25, 26);
+        }
+        Icon::TeamSwitch => {
+            rect(&mut data, 6, 9, 21, 11);
+            rect(&mut data, 19, 6, 21, 14);
+            rect(&mut data, 22, 8, 24, 12);
+            rect(&mut data, 8, 18, 23, 20);
+            rect(&mut data, 8, 15, 10, 23);
+            rect(&mut data, 5, 17, 7, 21);
+        }
+        Icon::Suicide => {
+            circle(&mut data, 15.0, 12.5, 8.5, true);
+            rect(&mut data, 10, 19, 19, 25);
+            for (ex, ey) in [(11, 12), (18, 12)] {
+                for y in (ey - 1)..=(ey + 2) {
+                    for x in (ex - 1)..=(ex + 1) {
+                        let i = ((y as u32 * w + x as u32) * 4) as usize;
+                        data[i + 3] = 0;
+                    }
+                }
+            }
+        }
+    }
+    data
+}
+
+#[derive(Default)]
+pub(super) struct IconCache {
+    handles: std::collections::HashMap<Icon, Handle<Image>>,
+}
+
+impl IconCache {
+    fn get(&mut self, icon: Icon, images: &mut Assets<Image>) -> Handle<Image> {
+        self.handles
+            .entry(icon)
+            .or_insert_with(|| {
+                use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+                let (w, h) = icon.tex_size();
+                images.add(Image::new(
+                    Extent3d {
+                        width: w,
+                        height: h,
+                        depth_or_array_layers: 1,
+                    },
+                    TextureDimension::D2,
+                    rasterize_icon(icon),
+                    TextureFormat::Rgba8UnormSrgb,
+                    default(),
+                ))
+            })
+            .clone()
+    }
+}
+
 /// The chip text for a cause, then its modifier chips.
 pub fn labels(cause: &Cause) -> (&str, Vec<&'static str>) {
     match cause {
@@ -105,7 +314,14 @@ fn name_color(fighter: &Fighter, me: u64) -> Color {
     }
 }
 
-fn spawn_row(feed: &mut ChildSpawnerCommands, at: Instant, kill: &Kill, me: u64) {
+fn spawn_row(
+    feed: &mut ChildSpawnerCommands,
+    at: Instant,
+    kill: &Kill,
+    me: u64,
+    icons: &mut IconCache,
+    images: &mut Assets<Image>,
+) {
     let own = involves(kill, me);
     let mut row = feed.spawn((
         Row {
@@ -132,7 +348,7 @@ fn spawn_row(feed: &mut ChildSpawnerCommands, at: Instant, kill: &Kill, me: u64)
         font_size: size,
         ..default()
     };
-    let (weapon, modifiers) = labels(&kill.cause);
+    let (primary_icon, fallback_text, mod_icons) = row_icons(&kill.cause);
     let modifier = scene::color(hud_style::WARN_AMBER);
     row.with_children(|row| {
         let name = |row: &mut ChildSpawnerCommands, fighter: &Fighter| {
@@ -163,12 +379,29 @@ fn spawn_row(feed: &mut ChildSpawnerCommands, at: Instant, kill: &Kill, me: u64)
                 Tint { row: id, color },
             ));
         };
+        let mut glyph = |row: &mut ChildSpawnerCommands, icon: Icon, color: Color| {
+            let (w, h) = icon.hud_size();
+            let handle = icons.get(icon, images);
+            row.spawn((
+                Node {
+                    width: px(w),
+                    height: px(h),
+                    ..default()
+                },
+                ImageNode::new(handle).with_color(color),
+                Tint { row: id, color },
+            ));
+        };
         if let Some(killer) = &kill.killer {
             name(row, killer);
         }
-        chip(row, weapon, Color::WHITE);
-        for text in modifiers {
-            chip(row, text, modifier);
+        if let Some(icon) = primary_icon {
+            glyph(row, icon, Color::WHITE);
+        } else if let Some(text) = fallback_text {
+            chip(row, text, Color::WHITE);
+        }
+        for icon in mod_icons {
+            glyph(row, icon, modifier);
         }
         name(row, &kill.victim);
     });
@@ -179,7 +412,17 @@ pub(super) fn update(
     link: Option<Res<net::Client>>,
     feed: Single<(Entity, &mut Node), With<Feed>>,
     mut rows: Query<(Entity, &Row, &mut BackgroundColor, Option<&mut Outline>)>,
-    mut tints: Query<(&Tint, Option<&mut TextColor>, Option<&mut BackgroundColor>), Without<Row>>,
+    mut tints: Query<
+        (
+            &Tint,
+            Option<&mut TextColor>,
+            Option<&mut BackgroundColor>,
+            Option<&mut ImageNode>,
+        ),
+        Without<Row>,
+    >,
+    mut icons: Local<IconCache>,
+    mut images: ResMut<Assets<Image>>,
 ) {
     let (root, mut node) = feed.into_inner();
     let Some(link) = link else {
@@ -196,7 +439,7 @@ pub(super) fn update(
         }
         commands.entity(root).with_children(|feed| {
             for (at, kill) in &shown {
-                spawn_row(feed, *at, kill, link.id);
+                spawn_row(feed, *at, kill, link.id, &mut icons, &mut images);
             }
         });
         return;
@@ -210,7 +453,7 @@ pub(super) fn update(
             outline.color = faded(scene::color(hud_style::ACCENT_NORMAL), alpha);
         }
     }
-    for (tint, text, background) in &mut tints {
+    for (tint, text, background, image) in &mut tints {
         let Ok((_, row, ..)) = rows.get(tint.row) else {
             continue;
         };
@@ -219,6 +462,8 @@ pub(super) fn update(
             text.0 = color;
         } else if let Some(mut background) = background {
             background.0 = color;
+        } else if let Some(mut image) = image {
+            image.color = color;
         }
     }
 }
@@ -278,5 +523,49 @@ mod tests {
         assert_eq!(labels(&shot), ("M24 SWS", vec!["HEADSHOT", "WALLBANG"]));
         assert_eq!(labels(&Cause::Fall), ("FALL", vec![]));
         assert_eq!(labels(&Cause::Grenade).0, "40MM");
+    }
+
+    #[test]
+    fn icons_cover_every_cause_modifier_and_rasterize_white_monochrome() {
+        let hs_wb = Cause::Rifle {
+            weapon: "M16A4".into(),
+            headshot: true,
+            wallbang: true,
+        };
+        assert_eq!(
+            row_icons(&hs_wb),
+            (Some(Icon::Rifle), None, vec![Icon::Wallbang, Icon::Headshot])
+        );
+        let sniper = Cause::Rifle {
+            weapon: "M24 SWS".into(),
+            headshot: true,
+            wallbang: false,
+        };
+        assert_eq!(
+            row_icons(&sniper),
+            (Some(Icon::Sniper), None, vec![Icon::Headshot])
+        );
+        let custom = Cause::Rifle {
+            weapon: "MP5".into(),
+            headshot: false,
+            wallbang: false,
+        };
+        assert_eq!(row_icons(&custom), (None, Some("MP5"), vec![]));
+        assert_eq!(row_icons(&Cause::Grenade), (Some(Icon::Grenade), None, vec![]));
+        assert_eq!(row_icons(&Cause::Fall), (Some(Icon::Fall), None, vec![]));
+        assert_eq!(
+            row_icons(&Cause::TeamSwitch),
+            (Some(Icon::TeamSwitch), None, vec![])
+        );
+        assert_eq!(row_icons(&Cause::Suicide), (Some(Icon::Suicide), None, vec![]));
+
+        for icon in Icon::ALL {
+            let (w, h) = icon.tex_size();
+            let px = rasterize_icon(icon);
+            assert_eq!(px.len(), (w * h * 4) as usize);
+            let lit = px.chunks_exact(4).filter(|c| c[3] == 255).count();
+            assert!(lit > 20, "icon {icon:?} should have visible pixels");
+            assert_eq!(px[3], 0, "icon {icon:?} top-left corner should be transparent");
+        }
     }
 }
