@@ -61,9 +61,12 @@ pub const FRAG_FUSE_SECONDS: f32 = 3.0;
 pub const FRAG_BLAST_RADIUS: f32 = 11.0;
 /// Within this distance of the torso a frag deals full damage.
 pub const FRAG_LETHAL_RADIUS: f32 = 3.5;
-/// Launch speed of a full-strength throw: a charged throw or the quick-throw
-/// key.
-const FRAG_THROW_SPEED: f32 = 14.0;
+/// Launch speed of a full-strength frag throw: a charged throw or the
+/// quick-throw key. It first lands about 42 m away at 35° (#223); thrown
+/// higher, it bursts in the air when the fuse runs out.
+const FRAG_THROW_SPEED: f32 = 18.0;
+/// Launch speed of a full-strength smoke grenade throw.
+const SMOKE_THROW_SPEED: f32 = 14.0;
 /// Launch speed of a tapped throw, a short toss.
 const FRAG_TOSS_SPEED: f32 = 5.0;
 /// Holding the trigger this long builds a grenade throw to full strength.
@@ -1477,13 +1480,18 @@ impl Player {
     fn throw_grenade(&mut self, map: &Range, smoke: bool) -> Option<Frag> {
         // A built throw sets the launch speed; the quick-throw key, which
         // builds nothing, throws at full strength.
+        let full = if smoke {
+            SMOKE_THROW_SPEED
+        } else {
+            FRAG_THROW_SPEED
+        };
         let speed = if self.charge > 0. {
             // Smoothstep, so strength builds gently from a toss and settles
             // into the full throw.
             let t = self.throw_strength();
-            FRAG_TOSS_SPEED + (FRAG_THROW_SPEED - FRAG_TOSS_SPEED) * t * t * (3. - 2. * t)
+            FRAG_TOSS_SPEED + (full - FRAG_TOSS_SPEED) * t * t * (3. - 2. * t)
         } else {
-            FRAG_THROW_SPEED
+            full
         };
         self.charge = 0.;
         let (left, slot) = if smoke {
@@ -2456,6 +2464,65 @@ mod tests {
         }
         assert_eq!(g.slot, WeaponSlot::Rifle);
     }
+    /// Where a grenade thrown at `strength` (0 tap, 1 full) and `pitch`
+    /// first touches level ground: horizontal distance from the thrower's
+    /// feet, or `None` if the fuse runs out in the air.
+    fn first_contact(smoke: bool, strength: f32, pitch: f32) -> Option<f32> {
+        let mut map = Range::default();
+        map.block("dirt", vec3(0., -0.5, 0.), vec3(400., 1., 400.), 0);
+        let mut p = Player {
+            pitch: pitch.to_radians(),
+            ..default()
+        };
+        p.charge = strength.max(1e-4) * THROW_CHARGE_SECONDS;
+        let mut frag = if smoke {
+            p.throw_smoke(&map)
+        } else {
+            p.throw_frag(&map)
+        }
+        .expect("throws");
+        let dt = 1. / 64.;
+        loop {
+            let before = frag.vel;
+            if frag.step(&map, dt) {
+                return None;
+            }
+            // The first change other than gravity is the first contact.
+            if frag.vel.distance(before - Vec3::Y * 9.81 * dt) > 1e-3 {
+                return Some(frag.pos.with_y(0.).distance(p.feet.with_y(0.)));
+            }
+        }
+    }
+
+    #[test]
+    fn a_full_frag_throw_reaches_farther_and_a_toss_stays_short() {
+        let pitches = [0., 10., 20., 30., 35., 40., 45., 50., 60.];
+        let longest = |smoke, strength| {
+            pitches
+                .iter()
+                .filter_map(|&p| first_contact(smoke, strength, p))
+                .fold(0., f32::max)
+        };
+        // #223: a full frag throw was 27.9 m at best (40°, standing, level
+        // ground, first contact). Now it is about 42 m.
+        let full = longest(false, 1.);
+        assert!((40. ..45.).contains(&full), "full frag throw {full} m");
+        assert!(first_contact(false, 1., 0.).unwrap() > 17.);
+        // A tap and a smoke grenade are unchanged.
+        let tap = longest(false, 0.);
+        assert!((6. ..6.5).contains(&tap), "tap {tap} m");
+        // Its shorter fuse pops a smoke grenade before a high throw lands.
+        let smoke = longest(true, 1.);
+        assert!((18.5..19.5).contains(&smoke), "smoke {smoke} m");
+        // Strength still controls the distance, from a toss to a full throw.
+        let mut last = 0.;
+        for strength in [0., 0.25, 0.5, 0.75, 1.] {
+            let distance = first_contact(false, strength, 30.).unwrap();
+            assert!(distance > last + 2., "{strength}: {distance} after {last}");
+            last = distance;
+        }
+    }
+
     #[test]
     fn frag_bounces_rolls_to_rest_and_explodes_after_its_fuse() {
         let mut map = Range::layout();
@@ -2484,7 +2551,7 @@ mod tests {
         );
         // The 10 m target board stops it short and knocks it back.
         assert!(
-            (-10. ..-4.).contains(&frag.pos.z),
+            (-10. ..-3.).contains(&frag.pos.z),
             "a throw carries downrange: {frag:?}"
         );
 
