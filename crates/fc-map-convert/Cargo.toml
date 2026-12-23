@@ -1,0 +1,20 @@
+[package]
+name = "fc-map-convert"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "First Contact's map converter: GR1 maps, glTF scenes and KTX2 textures to .map.json (#131)."
+
+[lib]
+path = "src/lib.rs"
+doctest = false
+
+[dependencies]
+fc-sim = { path = "../fc-sim" }
+bevy = { version = "=0.18.0", default-features = false, features = ["std", "serialize"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10.9"
+
+[dev-dependencies]
+fc-sim = { path = "../fc-sim", features = ["test-support"] }

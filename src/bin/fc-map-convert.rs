@@ -1,17 +1,7 @@
 //! Standalone offline CLI for converting source maps into First Contact's
 //! versioned `.map.json` format (Issue #56).
 
-#[path = "../glb.rs"]
-mod glb;
-#[path = "../ktx2_enc.rs"]
-mod ktx2_enc;
-#[path = "../gr1_map.rs"]
-mod gr1_map;
-#[path = "../rsb.rs"]
-mod rsb;
-#[path = "../map_convert.rs"]
-mod map_convert;
-use fc_sim::sim;
+use fc_map_convert::{map_convert, sim};
 
 use map_convert::{ConvertOptions, add_minimap, convert, inspect_source, parse_level};
 use std::path::PathBuf;

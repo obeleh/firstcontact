@@ -1,11 +1,11 @@
 [package]
 name = "first-contact"
-version = "0.74.5"
+version = "0.74.6"
 edition = "2024"
 
 [workspace]
-members = ["crates/fc-sim", "crates/fc-server"]
-default-members = [".", "crates/fc-sim", "crates/fc-server"]
+members = ["crates/fc-sim", "crates/fc-server", "crates/fc-map-convert"]
+default-members = [".", "crates/fc-sim", "crates/fc-server", "crates/fc-map-convert"]
 
 [[bin]]
 name = "first-contact"
@@ -23,6 +23,7 @@ client = ["fc-sim/client", "fc-server/client", "dep:arboard", "dep:image", "dep:
 [dependencies]
 fc-sim = { path = "crates/fc-sim" }
 fc-server = { path = "crates/fc-server" }
+fc-map-convert = { path = "crates/fc-map-convert" }
 arboard = { version = "3.6", default-features = false, optional = true }
 bevy = { version = "=0.18.0", default-features = false, features = ["std", "serialize"] }
 avian3d = { version = "=0.5.0", default-features = false, features = ["3d","parry-f32"] }

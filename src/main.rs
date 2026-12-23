@@ -1,15 +1,5 @@
 #[cfg(feature = "client")]
 mod client;
-#[cfg(test)]
-mod glb;
-#[cfg(test)]
-mod ktx2_enc;
-#[cfg(test)]
-mod gr1_map;
-#[cfg(test)]
-mod map_convert;
-#[cfg(test)]
-mod rsb;
 use fc_server::{map_art, net};
 #[cfg(feature = "client")]
 use fc_server::playback;

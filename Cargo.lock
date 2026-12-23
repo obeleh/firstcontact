@@ -2542,6 +2542,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
+name = "fc-map-convert"
+version = "0.0.0"
+dependencies = [
+ "bevy",
+ "fc-sim",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "fc-server"
 version = "0.0.0"
 dependencies = [
@@ -2584,13 +2595,14 @@ checksum = "4bdf85a5bc8b49a7a104626cda0d7687a65acf630529b5486b88f92a0d1160c1"
 
 [[package]]
 name = "first-contact"
-version = "0.74.5"
+version = "0.74.6"
 dependencies = [
  "ab_glyph",
  "arboard",
  "avian3d",
  "base64",
  "bevy",
+ "fc-map-convert",
  "fc-server",
  "fc-sim",
  "getrandom 0.3.4",
