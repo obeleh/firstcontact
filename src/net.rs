@@ -1632,7 +1632,9 @@ const EMBASSY_STARTS: [(f32, f32); 16] = [
 ];
 
 /// Respawn sites for maps without a hand-placed table, such as converted
-/// GR1 maps: each map spawn plus a ring around it, standing on the surface.
+/// GR1 maps: each map spawn plus two rings around it, standing on the
+/// surface. The outer ring lies beyond the 10 m a respawn keeps from anyone,
+/// so someone standing on a spawn leaves the outer sites free.
 fn spawn_ring_sites(map: &Range) -> Vec<Vec3> {
     let mut sites = vec![];
     for &[x, z] in &map.5.spawns {
@@ -1640,12 +1642,17 @@ fn spawn_ring_sites(map: &Range) -> Vec<Vec3> {
             continue;
         };
         sites.push(vec3(x, y, z));
-        for step in 0..8 {
-            let (sin, cos) = (step as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
-            let (rx, rz) = (x + cos * 8., z + sin * 8.);
-            // Skip ring points on a cliff, a roof or off the map.
-            if let Some(ry) = map.surface_height(rx, rz).filter(|ry| (ry - y).abs() <= 1.5) {
-                sites.push(vec3(rx, ry, rz));
+        for (radius, count) in [(8., 8), (16., 12)] {
+            for step in 0..count {
+                let angle = step as f32 * std::f32::consts::TAU / count as f32;
+                let (rx, rz) = (x + angle.cos() * radius, z + angle.sin() * radius);
+                // Skip ring points on a cliff, a roof or off the map.
+                if let Some(ry) = map
+                    .surface_height(rx, rz)
+                    .filter(|ry| (ry - y).abs() <= 1.5)
+                {
+                    sites.push(vec3(rx, ry, rz));
+                }
             }
         }
     }
@@ -4259,6 +4266,30 @@ mod tests {
         let close = vec3(0., 1.55, -23.);
         let fallback = respawn_site(&map, Vec3::ZERO, Vec3::ZERO, &[], Some(close), None).unwrap();
         assert!(fallback.xz().distance(close.xz()) > 25.);
+    }
+
+    #[test]
+    fn castle_respawns_even_with_someone_on_every_spawn() {
+        let map = Level::Castle.build();
+        let spawns: Vec<_> = map
+            .5
+            .spawns
+            .iter()
+            .filter_map(|&[x, z]| Some(vec3(x, map.surface_height(x, z)?, z)))
+            .collect();
+        assert_eq!(spawns.len(), 4);
+        for (index, &death) in spawns.iter().enumerate() {
+            let others: Vec<_> = (0..4).filter(|&i| i != index).map(|i| spawns[i]).collect();
+            for side in [None, Some(Team::Red), Some(Team::Blue)] {
+                let site = respawn_site(&map, death, death, &others, None, side)
+                    .expect("a free site with every other spawn taken");
+                assert!(others.iter().all(|other| site.distance(*other) >= 10.));
+                assert!(site.distance(death) > 5.);
+            }
+        }
+        let site = respawn_site(&map, Vec3::ZERO, Vec3::ZERO, &spawns, None, None)
+            .expect("a free site with every spawn taken");
+        assert!(spawns.iter().all(|other| site.distance(*other) >= 10.));
     }
 
     #[test]
