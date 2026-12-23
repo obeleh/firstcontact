@@ -254,7 +254,7 @@ pub struct GrenadeBlast {
     pub distance: f32,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum UnitRole {
     #[default]
     Rifleman,
@@ -373,7 +373,7 @@ fn blast_damage(
     (100.0 * (1.0 - falloff)).round().clamp(1., 100.) as u8
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum RifleVariant {
     #[default]
     Service,
@@ -1164,15 +1164,13 @@ pub struct Player {
     pub jumped: bool,
     /// Seconds left to regain balance after landing a jump.
     pub recovery: f32,
-    #[serde(skip)]
+    // The loadout rides in every snapshot: the server owns it, and a client
+    // that rebuilt its player without it fell back to a Rifleman with no
+    // 40mm rounds, so the launcher could never be selected (#210).
     pub rifle: RifleVariant,
-    #[serde(skip)]
     pub role: UnitRole,
-    #[serde(skip)]
     pub medkits: u8,
-    #[serde(skip)]
     pub grenades: u8,
-    #[serde(skip)]
     pub grenade_reload: f32,
     /// Frag grenades left this life.
     pub frags: u8,

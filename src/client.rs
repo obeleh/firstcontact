@@ -339,6 +339,13 @@ fn breath_audio(
     }
 }
 
+/// Whether the rifle is drawn with `slot` in hand. The 40mm launcher hangs
+/// under the rifle, so holding it keeps the rifle up (#210); a grenade puts
+/// the rifle away.
+fn rifle_in_hand(slot: WeaponSlot) -> bool {
+    matches!(slot, WeaponSlot::Rifle | WeaponSlot::Launcher)
+}
+
 fn preload_audio(mut commands: Commands, assets: Res<AssetServer>) {
     commands.spawn((
         CrawlAudio,
@@ -1978,7 +1985,7 @@ fn display(
     let dead = p.health.hp == 0;
     // The scope draws its own crosshair.
     let scoped = p.scoped();
-    let stowed = p.slot != WeaponSlot::Rifle;
+    let stowed = !rifle_in_hand(p.slot);
     for (mut visibility, is_rifle) in &mut rig_visibility {
         visibility.set_if_neq(if dead || scoped || (is_rifle && stowed) {
             Visibility::Hidden
@@ -2430,6 +2437,17 @@ mod tests {
         assert!(matches!(settings[0].mode, bevy::audio::PlaybackMode::Loop));
         let clip = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/breath.ogg");
         assert!(clip.exists(), "{}", clip.display());
+    }
+
+    #[test]
+    fn the_rifle_stays_drawn_under_the_launcher_and_goes_away_for_grenades() {
+        assert!(rifle_in_hand(WeaponSlot::Rifle));
+        assert!(
+            rifle_in_hand(WeaponSlot::Launcher),
+            "the 40mm hangs under the rifle"
+        );
+        assert!(!rifle_in_hand(WeaponSlot::Frag));
+        assert!(!rifle_in_hand(WeaponSlot::Smoke));
     }
 
     #[test]

@@ -6444,6 +6444,57 @@ mod tests {
 
     #[cfg(feature = "client")]
     #[test]
+    fn a_grenadier_selects_the_held_launcher_and_the_trigger_fires_it() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            let _ = serve(listener, Level::Range, &[], GameMode::Deathmatch);
+        });
+        let mut client = Client::with_latency(&addr, 0).unwrap();
+        let (mut map, mut player) = client.world();
+        let mut slots = vec![];
+        let mut rounds = vec![];
+        for tick in 0..480 {
+            if tick == 8 {
+                client.say("/role grenadier".into());
+            }
+            let cmd = Input {
+                switch: (tick == 64).then_some(WeaponSlot::Launcher),
+                fire: matches!(tick, 140 | 141),
+                yaw: player.yaw,
+                pitch: -0.1,
+                ..default()
+            };
+            client.update(cmd, &mut player, &mut map).unwrap();
+            if slots.last() != Some(&player.slot) {
+                slots.push(player.slot);
+            }
+            if rounds.last() != Some(&player.grenades) {
+                rounds.push(player.grenades);
+            }
+            std::thread::sleep(Duration::from_secs_f32(DT));
+        }
+        assert_eq!(player.role, UnitRole::Grenadier);
+        assert_eq!(
+            slots,
+            [WeaponSlot::Rifle, WeaponSlot::Launcher],
+            "{slots:?}"
+        );
+        let full = UnitRole::Grenadier.specs().grenades;
+        assert_eq!(
+            rounds.last(),
+            Some(&(full - 1)),
+            "one round fired: {rounds:?}"
+        );
+        assert_eq!(
+            player.ammo,
+            player.rifle.specs().capacity,
+            "the rifle never fired"
+        );
+    }
+
+    #[cfg(feature = "client")]
+    #[test]
     fn a_held_smoke_grenade_pours_a_cloud_every_client_sees_without_a_blast() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap().to_string();
