@@ -41,6 +41,9 @@ pub const HIP_SPREAD: f32 = 0.05;
 /// Extra upward camera kick from a bolt-action shot. It settles back like
 /// other recoil, so the aim itself still climbs less than with the .50.
 const BOLT_KICK: f32 = 0.03;
+/// Share of the settling kick that the first two rounds of an automatic burst
+/// keep. Later rounds and the lasting climb keep their full recoil.
+const EARLY_BURST_KICK: f32 = 0.7;
 /// Body heights of the prone, kneeling and standing stances. The collision
 /// capsule spans the full height (see [`Range::fits`]).
 pub const PRONE_HEIGHT: f32 = 0.68;
@@ -2280,10 +2283,18 @@ impl Player {
             let rise = (0.0018 + 0.0075 * buildup) * scale;
             let sway = scale * self.fire_sway();
             let drift = (0.0006 + 0.0027 * buildup) * sway * (self.ammo as f32 * 0.73).sin();
+            // The first two rounds of an automatic burst kick less, so the
+            // second and third land nearer the aim (#248).
+            let early = if specs.auto_capable {
+                let t = ((self.burst - 0.2) / 0.08).clamp(0., 1.);
+                EARLY_BURST_KICK + (1. - EARLY_BURST_KICK) * t
+            } else {
+                1.
+            };
             self.pitch = (self.pitch + rise).min(1.47);
             self.yaw += drift;
-            self.recoil = (self.recoil + (0.018 + 0.004 * buildup) * scale).min(0.085);
-            self.kick += (0.005 + 0.002 * buildup) * sway * (self.ammo as f32 * 2.4).sin();
+            self.recoil = (self.recoil + (0.018 + 0.004 * buildup) * scale * early).min(0.085);
+            self.kick += (0.005 + 0.002 * buildup) * sway * early * (self.ammo as f32 * 2.4).sin();
             self.burst = (self.burst + 0.30).min(1.15);
             if specs.bolt_action {
                 self.recoil = (self.recoil + BOLT_KICK * self.stance_recoil()).min(0.085);
@@ -3351,6 +3362,43 @@ mod tests {
         assert_eq!(tracers, [false, false, true, false, false, true]);
     }
 
+    /// Angle, in milliradians, between each round of a held burst and the
+    /// sight line the burst started from.
+    fn burst_deviation(rifle: RifleVariant, rounds: usize) -> Vec<f32> {
+        let map = Range::layout();
+        let mut p = Player {
+            ads: 1.,
+            ..default()
+        };
+        p.select_rifle(rifle);
+        let start = p.rot() * Vec3::NEG_Z;
+        let mut deviation = vec![];
+        while deviation.len() < rounds {
+            if let Some(shot) = p.tick(&map, true, false, 1. / 64.) {
+                let dir = (shot.aim - shot.eye).normalize();
+                deviation.push(dir.angle_between(start) * 1000.);
+            }
+        }
+        deviation
+    }
+    #[test]
+    fn the_second_and_third_rounds_of_a_burst_stay_near_the_aim() {
+        // Before #248 the M16 strayed 7.4 and 10.9 mrad on rounds two and
+        // three, the M4 9.4 and 14.6; rounds five and six barely change.
+        for (rifle, close, wide) in [
+            (RifleVariant::Service, [6.2, 9.5], [17.5, 22.5]),
+            (RifleVariant::Carbine, [7.9, 12.5], [23.5, 30.]),
+        ] {
+            let d = burst_deviation(rifle, 6);
+            assert!(d[0] < 0.01, "{rifle:?} first round leaves the aim: {d:?}");
+            assert!(d[1] < close[0] && d[2] < close[1], "{rifle:?}: {d:?}");
+            assert!(d[1] > 3. && d[2] > d[1], "{rifle:?} keeps some kick: {d:?}");
+            assert!(
+                d[4] > wide[0] && d[5] > wide[1],
+                "{rifle:?} sustained fire: {d:?}"
+            );
+        }
+    }
     #[test]
     fn burst_climbs_and_only_transient_recoil_recovers() {
         let map = Range::layout();
