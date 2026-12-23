@@ -13,6 +13,7 @@
 //! menu system runs in `PreUpdate` before the gameplay input system so the
 //! client sees a consistent snapshot every frame.
 
+use super::scene::Detail;
 use bevy::input::ButtonInput;
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -557,6 +558,13 @@ struct SavedConfig {
     bindings: std::collections::BTreeMap<String, StoredBinding>,
     #[serde(default)]
     aim: AimBinding,
+    #[serde(default, deserialize_with = "read_graphics")]
+    graphics: Detail,
+}
+
+fn read_graphics<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Detail, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value.as_str().and_then(Detail::parse).unwrap_or_default())
 }
 
 fn default_sensitivity() -> f32 {
@@ -636,6 +644,7 @@ fn to_text(cfg: &SavedConfig) -> String {
     out += &format!("sensitivity = {:.2}\n", cfg.sensitivity);
     out += &format!("invert_mouse = {}\n", cfg.invert);
     out += &format!("volume = {:.2}\n", cfg.volume);
+    out += &format!("graphics = {}\n", cfg.graphics.label());
     out += &format!("aim_down_sights_mode = {:?}\n", cfg.aim.mode);
     out += "\n[keys]\n# action = key[, alternate key]\n";
     out += &format!("aim_down_sights = {}", cfg.aim.primary.name());
@@ -674,6 +683,7 @@ fn from_text(text: &str) -> SavedConfig {
         volume: default_volume(),
         bindings: Default::default(),
         aim: AimBinding::default(),
+        graphics: Detail::default(),
     };
     let mut keys = false;
     for line in text.lines().map(str::trim) {
@@ -690,6 +700,7 @@ fn from_text(text: &str) -> SavedConfig {
                 "sensitivity" => cfg.sensitivity = value.parse().unwrap_or(cfg.sensitivity),
                 "invert_mouse" => cfg.invert = value.parse().unwrap_or(cfg.invert),
                 "volume" => cfg.volume = value.parse().unwrap_or(cfg.volume),
+                "graphics" => cfg.graphics = Detail::parse(value).unwrap_or_default(),
                 "aim_down_sights_mode" if value.eq_ignore_ascii_case("toggle") => {
                     cfg.aim.mode = AimMode::Toggle
                 }
@@ -748,6 +759,7 @@ fn load_saved() -> SavedConfig {
             volume: 1.0,
             bindings: Default::default(),
             aim: AimBinding::default(),
+            graphics: Detail::default(),
         };
     };
     match std::fs::read(&path) {
@@ -758,6 +770,7 @@ fn load_saved() -> SavedConfig {
                 volume: 1.0,
                 bindings: Default::default(),
                 aim: AimBinding::default(),
+                graphics: Detail::default(),
             })
         }
         Err(_) => SavedConfig {
@@ -766,6 +779,7 @@ fn load_saved() -> SavedConfig {
             volume: 1.0,
             bindings: Default::default(),
             aim: AimBinding::default(),
+            graphics: Detail::default(),
         },
     }
 }
@@ -809,6 +823,7 @@ fn saved_from(
     volume: f32,
     bindings: &[Binding],
     aim: AimBinding,
+    graphics: Detail,
 ) -> SavedConfig {
     let mut map = std::collections::BTreeMap::new();
     for (i, action) in ACTIONS.iter().enumerate() {
@@ -826,6 +841,7 @@ fn saved_from(
         volume,
         bindings: map,
         aim,
+        graphics,
     }
 }
 
@@ -842,13 +858,16 @@ pub(super) struct Settings {
     // Active (persisted) state.
     bindings: Vec<Binding>,
     aim: AimBinding,
+    graphics: Detail,
     // Draft (uncommitted) state — mirrors active until the user edits.
     draft_sensitivity: f32,
     draft_invert: bool,
     draft_volume: f32,
     draft_bindings: Vec<Binding>,
     draft_aim: AimBinding,
+    draft_graphics: Detail,
     // UI state.
+    tab: Tab,
     category: Category,
     selected: Target,
     capturing: Option<(Target, Slot)>,
@@ -873,6 +892,9 @@ impl Default for Settings {
             bindings,
             aim: saved.aim.validated(),
             draft_aim: saved.aim.validated(),
+            graphics: saved.graphics,
+            draft_graphics: saved.graphics,
+            tab: Tab::Controls,
             category: Category::Movement,
             selected: Target::Key(0),
             capturing: None,
@@ -938,6 +960,17 @@ impl Settings {
         self.draft_volume
     }
 
+    pub fn graphics(&self) -> Detail {
+        self.graphics
+    }
+
+    pub fn cycle_graphics(&mut self) -> Detail {
+        self.graphics.cycle();
+        self.draft_graphics = self.graphics;
+        self.save_active();
+        self.graphics
+    }
+
     fn set_status(&mut self, text: impl Into<String>) {
         self.status = text.into();
         self.status_at = self.elapsed;
@@ -949,12 +982,18 @@ impl Settings {
         self.volume = self.draft_volume;
         self.bindings = self.draft_bindings.clone();
         self.aim = self.draft_aim;
+        self.graphics = self.draft_graphics;
+        self.save_active();
+    }
+
+    fn save_active(&mut self) {
         match save_config(&saved_from(
             self.sensitivity,
             self.invert,
             self.volume,
             &self.bindings,
             self.aim,
+            self.graphics,
         )) {
             Ok(()) => self.set_status("Saved."),
             Err(err) => self.set_status(format!("Save failed: {err}")),
@@ -967,6 +1006,7 @@ impl Settings {
         self.draft_volume = self.volume;
         self.draft_bindings = self.bindings.clone();
         self.draft_aim = self.aim;
+        self.draft_graphics = self.graphics;
         self.capturing = None;
         self.status.clear();
     }
@@ -974,6 +1014,7 @@ impl Settings {
     fn restore_defaults(&mut self) {
         self.draft_bindings = default_bindings();
         self.draft_aim = AimBinding::default();
+        self.draft_graphics = Detail::High;
         self.draft_sensitivity = 1.0;
         self.draft_invert = false;
         self.draft_volume = 1.0;
@@ -987,6 +1028,7 @@ impl Settings {
             || self.draft_volume != self.volume
             || self.draft_bindings != self.bindings
             || self.draft_aim != self.aim
+            || self.draft_graphics != self.graphics
     }
 
     /// Assign `new_key` into (`index`, `slot`) in the draft. Collisions with
@@ -1147,6 +1189,28 @@ impl Target {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Tab {
+    Controls,
+    Graphics,
+}
+
+impl Tab {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Controls => "CONTROLS",
+            Self::Graphics => "GRAPHICS",
+        }
+    }
+}
+
+#[derive(Component)]
+struct TabButton(Tab);
+#[derive(Component)]
+struct TabPanel(Tab);
+#[derive(Component)]
+struct PresetButton(Detail);
+
 #[derive(Component)]
 pub(super) struct Root;
 #[derive(Component)]
@@ -1269,6 +1333,7 @@ fn build_panel(root: &mut ChildSpawnerCommands) {
     .with_children(|panel| {
         build_header(panel);
         build_body(panel);
+        build_graphics(panel);
         build_footer(panel);
     });
 }
@@ -1295,16 +1360,22 @@ fn build_header(panel: &mut ChildSpawnerCommands) {
                     ..default()
                 })
                 .with_children(|tabs| {
-                    tabs.spawn((
-                        Node {
-                            padding: UiRect::axes(px(14), px(6)),
-                            ..default()
-                        },
-                        BackgroundColor(pal::ROW_SELECTED),
-                    ))
-                    .with_children(|chip| {
-                        chip.spawn(text_small("CONTROLS", pal::AMBER, 13.));
-                    });
+                    for tab in [Tab::Controls, Tab::Graphics] {
+                        tabs.spawn((
+                            TabButton(tab),
+                            Button,
+                            Node {
+                                padding: UiRect::axes(px(14), px(6)),
+                                ..default()
+                            },
+                            BackgroundColor(pal::PANEL_DEEP),
+                        ))
+                        .with_child(text_small(
+                            tab.label(),
+                            pal::AMBER,
+                            13.,
+                        ));
+                    }
                 });
             header
                 .spawn((
@@ -1322,16 +1393,88 @@ fn build_header(panel: &mut ChildSpawnerCommands) {
 
 fn build_body(panel: &mut ChildSpawnerCommands) {
     panel
-        .spawn(Node {
-            width: percent(100),
-            flex_grow: 1.,
-            flex_direction: FlexDirection::Row,
-            ..default()
-        })
+        .spawn((
+            TabPanel(Tab::Controls),
+            Node {
+                width: percent(100),
+                flex_grow: 1.,
+                flex_direction: FlexDirection::Row,
+                ..default()
+            },
+        ))
         .with_children(|body| {
             build_sidebar(body);
             build_middle(body);
             build_details(body);
+        });
+}
+
+fn build_graphics(panel: &mut ChildSpawnerCommands) {
+    panel
+        .spawn((
+            TabPanel(Tab::Graphics),
+            Node {
+                width: percent(100),
+                flex_grow: 1.,
+                flex_direction: FlexDirection::Column,
+                padding: UiRect::axes(px(28), px(24)),
+                row_gap: px(12),
+                display: Display::None,
+                ..default()
+            },
+            BackgroundColor(pal::PANEL),
+        ))
+        .with_children(|body| {
+            body.spawn(text_small("Graphics preset", pal::AMBER, 20.));
+            body.spawn(text_small(
+                "Choose the 3D rendering quality. UI and menus keep their full resolution.",
+                pal::TEXT_MUTED,
+                13.,
+            ));
+            for (detail, description) in [
+                (
+                    Detail::High,
+                    "3D resolution capped at 4.6 megapixels; full 4096 px shadows.",
+                ),
+                (
+                    Detail::Native,
+                    "Full physical window resolution; full 4096 px shadows.",
+                ),
+                (
+                    Detail::Performance,
+                    "3D resolution capped at 2.3 megapixels; reduced 2048 px shadows.",
+                ),
+            ] {
+                body.spawn((
+                    PresetButton(detail),
+                    Button,
+                    Node {
+                        padding: UiRect::axes(px(18), px(14)),
+                        flex_direction: FlexDirection::Column,
+                        row_gap: px(6),
+                        ..default()
+                    },
+                    BackgroundColor(pal::ROW),
+                ))
+                .with_children(|card| {
+                    card.spawn(text_small(detail.label(), pal::AMBER, 17.));
+                    card.spawn(text_small(description, pal::TEXT, 13.));
+                });
+            }
+            body.spawn(text_small(
+                "Apply to use and save the selected preset. F3 cycles presets during gameplay.",
+                pal::TEXT_MUTED,
+                13.,
+            ));
+            body.spawn((
+                StatusLabel,
+                Text::new(""),
+                TextFont {
+                    font_size: 12.,
+                    ..default()
+                },
+                TextColor(pal::AMBER_SOFT),
+            ));
         });
 }
 
@@ -1987,6 +2130,8 @@ type InteractionTuple<'a> = (
     Option<&'a VolumeMinus>,
     Option<&'a VolumePlus>,
     Option<&'a AimModeButton>,
+    Option<&'a TabButton>,
+    Option<&'a PresetButton>,
 );
 
 type TextTuple<'a> = (
@@ -2011,6 +2156,8 @@ type BgTuple<'a> = (
     Option<&'a RowButton>,
     Option<&'a CategoryTab>,
     Option<&'a ApplyBtn>,
+    Option<&'a TabButton>,
+    Option<&'a PresetButton>,
 );
 
 type NodeTuple<'a> = (
@@ -2021,6 +2168,7 @@ type NodeTuple<'a> = (
     Option<&'a SensFill>,
     Option<&'a DetailPeek>,
     Option<&'a VolumeFill>,
+    Option<&'a TabPanel>,
 );
 
 pub(super) fn install(app: &mut App) {
@@ -2032,6 +2180,7 @@ pub(super) fn install(app: &mut App) {
 }
 fn menu(
     mut s: ResMut<Settings>,
+    mut detail: ResMut<Detail>,
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
     time: Res<Time<Real>>,
@@ -2044,9 +2193,15 @@ fn menu(
 
     // Always reflect `open` on the overlay even when closed so the UI is
     // consistent on the very first frame.
-    for (mut node, root, group, banner, ..) in nodes.iter_mut() {
+    for (mut node, root, group, banner, _, _, _, panel) in nodes.iter_mut() {
         if root.is_some() {
             node.display = if s.open { Display::Flex } else { Display::None };
+        } else if let Some(TabPanel(tab)) = panel {
+            node.display = if s.open && *tab == s.tab {
+                Display::Flex
+            } else {
+                Display::None
+            };
         } else if let Some(CategoryGroup(cat)) = group {
             node.display = if s.open && *cat == s.category {
                 Display::Flex
@@ -2111,7 +2266,7 @@ fn menu(
         s.cancel();
         s.open = false;
         return;
-    } else if keys.just_pressed(KeyCode::Tab) {
+    } else if s.tab == Tab::Controls && keys.just_pressed(KeyCode::Tab) {
         let i = Category::ALL.iter().position(|c| *c == s.category).unwrap();
         let next = Category::ALL[(i + 1) % Category::ALL.len()];
         s.category = next;
@@ -2125,6 +2280,8 @@ fn menu(
     let right_just_pressed = !consumed_mouse && mouse.just_pressed(MouseButton::Right);
     let mut next_capture: Option<(Target, Slot)> = s.capturing;
     let mut requested_category: Option<Category> = None;
+    let mut requested_tab = None;
+    let mut requested_preset = None;
     let mut requested_select: Option<Target> = None;
     let mut action = Action::None;
     let mut right_click_target: Option<(Target, Slot)> = None;
@@ -2142,6 +2299,8 @@ fn menu(
         quieter,
         louder,
         aim_mode,
+        tab_button,
+        preset,
     ) in interactions.iter()
     {
         let pressed = !consumed_mouse
@@ -2196,9 +2355,22 @@ fn menu(
             requested_select = Some(Target::Aim);
             action = Action::ToggleAimMode;
         }
+        if let Some(TabButton(tab)) = tab_button.filter(|_| pressed) {
+            requested_tab = Some(*tab);
+        }
+        if let Some(PresetButton(preset)) = preset.filter(|_| pressed) {
+            requested_preset = Some(*preset);
+        }
     }
 
     s.capturing = next_capture;
+    if let Some(tab) = requested_tab {
+        s.tab = tab;
+        s.capturing = None;
+    }
+    if let Some(preset) = requested_preset {
+        s.draft_graphics = preset;
+    }
     if let Some(cat) = requested_category {
         if cat != s.category {
             s.category = cat;
@@ -2225,6 +2397,9 @@ fn menu(
 
     // Apply pending action after loop (only one per frame wins, latest).
     static_dispatch(&mut s, action);
+    if *detail != s.graphics {
+        *detail = s.graphics;
+    }
 
     // Clear transient status after a few seconds.
     if !s.status.is_empty() && s.elapsed - s.status_at > 4.0 {
@@ -2328,7 +2503,7 @@ fn menu(
                 && (*i == Interaction::Hovered || *i == Interaction::Pressed)
         })
     };
-    for (mut bg, slot, row, tab, apply) in bgs.iter_mut() {
+    for (mut bg, slot, row, tab, apply, tab_button, preset) in bgs.iter_mut() {
         if let Some(SlotButton { target, slot: sl }) = slot {
             // The outer border (parent) is this entity; colour it to indicate
             // capture or hover.
@@ -2362,6 +2537,20 @@ fn menu(
                 pal::PANEL_DEEP
             });
         }
+        if let Some(TabButton(tab)) = tab_button {
+            *bg = BackgroundColor(if *tab == s.tab {
+                pal::ROW_SELECTED
+            } else {
+                pal::PANEL_DEEP
+            });
+        }
+        if let Some(PresetButton(preset)) = preset {
+            *bg = BackgroundColor(if *preset == s.draft_graphics {
+                pal::ROW_SELECTED
+            } else {
+                pal::ROW
+            });
+        }
         if apply.is_some() {
             *bg = BackgroundColor(if draft_changed {
                 pal::AMBER
@@ -2374,7 +2563,7 @@ fn menu(
     // Node-driven mutations (slider fill width, peek diagram visibility).
     let fill_frac = (s.draft_sensitivity.clamp(0.1, 4.0) / 4.0) * 100.0;
     let peek_visible = matches!(selected_action.name(), "Peek left" | "Peek right");
-    for (mut node, _root, _group, _banner, fill, peek, volume_fill) in nodes.iter_mut() {
+    for (mut node, _root, _group, _banner, fill, peek, volume_fill, _) in nodes.iter_mut() {
         if fill.is_some() {
             node.width = percent(fill_frac);
         }
@@ -2457,6 +2646,7 @@ impl Settings {
             volume: 1.0,
             bindings: Default::default(),
             aim: AimBinding::default(),
+            graphics: Detail::default(),
         };
         let bindings = bindings_from_saved(&saved);
         Self {
@@ -2471,6 +2661,9 @@ impl Settings {
             bindings,
             aim: saved.aim.validated(),
             draft_aim: saved.aim.validated(),
+            graphics: saved.graphics,
+            draft_graphics: saved.graphics,
+            tab: Tab::Controls,
             category: Category::Movement,
             selected: Target::Key(0),
             capturing: None,
@@ -2490,6 +2683,107 @@ mod tests {
     }
 
     #[test]
+    fn graphics_settings_default_and_preserve_existing_controls_and_audio() {
+        let text = "sensitivity = 1.25\nvolume = 0.4\ninvert_mouse = true\n[keys]\nmove_forward = I\naim_down_sights = J\n";
+        let old = from_text(text);
+        assert_eq!(old.graphics, Detail::High);
+        for (value, expected) in [
+            ("high", Detail::High),
+            ("Native", Detail::Native),
+            ("PERFORMANCE", Detail::Performance),
+            ("bad", Detail::High),
+        ] {
+            let saved = from_text(&format!("graphics = {value}\n{text}"));
+            assert_eq!(saved.graphics, expected);
+            assert_eq!(saved.sensitivity, old.sensitivity);
+            assert_eq!(saved.volume, old.volume);
+            assert_eq!(saved.invert, old.invert);
+            assert_eq!(bindings_from_saved(&saved), bindings_from_saved(&old));
+            assert_eq!(saved.aim, old.aim);
+            assert_eq!(from_text(&to_text(&saved)).graphics, expected);
+            assert_eq!(
+                serde_json::from_str::<SavedConfig>(&serde_json::to_string(&saved).unwrap())
+                    .unwrap()
+                    .graphics,
+                expected
+            );
+        }
+        let invalid: SavedConfig =
+            serde_json::from_str(r#"{"graphics":"bogus","volume":0.4,"sensitivity":2.0}"#).unwrap();
+        assert_eq!(invalid.graphics, Detail::High);
+        assert_eq!(invalid.volume, 0.4);
+        assert_eq!(invalid.sensitivity, 2.0);
+    }
+
+    #[test]
+    fn graphics_tab_selects_a_draft_and_cancel_and_defaults_restore_it() {
+        let mut settings = Settings::fresh();
+        settings.open = true;
+        let mut app = App::new();
+        app.insert_resource(settings)
+            .insert_resource(Detail::High)
+            .insert_resource(Time::<Real>::default())
+            .insert_resource(ButtonInput::<KeyCode>::default())
+            .insert_resource(ButtonInput::<MouseButton>::default())
+            .add_systems(Startup, setup)
+            .add_systems(Update, menu);
+        app.update();
+        let tab = app
+            .world_mut()
+            .query::<(Entity, &TabButton)>()
+            .iter(app.world())
+            .find(|(_, button)| button.0 == Tab::Graphics)
+            .unwrap()
+            .0;
+        let preset = app
+            .world_mut()
+            .query::<(Entity, &PresetButton)>()
+            .iter(app.world())
+            .find(|(_, button)| button.0 == Detail::Performance)
+            .unwrap()
+            .0;
+        let click = |app: &mut App, entity: Entity| {
+            let world = app.world_mut();
+            world.entity_mut(entity).insert(Interaction::Pressed);
+            world
+                .resource_mut::<ButtonInput<MouseButton>>()
+                .press(MouseButton::Left);
+            app.update();
+            let world = app.world_mut();
+            world.entity_mut(entity).insert(Interaction::None);
+            let mut mouse = world.resource_mut::<ButtonInput<MouseButton>>();
+            mouse.release(MouseButton::Left);
+            mouse.clear();
+        };
+        click(&mut app, tab);
+        assert_eq!(app.world().resource::<Settings>().tab, Tab::Graphics);
+        click(&mut app, preset);
+        assert_eq!(
+            app.world().resource::<Settings>().draft_graphics,
+            Detail::Performance
+        );
+        assert_eq!(
+            *app.world().resource::<Detail>(),
+            Detail::High,
+            "draft is not applied"
+        );
+        let mut s = app.world_mut().resource_mut::<Settings>();
+        assert!(s.draft_changed());
+        s.cancel();
+        assert_eq!(s.draft_graphics, Detail::High);
+        s.draft_graphics = Detail::Performance;
+        s.restore_defaults();
+        assert_eq!(s.draft_graphics, Detail::High);
+        let mut detail = Detail::Performance;
+        detail.cycle();
+        assert_eq!(detail, Detail::High);
+        detail.cycle();
+        assert_eq!(detail, Detail::Native);
+        detail.cycle();
+        assert_eq!(detail, Detail::Performance);
+    }
+
+    #[test]
     fn aim_settings_round_trip_and_default_right_mouse_hold() {
         let old = serde_json::from_str::<SavedConfig>(r#"{"sensitivity":1.25}"#).unwrap();
         assert_eq!(old.aim, AimBinding::default());
@@ -2506,7 +2800,14 @@ mod tests {
             .unwrap();
         static_dispatch(&mut settings, Action::ToggleAimMode);
         assert!(settings.draft_changed());
-        let saved = saved_from(1., false, 1., &settings.draft_bindings, settings.draft_aim);
+        let saved = saved_from(
+            1.,
+            false,
+            1.,
+            &settings.draft_bindings,
+            settings.draft_aim,
+            settings.draft_graphics,
+        );
         let text = to_text(&saved);
         assert!(text.contains("aim_down_sights = J, MouseRight"));
         assert!(text.contains("aim_down_sights_mode = Toggle"));
@@ -2597,6 +2898,7 @@ mod tests {
         settings.category = Category::Weapons;
         let mut app = App::new();
         app.insert_resource(settings)
+            .insert_resource(Detail::High)
             .insert_resource(Time::<Real>::default())
             .insert_resource(ButtonInput::<KeyCode>::default())
             .insert_resource(ButtonInput::<MouseButton>::default())
@@ -2667,7 +2969,14 @@ mod tests {
         let fwd = s.index_of(KeyCode::KeyW).unwrap();
         s.assign(fwd, Slot::Primary, KeyCode::ArrowUp).unwrap();
         s.assign(fwd, Slot::Alt, KeyCode::Digit8).unwrap();
-        let saved = saved_from(1.25, true, 0.5, &s.draft_bindings, s.draft_aim);
+        let saved = saved_from(
+            1.25,
+            true,
+            0.5,
+            &s.draft_bindings,
+            s.draft_aim,
+            s.draft_graphics,
+        );
         let text = to_text(&saved);
         assert!(text.contains("\nmove_forward = ArrowUp, 8\n"), "{text}");
         assert!(text.contains("\nmove_backward = S\n"), "{text}");
@@ -2842,7 +3151,14 @@ mod tests {
         let mut bindings = default_bindings();
         bindings[0].primary = KeyCode::ArrowUp;
         bindings[1].primary = KeyCode::ArrowDown;
-        let saved = saved_from(1.75, true, 0.4, &bindings, AimBinding::default());
+        let saved = saved_from(
+            1.75,
+            true,
+            0.4,
+            &bindings,
+            AimBinding::default(),
+            Detail::High,
+        );
         let restored = bindings_from_saved(&saved);
         assert_eq!(restored[0].primary, KeyCode::ArrowUp);
         assert_eq!(restored[1].primary, KeyCode::ArrowDown);

@@ -169,7 +169,8 @@ pub fn concealment(controls: Res<Controls>, mut query: Query<(&Concealment, &mut
 #[derive(Resource)]
 pub(super) struct WorldImage(Handle<Image>);
 
-#[derive(Resource, Default, Clone, Copy)]
+#[derive(Resource, Default, Clone, Copy, PartialEq, Eq, Debug, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
 pub(super) enum Detail {
     #[default]
     High,
@@ -177,6 +178,14 @@ pub(super) enum Detail {
     Performance,
 }
 impl Detail {
+    pub const ALL: [Self; 3] = [Self::High, Self::Native, Self::Performance];
+
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|preset| name.eq_ignore_ascii_case(preset.label()))
+    }
+
     pub fn cycle(&mut self) {
         *self = match self {
             Self::High => Self::Native,
@@ -184,7 +193,7 @@ impl Detail {
             Self::Performance => Self::High,
         };
     }
-    fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Self::High => "High",
             Self::Native => "Native",
@@ -277,6 +286,7 @@ fn hit_direction_tracks_view_rotation() {
 
 pub fn setup(
     window: Single<&Window>,
+    detail: Res<Detail>,
     mut images: ResMut<Assets<Image>>,
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -336,11 +346,7 @@ pub fn setup(
             ));
         }
     }
-    let target = images.add(world_texture(world_size(
-        window.physical_size(),
-        Detail::default(),
-    )));
-    commands.insert_resource(Detail::default());
+    let target = images.add(world_texture(world_size(window.physical_size(), *detail)));
     commands.insert_resource(WorldImage(target.clone()));
     commands.spawn((Camera2d, IsDefaultUiCamera, Msaa::Off));
     commands.spawn((

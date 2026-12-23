@@ -505,9 +505,13 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
     app.insert_resource(browser::Browser::new(lobby, latency))
         .add_systems(Startup, (chat_label, browser::setup, console::setup))
         .add_systems(Update, (chat_display, kill_feed::update, console::update));
-    app.insert_resource(ClearColor(scene::color(0xc3ced0)))
+    let prefs = settings::Settings::default();
+    let detail = prefs.graphics();
+    app.insert_resource(prefs)
+        .insert_resource(detail)
+        .insert_resource(ClearColor(scene::color(0xc3ced0)))
         .insert_resource(bevy::light::DirectionalLightShadowMap {
-            size: scene::SHADOW_MAP_SIZE,
+            size: scene::shadow_map_size(detail),
         })
         .insert_resource(GlobalAmbientLight {
             brightness: 5300.,
@@ -531,7 +535,6 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
         .init_resource::<frag::Grenades>()
         .init_resource::<server_controls::ServerControls>()
         .init_resource::<level_editor::LevelEditor>()
-        .init_resource::<settings::Settings>()
         .add_plugins(
             DefaultPlugins
                 .set(AssetPlugin {
@@ -782,7 +785,7 @@ fn input(
         && window.focused
         && keys.just_pressed(F3)
     {
-        detail.cycle();
+        *detail = prefs.cycle_graphics();
     }
     if !browser.open
         && c.draft.is_none()
