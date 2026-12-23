@@ -748,6 +748,7 @@ impl Range {
         });
         Shot {
             strike: None,
+            tracer: false,
             eye,
             end: muzzle + direction * 250.,
             aim,
@@ -801,6 +802,8 @@ impl Range {
 }
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct Shot {
+    /// Whether this round carries a visible tracer.
+    pub tracer: bool,
     pub strike: Option<Strike>,
     pub eye: Vec3,
     pub aim: Vec3,
@@ -828,6 +831,8 @@ pub struct Player {
     pub kick: f32,
     pub velocity: f32,
     pub ammo: u8,
+    /// Position in the three-round tracer cadence.
+    pub tracer_phase: u8,
     pub cooldown: f32,
     pub reload: f32,
     pub recoil: f32,
@@ -885,6 +890,7 @@ impl Default for Player {
             kick: 0.,
             velocity: 0.,
             ammo: MAGAZINE_CAPACITY,
+            tracer_phase: 0,
             cooldown: 0.,
             reload: 0.,
             recoil: 0.,
@@ -1616,7 +1622,9 @@ impl Player {
         if specs.bolt_action && !self.scoped() {
             rot *= hip_spread(self.sway_time, self.ammo);
         }
-        let shot = map.shoot(self.eye(), rot, self.barrel());
+        let mut shot = map.shoot(self.eye(), rot, self.barrel());
+        self.tracer_phase = (self.tracer_phase + 1) % 3;
+        shot.tracer = self.tracer_phase == 0;
         self.last = Some(shot);
         if specs.bolt_action {
             self.ads = 0.;
@@ -2355,6 +2363,21 @@ mod tests {
         assert_eq!(p.ammo, 0);
         assert!(p.tick(&map, true, false, dt).is_none());
     }
+    #[test]
+    fn every_third_rifle_round_is_a_tracer_even_after_a_pause() {
+        let map = Range::layout();
+        let mut player = Player::default();
+        let dt = 1. / 64.;
+        let mut tracers = vec![];
+        for tick in 0..96 {
+            let fire = tick == 0 || tick == 16 || (32..=50).contains(&tick);
+            if let Some(shot) = player.tick(&map, fire, false, dt) {
+                tracers.push(shot.tracer);
+            }
+        }
+        assert_eq!(tracers, [false, false, true, false, false, true]);
+    }
+
     #[test]
     fn burst_climbs_and_only_transient_recoil_recovers() {
         let map = Range::layout();

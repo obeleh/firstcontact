@@ -544,6 +544,7 @@ mod tests {
     fn misses_and_cover_hits_leave_no_wound_marks_and_bursts_do_not_stack_flinch_or_audio() {
         let mut queue = WoundQueue::default();
         let miss = Shot {
+            tracer: false,
             strike: None,
             eye: Vec3::ZERO,
             aim: Vec3::NEG_Z * 10.,
@@ -558,6 +559,7 @@ mod tests {
 
         // First confirmed burst round triggers mark, subtle flinch, and soft audio.
         let hit = Shot {
+            tracer: false,
             strike: Some(Strike {
                 region: Region::Chest,
                 damage: 85,

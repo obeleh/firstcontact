@@ -3853,6 +3853,7 @@ mod tests {
             shooter: 1,
             seq: 0,
             shot: Shot {
+                tracer: false,
                 strike: Some(injury::Strike {
                     region: injury::Region::Head,
                     damage: 100,
@@ -4952,15 +4953,15 @@ mod tests {
 
     #[test]
     fn welcome_wire_carries_protocol_tag_and_revision() {
-        // Guards the FC19 handshake: the first bytes must identify the
+        // Guards the FC20 handshake: the first bytes must identify the
         // protocol, and the Welcome payload must round-trip the slot and
         // the 32-byte map revision so the client can validate before gameplay.
         let revision = [0xABu8; 32];
         let encoded =
             transport::encode(&transport::Reply::Welcome(Level::Embassy, 3, revision)).unwrap();
         assert!(
-            encoded.starts_with(b"FC19"),
-            "expected FC19 tag, got {:?}",
+            encoded.starts_with(b"FC20"),
+            "expected FC20 tag, got {:?}",
             &encoded[..4.min(encoded.len())]
         );
         match transport::decode::<transport::Reply>(&encoded).unwrap() {
@@ -5566,6 +5567,62 @@ mod tests {
         let start = seen.iter().position(|&r| r > 0.).unwrap();
         let end = start + reloading.len();
         assert!(seen[end..].iter().all(|&r| r == 0.), "{seen:?}");
+    }
+
+    #[cfg(feature = "client")]
+    #[test]
+    fn shooter_and_observer_receive_the_same_tracer_rounds_and_landings() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            let _ = serve(listener, Level::Range, &[], GameMode::Deathmatch);
+        });
+        let mut shooter = Client::with_latency(&addr, 0).unwrap();
+        let (mut map_a, mut a) = shooter.world();
+        let mut observer = Client::with_latency(&addr, 0).unwrap();
+        let (mut map_b, mut b) = observer.world();
+        let mut received_a = vec![];
+        let mut received_b = vec![];
+        for tick in 0..192 {
+            let input = Input {
+                fire: tick == 32 || tick == 48 || (64..=82).contains(&tick),
+                yaw: a.yaw,
+                pitch: 0.2,
+                ..default()
+            };
+            let events = shooter.update(input, &mut a, &mut map_a).unwrap();
+            received_a.extend(events.into_iter().filter(|e| e.shooter == shooter.id));
+            let events = observer.update(default(), &mut b, &mut map_b).unwrap();
+            received_b.extend(events.into_iter().filter(|e| e.shooter == shooter.id));
+            if received_a.iter().filter(|e| e.landed).count() == 6
+                && received_b.iter().filter(|e| e.landed).count() == 6
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_secs_f32(DT));
+        }
+        let launches = |events: &[Event]| {
+            events
+                .iter()
+                .filter(|e| !e.landed)
+                .map(|e| (e.seq, e.shot.tracer))
+                .collect::<Vec<_>>()
+        };
+        let fired = launches(&received_a);
+        assert_eq!(
+            fired.iter().map(|(_, tracer)| *tracer).collect::<Vec<_>>(),
+            [false, false, true, false, false, true]
+        );
+        assert_eq!(launches(&received_b), fired);
+        for events in [&received_a, &received_b] {
+            let landings = events
+                .iter()
+                .filter(|e| e.landed)
+                .map(|e| (e.seq, e.shot.tracer))
+                .collect::<Vec<_>>();
+            assert_eq!(landings.len(), 6);
+            assert!(fired.iter().all(|launch| landings.contains(launch)));
+        }
     }
 
     #[cfg(feature = "client")]

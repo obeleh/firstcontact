@@ -81,6 +81,35 @@ impl Stance {
         }
     }
 }
+/// A short-lived streak between the confirmed muzzle and impact. The slight
+/// arc follows the bullet's gravity drop, and ends exactly at the server hit.
+const TRACER_LIFE: f32 = 0.10;
+
+struct Tracer {
+    start: Vec3,
+    end: Vec3,
+    created: f32,
+}
+
+impl Tracer {
+    fn from_shot(shot: Shot, now: f32) -> Option<Self> {
+        (shot.tracer && shot.muzzle.distance_squared(shot.end) > 0.01).then_some(Self {
+            start: shot.muzzle,
+            end: shot.end,
+            created: now,
+        })
+    }
+
+    fn point(&self, t: f32) -> Vec3 {
+        let drop = injury::bullet_drop(self.start.distance(self.end));
+        self.start.lerp(self.end, t) + Vec3::Y * drop * t * (1. - t)
+    }
+
+    fn alpha(&self, now: f32) -> f32 {
+        (1. - (now - self.created) / TRACER_LIFE).clamp(0., 1.)
+    }
+}
+
 #[derive(Resource, Default)]
 struct Controls {
     feedback: bool,
@@ -129,6 +158,7 @@ struct Controls {
     /// correction can replay a transition; the gap keeps each cue single.
     hop_cues: (f32, f32),
     marks: std::collections::VecDeque<Impact>,
+    tracers: Vec<Tracer>,
 }
 #[derive(Resource)]
 struct RangeAudio(std::collections::HashMap<&'static str, Handle<AudioSource>>);
@@ -1478,6 +1508,7 @@ fn simulate(
             volume,
         });
     }
+    c.tracers.retain(|tracer| tracer.alpha(now) > 0.);
     for (shot, plate_x, local, incoming, landed) in shots {
         if !landed {
             if !local {
@@ -1486,6 +1517,9 @@ fn simulate(
                 c.sounds.push(report);
             }
             continue;
+        }
+        if let Some(tracer) = Tracer::from_shot(shot, now) {
+            c.tracers.push(tracer);
         }
         if local && shot.strike.is_some() {
             c.hits += 1;
@@ -1810,6 +1844,11 @@ fn display(
             }
         }
     }
+    for tracer in &c.tracers {
+        let tint = scene::color(0xffbf43).with_alpha(0.8 * tracer.alpha(c.elapsed));
+        let points = (0..=4).map(|i| tracer.point(i as f32 / 4.));
+        gizmos.linestrip(points, tint);
+    }
     for mark in &c.marks {
         let h = mark.hit;
         let point = mark.position(&map);
@@ -2000,6 +2039,7 @@ mod tests {
         assert!(body_hit_volume(80.0).is_none(), "80m must be silent");
 
         let far_strike = Shot {
+            tracer: false,
             eye: Vec3::ZERO,
             aim: Vec3::NEG_Z,
             muzzle: Vec3::ZERO,
@@ -2017,10 +2057,27 @@ mod tests {
     }
 
     #[test]
+    fn tracer_uses_confirmed_endpoints_and_expires() {
+        let mut shot = Range::layout().shoot(vec3(0., 1.6, 0.), Quat::IDENTITY, sim::MUZZLE);
+        assert!(Tracer::from_shot(shot, 0.).is_none());
+        shot.tracer = true;
+        shot.end = vec3(0., 1.4, -100.);
+        let tracer = Tracer::from_shot(shot, 0.).unwrap();
+        assert_eq!(tracer.point(0.), shot.muzzle);
+        assert_eq!(tracer.point(1.), shot.end);
+        assert!(tracer.point(0.5).y > shot.muzzle.lerp(shot.end, 0.5).y);
+        assert_eq!(tracer.alpha(0.), 1.);
+        assert_eq!(tracer.alpha(TRACER_LIFE), 0.);
+        shot.end = shot.muzzle;
+        assert!(Tracer::from_shot(shot, 0.).is_none());
+    }
+
+    #[test]
     fn near_miss_bullet_triggers_zing_only_for_close_incoming_misses() {
         let listener = vec3(0., 1.6, 0.);
         // Shot passing 0.8 m past the listener's head from 20 m away triggers a zing.
         let close_miss = Shot {
+            tracer: false,
             eye: vec3(0.8, 1.6, -20.),
             aim: Vec3::Z,
             muzzle: vec3(0.8, 1.6, -20.),
