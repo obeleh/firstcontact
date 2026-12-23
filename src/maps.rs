@@ -879,8 +879,8 @@ impl MapFile {
                 )));
             }
         }
-        if let Some(env) = &self.environment {
-            if env.fog_color.is_some_and(|c| c > 0xffffff)
+        if let Some(env) = &self.environment
+            && (env.fog_color.is_some_and(|c| c > 0xffffff)
                 || env.fog_start.is_some_and(|v| !bounded(v, 0., 2000.))
                 || env.fog_end.is_some_and(|v| !bounded(v, 1., 4000.))
                 || env
@@ -891,10 +891,9 @@ impl MapFile {
                     .is_some_and(|v| !bounded(v, 0., 100_000.))
                 || env.sun_direction.is_some_and(|d| {
                     !d.iter().all(|v| v.is_finite()) || Vec3::from_array(d).length_squared() < 1e-4
-                })
-            {
-                return Err(invalid("invalid map environment parameters"));
-            }
+                }))
+        {
+            return Err(invalid("invalid map environment parameters"));
         }
         if let Some(cm) = &self.collision_mesh {
             if cm.vertices.len() > 100_000 || cm.indices.len() > 150_000 {
