@@ -498,7 +498,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
                 kit::local_shadow,
                 kit::shadow_layers,
                 kit::remotes,
-                wounds::attach_marks.after(kit::remotes),
+                (wounds::attach_marks.after(kit::remotes), wounds::soak),
                 muzzle_flash::update.after(kit::remotes),
                 (
                     night_vision::update.after(muzzle_flash::update),

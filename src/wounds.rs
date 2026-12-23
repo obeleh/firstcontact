@@ -13,12 +13,28 @@ pub const MAX_WOUNDS_PER_ACTOR: usize = 16;
 pub const FLINCH_DURATION: f32 = 0.16;
 pub const FLINCH_COOLDOWN: f32 = 0.14;
 pub const BODY_IMPACT_COOLDOWN: f32 = 0.11;
+/// Seconds a blood stain takes to soak out to its full size.
+pub const SOAK_SECONDS: f32 = 4.;
+/// Side of the soak decal quad, in metres, before scaling by damage.
+const SOAK_QUAD: f32 = 0.2;
 
 #[derive(Resource, Clone)]
 pub struct WoundAssets {
     pub quad: Handle<Mesh>,
     pub fabric_materials: Vec<Handle<StandardMaterial>>,
     pub skin_materials: Vec<Handle<StandardMaterial>>,
+    pub soak_quad: Handle<Mesh>,
+    pub soak_materials: Vec<Handle<StandardMaterial>>,
+}
+
+/// Blood spreading through the uniform around a fabric wound.
+#[derive(Component)]
+pub struct Soak {
+    pub age: f32,
+    /// Scale the stain grows to, set by the wound's damage.
+    pub full: f32,
+    /// The stain's shape, kept while it grows.
+    pub shape: Vec2,
 }
 
 #[derive(Component)]
@@ -38,6 +54,8 @@ pub struct PendingWound {
     pub region: Region,
     pub world_point: Vec3,
     pub shot_dir: Vec3,
+    /// Health the wound took; a killing wound counts its full region damage.
+    pub damage: u8,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -82,6 +100,11 @@ impl WoundQueue {
             region: strike.region,
             world_point: shot.end,
             shot_dir,
+            damage: if strike.remaining == 0 {
+                strike.damage.max(strike.region.damage())
+            } else {
+                strike.damage
+            },
         });
         if let Some(id) = victim
             && strike.remaining > 0
@@ -209,6 +232,65 @@ pub fn build_wound_decal_pixels(size: u32, seed: u32, exposed_skin: bool) -> Vec
     data
 }
 
+fn fibre_noise(i: u32, seed: u32) -> f32 {
+    let mut h = i
+        .wrapping_mul(2_654_435_761)
+        .wrapping_add(seed.wrapping_mul(40_503));
+    h = (h ^ (h >> 15)).wrapping_mul(2_246_822_519);
+    ((h ^ (h >> 13)) & 0xffff) as f32 / 65_535.
+}
+
+/// Procedural RGBA8 decal of blood soaked into woven cloth. The stain wicks
+/// unevenly along warp and weft threads, so its edge is ragged along the
+/// weave. The centre stays wet and dark, the body a deep maroon, and the
+/// rim dries into a darker tide line.
+pub fn build_soak_pixels(size: u32, seed: u32) -> Vec<u8> {
+    let mut data = vec![0u8; (size * size * 4) as usize];
+    let half = size as f32 * 0.5;
+    let phase = |k: f32| (seed as f32 * k + 0.9).sin() * std::f32::consts::PI;
+    let (s1, s2, s3) = (phase(1.31), phase(2.77), phase(3.93));
+    for py in 0..size {
+        for px in 0..size {
+            let nx = (px as f32 + 0.5 - half) / half;
+            let ny = (py as f32 + 0.5 - half) / half;
+            let ang = ny.atan2(nx);
+            let lobes = 1.0
+                + 0.16 * (ang * 2.0 + s1).sin()
+                + 0.10 * (ang * 3.0 + s2).cos()
+                + 0.06 * (ang * 7.0 + s3).sin();
+            // Threads along each row and column draw blood further or less far.
+            let wick = 0.09 * (fibre_noise(py, seed) + fibre_noise(px + 977, seed) - 1.0);
+            let reach = nx.hypot(ny) / (0.86 * lobes.max(0.5)) + wick;
+            let body = (1.0 - reach).clamp(0.0, 1.0);
+            let tide = (-((reach - 0.9) / 0.07).powi(2)).exp();
+            let alpha = (body.powf(0.35) * 0.86 + tide * 0.12).clamp(0.0, 0.9)
+                * (1.0 - ((reach - 0.97) / 0.06).clamp(0.0, 1.0));
+            let wet = (1.0 - reach / 0.35).clamp(0.0, 1.0);
+            let col = Vec3::new(0.34, 0.045, 0.04)
+                .lerp(Vec3::new(0.17, 0.018, 0.018), wet)
+                .lerp(Vec3::new(0.15, 0.03, 0.025), tide * 0.8);
+            let idx = ((py * size + px) * 4) as usize;
+            for (k, c) in [col.x, col.y, col.z, alpha].into_iter().enumerate() {
+                data[idx + k] = (c.clamp(0.0, 1.0) * 255.0).round() as u8;
+            }
+        }
+    }
+    data
+}
+
+/// Full scale of the soak for a wound of `damage` health: a light arm wound
+/// stains a palm-sized patch, a chest wound most of a hand span.
+pub fn soak_full_scale(damage: u8) -> f32 {
+    0.45 + 0.6 * (f32::from(damage) / 85.).min(1.25)
+}
+
+/// Share of its full size a soak reaches `age` seconds after the hit. Blood
+/// spreads fast at first, then slows as the cloth saturates.
+pub fn soak_progress(age: f32) -> f32 {
+    let t = (age / SOAK_SECONDS).clamp(0., 1.);
+    0.25 + 0.75 * (1. - (1. - t).powi(3))
+}
+
 pub fn init_assets(
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
@@ -240,10 +322,40 @@ pub fn init_assets(
             ..default()
         })
     };
+    let fabric_materials = (0..3).map(|i| make_mat(i + 1, false)).collect();
+    let skin_materials = (0..2).map(|i| make_mat(i + 11, true)).collect();
+    let soak_materials = (0..4)
+        .map(|seed| {
+            let tex = images.add(Image::new(
+                Extent3d {
+                    width: 96,
+                    height: 96,
+                    depth_or_array_layers: 1,
+                },
+                TextureDimension::D2,
+                build_soak_pixels(96, seed + 21),
+                TextureFormat::Rgba8UnormSrgb,
+                default(),
+            ));
+            materials.add(StandardMaterial {
+                base_color: Color::WHITE,
+                base_color_texture: Some(tex),
+                alpha_mode: AlphaMode::Blend,
+                perceptual_roughness: 0.97,
+                metallic: 0.,
+                cull_mode: None,
+                // Below the tear decal, which draws over the stain.
+                depth_bias: 1.0,
+                ..default()
+            })
+        })
+        .collect();
     WoundAssets {
         quad,
-        fabric_materials: (0..3).map(|i| make_mat(i + 1, false)).collect(),
-        skin_materials: (0..2).map(|i| make_mat(i + 11, true)).collect(),
+        fabric_materials,
+        skin_materials,
+        soak_quad: meshes.add(Rectangle::new(SOAK_QUAD, SOAK_QUAD)),
+        soak_materials,
     }
 }
 
@@ -301,7 +413,7 @@ pub fn attach_marks(
     remotes: Query<(&kit::Remote, &Children)>,
     dummies: Query<(&kit::Dummy, &GlobalTransform, &Children)>,
     joints: Query<(&kit::Joint, &GlobalTransform)>,
-    existing_marks: Query<(Entity, &WoundMark)>,
+    existing_marks: Query<(Entity, &WoundMark), Without<Soak>>,
 ) {
     queue.step_flinches(time.delta_secs());
     if queue.pending.is_empty() {
@@ -374,6 +486,43 @@ pub fn attach_marks(
             ))
             .id();
         commands.entity(joint_entity).add_child(mark);
+        if hit.region == Region::Head {
+            continue;
+        }
+        // The stain lies just under the tear and spreads from the entry.
+        let mut stain = transform;
+        stain.translation -= local_out * 0.001;
+        let shape = stain.scale.truncate();
+        let full = soak_full_scale(hit.damage);
+        stain.scale = (shape * full * soak_progress(0.)).extend(1.);
+        let soak = commands
+            .spawn((
+                WoundMark { owner },
+                Soak {
+                    age: 0.,
+                    full,
+                    shape,
+                },
+                Mesh3d(assets.soak_quad.clone()),
+                MeshMaterial3d(
+                    assets.soak_materials[variation % assets.soak_materials.len()].clone(),
+                ),
+                stain,
+                bevy::light::NotShadowCaster,
+            ))
+            .id();
+        commands.entity(joint_entity).add_child(soak);
+    }
+}
+
+/// Spreads each fresh blood stain out to its full size.
+pub fn soak(time: Res<Time>, mut stains: Query<(&mut Soak, &mut Transform)>) {
+    for (mut soak, mut transform) in &mut stains {
+        if soak.age >= SOAK_SECONDS {
+            continue;
+        }
+        soak.age += time.delta_secs();
+        transform.scale = (soak.shape * soak.full * soak_progress(soak.age)).extend(1.);
     }
 }
 
@@ -443,6 +592,57 @@ mod tests {
         assert!(!joint_matches_region(&kit::Joint::Chest, Region::Shin));
     }
 
+    #[test]
+    fn soaked_cloth_is_dark_and_wet_at_the_centre_with_a_ragged_tide_line() {
+        let size = 96;
+        let soak = build_soak_pixels(size, 3);
+        let px = |x: u32, y: u32| {
+            let i = ((y * size + x) * 4) as usize;
+            [soak[i], soak[i + 1], soak[i + 2], soak[i + 3]]
+        };
+        let c = size / 2;
+        assert_eq!(px(0, 0)[3], 0, "clean cloth at the corners");
+        assert!(px(c, c)[3] > 200, "soaked through at the centre");
+        assert!(
+            px(c, c)[0] < px(c + 18, c)[0],
+            "wet centre darker than the body"
+        );
+        // Walk out along a ray: the edge is where alpha fades out.
+        let edge = |dir: Vec2| {
+            (0..c)
+                .find(|&r| {
+                    let p = Vec2::splat(c as f32) + dir * r as f32;
+                    px(p.x as u32, p.y as u32)[3] < 40
+                })
+                .unwrap_or(c)
+        };
+        let edges: Vec<u32> = (0..32)
+            .map(|k| edge(Vec2::from_angle(k as f32 / 32. * std::f32::consts::TAU)))
+            .collect();
+        let (lo, hi) = (*edges.iter().min().unwrap(), *edges.iter().max().unwrap());
+        assert!(hi - lo >= 6, "the stain is not a circle: {edges:?}");
+        // Just inside the edge, the dried tide line is darker than the body.
+        let rim = edge(Vec2::X) - 3;
+        assert!(
+            px(c + rim, c)[0] < px(c + rim - 12, c)[0],
+            "tide line at {rim}"
+        );
+        let other = build_soak_pixels(size, 4);
+        assert_ne!(soak, other, "each variant has its own shape");
+    }
+    #[test]
+    fn stains_spread_quickly_then_settle_at_a_size_set_by_the_wound() {
+        assert!(soak_progress(0.) < 0.3);
+        assert!(soak_progress(1.) > 0.6, "most of the spread is early");
+        assert_eq!(soak_progress(SOAK_SECONDS), 1.);
+        assert_eq!(soak_progress(SOAK_SECONDS * 3.), 1.);
+        let steps: Vec<f32> = (0..=8).map(|i| soak_progress(i as f32 * 0.5)).collect();
+        assert!(steps.windows(2).all(|w| w[1] >= w[0]), "{steps:?}");
+        let arm = soak_full_scale(Region::Forearm.damage());
+        let chest = soak_full_scale(Region::Chest.damage());
+        assert!(arm < chest && chest * SOAK_QUAD < 0.25, "{arm} {chest}");
+        assert_eq!(soak_full_scale(250), soak_full_scale(110), "capped");
+    }
     #[test]
     fn surface_wound_textures_have_irregular_feathered_edges_and_distinct_fabric_vs_skin_appearance() {
         let fabric = build_wound_decal_pixels(64, 1, false);
