@@ -537,6 +537,10 @@ pub const HIDEOUTS: [(f32, f32); 7] = [
 ];
 
 pub const MUZZLE: Vec3 = Vec3::new(0., -0.075, -0.78);
+/// A shot leaves this far above the visible barrel, so a level shot over a
+/// windowsill just below the sight line clears it. The rifle model and its
+/// flash stay at the visible barrel.
+pub const SHOT_LIFT: f32 = 0.05;
 #[cfg(any(test, feature = "test-support"))]
 pub const BOARDS: [(f32, f32); 4] = [(0., 10.), (-3., 25.), (5., 50.), (-7.5, 100.)];
 pub struct Solid {
@@ -1645,8 +1649,11 @@ impl Player {
         ) * (1. - self.ads)
             + Vec3::Z * self.flash * self.fire_sway()
     }
+    /// Where a shot leaves, from the eye in view space: the visible barrel
+    /// raised by [`SHOT_LIFT`]. Obstruction checks, the trajectory and
+    /// traces all start here.
     pub fn barrel(&self) -> Vec3 {
-        let mut bore = self.weapon_offset() + MUZZLE;
+        let mut bore = self.weapon_offset() + MUZZLE + Vec3::Y * SHOT_LIFT;
         // Compensate for camera roll so even a narrow vertical gap is usable.
         bore.x += bore.y * (-0.125 * self.lean).tan();
         bore
@@ -2897,6 +2904,50 @@ mod tests {
                 let hit = map.shoot(player.eye(), rot, muzzle).hit.unwrap();
                 assert_eq!(hit.name == "moving plate", dx == 0.);
             }
+        }
+    }
+    #[test]
+    fn a_level_shot_clears_a_ledge_just_below_the_sights_but_not_cover() {
+        // A sill from 0.4 m to 1 m in front, its top `drop` below the eye,
+        // and a wall 6 m out.
+        let shoot = |p: &Player, drop: f32, cover: bool| {
+            let eye = p.eye();
+            let mut map = Range::layout();
+            let ahead = |d: f32| eye + Quat::from_rotation_y(p.yaw) * Vec3::NEG_Z * d;
+            let top = eye.y - drop;
+            map.block("sill", ahead(0.7).with_y(top - 0.5), vec3(3., 1., 0.6), 0);
+            if cover {
+                map.block("cover", ahead(6.), vec3(3., 3., 0.3), 0);
+            }
+            map.shoot(eye, p.rot(), p.barrel()).hit.map(|h| h.name)
+        };
+        for lean in [-1., 0., 1.] {
+            let aimed = Player {
+                ads: 1.,
+                lean: lean * 0.3,
+                ..default()
+            };
+            let sights = shoot(&aimed, 0.05, false);
+            assert!(!matches!(sights, Some("sill")), "lean {lean}: {sights:?}");
+            assert_eq!(shoot(&aimed, 0.05, true), Some("cover"), "lean {lean}");
+            assert_eq!(shoot(&aimed, 0.01, false), Some("sill"), "lean {lean}");
+        }
+        // From the hip the rifle sits lower, but the lift still helps.
+        let hip = Player::default();
+        assert!(!matches!(shoot(&hip, 0.12, false), Some("sill")));
+        assert_eq!(shoot(&hip, 0.12, true), Some("cover"));
+        assert_eq!(shoot(&hip, 0.08, false), Some("sill"));
+        // Crouched or prone, the geometry follows the eye.
+        for height in [1.2, 0.5] {
+            let low = Player {
+                ads: 1.,
+                height,
+                ..default()
+            };
+            assert!(
+                !matches!(shoot(&low, 0.05, false), Some("sill")),
+                "{height}"
+            );
         }
     }
     #[test]
