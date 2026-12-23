@@ -110,6 +110,19 @@ fn draw(
                 ),
             );
         }
+        // The server's account of the latest landed shot (#163): the target
+        // as the bullet met them, the path, and the gap between them.
+        if let Some(trace) = link.traces().next_back() {
+            if let Some(target) = trace.target {
+                draw_body(&mut bodies, fc_server::rewind::body(&target));
+            }
+            let s = trace.shot;
+            bodies.line(s.muzzle, s.end, scene::color(0xff4040));
+            if let Some((on_path, on_body)) = trace.closest {
+                bodies.line(on_path, on_body, Color::WHITE);
+                bodies.sphere(Isometry3d::from_translation(on_path), 0.03, Color::WHITE);
+            }
+        }
     }
 }
 

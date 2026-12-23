@@ -55,6 +55,9 @@ pub(super) struct Delta {
 
 /// Snapshots the server keeps as possible baselines, about one second.
 const BASELINES: usize = 64;
+/// Shot traces a client keeps (#163).
+#[cfg(feature = "client")]
+const TRACES: usize = 8;
 
 pub(super) fn fnv(bytes: &[u8]) -> u32 {
     bytes.iter().fold(0x811c_9dc5, |h, &b| {
@@ -93,6 +96,8 @@ pub(super) enum Reply {
     Admin(bool),
     /// Every map slug the server can switch to, bundled and uploaded, and the current one (#204).
     Maps(Vec<String>, String),
+    /// Why one of this admin's shots hit or missed (#163).
+    Trace(Box<super::shot_trace::ShotTrace>),
 }
 
 pub(super) struct Route {
@@ -250,6 +255,8 @@ pub(super) struct Channel {
     pub game: Option<super::Match>,
     /// Recent kills for the feed, oldest first, with when each arrived.
     pub kills: Vec<(Instant, super::Kill)>,
+    /// Traces of this admin's latest shots, oldest first (#163).
+    pub traces: VecDeque<super::shot_trace::ShotTrace>,
     /// Players who are down and when the client learned of it.
     pub downed: Vec<(u64, Instant)>,
     /// Console scrollback: command output, echoed commands and notices.
@@ -381,6 +388,12 @@ impl Channel {
                 (_, false, Reply::Maps(mut slugs, current)) => {
                     slugs.truncate(MAX_MAPS);
                     self.maps = Some((slugs, current));
+                }
+                (_, false, Reply::Trace(trace)) => {
+                    if self.traces.len() == TRACES {
+                        self.traces.pop_front();
+                    }
+                    self.traces.push_back(*trace);
                 }
                 (_, false, Reply::Scores(rows)) => {
                     self.downed = rows

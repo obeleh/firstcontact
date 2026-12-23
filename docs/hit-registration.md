@@ -117,10 +117,37 @@ The tests in `src/hit_audit.rs` assert these properties:
 - The rewind stops at its bound.
 - Disputes stay rare under loss.
 
-`net::tests::a_lagged_shooter_hits_the_running_target_it_sees` runs the same check through the real server over loopback. A shooter on a 120 ms link aims at a strafing player and fires. At least 90% of the shots that hit the target on the shooter's screen must hit on the server too.
+`net::tests::a_lagged_shooter_hits_the_running_target_it_sees` runs the same check through the real server over loopback. A shooter on a 120 ms link aims at a strafing player and fires. At least 90% of the shots that hit the target on the shooter's screen must hit on the server too. A shot that needed more than the 250 ms bound is not counted as a dispute. The test reads each shot's rewind from its server trace, because a loaded test machine can fall that far behind.
+
+## Server shot traces
+
+A server admin can see why the server scored each shot (#163). When an admin's bullet lands, the server explains it in `src/shot_trace.rs` and sends the result to that admin only. It checks the shot against the same rewound poses and damage volumes it hit-tested. The server never sends a trace to another player.
+
+Press F (inspect view) to show the latest trace. The HUD gives:
+
+- the shot's event id and input sequence number
+- the tick the trigger was pulled
+- the tick of the poses the bullet met, and the rewind in milliseconds
+- one verdict:
+  - **hit**: the target's name and the region struck
+  - **spawn protected**: the bullet struck a target that cannot take damage yet
+  - **blocked**: the path runs through a soldier, but a surface stopped the bullet first. The HUD names the surface.
+  - **missed by N m**: how far the path passed from the nearest soldier's damage volumes, up to 2 m
+  - **no one within 2 m**: and the surface the bullet landed on
+
+The view draws:
+
+- the target's damage volumes in the pose the bullet met
+- the bullet path in red
+- a white line between the closest points of the path and the target
+
+Compare the drawn pose with the hitboxes playback shows. When the two disagree, the rewind did not reach the pose on your screen.
+
+The traces are a debug tool. A player is not told when the server disagrees with their screen.
+
+`net::tests::an_admin_receives_a_trace_for_each_landed_shot` checks that every trace an admin receives matches one of that admin's landed shots.
 
 ## Not covered
 
-- Disputed shots are not yet shown to players; that is #163.
 - The damage volumes follow the rig, not the animated model; see #164.
 - Grenades and 40 mm rounds are physics projectiles and are not rewound.

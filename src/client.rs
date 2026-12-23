@@ -2099,7 +2099,7 @@ fn display(
         "\n  Hits {}   HP {}   Taken {}   Frags {}",
         c.hits, p.health.hp, p.health.hits, p.frags
     ));
-    if let Some(link) = link {
+    if let Some(link) = &link {
         hud.0 = hud.0.replace("T reset   ", "");
         if link.retrying() {
             hud.0 = if let Some(slug) = link.map_switching() {
@@ -2178,6 +2178,16 @@ fn display(
                 "\n  Hitboxes: current simulation pose"
             });
             hud.0.push_str("\n  Head yellow | Chest cyan | Abdomen orange | Pelvis purple\n  Upper arm blue | Forearm mint | Thigh pink | Shin green | Collision teal (60m)");
+            if let Some(trace) = link.as_deref().and_then(|l| l.traces().next_back()) {
+                let scores = link.as_deref().map_or(&[][..], |l| l.scores());
+                hud.0.push_str("\n  ");
+                hud.0.push_str(
+                    &trace
+                        .summary(|id| scores.iter().find(|s| s.id == id).map(|s| s.name.as_str())),
+                );
+                hud.0
+                    .push_str("\n  Trace: path red, met pose drawn, gap white");
+            }
         } else {
             hud.0
                 .push_str("\n  Geometry inspection requires server admin.");
