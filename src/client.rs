@@ -40,6 +40,8 @@ mod directional;
 mod impact_prediction;
 #[path = "kit.rs"]
 mod kit;
+#[path = "kit_menu.rs"]
+mod kit_menu;
 use crate::{net, sim};
 #[path = "cache_settings.rs"]
 mod cache_settings;
@@ -775,6 +777,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
         .init_resource::<minimap::Contacts>()
         .init_resource::<frag::Grenades>()
         .init_resource::<server_controls::ServerControls>()
+        .init_resource::<kit_menu::KitMenu>()
         .init_resource::<level_editor::LevelEditor>()
         .add_plugins(
             DefaultPlugins
@@ -810,6 +813,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
                 match_hud::setup,
                 match_lobby::setup,
                 server_controls::setup,
+                kit_menu::setup,
                 frag::setup,
                 level_editor::setup,
                 kit::setup_bands,
@@ -855,6 +859,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
                     match_hud::update,
                     (match_lobby::update, match_lobby::map_combo),
                     server_controls::update,
+                    kit_menu::update,
                     level_editor::update,
                     kit::team_bands,
                     minimap::update,
@@ -995,6 +1000,7 @@ fn chat_display(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn input(
     mut detail: ResMut<scene::Detail>,
     mut prefs: ResMut<settings::Settings>,
@@ -1015,6 +1021,7 @@ fn input(
         Res<match_lobby::MatchLobby>,
         Res<server_controls::ServerControls>,
         Res<level_editor::LevelEditor>,
+        Res<kit_menu::KitMenu>,
     ),
 ) {
     use KeyCode::*;
@@ -1187,6 +1194,8 @@ fn input(
         || overlays.0.open
         || overlays.1.open
         || overlays.2.open
+        || overlays.3.open
+        || overlays.3.just_closed
     {
         cursor.visible = true;
         cursor.grab_mode = CursorGrabMode::None;

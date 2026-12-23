@@ -2916,21 +2916,35 @@ pub fn serve_with_art(
                 }
             } else if text.split_whitespace().next() == Some("/role") {
                 let mut words = text.split_whitespace().skip(1);
-                match (words.next().and_then(UnitRole::parse), words.next()) {
-                    (Some(role), None) => {
-                        if let Some(peer) = peers.iter_mut().find(|p| p.id == sender) {
-                            peer.player.select_role(role);
-                            let specs = role.specs();
-                            Ok(format!(
-                                "switched to {} ({})",
-                                specs.label,
-                                specs.default_rifle.specs().label
-                            ))
-                        } else {
-                            Err("Player not found.".into())
+                let role = words.next().and_then(UnitRole::parse);
+                let rifle = words.next().map(|w| RifleVariant::parse(w).ok_or(w));
+                match (role, rifle, words.next()) {
+                    (Some(role), rifle, None) => {
+                        let rifle = rifle.unwrap_or(Ok(role.specs().default_rifle));
+                        match (peers.iter_mut().find(|p| p.id == sender), rifle) {
+                            (None, _) => Err("Player not found.".into()),
+                            (_, Err(name)) => Err(format!("No rifle called {name}.")),
+                            (Some(peer), Ok(rifle)) => {
+                                let alive = peer.player.health.hp > 0;
+                                peer.player.select_kit(role, rifle).map(|()| {
+                                    format!(
+                                        "switched to {} ({}), {}",
+                                        role.specs().label,
+                                        rifle.specs().label,
+                                        if alive {
+                                            "in hand now"
+                                        } else {
+                                            "from your next life"
+                                        }
+                                    )
+                                })
+                            }
                         }
                     }
-                    _ => Err("Usage: /role rifleman | /role sniper | /role medic | /role grenadier".into()),
+                    _ => Err(
+                        "Usage: /role rifleman | sniper | medic | grenadier [rifle], e.g. /role sniper m82a1"
+                            .into(),
+                    ),
                 }
             } else if matches!(
                 text.split_whitespace().next(),
@@ -7207,6 +7221,81 @@ mod tests {
             scoped,
             "aiming a sniper rifle online looks through the scope"
         );
+    }
+
+    #[cfg(feature = "client")]
+    #[test]
+    fn a_kit_menu_order_reaches_every_client_survives_respawn_and_bad_kits_are_refused() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            let _ = serve(listener, Level::Range, &[], GameMode::Deathmatch);
+        });
+        let mut client = Client::with_latency(&addr, 0).unwrap();
+        let mut watcher = Client::with_latency(&addr, 0).unwrap();
+        let (mut map, mut player) = client.world();
+        let (mut other_map, mut other) = watcher.world();
+        // The order the kit menu sends for the M82A1.
+        let heavy = "/role sniper m82a1".to_string();
+        let (mut seen, mut kits, mut respawned) = (None, vec![], false);
+        // Chat allows one message a second.
+        for tick in 0..520 {
+            match tick {
+                16 => client.say(heavy.clone()),
+                96 => client.say("/role medic m82a1".into()),
+                176 => client.say("/role sniper m16".into()),
+                256 => client.say("/kill".into()),
+                _ => {}
+            }
+            let cmd = Input {
+                respawn: tick > 300,
+                yaw: player.yaw,
+                ..default()
+            };
+            let alive = player.health.hp > 0;
+            client.update(cmd, &mut player, &mut map).unwrap();
+            respawned |= tick > 300 && !alive && player.health.hp > 0;
+            let idle = Input {
+                yaw: other.yaw,
+                ..default()
+            };
+            watcher.update(idle, &mut other, &mut other_map).unwrap();
+            if tick == 90 {
+                seen = watcher
+                    .scores()
+                    .iter()
+                    .find(|s| s.id == client.id)
+                    .map(|s| s.weapon.clone());
+            }
+            if tick % 80 == 79 {
+                kits.push((player.role, player.rifle));
+            }
+            std::thread::sleep(Duration::from_secs_f32(DT));
+        }
+        let sniper = (UnitRole::Sniper, RifleVariant::SniperHeavy);
+        assert_eq!(seen.as_deref(), Some("M82A1"), "the other client sees it");
+        assert_eq!(kits, [sniper; 6], "refused kits change nothing");
+        assert!(respawned, "came back from /kill");
+        assert_eq!(
+            (player.role, player.rifle),
+            sniper,
+            "the kit outlives a death"
+        );
+        let notices: Vec<_> = client
+            .chat_log()
+            .lines(true)
+            .map(|l| l.text.clone())
+            .collect();
+        for expected in [
+            "switched to SNIPER (M82A1), in hand now.",
+            "A medic carries the M4A1, not the M82A1.",
+            "No rifle called m16.",
+        ] {
+            assert!(
+                notices.iter().any(|n| n.ends_with(expected)),
+                "{expected:?} in {notices:?}"
+            );
+        }
     }
 
     #[cfg(feature = "client")]

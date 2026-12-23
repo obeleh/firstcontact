@@ -371,6 +371,13 @@ const ACTIONS: &[ActionSpec] = {
         },
         ActionSpec {
             category: Category::Utility,
+            name: "Kit menu",
+            detail: "Choose a role and a rifle. Arrow keys and Enter apply, Esc cancels.",
+            default_primary: KeyK,
+            default_alt: None,
+        },
+        ActionSpec {
+            category: Category::Utility,
             name: "Reveal soldiers",
             detail: "Hide left-side undergrowth and uncover distance markers.",
             default_primary: KeyH,
