@@ -1024,7 +1024,8 @@ Commands (type them here or in chat with a leading /):
   /status             players with their id, team and ping
   /kill               end your own life
   /team red|blue|auto change sides
-  /login <password>   become a server admin (F5 opens the admin menu)
+  /login <password>   become a server admin until you disconnect (F5 opens the admin menu)
+  /logout             give up admin rights on this connection
 Admins only:
   /map <name>         switch map
   /match start|restart|end
@@ -1116,6 +1117,13 @@ impl AdminPassword {
     }
 
     fn from_env() -> Self {
+        // Test servers keep the default in memory and never touch a saved password.
+        if cfg!(test) {
+            return Self {
+                hash: Self::digest(Self::DEFAULT),
+                file: None,
+            };
+        }
         let file = std::env::var_os("FC_ADMIN_PASSWORD_FILE")
             .map_or_else(|| "admin-password.sha256".into(), std::path::PathBuf::from);
         Self::load(file, std::env::var("FC_ADMIN_PASSWORD").ok())
@@ -2064,6 +2072,14 @@ pub(crate) fn serve_with_art(
                         Err("Wrong admin password.".into())
                     }
                     None => Err("Player not found.".into()),
+                }
+            } else if first == Some("/logout") {
+                match peers.iter_mut().find(|p| p.id == sender) {
+                    Some(p) if p.admin => {
+                        p.admin = false;
+                        Ok("is no longer a server admin".into())
+                    }
+                    _ => Err("You are not an admin.".into()),
                 }
             } else if first == Some("/password") {
                 match text.split_whitespace().nth(1) {
@@ -3078,6 +3094,10 @@ mod prediction {
         }
         pub fn console(&self) -> &std::collections::VecDeque<String> {
             &self.channel.console
+        }
+        /// Lines ever printed to the console; grows by one per line received.
+        pub fn printed(&self) -> u64 {
+            self.channel.printed
         }
         /// Add a line to the console scrollback, such as an echoed command.
         pub fn echo(&mut self, line: &str) {
@@ -4326,6 +4346,66 @@ mod tests {
                 .chat_log()
                 .lines(true)
                 .any(|l| l.text.contains("joined RED")),
+        );
+    }
+
+    #[cfg(feature = "client")]
+    #[test]
+    fn the_admin_grant_lasts_the_connection_through_respawns_and_rounds() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            let _ = serve(listener, Level::Range, &[], GameMode::Team);
+        });
+        let mut client = Client::with_latency(&addr, 0).unwrap();
+        let (mut map, mut player) = client.world();
+        let mut seen = vec![];
+        let mut respawned = false;
+        // Chat allows one message a second.
+        for tick in 0..480 {
+            match tick {
+                16 => client.say("/kill".into()),
+                96 => client.say("/logout".into()),
+                176 => client.say("/login wrong".into()),
+                256 => client.say("/login admin".into()),
+                336 => client.say("/match start".into()),
+                416 => client.say("/match restart".into()),
+                _ => {}
+            }
+            let cmd = Input {
+                respawn: tick > 300,
+                ..default()
+            };
+            let alive = player.health.hp > 0;
+            client.update(cmd, &mut player, &mut map).unwrap();
+            respawned |= tick > 300 && !alive && player.health.hp > 0;
+            if tick % 80 == 79 {
+                seen.push(client.admin());
+            }
+            std::thread::sleep(Duration::from_secs_f32(DT));
+        }
+        assert_eq!(
+            seen,
+            [true, false, false, true, true, true],
+            "local, signed out, wrong password, retry, new round, after it"
+        );
+        assert!(respawned, "respawned while signed in");
+        let notices: Vec<_> = client
+            .chat_log()
+            .lines(true)
+            .map(|l| l.text.clone())
+            .collect();
+        assert!(
+            notices.iter().any(|n| n == "Wrong admin password."),
+            "{notices:?}"
+        );
+        assert!(
+            notices.iter().any(|n| n.ends_with("restarted the match.")),
+            "{notices:?}"
+        );
+        assert!(
+            !notices.iter().any(|n| n.contains("/login")),
+            "passwords are never echoed"
         );
     }
 

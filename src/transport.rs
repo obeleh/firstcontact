@@ -152,6 +152,8 @@ pub(super) struct Channel {
     pub downed: Vec<(u64, Instant)>,
     /// Console scrollback: command output, echoed commands and notices.
     pub console: std::collections::VecDeque<String>,
+    /// Lines ever added to the console, including ones scrolled out.
+    pub printed: u64,
     pub admin: bool,
 }
 
@@ -163,6 +165,7 @@ impl Channel {
                 self.console.pop_front();
             }
             self.console.push_back(line.to_owned());
+            self.printed += 1;
         }
     }
     pub fn open(addr: SocketAddr, latency_ms: u64) -> Self {

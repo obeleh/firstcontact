@@ -39,6 +39,7 @@ pub enum AdminAction {
     SwitchMap,
     Kick(usize),
     Login,
+    Logout,
     Password,
     Close,
 }
@@ -47,7 +48,7 @@ impl AdminAction {
     pub fn is_disruptive(self) -> bool {
         matches!(
             self,
-            Self::MatchRestart | Self::MatchEnd | Self::SwitchMap | Self::Kick(_)
+            Self::MatchRestart | Self::MatchEnd | Self::SwitchMap | Self::Kick(_) | Self::Logout
         )
     }
 
@@ -66,6 +67,7 @@ impl AdminAction {
             Self::SwitchMap => "Switch Map",
             Self::Kick(_) => "Kick",
             Self::Login => "Log In",
+            Self::Logout => "Sign Out",
             Self::Password => "Change Password",
             Self::Close => "Close (Esc)",
         }
@@ -92,6 +94,10 @@ pub(super) struct ServerControls {
     /// Whether the new-password field is showing.
     pub changing: bool,
     pub typed: String,
+    /// The admin grant last seen on this connection, `None` while offline.
+    pub granted: Option<bool>,
+    /// Console lines printed before the last `/login`, until its answer arrives.
+    pub waiting: Option<u64>,
 }
 
 impl ServerControls {
@@ -135,6 +141,7 @@ impl ServerControls {
                 let (id, _) = self.roster.get(row)?;
                 format!("/kick {id}")
             }
+            AdminAction::Logout => "/logout".into(),
             AdminAction::MatchStart => "/match start".into(),
             AdminAction::MatchRestart => "/match restart".into(),
             AdminAction::MatchEnd => "/match end".into(),
@@ -162,6 +169,29 @@ impl ServerControls {
                 format!("/password {typed}")
             }
         })
+    }
+
+    /// Follow the server's admin grant for this connection. The server keeps
+    /// the grant until the connection ends, so the menu asks for the password
+    /// only while it is missing. `latest` is the newest console line.
+    pub fn observe(&mut self, admin: bool, printed: u64, latest: Option<&str>) {
+        if self.granted != Some(admin) {
+            if self.granted.is_some() {
+                self.feedback = if admin {
+                    "Admin access granted until you disconnect.".into()
+                } else {
+                    "Signed out. Log in again to use the controls.".into()
+                };
+            }
+            self.granted = Some(admin);
+            self.waiting = None;
+        } else if let Some(before) = self.waiting
+            && printed > before
+            && !admin
+        {
+            self.feedback = latest.unwrap_or_default().to_owned();
+            self.waiting = None;
+        }
     }
 
     fn field(&self, admin: bool) -> Option<Field> {
@@ -383,6 +413,7 @@ pub(super) fn setup(mut commands: Commands) {
                 admin.spawn(row()).with_children(|row| {
                     row.spawn(btn(AdminAction::Password, calm));
                     row.spawn(field(Field::NewPassword));
+                    row.spawn(btn(AdminAction::Logout, calm));
                     row.spawn(btn(AdminAction::Close, calm));
                 });
             });
@@ -457,6 +488,14 @@ pub(super) fn update(
         || controls.draft.is_some()
         || controls.console.is_some();
 
+    match link.as_deref().filter(|_| online) {
+        Some(l) => state.observe(
+            l.admin(),
+            l.printed(),
+            l.console().back().map(String::as_str),
+        ),
+        None => state.granted = None,
+    }
     let was_open = state.open;
     if !online || occluded {
         state.open = false;
@@ -499,6 +538,9 @@ pub(super) fn update(
         }
     }
     for order in orders {
+        if order.starts_with("/login ") {
+            state.waiting = Some(link.printed());
+        }
         link.say(order);
     }
 
@@ -663,5 +705,31 @@ mod tests {
             Some("/password hunter22")
         );
         assert!(!ctrl.changing && ctrl.typed.is_empty());
+    }
+
+    #[test]
+    fn the_menu_reports_the_login_answer_and_keeps_the_grant() {
+        let mut ctrl = ServerControls::default();
+        ctrl.observe(false, 3, Some("welcome"));
+        assert!(ctrl.feedback.is_empty(), "joining is not news");
+        ctrl.waiting = Some(3);
+        ctrl.observe(false, 3, Some("welcome"));
+        assert!(ctrl.waiting.is_some(), "no answer yet");
+        ctrl.observe(false, 4, Some("Wrong admin password."));
+        assert_eq!(ctrl.feedback, "Wrong admin password.");
+        assert_eq!(ctrl.field(false), Some(Field::Login), "still locked");
+        ctrl.waiting = Some(4);
+        ctrl.observe(true, 5, Some("You is now a server admin."));
+        assert!(ctrl.feedback.contains("until you disconnect"));
+        assert_eq!(ctrl.field(true), None, "no password prompt");
+        ctrl.observe(true, 9, Some("anything"));
+        assert!(ctrl.feedback.contains("until you disconnect"));
+        assert_eq!(ctrl.trigger(AdminAction::Logout), None, "confirm first");
+        assert_eq!(
+            ctrl.trigger(AdminAction::Logout).as_deref(),
+            Some("/logout")
+        );
+        ctrl.observe(false, 10, Some("You is no longer a server admin."));
+        assert!(ctrl.feedback.starts_with("Signed out"));
     }
 }
