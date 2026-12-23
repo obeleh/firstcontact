@@ -90,13 +90,15 @@ impl ShotTrace {
     }
 }
 
+pub type Explanation = (Option<Pose>, Option<(Vec3, Vec3)>, Verdict);
+
 /// Explains a landed `shot` against `soldiers` as the bullet met them.
 /// `victim` is the soldier the server says it struck, if any.
 pub fn explain(
     shot: &Shot,
     victim: Option<u64>,
     soldiers: impl Iterator<Item = (u64, Pose)>,
-) -> (Option<Pose>, Option<(Vec3, Vec3)>, Verdict) {
+) -> Explanation {
     let start = shot.muzzle;
     let reach = start.distance(shot.end);
     let dir = (shot.end - start).normalize_or_zero();
@@ -201,11 +203,7 @@ mod tests {
 
     /// Fires from the eye at `aim` the way the server does, at a soldier
     /// standing at `pose`, and explains the landed shot.
-    fn fire(
-        map: &mut Range,
-        aim: Vec3,
-        pose: Pose,
-    ) -> (Shot, (Option<Pose>, Option<(Vec3, Vec3)>, Verdict)) {
+    fn fire(map: &mut Range, aim: Vec3, pose: Pose) -> (Shot, Explanation) {
         let rot = Quat::from_rotation_arc(Vec3::NEG_Z, (aim - EYE).normalize());
         let shot = map.shoot(EYE, rot, vec3(0.05, -0.08, -0.4));
         let mut flight = injury::launch(map, shot, std::iter::once(rewind::body(&pose)));

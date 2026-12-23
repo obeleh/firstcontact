@@ -29,7 +29,7 @@ pub const MAX_HAVE: usize = 2048;
 #[cfg(any(feature = "client", test))]
 pub const MAX_PIECES: usize = 2048;
 /// Largest encoded plan, with room for every piece's tag and length.
-#[cfg(any(feature = "client", test))]
+#[cfg(feature = "client")]
 pub const MAX_PLAN_BYTES: usize = 16 + MAX_PIECES * 6;
 
 pub type Digest = [u8; 16];
@@ -256,6 +256,7 @@ impl Assembly {
         Ok(())
     }
 
+    #[cfg(feature = "client")]
     pub fn missing(&self) -> usize {
         self.plan.missing as usize
     }
