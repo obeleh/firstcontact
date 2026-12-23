@@ -3587,11 +3587,18 @@ pub fn serve_with_art(
 #[path = "net_trace.rs"]
 mod net_trace;
 #[cfg(feature = "client")]
+pub use map_join::{Progress, Stage};
+#[cfg(feature = "client")]
 pub use prediction::{Client, Last3};
 #[cfg(feature = "client")]
 mod prediction {
     use super::*;
     use std::collections::VecDeque;
+
+    /// Tries to follow the server to a new map before giving up (#183).
+    const SWITCH_ATTEMPTS: u8 = 3;
+    /// Wait before the next try, multiplied by the failures so far.
+    const SWITCH_BACKOFF: Duration = Duration::from_secs(1);
 
     /// The mean of the last three samples (#135): quick enough to follow a
     /// change, steady enough to read.
@@ -3625,6 +3632,12 @@ mod prediction {
         wire: Wire,
         address: String,
         retry: Option<std::thread::JoinHandle<io::Result<Self>>>,
+        /// How far the reconnection in `retry` has got (#183).
+        retry_progress: std::sync::Arc<std::sync::Mutex<Progress>>,
+        /// Failed attempts to follow the server to a new map, and when to
+        /// try again.
+        switch_failures: u8,
+        retry_at: Option<Instant>,
         pub id: u64,
         pub(super) seq: u64,
         pending: VecDeque<(Input, Instant)>,
@@ -3685,8 +3698,9 @@ mod prediction {
         pub fn join(
             address: &str,
             latency_ms: u64,
-            progress: impl FnMut(usize),
+            mut progress: impl FnMut(Progress),
         ) -> io::Result<Self> {
+            progress(Progress::default());
             let stream = TcpStream::connect(address)?;
             let mut channel = transport::Channel::open(stream.peer_addr()?, latency_ms);
             let mut wire = Wire::new(stream)?;
@@ -3703,6 +3717,9 @@ mod prediction {
                 wire,
                 address: address.into(),
                 retry: None,
+                retry_progress: default(),
+                switch_failures: 0,
+                retry_at: None,
                 id: 0,
                 seq: 0,
                 pending: default(),
@@ -3813,27 +3830,61 @@ mod prediction {
         pub fn map_switching(&self) -> Option<&str> {
             self.channel.map_switching.as_deref()
         }
+        /// How far a reconnection, or a switch to the server's new map, has
+        /// got while one is running (#183).
+        pub fn join_progress(&self) -> Option<Progress> {
+            self.retry.as_ref().map(|_| {
+                *self
+                    .retry_progress
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+            })
+        }
+        /// Failed attempts to follow the server to its new map so far.
+        pub fn switch_failures(&self) -> u8 {
+            self.switch_failures
+        }
         pub fn reconnect(&mut self, requested: bool) {
             let auto_switch = self.channel.map_switching.is_some();
             if self.retry.as_ref().is_some_and(|job| job.is_finished()) {
                 let job = self.retry.take().unwrap();
-                match job.join() {
-                    Ok(Ok(new)) => *self = new,
-                    Ok(Err(err)) => {
-                        self.channel.map_switching = None;
-                        self.error = Some(err.to_string());
+                let err = match job.join() {
+                    Ok(Ok(new)) => {
+                        *self = new;
+                        return;
                     }
-                    Err(_) => {
-                        self.channel.map_switching = None;
-                        self.error = Some("connection failed".into());
-                    }
+                    Ok(Err(err)) => err.to_string(),
+                    Err(_) => "connection failed".into(),
+                };
+                self.error = Some(err);
+                // Keep following the server to its new map for a few tries,
+                // so one failed download does not end the session.
+                self.switch_failures += 1;
+                if auto_switch && self.switch_failures < SWITCH_ATTEMPTS {
+                    self.retry_at =
+                        Some(Instant::now() + SWITCH_BACKOFF * u32::from(self.switch_failures));
+                } else {
+                    self.channel.map_switching = None;
+                    self.retry_at = None;
                 }
-            } else if (requested || auto_switch) && self.retry.is_none() && self.error.is_some() {
+            } else if (requested || auto_switch)
+                && self.retry.is_none()
+                && self.error.is_some()
+                && (requested || self.retry_at.is_none_or(|at| Instant::now() >= at))
+            {
+                if requested {
+                    self.switch_failures = 0;
+                }
+                self.retry_at = None;
                 let address = self.address.clone();
                 let ms = self.latency_ms;
                 let saved = self.channel.name.clone().or_else(saved_nickname);
+                let progress = std::sync::Arc::new(std::sync::Mutex::new(Progress::default()));
+                self.retry_progress = progress.clone();
                 self.retry = Some(std::thread::spawn(move || {
-                    let mut client = Self::with_latency(&address, ms)?;
+                    let mut client = Self::join(&address, ms, |p| {
+                        *progress.lock().unwrap_or_else(|e| e.into_inner()) = p;
+                    })?;
                     if let Some(name) = saved {
                         let _ = client.identify(format!("name:{name}"));
                     }
@@ -4001,6 +4052,61 @@ mod prediction {
                 r.alive = p.health.hp > 0;
             }
             Ok(events)
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn a_failed_map_switch_retries_then_hands_the_player_a_rejoin() {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap().to_string();
+            std::thread::spawn(move || {
+                let _ = serve(listener, Level::Range, &[], GameMode::Deathmatch);
+            });
+            let mut client = Client::with_latency(&addr, 0).unwrap();
+            // The server moved to a new map and is unreachable for now.
+            let gone = TcpListener::bind("127.0.0.1:0").unwrap();
+            client.address = gone.local_addr().unwrap().to_string();
+            drop(gone);
+            client.channel.map_switching = Some("range".into());
+            client.error = Some("switching".into());
+            let start = Instant::now();
+            let mut tries = vec![];
+            while client.map_switching().is_some() && start.elapsed() < Duration::from_secs(20) {
+                client.reconnect(false);
+                if client.retrying() && tries.last() != Some(&client.switch_failures()) {
+                    tries.push(client.switch_failures());
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(tries, [0, 1, 2], "three attempts");
+            assert_eq!(client.switch_failures(), SWITCH_ATTEMPTS);
+            assert!(client.map_switching().is_none() && client.error.is_some());
+            // One then two seconds of backoff between the attempts.
+            assert!(
+                start.elapsed() >= SWITCH_BACKOFF * 3,
+                "{:?}",
+                start.elapsed()
+            );
+            // Without a request it stays put; Enter rejoins the server.
+            client.reconnect(false);
+            assert!(!client.retrying());
+            client.address = addr;
+            client.reconnect(true);
+            let start = Instant::now();
+            while client.retrying() || client.error.is_some() {
+                assert!(
+                    start.elapsed() < Duration::from_secs(10),
+                    "{:?}",
+                    client.error
+                );
+                client.reconnect(false);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(client.switch_failures(), 0);
         }
     }
 }
@@ -4637,11 +4743,19 @@ mod tests {
         // Trigger live map switch to Range.
         client.say("/map range".into());
         let mut switched = false;
+        let mut noticed = None;
+        let mut stages = vec![];
         for _ in 0..200 {
+            if let Some(p) = client.join_progress()
+                && stages.last() != Some(&p.stage)
+            {
+                stages.push(p.stage);
+            }
             if client.error.is_some() {
                 // Automatic transition without manual Enter (requested = false)!
                 client.reconnect(false);
             } else if let Err(e) = client.update(Input::default(), &mut player, &mut map) {
+                noticed = Some(Instant::now());
                 client.error = Some(e.to_string());
                 assert_eq!(
                     client.map_switching(),
@@ -4669,6 +4783,10 @@ mod tests {
             client.admin(),
             client.error
         );
+        // #183: a switch to a cached map takes well under five seconds.
+        let took = noticed.unwrap().elapsed();
+        assert!(took < Duration::from_secs(5), "{took:?} {stages:?}");
+        eprintln!("cached switch took {took:?}, stages seen {stages:?}");
     }
     #[test]
     fn players_pick_sides_without_stranding_a_team() {

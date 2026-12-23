@@ -58,7 +58,7 @@ pub(super) struct Browser {
     lookup: Option<JoinHandle<io::Result<Vec<Server>>>>,
     joining: Option<JoinHandle<io::Result<net::Client>>>,
     status: String,
-    progress: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    progress: std::sync::Arc<std::sync::Mutex<Option<net::Progress>>>,
 }
 impl Browser {
     pub fn new(open: bool, latency: u64) -> Self {
@@ -325,9 +325,9 @@ pub(super) fn browse(
     }
     text.1.font_size = list_font;
     if b.joining.is_some() {
-        let n = b.progress.load(std::sync::atomic::Ordering::Relaxed);
-        if n > 0 {
-            b.status = format!("Downloading map and assets   {n}%");
+        let progress = *b.progress.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(progress) = progress {
+            b.status = format!("Joining: {}", progress.label());
         }
     }
     if keys.just_pressed(Escape) && (link.is_some() || !map.0.is_empty()) {
@@ -440,8 +440,8 @@ pub(super) fn browse(
         b.progress = default();
         let progress = b.progress.clone();
         b.joining = Some(thread::spawn(move || {
-            let mut client = net::Client::join(&addr, latency, |n| {
-                progress.store(n, std::sync::atomic::Ordering::Relaxed)
+            let mut client = net::Client::join(&addr, latency, |p| {
+                *progress.lock().unwrap_or_else(|e| e.into_inner()) = Some(p);
             })?;
             if let Some(name) = net::saved_nickname() {
                 let _ = client.identify(format!("name:{name}"));
