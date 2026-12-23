@@ -1,0 +1,32 @@
+apiVersion: v1
+kind: Pod
+metadata: {name: cross-check, namespace: firstcontact-build}
+spec:
+  activeDeadlineSeconds: 7200
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1001
+    runAsGroup: 1001
+    fsGroup: 1001
+    seccompProfile: {type: RuntimeDefault}
+  containers:
+  - name: build
+    image: docker.io/library/rust:1.96-bookworm@sha256:a339861ae23e9abb272cea45dfafde21760d2ce6577a70f8a926153677902663
+    command: ["sleep","7100"]
+    workingDir: /work
+    env:
+    - {name: HOME, value: /work}
+    - {name: CARGO_HOME, value: /work/cargo}
+    securityContext:
+      allowPrivilegeEscalation: false
+      capabilities: {drop: ["ALL"]}
+    resources:
+      requests: {cpu: "500m", memory: 1Gi}
+      limits: {cpu: "3", memory: 9Gi, ephemeral-storage: 24Gi}
+    volumeMounts: [{name: work, mountPath: /work}]
+  volumes:
+  - name: work
+    emptyDir: {sizeLimit: 23Gi}

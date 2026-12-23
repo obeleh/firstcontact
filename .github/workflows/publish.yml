@@ -4,6 +4,11 @@ on:
     branches: [main]
     paths: ["packaging/**", "src/**", "assets/**", "Cargo.toml", "Cargo.lock", "Dockerfile"]
   workflow_dispatch:
+    inputs:
+      cross_windows:
+        description: Use an online fc-isolated-cross Linux runner for Windows
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -13,16 +18,9 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build:
+  mac:
     if: github.ref == 'refs/heads/main'
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # One allocation avoids waiting on a second Mac runner.
-          - { os: macos-15, target: macos-both }
-          - { os: windows-2025, target: windows-x64 }
-    runs-on: ${{ matrix.os }}
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v7
         with:
@@ -30,17 +28,12 @@ jobs:
       - run: rustup default stable
       - uses: Swatinem/rust-cache@v2.9.3
         with:
-          key: ${{ matrix.target }}
-      - if: runner.os == 'Windows'
-        shell: pwsh
-        run: cargo build --release --locked --bin first-contact
+          key: macos-both
       - name: Build both Mac clients with shared host dependencies
-        if: runner.os == 'macOS'
         run: |
           rustup target add aarch64-apple-darwin x86_64-apple-darwin
           cargo build --release --locked --bin first-contact --target aarch64-apple-darwin --target x86_64-apple-darwin
       - name: Sign and package each Mac architecture
-        if: runner.os == 'macOS'
         run: |
           mkdir dist
           for cpu in aarch64 x86_64; do
@@ -55,21 +48,74 @@ jobs:
             lipo "First Contact.app/Contents/MacOS/Join" -verify_arch "$arch"
             zip -qr "dist/first-contact-macos-$suffix.zip" first-contact "First Contact.app" assets README.md -x "assets/maps/castle.map.json"
           done
-      - if: runner.os == 'Windows'
-        shell: pwsh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos-both
+          path: dist/
+          compression-level: 0
+          if-no-files-found: error
+
+  cross:
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.cross_windows &&
+      github.repository == 'obeleh/firstcontact' && github.ref == 'refs/heads/main' &&
+      (github.actor == 'obeleh' || github.actor == 'SjuulArtreides')
+    runs-on: fc-isolated-cross
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Configure MinGW and Rust
+        run: |
+          echo /work/tools/usr/bin >> "$GITHUB_PATH"
+          echo /usr/local/cargo/bin >> "$GITHUB_PATH"
+          echo RUSTUP_HOME=/work/rustup >> "$GITHUB_ENV"
+          echo CARGO_HOME=/work/cargo >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          key: windows-gnu
+      - run: bash packaging/windows-cross.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-x64
+          path: dist/
+          compression-level: 0
+          if-no-files-found: error
+
+  windows:
+    needs: cross
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main' && needs.cross.result != 'success'
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup default stable
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          key: windows-x64
+      - shell: pwsh
+        run: cargo build --release --locked --bin first-contact
+      - shell: pwsh
         run: |
           mkdir dist
           if (Test-Path assets/maps/castle.map.json) { Remove-Item -LiteralPath assets/maps/castle.map.json }
           Compress-Archive -Path target/release/first-contact.exe,assets,README.md -DestinationPath dist/first-contact-windows-x64.zip
       - uses: actions/upload-artifact@v7
         with:
-          name: ${{ matrix.target }}
+          name: windows-x64
+          overwrite: true
           path: dist/
           compression-level: 0
           if-no-files-found: error
 
   publish:
-    needs: build
+    needs: [mac, cross, windows]
+    if: >-
+      !cancelled() && needs.mac.result == 'success' &&
+      (needs.cross.result == 'success' || needs.windows.result == 'success')
     runs-on: ubuntu-24.04
     permissions:
       contents: write

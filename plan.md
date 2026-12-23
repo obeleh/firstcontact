@@ -241,3 +241,11 @@ Local checks passed with actionlint 1.7.12 and the workflow packaging and archiv
 #119 · Test cleanup DONE. Combined six overlapping spawn and cache tests into three. Preserved map fixture, on-disk, parsed, hash, slice identity and invalid spawn checks. Passed `cargo test --release --locked --offline --no-default-features` (139 tests), `sh scripts/test-version.sh` and actionlint.
 
 #119 · IN PROGRESS · Manual Windows cross-build benchmark on a single-use Linux worker. Restrict dispatch to main and the two maintainers. Measure the first build with any existing dependencies and a forced warm game rebuild, check PE format and list DLL imports. This job does not publish binaries. Windows gameplay and macOS packaging remain separate checks.
+
+### #119 — Optional Linux cross-builder (IN PROGRESS)
+
+Players receive the usual Windows x64 ZIP. Run the manual benchmark and release instructions in scripts/runner/README.md. Keep native Windows on push and after a failed manual cross-build. Mac signing stays on macOS. Publication stays on GitHub-hosted Linux.
+
+The isolated three-CPU builder completed the initial cargo build --locked --release --bin first-contact --target x86_64-pc-windows-gnu in 32m04s. file identified PE32+ x86-64, objdump showed no MinGW runtime DLL dependency and unzip -tq passed for the packaged client. The first Actions worker exited 139. Retried with .NET hardware intrinsics and ReadyToRun disabled. Checked both workflows with actionlint, the launcher and packaging with shellcheck and the pod with kubectl apply --dry-run=server. A Windows launch, cache transfer between disposable pods and a five-minute release remain unverified.
+
+GitHub Actions run 51290758714 on fc-linux-cross-02 passed at eb76e79 in 4m18s. Both passes reused dependencies (1m58s, then 1m46s after touching src/main.rs). bash packaging/windows-cross.sh and unzip -tq passed in that same checkout.
