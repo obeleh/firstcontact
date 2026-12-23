@@ -478,6 +478,18 @@ fn friendly_mark(
     }
 }
 
+/// Enemies your side's motion sensors pick up (#209): a sprinter as an
+/// exact dot, a walker as a faint, larger blip on the square they are in.
+fn sensor_mark(contact: &net::Contact) -> Mark {
+    let clear = contact.reading == sim::Reading::Clear;
+    Mark {
+        at: contact.pos.xz(),
+        alpha: if clear { 1. } else { 0.35 },
+        exact: clear,
+        team: None,
+    }
+}
+
 /// Whether anyone at `eyes` has a clear sightline to the enemy's torso.
 fn spotted(map: &Range, eyes: &[Vec3], enemy: &Enemy, height: f32) -> bool {
     let targets = [0.55, 0.9].map(|share| enemy.feet + Vec3::Y * height * share);
@@ -522,6 +534,7 @@ pub(super) fn contacts(
                 .iter()
                 .filter_map(|pose| friendly_mark(pose, mine, link.team(pose.id))),
         );
+        marks.extend(link.contacts.iter().map(sensor_mark));
         if now - contacts.scanned >= SCAN {
             contacts.scanned = now;
             let mut eyes = vec![];
@@ -743,6 +756,26 @@ mod tests {
         intel.observe(0., &team, &[enemy(feet, 3., 0)], |_| false);
         assert!((intel.marks(1.)[0].alpha - 0.3).abs() < 1e-5);
         assert!(intel.marks(2.).is_empty());
+    }
+
+    #[test]
+    fn sensor_contacts_show_sprinters_exactly_and_walkers_faintly() {
+        let clear = sensor_mark(&net::Contact {
+            pos: vec3(3., 0., -4.),
+            reading: sim::Reading::Clear,
+        });
+        let faint = sensor_mark(&net::Contact {
+            pos: vec3(6., 0., 2.),
+            reading: sim::Reading::Faint,
+        });
+        assert_eq!(
+            (clear.at, clear.exact, clear.alpha),
+            (vec2(3., -4.), true, 1.)
+        );
+        assert_eq!((faint.at, faint.exact), (vec2(6., 2.), false));
+        assert!(faint.alpha < 0.5);
+        // Both are enemy red, not a team colour.
+        assert_eq!(clear.color(), scene::color(hud_style::ALERT_RED));
     }
 
     #[test]

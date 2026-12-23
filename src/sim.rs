@@ -88,6 +88,59 @@ pub const SMOKE_RADIUS: f32 = 5.0;
 /// The cloud is this much flatter than it is wide.
 pub const SMOKE_FLAT: f32 = 0.6;
 const SMOKE_POUR_SECONDS: f32 = 3.0;
+
+/// Motion sensors carried each life (#209).
+pub const SENSOR_COUNT: u8 = 1;
+/// A deployed sensor picks up movement within this distance.
+pub const SENSOR_RADIUS: f32 = 25.0;
+/// Seconds a deployed sensor keeps scanning.
+pub const SENSOR_SECONDS: f32 = 90.0;
+/// A sensor reads a soldier slower than this, in m/s, as standing still.
+const SENSOR_STILL: f32 = 0.3;
+/// A sensor reads a soldier faster than this as sprinting: faster than
+/// any walk or run, slower than a sprint.
+const SENSOR_SPRINT: f32 = 4.5;
+/// A bullet passing this close to a sensor's centre destroys it.
+pub const SENSOR_SIZE: f32 = 0.15;
+/// Height of a sensor's centre above the ground it stands on.
+pub const SENSOR_HEIGHT: f32 = 0.1;
+/// A frag blast this close destroys a sensor.
+pub const SENSOR_BLAST: f32 = 4.0;
+/// A faint contact shows only which square of this size a soldier is in.
+pub const FAINT_CELL: f32 = 4.0;
+
+/// How clearly a motion sensor picks up a moving soldier (#209).
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
+pub enum Reading {
+    /// Walking or running: roughly where.
+    Faint,
+    /// Sprinting: exactly where.
+    Clear,
+}
+
+/// What a sensor at `sensor` reads of `p`. Dead, distant and still
+/// soldiers and a shuffle walk give no reading.
+pub fn sense(sensor: Vec3, p: &Player) -> Option<Reading> {
+    if p.health.hp == 0 || p.feet.distance(sensor) > SENSOR_RADIUS {
+        return None;
+    }
+    let speed = p.speed.xz().length();
+    if speed > SENSOR_SPRINT {
+        Some(Reading::Clear)
+    } else if speed < SENSOR_STILL || p.shuffle {
+        None
+    } else {
+        Some(Reading::Faint)
+    }
+}
+
+/// Where a faint contact at `pos` shows: the centre of its square.
+pub fn faint_position(pos: Vec3) -> Vec3 {
+    let cell = |v: f32| ((v / FAINT_CELL).floor() + 0.5) * FAINT_CELL;
+    vec3(cell(pos.x), pos.y, cell(pos.z))
+}
 const SMOKE_THIN_SECONDS: f32 = 6.0;
 
 /// A thrown grenade, bouncing until its fuse runs out. A frag then
@@ -501,10 +554,18 @@ pub enum WeaponSlot {
     Frag,
     Launcher,
     Smoke,
+    /// A motion sensor to set down (#209).
+    Sensor,
 }
 impl WeaponSlot {
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
-    pub const ALL: [Self; 4] = [Self::Rifle, Self::Frag, Self::Launcher, Self::Smoke];
+    pub const ALL: [Self; 5] = [
+        Self::Rifle,
+        Self::Frag,
+        Self::Launcher,
+        Self::Smoke,
+        Self::Sensor,
+    ];
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
     pub const fn label(self) -> &'static str {
         match self {
@@ -512,6 +573,7 @@ impl WeaponSlot {
             Self::Frag => "FRAG",
             Self::Launcher => "40MM",
             Self::Smoke => "SMOKE",
+            Self::Sensor => "SENSOR",
         }
     }
 }
@@ -1183,6 +1245,8 @@ pub struct Player {
     pub charge: f32,
     /// Smoke grenades left this life.
     pub smokes: u8,
+    /// Motion sensors left this life (#209).
+    pub sensors: u8,
     /// The weapon in hand.
     pub slot: WeaponSlot,
     /// Seconds left to bring the weapon in hand up after a switch.
@@ -1235,6 +1299,7 @@ impl Default for Player {
             frag_cooldown: 0.,
             charge: 0.,
             smokes: SMOKE_COUNT,
+            sensors: SENSOR_COUNT,
             slot: WeaponSlot::Rifle,
             equip: 0.,
             breath: BREATH_SECONDS,
@@ -1299,6 +1364,7 @@ impl Player {
             WeaponSlot::Frag => self.frags > 0,
             WeaponSlot::Launcher => self.role == UnitRole::Grenadier && self.grenades > 0,
             WeaponSlot::Smoke => self.smokes > 0,
+            WeaponSlot::Sensor => self.sensors > 0,
         }
     }
     /// Puts `slot` in hand. Selecting the weapon already in hand or an empty
@@ -1531,6 +1597,31 @@ impl Player {
             smoke,
         })
     }
+    /// Sets the motion sensor in hand down on the ground just ahead, or at
+    /// the feet when something stands in the way (#209). Returns where its
+    /// centre is.
+    pub fn deploy_sensor(&mut self, map: &Range) -> Option<Vec3> {
+        if self.health.hp == 0
+            || !self.ready()
+            || self.slot != WeaponSlot::Sensor
+            || self.sensors == 0
+        {
+            return None;
+        }
+        let forward = (self.rot() * Vec3::NEG_Z).with_y(0.).normalize_or_zero();
+        let low = self.feet + Vec3::Y * 0.3;
+        let spot = if map.ray(low, forward, 0.7).is_none() {
+            low + forward * 0.6
+        } else {
+            low
+        };
+        let ground = map
+            .ray(spot, Vec3::NEG_Y, 3.)
+            .map_or(self.feet, |h| h.point);
+        self.sensors -= 1;
+        self.drop_empty_slot();
+        Some(ground + Vec3::Y * SENSOR_HEIGHT)
+    }
     /// Pushes the player away from a blast.
     pub fn knock(&mut self, push: Vec3) {
         if self.health.hp == 0 {
@@ -1577,6 +1668,7 @@ impl Player {
             WeaponSlot::Frag => (self.frags, FRAG_COUNT),
             WeaponSlot::Launcher => (self.grenades, self.role.specs().grenades),
             WeaponSlot::Smoke => (self.smokes, SMOKE_COUNT),
+            WeaponSlot::Sensor => (self.sensors, SENSOR_COUNT),
         };
         AmmoReadout {
             in_magazine,
@@ -2400,7 +2492,11 @@ mod tests {
             "riflemen carry no launcher"
         );
         assert_eq!(p.cycle_slot(1), WeaponSlot::Frag);
-        assert_eq!(p.cycle_slot(-1), WeaponSlot::Smoke, "the wheel wraps round");
+        assert_eq!(
+            p.cycle_slot(-1),
+            WeaponSlot::Sensor,
+            "the wheel wraps round"
+        );
         let held = Player {
             slot: WeaponSlot::Smoke,
             ..p.clone()
@@ -2579,6 +2675,68 @@ mod tests {
             p.tick(&map, false, false, 1. / 64.);
         }
         assert!(p.throw_frag(&map).is_none(), "no frags left this life");
+    }
+    #[test]
+    fn a_sensor_reads_sprinters_clearly_walkers_faintly_and_misses_the_rest() {
+        let sensor = vec3(0., 0.1, 0.);
+        let soldier = |x: f32, speed: f32, shuffle: bool| Player {
+            feet: vec3(x, 0., 0.),
+            speed: vec3(0., 0., -speed),
+            shuffle,
+            ..default()
+        };
+        // A sprint at full pace, a run and a crouched walk.
+        assert_eq!(
+            sense(sensor, &soldier(10., 6., false)),
+            Some(Reading::Clear)
+        );
+        assert_eq!(
+            sense(sensor, &soldier(10., 3.8, false)),
+            Some(Reading::Faint)
+        );
+        assert_eq!(
+            sense(sensor, &soldier(10., 1.7, false)),
+            Some(Reading::Faint)
+        );
+        // A shuffle, standing or crouched, and standing still go unread.
+        assert_eq!(sense(sensor, &soldier(10., 3.8 * SHUFFLE_PACE, true)), None);
+        assert_eq!(sense(sensor, &soldier(10., 1.7 * SHUFFLE_PACE, true)), None);
+        assert_eq!(sense(sensor, &soldier(10., 0., false)), None);
+        // A sprint shows even with the shuffle key held.
+        assert_eq!(sense(sensor, &soldier(10., 6., true)), Some(Reading::Clear));
+        // Out of range or dead, nothing.
+        assert_eq!(
+            sense(sensor, &soldier(SENSOR_RADIUS + 0.5, 6., false)),
+            None
+        );
+        let mut dead = soldier(10., 6., false);
+        dead.health.hp = 0;
+        assert_eq!(sense(sensor, &dead), None);
+        // A faint contact shows only the centre of its square.
+        let faint = faint_position(vec3(5.3, 1., -0.4));
+        assert_eq!(faint, vec3(6., 1., -2.));
+        assert_eq!(faint_position(vec3(4.1, 1., -3.9)), faint);
+    }
+    #[test]
+    fn a_sensor_is_set_down_ahead_once_a_life() {
+        let map = Range::layout();
+        let mut p = Player::default();
+        assert!(p.deploy_sensor(&map).is_none(), "only from the sensor slot");
+        assert!(p.switch_weapon(WeaponSlot::Sensor));
+        assert_eq!(p.ammo_readout().in_magazine, SENSOR_COUNT);
+        assert!(p.deploy_sensor(&map).is_none(), "not while equipping");
+        p.equip = 0.;
+        let at = p.deploy_sensor(&map).expect("sets a sensor down");
+        let ahead = (at - p.feet).xz();
+        assert!((ahead.length() - 0.6).abs() < 0.01, "{ahead}");
+        assert!(
+            ahead.dot((p.rot() * Vec3::NEG_Z).xz()) > 0.,
+            "ahead, not behind"
+        );
+        let floor = map.ray(at, Vec3::NEG_Y, 1.).expect("stands on the ground");
+        assert!((at.y - floor.point.y - SENSOR_HEIGHT).abs() < 0.01);
+        assert_eq!((p.sensors, p.slot), (0, WeaponSlot::Rifle));
+        assert!(!p.switch_weapon(WeaponSlot::Sensor), "one sensor a life");
     }
     #[test]
     fn a_thrown_smoke_grenade_pours_a_cloud_that_hides_only_while_dense() {
