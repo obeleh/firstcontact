@@ -13,6 +13,74 @@ pub const GRENADE_RELOAD_SECONDS: f32 = 2.4;
 pub const GRENADE_ARM_DIST: f32 = 6.0;
 pub const GRENADE_BLAST_RADIUS: f32 = 5.5;
 
+pub const FRAG_COUNT: u8 = 2;
+pub const FRAG_COOLDOWN_SECONDS: f32 = 1.0;
+pub const FRAG_FUSE_SECONDS: f32 = 3.0;
+pub const FRAG_BLAST_RADIUS: f32 = 8.0;
+const FRAG_THROW_SPEED: f32 = 14.0;
+/// Distance kept between the grenade's centre and any surface.
+const FRAG_RADIUS: f32 = 0.05;
+const FRAG_RESTITUTION: f32 = 0.35;
+/// Horizontal speed a player gains at the centre of a frag blast.
+const FRAG_KNOCKBACK: f32 = 7.0;
+
+/// A thrown fragmentation grenade, bouncing until its fuse runs out.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Frag {
+    pub pos: Vec3,
+    pub vel: Vec3,
+    pub fuse: f32,
+}
+impl Frag {
+    /// Advances one step and returns true once the fuse has burnt down.
+    pub fn step(&mut self, map: &Range, dt: f32) -> bool {
+        self.fuse -= dt;
+        self.vel.y -= 9.81 * dt;
+        let mut left = dt;
+        for _ in 0..3 {
+            let step = self.vel * left;
+            let len = step.length();
+            if len < 1e-5 {
+                break;
+            }
+            let dir = step / len;
+            let Some(hit) = map.ray(self.pos, dir, len + FRAG_RADIUS) else {
+                self.pos += step;
+                break;
+            };
+            let travel = (self.pos.distance(hit.point) - FRAG_RADIUS).max(0.);
+            self.pos += dir * travel;
+            left *= 1. - (travel / len).min(1.);
+            let into = self.vel.dot(hit.normal);
+            if into >= 0. {
+                break;
+            }
+            let normal = hit.normal * into;
+            let tangent = self.vel - normal;
+            // Hard impacts bounce. A resting grenade rolls to a stop.
+            self.vel = if into < -1.5 {
+                tangent * 0.7 - normal * FRAG_RESTITUTION
+            } else {
+                tangent * (1. - 4. * dt).max(0.)
+            };
+        }
+        self.fuse <= 0. || self.pos.y < -50.
+    }
+}
+
+/// Frag damage at `target_feet`, scaled linearly to zero at [`FRAG_BLAST_RADIUS`].
+pub fn frag_damage(map: &Range, blast: Vec3, target_feet: Vec3, target_height: f32) -> u8 {
+    blast_damage(map, blast, target_feet, target_height, FRAG_BLAST_RADIUS)
+}
+
+/// The push a frag blast gives a target it can damage.
+pub fn frag_knockback(blast: Vec3, target_feet: Vec3, target_height: f32) -> Vec3 {
+    let torso = target_feet + Vec3::Y * (target_height * 0.55);
+    let away = (torso - blast).with_y(0.).normalize_or_zero();
+    let strength = FRAG_KNOCKBACK * (1. - blast.distance(torso) / FRAG_BLAST_RADIUS).max(0.);
+    away * strength + Vec3::Y * (0.3 * strength)
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct GrenadeBlast {
     pub impact: Vec3,
@@ -105,9 +173,19 @@ pub fn foliage_concealment_height(name: &str) -> f32 {
 
 /// Computes 40mm blast damage at `target_feet` with cover occlusion via `map.ray`.
 pub fn grenade_blast_damage(map: &Range, blast: Vec3, target_feet: Vec3, target_height: f32) -> u8 {
+    blast_damage(map, blast, target_feet, target_height, GRENADE_BLAST_RADIUS)
+}
+
+fn blast_damage(
+    map: &Range,
+    blast: Vec3,
+    target_feet: Vec3,
+    target_height: f32,
+    radius: f32,
+) -> u8 {
     let torso = target_feet + Vec3::Y * (target_height * 0.55);
     let dist = blast.distance(torso);
-    if dist >= GRENADE_BLAST_RADIUS {
+    if dist >= radius {
         return 0;
     }
     let origin = blast + Vec3::Y * 0.15;
@@ -116,7 +194,7 @@ pub fn grenade_blast_damage(map: &Range, blast: Vec3, target_feet: Vec3, target_
     if len > 0.1 && map.ray(origin, delta / len, len - 0.08).is_some() {
         return 0;
     }
-    (100.0 * (1.0 - dist / GRENADE_BLAST_RADIUS)).round().clamp(1., 100.) as u8
+    (100.0 * (1.0 - dist / radius)).round().clamp(1., 100.) as u8
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -654,6 +732,9 @@ pub struct Player {
     pub grenades: u8,
     #[serde(skip)]
     pub grenade_reload: f32,
+    /// Frag grenades left this life.
+    pub frags: u8,
+    pub frag_cooldown: f32,
 }
 impl Default for Player {
     fn default() -> Self {
@@ -689,6 +770,8 @@ impl Default for Player {
             medkits: 0,
             grenades: 0,
             grenade_reload: 0.,
+            frags: FRAG_COUNT,
+            frag_cooldown: 0.,
         }
     }
 }
@@ -757,6 +840,36 @@ impl Player {
             armed: travel >= GRENADE_ARM_DIST,
             distance: self.eye().distance(pos),
         })
+    }
+    /// Throws a frag from the eye, lobbed slightly upward and carrying the
+    /// thrower's own speed.
+    pub fn throw_frag(&mut self, map: &Range) -> Option<Frag> {
+        if self.health.hp == 0 || self.frags == 0 || self.frag_cooldown > 0. {
+            return None;
+        }
+        self.frags -= 1;
+        self.frag_cooldown = FRAG_COOLDOWN_SECONDS;
+        let forward = self.rot() * Vec3::NEG_Z;
+        let eye = self.eye();
+        let hand = eye + forward * 0.4;
+        Some(Frag {
+            // Facing a wall the grenade starts at the eye and bounces back.
+            pos: if map.ray(eye, forward, 0.4 + FRAG_RADIUS).is_some() {
+                eye
+            } else {
+                hand
+            },
+            vel: forward * FRAG_THROW_SPEED + Vec3::Y * 3. + self.speed + Vec3::Y * self.velocity,
+            fuse: FRAG_FUSE_SECONDS,
+        })
+    }
+    /// Pushes the player away from a blast.
+    pub fn knock(&mut self, push: Vec3) {
+        if self.health.hp == 0 {
+            return;
+        }
+        self.speed += push.with_y(0.);
+        self.velocity = self.velocity.max(push.y);
     }
     pub fn treat_target(&mut self, target: &mut Health) -> bool {
         if self.health.hp == 0 || self.role != UnitRole::Medic || self.medkits == 0 {
@@ -1141,6 +1254,7 @@ impl Player {
         self.flash = (self.flash - dt).max(0.);
         self.cooldown = (self.cooldown - dt).max(0.);
         self.grenade_reload = (self.grenade_reload - dt).max(0.);
+        self.frag_cooldown = (self.frag_cooldown - dt).max(0.);
         let specs = self.rifle.specs();
         if reload && self.ammo < specs.capacity && self.reload <= 0. {
             self.reload = specs.reload_seconds;
@@ -1337,6 +1451,69 @@ mod tests {
         // Solid wall between blast (z = -1) and target (z = -4) blocks blast damage completely.
         let blocked_dmg = grenade_blast_damage(&map, vec3(0., 0.5, -1.0), vec3(0., 0., -4.0), 1.75);
         assert_eq!(blocked_dmg, 0, "solid cover should block 40mm splash damage");
+    }
+    #[test]
+    fn frag_bounces_rolls_to_rest_and_explodes_after_its_fuse() {
+        let mut map = Range::layout();
+        let mut p = Player::default();
+        assert_eq!(p.frags, FRAG_COUNT);
+        let mut frag = p.throw_frag(&map).expect("throws a frag");
+        assert_eq!(p.frags, FRAG_COUNT - 1);
+        assert!(
+            p.throw_frag(&map).is_none(),
+            "cooldown blocks a second throw"
+        );
+
+        let (mut ticks, mut bounced, mut falling) = (0, false, false);
+        while !frag.step(&map, 1. / 64.) {
+            ticks += 1;
+            assert!(frag.pos.y > -0.01, "grenade sank into the floor: {frag:?}");
+            bounced |= falling && frag.vel.y > 0.;
+            falling = frag.vel.y < -1.;
+        }
+        assert!(bounced, "grenade never bounced");
+        assert_eq!(ticks + 1, 192, "fuse is three seconds");
+        assert!(
+            frag.vel.length() < 0.5,
+            "grenade still moving at {}",
+            frag.vel
+        );
+        // The 10 m target board stops it short and knocks it back.
+        assert!(
+            (-10. ..-4.).contains(&frag.pos.z),
+            "a throw carries downrange: {frag:?}"
+        );
+
+        // A wall in front of the thrower bounces the grenade back.
+        for _ in 0..64 {
+            p.tick(&map, false, false, 1. / 64.);
+        }
+        map.block("wall", vec3(0., 1.5, -2.5), vec3(4., 3., 0.5), 0);
+        let mut frag = p.throw_frag(&map).expect("second frag");
+        assert_eq!(p.frags, 0);
+        while !frag.step(&map, 1. / 64.) {}
+        assert!(frag.pos.z > -2.2, "grenade passed the wall: {frag:?}");
+        for _ in 0..64 {
+            p.tick(&map, false, false, 1. / 64.);
+        }
+        assert!(p.throw_frag(&map).is_none(), "no frags left this life");
+    }
+    #[test]
+    fn frag_damage_falls_off_to_eight_metres_and_knocks_targets_away() {
+        let map = Range::layout();
+        let blast = vec3(0., 0.05, -10.);
+        let near = frag_damage(&map, blast, vec3(1., 0., -10.), 1.75);
+        let edge = frag_damage(&map, blast, vec3(7.5, 0., -10.), 1.75);
+        let out = frag_damage(&map, blast, vec3(8.5, 0., -10.), 1.75);
+        assert!(near > edge && edge > 0 && out == 0, "{near} {edge} {out}");
+        let push = frag_knockback(blast, vec3(2., 0., -10.), 1.75);
+        assert!(push.x > 0. && push.y > 0. && push.z.abs() < 1e-4, "{push}");
+        let mut p = Player {
+            feet: vec3(2., 0., -10.),
+            ..default()
+        };
+        p.knock(push);
+        assert!(p.speed.x > 0. && p.velocity > 0.);
     }
     #[test]
     fn camo_net_conceals_at_range_allows_close_sight_and_never_blocks_bullets_or_movement() {

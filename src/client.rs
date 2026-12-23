@@ -4,6 +4,8 @@ mod ambience;
 mod feedback;
 #[path = "foliage.rs"]
 mod foliage;
+#[path = "frag.rs"]
+mod frag;
 #[path = "ammo_hud.rs"]
 mod ammo_hud;
 #[path = "hud_style.rs"]
@@ -95,6 +97,10 @@ struct Controls {
     fire: bool,
     held: bool,
     respawn: bool,
+    /// Throw a frag on the next tick.
+    throw: bool,
+    /// Offline frags still in the air.
+    frags: Vec<Frag>,
     down_since: Option<std::time::Instant>,
     hits: u32,
     incoming: [Option<(Vec3, f32)>; 3],
@@ -429,6 +435,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
         .init_resource::<match_lobby::MatchLobby>()
         .init_resource::<minimap::Drawn>()
         .init_resource::<minimap::Contacts>()
+        .init_resource::<frag::Grenades>()
         .init_resource::<server_controls::ServerControls>()
         .init_resource::<level_editor::LevelEditor>()
         .init_resource::<settings::Settings>()
@@ -466,6 +473,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
                 match_hud::setup,
                 match_lobby::setup,
                 server_controls::setup,
+                frag::setup,
                 level_editor::setup,
                 kit::setup_bands,
             ),
@@ -512,6 +520,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
                     kit::team_bands,
                     minimap::update,
                     minimap::contacts.after(minimap::update),
+                    frag::update,
                 ),
             ),
         )
@@ -891,6 +900,9 @@ fn input(
     if prefs.just_pressed(&keys, KeyF) {
         c.debug = !c.debug;
     }
+    if prefs.just_pressed(&keys, KeyG) {
+        c.throw = true;
+    }
     if prefs.just_pressed(&keys, KeyN) {
         nvg.toggle(night_vision::scene_brightness(&map, p.eye()));
     }
@@ -935,7 +947,7 @@ fn input(
             p.select_role(UnitRole::Grenadier);
             c.held = false;
         }
-        if keys.just_pressed(KeyG)
+        if prefs.just_pressed(&keys, KeyX)
             && let Some(blast) = p.fire_grenade(&map)
             && blast.armed
         {
@@ -1071,6 +1083,7 @@ fn simulate(
     mut voices: ResMut<Assets<directional::Voice>>,
     mut flashes: ResMut<muzzle_flash::MuzzleFlashes>,
     mut wound_queue: ResMut<wounds::WoundQueue>,
+    mut grenades: ResMut<frag::Grenades>,
 ) {
     c.previous_ads = p.ads;
     c.previous_gait = p.gait_sway();
@@ -1085,6 +1098,7 @@ fn simulate(
     let previous_hits = p.health.hits;
     let previous_height = p.height;
     let previous_hop = (p.jumped, p.recovery);
+    let first_blast = grenades.blasts.len();
     let input = net::Input {
         respawn: std::mem::take(&mut c.respawn),
         seq: 0,
@@ -1100,6 +1114,7 @@ fn simulate(
         fire: c.fire || c.held,
         reload: c.reload,
         calibration: p.calibration,
+        throw: std::mem::take(&mut c.throw),
     };
     let mut shots = vec![];
     c.elapsed += net::DT;
@@ -1151,6 +1166,8 @@ fn simulate(
                         true,
                     ));
                 }
+                grenades.live.clone_from(&link.grenades);
+                grenades.blasts.extend(&link.blasts);
                 shift = link.shift;
                 if let Ok(mut pose) = plate.single_mut() {
                     pose.translation = map.move_plate(link.tick as f32 * net::DT);
@@ -1189,6 +1206,42 @@ fn simulate(
             false
         });
         c.flights = flights;
+        if input.throw
+            && let Some(frag) = p.throw_frag(&map)
+        {
+            c.frags.push(frag);
+        }
+        let mut frags = std::mem::take(&mut c.frags);
+        frags.retain_mut(|frag| {
+            if !frag.step(&map, net::DT) {
+                return true;
+            }
+            let blast = frag.pos;
+            let hits: Vec<(usize, u8)> = map
+                .5
+                .stations
+                .iter()
+                .map(|&station| frag_damage(&map, blast, vec3(station[0], 0., station[1]), 1.75))
+                .enumerate()
+                .filter(|&(i, dmg)| dmg > 0 && map.2[i].hp > 0)
+                .collect();
+            for (i, dmg) in hits {
+                map.2[i].hp = map.2[i].hp.saturating_sub(dmg);
+                map.2[i].hits += 1;
+                c.hits += 1;
+            }
+            let dmg = frag_damage(&map, blast, p.feet, p.height);
+            if dmg > 0 {
+                let push = frag_knockback(blast, p.feet, p.height);
+                p.knock(push);
+                p.health.hp = p.health.hp.saturating_sub(dmg);
+                p.health.hits += 1;
+            }
+            grenades.blasts.push(blast);
+            false
+        });
+        c.frags = frags;
+        grenades.live = c.frags.iter().map(|f| f.pos).collect();
     }
     let old_offset = c.view.smoothing().0;
     c.view.step(before, shift, was_alive != (p.health.hp > 0));
@@ -1222,6 +1275,13 @@ fn simulate(
     }
     let now = c.elapsed;
     c.sounds.extend(wound_sounds(previous_hits, p.health, now));
+    // No explosion recording yet: a slowed rifle report stands in for the boom.
+    for &blast in &grenades.blasts[first_blast..] {
+        let mut boom = Sound::distant("shot.ogg", now, p.eye().distance(blast), 2.4);
+        boom.source = Some(blast);
+        boom.speed = 0.42;
+        c.sounds.push(boom);
+    }
     let takeoff = !previous_hop.0 && p.jumped && now - c.hop_cues.0 > 0.3;
     let landing = p.recovery > previous_hop.1 && now - c.hop_cues.1 > 0.3;
     if takeoff || landing {
@@ -1591,8 +1651,8 @@ fn display(
         time.delta_secs() * 1000.
     );
     hud.0.push_str(&format!(
-        "\n  Hits {}   HP {}   Taken {}",
-        c.hits, p.health.hp, p.health.hits
+        "\n  Hits {}   HP {}   Taken {}   Frags {}",
+        c.hits, p.health.hp, p.health.hits, p.frags
     ));
     if let Some(link) = link {
         hud.0 = hud.0.replace("T reset   ", "");

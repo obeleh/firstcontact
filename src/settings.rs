@@ -312,6 +312,20 @@ const ACTIONS: &[ActionSpec] = {
             default_alt: None,
         },
         ActionSpec {
+            category: Category::Weapons,
+            name: "Throw grenade",
+            detail: "Throw a frag grenade. It bounces and explodes after three seconds.",
+            default_primary: KeyG,
+            default_alt: None,
+        },
+        ActionSpec {
+            category: Category::Weapons,
+            name: "Fire 40mm launcher (offline)",
+            detail: "Grenadier only. Fire the underbarrel launcher at the range targets.",
+            default_primary: KeyX,
+            default_alt: None,
+        },
+        ActionSpec {
             category: Category::Utility,
             name: "Reveal soldiers",
             detail: "Hide left-side undergrowth and uncover distance markers.",

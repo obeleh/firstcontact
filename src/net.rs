@@ -114,6 +114,9 @@ pub struct Input {
     pub fire: bool,
     pub reload: bool,
     pub calibration: bool,
+    /// Throw a frag grenade on this tick.
+    #[serde(default)]
+    pub throw: bool,
 }
 impl Input {
     pub fn apply(self, p: &mut Player, map: &Range) -> Option<Shot> {
@@ -181,6 +184,11 @@ struct Snapshot {
     player: Player,
     others: Vec<Pose>,
     events: Vec<Event>,
+    /// Frag grenades in flight or rolling.
+    grenades: Vec<Vec3>,
+    /// Recent frag explosions, repeated for a few ticks so a dropped
+    /// snapshot cannot lose one.
+    blasts: Vec<(u64, Vec3)>,
 }
 #[path = "chat.rs"]
 pub mod chat;
@@ -1226,6 +1234,8 @@ struct Peer {
     ack: u64,
     player: Player,
     held: Input,
+    /// A frag thrown this tick, waiting to join the server's list.
+    frag: Option<Frag>,
     killer: Option<(u64, Vec3)>,
     idle_ticks: u16,
     team: Option<Team>,
@@ -1356,7 +1366,7 @@ impl Peer {
                 let Some(cmd) = self.queue.get(&(self.ack + 1)) else {
                     break;
                 };
-                if cmd.fire || cmd.reload || cmd.jump || cmd.respawn {
+                if cmd.fire || cmd.reload || cmd.jump || cmd.respawn || cmd.throw {
                     break;
                 }
                 let cmd = self.queue.remove(&(self.ack + 1)).unwrap();
@@ -1400,6 +1410,7 @@ impl Peer {
                 || cmd.reload
                 || cmd.jump
                 || cmd.respawn
+                || cmd.throw
                 || (self.catch_up && self.queue.len() < queue_limit && !(drain && cmd.seq == first))
             {
                 break;
@@ -1433,6 +1444,9 @@ impl Peer {
         }
 
         let shot = self.held.apply(&mut self.player, map);
+        if std::mem::take(&mut self.held.throw) {
+            self.frag = self.player.throw_frag(map);
+        }
         // Aim inputs are absolute. Keep the shot's settled aim on ticks without a packet.
         self.held.pitch = self.player.pitch;
         self.held.yaw = self.player.yaw;
@@ -1811,6 +1825,9 @@ pub(crate) fn serve_with_art(
     let mut next = Instant::now();
     let (mut tick, mut id, mut shot_id) = (0u64, 0u64, 0u64);
     let mut flights: Vec<(Event, injury::Flight)> = vec![];
+    let mut frags: Vec<(u64, Frag)> = vec![];
+    let mut blasts: Vec<(u64, u64, Vec3)> = vec![];
+    let mut blast_id = 0u64;
     println!("{level:?} server listening on {}", listener.local_addr()?);
     loop {
         std::thread::sleep(next.saturating_duration_since(Instant::now()));
@@ -2503,6 +2520,62 @@ pub(crate) fn serve_with_art(
             events.push(event);
             false
         });
+        frags.extend(
+            peers
+                .iter_mut()
+                .filter_map(|p| p.frag.take().map(|frag| (p.id, frag))),
+        );
+        blasts.retain(|&(_, at, _)| tick - at < 32);
+        frags.retain_mut(|(owner, frag)| {
+            if !frag.step(&map, DT) {
+                return true;
+            }
+            let owner = *owner;
+            let blast = frag.pos;
+            blast_id += 1;
+            blasts.push((blast_id, tick, blast));
+            let owner_eye = peers
+                .iter()
+                .find(|p| p.id == owner)
+                .map_or(blast, |p| p.player.eye());
+            let targets = peers
+                .iter_mut()
+                .map(|p| (p.id, &mut p.player, &mut p.killer))
+                .chain(
+                    bots.iter_mut()
+                        .map(|b| (b.id, &mut b.player, &mut b.killer)),
+                );
+            for (id, player, killer) in targets {
+                if player.health.hp == 0 {
+                    continue;
+                }
+                let dmg = frag_damage(&map, blast, player.feet, player.height);
+                if dmg == 0 {
+                    continue;
+                }
+                damage.entry(id).or_default().push(owner);
+                player.knock(frag_knockback(blast, player.feet, player.height));
+                player.health.hp = player.health.hp.saturating_sub(dmg);
+                player.health.hits += 1;
+                if player.health.hp == 0 {
+                    *killer = Some((owner, owner_eye));
+                }
+            }
+            let side = peers
+                .iter()
+                .find(|p| p.id == owner)
+                .and_then(|p| p.team);
+            for b in bots
+                .iter_mut()
+                .filter(|b| b.player.health.hp > 0 && (side.is_none() || b.team != side))
+            {
+                b.brain.hear(&map, &b.player, owner, blast);
+            }
+            println!("frag {owner} exploded at {blast}");
+            false
+        });
+        let grenades: Vec<_> = frags.iter().map(|(_, f)| f.pos).collect();
+        let recent: Vec<_> = blasts.iter().map(|&(id, _, pos)| (id, pos)).collect();
         for peer in &mut peers {
             if peer.player.health.hp == 0 {
                 peer.down_since.get_or_insert_with(Instant::now);
@@ -2640,6 +2713,8 @@ pub(crate) fn serve_with_art(
                 player: p.player.clone(),
                 others: poses.iter().copied().filter(|v| v.id != p.id).collect(),
                 events: events.clone(),
+                grenades: grenades.clone(),
+                blasts: recent.clone(),
             };
             let result = p.route.send(udp.as_ref(), &mut p.wire, state);
             if let Some(t) = &mut trace {
@@ -2729,6 +2804,7 @@ pub(crate) fn serve_with_art(
                 idle_ticks: 0,
                 down_since: None,
                 held: Input { yaw, ..default() },
+                frag: None,
                 team,
                 allow_respawn: true,
                 ready: false,
@@ -2771,6 +2847,11 @@ mod prediction {
         pub playback: crate::playback::Playback,
         pub predicted_fire: bool,
         pub predicted_ids: VecDeque<u64>,
+        /// Frag grenades from the latest snapshot.
+        pub grenades: Vec<Vec3>,
+        /// Frag explosions first seen in the last update.
+        pub blasts: Vec<Vec3>,
+        last_blast: u64,
         /// Smoothed time for an input to come back acknowledged, in ms.
         rtt: Option<f32>,
         ping_sent: Option<Instant>,
@@ -2837,6 +2918,9 @@ mod prediction {
                 playback: default(),
                 predicted_fire: false,
                 predicted_ids: default(),
+                grenades: vec![],
+                blasts: vec![],
+                last_blast: 0,
                 rtt: None,
                 ping_sent: None,
                 fire_times: default(),
@@ -2940,6 +3024,7 @@ mod prediction {
                 cmd.yaw = p.yaw;
             }
             let mut events = vec![];
+            self.blasts.clear();
             self.shift = Vec3::ZERO;
             self.correction = 0.;
             let mut latest = None;
@@ -2953,6 +3038,12 @@ mod prediction {
             }
             for mut state in frames {
                 self.id = state.id;
+                for &(id, pos) in &state.blasts {
+                    if id > self.last_blast {
+                        self.last_blast = id;
+                        self.blasts.push(pos);
+                    }
+                }
                 for mut event in state.events.drain(..) {
                     event.tick = state.tick;
                     if event.id <= self.last_event {
@@ -2990,6 +3081,7 @@ mod prediction {
             if let Some(state) = latest {
                 map.2 = state.targets;
                 self.others = state.others;
+                self.grenades = state.grenades;
                 let ack_ms = self
                     .pending
                     .iter()
@@ -3690,6 +3782,7 @@ mod tests {
             ack: 0,
             player: Player::default(),
             held: Input::default(),
+            frag: None,
             killer: None,
             idle_ticks: 0,
             down_since: None,
@@ -3886,15 +3979,15 @@ mod tests {
 
     #[test]
     fn welcome_wire_carries_protocol_tag_and_revision() {
-        // Guards the FC16 handshake: the first bytes must identify the
+        // Guards the FC17 handshake: the first bytes must identify the
         // protocol, and the Welcome payload must round-trip the slot and
         // the 32-byte map revision so the client can validate before gameplay.
         let revision = [0xABu8; 32];
         let encoded =
             transport::encode(&transport::Reply::Welcome(Level::Embassy, 3, revision)).unwrap();
         assert!(
-            encoded.starts_with(b"FC16"),
-            "expected FC16 tag, got {:?}",
+            encoded.starts_with(b"FC17"),
+            "expected FC17 tag, got {:?}",
             &encoded[..4.min(encoded.len())]
         );
         match transport::decode::<transport::Reply>(&encoded).unwrap() {
@@ -4202,6 +4295,45 @@ mod tests {
                 .lines(true)
                 .any(|l| l.text.contains("kicked Guest P"))
         );
+    }
+
+    #[cfg(feature = "client")]
+    #[test]
+    fn a_frag_thrown_at_the_ground_explodes_after_its_fuse_and_hurts_the_thrower() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            let _ = serve(listener, Level::Range, &[], GameMode::Deathmatch);
+        });
+        let mut client = Client::with_latency(&addr, 0).unwrap();
+        let (mut map, mut player) = client.world();
+        let (mut flying, mut blasts) = (0, vec![]);
+        for tick in 0..320 {
+            let cmd = Input {
+                throw: tick == 32,
+                yaw: player.yaw,
+                pitch: -1.4,
+                ..default()
+            };
+            client.update(cmd, &mut player, &mut map).unwrap();
+            flying += usize::from(!client.grenades.is_empty());
+            blasts.extend(client.blasts.iter().copied());
+            std::thread::sleep(Duration::from_secs_f32(DT));
+        }
+        assert_eq!(blasts.len(), 1, "one explosion, seen once");
+        assert!(
+            blasts[0].distance(player.feet) < 6.,
+            "{} {}",
+            blasts[0],
+            player.feet
+        );
+        // Client updates run a little slower than server ticks here.
+        assert!(
+            (100..200).contains(&flying),
+            "grenade visible for {flying} updates"
+        );
+        assert_eq!(player.frags, FRAG_COUNT - 1);
+        assert!(player.health.hp < 100, "the thrower is inside the blast");
     }
 
     #[cfg(feature = "client")]
