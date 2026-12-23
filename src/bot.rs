@@ -5,7 +5,7 @@
 //! Each bot is re-created on respawn, so no cross-life state is kept.
 
 use crate::net::{DT, Input};
-use crate::sim::{Player, Range, Smoke};
+use crate::sim::{PLAYER_RADIUS, Player, Range, Smoke, WALKABLE_NORMAL_Y};
 use bevy::math::{Quat, Vec2, Vec3};
 
 const MEMORY_CAP: usize = 8;
@@ -358,6 +358,7 @@ impl Bot {
         }
         let (movement, jog) = movement_override
             .unwrap_or_else(|| self.move_decision(map, me, target.as_ref(), &params));
+        let movement = self.keep_footing(map, me, yaw, movement);
         let aim = aim && !jog;
         let reload = reload || (duck && me.ammo < 12 && me.reload <= 0.);
         let fire = fire && !duck && !jog;
@@ -613,6 +614,38 @@ impl Bot {
         (movement, jog)
     }
 
+    /// Steers `movement` (relative to `yaw`, as [`Input`] carries it) away
+    /// from a drop the bot should not walk off, whether it is chasing,
+    /// strafing, backing off or heading for cover. With no safe way on, it
+    /// stops. Turning away also resets the patrol, strafe and cover plans,
+    /// so the bot does not walk straight back to the same edge.
+    fn keep_footing(&mut self, map: &Range, me: &Player, yaw: f32, movement: Vec2) -> Vec2 {
+        if movement.length_squared() < 1e-4 {
+            return movement;
+        }
+        let facing = Quat::from_rotation_y(yaw);
+        let world = facing * Vec3::new(movement.x, 0.0, movement.y);
+        let dir = world.normalize();
+        if safe_ground_ahead(map, me, dir) {
+            return movement;
+        }
+        self.strafe_sign = -self.strafe_sign;
+        self.strafe_hold = 48;
+        self.cover = None;
+        let origin = me.feet + Vec3::Y * 0.8;
+        let pi = std::f32::consts::PI;
+        for offset in [0.45, -0.45, 1.0, -1.0, 1.57, -1.57, 2.4, -2.4, pi] {
+            let d = Quat::from_rotation_y(offset) * dir;
+            if map.ray(origin, d, 1.4).is_none() && safe_ground_ahead(map, me, d) {
+                self.patrol_yaw = (-d.x).atan2(-d.z);
+                self.patrol_hold = 96;
+                let local = facing.inverse() * d * world.length().min(1.0);
+                return Vec2::new(local.x.clamp(-1.0, 1.0), local.z.clamp(-1.0, 1.0));
+            }
+        }
+        Vec2::ZERO
+    }
+
     fn avoid_obstacles(&self, map: &Range, me: &Player, desired: Vec3) -> Vec3 {
         if desired.length_squared() < 1e-4 {
             return Vec3::ZERO;
@@ -760,6 +793,39 @@ fn find_cover(map: &Range, start: Vec3, threat: Vec3) -> Option<Vec3> {
     best
 }
 
+/// The deepest drop a bot walks off. A fall starts to injure at 2 m
+/// ([`crate::injury::Health::land`]); the margin covers momentum and slopes.
+const SAFE_DROP: f32 = 1.8;
+
+/// The height of ground a soldier could walk on after stepping off at `at`:
+/// the first surface within 10 m below, as `Player::walk` finds its floor.
+/// None for a surface too steep to stand on, and for missing ground: past
+/// the map's edge a soldier drops to the world floor but cannot walk there.
+fn landing(map: &Range, at: Vec3) -> Option<f32> {
+    map.ray(at + Vec3::Y * 0.5, Vec3::NEG_Y, 10.5)
+        .filter(|hit| hit.normal.y > WALKABLE_NORMAL_Y)
+        .map(|hit| hit.point.y)
+}
+
+/// Whether the bot lands within [`SAFE_DROP`] from every point it could
+/// reach walking `dir` (a horizontal unit vector) before it could stop at its
+/// current speed. A deep drop or an open map edge is unsafe. A wall ahead ends the check, since the bot cannot walk
+/// through it.
+fn safe_ground_ahead(map: &Range, me: &Player, dir: Vec3) -> bool {
+    let speed = me.speed.with_y(0.0).length();
+    // Braking runs at 24 m/s² (see `Player::walk`); allow two ticks to react.
+    let reach = PLAYER_RADIUS + 0.35 + speed * speed / 48.0 + speed * 2.0 * DT;
+    let knee = me.feet + Vec3::Y * 0.4;
+    let reach = map
+        .ray(knee, dir, reach)
+        .map_or(reach, |h| knee.distance(h.point));
+    let steps = (reach / 0.2).ceil().max(1.0) as usize;
+    (1..=steps).all(|i| {
+        let at = me.feet + dir * (reach * i as f32 / steps as f32);
+        landing(map, at).is_some_and(|y| me.feet.y - y < SAFE_DROP)
+    })
+}
+
 fn forward_vec(yaw: f32, pitch: f32) -> Vec3 {
     Quat::from_rotation_y(yaw) * Quat::from_rotation_x(pitch) * Vec3::NEG_Z
 }
@@ -784,6 +850,7 @@ mod tests {
     use super::*;
     use crate::sim::{Player, Range};
     use bevy::math::vec3;
+    use bevy::prelude::default;
 
     fn fresh(skill: u8) -> Bot {
         Bot::new(skill, 42)
@@ -1148,6 +1215,152 @@ mod tests {
         target.health.hp = 0;
         let _ = bot.think(&map, &me, &[(3, &target)]);
         assert!(bot.memories.iter().all(|m| m.id != 3));
+    }
+
+    /// Runs `bot` on `me` for `ticks` against a still opponent, if any, and
+    /// returns the bot's lowest and final feet.
+    fn drive(
+        map: &Range,
+        bot: &mut Bot,
+        me: &mut Player,
+        opponent: Option<Player>,
+        ticks: usize,
+    ) -> (f32, Vec3) {
+        let mut lowest = me.feet.y;
+        for _ in 0..ticks {
+            let opponents: Vec<_> = opponent.iter().map(|o| (7, o)).collect();
+            let input = bot.think(map, me, &opponents);
+            input.apply(me, map);
+            lowest = lowest.min(me.feet.y);
+        }
+        (lowest, me.feet)
+    }
+
+    /// An 8 m square platform whose top is at `top`, over a floor (or over
+    /// nothing when `floor` is false).
+    fn platform(top: f32, floor: bool) -> Range {
+        let mut map = Range::default();
+        if floor {
+            map.block("floor", vec3(0., -0.5, 0.), vec3(120., 1., 120.), 0);
+        }
+        if top > 0. || !floor {
+            map.block("platform", vec3(0., top - 2., 0.), vec3(8., 4., 8.), 0);
+        }
+        map
+    }
+
+    #[test]
+    fn a_patrolling_bot_stays_on_a_platform_with_an_open_edge() {
+        // Past the edge there is no ground: only the world floor, level with
+        // the platform or 15 m below it.
+        for top in [0., 15.] {
+            let map = platform(top, false);
+            for seed in 1..=6 {
+                let mut bot = Bot::new(3, seed);
+                let mut me = Player {
+                    feet: vec3(0., top, 0.),
+                    ..default()
+                };
+                let (lowest, feet) = drive(&map, &mut bot, &mut me, None, 64 * 30);
+                let on = lowest > top - 0.05 && feet.x.abs() < 4.3 && feet.z.abs() < 4.3;
+                assert!(on, "seed {seed} walked off the {top} m edge to {feet}");
+            }
+        }
+    }
+
+    #[test]
+    fn bots_still_roam_the_bundled_maps() {
+        for level in [
+            crate::sim::Level::Range,
+            crate::sim::Level::Embassy,
+            crate::sim::Level::Castle,
+        ] {
+            let map = crate::sim::maps::fixture(level).to_range(level).unwrap();
+            for (i, &[x, z]) in map.5.spawns.iter().take(4).enumerate() {
+                let start = vec3(x, 0., z);
+                let mut bot = Bot::new(3, i as u64 + 1);
+                let mut me = Player {
+                    feet: start,
+                    ..default()
+                };
+                me.walk(&map, Vec2::ZERO, false, DT);
+                let start = me.feet;
+                let (_, feet) = drive(&map, &mut bot, &mut me, None, 64 * 10);
+                assert!(
+                    feet.with_y(0.).distance(start.with_y(0.)) > 8.,
+                    "{level:?}: the bot hardly moved from {start} to {feet}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_bot_chasing_or_backing_off_stops_at_a_deep_drop() {
+        let map = platform(4., true);
+        let on_top = vec3(0., 4., 0.);
+        // A visible enemy far below past the edge: the bot advances and
+        // strafes, but stops at the edge instead of jumping down 4 m.
+        for seed in 1..=4 {
+            let mut bot = Bot::new(1, seed);
+            let mut me = Player {
+                feet: on_top,
+                ..default()
+            };
+            let enemy = Player {
+                feet: vec3(0., 0., -45.),
+                ..default()
+            };
+            let (lowest, feet) = drive(&map, &mut bot, &mut me, Some(enemy), 64 * 12);
+            assert!(lowest > 3.95, "seed {seed} chased off the ledge to {feet}");
+            assert!(feet.z < -2.5, "seed {seed} never neared the edge: {feet}");
+        }
+        // An enemy too close in front: the bot backs off towards the edge
+        // behind it and stops there.
+        for seed in 1..=4 {
+            let mut bot = Bot::new(1, seed);
+            let mut me = Player {
+                feet: on_top + Vec3::Z * 2.,
+                ..default()
+            };
+            let enemy = Player {
+                feet: on_top - Vec3::Z * 3.,
+                ..default()
+            };
+            let (lowest, feet) = drive(&map, &mut bot, &mut me, Some(enemy), 64 * 12);
+            assert!(lowest > 3.95, "seed {seed} backed off the ledge to {feet}");
+        }
+    }
+
+    #[test]
+    fn a_bot_still_steps_off_a_curb_and_walks_down_stairs() {
+        // A kerb: the bot chases a distant enemy off a 30 cm step.
+        let map = platform(0.3, true);
+        let enemy = Player {
+            feet: vec3(0., 0., -45.),
+            ..default()
+        };
+        let mut bot = Bot::new(1, 5);
+        let mut me = Player {
+            feet: vec3(0., 0.3, 0.),
+            ..default()
+        };
+        let (_, feet) = drive(&map, &mut bot, &mut me, Some(enemy.clone()), 64 * 8);
+        assert!(feet.y < 0.05 && feet.z < -5., "stayed on the kerb: {feet}");
+
+        // A 3 m deck with a flight of 20 cm steps down to the enemy's side.
+        let mut map = platform(3., true);
+        for i in 0..15 {
+            let top = 2.8 - 0.2 * i as f32;
+            let z = -4.15 - 0.3 * i as f32;
+            map.block("step", vec3(0., top / 2., z), vec3(8., top, 0.3), 0);
+        }
+        let mut bot = Bot::new(1, 5);
+        let mut me = Player {
+            feet: vec3(0., 3., 0.),
+            ..default()
+        };
+        let (_, feet) = drive(&map, &mut bot, &mut me, Some(enemy), 64 * 12);
+        assert!(feet.y < 0.05 && feet.z < -9., "never walked down: {feet}");
     }
 
     #[test]
