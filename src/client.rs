@@ -211,10 +211,93 @@ fn crawl_audio(
     }
 }
 
+/// Horizontal speed above the 3.8 run pace that only a sprint reaches.
+const SPRINT_SPEED: f32 = 4.5;
+
+/// Hard breathing that builds while you sprint and settles after (#187).
+///
+/// `effort` climbs to 1 over about six seconds of sprinting and drains over
+/// about four once you stop. The loop is only heard while sprinting; when the
+/// sprint ends it fades out over a beat instead of cutting off.
+#[derive(Default, Clone, Copy, Debug, PartialEq)]
+struct Breath {
+    effort: f32,
+    gain: f32,
+}
+
+impl Breath {
+    const BUILD: f32 = 6.;
+    const RECOVER: f32 = 4.;
+    const FADE_IN: f32 = 0.6;
+    const FADE_OUT: f32 = 1.5;
+    const QUIET: f32 = 0.08;
+    const LOUD: f32 = 0.25;
+
+    /// Advance by `dt` seconds; returns the loop's gain and playback speed.
+    fn step(&mut self, sprinting: bool, dt: f32) -> (f32, f32) {
+        self.effort = if sprinting {
+            (self.effort + dt / Self::BUILD).min(1.)
+        } else {
+            (self.effort - dt / Self::RECOVER).max(0.)
+        };
+        let target = if sprinting {
+            Self::QUIET + (Self::LOUD - Self::QUIET) * self.effort
+        } else {
+            0.
+        };
+        let ramp = if target > self.gain {
+            Self::LOUD / Self::FADE_IN
+        } else {
+            Self::LOUD / Self::FADE_OUT
+        } * dt;
+        self.gain += (target - self.gain).clamp(-ramp, ramp);
+        (self.gain, 0.9 + 0.25 * self.effort)
+    }
+}
+
+#[derive(Component)]
+struct BreathAudio;
+
+fn breath_audio(
+    p: Res<Player>,
+    controls: Res<Controls>,
+    mut sinks: Query<&mut AudioSink, With<BreathAudio>>,
+    time: Res<Time<Real>>,
+    master: Res<volume::MasterVolume>,
+    mut breath: Local<Breath>,
+) {
+    let Ok(mut sink) = sinks.single_mut() else {
+        return;
+    };
+    let sprinting = controls.active
+        && p.health.hp > 0
+        && p.jog
+        && p.velocity == 0.
+        && !p.jumped
+        && p.speed.xz().length() > SPRINT_SPEED;
+    let (gain, speed) = breath.step(sprinting, time.delta_secs());
+    sink.set_volume(bevy::audio::Volume::Linear(gain * master.audible()));
+    if gain == 0. {
+        if !sink.is_paused() {
+            sink.pause();
+        }
+    } else {
+        sink.set_speed(speed);
+        if sink.is_paused() {
+            sink.play();
+        }
+    }
+}
+
 fn preload_audio(mut commands: Commands, assets: Res<AssetServer>) {
     commands.spawn((
         CrawlAudio,
         AudioPlayer::new(assets.load("crawl.ogg")),
+        PlaybackSettings::LOOP.paused(),
+    ));
+    commands.spawn((
+        BreathAudio,
+        AudioPlayer::new(assets.load("breath.ogg")),
         PlaybackSettings::LOOP.paused(),
     ));
 
@@ -685,7 +768,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
                 vitals::update,
                 ammo_hud::update,
                 scene::resize_world,
-                crawl_audio,
+                (crawl_audio, breath_audio),
                 scene::concealment,
                 (
                     scoreboard::update,
@@ -2197,6 +2280,63 @@ mod tests {
             impact_sound(&shot, shot.eye, 1., 0).unwrap().path,
             "body.ogg"
         );
+    }
+
+    #[test]
+    fn breathing_builds_with_the_sprint_and_fades_when_it_ends() {
+        let dt = 1. / 60.;
+        let run = |b: &mut Breath, sprinting, secs: f32| {
+            let mut out = (b.gain, 0.);
+            for _ in 0..(secs / dt).round() as usize {
+                let before = b.gain;
+                out = b.step(sprinting, dt);
+                // No frame jumps: the loop never pops in or cuts off.
+                assert!((out.0 - before).abs() <= 0.25 / 0.6 * dt + 1e-6);
+            }
+            out
+        };
+
+        // Standing still is silent.
+        let mut b = Breath::default();
+        assert_eq!(run(&mut b, false, 2.), (0., 0.9));
+
+        // A short dash is faint and near normal pace; a long sprint is harder.
+        let (short, short_pace) = run(&mut b, true, 1.);
+        assert!(short > 0.05 && short < 0.15, "{short}");
+        let (long, long_pace) = run(&mut b, true, 6.);
+        assert!((long - 0.25).abs() < 1e-3, "{long}");
+        assert!(long_pace > short_pace && (long_pace - 1.15).abs() < 1e-3);
+        assert_eq!(run(&mut b, true, 10.).0, long, "it levels off");
+
+        // Stopping (or jumping, or going down) fades it out over about 1.5 s.
+        let (fading, _) = run(&mut b, false, 0.5);
+        assert!(fading > 0.1 && fading < long, "{fading}");
+        assert_eq!(run(&mut b, false, 1.1).0, 0.);
+
+        // Effort lingers: sprinting again soon after starts harder than fresh.
+        let mut fresh = Breath::default();
+        let mut winded = b;
+        assert!(run(&mut winded, true, 1.).1 > run(&mut fresh, true, 1.).1);
+        // ...and is gone after a rest.
+        run(&mut b, false, 4.);
+        assert_eq!(b, Breath::default());
+    }
+
+    #[test]
+    fn one_breathing_loop_is_spawned_and_its_clip_ships() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<AudioSource>()
+            .add_systems(Startup, preload_audio);
+        app.update();
+        let world = app.world_mut();
+        let mut loops = world.query_filtered::<&PlaybackSettings, With<BreathAudio>>();
+        let settings: Vec<_> = loops.iter(world).collect();
+        assert_eq!(settings.len(), 1, "a single breathing voice, never stacked");
+        assert!(settings[0].paused);
+        assert!(matches!(settings[0].mode, bevy::audio::PlaybackMode::Loop));
+        let clip = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/breath.ogg");
+        assert!(clip.exists(), "{}", clip.display());
     }
 
     #[test]
