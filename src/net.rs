@@ -1368,7 +1368,7 @@ impl Peer {
         &mut self,
         map: &Range,
         tickets: &mut identity::Tickets,
-        occupied: &mut Vec<Vec3>,
+        occupied: &mut Vec<Occupant>,
         missed: u8,
     ) -> io::Result<Option<Shot>> {
         self.idle_ticks = self.idle_ticks.saturating_add(1);
@@ -1534,7 +1534,7 @@ impl Peer {
             ) else {
                 return Ok(None);
             };
-            occupied.push(feet);
+            occupied.push((feet, self.team));
             self.place(feet);
         }
 
@@ -1701,11 +1701,42 @@ fn spawn_center(map: &Range) -> Vec2 {
     spawns.iter().map(|&p| Vec2::from_array(p)).sum::<Vec2>() / spawns.len() as f32
 }
 
+/// A living player's feet and side, as respawn sites see them.
+type Occupant = (Vec3, Option<Team>);
+
+/// Enemies closer than this make a respawn site unsafe.
+const SPAWN_THREAT_RANGE: f32 = 30.;
+/// Enemies farther than this cannot see a respawn site through the fog.
+const SPAWN_SIGHT_RANGE: f32 = 150.;
+
+/// How dangerous a site is: enemies within [`SPAWN_THREAT_RANGE`], whether
+/// any enemy can see it, then nearness of the closest enemy. Lower is safer.
+fn spawn_danger(map: &Range, site: Vec3, enemies: &[Vec3]) -> (usize, bool, u32) {
+    let eye = site + Vec3::Y * 1.55;
+    let near = enemies
+        .iter()
+        .filter(|e| e.distance(site) < SPAWN_THREAT_RANGE)
+        .count();
+    let seen = enemies.iter().any(|e| {
+        let from = *e + Vec3::Y * 1.55;
+        let ray = eye - from;
+        ray.length() < SPAWN_SIGHT_RANGE
+            && map
+                .ray(from, ray.normalize_or_zero(), ray.length())
+                .is_none()
+    });
+    let nearest = enemies
+        .iter()
+        .map(|e| e.distance(site))
+        .fold(SPAWN_SIGHT_RANGE, f32::min);
+    (near, seen, (SPAWN_SIGHT_RANGE - nearest) as u32)
+}
+
 fn respawn_site(
     map: &Range,
     death: Vec3,
     previous: Vec3,
-    occupied: &[Vec3],
+    occupied: &[Occupant],
     killer: Option<Vec3>,
     side: Option<Team>,
 ) -> Option<Vec3> {
@@ -1724,20 +1755,49 @@ fn respawn_site(
         .filter(|&p| {
             p.distance(previous) > 5.
                 && p.distance(death) > 5.
-                && occupied.iter().all(|other| p.distance(*other) >= 10.)
+                && occupied.iter().all(|(other, _)| p.distance(*other) >= 10.)
                 && !map.overlaps(p + Vec3::Y * 0.015, 1.75)
         })
         .collect();
-    // Teams start on opposite halves. Fall back to any free site when the
-    // home half is full.
+    // In free-for-all every other living player is an enemy.
+    let enemies: Vec<_> = occupied
+        .iter()
+        .filter(|(_, team)| side.is_none() || *team != side)
+        .map(|(feet, _)| *feet)
+        .collect();
+    let mut scored: Vec<_> = available
+        .into_iter()
+        .map(|p| (spawn_danger(map, p, &enemies), p))
+        .collect();
+    // Teams start on opposite halves while their half is safe; otherwise
+    // any safer site will do. Fall back to any free site when the home half
+    // is full.
     let home = |p: &Vec3| match side {
         Some(Team::Red) => p.x < center.x,
         Some(Team::Blue) => p.x >= center.x,
         None => true,
     };
-    if available.iter().any(home) {
-        available.retain(home);
+    let safest = |sites: &[((usize, bool, u32), Vec3)], keep: &dyn Fn(&Vec3) -> bool| {
+        sites
+            .iter()
+            .filter(|(_, p)| keep(p))
+            .map(|&((near, seen, _), _)| (near, seen))
+            .min()
+    };
+    let overall = safest(&scored, &|_| true);
+    let at_home = safest(&scored, &home);
+    if at_home.is_some() && (at_home == overall || at_home == Some((0, false))) {
+        scored.retain(|(_, p)| home(p));
     }
+    // Keep only the safest sites: no enemy near and none in sight when
+    // possible, else the least crowded and then the farthest from enemies.
+    if let Some(&(best, _)) = scored.iter().min_by_key(|(danger, _)| *danger) {
+        let safe = (best.0, best.1) == (0, false);
+        scored.retain(|&(danger, _)| {
+            (danger.0, danger.1) == (best.0, best.1) && (safe || danger.2 <= best.2 + 10)
+        });
+    }
+    let mut available: Vec<_> = scored.into_iter().map(|(_, p)| p).collect();
     if available.is_empty() {
         return None;
     }
@@ -1775,7 +1835,7 @@ fn respawn_site(
 }
 
 impl Computer {
-    fn respawn(&mut self, map: &Range, tick: u64, occupied: &[Vec3]) {
+    fn respawn(&mut self, map: &Range, tick: u64, occupied: &[Occupant]) {
         self.down_ticks = self.down_ticks.saturating_add(1);
         if (self.down_ticks as u64) < BOT_RESPAWN_DELAY.as_secs() * 64 {
             return;
@@ -1802,13 +1862,13 @@ impl Computer {
         self.player.yaw = feet.x.atan2(feet.z);
     }
 }
-fn alive_feet(peers: &[Peer], bots: &[Computer]) -> Vec<Vec3> {
+fn alive_feet(peers: &[Peer], bots: &[Computer]) -> Vec<Occupant> {
     peers
         .iter()
-        .map(|p| &p.player)
-        .chain(bots.iter().map(|b| &b.player))
-        .filter(|p| p.health.hp > 0)
-        .map(|p| p.feet)
+        .map(|p| (&p.player, p.team))
+        .chain(bots.iter().map(|b| (&b.player, b.team)))
+        .filter(|(p, _)| p.health.hp > 0)
+        .map(|(p, team)| (p.feet, team))
         .collect()
 }
 
@@ -1874,13 +1934,13 @@ fn start_match(
     for p in peers.iter_mut() {
         let feet = respawn_site(map, p.player.feet, p.player.feet, &occupied, None, p.team)
             .unwrap_or(p.spawn_feet);
-        occupied.push(feet);
+        occupied.push((feet, p.team));
         p.place(feet);
     }
     for b in bots.iter_mut() {
         let feet = respawn_site(map, b.player.feet, b.player.feet, &occupied, None, b.team)
             .unwrap_or(b.spawn_feet);
-        occupied.push(feet);
+        occupied.push((feet, b.team));
         b.place(map.3, tick, feet);
     }
 }
@@ -2122,11 +2182,11 @@ pub fn serve_with_art(
         let mut occupied: Vec<_> = peers
             .iter()
             .filter(|p| p.player.health.hp > 0)
-            .map(|p| p.player.feet)
+            .map(|p| (p.player.feet, p.team))
             .chain(
                 bots.iter()
                     .filter(|b| b.player.health.hp > 0)
-                    .map(|b| b.player.feet),
+                    .map(|b| (b.player.feet, b.team)),
             )
             .collect();
         let mut live_eyes = [None; 4];
@@ -2745,19 +2805,19 @@ pub fn serve_with_art(
             let mut occupied: Vec<_> = peers
                 .iter()
                 .filter(|p| p.player.health.hp > 0)
-                .map(|p| p.player.feet)
+                .map(|p| (p.player.feet, p.team))
                 .collect();
             occupied.extend(
                 bots.iter()
                     .filter(|b| b.player.health.hp > 0)
-                    .map(|b| b.player.feet),
+                    .map(|b| (b.player.feet, b.team)),
             );
             for (b, action) in bots.iter_mut().zip(actions) {
                 if b.player.health.hp == 0 {
                     if allow_respawn {
                         b.respawn(&map, tick, &occupied);
                         if b.player.health.hp > 0 {
-                            occupied.push(b.player.feet);
+                            occupied.push((b.player.feet, b.team));
                         }
                     }
                     continue;
@@ -4287,6 +4347,151 @@ mod tests {
         assert_eq!(team_choice("/team auto", Team::Red, [3, 1]), Ok(Team::Blue));
         assert!(team_choice("/team auto", Team::Red, [1, 1]).is_err());
     }
+    fn unteamed(feet: &[Vec3]) -> Vec<Occupant> {
+        feet.iter().map(|&p| (p, None)).collect()
+    }
+    /// A flat converted-style map with a spawn zone in each corner, far
+    /// enough apart that enemies at one cannot see another.
+    fn four_zone_map(solids: Vec<maps::SolidData>) -> Range {
+        let file = maps::MapFile {
+            schema: 2,
+            id: "fourzones".into(),
+            spawns: [(-300., -60.), (-300., 60.), (300., -60.), (300., 60.)]
+                .map(|(x, z)| maps::SpawnData {
+                    pos: [x, z],
+                    yaw: 0.,
+                })
+                .to_vec(),
+            solids,
+            collision_mesh: Some(maps::CollisionMesh {
+                vertices: vec![
+                    [-400., 5., -400.],
+                    [-400., 5., 400.],
+                    [400., 5., -400.],
+                    [400., 5., 400.],
+                ],
+                indices: vec![[0, 1, 2], [2, 1, 3]],
+                materials: vec![],
+                tri_materials: vec![],
+            }),
+            ..Default::default()
+        };
+        file.to_range(Level::Castle).unwrap()
+    }
+
+    #[test]
+    fn respawns_avoid_zones_crowded_by_enemies_even_with_the_killer_elsewhere() {
+        let map = four_zone_map(vec![]);
+        let zone = |x: f32, z: f32| vec3(x, 5., z);
+        let near = |site: Vec3, at: Vec3| site.xz().distance(at.xz()) < 20.;
+        // Three blues camp at the red zone in the south-west; the killer is
+        // far east, so the old rule would send red towards the campers.
+        let camp = [zone(-300., -60.), zone(-296., -62.), zone(-302., -55.)];
+        let mut occupied: Vec<Occupant> = camp.iter().map(|&p| (p, Some(Team::Blue))).collect();
+        occupied.push((zone(300., 0.), Some(Team::Blue)));
+        let killer = Some(zone(300., 0.) + Vec3::Y * 1.55);
+        for _ in 0..12 {
+            let red = respawn_site(
+                &map,
+                Vec3::ZERO,
+                Vec3::ZERO,
+                &occupied,
+                killer,
+                Some(Team::Red),
+            )
+            .unwrap();
+            assert!(near(red, zone(-300., 60.)), "quiet home zone: {red}");
+        }
+        // With campers at both red zones, red leaves its half.
+        occupied.extend([zone(-300., 60.), zone(-297., 57.)].map(|p| (p, Some(Team::Blue))));
+        for _ in 0..12 {
+            let red = respawn_site(
+                &map,
+                Vec3::ZERO,
+                Vec3::ZERO,
+                &occupied,
+                None,
+                Some(Team::Red),
+            )
+            .unwrap();
+            assert!(red.x > 0., "safe zone across the map: {red}");
+        }
+        // Teammates are not a threat: blue still spawns beside them at home.
+        let blue = respawn_site(
+            &map,
+            Vec3::ZERO,
+            Vec3::ZERO,
+            &occupied,
+            None,
+            Some(Team::Blue),
+        )
+        .unwrap();
+        assert!(blue.x > 0., "{blue}");
+        // In free-for-all everyone is an enemy, whatever their team.
+        let crowd: Vec<Occupant> = [zone(-300., -60.), zone(-300., 60.), zone(300., -60.)]
+            .into_iter()
+            .zip([Some(Team::Red), None, Some(Team::Blue)])
+            .collect();
+        for _ in 0..12 {
+            let site = respawn_site(&map, Vec3::ZERO, Vec3::ZERO, &crowd, None, None).unwrap();
+            assert!(near(site, zone(300., 60.)), "the one empty zone: {site}");
+        }
+    }
+
+    #[test]
+    fn respawns_prefer_cover_and_fall_back_to_the_least_dangerous_site() {
+        // A block hides the north-west zone from an enemy between the two
+        // west zones; the south-west zone stays in plain sight.
+        let block = maps::SolidData {
+            name: "wall".into(),
+            pos: [-270., 10., 30.],
+            rot: [0., 0., 0., 1.],
+            size: [20., 10., 20.],
+            color: 0x808080,
+            collision_only: false,
+        };
+        let map = four_zone_map(vec![block]);
+        let watcher = [(vec3(-240., 5., 0.), Some(Team::Blue))];
+        for _ in 0..12 {
+            let red = respawn_site(
+                &map,
+                Vec3::ZERO,
+                Vec3::ZERO,
+                &watcher,
+                None,
+                Some(Team::Red),
+            )
+            .unwrap();
+            assert!(
+                red.xz().distance(vec2(-300., 60.)) < 20.,
+                "behind the block: {red}"
+            );
+            assert!(!spawn_danger(&map, red, &[watcher[0].0]).1, "hidden: {red}");
+        }
+        // An enemy on every zone and two on one: no site is safe, but a
+        // respawn still happens, clear of everyone and away from the pair.
+        let map = four_zone_map(vec![]);
+        let mut everywhere: Vec<Occupant> = map
+            .5
+            .spawns
+            .iter()
+            .map(|&[x, z]| (vec3(x, 5., z), None))
+            .collect();
+        everywhere.push((vec3(-300., 5., -48.), None));
+        for _ in 0..12 {
+            let site = respawn_site(&map, Vec3::ZERO, Vec3::ZERO, &everywhere, None, None)
+                .expect("the least dangerous site when none is safe");
+            assert!(
+                everywhere.iter().all(|(p, _)| site.distance(*p) >= 10.),
+                "{site}"
+            );
+            assert!(
+                site.xz().distance(vec2(-300., -60.)) > 30.,
+                "not at the pair: {site}"
+            );
+        }
+    }
+
     #[test]
     fn converted_maps_respawn_on_their_spawns_at_surface_height() {
         let file = maps::MapFile {
@@ -4316,7 +4521,7 @@ mod tests {
         let mut occupied = vec![];
         for _ in 0..6 {
             let feet = respawn_site(&map, Vec3::ZERO, Vec3::ZERO, &occupied, None, None).unwrap();
-            occupied.push(feet);
+            occupied.push((feet, None));
         }
         let killer = Some(vec3(-30., 6.5, 0.));
         let far = respawn_site(&map, Vec3::ZERO, Vec3::ZERO, &[], killer, None).unwrap();
@@ -4394,7 +4599,14 @@ mod tests {
             .map(|&(x, z)| vec3(x, 0., z))
             .collect();
         assert_eq!(
-            respawn_site(&map, Vec3::ZERO, Vec3::ZERO, &occupied, Some(Vec3::Y), None),
+            respawn_site(
+                &map,
+                Vec3::ZERO,
+                Vec3::ZERO,
+                &unteamed(&occupied),
+                Some(Vec3::Y),
+                None
+            ),
             None
         );
         let close = vec3(0., 1.55, -23.);
@@ -4415,13 +4627,13 @@ mod tests {
         for (index, &death) in spawns.iter().enumerate() {
             let others: Vec<_> = (0..4).filter(|&i| i != index).map(|i| spawns[i]).collect();
             for side in [None, Some(Team::Red), Some(Team::Blue)] {
-                let site = respawn_site(&map, death, death, &others, None, side)
+                let site = respawn_site(&map, death, death, &unteamed(&others), None, side)
                     .expect("a free site with every other spawn taken");
                 assert!(others.iter().all(|other| site.distance(*other) >= 10.));
                 assert!(site.distance(death) > 5.);
             }
         }
-        let site = respawn_site(&map, Vec3::ZERO, Vec3::ZERO, &spawns, None, None)
+        let site = respawn_site(&map, Vec3::ZERO, Vec3::ZERO, &unteamed(&spawns), None, None)
             .expect("a free site with every spawn taken");
         assert!(spawns.iter().all(|other| site.distance(*other) >= 10.));
     }
@@ -4439,10 +4651,10 @@ mod tests {
             let old = bot.player.feet;
             bot.player.health.hp = 0;
             for t in 1..320 {
-                bot.respawn(&map, i * 320 + t, &occupied);
+                bot.respawn(&map, i * 320 + t, &unteamed(&occupied));
             }
             assert_eq!(bot.player.health.hp, 0);
-            bot.respawn(&map, (i + 1) * 320, &occupied);
+            bot.respawn(&map, (i + 1) * 320, &unteamed(&occupied));
             assert_eq!(bot.player.health.hp, 100);
             assert!(bot.player.feet.distance(old) > 5.);
             assert!(occupied.iter().all(|p| p.distance(bot.player.feet) >= 10.));
