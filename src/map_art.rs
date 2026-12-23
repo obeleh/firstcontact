@@ -79,8 +79,8 @@ pub const FILES: &[(&str, usize, &str)] = &[
     ),
     (
         "fir.glb",
-        13699583,
-        "79cb300a1d3d7d4420b2bc3b333887a599cd533d7c09d9e6191844a0c43d2501",
+        14462312,
+        "e9dfc528d24df85e4fef59ecdf673322d5df3a7e6a8fc19980a0868d2a7e04ec",
     ),
     (
         "grass.glb",
@@ -390,4 +390,42 @@ fn scene_hash_and_resource_boundaries() {
     let mut changed = source.to_vec();
     *changed.last_mut().unwrap() ^= 1;
     assert!(!valid_scene(&name, &changed));
+}
+
+#[test]
+fn fir_glb_contains_green_needle_card_geometry_on_both_lod_meshes() {
+    let raw = std::fs::read("assets/fir.glb").expect("read assets/fir.glb");
+    assert_eq!(&raw[0..4], b"glTF");
+    let jlen = u32::from_le_bytes(raw[12..16].try_into().unwrap()) as usize;
+    let gltf: serde_json::Value =
+        serde_json::from_slice(&raw[20..20 + jlen]).expect("parse fir.glb json");
+    let bin_off = 20 + jlen + 8;
+    let meshes = gltf["meshes"].as_array().expect("meshes");
+    assert!(meshes.len() >= 2, "expected near and distant fir meshes");
+    let bvs = gltf["bufferViews"].as_array().unwrap();
+    let accs = gltf["accessors"].as_array().unwrap();
+    for (mi, mesh) in meshes.iter().enumerate().take(2) {
+        let mut needle_verts = 0usize;
+        for prim in mesh["primitives"].as_array().unwrap() {
+            if prim["material"].as_u64() != Some(2) {
+                continue;
+            }
+            let uv_acc = &accs[prim["attributes"]["TEXCOORD_0"].as_u64().unwrap() as usize];
+            let bv = &bvs[uv_acc["bufferView"].as_u64().unwrap() as usize];
+            let off = bin_off
+                + bv["byteOffset"].as_u64().unwrap_or(0) as usize
+                + uv_acc["byteOffset"].as_u64().unwrap_or(0) as usize;
+            let count = uv_acc["count"].as_u64().unwrap() as usize;
+            for i in 0..count {
+                let u = f32::from_le_bytes(raw[off + i * 8..off + i * 8 + 4].try_into().unwrap());
+                if u > 0.15 {
+                    needle_verts += 1;
+                }
+            }
+        }
+        assert!(
+            needle_verts >= 1000,
+            "fir.glb mesh {mi} must contain needle-card vertices in green sprig UV region (u > 0.15), got {needle_verts}"
+        );
+    }
 }
