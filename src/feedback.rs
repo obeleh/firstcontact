@@ -492,7 +492,7 @@ pub(super) fn edit(
             }
             let body = serde_json::to_vec(
                 &serde_json::json!({"note":editor.note.trim(),"map":editor.map,
-                "version":crate::VERSION,"code":editor.code,"jpeg":STANDARD.encode(&editor.jpeg)}),
+                "version":crate::version(),"code":editor.code,"jpeg":STANDARD.encode(&editor.jpeg)}),
             )
             .unwrap();
             editor.status = "Sending to GitHub...".into();
@@ -670,7 +670,7 @@ pub(super) fn draw(
     .with_children(|ui|{
         let review=editor.preview.is_some();
         let title=if review {"REVIEW PUBLIC REPORT"} else {"CAPTURE FEEDBACK"};
-        ui.spawn(text(format!("{}    /    {}    /    v{}",title,editor.map,crate::VERSION),20.,20.,accent));
+        ui.spawn(text(format!("{}    /    {}    /    v{}",title,editor.map,crate::version()),20.,20.,accent));
         if !review {
             let (crop_btn, draw_btn) = tool_buttons(win);
             let btn_specs = [

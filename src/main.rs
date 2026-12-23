@@ -1,16 +1,12 @@
 #[cfg(feature = "client")]
-mod client;
+use fc_client::{client, update};
 use fc_server::{map_art, net};
-#[cfg(feature = "client")]
-use fc_server::playback;
-#[cfg(feature = "client")]
-use fc_sim::injury;
 use fc_sim::sim;
-#[cfg(feature = "client")]
-mod update;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn main() -> std::io::Result<()> {
+    #[cfg(feature = "client")]
+    fc_client::set_version(VERSION);
     let mut args: Vec<_> = std::env::args().skip(1).collect();
     if args.len() == 1 && matches!(args[0].as_str(), "--version" | "-V") {
         println!("First Contact {VERSION}");

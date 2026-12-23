@@ -447,7 +447,7 @@ impl Impact {
     }
 }
 #[path = "browser.rs"]
-pub(crate) mod browser;
+pub mod browser;
 pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
     let (world, player) = match &link {
         Some(session) => session.world(),
@@ -517,7 +517,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
                 .set(WindowPlugin {
                     primary_window: Some(Window {
                         present_mode: bevy::window::PresentMode::AutoNoVsync,
-                        title: format!("First Contact v{}", crate::VERSION),
+                        title: format!("First Contact v{}", crate::version()),
                         ..default()
                     }),
                     ..default()

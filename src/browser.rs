@@ -508,7 +508,7 @@ fn listed<'a>(url: &str, servers: &'a [Server]) -> io::Result<&'a str> {
         .ok_or_else(|| io::Error::other("Server unavailable or full"))
 }
 
-pub(crate) fn from_url(url: &str) -> io::Result<net::Client> {
+pub fn from_url(url: &str) -> io::Result<net::Client> {
     let servers = discover()?;
     let (url, ticket) = url
         .split_once("?ticket=")
