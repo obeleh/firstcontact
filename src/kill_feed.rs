@@ -453,18 +453,31 @@ pub(super) fn update(
             outline.color = faded(scene::color(hud_style::ACCENT_NORMAL), alpha);
         }
     }
-    for (tint, text, background, image) in &mut tints {
+    for (tint, mut text, mut background, mut image) in &mut tints {
         let Ok((_, row, ..)) = rows.get(tint.row) else {
             continue;
         };
         let color = faded(tint.color, fade(row));
-        if let Some(mut text) = text {
-            text.0 = color;
-        } else if let Some(mut background) = background {
-            background.0 = color;
-        } else if let Some(mut image) = image {
-            image.color = color;
-        }
+        let image = image.as_deref_mut();
+        apply_tint(color, text.as_deref_mut(), image, background.as_deref_mut());
+    }
+}
+
+/// Fades one tinted part of a row: a label's text, an icon's image or a
+/// chip's background. Every UI node has a background, so an icon's stays
+/// clear and only its image takes the colour (#142).
+fn apply_tint(
+    color: Color,
+    text: Option<&mut TextColor>,
+    image: Option<&mut ImageNode>,
+    background: Option<&mut BackgroundColor>,
+) {
+    if let Some(text) = text {
+        text.0 = color;
+    } else if let Some(image) = image {
+        image.color = color;
+    } else if let Some(background) = background {
+        background.0 = color;
     }
 }
 
@@ -523,6 +536,26 @@ mod tests {
         assert_eq!(labels(&shot), ("M24 SWS", vec!["HEADSHOT", "WALLBANG"]));
         assert_eq!(labels(&Cause::Fall), ("FALL", vec![]));
         assert_eq!(labels(&Cause::Grenade).0, "40MM");
+    }
+
+    #[test]
+    fn fading_an_icon_tints_its_image_and_keeps_its_background_clear() {
+        let tint = Color::srgba(1., 0.8, 0.2, 0.5);
+        let mut image = ImageNode::default();
+        let mut background = BackgroundColor::default();
+        apply_tint(tint, None, Some(&mut image), Some(&mut background));
+        assert_eq!(image.color, tint);
+        assert_eq!(background.0, BackgroundColor::default().0);
+
+        let mut chip = BackgroundColor::default();
+        apply_tint(tint, None, None, Some(&mut chip));
+        assert_eq!(chip.0, tint);
+
+        let mut label = TextColor::default();
+        let mut label_background = BackgroundColor::default();
+        apply_tint(tint, Some(&mut label), None, Some(&mut label_background));
+        assert_eq!(label.0, tint);
+        assert_eq!(label_background.0, BackgroundColor::default().0);
     }
 
     #[test]
