@@ -46,12 +46,20 @@ Use a unit quaternion in `[x, y, z, w]` order. `[0, 0, 0, 1]` is upright with no
 | `solids` | Rendered cuboids that block movement and shots. Use ordinary names such as `stone`, `wood`, `metal`, `glass`, `brick`, or `ground`. Reserve names such as `board`, `moving plate`, and `trunk` for their existing game behaviours. |
 | `scenery` | A bundled `fir`, `shrub`, `grass`, or `rock` with position, rotation and per-axis scale. Add a corresponding solid when the scenery needs physical cover. |
 | `decorations` | A `box`, `sphere`, or `cylinder` with position, rotation, size, and material. Use it for details players can walk or shoot through. Keep furniture that should block players in `solids`. |
-| `models` | Bundled renderer models. Accepted names are `shrub02`, `shrub03`, `shrub04`, `fern02`, `shrub`, `grass`, and `distant_fir`. Use the same transforms as scenery. Optional `concealment: true` puts a model in the Range concealment display. |
+| `models` | Bundled renderer models. Accepted names are `privet`, `shrub02`, `shrub03`, `shrub04`, `fern02`, `shrub`, `grass`, and `distant_fir`. Use the same transforms as scenery. Optional `concealment: true` puts a model in the Range concealment display. |
 | `lights` | Point lights with position, sRGB color in 0–1, intensity in lumens, range in metres, and source radius in metres. A visible lamp and its light each need an entry. |
 | `environment` | Optional per-map overrides for sun, ambient light, and fog. Set `ambient_brightness` for diffuse fill. |
 | `hideouts`, `stations` | `[x, z]` points for Range bot concealment and training dummies. Dummies face the origin. There are at most four training stations. |
 
 The first five fields through `scenery` are required. Later arrays can be omitted. Colors on solids and decoration materials are decimal RGB integers. For example, `0xffffff` in a design tool becomes `16777215` in JSON. Solid colors can also select textures from the game's palette. A decoration material requires `color`, `roughness`, and `metallic`. The latter two range from 0 to 1. Optional fields include linear RGB `emissive` and a bundled `texture` named `soil`, `marble`, `paving`, or `track`. On textured boxes, `texture_repeats` sets the repetition along each local axis. The format does not load arbitrary local paths or URLs from a server map.
+
+For a human-sized bush, add this entry to `models` with its base on the ground. At unit scale it spans 2.4 × 2.1 m and stands 1.65 m tall. Use a client and server that recognize `privet`.
+
+```json
+{"name":"privet","pos":[12,0,-4],"rot":[0,0,0,1],"scale":[1,1,1],"concealment":true}
+```
+
+Meadow grass grows automatically on the Range grass palette, soil heightfields and imported collision triangles tagged `grass`. For imported maps set `collision_mesh.materials` and give each triangle its palette index in `tri_materials`. Mark paths, buildings and water separately. Visual texture names alone do not control growth. The client samples the uppermost surface, so areas under roofs and overhangs stay clear. Both plants are visual only.
 
 Keep materials and asset names consistent with the bundled maps. Give adjoining surfaces separate planes or an intentional seam to avoid flicker. Keep scenery roots within the soil bed and view the result from both directions along the intended route.
 

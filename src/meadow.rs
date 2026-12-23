@@ -1,0 +1,306 @@
+//! Render-only meadow. Anchor batches to world tiles, never to the moving camera.
+use super::*;
+use crate::sim::maps::Texture;
+use bevy::mesh::{Indices, PrimitiveTopology};
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use std::collections::HashMap;
+
+const TILE: f32 = 8.;
+const RADIUS: i32 = 6;
+
+#[derive(Default)]
+pub(super) struct Meadow {
+    root: Option<Entity>,
+    material: Option<Handle<StandardMaterial>>,
+    tiles: HashMap<IVec2, Option<Entity>>,
+    pending: Vec<IVec2>,
+    center: Option<IVec2>,
+}
+
+pub(super) fn stream(
+    mut commands: Commands,
+    map: Res<Range>,
+    root: Single<Entity, With<scene::Scenery>>,
+    camera: Single<&Transform, With<Camera3d>>,
+    mut state: Local<Meadow>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    (mut materials, mut images): (ResMut<Assets<StandardMaterial>>, ResMut<Assets<Image>>),
+) {
+    if state.root != Some(*root) {
+        // Scenery owns the old tile entities and despawns them on map change.
+        *state = Meadow {
+            root: Some(*root),
+            ..default()
+        };
+        if !map.0.iter().any(native_grass)
+            && !map.5.collision_tri_materials.contains(&"grass")
+            && !map
+                .5
+                .terrain
+                .as_ref()
+                .is_some_and(|t| t.texture == Texture::Soil)
+        {
+            return;
+        }
+        state.material = Some(materials.add(StandardMaterial {
+            base_color_texture: Some(images.add(blades())),
+            alpha_mode: AlphaMode::Mask(0.48),
+            cull_mode: None,
+            perceptual_roughness: 1.,
+            ..default()
+        }));
+    }
+    let Some(material) = state.material.clone() else {
+        return;
+    };
+    let center = (camera.translation.xz() / TILE).floor().as_ivec2();
+    if state.center != Some(center) {
+        state.center = Some(center);
+        // Keep one spare ring so strafing across a boundary doesn't churn meshes.
+        state.tiles.retain(|p, e| {
+            if (*p - center).abs().max_element() <= RADIUS + 1 {
+                return true;
+            }
+            if let Some(id) = e {
+                commands.entity(*id).despawn();
+            }
+            false
+        });
+        state.pending.clear();
+        for x in -RADIUS..=RADIUS {
+            for z in -RADIUS..=RADIUS {
+                let p = center + IVec2::new(x, z);
+                if !state.tiles.contains_key(&p) {
+                    state.pending.push(p);
+                }
+            }
+        }
+        state
+            .pending
+            .sort_by_key(|p| -(*p - center).length_squared());
+    }
+    // Bound sampling per frame even on very large downloaded levels.
+    for _ in 0..2 {
+        let Some(p) = state.pending.pop() else { break };
+        let entity = patch(&map, p).map(|mesh| {
+            commands
+                .spawn((
+                    Mesh3d(meshes.add(mesh)),
+                    MeshMaterial3d(material.clone()),
+                    ChildOf(*root),
+                    bevy::light::NotShadowCaster,
+                ))
+                .id()
+        });
+        state.tiles.insert(p, entity);
+    }
+}
+
+fn native_grass(s: &crate::sim::Solid) -> bool {
+    !s.collision_only
+        && (s.name == "grass"
+            || (matches!(s.name, "ground" | "bank") && matches!(s.color, 0x74734b | 0x666739)))
+}
+
+struct Seed(u32);
+impl Seed {
+    fn next(&mut self) -> f32 {
+        self.0 = self.0.wrapping_mul(1664525).wrapping_add(1013904223);
+        (self.0 >> 8) as f32 / 16777216.
+    }
+}
+
+fn patch(map: &Range, tile: IVec2) -> Option<Mesh> {
+    let origin = tile.as_vec2() * TILE;
+    // Range tracks are visual overlays, invisible to the physics ray.
+    let paths: Vec<_> = map
+        .5
+        .decorations
+        .iter()
+        .filter(|d| {
+            matches!(
+                d.material.texture,
+                Some(
+                    Texture::Track
+                        | Texture::Asphalt
+                        | Texture::Paving
+                        | Texture::Cobblestone
+                        | Texture::Concrete
+                )
+            ) && (Vec3::from_array(d.pos).xz() - origin - Vec2::splat(TILE / 2.)).length()
+                < TILE + Vec3::from_array(d.size).length() / 2.
+        })
+        .collect();
+    let mut rng =
+        Seed((tile.x as u32).wrapping_mul(0x9e3779b9) ^ (tile.y as u32).wrapping_mul(0x85ebca6b));
+    let mut positions = Vec::new();
+    let mut colors = Vec::new();
+    let mut uv = Vec::new();
+    let mut indices = Vec::new();
+    const N: usize = 14;
+    for i in 0..N * N {
+        let p = origin
+            + vec2((i % N) as f32 + rng.next(), (i / N) as f32 + rng.next()) * (TILE / N as f32);
+        let Some(h) = map.ray(
+            vec3(p.x, crate::sim::maps::MAX_COORD, p.y),
+            Vec3::NEG_Y,
+            2. * crate::sim::maps::MAX_COORD,
+        ) else {
+            continue;
+        };
+        if h.normal.y < 0.7
+            || !(h.name == "grass"
+                || map.0.get(h.surface).is_some_and(native_grass)
+                || (h.surface == map.0.len()
+                    && map
+                        .5
+                        .terrain
+                        .as_ref()
+                        .is_some_and(|t| t.texture == Texture::Soil)))
+        {
+            continue;
+        }
+        if paths.iter().any(|d| {
+            let local = Quat::from_array(d.rot).inverse() * (h.point - Vec3::from_array(d.pos));
+            local
+                .abs()
+                .cmple(Vec3::from_array(d.size) * 0.5 + Vec3::splat(0.28))
+                .all()
+        }) {
+            continue;
+        }
+        let angle = rng.next() * std::f32::consts::PI;
+        let height = 0.18 + 0.12 * rng.next();
+        let tint = 0.66 + 0.35 * rng.next() + 0.12 * (p.x * 1.7 + p.y.sin()).sin();
+        for a in [angle, angle + std::f32::consts::FRAC_PI_2] {
+            let mut side = vec3(a.cos(), 0., a.sin()) * (0.24 + 0.09 * rng.next());
+            side.y = -side.dot(h.normal) / h.normal.y;
+            let root = h.point - Vec3::Y * 0.018;
+            let tip = h.point + Vec3::Y * height + side.cross(Vec3::Y) * (rng.next() - 0.5) * 0.6;
+            let k = positions.len() as u32;
+            for v in [root - side, root + side, tip + side, tip - side] {
+                positions.push(v.to_array());
+            }
+            let u = rng.next() * 0.49;
+            uv.extend([[u, 1.], [u + 0.5, 1.], [u + 0.5, 0.], [u, 0.]]);
+            colors.extend([[tint, tint, tint * 0.93, 1.]; 4]);
+            indices.extend([k, k + 1, k + 2, k, k + 2, k + 3]);
+        }
+    }
+    if positions.is_empty() {
+        return None;
+    }
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        bevy::asset::RenderAssetUsages::RENDER_WORLD,
+    );
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0., 1., 0.]; positions.len()]);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uv);
+    mesh.insert_indices(Indices::U32(indices));
+    Some(mesh)
+}
+
+// One shared sheet of bent, tapered blades, scattered clover and pale seed heads.
+fn blades() -> Image {
+    const W: usize = 768;
+    const H: usize = 192;
+    let mut pixels = [103u8, 126, 54, 0].repeat(W * H);
+    let mut rng = Seed(256);
+    for i in 0..245 {
+        let base = rng.next() * W as f32;
+        let bend = (rng.next() - 0.5) * 146.;
+        let height = if i % 17 == 0 {
+            184
+        } else {
+            (63. + rng.next() * 110.) as usize
+        };
+        let shade = 0.58 + 0.54 * rng.next();
+        for y in 0..height {
+            let t = y as f32 / height as f32;
+            let x = (base + bend * t * t) as i32;
+            let seed = i % 17 == 0 && t > 0.85;
+            let radius = if seed { 2 } else { (3.5 * (1. - t)) as i32 };
+            for dx in -radius..=radius {
+                let idx = ((H - 1 - y) * W + (x + dx).rem_euclid(W as i32) as usize) * 4;
+                let b = shade * (0.41 + t * 0.68) * if dx < 0 { 0.83 } else { 1. };
+                let rgb = if seed {
+                    [205., 181., 104.]
+                } else {
+                    [131., 151., 62.]
+                };
+                pixels[idx..idx + 3].copy_from_slice(&rgb.map(|c| (c * b) as u8));
+                pixels[idx + 3] = 255;
+            }
+        }
+    }
+    for _ in 0..14 {
+        let x = 12 + (rng.next() * 740.) as i32;
+        let y = 110 + (rng.next() * 55.) as i32;
+        for (u, v) in [(0, -6), (-6, 3), (6, 3)] {
+            for dx in -5..=5 {
+                for dy in -5..=5 {
+                    if dx * dx + dy * dy <= 25 {
+                        let k = ((y + v + dy) as usize * W + (x + u + dx) as usize) * 4;
+                        pixels[k..k + 4].copy_from_slice(&[62, 100 + (5 - dy) as u8 * 3, 40, 255]);
+                    }
+                }
+            }
+        }
+    }
+    Image::new(
+        Extent3d {
+            width: W as u32,
+            height: H as u32,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        pixels,
+        TextureFormat::Rgba8UnormSrgb,
+        default(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn imported_slope_only_grows_on_tagged_triangles() {
+        use crate::sim::maps::{CollisionMesh, fixture};
+        let mut file = fixture(Level::Range);
+        file.decorations.clear();
+        file.collision_mesh = Some(CollisionMesh {
+            vertices: vec![[0., 10., 0.], [8., 12., 0.], [0., 10., 8.], [8., 12., 8.]],
+            indices: vec![[0, 2, 1], [1, 2, 3]],
+            materials: vec!["grass".into(), "stone".into()],
+            tri_materials: vec![0, 1],
+        });
+        let map = file.to_range(Level::Range).unwrap();
+        let tile = patch(&map, IVec2::ZERO).unwrap();
+        let points = tile
+            .attribute(Mesh::ATTRIBUTE_POSITION)
+            .unwrap()
+            .as_float3()
+            .unwrap();
+        for card in points.chunks_exact(4) {
+            let root = (Vec3::from_array(card[0]) + Vec3::from_array(card[1])) * 0.5;
+            assert!(root.x + root.z <= 8.001);
+            assert!((root.y + 0.018 - 10. - root.x * 0.25).abs() < 0.001);
+        }
+    }
+
+    #[test]
+    fn meadow_skips_range_track_and_embassy_paving() {
+        let map = Level::Range.build();
+        assert!(patch(&map, IVec2::new(0, -1)).is_none());
+        let tile = IVec2::new(1, -1);
+        let a = patch(&map, tile).unwrap();
+        let b = patch(&map, tile).unwrap();
+        assert_eq!(
+            a.attribute(Mesh::ATTRIBUTE_POSITION).unwrap().as_float3(),
+            b.attribute(Mesh::ATTRIBUTE_POSITION).unwrap().as_float3()
+        );
+        assert!(patch(&Level::Embassy.build(), IVec2::ZERO).is_none());
+    }
+}

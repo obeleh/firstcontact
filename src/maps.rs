@@ -200,6 +200,7 @@ pub struct MapLight {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Model {
+    Privet,
     Shrub02,
     Shrub03,
     Shrub04,

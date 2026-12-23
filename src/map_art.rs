@@ -293,6 +293,8 @@ mod client {
         };
         if file.models.iter().any(|m| {
             name == match m.name {
+                // Bundled locally to preserve the FC wire catalog and scene ID.
+                Model::Privet => return false,
                 Model::Shrub02 => "shrub_02.glb",
                 Model::Shrub03 => "shrub_03.glb",
                 Model::Shrub04 => "shrub_04.glb",

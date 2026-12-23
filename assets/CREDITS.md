@@ -75,3 +75,5 @@ The `amb-*.ogg` environmental beds and cues were synthesized for First Contact f
 The hitmarker cues `hit.ogg` and `hit-kill.ogg` were synthesized for First Contact from damped oscillators and a short noise burst by `scripts/make-hit-sounds.py`. They contain no third-party recordings.
 
 The sprint breathing loop `breath.ogg` is cut from mikeask's [breathing tired](https://opengameart.org/content/breathing-tired) on OpenGameArt, a person catching their breath after running. `scripts/make-breath-sound.py` trims two breaths, removes hiss and sets the level. [CC0](https://creativecommons.org/publicdomain/zero/1.0/) permits modification and redistribution without attribution.
+
+- `privet.glb` — Original First Contact procedural wild privet. Solid-color folded leaf geometry and tapered branches, no third-party textures.
