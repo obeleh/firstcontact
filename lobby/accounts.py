@@ -14,9 +14,11 @@ from threading import BoundedSemaphore, Thread
 from urllib.parse import unquote, urlsplit
 
 import clans
+import db_pool
 import feedback
 import fixtures
 import ladder
+import migrate
 import packages
 import psycopg
 from argon2 import PasswordHasher
@@ -29,29 +31,20 @@ passwords = PasswordHasher(time_cost=3, memory_cost=32768, parallelism=1)
 dummy = passwords.hash(secrets.token_hex(32))
 workers = BoundedSemaphore(4)
 
+pool = db_pool.ConnectionPool(
+    lambda: psycopg.connect(connect_timeout=4, options="-c statement_timeout=5000"),
+    max_size=int(os.environ.get("FC_DB_POOL_SIZE", "8")),
+)
+
 
 def db():
-    return psycopg.connect(connect_timeout=4, options="-c statement_timeout=5000")
+    return pool.connection()
 
 
 def setup():
     with db() as conn:
+        migrate.apply_migrations(conn)
         conn.execute(feedback.SCHEMA)
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS players(
-                email text PRIMARY KEY, password_hash text NOT NULL,
-                verified_at timestamptz NOT NULL DEFAULT now());
-            ALTER TABLE players ADD COLUMN IF NOT EXISTS nickname text;
-            CREATE UNIQUE INDEX IF NOT EXISTS player_nicknames ON players(lower(nickname));
-            CREATE TABLE IF NOT EXISTS signups(
-                digest bytea PRIMARY KEY, email text UNIQUE NOT NULL,
-                created timestamptz NOT NULL DEFAULT now());
-            CREATE TABLE IF NOT EXISTS sessions(
-                digest bytea PRIMARY KEY, email text NOT NULL REFERENCES players(email) ON DELETE CASCADE,
-                created timestamptz NOT NULL DEFAULT now());
-            CREATE TABLE IF NOT EXISTS attempts(
-                bucket bytea PRIMARY KEY, started timestamptz NOT NULL, hits integer NOT NULL);
-        """)
         conn.execute(clans.SCHEMA)
         conn.execute(fixtures.SCHEMA)
 

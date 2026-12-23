@@ -81,6 +81,46 @@ def check_releases():
         time.sleep(90)
 
 
+class LobbyHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+    request_queue_size = 64
+
+
+request_count = 0
+
+
+def render_metrics():
+    now = time.monotonic()
+    with lock:
+        live = [entry for expiry, entry in active.values() if expiry > now]
+        total_requests = request_count
+    servers_active = len(live)
+    players_total = sum(entry.get("players", 0) for entry in live)
+    idle_db = 0
+    try:
+        import accounts
+        idle_db = accounts.pool.idle_count
+    except Exception:
+        pass
+    lines = [
+        "# HELP firstcontact_lobby_servers_active Currently announced live game servers",
+        "# TYPE firstcontact_lobby_servers_active gauge",
+        f"firstcontact_lobby_servers_active {servers_active}",
+        "# HELP firstcontact_lobby_players_total Total players across live game servers",
+        "# TYPE firstcontact_lobby_players_total gauge",
+        f"firstcontact_lobby_players_total {players_total}",
+        "# HELP firstcontact_lobby_requests_total Total HTTP GET requests served by the lobby",
+        "# TYPE firstcontact_lobby_requests_total counter",
+        f"firstcontact_lobby_requests_total {total_requests}",
+        "# HELP firstcontact_lobby_db_pool_idle Idle PostgreSQL connections in the lobby pool",
+        "# TYPE firstcontact_lobby_db_pool_idle gauge",
+        f"firstcontact_lobby_db_pool_idle {idle_db}",
+        "",
+    ]
+    return "\n".join(lines).encode("utf-8")
+
+
 class Directory(BaseHTTPRequestHandler):
     def end_headers(self):
         self.send_header("Strict-Transport-Security", "max-age=31536000")
@@ -96,10 +136,19 @@ class Directory(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        global request_count
+        with lock:
+            request_count += 1
         if self.path in ("/v1/me", "/v1/clans", "/v1/fixtures", "/v1/ladder") or self.path.startswith("/feedback/"):
             return accounts.handle(self, registry, admin_servers)
         path = self.path.partition("?")[0]
-        if path in FILES:
+        if path == "/healthz":
+            data = b'{"status":"ok"}'
+            mime = "application/json"
+        elif path == "/metrics":
+            data = render_metrics()
+            mime = "text/plain; version=0.0.4; charset=utf-8"
+        elif path in FILES:
             name, mime = FILES[path]
             data = (WEB / name).read_bytes()
         elif path == "/v1/servers":
@@ -213,4 +262,4 @@ if __name__ == "__main__":
         if not registry or any(len(server["token"]) < 32 for server in registry):
             raise ValueError("Configure a strong token per server")
         Thread(target=check_releases, daemon=True).start()
-        ThreadingHTTPServer(("0.0.0.0", 8080), Directory).serve_forever()
+        LobbyHTTPServer(("0.0.0.0", 8080), Directory).serve_forever()
