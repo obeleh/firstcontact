@@ -6495,6 +6495,42 @@ mod tests {
 
     #[cfg(feature = "client")]
     #[test]
+    fn a_sniper_online_holds_the_scoped_rifle_and_aims_through_its_scope() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            let _ = serve(listener, Level::Range, &[], GameMode::Deathmatch);
+        });
+        let mut client = Client::with_latency(&addr, 0).unwrap();
+        let (mut map, mut player) = client.world();
+        let mut scoped = false;
+        for tick in 0..320 {
+            if tick == 8 {
+                client.say("/role sniper".into());
+            }
+            let cmd = Input {
+                aim: tick >= 160,
+                yaw: player.yaw,
+                pitch: player.pitch,
+                ..default()
+            };
+            client.update(cmd, &mut player, &mut map).unwrap();
+            scoped |= player.scoped();
+            std::thread::sleep(Duration::from_secs_f32(DT));
+        }
+        // Before #210 the client rebuilt a default service rifle from every
+        // snapshot, so the scope picture never showed online (#199).
+        assert_eq!(player.role, UnitRole::Sniper);
+        assert_eq!(player.rifle, UnitRole::Sniper.specs().default_rifle);
+        assert!(player.rifle.specs().scoped);
+        assert!(
+            scoped,
+            "aiming a sniper rifle online looks through the scope"
+        );
+    }
+
+    #[cfg(feature = "client")]
+    #[test]
     fn a_held_smoke_grenade_pours_a_cloud_every_client_sees_without_a_blast() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap().to_string();
