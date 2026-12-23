@@ -81,6 +81,8 @@ impl FlinchState {
 pub struct WoundQueue {
     pub pending: Vec<PendingWound>,
     pub flinches: HashMap<u64, FlinchState>,
+    /// Last lethal `(region, shot_dir)` per remote player ID for directional death collapse (#133).
+    pub fatal_impacts: HashMap<u64, (Region, Vec3)>,
     pub last_body_audio: f32,
 }
 
@@ -106,22 +108,24 @@ impl WoundQueue {
                 strike.damage
             },
         });
-        if let Some(id) = victim
-            && strike.remaining > 0
-        {
-            let can_flinch = self
-                .flinches
-                .get(&id)
-                .is_none_or(|f| now - f.last_trigger >= FLINCH_COOLDOWN);
-            if can_flinch {
-                self.flinches.insert(
-                    id,
-                    FlinchState {
-                        region: strike.region,
-                        elapsed: 0.,
-                        last_trigger: now,
-                    },
-                );
+        if let Some(id) = victim {
+            if strike.remaining == 0 {
+                self.fatal_impacts.insert(id, (strike.region, shot_dir));
+            } else {
+                let can_flinch = self
+                    .flinches
+                    .get(&id)
+                    .is_none_or(|f| now - f.last_trigger >= FLINCH_COOLDOWN);
+                if can_flinch {
+                    self.flinches.insert(
+                        id,
+                        FlinchState {
+                            region: strike.region,
+                            elapsed: 0.,
+                            last_trigger: now,
+                        },
+                    );
+                }
             }
         }
     }
@@ -161,8 +165,13 @@ impl WoundQueue {
         }
     }
 
+    pub fn take_fatal_impact(&mut self, id: u64) -> Option<(Region, Vec3)> {
+        self.fatal_impacts.remove(&id)
+    }
+
     pub fn clear_remote(&mut self, id: u64) {
         self.flinches.remove(&id);
+        self.fatal_impacts.remove(&id);
     }
 }
 

@@ -496,10 +496,18 @@ pub fn remotes(
             }
         } else {
             if actor.alive || actor.collapse.is_none() {
-                // Fresh death: snapshot last live pose and seed the collapse.
+                // Fresh death: snapshot last live pose and seed directional collapse (#133).
                 actor.rest_feet = pose.feet;
                 actor.rest_yaw = pose.yaw;
-                actor.collapse = Some(Collapse::new(None, pose.speed, pose.yaw));
+                let fatal = wound_queue.take_fatal_impact(actor.id);
+                let seed = actor.id ^ (pose.feet.x.to_bits() as u64).wrapping_mul(31);
+                actor.collapse = Some(Collapse::with_impact(
+                    fatal.map(|(r, _)| r),
+                    fatal.map(|(_, d)| d),
+                    pose.speed,
+                    pose.yaw,
+                    seed,
+                ));
                 actor.alive = false;
                 flashes.clear_remote(actor.id);
             }
@@ -516,7 +524,14 @@ pub fn remotes(
             };
             for child in children.iter() {
                 if let Ok((joint, mut pose_t, arm_children)) = joints.get_mut(child) {
-                    let goal = joint.pose(&rig, 0., Vec3::ZERO);
+                    let mut goal = joint.pose(&rig, 0., Vec3::ZERO);
+                    if matches!(joint, Joint::Arms) {
+                        // Drop/splay the rifle loose out of controlled prone aim (#133).
+                        let p = collapse.progress();
+                        let s = collapse.rest_roll.signum();
+                        goal.rotation *=
+                            Quat::from_euler(EulerRot::XYZ, 0.42 * p, 0.36 * s * p, 0.68 * s * p);
+                    }
                     pose_t.translation = pose_t.translation.lerp(goal.translation, blend);
                     pose_t.rotation = pose_t.rotation.slerp(goal.rotation, blend);
                     if matches!(joint, Joint::Arms)

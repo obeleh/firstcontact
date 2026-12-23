@@ -23,27 +23,94 @@ pub struct Collapse {
     pub slide: Vec3,
     pub slide_vel: Vec3,
     pub pitch_hint: f32,
+    /// Asymmetric final resting roll (lying on side/back so death never looks prone, #133).
+    pub rest_roll: f32,
+    /// Asymmetric yaw twist off the original firing axis at rest.
+    pub rest_yaw_twist: f32,
+    /// Asymmetric torso lean at rest.
+    pub rest_lean: f32,
+    /// Brief pre-fall stagger/flinch on non-head hits.
+    pub flinch_left: f32,
+    /// Initial directional snap pitch (positive = snap back, negative = pitch forward).
+    pub impact_pitch: f32,
     #[cfg(test)]
     pub region: Option<Region>,
 }
 
 impl Collapse {
     pub fn new(region: Option<Region>, prior_speed: Vec3, yaw: f32) -> Self {
-        let (impulse, roll_omega, side) = match region {
-            Some(Region::Head) => (1.1, 0.35, 1.),
-            Some(Region::Chest) => (0.9, 0.2, 1.),
-            Some(Region::Abdomen) => (0.75, 0., 1.),
-            Some(Region::Pelvis) => (0.65, 0., 1.),
-            Some(Region::Thigh) => (0.6, 0.9, 1.),
-            Some(Region::Shin) => (0.55, 1.1, -1.),
-            Some(Region::UpperArm) => (0.5, 0.6, 1.),
-            Some(Region::Forearm) => (0.5, 0.4, -1.),
-            None => (0.55, 0., 1.),
+        Self::with_impact(region, None, prior_speed, yaw, 0)
+    }
+
+    pub fn with_impact(
+        region: Option<Region>,
+        shot_dir_world: Option<Vec3>,
+        prior_speed: Vec3,
+        yaw: f32,
+        seed: u64,
+    ) -> Self {
+        let (impulse, roll_omega, default_side) = match region {
+            Some(Region::Head) => (1.25, 0.45, 1.),
+            Some(Region::Chest) => (0.95, 0.30, 1.),
+            Some(Region::Abdomen) => (0.80, 0.25, -1.),
+            Some(Region::Pelvis) => (0.72, 0.25, 1.),
+            Some(Region::Thigh) => (0.65, 0.95, 1.),
+            Some(Region::Shin) => (0.60, 1.15, -1.),
+            Some(Region::UpperArm) => (0.58, 0.65, 1.),
+            Some(Region::Forearm) => (0.55, 0.45, -1.),
+            None => (0.68, 0.30, 1.),
         };
-        // Inherited movement slides a short distance on impact in body-local space.
-        let local_motion = Quat::from_rotation_y(yaw).inverse() * prior_speed;
-        let slide_vel =
-            Vec3::new(local_motion.x * 0.35, 0., local_motion.z * 0.35).clamp_length_max(2.5);
+        let inv_yaw = Quat::from_rotation_y(yaw).inverse();
+        let local_hit = shot_dir_world
+            .map(|d| inv_yaw * d.normalize_or_zero())
+            .unwrap_or(Vec3::Z);
+        let variant = (seed % 3) as f32;
+        let side = if local_hit.x.abs() > 0.22 {
+            local_hit.x.signum()
+        } else if seed % 2 == 1 {
+            -default_side
+        } else {
+            default_side
+        };
+
+        // Pick a clearly non-prone resting attitude (side or back slump) that varies
+        // by hit region, shot direction, and seed (#133).
+        let (rest_roll, rest_yaw_twist, impact_pitch, flinch_left) = match region {
+            Some(Region::Head) => {
+                // Instant drop: snaps back/sideways onto back or side.
+                let r = if local_hit.z > 0.15 {
+                    side * (1.85 + 0.22 * variant)
+                } else {
+                    side * (1.25 + 0.18 * variant)
+                };
+                (r, side * (0.48 + 0.14 * variant), -0.32 * local_hit.z.signum(), 0.0)
+            }
+            Some(Region::Thigh | Region::Shin) => {
+                // Knees buckle sideways into a hard lateral crumple.
+                let r = side * (1.35 + 0.15 * variant);
+                (r, -side * (0.62 + 0.12 * variant), 0.28, 0.05)
+            }
+            _ => {
+                // Chest/abdomen/pelvis/arm: brief stagger then side/back tumble.
+                let r = if local_hit.z > 0.2 {
+                    side * (1.55 + 0.20 * variant)
+                } else {
+                    side * (1.10 + 0.16 * variant)
+                };
+                (r, side * (0.38 + 0.15 * variant), -0.24 * local_hit.z, 0.07)
+            }
+        };
+        let rest_lean = (side * (0.20 + 0.04 * variant)).clamp(-0.28, 0.28);
+
+        // Inherited movement + slight shot knockback slides a short distance on impact.
+        let local_motion = inv_yaw * prior_speed;
+        let hit_push = Vec3::new(local_hit.x, 0., local_hit.z) * 0.45;
+        let slide_vel = Vec3::new(
+            local_motion.x * 0.35 + hit_push.x,
+            0.,
+            local_motion.z * 0.35 + hit_push.z,
+        )
+        .clamp_length_max(2.5);
         Self {
             t: 0.,
             fall: 0.,
@@ -53,6 +120,11 @@ impl Collapse {
             slide: Vec3::ZERO,
             slide_vel,
             pitch_hint: 0.,
+            rest_roll,
+            rest_yaw_twist,
+            rest_lean,
+            flinch_left,
+            impact_pitch,
             #[cfg(test)]
             region,
         }
@@ -62,6 +134,11 @@ impl Collapse {
         self.t += dt;
         let dt = dt.clamp(0., 1. / 30.);
         if dt <= 0. {
+            return;
+        }
+        if self.flinch_left > 0. {
+            self.flinch_left = (self.flinch_left - dt).max(0.);
+            self.pitch_hint += (self.impact_pitch - self.pitch_hint) * (1. - (-dt * 18.).exp());
             return;
         }
         let steps = 2;
@@ -84,15 +161,16 @@ impl Collapse {
                 self.fall = 0.;
                 self.fall_vel = self.fall_vel.max(0.);
             }
-            // Roll damping — side tumble decays smoothly.
+            // Transient roll impulse decays while `rest_roll * progress` carries the
+            // final non-prone resting attitude.
             self.roll += self.roll_vel * sub;
             self.roll *= (-sub * 1.2).exp();
             self.roll_vel *= (-sub * 3.4).exp();
             // Horizontal slide with ground friction.
             self.slide += self.slide_vel * sub;
             self.slide_vel *= (-sub * 4.8).exp();
-            // A faint pitch overshoot peaks mid-fall and relaxes to zero.
-            let hint_target = 0.35 * (4. * self.fall * (1. - self.fall)).max(0.);
+            // Directional impact pitch snap peaks early and relaxes as the body lands.
+            let hint_target = (0.35 + self.impact_pitch) * (4. * self.fall * (1. - self.fall)).max(0.);
             self.pitch_hint += (hint_target - self.pitch_hint) * (1. - (-sub * 6.).exp());
         }
         if self.fall_vel.abs() < 0.04 && (self.fall - 1.).abs() < 0.01 {
@@ -128,27 +206,30 @@ pub fn collapsed_rig(h: Health, c: &Collapse) -> Rig {
     let base_drop = 0.42 * h.arms.min(2) as f32;
     let p = c.progress();
     let height = base_height + (SETTLE_HEIGHT - base_height) * p;
-    // Arms slump outwards as the body folds forward.
-    let drop_target = 0.62;
+    // Arms slump loose/outward rather than staying tucked under the chest like prone.
+    let drop_target = 1.05;
     let drop = base_drop + (drop_target - base_drop) * p;
-    // The roll bleeds into a mild lean so the torso lists sideways briefly.
-    let lean = (c.roll * 0.18).clamp(-0.26, 0.26);
+    // Asymmetric side slump persists at rest so the silhouette never reads as prone (#133).
+    let lean = (c.roll * 0.18 + c.rest_lean * p).clamp(-0.32, 0.32);
     Rig::new(height, lean, drop)
 }
 
-// A modest, non-clipping root adjustment. The pitch_hint tips the body briefly to
-// sell the stumble, retreating to zero as the rig takes over the prone pose. A
-// small progressive lift lets the settled knee bend clear the ground.
+/// Root transform for a collapsing/dead soldier: tumbles onto side/back with
+/// yaw twist and ground-clearing lift so no joint clips underground (#133).
 pub fn root_adjust(c: &Collapse, base: Transform) -> Transform {
     let mut root = base;
     let p = c.progress();
     let slide = Vec3::new(c.slide.x, 0., c.slide.z);
     let slide_scale = (1. - p).max(0.35);
+    let yaw_q = Quat::from_rotation_y(c.rest_yaw_twist * p);
     let pitch_q = Quat::from_rotation_x(c.pitch_hint);
-    let roll_q = Quat::from_rotation_z((c.roll * 0.12).clamp(-0.18, 0.18));
-    let lift = Vec3::Y * 0.045 * p;
+    let roll_angle = c.rest_roll * p + (c.roll * 0.12).clamp(-0.18, 0.18);
+    let roll_q = Quat::from_rotation_z(roll_angle);
+    // Lift scales with roll so a soldier lying on their side/back stays above y = 0.
+    let roll_lift = 0.24 * roll_angle.sin().abs() + 0.14 * (1. - roll_angle.cos()).max(0.) * 0.5;
+    let lift = Vec3::Y * (0.055 + roll_lift) * p;
     root.translation += root.rotation * (slide * slide_scale) + lift;
-    root.rotation *= pitch_q * roll_q;
+    root.rotation *= yaw_q * pitch_q * roll_q;
     root
 }
 
@@ -220,5 +301,46 @@ mod tests {
                 assert!(world.y >= -0.005, "joint underground: {world:?}");
             }
         }
+    }
+
+    #[test]
+    fn final_death_pose_differs_clearly_from_prone_pose() {
+        let mut c = Collapse::with_impact(Some(Region::Head), Some(Vec3::Z), Vec3::ZERO, 0., 1);
+        for _ in 0..256 {
+            c.step(1. / 64.);
+        }
+        assert!(c.settled());
+        let root = root_adjust(&c, Transform::IDENTITY);
+        let prone_root = Transform::IDENTITY;
+        // Dead body rolls onto side/back and twists off axis; prone stays flat & straight.
+        assert!(
+            root.rotation.angle_between(prone_root.rotation) > 0.9,
+            "death root orientation must differ clearly from prone"
+        );
+        let death_rig = collapsed_rig(Health::default(), &c);
+        let prone_rig = Rig::new(SETTLE_HEIGHT, 0., 0.);
+        assert!(
+            death_rig.chest.translation.distance(prone_rig.chest.translation) > 0.05
+                || (c.rest_lean.abs() > 0.15),
+            "death rig must be asymmetric and distinct from prone"
+        );
+    }
+
+    #[test]
+    fn remote_death_varies_by_hit_region_and_shot_direction() {
+        let mut front_head =
+            Collapse::with_impact(Some(Region::Head), Some(Vec3::Z), Vec3::ZERO, 0., 0);
+        let mut side_leg =
+            Collapse::with_impact(Some(Region::Shin), Some(Vec3::NEG_X), Vec3::ZERO, 0., 0);
+        for _ in 0..256 {
+            front_head.step(1. / 64.);
+            side_leg.step(1. / 64.);
+        }
+        let r_head = root_adjust(&front_head, Transform::IDENTITY);
+        let r_leg = root_adjust(&side_leg, Transform::IDENTITY);
+        assert!(
+            r_head.rotation.angle_between(r_leg.rotation) > 0.6,
+            "front headshot and side leg hit must settle in distinct attitudes"
+        );
     }
 }
