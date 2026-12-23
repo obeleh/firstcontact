@@ -858,7 +858,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
                     scope::update,
                 ),
                 kit::react,
-                (respawn_message, doors),
+                (respawn_message, doors, record_matches),
                 scene::fps,
                 scene::reticle.after(display),
                 scene::hit_arcs,
@@ -2057,6 +2057,52 @@ fn respawn_wait(start: Option<std::time::Instant>) -> u64 {
 }
 #[derive(Component)]
 struct DownPrompt;
+/// Records online matches to `replays/` beside the game (#255): each one
+/// when `record_matches = true` is in settings.cfg, and on F9 by hand.
+/// F9 starts or stops the recording until the next connection.
+fn record_matches(
+    keys: Res<ButtonInput<KeyCode>>,
+    prefs: Res<settings::Settings>,
+    link: Option<ResMut<net::Client>>,
+    mut by_hand: Local<Option<bool>>,
+) {
+    let Some(mut link) = link else {
+        *by_hand = None;
+        return;
+    };
+    if keys.just_pressed(KeyCode::F9) {
+        *by_hand = Some(link.recording().is_none());
+    }
+    if link.id == 0 || link.error.is_some() {
+        return;
+    }
+    let wanted = by_hand.unwrap_or(prefs.record_matches());
+    let name = |path: &std::path::Path| {
+        path.file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+    };
+    if wanted && link.recording().is_none() {
+        let notice = match settings::replays_dir()
+            .ok_or_else(|| std::io::Error::other("no folder beside the game"))
+            .and_then(|dir| link.record_to(&dir, crate::version()))
+        {
+            Ok(path) => format!("Recording this match to replays/{}. F9 stops.", name(&path)),
+            Err(e) => {
+                // Do not try again every tick.
+                *by_hand = Some(false);
+                format!("Cannot record this match: {e}")
+            }
+        };
+        link.chat_log().notice(notice);
+    } else if !wanted && let Some(result) = link.stop_recording() {
+        let notice = match result {
+            Ok(path) => format!("Saved replays/{}.", name(&path)),
+            Err(e) => format!("The recording could not be saved: {e}"),
+        };
+        link.chat_log().notice(notice);
+    }
+}
+
 /// Stands each door leaf where the map has it, sounds a leaf as it starts
 /// to swing and as it shuts, and offers the door in view (#270).
 fn doors(

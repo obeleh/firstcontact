@@ -592,6 +592,9 @@ struct SavedConfig {
     /// The folder for downloaded maps and their assets (#197).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     map_cache: Option<PathBuf>,
+    /// Record every online match to `replays/` (#255).
+    #[serde(default)]
+    record_matches: bool,
 }
 
 fn read_graphics<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Detail, D::Error> {
@@ -634,6 +637,11 @@ fn game_root() -> Option<PathBuf> {
         return cwd;
     }
     std::env::current_exe().ok()?.parent().map(PathBuf::from)
+}
+
+/// Where recorded matches are saved (#255).
+pub(super) fn replays_dir() -> Option<PathBuf> {
+    game_root().map(|root| root.join("replays"))
 }
 
 fn text_path() -> Option<PathBuf> {
@@ -681,6 +689,7 @@ fn to_text(cfg: &SavedConfig) -> String {
     if let Some(dir) = &cfg.map_cache {
         out += &format!("map_cache = {}\n", dir.display());
     }
+    out += &format!("record_matches = {}\n", cfg.record_matches);
     out += "\n[keys]\n# action = key[, alternate key]\n";
     out += &format!("aim_down_sights = {}", cfg.aim.primary.name());
     if let Some(alt) = cfg.aim.alt {
@@ -720,6 +729,7 @@ fn from_text(text: &str) -> SavedConfig {
         aim: AimBinding::default(),
         graphics: Detail::default(),
         map_cache: None,
+        record_matches: false,
     };
     let mut keys = false;
     for line in text.lines().map(str::trim) {
@@ -738,6 +748,9 @@ fn from_text(text: &str) -> SavedConfig {
                 "volume" => cfg.volume = value.parse().unwrap_or(cfg.volume),
                 "graphics" => cfg.graphics = Detail::parse(value).unwrap_or_default(),
                 "map_cache" if !value.is_empty() => cfg.map_cache = Some(PathBuf::from(value)),
+                "record_matches" => {
+                    cfg.record_matches = value.parse().unwrap_or(cfg.record_matches)
+                }
                 "aim_down_sights_mode" if value.eq_ignore_ascii_case("toggle") => {
                     cfg.aim.mode = AimMode::Toggle
                 }
@@ -798,6 +811,7 @@ fn load_saved() -> SavedConfig {
             aim: AimBinding::default(),
             graphics: Detail::default(),
             map_cache: None,
+            record_matches: false,
         };
     };
     match std::fs::read(&path) {
@@ -810,6 +824,7 @@ fn load_saved() -> SavedConfig {
                 aim: AimBinding::default(),
                 graphics: Detail::default(),
                 map_cache: None,
+                record_matches: false,
             })
         }
         Err(_) => SavedConfig {
@@ -820,6 +835,7 @@ fn load_saved() -> SavedConfig {
             aim: AimBinding::default(),
             graphics: Detail::default(),
             map_cache: None,
+            record_matches: false,
         },
     }
 }
@@ -883,6 +899,7 @@ fn saved_from(
         aim,
         graphics,
         map_cache: None,
+        record_matches: false,
     }
 }
 
@@ -909,6 +926,8 @@ pub(super) struct Settings {
     draft_graphics: Detail,
     /// Applied as soon as it is chosen; see [`Settings::use_map_cache`].
     map_cache: Option<PathBuf>,
+    /// Set only in settings.cfg; see [`Settings::record_matches`].
+    record_matches: bool,
     // UI state.
     tab: Tab,
     category: Category,
@@ -939,6 +958,7 @@ impl Default for Settings {
             graphics: saved.graphics,
             draft_graphics: saved.graphics,
             map_cache: saved.map_cache,
+            record_matches: saved.record_matches,
             tab: Tab::Controls,
             category: Category::Movement,
             selected: Target::Key(0),
@@ -1039,6 +1059,11 @@ impl Settings {
         Ok(())
     }
 
+    /// Whether every online match is recorded (#255).
+    pub(super) fn record_matches(&self) -> bool {
+        self.record_matches
+    }
+
     pub(super) fn storage_open(&self) -> bool {
         self.open && self.tab == Tab::Storage
     }
@@ -1068,6 +1093,7 @@ impl Settings {
             self.graphics,
         );
         saved.map_cache = self.map_cache.clone();
+        saved.record_matches = self.record_matches;
         match save_config(&saved) {
             Ok(()) => self.set_status("Saved."),
             Err(err) => self.set_status(format!("Save failed: {err}")),
@@ -2744,6 +2770,7 @@ impl Settings {
             aim: AimBinding::default(),
             graphics: Detail::default(),
             map_cache: None,
+            record_matches: false,
         };
         let bindings = bindings_from_saved(&saved);
         Self {
@@ -2761,6 +2788,7 @@ impl Settings {
             graphics: saved.graphics,
             draft_graphics: saved.graphics,
             map_cache: None,
+            record_matches: false,
             tab: Tab::Controls,
             category: Category::Movement,
             selected: Target::Key(0),
@@ -3164,6 +3192,17 @@ mod tests {
             (1.25, true, 0.5)
         );
         assert_eq!(bindings_from_saved(&back), s.draft_bindings);
+    }
+
+    #[test]
+    fn match_recording_is_off_until_turned_on_in_the_file() {
+        assert!(!from_text("volume = 0.3\n").record_matches);
+        let on = from_text("record_matches = true\n");
+        assert!(on.record_matches);
+        let text = to_text(&on);
+        assert!(text.contains("\nrecord_matches = true\n"), "{text}");
+        assert!(from_text(&text).record_matches);
+        assert!(!from_text("record_matches = yes please\n").record_matches);
     }
 
     #[test]

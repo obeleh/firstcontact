@@ -29,6 +29,7 @@ Tactical first-person shooter focused on grounded movement, accurate 64 Hz balli
 | **F5** | Server Controls (Admin login, match, bots, map switch, kick) |
 | **F6** | Offline Level Editor (place cover/assets/spawns, save `.map.json`, playtest) |
 | **F8** | In-game feedback screenshot & crop (save locally with F6 or submit via lobby code) |
+| **F9** | Start or stop recording the match to `replays/` ([Record matches](docs/replays.md)) |
 | **Enter / `` ` `` / Tab** | Chat / command console / scoreboard |
 
 ## Hosting a Server
