@@ -2,11 +2,13 @@ use crate::injury::{Health, Strike};
 use avian3d::prelude::Collider;
 use bevy::prelude::*;
 
-#[path = "maps.rs"]
-pub mod maps;
 #[path = "map_chart.rs"]
 pub mod chart;
+#[path = "maps.rs"]
+pub mod maps;
 
+/// One simulation step: the server and every client tick 64 times a second.
+pub const DT: f32 = 1. / 64.;
 pub const RELOAD_SECONDS: f32 = 1.5;
 pub const MAGAZINE_CAPACITY: u8 = 20;
 
@@ -366,7 +368,7 @@ pub struct AmmoReadout {
 }
 // Walk-in brush on alternating sides of the lanes. The open rear of each
 // pocket lets a player settle behind its leaves without clipping a trunk.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub const HIDEOUTS: [(f32, f32); 7] = [
     (-7.8, -6.0),
     (7.4, -12.0),
@@ -378,7 +380,7 @@ pub const HIDEOUTS: [(f32, f32); 7] = [
 ];
 
 pub const MUZZLE: Vec3 = Vec3::new(0., -0.075, -0.78);
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub const BOARDS: [(f32, f32); 4] = [(0., 10.), (-3., 25.), (5., 50.), (-7.5, 100.)];
 pub struct Solid {
     pub name: &'static str,
@@ -462,7 +464,7 @@ pub struct Hit {
     pub normal: Vec3,
 }
 impl Range {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn block(&mut self, name: &'static str, p: Vec3, size: Vec3, color: u32) {
         self.0.push(Solid {
             name,
@@ -473,7 +475,7 @@ impl Range {
             collider: Collider::cuboid(size.x, size.y, size.z),
         });
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn layout() -> Self {
         maps::fixture(Level::Range).to_range(Level::Range).unwrap()
     }
@@ -636,9 +638,21 @@ impl Range {
         let mut best = limit;
         let mut hit = None;
         let inv = Vec3::new(
-            if dir.x.abs() > 1e-8 { 1. / dir.x } else { f32::INFINITY },
-            if dir.y.abs() > 1e-8 { 1. / dir.y } else { f32::INFINITY },
-            if dir.z.abs() > 1e-8 { 1. / dir.z } else { f32::INFINITY },
+            if dir.x.abs() > 1e-8 {
+                1. / dir.x
+            } else {
+                f32::INFINITY
+            },
+            if dir.y.abs() > 1e-8 {
+                1. / dir.y
+            } else {
+                f32::INFINITY
+            },
+            if dir.z.abs() > 1e-8 {
+                1. / dir.z
+            } else {
+                f32::INFINITY
+            },
         );
         for (surface, s) in solids.iter().enumerate() {
             // Fast world-space AABB slab reject before invoking Parry3D cuboid raycast.
@@ -718,7 +732,7 @@ impl Range {
             entry: None,
         }
     }
-    pub(crate) fn overlaps(&self, feet: Vec3, height: f32) -> bool {
+    pub fn overlaps(&self, feet: Vec3, height: f32) -> bool {
         const RADIUS: f32 = 0.25;
         let body = Collider::capsule(RADIUS, height - 2. * RADIUS);
         let center = feet + Vec3::Y * height * 0.5;
@@ -988,7 +1002,7 @@ impl Player {
         }
     }
     /// Drift of the scope picture, zero outside the scope.
-    fn scope_sway(&self) -> Vec2 {
+    pub fn scope_sway(&self) -> Vec2 {
         if !self.scoped() || self.calibration {
             return Vec2::ZERO;
         }
@@ -1177,7 +1191,8 @@ impl Player {
             return Vec2::ZERO;
         }
         let pace = (self.speed.xz().length() / 6.).min(1.);
-        let amplitude = 0.0055 * pace * pace * (1. - 0.65 * self.ads) * self.role.specs().sway_scale;
+        let amplitude =
+            0.0055 * pace * pace * (1. - 0.65 * self.ads) * self.role.specs().sway_scale;
         vec2((self.stride * 0.5).sin(), 0.72 * self.stride.sin()) * amplitude
     }
     pub fn rot(&self) -> Quat {
@@ -1319,7 +1334,8 @@ impl Player {
                 self.jumped = false;
                 self.recovery = 0.0;
                 let dy = climb_dir * 2.8 * dt;
-                self.feet.y = (self.feet.y + dy).clamp(ladder.base.y, ladder.base.y + ladder.height + 0.05);
+                self.feet.y =
+                    (self.feet.y + dy).clamp(ladder.base.y, ladder.base.y + ladder.height + 0.05);
                 // Center gently onto the front rung line while climbing/descending.
                 let rung_x = ladder.base.x + ladder.normal.x * 0.42;
                 let rung_z = ladder.base.z + ladder.normal.y * 0.42;
@@ -1408,7 +1424,11 @@ impl Player {
             if map.3 == Level::Range && (next.x.abs() >= 22. || !(-107.0..12.).contains(&next.z)) {
                 continue;
             }
-            let floor = map.ray(next + Vec3::Y * MAX_STEP_UP, Vec3::NEG_Y, MAX_STEP_UP + 0.21);
+            let floor = map.ray(
+                next + Vec3::Y * MAX_STEP_UP,
+                Vec3::NEG_Y,
+                MAX_STEP_UP + 0.21,
+            );
             let mut candidate = next;
             if let Some(h) = floor.filter(|h| h.normal.y > WALKABLE_NORMAL_Y) {
                 candidate.y = candidate.y.max(h.point.y + slope_lift(h.normal.y));
@@ -1430,7 +1450,11 @@ impl Player {
                 ] {
                     let toe = next + offset;
                     if let Some(top) = map
-                        .ray(toe + Vec3::Y * (MAX_STEP_UP + 0.02), Vec3::NEG_Y, MAX_STEP_UP + 0.04)
+                        .ray(
+                            toe + Vec3::Y * (MAX_STEP_UP + 0.02),
+                            Vec3::NEG_Y,
+                            MAX_STEP_UP + 0.04,
+                        )
                         .filter(|h| h.normal.y > WALKABLE_NORMAL_Y)
                     {
                         let y = top.point.y + slope_lift(top.normal.y);
@@ -1578,7 +1602,10 @@ mod tests {
         let carbine = RifleVariant::Carbine.specs();
         let marksman = RifleVariant::Marksman.specs();
 
-        assert_eq!((service.capacity, carbine.capacity, marksman.capacity), (20, 30, 10));
+        assert_eq!(
+            (service.capacity, carbine.capacity, marksman.capacity),
+            (20, 30, 10)
+        );
         assert!(carbine.cooldown < service.cooldown && service.cooldown < marksman.cooldown);
         assert!(carbine.ads_speed > service.ads_speed && service.ads_speed > marksman.ads_speed);
         assert!(marksman.ads_zoom > service.ads_zoom && service.ads_zoom > carbine.ads_zoom);
@@ -1588,7 +1615,9 @@ mod tests {
         p_carbine.select_rifle(RifleVariant::Carbine);
         assert_eq!(p_carbine.ammo_readout().capacity, 30);
         assert_eq!(p_carbine.ammo_readout().in_magazine, 30);
-        p_carbine.tick(&map, true, false, 1. / 64.).expect("carbine fires");
+        p_carbine
+            .tick(&map, true, false, 1. / 64.)
+            .expect("carbine fires");
 
         let mut p_dmr = Player::default();
         p_dmr.select_rifle(RifleVariant::Marksman);
@@ -1618,12 +1647,19 @@ mod tests {
 
         let mut p_bolt = Player::default();
         p_bolt.select_rifle(RifleVariant::SniperBolt);
-        p_bolt.tick(&map, true, false, 1. / 64.).expect("bolt sniper fires");
-        assert!(p_bolt.tick(&map, true, false, 1. / 64.).is_none(), "bolt cycle blocks immediate follow-up");
+        p_bolt
+            .tick(&map, true, false, 1. / 64.)
+            .expect("bolt sniper fires");
+        assert!(
+            p_bolt.tick(&map, true, false, 1. / 64.).is_none(),
+            "bolt cycle blocks immediate follow-up"
+        );
 
         let mut p_heavy = Player::default();
         p_heavy.select_rifle(RifleVariant::SniperHeavy);
-        p_heavy.tick(&map, true, false, 1. / 64.).expect("heavy sniper fires");
+        p_heavy
+            .tick(&map, true, false, 1. / 64.)
+            .expect("heavy sniper fires");
         assert!(
             p_heavy.pitch > p_bolt.pitch,
             "heavy .50 sniper should kick harder than bolt-action: {} vs {}",
@@ -1699,7 +1735,8 @@ mod tests {
         assert_eq!(medic.medkits, 1);
     }
     #[test]
-    fn grenadier_role_and_40mm_launcher_model_ballistic_arc_arming_reload_and_cover_blocked_splash() {
+    fn grenadier_role_and_40mm_launcher_model_ballistic_arc_arming_reload_and_cover_blocked_splash()
+    {
         assert_eq!(UnitRole::parse("grenadier"), Some(UnitRole::Grenadier));
         let mut map = Range::layout();
         let mut g = Player::default();
@@ -1712,7 +1749,10 @@ mod tests {
         let blast = g.fire_grenade(&map).expect("fires 40mm round");
         assert!(blast.armed && blast.distance >= GRENADE_ARM_DIST);
         assert_eq!(g.grenades, 3);
-        assert!(g.fire_grenade(&map).is_none(), "breech reload blocks immediate second round");
+        assert!(
+            g.fire_grenade(&map).is_none(),
+            "breech reload blocks immediate second round"
+        );
 
         // After reload completes, firing at a close wall (< 6 m) produces an unarmed dud.
         for _ in 0..160 {
@@ -1729,19 +1769,15 @@ mod tests {
         assert!(open_dmg > far_dmg && far_dmg > 0 && out_dmg == 0);
         // Solid wall between blast (z = -1) and target (z = -4) blocks blast damage completely.
         let blocked_dmg = grenade_blast_damage(&map, vec3(0., 0.5, -1.0), vec3(0., 0., -4.0), 1.75);
-        assert_eq!(blocked_dmg, 0, "solid cover should block 40mm splash damage");
+        assert_eq!(
+            blocked_dmg, 0,
+            "solid cover should block 40mm splash damage"
+        );
     }
     fn sniper() -> Player {
         let mut p = Player::default();
         p.select_rifle(RifleVariant::SniperBolt);
         p
-    }
-    fn aim_input(aim: bool, jog: bool) -> crate::net::Input {
-        crate::net::Input {
-            aim,
-            jog,
-            ..default()
-        }
     }
     #[test]
     fn a_scoped_bolt_shot_goes_dead_centre_and_a_hip_shot_spreads() {
@@ -1771,75 +1807,6 @@ mod tests {
             spread.iter().filter(|&&a| a > HIP_SPREAD * 0.3).count() > 8,
             "hip shots leave the sight line: {spread:?}"
         );
-    }
-    #[test]
-    fn working_the_bolt_drops_the_scope_until_aim_is_pressed_again() {
-        let map = Range::layout();
-        let mut p = sniper();
-        for _ in 0..64 {
-            aim_input(true, false).apply(&mut p, &map);
-        }
-        assert!(p.scoped());
-        let recoil = p.recoil;
-        let fire = crate::net::Input {
-            fire: true,
-            ..aim_input(true, false)
-        };
-        assert!(fire.apply(&mut p, &map).is_some());
-        assert!(!p.scoped() && p.rechamber);
-        assert!(p.recoil > recoil + 0.05, "a heavy kick throws the view up");
-        for _ in 0..64 {
-            aim_input(true, false).apply(&mut p, &map);
-        }
-        assert_eq!(p.ads, 0., "holding aim does not bring the scope back");
-        aim_input(false, false).apply(&mut p, &map);
-        for _ in 0..64 {
-            aim_input(true, false).apply(&mut p, &map);
-        }
-        assert!(p.scoped(), "a fresh press does");
-    }
-    #[test]
-    fn holding_breath_steadies_the_scope_for_four_seconds_then_recovers() {
-        let map = Range::layout();
-        let mut p = sniper();
-        for _ in 0..64 {
-            aim_input(true, false).apply(&mut p, &map);
-        }
-        let drift = |p: &Player| {
-            (0..400)
-                .map(|i| {
-                    let mut q = p.clone();
-                    q.sway_time = i as f32 * 0.02;
-                    q.scope_sway().length()
-                })
-                .fold(0f32, f32::max)
-        };
-        let loose = drift(&p);
-        aim_input(true, true).apply(&mut p, &map);
-        assert!(p.steady && !p.jog, "sprint holds breath through a scope");
-        assert!(drift(&p) < loose * 0.1, "{} vs {loose}", drift(&p));
-        let mut held = 1;
-        while p.steady {
-            aim_input(true, true).apply(&mut p, &map);
-            held += 1;
-        }
-        let seconds = held as f32 / 64.;
-        assert!(
-            (BREATH_SECONDS..BREATH_SECONDS + 0.1).contains(&seconds),
-            "{seconds} s"
-        );
-        for _ in 0..64 {
-            aim_input(true, true).apply(&mut p, &map);
-        }
-        assert!(!p.steady, "a spent breath must be released first");
-        for _ in 0..(BREATH_RECOVERY_SECONDS * 64.) as usize + 1 {
-            aim_input(true, false).apply(&mut p, &map);
-        }
-        assert_eq!(p.breath, BREATH_SECONDS);
-        for _ in 0..64 {
-            aim_input(false, true).apply(&mut p, &map);
-        }
-        assert!(!p.steady && p.jog, "outside the scope the key sprints");
     }
     #[test]
     fn switching_weapons_skips_empty_slots_and_blocks_fire_while_equipping() {
@@ -2008,18 +1975,35 @@ mod tests {
         for _ in 0..120 {
             p.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
         }
-        assert!(p.feet.z < -8.0, "player should move freely under camo net: {:?}", p.feet);
+        assert!(
+            p.feet.z < -8.0,
+            "player should move freely under camo net: {:?}",
+            p.feet
+        );
     }
     #[test]
-    fn collision_trimesh_per_triangle_physical_materials_resolve_consistently_for_rays_and_ground() {
+    fn collision_trimesh_per_triangle_physical_materials_resolve_consistently_for_rays_and_ground()
+    {
         let mut file = maps::MapFile {
             schema: maps::SCHEMA,
             id: "castle".into(),
             spawns: vec![
-                maps::SpawnData { pos: [-2., -2.], yaw: 0. },
-                maps::SpawnData { pos: [2., -2.], yaw: 0. },
-                maps::SpawnData { pos: [-2., 2.], yaw: 0. },
-                maps::SpawnData { pos: [2., 2.], yaw: 0. },
+                maps::SpawnData {
+                    pos: [-2., -2.],
+                    yaw: 0.,
+                },
+                maps::SpawnData {
+                    pos: [2., -2.],
+                    yaw: 0.,
+                },
+                maps::SpawnData {
+                    pos: [-2., 2.],
+                    yaw: 0.,
+                },
+                maps::SpawnData {
+                    pos: [2., 2.],
+                    yaw: 0.,
+                },
             ],
             solids: vec![maps::SolidData {
                 name: "ground".into(),
@@ -2032,8 +2016,14 @@ mod tests {
             collision_mesh: Some(maps::CollisionMesh {
                 // Two adjacent floor quads at y = 0: x in [-4, 0] is grass, x in [0, 4] is metal.
                 vertices: vec![
-                    [-4., 0., -4.], [0., 0., -4.], [0., 0., 4.], [-4., 0., 4.],
-                    [0., 0., -4.], [4., 0., -4.], [4., 0., 4.], [0., 0., 4.],
+                    [-4., 0., -4.],
+                    [0., 0., -4.],
+                    [0., 0., 4.],
+                    [-4., 0., 4.],
+                    [0., 0., -4.],
+                    [4., 0., -4.],
+                    [4., 0., 4.],
+                    [0., 0., 4.],
                 ],
                 indices: vec![[0, 1, 2], [0, 2, 3], [4, 5, 6], [4, 6, 7]],
                 materials: vec!["grass".into(), "metal".into()],
@@ -2041,7 +2031,9 @@ mod tests {
             }),
             ..maps::MapFile::default()
         };
-        let range = file.to_range(Level::Castle).expect("multi-material trimesh validates");
+        let range = file
+            .to_range(Level::Castle)
+            .expect("multi-material trimesh validates");
 
         let grass_hit = range
             .ray(vec3(-2., 1.0, 0.), Vec3::NEG_Y, 2.0)
@@ -2088,7 +2080,10 @@ mod tests {
             "player should reach the Embassy rooftop: {:?}",
             p.feet
         );
-        assert_eq!(p.health.hp, 100, "climbing onto rooftop must not injure player");
+        assert_eq!(
+            p.health.hp, 100,
+            "climbing onto rooftop must not injure player"
+        );
 
         // Now step back onto the top of the ladder and descend cleanly with S (movement.y = +1).
         p.feet = ladder.base
@@ -2108,7 +2103,10 @@ mod tests {
             "player should descend safely back to ground: {:?}",
             p.feet
         );
-        assert_eq!(p.health.hp, 100, "descending ladder must not cause fall damage");
+        assert_eq!(
+            p.health.hp, 100,
+            "descending ladder must not cause fall damage"
+        );
     }
     #[test]
     fn calibration_and_edges() {
@@ -2401,7 +2399,8 @@ mod tests {
         assert!(p.height < 0.9);
     }
     #[test]
-    fn low_doorway_threshold_climbs_straight_angled_and_near_jamb_while_blocking_high_ledge_and_low_headroom() {
+    fn low_doorway_threshold_climbs_straight_angled_and_near_jamb_while_blocking_high_ledge_and_low_headroom()
+     {
         let mut map = Range::layout();
         // Narrow stone doorway with 0.30 m raised passage floor and flanking door jambs.
         map.block("threshold", vec3(0., 0.15, -3.5), vec3(1.2, 0.30, 3.0), 0);
@@ -2413,7 +2412,11 @@ mod tests {
         for _ in 0..60 {
             p.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
         }
-        assert!(p.feet.z < -2.6 && p.feet.y >= 0.29, "straight entry failed: {:?}", p.feet);
+        assert!(
+            p.feet.z < -2.6 && p.feet.y >= 0.29,
+            "straight entry failed: {:?}",
+            p.feet
+        );
 
         // 2. Angled approach near the right door jamb where there is room to pass.
         let mut angled = Player {
@@ -2871,7 +2874,11 @@ mod tests {
         let rot = Quat::from_rotation_x(angle);
         let size = vec3(4., 0.4, 8.);
         // Place top surface flush with y = 0 at z = -2.
-        let center = vec3(0., 4. * angle.sin() - 0.2 * angle.cos(), -2. - 4. * angle.cos());
+        let center = vec3(
+            0.,
+            4. * angle.sin() - 0.2 * angle.cos(),
+            -2. - 4. * angle.cos(),
+        );
         map.0.push(Solid {
             name: "stone",
             pose: Transform::from_translation(center).with_rotation(rot),
@@ -2937,7 +2944,11 @@ mod tests {
         let angle = 55_f32.to_radians();
         let rot = Quat::from_rotation_x(angle);
         let size = vec3(4., 0.4, 6.);
-        let center = vec3(0., 3. * angle.sin() - 0.2 * angle.cos(), -2. - 3. * angle.cos());
+        let center = vec3(
+            0.,
+            3. * angle.sin() - 0.2 * angle.cos(),
+            -2. - 3. * angle.cos(),
+        );
         map.0.push(Solid {
             name: "stone",
             pose: Transform::from_translation(center).with_rotation(rot),
@@ -2990,7 +3001,10 @@ mod tests {
 
         // Spawn elevation & clearance match exact terrain triangle height.
         let h_mid = map.surface_height(0., -6.).expect("terrain surface height");
-        assert!((h_mid - 1.5).abs() < 1e-4, "expected y=1.5 at z=-6, got {h_mid}");
+        assert!(
+            (h_mid - 1.5).abs() < 1e-4,
+            "expected y=1.5 at z=-6, got {h_mid}"
+        );
         assert!(!map.overlaps(vec3(0., h_mid + 0.015, -6.), 1.75));
         assert!(map.overlaps(vec3(0., h_mid - 0.5, -6.), 1.75));
 

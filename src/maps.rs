@@ -519,6 +519,15 @@ pub fn path(level: Level) -> PathBuf {
     PathBuf::from(format!("assets/maps/{}.map.json", id(level)))
 }
 
+/// A bundled file under the game folder. `fc-sim`'s own tests run from
+/// `crates/fc-sim`, so they look two folders up (#131).
+fn bundled(path: impl AsRef<Path>) -> PathBuf {
+    #[cfg(test)]
+    return Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")).join(path);
+    #[cfg(not(test))]
+    path.as_ref().to_path_buf()
+}
+
 /// Closed vocabulary for solid names. A map that uses an unknown name,
 /// or uses a scenery-only name like `"fir"` as a solid, fails validation
 /// rather than leaking a fresh `&'static str`.
@@ -1067,7 +1076,7 @@ impl MapFile {
 /// Canonical bytes used when writing a map file. Pretty JSON keeps the
 /// files diff-friendly; the SHA256 revision just hashes whatever those
 /// bytes are, so any deterministic byte stream is acceptable.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn to_bytes(file: &MapFile) -> Vec<u8> {
     let mut out = serde_json::to_vec_pretty(file).expect("serialize map file");
     out.push(b'\n');
@@ -1149,7 +1158,7 @@ fn packages_root() -> Option<PathBuf> {
 /// any staged PVC packages under `FC_PACKAGES` (#129).
 pub fn discover_maps() -> Vec<String> {
     let mut found = BTreeSet::new();
-    if let Ok(entries) = std::fs::read_dir("assets/maps") {
+    if let Ok(entries) = std::fs::read_dir(bundled("assets/maps")) {
         for entry in entries.flatten() {
             if let Some(name) = entry.file_name().to_str()
                 && let Some(slug) = name.strip_suffix(".map.json")
@@ -1254,7 +1263,7 @@ pub fn load_slug(
     }
 
     // 2. Fall back to bundled assets/maps/<slug>.map.json.
-    let bundled = PathBuf::from(format!("assets/maps/{slug}.map.json"));
+    let bundled = bundled(format!("assets/maps/{slug}.map.json"));
     let bytes = std::fs::read(&bundled).map_err(|e| {
         io::Error::new(
             e.kind(),
@@ -1330,7 +1339,7 @@ pub fn load_package(
 }
 
 fn load_fresh(level: Level) -> io::Result<Cached> {
-    let path = path(level);
+    let path = bundled(path(level));
     let bytes = std::fs::read(&path)
         .map_err(|e| io::Error::new(e.kind(), format!("cannot read {}: {e}", path.display())))?;
     let map: MapFile = serde_json::from_slice(&bytes)
@@ -1380,8 +1389,8 @@ pub fn spawn(level: Level, slot: usize) -> io::Result<(f32, f32, f32)> {
 // --- test-only builders from the Rust baseline ---
 //
 // The on-disk JSON is the runtime source of truth. The Rust builders in
-#[cfg(test)]
-pub(crate) fn fixture(level: Level) -> MapFile {
+#[cfg(any(test, feature = "test-support"))]
+pub fn fixture(level: Level) -> MapFile {
     let source = match level {
         Level::Range => include_bytes!("../assets/maps/range.map.json").as_slice(),
         Level::Embassy => include_bytes!("../assets/maps/embassy.map.json").as_slice(),
@@ -1430,7 +1439,7 @@ mod tests {
     #[test]
     fn revision_matches_bytes_that_produced_loaded_contents() {
         for level in [Level::Range, Level::Embassy] {
-            let on_disk = std::fs::read(path(level)).unwrap();
+            let on_disk = std::fs::read(bundled(path(level))).unwrap();
             let payload = bytes(level).unwrap();
             assert!(&*payload == on_disk.as_slice(), "{level:?} payload differs from disk");
             let digest: [u8; 32] = Sha256::digest(&*payload).into();
@@ -1865,7 +1874,7 @@ mod tests {
     fn shipped_maps_pass_hardened_validator() {
         // Prove the tightened bounds never reject the real maps.
         for level in [Level::Range, Level::Embassy] {
-            let p = path(level);
+            let p = bundled(path(level));
             if !p.exists() {
                 continue;
             }

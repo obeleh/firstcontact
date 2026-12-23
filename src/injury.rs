@@ -81,7 +81,7 @@ impl Default for Health {
     }
 }
 impl Health {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn wound(&mut self, region: Region, right: bool) {
         self.damage(region, right, region.damage());
     }
@@ -614,7 +614,7 @@ pub fn fly<'a>(
 }
 
 /// Flies a shot to its end through a world that holds still.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn resolve<'a>(
     map: &'a mut Range,
     shot: &mut Shot,
@@ -639,7 +639,7 @@ pub fn resolve<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{net::Input, sim::MUZZLE};
+    use crate::sim::MUZZLE;
 
     fn shoot(map: &mut Range, origin: Vec3, point: Vec3) -> Shot {
         let rot = Quat::from_rotation_arc(Vec3::NEG_Z, (point - origin).normalize());
@@ -881,37 +881,6 @@ mod tests {
             body.cast(vec3(0., 1.2, -3.), Vec3::Z, 5.).map(|h| h.1),
             Some(Region::Forearm)
         );
-    }
-    #[test]
-    fn injuries_affect_control_and_death_blocks_input() {
-        let map = Range::layout();
-        let mut p = Player::default();
-        let mut healthy = p.clone();
-        p.health.wound(Region::UpperArm, false);
-        p.health.wound(Region::Shin, false);
-        let input = Input {
-            movement: Vec2::NEG_Y,
-            aim: true,
-            ..default()
-        };
-        for _ in 0..12 {
-            input.apply(&mut p, &map);
-            input.apply(&mut healthy, &map);
-        }
-        assert!(p.speed.length() < healthy.speed.length() * 0.6);
-        assert!(p.ads < healthy.ads && p.rot() != healthy.rot());
-        p.health.wound(Region::Chest, false);
-        let feet = p.feet;
-        assert!(
-            Input {
-                fire: true,
-                ..input
-            }
-            .apply(&mut p, &map)
-            .is_none()
-        );
-        assert_eq!(p.feet, feet);
-        assert_eq!(p.ammo, 20);
     }
     #[test]
     fn closest_body_wins_and_solid_cover_stops_shots() {

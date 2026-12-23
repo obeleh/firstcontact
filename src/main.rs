@@ -7,7 +7,6 @@ mod glb;
 mod ktx2_enc;
 #[cfg(test)]
 mod gr1_map;
-mod injury;
 #[cfg(test)]
 mod map_convert;
 mod map_art;
@@ -16,7 +15,7 @@ mod net;
 mod rsb;
 #[cfg(feature = "client")]
 mod playback;
-mod sim;
+use fc_sim::{injury, sim};
 #[cfg(feature = "client")]
 mod update;
 const VERSION: &str = env!("CARGO_PKG_VERSION");

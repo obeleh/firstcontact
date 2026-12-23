@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub const DT: f32 = 1. / 64.;
+pub use crate::sim::DT;
 const TICK: Duration = Duration::from_nanos(15_625_000);
 // At most a quarter second of discarded deadlines, recovered over up to eight
 // normal ticks when movement is uninterrupted.
@@ -3483,6 +3483,119 @@ mod prediction {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // Input::apply drives the shared simulation, so these live with Input (#131).
+    fn sniper() -> Player {
+        let mut p = Player::default();
+        p.select_rifle(RifleVariant::SniperBolt);
+        p
+    }
+    fn aim_input(aim: bool, jog: bool) -> Input {
+        Input {
+            aim,
+            jog,
+            ..default()
+        }
+    }
+    #[test]
+    fn working_the_bolt_drops_the_scope_until_aim_is_pressed_again() {
+        let map = Range::layout();
+        let mut p = sniper();
+        for _ in 0..64 {
+            aim_input(true, false).apply(&mut p, &map);
+        }
+        assert!(p.scoped());
+        let recoil = p.recoil;
+        let fire = Input {
+            fire: true,
+            ..aim_input(true, false)
+        };
+        assert!(fire.apply(&mut p, &map).is_some());
+        assert!(!p.scoped() && p.rechamber);
+        assert!(p.recoil > recoil + 0.05, "a heavy kick throws the view up");
+        for _ in 0..64 {
+            aim_input(true, false).apply(&mut p, &map);
+        }
+        assert_eq!(p.ads, 0., "holding aim does not bring the scope back");
+        aim_input(false, false).apply(&mut p, &map);
+        for _ in 0..64 {
+            aim_input(true, false).apply(&mut p, &map);
+        }
+        assert!(p.scoped(), "a fresh press does");
+    }
+    #[test]
+    fn holding_breath_steadies_the_scope_for_four_seconds_then_recovers() {
+        let map = Range::layout();
+        let mut p = sniper();
+        for _ in 0..64 {
+            aim_input(true, false).apply(&mut p, &map);
+        }
+        let drift = |p: &Player| {
+            (0..400)
+                .map(|i| {
+                    let mut q = p.clone();
+                    q.sway_time = i as f32 * 0.02;
+                    q.scope_sway().length()
+                })
+                .fold(0f32, f32::max)
+        };
+        let loose = drift(&p);
+        aim_input(true, true).apply(&mut p, &map);
+        assert!(p.steady && !p.jog, "sprint holds breath through a scope");
+        assert!(drift(&p) < loose * 0.1, "{} vs {loose}", drift(&p));
+        let mut held = 1;
+        while p.steady {
+            aim_input(true, true).apply(&mut p, &map);
+            held += 1;
+        }
+        let seconds = held as f32 / 64.;
+        assert!(
+            (BREATH_SECONDS..BREATH_SECONDS + 0.1).contains(&seconds),
+            "{seconds} s"
+        );
+        for _ in 0..64 {
+            aim_input(true, true).apply(&mut p, &map);
+        }
+        assert!(!p.steady, "a spent breath must be released first");
+        for _ in 0..(BREATH_RECOVERY_SECONDS * 64.) as usize + 1 {
+            aim_input(true, false).apply(&mut p, &map);
+        }
+        assert_eq!(p.breath, BREATH_SECONDS);
+        for _ in 0..64 {
+            aim_input(false, true).apply(&mut p, &map);
+        }
+        assert!(!p.steady && p.jog, "outside the scope the key sprints");
+    }
+    #[test]
+    fn injuries_affect_control_and_death_blocks_input() {
+        let map = Range::layout();
+        let mut p = Player::default();
+        let mut healthy = p.clone();
+        p.health.wound(injury::Region::UpperArm, false);
+        p.health.wound(injury::Region::Shin, false);
+        let input = Input {
+            movement: Vec2::NEG_Y,
+            aim: true,
+            ..default()
+        };
+        for _ in 0..12 {
+            input.apply(&mut p, &map);
+            input.apply(&mut healthy, &map);
+        }
+        assert!(p.speed.length() < healthy.speed.length() * 0.6);
+        assert!(p.ads < healthy.ads && p.rot() != healthy.rot());
+        p.health.wound(injury::Region::Chest, false);
+        let feet = p.feet;
+        assert!(
+            Input {
+                fire: true,
+                ..input
+            }
+            .apply(&mut p, &map)
+            .is_none()
+        );
+        assert_eq!(p.feet, feet);
+        assert_eq!(p.ammo, 20);
+    }
     #[test]
     fn deathmatch_scores_track_lives_and_disconnects() {
         let mut board = vec![];

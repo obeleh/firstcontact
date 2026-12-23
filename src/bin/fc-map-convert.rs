@@ -7,16 +7,11 @@ mod glb;
 mod ktx2_enc;
 #[path = "../gr1_map.rs"]
 mod gr1_map;
-#[allow(dead_code)]
-#[path = "../injury.rs"]
-mod injury;
 #[path = "../rsb.rs"]
 mod rsb;
-#[allow(dead_code)]
-#[path = "../sim.rs"]
-mod sim;
 #[path = "../map_convert.rs"]
 mod map_convert;
+use fc_sim::sim;
 
 use map_convert::{ConvertOptions, add_minimap, convert, inspect_source, parse_level};
 use std::path::PathBuf;
