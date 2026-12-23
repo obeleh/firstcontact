@@ -11,7 +11,9 @@
 
 use crate::nav::{Nav, Route, SAFE_DROP, Search};
 use crate::net::{DT, Input};
-use crate::sim::{PLAYER_RADIUS, Player, Range, Smoke, WALKABLE_NORMAL_Y};
+use crate::sim::{
+    KNEEL_HEIGHT, PLAYER_RADIUS, Player, Range, STAND_HEIGHT, Smoke, WALKABLE_NORMAL_Y,
+};
 use bevy::math::{Quat, Vec2, Vec3};
 
 const MEMORY_CAP: usize = 8;
@@ -34,6 +36,8 @@ struct Trip {
 
 struct Cover {
     hide: Vec3,
+    /// The cover hides the bot only while it kneels.
+    low: bool,
     expose: Vec3,
     deadline: u32,
     hold_until: Option<u32>,
@@ -362,9 +366,10 @@ impl Bot {
         {
             self.next_cover = self.tick + 64;
             let eye = enemy.feet + Vec3::Y * (enemy.height - 0.12);
-            if let Some(hide) = find_cover(map, me.feet, eye) {
+            if let Some(site) = find_cover(map, nav, me.feet, eye) {
                 self.cover = Some(Cover {
-                    hide,
+                    hide: site.at,
+                    low: site.low,
                     expose: me.feet,
                     deadline: self.tick + 180,
                     hold_until: None,
@@ -372,6 +377,7 @@ impl Bot {
             }
         }
         let mut duck = false;
+        let mut holding = false;
         let mut movement_override = None;
         if let Some(cover) = &mut self.cover {
             let to_hide = (cover.hide - me.feet).with_y(0.);
@@ -386,20 +392,22 @@ impl Bot {
                 self.cover = None;
                 self.next_cover = self.tick + 80;
             } else {
-                duck = cover.hold_until.is_some() && !returning;
+                holding = cover.hold_until.is_some() && !returning;
+                // Behind cover that hides it standing, the bot stays up.
+                duck = holding && cover.low;
                 let goal = if returning { to_open } else { to_hide };
                 let local =
                     Quat::from_rotation_y(yaw).inverse() * (goal * 1.6).clamp_length_max(1.);
                 movement_override =
-                    Some((Vec2::new(local.x, local.z), !duck && goal.length() > 1.2));
+                    Some((Vec2::new(local.x, local.z), !holding && goal.length() > 1.2));
             }
         }
         let (movement, jog) = movement_override
             .unwrap_or_else(|| self.move_decision(map, nav, me, target.as_ref(), &params));
         let movement = self.keep_footing(map, me, yaw, movement);
         let aim = aim && !jog;
-        let reload = reload || (duck && me.ammo < 12 && me.reload <= 0.);
-        let fire = fire && !duck && !jog;
+        let reload = reload || (holding && me.ammo < 12 && me.reload <= 0.);
+        let fire = fire && !holding && !jog;
 
         Input {
             respawn: false,
@@ -904,66 +912,75 @@ impl Bot {
     }
 }
 
-// Use only the last observed threat. Test solid cover, not the foliage
-// visibility shortcut. Reject paths too narrow for the player's capsule.
-fn find_cover(map: &Range, start: Vec3, threat: Vec3) -> Option<Vec3> {
-    let mut best = None;
-    let mut distance = 9.;
-    for s in &map.0 {
-        let c = s.pose.translation;
-        let h = s.size * 0.5;
-        if c.y + h.y < start.y + 1.22
-            || c.y - h.y > start.y + 0.35
-            || (c - start).with_y(0.).length() > distance + h.x.max(h.z) + 1.
-            || h.x.max(h.z) < 0.42
-            || s.pose.rotation != Quat::IDENTITY
-        {
-            continue;
+/// The furthest a bot looks for cover, in metres.
+const COVER_REACH: f32 = 9.;
+/// Spacing of the places tried as cover, in metres.
+const COVER_SPACING: f32 = 0.75;
+/// How much further, in metres, a bot walks to cover that also hides it
+/// standing than to low cover it must kneel behind.
+const LOW_COVER: f32 = 1.5;
+
+/// A place out of a threat's sight (#178).
+#[derive(Clone, Copy, Debug)]
+struct CoverSite {
+    at: Vec3,
+    /// Hides a kneeling soldier, but not a standing one.
+    low: bool,
+}
+
+/// Whether a soldier of `height` at `feet` is out of sight from `threat`:
+/// both edges of their head and their middle are behind something solid.
+fn hidden(map: &Range, threat: Vec3, feet: Vec3, height: f32) -> bool {
+    let edge = (threat - feet).cross(Vec3::Y).normalize_or_zero() * 0.22;
+    let head = feet + Vec3::Y * (height - 0.02);
+    [head + edge, head - edge, feet + Vec3::Y * height * 0.45]
+        .iter()
+        .all(|p| {
+            let d = *p - threat;
+            d.length_squared() > 1e-4 && map.ray(threat, d.normalize(), d.length()).is_some()
+        })
+}
+
+/// The nearest place within [`COVER_REACH`] that hides a kneeling soldier
+/// from `threat` and that the bot can walk straight to. Places are sampled
+/// on the ground itself, so walls at any angle, terrain and the collision
+/// meshes of converted maps all give cover. Cover that also hides a standing
+/// soldier is preferred over low cover by [`LOW_COVER`].
+fn find_cover(map: &Range, nav: &mut Nav, start: Vec3, threat: Vec3) -> Option<CoverSite> {
+    let mut best: Option<(f32, CoverSite)> = None;
+    let rings = (COVER_REACH / COVER_SPACING) as usize;
+    for ring in 1..=rings {
+        let radius = ring as f32 * COVER_SPACING;
+        if best.is_some_and(|(score, _)| score <= radius) {
+            break;
         }
-        let away = c - threat;
-        let candidates = [
-            Vec3::new(
-                c.x + away.x.signum() * (h.x + 0.65),
-                start.y,
-                start
-                    .z
-                    .clamp(c.z - (h.z - 0.5).max(0.), c.z + (h.z - 0.5).max(0.)),
-            ),
-            Vec3::new(
-                start
-                    .x
-                    .clamp(c.x - (h.x - 0.5).max(0.), c.x + (h.x - 0.5).max(0.)),
-                start.y,
-                c.z + away.z.signum() * (h.z + 0.65),
-            ),
-        ];
-        for site in candidates {
-            let delta = site - start;
-            let length = delta.length();
-            if length < 0.05 || length >= distance || map.overlaps(site + Vec3::Y * 0.02, 1.75) {
+        let count = ((std::f32::consts::TAU * radius / COVER_SPACING).ceil() as usize).max(8);
+        for k in 0..count {
+            // Stagger the rings so their samples do not line up.
+            let angle = (k as f32 + 0.5 * (ring % 2) as f32) / count as f32 * std::f32::consts::TAU;
+            let at = start + Vec3::new(angle.cos(), 0., angle.sin()) * radius;
+            let Some(floor) = map
+                .ray(at + Vec3::Y * 1., Vec3::NEG_Y, 2.)
+                .filter(|h| h.normal.y > WALKABLE_NORMAL_Y)
+            else {
+                continue;
+            };
+            let feet = at.with_y(floor.point.y);
+            if !hidden(map, threat, feet, KNEEL_HEIGHT) {
                 continue;
             }
-            let edge = (threat - site).cross(Vec3::Y).normalize_or_zero() * 0.22;
-            if ![edge, -edge, Vec3::NEG_Y * 0.68].iter().all(|off| {
-                let d = site + Vec3::Y * 1.23 + *off - threat;
-                d.length_squared() > 0.0001 && map.ray(threat, d.normalize(), d.length()).is_some()
-            }) {
+            let low = !hidden(map, threat, feet, STAND_HEIGHT);
+            let score = radius + if low { LOW_COVER } else { 0. };
+            if best.is_some_and(|(b, _)| b <= score)
+                || !map.fits(feet + Vec3::Y * 0.02, STAND_HEIGHT)
+                || !nav.clear(map, start, feet)
+            {
                 continue;
             }
-            let steps = (length / 0.25).ceil() as usize;
-            if (1..=steps).any(|i| {
-                map.overlaps(
-                    start + delta * (i as f32 / steps as f32) + Vec3::Y * 0.02,
-                    1.75,
-                )
-            }) {
-                continue;
-            }
-            distance = length;
-            best = Some(site);
+            best = Some((score, CoverSite { at: feet, low }));
         }
     }
-    best
+    best.map(|(_, site)| site)
 }
 
 /// The height of ground a soldier could walk on after stepping off at `at`:
@@ -1040,14 +1057,88 @@ mod tests {
         for _ in 0..180 {
             let cmd = bot.think(&map, &mut Nav::default(), &me, &[(1, &enemy)]);
             cmd.apply(&mut me, &map);
-            if cmd.duck && !line_of_sight(&map, &[], enemy.eye(), &me) {
+            // The 2 m wall hides the bot standing, so it need not kneel.
+            assert!(!cmd.duck, "ducked behind full cover at {}", me.feet);
+            if !line_of_sight(&map, &[], enemy.eye(), &me) {
                 hidden = true;
             }
-            if hidden && !cmd.duck && line_of_sight(&map, &[], enemy.eye(), &me) {
+            if hidden && line_of_sight(&map, &[], enemy.eye(), &me) {
                 return;
             }
         }
         panic!("cover cycle failed at {:?}, hidden={hidden}", me.feet);
+    }
+
+    /// Whether `threat` can see a soldier of `height` standing at `feet`.
+    fn seen(map: &Range, threat: Vec3, feet: Vec3, height: f32) -> bool {
+        let soldier = Player {
+            feet,
+            height,
+            ..default()
+        };
+        line_of_sight(map, &[], threat, &soldier)
+    }
+
+    #[test]
+    fn a_wall_at_an_angle_gives_cover_and_low_walls_are_knelt_behind() {
+        let threat = vec3(0., 1.63, -14.);
+        let start = vec3(-3., 0., -1.);
+        for (tall, height) in [(false, 1.4), (true, 2.4)] {
+            let mut map = Range::default();
+            map.block("dirt", vec3(0., -0.5, 0.), vec3(60., 1., 60.), 0);
+            // A 4 m wall turned 35 degrees, 3 m from the bot.
+            map.block("wall", vec3(1., height / 2., -4.), vec3(4., height, 0.3), 0);
+            map.solids_mut().last_mut().unwrap().pose.rotation = Quat::from_rotation_y(0.6);
+            assert!(seen(&map, threat, start, KNEEL_HEIGHT), "starts exposed");
+            let site = find_cover(&map, &mut Nav::default(), start, threat)
+                .unwrap_or_else(|| panic!("no cover behind the {height} m wall"));
+            assert!(!seen(&map, threat, site.at, KNEEL_HEIGHT), "{site:?}");
+            assert_eq!(site.low, !tall, "{site:?}");
+            assert_eq!(seen(&map, threat, site.at, STAND_HEIGHT), !tall, "{site:?}");
+            assert!(site.at.distance(start) < 5., "{site:?}");
+            // The bot walks there and is hidden.
+            let mut me = Player {
+                feet: start,
+                ..default()
+            };
+            let to = site.at - start;
+            for _ in 0..64 * 3 {
+                let left = (site.at - me.feet).with_y(0.);
+                if left.length() < 0.2 {
+                    break;
+                }
+                Input {
+                    movement: Vec2::new(0., -0.5),
+                    yaw: (-left.x).atan2(-left.z),
+                    ..default()
+                }
+                .apply(&mut me, &map);
+            }
+            assert!(
+                me.feet.distance(site.at) < 0.3,
+                "stopped at {} short of {to}",
+                me.feet
+            );
+        }
+    }
+
+    #[test]
+    fn a_hut_on_a_converted_map_gives_cover() {
+        let map = crate::nav::tests::hillside();
+        let ground = |x: f32, z: f32| vec3(x, map.surface_height(x, z).unwrap(), z);
+        // An enemy uphill to the north; the bot is in the open east of the
+        // hut, whose collision mesh is the only cover.
+        let threat = ground(0., -14.) + Vec3::Y * 1.63;
+        let start = ground(5.5, 4.);
+        assert!(seen(&map, threat, start, KNEEL_HEIGHT));
+        let site = find_cover(&map, &mut Nav::default(), start, threat).expect("cover");
+        assert!(!seen(&map, threat, site.at, KNEEL_HEIGHT), "{site:?}");
+        assert!(!site.low, "the hut is 4 m tall: {site:?}");
+        // The hut's mesh, not the slope, is what hides it.
+        let head = site.at + Vec3::Y * 1.2 - threat;
+        let blocker = map.ray(threat, head.normalize(), head.length()).unwrap();
+        assert_eq!(blocker.name, "stone", "{site:?}");
+        assert!(site.at.distance(start) < 4., "{site:?}");
     }
 
     #[test]

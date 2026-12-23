@@ -13,6 +13,29 @@ from other formats. The code is in `src/nav.rs` and `src/bot.rs` (#177).
 A bot that can see its enemy fights as before: it advances, backs off and strafes without a route.
 Cover and grenades are also not routed.
 
+## Cover
+
+A bot takes cover in three cases: it is hit, its magazine is empty, or it has finished a burst. It
+looks for cover from its target's eye (#178). The search samples the ground around the bot in rings
+0.75 m apart, out to 9 m. A sample is cover when all of these hold:
+
+- it has a walkable floor within 1 m of the bot's height and room to stand,
+- solid geometry hides a kneeling soldier there from the threat: both edges of the head and the
+  middle of the body,
+- the bot can walk straight there with 0.15 m to spare on each side, as the navigation grid checks
+  shortcuts.
+
+Because the ground itself is sampled, walls at any angle, terrain and the collision meshes of
+converted maps all give cover. Foliage that only hides a soldier from sight does not count.
+
+Each site is also checked for a standing soldier:
+
+- **Full cover** hides a standing soldier too. The bot stays on its feet there.
+- **Low cover** hides only a kneeling soldier. The bot kneels behind it.
+
+The nearest site wins, but full cover is worth 1.5 m of extra walking. The bot holds the site for
+a second, reloads there if it needs to, and then returns to where it fired from.
+
 ## The navigation grid
 
 The grid is generated from the map's collision geometry. No markup is needed.
