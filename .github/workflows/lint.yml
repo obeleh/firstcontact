@@ -1,7 +1,9 @@
 name: Lint changed lines
 # Fails on rustfmt or Clippy problems in the lines a push or pull request
-# changes. Older drift is reported but does not fail the job (#156). It runs
-# beside the "Linux range" build, so it does not lengthen the release path.
+# changes. Older drift is reported but does not fail the job (#156). The
+# headless job covers the server and simulation; the client job also lints the
+# code behind the `client` feature (#191). Both run beside the "Linux range"
+# build and nothing waits on them, so they do not lengthen the release path.
 on:
   push:
     branches: [main]
@@ -36,3 +38,29 @@ jobs:
           # A new branch or a force push has no usable "before" commit.
           if ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then BASE=HEAD~1; fi
           python3 scripts/lint-changed.py "$BASE" --no-default-features
+
+  client:
+    runs-on: ubuntu-24.04
+    # A cold Bevy build with Clippy takes far longer than the headless one; the
+    # cache brings later runs down to the changed crates.
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Install the Bevy system libraries
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends pkg-config libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev libx11-dev
+      - run: rustup default stable && rustup component add rustfmt clippy
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          key: lint-client
+      - name: Lint the lines this change touches, client included
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          # A new branch or a force push has no usable "before" commit.
+          if ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then BASE=HEAD~1; fi
+          python3 scripts/lint-changed.py "$BASE"
