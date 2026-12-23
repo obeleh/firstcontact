@@ -367,6 +367,39 @@ impl UnitRole {
         }
     }
 
+    /// Every role, in the order the kit menu lists them (#243).
+    pub const ALL: [Self; 4] = [Self::Rifleman, Self::Grenadier, Self::Sniper, Self::Medic];
+
+    /// The rifles this role may carry, its default first (#243).
+    pub const fn rifles(self) -> &'static [RifleVariant] {
+        match self {
+            Self::Rifleman => &[
+                RifleVariant::Service,
+                RifleVariant::Carbine,
+                RifleVariant::Marksman,
+            ],
+            Self::Sniper => &[
+                RifleVariant::SniperBolt,
+                RifleVariant::SniperHeavy,
+                RifleVariant::Marksman,
+            ],
+            Self::Medic => &[RifleVariant::Carbine],
+            Self::Grenadier => &[RifleVariant::Service],
+        }
+    }
+
+    /// The role's own equipment besides the rifle, frags, smoke and sensor.
+    pub fn equipment(self) -> String {
+        let specs = self.specs();
+        if specs.grenades > 0 {
+            format!("40mm launcher, {} rounds", specs.grenades)
+        } else if specs.medkits > 0 {
+            format!("{} medkits", specs.medkits)
+        } else {
+            String::new()
+        }
+    }
+
     pub fn parse(token: &str) -> Option<Self> {
         match token.trim().to_ascii_lowercase().as_str() {
             "rifleman" => Some(Self::Rifleman),
@@ -463,6 +496,27 @@ pub struct RifleSpecs {
 }
 
 impl RifleVariant {
+    /// A rifle by its label, as in `M82A1` or `m24`, without spaces.
+    pub fn parse(token: &str) -> Option<Self> {
+        let token: String = token
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect::<String>()
+            .to_ascii_lowercase();
+        [
+            Self::Service,
+            Self::Carbine,
+            Self::Marksman,
+            Self::SniperBolt,
+            Self::SniperHeavy,
+        ]
+        .into_iter()
+        .find(|rifle| {
+            let label = rifle.specs().label.replace(' ', "").to_ascii_lowercase();
+            label == token || label.strip_suffix("sws") == Some(&token)
+        })
+    }
+
     pub const fn specs(self) -> RifleSpecs {
         match self {
             Self::Service => RifleSpecs {
@@ -1356,6 +1410,22 @@ impl Player {
         self.select_rifle(role.specs().default_rifle);
         self.slot = WeaponSlot::Rifle;
         self.equip = 0.;
+    }
+    /// Takes up `role` with `rifle`, or explains why that role cannot carry
+    /// it (#243). The role's equipment comes with it.
+    pub fn select_kit(&mut self, role: UnitRole, rifle: RifleVariant) -> Result<(), String> {
+        if !role.rifles().contains(&rifle) {
+            let allowed: Vec<_> = role.rifles().iter().map(|r| r.specs().label).collect();
+            return Err(format!(
+                "A {} carries the {}, not the {}.",
+                role.specs().label.to_lowercase(),
+                allowed.join(" or "),
+                rifle.specs().label
+            ));
+        }
+        self.select_role(role);
+        self.select_rifle(rifle);
+        Ok(())
     }
     /// Whether `slot` holds a weapon this soldier can use.
     pub fn carries(&self, slot: WeaponSlot) -> bool {
@@ -2737,6 +2807,40 @@ mod tests {
         assert!((at.y - floor.point.y - SENSOR_HEIGHT).abs() < 0.01);
         assert_eq!((p.sensors, p.slot), (0, WeaponSlot::Rifle));
         assert!(!p.switch_weapon(WeaponSlot::Sensor), "one sensor a life");
+    }
+    #[test]
+    fn every_kit_in_the_menu_selects_its_role_and_rifle() {
+        for role in UnitRole::ALL {
+            assert_eq!(role.rifles()[0], role.specs().default_rifle);
+            for &rifle in role.rifles() {
+                let mut p = Player::default();
+                p.select_kit(role, rifle).unwrap();
+                assert_eq!((p.role, p.rifle), (role, rifle));
+                assert_eq!(p.ammo, rifle.specs().capacity);
+                assert_eq!(
+                    (p.grenades, p.medkits),
+                    (role.specs().grenades, role.specs().medkits)
+                );
+                assert_eq!(RifleVariant::parse(rifle.specs().label), Some(rifle));
+            }
+        }
+        assert_eq!(RifleVariant::parse("m24"), Some(RifleVariant::SniperBolt));
+        assert_eq!(
+            RifleVariant::parse("M82A1"),
+            Some(RifleVariant::SniperHeavy)
+        );
+        assert_eq!(RifleVariant::parse("ak47"), None);
+        let mut p = Player::default();
+        let refused = p.select_kit(UnitRole::Medic, RifleVariant::SniperHeavy);
+        assert_eq!(
+            refused,
+            Err("A medic carries the M4A1, not the M82A1.".into())
+        );
+        assert_eq!(
+            (p.role, p.rifle),
+            (UnitRole::Rifleman, RifleVariant::Service)
+        );
+        assert_eq!(UnitRole::Grenadier.equipment(), "40mm launcher, 4 rounds");
     }
     #[test]
     fn a_thrown_smoke_grenade_pours_a_cloud_that_hides_only_while_dense() {
