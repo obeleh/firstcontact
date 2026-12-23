@@ -1,0 +1,66 @@
+# Record matches
+
+First Contact can record the online matches you play. A recording holds what your client saw on each server tick:
+- every soldier's position and pose;
+- the shots fired and where they landed;
+- kills, grenades, smoke and doors;
+- the match state and the scoreboard.
+
+## Record a match
+
+- Press **F9** during an online match to start recording. Press it again to stop. The chat confirms each step.
+- To record every match, add this line to `settings.cfg` beside the game:
+
+  ```
+  record_matches = true
+  ```
+
+  F9 still stops or starts a recording by hand, until the next connection.
+
+Recordings are saved in the `replays/` folder beside the game. A recording ends when you disconnect, when the server changes map or when the connection is rebuilt. With `record_matches = true`, the next one starts on its own.
+
+Files are named `YYYYMMDD_HH-MM-SS_<GameVersion>_<GameMode>_<MapName>.replay`. The time is when recording started, in UTC. A second recording started in the same second gets `-2` added to its name.
+
+## File format
+
+A `.replay` file starts with these parts:
+1. The 4 bytes `FCRP`.
+2. A little-endian `u16` format version, currently 1.
+3. A `u32` header length.
+4. The postcard-encoded header: game version, map, mode, start time and the recording player's id.
+
+Chunks follow. Each chunk holds up to 320 ticks, about five seconds, and has this layout:
+
+| Bytes | Content |
+| --- | --- |
+| 4 | Compressed data length (`u32`) |
+| 8 | First tick (`u64`) |
+| 8 | Last tick (`u64`) |
+| 4 | Frame count (`u32`) |
+| rest | Deflate-compressed postcard list of frames |
+
+Every frame holds the complete visible state. A chunk therefore plays on its own, and seeking reads one chunk only. The scoreboard is stored on each chunk's first frame and wherever it changed.
+
+The game refuses some files with a clear message and does not crash:
+- a file from a game with another format version;
+- a file that is not a replay;
+- a file with a damaged chunk.
+
+A file that a crash cut off plays up to its last complete chunk.
+
+## Playback
+
+`src/replay.rs` contains the playback model, `Playback`. It provides:
+- play and pause;
+- speeds of 0.25×, 0.5×, 1×, 2× and 4×;
+- seeking to any time;
+- the frame and the scoreboard at the playhead;
+- timeline markers for your kills and deaths, round starts and the end of the match.
+
+`replay::list` reads the `replays/` folder, newest first. For each file it gives the map, mode, date, duration and final score, or the reason the file cannot be played.
+
+Not built yet (#255):
+- the Replays/Theater menu;
+- playing a recording in the game world;
+- the first-person, chase and free cameras;
+- the HUD toggle and the spectator overlay.

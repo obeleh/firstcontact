@@ -4079,6 +4079,10 @@ mod prediction {
         fire_times: VecDeque<(u64, Instant)>,
         pub confirmation: Option<(u64, f32)>,
         pub error: Option<String>,
+        /// The match being recorded to disk, if any (#255).
+        recorder: Option<crate::replay::Recorder>,
+        /// When the newest kill already recorded arrived.
+        recorded_kill: Option<Instant>,
     }
     impl Client {
         pub fn world(&self) -> (Range, Player) {
@@ -4157,7 +4161,78 @@ mod prediction {
                 fire_times: default(),
                 confirmation: None,
                 error: None,
+                recorder: None,
+                recorded_kill: None,
             })
+        }
+        /// Starts recording what this client sees to a new replay file in
+        /// `dir` (#255). Kills already in the feed are left out.
+        pub fn record_to(
+            &mut self,
+            dir: &std::path::Path,
+            game_version: &str,
+        ) -> io::Result<std::path::PathBuf> {
+            let header = crate::replay::Header {
+                game_version: game_version.into(),
+                map: format!("{:?}", self.level),
+                mode: self.game().map(|g| g.mode).unwrap_or_default(),
+                started: std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_secs()),
+                me: self.id,
+            };
+            let recorder = crate::replay::Recorder::create(dir, header)?;
+            let path = recorder.path().to_path_buf();
+            self.recorded_kill = self.kills().last().map(|(at, _)| *at);
+            self.recorder = Some(recorder);
+            Ok(path)
+        }
+        /// Stops recording and closes the file, returning where it is.
+        pub fn stop_recording(&mut self) -> Option<io::Result<std::path::PathBuf>> {
+            self.recorder.take().map(crate::replay::Recorder::finish)
+        }
+        /// The file being recorded to, if any.
+        pub fn recording(&self) -> Option<&std::path::Path> {
+            self.recorder.as_ref().map(|r| r.path())
+        }
+        /// Adds this tick to the recording. A recording stops when the
+        /// server moves to another map, or when the file cannot be written.
+        fn record(&mut self, p: &Player, map: &Range, events: &[Event]) {
+            let Some(recorder) = &mut self.recorder else {
+                return;
+            };
+            if recorder.header().map != format!("{:?}", self.level) {
+                self.stop_recording();
+                return;
+            }
+            let since = self.recorded_kill;
+            let kills: Vec<Kill> = self
+                .channel
+                .kills
+                .iter()
+                .filter(|(at, _)| since.is_none_or(|s| *at > s))
+                .map(|(_, k)| k.clone())
+                .collect();
+            if let Some((at, _)) = self.channel.kills.last() {
+                self.recorded_kill = Some(*at);
+            }
+            let mut poses = vec![Pose::of(self.id, p)];
+            poses.extend(self.others.iter().copied());
+            let frame = crate::replay::Frame {
+                tick: self.authoritative_tick,
+                poses,
+                events: events.to_vec(),
+                kills,
+                grenades: self.grenades.clone(),
+                smokes: self.smokes.clone(),
+                doors: map.door_states(),
+                game: self.channel.game,
+                scores: Some(self.channel.scores.clone()),
+            };
+            if let Err(e) = recorder.record(frame) {
+                self.recorder = None;
+                self.chat_log().notice(format!("Recording stopped: {e}"));
+            }
         }
         pub fn identify(&mut self, ticket: String) -> io::Result<()> {
             self.channel.lobby = !ticket.starts_with("name:");
@@ -4507,6 +4582,7 @@ mod prediction {
                 r.lean = p.lean;
                 r.alive = p.health.hp > 0;
             }
+            self.record(p, map, &events);
             Ok(events)
         }
     }
@@ -7477,6 +7553,77 @@ mod tests {
             std::thread::sleep(Duration::from_secs_f32(DT));
         }
         assert_eq!(late_map.doors()[0].open, 0.);
+    }
+
+    #[cfg(feature = "client")]
+    #[test]
+    fn a_client_records_what_it_sees_and_the_file_plays_back() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            let _ = serve(listener, Level::Range, &[], GameMode::Deathmatch);
+        });
+        let mut client = Client::with_latency(&addr, 0).unwrap();
+        let mut other = Client::with_latency(&addr, 0).unwrap();
+        let (mut map, mut player) = client.world();
+        let (mut other_map, mut other_p) = other.world();
+        let dir = std::env::temp_dir().join(format!("fc-record-{}", getrandom::u64().unwrap()));
+        let mut path = None;
+        let mut walked = vec![];
+        for tick in 0..300 {
+            if tick == 20 {
+                path = Some(client.record_to(&dir, "9.9.9").unwrap());
+            }
+            if tick == 150 {
+                client.say("/kill".into());
+            }
+            let cmd = Input {
+                yaw: player.yaw,
+                movement: Vec2::NEG_Y,
+                respawn: tick > 200,
+                ..default()
+            };
+            client.update(cmd, &mut player, &mut map).unwrap();
+            if client.recording().is_some() {
+                walked.push((client.tick, player.feet));
+            }
+            let idle = Input {
+                yaw: other_p.yaw,
+                ..default()
+            };
+            other.update(idle, &mut other_p, &mut other_map).unwrap();
+            std::thread::sleep(Duration::from_secs_f32(DT));
+        }
+        let path = path.unwrap();
+        assert_eq!(client.recording(), Some(path.as_path()));
+        assert_eq!(client.stop_recording().unwrap().unwrap(), path);
+        assert!(client.recording().is_none());
+        let name = path.file_name().unwrap().to_str().unwrap();
+        assert!(name.ends_with("_9.9.9_Deathmatch_Range.replay"), "{name}");
+
+        let mut playback =
+            crate::replay::Playback::new(crate::replay::Replay::open(&path).unwrap());
+        assert_eq!(playback.header().me, client.id);
+        let recorded = (playback.duration() / DT).round() as u64;
+        let (first, last) = (walked[0].0, walked[walked.len() - 1].0);
+        assert_eq!(recorded, last - first);
+        // Where the client stood on a tick is where the replay shows it,
+        // and the other soldier is there too.
+        let (tick, feet) = walked[walked.len() / 2];
+        playback.seek((tick - first) as f32 * DT);
+        let frame = playback.frame().unwrap();
+        let me = frame.poses.iter().find(|p| p.id == client.id).unwrap();
+        assert!(me.feet.distance(feet) < 0.01, "{} vs {feet}", me.feet);
+        assert!(frame.poses.iter().any(|p| p.id == other.id));
+        assert!(playback.scores().unwrap().iter().any(|s| s.id == client.id));
+        let markers = playback.markers().unwrap();
+        assert!(
+            markers
+                .iter()
+                .any(|m| m.kind == crate::replay::MarkerKind::Death),
+            "the /kill is marked"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[cfg(feature = "client")]

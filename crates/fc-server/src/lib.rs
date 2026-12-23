@@ -22,6 +22,8 @@ pub mod net;
 #[cfg(feature = "client")]
 #[path = "../../../src/playback.rs"]
 pub mod playback;
+#[path = "../../../src/replay.rs"]
+pub mod replay;
 #[path = "../../../src/rewind.rs"]
 pub mod rewind;
 #[path = "../../../src/shot_trace.rs"]
