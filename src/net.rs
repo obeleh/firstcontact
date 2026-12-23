@@ -3360,6 +3360,37 @@ pub fn serve_with_art(
                         .filter(|(_, p)| p.health.hp > 0),
                 );
                 bot.brain.see_smoke(&smokes);
+                // Teammates, and the enemies their bots can see (#179).
+                let friend = |team: Option<Team>| side.is_some() && team == side;
+                let mut mates = Vec::new();
+                let mut callouts = Vec::new();
+                for p in peers
+                    .iter()
+                    .filter(|p| p.ack >= 128 && friend(p.team) && p.player.health.hp > 0)
+                {
+                    mates.push(crate::bot::Mate {
+                        id: p.id,
+                        feet: p.player.feet,
+                        height: p.player.height,
+                        engaging: None,
+                        flanking: None,
+                    });
+                }
+                for b in left
+                    .iter()
+                    .chain(right.iter())
+                    .filter(|b| friend(b.team) && b.player.health.hp > 0)
+                {
+                    mates.push(crate::bot::Mate {
+                        id: b.id,
+                        feet: b.player.feet,
+                        height: b.player.height,
+                        engaging: b.brain.engaging(),
+                        flanking: b.brain.flanking(),
+                    });
+                    callouts.extend(b.brain.callouts());
+                }
+                bot.brain.see_team(&mates, &callouts);
                 actions[i] = bot.brain.think(&map, &mut nav, &bot.player, &opponents);
             }
             let mut occupied: Vec<_> = peers
