@@ -1,5 +1,10 @@
 //! Stereo cues for short positional sounds. The game thread publishes only
 //! the azimuth. The audio thread owns all filter and delay history.
+//!
+//! Walls between the listener and a sound muffle it (#176): [`occlusion`]
+//! traces the direct line and, when that is blocked, short detours round an
+//! edge or through a doorway. A blocked sound plays quieter and darker in
+//! both ears alike, so its direction still reads.
 use bevy::{
     audio::{Decodable, Source},
     prelude::*,
@@ -14,6 +19,48 @@ use std::time::Duration;
 pub struct Voice {
     clip: AudioSource,
     angle: Arc<AtomicU32>,
+    occlusion: f32,
+}
+
+/// Occlusion of a sound that reaches the listener only by bending round an
+/// edge or through an opening.
+pub const BENT: f32 = 0.5;
+/// Share of the level an occluded sound keeps when fully blocked.
+const BLOCKED_GAIN: f32 = 0.4;
+/// Detour points sit this far from the listener or the source...
+const DETOUR_REACH: [f32; 3] = [1.5, 3., 5.];
+/// ...in this many directions round each.
+const DETOUR_TURNS: usize = 12;
+
+/// Whether nothing solid stands on the line from `a` to `b`. The last
+/// stretch is left out, so a bullet's impact on a face still counts as
+/// heard from that face's side.
+fn clear(map: &crate::sim::Range, a: Vec3, b: Vec3) -> bool {
+    let (dir, length) = (b - a).normalize_and_length();
+    length < 0.3 || map.ray(a, dir, length - 0.25).is_none()
+}
+
+/// How much solid geometry stands between the listener at `eye` and a sound
+/// at `source`: 0 on a clear line, [`BENT`] when a short detour round an edge
+/// or through a doorway is clear, and 1 when the sound is shut out.
+pub fn occlusion(map: &crate::sim::Range, eye: Vec3, source: Vec3) -> f32 {
+    // Footsteps and impacts sit on a surface; listen just above it.
+    let source = source + Vec3::Y * 0.3;
+    if clear(map, eye, source) {
+        return 0.;
+    }
+    for reach in DETOUR_REACH {
+        for turn in 0..DETOUR_TURNS {
+            let angle = turn as f32 / DETOUR_TURNS as f32 * std::f32::consts::TAU;
+            let step = Vec3::new(angle.cos(), 0., angle.sin()) * reach;
+            for corner in [eye + step, source + step] {
+                if clear(map, eye, corner) && clear(map, corner, source) {
+                    return BENT;
+                }
+            }
+        }
+    }
+    1.
 }
 
 #[derive(Component)]
@@ -29,12 +76,19 @@ fn bearing(source: Vec3, eye: Vec3, yaw: f32) -> f32 {
 }
 
 impl Voice {
-    pub fn new(clip: AudioSource, source: Vec3, p: &crate::sim::Player) -> (Self, Emitter) {
+    /// A positional sound at `source`, muffled by `occlusion` (see [`occlusion`]).
+    pub fn new(
+        clip: AudioSource,
+        source: Vec3,
+        p: &crate::sim::Player,
+        occlusion: f32,
+    ) -> (Self, Emitter) {
         let angle = Arc::new(AtomicU32::new(bearing(source, p.eye(), p.yaw).to_bits()));
         (
             Self {
                 clip,
                 angle: angle.clone(),
+                occlusion: occlusion.clamp(0., 1.),
             },
             Emitter(source, angle),
         )
@@ -54,6 +108,7 @@ pub struct Stereo {
     filtered: [f32; 2],
     side: f32,
     rear: f32,
+    occlusion: f32,
     right: Option<f32>,
 }
 impl Decodable for Voice {
@@ -71,6 +126,7 @@ impl Decodable for Voice {
             filtered: [0.; 2],
             side: angle.sin(),
             rear: (-angle.cos()).max(0.),
+            occlusion: self.occlusion,
             right: None,
         }
     }
@@ -99,9 +155,11 @@ impl Iterator for Stereo {
             let n = self.history.len();
             let a = (self.cursor + n - delay as usize) % n;
             let x = self.history[a].lerp(self.history[(a + n - 1) % n], delay.fract());
-            let alpha = 1. / (1. + far * 1.6 + self.rear * 2.7);
+            // Walls take the top off both ears alike, which keeps the pan.
+            let alpha = 1. / (1. + far * 1.6 + self.rear * 2.7 + self.occlusion * 6.);
             self.filtered[ear] += (x - self.filtered[ear]) * alpha;
-            *out = self.filtered[ear] * (0.5 + 0.46 * pan).sqrt();
+            let gain = 1. - (1. - BLOCKED_GAIN) * self.occlusion;
+            *out = self.filtered[ear] * (0.5 + 0.46 * pan).sqrt() * gain;
         }
         self.cursor = (self.cursor + 1) % self.history.len();
         self.right = Some(pair[1]);
@@ -130,7 +188,7 @@ fn directional_shot_tracks_turn_and_softens_rear() {
     };
     let mut p = crate::sim::Player::default();
     let levels = |p: &crate::sim::Player, source: Vec3| {
-        let (voice, _) = Voice::new(clip.clone(), source, p);
+        let (voice, _) = Voice::new(clip.clone(), source, p, 0.);
         let mut energy = [0.; 2];
         let mut last = 0.;
         let mut treble = 0.;
@@ -152,4 +210,65 @@ fn directional_shot_tracks_turn_and_softens_rear() {
     p.yaw = std::f32::consts::PI;
     let (b, _) = levels(&p, p.eye() + Vec3::X);
     assert!(b[0] > 10. * b[1]);
+}
+
+#[test]
+fn walls_muffle_a_sound_and_a_doorway_lets_some_through() {
+    use crate::sim::Range;
+    let eye = vec3(0., 1.6, 0.);
+    let open = Range::default();
+    let mut wall = Range::default();
+    wall.block("brick", vec3(0., 2., -5.), vec3(40., 4., 0.3), 0);
+    // The same wall with a doorway from x = 1 to x = 2.6.
+    let mut door = Range::default();
+    door.block("brick", vec3(-9.5, 2., -5.), vec3(21., 4., 0.3), 0);
+    door.block("brick", vec3(11.3, 2., -5.), vec3(17.4, 4., 0.3), 0);
+    let behind = vec3(0., 1.6, -10.);
+    assert_eq!(occlusion(&open, eye, behind), 0.);
+    assert_eq!(occlusion(&wall, eye, behind), 1.);
+    assert_eq!(occlusion(&door, eye, behind), BENT, "round the door jamb");
+    // In line with the doorway the path is clear.
+    assert_eq!(
+        occlusion(&door, vec3(1.8, 1.6, 0.), vec3(1.8, 1.6, -10.)),
+        0.
+    );
+    // An impact on the near face of the wall is heard plainly.
+    assert_eq!(occlusion(&wall, eye, vec3(0., 1.2, -4.85)), 0.);
+}
+
+#[test]
+fn an_occluded_sound_is_quieter_and_darker_but_keeps_its_side() {
+    let clip = AudioSource {
+        bytes: Arc::from(&include_bytes!("../assets/shot-embassy.ogg")[..]),
+    };
+    let p = crate::sim::Player::default();
+    let levels = |occlusion: f32| {
+        let (voice, _) = Voice::new(
+            clip.clone(),
+            p.eye() + Vec3::X * 5. - Vec3::Z,
+            &p,
+            occlusion,
+        );
+        let (mut energy, mut treble, mut last) = ([0.; 2], 0., 0.);
+        for (i, x) in voice.decoder().take(24000).enumerate() {
+            energy[i % 2] += x * x;
+            if i % 2 == 1 {
+                treble += (x - last) * (x - last);
+                last = x;
+            }
+        }
+        (energy, treble)
+    };
+    let (clear, clear_treble) = levels(0.);
+    let (bent, bent_treble) = levels(BENT);
+    let (blocked, blocked_treble) = levels(1.);
+    assert!(blocked[1] < bent[1] && bent[1] < clear[1]);
+    assert!(blocked[1] < clear[1] * BLOCKED_GAIN * BLOCKED_GAIN * 1.01);
+    // The high end goes faster than the level.
+    assert!(blocked_treble / clear_treble < 0.5 * blocked[1] / clear[1]);
+    assert!(bent_treble < clear_treble);
+    // Still clearly on the right.
+    for e in [clear, bent, blocked] {
+        assert!(e[1] > 3. * e[0], "{e:?}");
+    }
 }
