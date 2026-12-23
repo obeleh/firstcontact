@@ -256,6 +256,7 @@ impl Bot {
             reload,
             calibration: false,
             throw: false,
+            switch: None,
         }
     }
 

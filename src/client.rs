@@ -52,7 +52,7 @@ mod level_editor;
 #[path = "settings.rs"]
 mod settings;
 use bevy::{
-    input::mouse::AccumulatedMouseMotion,
+    input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll},
     prelude::*,
     window::{CursorGrabMode, CursorOptions},
 };
@@ -99,6 +99,8 @@ struct Controls {
     respawn: bool,
     /// Throw a frag on the next tick.
     throw: bool,
+    /// Put this weapon in hand on the next tick.
+    switch: Option<WeaponSlot>,
     /// Offline frags still in the air.
     frags: Vec<Frag>,
     down_since: Option<std::time::Instant>,
@@ -658,7 +660,7 @@ fn input(
     mut link: Option<ResMut<net::Client>>,
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
-    motion: Res<AccumulatedMouseMotion>,
+    (motion, scroll): (Res<AccumulatedMouseMotion>, Res<AccumulatedMouseScroll>),
     window: Single<&Window>,
     mut cursor: Single<&mut CursorOptions>,
     mut map: ResMut<Range>,
@@ -925,7 +927,34 @@ fn input(
         (p.pitch - motion.delta.y * scale * if prefs.invert { -1. } else { 1. }).clamp(-1.47, 1.47);
     let down = |k| prefs.pressed(&keys, k) as u8 as f32;
     c.movement = vec2(down(KeyD) - down(KeyA), down(KeyS) - down(KeyW));
-    if link.is_none() {
+    // Alt + a digit is the offline range's rifle and role picker; a plain
+    // digit or the wheel selects a weapon slot.
+    let picker = link.is_none() && keys.any_pressed([AltLeft, AltRight]);
+    let wanted = if picker {
+        None
+    } else if prefs.just_pressed(&keys, Digit1) {
+        Some(WeaponSlot::Rifle)
+    } else if prefs.just_pressed(&keys, Digit2) {
+        Some(WeaponSlot::Frag)
+    } else if prefs.just_pressed(&keys, Digit3) {
+        Some(WeaponSlot::Launcher)
+    } else if scroll.delta.y != 0. {
+        // Wheel down moves to the next slot, as in most shooters.
+        Some(p.cycle_slot(if scroll.delta.y < 0. { 1 } else { -1 }))
+    } else {
+        None
+    };
+    // Online the server knows the role and decides; offline check here so
+    // an empty slot never queues.
+    if let Some(slot) = wanted
+        && slot != p.slot
+        && (link.is_some() || p.carries(slot))
+    {
+        c.switch = Some(slot);
+        c.held = false;
+        c.aim = false;
+    }
+    if picker {
         let picked = if keys.just_pressed(Digit1) {
             Some(RifleVariant::Service)
         } else if keys.just_pressed(Digit2) {
@@ -947,34 +976,6 @@ fn input(
             p.select_role(UnitRole::Grenadier);
             c.held = false;
         }
-        if prefs.just_pressed(&keys, KeyX)
-            && let Some(blast) = p.fire_grenade(&map)
-            && blast.armed
-        {
-            let hits: Vec<(usize, u8)> = map
-                .2
-                .iter()
-                .zip(&map.5.stations)
-                .enumerate()
-                .filter_map(|(i, (health, &station))| {
-                    if health.hp == 0 {
-                        return None;
-                    }
-                    let dmg = grenade_blast_damage(
-                        &map,
-                        blast.impact,
-                        vec3(station[0], 0., station[1]),
-                        1.75,
-                    );
-                    (dmg > 0).then_some((i, dmg))
-                })
-                .collect();
-            for (i, dmg) in hits {
-                map.2[i].hp = map.2[i].hp.saturating_sub(dmg);
-                map.2[i].hits += 1;
-                c.hits += 1;
-            }
-        }
         if let Some(variant) = picked {
             p.select_rifle(variant);
             if !variant.specs().auto_capable {
@@ -982,6 +983,12 @@ fn input(
             }
             c.held = false;
         }
+    }
+    if link.is_none()
+        && prefs.just_pressed(&keys, KeyX)
+        && let Some(blast) = p.fire_grenade(&map)
+    {
+        c.hits += launch_offline(&mut map, blast);
     }
     if prefs.just_pressed(&keys, KeyB) {
         if p.rifle.specs().auto_capable {
@@ -994,13 +1001,41 @@ fn input(
     if !p.rifle.specs().auto_capable {
         c.semi = true;
     }
+    // Grenades leave the hand one press at a time.
+    let single = c.semi || p.slot != WeaponSlot::Rifle;
     // A click used to capture the cursor must never start a burst.
     if mouse.just_pressed(MouseButton::Left) {
         c.fire = true;
-        c.held = !c.semi;
+        c.held = !single;
     }
     c.held &= mouse.pressed(MouseButton::Left);
     c.reload |= prefs.just_pressed(&keys, KeyR);
+}
+/// Applies an offline 40mm blast to the range targets and returns how many
+/// it hurt. A dud hurts none.
+fn launch_offline(map: &mut Range, blast: sim::GrenadeBlast) -> u32 {
+    if !blast.armed {
+        return 0;
+    }
+    let hits: Vec<(usize, u8)> = map
+        .2
+        .iter()
+        .zip(&map.5.stations)
+        .enumerate()
+        .filter_map(|(i, (health, &station))| {
+            if health.hp == 0 {
+                return None;
+            }
+            let dmg =
+                grenade_blast_damage(map, blast.impact, vec3(station[0], 0., station[1]), 1.75);
+            (dmg > 0).then_some((i, dmg))
+        })
+        .collect();
+    for &(i, dmg) in &hits {
+        map.2[i].hp = map.2[i].hp.saturating_sub(dmg);
+        map.2[i].hits += 1;
+    }
+    hits.len() as u32
 }
 fn remote_steps(c: &mut Controls, others: &[net::Pose], map: &Range, eye: Vec3) {
     c.walkers.retain(|id, _| {
@@ -1115,6 +1150,7 @@ fn simulate(
         reload: c.reload,
         calibration: p.calibration,
         throw: std::mem::take(&mut c.throw),
+        switch: c.switch.take(),
     };
     let mut shots = vec![];
     c.elapsed += net::DT;
@@ -1206,7 +1242,12 @@ fn simulate(
             false
         });
         c.flights = flights;
-        if input.throw
+        if input.launches(&p)
+            && let Some(blast) = p.fire_grenade(&map)
+        {
+            c.hits += launch_offline(&mut map, blast);
+        }
+        if input.throws(&p)
             && let Some(frag) = p.throw_frag(&map)
         {
             c.frags.push(frag);
@@ -1538,8 +1579,9 @@ fn display(
     let fraction = fixed.overstep_fraction();
     let dead = p.health.hp == 0;
     let scoped_ads = p.rifle.specs().scoped && p.ads > 0.85;
+    let stowed = p.slot != WeaponSlot::Rifle;
     for (mut visibility, is_rifle) in &mut rig_visibility {
-        visibility.set_if_neq(if dead || (is_rifle && scoped_ads) {
+        visibility.set_if_neq(if dead || (is_rifle && (scoped_ads || stowed)) {
             Visibility::Hidden
         } else {
             Visibility::Inherited
@@ -1563,8 +1605,11 @@ fn display(
     let reload = (std::f32::consts::PI * c.reload_view.progress(fraction))
         .sin()
         .max(0.);
-    rifle.translation =
-        c.previous_weapon.lerp(p.weapon_offset(), fraction) + vec3(-0.09, 0.015, -0.13) * reload;
+    // The rifle rises from below the frame while it is brought up.
+    let raise = (p.equip / EQUIP_SECONDS).clamp(0., 1.);
+    rifle.translation = c.previous_weapon.lerp(p.weapon_offset(), fraction)
+        + vec3(-0.09, 0.015, -0.13) * reload
+        + vec3(0.02, -0.22, 0.08) * raise * raise;
     rifle.rotation = Quat::from_euler(EulerRot::XYZ, 0.16 * reload, -0.07 * reload, 0.72 * reload);
     rifle.scale = vec3(1.0, 1.0, p.rifle.specs().barrel_scale);
     let offset = p.rot() * p.barrel();

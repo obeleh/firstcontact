@@ -15,6 +15,8 @@ pub const GRENADE_BLAST_RADIUS: f32 = 5.5;
 
 pub const FRAG_COUNT: u8 = 2;
 pub const FRAG_COOLDOWN_SECONDS: f32 = 1.0;
+/// Time to bring a newly selected weapon up. Nothing fires until it ends.
+pub const EQUIP_SECONDS: f32 = 0.4;
 pub const FRAG_FUSE_SECONDS: f32 = 3.0;
 pub const FRAG_BLAST_RADIUS: f32 = 8.0;
 const FRAG_THROW_SPEED: f32 = 14.0;
@@ -289,6 +291,28 @@ impl RifleVariant {
     }
 }
 
+/// The weapon a soldier holds: the role's rifle, a frag grenade, or the
+/// grenadier's 40mm launcher. The trigger fires whichever is in hand.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum WeaponSlot {
+    #[default]
+    Rifle,
+    Frag,
+    Launcher,
+}
+impl WeaponSlot {
+    #[cfg_attr(not(feature = "client"), allow(dead_code))]
+    pub const ALL: [Self; 3] = [Self::Rifle, Self::Frag, Self::Launcher];
+    #[cfg_attr(not(feature = "client"), allow(dead_code))]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Rifle => "RIFLE",
+            Self::Frag => "FRAG",
+            Self::Launcher => "40MM",
+        }
+    }
+}
+
 #[cfg_attr(not(feature = "client"), allow(dead_code))]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct AmmoReadout {
@@ -296,6 +320,8 @@ pub struct AmmoReadout {
     pub capacity: u8,
     pub reserve: Option<u16>,
     pub reloading: bool,
+    /// The weapon the count belongs to.
+    pub held: WeaponSlot,
 }
 // Walk-in brush on alternating sides of the lanes. The open rear of each
 // pocket lets a player settle behind its leaves without clipping a trunk.
@@ -736,6 +762,10 @@ pub struct Player {
     /// Frag grenades left this life.
     pub frags: u8,
     pub frag_cooldown: f32,
+    /// The weapon in hand.
+    pub slot: WeaponSlot,
+    /// Seconds left to bring the weapon in hand up after a switch.
+    pub equip: f32,
 }
 impl Default for Player {
     fn default() -> Self {
@@ -773,6 +803,8 @@ impl Default for Player {
             grenade_reload: 0.,
             frags: FRAG_COUNT,
             frag_cooldown: 0.,
+            slot: WeaponSlot::Rifle,
+            equip: 0.,
         }
     }
 }
@@ -800,9 +832,59 @@ impl Player {
         self.grenades = role.specs().grenades;
         self.grenade_reload = 0.;
         self.select_rifle(role.specs().default_rifle);
+        self.slot = WeaponSlot::Rifle;
+        self.equip = 0.;
+    }
+    /// Whether `slot` holds a weapon this soldier can use.
+    pub fn carries(&self, slot: WeaponSlot) -> bool {
+        match slot {
+            WeaponSlot::Rifle => true,
+            WeaponSlot::Frag => self.frags > 0,
+            WeaponSlot::Launcher => self.role == UnitRole::Grenadier && self.grenades > 0,
+        }
+    }
+    /// Puts `slot` in hand. Selecting the weapon already in hand or an empty
+    /// slot does nothing. A switch drops aim, cancels a reload and blocks
+    /// firing for [`EQUIP_SECONDS`].
+    pub fn switch_weapon(&mut self, slot: WeaponSlot) -> bool {
+        if self.health.hp == 0 || slot == self.slot || !self.carries(slot) {
+            return false;
+        }
+        self.slot = slot;
+        self.equip = EQUIP_SECONDS;
+        self.ads = 0.;
+        self.reload = 0.;
+        self.burst = 0.;
+        true
+    }
+    #[cfg_attr(not(feature = "client"), allow(dead_code))]
+    /// The next carried slot after the one in hand, wrapping round; `step`
+    /// is +1 or -1.
+    pub fn cycle_slot(&self, step: i8) -> WeaponSlot {
+        let n = WeaponSlot::ALL.len() as i8;
+        let at = WeaponSlot::ALL
+            .iter()
+            .position(|&s| s == self.slot)
+            .unwrap_or(0) as i8;
+        (1..n)
+            .map(|k| WeaponSlot::ALL[(at + step.signum() * k).rem_euclid(n) as usize])
+            .find(|&s| self.carries(s))
+            .unwrap_or(self.slot)
+    }
+    /// The weapon in hand is up and may fire.
+    pub fn ready(&self) -> bool {
+        self.equip <= 0.
+    }
+    /// Falls back to the rifle once the slot in hand is used up.
+    fn drop_empty_slot(&mut self) {
+        if !self.carries(self.slot) {
+            self.slot = WeaponSlot::Rifle;
+            self.equip = EQUIP_SECONDS;
+        }
     }
     pub fn fire_grenade(&mut self, map: &Range) -> Option<GrenadeBlast> {
         if self.health.hp == 0
+            || !self.ready()
             || self.role != UnitRole::Grenadier
             || self.grenades == 0
             || self.grenade_reload > 0.
@@ -811,6 +893,9 @@ impl Player {
         }
         self.grenades -= 1;
         self.grenade_reload = GRENADE_RELOAD_SECONDS;
+        if self.slot == WeaponSlot::Launcher {
+            self.drop_empty_slot();
+        }
         let forward = self.rot() * Vec3::NEG_Z;
         let mut pos = self.eye() + forward * 0.6;
         let mut vel = forward * GRENADE_SPEED + Vec3::Y * 3.5;
@@ -845,11 +930,14 @@ impl Player {
     /// Throws a frag from the eye, lobbed slightly upward and carrying the
     /// thrower's own speed.
     pub fn throw_frag(&mut self, map: &Range) -> Option<Frag> {
-        if self.health.hp == 0 || self.frags == 0 || self.frag_cooldown > 0. {
+        if self.health.hp == 0 || !self.ready() || self.frags == 0 || self.frag_cooldown > 0. {
             return None;
         }
         self.frags -= 1;
         self.frag_cooldown = FRAG_COOLDOWN_SECONDS;
+        if self.slot == WeaponSlot::Frag {
+            self.drop_empty_slot();
+        }
         let forward = self.rot() * Vec3::NEG_Z;
         let eye = self.eye();
         let hand = eye + forward * 0.4;
@@ -905,11 +993,17 @@ impl Player {
     }
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
     pub fn ammo_readout(&self) -> AmmoReadout {
+        let (in_magazine, capacity) = match self.slot {
+            WeaponSlot::Rifle => (self.ammo, self.rifle.specs().capacity),
+            WeaponSlot::Frag => (self.frags, FRAG_COUNT),
+            WeaponSlot::Launcher => (self.grenades, self.role.specs().grenades),
+        };
         AmmoReadout {
-            in_magazine: self.ammo,
-            capacity: self.rifle.specs().capacity,
+            in_magazine,
+            capacity,
             reserve: None,
-            reloading: self.reload > 0.,
+            reloading: self.slot == WeaponSlot::Rifle && self.reload > 0.,
+            held: self.slot,
         }
     }
     fn upright_eye(&self) -> Vec3 {
@@ -1256,8 +1350,10 @@ impl Player {
         self.cooldown = (self.cooldown - dt).max(0.);
         self.grenade_reload = (self.grenade_reload - dt).max(0.);
         self.frag_cooldown = (self.frag_cooldown - dt).max(0.);
+        self.equip = (self.equip - dt).max(0.);
         let specs = self.rifle.specs();
-        if reload && self.ammo < specs.capacity && self.reload <= 0. {
+        let rifle = self.slot == WeaponSlot::Rifle;
+        if rifle && reload && self.ammo < specs.capacity && self.reload <= 0. {
             self.reload = specs.reload_seconds;
         }
         if self.reload > 0. {
@@ -1267,7 +1363,7 @@ impl Player {
             }
             return None;
         }
-        if !fire || self.ammo == 0 || self.cooldown > 0. {
+        if !fire || !rifle || !self.ready() || self.ammo == 0 || self.cooldown > 0. {
             return None;
         }
         self.cooldown = specs.cooldown;
@@ -1452,6 +1548,86 @@ mod tests {
         // Solid wall between blast (z = -1) and target (z = -4) blocks blast damage completely.
         let blocked_dmg = grenade_blast_damage(&map, vec3(0., 0.5, -1.0), vec3(0., 0., -4.0), 1.75);
         assert_eq!(blocked_dmg, 0, "solid cover should block 40mm splash damage");
+    }
+    #[test]
+    fn switching_weapons_skips_empty_slots_and_blocks_fire_while_equipping() {
+        let map = Range::layout();
+        let mut p = Player::default();
+        assert!(!p.switch_weapon(WeaponSlot::Rifle), "already in hand");
+        assert!(
+            !p.switch_weapon(WeaponSlot::Launcher),
+            "riflemen carry no launcher"
+        );
+        assert_eq!(p.cycle_slot(1), WeaponSlot::Frag);
+        assert_eq!(
+            p.cycle_slot(-1),
+            WeaponSlot::Frag,
+            "the wheel skips the empty launcher"
+        );
+
+        p.ads = 1.;
+        p.reload = 1.;
+        assert!(p.switch_weapon(WeaponSlot::Frag));
+        assert_eq!(
+            (p.ads, p.reload),
+            (0., 0.),
+            "a switch drops aim and the reload"
+        );
+        assert!(
+            p.tick(&map, true, false, 1. / 64.).is_none(),
+            "a frag in hand fires no bullet"
+        );
+        assert!(
+            p.throw_frag(&map).is_none(),
+            "nothing leaves the hand while equipping"
+        );
+
+        assert!(p.switch_weapon(WeaponSlot::Rifle));
+        let ammo = p.ammo;
+        let mut fired = 0.;
+        for tick in 1..64 {
+            if p.tick(&map, true, false, 1. / 64.).is_some() {
+                fired = tick as f32 / 64.;
+                break;
+            }
+        }
+        assert!(
+            (EQUIP_SECONDS..EQUIP_SECONDS + 0.05).contains(&fired),
+            "first shot {fired} s after the switch"
+        );
+        assert_eq!(p.ammo, ammo - 1);
+    }
+    #[test]
+    fn the_last_frag_or_40mm_round_returns_the_rifle_to_hand() {
+        let map = Range::layout();
+        let mut p = Player::default();
+        p.switch_weapon(WeaponSlot::Frag);
+        for _ in 0..FRAG_COUNT {
+            p.equip = 0.;
+            p.frag_cooldown = 0.;
+            assert!(p.throw_frag(&map).is_some());
+        }
+        assert_eq!(p.slot, WeaponSlot::Rifle);
+        assert!(!p.ready(), "the rifle still has to come up");
+        assert!(!p.switch_weapon(WeaponSlot::Frag), "no frags left");
+
+        let mut g = Player::default();
+        g.select_role(UnitRole::Grenadier);
+        assert!(g.switch_weapon(WeaponSlot::Launcher));
+        g.select_role(UnitRole::Medic);
+        assert_eq!(
+            g.slot,
+            WeaponSlot::Rifle,
+            "a new role starts with the rifle"
+        );
+        g.select_role(UnitRole::Grenadier);
+        g.switch_weapon(WeaponSlot::Launcher);
+        while g.grenades > 0 {
+            g.equip = 0.;
+            g.grenade_reload = 0.;
+            assert!(g.fire_grenade(&map).is_some());
+        }
+        assert_eq!(g.slot, WeaponSlot::Rifle);
     }
     #[test]
     fn frag_bounces_rolls_to_rest_and_explodes_after_its_fuse() {

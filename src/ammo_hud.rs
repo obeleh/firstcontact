@@ -113,7 +113,11 @@ impl AmmoPresentation {
             None => format!("/ {}", readout.capacity),
         };
 
-        let fire_mode = if semi { "SEMI" } else { "AUTO" };
+        let fire_mode = match readout.held {
+            WeaponSlot::Rifle if semi => "SEMI",
+            WeaponSlot::Rifle => "AUTO",
+            held => held.label(),
+        };
         let status_text = match tone {
             AmmoTone::Reloading => "RELOADING".to_owned(),
             AmmoTone::Empty => {
@@ -404,6 +408,7 @@ mod tests {
                 capacity: 5,
                 reserve: Some(25),
                 reloading: false,
+                held: WeaponSlot::Rifle,
             },
             true,
             0.,
@@ -420,6 +425,7 @@ mod tests {
                 capacity: 1,
                 reserve: Some(3),
                 reloading: false,
+                held: WeaponSlot::Rifle,
             },
             true,
             0.,
@@ -434,6 +440,7 @@ mod tests {
                 capacity: 5,
                 reserve: Some(0),
                 reloading: false,
+                held: WeaponSlot::Rifle,
             },
             true,
             0.,

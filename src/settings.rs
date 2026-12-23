@@ -299,6 +299,27 @@ const ACTIONS: &[ActionSpec] = {
         },
         ActionSpec {
             category: Category::Weapons,
+            name: "Rifle",
+            detail: "Bring up the rifle. The mouse wheel cycles through carried weapons.",
+            default_primary: Digit1,
+            default_alt: None,
+        },
+        ActionSpec {
+            category: Category::Weapons,
+            name: "Frag grenade",
+            detail: "Hold a frag grenade. Fire throws it; the rifle returns after the last.",
+            default_primary: Digit2,
+            default_alt: None,
+        },
+        ActionSpec {
+            category: Category::Weapons,
+            name: "40mm launcher",
+            detail: "Grenadier only. Hold the launcher; fire sends a 40mm round.",
+            default_primary: Digit3,
+            default_alt: None,
+        },
+        ActionSpec {
+            category: Category::Weapons,
             name: "Reload",
             detail: "Insert a fresh magazine. The animation holds through corrections.",
             default_primary: KeyR,

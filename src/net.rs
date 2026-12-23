@@ -117,6 +117,9 @@ pub struct Input {
     /// Throw a frag grenade on this tick.
     #[serde(default)]
     pub throw: bool,
+    /// Put this weapon in hand on this tick.
+    #[serde(default)]
+    pub switch: Option<WeaponSlot>,
 }
 impl Input {
     pub fn apply(self, p: &mut Player, map: &Range) -> Option<Shot> {
@@ -132,7 +135,14 @@ impl Input {
             p.kick = 0.;
         }
         p.calibration = self.calibration;
-        let zoom = if self.aim && p.reload <= 0. { 1. } else { 0. };
+        if let Some(slot) = self.switch {
+            p.switch_weapon(slot);
+        }
+        let zoom = if self.aim && p.reload <= 0. && p.slot == WeaponSlot::Rifle {
+            1.
+        } else {
+            0.
+        };
         let step = DT * 6. * p.health.steadiness() * p.rifle.specs().ads_speed;
         p.ads += (zoom - p.ads).clamp(-step, step);
         if self.jump && !self.duck && !self.prone {
@@ -144,6 +154,15 @@ impl Input {
         }
         p.peek(map, self.peek, DT);
         p.tick(map, self.fire, self.reload, DT)
+    }
+    /// Whether this tick throws a frag: the quick-throw key, or the trigger
+    /// with a frag in hand. Call after [`Input::apply`].
+    pub fn throws(&self, p: &Player) -> bool {
+        self.throw || (self.fire && p.slot == WeaponSlot::Frag && p.ready())
+    }
+    /// Whether this tick fires the 40mm launcher held in hand.
+    pub fn launches(&self, p: &Player) -> bool {
+        self.fire && p.slot == WeaponSlot::Launcher && p.ready()
     }
 }
 #[derive(Serialize, Deserialize, Clone, Copy)]
@@ -1236,6 +1255,8 @@ struct Peer {
     held: Input,
     /// A frag thrown this tick, waiting to join the server's list.
     frag: Option<Frag>,
+    /// A 40mm round fired from the hand this tick, waiting to land.
+    launch: Option<GrenadeBlast>,
     killer: Option<(u64, Vec3)>,
     idle_ticks: u16,
     team: Option<Team>,
@@ -1411,6 +1432,7 @@ impl Peer {
                 || cmd.jump
                 || cmd.respawn
                 || cmd.throw
+                || cmd.switch.is_some()
                 || (self.catch_up && self.queue.len() < queue_limit && !(drain && cmd.seq == first))
             {
                 break;
@@ -1444,9 +1466,14 @@ impl Peer {
         }
 
         let shot = self.held.apply(&mut self.player, map);
-        if std::mem::take(&mut self.held.throw) {
+        if self.held.throws(&self.player) {
             self.frag = self.player.throw_frag(map);
         }
+        if self.held.launches(&self.player) {
+            self.launch = self.player.fire_grenade(map);
+        }
+        self.held.throw = false;
+        self.held.switch = None;
         // Aim inputs are absolute. Keep the shot's settled aim on ticks without a packet.
         self.held.pitch = self.player.pitch;
         self.held.yaw = self.player.yaw;
@@ -1455,6 +1482,45 @@ impl Peer {
         self.held.jump = false;
         Ok(shot)
     }
+}
+/// Applies an armed 40mm blast to every living soldier and returns how many
+/// it hurt. A dud hurts no one.
+fn launcher_hits(
+    map: &Range,
+    blast: GrenadeBlast,
+    (owner, owner_eye): (u64, Vec3),
+    peers: &mut [Peer],
+    bots: &mut [Computer],
+    damage: &mut std::collections::HashMap<u64, Vec<u64>>,
+) -> usize {
+    if !blast.armed {
+        return 0;
+    }
+    let targets = peers
+        .iter_mut()
+        .map(|p| (p.id, &mut p.player, &mut p.killer))
+        .chain(
+            bots.iter_mut()
+                .map(|b| (b.id, &mut b.player, &mut b.killer)),
+        );
+    let mut hits = 0;
+    for (id, player, killer) in targets {
+        if player.health.hp == 0 {
+            continue;
+        }
+        let dmg = grenade_blast_damage(map, blast.impact, player.feet, player.height);
+        if dmg == 0 {
+            continue;
+        }
+        damage.entry(id).or_default().push(owner);
+        player.health.hp = player.health.hp.saturating_sub(dmg);
+        player.health.hits += 1;
+        if player.health.hp == 0 {
+            *killer = Some((owner, owner_eye));
+        }
+        hits += 1;
+    }
+    hits
 }
 struct Computer {
     id: u64,
@@ -2125,49 +2191,14 @@ pub(crate) fn serve_with_art(
                         let shooter_id = peers[si].id;
                         let shooter_eye = peers[si].player.eye();
                         if let Some(blast) = peers[si].player.fire_grenade(&map) {
-                            let mut hits = 0usize;
-                            if blast.armed {
-                                for p in &mut peers {
-                                    if p.player.health.hp == 0 {
-                                        continue;
-                                    }
-                                    let dmg = grenade_blast_damage(
-                                        &map,
-                                        blast.impact,
-                                        p.player.feet,
-                                        p.player.height,
-                                    );
-                                    if dmg > 0 {
-                                        damage.entry(p.id).or_default().push(shooter_id);
-                                        p.player.health.hp = p.player.health.hp.saturating_sub(dmg);
-                                        p.player.health.hits += 1;
-                                        if p.player.health.hp == 0 {
-                                            p.killer = Some((shooter_id, shooter_eye));
-                                        }
-                                        hits += 1;
-                                    }
-                                }
-                                for b in &mut bots {
-                                    if b.player.health.hp == 0 {
-                                        continue;
-                                    }
-                                    let dmg = grenade_blast_damage(
-                                        &map,
-                                        blast.impact,
-                                        b.player.feet,
-                                        b.player.height,
-                                    );
-                                    if dmg > 0 {
-                                        damage.entry(b.id).or_default().push(shooter_id);
-                                        b.player.health.hp = b.player.health.hp.saturating_sub(dmg);
-                                        b.player.health.hits += 1;
-                                        if b.player.health.hp == 0 {
-                                            b.killer = Some((shooter_id, shooter_eye));
-                                        }
-                                        hits += 1;
-                                    }
-                                }
-                            }
+                            let hits = launcher_hits(
+                                &map,
+                                blast,
+                                (shooter_id, shooter_eye),
+                                &mut peers,
+                                &mut bots,
+                                &mut damage,
+                            );
                             if !blast.armed {
                                 Ok(format!(
                                     "40mm dud at {:.0} m (too close to arm; {} left)",
@@ -2525,6 +2556,24 @@ pub(crate) fn serve_with_art(
                 .iter_mut()
                 .filter_map(|p| p.frag.take().map(|frag| (p.id, frag))),
         );
+        let launches: Vec<_> = peers
+            .iter_mut()
+            .filter_map(|p| p.launch.take().map(|blast| (p.id, p.player.eye(), blast)))
+            .collect();
+        for (owner, eye, blast) in launches {
+            let hits = launcher_hits(
+                &map,
+                blast,
+                (owner, eye),
+                &mut peers,
+                &mut bots,
+                &mut damage,
+            );
+            println!(
+                "40mm {owner} landed at {} armed {} hits {hits}",
+                blast.impact, blast.armed
+            );
+        }
         blasts.retain(|&(_, at, _)| tick - at < 32);
         frags.retain_mut(|(owner, frag)| {
             if !frag.step(&map, DT) {
@@ -2805,6 +2854,7 @@ pub(crate) fn serve_with_art(
                 down_since: None,
                 held: Input { yaw, ..default() },
                 frag: None,
+                launch: None,
                 team,
                 allow_respawn: true,
                 ready: false,
@@ -3783,6 +3833,7 @@ mod tests {
             player: Player::default(),
             held: Input::default(),
             frag: None,
+            launch: None,
             killer: None,
             idle_ticks: 0,
             down_since: None,
@@ -3979,15 +4030,15 @@ mod tests {
 
     #[test]
     fn welcome_wire_carries_protocol_tag_and_revision() {
-        // Guards the FC17 handshake: the first bytes must identify the
+        // Guards the FC18 handshake: the first bytes must identify the
         // protocol, and the Welcome payload must round-trip the slot and
         // the 32-byte map revision so the client can validate before gameplay.
         let revision = [0xABu8; 32];
         let encoded =
             transport::encode(&transport::Reply::Welcome(Level::Embassy, 3, revision)).unwrap();
         assert!(
-            encoded.starts_with(b"FC17"),
-            "expected FC17 tag, got {:?}",
+            encoded.starts_with(b"FC18"),
+            "expected FC18 tag, got {:?}",
             &encoded[..4.min(encoded.len())]
         );
         match transport::decode::<transport::Reply>(&encoded).unwrap() {
@@ -4334,6 +4385,53 @@ mod tests {
         );
         assert_eq!(player.frags, FRAG_COUNT - 1);
         assert!(player.health.hp < 100, "the thrower is inside the blast");
+    }
+
+    #[cfg(feature = "client")]
+    #[test]
+    fn the_server_switches_to_a_held_frag_and_the_trigger_throws_it() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            let _ = serve(listener, Level::Range, &[], GameMode::Deathmatch);
+        });
+        let mut client = Client::with_latency(&addr, 0).unwrap();
+        let (mut map, mut player) = client.world();
+        let mut blasts = vec![];
+        let mut slots = vec![];
+        for tick in 0..480 {
+            let cmd = Input {
+                switch: match tick {
+                    16 => Some(WeaponSlot::Frag),
+                    // A rifleman carries no launcher; the server refuses.
+                    90 => Some(WeaponSlot::Launcher),
+                    _ => None,
+                },
+                // The first pull lands inside the equip delay and does nothing.
+                fire: matches!(tick, 18 | 64 | 160),
+                yaw: player.yaw,
+                pitch: -0.1,
+                ..default()
+            };
+            client.update(cmd, &mut player, &mut map).unwrap();
+            blasts.extend(client.blasts.iter().copied());
+            if slots.last() != Some(&player.slot) {
+                slots.push(player.slot);
+            }
+            std::thread::sleep(Duration::from_secs_f32(DT));
+        }
+        assert_eq!(blasts.len(), 2, "both frags explode: {blasts:?}");
+        assert_eq!(player.frags, 0);
+        assert_eq!(
+            slots,
+            [WeaponSlot::Rifle, WeaponSlot::Frag, WeaponSlot::Rifle],
+            "the rifle comes back after the last frag"
+        );
+        assert_eq!(
+            player.ammo,
+            player.rifle.specs().capacity,
+            "the trigger never fired the rifle while a frag was in hand"
+        );
     }
 
     #[cfg(feature = "client")]
