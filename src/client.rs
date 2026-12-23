@@ -196,6 +196,7 @@ fn preload_audio(mut commands: Commands, assets: Res<AssetServer>) {
         "stone.ogg",
         "grit.ogg",
         "body.ogg",
+        "zing.ogg",
         "wound.ogg",
     ];
     commands.insert_resource(RangeAudio(
@@ -350,18 +351,73 @@ fn hop_sounds(
     sounds
 }
 
+/// Distance-dependent volume for the dull muffled thud when a bullet hits
+/// another player (#111): clear at close range, faint between 40-59 m, and
+/// silent beyond 59 m.
+fn body_hit_volume(distance_m: f32) -> Option<f32> {
+    if distance_m > 59.0 {
+        return None;
+    }
+    if distance_m >= 40.0 {
+        let t = ((distance_m - 40.0) / 19.0).clamp(0.0, 1.0);
+        return Some(0.11 - 0.08 * t);
+    }
+    let t = (distance_m / 40.0).clamp(0.0, 1.0);
+    Some(0.42 * (1.0 - t) + 0.11 * t)
+}
+
+/// Subtle bullet flyby "zing" cue when a remote shot passes narrowly past the
+/// local player's head without hitting them (#112).
+fn near_miss_zing_sound(shot: &Shot, listener: Vec3, now: f32, index: usize) -> Option<Sound> {
+    if shot.muzzle.distance(listener) < 2.5 {
+        return None;
+    }
+    let seg = shot.end - shot.muzzle;
+    let len_sq = seg.length_squared();
+    if len_sq < 1.0 {
+        return None;
+    }
+    let t = ((listener - shot.muzzle).dot(seg) / len_sq).clamp(0.0, 1.0);
+    if t <= 0.05 {
+        return None;
+    }
+    let closest = shot.muzzle + seg * t;
+    let miss_dist = listener.distance(closest);
+    if !(0.15..=2.2).contains(&miss_dist) {
+        return None;
+    }
+    let closeness = 1.0 - ((miss_dist - 0.15) / (2.2 - 0.15)).clamp(0.0, 1.0);
+    let volume = 0.12 + 0.30 * closeness * closeness;
+    let pitch = [1.0, 0.94, 1.06, 0.97, 1.04][index % 5];
+    Some(Sound {
+        source: Some(closest),
+        path: "zing.ogg",
+        at: now,
+        speed: pitch,
+        volume,
+    })
+}
+
 fn impact_sound(shot: &Shot, listener: Vec3, now: f32, index: usize) -> Option<Sound> {
-    let (point, path, gain) = if shot.strike.is_some() {
-        (shot.end, "body.ogg", 0.38)
-    } else {
-        let h = shot.hit?;
-        let (path, gain) = surface_cue(&h);
-        (h.point, path, gain)
-    };
+    let pitch = [1., 0.95, 1.04, 0.98, 1.07, 0.93, 1.02][index % 7];
+    if shot.strike.is_some() {
+        let dist = listener.distance(shot.end);
+        let volume = body_hit_volume(dist)?;
+        let delay = (dist / 343.).min(0.45);
+        return Some(Sound {
+            source: Some(shot.end),
+            path: "body.ogg",
+            at: now + delay,
+            speed: 0.86 * pitch,
+            volume,
+        });
+    }
+    let h = shot.hit?;
+    let (path, gain) = surface_cue(&h);
     // The bullet's flight already passed before the landing was reported.
-    let mut sound = Sound::distant(path, now, listener.distance(point), gain);
-    sound.source = Some(point);
-    sound.speed = [1., 0.95, 1.04, 0.98, 1.07, 0.93, 1.02][index % 7];
+    let mut sound = Sound::distant(path, now, listener.distance(h.point), gain);
+    sound.source = Some(h.point);
+    sound.speed = pitch;
     Some(sound)
 }
 
@@ -1434,6 +1490,14 @@ fn simulate(
         // The victim hears the close impact from the authoritative hit count,
         // even if the corresponding shot event arrived late or was lost.
         let close_strike = incoming;
+        if !local
+            && !incoming
+            && p.health.hp > 0
+            && let Some(zing) = near_miss_zing_sound(&shot, p.eye(), now, c.impact_index)
+        {
+            c.impact_index = c.impact_index.wrapping_add(1);
+            c.sounds.push(zing);
+        }
         if !close_strike && let Some(mut sound) = impact_sound(&shot, p.eye(), now, c.impact_index)
         {
             if sound.path == "body.ogg" && !wound_queue.allow_body_audio(now) {
@@ -1908,6 +1972,7 @@ mod tests {
         }
         shot.hit = None;
         assert!(impact_sound(&shot, shot.eye, 1., 0).is_none());
+        shot.end = shot.eye + Vec3::NEG_Z * 25.0;
         shot.strike = Some(injury::Strike {
             region: injury::Region::Chest,
             damage: 50,
@@ -1918,6 +1983,68 @@ mod tests {
             impact_sound(&shot, shot.eye, 1., 0).unwrap().path,
             "body.ogg"
         );
+    }
+
+    #[test]
+    fn body_hit_thud_scales_with_distance_faint_at_40_to_59m_and_silent_past_59m() {
+        let close = body_hit_volume(10.0).expect("10m hit audible");
+        let mid = body_hit_volume(30.0).expect("30m hit audible");
+        let faint_lo = body_hit_volume(40.0).expect("40m hit faint");
+        let faint_hi = body_hit_volume(59.0).expect("59m hit faint");
+        assert!(close > mid && mid > faint_lo && faint_lo > faint_hi);
+        assert!(faint_lo <= 0.12 && faint_hi > 0.0, "40-59m must be faint only");
+        assert!(body_hit_volume(59.1).is_none(), ">59m must be silent");
+        assert!(body_hit_volume(80.0).is_none(), "80m must be silent");
+
+        let far_strike = Shot {
+            eye: Vec3::ZERO,
+            aim: Vec3::NEG_Z,
+            muzzle: Vec3::ZERO,
+            end: vec3(0., 1.5, -65.),
+            entry: None,
+            hit: None,
+            strike: Some(injury::Strike {
+                region: injury::Region::Chest,
+                damage: 35,
+                remaining: 65,
+                count: 1,
+            }),
+        };
+        assert!(impact_sound(&far_strike, Vec3::ZERO, 1.0, 0).is_none());
+    }
+
+    #[test]
+    fn near_miss_bullet_triggers_zing_only_for_close_incoming_misses() {
+        let listener = vec3(0., 1.6, 0.);
+        // Shot passing 0.8 m past the listener's head from 20 m away triggers a zing.
+        let close_miss = Shot {
+            eye: vec3(0.8, 1.6, -20.),
+            aim: Vec3::Z,
+            muzzle: vec3(0.8, 1.6, -20.),
+            end: vec3(0.8, 1.6, 10.),
+            entry: None,
+            hit: None,
+            strike: None,
+        };
+        let zing = near_miss_zing_sound(&close_miss, listener, 2.0, 0).expect("close miss zings");
+        assert_eq!(zing.path, "zing.ogg");
+        assert!(zing.volume > 0.15 && zing.volume < 0.5);
+
+        // Shot passing 5 m away does not zing.
+        let far_miss = Shot {
+            muzzle: vec3(5.0, 1.6, -20.),
+            end: vec3(5.0, 1.6, 10.),
+            ..close_miss
+        };
+        assert!(near_miss_zing_sound(&far_miss, listener, 2.0, 0).is_none());
+
+        // Shot fired away from the listener does not zing.
+        let away = Shot {
+            muzzle: vec3(0.5, 1.6, -4.),
+            end: vec3(0.5, 1.6, -30.),
+            ..close_miss
+        };
+        assert!(near_miss_zing_sound(&away, listener, 2.0, 0).is_none());
     }
 
     #[test]
