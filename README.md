@@ -19,7 +19,7 @@ Tactical first-person shooter focused on grounded movement, accurate 64 Hz balli
 | **WASD / Shift / C / Z / Q / E** | Move, sprint, crouch, prone, lean left/right |
 | **Left Ctrl** (hold) | Shuffle walk: 40% speed, footsteps hushed to a tenth and heard only within about 3 m |
 | **LMB / RMB / R / B** | Fire, aim down sights, reload, semi/auto |
-| **2 / 4, then hold LMB** | Frag / smoke grenade: tap for a short toss, hold up to a second to throw farther; release to throw (**G** throws a frag at full strength) |
+| **2 / 4, then hold LMB** | Frag / smoke grenade: tap for a short toss (about 6 m), hold up to a second to throw farther (a full frag throw lands up to about 40 m away); release to throw (**G** throws a frag at full strength) |
 | **F1** | Settings & key bindings (saved in `settings.cfg`) |
 | **F2** | Server browser |
 | **F3** | Resolution scale (High / Native / Performance) |
