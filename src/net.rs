@@ -23,6 +23,8 @@ mod map_cache;
 mod map_join;
 #[path = "map_state.rs"]
 mod map_state;
+#[path = "scene_delta.rs"]
+mod scene_delta;
 #[path = "server_metrics.rs"]
 mod server_metrics;
 #[path = "transport.rs"]
@@ -2349,6 +2351,13 @@ pub fn serve_with_art(
         return Err(io::Error::other("multiplayer map exceeds 2 MiB"));
     }
     let mut joining = Vec::<map_join::Joining>::new();
+    // Chunk digests of the scene, so a join only plans which chunks to send (#184).
+    let index_scene = |art: &[Option<Vec<u8>>]| {
+        art.get(crate::map_art::SCENE_ID)
+            .and_then(Option::as_deref)
+            .map(scene_delta::Index::new)
+    };
+    let mut scene_index = index_scene(&art);
     // Preserve player nickname, admin session, and team assignment across
     // seamless `/map <slug>` transitions for up to 45 seconds (#130).
     let mut rejoin_grants: std::collections::HashMap<
@@ -2883,6 +2892,7 @@ pub fn serve_with_art(
                     Ok((new_slug, target, new_rev, new_bytes, scene)) => {
                         if art.len() > crate::map_art::SCENE_ID {
                             art[crate::map_art::SCENE_ID] = scene;
+                            scene_index = index_scene(&art);
                         }
                         current_slug = new_slug;
                         level = target;
@@ -3492,7 +3502,7 @@ pub fn serve_with_art(
         // A downloading player reserves a slot but cannot be shot or spawn
         // until its client has validated the exact layout used for simulation.
         for i in (0..joining.len()).rev() {
-            match joining[i].advance(&bytes, revision, &art) {
+            match joining[i].advance(&bytes, revision, &art, scene_index.as_ref()) {
                 Ok(false) => continue,
                 Err(_) => {
                     joining.swap_remove(i);
@@ -5563,8 +5573,8 @@ mod tests {
         let encoded =
             transport::encode(&transport::Reply::Welcome(Level::Embassy, 3, revision)).unwrap();
         assert!(
-            encoded.starts_with(b"FC26"),
-            "expected FC26 tag, got {:?}",
+            encoded.starts_with(b"FC28"),
+            "expected FC28 tag, got {:?}",
             &encoded[..4.min(encoded.len())]
         );
         match transport::decode::<transport::Reply>(&encoded).unwrap() {
