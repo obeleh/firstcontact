@@ -783,7 +783,7 @@ fn update_scores<'a>(
         } else {
             let name = name.map(str::to_owned).unwrap_or_else(|| {
                 if bot {
-                    format!("Bot {}", u64::MAX - id + 1)
+                    bot_name((u64::MAX - id) as usize)
                 } else {
                     format!("Guest P{id}")
                 }
@@ -885,7 +885,33 @@ fn kill(
     })
 }
 
-const BOT_USAGE: &str = "Use /bot add [skill 1-5] or /bot remove [bot number].";
+const BOT_USAGE: &str = "Use /bot add [skill 1-5] or /bot remove [bot number or name].";
+
+const BOT_NAMES: [&str; 50] = [
+    "Rambo", "Batman", "John Doe", "Maverick", "Ghost", "Viking", "Bishop", "Cobra", "Nomad",
+    "Hunter", "Raven", "Sarge", "Tank", "Rook", "Spectre", "Blaze", "Hawkeye", "Jester", "Brick",
+    "Duke", "Shadow", "Bandit", "Iceman", "Wolf", "Ranger", "Diesel", "Atlas", "Gunny", "Comet",
+    "Lucky", "Ace", "Bravo", "Boomer", "Doc", "Falcon", "Grizzly", "Hammer", "Joker", "Kodiak",
+    "Mustang", "Nova", "Outlaw", "Patch", "Reaper", "Scout", "Titan", "Vandal", "Warden", "Yeti",
+    "Zulu",
+];
+
+/// A bot's name for its slot. Each server shuffles the list once, so names
+/// change between servers but stay distinct and fixed for each slot.
+fn bot_name(index: usize) -> String {
+    static SEED: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    let seed = *SEED.get_or_init(|| {
+        let mut bytes = [0; 8];
+        let _ = getrandom::fill(&mut bytes);
+        u64::from_le_bytes(bytes) as usize
+    });
+    // Each step is coprime with 50, so slots visit every name before one repeats.
+    let step = [1, 3, 7, 9, 11, 13, 17, 19, 21, 23][seed % 10];
+    format!(
+        "BOT {}",
+        BOT_NAMES[(seed / 10 + index * step) % BOT_NAMES.len()]
+    )
+}
 
 /// Run an admin's `/bot` command. Each bot keeps the player slot matching its
 /// index, so `taken` reports the slots humans hold or are joining into.
@@ -897,7 +923,8 @@ fn bot_command(
     tick: u64,
 ) -> Result<String, String> {
     let mut words = text.split_whitespace();
-    if words.next() != Some("/bot") {
+    // The admin panel buttons send "/bots".
+    if !matches!(words.next(), Some("/bot" | "/bots")) {
         return Err(format!("Unknown command. {BOT_USAGE}"));
     }
     match (words.next(), words.next(), words.next()) {
@@ -914,18 +941,31 @@ fn bot_command(
                 .find(|&i| !bots.iter().any(|b| b.index == i) && !taken(3 - i))
                 .ok_or("The server is full.")?;
             bots.push(Computer::new(level, index, skill, tick));
-            Ok(format!("added Bot {} (skill {skill})", index + 1))
+            Ok(format!(
+                "added {} (bot {}, skill {skill})",
+                bot_name(index),
+                index + 1
+            ))
         }
-        (Some("remove"), number, None) => {
-            let at = match number {
-                None => bots.len().checked_sub(1),
-                Some(n) => n
-                    .parse::<usize>()
-                    .ok()
-                    .and_then(|n| bots.iter().position(|b| b.index + 1 == n)),
-            }
-            .ok_or("No such bot.")?;
-            Ok(format!("removed Bot {}", bots.remove(at).index + 1))
+        (Some("remove"), None, None) => {
+            let bot = bots.pop().ok_or("No such bot.")?;
+            Ok(format!("removed {}", bot_name(bot.index)))
+        }
+        (Some("remove"), Some(_), _) => {
+            // A name may contain a space, like "John Doe".
+            let wanted = text
+                .split_whitespace()
+                .skip(2)
+                .collect::<Vec<_>>()
+                .join(" ");
+            let named = |b: &&Computer| {
+                let name = bot_name(b.index);
+                name.eq_ignore_ascii_case(&wanted)
+                    || name[4..].eq_ignore_ascii_case(&wanted)
+                    || wanted.parse::<usize>() == Ok(b.index + 1)
+            };
+            let at = bots.iter().position(|b| named(&b)).ok_or("No such bot.")?;
+            Ok(format!("removed {}", bot_name(bots.remove(at).index)))
         }
         _ => Err(BOT_USAGE.into()),
     }
@@ -2647,7 +2687,7 @@ mod tests {
         assert_eq!((board[0].kills, board[1].deaths), (1, 1));
         assert_eq!(
             fighter(&board, u64::MAX).map(|f| f.name).as_deref(),
-            Some("Bot 1")
+            Some(bot_name(0).as_str())
         );
         update_scores(
             &mut board,
@@ -3495,6 +3535,17 @@ mod tests {
         let _ = handle.join();
     }
 
+    #[test]
+    fn bot_names_come_from_the_list_and_differ_per_slot() {
+        let names: Vec<_> = (0..BOT_NAMES.len()).map(bot_name).collect();
+        assert!(names.iter().all(|n| n.starts_with("BOT ")));
+        assert!(names.iter().all(|n| BOT_NAMES.contains(&&n[4..])));
+        let mut unique = names.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), BOT_NAMES.len());
+        assert_eq!(bot_name(1), names[1]);
+    }
     #[cfg(feature = "client")]
     #[test]
     fn admins_add_bots_into_free_slots_and_remove_them_by_number() {
@@ -3503,7 +3554,10 @@ mod tests {
         let taken = |slot| slot == 2;
         let run =
             |text: &str, bots: &mut Vec<Computer>| bot_command(text, bots, taken, Level::Range, 9);
-        assert_eq!(run("/bot add", &mut bots).unwrap(), "added Bot 3 (skill 3)");
+        assert_eq!(
+            run("/bot add", &mut bots).unwrap(),
+            format!("added {} (bot 3, skill 3)", bot_name(2))
+        );
         assert_eq!(
             run("/bot add 5", &mut bots).unwrap_err(),
             "The server is full."
@@ -3511,12 +3565,25 @@ mod tests {
         assert!(run("/bot add 6", &mut bots).is_err());
         assert!(run("/bot remove 2", &mut bots).is_err());
         assert!(run("/kick Bot", &mut bots).is_err());
-        assert_eq!(run("/bot remove 1", &mut bots).unwrap(), "removed Bot 1");
         assert_eq!(
-            run("/bot add 5", &mut bots).unwrap(),
-            "added Bot 1 (skill 5)"
+            run("/bot remove 1", &mut bots).unwrap(),
+            format!("removed {}", bot_name(0))
         );
-        assert_eq!(run("/bot remove", &mut bots).unwrap(), "removed Bot 1");
+        assert_eq!(
+            run("/bots add 5", &mut bots).unwrap(),
+            format!("added {} (bot 1, skill 5)", bot_name(0))
+        );
+        // By name, with or without the BOT prefix, in any case.
+        let name = bot_name(0)[4..].to_uppercase();
+        assert_eq!(
+            run(&format!("/bot remove {name}"), &mut bots).unwrap(),
+            format!("removed {}", bot_name(0))
+        );
+        run("/bot add", &mut bots).unwrap();
+        assert_eq!(
+            run("/bot remove", &mut bots).unwrap(),
+            format!("removed {}", bot_name(0))
+        );
         let left: Vec<_> = bots.iter().map(|b| (b.index, b.id)).collect();
         assert_eq!(left, [(2, u64::MAX - 2)]);
     }
@@ -3640,9 +3707,9 @@ mod tests {
             seen,
             [
                 vec![],
-                vec!["Bot 1".to_owned()],
-                vec!["Bot 2".into(), "Bot 1".into()],
-                vec!["Bot 2".into()]
+                vec![bot_name(0)],
+                vec![bot_name(1), bot_name(0)],
+                vec![bot_name(1)]
             ]
         );
     }
