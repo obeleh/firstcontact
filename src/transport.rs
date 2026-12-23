@@ -100,6 +100,11 @@ impl Route {
         true
     }
 
+    pub fn is_udp(&self) -> bool {
+        self.ready
+            .is_some_and(|(_, seen)| seen.elapsed() < Duration::from_secs(2))
+    }
+
     pub fn send(
         &self,
         udp: Option<&UdpSocket>,

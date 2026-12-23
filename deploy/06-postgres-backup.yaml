@@ -1,0 +1,22 @@
+# Off-host daily PostgreSQL backups for the CloudNativePG `accounts` cluster (#127).
+#
+# Prerequisites (never commit credentials to Git):
+#   1. Create an S3-compatible bucket (AWS S3, Cloudflare R2, Backblaze B2, or MinIO).
+#   2. Create the backup credentials Secret in `firstcontact-db`:
+#        kubectl -n firstcontact-db create secret generic accounts-backup-s3 \
+#          --from-literal=ACCESS_KEY_ID='<key>' \
+#          --from-literal=ACCESS_SECRET_KEY='<secret>'
+#   3. Add `spec.backup.barmanObjectStore` to `deploy/05-postgres.yaml` pointing at
+#      `destinationPath: s3://<bucket>/firstcontact-db` with `s3Credentials` referencing
+#      `accounts-backup-s3`, then apply this ScheduledBackup.
+apiVersion: postgresql.cnpg.io/v1
+kind: ScheduledBackup
+metadata:
+  name: accounts-daily
+  namespace: firstcontact-db
+spec:
+  schedule: "0 0 3 * * *"
+  backupOwnerReference: self
+  immediate: false
+  cluster:
+    name: accounts

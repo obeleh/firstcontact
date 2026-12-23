@@ -1853,6 +1853,37 @@ fn validate_map_switch(
     Ok((raw_slug, target, rev, bytes, scene))
 }
 
+/// Format headless game-server runtime metrics in Prometheus exposition format (#127).
+pub(crate) fn format_server_metrics(
+    players: usize,
+    bots: usize,
+    udp_peers: usize,
+    ticks_total: u64,
+    late_ticks_total: u64,
+    max_late_us: u64,
+) -> String {
+    format!(
+        "# HELP firstcontact_server_players Connected human players\n\
+         # TYPE firstcontact_server_players gauge\n\
+         firstcontact_server_players {players}\n\
+         # HELP firstcontact_server_bots Active bot players\n\
+         # TYPE firstcontact_server_bots gauge\n\
+         firstcontact_server_bots {bots}\n\
+         # HELP firstcontact_server_udp_peers Connected players actively using UDP transport\n\
+         # TYPE firstcontact_server_udp_peers gauge\n\
+         firstcontact_server_udp_peers {udp_peers}\n\
+         # HELP firstcontact_server_ticks_total Total 64 Hz simulation ticks executed\n\
+         # TYPE firstcontact_server_ticks_total counter\n\
+         firstcontact_server_ticks_total {ticks_total}\n\
+         # HELP firstcontact_server_late_ticks_total Simulation ticks that started past their scheduled deadline\n\
+         # TYPE firstcontact_server_late_ticks_total counter\n\
+         firstcontact_server_late_ticks_total {late_ticks_total}\n\
+         # HELP firstcontact_server_max_late_us Peak tick start delay (microseconds) in the last 5s window\n\
+         # TYPE firstcontact_server_max_late_us gauge\n\
+         firstcontact_server_max_late_us {max_late_us}\n"
+    )
+}
+
 pub fn serve(listener: TcpListener, level: Level, skills: &[u8], mode: GameMode) -> io::Result<()> {
     serve_with_art(
         listener,
@@ -1883,6 +1914,9 @@ pub(crate) fn serve_with_art(
         .collect();
     // The lobby heartbeat in the same pod adds this to its connection count.
     let bot_file = std::env::var_os("FC_BOT_COUNT_FILE");
+    let metrics_file = std::env::var_os("FC_METRICS_FILE");
+    let mut late_ticks_total = 0u64;
+    let mut window_max_late_us = 0u64;
     let publish_bots = |count: usize| {
         if let Some(path) = &bot_file
             && let Err(e) = std::fs::write(path, count.to_string())
@@ -1944,6 +1978,11 @@ pub(crate) fn serve_with_art(
         std::thread::sleep(next.saturating_duration_since(Instant::now()));
         let due = next;
         let now = Instant::now();
+        let late_us = now.saturating_duration_since(due).as_micros() as u64;
+        if late_us > 1000 {
+            late_ticks_total += 1;
+        }
+        window_max_late_us = window_max_late_us.max(late_us);
         next += TICK;
         let missed = if next + TICK * 4 < now {
             // Keep the fractional tick so repeated pauses don't accumulate drift.
@@ -1954,6 +1993,21 @@ pub(crate) fn serve_with_art(
             0
         };
         tick += 1;
+        if tick.is_multiple_of(320)
+            && let Some(path) = &metrics_file
+        {
+            let udp_peers = peers.iter().filter(|p| p.route.is_udp()).count();
+            let text = format_server_metrics(
+                peers.len(),
+                bots.len(),
+                udp_peers,
+                tick,
+                late_ticks_total,
+                window_max_late_us,
+            );
+            window_max_late_us = 0;
+            let _ = std::fs::write(path, text);
+        }
         if let Some(t) = &mut trace {
             t.begin(now, due, missed > 0, tick, &mut peers);
         }
@@ -3817,6 +3871,17 @@ mod tests {
         assert_eq!(target, Level::Range);
         assert_eq!(rev, Level::Range.revision().unwrap());
         assert!(!bytes.is_empty());
+    }
+
+    #[test]
+    fn server_metrics_render_valid_prometheus_text() {
+        let out = format_server_metrics(3, 1, 2, 6400, 4, 1850);
+        assert!(out.contains("firstcontact_server_players 3\n"));
+        assert!(out.contains("firstcontact_server_bots 1\n"));
+        assert!(out.contains("firstcontact_server_udp_peers 2\n"));
+        assert!(out.contains("firstcontact_server_ticks_total 6400\n"));
+        assert!(out.contains("firstcontact_server_late_ticks_total 4\n"));
+        assert!(out.contains("firstcontact_server_max_late_us 1850\n"));
     }
 
     #[cfg(feature = "client")]
