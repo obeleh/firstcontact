@@ -1197,6 +1197,45 @@ fn bot_name(index: usize) -> String {
     )
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub enum Iff {
+    /// Every visible teammate.
+    #[default]
+    Names,
+    /// Only the teammate under the crosshair.
+    Friendly,
+    Off,
+}
+
+impl Iff {
+    pub const ALL: [Self; 3] = [Self::Names, Self::Friendly, Self::Off];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Names => "Names",
+            Self::Friendly => "Friendly",
+            Self::Off => "Off",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|mode| mode.label().eq_ignore_ascii_case(name.trim()))
+    }
+
+    /// Whether a soldier on `theirs` gets a name for a player on `mine`.
+    pub fn names(self, mine: Option<Team>, theirs: Option<Team>, aimed: bool) -> bool {
+        mine.is_some()
+            && mine == theirs
+            && match self {
+                Self::Names => true,
+                Self::Friendly => aimed,
+                Self::Off => false,
+            }
+    }
+}
+
 const HELP: &str = "\
 Commands (type them here or in chat with a leading /):
   /status             players with their id, team and ping
@@ -1207,6 +1246,7 @@ Commands (type them here or in chat with a leading /):
   /logout             give up admin rights on this connection
 Admins only:
   /map <name>         switch map
+  /iff names|friendly|off   set teammate name visibility
   /mode <mode>        switch mode (deathmatch|team|elimination|capture|snd)
   /match start|restart|end
   /kick <id or name>  disconnect a player
@@ -1454,6 +1494,7 @@ struct Peer {
     told_admin: bool,
     /// Owes this client the map list: on join, and when it asks (#204).
     owe_maps: bool,
+    told_iff: Option<Iff>,
     /// Wrong `/login` passwords on this connection.
     failed_logins: u8,
     throttle: chat::Throttle,
@@ -2290,6 +2331,15 @@ pub fn serve_with_art(
     mode: GameMode,
     mut art: Vec<Option<Vec<u8>>>,
 ) -> io::Result<()> {
+    let mut iff = match std::env::var("FC_IFF") {
+        Ok(value) => Iff::parse(&value).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "FC_IFF must be names, friendly or off",
+            )
+        })?,
+        Err(_) => Iff::default(),
+    };
     let mut revision = level.revision().map_err(|e| {
         io::Error::other(format!(
             "cannot load map {level:?} revision: {e}. Deploy assets/maps/{}.map.json alongside the server binary.",
@@ -2528,6 +2578,11 @@ pub fn serve_with_art(
             p.told_admin = p.admin;
             let _ = p.wire.send(&transport::Reply::Admin(p.admin));
         }
+        for p in peers.iter_mut().filter(|p| p.told_iff != Some(iff)) {
+            if p.wire.send(&transport::Reply::Iff(iff)).is_ok() {
+                p.told_iff = Some(iff);
+            }
+        }
         if peers.iter().any(|p| p.owe_maps) {
             let mut slugs = maps::discover_maps();
             slugs.truncate(transport::MAX_MAPS);
@@ -2601,6 +2656,16 @@ pub fn serve_with_art(
                         }
                     }
                     _ => Err("Usage: /password <new password, 4+ characters, no spaces>".into()),
+                }
+            } else if first == Some("/iff") {
+                let mut args = text.split_whitespace().skip(1);
+                match (args.next().and_then(Iff::parse), args.next()) {
+                    _ if !admin => Err("Only server admins can change IFF.".into()),
+                    (Some(mode), None) => {
+                        iff = mode;
+                        Ok(format!("set IFF to {}", mode.label()))
+                    }
+                    _ => Err("Usage: /iff names | friendly | off".into()),
                 }
             } else if first == Some("/kick") {
                 let target = text
@@ -3612,6 +3677,7 @@ pub fn serve_with_art(
                 admin,
                 told_admin: false,
                 owe_maps: true,
+                told_iff: None,
                 failed_logins: 0,
                 throttle: default(),
                 message: None,
@@ -3850,7 +3916,10 @@ mod prediction {
                 .find(|(down, _)| *down == id)
                 .map(|(_, at)| *at)
         }
-        /// Recent kills, oldest first, with when each arrived.
+        /// Hide labels until the server supplies its policy.
+        pub fn iff(&self) -> Iff {
+            self.channel.iff.unwrap_or(Iff::Off)
+        }
         /// Whether the server lets this client use the admin controls.
         pub fn admin(&self) -> bool {
             self.channel.admin
@@ -5361,6 +5430,7 @@ mod tests {
         let peer = Peer {
             told_admin: false,
             owe_maps: true,
+            told_iff: None,
             failed_logins: 0,
             stats: None,
             name: None,
@@ -5806,8 +5876,8 @@ mod tests {
         let encoded =
             transport::encode(&transport::Reply::Welcome(Level::Embassy, 3, revision)).unwrap();
         assert!(
-            encoded.starts_with(b"FC28"),
-            "expected FC28 tag, got {:?}",
+            encoded.starts_with(b"FC29"),
+            "expected FC29 tag, got {:?}",
             &encoded[..4.min(encoded.len())]
         );
         match transport::decode::<transport::Reply>(&encoded).unwrap() {
@@ -5825,7 +5895,7 @@ mod tests {
         // A client speaking FC10 (or any other tag) must not be silently
         // accepted — it would bypass the revision handshake entirely.
         for tag in [
-            b"FC10", b"FC21", b"FC22", b"FC23", b"FC24", b"FC25", b"FC26",
+            b"FC10", b"FC21", b"FC22", b"FC23", b"FC24", b"FC25", b"FC26", b"FC27", b"FC28",
         ] {
             let mut legacy = tag.to_vec();
             legacy.extend_from_slice(&[0; 8]);
@@ -6319,6 +6389,61 @@ mod tests {
                 .lines(true)
                 .any(|l| l.text.contains("kicked Guest P"))
         );
+    }
+
+    #[cfg(feature = "client")]
+    #[test]
+    fn iff_is_set_by_admins_for_current_and_joining_players() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            let _ = serve(listener, Level::Range, &[], GameMode::Team);
+        });
+        let mut host = Client::with_latency(&addr, 0).unwrap();
+        let (mut map, mut player) = host.world();
+        host.say("/iff friendly".into());
+        for _ in 0..160 {
+            host.update(default(), &mut player, &mut map).unwrap();
+            if host.iff() == Iff::Friendly {
+                break;
+            }
+            std::thread::sleep(Duration::from_secs_f32(DT));
+        }
+        assert_eq!(host.iff(), Iff::Friendly);
+        let mut guest = Client::with_latency(&addr, 0).unwrap();
+        let (mut other, mut soldier) = guest.world();
+        guest.say("/logout".into());
+        for _ in 0..80 {
+            guest.update(default(), &mut soldier, &mut other).unwrap();
+            host.update(default(), &mut player, &mut map).unwrap();
+            std::thread::sleep(Duration::from_secs_f32(DT));
+        }
+        assert_eq!(guest.iff(), Iff::Friendly);
+        assert!(!guest.admin());
+        let denied = |c: &Client| {
+            c.console()
+                .iter()
+                .any(|s| s.contains("Only server admins can change IFF"))
+        };
+        guest.say("/iff names".into());
+        for _ in 0..160 {
+            guest.update(default(), &mut soldier, &mut other).unwrap();
+            if denied(&guest) {
+                break;
+            }
+            std::thread::sleep(Duration::from_secs_f32(DT));
+        }
+        assert!(denied(&guest));
+        host.say("/iff off".into());
+        for _ in 0..160 {
+            guest.update(default(), &mut soldier, &mut other).unwrap();
+            host.update(default(), &mut player, &mut map).unwrap();
+            if guest.iff() == Iff::Off && host.iff() == Iff::Off {
+                return;
+            }
+            std::thread::sleep(Duration::from_secs_f32(DT));
+        }
+        panic!("live IFF change did not reach both clients");
     }
 
     #[cfg(feature = "client")]
