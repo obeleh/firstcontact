@@ -173,7 +173,9 @@ pub fn spawn(commands: &mut Commands, images: &mut Assets<Image>) {
                         },
                         TextColor(scene::color(hud_style::TEXT_PRIMARY)),
                     ));
-                    col.spawn(hud_style::accent_bar(scene::color(hud_style::ACCENT_NORMAL)));
+                    col.spawn(hud_style::accent_bar(scene::color(
+                        hud_style::ACCENT_NORMAL,
+                    )));
                     col.spawn((
                         InjuryNote,
                         Text::new("HEALTHY"),

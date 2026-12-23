@@ -228,9 +228,7 @@ pub fn enhance_foliage(
     let mat_ids: Vec<AssetId<StandardMaterial>> = materials
         .iter()
         .filter(|(id, mat)| {
-            !processed.materials.contains(id)
-                && !mat.unlit
-                && mat.base_color_texture.is_some()
+            !processed.materials.contains(id) && !mat.unlit && mat.base_color_texture.is_some()
         })
         .map(|(id, _)| id)
         .collect();
@@ -425,7 +423,10 @@ mod tests {
             );
             // Green channel remains dominant on opaque pixels (no black halo bleed).
             for px in slice.chunks_exact(4).filter(|px| px[3] >= 46) {
-                assert!(px[1] > px[0] && px[1] > px[2], "bad needle RGB at mip {level}: {px:?}");
+                assert!(
+                    px[1] > px[0] && px[1] > px[2],
+                    "bad needle RGB at mip {level}: {px:?}"
+                );
             }
             offset += len;
             mw = (mw / 2).max(1);

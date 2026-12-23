@@ -567,7 +567,11 @@ mod tests {
         };
         assert_eq!(
             row_icons(&hs_wb),
-            (Some(Icon::Rifle), None, vec![Icon::Wallbang, Icon::Headshot])
+            (
+                Some(Icon::Rifle),
+                None,
+                vec![Icon::Wallbang, Icon::Headshot]
+            )
         );
         let sniper = Cause::Rifle {
             weapon: "M24 SWS".into(),
@@ -584,13 +588,19 @@ mod tests {
             wallbang: false,
         };
         assert_eq!(row_icons(&custom), (None, Some("MP5"), vec![]));
-        assert_eq!(row_icons(&Cause::Grenade), (Some(Icon::Grenade), None, vec![]));
+        assert_eq!(
+            row_icons(&Cause::Grenade),
+            (Some(Icon::Grenade), None, vec![])
+        );
         assert_eq!(row_icons(&Cause::Fall), (Some(Icon::Fall), None, vec![]));
         assert_eq!(
             row_icons(&Cause::TeamSwitch),
             (Some(Icon::TeamSwitch), None, vec![])
         );
-        assert_eq!(row_icons(&Cause::Suicide), (Some(Icon::Suicide), None, vec![]));
+        assert_eq!(
+            row_icons(&Cause::Suicide),
+            (Some(Icon::Suicide), None, vec![])
+        );
 
         for icon in Icon::ALL {
             let (w, h) = icon.tex_size();
@@ -598,7 +608,10 @@ mod tests {
             assert_eq!(px.len(), (w * h * 4) as usize);
             let lit = px.chunks_exact(4).filter(|c| c[3] == 255).count();
             assert!(lit > 20, "icon {icon:?} should have visible pixels");
-            assert_eq!(px[3], 0, "icon {icon:?} top-left corner should be transparent");
+            assert_eq!(
+                px[3], 0,
+                "icon {icon:?} top-left corner should be transparent"
+            );
         }
     }
 }

@@ -83,7 +83,12 @@ impl Collapse {
                 } else {
                     side * (1.25 + 0.18 * variant)
                 };
-                (r, side * (0.48 + 0.14 * variant), -0.32 * local_hit.z.signum(), 0.0)
+                (
+                    r,
+                    side * (0.48 + 0.14 * variant),
+                    -0.32 * local_hit.z.signum(),
+                    0.0,
+                )
             }
             Some(Region::Thigh | Region::Shin) => {
                 // Knees buckle sideways into a hard lateral crumple.
@@ -170,7 +175,8 @@ impl Collapse {
             self.slide += self.slide_vel * sub;
             self.slide_vel *= (-sub * 4.8).exp();
             // Directional impact pitch snap peaks early and relaxes as the body lands.
-            let hint_target = (0.35 + self.impact_pitch) * (4. * self.fall * (1. - self.fall)).max(0.);
+            let hint_target =
+                (0.35 + self.impact_pitch) * (4. * self.fall * (1. - self.fall)).max(0.);
             self.pitch_hint += (hint_target - self.pitch_hint) * (1. - (-sub * 6.).exp());
         }
         if self.fall_vel.abs() < 0.04 && (self.fall - 1.).abs() < 0.01 {
@@ -320,7 +326,11 @@ mod tests {
         let death_rig = collapsed_rig(Health::default(), &c);
         let prone_rig = Rig::new(SETTLE_HEIGHT, 0., 0.);
         assert!(
-            death_rig.chest.translation.distance(prone_rig.chest.translation) > 0.05
+            death_rig
+                .chest
+                .translation
+                .distance(prone_rig.chest.translation)
+                > 0.05
                 || (c.rest_lean.abs() > 0.15),
             "death rig must be asymmetric and distinct from prone"
         );
