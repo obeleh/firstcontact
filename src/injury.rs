@@ -1185,13 +1185,14 @@ mod tests {
         );
     }
     #[test]
-    fn a_bolt_action_round_kills_with_any_torso_hit_and_a_service_round_only_in_the_chest() {
+    fn both_snipers_kill_with_any_torso_hit_and_a_service_round_only_in_the_chest() {
         let shooter = vec3(0., 1.6, 0.);
         let feet = vec3(0., 0., -60.);
         let bolt = crate::sim::RifleVariant::SniperBolt.specs().damage_scale;
+        let heavy = crate::sim::RifleVariant::SniperHeavy.specs().damage_scale;
         let mut torso = vec![];
         for height in [1.0, 1.15, 1.3, 1.45] {
-            for power in [1., bolt] {
+            for power in [1., bolt, heavy] {
                 let mut map = Range::default();
                 let target = Player { feet, ..default() };
                 let aim = feet + Vec3::Y * height;
@@ -1216,7 +1217,7 @@ mod tests {
                 }
                 torso.push(strike.region);
                 // A full-energy service round kills with a chest hit (#220).
-                let lethal = power == bolt || strike.region == Region::Chest;
+                let lethal = power != 1. || strike.region == Region::Chest;
                 assert_eq!(
                     health.hp == 0,
                     lethal,
@@ -1230,6 +1231,29 @@ mod tests {
             assert!(torso.contains(&region), "covered {torso:?}");
         }
     }
+    #[test]
+    fn heavy_sniper_hits_harder_than_the_m24_but_limb_hits_are_survivable() {
+        use crate::sim::RifleVariant;
+        let heavy = RifleVariant::SniperHeavy.specs().damage_scale;
+        let bolt = RifleVariant::SniperBolt.specs().damage_scale;
+        for (region, damage) in [
+            (Region::UpperArm, 66),
+            (Region::Forearm, 55),
+            (Region::Thigh, 88),
+            (Region::Shin, 66),
+        ] {
+            let mut health = Health::default();
+            health.wound_with(region, false, heavy);
+            assert_eq!(health.hp, 100 - damage);
+        }
+        // A round retaining half its energy after cover still scales by rifle.
+        for (power, remaining) in [(bolt, 7), (heavy, 0)] {
+            let mut health = Health::default();
+            health.wound_with(Region::Chest, false, 0.5 * power);
+            assert_eq!(health.hp, remaining);
+        }
+    }
+
     #[test]
     fn full_energy_hits_to_kill_by_region() {
         // #220: one chest hit kills; four hits to either arm do.

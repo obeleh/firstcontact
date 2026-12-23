@@ -484,7 +484,7 @@ impl RifleVariant {
                 barrel_scale: 1.38,
                 scoped: true,
                 bolt_action: false,
-                damage_scale: 1.0,
+                damage_scale: 2.2,
                 hip_spread: 0.035,
             },
         }
