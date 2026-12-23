@@ -1870,7 +1870,7 @@ fn display(
             hud.0 = format!(" Joining {}... ", map.title());
         } else {
             hud.0.push_str(&format!(
-                "\n  {} {}  |  {} online  |  {}  |  sync {:.0} mm  |  smoothing {:.0} mm",
+                "\n  {} {}  |  {} online  |  {}  |  sync {:.0} mm  |  smoothing {:.0} mm  |  remote delay {:.0} ms",
                 link.display_name(),
                 if link.udp() { "UDP" } else { "TCP" },
                 link.others.len() + 1,
@@ -1879,7 +1879,8 @@ fn display(
                     |(id, ms)| format!("Shot #{id} RTT {ms:.0} ms")
                 ),
                 link.correction * 1000.,
-                c.view.residual() * 1000.
+                c.view.residual() * 1000.,
+                link.playback.delay_ms()
             ));
             if link.latency_ms > 0 {
                 hud.0

@@ -3760,6 +3760,7 @@ mod prediction {
                 if let Some(t) = &mut self.trace {
                     t.row.ack = state.ack;
                     t.row.input_ack_ms = ack_ms;
+                    t.row.remote_delay_ms = self.playback.delay_ms();
                 }
                 // Report the ping the HUD shows to the scoreboard every two seconds.
                 if let Some(rtt) = self.rtt.mean()

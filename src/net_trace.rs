@@ -28,6 +28,7 @@ pub struct Sample {
     pub udp_frames: u64,
     pub udp_active: bool,
     pub since_snapshot_ms: f32,
+    pub remote_delay_ms: f32,
     pub ack: u64,
     pub input_ack_ms: Option<f32>,
     pub replayed: usize,

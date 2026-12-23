@@ -52,29 +52,121 @@ impl View {
     }
 }
 
-#[derive(Default)]
+/// Bounds of the remote playback delay, in server ticks.
+pub const MIN_DELAY: f64 = 2.;
+pub const MAX_DELAY: f64 = 6.;
+/// Arrivals (received or lost ticks) that the jitter estimate covers, about two seconds.
+const WINDOW: usize = 128;
+/// Ticks per second by which the delay may shrink once the link has calmed down.
+const SHRINK_RATE: f64 = 1.;
+
+/// Remote-player playback. Snapshots are shown a bounded delay behind the newest
+/// server tick. The delay follows the measured lateness of snapshot arrivals, so
+/// a steady link adds little latency and a jittery or lossy one rarely runs dry.
 pub struct Playback {
     frames: VecDeque<(u64, Vec<Pose>)>,
     cursor: Option<f64>,
+    epoch: std::time::Instant,
+    /// Arrival time minus scheduled tick time, in ticks, for each recent tick.
+    offsets: VecDeque<f64>,
+    delay: f64,
+    fixed: bool,
+    /// Seconds rendered past the newest snapshot, since creation.
+    pub extrapolated: f64,
+}
+
+impl Default for Playback {
+    fn default() -> Self {
+        Self {
+            frames: VecDeque::new(),
+            cursor: None,
+            epoch: std::time::Instant::now(),
+            offsets: VecDeque::new(),
+            delay: 3.,
+            fixed: false,
+            extrapolated: 0.,
+        }
+    }
 }
 
 impl Playback {
+    /// A playback that never adapts, for comparisons.
+    pub fn fixed(delay: f64) -> Self {
+        Self {
+            delay,
+            fixed: true,
+            ..default()
+        }
+    }
+
     pub fn push(&mut self, tick: u64, poses: Vec<Pose>) {
+        let now = self.epoch.elapsed().as_secs_f64();
+        self.push_at(tick, poses, now);
+    }
+
+    /// Store a snapshot that arrived `arrival` seconds after this playback started.
+    pub fn push_at(&mut self, tick: u64, poses: Vec<Pose>, arrival: f64) {
+        if self.frames.back().is_some_and(|(last, _)| *last >= tick) {
+            return;
+        }
+        let arrival = arrival / DT as f64;
+        // A lost tick is late until the next snapshot covers its gap.
+        let first = self
+            .frames
+            .back()
+            .map_or(tick, |(last, _)| (last + 1).max(tick.saturating_sub(8)));
+        for t in first..=tick {
+            self.offsets.push_back(arrival - t as f64);
+        }
+        while self.offsets.len() > WINDOW {
+            self.offsets.pop_front();
+        }
         self.frames.push_back((tick, poses));
         if self.frames.len() > 16 {
             self.frames.pop_front();
         }
+        if !self.fixed {
+            let target = self.target();
+            // Grow at once (the clock still slews) and shrink slowly.
+            self.delay = self.delay.max(target);
+        }
+    }
+
+    /// One tick to interpolate across, a margin and the 98th percentile
+    /// lateness. The playback clock follows the newest snapshot, so lateness
+    /// counts from the typical (median) arrival rather than the fastest one.
+    fn target(&self) -> f64 {
+        let mut late: Vec<f64> = self.offsets.iter().copied().collect();
+        late.sort_by(f64::total_cmp);
+        let Some(median) = late.get(late.len() / 2) else {
+            return MIN_DELAY;
+        };
+        let p98 = late[late.len() * 98 / 100];
+        (1.25 + p98 - median).clamp(MIN_DELAY, MAX_DELAY)
+    }
+
+    /// Current playback delay behind the newest server tick, in milliseconds.
+    pub fn delay_ms(&self) -> f32 {
+        (self.delay * DT as f64 * 1000.) as f32
     }
 
     pub fn sample(&mut self, seconds: f32) -> Vec<Pose> {
+        if !self.fixed && !self.offsets.is_empty() {
+            let target = self.target();
+            self.delay = (self.delay - seconds as f64 * SHRINK_RATE).max(target);
+        }
         let Some((tick, latest)) = self.frames.back() else {
             return vec![];
         };
-        // Stay three ticks behind the server. Slew the clock instead of jumping on packet bursts.
-        let goal = *tick as f64 - 3.;
+        // Stay the playback delay behind the server. Slew the clock instead of jumping on packet bursts.
+        let goal = *tick as f64 - self.delay;
         let cursor = self.cursor.get_or_insert(goal);
         let rate = (1. + (goal - *cursor) * 0.04).clamp(0.90, 1.10);
-        *cursor = (*cursor + seconds as f64 / DT as f64 * rate).clamp(goal - 5., *tick as f64 + 2.);
+        *cursor = (*cursor + seconds as f64 / DT as f64 * rate)
+            .clamp(goal - MAX_DELAY, *tick as f64 + 2.);
+        if *cursor > *tick as f64 {
+            self.extrapolated += seconds as f64;
+        }
         let Some((a, earlier)) = self.frames.iter().rev().find(|(t, _)| *t as f64 <= *cursor)
         else {
             return self.frames.front().unwrap().1.clone();
@@ -149,9 +241,165 @@ mod tests {
         view.predict_walk(&p, &map);
         assert_eq!(view.eye(p.eye(), 1.), p.eye());
     }
+    /// Replays snapshot arrivals `(tick, seconds)` for a player walking at
+    /// 3.8 m/s along X and renders at 144 frames per second.
+    struct Replay {
+        jumps: usize,
+        speed_error: f64,
+        extrapolated_ms: f64,
+        added_latency_ms: f64,
+        final_delay_ms: f32,
+    }
+
+    const SPEED: f32 = 3.8;
+    const LINK: f64 = 0.03;
+
+    fn replay(mut playback: Playback, arrivals: &[(u64, f64)], end: f64) -> Replay {
+        let frame = 1. / 144.;
+        let (mut now, mut next, mut previous) = (0., 0, None);
+        let (mut jumps, mut latency, mut frames, mut error) = (0, 0., 0, 0.);
+        while now < end {
+            now += frame;
+            while next < arrivals.len() && arrivals[next].1 <= now {
+                let tick = arrivals[next].0;
+                let pose = Pose {
+                    id: 1,
+                    alive: true,
+                    feet: Vec3::X * SPEED * tick as f32 * DT,
+                    speed: Vec3::X * SPEED,
+                    stride: 0.,
+                    height: 1.75,
+                    lean: 0.,
+                    yaw: 0.,
+                    jumped: false,
+                    reload: 0.,
+                };
+                playback.push_at(tick, vec![pose], arrivals[next].1);
+                next += 1;
+            }
+            if now < 1. {
+                playback.sample(frame as f32);
+                playback.extrapolated = 0.;
+                continue;
+            }
+            let Some(x) = playback.sample(frame as f32).first().map(|p| p.feet.x) else {
+                continue;
+            };
+            if let Some(before) = previous {
+                // A step that is visibly off the walking speed is a jump or a freeze.
+                let step: f32 = x - before;
+                error += ((step / (SPEED * frame as f32) - 1.) as f64).powi(2);
+                if (step - SPEED * frame as f32).abs() > SPEED * frame as f32 * 0.5 {
+                    jumps += 1;
+                }
+            }
+            previous = Some(x);
+            latency += now - LINK - (x / SPEED) as f64;
+            frames += 1;
+        }
+        Replay {
+            jumps,
+            speed_error: (error / frames as f64).sqrt() * 100.,
+            extrapolated_ms: playback.extrapolated * 1000.,
+            added_latency_ms: latency / frames as f64 * 1000.,
+            final_delay_ms: playback.delay_ms(),
+        }
+    }
+
+    /// Deterministic uniform noise in [0, 1).
+    fn noise(seed: &mut u64) -> f64 {
+        *seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (*seed >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    fn traces() -> [(&'static str, Vec<(u64, f64)>); 4] {
+        let ticks = 1..=640u64;
+        let sent = |t: u64| t as f64 * DT as f64 + LINK;
+        let steady = ticks.clone().map(|t| (t, sent(t))).collect();
+        let mut seed = 7;
+        let mut jittery: Vec<_> = ticks
+            .clone()
+            .map(|t| (t, sent(t) + noise(&mut seed) * 0.04))
+            .collect();
+        jittery.sort_by(|a, b| a.1.total_cmp(&b.1));
+        // One snapshot in ten held back 50 to 90 ms.
+        let mut spiky: Vec<_> = ticks
+            .clone()
+            .map(|t| {
+                let held = noise(&mut seed) < 0.1;
+                let extra = noise(&mut seed) * 0.04 + 0.05;
+                (t, sent(t) + if held { extra } else { 0. })
+            })
+            .collect();
+        spiky.sort_by(|a, b| a.1.total_cmp(&b.1));
+        // Three consecutive snapshots lost every half second.
+        let lossy = ticks
+            .filter(|t| t % 32 >= 3)
+            .map(|t| (t, sent(t)))
+            .collect();
+        [
+            ("steady", steady),
+            ("jitter 0-40 ms", jittery),
+            ("spikes 10% 50-90", spiky),
+            ("burst loss 3/32", lossy),
+        ]
+    }
+
+    #[test]
+    fn adaptive_delay_cuts_latency_when_steady_and_dropouts_when_not() {
+        for (name, trace) in traces() {
+            let fixed = replay(Playback::fixed(3.), &trace, 10.);
+            let adaptive = replay(Playback::default(), &trace, 10.);
+            for (mode, r) in [("fixed 3", &fixed), ("adaptive", &adaptive)] {
+                println!(
+                    "{name:16} {mode:9} jumps {:4}  speed error {:5.1}%  extrapolated {:6.1} ms  added latency {:5.1} ms  delay {:5.1} ms",
+                    r.jumps, r.speed_error, r.extrapolated_ms, r.added_latency_ms, r.final_delay_ms
+                );
+            }
+            // Never rougher, and never run dry noticeably more often.
+            assert!(adaptive.jumps <= fixed.jumps, "{name}");
+            assert!(adaptive.speed_error <= fixed.speed_error + 0.1, "{name}");
+            assert!(
+                adaptive.extrapolated_ms <= fixed.extrapolated_ms + 20.,
+                "{name}"
+            );
+            assert!(adaptive.final_delay_ms <= (MAX_DELAY * DT as f64 * 1000.) as f32);
+            if name.starts_with("burst") {
+                // Pays some latency to stop freezing through lost bursts.
+                assert!(
+                    adaptive.extrapolated_ms < fixed.extrapolated_ms / 4.,
+                    "{name}"
+                );
+            } else {
+                assert!(
+                    adaptive.added_latency_ms < fixed.added_latency_ms - 5.,
+                    "{name}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn delay_relaxes_after_jitter_ends() {
+        let mut seed = 3;
+        let mut trace: Vec<_> = (1..=1280u64)
+            .map(|t| {
+                let jitter = if t < 256 { noise(&mut seed) * 0.1 } else { 0. };
+                (t, t as f64 * DT as f64 + LINK + jitter)
+            })
+            .collect();
+        trace.sort_by(|a, b| a.1.total_cmp(&b.1));
+        let early = replay(Playback::default(), &trace[..240], 4.5);
+        assert!(early.final_delay_ms > 55., "{}", early.final_delay_ms);
+        let late = replay(Playback::default(), &trace, 20.5);
+        assert_eq!(late.final_delay_ms, (MIN_DELAY * DT as f64 * 1000.) as f32);
+    }
+
     #[test]
     fn remote_motion_interpolates_bursts_and_freezes_after_two_missing_ticks() {
-        let mut buffer = Playback::default();
+        let mut buffer = Playback::fixed(3.);
         for tick in 1..=6 {
             buffer.push(
                 tick,
