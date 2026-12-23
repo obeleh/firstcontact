@@ -2,7 +2,7 @@ name: Publish First Contact
 on:
   push:
     branches: [main]
-    paths: ["packaging/**", "src/**", "assets/**", "Cargo.toml", "Cargo.lock", "Dockerfile"]
+    paths: ["packaging/**", "src/**", "crates/**", "assets/**", "Cargo.toml", "Cargo.lock", "Dockerfile"]
   workflow_dispatch:
     inputs:
       mac_test:
