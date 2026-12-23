@@ -2472,10 +2472,12 @@ fn shadow_cascades_and_contact_bias_ground_near_boots_and_reduce_distant_popping
         "overlap should prevent cascade popping"
     );
     assert!(SHADOW_MAP_SIZE >= 4096);
-    assert!(
-        SHADOW_NORMAL_BIAS < 1.2,
-        "normal bias should stay tight to prevent peter-panning boots"
-    );
+    const {
+        assert!(
+            SHADOW_NORMAL_BIAS < 1.2,
+            "normal bias should stay tight to prevent peter-panning boots"
+        )
+    };
     assert_eq!(WORLD_MSAA, Msaa::Sample4);
     assert!(TEXTURE_ANISOTROPY >= 8);
 }
