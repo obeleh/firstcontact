@@ -10,6 +10,8 @@ mod ammo_hud;
 mod hud_style;
 #[path = "kill_feed.rs"]
 mod kill_feed;
+#[path = "minimap.rs"]
+mod minimap;
 #[path = "muzzle_flash.rs"]
 mod muzzle_flash;
 #[path = "night_vision.rs"]
@@ -502,6 +504,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
                     server_controls::update,
                     level_editor::update,
                     kit::team_bands,
+                    minimap::update,
                 ),
             ),
         )

@@ -287,12 +287,25 @@ pub fn setup(
             Visibility::default(),
         ))
         .with_children(|body| kit::soldier(body, &assets, None));
-    commands
+    // The minimap stacks above the stance panel in the bottom-left corner.
+    let column = commands
         .spawn((
             Node {
                 position_type: PositionType::Absolute,
                 left: px(hud_style::MARGIN),
                 bottom: px(hud_style::MARGIN),
+                flex_direction: FlexDirection::Column,
+                align_items: AlignItems::FlexStart,
+                row_gap: px(8),
+                ..default()
+            },
+            bevy::ui::FocusPolicy::Pass,
+        ))
+        .with_children(|column| minimap::spawn(column, &mut images))
+        .id();
+    commands
+        .spawn((
+            Node {
                 padding: UiRect::axes(px(hud_style::PAD_X), px(hud_style::PAD_Y)),
                 flex_direction: FlexDirection::Column,
                 row_gap: px(4),
@@ -301,6 +314,7 @@ pub fn setup(
             BackgroundColor(hud_style::PANEL_BG_SUBTLE),
             hud_style::panel_outline(hud_style::BORDER_NORMAL),
             bevy::ui::FocusPolicy::Pass,
+            ChildOf(column),
         ))
         .with_children(|panel| {
             panel.spawn((
