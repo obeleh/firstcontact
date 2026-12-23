@@ -18,7 +18,7 @@ const MAX_RECOVERY: u8 = 16;
 mod delta;
 #[cfg(feature = "client")]
 #[path = "map_cache.rs"]
-mod map_cache;
+pub mod map_cache;
 #[path = "map_join.rs"]
 mod map_join;
 #[path = "map_state.rs"]
