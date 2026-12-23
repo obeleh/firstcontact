@@ -1096,6 +1096,10 @@ fn status_table(rows: &[StatusRow], admin: bool) -> String {
     out.join("\n")
 }
 
+/// Told to a player whose signed lobby ticket carries admin rights (#121).
+const LOBBY_ADMIN: &str =
+    "Your lobby account is an admin on this server: Server Controls (F5) need no password.";
+
 /// Wrong passwords a connection may try before `/login` stops answering.
 const MAX_LOGINS: u8 = 5;
 
@@ -1369,6 +1373,10 @@ impl Peer {
                         self.wire.send(&transport::Reply::Identity(name.clone()))?;
                         self.name = Some(name);
                         self.admin |= admin;
+                        if admin {
+                            self.wire
+                                .send(&transport::Reply::Notice(LOBBY_ADMIN.into()))?;
+                        }
                     }
                 }
                 transport::Request::Chat(text) if text.trim_start().starts_with('/') => {
@@ -3147,7 +3155,12 @@ mod prediction {
             })
         }
         pub fn identify(&mut self, ticket: String) -> io::Result<()> {
+            self.channel.lobby = !ticket.starts_with("name:");
             self.wire.send(&transport::Request::Identify(ticket))
+        }
+        /// Whether this connection joined through a signed-in lobby account.
+        pub fn lobby_account(&self) -> bool {
+            self.channel.lobby
         }
         pub fn scores(&self) -> &[Score] {
             &self.channel.scores
@@ -4167,6 +4180,36 @@ mod tests {
             assert_eq!(peer.player.recovery, predicted.recovery);
         }
         assert!(landings >= 2, "{landings}");
+    }
+
+    #[test]
+    fn only_a_signed_lobby_admin_ticket_grants_admin_and_says_so() {
+        let map = Range::layout();
+        let mut tickets = identity::Tickets::with_key("test-only-join-key");
+        let join = |ticket: String, tickets: &mut identity::Tickets| {
+            let (sender, mut peer) = connected_peer();
+            let mut wire = Wire::new(sender).unwrap();
+            wire.send(&transport::Request::Identify(ticket)).unwrap();
+            std::thread::sleep(Duration::from_millis(50));
+            let _ = peer.step(&map, tickets, &mut vec![], 0);
+            let mut notices = vec![];
+            std::thread::sleep(Duration::from_millis(50));
+            while let Ok(Some(reply)) = wire.receive::<transport::Reply>(4096) {
+                if let transport::Reply::Notice(text) = reply {
+                    notices.push(text);
+                }
+            }
+            (peer.admin, peer.name, notices)
+        };
+        // The admin's nickname alone, or a signed ticket without the grant.
+        let (admin, name, notices) = join("name:Finch".into(), &mut tickets);
+        assert!(!admin && name.as_deref() == Some("Finch") && notices.is_empty());
+        let plain = tickets.issue("Finch", "0123456789abcdef0123456789abcdef", false);
+        assert!(!join(plain, &mut tickets).0);
+        let granted = tickets.issue("Finch", "fedcba9876543210fedcba9876543210", true);
+        let (admin, _, notices) = join(granted, &mut tickets);
+        assert!(admin);
+        assert_eq!(notices, [LOBBY_ADMIN]);
     }
 
     #[test]

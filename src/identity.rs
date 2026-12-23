@@ -122,6 +122,31 @@ impl Tickets {
     }
 }
 
+#[cfg(test)]
+impl Tickets {
+    pub fn with_key(key: &str) -> Self {
+        Self {
+            key: Some(key.into()),
+            ..Default::default()
+        }
+    }
+
+    /// A join ticket for `name`, signed the way the lobby signs it.
+    pub fn issue(&self, name: &str, nonce: &str, admin: bool) -> String {
+        let expires = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            + 90;
+        let suffix = if admin { ".admin" } else { "" };
+        let payload = format!("fc1.{name}.{expires}.{nonce}{suffix}");
+        let mut mac =
+            Hmac::<Sha256>::new_from_slice(self.key.as_ref().unwrap().as_bytes()).unwrap();
+        mac.update(payload.as_bytes());
+        format!("{payload}.{:x}", mac.finalize().into_bytes())
+    }
+}
+
 #[test]
 fn accepts_only_fresh_signed_names_once() {
     let key = "test-only";

@@ -160,6 +160,8 @@ pub(super) struct Channel {
     /// Lines ever added to the console, including ones scrolled out.
     pub printed: u64,
     pub admin: bool,
+    /// Joined with a lobby-signed ticket rather than a bare nickname.
+    pub lobby: bool,
     /// Set when the server announces an in-place map switch (`"Switching map to <slug>..."`).
     pub map_switching: Option<String>,
 }

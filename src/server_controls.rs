@@ -109,6 +109,8 @@ pub(super) struct ServerControls {
     pub granted: Option<bool>,
     /// Console lines printed before the last `/login`, until its answer arrives.
     pub waiting: Option<u64>,
+    /// A password was sent on this connection.
+    pub password_sent: bool,
 }
 
 impl ServerControls {
@@ -190,9 +192,13 @@ impl ServerControls {
     /// Follow the server's admin grant for this connection. The server keeps
     /// the grant until the connection ends, so the menu asks for the password
     /// only while it is missing. `latest` is the newest console line.
-    pub fn observe(&mut self, admin: bool, printed: u64, latest: Option<&str>) {
+    /// `lobby` says the connection joined through a lobby account, whose
+    /// signed ticket may carry the grant.
+    pub fn observe(&mut self, admin: bool, lobby: bool, printed: u64, latest: Option<&str>) {
         if self.granted != Some(admin) {
-            if self.granted.is_some() {
+            if admin && lobby && !self.password_sent {
+                self.feedback = "Admin access comes from your lobby account.".into();
+            } else if self.granted.is_some() {
                 self.feedback = if admin {
                     "Admin access granted until you disconnect.".into()
                 } else {
@@ -245,6 +251,8 @@ pub(super) struct PlayersLabel;
 #[derive(Component)]
 pub(super) struct SkillText;
 #[derive(Component)]
+pub(super) struct LoginHint;
+#[derive(Component)]
 pub(super) struct PlayerRow(usize);
 #[derive(Component)]
 pub(super) struct PlayerName(usize);
@@ -281,6 +289,16 @@ fn label(text: &str, size: f32, color: Color) -> impl Bundle {
         },
         TextColor(color),
     )
+}
+
+/// How to get admin rights without the password, for the login view.
+fn login_hint(lobby: bool) -> &'static str {
+    if lobby {
+        "Your lobby account is not on this server's admin list."
+    } else {
+        "Playing as a guest. If your email is on this server's admin list, sign in at \
+         firstcontact.kubemaster.com and join from the server list to skip the password."
+    }
 }
 
 const BUTTON_BACKGROUND: Color = Color::srgba(0.08, 0.11, 0.10, 0.96);
@@ -368,6 +386,7 @@ pub(super) fn setup(mut commands: Commands) {
                     row.spawn(btn(AdminAction::Login, amber));
                     row.spawn(btn(AdminAction::Close, calm));
                 });
+                login.spawn((LoginHint, label("", 12., muted)));
             });
             root.spawn((
                 AdminView,
@@ -509,6 +528,7 @@ pub(super) fn update(
         Query<(&PlayerName, &mut Text)>,
         Single<&mut Text, With<PlayersLabel>>,
         Single<&mut Text, With<SkillText>>,
+        Single<&mut Text, With<LoginHint>>,
     )>,
     interactions: Query<(&Interaction, &ControlBtn), Changed<Interaction>>,
     mut skill_buttons: Query<(&ControlBtn, &mut BackgroundColor)>,
@@ -525,10 +545,14 @@ pub(super) fn update(
     match link.as_deref().filter(|_| online) {
         Some(l) => state.observe(
             l.admin(),
+            l.lobby_account(),
             l.printed(),
             l.console().back().map(String::as_str),
         ),
-        None => state.granted = None,
+        None => {
+            state.granted = None;
+            state.password_sent = false;
+        }
     }
     let was_open = state.open;
     if !online || occluded {
@@ -574,6 +598,7 @@ pub(super) fn update(
     for order in orders {
         if order.starts_with("/login ") {
             state.waiting = Some(link.printed());
+            state.password_sent = true;
         }
         link.say(order);
     }
@@ -635,6 +660,7 @@ pub(super) fn update(
     }
     let skill = state.bot_skill();
     texts.p6().0 = format!("next bot: {skill}  (1 easiest, 5 hardest)");
+    texts.p7().0 = login_hint(link.lobby_account()).into();
     for (ControlBtn(action), mut colour) in &mut skill_buttons {
         if let AdminAction::Skill(level) = action {
             colour.0 = if *level == skill {
@@ -748,6 +774,27 @@ mod tests {
     }
 
     #[test]
+    fn a_lobby_grant_names_its_source_and_guests_learn_how_to_get_one() {
+        let mut ctrl = ServerControls::default();
+        ctrl.observe(false, true, 1, None);
+        ctrl.observe(true, true, 2, Some("Your lobby account is an admin"));
+        assert_eq!(ctrl.feedback, "Admin access comes from your lobby account.");
+        assert_eq!(ctrl.field(true), None, "no password prompt");
+        let mut joined_admin = ServerControls::default();
+        joined_admin.observe(true, true, 1, None);
+        assert!(joined_admin.feedback.contains("lobby account"));
+        let mut by_password = ServerControls {
+            password_sent: true,
+            ..default()
+        };
+        by_password.observe(false, true, 1, None);
+        by_password.observe(true, true, 2, None);
+        assert!(by_password.feedback.contains("until you disconnect"));
+        assert!(login_hint(false).contains("sign in"));
+        assert!(login_hint(true).contains("not on this server's admin list"));
+    }
+
+    #[test]
     fn passwords_go_to_the_server_and_are_cleared() {
         let mut ctrl = ServerControls::default();
         assert_eq!(ctrl.field(false), Some(Field::Login));
@@ -772,26 +819,26 @@ mod tests {
     #[test]
     fn the_menu_reports_the_login_answer_and_keeps_the_grant() {
         let mut ctrl = ServerControls::default();
-        ctrl.observe(false, 3, Some("welcome"));
+        ctrl.observe(false, false, 3, Some("welcome"));
         assert!(ctrl.feedback.is_empty(), "joining is not news");
         ctrl.waiting = Some(3);
-        ctrl.observe(false, 3, Some("welcome"));
+        ctrl.observe(false, false, 3, Some("welcome"));
         assert!(ctrl.waiting.is_some(), "no answer yet");
-        ctrl.observe(false, 4, Some("Wrong admin password."));
+        ctrl.observe(false, false, 4, Some("Wrong admin password."));
         assert_eq!(ctrl.feedback, "Wrong admin password.");
         assert_eq!(ctrl.field(false), Some(Field::Login), "still locked");
         ctrl.waiting = Some(4);
-        ctrl.observe(true, 5, Some("You is now a server admin."));
+        ctrl.observe(true, false, 5, Some("You is now a server admin."));
         assert!(ctrl.feedback.contains("until you disconnect"));
         assert_eq!(ctrl.field(true), None, "no password prompt");
-        ctrl.observe(true, 9, Some("anything"));
+        ctrl.observe(true, false, 9, Some("anything"));
         assert!(ctrl.feedback.contains("until you disconnect"));
         assert_eq!(ctrl.trigger(AdminAction::Logout), None, "confirm first");
         assert_eq!(
             ctrl.trigger(AdminAction::Logout).as_deref(),
             Some("/logout")
         );
-        ctrl.observe(false, 10, Some("You is no longer a server admin."));
+        ctrl.observe(false, false, 10, Some("You is no longer a server admin."));
         assert!(ctrl.feedback.starts_with("Signed out"));
     }
 }

@@ -163,6 +163,12 @@ class Accounts(unittest.TestCase):
             payload = call("join", {"address":"example.com:4762"}, session)[1]["ticket"].rsplit(".", 1)[0]
             self.assertTrue(payload.endswith(".admin"))
             self.assertEqual(heartbeat(""), 204)
+            payload = call("join", {"address":"example.com:4762"}, session)[1]["ticket"].rsplit(".", 1)[0]
+            self.assertFalse(payload.endswith(".admin"), "removing the address revokes the grant")
+            self.assertEqual(heartbeat(call("me", cookie=session)[1]["nickname"]), 204)
+            payload = call("join", {"address":"example.com:4762"}, session)[1]["ticket"].rsplit(".", 1)[0]
+            self.assertFalse(payload.endswith(".admin"), "a matching nickname never grants rights")
+            self.assertEqual(heartbeat(""), 204)
             self.assertEqual(call("logout", {}, session)[0], 204)
             self.assertIsNone(call("me", cookie=session)[1]["email"])
             self.assertEqual(call("login", {"email": address, "password": password})[0], 200)
