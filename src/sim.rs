@@ -3731,11 +3731,12 @@ mod level_tests {
     }
 
     #[test]
-    fn compound_fence_stops_shots_on_iron_but_leaves_gaps() {
+    fn compound_fence_frame_is_timber_with_gaps() {
+        // The wall-top posts and rails are wood (#185); rounds can pierce them.
         let map = Level::Embassy.build();
         for (x, y) in [(-12.2, 1.58), (-12., 1.98)] {
             let hit = map.ray(vec3(x, y, -9.), Vec3::NEG_Z, 2.).unwrap();
-            assert_eq!(hit.name, "metal");
+            assert_eq!(hit.name, "wood");
             assert!((hit.point.z + 10.).abs() <= 0.05);
         }
         assert!(map.ray(vec3(-12., 1.58, -9.), Vec3::NEG_Z, 2.).is_none());

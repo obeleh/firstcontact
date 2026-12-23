@@ -834,6 +834,59 @@ mod tests {
         (victim.map(|_| shot.strike.unwrap().damage), shot)
     }
     #[test]
+    fn embassy_wall_top_frame_is_wood_that_rounds_pass_through() {
+        // The posts and rails on the compound wall are timber (#185). A round
+        // through a post still reaches the player behind it, a little weaker.
+        let mut map = crate::sim::Level::Embassy.build();
+        let frame: Vec<usize> = (0..map.0.len())
+            .filter(|&i| {
+                let p = map.0[i].pose.translation;
+                p.x.abs() <= 20.01 && (-45.01..=-9.99).contains(&p.z) && p.y > 1.5 && p.y < 2.
+            })
+            .filter(|&i| map.0[i].size.min_element() < 0.1)
+            .collect();
+        assert_eq!(frame.len(), 332, "324 posts and 8 rails");
+        assert!(frame.iter().all(|&i| map.0[i].name == "wood"));
+
+        // The north-wall post nearest x = -12, clear of the gate.
+        let post = *frame
+            .iter()
+            .filter(|&&i| map.0[i].size.y > 0.5 && map.0[i].pose.translation.z > -10.1)
+            .min_by(|&&a, &&b| {
+                let d = |i: usize| (map.0[i].pose.translation.x + 12.).abs();
+                d(a).total_cmp(&d(b))
+            })
+            .expect("a post on the north wall");
+        // Off the post's axis, level with the posts, from the street.
+        let x = map.0[post].pose.translation.x + 0.01;
+        let fire = |map: &mut Range| {
+            let mut target = Player {
+                feet: vec3(x, 0., -12.5),
+                ..default()
+            };
+            let eye = vec3(x, 1.5, -8.);
+            let mut shot = map.shoot(eye, Quat::IDENTITY, MUZZLE);
+            shot.aim = eye + Vec3::NEG_Z * 10.;
+            let body = Body::player(&target);
+            let victim = resolve(map, &mut shot, [(9, body, &mut target.health)].into_iter());
+            (
+                victim.map(|_| shot.strike.unwrap().damage),
+                shot.entry.map(|h| h.name),
+            )
+        };
+        let (through, entry) = fire(&mut map);
+        map.0[post].pose.translation.y = -100.;
+        let (open, _) = fire(&mut map);
+        let through = through.expect("the round passes the post") as u32;
+        let open = open.expect("the line of fire is clear without the post") as u32;
+        assert_eq!(entry, Some("wood"));
+        assert!(
+            through < open && through * 10 >= open * 7,
+            "{through} vs {open}"
+        );
+    }
+
+    #[test]
     fn converted_map_barriers_stop_and_slow_bullets_like_native_ones() {
         // Matched thin and thick barriers of each converted-map material (#167).
         for (material, thin, thick) in [
