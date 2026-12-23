@@ -1090,7 +1090,9 @@ fn spawn_map(
         } else {
             commands.spawn((SceneRoot(asset.clone()), adjusted))
         };
-        if matches!(*name, "grass" | "tall_grass" | "fern" | "ground_cover") {
+        if matches!(*name, "grass" | "tall_grass" | "fern" | "ground_cover")
+            || (*name == "fir" && pose.translation.z < -108.)
+        {
             plant.insert(CastsNoShadow);
         }
         let motion = match *name {
@@ -1467,6 +1469,12 @@ fn spawn_map_visuals(
             pose,
             super::foliage::WindSway::new(pose, strength),
         ));
+        if matches!(
+            model.name,
+            Model::DistantFir | Model::Fern02 | Model::Grass | Model::Shrub04
+        ) {
+            entity.insert(CastsNoShadow);
+        }
         if model.concealment {
             entity.insert(Concealment::Plants);
         }

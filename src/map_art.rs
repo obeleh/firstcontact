@@ -79,8 +79,8 @@ pub const FILES: &[(&str, usize, &str)] = &[
     ),
     (
         "fir.glb",
-        14462312,
-        "e9dfc528d24df85e4fef59ecdf673322d5df3a7e6a8fc19980a0868d2a7e04ec",
+        10579892,
+        "9cd121a30652fa5c257e38c1f80ef5c125b6b3cdfe66537f490fb6984b8a0abf",
     ),
     (
         "grass.glb",
@@ -428,4 +428,37 @@ fn fir_glb_contains_green_needle_card_geometry_on_both_lod_meshes() {
             "fir.glb mesh {mi} must contain needle-card vertices in green sprig UV region (u > 0.15), got {needle_verts}"
         );
     }
+}
+
+#[test]
+fn fir_glb_stays_within_triangle_budget_for_both_lods() {
+    let raw = std::fs::read("assets/fir.glb").expect("read assets/fir.glb");
+    let jlen = u32::from_le_bytes(raw[12..16].try_into().unwrap()) as usize;
+    let gltf: serde_json::Value =
+        serde_json::from_slice(&raw[20..20 + jlen]).expect("parse fir.glb json");
+    let accs = gltf["accessors"].as_array().unwrap();
+    let meshes = gltf["meshes"].as_array().unwrap();
+    let tri_count = |mi: usize| -> usize {
+        meshes[mi]["primitives"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| {
+                accs[p["indices"].as_u64().unwrap() as usize]["count"]
+                    .as_u64()
+                    .unwrap() as usize
+                    / 3
+            })
+            .sum()
+    };
+    let near_tris = tri_count(0);
+    let far_tris = tri_count(1);
+    assert!(
+        near_tris <= 20_000,
+        "near fir LOD (mesh 0) triangle budget exceeded: {near_tris} > 20000"
+    );
+    assert!(
+        far_tris <= 5_000,
+        "distant fir LOD (mesh 1) triangle budget exceeded: {far_tris} > 5000"
+    );
 }
