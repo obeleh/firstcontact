@@ -72,8 +72,10 @@ If a test fails only when the machine is busy, rerun the suite before you treat 
 
 A compile and passing tests do not prove a player-visible change. Start the game through its normal entry point and look at the result:
 
-- `tmp/target/debug/first-contact --map embassy --bots 2,3 --mode team` runs a local practice match with bots.
-- Capture the window with `screencapture -x -o -l <window-id> tmp/shot.png`. Find the window ID by process ID and by a title that starts with "First Contact".
+- Start every test client in the background. The maintainer may be playing or working while you test, and a game window that comes to the front takes their keyboard and mouse. On macOS, `scripts/background-app.sh tmp/target/debug/first-contact` wraps the binary in a background-only app that macOS never activates. Run the path it prints instead of the binary, and run it again after every build. A headless `--server` does not open a window and needs no wrapper.
+- `"$(scripts/background-app.sh tmp/target/debug/first-contact)" --map embassy --bots 2,3 --mode team` runs a local practice match with bots.
+- Capture the window with `screencapture -x -o -l <window-id> tmp/shot.png`. This works while the window is behind other windows. Find the window ID by process ID, for example `osascript -l JavaScript -e "ObjC.import('CoreGraphics'); ObjC.deepUnwrap(ObjC.castRefToObject(\$.CGWindowListCopyWindowInfo(\$.kCGWindowListOptionAll, 0))).find(w => w.kCGWindowOwnerPID == $PID && w.kCGWindowLayer == 0).kCGWindowNumber"`. Allow about half a minute for a debug build to load the map before you capture it.
+- Never capture the whole screen. It records the maintainer's other windows.
 - To show a state on demand, add a temporary environment-variable hack. First save your real work with `git diff > tmp/real.patch`. Afterwards revert with `git checkout -- .` and restore with `git apply tmp/real.patch`. Never commit the hack. Before running `git checkout -- .`, remove any intent-to-add (`git add -N`) files from the index: checkout replaces their contents with an empty blob.
 - Stop only the game process you started. Another session's game may be running, so never use a broad `pkill`.
 - If plain `main` misbehaves, for example the client crashes at startup, confirm that on `main` without your changes. Fix it first as a separate `fix:` commit.
