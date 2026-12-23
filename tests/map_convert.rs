@@ -79,8 +79,7 @@ fn await_line(child: &mut Child, needle: &str, timeout: Duration) -> Result<Stri
 fn write_embassy_stub(maps_dir: &Path) {
     let repo_embassy = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/maps/embassy.map.json");
     if repo_embassy.exists() {
-        std::fs::copy(repo_embassy, maps_dir.join("embassy.map.json"))
-            .expect("stage embassy map");
+        std::fs::copy(repo_embassy, maps_dir.join("embassy.map.json")).expect("stage embassy map");
     }
 }
 
