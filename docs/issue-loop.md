@@ -5,9 +5,18 @@ This guide is for an agent asked to "solve the GitHub issues one by one". The ag
 ## Keep working during review
 
 - At the start of each iteration and before ending the session, revisit your open PRs, including those from earlier iterations. Address actionable feedback, fix failed checks and merge approved, passing PRs first.
-- When only review or CI is pending, link the PR on its issue and record what is outstanding. Keep the claim, branch and worktree. Skip issues already covered by an open PR, even if the claim looks stale.
+- When only review or CI is pending, link the PR on its issue and record what is outstanding. Keep the branch and worktree. The one-hour inactivity rule also applies during review. If your claim expires, reclaim the issue before resuming the PR.
 - Immediately pick the next independent issue from fresh `origin/main`. Do not wait, repeatedly poll or ask the maintainer whether to continue. Leave dependent work until the prerequisite merges.
 - If no independent work remains, report pending PR links and what each needs. Resume with those PRs on the next loop. A pending PR is not a completed issue.
+
+## Return inactive issues to To Do
+
+At the start of every iteration and before ending a session, check all open issues labelled `in progress`. **After one hour without progress, return the issue to To Do.** In this repository that means the issue stays open, with the claim released, the claiming agent unassigned and the `in progress` label removed.
+
+1. Start the clock at the claim. Use the latest substantive update since then, including a code change in a local or Coder worktree, a commit, a PR update, a review or a progress report describing work completed. Record local progress on the issue so other machines can see it. An idle branch, an open PR, label changes and repeated status pings do not extend the claim.
+2. At 60 minutes or more, recheck the issue, linked PR and available worktrees immediately before releasing. If the work has merged, verify completion and close the issue instead. If progress resumed or the claim changed, leave it alone.
+3. Use the release steps below with the original claim token and the actual claimant's login in place of `@me`. Record the last progress time, branch, PR and remaining work. Preserve other assignees, labels, branches, worktrees and open PRs. Verify the issue is back in To Do.
+4. A new claimant should continue the existing work and PR where possible. Never discard uncommitted changes or create a duplicate PR.
 
 ## Claiming an issue
 
@@ -17,7 +26,7 @@ A claim has two parts. The assignee and the `in progress` label mark the issue a
 
 - Make a claim token for your session once, for example `claim-$(date +%s)-$RANDOM`. Use it in every claim and release comment.
 - Find unclaimed issues with `gh issue list -R obeleh/firstcontact --search "no:assignee -label:\"in progress\"" --limit 100`.
-- Before you claim an issue, also check `git worktree list` and `git log origin/main --oneline -30`. Skip an issue with a worktree or branch named after it, or a commit that mentions it.
+- Before you claim an issue, also check `git worktree list` and `git log origin/main --oneline -30`. Check any matching worktree, branch or commit for existing work. Skip active claims and completed work. Follow the handoff for released claims.
 - Claim it:
 
   ```sh
@@ -34,7 +43,6 @@ A claim has two parts. The assignee and the `in progress` label mark the issue a
   gh issue edit N -R obeleh/firstcontact --remove-assignee @me --remove-label "in progress"
   ```
 
-- A claim with no release and no progress comment for 24 hours is stale. You may take it over; say so in your `CLAIM` comment.
 - Run `git fetch` and `git log HEAD..origin/main --oneline` again before you push. If another session has landed the same issue, stop. Do not merge your version over theirs. Report the overlap, and offer any missing pieces as a follow-up.
 
 ## Choosing an issue
