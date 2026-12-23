@@ -183,25 +183,27 @@ pub(super) struct ComboList;
 #[derive(Component)]
 pub(super) struct ComboNote;
 
-pub fn should_show(
-    game: Option<Match>,
-    minimized: bool,
-    occluded: bool,
-) -> bool {
+pub fn should_show(game: Option<Match>, minimized: bool, occluded: bool) -> bool {
     let Some(g) = game else {
         return false;
     };
-    !minimized
-        && !occluded
-        && matches!(g.phase, Phase::Warmup | Phase::Countdown | Phase::Over(_))
+    !minimized && !occluded && matches!(g.phase, Phase::Warmup | Phase::Countdown | Phase::Over(_))
 }
 
-pub fn split_rosters(scores: &[Score], local_id: u64, local_ready: bool) -> (Vec<String>, Vec<String>) {
+pub fn split_rosters(
+    scores: &[Score],
+    local_id: u64,
+    local_ready: bool,
+) -> (Vec<String>, Vec<String>) {
     let mut gold = Vec::new();
     let mut blue = Vec::new();
     for s in scores {
         let local = s.id == local_id;
-        let ready_tag = if local && local_ready { "  [READY]" } else { "" };
+        let ready_tag = if local && local_ready {
+            "  [READY]"
+        } else {
+            ""
+        };
         let you_tag = if local { " (you)" } else { "" };
         let line = format!("{}{you_tag}{ready_tag}", s.name);
         match s.team {
@@ -224,7 +226,9 @@ pub fn header_line(map_name: &str, game: Match) -> String {
         Phase::Warmup => "WARMUP — Waiting for players".to_owned(),
         Phase::Countdown => format!("STARTING IN 0:{:02}", game.seconds),
         Phase::Live => format!("LIVE — {}:{:02}", game.seconds / 60, game.seconds % 60),
-        Phase::Over(Some(t)) => format!("{} WINS ({} - {})", t.name(), game.score[0], game.score[1]),
+        Phase::Over(Some(t)) => {
+            format!("{} WINS ({} - {})", t.name(), game.score[0], game.score[1])
+        }
         Phase::Over(None) => format!("DRAW ({} - {})", game.score[0], game.score[1]),
     };
     format!("MATCH LOBBY   /   {map_name}   /   {phase}")
@@ -576,7 +580,11 @@ pub(super) fn update(
     lobby.open = visible;
 
     if let Ok(mut node) = root_q.single_mut() {
-        node.display = if visible { Display::Flex } else { Display::None };
+        node.display = if visible {
+            Display::Flex
+        } else {
+            Display::None
+        };
     }
     if !visible {
         return;
