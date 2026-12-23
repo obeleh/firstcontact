@@ -1580,7 +1580,7 @@ impl Computer {
             // The normal range spawn line is for cooperative shooting practice.
             player.feet = [vec3(-4., 0., -23.), vec3(6., 0., -35.), vec3(10., 0., -11.)][index];
             player.yaw = std::f32::consts::PI;
-        } else if index == 0 {
+        } else if level == Level::Embassy && index == 0 {
             player.feet = vec3(-12., 0., -3.);
             player.yaw = std::f32::consts::FRAC_PI_2;
         }
@@ -1631,6 +1631,35 @@ const EMBASSY_STARTS: [(f32, f32); 16] = [
     (4., -38.),
 ];
 
+/// Respawn sites for maps without a hand-placed table, such as converted
+/// GR1 maps: each map spawn plus a ring around it, standing on the surface.
+fn spawn_ring_sites(map: &Range) -> Vec<Vec3> {
+    let mut sites = vec![];
+    for &[x, z] in &map.5.spawns {
+        let Some(y) = map.surface_height(x, z) else {
+            continue;
+        };
+        sites.push(vec3(x, y, z));
+        for step in 0..8 {
+            let (sin, cos) = (step as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
+            let (rx, rz) = (x + cos * 8., z + sin * 8.);
+            // Skip ring points on a cliff, a roof or off the map.
+            if let Some(ry) = map.surface_height(rx, rz).filter(|ry| (ry - y).abs() <= 1.5) {
+                sites.push(vec3(rx, ry, rz));
+            }
+        }
+    }
+    sites
+}
+
+fn spawn_center(map: &Range) -> Vec2 {
+    let spawns = &map.5.spawns;
+    if spawns.is_empty() {
+        return Vec2::ZERO;
+    }
+    spawns.iter().map(|&p| Vec2::from_array(p)).sum::<Vec2>() / spawns.len() as f32
+}
+
 fn respawn_site(
     map: &Range,
     death: Vec3,
@@ -1639,14 +1668,18 @@ fn respawn_site(
     killer: Option<Vec3>,
     side: Option<Team>,
 ) -> Option<Vec3> {
-    let sites: &[_] = match map.3 {
-        Level::Range => &RANGE_STARTS,
-        Level::Embassy => &EMBASSY_STARTS,
-        Level::Castle => &[],
+    let sites = match map.3 {
+        Level::Range => RANGE_STARTS.map(|(x, z)| vec3(x, 0., z)).to_vec(),
+        Level::Embassy => EMBASSY_STARTS.map(|(x, z)| vec3(x, 0., z)).to_vec(),
+        Level::Castle => spawn_ring_sites(map),
+    };
+    let center = match map.3 {
+        Level::Embassy => vec2(0., -14.),
+        Level::Range => vec2(0., -47.5),
+        Level::Castle => spawn_center(map),
     };
     let mut available: Vec<_> = sites
-        .iter()
-        .map(|&(x, z)| vec3(x, 0., z))
+        .into_iter()
         .filter(|&p| {
             p.distance(previous) > 5.
                 && p.distance(death) > 5.
@@ -1657,8 +1690,8 @@ fn respawn_site(
     // Teams start on opposite halves. Fall back to any free site when the
     // home half is full.
     let home = |p: &Vec3| match side {
-        Some(Team::Red) => p.x < 0.,
-        Some(Team::Blue) => p.x >= 0.,
+        Some(Team::Red) => p.x < center.x,
+        Some(Team::Blue) => p.x >= center.x,
         None => true,
     };
     if available.iter().any(home) {
@@ -1670,11 +1703,6 @@ fn respawn_site(
     if let Some(eye) = killer {
         // Use the playable area centre, not the world origin. Keep the
         // existing clearance filters even if every distant site is occupied.
-        let center = match map.3 {
-            Level::Embassy => vec2(0., -14.),
-            Level::Range => vec2(0., -47.5),
-            Level::Castle => vec2(0., 0.),
-        };
         let origin = eye.xz();
         let mirror = center * 2. - origin;
         let farthest = available
@@ -4004,6 +4032,41 @@ mod tests {
         assert!(team_choice("/team green", Team::Red, [3, 0]).is_err());
         assert_eq!(team_choice("/team auto", Team::Red, [3, 1]), Ok(Team::Blue));
         assert!(team_choice("/team auto", Team::Red, [1, 1]).is_err());
+    }
+    #[test]
+    fn converted_maps_respawn_on_their_spawns_at_surface_height() {
+        let file = maps::MapFile {
+            schema: 2,
+            id: "riverbed".into(),
+            spawns: [(-30., 0.), (-30., 20.), (30., 0.), (30., 20.)]
+                .map(|(x, z)| maps::SpawnData { pos: [x, z], yaw: 0. })
+                .to_vec(),
+            collision_mesh: Some(maps::CollisionMesh {
+                vertices: vec![[-60., 5., -60.], [-60., 5., 60.], [60., 5., -60.], [60., 5., 60.]],
+                indices: vec![[0, 1, 2], [2, 1, 3]],
+                materials: vec![],
+                tri_materials: vec![],
+            }),
+            ..Default::default()
+        };
+        let map = file.to_range(Level::Castle).unwrap();
+        for _ in 0..16 {
+            let red =
+                respawn_site(&map, Vec3::ZERO, Vec3::ZERO, &[], None, Some(Team::Red)).unwrap();
+            let blue =
+                respawn_site(&map, Vec3::ZERO, Vec3::ZERO, &[], None, Some(Team::Blue)).unwrap();
+            assert!(red.x < 0. && blue.x >= 0., "{red} {blue}");
+            assert!((red.y - 5.).abs() < 0.01 && (blue.y - 5.).abs() < 0.01, "{red} {blue}");
+        }
+        // Four spawns still seat more players than spawns, ten metres apart.
+        let mut occupied = vec![];
+        for _ in 0..6 {
+            let feet = respawn_site(&map, Vec3::ZERO, Vec3::ZERO, &occupied, None, None).unwrap();
+            occupied.push(feet);
+        }
+        let killer = Some(vec3(-30., 6.5, 0.));
+        let far = respawn_site(&map, Vec3::ZERO, Vec3::ZERO, &[], killer, None).unwrap();
+        assert!(far.x > 0., "respawns away from the killer: {far}");
     }
     #[test]
     fn teams_respawn_on_their_own_half() {
