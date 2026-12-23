@@ -14,7 +14,7 @@ use std::collections::HashMap;
 
 pub const FLASH_DURATION: f32 = 0.045;
 pub const FIRST_PERSON_OFFSET: Vec3 = Vec3::new(MUZZLE.x, MUZZLE.y, MUZZLE.z - 0.04);
-pub const THIRD_PERSON_RIFLE: Vec3 = Vec3::new(0.123, 0.52, 0.02);
+pub const THIRD_PERSON_RIFLE: Vec3 = crate::injury::RIFLE;
 pub const THIRD_PERSON_OFFSET: Vec3 = Vec3::new(
     THIRD_PERSON_RIFLE.x + MUZZLE.x,
     THIRD_PERSON_RIFLE.y + MUZZLE.y,

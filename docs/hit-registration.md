@@ -147,7 +147,13 @@ The traces are a debug tool. A player is not told when the server disagrees with
 
 `net::tests::an_admin_receives_a_trace_for_each_landed_shot` checks that every trace an admin receives matches one of that admin's landed shots.
 
+## Damage volumes match the drawn soldier
+
+A soldier's model and their damage volumes are built from one posed figure, `injury::Figure` (#164). The figure covers stance, lean, the walking and crawling stride, a reload and climbing a ladder. When an elbow reaches forward in a crawl, a support hand drops to the magazine or the arms reach for a rung, the volumes move with the drawn limb. The server builds each soldier's figure from the same pose it sends to clients (`Pose`, including the seconds left on a reload), so a rewound bullet meets the limbs the shooter saw.
+
+`kit::tests::every_drawn_limb_lies_on_its_damage_volume` checks that every drawn arm and leg lies on its volume in these poses. The `injury::tests` crawl, reload and ladder tests fire at the moved limbs.
+
 ## Not covered
 
-- The damage volumes follow the rig, not the animated model; see #164.
+- The short flinch of a wounded limb is drawn only, and the damage volumes ignore it.
 - Grenades and 40 mm rounds are physics projectiles and are not rewound.
