@@ -131,11 +131,7 @@ pub fn low_threshold(capacity: u8) -> u8 {
 }
 
 impl AmmoPresentation {
-    pub fn from_state(
-        readout: AmmoReadout,
-        reload_progress: f32,
-        reload_key: &str,
-    ) -> Self {
+    pub fn from_state(readout: AmmoReadout, reload_progress: f32, reload_key: &str) -> Self {
         let tone = if readout.reloading {
             AmmoTone::Reloading
         } else if readout.capacity == 0 || readout.in_magazine == 0 {
@@ -600,7 +596,7 @@ mod tests {
                 .query_filtered::<(&Text, &TextFont), With<AmmoCount>>()
                 .single(world)
                 .unwrap();
-            let count_text = count.0 .0.clone();
+            let count_text = count.0.0.clone();
             let count_size = count.1.font_size;
             let status = world
                 .query_filtered::<&Text, With<AmmoStatus>>()
