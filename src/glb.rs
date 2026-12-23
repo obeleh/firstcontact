@@ -52,7 +52,10 @@ fn push_view(
     idx
 }
 
-pub fn encode_glb(materials: &[GlbMaterial], primitives: &[GlbPrimitive]) -> Result<Vec<u8>, String> {
+pub fn encode_glb(
+    materials: &[GlbMaterial],
+    primitives: &[GlbPrimitive],
+) -> Result<Vec<u8>, String> {
     if primitives.is_empty() {
         return Err("cannot encode empty .glb (no primitives)".to_owned());
     }
