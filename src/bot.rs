@@ -1285,10 +1285,15 @@ mod tests {
                 };
                 me.walk(&map, Vec2::ZERO, false, DT);
                 let start = me.feet;
-                let (_, feet) = drive(&map, &mut bot, &mut me, None, 64 * 10);
+                // A roaming bot can turn back toward spawn before the last tick.
+                let mut farthest = 0.0_f32;
+                for _ in 0..64 * 10 {
+                    let (_, feet) = drive(&map, &mut bot, &mut me, None, 1);
+                    farthest = farthest.max((feet - start).with_y(0.).length());
+                }
                 assert!(
-                    feet.with_y(0.).distance(start.with_y(0.)) > 8.,
-                    "{level:?}: the bot hardly moved from {start} to {feet}"
+                    farthest > 8.,
+                    "{level:?}: bot stayed within {farthest} m of {start}"
                 );
             }
         }
