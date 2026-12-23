@@ -539,7 +539,7 @@ fn chat_label(mut commands: Commands) {
             position_type: PositionType::Absolute,
             display: Display::None,
             top: px(14),
-            left: px(hud_style::MARGIN),
+            right: px(hud_style::MARGIN),
             max_width: percent(42.),
             padding: UiRect::axes(px(10), px(6)),
             ..default()

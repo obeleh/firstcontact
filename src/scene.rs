@@ -176,7 +176,7 @@ pub fn setup(
         Node {
             position_type: PositionType::Absolute,
             top: px(14),
-            right: px(hud_style::MARGIN),
+            left: px(hud_style::MARGIN),
             padding: UiRect::axes(px(10), px(5)),
             ..default()
         },
