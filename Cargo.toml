@@ -1,11 +1,11 @@
 [package]
 name = "first-contact"
-version = "0.74.4"
+version = "0.74.5"
 edition = "2024"
 
 [workspace]
-members = ["crates/fc-sim"]
-default-members = [".", "crates/fc-sim"]
+members = ["crates/fc-sim", "crates/fc-server"]
+default-members = [".", "crates/fc-sim", "crates/fc-server"]
 
 [[bin]]
 name = "first-contact"
@@ -18,10 +18,11 @@ test = false
 
 [features]
 default = ["client"]
-client = ["fc-sim/client", "dep:arboard", "dep:image", "dep:ab_glyph", "dep:base64", "bevy/default", "bevy/jpeg", "avian3d/default"]
+client = ["fc-sim/client", "fc-server/client", "dep:arboard", "dep:image", "dep:ab_glyph", "dep:base64", "bevy/default", "bevy/jpeg", "avian3d/default"]
 
 [dependencies]
 fc-sim = { path = "crates/fc-sim" }
+fc-server = { path = "crates/fc-server" }
 arboard = { version = "3.6", default-features = false, optional = true }
 bevy = { version = "=0.18.0", default-features = false, features = ["std", "serialize"] }
 avian3d = { version = "=0.5.0", default-features = false, features = ["3d","parry-f32"] }
@@ -37,3 +38,4 @@ base64 = { version = "0.22", optional = true }
 
 [dev-dependencies]
 fc-sim = { path = "crates/fc-sim", features = ["test-support"] }
+fc-server = { path = "crates/fc-server", features = ["test-support"] }

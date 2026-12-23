@@ -60,10 +60,10 @@ python3 scripts/fc_version.py install
 
 ## Verifying
 
-Run all three checks before every push:
+Run all three checks before every push. The first runs the game's tests and those of the `fc-sim` and `fc-server` crates with the client features on:
 
 ```sh
-CARGO_TARGET_DIR=$PWD/tmp/target cargo test --bin first-contact
+CARGO_TARGET_DIR=$PWD/tmp/target cargo test
 cargo test --no-default-features
 cargo build --release --no-default-features
 ```

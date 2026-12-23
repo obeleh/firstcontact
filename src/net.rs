@@ -1936,7 +1936,7 @@ pub fn serve(listener: TcpListener, level: Level, skills: &[u8], mode: GameMode)
         crate::map_art::preload(std::path::Path::new("assets")),
     )
 }
-pub(crate) fn serve_with_art(
+pub fn serve_with_art(
     listener: TcpListener,
     mut level: Level,
     skills: &[u8],
