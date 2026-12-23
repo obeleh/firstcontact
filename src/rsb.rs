@@ -97,7 +97,13 @@ fn read_u32(bytes: &[u8], off: usize) -> Result<u32, String> {
 fn expand_bits(val: u32, bits: u32) -> u8 {
     match bits {
         0 => 255,
-        1 => if val != 0 { 255 } else { 0 },
+        1 => {
+            if val != 0 {
+                255
+            } else {
+                0
+            }
+        }
         4 => ((val & 0xF) * 17) as u8,
         5 => (((val & 0x1F) * 255 + 15) / 31) as u8,
         6 => (((val & 0x3F) * 255 + 31) / 63) as u8,
