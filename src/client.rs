@@ -79,6 +79,9 @@ mod match_hud;
 mod match_lobby;
 #[path = "meadow.rs"]
 mod meadow;
+#[cfg(target_os = "macos")]
+#[path = "raw_mouse.rs"]
+mod raw_mouse;
 #[path = "scene.rs"]
 mod scene;
 #[path = "scoreboard.rs"]
@@ -1220,6 +1223,18 @@ fn chat_display(
     }
 }
 
+/// Mouse-look movement this frame. On macOS with raw input on, a mouse's
+/// own counts replace the accelerated system motion (#126).
+fn look_motion(system: Vec2, raw: bool) -> Vec2 {
+    #[cfg(target_os = "macos")]
+    return raw_mouse::pick(system, raw_mouse::take(raw));
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = raw;
+        system
+    }
+}
+
 /// The panels that release the cursor while open.
 type Overlays<'w> = (
     Res<'w, match_lobby::MatchLobby>,
@@ -1252,6 +1267,7 @@ fn input(
     overlays: Overlays,
 ) {
     use KeyCode::*;
+    let look = look_motion(motion.delta, prefs.raw_mouse);
     if c.feedback {
         c.aim.block();
         keyboard.clear();
@@ -1518,9 +1534,8 @@ fn input(
         } else {
             0.002
         };
-    p.yaw -= motion.delta.x * scale;
-    p.pitch =
-        (p.pitch - motion.delta.y * scale * if prefs.invert { -1. } else { 1. }).clamp(-1.47, 1.47);
+    p.yaw -= look.x * scale;
+    p.pitch = (p.pitch - look.y * scale * if prefs.invert { -1. } else { 1. }).clamp(-1.47, 1.47);
     let down = |k| prefs.pressed(&keys, k) as u8 as f32;
     c.movement = vec2(down(KeyD) - down(KeyA), down(KeyS) - down(KeyW));
     // Alt + a digit is the offline range's rifle and role picker; a plain
