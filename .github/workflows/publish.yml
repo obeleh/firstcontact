@@ -26,14 +26,31 @@ permissions:
   contents: read
 
 jobs:
-  mac:
-    concurrency: ${{ inputs.mac_test && 'mac-test' || 'mac' }}-${{ github.ref }}
-    if: >-
-      github.ref == 'refs/heads/main' && !inputs.windows_only &&
-      (!inputs.mac_test || (github.event_name == 'workflow_dispatch' &&
-      github.repository == 'obeleh/firstcontact' && (github.actor == 'obeleh' || github.actor == 'SjuulArtreides')))
-    runs-on: ${{ inputs.mac_test && 'fc-native-mac' || 'macos-15' }}
+  mac-route:
+    if: github.ref == 'refs/heads/main' && !inputs.windows_only
+    runs-on: ubuntu-24.04
+    outputs:
+      builder: ${{ steps.pick.outputs.builder }}
     steps:
+      - id: pick
+        env:
+          READY: ${{ vars.FC_MAC_READY_UNTIL }}
+          FORCE: ${{ inputs.mac_test }}
+        run: |
+          builder=macos-15
+          if [[ "$GITHUB_REPOSITORY" == obeleh/firstcontact && "$GITHUB_ACTOR" =~ ^(obeleh|SjuulArtreides)$ ]]; then
+            now=$(date +%s)
+            if [[ "$FORCE" == true ]] || { [[ "$READY" =~ ^[1-9][0-9]{9}$ ]] && (( READY > now && READY <= now + 180 )); }; then
+              builder=fc-native-mac
+            fi
+          fi
+          echo "builder=$builder" >> "$GITHUB_OUTPUT"
+
+  mac:
+    needs: mac-route
+    concurrency: ${{ needs.mac-route.outputs.builder }}-${{ github.ref }}
+    runs-on: ${{ needs.mac-route.outputs.builder }}
+    steps: &mac_steps
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
@@ -64,9 +81,20 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: macos-both
+          overwrite: true
           path: dist/
           compression-level: 0
           if-no-files-found: error
+
+  mac-hosted:
+    needs: [mac-route, mac]
+    if: >-
+      !cancelled() && !inputs.mac_test && !inputs.windows_only &&
+      github.ref == 'refs/heads/main' &&
+      (needs.mac-route.result == 'failure' ||
+      (needs.mac-route.outputs.builder == 'fc-native-mac' && needs.mac.result == 'failure'))
+    runs-on: macos-15
+    steps: *mac_steps
 
   select:
     if: github.ref == 'refs/heads/main' && !inputs.mac_test && (github.event_name == 'push' || inputs.cross_windows)
@@ -162,8 +190,10 @@ jobs:
       artifact: windows-x64
 
   publish-mac:
-    needs: mac
-    if: ${{ !inputs.mac_test }}
+    needs: [mac, mac-hosted]
+    if: >-
+      !cancelled() && !inputs.mac_test &&
+      (needs.mac.result == 'success' || needs.mac-hosted.result == 'success')
     permissions:
       contents: write
     uses: ./.github/workflows/desktop-assets.yml

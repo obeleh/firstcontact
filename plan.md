@@ -259,3 +259,5 @@ GitHub Actions run 51290758714 on fc-linux-cross-02 passed at eb76e79 in 4m18s. 
 #119 — Prioritize idle VPS builders by role for trusted main commits. Keep ARM, Docker and release credentials hosted. Publish validated Windows and Mac archives independently under a per-SHA lock. Actionlint, ShellCheck and simulated create/append paths using the verified Windows ZIP passed. Runner discovery needs a repository runner read credential.
 
 #119 — Manual mac_test dispatch uses the fc-native-mac label and omits publication and Windows jobs. The local Swift launcher compiled and passed codesign verification with the Command Line Tools. Actionlint passed. Verify both architectures via the workflow artifact.
+
+#119 — Automatic Mac selection uses an expiring idle signal and a hosted fallback. The first laptop run needed SDKROOT for the C compiler. Confirmed C headers, Swift compilation, signing and runner registration before enabling routing. Check Mac job assignment and release files separately.

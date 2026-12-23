@@ -23,3 +23,9 @@ Use `bash scripts/runner/start.sh server` with the registration token on stdin f
 The launcher allows one pod at a time to protect the game host and cache. Use the default cross role first when both jobs are due. The other job can run on GitHub. Registering a runner does not grant discovery permissions. Without FC_RUNNER_READ_TOKEN the selectors default to GitHub unless the corresponding manual self_hosted flag is set.
 
 Windows and Mac publication jobs validate and append only their own archives to the same per-commit prerelease. A Windows-only dispatch still stops at the Actions artifact.
+
+## Native Mac
+
+The native Mac runner accepts trusted main pushes and manual mac jobs. Its local supervisor updates the FC_MAC_READY_UNTIL repository variable with a short Unix timestamp lease while idle. The routing job checks the actor and expiry. A stale or missing lease selects GitHub-hosted macOS. A failed native push build retries on macos-15. An already assigned job can still queue if the Mac sleeps before pickup. The manual mac_test option deliberately exercises the native machine without publication or fallback.
+
+On the configured laptop the supervisor is ~/.local/state/firstcontact-mac/listen.sh. Start with bash from a trusted terminal when needed. It has no login item. The runner uses a restricted filesystem profile with a separate HOME and local Rust cache. It shares the user account, so only allow trusted workflows and never run pull requests.
