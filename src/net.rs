@@ -218,6 +218,10 @@ impl Input {
     fn releases(&self, p: &Player, slot: WeaponSlot) -> bool {
         !self.fire && p.slot == slot && p.charge > 0.
     }
+    /// Whether this tick sets down the motion sensor held in hand (#209).
+    pub fn deploys(&self, p: &Player) -> bool {
+        self.fire && p.slot == WeaponSlot::Sensor
+    }
     /// Whether this tick fires the 40mm launcher held in hand.
     pub fn launches(&self, p: &Player) -> bool {
         self.fire && p.slot == WeaponSlot::Launcher && p.ready()
@@ -315,6 +319,37 @@ mod packed {
             Ok(f32::from(u8::deserialize(d)?) / 50.)
         }
     }
+    /// A position in decimetres, one little-endian `i16` per axis in six
+    /// fixed bytes, so it costs the same anywhere within 3.2 km (#209).
+    pub mod decimetres {
+        use super::*;
+        fn pack(v: Vec3) -> [u8; 6] {
+            let axis = |a: f32| ((a * 10.).round().clamp(-32767., 32767.) as i16).to_le_bytes();
+            let [x, y, z] = [axis(v.x), axis(v.y), axis(v.z)];
+            [x[0], x[1], y[0], y[1], z[0], z[1]]
+        }
+        fn unpack(b: [u8; 6]) -> Vec3 {
+            let axis = |i: usize| f32::from(i16::from_le_bytes([b[i], b[i + 1]])) / 10.;
+            Vec3::new(axis(0), axis(2), axis(4))
+        }
+        pub fn serialize<S: Serializer>(v: &Vec3, s: S) -> Result<S::Ok, S::Error> {
+            serde::Serialize::serialize(&pack(*v), s)
+        }
+        pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec3, D::Error> {
+            Ok(unpack(<[u8; 6]>::deserialize(d)?))
+        }
+        pub mod list {
+            use super::*;
+            pub fn serialize<S: Serializer>(v: &[Vec3], s: S) -> Result<S::Ok, S::Error> {
+                let packed: Vec<[u8; 6]> = v.iter().map(|&p| pack(p)).collect();
+                serde::Serialize::serialize(&packed, s)
+            }
+            pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Vec3>, D::Error> {
+                let packed = Vec::<[u8; 6]>::deserialize(d)?;
+                Ok(packed.into_iter().map(unpack).collect())
+            }
+        }
+    }
     /// A velocity in centimetres per second, one `i16` per axis.
     pub mod speed {
         use super::*;
@@ -345,6 +380,101 @@ struct Snapshot {
     blasts: Vec<(u64, Vec3)>,
     /// Smoke clouds still hanging in the air.
     smokes: Vec<Smoke>,
+    /// Motion sensors scanning, every side's, so they can be found (#209).
+    #[serde(with = "packed::decimetres::list")]
+    sensors: Vec<Vec3>,
+    /// Enemies this player's side's sensors pick up, and only those.
+    contacts: Vec<Contact>,
+}
+
+/// Deployed sensors sent in a snapshot, nearest the player first.
+const SENT_SENSORS: usize = 4;
+/// Sensor contacts sent in a snapshot, clearest and nearest first.
+const SENT_CONTACTS: usize = 6;
+
+/// An enemy a motion sensor picked up (#209). A faint contact carries only
+/// the square the soldier is in.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct Contact {
+    #[serde(with = "packed::decimetres")]
+    pub pos: Vec3,
+    pub reading: Reading,
+}
+
+/// A motion sensor set down on the server.
+#[derive(Clone, Copy, Debug)]
+struct Deployed {
+    owner: u64,
+    team: Option<Team>,
+    pos: Vec3,
+    age: f32,
+}
+
+impl Deployed {
+    /// Whether `id` on `team` sees what this sensor picks up.
+    fn serves(&self, id: u64, team: Option<Team>) -> bool {
+        id == self.owner || (self.team.is_some() && team == self.team)
+    }
+
+    /// Whether this sensor reports soldier `id` on `team`.
+    fn watches(&self, id: u64, team: Option<Team>) -> bool {
+        id != self.owner && (self.team.is_none() || team != self.team)
+    }
+
+    /// Whether a landed bullet or a fresh frag blast destroyed this sensor.
+    fn struck(&self, shots: &[Shot], blasts: &[Vec3]) -> bool {
+        let centre = self.pos;
+        shots.iter().any(|shot| {
+            let end = shot.hit.map_or(shot.end, |h| h.point);
+            let path = end - shot.muzzle;
+            let along = (centre - shot.muzzle)
+                .dot(path)
+                .clamp(0., path.length_squared());
+            let nearest = shot.muzzle + path * (along / path.length_squared().max(1e-6));
+            nearest.distance(centre) < SENSOR_SIZE
+        }) || blasts.iter().any(|b| b.distance(centre) < SENSOR_BLAST)
+    }
+}
+
+/// What `id` on `team` is shown by their side's sensors: each enemy at
+/// most once, at the clearest reading. Still and shuffle-walking enemies,
+/// and every enemy no sensor of this side picks up, are left out entirely.
+fn sensor_contacts<'a>(
+    sensors: &[Deployed],
+    id: u64,
+    team: Option<Team>,
+    soldiers: impl Iterator<Item = (u64, Option<Team>, &'a Player)>,
+) -> Vec<Contact> {
+    let ours: Vec<_> = sensors.iter().filter(|s| s.serves(id, team)).collect();
+    if ours.is_empty() {
+        return vec![];
+    }
+    let mut contacts: Vec<(Reading, f32, Vec3)> = soldiers
+        .filter_map(|(other, side, p)| {
+            let reading = ours
+                .iter()
+                .filter(|s| s.watches(other, side))
+                .filter_map(|s| sense(s.pos, p))
+                .max()?;
+            let nearest = ours
+                .iter()
+                .map(|s| s.pos.distance(p.feet))
+                .fold(f32::MAX, f32::min);
+            Some((reading, nearest, p.feet))
+        })
+        .collect();
+    contacts.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.total_cmp(&b.1)));
+    contacts
+        .into_iter()
+        .take(SENT_CONTACTS)
+        .map(|(reading, _, feet)| Contact {
+            pos: match reading {
+                Reading::Faint => faint_position(feet),
+                Reading::Clear => feet,
+            },
+            reading,
+        })
+        .collect()
 }
 #[path = "chat.rs"]
 pub mod chat;
@@ -1519,6 +1649,8 @@ struct Peer {
     frag: Option<Frag>,
     /// A 40mm round fired from the hand this tick, waiting to land.
     launch: Option<GrenadeBlast>,
+    /// Where a motion sensor was set down this tick (#209).
+    deploy: Option<Vec3>,
     killer: Option<(u64, Vec3)>,
     idle_ticks: u16,
     team: Option<Team>,
@@ -1770,6 +1902,9 @@ impl Peer {
         }
         if self.held.launches(&self.player) {
             self.launch = self.player.fire_grenade(map);
+        }
+        if self.held.deploys(&self.player) {
+            self.deploy = self.player.deploy_sensor(map);
         }
         self.held.throw = false;
         self.held.switch = None;
@@ -2438,6 +2573,7 @@ pub fn serve_with_art(
     let mut blasts: Vec<(u64, u64, Vec3)> = vec![];
     let mut blast_id = 0u64;
     let mut smokes: Vec<Smoke> = vec![];
+    let mut sensors: Vec<Deployed> = vec![];
     println!("{level:?} server listening on {}", listener.local_addr()?);
     loop {
         if let Some(started) = tick_started {
@@ -3099,6 +3235,7 @@ pub fn serve_with_art(
                                         });
                                 }
                                 start_match(&mut peers, &mut bots, &mut scores, &map, tick);
+                                sensors.clear();
                                 rescore = true;
                                 announced = None;
                                 if target == GameMode::Deathmatch {
@@ -3132,6 +3269,7 @@ pub fn serve_with_art(
                     Some(g) => g.force(&text, tick).map(|(phase, done)| {
                         if phase == Phase::Live {
                             start_match(&mut peers, &mut bots, &mut scores, &map, tick);
+                            sensors.clear();
                             rescore = true;
                         }
                         follow_up = Some(g.announcement());
@@ -3399,6 +3537,17 @@ pub fn serve_with_art(
         }
         blasts.retain(|&(_, at, _)| tick - at < 32);
         smokes.retain_mut(|cloud| !cloud.step(DT));
+        for p in &mut peers {
+            if let Some(pos) = p.deploy.take() {
+                println!("sensor {} deployed at {pos}", p.id);
+                sensors.push(Deployed {
+                    owner: p.id,
+                    team: p.team,
+                    pos,
+                    age: 0.,
+                });
+            }
+        }
         frags.retain_mut(|(owner, frag)| {
             if !frag.step(&map, DT) {
                 return true;
@@ -3452,6 +3601,20 @@ pub fn serve_with_art(
             }
             println!("frag {owner} exploded at {blast}");
             false
+        });
+        let landed: Vec<Shot> = events.iter().filter(|e| e.landed).map(|e| e.shot).collect();
+        let fresh: Vec<Vec3> = blasts
+            .iter()
+            .filter(|&&(_, at, _)| at == tick)
+            .map(|&(_, _, pos)| pos)
+            .collect();
+        sensors.retain_mut(|sensor| {
+            sensor.age += DT;
+            let struck = sensor.struck(&landed, &fresh);
+            if struck {
+                println!("sensor {} destroyed at {}", sensor.owner, sensor.pos);
+            }
+            sensor.age < SENSOR_SECONDS && !struck
         });
         let grenades: Vec<_> = frags.iter().map(|(_, f)| f.pos).collect();
         let recent: Vec<_> = blasts.iter().map(|&(id, _, pos)| (id, pos)).collect();
@@ -3555,6 +3718,7 @@ pub fn serve_with_art(
                         p.ready = false;
                     }
                     start_match(&mut peers, &mut bots, &mut scores, &map, tick);
+                    sensors.clear();
                     rescore = true;
                 }
             }
@@ -3566,7 +3730,28 @@ pub fn serve_with_art(
             }
         }
         let poses = poses(&peers, &bots);
+        let soldiers: Vec<_> = peers
+            .iter()
+            .map(|p| (p.id, p.team, &p.player))
+            .chain(bots.iter().map(|b| (b.id, b.team, &b.player)))
+            .collect();
+        let shown: Vec<_> = peers
+            .iter()
+            .map(|p| {
+                let contacts = sensor_contacts(&sensors, p.id, p.team, soldiers.iter().copied());
+                let mut near: Vec<Vec3> = sensors.iter().map(|s| s.pos).collect();
+                near.sort_by(|a, b| {
+                    a.distance(p.player.feet)
+                        .total_cmp(&b.distance(p.player.feet))
+                });
+                near.truncate(SENT_SENSORS);
+                (near, contacts)
+            })
+            .collect();
+        drop(soldiers);
+        let mut shown = shown.into_iter();
         peers.retain_mut(|p| {
+            let (sensors, contacts) = shown.next().unwrap_or_default();
             let state = Snapshot {
                 key: p.route.key,
                 targets: map.2,
@@ -3579,6 +3764,8 @@ pub fn serve_with_art(
                 grenades: grenades.clone(),
                 blasts: recent.clone(),
                 smokes: smokes.clone(),
+                sensors,
+                contacts,
             };
             let result = p.route.send(udp.as_ref(), &mut p.wire, state);
             if let Some(t) = &mut trace {
@@ -3700,6 +3887,7 @@ pub fn serve_with_art(
                 shown: None,
                 frag: None,
                 launch: None,
+                deploy: None,
                 team,
                 allow_respawn: true,
                 ready: false,
@@ -3785,6 +3973,10 @@ mod prediction {
         pub blasts: Vec<Vec3>,
         /// Smoke clouds from the latest snapshot.
         pub smokes: Vec<Smoke>,
+        /// Motion sensors near the player from the latest snapshot (#209).
+        pub sensors: Vec<Vec3>,
+        /// Enemies this player's side's sensors pick up.
+        pub contacts: Vec<Contact>,
         last_blast: u64,
         /// Smoothed time for an input to come back acknowledged, in ms.
         /// Recent input-ack round trips, in milliseconds.
@@ -3865,6 +4057,8 @@ mod prediction {
                 grenades: vec![],
                 blasts: vec![],
                 smokes: vec![],
+                sensors: vec![],
+                contacts: vec![],
                 last_blast: 0,
                 rtt: Last3::default(),
                 ping_sent: None,
@@ -4128,6 +4322,8 @@ mod prediction {
                 self.others = state.others;
                 self.grenades = state.grenades;
                 self.smokes = state.smokes;
+                self.sensors = state.sensors;
+                self.contacts = state.contacts;
                 let ack_ms = self
                     .pending
                     .iter()
@@ -4770,6 +4966,227 @@ mod tests {
     }
 
     #[test]
+    fn sensors_show_moving_enemies_to_their_side_only() {
+        let sensor = Deployed {
+            owner: 1,
+            team: Some(Team::Gold),
+            pos: vec3(0., 0.1, 0.),
+            age: 0.,
+        };
+        let moving = |x: f32, speed: f32, shuffle: bool| Player {
+            feet: vec3(x, 0., 3.),
+            speed: vec3(speed, 0., 0.),
+            shuffle,
+            ..default()
+        };
+        let sprinter = moving(9.3, 6., false);
+        let walker = moving(-5.3, 3.8, false);
+        let shuffler = moving(4., 1.5, true);
+        let still = moving(2., 0., false);
+        let friend = moving(1., 6., false);
+        let far = moving(40., 6., false);
+        let soldiers = [
+            (1, Some(Team::Gold), &friend),
+            (2, Some(Team::Gold), &friend),
+            (3, Some(Team::Blue), &walker),
+            (4, Some(Team::Blue), &sprinter),
+            (5, Some(Team::Blue), &shuffler),
+            (6, Some(Team::Blue), &still),
+            (7, Some(Team::Blue), &far),
+        ];
+        let shown = |id, team| sensor_contacts(&[sensor], id, team, soldiers.iter().copied());
+        let gold = shown(2, Some(Team::Gold));
+        assert_eq!(
+            gold,
+            vec![
+                Contact {
+                    pos: sprinter.feet,
+                    reading: Reading::Clear
+                },
+                Contact {
+                    pos: vec3(-6., 0., 2.),
+                    reading: Reading::Faint
+                },
+            ],
+            "a teammate sees the sprinter exactly and the walker's square only"
+        );
+        assert_eq!(shown(1, Some(Team::Gold)), gold, "the owner sees the same");
+        assert!(
+            shown(3, Some(Team::Blue)).is_empty(),
+            "the enemy sees nothing"
+        );
+        // Without teams a sensor serves its owner alone and reports everyone else.
+        let lone = Deployed {
+            team: None,
+            ..sensor
+        };
+        let free = |id| sensor_contacts(&[lone], id, None, soldiers.iter().copied());
+        // The other "friend" now counts too: 2 sprinting, 3 walking, 4 sprinting.
+        assert_eq!(free(1).len(), 3, "{:?}", free(1));
+        assert!(free(2).is_empty());
+        // A crowd is capped to fit the snapshot, sprinters first.
+        let crowd: Vec<_> = (10..30).map(|id| (id, Some(Team::Blue), &walker)).collect();
+        let mut many = crowd.clone();
+        many.push((4, Some(Team::Blue), &sprinter));
+        let capped = sensor_contacts(&[sensor], 2, Some(Team::Gold), many.into_iter());
+        assert_eq!(capped.len(), SENT_CONTACTS);
+        assert_eq!(capped[0].reading, Reading::Clear);
+    }
+
+    #[test]
+    fn a_bullet_or_blast_close_to_a_sensor_destroys_it() {
+        let sensor = Deployed {
+            owner: 1,
+            team: None,
+            pos: vec3(0., 0.1, -20.),
+            age: 0.,
+        };
+        let shot = |end: Vec3| Shot {
+            tracer: false,
+            strike: None,
+            eye: vec3(0., 1.6, 0.),
+            aim: end,
+            end,
+            muzzle: vec3(0., 1.5, 0.),
+            hit: None,
+            entry: None,
+        };
+        // A round into the ground just past it passes through it.
+        assert!(sensor.struck(&[shot(vec3(0., 0., -21.))], &[]));
+        // One a hand's width to the side, or stopping short, misses.
+        assert!(!sensor.struck(&[shot(vec3(0.4, 0., -21.))], &[]));
+        assert!(!sensor.struck(&[shot(vec3(0., 0.5, -14.))], &[]));
+        assert!(sensor.struck(&[], &[vec3(3., 0., -20.)]));
+        assert!(!sensor.struck(&[], &[vec3(6., 0., -20.)]));
+    }
+
+    #[cfg(feature = "client")]
+    #[test]
+    fn a_motion_sensor_reports_an_enemy_sprinting_past_but_not_a_shuffle() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            let _ = serve(listener, Level::Range, &[], GameMode::Deathmatch);
+        });
+        let mut owner = Client::with_latency(&addr, 0).unwrap();
+        let mut enemy = Client::with_latency(&addr, 0).unwrap();
+        let (mut map, mut player) = owner.world();
+        let (mut other_map, mut other) = enemy.world();
+        let mut readings = vec![];
+        // The enemy closes in first; the owner sets the sensor down once
+        // they are near, then the enemy stands, shuffles, walks and sprints.
+        let mut deployed: Option<u32> = None;
+        for tick in 0..1400u32 {
+            let near = other.feet.distance(player.feet) < 12.;
+            let fire = near && deployed.is_none() && tick > 32;
+            if fire {
+                deployed = Some(tick);
+            }
+            let cmd = Input {
+                switch: (tick == 16).then_some(WeaponSlot::Sensor),
+                fire,
+                yaw: player.yaw,
+                ..default()
+            };
+            owner.update(cmd, &mut player, &mut map).unwrap();
+            let since = deployed.map_or(0, |at| tick - at);
+            let phase = match (deployed, since) {
+                (None, _) => 4,
+                (_, 0..80) => 0,
+                (_, 80..180) => 1,
+                (_, 180..260) => 2,
+                (_, 260..340) => 3,
+                _ => break,
+            };
+            let target = owner.sensors.first().copied().unwrap_or(player.feet);
+            // Round the range's platforms by a point to the side when the
+            // straight line is blocked.
+            let clear = |from: Vec3, to: Vec3| {
+                let d = (to - from).with_y(0.);
+                d.length() < 0.1
+                    || [0.15, 0.5, 1., 1.6].iter().all(|&h| {
+                        let side = Vec3::Y * h;
+                        other_map
+                            .ray(from + side, d.normalize(), d.length())
+                            .is_none()
+                    })
+            };
+            let target = if clear(other.feet, target) {
+                target
+            } else {
+                [-10., 10., -20., 20.]
+                    .map(|dx| other.feet + Vec3::X * dx)
+                    .into_iter()
+                    .find(|&side| clear(other.feet, side) && clear(side, target))
+                    .unwrap_or(target)
+            };
+            let to = (target - other.feet).with_y(0.);
+            let yaw = if to.length() > 0.5 {
+                (-to.x).atan2(-to.z)
+            } else {
+                other.yaw
+            };
+            let step = Input {
+                movement: if phase == 0 {
+                    Vec2::ZERO
+                } else {
+                    vec2(0., -1.)
+                },
+                shuffle: phase == 1,
+                jog: matches!(phase, 3 | 4),
+                yaw,
+                ..default()
+            };
+            enemy.update(step, &mut other, &mut other_map).unwrap();
+            assert!(
+                enemy.contacts.is_empty(),
+                "an enemy never sees the owner's contacts"
+            );
+            // Allow the round trip for the sensor to appear.
+            if since > 8 {
+                assert_eq!(owner.sensors.len(), 1, "tick {tick}");
+                assert_eq!(enemy.sensors, owner.sensors, "the enemy can find it");
+                assert!(
+                    other.feet.distance(owner.sensors[0]) < SENSOR_RADIUS,
+                    "the enemy stays in range: {}",
+                    other.feet.distance(owner.sensors[0])
+                );
+                // Skip the first ticks of each phase while the pace changes,
+                // the approach sprint slowing to a stop among them.
+                let settled = !matches!(since, 0..30 | 80..100 | 180..200 | 260..280);
+                let reading = owner.contacts.first().map(|c| c.reading);
+                if settled {
+                    readings.push((phase, reading));
+                }
+                if let Some(contact) = owner.contacts.first() {
+                    assert_eq!(owner.contacts.len(), 1);
+                    let off = contact.pos.xz().distance(other.feet.xz());
+                    match contact.reading {
+                        Reading::Clear => assert!(off < 0.5, "{off}"),
+                        Reading::Faint => assert!(
+                            contact.pos.x.rem_euclid(FAINT_CELL) == FAINT_CELL / 2.,
+                            "{contact:?}"
+                        ),
+                    }
+                }
+            }
+            std::thread::sleep(Duration::from_secs_f32(DT));
+        }
+        assert!(deployed.is_some(), "the enemy never came near");
+        assert_eq!(player.sensors, 0);
+        let seen = |phase| {
+            readings
+                .iter()
+                .filter(|(p, r)| *p == phase && r.is_some())
+                .map(|(_, r)| r.unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert!(seen(0).is_empty() && seen(1).is_empty(), "{readings:?}");
+        assert!(seen(2).contains(&Reading::Faint), "{readings:?}");
+        assert!(seen(3).contains(&Reading::Clear), "{readings:?}");
+    }
+
+    #[test]
     fn capture_smoke_zone_counts_prone_players_pauses_when_contested_and_awards_round_after_hold() {
         // Living prone player inside 4.5 m smoke zone counts; dead or outside does not.
         assert!(in_capture_zone(vec3(2.0, 0., -2.0), true));
@@ -5321,6 +5738,14 @@ mod tests {
             grenades: vec![Vec3::ONE; 3],
             blasts: vec![(u32::MAX as u64, Vec3::ONE); 3],
             smokes: vec![Smoke::new(Vec3::ONE); 2],
+            sensors: vec![vec3(-3000., 300., 3000.); SENT_SENSORS],
+            contacts: vec![
+                Contact {
+                    pos: vec3(-3000., 300., 3000.),
+                    reading: Reading::Clear,
+                };
+                SENT_CONTACTS
+            ],
         };
         let bytes = transport::encode(&transport::Reply::Frame(Box::new(state))).unwrap();
         assert!(bytes.len() <= transport::MTU, "{} bytes", bytes.len());
@@ -5453,6 +5878,7 @@ mod tests {
             shown: None,
             frag: None,
             launch: None,
+            deploy: None,
             killer: None,
             idle_ticks: 0,
             down_since: None,
@@ -5876,8 +6302,8 @@ mod tests {
         let encoded =
             transport::encode(&transport::Reply::Welcome(Level::Embassy, 3, revision)).unwrap();
         assert!(
-            encoded.starts_with(b"FC29"),
-            "expected FC29 tag, got {:?}",
+            encoded.starts_with(b"FC30"),
+            "expected FC30 tag, got {:?}",
             &encoded[..4.min(encoded.len())]
         );
         match transport::decode::<transport::Reply>(&encoded).unwrap() {
@@ -5896,6 +6322,7 @@ mod tests {
         // accepted — it would bypass the revision handshake entirely.
         for tag in [
             b"FC10", b"FC21", b"FC22", b"FC23", b"FC24", b"FC25", b"FC26", b"FC27", b"FC28",
+            b"FC29",
         ] {
             let mut legacy = tag.to_vec();
             legacy.extend_from_slice(&[0; 8]);

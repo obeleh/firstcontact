@@ -20,6 +20,7 @@ Tactical first-person shooter focused on grounded movement, accurate 64 Hz balli
 | **Left Ctrl** (hold) | Shuffle walk: 40% speed, footsteps hushed to a tenth and heard only within about 3 m |
 | **LMB / RMB / R / B** | Fire, aim down sights, reload, semi/auto |
 | **2 / 4, then hold LMB** | Frag / smoke grenade: tap for a short toss (about 6 m), hold up to a second to throw farther (a full frag throw lands up to about 40 m away); release to throw (**G** throws a frag at full strength) |
+| **5, then LMB** | Motion sensor: set it down ahead of you. For 90 s it shows your team enemies moving within 25 m: walkers as a faint square, sprinters exactly. Standing still or a shuffle walk slips past. It blinks and chirps, and a bullet or frag destroys it |
 | **F1** | Settings & key bindings (saved in `settings.cfg`) |
 | **F2** | Server browser |
 | **F3** | Resolution scale (High / Native / Performance) |
@@ -56,7 +57,7 @@ docker run --rm -p 4762:4762 -p 4762:4762/udp \
 - **Procedural & Media Crates**: `image` (JPEG/PNG decoding, derived normal/roughness maps, coverage-preserving foliage mipmaps), `ab_glyph` (screenshot captions), `arboard` (clipboard), `base64`.
 
 ### Networking & Security
-- **Transport**: Custom 64 Hz authoritative client-prediction & reconciliation protocol (`FC29`) using **UDP** for low-latency input batches and world snapshots, paired with **TCP** for session setup, map/asset downloads, chat, and reliable event delivery. Snapshots travel as lossless patches against the newest one the client acknowledged; set `FC_SNAPSHOT_DELTAS=off` on the server to send them whole. Bullets are lag compensated: the server rewinds other soldiers, by up to 250 ms, to the poses the shooter was shown ([docs/hit-registration.md](docs/hit-registration.md); `FC_LAG_COMPENSATION=off` disables it). An admin's inspect view (F) shows the server's trace of each of their shots.
+- **Transport**: Custom 64 Hz authoritative client-prediction & reconciliation protocol (`FC30`) using **UDP** for low-latency input batches and world snapshots, paired with **TCP** for session setup, map/asset downloads, chat, and reliable event delivery. Snapshots travel as lossless patches against the newest one the client acknowledged; set `FC_SNAPSHOT_DELTAS=off` on the server to send them whole. Bullets are lag compensated: the server rewinds other soldiers, by up to 250 ms, to the poses the shooter was shown ([docs/hit-registration.md](docs/hit-registration.md); `FC_LAG_COMPENSATION=off` disables it). An admin's inspect view (F) shows the server's trace of each of their shots.
 - **Serialization**: **Postcard** + **Serde** (compact binary wire messages) and **serde_json** (versioned `.map.json` schema v2).
 - **Identity & Integrity**: **HMAC-SHA256** (`hmac`, `sha2`) for short-lived signed lobby join tickets (`FC_JOIN_KEY`), SHA-256 content addressing for map revisions and `.glb` packages, and `getrandom` for nonces.
 

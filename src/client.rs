@@ -161,6 +161,8 @@ struct Controls {
     frags: Vec<Frag>,
     /// Offline smoke clouds.
     smokes: Vec<sim::Smoke>,
+    /// Offline motion sensors and when each was set down.
+    sensors: Vec<(Vec3, f32)>,
     down_since: Option<std::time::Instant>,
     hits: u32,
     incoming: [Option<(Vec3, f32)>; 3],
@@ -857,7 +859,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
                     kit::team_bands,
                     minimap::update,
                     minimap::contacts.after(minimap::update),
-                    (frag::update, frag::smoke),
+                    (frag::update, frag::smoke, frag::sensors),
                     iff::update.after(kit::remotes),
                 ),
             ),
@@ -1292,6 +1294,8 @@ fn input(
         Some(WeaponSlot::Launcher)
     } else if prefs.just_pressed(&keys, Digit4) {
         Some(WeaponSlot::Smoke)
+    } else if prefs.just_pressed(&keys, Digit5) {
+        Some(WeaponSlot::Sensor)
     } else if scroll.delta.y != 0. {
         // Wheel down moves to the next slot, as in most shooters.
         Some(p.cycle_slot(if scroll.delta.y < 0. { 1 } else { -1 }))
@@ -1360,7 +1364,7 @@ fn input(
     let single = match p.slot {
         WeaponSlot::Rifle => c.semi,
         WeaponSlot::Frag | WeaponSlot::Smoke => false,
-        WeaponSlot::Launcher => true,
+        WeaponSlot::Launcher | WeaponSlot::Sensor => true,
     };
     // A click used to capture the cursor must never start a burst.
     if mouse.just_pressed(MouseButton::Left) {
@@ -1612,6 +1616,7 @@ fn simulate(
                 grenades.live.clone_from(&link.grenades);
                 grenades.blasts.extend(&link.blasts);
                 grenades.smokes.clone_from(&link.smokes);
+                grenades.sensors.clone_from(&link.sensors);
                 shift = link.shift;
                 if let Ok(mut pose) = plate.single_mut() {
                     pose.translation = map.move_plate(link.tick as f32 * net::DT);
@@ -1674,6 +1679,15 @@ fn simulate(
             None
         };
         c.frags.extend(thrown);
+        if input.deploys(&p)
+            && let Some(pos) = p.deploy_sensor(&map)
+        {
+            let set = c.elapsed;
+            c.sensors.push((pos, set));
+        }
+        let elapsed = c.elapsed;
+        c.sensors
+            .retain(|&(_, set)| elapsed - set < sim::SENSOR_SECONDS);
         c.smokes.retain_mut(|cloud| !cloud.step(net::DT));
         let mut frags = std::mem::take(&mut c.frags);
         frags.retain_mut(|frag| {
@@ -1711,6 +1725,7 @@ fn simulate(
         c.frags = frags;
         grenades.live = c.frags.iter().map(|f| f.pos).collect();
         grenades.smokes.clone_from(&c.smokes);
+        grenades.sensors = c.sensors.iter().map(|&(pos, _)| pos).collect();
     }
     let old_offset = c.view.smoothing().0;
     c.view.step(before, shift, was_alive != (p.health.hp > 0));
@@ -1849,6 +1864,19 @@ fn simulate(
         });
     }
     c.tracers.retain(|tracer| tracer.span(now).is_some());
+    // Each motion sensor nearby chirps with its LED (#209).
+    grenades.clock = c.elapsed;
+    for &sensor in &grenades.sensors {
+        if let Some(volume) = frag::sensor_chirp(sensor, p.eye(), c.elapsed - net::DT, c.elapsed) {
+            c.sounds.push(Sound {
+                source: Some(sensor),
+                path: "hit.ogg",
+                at: now,
+                speed: 1.8,
+                volume,
+            });
+        }
+    }
     for (shot, plate_x, local, incoming, landed, provisional) in shots {
         if !landed {
             if !local {

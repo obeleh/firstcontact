@@ -336,6 +336,13 @@ const ACTIONS: &[ActionSpec] = {
         },
         ActionSpec {
             category: Category::Weapons,
+            name: "Motion sensor",
+            detail: "Hold the motion sensor. Fire sets it down; it shows enemies moving within 25 m on your team's map.",
+            default_primary: Digit5,
+            default_alt: None,
+        },
+        ActionSpec {
+            category: Category::Weapons,
             name: "Reload",
             detail: "Insert a fresh magazine. The animation holds through corrections.",
             default_primary: KeyR,
