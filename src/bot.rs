@@ -374,6 +374,7 @@ impl Bot {
             duck,
             prone: false,
             jog,
+            shuffle: false,
             aim,
             fire,
             reload,

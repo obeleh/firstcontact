@@ -1140,6 +1140,8 @@ pub struct Player {
     pub height: f32,
     pub prone: bool,
     pub jog: bool,
+    /// Held shuffle walk: a slow, careful step that barely makes a sound (#208).
+    pub shuffle: bool,
     pub speed: Vec3,
     pub ads: f32,
     pub lean: f32,
@@ -1204,6 +1206,7 @@ impl Default for Player {
             height: STAND_HEIGHT,
             prone: false,
             jog: false,
+            shuffle: false,
             speed: Vec3::ZERO,
             ads: 0.,
             lean: 0.,
@@ -1245,6 +1248,10 @@ impl Default for Player {
 pub const RECOVERY_SECONDS: f32 = 0.4;
 /// Share of horizontal speed kept through a jump landing and its recovery.
 const LANDING_CARRY: f32 = 0.55;
+/// Share of the walking or crouched pace a shuffle walk keeps (#208).
+pub const SHUFFLE_PACE: f32 = 0.4;
+/// Share of the footstep volume and of its audible radius a shuffle keeps.
+pub const SHUFFLE_HUSH: f32 = 0.1;
 
 /// Minimum upward normal Y for a walkable slope (~49.5°; allows 45° stone aprons
 /// while blocking >= 50° steep slopes and vertical walls).
@@ -1910,20 +1917,26 @@ impl Player {
         // Preserve world-space momentum while airborne, even when looking around.
         let was_grounded = self.grounded(map);
         if was_grounded {
+            let sprinting = self.health.legs == 0
+                && self.jog
+                && movement.y < 0.
+                && self.ads < 0.1
+                && self.lean == 0.;
             let pace = if self.height < 1. {
                 0.85
             } else if self.height < 1.6 {
                 1.7
-            } else if self.health.legs == 0
-                && self.jog
-                && movement.y < 0.
-                && self.ads < 0.1
-                && self.lean == 0.
-            {
+            } else if sprinting {
                 // Sprint only drives forward; backwards and sideways stay at run pace.
                 6.0
             } else {
                 3.8
+            };
+            // A shuffle slows a standing or crouched step; sprinting overrides it.
+            let pace = if self.shuffle && !sprinting && self.height >= 1. {
+                pace * SHUFFLE_PACE
+            } else {
+                pace
             };
             // A strafe changes lateral velocity independently of forward drive.
             // Reduce lateral travel while advancing to limit the diagonal bonus.
@@ -3469,6 +3482,35 @@ mod tests {
         }
         // Forward with a strafe still sprints.
         assert!(pace(vec2(1., -1.)) > 6.);
+    }
+    #[test]
+    fn a_shuffle_slows_walking_and_crouching_but_sprinting_overrides_it() {
+        let map = Range::layout();
+        let pace = |shuffle: bool, jog: bool, duck: bool| {
+            let mut p = Player {
+                shuffle,
+                jog,
+                ..default()
+            };
+            for _ in 0..48 {
+                p.walk(&map, vec2(0., -1.), duck, crate::net::DT);
+            }
+            p.speed.xz().length()
+        };
+        let walk = pace(false, false, false);
+        let shuffle = pace(true, false, false);
+        assert!(
+            (shuffle - walk * SHUFFLE_PACE).abs() < 0.001,
+            "{walk} {shuffle}"
+        );
+        let crouch = pace(false, false, true);
+        let crouched_shuffle = pace(true, false, true);
+        assert!(
+            (crouched_shuffle - crouch * SHUFFLE_PACE).abs() < 0.001,
+            "{crouch} {crouched_shuffle}"
+        );
+        // Sprinting wins over the shuffle key.
+        assert!((pace(true, true, false) - 6.).abs() < 0.001);
     }
     #[test]
     fn peeking_slows_strafing_and_stops_sprinting() {

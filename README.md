@@ -17,6 +17,7 @@ Tactical first-person shooter focused on grounded movement, accurate 64 Hz balli
 | Key | Action |
 | --- | --- |
 | **WASD / Shift / C / Z / Q / E** | Move, sprint, crouch, prone, lean left/right |
+| **Left Ctrl** (hold) | Shuffle walk: 40% speed, footsteps hushed to a tenth and heard only within about 3 m |
 | **LMB / RMB / R / B** | Fire, aim down sights, reload, semi/auto |
 | **2 / 4, then hold LMB** | Frag / smoke grenade: tap for a short toss, hold up to a second to throw farther; release to throw (**G** throws a frag at full strength) |
 | **F1** | Settings & key bindings (saved in `settings.cfg`) |
@@ -54,7 +55,7 @@ docker run --rm -p 4762:4762 -p 4762:4762/udp \
 - **Procedural & Media Crates**: `image` (JPEG/PNG decoding, derived normal/roughness maps, coverage-preserving foliage mipmaps), `ab_glyph` (screenshot captions), `arboard` (clipboard), `base64`.
 
 ### Networking & Security
-- **Transport**: Custom 64 Hz authoritative client-prediction & reconciliation protocol (`FC26`) using **UDP** for low-latency input batches and world snapshots, paired with **TCP** for session setup, map/asset downloads, chat, and reliable event delivery. Snapshots travel as lossless patches against the newest one the client acknowledged; set `FC_SNAPSHOT_DELTAS=off` on the server to send them whole. Bullets are lag compensated: the server rewinds other soldiers, by up to 250 ms, to the poses the shooter was shown ([docs/hit-registration.md](docs/hit-registration.md); `FC_LAG_COMPENSATION=off` disables it).
+- **Transport**: Custom 64 Hz authoritative client-prediction & reconciliation protocol (`FC27`) using **UDP** for low-latency input batches and world snapshots, paired with **TCP** for session setup, map/asset downloads, chat, and reliable event delivery. Snapshots travel as lossless patches against the newest one the client acknowledged; set `FC_SNAPSHOT_DELTAS=off` on the server to send them whole. Bullets are lag compensated: the server rewinds other soldiers, by up to 250 ms, to the poses the shooter was shown ([docs/hit-registration.md](docs/hit-registration.md); `FC_LAG_COMPENSATION=off` disables it).
 - **Serialization**: **Postcard** + **Serde** (compact binary wire messages) and **serde_json** (versioned `.map.json` schema v2).
 - **Identity & Integrity**: **HMAC-SHA256** (`hmac`, `sha2`) for short-lived signed lobby join tickets (`FC_JOIN_KEY`), SHA-256 content addressing for map revisions and `.glb` packages, and `getrandom` for nonces.
 

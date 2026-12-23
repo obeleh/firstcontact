@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const VERSION: &[u8] = b"FC26";
+const VERSION: &[u8] = b"FC27";
 /// Largest snapshot sent as one datagram; bigger ones go over TCP.
 pub(super) const MTU: usize = 1200;
 type Token = [u8; 16];
@@ -553,6 +553,7 @@ mod tests {
                     yaw: id as f32 + t * 0.21,
                     lean: -0.123,
                     jumped: false,
+                    shuffle: false,
                     reload: 0.333,
                 })
                 .collect(),

@@ -1182,6 +1182,7 @@ fn input(
         c.stance = c.stance.step(down);
     }
     p.jog = prefs.pressed(&keys, ShiftLeft);
+    p.shuffle = prefs.pressed(&keys, ControlLeft);
     c.peek = prefs.pressed(&keys, KeyE) as i8 - prefs.pressed(&keys, KeyQ) as i8;
     prefs.update_aim(&mut c.aim, &keys, &mouse);
     let aim_fov_scale = if c.aim.active {
@@ -1317,6 +1318,8 @@ fn launch_offline(map: &mut Range, blast: sim::GrenadeBlast) -> u32 {
     }
     hits.len() as u32
 }
+/// Metres at which another soldier's footsteps fade out.
+const STEP_REACH: f32 = 32.;
 fn remote_steps(c: &mut Controls, others: &[net::Pose], map: &Range, eye: Vec3) {
     c.walkers.retain(|id, _| {
         others
@@ -1359,13 +1362,19 @@ fn remote_steps(c: &mut Controls, others: &[net::Pose], map: &Range, eye: Vec3) 
         } else {
             (1.6, 0.65)
         };
+        // A shuffle hushes each step and how far it carries (#208).
+        let (gain, reach) = if o.shuffle {
+            (gain * SHUFFLE_HUSH, STEP_REACH * SHUFFLE_HUSH)
+        } else {
+            (gain, STEP_REACH)
+        };
         *progress += travel;
         if *progress < stride {
             continue;
         }
         *progress %= stride;
         let distance = eye.distance(o.feet);
-        if distance >= 32.
+        if distance >= reach
             || !map
                 .ray(o.feet + Vec3::Y * 0.08, Vec3::NEG_Y, 0.16)
                 .is_some_and(|h| h.normal.y > sim::WALKABLE_NORMAL_Y)
@@ -1377,7 +1386,7 @@ fn remote_steps(c: &mut Controls, others: &[net::Pose], map: &Range, eye: Vec3) 
             surface[*index % 4],
             c.elapsed,
             distance,
-            gain * (1. - distance / 32.).powi(2),
+            gain * (1. - distance / reach).powi(2),
         );
         sound.source = Some(o.feet);
         sound.speed = [0.96, 1.02, 0.99, 1.04, 0.94][*index % 5];
@@ -1425,6 +1434,7 @@ fn simulate(
         duck: c.stance == Stance::Crouched,
         prone: c.stance == Stance::Prone,
         jog: p.jog,
+        shuffle: p.shuffle,
         aim: c.aim.active,
         fire: c.fire || c.held,
         reload: c.reload,
@@ -1684,6 +1694,11 @@ fn simulate(
         (1.84, 0.78)
     } else {
         (1.60, 0.52)
+    };
+    let volume = if p.shuffle {
+        volume * SHUFFLE_HUSH
+    } else {
+        volume
     };
     // Sample once per footfall so frame rate never changes the gait.
     let index = c.step_index as usize;
@@ -2519,6 +2534,7 @@ fn remote_footfalls_use_motion_and_reset_on_death() {
         yaw: 0.,
         stride: 0.,
         jumped: false,
+        shuffle: false,
         reload: 0.,
     };
     let eye = Vec3::Y * 1.6;
@@ -2531,6 +2547,40 @@ fn remote_footfalls_use_motion_and_reset_on_death() {
     o.alive = false;
     remote_steps(&mut c, &[o], &map, eye);
     assert!(c.walkers.is_empty());
+}
+
+#[test]
+fn a_shuffling_opponent_is_quieter_and_heard_only_close_by() {
+    let mut map = Range::default();
+    map.block("ground", vec3(0., -0.5, 0.), vec3(90., 1., 90.), 0);
+    // One footfall from a soldier walking past at `z` metres, as heard at the origin.
+    let step = |shuffle: bool, z: f32| {
+        let mut c = Controls::default();
+        let mut o = net::Pose {
+            id: 2,
+            feet: vec3(-1., 0., z),
+            height: 1.75,
+            alive: true,
+            speed: Vec3::X * 1.5,
+            lean: 0.,
+            yaw: 0.,
+            stride: 0.,
+            jumped: false,
+            shuffle,
+            reload: 0.,
+        };
+        for x in [-1., -0.2, 0.7] {
+            o.feet.x = x;
+            remote_steps(&mut c, &[o], &map, Vec3::Y * 1.6);
+        }
+        c.sounds.first().map(|s| s.volume)
+    };
+    let walk = step(false, 1.).unwrap();
+    let shuffle = step(true, 1.).unwrap();
+    assert!(shuffle < walk * 0.1, "walk {walk} shuffle {shuffle}");
+    // Through a wall or round a corner at 5 m a walk carries; a shuffle does not.
+    assert!(step(false, 5.).is_some());
+    assert_eq!(step(true, 5.), None);
 }
 
 #[test]
@@ -2549,6 +2599,7 @@ fn remote_hops_play_one_takeoff_and_one_landing() {
         yaw: 0.,
         stride: 0.,
         jumped: false,
+        shuffle: false,
         reload: 0.,
     };
     let eye = Vec3::Y * 1.6;

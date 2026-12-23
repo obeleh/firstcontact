@@ -619,6 +619,7 @@ mod tests {
             yaw: 0.,
             lean: 0.,
             jumped: false,
+            shuffle: false,
             reload: 0.,
         };
         let red = scene::color(hud_style::ALERT_RED);

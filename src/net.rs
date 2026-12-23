@@ -129,6 +129,9 @@ pub struct Input {
     pub duck: bool,
     pub prone: bool,
     pub jog: bool,
+    /// Held shuffle walk (#208).
+    #[serde(default)]
+    pub shuffle: bool,
     pub aim: bool,
     pub fire: bool,
     pub reload: bool,
@@ -158,6 +161,7 @@ impl Input {
         // Through a scope the sprint key holds breath instead.
         p.jog = self.jog && !p.scoped();
         p.breathe(self.jog, DT);
+        p.shuffle = self.shuffle;
         if self.calibration {
             p.recoil = 0.;
             p.kick = 0.;
@@ -249,6 +253,8 @@ pub struct Pose {
     pub lean: f32,
     /// In the air after a takeoff; clears on the landing that follows.
     pub jumped: bool,
+    /// Shuffle walking, so footsteps stay hushed (#208).
+    pub shuffle: bool,
     /// Seconds left on the server's reload timer, zero when not reloading.
     #[serde(with = "packed::fiftieths")]
     pub reload: f32,
@@ -266,6 +272,7 @@ impl Pose {
             yaw: p.yaw,
             lean: p.lean,
             jumped: p.jumped,
+            shuffle: p.shuffle,
             reload: p.reload.max(0.),
         }
     }
@@ -4022,6 +4029,31 @@ mod tests {
         }
     }
     #[test]
+    fn a_held_shuffle_slows_the_server_player_and_reaches_the_snapshot() {
+        let map = Range::layout();
+        let mut p = Player::default();
+        let walk = |p: &mut Player, shuffle: bool| {
+            for _ in 0..48 {
+                Input {
+                    movement: Vec2::NEG_Y,
+                    shuffle,
+                    ..default()
+                }
+                .apply(p, &map);
+            }
+            p.speed.length()
+        };
+        let shuffle = walk(&mut p, true);
+        assert!(Pose::of(1, &p).shuffle);
+        let pose = postcard::from_bytes::<Pose>(&postcard::to_stdvec(&Pose::of(1, &p)).unwrap());
+        assert!(pose.unwrap().shuffle, "the flag survives the wire");
+        assert!(shuffle < walk(&mut p, false) * 0.5);
+        assert!(
+            !Pose::of(1, &p).shuffle,
+            "releasing the key restores the step"
+        );
+    }
+    #[test]
     fn working_the_bolt_drops_the_scope_until_aim_is_pressed_again() {
         let map = Range::layout();
         let mut p = sniper();
@@ -4988,6 +5020,7 @@ mod tests {
             yaw: 2.1,
             lean: -0.42,
             jumped: false,
+            shuffle: false,
             reload: 2.15,
         };
         // Bot ids are the longest on the wire.
@@ -5563,8 +5596,8 @@ mod tests {
         let encoded =
             transport::encode(&transport::Reply::Welcome(Level::Embassy, 3, revision)).unwrap();
         assert!(
-            encoded.starts_with(b"FC26"),
-            "expected FC26 tag, got {:?}",
+            encoded.starts_with(b"FC27"),
+            "expected FC27 tag, got {:?}",
             &encoded[..4.min(encoded.len())]
         );
         match transport::decode::<transport::Reply>(&encoded).unwrap() {
