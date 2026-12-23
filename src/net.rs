@@ -18,6 +18,8 @@ const MAX_RECOVERY: u8 = 16;
 mod map_cache;
 #[path = "map_join.rs"]
 mod map_join;
+#[path = "map_state.rs"]
+mod map_state;
 #[path = "transport.rs"]
 mod transport;
 const LIMIT: usize = 256 * 1024;
@@ -2191,6 +2193,9 @@ pub fn serve_with_art(
     {
         println!("cannot publish capacity: {e}");
     }
+    // The heartbeat reports the active map and the server's verdict on staged uploads (#181).
+    let map_slot = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(map_state::encode(level)));
+    map_state::spawn(map_slot.clone());
     listener.set_nonblocking(true)?;
     let udp = transport::bind(listener.local_addr()?).ok();
     println!("UDP enabled: {}", udp.is_some());
@@ -2717,6 +2722,7 @@ pub fn serve_with_art(
                         }
                         current_slug = new_slug;
                         level = target;
+                        map_slot.store(map_state::encode(level), std::sync::atomic::Ordering::Relaxed);
                         revision = new_rev;
                         bytes = new_bytes;
                         map = level.build();

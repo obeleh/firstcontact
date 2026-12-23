@@ -19,6 +19,51 @@ lock = Lock()
 active = {}
 # Private heartbeat metadata must never be serialized into /v1/servers.
 permissions = {}
+# The game server's verdict on each staged upload, shown only to that server's map admins (#181).
+staged = {}
+MAP_STATE_LIMIT = 4096
+SLUG = re.compile("[a-z0-9_-]{1,32}")
+SHA256 = re.compile("[0-9a-f]{64}")
+
+
+def map_state(header):
+    """Parse the game server's map report (#181) into its public active map and private staged checks.
+
+    Raises ValueError, KeyError or TypeError for anything but the exact shape the server writes.
+    """
+    if len(header) > MAP_STATE_LIMIT or not header.isascii():
+        raise ValueError
+    data = json.loads(header)
+    if not isinstance(data, dict) or set(data) != {"active", "staged"} or not isinstance(data["staged"], list):
+        raise ValueError
+    active_map = data["active"]
+    if active_map is not None:
+        if (not isinstance(active_map, dict) or set(active_map) != {"slug", "revision", "source"}
+                or not isinstance(active_map["slug"], str) or not SLUG.fullmatch(active_map["slug"])
+                or not isinstance(active_map["revision"], str) or not SHA256.fullmatch(active_map["revision"])
+                or active_map["source"] not in ("uploaded", "bundled")):
+            raise ValueError
+    checks = []
+    for item in data["staged"][:8]:
+        if (not isinstance(item, dict) or not isinstance(item.get("slug"), str) or not SLUG.fullmatch(item["slug"])
+                or not (item.get("revision") is None
+                        or isinstance(item["revision"], str) and SHA256.fullmatch(item["revision"]))
+                or not isinstance(item.get("ok"), bool)):
+            raise ValueError
+        error = item.get("error")
+        if item["ok"] != (error is None) or set(item) - {"slug", "revision", "ok", "error"}:
+            raise ValueError
+        if error is not None and (not isinstance(error, str) or len(error) > 300
+                                  or not all(" " <= c <= "~" for c in error)):
+            raise ValueError
+        checks.append({"slug": item["slug"], "revision": item.get("revision"), "ok": item["ok"], "error": error})
+    return active_map, checks
+
+
+def staged_for(servers):
+    """The staged-package checks for the servers a map admin may upload to."""
+    with lock:
+        return {address: staged.get(address, []) for address in servers}
 
 
 def admin_servers(email, uploads=True):
@@ -143,7 +188,7 @@ class Directory(BaseHTTPRequestHandler):
         with lock:
             request_count += 1
         if self.path in ("/v1/me", "/v1/clans", "/v1/fixtures", "/v1/ladder") or self.path.startswith("/feedback/"):
-            return accounts.handle(self, registry, admin_servers)
+            return accounts.handle(self, registry, admin_servers, staged_for)
         path = self.path.partition("?")[0]
         if path == "/healthz":
             data = b'{"status":"ok"}'
@@ -175,7 +220,7 @@ class Directory(BaseHTTPRequestHandler):
 
     def do_POST(self):
         if self.path in ("/v1/map-package", "/v1/feedback", "/v1/feedback-code", "/v1/signup", "/v1/login", "/v1/verify", "/v1/logout", "/v1/nickname", "/v1/join", "/v1/clan", "/v1/fixture"):
-            return accounts.handle(self, registry, admin_servers)
+            return accounts.handle(self, registry, admin_servers, staged_for)
         if self.path != "/v1/announce":
             return self.send_error(404)
         auth = self.headers.get("Authorization", "").encode()
@@ -202,12 +247,22 @@ class Directory(BaseHTTPRequestHandler):
         name = server["name"]
         if self.headers.get("X-Game-Map") == "embassy" and name == "First Contact Range":
             name = "First Contact Embassy - Deathmatch"
-        entry = dict(nicknames=self.headers.get("X-Player-Names") == "1", revision=revision, version=version, name=name, address=server["address"], players=int(count), capacity=int(capacity))
+        active_map, checks = None, None
+        if (report := self.headers.get("X-Map-State")) is not None:
+            try:
+                active_map, checks = map_state(report)
+            except (ValueError, KeyError, TypeError, RecursionError):
+                return self.send_error(400)
+        entry = dict(nicknames=self.headers.get("X-Player-Names") == "1", revision=revision, version=version, name=name, address=server["address"], players=int(count), capacity=int(capacity), map=active_map)
         level = self.headers.get("X-Game-Map", "range")
         admins = {v.strip().casefold() for v in self.headers.get("X-Map-Admins", "").split(",")
                   if "@" in v and level in ("range", "embassy", "castle")}
         with lock:
             permissions[entry["address"]] = (level, admins)
+            if checks is None:
+                staged.pop(entry["address"], None)
+            else:
+                staged[entry["address"]] = checks
             active[entry["address"]] = (time.monotonic() + TTL, entry)
         self.send_response(204)
         self.end_headers()
@@ -234,6 +289,16 @@ def server_capacity(path):
     return capacity if 1 <= capacity <= MAX_CAPACITY else DEFAULT_CAPACITY
 
 
+def map_state_header(path):
+    """The game server's map report for the heartbeat, or nothing if it is missing or malformed."""
+    try:
+        text = Path(path).read_text(encoding="ascii").strip() if path else ""
+        map_state(text)
+    except (OSError, UnicodeError, ValueError, KeyError, TypeError, RecursionError):
+        return {}
+    return {"X-Map-State": text}
+
+
 def announce():
     # The companion shares the game pod's network namespace. Never occupy a player slot.
     bots = int(os.environ.get("BOT_COUNT", "0"))
@@ -241,6 +306,8 @@ def announce():
     bot_file = os.getenv("BOT_COUNT_FILE")
     # The game server writes its seat count here when it starts.
     capacity_file = os.getenv("CAPACITY_FILE")
+    # The game server writes its active map and the verdict on staged uploads here (#181).
+    map_state_file = os.getenv("MAP_STATE_FILE")
     url = os.environ["LOBBY_URL"]
     headers = {"Authorization": "Bearer " + os.environ["ANNOUNCE_TOKEN"]}
     if admins := os.getenv("FC_MAP_ADMINS"):
@@ -264,7 +331,8 @@ def announce():
                 capacity = server_capacity(capacity_file)
                 count = str(min(states.count("01") + bots, capacity)).encode()
                 seats = {"X-Game-Capacity": str(capacity)}
-                with urlopen(Request(url, count, headers | seats | game_version_headers()), timeout=5) as response:
+                report = map_state_header(map_state_file)
+                with urlopen(Request(url, count, headers | seats | game_version_headers() | report), timeout=5) as response:
                     if response.status != 204:
                         print("Unexpected heartbeat status", response.status, flush=True)
         except OSError as error:

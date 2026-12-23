@@ -3,7 +3,7 @@
 body{margin:0;background:var(--base);color:var(--white);font:16px/1.5 system-ui,sans-serif}
 .wrap{width:min(1060px,90%);margin:auto}
 header{background:#32443e url('/web/range.jpg') center 37%/cover no-repeat;padding:clamp(28px,4vw,60px) 0}
-.identity,.population,.build,footer h3{font: bold 12px/1.6 var(--mono);letter-spacing:.11em;text-transform:uppercase}
+.identity,.population,.build,.active-map,footer h3{font: bold 12px/1.6 var(--mono);letter-spacing:.11em;text-transform:uppercase}
 .identity,.population,.toolbar,.address,.button,#refresh{display:flex;align-items:center;gap:12px}
 h1,h2,h3,p{margin:0}
 .mark{width:24px;height:20px;transform:skew(-22deg);background:repeating-linear-gradient(90deg,var(--accent) 0 5px,transparent 5px 8px);margin-left:4px}
@@ -11,7 +11,7 @@ h1{font:1000 clamp(52px,7vw,107px)/.86 'Arial Black',Arial,sans-serif;text-trans
 .toolbar,.address,.button{justify-content:space-between}
 .toolbar{margin:32px 0 4px}
 h2{font-size:clamp(23px,3vw,32px);letter-spacing:-.04em}
-#status,.note,footer,.build,code,label{color:var(--muted)}
+#status,.note,footer,.build,.active-map,.check,code,label{color:var(--muted)}
 #status,.note,label{font-size:14px}
 button,.button,select{font:600 15px system-ui;color:inherit;cursor:pointer;background:transparent;border:1px solid var(--line);border-radius:5px;padding:10px 15px;min-height:44px}
 button:hover,select:hover{border-color:var(--accent)}

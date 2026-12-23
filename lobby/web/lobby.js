@@ -64,11 +64,42 @@ feedbackCode.onclick = async () => {
 };
 
 let mapAdmins = new Map();
+// The game server's verdict on each staged upload, per server address (#181).
+let mapPackages = new Map();
+const activeMaps = new Map();
+
+function stagedCheck(address, level) {
+  const check = (mapPackages.get(address) || []).find(item => item.slug === level);
+  if (!check || !check.revision) return '';
+  const revision = check.revision.slice(0, 12);
+  if (!check.ok) {
+    return 'Server rejected staged ' + revision + ': ' + check.error +
+      '. The current match is unchanged. Upload a fixed package; a restart would run the bundled ' + level + ' map.';
+  }
+  const active = activeMaps.get(address);
+  if (active && active.revision === check.revision) return 'Staged ' + revision + ' is the active map.';
+  return 'Server check passed for staged ' + revision + '. It becomes active on the next restart.';
+}
+
+async function awaitCheck(row, address, level, revision) {
+  for (let attempt = 0; attempt < 15; attempt++) {
+    await new Promise(resolve => setTimeout(resolve, 4000));
+    try {
+      const me = await accountRequest('me');
+      mapPackages = new Map(Object.entries(me.mapPackages || {}));
+    } catch {
+      continue;
+    }
+    mapControls(row, address);
+    if ((mapPackages.get(address) || []).some(item => item.slug === level && item.revision === revision)) return;
+  }
+}
 
 function mapControls(row, address) {
   const panel = row.querySelector('.map-admin');
   const level = mapAdmins.get(address);
   panel.hidden = !level;
+  panel.querySelector('.check').textContent = level ? stagedCheck(address, level) : '';
   if (!level) {
     panel.open = false;
     panel.querySelector('form').reset();
@@ -102,8 +133,9 @@ function mapControls(row, address) {
       });
       const data = await result.json();
       if (!result.ok) throw new Error(data.error || 'Upload failed.');
-      status.textContent = 'Staged ' + data.revision.slice(0, 12) + ' for the next server restart. Current match unchanged.';
+      status.textContent = 'Staged ' + data.revision.slice(0, 12) + ' for the next server restart. Current match unchanged. Waiting for the server to check it…';
       panel.querySelector('form').reset();
+      awaitCheck(row, address, level, data.revision);
     } catch (error) {
       status.textContent = error.message;
     } finally {
@@ -112,8 +144,9 @@ function mapControls(row, address) {
   };
 }
 
-function showSession(address, name, permissions = {}) {
+function showSession(address, name, permissions = {}, packages = {}) {
   mapAdmins = new Map(Object.entries(permissions));
+  mapPackages = new Map(Object.entries(packages || {}));
   rows.forEach(mapControls);
   feedbackCode.hidden = !address;
   feedbackStatus.hidden = true;
@@ -194,11 +227,11 @@ form.onsubmit = async event => {
       message.textContent = 'If this address can be registered, a verification link will arrive by email. Check your spam folder too.';
     } else {
       if (!data.email) throw new Error('Unable to confirm your session.');
-      showSession(data.email, data.nickname, data.mapAdmin);
+      showSession(data.email, data.nickname, data.mapAdmin, data.mapPackages);
       const version = sessionVersion;
       accountRequest('me').then(me => {
         if (version === sessionVersion) {
-          showSession(me.email, me.nickname, me.mapAdmin);
+          showSession(me.email, me.nickname, me.mapAdmin, me.mapPackages);
           showClan(me);
         }
       }).catch(() => {});
@@ -235,7 +268,7 @@ if (verifying) {
 }
 const sessionReady = accountRequest('me').then(data => {
   if (!sessionVersion) {
-    showSession(data.email, data.nickname, data.mapAdmin);
+    showSession(data.email, data.nickname, data.mapAdmin, data.mapPackages);
     showClan(data);
   }
 }).catch(() => {});
@@ -704,7 +737,6 @@ function render(servers) {
   for (const server of servers) {
     const row = rows.get(server.address) || createRow(server);
     rows.set(server.address, row);
-    mapControls(row, server.address);
     row.querySelector('h3').textContent = server.name;
     const occupancy = row.querySelector('.population');
     const full = server.players >= server.capacity;
@@ -725,6 +757,15 @@ function render(servers) {
     const buildId = server.revision ? 'Build ' + server.revision.slice(0, 8) : 'Build unknown';
     build.textContent = server.version ? 'Version ' + server.version + ' · ' + buildId : buildId;
     build.title = server.revision || '';
+    // The map the server is actually running, not the one last uploaded (#181).
+    const activeMap = row.querySelector('.active-map');
+    if (server.map) activeMaps.set(server.address, server.map);
+    else activeMaps.delete(server.address);
+    activeMap.hidden = !server.map;
+    activeMap.textContent = server.map
+      ? 'Map ' + server.map.slug + ' · ' + server.map.source + ' ' + server.map.revision.slice(0, 12) : '';
+    activeMap.title = server.map ? server.map.revision : '';
+    mapControls(row, server.address);
     row.querySelector('select').onchange = () => {
       row.querySelector('.feedback').replaceChildren();
       updateDownload(row, server);

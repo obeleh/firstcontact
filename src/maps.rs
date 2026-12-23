@@ -1094,6 +1094,8 @@ struct Cached {
     bytes: Arc<[u8]>,
     map: MapFile,
     slug: String,
+    /// Loaded from an uploaded `FC_PACKAGES` package, not a bundled file (#181).
+    uploaded: bool,
 }
 
 struct Registry {
@@ -1156,6 +1158,141 @@ fn packages_root() -> Option<PathBuf> {
         return None;
     };
     Some(PathBuf::from(root).join(format!("{:x}", Sha256::digest(key.as_bytes()))))
+}
+
+/// Why a staged map package cannot be activated (#181).
+#[derive(Debug, PartialEq)]
+enum PackageError {
+    /// Nothing is staged for this map.
+    Missing,
+    /// A package is staged but fails server validation. The text names the
+    /// failing check so the uploader can fix it.
+    Rejected(String),
+}
+
+fn short_hex(bytes: &[u8]) -> String {
+    bytes.iter().take(6).map(|b| format!("{b:02x}")).collect()
+}
+
+/// Server validation for a staged package folder (`<slug>/current`). Boot,
+/// `/map` and the staged-package check all use this one function, so a
+/// package that passes here is exactly what the server activates (#181).
+/// It checks the layout schema and limits, builds the collision world,
+/// requires every spawn to have standing room, decodes the minimap and reads
+/// the referenced visual scene.
+fn read_package(
+    folder: &Path,
+    slug: &str,
+    level: Level,
+    read_scene: impl FnOnce(&Path, &str) -> io::Result<Vec<u8>>,
+) -> Result<(Cached, Option<Vec<u8>>), PackageError> {
+    let reject = |reason: String| PackageError::Rejected(reason);
+    let folder = match folder.canonicalize() {
+        Ok(folder) => folder,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(PackageError::Missing),
+        Err(e) => return Err(reject(format!("cannot open the package: {e}"))),
+    };
+    let rel = format!("assets/maps/{slug}.map.json");
+    let bytes =
+        std::fs::read(folder.join(&rel)).map_err(|e| reject(format!("cannot read {rel}: {e}")))?;
+    let map: MapFile = serde_json::from_slice(&bytes)
+        .map_err(|e| reject(format!("{rel} is not a valid layout: {e}")))?;
+    let world = map.to_range(level).map_err(|e| reject(e.to_string()))?;
+    for (i, spawn) in map.spawns.iter().enumerate() {
+        let [x, z] = spawn.pos;
+        let y = world.surface_height(x, z).unwrap_or(0.);
+        if let Some(blocker) = world.blocker(Vec3::new(x, y + 0.015, z), 1.75) {
+            let at = match blocker {
+                crate::sim::Blocker::Solid(index, _) => {
+                    let c = world.0[index].pose.translation;
+                    format!(" centred at ({:.1}, {:.1}, {:.1})", c.x, c.y, c.z)
+                }
+                _ => String::new(),
+            };
+            return Err(reject(format!(
+                "spawn {i} at ({x:.1}, {z:.1}) is blocked by {blocker}{at}. \
+                 Move the spawn to open ground with 1.75 m of headroom"
+            )));
+        }
+    }
+    let scene = match map.visual_scene.as_deref() {
+        Some(name) => Some(read_scene(&folder.join("assets"), name).map_err(|e| {
+            if e.kind() == io::ErrorKind::NotFound {
+                reject(format!("visual_scene '{name}' is missing from the package"))
+            } else {
+                reject(format!("visual_scene '{name}' cannot be used: {e}"))
+            }
+        })?),
+        None => None,
+    };
+    Ok((
+        Cached {
+            bytes: bytes.into(),
+            map,
+            slug: slug.to_owned(),
+            uploaded: true,
+        },
+        scene,
+    ))
+}
+
+/// The server's verdict on one staged package (#181).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PackageCheck {
+    pub slug: String,
+    /// SHA256 of the staged layout, the same revision the lobby reported at upload.
+    pub revision: Option<[u8; 32]>,
+    /// `Err` holds the reason the server would refuse to activate it.
+    pub verdict: Result<(), String>,
+}
+
+/// The staged package folders under `FC_PACKAGES`, as `(slug, current)` pairs.
+pub fn staged_packages() -> Vec<(String, PathBuf)> {
+    let Some(root) = packages_root() else {
+        return Vec::new();
+    };
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return Vec::new();
+    };
+    let mut found: Vec<_> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let slug = entry.file_name().to_str()?.to_owned();
+            valid_slug(&slug).then(|| (slug, entry.path().join("current")))
+        })
+        .filter(|(_, current)| current.exists())
+        .collect();
+    found.sort();
+    found
+}
+
+/// Run the server's activation checks on a staged package without activating
+/// it, so an uploader learns of a problem before the next restart (#181).
+pub fn check_package(
+    folder: &Path,
+    slug: &str,
+    read_scene: impl FnOnce(&Path, &str) -> io::Result<Vec<u8>>,
+) -> PackageCheck {
+    let revision = std::fs::read(folder.join(format!("assets/maps/{slug}.map.json")))
+        .ok()
+        .map(|bytes| Sha256::digest(&bytes).into());
+    let verdict = match read_package(folder, slug, level_for_slug(slug), read_scene) {
+        Ok(_) => Ok(()),
+        Err(PackageError::Missing) => Err("no package is staged".to_owned()),
+        Err(PackageError::Rejected(reason)) => Err(reason),
+    };
+    PackageCheck {
+        slug: slug.to_owned(),
+        revision,
+        verdict,
+    }
+}
+
+/// True when `level`'s active map came from an uploaded package (#181).
+pub fn active_is_uploaded(level: Level) -> bool {
+    registry().read().unwrap().slots[slot_index(level)]
+        .as_ref()
+        .is_some_and(|c| c.uploaded)
 }
 
 /// Discover all available map slugs from bundled `assets/maps/*.map.json` and
@@ -1221,47 +1358,25 @@ pub fn load_slug(
     }
     let level = level_for_slug(&slug);
 
-    // 1. Prefer staged PVC package under FC_PACKAGES when present and valid.
+    // 1. A staged PVC package under FC_PACKAGES wins over a bundled map of the
+    //    same name. A package that fails validation is reported and never
+    //    replaced by the bundled map, so `/map` keeps the current map (#181).
     if let Some(root) = packages_root() {
-        let folder = root.join(&slug).join("current");
-        let map_rel = PathBuf::from(format!("assets/maps/{slug}.map.json"));
-        let try_pvc = || -> io::Result<(Cached, Option<Vec<u8>>)> {
-            let folder = folder.canonicalize()?;
-            let bytes = std::fs::read(folder.join(&map_rel))?;
-            let map: MapFile = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
-            let world = map.to_range(level)?;
-            for spawn in &map.spawns {
-                let [x, z] = spawn.pos;
-                let y = world.surface_height(x, z).unwrap_or(0.);
-                if world.overlaps(Vec3::new(x, y + 0.015, z), 1.75) {
-                    return Err(invalid("blocked package spawn"));
-                }
-            }
-            let scene = map
-                .visual_scene
-                .as_deref()
-                .map(|name| read_scene(&folder.join("assets"), name))
-                .transpose()?;
-            Ok((
-                Cached {
-                    bytes: bytes.into(),
-                    map,
-                    slug: slug.clone(),
-                },
-                scene,
-            ))
-        };
-        match try_pvc() {
+        match read_package(&root.join(&slug).join("current"), &slug, level, read_scene) {
             Ok((package, scene)) => {
                 let rev: [u8; 32] = Sha256::digest(&package.bytes).into();
                 let bytes = package.bytes.clone();
                 registry().write().unwrap().slots[slot_index(level)] = Some(Arc::new(package));
-                println!("Loaded uploaded {slug} package");
+                println!(
+                    "Loaded uploaded {slug} package revision {}",
+                    short_hex(&rev)
+                );
                 return Ok((level, rev, bytes, scene));
             }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => {
-                eprintln!("Rejected uploaded map '{slug}' ({e}), checking bundled maps");
+            Err(PackageError::Missing) => {}
+            Err(PackageError::Rejected(reason)) => {
+                eprintln!("Rejected uploaded map '{slug}': {reason}");
+                return Err(invalid(format!("uploaded map '{slug}' rejected: {reason}")));
             }
         }
     }
@@ -1290,56 +1405,9 @@ pub fn load_slug(
         bytes: bytes_arc.clone(),
         map,
         slug,
+        uploaded: false,
     }));
     Ok((level, rev, bytes_arc, None))
-}
-
-/// Only dedicated servers opt in. Pin the validated bytes for the entire match.
-pub fn load_package(
-    level: Level,
-    read_scene: impl FnOnce(&std::path::Path, &str) -> io::Result<Vec<u8>>,
-) -> Option<Vec<u8>> {
-    let root = packages_root()?;
-    let slug = id(level);
-    let folder = root.join(slug).join("current");
-    let load = || -> io::Result<(Cached, Option<Vec<u8>>)> {
-        let folder = folder.canonicalize()?;
-        let bytes = std::fs::read(folder.join(path(level)))?;
-        let map: MapFile = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
-        let world = map.to_range(level)?;
-        for spawn in &map.spawns {
-            let [x, z] = spawn.pos;
-            let y = world.surface_height(x, z).unwrap_or(0.);
-            if world.overlaps(Vec3::new(x, y + 0.015, z), 1.75) {
-                return Err(invalid("blocked package spawn"));
-            }
-        }
-        let scene = map
-            .visual_scene
-            .as_deref()
-            .map(|name| read_scene(&folder.join("assets"), name))
-            .transpose()?;
-        Ok((
-            Cached {
-                bytes: bytes.into(),
-                map,
-                slug: slug.to_owned(),
-            },
-            scene,
-        ))
-    };
-    match load() {
-        Ok((package, scene)) => {
-            registry().write().unwrap().slots[slot_index(level)] = Some(Arc::new(package));
-            println!("Loaded uploaded {slug} package");
-            scene
-        }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-        Err(e) => {
-            eprintln!("Rejected uploaded map ({e}), using bundled {slug}");
-            None
-        }
-    }
 }
 
 fn load_fresh(level: Level) -> io::Result<Cached> {
@@ -1353,6 +1421,7 @@ fn load_fresh(level: Level) -> io::Result<Cached> {
         bytes: bytes.into(),
         map,
         slug: id(level).to_owned(),
+        uploaded: false,
     })
 }
 
@@ -1932,6 +2001,7 @@ mod tests {
                 bytes: good_bytes.clone().into(),
                 map: fixture(Level::Range),
                 slug: "range".into(),
+                uploaded: false,
             })
         }) {
             Ok(c) => c,
@@ -1998,5 +2068,121 @@ mod tests {
         assert!(found.contains(&"range".to_owned()));
         assert!(found.contains(&"embassy".to_owned()));
         assert!(found.contains(&"castle".to_owned()));
+    }
+}
+
+/// Server validation of staged packages (#181).
+#[cfg(test)]
+mod package_tests {
+    use super::*;
+
+    fn package(tag: &str, slug: &str, map: &MapFile) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("fc-package-test-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let current = dir.join(slug).join("current");
+        std::fs::create_dir_all(current.join("assets/maps")).unwrap();
+        std::fs::write(
+            current.join(format!("assets/maps/{slug}.map.json")),
+            to_bytes(map),
+        )
+        .unwrap();
+        current
+    }
+
+    fn no_scene(_: &Path, name: &str) -> io::Result<Vec<u8>> {
+        panic!("no scene expected, asked for {name}")
+    }
+
+    fn rejection(check: PackageCheck) -> String {
+        check.verdict.expect_err("package should be rejected")
+    }
+
+    #[test]
+    fn a_valid_package_passes_with_the_lobby_revision() {
+        let map = fixture(Level::Castle);
+        let current = package("valid", "castle", &map);
+        let check = check_package(&current, "castle", no_scene);
+        assert_eq!(check.verdict, Ok(()));
+        let digest: [u8; 32] = Sha256::digest(to_bytes(&map)).into();
+        assert_eq!(
+            check.revision,
+            Some(digest),
+            "revision is the SHA256 of the staged bytes"
+        );
+    }
+
+    #[test]
+    fn a_blocked_spawn_names_the_spawn_and_what_blocks_it() {
+        let mut map = fixture(Level::Castle);
+        let [x, z] = map.spawns[2].pos;
+        let y = map
+            .to_range(Level::Castle)
+            .unwrap()
+            .surface_height(x, z)
+            .unwrap_or(0.);
+        // Beside the spawn: the ground probe still finds the floor, but the
+        // 0.25 m body radius reaches into the wall.
+        map.solids.push(SolidData {
+            name: "wall".into(),
+            pos: [x + 0.35, y + 1.5, z],
+            rot: [0., 0., 0., 1.],
+            size: [0.4, 3., 2.],
+            color: 0x808080,
+            collision_only: false,
+        });
+        let current = package("blocked", "docks", &{
+            let mut m = map;
+            m.id = "docks".into();
+            m
+        });
+        let reason = rejection(check_package(&current, "docks", no_scene));
+        assert!(reason.starts_with("spawn 2 at "), "{reason}");
+        assert!(reason.contains("'wall'"), "{reason}");
+        assert!(reason.contains("Move the spawn"), "{reason}");
+    }
+
+    #[test]
+    fn a_missing_scene_rejects_the_package_instead_of_hiding_it() {
+        let mut map = fixture(Level::Castle);
+        map.visual_scene = Some("fc-missing.glb".into());
+        let current = package("scene", "castle", &map);
+        let read = |dir: &Path, name: &str| std::fs::read(dir.join(name));
+        let reason = rejection(check_package(&current, "castle", read));
+        assert_eq!(
+            reason,
+            "visual_scene 'fc-missing.glb' is missing from the package"
+        );
+        // Activation sees the same verdict: a rejection, never "nothing staged".
+        assert!(matches!(
+            read_package(&current, "castle", Level::Castle, read),
+            Err(PackageError::Rejected(_))
+        ));
+    }
+
+    #[test]
+    fn a_layout_that_fails_validation_says_which_rule() {
+        let mut map = fixture(Level::Castle);
+        map.spawns.pop();
+        let current = package("spawns", "castle", &map);
+        let reason = rejection(check_package(&current, "castle", no_scene));
+        assert!(reason.contains("has 3 spawns, expected 4"), "{reason}");
+
+        let current = package("json", "castle", &fixture(Level::Castle));
+        std::fs::write(current.join("assets/maps/castle.map.json"), b"{\"schema\":").unwrap();
+        let reason = rejection(check_package(&current, "castle", no_scene));
+        assert!(
+            reason.starts_with("assets/maps/castle.map.json is not a valid layout"),
+            "{reason}"
+        );
+    }
+
+    #[test]
+    fn nothing_staged_is_not_a_rejection() {
+        let missing = std::env::temp_dir().join("fc-package-test-none/castle/current");
+        assert!(matches!(
+            read_package(&missing, "castle", Level::Castle, no_scene),
+            Err(PackageError::Missing)
+        ));
     }
 }

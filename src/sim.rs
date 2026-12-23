@@ -872,13 +872,18 @@ impl Range {
         None
     }
     pub fn overlaps(&self, feet: Vec3, height: f32) -> bool {
+        self.blocker(feet, height).is_some()
+    }
+    /// What a standing body of `height` at `feet` would intersect, checked in
+    /// the same order and with the same tests as [`Range::overlaps`] (#181).
+    pub fn blocker(&self, feet: Vec3, height: f32) -> Option<Blocker> {
         const RADIUS: f32 = 0.25;
         let body = Collider::capsule(RADIUS, height - 2. * RADIUS);
         let center = feet + Vec3::Y * height * 0.5;
         if let Some(terrain) = &self.5.terrain
             && terrain.overlaps_capsule(feet, height, RADIUS)
         {
-            return true;
+            return Some(Blocker::Terrain);
         }
         if let Some(trimesh) = &self.5.collision_trimesh
             && avian3d::collision::collider::contact_query::intersection_test(
@@ -891,9 +896,9 @@ impl Range {
             )
             .unwrap_or(false)
         {
-            return true;
+            return Some(Blocker::CollisionMesh);
         }
-        self.0.iter().any(|s| {
+        let index = self.0.iter().position(|s| {
             let relative = s.pose.translation - center;
             let extent = Mat3::from_quat(s.pose.rotation).abs() * (s.size * 0.5);
             if relative.x.abs() > extent.x + RADIUS
@@ -911,7 +916,25 @@ impl Range {
                 s.pose.rotation,
             )
             .unwrap_or(true)
-        })
+        })?;
+        Some(Blocker::Solid(index, self.0[index].name))
+    }
+}
+/// The part of a map that occupies a body's space (#181).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Blocker {
+    Terrain,
+    CollisionMesh,
+    /// Index into the built world's solids, which include scenery collision, and its name.
+    Solid(usize, &'static str),
+}
+impl std::fmt::Display for Blocker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Blocker::Terrain => f.write_str("the terrain"),
+            Blocker::CollisionMesh => f.write_str("the collision mesh"),
+            Blocker::Solid(i, name) => write!(f, "solid {i} '{name}'"),
+        }
     }
 }
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]

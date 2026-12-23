@@ -111,7 +111,7 @@ def respond(request, code, body=None, cookie=None):
     request.wfile.write(data)
 
 
-def handle(request, registry, admin_servers):
+def handle(request, registry, admin_servers, staged_for=lambda servers: {}):
     if not workers.acquire(blocking=False):
         return respond(request, 429, {"error": "Please try again later."})
     try:
@@ -128,7 +128,7 @@ def handle(request, registry, admin_servers):
         if request.path == "/v1/ladder" and request.command == "GET":
             with db() as conn:
                 return respond(request, 200, {"ladder": ladder.table(conn), "initial": ladder.INITIAL, "k": ladder.K})
-        route(request, registry, admin_servers)
+        route(request, registry, admin_servers, staged_for)
     except (ValueError, KeyError, TypeError, CookieError, RecursionError):
         respond(request, 400, {"error": "Check your email address and form fields."})
     except psycopg.Error as error:
@@ -138,7 +138,7 @@ def handle(request, registry, admin_servers):
         workers.release()
 
 
-def route(request, registry, admin_servers):
+def route(request, registry, admin_servers, staged_for=lambda servers: {}):
     path = request.path
     cookie = SimpleCookie(request.headers.get("Cookie", "")).get(COOKIE)
     session = digest(cookie.value) if cookie else None
@@ -155,7 +155,8 @@ def route(request, registry, admin_servers):
         if path == "/v1/me":
             return respond(request, 200, {"email": row[0] if row else None,
                                           "nickname": row[1] if row else None,
-                                          "mapAdmin": allowed_maps, **clan})
+                                          "mapAdmin": allowed_maps,
+                                          "mapPackages": staged_for(allowed_maps), **clan})
     # Some browsers redact Origin under a no-referrer policy. Only accept that
     # case when browser-controlled Fetch Metadata confirms the exact same origin.
     origin = request.headers.get("Origin")

@@ -40,6 +40,17 @@ The change takes effect on each player's next join from the website:
 - A removed address no longer receives the grant.
 - An admin who is already connected keeps their grant until they disconnect. To revoke it at once, kick them from Server Controls.
 
+## Uploading a map
+
+A lobby-account admin can upload a layout (`<map>.map.json`) or a ZIP package from the server's card on the website. The lobby checks the file's format and stages it. It replaces any earlier upload for that map. The upload takes effect on the next restart; the current match is unchanged.
+
+Within about 20 seconds the game server runs its own checks on the staged package, the same checks it runs before it activates a map. The checks cover the layout's limits, the collision world, standing room at every spawn, the minimap and the referenced GLB. The upload panel then shows one of two results:
+
+- **Server check passed.** The package becomes active on the next restart.
+- **Server rejected.** The message names the failing rule, for example `spawn 2 at (34.3, -42.4) is blocked by solid 5901 'wall' …`. Upload a fixed package. Until you do, a restart runs the bundled map instead.
+
+The server card shows the map the server is actually running: its name, whether it is `uploaded` or `bundled`, and its revision. That revision is the SHA-256 the lobby reported when you uploaded. `/map <name>` refuses a rejected package and keeps the current map.
+
 ## Admin password
 
 - **Initial password.** The password starts as `FC_ADMIN_PASSWORD`, or `admin` if that is not set.

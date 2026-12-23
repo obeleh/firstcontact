@@ -1,5 +1,6 @@
 """Integration check against an isolated PostgreSQL instance. Never opens SMTP."""
 import base64
+import hashlib
 import io
 from PIL import Image
 import http.client
@@ -16,6 +17,7 @@ import unittest
 from unittest.mock import patch
 
 import accounts
+import packages
 import service
 
 
@@ -137,11 +139,47 @@ class Accounts(unittest.TestCase):
                     return post("map-package", json.dumps(payload).encode(), Cookie=session,
                                 Origin=accounts.ORIGIN, **{"X-Game-Server": host, "Content-Type": "application/json"})
 
+                def rejected(level, **extra):
+                    payload = dict(schema=2, id=level, solids=[], scenery=[], spawns=[dict(pos=[i, 0], yaw=0) for i in range(4)], **extra)
+                    status, body = call_upload(json.dumps(payload).encode())
+                    self.assertEqual(status, 400)
+                    return body["error"]
+
+                def call_upload(body):
+                    conn = http.client.HTTPConnection(*server.server_address, timeout=5)
+                    conn.request("POST", "/v1/map-package", body, {"Cookie": session, "Origin": accounts.ORIGIN,
+                                 "X-Game-Server": host, "Content-Type": "application/json"})
+                    response = conn.getresponse()
+                    data = json.loads(response.read())
+                    conn.close()
+                    return response.status, data
+
                 self.assertEqual(heartbeat(address, "castle"), 204)
                 self.assertEqual(raw_upload("embassy"), 400)
                 self.assertEqual(raw_upload("castle", visual_scene="maps/missing.glb"), 400)
                 self.assertEqual(raw_upload("castle", stations=[{}]), 400)
+                # Each rejection names the rule to fix (#181).
+                self.assertEqual(rejected("embassy"), 'castle.map.json must have "id": "castle" for this server.')
+                self.assertEqual(rejected("castle", visual_scene="maps/missing.glb"),
+                                 "visual_scene assets/maps/missing.glb is not in the upload. Upload a ZIP that includes it.")
+                self.assertEqual(rejected("castle", stations=[{}]), "Training stations are only allowed on the range, at most 4.")
+                status, body = call_upload(b'{"schema": 2,')
+                self.assertEqual((status, body["error"].split(":")[0]), (400, "castle.map.json is not valid JSON"))
                 self.assertEqual(raw_upload("castle"), 201)
+                staged_layout, = Path(root).glob("*/castle/current/assets/maps/castle.map.json")
+                staged_revision = hashlib.sha256(staged_layout.read_bytes()).hexdigest()
+                # The server's verdict reaches this admin through /v1/me, never through /v1/servers.
+                report = json.dumps({"active": {"slug": "castle", "revision": "a" * 64, "source": "bundled"},
+                                     "staged": [{"slug": "castle", "revision": staged_revision, "ok": False,
+                                                 "error": "spawn 2 at (1.0, 2.0) is blocked by solid 4 'wall'"}]})
+                self.assertEqual(post("announce", b"0", Authorization="Bearer " + service.registry[0]["token"],
+                                      **{"X-Map-Admins": address, "X-Game-Map": "castle", "X-Map-State": report}), 204)
+                self.assertEqual(call("me", cookie=session)[1]["mapPackages"],
+                                 {host: [{"slug": "castle", "revision": staged_revision, "ok": False,
+                                          "error": "spawn 2 at (1.0, 2.0) is blocked by solid 4 'wall'"}]})
+                servers = call("servers")[1]["servers"]
+                self.assertEqual(servers[0]["map"], {"slug": "castle", "revision": "a" * 64, "source": "bundled"})
+                self.assertNotIn("blocked", json.dumps(servers))
                 selected, = Path(root).glob("*/castle/current/assets/maps/castle.map.json")
                 self.assertEqual(json.loads(selected.read_bytes())["id"], "castle")
                 self.assertEqual(heartbeat(""), 204)
@@ -542,6 +580,83 @@ class Accounts(unittest.TestCase):
                 self.assertEqual(entry["version"], None if value == "invalid" else value)
                 self.assertEqual(entry["revision"], "a"*40)
             self.assertEqual(announce({"X-Game-Version": "bad"}), 400)
+
+    def test_heartbeat_reports_the_active_map_and_staged_checks(self):
+        token = secrets.token_hex(32)
+        server = service.ThreadingHTTPServer(("127.0.0.1", 0), service.Directory)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        registry = [dict(address="example.com:4762", name="Test", token=token)]
+
+        def announce(**headers):
+            conn = http.client.HTTPConnection(*server.server_address, timeout=5)
+            conn.request("POST", "/v1/announce", b"0", {"Authorization": "Bearer " + token, **headers})
+            response = conn.getresponse()
+            response.read()
+            conn.close()
+            return response.status
+
+        # Byte for byte what the game server writes (src/map_state.rs).
+        written = ('{"active":{"slug":"castle","revision":"' + "ab" * 32 + '","source":"bundled"},'
+                   '"staged":[{"slug":"castle","revision":"' + "cd" * 32 + '","ok":false,'
+                   '"error":"spawn 2 at (1.0, 2.0) is blocked"},{"slug":"range","revision":null,"ok":true}]}')
+        with tempfile.TemporaryDirectory() as tmp, patch.object(service, "registry", registry, create=True), \
+                patch.object(service, "active", {}), patch.object(service, "staged", {}):
+            path = Path(tmp, "map")
+            self.assertEqual(service.map_state_header(str(path)), {})
+            path.write_text(written + "\n")
+            header = service.map_state_header(str(path))
+            self.assertEqual(header, {"X-Map-State": written})
+            self.assertEqual(announce(**header), 204)
+            entry = service.active["example.com:4762"][1]
+            self.assertEqual(entry["map"], {"slug": "castle", "revision": "ab" * 32, "source": "bundled"})
+            self.assertEqual(service.staged_for({"example.com:4762": "castle"}), {"example.com:4762": [
+                {"slug": "castle", "revision": "cd" * 32, "ok": False, "error": "spawn 2 at (1.0, 2.0) is blocked"},
+                {"slug": "range", "revision": None, "ok": True, "error": None}]})
+            # A heartbeat without the report forgets stale checks.
+            self.assertEqual(announce(), 204)
+            self.assertIsNone(service.active["example.com:4762"][1]["map"])
+            self.assertEqual(service.staged_for({"example.com:4762": "castle"}), {"example.com:4762": []})
+            good = json.loads(written)
+            for bad in (
+                "{", "[]", json.dumps(dict(good, extra=1)),
+                json.dumps(dict(good, active=dict(good["active"], slug="../x"))),
+                json.dumps(dict(good, active=dict(good["active"], revision="ab"))),
+                json.dumps(dict(good, active=dict(good["active"], source="other"))),
+                json.dumps(dict(good, staged=[dict(good["staged"][0], ok=True)])),
+                json.dumps(dict(good, staged=[dict(good["staged"][1], error="x")])),
+                json.dumps(dict(good, staged=[dict(good["staged"][0], error="x" * 301)])),
+                json.dumps(dict(good, staged=[dict(good["staged"][0], error="tab\there")])),
+                "x" * 5000,
+            ):
+                self.assertEqual(announce(**{"X-Map-State": bad}), 400, bad[:80])
+                path.write_text(bad)
+                self.assertEqual(service.map_state_header(str(path)), {})
+
+    def test_upload_errors_name_the_rule(self):
+        def check(level, **fields):
+            data = dict(schema=2, id=level, solids=[], scenery=[], spawns=[dict(pos=[i, 0], yaw=0) for i in range(4)])
+            data.update(fields)
+            with tempfile.TemporaryDirectory() as tmp:
+                layout = Path(tmp, "assets/maps", level + ".map.json")
+                layout.parent.mkdir(parents=True)
+                layout.write_text(json.dumps(data))
+                try:
+                    return packages.check_layout(layout, level)
+                except packages.LayoutError as error:
+                    return str(error)
+
+        self.assertRegex(check("castle"), "^[0-9a-f]{64}$")
+        self.assertEqual(check("castle", schema=1), "castle.map.json must use schema 2.")
+        self.assertEqual(check("castle", spawns=[]), "castle.map.json has 0 spawns. It needs exactly 4.")
+        self.assertEqual(check("castle", spawns=[dict(pos=[0, 0], yaw=0)] * 3 + [dict(pos=[0, 9999], yaw=0)]),
+                         'Spawn 3 needs "pos": [x, z] within 2000 m of the origin and a numeric yaw.')
+        self.assertEqual(check("castle", visual_scene="../x.glb"),
+                         "visual_scene must be a .glb path under assets/ using letters, digits, _, . and -.")
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaises(packages.LayoutError) as missing:
+            packages.check_layout(Path(tmp, "assets/maps/castle.map.json"), "castle")
+        self.assertEqual(str(missing.exception), "The package has no assets/maps/castle.map.json.")
 
     def test_heartbeat_reports_capacity(self):
         token = secrets.token_hex(32)

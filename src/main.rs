@@ -52,7 +52,14 @@ fn main() -> std::io::Result<()> {
     let scene = if mode.as_deref() == Some("--server") {
         match sim::maps::load_slug(&map_slug, map_art::read_scene) {
             Ok((_, _, _, scene)) => scene,
-            Err(_) => sim::maps::load_package(level, map_art::read_scene),
+            // Never swap in another uploaded package. Say which map runs instead (#181).
+            Err(e) => {
+                eprintln!(
+                    "cannot start map '{map_slug}': {e}. Starting the bundled {} map instead.",
+                    sim::maps::id(level)
+                );
+                None
+            }
         }
     } else {
         None

@@ -44,6 +44,7 @@ spec:
             - {name: BOT_COUNT, value: "0"}
             - {name: BOT_COUNT_FILE, value: /run/game/bots}
             - {name: CAPACITY_FILE, value: /run/game/capacity}
+            - {name: MAP_STATE_FILE, value: /run/game/map}
             - {name: PLAYER_NAMES, value: "1"}
             - {name: GAME_REVISION, value: "GAME_TAG"}
             - name: FC_MAP_ADMINS
@@ -67,6 +68,7 @@ spec:
             - {name: FC_BOT_COUNT_FILE, value: /run/game/bots}
             - {name: FC_CAPACITY_FILE, value: /run/game/capacity}
             - {name: FC_METRICS_FILE, value: /run/game/metrics.prom}
+            - {name: FC_MAP_STATE_FILE, value: /run/game/map}
             - {name: FC_PACKAGES, value: /packages}
             - {name: FIRST_CONTACT_SERVER_LOG, value: /tmp/net-trace}
             - name: FC_JOIN_KEY

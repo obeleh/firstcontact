@@ -16,6 +16,10 @@ LIMIT = 128 * 1024**2
 busy = threading.Lock()
 
 
+class LayoutError(ValueError):
+    """A layout problem the uploader can fix. The message is shown to them (#181)."""
+
+
 def unpack(source, root, level):
     expected = f"assets/maps/{level}.map.json"
     seen = set()
@@ -88,33 +92,49 @@ def pin_scene(path):
 
 
 def check_layout(layout, level):
+    name = f"{level}.map.json"
     if not layout.is_file():
-        raise ValueError
+        raise LayoutError(f"The package has no assets/maps/{name}.")
     raw = layout.read_bytes()
-    data = json.loads(raw.decode("utf8"))
-    if (not isinstance(data, dict) or data.get("schema") != 2 or data.get("id") != level
-            or not all(isinstance(data.get(k), list) for k in ("solids", "scenery", "spawns"))
-            or len(data["spawns"]) != 4 or max(len(data["solids"]), len(data["scenery"])) > 8192):
-        raise ValueError
+    try:
+        data = json.loads(raw.decode("utf8"))
+    except UnicodeDecodeError:
+        raise LayoutError(f"{name} is not UTF-8 text.") from None
+    except json.JSONDecodeError as error:
+        raise LayoutError(f"{name} is not valid JSON: {error.msg} at line {error.lineno}.") from None
+    if not isinstance(data, dict):
+        raise LayoutError(f"{name} must be a JSON object.")
+    if data.get("schema") != 2:
+        raise LayoutError(f"{name} must use schema 2.")
+    if data.get("id") != level:
+        raise LayoutError(f'{name} must have "id": "{level}" for this server.')
+    if not all(isinstance(data.get(k), list) for k in ("solids", "scenery", "spawns")):
+        raise LayoutError(f"{name} needs solids, scenery and spawns lists.")
+    if len(data["spawns"]) != 4:
+        raise LayoutError(f"{name} has {len(data['spawns'])} spawns. It needs exactly 4.")
+    if max(len(data["solids"]), len(data["scenery"])) > 8192:
+        raise LayoutError(f"{name} has more than 8192 solids or scenery items.")
     stations = data.get("stations", [])
     if not isinstance(stations, list) or len(stations) > 4 or (level != "range" and stations):
-        raise ValueError
-    for spawn in data["spawns"]:
-        if not isinstance(spawn, dict):
-            raise ValueError
-        pos, yaw = spawn.get("pos"), spawn.get("yaw")
+        raise LayoutError("Training stations are only allowed on the range, at most 4.")
+    for i, spawn in enumerate(data["spawns"]):
+        pos, yaw = (spawn.get("pos"), spawn.get("yaw")) if isinstance(spawn, dict) else (None, None)
         if (not isinstance(pos, list) or len(pos) != 2
                 or not all(type(v) in (int, float) and abs(v) <= 2000 for v in pos)
                 or type(yaw) not in (int, float) or not abs(yaw) <= 1000):
-            raise ValueError
+            raise LayoutError(f"Spawn {i} needs \"pos\": [x, z] within 2000 m of the origin and a numeric yaw.")
     scene = data.get("visual_scene")
     if scene is not None:
         if (not isinstance(scene, str) or not scene.lower().endswith(".glb")
-                or any(not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*", part) for part in scene.split("/"))
-                or not (layout.parent.parent / scene).is_file()):
-            raise ValueError
+                or any(not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*", part) for part in scene.split("/"))):
+            raise LayoutError("visual_scene must be a .glb path under assets/ using letters, digits, _, . and -.")
+        if not (layout.parent.parent / scene).is_file():
+            raise LayoutError(f"visual_scene assets/{scene} is not in the upload. Upload a ZIP that includes it.")
         source = layout.parent.parent / scene
-        name = pin_scene(source)
+        try:
+            name = pin_scene(source)
+        except (ValueError, UnicodeError):
+            raise LayoutError(f"assets/{scene} must be a self-contained GLB 2.0 file with embedded buffers and images.") from None
         target = layout.parent.parent / name
         if source != target:
             if target.exists():
@@ -123,7 +143,7 @@ def check_layout(layout, level):
         data["visual_scene"] = name
         raw = json.dumps(data, separators=(",", ":"), allow_nan=False).encode()
         if len(raw) > 8 * 1024**2:
-            raise ValueError
+            raise LayoutError("The layout exceeds 8 MiB.")
         layout.write_bytes(raw)
     return hashlib.sha256(raw).hexdigest()
 
@@ -180,8 +200,10 @@ def upload(request, server, level, respond):
     try:
         request.connection.settimeout(30)
         revision = stage(request.rfile, length, server, level, raw)
+    except LayoutError as error:
+        return respond(request, 400, {"error": str(error)})
     except (ValueError, RecursionError, EOFError, zipfile.BadZipFile, zlib.error, FileExistsError, NotADirectoryError):
-        return respond(request, 400, {"error": f"Check the {level} layout. ZIPs must include assets/maps/{level}.map.json and any referenced GLB."})
+        return respond(request, 400, {"error": f"Check the {level} package. ZIPs may only hold assets/maps/{level}.map.json and textures or GLB files under assets/."})
     except OSError:
         return respond(request, 503, {"error": "Could not store the package. Please retry."})
     finally:
