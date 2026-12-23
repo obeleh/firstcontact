@@ -1,5 +1,6 @@
 use crate::injury::{self, Health};
 use crate::rewind;
+use crate::shot_trace::{self, ShotTrace};
 use crate::sim::*;
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -18,11 +19,13 @@ const MAX_RECOVERY: u8 = 16;
 mod delta;
 #[cfg(feature = "client")]
 #[path = "map_cache.rs"]
-mod map_cache;
+pub mod map_cache;
 #[path = "map_join.rs"]
 mod map_join;
 #[path = "map_state.rs"]
 mod map_state;
+#[path = "scene_delta.rs"]
+mod scene_delta;
 #[path = "server_metrics.rs"]
 mod server_metrics;
 #[path = "transport.rs"]
@@ -129,6 +132,9 @@ pub struct Input {
     pub duck: bool,
     pub prone: bool,
     pub jog: bool,
+    /// Held shuffle walk (#208).
+    #[serde(default)]
+    pub shuffle: bool,
     pub aim: bool,
     pub fire: bool,
     pub reload: bool,
@@ -158,6 +164,7 @@ impl Input {
         // Through a scope the sprint key holds breath instead.
         p.jog = self.jog && !p.scoped();
         p.breathe(self.jog, DT);
+        p.shuffle = self.shuffle;
         if self.calibration {
             p.recoil = 0.;
             p.kick = 0.;
@@ -249,6 +256,8 @@ pub struct Pose {
     pub lean: f32,
     /// In the air after a takeoff; clears on the landing that follows.
     pub jumped: bool,
+    /// Shuffle walking, so footsteps stay hushed (#208).
+    pub shuffle: bool,
     /// Seconds left on the server's reload timer, zero when not reloading.
     #[serde(with = "packed::fiftieths")]
     pub reload: f32,
@@ -266,6 +275,7 @@ impl Pose {
             yaw: p.yaw,
             lean: p.lean,
             jumped: p.jumped,
+            shuffle: p.shuffle,
             reload: p.reload.max(0.),
         }
     }
@@ -1442,6 +1452,8 @@ struct Peer {
     admin: bool,
     /// The admin status this client was last told.
     told_admin: bool,
+    /// Owes this client the map list: on join, and when it asks (#204).
+    owe_maps: bool,
     /// Wrong `/login` passwords on this connection.
     failed_logins: u8,
     throttle: chat::Throttle,
@@ -1583,6 +1595,7 @@ impl Peer {
                         self.message = Some(text.trim().to_owned());
                     }
                 }
+                transport::Request::Maps => self.owe_maps = true,
                 transport::Request::Ping(ms) => {
                     // Small jitter would rebroadcast the board for nothing.
                     let ms = ms.min(999);
@@ -2349,6 +2362,13 @@ pub fn serve_with_art(
         return Err(io::Error::other("multiplayer map exceeds 2 MiB"));
     }
     let mut joining = Vec::<map_join::Joining>::new();
+    // Chunk digests of the scene, so a join only plans which chunks to send (#184).
+    let index_scene = |art: &[Option<Vec<u8>>]| {
+        art.get(crate::map_art::SCENE_ID)
+            .and_then(Option::as_deref)
+            .map(scene_delta::Index::new)
+    };
+    let mut scene_index = index_scene(&art);
     // Preserve player nickname, admin session, and team assignment across
     // seamless `/map <slug>` transitions for up to 45 seconds (#130).
     let mut rejoin_grants: std::collections::HashMap<
@@ -2507,6 +2527,15 @@ pub fn serve_with_art(
         for p in peers.iter_mut().filter(|p| p.admin != p.told_admin) {
             p.told_admin = p.admin;
             let _ = p.wire.send(&transport::Reply::Admin(p.admin));
+        }
+        if peers.iter().any(|p| p.owe_maps) {
+            let mut slugs = maps::discover_maps();
+            slugs.truncate(transport::MAX_MAPS);
+            let list = transport::Reply::Maps(slugs, current_slug.clone());
+            for p in peers.iter_mut().filter(|p| p.owe_maps) {
+                p.owe_maps = false;
+                let _ = p.wire.send(&list);
+            }
         }
         let orders: Vec<_> = peers
             .iter_mut()
@@ -2883,6 +2912,7 @@ pub fn serve_with_art(
                     Ok((new_slug, target, new_rev, new_bytes, scene)) => {
                         if art.len() > crate::map_art::SCENE_ID {
                             art[crate::map_art::SCENE_ID] = scene;
+                            scene_index = index_scene(&art);
                         }
                         current_slug = new_slug;
                         level = target;
@@ -3238,6 +3268,35 @@ pub fn serve_with_art(
                     b.killer = killer;
                 }
             }
+            // Explain the shot to an admin shooter's inspect view (#163).
+            if peers.iter().any(|p| p.id == event.shooter && p.admin) {
+                let soldiers: Vec<_> = peers
+                    .iter()
+                    .map(|p| (p.id, &p.player))
+                    .chain(bots.iter().map(|b| (b.id, &b.player)))
+                    .filter(|(id, _)| *id != event.shooter)
+                    .map(|(id, p)| {
+                        let met = history.pose(id, tick, event.rewind);
+                        (id, met.unwrap_or_else(|| Pose::of(id, p)))
+                    })
+                    .collect();
+                let (target, closest, verdict) =
+                    shot_trace::explain(&event.shot, event.victim, soldiers.into_iter());
+                let trace = transport::Reply::Trace(Box::new(ShotTrace {
+                    id: event.id,
+                    seq: event.seq,
+                    fired: fired.tick,
+                    landed: tick,
+                    rewind: event.rewind,
+                    shot: event.shot,
+                    target,
+                    closest,
+                    verdict,
+                }));
+                if let Some(p) = peers.iter_mut().find(|p| p.id == event.shooter) {
+                    let _ = p.wire.send(&trace);
+                }
+            }
             println!(
                 "shot {} player {} seq {} rewind {:.0} ms hit {:?} strike {:?}",
                 event.id,
@@ -3492,7 +3551,7 @@ pub fn serve_with_art(
         // A downloading player reserves a slot but cannot be shot or spawn
         // until its client has validated the exact layout used for simulation.
         for i in (0..joining.len()).rev() {
-            match joining[i].advance(&bytes, revision, &art) {
+            match joining[i].advance(&bytes, revision, &art, scene_index.as_ref()) {
                 Ok(false) => continue,
                 Err(_) => {
                     joining.swap_remove(i);
@@ -3552,6 +3611,7 @@ pub fn serve_with_art(
                 name: restored_name,
                 admin,
                 told_admin: false,
+                owe_maps: true,
                 failed_logins: 0,
                 throttle: default(),
                 message: None,
@@ -3587,11 +3647,18 @@ pub fn serve_with_art(
 #[path = "net_trace.rs"]
 mod net_trace;
 #[cfg(feature = "client")]
+pub use map_join::{Progress, Stage};
+#[cfg(feature = "client")]
 pub use prediction::{Client, Last3};
 #[cfg(feature = "client")]
 mod prediction {
     use super::*;
     use std::collections::VecDeque;
+
+    /// Tries to follow the server to a new map before giving up (#183).
+    const SWITCH_ATTEMPTS: u8 = 3;
+    /// Wait before the next try, multiplied by the failures so far.
+    const SWITCH_BACKOFF: Duration = Duration::from_secs(1);
 
     /// The mean of the last three samples (#135): quick enough to follow a
     /// change, steady enough to read.
@@ -3625,6 +3692,12 @@ mod prediction {
         wire: Wire,
         address: String,
         retry: Option<std::thread::JoinHandle<io::Result<Self>>>,
+        /// How far the reconnection in `retry` has got (#183).
+        retry_progress: std::sync::Arc<std::sync::Mutex<Progress>>,
+        /// Failed attempts to follow the server to a new map, and when to
+        /// try again.
+        switch_failures: u8,
+        retry_at: Option<Instant>,
         pub id: u64,
         pub(super) seq: u64,
         pending: VecDeque<(Input, Instant)>,
@@ -3636,6 +3709,9 @@ mod prediction {
         pub shift: Vec3,
         pub playback: crate::playback::Playback,
         pub predicted_fire: bool,
+        /// The shot this tick's input fired, by its input sequence, so the
+        /// game can draw it as it leaves the rifle (#206).
+        pub predicted_shot: Option<(u64, Shot)>,
         pub predicted_ids: VecDeque<u64>,
         /// Frag grenades from the latest snapshot.
         pub grenades: Vec<Vec3>,
@@ -3685,8 +3761,9 @@ mod prediction {
         pub fn join(
             address: &str,
             latency_ms: u64,
-            progress: impl FnMut(usize),
+            mut progress: impl FnMut(Progress),
         ) -> io::Result<Self> {
+            progress(Progress::default());
             let stream = TcpStream::connect(address)?;
             let mut channel = transport::Channel::open(stream.peer_addr()?, latency_ms);
             let mut wire = Wire::new(stream)?;
@@ -3703,6 +3780,9 @@ mod prediction {
                 wire,
                 address: address.into(),
                 retry: None,
+                retry_progress: default(),
+                switch_failures: 0,
+                retry_at: None,
                 id: 0,
                 seq: 0,
                 pending: default(),
@@ -3714,6 +3794,7 @@ mod prediction {
                 shift: Vec3::ZERO,
                 playback: default(),
                 predicted_fire: false,
+                predicted_shot: None,
                 predicted_ids: default(),
                 grenades: vec![],
                 blasts: vec![],
@@ -3788,6 +3869,11 @@ mod prediction {
         pub fn kills(&self) -> &[(Instant, Kill)] {
             &self.channel.kills
         }
+        /// The server's explanations of this admin's latest shots, oldest
+        /// first (#163).
+        pub fn traces(&self) -> impl DoubleEndedIterator<Item = &ShotTrace> {
+            self.channel.traces.iter()
+        }
         pub fn messages(&self, open: bool) -> impl Iterator<Item = &chat::Line> {
             self.channel.log.lines(open)
         }
@@ -3813,27 +3899,81 @@ mod prediction {
         pub fn map_switching(&self) -> Option<&str> {
             self.channel.map_switching.as_deref()
         }
+        /// The server's switchable map slugs and its current one, once it has said (#204).
+        pub fn maps(&self) -> Option<(&[String], &str)> {
+            self.channel
+                .maps
+                .as_ref()
+                .map(|(slugs, current)| (slugs.as_slice(), current.as_str()))
+        }
+        #[cfg(test)]
+        pub fn forget_maps(&mut self) {
+            self.channel.maps = None;
+        }
+        /// Ask the server for its map list again; uploaded maps can appear at any time.
+        pub fn request_maps(&mut self) {
+            if let Err(e) = self
+                .channel
+                .reliable(&mut self.wire, transport::Request::Maps)
+            {
+                self.error = Some(e.to_string());
+            }
+        }
+        /// How far a reconnection, or a switch to the server's new map, has
+        /// got while one is running (#183).
+        pub fn join_progress(&self) -> Option<Progress> {
+            self.retry.as_ref().map(|_| {
+                *self
+                    .retry_progress
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+            })
+        }
+        /// Failed attempts to follow the server to its new map so far.
+        pub fn switch_failures(&self) -> u8 {
+            self.switch_failures
+        }
         pub fn reconnect(&mut self, requested: bool) {
             let auto_switch = self.channel.map_switching.is_some();
             if self.retry.as_ref().is_some_and(|job| job.is_finished()) {
                 let job = self.retry.take().unwrap();
-                match job.join() {
-                    Ok(Ok(new)) => *self = new,
-                    Ok(Err(err)) => {
-                        self.channel.map_switching = None;
-                        self.error = Some(err.to_string());
+                let err = match job.join() {
+                    Ok(Ok(new)) => {
+                        *self = new;
+                        return;
                     }
-                    Err(_) => {
-                        self.channel.map_switching = None;
-                        self.error = Some("connection failed".into());
-                    }
+                    Ok(Err(err)) => err.to_string(),
+                    Err(_) => "connection failed".into(),
+                };
+                self.error = Some(err);
+                // Keep following the server to its new map for a few tries,
+                // so one failed download does not end the session.
+                self.switch_failures += 1;
+                if auto_switch && self.switch_failures < SWITCH_ATTEMPTS {
+                    self.retry_at =
+                        Some(Instant::now() + SWITCH_BACKOFF * u32::from(self.switch_failures));
+                } else {
+                    self.channel.map_switching = None;
+                    self.retry_at = None;
                 }
-            } else if (requested || auto_switch) && self.retry.is_none() && self.error.is_some() {
+            } else if (requested || auto_switch)
+                && self.retry.is_none()
+                && self.error.is_some()
+                && (requested || self.retry_at.is_none_or(|at| Instant::now() >= at))
+            {
+                if requested {
+                    self.switch_failures = 0;
+                }
+                self.retry_at = None;
                 let address = self.address.clone();
                 let ms = self.latency_ms;
                 let saved = self.channel.name.clone().or_else(saved_nickname);
+                let progress = std::sync::Arc::new(std::sync::Mutex::new(Progress::default()));
+                self.retry_progress = progress.clone();
                 self.retry = Some(std::thread::spawn(move || {
-                    let mut client = Self::with_latency(&address, ms)?;
+                    let mut client = Self::join(&address, ms, |p| {
+                        *progress.lock().unwrap_or_else(|e| e.into_inner()) = p;
+                    })?;
                     if let Some(name) = saved {
                         let _ = client.identify(format!("name:{name}"));
                     }
@@ -3859,6 +3999,14 @@ mod prediction {
             let previous_tick = self.authoritative_tick;
             let udp_before = self.channel.received;
             let frames = self.channel.frames(&mut self.wire)?;
+            for trace in &mut self.channel.traces {
+                for h in [&mut trace.shot.hit, &mut trace.shot.entry]
+                    .into_iter()
+                    .flatten()
+                {
+                    h.name = map.surface_name(h.surface).unwrap_or("?");
+                }
+            }
             if let Some(t) = &mut self.trace {
                 t.row.snapshots = frames.len();
                 t.row.udp_frames = self.channel.received - udp_before;
@@ -3972,7 +4120,8 @@ mod prediction {
             self.tick += 1;
             map.move_plate(self.tick as f32 * DT);
             let last = p.last;
-            self.predicted_fire = cmd.apply(p, map).is_some();
+            self.predicted_shot = cmd.apply(p, map).map(|shot| (cmd.seq, shot));
+            self.predicted_fire = self.predicted_shot.is_some();
             if self.predicted_fire {
                 self.predicted_ids.push_back(cmd.seq);
             }
@@ -4003,6 +4152,61 @@ mod prediction {
             Ok(events)
         }
     }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn a_failed_map_switch_retries_then_hands_the_player_a_rejoin() {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap().to_string();
+            std::thread::spawn(move || {
+                let _ = serve(listener, Level::Range, &[], GameMode::Deathmatch);
+            });
+            let mut client = Client::with_latency(&addr, 0).unwrap();
+            // The server moved to a new map and is unreachable for now.
+            let gone = TcpListener::bind("127.0.0.1:0").unwrap();
+            client.address = gone.local_addr().unwrap().to_string();
+            drop(gone);
+            client.channel.map_switching = Some("range".into());
+            client.error = Some("switching".into());
+            let start = Instant::now();
+            let mut tries = vec![];
+            while client.map_switching().is_some() && start.elapsed() < Duration::from_secs(20) {
+                client.reconnect(false);
+                if client.retrying() && tries.last() != Some(&client.switch_failures()) {
+                    tries.push(client.switch_failures());
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(tries, [0, 1, 2], "three attempts");
+            assert_eq!(client.switch_failures(), SWITCH_ATTEMPTS);
+            assert!(client.map_switching().is_none() && client.error.is_some());
+            // One then two seconds of backoff between the attempts.
+            assert!(
+                start.elapsed() >= SWITCH_BACKOFF * 3,
+                "{:?}",
+                start.elapsed()
+            );
+            // Without a request it stays put; Enter rejoins the server.
+            client.reconnect(false);
+            assert!(!client.retrying());
+            client.address = addr;
+            client.reconnect(true);
+            let start = Instant::now();
+            while client.retrying() || client.error.is_some() {
+                assert!(
+                    start.elapsed() < Duration::from_secs(10),
+                    "{:?}",
+                    client.error
+                );
+                client.reconnect(false);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(client.switch_failures(), 0);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -4020,6 +4224,31 @@ mod tests {
             jog,
             ..default()
         }
+    }
+    #[test]
+    fn a_held_shuffle_slows_the_server_player_and_reaches_the_snapshot() {
+        let map = Range::layout();
+        let mut p = Player::default();
+        let walk = |p: &mut Player, shuffle: bool| {
+            for _ in 0..48 {
+                Input {
+                    movement: Vec2::NEG_Y,
+                    shuffle,
+                    ..default()
+                }
+                .apply(p, &map);
+            }
+            p.speed.length()
+        };
+        let shuffle = walk(&mut p, true);
+        assert!(Pose::of(1, &p).shuffle);
+        let pose = postcard::from_bytes::<Pose>(&postcard::to_stdvec(&Pose::of(1, &p)).unwrap());
+        assert!(pose.unwrap().shuffle, "the flag survives the wire");
+        assert!(shuffle < walk(&mut p, false) * 0.5);
+        assert!(
+            !Pose::of(1, &p).shuffle,
+            "releasing the key restores the step"
+        );
     }
     #[test]
     fn working_the_bolt_drops_the_scope_until_aim_is_pressed_again() {
@@ -4637,11 +4866,19 @@ mod tests {
         // Trigger live map switch to Range.
         client.say("/map range".into());
         let mut switched = false;
+        let mut noticed = None;
+        let mut stages = vec![];
         for _ in 0..200 {
+            if let Some(p) = client.join_progress()
+                && stages.last() != Some(&p.stage)
+            {
+                stages.push(p.stage);
+            }
             if client.error.is_some() {
                 // Automatic transition without manual Enter (requested = false)!
                 client.reconnect(false);
             } else if let Err(e) = client.update(Input::default(), &mut player, &mut map) {
+                noticed = Some(Instant::now());
                 client.error = Some(e.to_string());
                 assert_eq!(
                     client.map_switching(),
@@ -4669,6 +4906,10 @@ mod tests {
             client.admin(),
             client.error
         );
+        // #183: a switch to a cached map takes well under five seconds.
+        let took = noticed.unwrap().elapsed();
+        assert!(took < Duration::from_secs(5), "{took:?} {stages:?}");
+        eprintln!("cached switch took {took:?}, stages seen {stages:?}");
     }
     #[test]
     fn players_pick_sides_without_stranding_a_team() {
@@ -4988,6 +5229,7 @@ mod tests {
             yaw: 2.1,
             lean: -0.42,
             jumped: false,
+            shuffle: false,
             reload: 2.15,
         };
         // Bot ids are the longest on the wire.
@@ -5118,6 +5360,7 @@ mod tests {
         let wire = Wire::new(listener.accept().unwrap().0).unwrap();
         let peer = Peer {
             told_admin: false,
+            owe_maps: true,
             failed_logins: 0,
             stats: None,
             name: None,
@@ -5563,8 +5806,8 @@ mod tests {
         let encoded =
             transport::encode(&transport::Reply::Welcome(Level::Embassy, 3, revision)).unwrap();
         assert!(
-            encoded.starts_with(b"FC26"),
-            "expected FC26 tag, got {:?}",
+            encoded.starts_with(b"FC28"),
+            "expected FC28 tag, got {:?}",
             &encoded[..4.min(encoded.len())]
         );
         match transport::decode::<transport::Reply>(&encoded).unwrap() {
@@ -5581,7 +5824,9 @@ mod tests {
     fn decoding_rejects_prior_protocol_tags() {
         // A client speaking FC10 (or any other tag) must not be silently
         // accepted — it would bypass the revision handshake entirely.
-        for tag in [b"FC10", b"FC21", b"FC22", b"FC23", b"FC24", b"FC25"] {
+        for tag in [
+            b"FC10", b"FC21", b"FC22", b"FC23", b"FC24", b"FC25", b"FC26",
+        ] {
             let mut legacy = tag.to_vec();
             legacy.extend_from_slice(&[0; 8]);
             assert!(transport::decode::<transport::Reply>(&legacy).is_err());
@@ -6078,6 +6323,46 @@ mod tests {
 
     #[cfg(feature = "client")]
     #[test]
+    fn joining_clients_learn_every_server_map_and_can_ask_again() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            let _ = serve(listener, Level::Range, &[], GameMode::Deathmatch);
+        });
+        let mut client = Client::with_latency(&addr, 0).unwrap();
+        let (mut map, mut player) = client.world();
+        let mut tick = |client: &mut Client, until: &dyn Fn(&Client) -> bool| {
+            for _ in 0..320 {
+                client.update(default(), &mut player, &mut map).unwrap();
+                if until(client) {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_secs_f32(DT));
+            }
+            false
+        };
+        assert!(tick(&mut client, &|c| c.maps().is_some()), "sent on join");
+        let (slugs, current) = client.maps().unwrap();
+        assert_eq!(current, "range");
+        assert_eq!(slugs, maps::discover_maps().as_slice());
+        // Uploaded packages (River, Wilderness) come from the same discovery.
+        for slug in ["range", "embassy", "castle"] {
+            assert!(
+                slugs.iter().any(|s| s == slug),
+                "{slug} missing from {slugs:?}"
+            );
+        }
+
+        client.forget_maps();
+        client.request_maps();
+        assert!(
+            tick(&mut client, &|c| c.maps().is_some()),
+            "sent again on request"
+        );
+    }
+
+    #[cfg(feature = "client")]
+    #[test]
     fn players_rename_with_name_but_never_to_a_taken_name() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap().to_string();
@@ -6287,6 +6572,93 @@ mod tests {
 
     #[cfg(feature = "client")]
     #[test]
+    fn a_grenadier_selects_the_held_launcher_and_the_trigger_fires_it() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            let _ = serve(listener, Level::Range, &[], GameMode::Deathmatch);
+        });
+        let mut client = Client::with_latency(&addr, 0).unwrap();
+        let (mut map, mut player) = client.world();
+        let mut slots = vec![];
+        let mut rounds = vec![];
+        for tick in 0..480 {
+            if tick == 8 {
+                client.say("/role grenadier".into());
+            }
+            let cmd = Input {
+                switch: (tick == 64).then_some(WeaponSlot::Launcher),
+                fire: matches!(tick, 140 | 141),
+                yaw: player.yaw,
+                pitch: -0.1,
+                ..default()
+            };
+            client.update(cmd, &mut player, &mut map).unwrap();
+            if slots.last() != Some(&player.slot) {
+                slots.push(player.slot);
+            }
+            if rounds.last() != Some(&player.grenades) {
+                rounds.push(player.grenades);
+            }
+            std::thread::sleep(Duration::from_secs_f32(DT));
+        }
+        assert_eq!(player.role, UnitRole::Grenadier);
+        assert_eq!(
+            slots,
+            [WeaponSlot::Rifle, WeaponSlot::Launcher],
+            "{slots:?}"
+        );
+        let full = UnitRole::Grenadier.specs().grenades;
+        assert_eq!(
+            rounds.last(),
+            Some(&(full - 1)),
+            "one round fired: {rounds:?}"
+        );
+        assert_eq!(
+            player.ammo,
+            player.rifle.specs().capacity,
+            "the rifle never fired"
+        );
+    }
+
+    #[cfg(feature = "client")]
+    #[test]
+    fn a_sniper_online_holds_the_scoped_rifle_and_aims_through_its_scope() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            let _ = serve(listener, Level::Range, &[], GameMode::Deathmatch);
+        });
+        let mut client = Client::with_latency(&addr, 0).unwrap();
+        let (mut map, mut player) = client.world();
+        let mut scoped = false;
+        for tick in 0..320 {
+            if tick == 8 {
+                client.say("/role sniper".into());
+            }
+            let cmd = Input {
+                aim: tick >= 160,
+                yaw: player.yaw,
+                pitch: player.pitch,
+                ..default()
+            };
+            client.update(cmd, &mut player, &mut map).unwrap();
+            scoped |= player.scoped();
+            std::thread::sleep(Duration::from_secs_f32(DT));
+        }
+        // Before #210 the client rebuilt a default service rifle from every
+        // snapshot, so the scope picture never showed online (#199).
+        assert_eq!(player.role, UnitRole::Sniper);
+        assert_eq!(player.rifle, UnitRole::Sniper.specs().default_rifle);
+        assert!(player.rifle.specs().scoped);
+        assert!(
+            scoped,
+            "aiming a sniper rifle online looks through the scope"
+        );
+    }
+
+    #[cfg(feature = "client")]
+    #[test]
     fn a_held_smoke_grenade_pours_a_cloud_every_client_sees_without_a_blast() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap().to_string();
@@ -6444,8 +6816,12 @@ mod tests {
         let mut target = Client::with_latency(&addr, 0).unwrap();
         let (mut map_b, mut b) = target.world();
         let mut seen = std::collections::HashMap::new();
-        let (mut agreed, mut disputed) = (0, 0);
+        let (mut agreed, mut disputes) = (0, vec![]);
+        let mut rewinds = std::collections::HashMap::new();
         let (mut placed, mut heading) = (false, 1.);
+        // Match the server's 64 Hz clock. Sleeping a full tick after processing
+        // both clients makes the shooter drift beyond the rewind window.
+        let mut next = std::time::Instant::now();
         for tick in 0..1600u64 {
             // Run to the open ground left of the first board, in clear view
             // of the shooter's spawn, then strafe across it.
@@ -6498,18 +6874,77 @@ mod tests {
                 if event.landed && event.shooter == shooter.id {
                     match seen.remove(&event.seq) {
                         Some(true) if event.victim == Some(target.id) => agreed += 1,
-                        Some(true) => disputed += 1,
+                        Some(true) => disputes.push(event.seq),
                         _ => {}
                     }
                 }
             }
-            std::thread::sleep(Duration::from_secs_f32(DT));
+            for trace in shooter.traces() {
+                rewinds.insert(trace.seq, trace.rewind);
+            }
+            next += Duration::from_secs_f32(DT);
+            std::thread::sleep(next.saturating_duration_since(std::time::Instant::now()));
         }
-        assert!(agreed >= 5, "agreed {agreed} disputed {disputed}");
+        // A shot the server could not rewind far enough is the bound at
+        // work, not a dispute: under machine load this loop falls behind the
+        // server (#163 traces report each shot's rewind).
+        let capped = |seq: &u64| {
+            rewinds
+                .get(seq)
+                .is_some_and(|&r| r >= crate::rewind::MAX_TICKS as f32)
+        };
+        let disputed = disputes.iter().filter(|seq| !capped(seq)).count();
+        let capped = disputes.len() - disputed;
+        assert!(
+            agreed >= 5,
+            "agreed {agreed} disputed {disputed} capped {capped}"
+        );
         assert!(
             disputed * 10 <= agreed,
-            "agreed {agreed} disputed {disputed}"
+            "agreed {agreed} disputed {disputed} capped {capped}"
         );
+    }
+
+    #[cfg(feature = "client")]
+    #[test]
+    fn an_admin_receives_a_trace_for_each_landed_shot() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            let _ = serve(listener, Level::Range, &[], GameMode::Deathmatch);
+        });
+        // A loopback player without a join key is the server's admin.
+        let mut shooter = Client::with_latency(&addr, 0).unwrap();
+        let (mut map, mut p) = shooter.world();
+        let mut landed = vec![];
+        for tick in 0..480u64 {
+            let input = Input {
+                yaw: p.yaw,
+                pitch: -0.05,
+                aim: true,
+                calibration: true,
+                respawn: true,
+                fire: tick % 32 == 16,
+                ..default()
+            };
+            for event in shooter.update(input, &mut p, &mut map).unwrap() {
+                if event.landed && event.shooter == shooter.id {
+                    landed.push((event.id, event.seq));
+                }
+            }
+            std::thread::sleep(Duration::from_secs_f32(DT));
+        }
+        assert!(shooter.admin());
+        let traces: Vec<_> = shooter.traces().collect();
+        assert!(traces.len() >= 4, "{} traces, {landed:?}", traces.len());
+        for trace in traces {
+            assert!(landed.contains(&(trace.id, trace.seq)), "{landed:?}");
+            assert!(trace.landed >= trace.fired);
+            // Nobody else is on the range, and the ground stopped it.
+            assert_eq!(trace.verdict, crate::shot_trace::Verdict::Clear);
+            assert_ne!(trace.shot.hit.map(|h| h.name), Some("?"));
+            assert!(trace.summary(|_| None).contains("no one within"));
+        }
     }
 
     #[cfg(feature = "client")]
@@ -6566,6 +7001,7 @@ mod tests {
         let (mut map_b, mut b) = observer.world();
         let mut received_a = vec![];
         let mut received_b = vec![];
+        let mut predicted = vec![];
         for tick in 0..192 {
             let input = Input {
                 fire: tick == 32 || tick == 48 || (64..=82).contains(&tick),
@@ -6574,6 +7010,7 @@ mod tests {
                 ..default()
             };
             let events = shooter.update(input, &mut a, &mut map_a).unwrap();
+            predicted.extend(shooter.predicted_shot);
             received_a.extend(events.into_iter().filter(|e| e.shooter == shooter.id));
             let events = observer.update(default(), &mut b, &mut map_b).unwrap();
             received_b.extend(events.into_iter().filter(|e| e.shooter == shooter.id));
@@ -6597,6 +7034,16 @@ mod tests {
             [false, false, true, false, false, true]
         );
         assert_eq!(launches(&received_b), fired);
+        // The shooter predicts each shot, tracer and all, under the sequence
+        // the server reports it by, so its tracer is drawn once (#206).
+        let foreseen: Vec<_> = predicted.iter().map(|(seq, s)| (*seq, s.tracer)).collect();
+        assert_eq!(foreseen, fired);
+        for ((_, mine), theirs) in predicted
+            .iter()
+            .zip(received_a.iter().filter(|e| !e.landed))
+        {
+            assert!(mine.muzzle.distance(theirs.shot.muzzle) < 0.05);
+        }
         for events in [&received_a, &received_b] {
             let landings = events
                 .iter()

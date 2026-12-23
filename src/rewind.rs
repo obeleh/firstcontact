@@ -203,6 +203,7 @@ mod tests {
             yaw: 0.,
             lean: 0.,
             jumped: false,
+            shuffle: false,
             reload: 0.,
         }
     }

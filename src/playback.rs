@@ -266,6 +266,7 @@ mod tests {
                     lean: 0.,
                     yaw: 0.,
                     jumped: false,
+                    shuffle: false,
                     reload: 0.,
                 };
                 playback.push_at(tick, vec![pose], arrivals[next].1);
@@ -407,6 +408,7 @@ mod tests {
                     lean: 0.,
                     yaw: 0.,
                     jumped: false,
+                    shuffle: false,
                     reload: 0.,
                 }],
             );

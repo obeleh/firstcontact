@@ -17,8 +17,9 @@ Tactical first-person shooter focused on grounded movement, accurate 64 Hz balli
 | Key | Action |
 | --- | --- |
 | **WASD / Shift / C / Z / Q / E** | Move, sprint, crouch, prone, lean left/right |
+| **Left Ctrl** (hold) | Shuffle walk: 40% speed, footsteps hushed to a tenth and heard only within about 3 m |
 | **LMB / RMB / R / B** | Fire, aim down sights, reload, semi/auto |
-| **2 / 4, then hold LMB** | Frag / smoke grenade: tap for a short toss, hold up to a second to throw farther; release to throw (**G** throws a frag at full strength) |
+| **2 / 4, then hold LMB** | Frag / smoke grenade: tap for a short toss (about 6 m), hold up to a second to throw farther (a full frag throw lands up to about 40 m away); release to throw (**G** throws a frag at full strength) |
 | **F1** | Settings & key bindings (saved in `settings.cfg`) |
 | **F2** | Server browser |
 | **F3** | Resolution scale (High / Native / Performance) |
@@ -43,7 +44,7 @@ docker run --rm -p 4762:4762 -p 4762:4762/udp \
 - **Spawn protection**: every spawn and respawn is immune to damage for 3 seconds, or until the player fires, throws or plants/defuses. Set `FC_SPAWN_PROTECTION` to other seconds (`0` turns it off, at most 30).
 - **Common commands**: `/map <range|embassy|castle>`, `/match <start|restart|end>`, `/bot add [1-5]`, `/bot remove [id|name]`, `/team <red|blue|auto>`, `/role <rifleman|sniper|medic|grenadier>`, `/name <name>` (alias `/nick`), `/kick <id|name>`, `/status`, `/help`.
 - **Switching teams**: a player cannot leave their team with fewer humans than the one they join. When a bot plays on the full team, it takes the player's old place instead, so both teams keep their size. Switching during a live round still costs a life.
-- Clients automatically download missing or updated maps and bundled/scene `.glb` art over TCP before spawning (verified by SHA-256, cached locally).
+- Clients automatically download missing or updated maps and bundled/scene `.glb` art over TCP before spawning (verified by SHA-256, cached locally). F1 Settings › STORAGE shows the cache folder; players can open it, choose another folder, or restore the platform default. `FIRST_CONTACT_MAP_CACHE=<dir>` overrides the choice. Joins and map switches load in the background and show their stage (checking the cache, downloading with percent, verifying, loading); a failed switch retries twice before offering a rejoin.
 
 ## Tech Stack
 
@@ -54,7 +55,7 @@ docker run --rm -p 4762:4762 -p 4762:4762/udp \
 - **Procedural & Media Crates**: `image` (JPEG/PNG decoding, derived normal/roughness maps, coverage-preserving foliage mipmaps), `ab_glyph` (screenshot captions), `arboard` (clipboard), `base64`.
 
 ### Networking & Security
-- **Transport**: Custom 64 Hz authoritative client-prediction & reconciliation protocol (`FC26`) using **UDP** for low-latency input batches and world snapshots, paired with **TCP** for session setup, map/asset downloads, chat, and reliable event delivery. Snapshots travel as lossless patches against the newest one the client acknowledged; set `FC_SNAPSHOT_DELTAS=off` on the server to send them whole. Bullets are lag compensated: the server rewinds other soldiers, by up to 250 ms, to the poses the shooter was shown ([docs/hit-registration.md](docs/hit-registration.md); `FC_LAG_COMPENSATION=off` disables it).
+- **Transport**: Custom 64 Hz authoritative client-prediction & reconciliation protocol (`FC28`) using **UDP** for low-latency input batches and world snapshots, paired with **TCP** for session setup, map/asset downloads, chat, and reliable event delivery. Snapshots travel as lossless patches against the newest one the client acknowledged; set `FC_SNAPSHOT_DELTAS=off` on the server to send them whole. Bullets are lag compensated: the server rewinds other soldiers, by up to 250 ms, to the poses the shooter was shown ([docs/hit-registration.md](docs/hit-registration.md); `FC_LAG_COMPENSATION=off` disables it). An admin's inspect view (F) shows the server's trace of each of their shots.
 - **Serialization**: **Postcard** + **Serde** (compact binary wire messages) and **serde_json** (versioned `.map.json` schema v2).
 - **Identity & Integrity**: **HMAC-SHA256** (`hmac`, `sha2`) for short-lived signed lobby join tickets (`FC_JOIN_KEY`), SHA-256 content addressing for map revisions and `.glb` packages, and `getrandom` for nonces.
 

@@ -178,10 +178,63 @@ fn hex(bytes: &[u8]) -> String {
     s
 }
 
+/// The environment variable that overrides the cache folder.
+pub const OVERRIDE: &str = "FIRST_CONTACT_MAP_CACHE";
+
+/// The folder the player chose in F1 Settings (#197), if any.
+static CHOSEN: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+/// Where the cache folder in use comes from.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Source {
+    /// [`OVERRIDE`] is set; it takes precedence over the player's choice.
+    Override,
+    /// The player chose it in F1 Settings.
+    Chosen,
+    /// The platform's per-user cache folder.
+    Default,
+}
+
+/// Uses `dir` for downloads from now on; `None` restores the default.
+/// Files already in the old folder are left where they are.
+pub fn choose(dir: Option<PathBuf>) {
+    *CHOSEN.lock().unwrap_or_else(|e| e.into_inner()) = dir;
+}
+
+/// The cache folder in use and where it comes from.
+pub fn location() -> Option<(PathBuf, Source)> {
+    let chosen = CHOSEN.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    resolve(std::env::var_os(OVERRIDE), chosen, default_dir())
+}
+
+fn resolve(
+    over: Option<std::ffi::OsString>,
+    chosen: Option<PathBuf>,
+    default: Option<PathBuf>,
+) -> Option<(PathBuf, Source)> {
+    over.map(|p| (PathBuf::from(p), Source::Override))
+        .or_else(|| chosen.map(|p| (p, Source::Chosen)))
+        .or_else(|| default.map(|p| (p, Source::Default)))
+}
+
 pub(super) fn cache_dir() -> Option<PathBuf> {
-    if let Some(p) = std::env::var_os("FIRST_CONTACT_MAP_CACHE") {
-        return Some(PathBuf::from(p));
+    location().map(|(p, _)| p)
+}
+
+/// Creates `dir` if it is missing and proves that a file can be written
+/// there. Existing files are not touched.
+pub fn prepare(dir: &Path) -> io::Result<()> {
+    if !dir.is_absolute() {
+        return Err(io::Error::other("enter a full path"));
     }
+    fs::create_dir_all(dir)?;
+    let probe = tmp_path(&dir.join(".write-test"));
+    fs::write(&probe, b"")?;
+    fs::remove_file(&probe)
+}
+
+/// The platform's per-user cache folder for maps and their assets.
+pub fn default_dir() -> Option<PathBuf> {
     #[cfg(target_os = "macos")]
     {
         let home = std::env::var_os("HOME")?;
@@ -450,5 +503,48 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn the_override_beats_the_choice_and_the_choice_beats_the_default() {
+        let (over, chosen, default) = (
+            Some("/env".into()),
+            Some(PathBuf::from("/chosen")),
+            Some(PathBuf::from("/default")),
+        );
+        let at = |o, c, d| resolve(o, c, d).map(|(p, s)| (p.to_string_lossy().into_owned(), s));
+        assert_eq!(
+            at(over.clone(), chosen.clone(), default.clone()),
+            Some(("/env".into(), Source::Override))
+        );
+        assert_eq!(
+            at(None, chosen, default.clone()),
+            Some(("/chosen".into(), Source::Chosen))
+        );
+        assert_eq!(
+            at(None, None, default),
+            Some(("/default".into(), Source::Default))
+        );
+        assert_eq!(at(None, None, None), None);
+    }
+
+    #[test]
+    fn prepare_creates_the_folder_and_keeps_existing_files() {
+        let tmp = TmpDir::new("prepare");
+        let dir = tmp.join("nested/cache");
+        prepare(&dir).unwrap();
+        assert!(dir.is_dir());
+        fs::write(dir.join("kept.map.json"), b"map").unwrap();
+        prepare(&dir).unwrap();
+        let names: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["kept.map.json"]);
+        assert!(prepare(Path::new("relative/cache")).is_err());
+        // A file where the folder should be cannot become the cache.
+        let file = tmp.join("file");
+        fs::write(&file, b"").unwrap();
+        assert!(prepare(&file).is_err());
     }
 }

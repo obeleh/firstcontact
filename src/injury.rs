@@ -32,7 +32,6 @@ impl Region {
         1 << (self as u16 + side)
     }
 
-    #[cfg(feature = "client")]
     pub fn label(self) -> &'static str {
         match self {
             Self::Head => "Head",
@@ -48,11 +47,11 @@ impl Region {
     pub fn damage(self) -> u8 {
         match self {
             Self::Head => 100,
-            Self::Chest => 85,
+            Self::Chest => 100,
             Self::Abdomen => 60,
             Self::Pelvis => 55,
-            Self::UpperArm => 28,
-            Self::Forearm => 20,
+            Self::UpperArm => 30,
+            Self::Forearm => 25,
             Self::Thigh => 40,
             Self::Shin => 30,
         }
@@ -390,8 +389,8 @@ impl Body {
     }
 
     /// Visit each capsule in world coordinates, using the same body-relative
-    /// geometry as the authoritative ray test.
-    #[cfg(any(test, feature = "client"))]
+    /// geometry as the authoritative ray test. Shot traces (#163) measure
+    /// near misses against them.
     pub fn visit_volumes(&self, mut visit: impl FnMut(DamageVolume)) {
         self.visit_local(|v| {
             visit(DamageVolume {
@@ -988,7 +987,7 @@ mod tests {
         // damage; ground materials always stop it.
         for material in ["wood", "metal", "stone", "glass"] {
             let thin = through_converted(material, 0.004).0;
-            assert!(thin.is_some_and(|d| d < 85), "{material}: {thin:?}");
+            assert!(thin.is_some_and(|d| d < 100), "{material}: {thin:?}");
         }
         for material in ["grass", "dirt"] {
             assert_eq!(through_converted(material, 0.004).0, None, "{material}");
@@ -1049,10 +1048,10 @@ mod tests {
     #[test]
     fn panels_stop_or_slow_bullets_by_material_and_thickness() {
         // Nothing in the way: full chest damage.
-        assert_eq!(through(&[]).0, Some(85));
+        assert_eq!(through(&[]).0, Some(100));
         // Thin wood lets the bullet through with less damage; thick wood stops it.
         let (thin, shot) = through(&[("wood", 0.02, 0.)]);
-        assert!(thin.is_some_and(|d| d < 85 && d > 70), "{thin:?}");
+        assert!(thin.is_some_and(|d| d < 100 && d > 82), "{thin:?}");
         assert_eq!(shot.entry.map(|h| h.name), Some("wood"));
         let (thick, shot) = through(&[("wood", 0.5, 0.)]);
         assert_eq!(thick, None);
@@ -1080,13 +1079,13 @@ mod tests {
         );
     }
     #[test]
-    fn a_bolt_action_round_kills_with_any_torso_hit_and_a_service_round_does_not() {
+    fn a_bolt_action_round_kills_with_any_torso_hit_and_a_service_round_only_in_the_chest() {
         let shooter = vec3(0., 1.6, 0.);
         let feet = vec3(0., 0., -60.);
         let bolt = crate::sim::RifleVariant::SniperBolt.specs().damage_scale;
         let mut torso = vec![];
         for height in [1.0, 1.15, 1.3, 1.45] {
-            for (power, lethal) in [(1., false), (bolt, true)] {
+            for power in [1., bolt] {
                 let mut map = Range::default();
                 let target = Player { feet, ..default() };
                 let aim = feet + Vec3::Y * height;
@@ -1110,6 +1109,8 @@ mod tests {
                     continue;
                 }
                 torso.push(strike.region);
+                // A full-energy service round kills with a chest hit (#220).
+                let lethal = power == bolt || strike.region == Region::Chest;
                 assert_eq!(
                     health.hp == 0,
                     lethal,
@@ -1119,8 +1120,40 @@ mod tests {
                 );
             }
         }
-        for region in [Region::Abdomen, Region::Pelvis] {
+        for region in [Region::Chest, Region::Abdomen, Region::Pelvis] {
             assert!(torso.contains(&region), "covered {torso:?}");
+        }
+    }
+    #[test]
+    fn full_energy_hits_to_kill_by_region() {
+        // #220: one chest hit kills; four hits to either arm do.
+        for (region, damage, hits) in [
+            (Region::Chest, 100, 1),
+            (Region::UpperArm, 30, 4),
+            (Region::Forearm, 25, 4),
+        ] {
+            assert_eq!(region.damage(), damage, "{region:?}");
+            for right in [false, true] {
+                let mut health = Health::default();
+                let mut count = 0;
+                while health.hp > 0 {
+                    health.wound_with(region, right, 1.);
+                    count += 1;
+                }
+                assert_eq!(count, hits, "{region:?} right {right}");
+                assert_eq!(health.hits, hits as u8);
+                assert_ne!(health.wounds & region.bit(right), 0);
+            }
+        }
+        // Other regions keep their damage.
+        for (region, damage) in [
+            (Region::Head, 100),
+            (Region::Abdomen, 60),
+            (Region::Pelvis, 55),
+            (Region::Thigh, 40),
+            (Region::Shin, 30),
+        ] {
+            assert_eq!(region.damage(), damage, "{region:?}");
         }
     }
     #[test]
@@ -1151,8 +1184,8 @@ mod tests {
         let root = station(map.5.stations[0]);
         let origin = root.transform_point(vec3(0., 1.4, -3.));
         for (i, (point, region, hp)) in [
-            (vec3(-0.233, 1.19, -0.15), Region::UpperArm, 72),
-            (vec3(0.115, 0.64, -0.03), Region::Thigh, 32),
+            (vec3(-0.233, 1.19, -0.15), Region::UpperArm, 70),
+            (vec3(0.115, 0.64, -0.03), Region::Thigh, 30),
             (vec3(0., 1.10, -0.30), Region::Head, 0),
         ]
         .into_iter()
@@ -1307,7 +1340,7 @@ mod tests {
             feet: vec3(8., 0., -7.),
             ..default()
         };
-        for (z, expected) in [(-2., 100), (-4.18, 15)] {
+        for (z, expected) in [(-2., 100), (-4.18, 0)] {
             let mut shot = map.shoot(vec3(8., 1.2, z), Quat::IDENTITY, MUZZLE);
             let victim = resolve(
                 &mut map,

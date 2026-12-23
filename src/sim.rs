@@ -61,9 +61,12 @@ pub const FRAG_FUSE_SECONDS: f32 = 3.0;
 pub const FRAG_BLAST_RADIUS: f32 = 11.0;
 /// Within this distance of the torso a frag deals full damage.
 pub const FRAG_LETHAL_RADIUS: f32 = 3.5;
-/// Launch speed of a full-strength throw: a charged throw or the quick-throw
-/// key.
-const FRAG_THROW_SPEED: f32 = 14.0;
+/// Launch speed of a full-strength frag throw: a charged throw or the
+/// quick-throw key. It first lands about 42 m away at 35° (#223); thrown
+/// higher, it bursts in the air when the fuse runs out.
+const FRAG_THROW_SPEED: f32 = 18.0;
+/// Launch speed of a full-strength smoke grenade throw.
+const SMOKE_THROW_SPEED: f32 = 14.0;
 /// Launch speed of a tapped throw, a short toss.
 const FRAG_TOSS_SPEED: f32 = 5.0;
 /// Holding the trigger this long builds a grenade throw to full strength.
@@ -254,7 +257,7 @@ pub struct GrenadeBlast {
     pub distance: f32,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum UnitRole {
     #[default]
     Rifleman,
@@ -373,7 +376,7 @@ fn blast_damage(
     (100.0 * (1.0 - falloff)).round().clamp(1., 100.) as u8
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum RifleVariant {
     #[default]
     Service,
@@ -1140,6 +1143,8 @@ pub struct Player {
     pub height: f32,
     pub prone: bool,
     pub jog: bool,
+    /// Held shuffle walk: a slow, careful step that barely makes a sound (#208).
+    pub shuffle: bool,
     pub speed: Vec3,
     pub ads: f32,
     pub lean: f32,
@@ -1162,15 +1167,13 @@ pub struct Player {
     pub jumped: bool,
     /// Seconds left to regain balance after landing a jump.
     pub recovery: f32,
-    #[serde(skip)]
+    // The loadout rides in every snapshot: the server owns it, and a client
+    // that rebuilt its player without it fell back to a Rifleman with no
+    // 40mm rounds, so the launcher could never be selected (#210).
     pub rifle: RifleVariant,
-    #[serde(skip)]
     pub role: UnitRole,
-    #[serde(skip)]
     pub medkits: u8,
-    #[serde(skip)]
     pub grenades: u8,
-    #[serde(skip)]
     pub grenade_reload: f32,
     /// Frag grenades left this life.
     pub frags: u8,
@@ -1204,6 +1207,7 @@ impl Default for Player {
             height: STAND_HEIGHT,
             prone: false,
             jog: false,
+            shuffle: false,
             speed: Vec3::ZERO,
             ads: 0.,
             lean: 0.,
@@ -1245,6 +1249,10 @@ impl Default for Player {
 pub const RECOVERY_SECONDS: f32 = 0.4;
 /// Share of horizontal speed kept through a jump landing and its recovery.
 const LANDING_CARRY: f32 = 0.55;
+/// Share of the walking or crouched pace a shuffle walk keeps (#208).
+pub const SHUFFLE_PACE: f32 = 0.4;
+/// Share of the footstep volume and of its audible radius a shuffle keeps.
+pub const SHUFFLE_HUSH: f32 = 0.1;
 
 /// Minimum upward normal Y for a walkable slope (~49.5°; allows 45° stone aprons
 /// while blocking >= 50° steep slopes and vertical walls).
@@ -1477,13 +1485,18 @@ impl Player {
     fn throw_grenade(&mut self, map: &Range, smoke: bool) -> Option<Frag> {
         // A built throw sets the launch speed; the quick-throw key, which
         // builds nothing, throws at full strength.
+        let full = if smoke {
+            SMOKE_THROW_SPEED
+        } else {
+            FRAG_THROW_SPEED
+        };
         let speed = if self.charge > 0. {
             // Smoothstep, so strength builds gently from a toss and settles
             // into the full throw.
             let t = self.throw_strength();
-            FRAG_TOSS_SPEED + (FRAG_THROW_SPEED - FRAG_TOSS_SPEED) * t * t * (3. - 2. * t)
+            FRAG_TOSS_SPEED + (full - FRAG_TOSS_SPEED) * t * t * (3. - 2. * t)
         } else {
-            FRAG_THROW_SPEED
+            full
         };
         self.charge = 0.;
         let (left, slot) = if smoke {
@@ -1910,20 +1923,26 @@ impl Player {
         // Preserve world-space momentum while airborne, even when looking around.
         let was_grounded = self.grounded(map);
         if was_grounded {
+            let sprinting = self.health.legs == 0
+                && self.jog
+                && movement.y < 0.
+                && self.ads < 0.1
+                && self.lean == 0.;
             let pace = if self.height < 1. {
                 0.85
             } else if self.height < 1.6 {
                 1.7
-            } else if self.health.legs == 0
-                && self.jog
-                && movement.y < 0.
-                && self.ads < 0.1
-                && self.lean == 0.
-            {
+            } else if sprinting {
                 // Sprint only drives forward; backwards and sideways stay at run pace.
                 6.0
             } else {
                 3.8
+            };
+            // A shuffle slows a standing or crouched step; sprinting overrides it.
+            let pace = if self.shuffle && !sprinting && self.height >= 1. {
+                pace * SHUFFLE_PACE
+            } else {
+                pace
             };
             // A strafe changes lateral velocity independently of forward drive.
             // Reduce lateral travel while advancing to limit the diagonal bonus.
@@ -2456,6 +2475,65 @@ mod tests {
         }
         assert_eq!(g.slot, WeaponSlot::Rifle);
     }
+    /// Where a grenade thrown at `strength` (0 tap, 1 full) and `pitch`
+    /// first touches level ground: horizontal distance from the thrower's
+    /// feet, or `None` if the fuse runs out in the air.
+    fn first_contact(smoke: bool, strength: f32, pitch: f32) -> Option<f32> {
+        let mut map = Range::default();
+        map.block("dirt", vec3(0., -0.5, 0.), vec3(400., 1., 400.), 0);
+        let mut p = Player {
+            pitch: pitch.to_radians(),
+            ..default()
+        };
+        p.charge = strength.max(1e-4) * THROW_CHARGE_SECONDS;
+        let mut frag = if smoke {
+            p.throw_smoke(&map)
+        } else {
+            p.throw_frag(&map)
+        }
+        .expect("throws");
+        let dt = 1. / 64.;
+        loop {
+            let before = frag.vel;
+            if frag.step(&map, dt) {
+                return None;
+            }
+            // The first change other than gravity is the first contact.
+            if frag.vel.distance(before - Vec3::Y * 9.81 * dt) > 1e-3 {
+                return Some(frag.pos.with_y(0.).distance(p.feet.with_y(0.)));
+            }
+        }
+    }
+
+    #[test]
+    fn a_full_frag_throw_reaches_farther_and_a_toss_stays_short() {
+        let pitches = [0., 10., 20., 30., 35., 40., 45., 50., 60.];
+        let longest = |smoke, strength| {
+            pitches
+                .iter()
+                .filter_map(|&p| first_contact(smoke, strength, p))
+                .fold(0., f32::max)
+        };
+        // #223: a full frag throw was 27.9 m at best (40°, standing, level
+        // ground, first contact). Now it is about 42 m.
+        let full = longest(false, 1.);
+        assert!((40. ..45.).contains(&full), "full frag throw {full} m");
+        assert!(first_contact(false, 1., 0.).unwrap() > 17.);
+        // A tap and a smoke grenade are unchanged.
+        let tap = longest(false, 0.);
+        assert!((6. ..6.5).contains(&tap), "tap {tap} m");
+        // Its shorter fuse pops a smoke grenade before a high throw lands.
+        let smoke = longest(true, 1.);
+        assert!((18.5..19.5).contains(&smoke), "smoke {smoke} m");
+        // Strength still controls the distance, from a toss to a full throw.
+        let mut last = 0.;
+        for strength in [0., 0.25, 0.5, 0.75, 1.] {
+            let distance = first_contact(false, strength, 30.).unwrap();
+            assert!(distance > last + 2., "{strength}: {distance} after {last}");
+            last = distance;
+        }
+    }
+
     #[test]
     fn frag_bounces_rolls_to_rest_and_explodes_after_its_fuse() {
         let mut map = Range::layout();
@@ -2484,7 +2562,7 @@ mod tests {
         );
         // The 10 m target board stops it short and knocks it back.
         assert!(
-            (-10. ..-4.).contains(&frag.pos.z),
+            (-10. ..-3.).contains(&frag.pos.z),
             "a throw carries downrange: {frag:?}"
         );
 
@@ -3469,6 +3547,35 @@ mod tests {
         }
         // Forward with a strafe still sprints.
         assert!(pace(vec2(1., -1.)) > 6.);
+    }
+    #[test]
+    fn a_shuffle_slows_walking_and_crouching_but_sprinting_overrides_it() {
+        let map = Range::layout();
+        let pace = |shuffle: bool, jog: bool, duck: bool| {
+            let mut p = Player {
+                shuffle,
+                jog,
+                ..default()
+            };
+            for _ in 0..48 {
+                p.walk(&map, vec2(0., -1.), duck, crate::net::DT);
+            }
+            p.speed.xz().length()
+        };
+        let walk = pace(false, false, false);
+        let shuffle = pace(true, false, false);
+        assert!(
+            (shuffle - walk * SHUFFLE_PACE).abs() < 0.001,
+            "{walk} {shuffle}"
+        );
+        let crouch = pace(false, false, true);
+        let crouched_shuffle = pace(true, false, true);
+        assert!(
+            (crouched_shuffle - crouch * SHUFFLE_PACE).abs() < 0.001,
+            "{crouch} {crouched_shuffle}"
+        );
+        // Sprinting wins over the shuffle key.
+        assert!((pace(true, true, false) - 6.).abs() < 0.001);
     }
     #[test]
     fn peeking_slows_strafing_and_stops_sprinting() {

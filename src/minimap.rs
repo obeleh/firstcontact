@@ -1,6 +1,8 @@
 //! Bottom-left minimap (#104): the loaded map's ground outline, its
 //! structures and trees, with the local player's position and heading.
-//! North-up: world -Z points up the panel and +X to the right.
+//! North-up: world -Z points up the panel and +X to the right. The panel
+//! is a window [`RADIUS`] metres from its centre to each edge, centred on
+//! the player, at the same scale on every map (#225).
 //!
 //! Living teammates show in their team color at their current position.
 //! Enemies show as red blips (#105-#108): an exact dot where you or a
@@ -12,13 +14,15 @@ use crate::sim::chart::{self, Grid, Layer, Shape};
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use std::collections::HashMap;
 
-/// Longest panel side in logical pixels on a 1080-pixel-high window; the
-/// panel keeps this share of the window's shorter side.
-const BASE: f32 = 176.;
+/// Panel side in logical pixels on a 1080-pixel-high window; the panel
+/// keeps this share of the window's shorter side.
+const BASE: f32 = 264.;
 const SHARE: f32 = BASE / 1080.;
-const SIDE: (f32, f32) = (120., 360.);
-/// Longest texture side in texels, matched to the panel's physical pixels.
-const RES: (u32, u32) = (128, 1024);
+const SIDE: (f32, f32) = (180., 540.);
+/// World metres from the panel's centre to its edges.
+pub const RADIUS: f32 = 75.;
+/// Longest texture side in texels, matched to the chart's physical pixels.
+const RES: (u32, u32) = (128, 2048);
 
 const OUTLINE: [u8; 4] = [124, 196, 160, 255];
 const GROUND: [u8; 4] = [44, 60, 52, 255];
@@ -45,6 +49,9 @@ const BLIPS: usize = 16;
 
 #[derive(Component)]
 pub(super) struct Minimap;
+/// The clipped square the chart slides under, keeping the player centred.
+#[derive(Component)]
+pub(super) struct View;
 #[derive(Component)]
 pub(super) struct Chart;
 #[derive(Component)]
@@ -62,28 +69,41 @@ pub(super) struct Drawn {
     side: f32,
 }
 
-/// Longest panel side in logical pixels for a window of `size`.
+/// Panel side in logical pixels for a window of `size`.
 fn side(size: Vec2) -> f32 {
     (size.min_element() * SHARE).clamp(SIDE.0, SIDE.1)
 }
 
-/// Texture resolution that gives each physical pixel of the panel a texel.
-fn resolution(side: f32, scale_factor: f32) -> u32 {
-    ((side * scale_factor).round() as u32).clamp(RES.0, RES.1)
+/// Logical pixels per world metre on a panel `side` pixels across.
+fn scale(side: f32) -> f32 {
+    side / (2. * RADIUS)
 }
 
-/// Where a world point sits on a chart `side` logical pixels across its
-/// longest edge, in logical pixels from the chart's top-left corner.
+/// Texture resolution that gives each physical pixel of a chart spanning
+/// `span` metres a texel, on a panel `side` logical pixels across.
+fn resolution(side: f32, scale_factor: f32, span: f32) -> u32 {
+    ((scale(side) * scale_factor * span).round() as u32).clamp(RES.0, RES.1)
+}
+
+/// Where a world point sits on the chart of a panel `side` pixels across,
+/// in logical pixels from the chart's top-left corner.
 fn chart_point(drawn: &Drawn, world: Vec2, side: f32) -> Vec2 {
-    let extent = drawn.span / drawn.span.max_element() * side;
-    ((world - drawn.min) / drawn.span).clamp(Vec2::ZERO, Vec2::ONE) * extent
+    (world - drawn.min).clamp(Vec2::ZERO, drawn.span) * scale(side)
+}
+
+/// The chart's offset inside the view that puts `feet` at the view's centre.
+fn offset(drawn: &Drawn, feet: Vec2, side: f32) -> Vec2 {
+    Vec2::splat(side / 2.) - (feet - drawn.min) * scale(side)
 }
 
 /// The chart for `map`: its baked minimap when it has one (#137), else
 /// one drawn from its solids and tall foliage.
-fn chart(map: &Range, res: u32) -> Option<Grid> {
+fn chart(map: &Range, res: impl Fn(Vec2) -> u32) -> Option<Grid> {
     if let Some(baked) = &map.5.minimap {
-        return baked.decode().ok().map(|grid| grid.resample(res));
+        return baked
+            .decode()
+            .ok()
+            .map(|grid| grid.resample(res(grid.span)));
     }
     let mut shapes: Vec<Shape> = map
         .0
@@ -97,14 +117,14 @@ fn chart(map: &Range, res: u32) -> Option<Grid> {
     );
     let (min, max) = chart::bounds(&shapes)?;
     let (min, span) = chart::padded(min, max);
-    let mut grid = Grid::new(min, span, res);
+    let mut grid = Grid::new(min, span, res(span));
     grid.draw_shapes(&shapes);
     Some(grid)
 }
 
 /// Rasterise the map into RGBA texels. Returns the texture size and the
 /// world rectangle it covers.
-fn draw(map: &Range, res: u32) -> Option<(UVec2, Vec<u8>, Vec2, Vec2)> {
+fn draw(map: &Range, res: impl Fn(Vec2) -> u32) -> Option<(UVec2, Vec<u8>, Vec2, Vec2)> {
     let grid = chart(map, res)?;
     let size = grid.size;
     let mut pixels = vec![0; grid.cells.len() * 4];
@@ -142,69 +162,86 @@ pub(super) fn spawn(column: &mut ChildSpawnerCommands, images: &mut Assets<Image
         .with_children(|panel| {
             panel
                 .spawn((
-                    Chart,
-                    ImageNode::new(image),
+                    View,
                     Node {
                         width: px(BASE),
                         height: px(BASE),
+                        overflow: Overflow::clip(),
                         ..default()
                     },
                 ))
-                .with_children(|chart| {
-                    for slot in 0..BLIPS {
-                        chart.spawn((
-                            Blip(slot),
-                            Node {
-                                position_type: PositionType::Absolute,
-                                border_radius: BorderRadius::MAX,
-                                ..default()
-                            },
-                            BackgroundColor(Color::NONE),
-                            Visibility::Hidden,
-                        ));
-                    }
-                    chart
-                        .spawn((
-                            You,
-                            Node {
-                                position_type: PositionType::Absolute,
-                                width: px(16),
-                                height: px(16),
-                                margin: UiRect {
-                                    left: px(-8),
-                                    top: px(-8),
-                                    ..default()
-                                },
-                                justify_content: JustifyContent::Center,
-                                align_items: AlignItems::Center,
-                                ..default()
-                            },
-                            UiTransform::default(),
-                        ))
-                        .with_children(|marker| {
-                            marker.spawn((
-                                Node {
-                                    position_type: PositionType::Absolute,
-                                    left: px(7),
-                                    top: px(0),
-                                    width: px(2),
-                                    height: px(8),
-                                    ..default()
-                                },
-                                BackgroundColor(scene::color(YOU)),
-                            ));
-                            marker.spawn((
-                                Node {
-                                    width: px(6),
-                                    height: px(6),
-                                    border_radius: BorderRadius::MAX,
-                                    ..default()
-                                },
-                                BackgroundColor(scene::color(YOU)),
-                            ));
-                        });
+                .with_children(|view| {
+                    spawn_chart(view, image);
                 });
         });
+}
+
+/// The chart image with the blips and the player's marker on it.
+fn spawn_chart(view: &mut ChildSpawnerCommands, image: Handle<Image>) {
+    view.spawn((
+        Chart,
+        ImageNode::new(image),
+        Node {
+            position_type: PositionType::Absolute,
+            width: px(BASE),
+            height: px(BASE),
+            ..default()
+        },
+    ))
+    .with_children(|chart| {
+        for slot in 0..BLIPS {
+            chart.spawn((
+                Blip(slot),
+                Node {
+                    position_type: PositionType::Absolute,
+                    border_radius: BorderRadius::MAX,
+                    ..default()
+                },
+                BackgroundColor(Color::NONE),
+                Visibility::Hidden,
+            ));
+        }
+        chart
+            .spawn((
+                You,
+                Node {
+                    position_type: PositionType::Absolute,
+                    width: px(16),
+                    height: px(16),
+                    margin: UiRect {
+                        left: px(-8),
+                        top: px(-8),
+                        ..default()
+                    },
+                    justify_content: JustifyContent::Center,
+                    align_items: AlignItems::Center,
+                    ..default()
+                },
+                UiTransform::default(),
+            ))
+            .with_children(|marker| {
+                marker.spawn((
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: px(7),
+                        top: px(0),
+                        width: px(2),
+                        height: px(8),
+                        ..default()
+                    },
+                    BackgroundColor(scene::color(YOU)),
+                ));
+                marker.spawn((
+                    Node {
+                        width: px(6),
+                        height: px(6),
+                        border_radius: BorderRadius::MAX,
+                        ..default()
+                    },
+                    BackgroundColor(scene::color(YOU)),
+                ));
+            });
+    });
 }
 
 /// Where the player sits on the chart, as fractions of its width and
@@ -216,32 +253,40 @@ fn place(drawn: &Drawn, feet: Vec3, yaw: f32) -> (Vec2, f32) {
     )
 }
 
+// Each part of the panel, apart from the others, for the queries below.
+type OnlyPanel = (With<Minimap>, Without<View>, Without<Chart>, Without<You>);
+type OnlyView = (With<View>, Without<Minimap>, Without<Chart>, Without<You>);
+type OnlyChart = (With<Chart>, Without<Minimap>, Without<View>, Without<You>);
+type OnlyYou = (With<You>, Without<Minimap>, Without<View>, Without<Chart>);
+
+#[allow(clippy::too_many_arguments)]
 pub(super) fn update(
     map: Res<Range>,
     player: Res<Player>,
     window: Single<&Window>,
     mut drawn: ResMut<Drawn>,
     mut images: ResMut<Assets<Image>>,
-    panel: Single<
-        (&mut Visibility, &mut Node, &mut Outline),
-        (With<Minimap>, Without<Chart>, Without<You>),
-    >,
-    chart: Single<(&ImageNode, &mut Node), (With<Chart>, Without<Minimap>, Without<You>)>,
-    you: Single<(&mut Node, &mut UiTransform), (With<You>, Without<Minimap>, Without<Chart>)>,
+    panel: Single<(&mut Visibility, &mut Node, &mut Outline), OnlyPanel>,
+    view: Single<&mut Node, OnlyView>,
+    chart: Single<(&ImageNode, &mut Node), OnlyChart>,
+    you: Single<(&mut Node, &mut UiTransform), OnlyYou>,
 ) {
     let (mut visible, mut frame, mut outline) = panel.into_inner();
+    let mut view = view.into_inner();
     let (image, mut node) = chart.into_inner();
     let side = side(window.size());
+    let scale_factor = window.scale_factor();
     let key = Some((
         map.3,
         map.4,
         map.0.len(),
-        resolution(side, window.scale_factor()),
+        (side * scale_factor).round() as u32,
     ));
     if drawn.key != key {
         drawn.key = key;
         drawn.side = 0.;
-        let Some((size, pixels, min, span)) = draw(&map, key.unwrap().3) else {
+        let res = |span: Vec2| resolution(side, scale_factor, span.max_element());
+        let Some((size, pixels, min, span)) = draw(&map, res) else {
             drawn.span = Vec2::ZERO;
             visible.set_if_neq(Visibility::Hidden);
             return;
@@ -272,10 +317,16 @@ pub(super) fn update(
         let extent = chart_point(&drawn, drawn.min + drawn.span, side);
         node.width = px(extent.x);
         node.height = px(extent.y);
+        view.width = px(side);
+        view.height = px(side);
         frame.padding = UiRect::all(px(4. * grow));
         outline.width = px(grow.max(1.));
         transform.scale = Vec2::splat(grow);
     }
+    // Slide the chart under the view so the player stays at its centre.
+    let shift = offset(&drawn, player.feet.xz(), side);
+    node.left = px(shift.x);
+    node.top = px(shift.y);
     let (at, turn) = place(&drawn, player.feet, player.yaw);
     marker.left = percent(at.x * 100.);
     marker.top = percent(at.y * 100.);
@@ -588,7 +639,7 @@ mod tests {
     #[test]
     fn every_shipped_map_draws_an_outlined_chart() {
         for level in [Level::Range, Level::Embassy, Level::Castle] {
-            let (size, pixels, _, span) = draw(&level.build(), 256).expect("map draws");
+            let (size, pixels, _, span) = draw(&level.build(), |_| 256).expect("map draws");
             assert_eq!(size.max_element(), 256, "{level:?}");
             assert!(span.min_element() > 20., "{level:?}");
             let count = |rgba: [u8; 4]| pixels.chunks_exact(4).filter(|p| *p == rgba).count();
@@ -619,6 +670,7 @@ mod tests {
             yaw: 0.,
             lean: 0.,
             jumped: false,
+            shuffle: false,
             reload: 0.,
         };
         let red = scene::color(hud_style::ALERT_RED);
@@ -725,16 +777,68 @@ mod tests {
         assert_eq!(side(vec2(3840., 2160.)), 2. * BASE);
         assert_eq!(side(vec2(800., 600.)), SIDE.0, "never too small to read");
         assert_eq!(side(vec2(7680., 4320.)), SIDE.1, "never swallows the view");
-        assert_eq!(resolution(BASE, 1.), 176);
-        assert_eq!(resolution(BASE, 2.), 352, "one texel per Retina pixel");
-        assert_eq!(resolution(SIDE.1, 4.), RES.1);
+        // A 150 m chart fills the panel: one texel per pixel.
+        assert_eq!(resolution(BASE, 1., 2. * RADIUS), 264);
+        assert_eq!(
+            resolution(BASE, 2., 2. * RADIUS),
+            528,
+            "one texel per Retina pixel"
+        );
+        assert_eq!(resolution(BASE, 1., 300.), 528, "a larger map, more texels");
+        assert_eq!(resolution(SIDE.1, 4., 2000.), RES.1);
+        assert_eq!(resolution(BASE, 1., 10.), RES.0);
+    }
+
+    #[test]
+    fn the_view_is_centred_on_the_player_and_spans_150_m_on_any_map() {
+        for (level, side) in [
+            (Level::Range, BASE),
+            (Level::Embassy, 2. * BASE),
+            (Level::Castle, SIDE.0),
+        ] {
+            let (_, _, min, span) = draw(&level.build(), |_| 256).unwrap();
+            let drawn = Drawn {
+                key: None,
+                min,
+                span,
+                side,
+            };
+            let feet = min + span / 2.;
+            let on_view =
+                |world: Vec2| chart_point(&drawn, world, side) + offset(&drawn, feet, side);
+            let centre = Vec2::splat(side / 2.);
+            assert!(on_view(feet).distance(centre) < 1e-3, "{level:?}");
+            // A landmark `d` metres away sits `d / 75` of the way to the edge,
+            // whatever the map's size.
+            let d = (0.45 * span.min_element()).min(RADIUS);
+            let east = on_view(feet + vec2(d, 0.)) - centre;
+            let north = on_view(feet - vec2(0., d)) - centre;
+            let reach = d / RADIUS * side / 2.;
+            assert!((east - vec2(reach, 0.)).length() < 1e-2, "{level:?} {east}");
+            assert!(
+                (north - vec2(0., -reach)).length() < 1e-2,
+                "{level:?} {north}"
+            );
+        }
+        // Near a boundary the scale holds: the chart slides off the view
+        // rather than shrinking to fit.
+        let drawn = Drawn {
+            key: None,
+            min: Vec2::ZERO,
+            span: vec2(400., 400.),
+            side: BASE,
+        };
+        let corner = offset(&drawn, vec2(10., 10.), BASE);
+        assert!(corner.x > 0. && corner.y > 0.);
+        assert!((corner.x - (BASE / 2. - 10. * scale(BASE))).abs() < 1e-3);
     }
 
     #[test]
     fn world_points_land_on_the_same_feature_at_any_panel_size() {
         let map = Level::Embassy.build();
         let charts = [(176., 1.), (352., 2.)].map(|(side, scale)| {
-            let (size, pixels, min, span) = draw(&map, resolution(side, scale)).unwrap();
+            let (size, pixels, min, span) =
+                draw(&map, |span| resolution(side, scale, span.max_element())).unwrap();
             let drawn = Drawn {
                 key: None,
                 min,
@@ -746,12 +850,14 @@ mod tests {
         let (_, _, _, ref first) = charts[0];
         let corner = first.min + first.span;
         for (side, _, _, drawn) in &charts {
+            let extent = drawn.span.max_element() * scale(*side);
             assert_eq!(chart_point(drawn, drawn.min, *side), Vec2::ZERO);
-            assert_eq!(chart_point(drawn, corner, *side).max_element(), *side);
-            assert_eq!(chart_point(drawn, corner + 99., *side).max_element(), *side);
+            assert!((chart_point(drawn, corner, *side).max_element() - extent).abs() < 1e-3);
+            assert!((chart_point(drawn, corner + 99., *side).max_element() - extent).abs() < 1e-3);
         }
         let colour = |(side, size, pixels, drawn): &(f32, UVec2, Vec<u8>, Drawn), world: Vec2| {
-            let at = chart_point(drawn, world, *side) / *side * size.max_element() as f32;
+            let extent = drawn.span.max_element() * scale(*side);
+            let at = chart_point(drawn, world, *side) / extent * size.max_element() as f32;
             let texel = at.as_uvec2().min(*size - 1);
             let i = ((texel.y * size.x + texel.x) * 4) as usize;
             [pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3]]
