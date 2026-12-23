@@ -104,10 +104,12 @@ fn living_players(scores: &[Score]) -> [usize; 2] {
     counts
 }
 
-/// Centre the banner, but keep it clear of the chat panel, which may take
-/// the left 42% of a narrow window.
+/// Centre the banner, but keep it clear of the kill feed and chat panel,
+/// which may take the right 42% of a narrow window.
 fn banner_left(window: f32, banner: f32) -> f32 {
-    ((window - banner) / 2.).max(window * 0.42 + hud_style::MARGIN + 12.)
+    ((window - banner) / 2.)
+        .min(window * 0.58 - hud_style::MARGIN - 12. - banner)
+        .max(hud_style::MARGIN)
 }
 
 pub(super) fn update(
@@ -200,7 +202,7 @@ mod tests {
             "Match starts in 0:12  |  you are BLUE"
         );
         assert_eq!(banner_left(3000., 300.), 1350.);
-        assert!(banner_left(1280., 300.) > 1280. * 0.42 + 16.);
+        assert!(banner_left(1280., 300.) + 300. < 1280. * 0.58 - 16.);
         game.phase = Phase::Live;
         game.seconds = 451;
         assert_eq!(status(game, None), "7:31  |  first to 30");

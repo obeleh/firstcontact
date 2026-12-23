@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const VERSION: &[u8] = b"FC12";
+const VERSION: &[u8] = b"FC13";
 const MTU: usize = 1200;
 type Token = [u8; 16];
 
@@ -53,6 +53,7 @@ pub(super) enum Reply {
     Scores(Vec<super::Score>),
     Notice(String),
     Match(super::Match),
+    Kill(super::Kill),
 }
 
 pub(super) struct Route {
@@ -139,6 +140,8 @@ pub(super) struct Channel {
     pub name: Option<String>,
     pub scores: Vec<super::Score>,
     pub game: Option<super::Match>,
+    /// Recent kills for the feed, oldest first, with when each arrived.
+    pub kills: Vec<(Instant, super::Kill)>,
 }
 
 #[cfg(feature = "client")]
@@ -228,6 +231,12 @@ impl Channel {
                 (_, false, Reply::Notice(line)) => self.log.notice(line),
                 (_, false, Reply::Scores(rows)) => self.scores = rows,
                 (_, false, Reply::Match(state)) => self.game = Some(state),
+                (_, false, Reply::Kill(kill)) => {
+                    if self.kills.len() == 16 {
+                        self.kills.remove(0);
+                    }
+                    self.kills.push((Instant::now(), kill));
+                }
                 (_, false, Reply::Identity(name)) => self.name = Some(name),
                 (_, false, Reply::Frame(state)) => {
                     self.key = state.key;

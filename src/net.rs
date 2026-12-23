@@ -198,6 +198,35 @@ pub struct Score {
     pub team: Option<Team>,
 }
 
+/// A player named in a kill feed row, as they were when the life ended.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Fighter {
+    pub id: u64,
+    pub name: String,
+    pub team: Option<Team>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum Cause {
+    /// `wallbang` marks a bullet that passed through cover first.
+    Rifle {
+        weapon: String,
+        headshot: bool,
+        wallbang: bool,
+    },
+    Grenade,
+    Fall,
+    TeamSwitch,
+}
+
+/// One ended life. A fall, a team switch or a player's own grenade has no killer.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Kill {
+    pub killer: Option<Fighter>,
+    pub cause: Cause,
+    pub victim: Fighter,
+}
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Team {
     Red,
@@ -798,9 +827,62 @@ fn update_scores<'a>(
     dirty
 }
 
-fn kill_line(scores: &[Score], shooter: u64, victim: u64) -> Option<String> {
-    let name = |id| scores.iter().find(|r| r.id == id).map(|r| r.name.as_str());
-    Some(format!("{} killed {}.", name(shooter)?, name(victim)?))
+/// Lives that end with this roster: each victim and the killer the server recorded.
+fn deaths<'a>(
+    scores: &[Score],
+    roster: impl Iterator<Item = Roster<'a>>,
+) -> Vec<(u64, Option<u64>)> {
+    roster
+        .filter(|r| !r.3 && scores.iter().any(|s| s.id == r.0 && s.alive))
+        .map(|r| (r.0, r.4))
+        .collect()
+}
+
+fn fighter(scores: &[Score], id: u64) -> Option<Fighter> {
+    let row = scores.iter().find(|r| r.id == id)?;
+    Some(Fighter {
+        id,
+        name: row.name.clone(),
+        team: row.team,
+    })
+}
+
+/// Explain a death from this tick's landed shots. A recorded killer without a
+/// lethal shot threw a grenade; no killer means a fall unless the victim
+/// switched teams.
+fn kill(
+    scores: &[Score],
+    (victim, killer): (u64, Option<u64>),
+    events: &[Event],
+    weapon: impl Fn(u64) -> Option<&'static str>,
+    switched: &[u64],
+) -> Option<Kill> {
+    let lethal = events
+        .iter()
+        .find(|e| e.victim == Some(victim) && e.shot.strike.is_some_and(|s| s.remaining == 0));
+    let (killer, cause) = match (lethal, killer) {
+        (Some(e), _) => (
+            Some(e.shooter),
+            Cause::Rifle {
+                weapon: weapon(e.shooter).unwrap_or("RIFLE").to_owned(),
+                headshot: e
+                    .shot
+                    .strike
+                    .is_some_and(|s| s.region == injury::Region::Head),
+                wallbang: e.shot.entry.is_some(),
+            },
+        ),
+        (None, Some(k)) => (Some(k), Cause::Grenade),
+        (None, None) if switched.contains(&victim) => (None, Cause::TeamSwitch),
+        (None, None) => (None, Cause::Fall),
+    };
+    Some(Kill {
+        killer: killer
+            .filter(|&k| k != victim)
+            .and_then(|k| fighter(scores, k)),
+        cause,
+        victim: fighter(scores, victim)?,
+    })
 }
 
 const BOT_USAGE: &str = "Use /bot add [skill 1-5] or /bot remove [bot number].";
@@ -1479,6 +1561,7 @@ pub(crate) fn serve_with_art(
         }
         map.move_plate(tick as f32 * DT);
         let mut events = vec![];
+        let mut switched = vec![];
         if let Some(socket) = &udp {
             let mut buf = [0; 1201];
             for _ in 0..64 {
@@ -1593,6 +1676,7 @@ pub(crate) fn serve_with_art(
                             // Switching sides mid-match costs a life.
                             peer.player.health.hp = 0;
                             peer.killer = None;
+                            switched.push(peer.id);
                         }
                         format!("joined {}", team.name())
                     }),
@@ -2051,15 +2135,23 @@ pub(crate) fn serve_with_art(
                 )
             }));
         let mut tally = [0; 2];
+        let ended = deaths(&scores, roster.clone());
         if update_scores(&mut scores, roster, &mut tally) || std::mem::take(&mut rescore) {
-            for event in &events {
-                if let Some(victim) = event.victim
-                    && event.shot.strike.is_some_and(|s| s.remaining == 0)
-                    && let Some(line) = kill_line(&scores, event.shooter, victim)
-                {
-                    let notice = transport::Reply::Notice(line);
-                    peers.retain_mut(|p| p.wire.send(&notice).is_ok());
-                }
+            let weapon = |id| {
+                peers
+                    .iter()
+                    .map(|p| (p.id, &p.player))
+                    .chain(bots.iter().map(|b| (b.id, &b.player)))
+                    .find(|(shooter, _)| *shooter == id)
+                    .map(|(_, player)| player.rifle.specs().label)
+            };
+            let feed: Vec<_> = ended
+                .into_iter()
+                .filter_map(|death| kill(&scores, death, &events, weapon, &switched))
+                .map(transport::Reply::Kill)
+                .collect();
+            for row in &feed {
+                peers.retain_mut(|p| p.wire.send(row).is_ok());
             }
             let board = transport::Reply::Scores(scores.clone());
             peers.retain_mut(|p| p.wire.send(&board).is_ok());
@@ -2366,6 +2458,10 @@ mod prediction {
                 self.error = Some(e.to_string());
             }
         }
+        /// Recent kills, oldest first, with when each arrived.
+        pub fn kills(&self) -> &[(Instant, Kill)] {
+            &self.channel.kills
+        }
         pub fn messages(&self, open: bool) -> impl Iterator<Item = &chat::Line> {
             self.channel.log.lines(open)
         }
@@ -2550,8 +2646,8 @@ mod tests {
         assert!(!update_scores(&mut board, [victim, bot].into_iter(), tally));
         assert_eq!((board[0].kills, board[1].deaths), (1, 1));
         assert_eq!(
-            kill_line(&board, u64::MAX, 1).as_deref(),
-            Some("Bot 1 killed Scout.")
+            fighter(&board, u64::MAX).map(|f| f.name).as_deref(),
+            Some("Bot 1")
         );
         update_scores(
             &mut board,
@@ -2567,6 +2663,71 @@ mod tests {
         update_scores(&mut board, [bot].into_iter(), tally);
         assert_eq!(board.len(), 1);
         assert_eq!(*tally, [0, 0]);
+    }
+    #[test]
+    fn kill_feed_names_the_cause_of_each_death() {
+        let roster = |alive: [bool; 4]| {
+            [
+                (1, Some("Finch"), false, alive[0], None, Some(Team::Red)),
+                (2, Some("Viper"), false, alive[1], Some(1), Some(Team::Blue)),
+                (3, Some("Hawk"), false, alive[2], Some(3), Some(Team::Blue)),
+                (4, Some("Crow"), false, alive[3], None, Some(Team::Red)),
+            ]
+        };
+        let mut board = vec![];
+        update_scores(&mut board, roster([true; 4]).into_iter(), &mut [0; 2]);
+        let ended = deaths(&board, roster([true, false, false, false]).into_iter());
+        assert_eq!(ended, [(2, Some(1)), (3, Some(3)), (4, None)]);
+        let wall = Hit {
+            surface: 0,
+            name: "wall",
+            point: Vec3::ZERO,
+            normal: Vec3::Z,
+        };
+        let lethal = Event {
+            victim: Some(2),
+            tick: 0,
+            id: 1,
+            shooter: 1,
+            seq: 0,
+            shot: Shot {
+                strike: Some(injury::Strike {
+                    region: injury::Region::Head,
+                    damage: 100,
+                    remaining: 0,
+                    count: 1,
+                }),
+                eye: Vec3::ZERO,
+                aim: Vec3::Z,
+                end: Vec3::Z,
+                muzzle: Vec3::ZERO,
+                hit: None,
+                entry: Some(wall),
+            },
+            landed: true,
+        };
+        let weapon = |id| (id == 1).then_some("M24 SWS");
+        let feed =
+            |death, switched: &[u64]| kill(&board, death, &[lethal], weapon, switched).unwrap();
+        let shot = feed(ended[0], &[]);
+        assert_eq!(
+            shot.killer.map(|k| (k.name, k.team)),
+            Some(("Finch".into(), Some(Team::Red)))
+        );
+        assert_eq!(
+            shot.cause,
+            Cause::Rifle {
+                weapon: "M24 SWS".into(),
+                headshot: true,
+                wallbang: true,
+            }
+        );
+        assert_eq!(shot.victim.name, "Viper");
+        // A player caught in their own blast has no killer.
+        let own = feed(ended[1], &[]);
+        assert_eq!((own.killer, own.cause), (None, Cause::Grenade));
+        assert_eq!(feed(ended[2], &[]).cause, Cause::Fall);
+        assert_eq!(feed(ended[2], &[4]).cause, Cause::TeamSwitch);
     }
     #[test]
     fn team_kills_score_for_the_side_and_teamkills_cost_one() {
@@ -2909,8 +3070,8 @@ mod tests {
             &mut [0; 2]
         ));
         assert_eq!(
-            kill_line(&board, 1, 2).as_deref(),
-            Some("Finch killed Viper.")
+            fighter(&board, 2).map(|f| f.name).as_deref(),
+            Some("Viper")
         );
         assert!(board.iter().any(|r| r.id == 1 && r.name == "Finch"));
         assert!(board.iter().any(|r| r.id == 2 && r.name == "Viper"));
@@ -3191,15 +3352,15 @@ mod tests {
 
     #[test]
     fn welcome_wire_carries_protocol_tag_and_revision() {
-        // Guards the FC12 handshake: the first bytes must identify the
+        // Guards the FC13 handshake: the first bytes must identify the
         // protocol, and the Welcome payload must round-trip the slot and
         // the 32-byte map revision so the client can validate before gameplay.
         let revision = [0xABu8; 32];
         let encoded =
             transport::encode(&transport::Reply::Welcome(Level::Embassy, 3, revision)).unwrap();
         assert!(
-            encoded.starts_with(b"FC12"),
-            "expected FC12 tag, got {:?}",
+            encoded.starts_with(b"FC13"),
+            "expected FC13 tag, got {:?}",
             &encoded[..4.min(encoded.len())]
         );
         match transport::decode::<transport::Reply>(&encoded).unwrap() {

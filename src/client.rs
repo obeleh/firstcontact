@@ -8,6 +8,8 @@ mod foliage;
 mod ammo_hud;
 #[path = "hud_style.rs"]
 mod hud_style;
+#[path = "kill_feed.rs"]
+mod kill_feed;
 #[path = "muzzle_flash.rs"]
 mod muzzle_flash;
 #[path = "night_vision.rs"]
@@ -398,7 +400,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
     }
     app.insert_resource(browser::Browser::new(lobby, latency))
         .add_systems(Startup, (chat_label, browser::setup))
-        .add_systems(Update, chat_display);
+        .add_systems(Update, (chat_display, kill_feed::update));
     app.insert_resource(ClearColor(scene::color(0xc3ced0)))
         .insert_resource(bevy::light::DirectionalLightShadowMap {
             size: scene::SHADOW_MAP_SIZE,
@@ -529,25 +531,39 @@ fn chat_label(mut commands: Commands) {
     let spans = (0..2 * (net::chat::PAGE + 1))
         .map(|_| (ChatSpan, TextSpan::default(), font.clone()))
         .collect::<Vec<_>>();
-    commands.spawn((
-        ChatLabel,
-        Text::new(""),
-        font,
-        Children::spawn(spans),
-        TextColor(scene::color(hud_style::TEXT_PRIMARY)),
-        Node {
-            position_type: PositionType::Absolute,
-            display: Display::None,
-            top: px(14),
-            right: px(hud_style::MARGIN),
-            max_width: percent(42.),
-            padding: UiRect::axes(px(10), px(6)),
-            ..default()
-        },
-        BackgroundColor(hud_style::PANEL_BG_SUBTLE),
-        hud_style::panel_outline(hud_style::BORDER_NORMAL),
-        bevy::ui::FocusPolicy::Pass,
-    ));
+    // The kill feed sits in the top-right corner with the chat panel under it.
+    commands
+        .spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                top: px(14),
+                right: px(hud_style::MARGIN),
+                max_width: percent(42.),
+                flex_direction: FlexDirection::Column,
+                align_items: AlignItems::FlexEnd,
+                row_gap: px(8),
+                ..default()
+            },
+            bevy::ui::FocusPolicy::Pass,
+        ))
+        .with_children(|corner| {
+            corner.spawn(kill_feed::root());
+            corner.spawn((
+                ChatLabel,
+                Text::new(""),
+                font,
+                Children::spawn(spans),
+                TextColor(scene::color(hud_style::TEXT_PRIMARY)),
+                Node {
+                    display: Display::None,
+                    padding: UiRect::axes(px(10), px(6)),
+                    ..default()
+                },
+                BackgroundColor(hud_style::PANEL_BG_SUBTLE),
+                hud_style::panel_outline(hud_style::BORDER_NORMAL),
+                bevy::ui::FocusPolicy::Pass,
+            ));
+        });
 }
 
 fn chat_display(
