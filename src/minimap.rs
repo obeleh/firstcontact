@@ -785,7 +785,7 @@ mod tests {
         });
         let (_, _, _, ref first) = charts[0];
         let corner = first.min + first.span;
-        for (side, size, pixels, drawn) in &charts {
+        for (side, _, _, drawn) in &charts {
             assert_eq!(chart_point(drawn, drawn.min, *side), Vec2::ZERO);
             assert_eq!(chart_point(drawn, corner, *side).max_element(), *side);
             assert_eq!(chart_point(drawn, corner + 99., *side).max_element(), *side);
