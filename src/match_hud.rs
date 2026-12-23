@@ -172,6 +172,7 @@ mod tests {
             kills: 0,
             deaths: 0,
             team,
+            ..default()
         };
         let mut scores = vec![
             player(1, Some(Team::Red), true, false),

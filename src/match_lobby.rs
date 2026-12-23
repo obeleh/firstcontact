@@ -390,6 +390,7 @@ mod tests {
             seconds: 0,
             score: [0, 0],
             limit: 30,
+            ..default()
         };
         let countdown = Match {
             phase: Phase::Countdown,
@@ -406,6 +407,7 @@ mod tests {
             seconds: 8,
             score: [5, 3],
             limit: 5,
+            ..warmup
         };
         assert!(should_show(Some(warmup), false, false));
         assert!(should_show(Some(countdown), false, false));
@@ -423,6 +425,7 @@ mod tests {
                 kills: 2,
                 deaths: 1,
                 team: Some(Team::Red),
+                ..default()
             },
             Score {
                 id: 2,
@@ -432,6 +435,7 @@ mod tests {
                 kills: 1,
                 deaths: 2,
                 team: Some(Team::Blue),
+                ..default()
             },
         ];
         let (red, blue) = split_rosters(&scores, 1, true);

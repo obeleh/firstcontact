@@ -320,6 +320,7 @@ mod tests {
                 kills: 0,
                 deaths: 0,
                 team: None,
+                ..default()
             },
             Score {
                 id: u64::MAX,
@@ -329,6 +330,7 @@ mod tests {
                 kills: 0,
                 deaths: 0,
                 team: None,
+                ..default()
             },
         ];
         let summary = summarize_server("Embassy", None, &scores);

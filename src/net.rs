@@ -186,7 +186,7 @@ struct Snapshot {
 pub mod chat;
 #[path = "identity.rs"]
 mod identity;
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Score {
     pub id: u64,
     pub name: String,
@@ -196,6 +196,11 @@ pub struct Score {
     pub kills: i32,
     pub deaths: u32,
     pub team: Option<Team>,
+    /// Lives this player damaged that someone else finished.
+    pub assists: u32,
+    pub weapon: String,
+    /// Round trip the client last reported, in milliseconds. Bots have none.
+    pub ping: Option<u16>,
 }
 
 /// A player named in a kill feed row, as they were when the life ended.
@@ -270,9 +275,12 @@ pub struct Match {
     pub seconds: u32,
     pub score: [i32; 2],
     pub limit: i32,
+    pub mode: GameMode,
+    /// False while a round-based mode keeps the dead down until the next round.
+    pub respawns: bool,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub enum GameMode {
     #[default]
     Deathmatch,
@@ -658,6 +666,16 @@ impl Game {
             },
             score: self.score,
             limit: self.score_limit(),
+            mode: if self.snd {
+                GameMode::SearchAndDestroy
+            } else if self.elimination {
+                GameMode::Elimination
+            } else if self.capture {
+                GameMode::Capture
+            } else {
+                GameMode::Team
+            },
+            respawns: self.allow_respawn(),
         }
     }
     fn announcement(&self) -> String {
@@ -796,6 +814,7 @@ fn update_scores<'a>(
                 kills: 0,
                 deaths: 0,
                 team,
+                ..default()
             });
             dirty = true;
         }
@@ -885,6 +904,51 @@ fn kill(
     })
 }
 
+/// Credit an assist to everyone else who damaged a victim during the life
+/// that just ended. Teammates of the victim earn nothing.
+fn credit_assists(
+    scores: &mut [Score],
+    ended: &[(u64, Option<u64>)],
+    damage: &mut std::collections::HashMap<u64, Vec<u64>>,
+) {
+    for &(victim, killer) in ended {
+        let Some(hitters) = damage.remove(&victim) else {
+            continue;
+        };
+        let side = scores.iter().find(|r| r.id == victim).and_then(|r| r.team);
+        for row in scores.iter_mut().filter(|r| {
+            hitters.contains(&r.id)
+                && Some(r.id) != killer
+                && r.id != victim
+                && (side.is_none() || r.team != side)
+        }) {
+            row.assists += 1;
+        }
+    }
+}
+
+/// Copy each player's current weapon and reported ping into the board.
+fn refresh_details<'a>(
+    scores: &mut [Score],
+    details: impl Iterator<Item = (u64, &'a str, Option<u16>)>,
+) -> bool {
+    let mut dirty = false;
+    for (id, weapon, ping) in details {
+        let Some(row) = scores.iter_mut().find(|r| r.id == id) else {
+            continue;
+        };
+        if row.weapon != weapon {
+            row.weapon = weapon.to_owned();
+            dirty = true;
+        }
+        if row.ping != ping {
+            row.ping = ping;
+            dirty = true;
+        }
+    }
+    dirty
+}
+
 const BOT_USAGE: &str = "Use /bot add [skill 1-5] or /bot remove [bot number or name].";
 
 const BOT_NAMES: [&str; 50] = [
@@ -972,6 +1036,8 @@ fn bot_command(
 }
 
 pub const RESPAWN_DELAY: Duration = Duration::from_secs(3);
+/// Bots come back on their own after this long.
+pub const BOT_RESPAWN_DELAY: Duration = Duration::from_secs(5);
 
 fn map_file_name(level: Level) -> &'static str {
     match level {
@@ -1017,6 +1083,7 @@ struct Peer {
     team: Option<Team>,
     allow_respawn: bool,
     ready: bool,
+    ping: Option<u16>,
 }
 impl Peer {
     /// Stand up fresh at `feet`, keeping the view direction.
@@ -1102,6 +1169,13 @@ impl Peer {
                 transport::Request::Chat(text) => {
                     if self.player.health.hp > 0 && self.throttle.accept(&text, Instant::now()) {
                         self.message = Some(text.trim().to_owned());
+                    }
+                }
+                transport::Request::Ping(ms) => {
+                    // Small jitter would rebroadcast the board for nothing.
+                    let ms = ms.min(999);
+                    if self.ping.is_none_or(|p| p.abs_diff(ms) >= 5) {
+                        self.ping = Some(ms);
                     }
                 }
             }
@@ -1367,7 +1441,7 @@ fn respawn_site(
 impl Computer {
     fn respawn(&mut self, map: &Range, tick: u64, occupied: &[Vec3]) {
         self.down_ticks = self.down_ticks.saturating_add(1);
-        if self.down_ticks < 64 * 5 {
+        if (self.down_ticks as u64) < BOT_RESPAWN_DELAY.as_secs() * 64 {
             return;
         }
         let Some(feet) = respawn_site(
@@ -1571,6 +1645,8 @@ pub(crate) fn serve_with_art(
     };
     let mut announced = None;
     let mut rescore = false;
+    // Everyone who damaged each player during their current life.
+    let mut damage = std::collections::HashMap::<u64, Vec<u64>>::new();
     let mut bytes = maps::bytes(level)?;
     if bytes.len() > map_join::MAX_BYTES {
         return Err(io::Error::other("multiplayer map exceeds 2 MiB"));
@@ -1775,6 +1851,7 @@ pub(crate) fn serve_with_art(
                                         p.player.height,
                                     );
                                     if dmg > 0 {
+                                        damage.entry(p.id).or_default().push(shooter_id);
                                         p.player.health.hp = p.player.health.hp.saturating_sub(dmg);
                                         p.player.health.hits += 1;
                                         if p.player.health.hp == 0 {
@@ -1794,6 +1871,7 @@ pub(crate) fn serve_with_art(
                                         b.player.height,
                                     );
                                     if dmg > 0 {
+                                        damage.entry(b.id).or_default().push(shooter_id);
                                         b.player.health.hp = b.player.health.hp.saturating_sub(dmg);
                                         b.player.health.hits += 1;
                                         if b.player.health.hp == 0 {
@@ -2128,6 +2206,11 @@ pub(crate) fn serve_with_art(
                 ..*fired
             };
             if let Some(victim) = event.victim
+                && event.shot.strike.is_some()
+            {
+                damage.entry(victim).or_default().push(event.shooter);
+            }
+            if let Some(victim) = event.victim
                 && event.shot.strike.is_some_and(|s| s.remaining == 0)
             {
                 let killer = Some((event.shooter, event.shot.eye));
@@ -2176,7 +2259,17 @@ pub(crate) fn serve_with_art(
             }));
         let mut tally = [0; 2];
         let ended = deaths(&scores, roster.clone());
-        if update_scores(&mut scores, roster, &mut tally) || std::mem::take(&mut rescore) {
+        credit_assists(&mut scores, &ended, &mut damage);
+        let changed = update_scores(&mut scores, roster, &mut tally);
+        let details = peers
+            .iter()
+            .map(|p| (p.id, p.player.rifle.specs().label, p.ping))
+            .chain(
+                bots.iter()
+                    .map(|b| (b.id, b.player.rifle.specs().label, None)),
+            );
+        let detailed = refresh_details(&mut scores, details);
+        if changed || detailed || std::mem::take(&mut rescore) {
             let weapon = |id| {
                 peers
                     .iter()
@@ -2362,6 +2455,7 @@ pub(crate) fn serve_with_art(
                 team,
                 allow_respawn: true,
                 ready: false,
+                ping: None,
             });
             println!("join {id} {team:?}");
         }
@@ -2400,6 +2494,9 @@ mod prediction {
         pub playback: crate::playback::Playback,
         pub predicted_fire: bool,
         pub predicted_ids: VecDeque<u64>,
+        /// Smoothed time for an input to come back acknowledged, in ms.
+        rtt: Option<f32>,
+        ping_sent: Option<Instant>,
         // The UDP snapshot can acknowledge an input before its reliable
         // shot event arrives, so keep fire timing separate from replay.
         fire_times: VecDeque<(u64, Instant)>,
@@ -2463,6 +2560,8 @@ mod prediction {
                 playback: default(),
                 predicted_fire: false,
                 predicted_ids: default(),
+                rtt: None,
+                ping_sent: None,
                 fire_times: default(),
                 confirmation: None,
                 error: None,
@@ -2497,6 +2596,14 @@ mod prediction {
             {
                 self.error = Some(e.to_string());
             }
+        }
+        /// When the client saw this player go down, if they are down.
+        pub fn down_since(&self, id: u64) -> Option<Instant> {
+            self.channel
+                .downed
+                .iter()
+                .find(|(down, _)| *down == id)
+                .map(|(_, at)| *at)
         }
         /// Recent kills, oldest first, with when each arrived.
         pub fn kills(&self) -> &[(Instant, Kill)] {
@@ -2595,14 +2702,28 @@ mod prediction {
             if let Some(state) = latest {
                 map.2 = state.targets;
                 self.others = state.others;
+                let ack_ms = self
+                    .pending
+                    .iter()
+                    .rev()
+                    .find(|(cmd, _)| cmd.seq == state.ack)
+                    .map(|(_, sent)| sent.elapsed().as_secs_f32() * 1000.);
+                if let Some(ms) = ack_ms {
+                    self.rtt = Some(self.rtt.map_or(ms, |rtt| rtt + (ms - rtt) * 0.1));
+                }
                 if let Some(t) = &mut self.trace {
                     t.row.ack = state.ack;
-                    t.row.input_ack_ms = self
-                        .pending
-                        .iter()
-                        .rev()
-                        .find(|(cmd, _)| cmd.seq == state.ack)
-                        .map(|(_, sent)| sent.elapsed().as_secs_f32() * 1000.);
+                    t.row.input_ack_ms = ack_ms;
+                }
+                // Report the ping for the scoreboard every two seconds.
+                if let Some(rtt) = self.rtt
+                    && self
+                        .ping_sent
+                        .is_none_or(|at| at.elapsed() >= Duration::from_secs(2))
+                {
+                    self.ping_sent = Some(Instant::now());
+                    let ping = transport::Request::Ping(rtt.round().min(999.) as u16);
+                    self.channel.reliable(&mut self.wire, ping)?;
                 }
                 self.pending.retain(|(i, _)| i.seq > state.ack);
                 if let Some(t) = &mut self.trace {
@@ -2768,6 +2889,36 @@ mod tests {
         assert_eq!((own.killer, own.cause), (None, Cause::Grenade));
         assert_eq!(feed(ended[2], &[]).cause, Cause::Fall);
         assert_eq!(feed(ended[2], &[4]).cause, Cause::TeamSwitch);
+    }
+    #[test]
+    fn assists_go_to_other_enemies_who_damaged_the_victim() {
+        let (red, blue) = (Some(Team::Red), Some(Team::Blue));
+        let mut board: Vec<_> = [(1, red), (2, red), (3, blue), (4, blue)]
+            .map(|(id, team)| Score {
+                id,
+                team,
+                alive: true,
+                ..default()
+            })
+            .into();
+        // Red 1 kills Blue 3 after Red 2, Blue 4 (friendly fire) and Red 1 hit them.
+        let mut damage = std::collections::HashMap::from([(3, vec![2, 4, 1, 2])]);
+        credit_assists(&mut board, &[(3, Some(1))], &mut damage);
+        let assists: Vec<_> = board.iter().map(|r| r.assists).collect();
+        assert_eq!(assists, [0, 1, 0, 0]);
+        assert!(damage.is_empty());
+        assert!(refresh_details(
+            &mut board,
+            [(1, "M4A1", Some(42)), (3, "M24 SWS", None)].into_iter()
+        ));
+        assert_eq!(
+            (board[0].weapon.as_str(), board[0].ping),
+            ("M4A1", Some(42))
+        );
+        assert!(!refresh_details(
+            &mut board,
+            [(1, "M4A1", Some(42))].into_iter()
+        ));
     }
     #[test]
     fn team_kills_score_for_the_side_and_teamkills_cost_one() {
@@ -3203,6 +3354,7 @@ mod tests {
             team: None,
             allow_respawn: true,
             ready: false,
+            ping: None,
         };
         (sender, peer)
     }
@@ -3392,15 +3544,15 @@ mod tests {
 
     #[test]
     fn welcome_wire_carries_protocol_tag_and_revision() {
-        // Guards the FC13 handshake: the first bytes must identify the
+        // Guards the FC14 handshake: the first bytes must identify the
         // protocol, and the Welcome payload must round-trip the slot and
         // the 32-byte map revision so the client can validate before gameplay.
         let revision = [0xABu8; 32];
         let encoded =
             transport::encode(&transport::Reply::Welcome(Level::Embassy, 3, revision)).unwrap();
         assert!(
-            encoded.starts_with(b"FC13"),
-            "expected FC13 tag, got {:?}",
+            encoded.starts_with(b"FC14"),
+            "expected FC14 tag, got {:?}",
             &encoded[..4.min(encoded.len())]
         );
         match transport::decode::<transport::Reply>(&encoded).unwrap() {

@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const VERSION: &[u8] = b"FC13";
+const VERSION: &[u8] = b"FC14";
 const MTU: usize = 1200;
 type Token = [u8; 16];
 
@@ -40,6 +40,8 @@ pub(super) enum Request {
     Inputs(Batch),
     Chat(String),
     Identify(String),
+    /// The client's measured round trip in milliseconds.
+    Ping(u16),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -142,6 +144,8 @@ pub(super) struct Channel {
     pub game: Option<super::Match>,
     /// Recent kills for the feed, oldest first, with when each arrived.
     pub kills: Vec<(Instant, super::Kill)>,
+    /// Players who are down and when the client learned of it.
+    pub downed: Vec<(u64, Instant)>,
 }
 
 #[cfg(feature = "client")]
@@ -229,7 +233,17 @@ impl Channel {
                 }
                 (_, false, Reply::NamedChat(name, text)) => self.log.push(name, text),
                 (_, false, Reply::Notice(line)) => self.log.notice(line),
-                (_, false, Reply::Scores(rows)) => self.scores = rows,
+                (_, false, Reply::Scores(rows)) => {
+                    self.downed = rows
+                        .iter()
+                        .filter(|row| !row.alive)
+                        .map(|row| {
+                            let known = self.downed.iter().find(|(id, _)| *id == row.id);
+                            (row.id, known.map_or_else(Instant::now, |(_, at)| *at))
+                        })
+                        .collect();
+                    self.scores = rows;
+                }
                 (_, false, Reply::Match(state)) => self.game = Some(state),
                 (_, false, Reply::Kill(kill)) => {
                     if self.kills.len() == 16 {
