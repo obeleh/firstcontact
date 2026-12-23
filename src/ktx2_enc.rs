@@ -39,11 +39,7 @@ fn encode_bc3_block(block: &[[u8; 4]; 16]) -> [u8; 16] {
         a_min = a_min.min(px[3]);
         a_max = a_max.max(px[3]);
     }
-    let (a0, a1) = if a_max == a_min {
-        (a_max, a_min)
-    } else {
-        (a_max, a_min)
-    };
+    let (a0, a1) = (a_max, a_min);
     out[0] = a0;
     out[1] = a1;
 
@@ -127,7 +123,11 @@ fn encode_bc3_block(block: &[[u8; 4]; 16]) -> [u8; 16] {
         [
             p0,
             p1,
-            [(p0[0] + p1[0]) / 2, (p0[1] + p1[1]) / 2, (p0[2] + p1[2]) / 2],
+            [
+                (p0[0] + p1[0]) / 2,
+                (p0[1] + p1[1]) / 2,
+                (p0[2] + p1[2]) / 2,
+            ],
             [0, 0, 0],
         ]
     };
@@ -164,7 +164,8 @@ fn encode_bc3_level(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
                 for lx in 0..4 {
                     let sx = (bx * 4 + lx).min(width - 1);
                     let i = ((sy * width + sx) * 4) as usize;
-                    block[(ly * 4 + lx) as usize] = [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]];
+                    block[(ly * 4 + lx) as usize] =
+                        [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]];
                 }
             }
             out.extend_from_slice(&encode_bc3_block(&block));

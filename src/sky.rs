@@ -145,10 +145,13 @@ pub fn sample_sky_rgb(dir: Vec3, sun_dir: Vec3) -> Vec3 {
             let direct_light = (1.0 - (toward_sun - density * 0.35).clamp(0.0, 1.0)).powf(1.25);
 
             let shadow_col = vec3(0.55, 0.61, 0.68).lerp(horizon, 0.25);
-            let lit_col = vec3(0.96, 0.96, 0.95).lerp(vec3(1.0, 0.94, 0.84), 0.35 + 0.45 * sun_wide);
+            let lit_col =
+                vec3(0.96, 0.96, 0.95).lerp(vec3(1.0, 0.94, 0.84), 0.35 + 0.45 * sun_wide);
             // Forward-scattered silver lining when clouds pass near the sun.
-            let silver = vec3(0.16, 0.14, 0.10) * sun_dot.max(0.0).powf(12.0) * (1.0 - density * 0.5);
-            let cloud_col = shadow_col.lerp(lit_col, (0.22 + 0.78 * direct_light).clamp(0.0, 1.0)) + silver;
+            let silver =
+                vec3(0.16, 0.14, 0.10) * sun_dot.max(0.0).powf(12.0) * (1.0 - density * 0.5);
+            let cloud_col =
+                shadow_col.lerp(lit_col, (0.22 + 0.78 * direct_light).clamp(0.0, 1.0)) + silver;
 
             // Blend cloud color toward horizon haze at low elevations for realistic aerial perspective.
             let aerial = cloud_col.lerp(horizon, (1.0 - horizon_fade) * 0.65);
@@ -234,8 +237,14 @@ mod tests {
             let y = theta.cos();
             let phi_l = (0.5 / SKY_WIDTH as f32) * std::f32::consts::TAU;
             let phi_r = ((SKY_WIDTH as f32 - 0.5) / SKY_WIDTH as f32) * std::f32::consts::TAU;
-            let left = sample_sky_rgb(vec3(sin_t * phi_l.cos(), y, -sin_t * phi_l.sin()).normalize(), sun);
-            let right = sample_sky_rgb(vec3(sin_t * phi_r.cos(), y, -sin_t * phi_r.sin()).normalize(), sun);
+            let left = sample_sky_rgb(
+                vec3(sin_t * phi_l.cos(), y, -sin_t * phi_l.sin()).normalize(),
+                sun,
+            );
+            let right = sample_sky_rgb(
+                vec3(sin_t * phi_r.cos(), y, -sin_t * phi_r.sin()).normalize(),
+                sun,
+            );
             assert!(
                 (left - right).abs().max_element() <= 0.04,
                 "seam discontinuity at row {row}: {left} vs {right}"
@@ -245,8 +254,14 @@ mod tests {
         // 2. Zenith is deeper blue than horizon haze.
         let horizon = sample_sky_rgb(vec3(-1.0, 0.02, 0.0).normalize(), sun);
         let zenith = sample_sky_rgb(Vec3::Y, sun);
-        assert!(horizon.x > zenith.x + 0.15, "horizon={horizon} zenith={zenith}");
-        assert!(zenith.z > zenith.x + 0.15, "zenith should read blue: {zenith}");
+        assert!(
+            horizon.x > zenith.x + 0.15,
+            "horizon={horizon} zenith={zenith}"
+        );
+        assert!(
+            zenith.z > zenith.x + 0.15,
+            "zenith should read blue: {zenith}"
+        );
 
         // 3. Sun direction is warmer/brighter than anti-solar direction at same elevation.
         let toward_sun = sample_sky_rgb(sun, sun);
@@ -271,6 +286,9 @@ mod tests {
             }
         }
         assert!(blue_sky > 50, "expected clear sky patches, got {blue_sky}");
-        assert!(bright_cloud > 30, "expected sunlit cloud patches, got {bright_cloud}");
+        assert!(
+            bright_cloud > 30,
+            "expected sunlit cloud patches, got {bright_cloud}"
+        );
     }
 }

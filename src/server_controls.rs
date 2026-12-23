@@ -686,9 +686,7 @@ pub(super) fn update(
         .take(ROWS)
         .map(|s| (s.id, s.name.clone()))
         .collect();
-    let current_mode_slug = link
-        .game()
-        .map_or("deathmatch", |g| g.mode.slug());
+    let current_mode_slug = link.game().map_or("deathmatch", |g| g.mode.slug());
     if state.mode_choice == Some(current_mode_slug) {
         state.mode_choice = None;
     }
