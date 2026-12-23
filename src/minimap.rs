@@ -2,7 +2,7 @@
 //! structures and trees, with the local player's position and heading.
 //! North-up: world -Z points up the panel and +X to the right. The panel
 //! is a window [`RADIUS`] metres from its centre to each edge, centred on
-//! the player, at the same scale on every map (#225).
+//! the player until the chart edge, at the same scale on every map (#225).
 //!
 //! Living teammates show in their team color at their current position.
 //! Enemies show as red blips (#105-#108): an exact dot where you or a
@@ -20,7 +20,7 @@ const BASE: f32 = 264.;
 const SHARE: f32 = BASE / 1080.;
 const SIDE: (f32, f32) = (180., 540.);
 /// World metres from the panel's centre to its edges.
-pub const RADIUS: f32 = 75.;
+pub const RADIUS: f32 = 35.;
 /// Longest texture side in texels, matched to the chart's physical pixels.
 const RES: (u32, u32) = (128, 2048);
 
@@ -49,7 +49,7 @@ const BLIPS: usize = 16;
 
 #[derive(Component)]
 pub(super) struct Minimap;
-/// The clipped square the chart slides under, keeping the player centred.
+/// The clipped square the chart slides under.
 #[derive(Component)]
 pub(super) struct View;
 #[derive(Component)]
@@ -91,9 +91,12 @@ fn chart_point(drawn: &Drawn, world: Vec2, side: f32) -> Vec2 {
     (world - drawn.min).clamp(Vec2::ZERO, drawn.span) * scale(side)
 }
 
-/// The chart's offset inside the view that puts `feet` at the view's centre.
+/// Follow the player until the chart edge. Centre axes shorter than the view.
 fn offset(drawn: &Drawn, feet: Vec2, side: f32) -> Vec2 {
-    Vec2::splat(side / 2.) - (feet - drawn.min) * scale(side)
+    let half = drawn.span * 0.5;
+    let travel = (half - RADIUS).max(Vec2::ZERO);
+    let centre = (feet - drawn.min).clamp(half - travel, half + travel);
+    Vec2::splat(side / 2.) - centre * scale(side)
 }
 
 /// The chart for `map`: its baked minimap when it has one (#137), else
@@ -323,7 +326,6 @@ pub(super) fn update(
         outline.width = px(grow.max(1.));
         transform.scale = Vec2::splat(grow);
     }
-    // Slide the chart under the view so the player stays at its centre.
     let shift = offset(&drawn, player.feet.xz(), side);
     node.left = px(shift.x);
     node.top = px(shift.y);
@@ -777,20 +779,20 @@ mod tests {
         assert_eq!(side(vec2(3840., 2160.)), 2. * BASE);
         assert_eq!(side(vec2(800., 600.)), SIDE.0, "never too small to read");
         assert_eq!(side(vec2(7680., 4320.)), SIDE.1, "never swallows the view");
-        // A 150 m chart fills the panel: one texel per pixel.
+        // A 70 m chart fills the panel: one texel per pixel.
         assert_eq!(resolution(BASE, 1., 2. * RADIUS), 264);
         assert_eq!(
             resolution(BASE, 2., 2. * RADIUS),
             528,
             "one texel per Retina pixel"
         );
-        assert_eq!(resolution(BASE, 1., 300.), 528, "a larger map, more texels");
+        assert_eq!(resolution(BASE, 1., 140.), 528, "a larger map, more texels");
         assert_eq!(resolution(SIDE.1, 4., 2000.), RES.1);
         assert_eq!(resolution(BASE, 1., 10.), RES.0);
     }
 
     #[test]
-    fn the_view_is_centred_on_the_player_and_spans_150_m_on_any_map() {
+    fn the_view_is_centred_on_the_player_and_spans_70_m_on_any_map() {
         for (level, side) in [
             (Level::Range, BASE),
             (Level::Embassy, 2. * BASE),
@@ -808,7 +810,7 @@ mod tests {
                 |world: Vec2| chart_point(&drawn, world, side) + offset(&drawn, feet, side);
             let centre = Vec2::splat(side / 2.);
             assert!(on_view(feet).distance(centre) < 1e-3, "{level:?}");
-            // A landmark `d` metres away sits `d / 75` of the way to the edge,
+            // A landmark `d` metres away sits `d / 35` of the way to the edge,
             // whatever the map's size.
             let d = (0.45 * span.min_element()).min(RADIUS);
             let east = on_view(feet + vec2(d, 0.)) - centre;
@@ -820,17 +822,17 @@ mod tests {
                 "{level:?} {north}"
             );
         }
-        // Near a boundary the scale holds: the chart slides off the view
-        // rather than shrinking to fit.
+        // A short axis stays centred while the longer one scrolls to either edge.
         let drawn = Drawn {
             key: None,
             min: Vec2::ZERO,
-            span: vec2(400., 400.),
+            span: vec2(140., 35.),
             side: BASE,
         };
-        let corner = offset(&drawn, vec2(10., 10.), BASE);
-        assert!(corner.x > 0. && corner.y > 0.);
-        assert!((corner.x - (BASE / 2. - 10. * scale(BASE))).abs() < 1e-3);
+        let left = offset(&drawn, vec2(10., 5.), BASE);
+        let right = offset(&drawn, vec2(130., 30.), BASE);
+        assert!(left.distance(vec2(0., BASE / 4.)) < 1e-3);
+        assert!(right.distance(vec2(-BASE, BASE / 4.)) < 1e-3);
     }
 
     #[test]
