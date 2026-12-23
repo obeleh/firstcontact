@@ -11,8 +11,8 @@ use crate::rsb;
 use crate::sim::Level;
 use crate::sim::chart;
 use crate::sim::maps::{
-    CollisionMesh, MAX_SCENERY, MAX_SIZE, MAX_SOLIDS, MIN_SCALE, MIN_SIZE, MapEnvironment,
-    MapFile, SCHEMA, SPAWN_SLOTS, SceneryData, SolidData, SpawnData,
+    CollisionMesh, MAX_SCENERY, MAX_SIZE, MAX_SOLIDS, MIN_SCALE, MIN_SIZE, MapEnvironment, MapFile,
+    SCHEMA, SPAWN_SLOTS, SceneryData, SolidData, SpawnData,
 };
 use bevy::math::{EulerRot, Quat, Vec3};
 use serde::{Deserialize, Serialize};
@@ -236,8 +236,9 @@ pub fn inspect_source(path: &Path) -> Result<InspectionReport, String> {
         SourceKind::SyntheticJson => {
             let raw = fs::read_to_string(path)
                 .map_err(|e| format!("failed to read '{}': {e}", path.display()))?;
-            let src: SyntheticSource = serde_json::from_str(&raw)
-                .map_err(|e| format!("failed to parse synthetic source '{}': {e}", path.display()))?;
+            let src: SyntheticSource = serde_json::from_str(&raw).map_err(|e| {
+                format!("failed to parse synthetic source '{}': {e}", path.display())
+            })?;
             if src.format != SYNTHETIC_FORMAT {
                 return Err(format!(
                     "unsupported synthetic source format '{}' (expected '{SYNTHETIC_FORMAT}')",
@@ -468,26 +469,59 @@ pub fn classify_physical_material(
             category: "glass",
             matched: true,
         }
-    } else if has(&[
-        "grass", "lawn", "meadow", "turf", "moss", "clover", "fern",
-    ]) {
+    } else if has(&["grass", "lawn", "meadow", "turf", "moss", "clover", "fern"]) {
         MaterialClassification {
             category: "grass",
             matched: true,
         }
     } else if has(&[
-        "ground", "terrain", "dirt", "soil", "mud", "gravel", "sand", "crater", "roots",
-        "uproot", "barren", "riverside", "lake", "river", "water", "nylon", "comm_bag",
-        "tire", "maps.rsb",
+        "ground",
+        "terrain",
+        "dirt",
+        "soil",
+        "mud",
+        "gravel",
+        "sand",
+        "crater",
+        "roots",
+        "uproot",
+        "barren",
+        "riverside",
+        "lake",
+        "river",
+        "water",
+        "nylon",
+        "comm_bag",
+        "tire",
+        "maps.rsb",
     ]) {
         MaterialClassification {
             category: "dirt",
             matched: true,
         }
     } else if has(&[
-        "wood", "plwood", "plywd", "plank", "timber", "hardwood", "hrdwood", "boards",
-        "shed", "shack", "crate", "pallatte", "pallet", "fence", "post", "trunk",
-        "bigtree", "tree_line", "treelinel", "doorwindowtrim", "houserooftrim", "shing",
+        "wood",
+        "plwood",
+        "plywd",
+        "plank",
+        "timber",
+        "hardwood",
+        "hrdwood",
+        "boards",
+        "shed",
+        "shack",
+        "crate",
+        "pallatte",
+        "pallet",
+        "fence",
+        "post",
+        "trunk",
+        "bigtree",
+        "tree_line",
+        "treelinel",
+        "doorwindowtrim",
+        "houserooftrim",
+        "shing",
     ]) && !has(&["latch", "chain_fence"])
     {
         MaterialClassification {
@@ -495,10 +529,37 @@ pub fn classify_physical_material(
             matched: true,
         }
     } else if has(&[
-        "metal", "steel", "iron", "ibeam", "vbeam", "barrel", "ammo_can", "beercan",
-        "radio", "truck_m35", "ship_", "container", "boxcar", "torpedocar", "fuelcar",
-        "foodcar", "rrtracks", "rail", "grill", "ladder", "crane", "duct", "vent",
-        "ac_unit", "antenna", "chain", "siren", "copier", "shutter", "latch", "pole_tex",
+        "metal",
+        "steel",
+        "iron",
+        "ibeam",
+        "vbeam",
+        "barrel",
+        "ammo_can",
+        "beercan",
+        "radio",
+        "truck_m35",
+        "ship_",
+        "container",
+        "boxcar",
+        "torpedocar",
+        "fuelcar",
+        "foodcar",
+        "rrtracks",
+        "rail",
+        "grill",
+        "ladder",
+        "crane",
+        "duct",
+        "vent",
+        "ac_unit",
+        "antenna",
+        "chain",
+        "siren",
+        "copier",
+        "shutter",
+        "latch",
+        "pole_tex",
         "signs",
     ]) {
         MaterialClassification {
@@ -506,10 +567,9 @@ pub fn classify_physical_material(
             matched: true,
         }
     } else if has(&[
-        "stone", "rock", "brick", "masonry", "concrete", "conctere", "cement", "cinder",
-        "stucco", "castle", "asphalt", "parking", "street", "road", "walk_way", "porch",
-        "wall", "ceiling", "cieling", "floor", "roof", "tile", "cave", "cracks", "plaster",
-        "bldg",
+        "stone", "rock", "brick", "masonry", "concrete", "conctere", "cement", "cinder", "stucco",
+        "castle", "asphalt", "parking", "street", "road", "walk_way", "porch", "wall", "ceiling",
+        "cieling", "floor", "roof", "tile", "cave", "cracks", "plaster", "bldg",
     ]) {
         MaterialClassification {
             category: "stone",
@@ -656,17 +716,15 @@ fn convert_gr1(opts: &ConvertOptions, kind: SourceKind) -> Result<ConversionRepo
         match rsb::parse_rsb(&rsb_bytes) {
             Ok(img) => {
                 let [r, g, b] = img.average_rgb();
-                texture_colors[idx] = Some((u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b));
+                texture_colors[idx] =
+                    Some((u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b));
                 let has_alpha = img.rgba.chunks_exact(4).any(|px| px[3] < 240);
-                let need_tex = opts.visual_glb_out.is_some()
-                    || (opts.textures_out.is_some() && !opts.dry_run);
+                let need_tex =
+                    opts.visual_glb_out.is_some() || (opts.textures_out.is_some() && !opts.dry_run);
                 if need_tex {
                     let encoded = if opts.ktx2 {
                         crate::ktx2_enc::encode_rgba8_to_ktx2_bc3(
-                            &img.rgba,
-                            img.width,
-                            img.height,
-                            has_alpha,
+                            &img.rgba, img.width, img.height, has_alpha,
                         )?
                     } else {
                         img.to_png_bytes()
@@ -688,7 +746,10 @@ fn convert_gr1(opts: &ConvertOptions, kind: SourceKind) -> Result<ConversionRepo
                             ));
                         }
                         write_atomic(&dest, &encoded).map_err(|e| {
-                            format!("failed to write converted texture '{}': {e}", dest.display())
+                            format!(
+                                "failed to write converted texture '{}': {e}",
+                                dest.display()
+                            )
                         })?;
                         textures_converted += 1;
                     }
@@ -838,7 +899,13 @@ fn convert_gr1(opts: &ConvertOptions, kind: SourceKind) -> Result<ConversionRepo
     let probe_file = MapFile {
         schema: SCHEMA,
         id: crate::sim::maps::id(level).to_owned(),
-        spawns: vec![SpawnData { pos: [0., 0.], yaw: 0. }; SPAWN_SLOTS],
+        spawns: vec![
+            SpawnData {
+                pos: [0., 0.],
+                yaw: 0.
+            };
+            SPAWN_SLOTS
+        ],
         solids: solids.clone(),
         scenery: scenery.clone(),
         ..MapFile::default()
@@ -887,8 +954,8 @@ fn convert_gr1(opts: &ConvertOptions, kind: SourceKind) -> Result<ConversionRepo
     }
 
     // Fill any remaining spawn slots with clear perimeter positions on the ground plane.
-    let half_w = (ground_w * 0.35).min(45.0).max(8.0);
-    let half_d = (ground_d * 0.35).min(45.0).max(8.0);
+    let half_w = (ground_w * 0.35).clamp(8.0, 45.0);
+    let half_d = (ground_d * 0.35).clamp(8.0, 45.0);
     let fallback_candidates = [
         ([-half_w, half_d], 0.0f32),
         ([half_w, half_d], 0.0),
@@ -1004,11 +1071,7 @@ fn convert_gr1(opts: &ConvertOptions, kind: SourceKind) -> Result<ConversionRepo
                     } else {
                         [0.65, 0.62, 0.56, 1.]
                     };
-                    let (png_bytes, ktx2_bytes) = if opts.ktx2 {
-                        (None, png)
-                    } else {
-                        (png, None)
-                    };
+                    let (png_bytes, ktx2_bytes) = if opts.ktx2 { (None, png) } else { (png, None) };
                     glb_materials.push(glb::GlbMaterial {
                         name,
                         base_color,
@@ -1068,10 +1131,7 @@ fn convert_gr1(opts: &ConvertOptions, kind: SourceKind) -> Result<ConversionRepo
                     if !phys_class.matched {
                         unknown_mat_set.insert(mat_name.clone());
                     }
-                    let min_y = positions
-                        .iter()
-                        .map(|p| p[1])
-                        .fold(f32::INFINITY, f32::min);
+                    let min_y = positions.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min);
                     let max_y = positions
                         .iter()
                         .map(|p| p[1])
@@ -1227,7 +1287,9 @@ fn convert_gr1(opts: &ConvertOptions, kind: SourceKind) -> Result<ConversionRepo
         }
     }
     for (i, spawn) in map_file.spawns.iter().enumerate() {
-        let ground_y = range.surface_height(spawn.pos[0], spawn.pos[1]).unwrap_or(0.);
+        let ground_y = range
+            .surface_height(spawn.pos[0], spawn.pos[1])
+            .unwrap_or(0.);
         let feet = Vec3::new(spawn.pos[0], ground_y + 0.015, spawn.pos[1]);
         if range.overlaps(feet, 1.75) {
             return Err(format!(
@@ -1291,8 +1353,12 @@ pub fn convert(opts: &ConvertOptions) -> Result<ConversionReport, String> {
 
     let raw = fs::read_to_string(&opts.input)
         .map_err(|e| format!("failed to read '{}': {e}", opts.input.display()))?;
-    let src: SyntheticSource = serde_json::from_str(&raw)
-        .map_err(|e| format!("failed to parse synthetic source '{}': {e}", opts.input.display()))?;
+    let src: SyntheticSource = serde_json::from_str(&raw).map_err(|e| {
+        format!(
+            "failed to parse synthetic source '{}': {e}",
+            opts.input.display()
+        )
+    })?;
     if src.format != SYNTHETIC_FORMAT {
         return Err(format!(
             "unsupported synthetic source format '{}' (expected '{SYNTHETIC_FORMAT}')",
@@ -1316,9 +1382,7 @@ pub fn convert(opts: &ConvertOptions) -> Result<ConversionReport, String> {
         None => match src.id.as_deref() {
             Some(id) => parse_level(id)?,
             None => {
-                return Err(
-                    "source has no map id; pass --id range or --id embassy".to_owned(),
-                );
+                return Err("source has no map id; pass --id range or --id embassy".to_owned());
             }
         },
     };
@@ -1588,10 +1652,22 @@ mod tests {
             units_per_meter: Some(1.0),
             companion_assets: vec![],
             spawns: vec![
-                SourceSpawn { pos: [-6., 6.], yaw_deg: 0. },
-                SourceSpawn { pos: [6., 6.], yaw_deg: 0. },
-                SourceSpawn { pos: [-6., -6.], yaw_deg: 180. },
-                SourceSpawn { pos: [6., -6.], yaw_deg: 180. },
+                SourceSpawn {
+                    pos: [-6., 6.],
+                    yaw_deg: 0.,
+                },
+                SourceSpawn {
+                    pos: [6., 6.],
+                    yaw_deg: 0.,
+                },
+                SourceSpawn {
+                    pos: [-6., -6.],
+                    yaw_deg: 180.,
+                },
+                SourceSpawn {
+                    pos: [6., -6.],
+                    yaw_deg: 180.,
+                },
             ],
             brushes: vec![
                 SourceBrush {
@@ -1783,7 +1859,8 @@ mod tests {
     }
 
     #[test]
-    fn alpha_masked_grass_clotheslines_and_foliage_are_passthrough_while_walls_and_windows_stay_solid() {
+    fn alpha_masked_grass_clotheslines_and_foliage_are_passthrough_while_walls_and_windows_stay_solid()
+     {
         assert!(is_passthrough_material("mp06_grass_hirez2.rsb", true));
         assert!(is_passthrough_material("mp06_alpha_1.rsb", true));
         assert!(is_passthrough_material("mp06_bigtree01.rsb", true));
@@ -1805,27 +1882,45 @@ mod tests {
         let none: Vec<(String, String)> = Vec::new();
         assert_eq!(
             classify_physical_material("terrain", Some("mp06_grass_hirez2.rsb"), &none),
-            MaterialClassification { category: "grass", matched: true }
+            MaterialClassification {
+                category: "grass",
+                matched: true
+            }
         );
         assert_eq!(
             classify_physical_material("ground", Some("mp06_ground_detail.rsb"), &none),
-            MaterialClassification { category: "dirt", matched: true }
+            MaterialClassification {
+                category: "dirt",
+                matched: true
+            }
         );
         assert_eq!(
             classify_physical_material("wall", Some("mp06_castle_wall_1.rsb"), &none),
-            MaterialClassification { category: "stone", matched: true }
+            MaterialClassification {
+                category: "stone",
+                matched: true
+            }
         );
         assert_eq!(
             classify_physical_material("floor", Some("mp06_oldhardwood01.rsb"), &none),
-            MaterialClassification { category: "wood", matched: true }
+            MaterialClassification {
+                category: "wood",
+                matched: true
+            }
         );
         assert_eq!(
             classify_physical_material("prop", Some("mp06_ibeam.rsb"), &none),
-            MaterialClassification { category: "metal", matched: true }
+            MaterialClassification {
+                category: "metal",
+                matched: true
+            }
         );
         assert_eq!(
             classify_physical_material("truck", Some("mp06_iv_truck_window.rsb"), &none),
-            MaterialClassification { category: "glass", matched: true }
+            MaterialClassification {
+                category: "glass",
+                matched: true
+            }
         );
         // Opaque numbered texture atlases are flagged as unmatched for review (and never default to metal).
         let unk = classify_physical_material("prop", Some("mp06_texset_7.rsb"), &none);
@@ -1835,7 +1930,10 @@ mod tests {
         let overrides = vec![("mp06_texset_7".to_owned(), "wood".to_owned())];
         assert_eq!(
             classify_physical_material("prop", Some("mp06_texset_7.rsb"), &overrides),
-            MaterialClassification { category: "wood", matched: true }
+            MaterialClassification {
+                category: "wood",
+                matched: true
+            }
         );
     }
 
