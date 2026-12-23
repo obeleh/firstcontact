@@ -25,6 +25,9 @@ const GROUND: [u8; 4] = [44, 60, 52, 255];
 const LOW: [u8; 4] = [86, 106, 96, 255];
 const TREE: [u8; 4] = [70, 124, 82, 255];
 const STRUCTURE: [u8; 4] = [196, 220, 206, 255];
+/// The local player's marker: lemon yellow, apart from structures and from
+/// gold teammates.
+const YOU: u32 = 0xfff200;
 
 /// A spotted enemy stays marked where they were last seen for `HOLD`
 /// seconds after sight breaks, then fades out over `FADE`.
@@ -188,7 +191,7 @@ pub(super) fn spawn(column: &mut ChildSpawnerCommands, images: &mut Assets<Image
                                     height: px(8),
                                     ..default()
                                 },
-                                BackgroundColor(scene::color(hud_style::TEXT_PRIMARY)),
+                                BackgroundColor(scene::color(YOU)),
                             ));
                             marker.spawn((
                                 Node {
@@ -197,7 +200,7 @@ pub(super) fn spawn(column: &mut ChildSpawnerCommands, images: &mut Assets<Image
                                     border_radius: BorderRadius::MAX,
                                     ..default()
                                 },
-                                BackgroundColor(scene::color(hud_style::TEXT_PRIMARY)),
+                                BackgroundColor(scene::color(YOU)),
                             ));
                         });
                 });
@@ -529,6 +532,25 @@ pub(super) fn contacts(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn own_marker_is_yellow_and_stands_out() {
+        let rgb = |c: u32| [(c >> 16) as f32, (c >> 8 & 0xff) as f32, (c & 0xff) as f32];
+        let [r, g, b] = rgb(YOU);
+        assert!(r > 230. && g > 220. && b < 80., "not yellow");
+        let structure = STRUCTURE.map(f32::from);
+        for other in [
+            [structure[0], structure[1], structure[2]],
+            rgb(hud_style::TEXT_PRIMARY),
+            rgb(match_hud::GOLD),
+            rgb(match_hud::BLUE),
+            rgb(hud_style::ALERT_RED),
+        ] {
+            let distance =
+                ((r - other[0]).powi(2) + (g - other[1]).powi(2) + (b - other[2]).powi(2)).sqrt();
+            assert!(distance > 60., "{other:?} too close to the own marker");
+        }
+    }
 
     #[test]
     fn layers_follow_name_and_height() {
