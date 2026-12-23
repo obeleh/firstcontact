@@ -1191,8 +1191,15 @@ pub fn load_slug(
         .map_err(|e| invalid(format!("cannot parse {}: {e}", bundled.display())))?;
     map.validate(level)?;
     let rev: [u8; 32] = Sha256::digest(&bytes).into();
+    let mut guard = registry().write().unwrap();
+    if let Some(existing) = &guard.slots[slot_index(level)]
+        && existing.slug == slug
+        && existing.bytes.as_ref() == bytes.as_slice()
+    {
+        return Ok((level, rev, existing.bytes.clone(), None));
+    }
     let bytes_arc: Arc<[u8]> = bytes.into();
-    registry().write().unwrap().slots[slot_index(level)] = Some(Arc::new(Cached {
+    guard.slots[slot_index(level)] = Some(Arc::new(Cached {
         bytes: bytes_arc.clone(),
         map,
         slug,

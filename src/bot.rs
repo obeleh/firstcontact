@@ -38,6 +38,8 @@ pub struct Bot {
     strafe_sign: f32,
     strafe_hold: u16,
     reaction: f32,
+    turn_delay: f32,
+    turn_unsettle: f32,
     burst_remaining: u16,
     burst_rest: u16,
     stuck_ticks: u16,
@@ -51,10 +53,13 @@ struct Memory {
     height: f32,
     last_tick: u32,
     visible: bool,
+    reassess: f32,
 }
 
 struct Params {
     reaction: f32,
+    reassess_per_rad: f32,
+    hear_delay: f32,
     aim_noise: f32,
     turn_rate: f32,
     burst: (u16, u16),
@@ -68,6 +73,8 @@ fn params_for(skill: u8) -> Params {
     match skill.clamp(1, 5) {
         1 => Params {
             reaction: 0.55,
+            reassess_per_rad: 0.36,
+            hear_delay: 0.22,
             aim_noise: 0.035,
             turn_rate: 1.6,
             burst: (10, 20),
@@ -78,6 +85,8 @@ fn params_for(skill: u8) -> Params {
         },
         2 => Params {
             reaction: 0.38,
+            reassess_per_rad: 0.28,
+            hear_delay: 0.17,
             aim_noise: 0.022,
             turn_rate: 2.6,
             burst: (14, 28),
@@ -88,6 +97,8 @@ fn params_for(skill: u8) -> Params {
         },
         3 => Params {
             reaction: 0.26,
+            reassess_per_rad: 0.22,
+            hear_delay: 0.12,
             aim_noise: 0.013,
             turn_rate: 3.8,
             burst: (18, 32),
@@ -98,6 +109,8 @@ fn params_for(skill: u8) -> Params {
         },
         4 => Params {
             reaction: 0.17,
+            reassess_per_rad: 0.16,
+            hear_delay: 0.08,
             aim_noise: 0.008,
             turn_rate: 5.2,
             burst: (22, 40),
@@ -108,6 +121,8 @@ fn params_for(skill: u8) -> Params {
         },
         _ => Params {
             reaction: 0.10,
+            reassess_per_rad: 0.11,
+            hear_delay: 0.05,
             aim_noise: 0.0045,
             turn_rate: 7.0,
             burst: (26, 48),
@@ -117,6 +132,19 @@ fn params_for(skill: u8) -> Params {
             desired_distance: 34.0,
         },
     }
+}
+
+/// Angle-dependent reassessment delay after turning onto a newly noticed target (#124).
+fn reassess_delay(params: &Params, angle_rad: f32) -> f32 {
+    let a = angle_rad.abs().min(std::f32::consts::PI);
+    let curve = a * (1.0 + 0.25 * (a / std::f32::consts::PI));
+    params.reaction + params.reassess_per_rad * curve
+}
+
+fn yaw_offset(from_yaw: f32, to_vec: Vec3) -> f32 {
+    let target_yaw = (-to_vec.x).atan2(-to_vec.z);
+    let pi = std::f32::consts::PI;
+    ((target_yaw - from_yaw + pi).rem_euclid(std::f32::consts::TAU) - pi).abs()
 }
 
 impl Bot {
@@ -148,6 +176,8 @@ impl Bot {
             strafe_sign: 1.0,
             strafe_hold: 0,
             reaction: params_for(skill).reaction,
+            turn_delay: 0.0,
+            turn_unsettle: 0.0,
             burst_remaining: 0,
             burst_rest: 0,
             stuck_ticks: 0,
@@ -166,20 +196,41 @@ impl Bot {
             self.aim_target(me, target.as_ref(), &params);
 
         let max_delta = params.turn_rate * DT;
-        let yaw = step_angle(me.yaw, desired_yaw, max_delta);
-        let pitch_delta = (desired_pitch - me.pitch).clamp(-max_delta, max_delta);
-        let pitch = (me.pitch + pitch_delta).clamp(-1.47, 1.47);
-
-        if los {
-            self.reaction = (self.reaction - DT).max(0.0);
+        let (yaw, pitch) = if !los && self.turn_delay > 0.0 {
+            self.turn_delay = (self.turn_delay - DT).max(0.0);
+            (me.yaw, me.pitch)
         } else {
-            self.reaction = params.reaction;
-        }
+            self.turn_delay = 0.0;
+            let yaw = step_angle(me.yaw, desired_yaw, max_delta);
+            let pitch_delta = (desired_pitch - me.pitch).clamp(-max_delta, max_delta);
+            let pitch = (me.pitch + pitch_delta).clamp(-1.47, 1.47);
+            (yaw, pitch)
+        };
+        let yaw_step = {
+            let pi = std::f32::consts::PI;
+            ((yaw - me.yaw + pi).rem_euclid(std::f32::consts::TAU) - pi).abs()
+        };
+        self.turn_unsettle =
+            (self.turn_unsettle * (-3.2 * DT).exp() + yaw_step * 0.45).min(0.65);
 
         let forward = forward_vec(yaw, pitch);
         let to_aim = (aim_point - me.eye()).normalize_or_zero();
         let cos = forward.dot(to_aim).clamp(-1.0, 1.0);
         let aim_err = cos.acos();
+
+        // Angle-based reassessment only counts down once the bot has finished
+        // turning onto the visible target — never while still spinning (#124).
+        let on_target = los && aim_err <= params.fire_cone.max(0.14);
+        if let Some(t) = target.as_ref()
+            && let Some(m) = self.memories.iter_mut().find(|m| m.id == t.id)
+        {
+            if on_target {
+                m.reassess = (m.reassess - DT).max(0.0);
+            }
+            self.reaction = m.reassess;
+        } else {
+            self.reaction = params.reaction;
+        }
         let ads_ready = me.ads > 0.6 || dist < 10.0;
         let want_fire = los
             && self.reaction <= 0.0
@@ -279,6 +330,16 @@ impl Bot {
         let heard = Quat::from_rotation_y(bearing) * to.with_y(0.) * scale;
         let feet = (eye + heard).with_y(me.feet.y);
         let now = self.tick;
+        let params = params_for(self.skill);
+        let angle = yaw_offset(me.yaw, to);
+        // Delay starting the turn when a shot is heard from outside the vision cone (#124).
+        if forward_vec(me.yaw, me.pitch).dot(to.normalize_or_zero()) < 0.42
+            && !self.memories.iter().any(|m| m.visible)
+            && self.turn_delay <= 0.0
+        {
+            let frac = (angle / std::f32::consts::PI).clamp(0.0, 1.0);
+            self.turn_delay = params.hear_delay * (0.4 + 0.6 * frac);
+        }
         // Repeated shots narrow down the estimate.
         if let Some(m) = self.memories.iter_mut().find(|m| m.id == shooter) {
             m.feet = m.feet.lerp(feet, 0.35);
@@ -294,6 +355,7 @@ impl Bot {
             height: me.height,
             last_tick: now,
             visible: false,
+            reassess: reassess_delay(&params, angle),
         });
     }
 
@@ -334,12 +396,15 @@ impl Bot {
                         self.memories.swap_remove(i);
                     }
                 }
+                let angle = yaw_offset(me.yaw, toward);
+                let params = params_for(self.skill);
                 self.memories.push(Memory {
                     id: *id,
                     feet: opp.feet,
                     height: opp.height,
                     last_tick: now,
                     visible: true,
+                    reassess: reassess_delay(&params, angle),
                 });
             }
         }
@@ -361,6 +426,8 @@ impl Bot {
         params: &Params,
     ) -> (f32, f32, Vec3, bool, f32) {
         let (ny, np) = self.aim_noise(params);
+        let settle_scale = 1.0 + self.turn_unsettle * 2.2;
+        let (ny, np) = (ny * settle_scale, np * settle_scale);
         match target {
             Some(mem) if mem.visible => {
                 let aim_point = mem.feet + Vec3::Y * mem.height * 0.55;
@@ -827,6 +894,56 @@ mod tests {
         // Within the reaction window (params.reaction = 0.26s ≈ 17 ticks).
         for _ in 0..6 {
             assert!(!bot.think(&map, &me, &[(1, &target)]).fire);
+        }
+    }
+
+    #[test]
+    fn time_to_fire_grows_with_turn_angle_and_scales_with_skill() {
+        let map = Range::layout();
+        let measure = |skill: u8, angle_rad: f32| -> usize {
+            let mut bot = Bot::new(skill, 42);
+            let mut me = Player {
+                feet: vec3(-2., 0., -5.),
+                yaw: 0.0,
+                ads: 1.0,
+                ..Default::default()
+            };
+            let dist = 12.0f32;
+            // Yaw 0 faces -Z; angle_rad rotates target clockwise around Y.
+            let target = Player {
+                feet: me.feet + vec3(angle_rad.sin() * dist, 0.0, -angle_rad.cos() * dist),
+                ..Default::default()
+            };
+            if angle_rad > 1.0 {
+                // Target outside vision cone: bot hears a shot from target's position.
+                bot.hear(&map, &me, 1, target.eye());
+            }
+            for t in 1..=400 {
+                let out = bot.think(&map, &me, &[(1, &target)]);
+                me.yaw = out.yaw;
+                me.pitch = out.pitch;
+                if out.fire {
+                    return t;
+                }
+            }
+            panic!("bot skill {skill} at angle {angle_rad:.2} rad never fired");
+        };
+
+        for skill in [3u8, 5u8] {
+            let t0 = measure(skill, 0.0);
+            let t90 = measure(skill, std::f32::consts::FRAC_PI_2);
+            let t180 = measure(skill, std::f32::consts::PI);
+            assert!(
+                t0 < t90 && t90 < t180,
+                "skill {skill}: expected t0 ({t0}) < t90 ({t90}) < t180 ({t180})"
+            );
+        }
+        // Higher skill remains faster at every angle.
+        for angle in [0.0, std::f32::consts::FRAC_PI_2, std::f32::consts::PI] {
+            assert!(
+                measure(5, angle) < measure(3, angle),
+                "skill 5 should be faster than skill 3 at angle {angle:.2}"
+            );
         }
     }
 
