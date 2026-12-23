@@ -385,6 +385,13 @@ const ACTIONS: &[ActionSpec] = {
         },
         ActionSpec {
             category: Category::Utility,
+            name: "Use door",
+            detail: "Open or close the door you look at, within two metres.",
+            default_primary: KeyV,
+            default_alt: None,
+        },
+        ActionSpec {
+            category: Category::Utility,
             name: "Inspect last shot",
             detail: "Draw the muzzle path, aim ray and impact point from the last shot. Offline players and server admins can also inspect damage volumes and collision geometry.",
             default_primary: KeyF,

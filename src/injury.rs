@@ -612,7 +612,7 @@ fn penetration_class(surface: &str) -> Option<f32> {
     Some(match surface {
         "glass" => 0.6,
         "wood" | "post" | "timber" | "beam" | "gable" | "ridge" | "threshold" | "step"
-        | "crawlspace" | "siding" | "trunk" | "counter" => 0.35,
+        | "crawlspace" | "siding" | "trunk" | "counter" | "door" => 0.35,
         "stone" | "brick" | "wall" | "lintel" | "roof" | "facade" | "stucco" | "concrete"
         | "cobble" | "parapet" | "column" | "balcony" | "arch" | "floor" | "ceiling"
         | "partition" | "stair" | "platform" => 0.08,
