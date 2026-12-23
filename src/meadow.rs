@@ -283,7 +283,7 @@ mod tests {
             .unwrap()
             .as_float3()
             .unwrap();
-        for card in points.chunks_exact(4) {
+        for card in points.as_chunks::<4>().0 {
             let root = (Vec3::from_array(card[0]) + Vec3::from_array(card[1])) * 0.5;
             assert!(root.x + root.z <= 8.001);
             assert!((root.y + 0.018 - 10. - root.x * 0.25).abs() < 0.001);
