@@ -1131,6 +1131,7 @@ const HELP: &str = "\
 Commands (type them here or in chat with a leading /):
   /status             players with their id, team and ping
   /kill               end your own life
+  /name <new name>    change your name (3-20 letters, digits, _ or -)
   /team gold|blue|auto change sides
   /login <password>   become a server admin until you disconnect (F5 opens the admin menu)
   /logout             give up admin rights on this connection
@@ -2704,9 +2705,18 @@ pub fn serve_with_art(
                     }
                     _ => Err("Defusing is only available in Search & Destroy.".into()),
                 }
-            } else if text.split_whitespace().next() == Some("/nick") {
+            } else if matches!(first, Some("/name" | "/nick")) {
                 let mut words = text.split_whitespace().skip(1);
+                // Names are unique on a server, ignoring case, bots included.
+                let taken = |raw: &str| {
+                    scores
+                        .iter()
+                        .any(|s| s.id != sender && s.name.eq_ignore_ascii_case(raw))
+                };
                 match (words.next(), words.next()) {
+                    (Some(raw), None) if identity::valid_nickname(raw) && taken(raw) => {
+                        Err(format!("The name {raw} is taken."))
+                    }
                     (Some(raw), None) if identity::valid_nickname(raw) => {
                         if let Some(peer) = peers.iter_mut().find(|p| p.id == sender) {
                             peer.name = Some(raw.to_owned());
@@ -2721,7 +2731,7 @@ pub fn serve_with_art(
                         }
                     }
                     _ => Err(
-                        "Usage: /nick <name> (3-20 letters, digits, _ or -; P# reserved)".into(),
+                        "Usage: /name <name> (3-20 letters, digits, _ or -; P# reserved)".into(),
                     ),
                 }
             } else if text.split_whitespace().next() == Some("/maps") {
@@ -5640,6 +5650,52 @@ mod tests {
                 .lines(true)
                 .any(|l| l.text.contains("kicked Guest P"))
         );
+    }
+
+    #[cfg(feature = "client")]
+    #[test]
+    fn players_rename_with_name_but_never_to_a_taken_name() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            let _ = serve(listener, Level::Range, &[], GameMode::Deathmatch);
+        });
+        let mut host = Client::with_latency(&addr, 0).unwrap();
+        let (mut map, mut player) = host.world();
+        let mut guest = Client::with_latency(&addr, 0).unwrap();
+        let (mut guest_map, mut guest_player) = guest.world();
+        // Chat allows one message a second, so commands are 80 ticks apart.
+        for tick in 0..400 {
+            match tick {
+                40 => guest.say("/name JohnRambo".into()),
+                120 => host.say("/name johnrambo".into()),
+                200 => host.say("/name a".into()),
+                280 => host.say("/nick Trautman".into()),
+                _ => {}
+            }
+            host.update(default(), &mut player, &mut map).unwrap();
+            guest
+                .update(default(), &mut guest_player, &mut guest_map)
+                .unwrap();
+            std::thread::sleep(Duration::from_secs_f32(DT));
+        }
+        let name_of = |c: &Client, id: u64| {
+            c.scores()
+                .iter()
+                .find(|r| r.id == id)
+                .map(|r| r.name.clone())
+        };
+        assert_eq!(guest.display_name(), "JohnRambo");
+        assert_eq!(name_of(&host, guest.id).as_deref(), Some("JohnRambo"));
+        // The taken and invalid names changed nothing; the /nick alias still works.
+        assert_eq!(host.display_name(), "Trautman");
+        assert_eq!(name_of(&guest, host.id).as_deref(), Some("Trautman"));
+        let mut seen: Vec<String> = host.console().iter().cloned().collect();
+        seen.extend(host.chat_log().lines(true).map(|l| l.text.clone()));
+        let has = |text: &str| seen.iter().any(|l| l.contains(text));
+        assert!(has("is now known as JohnRambo"), "{seen:?}");
+        assert!(has("The name johnrambo is taken."), "{seen:?}");
+        assert!(has("Usage: /name"), "{seen:?}");
     }
 
     #[cfg(feature = "client")]
