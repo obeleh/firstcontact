@@ -98,17 +98,7 @@ fn draw(
         // Draw the poses playback shows: the server rewinds this player's
         // bullets to them (#162).
         for pose in link.playback.shown().iter().filter(|pose| pose.alive) {
-            draw_body(
-                &mut bodies,
-                injury::Body::from_pose(
-                    pose.feet,
-                    pose.yaw,
-                    pose.height,
-                    pose.lean,
-                    pose.stride,
-                    pose.speed,
-                ),
-            );
+            draw_body(&mut bodies, fc_server::rewind::body(pose));
         }
         // The server's account of the latest landed shot (#163): the target
         // as the bullet met them, the path, and the gap between them.

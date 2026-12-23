@@ -221,7 +221,6 @@ pub fn crawl_blend(prone: f32, movement: Vec3) -> f32 {
 /// Local elbow position inside `Joint::Arms` during prone crawling.
 /// Coordinates contralaterally with the opposite leg (`phase_offset = PI`) and
 /// uses a compact planted pull (`duty = 0.30`) so the rifle stays steady.
-#[cfg_attr(not(feature = "client"), allow(dead_code))]
 pub fn crawl_elbow(side: f32, prone: f32, stride: f32, movement: Vec3) -> Vec3 {
     let rest = vec3(side * 0.238, 0.214, -0.21);
     let blend = crawl_blend(prone, movement);
@@ -310,6 +309,120 @@ impl Rig {
     }
 }
 
+/// Where a third-person soldier holds the rifle, in the `Joint::Arms` frame.
+pub const RIFLE: Vec3 = Vec3::new(0.123, 0.52, 0.02);
+/// The support hand on the handguard, relative to [`RIFLE`].
+pub const SUPPORT: Vec3 = Vec3::new(0., -0.086, -0.535);
+/// The firing hand on the pistol grip, relative to [`RIFLE`].
+pub const GRIP: Vec3 = Vec3::new(0., -0.134, -0.284);
+/// The seated magazine, relative to [`RIFLE`].
+pub const MAG: Vec3 = Vec3::new(0., -0.121, -0.404);
+
+/// A shoulder joint in the `Joint::Arms` frame; `side` is -1 left, 1 right.
+pub fn shoulder(side: f32) -> Vec3 {
+    vec3(side * 0.208, 0.446, -0.015)
+}
+
+/// The magazine and support hand through a reload, `t` from 0 to 1: the
+/// magazine offset and tilt, then the support hand offset and tilt.
+pub fn reload_pose(t: f32) -> (Vec3, f32, Vec3, f32) {
+    let reach = smoothstep(t / 0.22) * smoothstep((1. - t) / 0.23);
+    let pull = smoothstep((t - 0.22) / 0.22) * smoothstep((0.77 - t) / 0.23);
+    let mag = MAG + vec3(-0.06, -0.22, 0.035) * pull;
+    let clearance_arc = vec3(-0.028, -0.038, 0.0) * (reach * (1. - reach) * 4.0);
+    let hand = SUPPORT.lerp(mag - Vec3::Y * 0.055, reach) + clearance_arc;
+    (mag, -0.28 * pull, hand, 1.25 * reach)
+}
+
+/// Progress through a reload from the seconds left on its timer.
+pub fn reload_progress(remaining: f32) -> f32 {
+    if remaining > 0. {
+        (1. - remaining / crate::sim::RELOAD_SECONDS).clamp(0., 1.)
+    } else {
+        1.
+    }
+}
+
+/// A leg segment: its joint, turned so the limb runs down local -Y.
+#[derive(Clone, Copy)]
+pub struct Limb {
+    pub at: Transform,
+    pub length: f32,
+}
+impl Limb {
+    fn between(a: Vec3, b: Vec3) -> Self {
+        Self {
+            at: Transform::from_translation(a)
+                .with_rotation(Quat::from_rotation_arc(Vec3::NEG_Y, (b - a).normalize())),
+            length: a.distance(b),
+        }
+    }
+    pub fn end(&self) -> Vec3 {
+        self.at.transform_point(Vec3::NEG_Y * self.length)
+    }
+}
+
+/// A soldier's posed joints, relative to their feet. The model is drawn from
+/// it and the damage volumes are built from it, so a bullet meets the limbs
+/// the shooter sees: crawling elbows, a reloading hand and limbs on a ladder
+/// included (#164).
+#[derive(Clone, Copy)]
+pub struct Figure {
+    pub chest: Transform,
+    pub arms: Transform,
+    /// Left then right.
+    pub thighs: [Limb; 2],
+    pub shins: [Limb; 2],
+    /// Left then right elbow, in the arms frame.
+    pub elbows: [Vec3; 2],
+    /// Left (support) then right (grip) hand, in the arms frame.
+    pub hands: [Vec3; 2],
+    /// Reload progress from 0 to 1; 1 when not reloading.
+    pub reload: f32,
+}
+impl Figure {
+    /// `speed` is the soldier's velocity with their yaw taken out, and
+    /// `reload` the seconds left on their reload timer.
+    pub fn new(rig: &Rig, stride: f32, speed: Vec3, reload: f32) -> Self {
+        let movement = speed.clamp_length_max(3.) / 3.;
+        // On a ladder the arms reach for the rungs and the knees lift in
+        // turn (#113).
+        let climbing = speed.y.abs() > 0.35 && speed.xz().length() < 0.25;
+        let phase = stride.sin();
+        let mut arms = rig.arms;
+        if climbing {
+            arms.translation.y += 0.14 + 0.06 * phase.abs();
+            arms.rotation *= Quat::from_euler(
+                EulerRot::XYZ,
+                -0.55 + 0.18 * phase,
+                0.12 * phase,
+                0.14 * phase,
+            );
+        }
+        let reload = reload_progress(reload);
+        let support = reload_pose(reload).2;
+        let limbs = [-1., 1.].map(|side| {
+            let [hip, knee, foot] = rig.leg(side, stride, movement);
+            let (mut thigh, mut shin) = (Limb::between(hip, knee), Limb::between(knee, foot));
+            if climbing {
+                let lift = (phase * side).max(0.);
+                thigh.at.rotation *= Quat::from_rotation_x(-0.65 * lift);
+                shin.at.rotation *= Quat::from_rotation_x(0.85 * lift);
+            }
+            (thigh, shin)
+        });
+        Self {
+            chest: rig.chest,
+            arms,
+            thighs: limbs.map(|l| l.0),
+            shins: limbs.map(|l| l.1),
+            elbows: [-1., 1.].map(|side| crawl_elbow(side, rig.prone, stride, movement)),
+            hands: [RIFLE + support, RIFLE + GRIP],
+            reload,
+        }
+    }
+}
+
 /// A damage capsule, defined by its two segment endpoints and radius.
 /// The exact same volumes are used for bullet intersection and the debug view.
 #[derive(Clone, Copy)]
@@ -324,15 +437,23 @@ pub struct DamageVolume {
 #[derive(Clone, Copy)]
 pub struct Body {
     root: Transform,
-    rig: Rig,
-    stride: f32,
-    movement: Vec3,
+    figure: Figure,
 }
 impl Body {
     pub fn player(p: &Player) -> Self {
-        Self::from_pose(p.feet, p.yaw, p.height, p.lean, p.stride, p.speed)
+        Self::from_pose(
+            p.feet,
+            p.yaw,
+            p.height,
+            p.lean,
+            p.stride,
+            p.speed,
+            p.reload.max(0.),
+        )
     }
 
+    /// The soldier as drawn: `speed` in the world frame and `reload` the
+    /// seconds left on the reload timer.
     pub fn from_pose(
         feet: Vec3,
         yaw: f32,
@@ -340,22 +461,20 @@ impl Body {
         lean: f32,
         stride: f32,
         speed: Vec3,
+        reload: f32,
     ) -> Self {
         let yaw = Quat::from_rotation_y(yaw);
+        let rig = Rig::new(height, lean, 0.);
         Self {
             root: Transform::from_translation(feet).with_rotation(yaw),
-            rig: Rig::new(height, lean, 0.),
-            stride,
-            movement: (yaw.inverse() * speed).clamp_length_max(3.) / 3.,
+            figure: Figure::new(&rig, stride, yaw.inverse() * speed, reload),
         }
     }
 
     pub fn dummy(pos: [f32; 2], health: Health) -> Self {
         Self {
             root: station(pos),
-            rig: Rig::dummy(health),
-            stride: 0.,
-            movement: Vec3::ZERO,
+            figure: Figure::new(&Rig::dummy(health), 0., Vec3::ZERO, 0.),
         }
     }
     fn cast(&self, origin: Vec3, dir: Vec3, mut limit: f32) -> Option<(f32, Region, bool)> {
@@ -411,8 +530,8 @@ impl Body {
                 radius,
             })
         };
-        let chest = |x, y, z| self.rig.chest.transform_point(vec3(x, y, z));
-        let arm = |x, y, z| self.rig.arms.transform_point(vec3(x, y, z));
+        let chest = |x, y, z| self.figure.chest.transform_point(vec3(x, y, z));
+        let arm = |p| self.figure.arms.transform_point(p);
         test(
             Region::Head,
             false,
@@ -441,24 +560,37 @@ impl Body {
             chest(0.071, 0.02, 0.),
             0.105,
         );
-        for side in [-1., 1.] {
-            let elbow = arm(side * 0.238, 0.214, -0.21);
-            let hand = if side < 0. {
-                arm(0.123, 0.434, -0.515)
-            } else {
-                arm(0.123, 0.386, -0.264)
-            };
+        for (i, side) in [-1., 1.].into_iter().enumerate() {
+            let elbow = arm(self.figure.elbows[i]);
             test(
                 Region::UpperArm,
                 side > 0.,
-                arm(side * 0.208, 0.446, -0.015),
+                arm(shoulder(side)),
                 elbow,
                 0.074,
             );
-            test(Region::Forearm, side > 0., elbow, hand, 0.061);
-            let [hip, knee, foot] = self.rig.leg(side, self.stride, self.movement);
-            test(Region::Thigh, side > 0., hip, knee, 0.083);
-            test(Region::Shin, side > 0., knee, foot, 0.068);
+            test(
+                Region::Forearm,
+                side > 0.,
+                elbow,
+                arm(self.figure.hands[i]),
+                0.061,
+            );
+            let (thigh, shin) = (self.figure.thighs[i], self.figure.shins[i]);
+            test(
+                Region::Thigh,
+                side > 0.,
+                thigh.at.translation,
+                thigh.end(),
+                0.083,
+            );
+            test(
+                Region::Shin,
+                side > 0.,
+                shin.at.translation,
+                shin.end(),
+                0.068,
+            );
         }
     }
 }
@@ -1539,6 +1671,110 @@ mod tests {
         assert!(
             max_left_z - min_left_z > 0.18,
             "crawl legs must visibly cycle"
+        );
+    }
+
+    /// The region a bullet travelling along `dir` strikes when aimed
+    /// straight at `point`.
+    fn struck_at(body: &Body, point: Vec3, dir: Vec3) -> Option<(Region, bool)> {
+        body.cast(point - dir * 3., dir, 6.)
+            .map(|(_, region, right)| (region, right))
+    }
+
+    /// A point of the drawn figure in the world, for a soldier at the origin
+    /// facing -Z.
+    fn on_arms(figure: &Figure, point: Vec3) -> Vec3 {
+        figure.arms.transform_point(point)
+    }
+
+    #[test]
+    fn a_crawling_soldiers_reaching_elbow_takes_the_hit() {
+        let speed = vec3(0., 0., -1.2);
+        let rig = Rig::new(0.68, 0., 0.);
+        // The stride that reaches the right elbow farthest forward.
+        let stride = (0..64)
+            .map(|i| i as f32 * std::f32::consts::TAU / 64.)
+            .max_by(|a, b| {
+                let z = |s| -crawl_elbow(1., rig.prone, s, speed / 3.).z;
+                z(*a).total_cmp(&z(*b))
+            })
+            .unwrap();
+        let figure = Figure::new(&rig, stride, speed, 0.);
+        let rest = crawl_elbow(1., rig.prone, 0., Vec3::ZERO);
+        assert!(
+            figure.elbows[1].distance(rest) > 0.06,
+            "the elbow must have moved: {} vs {rest}",
+            figure.elbows[1]
+        );
+        let body = Body::from_pose(Vec3::ZERO, 0., 0.68, 0., stride, speed, 0.);
+        let elbow = on_arms(&figure, figure.elbows[1]);
+        // Both right arm volumes meet at the drawn elbow.
+        body.visit_volumes(|v| match (v.region, v.right) {
+            (Region::UpperArm, true) => assert!(v.b.distance(elbow) < 1e-4, "{}", v.b),
+            (Region::Forearm, true) => assert!(v.a.distance(elbow) < 1e-4, "{}", v.a),
+            _ => {}
+        });
+        let struck = struck_at(&body, elbow, Vec3::NEG_X);
+        assert!(
+            matches!(struck, Some((Region::UpperArm | Region::Forearm, true))),
+            "{struck:?}"
+        );
+    }
+
+    #[test]
+    fn a_reloading_support_hand_takes_the_hit_where_it_holds_the_magazine() {
+        let reloading = Body::from_pose(
+            Vec3::ZERO,
+            0.,
+            1.75,
+            0.,
+            0.,
+            Vec3::ZERO,
+            crate::sim::RELOAD_SECONDS / 2.,
+        );
+        let aiming = Body::from_pose(Vec3::ZERO, 0., 1.75, 0., 0., Vec3::ZERO, 0.);
+        let figure = reloading.figure;
+        let hand = on_arms(&figure, figure.hands[0]);
+        assert!(
+            figure.hands[0].distance(RIFLE + SUPPORT) > 0.15,
+            "mid-reload the support hand is at the magazine"
+        );
+        // From the left, the bullet meets the hand that came off the
+        // handguard; against the aiming soldier it misses the left arm.
+        assert_eq!(
+            struck_at(&reloading, hand, Vec3::X),
+            Some((Region::Forearm, false))
+        );
+        assert_ne!(
+            struck_at(&aiming, hand, Vec3::X),
+            Some((Region::Forearm, false))
+        );
+    }
+
+    #[test]
+    fn a_climbers_raised_arms_take_the_hit() {
+        let up = vec3(0., 1., 0.);
+        let stride = std::f32::consts::FRAC_PI_2;
+        let climbing = Body::from_pose(Vec3::ZERO, 0., 1.75, 0., stride, up, 0.);
+        let standing = Body::from_pose(Vec3::ZERO, 0., 1.75, 0., stride, Vec3::ZERO, 0.);
+        let figure = climbing.figure;
+        let hand = on_arms(&figure, figure.hands[1]);
+        let still = on_arms(&standing.figure, standing.figure.hands[1]);
+        assert!(
+            hand.y > still.y + 0.05 && hand.distance(still) > 0.15,
+            "arms reach up for the rung: {hand} vs {still}"
+        );
+        assert!(matches!(
+            struck_at(&climbing, hand, Vec3::NEG_X),
+            Some((Region::Forearm | Region::UpperArm, true))
+        ));
+        // The lifted knee is where the bullet finds the thigh.
+        let knee = figure.thighs[1].end();
+        let rest = standing.figure.thighs[1].end();
+        assert!(knee.distance(rest) > 0.1, "{knee} vs {rest}");
+        assert_eq!(
+            struck_at(&climbing, knee, Vec3::NEG_X),
+            Some((Region::Thigh, true))
         );
     }
 }

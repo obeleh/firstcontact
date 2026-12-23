@@ -180,7 +180,7 @@ pub fn blend(earlier: &[Pose], later: &[Pose], t: f32) -> Vec<Pose> {
 }
 
 pub fn body(p: &Pose) -> Body {
-    Body::from_pose(p.feet, p.yaw, p.height, p.lean, p.stride, p.speed)
+    Body::from_pose(p.feet, p.yaw, p.height, p.lean, p.stride, p.speed, p.reload)
 }
 
 /// Milliseconds for a lag in ticks.

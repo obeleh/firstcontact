@@ -1,5 +1,5 @@
 use super::*;
-use crate::injury::{self, Rig};
+use crate::injury::{self, Figure, GRIP, MAG, Rig, SUPPORT, reload_pose, shoulder};
 
 #[path = "kit_collapse.rs"]
 pub(super) mod collapse;
@@ -24,10 +24,6 @@ pub enum ArmJoint {
     Magazine,
     SupportHand,
 }
-
-const SUPPORT: Vec3 = Vec3::new(0., -0.086, -0.535);
-const GRIP: Vec3 = Vec3::new(0., -0.134, -0.284);
-const MAG: Vec3 = Vec3::new(0., -0.121, -0.404);
 
 fn segment(start: Vec3, end: Vec3) -> Transform {
     let axis = end - start;
@@ -67,30 +63,6 @@ pub fn view(gun: &mut ChildSpawnerCommands, assets: &AssetServer) {
         ViewPart::GripSleeve,
         forearm(GRIP, 1.),
     ));
-}
-fn smooth(x: f32) -> f32 {
-    let u = x.clamp(0., 1.);
-    u * u * (3. - 2. * u)
-}
-/// Magazine and support hand in rifle space at reload progress `t`, where 1
-/// is at rest: the hand reaches down along a clean outward arc (avoiding
-/// receiver/handguard clipping), strips and seats the magazine, then returns.
-/// Returns (magazine, its tilt, hand, its tilt).
-fn reload_pose(t: f32) -> (Vec3, f32, Vec3, f32) {
-    let reach = smooth(t / 0.22) * smooth((1. - t) / 0.23);
-    let pull = smooth((t - 0.22) / 0.22) * smooth((0.77 - t) / 0.23);
-    let mag = MAG + vec3(-0.06, -0.22, 0.035) * pull;
-    let clearance_arc = vec3(-0.028, -0.038, 0.0) * (reach * (1. - reach) * 4.0);
-    let hand = SUPPORT.lerp(mag - Vec3::Y * 0.055, reach) + clearance_arc;
-    (mag, -0.28 * pull, hand, 1.25 * reach)
-}
-/// Progress through a reload from the seconds left on its timer.
-fn reload_progress(remaining: f32) -> f32 {
-    if remaining > 0. {
-        (1. - remaining / crate::sim::RELOAD_SECONDS).clamp(0., 1.)
-    } else {
-        1.
-    }
 }
 pub fn animate(
     c: Res<Controls>,
@@ -212,22 +184,19 @@ pub fn local_shadow(
         root.rotation = Quat::from_rotation_y(p.yaw);
         actor.rest_feet = p.feet;
         actor.rest_yaw = p.yaw;
-        let rig = Rig::new(p.height, p.lean, 0.);
-        let movement = (root.rotation.inverse() * p.speed).clamp_length_max(3.) / 3.;
+        let figure = Figure::new(
+            &Rig::new(p.height, p.lean, 0.),
+            p.stride,
+            root.rotation.inverse() * p.speed,
+            p.reload.max(0.),
+        );
         for child in children.iter() {
             if let Ok((joint, mut transform, arm_children)) = joints.get_mut(child) {
-                *transform = joint.pose(&rig, p.stride, movement);
+                *transform = joint.pose(&figure);
                 if matches!(joint, Joint::Arms)
                     && let Some(arm_children) = arm_children
                 {
-                    update_arm_joints(
-                        arm_children,
-                        &mut arm_joints,
-                        rig.prone,
-                        p.stride,
-                        movement,
-                        reload_progress(p.reload),
-                    );
+                    update_arm_joints(arm_children, &mut arm_joints, &figure);
                 }
             }
         }
@@ -249,15 +218,16 @@ pub fn local_shadow(
         } else {
             1. - (-dt * 18.).exp()
         };
+        let figure = Figure::new(&rig, 0., Vec3::ZERO, 0.);
         for child in children.iter() {
             if let Ok((joint, mut pose_t, arm_children)) = joints.get_mut(child) {
-                let goal = joint.pose(&rig, 0., Vec3::ZERO);
+                let goal = joint.pose(&figure);
                 pose_t.translation = pose_t.translation.lerp(goal.translation, blend);
                 pose_t.rotation = pose_t.rotation.slerp(goal.rotation, blend);
                 if matches!(joint, Joint::Arms)
                     && let Some(arm_children) = arm_children
                 {
-                    update_arm_joints(arm_children, &mut arm_joints, 0., 0., Vec3::ZERO, 1.);
+                    update_arm_joints(arm_children, &mut arm_joints, &figure);
                 }
             }
         }
@@ -396,8 +366,8 @@ pub fn soldier(
             muzzle_flash::spawn_remote(upper, id, flash_assets);
         }
         for (side, grasp, name) in [(-1., SUPPORT, "support"), (1., GRIP, "grip")] {
-            let shoulder = vec3(side * 0.208, 0.446, -0.015);
-            let elbow = vec3(side * 0.238, 0.214, -0.21);
+            let shoulder = shoulder(side);
+            let elbow = injury::crawl_elbow(side, 0., 0., Vec3::ZERO);
             let hand = rifle + grasp;
             let mut grip = upper.spawn((model(assets, name), Transform::from_translation(hand)));
             if side < 0. {
@@ -479,49 +449,23 @@ pub fn remotes(
             actor.height = pose.height;
             actor.rest_feet = pose.feet;
             actor.rest_yaw = pose.yaw;
-            let rig = Rig::new(actor.height, pose.lean, 0.);
-            let movement = (root.rotation.inverse() * pose.speed).clamp_length_max(3.) / 3.;
-            let climbing = pose.speed.y.abs() > 0.35 && pose.speed.xz().length() < 0.25;
+            // The same figure the server builds this soldier's damage
+            // volumes from (#164).
+            let figure = Figure::new(
+                &Rig::new(actor.height, pose.lean, 0.),
+                pose.stride,
+                root.rotation.inverse() * pose.speed,
+                pose.reload,
+            );
             for child in children.iter() {
                 if let Ok((joint, mut transform, arm_children)) = joints.get_mut(child) {
-                    let mut posed = joint.pose(&rig, pose.stride, movement);
-                    if climbing {
-                        // Alternating rung climb animation: arms reach upward, knees lift (#113).
-                        let phase = pose.stride.sin();
-                        match joint {
-                            Joint::Arms => {
-                                posed.translation.y += 0.14 + 0.06 * phase.abs();
-                                posed.rotation *= Quat::from_euler(
-                                    EulerRot::XYZ,
-                                    -0.55 + 0.18 * phase,
-                                    0.12 * phase,
-                                    0.14 * phase,
-                                );
-                            }
-                            Joint::Thigh(side) => {
-                                let lift = (phase * *side).max(0.0);
-                                posed.rotation *= Quat::from_rotation_x(-0.65 * lift);
-                            }
-                            Joint::Shin(side) => {
-                                let lift = (phase * *side).max(0.0);
-                                posed.rotation *= Quat::from_rotation_x(0.85 * lift);
-                            }
-                            _ => {}
-                        }
-                    }
+                    let mut posed = joint.pose(&figure);
                     posed.rotation *= wound_queue.flinch_for(actor.id, joint);
                     *transform = posed;
                     if matches!(joint, Joint::Arms)
                         && let Some(arm_children) = arm_children
                     {
-                        update_arm_joints(
-                            arm_children,
-                            &mut arm_joints,
-                            rig.prone,
-                            pose.stride,
-                            movement,
-                            reload_progress(pose.reload),
-                        );
+                        update_arm_joints(arm_children, &mut arm_joints, &figure);
                     }
                 }
             }
@@ -553,9 +497,10 @@ pub fn remotes(
             } else {
                 1. - (-dt * 18.).exp()
             };
+            let figure = Figure::new(&rig, 0., Vec3::ZERO, 0.);
             for child in children.iter() {
                 if let Ok((joint, mut pose_t, arm_children)) = joints.get_mut(child) {
-                    let mut goal = joint.pose(&rig, 0., Vec3::ZERO);
+                    let mut goal = joint.pose(&figure);
                     if matches!(joint, Joint::Arms) {
                         // Drop/splay the rifle loose out of controlled prone aim (#133).
                         let p = collapse.progress();
@@ -568,7 +513,7 @@ pub fn remotes(
                     if matches!(joint, Joint::Arms)
                         && let Some(arm_children) = arm_children
                     {
-                        update_arm_joints(arm_children, &mut arm_joints, 0., 0., Vec3::ZERO, 1.);
+                        update_arm_joints(arm_children, &mut arm_joints, &figure);
                     }
                 }
             }
@@ -604,55 +549,44 @@ pub fn remotes(
 fn update_arm_joints<F: bevy::ecs::query::QueryFilter>(
     children: &Children,
     arm_joints: &mut Query<(&ArmJoint, &mut Transform), F>,
-    prone: f32,
-    stride: f32,
-    movement: Vec3,
-    reload: f32,
+    figure: &Figure,
 ) {
-    let rifle = muzzle_flash::THIRD_PERSON_RIFLE;
-    let (mag, mag_tilt, support, support_tilt) = reload_pose(reload);
     for child in children.iter() {
         if let Ok((part, mut transform)) = arm_joints.get_mut(child) {
-            match *part {
-                ArmJoint::Upper(side) => {
-                    let shoulder = vec3(side * 0.208, 0.446, -0.015);
-                    let elbow = injury::crawl_elbow(side, prone, stride, movement);
-                    *transform = segment(shoulder, elbow);
-                }
-                ArmJoint::Magazine => {
-                    *transform = Transform::from_translation(rifle + mag)
-                        .with_rotation(Quat::from_rotation_x(mag_tilt));
-                }
-                ArmJoint::SupportHand => {
-                    *transform = Transform::from_translation(rifle + support)
-                        .with_rotation(Quat::from_rotation_x(support_tilt));
-                }
-                ArmJoint::Forearm(side) => {
-                    let grasp = if side < 0. { support } else { GRIP };
-                    let hand = rifle + grasp;
-                    let elbow = injury::crawl_elbow(side, prone, stride, movement);
-                    *transform = segment(elbow, hand + vec3(side * 0.07, -0.04, 0.06));
-                }
+            *transform = part.pose(figure);
+        }
+    }
+}
+
+impl ArmJoint {
+    /// Where this part of the arms is drawn, in the `Joint::Arms` frame.
+    fn pose(&self, figure: &Figure) -> Transform {
+        let side_index = |side: f32| usize::from(side > 0.);
+        let (mag, mag_tilt, _, support_tilt) = reload_pose(figure.reload);
+        match *self {
+            Self::Upper(side) => segment(shoulder(side), figure.elbows[side_index(side)]),
+            Self::Magazine => Transform::from_translation(muzzle_flash::THIRD_PERSON_RIFLE + mag)
+                .with_rotation(Quat::from_rotation_x(mag_tilt)),
+            Self::SupportHand => Transform::from_translation(figure.hands[0])
+                .with_rotation(Quat::from_rotation_x(support_tilt)),
+            Self::Forearm(side) => {
+                let i = side_index(side);
+                segment(
+                    figure.elbows[i],
+                    figure.hands[i] + vec3(side * 0.07, -0.04, 0.06),
+                )
             }
         }
     }
 }
 
 impl Joint {
-    fn pose(&self, rig: &Rig, stride: f32, movement: Vec3) -> Transform {
+    fn pose(&self, figure: &Figure) -> Transform {
         match *self {
-            Self::Chest => rig.chest,
-            Self::Arms => rig.arms,
-            Self::Thigh(side) | Self::Shin(side) => {
-                let [start, knee, foot] = rig.leg(side, stride, movement);
-                let (a, b) = if matches!(self, Self::Thigh(_)) {
-                    (start, knee)
-                } else {
-                    (knee, foot)
-                };
-                Transform::from_translation(a)
-                    .with_rotation(Quat::from_rotation_arc(Vec3::NEG_Y, (b - a).normalize()))
-            }
+            Self::Chest => figure.chest,
+            Self::Arms => figure.arms,
+            Self::Thigh(side) => figure.thighs[usize::from(side > 0.)].at,
+            Self::Shin(side) => figure.shins[usize::from(side > 0.)].at,
         }
     }
 }
@@ -732,9 +666,10 @@ pub fn react(
             .as_ref()
             .map_or(health.hits == 0, |c| c.settled());
         let blend = if settled { 1. } else { 1. - (-dt * 17.).exp() };
+        let figure = Figure::new(&rig, 0., Vec3::ZERO, 0.);
         for child in children.iter() {
             if let Ok((joint, mut pose)) = joints.get_mut(child) {
-                let goal = joint.pose(&rig, 0., Vec3::ZERO);
+                let goal = joint.pose(&figure);
                 pose.translation = pose.translation.lerp(goal.translation, blend);
                 pose.rotation = pose.rotation.slerp(goal.rotation, blend);
             }
@@ -745,7 +680,92 @@ pub fn react(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::injury::{Health, Region};
+    use crate::injury::{Health, Region, reload_progress};
+
+    /// The two ends of a limb drawn with [`segment`].
+    fn drawn_ends(t: Transform) -> (Vec3, Vec3) {
+        let axis = t.rotation * Vec3::Y * (t.scale.y * 0.34);
+        let start = t.translation - axis * 0.53;
+        (start, start + axis)
+    }
+
+    #[test]
+    fn every_drawn_limb_lies_on_its_damage_volume() {
+        use std::f32::consts::FRAC_PI_2;
+        // Height, lean, stride, speed in the soldier's frame, reload left.
+        let poses = [
+            (1.75, 0., 0., Vec3::ZERO, 0.),
+            (1.75, 0., 1.1, vec3(0., 0., -4.), 0.),
+            (1.75, 0.8, 0., Vec3::ZERO, 0.),
+            (1.75, -0.8, 0., Vec3::ZERO, 0.),
+            (1.25, 0., 0., Vec3::ZERO, 0.),
+            (0.95, 0., 0., Vec3::ZERO, 0.),
+            (0.68, 0., 0.4, vec3(0., 0., -1.2), 0.),
+            (0.68, 0., 2.9, vec3(-0.8, 0., -0.6), 0.),
+            (1.75, 0., FRAC_PI_2, vec3(0., 1., 0.), 0.),
+            (1.75, 0., -FRAC_PI_2, vec3(0., -1., 0.), 0.),
+            (1.75, 0., 0., Vec3::ZERO, crate::sim::RELOAD_SECONDS / 2.),
+            (0.68, 0., 0., Vec3::ZERO, crate::sim::RELOAD_SECONDS / 3.),
+        ];
+        for (height, lean, stride, speed, reload) in poses {
+            let at = vec3(3., 0.2, -7.);
+            let yaw = 0.7;
+            let world = Transform::from_translation(at).with_rotation(Quat::from_rotation_y(yaw));
+            let figure = Figure::new(&Rig::new(height, lean, 0.), stride, speed, reload);
+            let body = injury::Body::from_pose(
+                at,
+                yaw,
+                height,
+                lean,
+                stride,
+                world.rotation * speed,
+                reload,
+            );
+            let mut volumes = vec![];
+            body.visit_volumes(|v| volumes.push(v));
+            let volume = |region, right: bool| {
+                *volumes
+                    .iter()
+                    .find(|v| v.region == region && v.right == right)
+                    .unwrap()
+            };
+            let near = |drawn: Vec3, hit: Vec3, what: &str| {
+                assert!(
+                    drawn.distance(hit) < 1e-4,
+                    "{what} at height {height}, lean {lean}, stride {stride}, speed {speed}, \
+                     reload {reload}: drawn {drawn}, damage volume {hit}"
+                );
+            };
+            let arms =
+                |p: Vec3| world.transform_point(Joint::Arms.pose(&figure).transform_point(p));
+            for side in [-1., 1.] {
+                let right = side > 0.;
+                let (shoulder, elbow) = drawn_ends(ArmJoint::Upper(side).pose(&figure));
+                let upper = volume(Region::UpperArm, right);
+                near(arms(shoulder), upper.a, "shoulder");
+                near(arms(elbow), upper.b, "elbow");
+                let (elbow, _) = drawn_ends(ArmJoint::Forearm(side).pose(&figure));
+                let forearm = volume(Region::Forearm, right);
+                near(arms(elbow), forearm.a, "forearm");
+                let hand = if right {
+                    muzzle_flash::THIRD_PERSON_RIFLE + GRIP
+                } else {
+                    ArmJoint::SupportHand.pose(&figure).translation
+                };
+                near(arms(hand), forearm.b, "hand");
+                for (joint, region) in [
+                    (Joint::Thigh(side), Region::Thigh),
+                    (Joint::Shin(side), Region::Shin),
+                ] {
+                    let drawn = world * joint.pose(&figure);
+                    let hit = volume(region, right);
+                    near(drawn.translation, hit.a, "leg joint");
+                    let along = drawn.rotation * Vec3::NEG_Y;
+                    near(along, (hit.b - hit.a).normalize(), "leg direction");
+                }
+            }
+        }
+    }
 
     #[test]
     fn third_person_reload_swaps_the_magazine_then_returns_to_aim() {
