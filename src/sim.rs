@@ -394,6 +394,10 @@ pub struct RifleSpecs {
     pub bolt_action: bool,
     /// Multiplies the wound a bullet deals; at 1.85 any torso hit is lethal.
     pub damage_scale: f32,
+    /// Widest angle, in radians, a round fired from the hip leaves the sight
+    /// line. It closes as the sights settle and is gone once they are up
+    /// (#196). Bolt-action rifles use [`HIP_SPREAD`] outside the scope.
+    pub hip_spread: f32,
 }
 
 impl RifleVariant {
@@ -412,6 +416,7 @@ impl RifleVariant {
                 scoped: false,
                 bolt_action: false,
                 damage_scale: 1.0,
+                hip_spread: 0.018,
             },
             Self::Carbine => RifleSpecs {
                 label: "M4A1",
@@ -426,6 +431,7 @@ impl RifleVariant {
                 scoped: false,
                 bolt_action: false,
                 damage_scale: 1.0,
+                hip_spread: 0.016,
             },
             Self::Marksman => RifleSpecs {
                 label: "MK12",
@@ -440,6 +446,7 @@ impl RifleVariant {
                 scoped: false,
                 bolt_action: false,
                 damage_scale: 1.0,
+                hip_spread: 0.021,
             },
             Self::SniperBolt => RifleSpecs {
                 label: "M24 SWS",
@@ -454,6 +461,7 @@ impl RifleVariant {
                 scoped: true,
                 bolt_action: true,
                 damage_scale: 1.85,
+                hip_spread: HIP_SPREAD,
             },
             Self::SniperHeavy => RifleSpecs {
                 label: "M82A1",
@@ -468,6 +476,7 @@ impl RifleVariant {
                 scoped: true,
                 bolt_action: false,
                 damage_scale: 1.0,
+                hip_spread: 0.035,
             },
         }
     }
@@ -1236,9 +1245,9 @@ fn slope_lift(normal_y: f32) -> f32 {
     (PLAYER_RADIUS * (1. / normal_y.clamp(WALKABLE_NORMAL_Y, 1.0) - 1.)).max(0.)
 }
 
-/// A repeatable random turn of up to [`HIP_SPREAD`] for a shot fired
-/// outside the scope. Server and client derive it from the same state.
-fn hip_spread(time: f32, ammo: u8) -> Quat {
+/// A repeatable random turn of up to `cone` radians for a shot fired
+/// without settled sights. Server and client derive it from the same state.
+fn hip_spread(time: f32, ammo: u8, cone: f32) -> Quat {
     let mut seed = time.to_bits() ^ (u32::from(ammo) << 24) ^ 0x9e37_79b9;
     let mut next = || {
         seed ^= seed << 13;
@@ -1247,7 +1256,7 @@ fn hip_spread(time: f32, ammo: u8) -> Quat {
         seed as f32 / u32::MAX as f32
     };
     let angle = next() * std::f32::consts::TAU;
-    let radius = HIP_SPREAD * next().sqrt();
+    let radius = cone * next().sqrt();
     Quat::from_rotation_y(radius * angle.cos()) * Quat::from_rotation_x(radius * angle.sin())
 }
 impl Player {
@@ -1316,6 +1325,17 @@ impl Player {
             let t = (self.height - KNEEL_HEIGHT) / (STAND_HEIGHT - KNEEL_HEIGHT);
             kneel + (stand - kneel) * t.min(1.)
         }
+    }
+    /// How far, in radians, the next round may leave the sight line: the
+    /// rifle's hip cone, closing with the square of the sights' travel so
+    /// settled sights shoot where they point (#196).
+    pub fn hip_cone(&self) -> f32 {
+        let specs = self.rifle.specs();
+        if specs.bolt_action {
+            return if self.scoped() { 0. } else { specs.hip_spread };
+        }
+        let open = 1. - self.ads.clamp(0., 1.);
+        specs.hip_spread * open * open
     }
     /// How much firing sways and shoves the rifle in the current stance.
     pub fn fire_sway(&self) -> f32 {
@@ -1995,8 +2015,9 @@ impl Player {
         self.cooldown = specs.cooldown;
         self.ammo -= 1;
         let mut rot = self.rot();
-        if specs.bolt_action && !self.scoped() {
-            rot *= hip_spread(self.sway_time, self.ammo);
+        let cone = self.hip_cone();
+        if cone > 0. {
+            rot *= hip_spread(self.sway_time, self.ammo, cone);
         }
         let mut shot = map.shoot(self.eye(), rot, self.barrel());
         self.tracer_phase = (self.tracer_phase + 1) % 3;
@@ -2214,6 +2235,59 @@ mod tests {
         let mut p = Player::default();
         p.select_rifle(RifleVariant::SniperBolt);
         p
+    }
+    /// Extreme spread, in centimetres at 25 m, of 16 single settled shots
+    /// with the same rifle, stance and aim point, at sight travel `ads`.
+    fn group_at_25m(rifle: RifleVariant, ads: f32) -> (f32, f32) {
+        let map = Range::layout();
+        let mut hits = vec![];
+        let mut centre = Vec3::ZERO;
+        for i in 0..16 {
+            let mut p = Player {
+                rifle,
+                ammo: rifle.specs().capacity,
+                ads,
+                sway_time: 3. + i as f32 * 0.37,
+                ..default()
+            };
+            centre = p.rot() * Vec3::NEG_Z;
+            let shot = p.tick(&map, true, false, 1. / 64.).expect("fires");
+            let dir = (shot.aim - shot.eye).normalize();
+            hits.push(dir / -dir.z * 25.);
+        }
+        let aim = centre / -centre.z * 25.;
+        let mut spread: f32 = 0.;
+        for a in &hits {
+            for b in &hits {
+                spread = spread.max(a.distance(*b));
+            }
+        }
+        let offset = hits.iter().map(|h| h.distance(aim)).fold(0., f32::max);
+        (spread * 100., offset * 100.)
+    }
+    #[test]
+    fn settled_iron_sights_group_tighter_than_hip_fire() {
+        for rifle in [
+            RifleVariant::Service,
+            RifleVariant::Carbine,
+            RifleVariant::Marksman,
+        ] {
+            let (hip, _) = group_at_25m(rifle, 0.);
+            let (half, _) = group_at_25m(rifle, 0.5);
+            let (sights, off) = group_at_25m(rifle, 1.);
+            println!(
+                "{:6} 25 m groups: hip {hip:5.1} cm  half-raised {half:5.1} cm  iron sights {sights:4.1} cm (max {off:.1} cm off the aim point)",
+                rifle.specs().label
+            );
+            // Settled sights put every round on the sight picture.
+            assert!(sights < 0.5 && off < 0.5, "{rifle:?}: {sights} {off}");
+            // From the hip the same shots scatter over a hand's breadth or more.
+            assert!(hip > 40., "{rifle:?}: {hip}");
+            assert!(
+                sights < half && half < hip,
+                "{rifle:?}: {hip} {half} {sights}"
+            );
+        }
     }
     #[test]
     fn a_scoped_bolt_shot_goes_dead_centre_and_a_hip_shot_spreads() {

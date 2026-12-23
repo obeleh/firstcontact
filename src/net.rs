@@ -5829,6 +5829,58 @@ mod tests {
 
     #[cfg(feature = "client")]
     #[test]
+    fn the_server_groups_settled_sight_shots_tighter_than_hip_shots() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            let _ = serve(listener, Level::Range, &[], GameMode::Deathmatch);
+        });
+        let mut client = Client::with_latency(&addr, 0).unwrap();
+        let (mut map, mut player) = client.world();
+        let mut fired = vec![];
+        // Eight single shots from the hip, then eight with the sights up,
+        // three quarters of a second apart, same stance and aim point.
+        for tick in 0..900u32 {
+            let aim = tick >= 420;
+            let fire = tick >= 40 && tick % 48 == 40 && tick != 424 && fired.len() < 16;
+            let input = Input {
+                fire,
+                aim,
+                calibration: true,
+                yaw: 0.,
+                pitch: 0.05,
+                ..default()
+            };
+            let events = client.update(input, &mut player, &mut map).unwrap();
+            fired.extend(
+                events
+                    .into_iter()
+                    .filter(|e| e.shooter == client.id && !e.landed)
+                    .map(|e| (e.shot.aim - e.shot.eye).normalize()),
+            );
+            if fired.len() == 16 {
+                break;
+            }
+            std::thread::sleep(Duration::from_secs_f32(DT));
+        }
+        assert_eq!(fired.len(), 16);
+        let group = |dirs: &[Vec3]| {
+            let mut widest: f32 = 0.;
+            for a in dirs {
+                for b in dirs {
+                    widest = widest.max(a.angle_between(*b));
+                }
+            }
+            widest * 25. * 100.
+        };
+        let (hip, sights) = (group(&fired[..8]), group(&fired[8..]));
+        println!("server 25 m groups: hip {hip:.1} cm, iron sights {sights:.1} cm");
+        assert!(hip > 30., "{hip}");
+        assert!(sights < 1., "{sights}");
+    }
+
+    #[cfg(feature = "client")]
+    #[test]
     fn a_frag_thrown_at_the_ground_explodes_after_its_fuse_and_hurts_the_thrower() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap().to_string();
