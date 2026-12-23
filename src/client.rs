@@ -1880,7 +1880,9 @@ fn simulate(
             let Some(data) = clips.get(clip) else {
                 return now - sound.at < 0.25;
             };
-            let (voice, emitter) = directional::Voice::new(data.clone(), source, &p);
+            // Walls between you and the sound muffle it (#176).
+            let occlusion = directional::occlusion(&map, p.eye(), source);
+            let (voice, emitter) = directional::Voice::new(data.clone(), source, &p, occlusion);
             commands.spawn((AudioPlayer(voices.add(voice)), settings, emitter));
         } else {
             commands.spawn((AudioPlayer::new(clip.clone()), settings));

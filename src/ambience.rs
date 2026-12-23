@@ -194,7 +194,7 @@ fn update(
         if let Some(tree) = chosen {
             let position = tree + Vec3::Y * 4.5;
             let gain = 0.16;
-            let (voice, emitter) = directional::Voice::new(clip.clone(), position, &player);
+            let (voice, emitter) = directional::Voice::new(clip.clone(), position, &player, 0.);
             commands.spawn((
                 AudioPlayer(voices.add(voice)),
                 PlaybackSettings::DESPAWN
@@ -230,7 +230,7 @@ fn update(
     if let Some(tree) = chosen {
         let position = tree + Vec3::Y * if index == 2 { 2. } else { 6. };
         let gain = if index == 2 { 0.28 } else { 0.20 };
-        let (voice, emitter) = directional::Voice::new(clip.clone(), position, &player);
+        let (voice, emitter) = directional::Voice::new(clip.clone(), position, &player, 0.);
         commands.spawn((
             AudioPlayer(voices.add(voice)),
             PlaybackSettings::DESPAWN
