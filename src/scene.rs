@@ -165,25 +165,35 @@ pub fn setup(
     mut materials: ResMut<Assets<StandardMaterial>>,
     assets: Res<AssetServer>,
 ) {
-    commands.spawn((
-        Fps,
-        Text::new("— FPS"),
-        TextFont {
-            font_size: 13.,
-            ..default()
-        },
-        TextColor(color(hud_style::TEXT_SECONDARY)),
-        Node {
-            position_type: PositionType::Absolute,
-            top: px(14),
-            left: px(hud_style::MARGIN),
-            padding: UiRect::axes(px(10), px(5)),
-            ..default()
-        },
-        BackgroundColor(hud_style::PANEL_BG_SUBTLE),
-        hud_style::panel_outline(hud_style::BORDER_NORMAL),
-        bevy::ui::FocusPolicy::Pass,
-    ));
+    // Diagnostics sit centred along the bottom edge.
+    commands
+        .spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                bottom: px(hud_style::MARGIN),
+                left: px(0),
+                right: px(0),
+                justify_content: JustifyContent::Center,
+                ..default()
+            },
+            bevy::ui::FocusPolicy::Pass,
+        ))
+        .with_child((
+            Fps,
+            Text::new("— FPS"),
+            TextFont {
+                font_size: 13.,
+                ..default()
+            },
+            TextColor(color(hud_style::TEXT_SECONDARY)),
+            Node {
+                padding: UiRect::axes(px(10), px(5)),
+                ..default()
+            },
+            BackgroundColor(hud_style::PANEL_BG_SUBTLE),
+            hud_style::panel_outline(hud_style::BORDER_NORMAL),
+            bevy::ui::FocusPolicy::Pass,
+        ));
     commands.insert_resource(SkyTexture(sky::build_sky_image(&mut images)));
     for slot in 0..3 {
         for i in -8..=8 {

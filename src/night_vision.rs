@@ -248,7 +248,7 @@ pub fn spawn(commands: &mut Commands) {
         Node {
             position_type: PositionType::Absolute,
             display: Display::None,
-            top: px(46),
+            top: px(14),
             left: px(hud_style::MARGIN),
             padding: UiRect::axes(px(10), px(4)),
             ..default()
