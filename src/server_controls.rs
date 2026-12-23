@@ -717,7 +717,7 @@ pub(super) fn update(
         };
     }
 
-    texts.p0().0 = summarize_server(&format!("{:?}", map.3), link.game(), link.scores());
+    texts.p0().0 = summarize_server(&map.title(), link.game(), link.scores());
     if !state.feedback.is_empty() {
         texts.p1().0 = state.feedback.clone();
     }

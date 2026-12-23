@@ -356,7 +356,7 @@ pub(super) fn edit(
                 .id();
             *editor = Editor {
                 capture: Some((entity, Instant::now())),
-                map: format!("{:?}", map.3),
+                map: map.title(),
                 ..default()
             };
             c.feedback = true;

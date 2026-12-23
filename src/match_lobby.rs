@@ -397,7 +397,7 @@ pub(super) fn update(
     }
 
     if let Ok(mut h) = header_q.single_mut() {
-        h.0 = header_line(&format!("{:?}", map.3), game);
+        h.0 = header_line(&map.title(), game);
     }
     let (gold, blue) = split_rosters(link.scores(), link.id, lobby.ready);
     if let Ok(mut r) = gold_q.single_mut() {

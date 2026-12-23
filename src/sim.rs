@@ -560,6 +560,15 @@ pub struct Hit {
     pub normal: Vec3,
 }
 impl Range {
+    /// The map's name for players: `River` for an upload that plays in the
+    /// Castle slot, or the slot's name when the map has no id.
+    pub fn title(&self) -> String {
+        let mut chars = self.5.name.chars();
+        match chars.next() {
+            Some(first) => first.to_uppercase().chain(chars).collect(),
+            None => format!("{:?}", self.3),
+        }
+    }
     #[cfg(any(test, feature = "test-support"))]
     pub fn block(&mut self, name: &'static str, p: Vec3, size: Vec3, color: u32) {
         self.0.push(Solid {
@@ -2206,6 +2215,15 @@ mod tests {
             "player should move freely under camo net: {:?}",
             p.feet
         );
+    }
+    #[test]
+    fn an_upload_in_the_castle_slot_goes_by_its_own_name() {
+        assert_eq!(Level::Castle.build().title(), "Castle");
+        assert_eq!(Level::Embassy.build().title(), "Embassy");
+        let mut river = maps::fixture(Level::Castle);
+        river.id = "river".into();
+        assert_eq!(river.to_range(Level::Castle).unwrap().title(), "River");
+        assert_eq!(Range::default().title(), "Range", "no map file yet");
     }
     #[test]
     fn collision_trimesh_per_triangle_physical_materials_resolve_consistently_for_rays_and_ground()

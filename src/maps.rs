@@ -472,6 +472,8 @@ pub struct MinimapData {
 
 #[derive(Default)]
 pub struct MapDetails {
+    /// The map file's id, such as `river` for an upload in the Castle slot.
+    pub name: String,
     pub decorations: Vec<Decoration>,
     pub lights: Vec<MapLight>,
     pub models: Vec<MapModel>,
@@ -967,6 +969,7 @@ impl MapFile {
             _ => (None, Vec::new()),
         };
         range.5 = MapDetails {
+            name: self.id.clone(),
             decorations: self.decorations.clone(),
             lights: self.lights.clone(),
             models: self.models.clone(),

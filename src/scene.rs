@@ -48,6 +48,46 @@ pub(super) fn shadowless_meshes(
     }
 }
 
+/// Texture scroll, in U per second, for a converted map's flowing water.
+/// GR1 lays river and waterfall textures with U falling downstream (#148).
+fn flow_speed(material: &str) -> Option<f32> {
+    let name = material.to_ascii_lowercase();
+    if name.contains("waterfall") && !name.contains("foam") && !name.contains("spray") {
+        Some(0.6)
+    } else if name.contains("river") && !name.contains("riverside") {
+        Some(0.2)
+    } else {
+        None
+    }
+}
+
+/// A map mesh whose water texture scrolls at this speed.
+#[derive(Component)]
+pub struct Flowing(f32);
+
+pub(super) fn find_flowing_water(
+    mut commands: Commands,
+    added: Query<(Entity, &bevy::gltf::GltfMaterialName), Added<bevy::gltf::GltfMaterialName>>,
+) {
+    for (entity, name) in &added {
+        if let Some(speed) = flow_speed(name) {
+            commands.entity(entity).insert(Flowing(speed));
+        }
+    }
+}
+
+pub(super) fn flow_water(
+    time: Res<Time>,
+    water: Query<(&Flowing, &MeshMaterial3d<StandardMaterial>)>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    for (flow, material) in &water {
+        if let Some(mut material) = materials.get_mut(&material.0) {
+            material.uv_transform.translation.x = (time.elapsed_secs() * flow.0).fract();
+        }
+    }
+}
+
 /// Camera distances where a fir or pine switches to the distant model, and
 /// where that model stops casting a shadow (#139).
 pub const NEAR_TREE: f32 = 32.;
@@ -2323,6 +2363,22 @@ fn build_camo_net_mesh() -> Mesh {
     mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
     mesh.insert_indices(Indices::U32(indices));
     mesh
+}
+
+#[test]
+fn river_and_waterfall_textures_flow_but_banks_and_spray_stay_still() {
+    assert_eq!(flow_speed("mp01_waterfall_lighter.rsb"), Some(0.6));
+    assert_eq!(flow_speed("mp01_waterfall_thinner.rsb"), Some(0.6));
+    assert_eq!(flow_speed("mp01_river2.rsb"), Some(0.2));
+    assert_eq!(flow_speed("MP01_RIVER_NOBLEND.rsb"), Some(0.2));
+    for still in [
+        "mp01_riverside.rsb",
+        "mp01_waterfall_foam01.rsb",
+        "waterfall_spray01.rsb",
+        "mp01_rocks_dirty.rsb",
+    ] {
+        assert_eq!(flow_speed(still), None, "{still}");
+    }
 }
 
 #[test]

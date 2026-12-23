@@ -629,6 +629,8 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
                 scene::tree_lods.after(display),
                 scene::shadowless_meshes,
                 scene::shadow_quality,
+                scene::find_flowing_water,
+                scene::flow_water,
                 surfaces::enhance_surfaces.after(foliage::enhance_foliage),
             ),
         )
@@ -1810,8 +1812,8 @@ fn display(
         )
     } else {
         format!(
-            "Click to enter {:?}   F1 Settings   F2 Server browser   F8 Feedback",
-            map.3
+            "Click to enter {}   F1 Settings   F2 Server browser   F8 Feedback",
+            map.title()
         )
     };
     let rifle_specs = p.rifle.specs();
@@ -1850,7 +1852,7 @@ fn display(
                 p.health.hits
             );
         } else if link.id == 0 {
-            hud.0 = format!(" Joining {:?}... ", map.3);
+            hud.0 = format!(" Joining {}... ", map.title());
         } else {
             hud.0.push_str(&format!(
                 "\n  {} {}  |  {} online  |  {}  |  sync {:.0} mm  |  smoothing {:.0} mm",
