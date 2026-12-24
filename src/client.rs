@@ -93,6 +93,8 @@ use bevy::{
     window::{CursorGrabMode, CursorOptions},
 };
 use sim::*;
+#[path = "escape_menu.rs"]
+mod escape_menu;
 #[path = "frame_log.rs"]
 mod frame_log;
 #[path = "main_menu.rs"]
@@ -843,13 +845,20 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level, m
     app.insert_resource(main_menu::MainMenu {
         open: menu && link.is_none() && !lobby,
     });
+    app.init_resource::<escape_menu::EscapeMenu>();
     if let Some(link) = link {
         app.insert_resource(link);
     }
     app.insert_resource(browser::Browser::new(lobby, latency))
         .add_systems(
             Startup,
-            (chat_label, browser::setup, console::setup, main_menu::setup),
+            (
+                chat_label,
+                browser::setup,
+                console::setup,
+                main_menu::setup,
+                escape_menu::setup,
+            ),
         )
         .add_systems(Update, (chat_display, kill_feed::update, console::update));
     let prefs = settings::Settings::default();
@@ -952,6 +961,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level, m
         .add_systems(
             PreUpdate,
             (
+                escape_menu::update,
                 feedback::edit,
                 browser::browse,
                 main_menu::update,
@@ -1199,6 +1209,7 @@ type Overlays<'w> = (
     Res<'w, theater::Theater>,
     Res<'w, watch::Watch>,
     Res<'w, main_menu::MainMenu>,
+    Res<'w, escape_menu::EscapeMenu>,
 );
 
 #[allow(clippy::too_many_arguments)]
@@ -1405,6 +1416,7 @@ fn input(
         || overlays.4.just_closed
         || overlays.5.open
         || overlays.5.just_closed
+        || overlays.7.open
     {
         cursor.visible = true;
         cursor.grab_mode = CursorGrabMode::None;
