@@ -486,6 +486,24 @@ pub enum GrenadeCue {
     Ignite(Vec3),
 }
 
+/// Sent only to the owner's side, separately from public match statistics.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Supplies {
+    pub id: u64,
+    pub hp: u8,
+    pub utility: [u8; 3],
+}
+
+impl Supplies {
+    fn of(id: u64, p: &Player) -> Self {
+        Self {
+            id,
+            hp: p.health.hp,
+            utility: [p.frags, p.smokes, p.sensors],
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 struct Snapshot {
     key: [u8; 16],
@@ -3128,6 +3146,7 @@ pub fn serve_with_art(
     }
     let mut peers = Vec::<Peer>::new();
     let mut scores = Vec::new();
+    let mut previous_supplies = Vec::new();
     let mut team_limits = TeamLimits::default();
     let mut game = match mode {
         GameMode::Deathmatch => None,
@@ -4507,6 +4526,25 @@ pub fn serve_with_art(
         credit_assists(&mut scores, &ended, &mut combat.damage);
         let changed = update_scores(&mut scores, roster, &mut tally);
         restat |= credit_stats(&mut scores, fired.into_iter(), &std::mem::take(&mut dealt));
+        // A single comparison avoids rebuilding private rows for every recipient every tick.
+        let supplies: Vec<_> = peers
+            .iter()
+            .map(|p| (p.team, Supplies::of(p.id, &p.player)))
+            .chain(bots.iter().map(|b| (b.team, Supplies::of(b.id, &b.player))))
+            .collect();
+        if supplies != previous_supplies {
+            for peer in &mut peers {
+                let rows = supplies
+                    .iter()
+                    .filter(|(team, row)| {
+                        row.id == peer.id || (peer.team.is_some() && peer.team == *team)
+                    })
+                    .map(|(_, row)| *row)
+                    .collect();
+                let _ = peer.wire.send(&transport::Reply::Supplies(rows));
+            }
+            previous_supplies = supplies;
+        }
         let kit_label = |player: &Player| {
             if player.role == UnitRole::Grenadier {
                 crate::sim::GRENADIER_RIFLE_LABEL
@@ -5091,6 +5129,9 @@ mod prediction {
         /// Whether this connection joined through a signed-in lobby account.
         pub fn lobby_account(&self) -> bool {
             self.channel.lobby
+        }
+        pub fn supplies(&self) -> &[Supplies] {
+            &self.channel.supplies
         }
         pub fn scores(&self) -> &[Score] {
             &self.channel.scores
@@ -8039,8 +8080,8 @@ mod tests {
         let encoded =
             transport::encode(&transport::Reply::Welcome(Level::Embassy, 3, revision)).unwrap();
         assert!(
-            encoded.starts_with(b"FC42"),
-            "expected FC42 tag, got {:?}",
+            encoded.starts_with(b"FC43"),
+            "expected FC43 tag, got {:?}",
             &encoded[..4.min(encoded.len())]
         );
         match transport::decode::<transport::Reply>(&encoded).unwrap() {
@@ -8060,7 +8101,7 @@ mod tests {
         for tag in [
             b"FC10", b"FC21", b"FC22", b"FC23", b"FC24", b"FC25", b"FC26", b"FC27", b"FC28",
             b"FC29", b"FC30", b"FC31", b"FC32", b"FC33", b"FC34", b"FC35", b"FC36", b"FC37",
-            b"FC38", b"FC39", b"FC40", b"FC41",
+            b"FC38", b"FC39", b"FC40", b"FC41", b"FC42",
         ] {
             let mut legacy = tag.to_vec();
             legacy.extend_from_slice(&[0; 8]);

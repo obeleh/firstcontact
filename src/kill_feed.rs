@@ -81,6 +81,8 @@ pub enum Icon {
     Headshot,
     Wallbang,
     Grenade,
+    Smoke,
+    Sensor,
     Fall,
     TeamSwitch,
     Suicide,
@@ -90,12 +92,14 @@ pub enum Icon {
 
 impl Icon {
     #[cfg(test)]
-    pub const ALL: [Icon; 9] = [
+    pub const ALL: [Icon; 11] = [
         Icon::Rifle,
         Icon::Sniper,
         Icon::Headshot,
         Icon::Wallbang,
         Icon::Grenade,
+        Icon::Smoke,
+        Icon::Sensor,
         Icon::Fall,
         Icon::TeamSwitch,
         Icon::Suicide,
@@ -233,6 +237,17 @@ pub fn rasterize_icon(icon: Icon) -> Vec<u8> {
             rect(&mut data, 12, 6, 17, 10);
             rect(&mut data, 18, 6, 22, 13);
             circle(&mut data, 10.0, 8.0, 2.8, false);
+        }
+        Icon::Smoke => {
+            rect(&mut data, 10, 12, 20, 27);
+            rect(&mut data, 12, 8, 18, 11);
+            circle(&mut data, 17., 6., 3., true);
+            circle(&mut data, 22., 4., 3., true);
+        }
+        Icon::Sensor => {
+            circle(&mut data, 15., 15., 12., false);
+            circle(&mut data, 15., 15., 6., false);
+            rect(&mut data, 14, 2, 16, 16);
         }
         Icon::Fall => {
             rect(&mut data, 13, 4, 16, 18);
