@@ -1,8 +1,9 @@
 //! Watching a recording in the game world (#255). The Replays menu hands
 //! over an opened file; its map replaces the offline one until the viewer
 //! leaves, and every soldier moves as recorded. The camera looks through
-//! one player's eyes, or circles where they fell. The recording player is
-//! watched first; a left or right click changes player. Shots flash,
+//! one player's eyes, with the crosshair on their aim, or circles where
+//! they fell. The recording player is watched first; a left or right
+//! click changes player. Shots flash,
 //! streak and mark where they land, heard from the watched player, and
 //! grenades, smoke and doors follow the recording.
 //!
@@ -252,6 +253,12 @@ impl Watch {
             self.view == View::Eyes && self.poses.iter().any(|p| p.id == *id && p.alive())
         });
         Some((&self.poses, eyes))
+    }
+
+    /// The crosshair shows through a living player's eyes, where it marks
+    /// their aim; the other views and a fallen player's have none.
+    pub fn crosshair(&self) -> bool {
+        self.shown().is_some_and(|(_, eyes)| eyes.is_some())
     }
 
     /// What the overlay shows over each living soldier in view, in the
@@ -520,7 +527,10 @@ pub fn update(
     panel: Single<&RelativeCursorPosition, With<Panel>>,
     timeline: Single<(&Interaction, &RelativeCursorPosition), With<Timeline>>,
     mut camera: Single<(&mut Transform, &mut Projection), With<Camera3d>>,
-    mut rig: Query<&mut Visibility, Or<(With<scene::Rifle>, With<scene::Reticle>)>>,
+    mut rig: Query<
+        (&mut Visibility, Has<scene::Reticle>),
+        Or<(With<scene::Rifle>, With<scene::Reticle>)>,
+    >,
 ) {
     let (keys, mouse, motion, scroll) = input;
     watch.just_closed = false;
@@ -628,8 +638,13 @@ pub fn update(
         }
     }
     watch.advance(dt);
-    for mut visibility in &mut rig {
-        visibility.set_if_neq(Visibility::Hidden);
+    let crosshair = watch.crosshair();
+    for (mut visibility, reticle) in &mut rig {
+        visibility.set_if_neq(if reticle && crosshair {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
     }
     if let Some(view) = watch.camera(&map, time.elapsed_secs() * 0.4) {
         *camera.0 = view;
@@ -1021,6 +1036,7 @@ mod tests {
         // Once down the body shows and the camera stays to see where it fell.
         watch.advance(1.);
         assert!(watch.shown().unwrap().1.is_none());
+        assert!(!watch.crosshair(), "no aim once down");
         assert_eq!(watch.eyes, Some(ME));
         // A click moves to the next living player; the fallen one is skipped
         // on the way back round.
@@ -1043,9 +1059,11 @@ mod tests {
         let mut watch = Watch::default();
         watch.start(replay);
         assert_eq!(watch.shown().unwrap().1, Some(ME));
+        assert!(watch.crosshair(), "first person shows the aim");
         let at = Transform::from_xyz(1., 2., 3.).looking_to(Vec3::NEG_X, Vec3::Y);
         watch.cycle(&at);
         assert_eq!(watch.view, View::Chase);
+        assert!(!watch.crosshair());
         assert_eq!(
             watch.shown().unwrap().1,
             None,

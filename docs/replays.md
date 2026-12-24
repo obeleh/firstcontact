@@ -60,7 +60,7 @@ Choose a row with **Up**/**Down**, **Page Up**/**Page Down** or the mouse to see
 
 ## Watch a recording
 
-Watching needs the offline game: leave the server first. The recording's map replaces the offline map until you leave, and every soldier moves as recorded. You look through the recording player's eyes. When the player you watch goes down, the camera circles where they fell.
+Watching needs the offline game: leave the server first. The recording's map replaces the offline map until you leave, and every soldier moves as recorded. You look through the recording player's eyes, with the crosshair where they aim. The chase and free cameras have no crosshair. When the player you watch goes down, the camera circles where they fell.
 
 Shots fire with muzzle flashes, tracers and impact marks. Gunshots and impacts are heard from where the watched player stands. Grenades, smoke clouds and doors follow the recording. Effects run at the playback speed and freeze while paused. After a seek they start again from the new time, without replaying the shots in between.
 
