@@ -980,7 +980,7 @@ mod tests {
             },
             landed: false,
             rifle: Default::default(),
-            rewind: 0.,
+            rewind: Default::default(),
         }
     }
 

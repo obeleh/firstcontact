@@ -153,7 +153,7 @@ pub struct Input {
     /// shooter saw the other soldiers. The bullet flies against those poses,
     /// within [`rewind::MAX_TICKS`] (#162).
     #[serde(default)]
-    pub shown: Option<f64>,
+    pub shown: Option<rewind::View>,
     /// Open or close the door the player looks at, on this tick (#270).
     #[serde(default)]
     pub interact: bool,
@@ -266,7 +266,7 @@ pub struct Event {
     pub rifle: RifleVariant,
     /// Ticks the bullet rewinds other soldiers by: its shooter's view (#162).
     #[serde(skip)]
-    pub rewind: f32,
+    pub rewind: rewind::Clock,
 }
 /// Another soldier as a snapshot shows them. Fields only drawn, not
 /// simulated, travel coarsened so a full server's snapshot fits one datagram.
@@ -2076,7 +2076,7 @@ struct Peer {
     player: Player,
     held: Input,
     /// The tick the shooter saw when this tick's shot was fired.
-    shown: Option<f64>,
+    shown: Option<rewind::View>,
     /// A frag or smoke grenade thrown this tick, waiting to join the
     /// server's list.
     frag: Option<Frag>,
@@ -3284,7 +3284,7 @@ pub fn serve_with_art(
                             shot,
                             landed: false,
                             rifle: peer.player.rifle,
-                            rewind: combat.history.lag(tick, peer.shown),
+                            rewind: combat.history.clock(tick, peer.shown),
                         });
                     }
                     true
@@ -4153,7 +4153,7 @@ pub fn serve_with_art(
                         shot,
                         landed: false,
                         rifle: b.player.rifle,
-                        rewind: 0.,
+                        rewind: Default::default(),
                     });
                 }
             }
@@ -4294,7 +4294,7 @@ pub fn serve_with_art(
                     .chain(bots.iter().map(|b| (b.id, &b.player)))
                     .filter(|(id, _)| *id != event.shooter)
                     .map(|(id, p)| {
-                        let met = combat.history.pose(id, tick, event.rewind);
+                        let met = combat.history.sample(id, tick, event.rewind);
                         (id, met.unwrap_or_else(|| Pose::of(id, p)))
                     })
                     .collect();
@@ -4305,7 +4305,7 @@ pub fn serve_with_art(
                     seq: event.seq,
                     fired: fired.tick,
                     landed: tick,
-                    rewind: event.rewind,
+                    rewind: event.rewind.lag,
                     shot: event.shot,
                     target,
                     closest,
@@ -4320,7 +4320,7 @@ pub fn serve_with_art(
                 event.id,
                 event.shooter,
                 event.seq,
-                rewind::millis(event.rewind),
+                rewind::millis(event.rewind.lag),
                 event.shot.hit,
                 event.shot.strike
             );
@@ -5378,7 +5378,9 @@ mod prediction {
             if self.channel.game.is_some_and(|g| g.frozen(self.tick + 1)) {
                 cmd = cmd.frozen();
             }
-            cmd.shown = cmd.fire.then(|| self.playback.shown_tick()).flatten();
+            if cmd.fire && cmd.shown.is_none() {
+                cmd.shown = self.playback.view();
+            }
             let sent = Instant::now();
             if cmd.fire {
                 if self.fire_times.len() >= 256 {
@@ -5693,7 +5695,7 @@ mod tests {
             },
             landed: true,
             rifle: RifleVariant::Service,
-            rewind: 0.,
+            rewind: Default::default(),
         };
         let weapon = |id| (id == 1).then_some("M24 SWS");
         let feed = |death, chosen: &[(u64, Cause)]| {
@@ -5832,7 +5834,7 @@ mod tests {
             },
             landed: true,
             rifle: RifleVariant::Service,
-            rewind: 0.,
+            rewind: Default::default(),
         };
         use injury::Region::{Chest, Head};
         // Body shots finished with the head are a headshot kill; a helmet
@@ -7961,8 +7963,8 @@ mod tests {
         let encoded =
             transport::encode(&transport::Reply::Welcome(Level::Embassy, 3, revision)).unwrap();
         assert!(
-            encoded.starts_with(b"FC40"),
-            "expected FC40 tag, got {:?}",
+            encoded.starts_with(b"FC41"),
+            "expected FC41 tag, got {:?}",
             &encoded[..4.min(encoded.len())]
         );
         match transport::decode::<transport::Reply>(&encoded).unwrap() {
@@ -7982,7 +7984,7 @@ mod tests {
         for tag in [
             b"FC10", b"FC21", b"FC22", b"FC23", b"FC24", b"FC25", b"FC26", b"FC27", b"FC28",
             b"FC29", b"FC30", b"FC31", b"FC32", b"FC33", b"FC34", b"FC35", b"FC36", b"FC37",
-            b"FC38", b"FC39",
+            b"FC38", b"FC39", b"FC40",
         ] {
             let mut legacy = tag.to_vec();
             legacy.extend_from_slice(&[0; 8]);

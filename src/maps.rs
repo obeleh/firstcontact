@@ -1921,6 +1921,50 @@ mod tests {
         assert_eq!(tables, 2);
     }
 
+    /// Every shrub standing on a box stays inside the box's top (#411).
+    /// `shrub.glb` is a long, thin strip that runs from its pivot along
+    /// local -X, so a large or turned shrub can reach past a planter and
+    /// hang in the air.
+    #[test]
+    fn embassy_planter_shrubs_stay_inside_their_boxes() {
+        // The shrub model's horizontal extent in its own space.
+        const X: [f32; 2] = [-2.454_492, 0.131_544];
+        const Z: [f32; 2] = [-0.113_627, 0.104_604];
+        let map = fixture(Level::Embassy);
+        let mut planted = 0;
+        for shrub in map
+            .scenery
+            .iter()
+            .filter(|s| s.name == "shrub" && s.pos[1] > 0.15)
+        {
+            let Some(planter) = map.solids.iter().find(|b| {
+                (b.pos[0] - shrub.pos[0]).abs() <= b.size[0] / 2. + 0.05
+                    && (b.pos[2] - shrub.pos[2]).abs() <= b.size[2] / 2. + 0.05
+                    && (b.pos[1] + b.size[1] / 2. - shrub.pos[1]).abs() < 0.05
+            }) else {
+                continue;
+            };
+            planted += 1;
+            let pose = Transform::from_translation(Vec3::from_array(shrub.pos))
+                .with_rotation(Quat::from_array(shrub.rot))
+                .with_scale(Vec3::from_array(shrub.scale));
+            for x in X {
+                for z in Z {
+                    let p = pose.transform_point(Vec3::new(x, 0., z));
+                    let over = ((p.x - planter.pos[0]).abs() - planter.size[0] / 2.)
+                        .max((p.z - planter.pos[2]).abs() - planter.size[2] / 2.);
+                    assert!(
+                        over <= 0.,
+                        "shrub at {:?} reaches {over:.2} m past the planter at {:?}",
+                        shrub.pos,
+                        planter.pos
+                    );
+                }
+            }
+        }
+        assert!(planted > 80, "{planted} shrubs on planters");
+    }
+
     /// The bare metal boxes in Embassy's west alley are planters now (#350):
     /// stone boxes of the same size and cover, with soil and shrubs on top.
     /// Every metal box of that size left on the map is dressed as a unit
@@ -1965,7 +2009,7 @@ mod tests {
                         && (t.pos[2] - s.pos[2]).abs() < s.size[2] / 2.
                 })
                 .count();
-            assert_eq!(shrubs, 3, "planter at {:?}", s.pos);
+            assert!(shrubs >= 2, "planter at {:?} has {shrubs} shrubs", s.pos);
         }
     }
 

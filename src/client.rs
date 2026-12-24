@@ -184,6 +184,7 @@ struct Controls {
     jump: bool,
     aim: settings::AimState,
     fire: bool,
+    click_view: Option<fc_server::rewind::View>,
     held: bool,
     respawn: bool,
     /// Throw a frag on the next tick.
@@ -984,6 +985,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level, m
                     killcam::hud.after(respawn_message),
                     killcam::status_line.after(killcam::hud),
                     killcam::camera.after(display),
+                    main_menu::backdrop.after(display),
                     spectate::update.after(display).after(kit::remotes),
                     spectate::hud.after(spectate::update).after(respawn_message),
                 ),
@@ -1565,6 +1567,8 @@ fn input(
     };
     // A click used to capture the cursor must never start a burst.
     if mouse.just_pressed(MouseButton::Left) {
+        // A fixed step may run several display frames after this press.
+        c.click_view = link.as_ref().and_then(|l| l.playback.view());
         c.fire = true;
         c.held = !single;
     }
@@ -1721,8 +1725,8 @@ fn simulate(
         calibration: p.calibration,
         throw: std::mem::take(&mut c.throw),
         switch: c.switch.take(),
-        // The connection stamps the tick the player saw (#162).
-        shown: None,
+        // Subsequent automatic rounds use the last displayed frame.
+        shown: if c.fire { c.click_view.take() } else { None },
         interact: std::mem::take(&mut c.interact),
     };
     let mut shots = vec![];

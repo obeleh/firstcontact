@@ -433,7 +433,7 @@ mod tests {
                 entry: None,
             },
             landed: true,
-            rewind: 0.,
+            rewind: Default::default(),
             rifle: crate::sim::RifleVariant::Service,
         }
     }
