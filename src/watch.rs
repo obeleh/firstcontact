@@ -2,7 +2,9 @@
 //! over an opened file; its map replaces the offline one until the viewer
 //! leaves, and every soldier moves as recorded. The camera looks through
 //! one player's eyes, or circles where they fell. The recording player is
-//! watched first; a left or right click changes player.
+//! watched first; a left or right click changes player. Shots flash,
+//! streak and mark where they land, heard from the watched player, and
+//! grenades, smoke and doors follow the recording.
 //!
 //! C changes the camera: through the eyes, chasing the player (right drag
 //! orbits, the wheel zooms) or flying free (right drag looks, WASD moves,
@@ -11,9 +13,9 @@
 //! Right skip five seconds and a click on the timeline jumps there. Esc
 //! leaves.
 use super::{Controls, hud_style, killcam, scene, spectate, theater};
-use crate::net::{self, Pose};
+use crate::net::{self, Event, Pose};
 use crate::replay::{MarkerKind, Playback, Replay, ReplayError};
-use crate::sim::{Level, Range};
+use crate::sim::{DT, Level, Player, Range, Smoke};
 use bevy::{
     input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll},
     prelude::*,
@@ -110,7 +112,21 @@ pub struct Watch {
     free: (Vec3, Vec2),
     /// Every panel is hidden, for clean footage.
     pub clean: bool,
+    /// The last tick whose shots have been played.
+    seen: Option<u64>,
+    /// Shots fired or landed since the last frame, with their tick.
+    fresh: Vec<(u64, Event)>,
+    /// The playhead jumped, so effects from before must go.
+    jumped: bool,
+    grenades: Vec<Vec3>,
+    smokes: Vec<Smoke>,
+    /// How far each door stands open, out of 255.
+    doors: Vec<u8>,
 }
+
+/// Playing on further than this in one go counts as a jump: the effects
+/// start afresh rather than replay every shot skipped.
+const JUMP: u64 = 64;
 
 /// The map a recording was made on, or why it cannot be shown here.
 pub fn level(replay: &Replay) -> Result<Level, String> {
@@ -124,6 +140,7 @@ impl Watch {
         self.playback = Some(Playback::new(replay));
         self.poses.clear();
         self.error = None;
+        self.seen = None;
         self.open = true;
         self.view = View::Eyes;
         self.orbit = vec2(0., 0.35);
@@ -144,9 +161,32 @@ impl Watch {
         let Some(playback) = &mut self.playback else {
             return;
         };
+        let mut broken = None;
         match playback.frame() {
-            Ok(frame) => self.poses.clone_from(&frame.poses),
-            Err(e) => self.fail(e),
+            Ok(frame) => {
+                self.poses.clone_from(&frame.poses);
+                self.grenades.clone_from(&frame.grenades);
+                self.smokes.clone_from(&frame.smokes);
+                self.doors.clone_from(&frame.doors);
+            }
+            Err(e) => broken = Some(e),
+        }
+        let tick = playback.tick();
+        match self.seen {
+            Some(seen) if seen == tick => {}
+            Some(seen) if seen < tick && tick - seen <= JUMP => match playback.frames_since(seen) {
+                Ok(frames) => self.fresh.extend(
+                    frames
+                        .into_iter()
+                        .flat_map(|f| f.events.into_iter().map(move |e| (f.tick, e))),
+                ),
+                Err(e) => broken = broken.or(Some(e)),
+            },
+            _ => self.jumped = true,
+        }
+        self.seen = Some(tick);
+        if let Some(e) = broken {
+            self.fail(e);
         }
         // Stay with a player who went down, to see where they fell; find
         // someone else when they leave the match.
@@ -445,6 +485,98 @@ pub fn update(
         .map(killcam::soldier);
 }
 
+/// Plays the shots since the last frame: muzzle flashes, tracers, impact
+/// marks and their sounds. Grenades, smoke and doors take the recorded
+/// state. Effects run at the playback speed, so they freeze when paused.
+#[allow(clippy::too_many_arguments)]
+pub fn effects(
+    mut watch: ResMut<Watch>,
+    mut c: ResMut<Controls>,
+    mut map: ResMut<Range>,
+    mut grenades: ResMut<super::frag::Grenades>,
+    mut flashes: ResMut<super::muzzle_flash::MuzzleFlashes>,
+    sound: (
+        Res<super::RangeAudio>,
+        Res<Assets<AudioSource>>,
+        ResMut<Assets<super::directional::Voice>>,
+    ),
+    p: Res<Player>,
+    time: Res<Time>,
+    mut commands: Commands,
+) {
+    if watch.just_closed {
+        c.marks.clear();
+        c.tracers.clear();
+        grenades.live.clear();
+        grenades.smokes.clear();
+        return;
+    }
+    let Some(playback) = watch.playback.as_ref().filter(|_| watch.open) else {
+        return;
+    };
+    if !playback.paused {
+        c.elapsed += time.delta_secs() * playback.speed();
+    }
+    let now = c.elapsed;
+    if std::mem::take(&mut watch.jumped) {
+        c.marks.clear();
+        c.tracers.clear();
+        watch.fresh.clear();
+    }
+    let listener = c.listener.clone().unwrap_or_else(|| p.clone());
+    let rifle = super::rifle_sound(&map);
+    let eyes = watch.eyes.filter(|_| watch.view == View::Eyes);
+    for (tick, e) in std::mem::take(&mut watch.fresh) {
+        let key = (e.shooter, e.seq);
+        if !e.landed {
+            c.fire_tracer(key, e.shot);
+            // Through the shooter's eyes their own rifle is not drawn.
+            let close = eyes == Some(e.shooter);
+            if !close {
+                flashes.trigger_remote(e.shooter);
+            }
+            let away = if close {
+                0.
+            } else {
+                listener.eye().distance(e.shot.eye)
+            };
+            let mut report = super::Sound::distant(rifle, now, away, if close { 1. } else { 0.8 });
+            report.source = (!close).then_some(e.shot.eye);
+            c.sounds.push(report);
+            continue;
+        }
+        c.land_tracer(key, e.shot);
+        if let Some(sound) = super::impact_sound(&e.shot, listener.eye(), now, c.impact_index) {
+            c.impact_index = c.impact_index.wrapping_add(1);
+            c.sounds.push(sound);
+        }
+        for hit in e.shot.entry.into_iter().chain(e.shot.hit) {
+            if c.marks.len() >= 100 {
+                c.marks.pop_front();
+            }
+            let plate = Range::plate_x(tick as f32 * DT);
+            c.marks
+                .push_back(super::Impact::new(hit, plate, false, now));
+        }
+    }
+    c.tracers.retain(|tracer| tracer.span(now).is_some());
+    grenades.live.clone_from(&watch.grenades);
+    grenades.smokes.clone_from(&watch.smokes);
+    grenades.clock = now;
+    map.set_door_states(&watch.doors);
+    let (audio, clips, mut voices) = sound;
+    super::play_sounds(
+        &mut c,
+        &p,
+        now,
+        &map,
+        &audio,
+        &clips,
+        &mut voices,
+        &mut commands,
+    );
+}
+
 /// `12:05`.
 fn clock(seconds: f32) -> String {
     let s = seconds.max(0.) as u64;
@@ -582,6 +714,28 @@ mod tests {
         pose
     }
 
+    fn shot(tick: u64) -> Event {
+        Event {
+            victim: None,
+            tick: 0,
+            id: tick,
+            shooter: 9,
+            seq: tick,
+            shot: crate::sim::Shot {
+                strike: None,
+                tracer: true,
+                eye: vec3(-5., 1.6, 0.),
+                aim: Vec3::X,
+                end: vec3(20., 1.6, 0.),
+                muzzle: vec3(-4.5, 1.5, 0.),
+                hit: None,
+                entry: None,
+            },
+            landed: false,
+            rewind: 0.,
+        }
+    }
+
     /// A recording of two seconds: the recording player walks along x and
     /// goes down after one second; player 9 stands still.
     fn recording() -> (PathBuf, Replay) {
@@ -601,6 +755,12 @@ mod tests {
             rec.record(Frame {
                 tick: 1000 + tick,
                 poses: vec![pose(ME, tick as f32, tick < 64), pose(9, -5., true)],
+                // Player 9 fires every quarter second.
+                events: if tick % 16 == 0 {
+                    vec![shot(tick)]
+                } else {
+                    vec![]
+                },
                 scores: (tick == 0).then(|| {
                     vec![Score {
                         id: ME,
@@ -713,6 +873,36 @@ mod tests {
         let down = vec2(0., -1.);
         assert!(fly(start, down, Vec3::Y, 2., 1.).distance(vec3(0., 4., 0.)) < 1e-5);
         assert!(fly(start, down, Vec3::X, 2., 1.).distance(vec3(2., 2., 0.)) < 1e-5);
+    }
+
+    #[test]
+    fn shots_play_once_each_and_a_jump_starts_the_effects_afresh() {
+        let (dir, replay) = recording();
+        let mut watch = Watch::default();
+        watch.start(replay);
+        // Starting counts as a jump: nothing from before shows.
+        assert!(std::mem::take(&mut watch.jumped));
+        let fired = |w: &mut Watch| {
+            std::mem::take(&mut w.fresh)
+                .iter()
+                .map(|(tick, e)| (*tick, e.seq))
+                .collect::<Vec<_>>()
+        };
+        watch.advance(0.5);
+        assert_eq!(fired(&mut watch), [(1016, 16), (1032, 32)]);
+        watch.advance(0.);
+        assert!(fired(&mut watch).is_empty());
+        watch.advance(0.25);
+        assert_eq!(fired(&mut watch), [(1048, 48)]);
+        assert!(!watch.jumped);
+        // Back, or far ahead, is a jump and replays nothing skipped.
+        watch.playback.as_mut().unwrap().seek(0.);
+        watch.advance(0.);
+        assert!(std::mem::take(&mut watch.jumped));
+        watch.playback.as_mut().unwrap().seek(1.9);
+        watch.advance(0.);
+        assert!(watch.jumped && watch.fresh.is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
