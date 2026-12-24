@@ -158,7 +158,7 @@ impl EditorSession {
             ));
         }
         let idx = self.next_spawn % self.file.spawns.len();
-        let prev = self.file.spawns[idx].clone();
+        let prev = self.file.spawns[idx];
         self.file.spawns[idx] = SpawnData {
             pos: [pos.x, pos.z],
             yaw,
