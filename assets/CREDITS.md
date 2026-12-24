@@ -70,6 +70,8 @@ Poly Haven CC0, 1K diffuse maps
 
 The Embassy mix in shot-embassy.ogg uses the same credited rifle recording as shot.ogg, with the reverberant tail attenuated and faded earlier.
 
+The sniper reports shot-m24.ogg and shot-m82.ogg are made from shot.ogg, the same credited CC BY 3.0 rifle recording, by `scripts/make-sniper-sounds.py`: slowed, given more low end and a longer echo tail. The M82A1's goes deepest. The M24's bolt is worked with the credited reload bolt cue.
+
 The `amb-*.ogg` environmental beds and cues were synthesized for First Contact from noise, filters, and oscillators. They contain no third-party recordings.
 
 The hitmarker cues `hit.ogg` and `hit-kill.ogg` were synthesized for First Contact from damped oscillators and a short noise burst by `scripts/make-hit-sounds.py`. They contain no third-party recordings.

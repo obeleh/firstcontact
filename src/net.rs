@@ -262,6 +262,8 @@ pub struct Event {
     /// False when the shot is fired, true when its bullet lands. A landed
     /// event carries the hit, the strike and the victim.
     pub landed: bool,
+    /// The rifle that fired it, so every listener hears that rifle (#240).
+    pub rifle: RifleVariant,
     /// Ticks the bullet rewinds other soldiers by: its shooter's view (#162).
     #[serde(skip)]
     pub rewind: f32,
@@ -2807,6 +2809,7 @@ pub fn serve_with_art(
                             seq: peer.ack,
                             shot,
                             landed: false,
+                            rifle: peer.player.rifle,
                             rewind: history.lag(tick, peer.shown),
                         });
                     }
@@ -3567,6 +3570,7 @@ pub fn serve_with_art(
                         seq: tick,
                         shot,
                         landed: false,
+                        rifle: b.player.rifle,
                         rewind: 0.,
                     });
                 }
@@ -3644,12 +3648,7 @@ pub fn serve_with_art(
                         .filter(|b| b.id != event.shooter)
                         .map(|b| (b.id, &b.player)),
                 );
-            let power = peers
-                .iter()
-                .map(|p| (p.id, &p.player))
-                .chain(bots.iter().map(|b| (b.id, &b.player)))
-                .find(|(id, _)| *id == event.shooter)
-                .map_or(1., |(_, p)| p.rifle.specs().damage_scale);
+            let power = event.rifle.specs().damage_scale;
             let flight = history
                 .launch(&map, tick, event.rewind, event.shot, others)
                 .with_power(power);
@@ -5017,6 +5016,7 @@ mod tests {
                 entry: Some(wall),
             },
             landed: true,
+            rifle: RifleVariant::Service,
             rewind: 0.,
         };
         let weapon = |id| (id == 1).then_some("M24 SWS");
@@ -6742,8 +6742,8 @@ mod tests {
         let encoded =
             transport::encode(&transport::Reply::Welcome(Level::Embassy, 3, revision)).unwrap();
         assert!(
-            encoded.starts_with(b"FC34"),
-            "expected FC34 tag, got {:?}",
+            encoded.starts_with(b"FC35"),
+            "expected FC35 tag, got {:?}",
             &encoded[..4.min(encoded.len())]
         );
         match transport::decode::<transport::Reply>(&encoded).unwrap() {
@@ -6762,7 +6762,7 @@ mod tests {
         // accepted — it would bypass the revision handshake entirely.
         for tag in [
             b"FC10", b"FC21", b"FC22", b"FC23", b"FC24", b"FC25", b"FC26", b"FC27", b"FC28",
-            b"FC29", b"FC30", b"FC31", b"FC32", b"FC33",
+            b"FC29", b"FC30", b"FC31", b"FC32", b"FC33", b"FC34",
         ] {
             let mut legacy = tag.to_vec();
             legacy.extend_from_slice(&[0; 8]);
@@ -8104,6 +8104,78 @@ mod tests {
                 "{expected:?} in {notices:?}"
             );
         }
+    }
+
+    #[cfg(feature = "client")]
+    #[test]
+    fn every_listener_hears_the_rifle_the_shooter_holds_after_switching_and_respawning() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            let _ = serve(listener, Level::Range, &[], GameMode::Deathmatch);
+        });
+        let mut shooter = Client::with_latency(&addr, 0).unwrap();
+        let (mut map_a, mut a) = shooter.world();
+        let mut listener = Client::with_latency(&addr, 0).unwrap();
+        let (mut map_b, mut b) = listener.world();
+        let mut heard_by_shooter = vec![];
+        let mut heard_by_listener = vec![];
+        let mut respawned = None;
+        // Chat allows one message a second.
+        for tick in 0..700 {
+            match tick {
+                8 => shooter.say("/role sniper".into()),
+                120 => shooter.say("/kill".into()),
+                _ => {}
+            }
+            let back = respawned.map(|at| tick - at);
+            if back == Some(80) {
+                shooter.say("/role sniper m82a1".into());
+            }
+            if back == Some(160) {
+                shooter.say("/role rifleman".into());
+            }
+            let alive = a.health.hp > 0;
+            let input = Input {
+                fire: tick == 64 || back == Some(40) || back == Some(120) || back == Some(200),
+                respawn: tick > 140,
+                yaw: a.yaw,
+                pitch: 0.2,
+                ..default()
+            };
+            let fired = |events: Vec<Event>| {
+                events
+                    .into_iter()
+                    .filter(|e| !e.landed)
+                    .map(|e| e.rifle)
+                    .collect::<Vec<_>>()
+            };
+            let id = shooter.id;
+            heard_by_shooter.extend(fired(shooter.update(input, &mut a, &mut map_a).unwrap()));
+            let events = listener.update(default(), &mut b, &mut map_b).unwrap();
+            heard_by_listener.extend(fired(
+                events.into_iter().filter(|e| e.shooter == id).collect(),
+            ));
+            if tick > 140 && !alive && a.health.hp > 0 {
+                respawned = Some(tick);
+            }
+            std::thread::sleep(Duration::from_secs_f32(DT));
+        }
+        assert!(
+            respawned.is_some(),
+            "the sniper came back for the second shot"
+        );
+        let expected = [
+            RifleVariant::SniperBolt,
+            RifleVariant::SniperBolt,
+            RifleVariant::SniperHeavy,
+            RifleVariant::Service,
+        ];
+        assert_eq!(heard_by_shooter, expected);
+        assert_eq!(
+            heard_by_listener, expected,
+            "the other player hears the M24, still after respawning, then the M82A1 and the service rifle"
+        );
     }
 
     #[cfg(feature = "client")]

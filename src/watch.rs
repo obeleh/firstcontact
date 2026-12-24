@@ -524,7 +524,6 @@ pub fn effects(
         watch.fresh.clear();
     }
     let listener = c.listener.clone().unwrap_or_else(|| p.clone());
-    let rifle = super::rifle_sound(&map);
     let eyes = watch.eyes.filter(|_| watch.view == View::Eyes);
     for (tick, e) in std::mem::take(&mut watch.fresh) {
         let key = (e.shooter, e.seq);
@@ -540,9 +539,13 @@ pub fn effects(
             } else {
                 listener.eye().distance(e.shot.eye)
             };
-            let mut report = super::Sound::distant(rifle, now, away, if close { 1. } else { 0.8 });
-            report.source = (!close).then_some(e.shot.eye);
+            let report = super::rifle_report(e.rifle, map.3);
+            let mut report = super::Sound::distant(report, now, away, if close { 1. } else { 0.8 });
+            let source = (!close).then_some(e.shot.eye);
+            report.source = source;
             c.sounds.push(report);
+            c.sounds
+                .extend(super::bolt_cycle(e.rifle, now, away, source));
             continue;
         }
         c.land_tracer(key, e.shot);
@@ -732,6 +735,7 @@ mod tests {
                 entry: None,
             },
             landed: false,
+            rifle: Default::default(),
             rewind: 0.,
         }
     }
