@@ -1651,6 +1651,7 @@ fn remote_steps(c: &mut Controls, others: &[net::Pose], map: &Range, eye: Vec3) 
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn simulate(
     mut p: ResMut<Player>,
     mut c: ResMut<Controls>,
@@ -2368,6 +2369,7 @@ fn respawn_message(
     };
 }
 
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn display(
     prefs: Res<settings::Settings>,
     fixed: Res<Time<Fixed>>,
