@@ -1771,6 +1771,54 @@ mod tests {
         }
     }
 
+    /// The bare metal boxes in Embassy's west alley are planters now (#350):
+    /// stone boxes of the same size and cover, with soil and shrubs on top.
+    /// Every metal box of that size left on the map is dressed as a unit
+    /// (lid, grilles or panels), never a bare block.
+    #[test]
+    fn embassy_alley_boxes_are_planted() {
+        const SIZE: [f32; 3] = [1.8, 1.1, 1.2];
+        let map = fixture(Level::Embassy);
+        let on_top = |s: &SolidData, top: f32| {
+            map.decorations
+                .iter()
+                .filter(|d| {
+                    (d.pos[0] - s.pos[0]).abs() < s.size[0] / 2.
+                        && (d.pos[2] - s.pos[2]).abs() < s.size[2] / 2.
+                        && (d.pos[1] - top).abs() < 0.1
+                })
+                .count()
+        };
+        for s in map
+            .solids
+            .iter()
+            .filter(|s| s.name == "metal" && s.size == SIZE)
+        {
+            let top = s.pos[1] + s.size[1] / 2.;
+            assert!(on_top(s, top) > 0, "bare metal box at {:?}", s.pos);
+        }
+        let planters: Vec<_> = map
+            .solids
+            .iter()
+            .filter(|s| s.name == "stone" && s.size == SIZE)
+            .collect();
+        assert_eq!(planters.len(), 2);
+        for s in planters {
+            let top = s.pos[1] + s.size[1] / 2.;
+            assert!(on_top(s, top) >= 2, "planter at {:?} has no soil", s.pos);
+            let shrubs = map
+                .scenery
+                .iter()
+                .filter(|t| t.name == "shrub" && (t.pos[1] - top).abs() < 0.01)
+                .filter(|t| {
+                    (t.pos[0] - s.pos[0]).abs() < s.size[0] / 2.
+                        && (t.pos[2] - s.pos[2]).abs() < s.size[2] / 2.
+                })
+                .count();
+            assert_eq!(shrubs, 3, "planter at {:?}", s.pos);
+        }
+    }
+
     /// The embassy building's windows are set into the wall (#182): each
     /// pane sits back near the wall and a reveal of the trim colour frames
     /// it on all four sides, standing at least 8 cm proud of the glass.
