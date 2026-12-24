@@ -1815,6 +1815,48 @@ mod tests {
         }
     }
 
+    /// The planted firs on Embassy's side buildings stand beside the garage
+    /// doors, not in front of them (#351): no planter reaches into the span
+    /// of a door's frame within a couple of metres of the door.
+    #[test]
+    fn embassy_trees_stand_beside_the_garage_doors() {
+        let map = fixture(Level::Embassy);
+        let doors: Vec<_> = map
+            .decorations
+            .iter()
+            .filter(|d| (2.9..3.1).contains(&d.size[1]) && (3.4..3.6).contains(&d.size[0]))
+            .filter(|d| d.size[2] < 0.1)
+            .collect();
+        assert_eq!(doors.len(), 2);
+        let planters: Vec<_> = map
+            .solids
+            .iter()
+            .filter(|s| s.name == "stone" && s.size[0] == 1.6 && s.size[2] == 1.6)
+            .filter(|s| {
+                map.scenery.iter().any(|t| {
+                    t.name == "fir"
+                        && (t.pos[0] - s.pos[0]).abs() < 0.01
+                        && (t.pos[2] - s.pos[2]).abs() < 0.01
+                })
+            })
+            .collect();
+        assert!(planters.len() >= 2, "{} planted firs", planters.len());
+        for door in doors {
+            // The frame stands 15 cm wider than the panel on each side.
+            let half = door.size[0] / 2. + 0.15;
+            for planter in &planters {
+                let in_front = (planter.pos[2] - door.pos[2]).abs() < 2.5;
+                let overlap = (planter.pos[0] - door.pos[0]).abs() < half + planter.size[0] / 2.;
+                assert!(
+                    !(in_front && overlap),
+                    "planter at {:?} stands in front of the garage door at {:?}",
+                    planter.pos,
+                    door.pos
+                );
+            }
+        }
+    }
+
     /// Embassy's sidewalks stop at the side streets' centre lines; each
     /// bare slab end is finished with a curb across its full depth (#182).
     #[test]
