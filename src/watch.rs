@@ -106,6 +106,8 @@ pub struct Watch {
     poses: Vec<Pose>,
     /// Each player's rifle, from the scoreboard under the playhead.
     rifles: Vec<(u64, RifleVariant)>,
+    /// Each player's side, from the same scoreboard.
+    teams: Vec<(u64, Team)>,
     /// Why playback stopped early.
     error: Option<String>,
     /// The map in play before watching, to put back afterwards.
@@ -189,6 +191,10 @@ impl Watch {
                 self.rifles = scores
                     .iter()
                     .filter_map(|s| Some((s.id, RifleVariant::parse(&s.weapon)?)))
+                    .collect();
+                self.teams = scores
+                    .iter()
+                    .filter_map(|s| Some((s.id, s.team?)))
                     .collect();
             }
             Err(e) => broken = broken.or(Some(e)),
@@ -300,6 +306,21 @@ impl Watch {
         let pose = self.poses.iter().find(|p| p.id == id)?;
         let rifle = self.rifles.iter().find(|(r, _)| *r == id).map(|(_, r)| *r);
         Some(killcam::shown(pose, rifle, own))
+    }
+
+    /// Every soldier under the playhead and the one the camera follows,
+    /// for the minimap (#417); `None` when nothing is being watched.
+    pub fn followed(&self) -> Option<(&[Pose], u64)> {
+        self.playback.as_ref()?;
+        Some((&self.poses, self.eyes?))
+    }
+
+    /// The side `id` played on, from the scoreboard under the playhead.
+    pub fn team(&self, id: u64) -> Option<Team> {
+        self.teams
+            .iter()
+            .find(|(t, _)| *t == id)
+            .map(|(_, team)| *team)
     }
 
     /// The kill feed under the playhead (#417); `None` when nothing is
@@ -1274,6 +1295,67 @@ mod tests {
         watch.playback.as_mut().unwrap().seek(30. * DT);
         watch.refresh();
         assert_eq!(victims(&watch), [9]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_minimap_follows_the_watched_player_and_their_side() {
+        use bevy::prelude::*;
+        let dir = std::env::temp_dir().join(format!("fc-watch-{}", getrandom::u64().unwrap()));
+        let mut rec = Recorder::create(
+            &dir,
+            Header {
+                game_version: "0.123.0".into(),
+                map: "Embassy".into(),
+                mode: GameMode::Deathmatch,
+                started: 1_798_065_665,
+                me: ME,
+            },
+        )
+        .unwrap();
+        let score = |id, team| Score {
+            id,
+            team: Some(team),
+            ..default()
+        };
+        for tick in 0..8 {
+            rec.record(Frame {
+                tick: 1000 + tick,
+                poses: vec![pose(ME, 3., true), pose(8, 6., true), pose(9, -5., true)],
+                scores: (tick == 0).then(|| {
+                    vec![
+                        score(ME, Team::Gold),
+                        score(8, Team::Gold),
+                        score(9, Team::Blue),
+                    ]
+                }),
+                ..default()
+            })
+            .unwrap();
+        }
+        let path = rec.finish().unwrap();
+        let mut watch = Watch::default();
+        watch.start(Replay::open(&path).unwrap());
+        let (poses, followed) = watch.followed().unwrap();
+        assert_eq!((poses.len(), followed), (3, ME));
+        assert_eq!(watch.team(8), Some(Team::Gold));
+        assert_eq!(watch.team(9), Some(Team::Blue));
+
+        let mut app = App::new();
+        app.insert_resource(Range::layout())
+            .insert_resource(watch)
+            .insert_resource(Time::<Fixed>::from_hz(64.))
+            .init_resource::<killcam::Killcam>()
+            .init_resource::<super::super::minimap::KillerView>()
+            .add_systems(Update, super::super::minimap::follow_killer);
+        app.update();
+        let seen = app
+            .world()
+            .resource::<super::super::minimap::KillerView>()
+            .seen();
+        let (feet, marks) = seen.expect("the minimap follows the watched player");
+        assert_eq!(feet.x, 3.);
+        assert!(marks >= 1, "their teammate shows");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
