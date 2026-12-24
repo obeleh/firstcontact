@@ -724,6 +724,8 @@ pub struct Match {
     pub freeze: u8,
     /// The server tick this round's freeze time ends.
     pub freeze_until: u64,
+    /// What happened at the objective this round (#255).
+    pub site: Site,
 }
 impl Match {
     /// Whether the server holds players at spawn on `tick`.
@@ -789,6 +791,22 @@ const SND_HALFTIME_ROUNDS: u32 = 4;
 /// Default and longest freeze time at the start of a round, in seconds (#257).
 pub const FREEZE_SECONDS: u8 = 10;
 pub const MAX_FREEZE_SECONDS: u8 = 30;
+
+/// What happened at a round's objective, so a recording can mark the
+/// moment on its timeline (#255). It returns to `Open` when a round goes live.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum Site {
+    #[default]
+    Open,
+    /// The attackers planted the bomb.
+    Planted,
+    /// The defenders defused it.
+    Defused,
+    /// It went off.
+    Destroyed,
+    /// This team held the smoke zone long enough to take the round.
+    Captured(Team),
+}
 
 /// What a game mode asks a team to take on the map (#268).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -859,6 +877,7 @@ struct Game {
     /// Seconds of freeze time the next round starts with.
     freeze: u8,
     freeze_until: u64,
+    site: Site,
 }
 impl Game {
     fn new(elimination: bool) -> Self {
@@ -904,6 +923,7 @@ impl Game {
         }
         self.bomb_until = Some(tick + SND_BOMB_TICKS);
         self.until = tick + SND_BOMB_TICKS;
+        self.site = Site::Planted;
         Ok(format!("Bomb planted! {} seconds to detonation.", SND_BOMB_TICKS / 64))
     }
     fn defuse_bomb(&mut self, team: Team, feet: Vec3, alive: bool) -> Result<String, String> {
@@ -923,10 +943,12 @@ impl Game {
             return Err("Move into the bomb site to defuse.".into());
         }
         self.bomb_defused = true;
+        self.site = Site::Defused;
         Ok("Bomb defused!".into())
     }
     /// Hold everyone at spawn from `tick`, then run the round clock.
     fn go_live(&mut self, tick: u64) {
+        self.site = Site::Open;
         self.freeze_until = tick + u64::from(self.freeze) * 64;
         self.until = self.freeze_until + self.round_ticks();
     }
@@ -1005,6 +1027,7 @@ impl Game {
                 let reason_winner = if self.bomb_defused {
                     Some((def, "bomb defused"))
                 } else if self.bomb_until.is_some_and(|t| tick >= t) {
+                    self.site = Site::Destroyed;
                     Some((atk, "target destroyed"))
                 } else if def_alive == 0 {
                     Some((atk, "defenders eliminated"))
@@ -1072,8 +1095,10 @@ impl Game {
                 }
                 let expired = tick >= self.until;
                 let round_winner = if self.capture_ticks[0] >= CAPTURE_HOLD_TICKS {
+                    self.site = Site::Captured(Team::Gold);
                     Some(Some(Team::Gold))
                 } else if self.capture_ticks[1] >= CAPTURE_HOLD_TICKS {
+                    self.site = Site::Captured(Team::Blue);
                     Some(Some(Team::Blue))
                 } else if expired {
                     Some(match self.capture_ticks[0].cmp(&self.capture_ticks[1]) {
@@ -1222,6 +1247,7 @@ impl Game {
             respawns: self.allow_respawn(),
             freeze: self.freeze,
             freeze_until: self.freeze_until,
+            site: self.site,
         }
     }
     fn announcement(&self) -> String {
@@ -5888,6 +5914,8 @@ mod tests {
         assert_eq!(won, Some(Phase::Countdown));
         assert_eq!(game.score, [1, 0]);
         assert!(game.announcement().contains("GOLD captured the smoke zone"));
+        // Recordings see the capture until the next round goes live (#255).
+        assert_eq!(game.state(tick).site, Site::Captured(Team::Gold));
     }
 
     #[test]
@@ -5918,16 +5946,23 @@ mod tests {
             game.advance_with_living(t + 20, [2, 2], [0, 1], [0, 0]),
             None
         );
+        assert_eq!(game.state(t + 20).site, Site::Planted);
         t += 10 + SND_BOMB_TICKS;
         assert_eq!(game.advance_with_living(t, [2, 2], [0, 1], [0, 0]), Some(Phase::Countdown));
         assert_eq!(game.score, [1, 0]);
         assert!(game.announcement().contains("target destroyed"));
+        assert_eq!(game.state(t).site, Site::Destroyed);
 
         // Round 2: Red plants, Blue defuses -> Blue wins round.
         t += ELIMINATION_RESET_TICKS;
         assert_eq!(
             game.advance_with_living(t, [2, 2], [2, 2], [0, 0]),
             Some(Phase::Live)
+        );
+        assert_eq!(
+            game.state(t).site,
+            Site::Open,
+            "a new round clears the site"
         );
         assert!(
             game.plant_bomb(t + 10, Team::Gold, Vec3::ZERO, true)
@@ -5937,6 +5972,8 @@ mod tests {
         assert_eq!(game.advance_with_living(t + 11, [2, 2], [1, 1], [0, 0]), Some(Phase::Countdown));
         assert_eq!(game.score, [1, 1]);
         assert!(game.announcement().contains("bomb defused"));
+        // The round ends on the defuse's tick, yet the snapshot still says so.
+        assert_eq!(game.state(t + 11).site, Site::Defused);
 
         // Round 3: Timer expires before plant -> Defenders (Blue) win.
         t += 11 + ELIMINATION_RESET_TICKS;
@@ -7056,8 +7093,8 @@ mod tests {
         let encoded =
             transport::encode(&transport::Reply::Welcome(Level::Embassy, 3, revision)).unwrap();
         assert!(
-            encoded.starts_with(b"FC36"),
-            "expected FC36 tag, got {:?}",
+            encoded.starts_with(b"FC37"),
+            "expected FC37 tag, got {:?}",
             &encoded[..4.min(encoded.len())]
         );
         match transport::decode::<transport::Reply>(&encoded).unwrap() {
@@ -7076,7 +7113,7 @@ mod tests {
         // accepted — it would bypass the revision handshake entirely.
         for tag in [
             b"FC10", b"FC21", b"FC22", b"FC23", b"FC24", b"FC25", b"FC26", b"FC27", b"FC28",
-            b"FC29", b"FC30", b"FC31", b"FC32", b"FC33", b"FC34", b"FC35",
+            b"FC29", b"FC30", b"FC31", b"FC32", b"FC33", b"FC34", b"FC35", b"FC36",
         ] {
             let mut legacy = tag.to_vec();
             legacy.extend_from_slice(&[0; 8]);

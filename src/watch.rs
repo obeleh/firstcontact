@@ -375,7 +375,7 @@ pub struct Timeline;
 /// The played part of the timeline.
 #[derive(Component)]
 pub struct Played;
-/// A kill, death or round start on the timeline.
+/// A kill, death, round start or objective event on the timeline.
 #[derive(Component)]
 pub struct Marker;
 
@@ -385,6 +385,10 @@ fn marker_color(kind: MarkerKind) -> Color {
         MarkerKind::Death => 0xe0564a,
         MarkerKind::RoundStart => 0xffae53,
         MarkerKind::MatchOver => 0xd3ebde,
+        MarkerKind::BombPlanted => 0xf2d24b,
+        MarkerKind::BombDefused => 0x6fb6f0,
+        MarkerKind::BombDestroyed => 0xff7a2f,
+        MarkerKind::ZoneCaptured => 0xb98cf0,
     })
 }
 

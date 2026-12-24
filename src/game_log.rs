@@ -7,7 +7,7 @@
 //! `[21:04:07Z] KILL   Ana (GOLD) [M16A4, HEADSHOT] Bo (BLUE)`. There are no
 //! colour codes, and control characters in player text become spaces, so a
 //! chat message cannot forge another line.
-use super::{Cause, Fighter, Kill, Match, Phase};
+use super::{Cause, Fighter, Kill, Match, Phase, Site};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -117,10 +117,10 @@ pub fn chat(sender: &str, text: &str) -> String {
 
 /// The part of a match state worth a line: the seconds left change every
 /// second and are left out.
-pub type Headline = (Phase, super::GameMode, [i32; 2]);
+pub type Headline = (Phase, super::GameMode, [i32; 2], Site);
 
 pub fn headline(state: &Match) -> Headline {
-    (state.phase, state.mode, state.score)
+    (state.phase, state.mode, state.score, state.site)
 }
 
 /// The line for a match state, or `None` when only the clock moved since
@@ -132,12 +132,27 @@ pub fn match_change(last: Option<Headline>, state: &Match) -> Option<String> {
     let mode = state.mode.label();
     let [gold, blue] = state.score;
     let score = format!("GOLD {gold} : {blue} BLUE");
-    Some(match state.phase {
-        Phase::Warmup => format!("{mode}: warmup"),
-        Phase::Countdown => format!("{mode}: starts in {} s", state.seconds),
-        Phase::Live => format!("{mode}: live, {score}"),
-        Phase::Over(Some(team)) => format!("{mode}: over, {} wins, {score}", team.name()),
-        Phase::Over(None) => format!("{mode}: over, a draw, {score}"),
+    let event = match state.site {
+        Site::Open => None,
+        Site::Planted => Some("bomb planted".to_string()),
+        Site::Defused => Some("bomb defused".to_string()),
+        Site::Destroyed => Some("bomb destroyed".to_string()),
+        Site::Captured(team) => Some(format!("{} captured the zone", team.name())),
+    };
+    Some(match (state.phase, event) {
+        (Phase::Warmup, _) => format!("{mode}: warmup"),
+        // A round that ended at the objective: say how before the next one.
+        (Phase::Countdown, Some(event)) => {
+            format!(
+                "{mode}: {event}, {score}; next round in {} s",
+                state.seconds
+            )
+        }
+        (Phase::Countdown, None) => format!("{mode}: starts in {} s", state.seconds),
+        (Phase::Live, Some(event)) => format!("{mode}: {event}, {score}"),
+        (Phase::Live, None) => format!("{mode}: live, {score}"),
+        (Phase::Over(Some(team)), _) => format!("{mode}: over, {} wins, {score}", team.name()),
+        (Phase::Over(None), _) => format!("{mode}: over, a draw, {score}"),
     })
 }
 
@@ -226,6 +241,43 @@ mod tests {
         assert_eq!(
             match_change(None, &state).as_deref(),
             Some("Team Deathmatch: starts in 15 s")
+        );
+    }
+
+    #[test]
+    fn objective_events_get_a_match_line_of_their_own() {
+        let mut state = Match {
+            phase: Phase::Live,
+            score: [1, 0],
+            mode: GameMode::SearchAndDestroy,
+            ..Default::default()
+        };
+        let live = Some(headline(&state));
+        state.site = Site::Planted;
+        let planted = match_change(live, &state).unwrap();
+        assert!(
+            planted.ends_with(": bomb planted, GOLD 1 : 0 BLUE"),
+            "{planted}"
+        );
+        // The round ends on the defuse's tick, so the line comes with the
+        // countdown to the next round.
+        state.site = Site::Defused;
+        state.phase = Phase::Countdown;
+        state.score = [1, 1];
+        state.seconds = 5;
+        let defused = match_change(Some(headline(&state)), &state);
+        assert_eq!(defused, None, "nothing new");
+        let defused = match_change(live, &state).unwrap();
+        assert!(
+            defused.ends_with(": bomb defused, GOLD 1 : 1 BLUE; next round in 5 s"),
+            "{defused}"
+        );
+        state.mode = GameMode::Capture;
+        state.site = Site::Captured(Team::Blue);
+        let captured = match_change(live, &state).unwrap();
+        assert!(
+            captured.contains(": BLUE captured the zone, GOLD 1 : 1 BLUE"),
+            "{captured}"
         );
     }
 }
