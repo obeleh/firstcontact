@@ -265,6 +265,11 @@ pub enum Texture {
     Planks,
     RoofTile,
     MetalShutter,
+    Pool,
+    Damask,
+    Hills,
+    Canal,
+    Alps,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -881,7 +886,7 @@ impl MapFile {
         fn bounded(value: f32, min: f32, max: f32) -> bool {
             value.is_finite() && (min..=max).contains(&value)
         }
-        if self.decorations.len() > 4608 || self.models.len() > 4096 || self.lights.len() > 24 {
+        if self.decorations.len() > 5376 || self.models.len() > 4096 || self.lights.len() > 24 {
             return Err(invalid(
                 "map exceeds decoration, model, or light count limit",
             ));
@@ -2878,6 +2883,11 @@ mod tests {
             Texture::Planks,
             Texture::RoofTile,
             Texture::MetalShutter,
+            Texture::Pool,
+            Texture::Damask,
+            Texture::Hills,
+            Texture::Canal,
+            Texture::Alps,
         ];
         for t in &textures {
             let json = serde_json::to_string(t).unwrap();

@@ -1551,6 +1551,15 @@ fn spawn_map(
     spawn_map_visuals(commands, meshes, materials, assets, &map.5);
 }
 
+// Crop the three stacked landscape prints inside their borders to avoid bleed.
+fn painting_uv(row: f32) -> bevy::math::Affine2 {
+    bevy::math::Affine2::from_scale_angle_translation(
+        Vec2::new(0.64, -0.31),
+        0.,
+        Vec2::new(0.18, row / 3. + 0.321),
+    )
+}
+
 fn texture_asset_path(tex: &crate::sim::maps::Texture) -> &'static str {
     use crate::sim::maps::Texture;
     match tex {
@@ -1569,6 +1578,9 @@ fn texture_asset_path(tex: &crate::sim::maps::Texture) -> &'static str {
         Texture::Planks => "wood_plank_wall.jpg",
         Texture::RoofTile => "grey_roof_tiles.jpg",
         Texture::MetalShutter => "painted_metal_shutter.jpg",
+        Texture::Pool => "caustics.jpg",
+        Texture::Damask => "damask.jpg",
+        Texture::Hills | Texture::Canal | Texture::Alps => "gallery.jpg",
     }
 }
 
@@ -1709,6 +1721,7 @@ fn spawn_map_visuals(
         }
     }
     let mut palette = Vec::new();
+    use crate::sim::maps::Texture;
     for prop in &visuals.decorations {
         let m = &prop.material;
         let material = if let Some((_, handle)) = palette.iter().find(|(key, _)| *key == m) {
@@ -1738,6 +1751,12 @@ fn spawn_map_visuals(
                         },
                     )
                 }),
+                uv_transform: match m.texture {
+                    Some(Texture::Hills) => painting_uv(0.),
+                    Some(Texture::Canal) => painting_uv(1.),
+                    Some(Texture::Alps) => painting_uv(2.),
+                    _ => default(),
+                },
                 perceptual_roughness: m.roughness,
                 metallic: m.metallic,
                 emissive: m
@@ -1756,13 +1775,16 @@ fn spawn_map_visuals(
             Shape::Cylinder => cylinder.clone(),
             Shape::Sphere => sphere.clone(),
         };
-        commands.spawn((
+        let mut entity = commands.spawn((
             Mesh3d(mesh),
             MeshMaterial3d(material),
             Transform::from_translation(Vec3::from_array(prop.pos))
                 .with_rotation(Quat::from_array(prop.rot))
                 .with_scale(Vec3::from_array(prop.size)),
         ));
+        if m.texture == Some(Texture::Pool) {
+            entity.insert(Flowing(0.025));
+        }
     }
     for model in &visuals.models {
         let (asset, scene) = match model.name {

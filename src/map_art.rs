@@ -294,6 +294,9 @@ mod client {
             Texture::Planks => "wood_plank_wall.jpg",
             Texture::RoofTile => "grey_roof_tiles.jpg",
             Texture::MetalShutter => "painted_metal_shutter.jpg",
+            Texture::Pool => "caustics.jpg",
+            Texture::Damask => "damask.jpg",
+            Texture::Hills | Texture::Canal | Texture::Alps => "gallery.jpg",
         };
         if file.models.iter().any(|m| {
             name == match m.name {
