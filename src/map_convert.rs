@@ -1696,6 +1696,14 @@ mod tests {
         assert!(is_passthrough_material("mp06_lantern_fire.rsb", true));
         assert!(!is_passthrough_material("mp06_iv_truck_window.rsb", true));
         assert!(!is_passthrough_material("iron_fence.rsb", true));
+        // Gappy planks and unknown masked atlases are barriers (#325).
+        assert!(!is_passthrough_material("mp06_palisade.rsb", true));
+        assert!(!is_passthrough_material("mp06_wood_planks.rsb", true));
+        assert!(!is_passthrough_material("mp06_texset_7.rsb", true));
+        assert!(!is_passthrough_material("mp06_alpha_2.rsb", true));
+        assert!(!is_passthrough_material("street_sign.rsb", true));
+        assert!(is_passthrough_material("mp06_alpha_1", true));
+        assert!(is_passthrough_material("hedge_leaves.png", true));
         assert!(!is_passthrough_material("mp06_castle_wall_1.rsb", false));
         assert!(!is_passthrough_material("mp06_ground_detail.rsb", false));
         assert!(is_combined_tree_material("mp06_bigtree01.rsb"));

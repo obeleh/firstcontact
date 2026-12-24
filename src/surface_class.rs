@@ -160,7 +160,11 @@ pub fn classify_physical_material(
 
 /// Alpha-masked foliage, grass, hanging cloth (e.g. drying lines), roots, and
 /// flame cards are visual-only pass-through geometry, not solid player barriers.
-/// Structural alpha-masked barriers (fences, gates, grates, windows) stay solid.
+///
+/// Only textures named as one of those pass through. Every other alpha-masked
+/// texture stays solid: gappy planks, palisades, grates, windows and unknown
+/// atlases are barriers (#325). Walking through a wall is worse than being
+/// stopped by an unrecognised plant card, which a name can still fix.
 pub fn is_passthrough_material(name: &str, alpha_mask: bool) -> bool {
     if !alpha_mask {
         return false;
@@ -169,7 +173,18 @@ pub fn is_passthrough_material(name: &str, alpha_mask: bool) -> bool {
     let structural = [
         "window", "glass", "fence", "gate", "grate", "rail", "wire", "bar", "door", "mesh",
     ];
-    !structural.iter().any(|kw| lower.contains(kw))
+    if structural.iter().any(|kw| lower.contains(kw)) {
+        return false;
+    }
+    let soft = [
+        "grass", "reed", "foliage", "leaf", "leaves", "bush", "shrub", "hedge", "ivy", "vine",
+        "root", "fern", "weed", "plant", "flower", "straw", "cloth", "laundry", "fire", "flame",
+    ];
+    // `tree` also matches `street`.
+    let tree = lower.contains("tree") && !lower.contains("street");
+    // `mp06_alpha_1` is Castle's drying-line laundry (#77).
+    let stem = lower.split('.').next().unwrap_or_default();
+    tree || stem == "mp06_alpha_1" || soft.iter().any(|kw| lower.contains(kw))
 }
 
 /// Combined trunk+canopy tree textures (e.g. `mp06_bigtree01.rsb`) use alpha
