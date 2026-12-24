@@ -71,7 +71,7 @@ impl Browser {
         }
         browser
     }
-    fn refresh(&mut self) {
+    pub(super) fn refresh(&mut self) {
         self.open = true;
         self.selected = 0;
         self.servers.clear();

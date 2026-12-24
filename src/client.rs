@@ -89,6 +89,8 @@ use bevy::{
 use sim::*;
 #[path = "frame_log.rs"]
 mod frame_log;
+#[path = "main_menu.rs"]
+mod main_menu;
 #[path = "theater.rs"]
 mod theater;
 #[path = "watch.rs"]
@@ -804,14 +806,18 @@ impl Impact {
 }
 #[path = "browser.rs"]
 pub mod browser;
-pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
+/// `menu` opens the main menu over the offline range (#339).
+pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level, menu: bool) {
     let (world, player) = match &link {
         Some(session) => session.world(),
         None if lobby && level.revision().is_err() => (Range::default(), Player::default()),
         None => (level.build(), level.spawn(0)),
     };
     let mut app = App::new();
-    if let Some(shots) = dev_shot::Shots::from_env() {
+    let shots = dev_shot::Shots::from_env();
+    // Scripted screenshots start in the range, not at the menu.
+    let menu = menu && shots.is_none();
+    if let Some(shots) = shots {
         app.insert_resource(shots);
     }
     crate::map_art::register(&mut app);
@@ -826,11 +832,18 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
             }
         },
     );
+    // A plain launch starts at the main menu (#339).
+    app.insert_resource(main_menu::MainMenu {
+        open: menu && link.is_none() && !lobby,
+    });
     if let Some(link) = link {
         app.insert_resource(link);
     }
     app.insert_resource(browser::Browser::new(lobby, latency))
-        .add_systems(Startup, (chat_label, browser::setup, console::setup))
+        .add_systems(
+            Startup,
+            (chat_label, browser::setup, console::setup, main_menu::setup),
+        )
         .add_systems(Update, (chat_display, kill_feed::update, console::update));
     let prefs = settings::Settings::default();
     let detail = prefs.graphics();
@@ -930,7 +943,13 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
         )
         .add_systems(
             PreUpdate,
-            (feedback::edit, browser::browse, input, scene::scenery)
+            (
+                feedback::edit,
+                browser::browse,
+                main_menu::update,
+                input,
+                scene::scenery,
+            )
                 .chain()
                 .after(bevy::input::InputSystems)
                 .after(bevy::ui::UiSystems::Focus),
@@ -1166,6 +1185,7 @@ type Overlays<'w> = (
     Res<'w, kit_menu::KitMenu>,
     Res<'w, theater::Theater>,
     Res<'w, watch::Watch>,
+    Res<'w, main_menu::MainMenu>,
 );
 
 #[allow(clippy::too_many_arguments)]
@@ -1227,7 +1247,7 @@ fn input(
         keyboard.clear();
         return;
     }
-    if browser.open || keys.just_pressed(KeyCode::F2) {
+    if browser.open || keys.just_pressed(KeyCode::F2) || overlays.6.open {
         c.aim.block();
         keyboard.clear();
         return;
