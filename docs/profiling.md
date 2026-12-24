@@ -72,3 +72,42 @@ For the doorway check alternate the Embassy camera between
 six consecutive captured frames (FC_SHOT_SETTLE=1) showed the expected
 alternating wall edge and passage without missing surfaces. Capture
 readback stalls mean this checks frame order, not real-time pacing.
+
+## Embassy frame stalls on Apple silicon (#157)
+
+The optimized client at 2692b9d did not reproduce the 14–29 FPS dips on
+an M5 Pro with Metal. Both runs missed the proposed 120 FPS median and
+80 FPS 1% low. The background build increased simulation and extraction
+time slightly, but the frame intervals stayed near 16.7 ms.
+
+Each row covers one launch of the background-only app, High, 2560×1410
+physical pixels in a borderless window, 180 warmup frames and 720 samples.
+The build was a cold eight-job headless release build with a separate
+target directory, active throughout sampling. No launches failed.
+
+| Condition | Frame ms p50 / p95 / p99 / max | 1% low FPS | Frames at 14–29 FPS | Wait + extraction ms p99 / max | Fixed simulation ms p99 / max |
+|---|---|---:|---:|---|---|
+| Idle | 16.65 / 18.64 / 20.23 / 27.89 | 46.02 | 0 | 0.38 / 0.61 | 0.05 / 0.07 |
+| Build | 16.62 / 18.95 / 20.50 / 25.83 | 45.83 | 0 | 0.55 / 1.01 | 0.09 / 0.26 |
+| Idle without pass diagnostics | 16.69 / 19.17 / 20.07 / 22.33 | 48.08 | 0 | 0.43 / 0.76 | 0.05 / 0.06 |
+
+The temporary camera probe replayed the earlier debug route. For sample
+i from 0 to 719, let t = i / 720 and a = 2πt. In metres the eye was
+(-23 + 46t, 1.65, 8 + 3 sin(a)), facing (eye.x + 7 cos(a), 1.5, -12).
+The 1% low is 1000 divided by the mean of the eight slowest intervals in ms.
+The extraction measurement includes the wait for the renderer. Fixed
+simulation covers all fixed ticks in each frame.
+
+Pass diagnostics changed median frame time by -0.04 ms and p99 by
++0.16 ms versus the idle control. Single sequential runs cannot isolate
+that small an overhead. The probe itself was enabled in every run.
+A separate Metal HUD pass on the same route measured whole-frame GPU
+time of 8.17 / 14.35 / 14.65 ms (median / p99 / max, 720 samples).
+The last directional shadow cascade took 0.41 ms CPU at p99 idle
+and 0.76 ms during the build.
+
+Measure again with a focused foreground window and check display pacing
+before attributing the near-60 FPS median to a simulation limit. A frame
+interval over 16 ms is a warning for the latency target. Measuring time
+from physical input to first visible response still requires synchronized
+input and display capture.
