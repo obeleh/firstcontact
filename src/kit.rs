@@ -397,6 +397,18 @@ pub fn soldier(
     });
 }
 
+/// Remote soldiers' body joints, kept apart from their arm joints.
+type BodyJoints<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static Joint,
+        &'static mut Transform,
+        Option<&'static Children>,
+    ),
+    (Without<Remote>, Without<ArmJoint>),
+>;
+
 #[allow(clippy::too_many_arguments)]
 pub fn remotes(
     link: Option<ResMut<net::Client>>,
@@ -408,7 +420,7 @@ pub fn remotes(
         &Children,
         &mut Visibility,
     )>,
-    mut joints: Query<(&Joint, &mut Transform, Option<&Children>), (Without<Remote>, Without<ArmJoint>)>,
+    mut joints: BodyJoints,
     mut arm_joints: Query<(&ArmJoint, &mut Transform), (Without<Remote>, Without<Joint>)>,
     wound_marks: Query<(Entity, &wounds::WoundMark)>,
     mut wound_queue: ResMut<wounds::WoundQueue>,
@@ -872,10 +884,19 @@ mod tests {
         app.add_systems(Update, shadow_layers);
         app.update();
 
-        assert!(app.world().get::<bevy::light::NotShadowCaster>(fp_child).is_some());
-        assert!(app.world().get::<bevy::light::NotShadowCaster>(body_child).is_none());
+        assert!(
+            app.world()
+                .get::<bevy::light::NotShadowCaster>(fp_child)
+                .is_some()
+        );
+        assert!(
+            app.world()
+                .get::<bevy::light::NotShadowCaster>(body_child)
+                .is_none()
+        );
         assert_eq!(
-            app.world().get::<bevy::camera::visibility::RenderLayers>(body_child),
+            app.world()
+                .get::<bevy::camera::visibility::RenderLayers>(body_child),
             Some(&bevy::camera::visibility::RenderLayers::layer(1))
         );
     }
@@ -972,14 +993,26 @@ mod tests {
 
         // Mid-reach (t = 0.11) arcs slightly outward & downward to avoid clipping the receiver.
         let (_, _, mid_reach, _) = reload_pose(0.11);
-        assert!(mid_reach.x < -0.015, "expected outward clearance arc: {mid_reach}");
-        assert!(mid_reach.y < SUPPORT.y - 0.025, "expected downward clearance arc: {mid_reach}");
+        assert!(
+            mid_reach.x < -0.015,
+            "expected outward clearance arc: {mid_reach}"
+        );
+        assert!(
+            mid_reach.y < SUPPORT.y - 0.025,
+            "expected downward clearance arc: {mid_reach}"
+        );
 
         for step in 0..=100 {
             let t = step as f32 / 100.0;
             let (_, _, hand, _) = reload_pose(t);
-            assert!(hand.y <= SUPPORT.y + 1e-5, "hand clipped above handguard at t={t}: {hand}");
-            assert!(hand.x <= 1e-5, "hand crossed right through receiver at t={t}: {hand}");
+            assert!(
+                hand.y <= SUPPORT.y + 1e-5,
+                "hand clipped above handguard at t={t}: {hand}"
+            );
+            assert!(
+                hand.x <= 1e-5,
+                "hand crossed right through receiver at t={t}: {hand}"
+            );
         }
     }
 }
