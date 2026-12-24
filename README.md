@@ -48,6 +48,7 @@ docker run --rm -p 4762:4762 -p 4762:4762/udp \
 
 - **Maps**: `range`, `embassy`, `castle` (plus uploaded map packages via `FC_PACKAGES` PVC).
 - **Modes**: `--mode deathmatch` (default), `--mode team`, `--mode elimination`, `--mode capture`, `--mode snd`.
+- **Capture signal**: in Capture, while one team stands alone in the central zone and gains on it, faint smoke in that team's colour hangs over the zone. It clears when the zone is contested, empty or taken. The smoke is only a signal: it is too thin to hide anyone and does not block sight lines.
 - **Spectating**: down in an elimination or search and destroy round, you watch a living teammate through their eyes once the death view or killcam ends. Left and right click switch between living teammates; enemies are never shown.
 - **Console log**: the game prints every kill, chat message, server notice and match change to the terminal it was started from, one line each, such as `[21:04:07Z] KILL   Ana (GOLD) [M16A4, HEADSHOT] Bo (BLUE)`. Tags are `KILL`, `CHAT`, `SERVER` and `MATCH`; times are UTC. A dedicated `--server` prints the same for its whole match, so `grep` or a log file keeps the match history.
 - **Admin**: press **F5** (or run `/login <password>` in chat/console). Default password is `admin` unless `FC_ADMIN_PASSWORD` is set; change it immediately via F5 or `/password <new>` (stored hashed in `admin-password.sha256`). Players on a server's private lobby admin list skip the password when they join from the website; see [docs/server-admins.md](docs/server-admins.md).
