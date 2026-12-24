@@ -351,6 +351,7 @@ impl Remote {
 }
 #[derive(Component)]
 pub enum Joint {
+    Head,
     Chest,
     Arms,
     Thigh(f32),
@@ -440,6 +441,11 @@ pub fn soldier(
             Transform::from_xyz(sign * 0.115, 0.46, 0.),
         ));
     }
+    body.spawn((
+        Joint::Head,
+        SceneRoot(assets.load(GltfAssetLabel::Scene(1).from_asset("kit/torso.glb"))),
+        Transform::from_xyz(0., 0.855, 0.),
+    ));
     body.spawn((
         Joint::Chest,
         model(assets, "torso"),
@@ -744,6 +750,17 @@ impl ArmJoint {
 impl Joint {
     fn pose(&self, figure: &Figure) -> Transform {
         match *self {
+            Self::Head => {
+                // Keep the eyes forward as the chest tips into crouch and prone.
+                // Pivot about the centre of the server's head capsule.
+                let pivot = vec3(0., 0.6595, -0.0325);
+                let mut head = figure.chest;
+                let down = -(head.rotation * Vec3::NEG_Z).y;
+                let pitch = (down.clamp(0., 1.).asin() - 0.08).clamp(0., 1.12);
+                head.rotation *= Quat::from_rotation_x(pitch);
+                head.translation = figure.chest.transform_point(pivot) - head.rotation * pivot;
+                head
+            }
             Self::Chest => figure.chest,
             Self::Arms => figure.arms,
             Self::Thigh(side) => figure.thighs[usize::from(side > 0.)].at,
@@ -897,6 +914,16 @@ mod tests {
                      reload {reload}: drawn {drawn}, damage volume {hit}"
                 );
             };
+            let head = volume(Region::Head, false);
+            near(
+                world.transform_point(
+                    Joint::Head
+                        .pose(&figure)
+                        .transform_point(vec3(0., 0.6595, -0.0325)),
+                ),
+                head.a.midpoint(head.b),
+                "head",
+            );
             let arms =
                 |p: Vec3| world.transform_point(Joint::Arms.pose(&figure).transform_point(p));
             for side in [-1., 1.] {
