@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const VERSION: &[u8] = b"FC42";
+const VERSION: &[u8] = b"FC43";
 /// Most map slugs a client keeps from one map list.
 pub(super) const MAX_MAPS: usize = 256;
 /// Largest snapshot sent as one datagram; bigger ones go over TCP.
@@ -102,6 +102,7 @@ pub(super) enum Reply {
     Trace(Box<super::shot_trace::ShotTrace>),
     Iff(super::Iff),
     Grenade(super::GrenadeCue),
+    Supplies(Vec<super::Supplies>),
 }
 
 pub(super) struct Route {
@@ -255,6 +256,7 @@ pub(super) struct Channel {
     pub delta_misses: u64,
     pub log: super::chat::Log,
     pub name: Option<String>,
+    pub supplies: Vec<super::Supplies>,
     pub scores: Vec<super::Score>,
     pub game: Option<super::Match>,
     /// Seconds left on a timed deathmatch when the server last said (#360).
@@ -435,6 +437,7 @@ impl Channel {
                     }
                     self.traces.push_back(*trace);
                 }
+                (_, false, Reply::Supplies(rows)) => self.supplies = rows,
                 (_, false, Reply::Scores(rows)) => {
                     self.downed = rows
                         .iter()

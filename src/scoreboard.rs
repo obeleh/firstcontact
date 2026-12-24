@@ -21,7 +21,6 @@ use super::kill_feed::{self, Icon, IconCache};
 use super::{browser, hud_style, match_hud, settings};
 use crate::net::{self, GameMode, Match, Phase, Score, Team};
 use bevy::prelude::*;
-use std::time::{Duration, Instant};
 
 // Palette lifted from the settings panel so the scoreboard reads as part of
 // the same HUD family.
@@ -41,8 +40,9 @@ const BAD: Color = Color::srgb(1.0, 0.36, 0.30);
 
 const WIDTH: f32 = 960.;
 /// Fixed columns after the name: label and width.
-const COLUMNS: [(&str, f32); 11] = [
-    ("WEAPON", 64.),
+const COLUMNS: [(&str, f32); 12] = [
+    ("HP", 30.),
+    ("WEAPON", 122.),
     ("STATUS", 96.),
     ("K", 30.),
     ("D", 30.),
@@ -51,7 +51,7 @@ const COLUMNS: [(&str, f32); 11] = [
     ("DMG", 50.),
     ("HIT%", 42.),
     ("HS%", 42.),
-    ("STREAK", 118.),
+    ("STREAK", 56.),
     ("PING", 44.),
 ];
 /// A streak earns a flame at five kills and a pulsing flame at ten.
@@ -85,6 +85,7 @@ pub struct Line {
     pub name: String,
     pub team: Option<Team>,
     pub weapon: String,
+    pub supplies: Option<net::Supplies>,
     pub status: (String, Color),
     pub kills: i32,
     pub deaths: u32,
@@ -133,17 +134,14 @@ pub fn damage(hp: u32) -> String {
     }
 }
 
-/// The streak cell and its flame: blank below three kills, pulsing from ten.
-pub fn streak(current: u32, best: u32) -> (String, Flame) {
-    if current < 3 {
-        return ("-".into(), Flame::None);
-    }
+/// The streak cell and its flame: pulsing from ten.
+pub fn streak(current: u32) -> (String, Flame) {
     let flame = match current {
         BLAZING.. => Flame::Pulsing,
         HOT.. => Flame::Steady,
         _ => Flame::None,
     };
-    (format!("{current} [max: {best}]"), flame)
+    (current.to_string(), flame)
 }
 
 /// A handful per scoreboard, so the size gap between variants costs little.
@@ -182,23 +180,15 @@ pub fn summary(game: Option<Match>, map: &str, players: usize) -> String {
     format!("GOLD {gold} : {blue} BLUE  |  {time}  |  {map}")
 }
 
-fn status(row: &Score, respawns: bool, down: Option<Instant>, now: Instant) -> (String, Color) {
-    if row.alive {
-        return ("ALIVE".into(), GOOD);
-    }
-    let delay = if row.bot {
-        net::BOT_RESPAWN_DELAY
-    } else {
-        net::RESPAWN_DELAY
+fn status(hp: Option<u8>) -> (String, Color) {
+    let (label, tint) = match hp {
+        None => ("-", TEXT_DIM),
+        Some(0) => ("DEAD", Color::srgba(0.50, 0.55, 0.55, 0.6)),
+        Some(1..=34) => ("CRITICAL", Color::srgb(0.91, 0.30, 0.24)),
+        Some(35..=69) => ("WOUNDED", Color::srgb(0.95, 0.77, 0.06)),
+        Some(_) => ("HEALTHY", Color::srgb(0.18, 0.80, 0.44)),
     };
-    let left = down.filter(|_| respawns).map_or(Duration::ZERO, |at| {
-        delay.saturating_sub(now.duration_since(at))
-    });
-    if left.is_zero() {
-        ("DEAD".into(), TEXT_DIM)
-    } else {
-        (format!("RESPAWN {}s", left.as_secs_f32().ceil()), AMBER)
-    }
+    (label.into(), tint)
 }
 
 fn ping(row: &Score) -> (String, Color) {
@@ -216,14 +206,14 @@ pub fn layout(
     scores: &[Score],
     me: u64,
     game: Option<Match>,
-    down: impl Fn(u64) -> Option<Instant>,
-    now: Instant,
+    private: &[net::Supplies],
 ) -> Vec<Block> {
     let mine = scores.iter().find(|r| r.id == me).and_then(|r| r.team);
-    let respawns = game.is_none_or(|g| g.respawns);
+
     let line = |row: &Score| {
         // Opponents' loadouts stay hidden in team modes.
-        let hidden = mine.is_some() && row.team.is_some() && row.team != mine;
+        let hidden = row.id != me && (mine.is_none() || row.team != mine);
+        let supplies = private.iter().find(|r| !hidden && r.id == row.id).copied();
         Line {
             name: row.name.clone(),
             team: row.team,
@@ -232,7 +222,12 @@ pub fn layout(
             } else {
                 row.weapon.clone()
             },
-            status: status(row, respawns, down(row.id), now),
+            supplies,
+            status: status(if row.alive {
+                supplies.map(|s| s.hp)
+            } else {
+                Some(0)
+            }),
             kills: row.kills,
             deaths: row.deaths,
             assists: row.assists,
@@ -240,7 +235,7 @@ pub fn layout(
             damage: damage(row.stats.damage),
             hit: percentage(row.stats.hit, row.stats.fired),
             headshots: percentage(row.stats.headshots, row.stats.frags),
-            streak: streak(row.stats.streak, row.stats.best_streak),
+            streak: streak(row.stats.streak),
             ping: ping(row),
             local: row.id == me,
             alive: row.alive,
@@ -497,7 +492,13 @@ fn draw(
                         name_color,
                         13.,
                     ));
-                    let [weapon, columns @ ..] = COLUMNS;
+                    let [hp, weapon, columns @ ..] = COLUMNS;
+                    let health = line
+                        .supplies
+                        .filter(|s| line.alive && s.hp > 0)
+                        .map_or_else(|| "-".into(), |s| s.hp.to_string());
+                    row.spawn(cell(hp.1))
+                        .with_child(chip(&health, TEXT_MUTED, 12.));
                     let mut slot = row.spawn(cell(weapon.1));
                     match kill_feed::weapon_icon(&line.weapon) {
                         Some(icon) => {
@@ -506,6 +507,19 @@ fn draw(
                         None => {
                             slot.with_child(chip(&line.weapon, TEXT_MUTED, 11.));
                         }
+                    }
+                    if let Some(s) = line.supplies.filter(|_| line.alive) {
+                        slot.with_children(|c| {
+                            for (icon, count) in [Icon::Grenade, Icon::Smoke, Icon::Sensor]
+                                .into_iter()
+                                .zip(s.utility)
+                            {
+                                if count > 0 {
+                                    glyph(c, icon, TEXT_MUTED, false, image);
+                                    c.spawn(chip(&count.to_string(), TEXT_MUTED, 11.));
+                                }
+                            }
+                        });
                     }
                     let (streak, flame) = &line.streak;
                     let cells = [
@@ -596,13 +610,7 @@ pub(super) fn update(
         mode_title(game.map_or(GameMode::Deathmatch, |g| g.mode))
     );
     let side = summary(game, &format!("{:?}", link.level), scores.len());
-    let blocks = layout(
-        scores,
-        link.id,
-        game,
-        |id| link.down_since(id),
-        Instant::now(),
-    );
+    let blocks = layout(scores, link.id, game, link.supplies());
     if drawn.0 == blocks && drawn.1 == heading && drawn.2 == side {
         return;
     }
@@ -686,13 +694,13 @@ mod tests {
                 "1.45M"
             ]
         );
-        // Streaks stay blank below three, earn a flame from five and pulses from ten.
-        assert_eq!(streak(0, 11), ("-".into(), Flame::None));
-        assert_eq!(streak(2, 2), ("-".into(), Flame::None));
-        assert_eq!(streak(3, 3), ("3 [max: 3]".into(), Flame::None));
-        assert_eq!(streak(7, 11), ("7 [max: 11]".into(), Flame::Steady));
-        assert_eq!(streak(9, 9).1, Flame::Steady);
-        assert_eq!(streak(10, 12), ("10 [max: 12]".into(), Flame::Pulsing));
+        // Streaks earn a flame from five and pulses from ten.
+        assert_eq!(streak(0), ("0".into(), Flame::None));
+        assert_eq!(streak(2), ("2".into(), Flame::None));
+        assert_eq!(streak(3), ("3".into(), Flame::None));
+        assert_eq!(streak(7), ("7".into(), Flame::Steady));
+        assert_eq!(streak(9).1, Flame::Steady);
+        assert_eq!(streak(10), ("10".into(), Flame::Pulsing));
     }
 
     #[test]
@@ -708,7 +716,7 @@ mod tests {
             streak: 7,
             best_streak: 11,
         };
-        let blocks = layout(&[me], 1, None, |_| None, Instant::now());
+        let blocks = layout(&[me], 1, None, &[]);
         let line = lines(&blocks)[0];
         assert_eq!(
             (
@@ -719,7 +727,7 @@ mod tests {
             ),
             ("2.25", "14.3k", "38%", "33%")
         );
-        assert_eq!(line.streak, ("7 [max: 11]".into(), Flame::Steady));
+        assert_eq!(line.streak, ("7".into(), Flame::Steady));
         // Every rifle any role carries draws as a silhouette; a hidden
         // enemy weapon falls back to its dash.
         assert_eq!(kill_feed::weapon_icon(&line.weapon), Some(Icon::Rifle));
@@ -741,7 +749,7 @@ mod tests {
     #[test]
     fn free_for_all_is_one_table_sorted_by_kills_then_assists() {
         let scores = [row(1, None, 2, 0), row(2, None, 5, 0), row(3, None, 2, 4)];
-        let blocks = layout(&scores, 1, None, |_| None, Instant::now());
+        let blocks = layout(&scores, 1, None, &[]);
         assert_eq!(blocks[0], Block::Columns);
         let names: Vec<_> = lines(&blocks).iter().map(|l| l.name.as_str()).collect();
         assert_eq!(names, ["P2", "P3", "P1"]);
@@ -761,7 +769,7 @@ mod tests {
             row(2, Some(Team::Blue), 3, 0),
             row(3, Some(Team::Blue), 0, 0),
         ];
-        let blocks = layout(&scores, 2, Some(game), |_| None, Instant::now());
+        let blocks = layout(&scores, 2, Some(game), &[]);
         assert!(
             matches!(&blocks[0], Block::Section(Team::Blue, label) if label.starts_with("BLUE  7  (your team)"))
         );
@@ -779,22 +787,38 @@ mod tests {
     }
 
     #[test]
-    fn status_counts_down_to_respawn_only_when_respawns_are_on() {
-        let now = Instant::now();
-        let mut dead = row(1, None, 0, 0);
-        dead.alive = false;
-        let down = Some(now - Duration::from_millis(1200));
-        assert_eq!(status(&dead, true, down, now).0, "RESPAWN 2s");
-        assert_eq!(status(&dead, false, down, now).0, "DEAD");
-        assert_eq!(
-            status(&dead, true, Some(now - Duration::from_secs(4)), now).0,
-            "DEAD"
-        );
-        dead.bot = true;
-        assert_eq!(
-            status(&dead, true, Some(now - Duration::from_secs(4)), now).0,
-            "RESPAWN 1s"
-        );
-        assert_eq!(ping(&dead).0, "BOT");
+    fn status_boundaries_and_private_rows() {
+        for (hp, label) in [
+            (0, "DEAD"),
+            (1, "CRITICAL"),
+            (34, "CRITICAL"),
+            (35, "WOUNDED"),
+            (69, "WOUNDED"),
+            (70, "HEALTHY"),
+            (100, "HEALTHY"),
+        ] {
+            assert_eq!(status(Some(hp)).0, label);
+        }
+        let private = [net::Supplies {
+            id: 2,
+            hp: 65,
+            utility: [2, 1, 1],
+        }];
+        for team in [None, Some(Team::Gold), Some(Team::Blue)] {
+            let scores = [row(1, team.map(|_| Team::Blue), 2, 0), row(2, team, 1, 0)];
+            let blocks = layout(
+                &scores,
+                1,
+                team.map(|_| Match {
+                    mode: GameMode::Team,
+                    ..default()
+                }),
+                &private,
+            );
+            assert_eq!(
+                lines(&blocks)[1].supplies.is_some(),
+                team == Some(Team::Blue)
+            );
+        }
     }
 }
