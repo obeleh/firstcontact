@@ -124,7 +124,7 @@ struct Pending {
 }
 
 struct Flying {
-    lag: f32,
+    lag: rewind::Clock,
     flight: injury::Flight,
     seen: bool,
 }
@@ -228,7 +228,7 @@ impl Audit {
             calibration: true,
             yaw: (-aim.x).atan2(-aim.z),
             pitch: aim.y.asin(),
-            shown: self.playback.shown_tick(),
+            shown: self.playback.view(),
             ..default()
         };
         // What the shooter sees: this bullet against the pose on screen.
@@ -288,14 +288,14 @@ impl Audit {
             ],
         );
         if let (Some(shot), Some(p)) = (shot, pending) {
-            let lag = self.history.lag(tick, p.input.shown);
+            let lag = self.history.clock(tick, p.input.shown);
             let met = self
                 .history
-                .pose(TARGET, tick, lag)
+                .sample(TARGET, tick, lag)
                 .map_or(self.target.feet, |pose| pose.feet);
             self.out.shots += 1;
             self.out.seen += usize::from(p.seen);
-            self.out.rewinds_ms.push(rewind::millis(lag));
+            self.out.rewinds_ms.push(rewind::millis(lag.lag));
             self.out
                 .live_gaps_mm
                 .push(p.shown.feet.distance(self.target.feet) * 1000.);
