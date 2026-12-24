@@ -543,7 +543,7 @@ fn login_hint(lobby: bool) -> &'static str {
     }
 }
 
-const BUTTON_BACKGROUND: Color = Color::srgba(0.08, 0.11, 0.10, 0.96);
+const BUTTON_BACKGROUND: Color = hud_style::MENU_BUTTON;
 /// The setting in force, or a range tool that is on.
 const LIT: Color = Color::srgba(0.55, 0.42, 0.12, 0.96);
 /// A disruptive action waiting for its confirming second click.
@@ -562,7 +562,7 @@ fn btn(action: AdminAction, accent: Color) -> impl Bundle {
         },
         BackgroundColor(BUTTON_BACKGROUND),
         BorderColor::all(accent),
-        children![label(action.label(), 13., Color::WHITE)],
+        children![label(action.label(), 13., hud_style::MENU_TEXT)],
     )
 }
 
@@ -578,7 +578,7 @@ fn chip(action: AdminAction, accent: Color) -> impl Bundle {
         },
         BackgroundColor(BUTTON_BACKGROUND),
         BorderColor::all(accent),
-        children![label(action.label(), 12., Color::WHITE)],
+        children![label(action.label(), 12., hud_style::MENU_TEXT)],
     )
 }
 
@@ -653,12 +653,12 @@ fn field(kind: Field) -> impl Bundle {
         },
         BackgroundColor(Color::srgba(0., 0., 0., 0.5)),
         BorderColor::all(hud_style::BORDER_NORMAL),
-        children![(FieldText(kind), label("_", 14., Color::WHITE))],
+        children![(FieldText(kind), label("_", 14., hud_style::MENU_TEXT))],
     )
 }
 
 pub(super) fn setup(mut commands: Commands) {
-    let amber = scene::color(0xffae53);
+    let amber = hud_style::MENU_TITLE;
     let warn = Color::srgb(0.95, 0.45, 0.35);
     let calm = hud_style::BORDER_NORMAL;
     let muted = scene::color(hud_style::TEXT_SECONDARY);
@@ -680,7 +680,7 @@ pub(super) fn setup(mut commands: Commands) {
                 display: Display::None,
                 ..default()
             },
-            BackgroundColor(Color::srgba(0.02, 0.035, 0.03, 0.94)),
+            BackgroundColor(hud_style::MENU_PANEL),
             hud_style::panel_outline(hud_style::BORDER_NORMAL),
         ))
         .with_children(|root| {
@@ -705,7 +705,7 @@ pub(super) fn setup(mut commands: Commands) {
                 login.spawn(label(
                     "Enter the server's admin password.",
                     13.,
-                    Color::WHITE,
+                    hud_style::MENU_TEXT,
                 ));
                 login.spawn(row()).with_children(|row| {
                     row.spawn(field(Field::Login));
@@ -736,7 +736,7 @@ pub(super) fn setup(mut commands: Commands) {
                         BorderColor::all(amber),
                     ))
                     .with_children(|header| {
-                        header.spawn((StatusText, label("", 14., Color::WHITE)));
+                        header.spawn((StatusText, label("", 14., hud_style::MENU_TEXT)));
                         header.spawn((StatusDetail, label("", 12., muted)));
                     });
                 admin
@@ -861,7 +861,7 @@ pub(super) fn setup(mut commands: Commands) {
                                         .with_children(|row| {
                                             row.spawn((
                                                 PlayerName(i),
-                                                label("", 13., Color::WHITE),
+                                                label("", 13., hud_style::MENU_TEXT),
                                                 Node {
                                                     flex_grow: 1.,
                                                     overflow: Overflow::clip_x(),
