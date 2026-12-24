@@ -91,3 +91,9 @@ maps are original procedural assets. Rebuild them with the command in
 The articulated boot scene, pack, headset fittings and wraparound frames
 are original edits to the existing field kit. The rear pouch uses the
 same field ripstop as the carrier.
+
+The helmet fittings, carrier, gaiter, knee protection and sight controls are
+original geometry added to the existing First Contact kit. The carrier reuses
+the field fabric. Short-range ambient occlusion was baked into vertex colours
+on the kit and modular rifles with Trimesh and Embree. No external model or
+texture is included in this pass.
