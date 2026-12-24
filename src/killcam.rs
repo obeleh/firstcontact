@@ -132,10 +132,23 @@ pub fn view(map: &Range, poses: &[Pose], killer: u64, orbit: f32) -> Option<Tran
     Some(Transform::from_translation(pivot + arm.normalize() * reach).looking_at(centre, Vec3::Y))
 }
 
-/// The crosshair marks the killer's aim while the camera is in their eyes;
-/// circling where they fell shows none.
-pub fn crosshair(poses: &[Pose], killer: u64) -> bool {
-    poses.iter().any(|p| p.id == killer && p.alive())
+/// The crosshair marks the killer's aim while the camera is in their eyes,
+/// its marks opened by their recoil and stance (#415); circling where they
+/// fell shows none.
+pub fn crosshair(poses: &[Pose], killer: u64) -> Option<scene::Aim> {
+    let pose = poses.iter().find(|p| p.id == killer && p.alive())?;
+    // Only a sprint passes 3.8 m/s, so a pose's pace alone tells a run.
+    let stance = Player {
+        height: pose.height,
+        speed: pose.speed,
+        jog: true,
+        ..default()
+    }
+    .stance_recoil();
+    Some(scene::Aim {
+        recoil: pose.recoil,
+        stance,
+    })
 }
 
 /// Starts, advances and ends the replay, and plays its shots as the killer
@@ -215,6 +228,7 @@ pub fn update(
 /// Puts the camera on the replay, after the normal view has been set, with
 /// the crosshair on the killer's aim. Once the replay ends the normal view
 /// hides the crosshair again.
+#[allow(clippy::too_many_arguments)]
 pub fn camera(
     link: Option<Res<net::Client>>,
     killcam: Res<Killcam>,
@@ -223,14 +237,23 @@ pub fn camera(
     time: Res<Time>,
     mut camera: Single<(&mut Transform, &mut Projection), With<Camera3d>>,
     mut reticle: Single<(&mut Visibility, &mut BackgroundColor), With<scene::Reticle>>,
+    mut aim: ResMut<scene::ReplayAim>,
 ) {
     let (Some(link), Some(replay)) = (link, &killcam.replay) else {
+        // Back in your own eyes, the crosshair follows your own aim.
+        if aim.0.is_some() {
+            aim.0 = None;
+        }
         return;
     };
     let poses = link.recording.at(replay.tick(fixed.overstep_fraction()));
-    if crosshair(&poses, replay.killer) {
+    let killer_aim = crosshair(&poses, replay.killer);
+    if killer_aim.is_some() {
         reticle.0.set_if_neq(Visibility::Inherited);
         reticle.1.0 = Color::WHITE;
+    }
+    if aim.0 != killer_aim {
+        aim.0 = killer_aim;
     }
     let orbit = time.elapsed_secs() * 0.4;
     let Some(view) = view(&map, &poses, replay.killer, orbit) else {
@@ -466,6 +489,7 @@ mod tests {
             shuffle: false,
             reload: 0.,
             ammo: 0,
+            recoil: 0.,
         }
     }
 
@@ -687,8 +711,52 @@ mod tests {
     #[test]
     fn the_crosshair_shows_only_through_the_living_killers_eyes() {
         let r = recording();
-        assert!(crosshair(&r.at(800.), 2), "the killer's aim");
-        assert!(!crosshair(&[pose(2, false, 3.)], 2), "no aim once down");
-        assert!(!crosshair(&r.at(800.), 9), "no killer in the recording");
+        assert!(crosshair(&r.at(800.), 2).is_some(), "the killer's aim");
+        assert!(
+            crosshair(&[pose(2, false, 3.)], 2).is_none(),
+            "no aim once down"
+        );
+        assert!(
+            crosshair(&r.at(800.), 9).is_none(),
+            "no killer in the recording"
+        );
+    }
+
+    #[test]
+    fn the_replayed_crosshair_opens_with_the_killers_recoil_and_stance() {
+        let standing = crosshair(&[pose(2, true, 0.)], 2).unwrap();
+        let firing = crosshair(
+            &[Pose {
+                recoil: 0.06,
+                ..pose(2, true, 0.)
+            }],
+            2,
+        )
+        .unwrap();
+        assert_eq!(firing.recoil, 0.06, "the recorded recoil reaches the marks");
+        assert_eq!(firing.stance, standing.stance);
+        let prone = crosshair(
+            &[Pose {
+                height: crate::sim::PRONE_HEIGHT,
+                ..pose(2, true, 0.)
+            }],
+            2,
+        )
+        .unwrap();
+        assert!(prone.stance < standing.stance, "a braced killer kicks less");
+        let sprinting = crosshair(
+            &[Pose {
+                speed: vec3(6., 0., 0.),
+                ..pose(2, true, 0.)
+            }],
+            2,
+        )
+        .unwrap();
+        assert!(
+            sprinting.stance > standing.stance,
+            "a sprinting killer kicks more"
+        );
+        // The live player's aim, from the same rules, matches a still pose.
+        assert_eq!(standing, scene::Aim::of(&Player::default()));
     }
 }

@@ -654,6 +654,7 @@ mod tests {
                     shuffle: false,
                     reload: 0.333,
                     ammo: 0,
+                    recoil: 0.,
                 })
                 .collect(),
             events: vec![],

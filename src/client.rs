@@ -888,6 +888,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level, m
         .init_resource::<Controls>()
         .init_resource::<console::History>()
         .init_resource::<killcam::Killcam>()
+        .init_resource::<scene::ReplayAim>()
         .init_resource::<spectate::Spectate>()
         .init_resource::<scene::Readouts>()
         .init_resource::<feedback::Editor>()
@@ -1012,7 +1013,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level, m
                     spectate::hud.after(spectate::update).after(respawn_message),
                 ),
                 scene::fps,
-                scene::reticle.after(display),
+                scene::reticle.after(killcam::camera).after(watch::update),
                 scene::hit_arcs,
                 directional::update,
                 vitals::update,
@@ -3268,6 +3269,7 @@ fn remote_footfalls_use_motion_and_reset_on_death() {
         shuffle: false,
         reload: 0.,
         ammo: 0,
+        recoil: 0.,
     };
     let eye = Vec3::Y * 1.6;
     for x in [3., 3., 3.8, 4.7, 4.7, 15.] {
@@ -3302,6 +3304,7 @@ fn a_shuffling_opponent_is_quieter_and_heard_only_close_by() {
             shuffle,
             reload: 0.,
             ammo: 0,
+            recoil: 0.,
         };
         for x in [-1., -0.2, 0.7] {
             o.feet.x = x;
@@ -3337,6 +3340,7 @@ fn remote_hops_play_one_takeoff_and_one_landing() {
         shuffle: false,
         reload: 0.,
         ammo: 0,
+        recoil: 0.,
     };
     let eye = Vec3::Y * 1.6;
     remote_steps(&mut c, &[o], &map, eye);
