@@ -902,6 +902,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
                 }),
         )
         .add_audio_source::<directional::Voice>()
+        .add_plugins(kit::shadow_only_plugin)
         // Needs the mesh and material assets of the default plugins.
         .init_resource::<rifle_models::RifleModels>()
         .add_systems(
@@ -945,7 +946,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
                 display,
                 kit::animate,
                 kit::local_shadow,
-                kit::shadow_layers,
+                kit::shadow_casters,
                 (kit::remotes, rifle_models::attach, rifle_models::show).chain(),
                 (wounds::attach_marks.after(kit::remotes), wounds::soak),
                 muzzle_flash::update.after(kit::remotes),

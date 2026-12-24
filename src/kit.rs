@@ -143,14 +143,55 @@ impl Default for LocalShadowBody {
     }
 }
 
+/// A material that casts a shadow but draws nothing in the camera's view,
+/// for the local soldier, who is seen only as a shadow (#343). Bevy queues a
+/// shadow only for meshes on the camera's render layers, so the body cannot
+/// hide on another layer. With the prepass off it leaves no depth in the
+/// view, and its fragment shader discards every pixel.
+#[derive(Asset, TypePath, bevy::render::render_resource::AsBindGroup, Clone, Default)]
+pub struct ShadowOnly {}
+
+const SHADOW_ONLY_SHADER: Handle<Shader> =
+    bevy::asset::uuid_handle!("714a95e1-f309-43c2-bf93-84d086b06937");
+
+impl Material for ShadowOnly {
+    fn fragment_shader() -> bevy::shader::ShaderRef {
+        SHADOW_ONLY_SHADER.into()
+    }
+
+    fn enable_prepass() -> bool {
+        false
+    }
+}
+
+#[derive(Resource)]
+pub struct ShadowOnlyMaterial(Handle<ShadowOnly>);
+
+pub fn shadow_only_plugin(app: &mut App) {
+    app.add_plugins(MaterialPlugin::<ShadowOnly>::default());
+    app.world_mut()
+        .resource_mut::<Assets<Shader>>()
+        .insert(
+            SHADOW_ONLY_SHADER.id(),
+            Shader::from_wgsl(include_str!("shadow_only.wgsl"), "shadow_only.wgsl"),
+        )
+        .expect("a UUID asset id is always valid");
+    let material = app
+        .world_mut()
+        .resource_mut::<Assets<ShadowOnly>>()
+        .add(ShadowOnly {});
+    app.insert_resource(ShadowOnlyMaterial(material));
+}
+
 /// Tag loaded glTF `Mesh3d` descendants once on spawn:
 /// - First-person `scene::Rifle` meshes get `NotShadowCaster` so they never cast
 ///   a duplicate floating weapon shadow.
-/// - `LocalShadowBody` meshes move to `RenderLayers::layer(1)` so `Camera3d`
-///   (layer 0) never sees them while `DirectionalLight` (layers 0 & 1) casts a
-///   full-body + rifle shadow.
-pub fn shadow_layers(
+/// - `LocalShadowBody` meshes, the soldier and the rifle they carry, get the
+///   [`ShadowOnly`] material so the camera never sees them but the sun casts
+///   their full-body and rifle shadow.
+pub fn shadow_casters(
     mut commands: Commands,
+    shadow_only: Res<ShadowOnlyMaterial>,
     added: Query<Entity, Added<Mesh3d>>,
     parents: Query<&ChildOf>,
     rifles: Query<(), With<scene::Rifle>>,
@@ -167,7 +208,8 @@ pub fn shadow_layers(
             if shadow_bodies.contains(p) {
                 commands
                     .entity(entity)
-                    .insert(bevy::camera::visibility::RenderLayers::layer(1));
+                    .remove::<MeshMaterial3d<StandardMaterial>>()
+                    .insert(MeshMaterial3d(shadow_only.0.clone()));
                 break;
             }
             cursor = p;
@@ -908,8 +950,9 @@ mod tests {
     }
 
     #[test]
-    fn shadow_layers_hides_local_body_from_camera_and_suppresses_fp_rifle_shadow() {
+    fn the_local_body_casts_only_a_shadow_and_the_fp_rifle_none() {
         let mut app = App::new();
+        app.insert_resource(ShadowOnlyMaterial(Handle::default()));
         let fp_mesh = app
             .world_mut()
             .spawn(scene::Rifle)
@@ -919,11 +962,14 @@ mod tests {
         let body = app
             .world_mut()
             .spawn(LocalShadowBody::default())
-            .with_child(Mesh3d::default())
+            .with_child((
+                Mesh3d::default(),
+                MeshMaterial3d::<StandardMaterial>::default(),
+            ))
             .id();
         let body_child = app.world().get::<Children>(body).unwrap()[0];
 
-        app.add_systems(Update, shadow_layers);
+        app.add_systems(Update, shadow_casters);
         app.update();
 
         assert!(
@@ -936,11 +982,9 @@ mod tests {
                 .get::<bevy::light::NotShadowCaster>(body_child)
                 .is_none()
         );
-        assert_eq!(
-            app.world()
-                .get::<bevy::camera::visibility::RenderLayers>(body_child),
-            Some(&bevy::camera::visibility::RenderLayers::layer(1))
-        );
+        let body_mesh = app.world().entity(body_child);
+        assert!(body_mesh.contains::<MeshMaterial3d<ShadowOnly>>());
+        assert!(!body_mesh.contains::<MeshMaterial3d<StandardMaterial>>());
     }
 
     #[test]
