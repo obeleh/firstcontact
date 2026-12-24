@@ -1758,7 +1758,8 @@ mod tests {
             .iter()
             .filter(|s| s.name == "glass" && s.collision_only)
             .collect();
-        assert!(windows.len() >= 10, "{} vehicle windows", windows.len());
+        // The two yard truck cabins became statues (#348).
+        assert!(windows.len() >= 8, "{} vehicle windows", windows.len());
         for w in windows {
             assert!(
                 map.decorations.iter().any(|d| d.shape == Shape::Box
@@ -1769,6 +1770,70 @@ mod tests {
                 w.pos
             );
         }
+    }
+
+    /// Embassy's back yard is a private staff terrace (#348). Statues on
+    /// plinths stand where the two truck cabins stood, the open generator is
+    /// gone, weeds and rocks are cleared off the paving, and café tables
+    /// stand on it.
+    #[test]
+    fn embassy_back_yard_is_a_staff_terrace() {
+        let map = fixture(Level::Embassy);
+        let yard = |p: [f32; 3]| p[0].abs() < 14. && (-52. ..-41.).contains(&p[2]);
+        assert!(
+            !map.solids
+                .iter()
+                .any(|s| yard(s.pos) && s.name == "metal" && s.size == [2.5, 2.0, 2.5]),
+            "a truck cabin is still in the yard"
+        );
+        assert!(
+            !map.solids
+                .iter()
+                .any(|s| yard(s.pos) && s.name == "metal" && s.size == [1.8, 1.1, 1.2]),
+            "the yard generator is still there"
+        );
+        for x in [-4.5f32, 4.5] {
+            let plinth = map
+                .solids
+                .iter()
+                .find(|s| {
+                    s.name == "stone"
+                        && !s.collision_only
+                        && (s.pos[0] - x).abs() < 0.01
+                        && yard(s.pos)
+                })
+                .unwrap_or_else(|| panic!("no plinth at x {x}"));
+            let top = plinth.pos[1] + plinth.size[1] / 2.;
+            let over = |p: [f32; 3]| (p[0] - x).abs() < 0.75 && (p[2] - plinth.pos[2]).abs() < 0.75;
+            // The figure blocks players and shots as well as showing.
+            assert!(
+                map.solids.iter().any(|s| s.collision_only
+                    && over(s.pos)
+                    && s.pos[1] - s.size[1] / 2. >= top
+                    && s.size[1] > 1.5),
+                "statue at x {x} has no solid figure"
+            );
+            assert!(
+                map.decorations
+                    .iter()
+                    .any(|d| d.shape == Shape::Sphere && over(d.pos) && d.pos[1] > top + 1.5),
+                "statue at x {x} has no head"
+            );
+        }
+        let weeds = map
+            .scenery
+            .iter()
+            .filter(|s| (s.name == "grass" || s.name == "rock") && yard(s.pos) && s.pos[2] < -45.3)
+            .count();
+        assert_eq!(weeds, 0, "weeds or rocks on the terrace paving");
+        let tables = map
+            .solids
+            .iter()
+            .filter(|s| {
+                yard(s.pos) && s.collision_only && s.name == "wood" && s.size == [0.8, 0.77, 0.8]
+            })
+            .count();
+        assert_eq!(tables, 2);
     }
 
     /// The bare metal boxes in Embassy's west alley are planters now (#350):
