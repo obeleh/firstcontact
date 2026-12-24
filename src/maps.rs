@@ -1267,8 +1267,23 @@ fn read_package(
     let rel = format!("assets/maps/{slug}.map.json");
     let bytes =
         std::fs::read(folder.join(&rel)).map_err(|e| reject(format!("cannot read {rel}: {e}")))?;
-    let map: MapFile = serde_json::from_slice(&bytes)
+    let mut map: MapFile = serde_json::from_slice(&bytes)
         .map_err(|e| reject(format!("{rel} is not a valid layout: {e}")))?;
+    let scene = match map.visual_scene.as_deref() {
+        Some(name) => Some(read_scene(&folder.join("assets"), name).map_err(|e| {
+            if e.kind() == io::ErrorKind::NotFound {
+                reject(format!("visual_scene '{name}' is missing from the package"))
+            } else {
+                reject(format!("visual_scene '{name}' cannot be used: {e}"))
+            }
+        })?),
+        None => None,
+    };
+    // Packages converted before per-triangle materials get them from their
+    // scene, as every client does after download (#228).
+    if let Some(scene) = &scene {
+        super::map_repair::repair_legacy_collision(&mut map, scene);
+    }
     let world = map.to_range(level).map_err(|e| reject(e.to_string()))?;
     for (i, spawn) in map.spawns.iter().enumerate() {
         let [x, z] = spawn.pos;
@@ -1287,16 +1302,6 @@ fn read_package(
             )));
         }
     }
-    let scene = match map.visual_scene.as_deref() {
-        Some(name) => Some(read_scene(&folder.join("assets"), name).map_err(|e| {
-            if e.kind() == io::ErrorKind::NotFound {
-                reject(format!("visual_scene '{name}' is missing from the package"))
-            } else {
-                reject(format!("visual_scene '{name}' cannot be used: {e}"))
-            }
-        })?),
-        None => None,
-    };
     Ok((
         Cached {
             bytes: bytes.into(),
