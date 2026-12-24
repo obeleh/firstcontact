@@ -5,12 +5,17 @@
 //! `/login`. Admins see the current map, mode, match phase and player counts,
 //! with buttons to force start/restart/end the match (#35), add or remove
 //! bots (#59), pick a map from a dropdown (#92), kick players and change the
-//! admin password. Disruptive actions need a second click. Every action is a
-//! server command, so the server enforces permissions.
+//! admin password. Disruptive actions need a second click. Every server action
+//! is a server command, so the server enforces permissions.
+//!
+//! The range tools live only here (#288). Online, an admin can inspect their
+//! last shot and toggle calibration, and the server ignores calibration from
+//! anyone else. Offline, the player is their own server, so F5 opens straight
+//! to the tools, which add revealing soldiers and resetting the range.
 
 use super::{Controls, browser, hud_style, scene, settings};
 use crate::net::{self, Match, Phase, Score};
-use crate::sim::Range;
+use crate::sim::{Player, Range};
 use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::prelude::*;
 
@@ -62,6 +67,85 @@ pub enum AdminAction {
     Logout,
     Password,
     Close,
+    /// Hide the left-side undergrowth and show distance markers (offline).
+    Reveal,
+    /// Draw the last shot's path and, for admins, the damage volumes.
+    Inspect,
+    /// Shoot without recoil.
+    Calibration,
+    /// Return dummies, ammunition and position to the spawn state (offline).
+    ResetRange,
+}
+
+/// Every range tool, offline-only ones first and last.
+const TOOLS: [AdminAction; 4] = [
+    AdminAction::Reveal,
+    AdminAction::Inspect,
+    AdminAction::Calibration,
+    AdminAction::ResetRange,
+];
+
+/// The range tools this session may use: all of them offline, inspecting
+/// and calibration for an admin online, and none for anyone else.
+pub fn tools(offline: bool, admin: bool) -> &'static [AdminAction] {
+    match (offline, admin) {
+        (true, _) => &TOOLS,
+        (false, true) => &TOOLS[1..3],
+        (false, false) => &[],
+    }
+}
+
+/// Use a range tool the session may use. Returns what the menu says about it.
+pub(super) fn use_tool(
+    action: AdminAction,
+    offline: bool,
+    admin: bool,
+    map: &mut Range,
+    p: &mut Player,
+    c: &mut Controls,
+) -> Option<String> {
+    if !tools(offline, admin).contains(&action) {
+        return None;
+    }
+    let on = |on: bool| if on { "on" } else { "off" };
+    Some(match action {
+        AdminAction::Reveal => {
+            c.reveal = !c.reveal;
+            format!("Reveal soldiers {}.", on(c.reveal))
+        }
+        AdminAction::Inspect => {
+            c.debug = !c.debug;
+            format!("Inspect last shot {}.", on(c.debug))
+        }
+        AdminAction::Calibration => {
+            p.calibration = !p.calibration;
+            p.recoil = 0.;
+            p.kick = 0.;
+            format!(
+                "Calibration {}: recoil is {}.",
+                on(p.calibration),
+                on(!p.calibration)
+            )
+        }
+        AdminAction::ResetRange => {
+            map.2 = default();
+            *p = map.3.spawn(0);
+            *c = Controls {
+                active: true,
+                ..default()
+            };
+            "Range reset.".into()
+        }
+        _ => return None,
+    })
+}
+
+/// Turn off what this session may no longer use, as when an admin signs out.
+pub(super) fn revoke(offline: bool, admin: bool, p: &mut Player, c: &mut Controls) {
+    let allowed = tools(offline, admin);
+    c.reveal &= allowed.contains(&AdminAction::Reveal);
+    c.debug &= allowed.contains(&AdminAction::Inspect);
+    p.calibration &= allowed.contains(&AdminAction::Calibration);
 }
 
 impl AdminAction {
@@ -112,6 +196,10 @@ impl AdminAction {
             Self::Logout => "Sign Out",
             Self::Password => "Change Password",
             Self::Close => "Close (Esc)",
+            Self::Reveal => "Reveal Soldiers",
+            Self::Inspect => "Inspect Last Shot",
+            Self::Calibration => "Toggle Calibration",
+            Self::ResetRange => "Reset Range",
         }
     }
 }
@@ -225,6 +313,11 @@ impl ServerControls {
             }
             AdminAction::AddBot => format!("/bots add {}", self.bot_skill()),
             AdminAction::RemoveBot => "/bots remove".into(),
+            // Range tools act on this client; see [`use_tool`].
+            AdminAction::Reveal
+            | AdminAction::Inspect
+            | AdminAction::Calibration
+            | AdminAction::ResetRange => return None,
         };
         self.feedback = format!("Sent {command}");
         Some(command)
@@ -296,6 +389,10 @@ pub(super) struct Root;
 pub(super) struct LoginView;
 #[derive(Component)]
 pub(super) struct AdminView;
+#[derive(Component)]
+pub(super) struct ToolsView;
+#[derive(Component)]
+pub(super) struct Title;
 #[derive(Component)]
 pub(super) struct StatusText;
 #[derive(Component)]
@@ -431,7 +528,7 @@ pub(super) fn setup(mut commands: Commands) {
             hud_style::panel_outline(hud_style::BORDER_NORMAL),
         ))
         .with_children(|root| {
-            root.spawn(label("SERVER CONTROLS (ADMIN)", 16., amber));
+            root.spawn((Title, label("SERVER CONTROLS (ADMIN)", 16., amber)));
             root.spawn((
                 LoginView,
                 Node {
@@ -452,6 +549,27 @@ pub(super) fn setup(mut commands: Commands) {
                     row.spawn(btn(AdminAction::Close, calm));
                 });
                 login.spawn((LoginHint, label("", 12., muted)));
+            });
+            root.spawn((
+                ToolsView,
+                Node {
+                    flex_direction: FlexDirection::Column,
+                    row_gap: px(6),
+                    ..default()
+                },
+            ))
+            .with_children(|tools| {
+                tools.spawn(label("RANGE TOOLS", 12., muted));
+                tools.spawn(row()).with_children(|row| {
+                    for action in TOOLS {
+                        let accent = if action == AdminAction::ResetRange {
+                            warn
+                        } else {
+                            calm
+                        };
+                        row.spawn(btn(action, accent));
+                    }
+                });
             });
             root.spawn((
                 AdminView,
@@ -602,10 +720,11 @@ fn type_into(typed: &mut String, keyboard: &mut MessageReader<KeyboardInput>) ->
 pub(super) fn update(
     mut state: ResMut<ServerControls>,
     mut link: Option<ResMut<net::Client>>,
-    map: Res<Range>,
+    mut map: ResMut<Range>,
+    mut player: ResMut<Player>,
     prefs: Res<settings::Settings>,
     browser: Res<browser::Browser>,
-    controls: Res<Controls>,
+    mut controls: ResMut<Controls>,
     keys: Res<ButtonInput<KeyCode>>,
     mut keyboard: MessageReader<KeyboardInput>,
     mut nodes: ParamSet<(
@@ -633,6 +752,9 @@ pub(super) fn update(
     let online = link
         .as_deref()
         .is_some_and(|l| l.error.is_none() && !l.retrying() && l.id != 0);
+    let offline = link.is_none();
+    let admin = online && link.as_deref().is_some_and(net::Client::admin);
+    revoke(offline, admin, &mut player, &mut controls);
     let occluded = prefs.open
         || browser.open
         || controls.feedback
@@ -652,7 +774,7 @@ pub(super) fn update(
         }
     }
     let was_open = state.open;
-    if !online || occluded {
+    if !(online || offline) || occluded {
         state.open = false;
     } else if keys.just_pressed(KeyCode::F5) {
         state.open = !state.open;
@@ -676,23 +798,52 @@ pub(super) fn update(
         keyboard.clear();
         return;
     }
-    let Some(link) = link.as_deref_mut() else {
-        return;
-    };
-    let admin = link.admin();
 
     let mut orders = vec![];
-    match state.field(admin) {
+    match state.field(admin).filter(|_| !offline) {
         Some(field) if type_into(&mut state.typed, &mut keyboard) => {
             orders.extend(state.submit(field));
         }
         _ => keyboard.clear(),
     }
     for (interaction, ControlBtn(action)) in &interactions {
-        if *interaction == Interaction::Pressed {
+        if *interaction != Interaction::Pressed {
+            continue;
+        }
+        if let Some(said) = use_tool(
+            *action,
+            offline,
+            admin,
+            &mut map,
+            &mut player,
+            &mut controls,
+        ) {
+            state.pending_confirm = None;
+            state.feedback = said;
+            if *action == AdminAction::ResetRange {
+                state.open = false;
+            }
+        } else {
             orders.extend(state.trigger(*action));
         }
     }
+    if !state.feedback.is_empty() {
+        texts.p1().0 = state.feedback.clone();
+    }
+    nodes.p1().display = if admin || offline {
+        Display::None
+    } else {
+        Display::Flex
+    };
+    nodes.p2().display = if admin { Display::Flex } else { Display::None };
+    let Some(link) = link.as_deref_mut() else {
+        nodes.p0().display = if state.open {
+            Display::Flex
+        } else {
+            Display::None
+        };
+        return;
+    };
     for order in orders {
         if order.starts_with("/login ") {
             state.waiting = Some(link.printed());
@@ -717,8 +868,6 @@ pub(super) fn update(
         state.choice = None;
     }
 
-    nodes.p1().display = if admin { Display::None } else { Display::Flex };
-    nodes.p2().display = if admin { Display::Flex } else { Display::None };
     nodes.p3().display = if state.modes_open {
         Display::Flex
     } else {
@@ -744,9 +893,6 @@ pub(super) fn update(
         link.game()
             .map_or(String::new(), |g| format!("   |   Freeze: {}s", g.freeze))
     );
-    if !state.feedback.is_empty() {
-        texts.p1().0 = state.feedback.clone();
-    }
     let picked_mode = state.mode_choice.unwrap_or(current_mode_slug);
     let picked_map = state.choice.unwrap_or(current_slug);
     for (kind, mut text) in &mut texts.p2() {
@@ -798,6 +944,55 @@ pub(super) fn update(
         if let Some((id, name)) = state.roster.get(*i) {
             text.0 = format!("{name}  (id {id})");
         }
+    }
+}
+
+/// Shows the range tools this session may use, lit while on (#288).
+pub(super) fn tools_view(
+    link: Option<Res<net::Client>>,
+    state: Res<ServerControls>,
+    controls: Res<Controls>,
+    player: Res<Player>,
+    mut view: Single<&mut Node, With<ToolsView>>,
+    mut title: Single<&mut Text, With<Title>>,
+    mut buttons: Query<(&ControlBtn, &mut Node, &mut BackgroundColor), Without<ToolsView>>,
+) {
+    if !state.open {
+        return;
+    }
+    let offline = link.is_none();
+    let allowed = tools(offline, link.as_deref().is_some_and(net::Client::admin));
+    view.display = if allowed.is_empty() {
+        Display::None
+    } else {
+        Display::Flex
+    };
+    let heading = if offline {
+        "RANGE TOOLS (OFFLINE)"
+    } else {
+        "SERVER CONTROLS (ADMIN)"
+    };
+    if title.0 != heading {
+        title.0 = heading.into();
+    }
+    for (ControlBtn(action), mut node, mut colour) in &mut buttons {
+        let lit = match action {
+            AdminAction::Reveal => controls.reveal,
+            AdminAction::Inspect => controls.debug,
+            AdminAction::Calibration => player.calibration,
+            AdminAction::ResetRange => false,
+            _ => continue,
+        };
+        node.display = if allowed.contains(action) {
+            Display::Flex
+        } else {
+            Display::None
+        };
+        colour.0 = if lit {
+            Color::srgba(0.55, 0.42, 0.12, 0.96)
+        } else {
+            BUTTON_BACKGROUND
+        };
     }
 }
 
@@ -868,6 +1063,62 @@ mod tests {
         assert!(summary.contains("Map: Embassy"));
         assert!(summary.contains("Players: 1"));
         assert!(summary.contains("Bots: 1"));
+    }
+
+    #[test]
+    fn range_tools_belong_to_the_admin_menu_and_reset_only_offline() {
+        use AdminAction::*;
+        assert_eq!(
+            tools(false, false),
+            &[] as &[AdminAction],
+            "players get none"
+        );
+        assert_eq!(tools(false, true), &[Inspect, Calibration]);
+        assert_eq!(
+            tools(true, false),
+            &[Reveal, Inspect, Calibration, ResetRange]
+        );
+        for action in TOOLS {
+            assert!(
+                ServerControls::default().trigger(action).is_none(),
+                "{action:?} is no server command"
+            );
+        }
+
+        let mut map = Range::layout();
+        let (mut p, mut c) = (Player::default(), Controls::default());
+        let mut use_as = |action, offline, admin, p: &mut Player, c: &mut Controls| {
+            use_tool(action, offline, admin, &mut map, p, c)
+        };
+        for action in TOOLS {
+            assert_eq!(use_as(action, false, false, &mut p, &mut c), None);
+        }
+        assert_eq!(use_as(Reveal, false, true, &mut p, &mut c), None);
+        assert_eq!(use_as(ResetRange, false, true, &mut p, &mut c), None);
+        assert!(!c.reveal && !c.debug && !p.calibration);
+
+        p.recoil = 0.4;
+        assert!(use_as(Calibration, false, true, &mut p, &mut c).is_some());
+        assert!(use_as(Inspect, false, true, &mut p, &mut c).is_some());
+        assert!(p.calibration && p.recoil == 0. && c.debug);
+        revoke(false, true, &mut p, &mut c);
+        assert!(p.calibration && c.debug, "an admin keeps them");
+        revoke(false, false, &mut p, &mut c);
+        assert!(!p.calibration && !c.debug, "signing out turns them off");
+
+        assert!(use_as(Reveal, true, false, &mut p, &mut c).is_some());
+        assert!(c.reveal);
+        revoke(false, true, &mut p, &mut c);
+        assert!(!c.reveal, "online even admins see no hidden soldiers");
+        p.ammo = 0;
+        p.feet.x += 40.;
+        assert_eq!(
+            use_as(ResetRange, true, false, &mut p, &mut c).as_deref(),
+            Some("Range reset.")
+        );
+        let spawned = Range::layout().3.spawn(0);
+        assert_eq!((p.ammo, p.feet), (spawned.ammo, spawned.feet));
+        assert!(c.active);
     }
 
     #[test]

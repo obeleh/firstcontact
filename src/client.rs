@@ -960,7 +960,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
                     match_hud::update,
                     freeze::hud,
                     (match_lobby::update, match_lobby::map_combo),
-                    server_controls::update,
+                    (server_controls::update, server_controls::tools_view).chain(),
                     kit_menu::update,
                     theater::update,
                     (
@@ -1366,26 +1366,8 @@ fn input(
         c.movement = Vec2::ZERO;
         return;
     }
-    if prefs.just_pressed(&keys, KeyT) && offline {
-        map.2 = default();
-        *p = map.3.spawn(0);
-        *c = Controls {
-            active: true,
-            ..default()
-        };
-        return;
-    }
-    if prefs.just_pressed(&keys, KeyC) {
-        p.calibration = !p.calibration;
-        p.recoil = 0.;
-        p.kick = 0.;
-    }
-    if offline && prefs.just_pressed(&keys, KeyH) {
-        c.reveal = !c.reveal;
-    }
-    if prefs.just_pressed(&keys, KeyF) {
-        c.debug = !c.debug;
-    }
+    // Reveal, inspect, calibration and range reset live in the admin menu
+    // (F5) only (#288).
     if prefs.just_pressed(&keys, KeyG) {
         c.throw = true;
     }
