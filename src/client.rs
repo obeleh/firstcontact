@@ -958,6 +958,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level, m
                 spectate::setup,
             ),
         )
+        .add_systems(PostStartup, frag::shadow_items)
         .add_systems(
             PreUpdate,
             (

@@ -50,6 +50,32 @@ pub struct Looks {
 #[derive(Component)]
 pub struct Body;
 
+/// Held items are children of the shadow hand, separate from the live
+/// projectiles and placed sensors managed by `update` and `sensors`.
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Held {
+    Grenade,
+    Sensor,
+}
+
+pub(super) fn shadow_items(
+    mut commands: Commands,
+    looks: Res<Looks>,
+    grip: Single<Entity, With<super::kit::LocalGrip>>,
+) {
+    commands.entity(*grip).with_children(|hand| {
+        for (item, mesh) in [(Held::Grenade, &looks.body), (Held::Sensor, &looks.casing)] {
+            hand.spawn((
+                item,
+                Mesh3d(mesh.clone()),
+                MeshMaterial3d(looks.paint.clone()),
+                Transform::from_xyz(-0.02, 0.045, -0.035),
+                Visibility::Hidden,
+            ));
+        }
+    });
+}
+
 /// A motion sensor's casing, at the sensor's centre.
 #[derive(Component)]
 pub struct Sensor(Vec3);
