@@ -458,6 +458,53 @@ struct Deployed {
     age: f32,
 }
 
+/// The server's combat effects, which belong to one match on one map
+/// (#347). [`Combat::reset`] clears them together when the map switches and
+/// whenever a match or round goes live, so no bullet, grenade, cloud, sensor,
+/// assist credit or rewound pose from before reaches the fresh start.
+///
+/// What survives lives elsewhere: team scores and rounds in [`Game`], the
+/// scoreboard rows, bot skills, rejoin grants and each peer's session.
+struct Combat {
+    /// Bullets still in flight, each with the shot that fired it.
+    flights: Vec<(Event, injury::Flight)>,
+    /// Frag and smoke grenades in flight or rolling, with their throwers.
+    frags: Vec<(u64, Frag)>,
+    /// Recent explosions: id, tick and position.
+    blasts: Vec<(u64, u64, Vec3)>,
+    smokes: Vec<Smoke>,
+    sensors: Vec<Deployed>,
+    /// Everyone who damaged each player during their current life.
+    damage: std::collections::HashMap<u64, Vec<u64>>,
+    /// Poses sent to clients, for lag compensation (#162).
+    history: rewind::History,
+}
+
+impl Combat {
+    fn new(history: rewind::History) -> Self {
+        Self {
+            flights: vec![],
+            frags: vec![],
+            blasts: vec![],
+            smokes: vec![],
+            sensors: vec![],
+            damage: default(),
+            history,
+        }
+    }
+
+    /// Forget every effect and pose from before a fresh start.
+    fn reset(&mut self) {
+        self.flights.clear();
+        self.frags.clear();
+        self.blasts.clear();
+        self.smokes.clear();
+        self.sensors.clear();
+        self.damage.clear();
+        self.history.clear();
+    }
+}
+
 impl Deployed {
     /// Whether `id` on `team` sees what this sensor picks up.
     fn serves(&self, id: u64, team: Option<Team>) -> bool {
@@ -2633,14 +2680,18 @@ fn seat_bot(peers: &[Peer], bots: &mut [Computer], at: usize, map: &Range, tick:
 }
 
 /// Clear the board and stand everyone up fresh on their own side.
+/// Put everyone back at a spawn as a match or round goes live, with the
+/// doors shut and no combat left over from before (#347).
 fn start_match(
     peers: &mut [Peer],
     bots: &mut [Computer],
     scores: &mut [Score],
     map: &mut Range,
+    combat: &mut Combat,
     tick: u64,
 ) {
     map.reset_doors();
+    combat.reset();
     for row in scores.iter_mut() {
         row.kills = 0;
         row.deaths = 0;
@@ -2885,8 +2936,6 @@ pub fn serve_with_art(
     // The match headline last printed; `announced` resets for each newcomer.
     let mut logged: Option<game_log::Headline> = None;
     let mut rescore = false;
-    // Everyone who damaged each player during their current life.
-    let mut damage = std::collections::HashMap::<u64, Vec<u64>>::new();
     // Health taken this tick, for the scoreboard's damage and accuracy (#284).
     let mut dealt: Vec<Dealt> = vec![];
     // The board changed only in those stats; sent at most a few times a second.
@@ -2919,13 +2968,8 @@ pub fn serve_with_art(
     let mut tick_times = server_metrics::TickTimes::default();
     let mut tick_started: Option<Instant> = None;
     let (mut tick, mut id, mut shot_id) = (0u64, 0u64, 0u64);
-    let mut flights: Vec<(Event, injury::Flight)> = vec![];
-    let mut history = rewind::History::from_env();
-    let mut frags: Vec<(u64, Frag)> = vec![];
-    let mut blasts: Vec<(u64, u64, Vec3)> = vec![];
     let mut blast_id = 0u64;
-    let mut smokes: Vec<Smoke> = vec![];
-    let mut sensors: Vec<Deployed> = vec![];
+    let mut combat = Combat::new(rewind::History::from_env());
     println!("{level:?} server listening on {}", listener.local_addr()?);
     loop {
         if let Some(started) = tick_started {
@@ -3051,7 +3095,7 @@ pub fn serve_with_art(
                             shot,
                             landed: false,
                             rifle: peer.player.rifle,
-                            rewind: history.lag(tick, peer.shown),
+                            rewind: combat.history.lag(tick, peer.shown),
                         });
                     }
                     true
@@ -3386,7 +3430,7 @@ pub fn serve_with_art(
                                 (shooter_id, shooter_eye),
                                 &mut peers,
                                 &mut bots,
-                                &mut damage,
+                                &mut combat.damage,
                                 &mut dealt,
                             );
                             if !blast.armed {
@@ -3563,7 +3607,6 @@ pub fn serve_with_art(
                                     GameMode::Capture => Some(Game::new_capture()),
                                     GameMode::SearchAndDestroy => Some(Game::new_snd()),
                                 };
-                                damage.clear();
                                 if target == GameMode::Deathmatch {
                                     for p in &mut peers {
                                         p.team = None;
@@ -3621,8 +3664,14 @@ pub fn serve_with_art(
                                                 .and_then(|b| b.team)
                                         });
                                 }
-                                start_match(&mut peers, &mut bots, &mut scores, &mut map, tick);
-                                sensors.clear();
+                                start_match(
+                                    &mut peers,
+                                    &mut bots,
+                                    &mut scores,
+                                    &mut map,
+                                    &mut combat,
+                                    tick,
+                                );
                                 rescore = true;
                                 announced = None;
                                 if target == GameMode::Deathmatch {
@@ -3653,8 +3702,14 @@ pub fn serve_with_art(
                     Some(_) if !admin => Err("Only server admins can control the match.".into()),
                     Some(g) => g.force(&text, tick).map(|(phase, done)| {
                         if phase == Phase::Live {
-                            start_match(&mut peers, &mut bots, &mut scores, &mut map, tick);
-                            sensors.clear();
+                            start_match(
+                                &mut peers,
+                                &mut bots,
+                                &mut scores,
+                                &mut map,
+                                &mut combat,
+                                tick,
+                            );
                             rescore = true;
                         }
                         follow_up = Some(g.announcement());
@@ -3711,6 +3766,7 @@ pub fn serve_with_art(
             bytes = new_bytes;
             map = level.build();
             nav = crate::nav::Nav::default();
+            combat.reset();
             println!(
                 "switched map to {current_slug} ({level:?}) revision {}",
                 short_revision(&revision)
@@ -3777,7 +3833,7 @@ pub fn serve_with_art(
                         )
                         .filter(|(_, p)| p.health.hp > 0),
                 );
-                bot.brain.see_smoke(&smokes);
+                bot.brain.see_smoke(&combat.smokes);
                 // Teammates, and the enemies their bots can see (#179).
                 let friend = |team: Option<Team>| side.is_some() && team == side;
                 let mut mates = Vec::new();
@@ -3917,7 +3973,7 @@ pub fn serve_with_art(
         }
         // Launch and fly after all movement so the order of connected peers
         // cannot shift hitboxes. Bullets meet the poses their shooter saw.
-        history.record(tick, &poses(&peers, &bots));
+        combat.history.record(tick, &poses(&peers, &bots));
         let fired: Vec<u64> = events.iter().map(|e| e.shooter).collect();
         for event in &mut events {
             let others = peers
@@ -3930,13 +3986,14 @@ pub fn serve_with_art(
                         .map(|b| (b.id, &b.player)),
                 );
             let power = event.rifle.specs().damage_scale;
-            let flight = history
+            let flight = combat
+                .history
                 .launch(&map, tick, event.rewind, event.shot, others)
                 .with_power(power);
             event.shot = flight.shot;
-            flights.push((*event, flight));
+            combat.flights.push((*event, flight));
         }
-        flights.retain_mut(|(fired, flight)| {
+        combat.flights.retain_mut(|(fired, flight)| {
             let targets = peers
                 .iter_mut()
                 .filter(|p| p.id != fired.shooter)
@@ -3946,7 +4003,10 @@ pub fn serve_with_art(
                 .filter(|b| b.id != fired.shooter)
                 .map(|b| (b.id, &mut b.player));
             let others = targets.chain(computers);
-            let Some(victim) = history.fly(&mut map, tick, fired.rewind, flight, others) else {
+            let Some(victim) = combat
+                .history
+                .fly(&mut map, tick, fired.rewind, flight, others)
+            else {
                 return true;
             };
             shot_id += 1;
@@ -3961,7 +4021,7 @@ pub fn serve_with_art(
             if let Some(victim) = event.victim
                 && let Some(strike) = event.shot.strike
             {
-                damage.entry(victim).or_default().push(event.shooter);
+                combat.damage.entry(victim).or_default().push(event.shooter);
                 dealt.push(Dealt {
                     by: event.shooter,
                     to: victim,
@@ -3988,7 +4048,7 @@ pub fn serve_with_art(
                     .chain(bots.iter().map(|b| (b.id, &b.player)))
                     .filter(|(id, _)| *id != event.shooter)
                     .map(|(id, p)| {
-                        let met = history.pose(id, tick, event.rewind);
+                        let met = combat.history.pose(id, tick, event.rewind);
                         (id, met.unwrap_or_else(|| Pose::of(id, p)))
                     })
                     .collect();
@@ -4021,7 +4081,7 @@ pub fn serve_with_art(
             events.push(event);
             false
         });
-        frags.extend(
+        combat.frags.extend(
             peers
                 .iter_mut()
                 .filter_map(|p| p.frag.take().map(|frag| (p.id, frag))),
@@ -4037,7 +4097,7 @@ pub fn serve_with_art(
                 (owner, eye),
                 &mut peers,
                 &mut bots,
-                &mut damage,
+                &mut combat.damage,
                 &mut dealt,
             );
             println!(
@@ -4045,12 +4105,12 @@ pub fn serve_with_art(
                 blast.impact, blast.armed
             );
         }
-        blasts.retain(|&(_, at, _)| tick - at < 32);
-        smokes.retain_mut(|cloud| !cloud.step(DT));
+        combat.blasts.retain(|&(_, at, _)| tick - at < 32);
+        combat.smokes.retain_mut(|cloud| !cloud.step(DT));
         for p in &mut peers {
             if let Some(pos) = p.deploy.take() {
                 println!("sensor {} deployed at {pos}", p.id);
-                sensors.push(Deployed {
+                combat.sensors.push(Deployed {
                     owner: p.id,
                     team: p.team,
                     pos,
@@ -4058,19 +4118,19 @@ pub fn serve_with_art(
                 });
             }
         }
-        frags.retain_mut(|(owner, frag)| {
+        combat.frags.retain_mut(|(owner, frag)| {
             if !frag.step(&map, DT) {
                 return true;
             }
             let owner = *owner;
             if frag.smoke {
-                smokes.push(Smoke::new(frag.pos));
+                combat.smokes.push(Smoke::new(frag.pos));
                 println!("smoke {owner} deployed at {}", frag.pos);
                 return false;
             }
             let blast = frag.pos;
             blast_id += 1;
-            blasts.push((blast_id, tick, blast));
+            combat.blasts.push((blast_id, tick, blast));
             let owner_eye = peers
                 .iter()
                 .find(|p| p.id == owner)
@@ -4095,7 +4155,7 @@ pub fn serve_with_art(
                 if !player.health.blast(dmg) {
                     continue;
                 }
-                damage.entry(id).or_default().push(owner);
+                combat.damage.entry(id).or_default().push(owner);
                 dealt.push(Dealt {
                     by: owner,
                     to: id,
@@ -4117,12 +4177,13 @@ pub fn serve_with_art(
             false
         });
         let landed: Vec<Shot> = events.iter().filter(|e| e.landed).map(|e| e.shot).collect();
-        let fresh: Vec<Vec3> = blasts
+        let fresh: Vec<Vec3> = combat
+            .blasts
             .iter()
             .filter(|&&(_, at, _)| at == tick)
             .map(|&(_, _, pos)| pos)
             .collect();
-        sensors.retain_mut(|sensor| {
+        combat.sensors.retain_mut(|sensor| {
             sensor.age += DT;
             let struck = sensor.struck(&landed, &fresh);
             if struck {
@@ -4130,8 +4191,12 @@ pub fn serve_with_art(
             }
             sensor.age < SENSOR_SECONDS && !struck
         });
-        let grenades: Vec<_> = frags.iter().map(|(_, f)| f.pos).collect();
-        let recent: Vec<_> = blasts.iter().map(|&(id, _, pos)| (id, pos)).collect();
+        let grenades: Vec<_> = combat.frags.iter().map(|(_, f)| f.pos).collect();
+        let recent: Vec<_> = combat
+            .blasts
+            .iter()
+            .map(|&(id, _, pos)| (id, pos))
+            .collect();
         for peer in &mut peers {
             if peer.player.health.hp == 0 {
                 peer.down_since.get_or_insert_with(Instant::now);
@@ -4164,7 +4229,7 @@ pub fn serve_with_art(
         let mut tally = [0; 2];
         let ended = deaths(&scores, roster.clone());
         credit_headshots(&mut scores, &ended, &events);
-        credit_assists(&mut scores, &ended, &mut damage);
+        credit_assists(&mut scores, &ended, &mut combat.damage);
         let changed = update_scores(&mut scores, roster, &mut tally);
         restat |= credit_stats(&mut scores, fired.into_iter(), &std::mem::take(&mut dealt));
         let details = peers
@@ -4260,8 +4325,14 @@ pub fn serve_with_art(
                     for p in &mut peers {
                         p.ready = false;
                     }
-                    start_match(&mut peers, &mut bots, &mut scores, &mut map, tick);
-                    sensors.clear();
+                    start_match(
+                        &mut peers,
+                        &mut bots,
+                        &mut scores,
+                        &mut map,
+                        &mut combat,
+                        tick,
+                    );
                     rescore = true;
                 }
             }
@@ -4287,8 +4358,9 @@ pub fn serve_with_art(
         let shown: Vec<_> = peers
             .iter()
             .map(|p| {
-                let contacts = sensor_contacts(&sensors, p.id, p.team, soldiers.iter().copied());
-                let mut near: Vec<Vec3> = sensors.iter().map(|s| s.pos).collect();
+                let contacts =
+                    sensor_contacts(&combat.sensors, p.id, p.team, soldiers.iter().copied());
+                let mut near: Vec<Vec3> = combat.sensors.iter().map(|s| s.pos).collect();
                 near.sort_by(|a, b| {
                     a.distance(p.player.feet)
                         .total_cmp(&b.distance(p.player.feet))
@@ -4313,7 +4385,7 @@ pub fn serve_with_art(
                 events: events.clone(),
                 grenades: grenades.clone(),
                 blasts: recent.clone(),
-                smokes: smokes.clone(),
+                smokes: combat.smokes.clone(),
                 sensors,
                 contacts,
                 doors: doors.clone(),
@@ -5547,6 +5619,30 @@ mod tests {
         assert_eq!((s.frags, s.headshots, s.streak), (3, 1, 0));
         assert_eq!(board.iter().find(|r| r.id == 1).unwrap().kills, 2);
     }
+    #[test]
+    fn damage_before_a_combat_reset_earns_no_assist_after_it() {
+        let board = || -> Vec<Score> {
+            [1, 2, 3]
+                .map(|id| Score {
+                    id,
+                    alive: true,
+                    ..default()
+                })
+                .into()
+        };
+        let assists = |board: &[Score]| board.iter().map(|r| r.assists).collect::<Vec<_>>();
+        let mut combat = Combat::new(rewind::History::disabled());
+        // Player 2 wounds player 3; player 1 finishes them.
+        let (mut kept, mut reset) = (board(), board());
+        combat.damage.insert(3, vec![2]);
+        credit_assists(&mut kept, &[(3, Some(1))], &mut combat.damage);
+        assert_eq!(assists(&kept), [0, 1, 0], "control");
+        combat.damage.insert(3, vec![2]);
+        combat.reset();
+        credit_assists(&mut reset, &[(3, Some(1))], &mut combat.damage);
+        assert_eq!(assists(&reset), [0, 0, 0]);
+    }
+
     #[test]
     fn assists_go_to_other_enemies_who_damaged_the_victim() {
         let (red, blue) = (Some(Team::Gold), Some(Team::Blue));
@@ -8953,6 +9049,133 @@ mod tests {
             "expected live switch back to Deathmatch with cleared teams, got game={:?} scores={:?}",
             client.game(),
             client.scores()
+        );
+    }
+
+    /// Throws a smoke grenade, waits for its cloud, then throws a frag and
+    /// returns as soon as the frag is in the air (#347).
+    #[cfg(feature = "client")]
+    fn smoke_then_frag_in_flight(client: &mut Client, map: &mut Range, player: &mut Player) {
+        // The tick the frag came out, once the cloud hangs.
+        let mut frag_out = None;
+        for tick in 0..400 {
+            if frag_out.is_none() && !client.smokes.is_empty() {
+                frag_out = Some(tick);
+            }
+            // Raising a grenade takes a moment before it can be thrown.
+            let cmd = Input {
+                switch: if tick == 16 {
+                    Some(WeaponSlot::Smoke)
+                } else if frag_out == Some(tick) {
+                    Some(WeaponSlot::Frag)
+                } else {
+                    None
+                },
+                fire: tick == 64 || frag_out.is_some_and(|out| tick == out + 48),
+                yaw: player.yaw,
+                pitch: -0.3,
+                ..default()
+            };
+            client.update(cmd, player, map).unwrap();
+            if frag_out.is_some() && !client.grenades.is_empty() {
+                return;
+            }
+            std::thread::sleep(Duration::from_secs_f32(DT));
+        }
+        panic!(
+            "no frag in the air over a smoke cloud: smokes {:?} grenades {:?} out {frag_out:?}",
+            client.smokes, client.grenades
+        );
+    }
+
+    #[cfg(feature = "client")]
+    #[test]
+    fn a_mode_change_clears_smoke_and_grenades_but_keeps_players_and_bots() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            let _ = serve(listener, Level::Range, &[2], GameMode::Deathmatch);
+        });
+        let mut client = Client::with_latency(&addr, 0).unwrap();
+        let (mut map, mut player) = client.world();
+        smoke_then_frag_in_flight(&mut client, &mut map, &mut player);
+        let name = |c: &Client| {
+            let mut rows: Vec<_> = c.scores().iter().map(|r| (r.id, r.name.clone())).collect();
+            rows.sort();
+            rows
+        };
+        let before = name(&client);
+        assert_eq!(before.len(), 2, "the player and a bot: {before:?}");
+
+        client.say("/mode team".into());
+        let (mut teamed, mut left) = (0, vec![]);
+        for _ in 0..320 {
+            let idle = Input {
+                yaw: player.yaw,
+                ..default()
+            };
+            client.update(idle, &mut player, &mut map).unwrap();
+            if client.game().is_some_and(|g| g.mode == GameMode::Team) {
+                teamed += 1;
+                let effects = (
+                    client.smokes.len(),
+                    client.grenades.len(),
+                    client.blasts.len(),
+                );
+                if effects != (0, 0, 0) {
+                    left.push(effects);
+                }
+            }
+            std::thread::sleep(Duration::from_secs_f32(DT));
+        }
+        assert!(teamed > 200, "the switch took too long: {teamed}");
+        assert!(
+            left.is_empty(),
+            "smoke, grenades, blasts after the switch: {left:?}"
+        );
+        assert_eq!(name(&client), before, "the same player and bot stay on");
+    }
+
+    #[cfg(feature = "client")]
+    #[test]
+    fn a_map_switch_leaves_the_old_maps_smoke_and_grenades_behind() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            let _ = serve(listener, Level::Embassy, &[], GameMode::Deathmatch);
+        });
+        let mut client = Client::with_latency(&addr, 0).unwrap();
+        let (mut map, mut player) = client.world();
+        smoke_then_frag_in_flight(&mut client, &mut map, &mut player);
+
+        client.say("/map range".into());
+        let (mut arrived, mut left) = (0, vec![]);
+        for _ in 0..600 {
+            if client.error.is_some() {
+                client.reconnect(false);
+            } else if let Err(e) = client.update(Input::default(), &mut player, &mut map) {
+                client.error = Some(e.to_string());
+                client.reconnect(false);
+            } else if client.level == Level::Range && !client.retrying() {
+                arrived += 1;
+                let effects = (
+                    client.smokes.len(),
+                    client.grenades.len(),
+                    client.blasts.len(),
+                );
+                if effects != (0, 0, 0) {
+                    left.push(effects);
+                }
+                if arrived == 256 {
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_secs_f32(DT));
+        }
+        assert_eq!(arrived, 256, "never settled on Range: {:?}", client.error);
+        assert!(
+            left.is_empty(),
+            "smoke, grenades, blasts on the new map: {left:?}"
         );
     }
 
