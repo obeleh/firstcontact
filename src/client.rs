@@ -10,6 +10,8 @@ mod feedback;
 mod foliage;
 #[path = "frag.rs"]
 mod frag;
+#[path = "freeze.rs"]
+mod freeze;
 #[path = "ammo_hud.rs"]
 mod ammo_hud;
 #[path = "hud_style.rs"]
@@ -831,6 +833,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
                 level_editor::setup,
                 kit::setup_bands,
                 iff::setup,
+                freeze::setup,
             ),
         )
         .add_systems(
@@ -840,7 +843,10 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
                 .after(bevy::input::InputSystems)
                 .after(bevy::ui::UiSystems::Focus),
         )
-        .add_systems(FixedUpdate, (simulate, dev_shot::pin).chain())
+        .add_systems(
+            FixedUpdate,
+            (simulate, dev_shot::pin, freeze::sounds).chain(),
+        )
         .add_systems(Update, dev_shot::update)
         .add_systems(
             Update,
@@ -871,6 +877,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
                 (
                     scoreboard::update,
                     match_hud::update,
+                    freeze::hud,
                     (match_lobby::update, match_lobby::map_combo),
                     server_controls::update,
                     kit_menu::update,
