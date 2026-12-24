@@ -35,6 +35,7 @@ fn reserved(k: KeyCode) -> bool {
             | KeyCode::F2
             | KeyCode::F3
             | KeyCode::F8
+            | KeyCode::F11
             | KeyCode::Escape
             | KeyCode::Enter
             | KeyCode::NumpadEnter
@@ -595,6 +596,13 @@ struct SavedConfig {
     /// Record every online match to `replays/` (#255).
     #[serde(default)]
     record_matches: bool,
+    /// Borderless fullscreen rather than a decorated window (#286).
+    #[serde(default = "default_fullscreen")]
+    fullscreen: bool,
+}
+
+fn default_fullscreen() -> bool {
+    true
 }
 
 fn read_graphics<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Detail, D::Error> {
@@ -690,6 +698,7 @@ fn to_text(cfg: &SavedConfig) -> String {
         out += &format!("map_cache = {}\n", dir.display());
     }
     out += &format!("record_matches = {}\n", cfg.record_matches);
+    out += &format!("fullscreen = {}\n", cfg.fullscreen);
     out += "\n[keys]\n# action = key[, alternate key]\n";
     out += &format!("aim_down_sights = {}", cfg.aim.primary.name());
     if let Some(alt) = cfg.aim.alt {
@@ -730,6 +739,7 @@ fn from_text(text: &str) -> SavedConfig {
         graphics: Detail::default(),
         map_cache: None,
         record_matches: false,
+        fullscreen: true,
     };
     let mut keys = false;
     for line in text.lines().map(str::trim) {
@@ -751,6 +761,7 @@ fn from_text(text: &str) -> SavedConfig {
                 "record_matches" => {
                     cfg.record_matches = value.parse().unwrap_or(cfg.record_matches)
                 }
+                "fullscreen" => cfg.fullscreen = value.parse().unwrap_or(cfg.fullscreen),
                 "aim_down_sights_mode" if value.eq_ignore_ascii_case("toggle") => {
                     cfg.aim.mode = AimMode::Toggle
                 }
@@ -812,6 +823,7 @@ fn load_saved() -> SavedConfig {
             graphics: Detail::default(),
             map_cache: None,
             record_matches: false,
+            fullscreen: true,
         };
     };
     match std::fs::read(&path) {
@@ -825,6 +837,7 @@ fn load_saved() -> SavedConfig {
                 graphics: Detail::default(),
                 map_cache: None,
                 record_matches: false,
+                fullscreen: true,
             })
         }
         Err(_) => SavedConfig {
@@ -836,11 +849,16 @@ fn load_saved() -> SavedConfig {
             graphics: Detail::default(),
             map_cache: None,
             record_matches: false,
+            fullscreen: true,
         },
     }
 }
 
 fn save_config(cfg: &SavedConfig) -> std::io::Result<()> {
+    // Tests must not overwrite the developer's own settings file.
+    if cfg!(test) {
+        return Ok(());
+    }
     if let Some(path) = text_path()
         && std::fs::write(&path, to_text(cfg)).is_ok()
     {
@@ -900,6 +918,7 @@ fn saved_from(
         graphics,
         map_cache: None,
         record_matches: false,
+        fullscreen: true,
     }
 }
 
@@ -928,6 +947,8 @@ pub(super) struct Settings {
     map_cache: Option<PathBuf>,
     /// Set only in settings.cfg; see [`Settings::record_matches`].
     record_matches: bool,
+    /// Saved when F11 or Alt+Enter toggles it; see [`Settings::set_fullscreen`].
+    fullscreen: bool,
     // UI state.
     tab: Tab,
     category: Category,
@@ -959,6 +980,7 @@ impl Default for Settings {
             draft_graphics: saved.graphics,
             map_cache: saved.map_cache,
             record_matches: saved.record_matches,
+            fullscreen: saved.fullscreen,
             tab: Tab::Controls,
             category: Category::Movement,
             selected: Target::Key(0),
@@ -1064,6 +1086,19 @@ impl Settings {
         self.record_matches
     }
 
+    /// Whether the game runs borderless fullscreen (#286).
+    pub(super) fn fullscreen(&self) -> bool {
+        self.fullscreen
+    }
+
+    /// Remember the window mode for the next start.
+    pub(super) fn set_fullscreen(&mut self, on: bool) {
+        if self.fullscreen != on {
+            self.fullscreen = on;
+            self.save_active();
+        }
+    }
+
     pub(super) fn storage_open(&self) -> bool {
         self.open && self.tab == Tab::Storage
     }
@@ -1094,6 +1129,7 @@ impl Settings {
         );
         saved.map_cache = self.map_cache.clone();
         saved.record_matches = self.record_matches;
+        saved.fullscreen = self.fullscreen;
         match save_config(&saved) {
             Ok(()) => self.set_status("Saved."),
             Err(err) => self.set_status(format!("Save failed: {err}")),
@@ -2761,7 +2797,7 @@ fn static_dispatch(s: &mut Settings, action: Action) {
 
 #[cfg(test)]
 impl Settings {
-    fn fresh() -> Self {
+    pub(super) fn fresh() -> Self {
         let saved = SavedConfig {
             sensitivity: 1.0,
             invert: false,
@@ -2771,6 +2807,7 @@ impl Settings {
             graphics: Detail::default(),
             map_cache: None,
             record_matches: false,
+            fullscreen: true,
         };
         let bindings = bindings_from_saved(&saved);
         Self {
@@ -2789,6 +2826,7 @@ impl Settings {
             draft_graphics: saved.graphics,
             map_cache: None,
             record_matches: false,
+            fullscreen: true,
             tab: Tab::Controls,
             category: Category::Movement,
             selected: Target::Key(0),
@@ -3203,6 +3241,19 @@ mod tests {
         assert!(text.contains("\nrecord_matches = true\n"), "{text}");
         assert!(from_text(&text).record_matches);
         assert!(!from_text("record_matches = yes please\n").record_matches);
+    }
+
+    #[test]
+    fn the_game_starts_borderless_until_the_file_says_windowed() {
+        assert!(from_text("volume = 0.3\n").fullscreen);
+        let old: SavedConfig = serde_json::from_str(r#"{"volume":0.4}"#).unwrap();
+        assert!(old.fullscreen);
+        let windowed = from_text("fullscreen = false\n");
+        assert!(!windowed.fullscreen);
+        let text = to_text(&windowed);
+        assert!(text.contains("\nfullscreen = false\n"), "{text}");
+        assert!(!from_text(&text).fullscreen);
+        assert!(from_text("fullscreen = maybe\n").fullscreen);
     }
 
     #[test]
