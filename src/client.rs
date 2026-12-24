@@ -649,7 +649,7 @@ fn surface_cue(h: &Hit) -> (&'static str, f32) {
         }
         "stone" | "brick" | "wall" | "lintel" | "roof" | "facade" | "stucco" | "concrete"
         | "cobble" | "parapet" | "column" | "balcony" | "arch" | "floor" | "ceiling"
-        | "partition" | "stair" => ("stone.ogg", 0.68),
+        | "partition" | "stair" | "platform" => ("stone.ogg", 0.68),
         // A pane that holds rings out; one that breaks is heard shattering.
         "glass" | sim::glass::NAME => ("glass.ogg", 0.3),
         "siding" if h.point.x > 0. => ("stone.ogg", 0.68),
@@ -658,7 +658,7 @@ fn surface_cue(h: &Hit) -> (&'static str, f32) {
         "asphalt" => ("grit.ogg", 0.60),
         "ground" if on_gravel(h.point) => ("grit.ogg", 0.60),
         "grass" | "lawn" => ("dirt.ogg", 0.44),
-        "dirt" => ("dirt.ogg", 0.56),
+        // Unlisted names, such as `ground` and `bank`, are earth.
         _ => ("dirt.ogg", 0.56),
     }
 }
@@ -3030,6 +3030,46 @@ mod tests {
             impact_sound(&shot, shot.eye, 1., 0).unwrap().path,
             "body.ogg"
         );
+    }
+
+    #[test]
+    fn every_surface_name_has_the_impact_sound_of_its_material() {
+        // Every solid name, every converted collision-mesh material and the
+        // door leaves, with the sound its look and its penetration class call
+        // for (#221). A new name must be added here.
+        let expected = |name: &str| {
+            Some(match name {
+                "metal" | "board" | "moving plate" | "rail" | "rail support" | "shutter" => {
+                    "metal.ogg"
+                }
+                "stone" | "brick" | "wall" | "lintel" | "roof" | "facade" | "stucco"
+                | "concrete" | "cobble" | "parapet" | "column" | "balcony" | "arch" | "floor"
+                | "ceiling" | "partition" | "stair" | "platform" => "stone.ogg",
+                "glass" => "glass.ogg",
+                // The Range backstop is drawn as planks.
+                "wood" | "trunk" | "post" | "timber" | "beam" | "backstop" | "siding" | "gable"
+                | "ridge" | "threshold" | "step" | "crawlspace" | "counter" | "door" => "wood.ogg",
+                "asphalt" => "grit.ogg",
+                "ground" | "bank" | "grass" | "lawn" | "dirt" => "dirt.ogg",
+                _ => return None,
+            })
+        };
+        let converted = ["dirt", "glass", "grass", "metal", "stone", "wood"];
+        for &name in sim::maps::SOLID_NAMES
+            .iter()
+            .chain(&converted)
+            .chain(&["door"])
+        {
+            let hit = Hit {
+                surface: 0,
+                name,
+                // West of the Range's gravel and its stone-faced siding.
+                point: vec3(-12., 0., -10.),
+                normal: Vec3::Y,
+            };
+            let want = expected(name).unwrap_or_else(|| panic!("no impact sound for '{name}'"));
+            assert_eq!(surface_cue(&hit).0, want, "'{name}'");
+        }
     }
 
     #[test]
