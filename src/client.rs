@@ -418,6 +418,8 @@ fn preload_audio(mut commands: Commands, assets: Res<AssetServer>) {
         "reload-bolt.ogg",
         "shot.ogg",
         "shot-embassy.ogg",
+        "shot-m24.ogg",
+        "shot-m82.ogg",
         "metal.ogg",
         "dirt.ogg",
         "wood.ogg",
@@ -472,6 +474,48 @@ struct Sound {
     volume: f32,
     speed: f32,
 }
+/// The report `rifle` makes on `level`. The snipers have their own, so
+/// switching kits is heard by the shooter and everyone nearby (#240).
+fn rifle_report(rifle: RifleVariant, level: Level) -> &'static str {
+    match rifle {
+        RifleVariant::SniperBolt => "shot-m24.ogg",
+        RifleVariant::SniperHeavy => "shot-m82.ogg",
+        _ if level == Level::Embassy => "shot-embassy.ogg",
+        _ => "shot.ogg",
+    }
+}
+
+/// Farthest a bolt being worked is heard, in metres.
+const BOLT_HEARD: f32 = 40.;
+
+/// The bolt worked after a shot from a bolt-action rifle: lifted and drawn
+/// back, then pushed home and locked, well inside the rifle's cooldown. A
+/// semi-automatic rifle cycles itself and adds nothing. `source` places the
+/// cues on a distant shooter, who is heard only within [`BOLT_HEARD`] (#240).
+fn bolt_cycle(
+    rifle: RifleVariant,
+    now: f32,
+    distance: f32,
+    source: Option<Vec3>,
+) -> impl Iterator<Item = Sound> {
+    let specs = rifle.specs();
+    let strokes: &[(f32, f32)] = if specs.bolt_action && distance < BOLT_HEARD {
+        &[(0.30, 1.12), (0.58, 0.86)]
+    } else {
+        &[]
+    };
+    strokes.iter().map(move |&(share, speed)| Sound {
+        source,
+        speed,
+        ..Sound::distant(
+            "reload-bolt.ogg",
+            now + share * specs.cooldown,
+            distance,
+            0.42,
+        )
+    })
+}
+
 impl Sound {
     fn distant(path: &'static str, now: f32, distance: f32, volume: f32) -> Self {
         Self {
@@ -1618,6 +1662,8 @@ fn simulate(
         interact: std::mem::take(&mut c.interact),
     };
     let mut shots = vec![];
+    // Other soldiers' reports: where each was fired and by which rifle (#240).
+    let mut remote_reports = vec![];
     c.elapsed += net::DT;
     let mut reports = 0;
     if let Some(link) = link.as_deref_mut() {
@@ -1656,8 +1702,8 @@ fn simulate(
                             }
                         } else {
                             flashes.trigger_remote(e.shooter);
+                            remote_reports.push((e.shot.eye, e.rifle));
                         }
-                        shots.push((e.shot, 0., e.shooter == link.id, false, false, None));
                         continue;
                     }
                     if e.victim == Some(link.id) && (was_alive || p.health.hp == 0) {
@@ -1693,13 +1739,12 @@ fn simulate(
                         Range::plate_x(e.tick as f32 * net::DT),
                         e.shooter == link.id,
                         e.victim == Some(link.id),
-                        true,
                         None,
                     ));
                 }
                 let now = c.elapsed;
                 for (key, shot) in c.predictions.arrivals(now) {
-                    shots.push((shot, 0., true, false, true, Some(key)));
+                    shots.push((shot, 0., true, false, Some(key)));
                 }
                 for key in c.predictions.expire(now) {
                     c.retract(key);
@@ -1752,7 +1797,7 @@ fn simulate(
                 wound_queue.record_confirmed_strike(None, &shot, c.elapsed);
             }
             p.last = Some(shot);
-            shots.push((shot, position.x, true, false, true, None));
+            shots.push((shot, position.x, true, false, None));
             false
         });
         c.flights = flights;
@@ -1915,12 +1960,19 @@ fn simulate(
     } else {
         c.reload_stage = 0;
     }
-    let rifle_sound = rifle_sound(&map);
     for _ in 0..reports {
         flashes.trigger_local();
-        let mut shot = Sound::distant(rifle_sound, now, 0., 1.);
+        let mut shot = Sound::distant(rifle_report(p.rifle, map.3), now, 0., 1.);
         shot.speed = [1., 0.988, 1.014, 0.995, 1.008][p.ammo as usize % 5];
         c.sounds.push(shot);
+        c.sounds.extend(bolt_cycle(p.rifle, now, 0., None));
+    }
+    for (eye, rifle) in remote_reports {
+        let distance = p.eye().distance(eye);
+        let mut report = Sound::distant(rifle_report(rifle, map.3), now, distance, 0.8);
+        report.source = Some(eye);
+        c.sounds.push(report);
+        c.sounds.extend(bolt_cycle(rifle, now, distance, Some(eye)));
     }
     let (stride, volume) = if p.height < 1.6 {
         (0.95, 0.24)
@@ -1973,15 +2025,7 @@ fn simulate(
             });
         }
     }
-    for (shot, plate_x, local, incoming, landed, provisional) in shots {
-        if !landed {
-            if !local {
-                let mut report = Sound::distant(rifle_sound, now, p.eye().distance(shot.eye), 0.8);
-                report.source = Some(shot.eye);
-                c.sounds.push(report);
-            }
-            continue;
-        }
+    for (shot, plate_x, local, incoming, provisional) in shots {
         if local && provisional.is_none() {
             c.confirmed_shot = Some(shot);
         }
@@ -2091,13 +2135,6 @@ fn play_sounds(
         }
         false
     });
-}
-fn rifle_sound(map: &Range) -> &'static str {
-    if map.3 == Level::Embassy {
-        "shot-embassy.ogg"
-    } else {
-        "shot.ogg"
-    }
 }
 struct DeathView {
     fall: kit::collapse::Collapse,
@@ -2753,6 +2790,52 @@ mod tests {
         assert!(matches!(settings[0].mode, bevy::audio::PlaybackMode::Loop));
         let clip = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/breath.ogg");
         assert!(clip.exists(), "{}", clip.display());
+    }
+
+    #[test]
+    fn each_sniper_rifle_has_its_own_report_and_only_the_m24_works_a_bolt() {
+        use RifleVariant::*;
+        for level in [Level::Range, Level::Embassy] {
+            let service = rifle_report(Service, level);
+            let m24 = rifle_report(SniperBolt, level);
+            let m82 = rifle_report(SniperHeavy, level);
+            assert!(service != m24 && service != m82 && m24 != m82);
+            assert_eq!(rifle_report(Carbine, level), service);
+        }
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<AudioSource>()
+            .add_systems(Startup, preload_audio);
+        app.update();
+        let audio = app.world().resource::<RangeAudio>();
+        for rifle in [Service, SniperBolt, SniperHeavy] {
+            let path = rifle_report(rifle, Level::Range);
+            assert!(audio.0.contains_key(path), "{path} is preloaded");
+            let clip = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../assets")
+                .join(path);
+            assert!(clip.exists(), "{}", clip.display());
+        }
+
+        // The M24's bolt goes back and home before it can fire again.
+        let cooldown = SniperBolt.specs().cooldown;
+        let strokes: Vec<_> = bolt_cycle(SniperBolt, 10., 0., None).collect();
+        assert_eq!(strokes.len(), 2);
+        assert!(strokes[0].at > 10. && strokes[0].at < strokes[1].at);
+        assert!(strokes[1].at < 10. + cooldown);
+        assert!(strokes.iter().all(|s| s.path == "reload-bolt.ogg"));
+        // A distant shooter's bolt is placed on them and arrives later.
+        let eye = Vec3::new(20., 1.6, 0.);
+        let far: Vec<_> = bolt_cycle(SniperBolt, 10., 20., Some(eye)).collect();
+        assert!(far.iter().all(|s| s.source == Some(eye)));
+        assert!(far[0].at > strokes[0].at && far[0].volume < strokes[0].volume);
+        assert_eq!(
+            bolt_cycle(SniperBolt, 10., BOLT_HEARD + 1., Some(eye)).count(),
+            0
+        );
+        // The M82A1 and service rifle cycle themselves.
+        assert_eq!(bolt_cycle(SniperHeavy, 10., 0., None).count(), 0);
+        assert_eq!(bolt_cycle(Service, 10., 0., None).count(), 0);
     }
 
     #[test]

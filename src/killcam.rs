@@ -2,7 +2,7 @@
 //! last five seconds from the killer's eyes, with their name, weapon and the
 //! hits that brought you down. A fall, a team switch or your own grenade has
 //! no killer to watch, so those deaths keep the plain death view.
-use super::{Controls, Sound, hud_style, muzzle_flash, rifle_sound, scene};
+use super::{Controls, Sound, hud_style, muzzle_flash, rifle_report, scene};
 use crate::net::{self, Cause, DT, Kill, Pose};
 use crate::playback::Recording;
 use crate::sim::{Player, Range};
@@ -174,11 +174,11 @@ pub fn update(
         if e.shooter == replay.killer {
             flashes.trigger_local();
             c.sounds
-                .push(Sound::distant(rifle_sound(&map), now, 0., 1.));
+                .push(Sound::distant(rifle_report(e.rifle, map.3), now, 0., 1.));
         } else {
             flashes.trigger_remote(e.shooter);
             let mut report = Sound::distant(
-                rifle_sound(&map),
+                rifle_report(e.rifle, map.3),
                 now,
                 listener.eye().distance(e.shot.eye),
                 0.8,
@@ -381,6 +381,7 @@ mod tests {
             },
             landed: true,
             rewind: 0.,
+            rifle: crate::sim::RifleVariant::Service,
         }
     }
 
