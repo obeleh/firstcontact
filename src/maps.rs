@@ -2138,6 +2138,48 @@ mod tests {
         }
     }
 
+    /// Embassy's two tan stone sidewalk blocks are park benches facing the
+    /// street (#464): a wooden seat you can stand on, a backrest on the wall
+    /// side, and open space under the seat where the stone used to give
+    /// full cover.
+    #[test]
+    fn embassy_sidewalk_blocks_are_park_benches_facing_the_street() {
+        let map = fixture(Level::Embassy);
+        assert!(
+            !map.solids
+                .iter()
+                .any(|s| s.name == "stone" && s.size == [2.6, 0.7, 0.5]),
+            "a stone block is left"
+        );
+        let world = map.to_range(Level::Embassy).expect("embassy validates");
+        for x in [-9., 9.] {
+            // The seat, about 0.45 m up.
+            let seat = world
+                .ray(Vec3::new(x, 2., -8.2), Vec3::NEG_Y, 3.)
+                .expect("a seat");
+            assert_eq!(seat.name, "wood", "bench at x={x}");
+            assert!(
+                (0.4..0.5).contains(&seat.point.y),
+                "seat at {}",
+                seat.point.y
+            );
+            // Looking at the bench from the street over the seat, the first
+            // thing met is the backrest, behind the seat.
+            let back = world
+                .ray(Vec3::new(x, 0.72, -5.), Vec3::NEG_Z, 5.)
+                .expect("a backrest");
+            assert_eq!(back.name, "wood", "bench at x={x}");
+            assert!(back.point.z < -8.45, "backrest at z={}", back.point.z);
+            // Under the seat a shot passes between the legs to the wall.
+            let low = world.ray(Vec3::new(x, 0.2, -5.), Vec3::NEG_Z, 10.);
+            assert!(
+                low.is_none_or(|h| h.point.z < -9.),
+                "low shot stops at {:?}",
+                low.map(|h| (h.name, h.point))
+            );
+        }
+    }
+
     /// The bare metal boxes in Embassy's west alley are planters now (#350):
     /// stone boxes of the same size and cover, with soil and shrubs on top.
     /// Every metal box of that size left on the map is dressed as a unit
