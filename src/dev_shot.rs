@@ -165,10 +165,12 @@ pub(super) fn update(
             exit.write(AppExit::Success);
         }
     } else if shots.frame >= shots.settle {
-        let path = shots.dir.join(format!("shot-{}.png", shots.shot));
-        commands
-            .spawn(Screenshot::primary_window())
-            .observe(save_to_disk(path));
+        if std::env::var_os("FC_SHOT_TIMING_ONLY").is_none() {
+            let path = shots.dir.join(format!("shot-{}.png", shots.shot));
+            commands
+                .spawn(Screenshot::primary_window())
+                .observe(save_to_disk(path));
+        }
         shots.shot += 1;
         shots.frame = 0;
     }

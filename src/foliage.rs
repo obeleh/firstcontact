@@ -204,6 +204,7 @@ pub struct ProcessedFoliage {
 
 pub fn enhance_foliage(
     mut processed: ResMut<ProcessedFoliage>,
+    mut stream: ResMut<texture_stream::Stream>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
     sky: Res<scene::SkyTexture>,
@@ -294,12 +295,6 @@ pub fn enhance_foliage(
         if data.len() != (w as usize) * (h as usize) * 4 {
             continue;
         }
-        let (mips, mip_count) = match cutoff {
-            Some(c) => generate_coverage_preserving_mips(data, w, h, c),
-            None => generate_opaque_mips(data, w, h),
-        };
-        img.data = Some(mips);
-        img.texture_descriptor.mip_level_count = mip_count;
         let existing = match &img.sampler {
             ImageSampler::Descriptor(d) => d.clone(),
             ImageSampler::Default => ImageSamplerDescriptor::linear(),
@@ -311,6 +306,16 @@ pub fn enhance_foliage(
             anisotropy_clamp: existing.anisotropy_clamp.max(scene::TEXTURE_ANISOTROPY),
             ..existing
         });
+        if cutoff.is_none() && stream.start(&tex, img) {
+            continue;
+        }
+        let data = img.data.as_ref().unwrap();
+        let (mips, mip_count) = match cutoff {
+            Some(c) => generate_coverage_preserving_mips(data, w, h, c),
+            None => generate_opaque_mips(data, w, h),
+        };
+        img.data = Some(mips);
+        img.texture_descriptor.mip_level_count = mip_count;
     }
 }
 
