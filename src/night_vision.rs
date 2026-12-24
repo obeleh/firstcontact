@@ -8,12 +8,12 @@
 use super::*;
 
 pub const NORMAL_EV100: f32 = 13.25;
-pub const NORMAL_INDOOR_EV100: f32 = 12.40;
+pub const NORMAL_INDOOR_EV100: f32 = 12.55;
 pub const NORMAL_AMBIENT_BRIGHTNESS: f32 = 5300.;
 pub const NORMAL_AMBIENT_COLOR: u32 = 0xc7dafa;
 
-const NVG_INDOOR_EV100: f32 = 11.15;
-const NVG_OUTDOOR_EV100: f32 = 12.65;
+const NVG_INDOOR_EV100: f32 = 11.40;
+const NVG_OUTDOOR_EV100: f32 = 12.95;
 const NVG_AMBIENT_BRIGHTNESS: f32 = 10200.;
 const NVG_AMBIENT_COLOR: u32 = 0x8ef2a4;
 const NVG_WORLD_TINT: Color = Color::srgb(0.42, 1.0, 0.56);
@@ -140,15 +140,16 @@ impl NightVision {
             self.glare = 0.;
             return;
         }
-        // Bright sudden transitions (dark interior -> bright sunlight) briefly bloom
-        // until the tube auto-gates over ~0.65 s.
+        // Cut gain faster than we build it. Keep the flash response immediate,
+        // but reserve strong daylight bloom for a sudden, large change in light.
         let excess = (scene_light - self.adapted_light).max(0.);
-        let adapt_rate = 1. - (-dt / 0.65).exp();
+        let seconds = if excess > 0. { 0.32 } else { 0.65 };
+        let adapt_rate = 1. - (-dt / seconds).exp();
         self.adapted_light += (scene_light - self.adapted_light) * adapt_rate;
 
         let decay = (-dt / 0.28).exp();
         self.glare = (self.glare * decay)
-            .max(excess * 0.72)
+            .max(excess * excess * 0.72)
             .max(flash_intensity * 0.65)
             .clamp(0., 0.85);
     }
@@ -165,12 +166,14 @@ impl NightVision {
             return NORMAL_EV100 - (NORMAL_EV100 - NORMAL_INDOOR_EV100) * indoor;
         }
         let t = self.adapted_light.clamp(0., 1.);
-        NVG_INDOOR_EV100 + (NVG_OUTDOOR_EV100 - NVG_INDOOR_EV100) * t - self.glare * 0.9
+        NVG_INDOOR_EV100 + (NVG_OUTDOOR_EV100 - NVG_INDOOR_EV100) * t - self.glare * 0.32
     }
 
     pub fn normal_ambient(&self, base_brightness: f32) -> (f32, Color) {
         let indoor = self.indoor_factor();
-        let brightness = base_brightness * (1.0 + 0.38 * indoor);
+        // Exposure also lifts the room. Keep the indirect fill low enough
+        // to retain contrast between a soldier and a wall behind them.
+        let brightness = base_brightness * (1.0 + 0.28 * indoor);
         let out_c = scene::color(NORMAL_AMBIENT_COLOR).to_srgba();
         let in_c = scene::color(0xdce2e8).to_srgba();
         let color = Color::srgb(
@@ -185,27 +188,27 @@ impl NightVision {
         if !self.enabled {
             return 0.;
         }
-        (0.05 + self.glare * 0.62).clamp(0., 0.62)
+        (0.025 + self.glare * 0.62).clamp(0., 0.62)
     }
 }
 
 /// Estimate ambient sky exposure at `eye`: returns ~0.18 under a solid ceiling
 /// (dark interior) and 1.0 under open sky (bright outdoors).
 pub fn scene_brightness(map: &Range, eye: Vec3) -> f32 {
-    let probes = [
-        Vec3::Y,
-        vec3(0.35, 1.0, 0.0).normalize(),
-        vec3(-0.35, 1.0, 0.0).normalize(),
-        vec3(0.0, 1.0, 0.35).normalize(),
-        vec3(0.0, 1.0, -0.35).normalize(),
-    ];
-    let mut open = 0usize;
-    for dir in probes {
-        if map.ray(eye, dir, 18.).is_none() {
-            open += 1;
+    // Sample the sky above and the daylight entering from the sides. Stagger
+    // the two rings so the probes cross a straight roof edge one at a time.
+    // Keep them in world space so turning in place never changes the meter.
+    let mut open = 0;
+    for mut dir in [vec3(0.16, 1., 0.43), vec3(1.14, 1., 0.72)] {
+        dir = dir.normalize();
+        for _ in 0..4 {
+            if map.ray(eye, dir, 18.).is_none() {
+                open += 1;
+            }
+            dir = vec3(-dir.z, dir.y, dir.x);
         }
     }
-    0.18 + 0.82 * (open as f32 / probes.len() as f32)
+    0.18 + 0.82 * (open as f32 / 8.)
 }
 
 pub fn spawn(commands: &mut Commands) {
@@ -399,6 +402,37 @@ mod tests {
             outdoor > hall + 0.5,
             "expected outdoor ({outdoor}) > hall ({hall})"
         );
+    }
+
+    #[test]
+    fn crossing_the_embassy_portico_keeps_the_gate_visible_through_the_goggles() {
+        let map = Level::Embassy.build();
+        // Sprint through the west gap between the columns and back. The
+        // old meter lost three of its five hits on the same frame.
+        for hz in [30_i32, 64] {
+            let mut nvg = NightVision {
+                enabled: true,
+                ..default()
+            };
+            let dt = 1. / hz as f32;
+            let mut lowest_ev = nvg.exposure_ev100();
+            for frame in 0..6 * hz {
+                let z = -24. + (frame - 3 * hz).abs() as f32 * dt * 6.;
+                let light = scene_brightness(&map, vec3(-3.18, 1.55, z));
+                let ev = nvg.exposure_ev100();
+                let opacity = nvg.overlay_alpha();
+                nvg.step(dt, light, 0.);
+                assert!(
+                    (nvg.exposure_ev100() - ev).abs() < 0.05
+                        && (nvg.overlay_alpha() - opacity).abs() < 0.035,
+                    "abrupt change at z={z} and {hz} Hz, {ev} EV to {}, opacity {opacity} to {}",
+                    nvg.exposure_ev100(),
+                    nvg.overlay_alpha(),
+                );
+                lowest_ev = lowest_ev.min(nvg.exposure_ev100());
+            }
+            assert!(nvg.exposure_ev100() > lowest_ev + 0.8);
+        }
     }
 
     #[test]
