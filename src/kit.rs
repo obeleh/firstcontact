@@ -158,23 +158,36 @@ fn finger_weights(look: Look, progress: f32) -> [f32; 6] {
 }
 
 pub fn animate(
+    watch: Res<watch::Watch>,
     c: Res<Controls>,
     fixed: Res<Time<Fixed>>,
     p: Res<Player>,
     mut parts: Query<(&ViewPart, &mut Transform, Option<&mut MeshMorphWeights>)>,
 ) {
-    let look = Look::equipped(&p);
+    let replay = watch.view_weapon();
+    let (look, p) = replay.as_ref().map_or_else(
+        || (Look::equipped(&p), &*p),
+        |(look, player)| (*look, player),
+    );
     // Keep the fingertips on the far side of the solid sniper stocks.
     let grip = Transform::from_translation(match look {
         Look::Bolt => GRIP + vec3(0.026, -0.024, 0.),
         Look::Heavy => GRIP + vec3(0.021, -0.026, 0.),
         _ => GRIP,
     });
-    let progress = c.reload_view.progress(fixed.overstep_fraction());
+    let progress = if replay.is_some() {
+        injury::reload_progress(p.reload)
+    } else {
+        c.reload_view.progress(fixed.overstep_fraction())
+    };
     let (mag, mag_tilt, hand) = support_pose(look, progress);
     let prone = ((1.25 - p.height) / 0.57).clamp(0., 1.);
     let local_move = (Quat::from_rotation_y(p.yaw).inverse() * p.speed).clamp_length_max(3.) / 3.;
-    let fp_crawl = if c.reload_view.elapsed.is_none() {
+    let fp_crawl = if replay
+        .as_ref()
+        .map_or(c.reload_view.elapsed.is_none(), |(_, player)| {
+            player.reload <= 0.
+        }) {
         injury::crawl_blend(prone, local_move) * (1. - 0.65 * p.ads.clamp(0., 1.))
     } else {
         0.

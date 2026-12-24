@@ -104,10 +104,8 @@ pub struct Watch {
     eyes: Option<u64>,
     /// Every soldier under the playhead.
     poses: Vec<Pose>,
-    /// Each player's rifle, from the scoreboard under the playhead.
-    rifles: Vec<(u64, RifleVariant)>,
-    /// Each player's side, from the same scoreboard.
-    teams: Vec<(u64, Team)>,
+    /// Shared by the HUD, overlay and weapon models at the current tick.
+    scores: Vec<Score>,
     /// Why playback stopped early.
     error: Option<String>,
     /// The map in play before watching, to put back afterwards.
@@ -186,20 +184,16 @@ impl Watch {
             }
             Err(e) => broken = Some(e),
         }
-        match playback.scores() {
-            Ok(scores) => {
-                self.rifles = scores
-                    .iter()
-                    .filter_map(|s| Some((s.id, RifleVariant::parse(&s.weapon)?)))
-                    .collect();
-                self.teams = scores
-                    .iter()
-                    .filter_map(|s| Some((s.id, s.team?)))
-                    .collect();
-            }
-            Err(e) => broken = broken.or(Some(e)),
-        }
         let tick = playback.tick();
+        if self.seen != Some(tick) {
+            match playback.scores() {
+                Ok(rows) => rows.clone_into(&mut self.scores),
+                Err(e) => {
+                    self.scores.clear();
+                    broken = broken.or(Some(e));
+                }
+            }
+        }
         match self.seen {
             Some(seen) if seen == tick => {}
             Some(seen) if seen < tick && tick - seen <= JUMP => match playback.frames_since(seen) {
@@ -258,8 +252,14 @@ impl Watch {
         }
     }
 
-    /// Moves to the next camera. The free camera starts where `from` is.
-    pub fn cycle(&mut self, from: &Transform) {
+    /// Display already put the live camera back at the local player's eyes.
+    /// Detach from the recorded chase view instead.
+    pub fn cycle(&mut self, map: &Range, fallback: &Transform) {
+        let from = if self.view == View::Chase {
+            self.camera(map, 0.).unwrap_or(*fallback)
+        } else {
+            *fallback
+        };
         self.view = self.view.next();
         if self.view == View::Free {
             let (yaw, pitch, _) = from.rotation.to_euler(EulerRot::YXZ);
@@ -304,7 +304,11 @@ impl Watch {
         }
         let id = self.eyes?;
         let pose = self.poses.iter().find(|p| p.id == id)?;
-        let rifle = self.rifles.iter().find(|(r, _)| *r == id).map(|(_, r)| *r);
+        let rifle = self
+            .scores
+            .iter()
+            .find(|s| s.id == id)
+            .and_then(|s| RifleVariant::parse(&s.weapon));
         Some(killcam::shown(pose, rifle, own))
     }
 
@@ -317,10 +321,7 @@ impl Watch {
 
     /// The side `id` played on, from the scoreboard under the playhead.
     pub fn team(&self, id: u64) -> Option<Team> {
-        self.teams
-            .iter()
-            .find(|(t, _)| *t == id)
-            .map(|(_, team)| *team)
+        self.scores.iter().find(|s| s.id == id).and_then(|s| s.team)
     }
 
     /// The kill feed under the playhead (#417); `None` when nothing is
@@ -332,6 +333,32 @@ impl Watch {
             me: self.eyes.unwrap_or(playback.header().me),
             kills: &self.kills,
         })
+    }
+
+    pub fn recorded_scores(&self) -> Option<&[Score]> {
+        self.playback.as_ref().map(|_| self.scores.as_slice())
+    }
+
+    // Recordings lack ADS and recoil inputs. Use a neutral hip pose and the
+    // recorded reload clock, independent of the live player's equipment.
+    pub fn view_weapon(&self) -> Option<(super::rifle_models::Look, Player)> {
+        let (poses, Some(id)) = self.shown()? else {
+            return None;
+        };
+        let pose = poses.iter().find(|p| p.id == id)?;
+        let look = self
+            .scores
+            .iter()
+            .find(|s| s.id == id)
+            .map_or(super::rifle_models::Look::Charcoal, |s| {
+                super::rifle_models::Look::of_label(&s.weapon)
+            });
+        let mut player = killcam::soldier(pose);
+        player.rifle = look.rifle();
+        player.reload = pose.reload;
+        player.speed = pose.speed;
+        player.stride = pose.stride;
+        Some((look, player))
     }
 
     /// The crosshair shows through a living player's eyes, where it marks
@@ -347,10 +374,7 @@ impl Watch {
         let Some((_, hidden)) = self.shown().filter(|_| self.overlay) else {
             return Vec::new();
         };
-        let Some(playback) = &mut self.playback else {
-            return Vec::new();
-        };
-        let scores = playback.scores().unwrap_or(&[]);
+        let scores = &self.scores;
         self.poses
             .iter()
             .filter(|p| p.alive() && Some(p.id) != hidden)
@@ -620,10 +644,8 @@ pub fn update(
     panel: Single<&RelativeCursorPosition, With<Panel>>,
     timeline: Single<(&Interaction, &RelativeCursorPosition), With<Timeline>>,
     mut camera: Single<(&mut Transform, &mut Projection), With<Camera3d>>,
-    mut rig: Query<
-        (&mut Visibility, Has<scene::Reticle>),
-        Or<(With<scene::Rifle>, With<scene::Reticle>)>,
-    >,
+    mut rifle: Single<&mut Transform, (With<scene::Rifle>, Without<Camera3d>)>,
+    mut rig: Query<&mut Visibility, Or<(With<scene::Rifle>, With<scene::Reticle>)>>,
 ) {
     let (keys, mouse, motion, scroll) = input;
     watch.just_closed = false;
@@ -679,7 +701,7 @@ pub fn update(
             }
         }
         if keys.just_pressed(KeyCode::KeyC) {
-            watch.cycle(&camera.0.clone());
+            watch.cycle(&map, &camera.0);
         }
         if keys.just_pressed(KeyCode::KeyH) {
             watch.clean = !watch.clean;
@@ -732,8 +754,16 @@ pub fn update(
     }
     watch.advance(dt);
     let crosshair = watch.crosshair();
-    for (mut visibility, reticle) in &mut rig {
-        visibility.set_if_neq(if reticle && crosshair {
+    if let Some((_, player)) = watch.view_weapon() {
+        super::position_rifle(
+            &mut rifle,
+            &player,
+            player.weapon_offset(),
+            crate::injury::reload_progress(player.reload),
+        );
+    }
+    for mut visibility in &mut rig {
+        visibility.set_if_neq(if crosshair {
             Visibility::Inherited
         } else {
             Visibility::Hidden
@@ -790,14 +820,15 @@ pub fn effects(
         watch.fresh.clear();
     }
     let listener = c.listener.clone().unwrap_or_else(|| p.clone());
-    let eyes = watch.eyes.filter(|_| watch.view == View::Eyes);
+    let eyes = watch.shown().and_then(|(_, eyes)| eyes);
     for (tick, e) in std::mem::take(&mut watch.fresh) {
         let key = (e.shooter, e.seq);
         if !e.landed {
             c.fire_tracer(key, e.shot);
-            // Through the shooter's eyes their own rifle is not drawn.
             let close = eyes == Some(e.shooter);
-            if !close {
+            if close {
+                flashes.trigger_local();
+            } else {
                 flashes.trigger_remote(e.shooter);
             }
             let away = if close {
@@ -951,13 +982,10 @@ pub fn hud(
     let pose = watch
         .eyes
         .and_then(|id| watch.poses.iter().find(|p| p.id == id));
-    let line = match (watch.eyes, playback.scores()) {
-        (Some(id), Ok(scores)) => scores
-            .iter()
-            .find(|s| s.id == id)
-            .map(|score| spectate::caption(score, pose)),
-        _ => None,
-    };
+    let line = watch
+        .eyes
+        .and_then(|id| watch.scores.iter().find(|s| s.id == id))
+        .map(|score| spectate::caption(score, pose));
     caption.0.0 = line.unwrap_or_else(|| "Nobody in view".into());
     caption.1.0 = scene::color(hud_style::TEXT_PRIMARY);
 }
@@ -1198,6 +1226,10 @@ mod tests {
         assert_eq!(shown.health.hp, 70);
         assert_eq!(shown.rifle, RifleVariant::SniperBolt);
         assert_eq!(shown.ammo, 3);
+        assert_eq!(
+            watch.view_weapon().unwrap().0,
+            super::super::rifle_models::Look::Bolt
+        );
 
         watch.look(1);
         let shown = watch.hud(&own).expect("through the other player's eyes");
@@ -1205,11 +1237,15 @@ mod tests {
         assert_eq!(shown.rifle, RifleVariant::SniperHeavy);
         assert_eq!((shown.ammo, shown.reload), (0, 1.5), "mid-reload");
 
+        let (look, weapon) = watch.view_weapon().unwrap();
+        assert_eq!(look, super::super::rifle_models::Look::Heavy);
+        assert_eq!(weapon.reload, 1.5);
         let at = Transform::default();
-        watch.cycle(&at);
+        watch.cycle(&Range::layout(), &at);
+        assert!(watch.view_weapon().is_none());
         assert_eq!(watch.view, View::Chase);
         assert_eq!(watch.hud(&own).unwrap().health.hp, 40, "chasing them");
-        watch.cycle(&at);
+        watch.cycle(&Range::layout(), &at);
         assert_eq!(watch.view, View::Free);
         assert!(
             watch.hud(&own).is_none(),
@@ -1367,7 +1403,7 @@ mod tests {
         assert_eq!(watch.shown().unwrap().1, Some(ME));
         assert!(watch.crosshair(), "first person shows the aim");
         let at = Transform::from_xyz(1., 2., 3.).looking_to(Vec3::NEG_X, Vec3::Y);
-        watch.cycle(&at);
+        watch.cycle(&Range::layout(), &at);
         assert_eq!(watch.view, View::Chase);
         assert!(!watch.crosshair());
         assert_eq!(
@@ -1375,14 +1411,14 @@ mod tests {
             None,
             "the chase camera sees the body"
         );
-        watch.cycle(&at);
-        assert_eq!(watch.view, View::Free);
-        // The free camera starts where the camera was, looking the same way.
         let map = Range::layout();
+        let chase_view = watch.camera(&map, 0.).unwrap();
+        watch.cycle(&map, &at);
+        assert_eq!(watch.view, View::Free);
         let free = watch.camera(&map, 0.).unwrap();
-        assert!(free.translation.distance(at.translation) < 1e-5);
-        assert!((free.rotation * Vec3::NEG_Z).distance(Vec3::NEG_X) < 1e-4);
-        watch.cycle(&at);
+        assert!(free.translation.distance(chase_view.translation) < 1e-5);
+        assert!((free.rotation * Vec3::NEG_Z).distance(chase_view.rotation * Vec3::NEG_Z) < 1e-4);
+        watch.cycle(&Range::layout(), &at);
         assert_eq!(watch.view, View::Eyes);
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -1398,7 +1434,7 @@ mod tests {
         // Through the recording player's eyes only the other soldier shows.
         assert_eq!(ids(&mut watch), [9]);
         let at = Transform::default();
-        watch.cycle(&at);
+        watch.cycle(&Range::layout(), &at);
         let tags = watch.tags();
         assert_eq!(tags.iter().map(|t| t.pose.id).collect::<Vec<_>>(), [ME, 9]);
         assert_eq!(tags[0].name, "Sjuul");
