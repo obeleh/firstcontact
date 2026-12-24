@@ -87,6 +87,8 @@ mod settings;
 mod sky;
 #[path = "surfaces.rs"]
 mod surfaces;
+#[path = "texture_stream.rs"]
+mod texture_stream;
 use bevy::{
     input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll},
     prelude::*,
@@ -894,6 +896,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level, m
         .init_resource::<night_vision::NightVision>()
         .init_resource::<wounds::WoundQueue>()
         .init_resource::<foliage::ProcessedFoliage>()
+        .init_resource::<texture_stream::Stream>()
         .init_resource::<surfaces::SurfaceMaps>()
         .init_resource::<match_lobby::MatchLobby>()
         .init_resource::<minimap::Drawn>()
@@ -1070,7 +1073,8 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level, m
                 ambient_occlusion::apply.after(scene::apply_occlusion_culling),
                 scene::find_flowing_water,
                 scene::flow_water,
-                surfaces::enhance_surfaces.after(foliage::enhance_foliage),
+                texture_stream::update.after(foliage::enhance_foliage),
+                surfaces::enhance_surfaces.after(texture_stream::update),
             ),
         );
     debug_geometry::configure(&mut app);
