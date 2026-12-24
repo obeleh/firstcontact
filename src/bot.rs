@@ -82,6 +82,12 @@ struct Cover {
     hold_until: Option<u32>,
 }
 
+struct Spotting {
+    id: u64,
+    progress: f32,
+    last_seen: u32,
+}
+
 pub struct Bot {
     cover: Option<Cover>,
     next_cover: u32,
@@ -91,7 +97,7 @@ pub struct Bot {
     tick: u32,
     memories: Vec<Memory>,
     /// Detection progress `[0, 1)` for distant/low-profile opponents in LOS (#125).
-    spotting: Vec<(u64, f32)>,
+    spotting: Vec<Spotting>,
     noise_yaw: f32,
     noise_pitch: f32,
     noise_target_yaw: f32,
@@ -719,23 +725,21 @@ impl Bot {
         let eye = me.eye();
         let muzzle = eye + me.rot() * me.barrel();
         let params = params_for(self.skill);
-        let mut seen_this_tick: Vec<u64> = Vec::new();
+        let forward = forward_vec(me.yaw, me.pitch);
         for (id, opp) in opponents {
             if opp.health.hp == 0 {
                 self.memories.retain(|m| m.id != *id);
-                self.spotting.retain(|(sid, _)| sid != id);
+                self.spotting.retain(|s| s.id != *id);
                 continue;
             }
             let toward = opp.eye() - eye;
             let dist = toward.length();
-            let view_dot = forward_vec(me.yaw, me.pitch).dot(toward.normalize_or_zero());
+            let view_dot = forward.dot(toward.normalize_or_zero());
             if view_dot < 0.42 || !line_of_sight(map, &self.smoke, eye, opp) {
                 continue;
             }
-            seen_this_tick.push(*id);
-            let aim_at = clear_shot(map, muzzle, opp);
             if let Some(m) = self.memories.iter_mut().find(|m| m.id == *id) {
-                m.aim_at = aim_at;
+                m.aim_at = clear_shot(map, muzzle, opp);
                 if now.wrapping_sub(m.last_tick) > 1 {
                     // Back in view: the estimate starts from where it is seen.
                     m.tracked = opp.feet;
@@ -747,25 +751,29 @@ impl Bot {
                 m.height = opp.height;
                 m.last_tick = now;
                 m.visible = true;
-                self.spotting.retain(|(sid, _)| sid != id);
+                self.spotting.retain(|s| s.id != *id);
             } else {
                 // Distant or low-profile opponents require continuous visual detection time (#125).
                 let spot_secs = spot_time_secs(&params, dist, view_dot, opp);
                 if spot_secs > 0.0 {
-                    let progress =
-                        if let Some((_, p)) = self.spotting.iter_mut().find(|(sid, _)| sid == id) {
-                            *p += DT / spot_secs;
-                            *p
-                        } else {
-                            let p = DT / spot_secs;
-                            self.spotting.push((*id, p));
-                            p
-                        };
+                    let step = DT / spot_secs;
+                    let progress = if let Some(s) = self.spotting.iter_mut().find(|s| s.id == *id) {
+                        s.last_seen = now;
+                        s.progress += step;
+                        s.progress
+                    } else {
+                        self.spotting.push(Spotting {
+                            id: *id,
+                            progress: step,
+                            last_seen: now,
+                        });
+                        step
+                    };
                     if progress < 1.0 {
                         continue;
                     }
-                    self.spotting.retain(|(sid, _)| sid != id);
                 }
+                self.spotting.retain(|s| s.id != *id);
                 if self.memories.len() >= MEMORY_CAP
                     && let Some((i, _)) = self
                         .memories
@@ -784,16 +792,16 @@ impl Bot {
                     visible: true,
                     reassess: reassess_delay(&params, angle, dist),
                     tracked: opp.feet,
-                    aim_at,
+                    aim_at: clear_shot(map, muzzle, opp),
                 });
             }
         }
         // Decay detection progress for opponents no longer in view/LOS.
-        self.spotting.retain_mut(|(sid, p)| {
-            if !seen_this_tick.contains(sid) {
-                *p -= DT * 0.5;
+        self.spotting.retain_mut(|s| {
+            if s.last_seen != now {
+                s.progress -= DT * 0.5;
             }
-            *p > 0.0
+            s.progress > 0.0
         });
     }
 
@@ -2082,6 +2090,29 @@ mod tests {
         let mem = bot.memories.iter().find(|m| m.id == 7).unwrap();
         assert!(!mem.visible);
         assert_eq!(mem.feet, vec3(-2., 0., -15.));
+    }
+
+    #[test]
+    fn partial_sightings_decay_only_when_lost_and_clear_on_instant_detection() {
+        let map = open_field();
+        let mut bot = fresh(3);
+        let me = Player::default();
+        let mut enemy = Player {
+            feet: me.feet + Vec3::NEG_Z * 30.,
+            ..Default::default()
+        };
+        let mut nav = Nav::default();
+        bot.think(&map, &mut nav, &me, &[(7, &enemy)]);
+        let first = bot.spotting[0].progress;
+        bot.think(&map, &mut nav, &me, &[(7, &enemy)]);
+        assert_eq!(bot.spotting[0].progress, first * 2.);
+        bot.think(&map, &mut nav, &me, &[]);
+        assert!(bot.spotting[0].progress < first * 2.);
+
+        enemy.feet = me.feet + Vec3::NEG_Z * 8.;
+        bot.think(&map, &mut nav, &me, &[(7, &enemy)]);
+        assert!(bot.spotting.is_empty());
+        assert!(bot.memories.iter().any(|m| m.id == 7 && m.visible));
     }
 
     #[test]

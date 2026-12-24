@@ -3900,6 +3900,8 @@ pub fn serve_with_art(
         if !bots.is_empty() {
             let ready = peers.iter().any(|p| p.ack >= 128);
             let mut actions = vec![Input::default(); bots.len()];
+            let mut mates = Vec::new();
+            let mut callouts = Vec::new();
             nav.begin_tick();
             // Bots share the tick's route search budget. Start with a
             // different bot each tick, so none waits on the others for long.
@@ -3912,7 +3914,8 @@ pub fn serve_with_art(
                 }
                 let side = bot.team;
                 let foe = |team: Option<Team>| side.is_none() || team != side;
-                let mut opponents = Vec::with_capacity(MAX_PLAYERS);
+                // Include fallen opponents so the brain can discard stale sightings.
+                let mut opponents = Vec::with_capacity(peers.len() + left.len() + right.len());
                 opponents.extend(
                     peers
                         .iter()
@@ -3924,14 +3927,13 @@ pub fn serve_with_art(
                                 .chain(right.iter())
                                 .filter(|b| foe(b.team))
                                 .map(|b| (b.id, &b.player)),
-                        )
-                        .filter(|(_, p)| p.health.hp > 0),
+                        ),
                 );
                 bot.brain.see_smoke(&combat.smokes);
                 // Teammates, and the enemies their bots can see (#179).
                 let friend = |team: Option<Team>| side.is_some() && team == side;
-                let mut mates = Vec::new();
-                let mut callouts = Vec::new();
+                mates.clear();
+                callouts.clear();
                 for p in peers
                     .iter()
                     .filter(|p| p.ack >= 128 && friend(p.team) && p.player.health.hp > 0)
