@@ -4,16 +4,85 @@
 //! one player's eyes, or circles where they fell. The recording player is
 //! watched first; a left or right click changes player.
 //!
-//! Space plays or pauses, Up and Down change the speed, Left and Right
-//! skip five seconds and a click on the timeline jumps there. Esc leaves.
+//! C changes the camera: through the eyes, chasing the player (right drag
+//! orbits, the wheel zooms) or flying free (right drag looks, WASD moves,
+//! Q/E go down and up, Shift is faster). H hides every panel for clean
+//! footage. Space plays or pauses, Up and Down change the speed, Left and
+//! Right skip five seconds and a click on the timeline jumps there. Esc
+//! leaves.
 use super::{Controls, hud_style, killcam, scene, spectate, theater};
 use crate::net::{self, Pose};
 use crate::replay::{MarkerKind, Playback, Replay, ReplayError};
 use crate::sim::{Level, Range};
-use bevy::{prelude::*, ui::RelativeCursorPosition};
+use bevy::{
+    input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll},
+    prelude::*,
+    ui::RelativeCursorPosition,
+};
 
 /// Seconds the arrow keys skip.
 const SKIP: f32 = 5.;
+/// Radians the camera turns per pixel of mouse travel.
+const LOOK: f32 = 0.004;
+/// Metres per second the free camera flies, and the factor Shift adds.
+const FLY: f32 = 6.;
+const FAST: f32 = 4.;
+/// The chase camera's distance from the player: at first, and its limits.
+const CHASE: f32 = 3.5;
+const CHASE_RANGE: (f32, f32) = (1.5, 12.);
+
+/// Where the camera is while watching.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum View {
+    /// Through the watched player's eyes.
+    #[default]
+    Eyes,
+    /// Behind and above the watched player, turning with them.
+    Chase,
+    /// Flying free of everyone.
+    Free,
+}
+
+impl View {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Eyes => Self::Chase,
+            Self::Chase => Self::Free,
+            Self::Free => Self::Eyes,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Eyes => "FIRST PERSON",
+            Self::Chase => "CHASE",
+            Self::Free => "FREE CAMERA",
+        }
+    }
+}
+
+/// The chase camera: behind `pose`, turned `orbit` (yaw, then pitch up)
+/// around their head and `distance` away, kept on the near side of walls.
+pub fn chase(map: &Range, pose: &Pose, orbit: Vec2, distance: f32) -> Transform {
+    let pivot = pose.feet + Vec3::Y * (pose.height - 0.15).max(0.4);
+    let arm = Quat::from_rotation_y(pose.yaw + orbit.x) * Quat::from_rotation_x(-orbit.y) * Vec3::Z;
+    let reach = map
+        .ray(pivot, arm, distance)
+        .map_or(distance, |h| (pivot.distance(h.point) - 0.2).max(0.3));
+    Transform::from_translation(pivot + arm * reach).looking_at(pivot, Vec3::Y)
+}
+
+/// The free camera's turn for a `look` of (yaw, pitch).
+fn heading(look: Vec2) -> Quat {
+    Quat::from_euler(EulerRot::YXZ, look.x, look.y, 0.)
+}
+
+/// Where the free camera at `at` goes in `dt` seconds. `steer` is (right,
+/// up, forward), each -1 to 1; forward follows the view, up is straight up.
+pub fn fly(at: Vec3, look: Vec2, steer: Vec3, speed: f32, dt: f32) -> Vec3 {
+    let along = heading(look) * vec3(steer.x, 0., -steer.z);
+    at + (along + Vec3::Y * steer.y) * speed * dt
+}
 
 #[derive(Resource, Default)]
 pub struct Watch {
@@ -33,6 +102,14 @@ pub struct Watch {
     error: Option<String>,
     /// The map in play before watching, to put back afterwards.
     restore: Option<Range>,
+    pub view: View,
+    /// The chase camera's turn around the player (yaw, pitch) and distance.
+    orbit: Vec2,
+    distance: f32,
+    /// The free camera's place and (yaw, pitch).
+    free: (Vec3, Vec2),
+    /// Every panel is hidden, for clean footage.
+    pub clean: bool,
 }
 
 /// The map a recording was made on, or why it cannot be shown here.
@@ -48,6 +125,9 @@ impl Watch {
         self.poses.clear();
         self.error = None;
         self.open = true;
+        self.view = View::Eyes;
+        self.orbit = vec2(0., 0.35);
+        self.distance = CHASE;
         self.refresh();
     }
 
@@ -94,13 +174,38 @@ impl Watch {
         }
     }
 
+    /// Moves to the next camera. The free camera starts where `from` is.
+    pub fn cycle(&mut self, from: &Transform) {
+        self.view = self.view.next();
+        if self.view == View::Free {
+            let (yaw, pitch, _) = from.rotation.to_euler(EulerRot::YXZ);
+            self.free = (from.translation, vec2(yaw, pitch));
+        }
+    }
+
+    /// Where the camera goes this frame, or `None` to leave it.
+    fn camera(&self, map: &Range, orbit: f32) -> Option<Transform> {
+        let pose = self
+            .eyes
+            .and_then(|id| self.poses.iter().find(|p| p.id == id));
+        match (self.view, pose) {
+            (View::Free, _) => {
+                let (at, look) = self.free;
+                Some(Transform::from_translation(at).with_rotation(heading(look)))
+            }
+            (View::Chase, Some(pose)) => Some(chase(map, pose, self.orbit, self.distance)),
+            (_, Some(pose)) => killcam::view(map, std::slice::from_ref(pose), pose.id, orbit),
+            (_, None) => None,
+        }
+    }
+
     /// The soldiers to draw and the one whose eyes the camera is in, which
     /// is hidden; `None` when nothing is being watched.
     pub fn shown(&self) -> Option<(&[Pose], Option<u64>)> {
         self.playback.as_ref()?;
-        let eyes = self
-            .eyes
-            .filter(|id| self.poses.iter().any(|p| p.id == *id && p.alive()));
+        let eyes = self.eyes.filter(|id| {
+            self.view == View::Eyes && self.poses.iter().any(|p| p.id == *id && p.alive())
+        });
         Some((&self.poses, eyes))
     }
 
@@ -195,8 +300,8 @@ pub fn setup(mut commands: Commands) {
             ));
             card.spawn(text(12., hud_style::TEXT_MUTED))
                 .insert(Text::new(
-                    "SPACE pause   UP/DOWN speed   LEFT/RIGHT 5 s   click bar: jump   \
-                 click view: next player   ESC leave",
+                    "SPACE pause  UP/DOWN speed  LEFT/RIGHT 5 s  C camera  H hide  \
+                 click: next player  right drag: turn  ESC leave",
                 ));
         });
 }
@@ -210,14 +315,19 @@ pub fn update(
     mut map: ResMut<Range>,
     mut c: ResMut<Controls>,
     overlays: (Res<theater::Theater>, Res<super::settings::Settings>),
-    input: (Res<ButtonInput<KeyCode>>, Res<ButtonInput<MouseButton>>),
+    input: (
+        Res<ButtonInput<KeyCode>>,
+        Res<ButtonInput<MouseButton>>,
+        Res<AccumulatedMouseMotion>,
+        Res<AccumulatedMouseScroll>,
+    ),
     time: Res<Time>,
     panel: Single<&RelativeCursorPosition, With<Panel>>,
     timeline: Single<(&Interaction, &RelativeCursorPosition), With<Timeline>>,
     mut camera: Single<(&mut Transform, &mut Projection), With<Camera3d>>,
     mut rig: Query<&mut Visibility, Or<(With<scene::Rifle>, With<scene::Reticle>)>>,
 ) {
-    let (keys, mouse) = input;
+    let (keys, mouse, motion, scroll) = input;
     watch.just_closed = false;
     if let Some(replay) = watch.request.take() {
         let Ok(level) = level(&replay) else {
@@ -238,6 +348,11 @@ pub fn update(
     }
     // The Replays menu and the settings take the keys while they are open.
     let (theater, prefs) = overlays;
+    if theater.open {
+        // The menu must show even with the panels hidden.
+        watch.clean = false;
+    }
+    let dt = time.delta_secs();
     if !(theater.open || theater.just_closed || prefs.open) {
         if keys.just_pressed(KeyCode::Escape) {
             watch.stop();
@@ -265,33 +380,68 @@ pub fn update(
                 playback.seek((at.x + 0.5) * playback.duration());
             }
         }
-        if !panel.cursor_over() {
-            if mouse.just_pressed(MouseButton::Left) {
-                watch.look(1);
-            } else if mouse.just_pressed(MouseButton::Right) {
-                watch.look(-1);
+        if keys.just_pressed(KeyCode::KeyC) {
+            watch.cycle(&camera.0.clone());
+        }
+        if keys.just_pressed(KeyCode::KeyH) {
+            watch.clean = !watch.clean;
+        }
+        let over_panel = panel.cursor_over() && !watch.clean;
+        let drag = if mouse.pressed(MouseButton::Right) && !over_panel {
+            -motion.delta * LOOK
+        } else {
+            Vec2::ZERO
+        };
+        match watch.view {
+            View::Eyes if !over_panel => {
+                if mouse.just_pressed(MouseButton::Left) {
+                    watch.look(1);
+                } else if mouse.just_pressed(MouseButton::Right) {
+                    watch.look(-1);
+                }
+            }
+            View::Eyes => {}
+            View::Chase => {
+                if mouse.just_pressed(MouseButton::Left) && !over_panel {
+                    watch.look(1);
+                }
+                watch.orbit.x += drag.x;
+                watch.orbit.y = (watch.orbit.y - drag.y).clamp(-0.3, 1.4);
+                watch.distance = (watch.distance * (1. - 0.1 * scroll.delta.y))
+                    .clamp(CHASE_RANGE.0, CHASE_RANGE.1);
+            }
+            View::Free => {
+                let (at, mut look) = watch.free;
+                look.x += drag.x;
+                look.y = (look.y + drag.y).clamp(-1.5, 1.5);
+                let axis = |minus, plus| {
+                    f32::from(u8::from(keys.pressed(plus)))
+                        - f32::from(u8::from(keys.pressed(minus)))
+                };
+                let steer = vec3(
+                    axis(KeyCode::KeyA, KeyCode::KeyD),
+                    axis(KeyCode::KeyQ, KeyCode::KeyE),
+                    axis(KeyCode::KeyS, KeyCode::KeyW),
+                );
+                let fast = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+                let speed = FLY * if fast { FAST } else { 1. };
+                watch.free = (fly(at, look, steer, speed, dt), look);
             }
         }
     }
-    watch.advance(time.delta_secs());
+    watch.advance(dt);
     for mut visibility in &mut rig {
         visibility.set_if_neq(Visibility::Hidden);
     }
-    let Some(eyes) = watch.eyes else {
-        c.listener = None;
-        return;
-    };
-    let orbit = time.elapsed_secs() * 0.4;
-    if let Some(view) = killcam::view(&map, &watch.poses, eyes, orbit) {
+    if let Some(view) = watch.camera(&map, time.elapsed_secs() * 0.4) {
         *camera.0 = view;
         if let Projection::Perspective(lens) = &mut *camera.1 {
             lens.fov = 1.05;
         }
     }
     c.listener = watch
-        .poses
-        .iter()
-        .find(|pose| pose.id == eyes)
+        .eyes
+        .and_then(|id| watch.poses.iter().find(|pose| pose.id == id))
         .map(killcam::soldier);
 }
 
@@ -312,12 +462,37 @@ pub fn hud(
     timeline: Single<Entity, With<Timeline>>,
     markers: Query<Entity, With<Marker>>,
     mut built: Local<bool>,
+    // Not the world itself, which is drawn into a full-screen image.
+    mut roots: Query<
+        (Entity, &mut Visibility),
+        (
+            With<Node>,
+            Without<ChildOf>,
+            Without<super::night_vision::WorldViewport>,
+        ),
+    >,
+    mut stash: Local<Vec<(Entity, Visibility)>>,
 ) {
     panel.display = if watch.open {
         Display::Flex
     } else {
         Display::None
     };
+    // Hide every panel for clean footage, and put each back as it was.
+    if watch.open && watch.clean {
+        for (entity, mut visibility) in &mut roots {
+            if !stash.iter().any(|(e, _)| *e == entity) {
+                stash.push((entity, *visibility));
+            }
+            visibility.set_if_neq(Visibility::Hidden);
+        }
+    } else {
+        for (entity, was) in stash.drain(..) {
+            if let Ok((_, mut visibility)) = roots.get_mut(entity) {
+                *visibility = was;
+            }
+        }
+    }
     let watch = &mut *watch;
     let Some(playback) = &mut watch.playback else {
         if *built {
@@ -357,12 +532,13 @@ pub fn hud(
     let header = playback.header();
     let state = if playback.paused { "PAUSED" } else { "PLAYING" };
     status.0 = format!(
-        "REPLAY   {}  {}   {} / {}   {}x   {state}",
+        "REPLAY   {}  {}   {} / {}   {}x   {state}   {}",
         header.map,
         header.mode.label(),
         clock(playback.time()),
         clock(playback.duration()),
-        playback.speed()
+        playback.speed(),
+        watch.view.label()
     );
     if let Some(error) = &watch.error {
         caption.0.0.clone_from(error);
@@ -470,6 +646,73 @@ mod tests {
         watch.stop();
         assert!(!watch.open && watch.just_closed && watch.shown().is_none());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_cameras_cycle_and_only_the_first_person_view_hides_the_body() {
+        let (dir, replay) = recording();
+        let mut watch = Watch::default();
+        watch.start(replay);
+        assert_eq!(watch.shown().unwrap().1, Some(ME));
+        let at = Transform::from_xyz(1., 2., 3.).looking_to(Vec3::NEG_X, Vec3::Y);
+        watch.cycle(&at);
+        assert_eq!(watch.view, View::Chase);
+        assert_eq!(
+            watch.shown().unwrap().1,
+            None,
+            "the chase camera sees the body"
+        );
+        watch.cycle(&at);
+        assert_eq!(watch.view, View::Free);
+        // The free camera starts where the camera was, looking the same way.
+        let map = Range::layout();
+        let free = watch.camera(&map, 0.).unwrap();
+        assert!(free.translation.distance(at.translation) < 1e-5);
+        assert!((free.rotation * Vec3::NEG_Z).distance(Vec3::NEG_X) < 1e-4);
+        watch.cycle(&at);
+        assert_eq!(watch.view, View::Eyes);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_chase_camera_sits_behind_and_above_and_never_behind_a_wall() {
+        let map = Range::layout();
+        let player = pose(ME, 0., true);
+        let pivot = player.feet + Vec3::Y * (player.height - 0.15);
+        let behind = chase(&map, &player, vec2(0., 0.35), CHASE);
+        let facing = Quat::from_rotation_y(player.yaw) * Vec3::NEG_Z;
+        assert!((behind.translation - pivot).dot(facing) < -1., "{behind:?}");
+        assert!(behind.translation.y > pivot.y);
+        let look = behind.rotation * Vec3::NEG_Z;
+        assert!(look.dot((pivot - behind.translation).normalize()) > 0.999);
+        // Find a spot with a wall close behind somebody facing away from it.
+        let near_wall = (-40..40)
+            .flat_map(|x| (-40..40).map(move |z| vec3(x as f32, 0., z as f32)))
+            .find(|feet| {
+                let head = *feet + Vec3::Y * 1.6;
+                map.ray(head, Vec3::Z, 2.).is_some() && map.ray(head, Vec3::NEG_Z, 6.).is_none()
+            })
+            .expect("the range has a wall somewhere");
+        let mut player = player;
+        player.feet = near_wall;
+        let pivot = near_wall + Vec3::Y * (player.height - 0.15);
+        let camera = chase(&map, &player, Vec2::ZERO, 8.);
+        let gap = camera.translation - pivot;
+        assert!(gap.length() < 2., "pulled in to the wall: {gap}");
+        assert!(map.ray(pivot, gap.normalize(), gap.length()).is_none());
+    }
+
+    #[test]
+    fn the_free_camera_flies_where_it_looks() {
+        let start = vec3(0., 2., 0.);
+        // Looking along -z, forward is -z; a quarter turn left looks along -x.
+        assert!(fly(start, Vec2::ZERO, Vec3::Z, 6., 0.5).distance(vec3(0., 2., -3.)) < 1e-5);
+        let left = vec2(std::f32::consts::FRAC_PI_2, 0.);
+        assert!(fly(start, left, Vec3::Z, 6., 0.5).distance(vec3(-3., 2., 0.)) < 1e-5);
+        // Up is straight up even when looking down; strafing stays level.
+        let down = vec2(0., -1.);
+        assert!(fly(start, down, Vec3::Y, 2., 1.).distance(vec3(0., 4., 0.)) < 1e-5);
+        assert!(fly(start, down, Vec3::X, 2., 1.).distance(vec3(2., 2., 0.)) < 1e-5);
     }
 
     #[test]

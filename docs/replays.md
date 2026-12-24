@@ -68,7 +68,12 @@ Watching needs the offline game: leave the server first. The recording's map rep
 | **Up** / **Down** | Speed: 0.25×, 0.5×, 1×, 2× or 4×. |
 | **Left** / **Right** | Skip 5 seconds back or forward. |
 | Click the timeline | Jump to that moment. Green marks are your kills, red your deaths, orange round starts. |
-| Left / right click in the view | Look through the next or previous living player. |
+| Left / right click in the view | First person: look through the next or previous living player. Chase: a left click moves to the next player. |
+| **C** | Change the camera: first person, chase, free. |
+| Right drag | Chase: turn around the player. Free: look around. |
+| Mouse wheel | Chase: move closer or further away. |
+| **W A S D**, **Q** / **E**, **Shift** | Free camera: fly forward, left, back and right, down and up; Shift flies faster. |
+| **H** | Hide every panel for clean footage, and press again to show them. |
 | **Esc** | Stop watching and return to the offline map. |
 
 ## Playback
@@ -84,5 +89,4 @@ Watching needs the offline game: leave the server first. The recording's map rep
 
 Not built yet (#255):
 - shots, grenades, smoke and doors while watching;
-- the chase and free cameras;
-- the HUD toggle and the spectator overlay.
+- the spectator overlay.
