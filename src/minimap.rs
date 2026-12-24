@@ -466,7 +466,7 @@ fn friendly_mark(
     mine: Option<net::Team>,
     team: Option<net::Team>,
 ) -> Option<Mark> {
-    if pose.alive && mine.is_some() && mine == team {
+    if pose.alive() && mine.is_some() && mine == team {
         Some(Mark {
             at: pose.feet.xz(),
             alpha: 1.,
@@ -527,7 +527,11 @@ pub(super) fn contacts(
         }
         // Never display stale red contacts for a dead, disconnected or newly friendly player.
         contacts.tracks.retain(|id, _| {
-            !friend(*id) && link.others.iter().any(|pose| pose.id == *id && pose.alive)
+            !friend(*id)
+                && link
+                    .others
+                    .iter()
+                    .any(|pose| pose.id == *id && pose.alive())
         });
         marks.extend(
             link.others
@@ -547,7 +551,7 @@ pub(super) fn contacts(
             let mut heights = HashMap::new();
             for pose in &link.others {
                 if friend(pose.id) {
-                    if pose.alive {
+                    if pose.alive() {
                         eyes.push(pose.feet + Vec3::Y * pose.height * 0.92);
                         listeners.push(pose.feet);
                     }
@@ -558,7 +562,7 @@ pub(super) fn contacts(
                     id: pose.id,
                     feet: pose.feet,
                     speed: pose.speed.xz().length(),
-                    alive: pose.alive,
+                    alive: pose.alive(),
                     shots: flashes.remotes.get(&pose.id).map(|f| f.shots()),
                 });
             }
@@ -679,7 +683,7 @@ mod tests {
             id: 2,
             stride: 0.,
             speed: Vec3::ZERO,
-            alive: true,
+            hp: 100,
             feet: vec3(100., 0., -50.),
             height: 1.75,
             yaw: 0.,
@@ -702,9 +706,9 @@ mod tests {
             assert!(friendly_mark(&pose, None, None).is_none());
             pose.feet += Vec3::X;
             assert_eq!(friendly_mark(&pose, mine, mine).unwrap().at, pose.feet.xz());
-            pose.alive = false;
+            pose.hp = 0;
             assert!(friendly_mark(&pose, mine, mine).is_none());
-            pose.alive = true;
+            pose.hp = 100;
             assert!(friendly_mark(&pose, mine, mine).is_some());
         }
         let mut intel = Contacts::default();

@@ -262,7 +262,7 @@ impl Recording {
     }
     /// The tick soldier `id` was last seen to go down.
     pub fn death(&self, id: u64) -> Option<u64> {
-        let alive = |poses: &[Pose]| poses.iter().find(|p| p.id == id).map(|p| p.alive);
+        let alive = |poses: &[Pose]| poses.iter().find(|p| p.id == id).map(|p| p.alive());
         (1..self.frames.len())
             .rev()
             .find(|&i| {
@@ -325,7 +325,7 @@ mod tests {
                 let tick = arrivals[next].0;
                 let pose = Pose {
                     id: 1,
-                    alive: true,
+                    hp: 100,
                     feet: Vec3::X * SPEED * tick as f32 * DT,
                     speed: Vec3::X * SPEED,
                     stride: 0.,
@@ -468,7 +468,7 @@ mod tests {
                 tick,
                 vec![Pose {
                     id: 1,
-                    alive: true,
+                    hp: 100,
                     feet: Vec3::X * tick as f32 * DT,
                     speed: Vec3::X,
                     stride: 0.,
@@ -491,7 +491,7 @@ mod tests {
     fn the_recording_keeps_ten_seconds_and_finds_the_last_death() {
         let pose = |tick: u64, alive| Pose {
             id: 7,
-            alive,
+            hp: if alive { 100 } else { 0 },
             feet: Vec3::X * tick as f32 * 0.01,
             speed: Vec3::ZERO,
             stride: 0.,

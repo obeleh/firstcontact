@@ -96,7 +96,7 @@ impl History {
         // A death or respawn since then makes the old pose someone else's life.
         let since = self.frames.range(index..).filter(|(t, _)| *t <= tick);
         let mut lives = since.map(|(_, poses)| poses.iter().find(|p| p.id == id));
-        if !lives.all(|p| p.is_some_and(|p| p.alive)) {
+        if !lives.all(|p| p.is_some_and(|p| p.alive())) {
             return None;
         }
         let pose = match self.frames.get(index + 1) {
@@ -106,7 +106,7 @@ impl History {
             }
             None => *earlier.iter().find(|p| p.id == id)?,
         };
-        pose.alive.then_some(pose)
+        pose.alive().then_some(pose)
     }
 
     /// Soldier `id`'s damage volume for a bullet `lag` ticks behind `tick`:
@@ -153,7 +153,10 @@ pub fn blend(earlier: &[Pose], later: &[Pose], t: f32) -> Vec<Pose> {
     earlier
         .iter()
         .map(|p| {
-            let Some(q) = later.iter().find(|q| q.id == p.id && q.alive == p.alive) else {
+            let Some(q) = later
+                .iter()
+                .find(|q| q.id == p.id && q.alive() == p.alive())
+            else {
                 return *p;
             };
             if p.feet.distance(q.feet) > 1. {
@@ -197,7 +200,7 @@ mod tests {
         Pose {
             stride: 0.,
             speed: Vec3::X * 3.8,
-            alive,
+            hp: if alive { 100 } else { 0 },
             id,
             feet: Vec3::new(x, 0., 0.),
             height: 1.8,

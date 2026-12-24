@@ -269,7 +269,8 @@ pub struct Pose {
     pub stride: f32,
     #[serde(with = "packed::speed")]
     pub speed: Vec3,
-    pub alive: bool,
+    /// Health left, zero once down. Teammates show it while spectated (#267).
+    pub hp: u8,
     pub id: u64,
     pub feet: Vec3,
     #[serde(with = "packed::centimetres")]
@@ -289,13 +290,17 @@ pub struct Pose {
     pub reload: f32,
 }
 impl Pose {
+    pub fn alive(&self) -> bool {
+        self.hp > 0
+    }
+
     /// Soldier `id` as a snapshot shows them.
     pub fn of(id: u64, p: &Player) -> Self {
         Self {
             id,
             stride: p.stride,
             speed: p.speed,
-            alive: p.health.hp > 0,
+            hp: p.health.hp,
             feet: p.feet,
             height: p.height,
             yaw: p.yaw,
@@ -6014,7 +6019,7 @@ mod tests {
         let pose = |id| Pose {
             stride: 13.7,
             speed: vec3(3.25, -0.27, -1.73),
-            alive: true,
+            hp: 100,
             id,
             feet: vec3(-120.5, 3.2, 88.1),
             height: 1.75,
@@ -6637,8 +6642,8 @@ mod tests {
         let encoded =
             transport::encode(&transport::Reply::Welcome(Level::Embassy, 3, revision)).unwrap();
         assert!(
-            encoded.starts_with(b"FC33"),
-            "expected FC33 tag, got {:?}",
+            encoded.starts_with(b"FC34"),
+            "expected FC34 tag, got {:?}",
             &encoded[..4.min(encoded.len())]
         );
         match transport::decode::<transport::Reply>(&encoded).unwrap() {
@@ -6657,7 +6662,7 @@ mod tests {
         // accepted — it would bypass the revision handshake entirely.
         for tag in [
             b"FC10", b"FC21", b"FC22", b"FC23", b"FC24", b"FC25", b"FC26", b"FC27", b"FC28",
-            b"FC29", b"FC30", b"FC31", b"FC32",
+            b"FC29", b"FC30", b"FC31", b"FC32", b"FC33",
         ] {
             let mut legacy = tag.to_vec();
             legacy.extend_from_slice(&[0; 8]);
@@ -8149,7 +8154,7 @@ mod tests {
             };
             target.update(run, &mut b, &mut map_b).unwrap();
             let shown = shooter.playback.sample(DT);
-            let pose = shown.iter().find(|p| p.id == target.id && p.alive);
+            let pose = shown.iter().find(|p| p.id == target.id && p.alive());
             let mut input = Input {
                 yaw: a.yaw,
                 pitch: a.pitch,

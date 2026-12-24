@@ -48,6 +48,8 @@ mod killcam;
 mod kit;
 #[path = "kit_menu.rs"]
 mod kit_menu;
+#[path = "spectate.rs"]
+mod spectate;
 use crate::{net, sim};
 #[path = "cache_settings.rs"]
 mod cache_settings;
@@ -193,10 +195,12 @@ struct Controls {
     elapsed: f32,
     sounds: Vec<Sound>,
     /// Who hears positioned sounds instead of the player: the killer while
-    /// the killcam replays (#252).
+    /// the killcam replays (#252), or the teammate being watched (#267).
     listener: Option<Player>,
     /// The killcam is replaying; a click does not respawn.
     killcam: bool,
+    /// Watching a teammate, whose eyes a click cycles (#267).
+    spectating: bool,
     step_index: u32,
     walkers: std::collections::HashMap<u64, (Vec3, f32, usize, bool)>,
     impact_index: usize,
@@ -787,6 +791,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
         .insert_resource(player)
         .init_resource::<Controls>()
         .init_resource::<killcam::Killcam>()
+        .init_resource::<spectate::Spectate>()
         .init_resource::<scene::Readouts>()
         .init_resource::<feedback::Editor>()
         .add_systems(Update, feedback::draw)
@@ -843,6 +848,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
                 iff::setup,
                 freeze::setup,
                 killcam::setup,
+                spectate::setup,
             ),
         )
         .add_systems(
@@ -879,6 +885,8 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
                     record_matches,
                     killcam::hud.after(respawn_message),
                     killcam::camera.after(display),
+                    spectate::update.after(display).after(kit::remotes),
+                    spectate::hud.after(spectate::update).after(respawn_message),
                 ),
                 scene::fps,
                 scene::reticle.after(display),
@@ -1259,7 +1267,11 @@ fn input(
     }
     if p.health.hp == 0 {
         c.aim.block();
-        if mouse.just_pressed(MouseButton::Left) && respawn_wait(c.down_since) == 0 && !c.killcam {
+        if mouse.just_pressed(MouseButton::Left)
+            && respawn_wait(c.down_since) == 0
+            && !c.killcam
+            && !c.spectating
+        {
             if offline {
                 *p = map.3.spawn(0);
                 *c = Controls {
@@ -1455,9 +1467,9 @@ fn remote_steps(c: &mut Controls, others: &[net::Pose], map: &Range, eye: Vec3) 
     c.walkers.retain(|id, _| {
         others
             .iter()
-            .any(|o| o.id == *id && o.alive && o.height >= 1.)
+            .any(|o| o.id == *id && o.alive() && o.height >= 1.)
     });
-    for o in others.iter().filter(|o| o.alive && o.height >= 1.) {
+    for o in others.iter().filter(|o| o.alive() && o.height >= 1.) {
         let (last, progress, index, jumped) =
             c.walkers.entry(o.id).or_insert((o.feet, 0., 0, o.jumped));
         let travel = (o.feet - *last).xz().length();
@@ -1593,7 +1605,7 @@ fn simulate(
                     let occupants: Vec<Vec3> = link
                         .others
                         .iter()
-                        .filter(|o| o.alive)
+                        .filter(|o| o.alive())
                         .map(|o| o.feet)
                         .collect();
                     let landing = injury::predict_static(&map, shot, &occupants, net::DT);
@@ -2932,7 +2944,7 @@ fn remote_footfalls_use_motion_and_reset_on_death() {
         id: 2,
         feet: Vec3::X * 3.,
         height: 1.75,
-        alive: true,
+        hp: 100,
         speed: Vec3::X * 3.8,
         lean: 0.,
         yaw: 0.,
@@ -2949,7 +2961,7 @@ fn remote_footfalls_use_motion_and_reset_on_death() {
     }
     assert_eq!(c.sounds.len(), 1);
     assert_eq!(c.sounds[0].source, Some(Vec3::X * 4.7));
-    o.alive = false;
+    o.hp = 0;
     remote_steps(&mut c, &[o], &map, eye);
     assert!(c.walkers.is_empty());
 }
@@ -2965,7 +2977,7 @@ fn a_shuffling_opponent_is_quieter_and_heard_only_close_by() {
             id: 2,
             feet: vec3(-1., 0., z),
             height: 1.75,
-            alive: true,
+            hp: 100,
             speed: Vec3::X * 1.5,
             lean: 0.,
             yaw: 0.,
@@ -2999,7 +3011,7 @@ fn remote_hops_play_one_takeoff_and_one_landing() {
         // Grass, off the gravel paths.
         feet: vec3(6., 0., 8.),
         height: 1.75,
-        alive: true,
+        hp: 100,
         speed: Vec3::ZERO,
         lean: 0.,
         yaw: 0.,

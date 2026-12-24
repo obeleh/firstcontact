@@ -107,7 +107,7 @@ pub fn explain(
     let stop = shot.hit.map(|h| start.distance(h.point));
     let mut best: Option<(f32, f32, Pose, (Vec3, Vec3))> = None;
     // The victim may have died of this very bullet.
-    for (id, pose) in soldiers.filter(|(id, p)| p.alive || Some(*id) == victim) {
+    for (id, pose) in soldiers.filter(|(id, p)| p.alive() || Some(*id) == victim) {
         let Some((gap, along, points)) = approach(start, far, &pose) else {
             continue;
         };

@@ -419,6 +419,7 @@ pub fn remotes(
     time: Res<Time>,
     fixed: Res<Time<Fixed>>,
     killcam: Res<super::killcam::Killcam>,
+    spectate: Res<super::spectate::Spectate>,
 ) {
     let Some(mut link) = link else {
         for (entity, actor, _, _, _) in &existing {
@@ -437,6 +438,8 @@ pub fn remotes(
     // eyes the camera looks through.
     let (poses, hidden) = super::killcam::poses(&link, &killcam, fixed.overstep_fraction())
         .map_or((live, None), |(poses, killer)| (poses, Some(killer)));
+    // Nor the teammate being watched (#267).
+    let hidden = hidden.or_else(|| spectate.eyes(&poses));
     let dt = time.delta_secs();
     for (entity, mut actor, mut root, children, mut visibility) in &mut existing {
         visibility.set_if_neq(if hidden == Some(actor.id) {
@@ -450,7 +453,7 @@ pub fn remotes(
             commands.entity(entity).despawn();
             continue;
         };
-        if pose.alive {
+        if pose.alive() {
             if !actor.alive || actor.collapse.is_some() {
                 // Respawn: clear any collapse, wound marks, and flinch cleanly.
                 actor.collapse = None;
@@ -544,7 +547,7 @@ pub fn remotes(
         {
             continue;
         }
-        if !pose.alive {
+        if !pose.alive() {
             // Don't spawn an already-dead peer we never saw alive. The server stops
             // tracking disconnected peers, so their dead body wouldn't ever clear.
             continue;
