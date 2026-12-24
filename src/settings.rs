@@ -14,7 +14,7 @@
 //! client sees a consistent snapshot every frame.
 
 use super::net;
-use super::scene::Detail;
+use super::scene::{AntiAliasing, Detail};
 use bevy::input::ButtonInput;
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -599,6 +599,9 @@ struct SavedConfig {
     /// Borderless fullscreen rather than a decorated window (#286).
     #[serde(default = "default_fullscreen")]
     fullscreen: bool,
+    /// World-camera anti-aliasing (#171); set only in settings.cfg.
+    #[serde(skip)]
+    anti_aliasing: AntiAliasing,
 }
 
 fn default_fullscreen() -> bool {
@@ -699,6 +702,10 @@ fn to_text(cfg: &SavedConfig) -> String {
     }
     out += &format!("record_matches = {}\n", cfg.record_matches);
     out += &format!("fullscreen = {}\n", cfg.fullscreen);
+    out += &format!(
+        "# msaa (default) or taa, which calms shimmering in motion\nanti_aliasing = {}\n",
+        cfg.anti_aliasing.label()
+    );
     out += "\n[keys]\n# action = key[, alternate key]\n";
     out += &format!("aim_down_sights = {}", cfg.aim.primary.name());
     if let Some(alt) = cfg.aim.alt {
@@ -740,6 +747,7 @@ fn from_text(text: &str) -> SavedConfig {
         map_cache: None,
         record_matches: false,
         fullscreen: true,
+        anti_aliasing: AntiAliasing::Msaa,
     };
     let mut keys = false;
     for line in text.lines().map(str::trim) {
@@ -762,6 +770,9 @@ fn from_text(text: &str) -> SavedConfig {
                     cfg.record_matches = value.parse().unwrap_or(cfg.record_matches)
                 }
                 "fullscreen" => cfg.fullscreen = value.parse().unwrap_or(cfg.fullscreen),
+                "anti_aliasing" => {
+                    cfg.anti_aliasing = AntiAliasing::parse(value).unwrap_or_default()
+                }
                 "aim_down_sights_mode" if value.eq_ignore_ascii_case("toggle") => {
                     cfg.aim.mode = AimMode::Toggle
                 }
@@ -824,6 +835,7 @@ fn load_saved() -> SavedConfig {
             map_cache: None,
             record_matches: false,
             fullscreen: true,
+            anti_aliasing: AntiAliasing::Msaa,
         };
     };
     match std::fs::read(&path) {
@@ -838,6 +850,7 @@ fn load_saved() -> SavedConfig {
                 map_cache: None,
                 record_matches: false,
                 fullscreen: true,
+                anti_aliasing: AntiAliasing::Msaa,
             })
         }
         Err(_) => SavedConfig {
@@ -850,6 +863,7 @@ fn load_saved() -> SavedConfig {
             map_cache: None,
             record_matches: false,
             fullscreen: true,
+            anti_aliasing: AntiAliasing::Msaa,
         },
     }
 }
@@ -919,6 +933,7 @@ fn saved_from(
         map_cache: None,
         record_matches: false,
         fullscreen: true,
+        anti_aliasing: AntiAliasing::Msaa,
     }
 }
 
@@ -949,6 +964,8 @@ pub(super) struct Settings {
     record_matches: bool,
     /// Saved when F11 or Alt+Enter toggles it; see [`Settings::set_fullscreen`].
     fullscreen: bool,
+    /// Set only in settings.cfg; see [`Settings::anti_aliasing`].
+    anti_aliasing: AntiAliasing,
     // UI state.
     tab: Tab,
     category: Category,
@@ -981,6 +998,7 @@ impl Default for Settings {
             map_cache: saved.map_cache,
             record_matches: saved.record_matches,
             fullscreen: saved.fullscreen,
+            anti_aliasing: saved.anti_aliasing,
             tab: Tab::Controls,
             category: Category::Movement,
             selected: Target::Key(0),
@@ -1086,6 +1104,11 @@ impl Settings {
         self.record_matches
     }
 
+    /// The world camera's anti-aliasing, read at start (#171).
+    pub(super) fn anti_aliasing(&self) -> AntiAliasing {
+        self.anti_aliasing
+    }
+
     /// Whether the game runs borderless fullscreen (#286).
     pub(super) fn fullscreen(&self) -> bool {
         self.fullscreen
@@ -1130,6 +1153,7 @@ impl Settings {
         saved.map_cache = self.map_cache.clone();
         saved.record_matches = self.record_matches;
         saved.fullscreen = self.fullscreen;
+        saved.anti_aliasing = self.anti_aliasing;
         match save_config(&saved) {
             Ok(()) => self.set_status("Saved."),
             Err(err) => self.set_status(format!("Save failed: {err}")),
@@ -2808,6 +2832,7 @@ impl Settings {
             map_cache: None,
             record_matches: false,
             fullscreen: true,
+            anti_aliasing: AntiAliasing::Msaa,
         };
         let bindings = bindings_from_saved(&saved);
         Self {
@@ -2827,6 +2852,7 @@ impl Settings {
             map_cache: None,
             record_matches: false,
             fullscreen: true,
+            anti_aliasing: AntiAliasing::Msaa,
             tab: Tab::Controls,
             category: Category::Movement,
             selected: Target::Key(0),
@@ -2844,6 +2870,20 @@ mod tests {
 
     fn press(keys: &mut ButtonInput<KeyCode>, k: KeyCode) {
         keys.press(k);
+    }
+
+    #[test]
+    fn anti_aliasing_defaults_to_msaa_and_round_trips_taa() {
+        assert_eq!(from_text("").anti_aliasing, AntiAliasing::Msaa);
+        assert_eq!(
+            from_text("anti_aliasing = bogus\n").anti_aliasing,
+            AntiAliasing::Msaa
+        );
+        let taa = from_text("anti_aliasing = TAA\n");
+        assert_eq!(taa.anti_aliasing, AntiAliasing::Taa);
+        let text = to_text(&taa);
+        assert!(text.contains("\nanti_aliasing = taa\n"), "{text}");
+        assert_eq!(from_text(&text).anti_aliasing, AntiAliasing::Taa);
     }
 
     #[test]
