@@ -855,6 +855,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
         .insert_resource(world)
         .insert_resource(player)
         .init_resource::<Controls>()
+        .init_resource::<console::History>()
         .init_resource::<killcam::Killcam>()
         .init_resource::<spectate::Spectate>()
         .init_resource::<scene::Readouts>()
@@ -1168,7 +1169,7 @@ fn input(
     mut map: ResMut<Range>,
     mut p: ResMut<Player>,
     mut c: ResMut<Controls>,
-    mut nvg: ResMut<night_vision::NightVision>,
+    (mut nvg, mut history): (ResMut<night_vision::NightVision>, ResMut<console::History>),
     overlays: Overlays,
 ) {
     use KeyCode::*;
@@ -1242,12 +1243,19 @@ fn input(
         c.peek = 0;
         p.jog = false;
         match c.console.take() {
-            None => c.console = Some(String::new()),
+            None => {
+                history.reset();
+                c.console = Some(String::new());
+            }
             Some(_) if toggle || keys.just_pressed(Escape) => {}
             Some(mut line) => {
                 for event in keyboard.read().filter(|e| e.state.is_pressed()) {
                     if event.key_code == Backspace {
                         line.pop();
+                    } else if event.key_code == ArrowUp {
+                        history.older(&mut line);
+                    } else if event.key_code == ArrowDown {
+                        history.newer(&mut line);
                     } else if event.key_code != Enter
                         && let Some(text) = &event.text
                     {
@@ -1262,11 +1270,12 @@ fn input(
                 if keys.just_pressed(Enter) && !line.trim().is_empty() {
                     let order = console::command(&line);
                     let shown = match order.split_whitespace().next() {
-                        Some(secret @ ("/login" | "/password")) => format!("{secret} ***"),
+                        Some(name) if console::secret(&order) => format!("{name} ***"),
                         _ => order.clone(),
                     };
                     session.echo(&format!("] {shown}"));
                     if c.throttle.accept(&order, std::time::Instant::now()) {
+                        history.record(&order);
                         session.say(order);
                         line.clear();
                     } else {
