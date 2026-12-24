@@ -335,7 +335,23 @@ pub fn enhance_surfaces(
                 // Image may still be loading asynchronously; wait for its AssetEvent::Added.
                 continue;
             };
-            let (n_px, r_px, nw, nh) = derive_normal_and_roughness(&mip0, w, h, 1.45);
+            // Keep noisy soil subdued and emphasize relief across mortar joints.
+            let strength = match tex_handle
+                .path()
+                .and_then(|p| p.path().file_name())
+                .and_then(|n| n.to_str())
+            {
+                Some("fc-ground.jpg" | "fc-track.jpg") => 0.86,
+                Some("cracked_concrete_wall.jpg" | "concrete_pavement_02.jpg") => 1.16,
+                Some(
+                    "brick.jpg"
+                    | "large_red_bricks.jpg"
+                    | "red_brick_03.jpg"
+                    | "old_sandstone_02.jpg",
+                ) => 1.85,
+                _ => 1.45,
+            };
+            let (n_px, r_px, nw, nh) = derive_normal_and_roughness(&mip0, w, h, strength);
             let n_h = images.add(make_linear_map_image(&n_px, nw, nh, addr_u, addr_v));
             let r_h = images.add(make_linear_map_image(&r_px, nw, nh, addr_u, addr_v));
             state
