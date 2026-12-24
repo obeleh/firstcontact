@@ -981,7 +981,12 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
                     match_hud::update,
                     freeze::hud,
                     (match_lobby::update, match_lobby::map_combo),
-                    (server_controls::update, server_controls::tools_view).chain(),
+                    (
+                        server_controls::update,
+                        server_controls::tools_view,
+                        server_controls::team_limits_view,
+                    )
+                        .chain(),
                     kit_menu::update,
                     theater::update,
                     (
