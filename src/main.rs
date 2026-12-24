@@ -108,6 +108,10 @@ fn main() -> std::io::Result<()> {
             if let Some(path) = std::env::var_os("FC_VERSION_FILE") {
                 std::fs::write(path, VERSION)?;
             }
+            let rotation = match std::env::var("FC_MAP_ROTATION") {
+                Ok(value) => net::map_rotation(&value).map_err(std::io::Error::other)?,
+                Err(_) => vec![],
+            };
             let mut art = map_art::preload(std::path::Path::new("assets"));
             art.push(scene);
             net::serve_with_art(
@@ -116,6 +120,7 @@ fn main() -> std::io::Result<()> {
                 &skills,
                 game_mode,
                 art,
+                &rotation,
             )
         }
         #[cfg(feature = "client")]

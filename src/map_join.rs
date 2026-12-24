@@ -684,6 +684,7 @@ mod tests {
                     &[],
                     crate::net::GameMode::Deathmatch,
                     art,
+                    &[],
                 )
                 .unwrap()
             });
