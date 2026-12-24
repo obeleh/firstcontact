@@ -312,30 +312,6 @@ impl IconCache {
     }
 }
 
-/// The chip text for a cause, then its modifier chips.
-pub fn labels(cause: &Cause) -> (&str, Vec<&'static str>) {
-    match cause {
-        Cause::Rifle {
-            weapon,
-            headshot,
-            wallbang,
-        } => {
-            let mut extra = vec![];
-            if *headshot {
-                extra.push("HEADSHOT");
-            }
-            if *wallbang {
-                extra.push("WALLBANG");
-            }
-            (weapon, extra)
-        }
-        Cause::Grenade => ("40MM", vec![]),
-        Cause::Fall => ("FALL", vec![]),
-        Cause::TeamSwitch => ("SWITCHED TEAM", vec![]),
-        Cause::Suicide => ("SUICIDE", vec![]),
-    }
-}
-
 fn name_color(fighter: &Fighter, me: u64) -> Color {
     match fighter.team {
         Some(team) => match_hud::team_color(team),
@@ -437,6 +413,7 @@ fn spawn_row(
     });
 }
 
+#[allow(clippy::type_complexity)]
 pub(super) fn update(
     mut commands: Commands,
     link: Option<Res<net::Client>>,
@@ -554,18 +531,6 @@ mod tests {
         assert_eq!(shown.len(), ROWS);
         assert_eq!(shown[0].1.victim.id, 23);
         assert_eq!(shown[ROWS - 1].1.victim.id, 27);
-    }
-
-    #[test]
-    fn labels_name_the_weapon_then_modifiers() {
-        let shot = Cause::Rifle {
-            weapon: "M24 SWS".into(),
-            headshot: true,
-            wallbang: true,
-        };
-        assert_eq!(labels(&shot), ("M24 SWS", vec!["HEADSHOT", "WALLBANG"]));
-        assert_eq!(labels(&Cause::Fall), ("FALL", vec![]));
-        assert_eq!(labels(&Cause::Grenade).0, "40MM");
     }
 
     #[test]

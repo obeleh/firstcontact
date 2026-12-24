@@ -137,6 +137,8 @@ pub fn streak(current: u32, best: u32) -> (String, usize) {
     (format!("{current} [max: {best}]"), flames)
 }
 
+/// A handful per scoreboard, so the size gap between variants costs little.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq)]
 pub enum Block {
     /// A team's banner: the team, its score, and living players.
@@ -522,7 +524,7 @@ fn draw(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(super) fn update(
     link: Option<Res<net::Client>>,
     prefs: Res<settings::Settings>,
