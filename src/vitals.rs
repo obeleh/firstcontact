@@ -190,8 +190,14 @@ pub fn spawn(commands: &mut Commands, images: &mut Assets<Image>) {
 }
 
 #[allow(clippy::type_complexity)]
+#[allow(clippy::too_many_arguments)]
 pub fn update(
     p: Res<Player>,
+    (link, killcam, fixed): (
+        Option<Res<net::Client>>,
+        Res<killcam::Killcam>,
+        Res<Time<Fixed>>,
+    ),
     mut panel: Single<&mut Outline, With<VitalsPanel>>,
     body: Single<&ImageNode, With<BodyMap>>,
     mut text: Single<(&mut Text, &mut TextColor), (With<Readout>, Without<InjuryNote>)>,
@@ -199,7 +205,11 @@ pub fn update(
     mut images: ResMut<Assets<Image>>,
     mut last: Local<Option<(u8, u16, Option<Region>)>>,
 ) {
-    let h = p.health;
+    // The killer's health while the killcam replays (#414).
+    let killer = link
+        .as_deref()
+        .and_then(|l| killcam::killer(l, &killcam, &p, fixed.overstep_fraction()));
+    let h = killer.as_ref().unwrap_or(&p).health;
     let key = Some((h.hp, h.wounds, h.last));
     if *last == key {
         return;

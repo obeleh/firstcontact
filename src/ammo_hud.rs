@@ -343,6 +343,7 @@ pub struct CacheKey {
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn update(
     p: Res<Player>,
+    (link, killcam): (Option<Res<net::Client>>, Res<killcam::Killcam>),
     c: Res<Controls>,
     prefs: Res<settings::Settings>,
     fixed: Res<Time<Fixed>>,
@@ -387,9 +388,14 @@ pub fn update(
     >,
     mut last: Local<Option<CacheKey>>,
 ) {
+    // The killer's rounds while the killcam replays (#414).
+    let killer = link
+        .as_deref()
+        .and_then(|l| killcam::killer(l, &killcam, &p, fixed.overstep_fraction()));
+    let p = killer.as_ref().unwrap_or(&p);
     let readout = p.ammo_readout();
     let reload_progress = if readout.reloading {
-        if c.reload_view.elapsed.is_some() {
+        if killer.is_none() && c.reload_view.elapsed.is_some() {
             c.reload_view.progress(fixed.overstep_fraction())
         } else {
             (1. - p.reload / RELOAD_SECONDS).clamp(0., 1.)
@@ -580,6 +586,7 @@ mod tests {
             .insert_resource(Controls::default())
             .insert_resource(settings::Settings::default())
             .insert_resource(Time::<Fixed>::from_hz(64.))
+            .init_resource::<killcam::Killcam>()
             .add_systems(Startup, |mut commands: Commands| {
                 commands.spawn(Window {
                     resolution: (1280, 720).into(),
