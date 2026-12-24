@@ -110,10 +110,10 @@ The crate is not `rustfmt`-clean. Running `cargo fmt` over everything rewrites c
 
 ## Committing, landing and closing
 
-- Stage only your files, never `tmp/`. Commit with `git fc-commit -m "type(scope): summary" -m "body"` (see [CLAUDE.md](../CLAUDE.md)). End the body with `Closes #N` on its own line, one line for each issue the commit finishes. Repeat those closing lines in the pull request description so GitHub closes the issues on merge.
+- Stage only your files, never `tmp/`. Leave the first-contact version unchanged. CI computes it after merge. Commit with `git fc-commit -m "type(scope): summary" -m "body"` (see [CLAUDE.md](../CLAUDE.md)). End the body with `Closes #N` on its own line, one line for each issue the commit finishes. Repeat those closing lines in the pull request description so GitHub closes the issues on merge.
 - Do not add a `Co-Authored-By` trailer.
 - The agent owns both opening and merging the pull request. Push the issue branch with `git push -u origin HEAD` and run `gh pr create --base main`. Include the change, verification results and linked issues. Never push directly to `main`.
-- Monitor checks and address failures and review comments. If the branch conflicts with `main`, update it, recalculate the version bump against the new base and rerun the checks.
+- Monitor checks and address failures and review comments. If the branch conflicts with `main`, update it, retain main’s first-contact version in both Cargo files and preserve dependency changes and rerun the checks.
 - Request any required independent approval and share the PR link with the maintainer. Continue the loop while review is pending. Never bypass branch protection.
 - Once checks pass and approvals are in place, merge with `gh pr merge N --merge` using the PR number. Verify the merge on `origin/main` and check the resulting CI run.
 - After the merge, confirm with `gh issue view N --json state` that each issue is closed. Then remove its label with `gh issue edit N -R obeleh/firstcontact --remove-label "in progress"`, so closed issues do not show up as active work.

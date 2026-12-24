@@ -13,4 +13,4 @@ Read plan.md before changing the project. Start with the first unblocked task. S
 
 ## Commits
 
-Conventional Commits and a matching Cargo version bump are required. Follow [the local commit workflow](CLAUDE.md) and use `git fc-commit` after staging.
+Conventional Commits are required. Leave the game package version unchanged. Release CI assigns versions after merge. Follow [the local commit workflow](CLAUDE.md) and use `git fc-commit` after staging.

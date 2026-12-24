@@ -97,7 +97,7 @@ cargo build --locked --release --no-default-features
 # (add --no-default-features for the headless build). CI runs the same check.
 python3 scripts/lint-changed.py
 
-# Install commit hooks and make a Conventional Commit (auto-bumps Cargo version)
+# Install commit hooks and make a Conventional Commit (release CI assigns versions after merge)
 python3 scripts/fc_version.py install
 git fc-commit "fix(net): describe the change"
 ```
