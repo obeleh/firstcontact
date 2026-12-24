@@ -56,7 +56,20 @@ Press **F10**, or **REPLAYS** in the match bar, to list your recordings, newest 
 - how long the match ran;
 - the final team score, or the deathmatch leader's kills.
 
-Choose a row with **Up**/**Down**, **Page Up**/**Page Down** or the mouse to see its scoreboard and the game version that recorded it. A file that cannot be played is listed in orange with the reason. **Esc** or **F10** closes the menu. The menu reads the `replays/` folder again each time it opens.
+Choose a row with **Up**/**Down**, **Page Up**/**Page Down** or the mouse to see its scoreboard and the game version that recorded it. A file that cannot be played is listed in orange with the reason. **Enter** or **WATCH** plays the chosen recording in the game world. **Esc** or **F10** closes the menu. The menu reads the `replays/` folder again each time it opens.
+
+## Watch a recording
+
+Watching needs the offline game: leave the server first. The recording's map replaces the offline map until you leave, and every soldier moves as recorded. You look through the recording player's eyes. When the player you watch goes down, the camera circles where they fell.
+
+| Control | Action |
+| --- | --- |
+| **Space** | Play or pause. Playing from the end starts again. |
+| **Up** / **Down** | Speed: 0.25×, 0.5×, 1×, 2× or 4×. |
+| **Left** / **Right** | Skip 5 seconds back or forward. |
+| Click the timeline | Jump to that moment. Green marks are your kills, red your deaths, orange round starts. |
+| Left / right click in the view | Look through the next or previous living player. |
+| **Esc** | Stop watching and return to the offline map. |
 
 ## Playback
 
@@ -70,6 +83,6 @@ Choose a row with **Up**/**Down**, **Page Up**/**Page Down** or the mouse to see
 `replay::list` reads the `replays/` folder, newest first. For each file it gives the map, mode, date, duration and final score, or the reason the file cannot be played.
 
 Not built yet (#255):
-- playing a recording in the game world;
-- the first-person, chase and free cameras;
+- shots, grenades, smoke and doors while watching;
+- the chase and free cameras;
 - the HUD toggle and the spectator overlay.

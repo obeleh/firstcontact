@@ -3,10 +3,11 @@
 //! score; a file that cannot be played says why instead. It opens with F10
 //! or from the match bar and reads the folder again each time it opens.
 //! Up/Down or the mouse pick a row, whose scoreboard shows below the list;
-//! Esc or F10 close it.
-use super::{Controls, browser, hud_style, scene, settings};
+//! Enter or WATCH plays it in the game world, and Esc or F10 close it.
+use super::{Controls, browser, hud_style, scene, settings, watch};
+use crate::net;
 use crate::net::Score;
-use crate::replay::{self, ReplayError, Summary};
+use crate::replay::{self, Replay, ReplayError, Summary};
 use bevy::prelude::*;
 use std::path::{Path, PathBuf};
 
@@ -19,6 +20,7 @@ pub struct Entry {
     /// The final scoreboard, or why the file cannot be played.
     pub detail: String,
     pub playable: bool,
+    pub path: PathBuf,
 }
 
 /// `12:05`, or `1:02:05` past an hour.
@@ -120,12 +122,14 @@ pub fn entry(path: &Path, summary: &Result<Summary, ReplayError>) -> Entry {
                 ),
                 detail: scoreboard(s),
                 playable: true,
+                path: path.into(),
             }
         }
         Err(e) => Entry {
             row: format!("{name}  (cannot be played)"),
             detail: format!("Cannot play {name}: {e}."),
             playable: false,
+            path: path.into(),
         },
     }
 }
@@ -150,6 +154,8 @@ pub(super) struct Theater {
     highlight: usize,
     /// The first row in view.
     top: usize,
+    /// Why the chosen recording could not be watched.
+    notice: Option<String>,
 }
 
 impl Theater {
@@ -160,6 +166,32 @@ impl Theater {
         self.open = true;
         self.highlight = 0;
         self.top = 0;
+        self.notice = None;
+    }
+
+    /// Opens the chosen recording to watch and closes the menu, or says
+    /// why it cannot be watched. Online, the match keeps the world.
+    pub fn watch(&mut self, online: bool) -> Option<Replay> {
+        let entry = self.entries.get(self.highlight)?;
+        let opened = if online {
+            Err("Leave the server to watch a recording.".into())
+        } else if !entry.playable {
+            Err(entry.detail.clone())
+        } else {
+            Replay::open(&entry.path)
+                .map_err(|e| format!("Cannot play this recording: {e}."))
+                .and_then(|replay| watch::level(&replay).map(|_| replay))
+        };
+        match opened {
+            Ok(replay) => {
+                self.close();
+                Some(replay)
+            }
+            Err(why) => {
+                self.notice = Some(why);
+                None
+            }
+        }
     }
 
     fn close(&mut self) {
@@ -174,6 +206,7 @@ impl Theater {
             return;
         }
         self.highlight = self.highlight.saturating_add_signed(step).min(n - 1);
+        self.notice = None;
         if self.highlight < self.top {
             self.top = self.highlight;
         } else if self.highlight >= self.top + ROWS {
@@ -198,6 +231,8 @@ pub(super) struct FooterText;
 pub(super) struct Slot(usize);
 #[derive(Component)]
 pub(super) struct Close;
+#[derive(Component)]
+pub(super) struct WatchButton;
 /// A button elsewhere, as in the match bar, that opens the menu.
 #[derive(Component)]
 pub(super) struct OpenReplays;
@@ -284,6 +319,18 @@ pub(super) fn setup(mut commands: Commands) {
             .with_children(|buttons| {
                 buttons.spawn((
                     Button,
+                    WatchButton,
+                    Node {
+                        padding: UiRect::axes(px(14), px(8)),
+                        border: UiRect::all(px(1.5)),
+                        ..default()
+                    },
+                    BackgroundColor(ROW_FILL),
+                    BorderColor::all(hud_style::BORDER_NORMAL),
+                    children![label("WATCH (Enter)", 13., Color::WHITE)],
+                ));
+                buttons.spawn((
+                    Button,
                     Close,
                     Node {
                         padding: UiRect::axes(px(14), px(8)),
@@ -308,6 +355,8 @@ pub(super) fn update(
     prefs: Res<settings::Settings>,
     browser: Res<browser::Browser>,
     controls: Res<Controls>,
+    link: Option<Res<net::Client>>,
+    mut watch: ResMut<watch::Watch>,
     keys: Res<ButtonInput<KeyCode>>,
     mut root: Single<&mut Node, (With<Root>, Without<Slot>)>,
     mut texts: ParamSet<(
@@ -317,6 +366,7 @@ pub(super) fn update(
     )>,
     hovered: Query<(&Interaction, &Slot), Changed<Interaction>>,
     closers: Query<&Interaction, (Changed<Interaction>, With<Close>)>,
+    watchers: Query<&Interaction, (Changed<Interaction>, With<WatchButton>)>,
     openers: Query<&Interaction, (Changed<Interaction>, With<OpenReplays>)>,
     mut slots: Query<(&Slot, &mut Node, &mut BackgroundColor, &Children)>,
 ) {
@@ -339,6 +389,12 @@ pub(super) fn update(
         || closers.iter().any(|i| *i == Interaction::Pressed)
     {
         theater.close();
+    } else if keys.any_just_pressed([KeyCode::Enter, KeyCode::NumpadEnter])
+        || watchers.iter().any(|i| *i == Interaction::Pressed)
+    {
+        if let Some(replay) = theater.watch(link.is_some()) {
+            watch.request = Some(replay);
+        }
     } else {
         if keys.just_pressed(KeyCode::ArrowUp) {
             theater.step(-1);
@@ -393,10 +449,10 @@ pub(super) fn update(
     }
     let (detail, footer) = match (theater.entries.get(theater.highlight), &theater.folder) {
         (Some(e), _) => (
-            e.detail.clone(),
+            theater.notice.clone().unwrap_or_else(|| e.detail.clone()),
             format!(
-                "{} of {} recordings. Up/Down or the mouse to choose, Esc or F10 to close. \
-                 Playing a recording in the game world is not available yet.",
+                "{} of {} recordings. Up/Down or the mouse to choose, Enter to watch, \
+                 Esc or F10 to close.",
                 theater.highlight + 1,
                 theater.entries.len()
             ),
@@ -512,6 +568,30 @@ mod tests {
         );
         assert!(list[2].row.contains("no score"));
         assert!(list[2].detail.contains("No scoreboard"));
+
+        // Enter on a damaged file, or while online, explains instead.
+        let mut theater = Theater {
+            entries: list,
+            open: true,
+            ..default()
+        };
+        assert!(theater.watch(false).is_none());
+        assert_eq!(
+            theater.notice.as_deref(),
+            Some(theater.entries[0].detail.as_str())
+        );
+        theater.step(1);
+        assert!(theater.notice.is_none());
+        assert!(theater.watch(true).is_none());
+        assert_eq!(
+            theater.notice.as_deref(),
+            Some("Leave the server to watch a recording.")
+        );
+        assert!(theater.open);
+        // Offline it hands over the opened recording and closes.
+        let replay = theater.watch(false).unwrap();
+        assert_eq!(replay.header.map, "Embassy");
+        assert!(!theater.open && theater.just_closed);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -523,6 +603,7 @@ mod tests {
                     row: i.to_string(),
                     detail: String::new(),
                     playable: true,
+                    path: PathBuf::new(),
                 })
                 .collect(),
             open: true,

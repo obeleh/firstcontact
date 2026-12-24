@@ -420,8 +420,26 @@ pub fn remotes(
     fixed: Res<Time<Fixed>>,
     killcam: Res<super::killcam::Killcam>,
     spectate: Res<super::spectate::Spectate>,
+    watch: Res<super::watch::Watch>,
 ) {
-    let Some(mut link) = link else {
+    // A recording being watched shows everyone as recorded, except the
+    // player whose eyes the camera looks through (#255).
+    let (poses, hidden) = if let Some((poses, eyes)) = watch.shown() {
+        (poses.to_vec(), eyes)
+    } else if let Some(mut link) = link {
+        let live = if link.error.is_some() {
+            vec![]
+        } else {
+            link.playback.sample(time.delta_secs())
+        };
+        // The killcam shows everyone where they were, except the killer whose
+        // eyes the camera looks through.
+        let (poses, hidden) = super::killcam::poses(&link, &killcam, fixed.overstep_fraction())
+            .map_or((live, None), |(poses, killer)| (poses, Some(killer)));
+        // Nor the teammate being watched (#267).
+        let hidden = hidden.or_else(|| spectate.eyes(&poses));
+        (poses, hidden)
+    } else {
         for (entity, actor, _, _, _) in &existing {
             flashes.clear_remote(actor.id);
             wound_queue.clear_remote(actor.id);
@@ -429,17 +447,6 @@ pub fn remotes(
         }
         return;
     };
-    let live = if link.error.is_some() {
-        vec![]
-    } else {
-        link.playback.sample(time.delta_secs())
-    };
-    // The killcam shows everyone where they were, except the killer whose
-    // eyes the camera looks through.
-    let (poses, hidden) = super::killcam::poses(&link, &killcam, fixed.overstep_fraction())
-        .map_or((live, None), |(poses, killer)| (poses, Some(killer)));
-    // Nor the teammate being watched (#267).
-    let hidden = hidden.or_else(|| spectate.eyes(&poses));
     let dt = time.delta_secs();
     for (entity, mut actor, mut root, children, mut visibility) in &mut existing {
         visibility.set_if_neq(if hidden == Some(actor.id) {
