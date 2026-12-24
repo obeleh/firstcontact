@@ -360,7 +360,7 @@ fn catalog_matches_shipped_art() {
 /// world-space repeat period (metres), and perceptual roughness.
 pub fn fallback_surface(name: &str) -> (&'static str, f32, f32) {
     match name {
-        "ground" | "bank" => ("fc-ground.jpg", 8.0, 0.95),
+        "ground" | "bank" | "lawn" => ("fc-ground.jpg", 8.0, 0.95),
         "backstop" => ("fc-track.jpg", 5.0, 0.95),
         "brick" => ("red_brick_03.jpg", 2.0, 0.92),
         "facade" => ("large_red_bricks.jpg", 2.6, 0.90),

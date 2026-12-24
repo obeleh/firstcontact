@@ -652,6 +652,8 @@ fn bundled(path: impl AsRef<Path>) -> PathBuf {
 /// rather than leaking a fresh `&'static str`.
 pub const SOLID_NAMES: &[&str] = &[
     "ground",
+    // A mown lawn: grass underfoot, drawn with short meadow blades (#466).
+    "lawn",
     "backstop",
     "board",
     "post",
@@ -2241,6 +2243,73 @@ mod tests {
                 s.name,
                 s.pos
             );
+        }
+    }
+
+    /// Embassy's courtyard, the yard between the building and the compound
+    /// wall, is a mown lawn (#466). Flagstone paths cross it from each side
+    /// and back door to the courtyard entrance facing it; the entrance
+    /// forecourt stays paved.
+    #[test]
+    fn embassy_courtyard_is_a_lawn_with_flagstone_paths() {
+        let world = fixture(Level::Embassy)
+            .to_range(Level::Embassy)
+            .expect("embassy validates");
+        let floor = |x: f32, z: f32| {
+            world
+                .ray(Vec3::new(x, 0.5, z), Vec3::NEG_Y, 1.)
+                .map(|h| h.name)
+        };
+        // West, east, front corners and back of the yard.
+        for (x, z) in [
+            (-16.5, -20.),
+            (16.5, -32.),
+            (17.5, -12.),
+            (-10.5, -16.),
+            (6., -42.5),
+        ] {
+            assert_eq!(floor(x, z), Some("lawn"), "at ({x}, {z})");
+        }
+        // The entrance forecourt and the portico stay paved.
+        assert_eq!(floor(8., -12.), Some("stone"));
+        assert_eq!(floor(0., -16.), Some("ground"));
+        // Door to gate (at the back, to the plaza paving that runs out
+        // through the gate): a stone underfoot somewhere across the path at
+        // almost every step, with only narrow lawn seams between rows.
+        for (from, to) in [
+            (Vec2::new(-13.3, -27.5), Vec2::new(-19.75, -27.5)),
+            (Vec2::new(13.3, -23.8), Vec2::new(19.75, -23.8)),
+            (Vec2::new(0., -40.1), Vec2::new(0., -43.95)),
+        ] {
+            let steps = 60;
+            let mut stone = 0;
+            let mut gap = 0.;
+            let mut widest = 0f32;
+            let across = (to - from).normalize().perp();
+            for i in 0..=steps {
+                let p = from.lerp(to, i as f32 / steps as f32);
+                let mut on_stone = false;
+                for side in [-0.25, 0., 0.25] {
+                    let q = p + across * side;
+                    match floor(q.x, q.y) {
+                        Some("platform") => on_stone = true,
+                        Some("lawn") => {}
+                        other => panic!("{other:?} on the path at {q}"),
+                    }
+                }
+                if on_stone {
+                    stone += 1;
+                    gap = 0.;
+                } else {
+                    gap += from.distance(to) / steps as f32;
+                    widest = widest.max(gap);
+                }
+            }
+            assert!(
+                stone * 10 >= steps * 7,
+                "{stone} of {steps} steps on stone from {from} to {to}"
+            );
+            assert!(widest < 0.25, "a {widest} m stride from {from} to {to}");
         }
     }
 

@@ -6,6 +6,8 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use std::collections::HashMap;
 
 const TILE: f32 = 8.;
+/// How tall the blades of a mown lawn stand, in metres.
+const MOWN: f32 = 0.045;
 const RADIUS: i32 = 6;
 
 #[derive(Default)]
@@ -99,6 +101,7 @@ pub(super) fn stream(
 fn native_grass(s: &crate::sim::Solid) -> bool {
     !s.collision_only
         && (s.name == "grass"
+            || s.name == "lawn"
             || (matches!(s.name, "ground" | "bank") && matches!(s.color, 0x74734b | 0x666739)))
 }
 
@@ -184,7 +187,11 @@ fn patch(map: &Range, tile: IVec2) -> Option<Mesh> {
         }
         let angle = rng.next() * std::f32::consts::PI;
         let lush = growth(p * 0.37) * 0.65 + growth(p * 1.4) * 0.35;
-        let height = (0.055 + 0.26 * lush) * (0.68 + 0.55 * rng.next());
+        let mut height = (0.055 + 0.26 * lush) * (0.68 + 0.55 * rng.next());
+        // A kept lawn is mown short and even (#466).
+        if map.0.get(h.surface).is_some_and(|s| s.name == "lawn") {
+            height = MOWN.lerp(height, 0.12);
+        }
         let tint = 0.68 + 0.31 * rng.next();
         for a in [angle, angle + 0.94 + rng.next() * 1.25] {
             let mut side = vec3(a.cos(), 0., a.sin()) * (0.18 + 0.18 * rng.next() + lush * 0.17);
@@ -309,6 +316,47 @@ mod tests {
             assert!(root.x + root.z <= 8.001);
             assert!((root.y + 0.018 - 10. - root.x * 0.25).abs() < 0.001);
         }
+    }
+
+    /// A lawn grows short, even blades where native grass grows long, and
+    /// none on a flagstone laid in it (#466).
+    #[test]
+    fn a_lawn_is_mown_short_and_flagstones_stay_clear() {
+        let heights = |name: &'static str, color: u32| {
+            let mut map = Range::default();
+            map.block(name, vec3(4., 0.003, 4.), vec3(8., 0.006, 8.), color);
+            // A flagstone across the middle of the tile.
+            map.block(
+                "platform",
+                vec3(4., 0.007, 4.),
+                vec3(8., 0.014, 1.),
+                0xb9b3a6,
+            );
+            let tile = patch(&map, IVec2::ZERO).expect("grass grows");
+            let points = tile
+                .attribute(Mesh::ATTRIBUTE_POSITION)
+                .unwrap()
+                .as_float3()
+                .unwrap()
+                .to_vec();
+            points
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|card| {
+                    let root = (Vec3::from_array(card[0]) + Vec3::from_array(card[1])) * 0.5;
+                    assert!(
+                        (root.z - 4.).abs() > 0.5,
+                        "a blade grows on the flagstone at {root}"
+                    );
+                    card[2][1] - (root.y + 0.018)
+                })
+                .fold(0f32, f32::max)
+        };
+        let lawn = heights("lawn", 0x5e7a3a);
+        let meadow = heights("ground", 0x74734b);
+        assert!(lawn <= 0.08, "lawn blades reach {lawn} m");
+        assert!(meadow > 2. * lawn, "meadow {meadow} m, lawn {lawn} m");
     }
 
     #[test]
