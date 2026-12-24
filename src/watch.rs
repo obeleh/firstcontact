@@ -9,17 +9,20 @@
 //! C changes the camera: through the eyes, chasing the player (right drag
 //! orbits, the wheel zooms) or flying free (right drag looks, WASD moves,
 //! Q/E go down and up, Shift is faster). H hides every panel for clean
-//! footage. Space plays or pauses, Up and Down change the speed, Left and
+//! footage. O shows the overlay: each soldier's name, health and weapon
+//! over their head, and an outline in their team colour through walls.
+//! Space plays or pauses, Up and Down change the speed, Left and
 //! Right skip five seconds and a click on the timeline jumps there. Esc
 //! leaves.
 use super::{Controls, hud_style, killcam, scene, spectate, theater};
-use crate::net::{self, Event, Pose};
+use crate::net::{self, Event, Pose, Score, Team};
 use crate::replay::{MarkerKind, Playback, Replay, ReplayError};
 use crate::sim::{DT, Level, Player, Range, Smoke};
 use bevy::{
     input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll},
     prelude::*,
     ui::RelativeCursorPosition,
+    window::PrimaryWindow,
 };
 
 /// Seconds the arrow keys skip.
@@ -112,6 +115,8 @@ pub struct Watch {
     free: (Vec3, Vec2),
     /// Every panel is hidden, for clean footage.
     pub clean: bool,
+    /// Names, health, weapons and outlines show over the soldiers.
+    pub overlay: bool,
     /// The last tick whose shots have been played.
     seen: Option<u64>,
     /// Shots fired or landed since the last frame, with their tick.
@@ -249,6 +254,24 @@ impl Watch {
         Some((&self.poses, eyes))
     }
 
+    /// What the overlay shows over each living soldier in view, in the
+    /// order of the recording; nothing while it is off. The player whose
+    /// eyes the camera is in gets none.
+    pub fn tags(&mut self) -> Vec<Tag> {
+        let Some((_, hidden)) = self.shown().filter(|_| self.overlay) else {
+            return Vec::new();
+        };
+        let Some(playback) = &mut self.playback else {
+            return Vec::new();
+        };
+        let scores = playback.scores().unwrap_or(&[]);
+        self.poses
+            .iter()
+            .filter(|p| p.alive() && Some(p.id) != hidden)
+            .map(|pose| Tag::new(pose, scores.iter().find(|s| s.id == pose.id)))
+            .collect()
+    }
+
     fn stop(&mut self) {
         *self = Self {
             just_closed: true,
@@ -257,6 +280,81 @@ impl Watch {
         };
     }
 }
+
+/// The overlay over one soldier.
+#[derive(Clone)]
+pub struct Tag {
+    pub pose: Pose,
+    pub name: String,
+    pub weapon: String,
+    pub team: Option<Team>,
+}
+
+impl Tag {
+    fn new(pose: &Pose, score: Option<&Score>) -> Self {
+        Self {
+            pose: *pose,
+            name: score.map_or_else(|| format!("Soldier {}", pose.id), |s| s.name.clone()),
+            weapon: score.map(|s| s.weapon.clone()).unwrap_or_default(),
+            team: score.and_then(|s| s.team),
+        }
+    }
+
+    /// Health left, from 0 to 1.
+    pub fn health(&self) -> f32 {
+        (f32::from(self.pose.hp) / 100.).min(1.)
+    }
+
+    /// Just above their head, where the label goes.
+    pub fn head(&self) -> Vec3 {
+        self.pose.feet + Vec3::Y * (self.pose.height + 0.35)
+    }
+
+    pub fn color(&self) -> Color {
+        self.team
+            .map_or_else(|| scene::color(0xffae53), super::match_hud::team_color)
+    }
+}
+
+/// Where `point` shows on a `size` screen, in pixels from the top left, or
+/// `None` when it is behind the camera or well off screen.
+pub fn screen(clip_from_world: Mat4, point: Vec3, size: Vec2) -> Option<Vec2> {
+    let clip = clip_from_world * point.extend(1.);
+    if clip.w <= 0. {
+        return None;
+    }
+    let ndc = clip.truncate() / clip.w;
+    (ndc.x.abs() <= 1.2 && ndc.y.abs() <= 1.2)
+        .then(|| vec2((ndc.x + 1.) / 2. * size.x, (1. - ndc.y) / 2. * size.y))
+}
+
+/// The overlay's outlines, drawn over walls.
+#[derive(Default, Reflect, GizmoConfigGroup)]
+pub struct Xray;
+
+pub fn configure(app: &mut App) {
+    app.init_gizmo_group::<Xray>();
+    let mut store = app.world_mut().resource_mut::<GizmoConfigStore>();
+    let (xray, _) = store.config_mut::<Xray>();
+    xray.depth_bias = -1.;
+    xray.line.width = 2.;
+}
+
+/// Labels over the soldiers, kept when the panels are hidden.
+#[derive(Component)]
+pub struct Labels;
+/// The overlay label in slot `n`.
+#[derive(Component)]
+pub struct Label(usize);
+#[derive(Component)]
+pub struct LabelText(usize);
+#[derive(Component)]
+pub struct LabelFill(usize);
+
+/// Labels on screen at once.
+const LABELS: usize = 16;
+/// A label's width and height in pixels.
+const LABEL: Vec2 = vec2(140., 44.);
 
 #[derive(Component)]
 pub struct Panel;
@@ -338,11 +436,68 @@ pub fn setup(mut commands: Commands) {
                 },
                 BackgroundColor(Color::srgba(0.49, 0.77, 0.63, 0.55)),
             ));
-            card.spawn(text(12., hud_style::TEXT_MUTED))
+            card.spawn(text(11., hud_style::TEXT_MUTED))
                 .insert(Text::new(
-                    "SPACE pause  UP/DOWN speed  LEFT/RIGHT 5 s  C camera  H hide  \
-                 click: next player  right drag: turn  ESC leave",
+                    "SPACE pause  UP/DOWN speed  LEFT/RIGHT 5 s  C camera  O overlay  \
+                 H hide  click: next  right drag: turn  ESC leave",
                 ));
+        });
+    commands
+        .spawn((
+            Labels,
+            GlobalZIndex(30),
+            bevy::ui::FocusPolicy::Pass,
+            Node {
+                position_type: PositionType::Absolute,
+                width: percent(100.),
+                height: percent(100.),
+                ..default()
+            },
+        ))
+        .with_children(|layer| {
+            for n in 0..LABELS {
+                layer
+                    .spawn((
+                        Label(n),
+                        Node {
+                            position_type: PositionType::Absolute,
+                            display: Display::None,
+                            width: px(LABEL.x),
+                            height: px(LABEL.y),
+                            flex_direction: FlexDirection::Column,
+                            align_items: AlignItems::Center,
+                            justify_content: JustifyContent::End,
+                            row_gap: px(3),
+                            ..default()
+                        },
+                    ))
+                    .with_children(|label| {
+                        label.spawn((
+                            LabelText(n),
+                            text(12., hud_style::TEXT_PRIMARY),
+                            TextLayout::new_with_justify(Justify::Center),
+                            TextShadow::default(),
+                        ));
+                        label
+                            .spawn((
+                                Node {
+                                    width: px(60),
+                                    height: px(5),
+                                    ..default()
+                                },
+                                BackgroundColor(Color::srgba(0., 0., 0., 0.6)),
+                            ))
+                            .with_child((
+                                LabelFill(n),
+                                Node {
+                                    width: percent(100.),
+                                    height: percent(100.),
+                                    ..default()
+                                },
+                                BackgroundColor(Color::WHITE),
+                            ));
+                    });
+            }
         });
 }
 
@@ -425,6 +580,9 @@ pub fn update(
         }
         if keys.just_pressed(KeyCode::KeyH) {
             watch.clean = !watch.clean;
+        }
+        if keys.just_pressed(KeyCode::KeyO) {
+            watch.overlay = !watch.overlay;
         }
         let over_panel = panel.cursor_over() && !watch.clean;
         let drag = if mouse.pressed(MouseButton::Right) && !over_panel {
@@ -604,6 +762,7 @@ pub fn hud(
             With<Node>,
             Without<ChildOf>,
             Without<super::night_vision::WorldViewport>,
+            Without<Labels>,
         ),
     >,
     mut stash: Local<Vec<(Entity, Visibility)>>,
@@ -667,13 +826,14 @@ pub fn hud(
     let header = playback.header();
     let state = if playback.paused { "PAUSED" } else { "PLAYING" };
     status.0 = format!(
-        "REPLAY   {}  {}   {} / {}   {}x   {state}   {}",
+        "REPLAY   {}  {}   {} / {}   {}x   {state}   {}{}",
         header.map,
         header.mode.label(),
         clock(playback.time()),
         clock(playback.duration()),
         playback.speed(),
-        watch.view.label()
+        watch.view.label(),
+        if watch.overlay { "   OVERLAY" } else { "" }
     );
     if let Some(error) = &watch.error {
         caption.0.0.clone_from(error);
@@ -692,6 +852,71 @@ pub fn hud(
     };
     caption.0.0 = line.unwrap_or_else(|| "Nobody in view".into());
     caption.1.0 = scene::color(hud_style::TEXT_PRIMARY);
+}
+
+/// Draws the overlay: an outline through walls and a label over each
+/// soldier. Runs after the camera has moved.
+#[allow(clippy::type_complexity)]
+pub fn overlay(
+    mut watch: ResMut<Watch>,
+    camera: Single<(&Camera, &Transform), With<Camera3d>>,
+    window: Single<&Window, With<PrimaryWindow>>,
+    mut xray: Gizmos<Xray>,
+    mut labels: Query<(&Label, &mut Node), Without<LabelFill>>,
+    mut texts: Query<(&LabelText, &mut Text, &mut TextColor)>,
+    mut fills: Query<(&LabelFill, &mut Node, &mut BackgroundColor), Without<Label>>,
+) {
+    let tags = watch.tags();
+    let (lens, at) = *camera;
+    let clip_from_world = lens.clip_from_view() * at.to_matrix().inverse();
+    let size = vec2(window.width(), window.height());
+    let mut placed = vec![None; LABELS];
+    for (n, tag) in tags.iter().enumerate() {
+        let color = tag.color();
+        fc_server::rewind::body(&tag.pose).visit_volumes(|v| {
+            let axis = v.b - v.a;
+            let rotation = Quat::from_rotation_arc(Vec3::Y, axis.normalize_or(Vec3::Y));
+            xray.primitive_3d(
+                &Capsule3d::new(v.radius, axis.length()),
+                Isometry3d::new(v.a.lerp(v.b, 0.5), rotation),
+                color,
+            )
+            .resolution(8);
+        });
+        if let Some(slot) = placed.get_mut(n) {
+            *slot = screen(clip_from_world, tag.head(), size).map(|p| (p, tag));
+        }
+    }
+    for (label, mut node) in &mut labels {
+        match placed[label.0] {
+            Some((p, _)) => {
+                node.display = Display::Flex;
+                node.left = px(p.x - LABEL.x / 2.);
+                node.top = px(p.y - LABEL.y);
+            }
+            None => node.display = Display::None,
+        }
+    }
+    for (label, mut text, mut color) in &mut texts {
+        if let Some((_, tag)) = placed[label.0] {
+            let line = if tag.weapon.is_empty() {
+                tag.name.clone()
+            } else {
+                format!("{}\n{}", tag.name, tag.weapon)
+            };
+            if text.0 != line {
+                text.0 = line;
+            }
+            color.0 = tag.color();
+        }
+    }
+    for (fill, mut node, mut color) in &mut fills {
+        if let Some((_, tag)) = placed[fill.0] {
+            let health = tag.health();
+            node.width = percent(100. * health);
+            color.0 = Color::srgb(1. - health, 0.35 + 0.5 * health, 0.3);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -836,6 +1061,77 @@ mod tests {
         watch.cycle(&at);
         assert_eq!(watch.view, View::Eyes);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_overlay_tags_every_living_soldier_in_view_but_the_one_watched() {
+        let (dir, replay) = recording();
+        let mut watch = Watch::default();
+        watch.start(replay);
+        assert!(watch.tags().is_empty(), "the overlay starts off");
+        watch.overlay = true;
+        let ids = |w: &mut Watch| w.tags().iter().map(|t| t.pose.id).collect::<Vec<_>>();
+        // Through the recording player's eyes only the other soldier shows.
+        assert_eq!(ids(&mut watch), [9]);
+        let at = Transform::default();
+        watch.cycle(&at);
+        let tags = watch.tags();
+        assert_eq!(tags.iter().map(|t| t.pose.id).collect::<Vec<_>>(), [ME, 9]);
+        assert_eq!(tags[0].name, "Sjuul");
+        assert_eq!(tags[1].name, "Soldier 9", "a soldier the scores lack");
+        assert_eq!(tags[0].health(), 1.);
+        assert!(tags[0].head().y > tags[0].pose.feet.y + tags[0].pose.height);
+        // The fallen get no tag.
+        watch.advance(1.5);
+        assert_eq!(ids(&mut watch), [9]);
+        watch.overlay = false;
+        assert!(watch.tags().is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_tag_shows_the_score_name_weapon_health_and_team_colour() {
+        let mut hurt = pose(4, 0., true);
+        hurt.hp = 25;
+        let score = Score {
+            id: 4,
+            name: "Ada".into(),
+            weapon: "M4 carbine".into(),
+            team: Some(Team::Blue),
+            ..default()
+        };
+        let tag = Tag::new(&hurt, Some(&score));
+        assert_eq!(
+            (tag.name.as_str(), tag.weapon.as_str()),
+            ("Ada", "M4 carbine")
+        );
+        assert_eq!(tag.health(), 0.25);
+        assert_eq!(tag.color(), super::super::match_hud::team_color(Team::Blue));
+        let lone = Tag::new(&hurt, None);
+        assert_eq!(lone.color(), scene::color(0xffae53), "no team: orange");
+    }
+
+    #[test]
+    fn a_point_ahead_maps_onto_the_screen_and_one_behind_does_not() {
+        use bevy::camera::CameraProjection;
+        let lens = PerspectiveProjection {
+            aspect_ratio: 2.,
+            ..default()
+        };
+        // The camera at the origin looks down -z.
+        let clip_from_world = lens.get_clip_from_view();
+        let size = vec2(800., 400.);
+        let centre = screen(clip_from_world, vec3(0., 0., -10.), size).unwrap();
+        assert!(centre.distance(vec2(400., 200.)) < 1e-3, "{centre}");
+        let up_left = screen(clip_from_world, vec3(-1., 1., -10.), size).unwrap();
+        assert!(up_left.x < 400. && up_left.y < 200., "{up_left}");
+        assert_eq!(screen(clip_from_world, vec3(0., 0., 10.), size), None);
+        assert_eq!(screen(clip_from_world, vec3(100., 0., -1.), size), None);
+        // Seen from a moved camera the same rules hold.
+        let camera = Transform::from_xyz(0., 0., -20.).looking_to(Vec3::Z, Vec3::Y);
+        let moved = clip_from_world * camera.to_matrix().inverse();
+        assert!(screen(moved, vec3(0., 0., -10.), size).is_some());
+        assert_eq!(screen(moved, vec3(0., 0., -30.), size), None);
     }
 
     #[test]

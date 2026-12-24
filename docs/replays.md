@@ -64,6 +64,8 @@ Watching needs the offline game: leave the server first. The recording's map rep
 
 Shots fire with muzzle flashes, tracers and impact marks. Gunshots and impacts are heard from where the watched player stands. Grenades, smoke clouds and doors follow the recording. Effects run at the playback speed and freeze while paused. After a seek they start again from the new time, without replaying the shots in between.
 
+The overlay (**O**) shows each living soldier's name, health bar and weapon over their head, and outlines them in their team colour through walls. Soldiers without a team are outlined in orange. The player whose eyes you look through has no overlay.
+
 | Control | Action |
 | --- | --- |
 | **Space** | Play or pause. Playing from the end starts again. |
@@ -75,7 +77,8 @@ Shots fire with muzzle flashes, tracers and impact marks. Gunshots and impacts a
 | Right drag | Chase: turn around the player. Free: look around. |
 | Mouse wheel | Chase: move closer or further away. |
 | **W A S D**, **Q** / **E**, **Shift** | Free camera: fly forward, left, back and right, down and up; Shift flies faster. |
-| **H** | Hide every panel for clean footage, and press again to show them. |
+| **O** | Show or hide the overlay. |
+| **H** | Hide every panel for clean footage, and press again to show them. The overlay stays. |
 | **Esc** | Stop watching and return to the offline map. |
 
 ## Playback
@@ -88,6 +91,3 @@ Shots fire with muzzle flashes, tracers and impact marks. Gunshots and impacts a
 - timeline markers for your kills and deaths, round starts and the end of the match.
 
 `replay::list` reads the `replays/` folder, newest first. For each file it gives the map, mode, date, duration and final score, or the reason the file cannot be played.
-
-Not built yet (#255):
-- the spectator overlay.
