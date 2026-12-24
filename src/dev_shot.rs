@@ -4,7 +4,8 @@
 //! `shot-<n>.png` into `FC_SHOT_DIR` (default `.`) and exits after the last.
 //! Angles are in degrees. `FC_SHOT_SETTLE` sets the frames each pose settles
 //! for (default 90). `FC_SHOT_RIFLE` names rifles, as in `m24,m82a1`, for the
-//! poses in turn, starting over after the last. With `FC_SHOT_F5` set to a
+//! poses in turn, starting over after the last. Set `FC_SHOT_ADS=1` to hold
+//! the sights up for motion comparisons (#171). With `FC_SHOT_F5` set to a
 //! server's admin password, an online session signs in, opens the F5 server
 //! controls and counts the settle frames only once the server grants admin,
 //! for screenshots of the admin menu (#330). Without `FC_SHOT` nothing
@@ -53,6 +54,7 @@ pub fn parse(spec: &str) -> Option<Vec<Pose>> {
 pub(super) struct Shots {
     poses: Vec<Pose>,
     rifles: Vec<RifleVariant>,
+    ads: bool,
     dir: PathBuf,
     shot: usize,
     frame: u32,
@@ -82,6 +84,7 @@ impl Shots {
         );
         Some(Self {
             poses,
+            ads: std::env::var("FC_SHOT_ADS").is_ok_and(|v| v == "1"),
             rifles,
             dir: std::env::var_os("FC_SHOT_DIR").map_or_else(|| ".".into(), PathBuf::from),
             shot: 0,
@@ -105,6 +108,9 @@ pub(super) fn pin(shots: Option<Res<Shots>>, mut p: ResMut<Player>) {
         p.rifle = rifle;
     }
     if let Some(pose) = shots.poses.get(shots.shot).copied() {
+        if shots.ads {
+            p.ads = 1.;
+        }
         p.feet = pose.feet;
         p.yaw = pose.yaw;
         p.pitch = pose.pitch;
@@ -179,6 +185,32 @@ pub(super) fn update(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scripted_poses_only_override_aim_when_requested() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        world.insert_resource(Player {
+            ads: 0.4,
+            ..Default::default()
+        });
+        world.insert_resource(Shots {
+            poses: parse("1,0,-2,90,-10").unwrap(),
+            rifles: vec![],
+            ads: false,
+            dir: PathBuf::new(),
+            shot: 0,
+            frame: 0,
+            settle: 1,
+            f5: None,
+            signed_in: false,
+        });
+        world.run_system_once(pin).unwrap();
+        assert_eq!(world.resource::<Player>().ads, 0.4);
+        world.resource_mut::<Shots>().ads = true;
+        world.run_system_once(pin).unwrap();
+        assert_eq!(world.resource::<Player>().ads, 1.);
+    }
 
     #[test]
     fn poses_parse_in_degrees_and_reject_malformed_input() {
