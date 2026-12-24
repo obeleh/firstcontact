@@ -1768,6 +1768,44 @@ mod tests {
         assert!(p.feet.z > -6.25);
     }
 
+    /// The capped grey posts on Embassy's sidewalk are burgundy Amsterdam
+    /// bollards (#465): a slim round post with a collar and a ball head, and
+    /// collision as slim as what is drawn.
+    #[test]
+    fn embassy_sidewalk_posts_are_slim_burgundy_bollards() {
+        let map = fixture(Level::Embassy);
+        let range = map.to_range(Level::Embassy).unwrap();
+        for x in [-5., -2.5, 0., 2.5, 5.] {
+            let here = |p: [f32; 3]| (p[0] - x).abs() < 0.3 && (p[2] + 8.6).abs() < 0.3;
+            let posts: Vec<_> = map.solids.iter().filter(|s| here(s.pos)).collect();
+            assert_eq!(posts.len(), 1, "post at x={x}");
+            let post = posts[0];
+            assert!(post.collision_only, "post at x={x} is drawn by its pieces");
+            assert!(
+                post.size[0] <= 0.2 && post.size[2] <= 0.2,
+                "{:?}",
+                post.size
+            );
+            assert!((0.9..1.0).contains(&post.size[1]), "{:?}", post.size);
+            let pieces: Vec<_> = map.decorations.iter().filter(|d| here(d.pos)).collect();
+            assert!(pieces.iter().all(|d| d.material.color == 0x7a1e2a));
+            let has = |shape: Shape| pieces.iter().any(|d| d.shape == shape);
+            assert!(has(Shape::Cylinder) && has(Shape::Sphere), "post at x={x}");
+            // A shot passing 15 cm beside the post used to hit the 40 cm block.
+            let beside = Vec3::new(x + 0.15, 0.5, -6.);
+            assert!(
+                range
+                    .ray(beside, Vec3::NEG_Z, 5.)
+                    .is_none_or(|h| h.name != "metal")
+            );
+            let center = Vec3::new(x, 0.5, -6.);
+            let hit = range
+                .ray(center, Vec3::NEG_Z, 5.)
+                .expect("bollard stops shots");
+            assert_eq!(hit.name, "metal");
+        }
+    }
+
     #[test]
     fn validation_rejects_wrong_schema_and_id() {
         let mut rust = fixture(Level::Range);
