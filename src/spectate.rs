@@ -249,6 +249,7 @@ mod tests {
             team: None,
             assists: 0,
             weapon: "M16A4".into(),
+            finish: default(),
             ping: None,
             stats: Default::default(),
         };

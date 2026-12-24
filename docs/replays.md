@@ -25,7 +25,7 @@ Files are named `YYYYMMDD_HH-MM-SS_<GameVersion>_<GameMode>_<MapName>.replay`. T
 
 A `.replay` file starts with these parts:
 1. The 4 bytes `FCRP`.
-2. A little-endian `u16` format version, currently 4.
+2. A little-endian `u16` format version. Format 10 records the chosen rifle finish with each player's weapon in the scoreboard.
 3. A `u32` header length.
 4. The postcard-encoded header: game version, map, mode, start time and the recording player's id.
 

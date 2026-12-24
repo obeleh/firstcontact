@@ -283,19 +283,23 @@ pub fn shadow_casters(
     added: Query<Entity, Added<Mesh3d>>,
     parents: Query<&ChildOf>,
     rifles: Query<(), With<scene::Rifle>>,
-    looks: Query<(), With<RifleLook>>,
+    looks: Query<&RifleLook>,
     shadow_bodies: Query<(), With<LocalShadowBody>>,
 ) {
     for entity in &added {
-        let mut cursor = entity;
-        while let Ok(parent) = parents.get(cursor) {
-            let p = parent.parent();
+        let mut surface = view_finish::ViewSurface::Gear;
+        for p in parents.iter_ancestors(entity) {
+            if let Ok(look) = looks.get(p) {
+                surface = view_finish::ViewSurface::Rifle(look.owner);
+                if matches!(look.owner, Owner::Remote(_)) {
+                    commands.entity(entity).insert(surface);
+                    break;
+                }
+            }
             if rifles.contains(p) {
-                let weapon = parents.iter_ancestors(entity).any(|p| looks.contains(p));
-                commands.entity(entity).insert((
-                    bevy::light::NotShadowCaster,
-                    view_finish::ViewSurface { weapon },
-                ));
+                commands
+                    .entity(entity)
+                    .insert((bevy::light::NotShadowCaster, surface));
                 break;
             }
             if shadow_bodies.contains(p) {
@@ -305,7 +309,6 @@ pub fn shadow_casters(
                     .insert(MeshMaterial3d(shadow_only.0.clone()));
                 break;
             }
-            cursor = p;
         }
     }
 }
@@ -1224,14 +1227,12 @@ mod tests {
         assert!(body_mesh.contains::<MeshMaterial3d<ShadowOnly>>());
         assert!(!body_mesh.contains::<MeshMaterial3d<StandardMaterial>>());
         assert!(!body_mesh.contains::<view_finish::ViewSurface>());
-        let receives_hand_shadow = |id| {
-            app.world()
-                .get::<view_finish::ViewSurface>(id)
-                .unwrap()
-                .weapon
-        };
-        assert!(receives_hand_shadow(barrel));
-        assert!(!receives_hand_shadow(fp_child));
+        let surface = |id| app.world().get::<view_finish::ViewSurface>(id).copied();
+        assert_eq!(
+            surface(barrel),
+            Some(view_finish::ViewSurface::Rifle(Owner::Local))
+        );
+        assert_eq!(surface(fp_child), Some(view_finish::ViewSurface::Gear));
     }
 
     #[test]

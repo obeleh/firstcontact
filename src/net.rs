@@ -657,6 +657,36 @@ mod identity;
 pub fn saved_nickname() -> Option<String> {
     identity::load_saved_nickname()
 }
+
+/// A player's choice of surface treatment. It travels with the weapon label,
+/// outside the prediction and weapon simulation state.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum RifleFinish {
+    #[default]
+    Factory,
+    Service,
+    Field,
+}
+
+impl RifleFinish {
+    pub const ALL: [Self; 3] = [Self::Factory, Self::Service, Self::Field];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Factory => "Factory",
+            Self::Service => "Service",
+            Self::Field => "Field",
+        }
+    }
+
+    fn parse(name: &str) -> Result<Self, String> {
+        Self::ALL
+            .into_iter()
+            .find(|f| f.label().eq_ignore_ascii_case(name))
+            .ok_or_else(|| "Choose a finish from factory, service or field.".into())
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Score {
     pub id: u64,
@@ -670,6 +700,7 @@ pub struct Score {
     /// Lives this player damaged that someone else finished.
     pub assists: u32,
     pub weapon: String,
+    pub finish: RifleFinish,
     /// Round trip the client last reported, in milliseconds. Bots have none.
     pub ping: Option<u16>,
     /// Accuracy, damage and streaks behind the scoreboard's extra columns (#284).
@@ -1687,18 +1718,22 @@ fn credit_assists(
     }
 }
 
-/// Copy each player's current weapon and reported ping into the board.
+/// Copy each player's current weapon, finish and reported ping into the board.
 fn refresh_details<'a>(
     scores: &mut [Score],
-    details: impl Iterator<Item = (u64, &'a str, Option<u16>)>,
+    details: impl Iterator<Item = (u64, &'a str, RifleFinish, Option<u16>)>,
 ) -> bool {
     let mut dirty = false;
-    for (id, weapon, ping) in details {
+    for (id, weapon, finish, ping) in details {
         let Some(row) = scores.iter_mut().find(|r| r.id == id) else {
             continue;
         };
         if row.weapon != weapon {
             row.weapon = weapon.to_owned();
+            dirty = true;
+        }
+        if row.finish != finish {
+            row.finish = finish;
             dirty = true;
         }
         if row.ping != ping {
@@ -2048,6 +2083,7 @@ fn short_revision(bytes: &[u8; 32]) -> String {
 }
 
 struct Peer {
+    finish: RifleFinish,
     stats: Option<net_trace::ServerRow>,
     down_since: Option<Instant>,
     name: Option<String>,
@@ -2099,6 +2135,48 @@ struct Peer {
     rejoin: Option<std::net::IpAddr>,
 }
 impl Peer {
+    /// Validate the whole order before changing either the kit or its finish.
+    /// A cosmetic switch must never restock a weapon or interrupt an action.
+    fn kit_order(&mut self, text: &str) -> Result<String, String> {
+        let mut words = text.split_whitespace();
+        if words.next() == Some("/finish") {
+            let (Some(name), None) = (words.next(), words.next()) else {
+                return Err("Usage: /finish factory | service | field".into());
+            };
+            self.finish = RifleFinish::parse(name)?;
+            return Ok(format!("{} finish selected", self.finish.label()));
+        }
+
+        const USAGE: &str = "Usage: /role rifleman | sniper | medic | grenadier [rifle [finish]]";
+        let role = words.next().and_then(UnitRole::parse).ok_or(USAGE)?;
+        let rifle = match words.next() {
+            Some(name) => {
+                RifleVariant::parse(name).ok_or_else(|| format!("No rifle called {name}."))?
+            }
+            None => role.specs().default_rifle,
+        };
+        let finish = words.next().map(RifleFinish::parse).transpose()?;
+        if words.next().is_some() {
+            return Err(USAGE.into());
+        }
+        if finish.is_none() || (role, rifle) != (self.player.role, self.player.rifle) {
+            self.player.select_kit(role, rifle)?;
+        }
+        if let Some(finish) = finish {
+            self.finish = finish;
+        }
+        Ok(format!(
+            "switched to {} ({}), {}",
+            role.specs().label,
+            rifle.specs().label,
+            if self.player.health.hp > 0 {
+                "in hand now"
+            } else {
+                "from your next life"
+            }
+        ))
+    }
+
     /// Stand up fresh at `feet`, keeping the view direction.
     fn place(&mut self, feet: Vec3) {
         let role = self.player.role;
@@ -3606,38 +3684,12 @@ pub fn serve_with_art(
                         })
                     }
                 }
-            } else if text.split_whitespace().next() == Some("/role") {
-                let mut words = text.split_whitespace().skip(1);
-                let role = words.next().and_then(UnitRole::parse);
-                let rifle = words.next().map(|w| RifleVariant::parse(w).ok_or(w));
-                match (role, rifle, words.next()) {
-                    (Some(role), rifle, None) => {
-                        let rifle = rifle.unwrap_or(Ok(role.specs().default_rifle));
-                        match (peers.iter_mut().find(|p| p.id == sender), rifle) {
-                            (None, _) => Err("Player not found.".into()),
-                            (_, Err(name)) => Err(format!("No rifle called {name}.")),
-                            (Some(peer), Ok(rifle)) => {
-                                let alive = peer.player.health.hp > 0;
-                                peer.player.select_kit(role, rifle).map(|()| {
-                                    format!(
-                                        "switched to {} ({}), {}",
-                                        role.specs().label,
-                                        rifle.specs().label,
-                                        if alive {
-                                            "in hand now"
-                                        } else {
-                                            "from your next life"
-                                        }
-                                    )
-                                })
-                            }
-                        }
-                    }
-                    _ => Err(
-                        "Usage: /role rifleman | sniper | medic | grenadier [rifle], e.g. /role sniper m82a1"
-                            .into(),
-                    ),
-                }
+            } else if matches!(text.split_whitespace().next(), Some("/role" | "/finish")) {
+                peers
+                    .iter_mut()
+                    .find(|p| p.id == sender)
+                    .ok_or_else(|| "Player not found.".to_string())
+                    .and_then(|peer| peer.kit_order(&text))
             } else if matches!(
                 text.split_whitespace().next(),
                 Some("/gl") | Some("/grenade")
@@ -4487,8 +4539,11 @@ pub fn serve_with_art(
         };
         let details = peers
             .iter()
-            .map(|p| (p.id, kit_label(&p.player), p.ping))
-            .chain(bots.iter().map(|b| (b.id, kit_label(&b.player), None)));
+            .map(|p| (p.id, kit_label(&p.player), p.finish, p.ping))
+            .chain(
+                bots.iter()
+                    .map(|b| (b.id, kit_label(&b.player), RifleFinish::Factory, None)),
+            );
         let detailed = refresh_details(&mut scores, details);
         // Every shot changes someone's accuracy: send those changes a few
         // times a second, not every tick.
@@ -4758,6 +4813,7 @@ pub fn serve_with_art(
             }
             let yaw = player.yaw;
             peers.push(Peer {
+                finish: default(),
                 stats: None,
                 name: restored_name,
                 admin,
@@ -6019,7 +6075,11 @@ mod tests {
         assert!(damage.is_empty());
         assert!(refresh_details(
             &mut board,
-            [(1, "M4A1", Some(42)), (3, "M24 SWS", None)].into_iter()
+            [
+                (1, "M4A1", RifleFinish::Service, Some(42)),
+                (3, "M24 SWS", default(), None)
+            ]
+            .into_iter()
         ));
         assert_eq!(
             (board[0].weapon.as_str(), board[0].ping),
@@ -6027,8 +6087,13 @@ mod tests {
         );
         assert!(!refresh_details(
             &mut board,
-            [(1, "M4A1", Some(42))].into_iter()
+            [(1, "M4A1", RifleFinish::Service, Some(42))].into_iter()
         ));
+        assert!(refresh_details(
+            &mut board,
+            [(1, "M4A1", RifleFinish::Field, Some(42))].into_iter()
+        ));
+        assert_eq!(board[0].finish, RifleFinish::Field);
     }
     #[test]
     fn team_kills_score_for_the_side_and_teamkills_cost_one() {
@@ -7388,6 +7453,7 @@ mod tests {
         let sender = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let wire = Wire::new(listener.accept().unwrap().0).unwrap();
         let peer = Peer {
+            finish: default(),
             told_admin: false,
             owe_maps: true,
             told_iff: None,
@@ -7963,8 +8029,8 @@ mod tests {
         let encoded =
             transport::encode(&transport::Reply::Welcome(Level::Embassy, 3, revision)).unwrap();
         assert!(
-            encoded.starts_with(b"FC41"),
-            "expected FC41 tag, got {:?}",
+            encoded.starts_with(b"FC42"),
+            "expected FC42 tag, got {:?}",
             &encoded[..4.min(encoded.len())]
         );
         match transport::decode::<transport::Reply>(&encoded).unwrap() {
@@ -7984,7 +8050,7 @@ mod tests {
         for tag in [
             b"FC10", b"FC21", b"FC22", b"FC23", b"FC24", b"FC25", b"FC26", b"FC27", b"FC28",
             b"FC29", b"FC30", b"FC31", b"FC32", b"FC33", b"FC34", b"FC35", b"FC36", b"FC37",
-            b"FC38", b"FC39", b"FC40",
+            b"FC38", b"FC39", b"FC40", b"FC41",
         ] {
             let mut legacy = tag.to_vec();
             legacy.extend_from_slice(&[0; 8]);
@@ -9210,6 +9276,9 @@ mod tests {
             if tick == 20 {
                 path = Some(client.record_to(&dir, "9.9.9").unwrap());
             }
+            if tick == 40 {
+                other.say("/finish field".into());
+            }
             if tick == 150 {
                 client.say("/kill".into());
             }
@@ -9251,7 +9320,17 @@ mod tests {
         let me = frame.poses.iter().find(|p| p.id == client.id).unwrap();
         assert!(me.feet.distance(feet) < 0.01, "{} vs {feet}", me.feet);
         assert!(frame.poses.iter().any(|p| p.id == other.id));
-        assert!(playback.scores().unwrap().iter().any(|s| s.id == client.id));
+        let board = playback.scores().unwrap();
+        assert!(
+            board
+                .iter()
+                .any(|s| s.id == client.id && s.finish == RifleFinish::Factory)
+        );
+        assert!(
+            board
+                .iter()
+                .any(|s| s.id == other.id && s.finish == RifleFinish::Field)
+        );
         let markers = playback.markers().unwrap();
         assert!(
             markers
@@ -9260,6 +9339,35 @@ mod tests {
             "the /kill is marked"
         );
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_finish_change_leaves_every_gameplay_field_alone_even_mid_reload() {
+        let (_socket, mut peer) = connected_peer();
+        peer.player.ammo = 2;
+        peer.player.reload = 0.63;
+        peer.player.ads = 0.33;
+        peer.player.frags = 0;
+        peer.player.cooldown = 0.07;
+        let before = postcard::to_stdvec(&peer.player).unwrap();
+        peer.kit_order("/finish service").unwrap();
+        assert_eq!(peer.finish, RifleFinish::Service);
+        peer.kit_order("/role rifleman m16a4 field").unwrap();
+        assert_eq!(peer.finish, RifleFinish::Field);
+        for invalid in [
+            "/finish",
+            "/finish silver",
+            "/finish service extra",
+            "/role medic m4a1 unknown",
+            "/role sniper m24 factory extra",
+            "/role medic m82a1 factory",
+        ] {
+            assert!(peer.kit_order(invalid).is_err(), "{invalid}");
+            assert_eq!(peer.finish, RifleFinish::Field);
+        }
+        assert_eq!(postcard::to_stdvec(&peer.player).unwrap(), before);
+        peer.kit_order("/role medic").unwrap();
+        assert_eq!(peer.finish, RifleFinish::Field);
     }
 
     #[cfg(feature = "client")]
@@ -9275,20 +9383,23 @@ mod tests {
         let (mut map, mut player) = client.world();
         let (mut other_map, mut other) = watcher.world();
         // The order the kit menu sends for the M82A1.
-        let heavy = "/role sniper m82a1".to_string();
+        let heavy = "/role sniper m82a1 field".to_string();
         let (mut seen, mut kits, mut respawned) = (None, vec![], false);
         // Chat allows one message a second.
         for tick in 0..520 {
             match tick {
                 16 => client.say(heavy.clone()),
-                96 => client.say("/role medic m82a1".into()),
-                176 => client.say("/role sniper m16".into()),
+                96 => client.say("/finish service".into()),
+                176 => client.say("/role medic m82a1".into()),
                 256 => client.say("/kill".into()),
+                336 => client.say("/role sniper m16".into()),
                 _ => {}
             }
             let cmd = Input {
                 respawn: tick > 300,
                 yaw: player.yaw,
+                fire: tick == 52,
+                reload: tick == 68,
                 ..default()
             };
             let alive = player.health.hp > 0;
@@ -9304,7 +9415,17 @@ mod tests {
                     .scores()
                     .iter()
                     .find(|s| s.id == client.id)
-                    .map(|s| s.weapon.clone());
+                    .map(|s| (s.weapon.clone(), s.finish));
+            }
+            if tick == 132 {
+                assert_eq!(player.ammo, player.rifle.specs().capacity - 1);
+                assert!(player.reload > 0., "the finish did not cancel the reload");
+                assert!(
+                    watcher
+                        .scores()
+                        .iter()
+                        .any(|s| s.id == client.id && s.finish == RifleFinish::Service)
+                );
             }
             if tick % 80 == 79 {
                 kits.push((player.role, player.rifle));
@@ -9312,7 +9433,23 @@ mod tests {
             std::thread::sleep(Duration::from_secs_f32(DT));
         }
         let sniper = (UnitRole::Sniper, RifleVariant::SniperHeavy);
-        assert_eq!(seen.as_deref(), Some("M82A1"), "the other client sees it");
+        assert_eq!(
+            seen,
+            Some(("M82A1".into(), RifleFinish::Field)),
+            "the other client sees it"
+        );
+        for link in [&client, &watcher] {
+            assert!(
+                link.scores()
+                    .iter()
+                    .any(|s| s.id == client.id && s.finish == RifleFinish::Service)
+            );
+            assert!(
+                link.scores()
+                    .iter()
+                    .any(|s| s.id == watcher.id && s.finish == RifleFinish::Factory)
+            );
+        }
         assert_eq!(kits, [sniper; 6], "refused kits change nothing");
         assert!(respawned, "came back from /kill");
         assert_eq!(
