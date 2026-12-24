@@ -477,22 +477,34 @@ pub fn soldier(
     owner: Owner,
 ) {
     for sign in [-1., 1.] {
+        let thigh = body
+            .spawn((
+                Joint::Thigh(sign),
+                model(
+                    assets,
+                    if sign < 0. {
+                        "thigh-left"
+                    } else {
+                        "thigh-right"
+                    },
+                ),
+                Transform::from_xyz(sign * 0.115, 0.855, 0.),
+            ))
+            .id();
+        let shin = body
+            .spawn((
+                Joint::Shin(sign),
+                model(assets, "shin"),
+                Transform::from_xyz(sign * 0.115, 0.46, 0.),
+            ))
+            .id();
         body.spawn((
-            Joint::Thigh(sign),
-            model(
-                assets,
-                if sign < 0. {
-                    "thigh-left"
-                } else {
-                    "thigh-right"
-                },
-            ),
-            Transform::from_xyz(sign * 0.115, 0.855, 0.),
-        ));
-        body.spawn((
-            Joint::Shin(sign),
-            model(assets, "shin"),
-            Transform::from_xyz(sign * 0.115, 0.46, 0.),
+            garment::Garment {
+                joints: [thigh, shin],
+                leg: true,
+            },
+            Transform::default(),
+            Visibility::default(),
         ));
     }
     body.spawn((
@@ -559,10 +571,21 @@ pub fn soldier(
                     Visibility::Hidden,
                 ));
             }
+            let proximal = arm.id();
+            let distal = upper
+                .spawn((
+                    ArmJoint::Forearm(side),
+                    model(assets, "sleeve"),
+                    segment(elbow, hand + vec3(side * 0.07, -0.04, 0.06)),
+                ))
+                .id();
             upper.spawn((
-                ArmJoint::Forearm(side),
-                model(assets, "sleeve"),
-                segment(elbow, hand + vec3(side * 0.07, -0.04, 0.06)),
+                garment::Garment {
+                    joints: [proximal, distal],
+                    leg: false,
+                },
+                Transform::default(),
+                Visibility::default(),
             ));
         }
     });
