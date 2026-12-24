@@ -99,3 +99,8 @@ original geometry added to the existing First Contact kit. The carrier reuses
 the field fabric. Short-range ambient occlusion was baked into vertex colours
 on the kit and modular rifles with Trimesh and Embree. No external model or
 texture is included in this pass.
+
+### Embassy interior and fountain
+`gallery.jpg` (three original landscape paintings), `damask.jpg` (rug) and `caustics.jpg` (pool
+surface) were generated for First Contact using OpenAI image generation,
+December 2026. Bundled with the game, no third-party art used as input.

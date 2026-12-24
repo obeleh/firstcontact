@@ -1,6 +1,21 @@
 # First Contact
 
-Tactical first-person shooter focused on grounded movement, accurate 64 Hz ballistics, repeatable range checks, and shared client/server physics. Runs offline or online across Windows, macOS, and Linux dedicated servers.
+**A tactical first-person shooter for Windows and macOS.** Practice on the range, run a match against bots or join a multiplayer server.
+
+[Download the game](https://github.com/obeleh/firstcontact/releases) · [Browse live servers](https://firstcontact.kubemaster.com/) · [Controls](#controls)
+
+![First-person view of the Embassy fountain and portico](docs/showcase/embassy.jpg)
+
+Lean around a column, listen for a grenade bouncing across the lobby and decide whether to cross the open courtyard. A leg hit slows you down. An injured arm makes your next shot harder.
+
+| The range | Inside Embassy |
+| --- | --- |
+| ![Rifle practice among trees and wooden shelters](docs/showcase/range.jpg) | ![The reception gallery from the carpeted entrance](docs/showcase/gallery.jpg) |
+| Try a kit and learn its recoil. | Watch the gallery above the main hall. |
+
+Captured in-game on macOS with the High preset and HUD visible. [See the target art and visual guide](.agents/skills/first-contact-art/SKILL.md#reference-boards) for the designs behind the environments, soldiers and weapons.
+
+The client and Linux dedicated server share movement and shooting physics with 64 Hz ballistics.
 
 ## Quick Start
 
