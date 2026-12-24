@@ -4,6 +4,8 @@ mod ambience;
 mod debug_geometry;
 #[path = "dev_shot.rs"]
 mod dev_shot;
+#[path = "dynamic_res.rs"]
+mod dynamic_res;
 #[path = "feedback.rs"]
 mod feedback;
 #[path = "foliage.rs"]
@@ -860,6 +862,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
         .init_resource::<minimap::Contacts>()
         .init_resource::<frag::Grenades>()
         .init_resource::<server_controls::ServerControls>()
+        .init_resource::<dynamic_res::DynamicRes>()
         .init_resource::<kit_menu::KitMenu>()
         .init_resource::<theater::Theater>()
         .init_resource::<watch::Watch>()
@@ -956,7 +959,10 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
                 directional::update,
                 vitals::update,
                 ammo_hud::update,
-                (scene::resize_world, scene::apply_anti_aliasing),
+                (
+                    (dynamic_res::update, scene::resize_world).chain(),
+                    scene::apply_anti_aliasing,
+                ),
                 (crawl_audio, breath_audio),
                 scene::concealment,
                 (

@@ -24,7 +24,7 @@ Tactical first-person shooter focused on grounded movement, accurate 64 Hz balli
 | **V** | Open or close the door you look at, within 2 m |
 | **F1** | Settings & key bindings (saved in `settings.cfg`) |
 | **F2** | Server browser |
-| **F3** | Resolution scale (High / Native / Performance) |
+| **F3** | Resolution scale (High / Native / Performance); **F1 → Graphics** can also lower the world resolution to hold a target frame rate (`dynamic_resolution` in `settings.cfg`) |
 | **F4** | Pre-match / between-round team lobby |
 | **F5** | Server Controls (Admin login, match, bots, map switch, kick) |
 | **F6** | Offline Level Editor (place cover/assets/spawns, save `.map.json`, playtest) |
