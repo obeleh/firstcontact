@@ -204,7 +204,11 @@ fn main() -> ExitCode {
                 report.solids,
                 report.scenery,
                 report.textures_converted,
-                if report.wrote_output { "" } else { " [dry-run]" }
+                if report.wrote_output {
+                    ""
+                } else {
+                    " [dry-run]"
+                }
             );
             for w in &report.warnings {
                 eprintln!("warning: {w}");
