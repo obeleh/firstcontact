@@ -13,16 +13,15 @@ pub struct Grenades {
     pub smokes: Vec<Smoke>,
     /// Centres of the motion sensors set down nearby (#209).
     pub sensors: Vec<Vec3>,
-    /// The simulation clock, which times the sensors' blink and chirp.
+    /// The simulation clock, which times the sensors' blink.
     pub clock: f32,
 }
 
-/// A motion sensor's LED flashes, and it chirps, once in this many seconds.
+/// A motion sensor's LED flashes once in this many seconds. It makes no
+/// sound, so only sight gives it away (#359).
 pub const SENSOR_PULSE: f32 = 1.5;
 /// Seconds of each pulse the LED stays lit.
 const SENSOR_LIT: f32 = 0.15;
-/// The chirp is heard within this distance.
-pub const CHIRP_RANGE: f32 = 12.;
 
 /// Where in its pulse a sensor is at `clock`. Each sensor keeps its own
 /// phase, set by where it stands, so neighbours do not flash together.
@@ -34,14 +33,6 @@ fn pulse_phase(sensor: Vec3, clock: f32) -> f32 {
 /// Whether a sensor's LED is lit at `clock`.
 pub fn sensor_lit(sensor: Vec3, clock: f32) -> bool {
     pulse_phase(sensor, clock) < SENSOR_LIT
-}
-
-/// The volume of a sensor's chirp heard at `ear`, if a pulse began after
-/// `before` and by `clock`.
-pub fn sensor_chirp(sensor: Vec3, ear: Vec3, before: f32, clock: f32) -> Option<f32> {
-    let distance = sensor.distance(ear);
-    let began = pulse_phase(sensor, clock) < clock - before;
-    (began && distance < CHIRP_RANGE).then(|| 0.3 * (1. - distance / CHIRP_RANGE))
 }
 
 #[derive(Resource)]
@@ -377,25 +368,18 @@ mod sensor_tests {
     use super::*;
 
     #[test]
-    fn a_sensor_flashes_and_chirps_once_a_pulse_heard_only_nearby() {
+    fn a_sensor_flashes_once_a_pulse() {
         let sensor = vec3(3., 0.1, -7.);
         let dt = 1. / 64.;
         let ticks = (4. * SENSOR_PULSE / dt) as usize;
-        let mut chirps = 0;
-        let mut lit = 0;
+        let (mut flashes, mut lit, mut was) = (0, 0, false);
         for i in 1..=ticks {
-            let clock = i as f32 * dt;
-            let ear = sensor + Vec3::X * 2.;
-            if let Some(volume) = sensor_chirp(sensor, ear, clock - dt, clock) {
-                assert!(volume > 0. && volume < 0.3);
-                chirps += 1;
-                assert!(sensor_lit(sensor, clock), "the LED flashes with the chirp");
-            }
-            lit += usize::from(sensor_lit(sensor, clock));
-            let far = sensor + Vec3::X * (CHIRP_RANGE + 1.);
-            assert!(sensor_chirp(sensor, far, clock - dt, clock).is_none());
+            let on = sensor_lit(sensor, i as f32 * dt);
+            flashes += usize::from(on && !was);
+            lit += usize::from(on);
+            was = on;
         }
-        assert_eq!(chirps, 4);
+        assert!((4..=5).contains(&flashes), "{flashes}");
         // Lit for a short flash of each pulse, not steadily.
         assert!(lit >= 4 && lit < ticks / 5, "{lit} of {ticks}");
         // A neighbour keeps its own phase.

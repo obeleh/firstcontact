@@ -993,6 +993,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
                     minimap::update,
                     minimap::contacts.after(minimap::update),
                     minimap::zones.after(minimap::update),
+                    minimap::sensor_rings.after(minimap::update),
                     (frag::update, frag::smoke.after(display), frag::sensors),
                     iff::update.after(kit::remotes),
                 ),
@@ -2019,19 +2020,8 @@ fn simulate(
         });
     }
     c.tracers.retain(|tracer| tracer.span(now).is_some());
-    // Each motion sensor nearby chirps with its LED (#209).
+    // Motion sensors flash silently (#209, #359).
     grenades.clock = c.elapsed;
-    for &sensor in &grenades.sensors {
-        if let Some(volume) = frag::sensor_chirp(sensor, p.eye(), c.elapsed - net::DT, c.elapsed) {
-            c.sounds.push(Sound {
-                source: Some(sensor),
-                path: "hit.ogg",
-                at: now,
-                speed: 1.8,
-                volume,
-            });
-        }
-    }
     for (shot, plate_x, local, incoming, provisional) in shots {
         if local && provisional.is_none() {
             c.confirmed_shot = Some(shot);

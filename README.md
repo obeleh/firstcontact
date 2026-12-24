@@ -20,7 +20,7 @@ Tactical first-person shooter focused on grounded movement, accurate 64 Hz balli
 | **Left Ctrl** (hold) | Shuffle walk: 40% speed, footsteps hushed to a tenth and heard only within about 3 m |
 | **LMB / RMB / R / B** | Fire, aim down sights, reload, semi/auto |
 | **2 / 4, then hold LMB** | Frag / smoke grenade: tap for a short toss (about 6 m), hold up to a second to throw farther (a full frag throw lands up to about 40 m away); release to throw (**G** throws a frag at full strength) |
-| **5, then LMB** | Motion sensor: set it down ahead of you. For 90 s it shows your team enemies moving within 25 m: walkers as a faint square, sprinters exactly. Standing still or a shuffle walk slips past. It blinks and chirps, and a bullet or frag destroys it |
+| **5, then LMB** | Motion sensor: set it down ahead of you. For 90 s it shows your team enemies moving within 25 m: walkers as a faint square, sprinters exactly. Standing still or a shuffle walk slips past. It blinks silently, and anyone's bullet or frag destroys it. The minimap rings the range of yours and your team's with a dotted circle |
 | **V** | Open or close the door you look at, within 2 m |
 | **F1** | Settings & key bindings (saved in `settings.cfg`) |
 | **F2** | Server browser |

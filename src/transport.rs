@@ -655,6 +655,7 @@ mod tests {
             blasts: vec![],
             smokes: vec![],
             sensors: vec![],
+            ours: 0,
             contacts: vec![],
             doors: vec![],
         }

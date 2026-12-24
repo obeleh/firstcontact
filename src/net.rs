@@ -429,6 +429,9 @@ struct Snapshot {
     /// Motion sensors scanning, every side's, so they can be found (#209).
     #[serde(with = "packed::decimetres::list")]
     sensors: Vec<Vec3>,
+    /// Bit `i` is set when `sensors[i]` is this player's or their team's,
+    /// so the minimap rings its range (#359).
+    ours: u8,
     /// Enemies this player's side's sensors pick up, and only those.
     contacts: Vec<Contact>,
     /// How far open each of the map's doors stands, out of 255 (#270).
@@ -437,6 +440,7 @@ struct Snapshot {
 
 /// Deployed sensors sent in a snapshot, nearest the player first.
 const SENT_SENSORS: usize = 4;
+const _: () = assert!(SENT_SENSORS <= u8::BITS as usize, "Snapshot::ours");
 /// Sensor contacts sent in a snapshot, clearest and nearest first.
 const SENT_CONTACTS: usize = 6;
 
@@ -529,6 +533,20 @@ impl Deployed {
             nearest.distance(centre) < SENSOR_SIZE
         }) || blasts.iter().any(|b| b.distance(centre) < SENSOR_BLAST)
     }
+}
+
+/// The sensors sent to `id` on `team` standing at `feet`, nearest first,
+/// and which of them are theirs or their team's ([`Snapshot::ours`]).
+fn sent_sensors(sensors: &[Deployed], id: u64, team: Option<Team>, feet: Vec3) -> (Vec<Vec3>, u8) {
+    let mut near: Vec<_> = sensors.iter().collect();
+    near.sort_by(|a, b| a.pos.distance(feet).total_cmp(&b.pos.distance(feet)));
+    near.truncate(SENT_SENSORS);
+    let ours = near
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.serves(id, team))
+        .fold(0, |mask, (i, _)| mask | 1 << i);
+    (near.iter().map(|s| s.pos).collect(), ours)
 }
 
 /// What `id` on `team` is shown by their side's sensors: each enemy at
@@ -4360,20 +4378,15 @@ pub fn serve_with_art(
             .map(|p| {
                 let contacts =
                     sensor_contacts(&combat.sensors, p.id, p.team, soldiers.iter().copied());
-                let mut near: Vec<Vec3> = combat.sensors.iter().map(|s| s.pos).collect();
-                near.sort_by(|a, b| {
-                    a.distance(p.player.feet)
-                        .total_cmp(&b.distance(p.player.feet))
-                });
-                near.truncate(SENT_SENSORS);
-                (near, contacts)
+                let (near, ours) = sent_sensors(&combat.sensors, p.id, p.team, p.player.feet);
+                (near, ours, contacts)
             })
             .collect();
         drop(soldiers);
         let doors = map.door_states();
         let mut shown = shown.into_iter();
         peers.retain_mut(|p| {
-            let (sensors, contacts) = shown.next().unwrap_or_default();
+            let (sensors, ours, contacts) = shown.next().unwrap_or_default();
             let state = Snapshot {
                 key: p.route.key,
                 targets: map.2,
@@ -4387,6 +4400,7 @@ pub fn serve_with_art(
                 blasts: recent.clone(),
                 smokes: combat.smokes.clone(),
                 sensors,
+                ours,
                 contacts,
                 doors: doors.clone(),
             };
@@ -4609,6 +4623,8 @@ mod prediction {
         pub smokes: Vec<Smoke>,
         /// Motion sensors near the player from the latest snapshot (#209).
         pub sensors: Vec<Vec3>,
+        /// Those of them that are the player's or their team's (#359).
+        pub own_sensors: Vec<Vec3>,
         /// Enemies this player's side's sensors pick up.
         pub contacts: Vec<Contact>,
         last_blast: u64,
@@ -4697,6 +4713,7 @@ mod prediction {
                 blasts: vec![],
                 smokes: vec![],
                 sensors: vec![],
+                own_sensors: vec![],
                 contacts: vec![],
                 last_blast: 0,
                 rtt: Last3::default(),
@@ -5041,6 +5058,10 @@ mod prediction {
                 self.others = state.others;
                 self.grenades = state.grenades;
                 self.smokes = state.smokes;
+                self.own_sensors = (state.sensors.iter().enumerate())
+                    .filter(|(i, _)| state.ours & 1 << i != 0)
+                    .map(|(_, &pos)| pos)
+                    .collect();
                 self.sensors = state.sensors;
                 self.contacts = state.contacts;
                 let ack_ms = self
@@ -5954,6 +5975,32 @@ mod tests {
         assert!(!sensor.struck(&[], &[vec3(6., 0., -20.)]));
     }
 
+    #[test]
+    fn a_snapshot_marks_the_nearest_sensors_that_are_yours_or_your_teams() {
+        let at = |owner, team, x: f32| Deployed {
+            owner,
+            team,
+            pos: vec3(x, 0.1, 0.),
+            age: 0.,
+        };
+        let (gold, blue) = (Some(Team::Gold), Some(Team::Blue));
+        let sensors = [
+            at(3, blue, 2.),
+            at(1, gold, 4.),
+            at(2, gold, 1.),
+            at(4, blue, 3.),
+            at(5, gold, 9.),
+        ];
+        let (sent, ours) = sent_sensors(&sensors, 1, gold, Vec3::ZERO);
+        let xs: Vec<_> = sent.iter().map(|p| p.x).collect();
+        assert_eq!(xs, [1., 2., 3., 4.], "the nearest four");
+        assert_eq!(ours, 0b1001, "a teammate's and their own, not Blue's");
+        assert_eq!(sent_sensors(&sensors, 3, blue, Vec3::ZERO).1, 0b0110);
+        // Without teams only your own sensor is yours.
+        let lone = [at(1, None, 1.), at(2, None, 2.)];
+        assert_eq!(sent_sensors(&lone, 2, None, Vec3::ZERO).1, 0b10);
+    }
+
     #[cfg(feature = "client")]
     #[test]
     fn a_motion_sensor_reports_an_enemy_sprinting_past_but_not_a_shuffle() {
@@ -6065,6 +6112,8 @@ mod tests {
             if since > 8 {
                 assert_eq!(owner.sensors.len(), 1, "tick {tick}");
                 assert_eq!(enemy.sensors, owner.sensors, "the enemy can find it");
+                assert_eq!(owner.own_sensors, owner.sensors, "the owner rings it");
+                assert!(enemy.own_sensors.is_empty(), "the enemy does not");
                 assert!(
                     other.feet.distance(owner.sensors[0]) < SENSOR_RADIUS,
                     "the enemy stays in range: {}",
@@ -6818,6 +6867,7 @@ mod tests {
             blasts: vec![(u32::MAX as u64, Vec3::ONE); 3],
             smokes: vec![Smoke::new(Vec3::ONE); 2],
             sensors: vec![vec3(-3000., 300., 3000.); SENT_SENSORS],
+            ours: u8::MAX,
             contacts: vec![
                 Contact {
                     pos: vec3(-3000., 300., 3000.),
