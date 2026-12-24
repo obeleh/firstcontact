@@ -211,6 +211,8 @@ struct Controls {
     frags: Vec<Frag>,
     /// Offline smoke clouds.
     smokes: Vec<sim::Smoke>,
+    /// Offline 40mm detonations still to show and play (#490).
+    launched: Vec<Vec3>,
     /// Offline motion sensors and when each was set down.
     sensors: Vec<(Vec3, f32)>,
     down_since: Option<std::time::Instant>,
@@ -1590,7 +1592,7 @@ fn input(
         && prefs.just_pressed(&keys, KeyX)
         && let Some(blast) = p.fire_grenade(&map)
     {
-        c.hits += launch_offline(&mut map, blast);
+        c.hits += launch_offline(&mut map, blast, &mut c.launched);
     }
     if prefs.just_pressed(&keys, KeyB) {
         if p.rifle.specs().auto_capable {
@@ -1624,11 +1626,13 @@ fn input(
     c.reload |= prefs.just_pressed(&keys, KeyR);
 }
 /// Applies an offline 40mm blast to the range targets and returns how many
-/// it hurt. A dud hurts none.
-fn launch_offline(map: &mut Range, blast: sim::GrenadeBlast) -> u32 {
+/// it hurt. An armed round is added to `blasts` to be seen and heard. A dud
+/// hurts none.
+fn launch_offline(map: &mut Range, blast: sim::GrenadeBlast, blasts: &mut Vec<Vec3>) -> u32 {
     if !blast.armed {
         return 0;
     }
+    blasts.push(blast.impact);
     map.blast_panes(blast.impact);
     let hits: Vec<(usize, u8)> = map
         .2
@@ -1934,8 +1938,9 @@ fn simulate(
         if input.launches(&p)
             && let Some(blast) = p.fire_grenade(&map)
         {
-            c.hits += launch_offline(&mut map, blast);
+            c.hits += launch_offline(&mut map, blast, &mut c.launched);
         }
+        grenades.blasts.append(&mut c.launched);
         let thrown = if input.throws(&p) {
             p.throw_frag(&map)
         } else if input.smokes(&p) {
@@ -3030,6 +3035,22 @@ mod tests {
             impact_sound(&shot, shot.eye, 1., 0).unwrap().path,
             "body.ogg"
         );
+    }
+
+    #[test]
+    fn an_armed_offline_40mm_round_is_seen_and_heard_and_a_dud_is_not() {
+        let mut map = Range::layout();
+        let mut blasts = vec![];
+        let impact = vec3(0., 0., -30.);
+        let round = |armed| sim::GrenadeBlast {
+            impact,
+            armed,
+            distance: 30.,
+        };
+        launch_offline(&mut map, round(false), &mut blasts);
+        assert!(blasts.is_empty(), "a dud does not explode");
+        launch_offline(&mut map, round(true), &mut blasts);
+        assert_eq!(blasts, [impact], "#490");
     }
 
     #[test]
