@@ -2354,6 +2354,46 @@ mod tests {
     /// The planted firs on Embassy's side buildings stand beside the garage
     /// doors, not in front of them (#351): no planter reaches into the span
     /// of a door's frame within a couple of metres of the door.
+    /// The hall's back door is as tall as the building's front doors, and
+    /// nothing hangs in the opening (#467).
+    #[test]
+    fn embassy_back_door_matches_the_front_doors() {
+        let map = fixture(Level::Embassy);
+        let lintel = |x: f32, z: f32| {
+            let s = map
+                .solids
+                .iter()
+                .find(|s| {
+                    s.name == "stone"
+                        && (s.pos[0] - x).abs() < 0.01
+                        && (s.pos[2] - z).abs() < 0.01
+                        && s.pos[1] > 2.
+                        && s.pos[1] < 3.2
+                })
+                .unwrap_or_else(|| panic!("no lintel at x {x}, z {z}"));
+            s.pos[1] - s.size[1] / 2.
+        };
+        let front = lintel(-11., -18.);
+        assert_eq!(front, lintel(11., -18.));
+        let back = lintel(0., -40.);
+        assert!(
+            (back - front).abs() < 0.01,
+            "back door opens to {back} m, front doors to {front} m"
+        );
+        let inside = |lo: f32, hi: f32, a: f32, b: f32| lo < b && a < hi;
+        for d in &map.decorations {
+            let [x, y, z] = d.pos;
+            let [w, h, t] = d.size;
+            assert!(
+                !(inside(x - w / 2., x + w / 2., -0.99, 0.99)
+                    && inside(y - h / 2., y + h / 2., 0.05, back - 0.01)
+                    && inside(z - t / 2., z + t / 2., -40.3, -39.7)),
+                "{:?} hangs in the back doorway",
+                d.pos
+            );
+        }
+    }
+
     #[test]
     fn embassy_trees_stand_beside_the_garage_doors() {
         let map = fixture(Level::Embassy);
