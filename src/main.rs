@@ -44,11 +44,12 @@ fn main() -> std::io::Result<()> {
     } else {
         ("range".to_owned(), sim::Level::Range)
     };
-    if !skills.is_empty() && !(args.is_empty() || args[0] == "--server") {
+    if !skills.is_empty() && !args.is_empty() && args[0] != "--server" {
         return Err(std::io::Error::other("bots are configured by the host"));
     }
     if game_mode != net::GameMode::Deathmatch
-        && !(args.first().map(String::as_str) == Some("--server") || !skills.is_empty())
+        && args.first().map(String::as_str) != Some("--server")
+        && skills.is_empty()
     {
         return Err(std::io::Error::other(
             "--mode team/elimination needs --server, or --bots for a practice match",
@@ -144,11 +145,9 @@ fn main() -> std::io::Result<()> {
             client::run(None, mode.is_some(), latency, level);
             Ok(())
         }
-        _ => {
-            return Err(std::io::Error::other(
-                "usage: first-contact [--server|--connect] [host:port]",
-            ));
-        }
+        _ => Err(std::io::Error::other(
+            "usage: first-contact [--server|--connect] [host:port]",
+        )),
     }
 }
 
