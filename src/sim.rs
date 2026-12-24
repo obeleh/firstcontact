@@ -2048,9 +2048,11 @@ impl Player {
             let on_rooftop = (self.feet.x - ladder.base.x) * ladder.normal.x
                 + (self.feet.z - ladder.base.z) * ladder.normal.y
                 < -0.15;
-            let engage = (above_base && !on_rooftop)
-                || (!on_rooftop && climb_dir > 0.0)
-                || (on_rooftop && climb_dir < 0.0);
+            let engage = if on_rooftop {
+                climb_dir < 0.0
+            } else {
+                above_base || climb_dir > 0.0
+            };
             if engage {
                 self.prone = false;
                 self.height = STAND_HEIGHT;
@@ -3632,7 +3634,7 @@ mod tests {
             ..default()
         };
         assert_eq!(p.fire_sway(), STAND_FIRE_SWAY);
-        assert!(STAND_FIRE_SWAY < 1.);
+        const { assert!(STAND_FIRE_SWAY < 1.) };
         // Prone steadies the most, yet every stance still answers a shot.
         assert!(prone.1 < stand.1 * 0.25, "{prone:?} {stand:?}");
         for (drift, kick, shove, climb) in [prone, kneel, stand] {
@@ -4024,8 +4026,10 @@ mod tests {
     #[test]
     fn jump_requires_standing_and_landing() {
         let map = Range::layout();
-        let mut p = Player::default();
-        p.height = 1.25;
+        let mut p = Player {
+            height: 1.25,
+            ..default()
+        };
         p.try_jump(&map, Vec2::ZERO);
         assert_eq!(p.velocity, 0.);
         p.height = 1.75;
@@ -4157,8 +4161,10 @@ mod tests {
 
     #[test]
     fn walkable_rotated_ramp_ascent_descent_without_jitter_and_shot_impacts() {
-        let mut map = Range::default();
-        map.3 = Level::Embassy;
+        let mut map = Range {
+            3: Level::Embassy,
+            ..Range::default()
+        };
         map.block("ground", vec3(0., -0.25, 0.), vec3(40., 0.5, 40.), 0x5c6b4d);
         // Original 25° rotated ramp rising along -Z (from z = -2 to z = -10).
         let angle = 25_f32.to_radians();
@@ -4228,8 +4234,10 @@ mod tests {
 
     #[test]
     fn steep_rotated_ramp_blocks_ascent() {
-        let mut map = Range::default();
-        map.3 = Level::Embassy;
+        let mut map = Range {
+            3: Level::Embassy,
+            ..Range::default()
+        };
         map.block("ground", vec3(0., -0.25, 0.), vec3(40., 0.5, 40.), 0x5c6b4d);
         // Original 55° steep slope (normal.y ≈ 0.57 < 0.75 walkable threshold).
         let angle = 55_f32.to_radians();
@@ -4286,8 +4294,10 @@ mod tests {
             color: 0xffffff,
             uv_scale: 6.0,
         };
-        let mut map = Range::default();
-        map.3 = Level::Embassy;
+        let mut map = Range {
+            3: Level::Embassy,
+            ..Range::default()
+        };
         map.5.terrain = Some(terrain.clone());
 
         // Spawn elevation & clearance match exact terrain triangle height.
