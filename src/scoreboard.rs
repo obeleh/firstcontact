@@ -54,7 +54,7 @@ const COLUMNS: [(&str, f32); 11] = [
     ("STREAK", 118.),
     ("PING", 44.),
 ];
-/// A streak this long earns its flame, and this long three of them.
+/// A streak earns a flame at five kills and a pulsing flame at ten.
 const HOT: u32 = 5;
 const BLAZING: u32 = 10;
 
@@ -68,6 +68,16 @@ pub(super) struct Summary;
 pub(super) struct Table;
 #[derive(Component)]
 pub(super) struct Hint;
+
+#[derive(Component)]
+pub(super) struct PulsingFlame;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Flame {
+    None,
+    Steady,
+    Pulsing,
+}
 
 /// One player's row as drawn.
 #[derive(Clone, Debug, PartialEq)]
@@ -83,8 +93,8 @@ pub struct Line {
     pub damage: String,
     pub hit: String,
     pub headshots: String,
-    /// The streak cell's text and how many flames lead it.
-    pub streak: (String, usize),
+    /// The streak cell’s text and flame treatment.
+    pub streak: (String, Flame),
     pub ping: (String, Color),
     pub local: bool,
     pub alive: bool,
@@ -123,18 +133,17 @@ pub fn damage(hp: u32) -> String {
     }
 }
 
-/// The streak cell and its flames: blank below three kills so the hot
-/// players stand out, one flame from five, three from ten.
-pub fn streak(current: u32, best: u32) -> (String, usize) {
+/// The streak cell and its flame: blank below three kills, pulsing from ten.
+pub fn streak(current: u32, best: u32) -> (String, Flame) {
     if current < 3 {
-        return ("-".into(), 0);
+        return ("-".into(), Flame::None);
     }
-    let flames = match current {
-        BLAZING.. => 3,
-        HOT.. => 1,
-        _ => 0,
+    let flame = match current {
+        BLAZING.. => Flame::Pulsing,
+        HOT.. => Flame::Steady,
+        _ => Flame::None,
     };
-    (format!("{current} [max: {best}]"), flames)
+    (format!("{current} [max: {best}]"), flame)
 }
 
 /// A handful per scoreboard, so the size gap between variants costs little.
@@ -383,17 +392,29 @@ fn glyph(
     parent: &mut ChildSpawnerCommands,
     icon: Icon,
     color: Color,
+    pulse: bool,
     image: &mut impl FnMut(Icon) -> Handle<Image>,
 ) {
     let (w, h) = icon.hud_size();
-    parent.spawn((
+    let mut node = parent.spawn((
         Node {
             width: px(w),
             height: px(h),
+            flex_shrink: 0.,
             ..default()
         },
         ImageNode::new(image(icon)).with_color(color),
     ));
+    if pulse {
+        node.insert(PulsingFlame);
+    }
+}
+
+pub(super) fn pulse(time: Res<Time>, mut flames: Query<&mut ImageNode, With<PulsingFlame>>) {
+    let alpha = 0.75 + 0.25 * (time.elapsed_secs() * std::f32::consts::TAU).cos();
+    for mut flame in &mut flames {
+        flame.color = AMBER.with_alpha(alpha);
+    }
 }
 
 fn draw(
@@ -480,13 +501,13 @@ fn draw(
                     let mut slot = row.spawn(cell(weapon.1));
                     match kill_feed::weapon_icon(&line.weapon) {
                         Some(icon) => {
-                            slot.with_children(|c| glyph(c, icon, TEXT_MUTED, image));
+                            slot.with_children(|c| glyph(c, icon, TEXT_MUTED, false, image));
                         }
                         None => {
                             slot.with_child(chip(&line.weapon, TEXT_MUTED, 11.));
                         }
                     }
-                    let (streak, flames) = &line.streak;
+                    let (streak, flame) = &line.streak;
                     let cells = [
                         (line.status.0.clone(), line.status.1, 11.),
                         (line.kills.to_string(), stat_color, 13.),
@@ -498,7 +519,11 @@ fn draw(
                         (line.headshots.clone(), stat_color, 12.),
                         (
                             streak.clone(),
-                            if *flames > 0 { AMBER } else { stat_color },
+                            if *flame != Flame::None {
+                                AMBER
+                            } else {
+                                stat_color
+                            },
                             12.,
                         ),
                         (line.ping.0.clone(), line.ping.1, 12.),
@@ -511,11 +536,13 @@ fn draw(
                         });
                         slot.with_children(|c| {
                             if label == "STREAK" {
-                                for _ in 0..*flames {
-                                    glyph(c, Icon::Flame, AMBER, image);
+                                if *flame != Flame::None {
+                                    glyph(c, Icon::Flame, AMBER, *flame == Flame::Pulsing, image);
                                 }
+                                c.spawn((chip(&text, color, size), TextLayout::new_with_no_wrap()));
+                            } else {
+                                c.spawn(chip(&text, color, size));
                             }
-                            c.spawn(chip(&text, color, size));
                         });
                     }
                 });
@@ -659,13 +686,13 @@ mod tests {
                 "1.45M"
             ]
         );
-        // Streaks stay blank below three, earn a flame from five and three from ten.
-        assert_eq!(streak(0, 11), ("-".into(), 0));
-        assert_eq!(streak(2, 2), ("-".into(), 0));
-        assert_eq!(streak(3, 3), ("3 [max: 3]".into(), 0));
-        assert_eq!(streak(7, 11), ("7 [max: 11]".into(), 1));
-        assert_eq!(streak(9, 9).1, 1);
-        assert_eq!(streak(10, 12), ("10 [max: 12]".into(), 3));
+        // Streaks stay blank below three, earn a flame from five and pulses from ten.
+        assert_eq!(streak(0, 11), ("-".into(), Flame::None));
+        assert_eq!(streak(2, 2), ("-".into(), Flame::None));
+        assert_eq!(streak(3, 3), ("3 [max: 3]".into(), Flame::None));
+        assert_eq!(streak(7, 11), ("7 [max: 11]".into(), Flame::Steady));
+        assert_eq!(streak(9, 9).1, Flame::Steady);
+        assert_eq!(streak(10, 12), ("10 [max: 12]".into(), Flame::Pulsing));
     }
 
     #[test]
@@ -692,7 +719,7 @@ mod tests {
             ),
             ("2.25", "14.3k", "38%", "33%")
         );
-        assert_eq!(line.streak, ("7 [max: 11]".into(), 1));
+        assert_eq!(line.streak, ("7 [max: 11]".into(), Flame::Steady));
         // Every rifle any role carries draws as a silhouette; a hidden
         // enemy weapon falls back to its dash.
         assert_eq!(kill_feed::weapon_icon(&line.weapon), Some(Icon::Rifle));

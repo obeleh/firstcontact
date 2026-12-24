@@ -974,7 +974,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
                 (crawl_audio, breath_audio),
                 scene::concealment,
                 (
-                    scoreboard::update,
+                    (scoreboard::update, scoreboard::pulse).chain(),
                     match_hud::update,
                     freeze::hud,
                     (match_lobby::update, match_lobby::map_combo),
