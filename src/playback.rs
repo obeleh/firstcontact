@@ -206,6 +206,73 @@ impl Playback {
     }
 }
 
+/// Server ticks of history the killcam keeps: its replay and the pause
+/// before it, with a margin (#252).
+pub const RECORDED_TICKS: u64 = 640;
+
+/// The last ten seconds of every soldier's pose, the player's own included,
+/// and of every shot, for the killcam (#252).
+#[derive(Default)]
+pub struct Recording {
+    frames: VecDeque<(u64, Vec<Pose>)>,
+    events: VecDeque<crate::net::Event>,
+}
+
+impl Recording {
+    pub fn push(&mut self, tick: u64, poses: Vec<Pose>) {
+        if self.frames.back().is_some_and(|(last, _)| *last >= tick) {
+            return;
+        }
+        self.frames.push_back((tick, poses));
+        while self
+            .frames
+            .front()
+            .is_some_and(|(t, _)| t + RECORDED_TICKS < tick)
+        {
+            self.frames.pop_front();
+        }
+    }
+    pub fn event(&mut self, event: crate::net::Event) {
+        let newest = event.tick;
+        self.events.push_back(event);
+        while self
+            .events
+            .front()
+            .is_some_and(|e| e.tick + RECORDED_TICKS < newest)
+        {
+            self.events.pop_front();
+        }
+    }
+    /// Everyone's poses at `tick`, blended between the snapshots either side.
+    pub fn at(&self, tick: f64) -> Vec<Pose> {
+        let Some(later) = self.frames.iter().position(|(t, _)| *t as f64 > tick) else {
+            return self.frames.back().map_or(vec![], |(_, p)| p.clone());
+        };
+        let Some(earlier) = later.checked_sub(1) else {
+            return self.frames[0].1.clone();
+        };
+        let ((a, from), (b, to)) = (&self.frames[earlier], &self.frames[later]);
+        crate::rewind::blend(from, to, (tick - *a as f64) as f32 / (b - a) as f32)
+    }
+    /// Shots fired or landed after tick `from`, up to and including `to`.
+    pub fn events(&self, from: u64, to: u64) -> impl Iterator<Item = &crate::net::Event> {
+        self.events
+            .iter()
+            .filter(move |e| e.tick > from && e.tick <= to)
+    }
+    /// The tick soldier `id` was last seen to go down.
+    pub fn death(&self, id: u64) -> Option<u64> {
+        let alive = |poses: &[Pose]| poses.iter().find(|p| p.id == id).map(|p| p.alive);
+        (1..self.frames.len())
+            .rev()
+            .find(|&i| {
+                alive(&self.frames[i - 1].1) == Some(true)
+                    && alive(&self.frames[i].1) == Some(false)
+            })
+            .map(|i| self.frames[i].0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -265,6 +332,7 @@ mod tests {
                     height: 1.75,
                     lean: 0.,
                     yaw: 0.,
+                    pitch: 0.,
                     jumped: false,
                     shuffle: false,
                     reload: 0.,
@@ -407,6 +475,7 @@ mod tests {
                     height: 1.75,
                     lean: 0.,
                     yaw: 0.,
+                    pitch: 0.,
                     jumped: false,
                     shuffle: false,
                     reload: 0.,
@@ -416,6 +485,45 @@ mod tests {
         assert_eq!(buffer.sample(DT * 0.5)[0].feet.x, 3.5 * DT);
         assert_eq!(buffer.sample(2.)[0].feet.x, 8. * DT);
         assert_eq!(buffer.sample(2.)[0].feet.x, 8. * DT);
+    }
+
+    #[test]
+    fn the_recording_keeps_ten_seconds_and_finds_the_last_death() {
+        let pose = |tick: u64, alive| Pose {
+            id: 7,
+            alive,
+            feet: Vec3::X * tick as f32 * 0.01,
+            speed: Vec3::ZERO,
+            stride: 0.,
+            height: 1.75,
+            lean: 0.,
+            yaw: 0.,
+            pitch: 0.,
+            jumped: false,
+            shuffle: false,
+            reload: 0.,
+        };
+        let mut recording = Recording::default();
+        // Down at 100, back up at 300, down again at 2000.
+        for tick in (0..2400).step_by(2) {
+            let alive = !(100..300).contains(&tick) && tick < 2000;
+            recording.push(tick, vec![pose(tick, alive)]);
+        }
+        recording.push(10, vec![pose(10, true)]);
+        assert_eq!(recording.death(7), Some(2000));
+        assert_eq!(recording.death(8), None);
+        assert_eq!(recording.at(1901.)[0].feet.x, 19.01);
+        assert_eq!(
+            recording.at(5000.)[0].feet.x,
+            23.98,
+            "holds the newest frame"
+        );
+        let oldest = recording.at(0.)[0].feet.x * 100.;
+        assert_eq!(
+            oldest.round() as u64,
+            2398 - RECORDED_TICKS,
+            "trims older frames"
+        );
     }
 }
 

@@ -1,0 +1,467 @@
+//! Killcam (#252): after a rifle or grenade kill, the camera replays the
+//! last five seconds from the killer's eyes, with their name, weapon and the
+//! hits that brought you down. A fall, a team switch or your own grenade has
+//! no killer to watch, so those deaths keep the plain death view.
+use super::{Controls, Sound, hud_style, muzzle_flash, rifle_sound, scene};
+use crate::net::{self, Cause, DT, Kill, Pose};
+use crate::playback::Recording;
+use crate::sim::{Player, Range};
+use bevy::prelude::*;
+
+/// Seconds of the death view before the replay starts.
+pub const DELAY: f32 = 1.5;
+/// Seconds replayed up to the fatal tick, and after it.
+pub const LEAD: f32 = 5.;
+pub const TAIL: f32 = 0.5;
+/// Seconds to wait past [`DELAY`] for the kill report before giving up.
+const KILL_WAIT: f32 = 1.;
+
+#[derive(Resource, Default)]
+pub struct Killcam {
+    /// Seconds since the player went down, until the replay starts.
+    down: Option<f32>,
+    pub replay: Option<Replay>,
+    /// This death's replay has played, been skipped or has nothing to show.
+    done: bool,
+}
+
+pub struct Replay {
+    pub killer: u64,
+    pub name: String,
+    pub weapon: String,
+    pub hits: u32,
+    pub damage: u32,
+    /// Server tick of the first replayed frame.
+    start: u64,
+    /// Ticks replayed so far.
+    ticks: u64,
+}
+
+impl Replay {
+    pub fn length() -> u64 {
+        ((LEAD + TAIL) / DT).round() as u64
+    }
+    pub fn progress(&self) -> f32 {
+        self.ticks as f32 / Self::length() as f32
+    }
+    /// The replayed server tick, `fraction` of the way to the next one.
+    pub fn tick(&self, fraction: f32) -> f64 {
+        (self.start + self.ticks) as f64 + f64::from(fraction)
+    }
+}
+
+/// The replay of `kill`, when someone else made it.
+pub fn replay(kill: &Kill, me: u64, recording: &Recording) -> Option<Replay> {
+    let killer = kill.killer.as_ref().filter(|k| k.id != me)?;
+    let weapon = match &kill.cause {
+        Cause::Rifle { weapon, .. } => weapon.clone(),
+        Cause::Grenade => "Grenade".to_owned(),
+        Cause::Fall | Cause::TeamSwitch | Cause::Suicide => return None,
+    };
+    let death = recording.death(me)?;
+    let start = death.saturating_sub((LEAD / DT).round() as u64);
+    let (mut hits, mut damage) = (0, 0);
+    for e in recording.events(start, death) {
+        if e.landed
+            && e.victim == Some(me)
+            && e.shooter == killer.id
+            && let Some(strike) = e.shot.strike
+        {
+            hits += 1;
+            damage += u32::from(strike.damage);
+        }
+    }
+    Some(Replay {
+        killer: killer.id,
+        name: killer.name.clone(),
+        weapon,
+        hits,
+        damage,
+        start,
+        ticks: 0,
+    })
+}
+
+/// The killer as a player, for their eyes and as the listener.
+fn soldier(pose: &Pose) -> Player {
+    Player {
+        feet: pose.feet,
+        yaw: pose.yaw,
+        pitch: pose.pitch,
+        height: pose.height,
+        lean: pose.lean,
+        ..default()
+    }
+}
+
+/// The camera through the killer's eyes or, once they are down, circling
+/// where they fell.
+pub fn view(map: &Range, poses: &[Pose], killer: u64, orbit: f32) -> Option<Transform> {
+    let pose = poses.iter().find(|p| p.id == killer)?;
+    if pose.alive {
+        let eyes = soldier(pose);
+        return Some(
+            Transform::from_translation(eyes.eye()).with_rotation(eyes.view_rotation(Vec2::ZERO)),
+        );
+    }
+    let centre = pose.feet + Vec3::Y * 0.4;
+    let pivot = pose.feet + Vec3::Y * 1.4;
+    let arm = Quat::from_rotation_y(orbit) * vec3(0., 0.2, 3.2);
+    // Stay on the near side of walls.
+    let reach = map
+        .ray(pivot, arm.normalize(), arm.length())
+        .map_or(arm.length(), |h| (pivot.distance(h.point) - 0.2).max(0.3));
+    Some(Transform::from_translation(pivot + arm.normalize() * reach).looking_at(centre, Vec3::Y))
+}
+
+/// Starts, advances and ends the replay, and plays its shots as the killer
+/// heard them.
+pub fn update(
+    link: Option<Res<net::Client>>,
+    p: Res<Player>,
+    map: Res<Range>,
+    mut killcam: ResMut<Killcam>,
+    mut c: ResMut<Controls>,
+    mut flashes: ResMut<muzzle_flash::MuzzleFlashes>,
+) {
+    let link = link.filter(|l| l.error.is_none());
+    let Some(link) = link.filter(|_| p.health.hp == 0) else {
+        *killcam = default();
+        c.listener = None;
+        return;
+    };
+    if killcam.done {
+        return;
+    }
+    let Some(replay) = &mut killcam.replay else {
+        let down = killcam.down.get_or_insert(0.);
+        *down += DT;
+        if *down < DELAY {
+            return;
+        }
+        let since = *down + KILL_WAIT;
+        let kill = link
+            .kills()
+            .iter()
+            .rev()
+            .find(|(at, k)| k.victim.id == link.id && at.elapsed().as_secs_f32() < since);
+        match kill {
+            Some((_, kill)) => {
+                killcam.replay = replay(kill, link.id, &link.recording);
+                killcam.done = killcam.replay.is_none();
+            }
+            None => killcam.done = *down >= DELAY + KILL_WAIT,
+        }
+        return;
+    };
+    replay.ticks += 1;
+    let tick = replay.start + replay.ticks;
+    let poses = link.recording.at(tick as f64);
+    let Some(killer) = poses.iter().find(|p| p.id == replay.killer) else {
+        c.listener = None;
+        return;
+    };
+    let listener = soldier(killer);
+    let now = c.elapsed;
+    for e in link.recording.events(tick - 1, tick).filter(|e| !e.landed) {
+        if e.shooter == replay.killer {
+            flashes.trigger_local();
+            c.sounds
+                .push(Sound::distant(rifle_sound(&map), now, 0., 1.));
+        } else {
+            flashes.trigger_remote(e.shooter);
+            let mut report = Sound::distant(
+                rifle_sound(&map),
+                now,
+                listener.eye().distance(e.shot.eye),
+                0.8,
+            );
+            report.source = Some(e.shot.eye);
+            c.sounds.push(report);
+        }
+    }
+    c.listener = Some(listener);
+    if replay.ticks >= Replay::length() {
+        killcam.replay = None;
+        killcam.done = true;
+        c.listener = None;
+    }
+}
+
+/// Puts the camera on the replay, after the normal view has been set.
+pub fn camera(
+    link: Option<Res<net::Client>>,
+    killcam: Res<Killcam>,
+    map: Res<Range>,
+    fixed: Res<Time<Fixed>>,
+    time: Res<Time>,
+    mut camera: Single<(&mut Transform, &mut Projection), With<Camera3d>>,
+) {
+    let (Some(link), Some(replay)) = (link, &killcam.replay) else {
+        return;
+    };
+    let poses = link.recording.at(replay.tick(fixed.overstep_fraction()));
+    let orbit = time.elapsed_secs() * 0.4;
+    let Some(view) = view(&map, &poses, replay.killer, orbit) else {
+        return;
+    };
+    *camera.0 = view;
+    if let Projection::Perspective(lens) = &mut *camera.1 {
+        lens.fov = 1.05;
+    }
+}
+
+/// Everyone's replayed poses, for drawing the soldiers, and the one to hide
+/// because the camera is inside them.
+pub fn poses(link: &net::Client, killcam: &Killcam, fraction: f32) -> Option<(Vec<Pose>, u64)> {
+    let replay = killcam.replay.as_ref()?;
+    Some((link.recording.at(replay.tick(fraction)), replay.killer))
+}
+
+#[derive(Component)]
+pub struct Panel;
+#[derive(Component)]
+pub struct Caption;
+#[derive(Component)]
+pub struct Bar;
+
+pub fn setup(mut commands: Commands) {
+    let color = scene::color;
+    commands
+        .spawn((
+            Panel,
+            Node {
+                position_type: PositionType::Absolute,
+                display: Display::None,
+                left: percent(50.),
+                top: px(56),
+                margin: UiRect::left(px(-200)),
+                width: px(400),
+                padding: UiRect::axes(px(hud_style::PAD_X), px(10)),
+                flex_direction: FlexDirection::Column,
+                align_items: AlignItems::Center,
+                row_gap: px(6),
+                ..default()
+            },
+            BackgroundColor(hud_style::PANEL_BG),
+            hud_style::panel_outline(hud_style::BORDER_ALERT),
+            bevy::ui::FocusPolicy::Pass,
+        ))
+        .with_children(|card| {
+            card.spawn(hud_style::accent_bar(color(hud_style::ALERT_RED)));
+            card.spawn((
+                Text::new("KILLCAM"),
+                TextFont {
+                    font_size: 24.,
+                    ..default()
+                },
+                TextColor(color(hud_style::ALERT_RED)),
+            ));
+            card.spawn((
+                Caption,
+                Text::new(""),
+                TextFont {
+                    font_size: 16.,
+                    ..default()
+                },
+                TextColor(color(hud_style::TEXT_PRIMARY)),
+                TextLayout::new_with_justify(Justify::Center),
+            ));
+            card.spawn((
+                Node {
+                    width: percent(100.),
+                    height: px(4),
+                    ..default()
+                },
+                BackgroundColor(Color::srgba(1., 1., 1., 0.12)),
+            ))
+            .with_child((
+                Bar,
+                Node {
+                    width: percent(0.),
+                    height: percent(100.),
+                    ..default()
+                },
+                BackgroundColor(color(hud_style::ALERT_RED)),
+            ));
+            card.spawn((
+                Text::new("SPACE or ESC to skip"),
+                TextFont {
+                    font_size: 13.,
+                    ..default()
+                },
+                TextColor(color(hud_style::TEXT_MUTED)),
+            ));
+        });
+}
+
+/// Shows the banner while the replay runs and skips it on Space or Esc.
+#[allow(clippy::type_complexity)]
+pub fn hud(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut killcam: ResMut<Killcam>,
+    mut c: ResMut<Controls>,
+    mut panel: Single<&mut Node, (With<Panel>, Without<Bar>)>,
+    mut caption: Single<&mut Text, With<Caption>>,
+    mut bar: Single<&mut Node, (With<Bar>, Without<Panel>)>,
+    mut prompt: Single<&mut Node, (With<super::DownPromptPanel>, Without<Panel>, Without<Bar>)>,
+) {
+    if killcam.replay.is_some() && keys.any_just_pressed([KeyCode::Space, KeyCode::Escape]) {
+        killcam.replay = None;
+        killcam.done = true;
+        c.listener = None;
+    }
+    c.killcam = killcam.replay.is_some();
+    let Some(replay) = &killcam.replay else {
+        panel.display = Display::None;
+        return;
+    };
+    panel.display = Display::Flex;
+    prompt.display = Display::None;
+    let hits = match replay.hits {
+        0 => String::new(),
+        1 => format!("   1 hit - {} damage", replay.damage),
+        n => format!("   {n} hits - {} damage", replay.damage),
+    };
+    caption.0 = format!("{}   {}{hits}", replay.name, replay.weapon);
+    bar.width = percent(100. * replay.progress());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::injury::{Region, Strike};
+    use crate::net::{Event, Fighter};
+
+    fn pose(id: u64, alive: bool, x: f32) -> Pose {
+        Pose {
+            stride: 0.,
+            speed: Vec3::ZERO,
+            alive,
+            id,
+            feet: vec3(x, 0., 0.),
+            height: 1.75,
+            yaw: 0.,
+            pitch: 0.2,
+            lean: 0.,
+            jumped: false,
+            shuffle: false,
+            reload: 0.,
+        }
+    }
+
+    fn hit(tick: u64, shooter: u64, damage: u8, remaining: u8) -> Event {
+        Event {
+            victim: Some(1),
+            tick,
+            id: tick,
+            shooter,
+            seq: 0,
+            shot: crate::sim::Shot {
+                strike: Some(Strike {
+                    region: Region::Chest,
+                    damage,
+                    remaining,
+                    count: 1,
+                }),
+                tracer: false,
+                eye: Vec3::ZERO,
+                aim: Vec3::ZERO,
+                end: Vec3::ZERO,
+                muzzle: Vec3::ZERO,
+                hit: None,
+                entry: None,
+            },
+            landed: true,
+            rewind: 0.,
+        }
+    }
+
+    /// Player 1 dies at tick 1000 to player 2, who walked along X.
+    fn recording() -> Recording {
+        let mut r = Recording::default();
+        for tick in 600..1100 {
+            let poses = vec![
+                pose(1, tick < 1000, 0.),
+                pose(2, true, (tick - 600) as f32 * 0.01),
+            ];
+            r.push(tick, poses);
+        }
+        r.event(hit(400, 2, 90, 10));
+        r.event(hit(990, 2, 40, 60));
+        r.event(hit(995, 3, 5, 55));
+        r.event(hit(1000, 2, 70, 0));
+        r
+    }
+
+    fn kill(killer: u64, cause: Cause) -> Kill {
+        let fighter = |id| Fighter {
+            id,
+            name: format!("Soldier {id}"),
+            team: None,
+        };
+        Kill {
+            killer: Some(fighter(killer)),
+            cause,
+            victim: fighter(1),
+        }
+    }
+
+    #[test]
+    fn a_rifle_kill_replays_the_last_five_seconds_and_counts_the_killers_hits() {
+        let rifle = Cause::Rifle {
+            weapon: "M16A4".into(),
+            headshot: false,
+            wallbang: false,
+        };
+        let replay = replay(&kill(2, rifle), 1, &recording()).unwrap();
+        assert_eq!((replay.killer, replay.name.as_str()), (2, "Soldier 2"));
+        assert_eq!(replay.weapon, "M16A4");
+        // The hit before the window and the other shooter's hit don't count.
+        assert_eq!((replay.hits, replay.damage), (2, 110));
+        assert_eq!(replay.tick(0.), 1000. - 320.);
+        assert_eq!(Replay::length(), 352);
+        let grenade = replay_of(Cause::Grenade).unwrap();
+        assert_eq!(grenade.weapon, "Grenade");
+    }
+
+    fn replay_of(cause: Cause) -> Option<Replay> {
+        replay(&kill(2, cause), 1, &recording())
+    }
+
+    #[test]
+    fn deaths_without_another_killer_have_no_replay() {
+        assert!(replay_of(Cause::Fall).is_none());
+        assert!(replay_of(Cause::Suicide).is_none());
+        assert!(replay_of(Cause::TeamSwitch).is_none());
+        assert!(replay(&kill(1, Cause::Grenade), 1, &recording()).is_none());
+        // Nothing recorded the death: a replay would show the wrong moment.
+        assert!(replay(&kill(2, Cause::Grenade), 1, &Recording::default()).is_none());
+    }
+
+    #[test]
+    fn the_camera_follows_the_killers_eyes_then_circles_where_they_fell() {
+        let map = Range::layout();
+        let r = recording();
+        let poses = r.at(800.5);
+        let killer = poses.iter().find(|p| p.id == 2).unwrap();
+        assert!(
+            (killer.feet.x - 2.005).abs() < 1e-4,
+            "blended: {}",
+            killer.feet
+        );
+        let eyes = view(&map, &poses, 2, 0.).unwrap();
+        assert_eq!(eyes.translation, soldier(killer).eye());
+        let look = eyes.rotation * Vec3::NEG_Z;
+        assert!(
+            (look.y - 0.2f32.sin()).abs() < 1e-4,
+            "pitch reaches the view: {look}"
+        );
+        let fallen = [pose(2, false, 3.)];
+        let orbit = view(&map, &fallen, 2, 1.).unwrap();
+        assert!(orbit.translation.distance(fallen[0].feet) > 2.);
+        let towards = (fallen[0].feet - orbit.translation).normalize();
+        assert!((orbit.rotation * Vec3::NEG_Z).dot(towards) > 0.95);
+        assert!(view(&map, &poses, 9, 0.).is_none());
+    }
+}

@@ -167,6 +167,7 @@ pub fn blend(earlier: &[Pose], later: &[Pose], t: f32) -> Vec<Pose> {
                 lean: p.lean.lerp(q.lean, t),
                 stride: p.stride.lerp(q.stride, t),
                 yaw: p.yaw + turn.sin().atan2(turn.cos()) * t,
+                pitch: p.pitch.lerp(q.pitch, t),
                 // Do not blend across the start or end of a reload.
                 reload: if p.reload > 0. && q.reload > 0. {
                     p.reload + (q.reload - p.reload) * t
@@ -201,6 +202,7 @@ mod tests {
             feet: Vec3::new(x, 0., 0.),
             height: 1.8,
             yaw: 0.,
+            pitch: 0.,
             lean: 0.,
             jumped: false,
             shuffle: false,

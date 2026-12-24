@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const VERSION: &[u8] = b"FC32";
+const VERSION: &[u8] = b"FC33";
 /// Most map slugs a client keeps from one map list.
 pub(super) const MAX_MAPS: usize = 256;
 /// Largest snapshot sent as one datagram; bigger ones go over TCP.
@@ -579,6 +579,7 @@ mod tests {
                     ),
                     height: 1.737,
                     yaw: id as f32 + t * 0.21,
+                    pitch: 0.,
                     lean: -0.123,
                     jumped: false,
                     shuffle: false,
