@@ -269,11 +269,13 @@ impl Rig {
     pub fn leg(&self, side: f32, stride: f32, movement: Vec3) -> [Vec3; 3] {
         let start = self.chest.translation + Vec3::X * side * 0.103;
         let lift = (stride.cos() * side).max(0.) * movement.length();
+        // A sideways step must leave room for the planted boot.
+        let step = vec3(movement.x * 0.065, movement.y * 0.205, movement.z * 0.205);
         let foot_stand = vec3(
             side * (0.14 + 0.08 * self.prone),
             0.066 + lift * 0.11,
             0.72 * self.prone,
-        ) + movement * stride.sin() * side * 0.205;
+        ) + step * stride.sin() * side;
         let line = foot_stand - start;
         let bend = Vec3::NEG_Z
             .lerp(Vec3::NEG_Y, self.prone)
@@ -395,6 +397,16 @@ impl Figure {
         // turn (#113).
         let climbing = speed.y.abs() > 0.35 && speed.xz().length() < 0.25;
         let phase = stride.sin();
+        let mut rig = *rig;
+        // Transfer weight towards the planted leg. Move the rifle with
+        // the chest and solve the knees from the shifted hips, keeping
+        // the feet fixed in their own frame.
+        if !climbing && speed.y.abs() < 0.35 {
+            let weight = movement.xz().length() * (1. - rig.prone);
+            let shift = vec3(-0.024 * stride.cos(), -0.018 * phase * phase, 0.) * weight;
+            rig.chest.translation += shift;
+            rig.arms.translation += shift;
+        }
         let mut arms = rig.arms;
         if climbing {
             arms.translation.y += 0.14 + 0.06 * phase.abs();
@@ -1773,6 +1785,23 @@ mod tests {
             assert_eq!(far.health.hp, 100);
         }
     }
+    #[test]
+    fn sidesteps_keep_boots_apart_and_shift_weight_to_the_planted_side() {
+        let rig = Rig::new(1.75, 0., 0.);
+        for direction in [Vec3::X, Vec3::NEG_X] {
+            for frame in 0..32 {
+                let stride = frame as f32 * std::f32::consts::TAU / 32.;
+                let pose = Figure::new(&rig, stride, direction * 3., 0.);
+                let [left, right] = pose.shins.map(|leg| leg.end());
+                assert!(right.x - left.x >= 0.149);
+                assert!((left.y.min(right.y) - 0.066).abs() < 1e-5);
+                if (right.y - left.y).abs() > 0.05 {
+                    assert!(pose.chest.translation.x * (right.y - left.y) < 0.);
+                }
+            }
+        }
+    }
+
     #[test]
     fn prone_crawl_plants_knees_and_elbows_without_sliding_in_all_directions() {
         let rig = Rig::new(0.68, 0., 0.);

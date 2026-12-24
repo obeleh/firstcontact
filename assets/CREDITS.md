@@ -24,6 +24,7 @@ Additional Poly Haven assets under the same CC0 terms (use, modification and red
 ## Original First Contact assets
 
 The modular rifle, magazine, gloves, sleeves, uniform and equipment in `kit/` and procedural cloud texture `sky.jpg` were generated for this project without third-party source art.
+The shared uniform texture `kit/field-ripstop.png` is the original ripstop weave embedded in `kit/sleeve-view.glb`.
 
 ## Reload and crawl recordings
 
