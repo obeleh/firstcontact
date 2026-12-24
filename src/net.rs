@@ -19,6 +19,8 @@ const MAX_RECOVERY: u8 = 16;
 mod delta;
 // At 64 Hz, allow up to 94 ms for a split input batch to arrive.
 const INPUT_GRACE: u8 = 6;
+#[path = "game_log.rs"]
+pub mod game_log;
 #[cfg(feature = "client")]
 #[path = "map_cache.rs"]
 pub mod map_cache;
@@ -2643,6 +2645,8 @@ pub fn serve_with_art(
         GameMode::SearchAndDestroy => Some(Game::new_snd()),
     };
     let mut announced = None;
+    // The match headline last printed; `announced` resets for each newcomer.
+    let mut logged: Option<game_log::Headline> = None;
     let mut rescore = false;
     // Everyone who damaged each player during their current life.
     let mut damage = std::collections::HashMap::<u64, Vec<u64>>::new();
@@ -3607,6 +3611,23 @@ pub fn serve_with_art(
                 })
             })
             .collect();
+        if game_log::server() {
+            for msg in &messages {
+                match msg {
+                    transport::Reply::NamedChat(name, text) => {
+                        game_log::emit(game_log::Tag::Chat, &game_log::chat(name, text));
+                    }
+                    transport::Reply::Chat(id, text) => {
+                        let name = scores
+                            .iter()
+                            .find(|r| r.id == *id)
+                            .map_or_else(|| format!("Guest P{id}"), |r| r.name.clone());
+                        game_log::emit(game_log::Tag::Chat, &game_log::chat(&name, text));
+                    }
+                    _ => {}
+                }
+            }
+        }
         if !messages.is_empty() {
             peers.retain_mut(|peer| messages.iter().all(|msg| peer.wire.send(msg).is_ok()));
         }
@@ -3876,6 +3897,11 @@ pub fn serve_with_art(
                 .map(transport::Reply::Kill)
                 .collect();
             for row in &feed {
+                if game_log::server()
+                    && let transport::Reply::Kill(kill) = row
+                {
+                    game_log::emit(game_log::Tag::Kill, &game_log::kill(kill));
+                }
                 peers.retain_mut(|p| p.wire.send(row).is_ok());
             }
             let board = transport::Reply::Scores(scores.clone());
@@ -3914,6 +3940,9 @@ pub fn serve_with_art(
             }
             if let Some(phase) = g.advance_with_living(tick, sizes, living, in_zone) {
                 println!("match {phase:?} {:?}", g.score);
+                if game_log::server() {
+                    game_log::emit(game_log::Tag::Server, &g.announcement());
+                }
                 let notice = transport::Reply::Notice(g.announcement());
                 peers.retain_mut(|p| p.wire.send(&notice).is_ok());
                 if phase == Phase::Live {
@@ -3927,6 +3956,12 @@ pub fn serve_with_art(
             }
             let state = g.state(tick);
             if announced != Some(state) {
+                if game_log::server()
+                    && let Some(text) = game_log::match_change(logged, &state)
+                {
+                    game_log::emit(game_log::Tag::Match, &text);
+                }
+                logged = Some(game_log::headline(&state));
                 announced = Some(state);
                 let reply = transport::Reply::Match(state);
                 peers.retain_mut(|p| p.wire.send(&reply).is_ok());
@@ -7432,6 +7467,50 @@ mod tests {
         assert!(
             tick(&mut client, &|c| c.maps().is_some()),
             "sent again on request"
+        );
+    }
+
+    #[cfg(feature = "client")]
+    #[test]
+    fn a_client_prints_chat_kills_notices_and_match_changes_to_the_console() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            let _ = serve(listener, Level::Range, &[], GameMode::Team);
+        });
+        let mut host = Client::with_latency(&addr, 0).unwrap();
+        let (mut map, mut player) = host.world();
+        let mut guest = Client::with_latency(&addr, 0).unwrap();
+        let (mut guest_map, mut guest_player) = guest.world();
+        game_log::EMITTED.with(|lines| lines.borrow_mut().clear());
+        for tick in 0..240 {
+            match tick {
+                40 => guest.say("/name Rambo".into()),
+                120 => guest.say("hold the line".into()),
+                200 => guest.say("/kill".into()),
+                _ => {}
+            }
+            host.update(default(), &mut player, &mut map).unwrap();
+            guest
+                .update(default(), &mut guest_player, &mut guest_map)
+                .unwrap();
+            std::thread::sleep(Duration::from_secs_f32(DT));
+        }
+        let lines = game_log::EMITTED.with(|lines| lines.borrow().clone());
+        // Both clients print in this thread, so every line comes twice.
+        let count = |text: &str| lines.iter().filter(|l| l.contains(text)).count();
+        assert_eq!(count("CHAT   Rambo: hold the line"), 2, "{lines:?}");
+        assert_eq!(count("KILL   [SUICIDE] Rambo (BLUE)"), 2, "{lines:?}");
+        assert!(count("SERVER ") >= 2, "{lines:?}");
+        // The clock ticks every second, but only the phase is printed.
+        let matches: Vec<_> = lines.iter().filter(|l| l.contains("MATCH  ")).collect();
+        assert!(!matches.is_empty(), "{lines:?}");
+        assert!(matches.len() <= 6, "{matches:?}");
+        assert!(
+            lines
+                .iter()
+                .all(|l| l.starts_with('[') && l.as_bytes()[10] == b']' && !l.contains('\n')),
+            "{lines:?}"
         );
     }
 
