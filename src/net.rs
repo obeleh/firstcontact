@@ -292,6 +292,9 @@ pub struct Pose {
     pub reload: f32,
     /// Rounds left in the held weapon, for the killcam (#341).
     pub ammo: u8,
+    /// How far recoil has thrown the aim, in radians, so the killcam's
+    /// crosshair opens with the killer's shots (#415).
+    pub recoil: f32,
 }
 impl Pose {
     pub fn alive(&self) -> bool {
@@ -314,9 +317,13 @@ impl Pose {
             shuffle: p.shuffle,
             reload: p.reload.max(0.),
             ammo: p.ammo_readout().in_magazine,
+            recoil: p.recoil.hypot(p.kick),
         }
     }
 }
+/// The recoil a pose carries, in radians per step: six bits reach 0.126,
+/// past the 0.085 recoil cap plus the sideways kick.
+const RECOIL_STEP: f32 = 0.002;
 /// Compact wire forms for [`Pose`] fields.
 /// [`Pose`] on the wire: its two flags share one byte, which pays for the
 /// rounds byte (#341) and keeps a full server's snapshot in one datagram.
@@ -335,7 +342,8 @@ struct WirePose {
     pitch: f32,
     #[serde(with = "packed::signed_centimetres")]
     lean: f32,
-    /// Bit 0 jumped, bit 1 shuffle.
+    /// Bit 0 jumped, bit 1 shuffle, bits 2 to 7 the recoil in
+    /// [`RECOIL_STEP`]s (#415). Older senders leave those bits clear.
     flags: u8,
     #[serde(with = "packed::fiftieths")]
     reload: f32,
@@ -353,7 +361,9 @@ impl From<Pose> for WirePose {
             yaw: p.yaw,
             pitch: p.pitch,
             lean: p.lean,
-            flags: u8::from(p.jumped) | u8::from(p.shuffle) << 1,
+            flags: u8::from(p.jumped)
+                | u8::from(p.shuffle) << 1
+                | ((p.recoil / RECOIL_STEP).round().clamp(0., 63.) as u8) << 2,
             reload: p.reload,
             ammo: p.ammo,
         }
@@ -375,6 +385,7 @@ impl From<WirePose> for Pose {
             shuffle: w.flags & 2 != 0,
             reload: w.reload,
             ammo: w.ammo,
+            recoil: f32::from(w.flags >> 2) * RECOIL_STEP,
         }
     }
 }
@@ -7224,6 +7235,7 @@ mod tests {
                 jumped,
                 shuffle,
                 ammo: 27,
+                recoil: 0.,
                 hp: 64,
                 ..Pose::of(9, &Player::default())
             };
@@ -7249,6 +7261,7 @@ mod tests {
             shuffle: false,
             reload: 2.15,
             ammo: 0,
+            recoil: 0.0371,
         };
         // Bot ids are the longest on the wire.
         let others = (1..MAX_PLAYERS as u64)
@@ -7292,10 +7305,51 @@ mod tests {
         assert!((got.lean - sent.lean).abs() <= 0.005);
         assert!((got.pitch - sent.pitch).abs() <= 0.006, "{}", got.pitch);
         assert!((got.reload - sent.reload).abs() <= 0.01);
+        assert!(
+            (got.recoil - sent.recoil).abs() <= RECOIL_STEP / 2.,
+            "{}",
+            got.recoil
+        );
         assert_eq!(
             (got.feet, got.yaw, got.stride),
             (sent.feet, sent.yaw, sent.stride)
         );
+        // Recoil shares the flags byte: past its top it saturates and
+        // leaves the flags alone (#415).
+        let wild = Pose {
+            recoil: 1.,
+            jumped: true,
+            shuffle: true,
+            ..sent
+        };
+        let got: Pose = transport::decode(&transport::encode(&wild).unwrap()).unwrap();
+        assert!(
+            (got.recoil - 63. * RECOIL_STEP).abs() < 1e-6,
+            "{}",
+            got.recoil
+        );
+        assert!(got.jumped && got.shuffle);
+        let calm = Pose {
+            recoil: 0.,
+            jumped: true,
+            ..sent
+        };
+        let got: Pose = transport::decode(&transport::encode(&calm).unwrap()).unwrap();
+        assert_eq!((got.recoil, got.jumped, got.shuffle), (0., true, false));
+    }
+
+    #[test]
+    fn a_pose_carries_the_recoil_a_shot_throws_into_the_aim() {
+        let map = Range::layout();
+        let mut p = Player::default();
+        assert_eq!(Pose::of(1, &p).recoil, 0.);
+        p.tick(&map, true, false, DT);
+        let kicked = Pose::of(1, &p).recoil;
+        assert!(kicked > 0.01, "{kicked}");
+        for _ in 0..64 {
+            p.tick(&map, false, false, DT);
+        }
+        assert!(Pose::of(1, &p).recoil < kicked / 4., "the aim settles");
     }
 
     #[test]

@@ -713,15 +713,37 @@ pub fn setup(
 #[derive(Component)]
 pub struct RecoilMark(Vec2);
 
-fn recoil_radius(p: &Player, height: f32, fov: f32) -> f32 {
+/// What opens the crosshair's marks: the recoil throwing the aim, in
+/// radians, and the stance's recoil factor.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Aim {
+    pub recoil: f32,
+    pub stance: f32,
+}
+
+impl Aim {
+    pub fn of(p: &Player) -> Self {
+        Self {
+            recoil: p.recoil.hypot(p.kick),
+            stance: p.stance_recoil(),
+        }
+    }
+}
+
+/// The aim the crosshair follows instead of your own, while the killcam
+/// looks through the killer's eyes (#415).
+#[derive(Resource, Default)]
+pub struct ReplayAim(pub Option<Aim>);
+
+fn recoil_radius(aim: Aim, height: f32, fov: f32) -> f32 {
     // Project the recoverable angular offset onto the HUD. The dot remains the aim point.
     // At rest the gap previews how hard the stance lets the next shot kick.
-    let angle = p.recoil.hypot(p.kick);
-    3. + 6. * p.stance_recoil() + 0.5 * height * angle.tan() / (0.5 * fov).tan()
+    3. + 6. * aim.stance + 0.5 * height * aim.recoil.tan() / (0.5 * fov).tan()
 }
 
 pub fn reticle(
     p: Res<Player>,
+    replay: Res<ReplayAim>,
     window: Single<&Window>,
     lens: Single<&Projection, With<Camera3d>>,
     mut marks: Query<(&RecoilMark, &mut Node)>,
@@ -729,7 +751,8 @@ pub fn reticle(
     let Projection::Perspective(lens) = &**lens else {
         return;
     };
-    let radius = recoil_radius(&p, window.height(), lens.fov);
+    let aim = replay.0.unwrap_or_else(|| Aim::of(&p));
+    let radius = recoil_radius(aim, window.height(), lens.fov);
     for (mark, mut node) in &mut marks {
         let corner = Vec2::splat(0.75) + mark.0 * radius - mark.0.abs() * 2.5;
         node.left = px(corner.x);
@@ -741,11 +764,11 @@ pub fn reticle(
 fn recoil_marks_recover_and_follow_zoom() {
     let mut p = Player::default();
     let map = Range::layout();
-    let r = |p: &Player| recoil_radius(p, 720., 1.05);
+    let r = |p: &Player| recoil_radius(Aim::of(p), 720., 1.05);
     let resting = r(&p);
     p.tick(&map, true, false, net::DT);
     let peak = r(&p);
-    assert!(peak > resting && recoil_radius(&p, 720., 0.54) > peak);
+    assert!(peak > resting && recoil_radius(Aim::of(&p), 720., 0.54) > peak);
     for _ in 0..64 {
         p.tick(&map, false, false, net::DT);
     }
@@ -761,7 +784,7 @@ fn the_resting_reticle_tightens_braced_and_widens_on_the_run() {
             speed: Vec3::Z * pace,
             ..default()
         };
-        recoil_radius(&p, 720., 1.05)
+        recoil_radius(Aim::of(&p), 720., 1.05)
     };
     let (prone, kneel, stand, run) = (
         r(0.68, false, 0.),

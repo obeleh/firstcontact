@@ -272,6 +272,7 @@ fn blend_pose(p: &Pose, q: &Pose, t: f32) -> Pose {
         stride: p.stride.lerp(q.stride, t),
         yaw: p.yaw + turn.sin().atan2(turn.cos()) * t,
         pitch: p.pitch.lerp(q.pitch, t),
+        recoil: p.recoil.lerp(q.recoil, t),
         // Do not blend across the start or end of a reload.
         reload: if p.reload > 0. && q.reload > 0. {
             p.reload + (q.reload - p.reload) * t
@@ -310,6 +311,7 @@ mod tests {
             shuffle: false,
             reload: 0.,
             ammo: 0,
+            recoil: 0.,
         }
     }
 

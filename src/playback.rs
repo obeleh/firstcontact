@@ -358,6 +358,7 @@ mod tests {
                     shuffle: false,
                     reload: 0.,
                     ammo: 0,
+                    recoil: 0.,
                 };
                 playback.push_at(tick, vec![pose], arrivals[next].1);
                 next += 1;
@@ -526,6 +527,7 @@ mod tests {
                     shuffle: false,
                     reload: 0.,
                     ammo: 0,
+                    recoil: 0.,
                 }],
             );
         }
@@ -557,6 +559,7 @@ mod tests {
             shuffle: false,
             reload: 0.,
             ammo: 0,
+            recoil: 0.,
         };
         let mut recording = Recording::default();
         // Down at 100, back up at 300, down again at 2000.
