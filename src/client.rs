@@ -40,6 +40,8 @@ use crate::injury;
 use bevy::audio::AddAudioSource;
 #[path = "directional.rs"]
 mod directional;
+#[path = "fullscreen.rs"]
+mod fullscreen;
 #[path = "impact_prediction.rs"]
 mod impact_prediction;
 #[path = "killcam.rs"]
@@ -780,6 +782,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
         .add_systems(Update, (chat_display, kill_feed::update, console::update));
     let prefs = settings::Settings::default();
     let detail = prefs.graphics();
+    let window_mode = fullscreen::mode(prefs.fullscreen());
     app.insert_resource(prefs)
         .insert_resource(detail)
         .insert_resource(ClearColor(scene::color(0xc3ced0)))
@@ -831,6 +834,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
                     primary_window: Some(Window {
                         present_mode: bevy::window::PresentMode::AutoNoVsync,
                         title: format!("First Contact v{}", crate::version()),
+                        mode: window_mode,
                         ..default()
                     }),
                     ..default()
@@ -870,7 +874,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
             FixedUpdate,
             (simulate, dev_shot::pin, freeze::sounds, killcam::update).chain(),
         )
-        .add_systems(Update, dev_shot::update)
+        .add_systems(Update, (dev_shot::update, fullscreen::toggle))
         .add_systems(
             Update,
             (
@@ -1200,7 +1204,8 @@ fn input(
         && c.active
         && window.focused
         && p.health.hp > 0
-        && (c.draft.is_some() || (keys.just_pressed(Enter) && !overlays.1.open))
+        && (c.draft.is_some()
+            || (keys.just_pressed(Enter) && !overlays.1.open && !fullscreen::alt_held(&keys)))
     {
         c.fire = false;
         c.held = false;
