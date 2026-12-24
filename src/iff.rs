@@ -97,34 +97,35 @@ pub(super) fn setup(mut commands: Commands) {
 
 pub(super) fn update(
     link: Option<Res<net::Client>>,
-    map: Res<Range>,
-    grenades: Res<frag::Grenades>,
+    (map, grenades): (Res<Range>, Res<frag::Grenades>),
     camera: Single<(&Camera, &GlobalTransform), With<Camera3d>>,
     window: Single<&Window>,
     soldiers: Query<(&kit::Remote, &GlobalTransform)>,
+    mut bodies: Local<Vec<(u64, Vec3, f32)>>,
     mut labels: Query<(&mut Node, &mut Text, &mut TextColor, &ComputedNode), With<Label>>,
 ) {
-    let mut shown = Vec::new();
-    if let Some(link) = link.filter(|l| l.error.is_none()) {
+    let mut labels = labels.iter_mut();
+    if let Some(link) =
+        link.filter(|l| l.error.is_none() && l.iff() != Iff::Off && l.team(l.id).is_some())
+    {
         let (camera, view) = *camera;
         let eye = view.translation();
         let dir = view.forward().as_vec3();
-        let bodies: Vec<_> = soldiers
-            .iter()
-            .filter(|(soldier, _)| soldier.alive())
-            .map(|(soldier, at)| (soldier.id(), at.translation(), soldier.height()))
-            .collect();
+        bodies.clear();
+        bodies.extend(
+            soldiers
+                .iter()
+                .filter(|(soldier, _)| soldier.alive())
+                .map(|(soldier, at)| (soldier.id(), at.translation(), soldier.height())),
+        );
         let mode = link.iff();
         let mine = link.team(link.id);
         let aimed = (mode == Iff::Friendly)
             .then(|| under_crosshair(&map, eye, dir, &bodies))
             .flatten();
-        for &(id, feet, height) in &bodies {
+        for &(id, feet, height) in bodies.iter() {
             let theirs = link.team(id);
-            let head = feet + Vec3::Y * (height - 0.2);
-            if !mode.names(mine, theirs, aimed == Some(id))
-                || !sim::body_visible(&map, &grenades.smokes, eye, feet, height, head)
-            {
+            if !mode.names(mine, theirs, aimed == Some(id)) {
                 continue;
             }
             // The world renders into an image stretched over the window.
@@ -138,28 +139,39 @@ pub(super) fn update(
             let Some(score) = link.scores().iter().find(|s| s.id == id) else {
                 continue;
             };
+            let head = feet + Vec3::Y * (height - 0.2);
+            if !sim::body_visible(&map, &grenades.smokes, eye, feet, height, head) {
+                continue;
+            }
             let color = match theirs {
                 Some(Team::Blue) => match_hud::BLUE,
                 _ => match_hud::GOLD,
             };
-            shown.push((score.name.clone(), at, scene::color(color)));
+            let Some((mut node, mut text, mut tint, size)) = labels.next() else {
+                break;
+            };
+            // Centre on the head using last frame's laid-out width.
+            let half = size.size().x * size.inverse_scale_factor() / 2.;
+            let left = px(at.x - half);
+            let top = px(at.y - 16.);
+            if node.display != Display::Flex || node.left != left || node.top != top {
+                node.display = Display::Flex;
+                node.left = left;
+                node.top = top;
+            }
+            if text.0 != score.name {
+                text.0.clone_from(&score.name);
+            }
+            let color = scene::color(color);
+            if tint.0 != color {
+                tint.0 = color;
+            }
         }
     }
-    let mut shown = shown.into_iter();
-    for (mut node, mut text, mut color, size) in &mut labels {
-        let Some((name, at, tint)) = shown.next() else {
+    for (mut node, ..) in labels {
+        if node.display != Display::None {
             node.display = Display::None;
-            continue;
-        };
-        // Centre on the head using last frame's laid-out width.
-        let half = size.size().x * size.inverse_scale_factor() / 2.;
-        node.display = Display::Flex;
-        node.left = px(at.x - half);
-        node.top = px(at.y - 16.);
-        if text.0 != name {
-            text.0 = name;
         }
-        color.0 = tint;
     }
 }
 

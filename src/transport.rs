@@ -141,11 +141,11 @@ impl Route {
     /// The frame for `state`: a patch against the acknowledged snapshot when
     /// that is clearly smaller, else the whole snapshot.
     fn frame(&mut self, state: Snapshot) -> io::Result<(Vec<u8>, bool)> {
+        if !self.deltas {
+            return Ok((encode(&Reply::Frame(Box::new(state)))?, false));
+        }
         let body = postcard::to_stdvec(&state).map_err(io::Error::other)?;
-        let base = self
-            .sent
-            .iter()
-            .find(|(tick, _)| *tick == self.seen && self.deltas);
+        let base = self.sent.iter().find(|(tick, _)| *tick == self.seen);
         let patched = match base {
             Some((base, old)) => {
                 let patch = delta::encode(old, &body);
@@ -705,11 +705,13 @@ mod tests {
         }
         assert!(!route.frame(snapshot(100)).unwrap().1, "baseline evicted");
         route.deltas = false;
+        route.sent.clear();
         route.acknowledge(100);
         assert!(
             !route.frame(snapshot(101)).unwrap().1,
             "FC_SNAPSHOT_DELTAS=off"
         );
+        assert!(route.sent.is_empty());
     }
 
     #[cfg(feature = "client")]

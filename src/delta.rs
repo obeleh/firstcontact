@@ -42,6 +42,9 @@ pub fn encode(base: &[u8], current: &[u8]) -> Vec<u8> {
     for g in 0..groups {
         let start = g * 8;
         let end = (start + 8).min(current.len());
+        if base.get(start..end) == Some(&current[start..end]) {
+            continue;
+        }
         let mask = (start..end).fold(0u8, |m, i| {
             m | (u8::from(current[i] != at(base, i)) << (i - start))
         });
@@ -82,7 +85,9 @@ pub fn apply(base: &[u8], patch: &[u8]) -> Result<Vec<u8>, &'static str> {
         .get(pos..pos + groups.div_ceil(8))
         .ok_or("truncated mask")?;
     pos += top.len();
-    let mut out: Vec<u8> = (0..len).map(|i| at(base, i)).collect();
+    let mut out = Vec::with_capacity(len);
+    out.extend_from_slice(&base[..len.min(base.len())]);
+    out.resize(len, 0);
     for g in 0..groups {
         if top[g / 8] & (1 << (g % 8)) == 0 {
             continue;
