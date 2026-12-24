@@ -478,6 +478,9 @@ fn blast_damage(
     (100.0 * (1.0 - falloff)).round().clamp(1., 100.) as u8
 }
 
+/// Scoreboard label for a service rifle with the Grenadier kit.
+pub const GRENADIER_RIFLE_LABEL: &str = "M16A4 Grenadier";
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum RifleVariant {
     #[default]

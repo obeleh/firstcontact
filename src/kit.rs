@@ -41,8 +41,9 @@ fn forearm_with_elbow(hand: Vec3, side: f32, elbow_shift: Vec3) -> Transform {
 fn forearm(hand: Vec3, side: f32) -> Transform {
     forearm_with_elbow(hand, side, Vec3::ZERO)
 }
-const MODULAR_RIFLES: [(Look, &str, &str); 3] = [
+const MODULAR_RIFLES: [(Look, &str, &str); 4] = [
     (Look::Charcoal, "rifle-charcoal", "magazine-charcoal"),
+    (Look::Carbon, "rifle-carbon", "magazine-charcoal"),
     (Look::Coyote, "rifle-coyote", "magazine-coyote"),
     (Look::Midnight, "rifle-midnight", "magazine-midnight"),
 ];
