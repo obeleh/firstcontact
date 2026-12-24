@@ -91,6 +91,36 @@ pub struct MapFile {
     /// Doors players open and close (#270).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub doors: Vec<DoorData>,
+    /// Cloth flags that ripple in the breeze (#354). Visual only: no
+    /// collision, and older clients ignore them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub flags: Vec<FlagData>,
+}
+
+/// Most flags a map may have.
+pub const MAX_FLAGS: usize = 8;
+
+/// A cloth flag hung from a pole (#354). The client draws it as a
+/// subdivided sheet that a travelling wave moves, so it reads as fabric in
+/// the breeze. It blocks neither players nor shots.
+#[derive(Serialize, Deserialize, PartialEq, Debug, Clone, Copy)]
+pub struct FlagData {
+    /// The top of the hoist edge, where the flag meets the pole: `[x, y, z]`.
+    pub hoist: [f32; 3],
+    /// Heading from the hoist to the fly end in radians about +Y. Zero
+    /// points along +X.
+    pub yaw: f32,
+    /// Width (hoist to fly end) and height in metres.
+    pub size: [f32; 2],
+    pub design: FlagDesign,
+}
+
+/// What a flag shows.
+#[derive(Serialize, Deserialize, PartialEq, Eq, Debug, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
+pub enum FlagDesign {
+    /// The flag of the United States: 13 stripes and 50 stars.
+    Us,
 }
 
 /// A door players open and close (#270). The leaf is a box hung on a vertical
@@ -524,6 +554,8 @@ pub struct MapDetails {
     pub minimap: Option<MinimapData>,
     /// The map's doors and where they stand (#270).
     pub doors: Vec<super::doors::Door>,
+    /// Cloth flags (#354).
+    pub flags: Vec<FlagData>,
 }
 
 /// True when `slug` is a safe map identifier (`1..=32` lowercase ASCII letters,
@@ -823,6 +855,19 @@ impl MapFile {
                 return Err(invalid("training station cannot face itself at the origin"));
             }
         }
+        if self.flags.len() > MAX_FLAGS {
+            return Err(invalid(format!("too many flags (max {MAX_FLAGS})")));
+        }
+        for (i, flag) in self.flags.iter().enumerate() {
+            for v in flag.hoist {
+                check_coord("flag", i, "", v, MAX_COORD)?;
+            }
+            if !flag.yaw.is_finite() || !flag.size.iter().all(|&v| bounded(v, 0.2, 6.)) {
+                return Err(invalid(format!(
+                    "flag {i} needs a finite yaw and a 0.2-6 m size"
+                )));
+            }
+        }
         for (i, prop) in self.decorations.iter().enumerate() {
             for v in prop.pos {
                 check_coord("decoration", i, "", v, MAX_COORD)?;
@@ -1058,6 +1103,7 @@ impl MapFile {
                 .collect(),
             minimap: self.minimap.clone(),
             doors: Vec::new(),
+            flags: self.flags.clone(),
         };
         for s in &self.solids {
             let name = intern_solid(&s.name).unwrap();
@@ -1770,6 +1816,45 @@ mod tests {
                 w.pos
             );
         }
+    }
+
+    /// Embassy flies a cloth US flag from its pole (#354), not the three
+    /// flat stripe boxes it had, and a bad flag fails validation.
+    #[test]
+    fn embassy_flies_a_us_flag_from_its_pole() {
+        let map = fixture(Level::Embassy);
+        let pole = map
+            .solids
+            .iter()
+            .find(|s| s.name == "metal" && s.size == [0.18, 8.0, 0.18])
+            .expect("flagpole");
+        let [flag] = map.flags[..] else {
+            panic!("{} flags", map.flags.len());
+        };
+        assert_eq!(flag.design, FlagDesign::Us);
+        let off = Vec2::new(flag.hoist[0] - pole.pos[0], flag.hoist[2] - pole.pos[2]);
+        assert!(off.length() < 0.15, "hoist {off} away from the pole");
+        let top = pole.pos[1] + pole.size[1] / 2.;
+        assert!(flag.hoist[1] < top && flag.hoist[1] - flag.size[1] > 4.);
+        let width = flag.size[0] / flag.size[1];
+        assert!(
+            (width - 1.9).abs() < 0.01,
+            "a US flag is 1.9 times as wide as tall"
+        );
+        assert!(
+            !map.decorations.iter().any(|d| d.shape == Shape::Box
+                && (d.pos[2] - pole.pos[2]).abs() < 0.1
+                && (d.pos[1] - flag.hoist[1]).abs() < 1.
+                && d.size[0] >= 1.5),
+            "a flat stripe box is still on the pole"
+        );
+        map.validate(Level::Embassy).expect("embassy validates");
+        let mut bad = fixture(Level::Embassy);
+        bad.flags[0].size = [0., 1.];
+        assert!(bad.validate(Level::Embassy).is_err());
+        let mut many = fixture(Level::Embassy);
+        many.flags = vec![flag; MAX_FLAGS + 1];
+        assert!(many.validate(Level::Embassy).is_err());
     }
 
     /// Embassy's back yard is a private staff terrace (#348). Statues on
