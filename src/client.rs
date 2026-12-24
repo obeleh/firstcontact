@@ -85,6 +85,8 @@ use bevy::{
     window::{CursorGrabMode, CursorOptions},
 };
 use sim::*;
+#[path = "frame_log.rs"]
+mod frame_log;
 #[path = "theater.rs"]
 mod theater;
 #[path = "watch.rs"]
@@ -1006,6 +1008,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
         );
     debug_geometry::configure(&mut app);
     watch::configure(&mut app);
+    frame_log::install(&mut app);
     app.run();
 }
 #[derive(Component)]
