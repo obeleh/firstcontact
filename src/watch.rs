@@ -175,9 +175,12 @@ impl Watch {
             return;
         };
         let mut broken = None;
-        match playback.frame() {
-            Ok(frame) => {
-                self.poses.clone_from(&frame.poses);
+        match playback
+            .sample_poses()
+            .and_then(|poses| playback.frame().map(|frame| (poses, frame)))
+        {
+            Ok((poses, frame)) => {
+                self.poses = poses;
                 self.grenades.clone_from(&frame.grenades);
                 self.smokes.clone_from(&frame.smokes);
                 self.doors.clone_from(&frame.doors);
