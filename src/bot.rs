@@ -106,6 +106,13 @@ pub struct Bot {
     target: Option<u64>,
     turn_delay: f32,
     turn_unsettle: f32,
+    /// The yaw and pitch the bot asked for last tick; a shot's lasting climb
+    /// shows up as the difference.
+    last_aim: Option<Vec2>,
+    /// Recoil climb (yaw, pitch) the bot has not pulled back down yet (#320).
+    climb: Vec2,
+    /// Seconds the trigger has been held without a break.
+    held: f32,
     burst_remaining: u16,
     burst_rest: u16,
     stuck_ticks: u16,
@@ -159,6 +166,9 @@ struct Params {
     fire_cone: f32,
     engage_range: f32,
     desired_distance: f32,
+    /// How fast, per second, the bot pulls recoil climb back down while the
+    /// trigger has only just been pulled. Holding it slows this (#320).
+    recoil_control: f32,
 }
 
 fn params_for(skill: u8) -> Params {
@@ -178,6 +188,7 @@ fn params_for(skill: u8) -> Params {
             fire_cone: 0.055,
             engage_range: 30.0,
             desired_distance: 18.0,
+            recoil_control: 8.0,
         },
         2 => Params {
             reaction: 0.48,
@@ -194,6 +205,7 @@ fn params_for(skill: u8) -> Params {
             fire_cone: 0.035,
             engage_range: 45.0,
             desired_distance: 22.0,
+            recoil_control: 10.0,
         },
         3 => Params {
             reaction: 0.38,
@@ -210,6 +222,7 @@ fn params_for(skill: u8) -> Params {
             fire_cone: 0.022,
             engage_range: 60.0,
             desired_distance: 26.0,
+            recoil_control: 12.0,
         },
         4 => Params {
             reaction: 0.31,
@@ -226,6 +239,7 @@ fn params_for(skill: u8) -> Params {
             fire_cone: 0.014,
             engage_range: 75.0,
             desired_distance: 30.0,
+            recoil_control: 14.0,
         },
         _ => Params {
             reaction: 0.25,
@@ -242,6 +256,7 @@ fn params_for(skill: u8) -> Params {
             fire_cone: 0.009,
             engage_range: 90.0,
             desired_distance: 34.0,
+            recoil_control: 16.0,
         },
     }
 }
@@ -326,6 +341,9 @@ impl Bot {
             target: None,
             turn_delay: 0.0,
             turn_unsettle: 0.0,
+            last_aim: None,
+            climb: Vec2::ZERO,
+            held: 0.0,
             burst_remaining: 0,
             burst_rest: 0,
             stuck_ticks: 0,
@@ -475,6 +493,8 @@ impl Bot {
 
         let (desired_yaw, desired_pitch, aim_point, los, dist) =
             self.aim_target(me, target.as_ref(), &params);
+        let climb = self.recoil_climb(me, &params);
+        let (desired_yaw, desired_pitch) = (desired_yaw + climb.x, desired_pitch + climb.y);
 
         let max_delta = params.turn_rate * DT;
         let (yaw, pitch) = if !los && self.turn_delay > 0.0 {
@@ -495,7 +515,10 @@ impl Bot {
 
         let forward = forward_vec(yaw, pitch);
         let to_aim = (aim_point - me.eye()).normalize_or_zero();
-        let cos = forward.dot(to_aim).clamp(-1.0, 1.0);
+        // The bot judges its aim as if the climb were not there: mid-burst a
+        // shooter does not notice the muzzle rising until the burst ends.
+        let meant = forward_vec(yaw - climb.x, pitch - climb.y);
+        let cos = meant.dot(to_aim).clamp(-1.0, 1.0);
         let aim_err = cos.acos();
 
         // Angle-based reassessment only counts down once the bot has finished
@@ -604,9 +627,11 @@ impl Bot {
         let aim = aim && !jog;
         let reload = reload || (holding && me.ammo < 12 && me.reload <= 0.);
         let fire = fire && !holding && !jog;
+        self.held = if fire { self.held + DT } else { 0. };
         // Open a shut door the bot walks towards and looks at, as the server
         // checks a player's use of a door (#270).
         let interact = movement.y < 0. && map.door_for(me).is_some_and(|d| !map.doors()[d].opening);
+        self.last_aim = Some(Vec2::new(yaw, pitch));
 
         Input {
             respawn: false,
@@ -1094,6 +1119,40 @@ impl Bot {
         (self.noise_yaw, self.noise_pitch)
     }
 
+    /// How far above and beside the target the bot's aim still sits from
+    /// recoil. Each shot's lasting climb is taken from the aim the bot asked
+    /// for last tick. The bot pulls it back at `recoil_control` as a burst
+    /// starts, at twice that between bursts, and at a fifth of it once the
+    /// trigger has been held, so long bursts climb off the target and short
+    /// ones stay on (#320).
+    fn recoil_climb(&mut self, me: &Player, params: &Params) -> Vec2 {
+        if let Some(last) = self.last_aim.take() {
+            let pi = std::f32::consts::PI;
+            let push = Vec2::new(
+                (me.yaw - last.x + pi).rem_euclid(std::f32::consts::TAU) - pi,
+                me.pitch - last.y,
+            );
+            // A respawn or a scripted turn is not recoil.
+            if push.length() < 0.05 {
+                self.climb += push;
+            }
+        }
+        if me.health.hp == 0 {
+            self.climb = Vec2::ZERO;
+        }
+        // Off the trigger the bot settles its aim twice as fast. The first
+        // rounds of a burst are held down well; from 0.1 s to 0.6 s of held
+        // trigger (rounds 2 to 7 or so) the control fades to a fifth.
+        let control = if self.held <= 0. {
+            2. * params.recoil_control
+        } else {
+            let fade = ((self.held - 0.1) / 0.5).clamp(0., 1.);
+            params.recoil_control * (1. - 0.8 * fade * fade * (3. - 2. * fade))
+        };
+        self.climb *= (-control * DT).exp();
+        self.climb
+    }
+
     fn burst_tick(&mut self, want_fire: bool, params: &Params) -> bool {
         if self.burst_rest > 0 {
             self.burst_rest -= 1;
@@ -1570,6 +1629,64 @@ mod tests {
         // In the open it still engages.
         let open = open_field();
         assert!(shots_landing(&open, &enemy, 5, 4).len() > 3);
+    }
+
+    /// Mean aim error, in radians, at each round of a burst (index 0 is the
+    /// first round), for a bot standing still and firing at a soldier `range`
+    /// metres away, plus how many shots each index has.
+    fn burst_errors(skill: u8, range: f32, secs: u32) -> Vec<(f32, usize)> {
+        let map = open_field();
+        let enemy = Player {
+            feet: vec3(0., 0., -range),
+            ..default()
+        };
+        let chest = enemy.feet + Vec3::Y * enemy.height * 0.55;
+        let mut bot = Bot::new(skill, 11);
+        let mut me = Player::default();
+        let mut sums: Vec<(f32, usize)> = Vec::new();
+        let mut round = 0usize;
+        for _ in 0..64 * secs {
+            let cmd = bot.think(&map, &mut Nav::default(), &me, &[(9, &enemy)]);
+            let shot = cmd.apply(&mut me, &map);
+            me.feet = Vec3::ZERO;
+            me.ammo = me.ammo.max(5);
+            if !cmd.fire {
+                round = 0;
+            }
+            if let Some(shot) = shot {
+                let err = (shot.end - shot.muzzle).angle_between(chest - shot.muzzle);
+                if sums.len() <= round {
+                    sums.resize(round + 1, (0., 0));
+                }
+                sums[round].0 += err;
+                sums[round].1 += 1;
+                round += 1;
+            }
+        }
+        sums.into_iter()
+            .map(|(sum, n)| (sum / n.max(1) as f32, n))
+            .collect()
+    }
+
+    #[test]
+    fn sustained_fire_climbs_off_the_target_but_short_bursts_stay_on() {
+        // Bots used to cancel every round's climb within a tick, so the
+        // eighth round of a burst landed as tight as the second (#320).
+        let mean = |e: &[(f32, usize)], rounds: std::ops::Range<usize>| {
+            let picked = &e[rounds.start.min(e.len())..rounds.end.min(e.len())];
+            let n: usize = picked.iter().map(|(_, n)| n).sum();
+            picked.iter().map(|(a, n)| a * *n as f32).sum::<f32>() / n.max(1) as f32
+        };
+        for (skill, later_from, grows) in [(5, 5, 1.8), (3, 4, 1.3)] {
+            let e = burst_errors(skill, 20., 30);
+            let (early, later) = (mean(&e, 0..3), mean(&e, later_from..usize::MAX));
+            // The first three rounds stay inside a torso at 20 m.
+            assert!(early < 0.011, "skill {skill}: early rounds off by {early}");
+            assert!(
+                later > early * grows,
+                "skill {skill}: later rounds {later} rad against early {early} rad"
+            );
+        }
     }
 
     #[test]
