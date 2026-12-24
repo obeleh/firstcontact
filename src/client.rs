@@ -36,6 +36,8 @@ mod muzzle_flash;
 mod night_vision;
 #[path = "scope.rs"]
 mod scope;
+#[path = "shards.rs"]
+mod shards;
 #[path = "vitals.rs"]
 mod vitals;
 #[path = "volume.rs"]
@@ -455,6 +457,7 @@ fn preload_audio(mut commands: Commands, assets: Res<AssetServer>) {
         "hit-kill.ogg",
         "amb-tree-creak.ogg",
         "amb-range-wind.ogg",
+        "glass.ogg",
     ];
     commands.insert_resource(RangeAudio(
         paths
@@ -645,6 +648,8 @@ fn surface_cue(h: &Hit) -> (&'static str, f32) {
         "stone" | "glass" | "brick" | "wall" | "lintel" | "roof" | "facade" | "stucco"
         | "concrete" | "cobble" | "parapet" | "column" | "balcony" | "arch" | "floor"
         | "ceiling" | "partition" | "stair" => ("stone.ogg", 0.68),
+        // A pane that holds rings out; one that breaks is heard shattering.
+        sim::glass::NAME => ("glass.ogg", 0.3),
         "siding" if h.point.x > 0. => ("stone.ogg", 0.68),
         "wood" | "trunk" | "post" | "timber" | "beam" | "backstop" | "siding" | "gable"
         | "ridge" | "threshold" | "step" | "crawlspace" | "counter" | "door" => ("wood.ogg", 0.64),
@@ -1010,6 +1015,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level, m
                 (
                     respawn_message,
                     doors,
+                    (panes, shards::update).chain(),
                     (record_matches, show_recording_indicator).chain(),
                     killcam::hud.after(respawn_message),
                     killcam::status_line.after(killcam::hud),
@@ -1620,6 +1626,7 @@ fn launch_offline(map: &mut Range, blast: sim::GrenadeBlast) -> u32 {
     if !blast.armed {
         return 0;
     }
+    map.blast_panes(blast.impact);
     let hits: Vec<(usize, u8)> = map
         .2
         .iter()
@@ -1960,6 +1967,7 @@ fn simulate(
                 return false;
             }
             let blast = frag.pos;
+            map.blast_panes(blast);
             let hits: Vec<(usize, u8)> = map
                 .5
                 .stations
@@ -2422,6 +2430,84 @@ fn doors(
             node.display = Display::Flex;
         }
         None => node.display = Display::None,
+    }
+}
+
+/// Shows each window pane as it stands: clouded once cracked and gone once
+/// broken. A pane that breaks is heard shattering at the window, and its
+/// shards fly the way the glass broke (#366).
+#[allow(clippy::too_many_arguments)]
+fn panes(
+    mut commands: Commands,
+    map: Res<Range>,
+    p: Res<Player>,
+    mut c: ResMut<Controls>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut glass: Query<(
+        &scene::WindowPane,
+        &mut Visibility,
+        &MeshMaterial3d<StandardMaterial>,
+    )>,
+    mut last: Local<Vec<sim::glass::State>>,
+    mut looks: Local<Option<(Handle<Mesh>, Handle<StandardMaterial>)>>,
+) {
+    use sim::glass::State;
+    let panes = map.panes();
+    let fresh = last.len() != panes.len();
+    if fresh {
+        *last = vec![State::Whole; panes.len()];
+    }
+    for (pane, mut visible, material) in &mut glass {
+        let (Some(now), Some(was)) = (panes.get(pane.0), last.get(pane.0)) else {
+            continue;
+        };
+        if fresh || now.state != *was {
+            *visible = if now.state.broken() {
+                Visibility::Hidden
+            } else {
+                Visibility::Inherited
+            };
+            if let Some(m) = materials.get_mut(&material.0) {
+                *m = scene::glass_material(now.color, now.state == State::Cracked);
+            }
+        }
+    }
+    let (mesh, material) = looks
+        .get_or_insert_with(|| {
+            let sliver = meshes.add(Cuboid::default());
+            let glass = materials.add(scene::glass_material(0xb8cdd2, true));
+            (sliver, glass)
+        })
+        .clone();
+    let elapsed = c.elapsed;
+    for (i, pane) in panes.iter().enumerate() {
+        let was = std::mem::replace(&mut last[i], pane.state);
+        let State::Broken { outward } = pane.state else {
+            continue;
+        };
+        if fresh || was.broken() {
+            continue;
+        }
+        let away = pane.normal() * if outward { 1. } else { -1. };
+        let centre = pane.pose.translation;
+        let sill = centre + away * 0.35 - pane.pose.rotation * Vec3::Y * (pane.size.y * 0.5);
+        let floor = map
+            .ray(sill, Vec3::NEG_Y, 30.)
+            .map_or(sill.y - 1., |h| h.point.y);
+        shards::spawn(
+            &mut commands,
+            pane,
+            away,
+            floor,
+            mesh.clone(),
+            material.clone(),
+        );
+        // The marks left on the glass go with it.
+        c.marks.retain(|m| m.hit.surface != pane.solid);
+        let mut sound = Sound::distant("glass.ogg", elapsed, p.eye().distance(centre), 1.);
+        sound.source = Some(centre);
+        c.sounds.push(sound);
     }
 }
 

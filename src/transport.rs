@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const VERSION: &[u8] = b"FC43";
+const VERSION: &[u8] = b"FC44";
 /// Most map slugs a client keeps from one map list.
 pub(super) const MAX_MAPS: usize = 256;
 /// Largest snapshot sent as one datagram; bigger ones go over TCP.
@@ -103,6 +103,8 @@ pub(super) enum Reply {
     Iff(super::Iff),
     Grenade(super::GrenadeCue),
     Supplies(Vec<super::Supplies>),
+    /// Every glass pane's state, two bits a pane, whenever one changes (#366).
+    Panes(crate::sim::glass::PaneStates),
 }
 
 pub(super) struct Route {
@@ -275,6 +277,8 @@ pub(super) struct Channel {
     pub printed: u64,
     pub admin: bool,
     pub iff: Option<super::Iff>,
+    /// The glass panes' states the server last sent (#366).
+    pub panes: Option<crate::sim::glass::PaneStates>,
     /// Joined with a lobby-signed ticket rather than a bare nickname.
     pub lobby: bool,
     /// On a lobby connection, the registered lobby name the server first
@@ -438,6 +442,7 @@ impl Channel {
                     self.traces.push_back(*trace);
                 }
                 (_, false, Reply::Supplies(rows)) => self.supplies = rows,
+                (_, false, Reply::Panes(states)) => self.panes = Some(states),
                 (_, false, Reply::Scores(rows)) => {
                     self.downed = rows
                         .iter()

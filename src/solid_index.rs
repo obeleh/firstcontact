@@ -15,7 +15,7 @@ use bevy::math::{Mat3, Vec2, Vec3, Vec3Swizzles};
 use std::sync::{Arc, RwLock};
 
 /// Solids that move during play. They stay out of the grid and every query tests them.
-const MOVING: &[&str] = &["moving plate", super::doors::NAME];
+const MOVING: &[&str] = &["moving plate", super::doors::NAME, super::glass::NAME];
 /// Slack added to every bounding box, so rounding never leaves a hit point
 /// just outside the columns that list its solid.
 const PAD: f32 = 0.01;

@@ -283,6 +283,30 @@ pub struct Moving;
 /// The leaf of the map's door with this index, drawn where it stands (#270).
 #[derive(Component)]
 pub struct DoorLeaf(pub usize);
+/// The glass of the map's window pane with this index (#366).
+#[derive(Component)]
+pub struct WindowPane(pub usize);
+
+/// How a whole pane of `rgb` looks: clear enough to spot a soldier behind
+/// it, with a glossy surface that catches the sky. A cracked pane clouds.
+pub fn glass_material(rgb: u32, cracked: bool) -> StandardMaterial {
+    let tint = color(rgb).to_srgba();
+    let (lift, alpha) = if cracked { (0.35, 0.55) } else { (0., 0.22) };
+    StandardMaterial {
+        base_color: Color::srgba(
+            tint.red + (1. - tint.red) * lift,
+            tint.green + (1. - tint.green) * lift,
+            tint.blue + (1. - tint.blue) * lift,
+            alpha,
+        ),
+        perceptual_roughness: if cracked { 0.4 } else { 0.05 },
+        reflectance: 0.6,
+        alpha_mode: AlphaMode::Blend,
+        double_sided: true,
+        cull_mode: None,
+        ..default()
+    }
+}
 
 #[derive(Component)]
 pub enum Concealment {
@@ -993,6 +1017,7 @@ fn spawn_map(
         bevy::light::NotShadowCaster,
     ));
     spawn_doors(commands, map, meshes, materials, assets);
+    spawn_panes(commands, map, meshes, materials);
     let cube = meshes.add(Cuboid::default());
     let disc = meshes.add(Cylinder::new(0.5, 1.));
     let mut palette = std::collections::HashMap::new();
@@ -1576,6 +1601,29 @@ fn spawn_doors(
                 ..default()
             })),
             leaf.pose.with_scale(leaf.size),
+        ));
+    }
+}
+
+/// Draws each window pane as glass; [`WindowPane`] hides it once broken.
+fn spawn_panes(
+    commands: &mut ChildSpawnerCommands,
+    map: &Range,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+) {
+    if map.panes().is_empty() {
+        return;
+    }
+    let cube = meshes.add(Cuboid::default());
+    for (i, pane) in map.panes().iter().enumerate() {
+        commands.spawn((
+            WindowPane(i),
+            Mesh3d(cube.clone()),
+            MeshMaterial3d(materials.add(glass_material(pane.color, false))),
+            pane.pose.with_scale(pane.size),
+            // Glass lets the daylight into the room behind it.
+            bevy::light::NotShadowCaster,
         ));
     }
 }
