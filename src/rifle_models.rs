@@ -107,6 +107,7 @@ pub enum Shape {
     Ball(f32),
     OliveStock,
     BronzePanel(Vec3),
+    ConvexLens(f32),
     ScopeRing {
         outer: f32,
         inner: f32,
@@ -125,9 +126,11 @@ pub enum Tone {
     Body,
     /// Scopes and their rings.
     Optic,
+    /// Exposed edges of the M82A1’s optic rings and rail.
+    OpticTrim,
     /// Recoil pads, grips and dark openings.
     Rubber,
-    /// The front of a scope.
+    /// The M82A1’s coated optic glass.
     Lens,
     /// The blue-green glass of the M24.
     OliveLens,
@@ -202,9 +205,12 @@ fn bronze_scope() -> Vec<Part> {
         tube(0.021, 0.044, [0., y, -0.259], Optic),
         ring(0.028, 0.022, 0.033, -0.59, true),
         ring(0.027, 0.020, 0.031, -0.238, true),
-        ring(0.025, 0.020, 0.007, -0.219, false),
-        tube(0.0225, 0.002, [0., y, -0.597], Lens),
-        tube(0.0205, 0.002, [0., y, -0.237], Lens),
+        Part {
+            tone: OpticTrim,
+            ..ring(0.025, 0.020, 0.007, -0.219, false)
+        },
+        lens(0.0225, [0., y, -0.596]),
+        lens(0.0205, [0., y, -0.234]),
         upright(0.011, 0.025, [0., y + 0.018, -0.395], Optic),
         upright(0.013, 0.006, [0., y + 0.032, -0.395], Metal),
         across(0.0105, 0.024, [0.019, y, -0.395], Optic),
@@ -215,6 +221,15 @@ fn bronze_scope() -> Vec<Part> {
         parts.push(ring(0.020, 0.016, 0.016, z, false));
     }
     parts
+}
+
+fn lens(radius: f32, at: [f32; 3]) -> Part {
+    Part {
+        shape: Shape::ConvexLens(radius),
+        at: Vec3::from_array(at),
+        turn: Quat::IDENTITY,
+        tone: Tone::Lens,
+    }
 }
 
 fn scope_ring(outer: f32, inner: f32, length: f32, z: f32, knurled: bool) -> Part {
@@ -323,14 +338,14 @@ pub fn parts(look: Look) -> Vec<Part> {
                 tube(0.006, 0.18, [-0.022, -0.1, -0.69], Metal),
                 tube(0.006, 0.18, [0.022, -0.1, -0.69], Metal),
                 // Scope rail.
-                block([0.020, 0.008, 0.34], [0., -0.028, -0.4], Rubber),
+                block([0.019, 0.004, 0.34], [0., -0.029, -0.4], Rubber),
             ];
             // Jacket perforations, through both sides.
             for z in [-0.625, -0.65, -0.675] {
                 parts.push(block([0.046, 0.016, 0.018], [0., -0.068, z], Rubber));
             }
             for z in [-0.26, -0.30, -0.34, -0.38, -0.42, -0.46, -0.50, -0.54] {
-                parts.push(block([0.028, 0.004, 0.030], [0., -0.022, z], Metal));
+                parts.push(block([0.028, 0.004, 0.028], [0., -0.022, z], OpticTrim));
             }
             parts.extend(bronze_scope());
             parts
@@ -342,16 +357,18 @@ fn material(tone: Tone) -> StandardMaterial {
     let (rgb, metallic, roughness) = match tone {
         Tone::Metal => (0x26292c, 0.6, 0.45),
         Tone::Stock => (0x4a4f3a, 0., 0.8),
-        Tone::Body => (0x886044, 0.55, 0.53),
+        Tone::Body => (0x9b6b47, 0.40, 0.58),
         Tone::Optic => (0x151617, 0.4, 0.35),
+        Tone::OpticTrim => (0x35312b, 0.62, 0.43),
         Tone::Rubber => (0x111111, 0., 0.95),
-        Tone::Lens => (0x1b2a3a, 0.2, 0.1),
+        Tone::Lens => (0x15353f, 0., 0.19),
         Tone::OliveLens => (0x173b40, 0.34, 0.12),
     };
     StandardMaterial {
         base_color: scene::color(rgb),
         metallic,
         perceptual_roughness: roughness,
+        reflectance: if tone == Tone::Lens { 0.78 } else { 0.5 },
         ..default()
     }
 }
@@ -482,49 +499,71 @@ fn bronze_panel(size: [f32; 3], at: [f32; 3]) -> Part {
     }
 }
 
-/// Beveled panel with lighter corners and longitudinal variation in the finish.
+/// Keep the rubbed finish on the bevel and just beside it, with darker
+/// bronze across the broad faces.
 fn panel_mesh(size: Vec3) -> Mesh {
+    const SIDES: u32 = 16;
     let half = size * 0.5;
     let bevel = 0.003;
     let mut vertices = Vec::new();
     let mut colors = Vec::new();
     let mut indices = Vec::new();
-    for (row, (z, inset)) in [
+    let sections = [
         (-half.z, bevel),
         (-half.z + bevel, 0.),
-        (-half.z * 0.48, 0.),
-        (half.z * 0.19, 0.),
+        (-half.z * 0.76, 0.),
+        (-half.z * 0.49, 0.),
+        (-half.z * 0.15, 0.),
+        (half.z * 0.24, 0.),
+        (half.z * 0.56, 0.),
+        (half.z * 0.83, 0.),
         (half.z - bevel, 0.),
         (half.z, bevel),
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    ];
+    for (row, (z, inset)) in sections.into_iter().enumerate() {
         let x = half.x - inset;
         let y = half.y - inset;
+        let edge = bevel * 1.65;
         for (i, [x, y]) in [
             [-x + bevel, -y],
+            [-x + edge, -y],
+            [x - edge, -y],
             [x - bevel, -y],
             [x, -y + bevel],
+            [x, -y + edge],
+            [x, y - edge],
             [x, y - bevel],
             [x - bevel, y],
+            [x - edge, y],
+            [-x + edge, y],
             [-x + bevel, y],
             [-x, y - bevel],
+            [-x, y - edge],
+            [-x, -y + edge],
             [-x, -y + bevel],
         ]
         .into_iter()
         .enumerate()
         {
             vertices.push([x, y, z]);
-            let shade = 0.80 + ((row * 17 + i * 7) % 13) as f32 * 0.012;
-            colors.push([shade, shade * 0.96, shade * 0.90, 1.]);
+            let exposed = matches!(i % 4, 0 | 3) || inset > 0.;
+            let mottling = ((row * 17 + i * 7) % 13) as f32 * 0.013;
+            let shade = if exposed { 0.91 } else { 0.67 } + mottling;
+            let warmth = if exposed { 0.97 } else { 0.87 };
+            colors.push([shade, shade * 0.96, shade * warmth, 1.]);
         }
         if row > 0 {
-            join_rings(&mut indices, (row as u32 - 1) * 8, row as u32 * 8, 8);
+            join_rings(
+                &mut indices,
+                (row as u32 - 1) * SIDES,
+                row as u32 * SIDES,
+                SIDES,
+            );
         }
     }
-    for i in 1..7 {
-        indices.extend([0, i + 1, i, 40, 40 + i, 41 + i]);
+    let last = (sections.len() as u32 - 1) * SIDES;
+    for i in 1..SIDES - 1 {
+        indices.extend([0, i + 1, i, last, last + i, last + i + 1]);
     }
     Mesh::new(PrimitiveTopology::TriangleList, default())
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vertices)
@@ -540,6 +579,10 @@ fn mesh(shape: Shape) -> Mesh {
         Shape::Ball(radius) => Sphere::new(radius).into(),
         Shape::OliveStock => olive_stock_mesh(),
         Shape::BronzePanel(size) => panel_mesh(size),
+        Shape::ConvexLens(radius) => Sphere::new(radius)
+            .mesh()
+            .uv(24, 12)
+            .scaled_by(vec3(1., 1., 0.13)),
         Shape::ScopeRing {
             outer,
             inner,
