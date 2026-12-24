@@ -315,7 +315,9 @@ impl Channel {
     pub fn welcome(&mut self, wire: &mut Wire) -> io::Result<(super::Level, usize, [u8; 32])> {
         loop {
             match wire.receive::<Reply>(32768)? {
-                Some(Reply::Welcome(level, slot, revision)) if (slot as usize) < super::MAX_PLAYERS => {
+                Some(Reply::Welcome(level, slot, revision))
+                    if (slot as usize) < super::MAX_PLAYERS =>
+                {
                     return Ok((level, slot as usize, revision));
                 }
                 Some(Reply::Welcome(..)) => return Err(io::Error::other("invalid spawn slot")),
@@ -540,7 +542,7 @@ impl Channel {
                 }
             }
         }
-        if !self.active() || seq % 16 == 0 || pending.len() > 10 {
+        if !self.active() || seq.is_multiple_of(16) || pending.len() > 10 {
             batch.inputs = pending.iter().take(16).map(|p| p.0).collect();
             self.reliable(wire, Request::Inputs(batch))?;
         }
