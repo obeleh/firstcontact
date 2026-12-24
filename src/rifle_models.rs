@@ -14,6 +14,7 @@
 //! soldier.
 use super::*;
 use crate::sim::RifleVariant;
+use bevy::mesh::{Indices, PrimitiveTopology};
 use std::f32::consts::FRAC_PI_2;
 
 /// Which model a rifle shows.
@@ -98,6 +99,13 @@ pub enum Shape {
         length: f32,
     },
     Ball(f32),
+    OliveStock,
+    ScopeRing {
+        outer: f32,
+        inner: f32,
+        length: f32,
+        knurled: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -114,6 +122,8 @@ pub enum Tone {
     Rubber,
     /// The front of a scope.
     Lens,
+    /// The blue-green glass of the M24.
+    OliveLens,
 }
 
 /// One solid of a model, in the first-person rifle frame: the muzzle is at
@@ -125,6 +135,17 @@ pub struct Part {
     /// Turn applied after a tube is laid along the barrel.
     pub turn: Quat,
     pub tone: Tone,
+}
+
+impl Part {
+    fn pose(&self) -> Transform {
+        // Bevy's cylinders stand along +Y. The other shapes use the rifle frame.
+        let lay = match self.shape {
+            Shape::Tube { .. } => Quat::from_rotation_x(FRAC_PI_2),
+            _ => Quat::IDENTITY,
+        };
+        Transform::from_translation(self.at).with_rotation(self.turn * lay)
+    }
 }
 
 fn block(size: [f32; 3], at: [f32; 3], tone: Tone) -> Part {
@@ -180,6 +201,48 @@ fn scope(y: f32, scale: f32, rings: [f32; 2]) -> Vec<Part> {
     parts
 }
 
+fn scope_ring(outer: f32, inner: f32, length: f32, z: f32, knurled: bool) -> Part {
+    Part {
+        shape: Shape::ScopeRing {
+            outer,
+            inner,
+            length,
+            knurled,
+        },
+        at: vec3(0., -0.012, z),
+        turn: Quat::IDENTITY,
+        tone: Tone::Optic,
+    }
+}
+
+fn olive_scope() -> Vec<Part> {
+    use Tone::*;
+    let y = -0.012;
+    let mut parts = vec![
+        tube(0.0135, 0.275, [0., y, -0.402], Optic),
+        tube(0.019, 0.063, [0., y, -0.55], Optic),
+        tube(0.017, 0.040, [0., y, -0.264], Optic),
+        // The rim projects in front of the glass on both ends.
+        scope_ring(0.023, 0.018, 0.031, -0.582, true),
+        scope_ring(0.022, 0.017, 0.029, -0.237, true),
+        tube(0.0185, 0.002, [0., y, -0.589], OliveLens),
+        tube(0.0175, 0.002, [0., y, -0.244], OliveLens),
+        upright(0.0105, 0.018, [0., y + 0.016, -0.389], Optic),
+        upright(0.0113, 0.006, [0., y + 0.026, -0.389], Metal),
+        across(0.0095, 0.014, [0.016, y, -0.389], Optic),
+        across(0.0105, 0.005, [0.024, y, -0.389], Metal),
+    ];
+    for z in [-0.329, -0.458] {
+        parts.push(block([0.038, 0.010, 0.022], [0., y - 0.041, z], Metal));
+        parts.push(block([0.029, 0.031, 0.016], [0., y - 0.025, z], Optic));
+        parts.push(scope_ring(0.018, 0.013, 0.016, z, false));
+        for x in [-0.016, 0.016] {
+            parts.push(across(0.0031, 0.004, [x, y - 0.027, z], Metal));
+        }
+    }
+    parts
+}
+
 /// The solids a look is built from. The modular looks use glTF scenes.
 pub fn parts(look: Look) -> Vec<Part> {
     use Tone::*;
@@ -187,14 +250,13 @@ pub fn parts(look: Look) -> Vec<Part> {
         Look::Charcoal | Look::Standard => vec![],
         Look::Bolt => {
             let mut parts = vec![
-                // Composite stock: butt, cheek, wrist, action bed and forend.
-                block([0.044, 0.105, 0.2], [0., -0.112, -0.16], Stock),
-                block([0.046, 0.11, 0.02], [0., -0.112, -0.05], Rubber),
-                block([0.04, 0.022, 0.14], [0., -0.05, -0.17], Stock),
-                block([0.038, 0.075, 0.08], [0., -0.11, -0.29], Stock),
-                block([0.036, 0.05, 0.05], [0., -0.155, -0.282], Stock),
-                block([0.05, 0.05, 0.16], [0., -0.1, -0.4], Stock),
-                block([0.048, 0.045, 0.2], [0., -0.098, -0.57], Stock),
+                Part {
+                    shape: Shape::OliveStock,
+                    at: Vec3::ZERO,
+                    turn: Quat::IDENTITY,
+                    tone: Stock,
+                },
+                block([0.042, 0.099, 0.018], [0., -0.112, -0.051], Rubber),
                 // Trigger guard and floorplate under the action.
                 block([0.02, 0.012, 0.08], [0., -0.13, -0.37], Metal),
                 // Round receiver, bolt shroud and the free-floated barrel.
@@ -211,7 +273,7 @@ pub fn parts(look: Look) -> Vec<Part> {
                     tone: Metal,
                 },
             ];
-            parts.extend(scope(-0.012, 1., [-0.33, -0.45]));
+            parts.extend(olive_scope());
             parts
         }
         Look::Heavy => {
@@ -265,6 +327,7 @@ fn material(tone: Tone) -> StandardMaterial {
         Tone::Optic => (0x151617, 0.4, 0.35),
         Tone::Rubber => (0x111111, 0., 0.95),
         Tone::Lens => (0x1b2a3a, 0.2, 0.1),
+        Tone::OliveLens => (0x173b40, 0.34, 0.12),
     };
     StandardMaterial {
         base_color: scene::color(rgb),
@@ -274,11 +337,137 @@ fn material(tone: Tone) -> StandardMaterial {
     }
 }
 
+/// Stock cross sections, from forend to shoulder. Each section gives z,
+/// half-width, top and bottom in the existing rifle rig.
+const OLIVE_STOCK: [[f32; 4]; 12] = [
+    [-0.673, 0.015, -0.083, -0.111],
+    [-0.662, 0.021, -0.078, -0.119],
+    [-0.592, 0.024, -0.075, -0.121],
+    [-0.499, 0.025, -0.075, -0.128],
+    [-0.410, 0.026, -0.065, -0.131],
+    [-0.356, 0.022, -0.066, -0.136],
+    [-0.303, 0.017, -0.068, -0.174],
+    [-0.269, 0.018, -0.059, -0.167],
+    [-0.228, 0.020, -0.045, -0.134],
+    [-0.169, 0.021, -0.041, -0.145],
+    [-0.085, 0.023, -0.055, -0.161],
+    [-0.056, 0.022, -0.062, -0.161],
+];
+
+/// Connects closed cross sections of the stock and scope rings.
+fn join_rings(indices: &mut Vec<u32>, first: u32, second: u32, sides: u32) {
+    for i in 0..sides {
+        let j = (i + 1) % sides;
+        indices.extend([
+            first + i,
+            first + j,
+            second + j,
+            first + i,
+            second + j,
+            second + i,
+        ]);
+    }
+}
+
+fn olive_stock_mesh() -> Mesh {
+    const SIDES: u32 = 24;
+    let mut vertices = Vec::new();
+    let mut colors = Vec::new();
+    let mut indices = Vec::new();
+    for (n, &[z, width, top, bottom]) in OLIVE_STOCK.iter().enumerate() {
+        let center = (top + bottom) * 0.5;
+        let height = (top - bottom) * 0.5;
+        for i in 0..SIDES {
+            let (sin, cos) = (std::f32::consts::TAU * i as f32 / SIDES as f32).sin_cos();
+            // Soft bevels around mostly flat sides, fuller at the support hand.
+            let rounded = |v: f32| v.abs().sqrt().copysign(v);
+            vertices.push([width * rounded(cos), center + height * rounded(sin), z]);
+            let speckle = ((i * 13 + n as u32 * 23) % 17) as f32 * 0.005;
+            let shade = 0.93 - speckle + sin.abs() * 0.05;
+            colors.push([shade, shade, shade, 1.]);
+        }
+        if n > 0 {
+            join_rings(
+                &mut indices,
+                (n as u32 - 1) * SIDES,
+                n as u32 * SIDES,
+                SIDES,
+            );
+        }
+    }
+    let last = (OLIVE_STOCK.len() as u32 - 1) * SIDES;
+    for i in 1..SIDES - 1 {
+        indices.extend([0, i + 1, i, last, last + i, last + i + 1]);
+    }
+    Mesh::new(PrimitiveTopology::TriangleList, default())
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vertices)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
+        .with_inserted_indices(Indices::U32(indices))
+        .with_computed_smooth_normals()
+}
+
+fn scope_ring_mesh(outer: f32, inner: f32, length: f32, knurled: bool) -> Mesh {
+    let sides: u32 = if knurled { 72 } else { 32 };
+    let half = length * 0.5;
+    let bevel = ((outer - inner) * 0.30).min(length * 0.12);
+    let cross_section = [
+        (outer - bevel, -half),
+        (outer, -half + bevel),
+        (outer, half - bevel),
+        (outer - bevel, half),
+        (inner + bevel, half),
+        (inner, half - bevel),
+        (inner, -half + bevel),
+        (inner + bevel, -half),
+    ];
+    let mut vertices = Vec::new();
+    let mut colors = Vec::new();
+    let mut indices = Vec::new();
+    for (n, (radius, z)) in cross_section.into_iter().enumerate() {
+        for i in 0..sides {
+            let (sin, cos) = (std::f32::consts::TAU * i as f32 / sides as f32).sin_cos();
+            let groove = knurled && matches!(n, 1 | 2) && i % 2 == 0;
+            let radius = if groove {
+                radius - bevel * 0.55
+            } else {
+                radius
+            };
+            vertices.push([radius * cos, radius * sin, z]);
+            let shade = if groove {
+                0.69
+            } else if matches!(n, 0 | 3) {
+                1.0
+            } else {
+                0.84
+            };
+            colors.push([shade, shade, shade, 1.]);
+        }
+        join_rings(
+            &mut indices,
+            n as u32 * sides,
+            ((n as u32 + 1) % 8) * sides,
+            sides,
+        );
+    }
+    Mesh::new(PrimitiveTopology::TriangleList, default())
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vertices)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
+        .with_inserted_indices(Indices::U32(indices))
+        .with_computed_smooth_normals()
+}
+
 fn mesh(shape: Shape) -> Mesh {
     match shape {
         Shape::Block(size) => Cuboid::from_size(size).into(),
         Shape::Tube { radius, length } => Cylinder::new(radius, length).into(),
         Shape::Ball(radius) => Sphere::new(radius).into(),
+        Shape::OliveStock => olive_stock_mesh(),
+        Shape::ScopeRing {
+            outer,
+            inner,
+            length,
+            knurled,
+        } => scope_ring_mesh(outer, inner, length, knurled),
     }
 }
 
@@ -309,14 +498,7 @@ impl FromWorld for RifleModels {
                                 handle
                             }
                         };
-                        // Bevy's cylinders stand along +Y; lay tubes along Z.
-                        let lay = match part.shape {
-                            Shape::Tube { .. } => Quat::from_rotation_x(FRAC_PI_2),
-                            _ => Quat::IDENTITY,
-                        };
-                        let pose =
-                            Transform::from_translation(part.at).with_rotation(part.turn * lay);
-                        (meshes.add(mesh(part.shape)), material, pose)
+                        (meshes.add(mesh(part.shape)), material, part.pose())
                     })
                     .collect();
                 looks.push((look, parts));
@@ -398,19 +580,26 @@ mod tests {
     use super::*;
     use crate::sim::MUZZLE;
 
-    /// The extent of a look's solids, ignoring their turns.
-    fn bounds(look: Look) -> (Vec3, Vec3) {
-        parts(look).iter().fold(
+    fn part_bounds(part: &Part) -> (Vec3, Vec3) {
+        use bevy::mesh::VertexAttributeValues::Float32x3;
+        let model = mesh(part.shape);
+        let Some(Float32x3(vertices)) = model.attribute(Mesh::ATTRIBUTE_POSITION) else {
+            panic!("rifle mesh requires positions");
+        };
+        let pose = part.pose();
+        vertices.iter().fold(
             (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)),
-            |(lo, hi), part| {
-                let half = match part.shape {
-                    Shape::Block(size) => size / 2.,
-                    Shape::Tube { radius, length } => part.turn * vec3(radius, radius, length / 2.),
-                    Shape::Ball(radius) => Vec3::splat(radius),
-                }
-                .abs();
-                (lo.min(part.at - half), hi.max(part.at + half))
+            |(lo, hi), &position| {
+                let position = pose.transform_point(position.into());
+                (lo.min(position), hi.max(position))
             },
+        )
+    }
+
+    fn bounds(look: Look) -> (Vec3, Vec3) {
+        parts(look).iter().map(part_bounds).fold(
+            (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)),
+            |(lo, hi), (part_lo, part_hi)| (lo.min(part_lo), hi.max(part_hi)),
         )
     }
 
@@ -477,7 +666,9 @@ mod tests {
                 "{look:?} has a scope over the bore"
             );
             assert!(
-                parts(look).iter().any(|p| p.tone == Tone::Lens),
+                parts(look)
+                    .iter()
+                    .any(|p| matches!(p.tone, Tone::Lens | Tone::OliveLens)),
                 "{look:?} scope has a lens"
             );
         }
@@ -496,11 +687,8 @@ mod tests {
             parts(look)
                 .iter()
                 .filter(|p| p.at.z < -0.75)
-                .map(|p| match p.shape {
-                    Shape::Block(size) => size.x,
-                    Shape::Tube { radius, .. } => 2. * radius,
-                    Shape::Ball(radius) => 2. * radius,
-                })
+                .map(part_bounds)
+                .map(|(lo, hi)| hi.x - lo.x)
                 .fold(0., f32::max)
         };
         assert!(muzzle_width(Look::Heavy) > 2. * muzzle_width(Look::Bolt));
