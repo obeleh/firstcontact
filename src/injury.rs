@@ -326,11 +326,17 @@ pub fn shoulder(side: f32) -> Vec3 {
 /// The magazine and support hand through a reload, `t` from 0 to 1: the
 /// magazine offset and tilt, then the support hand offset and tilt.
 pub fn reload_pose(t: f32) -> (Vec3, f32, Vec3, f32) {
+    reload_pose_from(t, SUPPORT)
+}
+
+/// Use the weapon's resting grip for the reach and return. Magazine contact
+/// and the timing of the handoff stay the same for every fore-end.
+pub fn reload_pose_from(t: f32, support: Vec3) -> (Vec3, f32, Vec3, f32) {
     let reach = smoothstep(t / 0.22) * smoothstep((1. - t) / 0.23);
     let pull = smoothstep((t - 0.22) / 0.22) * smoothstep((0.77 - t) / 0.23);
     let mag = MAG + vec3(-0.06, -0.22, 0.035) * pull;
     let clearance_arc = vec3(-0.028, -0.038, 0.0) * (reach * (1. - reach) * 4.0);
-    let hand = SUPPORT.lerp(mag - Vec3::Y * 0.055, reach) + clearance_arc;
+    let hand = support.lerp(mag - Vec3::Y * 0.055, reach) + clearance_arc;
     (mag, -0.28 * pull, hand, 1.25 * reach)
 }
 
