@@ -85,6 +85,11 @@ class Accounts(unittest.TestCase):
                 self.assertEqual(call("feedback", data)[:2], (201, {"number": 42}))
                 self.assertEqual(call("feedback", data)[0], 403)
                 github.return_value.request.assert_called_once()
+                # Two codes are spent above; the hour allows 25, then refuses (#410).
+                for _ in range(accounts.FEEDBACK_CODES_PER_HOUR - 2):
+                    self.assertEqual(call("feedback-code", {}, session)[0], 200)
+                self.assertEqual(call("feedback-code", {}, session)[:2],
+                                 (429, {"error": "25 feedback codes per hour. Try later."}))
                 method, endpoint, payload, _ = github.return_value.request.call_args.args
                 self.assertEqual((method, endpoint), ("POST", "/repos/obeleh/firstcontact/issues"))
                 self.assertNotIn(address, payload)

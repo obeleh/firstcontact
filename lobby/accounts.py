@@ -53,6 +53,10 @@ def digest(value):
     return hashlib.sha256(value.encode()).digest()
 
 
+# Each feedback submission spends one code, so this caps submissions too (#410).
+FEEDBACK_CODES_PER_HOUR = 25
+
+
 def allowed(conn, key, limit, seconds):
     return conn.execute("""
         INSERT INTO attempts VALUES (%s,now(),1)
@@ -190,8 +194,8 @@ def route(request, registry, admin_servers, staged_for=lambda servers: {}):
             if path == "/v1/feedback-code":
                 if not os.getenv(feedback.TOKEN):
                     return respond(request, 503, {"error": "Feedback posting is disabled."})
-                if not allowed(conn, "feedback:"+email, 5, 3600):
-                    return respond(request, 429, {"error": "Five codes per hour. Try later."})
+                if not allowed(conn, "feedback:"+email, FEEDBACK_CODES_PER_HOUR, 3600):
+                    return respond(request, 429, {"error": f"{FEEDBACK_CODES_PER_HOUR} feedback codes per hour. Try later."})
                 return respond(request, 200, {"code": feedback.issue_code(conn)})
             if path == "/v1/clan":
                 status, result = clans.act(conn, email, name, data, allowed)
