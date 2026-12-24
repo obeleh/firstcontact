@@ -350,7 +350,7 @@ pub(super) fn prepare(
     r.stage(Stage::Checking);
     let local = map_cache::find(level, revision)?;
     let downloaded = local.is_none();
-    let file = match local {
+    let mut file = match local {
         Some(file) => file,
         None => {
             println!("Downloading {level:?} map from server...");
@@ -365,7 +365,8 @@ pub(super) fn prepare(
     };
     let dir = map_cache::cache_dir().map(|p| p.join("art"));
     let mut missing = Vec::new();
-    let scene = file.visual_scene.as_deref();
+    let scene_name = file.visual_scene.clone();
+    let scene = scene_name.as_deref();
     if scene.is_some_and(|name| !map_art::scene_name(name)) {
         return Err(io::Error::other(
             "Server scene needs a verified map package",
@@ -456,6 +457,11 @@ pub(super) fn prepare(
             };
             map_art::install_scene(name, bytes);
         }
+        // Older packages get their collision materials from the scene, as
+        // the server does when it loads the package (#228).
+        map_art::with_scene(name, |glb| {
+            crate::sim::map_repair::repair_legacy_collision(&mut file, glb)
+        });
         wire.send(&Request::SceneReady(revision))?;
     } else {
         wire.send(&Request::Ready(revision))?;

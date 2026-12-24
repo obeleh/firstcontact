@@ -264,6 +264,10 @@ mod client {
     pub fn installed(name: &str) -> bool {
         ART.get_asset(Path::new(name)).is_some()
     }
+    /// Runs `f` on an installed scene's bytes without copying them.
+    pub fn with_scene<R>(name: &str, f: impl FnOnce(&[u8]) -> R) -> Option<R> {
+        ART.get_asset(Path::new(name)).map(|data| f(data.value()))
+    }
     pub fn path(name: &str) -> String {
         if installed(name) {
             format!("mapart://{name}")

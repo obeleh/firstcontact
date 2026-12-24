@@ -8,8 +8,12 @@ pub mod chart;
 pub mod doors;
 #[path = "maps.rs"]
 pub mod maps;
+#[path = "map_repair.rs"]
+pub mod map_repair;
 #[path = "solid_index.rs"]
 pub mod solid_index;
+#[path = "surface_class.rs"]
+pub mod surface_class;
 
 /// One simulation step: the server and every client tick 64 times a second.
 pub const DT: f32 = 1. / 64.;
