@@ -1,6 +1,7 @@
 use super::rifle_models::{Look, Owner, RifleLook, RifleSlot};
 use super::*;
 use crate::injury::{self, Figure, GRIP, MAG, Rig, SUPPORT, reload_pose, shoulder};
+use bevy::mesh::morph::MeshMorphWeights;
 
 #[path = "kit_collapse.rs"]
 pub(super) mod collapse;
@@ -45,6 +46,8 @@ const MODULAR_RIFLES: [(Look, &str, &str); 4] = [
     (Look::Coyote, "rifle-coyote", "magazine-coyote"),
     (Look::Midnight, "rifle-midnight", "magazine-midnight"),
 ];
+const GLOVES: &str = "kit/hands-view.glb";
+const SUPPORT_SURFACES: usize = 3;
 
 pub fn view(gun: &mut ChildSpawnerCommands, assets: &AssetServer) {
     for (look, rifle, magazine) in MODULAR_RIFLES {
@@ -68,16 +71,36 @@ pub fn view(gun: &mut ChildSpawnerCommands, assets: &AssetServer) {
     let grip = Transform::from_translation(GRIP);
     // Both glove poses share their fabric textures. Leave the lighter
     // third-person meshes on remote soldiers and the local shadow.
-    let glove = |index| {
-        SceneRoot(assets.load(GltfAssetLabel::Scene(index).from_asset("kit/hands-view.glb")))
-    };
-    gun.spawn((glove(0), ViewPart::Hand, support));
+    // The thumb, pads and fingers each use their own material. Drive their
+    // morphs directly so only this hand closes around the magazine.
+    for index in 0..SUPPORT_SURFACES {
+        let surface = GltfAssetLabel::Primitive {
+            mesh: 0,
+            primitive: index,
+        };
+        let material = GltfAssetLabel::Material {
+            index,
+            is_scale_inverted: false,
+        };
+        gun.spawn((
+            Mesh3d(assets.load(surface.from_asset(GLOVES))),
+            MeshMaterial3d::<StandardMaterial>(assets.load(material.from_asset(GLOVES))),
+            MeshMorphWeights::new(finger_weights(Look::Charcoal, 0.).to_vec())
+                .expect("six support glove poses"),
+            ViewPart::Hand,
+            support,
+        ));
+    }
     gun.spawn((
         model(assets, "sleeve-view"),
         ViewPart::Sleeve,
         forearm(support, -1., Vec3::ZERO),
     ));
-    gun.spawn((glove(1), ViewPart::Grip, grip));
+    gun.spawn((
+        SceneRoot(assets.load(GltfAssetLabel::Scene(1).from_asset(GLOVES))),
+        ViewPart::Grip,
+        grip,
+    ));
     gun.spawn((
         model(assets, "sleeve-view"),
         ViewPart::GripSleeve,
@@ -106,11 +129,34 @@ fn support_pose(look: Look, progress: f32) -> (Vec3, f32, Transform) {
     )
 }
 
+/// Support glove morphs in hands-view.glb. Open the fingers on the way
+/// between grips, then follow the tilt of the magazine while holding it.
+fn finger_weights(look: Look, progress: f32) -> [f32; 6] {
+    let (reach, pull) = injury::reload_phases(progress);
+    // Give the fingertips clearance as they pass the magazine well.
+    let resting = (1. - 2. * reach).max(0.).powi(2);
+    let holding = (2. * reach - 1.).max(0.).powi(2);
+    let [stock, rail, launcher] = match look {
+        Look::Charcoal => [0., 0., 0.], // The base pose fits the round handguard.
+        Look::Bolt | Look::Heavy => [resting, 0., 0.],
+        Look::Coyote | Look::Midnight => [0., resting, 0.],
+        Look::Carbon => [0., 0., resting],
+    };
+    [
+        stock,
+        rail,
+        launcher,
+        1. - resting - holding,
+        holding * (1. - pull),
+        holding * pull,
+    ]
+}
+
 pub fn animate(
     c: Res<Controls>,
     fixed: Res<Time<Fixed>>,
     p: Res<Player>,
-    mut parts: Query<(&ViewPart, &mut Transform)>,
+    mut parts: Query<(&ViewPart, &mut Transform, Option<&mut MeshMorphWeights>)>,
 ) {
     let look = Look::equipped(&p);
     // Keep the fingertips on the far side of the solid sniper stocks.
@@ -119,8 +165,8 @@ pub fn animate(
         Look::Heavy => GRIP + vec3(0.021, -0.026, 0.),
         _ => GRIP,
     });
-    let (mag, mag_tilt, hand) =
-        support_pose(look, c.reload_view.progress(fixed.overstep_fraction()));
+    let progress = c.reload_view.progress(fixed.overstep_fraction());
+    let (mag, mag_tilt, hand) = support_pose(look, progress);
     let prone = ((1.25 - p.height) / 0.57).clamp(0., 1.);
     let local_move = (Quat::from_rotation_y(p.yaw).inverse() * p.speed).clamp_length_max(3.) / 3.;
     let fp_crawl = if c.reload_view.elapsed.is_none() {
@@ -140,12 +186,20 @@ pub fn animate(
         // Subtle first-person forearm pull that never shifts the rifle or aim point.
         ads_tuck + (dir * (along * 0.22) + vec3(side * 0.006 * lift, 0.010 * lift, 0.)) * fp_crawl
     };
-    for (part, mut pose) in &mut parts {
+    let weights = finger_weights(look, progress);
+    for (part, mut pose, glove) in &mut parts {
         *pose = match part {
             ViewPart::Magazine => {
                 Transform::from_translation(mag).with_rotation(Quat::from_rotation_x(mag_tilt))
             }
-            ViewPart::Hand => hand,
+            ViewPart::Hand => {
+                if let Some(mut glove) = glove
+                    && glove.weights() != weights
+                {
+                    glove.weights_mut().copy_from_slice(&weights);
+                }
+                hand
+            }
             ViewPart::Grip => grip,
             ViewPart::Sleeve => forearm(hand, -1., elbow_shift(-1.)),
             ViewPart::GripSleeve => forearm(grip, 1., elbow_shift(1.)),
@@ -356,6 +410,7 @@ pub enum Joint {
     Arms,
     Thigh(f32),
     Shin(f32),
+    Boot(f32),
 }
 
 /// The armband that marks a remote soldier's team. Hidden without teams.
@@ -444,6 +499,11 @@ pub fn soldier(
                 Transform::from_xyz(sign * 0.115, 0.46, 0.),
             ))
             .id();
+        body.spawn((
+            Joint::Boot(sign),
+            SceneRoot(assets.load(GltfAssetLabel::Scene(1).from_asset("kit/shin.glb"))),
+            Transform::from_xyz(sign * 0.14, 0.066, 0.),
+        ));
         body.spawn((
             garment::Garment {
                 joints: [thigh, shin],
@@ -784,7 +844,29 @@ impl Joint {
                 head.translation = figure.chest.transform_point(pivot) - head.rotation * pivot;
                 head
             }
-            Self::Chest => figure.chest,
+            Self::Chest => {
+                // A small counter-turn at the hips without dragging the weapon
+                // or changing the aim or head transform.
+                let mut chest = figure.chest;
+                let stride = figure.shins[0].end().z - figure.shins[1].end().z;
+                let upright = ((chest.translation.y - 0.28) / 0.38).clamp(0., 1.);
+                chest.rotation *=
+                    Quat::from_rotation_y((stride * 0.16).clamp(-0.07, 0.07) * upright);
+                chest
+            }
+            Self::Boot(side) => {
+                let shin = figure.shins[usize::from(side > 0.)];
+                let ankle = shin.end();
+                // A planted foot stays level. Let it follow the shin as the
+                // foot comes up, and throughout crawling and ladder poses.
+                let lift = ((ankle.y - 0.066) / 0.15).clamp(0., 1.);
+                let prone = ((0.5 - figure.chest.translation.y) / 0.27).clamp(0., 1.);
+                let follow = lift.max(prone);
+                let rest = Quat::from_rotation_y(-side * 0.08);
+                Transform::from_translation(ankle).with_rotation(
+                    rest.slerp(shin.at.rotation, follow * follow * (3. - 2. * follow)),
+                )
+            }
             Self::Arms => figure.arms,
             Self::Thigh(side) => figure.thighs[usize::from(side > 0.)].at,
             Self::Shin(side) => figure.shins[usize::from(side > 0.)].at,
@@ -888,6 +970,28 @@ mod tests {
         let axis = t.rotation * Vec3::Y * (t.scale.y * 0.34);
         let start = t.translation - axis * 0.53;
         (start, start + axis)
+    }
+
+    #[test]
+    fn planted_boot_stays_level_through_stride_and_crouch() {
+        for height in [1.75, 1.25] {
+            for i in 0..24 {
+                let figure = Figure::new(
+                    &Rig::new(height, 0., 0.),
+                    i as f32 * std::f32::consts::TAU / 24.,
+                    Vec3::NEG_Z * 3.,
+                    0.,
+                );
+                for side in [-1., 1.] {
+                    let foot = Joint::Boot(side).pose(&figure);
+                    let ankle = figure.shins[usize::from(side > 0.)].end();
+                    assert!(foot.translation.abs_diff_eq(ankle, 1e-5));
+                    if ankle.y < 0.067 {
+                        assert!((foot.rotation * Vec3::Y).abs_diff_eq(Vec3::Y, 1e-4));
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -1173,6 +1277,95 @@ mod tests {
                 .collapse
                 .is_none()
         );
+    }
+
+    #[test]
+    fn aimed_rifles_leave_the_crosshair_clear() {
+        use avian3d::parry::{
+            query::{Ray, RayCast},
+            shape::Triangle,
+        };
+        use gltf::material::AlphaMode;
+
+        // These rifles are rendered straight down -Z when aiming. The player
+        // looks through the actual sight, including the Mk12's front opening.
+        let sight = Ray::new(Vec3::ZERO.into(), Vec3::NEG_Z.into());
+        for (_, name, _) in MODULAR_RIFLES {
+            let model = gltf::Gltf::open(format!("assets/kit/{name}.glb")).unwrap();
+            for node in model.scenes().next().unwrap().nodes() {
+                let transform = Mat4::from_cols_array_2d(&node.transform().matrix());
+                for part in node.mesh().unwrap().primitives() {
+                    let reader = part.reader(|_| model.blob.as_deref());
+                    let vertices: Vec<_> = reader
+                        .read_positions()
+                        .unwrap()
+                        .map(|p| transform.transform_point3(Vec3::from_array(p)).into())
+                        .collect();
+                    let indices: Vec<_> = reader.read_indices().unwrap().into_u32().collect();
+                    for face in indices.as_chunks::<3>().0 {
+                        let [a, b, c] = face.map(|i| vertices[i as usize]);
+                        if !Triangle::new(a, b, c).intersects_local_ray(&sight, f32::MAX) {
+                            continue;
+                        }
+                        let surface = part.material();
+                        assert_eq!(surface.alpha_mode(), AlphaMode::Blend, "{name} blocks aim");
+                        let tint = surface.pbr_metallic_roughness().base_color_factor()[3];
+                        let alpha = reader
+                            .read_colors(0)
+                            .map(|colors| colors.into_rgba_f32().map(|c| c[3]).collect::<Vec<_>>());
+                        assert!(
+                            face.iter().all(|&i| alpha.as_ref().map_or(1., |a| a[i as usize]) * tint < 0.3),
+                            "{name} glass obscures the crosshair"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn support_glove_surfaces_share_the_animated_grip_layout() {
+        let model = gltf::Gltf::open(format!("assets/{GLOVES}")).unwrap();
+        let glove = model.meshes().next().unwrap();
+        let extras: serde_json::Value =
+            serde_json::from_str(glove.extras().as_ref().unwrap().get()).unwrap();
+        let targets = extras["targetNames"].as_array().unwrap();
+        assert_eq!(
+            targets,
+            &[
+                "Narrow stock",
+                "Rail",
+                "Launcher",
+                "Release",
+                "Seated",
+                "Withdrawn"
+            ]
+        );
+        assert_eq!(glove.primitives().len(), SUPPORT_SURFACES);
+        for (index, surface) in glove.primitives().enumerate() {
+            assert_eq!(surface.material().index(), Some(index));
+            assert_eq!(surface.morph_targets().len(), targets.len());
+        }
+    }
+
+    #[test]
+    fn fingers_release_the_fore_end_and_follow_the_magazine() {
+        for look in MODULAR_RIFLES
+            .map(|(look, _, _)| look)
+            .into_iter()
+            .chain(Look::SNIPERS)
+        {
+            let rest = finger_weights(look, 0.);
+            assert_eq!(rest, finger_weights(look, 1.));
+            assert_eq!(rest[3..], [0., 0., 0.]);
+            assert!(finger_weights(look, 0.11)[3] > 0.99);
+            for progress in [0.22, 0.77] {
+                let weights = finger_weights(look, progress);
+                assert!(weights[4] > 0.99 && weights.iter().sum::<f32>() <= 1.001);
+            }
+            assert_eq!(finger_weights(look, 0.5), [0., 0., 0., 0., 0., 1.]);
+        }
+        assert!(finger_weights(Look::Bolt, 0.)[0] > finger_weights(Look::Charcoal, 0.)[0]);
     }
 
     #[test]

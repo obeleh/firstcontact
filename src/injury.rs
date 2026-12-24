@@ -331,11 +331,18 @@ pub fn reload_pose(t: f32) -> (Vec3, f32, Vec3, f32) {
     reload_pose_from(t, SUPPORT)
 }
 
+/// How far the hand has reached for the magazine and how far the magazine
+/// has been pulled from the well. Both go from zero to one and back.
+pub fn reload_phases(t: f32) -> (f32, f32) {
+    let reach = smoothstep(t / 0.22) * smoothstep((1. - t) / 0.23);
+    let pull = smoothstep((t - 0.22) / 0.22) * smoothstep((0.77 - t) / 0.23);
+    (reach, pull)
+}
+
 /// Use the weapon's resting grip for the reach and return. Magazine contact
 /// and the timing of the handoff stay the same for every fore-end.
 pub fn reload_pose_from(t: f32, support: Vec3) -> (Vec3, f32, Vec3, f32) {
-    let reach = smoothstep(t / 0.22) * smoothstep((1. - t) / 0.23);
-    let pull = smoothstep((t - 0.22) / 0.22) * smoothstep((0.77 - t) / 0.23);
+    let (reach, pull) = reload_phases(t);
     let mag = MAG + vec3(-0.06, -0.22, 0.035) * pull;
     let clearance_arc = vec3(-0.028, -0.038, 0.0) * (reach * (1. - reach) * 4.0);
     let hand = support.lerp(mag - Vec3::Y * 0.055, reach) + clearance_arc;
