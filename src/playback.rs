@@ -66,6 +66,7 @@ const SHRINK_RATE: f64 = 1.;
 pub struct Playback {
     frames: VecDeque<(u64, Vec<Pose>)>,
     cursor: Option<f64>,
+    view: Option<crate::rewind::View>,
     epoch: std::time::Instant,
     /// Arrival time minus scheduled tick time, in ticks, for each recent tick.
     offsets: VecDeque<f64>,
@@ -82,6 +83,7 @@ impl Default for Playback {
         Self {
             frames: VecDeque::new(),
             cursor: None,
+            view: None,
             epoch: std::time::Instant::now(),
             offsets: VecDeque::new(),
             delay: 3.,
@@ -155,8 +157,8 @@ impl Playback {
 
     /// The server tick, with its fraction, that the last sample showed.
     /// Shots carry it so the server can rewind to what the shooter saw (#162).
-    pub fn shown_tick(&self) -> Option<f64> {
-        self.cursor.filter(|_| !self.frames.is_empty())
+    pub fn view(&self) -> Option<crate::rewind::View> {
+        self.view
     }
 
     /// The poses the last sample returned: what the player sees and shoots at.
@@ -165,6 +167,7 @@ impl Playback {
     }
 
     pub fn sample(&mut self, seconds: f32) -> Vec<Pose> {
+        self.view = None;
         let poses = self.advance(seconds);
         self.shown.clone_from(&poses);
         poses
@@ -194,23 +197,31 @@ impl Playback {
         }
         let Some((a, earlier)) = self.frames.iter().rev().find(|(t, _)| *t as f64 <= *cursor)
         else {
-            return self.frames.front().unwrap().1.clone();
+            let (first, poses) = self.frames.front().unwrap();
+            self.view = Some(crate::rewind::View {
+                at: *first as f64,
+                a: *first,
+                b: *first,
+            });
+            return poses.clone();
         };
         let Some((b, later)) = self.frames.iter().find(|(t, _)| *t as f64 > *cursor) else {
+            self.view = Some(crate::rewind::View {
+                at: *cursor,
+                a: *tick,
+                b: *tick,
+            });
             let dt = (*cursor - *tick as f64) as f32 * DT;
             return latest
                 .iter()
-                .map(|p| Pose {
-                    // A fallen soldier stays where they fell.
-                    feet: if p.alive() {
-                        p.feet + p.speed * dt
-                    } else {
-                        p.feet
-                    },
-                    ..*p
-                })
+                .map(|p| crate::rewind::extrapolate(*p, dt))
                 .collect();
         };
+        self.view = Some(crate::rewind::View {
+            at: *cursor,
+            a: *a,
+            b: *b,
+        });
         let t = (*cursor - *a as f64) as f32 / (b - a) as f32;
         crate::rewind::blend(earlier, later, t)
     }
@@ -521,6 +532,8 @@ mod tests {
         assert_eq!(buffer.sample(DT * 0.5)[0].feet.x, 3.5 * DT);
         assert_eq!(buffer.sample(2.)[0].feet.x, 8. * DT);
         assert_eq!(buffer.sample(2.)[0].feet.x, 8. * DT);
+        let view = buffer.view().unwrap();
+        assert_eq!((view.a, view.b, view.at), (6, 6, 8.));
         // A soldier who died with speed on the last snapshot does not slide.
         let mut fallen = buffer.frames.back().unwrap().1[0];
         fallen.hp = 0;

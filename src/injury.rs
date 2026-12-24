@@ -429,6 +429,54 @@ impl Figure {
     }
 }
 
+/// A clear portion of the tick, clipped by cover. Times are fractions of the
+/// whole tick, including time already spent penetrating earlier surfaces.
+#[derive(Clone, Copy)]
+struct Stretch {
+    start: Vec3,
+    ray: Vec3,
+    length: f32,
+    energy: f32,
+    at: f32,
+    per_metre: f32,
+}
+
+impl Stretch {
+    /// Continuous collision against a capsule with independently moving ends.
+    /// At the closest point, the tangent plane separates the bullet and capsule.
+    /// Neither end can cross that plane faster than the larger closing speed.
+    /// Advance to that lower bound and repeat, never inflating a grazing miss
+    /// into a hit by taking the union of poses over the whole tick.
+    fn contact(self, from: DamageVolume, to: DamageVolume, limit: f32) -> Option<f32> {
+        let da = to.a - from.a;
+        let db = to.b - from.b;
+        let mut d = 0.;
+        for _ in 0..24 {
+            let time = self.at + d * self.per_metre;
+            let a = from.a + da * time;
+            let ab = from.b + db * time - a;
+            let p = self.start + self.ray * d - a;
+            let offset = p - ab * (p.dot(ab) / ab.length_squared().max(1e-12)).clamp(0., 1.);
+            let distance = offset.length();
+            let gap = distance - from.radius;
+            if gap <= 1e-5 {
+                return Some(d);
+            }
+            let normal = offset / distance;
+            let closing =
+                normal.dot(da).max(normal.dot(db)) * self.per_metre - normal.dot(self.ray);
+            if closing <= 0. {
+                return None;
+            }
+            d += gap / closing;
+            if d >= limit {
+                return None;
+            }
+        }
+        None
+    }
+}
+
 /// A damage capsule, defined by its two segment endpoints and radius.
 /// The exact same volumes are used for bullet intersection and the debug view.
 #[derive(Clone, Copy)]
@@ -511,6 +559,34 @@ impl Body {
             }
         });
         region.map(|(part, right)| (limit, part, right))
+    }
+
+    fn cast_moving(
+        &self,
+        end: &Body,
+        segment: Stretch,
+        mut limit: f32,
+    ) -> Option<(f32, Region, bool)> {
+        let relative = self.root.translation - segment.start;
+        let closest = segment.ray * relative.dot(segment.ray).clamp(0., limit);
+        if relative.distance(closest) > 2. + self.root.translation.distance(end.root.translation) {
+            return None;
+        }
+        // Only assemble the paired world-space limbs for nearby targets.
+        let mut ends = Vec::with_capacity(12);
+        end.visit_volumes(|v| ends.push(v));
+        let mut ends = ends.into_iter();
+        let mut hit = None;
+        self.visit_volumes(|v| {
+            let other = ends.next().expect("same rig at both ends of a tick");
+            if let Some(d) = segment.contact(v, other, limit)
+                && d < limit
+            {
+                limit = d;
+                hit = Some((d, v.region, v.right));
+            }
+        });
+        hit
     }
 
     /// Visit each capsule in world coordinates, using the same body-relative
@@ -737,19 +813,39 @@ pub fn fly<'a>(
     players: impl Iterator<Item = (u64, Body, &'a mut Health)>,
     dt: f32,
 ) -> Option<Option<u64>> {
+    fly_moving(map, flight, players.map(|(id, b, h)| (id, b, None, h)), dt)
+}
+
+/// Server flight with an optional end-of-tick body for each target.
+pub fn fly_moving<'a>(
+    map: &'a mut Range,
+    flight: &mut Flight,
+    players: impl Iterator<Item = (u64, Body, Option<Body>, &'a mut Health)>,
+    dt: f32,
+) -> Option<Option<u64>> {
     let path = trace(map, flight, dt);
     let bodies: Vec<_> = players
-        .map(|(id, b, h)| (Some(id), b, h))
-        .chain(dummies(map))
-        .filter(|(_, _, h)| h.hp > 0)
+        .map(|(id, b, end, h)| (Some(id), b, end, h))
+        .chain(dummies(map).map(|(id, b, h)| (id, b, None, h)))
+        .filter(|(_, _, _, h)| h.hp > 0)
         .collect();
     let mut nearest = None;
-    for &(start, ray, length, energy) in &path.stretches {
-        let mut best = length;
-        for (i, (_, body, _)) in bodies.iter().enumerate() {
-            if let Some((d, region, right)) = body.cast(start, ray, best) {
+    for &segment in &path.stretches {
+        let mut best = segment.length;
+        for (i, (_, body, end, _)) in bodies.iter().enumerate() {
+            let contact = match end {
+                Some(to) if segment.per_metre > 0. => body.cast_moving(to, segment, best),
+                _ => body.cast(segment.start, segment.ray, best),
+            };
+            if let Some((d, region, right)) = contact {
                 best = d;
-                nearest = Some((i, region, right, start + ray * d, energy));
+                nearest = Some((
+                    i,
+                    region,
+                    right,
+                    segment.start + segment.ray * d,
+                    segment.energy,
+                ));
             }
         }
         if nearest.is_some() {
@@ -757,7 +853,7 @@ pub fn fly<'a>(
         }
     }
     if let Some((i, region, right, point, energy)) = nearest {
-        let (id, _, health) = bodies.into_iter().nth(i).unwrap();
+        let (id, _, _, health) = bodies.into_iter().nth(i).unwrap();
         let previous = health.hp;
         health.wound_with(region, right, energy * flight.power);
         flight.shot.hit = None;
@@ -776,7 +872,7 @@ pub fn fly<'a>(
 /// One tick of a bullet's path through the map alone, before any body.
 struct Path {
     /// Clear stretches: start, direction, length and the energy along each.
-    stretches: Vec<(Vec3, Vec3, f32, f32)>,
+    stretches: Vec<Stretch>,
     /// The surface that stops the bullet this tick.
     stop: Option<Hit>,
     end: Vec3,
@@ -827,15 +923,29 @@ fn trace(map: &Range, flight: &mut Flight, dt: f32) -> Path {
     let mut end = next;
     let mut travelled = 0.;
     let mut slow = 1.;
+    let mut at = 0.;
     'path: for (mut start, ray, mut length, can_pierce) in barrel.into_iter().chain([flight_path]) {
         while length > 0.0001 {
+            // The eye-to-muzzle obstruction test is instantaneous.
+            let per_metre = if can_pierce { (1. - at) / length } else { 0. };
+            let segment = Stretch {
+                start,
+                ray,
+                length,
+                energy: flight.energy,
+                at,
+                per_metre,
+            };
             let Some(h) = map.ray(start, ray, length) else {
-                stretches.push((start, ray, length, flight.energy));
+                stretches.push(segment);
                 travelled += length;
                 break;
             };
             let reach = start.distance(h.point);
-            stretches.push((start, ray, reach, flight.energy));
+            stretches.push(Stretch {
+                length: reach,
+                ..segment
+            });
             travelled += reach;
             let pierced = can_pierce
                 .then(|| pierce(map, &h, ray, flight.energy))
@@ -848,6 +958,7 @@ fn trace(map: &Range, flight: &mut Flight, dt: f32) -> Path {
             flight.energy *= kept;
             slow *= kept.sqrt();
             // The rest of this tick's travel slows with the bullet.
+            at += start.distance(exit) * per_metre;
             length = (length - start.distance(exit)) * kept.sqrt();
             travelled += exit.distance(h.point);
             start = exit + ray * 0.001;
@@ -890,7 +1001,9 @@ pub fn predict_static(map: &Range, shot: Shot, occupants: &[Vec3], dt: f32) -> O
     loop {
         time += dt;
         let path = trace(map, &mut flight, dt);
-        let near = |&(start, ray, length, _): &(Vec3, Vec3, f32, f32)| {
+        let near = |&Stretch {
+                        start, ray, length, ..
+                    }: &Stretch| {
             centres.iter().any(|&c| {
                 let along = (c - start).dot(ray).clamp(0., length);
                 c.distance(start + ray * along) < INTERCEPT_MARGIN
@@ -1597,6 +1710,43 @@ mod tests {
             Some(Region::Forearm)
         );
     }
+    #[test]
+    fn moving_limb_must_meet_the_bullet_at_the_same_instant() {
+        let path = Stretch {
+            start: Vec3::ZERO,
+            ray: Vec3::Z,
+            length: 10.,
+            energy: 1.,
+            at: 0.,
+            per_metre: 0.1,
+        };
+        let arm = |x| DamageVolume {
+            region: Region::Forearm,
+            right: false,
+            a: vec3(x, -0.1, 5.),
+            b: vec3(x, 0.1, 5.),
+            radius: 0.061,
+        };
+        // Both frozen endpoints miss. Only the moving arm crosses at 5 m.
+        let hit = path.contact(arm(-0.09), arm(0.09), 10.).unwrap();
+        assert!((hit - 4.939).abs() < 0.001);
+        assert!(path.contact(arm(-0.09), arm(0.09), 4.9).is_none());
+        // The arm was there at launch but has left by the time the bullet arrives.
+        assert!(path.contact(arm(0.), arm(0.16), 10.).is_none());
+        // After piercing cover, this short stretch starts halfway through the tick.
+        let late = Stretch {
+            start: Vec3::Z * 4.,
+            at: 0.5,
+            per_metre: 0.2,
+            ..path
+        };
+        assert!(late.contact(arm(-0.14), arm(0.06), 2.).is_some());
+        // One end rotates towards the ray while the other stays put.
+        let mut bent = arm(0.1);
+        bent.b = vec3(-0.1, 0., 5.);
+        assert!(path.contact(arm(0.1), bent, 10.).is_some());
+    }
+
     #[test]
     fn closest_body_wins_and_solid_cover_stops_shots() {
         let mut map = Range::layout();

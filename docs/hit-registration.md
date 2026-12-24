@@ -4,9 +4,9 @@ The server decides every hit. A client draws other soldiers a few ticks behind t
 
 ## How the server resolves a shot now
 
-1. With every input that pulls the trigger, the client sends `shown`: the server tick, with its fraction, that playback was drawing on that frame.
+1. FC41 sends the fractional playback tick and the two snapshot ticks used to draw it. A click saves the displayed frame before the next simulation step. Held fire samples the latest display for subsequent rounds. No target coordinates or hit verdicts come from the client.
 2. The server keeps the poses of every soldier for the last 16 ticks (250 ms) in [`src/rewind.rs`](../src/rewind.rs). It stores them as the wire rounds them, so they match exactly what clients receive.
-3. Each bullet flies against the soldiers as they stood `tick - shown` ticks ago. The server blends the poses with the same function playback uses to draw them. Walls and the rest of the map are always current, so cover stops a bullet exactly as before.
+3. The server reproduces interpolation across gaps of up to six ticks or velocity extrapolation up to two ticks past one snapshot. Invalid brackets fall back to bounded time-based rewind. The bullet advances along that delayed timeline. For each clear stretch, test the bullet against moving capsule endpoints at the same fraction of the tick. The eye-to-muzzle check takes no flight time. Penetration uses the remaining tick time. Walls and the rest of the map are always current, so cover stops a bullet exactly as before.
 4. Bounds:
    - A shot never rewinds more than 250 ms, whatever the shooter's ping. Beyond that the shooter must lead the target again.
    - The server never rewinds into the future.
@@ -36,6 +36,10 @@ The three target motions:
 - **Crossing**: the target runs left and right across the line of fire.
 - **Corner peek**: the target runs out from behind a wall and back.
 - **Behind cover**: the target runs to and fro behind the wall and is never exposed.
+
+### FC41 comparison
+
+The tables below are the original baseline. Repeating the 60-second audit before and after FC41 on the same machine gave 6,168 rewind-enabled shots per build. Both runs registered all 3,252 on-screen hits and no extra hits. With 5% packet loss, the worst reported difference between displayed and reconstructed feet at launch fell from 3 mm to 0 mm rounded. This measures launch position, not the later intersection point or a change in real match accuracy.
 
 ### Crossing target
 
@@ -121,7 +125,7 @@ The tests in `src/hit_audit.rs` assert these properties:
 
 ## Server shot traces
 
-A server admin can see why the server scored each shot (#163). When an admin's bullet lands, the server explains it in `src/shot_trace.rs` and sends the result to that admin only. It checks the shot against the same rewound poses and damage volumes it hit-tested. The server never sends a trace to another player.
+A server admin can see why the server scored each shot (#163). When an admin's bullet lands, the server explains it in `src/shot_trace.rs` and sends the result to that admin only. The hit verdict comes from the actual collision. Near-miss distances use the pose at the start of the landing tick and can differ from the closest approach during motion. The server never sends a trace to another player.
 
 Open the admin menu (F5) and press Inspect Last Shot to show the latest trace. The HUD gives:
 
