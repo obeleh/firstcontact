@@ -2,6 +2,7 @@
 //! player sees them.
 use crate::sim::{SENSOR_HEIGHT, SMOKE_FLAT, Smoke};
 use bevy::prelude::*;
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
 /// Grenades to draw this frame, explosions not yet shown, and the smoke
 /// clouds hanging in the air.
@@ -48,6 +49,8 @@ pub struct Looks {
     body: Handle<Mesh>,
     paint: Handle<StandardMaterial>,
     ball: Handle<Mesh>,
+    smoke_card: Handle<Mesh>,
+    smoke_texture: Handle<Image>,
     casing: Handle<Mesh>,
     led: Handle<Mesh>,
     glow: Handle<StandardMaterial>,
@@ -71,7 +74,7 @@ pub struct Burst {
     smoke: bool,
 }
 
-/// One billowing ball of a smoke cloud. Every puff of a cloud shares its
+/// One camera-facing billow of a smoke cloud. Every puff of a cloud shares its
 /// material, so the cloud fades as one.
 #[derive(Component)]
 pub struct Puff {
@@ -80,11 +83,12 @@ pub struct Puff {
     /// Place within the cloud, inside a unit sphere.
     offset: Vec3,
     size: f32,
+    phase: f32,
 }
 
 /// Puffs per cloud. Enough overlap that a dense cloud is opaque.
-const PUFFS: usize = 28;
-const SMOKE_ALPHA: f32 = 0.55;
+const PUFFS: usize = 20;
+const SMOKE_ALPHA: f32 = 0.69;
 const FIRE_SECONDS: f32 = 0.35;
 const SMOKE_SECONDS: f32 = 1.8;
 const FIRE_LUMENS: f32 = 400_000.;
@@ -92,6 +96,7 @@ const FIRE_LUMENS: f32 = 400_000.;
 pub fn setup(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
+    mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     commands.insert_resource(Looks {
@@ -102,6 +107,8 @@ pub fn setup(
             ..default()
         }),
         ball: meshes.add(Sphere::new(1.)),
+        smoke_card: meshes.add(RegularPolygon::new(1.03, 12)),
+        smoke_texture: images.add(smoke_texture()),
         casing: meshes.add(Cuboid::new(0.12, 2. * SENSOR_HEIGHT, 0.08)),
         led: meshes.add(Sphere::new(0.012)),
         glow: materials.add(StandardMaterial {
@@ -113,16 +120,44 @@ pub fn setup(
     });
 }
 
-/// Spreads the puffs of a cloud through a unit sphere, denser near the
-/// ground, the same way every time.
-fn puff_layout() -> [(Vec3, f32); PUFFS] {
-    std::array::from_fn(|i| {
-        let golden = i as f32 * 2.399_963;
+/// Bake soft, irregular edges and low-contrast detail once for every cloud.
+fn smoke_texture() -> Image {
+    const SIDE: u32 = 128;
+    let mut pixels = Vec::with_capacity((SIDE * SIDE * 4) as usize);
+    for y in 0..SIDE {
+        for x in 0..SIDE {
+            let at = vec2(x as f32 + 0.5, y as f32 + 0.5) * (2. / SIDE as f32) - Vec2::ONE;
+            let position = at.extend(4.2);
+            let shape = super::sky::fbm_3d(position * 2.8, 4);
+            let edge = (0.94 - at.length() + 0.12 * (shape - 0.5)).clamp(0., 0.43) / 0.43;
+            let alpha = edge * edge * (3. - 2. * edge);
+            let shade = (222. + 33. * shape) as u8;
+            pixels.extend_from_slice(&[shade, shade, shade, (255. * alpha) as u8]);
+        }
+    }
+    Image::new(
+        Extent3d {
+            width: SIDE,
+            height: SIDE,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        pixels,
+        TextureFormat::Rgba8UnormSrgb,
+        default(),
+    )
+}
+
+/// Fill the core as well as the edge so the cloud holds up from inside.
+fn puff_layout() -> impl Iterator<Item = (Vec3, f32, f32)> {
+    (0..PUFFS).map(|i| {
+        let phase = i as f32 * 2.399_963;
         let lift = (i as f32 + 0.5) / PUFFS as f32;
         let y = lift * 1.2 - 0.45;
         let reach = 0.7 * (1. - (y * 0.8).powi(2)).max(0.).sqrt();
-        let offset = vec3(golden.cos() * reach, y, golden.sin() * reach);
-        (offset, 0.42 + 0.1 * (golden * 1.7).sin())
+        let reach = reach * (0.65 + 0.35 * (phase * 2.31).sin());
+        let offset = vec3(phase.cos() * reach, y, phase.sin() * reach);
+        (offset, 0.52 + 0.12 * (phase * 1.7).sin(), phase)
     })
 }
 
@@ -132,6 +167,7 @@ pub fn smoke(
     mut commands: Commands,
     looks: Res<Looks>,
     grenades: Res<Grenades>,
+    camera: Single<&Transform, (With<Camera3d>, Without<Puff>)>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut puffs: Query<(
         Entity,
@@ -156,27 +192,28 @@ pub fn smoke(
         let turn = Quat::from_rotation_y(cloud.age * 0.06);
         let offset = turn * puff.offset * vec3(radius, radius * SMOKE_FLAT, radius);
         pose.translation = cloud.center() + offset;
-        pose.scale = Vec3::splat(puff.size * radius) * vec3(1., 0.8, 1.);
+        let roll = puff.phase + cloud.age * 0.14 * puff.phase.cos();
+        let swell = 1. + 0.09 * (cloud.age * 0.9 + puff.phase).sin();
+        pose.rotation = camera.rotation * Quat::from_rotation_z(roll);
+        pose.scale = Vec3::splat(puff.size * radius * swell);
     }
     for cloud in grenades.smokes.iter().filter(|s| !drawn.contains(&s.pos)) {
-        // Double-sided, so a player inside the cloud is blinded too.
         let material = materials.add(StandardMaterial {
             base_color: Color::srgba(0.66, 0.66, 0.64, SMOKE_ALPHA * cloud.density()),
             alpha_mode: AlphaMode::Blend,
-            // Lit puffs show banded outlines where they overlap.
+            base_color_texture: Some(looks.smoke_texture.clone()),
             unlit: true,
-            cull_mode: None,
-            double_sided: true,
             ..default()
         });
-        for (offset, size) in puff_layout() {
+        for (offset, size, phase) in puff_layout() {
             commands.spawn((
                 Puff {
                     cloud: cloud.pos,
                     offset,
                     size,
+                    phase,
                 },
-                Mesh3d(looks.ball.clone()),
+                Mesh3d(looks.smoke_card.clone()),
                 MeshMaterial3d(material.clone()),
                 Transform::from_translation(cloud.center()).with_scale(Vec3::ZERO),
                 // Puffs would shadow one another in hard-edged discs.

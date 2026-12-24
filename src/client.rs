@@ -913,7 +913,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
                     kit::team_bands,
                     minimap::update,
                     minimap::contacts.after(minimap::update),
-                    (frag::update, frag::smoke, frag::sensors),
+                    (frag::update, frag::smoke.after(display), frag::sensors),
                     iff::update.after(kit::remotes),
                 ),
             ),
