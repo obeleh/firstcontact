@@ -8,7 +8,7 @@
 //! 24-byte prefix (data length, first tick, last tick, frame count) and the
 //! deflated postcard of its frames. A recording cut off by a crash plays up
 //! to its last whole chunk.
-use crate::net::{Event, GameMode, Kill, Match, Phase, Pose, Score};
+use crate::net::{Event, GameMode, Kill, Match, Phase, Pose, Score, Site};
 use crate::sim::{DT, Smoke};
 use bevy::math::Vec3;
 use flate2::{Compression, read::DeflateDecoder, write::DeflateEncoder};
@@ -28,7 +28,8 @@ pub const MAGIC: &[u8; 4] = b"FCRP";
 /// carries pitch (#252). Format 4: [`Pose`] carries health (#267).
 /// Format 5: [`Event`] carries the shooter's rifle (#240).
 /// Format 6: [`Score`] carries the scoreboard's stats (#284).
-pub const FORMAT: u16 = 6;
+/// Format 7: [`Match`] carries the objective's state (#255).
+pub const FORMAT: u16 = 7;
 /// The file name extension, without the dot.
 pub const EXTENSION: &str = "replay";
 /// Frames in a full chunk: five seconds at 64 ticks a second.
@@ -423,6 +424,14 @@ pub enum MarkerKind {
     RoundStart,
     /// The match ended.
     MatchOver,
+    /// The attackers planted the bomb.
+    BombPlanted,
+    /// The defenders defused it.
+    BombDefused,
+    /// The bomb went off.
+    BombDestroyed,
+    /// A team took the smoke zone.
+    ZoneCaptured,
 }
 
 /// A replay being watched: the playhead, its speed and whether it moves.
@@ -568,7 +577,8 @@ impl Playback {
             .unwrap_or_default())
     }
 
-    /// Kills, deaths, round starts and the match's end, in order. Read
+    /// Kills, deaths, round starts, bomb plants, defuses and detonations,
+    /// zone captures and the match's end, in order. Read
     /// through the whole file once, then kept.
     pub fn markers(&mut self) -> Result<&[Marker], ReplayError> {
         if self.markers.is_none() {
@@ -576,6 +586,7 @@ impl Playback {
             let first = self.replay.ticks().0;
             let mut markers = vec![];
             let mut phase = None;
+            let mut site = Site::Open;
             for i in 0..self.replay.chunk_count() {
                 for frame in self.replay.chunk(i)? {
                     let time = (frame.tick - first) as f32 * DT;
@@ -613,6 +624,18 @@ impl Playback {
                     }
                     if now.is_some() {
                         phase = now;
+                    }
+                    let at_site = frame.game.map_or(site, |g| g.site);
+                    if at_site != site {
+                        let kind = match at_site {
+                            Site::Open => None,
+                            Site::Planted => Some(MarkerKind::BombPlanted),
+                            Site::Defused => Some(MarkerKind::BombDefused),
+                            Site::Destroyed => Some(MarkerKind::BombDestroyed),
+                            Site::Captured(_) => Some(MarkerKind::ZoneCaptured),
+                        };
+                        markers.extend(kind.map(|kind| Marker { time, kind }));
+                        site = at_site;
                     }
                 }
             }
@@ -728,8 +751,8 @@ mod tests {
     }
 
     /// The frame a client would record on `tick`: the recording player
-    /// stands `tick` centimetres along X, and the scoreboard counts one
-    /// kill from tick 400 on.
+    /// stands `tick` centimetres along X, the scoreboard counts one kill
+    /// from tick 400 on, and the bomb is planted at 200 and defused at 300.
     fn frame(tick: u64) -> Frame {
         let player = Player {
             feet: Vec3::new(tick as f32 * 0.01, 0., 0.),
@@ -752,6 +775,11 @@ mod tests {
                 phase,
                 mode: GameMode::Team,
                 score: [1, 0],
+                site: match tick - START {
+                    200..300 => Site::Planted,
+                    300..650 => Site::Defused,
+                    _ => Site::Open,
+                },
                 ..default()
             }),
             scores: Some(scores(i32::from(tick - START >= 400))),
@@ -847,6 +875,14 @@ mod tests {
                 Marker {
                     time: at(START + 100),
                     kind: MarkerKind::RoundStart
+                },
+                Marker {
+                    time: at(START + 200),
+                    kind: MarkerKind::BombPlanted
+                },
+                Marker {
+                    time: at(START + 300),
+                    kind: MarkerKind::BombDefused
                 },
                 Marker {
                     time: at(START + 400),

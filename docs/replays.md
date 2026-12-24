@@ -71,7 +71,7 @@ The overlay (**O**) shows each living soldier's name, health bar and weapon over
 | **Space** | Play or pause. Playing from the end starts again. |
 | **Up** / **Down** | Speed: 0.25×, 0.5×, 1×, 2× or 4×. |
 | **Left** / **Right** | Skip 5 seconds back or forward. |
-| Click the timeline | Jump to that moment. Green marks are your kills, red your deaths, orange round starts. |
+| Click the timeline | Jump to that moment. Green marks are your kills, red your deaths, orange round starts. Yellow marks a bomb plant, blue a defuse, deep orange a detonation and violet a zone capture. |
 | Left / right click in the view | First person: look through the next or previous living player. Chase: a left click moves to the next player. |
 | **C** | Change the camera: first person, chase, free. |
 | Right drag | Chase: turn around the player. Free: look around. |
@@ -88,6 +88,6 @@ The overlay (**O**) shows each living soldier's name, health bar and weapon over
 - speeds of 0.25×, 0.5×, 1×, 2× and 4×;
 - seeking to any time;
 - the frame and the scoreboard at the playhead;
-- timeline markers for your kills and deaths, round starts and the end of the match.
+- timeline markers for your kills and deaths, round starts, bomb plants, defuses and detonations, zone captures and the end of the match. The objective markers come from the `site` field of the replicated `Match`, which the server sets when the event happens and clears when the next round goes live.
 
 `replay::list` reads the `replays/` folder, newest first. For each file it gives the map, mode, date, duration and final score, or the reason the file cannot be played.
