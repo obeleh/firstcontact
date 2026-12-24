@@ -10,6 +10,17 @@ const TILE: f32 = 8.;
 const MOWN: f32 = 0.045;
 const RADIUS: i32 = 6;
 
+/// Dither each tile out by the distance to its centre, so the streamed square
+/// thins into the ground instead of ending on a line (#256). The fade is over
+/// before the nearest tile the stream might not have built yet.
+fn fade() -> bevy::camera::visibility::VisibilityRange {
+    bevy::camera::visibility::VisibilityRange {
+        start_margin: 0.0..0.0,
+        end_margin: 28.0..RADIUS as f32 * TILE - TILE / 2.,
+        use_aabb: true,
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Meadow {
     root: Option<Entity>,
@@ -91,6 +102,7 @@ pub(super) fn stream(
                     MeshMaterial3d(material.clone()),
                     ChildOf(*root),
                     bevy::light::NotShadowCaster,
+                    fade(),
                 ))
                 .id()
         });
@@ -357,6 +369,22 @@ mod tests {
         let meadow = heights("ground", 0x74734b);
         assert!(lawn <= 0.08, "lawn blades reach {lawn} m");
         assert!(meadow > 2. * lawn, "meadow {meadow} m, lawn {lawn} m");
+    }
+
+    #[test]
+    fn the_meadow_fades_out_inside_the_streamed_square() {
+        let fade = fade();
+        // The camera can stand anywhere in its own tile. A tile whose centre is
+        // closer than the end of the fade is always within RADIUS of it.
+        let nearest_unbuilt = (RADIUS + 1) as f32 * TILE - TILE / 2.;
+        assert!(fade.end_margin.end < nearest_unbuilt);
+        // At the fade's end the outer ring is still built along the axes.
+        let nearest_outer = RADIUS as f32 * TILE - TILE / 2.;
+        assert!(fade.end_margin.end <= nearest_outer);
+        // Grass around a player, out to rifle-fight distance, is never thinned.
+        assert!(fade.end_margin.start >= 25.);
+        assert!(fade.use_aabb, "tile meshes sit at the world origin");
+        assert!(!fade.is_culled(27.) && fade.is_culled(nearest_outer));
     }
 
     #[test]
