@@ -434,6 +434,8 @@ pub(super) struct Title;
 #[derive(Component)]
 pub(super) struct StatusText;
 #[derive(Component)]
+pub(super) struct StatusDetail;
+#[derive(Component)]
 pub(super) struct FeedbackText;
 #[derive(Component)]
 pub(super) struct FieldText(Field);
@@ -459,7 +461,9 @@ pub(super) struct PlayerName(usize);
 #[derive(Component)]
 pub(super) struct ControlBtn(AdminAction);
 
-pub fn summarize_server(map_name: &str, game: Option<Match>, scores: &[Score]) -> String {
+/// The F5 header: what runs and how far the match is, then who is on and
+/// how the match is set up.
+pub fn header(map_name: &str, game: Option<Match>, scores: &[Score], iff: net::Iff) -> [String; 2] {
     let humans = scores.iter().filter(|s| !s.bot).count();
     let bots = scores.iter().filter(|s| s.bot).count();
     let (mode, phase) = match game {
@@ -468,16 +472,54 @@ pub fn summarize_server(map_name: &str, game: Option<Match>, scores: &[Score]) -
             g.mode.label(),
             match g.phase {
                 Phase::Warmup => "Warmup".into(),
-                Phase::Countdown => format!("Countdown (0:{:02})", g.seconds),
-                Phase::Live => format!("Live ({}:{:02})", g.seconds / 60, g.seconds % 60),
-                Phase::Over(Some(t)) => format!("Over ({} wins)", t.name()),
-                Phase::Over(None) => "Over (Draw)".into(),
+                Phase::Countdown => format!("Countdown 0:{:02}", g.seconds),
+                Phase::Live => format!("Live {}:{:02}", g.seconds / 60, g.seconds % 60),
+                Phase::Over(Some(t)) => format!("Over, {} wins", t.name()),
+                Phase::Over(None) => "Over, draw".into(),
             },
         ),
     };
-    format!(
-        "Map: {map_name}   |   Mode: {mode}   |   Phase: {phase}   |   Players: {humans}   |   Bots: {bots}"
-    )
+    let count = |n: usize, one: &str| format!("{n} {one}{}", if n == 1 { "" } else { "s" });
+    let mut setup = format!(
+        "{}   |   {}   |   IFF {}",
+        count(humans, "player"),
+        count(bots, "bot"),
+        iff.label()
+    );
+    if let Some(g) = game {
+        setup += &format!("   |   Freeze {}s", g.freeze);
+    }
+    [
+        format!("{map_name}   |   {mode}   |   {phase}").to_uppercase(),
+        setup,
+    ]
+}
+
+/// Whether `action` is the setting in force, so its button shows lit.
+fn selected(action: AdminAction, game: Option<&Match>, iff: net::Iff, skill: u8) -> bool {
+    match action {
+        AdminAction::Skill(level) => level == skill,
+        AdminAction::Iff(mode) => mode == iff,
+        AdminAction::Freeze(seconds) => game.is_some_and(|g| g.freeze == seconds),
+        AdminAction::TeamKills(kills) => {
+            game.is_some_and(|g| g.mode == net::GameMode::Team && g.limit == i32::from(kills))
+        }
+        _ => false,
+    }
+}
+
+/// Longest player name a kick row shows before it is cut short.
+const NAME_CHARS: usize = 28;
+
+/// A kick row's name, cut short so the Kick button stays in line with it.
+fn roster_name(name: &str, id: u64) -> String {
+    let name = if name.chars().count() > NAME_CHARS {
+        let cut: String = name.chars().take(NAME_CHARS - 3).collect();
+        format!("{cut}...")
+    } else {
+        name.to_owned()
+    };
+    format!("{name}  (id {id})")
 }
 
 fn label(text: &str, size: f32, color: Color) -> impl Bundle {
@@ -502,6 +544,12 @@ fn login_hint(lobby: bool) -> &'static str {
 }
 
 const BUTTON_BACKGROUND: Color = Color::srgba(0.08, 0.11, 0.10, 0.96);
+/// The setting in force, or a range tool that is on.
+const LIT: Color = Color::srgba(0.55, 0.42, 0.12, 0.96);
+/// A disruptive action waiting for its confirming second click.
+const ARMED: Color = Color::srgba(0.62, 0.16, 0.12, 0.96);
+/// A button with nothing to act on yet.
+const DISABLED: Color = Color::srgba(0.04, 0.05, 0.05, 0.55);
 
 fn btn(action: AdminAction, accent: Color) -> impl Bundle {
     (
@@ -516,6 +564,75 @@ fn btn(action: AdminAction, accent: Color) -> impl Bundle {
         BorderColor::all(accent),
         children![label(action.label(), 13., Color::WHITE)],
     )
+}
+
+/// A smaller button for one choice among several.
+fn chip(action: AdminAction, accent: Color) -> impl Bundle {
+    (
+        Button,
+        ControlBtn(action),
+        Node {
+            padding: UiRect::axes(px(9), px(4)),
+            border: UiRect::all(px(1.)),
+            ..default()
+        },
+        BackgroundColor(BUTTON_BACKGROUND),
+        BorderColor::all(accent),
+        children![label(action.label(), 12., Color::WHITE)],
+    )
+}
+
+/// A section title with a rule under it.
+fn heading(text: &str, color: Color) -> impl Bundle {
+    (
+        label(text, 12., color),
+        Node {
+            margin: UiRect::top(px(4)),
+            padding: UiRect::bottom(px(3)),
+            border: UiRect::bottom(px(1)),
+            ..default()
+        },
+        BorderColor::all(hud_style::BORDER_NORMAL),
+    )
+}
+
+/// A labelled row of choices that wraps rather than overflow its column.
+fn setting(
+    parent: &mut ChildSpawnerCommands,
+    name: &str,
+    muted: Color,
+    choices: impl FnOnce(&mut ChildSpawnerCommands),
+) {
+    parent
+        .spawn(Node {
+            column_gap: px(6),
+            row_gap: px(6),
+            align_items: AlignItems::Center,
+            flex_wrap: FlexWrap::Wrap,
+            ..default()
+        })
+        .with_children(|row| {
+            row.spawn((
+                label(name, 11., muted),
+                Node {
+                    width: px(120),
+                    ..default()
+                },
+            ));
+            choices(row);
+        });
+}
+
+/// One of the admin view's two columns.
+fn column() -> Node {
+    Node {
+        flex_direction: FlexDirection::Column,
+        row_gap: px(8),
+        flex_grow: 1.,
+        flex_basis: px(0),
+        min_width: px(0),
+        ..default()
+    }
 }
 
 fn row() -> Node {
@@ -545,6 +662,7 @@ pub(super) fn setup(mut commands: Commands) {
     let warn = Color::srgb(0.95, 0.45, 0.35);
     let calm = hud_style::BORDER_NORMAL;
     let muted = scene::color(hud_style::TEXT_SECONDARY);
+    let go = Color::srgb(0.55, 0.85, 0.55);
 
     commands
         .spawn((
@@ -552,13 +670,13 @@ pub(super) fn setup(mut commands: Commands) {
             GlobalZIndex(45),
             Node {
                 position_type: PositionType::Absolute,
-                top: px(110),
+                top: px(12),
                 left: percent(50.),
-                margin: UiRect::left(px(-300)),
-                width: px(600),
-                padding: UiRect::all(px(16)),
+                margin: UiRect::left(px(-450)),
+                width: px(900),
+                padding: UiRect::all(px(12)),
                 flex_direction: FlexDirection::Column,
-                row_gap: px(10),
+                row_gap: px(8),
                 display: Display::None,
                 ..default()
             },
@@ -566,7 +684,15 @@ pub(super) fn setup(mut commands: Commands) {
             hud_style::panel_outline(hud_style::BORDER_NORMAL),
         ))
         .with_children(|root| {
-            root.spawn((Title, label("SERVER CONTROLS (ADMIN)", 16., amber)));
+            // Close sits with the title, so every view has it in one place.
+            root.spawn(Node {
+                justify_content: JustifyContent::SpaceBetween,
+                ..row()
+            })
+            .with_children(|row| {
+                row.spawn((Title, label("SERVER CONTROLS (ADMIN)", 16., amber)));
+                row.spawn(chip(AdminAction::Close, calm));
+            });
             root.spawn((
                 LoginView,
                 Node {
@@ -584,21 +710,183 @@ pub(super) fn setup(mut commands: Commands) {
                 login.spawn(row()).with_children(|row| {
                     row.spawn(field(Field::Login));
                     row.spawn(btn(AdminAction::Login, amber));
-                    row.spawn(btn(AdminAction::Close, calm));
                 });
                 login.spawn((LoginHint, label("", 12., muted)));
             });
             root.spawn((
-                ToolsView,
+                AdminView,
                 Node {
                     flex_direction: FlexDirection::Column,
-                    row_gap: px(6),
+                    row_gap: px(8),
                     ..default()
                 },
             ))
+            .with_children(|admin| {
+                // Header: what runs, then who is on and how it is set up.
+                admin
+                    .spawn((
+                        Node {
+                            flex_direction: FlexDirection::Column,
+                            row_gap: px(3),
+                            padding: UiRect::axes(px(10), px(7)),
+                            border: UiRect::left(px(2)),
+                            ..default()
+                        },
+                        BackgroundColor(Color::srgba(0., 0., 0., 0.35)),
+                        BorderColor::all(amber),
+                    ))
+                    .with_children(|header| {
+                        header.spawn((StatusText, label("", 14., Color::WHITE)));
+                        header.spawn((StatusDetail, label("", 12., muted)));
+                    });
+                admin
+                    .spawn(Node {
+                        column_gap: px(24),
+                        align_items: AlignItems::FlexStart,
+                        ..default()
+                    })
+                    .with_children(|columns| {
+                        columns.spawn(column()).with_children(|left| {
+                            left.spawn(heading("MATCH", amber));
+                            left.spawn(row()).with_children(|row| {
+                                row.spawn(btn(AdminAction::MatchStart, go));
+                            });
+                            setting(left, "IFF", muted, |row| {
+                                for mode in net::Iff::ALL {
+                                    row.spawn(chip(AdminAction::Iff(mode), calm));
+                                }
+                            });
+                            setting(left, "FREEZE TIME", muted, |row| {
+                                for seconds in FREEZE_CHOICES {
+                                    row.spawn(chip(AdminAction::Freeze(seconds), calm));
+                                }
+                            });
+                            setting(left, "DEATHMATCH TIME", muted, |row| {
+                                for minutes in TIME_LIMIT_CHOICES {
+                                    row.spawn(chip(AdminAction::TimeLimit(minutes), calm));
+                                }
+                            });
+                            left.spawn((
+                                TeamLimitsView,
+                                Node {
+                                    display: Display::None,
+                                    flex_direction: FlexDirection::Column,
+                                    row_gap: px(8),
+                                    ..default()
+                                },
+                            ))
+                            .with_children(|panel| {
+                                setting(panel, "TEAM TIME", muted, |row| {
+                                    for minutes in TEAM_TIME_CHOICES {
+                                        row.spawn(chip(AdminAction::TeamTime(minutes), calm));
+                                    }
+                                });
+                                setting(panel, "WINNING SCORE", muted, |row| {
+                                    for kills in TEAM_KILL_CHOICES {
+                                        row.spawn(chip(AdminAction::TeamKills(kills), calm));
+                                    }
+                                });
+                            });
+                            left.spawn(heading("BOTS", amber));
+                            left.spawn(row()).with_children(|row| {
+                                row.spawn(btn(AdminAction::AddBot, amber));
+                                row.spawn(btn(AdminAction::RemoveBot, calm));
+                            });
+                            setting(left, "BOT SKILL", muted, |row| {
+                                for skill in 1..=5 {
+                                    row.spawn(chip(AdminAction::Skill(skill), calm));
+                                }
+                            });
+                            left.spawn((SkillText, label("", 11., muted)));
+                            left.spawn(heading("DISRUPTIVE  -  CLICK TWICE TO CONFIRM", warn));
+                            left.spawn(row()).with_children(|row| {
+                                row.spawn(btn(AdminAction::MatchRestart, warn));
+                                row.spawn(btn(AdminAction::MatchEnd, warn));
+                            });
+                            left.spawn(heading("ACCOUNT", amber));
+                            left.spawn(Node {
+                                flex_wrap: FlexWrap::Wrap,
+                                row_gap: px(6),
+                                ..row()
+                            })
+                            .with_children(|row| {
+                                row.spawn(btn(AdminAction::Password, calm));
+                                row.spawn(field(Field::NewPassword));
+                                row.spawn(btn(AdminAction::Logout, calm));
+                            });
+                        });
+                        columns.spawn(column()).with_children(|right| {
+                            right.spawn(heading("MAPS & MODE", amber));
+                            // Mode dropdown (live /mode switch)
+                            right.spawn(row()).with_children(|row| {
+                                row.spawn(btn(AdminAction::Modes, calm))
+                                    .with_child((DropdownLabel::Mode, label("", 13., amber)));
+                                row.spawn(btn(AdminAction::SwitchMode, warn));
+                            });
+                            right.spawn((ModeList, dropdown())).with_children(|list| {
+                                for (slug, _) in MODES {
+                                    list.spawn(chip(AdminAction::PickMode(slug), calm));
+                                }
+                            });
+                            // Map dropdown (#92, #109)
+                            right.spawn(row()).with_children(|row| {
+                                row.spawn(btn(AdminAction::Maps, calm))
+                                    .with_child((DropdownLabel::Map, label("", 13., amber)));
+                                row.spawn(btn(AdminAction::SwitchMap, warn));
+                            });
+                            right.spawn((MapList, dropdown())).with_children(|list| {
+                                for (slug, _) in MAPS {
+                                    list.spawn(chip(AdminAction::Pick(slug), calm));
+                                }
+                            });
+                            // Players (#109): each Kick sits in line with its name.
+                            right.spawn((PlayersLabel, heading("PLAYERS", amber)));
+                            // Rows sit close, so a full server still fits 720 px.
+                            let mut players = right.spawn(Node {
+                                flex_direction: FlexDirection::Column,
+                                row_gap: px(3),
+                                ..default()
+                            });
+                            players.with_children(|right| {
+                                for i in 0..ROWS {
+                                    right
+                                        .spawn((
+                                            PlayerRow(i),
+                                            Node {
+                                                display: Display::None,
+                                                justify_content: JustifyContent::SpaceBetween,
+                                                ..row()
+                                            },
+                                        ))
+                                        .with_children(|row| {
+                                            row.spawn((
+                                                PlayerName(i),
+                                                label("", 13., Color::WHITE),
+                                                Node {
+                                                    flex_grow: 1.,
+                                                    overflow: Overflow::clip_x(),
+                                                    ..default()
+                                                },
+                                            ));
+                                            row.spawn(chip(AdminAction::Kick(i), warn));
+                                        });
+                                }
+                            });
+                        });
+                    });
+            });
+            // Occasional tools sit apart, below the match controls (#330).
+            root.spawn((
+                ToolsView,
+                Node {
+                    padding: UiRect::top(px(8)),
+                    border: UiRect::top(px(1)),
+                    ..default()
+                },
+                BorderColor::all(hud_style::BORDER_NORMAL),
+            ))
             .with_children(|tools| {
-                tools.spawn(label("RANGE TOOLS", 12., muted));
-                tools.spawn(row()).with_children(|row| {
+                setting(tools, "DIAGNOSTICS", muted, |row| {
                     for action in TOOLS {
                         let accent = if action == AdminAction::ResetRange {
                             warn
@@ -610,147 +898,6 @@ pub(super) fn setup(mut commands: Commands) {
                 });
             });
             root.spawn((
-                AdminView,
-                Node {
-                    flex_direction: FlexDirection::Column,
-                    row_gap: px(10),
-                    ..default()
-                },
-            ))
-            .with_children(|admin| {
-                admin.spawn((StatusText, label("", 12., Color::WHITE)));
-                // Match actions (#35)
-                admin.spawn(row()).with_children(|row| {
-                    row.spawn(btn(AdminAction::MatchStart, Color::srgb(0.55, 0.85, 0.55)));
-                    row.spawn(btn(AdminAction::MatchRestart, warn));
-                    row.spawn(btn(AdminAction::MatchEnd, warn));
-                });
-                admin.spawn(row()).with_children(|row| {
-                    row.spawn(btn(AdminAction::AddBot, amber));
-                    row.spawn(btn(AdminAction::RemoveBot, calm));
-                    row.spawn(label("IFF", 13., Color::WHITE));
-                    for mode in net::Iff::ALL {
-                        row.spawn(btn(AdminAction::Iff(mode), calm));
-                    }
-                });
-                admin.spawn(row()).with_children(|row| {
-                    row.spawn(label("FREEZE TIME", 12., muted));
-                    for seconds in FREEZE_CHOICES {
-                        row.spawn(btn(AdminAction::Freeze(seconds), calm));
-                    }
-                });
-                admin.spawn(row()).with_children(|row| {
-                    row.spawn(label("DEATHMATCH TIME", 12., muted));
-                    for minutes in TIME_LIMIT_CHOICES {
-                        row.spawn(btn(AdminAction::TimeLimit(minutes), calm));
-                    }
-                });
-                admin
-                    .spawn((
-                        TeamLimitsView,
-                        Node {
-                            display: Display::None,
-                            flex_direction: FlexDirection::Column,
-                            row_gap: px(10),
-                            ..default()
-                        },
-                    ))
-                    .with_children(|panel| {
-                        panel.spawn(row()).with_children(|row| {
-                            row.spawn(label("TEAM DEATHMATCH TIME", 12., muted));
-                            for minutes in TEAM_TIME_CHOICES {
-                                row.spawn(btn(AdminAction::TeamTime(minutes), calm));
-                            }
-                        });
-                        panel.spawn(row()).with_children(|row| {
-                            row.spawn(label("WINNING SCORE", 12., muted));
-                            for kills in TEAM_KILL_CHOICES {
-                                row.spawn(btn(AdminAction::TeamKills(kills), calm));
-                            }
-                        });
-                    });
-                admin.spawn(row()).with_children(|row| {
-                    row.spawn(label("BOT SKILL", 12., muted));
-                    for skill in 1..=5 {
-                        row.spawn(btn(AdminAction::Skill(skill), calm));
-                    }
-                    row.spawn((SkillText, label("", 12., muted)));
-                });
-                // Mode dropdown (live /mode switch)
-                admin.spawn(row()).with_children(|row| {
-                    row.spawn(btn(AdminAction::Modes, calm))
-                        .with_child((DropdownLabel::Mode, label("", 13., amber)));
-                    row.spawn(btn(AdminAction::SwitchMode, warn));
-                });
-                admin
-                    .spawn((
-                        ModeList,
-                        Node {
-                            flex_direction: FlexDirection::Column,
-                            row_gap: px(4),
-                            margin: UiRect::left(px(12)),
-                            display: Display::None,
-                            ..default()
-                        },
-                    ))
-                    .with_children(|list| {
-                        for (slug, _) in MODES {
-                            list.spawn(btn(AdminAction::PickMode(slug), calm));
-                        }
-                    });
-                // Map dropdown (#92, #109)
-                admin.spawn(row()).with_children(|row| {
-                    row.spawn(btn(AdminAction::Maps, calm))
-                        .with_child((DropdownLabel::Map, label("", 13., amber)));
-                    row.spawn(btn(AdminAction::SwitchMap, warn));
-                });
-                admin
-                    .spawn((
-                        MapList,
-                        Node {
-                            flex_direction: FlexDirection::Column,
-                            row_gap: px(4),
-                            margin: UiRect::left(px(12)),
-                            display: Display::None,
-                            ..default()
-                        },
-                    ))
-                    .with_children(|list| {
-                        for (slug, _) in MAPS {
-                            list.spawn(btn(AdminAction::Pick(slug), calm));
-                        }
-                    });
-                // Players (#109)
-                admin.spawn((PlayersLabel, label("PLAYERS", 12., muted)));
-                for i in 0..ROWS {
-                    admin
-                        .spawn((
-                            PlayerRow(i),
-                            Node {
-                                display: Display::None,
-                                ..row()
-                            },
-                        ))
-                        .with_children(|row| {
-                            row.spawn((
-                                PlayerName(i),
-                                label("", 13., Color::WHITE),
-                                Node {
-                                    width: px(260),
-                                    ..default()
-                                },
-                            ));
-                            row.spawn(btn(AdminAction::Kick(i), warn));
-                        });
-                }
-                admin.spawn(row()).with_children(|row| {
-                    row.spawn(btn(AdminAction::Password, calm));
-                    row.spawn(field(Field::NewPassword));
-                    row.spawn(btn(AdminAction::Logout, calm));
-                    row.spawn(btn(AdminAction::Close, calm));
-                });
-            });
-            root.spawn((
                 FeedbackText,
                 label(
                     "Permissions are enforced on the server. F5 or Esc to close.",
@@ -759,6 +906,18 @@ pub(super) fn setup(mut commands: Commands) {
                 ),
             ));
         });
+}
+
+/// A dropdown's list of choices, closed until its button opens it.
+fn dropdown() -> Node {
+    Node {
+        flex_wrap: FlexWrap::Wrap,
+        column_gap: px(6),
+        row_gap: px(6),
+        margin: UiRect::left(px(12)),
+        display: Display::None,
+        ..default()
+    }
 }
 
 /// Type into the active field. Returns true when Enter submits it.
@@ -805,7 +964,7 @@ pub(super) fn update(
         Query<&mut Node>,
     )>,
     mut texts: ParamSet<(
-        Single<&mut Text, With<StatusText>>,
+        Query<(&mut Text, Has<StatusDetail>), Or<(With<StatusText>, With<StatusDetail>)>>,
         Single<&mut Text, With<FeedbackText>>,
         Query<(&DropdownLabel, &mut Text)>,
         Query<(&FieldText, &mut Text, &ChildOf)>,
@@ -815,7 +974,7 @@ pub(super) fn update(
         Single<&mut Text, With<LoginHint>>,
     )>,
     interactions: Query<(&Interaction, &ControlBtn), Changed<Interaction>>,
-    mut skill_buttons: Query<(&ControlBtn, &mut BackgroundColor)>,
+    mut buttons: Query<(&ControlBtn, &mut BackgroundColor)>,
 ) {
     let online = link
         .as_deref()
@@ -954,13 +1113,14 @@ pub(super) fn update(
         };
     }
 
-    texts.p0().0 = format!(
-        "{}   |   IFF: {}{}",
-        summarize_server(&map.title(), link.game(), link.scores()),
-        link.iff().label(),
-        link.game()
-            .map_or(String::new(), |g| format!("   |   Freeze: {}s", g.freeze))
-    );
+    let [running, setup] = header(&map.title(), link.game(), link.scores(), link.iff());
+    for (mut text, detail) in &mut texts.p0() {
+        text.0 = if detail {
+            setup.clone()
+        } else {
+            running.clone()
+        };
+    }
     let picked_mode = state.mode_choice.unwrap_or(current_mode_slug);
     let picked_map = state.choice.unwrap_or(current_slug);
     for (kind, mut text) in &mut texts.p2() {
@@ -994,13 +1154,24 @@ pub(super) fn update(
     let skill = state.bot_skill();
     texts.p6().0 = format!("next bot: {skill}  (1 easiest, 5 hardest)");
     texts.p7().0 = login_hint(link.lobby_account()).into();
-    for (ControlBtn(action), mut colour) in &mut skill_buttons {
-        if let AdminAction::Skill(level) = action {
-            colour.0 = if *level == skill {
-                Color::srgba(0.55, 0.42, 0.12, 0.96)
-            } else {
-                BUTTON_BACKGROUND
-            };
+    let game = link.game();
+    for (ControlBtn(action), mut colour) in &mut buttons {
+        let shade = if state.pending_confirm == Some(*action) {
+            ARMED
+        } else if selected(*action, game.as_ref(), link.iff(), skill) {
+            LIT
+        } else if matches!(
+            (action, state.mode_choice, state.choice),
+            (AdminAction::SwitchMode, None, _) | (AdminAction::SwitchMap, _, None)
+        ) {
+            DISABLED
+        } else if TOOLS.contains(action) {
+            continue; // lit by `tools_view`
+        } else {
+            BUTTON_BACKGROUND
+        };
+        if colour.0 != shade {
+            colour.0 = shade;
         }
     }
     texts.p5().0 = if state.roster.is_empty() {
@@ -1010,7 +1181,7 @@ pub(super) fn update(
     };
     for (PlayerName(i), mut text) in &mut texts.p4() {
         if let Some((id, name)) = state.roster.get(*i) {
-            text.0 = format!("{name}  (id {id})");
+            text.0 = roster_name(name, *id);
         }
     }
 }
@@ -1056,11 +1227,7 @@ pub(super) fn tools_view(
         } else {
             Display::None
         };
-        colour.0 = if lit {
-            Color::srgba(0.55, 0.42, 0.12, 0.96)
-        } else {
-            BUTTON_BACKGROUND
-        };
+        colour.0 = if lit { LIT } else { BUTTON_BACKGROUND };
     }
 }
 
@@ -1127,10 +1294,56 @@ mod tests {
                 ..default()
             },
         ];
-        let summary = summarize_server("Embassy", None, &scores);
-        assert!(summary.contains("Map: Embassy"));
-        assert!(summary.contains("Players: 1"));
-        assert!(summary.contains("Bots: 1"));
+        let [running, setup] = header("Embassy", None, &scores, net::Iff::Off);
+        assert_eq!(running, "EMBASSY   |   DEATHMATCH   |   LIVE");
+        assert_eq!(setup, "1 player   |   1 bot   |   IFF Off");
+    }
+
+    #[test]
+    fn the_header_names_the_match_and_lights_the_settings_in_force() {
+        let game = Match {
+            phase: Phase::Live,
+            seconds: 252,
+            limit: 30,
+            mode: net::GameMode::Team,
+            freeze: 5,
+            ..default()
+        };
+        let [running, setup] = header("Castle", Some(game), &[], net::Iff::Names);
+        assert_eq!(running, "CASTLE   |   TEAM DEATHMATCH   |   LIVE 4:12");
+        assert_eq!(
+            setup,
+            "0 players   |   0 bots   |   IFF Names   |   Freeze 5s"
+        );
+
+        use AdminAction::*;
+        let lit = |action| selected(action, Some(&game), net::Iff::Names, 2);
+        assert!(lit(Freeze(5)) && !lit(Freeze(10)));
+        assert!(lit(Iff(net::Iff::Names)) && !lit(Iff(net::Iff::Off)));
+        assert!(lit(TeamKills(30)) && !lit(TeamKills(50)));
+        assert!(lit(Skill(2)) && !lit(Skill(3)));
+        assert!(!lit(MatchEnd));
+        let deathmatch = Match {
+            mode: net::GameMode::Deathmatch,
+            ..game
+        };
+        assert!(
+            !selected(TeamKills(30), Some(&deathmatch), net::Iff::Off, 3),
+            "a deathmatch limit is no team score"
+        );
+        assert!(!selected(Freeze(0), None, net::Iff::Off, 3));
+    }
+
+    #[test]
+    fn a_long_player_name_is_cut_so_its_kick_button_stays_in_line() {
+        assert_eq!(roster_name("Sam", 7), "Sam  (id 7)");
+        let long = "A".repeat(60);
+        let shown = roster_name(&long, 7);
+        assert_eq!(shown, format!("{}...  (id 7)", "A".repeat(NAME_CHARS - 3)));
+        assert_eq!(
+            roster_name(&"é".repeat(40), 1).chars().count(),
+            NAME_CHARS + 8
+        );
     }
 
     #[test]

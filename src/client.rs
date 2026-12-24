@@ -964,7 +964,10 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level, m
             FixedUpdate,
             (simulate, dev_shot::pin, freeze::sounds, killcam::update).chain(),
         )
-        .add_systems(Update, (dev_shot::update, fullscreen::toggle))
+        .add_systems(
+            Update,
+            (dev_shot::update, dev_shot::open_f5, fullscreen::toggle),
+        )
         .add_systems(
             Update,
             (
