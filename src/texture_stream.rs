@@ -107,7 +107,7 @@ impl Stream {
             .chunks_exact(size as usize * 4)
             .step_by(size as usize / 128)
         {
-            for pixel in row.chunks_exact(4).step_by(size as usize / 128) {
+            for pixel in row.as_chunks::<4>().0.iter().step_by(size as usize / 128) {
                 preview.extend_from_slice(pixel);
             }
         }
