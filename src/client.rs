@@ -655,7 +655,7 @@ fn surface_cue(h: &Hit) -> (&'static str, f32) {
         | "ridge" | "threshold" | "step" | "crawlspace" | "counter" | "door" => ("wood.ogg", 0.64),
         "asphalt" => ("grit.ogg", 0.60),
         "ground" if on_gravel(h.point) => ("grit.ogg", 0.60),
-        "grass" => ("dirt.ogg", 0.44),
+        "grass" | "lawn" => ("dirt.ogg", 0.44),
         "dirt" => ("dirt.ogg", 0.56),
         _ => ("dirt.ogg", 0.56),
     }
@@ -666,7 +666,7 @@ fn surface_cue(h: &Hit) -> (&'static str, f32) {
 fn footstep_bank(map: &Range, feet: Vec3) -> [&'static str; 4] {
     if let Some(surface) = map.ground_surface(feet) {
         return match surface {
-            "grass" | "dirt" | "bank" => GRASS,
+            "grass" | "lawn" | "dirt" | "bank" => GRASS,
             "ground" => {
                 if map.3 == Level::Embassy || (map.3 == Level::Range && on_gravel(feet)) {
                     GRAVEL
