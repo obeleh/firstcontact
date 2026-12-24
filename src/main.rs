@@ -24,6 +24,8 @@ fn main() -> std::io::Result<()> {
     let latency = latency_arg(&mut args)?;
     let skills = bot_skills(&mut args)?;
     let game_mode = team_mode(&mut args)?;
+    #[cfg(feature = "client")]
+    let chose_map = args.iter().any(|v| v == "--map");
     let (map_slug, level) = if let Some(i) = args.iter().position(|v| v == "--map") {
         let slug = match args.get(i + 1).map(|s| s.trim().to_ascii_lowercase()) {
             Some(s) if sim::maps::valid_slug(&s) => s,
@@ -93,8 +95,8 @@ fn main() -> std::io::Result<()> {
         #[cfg(feature = "client")]
         Some("--join-url") if args.next().is_none() => {
             match client::browser::from_url(&address) {
-                Ok(session) => client::run(Some(session), false, 0, level),
-                Err(_) => client::run(None, true, 0, level),
+                Ok(session) => client::run(Some(session), false, 0, level, false),
+                Err(_) => client::run(None, true, 0, level, false),
             }
             Ok(())
         }
@@ -130,6 +132,7 @@ fn main() -> std::io::Result<()> {
                 false,
                 latency,
                 level,
+                false,
             );
             Ok(())
         }
@@ -142,12 +145,20 @@ fn main() -> std::io::Result<()> {
                     eprintln!("Practice server stopped: {e}");
                 }
             });
-            client::run(Some(net::Client::with_latency(&local, 0)?), false, 0, level);
+            client::run(
+                Some(net::Client::with_latency(&local, 0)?),
+                false,
+                0,
+                level,
+                false,
+            );
             Ok(())
         }
         #[cfg(feature = "client")]
         None | Some("--lobby") => {
-            client::run(None, mode.is_some(), latency, level);
+            // A plain launch opens the main menu; --map goes straight in (#339).
+            let menu = mode.is_none() && !chose_map;
+            client::run(None, mode.is_some(), latency, level, menu);
             Ok(())
         }
         _ => Err(std::io::Error::other(
