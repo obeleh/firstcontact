@@ -445,6 +445,7 @@ pub struct Playback {
     speed: usize,
     pub paused: bool,
     loaded: Option<(usize, Vec<Frame>)>,
+    next: Option<(usize, Vec<Frame>)>,
     markers: Option<Vec<Marker>>,
 }
 
@@ -457,6 +458,7 @@ impl Playback {
             speed: 2,
             paused: false,
             loaded: None,
+            next: None,
             markers: None,
         }
     }
@@ -525,15 +527,53 @@ impl Playback {
 
     /// The server tick under the playhead.
     pub fn tick(&self) -> u64 {
-        self.replay.ticks().0 + (self.time / DT).round() as u64
+        self.replay.ticks().0 + (self.time / DT).floor() as u64
     }
 
     fn load(&mut self, tick: u64) -> Result<&[Frame], ReplayError> {
         let i = self.replay.chunk_at(tick);
         if self.loaded.as_ref().is_none_or(|(at, _)| *at != i) {
-            self.loaded = Some((i, self.replay.chunk(i)?));
+            self.loaded = if self.next.as_ref().is_some_and(|(at, _)| *at == i) {
+                self.next.take()
+            } else {
+                Some((i, self.replay.chunk(i)?))
+            };
         }
         Ok(&self.loaded.as_ref().unwrap().1)
+    }
+
+    /// Sample at render time. Keep discrete events on their recorded ticks and
+    /// hold across stalls longer than 125 ms instead of inventing movement.
+    pub fn sample_poses(&mut self) -> Result<Vec<Pose>, ReplayError> {
+        let tick = self.tick();
+        let fraction = (self.time / DT).fract();
+        self.load(tick)?;
+        let (chunk, frames) = self.loaded.as_ref().unwrap();
+        let i = frames.partition_point(|f| f.tick <= tick).saturating_sub(1);
+        let a = &frames[i];
+        let b = if let Some(b) = frames.get(i + 1) {
+            b
+        } else {
+            let next = chunk + 1;
+            if self
+                .replay
+                .chunks
+                .get(next)
+                .is_none_or(|c| c.first - a.tick > 8)
+            {
+                return Ok(a.poses.clone());
+            }
+            if self.next.as_ref().is_none_or(|(at, _)| *at != next) {
+                self.next = Some((next, self.replay.chunk(next)?));
+            }
+            &self.next.as_ref().unwrap().1[0]
+        };
+        let gap = b.tick - a.tick;
+        if gap > 8 {
+            return Ok(a.poses.clone());
+        }
+        let weight = ((tick - a.tick) as f32 + fraction) / gap as f32;
+        Ok(crate::rewind::blend(&a.poses, &b.poses, weight))
     }
 
     /// The frame under the playhead: the last recorded at or before it.
@@ -919,6 +959,20 @@ mod tests {
     }
 
     #[test]
+    fn smooth_motion_crosses_chunk_boundaries_without_advancing_the_score() {
+        let dir = scratch();
+        let path = record(&dir, 0, 400);
+        let mut playback = Playback::new(Replay::open(&path).unwrap());
+        for tick in [319.5, 320.25, 319.25] {
+            playback.seek(tick * DT);
+            let x = playback.sample_poses().unwrap()[0].feet.x;
+            assert!((x - (START as f32 + tick) * 0.01).abs() < 0.0001);
+            assert_eq!(playback.frame().unwrap().tick, START + tick as u64);
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn a_gap_in_the_ticks_shows_the_last_frame_before_it() {
         let dir = scratch();
         let mut recorder = Recorder::create(&dir, header(0)).unwrap();
@@ -927,7 +981,15 @@ mod tests {
         }
         let path = recorder.finish().unwrap();
         let mut playback = Playback::new(Replay::open(&path).unwrap());
+        playback.seek(0.75 * DT);
+        let x = playback.sample_poses().unwrap()[0].feet.x;
+        assert!((x - (START as f32 + 0.75) * 0.01).abs() < 0.0001);
+        assert_eq!(playback.frame().unwrap().tick, START);
         playback.seek(20. * DT);
+        assert_eq!(
+            playback.sample_poses().unwrap()[0].feet,
+            frame(START + 1).poses[0].feet
+        );
         assert_eq!(playback.frame().unwrap().tick, START + 1);
         playback.seek(40. * DT);
         assert_eq!(playback.frame().unwrap().tick, START + 40);
