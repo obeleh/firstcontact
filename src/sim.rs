@@ -85,7 +85,7 @@ const FRAG_KNOCKBACK: f32 = 7.0;
 /// Smoke grenades carried each life.
 pub const SMOKE_COUNT: u8 = 1;
 /// A smoke grenade pours out this long after the throw.
-const SMOKE_FUSE_SECONDS: f32 = 1.5;
+const SMOKE_FUSE_SECONDS: f32 = 2.5;
 /// Seconds a smoke cloud lasts once it starts pouring out.
 pub const SMOKE_SECONDS: f32 = 24.0;
 /// Horizontal radius of a fully spread smoke cloud.
@@ -2706,12 +2706,13 @@ mod tests {
         let full = longest(false, 1.);
         assert!((40. ..45.).contains(&full), "full frag throw {full} m");
         assert!(first_contact(false, 1., 0.).unwrap() > 17.);
-        // A tap and a smoke grenade are unchanged.
+        // A tap is unchanged.
         let tap = longest(false, 0.);
         assert!((6. ..6.5).contains(&tap), "tap {tap} m");
-        // Its shorter fuse pops a smoke grenade before a high throw lands.
+        // #272: a smoke grenade's 2.5 s fuse (was 1.5 s, 19 m) still pops it
+        // before a high throw lands, but now about 28 m out, short of a frag.
         let smoke = longest(true, 1.);
-        assert!((18.5..19.5).contains(&smoke), "smoke {smoke} m");
+        assert!((27. ..28.5).contains(&smoke), "smoke {smoke} m");
         // Strength still controls the distance, from a toss to a full throw.
         let mut last = 0.;
         for strength in [0., 0.25, 0.5, 0.75, 1.] {
@@ -2883,7 +2884,8 @@ mod tests {
         while !canister.step(&map, 1. / 64.) {
             fuse += 1;
         }
-        assert!((80..110).contains(&fuse), "pours out after {fuse} ticks");
+        // #272: 2.5 s at 64 ticks a second.
+        assert!((155..165).contains(&fuse), "pours out after {fuse} ticks");
         assert!(
             canister.pos.z < -2.,
             "a throw carries downrange: {canister:?}"
