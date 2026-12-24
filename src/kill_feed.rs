@@ -84,10 +84,13 @@ pub enum Icon {
     Fall,
     TeamSwitch,
     Suicide,
+    /// A hot killstreak on the scoreboard (#284).
+    Flame,
 }
 
 impl Icon {
-    pub const ALL: [Icon; 8] = [
+    #[cfg(test)]
+    pub const ALL: [Icon; 9] = [
         Icon::Rifle,
         Icon::Sniper,
         Icon::Headshot,
@@ -96,12 +99,14 @@ impl Icon {
         Icon::Fall,
         Icon::TeamSwitch,
         Icon::Suicide,
+        Icon::Flame,
     ];
 
     /// Logical pixel size `(width, height)` in the HUD row.
     pub fn hud_size(self) -> (f32, f32) {
         match self {
             Icon::Rifle | Icon::Sniper => (30., 14.),
+            Icon::Flame => (10., 14.),
             _ => (15., 15.),
         }
     }
@@ -110,8 +115,18 @@ impl Icon {
     pub fn tex_size(self) -> (u32, u32) {
         match self {
             Icon::Rifle | Icon::Sniper => (60, 28),
+            Icon::Flame => (20, 28),
             _ => (30, 30),
         }
+    }
+}
+
+/// The silhouette for a rifle's label, if it has one.
+pub fn weapon_icon(label: &str) -> Option<Icon> {
+    match label {
+        "M16A4" | "M4A1" | "MK12" => Some(Icon::Rifle),
+        "M24 SWS" | "M82A1" => Some(Icon::Sniper),
+        _ => None,
     }
 }
 
@@ -123,11 +138,7 @@ pub fn row_icons(cause: &Cause) -> (Option<Icon>, Option<&str>, Vec<Icon>) {
             headshot,
             wallbang,
         } => {
-            let primary = match weapon.as_str() {
-                "M16A4" | "M4A1" | "MK12" => Some(Icon::Rifle),
-                "M24 SWS" | "M82A1" => Some(Icon::Sniper),
-                _ => None,
-            };
+            let primary = weapon_icon(weapon);
             let mut mods = Vec::new();
             if *wallbang {
                 mods.push(Icon::Wallbang);
@@ -238,6 +249,25 @@ pub fn rasterize_icon(icon: Icon) -> Vec<u8> {
             rect(&mut data, 8, 15, 10, 23);
             rect(&mut data, 5, 17, 7, 21);
         }
+        Icon::Flame => {
+            // A teardrop: round base, tapering to a tip bent to one side,
+            // with a hollow core so it reads as a flame at 10x14.
+            for y in 0..h as i32 {
+                for x in 0..w as i32 {
+                    let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                    let base = (px - 10.).powi(2) + (py - 19.).powi(2) <= 7.5f32.powi(2);
+                    let rise = (19. - py) / 17.;
+                    let tip = (0. ..1.).contains(&rise) && {
+                        let centre = 10. + 3. * rise * rise;
+                        (px - centre).abs() <= 7.5 * (1. - rise)
+                    };
+                    let core = (px - 10.).powi(2) + (py - 21.).powi(2) <= 3.2f32.powi(2);
+                    if (base || tip) && !core {
+                        set(&mut data, x, y);
+                    }
+                }
+            }
+        }
         Icon::Suicide => {
             circle(&mut data, 15.0, 12.5, 8.5, true);
             rect(&mut data, 10, 19, 19, 25);
@@ -260,7 +290,7 @@ pub(super) struct IconCache {
 }
 
 impl IconCache {
-    fn get(&mut self, icon: Icon, images: &mut Assets<Image>) -> Handle<Image> {
+    pub(super) fn get(&mut self, icon: Icon, images: &mut Assets<Image>) -> Handle<Image> {
         self.handles
             .entry(icon)
             .or_insert_with(|| {

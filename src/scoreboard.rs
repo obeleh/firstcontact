@@ -13,7 +13,11 @@
 //! your team first, then the enemy, whose weapons stay hidden. Free-for-all
 //! uses one table. Rows sort by kills, then assists, then fewest deaths.
 //! Rows are rebuilt only when what they show changes.
+//!
+//! Each row shows the weapon as its silhouette, then K, D and A, then K/D,
+//! damage dealt, hit and headshot percentages and the killstreak (#284).
 
+use super::kill_feed::{self, Icon, IconCache};
 use super::{browser, hud_style, match_hud, settings};
 use crate::net::{self, GameMode, Match, Phase, Score, Team};
 use bevy::prelude::*;
@@ -35,16 +39,24 @@ const TEXT_FAINT: Color = Color::srgb(0.38, 0.43, 0.40);
 const GOOD: Color = Color::srgb(0.49, 0.77, 0.63);
 const BAD: Color = Color::srgb(1.0, 0.36, 0.30);
 
-const WIDTH: f32 = 660.;
+const WIDTH: f32 = 960.;
 /// Fixed columns after the name: label and width.
-const COLUMNS: [(&str, f32); 6] = [
-    ("WEAPON", 86.),
+const COLUMNS: [(&str, f32); 11] = [
+    ("WEAPON", 64.),
     ("STATUS", 96.),
-    ("K", 34.),
-    ("D", 34.),
-    ("A", 34.),
-    ("PING", 50.),
+    ("K", 30.),
+    ("D", 30.),
+    ("A", 30.),
+    ("K/D", 42.),
+    ("DMG", 50.),
+    ("HIT%", 42.),
+    ("HS%", 42.),
+    ("STREAK", 118.),
+    ("PING", 44.),
 ];
+/// A streak this long earns its flame, and this long three of them.
+const HOT: u32 = 5;
+const BLAZING: u32 = 10;
 
 #[derive(Component)]
 pub(super) struct Root;
@@ -67,9 +79,62 @@ pub struct Line {
     pub kills: i32,
     pub deaths: u32,
     pub assists: u32,
+    pub kd: String,
+    pub damage: String,
+    pub hit: String,
+    pub headshots: String,
+    /// The streak cell's text and how many flames lead it.
+    pub streak: (String, usize),
     pub ping: (String, Color),
     pub local: bool,
     pub alive: bool,
+}
+
+/// Kills per death to two places. No deaths yet divides by one.
+pub fn kd(kills: i32, deaths: u32) -> String {
+    format!("{:.2}", kills as f32 / deaths.max(1) as f32)
+}
+
+/// `part` of `whole` as a rounded percentage. Nothing out of nothing is 0%.
+pub fn percentage(part: u32, whole: u32) -> String {
+    format!("{:.0}%", part as f32 / whole.max(1) as f32 * 100.)
+}
+
+/// Damage in health points: exact with thousands separators below 10,000,
+/// then thousands to one place, then millions to two.
+pub fn damage(hp: u32) -> String {
+    if hp < 10_000 {
+        let digits = hp.to_string();
+        let mut out = String::new();
+        for (i, c) in digits.chars().enumerate() {
+            if i > 0 && (digits.len() - i).is_multiple_of(3) {
+                out.push(',');
+            }
+            out.push(c);
+        }
+        return out;
+    }
+    let thousands = format!("{:.1}", hp as f64 / 1e3);
+    // 999,960 would round up to "1000.0k": that is a million.
+    if hp < 1_000_000 && thousands != "1000.0" {
+        format!("{thousands}k")
+    } else {
+        format!("{:.2}M", hp as f64 / 1e6)
+    }
+}
+
+/// The streak cell and its flames: blank below three kills so the hot
+/// players stand out, one flame from five, three from ten.
+pub fn streak(current: u32, best: u32) -> (String, usize) {
+    if current < 3 {
+        return ("-".into(), 0);
+    }
+    let flames = match current {
+        BLAZING.. => 3,
+        HOT.. => 1,
+        _ => 0,
+    };
+    (format!("{current} [max: {best}]"), flames)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -160,6 +225,11 @@ pub fn layout(
             kills: row.kills,
             deaths: row.deaths,
             assists: row.assists,
+            kd: kd(row.kills, row.deaths),
+            damage: damage(row.stats.damage),
+            hit: percentage(row.stats.hit, row.stats.fired),
+            headshots: percentage(row.stats.headshots, row.stats.frags),
+            streak: streak(row.stats.streak, row.stats.best_streak),
             ping: ping(row),
             local: row.id == me,
             alive: row.alive,
@@ -306,7 +376,29 @@ fn cell(width: f32) -> Node {
     }
 }
 
-fn draw(rows: &mut ChildSpawnerCommands, blocks: &[Block]) {
+/// A white icon from the shared cache, tinted.
+fn glyph(
+    parent: &mut ChildSpawnerCommands,
+    icon: Icon,
+    color: Color,
+    image: &mut impl FnMut(Icon) -> Handle<Image>,
+) {
+    let (w, h) = icon.hud_size();
+    parent.spawn((
+        Node {
+            width: px(w),
+            height: px(h),
+            ..default()
+        },
+        ImageNode::new(image(icon)).with_color(color),
+    ));
+}
+
+fn draw(
+    rows: &mut ChildSpawnerCommands,
+    blocks: &[Block],
+    image: &mut impl FnMut(Icon) -> Handle<Image>,
+) {
     let mut stripe = 0;
     for block in blocks {
         match block {
@@ -382,16 +474,47 @@ fn draw(rows: &mut ChildSpawnerCommands, blocks: &[Block]) {
                         name_color,
                         13.,
                     ));
+                    let [weapon, columns @ ..] = COLUMNS;
+                    let mut slot = row.spawn(cell(weapon.1));
+                    match kill_feed::weapon_icon(&line.weapon) {
+                        Some(icon) => {
+                            slot.with_children(|c| glyph(c, icon, TEXT_MUTED, image));
+                        }
+                        None => {
+                            slot.with_child(chip(&line.weapon, TEXT_MUTED, 11.));
+                        }
+                    }
+                    let (streak, flames) = &line.streak;
                     let cells = [
-                        (line.weapon.clone(), TEXT_MUTED, 11.),
                         (line.status.0.clone(), line.status.1, 11.),
                         (line.kills.to_string(), stat_color, 13.),
                         (line.deaths.to_string(), stat_color, 13.),
                         (line.assists.to_string(), stat_color, 13.),
+                        (line.kd.clone(), stat_color, 12.),
+                        (line.damage.clone(), stat_color, 12.),
+                        (line.hit.clone(), stat_color, 12.),
+                        (line.headshots.clone(), stat_color, 12.),
+                        (
+                            streak.clone(),
+                            if *flames > 0 { AMBER } else { stat_color },
+                            12.,
+                        ),
                         (line.ping.0.clone(), line.ping.1, 12.),
                     ];
-                    for ((text, color, size), (_, width)) in cells.into_iter().zip(COLUMNS) {
-                        row.spawn(cell(width)).with_child(chip(&text, color, size));
+                    for ((text, color, size), (label, width)) in cells.into_iter().zip(columns) {
+                        let mut slot = row.spawn(Node {
+                            column_gap: px(2),
+                            align_items: AlignItems::Center,
+                            ..cell(width)
+                        });
+                        slot.with_children(|c| {
+                            if label == "STREAK" {
+                                for _ in 0..*flames {
+                                    glyph(c, Icon::Flame, AMBER, image);
+                                }
+                            }
+                            c.spawn(chip(&text, color, size));
+                        });
                     }
                 });
             }
@@ -399,6 +522,7 @@ fn draw(rows: &mut ChildSpawnerCommands, blocks: &[Block]) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn update(
     link: Option<Res<net::Client>>,
     prefs: Res<settings::Settings>,
@@ -413,6 +537,8 @@ pub(super) fn update(
     mut summary_text: Query<&mut Text, (With<Summary>, Without<Hint>, Without<Title>)>,
     mut hint: Query<&mut Text, (With<Hint>, Without<Summary>, Without<Title>)>,
     table_q: Query<(Entity, Option<&Children>), With<Table>>,
+    mut icons: Local<IconCache>,
+    mut images: ResMut<Assets<Image>>,
 ) {
     let Ok(mut root_node) = root.single_mut() else {
         return;
@@ -474,7 +600,7 @@ pub(super) fn update(
     }
     commands
         .entity(table_e)
-        .with_children(|rows| draw(rows, &blocks));
+        .with_children(|rows| draw(rows, &blocks, &mut |icon| icons.get(icon, &mut images)));
     *drawn = (blocks, heading, side);
 }
 
@@ -504,6 +630,83 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn each_stat_reads_the_way_the_issue_asks() {
+        // K/D to two places; no deaths divides by one.
+        assert_eq!(
+            (kd(9, 4), kd(3, 0), kd(-1, 2)),
+            ("2.25".into(), "3.00".into(), "-0.50".into())
+        );
+        // Rounded percentages; nothing fired is 0%.
+        assert_eq!(
+            (percentage(5, 13), percentage(0, 0), percentage(1, 1)),
+            ("38%".into(), "0%".into(), "100%".into())
+        );
+        // Exact with separators below 10,000, then k to one place, then M to two.
+        let shown: Vec<_> = [
+            0, 850, 4_250, 9_999, 10_000, 14_280, 125_000, 999_949, 999_960, 1_450_000,
+        ]
+        .map(damage)
+        .into();
+        assert_eq!(
+            shown,
+            [
+                "0", "850", "4,250", "9,999", "10.0k", "14.3k", "125.0k", "999.9k", "1.00M",
+                "1.45M"
+            ]
+        );
+        // Streaks stay blank below three, earn a flame from five and three from ten.
+        assert_eq!(streak(0, 11), ("-".into(), 0));
+        assert_eq!(streak(2, 2), ("-".into(), 0));
+        assert_eq!(streak(3, 3), ("3 [max: 3]".into(), 0));
+        assert_eq!(streak(7, 11), ("7 [max: 11]".into(), 1));
+        assert_eq!(streak(9, 9).1, 1);
+        assert_eq!(streak(10, 12), ("10 [max: 12]".into(), 3));
+    }
+
+    #[test]
+    fn a_row_shows_its_weapon_silhouette_and_the_stats_the_server_counted() {
+        let mut me = row(1, None, 9, 0);
+        me.deaths = 4;
+        me.stats = net::Stats {
+            damage: 14_280,
+            fired: 13,
+            hit: 5,
+            frags: 9,
+            headshots: 3,
+            streak: 7,
+            best_streak: 11,
+        };
+        let blocks = layout(&[me], 1, None, |_| None, Instant::now());
+        let line = lines(&blocks)[0];
+        assert_eq!(
+            (
+                line.kd.as_str(),
+                line.damage.as_str(),
+                line.hit.as_str(),
+                line.headshots.as_str(),
+            ),
+            ("2.25", "14.3k", "38%", "33%")
+        );
+        assert_eq!(line.streak, ("7 [max: 11]".into(), 1));
+        // Every rifle any role carries draws as a silhouette; a hidden
+        // enemy weapon falls back to its dash.
+        assert_eq!(kill_feed::weapon_icon(&line.weapon), Some(Icon::Rifle));
+        for role in crate::sim::UnitRole::ALL {
+            for rifle in role.rifles() {
+                let label = rifle.specs().label;
+                use crate::sim::RifleVariant::{SniperBolt, SniperHeavy};
+                let icon = if matches!(rifle, SniperBolt | SniperHeavy) {
+                    Icon::Sniper
+                } else {
+                    Icon::Rifle
+                };
+                assert_eq!(kill_feed::weapon_icon(label), Some(icon), "{label}");
+            }
+        }
+        assert_eq!(kill_feed::weapon_icon("-"), None);
     }
 
     #[test]

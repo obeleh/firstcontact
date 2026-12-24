@@ -250,6 +250,7 @@ mod tests {
             assists: 0,
             weapon: "M16A4".into(),
             ping: None,
+            stats: Default::default(),
         };
         let mut pose = Pose {
             stride: 0.,
