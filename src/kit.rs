@@ -522,6 +522,7 @@ pub fn soldier(
     assets: &AssetServer,
     remote: Option<(u64, &muzzle_flash::FlashAssets, &Bands)>,
     owner: Owner,
+    appearance: usize,
 ) {
     for sign in [-1., 1.] {
         let thigh = body
@@ -559,14 +560,19 @@ pub fn soldier(
             Visibility::default(),
         ));
     }
+    // Paired glTF scenes share the same chest and neck pivots. Choose once at
+    // spawn so equipment changes and interpolation cannot change a silhouette.
+    let chest = (appearance % 2) * 2;
+    let part =
+        |index| SceneRoot(assets.load(GltfAssetLabel::Scene(index).from_asset("kit/torso.glb")));
     body.spawn((
         Joint::Head,
-        SceneRoot(assets.load(GltfAssetLabel::Scene(1).from_asset("kit/torso.glb"))),
+        part(chest + 1),
         Transform::from_xyz(0., 0.855, 0.),
     ));
     body.spawn((
         Joint::Chest,
-        model(assets, "torso"),
+        part(chest),
         Transform::from_xyz(0., 0.855, 0.),
     ));
     body.spawn((
@@ -839,6 +845,7 @@ pub fn remotes(
                     &assets,
                     Some((pose.id, &flash_assets, &bands)),
                     Owner::Remote(pose.id),
+                    pose.id.saturating_sub(1) as usize,
                 )
             });
     }
@@ -1268,7 +1275,7 @@ mod tests {
         app.world_mut()
             .commands()
             .spawn((LocalShadowBody::default(), Transform::default()))
-            .with_children(|body| soldier(body, &assets, None, Owner::Local));
+            .with_children(|body| soldier(body, &assets, None, Owner::Local, 0));
         app.world_mut().flush();
         let check = |app: &mut App, expected: Option<frag::Held>| {
             app.update();

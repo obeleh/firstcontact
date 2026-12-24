@@ -561,7 +561,7 @@ pub fn setup(
             Transform::default(),
             Visibility::default(),
         ))
-        .with_children(|body| kit::soldier(body, &assets, None, rifle_models::Owner::Local));
+        .with_children(|body| kit::soldier(body, &assets, None, rifle_models::Owner::Local, 0));
     // The minimap stacks above the stance panel in the bottom-left corner.
     let column = commands
         .spawn((
@@ -1454,7 +1454,7 @@ fn spawn_map(
         labels.push((x, -z, Some(Vec2::new(x, z).length().round())));
         commands
             .spawn((root, kit::Dummy::new(i), Visibility::default()))
-            .with_children(|body| kit::soldier(body, assets, None, rifle_models::Owner::Fixed));
+            .with_children(|body| kit::soldier(body, assets, None, rifle_models::Owner::Fixed, i));
     }
     // Seven-segment range markers. Hide the soldier labels until reveal.
     for (x, d, station) in map
