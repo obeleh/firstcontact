@@ -50,6 +50,9 @@ check 2.0.0
 python3 "$root/scripts/fc_version.py" verify HEAD~1
 git diff --exit-code HEAD~4 -- Cargo.toml Cargo.lock
 for pass in 1 2; do
-    python3 "$root/scripts/release_version.py" --stamp
+    python3 "$root/scripts/release_version.py" --stamp --changelog notes.txt
+    grep -Fxq "v0.2.0  feat  worktree" notes.txt
+    grep -Fxq "v0.2.0  fix  detail" notes.txt
+    grep -Fxq "v0.1.2  fix(net)  retry" notes.txt
     for f in Cargo.toml Cargo.lock; do grep -Fxq 'version = "2.0.0"' "$f"; done
 done

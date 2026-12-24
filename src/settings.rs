@@ -624,7 +624,7 @@ fn config_path() -> Option<PathBuf> {
 }
 
 /// The game folder: where `assets/` sits, as the asset loader resolves it.
-fn game_root() -> Option<PathBuf> {
+pub(super) fn game_root() -> Option<PathBuf> {
     let cwd = std::env::current_dir().ok();
     if cwd.as_ref().is_some_and(|dir| dir.join("assets").is_dir()) {
         return cwd;
