@@ -1,5 +1,5 @@
-//! Rifle model selection. The M16A4 and M4A1 have distinct GLBs, while the
-//! marksman rifle uses the original modular GLB. The M24 SWS and M82A1
+//! Rifle model selection. The M16A4, M4A1 and Mk12 each have distinct
+//! GLBs. The M24 SWS and M82A1
 //! (#199) use models built here from simple solids:
 //!
 //! - The M24 is a bolt action in an olive composite stock. It has a slim
@@ -24,8 +24,8 @@ pub enum Look {
     Charcoal,
     /// The coyote-tan M4A1 with its reflex sight.
     Coyote,
-    /// The original marksman model.
-    Standard,
+    /// The Mk12 with its midnight steel finish and long optic.
+    Midnight,
     /// The M24 SWS.
     Bolt,
     /// The M82A1.
@@ -41,7 +41,7 @@ impl Look {
             RifleVariant::SniperHeavy => Self::Heavy,
             RifleVariant::Service => Self::Charcoal,
             RifleVariant::Carbine => Self::Coyote,
-            RifleVariant::Marksman => Self::Standard,
+            RifleVariant::Marksman => Self::Midnight,
         }
     }
 
@@ -54,7 +54,7 @@ impl Look {
         match self {
             Self::Charcoal => RifleVariant::Service,
             Self::Coyote => RifleVariant::Carbine,
-            Self::Standard => RifleVariant::Marksman,
+            Self::Midnight => RifleVariant::Marksman,
             Self::Bolt => RifleVariant::SniperBolt,
             Self::Heavy => RifleVariant::SniperHeavy,
         }
@@ -251,7 +251,7 @@ fn olive_scope() -> Vec<Part> {
 pub fn parts(look: Look) -> Vec<Part> {
     use Tone::*;
     match look {
-        Look::Charcoal | Look::Coyote | Look::Standard => vec![],
+        Look::Charcoal | Look::Coyote | Look::Midnight => vec![],
         Look::Bolt => {
             let mut parts = vec![
                 Part {
@@ -613,11 +613,11 @@ mod tests {
         assert_eq!(Look::of(RifleVariant::SniperHeavy), Look::Heavy);
         assert_eq!(Look::of(RifleVariant::Service), Look::Charcoal);
         assert_eq!(Look::of(RifleVariant::Carbine), Look::Coyote);
-        assert_eq!(Look::of(RifleVariant::Marksman), Look::Standard);
+        assert_eq!(Look::of(RifleVariant::Marksman), Look::Midnight);
         for look in [
             Look::Charcoal,
             Look::Coyote,
-            Look::Standard,
+            Look::Midnight,
             Look::Bolt,
             Look::Heavy,
         ] {
@@ -702,10 +702,7 @@ mod tests {
         };
         assert!(muzzle_width(Look::Heavy) > 2. * muzzle_width(Look::Bolt));
         assert!(heavy_hi.y > bolt_hi.y, "the M82A1's scope is larger");
-        assert!(
-            parts(Look::Standard).is_empty(),
-            "the GLB is the standard rifle"
-        );
+        assert!(parts(Look::Midnight).is_empty(), "the Mk12 uses a GLB");
     }
 
     #[test]
@@ -721,7 +718,7 @@ mod tests {
             app.world_mut()
                 .spawn(RifleSlot { owner, stretch })
                 .with_children(|slot| {
-                    for look in [Look::Charcoal, Look::Coyote, Look::Standard] {
+                    for look in [Look::Charcoal, Look::Coyote, Look::Midnight] {
                         slot.spawn(RifleLook { look, owner });
                     }
                 })
@@ -744,7 +741,7 @@ mod tests {
             (RifleVariant::SniperBolt, Look::Bolt),
             (RifleVariant::SniperHeavy, Look::Heavy),
             (RifleVariant::Carbine, Look::Coyote),
-            (RifleVariant::Marksman, Look::Standard),
+            (RifleVariant::Marksman, Look::Midnight),
             (RifleVariant::Service, Look::Charcoal),
         ] {
             app.world_mut().resource_mut::<Player>().rifle = rifle;

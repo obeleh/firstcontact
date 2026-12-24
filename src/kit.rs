@@ -44,7 +44,7 @@ fn forearm(hand: Vec3, side: f32) -> Transform {
 const MODULAR_RIFLES: [(Look, &str, &str); 3] = [
     (Look::Charcoal, "rifle-charcoal", "magazine-charcoal"),
     (Look::Coyote, "rifle-coyote", "magazine-coyote"),
-    (Look::Standard, "rifle", "magazine"),
+    (Look::Midnight, "rifle-midnight", "magazine-midnight"),
 ];
 
 pub fn view(gun: &mut ChildSpawnerCommands, assets: &AssetServer) {
