@@ -831,10 +831,14 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
     let prefs = settings::Settings::default();
     let detail = prefs.graphics();
     let anti_aliasing = prefs.anti_aliasing();
+    let hidden_scenery = scene::HiddenScenery {
+        cull: prefs.occlusion_culling(),
+    };
     let window_mode = fullscreen::mode(prefs.fullscreen());
     app.insert_resource(prefs)
         .insert_resource(detail)
         .insert_resource(anti_aliasing)
+        .insert_resource(hidden_scenery)
         .insert_resource(ClearColor(scene::color(0xc3ced0)))
         .insert_resource(bevy::light::DirectionalLightShadowMap {
             size: scene::shadow_map_size(detail),
@@ -961,7 +965,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
                 ammo_hud::update,
                 (
                     (dynamic_res::update, scene::resize_world).chain(),
-                    scene::apply_anti_aliasing,
+                    (scene::apply_anti_aliasing, scene::apply_occlusion_culling).chain(),
                 ),
                 (crawl_audio, breath_audio),
                 scene::concealment,

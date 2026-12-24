@@ -578,6 +578,9 @@ struct SavedConfig {
     /// Dynamic resolution's target frame rate and floor (#168).
     #[serde(default)]
     dynamic: Dynamic,
+    /// GPU occlusion culling on the world camera (#169); set only in settings.cfg.
+    #[serde(skip)]
+    occlusion_culling: bool,
 }
 
 fn default_fullscreen() -> bool {
@@ -687,6 +690,10 @@ fn to_text(cfg: &SavedConfig) -> String {
         cfg.dynamic.target_token(),
         cfg.dynamic.floor
     );
+    out += &format!(
+        "# true skips scenery hidden behind walls and terrain (experimental)\nocclusion_culling = {}\n",
+        cfg.occlusion_culling
+    );
     out += "\n[keys]\n# action = key[, alternate key]\n";
     out += &format!("aim_down_sights = {}", cfg.aim.primary.name());
     if let Some(alt) = cfg.aim.alt {
@@ -730,6 +737,7 @@ fn from_text(text: &str) -> SavedConfig {
         fullscreen: true,
         anti_aliasing: AntiAliasing::Msaa,
         dynamic: Dynamic::default(),
+        occlusion_culling: false,
     };
     let mut keys = false;
     for line in text.lines().map(str::trim) {
@@ -764,6 +772,7 @@ fn from_text(text: &str) -> SavedConfig {
                     cfg.dynamic.floor = value.parse().unwrap_or(cfg.dynamic.floor);
                     cfg.dynamic = cfg.dynamic.validated();
                 }
+                "occlusion_culling" => cfg.occlusion_culling = value.parse().unwrap_or(false),
                 "aim_down_sights_mode" if value.eq_ignore_ascii_case("toggle") => {
                     cfg.aim.mode = AimMode::Toggle
                 }
@@ -828,6 +837,7 @@ fn load_saved() -> SavedConfig {
             fullscreen: true,
             anti_aliasing: AntiAliasing::Msaa,
             dynamic: Dynamic::default(),
+            occlusion_culling: false,
         };
     };
     match std::fs::read(&path) {
@@ -844,6 +854,7 @@ fn load_saved() -> SavedConfig {
                 fullscreen: true,
                 anti_aliasing: AntiAliasing::Msaa,
                 dynamic: Dynamic::default(),
+                occlusion_culling: false,
             })
         }
         Err(_) => SavedConfig {
@@ -858,6 +869,7 @@ fn load_saved() -> SavedConfig {
             fullscreen: true,
             anti_aliasing: AntiAliasing::Msaa,
             dynamic: Dynamic::default(),
+            occlusion_culling: false,
         },
     }
 }
@@ -929,6 +941,7 @@ fn saved_from(
         fullscreen: true,
         anti_aliasing: AntiAliasing::Msaa,
         dynamic: Dynamic::default(),
+        occlusion_culling: false,
     }
 }
 
@@ -963,6 +976,8 @@ pub(super) struct Settings {
     fullscreen: bool,
     /// Set only in settings.cfg; see [`Settings::anti_aliasing`].
     anti_aliasing: AntiAliasing,
+    /// Set only in settings.cfg; see [`Settings::occlusion_culling`].
+    occlusion_culling: bool,
     // UI state.
     tab: Tab,
     category: Category,
@@ -998,6 +1013,7 @@ impl Default for Settings {
             record_matches: saved.record_matches,
             fullscreen: saved.fullscreen,
             anti_aliasing: saved.anti_aliasing,
+            occlusion_culling: saved.occlusion_culling,
             tab: Tab::Controls,
             category: Category::Movement,
             selected: Target::Key(0),
@@ -1113,6 +1129,11 @@ impl Settings {
         self.anti_aliasing
     }
 
+    /// Whether the world camera skips hidden scenery, read at start (#169).
+    pub(super) fn occlusion_culling(&self) -> bool {
+        self.occlusion_culling
+    }
+
     /// Whether the game runs borderless fullscreen (#286).
     pub(super) fn fullscreen(&self) -> bool {
         self.fullscreen
@@ -1160,6 +1181,7 @@ impl Settings {
         saved.fullscreen = self.fullscreen;
         saved.anti_aliasing = self.anti_aliasing;
         saved.dynamic = self.dynamic;
+        saved.occlusion_culling = self.occlusion_culling;
         match save_config(&saved) {
             Ok(()) => self.set_status("Saved."),
             Err(err) => self.set_status(format!("Save failed: {err}")),
@@ -2915,6 +2937,7 @@ impl Settings {
             fullscreen: true,
             anti_aliasing: AntiAliasing::Msaa,
             dynamic: Dynamic::default(),
+            occlusion_culling: false,
         };
         let bindings = bindings_from_saved(&saved);
         Self {
@@ -2937,6 +2960,7 @@ impl Settings {
             record_matches: false,
             fullscreen: true,
             anti_aliasing: AntiAliasing::Msaa,
+            occlusion_culling: false,
             tab: Tab::Controls,
             category: Category::Movement,
             selected: Target::Key(0),
@@ -2954,6 +2978,17 @@ mod tests {
 
     fn press(keys: &mut ButtonInput<KeyCode>, k: KeyCode) {
         keys.press(k);
+    }
+
+    #[test]
+    fn occlusion_culling_defaults_off_and_round_trips() {
+        assert!(!from_text("").occlusion_culling);
+        assert!(!from_text("occlusion_culling = maybe\n").occlusion_culling);
+        let on = from_text("occlusion_culling = true\n");
+        assert!(on.occlusion_culling);
+        let text = to_text(&on);
+        assert!(text.contains("\nocclusion_culling = true\n"), "{text}");
+        assert!(from_text(&text).occlusion_culling);
     }
 
     #[test]

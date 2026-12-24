@@ -35,6 +35,8 @@ Tactical first-person shooter focused on grounded movement, accurate 64 Hz balli
 
 Anti-aliasing is MSAA 4× by default. If foliage, railings or distant walls shimmer as you move, set `anti_aliasing = taa` in `settings.cfg` and restart. Temporal anti-aliasing calms the shimmer but softens the image a little and can leave faint trails behind fast movement.
 
+In built-up areas, `occlusion_culling = true` in `settings.cfg` makes the graphics card skip scenery hidden behind walls, buildings and terrain. It is off by default because Bevy still calls it experimental. If an object goes missing while it should be visible, set it back to `false` and report where it happened.
+
 ## Hosting a Server
 
 Run the multi-arch (`amd64` / `arm64`) Linux container on TCP + UDP port `4762`:
