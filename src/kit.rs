@@ -25,7 +25,12 @@ pub enum ArmJoint {
     Forearm(f32),
     Magazine,
     SupportHand,
+    GripHand,
 }
+
+/// The right hand of the local shadow body, where handheld items attach.
+#[derive(Component)]
+pub(super) struct LocalGrip;
 
 fn segment(start: Vec3, end: Vec3) -> Transform {
     let axis = end - start;
@@ -251,10 +256,22 @@ pub fn shadow_casters(
     }
 }
 
+fn held_item(p: &Player) -> Option<frag::Held> {
+    if p.health.hp == 0 || !p.carries(p.slot) {
+        return None;
+    }
+    match p.slot {
+        WeaponSlot::Frag | WeaponSlot::Smoke if p.frag_cooldown <= 0. => Some(frag::Held::Grenade),
+        WeaponSlot::Sensor => Some(frag::Held::Sensor),
+        _ => None,
+    }
+}
+
 #[allow(clippy::type_complexity)]
 pub fn local_shadow(
     p: Res<Player>,
     time: Res<Time>,
+    mut items: Query<(&frag::Held, &mut Visibility)>,
     mut body: Single<
         (&mut LocalShadowBody, &mut Transform, &Children),
         (Without<Remote>, Without<Joint>, Without<ArmJoint>),
@@ -270,6 +287,14 @@ pub fn local_shadow(
 ) {
     let (actor, root, children) = &mut *body;
     let dt = time.delta_secs();
+    let held = held_item(&p);
+    for (item, mut visibility) in &mut items {
+        visibility.set_if_neq(if Some(*item) == held {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
+    }
     if p.health.hp > 0 {
         if !actor.alive || actor.collapse.is_some() {
             actor.collapse = None;
@@ -279,12 +304,20 @@ pub fn local_shadow(
         root.rotation = Quat::from_rotation_y(p.yaw);
         actor.rest_feet = p.feet;
         actor.rest_yaw = p.yaw;
-        let figure = Figure::new(
+        let mut figure = Figure::new(
             &Rig::new(p.height, p.lean, 0.),
             p.stride,
             root.rotation.inverse() * p.speed,
             p.reload.max(0.),
         );
+        if !rifle_in_hand(p.slot) {
+            // Only the local shadow changes pose. Keep the elbow motion
+            // from crawling and draw the throwing hand back as it charges.
+            let windup = p.throw_strength();
+            figure.hands[0] = vec3(-0.12, 0.31, -0.39);
+            figure.hands[1] = vec3(0.25, 0.45, -0.37).lerp(vec3(0.35, 0.61, -0.10), windup);
+            figure.elbows[1] += vec3(0.07, 0.015, 0.10) + vec3(0.14, 0.17, 0.14) * windup;
+        }
         for child in children.iter() {
             if let Ok((joint, mut transform, arm_children)) = joints.get_mut(child) {
                 *transform = joint.pose(&figure);
@@ -483,6 +516,8 @@ pub fn soldier(
             let mut grip = upper.spawn((model(assets, name), Transform::from_translation(hand)));
             if side < 0. {
                 grip.insert(ArmJoint::SupportHand);
+            } else if owner == Owner::Local {
+                grip.insert((ArmJoint::GripHand, LocalGrip));
             }
             let mut arm = upper.spawn((
                 ArmJoint::Upper(side),
@@ -730,6 +765,7 @@ impl ArmJoint {
                 .with_rotation(Quat::from_rotation_x(mag_tilt)),
             Self::SupportHand => Transform::from_translation(figure.hands[0])
                 .with_rotation(Quat::from_rotation_x(support_tilt)),
+            Self::GripHand => Transform::from_translation(figure.hands[1]),
             Self::Forearm(side) => {
                 let i = side_index(side);
                 segment(
@@ -1042,6 +1078,77 @@ mod tests {
         };
         assert!(receives_hand_shadow(barrel));
         assert!(!receives_hand_shadow(fp_child));
+    }
+
+    #[test]
+    fn shadow_holds_the_grenade_until_the_throw_and_recovers_the_rifle() {
+        fn player(app: &mut App) -> Mut<'_, Player> {
+            app.world_mut().resource_mut::<Player>()
+        }
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_resource::<Player>()
+            .init_asset::<Mesh>()
+            .init_asset::<Image>()
+            .init_asset::<StandardMaterial>()
+            .init_asset::<Scene>()
+            .init_asset::<bevy::gltf::Gltf>()
+            .insert_resource(ShadowOnlyMaterial(Handle::default()))
+            .add_systems(Startup, frag::setup)
+            .add_systems(PostStartup, frag::shadow_items)
+            .add_systems(Update, (local_shadow, shadow_casters, rifle_models::show));
+        let assets = app.world().resource::<AssetServer>().clone();
+        app.world_mut()
+            .commands()
+            .spawn((LocalShadowBody::default(), Transform::default()))
+            .with_children(|body| soldier(body, &assets, None, Owner::Local));
+        app.world_mut().flush();
+        let check = |app: &mut App, expected: Option<frag::Held>| {
+            app.update();
+            let world = app.world_mut();
+            let (hand, pose) = world
+                .query_filtered::<(Entity, &Transform), With<LocalGrip>>()
+                .single(world)
+                .unwrap();
+            let position = pose.translation;
+            let mut items = world.query_filtered::<(&frag::Held,&Visibility,&ChildOf), With<MeshMaterial3d<ShadowOnly>>>();
+            assert_eq!(items.iter(world).count(), 2);
+            for (item, shown, parent) in items.iter(world) {
+                assert_eq!(parent.parent(), hand);
+                assert_eq!(*shown == Visibility::Inherited, Some(*item) == expected);
+            }
+            let drawn = world
+                .query_filtered::<&Visibility, With<RifleLook>>()
+                .iter(world)
+                .filter(|v| **v == Visibility::Inherited)
+                .count();
+            let in_hand = world.resource::<Player>().slot == WeaponSlot::Rifle;
+            assert_eq!(drawn, if in_hand { 2 } else { 0 }, "rifle and magazine");
+            position
+        };
+        let grip = check(&mut app, None);
+        assert!(player(&mut app).switch_weapon(WeaponSlot::Frag));
+        let ready = check(&mut app, Some(frag::Held::Grenade));
+        assert_ne!(ready, grip);
+        player(&mut app).equip = 0.;
+        player(&mut app).charge_throw(crate::sim::THROW_CHARGE_SECONDS);
+        let raised = check(&mut app, Some(frag::Held::Grenade));
+        assert!(raised.y > ready.y && raised.z > ready.z);
+        let map = Range::default();
+        assert!(player(&mut app).throw_frag(&map).is_some());
+        check(&mut app, None);
+        player(&mut app).frag_cooldown = 0.;
+        check(&mut app, Some(frag::Held::Grenade));
+        assert!(player(&mut app).throw_frag(&map).is_some());
+        assert_eq!(check(&mut app, None), grip);
+
+        assert!(player(&mut app).switch_weapon(WeaponSlot::Sensor));
+        check(&mut app, Some(frag::Held::Sensor));
+        player(&mut app).frag_cooldown = 0.;
+        assert!(player(&mut app).switch_weapon(WeaponSlot::Smoke));
+        check(&mut app, Some(frag::Held::Grenade));
+        player(&mut app).health.hp = 0;
+        check(&mut app, None);
     }
 
     #[test]

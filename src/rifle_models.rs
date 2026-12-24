@@ -795,11 +795,16 @@ pub fn show(
     };
     let local = Look::equipped(&p);
     for (rifle, mut visibility) in &mut looks {
-        visibility.set_if_neq(if wanted(rifle.owner, local, weapon) == rifle.look {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        });
+        // The local shadow has no first-person rifle parent to hide when
+        // the player stows the rifle. Apply the same rule to both models.
+        let drawn = rifle.owner != Owner::Local || rifle_in_hand(p.slot);
+        visibility.set_if_neq(
+            if drawn && wanted(rifle.owner, local, weapon) == rifle.look {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            },
+        );
     }
 }
 
@@ -995,10 +1000,17 @@ mod tests {
             (RifleVariant::Marksman, Look::Midnight),
             (RifleVariant::Service, Look::Charcoal),
         ] {
-            app.world_mut().resource_mut::<Player>().rifle = rifle;
+            let mut player = app.world_mut().resource_mut::<Player>();
+            player.rifle = rifle;
+            player.slot = WeaponSlot::Rifle;
             app.update();
             assert_eq!(shown(&mut app, mine), [look], "{rifle:?}");
-            assert_eq!(shown(&mut app, dummy), [Look::Charcoal]);
+            for slot in [WeaponSlot::Frag, WeaponSlot::Smoke, WeaponSlot::Sensor] {
+                app.world_mut().resource_mut::<Player>().slot = slot;
+                app.update();
+                assert!(shown(&mut app, mine).is_empty(), "{slot:?} with {rifle:?}");
+                assert_eq!(shown(&mut app, dummy), [Look::Charcoal]);
+            }
         }
         app.world_mut().resource_mut::<Player>().role = UnitRole::Grenadier;
         for slot in [
