@@ -1,3 +1,4 @@
+use super::rifle_models::{Look, Owner, RifleLook, RifleSlot};
 use super::*;
 use crate::injury::{self, Figure, GRIP, MAG, Rig, SUPPORT, reload_pose, shoulder};
 
@@ -40,11 +41,24 @@ fn forearm_with_elbow(hand: Vec3, side: f32, elbow_shift: Vec3) -> Transform {
 fn forearm(hand: Vec3, side: f32) -> Transform {
     forearm_with_elbow(hand, side, Vec3::ZERO)
 }
+/// The service rifle's model and magazine, shown unless a sniper look is.
+fn standard(owner: Owner) -> RifleLook {
+    RifleLook {
+        look: Look::Standard,
+        owner,
+    }
+}
+
 pub fn view(gun: &mut ChildSpawnerCommands, assets: &AssetServer) {
-    gun.spawn(model(assets, "rifle"));
+    gun.spawn((model(assets, "rifle"), standard(Owner::Local)));
+    gun.spawn(RifleSlot {
+        owner: Owner::Local,
+        stretch: false,
+    });
     gun.spawn((
         model(assets, "magazine"),
         ViewPart::Magazine,
+        standard(Owner::Local),
         Transform::from_translation(MAG),
     ));
     gun.spawn((
@@ -324,6 +338,7 @@ pub fn soldier(
     body: &mut ChildSpawnerCommands,
     assets: &AssetServer,
     remote: Option<(u64, &muzzle_flash::FlashAssets, &Bands)>,
+    owner: Owner,
 ) {
     for sign in [-1., 1.] {
         body.spawn((
@@ -356,10 +371,22 @@ pub fn soldier(
     ))
     .with_children(|upper| {
         let rifle = muzzle_flash::THIRD_PERSON_RIFLE;
-        upper.spawn((model(assets, "rifle"), Transform::from_translation(rifle)));
+        upper.spawn((
+            model(assets, "rifle"),
+            standard(owner),
+            Transform::from_translation(rifle),
+        ));
+        upper.spawn((
+            RifleSlot {
+                owner,
+                stretch: true,
+            },
+            Transform::from_translation(rifle),
+        ));
         upper.spawn((
             ArmJoint::Magazine,
             model(assets, "magazine"),
+            standard(owner),
             Transform::from_translation(rifle + MAG),
         ));
         if let Some((id, flash_assets, _)) = remote {
@@ -585,7 +612,14 @@ pub fn remotes(
                     .with_rotation(Quat::from_rotation_y(pose.yaw)),
                 Visibility::default(),
             ))
-            .with_children(|body| soldier(body, &assets, Some((pose.id, &flash_assets, &bands))));
+            .with_children(|body| {
+                soldier(
+                    body,
+                    &assets,
+                    Some((pose.id, &flash_assets, &bands)),
+                    Owner::Remote(pose.id),
+                )
+            });
     }
 }
 

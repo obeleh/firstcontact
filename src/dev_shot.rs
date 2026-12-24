@@ -3,8 +3,10 @@
 //! by `;`, and the offline game stands the player at each pose in turn, saves
 //! `shot-<n>.png` into `FC_SHOT_DIR` (default `.`) and exits after the last.
 //! Angles are in degrees. `FC_SHOT_SETTLE` sets the frames each pose settles
-//! for (default 90). Without `FC_SHOT` nothing changes.
-use crate::sim::Player;
+//! for (default 90). `FC_SHOT_RIFLE` names rifles, as in `m24,m82a1`, for the
+//! poses in turn, starting over after the last. Without `FC_SHOT` nothing
+//! changes.
+use crate::sim::{Player, RifleVariant};
 use bevy::{
     prelude::*,
     render::view::screenshot::{Screenshot, save_to_disk},
@@ -47,6 +49,7 @@ pub fn parse(spec: &str) -> Option<Vec<Pose>> {
 #[derive(Resource)]
 pub(super) struct Shots {
     poses: Vec<Pose>,
+    rifles: Vec<RifleVariant>,
     dir: PathBuf,
     shot: usize,
     frame: u32,
@@ -60,8 +63,20 @@ impl Shots {
         let poses = parse(&spec).unwrap_or_else(|| {
             panic!("FC_SHOT must be x,y,z,yaw,pitch poses separated by ';', got {spec:?}")
         });
+        let rifles = std::env::var("FC_SHOT_RIFLE").map_or_else(
+            |_| vec![],
+            |list| {
+                list.split(',')
+                    .map(|name| {
+                        RifleVariant::parse(name)
+                            .unwrap_or_else(|| panic!("FC_SHOT_RIFLE: no rifle {name:?}"))
+                    })
+                    .collect()
+            },
+        );
         Some(Self {
             poses,
+            rifles,
             dir: std::env::var_os("FC_SHOT_DIR").map_or_else(|| ".".into(), PathBuf::from),
             shot: 0,
             frame: 0,
@@ -75,7 +90,13 @@ impl Shots {
 
 /// Holds the player at the current pose after each simulation step.
 pub(super) fn pin(shots: Option<Res<Shots>>, mut p: ResMut<Player>) {
-    if let Some(pose) = shots.and_then(|s| s.poses.get(s.shot).copied()) {
+    let Some(shots) = shots else {
+        return;
+    };
+    if let Some(&rifle) = shots.rifles.get(shots.shot % shots.rifles.len().max(1)) {
+        p.rifle = rifle;
+    }
+    if let Some(pose) = shots.poses.get(shots.shot).copied() {
         p.feet = pose.feet;
         p.yaw = pose.yaw;
         p.pitch = pose.pitch;
