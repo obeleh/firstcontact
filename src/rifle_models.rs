@@ -125,7 +125,7 @@ pub enum Shape {
     },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Tone {
     /// Blued or parkerized steel.
     Metal,
@@ -892,7 +892,7 @@ fn assembled(look: Look) -> Vec<(Tone, Mesh)> {
     groups
 }
 
-type Solids = Vec<(Handle<Mesh>, Handle<StandardMaterial>)>;
+type Solids = Vec<(Tone, Handle<Mesh>, Handle<StandardMaterial>)>;
 
 /// The meshes and materials of every sniper look, made once.
 #[derive(Resource)]
@@ -946,7 +946,7 @@ impl FromWorld for RifleModels {
                                 handle
                             }
                         };
-                        (meshes.add(mesh), material)
+                        (tone, meshes.add(mesh), material)
                     })
                     .collect();
                 looks.push((look, parts));
@@ -988,8 +988,12 @@ pub fn attach(
                     Visibility::Hidden,
                 ))
                 .with_children(|model| {
-                    for (mesh, material) in parts {
-                        model.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(material.clone())));
+                    for (tone, mesh, material) in parts {
+                        model.spawn((
+                            *tone,
+                            Mesh3d(mesh.clone()),
+                            MeshMaterial3d(material.clone()),
+                        ));
                     }
                 });
             }

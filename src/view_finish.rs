@@ -1,6 +1,8 @@
-//! Directional ambient light and reflections for the kit under the player's
-//! camera. Direct light, shadows, fog and exposure still use Bevy's PBR path.
+//! Shared rifle finishes. Only the first-person kit receives directional
+//! ambient light and reflections from the player's camera.
 use super::*;
+use crate::net::RifleFinish;
+use bevy::gltf::GltfMaterialName;
 use bevy::{
     pbr::{ExtendedMaterial, MaterialExtension},
     render::{
@@ -9,11 +11,21 @@ use bevy::{
     },
     shader::ShaderRef,
 };
+use rifle_models::{Owner, Tone};
 use std::collections::HashMap;
 
-#[derive(Component)]
-pub(super) struct ViewSurface {
-    pub weapon: bool,
+#[derive(Component, Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum ViewSurface {
+    Gear,
+    Rifle(Owner),
+}
+
+#[derive(ShaderType, Clone, Copy, Default)]
+struct Treatment {
+    local: u32,
+    hand_shadow: f32,
+    wear: f32,
+    paint: f32,
 }
 
 const SHADER: Handle<Shader> = bevy::asset::uuid_handle!("e1a70d42-dfa8-4525-ae29-c45be59cb100");
@@ -26,7 +38,7 @@ struct Finish {
     #[storage(102, read_only, buffer)]
     light: Buffer,
     #[uniform(103)]
-    hand_shadow: f32,
+    treatment: Treatment,
 }
 
 impl MaterialExtension for Finish {
@@ -58,7 +70,7 @@ pub(super) fn plugin(app: &mut App) {
         .init_resource::<Probe>()
         .add_systems(
             PostUpdate,
-            (sample_light, apply_finish)
+            (sample_light, apply_finish, select_finish)
                 .chain()
                 .after(TransformSystems::Propagate),
         );
@@ -137,15 +149,116 @@ fn sample_light(
     probe.buffer.write_buffer(&device, &queue);
 }
 
-type MaterialCache = HashMap<(AssetId<StandardMaterial>, bool), Handle<ViewMaterial>>;
+/// Protect glass, rubber, apertures, markings and small hardware. Unknown
+/// surfaces retain their authored material, even when the rifle is painted.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Coat {
+    Receiver,
+    Metal,
+    Polymer,
+    Optic,
+    Magazine,
+}
 
-/// Upgrade the local instance only. Remote soldiers can share the original
-/// glTF materials without picking up light sampled at the player's camera.
+fn coating(tone: Option<&Tone>, name: Option<&str>) -> Option<Coat> {
+    use Coat::*;
+    if let Some(tone) = tone {
+        return match tone {
+            Tone::Body => Some(Receiver),
+            Tone::Stock => Some(Polymer),
+            Tone::Metal => Some(Metal),
+            Tone::Optic => Some(Optic),
+            _ => None,
+        };
+    }
+    Some(match name? {
+        "Hard anodized receiver"
+        | "Satin charcoal bridge"
+        | "Satin charcoal carry handle"
+        | "Midnight steel receiver"
+        | "Fore-end hard coat"
+        | "rifle_232528" => Receiver,
+        "Blued upper and windage wheels"
+        | "Blued upper and sight drums"
+        | "Milled rail and action"
+        | "Graphite mounting saddles"
+        | "rifle_484d4e" => Metal,
+        "Pebbled grip and stock"
+        | "Moulded fore-end"
+        | "Polymer grip and butt"
+        | "Ribbed carbon launcher exterior"
+        | "rifle_272821"
+        | "rifle_34362c"
+        | "rifle_43442e" => Polymer,
+        "Blued optic housing" | "Saddle and split clamps" | "Coyote tan reflex hood" => Optic,
+        "Folded shell" | "Pressed ribs" => Magazine,
+        _ => return None,
+    })
+}
+
+impl Coat {
+    /// Reuse the authored grain, edge highlights, normals and occlusion. Change
+    /// the substrate under them and let the shader break up the surface.
+    fn apply(self, choice: RifleFinish, base: &mut StandardMaterial, treatment: &mut Treatment) {
+        use Coat::*;
+        let (rgb, blend, roughness) = match choice {
+            RifleFinish::Factory => return,
+            RifleFinish::Service => {
+                let (tint, wear) = match self {
+                    Receiver => (0x786f5c, 0.9),
+                    Metal => (0x686866, 0.72),
+                    Magazine => (0x96948b, 1.),
+                    Polymer => (0x444638, 0.20),
+                    Optic => (0x4c4941, 0.55),
+                };
+                treatment.wear = wear;
+                (tint, 0.78, base.perceptual_roughness + 0.025)
+            }
+            RifleFinish::Field => {
+                let (tint, coverage) = match self {
+                    Receiver => (0xc1ac82, 1.),
+                    Metal => (0x8c805e, 0.65),
+                    Polymer => (0xb4a374, 1.),
+                    Optic => (0x948560, 0.83),
+                    Magazine => (0xaa946b, 0.92),
+                };
+                treatment.paint = coverage;
+                base.metallic *= 1. - coverage * 0.90;
+                (tint, coverage, base.perceptual_roughness.max(0.65))
+            }
+        };
+        base.base_color = base
+            .base_color
+            .to_linear()
+            .mix(&scene::color(rgb).to_linear(), blend)
+            .into();
+        base.perceptual_roughness = roughness;
+    }
+}
+
+type Variants = [Handle<ViewMaterial>; 3];
+type MaterialCache = HashMap<(AssetId<StandardMaterial>, bool, bool), Variants>;
+
+/// All copies of a part share the same three handles, including the copies
+/// waiting for a kit swap. A player changing finish only swaps a handle.
+#[derive(Component)]
+struct RifleSurface {
+    owner: Owner,
+    variants: Variants,
+}
+
+#[allow(clippy::type_complexity)]
 fn apply_finish(
     mut commands: Commands,
     sky: Res<scene::SkyTexture>,
     probe: Res<Probe>,
-    surfaces: Query<(Entity, &ViewSurface, &MeshMaterial3d<StandardMaterial>)>,
+    surfaces: Query<(
+        Entity,
+        &ViewSurface,
+        &MeshMaterial3d<StandardMaterial>,
+        Option<&Tone>,
+        Option<&GltfMaterialName>,
+    )>,
     originals: Res<Assets<StandardMaterial>>,
     mut materials: ResMut<Assets<ViewMaterial>>,
     mut cache: Local<MaterialCache>,
@@ -158,31 +271,135 @@ fn apply_finish(
             material.extension.sky = sky.active.clone();
         }
     }
-    for (entity, surface, original) in &surfaces {
+    for (entity, surface, original, tone, name) in &surfaces {
         let Some(base) = originals.get(&original.0) else {
             continue;
         };
-        if base.unlit {
-            // Muzzle flash cards are also descendants of the rifle.
-            commands.entity(entity).remove::<ViewSurface>();
+        let weapon = matches!(surface, ViewSurface::Rifle(_));
+        let local = !matches!(surface, ViewSurface::Rifle(Owner::Remote(_)));
+        let coat = coating(tone, name.map(|n| n.0.as_str())).filter(|_| weapon);
+        let mut mesh = commands.entity(entity);
+        mesh.remove::<ViewSurface>();
+        if base.unlit || (!local && coat.is_none()) {
+            // Keep flash cards and unpainted remote parts on the stock path.
             continue;
         }
-        let material = cache
-            .entry((original.id(), surface.weapon))
+        let variants = cache
+            .entry((original.id(), weapon, local))
             .or_insert_with(|| {
-                materials.add(ExtendedMaterial {
-                    base: base.clone(),
-                    extension: Finish {
-                        sky: sky.active.clone(),
-                        light: buffer.clone(),
-                        hand_shadow: if surface.weapon { 1. } else { 0. },
-                    },
-                })
+                let mut make = |choice| {
+                    let mut base = base.clone();
+                    let mut treatment = Treatment {
+                        local: u32::from(local),
+                        hand_shadow: if weapon && local { 1. } else { 0. },
+                        ..default()
+                    };
+                    if let Some(coat) = coat {
+                        coat.apply(choice, &mut base, &mut treatment);
+                    }
+                    materials.add(ExtendedMaterial {
+                        base,
+                        extension: Finish {
+                            sky: sky.active.clone(),
+                            light: buffer.clone(),
+                            treatment,
+                        },
+                    })
+                };
+                if coat.is_some() {
+                    RifleFinish::ALL.map(make)
+                } else {
+                    let original = make(RifleFinish::Factory);
+                    std::array::from_fn(|_| original.clone())
+                }
             });
-        commands
-            .entity(entity)
-            .remove::<(ViewSurface, MeshMaterial3d<StandardMaterial>)>()
-            .insert(MeshMaterial3d(material.clone()));
+        mesh.remove::<MeshMaterial3d<StandardMaterial>>()
+            .insert(MeshMaterial3d(variants[0].clone()));
+        if let ViewSurface::Rifle(owner) = *surface
+            && coat.is_some()
+        {
+            mesh.insert(RifleSurface {
+                owner,
+                variants: variants.clone(),
+            });
+        }
+    }
+}
+
+fn select_finish(
+    menu: Res<kit_menu::KitMenu>,
+    link: Option<Res<net::Client>>,
+    mut meshes: Query<(&RifleSurface, &mut MeshMaterial3d<ViewMaterial>)>,
+) {
+    let local = menu.finish(link.as_deref());
+    let scores = link.as_ref().map_or(&[][..], |link| link.scores());
+    for (surface, mut material) in &mut meshes {
+        let choice = match surface.owner {
+            Owner::Local => local,
+            Owner::Remote(id) => scores
+                .iter()
+                .find(|row| row.id == id)
+                .map_or_else(RifleFinish::default, |row| row.finish),
+            Owner::Fixed => RifleFinish::Factory,
+        };
+        let picked = &surface.variants[choice as usize];
+        if &material.0 != picked {
+            material.0 = picked.clone();
+        }
+    }
+}
+
+#[test]
+fn all_modular_rifles_and_magazines_have_paintable_surfaces_without_coating_the_glass() {
+    for (name, required) in [
+        ("rifle-charcoal", Coat::Receiver),
+        ("rifle-carbon", Coat::Receiver),
+        ("rifle-midnight", Coat::Receiver),
+        ("rifle-coyote", Coat::Receiver),
+        ("magazine-charcoal", Coat::Magazine),
+        ("magazine-coyote", Coat::Magazine),
+        ("magazine-midnight", Coat::Magazine),
+    ] {
+        let model = gltf::Gltf::open(format!("assets/kit/{name}.glb")).unwrap();
+        assert!(
+            model
+                .materials()
+                .any(|m| coating(None, m.name()) == Some(required)),
+            "{name}"
+        );
+    }
+    for protected in [
+        "Blue optical coating",
+        "Coated reflex glass",
+        "Front sight index",
+        "Butt pad rubber",
+        "Oxidized recess",
+    ] {
+        assert_eq!(coating(None, Some(protected)), None);
+    }
+    for tone in [Tone::Lens, Tone::OliveLens, Tone::Rubber] {
+        assert_eq!(coating(Some(&tone), None), None);
+    }
+    for (index, finish) in RifleFinish::ALL.into_iter().enumerate() {
+        assert_eq!(finish as usize, index);
+        let mut base = StandardMaterial {
+            base_color: scene::color(0x424548),
+            metallic: 0.6,
+            ..default()
+        };
+        let original = base.clone();
+        let mut treatment = Treatment::default();
+        Coat::Receiver.apply(finish, &mut base, &mut treatment);
+        assert_eq!(
+            base.base_color == original.base_color,
+            finish == RifleFinish::Factory
+        );
+        assert_eq!(treatment.paint > 0., finish == RifleFinish::Field);
+        assert_eq!(treatment.wear > 0., finish == RifleFinish::Service);
+        assert_eq!(
+            base.metallic < original.metallic,
+            finish == RifleFinish::Field
+        );
     }
 }
 

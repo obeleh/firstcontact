@@ -33,7 +33,8 @@ pub const MAGIC: &[u8; 4] = b"FCRP";
 /// Format 9: [`Match`] carries the team capturing the zone (#329).
 /// Format 10: [`Pose`] carries recoil for the replayed crosshair (#415).
 /// Format 11: each frame carries the glass panes' states (#366).
-pub const FORMAT: u16 = 11;
+/// Format 12: [`Score`] carries the selected rifle finish (#152).
+pub const FORMAT: u16 = 12;
 /// The file name extension, without the dot.
 pub const EXTENSION: &str = "replay";
 /// Frames in a full chunk: five seconds at 64 ticks a second.
