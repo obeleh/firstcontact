@@ -1747,6 +1747,7 @@ Commands (type them here or in chat with a leading /):
   /name <new name>    change your name (3-20 letters, digits, _ or -)
   /team gold|blue|auto change sides
   /login <password>   become a server admin until you disconnect (F5 opens the admin menu)
+  /admin <password>   the same as /login
   /logout             give up admin rights on this connection
 Admins only:
   /map <name>         switch map
@@ -1824,6 +1825,24 @@ fn status_table(rows: &[StatusRow], admin: bool) -> String {
 /// Told to a player whose signed lobby ticket carries admin rights (#121).
 const LOBBY_ADMIN: &str =
     "Your lobby account is an admin on this server: Server Controls (F5) need no password.";
+
+/// `/admin <password>` is another name for `/login <password>` (#333).
+fn admin_alias(order: &str) -> String {
+    match order.strip_prefix("/admin") {
+        Some(rest) if rest.is_empty() || rest.starts_with(char::is_whitespace) => {
+            format!("/login{rest}")
+        }
+        _ => order.to_owned(),
+    }
+}
+
+#[test]
+fn admin_is_another_name_for_login() {
+    assert_eq!(admin_alias("/admin hunter22"), "/login hunter22");
+    assert_eq!(admin_alias("/admin"), "/login");
+    assert_eq!(admin_alias("/administer x"), "/administer x");
+    assert_eq!(admin_alias("/login pw"), "/login pw");
+}
 
 /// Wrong passwords a connection may try before `/login` stops answering.
 const MAX_LOGINS: u8 = 5;
@@ -2147,7 +2166,7 @@ impl Peer {
                 }
                 transport::Request::Chat(text) if text.trim_start().starts_with('/') => {
                     if self.throttle.accept(&text, Instant::now()) {
-                        self.command = Some(text.trim().to_owned());
+                        self.command = Some(admin_alias(text.trim()));
                     }
                 }
                 transport::Request::Chat(text) => {
