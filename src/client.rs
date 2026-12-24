@@ -14,6 +14,8 @@ mod dev_shot;
 mod dynamic_res;
 #[path = "feedback.rs"]
 mod feedback;
+#[path = "flag.rs"]
+mod flag;
 #[path = "foliage.rs"]
 mod foliage;
 #[path = "frag.rs"]
@@ -1039,6 +1041,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level, m
             (
                 foliage::enhance_foliage,
                 foliage::sway.after(display),
+                flag::wave.after(display),
                 scene::tree_lods.after(display),
                 meadow::stream.after(scene::scenery).after(display),
                 scene::shadowless_meshes,

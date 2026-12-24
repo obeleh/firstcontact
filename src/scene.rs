@@ -1711,6 +1711,9 @@ fn spawn_map_visuals(
             entity.insert(Concealment::Plants);
         }
     }
+    for flag in &visuals.flags {
+        super::flag::spawn(commands, meshes, materials, assets, flag);
+    }
     for light in &visuals.lights {
         let [r, g, b] = light.color;
         commands.spawn((
