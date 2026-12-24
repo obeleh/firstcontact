@@ -50,6 +50,8 @@ mod killcam;
 mod kit;
 #[path = "kit_menu.rs"]
 mod kit_menu;
+#[path = "rifle_models.rs"]
+mod rifle_models;
 #[path = "spectate.rs"]
 mod spectate;
 use crate::{net, sim};
@@ -887,6 +889,8 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
                 }),
         )
         .add_audio_source::<directional::Voice>()
+        // Needs the mesh and material assets of the default plugins.
+        .init_resource::<rifle_models::RifleModels>()
         .add_systems(
             Startup,
             (
@@ -928,7 +932,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
                 kit::animate,
                 kit::local_shadow,
                 kit::shadow_layers,
-                kit::remotes,
+                (kit::remotes, rifle_models::attach, rifle_models::show).chain(),
                 (wounds::attach_marks.after(kit::remotes), wounds::soak),
                 muzzle_flash::update.after(kit::remotes),
                 (
