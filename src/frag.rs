@@ -268,6 +268,7 @@ pub fn sensors(
     }
 }
 
+#[allow(clippy::type_complexity)]
 pub fn update(
     mut commands: Commands,
     time: Res<Time>,
