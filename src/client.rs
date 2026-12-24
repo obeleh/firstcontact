@@ -965,6 +965,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
                         watch::update.after(display).before(kit::remotes),
                         watch::effects,
                         watch::hud,
+                        watch::overlay,
                     )
                         .chain(),
                     level_editor::update,
@@ -991,6 +992,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
             ),
         );
     debug_geometry::configure(&mut app);
+    watch::configure(&mut app);
     app.run();
 }
 #[derive(Component)]
