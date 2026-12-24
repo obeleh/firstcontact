@@ -40,6 +40,7 @@ pub struct Looks {
     body: Handle<Mesh>,
     paint: Handle<StandardMaterial>,
     ball: Handle<Mesh>,
+    volume: Handle<Image>,
     smoke_card: Handle<Mesh>,
     smoke_texture: Handle<Image>,
     casing: Handle<Mesh>,
@@ -91,21 +92,9 @@ pub struct Burst {
     smoke: bool,
 }
 
-/// One camera-facing billow of a smoke cloud. Every puff of a cloud shares its
-/// material, so the cloud fades as one.
 #[derive(Component)]
-pub struct Puff {
-    /// The canister the cloud pours from; it identifies the cloud.
-    cloud: Vec3,
-    /// Place within the cloud, inside a unit sphere.
-    offset: Vec3,
-    size: f32,
-    phase: f32,
-}
+pub struct SmokeVolume(Vec3);
 
-/// Puffs per cloud. Enough overlap that a dense cloud is opaque.
-const PUFFS: usize = 20;
-const SMOKE_ALPHA: f32 = 0.69;
 const FIRE_SECONDS: f32 = 0.35;
 const SMOKE_SECONDS: f32 = 1.8;
 const FIRE_LUMENS: f32 = 400_000.;
@@ -124,6 +113,7 @@ pub fn setup(
             ..default()
         }),
         ball: meshes.add(Sphere::new(1.)),
+        volume: images.add(smoke_volume()),
         smoke_card: meshes.add(RegularPolygon::new(1.03, 12)),
         smoke_texture: images.add(smoke_texture()),
         casing: meshes.add(Cuboid::new(0.12, 2. * SENSOR_HEIGHT, 0.08)),
@@ -165,79 +155,96 @@ fn smoke_texture() -> Image {
     )
 }
 
-/// Fill the core as well as the edge so the cloud holds up from inside.
-fn puff_layout() -> impl Iterator<Item = (Vec3, f32, f32)> {
-    (0..PUFFS).map(|i| {
-        let phase = i as f32 * 2.399_963;
-        let lift = (i as f32 + 0.5) / PUFFS as f32;
-        let y = lift * 1.2 - 0.45;
-        let reach = 0.7 * (1. - (y * 0.8).powi(2)).max(0.).sqrt();
-        let reach = reach * (0.65 + 0.35 * (phase * 2.31).sin());
-        let offset = vec3(phase.cos() * reach, y, phase.sin() * reach);
-        (offset, 0.52 + 0.12 * (phase * 1.7).sin(), phase)
-    })
+/// Bake a mature Smokescreen cloud once. The shared simulation owns its
+/// world-space growth and fade, including when joining a match mid-cloud.
+/// Sample in free space because the server uses an ellipsoid on every map.
+fn smoke_volume() -> Image {
+    use smokescreen::{CloudSpec, Config, FlatGround, Smokes, Style, Units, UpAxis, glam};
+    let mut smoke = Smokes::new(
+        Config::new(Units::METRES_Y_UP, 64.),
+        FlatGround::new(-10., UpAxis::Y),
+    );
+    smoke.pop(CloudSpec::new(glam::Vec3::ZERO, 0, 484, Style::Volumetric));
+    smoke.advance(192);
+    let view = smoke.view(192);
+    const SIDE: u32 = 32;
+    let mut pixels = Vec::with_capacity(SIDE.pow(3) as usize);
+    for z in 0..SIDE {
+        for y in 0..SIDE {
+            for x in 0..SIDE {
+                let p = (glam::Vec3::new(x as f32, y as f32, z as f32) + 0.5) * (2. / SIDE as f32)
+                    - glam::Vec3::ONE;
+                let noise = super::sky::fbm_3d(Vec3::from_array(p.to_array()) * 4., 3);
+                let density = view.density_at(p * (4.4 - 1.6 * noise));
+                // Keep the 0.8-radius sight blocker dense, with a soft edge
+                // that reaches zero before the sides of the volume.
+                let core = ((0.72 - p.length()) * 10.).clamp(0., 1.);
+                let edge = ((0.96 - p.abs().max_element()) * 6.).clamp(0., 1.);
+                pixels
+                    .push((255. * density.max(core).min(1.) * edge * (0.45 + 0.55 * noise)) as u8);
+            }
+        }
+    }
+    Image::new(
+        Extent3d {
+            width: SIDE,
+            height: SIDE,
+            depth_or_array_layers: SIDE,
+        },
+        TextureDimension::D3,
+        pixels,
+        TextureFormat::R8Unorm,
+        default(),
+    )
 }
 
-/// Keeps a set of puffs on every smoke cloud: grown and thinned with the
-/// cloud, slowly turning, and gone with it.
+fn cloud_pose(cloud: &Smoke) -> Transform {
+    Transform::from_translation(cloud.center())
+        .with_rotation(Quat::from_rotation_y(cloud.age * 0.06))
+        .with_scale(vec3(1., SMOKE_FLAT, 1.) * (2.5 * cloud.radius()))
+}
+
+const SMOKE_DENSITY: f32 = 1.65;
+
+/// One depth-tested ray-marched volume per smoke grenade. Capture zone
+/// markers keep their low, translucent cards.
 pub fn smoke(
     mut commands: Commands,
     looks: Res<Looks>,
     grenades: Res<Grenades>,
-    camera: Single<&Transform, (With<Camera3d>, Without<Puff>)>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-    mut puffs: Query<(
+    mut volumes: Query<(
         Entity,
-        &Puff,
+        &SmokeVolume,
         &mut Transform,
-        &MeshMaterial3d<StandardMaterial>,
+        &mut bevy::light::FogVolume,
     )>,
 ) {
-    let mut drawn: Vec<Vec3> = vec![];
-    for (entity, puff, mut pose, material) in &mut puffs {
-        let Some(cloud) = grenades.smokes.iter().find(|s| s.pos == puff.cloud) else {
+    for (entity, source, mut pose, mut fog) in &mut volumes {
+        if let Some(cloud) = grenades.smokes.iter().find(|s| s.pos == source.0) {
+            *pose = cloud_pose(cloud);
+            fog.density_factor = SMOKE_DENSITY * cloud.density();
+        } else {
             commands.entity(entity).despawn();
-            continue;
-        };
-        if !drawn.contains(&cloud.pos) {
-            drawn.push(cloud.pos);
-            if let Some(material) = materials.get_mut(&material.0) {
-                material.base_color.set_alpha(SMOKE_ALPHA * cloud.density());
-            }
         }
-        let radius = cloud.radius();
-        let turn = Quat::from_rotation_y(cloud.age * 0.06);
-        let offset = turn * puff.offset * vec3(radius, radius * SMOKE_FLAT, radius);
-        pose.translation = cloud.center() + offset;
-        let roll = puff.phase + cloud.age * 0.14 * puff.phase.cos();
-        let swell = 1. + 0.09 * (cloud.age * 0.9 + puff.phase).sin();
-        pose.rotation = camera.rotation * Quat::from_rotation_z(roll);
-        pose.scale = Vec3::splat(puff.size * radius * swell);
     }
-    for cloud in grenades.smokes.iter().filter(|s| !drawn.contains(&s.pos)) {
-        let material = materials.add(StandardMaterial {
-            base_color: Color::srgba(0.66, 0.66, 0.64, SMOKE_ALPHA * cloud.density()),
-            alpha_mode: AlphaMode::Blend,
-            base_color_texture: Some(looks.smoke_texture.clone()),
-            unlit: true,
-            ..default()
-        });
-        for (offset, size, phase) in puff_layout() {
-            commands.spawn((
-                Puff {
-                    cloud: cloud.pos,
-                    offset,
-                    size,
-                    phase,
-                },
-                Mesh3d(looks.smoke_card.clone()),
-                MeshMaterial3d(material.clone()),
-                Transform::from_translation(cloud.center()).with_scale(Vec3::ZERO),
-                // Puffs would shadow one another in hard-edged discs.
-                bevy::light::NotShadowCaster,
-                bevy::light::NotShadowReceiver,
-            ));
+    for cloud in &grenades.smokes {
+        if volumes
+            .iter()
+            .any(|(_, source, _, _)| source.0 == cloud.pos)
+        {
+            continue;
         }
+        commands.spawn((
+            SmokeVolume(cloud.pos),
+            cloud_pose(cloud),
+            bevy::light::FogVolume {
+                density_texture: Some(looks.volume.clone()),
+                density_factor: SMOKE_DENSITY * cloud.density(),
+                scattering_asymmetry: 0.,
+                light_intensity: 12.,
+                ..default()
+            },
+        ));
     }
 }
 
@@ -550,6 +557,22 @@ pub fn update(
     }
 }
 
+#[test]
+fn smoke_has_a_dense_core_and_clear_volume_boundaries() {
+    let image = smoke_volume();
+    assert_eq!(image.texture_descriptor.dimension, TextureDimension::D3);
+    let side = image.width() as usize;
+    let data = image.data.unwrap();
+    let middle = side / 2;
+    assert!(data[(middle * side + middle) * side + middle] > 100);
+    for (i, density) in data.into_iter().enumerate() {
+        let coords = [i % side, i / side % side, i / (side * side)];
+        if coords.contains(&0) || coords.contains(&(side - 1)) {
+            assert_eq!(density, 0, "visible box face at {coords:?}");
+        }
+    }
+}
+
 #[cfg(test)]
 mod sensor_tests {
     use super::*;
@@ -628,7 +651,7 @@ mod haze_tests {
     }
 
     /// #329: however you look through the zone, the billows in the way add
-    /// up to a distinct ground marker while keeping upper bodies clear. A grenade's single puff is 0.69.
+    /// up to a distinct ground marker while keeping upper bodies clear.
     #[test]
     fn players_stay_in_view_through_the_haze() {
         let radius = GameMode::Capture.objective().unwrap().radius;

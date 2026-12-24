@@ -543,6 +543,11 @@ pub fn setup(
     commands
         .spawn((
             Camera3d::default(),
+            bevy::light::VolumetricFog {
+                ambient_intensity: 0.,
+                step_count: 32,
+                ..default()
+            },
             Camera {
                 order: -1,
                 ..default()
@@ -569,6 +574,7 @@ pub fn setup(
         });
     commands.spawn((
         shadow_cascade_config(),
+        bevy::light::VolumetricLight,
         DirectionalLight {
             illuminance: 76500.,
             color: color(0xffefd9),

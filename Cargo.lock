@@ -2558,6 +2558,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "smokescreen",
 ]
 
 [[package]]
@@ -3052,6 +3053,12 @@ checksum = "f70749695b063ecbf6b62949ccccde2e733ec3ecbbd71d467dca4e5c6c97cca0"
 dependencies = [
  "libm",
 ]
+
+[[package]]
+name = "glam"
+version = "0.33.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "37bfe73dc8ec21f54d181e5a60554327ec3f1c600c455a75ccbfc65d2106a6c4"
 
 [[package]]
 name = "glam_matrix_extras"
@@ -5220,6 +5227,16 @@ dependencies = [
  "wayland-protocols-wlr",
  "wayland-scanner",
  "xkeysym",
+]
+
+[[package]]
+name = "smokescreen"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "681fe668d9878d837243a1ec0d7f51d3a93e35f9d8d1adc16ac10326bd4d7643"
+dependencies = [
+ "glam 0.33.12",
+ "libm",
 ]
 
 [[package]]
