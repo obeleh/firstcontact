@@ -37,7 +37,9 @@ pub fn classify_physical_material(
         }
     }
     let has = |keys: &[&str]| keys.iter().any(|k| lower.contains(k));
-    if has(&["window", "glass", "lantern"]) {
+    // Door/window trim is the wooden frame, even when the object
+    // carrying that texture is called "window".
+    if has(&["window", "glass", "lantern"]) && !has(&["doorwindowtrim"]) {
         MaterialClassification {
             category: "glass",
             matched: true,

@@ -1758,6 +1758,14 @@ mod tests {
             }
         );
         // Opaque numbered texture atlases are flagged as unmatched for review (and never default to metal).
+        assert_eq!(
+            classify_physical_material("window", Some("mp06_doorwindowtrim2.rsb"), &none).category,
+            "wood"
+        );
+        assert_eq!(
+            classify_physical_material("truck", Some("mp06_iv_truck_window.rsb"), &none).category,
+            "glass"
+        );
         let unk = classify_physical_material("prop", Some("mp06_texset_7.rsb"), &none);
         assert!(!unk.matched);
         assert_eq!(unk.category, "stone");
