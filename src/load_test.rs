@@ -151,7 +151,7 @@ fn player(index: usize, address: &str, opts: &Options, stop: &AtomicBool) -> Cli
             report.behind += 1;
             report.max_behind_ms = report.max_behind_ms.max((now - next).as_secs_f32() * 1000.);
         }
-        let others: Vec<_> = client.others.iter().map(|p| (p.feet, p.alive)).collect();
+        let others: Vec<_> = client.others.iter().map(|p| (p.feet, p.alive())).collect();
         let input = behave(index, tick, &mut rng, &me, &others);
         report.fire_ticks += u64::from(input.fire);
         // Every 15 s, offset per player, choose a death so respawns happen even when nobody hits.

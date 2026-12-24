@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const VERSION: &[u8] = b"FC33";
+const VERSION: &[u8] = b"FC34";
 /// Most map slugs a client keeps from one map list.
 pub(super) const MAX_MAPS: usize = 256;
 /// Largest snapshot sent as one datagram; bigger ones go over TCP.
@@ -570,7 +570,7 @@ mod tests {
                     stride: t * 1.37,
                     speed: Vec3::new(3.217, 0., -1.111),
                     // Dead or idle players stand still; the rest run.
-                    alive: id % 5 != 0,
+                    hp: if id % 5 != 0 { 100 } else { 0 },
                     id,
                     feet: Vec3::new(
                         id as f32 + if id % 4 == 0 { 0. } else { t * 3.3 },

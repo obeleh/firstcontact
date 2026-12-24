@@ -97,7 +97,7 @@ fn draw(
     if let Some(link) = link.as_deref() {
         // Draw the poses playback shows: the server rewinds this player's
         // bullets to them (#162).
-        for pose in link.playback.shown().iter().filter(|pose| pose.alive) {
+        for pose in link.playback.shown().iter().filter(|pose| pose.alive()) {
             draw_body(&mut bodies, fc_server::rewind::body(pose));
         }
         // The server's account of the latest landed shot (#163): the target

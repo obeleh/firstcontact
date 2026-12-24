@@ -37,6 +37,13 @@ pub struct Replay {
     ticks: u64,
 }
 
+impl Killcam {
+    /// This death's replay has played, been skipped or has nothing to show.
+    pub fn finished(&self) -> bool {
+        self.done
+    }
+}
+
 impl Replay {
     pub fn length() -> u64 {
         ((LEAD + TAIL) / DT).round() as u64
@@ -82,8 +89,8 @@ pub fn replay(kill: &Kill, me: u64, recording: &Recording) -> Option<Replay> {
     })
 }
 
-/// The killer as a player, for their eyes and as the listener.
-fn soldier(pose: &Pose) -> Player {
+/// A soldier as a player, for their eyes and as the listener.
+pub fn soldier(pose: &Pose) -> Player {
     Player {
         feet: pose.feet,
         yaw: pose.yaw,
@@ -98,7 +105,7 @@ fn soldier(pose: &Pose) -> Player {
 /// where they fell.
 pub fn view(map: &Range, poses: &[Pose], killer: u64, orbit: f32) -> Option<Transform> {
     let pose = poses.iter().find(|p| p.id == killer)?;
-    if pose.alive {
+    if pose.alive() {
         let eyes = soldier(pose);
         return Some(
             Transform::from_translation(eyes.eye()).with_rotation(eyes.view_rotation(Vec2::ZERO)),
@@ -337,7 +344,7 @@ mod tests {
         Pose {
             stride: 0.,
             speed: Vec3::ZERO,
-            alive,
+            hp: if alive { 100 } else { 0 },
             id,
             feet: vec3(x, 0., 0.),
             height: 1.75,

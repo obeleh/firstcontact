@@ -213,7 +213,7 @@ impl Audit {
             .playback
             .shown()
             .iter()
-            .find(|p| p.id == TARGET && p.alive)
+            .find(|p| p.id == TARGET && p.alive())
             .copied()
         else {
             return;
