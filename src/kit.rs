@@ -397,10 +397,17 @@ pub fn soldier(
     });
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn remotes(
     link: Option<ResMut<net::Client>>,
     mut commands: Commands,
-    mut existing: Query<(Entity, &mut Remote, &mut Transform, &Children)>,
+    mut existing: Query<(
+        Entity,
+        &mut Remote,
+        &mut Transform,
+        &Children,
+        &mut Visibility,
+    )>,
     mut joints: Query<(&Joint, &mut Transform, Option<&Children>), (Without<Remote>, Without<ArmJoint>)>,
     mut arm_joints: Query<(&ArmJoint, &mut Transform), (Without<Remote>, Without<Joint>)>,
     wound_marks: Query<(Entity, &wounds::WoundMark)>,
@@ -410,22 +417,33 @@ pub fn remotes(
     bands: Res<Bands>,
     mut flashes: ResMut<muzzle_flash::MuzzleFlashes>,
     time: Res<Time>,
+    fixed: Res<Time<Fixed>>,
+    killcam: Res<super::killcam::Killcam>,
 ) {
     let Some(mut link) = link else {
-        for (entity, actor, _, _) in &existing {
+        for (entity, actor, _, _, _) in &existing {
             flashes.clear_remote(actor.id);
             wound_queue.clear_remote(actor.id);
             commands.entity(entity).despawn();
         }
         return;
     };
-    let poses = if link.error.is_some() {
+    let live = if link.error.is_some() {
         vec![]
     } else {
         link.playback.sample(time.delta_secs())
     };
+    // The killcam shows everyone where they were, except the killer whose
+    // eyes the camera looks through.
+    let (poses, hidden) = super::killcam::poses(&link, &killcam, fixed.overstep_fraction())
+        .map_or((live, None), |(poses, killer)| (poses, Some(killer)));
     let dt = time.delta_secs();
-    for (entity, mut actor, mut root, children) in &mut existing {
+    for (entity, mut actor, mut root, children, mut visibility) in &mut existing {
+        visibility.set_if_neq(if hidden == Some(actor.id) {
+            Visibility::Hidden
+        } else {
+            Visibility::Inherited
+        });
         let Some(pose) = poses.iter().find(|p| p.id == actor.id) else {
             flashes.clear_remote(actor.id);
             wound_queue.clear_remote(actor.id);
@@ -520,7 +538,10 @@ pub fn remotes(
         }
     }
     for pose in poses.iter() {
-        if existing.iter().any(|(_, actor, _, _)| actor.id == pose.id) {
+        if existing
+            .iter()
+            .any(|(_, actor, _, _, _)| actor.id == pose.id)
+        {
             continue;
         }
         if !pose.alive {

@@ -113,8 +113,9 @@ pub struct DoorData {
 }
 
 /// Most doors a map may have. A full server's snapshot, with every door,
-/// still fits one datagram.
-pub const MAX_DOORS: usize = 32;
+/// still fits one datagram: 12 leaves 1 byte to spare once poses carry
+/// pitch (#252). More doors need a packed door list.
+pub const MAX_DOORS: usize = 12;
 
 /// Climbable vertical ladder mounted against a wall face (#113, #114).
 #[derive(Serialize, Deserialize, PartialEq, Debug, Clone, Copy)]

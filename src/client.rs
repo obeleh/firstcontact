@@ -42,6 +42,8 @@ use bevy::audio::AddAudioSource;
 mod directional;
 #[path = "impact_prediction.rs"]
 mod impact_prediction;
+#[path = "killcam.rs"]
+mod killcam;
 #[path = "kit.rs"]
 mod kit;
 #[path = "kit_menu.rs"]
@@ -190,6 +192,11 @@ struct Controls {
     reveal: bool,
     elapsed: f32,
     sounds: Vec<Sound>,
+    /// Who hears positioned sounds instead of the player: the killer while
+    /// the killcam replays (#252).
+    listener: Option<Player>,
+    /// The killcam is replaying; a click does not respawn.
+    killcam: bool,
     step_index: u32,
     walkers: std::collections::HashMap<u64, (Vec3, f32, usize, bool)>,
     impact_index: usize,
@@ -779,6 +786,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
         .insert_resource(world)
         .insert_resource(player)
         .init_resource::<Controls>()
+        .init_resource::<killcam::Killcam>()
         .init_resource::<scene::Readouts>()
         .init_resource::<feedback::Editor>()
         .add_systems(Update, feedback::draw)
@@ -834,6 +842,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
                 kit::setup_bands,
                 iff::setup,
                 freeze::setup,
+                killcam::setup,
             ),
         )
         .add_systems(
@@ -845,7 +854,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
         )
         .add_systems(
             FixedUpdate,
-            (simulate, dev_shot::pin, freeze::sounds).chain(),
+            (simulate, dev_shot::pin, freeze::sounds, killcam::update).chain(),
         )
         .add_systems(Update, dev_shot::update)
         .add_systems(
@@ -864,7 +873,13 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
                     scope::update,
                 ),
                 kit::react,
-                (respawn_message, doors, record_matches),
+                (
+                    respawn_message,
+                    doors,
+                    record_matches,
+                    killcam::hud.after(respawn_message),
+                    killcam::camera.after(display),
+                ),
                 scene::fps,
                 scene::reticle.after(display),
                 scene::hit_arcs,
@@ -1244,7 +1259,7 @@ fn input(
     }
     if p.health.hp == 0 {
         c.aim.block();
-        if mouse.just_pressed(MouseButton::Left) && respawn_wait(c.down_since) == 0 {
+        if mouse.just_pressed(MouseButton::Left) && respawn_wait(c.down_since) == 0 && !c.killcam {
             if offline {
                 *p = map.3.spawn(0);
                 *c = Controls {
@@ -1859,11 +1874,7 @@ fn simulate(
     } else {
         c.reload_stage = 0;
     }
-    let rifle_sound = if map.3 == Level::Embassy {
-        "shot-embassy.ogg"
-    } else {
-        "shot.ogg"
-    };
+    let rifle_sound = rifle_sound(&map);
     for _ in 0..reports {
         flashes.trigger_local();
         let mut shot = Sound::distant(rifle_sound, now, 0., 1.);
@@ -1989,6 +2000,7 @@ fn simulate(
             c.marks.push_back(mark);
         }
     }
+    let listener = c.listener.clone().unwrap_or_else(|| p.clone());
     c.sounds.retain(|sound| {
         if sound.at > now {
             return true;
@@ -2002,8 +2014,9 @@ fn simulate(
                 return now - sound.at < 0.25;
             };
             // Walls between you and the sound muffle it (#176).
-            let occlusion = directional::occlusion(&map, p.eye(), source);
-            let (voice, emitter) = directional::Voice::new(data.clone(), source, &p, occlusion);
+            let occlusion = directional::occlusion(&map, listener.eye(), source);
+            let (voice, emitter) =
+                directional::Voice::new(data.clone(), source, &listener, occlusion);
             commands.spawn((AudioPlayer(voices.add(voice)), settings, emitter));
         } else {
             commands.spawn((AudioPlayer::new(clip.clone()), settings));
@@ -2013,6 +2026,13 @@ fn simulate(
     c.fire = false;
     c.reload = false;
     c.jump = false;
+}
+fn rifle_sound(map: &Range) -> &'static str {
+    if map.3 == Level::Embassy {
+        "shot-embassy.ogg"
+    } else {
+        "shot.ogg"
+    }
 }
 struct DeathView {
     fall: kit::collapse::Collapse,
@@ -2916,6 +2936,7 @@ fn remote_footfalls_use_motion_and_reset_on_death() {
         speed: Vec3::X * 3.8,
         lean: 0.,
         yaw: 0.,
+        pitch: 0.,
         stride: 0.,
         jumped: false,
         shuffle: false,
@@ -2948,6 +2969,7 @@ fn a_shuffling_opponent_is_quieter_and_heard_only_close_by() {
             speed: Vec3::X * 1.5,
             lean: 0.,
             yaw: 0.,
+            pitch: 0.,
             stride: 0.,
             jumped: false,
             shuffle,
@@ -2981,6 +3003,7 @@ fn remote_hops_play_one_takeoff_and_one_landing() {
         speed: Vec3::ZERO,
         lean: 0.,
         yaw: 0.,
+        pitch: 0.,
         stride: 0.,
         jumped: false,
         shuffle: false,

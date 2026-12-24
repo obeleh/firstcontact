@@ -275,6 +275,9 @@ pub struct Pose {
     #[serde(with = "packed::centimetres")]
     pub height: f32,
     pub yaw: f32,
+    /// Where the soldier looks up or down, for the killcam (#252).
+    #[serde(with = "packed::pitch")]
+    pub pitch: f32,
     #[serde(with = "packed::signed_centimetres")]
     pub lean: f32,
     /// In the air after a takeoff; clears on the landing that follows.
@@ -296,6 +299,7 @@ impl Pose {
             feet: p.feet,
             height: p.height,
             yaw: p.yaw,
+            pitch: p.pitch,
             lean: p.lean,
             jumped: p.jumped,
             shuffle: p.shuffle,
@@ -326,6 +330,18 @@ mod packed {
         }
         pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
             Ok(f32::from(i8::deserialize(d)?) / 100.)
+        }
+    }
+    /// Pitch in a signed byte, steps of about two thirds of a degree up to
+    /// the 1.47 rad limit.
+    pub mod pitch {
+        use super::*;
+        const STEPS: f32 = 86.;
+        pub fn serialize<S: Serializer>(v: &f32, s: S) -> Result<S::Ok, S::Error> {
+            s.serialize_i8((v * STEPS).round().clamp(-127., 127.) as i8)
+        }
+        pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
+            Ok(f32::from(i8::deserialize(d)?) / STEPS)
         }
     }
     /// Seconds in fiftieths in a byte, up to 5.1 s.
@@ -4138,6 +4154,8 @@ mod prediction {
         pub correction: f32,
         pub shift: Vec3,
         pub playback: crate::playback::Playback,
+        /// Recent poses and shots, for the killcam (#252).
+        pub recording: crate::playback::Recording,
         pub predicted_fire: bool,
         /// The shot this tick's input fired, by its input sequence, so the
         /// game can draw it as it leaves the rifle (#206).
@@ -4231,6 +4249,7 @@ mod prediction {
                 correction: 0.,
                 shift: Vec3::ZERO,
                 playback: default(),
+                recording: default(),
                 predicted_fire: false,
                 predicted_shot: None,
                 predicted_ids: default(),
@@ -4556,6 +4575,7 @@ mod prediction {
                             .map(|(_, sent)| (event.id, sent.elapsed().as_secs_f32() * 1000.));
                         self.fire_times.retain(|(seq, _)| *seq > event.seq);
                     }
+                    self.recording.event(event);
                     events.push(event);
                 }
                 if state.tick <= self.authoritative_tick {
@@ -4566,6 +4586,9 @@ mod prediction {
                 }
                 self.authoritative_tick = state.tick;
                 self.playback.push(state.tick, state.others.clone());
+                let mut everyone = state.others.clone();
+                everyone.push(Pose::of(state.id, &state.player));
+                self.recording.push(state.tick, everyone);
                 latest = Some(state);
             }
             if let Some(state) = latest {
@@ -5996,6 +6019,7 @@ mod tests {
             feet: vec3(-120.5, 3.2, 88.1),
             height: 1.75,
             yaw: 2.1,
+            pitch: -1.47,
             lean: -0.42,
             jumped: false,
             shuffle: false,
@@ -6040,6 +6064,7 @@ mod tests {
         assert!(got.speed.distance(sent.speed) <= 0.01, "{}", got.speed);
         assert!((got.height - sent.height).abs() <= 0.005);
         assert!((got.lean - sent.lean).abs() <= 0.005);
+        assert!((got.pitch - sent.pitch).abs() <= 0.006, "{}", got.pitch);
         assert!((got.reload - sent.reload).abs() <= 0.01);
         assert_eq!(
             (got.feet, got.yaw, got.stride),
@@ -6612,8 +6637,8 @@ mod tests {
         let encoded =
             transport::encode(&transport::Reply::Welcome(Level::Embassy, 3, revision)).unwrap();
         assert!(
-            encoded.starts_with(b"FC32"),
-            "expected FC32 tag, got {:?}",
+            encoded.starts_with(b"FC33"),
+            "expected FC33 tag, got {:?}",
             &encoded[..4.min(encoded.len())]
         );
         match transport::decode::<transport::Reply>(&encoded).unwrap() {
@@ -6632,7 +6657,7 @@ mod tests {
         // accepted — it would bypass the revision handshake entirely.
         for tag in [
             b"FC10", b"FC21", b"FC22", b"FC23", b"FC24", b"FC25", b"FC26", b"FC27", b"FC28",
-            b"FC29", b"FC30", b"FC31",
+            b"FC29", b"FC30", b"FC31", b"FC32",
         ] {
             let mut legacy = tag.to_vec();
             legacy.extend_from_slice(&[0; 8]);

@@ -24,8 +24,9 @@ pub const MAGIC: &[u8; 4] = b"FCRP";
 /// [`Header`] or [`Frame`] changes shape, including the types a frame holds
 /// ([`Pose`], [`Event`], [`Kill`], [`Match`], [`Score`], [`Smoke`]): postcard
 /// is not self-describing, so an old file would otherwise read as damaged.
-/// Format 2: [`Match`] carries freeze time (#257).
-pub const FORMAT: u16 = 2;
+/// Format 2: [`Match`] carries freeze time (#257). Format 3: [`Pose`]
+/// carries pitch (#252).
+pub const FORMAT: u16 = 3;
 /// The file name extension, without the dot.
 pub const EXTENSION: &str = "replay";
 /// Frames in a full chunk: five seconds at 64 ticks a second.

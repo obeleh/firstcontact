@@ -683,6 +683,7 @@ mod tests {
             feet: vec3(100., 0., -50.),
             height: 1.75,
             yaw: 0.,
+            pitch: 0.,
             lean: 0.,
             jumped: false,
             shuffle: false,
