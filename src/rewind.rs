@@ -72,6 +72,12 @@ impl History {
         }
     }
 
+    /// Forget every recorded pose, as when everyone respawns or the map
+    /// switches (#347).
+    pub fn clear(&mut self) {
+        self.frames.clear();
+    }
+
     /// How many ticks a shot fired on `tick` rewinds: back to the tick its
     /// shooter was shown, never into the future and never past the bound.
     pub fn lag(&self, tick: u64, shown: Option<f64>) -> f32 {
@@ -211,6 +217,21 @@ mod tests {
             shuffle: false,
             reload: 0.,
         }
+    }
+
+    #[test]
+    fn a_cleared_history_rewinds_nobody_to_a_pose_from_before() {
+        let mut h = History::default();
+        for tick in 0..10 {
+            h.record(tick, &[pose(7, tick as f32, true)]);
+        }
+        assert!(
+            h.pose(7, 9, 4.).is_some(),
+            "control: the bound reaches back"
+        );
+        h.clear();
+        h.record(10, &[pose(7, 50., true)]);
+        assert!(h.pose(7, 10, 4.).is_none());
     }
 
     #[test]
