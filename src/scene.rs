@@ -304,14 +304,16 @@ impl Detail {
         }
     }
 }
-fn world_size(size: UVec2, detail: Detail) -> UVec2 {
+/// The world image for a window: the preset's resolution, then `scale` of
+/// that on each side for dynamic resolution (#168).
+fn world_size(size: UVec2, detail: Detail, scale: f32) -> UVec2 {
     let size = size.max(UVec2::ONE).as_vec2();
     let budget = match detail {
-        Detail::Native => return size.as_uvec2(),
+        Detail::Native => f32::INFINITY,
         Detail::High => 4_608_000.,
         Detail::Performance => 2_304_000.,
     };
-    let ratio = (budget / (size.x * size.y)).sqrt().min(1.);
+    let ratio = (budget / (size.x * size.y)).sqrt().min(1.) * scale.clamp(0.05, 1.);
     (size * ratio).round().as_uvec2().max(UVec2::ONE)
 }
 
@@ -329,9 +331,10 @@ pub(super) fn resize_world(
     window: Single<&Window>,
     target: Res<WorldImage>,
     detail: Res<Detail>,
+    dynamic: Res<dynamic_res::DynamicRes>,
     mut images: ResMut<Assets<Image>>,
 ) {
-    let size = world_size(window.physical_size(), *detail);
+    let size = world_size(window.physical_size(), *detail, dynamic.scale);
     if images.get(&target.0).is_some_and(|im| im.size() != size) {
         *images.get_mut(&target.0).unwrap() = world_texture(size);
     }
@@ -449,7 +452,11 @@ pub fn setup(
             ));
         }
     }
-    let target = images.add(world_texture(world_size(window.physical_size(), *detail)));
+    let target = images.add(world_texture(world_size(
+        window.physical_size(),
+        *detail,
+        1.,
+    )));
     commands.insert_resource(WorldImage(target.clone()));
     commands.spawn((Camera2d, IsDefaultUiCamera, Msaa::Off));
     commands.spawn((
@@ -765,6 +772,7 @@ fn frame_rate(frames: &net::Last3) -> u32 {
 
 pub fn fps(
     detail: Res<Detail>,
+    dynamic: Res<dynamic_res::DynamicRes>,
     time: Res<Time<Real>>,
     link: Option<Res<net::Client>>,
     mut readouts: ResMut<Readouts>,
@@ -781,6 +789,9 @@ pub fn fps(
         .and_then(|link| link.ping_ms())
         .map(|ms| ms.round() as u32);
     label.0 = format!("{} FPS  /  F3 {}", readouts.fps, detail.label());
+    if dynamic.scale < 1. {
+        label.0 += &format!(" {:.0}%", dynamic.scale * 100.);
+    }
 }
 
 #[test]
@@ -2104,14 +2115,29 @@ fn shared_faces_preserve_uncovered_area() {
 #[test]
 fn retina_modes_preserve_aspect_and_small_windows() {
     let size = uvec2(3456, 2234);
-    assert_eq!(world_size(size, Detail::Native), size);
+    assert_eq!(world_size(size, Detail::Native, 1.), size);
     for mode in [Detail::High, Detail::Performance] {
         let small = uvec2(1280, 720);
-        assert_eq!(world_size(small, mode), small);
-        let reduced = world_size(size, mode);
+        assert_eq!(world_size(small, mode, 1.), small);
+        let reduced = world_size(size, mode, 1.);
         assert!((reduced.x as f32 / reduced.y as f32 - 3456. / 2234.).abs() < 0.001);
     }
-    assert!(world_size(size, Detail::High).x > world_size(size, Detail::Performance).x);
+    assert!(world_size(size, Detail::High, 1.).x > world_size(size, Detail::Performance, 1.).x);
+}
+
+#[test]
+fn dynamic_resolution_scales_each_preset_on_both_sides() {
+    let size = uvec2(2560, 1410);
+    for mode in Detail::ALL {
+        let full = world_size(size, mode, 1.).as_vec2();
+        let scaled = world_size(size, mode, 0.7).as_vec2();
+        assert!((scaled.x / full.x - 0.7).abs() < 0.002, "{mode:?} {scaled}");
+        assert!((scaled.y / full.y - 0.7).abs() < 0.002, "{mode:?} {scaled}");
+    }
+    assert!(
+        world_size(size, Detail::Native, 0.).min_element() > 0,
+        "never empty"
+    );
 }
 
 #[test]

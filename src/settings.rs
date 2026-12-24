@@ -13,6 +13,7 @@
 //! menu system runs in `PreUpdate` before the gameplay input system so the
 //! client sees a consistent snapshot every frame.
 
+use super::dynamic_res::Dynamic;
 use super::net;
 use super::scene::{AntiAliasing, Detail};
 use bevy::input::ButtonInput;
@@ -574,6 +575,9 @@ struct SavedConfig {
     /// World-camera anti-aliasing (#171); set only in settings.cfg.
     #[serde(skip)]
     anti_aliasing: AntiAliasing,
+    /// Dynamic resolution's target frame rate and floor (#168).
+    #[serde(default)]
+    dynamic: Dynamic,
 }
 
 fn default_fullscreen() -> bool {
@@ -678,6 +682,11 @@ fn to_text(cfg: &SavedConfig) -> String {
         "# msaa (default) or taa, which calms shimmering in motion\nanti_aliasing = {}\n",
         cfg.anti_aliasing.label()
     );
+    out += &format!(
+        "dynamic_resolution = {}\ndynamic_resolution_min = {}\n",
+        cfg.dynamic.target_token(),
+        cfg.dynamic.floor
+    );
     out += "\n[keys]\n# action = key[, alternate key]\n";
     out += &format!("aim_down_sights = {}", cfg.aim.primary.name());
     if let Some(alt) = cfg.aim.alt {
@@ -720,6 +729,7 @@ fn from_text(text: &str) -> SavedConfig {
         record_matches: false,
         fullscreen: true,
         anti_aliasing: AntiAliasing::Msaa,
+        dynamic: Dynamic::default(),
     };
     let mut keys = false;
     for line in text.lines().map(str::trim) {
@@ -744,6 +754,15 @@ fn from_text(text: &str) -> SavedConfig {
                 "fullscreen" => cfg.fullscreen = value.parse().unwrap_or(cfg.fullscreen),
                 "anti_aliasing" => {
                     cfg.anti_aliasing = AntiAliasing::parse(value).unwrap_or_default()
+                }
+                "dynamic_resolution" => {
+                    if let Some(fps) = Dynamic::parse_target(value) {
+                        cfg.dynamic.fps = fps;
+                    }
+                }
+                "dynamic_resolution_min" => {
+                    cfg.dynamic.floor = value.parse().unwrap_or(cfg.dynamic.floor);
+                    cfg.dynamic = cfg.dynamic.validated();
                 }
                 "aim_down_sights_mode" if value.eq_ignore_ascii_case("toggle") => {
                     cfg.aim.mode = AimMode::Toggle
@@ -808,6 +827,7 @@ fn load_saved() -> SavedConfig {
             record_matches: false,
             fullscreen: true,
             anti_aliasing: AntiAliasing::Msaa,
+            dynamic: Dynamic::default(),
         };
     };
     match std::fs::read(&path) {
@@ -823,6 +843,7 @@ fn load_saved() -> SavedConfig {
                 record_matches: false,
                 fullscreen: true,
                 anti_aliasing: AntiAliasing::Msaa,
+                dynamic: Dynamic::default(),
             })
         }
         Err(_) => SavedConfig {
@@ -836,6 +857,7 @@ fn load_saved() -> SavedConfig {
             record_matches: false,
             fullscreen: true,
             anti_aliasing: AntiAliasing::Msaa,
+            dynamic: Dynamic::default(),
         },
     }
 }
@@ -906,6 +928,7 @@ fn saved_from(
         record_matches: false,
         fullscreen: true,
         anti_aliasing: AntiAliasing::Msaa,
+        dynamic: Dynamic::default(),
     }
 }
 
@@ -923,6 +946,7 @@ pub(super) struct Settings {
     bindings: Vec<Binding>,
     aim: AimBinding,
     graphics: Detail,
+    dynamic: Dynamic,
     // Draft (uncommitted) state — mirrors active until the user edits.
     draft_sensitivity: f32,
     draft_invert: bool,
@@ -930,6 +954,7 @@ pub(super) struct Settings {
     draft_bindings: Vec<Binding>,
     draft_aim: AimBinding,
     draft_graphics: Detail,
+    draft_dynamic: Dynamic,
     /// Applied as soon as it is chosen; see [`Settings::use_map_cache`].
     map_cache: Option<PathBuf>,
     /// Set only in settings.cfg; see [`Settings::record_matches`].
@@ -967,6 +992,8 @@ impl Default for Settings {
             draft_aim: saved.aim.validated(),
             graphics: saved.graphics,
             draft_graphics: saved.graphics,
+            dynamic: saved.dynamic.validated(),
+            draft_dynamic: saved.dynamic.validated(),
             map_cache: saved.map_cache,
             record_matches: saved.record_matches,
             fullscreen: saved.fullscreen,
@@ -1035,6 +1062,11 @@ impl Settings {
     /// open, so the player hears a change before applying it.
     pub fn volume(&self) -> f32 {
         self.draft_volume
+    }
+
+    /// The applied dynamic resolution settings (#168).
+    pub fn dynamic(&self) -> Dynamic {
+        self.dynamic
     }
 
     pub fn graphics(&self) -> Detail {
@@ -1110,6 +1142,7 @@ impl Settings {
         self.bindings = self.draft_bindings.clone();
         self.aim = self.draft_aim;
         self.graphics = self.draft_graphics;
+        self.dynamic = self.draft_dynamic;
         self.save_active();
     }
 
@@ -1126,6 +1159,7 @@ impl Settings {
         saved.record_matches = self.record_matches;
         saved.fullscreen = self.fullscreen;
         saved.anti_aliasing = self.anti_aliasing;
+        saved.dynamic = self.dynamic;
         match save_config(&saved) {
             Ok(()) => self.set_status("Saved."),
             Err(err) => self.set_status(format!("Save failed: {err}")),
@@ -1139,6 +1173,7 @@ impl Settings {
         self.draft_bindings = self.bindings.clone();
         self.draft_aim = self.aim;
         self.draft_graphics = self.graphics;
+        self.draft_dynamic = self.dynamic;
         self.capturing = None;
         self.status.clear();
     }
@@ -1147,6 +1182,7 @@ impl Settings {
         self.draft_bindings = default_bindings();
         self.draft_aim = AimBinding::default();
         self.draft_graphics = Detail::High;
+        self.draft_dynamic = Dynamic::default();
         self.draft_sensitivity = 1.0;
         self.draft_invert = false;
         self.draft_volume = 1.0;
@@ -1161,6 +1197,7 @@ impl Settings {
             || self.draft_bindings != self.bindings
             || self.draft_aim != self.aim
             || self.draft_graphics != self.graphics
+            || self.draft_dynamic != self.dynamic
     }
 
     /// Assign `new_key` into (`index`, `slot`) in the draft. Collisions with
@@ -1366,6 +1403,50 @@ struct SlotLabel {
     target: Target,
     slot: Slot,
 }
+/// Cycles a dynamic resolution setting in the draft (#168).
+#[derive(Component, Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum DynamicButton {
+    Target,
+    Floor,
+}
+
+#[derive(Component)]
+pub(super) struct DynamicLabel(DynamicButton);
+
+impl DynamicButton {
+    fn label(self, d: Dynamic) -> String {
+        match self {
+            Self::Target => format!("Target: {}", d.target_label()),
+            Self::Floor => format!("Minimum: {}", d.floor_label()),
+        }
+    }
+}
+
+/// Cycles the dynamic resolution draft and shows it; Apply saves it.
+pub(super) fn dynamic_controls(
+    mut s: ResMut<Settings>,
+    buttons: Query<(&Interaction, &DynamicButton), Changed<Interaction>>,
+    mut labels: Query<(&DynamicLabel, &mut Text)>,
+) {
+    if !s.open {
+        return;
+    }
+    for (interaction, button) in &buttons {
+        if *interaction == Interaction::Pressed {
+            match button {
+                DynamicButton::Target => s.draft_dynamic.next_target(),
+                DynamicButton::Floor => s.draft_dynamic.next_floor(),
+            }
+        }
+    }
+    for (DynamicLabel(kind), mut text) in &mut labels {
+        let label = kind.label(s.draft_dynamic);
+        if text.0 != label {
+            text.0 = label;
+        }
+    }
+}
+
 #[derive(Component)]
 struct DetailTitle;
 #[derive(Component)]
@@ -1595,6 +1676,33 @@ fn build_graphics(panel: &mut ChildSpawnerCommands) {
                     card.spawn(text_small(description, pal::TEXT, 13.));
                 });
             }
+            body.spawn(text_small("Dynamic resolution", pal::AMBER, 17.));
+            body.spawn(text_small(
+                "Lowers the 3D resolution under load to hold a frame rate, down to a minimum. \
+                 The HUD stays sharp. A frame rate held down by the CPU keeps full resolution.",
+                pal::TEXT_MUTED,
+                13.,
+            ));
+            body.spawn(Node {
+                column_gap: px(10),
+                ..default()
+            })
+            .with_children(|row| {
+                for kind in [DynamicButton::Target, DynamicButton::Floor] {
+                    row.spawn((
+                        kind,
+                        Button,
+                        Node {
+                            padding: UiRect::axes(px(16), px(10)),
+                            ..default()
+                        },
+                        BackgroundColor(pal::ROW),
+                    ))
+                    .with_children(|button| {
+                        button.spawn((DynamicLabel(kind), text_small("", pal::TEXT, 14.)));
+                    });
+                }
+            });
             body.spawn(text_small(
                 "Apply to use and save the selected preset. F3 cycles presets during gameplay.",
                 pal::TEXT_MUTED,
@@ -2330,6 +2438,7 @@ pub(super) fn install(app: &mut App) {
         (
             menu.after(super::browser::browse).before(super::input),
             super::cache_settings::update.after(menu),
+            dynamic_controls.after(menu),
         ),
     );
 }
@@ -2805,6 +2914,7 @@ impl Settings {
             record_matches: false,
             fullscreen: true,
             anti_aliasing: AntiAliasing::Msaa,
+            dynamic: Dynamic::default(),
         };
         let bindings = bindings_from_saved(&saved);
         Self {
@@ -2821,6 +2931,8 @@ impl Settings {
             draft_aim: saved.aim.validated(),
             graphics: saved.graphics,
             draft_graphics: saved.graphics,
+            dynamic: saved.dynamic,
+            draft_dynamic: saved.dynamic,
             map_cache: None,
             record_matches: false,
             fullscreen: true,
@@ -2957,6 +3069,33 @@ mod tests {
         assert_eq!(detail, Detail::Native);
         detail.cycle();
         assert_eq!(detail, Detail::Performance);
+    }
+
+    #[test]
+    fn dynamic_resolution_round_trips_settings_cfg_and_follows_the_draft() {
+        let defaults = from_text("volume = 0.5").dynamic;
+        assert_eq!(defaults, Dynamic::default());
+        let mut cfg = from_text("dynamic_resolution = 120\ndynamic_resolution_min = 60");
+        assert_eq!((cfg.dynamic.fps, cfg.dynamic.floor), (Some(120), 60));
+        let text = to_text(&cfg);
+        assert!(text.contains("\ndynamic_resolution = 120\n"), "{text}");
+        assert!(text.contains("\ndynamic_resolution_min = 60\n"), "{text}");
+        assert_eq!(from_text(&text).dynamic, cfg.dynamic);
+        cfg.dynamic = Dynamic::default();
+        assert!(to_text(&cfg).contains("\ndynamic_resolution = off\n"));
+        let odd = from_text("dynamic_resolution = 75\ndynamic_resolution_min = 3");
+        assert_eq!(odd.dynamic, Dynamic::default(), "values it does not offer");
+
+        let mut s = Settings::fresh();
+        assert!(!s.draft_changed());
+        s.draft_dynamic.next_target();
+        assert!(s.draft_changed());
+        assert_eq!(s.dynamic().fps, None, "the draft is not applied");
+        s.cancel();
+        assert_eq!(s.draft_dynamic, Dynamic::default());
+        s.draft_dynamic.next_floor();
+        s.restore_defaults();
+        assert_eq!(s.draft_dynamic, Dynamic::default());
     }
 
     #[test]
