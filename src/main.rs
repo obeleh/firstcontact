@@ -103,6 +103,7 @@ fn main() -> std::io::Result<()> {
         }
         Some("--server") => {
             println!("First Contact {VERSION}");
+            net::game_log::enable_server();
             if let Some(path) = std::env::var_os("FC_VERSION_FILE") {
                 std::fs::write(path, VERSION)?;
             }

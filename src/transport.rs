@@ -1,5 +1,7 @@
 //! Versioned Postcard frames. TCP establishes the session and carries durable events.
 //! Datagram input batches overlap so a single loss doesn't stall the next tick.
+#[cfg(feature = "client")]
+use super::game_log::{self, Tag};
 use super::{Input, Snapshot, Wire, delta};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
@@ -272,6 +274,8 @@ pub(super) struct Channel {
     pub map_switching: Option<String>,
     /// The server's switchable maps and its current one, once it has said (#204).
     pub maps: Option<(Vec<String>, String)>,
+    /// The match state last printed to stdout (#287).
+    logged: Option<super::game_log::Headline>,
 }
 
 #[cfg(feature = "client")]
@@ -372,9 +376,13 @@ impl Channel {
                         .find(|r| r.id == id)
                         .map(|r| r.name.clone())
                         .unwrap_or_else(|| format!("Guest P{id}"));
+                    game_log::emit(Tag::Chat, &game_log::chat(&sender, &text));
                     self.log.push(sender, text);
                 }
-                (_, false, Reply::NamedChat(name, text)) => self.log.push(name, text),
+                (_, false, Reply::NamedChat(name, text)) => {
+                    game_log::emit(Tag::Chat, &game_log::chat(&name, &text));
+                    self.log.push(name, text);
+                }
                 (_, false, Reply::Notice(line)) => {
                     if let Some(rest) = line.strip_prefix("Switching map to ") {
                         let slug = rest.trim_end_matches('.').trim();
@@ -382,6 +390,7 @@ impl Channel {
                             self.map_switching = Some(slug.to_owned());
                         }
                     }
+                    game_log::emit(Tag::Server, &line);
                     self.print(&line);
                     self.log.notice(line);
                 }
@@ -410,9 +419,14 @@ impl Channel {
                     self.scores = rows;
                 }
                 (_, false, Reply::Match(state)) => {
+                    if let Some(text) = game_log::match_change(self.logged, &state) {
+                        game_log::emit(Tag::Match, &text);
+                    }
+                    self.logged = Some(game_log::headline(&state));
                     self.game = (state.mode != super::GameMode::Deathmatch).then_some(state);
                 }
                 (_, false, Reply::Kill(kill)) => {
+                    game_log::emit(Tag::Kill, &game_log::kill(&kill));
                     if self.kills.len() == 16 {
                         self.kills.remove(0);
                     }
