@@ -189,6 +189,7 @@ pub fn spawn(commands: &mut Commands, images: &mut Assets<Image>) {
         });
 }
 
+#[allow(clippy::type_complexity)]
 pub fn update(
     p: Res<Player>,
     mut panel: Single<&mut Outline, With<VitalsPanel>>,

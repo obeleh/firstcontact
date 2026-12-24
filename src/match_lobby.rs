@@ -509,7 +509,7 @@ pub(super) fn setup(mut commands: Commands) {
         });
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(super) fn update(
     mut lobby: ResMut<MatchLobby>,
     mut link: Option<ResMut<net::Client>>,

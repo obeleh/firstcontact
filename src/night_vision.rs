@@ -259,7 +259,7 @@ pub fn spawn(commands: &mut Commands) {
     ));
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn update(
     time: Res<Time>,
     map: Res<Range>,

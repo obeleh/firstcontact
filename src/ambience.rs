@@ -101,6 +101,7 @@ impl Ambience {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn update(
     mut commands: Commands,
     time: Res<Time>,

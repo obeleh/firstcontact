@@ -340,7 +340,7 @@ impl Grid {
             let [a, b, c] = face.corners;
             let normal = (b - a).cross(c - a);
             let length = normal.length();
-            if !(length > 1e-6) {
+            if length.is_nan() || length <= 1e-6 {
                 continue;
             }
             let up = normal.y.abs() / length;

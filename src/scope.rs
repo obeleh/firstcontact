@@ -115,6 +115,7 @@ pub fn spawn(commands: &mut Commands) {
 
 /// Shows the scope while aimed through it, redrawn when the window's aspect
 /// ratio changes, and the breath left while breath is held or recovering.
+#[allow(clippy::type_complexity)]
 pub fn update(
     p: Res<Player>,
     window: Single<&Window>,

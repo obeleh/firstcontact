@@ -25,7 +25,7 @@ pub struct GlbPrimitive {
 }
 
 fn pad4(buf: &mut Vec<u8>, byte: u8) {
-    while buf.len() % 4 != 0 {
+    while !buf.len().is_multiple_of(4) {
         buf.push(byte);
     }
 }

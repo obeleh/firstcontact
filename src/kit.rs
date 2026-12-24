@@ -409,7 +409,7 @@ type BodyJoints<'w, 's> = Query<
     (Without<Remote>, Without<ArmJoint>),
 >;
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn remotes(
     link: Option<ResMut<net::Client>>,
     mut commands: Commands,

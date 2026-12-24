@@ -895,18 +895,17 @@ impl MapFile {
                 }
             }
         }
-        if let Some(scene) = &self.visual_scene {
-            if scene.is_empty()
+        if let Some(scene) = &self.visual_scene
+            && (scene.is_empty()
                 || scene.len() > 256
                 || scene.starts_with('/')
                 || scene.contains("..")
                 || scene.contains('\\')
-                || !scene.to_ascii_lowercase().ends_with(".glb")
-            {
-                return Err(invalid(format!(
-                    "invalid visual_scene path '{scene}' (must be a safe relative .glb path)"
-                )));
-            }
+                || !scene.to_ascii_lowercase().ends_with(".glb"))
+        {
+            return Err(invalid(format!(
+                "invalid visual_scene path '{scene}' (must be a safe relative .glb path)"
+            )));
         }
         if let Some(env) = &self.environment
             && (env.fog_color.is_some_and(|c| c > 0xffffff)
@@ -1014,8 +1013,10 @@ impl MapFile {
 
     pub fn to_range(&self, level: Level) -> io::Result<Range> {
         self.validate(level)?;
-        let mut range = Range::default();
-        range.3 = level;
+        let mut range = Range {
+            3: level,
+            ..Range::default()
+        };
         let (collision_trimesh, collision_tri_materials) = match self.collision_mesh.as_ref() {
             Some(cm) if !cm.indices.is_empty() => {
                 let verts: Vec<Vec3> = cm.vertices.iter().copied().map(Vec3::from_array).collect();
@@ -1413,13 +1414,16 @@ pub fn active_slug(level: Level) -> String {
         .unwrap_or_else(|| id(level).to_owned())
 }
 
+/// A loaded map: its level, content hash, map file bytes and optional scene.
+pub type LoadedMap = (Level, [u8; 32], Arc<[u8]>, Option<Vec<u8>>);
+
 /// Load and validate a map by slug from `FC_PACKAGES` (hot-reloading any newly
 /// staged PVC revision) or bundled `assets/maps/<slug>.map.json`, updating the
 /// dynamic registry atomically (#129).
 pub fn load_slug(
     slug: &str,
     read_scene: impl FnOnce(&Path, &str) -> io::Result<Vec<u8>>,
-) -> io::Result<(Level, [u8; 32], Arc<[u8]>, Option<Vec<u8>>)> {
+) -> io::Result<LoadedMap> {
     let slug = slug.trim().to_ascii_lowercase();
     if !valid_slug(&slug) {
         return Err(invalid(format!("invalid map name '{slug}'")));
@@ -1900,8 +1904,10 @@ mod tests {
         assert_eq!(world.0.iter().filter(|s| s.name == "trunk").count(), 1);
         // Standing, crouching, and sprinting players stop at the fir trunk.
         for (duck, jog) in [(false, false), (true, false), (false, true)] {
-            let mut p = crate::sim::Player::default();
-            p.jog = jog;
+            let mut p = crate::sim::Player {
+                jog,
+                ..Default::default()
+            };
             if duck {
                 p.height = 1.25;
             }
