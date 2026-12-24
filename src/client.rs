@@ -48,6 +48,8 @@ use bevy::audio::AddAudioSource;
 mod directional;
 #[path = "fullscreen.rs"]
 mod fullscreen;
+#[path = "garment.rs"]
+mod garment;
 #[path = "impact_prediction.rs"]
 mod impact_prediction;
 #[path = "killcam.rs"]
@@ -921,7 +923,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level, m
         )
         .add_audio_source::<directional::Voice>()
         .add_plugins(kit::shadow_only_plugin)
-        .add_plugins(view_finish::plugin)
+        .add_plugins((view_finish::plugin, garment::plugin))
         // Needs the mesh and material assets of the default plugins.
         .init_resource::<rifle_models::RifleModels>()
         .add_systems(

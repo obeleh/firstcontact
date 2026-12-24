@@ -699,6 +699,11 @@ pub struct RifleModels {
 impl FromWorld for RifleModels {
     fn from_world(world: &mut World) -> Self {
         let mut images = world.resource_mut::<Assets<Image>>();
+        let (normal, orm) = garment::relief(
+            &mut images,
+            include_bytes!("../assets/kit/brushed-normal.png"),
+            include_bytes!("../assets/kit/brushed-orm.png"),
+        );
         let composite = images.add(grain(false));
         let metal = images.add(grain(true));
         let mut tones = vec![];
@@ -720,6 +725,12 @@ impl FromWorld for RifleModels {
                                     }
                                     _ => Some(metal.clone()),
                                 };
+                                if matches!(part.tone, Tone::Metal | Tone::Optic | Tone::OpticTrim)
+                                {
+                                    finish.normal_map_texture = Some(normal.clone());
+                                    finish.occlusion_texture = Some(orm.clone());
+                                    finish.metallic_roughness_texture = Some(orm.clone());
+                                }
                                 let handle = materials.add(finish);
                                 tones.push((part.tone, handle.clone()));
                                 handle
