@@ -410,6 +410,7 @@ pub enum Joint {
     Arms,
     Thigh(f32),
     Shin(f32),
+    Boot(f32),
 }
 
 /// The armband that marks a remote soldier's team. Hidden without teams.
@@ -498,6 +499,11 @@ pub fn soldier(
                 Transform::from_xyz(sign * 0.115, 0.46, 0.),
             ))
             .id();
+        body.spawn((
+            Joint::Boot(sign),
+            SceneRoot(assets.load(GltfAssetLabel::Scene(1).from_asset("kit/shin.glb"))),
+            Transform::from_xyz(sign * 0.14, 0.066, 0.),
+        ));
         body.spawn((
             garment::Garment {
                 joints: [thigh, shin],
@@ -838,7 +844,29 @@ impl Joint {
                 head.translation = figure.chest.transform_point(pivot) - head.rotation * pivot;
                 head
             }
-            Self::Chest => figure.chest,
+            Self::Chest => {
+                // A small counter-turn at the hips without dragging the weapon
+                // or changing the aim or head transform.
+                let mut chest = figure.chest;
+                let stride = figure.shins[0].end().z - figure.shins[1].end().z;
+                let upright = ((chest.translation.y - 0.28) / 0.38).clamp(0., 1.);
+                chest.rotation *=
+                    Quat::from_rotation_y((stride * 0.16).clamp(-0.07, 0.07) * upright);
+                chest
+            }
+            Self::Boot(side) => {
+                let shin = figure.shins[usize::from(side > 0.)];
+                let ankle = shin.end();
+                // A planted foot stays level. Let it follow the shin as the
+                // foot comes up, and throughout crawling and ladder poses.
+                let lift = ((ankle.y - 0.066) / 0.15).clamp(0., 1.);
+                let prone = ((0.5 - figure.chest.translation.y) / 0.27).clamp(0., 1.);
+                let follow = lift.max(prone);
+                let rest = Quat::from_rotation_y(-side * 0.08);
+                Transform::from_translation(ankle).with_rotation(
+                    rest.slerp(shin.at.rotation, follow * follow * (3. - 2. * follow)),
+                )
+            }
             Self::Arms => figure.arms,
             Self::Thigh(side) => figure.thighs[usize::from(side > 0.)].at,
             Self::Shin(side) => figure.shins[usize::from(side > 0.)].at,
@@ -942,6 +970,28 @@ mod tests {
         let axis = t.rotation * Vec3::Y * (t.scale.y * 0.34);
         let start = t.translation - axis * 0.53;
         (start, start + axis)
+    }
+
+    #[test]
+    fn planted_boot_stays_level_through_stride_and_crouch() {
+        for height in [1.75, 1.25] {
+            for i in 0..24 {
+                let figure = Figure::new(
+                    &Rig::new(height, 0., 0.),
+                    i as f32 * std::f32::consts::TAU / 24.,
+                    Vec3::NEG_Z * 3.,
+                    0.,
+                );
+                for side in [-1., 1.] {
+                    let foot = Joint::Boot(side).pose(&figure);
+                    let ankle = figure.shins[usize::from(side > 0.)].end();
+                    assert!(foot.translation.abs_diff_eq(ankle, 1e-5));
+                    if ankle.y < 0.067 {
+                        assert!((foot.rotation * Vec3::Y).abs_diff_eq(Vec3::Y, 1e-4));
+                    }
+                }
+            }
+        }
     }
 
     #[test]

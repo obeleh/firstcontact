@@ -87,3 +87,7 @@ The weighted jacket and trouser meshes (near and far), twill and brushed-metal
 maps are original procedural assets. Rebuild them with the command in
 `scripts/bake_uniform.py`. Hair cards and loose webbing are generated in
 `src/garment.rs` and use no external source art.
+
+The articulated boot scene, pack, headset fittings and wraparound frames
+are original edits to the existing field kit. The rear pouch uses the
+same field ripstop as the carrier.

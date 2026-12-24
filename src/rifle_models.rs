@@ -214,10 +214,23 @@ fn bronze_scope() -> Vec<Part> {
         tube(0.024, 0.058, [0., y, -0.555], Optic),
         tube(0.021, 0.044, [0., y, -0.259], Optic),
         ring(0.028, 0.022, 0.033, -0.59, true),
-        ring(0.027, 0.020, 0.031, -0.238, true),
+        Part {
+            tone: Knurl,
+            ..ring(0.027, 0.020, 0.031, -0.238, true)
+        },
+        Part {
+            tone: Metal,
+            ..ring(0.026, 0.020, 0.004, -0.256, false)
+        },
+        ring(0.023, 0.020, 0.011, -0.263, false),
         Part {
             tone: OpticTrim,
             ..ring(0.025, 0.020, 0.007, -0.219, false)
+        },
+        // Smooth light trap inside the textured eyepiece.
+        Part {
+            tone: Rubber,
+            ..ring(0.0202, 0.0189, 0.012, -0.226, false)
         },
         lens(0.0225, [0., y, -0.596], Lens),
         lens(0.0205, [0., y, -0.234], Lens),
@@ -229,6 +242,12 @@ fn bronze_scope() -> Vec<Part> {
     for z in [-0.33, -0.47] {
         parts.push(block([0.030, 0.036, 0.017], [0., y - 0.021, z], Optic));
         parts.push(ring(0.020, 0.016, 0.016, z, false));
+        for x in [-0.018, 0.018] {
+            parts.push(block([0.009, 0.007, 0.018], [x, y, z], OpticTrim));
+            for dz in [-0.004, 0.004] {
+                parts.push(upright(0.0025, 0.002, [x, y + 0.004, z + dz], Metal));
+            }
+        }
     }
     parts
 }
@@ -399,6 +418,34 @@ pub fn parts(look: Look) -> Vec<Part> {
             }
             for z in [-0.26, -0.30, -0.34, -0.38, -0.42, -0.46, -0.50, -0.54] {
                 parts.push(block([0.028, 0.004, 0.028], [0., -0.022, z], OpticTrim));
+            }
+            // The dark rail sits on a continuous dovetail. Retain the
+            // recess between the mount and the bronze folded sheet.
+            parts.push(block([0.026, 0.005, 0.346], [0., -0.026, -0.4], Metal));
+            for side in [-1., 1.] {
+                parts.push(block(
+                    [0.002, 0.006, 0.315],
+                    [side * 0.025, -0.048, -0.385],
+                    OpticTrim,
+                ));
+                parts.push(bronze_panel(
+                    [0.004, 0.009, 0.306],
+                    [side * 0.025, -0.054, -0.385],
+                ));
+                for z in [-0.218, -0.284, -0.406, -0.552] {
+                    parts.push(across(0.005, 0.003, [side * 0.025, -0.071, z], Metal));
+                    parts.push(across(0.0026, 0.002, [side * 0.026, -0.071, z], Rubber));
+                }
+                parts.push(block(
+                    [0.003, 0.025, 0.067],
+                    [side * 0.025, -0.061, -0.179],
+                    Rubber,
+                ));
+            }
+            parts.push(block([0.044, 0.005, 0.015], [0., -0.031, -0.21], OpticTrim));
+            for z in [-0.26, -0.38, -0.50] {
+                parts.push(upright(0.004, 0.001, [0., -0.0198, z], Rubber));
+                parts.push(upright(0.0025, 0.001, [0., -0.0195, z], Metal));
             }
             parts.extend(bronze_scope());
             parts
