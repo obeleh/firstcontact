@@ -82,7 +82,7 @@ pub(super) fn flow_water(
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     for (flow, material) in &water {
-        if let Some(mut material) = materials.get_mut(&material.0) {
+        if let Some(material) = materials.get_mut(&material.0) {
             material.uv_transform.translation.x = (time.elapsed_secs() * flow.0).fract();
         }
     }
@@ -766,6 +766,7 @@ pub struct Scenery(Level, Option<[u8; 32]>);
 #[derive(Resource)]
 pub struct SkyTexture(pub Handle<Image>);
 
+#[allow(clippy::too_many_arguments)]
 pub fn scenery(
     mut commands: Commands,
     current: Query<(Entity, &Scenery)>,
@@ -2526,7 +2527,7 @@ fn shadow_cascades_and_contact_bias_ground_near_boots_and_reduce_distant_popping
         cfg.overlap_proportion >= 0.25,
         "overlap should prevent cascade popping"
     );
-    assert!(SHADOW_MAP_SIZE >= 4096);
+    const { assert!(SHADOW_MAP_SIZE >= 4096) };
     const {
         assert!(
             SHADOW_NORMAL_BIAS < 1.2,
@@ -2534,7 +2535,7 @@ fn shadow_cascades_and_contact_bias_ground_near_boots_and_reduce_distant_popping
         )
     };
     assert_eq!(WORLD_MSAA, Msaa::Sample4);
-    assert!(TEXTURE_ANISOTROPY >= 8);
+    const { assert!(TEXTURE_ANISOTROPY >= 8) };
 }
 
 #[cfg(test)]
