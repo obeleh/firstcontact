@@ -1070,8 +1070,21 @@ fn chat_label(mut commands: Commands) {
         });
 }
 
+/// The line under the chat while typing; nothing otherwise. The panel
+/// shows no key hints (#363).
+fn chat_prompt(draft: Option<&str>, waiting: bool, scrolled: usize) -> Option<String> {
+    let text = draft?;
+    let status = if waiting {
+        "Wait a second and retry".to_owned()
+    } else if scrolled > 0 {
+        format!("{scrolled} newer below | PgDn")
+    } else {
+        "Enter sends | Esc cancels | PgUp history".to_owned()
+    };
+    Some(format!("{text}_  {status}"))
+}
+
 fn chat_display(
-    prefs: Res<settings::Settings>,
     link: Option<Res<net::Client>>,
     c: Res<Controls>,
     mut label: Single<(&mut Node, &Children), With<ChatLabel>>,
@@ -1081,7 +1094,6 @@ fn chat_display(
         label.0.display = Display::None;
         return;
     };
-    label.0.display = Display::Flex;
     let open = c.draft.is_some();
     let (name, body, notice, hint) = (
         scene::color(hud_style::ACCENT_NORMAL),
@@ -1102,25 +1114,21 @@ fn chat_display(
             }
         }
     }
-    let prompt = if let Some(text) = &c.draft {
-        let scrolled = link.chat_scrolled();
-        let status = if c.waiting {
-            "Wait a second and retry".to_owned()
-        } else if scrolled > 0 {
-            format!("{scrolled} newer below | PgDn")
-        } else {
-            "Enter sends | Esc cancels | PgUp history".to_owned()
-        };
-        runs.push(("> ".into(), name));
-        format!("{text}_  {status}")
-    } else if prefs.bound(KeyCode::Tab) {
-        runs.push((String::new(), hint));
-        "Enter | Chat".into()
+    // Hide the empty panel when there is nothing to read or type.
+    label.0.display = if open || !runs.is_empty() {
+        Display::Flex
     } else {
-        runs.push((String::new(), hint));
-        "Enter | Chat    Tab | Scores".into()
+        Display::None
     };
-    runs.push((prompt, if open { body } else { hint }));
+    let prompt = chat_prompt(c.draft.as_deref(), c.waiting, link.chat_scrolled());
+    if prompt.is_none()
+        && let Some((last, _)) = runs.last_mut()
+    {
+        // No prompt line follows the last message.
+        last.truncate(last.trim_end_matches('\n').len());
+    }
+    runs.push((if prompt.is_some() { "> " } else { "" }.into(), name));
+    runs.push((prompt.unwrap_or_default(), if open { body } else { hint }));
     let mut runs = runs.into_iter();
     for &child in label.1 {
         let Ok((mut span, mut color)) = spans.get_mut(child) else {
@@ -2593,6 +2601,23 @@ fn display(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_chat_shows_no_key_hints_until_typing() {
+        assert_eq!(chat_prompt(None, false, 0), None);
+        assert_eq!(
+            chat_prompt(Some("hi"), false, 0).as_deref(),
+            Some("hi_  Enter sends | Esc cancels | PgUp history")
+        );
+        assert_eq!(
+            chat_prompt(Some(""), true, 2).as_deref(),
+            Some("_  Wait a second and retry")
+        );
+        assert_eq!(
+            chat_prompt(Some(""), false, 2).as_deref(),
+            Some("_  2 newer below | PgDn")
+        );
+    }
+
     #[test]
     fn the_throw_meter_fills_with_the_hold() {
         assert_eq!(
