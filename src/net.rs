@@ -1626,6 +1626,7 @@ Commands (type them here or in chat with a leading /):
   /logout             give up admin rights on this connection
 Admins only:
   /map <name>         switch map
+  /map next           switch to the next map in the server's rotation
   /iff names|friendly|off   set teammate name visibility
   /mode <mode>        switch mode (deathmatch|team|elimination|capture|snd)
   /match start|restart|end
@@ -1912,6 +1913,9 @@ struct Peer {
     frozen: bool,
     ready: bool,
     ping: Option<u16>,
+    /// Rejoined after a map switch from an address several players shared:
+    /// the grant waits for the name this player identifies with (#335).
+    rejoin: Option<std::net::IpAddr>,
 }
 impl Peer {
     /// Stand up fresh at `feet`, keeping the view direction.
@@ -2697,14 +2701,47 @@ fn validate_map_switch(current_slug: &str, text: &str, admin: bool) -> Result<Ma
     if raw_slug == current_slug {
         return Err(format!("Already playing {raw_slug}."));
     }
-    let (target, rev, bytes, scene) = maps::load_slug(&raw_slug, crate::map_art::read_scene)
-        .map_err(|e| format!("Cannot switch to '{raw_slug}': {e}"))?;
+    load_map_switch(raw_slug)
+}
+
+/// Load a map the server is about to switch to, for `/map` or the rotation.
+fn load_map_switch(slug: String) -> Result<MapSwitch, String> {
+    let (target, rev, bytes, scene) = maps::load_slug(&slug, crate::map_art::read_scene)
+        .map_err(|e| format!("Cannot switch to '{slug}': {e}"))?;
     if bytes.len() > map_join::MAX_BYTES {
         return Err(format!(
-            "Cannot switch to '{raw_slug}': layout exceeds transfer limit."
+            "Cannot switch to '{slug}': layout exceeds transfer limit."
         ));
     }
-    Ok((raw_slug, target, rev, bytes, scene))
+    Ok((slug, target, rev, bytes, scene))
+}
+
+/// The map after `current` in the server's rotation (#335). A map outside
+/// the rotation moves to its first entry; one map alone never rotates.
+fn next_in_rotation<'a>(rotation: &'a [String], current: &str) -> Option<&'a str> {
+    let next = match rotation.iter().position(|slug| slug == current) {
+        Some(i) => &rotation[(i + 1) % rotation.len()],
+        None => rotation.first()?,
+    };
+    (next != current).then_some(next.as_str())
+}
+
+/// Parse `FC_MAP_ROTATION`: comma-separated map slugs the server cycles
+/// through as matches finish (#335).
+pub fn map_rotation(value: &str) -> Result<Vec<String>, String> {
+    let rotation: Vec<String> = value
+        .split(',')
+        .map(|slug| slug.trim().to_ascii_lowercase())
+        .filter(|slug| !slug.is_empty())
+        .collect();
+    let known = maps::discover_maps();
+    match rotation.iter().find(|slug| !known.contains(slug)) {
+        Some(slug) => Err(format!(
+            "FC_MAP_ROTATION names an unknown map '{slug}'. Available: {}",
+            known.join(", ")
+        )),
+        None => Ok(rotation),
+    }
 }
 
 /// Format headless game-server runtime metrics in Prometheus exposition format (#127).
@@ -2745,14 +2782,18 @@ pub fn serve(listener: TcpListener, level: Level, skills: &[u8], mode: GameMode)
         skills,
         mode,
         crate::map_art::preload(std::path::Path::new("assets")),
+        &[],
     )
 }
+/// Serve a game. `rotation` lists the maps the server moves through as
+/// matches finish; empty keeps the map until an admin switches it (#335).
 pub fn serve_with_art(
     listener: TcpListener,
     mut level: Level,
     skills: &[u8],
     mode: GameMode,
     mut art: Vec<Option<Vec<u8>>>,
+    rotation: &[String],
 ) -> io::Result<()> {
     let mut iff = match std::env::var("FC_IFF") {
         Ok(value) => Iff::parse(&value).ok_or_else(|| {
@@ -2868,6 +2909,9 @@ pub fn serve_with_art(
     // Per address: nickname, admin, team and when the grant was made.
     type Grant = (Option<String>, bool, Option<Team>, Instant);
     let mut rejoin_grants: std::collections::HashMap<std::net::IpAddr, Vec<Grant>> = default();
+    // A map switch from `/map` or the rotation, applied once this tick's
+    // commands are done (#335).
+    let mut switch_to: Option<MapSwitch> = None;
     let mut waiting = None;
     let mut trace = net_trace::Server::open(level);
     let mut next = Instant::now();
@@ -3028,6 +3072,36 @@ pub fn serve_with_art(
         }
         if game.is_some() {
             balance_bots(&peers, &mut bots, &map, tick);
+        }
+        // A player who shared an address gets back the admin rights and side
+        // granted under the name it now identifies with (#335).
+        for i in 0..peers.len() {
+            let (Some(ip), Some(name)) = (peers[i].rejoin, peers[i].name.clone()) else {
+                continue;
+            };
+            peers[i].rejoin = None;
+            let now_grant = Instant::now();
+            let Some(list) = rejoin_grants.get_mut(&ip) else {
+                continue;
+            };
+            let Some(at) = list.iter().position(|(g_name, _, _, exp)| {
+                g_name.as_deref() == Some(&name) && *exp > now_grant
+            }) else {
+                continue;
+            };
+            let (_, g_admin, g_team, _) = list.remove(at);
+            peers[i].admin |= g_admin;
+            if let Some(side) = g_team
+                && peers[i].team.is_some_and(|t| t != side)
+            {
+                let occupied = alive_feet(&peers, &bots);
+                let feet = peers[i].spawn_feet;
+                peers[i].team = Some(side);
+                if let Some(at) = respawn_site(&map, feet, feet, &occupied, None, Some(side)) {
+                    peers[i].player.feet = at;
+                    peers[i].spawn_feet = at;
+                }
+            }
         }
         for p in peers.iter_mut().filter(|p| p.admin != p.told_admin) {
             p.told_admin = p.admin;
@@ -3461,61 +3535,19 @@ pub fn serve_with_art(
                 let list = maps::discover_maps().join(", ");
                 Ok(format!("available maps: {list} (current: {current_slug})"))
             } else if text.split_whitespace().next() == Some("/map") {
-                match validate_map_switch(&current_slug, &text, admin) {
-                    Ok((new_slug, target, new_rev, new_bytes, scene)) => {
-                        if art.len() > crate::map_art::SCENE_ID {
-                            art[crate::map_art::SCENE_ID] = scene;
-                            scene_index = index_scene(&art);
-                        }
-                        current_slug = new_slug;
-                        level = target;
-                        map_slot.store(
-                            map_state::encode(level),
-                            std::sync::atomic::Ordering::Relaxed,
-                        );
-                        revision = new_rev;
-                        bytes = new_bytes;
-                        map = level.build();
-                        nav = crate::nav::Nav::default();
-                        println!(
-                            "switched map to {current_slug} ({level:?}) revision {}",
-                            short_revision(&revision)
-                        );
-                        if let Some(g) = &mut game {
-                            g.phase = Phase::Warmup;
-                            g.score = [0; 2];
-                            g.round_reset = false;
-                            g.round_notice = None;
-                            g.bomb_until = None;
-                            g.bomb_defused = false;
-                            g.capture_ticks = [0, 0];
-                        }
-                        for (i, b) in bots.iter_mut().enumerate() {
-                            let skill = b.brain.skill();
-                            *b = Computer::new(level, i, skill, tick);
-                        }
-                        let grant_until = Instant::now() + Duration::from_secs(45);
-                        let note =
-                            transport::Reply::Notice(format!("Switching map to {current_slug}..."));
-                        for p in &mut peers {
-                            if let Ok(addr) = p.wire.socket.peer_addr() {
-                                rejoin_grants.entry(addr.ip()).or_default().push((
-                                    p.name.clone(),
-                                    p.admin,
-                                    p.team,
-                                    grant_until,
-                                ));
-                            }
-                            let _ = p.wire.send(&note);
-                        }
-                        peers.clear();
-                        joining.clear();
-                        scores.clear();
-                        announced = None;
-                        Ok(format!("switched map to {current_slug}"))
-                    }
-                    Err(e) => Err(e),
-                }
+                let next = text.split_whitespace().nth(1) == Some("next");
+                let chosen = if next && admin {
+                    next_in_rotation(rotation, &current_slug)
+                        .ok_or_else(|| "The server has no map rotation.".to_owned())
+                        .and_then(|slug| load_map_switch(slug.to_owned()))
+                } else {
+                    validate_map_switch(&current_slug, &text, admin)
+                };
+                chosen.map(|switch| {
+                    let done = format!("switched map to {}", switch.0);
+                    switch_to = Some(switch);
+                    done
+                })
             } else if text.split_whitespace().next() == Some("/mode") {
                 if !admin {
                     Err("Only server admins can switch modes.".into())
@@ -3663,6 +3695,56 @@ pub fn serve_with_art(
                     }
                 }
             }
+        }
+        if let Some((new_slug, target, new_rev, new_bytes, scene)) = switch_to.take() {
+            if art.len() > crate::map_art::SCENE_ID {
+                art[crate::map_art::SCENE_ID] = scene;
+                scene_index = index_scene(&art);
+            }
+            current_slug = new_slug;
+            level = target;
+            map_slot.store(
+                map_state::encode(level),
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            revision = new_rev;
+            bytes = new_bytes;
+            map = level.build();
+            nav = crate::nav::Nav::default();
+            println!(
+                "switched map to {current_slug} ({level:?}) revision {}",
+                short_revision(&revision)
+            );
+            if let Some(g) = &mut game {
+                g.phase = Phase::Warmup;
+                g.score = [0; 2];
+                g.round_reset = false;
+                g.round_notice = None;
+                g.bomb_until = None;
+                g.bomb_defused = false;
+                g.capture_ticks = [0, 0];
+            }
+            for (i, b) in bots.iter_mut().enumerate() {
+                let skill = b.brain.skill();
+                *b = Computer::new(level, i, skill, tick);
+            }
+            let grant_until = Instant::now() + Duration::from_secs(45);
+            let note = transport::Reply::Notice(format!("Switching map to {current_slug}..."));
+            for p in &mut peers {
+                if let Ok(addr) = p.wire.socket.peer_addr() {
+                    rejoin_grants.entry(addr.ip()).or_default().push((
+                        p.name.clone(),
+                        p.admin,
+                        p.team,
+                        grant_until,
+                    ));
+                }
+                let _ = p.wire.send(&note);
+            }
+            peers.clear();
+            joining.clear();
+            scores.clear();
+            announced = None;
         }
         // Observe once, then apply everyone's input before resolving any shot.
         if !bots.is_empty() {
@@ -4156,8 +4238,19 @@ pub fn serve_with_art(
                 living = [0; 2];
                 in_zone = [0; 2];
             }
+            let finishing = matches!(g.phase, Phase::Over(_));
             if let Some(phase) = g.advance_with_living(tick, sizes, living, in_zone) {
                 println!("match {phase:?} {:?}", g.score);
+                // The results have shown: on to the rotation's next map (#335).
+                if finishing
+                    && phase == Phase::Warmup
+                    && let Some(slug) = next_in_rotation(rotation, &current_slug)
+                {
+                    match load_map_switch(slug.to_owned()) {
+                        Ok(switch) => switch_to = Some(switch),
+                        Err(e) => eprintln!("map rotation: {e}"),
+                    }
+                }
                 if game_log::server() {
                     game_log::emit(game_log::Tag::Server, &g.announcement());
                 }
@@ -4276,16 +4369,21 @@ pub fn serve_with_art(
             let mut admin = local_admins && peer_ip.is_some_and(|ip| ip.is_loopback());
             let mut restored_name = None;
             let mut restored_team = None;
+            let mut rejoin = None;
             if let Some(ip) = peer_ip
                 && let Some(list) = rejoin_grants.get_mut(&ip)
             {
                 let now_grant = Instant::now();
                 list.retain(|(_, _, _, exp)| *exp > now_grant);
-                if !list.is_empty() {
+                if list.len() == 1 {
                     let (g_name, g_admin, g_team, _) = list.remove(0);
                     restored_name = g_name;
                     admin |= g_admin;
                     restored_team = g_team;
+                } else if !list.is_empty() {
+                    // Players behind one address: which grant is this one's
+                    // shows only when it says its name.
+                    rejoin = Some(ip);
                 }
             }
             if let Some(ref name) = restored_name {
@@ -4353,6 +4451,7 @@ pub fn serve_with_art(
                 frozen: false,
                 ready: false,
                 ping: None,
+                rejoin,
             });
             println!("join {id} {team:?}");
         }
@@ -6098,6 +6197,114 @@ mod tests {
         assert!(out.contains("firstcontact_server_max_late_us 1850\n"));
     }
 
+    #[test]
+    fn the_rotation_moves_on_to_the_next_map_and_wraps_round() {
+        let rotation: Vec<String> = ["embassy", "range", "castle"].map(String::from).into();
+        assert_eq!(next_in_rotation(&rotation, "embassy"), Some("range"));
+        assert_eq!(next_in_rotation(&rotation, "castle"), Some("embassy"));
+        // A map outside the rotation goes back to its start.
+        assert_eq!(next_in_rotation(&rotation, "wilderness"), Some("embassy"));
+        // One map, or none, never switches.
+        assert_eq!(next_in_rotation(&rotation[..1], "embassy"), None);
+        assert_eq!(next_in_rotation(&[], "embassy"), None);
+        assert_eq!(
+            map_rotation(" Embassy, range ,").unwrap(),
+            ["embassy", "range"]
+        );
+        assert!(map_rotation("embassy,moon").unwrap_err().contains("moon"));
+    }
+
+    /// #335: everyone connected follows the server to the rotation's next
+    /// map without asking to rejoin, and keeps their own name and side even
+    /// when they share an address.
+    #[cfg(feature = "client")]
+    #[test]
+    fn every_connected_player_follows_the_server_to_the_next_map_in_its_rotation() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            let rotation = ["embassy", "range"].map(String::from);
+            let art = crate::map_art::preload(std::path::Path::new("assets"));
+            let _ = serve_with_art(
+                listener,
+                Level::Embassy,
+                &[],
+                GameMode::Team,
+                art,
+                &rotation,
+            );
+        });
+        let mut players: Vec<_> = ["Sjuul", "Guest"]
+            .map(|name| {
+                let mut client = Client::with_latency(&addr, 0).expect("join Embassy");
+                client.identify(format!("name:{name}")).unwrap();
+                let world = client.world();
+                assert_eq!(world.0.3, Level::Embassy);
+                (client, world)
+            })
+            .into();
+        // Names and sides settled; local players are admins.
+        let seated = |players: &[(Client, (Range, Player))]| {
+            players
+                .iter()
+                .all(|(c, _)| c.verified_name().is_some() && c.admin() && c.team(c.id).is_some())
+        };
+        let start = Instant::now();
+        while !seated(&players) {
+            assert!(start.elapsed() < Duration::from_secs(10), "no identities");
+            for (c, (map, me)) in &mut players {
+                let _ = c.update(Input::default(), me, map);
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        let before: Vec<_> = players
+            .iter()
+            .map(|(c, _)| (c.verified_name().map(String::from), c.team(c.id)))
+            .collect();
+        assert_ne!(before[0].1, before[1].1, "one on each side");
+        players[0].0.say("/map next".into());
+        let start = Instant::now();
+        loop {
+            // The guest gets back first, so the admin's grant is the one on
+            // offer when it arrives.
+            let guest_back = {
+                let c = &players[1].0;
+                c.error.is_none() && !c.retrying() && c.level == Level::Range
+            };
+            for (i, (c, (map, me))) in players.iter_mut().enumerate().rev() {
+                if c.error.is_some() {
+                    // Nobody presses Enter: the client follows on its own.
+                    if i == 1 || guest_back {
+                        c.reconnect(false);
+                    }
+                } else if let Err(e) = c.update(Input::default(), me, map) {
+                    c.error = Some(e.to_string());
+                }
+            }
+            if players
+                .iter()
+                .all(|(c, _)| c.error.is_none() && !c.retrying() && c.level == Level::Range)
+                && seated(&players)
+            {
+                break;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(30),
+                "{:?}",
+                players
+                    .iter()
+                    .map(|(c, _)| (c.level, c.error.clone(), c.map_switching()))
+                    .collect::<Vec<_>>()
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let after: Vec<_> = players
+            .iter()
+            .map(|(c, _)| (c.verified_name().map(String::from), c.team(c.id)))
+            .collect();
+        assert_eq!(after, before);
+    }
+
     #[cfg(feature = "client")]
     #[test]
     fn seamless_map_switch_transitions_connected_client_preserving_name_and_admin() {
@@ -6663,6 +6870,7 @@ mod tests {
             frozen: false,
             ready: false,
             ping: None,
+            rejoin: None,
         };
         (sender, peer)
     }
