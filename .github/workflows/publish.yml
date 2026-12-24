@@ -60,7 +60,7 @@ jobs:
         if: runner.environment == 'github-hosted'
         with:
           key: macos-both
-      - run: python3 scripts/release_version.py --stamp
+      - run: python3 scripts/release_version.py --stamp --changelog assets/changelog.txt
       - name: Build both Mac clients with shared host dependencies
         run: |
           rustup target add aarch64-apple-darwin x86_64-apple-darwin
@@ -145,7 +145,7 @@ jobs:
         if: runner.environment == 'github-hosted'
         with:
           key: windows-gnu
-      - run: python3 scripts/release_version.py --stamp
+      - run: python3 scripts/release_version.py --stamp --changelog assets/changelog.txt
       - run: bash packaging/windows-cross.sh
       - uses: actions/upload-artifact@v7
         with:
@@ -168,7 +168,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2.9.3
         with:
           key: windows-x64
-      - run: python3 scripts/release_version.py --stamp
+      - run: python3 scripts/release_version.py --stamp --changelog assets/changelog.txt
       - shell: pwsh
         run: cargo build --release --locked --bin first-contact
       - shell: pwsh

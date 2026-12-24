@@ -5,7 +5,7 @@ from pathlib import Path
 from fc_version import FILES, HEADER, PACKAGE, formatted, git, release_type, require, version
 
 
-def release():
+def release(notes=None):
     require(git("rev-parse", "--is-shallow-repository").strip() == b"false",
             "release builds require full history (checkout fetch-depth: 0)")
     # The first main commit carrying this script marks the transition. Older
@@ -23,6 +23,7 @@ def release():
                zip(fields[::3], fields[1::3], fields[2::3])}
     for sha in git("rev-list", "--first-parent", "--reverse", history).decode().splitlines():
         changes = set()
+        entries = []
         stack = [sha]
         while stack:
             entry = pending.pop(stack.pop(), None)
@@ -32,12 +33,18 @@ def release():
             stack.extend(parents)
             if len(parents) <= 1 and HEADER.fullmatch(body.partition("\n")[0]):
                 changes.add(release_type(body))
+                subject = body.splitlines()[0]
+                kind, title = subject.split(": ", 1)
+                entries.append(f"{kind}  {title}")
         if "major" in changes:
             major, minor, patch = major + 1, 0, 0
         elif "minor" in changes:
             minor, patch = minor + 1, 0
         else:
             patch += 1
+        if notes is not None and entries:
+            number = formatted((major, minor, patch))
+            notes.append("\n".join(f"v{number}  {entry}" for entry in reversed(entries)))
     return formatted((major, minor, patch))
 
 
@@ -53,8 +60,12 @@ def stamp(number):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--stamp", action="store_true", help="stamp a disposable build checkout")
+    parser.add_argument("--changelog", type=Path, help="write offline desktop release history")
     args = parser.parse_args()
-    number = release()
+    notes = []
+    number = release(notes)
+    if args.changelog:
+        args.changelog.write_text("\n".join(reversed(notes)) + "\n", encoding="utf-8")
     if args.stamp:
         stamp(number)
     print(number)
