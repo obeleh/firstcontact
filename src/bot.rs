@@ -99,6 +99,8 @@ pub struct Bot {
     strafe_sign: f32,
     strafe_hold: u16,
     reaction: f32,
+    /// The soldier the bot last aimed at.
+    target: Option<u64>,
     turn_delay: f32,
     turn_unsettle: f32,
     burst_remaining: u16,
@@ -129,6 +131,10 @@ struct Memory {
     last_tick: u32,
     visible: bool,
     reassess: f32,
+    /// Where the bot believes the target's feet are while tracking it. It
+    /// trails a moving target by the bot's tracking lag, so strafing and
+    /// sudden reversals throw the aim off as they would a person's (#238).
+    tracked: Vec3,
 }
 
 struct Params {
@@ -138,6 +144,8 @@ struct Params {
     spot_scale: f32,
     range_noise_gain: f32,
     hear_delay: f32,
+    /// Seconds the aim trails a moving target (#238).
+    track_lag: f32,
     aim_noise: f32,
     turn_rate: f32,
     burst: (u16, u16),
@@ -150,12 +158,13 @@ struct Params {
 fn params_for(skill: u8) -> Params {
     match skill.clamp(1, 5) {
         1 => Params {
-            reaction: 0.55,
+            reaction: 0.60,
             reassess_per_rad: 0.36,
             react_per_100m: 0.55,
             spot_scale: 1.50,
             range_noise_gain: 1.45,
             hear_delay: 0.22,
+            track_lag: 0.14,
             aim_noise: 0.035,
             turn_rate: 1.6,
             burst: (10, 20),
@@ -165,12 +174,13 @@ fn params_for(skill: u8) -> Params {
             desired_distance: 18.0,
         },
         2 => Params {
-            reaction: 0.38,
+            reaction: 0.48,
             reassess_per_rad: 0.28,
             react_per_100m: 0.44,
             spot_scale: 1.25,
             range_noise_gain: 1.20,
             hear_delay: 0.17,
+            track_lag: 0.11,
             aim_noise: 0.022,
             turn_rate: 2.6,
             burst: (14, 28),
@@ -180,12 +190,13 @@ fn params_for(skill: u8) -> Params {
             desired_distance: 22.0,
         },
         3 => Params {
-            reaction: 0.26,
+            reaction: 0.38,
             reassess_per_rad: 0.22,
             react_per_100m: 0.34,
             spot_scale: 1.00,
             range_noise_gain: 0.95,
             hear_delay: 0.12,
+            track_lag: 0.09,
             aim_noise: 0.013,
             turn_rate: 3.8,
             burst: (18, 32),
@@ -195,12 +206,13 @@ fn params_for(skill: u8) -> Params {
             desired_distance: 26.0,
         },
         4 => Params {
-            reaction: 0.17,
+            reaction: 0.31,
             reassess_per_rad: 0.16,
             react_per_100m: 0.25,
             spot_scale: 0.78,
             range_noise_gain: 0.72,
             hear_delay: 0.08,
+            track_lag: 0.078,
             aim_noise: 0.008,
             turn_rate: 5.2,
             burst: (22, 40),
@@ -210,12 +222,13 @@ fn params_for(skill: u8) -> Params {
             desired_distance: 30.0,
         },
         _ => Params {
-            reaction: 0.10,
+            reaction: 0.25,
             reassess_per_rad: 0.11,
             react_per_100m: 0.18,
             spot_scale: 0.60,
             range_noise_gain: 0.52,
             hear_delay: 0.05,
+            track_lag: 0.068,
             aim_noise: 0.0045,
             turn_rate: 7.0,
             burst: (26, 48),
@@ -304,6 +317,7 @@ impl Bot {
             strafe_sign: 1.0,
             strafe_hold: 0,
             reaction: params_for(skill).reaction,
+            target: None,
             turn_delay: 0.0,
             turn_unsettle: 0.0,
             burst_remaining: 0,
@@ -350,6 +364,7 @@ impl Bot {
                     last_tick: self.tick,
                     visible: false,
                     reassess: params.reaction,
+                    tracked: c.feet,
                 });
             }
         }
@@ -439,6 +454,17 @@ impl Bot {
 
         self.update_memories(map, me, opponents);
         let target = self.pick_target(me).cloned();
+        // Switching to another soldier means finding them in the sights and
+        // deciding again, even one already known (#238).
+        let switched = target.as_ref().map(|t| t.id);
+        if switched.is_some() && switched != self.target {
+            if self.target.is_some()
+                && let Some(m) = self.memories.iter_mut().find(|m| Some(m.id) == switched)
+            {
+                m.reassess = m.reassess.max(params.reaction);
+            }
+            self.target = switched;
+        }
 
         let (desired_yaw, desired_pitch, aim_point, los, dist) =
             self.aim_target(me, target.as_ref(), &params);
@@ -640,6 +666,7 @@ impl Bot {
             last_tick: now,
             visible: false,
             reassess: reassess_delay(&params, angle, distance),
+            tracked: feet,
         });
     }
 
@@ -669,6 +696,13 @@ impl Bot {
             }
             seen_this_tick.push(*id);
             if let Some(m) = self.memories.iter_mut().find(|m| m.id == *id) {
+                if now.wrapping_sub(m.last_tick) > 1 {
+                    // Back in view: the estimate starts from where it is seen.
+                    m.tracked = opp.feet;
+                }
+                m.tracked = m
+                    .tracked
+                    .lerp(opp.feet, 1. - (-DT / params.track_lag).exp());
                 m.feet = opp.feet;
                 m.height = opp.height;
                 m.last_tick = now;
@@ -711,6 +745,7 @@ impl Bot {
                     last_tick: now,
                     visible: true,
                     reassess: reassess_delay(&params, angle, dist),
+                    tracked: opp.feet,
                 });
             }
         }
@@ -743,7 +778,7 @@ impl Bot {
         let (ny, np) = (ny * settle_scale, np * settle_scale);
         match target {
             Some(mem) if mem.visible => {
-                let aim_point = mem.feet + Vec3::Y * mem.height * 0.55;
+                let aim_point = mem.tracked + Vec3::Y * mem.height * 0.55;
                 let to = aim_point - me.eye();
                 let dist = to.length();
                 let dir = if dist > 1e-4 { to / dist } else { Vec3::NEG_Z };
@@ -2111,7 +2146,9 @@ mod tests {
 
         // A 3 m deck with a flight of 20 cm steps down to the enemy's side.
         let mut map = platform(3., true);
-        for i in 0..15 {
+        // Fourteen steps; a fifteenth would be a zero-height box, which a
+        // downward ray hits from below and reads as missing ground.
+        for i in 0..14 {
             let top = 2.8 - 0.2 * i as f32;
             let z = -4.15 - 0.3 * i as f32;
             map.block("step", vec3(0., top / 2., z), vec3(8., top, 0.3), 0);
@@ -2148,6 +2185,191 @@ mod tests {
             assert!(out.yaw.is_finite() && out.pitch.is_finite());
             assert!(out.pitch.abs() <= 1.47);
         }
+    }
+
+    /// One bot against one soldier on open ground (#238): seconds from the
+    /// target entering view to the first shot, whether that shot hits, and
+    /// the share of shots that hit during the first three seconds of fire.
+    /// A moving target strafes side to side at a jog, reversing like a
+    /// player tapping left and right.
+    #[derive(Default, Clone, Copy)]
+    struct Duel {
+        first_shot: Option<f32>,
+        first_hit: bool,
+        hits: u32,
+        shots: u32,
+    }
+
+    fn duel(skill: u8, seed: u64, dist: f32, moving: bool) -> Duel {
+        let mut map = Range::default();
+        map.block("ground", vec3(0., -0.5, -60.), vec3(300., 1., 300.), 0);
+        let mut bot = Bot::new(skill, seed);
+        let mut me = Player {
+            feet: Vec3::ZERO,
+            // The target starts 20 degrees off the bot's sights.
+            yaw: 0.35,
+            ..Default::default()
+        };
+        let mut target = Player {
+            feet: vec3(0., 0., -dist),
+            ..Default::default()
+        };
+        let mut duel = Duel::default();
+        let mut opened = None;
+        let mut nav = Nav::default();
+        for tick in 0..(64 * 6) {
+            let t = tick as f32 * DT;
+            if moving {
+                // 3.5 m/s, reversing every 0.4 to 0.9 s.
+                let phase = (t * 1.6 + seed as f32 * 0.37).sin();
+                target.feet.x += 3.5 * DT * phase.signum();
+            }
+            let mut input = bot.think(&map, &mut nav, &me, &[(1, &target)]);
+            // Hold the bot still so only perception and aim are measured.
+            input.movement = Vec2::ZERO;
+            input.jog = false;
+            input.duck = false;
+            input.prone = false;
+            input.peek = 0;
+            input.jump = false;
+            let Some(shot) = input.apply(&mut me, &map) else {
+                continue;
+            };
+            me.feet = Vec3::ZERO;
+            let chest = target.feet + Vec3::Y * target.height * 0.62;
+            let dir = (shot.end - shot.eye).normalize_or_zero();
+            let along = (chest - shot.eye).dot(dir).max(0.);
+            let miss = (shot.eye + dir * along).distance(chest);
+            // About the half-width of a torso.
+            let hit = miss < 0.24;
+            if duel.first_shot.is_none() {
+                duel.first_shot = Some(t);
+                duel.first_hit = hit;
+                opened = Some(t);
+            }
+            if opened.is_some_and(|o| t - o < 3.) {
+                duel.shots += 1;
+                duel.hits += u32::from(hit);
+            }
+        }
+        duel
+    }
+
+    /// Medians and rates over many seeds, by skill.
+    fn duels(skill: u8, dist: f32, moving: bool) -> (f32, f32, f32) {
+        let runs: Vec<_> = (0..24)
+            .map(|seed| duel(skill, seed, dist, moving))
+            .collect();
+        let mut times: Vec<f32> = runs.iter().filter_map(|d| d.first_shot).collect();
+        times.sort_by(f32::total_cmp);
+        let median = times.get(times.len() / 2).copied().unwrap_or(f32::INFINITY);
+        let fired = runs
+            .iter()
+            .filter(|d| d.first_shot.is_some())
+            .count()
+            .max(1);
+        let first = runs.iter().filter(|d| d.first_hit).count() as f32 / fired as f32;
+        let (hits, shots) = runs
+            .iter()
+            .fold((0, 0), |(h, s), d| (h + d.hits, s + d.shots));
+        (median, first, hits as f32 / shots.max(1) as f32)
+    }
+
+    #[test]
+    fn bots_take_human_time_to_shoot_and_miss_a_strafing_target() {
+        let mut close = vec![];
+        for moving in [false, true] {
+            for dist in [15., 40., 80.] {
+                for skill in 1..=5 {
+                    let row = duels(skill, dist, moving);
+                    // `cargo test -- --nocapture` prints the balance table.
+                    println!(
+                        "{} {dist:>3} m skill {skill}: first shot {:.2} s, first hit {:>3.0}%, hit rate {:>3.0}%",
+                        if moving { "moving" } else { "static" },
+                        row.0,
+                        row.1 * 100.,
+                        row.2 * 100.
+                    );
+                    if dist == 15. {
+                        close.push((moving, skill, row));
+                    }
+                }
+            }
+        }
+        let at = |moving: bool, skill: u8| {
+            close
+                .iter()
+                .find(|(m, s, _)| *m == moving && *s == skill)
+                .unwrap()
+                .2
+        };
+        for skill in 1..=5 {
+            let (time, _, still) = at(false, skill);
+            let (_, _, strafing) = at(true, skill);
+            // People need about a third of a second to notice, turn and
+            // settle before a first shot; bots no longer fire in 0.17 s.
+            assert!(time >= 0.3, "skill {skill} fires after {time:.2} s");
+            if skill > 1 {
+                assert!(
+                    time < at(false, skill - 1).0,
+                    "skill {skill} reacts faster than {}",
+                    skill - 1
+                );
+                assert!(
+                    strafing >= at(true, skill - 1).2,
+                    "skill {skill} tracks at least as well as {}",
+                    skill - 1
+                );
+            }
+            if skill >= 3 {
+                assert!(
+                    strafing < still - 0.15,
+                    "skill {skill}: strafing {strafing:.2} vs standing {still:.2}"
+                );
+            }
+        }
+        assert!(at(true, 5).2 <= 0.85, "skill 5 no longer tracks perfectly");
+    }
+
+    #[test]
+    fn turning_back_to_a_known_target_costs_a_reaction() {
+        let mut map = Range::default();
+        map.block("ground", vec3(0., -0.5, -30.), vec3(100., 1., 100.), 0);
+        let mut bot = Bot::new(5, 3);
+        let mut me = Player {
+            ads: 1.,
+            ..Default::default()
+        };
+        let near = Player {
+            feet: vec3(0., 0., -12.),
+            ..Default::default()
+        };
+        let far = Player {
+            feet: vec3(4., 0., -20.),
+            ..Default::default()
+        };
+        let mut nav = Nav::default();
+        let mut think = |me: &mut Player, opponents: &[(u64, &Player)]| {
+            let out = bot.think(&map, &mut nav, me, opponents);
+            me.yaw = out.yaw;
+            me.pitch = out.pitch;
+            out.fire
+        };
+        // Engage the near soldier until the first shot.
+        assert!((0..128).any(|_| think(&mut me, &[(1, &near), (2, &far)])));
+        // It ducks out of sight; the bot turns to the other one.
+        for _ in 0..48 {
+            think(&mut me, &[(2, &far)]);
+        }
+        // When it shows again, the bot must find it in its sights anew.
+        let reaction = params_for(5).reaction;
+        let held = (0..64)
+            .take_while(|_| !think(&mut me, &[(1, &near), (2, &far)]))
+            .count();
+        assert!(
+            held as f32 * DT >= reaction * 0.9,
+            "fired after {held} ticks"
+        );
     }
 
     #[test]
