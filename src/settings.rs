@@ -1099,6 +1099,7 @@ impl Settings {
 
     /// Master volume from 0 (muted) to 1. Follows the slider while the menu is
     /// open, so the player hears a change before applying it.
+    #[allow(clippy::misnamed_getters)] // the draft, on purpose: see above
     pub fn volume(&self) -> f32 {
         self.draft_volume
     }
@@ -1287,6 +1288,7 @@ impl Settings {
             return Ok(());
         }
         // Resolve conflicts with every other binding.
+        #[allow(clippy::needless_range_loop)] // draft_bindings[i] changes in the loop
         for i in 0..self.draft_bindings.len() {
             if i == index {
                 continue;
@@ -1446,7 +1448,7 @@ pub(super) struct Root;
 #[derive(Component)]
 struct CategoryTab(Category);
 #[derive(Component)]
-struct CategoryTabLabel(Category);
+struct CategoryTabLabel;
 #[derive(Component)]
 struct CategoryGroup(Category);
 #[derive(Component)]
@@ -1588,7 +1590,7 @@ pub(super) fn setup(mut commands: Commands) {
             },
             BackgroundColor(pal::BACKDROP),
         ))
-        .with_children(|root| build_panel(root));
+        .with_children(build_panel);
 }
 
 fn build_panel(root: &mut ChildSpawnerCommands) {
@@ -1862,7 +1864,7 @@ fn build_sidebar(body: &mut ChildSpawnerCommands) {
             ))
             .with_children(|c| {
                 c.spawn((
-                    CategoryTabLabel(cat),
+                    CategoryTabLabel,
                     Text::new(cat.label()),
                     TextFont {
                         font_size: 14.,
@@ -1978,7 +1980,7 @@ fn build_middle(body: &mut ChildSpawnerCommands) {
 }
 
 fn build_action_row(group: &mut ChildSpawnerCommands, target: Target, row_pos: usize) {
-    let bg = if row_pos % 2 == 0 {
+    let bg = if row_pos.is_multiple_of(2) {
         pal::ROW
     } else {
         pal::ROW_ALT
@@ -2547,6 +2549,7 @@ fn occlusion_controls(
         }
     }
 }
+#[allow(clippy::too_many_arguments)]
 fn menu(
     mut s: ResMut<Settings>,
     mut detail: ResMut<Detail>,
@@ -2686,15 +2689,15 @@ fn menu(
                 requested_select = Some(sb.target);
             }
         }
-        if let Some(RowButton(i)) = row {
-            if pressed {
-                requested_select = Some(*i);
-            }
+        if let Some(RowButton(i)) = row
+            && pressed
+        {
+            requested_select = Some(*i);
         }
-        if let Some(CategoryTab(cat)) = tab {
-            if pressed {
-                requested_category = Some(*cat);
-            }
+        if let Some(CategoryTab(cat)) = tab
+            && pressed
+        {
+            requested_category = Some(*cat);
         }
         if def.is_some() && pressed {
             action = Action::Defaults;
@@ -2739,15 +2742,15 @@ fn menu(
     if let Some(preset) = requested_preset {
         s.draft_graphics = preset;
     }
-    if let Some(cat) = requested_category {
-        if cat != s.category {
-            s.category = cat;
-            let first = s.category_actions(cat).next();
-            if let Some(first) = first {
-                s.selected = Target::Key(first);
-            }
-            s.capturing = None;
+    if let Some(cat) = requested_category
+        && cat != s.category
+    {
+        s.category = cat;
+        let first = s.category_actions(cat).next();
+        if let Some(first) = first {
+            s.selected = Target::Key(first);
         }
+        s.capturing = None;
     }
     if let Some(i) = requested_select {
         s.selected = i;
@@ -2811,7 +2814,7 @@ fn menu(
         if let Some(RowLabel(target)) = row_label {
             text.0 = target.name().into();
         }
-        if let Some(CategoryTabLabel(_)) = tab_label {
+        if let Some(CategoryTabLabel) = tab_label {
             // handled via color below
         }
         if title.is_some() {

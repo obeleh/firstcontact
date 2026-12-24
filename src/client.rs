@@ -2,6 +2,10 @@
 mod ambience;
 #[path = "ambient_occlusion.rs"]
 mod ambient_occlusion;
+#[path = "ammo_hud.rs"]
+mod ammo_hud;
+#[path = "console.rs"]
+mod console;
 #[path = "debug_geometry.rs"]
 mod debug_geometry;
 #[path = "dev_shot.rs"]
@@ -16,12 +20,8 @@ mod foliage;
 mod frag;
 #[path = "freeze.rs"]
 mod freeze;
-#[path = "ammo_hud.rs"]
-mod ammo_hud;
 #[path = "hud_style.rs"]
 mod hud_style;
-#[path = "console.rs"]
-mod console;
 #[path = "iff.rs"]
 mod iff;
 #[path = "kill_feed.rs"]
@@ -61,6 +61,8 @@ mod spectate;
 use crate::{net, sim};
 #[path = "cache_settings.rs"]
 mod cache_settings;
+#[path = "level_editor.rs"]
+mod level_editor;
 #[path = "match_hud.rs"]
 mod match_hud;
 #[path = "match_lobby.rs"]
@@ -69,18 +71,16 @@ mod match_lobby;
 mod meadow;
 #[path = "scene.rs"]
 mod scene;
-#[path = "sky.rs"]
-mod sky;
-#[path = "surfaces.rs"]
-mod surfaces;
 #[path = "scoreboard.rs"]
 mod scoreboard;
 #[path = "server_controls.rs"]
 mod server_controls;
-#[path = "level_editor.rs"]
-mod level_editor;
 #[path = "settings.rs"]
 mod settings;
+#[path = "sky.rs"]
+mod sky;
+#[path = "surfaces.rs"]
+mod surfaces;
 use bevy::{
     input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll},
     prelude::*,
@@ -1651,6 +1651,7 @@ fn remote_steps(c: &mut Controls, others: &[net::Pose], map: &Range, eye: Vec3) 
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn simulate(
     mut p: ResMut<Player>,
     mut c: ResMut<Controls>,
@@ -2368,6 +2369,7 @@ fn respawn_message(
     };
 }
 
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn display(
     prefs: Res<settings::Settings>,
     fixed: Res<Time<Fixed>>,
@@ -2503,9 +2505,19 @@ fn display(
     };
     let rifle_specs = p.rifle.specs();
     let role_tag = match p.role {
-        UnitRole::Medic => format!("{} ({}, {} MED)", p.role.specs().label, rifle_specs.label, p.medkits),
+        UnitRole::Medic => format!(
+            "{} ({}, {} MED)",
+            p.role.specs().label,
+            rifle_specs.label,
+            p.medkits
+        ),
         UnitRole::Grenadier => {
-            format!("{} ({}, {}x40mm)", p.role.specs().label, rifle_specs.label, p.grenades)
+            format!(
+                "{} ({}, {}x40mm)",
+                p.role.specs().label,
+                rifle_specs.label,
+                p.grenades
+            )
         }
         _ => format!("{} ({})", p.role.specs().label, rifle_specs.label),
     };
@@ -2744,10 +2756,22 @@ mod tests {
             schema: crate::sim::maps::SCHEMA,
             id: "castle".into(),
             spawns: vec![
-                crate::sim::maps::SpawnData { pos: [-2., -2.], yaw: 0. },
-                crate::sim::maps::SpawnData { pos: [2., -2.], yaw: 0. },
-                crate::sim::maps::SpawnData { pos: [-2., 2.], yaw: 0. },
-                crate::sim::maps::SpawnData { pos: [2., 2.], yaw: 0. },
+                crate::sim::maps::SpawnData {
+                    pos: [-2., -2.],
+                    yaw: 0.,
+                },
+                crate::sim::maps::SpawnData {
+                    pos: [2., -2.],
+                    yaw: 0.,
+                },
+                crate::sim::maps::SpawnData {
+                    pos: [-2., 2.],
+                    yaw: 0.,
+                },
+                crate::sim::maps::SpawnData {
+                    pos: [2., 2.],
+                    yaw: 0.,
+                },
             ],
             solids: vec![crate::sim::maps::SolidData {
                 name: "ground".into(),
@@ -2759,8 +2783,14 @@ mod tests {
             }],
             collision_mesh: Some(crate::sim::maps::CollisionMesh {
                 vertices: vec![
-                    [-4., 0., -4.], [0., 0., -4.], [0., 0., 4.], [-4., 0., 4.],
-                    [0., 0., -4.], [4., 0., -4.], [4., 0., 4.], [0., 0., 4.],
+                    [-4., 0., -4.],
+                    [0., 0., -4.],
+                    [0., 0., 4.],
+                    [-4., 0., 4.],
+                    [0., 0., -4.],
+                    [4., 0., -4.],
+                    [4., 0., 4.],
+                    [0., 0., 4.],
                 ],
                 indices: vec![[0, 1, 2], [0, 2, 3], [4, 5, 6], [4, 6, 7]],
                 materials: vec!["grass".into(), "metal".into()],
@@ -2773,7 +2803,11 @@ mod tests {
         let grass_land = hop_sounds(&map, vec3(-2., 0., 0.), true, 1.0, 0., 0);
         assert!(grass_land.iter().any(|s| s.path.starts_with("grass")));
         assert!(grass_land.iter().any(|s| s.path == "dirt.ogg"));
-        assert!(!grass_land.iter().any(|s| s.path == "metal.ogg" || s.path == "stone.ogg"));
+        assert!(
+            !grass_land
+                .iter()
+                .any(|s| s.path == "metal.ogg" || s.path == "stone.ogg")
+        );
 
         // Landing on metal plate at (2, 0, 0) plays hard steps + metal thud.
         let metal_land = hop_sounds(&map, vec3(2., 0., 0.), true, 1.0, 0., 0);
@@ -2991,7 +3025,10 @@ mod tests {
         let faint_lo = body_hit_volume(40.0).expect("40m hit faint");
         let faint_hi = body_hit_volume(59.0).expect("59m hit faint");
         assert!(close > mid && mid > faint_lo && faint_lo > faint_hi);
-        assert!(faint_lo <= 0.12 && faint_hi > 0.0, "40-59m must be faint only");
+        assert!(
+            faint_lo <= 0.12 && faint_hi > 0.0,
+            "40-59m must be faint only"
+        );
         assert!(body_hit_volume(59.1).is_none(), ">59m must be silent");
         assert!(body_hit_volume(80.0).is_none(), "80m must be silent");
 
