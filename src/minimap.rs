@@ -11,7 +11,8 @@
 //! heard walking, sprinting or firing nearby.
 //!
 //! Objective modes ring their zone under the blips (#268): the smoke
-//! capture zone in Capture and the bomb site in Search & Destroy.
+//! capture zone in Capture and the bomb site in Search & Destroy. A dotted
+//! circle shows the range of your own and your team's motion sensors (#359).
 
 use super::*;
 use crate::sim::chart::{self, Grid, Layer, Shape};
@@ -74,6 +75,23 @@ pub(super) struct Blip(usize);
 /// The ring marking a game mode's objective zone (#268).
 #[derive(Component)]
 pub(super) struct Zone(net::ObjectiveKind);
+
+/// The dotted circle around one of your side's motion sensors (#359).
+#[derive(Component)]
+pub(super) struct SensorRing(usize);
+/// Rings drawn at once: as many as a snapshot sends sensors.
+const SENSOR_RINGS: usize = 4;
+/// Dots around each sensor ring.
+const RING_DOTS: usize = 28;
+/// Pale cyan, apart from the team colors, the zones and the enemy blips.
+const SENSOR_RING: u32 = 0x8fe3ff;
+
+/// Where dot `i` of a ring sits, as fractions of the ring's bounding
+/// square from its top-left corner.
+fn ring_dot(i: usize) -> Vec2 {
+    let turn = std::f32::consts::TAU * i as f32 / RING_DOTS as f32;
+    Vec2::splat(0.5) + 0.5 * Vec2::from_angle(turn)
+}
 
 /// Ring color and letter for each kind of objective zone: the pale grey of
 /// the capture smoke, and red for the bomb site.
@@ -249,6 +267,36 @@ fn spawn_chart(view: &mut ChildSpawnerCommands, image: Handle<Image>) {
                     ));
                 });
         }
+        let ring_color = scene::color(SENSOR_RING).with_alpha(0.8);
+        for slot in 0..SENSOR_RINGS {
+            chart
+                .spawn((
+                    SensorRing(slot),
+                    Node {
+                        position_type: PositionType::Absolute,
+                        ..default()
+                    },
+                    Visibility::Hidden,
+                ))
+                .with_children(|ring| {
+                    for i in 0..RING_DOTS {
+                        let at = ring_dot(i);
+                        ring.spawn((
+                            Node {
+                                position_type: PositionType::Absolute,
+                                left: percent(at.x * 100.),
+                                top: percent(at.y * 100.),
+                                width: px(2),
+                                height: px(2),
+                                margin: UiRect::all(px(-1)),
+                                border_radius: BorderRadius::MAX,
+                                ..default()
+                            },
+                            BackgroundColor(ring_color),
+                        ));
+                    }
+                });
+        }
         for slot in 0..BLIPS {
             chart.spawn((
                 Blip(slot),
@@ -395,11 +443,39 @@ pub(super) fn update(
 /// Where `zone` sits on the chart as fractions of its width and height:
 /// the top-left corner of the ring's bounding square and its size.
 fn zone_box(drawn: &Drawn, zone: &net::Objective) -> (Vec2, Vec2) {
-    let corner = zone.center - Vec2::splat(zone.radius) - drawn.min;
-    (
-        corner / drawn.span,
-        Vec2::splat(2. * zone.radius) / drawn.span,
-    )
+    circle_box(drawn, zone.center, zone.radius)
+}
+
+/// The bounding square of a circle on the chart, as fractions of its width
+/// and height: top-left corner and size.
+fn circle_box(drawn: &Drawn, center: Vec2, radius: f32) -> (Vec2, Vec2) {
+    let corner = center - Vec2::splat(radius) - drawn.min;
+    (corner / drawn.span, Vec2::splat(2. * radius) / drawn.span)
+}
+
+/// Rings the range of each of your side's motion sensors with dots (#359).
+/// Enemy sensors, offline play and a map without a chart show none.
+pub(super) fn sensor_rings(
+    link: Option<Res<net::Client>>,
+    drawn: Res<Drawn>,
+    mut rings: Query<(&SensorRing, &mut Node, &mut Visibility)>,
+) {
+    let ours = link
+        .as_deref()
+        .filter(|_| drawn.span != Vec2::ZERO)
+        .map_or(&[][..], |l| &l.own_sensors[..]);
+    for (ring, mut node, mut visible) in &mut rings {
+        let Some(sensor) = ours.get(ring.0) else {
+            visible.set_if_neq(Visibility::Hidden);
+            continue;
+        };
+        let (at, size) = circle_box(&drawn, sensor.xz(), sim::SENSOR_RADIUS);
+        node.left = percent(at.x * 100.);
+        node.top = percent(at.y * 100.);
+        node.width = percent(size.x * 100.);
+        node.height = percent(size.y * 100.);
+        visible.set_if_neq(Visibility::Inherited);
+    }
 }
 
 /// The zone to ring for a match in `mode`, once a chart is drawn.
@@ -920,6 +996,29 @@ mod tests {
     }
 
     #[test]
+    fn a_sensor_ring_passes_through_every_point_at_the_sensor_radius() {
+        let drawn = Drawn {
+            min: vec2(-80., -60.),
+            span: vec2(200., 150.),
+            ..default()
+        };
+        let sensor = vec3(10., 0.1, -20.);
+        let (corner, size) = circle_box(&drawn, sensor.xz(), sim::SENSOR_RADIUS);
+        // Chart fractions of a world point.
+        let on_chart = |world: Vec2| (world - drawn.min) / drawn.span;
+        for i in 0..RING_DOTS {
+            let dot = corner + size * ring_dot(i);
+            let turn = std::f32::consts::TAU * i as f32 / RING_DOTS as f32;
+            let edge = sensor.xz() + sim::SENSOR_RADIUS * Vec2::from_angle(turn);
+            assert!(dot.distance(on_chart(edge)) < 1e-5, "dot {i}");
+        }
+        // The dots are spread evenly, close enough to read as a circle.
+        let gap = ring_dot(0).distance(ring_dot(1));
+        assert!((gap - ring_dot(5).distance(ring_dot(6))).abs() < 1e-5);
+        assert!(gap < 0.12, "{gap}");
+    }
+
+    #[test]
     fn the_chart_carries_both_rings_hidden_until_a_match_needs_one() {
         let mut app = App::new();
         app.add_plugins(MinimalPlugins)
@@ -933,9 +1032,21 @@ mod tests {
                     });
                 },
             )
-            .add_systems(Update, zones);
+            .add_systems(Update, (zones, sensor_rings));
         app.update();
         let world = app.world_mut();
+        let mut dotted = world.query::<(&SensorRing, &Visibility, &Children)>();
+        let sensors: Vec<_> = dotted
+            .iter(world)
+            .map(|(r, v, dots)| (r.0, *v, dots.len()))
+            .collect();
+        assert_eq!(
+            sensors,
+            (0..SENSOR_RINGS)
+                .map(|slot| (slot, Visibility::Hidden, RING_DOTS))
+                .collect::<Vec<_>>(),
+            "a dotted ring for each sensor a snapshot can carry, hidden offline"
+        );
         let mut rings = world.query::<(&Zone, &Visibility)>();
         let kinds: Vec<_> = rings.iter(world).map(|(z, v)| (z.0, *v)).collect();
         assert_eq!(
