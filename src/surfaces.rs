@@ -147,7 +147,7 @@ pub fn build_fabric_pixels(size: u32) -> (Vec<u8>, Vec<u8>) {
     (norm, rough)
 }
 
-fn make_linear_map_image(
+pub(super) fn make_linear_map_image(
     rgba: &[u8],
     width: u32,
     height: u32,
