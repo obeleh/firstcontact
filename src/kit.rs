@@ -41,26 +41,29 @@ fn forearm_with_elbow(hand: Vec3, side: f32, elbow_shift: Vec3) -> Transform {
 fn forearm(hand: Vec3, side: f32) -> Transform {
     forearm_with_elbow(hand, side, Vec3::ZERO)
 }
-/// The service rifle's model and magazine, shown unless a sniper look is.
-fn standard(owner: Owner) -> RifleLook {
-    RifleLook {
-        look: Look::Standard,
-        owner,
-    }
-}
+const MODULAR_RIFLES: [(Look, &str, &str); 2] = [
+    (Look::Charcoal, "rifle-charcoal", "magazine-charcoal"),
+    (Look::Standard, "rifle", "magazine"),
+];
 
 pub fn view(gun: &mut ChildSpawnerCommands, assets: &AssetServer) {
-    gun.spawn((model(assets, "rifle"), standard(Owner::Local)));
+    for (look, rifle, magazine) in MODULAR_RIFLES {
+        let visible = RifleLook {
+            look,
+            owner: Owner::Local,
+        };
+        gun.spawn((model(assets, rifle), visible));
+        gun.spawn((
+            model(assets, magazine),
+            ViewPart::Magazine,
+            visible,
+            Transform::from_translation(MAG),
+        ));
+    }
     gun.spawn(RifleSlot {
         owner: Owner::Local,
         stretch: false,
     });
-    gun.spawn((
-        model(assets, "magazine"),
-        ViewPart::Magazine,
-        standard(Owner::Local),
-        Transform::from_translation(MAG),
-    ));
     gun.spawn((
         model(assets, "support"),
         ViewPart::Hand,
@@ -371,23 +374,26 @@ pub fn soldier(
     ))
     .with_children(|upper| {
         let rifle = muzzle_flash::THIRD_PERSON_RIFLE;
-        upper.spawn((
-            model(assets, "rifle"),
-            standard(owner),
-            Transform::from_translation(rifle),
-        ));
+        for (look, body, magazine) in MODULAR_RIFLES {
+            let visible = RifleLook { look, owner };
+            upper.spawn((
+                model(assets, body),
+                visible,
+                Transform::from_translation(rifle),
+            ));
+            upper.spawn((
+                ArmJoint::Magazine,
+                model(assets, magazine),
+                visible,
+                Transform::from_translation(rifle + MAG),
+            ));
+        }
         upper.spawn((
             RifleSlot {
                 owner,
                 stretch: true,
             },
             Transform::from_translation(rifle),
-        ));
-        upper.spawn((
-            ArmJoint::Magazine,
-            model(assets, "magazine"),
-            standard(owner),
-            Transform::from_translation(rifle + MAG),
         ));
         if let Some((id, flash_assets, _)) = remote {
             muzzle_flash::spawn_remote(upper, id, flash_assets);
