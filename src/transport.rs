@@ -270,6 +270,9 @@ pub(super) struct Channel {
     pub iff: Option<super::Iff>,
     /// Joined with a lobby-signed ticket rather than a bare nickname.
     pub lobby: bool,
+    /// On a lobby connection, the registered lobby name the server first
+    /// confirmed. A `/name` override lasts only for this connection (#327).
+    lobby_name: Option<String>,
     /// Set when the server announces an in-place map switch (`"Switching map to <slug>..."`).
     pub map_switching: Option<String>,
     /// The server's switchable maps and its current one, once it has said (#204).
@@ -333,6 +336,22 @@ impl Channel {
         }
     }
 
+    /// The server confirmed `name`. Returns whether to save it as the name
+    /// for the next session: a guest's every name, but on a lobby connection
+    /// only the lobby name, not a `/name` override (#327).
+    fn identified(&mut self, name: String) -> bool {
+        let lobby_name = self.lobby && self.lobby_name.is_none();
+        if lobby_name {
+            self.lobby_name = Some(name.clone());
+        }
+        self.name = Some(name);
+        !self.lobby || lobby_name
+    }
+    /// The name to identify with when reconnecting: the lobby name on a
+    /// lobby connection, else the current one.
+    pub fn rejoin_name(&self) -> Option<&str> {
+        self.lobby_name.as_deref().or(self.name.as_deref())
+    }
     pub fn active(&self) -> bool {
         self.seen
             .is_some_and(|t| t.elapsed() < Duration::from_millis(250))
@@ -435,9 +454,9 @@ impl Channel {
                     self.kills.push((Instant::now(), kill));
                 }
                 (_, false, Reply::Identity(name)) => {
-                    #[cfg(feature = "client")]
-                    super::identity::save_nickname(&name);
-                    self.name = Some(name);
+                    if self.identified(name) {
+                        super::identity::save_nickname(self.name.as_deref().unwrap_or_default());
+                    }
                 }
                 (_, false, Reply::Frame(state)) => {
                     self.key = state.key;
@@ -563,6 +582,35 @@ mod tests {
     use super::*;
     use crate::net::Pose;
     use bevy::math::Vec3;
+
+    #[cfg(feature = "client")]
+    #[test]
+    fn a_lobby_name_survives_a_rename_for_the_next_join_but_a_guests_choice_sticks() {
+        let mut lobby = Channel {
+            lobby: true,
+            ..Default::default()
+        };
+        assert!(lobby.identified("Finch".into()), "the lobby name is saved");
+        assert!(!lobby.identified("Rambo".into()), "a /name override is not");
+        assert_eq!(
+            lobby.name.as_deref(),
+            Some("Rambo"),
+            "shown this connection"
+        );
+        assert_eq!(lobby.rejoin_name(), Some("Finch"), "reconnects as Finch");
+        assert!(
+            !lobby.identified("Finch".into()),
+            "renaming back saves nothing"
+        );
+
+        let mut guest = Channel::default();
+        assert!(guest.identified("Finch".into()));
+        assert!(
+            guest.identified("Rambo".into()),
+            "guests keep their new name"
+        );
+        assert_eq!(guest.rejoin_name(), Some("Rambo"));
+    }
 
     const KEY: Token = [9; 16];
 
