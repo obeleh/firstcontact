@@ -48,6 +48,16 @@ The game refuses some files with a clear message and does not crash:
 
 A file that a crash cut off plays up to its last complete chunk.
 
+## Replays menu
+
+Press **F10**, or **REPLAYS** in the match bar, to list your recordings, newest first. Each row shows:
+- the date and time the recording started, in UTC;
+- the map and the mode;
+- how long the match ran;
+- the final team score, or the deathmatch leader's kills.
+
+Choose a row with **Up**/**Down**, **Page Up**/**Page Down** or the mouse to see its scoreboard and the game version that recorded it. A file that cannot be played is listed in orange with the reason. **Esc** or **F10** closes the menu. The menu reads the `replays/` folder again each time it opens.
+
 ## Playback
 
 `src/replay.rs` contains the playback model, `Playback`. It provides:
@@ -60,7 +70,6 @@ A file that a crash cut off plays up to its last complete chunk.
 `replay::list` reads the `replays/` folder, newest first. For each file it gives the map, mode, date, duration and final score, or the reason the file cannot be played.
 
 Not built yet (#255):
-- the Replays/Theater menu;
 - playing a recording in the game world;
 - the first-person, chase and free cameras;
 - the HUD toggle and the spectator overlay.
