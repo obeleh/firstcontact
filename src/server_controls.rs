@@ -427,6 +427,37 @@ pub(super) fn team_limits_view(
     };
 }
 
+/// Force Start, Restart Round, End Match and their headings: only a mode with
+/// rounds can use them (#468).
+#[derive(Component)]
+pub(super) struct RoundControl;
+/// Says why the round buttons are missing in a deathmatch.
+#[derive(Component)]
+pub(super) struct NoRoundsNote;
+
+/// Whether the server plays rounds that `/match` can start, restart or end.
+/// A deathmatch has none.
+pub fn has_rounds(game: Option<&Match>) -> bool {
+    game.is_some_and(|g| g.mode != net::GameMode::Deathmatch)
+}
+
+pub(super) fn round_controls_view(
+    link: Option<Res<net::Client>>,
+    mut controls: Query<&mut Node, With<RoundControl>>,
+    mut note: Single<&mut Node, (With<NoRoundsNote>, Without<RoundControl>)>,
+) {
+    let rounds = has_rounds(link.as_ref().and_then(|link| link.game()).as_ref());
+    let (shown, hidden) = if rounds {
+        (Display::Flex, Display::None)
+    } else {
+        (Display::None, Display::Flex)
+    };
+    for mut node in &mut controls {
+        node.display = shown;
+    }
+    note.display = hidden;
+}
+
 #[derive(Component)]
 pub(super) struct ToolsView;
 #[derive(Component)]
@@ -748,8 +779,19 @@ pub(super) fn setup(mut commands: Commands) {
                     .with_children(|columns| {
                         columns.spawn(column()).with_children(|left| {
                             left.spawn(heading("MATCH", amber));
-                            left.spawn(row()).with_children(|row| {
+                            left.spawn((RoundControl, row())).with_children(|row| {
                                 row.spawn(btn(AdminAction::MatchStart, go));
+                            });
+                            left.spawn((
+                                NoRoundsNote,
+                                Node {
+                                    display: Display::None,
+                                    max_width: px(400),
+                                    ..default()
+                                },
+                            ))
+                            .with_children(|note| {
+                                note.spawn(label(net::NO_ROUNDS, 11., muted));
                             });
                             setting(left, "IFF", muted, |row| {
                                 for mode in net::Iff::ALL {
@@ -798,8 +840,11 @@ pub(super) fn setup(mut commands: Commands) {
                                 }
                             });
                             left.spawn((SkillText, label("", 11., muted)));
-                            left.spawn(heading("DISRUPTIVE  -  CLICK TWICE TO CONFIRM", warn));
-                            left.spawn(row()).with_children(|row| {
+                            left.spawn((
+                                RoundControl,
+                                heading("DISRUPTIVE  -  CLICK TWICE TO CONFIRM", warn),
+                            ));
+                            left.spawn((RoundControl, row())).with_children(|row| {
                                 row.spawn(btn(AdminAction::MatchRestart, warn));
                                 row.spawn(btn(AdminAction::MatchEnd, warn));
                             });
@@ -1332,6 +1377,33 @@ mod tests {
             "a deathmatch limit is no team score"
         );
         assert!(!selected(Freeze(0), None, net::Iff::Off, 3));
+    }
+
+    #[test]
+    fn round_buttons_show_only_for_modes_with_rounds() {
+        // A deathmatch server sends no match state, or a free-for-all clock.
+        assert!(!has_rounds(None));
+        let mut game = Match {
+            mode: net::GameMode::Deathmatch,
+            ..default()
+        };
+        assert!(
+            !has_rounds(Some(&game)),
+            "a deathmatch has no rounds (#468)"
+        );
+        for mode in [
+            net::GameMode::Team,
+            net::GameMode::Elimination,
+            net::GameMode::Capture,
+            net::GameMode::SearchAndDestroy,
+        ] {
+            game.mode = mode;
+            assert!(has_rounds(Some(&game)), "{mode:?}");
+        }
+        assert!(
+            !net::NO_ROUNDS.contains("--mode"),
+            "players cannot pass flags"
+        );
     }
 
     #[test]
