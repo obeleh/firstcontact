@@ -343,7 +343,11 @@ pub struct CacheKey {
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn update(
     p: Res<Player>,
-    (link, killcam): (Option<Res<net::Client>>, Res<killcam::Killcam>),
+    (link, killcam, watch): (
+        Option<Res<net::Client>>,
+        Res<killcam::Killcam>,
+        Res<watch::Watch>,
+    ),
     c: Res<Controls>,
     prefs: Res<settings::Settings>,
     fixed: Res<Time<Fixed>>,
@@ -388,10 +392,12 @@ pub fn update(
     >,
     mut last: Local<Option<CacheKey>>,
 ) {
-    // The killer's rounds while the killcam replays (#414).
+    // The killer's rounds while the killcam replays (#414), and the
+    // watched player's in a recording (#417).
     let killer = link
         .as_deref()
-        .and_then(|l| killcam::killer(l, &killcam, &p, fixed.overstep_fraction()));
+        .and_then(|l| killcam::killer(l, &killcam, &p, fixed.overstep_fraction()))
+        .or_else(|| watch.hud(&p));
     let p = killer.as_ref().unwrap_or(&p);
     let readout = p.ammo_readout();
     let reload_progress = if readout.reloading {
@@ -587,6 +593,7 @@ mod tests {
             .insert_resource(settings::Settings::default())
             .insert_resource(Time::<Fixed>::from_hz(64.))
             .init_resource::<killcam::Killcam>()
+            .init_resource::<watch::Watch>()
             .add_systems(Startup, |mut commands: Commands| {
                 commands.spawn(Window {
                     resolution: (1280, 720).into(),

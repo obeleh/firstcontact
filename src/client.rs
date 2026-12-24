@@ -87,6 +87,8 @@ mod settings;
 mod sky;
 #[path = "surfaces.rs"]
 mod surfaces;
+#[path = "texture_stream.rs"]
+mod texture_stream;
 use bevy::{
     input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll},
     prelude::*,
@@ -895,6 +897,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level, m
         .init_resource::<night_vision::NightVision>()
         .init_resource::<wounds::WoundQueue>()
         .init_resource::<foliage::ProcessedFoliage>()
+        .init_resource::<texture_stream::Stream>()
         .init_resource::<surfaces::SurfaceMaps>()
         .init_resource::<match_lobby::MatchLobby>()
         .init_resource::<minimap::Drawn>()
@@ -986,7 +989,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level, m
             Update,
             (
                 display,
-                kit::animate,
+                kit::animate.after(watch::update),
                 kit::local_shadow,
                 kit::shadow_casters,
                 (kit::remotes, rifle_models::attach, rifle_models::show).chain(),
@@ -1071,7 +1074,8 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level, m
                 ambient_occlusion::apply.after(scene::apply_occlusion_culling),
                 scene::find_flowing_water,
                 scene::flow_water,
-                surfaces::enhance_surfaces.after(foliage::enhance_foliage),
+                texture_stream::update.after(foliage::enhance_foliage),
+                surfaces::enhance_surfaces.after(texture_stream::update),
             ),
         );
     debug_geometry::configure(&mut app);
@@ -2418,6 +2422,16 @@ fn respawn_message(
     };
 }
 
+fn position_rifle(rifle: &mut Transform, p: &Player, offset: Vec3, progress: f32) {
+    let reload = (std::f32::consts::PI * progress).sin().max(0.);
+    // The rifle rises from below the frame while it is brought up.
+    let raise = (p.equip / EQUIP_SECONDS).clamp(0., 1.);
+    rifle.translation =
+        offset + vec3(-0.09, 0.015, -0.13) * reload + vec3(0.02, -0.22, 0.08) * raise * raise;
+    rifle.rotation = Quat::from_euler(EulerRot::XYZ, 0.16 * reload, -0.07 * reload, 0.72 * reload);
+    rifle.scale = vec3(1.0, 1.0, p.rifle.specs().barrel_scale);
+}
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn display(
     prefs: Res<settings::Settings>,
@@ -2469,16 +2483,12 @@ fn display(
                 * death.as_ref().map_or(1., |v| 1. - v.fall.progress());
         lens.near = 0.025;
     }
-    let reload = (std::f32::consts::PI * c.reload_view.progress(fraction))
-        .sin()
-        .max(0.);
-    // The rifle rises from below the frame while it is brought up.
-    let raise = (p.equip / EQUIP_SECONDS).clamp(0., 1.);
-    rifle.translation = c.previous_weapon.lerp(p.weapon_offset(), fraction)
-        + vec3(-0.09, 0.015, -0.13) * reload
-        + vec3(0.02, -0.22, 0.08) * raise * raise;
-    rifle.rotation = Quat::from_euler(EulerRot::XYZ, 0.16 * reload, -0.07 * reload, 0.72 * reload);
-    rifle.scale = vec3(1.0, 1.0, p.rifle.specs().barrel_scale);
+    position_rifle(
+        &mut rifle,
+        &p,
+        c.previous_weapon.lerp(p.weapon_offset(), fraction),
+        c.reload_view.progress(fraction),
+    );
     let offset = p.rot() * p.barrel();
     let obstruction = map.ray(p.eye(), offset.normalize(), offset.length() + 0.04);
     dot.0 = if obstruction.is_some_and(|h| p.eye().distance(h.point) <= offset.length()) {

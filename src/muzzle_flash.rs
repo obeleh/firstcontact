@@ -401,6 +401,7 @@ pub fn update(
     time: Res<Time>,
     map: Res<Range>,
     p: Res<Player>,
+    watch: Option<Res<watch::Watch>>,
     mut flashes: ResMut<MuzzleFlashes>,
     mut local_flash: Single<
         (&mut Visibility, &mut Transform),
@@ -421,7 +422,9 @@ pub fn update(
     flashes.step(time.delta_secs());
 
     // Local first-person flash.
-    let local_intensity = if p.health.hp == 0 {
+    let replay = watch.as_deref().filter(|w| w.open);
+    let visible = replay.map_or(p.health.hp > 0, watch::Watch::crosshair);
+    let local_intensity = if !visible {
         0.
     } else {
         flashes.local.intensity()
@@ -431,7 +434,7 @@ pub fn update(
         *local_flash.0 = Visibility::Visible;
         local_flash.1.translation = FIRST_PERSON_OFFSET;
         local_flash.1.rotation = Quat::from_rotation_z(flashes.local.roll());
-        let base_s = local_scale(local_intensity, p.ads);
+        let base_s = local_scale(local_intensity, if replay.is_some() { 0. } else { p.ads });
         local_flash.1.scale = vec3(base_s.x * v_xy, base_s.y * v_xy, base_s.z * v_z);
         local_light.intensity = LOCAL_LIGHT_LUMENS * local_intensity * v_light;
     } else {

@@ -416,7 +416,12 @@ fn spawn_row(
 #[allow(clippy::type_complexity)]
 pub(super) fn update(
     mut commands: Commands,
-    link: Option<Res<net::Client>>,
+    // A recording being watched supplies its own kills (#417).
+    (link, watch, mut epoch): (
+        Option<Res<net::Client>>,
+        Res<super::watch::Watch>,
+        Local<Option<Instant>>,
+    ),
     feed: Single<(Entity, &mut Node), With<Feed>>,
     mut rows: Query<(Entity, &Row, &mut BackgroundColor, Option<&mut Outline>)>,
     mut tints: Query<
@@ -432,13 +437,35 @@ pub(super) fn update(
     mut images: ResMut<Assets<Image>>,
 ) {
     let (root, mut node) = feed.into_inner();
-    let Some(link) = link else {
-        node.display = Display::None;
-        return;
+    // A recording being watched shows its own kills on its own clock, so
+    // rows fade with playback and hold still while it is paused (#417).
+    let epoch = *epoch.get_or_insert_with(Instant::now);
+    let at =
+        |tick: u64| epoch + std::time::Duration::from_secs_f64(tick as f64 * f64::from(net::DT));
+    let (kills, me, now) = match (watch.feed(), &link) {
+        (Some(played), _) => (
+            std::borrow::Cow::Owned(
+                played
+                    .kills
+                    .iter()
+                    .map(|(t, k)| (at(*t), k.clone()))
+                    .collect(),
+            ),
+            played.me,
+            at(played.tick),
+        ),
+        (None, Some(link)) => (
+            std::borrow::Cow::Borrowed(link.kills()),
+            link.id,
+            Instant::now(),
+        ),
+        (None, None) => {
+            node.display = Display::None;
+            return;
+        }
     };
     node.display = Display::Flex;
-    let now = Instant::now();
-    let shown = visible(link.kills(), link.id, now);
+    let shown = visible(&kills, me, now);
     let current: Vec<_> = rows.iter().map(|(_, row, ..)| row.at).collect();
     if current.iter().ne(shown.iter().map(|(at, _)| at)) {
         for (entity, ..) in &rows {
@@ -446,7 +473,7 @@ pub(super) fn update(
         }
         commands.entity(root).with_children(|feed| {
             for (at, kill) in &shown {
-                spawn_row(feed, *at, kill, link.id, &mut icons, &mut images);
+                spawn_row(feed, *at, kill, me, &mut icons, &mut images);
             }
         });
         return;

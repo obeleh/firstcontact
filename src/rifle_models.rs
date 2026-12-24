@@ -64,7 +64,7 @@ impl Look {
         }
     }
 
-    fn rifle(self) -> RifleVariant {
+    pub(super) fn rifle(self) -> RifleVariant {
         match self {
             Self::Charcoal | Self::Carbon => RifleVariant::Service,
             Self::Coyote => RifleVariant::Carbine,
@@ -107,6 +107,7 @@ pub fn wanted<'a>(owner: Owner, local: Look, weapon: impl Fn(u64) -> Option<&'a 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Shape {
     Block(Vec3),
+    IndexMark(f32),
     /// A cylinder along the rifle's length (-Z), unless turned.
     Tube {
         radius: f32,
@@ -202,6 +203,23 @@ fn upright(radius: f32, length: f32, at: [f32; 3], tone: Tone) -> Part {
     }
 }
 
+// Short and long witness marks around the ocular collar. Batch with the
+// existing trim so the extra relief costs no additional draw calls.
+fn focus_marks(parts: &mut Vec<Part>, y: f32, radius: f32, z: f32) {
+    for index in 0..36 {
+        let angle = std::f32::consts::TAU * index as f32 / 36.;
+        let rotation = Quat::from_rotation_z(angle);
+        let length = if index % 3 == 0 { 0.005 } else { 0.0025 };
+        let mark = Part {
+            shape: Shape::IndexMark(length),
+            at: vec3(0., y, z - length * 0.5) + rotation * Vec3::Y * radius,
+            turn: rotation,
+            tone: Tone::OpticTrim,
+        };
+        parts.push(mark);
+    }
+}
+
 fn bronze_scope() -> Vec<Part> {
     use Tone::*;
     let y = 0.012;
@@ -233,12 +251,23 @@ fn bronze_scope() -> Vec<Part> {
             ..ring(0.0202, 0.0189, 0.012, -0.226, false)
         },
         lens(0.0225, [0., y, -0.596], Lens),
-        lens(0.0205, [0., y, -0.234], Lens),
+        lens(0.0205, [0., y, -0.226], Lens),
         upright(0.011, 0.025, [0., y + 0.018, -0.395], Optic),
         upright(0.013, 0.006, [0., y + 0.032, -0.395], Metal),
         across(0.0105, 0.024, [0.019, y, -0.395], Optic),
         across(0.012, 0.006, [0.03, y, -0.395], Metal),
     ];
+    parts.push(Part {
+        tone: Metal,
+        ..ring(0.0255, 0.020, 0.002, -0.216, false)
+    });
+    parts.push(ring(0.024, 0.020, 0.009, -0.265, false));
+    focus_marks(&mut parts, y, 0.0241, -0.262);
+    parts.push(Part {
+        at: vec3(0., y + 0.031, -0.395),
+        turn: Quat::from_rotation_x(-FRAC_PI_2),
+        ..scope_ring(0.014, 0.012, 0.007, 0., true)
+    });
     for z in [-0.33, -0.47] {
         parts.push(block([0.030, 0.036, 0.017], [0., y - 0.021, z], Optic));
         parts.push(ring(0.020, 0.016, 0.016, z, false));
@@ -310,6 +339,11 @@ fn olive_scope() -> Vec<Part> {
         across(0.0095, 0.014, [0.016, y, -0.389], Optic),
         across(0.0105, 0.005, [0.024, y, -0.389], Metal),
     ];
+    parts.push(Part {
+        tone: Metal,
+        ..scope_ring(0.0218, 0.0167, 0.0015, -0.224, false)
+    });
+    focus_marks(&mut parts, y, 0.02155, -0.226);
     for z in [-0.329, -0.458] {
         // A stepped foot on the receiver, a narrower saddle and the two
         // projecting clamp ears. Leave daylight between the two mounts.
@@ -376,6 +410,15 @@ pub fn parts(look: Look) -> Vec<Part> {
                     tone: Metal,
                 },
             ];
+            // The cheek pad rises just above the comb, with a folded edge.
+            parts.push(block([0.039, 0.009, 0.099], [0., -0.041, -0.173], Rubber));
+            for side in [-1., 1.] {
+                parts.push(tube(0.002, 0.094, [side * 0.018, -0.038, -0.173], Metal));
+                for z in [-0.344, -0.446] {
+                    parts.push(across(0.0045, 0.004, [side * 0.018, -0.071, z], Metal));
+                    parts.push(across(0.002, 0.001, [side * 0.020, -0.071, z], Rubber));
+                }
+            }
             parts.extend(olive_scope());
             parts
         }
@@ -416,8 +459,9 @@ pub fn parts(look: Look) -> Vec<Part> {
             for z in [-0.625, -0.65, -0.675] {
                 parts.push(block([0.046, 0.016, 0.018], [0., -0.068, z], Rubber));
             }
-            for z in [-0.26, -0.30, -0.34, -0.38, -0.42, -0.46, -0.50, -0.54] {
-                parts.push(block([0.028, 0.004, 0.028], [0., -0.022, z], OpticTrim));
+            for i in 0..25 {
+                let z = -0.24 - i as f32 * 0.013;
+                parts.push(block([0.025, 0.004, 0.008], [0., -0.022, z], OpticTrim));
             }
             // The dark rail sits on a continuous dovetail. Retain the
             // recess between the mount and the bronze folded sheet.
@@ -447,6 +491,22 @@ pub fn parts(look: Look) -> Vec<Part> {
                 parts.push(upright(0.004, 0.001, [0., -0.0198, z], Rubber));
                 parts.push(upright(0.0025, 0.001, [0., -0.0195, z], Metal));
             }
+            // Clamp and fasteners break up the flat cheek rest at low ready.
+            parts.push(block([0.044, 0.009, 0.019], [0., -0.032, -0.177], Metal));
+            for side in [-1., 1.] {
+                parts.push(block(
+                    [0.004, 0.028, 0.018],
+                    [side * 0.022, -0.045, -0.177],
+                    Optic,
+                ));
+                parts.push(across(
+                    0.004,
+                    0.003,
+                    [side * 0.024, -0.045, -0.177],
+                    OpticTrim,
+                ));
+                parts.push(across(0.002, 0.001, [side * 0.026, -0.045, -0.177], Rubber));
+            }
             parts.extend(bronze_scope());
             parts
         }
@@ -457,10 +517,10 @@ fn material(tone: Tone) -> StandardMaterial {
     let (rgb, metallic, roughness) = match tone {
         Tone::Metal => (0x26292c, 0.6, 0.45),
         Tone::Stock => (0x676742, 0., 0.78),
-        Tone::Body => (0x9b6b47, 0.40, 0.58),
-        Tone::Optic => (0x151617, 0.4, 0.35),
+        Tone::Body => (0x865937, 0.47, 0.51),
+        Tone::Optic => (0x101112, 0.48, 0.31),
         Tone::Knurl => (0x292a29, 0.52, 0.49),
-        Tone::OpticTrim => (0x35312b, 0.62, 0.43),
+        Tone::OpticTrim => (0x57534a, 0.65, 0.38),
         Tone::Rubber => (0x111111, 0., 0.95),
         Tone::Lens => (0x15353f, 0., 0.19),
         Tone::OliveLens => (0x031015, 0., 0.12),
@@ -544,6 +604,21 @@ fn grain(tone: Tone) -> Image {
                 Tone::Knurl => {
                     let ridge = |d: u32| (d % 16).abs_diff(8) as u8;
                     153 + 11 * ridge(x + y).min(ridge(x + SIZE - y)) + noise()
+                }
+                Tone::Body => {
+                    // Periodic variation across the coating. Short broken
+                    // scratches follow the long axis of the stamped panels.
+                    let u = std::f32::consts::TAU * x as f32 / SIZE as f32;
+                    let v = std::f32::consts::TAU * y as f32 / SIZE as f32;
+                    let patina = 12. * (u + 2. * v).sin()
+                        + 8. * (4. * u - 5. * v).cos()
+                        + 5. * (7. * u + 11. * v).sin();
+                    let scuff = (y * 37 + x / 11) % 97 < 2 && noise() > 2;
+                    if scuff {
+                        250
+                    } else {
+                        (177. + patina) as u8 + 5 * noise()
+                    }
                 }
                 Tone::Stock => 192 + 3 * noise() + 2 * noise(),
                 _ if brushed => line + noise() / 2,
@@ -709,7 +784,8 @@ fn panel_mesh(size: Vec3, bronze: bool) -> Mesh {
             let mottling = ((row * 17 + i * 7) % 13) as f32 * 0.013;
             let shade = if exposed { 0.91 } else { 0.67 } + mottling;
             colors.push(if bronze {
-                let warmth = if exposed { 0.97 } else { 0.87 };
+                let warmth = if exposed { 0.98 } else { 0.83 };
+                let shade = if exposed { shade * 1.26 } else { shade };
                 [shade, shade * 0.96, shade * warmth, 1.]
             } else {
                 [shade, shade, shade, 1.]
@@ -738,6 +814,14 @@ fn panel_mesh(size: Vec3, bronze: bool) -> Mesh {
 fn mesh(shape: Shape) -> Mesh {
     let mut mesh = match shape {
         Shape::Block(size) => panel_mesh(size, false),
+        Shape::IndexMark(length) => {
+            let mut mark = Mesh::from(Cuboid::new(0.0008, 0.00036, length));
+            mark.insert_attribute(
+                Mesh::ATTRIBUTE_COLOR,
+                vec![[3.4f32, 3.2, 2.9, 1.]; mark.count_vertices()],
+            );
+            mark
+        }
         Shape::Tube { radius, length } => {
             Cylinder::new(radius, length).mesh().resolution(48).build()
         }
@@ -824,6 +908,7 @@ impl FromWorld for RifleModels {
             include_bytes!("../assets/kit/brushed-normal.png"),
             include_bytes!("../assets/kit/brushed-orm.png"),
         );
+        let bronze = images.add(grain(Tone::Body));
         let composite = images.add(grain(Tone::Rubber));
         let metal = images.add(grain(Tone::Metal));
         let stock = images.add(grain(Tone::Stock));
@@ -844,10 +929,14 @@ impl FromWorld for RifleModels {
                                     Tone::OliveLens | Tone::Lens => None,
                                     Tone::Stock => Some(stock.clone()),
                                     Tone::Knurl => Some(knurl.clone()),
-                                    Tone::Rubber | Tone::Body => Some(composite.clone()),
+                                    Tone::Rubber => Some(composite.clone()),
+                                    Tone::Body => Some(bronze.clone()),
                                     _ => Some(metal.clone()),
                                 };
-                                if matches!(tone, Tone::Metal | Tone::Optic | Tone::OpticTrim) {
+                                if matches!(
+                                    tone,
+                                    Tone::Metal | Tone::Optic | Tone::OpticTrim | Tone::Body
+                                ) {
                                     finish.normal_map_texture = Some(normal.clone());
                                     finish.occlusion_texture = Some(orm.clone());
                                     finish.metallic_roughness_texture = Some(orm.clone());
@@ -910,22 +999,27 @@ pub fn attach(
 
 /// Shows each soldier's rifle in the look of the weapon they carry.
 pub fn show(
+    watch: Option<Res<watch::Watch>>,
     link: Option<Res<net::Client>>,
     p: Res<Player>,
     mut looks: Query<(&RifleLook, &mut Visibility)>,
 ) {
-    let scores = link.as_ref().map_or(&[][..], |l| l.scores());
+    let replay = watch.as_deref().and_then(watch::Watch::recorded_scores);
+    let scores = replay.unwrap_or_else(|| link.as_ref().map_or(&[][..], |l| l.scores()));
     let weapon = |id| {
         scores
             .iter()
             .find(|s| s.id == id)
             .map(|s| s.weapon.as_str())
     };
-    let local = Look::equipped(&p);
+    let local = watch
+        .as_deref()
+        .and_then(watch::Watch::view_weapon)
+        .map_or_else(|| Look::equipped(&p), |(look, _)| look);
     for (rifle, mut visibility) in &mut looks {
         // The local shadow has no first-person rifle parent to hide when
         // the player stows the rifle. Apply the same rule to both models.
-        let drawn = rifle.owner != Owner::Local || rifle_in_hand(p.slot);
+        let drawn = replay.is_some() || rifle.owner != Owner::Local || rifle_in_hand(p.slot);
         visibility.set_if_neq(
             if drawn && wanted(rifle.owner, local, weapon) == rifle.look {
                 Visibility::Inherited

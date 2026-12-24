@@ -184,13 +184,14 @@ pub(super) fn make_linear_map_image(
 #[derive(Resource, Default)]
 pub struct SurfaceMaps {
     processed_materials: HashSet<AssetId<StandardMaterial>>,
-    derived_maps: HashMap<AssetId<Image>, (Handle<Image>, Handle<Image>)>,
+    pub(super) derived_maps: HashMap<AssetId<Image>, (Handle<Image>, Handle<Image>)>,
     gunmetal: Option<(Handle<Image>, Handle<Image>)>,
     fabric: Option<(Handle<Image>, Handle<Image>)>,
 }
 
 pub fn enhance_surfaces(
     mut state: ResMut<SurfaceMaps>,
+    stream: Res<texture_stream::Stream>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
     mut mat_events: MessageReader<AssetEvent<StandardMaterial>>,
@@ -301,6 +302,9 @@ pub fn enhance_surfaces(
             continue;
         };
         let tex_id = tex_handle.id();
+        if stream.pending(tex_id) {
+            continue;
+        }
         let pair = if let Some(cached) = state.derived_maps.get(&tex_id) {
             Some(cached.clone())
         } else {

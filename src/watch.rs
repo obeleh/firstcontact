@@ -16,9 +16,9 @@
 //! Right skip five seconds and a click on the timeline jumps there. Esc
 //! leaves.
 use super::{Controls, hud_style, killcam, scene, spectate, theater};
-use crate::net::{self, Event, Pose, Score, Team};
+use crate::net::{self, Event, Kill, Pose, Score, Team};
 use crate::replay::{MarkerKind, Playback, Replay, ReplayError};
-use crate::sim::{DT, Level, Player, Range, Smoke};
+use crate::sim::{DT, Level, Player, Range, RifleVariant, Smoke};
 use bevy::{
     input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll},
     prelude::*,
@@ -104,6 +104,8 @@ pub struct Watch {
     eyes: Option<u64>,
     /// Every soldier under the playhead.
     poses: Vec<Pose>,
+    /// Shared by the HUD, overlay and weapon models at the current tick.
+    scores: Vec<Score>,
     /// Why playback stopped early.
     error: Option<String>,
     /// The map in play before watching, to put back afterwards.
@@ -124,6 +126,8 @@ pub struct Watch {
     fresh: Vec<(u64, Event)>,
     /// The playhead jumped, so effects from before must go.
     jumped: bool,
+    /// Kills recent enough for the kill feed, with their tick, oldest first.
+    kills: Vec<(u64, Kill)>,
     grenades: Vec<Vec3>,
     smokes: Vec<Smoke>,
     /// How far each door stands open, out of 255.
@@ -133,6 +137,9 @@ pub struct Watch {
 /// Playing on further than this in one go counts as a jump: the effects
 /// start afresh rather than replay every shot skipped.
 const JUMP: u64 = 64;
+
+/// How far back the kill feed reaches: the longest a row stays on screen.
+const FEED_TICKS: u64 = 8 * 64;
 
 /// The map a recording was made on, or why it cannot be shown here.
 pub fn level(replay: &Replay) -> Result<Level, String> {
@@ -178,18 +185,43 @@ impl Watch {
             Err(e) => broken = Some(e),
         }
         let tick = playback.tick();
+        if self.seen != Some(tick) {
+            match playback.scores() {
+                Ok(rows) => rows.clone_into(&mut self.scores),
+                Err(e) => {
+                    self.scores.clear();
+                    broken = broken.or(Some(e));
+                }
+            }
+        }
         match self.seen {
             Some(seen) if seen == tick => {}
             Some(seen) if seen < tick && tick - seen <= JUMP => match playback.frames_since(seen) {
-                Ok(frames) => self.fresh.extend(
-                    frames
-                        .into_iter()
-                        .flat_map(|f| f.events.into_iter().map(move |e| (f.tick, e))),
-                ),
+                Ok(frames) => {
+                    for frame in frames {
+                        let at = frame.tick;
+                        self.kills.extend(frame.kills.into_iter().map(|k| (at, k)));
+                        self.fresh.extend(frame.events.into_iter().map(|e| (at, e)));
+                    }
+                }
                 Err(e) => broken = broken.or(Some(e)),
             },
-            _ => self.jumped = true,
+            _ => {
+                self.jumped = true;
+                // Rebuild the kill feed from the moments before the playhead.
+                self.kills.clear();
+                match playback.frames_since(tick.saturating_sub(FEED_TICKS + 1)) {
+                    Ok(frames) => self.kills.extend(
+                        frames
+                            .into_iter()
+                            .flat_map(|f| f.kills.into_iter().map(move |k| (f.tick, k))),
+                    ),
+                    Err(e) => broken = broken.or(Some(e)),
+                }
+            }
         }
+        self.kills
+            .retain(|(at, _)| *at <= tick && tick - at <= FEED_TICKS);
         self.seen = Some(tick);
         if let Some(e) = broken {
             self.fail(e);
@@ -220,8 +252,14 @@ impl Watch {
         }
     }
 
-    /// Moves to the next camera. The free camera starts where `from` is.
-    pub fn cycle(&mut self, from: &Transform) {
+    /// Display already put the live camera back at the local player's eyes.
+    /// Detach from the recorded chase view instead.
+    pub fn cycle(&mut self, map: &Range, fallback: &Transform) {
+        let from = if self.view == View::Chase {
+            self.camera(map, 0.).unwrap_or(*fallback)
+        } else {
+            *fallback
+        };
         self.view = self.view.next();
         if self.view == View::Free {
             let (yaw, pitch, _) = from.rotation.to_euler(EulerRot::YXZ);
@@ -255,6 +293,74 @@ impl Watch {
         Some((&self.poses, eyes))
     }
 
+    /// The player the bottom-right health and ammo HUD shows while a
+    /// recording plays through their eyes or chases them (#417), as they
+    /// stood under the playhead. `None` in the free camera or when nothing
+    /// is being watched, so the HUD shows `own`.
+    pub fn hud(&self, own: &Player) -> Option<Player> {
+        self.playback.as_ref()?;
+        if self.view == View::Free {
+            return None;
+        }
+        let id = self.eyes?;
+        let pose = self.poses.iter().find(|p| p.id == id)?;
+        let rifle = self
+            .scores
+            .iter()
+            .find(|s| s.id == id)
+            .and_then(|s| RifleVariant::parse(&s.weapon));
+        Some(killcam::shown(pose, rifle, own))
+    }
+
+    /// Every soldier under the playhead and the one the camera follows,
+    /// for the minimap (#417); `None` when nothing is being watched.
+    pub fn followed(&self) -> Option<(&[Pose], u64)> {
+        self.playback.as_ref()?;
+        Some((&self.poses, self.eyes?))
+    }
+
+    /// The side `id` played on, from the scoreboard under the playhead.
+    pub fn team(&self, id: u64) -> Option<Team> {
+        self.scores.iter().find(|s| s.id == id).and_then(|s| s.team)
+    }
+
+    /// The kill feed under the playhead (#417); `None` when nothing is
+    /// being watched.
+    pub fn feed(&self) -> Option<KillFeed<'_>> {
+        let playback = self.playback.as_ref()?;
+        Some(KillFeed {
+            tick: playback.tick(),
+            me: self.eyes.unwrap_or(playback.header().me),
+            kills: &self.kills,
+        })
+    }
+
+    pub fn recorded_scores(&self) -> Option<&[Score]> {
+        self.playback.as_ref().map(|_| self.scores.as_slice())
+    }
+
+    // Recordings lack ADS and recoil inputs. Use a neutral hip pose and the
+    // recorded reload clock, independent of the live player's equipment.
+    pub fn view_weapon(&self) -> Option<(super::rifle_models::Look, Player)> {
+        let (poses, Some(id)) = self.shown()? else {
+            return None;
+        };
+        let pose = poses.iter().find(|p| p.id == id)?;
+        let look = self
+            .scores
+            .iter()
+            .find(|s| s.id == id)
+            .map_or(super::rifle_models::Look::Charcoal, |s| {
+                super::rifle_models::Look::of_label(&s.weapon)
+            });
+        let mut player = killcam::soldier(pose);
+        player.rifle = look.rifle();
+        player.reload = pose.reload;
+        player.speed = pose.speed;
+        player.stride = pose.stride;
+        Some((look, player))
+    }
+
     /// The crosshair shows through a living player's eyes, where it marks
     /// their aim; the other views and a fallen player's have none.
     pub fn crosshair(&self) -> bool {
@@ -268,10 +374,7 @@ impl Watch {
         let Some((_, hidden)) = self.shown().filter(|_| self.overlay) else {
             return Vec::new();
         };
-        let Some(playback) = &mut self.playback else {
-            return Vec::new();
-        };
-        let scores = playback.scores().unwrap_or(&[]);
+        let scores = &self.scores;
         self.poses
             .iter()
             .filter(|p| p.alive() && Some(p.id) != hidden)
@@ -295,6 +398,16 @@ pub struct Tag {
     pub name: String,
     pub weapon: String,
     pub team: Option<Team>,
+}
+
+/// The kill feed of a recording under the playhead.
+pub struct KillFeed<'a> {
+    /// The playhead's tick.
+    pub tick: u64,
+    /// The player the camera follows, whose kills stand out.
+    pub me: u64,
+    /// The recent kills with their tick, oldest first.
+    pub kills: &'a [(u64, Kill)],
 }
 
 impl Tag {
@@ -531,10 +644,8 @@ pub fn update(
     panel: Single<&RelativeCursorPosition, With<Panel>>,
     timeline: Single<(&Interaction, &RelativeCursorPosition), With<Timeline>>,
     mut camera: Single<(&mut Transform, &mut Projection), With<Camera3d>>,
-    mut rig: Query<
-        (&mut Visibility, Has<scene::Reticle>),
-        Or<(With<scene::Rifle>, With<scene::Reticle>)>,
-    >,
+    mut rifle: Single<&mut Transform, (With<scene::Rifle>, Without<Camera3d>)>,
+    mut rig: Query<&mut Visibility, Or<(With<scene::Rifle>, With<scene::Reticle>)>>,
 ) {
     let (keys, mouse, motion, scroll) = input;
     watch.just_closed = false;
@@ -590,7 +701,7 @@ pub fn update(
             }
         }
         if keys.just_pressed(KeyCode::KeyC) {
-            watch.cycle(&camera.0.clone());
+            watch.cycle(&map, &camera.0);
         }
         if keys.just_pressed(KeyCode::KeyH) {
             watch.clean = !watch.clean;
@@ -643,8 +754,16 @@ pub fn update(
     }
     watch.advance(dt);
     let crosshair = watch.crosshair();
-    for (mut visibility, reticle) in &mut rig {
-        visibility.set_if_neq(if reticle && crosshair {
+    if let Some((_, player)) = watch.view_weapon() {
+        super::position_rifle(
+            &mut rifle,
+            &player,
+            player.weapon_offset(),
+            crate::injury::reload_progress(player.reload),
+        );
+    }
+    for mut visibility in &mut rig {
+        visibility.set_if_neq(if crosshair {
             Visibility::Inherited
         } else {
             Visibility::Hidden
@@ -701,14 +820,15 @@ pub fn effects(
         watch.fresh.clear();
     }
     let listener = c.listener.clone().unwrap_or_else(|| p.clone());
-    let eyes = watch.eyes.filter(|_| watch.view == View::Eyes);
+    let eyes = watch.shown().and_then(|(_, eyes)| eyes);
     for (tick, e) in std::mem::take(&mut watch.fresh) {
         let key = (e.shooter, e.seq);
         if !e.landed {
             c.fire_tracer(key, e.shot);
-            // Through the shooter's eyes their own rifle is not drawn.
             let close = eyes == Some(e.shooter);
-            if !close {
+            if close {
+                flashes.trigger_local();
+            } else {
                 flashes.trigger_remote(e.shooter);
             }
             let away = if close {
@@ -862,13 +982,10 @@ pub fn hud(
     let pose = watch
         .eyes
         .and_then(|id| watch.poses.iter().find(|p| p.id == id));
-    let line = match (watch.eyes, playback.scores()) {
-        (Some(id), Ok(scores)) => scores
-            .iter()
-            .find(|s| s.id == id)
-            .map(|score| spectate::caption(score, pose)),
-        _ => None,
-    };
+    let line = watch
+        .eyes
+        .and_then(|id| watch.scores.iter().find(|s| s.id == id))
+        .map(|score| spectate::caption(score, pose));
     caption.0.0 = line.unwrap_or_else(|| "Nobody in view".into());
     caption.1.0 = scene::color(hud_style::TEXT_PRIMARY);
 }
@@ -1058,6 +1175,227 @@ mod tests {
     }
 
     #[test]
+    fn the_hud_shows_the_watched_players_health_and_magazine_except_in_the_free_camera() {
+        let dir = std::env::temp_dir().join(format!("fc-watch-{}", getrandom::u64().unwrap()));
+        let mut rec = Recorder::create(
+            &dir,
+            Header {
+                game_version: "0.123.0".into(),
+                map: "Embassy".into(),
+                mode: GameMode::Deathmatch,
+                started: 1_798_065_665,
+                me: ME,
+            },
+        )
+        .unwrap();
+        for tick in 0..8 {
+            let mut me = pose(ME, 0., true);
+            (me.hp, me.ammo, me.reload) = (70, 3, 0.);
+            let mut other = pose(9, -5., true);
+            (other.hp, other.ammo, other.reload) = (40, 0, 1.5);
+            rec.record(Frame {
+                tick: 1000 + tick,
+                poses: vec![me, other],
+                scores: (tick == 0).then(|| {
+                    vec![
+                        Score {
+                            id: ME,
+                            weapon: "M24 SWS".into(),
+                            ..default()
+                        },
+                        Score {
+                            id: 9,
+                            weapon: "M82A1".into(),
+                            ..default()
+                        },
+                    ]
+                }),
+                ..default()
+            })
+            .unwrap();
+        }
+        let path = rec.finish().unwrap();
+        let own = Player::default();
+        let mut watch = Watch::default();
+        assert!(watch.hud(&own).is_none(), "nothing is being watched");
+        watch.start(Replay::open(&path).unwrap());
+
+        let shown = watch
+            .hud(&own)
+            .expect("through the recording player's eyes");
+        assert_eq!(shown.health.hp, 70);
+        assert_eq!(shown.rifle, RifleVariant::SniperBolt);
+        assert_eq!(shown.ammo, 3);
+        assert_eq!(
+            watch.view_weapon().unwrap().0,
+            super::super::rifle_models::Look::Bolt
+        );
+
+        watch.look(1);
+        let shown = watch.hud(&own).expect("through the other player's eyes");
+        assert_eq!(shown.health.hp, 40);
+        assert_eq!(shown.rifle, RifleVariant::SniperHeavy);
+        assert_eq!((shown.ammo, shown.reload), (0, 1.5), "mid-reload");
+
+        let (look, weapon) = watch.view_weapon().unwrap();
+        assert_eq!(look, super::super::rifle_models::Look::Heavy);
+        assert_eq!(weapon.reload, 1.5);
+        let at = Transform::default();
+        watch.cycle(&Range::layout(), &at);
+        assert!(watch.view_weapon().is_none());
+        assert_eq!(watch.view, View::Chase);
+        assert_eq!(watch.hud(&own).unwrap().health.hp, 40, "chasing them");
+        watch.cycle(&Range::layout(), &at);
+        assert_eq!(watch.view, View::Free);
+        assert!(
+            watch.hud(&own).is_none(),
+            "the free camera keeps your own HUD"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_kill_feed_follows_the_playhead_through_plays_and_jumps() {
+        let dir = std::env::temp_dir().join(format!("fc-watch-{}", getrandom::u64().unwrap()));
+        let mut rec = Recorder::create(
+            &dir,
+            Header {
+                game_version: "0.123.0".into(),
+                map: "Embassy".into(),
+                mode: GameMode::Deathmatch,
+                started: 1_798_065_665,
+                me: ME,
+            },
+        )
+        .unwrap();
+        let kill = |victim| Kill {
+            killer: Some(net::Fighter {
+                id: ME,
+                name: "Sjuul".into(),
+                team: None,
+            }),
+            cause: net::Cause::Fall,
+            victim: net::Fighter {
+                id: victim,
+                name: format!("P{victim}"),
+                team: None,
+            },
+        };
+        for tick in 0..1000 {
+            rec.record(Frame {
+                tick: 1000 + tick,
+                poses: vec![pose(ME, 0., true), pose(9, -5., true)],
+                kills: match tick {
+                    20 => vec![kill(9)],
+                    900 => vec![kill(7)],
+                    _ => vec![],
+                },
+                ..default()
+            })
+            .unwrap();
+        }
+        let path = rec.finish().unwrap();
+        let mut watch = Watch::default();
+        assert!(watch.feed().is_none(), "nothing is being watched");
+        watch.start(Replay::open(&path).unwrap());
+        let victims = |w: &Watch| -> Vec<u64> {
+            w.feed()
+                .unwrap()
+                .kills
+                .iter()
+                .map(|(_, k)| k.victim.id)
+                .collect()
+        };
+        assert!(victims(&watch).is_empty(), "no kill before the playhead");
+        for _ in 0..40 {
+            watch.advance(DT);
+        }
+        let feed = watch.feed().unwrap();
+        assert_eq!((feed.tick, feed.me), (1040, ME));
+        assert_eq!(
+            feed.kills.iter().map(|(t, _)| *t).collect::<Vec<_>>(),
+            [1020]
+        );
+
+        // Played on past the feed's reach, the kill has gone.
+        for _ in 0..10 {
+            watch.advance(1.);
+        }
+        assert!(victims(&watch).is_empty(), "the kill aged out");
+
+        // A jump to just after the late kill finds it; one back to the
+        // early one finds that one again, and not the late one.
+        watch.playback.as_mut().unwrap().seek(910. * DT);
+        watch.refresh();
+        assert_eq!(victims(&watch), [7]);
+        watch.playback.as_mut().unwrap().seek(30. * DT);
+        watch.refresh();
+        assert_eq!(victims(&watch), [9]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_minimap_follows_the_watched_player_and_their_side() {
+        use bevy::prelude::*;
+        let dir = std::env::temp_dir().join(format!("fc-watch-{}", getrandom::u64().unwrap()));
+        let mut rec = Recorder::create(
+            &dir,
+            Header {
+                game_version: "0.123.0".into(),
+                map: "Embassy".into(),
+                mode: GameMode::Deathmatch,
+                started: 1_798_065_665,
+                me: ME,
+            },
+        )
+        .unwrap();
+        let score = |id, team| Score {
+            id,
+            team: Some(team),
+            ..default()
+        };
+        for tick in 0..8 {
+            rec.record(Frame {
+                tick: 1000 + tick,
+                poses: vec![pose(ME, 3., true), pose(8, 6., true), pose(9, -5., true)],
+                scores: (tick == 0).then(|| {
+                    vec![
+                        score(ME, Team::Gold),
+                        score(8, Team::Gold),
+                        score(9, Team::Blue),
+                    ]
+                }),
+                ..default()
+            })
+            .unwrap();
+        }
+        let path = rec.finish().unwrap();
+        let mut watch = Watch::default();
+        watch.start(Replay::open(&path).unwrap());
+        let (poses, followed) = watch.followed().unwrap();
+        assert_eq!((poses.len(), followed), (3, ME));
+        assert_eq!(watch.team(8), Some(Team::Gold));
+        assert_eq!(watch.team(9), Some(Team::Blue));
+
+        let mut app = App::new();
+        app.insert_resource(Range::layout())
+            .insert_resource(watch)
+            .insert_resource(Time::<Fixed>::from_hz(64.))
+            .init_resource::<killcam::Killcam>()
+            .init_resource::<super::super::minimap::KillerView>()
+            .add_systems(Update, super::super::minimap::follow_killer);
+        app.update();
+        let seen = app
+            .world()
+            .resource::<super::super::minimap::KillerView>()
+            .seen();
+        let (feet, marks) = seen.expect("the minimap follows the watched player");
+        assert_eq!(feet.x, 3.);
+        assert!(marks >= 1, "their teammate shows");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn the_cameras_cycle_and_only_the_first_person_view_hides_the_body() {
         let (dir, replay) = recording();
         let mut watch = Watch::default();
@@ -1065,7 +1403,7 @@ mod tests {
         assert_eq!(watch.shown().unwrap().1, Some(ME));
         assert!(watch.crosshair(), "first person shows the aim");
         let at = Transform::from_xyz(1., 2., 3.).looking_to(Vec3::NEG_X, Vec3::Y);
-        watch.cycle(&at);
+        watch.cycle(&Range::layout(), &at);
         assert_eq!(watch.view, View::Chase);
         assert!(!watch.crosshair());
         assert_eq!(
@@ -1073,14 +1411,14 @@ mod tests {
             None,
             "the chase camera sees the body"
         );
-        watch.cycle(&at);
-        assert_eq!(watch.view, View::Free);
-        // The free camera starts where the camera was, looking the same way.
         let map = Range::layout();
+        let chase_view = watch.camera(&map, 0.).unwrap();
+        watch.cycle(&map, &at);
+        assert_eq!(watch.view, View::Free);
         let free = watch.camera(&map, 0.).unwrap();
-        assert!(free.translation.distance(at.translation) < 1e-5);
-        assert!((free.rotation * Vec3::NEG_Z).distance(Vec3::NEG_X) < 1e-4);
-        watch.cycle(&at);
+        assert!(free.translation.distance(chase_view.translation) < 1e-5);
+        assert!((free.rotation * Vec3::NEG_Z).distance(chase_view.rotation * Vec3::NEG_Z) < 1e-4);
+        watch.cycle(&Range::layout(), &at);
         assert_eq!(watch.view, View::Eyes);
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -1096,7 +1434,7 @@ mod tests {
         // Through the recording player's eyes only the other soldier shows.
         assert_eq!(ids(&mut watch), [9]);
         let at = Transform::default();
-        watch.cycle(&at);
+        watch.cycle(&Range::layout(), &at);
         let tags = watch.tags();
         assert_eq!(tags.iter().map(|t| t.pose.id).collect::<Vec<_>>(), [ME, 9]);
         assert_eq!(tags[0].name, "Sjuul");
