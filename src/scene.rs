@@ -703,8 +703,34 @@ pub fn setup(
                         color: Color::srgba(0., 0., 0., 0.55),
                     },
                 ));
+                dot.spawn((
+                    HairLine(axis),
+                    BackgroundColor(Color::srgba(1., 1., 0.96, 0.7)),
+                    Node {
+                        position_type: PositionType::Absolute,
+                        ..default()
+                    },
+                ));
             }
         });
+}
+
+/// A thin line from the aim point out to one recoil mark, so the
+/// crosshair has a precise centre however wide its gap opens (#311).
+#[derive(Component)]
+pub struct HairLine(Vec2);
+
+/// Width of a hair line, in window pixels.
+const HAIR: f32 = 1.;
+
+/// Top-left corner and size of the hair line along `axis`, in the centre
+/// dot's coordinates (the aim point sits at 1.5, 1.5). It runs from the
+/// aim point to the inner end of the recoil mark `radius` out.
+fn hair_line(axis: Vec2, radius: f32) -> (Vec2, Vec2) {
+    let reach = (radius - 3.25).max(0.);
+    let size = axis.abs() * reach + (Vec2::ONE - axis.abs()) * HAIR;
+    let centre = Vec2::splat(1.5) + axis * reach / 2.;
+    (centre - size / 2., size)
 }
 
 #[derive(Component)]
@@ -721,7 +747,8 @@ pub fn reticle(
     p: Res<Player>,
     window: Single<&Window>,
     lens: Single<&Projection, With<Camera3d>>,
-    mut marks: Query<(&RecoilMark, &mut Node)>,
+    mut marks: Query<(&RecoilMark, &mut Node), Without<HairLine>>,
+    mut lines: Query<(&HairLine, &mut Node), Without<RecoilMark>>,
 ) {
     let Projection::Perspective(lens) = &**lens else {
         return;
@@ -731,6 +758,39 @@ pub fn reticle(
         let corner = Vec2::splat(0.75) + mark.0 * radius - mark.0.abs() * 2.5;
         node.left = px(corner.x);
         node.top = px(corner.y);
+    }
+    for (line, mut node) in &mut lines {
+        let (corner, size) = hair_line(line.0, radius);
+        node.left = px(corner.x);
+        node.top = px(corner.y);
+        node.width = px(size.x);
+        node.height = px(size.y);
+    }
+}
+
+#[test]
+fn hair_lines_run_from_the_aim_point_to_each_recoil_mark() {
+    for radius in [3., 9., 30.] {
+        for axis in [Vec2::X, Vec2::NEG_X, Vec2::Y, Vec2::NEG_Y] {
+            let (corner, size) = hair_line(axis, radius);
+            // The mark's inner end, where its corner meets the HUD layout above.
+            let mark = Vec2::splat(0.75) + axis * radius - axis.abs() * 2.5;
+            let mark_size = Vec2::splat(1.5) + axis.abs() * 5.;
+            let inner = (mark + mark_size / 2. - axis * mark_size / 2.) - Vec2::splat(1.5);
+            let (near, far) = (corner - Vec2::splat(1.5), corner + size - Vec2::splat(1.5));
+            // One end touches the aim point, the other the mark (or both sit at the centre).
+            let along = |v: Vec2| v.dot(axis);
+            let ends = [along(near), along(far)];
+            let reach = along(inner).max(0.);
+            assert!(
+                ends.contains(&0.) && ends.iter().any(|e| (e - reach).abs() < 1e-4),
+                "{axis} {radius} {ends:?} {reach}"
+            );
+            // Thin across the axis and centred on the aim point.
+            let across = Vec2::new(axis.y, axis.x).abs();
+            assert_eq!(size.dot(across), HAIR);
+            assert_eq!((near + far).dot(across), 0.);
+        }
     }
 }
 
