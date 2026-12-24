@@ -215,6 +215,142 @@ pub fn smoke(
     }
 }
 
+/// One billow of the faint haze over the capture zone (#329). Unlike a
+/// smoke grenade's cloud it never hides anyone: the simulation does not
+/// know it is there.
+#[derive(Component)]
+pub struct Haze {
+    offset: Vec3,
+    size: f32,
+    phase: f32,
+}
+
+/// Billows in the zone's haze.
+const HAZE_PUFFS: usize = 16;
+/// Each billow's opacity at full strength. The billows lie low, so chest
+/// and head height stay in plain view through every billow on the way.
+const HAZE_ALPHA: f32 = 0.075;
+/// Seconds the haze takes to rise or clear.
+const HAZE_FADE: f32 = 0.6;
+
+/// Billows spread over the whole zone, lying low as ground haze:
+/// offset from the zone's centre on the ground, card radius and phase.
+fn haze_layout(radius: f32) -> impl Iterator<Item = (Vec3, f32, f32)> {
+    (0..HAZE_PUFFS).map(move |i| {
+        let phase = i as f32 * 2.399_963;
+        let reach = radius * 0.85 * ((i as f32 + 0.5) / HAZE_PUFFS as f32).sqrt();
+        let lift = 0.2 + 0.15 * (phase * 1.3).sin();
+        let size = 0.95 + 0.2 * (phase * 1.7).sin();
+        (
+            vec3(phase.cos() * reach, lift, phase.sin() * reach),
+            size,
+            phase,
+        )
+    })
+}
+
+/// The team whose colour the haze shows: the one gaining on the zone in a
+/// live Capture match, else none and the haze clears.
+pub fn haze_team(game: Option<crate::net::Match>) -> Option<crate::net::Team> {
+    use crate::net::{GameMode, Phase};
+    game.filter(|g| g.mode == GameMode::Capture && g.phase == Phase::Live)
+        .and_then(|g| g.capturing)
+}
+
+/// The haze's colour: the team's, with a little of the smoke's grey.
+fn haze_tint(team: crate::net::Team) -> Color {
+    let grey = Srgba::rgb(0.66, 0.66, 0.64);
+    grey.mix(&super::match_hud::team_color(team).to_srgba(), 0.9)
+        .into()
+}
+
+/// Raises faint smoke in the capturing team's colour over the capture zone,
+/// and clears it when the capture stops or is contested (#329).
+#[allow(clippy::too_many_arguments)]
+pub fn zone_haze(
+    mut commands: Commands,
+    looks: Res<Looks>,
+    link: Option<Res<crate::net::Client>>,
+    map: Res<crate::sim::Range>,
+    time: Res<Time>,
+    camera: Single<&Transform, (With<Camera3d>, Without<Haze>)>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut billows: Query<(
+        &Haze,
+        &mut Transform,
+        &mut Visibility,
+        &MeshMaterial3d<StandardMaterial>,
+    )>,
+    // How strong the haze is now, and the colour it last showed.
+    mut shown: Local<(f32, Option<crate::net::Team>)>,
+) {
+    let game = link.as_deref().and_then(|l| l.game());
+    let team = haze_team(game);
+    let (strength, last) = &mut *shown;
+    let step = time.delta_secs() / HAZE_FADE;
+    *strength = if team.is_some() {
+        (*strength + step).min(1.)
+    } else {
+        (*strength - step).max(0.)
+    };
+    *last = team.or(*last);
+    let zone = crate::net::GameMode::Capture.objective();
+    let (Some(zone), Some(tint)) = (zone, last.map(haze_tint)) else {
+        return;
+    };
+    if billows.is_empty() {
+        if *strength == 0. {
+            return;
+        }
+        let material = materials.add(StandardMaterial {
+            base_color: tint.with_alpha(0.),
+            alpha_mode: AlphaMode::Blend,
+            base_color_texture: Some(looks.smoke_texture.clone()),
+            unlit: true,
+            ..default()
+        });
+        for (offset, size, phase) in haze_layout(zone.radius) {
+            commands.spawn((
+                Haze {
+                    offset,
+                    size,
+                    phase,
+                },
+                Mesh3d(looks.smoke_card.clone()),
+                MeshMaterial3d(material.clone()),
+                Transform::from_scale(Vec3::ZERO),
+                Visibility::Hidden,
+                bevy::light::NotShadowCaster,
+                bevy::light::NotShadowReceiver,
+            ));
+        }
+        return;
+    }
+    let visible = if *strength > 0. {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    };
+    let ground = map
+        .surface_height(zone.center.x, zone.center.y)
+        .unwrap_or(0.);
+    let centre = vec3(zone.center.x, ground, zone.center.y);
+    let age = time.elapsed_secs();
+    let mut tinted = false;
+    for (haze, mut pose, mut shown, material) in &mut billows {
+        shown.set_if_neq(visible);
+        if !tinted && let Some(material) = materials.get_mut(&material.0) {
+            material.base_color = tint.with_alpha(HAZE_ALPHA * *strength);
+            tinted = true;
+        }
+        let drift = Quat::from_rotation_y(age * 0.04);
+        let swell = 1. + 0.08 * (age * 0.7 + haze.phase).sin();
+        pose.translation = centre + drift * haze.offset;
+        pose.rotation = camera.rotation * Quat::from_rotation_z(haze.phase + age * 0.05);
+        pose.scale = Vec3::splat(haze.size * swell);
+    }
+}
+
 /// Keeps a casing and an LED on every motion sensor nearby; the LED
 /// flashes with the sensor's pulse.
 pub fn sensors(
@@ -385,5 +521,86 @@ mod sensor_tests {
         // A neighbour keeps its own phase.
         let other = sensor + vec3(1., 0., 0.);
         assert_ne!(pulse_phase(sensor, 1.), pulse_phase(other, 1.));
+    }
+}
+
+#[cfg(test)]
+mod haze_tests {
+    use super::*;
+    use crate::net::{GameMode, Match, Phase, Team};
+
+    /// #329: the haze shows the capturing team in a live Capture match only.
+    #[test]
+    fn the_haze_follows_the_team_gaining_on_the_zone() {
+        let live = |capturing| Match {
+            phase: Phase::Live,
+            mode: GameMode::Capture,
+            capturing,
+            ..default()
+        };
+        assert_eq!(haze_team(Some(live(Some(Team::Gold)))), Some(Team::Gold));
+        assert_eq!(haze_team(Some(live(Some(Team::Blue)))), Some(Team::Blue));
+        assert_eq!(haze_team(Some(live(None))), None, "contested or empty");
+        let countdown = Match {
+            phase: Phase::Countdown,
+            ..live(Some(Team::Gold))
+        };
+        assert_eq!(haze_team(Some(countdown)), None);
+        let team = Match {
+            mode: GameMode::Team,
+            ..live(Some(Team::Gold))
+        };
+        assert_eq!(haze_team(Some(team)), None);
+        assert_eq!(haze_team(None), None);
+        // The two sides read apart.
+        let (gold, blue) = (
+            haze_tint(Team::Gold).to_srgba(),
+            haze_tint(Team::Blue).to_srgba(),
+        );
+        assert!(gold.red - gold.blue > 0.2 && blue.blue - blue.red > 0.2);
+    }
+
+    /// #329: however you look through the zone, the billows in the way add
+    /// up to a faint veil, never cover. A grenade's single puff is 0.69.
+    #[test]
+    fn players_stay_in_view_through_the_haze() {
+        let radius = GameMode::Capture.objective().unwrap().radius;
+        let billows: Vec<_> = haze_layout(radius).collect();
+        // Every billow sits over the zone and below head height.
+        for &(offset, size, _) in &billows {
+            assert!(offset.xz().length() < radius && offset.y < 0.5);
+            assert!(size > 0.7);
+        }
+        // Card radius 1.03 at the largest swell.
+        let reach = |size: f32| 1.03 * size * 1.08;
+        // Worst veil low down (feet) and at chest and head height.
+        let mut worst = [0f32; 2];
+        for degrees in (0..180).step_by(5) {
+            let along = Vec3::new(
+                (degrees as f32).to_radians().cos(),
+                0.,
+                (degrees as f32).to_radians().sin(),
+            );
+            let across = Vec3::new(-along.z, 0., along.x);
+            for side in -24..=24 {
+                for height in [0.3, 0.8, 1.2, 1.7] {
+                    let point = across * (side as f32 * 0.25) + Vec3::Y * height;
+                    let layers = billows
+                        .iter()
+                        .filter(|(offset, size, _)| {
+                            let to = *offset - point;
+                            (to - along * to.dot(along)).length() < reach(*size)
+                        })
+                        .count();
+                    let opacity = 1. - (1. - HAZE_ALPHA).powi(layers as i32);
+                    let band = usize::from(height > 1.);
+                    worst[band] = worst[band].max(opacity);
+                }
+            }
+        }
+        let [low, high] = worst;
+        assert!(low > 0.2, "visible at all: {low}");
+        assert!(low < 0.5, "players' feet vanish: {low}");
+        assert!(high < 0.3, "players hide in it: {high}");
     }
 }

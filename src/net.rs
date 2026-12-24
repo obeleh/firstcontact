@@ -850,6 +850,9 @@ pub struct Match {
     pub freeze_until: u64,
     /// What happened at the objective this round (#255).
     pub site: Site,
+    /// The team alone in the capture zone and gaining on it, which the
+    /// zone's faint smoke shows in its colour (#329).
+    pub capturing: Option<Team>,
 }
 impl Match {
     /// Whether the server holds players at spawn on `tick`.
@@ -1017,6 +1020,8 @@ struct Game {
     freeze: u8,
     freeze_until: u64,
     site: Site,
+    /// The team gaining on the capture zone this tick (#329).
+    capturing: Option<Team>,
 }
 impl Game {
     fn new(elimination: bool) -> Self {
@@ -1142,12 +1147,14 @@ impl Game {
                 self.round_reset = false;
                 self.round_notice = None;
                 self.capture_ticks = [0, 0];
+                self.capturing = None;
                 Phase::Countdown
             }
             Phase::Countdown if !manned => {
                 self.round_reset = false;
                 self.round_notice = None;
                 self.capture_ticks = [0, 0];
+                self.capturing = None;
                 Phase::Warmup
             }
             Phase::Countdown if tick >= self.until => {
@@ -1162,6 +1169,7 @@ impl Game {
                 self.bomb_until = None;
                 self.bomb_defused = false;
                 self.capture_ticks = [0, 0];
+                self.capturing = None;
                 self.round_reset = false;
                 self.round_notice = None;
                 Phase::Live
@@ -1225,6 +1233,12 @@ impl Game {
             }
             Phase::Live if self.capture => {
                 let [red_z, blue_z] = in_zone;
+                // Alone in the zone and still short of holding it (#329).
+                self.capturing = match (red_z > 0, blue_z > 0) {
+                    (true, false) if self.capture_ticks[0] < CAPTURE_HOLD_TICKS => Some(Team::Gold),
+                    (false, true) if self.capture_ticks[1] < CAPTURE_HOLD_TICKS => Some(Team::Blue),
+                    _ => None,
+                };
                 match (red_z > 0, blue_z > 0) {
                     (true, false) => {
                         self.capture_ticks[0] = (self.capture_ticks[0] + 1).min(CAPTURE_HOLD_TICKS);
@@ -1259,6 +1273,7 @@ impl Game {
                 };
                 let winner = round_winner?;
                 self.capture_ticks = [0, 0];
+                self.capturing = None;
                 if let Some(team) = winner {
                     self.score[team.index()] += 1;
                 }
@@ -1344,6 +1359,9 @@ impl Game {
             }
             _ => return None,
         };
+        if next != Phase::Live {
+            self.capturing = None;
+        }
         self.phase = next;
         Some(next)
     }
@@ -1398,6 +1416,7 @@ impl Game {
             freeze: self.freeze,
             freeze_until: self.freeze_until,
             site: self.site,
+            capturing: self.capturing.filter(|_| self.phase == Phase::Live),
         }
     }
     fn announcement(&self) -> String {
@@ -4003,6 +4022,7 @@ pub fn serve_with_art(
                 g.bomb_until = None;
                 g.bomb_defused = false;
                 g.capture_ticks = [0, 0];
+                g.capturing = None;
             }
             for (i, b) in bots.iter_mut().enumerate() {
                 let skill = b.brain.skill();
@@ -6468,6 +6488,36 @@ mod tests {
         assert!(seen(3).contains(&Reading::Clear), "{readings:?}");
     }
 
+    /// #329: the match state names the team gaining on the zone, and
+    /// nobody while it is empty, contested or between rounds.
+    #[test]
+    fn the_match_state_names_the_team_capturing_the_zone() {
+        let mut game = Game::new_capture();
+        game.advance_with_living(1, [2, 2], [2, 2], [1, 0]);
+        assert_eq!(game.state(1).capturing, None, "not before the match");
+        let start = 1 + COUNTDOWN_TICKS;
+        game.advance_with_living(start, [2, 2], [2, 2], [1, 0]);
+        let mut tick = start;
+        let mut step = |game: &mut Game, in_zone| {
+            tick += 1;
+            game.advance_with_living(tick, [2, 2], [2, 2], in_zone);
+            game.state(tick).capturing
+        };
+        assert_eq!(step(&mut game, [1, 0]), Some(Team::Gold));
+        assert_eq!(step(&mut game, [1, 1]), None, "contested");
+        assert_eq!(step(&mut game, [0, 0]), None, "empty");
+        // Blue alone wins back Gold's progress first; that is gaining too.
+        assert_eq!(step(&mut game, [0, 2]), Some(Team::Blue));
+        // Gold holds it to the end: the next round starts with clear air.
+        let won = (0..2 * CAPTURE_HOLD_TICKS).find_map(|_| {
+            step(&mut game, [1, 0]);
+            (game.phase != Phase::Live).then_some(game.phase)
+        });
+        assert_eq!(won, Some(Phase::Countdown));
+        assert_eq!(game.state(tick).capturing, None);
+        assert_eq!(game.capturing, None);
+    }
+
     #[test]
     fn capture_smoke_zone_counts_prone_players_pauses_when_contested_and_awards_round_after_hold() {
         // Living prone player inside 4.5 m smoke zone counts; dead or outside does not.
@@ -6697,15 +6747,27 @@ mod tests {
                 &rotation,
             );
         });
-        let mut players: Vec<_> = ["Sjuul", "Guest"]
-            .map(|name| {
+        let join = |name: &'static str| {
+            let addr = addr.clone();
+            std::thread::spawn(move || {
                 let mut client = Client::with_latency(&addr, 0).expect("join Embassy");
                 client.identify(format!("name:{name}")).unwrap();
                 let world = client.world();
                 assert_eq!(world.0.3, Level::Embassy);
                 (client, world)
             })
-            .into();
+        };
+        let mut players = vec![join("Sjuul").join().unwrap()];
+        // The admin keeps playing while the guest joins: a client silent
+        // for eight seconds is dropped as stalled.
+        let guest = join("Guest");
+        while !guest.is_finished() {
+            for (c, (map, me)) in &mut players {
+                let _ = c.update(Input::default(), me, map);
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        players.push(guest.join().unwrap());
         // Names and sides settled; local players are admins.
         let seated = |players: &[(Client, (Range, Player))]| {
             players
@@ -6714,7 +6776,8 @@ mod tests {
         };
         let start = Instant::now();
         while !seated(&players) {
-            assert!(start.elapsed() < Duration::from_secs(10), "no identities");
+            // Generous: the whole suite's loopback servers share the CPU.
+            assert!(start.elapsed() < Duration::from_secs(20), "no identities");
             for (c, (map, me)) in &mut players {
                 let _ = c.update(Input::default(), me, map);
             }
@@ -6751,12 +6814,20 @@ mod tests {
             {
                 break;
             }
+            // Two joins in turn, each perhaps after a failed try's backoff.
             assert!(
-                start.elapsed() < Duration::from_secs(30),
+                start.elapsed() < Duration::from_secs(60),
                 "{:?}",
                 players
                     .iter()
-                    .map(|(c, _)| (c.level, c.error.clone(), c.map_switching()))
+                    .map(|(c, _)| (
+                        c.level,
+                        c.error.clone(),
+                        c.map_switching(),
+                        c.switch_failures(),
+                        c.verified_name(),
+                        c.team(c.id)
+                    ))
                     .collect::<Vec<_>>()
             );
             std::thread::sleep(Duration::from_millis(20));
@@ -7890,8 +7961,8 @@ mod tests {
         let encoded =
             transport::encode(&transport::Reply::Welcome(Level::Embassy, 3, revision)).unwrap();
         assert!(
-            encoded.starts_with(b"FC39"),
-            "expected FC39 tag, got {:?}",
+            encoded.starts_with(b"FC40"),
+            "expected FC40 tag, got {:?}",
             &encoded[..4.min(encoded.len())]
         );
         match transport::decode::<transport::Reply>(&encoded).unwrap() {
@@ -7911,7 +7982,7 @@ mod tests {
         for tag in [
             b"FC10", b"FC21", b"FC22", b"FC23", b"FC24", b"FC25", b"FC26", b"FC27", b"FC28",
             b"FC29", b"FC30", b"FC31", b"FC32", b"FC33", b"FC34", b"FC35", b"FC36", b"FC37",
-            b"FC38",
+            b"FC38", b"FC39",
         ] {
             let mut legacy = tag.to_vec();
             legacy.extend_from_slice(&[0; 8]);
