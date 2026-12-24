@@ -1,0 +1,7 @@
+version,tick,vision,region,x,y,width,height,source_width,source_height,mean_Yprime,SD_Yprime
+before,1104,goggles,soldier,390,340,180,320,1536,864,154.558,12.682
+before,1104,goggles,windows,676,286,218,132,1536,864,151.097,12.842
+before,1104,goggles,rifle,886,620,346,138,1536,864,151.229,11.406
+after,1104,goggles,soldier,390,340,180,320,1536,864,90.816,21.462
+after,1104,goggles,windows,676,286,218,132,1536,864,86.897,21.454
+after,1104,goggles,rifle,886,620,346,138,1536,864,88.543,17.812
