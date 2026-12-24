@@ -484,8 +484,7 @@ impl Bot {
             let pi = std::f32::consts::PI;
             ((yaw - me.yaw + pi).rem_euclid(std::f32::consts::TAU) - pi).abs()
         };
-        self.turn_unsettle =
-            (self.turn_unsettle * (-3.2 * DT).exp() + yaw_step * 0.45).min(0.65);
+        self.turn_unsettle = (self.turn_unsettle * (-3.2 * DT).exp() + yaw_step * 0.45).min(0.65);
 
         let forward = forward_vec(yaw, pitch);
         let to_aim = (aim_point - me.eye()).normalize_or_zero();
@@ -712,30 +711,28 @@ impl Bot {
                 // Distant or low-profile opponents require continuous visual detection time (#125).
                 let spot_secs = spot_time_secs(&params, dist, view_dot, opp);
                 if spot_secs > 0.0 {
-                    let progress = if let Some((_, p)) =
-                        self.spotting.iter_mut().find(|(sid, _)| sid == id)
-                    {
-                        *p += DT / spot_secs;
-                        *p
-                    } else {
-                        let p = DT / spot_secs;
-                        self.spotting.push((*id, p));
-                        p
-                    };
+                    let progress =
+                        if let Some((_, p)) = self.spotting.iter_mut().find(|(sid, _)| sid == id) {
+                            *p += DT / spot_secs;
+                            *p
+                        } else {
+                            let p = DT / spot_secs;
+                            self.spotting.push((*id, p));
+                            p
+                        };
                     if progress < 1.0 {
                         continue;
                     }
                     self.spotting.retain(|(sid, _)| sid != id);
                 }
-                if self.memories.len() >= MEMORY_CAP {
-                    if let Some((i, _)) = self
+                if self.memories.len() >= MEMORY_CAP
+                    && let Some((i, _)) = self
                         .memories
                         .iter()
                         .enumerate()
                         .min_by_key(|(_, m)| m.last_tick)
-                    {
-                        self.memories.swap_remove(i);
-                    }
+                {
+                    self.memories.swap_remove(i);
                 }
                 let angle = yaw_offset(me.yaw, toward);
                 self.memories.push(Memory {
