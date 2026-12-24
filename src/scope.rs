@@ -42,11 +42,7 @@ fn scope_mask(width: u32, height: u32) -> Vec<u8> {
             } else {
                 0.0016 * h
             };
-            let line = if across < half_width {
-                0.92
-            } else {
-                0.
-            };
+            let line = if across < half_width { 0.92 } else { 0. };
             alpha.push((rim.max(line) * 255.).round() as u8);
         }
     }
@@ -151,8 +147,7 @@ mod tests {
     fn only_aimed_sniper_rifles_use_the_scope_crosshair() {
         use RifleVariant::*;
         for rifle in [Service, Carbine, Marksman, SniperBolt, SniperHeavy] {
-            let mut player = Player::default();
-            player.rifle = rifle;
+            let mut player = Player { rifle, ..default() };
             assert!(!player.scoped());
             player.ads = 1.;
             assert_eq!(player.scoped(), matches!(rifle, SniperBolt | SniperHeavy));
