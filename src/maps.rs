@@ -1965,6 +1965,55 @@ mod tests {
         assert!(planted > 80, "{planted} shrubs on planters");
     }
 
+    /// The walled generator housing beside the back-yard bed is gone (#421):
+    /// no wall, roof, generator or lamp stands in its footprint. Ordinary
+    /// sidewalk furniture takes its place: a bench, a bin, a mail box and an
+    /// advertising column, which screens the back-yard spawns as the walls did.
+    #[test]
+    fn embassy_generator_housing_gives_way_to_sidewalk_furniture() {
+        let map = fixture(Level::Embassy);
+        let spot = |p: [f32; 3]| (-7.45..-3.75).contains(&p[0]) && (-49.45..-46.45).contains(&p[2]);
+        let solids: Vec<_> = map.solids.iter().filter(|s| spot(s.pos)).collect();
+        for s in &solids {
+            let bottom = s.pos[1] - s.size[1] / 2.;
+            assert!(
+                s.collision_only && bottom < 0.05 && s.size[0] >= 0.4 && s.size[2] >= 0.4,
+                "{} {:?} at {:?} is a wall, roof or generator",
+                s.name,
+                s.size,
+                s.pos
+            );
+        }
+        assert_eq!(solids.len(), 4, "bench, bin, mail box and column");
+        assert!(
+            !map.lights.iter().any(|l| spot(l.pos)),
+            "the housing lamp still shines"
+        );
+        assert!(
+            !map.decorations
+                .iter()
+                .any(|d| spot(d.pos) && d.material.emissive.is_some()),
+            "generator lamps remain"
+        );
+        // Each piece of furniture is dressed, not a bare collider.
+        for s in solids {
+            let dressed = map
+                .decorations
+                .iter()
+                .filter(|d| {
+                    (d.pos[0] - s.pos[0]).abs() <= s.size[0] / 2.
+                        && (d.pos[2] - s.pos[2]).abs() <= s.size[2] / 2. + 0.05
+                })
+                .count();
+            assert!(
+                dressed >= 4,
+                "{} at {:?} has {dressed} parts",
+                s.name,
+                s.pos
+            );
+        }
+    }
+
     /// The bare metal boxes in Embassy's west alley are planters now (#350):
     /// stone boxes of the same size and cover, with soil and shrubs on top.
     /// Every metal box of that size left on the map is dressed as a unit
