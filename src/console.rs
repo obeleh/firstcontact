@@ -13,8 +13,22 @@ const REMEMBERED: usize = 50;
 pub(super) fn secret(order: &str) -> bool {
     matches!(
         order.split_whitespace().next(),
-        Some("/login" | "/password")
+        Some("/login" | "/admin" | "/password")
     )
+}
+
+/// The input line as shown: once a password command's name is followed by a
+/// space, every character after it is an asterisk (#333).
+pub(super) fn masked(line: &str) -> String {
+    let start = line.len() - line.trim_start().len();
+    let Some(gap) = line[start..].find(char::is_whitespace).map(|i| start + i) else {
+        return line.to_owned();
+    };
+    if !secret(&command(&line[..gap])) {
+        return line.to_owned();
+    }
+    let hidden = line[gap..].chars().skip(1).count();
+    format!("{} {}", &line[..gap], "*".repeat(hidden))
 }
 
 /// Commands run from the console this session (#321). Up walks to older
@@ -143,6 +157,7 @@ pub(super) fn update(
         out.push_str(line);
         out.push('\n');
     }
+    let input = masked(input);
     out.push_str(&format!(
         "] {input}_    Enter runs | Up/Down history | ` or Esc closes | help"
     ));
@@ -206,4 +221,24 @@ fn console_lines_become_commands() {
     assert_eq!(command("status"), "/status");
     assert_eq!(command(" /kill "), "/kill");
     assert_eq!(command("team red"), "/team red");
+}
+
+#[test]
+fn admin_passwords_show_as_asterisks_and_never_reach_the_history() {
+    assert_eq!(masked("/admin"), "/admin");
+    assert_eq!(masked("/admin "), "/admin ");
+    assert_eq!(masked("/admin hunter 2"), "/admin ********");
+    assert_eq!(masked("admin pw"), "admin **");
+    assert_eq!(masked("  /login abc"), "  /login ***");
+    assert_eq!(masked("/password new"), "/password ***");
+    assert_eq!(masked("/administer x"), "/administer x");
+    assert_eq!(masked("/name Ann"), "/name Ann");
+    let mut history = History::default();
+    history.record("/status");
+    history.record(&command("admin hunter22"));
+    let mut line = String::new();
+    history.older(&mut line);
+    assert_eq!(line, "/status", "Up skips the password");
+    history.older(&mut line);
+    assert_eq!(line, "/status");
 }
