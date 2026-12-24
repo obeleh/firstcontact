@@ -270,6 +270,13 @@ fn killer_at(
 ) -> Option<Player> {
     let poses = recording.at(replay.tick(fraction));
     let pose = poses.iter().find(|p| p.id == replay.killer)?;
+    Some(shown(pose, replay.rifle, own))
+}
+
+/// The soldier in `pose` as the bottom-right HUD shows them: their recorded
+/// health, and their rounds and reload when `rifle` is known. Without it
+/// the HUD keeps `own` rifle and magazine.
+pub fn shown(pose: &Pose, rifle: Option<RifleVariant>, own: &Player) -> Player {
     let mut shown = Player {
         health: Health {
             hp: pose.hp,
@@ -277,7 +284,7 @@ fn killer_at(
         },
         ..soldier(pose)
     };
-    match replay.rifle {
+    match rifle {
         Some(rifle) => {
             shown.rifle = rifle;
             shown.ammo = pose.ammo;
@@ -288,7 +295,7 @@ fn killer_at(
             shown.ammo = own.ammo;
         }
     }
-    Some(shown)
+    shown
 }
 
 #[derive(Component)]

@@ -18,7 +18,7 @@
 use super::{Controls, hud_style, killcam, scene, spectate, theater};
 use crate::net::{self, Event, Pose, Score, Team};
 use crate::replay::{MarkerKind, Playback, Replay, ReplayError};
-use crate::sim::{DT, Level, Player, Range, Smoke};
+use crate::sim::{DT, Level, Player, Range, RifleVariant, Smoke};
 use bevy::{
     input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll},
     prelude::*,
@@ -104,6 +104,8 @@ pub struct Watch {
     eyes: Option<u64>,
     /// Every soldier under the playhead.
     poses: Vec<Pose>,
+    /// Each player's rifle, from the scoreboard under the playhead.
+    rifles: Vec<(u64, RifleVariant)>,
     /// Why playback stopped early.
     error: Option<String>,
     /// The map in play before watching, to put back afterwards.
@@ -176,6 +178,15 @@ impl Watch {
                 self.doors.clone_from(&frame.doors);
             }
             Err(e) => broken = Some(e),
+        }
+        match playback.scores() {
+            Ok(scores) => {
+                self.rifles = scores
+                    .iter()
+                    .filter_map(|s| Some((s.id, RifleVariant::parse(&s.weapon)?)))
+                    .collect();
+            }
+            Err(e) => broken = broken.or(Some(e)),
         }
         let tick = playback.tick();
         match self.seen {
@@ -253,6 +264,21 @@ impl Watch {
             self.view == View::Eyes && self.poses.iter().any(|p| p.id == *id && p.alive())
         });
         Some((&self.poses, eyes))
+    }
+
+    /// The player the bottom-right health and ammo HUD shows while a
+    /// recording plays through their eyes or chases them (#417), as they
+    /// stood under the playhead. `None` in the free camera or when nothing
+    /// is being watched, so the HUD shows `own`.
+    pub fn hud(&self, own: &Player) -> Option<Player> {
+        self.playback.as_ref()?;
+        if self.view == View::Free {
+            return None;
+        }
+        let id = self.eyes?;
+        let pose = self.poses.iter().find(|p| p.id == id)?;
+        let rifle = self.rifles.iter().find(|(r, _)| *r == id).map(|(_, r)| *r);
+        Some(killcam::shown(pose, rifle, own))
     }
 
     /// The crosshair shows through a living player's eyes, where it marks
@@ -1054,6 +1080,78 @@ mod tests {
         assert_eq!(me(&watch), 16.);
         watch.stop();
         assert!(!watch.open && watch.just_closed && watch.shown().is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_hud_shows_the_watched_players_health_and_magazine_except_in_the_free_camera() {
+        let dir = std::env::temp_dir().join(format!("fc-watch-{}", getrandom::u64().unwrap()));
+        let mut rec = Recorder::create(
+            &dir,
+            Header {
+                game_version: "0.123.0".into(),
+                map: "Embassy".into(),
+                mode: GameMode::Deathmatch,
+                started: 1_798_065_665,
+                me: ME,
+            },
+        )
+        .unwrap();
+        for tick in 0..8 {
+            let mut me = pose(ME, 0., true);
+            (me.hp, me.ammo, me.reload) = (70, 3, 0.);
+            let mut other = pose(9, -5., true);
+            (other.hp, other.ammo, other.reload) = (40, 0, 1.5);
+            rec.record(Frame {
+                tick: 1000 + tick,
+                poses: vec![me, other],
+                scores: (tick == 0).then(|| {
+                    vec![
+                        Score {
+                            id: ME,
+                            weapon: "M24 SWS".into(),
+                            ..default()
+                        },
+                        Score {
+                            id: 9,
+                            weapon: "M82A1".into(),
+                            ..default()
+                        },
+                    ]
+                }),
+                ..default()
+            })
+            .unwrap();
+        }
+        let path = rec.finish().unwrap();
+        let own = Player::default();
+        let mut watch = Watch::default();
+        assert!(watch.hud(&own).is_none(), "nothing is being watched");
+        watch.start(Replay::open(&path).unwrap());
+
+        let shown = watch
+            .hud(&own)
+            .expect("through the recording player's eyes");
+        assert_eq!(shown.health.hp, 70);
+        assert_eq!(shown.rifle, RifleVariant::SniperBolt);
+        assert_eq!(shown.ammo, 3);
+
+        watch.look(1);
+        let shown = watch.hud(&own).expect("through the other player's eyes");
+        assert_eq!(shown.health.hp, 40);
+        assert_eq!(shown.rifle, RifleVariant::SniperHeavy);
+        assert_eq!((shown.ammo, shown.reload), (0, 1.5), "mid-reload");
+
+        let at = Transform::default();
+        watch.cycle(&at);
+        assert_eq!(watch.view, View::Chase);
+        assert_eq!(watch.hud(&own).unwrap().health.hp, 40, "chasing them");
+        watch.cycle(&at);
+        assert_eq!(watch.view, View::Free);
+        assert!(
+            watch.hud(&own).is_none(),
+            "the free camera keeps your own HUD"
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 
