@@ -1,6 +1,6 @@
 name: Lint changed lines
-# Fails on rustfmt or Clippy problems in the lines a push or pull request
-# changes. Older drift is reported but does not fail the job (#156). The
+# Fails when any file is not rustfmt-clean (#192), and on Clippy problems in
+# the lines a push or pull request changes (#156). The
 # headless job covers the server and simulation; the client job also lints the
 # code behind the `client` feature (#191). Both run beside the "Linux range"
 # build and nothing waits on them, so they do not lengthen the release path.
@@ -35,6 +35,8 @@ jobs:
           python3 scripts/fc_version.py verify "$BASE"
           sh scripts/test-version.sh
       - run: rustup default stable && rustup component add rustfmt clippy
+      - name: Check that every file is formatted
+        run: cargo fmt --all --check
       - uses: Swatinem/rust-cache@v2.9.3
         with:
           key: lint
