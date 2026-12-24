@@ -12,6 +12,12 @@ pub const PAD_X: f32 = 12.;
 pub const PAD_Y: f32 = 8.;
 pub const ACCENT_HEIGHT: f32 = 2.;
 
+/// Menus stay opaque enough to read over sky and bright paving.
+pub const MENU_PANEL: Color = Color::srgba(0.02, 0.035, 0.03, 0.97);
+pub const MENU_BUTTON: Color = Color::srgba(0.08, 0.11, 0.10, 0.96);
+pub const MENU_TITLE: Color = Color::srgb(1., 0.72, 0.30);
+pub const MENU_TEXT: Color = Color::srgb(0.83, 0.92, 0.87);
+
 pub const PANEL_BG: Color = Color::srgba(0.025, 0.04, 0.035, 0.85);
 pub const PANEL_BG_SUBTLE: Color = Color::srgba(0.025, 0.04, 0.035, 0.78);
 
@@ -55,6 +61,19 @@ pub fn health_border(hp: u8, injured: bool) -> Color {
     } else {
         BORDER_NORMAL
     }
+}
+
+pub(super) fn truncate_name(name: &str, max_chars: usize) -> String {
+    let count = name.chars().count();
+    if count <= max_chars {
+        return name.to_owned();
+    }
+    if max_chars <= 3 {
+        return name.chars().take(max_chars).collect();
+    }
+    let mut out: String = name.chars().take(max_chars - 3).collect();
+    out.push_str("...");
+    out
 }
 
 #[cfg(test)]

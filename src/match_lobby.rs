@@ -205,7 +205,13 @@ pub fn split_rosters(
             ""
         };
         let you_tag = if local { " (you)" } else { "" };
-        let line = format!("{}{you_tag}{ready_tag}", s.name);
+        // Reserve room for status even with a long nickname.
+        let budget = 36 - you_tag.len() - ready_tag.len();
+        let name = s.name.replace(['\r', '\n'], " ");
+        let line = format!(
+            "{}{you_tag}{ready_tag}",
+            hud_style::truncate_name(&name, budget)
+        );
         match s.team {
             Some(Team::Gold) => gold.push(line),
             Some(Team::Blue) => blue.push(line),
@@ -231,7 +237,7 @@ pub fn header_line(map_name: &str, game: Match) -> String {
         }
         Phase::Over(None) => format!("DRAW ({} - {})", game.score[0], game.score[1]),
     };
-    format!("MATCH LOBBY   /   {map_name}   /   {phase}")
+    format!("/// MATCH LOBBY   /   {map_name}   /   {phase}")
 }
 
 pub(super) fn setup(mut commands: Commands) {
@@ -244,7 +250,7 @@ pub(super) fn setup(mut commands: Commands) {
                 border: UiRect::all(px(1.5)),
                 ..default()
             },
-            BackgroundColor(Color::srgba(0.08, 0.11, 0.10, 0.96)),
+            BackgroundColor(hud_style::MENU_BUTTON),
             BorderColor::all(accent),
             children![(
                 Text::new(label),
@@ -252,7 +258,7 @@ pub(super) fn setup(mut commands: Commands) {
                     font_size: 13.,
                     ..default()
                 },
-                TextColor(Color::WHITE),
+                TextColor(hud_style::MENU_TEXT),
             )],
         )
     };
@@ -261,19 +267,20 @@ pub(super) fn setup(mut commands: Commands) {
         .spawn((
             Root,
             GlobalZIndex(40),
+            UiTransform::from_translation(Val2::percent(-50., 0.)),
             Node {
                 position_type: PositionType::Absolute,
-                top: px(88),
+                top: px(68),
                 left: percent(50.),
-                margin: UiRect::left(px(-270)),
-                width: px(540),
+                width: px(840),
+                max_width: percent(96.),
                 padding: UiRect::all(px(16)),
                 flex_direction: FlexDirection::Column,
                 row_gap: px(12),
                 display: Display::None,
                 ..default()
             },
-            BackgroundColor(Color::srgba(0.02, 0.035, 0.03, 0.92)),
+            BackgroundColor(hud_style::MENU_PANEL),
             hud_style::panel_outline(hud_style::BORDER_NORMAL),
         ))
         .with_children(|root| {
@@ -284,7 +291,7 @@ pub(super) fn setup(mut commands: Commands) {
                     font_size: 16.,
                     ..default()
                 },
-                TextColor(scene::color(0xffae53)),
+                TextColor(hud_style::MENU_TITLE),
             ));
 
             // Two-column team roster panel.
@@ -323,7 +330,7 @@ pub(super) fn setup(mut commands: Commands) {
                             font_size: 13.,
                             ..default()
                         },
-                        TextColor(Color::WHITE),
+                        TextColor(hud_style::MENU_TEXT),
                     ));
                 });
 
@@ -356,7 +363,7 @@ pub(super) fn setup(mut commands: Commands) {
                             font_size: 13.,
                             ..default()
                         },
-                        TextColor(Color::WHITE),
+                        TextColor(hud_style::MENU_TEXT),
                     ));
                 });
             });
@@ -364,6 +371,8 @@ pub(super) fn setup(mut commands: Commands) {
             // Action button bar.
             root.spawn(Node {
                 column_gap: px(10),
+                flex_wrap: FlexWrap::Wrap,
+                row_gap: px(6),
                 justify_content: JustifyContent::SpaceBetween,
                 ..default()
             })
@@ -388,8 +397,8 @@ pub(super) fn setup(mut commands: Commands) {
                         border: UiRect::all(px(1.5)),
                         ..default()
                     },
-                    BackgroundColor(Color::srgba(0.08, 0.11, 0.10, 0.96)),
-                    BorderColor::all(scene::color(0xffae53)),
+                    BackgroundColor(hud_style::MENU_BUTTON),
+                    BorderColor::all(hud_style::MENU_TITLE),
                     children![(
                         ReadyBtnLabel,
                         Text::new("Ready"),
@@ -397,7 +406,7 @@ pub(super) fn setup(mut commands: Commands) {
                             font_size: 13.,
                             ..default()
                         },
-                        TextColor(Color::WHITE),
+                        TextColor(hud_style::MENU_TEXT),
                     )],
                 ));
                 bar.spawn(btn(
@@ -426,13 +435,13 @@ pub(super) fn setup(mut commands: Commands) {
                     Button,
                     MapControl::Toggle,
                     Node {
-                        width: px(220),
+                        width: px(280),
                         padding: UiRect::axes(px(10), px(6)),
                         border: UiRect::all(px(1.5)),
                         justify_content: JustifyContent::SpaceBetween,
                         ..default()
                     },
-                    BackgroundColor(Color::srgba(0.08, 0.11, 0.10, 0.96)),
+                    BackgroundColor(hud_style::MENU_BUTTON),
                     BorderColor::all(hud_style::BORDER_NORMAL),
                     children![
                         (
@@ -442,7 +451,7 @@ pub(super) fn setup(mut commands: Commands) {
                                 font_size: 13.,
                                 ..default()
                             },
-                            TextColor(Color::WHITE),
+                            TextColor(hud_style::MENU_TEXT),
                         ),
                         (
                             Text::new("[v]"),
@@ -462,7 +471,7 @@ pub(super) fn setup(mut commands: Commands) {
                         border: UiRect::all(px(1.5)),
                         ..default()
                     },
-                    BackgroundColor(Color::srgba(0.08, 0.11, 0.10, 0.96)),
+                    BackgroundColor(hud_style::MENU_BUTTON),
                     BorderColor::all(Color::srgb(0.55, 0.85, 0.55)),
                     children![(
                         Text::new("Switch (Admin)"),
@@ -470,7 +479,7 @@ pub(super) fn setup(mut commands: Commands) {
                             font_size: 13.,
                             ..default()
                         },
-                        TextColor(Color::WHITE),
+                        TextColor(hud_style::MENU_TEXT),
                     )],
                 ));
                 maps_row.spawn((
@@ -487,7 +496,7 @@ pub(super) fn setup(mut commands: Commands) {
                 ComboList,
                 Node {
                     flex_direction: FlexDirection::Column,
-                    width: px(220),
+                    width: px(280),
                     max_height: px(COMBO_ROWS as f32 * COMBO_ROW),
                     margin: UiRect::left(px(38)),
                     overflow: Overflow::scroll_y(),
@@ -691,12 +700,12 @@ pub(super) fn map_combo(
                     BackgroundColor(Color::NONE),
                     BorderColor::all(Color::NONE),
                     children![(
-                        Text::new(map_label(slug)),
+                        Text::new(hud_style::truncate_name(&map_label(slug), 30)),
                         TextFont {
                             font_size: 13.,
                             ..default()
                         },
-                        TextColor(Color::WHITE),
+                        TextColor(hud_style::MENU_TEXT),
                     )],
                 ));
             }
@@ -755,8 +764,11 @@ pub(super) fn map_combo(
         Display::None
     };
     label.0 = match &combo.choice {
-        Some(slug) => format!("{} (picked)", map_label(slug)),
-        None => map.title(),
+        Some(slug) => format!(
+            "{} (picked)",
+            hud_style::truncate_name(&map_label(slug), 20)
+        ),
+        None => hud_style::truncate_name(&map.title(), 29),
     };
     note.0 = if !combo.note.is_empty() {
         combo.note.clone()
@@ -767,7 +779,7 @@ pub(super) fn map_combo(
     } else {
         String::new()
     };
-    let amber = scene::color(0xffae53);
+    let amber = hud_style::MENU_TITLE;
     let green = Color::srgb(0.55, 0.85, 0.55);
     for (control, mut node, mut fill, mut border) in &mut controls {
         match *control {
@@ -860,6 +872,11 @@ mod tests {
         let (gold, blue) = split_rosters(&scores, 1, true);
         assert_eq!(gold, vec!["Finch (you)  [READY]"]);
         assert_eq!(blue, vec!["Viper"]);
+        let mut long = scores.clone();
+        long[0].name = "名".repeat(64);
+        let line = &split_rosters(&long, 1, true).0[0];
+        assert_eq!(line.chars().count(), 36);
+        assert!(line.ends_with("... (you)  [READY]"));
         assert!(header_line("Embassy", countdown).contains("STARTING IN 0:12"));
     }
 

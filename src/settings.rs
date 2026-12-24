@@ -1369,7 +1369,7 @@ impl Settings {
 pub(super) mod pal {
     use bevy::prelude::Color;
     pub const BACKDROP: Color = Color::srgba(0.015, 0.025, 0.022, 0.86);
-    pub const PANEL: Color = Color::srgba(0.058, 0.072, 0.066, 0.98);
+    pub const PANEL: Color = super::super::hud_style::MENU_PANEL;
     pub const PANEL_DEEP: Color = Color::srgba(0.038, 0.050, 0.046, 1.0);
     pub const PANEL_HEADER: Color = Color::srgba(0.045, 0.058, 0.054, 1.0);
     pub const ROW: Color = Color::srgba(0.070, 0.088, 0.080, 1.0);
@@ -1378,11 +1378,11 @@ pub(super) mod pal {
     pub const ROW_HOVER: Color = Color::srgba(0.104, 0.090, 0.056, 1.0);
     pub const KEY_BG: Color = Color::srgba(0.027, 0.036, 0.033, 1.0);
     pub const KEY_BORDER: Color = Color::srgba(0.42, 0.44, 0.40, 1.0);
-    pub const AMBER: Color = Color::srgb(1.0, 0.68, 0.33);
+    pub const AMBER: Color = super::super::hud_style::MENU_TITLE;
     pub const AMBER_DIM: Color = Color::srgb(0.75, 0.48, 0.18);
     pub const AMBER_SOFT: Color = Color::srgba(0.90, 0.62, 0.26, 1.0);
-    pub const TEXT: Color = Color::srgb(0.86, 0.86, 0.82);
-    pub const TEXT_MUTED: Color = Color::srgb(0.54, 0.58, 0.54);
+    pub const TEXT: Color = super::super::hud_style::MENU_TEXT;
+    pub const TEXT_MUTED: Color = Color::srgb(0.64, 0.73, 0.68);
     pub const TEXT_FAINT: Color = Color::srgb(0.38, 0.43, 0.40);
     pub const APPLY_DISABLED: Color = Color::srgba(0.26, 0.26, 0.24, 1.0);
 }
@@ -1605,6 +1605,7 @@ fn build_panel(root: &mut ChildSpawnerCommands) {
             ..default()
         },
         BackgroundColor(pal::PANEL),
+        super::hud_style::panel_outline(super::hud_style::BORDER_NORMAL),
     ))
     .with_children(|panel| {
         build_header(panel);

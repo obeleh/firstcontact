@@ -1,6 +1,6 @@
 //! Discovery runs off the render thread. A successful selection hands the live
 //! connection to the same prediction code as a direct --connect launch.
-use super::{Controls, Player, Range, muzzle_flash, net};
+use super::{Controls, Player, Range, hud_style, muzzle_flash, net};
 use bevy::{
     prelude::*,
     window::{CursorGrabMode, CursorOptions},
@@ -92,19 +92,6 @@ pub(super) struct Disconnect;
 #[derive(Component)]
 pub(super) struct FooterHint;
 
-fn truncate_name(name: &str, max_chars: usize) -> String {
-    let count = name.chars().count();
-    if count <= max_chars {
-        return name.to_owned();
-    }
-    if max_chars <= 3 {
-        return name.chars().take(max_chars).collect();
-    }
-    let mut out: String = name.chars().take(max_chars - 3).collect();
-    out.push_str("...");
-    out
-}
-
 /// Format a server row so the `{players}/{capacity} PLAYERS` count stays on one
 /// line, aligned across rows, shortening long server names only when needed.
 fn format_server_row(
@@ -126,7 +113,7 @@ fn format_server_row(
     let name_budget = max_cols
         .saturating_sub(prefix.len() + count.len() + 2)
         .max(10);
-    let shown = truncate_name(name, name_budget);
+    let shown = hud_style::truncate_name(name, name_budget);
     let pad = name_budget.saturating_sub(shown.chars().count()) + 2;
     format!("{prefix}{shown}{:pad$}{count}\n  {address}", "")
 }
@@ -136,7 +123,7 @@ fn browser_layout(width: f32, height: f32) -> (f32, f32, f32, usize) {
         // Compact layout verified at 758 x 360 so count stays on one line and all controls fit.
         (16., 10., 15., 46)
     } else {
-        (28., 18., 18., 50)
+        (24., 14., 18., 58)
     }
 }
 pub(super) fn setup(mut commands: Commands) {
@@ -153,29 +140,30 @@ pub(super) fn setup(mut commands: Commands) {
                 display: Display::None,
                 ..default()
             },
-            BackgroundColor(Color::srgba(0.01, 0.02, 0.018, 0.62)),
+            BackgroundColor(super::settings::pal::BACKDROP),
         ))
         .with_children(|root| {
             root.spawn((
                 Card,
                 Node {
-                    width: px(650),
+                    width: px(720),
                     max_width: percent(95),
                     padding: UiRect::all(px(28)),
                     flex_direction: FlexDirection::Column,
                     row_gap: px(18),
                     ..default()
                 },
-                BackgroundColor(Color::srgb(0.062, 0.085, 0.082)),
+                BackgroundColor(hud_style::MENU_PANEL),
+                hud_style::panel_outline(hud_style::BORDER_NORMAL),
             ))
             .with_children(|panel| {
                 panel.spawn((
-                    Text::new("///  FIRST CONTACT    /    SERVER BROWSER"),
+                    Text::new("///  SERVER BROWSER"),
                     TextFont {
                         font_size: 18.,
                         ..default()
                     },
-                    TextColor(Color::srgb(1., 0.68, 0.33)),
+                    TextColor(hud_style::MENU_TITLE),
                 ));
                 panel.spawn((
                     List,
@@ -234,7 +222,7 @@ pub(super) fn setup(mut commands: Commands) {
                         font_size: 15.,
                         ..default()
                     },
-                    TextColor(Color::srgb(0.71, 0.76, 0.73)),
+                    TextColor(hud_style::MENU_TEXT),
                 ));
             });
         });
@@ -435,7 +423,7 @@ pub(super) fn browse(
     } else if *join.0 == Interaction::Hovered {
         Color::srgb(1., 0.79, 0.53)
     } else {
-        Color::srgb(1., 0.68, 0.33)
+        hud_style::MENU_TITLE
     };
     if available && (keys.just_pressed(Enter) || *join.0 == Interaction::Pressed) {
         let addr = b.servers[b.selected].address.clone();
