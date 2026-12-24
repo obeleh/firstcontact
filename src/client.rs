@@ -819,15 +819,15 @@ impl Impact {
 pub mod browser;
 /// `menu` opens the main menu over the offline range (#339).
 pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level, menu: bool) {
+    let mut app = App::new();
+    let shots = dev_shot::Shots::from_env();
+    let menu = menu && shots.is_none() && link.is_none() && !lobby;
     let (world, player) = match &link {
         Some(session) => session.world(),
+        None if menu => main_menu::preview(getrandom::u64().unwrap_or_default()),
         None if lobby && level.revision().is_err() => (Range::default(), Player::default()),
         None => (level.build(), level.spawn(0)),
     };
-    let mut app = App::new();
-    let shots = dev_shot::Shots::from_env();
-    // Scripted screenshots start in the range, not at the menu.
-    let menu = menu && shots.is_none();
     if let Some(shots) = shots {
         app.insert_resource(shots);
     }
@@ -844,9 +844,12 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level, m
         },
     );
     // A plain launch starts at the main menu (#339).
-    app.insert_resource(main_menu::MainMenu {
-        open: menu && link.is_none() && !lobby,
-    });
+    app.insert_resource(main_menu::MainMenu { open: menu });
+    app.add_systems(
+        PostUpdate,
+        main_menu::hide_hud
+            .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
+    );
     app.init_resource::<escape_menu::EscapeMenu>();
     if let Some(link) = link {
         app.insert_resource(link);

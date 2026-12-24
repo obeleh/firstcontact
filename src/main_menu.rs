@@ -8,6 +8,53 @@ use super::*;
 use bevy::app::AppExit;
 use bevy::render::view::ColorGrading;
 
+/// A preview must not make a missing optional map prevent startup.
+pub(super) fn preview(seed: u64) -> (Range, Player) {
+    let levels = [Level::Range, Level::Embassy, Level::Castle];
+    let level = levels[seed as usize % levels.len()];
+    if let Ok(world) = maps::load(level) {
+        return (world, level.spawn(0));
+    }
+    (Level::Range.build(), Level::Range.spawn(0))
+}
+
+/// Suppress gameplay UI after HUD writers run. Keep the world image and
+/// every menu destination interactive, including while a submenu is open.
+#[allow(clippy::type_complexity)]
+pub(super) fn hide_hud(
+    menu: Res<MainMenu>,
+    mut roots: Query<
+        (Entity, &mut Visibility),
+        (
+            With<Node>,
+            Without<ChildOf>,
+            Without<night_vision::WorldViewport>,
+            Without<MenuPanel>,
+            Without<browser::ServerPanel>,
+            Without<settings::Root>,
+            Without<theater::Root>,
+        ),
+    >,
+    mut hidden: Local<Vec<Entity>>,
+) {
+    if menu.open {
+        for (entity, mut visibility) in &mut roots {
+            if *visibility == Visibility::Inherited {
+                *visibility = Visibility::Hidden;
+                if !hidden.contains(&entity) {
+                    hidden.push(entity);
+                }
+            }
+        }
+    } else {
+        for entity in hidden.drain(..) {
+            if let Ok((_, mut visibility)) = roots.get_mut(entity) {
+                visibility.set_if_neq(Visibility::Inherited);
+            }
+        }
+    }
+}
+
 #[derive(Resource, Default)]
 pub(super) struct MainMenu {
     /// The menu is up: the root shows unless a submenu covers it.
@@ -170,6 +217,7 @@ pub(super) fn shade(interaction: Interaction) -> Color {
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(super) fn update(
     mut menu: ResMut<MainMenu>,
+    mut commands: Commands,
     mut browser: ResMut<browser::Browser>,
     mut prefs: ResMut<settings::Settings>,
     (mut theater, watch): (ResMut<theater::Theater>, Res<watch::Watch>),
@@ -209,7 +257,11 @@ pub(super) fn update(
         }
         match choice {
             Choice::Join => browser.refresh(),
-            Choice::Range => menu.open = false,
+            Choice::Range => {
+                commands.insert_resource(Level::Range.build());
+                commands.insert_resource(Level::Range.spawn(0));
+                menu.open = false;
+            }
             Choice::Replays => theater.show(settings::replays_dir()),
             Choice::Settings => prefs.open = true,
             Choice::Quit => {
@@ -243,7 +295,7 @@ fn flythrough(map: &Range, pivot: Vec3, t: f32) -> Transform {
 type Rig = Or<(With<scene::Rifle>, With<scene::Reticle>)>;
 
 /// Runs after the normal view is set. While the menu is up, the camera
-/// flies around the range in black and white, with the rifle and the
+/// flies around the selected map in black and white, with the rifle and the
 /// reticle hidden. When the menu closes, colour comes back and the normal
 /// view takes over again.
 pub(super) fn backdrop(
@@ -331,6 +383,30 @@ mod tests {
         let view = flythrough(&walled, pivot, 0.);
         assert!(view.translation.z < 9.5, "{view:?} stays on the near side");
         assert!(view.translation.z > 8., "{view:?} goes up to the wall");
+    }
+
+    #[test]
+    fn preview_hides_gameplay_but_keeps_menu_and_restores_hud() {
+        let mut app = App::new();
+        app.insert_resource(MainMenu { open: true })
+            .add_systems(Update, hide_hud);
+        let hud = app.world_mut().spawn(Node::default()).id();
+        let panel = app.world_mut().spawn((Node::default(), MenuPanel)).id();
+        app.update();
+        assert_eq!(
+            app.world().get::<Visibility>(hud),
+            Some(&Visibility::Hidden)
+        );
+        assert_eq!(
+            app.world().get::<Visibility>(panel),
+            Some(&Visibility::Inherited)
+        );
+        app.world_mut().resource_mut::<MainMenu>().open = false;
+        app.update();
+        assert_eq!(
+            app.world().get::<Visibility>(hud),
+            Some(&Visibility::Inherited)
+        );
     }
 
     fn app() -> App {
