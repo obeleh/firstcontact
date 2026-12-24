@@ -8,6 +8,9 @@
 //! Enemies show as red blips (#105-#108): an exact dot where you or a
 //! teammate last saw them, and a fainter, offset blip where they were
 //! heard walking, sprinting or firing nearby.
+//!
+//! Objective modes ring their zone under the blips (#268): the smoke
+//! capture zone in Capture and the bomb site in Search & Destroy.
 
 use super::*;
 use crate::sim::chart::{self, Grid, Layer, Shape};
@@ -58,6 +61,18 @@ pub(super) struct Chart;
 pub(super) struct You;
 #[derive(Component)]
 pub(super) struct Blip(usize);
+/// The ring marking a game mode's objective zone (#268).
+#[derive(Component)]
+pub(super) struct Zone(net::ObjectiveKind);
+
+/// Ring color and letter for each kind of objective zone: the pale grey of
+/// the capture smoke, and red for the bomb site.
+fn zone_style(kind: net::ObjectiveKind) -> (u32, &'static str) {
+    match kind {
+        net::ObjectiveKind::Capture => (0xd8dde2, "C"),
+        net::ObjectiveKind::BombSite => (0xff5a36, "B"),
+    }
+}
 
 /// World rectangle the texture covers, keyed by the map it was drawn from
 /// and the texture resolution, and the panel side it is shown at.
@@ -192,6 +207,36 @@ fn spawn_chart(view: &mut ChildSpawnerCommands, image: Handle<Image>) {
         },
     ))
     .with_children(|chart| {
+        // Zones first, so blips and the player's marker draw over them.
+        for kind in [net::ObjectiveKind::Capture, net::ObjectiveKind::BombSite] {
+            let (hex, letter) = zone_style(kind);
+            let color = scene::color(hex);
+            chart
+                .spawn((
+                    Zone(kind),
+                    Node {
+                        position_type: PositionType::Absolute,
+                        border: UiRect::all(px(2)),
+                        border_radius: BorderRadius::MAX,
+                        justify_content: JustifyContent::Center,
+                        align_items: AlignItems::Center,
+                        ..default()
+                    },
+                    BackgroundColor(color.with_alpha(0.16)),
+                    BorderColor::all(color.with_alpha(0.9)),
+                    Visibility::Hidden,
+                ))
+                .with_children(|ring| {
+                    ring.spawn((
+                        Text::new(letter),
+                        TextFont {
+                            font_size: 11.,
+                            ..default()
+                        },
+                        TextColor(color),
+                    ));
+                });
+        }
         for slot in 0..BLIPS {
             chart.spawn((
                 Blip(slot),
@@ -333,6 +378,45 @@ pub(super) fn update(
     marker.left = percent(at.x * 100.);
     marker.top = percent(at.y * 100.);
     transform.rotation = Rot2::radians(turn);
+}
+
+/// Where `zone` sits on the chart as fractions of its width and height:
+/// the top-left corner of the ring's bounding square and its size.
+fn zone_box(drawn: &Drawn, zone: &net::Objective) -> (Vec2, Vec2) {
+    let corner = zone.center - Vec2::splat(zone.radius) - drawn.min;
+    (
+        corner / drawn.span,
+        Vec2::splat(2. * zone.radius) / drawn.span,
+    )
+}
+
+/// The zone to ring for a match in `mode`, once a chart is drawn.
+fn objective_on_chart(mode: Option<net::GameMode>, drawn: &Drawn) -> Option<net::Objective> {
+    mode.and_then(net::GameMode::objective)
+        .filter(|_| drawn.span != Vec2::ZERO)
+}
+
+/// Rings the current mode's objective zone on the chart (#268). Modes
+/// without one, offline play and a map without a chart show none.
+pub(super) fn zones(
+    link: Option<Res<net::Client>>,
+    drawn: Res<Drawn>,
+    mut rings: Query<(&Zone, &mut Node, &mut Visibility)>,
+) {
+    let mode = link.as_deref().and_then(|l| l.game()).map(|game| game.mode);
+    let objective = objective_on_chart(mode, &drawn);
+    for (zone, mut node, mut visible) in &mut rings {
+        let Some(objective) = objective.filter(|o| o.kind == zone.0) else {
+            visible.set_if_neq(Visibility::Hidden);
+            continue;
+        };
+        let (at, size) = zone_box(&drawn, &objective);
+        node.left = percent(at.x * 100.);
+        node.top = percent(at.y * 100.);
+        node.width = percent(size.x * 100.);
+        node.height = percent(size.y * 100.);
+        visible.set_if_neq(Visibility::Inherited);
+    }
 }
 
 #[derive(Default)]
@@ -781,6 +865,73 @@ mod tests {
         assert!(faint.alpha < 0.5);
         // Both are enemy red, not a team colour.
         assert_eq!(clear.color(), scene::color(hud_style::ALERT_RED));
+    }
+
+    #[test]
+    fn objective_modes_ring_their_zone_where_the_server_scores_it() {
+        use net::{GameMode, ObjectiveKind};
+        let drawn = Drawn {
+            key: None,
+            min: vec2(-50., -40.),
+            span: vec2(100., 80.),
+            side: BASE,
+        };
+        let kind = |mode| objective_on_chart(Some(mode), &drawn).map(|o| o.kind);
+        assert_eq!(kind(GameMode::Capture), Some(ObjectiveKind::Capture));
+        assert_eq!(
+            kind(GameMode::SearchAndDestroy),
+            Some(ObjectiveKind::BombSite)
+        );
+        for mode in [GameMode::Deathmatch, GameMode::Team, GameMode::Elimination] {
+            assert_eq!(kind(mode), None, "{mode:?} has no zone");
+        }
+        assert_eq!(objective_on_chart(None, &drawn), None, "offline");
+        let blank = Drawn::default();
+        assert_eq!(objective_on_chart(Some(GameMode::Capture), &blank), None);
+
+        // The ring's square spans the zone's diameter around the centre the
+        // server checks, 4.5 m from the middle of the map.
+        let zone = GameMode::Capture.objective().unwrap();
+        let (at, size) = zone_box(&drawn, &zone);
+        let middle = at + size / 2.;
+        assert!(middle.abs_diff_eq(vec2(0.5, 0.5), 1e-5), "{middle}");
+        assert!(size.abs_diff_eq(vec2(9. / 100., 9. / 80.), 1e-5), "{size}");
+        // Stand on the ring's edge: the server counts it as inside.
+        let edge = zone.center + vec2(zone.radius, 0.);
+        assert!(zone.contains(vec3(edge.x, 0., edge.y)));
+        assert!(!zone.contains(vec3(edge.x + 0.1, 0., edge.y)));
+        // That edge lands on the ring's right side on the chart.
+        let fraction = chart_point(&drawn, edge, BASE) / (drawn.span * scale(BASE));
+        assert!((fraction.x - (at.x + size.x)).abs() < 1e-5, "{fraction}");
+    }
+
+    #[test]
+    fn the_chart_carries_both_rings_hidden_until_a_match_needs_one() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .init_resource::<Assets<Image>>()
+            .init_resource::<Drawn>()
+            .add_systems(
+                Startup,
+                |mut commands: Commands, mut images: ResMut<Assets<Image>>| {
+                    commands.spawn(Node::default()).with_children(|column| {
+                        spawn(column, &mut images);
+                    });
+                },
+            )
+            .add_systems(Update, zones);
+        app.update();
+        let world = app.world_mut();
+        let mut rings = world.query::<(&Zone, &Visibility)>();
+        let kinds: Vec<_> = rings.iter(world).map(|(z, v)| (z.0, *v)).collect();
+        assert_eq!(
+            kinds,
+            [
+                (net::ObjectiveKind::Capture, Visibility::Hidden),
+                (net::ObjectiveKind::BombSite, Visibility::Hidden),
+            ],
+            "offline play rings nothing"
+        );
     }
 
     #[test]

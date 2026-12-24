@@ -698,10 +698,55 @@ const SND_HALFTIME_ROUNDS: u32 = 4;
 pub const FREEZE_SECONDS: u8 = 10;
 pub const MAX_FREEZE_SECONDS: u8 = 30;
 
+/// What a game mode asks a team to take on the map (#268).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ObjectiveKind {
+    /// The central smoke zone a team holds in Capture.
+    Capture,
+    /// The site the attackers plant the bomb at in Search & Destroy.
+    BombSite,
+}
+
+/// A game mode's objective zone: a circle on the ground, `radius` metres
+/// around `center` (world X and Z).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Objective {
+    pub kind: ObjectiveKind,
+    pub center: Vec2,
+    pub radius: f32,
+}
+
+impl GameMode {
+    /// The zone this mode is played over, which the minimap marks. The
+    /// server's own zone checks use the same circle.
+    pub fn objective(self) -> Option<Objective> {
+        let kind = match self {
+            Self::Capture => ObjectiveKind::Capture,
+            Self::SearchAndDestroy => ObjectiveKind::BombSite,
+            _ => return None,
+        };
+        Some(Objective {
+            kind,
+            center: Vec2::ZERO,
+            radius: CAPTURE_ZONE_RADIUS,
+        })
+    }
+}
+
+impl Objective {
+    /// Whether `feet` stand inside the zone.
+    pub fn contains(&self, feet: Vec3) -> bool {
+        feet.xz().distance(self.center) <= self.radius
+    }
+}
+
 /// True when a living player (standing, crouching, or prone) is inside the
-/// central smoke capture zone.
+/// central smoke capture zone, which is also the Search & Destroy bomb site.
 fn in_capture_zone(feet: Vec3, alive: bool) -> bool {
-    alive && feet.x.hypot(feet.z) <= CAPTURE_ZONE_RADIUS
+    alive
+        && GameMode::Capture
+            .objective()
+            .is_some_and(|zone| zone.contains(feet))
 }
 
 #[derive(Default)]
