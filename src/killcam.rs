@@ -1,7 +1,7 @@
 //! Killcam (#252): after a rifle or grenade kill, the camera replays the
-//! last five seconds from the killer's eyes, with their name, weapon and the
-//! hits that brought you down, and their health and rounds left as the
-//! replay runs (#341). A fall, a team switch or your own grenade has
+//! last five seconds from the killer's eyes, with their crosshair, name,
+//! weapon and the hits that brought you down, and their health and rounds
+//! left as the replay runs (#341). A fall, a team switch or your own grenade has
 //! no killer to watch, so those deaths keep the plain death view.
 use super::{Controls, Sound, hud_style, muzzle_flash, rifle_report, scene};
 use crate::net::{self, Cause, DT, Kill, Pose};
@@ -122,6 +122,12 @@ pub fn view(map: &Range, poses: &[Pose], killer: u64, orbit: f32) -> Option<Tran
     Some(Transform::from_translation(pivot + arm.normalize() * reach).looking_at(centre, Vec3::Y))
 }
 
+/// The crosshair marks the killer's aim while the camera is in their eyes;
+/// circling where they fell shows none.
+pub fn crosshair(poses: &[Pose], killer: u64) -> bool {
+    poses.iter().any(|p| p.id == killer && p.alive())
+}
+
 /// Starts, advances and ends the replay, and plays its shots as the killer
 /// heard them.
 pub fn update(
@@ -196,7 +202,9 @@ pub fn update(
     }
 }
 
-/// Puts the camera on the replay, after the normal view has been set.
+/// Puts the camera on the replay, after the normal view has been set, with
+/// the crosshair on the killer's aim. Once the replay ends the normal view
+/// hides the crosshair again.
 pub fn camera(
     link: Option<Res<net::Client>>,
     killcam: Res<Killcam>,
@@ -204,11 +212,16 @@ pub fn camera(
     fixed: Res<Time<Fixed>>,
     time: Res<Time>,
     mut camera: Single<(&mut Transform, &mut Projection), With<Camera3d>>,
+    mut reticle: Single<(&mut Visibility, &mut BackgroundColor), With<scene::Reticle>>,
 ) {
     let (Some(link), Some(replay)) = (link, &killcam.replay) else {
         return;
     };
     let poses = link.recording.at(replay.tick(fixed.overstep_fraction()));
+    if crosshair(&poses, replay.killer) {
+        reticle.0.set_if_neq(Visibility::Inherited);
+        reticle.1.0 = Color::WHITE;
+    }
     let orbit = time.elapsed_secs() * 0.4;
     let Some(view) = view(&map, &poses, replay.killer, orbit) else {
         return;
@@ -543,5 +556,13 @@ mod tests {
         let towards = (fallen[0].feet - orbit.translation).normalize();
         assert!((orbit.rotation * Vec3::NEG_Z).dot(towards) > 0.95);
         assert!(view(&map, &poses, 9, 0.).is_none());
+    }
+
+    #[test]
+    fn the_crosshair_shows_only_through_the_living_killers_eyes() {
+        let r = recording();
+        assert!(crosshair(&r.at(800.), 2), "the killer's aim");
+        assert!(!crosshair(&[pose(2, false, 3.)], 2), "no aim once down");
+        assert!(!crosshair(&r.at(800.), 9), "no killer in the recording");
     }
 }
