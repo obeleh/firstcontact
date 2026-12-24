@@ -155,6 +155,22 @@ pub struct Input {
     pub interact: bool,
 }
 impl Input {
+    /// What a soldier may still do during freeze time: look, aim, reload and
+    /// switch weapons, but not move, change stance or attack (#257).
+    pub fn frozen(self) -> Self {
+        Self {
+            movement: Vec2::ZERO,
+            peek: 0,
+            jump: false,
+            duck: false,
+            prone: false,
+            jog: false,
+            shuffle: false,
+            fire: false,
+            throw: false,
+            ..self
+        }
+    }
     pub fn apply(self, p: &mut Player, map: &Range) -> Option<Shot> {
         if p.health.hp == 0 {
             // Dying drops a building throw; the grenade stays unthrown.
@@ -585,6 +601,16 @@ pub struct Match {
     pub mode: GameMode,
     /// False while a round-based mode keeps the dead down until the next round.
     pub respawns: bool,
+    /// Seconds each round holds players at spawn before it goes live (#257).
+    pub freeze: u8,
+    /// The server tick this round's freeze time ends.
+    pub freeze_until: u64,
+}
+impl Match {
+    /// Whether the server holds players at spawn on `tick`.
+    pub fn frozen(&self, tick: u64) -> bool {
+        self.phase == Phase::Live && tick < self.freeze_until
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -641,6 +667,9 @@ const CAPTURE_ZONE_RADIUS: f32 = 4.5;
 const CAPTURE_HOLD_TICKS: i32 = 64 * 12;
 const SND_BOMB_TICKS: u64 = 64 * 35;
 const SND_HALFTIME_ROUNDS: u32 = 4;
+/// Default and longest freeze time at the start of a round, in seconds (#257).
+pub const FREEZE_SECONDS: u8 = 10;
+pub const MAX_FREEZE_SECONDS: u8 = 30;
 
 /// True when a living player (standing, crouching, or prone) is inside the
 /// central smoke capture zone.
@@ -663,6 +692,9 @@ struct Game {
     capture_ticks: [i32; 2],
     round_reset: bool,
     round_notice: Option<String>,
+    /// Seconds of freeze time the next round starts with.
+    freeze: u8,
+    freeze_until: u64,
 }
 impl Game {
     fn new(elimination: bool) -> Self {
@@ -729,6 +761,14 @@ impl Game {
         self.bomb_defused = true;
         Ok("Bomb defused!".into())
     }
+    /// Hold everyone at spawn from `tick`, then run the round clock.
+    fn go_live(&mut self, tick: u64) {
+        self.freeze_until = tick + u64::from(self.freeze) * 64;
+        self.until = self.freeze_until + self.round_ticks();
+    }
+    fn frozen(&self, tick: u64) -> bool {
+        self.phase == Phase::Live && tick < self.freeze_until
+    }
     fn round_based(&self) -> bool {
         self.elimination || self.capture || self.snd
     }
@@ -777,7 +817,7 @@ impl Game {
                 Phase::Warmup
             }
             Phase::Countdown if tick >= self.until => {
-                self.until = tick + self.round_ticks();
+                self.go_live(tick);
                 if !self.round_reset {
                     self.score = [0; 2];
                     self.rounds_played = 0;
@@ -989,7 +1029,7 @@ impl Game {
         self.round_reset = false;
         self.round_notice = None;
         if next == Phase::Live {
-            self.until = tick + self.round_ticks();
+            self.go_live(tick);
             self.score = [0; 2];
         }
         self.phase = next;
@@ -1016,6 +1056,8 @@ impl Game {
                 GameMode::Team
             },
             respawns: self.allow_respawn(),
+            freeze: self.freeze,
+            freeze_until: self.freeze_until,
         }
     }
     fn announcement(&self) -> String {
@@ -1662,6 +1704,8 @@ struct Peer {
     idle_ticks: u16,
     team: Option<Team>,
     allow_respawn: bool,
+    /// Held at spawn by the round's freeze time (#257).
+    frozen: bool,
     ready: bool,
     ping: Option<u16>,
 }
@@ -1829,6 +1873,7 @@ impl Peer {
                 if let Some(stats) = &mut self.stats {
                     stats.catch_up += 1;
                 }
+                let cmd = if self.frozen { cmd.frozen() } else { cmd };
                 cmd.apply(&mut self.player, map);
             }
             if !self.queue.contains_key(&(self.ack + 2)) && self.queue.contains_key(&(self.ack + 1))
@@ -1902,6 +1947,9 @@ impl Peer {
             self.place(feet);
         }
 
+        if self.frozen {
+            self.held = self.held.frozen();
+        }
         let shot = self.held.apply(&mut self.player, map);
         self.shown = self.held.shown.take();
         if self.held.throws(&self.player) {
@@ -2486,6 +2534,19 @@ pub fn serve_with_art(
         })?,
         Err(_) => Iff::default(),
     };
+    let mut freeze = match std::env::var("FC_FREEZE") {
+        Ok(value) => value
+            .parse()
+            .ok()
+            .filter(|&s| s <= MAX_FREEZE_SECONDS)
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("FC_FREEZE must be 0 to {MAX_FREEZE_SECONDS} seconds"),
+                )
+            })?,
+        Err(_) => FREEZE_SECONDS,
+    };
     let mut revision = level.revision().map_err(|e| {
         io::Error::other(format!(
             "cannot load map {level:?} revision: {e}. Deploy assets/maps/{}.map.json alongside the server binary.",
@@ -2693,8 +2754,10 @@ pub fn serve_with_art(
             }
         }
         let allow_respawn = game.as_ref().is_none_or(Game::allow_respawn);
+        let frozen = game.as_ref().is_some_and(|g| g.frozen(tick));
         for peer in &mut peers {
             peer.allow_respawn = allow_respawn;
+            peer.frozen = frozen;
         }
         peers.retain_mut(
             |peer| match peer.step(&map, &mut tickets, &mut occupied, missed) {
@@ -2813,6 +2876,24 @@ pub fn serve_with_art(
                         }
                     }
                     _ => Err("Usage: /password <new password, 4+ characters, no spaces>".into()),
+                }
+            } else if first == Some("/freeze") {
+                let mut args = text.split_whitespace().skip(1);
+                let seconds = |word: &str| match word {
+                    "off" => Some(0),
+                    _ => word.trim_end_matches('s').parse().ok(),
+                };
+                match (args.next().and_then(seconds), args.next()) {
+                    _ if !admin => Err("Only server admins can change freeze time.".into()),
+                    (Some(s), None) if s <= MAX_FREEZE_SECONDS => {
+                        freeze = s;
+                        Ok(format!(
+                            "set freeze time to {s} seconds from the next round"
+                        ))
+                    }
+                    _ => Err(format!(
+                        "Usage: /freeze <0 to {MAX_FREEZE_SECONDS} seconds>"
+                    )),
                 }
             } else if first == Some("/iff") {
                 let mut args = text.split_whitespace().skip(1);
@@ -3435,6 +3516,7 @@ pub fn serve_with_art(
                 if !ready {
                     continue;
                 }
+                let action = if frozen { action.frozen() } else { action };
                 if action.interact
                     && let Some(door) = map.door_for(&b.player)
                 {
@@ -3769,6 +3851,7 @@ pub fn serve_with_art(
             peers.retain_mut(|p| p.wire.send(&board).is_ok());
         }
         if let Some(g) = &mut game {
+            g.freeze = freeze;
             if g.phase == Phase::Live && !g.round_based() {
                 for (score, change) in g.score.iter_mut().zip(tally) {
                     *score += change;
@@ -3982,6 +4065,7 @@ pub fn serve_with_art(
                 use_door: false,
                 team,
                 allow_respawn: true,
+                frozen: false,
                 ready: false,
                 ping: None,
             });
@@ -4540,6 +4624,11 @@ mod prediction {
             }
             self.seq += 1;
             cmd.seq = self.seq;
+            // The server applies this input on the next predicted tick, and
+            // holds it the same way if the round's freeze time covers it.
+            if self.channel.game.is_some_and(|g| g.frozen(self.tick + 1)) {
+                cmd = cmd.frozen();
+            }
             cmd.shown = cmd.fire.then(|| self.playback.shown_tick()).flatten();
             let sent = Instant::now();
             if cmd.fire {
@@ -6080,6 +6169,7 @@ mod tests {
             down_since: None,
             team: None,
             allow_respawn: true,
+            frozen: false,
             ready: false,
             ping: None,
         };
@@ -6522,8 +6612,8 @@ mod tests {
         let encoded =
             transport::encode(&transport::Reply::Welcome(Level::Embassy, 3, revision)).unwrap();
         assert!(
-            encoded.starts_with(b"FC31"),
-            "expected FC31 tag, got {:?}",
+            encoded.starts_with(b"FC32"),
+            "expected FC32 tag, got {:?}",
             &encoded[..4.min(encoded.len())]
         );
         match transport::decode::<transport::Reply>(&encoded).unwrap() {
@@ -6542,7 +6632,7 @@ mod tests {
         // accepted — it would bypass the revision handshake entirely.
         for tag in [
             b"FC10", b"FC21", b"FC22", b"FC23", b"FC24", b"FC25", b"FC26", b"FC27", b"FC28",
-            b"FC29",
+            b"FC29", b"FC30", b"FC31",
         ] {
             let mut legacy = tag.to_vec();
             legacy.extend_from_slice(&[0; 8]);
@@ -7036,6 +7126,123 @@ mod tests {
                 .lines(true)
                 .any(|l| l.text.contains("kicked Guest P"))
         );
+    }
+
+    #[test]
+    fn each_round_opens_with_freeze_time_before_its_clock_runs() {
+        let mut game = Game::new(true);
+        game.freeze = 10;
+        game.advance(1, [1, 1]);
+        let start = 1 + COUNTDOWN_TICKS;
+        assert_eq!(game.advance(start, [1, 1]), Some(Phase::Live));
+        assert!(game.frozen(start + 639));
+        assert!(!game.frozen(start + 640));
+        let state = game.state(start);
+        assert_eq!((state.freeze, state.freeze_until), (10, start + 640));
+        assert!(state.frozen(start + 639) && !state.frozen(start + 640));
+        assert_eq!(state.seconds as u64, (640 + ELIMINATION_ROUND_TICKS) / 64);
+        // The next round freezes again.
+        let end = start + 700;
+        assert_eq!(
+            game.advance_with_living(end, [1, 1], [1, 0], [0, 0]),
+            Some(Phase::Countdown)
+        );
+        assert!(!game.frozen(end + 1), "no freeze between rounds");
+        let next = end + ELIMINATION_RESET_TICKS;
+        assert_eq!(game.advance(next, [1, 1]), Some(Phase::Live));
+        assert!(game.frozen(next + 1));
+        // An admin's forced start freezes too; zero turns it off.
+        game.freeze = 0;
+        game.force("/match restart", next + 10).unwrap();
+        assert!(!game.frozen(next + 10));
+    }
+
+    #[test]
+    fn a_frozen_soldier_looks_and_switches_weapons_but_stays_put_and_holds_fire() {
+        let map = Range::layout();
+        let mut p = Level::Range.spawn(0);
+        let feet = p.feet;
+        let ammo = p.ammo;
+        let held = Input {
+            movement: Vec2::new(0., 1.),
+            jump: true,
+            prone: true,
+            fire: true,
+            throw: true,
+            yaw: p.yaw + 1.,
+            pitch: 0.3,
+            ..default()
+        };
+        for _ in 0..64 {
+            assert!(held.frozen().apply(&mut p, &map).is_none());
+            assert!(!held.frozen().throws(&p));
+        }
+        assert_eq!(p.feet, feet);
+        assert_eq!(p.ammo, ammo);
+        assert!(!p.prone);
+        assert_eq!((p.yaw, p.pitch), (held.yaw, 0.3));
+        let switch = Input {
+            switch: Some(WeaponSlot::Frag),
+            ..held
+        };
+        switch.frozen().apply(&mut p, &map);
+        assert_eq!(p.slot, WeaponSlot::Frag);
+    }
+
+    #[cfg(feature = "client")]
+    #[test]
+    fn freeze_time_holds_the_player_at_spawn_on_server_and_client_alike() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            let _ = serve(listener, Level::Range, &[], GameMode::Team);
+        });
+        let mut host = Client::with_latency(&addr, 0).unwrap();
+        let (mut map, mut player) = host.world();
+        host.say("/freeze 2".into());
+        let mut frozen_ticks = 0;
+        let mut held_at = None;
+        let mut first_frozen = None;
+        let mut largest_correction: f32 = 0.;
+        for tick in 0..640 {
+            if tick == 80 {
+                host.say("/match start".into());
+            }
+            let live = host.game().is_some_and(|g| g.phase == Phase::Live);
+            let input = Input {
+                movement: Vec2::new(0., 1.),
+                fire: live,
+                yaw: player.yaw,
+                ..default()
+            };
+            host.update(input, &mut player, &mut map).unwrap();
+            // The first frozen ticks carry the move to spawn; after that,
+            // client and server agree through the freeze and its end.
+            if frozen_ticks > 16 {
+                largest_correction = largest_correction.max(host.correction);
+            }
+            if host.game().is_some_and(|g| g.frozen(host.tick)) {
+                frozen_ticks += 1;
+                first_frozen.get_or_insert(host.tick);
+                let (feet, ammo) = *held_at.get_or_insert((player.feet, player.ammo));
+                assert_eq!(player.feet.xz(), feet.xz(), "held at spawn");
+                assert_eq!(player.ammo, ammo, "no shots while frozen");
+            } else if let Some((feet, _)) = held_at
+                && player.feet.xz().distance(feet.xz()) > 2.
+            {
+                let game = host.game().unwrap();
+                assert_eq!(game.freeze, 2);
+                let held = game.freeze_until - first_frozen.unwrap();
+                assert!(held >= 120, "held for {held} of 128 ticks");
+                assert!(
+                    largest_correction < 0.01,
+                    "corrected {largest_correction} m"
+                );
+                return;
+            }
+            std::thread::sleep(Duration::from_secs_f32(DT));
+        }
+        panic!("the player never moved off spawn ({frozen_ticks} frozen ticks)");
     }
 
     #[cfg(feature = "client")]

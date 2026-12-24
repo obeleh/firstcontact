@@ -34,11 +34,15 @@ const ROWS: usize = 12;
 const PASSWORD_LIMIT: usize = 64;
 /// Skill of an added bot unless the admin picks another, as with `--bots`.
 const DEFAULT_BOT_SKILL: u8 = 3;
+/// The freeze times F5 offers; `/freeze` takes any up to the server's limit.
+const FREEZE_CHOICES: [u8; 5] = [0, 5, 10, 15, 20];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AdminAction {
     MatchStart,
     Iff(net::Iff),
+    /// Seconds of freeze time at the start of each round (#257).
+    Freeze(u8),
     MatchRestart,
     MatchEnd,
     AddBot,
@@ -76,6 +80,11 @@ impl AdminAction {
     pub fn label(self) -> &'static str {
         match self {
             Self::Iff(mode) => mode.label(),
+            Self::Freeze(0) => "Off",
+            Self::Freeze(5) => "5s",
+            Self::Freeze(10) => "10s",
+            Self::Freeze(15) => "15s",
+            Self::Freeze(_) => "20s",
             Self::MatchStart => "Force Start",
             Self::MatchRestart => "Restart Round",
             Self::MatchEnd => "End Match",
@@ -205,6 +214,7 @@ impl ServerControls {
             }
             AdminAction::Logout => "/logout".into(),
             AdminAction::Iff(mode) => format!("/iff {}", mode.label()),
+            AdminAction::Freeze(seconds) => format!("/freeze {seconds}"),
             AdminAction::MatchStart => "/match start".into(),
             AdminAction::MatchRestart => "/match restart".into(),
             AdminAction::MatchEnd => "/match end".into(),
@@ -468,6 +478,12 @@ pub(super) fn setup(mut commands: Commands) {
                     }
                 });
                 admin.spawn(row()).with_children(|row| {
+                    row.spawn(label("FREEZE TIME", 12., muted));
+                    for seconds in FREEZE_CHOICES {
+                        row.spawn(btn(AdminAction::Freeze(seconds), calm));
+                    }
+                });
+                admin.spawn(row()).with_children(|row| {
                     row.spawn(label("BOT SKILL", 12., muted));
                     for skill in 1..=5 {
                         row.spawn(btn(AdminAction::Skill(skill), calm));
@@ -722,9 +738,11 @@ pub(super) fn update(
     }
 
     texts.p0().0 = format!(
-        "{}   |   IFF: {}",
+        "{}   |   IFF: {}{}",
         summarize_server(&map.title(), link.game(), link.scores()),
-        link.iff().label()
+        link.iff().label(),
+        link.game()
+            .map_or(String::new(), |g| format!("   |   Freeze: {}s", g.freeze))
     );
     if !state.feedback.is_empty() {
         texts.p1().0 = state.feedback.clone();
