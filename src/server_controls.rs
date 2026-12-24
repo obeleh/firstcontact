@@ -716,7 +716,7 @@ fn type_into(typed: &mut String, keyboard: &mut MessageReader<KeyboardInput>) ->
     enter
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(super) fn update(
     mut state: ResMut<ServerControls>,
     mut link: Option<ResMut<net::Client>>,

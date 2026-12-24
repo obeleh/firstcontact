@@ -905,7 +905,13 @@ impl Game {
             Team::Blue => Team::Gold,
         }
     }
-    fn plant_bomb(&mut self, tick: u64, team: Team, feet: Vec3, alive: bool) -> Result<String, String> {
+    fn plant_bomb(
+        &mut self,
+        tick: u64,
+        team: Team,
+        feet: Vec3,
+        alive: bool,
+    ) -> Result<String, String> {
         if !self.snd || self.phase != Phase::Live {
             return Err("No active Search & Destroy round.".into());
         }
@@ -924,7 +930,10 @@ impl Game {
         self.bomb_until = Some(tick + SND_BOMB_TICKS);
         self.until = tick + SND_BOMB_TICKS;
         self.site = Site::Planted;
-        Ok(format!("Bomb planted! {} seconds to detonation.", SND_BOMB_TICKS / 64))
+        Ok(format!(
+            "Bomb planted! {} seconds to detonation.",
+            SND_BOMB_TICKS / 64
+        ))
     }
     fn defuse_bomb(&mut self, team: Team, feet: Vec3, alive: bool) -> Result<String, String> {
         if !self.snd || self.phase != Phase::Live {
@@ -2656,14 +2665,20 @@ pub fn parse_level(name: &str) -> Option<Level> {
     }
 }
 
+/// A validated map switch: slug, level, package hash, package bytes and the
+/// optional visual scene.
+type MapSwitch = (
+    String,
+    Level,
+    [u8; 32],
+    std::sync::Arc<[u8]>,
+    Option<Vec<u8>>,
+);
+
 /// Validates an admin `/map <slug>` request against bundled and uploaded PVC maps (#92, #129).
 /// Hot-reloads any newly staged PVC package from `FC_PACKAGES` and keeps the current map
 /// active on any validation or permission failure.
-fn validate_map_switch(
-    current_slug: &str,
-    text: &str,
-    admin: bool,
-) -> Result<(String, Level, [u8; 32], std::sync::Arc<[u8]>, Option<Vec<u8>>), String> {
+fn validate_map_switch(current_slug: &str, text: &str, admin: bool) -> Result<MapSwitch, String> {
     if !admin {
         return Err("Only server admins can switch maps.".into());
     }
@@ -2850,10 +2865,9 @@ pub fn serve_with_art(
     let mut scene_index = index_scene(&art);
     // Preserve player nickname, admin session, and team assignment across
     // seamless `/map <slug>` transitions for up to 45 seconds (#130).
-    let mut rejoin_grants: std::collections::HashMap<
-        std::net::IpAddr,
-        Vec<(Option<String>, bool, Option<Team>, Instant)>,
-    > = default();
+    // Per address: nickname, admin, team and when the grant was made.
+    type Grant = (Option<String>, bool, Option<Team>, Instant);
+    let mut rejoin_grants: std::collections::HashMap<std::net::IpAddr, Vec<Grant>> = default();
     let mut waiting = None;
     let mut trace = net_trace::Server::open(level);
     let mut next = Instant::now();
@@ -3279,9 +3293,9 @@ pub fn serve_with_art(
                     Some(si) if peers[si].player.health.hp == 0 => {
                         Err("Cannot launch grenades while downed.".into())
                     }
-                    Some(si) if peers[si].player.role != UnitRole::Grenadier => {
-                        Err("Switch to Grenadier (/role grenadier) to use the 40mm launcher.".into())
-                    }
+                    Some(si) if peers[si].player.role != UnitRole::Grenadier => Err(
+                        "Switch to Grenadier (/role grenadier) to use the 40mm launcher.".into(),
+                    ),
                     Some(si) if peers[si].player.grenades == 0 => {
                         Err("No 40mm rounds remaining this life.".into())
                     }
@@ -3455,7 +3469,10 @@ pub fn serve_with_art(
                         }
                         current_slug = new_slug;
                         level = target;
-                        map_slot.store(map_state::encode(level), std::sync::atomic::Ordering::Relaxed);
+                        map_slot.store(
+                            map_state::encode(level),
+                            std::sync::atomic::Ordering::Relaxed,
+                        );
                         revision = new_rev;
                         bytes = new_bytes;
                         map = level.build();
@@ -3478,9 +3495,8 @@ pub fn serve_with_art(
                             *b = Computer::new(level, i, skill, tick);
                         }
                         let grant_until = Instant::now() + Duration::from_secs(45);
-                        let note = transport::Reply::Notice(format!(
-                            "Switching map to {current_slug}..."
-                        ));
+                        let note =
+                            transport::Reply::Notice(format!("Switching map to {current_slug}..."));
                         for p in &mut peers {
                             if let Ok(addr) = p.wire.socket.peer_addr() {
                                 rejoin_grants.entry(addr.ip()).or_default().push((
@@ -3596,9 +3612,7 @@ pub fn serve_with_art(
                                     .into(),
                             ),
                         },
-                        _ => Err(
-                            "Usage: /mode <deathmatch|team|elimination|capture|snd>".into(),
-                        ),
+                        _ => Err("Usage: /mode <deathmatch|team|elimination|capture|snd>".into()),
                     }
                 }
             } else if text.split_whitespace().next() == Some("/match") {
@@ -4010,10 +4024,7 @@ pub fn serve_with_art(
                     *killer = Some((owner, owner_eye));
                 }
             }
-            let side = peers
-                .iter()
-                .find(|p| p.id == owner)
-                .and_then(|p| p.team);
+            let side = peers.iter().find(|p| p.id == owner).and_then(|p| p.team);
             for b in bots
                 .iter_mut()
                 .filter(|b| b.player.health.hp > 0 && (side.is_none() || b.team != side))
@@ -4124,7 +4135,10 @@ pub fn serve_with_art(
             for (team, alive, feet) in peers
                 .iter()
                 .map(|p| (p.team, p.player.health.hp > 0, p.player.feet))
-                .chain(bots.iter().map(|b| (b.team, b.player.health.hp > 0, b.player.feet)))
+                .chain(
+                    bots.iter()
+                        .map(|b| (b.team, b.player.health.hp > 0, b.player.feet)),
+                )
             {
                 if let Some(team) = team {
                     sizes[team.index()] += 1;
@@ -4218,10 +4232,10 @@ pub fn serve_with_art(
             result.is_ok()
         });
         // Let a retiring connection release its slot before admitting its replacement.
-        if waiting.is_none() {
-            if let Ok((socket, _)) = listener.accept() {
-                waiting = Some((socket, tick));
-            }
+        if waiting.is_none()
+            && let Ok((socket, _)) = listener.accept()
+        {
+            waiting = Some((socket, tick));
         }
         if let Some((socket, arrived)) = waiting.take() {
             if let Some(slot) = (0..MAX_PLAYERS).find(|s| {
@@ -5558,14 +5572,23 @@ mod tests {
     fn elimination_round_win_draw_no_respawn_and_match_victory_rules() {
         let mut game = Game::new(true);
         assert!(game.allow_respawn(), "warmup allows respawn");
-        assert_eq!(game.advance_with_living(1, [2, 2], [2, 2], [0, 0]), Some(Phase::Countdown));
+        assert_eq!(
+            game.advance_with_living(1, [2, 2], [2, 2], [0, 0]),
+            Some(Phase::Countdown)
+        );
         assert!(game.allow_respawn(), "countdown allows respawn");
         assert_eq!(
             game.advance_with_living(1 + COUNTDOWN_TICKS, [2, 2], [2, 2], [0, 0]),
             Some(Phase::Live)
         );
-        assert!(!game.allow_respawn(), "live elimination round disables respawns");
-        assert_eq!(game.state(1 + COUNTDOWN_TICKS).limit, ELIMINATION_WIN_ROUNDS);
+        assert!(
+            !game.allow_respawn(),
+            "live elimination round disables respawns"
+        );
+        assert_eq!(
+            game.state(1 + COUNTDOWN_TICKS).limit,
+            ELIMINATION_WIN_ROUNDS
+        );
 
         // Round 1: Gold eliminates all Blue players -> Gold wins round, enters 5s reset countdown.
         let r1 = 1 + COUNTDOWN_TICKS + 120;
@@ -5581,7 +5604,11 @@ mod tests {
             game.advance_with_living(r2_start, [2, 2], [2, 2], [0, 0]),
             Some(Phase::Live)
         );
-        assert_eq!(game.score, [1, 0], "round scores must persist across rounds");
+        assert_eq!(
+            game.score,
+            [1, 0],
+            "round scores must persist across rounds"
+        );
 
         // Round 2: Simultaneous last-player elimination -> Round draw (no points).
         let r2_end = r2_start + 64;
@@ -5887,21 +5914,33 @@ mod tests {
         assert!(!in_capture_zone(vec3(6.0, 0., 0.), true));
 
         let mut game = Game::new_capture();
-        assert_eq!(game.advance_with_living(1, [2, 2], [2, 2], [0, 0]), Some(Phase::Countdown));
+        assert_eq!(
+            game.advance_with_living(1, [2, 2], [2, 2], [0, 0]),
+            Some(Phase::Countdown)
+        );
         let start = 1 + COUNTDOWN_TICKS;
-        assert_eq!(game.advance_with_living(start, [2, 2], [2, 2], [0, 0]), Some(Phase::Live));
+        assert_eq!(
+            game.advance_with_living(start, [2, 2], [2, 2], [0, 0]),
+            Some(Phase::Live)
+        );
 
         // Red holds smoke zone uncontested for half the hold duration.
         let half = (CAPTURE_HOLD_TICKS / 2) as u64;
         for dt in 1..=half {
-            assert_eq!(game.advance_with_living(start + dt, [2, 2], [2, 2], [1, 0]), None);
+            assert_eq!(
+                game.advance_with_living(start + dt, [2, 2], [2, 2], [1, 0]),
+                None
+            );
         }
         let mid_progress = game.capture_ticks[0];
         assert_eq!(mid_progress, half as i32);
 
         // Blue enters the smoke zone -> contested, progress pauses cleanly without resetting.
         for dt in 1..=30 {
-            assert_eq!(game.advance_with_living(start + half + dt, [2, 2], [2, 2], [1, 1]), None);
+            assert_eq!(
+                game.advance_with_living(start + half + dt, [2, 2], [2, 2], [1, 1]),
+                None
+            );
         }
         assert_eq!(game.capture_ticks[0], mid_progress);
 
@@ -5926,10 +5965,19 @@ mod tests {
     fn search_and_destroy_models_plant_detonation_defuse_elimination_and_halftime_side_swap() {
         let mut game = Game::new_snd();
         assert_eq!(game.attackers, Some(Team::Gold));
-        assert_eq!(game.advance_with_living(1, [2, 2], [2, 2], [0, 0]), Some(Phase::Countdown));
+        assert_eq!(
+            game.advance_with_living(1, [2, 2], [2, 2], [0, 0]),
+            Some(Phase::Countdown)
+        );
         let mut t = 1 + COUNTDOWN_TICKS;
-        assert_eq!(game.advance_with_living(t, [2, 2], [2, 2], [0, 0]), Some(Phase::Live));
-        assert!(!game.allow_respawn(), "S&D disables respawns during live rounds");
+        assert_eq!(
+            game.advance_with_living(t, [2, 2], [2, 2], [0, 0]),
+            Some(Phase::Live)
+        );
+        assert!(
+            !game.allow_respawn(),
+            "S&D disables respawns during live rounds"
+        );
 
         // Defenders cannot plant; attackers outside site cannot plant.
         assert!(
@@ -5952,7 +6000,10 @@ mod tests {
         );
         assert_eq!(game.state(t + 20).site, Site::Planted);
         t += 10 + SND_BOMB_TICKS;
-        assert_eq!(game.advance_with_living(t, [2, 2], [0, 1], [0, 0]), Some(Phase::Countdown));
+        assert_eq!(
+            game.advance_with_living(t, [2, 2], [0, 1], [0, 0]),
+            Some(Phase::Countdown)
+        );
         assert_eq!(game.score, [1, 0]);
         assert!(game.announcement().contains("target destroyed"));
         assert_eq!(game.state(t).site, Site::Destroyed);
@@ -5973,7 +6024,10 @@ mod tests {
                 .is_ok()
         );
         assert!(game.defuse_bomb(Team::Blue, Vec3::ZERO, true).is_ok());
-        assert_eq!(game.advance_with_living(t + 11, [2, 2], [1, 1], [0, 0]), Some(Phase::Countdown));
+        assert_eq!(
+            game.advance_with_living(t + 11, [2, 2], [1, 1], [0, 0]),
+            Some(Phase::Countdown)
+        );
         assert_eq!(game.score, [1, 1]);
         assert!(game.announcement().contains("bomb defused"));
         // The round ends on the defuse's tick, yet the snapshot still says so.
@@ -5981,18 +6035,34 @@ mod tests {
 
         // Round 3: Timer expires before plant -> Defenders (Blue) win.
         t += 11 + ELIMINATION_RESET_TICKS;
-        assert_eq!(game.advance_with_living(t, [2, 2], [2, 2], [0, 0]), Some(Phase::Live));
+        assert_eq!(
+            game.advance_with_living(t, [2, 2], [2, 2], [0, 0]),
+            Some(Phase::Live)
+        );
         t += ELIMINATION_ROUND_TICKS;
-        assert_eq!(game.advance_with_living(t, [2, 2], [1, 1], [0, 0]), Some(Phase::Countdown));
+        assert_eq!(
+            game.advance_with_living(t, [2, 2], [1, 1], [0, 0]),
+            Some(Phase::Countdown)
+        );
         assert_eq!(game.score, [1, 2]);
 
         // Round 4 (halftime): Gold eliminates Blue -> Gold wins round 4 and sides swap (Blue attacks, Gold defends)!
         t += ELIMINATION_RESET_TICKS;
-        assert_eq!(game.advance_with_living(t, [2, 2], [2, 2], [0, 0]), Some(Phase::Live));
+        assert_eq!(
+            game.advance_with_living(t, [2, 2], [2, 2], [0, 0]),
+            Some(Phase::Live)
+        );
         t += 64;
-        assert_eq!(game.advance_with_living(t, [2, 2], [1, 0], [0, 0]), Some(Phase::Countdown));
+        assert_eq!(
+            game.advance_with_living(t, [2, 2], [1, 0], [0, 0]),
+            Some(Phase::Countdown)
+        );
         assert_eq!(game.score, [2, 2]);
-        assert_eq!(game.attackers, Some(Team::Blue), "halftime should swap attackers to Blue");
+        assert_eq!(
+            game.attackers,
+            Some(Team::Blue),
+            "halftime should swap attackers to Blue"
+        );
         assert!(game.announcement().contains("Halftime side swap"));
     }
 
@@ -6367,10 +6437,7 @@ mod tests {
             .into_iter(),
             &mut [0; 2]
         ));
-        assert_eq!(
-            fighter(&board, 2).map(|f| f.name).as_deref(),
-            Some("Viper")
-        );
+        assert_eq!(fighter(&board, 2).map(|f| f.name).as_deref(), Some("Viper"));
         assert!(board.iter().any(|r| r.id == 1 && r.name == "Finch"));
         assert!(board.iter().any(|r| r.id == 2 && r.name == "Viper"));
         assert!(board.iter().any(|r| r.id == 3 && r.name == "Guest P3"));
@@ -8636,7 +8703,9 @@ mod tests {
         client.say("/mode team".into());
         let mut saw_team = false;
         for _ in 0..80 {
-            client.update(Input::default(), &mut player, &mut map).unwrap();
+            client
+                .update(Input::default(), &mut player, &mut map)
+                .unwrap();
             if client.game().is_some_and(|g| g.mode == GameMode::Team)
                 && client.scores().iter().all(|s| s.team.is_some())
                 && client.scores().len() >= 2
@@ -8658,7 +8727,9 @@ mod tests {
         client.say("/mode deathmatch".into());
         let mut saw_dm = false;
         for _ in 0..80 {
-            client.update(Input::default(), &mut player, &mut map).unwrap();
+            client
+                .update(Input::default(), &mut player, &mut map)
+                .unwrap();
             if client.game().is_none() && client.scores().iter().all(|s| s.team.is_none()) {
                 saw_dm = true;
                 break;
