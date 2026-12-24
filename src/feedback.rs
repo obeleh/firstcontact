@@ -139,9 +139,9 @@ fn paint_strokes_rgb(
             let p = to_pic(stroke[0]);
             paint_segment(w, h, p, p, radius, |px, py, alpha| {
                 let pixel = img.get_pixel_mut(px, py);
-                for ch in 0..3 {
-                    let bg = pixel.0[ch] as f32;
-                    pixel.0[ch] = (bg + (MARK_RED[ch] as f32 - bg) * alpha).round() as u8;
+                for (channel, red) in pixel.0.iter_mut().zip(MARK_RED) {
+                    let bg = *channel as f32;
+                    *channel = (bg + (red as f32 - bg) * alpha).round() as u8;
                 }
             });
             continue;
@@ -151,9 +151,9 @@ fn paint_strokes_rgb(
             let b = to_pic(pair[1]);
             paint_segment(w, h, a, b, radius, |px, py, alpha| {
                 let pixel = img.get_pixel_mut(px, py);
-                for ch in 0..3 {
-                    let bg = pixel.0[ch] as f32;
-                    pixel.0[ch] = (bg + (MARK_RED[ch] as f32 - bg) * alpha).round() as u8;
+                for (channel, red) in pixel.0.iter_mut().zip(MARK_RED) {
+                    let bg = *channel as f32;
+                    *channel = (bg + (red as f32 - bg) * alpha).round() as u8;
                 }
             });
         }
@@ -336,6 +336,7 @@ fn feedback_code(text: &str) -> Option<String> {
     (code.len() == CODE_LEN && code.chars().all(code_character)).then(|| code.to_ascii_lowercase())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn edit(
     mut commands: Commands,
     mut editor: ResMut<Editor>,
