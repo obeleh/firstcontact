@@ -6,6 +6,7 @@
 
 use super::*;
 use bevy::app::AppExit;
+use bevy::render::view::ColorGrading;
 
 #[derive(Resource, Default)]
 pub(super) struct MainMenu {
@@ -183,9 +184,119 @@ pub(super) fn update(
     }
 }
 
+/// Seconds for one circuit of the flythrough behind the menu.
+const LAP: f32 = 120.;
+/// How far out the flythrough circles from where the player stands, and
+/// how far above their eyes.
+const ORBIT: f32 = 24.;
+const RISE: f32 = 6.;
+
+/// The camera `t` seconds into the flythrough: a slow circle around
+/// `pivot` that rises and dips, looking at a point just below it. A wall
+/// between the pivot and the circle pulls the camera in front of the wall.
+fn flythrough(map: &Range, pivot: Vec3, t: f32) -> Transform {
+    let turn = t / LAP * std::f32::consts::TAU;
+    let arm = Quat::from_rotation_y(turn) * vec3(0., RISE + 1.5 * (2. * turn).sin(), ORBIT);
+    let dir = arm.normalize();
+    let reach = map
+        .ray(pivot, dir, arm.length())
+        .map_or(arm.length(), |h| (pivot.distance(h.point) - 0.5).max(0.5));
+    Transform::from_translation(pivot + dir * reach).looking_at(pivot - Vec3::Y, Vec3::Y)
+}
+
+/// The first-person rifle and the reticle, which the flythrough hides.
+type Rig = Or<(With<scene::Rifle>, With<scene::Reticle>)>;
+
+/// Runs after the normal view is set. While the menu is up, the camera
+/// flies around the range in black and white, with the rifle and the
+/// reticle hidden. When the menu closes, colour comes back and the normal
+/// view takes over again.
+pub(super) fn backdrop(
+    menu: Res<MainMenu>,
+    p: Res<Player>,
+    map: Res<Range>,
+    time: Res<Time>,
+    mut started: Local<Option<f32>>,
+    mut camera: Single<(&mut Transform, &mut ColorGrading), With<Camera3d>>,
+    mut rig: Query<&mut Visibility, Rig>,
+) {
+    let (view, grade) = &mut *camera;
+    if !menu.open {
+        if started.take().is_some() {
+            grade.global.post_saturation = 1.;
+        }
+        return;
+    }
+    let start = *started.get_or_insert(time.elapsed_secs());
+    grade.global.post_saturation = 0.;
+    **view = flythrough(&map, p.eye(), time.elapsed_secs() - start);
+    for mut visibility in &mut rig {
+        visibility.set_if_neq(Visibility::Hidden);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_backdrop_is_black_and_white_without_the_rifle_until_the_menu_closes() {
+        let mut app = App::new();
+        app.insert_resource(MainMenu { open: true })
+            .insert_resource(Player::default())
+            .insert_resource(Range::default())
+            .init_resource::<Time>()
+            .add_systems(Update, backdrop);
+        let camera = app
+            .world_mut()
+            .spawn((
+                Camera3d::default(),
+                ColorGrading::default(),
+                Transform::default(),
+            ))
+            .id();
+        let rifle = app
+            .world_mut()
+            .spawn((scene::Rifle, Visibility::Inherited))
+            .id();
+        app.update();
+        let world = app.world();
+        let grade = world.get::<ColorGrading>(camera).unwrap();
+        assert_eq!(grade.global.post_saturation, 0.);
+        assert_eq!(world.get::<Visibility>(rifle), Some(&Visibility::Hidden));
+        let eye = world.resource::<Player>().eye();
+        let at = world.get::<Transform>(camera).unwrap().translation;
+        assert!((at - eye).xz().length() > ORBIT - 0.01, "{at} flies round");
+
+        app.world_mut().resource_mut::<MainMenu>().open = false;
+        app.update();
+        let grade = app.world().get::<ColorGrading>(camera).unwrap();
+        assert_eq!(grade.global.post_saturation, 1., "colour comes back");
+    }
+
+    #[test]
+    fn the_flythrough_circles_above_the_player_and_stops_short_of_walls() {
+        let pivot = vec3(0., 1.6, 0.);
+        let open = Range::default();
+        let mut bearings = vec![];
+        for step in 0..12 {
+            let view = flythrough(&open, pivot, step as f32 * LAP / 12.);
+            let out = (view.translation - pivot).xz();
+            assert!((out.length() - ORBIT).abs() < 0.01, "{out}");
+            assert!(view.translation.y > pivot.y + RISE - 2., "{view:?}");
+            let aim = (pivot - Vec3::Y - view.translation).normalize();
+            assert!(view.forward().dot(aim) > 0.999, "it looks at the player");
+            bearings.push(out.to_angle());
+        }
+        bearings.dedup_by(|a, b| (*a - *b).abs() < 0.1);
+        assert_eq!(bearings.len(), 12, "it moves round the circle");
+
+        let mut walled = Range::default();
+        walled.block("wall", vec3(0., 4., 10.), vec3(40., 20., 1.), 0);
+        let view = flythrough(&walled, pivot, 0.);
+        assert!(view.translation.z < 9.5, "{view:?} stays on the near side");
+        assert!(view.translation.z > 8., "{view:?} goes up to the wall");
+    }
 
     fn app() -> App {
         let mut app = App::new();
