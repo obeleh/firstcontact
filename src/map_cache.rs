@@ -123,7 +123,7 @@ pub(super) fn write_atomic(final_path: &Path, bytes: &[u8]) -> io::Result<()> {
         let _ = fs::remove_file(&tmp);
         return Err(e);
     }
-    if let Err(e) = fs::rename(&tmp, &final_path) {
+    if let Err(e) = fs::rename(&tmp, final_path) {
         let _ = fs::remove_file(&tmp);
         return Err(e);
     }
