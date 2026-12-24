@@ -4232,13 +4232,17 @@ pub fn serve_with_art(
         credit_assists(&mut scores, &ended, &mut combat.damage);
         let changed = update_scores(&mut scores, roster, &mut tally);
         restat |= credit_stats(&mut scores, fired.into_iter(), &std::mem::take(&mut dealt));
+        let kit_label = |player: &Player| {
+            if player.role == UnitRole::Grenadier {
+                crate::sim::GRENADIER_RIFLE_LABEL
+            } else {
+                player.rifle.specs().label
+            }
+        };
         let details = peers
             .iter()
-            .map(|p| (p.id, p.player.rifle.specs().label, p.ping))
-            .chain(
-                bots.iter()
-                    .map(|b| (b.id, b.player.rifle.specs().label, None)),
-            );
+            .map(|p| (p.id, kit_label(&p.player), p.ping))
+            .chain(bots.iter().map(|b| (b.id, kit_label(&b.player), None)));
         let detailed = refresh_details(&mut scores, details);
         // Every shot changes someone's accuracy: send those changes a few
         // times a second, not every tick.
@@ -8522,6 +8526,15 @@ mod tests {
             }
             std::thread::sleep(Duration::from_secs_f32(DT));
         }
+        assert_eq!(
+            client
+                .scores()
+                .iter()
+                .find(|row| row.id == client.id)
+                .map(|row| row.weapon.as_str()),
+            Some(crate::sim::GRENADIER_RIFLE_LABEL),
+            "the launcher transition retains the Grenadier kit on the score board",
+        );
         assert_eq!(player.role, UnitRole::Grenadier);
         assert_eq!(
             slots,
