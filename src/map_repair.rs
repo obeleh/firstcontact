@@ -387,7 +387,7 @@ mod tests {
             ("mp06_grass_hirez2.rsb", true, &grass, &[0, 2, 1, 0, 3, 2]),
             ("castle_wall_brick.rsb", false, &wall, &[0, 2, 1, 0, 3, 2]),
             ("chain_fence.rsb", true, &fence, &[0, 2, 1, 0, 3, 2]),
-            ("mp06_texset_07.rsb", false, &atlas, &[0, 2, 1, 0, 3, 2]),
+            ("mp06_texset_07.rsb", true, &atlas, &[0, 2, 1, 0, 3, 2]),
         ]);
         // The collision mesh shares one vertex list and winds the other way,
         // as the old converter wrote it; one triangle has no scene match.
@@ -429,7 +429,7 @@ mod tests {
         assert_eq!(
             surface(&map, 4),
             "stone",
-            "unknown atlas falls back to stone"
+            "an unknown masked atlas, such as gappy palisade planks, stays solid stone"
         );
         assert_eq!(surface(&map, 6), "stone", "unmatched triangle stays solid");
         map.to_range(Level::Range)
