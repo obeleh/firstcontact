@@ -45,7 +45,7 @@ def install():
         path.write_text('#!/bin/sh\n# First Contact version hook\nexec python3 "$(dirname "$0")/fc_version.py" '
                         + action + ' "$@"\n')
         path.chmod(0o755)
-    print("Installed First Contact hooks and git fc-commit / fc-bump for all local worktrees.")
+    print("Installed First Contact hooks and git fc-commit for all local worktrees.")
 
 
 def version(text):
@@ -56,14 +56,6 @@ def version(text):
 
 def formatted(v):
     return ".".join(map(str, v))
-
-
-def baseline():
-    parents = ["HEAD"]
-    merge = Path(git("rev-parse", "--git-path", "MERGE_HEAD").decode().strip())
-    if merge.exists():
-        parents.extend(merge.read_text().splitlines())
-    return max(version(git("show", parent + ":Cargo.toml").decode()) for parent in parents)
 
 
 def release_type(message):
@@ -77,38 +69,24 @@ def release_type(message):
 
 
 def run(action, message=""):
-    major, minor, patch = base = baseline()
-    bumps = {"major": (major + 1, 0, 0), "minor": (major, minor + 1, 0),
-             "patch": (major, minor, patch + 1)}
-    staged = {path: git("show", ":" + path).decode() for path in FILES}
-    versions = [version(text) for text in staged.values()]
-    if action == "check":
-        require(versions[0] == versions[1] and versions[0] in bumps.values(),
-                f"stage matching version bumps in both Cargo files above {formatted(base)}. "
-                'Run git fc-bump "fix: summary" or git fc-commit "fix: summary".')
+    if action == "bump":
+        raise SystemExit("Versions are assigned on main. Use git fc-commit instead.")
+    base, tree = (message, "HEAD") if action == "verify" else ("HEAD", "")
+    expected = version(git("show", base + ":Cargo.toml").decode())
+    for path in FILES:
+        require(version(git("show", tree + ":" + path).decode()) == expected,
+                f"keep the first-contact version at {formatted(expected)} in {path}. "
+                "Release CI assigns the version after merge.")
+    if action in ("check", "verify"):
         return
-    expected = bumps[release_type(message)]
-    if action == "message":
-        require(versions == [expected, expected], f"this message requires version {formatted(expected)} in both Cargo files")
-        return
-    require(not git("diff", "--name-only", "--", *FILES),
-            "unstaged Cargo edits found. Stage or set them aside first.")
-    require(git("diff", "--cached", "--name-only") or Path(git("rev-parse", "--git-path", "MERGE_HEAD").decode().strip()).exists(),
-            "stage your changes first with git add")
-    for path, text in staged.items():
-        match = PACKAGE.search(text)
-        updated = text[:match.start(1)] + formatted(expected) + text[match.end(1):]
-        if updated != text:
-            Path(path).write_bytes(updated.encode())
-    git("add", "--", *FILES)
-    print("First Contact", formatted(expected), flush=True)
+    release_type(message)
     if action == "commit":
         subprocess.run(["git", "commit", "-m", message], check=True)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["install", "commit", "bump", "check", "message"])
+    parser.add_argument("action", choices=["install", "commit", "bump", "check", "message", "verify"])
     parser.add_argument("text", nargs="?")
     parser.add_argument("-m", "--message", action="append")
     args = parser.parse_args()

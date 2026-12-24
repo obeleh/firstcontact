@@ -7,9 +7,9 @@ name: Lint changed lines
 on:
   push:
     branches: [main]
-    paths: ["src/**", "crates/**", "Cargo.toml", "Cargo.lock", "scripts/lint-changed.py", ".github/workflows/lint.yml"]
+    paths: ["scripts/fc_version.py", "scripts/test-version.sh", "scripts/release_version.py", "src/**", "crates/**", "Cargo.toml", "Cargo.lock", "scripts/lint-changed.py", ".github/workflows/lint.yml"]
   pull_request:
-    paths: ["src/**", "crates/**", "Cargo.toml", "Cargo.lock", "scripts/lint-changed.py", ".github/workflows/lint.yml"]
+    paths: ["scripts/fc_version.py", "scripts/test-version.sh", "scripts/release_version.py", "src/**", "crates/**", "Cargo.toml", "Cargo.lock", "scripts/lint-changed.py", ".github/workflows/lint.yml"]
 
 permissions:
   contents: read
@@ -27,6 +27,12 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      - name: Check version policy and release numbering
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          python3 scripts/fc_version.py verify "$BASE"
+          sh scripts/test-version.sh
       - run: rustup default stable && rustup component add rustfmt clippy
       - uses: Swatinem/rust-cache@v2.9.3
         with:

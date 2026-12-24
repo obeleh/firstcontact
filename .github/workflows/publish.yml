@@ -2,7 +2,7 @@ name: Publish First Contact
 on:
   push:
     branches: [main]
-    paths: ["packaging/**", "src/**", "crates/**", "assets/**", "Cargo.toml", "Cargo.lock", "Dockerfile"]
+    paths: ["scripts/release_version.py", ".github/workflows/publish.yml", ".github/workflows/desktop-assets.yml", "scripts/fc_version.py", "packaging/**", "src/**", "crates/**", "assets/**", "Cargo.toml", "Cargo.lock", "Dockerfile"]
   workflow_dispatch:
     inputs:
       mac_test:
@@ -54,11 +54,13 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          fetch-depth: 0
       - run: rustup default stable
       - uses: Swatinem/rust-cache@v2.9.3
         if: runner.environment == 'github-hosted'
         with:
           key: macos-both
+      - run: python3 scripts/release_version.py --stamp
       - name: Build both Mac clients with shared host dependencies
         run: |
           rustup target add aarch64-apple-darwin x86_64-apple-darwin
@@ -124,6 +126,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: Configure persistent Linux builder
         if: runner.environment == 'self-hosted'
         run: |
@@ -142,6 +145,7 @@ jobs:
         if: runner.environment == 'github-hosted'
         with:
           key: windows-gnu
+      - run: python3 scripts/release_version.py --stamp
       - run: bash packaging/windows-cross.sh
       - uses: actions/upload-artifact@v7
         with:
@@ -159,10 +163,12 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          fetch-depth: 0
       - run: rustup default stable
       - uses: Swatinem/rust-cache@v2.9.3
         with:
           key: windows-x64
+      - run: python3 scripts/release_version.py --stamp
       - shell: pwsh
         run: cargo build --release --locked --bin first-contact
       - shell: pwsh
@@ -199,31 +205,3 @@ jobs:
     uses: ./.github/workflows/desktop-assets.yml
     with:
       artifact: macos-both
-
-  # One-time migration on the first push after the old naming scheme.
-  version-existing-titles:
-    if: github.ref == 'refs/heads/main' && github.event.before == '479a788f6a10861143d42af40b297386db9e99ee'
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-          sparse-checkout: Cargo.toml
-          sparse-checkout-cone-mode: false
-      - name: Rename only generated preview titles
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release list --limit 100 --json tagName,name,isDraft --jq '.[] | select(.isDraft == false) | [.tagName,.name] | @tsv' |
-          while IFS=$'\t' read -r tag name; do
-            [[ "$tag" =~ ^preview-([0-9a-f]{40})$ ]] || continue
-            sha=${BASH_REMATCH[1]}
-            [[ "$name" == "First Contact preview ${sha:0:8}" ]] || continue
-            [[ "$(git rev-parse "$tag^{commit}")" == "$sha" ]] || continue
-            version=$(git show "$sha:Cargo.toml" | python3 -c 'import sys,tomllib; print(tomllib.load(sys.stdin.buffer)["package"]["version"])')
-            [[ "$version" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]
-            gh release edit "$tag" --title "First Contact v$version (${sha:0:8})"
-          done

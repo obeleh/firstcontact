@@ -4,7 +4,7 @@ root=$(git rev-parse --show-toplevel)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 cd "$tmp"
-git init -q
+git init -q -b main
 git config user.name Test
 git config user.email test@example.invalid
 git config commit.gpgSign false
@@ -17,24 +17,29 @@ reject() {
     if "$@"; then echo "Unexpected success: $*" >&2; exit 1; fi
 }
 stage() { echo change >>file; git add file; }
-check() {
-    for f in Cargo.toml Cargo.lock; do
-        git show "HEAD:$f" | grep -Fxq "version = \"$1\""
-    done
-}
+check() { test "$(python3 "$root/scripts/release_version.py")" = "$1"; }
 stage
-reject git commit -m "fix: no bump"
-git fc-bump "fix: valid"
-git restore --staged Cargo.lock
-reject git commit -m "fix: missing lock bump"
-reject git fc-commit "fix: unstaged lock"
-git add Cargo.lock
 reject git commit -m "invalid subject"
-reject git commit -m "feat: wrong bump"
-git fc-commit "fix(net): retry"
+for f in Cargo.toml Cargo.lock; do
+    sed 's/0.1.0/0.1.1/' "$f" >updated
+    mv updated "$f"
+    git add "$f"
+    reject git commit -m "fix: manual bump"
+done
+git restore --source=HEAD --staged --worktree Cargo.toml Cargo.lock
+mkdir scripts
+cp "$root/scripts/release_version.py" scripts/
+git add scripts
+git fc-commit "ci: start release numbering"
 check 0.1.1
+git worktree add -qb side "$tmp/side"
+(cd side && echo work >other && git add other && git fc-commit "feat: worktree" &&
+    echo detail >>other && git add other && git fc-commit "fix: detail")
 stage
-git fc-commit "feat: feature"
+git fc-commit "fix(net): retry"
+check 0.1.2
+git merge --no-commit --no-ff side
+git fc-commit "chore(merge): integrate side"
 check 0.2.0
 stage
 git fc-commit "feat(api)!: change wire format"
@@ -42,8 +47,9 @@ check 1.0.0
 stage
 git fc-commit -m "refactor: change API" -m "BREAKING CHANGE: remove an endpoint"
 check 2.0.0
-git worktree add -qb side "$tmp/side"
-(cd side && stage && git fc-commit "feat: worktree")
-git merge --no-commit --no-ff side
-git fc-commit "chore(merge): integrate side"
-check 2.1.1
+python3 "$root/scripts/fc_version.py" verify HEAD~1
+git diff --exit-code HEAD~4 -- Cargo.toml Cargo.lock
+for pass in 1 2; do
+    python3 "$root/scripts/release_version.py" --stamp
+    for f in Cargo.toml Cargo.lock; do grep -Fxq 'version = "2.0.0"' "$f"; done
+done
