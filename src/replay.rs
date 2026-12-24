@@ -142,7 +142,7 @@ fn clean(part: &str) -> String {
 }
 
 /// Year, month, day, hour, minute and second of a Unix time, in UTC.
-fn utc(secs: u64) -> (i64, u32, u32, u64, u64, u64) {
+pub fn utc(secs: u64) -> (i64, u32, u32, u64, u64, u64) {
     let days = (secs / 86_400) as i64;
     let rest = secs % 86_400;
     // Howard Hinnant's days-to-civil algorithm.

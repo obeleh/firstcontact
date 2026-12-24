@@ -379,6 +379,7 @@ pub(super) fn setup(mut commands: Commands) {
                     match_hud::team_color(Team::Blue),
                 ));
                 bar.spawn(super::kit_menu::open_button());
+                bar.spawn(super::theater::open_button());
                 bar.spawn((
                     Button,
                     LobbyButton::ToggleReady,

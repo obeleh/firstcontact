@@ -77,6 +77,8 @@ use bevy::{
     window::{CursorGrabMode, CursorOptions},
 };
 use sim::*;
+#[path = "theater.rs"]
+mod theater;
 #[derive(Component)]
 struct Hud;
 #[derive(Component)]
@@ -801,6 +803,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
         .init_resource::<frag::Grenades>()
         .init_resource::<server_controls::ServerControls>()
         .init_resource::<kit_menu::KitMenu>()
+        .init_resource::<theater::Theater>()
         .init_resource::<level_editor::LevelEditor>()
         .add_plugins(
             DefaultPlugins
@@ -837,6 +840,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
                 match_lobby::setup,
                 server_controls::setup,
                 kit_menu::setup,
+                theater::setup,
                 frag::setup,
                 level_editor::setup,
                 kit::setup_bands,
@@ -896,6 +900,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
                     (match_lobby::update, match_lobby::map_combo),
                     server_controls::update,
                     kit_menu::update,
+                    theater::update,
                     level_editor::update,
                     kit::team_bands,
                     minimap::update,
@@ -1037,6 +1042,15 @@ fn chat_display(
     }
 }
 
+/// The panels that release the cursor while open.
+type Overlays<'w> = (
+    Res<'w, match_lobby::MatchLobby>,
+    Res<'w, server_controls::ServerControls>,
+    Res<'w, level_editor::LevelEditor>,
+    Res<'w, kit_menu::KitMenu>,
+    Res<'w, theater::Theater>,
+);
+
 #[allow(clippy::too_many_arguments)]
 fn input(
     mut detail: ResMut<scene::Detail>,
@@ -1054,12 +1068,7 @@ fn input(
     mut p: ResMut<Player>,
     mut c: ResMut<Controls>,
     mut nvg: ResMut<night_vision::NightVision>,
-    overlays: (
-        Res<match_lobby::MatchLobby>,
-        Res<server_controls::ServerControls>,
-        Res<level_editor::LevelEditor>,
-        Res<kit_menu::KitMenu>,
-    ),
+    overlays: Overlays,
 ) {
     use KeyCode::*;
     if c.feedback {
@@ -1233,6 +1242,8 @@ fn input(
         || overlays.2.open
         || overlays.3.open
         || overlays.3.just_closed
+        || overlays.4.open
+        || overlays.4.just_closed
     {
         cursor.visible = true;
         cursor.grab_mode = CursorGrabMode::None;
