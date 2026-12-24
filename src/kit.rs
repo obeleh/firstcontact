@@ -83,14 +83,22 @@ pub fn view(gun: &mut ChildSpawnerCommands, assets: &AssetServer) {
         forearm(GRIP, 1.),
     ));
 }
+// Cradle the back of the launcher below the forward ribs.
+const LAUNCHER_SUPPORT: Vec3 = Vec3::new(0.008, -0.145, -0.493);
+
 pub fn animate(
     c: Res<Controls>,
     fixed: Res<Time<Fixed>>,
     p: Res<Player>,
     mut parts: Query<(&ViewPart, &mut Transform)>,
 ) {
+    let support = if p.role == UnitRole::Grenadier {
+        LAUNCHER_SUPPORT
+    } else {
+        SUPPORT
+    };
     let (mag, mag_tilt, hand, hand_tilt) =
-        reload_pose(c.reload_view.progress(fixed.overstep_fraction()));
+        injury::reload_pose_from(c.reload_view.progress(fixed.overstep_fraction()), support);
     let prone = ((1.25 - p.height) / 0.57).clamp(0., 1.);
     let local_move = (Quat::from_rotation_y(p.yaw).inverse() * p.speed).clamp_length_max(3.) / 3.;
     let fp_crawl = if c.reload_view.elapsed.is_none() {
@@ -1076,6 +1084,18 @@ mod tests {
         assert_eq!(mag1, MAG);
         assert_eq!(hand0, SUPPORT);
         assert_eq!(hand1, SUPPORT);
+        for t in [0., 1.] {
+            assert_eq!(
+                injury::reload_pose_from(t, LAUNCHER_SUPPORT).2,
+                LAUNCHER_SUPPORT
+            );
+        }
+        for t in [0.22, 0.5, 0.77] {
+            assert_eq!(
+                injury::reload_pose_from(t, LAUNCHER_SUPPORT),
+                reload_pose(t)
+            );
+        }
 
         // Mid-reach (t = 0.11) arcs slightly outward & downward to avoid clipping the receiver.
         let (_, _, mid_reach, _) = reload_pose(0.11);
