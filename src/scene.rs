@@ -1,4 +1,5 @@
 use super::*;
+use bevy::anti_alias::taa::TemporalAntiAliasing;
 pub fn color(rgb: u32) -> Color {
     Color::srgb_u8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
 }
@@ -8,6 +9,65 @@ pub const SHADOW_DEPTH_BIAS: f32 = 0.015;
 pub const SHADOW_NORMAL_BIAS: f32 = 0.85;
 pub const TEXTURE_ANISOTROPY: u16 = 8;
 pub const WORLD_MSAA: Msaa = Msaa::Sample4;
+
+/// How the world camera smooths edges (#171). MSAA 4× is the default.
+/// Temporal anti-aliasing also calms shimmering on foliage, railings and
+/// distant masonry in motion, at the cost of some blur and possible
+/// ghosting. It is opt-in through `anti_aliasing = taa` in settings.cfg, so
+/// both can be compared on the same machine.
+#[derive(Resource, Default, Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum AntiAliasing {
+    #[default]
+    Msaa,
+    Taa,
+}
+impl AntiAliasing {
+    pub fn parse(name: &str) -> Option<Self> {
+        [Self::Msaa, Self::Taa]
+            .into_iter()
+            .find(|aa| name.eq_ignore_ascii_case(aa.label()))
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Msaa => "msaa",
+            Self::Taa => "taa",
+        }
+    }
+}
+
+/// Puts the chosen [`AntiAliasing`] on the world camera. TAA needs MSAA off
+/// and brings camera jitter and depth and motion-vector prepasses, which
+/// switching back removes so the view stops jittering.
+pub(super) fn apply_anti_aliasing(
+    aa: Res<AntiAliasing>,
+    cameras: Query<(Entity, Has<TemporalAntiAliasing>), With<Camera3d>>,
+    mut commands: Commands,
+) {
+    use bevy::core_pipeline::prepass::{DepthPrepass, MotionVectorPrepass};
+    use bevy::render::camera::{MipBias, TemporalJitter};
+    for (camera, has_taa) in &cameras {
+        match *aa {
+            AntiAliasing::Taa if !has_taa => {
+                commands
+                    .entity(camera)
+                    .insert((Msaa::Off, TemporalAntiAliasing::default()));
+            }
+            AntiAliasing::Msaa if has_taa => {
+                commands
+                    .entity(camera)
+                    .remove::<(
+                        TemporalAntiAliasing,
+                        TemporalJitter,
+                        MipBias,
+                        DepthPrepass,
+                        MotionVectorPrepass,
+                    )>()
+                    .insert(WORLD_MSAA);
+            }
+            _ => {}
+        }
+    }
+}
 
 /// Shadow map size for a detail preset; Performance halves it.
 pub(super) fn shadow_map_size(detail: Detail) -> usize {
@@ -2541,6 +2601,33 @@ fn shadow_cascades_and_contact_bias_ground_near_boots_and_reduce_distant_popping
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn taa_replaces_msaa_on_the_world_camera_and_switching_back_stops_the_jitter() {
+        use bevy::core_pipeline::prepass::MotionVectorPrepass;
+        use bevy::ecs::system::RunSystemOnce;
+        use bevy::render::camera::TemporalJitter;
+        let mut world = World::new();
+        let camera = world.spawn((Camera3d::default(), WORLD_MSAA)).id();
+        world.insert_resource(AntiAliasing::Msaa);
+        world.run_system_once(apply_anti_aliasing).unwrap();
+        assert_eq!(world.get::<Msaa>(camera), Some(&WORLD_MSAA));
+        assert!(world.get::<TemporalAntiAliasing>(camera).is_none());
+
+        world.insert_resource(AntiAliasing::Taa);
+        world.run_system_once(apply_anti_aliasing).unwrap();
+        assert_eq!(world.get::<Msaa>(camera), Some(&Msaa::Off));
+        assert!(world.get::<TemporalAntiAliasing>(camera).is_some());
+        assert!(world.get::<TemporalJitter>(camera).is_some());
+        assert!(world.get::<MotionVectorPrepass>(camera).is_some());
+
+        world.insert_resource(AntiAliasing::Msaa);
+        world.run_system_once(apply_anti_aliasing).unwrap();
+        assert_eq!(world.get::<Msaa>(camera), Some(&WORLD_MSAA));
+        assert!(world.get::<TemporalAntiAliasing>(camera).is_none());
+        assert!(world.get::<TemporalJitter>(camera).is_none());
+        assert!(world.get::<MotionVectorPrepass>(camera).is_none());
+    }
 
     #[test]
     fn every_map_draws_its_ladders() {

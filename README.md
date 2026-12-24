@@ -33,6 +33,8 @@ Tactical first-person shooter focused on grounded movement, accurate 64 Hz balli
 | **F11 / Alt+Enter** | Borderless fullscreen or a window; the game starts borderless and remembers the choice in `settings.cfg` |
 | **Enter / `` ` `` / Tab** | Chat / command console / scoreboard |
 
+Anti-aliasing is MSAA 4× by default. If foliage, railings or distant walls shimmer as you move, set `anti_aliasing = taa` in `settings.cfg` and restart. Temporal anti-aliasing calms the shimmer but softens the image a little and can leave faint trails behind fast movement.
+
 ## Hosting a Server
 
 Run the multi-arch (`amd64` / `arm64`) Linux container on TCP + UDP port `4762`:

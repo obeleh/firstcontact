@@ -826,9 +826,11 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
         .add_systems(Update, (chat_display, kill_feed::update, console::update));
     let prefs = settings::Settings::default();
     let detail = prefs.graphics();
+    let anti_aliasing = prefs.anti_aliasing();
     let window_mode = fullscreen::mode(prefs.fullscreen());
     app.insert_resource(prefs)
         .insert_resource(detail)
+        .insert_resource(anti_aliasing)
         .insert_resource(ClearColor(scene::color(0xc3ced0)))
         .insert_resource(bevy::light::DirectionalLightShadowMap {
             size: scene::shadow_map_size(detail),
@@ -950,7 +952,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
                 directional::update,
                 vitals::update,
                 ammo_hud::update,
-                scene::resize_world,
+                (scene::resize_world, scene::apply_anti_aliasing),
                 (crawl_audio, breath_audio),
                 scene::concealment,
                 (
