@@ -1013,7 +1013,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level, m
                     spectate::hud.after(spectate::update).after(respawn_message),
                 ),
                 scene::fps,
-                scene::reticle.after(display),
+                scene::reticle.after(killcam::camera).after(watch::update),
                 scene::hit_arcs,
                 directional::update,
                 vitals::update,

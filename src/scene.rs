@@ -744,6 +744,7 @@ fn recoil_radius(aim: Aim, height: f32, fov: f32) -> f32 {
 pub fn reticle(
     p: Res<Player>,
     replay: Res<ReplayAim>,
+    watch: Res<super::watch::Watch>,
     window: Single<&Window>,
     lens: Single<&Projection, With<Camera3d>>,
     mut marks: Query<(&RecoilMark, &mut Node)>,
@@ -751,7 +752,11 @@ pub fn reticle(
     let Projection::Perspective(lens) = &**lens else {
         return;
     };
-    let aim = replay.0.unwrap_or_else(|| Aim::of(&p));
+    let aim = watch
+        .shown()
+        .and_then(|(poses, id)| super::killcam::crosshair(poses, id?))
+        .or(replay.0)
+        .unwrap_or_else(|| Aim::of(&p));
     let radius = recoil_radius(aim, window.height(), lens.fov);
     for (mark, mut node) in &mut marks {
         let corner = Vec2::splat(0.75) + mark.0 * radius - mark.0.abs() * 2.5;
