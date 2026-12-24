@@ -39,6 +39,13 @@ pub const BREATH_RECOVERY_SECONDS: f32 = 3.;
 const SCOPE_SWAY: f32 = 0.004;
 /// Share of the scope drift left while holding breath.
 const STEADY_SWAY: f32 = 0.06;
+/// Peak view wobble, in radians, from injured arms at zero steadiness.
+const INJURY_SWAY: f32 = 0.026;
+/// Share of the arm-injury wobble and extra scope drift left through a
+/// scope, which magnifies them (#312), and while holding breath there. An
+/// arm hit stays noticeable but the scope can be steadied.
+const SCOPED_INJURY_SWAY: f32 = 0.45;
+const STEADY_INJURY_SWAY: f32 = 0.25;
 /// Widest angle, in radians, a bolt-action shot fired outside the scope
 /// leaves the sight line.
 pub const HIP_SPREAD: f32 = 0.05;
@@ -1549,7 +1556,7 @@ impl Player {
         }
         let amplitude = SCOPE_SWAY
             * if self.steady { STEADY_SWAY } else { 1. }
-            * (2. - self.health.steadiness());
+            * (1. + self.injury_sway_share() * (1. - self.health.steadiness()));
         let t = self.sway_time;
         vec2((t * 0.9).sin(), 0.7 * (t * 1.3).cos()) * amplitude
     }
@@ -1821,10 +1828,19 @@ impl Player {
     pub fn rot(&self) -> Quat {
         self.view_rotation(self.gait_sway())
     }
+    /// Share of the arm-injury sway left: eased through a scope, more so
+    /// while holding breath.
+    fn injury_sway_share(&self) -> f32 {
+        match (self.scoped(), self.steady) {
+            (false, _) => 1.,
+            (true, false) => SCOPED_INJURY_SWAY,
+            (true, true) => STEADY_INJURY_SWAY,
+        }
+    }
     pub fn view_rotation(&self, gait: Vec2) -> Quat {
         let gait = gait + self.scope_sway();
-        let sway =
-            (1. - self.health.steadiness()) * 0.026 + 0.014 * self.recovery / RECOVERY_SECONDS;
+        let sway = (1. - self.health.steadiness()) * INJURY_SWAY * self.injury_sway_share()
+            + 0.014 * self.recovery / RECOVERY_SECONDS;
         Quat::from_rotation_y(self.yaw + gait.x + self.kick + sway * (self.sway_time * 5.2).sin())
             * Quat::from_rotation_x(
                 self.pitch + gait.y + self.recoil + sway * (self.sway_time * 7.1).cos(),
@@ -2491,6 +2507,35 @@ mod tests {
             blocked_dmg, 0,
             "solid cover should block 40mm splash damage"
         );
+    }
+    #[test]
+    fn an_arm_hit_sways_a_scope_less_than_before_but_still_more_than_healthy() {
+        // Peak angle of the view from the aim point over eight seconds of sway.
+        let peak = |arms: u8, ads: f32, steady: bool| {
+            let mut p = sniper();
+            p.health.arms = arms;
+            p.ads = ads;
+            p.steady = steady;
+            (0..800)
+                .map(|i| {
+                    let mut q = p.clone();
+                    q.sway_time = i as f32 * 0.01;
+                    q.view_rotation(Vec2::ZERO).angle_between(Quat::IDENTITY)
+                })
+                .fold(0f32, f32::max)
+        };
+        // Before #312 an arm hit took the scope from 0.0048 rad to 0.0203,
+        // and holding breath only brought it to 0.0157.
+        let healthy = peak(0, 1., false);
+        let hit = peak(1, 1., false);
+        assert!(hit < 0.0203 * 0.6, "scoped {hit}");
+        assert!(hit > healthy * 2., "still noticeable: {hit} vs {healthy}");
+        let held = peak(1, 1., true);
+        assert!(held < 0.0157 * 0.3, "holding breath {held}");
+        assert!(held > peak(0, 1., true) * 2., "still noticeable when held");
+        assert!(peak(2, 1., false) > hit, "two hits sway more than one");
+        // Outside the scope an arm hit sways as much as before.
+        assert!((peak(1, 0., false) - 0.0154).abs() < 0.0005);
     }
     fn sniper() -> Player {
         let mut p = Player::default();
