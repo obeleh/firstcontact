@@ -81,6 +81,8 @@ use bevy::{
 use sim::*;
 #[path = "theater.rs"]
 mod theater;
+#[path = "watch.rs"]
+mod watch;
 #[derive(Component)]
 struct Hud;
 #[derive(Component)]
@@ -809,6 +811,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
         .init_resource::<server_controls::ServerControls>()
         .init_resource::<kit_menu::KitMenu>()
         .init_resource::<theater::Theater>()
+        .init_resource::<watch::Watch>()
         .init_resource::<level_editor::LevelEditor>()
         .add_plugins(
             DefaultPlugins
@@ -846,6 +849,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
                 server_controls::setup,
                 kit_menu::setup,
                 theater::setup,
+                watch::setup,
                 frag::setup,
                 level_editor::setup,
                 kit::setup_bands,
@@ -909,6 +913,11 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
                     server_controls::update,
                     kit_menu::update,
                     theater::update,
+                    (
+                        watch::update.after(display).before(kit::remotes),
+                        watch::hud,
+                    )
+                        .chain(),
                     level_editor::update,
                     kit::team_bands,
                     minimap::update,
@@ -1057,6 +1066,7 @@ type Overlays<'w> = (
     Res<'w, level_editor::LevelEditor>,
     Res<'w, kit_menu::KitMenu>,
     Res<'w, theater::Theater>,
+    Res<'w, watch::Watch>,
 );
 
 #[allow(clippy::too_many_arguments)]
@@ -1252,6 +1262,8 @@ fn input(
         || overlays.3.just_closed
         || overlays.4.open
         || overlays.4.just_closed
+        || overlays.5.open
+        || overlays.5.just_closed
     {
         cursor.visible = true;
         cursor.grab_mode = CursorGrabMode::None;
