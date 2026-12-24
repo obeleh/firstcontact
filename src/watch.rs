@@ -16,7 +16,7 @@
 //! Right skip five seconds and a click on the timeline jumps there. Esc
 //! leaves.
 use super::{Controls, hud_style, killcam, scene, spectate, theater};
-use crate::net::{self, Event, Pose, Score, Team};
+use crate::net::{self, Event, Kill, Pose, Score, Team};
 use crate::replay::{MarkerKind, Playback, Replay, ReplayError};
 use crate::sim::{DT, Level, Player, Range, RifleVariant, Smoke};
 use bevy::{
@@ -126,6 +126,8 @@ pub struct Watch {
     fresh: Vec<(u64, Event)>,
     /// The playhead jumped, so effects from before must go.
     jumped: bool,
+    /// Kills recent enough for the kill feed, with their tick, oldest first.
+    kills: Vec<(u64, Kill)>,
     grenades: Vec<Vec3>,
     smokes: Vec<Smoke>,
     /// How far each door stands open, out of 255.
@@ -135,6 +137,9 @@ pub struct Watch {
 /// Playing on further than this in one go counts as a jump: the effects
 /// start afresh rather than replay every shot skipped.
 const JUMP: u64 = 64;
+
+/// How far back the kill feed reaches: the longest a row stays on screen.
+const FEED_TICKS: u64 = 8 * 64;
 
 /// The map a recording was made on, or why it cannot be shown here.
 pub fn level(replay: &Replay) -> Result<Level, String> {
@@ -192,15 +197,31 @@ impl Watch {
         match self.seen {
             Some(seen) if seen == tick => {}
             Some(seen) if seen < tick && tick - seen <= JUMP => match playback.frames_since(seen) {
-                Ok(frames) => self.fresh.extend(
-                    frames
-                        .into_iter()
-                        .flat_map(|f| f.events.into_iter().map(move |e| (f.tick, e))),
-                ),
+                Ok(frames) => {
+                    for frame in frames {
+                        let at = frame.tick;
+                        self.kills.extend(frame.kills.into_iter().map(|k| (at, k)));
+                        self.fresh.extend(frame.events.into_iter().map(|e| (at, e)));
+                    }
+                }
                 Err(e) => broken = broken.or(Some(e)),
             },
-            _ => self.jumped = true,
+            _ => {
+                self.jumped = true;
+                // Rebuild the kill feed from the moments before the playhead.
+                self.kills.clear();
+                match playback.frames_since(tick.saturating_sub(FEED_TICKS + 1)) {
+                    Ok(frames) => self.kills.extend(
+                        frames
+                            .into_iter()
+                            .flat_map(|f| f.kills.into_iter().map(move |k| (f.tick, k))),
+                    ),
+                    Err(e) => broken = broken.or(Some(e)),
+                }
+            }
         }
+        self.kills
+            .retain(|(at, _)| *at <= tick && tick - at <= FEED_TICKS);
         self.seen = Some(tick);
         if let Some(e) = broken {
             self.fail(e);
@@ -281,6 +302,17 @@ impl Watch {
         Some(killcam::shown(pose, rifle, own))
     }
 
+    /// The kill feed under the playhead (#417); `None` when nothing is
+    /// being watched.
+    pub fn feed(&self) -> Option<KillFeed<'_>> {
+        let playback = self.playback.as_ref()?;
+        Some(KillFeed {
+            tick: playback.tick(),
+            me: self.eyes.unwrap_or(playback.header().me),
+            kills: &self.kills,
+        })
+    }
+
     /// The crosshair shows through a living player's eyes, where it marks
     /// their aim; the other views and a fallen player's have none.
     pub fn crosshair(&self) -> bool {
@@ -321,6 +353,16 @@ pub struct Tag {
     pub name: String,
     pub weapon: String,
     pub team: Option<Team>,
+}
+
+/// The kill feed of a recording under the playhead.
+pub struct KillFeed<'a> {
+    /// The playhead's tick.
+    pub tick: u64,
+    /// The player the camera follows, whose kills stand out.
+    pub me: u64,
+    /// The recent kills with their tick, oldest first.
+    pub kills: &'a [(u64, Kill)],
 }
 
 impl Tag {
@@ -1152,6 +1194,86 @@ mod tests {
             watch.hud(&own).is_none(),
             "the free camera keeps your own HUD"
         );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_kill_feed_follows_the_playhead_through_plays_and_jumps() {
+        let dir = std::env::temp_dir().join(format!("fc-watch-{}", getrandom::u64().unwrap()));
+        let mut rec = Recorder::create(
+            &dir,
+            Header {
+                game_version: "0.123.0".into(),
+                map: "Embassy".into(),
+                mode: GameMode::Deathmatch,
+                started: 1_798_065_665,
+                me: ME,
+            },
+        )
+        .unwrap();
+        let kill = |victim| Kill {
+            killer: Some(net::Fighter {
+                id: ME,
+                name: "Sjuul".into(),
+                team: None,
+            }),
+            cause: net::Cause::Fall,
+            victim: net::Fighter {
+                id: victim,
+                name: format!("P{victim}"),
+                team: None,
+            },
+        };
+        for tick in 0..1000 {
+            rec.record(Frame {
+                tick: 1000 + tick,
+                poses: vec![pose(ME, 0., true), pose(9, -5., true)],
+                kills: match tick {
+                    20 => vec![kill(9)],
+                    900 => vec![kill(7)],
+                    _ => vec![],
+                },
+                ..default()
+            })
+            .unwrap();
+        }
+        let path = rec.finish().unwrap();
+        let mut watch = Watch::default();
+        assert!(watch.feed().is_none(), "nothing is being watched");
+        watch.start(Replay::open(&path).unwrap());
+        let victims = |w: &Watch| -> Vec<u64> {
+            w.feed()
+                .unwrap()
+                .kills
+                .iter()
+                .map(|(_, k)| k.victim.id)
+                .collect()
+        };
+        assert!(victims(&watch).is_empty(), "no kill before the playhead");
+        for _ in 0..40 {
+            watch.advance(DT);
+        }
+        let feed = watch.feed().unwrap();
+        assert_eq!((feed.tick, feed.me), (1040, ME));
+        assert_eq!(
+            feed.kills.iter().map(|(t, _)| *t).collect::<Vec<_>>(),
+            [1020]
+        );
+
+        // Played on past the feed's reach, the kill has gone.
+        for _ in 0..10 {
+            watch.advance(1.);
+        }
+        assert!(victims(&watch).is_empty(), "the kill aged out");
+
+        // A jump to just after the late kill finds it; one back to the
+        // early one finds that one again, and not the late one.
+        watch.playback.as_mut().unwrap().seek(910. * DT);
+        watch.refresh();
+        assert_eq!(victims(&watch), [7]);
+        watch.playback.as_mut().unwrap().seek(30. * DT);
+        watch.refresh();
+        assert_eq!(victims(&watch), [9]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
