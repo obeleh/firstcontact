@@ -1,6 +1,7 @@
 //! Killcam (#252): after a rifle or grenade kill, the camera replays the
 //! last five seconds from the killer's eyes, with their name, weapon and the
-//! hits that brought you down. A fall, a team switch or your own grenade has
+//! hits that brought you down, and their health and rounds left as the
+//! replay runs (#341). A fall, a team switch or your own grenade has
 //! no killer to watch, so those deaths keep the plain death view.
 use super::{Controls, Sound, hud_style, muzzle_flash, rifle_report, scene};
 use crate::net::{self, Cause, DT, Kill, Pose};
@@ -231,6 +232,14 @@ pub struct Panel;
 pub struct Caption;
 #[derive(Component)]
 pub struct Bar;
+/// The killer's health and rounds left at the replayed moment (#341).
+#[derive(Component)]
+pub struct Status;
+
+/// The killer's health and rounds left as `pose` shows them.
+pub fn status(pose: &Pose) -> String {
+    format!("{} HP   {} AMMO", pose.hp, pose.ammo)
+}
 
 pub fn setup(mut commands: Commands) {
     let color = scene::color;
@@ -275,6 +284,15 @@ pub fn setup(mut commands: Commands) {
                 TextLayout::new_with_justify(Justify::Center),
             ));
             card.spawn((
+                Status,
+                Text::new(""),
+                TextFont {
+                    font_size: 14.,
+                    ..default()
+                },
+                TextColor(color(hud_style::ACCENT_NORMAL)),
+            ));
+            card.spawn((
                 Node {
                     width: percent(100.),
                     height: px(4),
@@ -306,10 +324,13 @@ pub fn setup(mut commands: Commands) {
 #[allow(clippy::type_complexity)]
 pub fn hud(
     keys: Res<ButtonInput<KeyCode>>,
+    link: Option<Res<net::Client>>,
+    fixed: Res<Time<Fixed>>,
     mut killcam: ResMut<Killcam>,
     mut c: ResMut<Controls>,
     mut panel: Single<&mut Node, (With<Panel>, Without<Bar>)>,
-    mut caption: Single<&mut Text, With<Caption>>,
+    mut caption: Single<&mut Text, (With<Caption>, Without<Status>)>,
+    mut status_line: Single<&mut Text, (With<Status>, Without<Caption>)>,
     mut bar: Single<&mut Node, (With<Bar>, Without<Panel>)>,
     mut prompt: Single<&mut Node, (With<super::DownPromptPanel>, Without<Panel>, Without<Bar>)>,
 ) {
@@ -331,6 +352,14 @@ pub fn hud(
         n => format!("   {n} hits - {} damage", replay.damage),
     };
     caption.0 = format!("{}   {}{hits}", replay.name, replay.weapon);
+    let killer = link.as_deref().and_then(|link| {
+        let poses = link.recording.at(replay.tick(fixed.overstep_fraction()));
+        poses.into_iter().find(|pose| pose.id == replay.killer)
+    });
+    let text = killer.as_ref().map(status).unwrap_or_default();
+    if status_line.0 != text {
+        status_line.0 = text;
+    }
     bar.width = percent(100. * replay.progress());
 }
 
@@ -354,6 +383,7 @@ mod tests {
             jumped: false,
             shuffle: false,
             reload: 0.,
+            ammo: 0,
         }
     }
 
@@ -431,6 +461,38 @@ mod tests {
         assert_eq!(Replay::length(), 352);
         let grenade = replay_of(Cause::Grenade).unwrap();
         assert_eq!(grenade.weapon, "Grenade");
+    }
+
+    #[test]
+    fn the_panel_follows_the_killers_health_and_rounds_through_the_replay() {
+        let mut recorded = Recording::default();
+        for tick in 600..1100u64 {
+            let mut killer = pose(2, true, 0.);
+            killer.hp = if tick < 900 { 100 } else { 64 };
+            // Five shots in the last half second before the kill.
+            killer.ammo = 30 - (tick.saturating_sub(950) / 10).min(5) as u8;
+            recorded.push(tick, vec![pose(1, tick < 1000, 5.), killer]);
+        }
+        let rifle = Cause::Rifle {
+            weapon: "M16A4".into(),
+            headshot: false,
+            wallbang: false,
+        };
+        let replay = replay(&kill(2, rifle), 1, &recorded).unwrap();
+        let shown = |tick: f64| {
+            let poses = recorded.at(tick);
+            poses.iter().find(|p| p.id == 2).map(status)
+        };
+        assert_eq!(
+            shown(replay.tick(0.)).as_deref(),
+            Some("100 HP   30 AMMO"),
+            "as the replay starts"
+        );
+        assert_eq!(
+            shown(1000.).as_deref(),
+            Some("64 HP   25 AMMO"),
+            "at the kill"
+        );
     }
 
     fn replay_of(cause: Cause) -> Option<Replay> {

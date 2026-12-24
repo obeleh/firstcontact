@@ -216,6 +216,7 @@ mod tests {
             jumped: false,
             shuffle: false,
             reload: 0.,
+            ammo: 0,
         }
     }
 
