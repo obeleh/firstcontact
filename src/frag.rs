@@ -241,7 +241,7 @@ pub fn smoke(
     }
 }
 
-/// One billow of the faint haze over the capture zone (#329). Unlike a
+/// One billow of the low haze over the capture zone (#329). Unlike a
 /// smoke grenade's cloud it never hides anyone: the simulation does not
 /// know it is there.
 #[derive(Component)]
@@ -255,7 +255,9 @@ pub struct Haze {
 const HAZE_PUFFS: usize = 16;
 /// Each billow's opacity at full strength. The billows lie low, so chest
 /// and head height stay in plain view through every billow on the way.
-const HAZE_ALPHA: f32 = 0.075;
+const HAZE_ALPHA: f32 = 0.18;
+/// Flatten the stronger haze so its densest part stays below the waist.
+const HAZE_HEIGHT: f32 = 0.64;
 /// Seconds the haze takes to rise or clear.
 const HAZE_FADE: f32 = 0.6;
 
@@ -302,14 +304,14 @@ pub fn haze_shade(game: Option<crate::net::Match>) -> Option<HazeShade> {
 /// The haze's colour: grey, or the team's with a little of the smoke's grey.
 fn haze_tint(shade: HazeShade) -> Srgba {
     match shade {
-        HazeShade::Neutral => SMOKE_GREY,
+        HazeShade::Neutral => Srgba::rgb(0.86, 0.86, 0.84),
         HazeShade::Team(team) => {
             SMOKE_GREY.mix(&super::match_hud::team_color(team).to_srgba(), 0.9)
         }
     }
 }
 
-/// Keeps faint smoke over the capture zone in Capture matches: grey while
+/// Keeps visible smoke over the capture zone in Capture matches: grey while
 /// nobody gains on it (#424), in the capturing team's colour while one does
 /// (#329). The colour eases between the two; the haze clears in other modes.
 #[allow(clippy::too_many_arguments)]
@@ -395,8 +397,8 @@ pub fn zone_haze(
         let drift = Quat::from_rotation_y(age * 0.04);
         let swell = 1. + 0.08 * (age * 0.7 + haze.phase).sin();
         pose.translation = centre + drift * haze.offset;
-        pose.rotation = camera.rotation * Quat::from_rotation_z(haze.phase + age * 0.05);
-        pose.scale = Vec3::splat(haze.size * swell);
+        pose.rotation = camera.rotation;
+        pose.scale = vec3(1., HAZE_HEIGHT, 1.) * (haze.size * swell);
     }
 }
 
@@ -626,7 +628,7 @@ mod haze_tests {
     }
 
     /// #329: however you look through the zone, the billows in the way add
-    /// up to a faint veil, never cover. A grenade's single puff is 0.69.
+    /// up to a distinct ground marker while keeping upper bodies clear. A grenade's single puff is 0.69.
     #[test]
     fn players_stay_in_view_through_the_haze() {
         let radius = GameMode::Capture.objective().unwrap().radius;
@@ -654,7 +656,7 @@ mod haze_tests {
                         .iter()
                         .filter(|(offset, size, _)| {
                             let to = *offset - point;
-                            (to - along * to.dot(along)).length() < reach(*size)
+                            vec2(to.dot(across), to.y / HAZE_HEIGHT).length() < reach(*size)
                         })
                         .count();
                     let opacity = 1. - (1. - HAZE_ALPHA).powi(layers as i32);
@@ -664,8 +666,8 @@ mod haze_tests {
             }
         }
         let [low, high] = worst;
-        assert!(low > 0.2, "visible at all: {low}");
-        assert!(low < 0.5, "players' feet vanish: {low}");
+        assert!(low > 0.65, "visible at all: {low}");
+        assert!(low < 0.85, "players' feet vanish: {low}");
         assert!(high < 0.3, "players hide in it: {high}");
     }
 }
