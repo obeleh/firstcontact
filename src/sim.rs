@@ -6,10 +6,10 @@ use bevy::prelude::*;
 pub mod chart;
 #[path = "doors.rs"]
 pub mod doors;
-#[path = "maps.rs"]
-pub mod maps;
 #[path = "map_repair.rs"]
 pub mod map_repair;
+#[path = "maps.rs"]
+pub mod maps;
 #[path = "solid_index.rs"]
 pub mod solid_index;
 #[path = "surface_class.rs"]
