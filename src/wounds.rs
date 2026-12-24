@@ -151,12 +151,14 @@ impl WoundQueue {
         match (f.region, joint) {
             (
                 Region::Head | Region::Chest | Region::Abdomen | Region::Pelvis,
-                kit::Joint::Chest,
+                kit::Joint::Chest | kit::Joint::Head,
             ) => Quat::from_rotation_x(a),
             (Region::UpperArm | Region::Forearm, kit::Joint::Arms) => {
                 Quat::from_rotation_z(a * 0.9)
             }
-            (Region::Thigh | Region::Shin, kit::Joint::Chest) => Quat::from_rotation_x(a * 0.6),
+            (Region::Thigh | Region::Shin, kit::Joint::Chest | kit::Joint::Head) => {
+                Quat::from_rotation_x(a * 0.6)
+            }
             _ => Quat::IDENTITY,
         }
     }
@@ -396,7 +398,8 @@ pub fn wound_surface_transform(
 
 pub fn joint_matches_region(joint: &kit::Joint, region: Region) -> bool {
     match region {
-        Region::Head | Region::Chest | Region::Abdomen | Region::Pelvis => {
+        Region::Head => matches!(joint, kit::Joint::Head),
+        Region::Chest | Region::Abdomen | Region::Pelvis => {
             matches!(joint, kit::Joint::Chest)
         }
         Region::UpperArm | Region::Forearm => matches!(joint, kit::Joint::Arms),
@@ -599,7 +602,8 @@ mod tests {
 
     #[test]
     fn joint_region_mapping_covers_every_body_region() {
-        assert!(joint_matches_region(&kit::Joint::Chest, Region::Head));
+        assert!(joint_matches_region(&kit::Joint::Head, Region::Head));
+        assert!(!joint_matches_region(&kit::Joint::Chest, Region::Head));
         assert!(joint_matches_region(&kit::Joint::Chest, Region::Chest));
         assert!(joint_matches_region(&kit::Joint::Chest, Region::Abdomen));
         assert!(joint_matches_region(&kit::Joint::Chest, Region::Pelvis));
