@@ -324,13 +324,10 @@ pub fn setup(mut commands: Commands) {
 #[allow(clippy::type_complexity)]
 pub fn hud(
     keys: Res<ButtonInput<KeyCode>>,
-    link: Option<Res<net::Client>>,
-    fixed: Res<Time<Fixed>>,
     mut killcam: ResMut<Killcam>,
     mut c: ResMut<Controls>,
     mut panel: Single<&mut Node, (With<Panel>, Without<Bar>)>,
     mut caption: Single<&mut Text, (With<Caption>, Without<Status>)>,
-    mut status_line: Single<&mut Text, (With<Status>, Without<Caption>)>,
     mut bar: Single<&mut Node, (With<Bar>, Without<Panel>)>,
     mut prompt: Single<&mut Node, (With<super::DownPromptPanel>, Without<Panel>, Without<Bar>)>,
 ) {
@@ -352,15 +349,28 @@ pub fn hud(
         n => format!("   {n} hits - {} damage", replay.damage),
     };
     caption.0 = format!("{}   {}{hits}", replay.name, replay.weapon);
-    let killer = link.as_deref().and_then(|link| {
-        let poses = link.recording.at(replay.tick(fixed.overstep_fraction()));
-        poses.into_iter().find(|pose| pose.id == replay.killer)
-    });
-    let text = killer.as_ref().map(status).unwrap_or_default();
-    if status_line.0 != text {
-        status_line.0 = text;
-    }
     bar.width = percent(100. * replay.progress());
+}
+
+/// Follows the killer's recorded health and rounds through the replay.
+pub fn status_line(
+    killcam: Res<Killcam>,
+    link: Option<Res<net::Client>>,
+    fixed: Res<Time<Fixed>>,
+    mut line: Single<&mut Text, (With<Status>, Without<Caption>)>,
+) {
+    let killer = killcam
+        .replay
+        .as_ref()
+        .zip(link.as_deref())
+        .and_then(|(replay, link)| {
+            let poses = link.recording.at(replay.tick(fixed.overstep_fraction()));
+            poses.into_iter().find(|pose| pose.id == replay.killer)
+        });
+    let text = killer.as_ref().map(status).unwrap_or_default();
+    if line.0 != text {
+        line.0 = text;
+    }
 }
 
 #[cfg(test)]
