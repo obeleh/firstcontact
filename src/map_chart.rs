@@ -411,8 +411,11 @@ impl Grid {
 }
 
 /// Pad an extent by 2 % so outlines stay inside the chart.
+/// Margin a chart adds on each side, as a share of the map's longer side.
+pub const PAD: f32 = 0.02;
+
 pub fn padded(min: Vec2, max: Vec2) -> (Vec2, Vec2) {
-    let pad = (max - min).max_element() * 0.02;
+    let pad = (max - min).max_element() * PAD;
     (min - pad, max - min + 2. * pad)
 }
 

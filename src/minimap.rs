@@ -1,8 +1,9 @@
 //! Bottom-left minimap (#104): the loaded map's ground outline, its
 //! structures and trees, with the local player's position and heading.
 //! North-up: world -Z points up the panel and +X to the right. The panel
-//! is a window [`RADIUS`] metres from its centre to each edge, centred on
-//! the player until the chart edge, at the same scale on every map (#225).
+//! is a window [`radius`] metres from its centre to each edge, centred on
+//! the player until the chart edge (#225). It spans [`VIEW`] metres, or
+//! [`VIEW_SHARE`] of a larger map's longer side (#309).
 //!
 //! Living teammates show in their team color at their current position.
 //! Enemies show as red blips (#105-#108): an exact dot where you or a
@@ -22,8 +23,17 @@ use std::collections::HashMap;
 const BASE: f32 = 264.;
 const SHARE: f32 = BASE / 1080.;
 const SIDE: (f32, f32) = (180., 540.);
-/// World metres from the panel's centre to its edges.
-pub const RADIUS: f32 = 35.;
+/// World metres the panel spans on maps up to 375 m across (#309).
+const VIEW: f32 = 150.;
+/// Share of a larger map's longer side the panel spans instead (#309).
+const VIEW_SHARE: f32 = 0.4;
+
+/// World metres from the panel's centre to its edges, for a chart `span`
+/// metres along its longer side. The chart's margin is not map.
+fn radius(span: f32) -> f32 {
+    let width = span / (1. + 2. * chart::PAD);
+    (VIEW_SHARE * width).max(VIEW) / 2.
+}
 /// Longest texture side in texels, matched to the chart's physical pixels.
 const RES: (u32, u32) = (128, 2048);
 
@@ -89,29 +99,31 @@ fn side(size: Vec2) -> f32 {
     (size.min_element() * SHARE).clamp(SIDE.0, SIDE.1)
 }
 
-/// Logical pixels per world metre on a panel `side` pixels across.
-fn scale(side: f32) -> f32 {
-    side / (2. * RADIUS)
+/// Logical pixels per world metre on a panel `side` pixels across, for a
+/// chart `span` metres along its longer side.
+fn scale(side: f32, span: f32) -> f32 {
+    side / (2. * radius(span))
 }
 
 /// Texture resolution that gives each physical pixel of a chart spanning
 /// `span` metres a texel, on a panel `side` logical pixels across.
 fn resolution(side: f32, scale_factor: f32, span: f32) -> u32 {
-    ((scale(side) * scale_factor * span).round() as u32).clamp(RES.0, RES.1)
+    ((scale(side, span) * scale_factor * span).round() as u32).clamp(RES.0, RES.1)
 }
 
 /// Where a world point sits on the chart of a panel `side` pixels across,
 /// in logical pixels from the chart's top-left corner.
 fn chart_point(drawn: &Drawn, world: Vec2, side: f32) -> Vec2 {
-    (world - drawn.min).clamp(Vec2::ZERO, drawn.span) * scale(side)
+    (world - drawn.min).clamp(Vec2::ZERO, drawn.span) * scale(side, drawn.span.max_element())
 }
 
 /// Follow the player until the chart edge. Centre axes shorter than the view.
 fn offset(drawn: &Drawn, feet: Vec2, side: f32) -> Vec2 {
+    let span = drawn.span.max_element();
     let half = drawn.span * 0.5;
-    let travel = (half - RADIUS).max(Vec2::ZERO);
+    let travel = (half - radius(span)).max(Vec2::ZERO);
     let centre = (feet - drawn.min).clamp(half - travel, half + travel);
-    Vec2::splat(side / 2.) - centre * scale(side)
+    Vec2::splat(side / 2.) - centre * scale(side, span)
 }
 
 /// The chart for `map`: its baked minimap when it has one (#137), else
@@ -902,7 +914,8 @@ mod tests {
         assert!(zone.contains(vec3(edge.x, 0., edge.y)));
         assert!(!zone.contains(vec3(edge.x + 0.1, 0., edge.y)));
         // That edge lands on the ring's right side on the chart.
-        let fraction = chart_point(&drawn, edge, BASE) / (drawn.span * scale(BASE));
+        let fraction =
+            chart_point(&drawn, edge, BASE) / (drawn.span * scale(BASE, drawn.span.max_element()));
         assert!((fraction.x - (at.x + size.x)).abs() < 1e-5, "{fraction}");
     }
 
@@ -969,20 +982,20 @@ mod tests {
         assert_eq!(side(vec2(3840., 2160.)), 2. * BASE);
         assert_eq!(side(vec2(800., 600.)), SIDE.0, "never too small to read");
         assert_eq!(side(vec2(7680., 4320.)), SIDE.1, "never swallows the view");
-        // A 70 m chart fills the panel: one texel per pixel.
-        assert_eq!(resolution(BASE, 1., 2. * RADIUS), 264);
+        // A 150 m chart fills the panel: one texel per pixel.
+        assert_eq!(resolution(BASE, 1., VIEW), 264);
         assert_eq!(
-            resolution(BASE, 2., 2. * RADIUS),
+            resolution(BASE, 2., VIEW),
             528,
             "one texel per Retina pixel"
         );
-        assert_eq!(resolution(BASE, 1., 140.), 528, "a larger map, more texels");
+        assert_eq!(resolution(BASE, 1., 300.), 528, "a larger map, more texels");
         assert_eq!(resolution(SIDE.1, 4., 2000.), RES.1);
         assert_eq!(resolution(BASE, 1., 10.), RES.0);
     }
 
     #[test]
-    fn the_view_is_centred_on_the_player_and_spans_70_m_on_any_map() {
+    fn the_view_is_centred_on_the_player_and_spans_its_radius_each_way() {
         for (level, side) in [
             (Level::Range, BASE),
             (Level::Embassy, 2. * BASE),
@@ -1000,12 +1013,13 @@ mod tests {
                 |world: Vec2| chart_point(&drawn, world, side) + offset(&drawn, feet, side);
             let centre = Vec2::splat(side / 2.);
             assert!(on_view(feet).distance(centre) < 1e-3, "{level:?}");
-            // A landmark `d` metres away sits `d / 35` of the way to the edge,
-            // whatever the map's size.
-            let d = (0.45 * span.min_element()).min(RADIUS);
+            // A landmark `d` metres away sits `d / radius` of the way to the
+            // edge.
+            let r = radius(span.max_element());
+            let d = (0.45 * span.min_element()).min(r);
             let east = on_view(feet + vec2(d, 0.)) - centre;
             let north = on_view(feet - vec2(0., d)) - centre;
-            let reach = d / RADIUS * side / 2.;
+            let reach = d / r * side / 2.;
             assert!((east - vec2(reach, 0.)).length() < 1e-2, "{level:?} {east}");
             assert!(
                 (north - vec2(0., -reach)).length() < 1e-2,
@@ -1013,16 +1027,33 @@ mod tests {
             );
         }
         // A short axis stays centred while the longer one scrolls to either edge.
+        let span = vec2(520., 35.);
         let drawn = Drawn {
             key: None,
             min: Vec2::ZERO,
-            span: vec2(140., 35.),
+            span,
             side: BASE,
         };
+        let px = scale(BASE, span.x);
+        let middle = BASE / 2. - span.y / 2. * px;
         let left = offset(&drawn, vec2(10., 5.), BASE);
-        let right = offset(&drawn, vec2(130., 30.), BASE);
-        assert!(left.distance(vec2(0., BASE / 4.)) < 1e-3);
-        assert!(right.distance(vec2(-BASE, BASE / 4.)) < 1e-3);
+        let right = offset(&drawn, vec2(510., 30.), BASE);
+        assert!(left.distance(vec2(0., middle)) < 1e-3, "{left}");
+        assert!(
+            right.distance(vec2(BASE - span.x * px, middle)) < 1e-3,
+            "{right}"
+        );
+    }
+
+    #[test]
+    fn larger_maps_zoom_out_to_forty_percent_of_their_longer_side() {
+        // Chart spans carry a 2% margin on each side of the map.
+        let view = |width: f32| 2. * radius(width * (1. + 2. * chart::PAD));
+        assert!((view(300.) - 150.).abs() < 1e-3, "{}", view(300.));
+        assert!((view(375.) - 150.).abs() < 1e-3, "the threshold");
+        assert!((view(500.) - 200.).abs() < 1e-3, "{}", view(500.));
+        assert!((view(1000.) - 400.).abs() < 1e-3);
+        assert!((view(60.) - 150.).abs() < 1e-3, "small maps keep 150 m");
     }
 
     #[test]
@@ -1042,13 +1073,13 @@ mod tests {
         let (_, _, _, ref first) = charts[0];
         let corner = first.min + first.span;
         for (side, _, _, drawn) in &charts {
-            let extent = drawn.span.max_element() * scale(*side);
+            let extent = drawn.span.max_element() * scale(*side, drawn.span.max_element());
             assert_eq!(chart_point(drawn, drawn.min, *side), Vec2::ZERO);
             assert!((chart_point(drawn, corner, *side).max_element() - extent).abs() < 1e-3);
             assert!((chart_point(drawn, corner + 99., *side).max_element() - extent).abs() < 1e-3);
         }
         let colour = |(side, size, pixels, drawn): &(f32, UVec2, Vec<u8>, Drawn), world: Vec2| {
-            let extent = drawn.span.max_element() * scale(*side);
+            let extent = drawn.span.max_element() * scale(*side, drawn.span.max_element());
             let at = chart_point(drawn, world, *side) / extent * size.max_element() as f32;
             let texel = at.as_uvec2().min(*size - 1);
             let i = ((texel.y * size.x + texel.x) * 4) as usize;
