@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const VERSION: &[u8] = b"FC41";
+const VERSION: &[u8] = b"FC42";
 /// Most map slugs a client keeps from one map list.
 pub(super) const MAX_MAPS: usize = 256;
 /// Largest snapshot sent as one datagram; bigger ones go over TCP.
@@ -101,6 +101,7 @@ pub(super) enum Reply {
     /// Why one of this admin's shots hit or missed (#163).
     Trace(Box<super::shot_trace::ShotTrace>),
     Iff(super::Iff),
+    Grenade(super::GrenadeCue),
 }
 
 pub(super) struct Route {
@@ -260,6 +261,8 @@ pub(super) struct Channel {
     pub deathmatch_clock: Option<u32>,
     /// Recent kills for the feed, oldest first, with when each arrived.
     pub kills: Vec<(Instant, super::Kill)>,
+    /// One-shot sounds received since the last client step.
+    pub cues: Vec<super::GrenadeCue>,
     /// Traces of this admin's latest shots, oldest first (#163).
     pub traces: VecDeque<super::shot_trace::ShotTrace>,
     /// Players who are down and when the client learned of it.
@@ -359,6 +362,7 @@ impl Channel {
             .is_some_and(|t| t.elapsed() < Duration::from_millis(250))
     }
     pub fn frames(&mut self, wire: &mut Wire) -> io::Result<Vec<Snapshot>> {
+        self.cues.clear();
         self.tick += 1;
         let mut frames = vec![];
         let mut tcp_err = None;
@@ -424,6 +428,7 @@ impl Channel {
                     slugs.truncate(MAX_MAPS);
                     self.maps = Some((slugs, current));
                 }
+                (_, false, Reply::Grenade(event)) => self.cues.push(event),
                 (_, false, Reply::Trace(trace)) => {
                     if self.traces.len() == TRACES {
                         self.traces.pop_front();
