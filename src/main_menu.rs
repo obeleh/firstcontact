@@ -1,7 +1,8 @@
 //! Main menu shown when the client starts without a server (#339): Join Game
 //! opens the server browser, Shooting Range drops into the offline range,
-//! Settings opens the F1 panel and Quit closes the game. Leaving the browser
-//! or the settings returns here until a match or the range starts.
+//! Replays opens the recordings list (F10), Settings opens the F1 panel and
+//! Quit closes the game. Leaving the browser, the recordings or the settings
+//! returns here until a match, the range or a recording starts.
 
 use super::*;
 use bevy::app::AppExit;
@@ -19,17 +20,25 @@ pub(super) struct MenuPanel;
 pub(super) enum Choice {
     Join,
     Range,
+    Replays,
     Settings,
     Quit,
 }
 
 impl Choice {
-    const ALL: [Self; 4] = [Self::Join, Self::Range, Self::Settings, Self::Quit];
+    const ALL: [Self; 5] = [
+        Self::Join,
+        Self::Range,
+        Self::Replays,
+        Self::Settings,
+        Self::Quit,
+    ];
 
     fn label(self) -> &'static str {
         match self {
             Self::Join => "JOIN GAME",
             Self::Range => "SHOOTING RANGE",
+            Self::Replays => "REPLAYS",
             Self::Settings => "SETTINGS",
             Self::Quit => "QUIT",
         }
@@ -131,6 +140,7 @@ pub(super) fn update(
     mut menu: ResMut<MainMenu>,
     mut browser: ResMut<browser::Browser>,
     mut prefs: ResMut<settings::Settings>,
+    (mut theater, watch): (ResMut<theater::Theater>, Res<watch::Watch>),
     link: Option<Res<net::Client>>,
     mut panel: Single<&mut Node, With<MenuPanel>>,
     mut buttons: Query<(&Choice, &Interaction, &mut BackgroundColor), Changed<Interaction>>,
@@ -138,11 +148,11 @@ pub(super) fn update(
     mut cursor: Single<&mut CursorOptions>,
     mut exit: MessageWriter<AppExit>,
 ) {
-    // A joined match replaces the menu.
-    if link.is_some() {
+    // A joined match or a recording being watched replaces the menu.
+    if link.is_some() || watch.open {
         menu.open = false;
     }
-    let root = menu.open && !browser.open && !prefs.open;
+    let root = menu.open && !browser.open && !prefs.open && !theater.open;
     let display = if root { Display::Flex } else { Display::None };
     if panel.display != display {
         panel.display = display;
@@ -164,6 +174,7 @@ pub(super) fn update(
         match choice {
             Choice::Join => browser.refresh(),
             Choice::Range => menu.open = false,
+            Choice::Replays => theater.show(settings::replays_dir()),
             Choice::Settings => prefs.open = true,
             Choice::Quit => {
                 exit.write(AppExit::Success);
@@ -182,6 +193,8 @@ mod tests {
             .insert_resource(MainMenu { open: true })
             .insert_resource(browser::Browser::new(false, 0))
             .insert_resource(settings::Settings::default())
+            .init_resource::<theater::Theater>()
+            .init_resource::<watch::Watch>()
             .init_resource::<Controls>()
             .add_systems(
                 Startup,
@@ -249,6 +262,27 @@ mod tests {
         app.world_mut().resource_mut::<settings::Settings>().open = false;
         app.update();
         assert!(shown(&mut app), "closing the settings returns to the menu");
+
+        press(&mut app, Choice::Replays);
+        app.update();
+        assert!(app.world().resource::<theater::Theater>().open);
+        assert!(!shown(&mut app), "the recordings cover the menu");
+        app.world_mut().resource_mut::<theater::Theater>().open = false;
+        app.update();
+        assert!(
+            shown(&mut app),
+            "closing the recordings returns to the menu"
+        );
+
+        app.world_mut().resource_mut::<watch::Watch>().open = true;
+        app.update();
+        assert!(
+            !app.world().resource::<MainMenu>().open,
+            "watching closes it"
+        );
+        app.world_mut().resource_mut::<watch::Watch>().open = false;
+        app.world_mut().resource_mut::<MainMenu>().open = true;
+        app.update();
 
         press(&mut app, Choice::Range);
         app.update();
