@@ -924,11 +924,26 @@ fn in_capture_zone(feet: Vec3, alive: bool) -> bool {
             .is_some_and(|zone| zone.contains(feet))
 }
 
+#[derive(Clone, Copy)]
+struct TeamLimits {
+    minutes: u32,
+    kills: i32,
+}
+impl Default for TeamLimits {
+    fn default() -> Self {
+        Self {
+            minutes: (MATCH_TICKS / 64 / 60) as u32,
+            kills: SCORE_LIMIT,
+        }
+    }
+}
+
 #[derive(Default)]
 struct Game {
     phase: Phase,
     until: u64,
     score: [i32; 2],
+    team_limits: TeamLimits,
     elimination: bool,
     capture: bool,
     snd: bool,
@@ -1039,14 +1054,14 @@ impl Game {
         if self.round_based() {
             ELIMINATION_ROUND_TICKS
         } else {
-            MATCH_TICKS
+            u64::from(self.team_limits.minutes) * 64 * 60
         }
     }
     fn score_limit(&self) -> i32 {
         if self.round_based() {
             ELIMINATION_WIN_ROUNDS
         } else {
-            SCORE_LIMIT
+            self.team_limits.kills
         }
     }
     #[cfg_attr(not(test), allow(dead_code))]
@@ -1252,7 +1267,9 @@ impl Game {
                     Phase::Countdown
                 }
             }
-            Phase::Live if tick >= self.until || self.score.iter().any(|&s| s >= SCORE_LIMIT) => {
+            Phase::Live
+                if tick >= self.until || self.score.iter().any(|&s| s >= self.score_limit()) =>
+            {
                 self.until = tick + RESULT_TICKS;
                 let [red, blue] = self.score;
                 Phase::Over(match red.cmp(&blue) {
@@ -1347,8 +1364,8 @@ impl Game {
                 "Elimination round live. Last team standing wins the round; first to {ELIMINATION_WIN_ROUNDS} rounds wins."
             ),
             Phase::Live => format!(
-                "Match started. First team to {SCORE_LIMIT} kills or the most after {} minutes wins.",
-                MATCH_TICKS / 64 / 60
+                "Match started. First team to {} kills or the most after {} minutes wins.",
+                self.team_limits.kills, self.team_limits.minutes
             ),
             Phase::Over(winner) => {
                 let [red, blue] = self.score;
@@ -1695,6 +1712,8 @@ Admins only:
   /iff names|friendly|off   set teammate name visibility
   /mode <mode>        switch mode (deathmatch|team|elimination|capture|snd)
   /match start|restart|end
+  /teamtime 5|10|15   set the team-deathmatch clock
+  /teamkills 15|30|50 set the team-deathmatch winning score
   /kick <id or name>  disconnect a player
   /password <new>     change the admin password
   /bot add [skill] | /bot remove [number or name]";
@@ -2994,6 +3013,7 @@ pub fn serve_with_art(
     }
     let mut peers = Vec::<Peer>::new();
     let mut scores = Vec::new();
+    let mut team_limits = TeamLimits::default();
     let mut game = match mode {
         GameMode::Deathmatch => None,
         GameMode::Team => Some(Game::new(false)),
@@ -3338,6 +3358,35 @@ pub fn serve_with_art(
                         })
                     }
                     _ => Err("Usage: /timelimit 5 | 10 | 15 | off".into()),
+                }
+            } else if let Some(command @ ("/teamtime" | "/teamkills")) = first {
+                let mut args = text.split_whitespace().skip(1);
+                let value = args.next().and_then(|word| word.parse::<u32>().ok());
+                match (game.as_mut(), admin, command, value, args.next()) {
+                    (_, false, _, _, _) => Err("Only server admins can change team limits.".into()),
+                    (None, _, _, _, _) => Err("Team limits require team deathmatch.".into()),
+                    (Some(g), _, _, _, _) if g.round_based() => {
+                        Err("Team limits require team deathmatch.".into())
+                    }
+                    (Some(g), _, "/teamtime", Some(minutes @ (5 | 10 | 15)), None) => {
+                        team_limits.minutes = minutes;
+                        g.team_limits = team_limits;
+                        if g.phase == Phase::Live {
+                            g.until = g.freeze_until + g.round_ticks();
+                        }
+                        Ok(format!(
+                            "set the team deathmatch clock to {minutes} minutes"
+                        ))
+                    }
+                    (Some(g), _, "/teamkills", Some(kills @ (15 | 30 | 50)), None) => {
+                        team_limits.kills = kills as i32;
+                        g.team_limits = team_limits;
+                        Ok(format!(
+                            "set the team deathmatch winning score to {kills} kills"
+                        ))
+                    }
+                    _ if command == "/teamtime" => Err("Usage: /teamtime 5 | 10 | 15".into()),
+                    _ => Err("Usage: /teamkills 15 | 30 | 50".into()),
                 }
             } else if first == Some("/iff") {
                 let mut args = text.split_whitespace().skip(1);
@@ -3693,7 +3742,10 @@ pub fn serve_with_art(
                             Some(target) => {
                                 game = match target {
                                     GameMode::Deathmatch => None,
-                                    GameMode::Team => Some(Game::new(false)),
+                                    GameMode::Team => Some(Game {
+                                        team_limits,
+                                        ..Game::new(false)
+                                    }),
                                     GameMode::Elimination => Some(Game::new(true)),
                                     GameMode::Capture => Some(Game::new_capture()),
                                     GameMode::SearchAndDestroy => Some(Game::new_snd()),
@@ -5749,6 +5801,35 @@ mod tests {
         assert_eq!((s.frags, s.headshots, s.streak), (3, 1, 0));
         assert_eq!(board.iter().find(|r| r.id == 1).unwrap().kills, 2);
     }
+    #[test]
+    fn team_deathmatch_uses_its_configured_clock_and_winning_score() {
+        let limits = TeamLimits {
+            minutes: 5,
+            kills: 15,
+        };
+        let mut game = Game {
+            team_limits: limits,
+            ..Game::new(false)
+        };
+        game.force("/match start", 64).unwrap();
+        assert_eq!(game.until, 64 + 5 * 60 * 64);
+        assert_eq!(game.state(64).limit, 15);
+        assert!(game.announcement().contains("15 kills"));
+        game.score = [14, 8];
+        assert_eq!(game.advance(65, [1, 1]), None);
+        game.score[0] = 15;
+        assert_eq!(
+            game.advance(66, [1, 1]),
+            Some(Phase::Over(Some(Team::Gold)))
+        );
+        game.force("/match start", 100).unwrap();
+        game.score = [5, 6];
+        assert_eq!(
+            game.advance(game.until, [1, 1]),
+            Some(Phase::Over(Some(Team::Blue)))
+        );
+    }
+
     #[test]
     fn a_deathmatch_time_limit_runs_its_clock_and_names_the_top_fragger() {
         assert_eq!(parse_time_limit("10"), Some(Some(10)));
@@ -9427,6 +9508,41 @@ mod tests {
         run(64, &mut host, &mut guest);
         assert_eq!(host.deathmatch_clock(), None);
         assert_eq!(guest.deathmatch_clock(), None);
+    }
+
+    #[cfg(feature = "client")]
+    #[test]
+    fn team_deathmatch_limits_reach_every_client() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            let _ = serve(listener, Level::Range, &[], GameMode::Team);
+        });
+        let mut host = Client::with_latency(&addr, 0).unwrap();
+        let mut guest = Client::with_latency(&addr, 0).unwrap();
+        let (mut map, mut player) = host.world();
+        let (mut guest_map, mut other) = guest.world();
+        for tick in 0..300 {
+            match tick {
+                16 => host.say("/teamtime 5".into()),
+                96 => host.say("/teamkills 15".into()),
+                176 => host.say("/match start".into()),
+                _ => {}
+            }
+            host.update(default(), &mut player, &mut map).unwrap();
+            guest.update(default(), &mut other, &mut guest_map).unwrap();
+            std::thread::sleep(Duration::from_secs_f32(DT));
+        }
+        for client in [&host, &guest] {
+            let game = client.game().expect("team match state");
+            assert_eq!(game.mode, GameMode::Team);
+            assert_eq!(game.phase, Phase::Live);
+            assert_eq!(game.limit, 15);
+            assert!(
+                (295..=300).contains(&game.seconds.saturating_sub(u32::from(game.freeze))),
+                "{game:?}"
+            );
+        }
     }
 
     #[cfg(feature = "client")]

@@ -43,6 +43,8 @@ const DEFAULT_BOT_SKILL: u8 = 3;
 const FREEZE_CHOICES: [u8; 5] = [0, 5, 10, 15, 20];
 /// The deathmatch time limits F5 offers, in minutes; 0 for none (#360).
 const TIME_LIMIT_CHOICES: [u8; 4] = [5, 10, 15, 0];
+const TEAM_TIME_CHOICES: [u8; 3] = [5, 10, 15];
+const TEAM_KILL_CHOICES: [u8; 3] = [15, 30, 50];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AdminAction {
@@ -52,6 +54,8 @@ pub enum AdminAction {
     Freeze(u8),
     /// Minutes a deathmatch lasts, 0 for no limit (#360).
     TimeLimit(u8),
+    TeamTime(u8),
+    TeamKills(u8),
     MatchRestart,
     MatchEnd,
     AddBot,
@@ -173,10 +177,15 @@ impl AdminAction {
             Self::Freeze(10) => "10s",
             Self::Freeze(15) => "15s",
             Self::Freeze(_) => "20s",
-            Self::TimeLimit(5) => "5 min",
-            Self::TimeLimit(10) => "10 min",
-            Self::TimeLimit(15) => "15 min",
+            Self::TimeLimit(5) | Self::TeamTime(5) => "5 min",
+            Self::TimeLimit(10) | Self::TeamTime(10) => "10 min",
+            Self::TimeLimit(15) | Self::TeamTime(15) => "15 min",
             Self::TimeLimit(_) => "No limit",
+            Self::TeamTime(_) => "Time limit",
+            Self::TeamKills(15) => "15 kills",
+            Self::TeamKills(30) => "30 kills",
+            Self::TeamKills(50) => "50 kills",
+            Self::TeamKills(_) => "Kill limit",
             Self::MatchStart => "Force Start",
             Self::MatchRestart => "Restart Round",
             Self::MatchEnd => "End Match",
@@ -313,6 +322,8 @@ impl ServerControls {
             AdminAction::Freeze(seconds) => format!("/freeze {seconds}"),
             AdminAction::TimeLimit(0) => "/timelimit off".into(),
             AdminAction::TimeLimit(minutes) => format!("/timelimit {minutes}"),
+            AdminAction::TeamTime(minutes) => format!("/teamtime {minutes}"),
+            AdminAction::TeamKills(kills) => format!("/teamkills {kills}"),
             AdminAction::MatchStart => "/match start".into(),
             AdminAction::MatchRestart => "/match restart".into(),
             AdminAction::MatchEnd => "/match end".into(),
@@ -399,6 +410,23 @@ pub(super) struct Root;
 pub(super) struct LoginView;
 #[derive(Component)]
 pub(super) struct AdminView;
+#[derive(Component)]
+pub(super) struct TeamLimitsView;
+
+pub(super) fn team_limits_view(
+    link: Option<Res<net::Client>>,
+    mut panel: Single<&mut Node, With<TeamLimitsView>>,
+) {
+    panel.display = if link
+        .and_then(|link| link.game())
+        .is_some_and(|game| game.mode == net::GameMode::Team)
+    {
+        Display::Flex
+    } else {
+        Display::None
+    };
+}
+
 #[derive(Component)]
 pub(super) struct ToolsView;
 #[derive(Component)]
@@ -617,6 +645,30 @@ pub(super) fn setup(mut commands: Commands) {
                         row.spawn(btn(AdminAction::TimeLimit(minutes), calm));
                     }
                 });
+                admin
+                    .spawn((
+                        TeamLimitsView,
+                        Node {
+                            display: Display::None,
+                            flex_direction: FlexDirection::Column,
+                            row_gap: px(10),
+                            ..default()
+                        },
+                    ))
+                    .with_children(|panel| {
+                        panel.spawn(row()).with_children(|row| {
+                            row.spawn(label("TEAM DEATHMATCH TIME", 12., muted));
+                            for minutes in TEAM_TIME_CHOICES {
+                                row.spawn(btn(AdminAction::TeamTime(minutes), calm));
+                            }
+                        });
+                        panel.spawn(row()).with_children(|row| {
+                            row.spawn(label("WINNING SCORE", 12., muted));
+                            for kills in TEAM_KILL_CHOICES {
+                                row.spawn(btn(AdminAction::TeamKills(kills), calm));
+                            }
+                        });
+                    });
                 admin.spawn(row()).with_children(|row| {
                     row.spawn(label("BOT SKILL", 12., muted));
                     for skill in 1..=5 {
@@ -1153,6 +1205,17 @@ mod tests {
             ctrl.trigger(AdminAction::Kick(0)).as_deref(),
             Some("/kick 4")
         );
+    }
+
+    #[test]
+    fn team_limit_buttons_send_the_selected_values() {
+        let mut controls = ServerControls::default();
+        for (action, command) in [
+            (AdminAction::TeamTime(5), "/teamtime 5"),
+            (AdminAction::TeamKills(50), "/teamkills 50"),
+        ] {
+            assert_eq!(controls.trigger(action).as_deref(), Some(command));
+        }
     }
 
     #[test]
