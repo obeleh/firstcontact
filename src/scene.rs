@@ -1,5 +1,7 @@
 use super::*;
 use bevy::anti_alias::taa::TemporalAntiAliasing;
+use bevy::core_pipeline::prepass::DepthPrepass;
+use bevy::render::experimental::occlusion_culling::OcclusionCulling;
 pub fn color(rgb: u32) -> Color {
     Color::srgb_u8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
 }
@@ -43,7 +45,7 @@ pub(super) fn apply_anti_aliasing(
     cameras: Query<(Entity, Has<TemporalAntiAliasing>), With<Camera3d>>,
     mut commands: Commands,
 ) {
-    use bevy::core_pipeline::prepass::{DepthPrepass, MotionVectorPrepass};
+    use bevy::core_pipeline::prepass::MotionVectorPrepass;
     use bevy::render::camera::{MipBias, TemporalJitter};
     for (camera, has_taa) in &cameras {
         match *aa {
@@ -65,6 +67,38 @@ pub(super) fn apply_anti_aliasing(
                     .insert(WORLD_MSAA);
             }
             _ => {}
+        }
+    }
+}
+
+/// Whether the world camera skips scenery hidden behind walls and terrain
+/// (#169), from `occlusion_culling = true` in settings.cfg. Off by default
+/// while Bevy marks its occlusion culling experimental.
+#[derive(Resource, Default, Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) struct HiddenScenery {
+    pub cull: bool,
+}
+
+/// Puts Bevy's GPU occlusion culling on the world camera when
+/// [`HiddenScenery`] asks for it. Meshes that last frame's depth proves
+/// hidden are skipped, and any that turn out visible are still drawn in the
+/// same frame, so peeking round a corner does not pop. Culling needs a depth
+/// prepass, which TAA also uses: this runs after [`apply_anti_aliasing`] and
+/// puts the prepass back if switching to MSAA removed it. Shadow views and
+/// collision are unaffected.
+pub(super) fn apply_occlusion_culling(
+    hidden: Res<HiddenScenery>,
+    cameras: Query<(Entity, Has<OcclusionCulling>, Has<DepthPrepass>), With<Camera3d>>,
+    mut commands: Commands,
+) {
+    if !hidden.cull {
+        return;
+    }
+    for (camera, culling, depth) in &cameras {
+        if !(culling && depth) {
+            commands
+                .entity(camera)
+                .insert((DepthPrepass, OcclusionCulling));
         }
     }
 }
@@ -2653,6 +2687,35 @@ mod tests {
         assert!(world.get::<TemporalAntiAliasing>(camera).is_none());
         assert!(world.get::<TemporalJitter>(camera).is_none());
         assert!(world.get::<MotionVectorPrepass>(camera).is_none());
+    }
+
+    #[test]
+    fn occlusion_culling_is_opt_in_and_keeps_its_depth_prepass_when_taa_is_switched_off() {
+        use bevy::ecs::schedule::Schedule;
+        let mut world = World::new();
+        let camera = world.spawn((Camera3d::default(), WORLD_MSAA)).id();
+        let mut frame = Schedule::default();
+        frame.add_systems((apply_anti_aliasing, apply_occlusion_culling).chain());
+        world.insert_resource(AntiAliasing::Msaa);
+        world.insert_resource(HiddenScenery::default());
+        frame.run(&mut world);
+        assert!(world.get::<OcclusionCulling>(camera).is_none());
+        assert!(world.get::<DepthPrepass>(camera).is_none());
+
+        world.insert_resource(HiddenScenery { cull: true });
+        frame.run(&mut world);
+        assert!(world.get::<OcclusionCulling>(camera).is_some());
+        assert!(world.get::<DepthPrepass>(camera).is_some());
+        assert_eq!(world.get::<Msaa>(camera), Some(&WORLD_MSAA));
+
+        // Leaving TAA strips the shared depth prepass; culling restores it.
+        world.insert_resource(AntiAliasing::Taa);
+        frame.run(&mut world);
+        world.insert_resource(AntiAliasing::Msaa);
+        frame.run(&mut world);
+        assert!(world.get::<TemporalAntiAliasing>(camera).is_none());
+        assert!(world.get::<OcclusionCulling>(camera).is_some());
+        assert!(world.get::<DepthPrepass>(camera).is_some());
     }
 
     #[test]
