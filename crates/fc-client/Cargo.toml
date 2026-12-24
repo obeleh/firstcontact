@@ -12,9 +12,10 @@ doctest = false
 [features]
 default = ["client"]
 # The whole client. Headless workspace builds turn it off and get an empty crate.
-client = ["fc-sim/client", "fc-server/client", "dep:arboard", "dep:image", "dep:ab_glyph", "dep:base64", "bevy/default", "bevy/jpeg", "avian3d/default"]
+client = ["fc-sim/client", "fc-server/client", "dep:arboard", "dep:smokescreen", "dep:image", "dep:ab_glyph", "dep:base64", "bevy/default", "bevy/jpeg", "avian3d/default"]
 
 [dependencies]
+smokescreen = { version = "0.2.0", optional = true }
 fc-sim = { path = "../fc-sim" }
 fc-server = { path = "../fc-server" }
 arboard = { version = "3.6", default-features = false, optional = true }
