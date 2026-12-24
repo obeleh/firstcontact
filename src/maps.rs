@@ -1894,6 +1894,33 @@ mod tests {
         assert_eq!(curbed, 4);
     }
 
+    /// The paved forecourt at Embassy's main entrance, from the gate posts
+    /// past the fountain to the colonnade, is kept clear of weeds (#349):
+    /// no grass or shrub grows on the ground there. The shrubs planted in
+    /// the raised planters beside it stand above the paving and stay.
+    #[test]
+    fn embassy_entrance_forecourt_has_no_weeds() {
+        let map = fixture(Level::Embassy);
+        let weeds: Vec<_> = map
+            .scenery
+            .iter()
+            .filter(|s| s.name == "grass" || s.name == "shrub")
+            .filter(|s| s.pos[1] < 0.1 && s.pos[0].abs() < 15. && (-17.0..-3.).contains(&s.pos[2]))
+            .map(|s| (s.name.as_str(), s.pos))
+            .collect();
+        assert!(weeds.is_empty(), "weeds at the entrance: {weeds:?}");
+        let planted = map
+            .scenery
+            .iter()
+            .filter(|s| s.name == "shrub" && s.pos[1] > 0.5 && s.pos[0].abs() < 15.)
+            .filter(|s| (-17.0..-3.).contains(&s.pos[2]))
+            .count();
+        assert_eq!(
+            planted, 6,
+            "the planters beside the forecourt keep their shrubs"
+        );
+    }
+
     // --- Hardened-validator tests ------------------------------------
     //
     // These exercise the bounds added to `validate` so the server cannot
