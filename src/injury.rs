@@ -849,7 +849,8 @@ pub fn fly_moving<'a>(
         .filter(|(_, _, _, h)| h.hp > 0)
         .collect();
     let mut nearest = None;
-    for &segment in &path.stretches {
+    let mut reached = path.stretches.len();
+    for (k, &segment) in path.stretches.iter().enumerate() {
         let mut best = segment.length;
         for (i, (_, body, end, _)) in bodies.iter().enumerate() {
             let contact = match end {
@@ -868,10 +869,11 @@ pub fn fly_moving<'a>(
             }
         }
         if nearest.is_some() {
+            reached = k;
             break;
         }
     }
-    if let Some((i, region, right, point, energy)) = nearest {
+    let victim = nearest.map(|(i, region, right, point, energy)| {
         let (id, _, _, health) = bodies.into_iter().nth(i).unwrap();
         let previous = health.hp;
         health.wound_with(region, right, energy * flight.power);
@@ -883,7 +885,18 @@ pub fn fly_moving<'a>(
             remaining: health.hp,
             count: health.hits,
         });
-        return Some(id);
+        id
+    });
+    // The panes the bullet reached before any body crack or break (#366).
+    // A pane ends the stretch before it, so a body met on that stretch
+    // stood in front of the glass.
+    for &(pane, before, ray) in &path.panes {
+        if before <= reached {
+            map.strike_pane(pane, ray);
+        }
+    }
+    if victim.is_some() {
+        return victim;
     }
     path.finish(flight).then_some(None)
 }
@@ -894,6 +907,9 @@ struct Path {
     stretches: Vec<Stretch>,
     /// The surface that stops the bullet this tick.
     stop: Option<Hit>,
+    /// Glass panes the bullet passes this tick (#366): the pane, the number
+    /// of clear stretches before it, and the bullet's direction.
+    panes: Vec<(usize, usize, Vec3)>,
     end: Vec3,
     travelled: f32,
     velocity: Vec3,
@@ -938,6 +954,7 @@ fn trace(map: &Range, flight: &mut Flight, dt: f32) -> Path {
     // Clear stretches of the path with the energy along each. The first
     // surface the bullet cannot pass through ends it.
     let mut stretches = vec![];
+    let mut panes = vec![];
     let mut stop = None;
     let mut end = next;
     let mut travelled = 0.;
@@ -966,9 +983,23 @@ fn trace(map: &Range, flight: &mut Flight, dt: f32) -> Path {
                 ..segment
             });
             travelled += reach;
-            let pierced = can_pierce
-                .then(|| pierce(map, &h, ray, flight.energy))
-                .flatten();
+            // Glass lets every round through for a fixed share of its
+            // energy (#366).
+            let pane = can_pierce.then(|| map.pane_of(h.surface)).flatten();
+            let pierced = match pane {
+                Some(i) => {
+                    panes.push((i, stretches.len(), ray));
+                    let s = &map.0[h.surface];
+                    let thick = s.size.min_element() * 4. + 0.01;
+                    let far = h.point + ray * thick;
+                    s.collider
+                        .cast_ray(s.pose.translation, s.pose.rotation, far, -ray, thick, true)
+                        .map(|(back, _)| (far - ray * back, map.panes()[i].retention))
+                }
+                None => can_pierce
+                    .then(|| pierce(map, &h, ray, flight.energy))
+                    .flatten(),
+            };
             let Some((exit, kept)) = pierced else {
                 stop = Some(h);
                 break 'path;
@@ -986,6 +1017,7 @@ fn trace(map: &Range, flight: &mut Flight, dt: f32) -> Path {
     }
     Path {
         stretches,
+        panes,
         stop,
         end,
         travelled,
@@ -1276,6 +1308,8 @@ mod tests {
                 p.x.abs() <= 20.01 && (-45.01..=-9.99).contains(&p.z) && p.y > 1.5 && p.y < 2.
             })
             .filter(|&i| map.0[i].size.min_element() < 0.1)
+            // The embassy's glass is no part of the wall's frame (#366).
+            .filter(|&i| map.0[i].name != crate::sim::glass::NAME)
             .collect();
         assert_eq!(frame.len(), 332, "324 posts and 8 rails");
         assert!(frame.iter().all(|&i| map.0[i].name == "wood"));

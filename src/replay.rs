@@ -32,7 +32,8 @@ pub const MAGIC: &[u8; 4] = b"FCRP";
 /// Format 8: [`Pose`] carries the rounds in the held weapon (#341).
 /// Format 9: [`Match`] carries the team capturing the zone (#329).
 /// Format 10: [`Pose`] carries recoil for the replayed crosshair (#415).
-pub const FORMAT: u16 = 10;
+/// Format 11: each frame carries the glass panes' states (#366).
+pub const FORMAT: u16 = 11;
 /// The file name extension, without the dot.
 pub const EXTENSION: &str = "replay";
 /// Frames in a full chunk: five seconds at 64 ticks a second.
@@ -72,6 +73,8 @@ pub struct Frame {
     pub smokes: Vec<Smoke>,
     /// How far open each door stands, out of 255.
     pub doors: Vec<u8>,
+    /// Each glass pane's state, two bits a pane (#366).
+    pub panes: Vec<u8>,
     pub game: Option<Match>,
     /// The scoreboard. A file keeps it on the first frame of each chunk and
     /// where it changed; [`Playback::scores`] finds the one in force.

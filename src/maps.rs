@@ -95,7 +95,51 @@ pub struct MapFile {
     /// collision, and older clients ignore them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub flags: Vec<FlagData>,
+    /// Glass panes that shots pass through and break (#366).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub windows: Vec<WindowData>,
 }
+
+/// A glass window pane (#366): a thin box that stops walkers until a shot or
+/// a blast breaks it. Bullets pass through it, keeping `retention` of their
+/// energy, and each one costs it a point of `health`.
+#[derive(Serialize, Deserialize, PartialEq, Debug, Clone, Copy)]
+pub struct WindowData {
+    /// The pane's centre: `[x, y, z]`.
+    pub pos: [f32; 3],
+    /// Unit quaternion `[x, y, z, w]`. The pane's thickness runs along its
+    /// local Z.
+    pub rot: [f32; 4],
+    /// Width, height and thickness in metres.
+    pub size: [f32; 3],
+    pub color: u32,
+    /// Hits it takes to break: 1 for plain glass, more for reinforced.
+    #[serde(default = "plain_glass", skip_serializing_if = "is_plain_glass")]
+    pub health: u8,
+    /// The share of a bullet's energy left once it passes through.
+    #[serde(
+        default = "glass_retention",
+        skip_serializing_if = "is_glass_retention"
+    )]
+    pub retention: f32,
+}
+
+fn plain_glass() -> u8 {
+    1
+}
+fn is_plain_glass(health: &u8) -> bool {
+    *health == plain_glass()
+}
+fn glass_retention() -> f32 {
+    0.9
+}
+fn is_glass_retention(retention: &f32) -> bool {
+    *retention == glass_retention()
+}
+
+/// Most window panes a map may have. Their states pack four to a byte, so
+/// a full map adds 8 bytes to every snapshot.
+pub const MAX_WINDOWS: usize = 32;
 
 /// Most flags a map may have.
 pub const MAX_FLAGS: usize = 8;
@@ -558,6 +602,8 @@ pub struct MapDetails {
     pub doors: Vec<super::doors::Door>,
     /// Cloth flags (#354).
     pub flags: Vec<FlagData>,
+    /// Glass window panes and how they stand (#366).
+    pub panes: Vec<super::glass::Pane>,
 }
 
 /// True when `slug` is a safe map identifier (`1..=32` lowercase ASCII letters,
@@ -1056,6 +1102,35 @@ impl MapFile {
                 return Err(invalid(format!("door {i} invalid swing {}", d.swing)));
             }
         }
+        if self.windows.len() > MAX_WINDOWS {
+            return Err(invalid(format!("too many windows (max {MAX_WINDOWS})")));
+        }
+        for (i, w) in self.windows.iter().enumerate() {
+            for c in w.pos {
+                check_coord("window", i, "pos", c, MAX_COORD)?;
+            }
+            let q = Quat::from_array(w.rot);
+            if !w.rot.iter().all(|v| v.is_finite()) || (q.length() - 1.).abs() > QUAT_NORM_TOL {
+                return Err(invalid(format!("window {i} invalid rot {:?}", w.rot)));
+            }
+            let [width, height, thick] = w.size;
+            if ![width, height, thick].iter().all(|v| v.is_finite())
+                || !(0.1..=6.).contains(&width)
+                || !(0.1..=6.).contains(&height)
+                || !(0.002..=0.1).contains(&thick)
+            {
+                return Err(invalid(format!("window {i} invalid size {:?}", w.size)));
+            }
+            if w.health == 0 {
+                return Err(invalid(format!("window {i} has no health")));
+            }
+            if !(0.0..=1.).contains(&w.retention) {
+                return Err(invalid(format!(
+                    "window {i} invalid retention {}",
+                    w.retention
+                )));
+            }
+        }
         Ok(())
     }
 
@@ -1107,6 +1182,7 @@ impl MapFile {
             minimap: self.minimap.clone(),
             doors: Vec::new(),
             flags: self.flags.clone(),
+            panes: Vec::new(),
         };
         for s in &self.solids {
             let name = intern_solid(&s.name).unwrap();
@@ -1191,6 +1267,9 @@ impl MapFile {
         }
         for d in &self.doors {
             range.add_door(d);
+        }
+        for w in &self.windows {
+            range.add_window(w);
         }
         Ok(range)
     }
@@ -2115,13 +2194,35 @@ mod tests {
         const PANES: [u32; 3] = [0x3b5e68, 0x34545e, 0x41646c];
         const TRIM: u32 = 0xdccca6;
         let map = fixture(Level::Embassy);
+        // Painted panes and glass ones (#366) alike.
         let panes: Vec<_> = map
             .decorations
             .iter()
             .filter(|d| PANES.contains(&d.material.color))
+            .map(|d| (d.pos, d.size))
+            .chain(map.windows.iter().map(|w| {
+                // A pane's world-aligned extent, whichever way it is turned.
+                let turn = bevy::math::Mat3::from_quat(Quat::from_array(w.rot)).abs();
+                (w.pos, (turn * Vec3::from_array(w.size)).to_array())
+            }))
             .collect();
         assert_eq!(panes.len(), 22);
-        for pane in panes {
+        for (pos, size) in panes {
+            let pane = Decoration {
+                shape: Shape::Box,
+                material: DecorationMaterial {
+                    opacity: None,
+                    color: 0,
+                    roughness: 0.,
+                    metallic: 0.,
+                    emissive: None,
+                    texture: None,
+                },
+                pos,
+                size,
+                rot: [0., 0., 0., 1.],
+                texture_repeats: None,
+            };
             let thin = if pane.size[0] < pane.size[2] { 0 } else { 2 };
             let along = 2 - thin;
             let (a, y) = (pane.pos[along], pane.pos[1]);
@@ -2148,6 +2249,63 @@ mod tests {
                 "pane at {:?} is not framed by a reveal",
                 pane.pos
             );
+        }
+    }
+
+    /// Embassy's glazed windows open into the building (#366): with a pane
+    /// broken, a look straight through it meets no wall for a metre, and a
+    /// whole pane is the first thing in the way. Windows behind closed
+    /// shutters, or with a panel just inside, stay painted on solid wall.
+    #[test]
+    fn embassy_glass_opens_into_the_building() {
+        let file = fixture(Level::Embassy);
+        assert_eq!(file.windows.len(), 17);
+        let mut map = file.to_range(Level::Embassy).unwrap();
+        for i in 0..map.panes().len() {
+            let pane = map.panes()[i].clone();
+            // From outside the reveal, looking in.
+            let normal = pane.normal();
+            let flat = |v: Vec3| Vec2::new(v.x, v.z).length();
+            let front =
+                if flat(pane.pose.translation + normal) > flat(pane.pose.translation - normal) {
+                    normal
+                } else {
+                    -normal
+                };
+            let eye = pane.pose.translation + front * 0.5;
+            let hit = map.ray(eye, -front, 1.5).expect("the pane is in the way");
+            assert_eq!(
+                hit.name,
+                super::super::glass::NAME,
+                "pane at {:?}",
+                pane.pose.translation
+            );
+            map.strike_pane(i, -front);
+            let past = map.ray(eye, -front, 1.5);
+            assert!(
+                past.is_none(),
+                "wall behind pane at {:?}: {past:?}",
+                pane.pose.translation
+            );
+        }
+        // The painted ones still have wall behind them.
+        const PANES: [u32; 3] = [0x3b5e68, 0x34545e, 0x41646c];
+        let painted: Vec<_> = file
+            .decorations
+            .iter()
+            .filter(|d| PANES.contains(&d.material.color))
+            .collect();
+        assert_eq!(painted.len(), 5);
+        for d in painted {
+            let at = Vec3::from_array(d.pos);
+            // Out from the building's middle, along the pane's thin side.
+            let out = if d.size[0] < d.size[2] {
+                Vec3::X * at.x.signum()
+            } else {
+                Vec3::Z * (at.z + 29.).signum()
+            };
+            let hit = map.ray(at + out * 0.5, -out, 1.5).unwrap();
+            assert_eq!(hit.name, "stone", "painted pane at {at}");
         }
     }
 

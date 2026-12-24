@@ -132,6 +132,8 @@ pub struct Watch {
     smokes: Vec<Smoke>,
     /// How far each door stands open, out of 255.
     doors: Vec<u8>,
+    /// Each glass pane's state, two bits a pane (#366).
+    panes: Vec<u8>,
 }
 
 /// Playing on further than this in one go counts as a jump: the effects
@@ -184,6 +186,7 @@ impl Watch {
                 self.grenades.clone_from(&frame.grenades);
                 self.smokes.clone_from(&frame.smokes);
                 self.doors.clone_from(&frame.doors);
+                self.panes.clone_from(&frame.panes);
             }
             Err(e) => broken = Some(e),
         }
@@ -867,6 +870,7 @@ pub fn effects(
     grenades.smokes.clone_from(&watch.smokes);
     grenades.clock = now;
     map.set_door_states(&watch.doors);
+    map.set_pane_states(&watch.panes);
     let (audio, clips, mut voices) = sound;
     super::play_sounds(
         &mut c,

@@ -2093,6 +2093,8 @@ struct Peer {
     /// Owes this client the map list: on join, and when it asks (#204).
     owe_maps: bool,
     told_iff: Option<Iff>,
+    /// The glass panes' states this client was last told (#366).
+    told_panes: Option<crate::sim::glass::PaneStates>,
     /// Wrong `/login` passwords on this connection.
     failed_logins: u8,
     throttle: chat::Throttle,
@@ -2427,7 +2429,7 @@ fn poses(peers: &[Peer], bots: &[Computer]) -> Vec<Pose> {
 /// Applies an armed 40mm blast to every living soldier and returns how many
 /// it hurt. A dud hurts no one.
 fn launcher_hits(
-    map: &Range,
+    map: &mut Range,
     blast: GrenadeBlast,
     (owner, owner_eye): (u64, Vec3),
     peers: &mut [Peer],
@@ -2438,6 +2440,8 @@ fn launcher_hits(
     if !blast.armed {
         return 0;
     }
+    // Glass nearby breaks first, so the blast reaches through it (#366).
+    map.blast_panes(blast.impact);
     let targets = peers
         .iter_mut()
         .map(|p| (p.id, &mut p.player, &mut p.killer))
@@ -2912,6 +2916,7 @@ fn start_match(
     tick: u64,
 ) {
     map.reset_doors();
+    map.reset_panes();
     combat.reset();
     for row in scores.iter_mut() {
         row.kills = 0;
@@ -3382,6 +3387,17 @@ pub fn serve_with_art(
                 p.told_iff = Some(iff);
             }
         }
+        // Glass breaks seldom and must not be missed, so the reliable
+        // stream carries it rather than every snapshot (#366). A joining
+        // client is told at once.
+        let panes = map.pane_states();
+        for p in peers.iter_mut() {
+            if p.told_panes.as_ref() != Some(&panes)
+                && p.wire.send(&transport::Reply::Panes(panes.clone())).is_ok()
+            {
+                p.told_panes = Some(panes.clone());
+            }
+        }
         if peers.iter().any(|p| p.owe_maps) {
             let mut slugs = maps::discover_maps();
             slugs.truncate(transport::MAX_MAPS);
@@ -3699,7 +3715,7 @@ pub fn serve_with_art(
                         let shooter_eye = peers[si].player.eye();
                         if let Some(blast) = peers[si].player.fire_grenade(&map) {
                             let hits = launcher_hits(
-                                &map,
+                                &mut map,
                                 blast,
                                 (shooter_id, shooter_eye),
                                 &mut peers,
@@ -4379,7 +4395,7 @@ pub fn serve_with_art(
             .collect();
         for (owner, eye, blast) in launches {
             let hits = launcher_hits(
-                &map,
+                &mut map,
                 blast,
                 (owner, eye),
                 &mut peers,
@@ -4417,6 +4433,8 @@ pub fn serve_with_art(
                 return false;
             }
             let blast = frag.pos;
+            // Glass nearby breaks first, so the blast reaches through it (#366).
+            map.blast_panes(blast);
             blast_id += 1;
             combat.blasts.push((blast_id, tick, blast));
             let owner_eye = peers
@@ -4831,6 +4849,7 @@ pub fn serve_with_art(
                 told_admin: false,
                 owe_maps: true,
                 told_iff: None,
+                told_panes: None,
                 failed_logins: 0,
                 throttle: default(),
                 message: None,
@@ -5114,6 +5133,7 @@ mod prediction {
                 grenades: self.grenades.clone(),
                 smokes: self.smokes.clone(),
                 doors: map.door_states(),
+                panes: map.pane_states(),
                 game: self.channel.game,
                 scores: Some(self.channel.scores.clone()),
             };
@@ -5390,6 +5410,9 @@ mod prediction {
             if let Some(state) = latest {
                 map.2 = state.targets;
                 map.set_door_states(&state.doors);
+                if let Some(panes) = &self.channel.panes {
+                    map.set_pane_states(panes);
+                }
                 self.others = state.others;
                 self.grenades = state.grenades;
                 self.smokes = state.smokes;
@@ -7508,6 +7531,7 @@ mod tests {
             told_admin: false,
             owe_maps: true,
             told_iff: None,
+            told_panes: None,
             failed_logins: 0,
             stats: None,
             name: None,
@@ -7753,7 +7777,7 @@ mod tests {
 
     #[test]
     fn a_blast_spares_a_spawn_protected_soldier() {
-        let map = Range::layout();
+        let mut map = Range::layout();
         let (_a, mut fresh) = connected_peer();
         fresh.place(vec3(0., 0., -20.));
         let (_b, mut exposed) = connected_peer();
@@ -7767,7 +7791,7 @@ mod tests {
         let mut peers = vec![fresh, exposed];
         let mut damage = default();
         let hurt = launcher_hits(
-            &map,
+            &mut map,
             blast,
             (9, Vec3::Y),
             &mut peers,
@@ -8080,8 +8104,8 @@ mod tests {
         let encoded =
             transport::encode(&transport::Reply::Welcome(Level::Embassy, 3, revision)).unwrap();
         assert!(
-            encoded.starts_with(b"FC43"),
-            "expected FC43 tag, got {:?}",
+            encoded.starts_with(b"FC44"),
+            "expected FC44 tag, got {:?}",
             &encoded[..4.min(encoded.len())]
         );
         match transport::decode::<transport::Reply>(&encoded).unwrap() {
@@ -8101,7 +8125,7 @@ mod tests {
         for tag in [
             b"FC10", b"FC21", b"FC22", b"FC23", b"FC24", b"FC25", b"FC26", b"FC27", b"FC28",
             b"FC29", b"FC30", b"FC31", b"FC32", b"FC33", b"FC34", b"FC35", b"FC36", b"FC37",
-            b"FC38", b"FC39", b"FC40", b"FC41", b"FC42",
+            b"FC38", b"FC39", b"FC40", b"FC41", b"FC42", b"FC43",
         ] {
             let mut legacy = tag.to_vec();
             legacy.extend_from_slice(&[0; 8]);
@@ -9315,6 +9339,82 @@ mod tests {
             std::thread::sleep(Duration::from_secs_f32(DT));
         }
         assert_eq!(late_map.doors()[0].open, 0.);
+    }
+
+    #[cfg(feature = "client")]
+    #[test]
+    fn glass_one_player_shoots_out_breaks_for_everyone_and_a_late_joiner() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            let _ = serve(listener, Level::Embassy, &[], GameMode::Deathmatch);
+        });
+        let mut a = Client::with_latency(&addr, 0).unwrap();
+        let mut b = Client::with_latency(&addr, 0).unwrap();
+        let (mut a_map, mut a_p) = a.world();
+        let (mut b_map, mut b_p) = b.world();
+        assert!(!a_map.panes().is_empty(), "Embassy has glass");
+        let mut target = None;
+        let mut fired = 0;
+        for tick in 0..64 * 20 {
+            // Wait for the first snapshots to place A at a spawn, then pick
+            // a pane A can see straight through to.
+            if tick == 48 {
+                let eye = a_p.eye();
+                target = a_map.panes().iter().position(|pane| {
+                    let to = pane.pose.translation - eye;
+                    let hit = a_map.ray(eye, to.normalize(), to.length() + 0.5);
+                    hit.is_some_and(|h| h.surface == pane.solid) && to.length() < 60.
+                });
+                assert!(target.is_some(), "no pane in view from {eye}");
+            }
+            let a_cmd = match target {
+                Some(i) if !b_map.panes()[i].state.broken() => {
+                    let d = a_map.panes()[i].pose.translation - a_p.eye();
+                    // One careful shot every half second.
+                    let fire = tick % 32 == 0;
+                    fired += usize::from(fire);
+                    Input {
+                        yaw: (-d.x).atan2(-d.z),
+                        pitch: d.y.atan2(d.xz().length()),
+                        fire,
+                        ..default()
+                    }
+                }
+                _ => Input {
+                    yaw: a_p.yaw,
+                    pitch: a_p.pitch,
+                    ..default()
+                },
+            };
+            a.update(a_cmd, &mut a_p, &mut a_map).unwrap();
+            b.update(Input::default(), &mut b_p, &mut b_map).unwrap();
+            if target.is_some_and(|i| b_map.panes()[i].state.broken()) {
+                break;
+            }
+            std::thread::sleep(Duration::from_secs_f32(DT));
+        }
+        let i = target.unwrap();
+        assert!(
+            b_map.panes()[i].state.broken(),
+            "{fired} shots from {} left the pane whole",
+            a_p.eye()
+        );
+        // The opening is clear on B's map too.
+        let solid = b_map.panes()[i].solid;
+        assert!(b_map.0[solid].pose.translation.y < -1000.);
+        // Someone who joins now finds it broken, and the rest whole.
+        let mut late = Client::with_latency(&addr, 0).unwrap();
+        let (mut late_map, mut late_p) = late.world();
+        assert!(!late_map.panes()[i].state.broken(), "a fresh map is whole");
+        for _ in 0..32 {
+            late.update(Input::default(), &mut late_p, &mut late_map)
+                .unwrap();
+            std::thread::sleep(Duration::from_secs_f32(DT));
+        }
+        let states: Vec<_> = late_map.panes().iter().map(|p| p.state).collect();
+        let want: Vec<_> = b_map.panes().iter().map(|p| p.state).collect();
+        assert_eq!(states, want);
     }
 
     #[cfg(feature = "client")]

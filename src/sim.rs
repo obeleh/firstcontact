@@ -6,6 +6,8 @@ use bevy::prelude::*;
 pub mod chart;
 #[path = "doors.rs"]
 pub mod doors;
+#[path = "glass.rs"]
+pub mod glass;
 #[path = "map_repair.rs"]
 pub mod map_repair;
 #[path = "maps.rs"]
@@ -319,7 +321,7 @@ pub fn body_visible(
         let d = to - from;
         let dist = d.length();
         dist < 1e-3
-            || map.ray(from, d / dist, dist * 0.995).is_none()
+            || map.sight_ray(from, d / dist, dist * 0.995).is_none()
                 && !map.sight_blocked_by_camo_net(from, to)
                 && !smoke_hides(smoke, from, to)
     })
