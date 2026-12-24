@@ -645,11 +645,11 @@ fn surface_cue(h: &Hit) -> (&'static str, f32) {
         "metal" | "board" | "moving plate" | "rail" | "rail support" | "shutter" => {
             ("metal.ogg", 0.8)
         }
-        "stone" | "glass" | "brick" | "wall" | "lintel" | "roof" | "facade" | "stucco"
-        | "concrete" | "cobble" | "parapet" | "column" | "balcony" | "arch" | "floor"
-        | "ceiling" | "partition" | "stair" => ("stone.ogg", 0.68),
+        "stone" | "brick" | "wall" | "lintel" | "roof" | "facade" | "stucco" | "concrete"
+        | "cobble" | "parapet" | "column" | "balcony" | "arch" | "floor" | "ceiling"
+        | "partition" | "stair" => ("stone.ogg", 0.68),
         // A pane that holds rings out; one that breaks is heard shattering.
-        sim::glass::NAME => ("glass.ogg", 0.3),
+        "glass" | sim::glass::NAME => ("glass.ogg", 0.3),
         "siding" if h.point.x > 0. => ("stone.ogg", 0.68),
         "wood" | "trunk" | "post" | "timber" | "beam" | "backstop" | "siding" | "gable"
         | "ridge" | "threshold" | "step" | "crawlspace" | "counter" | "door" => ("wood.ogg", 0.64),
@@ -2989,6 +2989,13 @@ mod tests {
         let mut shot = map.shoot(Player::default().eye(), Quat::IDENTITY, MUZZLE);
         let hit = shot.hit.unwrap();
         for (name, x, path) in [
+            ("glass", 2., "glass.ogg"),
+            (sim::glass::NAME, 2., "glass.ogg"),
+            ("metal", 2., "metal.ogg"),
+            ("wood", 2., "wood.ogg"),
+            ("stone", 2., "stone.ogg"),
+            ("grass", 2., "dirt.ogg"),
+            ("dirt", 2., "dirt.ogg"),
             ("board", 0., "metal.ogg"),
             ("rail", 4., "metal.ogg"),
             ("siding", -12., "wood.ogg"),
@@ -3003,7 +3010,10 @@ mod tests {
             });
             let sound = impact_sound(&shot, shot.eye, 1., 0).unwrap();
             assert_eq!(sound.path, path);
+            assert_eq!(sound.source, Some(shot.hit.unwrap().point));
             assert!(sound.at > 1.);
+            let remote = impact_sound(&shot, Vec3::X * 12., 1., 1).unwrap();
+            assert_eq!((remote.path, remote.source), (path, sound.source));
         }
         shot.hit = None;
         assert!(impact_sound(&shot, shot.eye, 1., 0).is_none());
