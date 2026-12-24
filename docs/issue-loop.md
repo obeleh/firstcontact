@@ -1,13 +1,16 @@
 # Working through the issue backlog
 
-This guide is for an agent asked to "solve the GitHub issues one by one". The agent implements and verifies one issue at a time and owns each pull request through merge and issue closure. **Never pause the loop to wait for PR review.** Run the loop only when the maintainer has asked for it. That request is the authorization under [AGENTS.md](../AGENTS.md) to push the issue branch and merge its pull request.
+This guide is for an agent asked to "solve the GitHub issues one by one". The agent owns each pull request through merge and issue closure. Run the loop only when the maintainer has asked for it. That request is the authorization under [AGENTS.md](../AGENTS.md) to push the issue branch and merge its pull request.
 
-## Keep working during review
+## Keep working during builds, tests, CI and review
 
-- At the start of each iteration and before ending the session, revisit your open PRs, including those from earlier iterations. Address actionable feedback, fix failed checks and merge approved, passing PRs first.
-- When only review or CI is pending, link the PR on its issue and record what is outstanding. Keep the branch and worktree. The one-hour inactivity rule also applies during review. If your claim expires, reclaim the issue before resuming the PR.
-- Immediately pick the next independent issue from fresh `origin/main`. Do not wait, repeatedly poll or ask the maintainer whether to continue. Leave dependent work until the prerequisite merges.
-- If no independent work remains, report pending PR links and what each needs. Resume with those PRs on the next loop. A pending PR is not a completed issue.
+**Keep at most two issues claimed per agent, including waiting issues.** Count by session claim token because agents may share a GitHub login. Work on one issue at a time until only an unattended step remains.
+
+1. Run long local builds, test suites and scripted game checks in the background. Keep the task ID, exit status and log in the issue worktree’s `tmp/`. Arrange a completion notification when available. Leave the tested files unchanged until the job finishes.
+2. When only a local check, CI or review is pending, record what passed and what remains on the issue. Link the PR if one exists. Keep the claim, branch and worktree. The one-hour inactivity rule still applies.
+3. Immediately claim the next independent issue from fresh `origin/main` if you have a free slot. Use its own worktree and Cargo target directory. If another build would compete for resources or skew a benchmark, use the time for investigation or code review instead. Leave dependent work until the prerequisite merges.
+4. On completion, at each iteration boundary and before ending the session, revisit pending jobs and open PRs. Verify ownership before resuming. Reclaim expired issues only if still available. Inspect results, fix failures, address feedback and merge ready PRs first. A background launch alone never counts as a pass.
+5. If both slots are occupied, finish existing work before claiming more. If nothing actionable remains, wait for a running local job to finish or report pending PRs and their blockers. Avoid repeated polling. Never abandon a running job or release a claim just to free a slot.
 
 ## Return inactive issues to To Do
 
