@@ -50,6 +50,8 @@ mod directional;
 mod fullscreen;
 #[path = "garment.rs"]
 mod garment;
+#[path = "grenade_audio.rs"]
+mod grenade_audio;
 #[path = "impact_prediction.rs"]
 mod impact_prediction;
 #[path = "killcam.rs"]
@@ -452,6 +454,7 @@ fn preload_audio(mut commands: Commands, assets: Res<AssetServer>) {
         "hit.ogg",
         "hit-kill.ogg",
         "amb-tree-creak.ogg",
+        "amb-range-wind.ogg",
     ];
     commands.insert_resource(RangeAudio(
         paths
@@ -1056,6 +1059,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level, m
                     minimap::sensor_rings.after(minimap::update),
                     (
                         frag::update,
+                        grenade_audio::sync.after(watch::effects),
                         frag::smoke.after(display),
                         frag::zone_haze.after(display),
                         frag::sensors,
@@ -1476,6 +1480,9 @@ fn input(
     // Reveal, inspect, calibration and range reset live in the admin menu
     // (F5) only (#288).
     if prefs.just_pressed(&keys, KeyG) {
+        if p.health.hp > 0 && p.equip <= 0. && p.frags > 0 && p.frag_cooldown <= 0. {
+            grenade_audio::pin(&mut c);
+        }
         c.throw = true;
     }
     if prefs.just_pressed(&keys, KeyV) {
@@ -1597,6 +1604,9 @@ fn input(
     // A click used to capture the cursor must never start a burst.
     if mouse.just_pressed(MouseButton::Left) {
         // A fixed step may run several display frames after this press.
+        if p.can_throw_in_hand() {
+            grenade_audio::pin(&mut c);
+        }
         c.click_view = link.as_ref().and_then(|l| l.playback.view());
         c.fire = true;
         c.held = !single;
@@ -1846,6 +1856,9 @@ fn simulate(
                 for key in c.predictions.expire(now) {
                     c.retract(key);
                 }
+                for &cue in link.grenade_cues() {
+                    grenade_audio::play(&mut c, p.eye(), cue);
+                }
                 grenades.live.clone_from(&link.grenades);
                 grenades.blasts.extend(&link.blasts);
                 grenades.smokes.clone_from(&link.smokes);
@@ -1920,7 +1933,10 @@ fn simulate(
         } else {
             None
         };
-        c.frags.extend(thrown);
+        if let Some(frag) = thrown {
+            grenade_audio::play(&mut c, p.eye(), net::GrenadeCue::Throw(frag.pos));
+            c.frags.push(frag);
+        }
         if input.deploys(&p)
             && let Some(pos) = p.deploy_sensor(&map)
         {
@@ -1933,10 +1949,13 @@ fn simulate(
         c.smokes.retain_mut(|cloud| !cloud.step(net::DT));
         let mut frags = std::mem::take(&mut c.frags);
         frags.retain_mut(|frag| {
-            if !frag.step(&map, net::DT) {
+            if !frag.step_with_bounce(&map, net::DT, |pos| {
+                grenade_audio::play(&mut c, p.eye(), net::GrenadeCue::Bounce(pos));
+            }) {
                 return true;
             }
             if frag.smoke {
+                grenade_audio::play(&mut c, p.eye(), net::GrenadeCue::Ignite(frag.pos));
                 c.smokes.push(sim::Smoke::new(frag.pos));
                 return false;
             }

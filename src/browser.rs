@@ -290,6 +290,7 @@ pub(super) fn browse(
     if let Some(err) = link.as_ref().and_then(|l| l.error.as_deref()) {
         let reason = err.to_owned();
         commands.remove_resource::<net::Client>();
+        commands.insert_resource(super::frag::Grenades::default());
         flashes.clear_all_remotes();
         flashes.clear_local();
         *c = default();
@@ -400,6 +401,7 @@ pub(super) fn browse(
         // match controls/HUD, and refresh the server list without spawning into
         // the offline range.
         commands.remove_resource::<net::Client>();
+        commands.insert_resource(super::frag::Grenades::default());
         flashes.clear_all_remotes();
         flashes.clear_local();
         *c = default();

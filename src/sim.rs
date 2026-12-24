@@ -171,6 +171,11 @@ pub struct Frag {
 impl Frag {
     /// Advances one step and returns true once the fuse has burnt down.
     pub fn step(&mut self, map: &Range, dt: f32) -> bool {
+        self.step_with_bounce(map, dt, |_| {})
+    }
+
+    /// Report hard contacts at the collision point, never the rolling tail.
+    pub fn step_with_bounce(&mut self, map: &Range, dt: f32, mut bounce: impl FnMut(Vec3)) -> bool {
         self.fuse -= dt;
         self.vel.y -= 9.81 * dt;
         let mut left = dt;
@@ -196,6 +201,7 @@ impl Frag {
             let tangent = self.vel - normal;
             // Hard impacts bounce. A resting grenade rolls to a stop.
             self.vel = if into < -1.5 {
+                bounce(hit.point);
                 tangent * 0.7 - normal * FRAG_RESTITUTION
             } else {
                 tangent * (1. - 4. * dt).max(0.)

@@ -479,6 +479,13 @@ mod packed {
         }
     }
 }
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub enum GrenadeCue {
+    Throw(Vec3),
+    Bounce(Vec3),
+    Ignite(Vec3),
+}
+
 #[derive(Serialize, Deserialize)]
 struct Snapshot {
     key: [u8; 16],
@@ -4338,11 +4345,15 @@ pub fn serve_with_art(
             events.push(event);
             false
         });
-        combat.frags.extend(
-            peers
-                .iter_mut()
-                .filter_map(|p| p.frag.take().map(|frag| (p.id, frag))),
-        );
+        // A one-shot sound must not crowd movement out of a full UDP
+        // snapshot. Deliver these infrequent events once on the reliable wire.
+        let mut cues = Vec::new();
+        for peer in &mut peers {
+            if let Some(frag) = peer.frag.take() {
+                cues.push(GrenadeCue::Throw(frag.pos));
+                combat.frags.push((peer.id, frag));
+            }
+        }
         let launches: Vec<_> = peers
             .iter_mut()
             .filter_map(|p| p.launch.take().map(|blast| (p.id, p.player.eye(), blast)))
@@ -4376,11 +4387,12 @@ pub fn serve_with_art(
             }
         }
         combat.frags.retain_mut(|(owner, frag)| {
-            if !frag.step(&map, DT) {
+            if !frag.step_with_bounce(&map, DT, |at| cues.push(GrenadeCue::Bounce(at))) {
                 return true;
             }
             let owner = *owner;
             if frag.smoke {
+                cues.push(GrenadeCue::Ignite(frag.pos));
                 combat.smokes.push(Smoke::new(frag.pos));
                 println!("smoke {owner} deployed at {}", frag.pos);
                 return false;
@@ -4434,6 +4446,12 @@ pub fn serve_with_art(
             false
         });
         let landed: Vec<Shot> = events.iter().filter(|e| e.landed).map(|e| e.shot).collect();
+        for event in cues {
+            let sound = transport::Reply::Grenade(event);
+            for peer in &mut peers {
+                let _ = peer.wire.send(&sound);
+            }
+        }
         let fresh: Vec<Vec3> = combat
             .blasts
             .iter()
@@ -5018,6 +5036,10 @@ mod prediction {
         /// Stops recording and closes the file, returning where it is.
         pub fn stop_recording(&mut self) -> Option<io::Result<std::path::PathBuf>> {
             self.recorder.take().map(crate::replay::Recorder::finish)
+        }
+        /// Grenade sounds received during the latest network update.
+        pub fn grenade_cues(&self) -> &[GrenadeCue] {
+            &self.channel.cues
         }
         /// The file being recorded to, if any.
         pub fn recording(&self) -> Option<&std::path::Path> {
@@ -8017,8 +8039,8 @@ mod tests {
         let encoded =
             transport::encode(&transport::Reply::Welcome(Level::Embassy, 3, revision)).unwrap();
         assert!(
-            encoded.starts_with(b"FC41"),
-            "expected FC41 tag, got {:?}",
+            encoded.starts_with(b"FC42"),
+            "expected FC42 tag, got {:?}",
             &encoded[..4.min(encoded.len())]
         );
         match transport::decode::<transport::Reply>(&encoded).unwrap() {
@@ -8038,7 +8060,7 @@ mod tests {
         for tag in [
             b"FC10", b"FC21", b"FC22", b"FC23", b"FC24", b"FC25", b"FC26", b"FC27", b"FC28",
             b"FC29", b"FC30", b"FC31", b"FC32", b"FC33", b"FC34", b"FC35", b"FC36", b"FC37",
-            b"FC38", b"FC39", b"FC40",
+            b"FC38", b"FC39", b"FC40", b"FC41",
         ] {
             let mut legacy = tag.to_vec();
             legacy.extend_from_slice(&[0; 8]);
@@ -8924,6 +8946,7 @@ mod tests {
         let mut client = Client::with_latency(&addr, 0).unwrap();
         let (mut map, mut player) = client.world();
         let (mut flying, mut blasts) = (0, vec![]);
+        let mut cues = vec![];
         for tick in 0..320 {
             let cmd = Input {
                 throw: tick == 32,
@@ -8932,10 +8955,18 @@ mod tests {
                 ..default()
             };
             client.update(cmd, &mut player, &mut map).unwrap();
+            cues.extend_from_slice(client.grenade_cues());
             flying += usize::from(!client.grenades.is_empty());
             blasts.extend(client.blasts.iter().copied());
             std::thread::sleep(Duration::from_secs_f32(DT));
         }
+        assert_eq!(
+            cues.iter()
+                .filter(|e| matches!(e, GrenadeCue::Throw(_)))
+                .count(),
+            1
+        );
+        assert!(cues.iter().any(|e| matches!(e, GrenadeCue::Bounce(_))));
         assert_eq!(blasts.len(), 1, "one explosion, seen once");
         assert!(
             blasts[0].distance(player.feet) < 6.,
@@ -9476,6 +9507,7 @@ mod tests {
         let (mut map, mut player) = client.world();
         let (mut other_map, mut other) = watcher.world();
         let (mut blasts, mut slots, mut clouds) = (0, vec![], vec![]);
+        let mut ignitions = Vec::new();
         for tick in 0..400 {
             let cmd = Input {
                 switch: (tick == 16).then_some(WeaponSlot::Smoke),
@@ -9490,6 +9522,10 @@ mod tests {
                 ..default()
             };
             watcher.update(idle, &mut other, &mut other_map).unwrap();
+            ignitions.extend(watcher.grenade_cues().iter().filter_map(|cue| match cue {
+                GrenadeCue::Ignite(pos) => Some(*pos),
+                _ => None,
+            }));
             blasts += client.blasts.len();
             if slots.last() != Some(&player.slot) {
                 slots.push(player.slot);
@@ -9504,6 +9540,11 @@ mod tests {
             [WeaponSlot::Rifle, WeaponSlot::Smoke, WeaponSlot::Rifle]
         );
         assert_eq!((player.smokes, player.frags), (0, FRAG_COUNT));
+        assert_eq!(
+            ignitions,
+            [clouds[0].pos],
+            "observer hears a single ignition at the cloud"
+        );
         assert_eq!(blasts, 0, "smoke does not explode");
         assert_eq!(player.health.hp, 100, "smoke does not hurt");
         assert!(clouds.len() > 150, "the cloud hangs on: {}", clouds.len());

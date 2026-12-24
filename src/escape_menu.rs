@@ -88,6 +88,7 @@ pub(super) fn update(
             // Leave the server as the browser's Disconnect does, and put the
             // offline range back under the menu.
             commands.remove_resource::<net::Client>();
+            commands.insert_resource(super::frag::Grenades::default());
             flashes.clear_all_remotes();
             flashes.clear_local();
             *c = default();
