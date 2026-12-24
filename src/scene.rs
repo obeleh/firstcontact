@@ -549,7 +549,6 @@ pub fn setup(
             shadow_normal_bias: SHADOW_NORMAL_BIAS,
             ..default()
         },
-        bevy::camera::visibility::RenderLayers::from_layers(&[0, 1]),
         Transform::from_xyz(8., 6., 3.).looking_at(Vec3::ZERO, Vec3::Y),
     ));
     commands
