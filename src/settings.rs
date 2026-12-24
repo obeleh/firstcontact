@@ -379,37 +379,9 @@ const ACTIONS: &[ActionSpec] = {
         },
         ActionSpec {
             category: Category::Utility,
-            name: "Reveal soldiers",
-            detail: "Hide left-side undergrowth and uncover distance markers.",
-            default_primary: KeyH,
-            default_alt: None,
-        },
-        ActionSpec {
-            category: Category::Utility,
             name: "Use door",
             detail: "Open or close the door you look at, within two metres.",
             default_primary: KeyV,
-            default_alt: None,
-        },
-        ActionSpec {
-            category: Category::Utility,
-            name: "Inspect last shot",
-            detail: "Draw the muzzle path, aim ray and impact point from the last shot. Offline players and server admins can also inspect damage volumes and collision geometry.",
-            default_primary: KeyF,
-            default_alt: None,
-        },
-        ActionSpec {
-            category: Category::Utility,
-            name: "Toggle calibration",
-            detail: "Disable recoil for calibration. Toggle again to restore it.",
-            default_primary: KeyC,
-            default_alt: None,
-        },
-        ActionSpec {
-            category: Category::Utility,
-            name: "Reset range (offline)",
-            detail: "Return dummies, ammunition and position to the spawn state.",
-            default_primary: KeyT,
             default_alt: None,
         },
         ActionSpec {

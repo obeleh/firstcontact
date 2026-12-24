@@ -1946,7 +1946,11 @@ impl Peer {
                 return Err(io::Error::other("invalid input"));
             }
             if let std::collections::btree_map::Entry::Vacant(slot) = self.queue.entry(cmd.seq) {
-                slot.insert(cmd);
+                // Only an admin may shoot without recoil (#288).
+                slot.insert(Input {
+                    calibration: cmd.calibration && self.admin,
+                    ..cmd
+                });
                 if let Some(stats) = &mut self.stats {
                     stats.new_inputs += 1;
                 }
@@ -6689,6 +6693,43 @@ mod tests {
         release.apply(&mut p, &map);
         assert!(!release.smokes(&p), "dying cancels the throw");
         assert_eq!((p.charge, p.smokes), (0., SMOKE_COUNT));
+    }
+
+    #[test]
+    fn the_server_lets_only_an_admin_fire_without_recoil() {
+        let (_sender, mut peer) = connected_peer();
+        let map = Range::layout();
+        let mut seq = 0;
+        let mut fire = |peer: &mut Peer, admin: bool| {
+            peer.admin = admin;
+            // Release the trigger first, so each round starts a fresh burst.
+            seq += 1;
+            peer.enqueue(vec![Input { seq, ..default() }]).unwrap();
+            peer.step(&map, &mut default(), &mut vec![], 0).unwrap();
+            while !peer.player.ready() {
+                seq += 1;
+                peer.enqueue(vec![Input { seq, ..default() }]).unwrap();
+                peer.step(&map, &mut default(), &mut vec![], 0).unwrap();
+            }
+            peer.player.recoil = 0.;
+            for _ in 0..4 {
+                seq += 1;
+                let shot = Input {
+                    seq,
+                    fire: true,
+                    calibration: true,
+                    ..default()
+                };
+                peer.enqueue(vec![shot]).unwrap();
+                peer.step(&map, &mut default(), &mut vec![], 0).unwrap();
+            }
+            (peer.player.calibration, peer.player.recoil)
+        };
+        let (calibrated, recoil) = fire(&mut peer, false);
+        assert!(!calibrated && recoil > 0., "a player calibrated: {recoil}");
+        assert_eq!(fire(&mut peer, true), (true, 0.), "an admin calibrates");
+        let (calibrated, recoil) = fire(&mut peer, false);
+        assert!(!calibrated && recoil > 0., "signing out keeps it: {recoil}");
     }
 
     #[test]
