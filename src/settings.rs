@@ -581,6 +581,9 @@ struct SavedConfig {
     /// GPU occlusion culling on the world camera (#169); set only in settings.cfg.
     #[serde(skip)]
     occlusion_culling: bool,
+    /// Screen-space ambient occlusion on the world camera (#172).
+    #[serde(default)]
+    ambient_occlusion: bool,
 }
 
 fn default_fullscreen() -> bool {
@@ -675,6 +678,10 @@ fn to_text(cfg: &SavedConfig) -> String {
     out += &format!("invert_mouse = {}\n", cfg.invert);
     out += &format!("volume = {:.2}\n", cfg.volume);
     out += &format!("graphics = {}\n", cfg.graphics.label());
+    out += &format!(
+        "ambient_occlusion = {}\n",
+        if cfg.ambient_occlusion { "on" } else { "off" }
+    );
     out += &format!("aim_down_sights_mode = {:?}\n", cfg.aim.mode);
     if let Some(dir) = &cfg.map_cache {
         out += &format!("map_cache = {}\n", dir.display());
@@ -738,6 +745,7 @@ fn from_text(text: &str) -> SavedConfig {
         anti_aliasing: AntiAliasing::Msaa,
         dynamic: Dynamic::default(),
         occlusion_culling: false,
+        ambient_occlusion: false,
     };
     let mut keys = false;
     for line in text.lines().map(str::trim) {
@@ -755,6 +763,13 @@ fn from_text(text: &str) -> SavedConfig {
                 "invert_mouse" => cfg.invert = value.parse().unwrap_or(cfg.invert),
                 "volume" => cfg.volume = value.parse().unwrap_or(cfg.volume),
                 "graphics" => cfg.graphics = Detail::parse(value).unwrap_or_default(),
+                "ambient_occlusion" => {
+                    cfg.ambient_occlusion = match value.to_ascii_lowercase().as_str() {
+                        "on" | "true" => true,
+                        "off" | "false" => false,
+                        _ => cfg.ambient_occlusion,
+                    }
+                }
                 "map_cache" if !value.is_empty() => cfg.map_cache = Some(PathBuf::from(value)),
                 "record_matches" => {
                     cfg.record_matches = value.parse().unwrap_or(cfg.record_matches)
@@ -838,6 +853,7 @@ fn load_saved() -> SavedConfig {
             anti_aliasing: AntiAliasing::Msaa,
             dynamic: Dynamic::default(),
             occlusion_culling: false,
+            ambient_occlusion: false,
         };
     };
     match std::fs::read(&path) {
@@ -855,6 +871,7 @@ fn load_saved() -> SavedConfig {
                 anti_aliasing: AntiAliasing::Msaa,
                 dynamic: Dynamic::default(),
                 occlusion_culling: false,
+                ambient_occlusion: false,
             })
         }
         Err(_) => SavedConfig {
@@ -870,6 +887,7 @@ fn load_saved() -> SavedConfig {
             anti_aliasing: AntiAliasing::Msaa,
             dynamic: Dynamic::default(),
             occlusion_culling: false,
+            ambient_occlusion: false,
         },
     }
 }
@@ -942,6 +960,7 @@ fn saved_from(
         anti_aliasing: AntiAliasing::Msaa,
         dynamic: Dynamic::default(),
         occlusion_culling: false,
+        ambient_occlusion: false,
     }
 }
 
@@ -960,6 +979,7 @@ pub(super) struct Settings {
     aim: AimBinding,
     graphics: Detail,
     dynamic: Dynamic,
+    ambient_occlusion: bool,
     // Draft (uncommitted) state — mirrors active until the user edits.
     draft_sensitivity: f32,
     draft_invert: bool,
@@ -968,6 +988,7 @@ pub(super) struct Settings {
     draft_aim: AimBinding,
     draft_graphics: Detail,
     draft_dynamic: Dynamic,
+    draft_ambient_occlusion: bool,
     /// Applied as soon as it is chosen; see [`Settings::use_map_cache`].
     map_cache: Option<PathBuf>,
     /// Set only in settings.cfg; see [`Settings::record_matches`].
@@ -1009,6 +1030,8 @@ impl Default for Settings {
             draft_graphics: saved.graphics,
             dynamic: saved.dynamic.validated(),
             draft_dynamic: saved.dynamic.validated(),
+            ambient_occlusion: saved.ambient_occlusion,
+            draft_ambient_occlusion: saved.ambient_occlusion,
             map_cache: saved.map_cache,
             record_matches: saved.record_matches,
             fullscreen: saved.fullscreen,
@@ -1089,6 +1112,11 @@ impl Settings {
         self.graphics
     }
 
+    /// Whether the applied settings turn on ambient occlusion (#172).
+    pub fn ambient_occlusion(&self) -> bool {
+        self.ambient_occlusion
+    }
+
     pub fn cycle_graphics(&mut self) -> Detail {
         self.graphics.cycle();
         self.draft_graphics = self.graphics;
@@ -1164,6 +1192,7 @@ impl Settings {
         self.aim = self.draft_aim;
         self.graphics = self.draft_graphics;
         self.dynamic = self.draft_dynamic;
+        self.ambient_occlusion = self.draft_ambient_occlusion;
         self.save_active();
     }
 
@@ -1182,6 +1211,7 @@ impl Settings {
         saved.anti_aliasing = self.anti_aliasing;
         saved.dynamic = self.dynamic;
         saved.occlusion_culling = self.occlusion_culling;
+        saved.ambient_occlusion = self.ambient_occlusion;
         match save_config(&saved) {
             Ok(()) => self.set_status("Saved."),
             Err(err) => self.set_status(format!("Save failed: {err}")),
@@ -1196,6 +1226,7 @@ impl Settings {
         self.draft_aim = self.aim;
         self.draft_graphics = self.graphics;
         self.draft_dynamic = self.dynamic;
+        self.draft_ambient_occlusion = self.ambient_occlusion;
         self.capturing = None;
         self.status.clear();
     }
@@ -1205,6 +1236,7 @@ impl Settings {
         self.draft_aim = AimBinding::default();
         self.draft_graphics = Detail::High;
         self.draft_dynamic = Dynamic::default();
+        self.draft_ambient_occlusion = false;
         self.draft_sensitivity = 1.0;
         self.draft_invert = false;
         self.draft_volume = 1.0;
@@ -1220,6 +1252,7 @@ impl Settings {
             || self.draft_aim != self.aim
             || self.draft_graphics != self.graphics
             || self.draft_dynamic != self.dynamic
+            || self.draft_ambient_occlusion != self.ambient_occlusion
     }
 
     /// Assign `new_key` into (`index`, `slot`) in the draft. Collisions with
@@ -1403,6 +1436,11 @@ struct TabButton(Tab);
 struct TabPanel(Tab);
 #[derive(Component)]
 struct PresetButton(Detail);
+/// Turns ambient occlusion on or off in the draft (#172).
+#[derive(Component)]
+pub(super) struct OcclusionButton;
+#[derive(Component)]
+pub(super) struct OcclusionLabel;
 #[derive(Component)]
 pub(super) struct Root;
 #[derive(Component)]
@@ -1730,6 +1768,26 @@ fn build_graphics(panel: &mut ChildSpawnerCommands) {
                 pal::TEXT_MUTED,
                 13.,
             ));
+            body.spawn(text_small("Ambient occlusion", pal::AMBER, 17.));
+            body.spawn(text_small(
+                "Darkens shade where surfaces meet: under boots, round props and in wall \
+                 corners. Replaces 4x MSAA with SMAA and costs GPU time.",
+                pal::TEXT_MUTED,
+                13.,
+            ));
+            body.spawn((
+                OcclusionButton,
+                Button,
+                Node {
+                    padding: UiRect::axes(px(16), px(10)),
+                    align_self: AlignSelf::FlexStart,
+                    ..default()
+                },
+                BackgroundColor(pal::ROW),
+            ))
+            .with_children(|button| {
+                button.spawn((OcclusionLabel, text_small("", pal::TEXT, 14.)));
+            });
             body.spawn((
                 StatusLabel,
                 Text::new(""),
@@ -2461,8 +2519,33 @@ pub(super) fn install(app: &mut App) {
             menu.after(super::browser::browse).before(super::input),
             super::cache_settings::update.after(menu),
             dynamic_controls.after(menu),
+            occlusion_controls.after(menu),
         ),
     );
+}
+
+/// Toggles ambient occlusion in the draft and shows it; Apply saves it.
+fn occlusion_controls(
+    mut s: ResMut<Settings>,
+    buttons: Query<&Interaction, (Changed<Interaction>, With<OcclusionButton>)>,
+    mut labels: Query<&mut Text, With<OcclusionLabel>>,
+) {
+    if !s.open {
+        return;
+    }
+    if buttons.iter().any(|i| *i == Interaction::Pressed) {
+        s.draft_ambient_occlusion = !s.draft_ambient_occlusion;
+    }
+    let label = if s.draft_ambient_occlusion {
+        "Ambient occlusion: On"
+    } else {
+        "Ambient occlusion: Off"
+    };
+    for mut text in &mut labels {
+        if text.0 != label {
+            text.0 = label.into();
+        }
+    }
 }
 fn menu(
     mut s: ResMut<Settings>,
@@ -2938,6 +3021,7 @@ impl Settings {
             anti_aliasing: AntiAliasing::Msaa,
             dynamic: Dynamic::default(),
             occlusion_culling: false,
+            ambient_occlusion: false,
         };
         let bindings = bindings_from_saved(&saved);
         Self {
@@ -2956,6 +3040,8 @@ impl Settings {
             draft_graphics: saved.graphics,
             dynamic: saved.dynamic,
             draft_dynamic: saved.dynamic,
+            ambient_occlusion: saved.ambient_occlusion,
+            draft_ambient_occlusion: saved.ambient_occlusion,
             map_cache: None,
             record_matches: false,
             fullscreen: true,
@@ -2969,6 +3055,12 @@ impl Settings {
             status_at: -10.,
             elapsed: 0.,
         }
+    }
+
+    /// Applies an ambient occlusion choice without saving it.
+    pub(super) fn set_ambient_occlusion(&mut self, on: bool) {
+        self.ambient_occlusion = on;
+        self.draft_ambient_occlusion = on;
     }
 }
 
@@ -3131,6 +3223,56 @@ mod tests {
         s.draft_dynamic.next_floor();
         s.restore_defaults();
         assert_eq!(s.draft_dynamic, Dynamic::default());
+    }
+
+    #[test]
+    fn ambient_occlusion_round_trips_settings_cfg_and_follows_the_draft() {
+        assert!(
+            !from_text("volume = 0.5").ambient_occlusion,
+            "off by default"
+        );
+        let mut cfg = from_text("ambient_occlusion = On");
+        assert!(cfg.ambient_occlusion);
+        let text = to_text(&cfg);
+        assert!(text.contains("\nambient_occlusion = on\n"), "{text}");
+        assert!(from_text(&text).ambient_occlusion);
+        cfg.ambient_occlusion = false;
+        assert!(to_text(&cfg).contains("\nambient_occlusion = off\n"));
+        assert!(!from_text("ambient_occlusion = maybe").ambient_occlusion);
+        let json: SavedConfig = serde_json::from_str(r#"{"volume":0.4}"#).unwrap();
+        assert!(!json.ambient_occlusion, "older saves stay off");
+
+        let mut app = App::new();
+        let mut settings = Settings::fresh();
+        settings.open = true;
+        app.insert_resource(settings)
+            .add_systems(Update, occlusion_controls);
+        let button = app
+            .world_mut()
+            .spawn((OcclusionButton, Interaction::None))
+            .id();
+        let label = app.world_mut().spawn((OcclusionLabel, Text::new(""))).id();
+        app.update();
+        assert_eq!(
+            app.world().get::<Text>(label).unwrap().0,
+            "Ambient occlusion: Off"
+        );
+        app.world_mut()
+            .entity_mut(button)
+            .insert(Interaction::Pressed);
+        app.update();
+        assert_eq!(
+            app.world().get::<Text>(label).unwrap().0,
+            "Ambient occlusion: On"
+        );
+        let mut s = app.world_mut().resource_mut::<Settings>();
+        assert!(s.draft_changed());
+        assert!(!s.ambient_occlusion(), "the draft is not applied");
+        s.cancel();
+        assert!(!s.draft_ambient_occlusion);
+        s.draft_ambient_occlusion = true;
+        s.restore_defaults();
+        assert!(!s.draft_ambient_occlusion);
     }
 
     #[test]
