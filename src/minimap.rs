@@ -587,6 +587,7 @@ fn spotted(map: &Range, eyes: &[Vec3], enemy: &Enemy, height: f32) -> bool {
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn contacts(
     map: Res<Range>,
     player: Res<Player>,
