@@ -31,6 +31,7 @@ base64 = { version = "0.22", optional = true }
 [dev-dependencies]
 fc-sim = { path = "../fc-sim", features = ["test-support"] }
 fc-server = { path = "../fc-server", features = ["test-support"] }
+gltf = { version = "1.4", default-features = false, features = ["extras", "utils"] }
 
 # Bevy's GizmoConfigGroup derive emits cfg(target_os = "qnx"), which rustc no
 # longer lists; without this every derive warns (#192).

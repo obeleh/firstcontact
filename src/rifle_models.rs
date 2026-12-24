@@ -124,7 +124,7 @@ pub enum Shape {
     },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Tone {
     /// Blued or parkerized steel.
     Metal,
@@ -134,6 +134,8 @@ pub enum Tone {
     Body,
     /// Scopes and their rings.
     Optic,
+    /// Diamond-cut grip on the M24's focus collar.
+    Knurl,
     /// Exposed edges of the M82A1’s optic rings and rail.
     OpticTrim,
     /// Recoil pads, grips and dark openings.
@@ -261,28 +263,65 @@ fn olive_scope() -> Vec<Part> {
         tube(0.0135, 0.275, [0., y, -0.402], Optic),
         tube(0.019, 0.063, [0., y, -0.55], Optic),
         tube(0.017, 0.040, [0., y, -0.264], Optic),
+        scope_ring(0.0195, 0.0168, 0.006, -0.277, false),
+        tube(0.022, 0.028, [0., y, -0.255], Knurl),
+        scope_ring(0.0225, 0.0168, 0.004, -0.269, false),
+        scope_ring(0.0226, 0.0168, 0.004, -0.241, false),
         // The rim projects in front of the glass on both ends.
         scope_ring(0.023, 0.018, 0.031, -0.582, true),
-        scope_ring(0.022, 0.0167, 0.029, -0.237, true),
+        scope_ring(0.0215, 0.0167, 0.018, -0.2315, false),
+        scope_ring(0.020, 0.0158, 0.002, -0.222, false),
         // A stepped, blackened seat leaves the curved glass visible from
         // the oblique low-ready view without bringing it out past the rim.
         Part {
             tone: Rubber,
-            ..scope_ring(0.0175, 0.0155, 0.006, -0.230, false)
+            ..scope_ring(0.0175, 0.0151, 0.006, -0.230, false)
         },
         lens(0.0185, [0., y, -0.589], OliveLens),
-        lens(0.017, [0., y, -0.233], OliveLens),
+        lens(0.0162, [0., y, -0.231], OliveLens),
         upright(0.0105, 0.018, [0., y + 0.016, -0.389], Optic),
-        upright(0.0113, 0.006, [0., y + 0.026, -0.389], Metal),
+        upright(0.0111, 0.002, [0., y + 0.019, -0.389], Metal),
+        upright(0.0113, 0.008, [0., y + 0.026, -0.389], Optic),
+        Part {
+            at: vec3(0., y + 0.026, -0.389),
+            turn: Quat::from_rotation_x(-FRAC_PI_2),
+            ..scope_ring(0.012, 0.011, 0.006, 0., true)
+        },
+        upright(0.0098, 0.001, [0., y + 0.030, -0.389], Metal),
         across(0.0095, 0.014, [0.016, y, -0.389], Optic),
         across(0.0105, 0.005, [0.024, y, -0.389], Metal),
     ];
     for z in [-0.329, -0.458] {
-        parts.push(block([0.038, 0.010, 0.022], [0., y - 0.041, z], Metal));
-        parts.push(block([0.029, 0.031, 0.016], [0., y - 0.025, z], Optic));
-        parts.push(scope_ring(0.018, 0.013, 0.016, z, false));
-        for x in [-0.016, 0.016] {
-            parts.push(across(0.0031, 0.004, [x, y - 0.027, z], Metal));
+        // A stepped foot on the receiver, a narrower saddle and the two
+        // projecting clamp ears. Leave daylight between the two mounts.
+        parts.push(block([0.035, 0.006, 0.030], [0., y - 0.043, z], Metal));
+        parts.push(block([0.029, 0.006, 0.025], [0., y - 0.038, z], Optic));
+        parts.push(block([0.020, 0.023, 0.016], [0., y - 0.025, z], Optic));
+        parts.push(scope_ring(0.018, 0.013, 0.018, z, false));
+        for side in [-1., 1.] {
+            parts.push(across(0.004, 0.005, [side * 0.015, y - 0.036, z], Metal));
+            parts.push(across(0.002, 0.001, [side * 0.0175, y - 0.036, z], Rubber));
+            for offset in [-0.0027, 0.0027] {
+                parts.push(block(
+                    [0.008, 0.0048, 0.015],
+                    [side * 0.018, y + offset, z],
+                    Optic,
+                ));
+            }
+            for offset in [-0.0037, 0.0037] {
+                parts.push(upright(
+                    0.0026,
+                    0.002,
+                    [side * 0.019, y + 0.0054, z + offset],
+                    Metal,
+                ));
+                parts.push(upright(
+                    0.0013,
+                    0.0006,
+                    [side * 0.019, y + 0.0063, z + offset],
+                    Rubber,
+                ));
+            }
         }
     }
     parts
@@ -370,25 +409,26 @@ pub fn parts(look: Look) -> Vec<Part> {
 fn material(tone: Tone) -> StandardMaterial {
     let (rgb, metallic, roughness) = match tone {
         Tone::Metal => (0x26292c, 0.6, 0.45),
-        Tone::Stock => (0x596040, 0., 0.76),
+        Tone::Stock => (0x676742, 0., 0.78),
         Tone::Body => (0x9b6b47, 0.40, 0.58),
         Tone::Optic => (0x151617, 0.4, 0.35),
+        Tone::Knurl => (0x292a29, 0.52, 0.49),
         Tone::OpticTrim => (0x35312b, 0.62, 0.43),
         Tone::Rubber => (0x111111, 0., 0.95),
         Tone::Lens => (0x15353f, 0., 0.19),
-        Tone::OliveLens => (0x071f20, 0., 0.12),
+        Tone::OliveLens => (0x031015, 0., 0.12),
     };
     StandardMaterial {
         base_color: scene::color(rgb),
         metallic,
         perceptual_roughness: roughness,
-        reflectance: if matches!(tone, Tone::Lens | Tone::OliveLens) {
-            0.78
-        } else {
-            0.5
+        reflectance: match tone {
+            Tone::OliveLens => 0.60,
+            Tone::Lens => 0.78,
+            _ => 0.5,
         },
         specular_tint: match tone {
-            Tone::OliveLens => scene::color(0xcaedff),
+            Tone::OliveLens => scene::color(0x9fe5ec),
             Tone::Lens => scene::color(0xe4dbff),
             _ => Color::WHITE,
         },
@@ -436,7 +476,7 @@ fn join_rings(indices: &mut Vec<u32>, first: u32, second: u32, sides: u32) {
     }
 }
 
-fn grain(brushed: bool) -> Image {
+fn grain(tone: Tone) -> Image {
     use bevy::image::ImageAddressMode::Repeat;
     const SIZE: u32 = 128;
     let mut pixels = Vec::with_capacity((SIZE * SIZE * 4) as usize);
@@ -445,12 +485,23 @@ fn grain(brushed: bool) -> Image {
         seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
         (seed >> 29) as u8
     };
-    for _ in 0..SIZE {
+    let brushed = !matches!(tone, Tone::Stock | Tone::Rubber | Tone::Body | Tone::Knurl);
+    for y in 0..SIZE {
         // The surface pass derives normals and roughness too. Keep this
         // narrow so a glancing reflection still follows the metal curve.
         let line = if brushed { 222 + noise() / 4 } else { 210 };
-        for _ in 0..SIZE {
-            let value = line + if brushed { noise() / 2 } else { noise() };
+        for x in 0..SIZE {
+            let value = match tone {
+                // Cross two repeating sets of diagonals. The cylinder UVs
+                // wrap the pattern around the collar without a seam.
+                Tone::Knurl => {
+                    let ridge = |d: u32| (d % 16).abs_diff(8) as u8;
+                    153 + 11 * ridge(x + y).min(ridge(x + SIZE - y)) + noise()
+                }
+                Tone::Stock => 192 + 3 * noise() + 2 * noise(),
+                _ if brushed => line + noise() / 2,
+                _ => line + noise(),
+            };
             pixels.extend([value, value, value, 255]);
         }
     }
@@ -476,7 +527,7 @@ fn olive_stock_mesh() -> Mesh {
             let power = 0.5 + 0.46 * cheek * sin.max(0.);
             let rounded = |v: f32| v.abs().powf(power).copysign(v);
             vertices.push([width * rounded(cos), center + height * rounded(sin), z]);
-            uvs.push([z * 20., around * 4.]);
+            uvs.push([z * 24., around * 5.]);
             let shade = 0.90 + sin * 0.10;
             colors.push([shade, shade, shade, 1.]);
             if n > 0 && i < SIDES {
@@ -687,8 +738,30 @@ fn mesh(shape: Shape) -> Mesh {
         .expect("textured rifle parts have indexed triangles and UVs")
 }
 
-/// The solids of one look, ready to spawn.
-type Solids = Vec<(Handle<Mesh>, Handle<StandardMaterial>, Transform)>;
+/// The scope, its fasteners and the stock are rigid. Bake their poses
+/// into one mesh per material once, shared by every copy of the rifle.
+fn assembled(look: Look) -> Vec<(Tone, Mesh)> {
+    let mut groups: Vec<(Tone, Mesh)> = Vec::new();
+    for part in parts(look) {
+        let mut piece = mesh(part.shape).transformed_by(part.pose());
+        // A plain cylinder and a bevel with edge wear can share a material.
+        // Mesh::merge needs matching attributes on both sides.
+        if !piece.contains_attribute(Mesh::ATTRIBUTE_COLOR) {
+            piece.insert_attribute(
+                Mesh::ATTRIBUTE_COLOR,
+                vec![[1_f32; 4]; piece.count_vertices()],
+            );
+        }
+        if let Some((_, group)) = groups.iter_mut().find(|(tone, _)| *tone == part.tone) {
+            group.merge(&piece).expect("rifle parts are triangle lists");
+        } else {
+            groups.push((part.tone, piece));
+        }
+    }
+    groups
+}
+
+type Solids = Vec<(Handle<Mesh>, Handle<StandardMaterial>)>;
 
 /// The meshes and materials of every sniper look, made once.
 #[derive(Resource)]
@@ -699,33 +772,35 @@ pub struct RifleModels {
 impl FromWorld for RifleModels {
     fn from_world(world: &mut World) -> Self {
         let mut images = world.resource_mut::<Assets<Image>>();
-        let composite = images.add(grain(false));
-        let metal = images.add(grain(true));
+        let composite = images.add(grain(Tone::Rubber));
+        let metal = images.add(grain(Tone::Metal));
+        let stock = images.add(grain(Tone::Stock));
+        let knurl = images.add(grain(Tone::Knurl));
         let mut tones = vec![];
         let mut looks = vec![];
         world.resource_scope(|world, mut meshes: Mut<Assets<Mesh>>| {
             let mut materials = world.resource_mut::<Assets<StandardMaterial>>();
             for look in Look::SNIPERS {
-                let parts = parts(look)
+                let parts = assembled(look)
                     .into_iter()
-                    .map(|part| {
-                        let material = match tones.iter().find(|(t, _)| *t == part.tone) {
+                    .map(|(tone, mesh)| {
+                        let material = match tones.iter().find(|(t, _)| *t == tone) {
                             Some((_, handle)) => Handle::clone(handle),
                             None => {
-                                let mut finish = material(part.tone);
-                                finish.base_color_texture = match part.tone {
+                                let mut finish = material(tone);
+                                finish.base_color_texture = match tone {
                                     Tone::OliveLens | Tone::Lens => None,
-                                    Tone::Stock | Tone::Rubber | Tone::Body => {
-                                        Some(composite.clone())
-                                    }
+                                    Tone::Stock => Some(stock.clone()),
+                                    Tone::Knurl => Some(knurl.clone()),
+                                    Tone::Rubber | Tone::Body => Some(composite.clone()),
                                     _ => Some(metal.clone()),
                                 };
                                 let handle = materials.add(finish);
-                                tones.push((part.tone, handle.clone()));
+                                tones.push((tone, handle.clone()));
                                 handle
                             }
                         };
-                        (meshes.add(mesh(part.shape)), material, part.pose())
+                        (meshes.add(mesh), material)
                     })
                     .collect();
                 looks.push((look, parts));
@@ -767,12 +842,8 @@ pub fn attach(
                     Visibility::Hidden,
                 ))
                 .with_children(|model| {
-                    for (mesh, material, pose) in parts {
-                        model.spawn((
-                            Mesh3d(mesh.clone()),
-                            MeshMaterial3d(material.clone()),
-                            *pose,
-                        ));
+                    for (mesh, material) in parts {
+                        model.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(material.clone())));
                     }
                 });
             }
@@ -894,6 +965,48 @@ mod tests {
                         "{look:?} {:?} has normal {normal:?}",
                         part.shape
                     );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn batching_preserves_the_vertices_and_triangles_of_each_finish() {
+        for look in Look::SNIPERS {
+            for (tone, batch) in assembled(look) {
+                let mut vertices = Vec::new();
+                let mut indices = 0;
+                for part in parts(look).iter().filter(|part| part.tone == tone) {
+                    let piece = mesh(part.shape);
+                    let positions = piece
+                        .attribute(Mesh::ATTRIBUTE_POSITION)
+                        .unwrap()
+                        .as_float3()
+                        .unwrap();
+                    vertices.extend(
+                        positions
+                            .iter()
+                            .map(|&p| part.pose().transform_point(p.into())),
+                    );
+                    indices += piece.indices().unwrap().len();
+                }
+                // Bevy accepts unequal attribute lengths when merging. A missing
+                // color channel would silently truncate the rendered mesh.
+                for (attribute, values) in batch.attributes() {
+                    assert_eq!(
+                        values.len(),
+                        vertices.len(),
+                        "{look:?} {tone:?} {attribute:?}"
+                    );
+                }
+                assert_eq!(batch.indices().unwrap().len(), indices);
+                let positions = batch
+                    .attribute(Mesh::ATTRIBUTE_POSITION)
+                    .unwrap()
+                    .as_float3()
+                    .unwrap();
+                for (point, &actual) in vertices.iter().zip(positions) {
+                    assert!(point.abs_diff_eq(actual.into(), 1e-6), "{look:?} {tone:?}");
                 }
             }
         }
@@ -1022,7 +1135,9 @@ mod tests {
                 1.
             };
             assert_eq!(transform.scale.z, stretch, "{rifle:?}");
-            assert_eq!(children.len(), parts(rifle.look).len());
+            let finishes: std::collections::HashSet<_> =
+                parts(rifle.look).iter().map(|part| part.tone).collect();
+            assert_eq!(children.len(), finishes.len());
             built += 1;
         }
         assert_eq!(built, 4, "two sniper looks in each of two slots");
