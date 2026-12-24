@@ -27,9 +27,10 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      # Test against the actual synthetic merge parent. The event base can lag main.
       - name: Check version policy and release numbering
         env:
-          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.before }}
         run: |
           python3 scripts/fc_version.py verify "$BASE"
           sh scripts/test-version.sh
@@ -39,7 +40,7 @@ jobs:
           key: lint
       - name: Lint the lines this change touches
         env:
-          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.before }}
         run: |
           # A new branch or a force push has no usable "before" commit.
           if ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then BASE=HEAD~1; fi
@@ -65,7 +66,7 @@ jobs:
           key: lint-client
       - name: Lint the lines this change touches, client included
         env:
-          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.before }}
         run: |
           # A new branch or a force push has no usable "before" commit.
           if ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then BASE=HEAD~1; fi

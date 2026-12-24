@@ -13,7 +13,7 @@
 //! shows: in first person, on the player's shadow and on every remote
 //! soldier.
 use super::*;
-use crate::sim::RifleVariant;
+use crate::sim::{GRENADIER_RIFLE_LABEL, RifleVariant, UnitRole};
 use bevy::mesh::{Indices, PrimitiveTopology};
 use std::f32::consts::FRAC_PI_2;
 
@@ -22,6 +22,8 @@ use std::f32::consts::FRAC_PI_2;
 pub enum Look {
     /// The charcoal M16A4 with its raised carry handle.
     Charcoal,
+    /// The Grenadier’s M16A4 with a carbon launcher.
+    Carbon,
     /// The coyote-tan M4A1 with its reflex sight.
     Coyote,
     /// The Mk12 with its midnight steel finish and long optic.
@@ -47,12 +49,16 @@ impl Look {
 
     /// The look for the weapon a scoreboard row names, as in `M24 SWS`.
     pub fn of_label(label: &str) -> Self {
-        RifleVariant::parse(label).map_or(Self::Charcoal, Self::of)
+        if label == GRENADIER_RIFLE_LABEL {
+            Self::Carbon
+        } else {
+            RifleVariant::parse(label).map_or(Self::Charcoal, Self::of)
+        }
     }
 
     fn rifle(self) -> RifleVariant {
         match self {
-            Self::Charcoal => RifleVariant::Service,
+            Self::Charcoal | Self::Carbon => RifleVariant::Service,
             Self::Coyote => RifleVariant::Carbine,
             Self::Midnight => RifleVariant::Marksman,
             Self::Bolt => RifleVariant::SniperBolt,
@@ -80,15 +86,11 @@ pub struct RifleLook {
     pub owner: Owner,
 }
 
-/// The look an owner's rifle shows. `local` is the player's rifle and
+/// The look an owner's rifle shows. `local` is the player's kit and
 /// `weapon` names a remote soldier's weapon from the scoreboard.
-pub fn wanted<'a>(
-    owner: Owner,
-    local: RifleVariant,
-    weapon: impl Fn(u64) -> Option<&'a str>,
-) -> Look {
+pub fn wanted<'a>(owner: Owner, local: Look, weapon: impl Fn(u64) -> Option<&'a str>) -> Look {
     match owner {
-        Owner::Local => Look::of(local),
+        Owner::Local => local,
         Owner::Remote(id) => weapon(id).map_or(Look::Charcoal, Look::of_label),
         Owner::Fixed => Look::Charcoal,
     }
@@ -261,7 +263,7 @@ fn olive_scope() -> Vec<Part> {
 pub fn parts(look: Look) -> Vec<Part> {
     use Tone::*;
     match look {
-        Look::Charcoal | Look::Coyote | Look::Midnight => vec![],
+        Look::Charcoal | Look::Carbon | Look::Coyote | Look::Midnight => vec![],
         Look::Bolt => {
             let mut parts = vec![
                 Part {
@@ -642,8 +644,13 @@ pub fn show(
             .find(|s| s.id == id)
             .map(|s| s.weapon.as_str())
     };
+    let local = if p.role == UnitRole::Grenadier {
+        Look::Carbon
+    } else {
+        Look::of(p.rifle)
+    };
     for (rifle, mut visibility) in &mut looks {
-        visibility.set_if_neq(if wanted(rifle.owner, p.rifle, weapon) == rifle.look {
+        visibility.set_if_neq(if wanted(rifle.owner, local, weapon) == rifle.look {
             Visibility::Inherited
         } else {
             Visibility::Hidden
@@ -702,13 +709,15 @@ mod tests {
             4 => Some("M82A1"),
             7 => Some("M24 SWS"),
             9 => Some("M4A1"),
+            10 => Some(GRENADIER_RIFLE_LABEL),
             _ => None,
         };
-        let local = RifleVariant::SniperBolt;
+        let local = Look::Bolt;
         assert_eq!(wanted(Owner::Local, local, board), Look::Bolt);
         assert_eq!(wanted(Owner::Remote(4), local, board), Look::Heavy);
         assert_eq!(wanted(Owner::Remote(7), local, board), Look::Bolt);
         assert_eq!(wanted(Owner::Remote(9), local, board), Look::Coyote);
+        assert_eq!(wanted(Owner::Remote(10), local, board), Look::Carbon);
         assert_eq!(
             wanted(Owner::Remote(5), local, board),
             Look::Charcoal,
@@ -790,7 +799,7 @@ mod tests {
             app.world_mut()
                 .spawn(RifleSlot { owner, stretch })
                 .with_children(|slot| {
-                    for look in [Look::Charcoal, Look::Coyote, Look::Midnight] {
+                    for look in [Look::Charcoal, Look::Carbon, Look::Coyote, Look::Midnight] {
                         slot.spawn(RifleLook { look, owner });
                     }
                 })
@@ -821,6 +830,16 @@ mod tests {
             assert_eq!(shown(&mut app, mine), [look], "{rifle:?}");
             assert_eq!(shown(&mut app, dummy), [Look::Charcoal]);
         }
+        app.world_mut().resource_mut::<Player>().role = UnitRole::Grenadier;
+        for slot in [
+            crate::sim::WeaponSlot::Rifle,
+            crate::sim::WeaponSlot::Launcher,
+        ] {
+            app.world_mut().resource_mut::<Player>().slot = slot;
+            app.update();
+            assert_eq!(shown(&mut app, mine), [Look::Carbon]);
+        }
+
         // Each sniper look is built once per slot, and a third-person one is
         // stretched to its rifle's barrel.
         let world = app.world_mut();
