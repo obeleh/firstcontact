@@ -57,7 +57,11 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
     pbr.diffuse_occlusion = occlusion * (0.25 + 0.65 * surroundings(pbr.N).rgb);
     let lit = apply_pbr_lighting(pbr);
     let radiance = reflection(reflected, roughness) * lights.ambient_color.rgb * view.exposure;
-    let glint = radiance * specular * occlusion * pbr.specular_occlusion * (1.0 - roughness * 0.78);
+    // Cool coating on polished lenses, strongest towards the rim.
+    let lens = hand_shadow * (1.0 - smoothstep(0.2, 0.3, roughness)) * (1.0 - finish.metallic);
+    let rim = pow(1.0 - saturate(dot(pbr.N, pbr.V)), 3.0);
+    let coating = mix(vec3<f32>(1.0), vec3<f32>(0.68, 1.15, 1.48) * (1.0 + rim), lens);
+    let glint = radiance * coating * specular * occlusion * pbr.specular_occlusion * (1.0 - roughness * 0.78);
     var out: FragmentOutput;
     out.color = main_pass_post_lighting_processing(pbr, vec4<f32>(lit.rgb + glint, lit.a));
     return out;
