@@ -1,5 +1,6 @@
-//! F inspect view. Geometry beyond the local shot trace is available only in
-//! offline practice or to a connected, server-authorized administrator.
+//! Inspect view, from Inspect Last Shot in the F5 admin menu (#288). It is
+//! available only in offline practice or to a connected, server-authorized
+//! administrator.
 use super::*;
 
 #[derive(Default, Reflect, GizmoConfigGroup)]

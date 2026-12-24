@@ -123,7 +123,7 @@ The tests in `src/hit_audit.rs` assert these properties:
 
 A server admin can see why the server scored each shot (#163). When an admin's bullet lands, the server explains it in `src/shot_trace.rs` and sends the result to that admin only. It checks the shot against the same rewound poses and damage volumes it hit-tested. The server never sends a trace to another player.
 
-Press F (inspect view) to show the latest trace. The HUD gives:
+Open the admin menu (F5) and press Inspect Last Shot to show the latest trace. The HUD gives:
 
 - the shot's event id and input sequence number
 - the tick the trigger was pulled

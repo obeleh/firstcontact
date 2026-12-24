@@ -6,7 +6,7 @@
 //! the bullet's path, how far the path passed from their damage volumes,
 //! and the surface that stopped it when cover took a bullet that would have
 //! struck. It is sent only to its shooter, and only to an authorized admin,
-//! whose inspect view (F) draws it next to the hitboxes of #153.
+//! whose inspect view (F5 admin menu) draws it next to the hitboxes of #153.
 use crate::net::Pose;
 use crate::rewind;
 use crate::sim::Shot;
