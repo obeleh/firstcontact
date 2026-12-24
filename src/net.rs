@@ -271,29 +271,27 @@ pub struct Event {
 /// Another soldier as a snapshot shows them. Fields only drawn, not
 /// simulated, travel coarsened so a full server's snapshot fits one datagram.
 #[derive(Serialize, Deserialize, Clone, Copy)]
+#[serde(into = "WirePose", from = "WirePose")]
 pub struct Pose {
     pub stride: f32,
-    #[serde(with = "packed::speed")]
     pub speed: Vec3,
     /// Health left, zero once down. Teammates show it while spectated (#267).
     pub hp: u8,
     pub id: u64,
     pub feet: Vec3,
-    #[serde(with = "packed::centimetres")]
     pub height: f32,
     pub yaw: f32,
     /// Where the soldier looks up or down, for the killcam (#252).
-    #[serde(with = "packed::pitch")]
     pub pitch: f32,
-    #[serde(with = "packed::signed_centimetres")]
     pub lean: f32,
     /// In the air after a takeoff; clears on the landing that follows.
     pub jumped: bool,
     /// Shuffle walking, so footsteps stay hushed (#208).
     pub shuffle: bool,
     /// Seconds left on the server's reload timer, zero when not reloading.
-    #[serde(with = "packed::fiftieths")]
     pub reload: f32,
+    /// Rounds left in the held weapon, for the killcam (#341).
+    pub ammo: u8,
 }
 impl Pose {
     pub fn alive(&self) -> bool {
@@ -315,10 +313,71 @@ impl Pose {
             jumped: p.jumped,
             shuffle: p.shuffle,
             reload: p.reload.max(0.),
+            ammo: p.ammo_readout().in_magazine,
         }
     }
 }
 /// Compact wire forms for [`Pose`] fields.
+/// [`Pose`] on the wire: its two flags share one byte, which pays for the
+/// rounds byte (#341) and keeps a full server's snapshot in one datagram.
+#[derive(Serialize, Deserialize)]
+struct WirePose {
+    stride: f32,
+    #[serde(with = "packed::speed")]
+    speed: Vec3,
+    hp: u8,
+    id: u64,
+    feet: Vec3,
+    #[serde(with = "packed::centimetres")]
+    height: f32,
+    yaw: f32,
+    #[serde(with = "packed::pitch")]
+    pitch: f32,
+    #[serde(with = "packed::signed_centimetres")]
+    lean: f32,
+    /// Bit 0 jumped, bit 1 shuffle.
+    flags: u8,
+    #[serde(with = "packed::fiftieths")]
+    reload: f32,
+    ammo: u8,
+}
+impl From<Pose> for WirePose {
+    fn from(p: Pose) -> Self {
+        WirePose {
+            stride: p.stride,
+            speed: p.speed,
+            hp: p.hp,
+            id: p.id,
+            feet: p.feet,
+            height: p.height,
+            yaw: p.yaw,
+            pitch: p.pitch,
+            lean: p.lean,
+            flags: u8::from(p.jumped) | u8::from(p.shuffle) << 1,
+            reload: p.reload,
+            ammo: p.ammo,
+        }
+    }
+}
+impl From<WirePose> for Pose {
+    fn from(w: WirePose) -> Self {
+        Pose {
+            stride: w.stride,
+            speed: w.speed,
+            hp: w.hp,
+            id: w.id,
+            feet: w.feet,
+            height: w.height,
+            yaw: w.yaw,
+            pitch: w.pitch,
+            lean: w.lean,
+            jumped: w.flags & 1 != 0,
+            shuffle: w.flags & 2 != 0,
+            reload: w.reload,
+            ammo: w.ammo,
+        }
+    }
+}
 mod packed {
     use bevy::math::Vec3;
     use serde::{Deserialize, Deserializer, Serializer};
@@ -6984,6 +7043,22 @@ mod tests {
     }
 
     #[test]
+    fn a_poses_flags_and_rounds_survive_the_wire() {
+        for (jumped, shuffle) in [(false, false), (true, false), (false, true), (true, true)] {
+            let pose = Pose {
+                jumped,
+                shuffle,
+                ammo: 27,
+                hp: 64,
+                ..Pose::of(9, &Player::default())
+            };
+            let back: Pose = postcard::from_bytes(&postcard::to_stdvec(&pose).unwrap()).unwrap();
+            assert_eq!((back.jumped, back.shuffle), (jumped, shuffle));
+            assert_eq!((back.ammo, back.hp, back.id), (27, 64, 9));
+        }
+    }
+
+    #[test]
     fn a_full_servers_snapshot_fits_one_datagram() {
         let pose = |id| Pose {
             stride: 13.7,
@@ -6998,6 +7073,7 @@ mod tests {
             jumped: false,
             shuffle: false,
             reload: 2.15,
+            ammo: 0,
         };
         // Bot ids are the longest on the wire.
         let others = (1..MAX_PLAYERS as u64)
@@ -7712,8 +7788,8 @@ mod tests {
         let encoded =
             transport::encode(&transport::Reply::Welcome(Level::Embassy, 3, revision)).unwrap();
         assert!(
-            encoded.starts_with(b"FC38"),
-            "expected FC38 tag, got {:?}",
+            encoded.starts_with(b"FC39"),
+            "expected FC39 tag, got {:?}",
             &encoded[..4.min(encoded.len())]
         );
         match transport::decode::<transport::Reply>(&encoded).unwrap() {
@@ -7733,6 +7809,7 @@ mod tests {
         for tag in [
             b"FC10", b"FC21", b"FC22", b"FC23", b"FC24", b"FC25", b"FC26", b"FC27", b"FC28",
             b"FC29", b"FC30", b"FC31", b"FC32", b"FC33", b"FC34", b"FC35", b"FC36", b"FC37",
+            b"FC38",
         ] {
             let mut legacy = tag.to_vec();
             legacy.extend_from_slice(&[0; 8]);

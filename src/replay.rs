@@ -29,7 +29,8 @@ pub const MAGIC: &[u8; 4] = b"FCRP";
 /// Format 5: [`Event`] carries the shooter's rifle (#240).
 /// Format 6: [`Score`] carries the scoreboard's stats (#284).
 /// Format 7: [`Match`] carries the objective's state (#255).
-pub const FORMAT: u16 = 7;
+/// Format 8: [`Pose`] carries the rounds in the held weapon (#341).
+pub const FORMAT: u16 = 8;
 /// The file name extension, without the dot.
 pub const EXTENSION: &str = "replay";
 /// Frames in a full chunk: five seconds at 64 ticks a second.
