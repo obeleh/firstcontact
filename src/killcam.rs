@@ -1,12 +1,14 @@
 //! Killcam (#252): after a rifle or grenade kill, the camera replays the
 //! last five seconds from the killer's eyes, with their crosshair, name,
 //! weapon and the hits that brought you down, and their health and rounds
-//! left as the replay runs (#341). A fall, a team switch or your own grenade has
+//! left as the replay runs (#341), which the bottom-right health and ammo
+//! HUD show too (#414). A fall, a team switch or your own grenade has
 //! no killer to watch, so those deaths keep the plain death view.
 use super::{Controls, Sound, hud_style, muzzle_flash, rifle_report, scene};
+use crate::injury::Health;
 use crate::net::{self, Cause, DT, Kill, Pose};
 use crate::playback::Recording;
-use crate::sim::{Player, Range};
+use crate::sim::{Player, Range, RifleVariant};
 use bevy::prelude::*;
 
 /// Seconds of the death view before the replay starts.
@@ -32,6 +34,9 @@ pub struct Replay {
     pub weapon: String,
     pub hits: u32,
     pub damage: u32,
+    /// The rifle the killer last fired in the replay, which sets the
+    /// magazine size the ammo HUD shows (#414). `None` when they fired none.
+    rifle: Option<RifleVariant>,
     /// Server tick of the first replayed frame.
     start: u64,
     /// Ticks replayed so far.
@@ -69,7 +74,11 @@ pub fn replay(kill: &Kill, me: u64, recording: &Recording) -> Option<Replay> {
     let death = recording.death(me)?;
     let start = death.saturating_sub((LEAD / DT).round() as u64);
     let (mut hits, mut damage) = (0, 0);
+    let mut rifle = None;
     for e in recording.events(start, death) {
+        if e.shooter == killer.id {
+            rifle = Some(e.rifle);
+        }
         if e.landed
             && e.victim == Some(me)
             && e.shooter == killer.id
@@ -85,6 +94,7 @@ pub fn replay(kill: &Kill, me: u64, recording: &Recording) -> Option<Replay> {
         weapon,
         hits,
         damage,
+        rifle,
         start,
         ticks: 0,
     })
@@ -237,6 +247,48 @@ pub fn camera(
 pub fn poses(link: &net::Client, killcam: &Killcam, fraction: f32) -> Option<(Vec<Pose>, u64)> {
     let replay = killcam.replay.as_ref()?;
     Some((link.recording.at(replay.tick(fraction)), replay.killer))
+}
+
+/// The killer as the bottom-right HUD shows them at the replayed moment
+/// (#414): their health, and the rounds and reload of the rifle they
+/// fired. `None` outside a replay. A killer who fired no rifle in the
+/// replay keeps the player's own rifle, so only their health shows.
+pub fn killer(
+    link: &net::Client,
+    killcam: &Killcam,
+    own: &Player,
+    fraction: f32,
+) -> Option<Player> {
+    killer_at(&link.recording, killcam.replay.as_ref()?, own, fraction)
+}
+
+fn killer_at(
+    recording: &Recording,
+    replay: &Replay,
+    own: &Player,
+    fraction: f32,
+) -> Option<Player> {
+    let poses = recording.at(replay.tick(fraction));
+    let pose = poses.iter().find(|p| p.id == replay.killer)?;
+    let mut shown = Player {
+        health: Health {
+            hp: pose.hp,
+            ..default()
+        },
+        ..soldier(pose)
+    };
+    match replay.rifle {
+        Some(rifle) => {
+            shown.rifle = rifle;
+            shown.ammo = pose.ammo;
+            shown.reload = pose.reload;
+        }
+        None => {
+            shown.rifle = own.rifle;
+            shown.ammo = own.ammo;
+        }
+    }
+    Some(shown)
 }
 
 #[derive(Component)]
@@ -515,6 +567,73 @@ mod tests {
             shown(1000.).as_deref(),
             Some("64 HP   25 AMMO"),
             "at the kill"
+        );
+    }
+
+    #[test]
+    fn the_hud_shows_the_killers_health_and_magazine_through_the_replay() {
+        use crate::sim::RifleVariant::{Marksman, Service};
+        let mut recorded = Recording::default();
+        for tick in 600..1100u64 {
+            let mut killer = pose(2, true, 0.);
+            killer.hp = if tick < 900 { 100 } else { 64 };
+            killer.ammo = if tick < 950 { 20 } else { 17 };
+            killer.reload = if tick == 700 { 1.5 } else { 0. };
+            recorded.push(tick, vec![pose(1, tick < 1000, 5.), killer]);
+        }
+        let mut shot = hit(990, 2, 40, 60);
+        shot.rifle = Marksman;
+        recorded.event(shot);
+        let rifle = Cause::Rifle {
+            weapon: "Mk12".into(),
+            headshot: false,
+            wallbang: false,
+        };
+        let mut replay = replay(&kill(2, rifle.clone()), 1, &recorded).unwrap();
+        let own = Player {
+            health: Health { hp: 0, ..default() },
+            rifle: Service,
+            ammo: 3,
+            ..default()
+        };
+
+        let start = killer_at(&recorded, &replay, &own, 0.).unwrap();
+        assert_eq!(
+            start.health.hp, 100,
+            "the killer's health, not the player's 0"
+        );
+        let readout = start.ammo_readout();
+        assert_eq!(readout.in_magazine, 20);
+        assert_eq!(
+            readout.capacity,
+            Marksman.specs().capacity,
+            "the killer's rifle"
+        );
+
+        replay.ticks = 1000 - replay.start;
+        let at_kill = killer_at(&recorded, &replay, &own, 0.).unwrap();
+        assert_eq!(at_kill.health.hp, 64);
+        assert_eq!(at_kill.ammo_readout().in_magazine, 17);
+
+        replay.ticks = 700 - replay.start;
+        let reloading = killer_at(&recorded, &replay, &own, 0.).unwrap();
+        assert!(
+            reloading.ammo_readout().reloading,
+            "the killer's reload shows"
+        );
+
+        // A killer who fired no rifle in the window shows their health only.
+        let mut quiet = Recording::default();
+        for tick in 600..1100u64 {
+            quiet.push(tick, vec![pose(1, tick < 1000, 5.), pose(2, true, 0.)]);
+        }
+        let replay = super::replay(&kill(2, rifle), 1, &quiet).unwrap();
+        let shown = killer_at(&quiet, &replay, &own, 0.).unwrap();
+        assert_eq!(shown.health.hp, 100);
+        let readout = shown.ammo_readout();
+        assert_eq!(
+            (readout.in_magazine, readout.capacity),
+            (3, Service.specs().capacity)
         );
     }
 
