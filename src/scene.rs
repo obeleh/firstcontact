@@ -617,6 +617,19 @@ pub fn setup(
         ))
         .with_children(|panel| {
             panel.spawn((
+                callout::Location,
+                Text::default(),
+                TextFont {
+                    font_size: 16.,
+                    ..default()
+                },
+                TextColor(color(hud_style::ACCENT_NORMAL)),
+                Node {
+                    display: Display::None,
+                    ..default()
+                },
+            ));
+            panel.spawn((
                 StanceLabel,
                 Text::new("STAND"),
                 TextFont {
