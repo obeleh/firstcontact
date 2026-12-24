@@ -52,10 +52,27 @@ const HOVERED: Color = Color::srgba(0.20, 0.27, 0.24, 0.96);
 const PRESSED: Color = Color::srgb(1., 0.68, 0.33);
 
 pub(super) fn setup(mut commands: Commands) {
+    let buttons = Choice::ALL.map(|choice| (choice, choice.label()));
+    card(
+        &mut commands,
+        (MenuPanel, GlobalZIndex(25)),
+        Some(format!("v{}", crate::version())),
+        &buttons,
+    );
+}
+
+/// A hidden full-window panel tagged with `panel`, with a card in the
+/// middle that holds the title, an optional subtitle and one button per
+/// `(tag, label)`. The main menu and the Escape menu (#418) share it.
+pub(super) fn card<C: Component + Copy>(
+    commands: &mut Commands,
+    panel: impl Bundle,
+    subtitle: Option<String>,
+    buttons: &[(C, &'static str)],
+) {
     commands
         .spawn((
-            MenuPanel,
-            GlobalZIndex(25),
+            panel,
             Node {
                 position_type: PositionType::Absolute,
                 width: percent(100),
@@ -89,21 +106,23 @@ pub(super) fn setup(mut commands: Commands) {
                     },
                     TextColor(ACCENT),
                 ));
-                card.spawn((
-                    Text::new(format!("v{}", crate::version())),
-                    TextFont {
-                        font_size: 13.,
-                        ..default()
-                    },
-                    TextColor(scene::color(hud_style::TEXT_SECONDARY)),
-                    Node {
-                        margin: UiRect::bottom(px(8)),
-                        ..default()
-                    },
-                ));
-                for choice in Choice::ALL {
+                if let Some(subtitle) = subtitle {
                     card.spawn((
-                        choice,
+                        Text::new(subtitle),
+                        TextFont {
+                            font_size: 13.,
+                            ..default()
+                        },
+                        TextColor(scene::color(hud_style::TEXT_SECONDARY)),
+                        Node {
+                            margin: UiRect::bottom(px(8)),
+                            ..default()
+                        },
+                    ));
+                }
+                for &(tag, label) in buttons {
+                    card.spawn((
+                        tag,
                         Button,
                         Node {
                             padding: UiRect::axes(px(18), px(12)),
@@ -114,7 +133,7 @@ pub(super) fn setup(mut commands: Commands) {
                     ))
                     .with_children(|button| {
                         button.spawn((
-                            Text::new(choice.label()),
+                            Text::new(label),
                             TextFont {
                                 font_size: 17.,
                                 ..default()
@@ -127,8 +146,20 @@ pub(super) fn setup(mut commands: Commands) {
         });
 }
 
+/// Puts a panel's buttons back to rest when it is shown or hidden. A
+/// hidden button keeps its last state, such as Pressed for the choice that
+/// closed the panel, and would show it again when the panel returns.
+pub(super) fn unpress<C: Component>(
+    buttons: &mut Query<(&C, &mut Interaction, &mut BackgroundColor)>,
+) {
+    for (_, mut interaction, mut color) in buttons {
+        interaction.set_if_neq(Interaction::None);
+        color.0 = BUTTON;
+    }
+}
+
 /// The button colour for its pointer state.
-fn shade(interaction: Interaction) -> Color {
+pub(super) fn shade(interaction: Interaction) -> Color {
     match interaction {
         Interaction::Pressed => PRESSED,
         Interaction::Hovered => HOVERED,
@@ -144,7 +175,7 @@ pub(super) fn update(
     (mut theater, watch): (ResMut<theater::Theater>, Res<watch::Watch>),
     link: Option<Res<net::Client>>,
     mut panel: Single<&mut Node, With<MenuPanel>>,
-    mut buttons: Query<(&Choice, &Interaction, &mut BackgroundColor), Changed<Interaction>>,
+    mut buttons: Query<(&Choice, &mut Interaction, &mut BackgroundColor)>,
     mut c: ResMut<Controls>,
     mut cursor: Single<&mut CursorOptions>,
     mut exit: MessageWriter<AppExit>,
@@ -157,6 +188,7 @@ pub(super) fn update(
     let display = if root { Display::Flex } else { Display::None };
     if panel.display != display {
         panel.display = display;
+        unpress(&mut buttons);
     }
     if !menu.open {
         return;
@@ -168,6 +200,9 @@ pub(super) fn update(
     cursor.visible = true;
     cursor.grab_mode = CursorGrabMode::None;
     for (choice, interaction, mut color) in &mut buttons {
+        if !interaction.is_changed() {
+            continue;
+        }
         color.0 = shade(*interaction);
         if !root || *interaction != Interaction::Pressed {
             continue;
@@ -343,6 +378,32 @@ mod tests {
             .unwrap()
             .display
             == Display::Flex
+    }
+
+    #[test]
+    fn a_reopened_menu_shows_no_button_still_pressed() {
+        let mut app = app();
+        let world = app.world_mut();
+        for (c, mut interaction) in world.query::<(&Choice, &mut Interaction)>().iter_mut(world) {
+            if *c == Choice::Range {
+                *interaction = Interaction::Pressed;
+            }
+        }
+        app.update();
+        app.update();
+        assert!(!shown(&mut app), "the range closed the menu");
+        // Back from a match through the Escape menu (#418).
+        app.world_mut().resource_mut::<MainMenu>().open = true;
+        app.update();
+        assert!(shown(&mut app));
+        let world = app.world_mut();
+        for (c, interaction, color) in world
+            .query::<(&Choice, &Interaction, &BackgroundColor)>()
+            .iter(world)
+        {
+            assert_eq!(*interaction, Interaction::None, "{c:?}");
+            assert_eq!(color.0, BUTTON, "{c:?}");
+        }
     }
 
     #[test]
