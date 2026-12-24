@@ -4868,7 +4868,11 @@ mod prediction {
                 self.retry_at = None;
                 let address = self.address.clone();
                 let ms = self.latency_ms;
-                let saved = self.channel.name.clone().or_else(saved_nickname);
+                let saved = self
+                    .channel
+                    .rejoin_name()
+                    .map(str::to_owned)
+                    .or_else(saved_nickname);
                 let progress = std::sync::Arc::new(std::sync::Mutex::new(Progress::default()));
                 self.retry_progress = progress.clone();
                 self.retry = Some(std::thread::spawn(move || {
