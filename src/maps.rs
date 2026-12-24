@@ -1857,8 +1857,8 @@ mod tests {
         assert!(many.validate(Level::Embassy).is_err());
     }
 
-    /// Embassy's back yard is a private staff terrace (#348). Statues on
-    /// plinths stand where the two truck cabins stood, the open generator is
+    /// Embassy's back yard is a private staff terrace (#348). Marble lions
+    /// (#413) on plinths sit where the two truck cabins stood, the open generator is
     /// gone, weeds and rocks are cleared off the paving, and café tables
     /// stand on it.
     #[test]
@@ -1895,15 +1895,36 @@ mod tests {
                 map.solids.iter().any(|s| s.collision_only
                     && over(s.pos)
                     && s.pos[1] - s.size[1] / 2. >= top
-                    && s.size[1] > 1.5),
+                    && s.size[1] > 1.2),
                 "statue at x {x} has no solid figure"
             );
             assert!(
                 map.decorations
                     .iter()
-                    .any(|d| d.shape == Shape::Sphere && over(d.pos) && d.pos[1] > top + 1.5),
+                    .any(|d| d.shape == Shape::Sphere && over(d.pos) && d.pos[1] > top + 0.9),
                 "statue at x {x} has no head"
             );
+            // The statue is carved from pale polished marble (#413), not the
+            // dark metal figure it replaced.
+            let parts: Vec<_> = map
+                .decorations
+                .iter()
+                .filter(|d| over(d.pos) && d.pos[1] > top + 0.1)
+                .collect();
+            assert!(
+                parts.len() >= 15,
+                "statue at x {x} has {} parts",
+                parts.len()
+            );
+            for d in parts {
+                let m = &d.material;
+                let lowest = [16, 8, 0].map(|s| (m.color >> s) & 0xff).into_iter().min();
+                assert!(
+                    lowest > Some(0xc0) && m.metallic == 0. && m.roughness < 0.4,
+                    "statue part at {:?} is not polished marble: {m:?}",
+                    d.pos
+                );
+            }
         }
         let weeds = map
             .scenery
