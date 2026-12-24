@@ -957,6 +957,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
                     doors,
                     record_matches,
                     killcam::hud.after(respawn_message),
+                    killcam::status_line.after(killcam::hud),
                     killcam::camera.after(display),
                     spectate::update.after(display).after(kit::remotes),
                     spectate::hud.after(spectate::update).after(respawn_message),
