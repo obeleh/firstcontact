@@ -256,6 +256,8 @@ pub(super) struct Channel {
     pub name: Option<String>,
     pub scores: Vec<super::Score>,
     pub game: Option<super::Match>,
+    /// Seconds left on a timed deathmatch when the server last said (#360).
+    pub deathmatch_clock: Option<u32>,
     /// Recent kills for the feed, oldest first, with when each arrived.
     pub kills: Vec<(Instant, super::Kill)>,
     /// Traces of this admin's latest shots, oldest first (#163).
@@ -444,7 +446,10 @@ impl Channel {
                         game_log::emit(Tag::Match, &text);
                     }
                     self.logged = Some(game_log::headline(&state));
-                    self.game = (state.mode != super::GameMode::Deathmatch).then_some(state);
+                    let deathmatch = state.mode == super::GameMode::Deathmatch;
+                    self.deathmatch_clock =
+                        (deathmatch && state.seconds > 0).then_some(state.seconds);
+                    self.game = (!deathmatch).then_some(state);
                 }
                 (_, false, Reply::Kill(kill)) => {
                     game_log::emit(Tag::Kill, &game_log::kill(&kill));

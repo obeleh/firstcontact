@@ -41,6 +41,8 @@ const PASSWORD_LIMIT: usize = 64;
 const DEFAULT_BOT_SKILL: u8 = 3;
 /// The freeze times F5 offers; `/freeze` takes any up to the server's limit.
 const FREEZE_CHOICES: [u8; 5] = [0, 5, 10, 15, 20];
+/// The deathmatch time limits F5 offers, in minutes; 0 for none (#360).
+const TIME_LIMIT_CHOICES: [u8; 4] = [5, 10, 15, 0];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AdminAction {
@@ -48,6 +50,8 @@ pub enum AdminAction {
     Iff(net::Iff),
     /// Seconds of freeze time at the start of each round (#257).
     Freeze(u8),
+    /// Minutes a deathmatch lasts, 0 for no limit (#360).
+    TimeLimit(u8),
     MatchRestart,
     MatchEnd,
     AddBot,
@@ -169,6 +173,10 @@ impl AdminAction {
             Self::Freeze(10) => "10s",
             Self::Freeze(15) => "15s",
             Self::Freeze(_) => "20s",
+            Self::TimeLimit(5) => "5 min",
+            Self::TimeLimit(10) => "10 min",
+            Self::TimeLimit(15) => "15 min",
+            Self::TimeLimit(_) => "No limit",
             Self::MatchStart => "Force Start",
             Self::MatchRestart => "Restart Round",
             Self::MatchEnd => "End Match",
@@ -303,6 +311,8 @@ impl ServerControls {
             AdminAction::Logout => "/logout".into(),
             AdminAction::Iff(mode) => format!("/iff {}", mode.label()),
             AdminAction::Freeze(seconds) => format!("/freeze {seconds}"),
+            AdminAction::TimeLimit(0) => "/timelimit off".into(),
+            AdminAction::TimeLimit(minutes) => format!("/timelimit {minutes}"),
             AdminAction::MatchStart => "/match start".into(),
             AdminAction::MatchRestart => "/match restart".into(),
             AdminAction::MatchEnd => "/match end".into(),
@@ -599,6 +609,12 @@ pub(super) fn setup(mut commands: Commands) {
                     row.spawn(label("FREEZE TIME", 12., muted));
                     for seconds in FREEZE_CHOICES {
                         row.spawn(btn(AdminAction::Freeze(seconds), calm));
+                    }
+                });
+                admin.spawn(row()).with_children(|row| {
+                    row.spawn(label("DEATHMATCH TIME", 12., muted));
+                    for minutes in TIME_LIMIT_CHOICES {
+                        row.spawn(btn(AdminAction::TimeLimit(minutes), calm));
                     }
                 });
                 admin.spawn(row()).with_children(|row| {
@@ -1137,6 +1153,26 @@ mod tests {
             ctrl.trigger(AdminAction::Kick(0)).as_deref(),
             Some("/kick 4")
         );
+    }
+
+    #[test]
+    fn deathmatch_time_buttons_send_the_limit_at_once() {
+        let mut controls = ServerControls::default();
+        let sent: Vec<_> = TIME_LIMIT_CHOICES
+            .map(|minutes| controls.trigger(AdminAction::TimeLimit(minutes)))
+            .into();
+        assert_eq!(
+            sent,
+            [
+                "/timelimit 5",
+                "/timelimit 10",
+                "/timelimit 15",
+                "/timelimit off"
+            ]
+            .map(|c| Some(c.into()))
+        );
+        let labels = TIME_LIMIT_CHOICES.map(|m| AdminAction::TimeLimit(m).label());
+        assert_eq!(labels, ["5 min", "10 min", "15 min", "No limit"]);
     }
 
     #[test]

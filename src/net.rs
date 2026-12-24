@@ -2698,6 +2698,57 @@ fn seat_bot(peers: &[Peer], bots: &mut [Computer], at: usize, map: &Range, tick:
 }
 
 /// Clear the board and stand everyone up fresh on their own side.
+/// The time limits, in minutes, an admin can set on deathmatch (#360).
+pub const DEATHMATCH_LIMITS: [u32; 3] = [5, 10, 15];
+
+/// A deathmatch time limit from `/timelimit`: `Some(None)` for none.
+fn parse_time_limit(word: &str) -> Option<Option<u32>> {
+    match word.trim_end_matches("min").trim_end_matches('m') {
+        "off" | "none" | "0" | "infinite" | "inf" => Some(None),
+        minutes => minutes
+            .parse()
+            .ok()
+            .filter(|m| DEATHMATCH_LIMITS.contains(m))
+            .map(Some),
+    }
+}
+
+/// The tick a deathmatch started on `tick` ends with `limit` minutes on
+/// the clock; `None` runs without end.
+fn deathmatch_end(limit: Option<u32>, tick: u64) -> Option<u64> {
+    limit.map(|minutes| tick + u64::from(minutes) * 60 * 64)
+}
+
+/// A deathmatch as clients see it: live, with respawns, and the seconds
+/// left on its clock while a time limit is set (#360).
+fn deathmatch_state(until: Option<u64>, tick: u64) -> Match {
+    Match {
+        phase: Phase::Live,
+        mode: GameMode::Deathmatch,
+        respawns: true,
+        seconds: until.map_or(0, |until| until.saturating_sub(tick).div_ceil(64) as u32),
+        ..default()
+    }
+}
+
+/// What the server says when a deathmatch's time runs out: the player with
+/// the most kills wins, fewer deaths breaking a tie.
+fn deathmatch_result(scores: &[Score]) -> String {
+    let best = scores
+        .iter()
+        .max_by_key(|row| (row.kills, std::cmp::Reverse(row.deaths)));
+    match best {
+        Some(row) if row.kills > 0 => {
+            let kills = if row.kills == 1 { "kill" } else { "kills" };
+            format!(
+                "Time! {} wins the deathmatch with {} {kills}.",
+                row.name, row.kills
+            )
+        }
+        _ => "Time! The deathmatch ends without a kill.".into(),
+    }
+}
+
 /// Put everyone back at a spawn as a match or round goes live, with the
 /// doors shut and no combat left over from before (#347).
 fn start_match(
@@ -2979,6 +3030,9 @@ pub fn serve_with_art(
     // A map switch from `/map` or the rotation, applied once this tick's
     // commands are done (#335).
     let mut switch_to: Option<MapSwitch> = None;
+    // The deathmatch time limit in minutes, and when the running one ends (#360).
+    let mut time_limit: Option<u32> = None;
+    let mut deathmatch_until = deathmatch_end(time_limit, 0);
     let mut waiting = None;
     let mut trace = net_trace::Server::open(level);
     let mut next = Instant::now();
@@ -3265,6 +3319,25 @@ pub fn serve_with_art(
                     _ => Err(format!(
                         "Usage: /freeze <0 to {MAX_FREEZE_SECONDS} seconds>"
                     )),
+                }
+            } else if first == Some("/timelimit") {
+                let mut args = text.split_whitespace().skip(1);
+                match (args.next().and_then(parse_time_limit), args.next()) {
+                    _ if !admin => Err("Only server admins can change the time limit.".into()),
+                    (Some(limit), None) => {
+                        time_limit = limit;
+                        if game.is_none() {
+                            // The new clock starts now.
+                            deathmatch_until = deathmatch_end(limit, tick);
+                        }
+                        Ok(match limit {
+                            Some(minutes) => {
+                                format!("set the deathmatch time limit to {minutes} minutes")
+                            }
+                            None => "removed the deathmatch time limit".into(),
+                        })
+                    }
+                    _ => Err("Usage: /timelimit 5 | 10 | 15 | off".into()),
                 }
             } else if first == Some("/iff") {
                 let mut args = text.split_whitespace().skip(1);
@@ -3692,13 +3765,15 @@ pub fn serve_with_art(
                                 );
                                 rescore = true;
                                 announced = None;
+                                deathmatch_until = deathmatch_end(
+                                    time_limit.filter(|_| target == GameMode::Deathmatch),
+                                    tick,
+                                );
                                 if target == GameMode::Deathmatch {
-                                    let clear = transport::Reply::Match(Match {
-                                        phase: Phase::Live,
-                                        mode: GameMode::Deathmatch,
-                                        respawns: true,
-                                        ..default()
-                                    });
+                                    let clear = transport::Reply::Match(deathmatch_state(
+                                        deathmatch_until,
+                                        tick,
+                                    ));
                                     peers.retain_mut(|p| p.wire.send(&clear).is_ok());
                                 } else if let Some(g) = &game {
                                     follow_up = Some(g.announcement());
@@ -3785,6 +3860,7 @@ pub fn serve_with_art(
             map = level.build();
             nav = crate::nav::Nav::default();
             combat.reset();
+            deathmatch_until = deathmatch_end(time_limit, tick);
             println!(
                 "switched map to {current_slug} ({level:?}) revision {}",
                 short_revision(&revision)
@@ -4370,6 +4446,31 @@ pub fn serve_with_art(
                 let reply = transport::Reply::Match(state);
                 peers.retain_mut(|p| p.wire.send(&reply).is_ok());
             }
+        } else {
+            // Deathmatch: when time runs out, name the winner and start a
+            // fresh match on the same map (#360).
+            if deathmatch_until.is_some_and(|until| tick >= until) {
+                let result = deathmatch_result(&scores);
+                println!("{result}");
+                let notice = transport::Reply::Notice(result);
+                peers.retain_mut(|p| p.wire.send(&notice).is_ok());
+                start_match(
+                    &mut peers,
+                    &mut bots,
+                    &mut scores,
+                    &mut map,
+                    &mut combat,
+                    tick,
+                );
+                rescore = true;
+                deathmatch_until = deathmatch_end(time_limit, tick);
+            }
+            let state = deathmatch_state(deathmatch_until, tick);
+            if announced != Some(state) {
+                announced = Some(state);
+                let reply = transport::Reply::Match(state);
+                peers.retain_mut(|p| p.wire.send(&reply).is_ok());
+            }
         }
         let poses = poses(&peers, &bots);
         let soldiers: Vec<_> = peers
@@ -4815,6 +4916,10 @@ mod prediction {
         /// The team match, or `None` on a free-for-all server.
         pub fn game(&self) -> Option<Match> {
             self.channel.game
+        }
+        /// Seconds left on a timed deathmatch (#360).
+        pub fn deathmatch_clock(&self) -> Option<u32> {
+            self.channel.deathmatch_clock
         }
         pub fn team(&self, id: u64) -> Option<Team> {
             self.channel.scores.iter().find(|r| r.id == id)?.team
@@ -5644,6 +5749,50 @@ mod tests {
         assert_eq!((s.frags, s.headshots, s.streak), (3, 1, 0));
         assert_eq!(board.iter().find(|r| r.id == 1).unwrap().kills, 2);
     }
+    #[test]
+    fn a_deathmatch_time_limit_runs_its_clock_and_names_the_top_fragger() {
+        assert_eq!(parse_time_limit("10"), Some(Some(10)));
+        assert_eq!(parse_time_limit("15m"), Some(Some(15)));
+        assert_eq!(parse_time_limit("5min"), Some(Some(5)));
+        assert_eq!(parse_time_limit("off"), Some(None));
+        assert_eq!(parse_time_limit("infinite"), Some(None));
+        assert_eq!(parse_time_limit("7"), None, "only the offered limits");
+        assert_eq!(parse_time_limit("soon"), None);
+
+        assert_eq!(deathmatch_end(None, 100), None);
+        let until = deathmatch_end(Some(5), 100);
+        assert_eq!(until, Some(100 + 5 * 60 * 64));
+        assert_eq!(deathmatch_state(until, 100).seconds, 300);
+        assert_eq!(deathmatch_state(until, 101).seconds, 300, "rounds up");
+        assert_eq!(deathmatch_state(until, until.unwrap() - 64).seconds, 1);
+        let open = deathmatch_state(None, 100);
+        assert_eq!(
+            (open.seconds, open.mode, open.respawns),
+            (0, GameMode::Deathmatch, true)
+        );
+
+        let row = |name: &str, kills, deaths| Score {
+            name: name.into(),
+            kills,
+            deaths,
+            ..default()
+        };
+        let board = [row("ana", 7, 4), row("bo", 9, 6), row("cy", 9, 2)];
+        assert_eq!(
+            deathmatch_result(&board),
+            "Time! cy wins the deathmatch with 9 kills.",
+            "fewer deaths break the tie"
+        );
+        assert_eq!(
+            deathmatch_result(&[row("ana", 1, 0)]),
+            "Time! ana wins the deathmatch with 1 kill."
+        );
+        assert_eq!(
+            deathmatch_result(&[row("ana", 0, 0)]),
+            "Time! The deathmatch ends without a kill."
+        );
+    }
+
     #[test]
     fn damage_before_a_combat_reset_earns_no_assist_after_it() {
         let board = || -> Vec<Score> {
@@ -9240,6 +9389,44 @@ mod tests {
             left.is_empty(),
             "smoke, grenades, blasts on the new map: {left:?}"
         );
+    }
+
+    #[cfg(feature = "client")]
+    #[test]
+    fn an_admin_times_a_deathmatch_and_every_client_sees_the_clock() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            let _ = serve(listener, Level::Range, &[], GameMode::Deathmatch);
+        });
+        let mut host = Client::with_latency(&addr, 0).unwrap();
+        let mut guest = Client::with_latency(&addr, 0).unwrap();
+        let (mut map, mut player) = host.world();
+        let (mut guest_map, mut other) = guest.world();
+        let mut run = |ticks, host: &mut Client, guest: &mut Client| {
+            for _ in 0..ticks {
+                host.update(default(), &mut player, &mut map).unwrap();
+                guest.update(default(), &mut other, &mut guest_map).unwrap();
+                std::thread::sleep(Duration::from_secs_f32(DT));
+            }
+        };
+        run(32, &mut host, &mut guest);
+        assert_eq!(host.deathmatch_clock(), None, "no limit by default");
+
+        host.say("/timelimit 10".into());
+        run(160, &mut host, &mut guest);
+        for client in [&host, &guest] {
+            let left = client.deathmatch_clock().unwrap();
+            assert!((596..=600).contains(&left), "{left}");
+            assert_eq!(client.game(), None, "still a free-for-all");
+        }
+
+        // Past the server's command throttle.
+        std::thread::sleep(Duration::from_millis(1100));
+        host.say("/timelimit off".into());
+        run(64, &mut host, &mut guest);
+        assert_eq!(host.deathmatch_clock(), None);
+        assert_eq!(guest.deathmatch_clock(), None);
     }
 
     #[cfg(feature = "client")]

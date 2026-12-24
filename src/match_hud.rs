@@ -1,5 +1,6 @@
 //! Team match banner: team scores, living players, and the phase clock at the
-//! top centre. Hidden on free-for-all servers.
+//! top centre. A timed deathmatch shows only its clock (#360); an untimed
+//! one hides the banner.
 
 use super::{hud_style, scene};
 use crate::net::{self, Match, Phase, Score, Team};
@@ -78,6 +79,11 @@ fn clock(seconds: u32) -> String {
     format!("{}:{:02}", seconds / 60, seconds % 60)
 }
 
+/// The banner of a timed deathmatch.
+pub fn deathmatch_status(seconds: u32) -> String {
+    format!("DEATHMATCH  |  {} left", clock(seconds))
+}
+
 /// The line under the score.
 pub fn status(game: Match, mine: Option<Team>) -> String {
     let side = mine.map_or(String::new(), |t| format!("  |  you are {}", t.name()));
@@ -128,11 +134,12 @@ pub(super) fn update(
             node.left = left;
         }
     }
-    let game = link
+    let link = link
         .as_ref()
-        .filter(|l| l.error.is_none() && !l.retrying() && l.id != 0)
-        .and_then(|l| Some((l.game()?, l.team(l.id), living_players(l.scores()))));
-    let display = if game.is_some() {
+        .filter(|l| l.error.is_none() && !l.retrying() && l.id != 0);
+    let game = link.and_then(|l| Some((l.game()?, l.team(l.id), living_players(l.scores()))));
+    let deathmatch = link.and_then(|l| l.deathmatch_clock());
+    let display = if game.is_some() || deathmatch.is_some() {
         Display::Flex
     } else {
         Display::None
@@ -141,6 +148,18 @@ pub(super) fn update(
         node.display = display;
     }
     let Some((game, mine, [gold_alive, blue_alive])) = game else {
+        if let Some(seconds) = deathmatch {
+            for (part, mut span) in &mut parts {
+                let text = if part.0 == 4 {
+                    deathmatch_status(seconds)
+                } else {
+                    String::new()
+                };
+                if span.0 != text {
+                    span.0 = text;
+                }
+            }
+        }
         return;
     };
     let [gold, blue] = game.score;
@@ -211,5 +230,6 @@ mod tests {
         assert!(status(game, None).starts_with("GOLD WINS"));
         game.phase = Phase::Over(None);
         assert!(status(game, None).starts_with("DRAW"));
+        assert_eq!(deathmatch_status(599), "DEATHMATCH  |  9:59 left");
     }
 }
