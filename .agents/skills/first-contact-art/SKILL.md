@@ -17,14 +17,18 @@ At arm’s length, distinguish brushed steel, matte polymer, coated glass, woven
 
 Open the relevant files relative to this skill. These are previous targets and historical comparisons. Capture a new baseline from the requested revision. In the comparison boards the design is on the left. The other panels show earlier implementations and their shortcomings.
 
-![Embassy portico, gallery, fountain and reception targets](references/target50.jpg)
+![Woodland range, working docks, civic courtyard and fieldstone arch](references/environments.jpg)
 
-- [Forecourt, plants, street cabinet and bench](references/reference.jpg)
+Use the four settings to judge scale, material response and lighting. Keep each location’s own architecture. Look for worn timber at the range, faded paint on the docks, shaded plaster in the courtyard and irregular stone on the hillside. Prefer diffuse daylight, matte surfaces and restrained reflections. Avoid decorative gold trim, glittering highlights and bloom as shortcuts to detail.
+
+Choose references for the current subject. The Embassy paintings and rug are local props. Exclude their texture files from concept prompts and scoring references.
+
+- [Earlier Embassy layout study](references/reference.jpg) for prop placement only. Follow the multi-environment board for finishes and lighting.
 - [02 Urban Rifleman](references/02.jpg) · [06 Forest Observer](references/06.jpg) · [08 Airborne Veteran](references/08.jpg). Keep the veteran bareheaded, even where an earlier reference shows headwear.
 - [M16A4 charcoal](references/314.jpg) · [M4A1 coyote](references/315.jpg) · [Mk12 midnight steel](references/316.jpg) · [Grenadier carbon](references/317.jpg) · [M24 olive](references/318.jpg) · [M82A1 weathered bronze](references/319.jpg)
 - [Support hand and glove](references/hand.jpg)
 
-The numbered boards and hand come from the project's art review at [3bf2fb5](https://github.com/obeleh/firstcontact/tree/3bf2fb5). Both Embassy boards are original generated concept art. Keep reference boards out of the game asset bundle.
+The numbered boards and hand come from the project's art review at [3bf2fb5](https://github.com/obeleh/firstcontact/tree/3bf2fb5). The environment and layout boards are original generated concept art. Keep reference boards out of the game asset bundle.
 
 ## Checklist
 
