@@ -378,6 +378,7 @@ pub(super) fn update(
     view: Single<&mut Node, OnlyView>,
     chart: Single<(&ImageNode, &mut Node), OnlyChart>,
     you: Single<(&mut Node, &mut UiTransform), OnlyYou>,
+    killer: Res<KillerView>,
 ) {
     let (mut visible, mut frame, mut outline) = panel.into_inner();
     let mut view = view.into_inner();
@@ -431,10 +432,14 @@ pub(super) fn update(
         outline.width = px(grow.max(1.));
         transform.scale = Vec2::splat(grow);
     }
-    let shift = offset(&drawn, player.feet.xz(), side);
+    let (feet, yaw) = killer
+        .0
+        .as_ref()
+        .map_or((player.feet, player.yaw), |seen| (seen.feet, seen.yaw));
+    let shift = offset(&drawn, feet.xz(), side);
     node.left = px(shift.x);
     node.top = px(shift.y);
-    let (at, turn) = place(&drawn, player.feet, player.yaw);
+    let (at, turn) = place(&drawn, feet, yaw);
     marker.left = percent(at.x * 100.);
     marker.top = percent(at.y * 100.);
     transform.rotation = Rot2::radians(turn);
@@ -453,16 +458,99 @@ fn circle_box(drawn: &Drawn, center: Vec2, radius: f32) -> (Vec2, Vec2) {
     (corner / drawn.span, Vec2::splat(2. * radius) / drawn.span)
 }
 
+/// The minimap as the killer saw it while the killcam replays (#345): where
+/// they stood and faced, and their marks. `None` outside a replay.
+#[derive(Resource, Default)]
+pub struct KillerView(Option<Seen>);
+
+struct Seen {
+    feet: Vec3,
+    yaw: f32,
+    marks: Vec<Mark>,
+}
+
+/// The killer's chart from everyone's recorded `poses`: their living
+/// teammates, and the enemies the killer or a teammate has a sightline to
+/// (`sees`, from their eyes). Sensor contacts and sounds only ever reach the
+/// victim's own side, so the replay leaves them out.
+fn killer_view(
+    poses: &[net::Pose],
+    killer: u64,
+    team: impl Fn(u64) -> Option<net::Team>,
+    sees: impl Fn(&[Vec3], &net::Pose) -> bool,
+) -> Option<Seen> {
+    let at = poses.iter().find(|p| p.id == killer)?;
+    let side = team(killer);
+    let friend = |id| id == killer || side.is_some() && team(id) == side;
+    let eyes: Vec<Vec3> = poses
+        .iter()
+        .filter(|p| p.alive() && friend(p.id))
+        .map(|p| p.feet + Vec3::Y * p.height * 0.92)
+        .collect();
+    let mut marks: Vec<Mark> = poses
+        .iter()
+        .filter(|p| p.id != killer)
+        .filter_map(|p| friendly_mark(p, side, team(p.id)))
+        .collect();
+    marks.extend(
+        poses
+            .iter()
+            .filter(|p| p.alive() && !friend(p.id) && sees(&eyes, p))
+            .map(|p| Mark {
+                at: p.feet.xz(),
+                alpha: 1.,
+                exact: true,
+                team: None,
+            }),
+    );
+    marks.truncate(BLIPS);
+    Some(Seen {
+        feet: at.feet,
+        yaw: at.yaw,
+        marks,
+    })
+}
+
+/// Follows the killer through the killcam replay, for the minimap.
+pub(super) fn follow_killer(
+    map: Res<Range>,
+    killcam: Res<killcam::Killcam>,
+    link: Option<Res<net::Client>>,
+    fixed: Res<Time<Fixed>>,
+    mut view: ResMut<KillerView>,
+) {
+    view.0 = killcam
+        .replay
+        .as_ref()
+        .zip(link.as_deref())
+        .and_then(|(replay, link)| {
+            let poses = link.recording.at(replay.tick(fixed.overstep_fraction()));
+            let sees = |eyes: &[Vec3], p: &net::Pose| {
+                let enemy = Enemy {
+                    id: p.id,
+                    feet: p.feet,
+                    speed: 0.,
+                    alive: true,
+                    shots: None,
+                };
+                spotted(&map, eyes, &enemy, p.height)
+            };
+            killer_view(&poses, replay.killer, |id| link.team(id), sees)
+        });
+}
+
 /// Rings the range of each of your side's motion sensors with dots (#359).
-/// Enemy sensors, offline play and a map without a chart show none.
+/// Enemy sensors, offline play, the killcam and a map without a chart show
+/// none.
 pub(super) fn sensor_rings(
     link: Option<Res<net::Client>>,
     drawn: Res<Drawn>,
+    killer: Res<KillerView>,
     mut rings: Query<(&SensorRing, &mut Node, &mut Visibility)>,
 ) {
     let ours = link
         .as_deref()
-        .filter(|_| drawn.span != Vec2::ZERO)
+        .filter(|_| drawn.span != Vec2::ZERO && killer.0.is_none())
         .map_or(&[][..], |l| &l.own_sensors[..]);
     for (ring, mut node, mut visible) in &mut rings {
         let Some(sensor) = ours.get(ring.0) else {
@@ -683,12 +771,15 @@ pub(super) fn contacts(
     flashes: Res<muzzle_flash::MuzzleFlashes>,
     time: Res<Time>,
     drawn: Res<Drawn>,
+    killer: Res<KillerView>,
     mut contacts: ResMut<Contacts>,
     mut blips: Query<(&Blip, &mut Node, &mut BackgroundColor, &mut Visibility)>,
 ) {
     let now = time.elapsed_secs();
     let mut marks = vec![];
-    if let Some(link) = link
+    if let Some(seen) = &killer.0 {
+        marks.extend_from_slice(&seen.marks);
+    } else if let Some(link) = link
         .as_deref()
         .filter(|l| l.error.is_none() && !l.retrying())
     {
@@ -775,6 +866,55 @@ pub(super) fn contacts(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_killcam_chart_follows_the_killer_and_shows_what_their_side_saw() {
+        use net::Team::{Blue, Gold};
+        let soldier = |id, x: f32, hp| net::Pose {
+            id,
+            hp,
+            feet: vec3(x, 0., 0.),
+            yaw: id as f32,
+            ..net::Pose::of(id, &Player::default())
+        };
+        // Killer 2 (Gold) with teammate 3 and a dead teammate 4; Blue
+        // victim 1, Blue 5 in sight and Blue 6 behind a wall.
+        let poses = [
+            soldier(1, 0., 0),
+            soldier(2, 10., 100),
+            soldier(3, 20., 100),
+            soldier(4, 30., 0),
+            soldier(5, 40., 100),
+            soldier(6, 50., 100),
+        ];
+        let team = |id| Some(if [2, 3, 4].contains(&id) { Gold } else { Blue });
+        let sees = |eyes: &[Vec3], p: &net::Pose| {
+            assert_eq!(eyes.len(), 2, "the killer's and one living teammate's");
+            p.id != 6
+        };
+        let seen = killer_view(&poses, 2, team, sees).unwrap();
+        assert_eq!((seen.feet.x, seen.yaw), (10., 2.));
+        let dots: Vec<_> = seen.marks.iter().map(|m| (m.at.x, m.team)).collect();
+        assert_eq!(dots, [(20., Some(Gold)), (40., None)]);
+
+        assert!(
+            killer_view(&poses, 9, team, sees).is_none(),
+            "no killer pose"
+        );
+    }
+
+    #[test]
+    fn a_deathmatch_killcam_shows_everyone_the_killer_sees_as_an_enemy() {
+        let soldier = |id, x: f32| net::Pose {
+            id,
+            feet: vec3(x, 0., 0.),
+            ..net::Pose::of(id, &Player::default())
+        };
+        let poses = [soldier(1, 0.), soldier(2, 10.), soldier(3, 20.)];
+        let seen = killer_view(&poses, 2, |_| None, |eyes, _| eyes.len() == 1).unwrap();
+        let dots: Vec<_> = seen.marks.iter().map(|m| (m.at.x, m.team)).collect();
+        assert_eq!(dots, [(0., None), (20., None)]);
+    }
 
     #[test]
     fn own_marker_is_yellow_and_stands_out() {
@@ -1025,6 +1165,7 @@ mod tests {
         app.add_plugins(MinimalPlugins)
             .init_resource::<Assets<Image>>()
             .init_resource::<Drawn>()
+            .init_resource::<KillerView>()
             .add_systems(
                 Startup,
                 |mut commands: Commands, mut images: ResMut<Assets<Image>>| {
