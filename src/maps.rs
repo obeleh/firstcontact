@@ -1679,6 +1679,74 @@ pub fn fixture(level: Level) -> MapFile {
 mod tests {
     use super::*;
 
+    /// Embassy's bare outer walls carry townhouse fronts (#462): brick and
+    /// limestone-coloured fronts with a street door and windows on every floor, all
+    /// within 15 cm of the wall so cover and movement barely change.
+    #[test]
+    fn embassy_outer_walls_have_townhouse_fronts() {
+        let map = fixture(Level::Embassy);
+        // Faces of the east and west perimeter walls and of the brick blocks
+        // in front of them, with the direction that faces into the map.
+        let faces = [(-51.5, 1.), (51.5, -1.), (-50., 1.), (50., -1.)];
+        let near = |s: &SolidData, face: f32, out: f32| {
+            let back = s.pos[0] - out * s.size[0] / 2.;
+            (back - face).abs() < 0.01
+        };
+        let mut covered = [0.; 4];
+        let mut fronts = 0;
+        for (i, &(face, out)) in faces.iter().enumerate() {
+            for front in map.solids.iter().filter(|s| {
+                near(s, face, out)
+                    && s.size[1] >= 5.
+                    && ["facade", "brick", "concrete"].contains(&s.name.as_str())
+            }) {
+                fronts += 1;
+                covered[i] += front.size[2];
+                let span = |s: &SolidData| (s.pos[2] - front.pos[2]).abs() < front.size[2] / 2.;
+                let pieces: Vec<_> = map
+                    .solids
+                    .iter()
+                    .filter(|s| near(s, face, out) && span(s))
+                    .collect();
+                assert!(
+                    pieces.iter().all(|s| s.size[0] <= 0.15 + 1e-4),
+                    "a piece of the front at z={} sticks out",
+                    front.pos[2]
+                );
+                let door = pieces.iter().any(|s| {
+                    s.name == "wood" && s.pos[1] - s.size[1] / 2. < 0.01 && s.size[1] > 2.
+                });
+                assert!(door, "front at x={face} z={} has no door", front.pos[2]);
+                let top = front.pos[1] + front.size[1] / 2.;
+                let panes = |lo: f32, hi: f32| {
+                    pieces
+                        .iter()
+                        .filter(|s| s.name == "shutter" && (lo..hi).contains(&s.pos[1]))
+                        .count()
+                };
+                assert!(
+                    panes(3., top) >= 1,
+                    "front at z={} has no upper windows",
+                    front.pos[2]
+                );
+            }
+        }
+        assert!(fronts >= 30, "{fronts} townhouse fronts");
+        for (i, c) in covered.iter().enumerate() {
+            assert!(*c >= 40., "wall face {:?} has {c:.1} m of fronts", faces[i]);
+        }
+        // Every front is a solid that stops shots at the wall line.
+        let range = map.to_range(Level::Embassy).unwrap();
+        let hit = range
+            .ray(Vec3::new(-45., 1.5, -44.), Vec3::NEG_X, 10.)
+            .expect("the west wall stops shots");
+        assert!(
+            hit.point.x > -51.5 && hit.point.x < -51.3,
+            "{:?}",
+            hit.point
+        );
+    }
+
     #[test]
     fn embassy_phone_box_has_an_open_front_and_three_closed_sides() {
         use crate::sim::Player;
