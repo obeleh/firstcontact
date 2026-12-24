@@ -42,7 +42,7 @@ fn scope_mask(width: u32, height: u32) -> Vec<u8> {
             } else {
                 0.0016 * h
             };
-            let line = if along > 0.03 * radius && across < half_width {
+            let line = if across < half_width {
                 0.92
             } else {
                 0.
@@ -148,6 +148,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_aimed_sniper_rifles_use_the_scope_crosshair() {
+        use RifleVariant::*;
+        for rifle in [Service, Carbine, Marksman, SniperBolt, SniperHeavy] {
+            let mut player = Player::default();
+            player.rifle = rifle;
+            assert!(!player.scoped());
+            player.ads = 1.;
+            assert_eq!(player.scoped(), matches!(rifle, SniperBolt | SniperHeavy));
+        }
+    }
+
+    #[test]
     fn the_lens_is_clear_round_and_crossed_by_thin_lines_and_heavy_posts() {
         let (w, h) = (640u32, 360u32);
         let mask = scope_mask(w, h);
@@ -161,7 +173,15 @@ mod tests {
             255,
             "the lens is round, not a square"
         );
-        assert_eq!(at(cx + 1, cy), 0, "the centre stays open for the aim point");
+        for offset in 0..=6 {
+            for x in [cx - 1 - offset, cx + offset] {
+                assert!(at(x, cy) > 200 && at(x, cy - 1) > 200);
+            }
+            for y in [cy - 1 - offset, cy + offset] {
+                assert!(at(cx, y) > 200 && at(cx - 1, y) > 200);
+            }
+        }
+        assert_eq!(at(cx + 1, cy + 1), 0, "no thick dot at the intersection");
         assert!(at(cx + 40, cy) > 200, "a fine line crosses the lens");
         assert!(at(cx + 40, cy + 2) == 0, "the inner line is thin");
         assert!(at(cx + 120, cy + 3) > 200, "posts thicken near the rim");
