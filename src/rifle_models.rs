@@ -1,6 +1,6 @@
-//! Distinct sniper rifles (#199). The service, carbine and marksman rifles
-//! share the modular `kit/rifle.glb`. The M24 SWS and M82A1 get their own
-//! models, built here from simple solids:
+//! Rifle model selection. The M16A4 uses the charcoal GLB, and the carbine
+//! and marksman rifles share the original modular GLB. The M24 SWS and M82A1
+//! (#199) use models built here from simple solids:
 //!
 //! - The M24 is a bolt action in an olive composite stock. It has a slim
 //!   receiver with a bolt handle on the right, a bare barrel and a 10× scope
@@ -19,7 +19,9 @@ use std::f32::consts::FRAC_PI_2;
 /// Which model a rifle shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Look {
-    /// The modular service rifle, scaled to the variant's barrel.
+    /// The charcoal M16A4 with its raised carry handle.
+    Charcoal,
+    /// The shared carbine and marksman model.
     Standard,
     /// The M24 SWS.
     Bolt,
@@ -34,20 +36,20 @@ impl Look {
         match rifle {
             RifleVariant::SniperBolt => Self::Bolt,
             RifleVariant::SniperHeavy => Self::Heavy,
-            RifleVariant::Service | RifleVariant::Carbine | RifleVariant::Marksman => {
-                Self::Standard
-            }
+            RifleVariant::Service => Self::Charcoal,
+            RifleVariant::Carbine | RifleVariant::Marksman => Self::Standard,
         }
     }
 
     /// The look for the weapon a scoreboard row names, as in `M24 SWS`.
     pub fn of_label(label: &str) -> Self {
-        RifleVariant::parse(label).map_or(Self::Standard, Self::of)
+        RifleVariant::parse(label).map_or(Self::Charcoal, Self::of)
     }
 
     fn rifle(self) -> RifleVariant {
         match self {
-            Self::Standard => RifleVariant::Service,
+            Self::Charcoal => RifleVariant::Service,
+            Self::Standard => RifleVariant::Carbine,
             Self::Bolt => RifleVariant::SniperBolt,
             Self::Heavy => RifleVariant::SniperHeavy,
         }
@@ -82,8 +84,8 @@ pub fn wanted<'a>(
 ) -> Look {
     match owner {
         Owner::Local => Look::of(local),
-        Owner::Remote(id) => weapon(id).map_or(Look::Standard, Look::of_label),
-        Owner::Fixed => Look::Standard,
+        Owner::Remote(id) => weapon(id).map_or(Look::Charcoal, Look::of_label),
+        Owner::Fixed => Look::Charcoal,
     }
 }
 
@@ -178,12 +180,11 @@ fn scope(y: f32, scale: f32, rings: [f32; 2]) -> Vec<Part> {
     parts
 }
 
-/// The solids a look is built from. The standard rifle has none: it is the
-/// `kit/rifle.glb` scene.
+/// The solids a look is built from. The modular looks use glTF scenes.
 pub fn parts(look: Look) -> Vec<Part> {
     use Tone::*;
     match look {
-        Look::Standard => vec![],
+        Look::Charcoal | Look::Standard => vec![],
         Look::Bolt => {
             let mut parts = vec![
                 // Composite stock: butt, cheek, wrist, action bed and forend.
@@ -417,18 +418,15 @@ mod tests {
     fn each_rifle_shows_its_own_look_on_its_own_soldier() {
         assert_eq!(Look::of(RifleVariant::SniperBolt), Look::Bolt);
         assert_eq!(Look::of(RifleVariant::SniperHeavy), Look::Heavy);
-        for rifle in [
-            RifleVariant::Service,
-            RifleVariant::Carbine,
-            RifleVariant::Marksman,
-        ] {
+        assert_eq!(Look::of(RifleVariant::Service), Look::Charcoal);
+        for rifle in [RifleVariant::Carbine, RifleVariant::Marksman] {
             assert_eq!(Look::of(rifle), Look::Standard, "{rifle:?}");
         }
-        for look in [Look::Standard, Look::Bolt, Look::Heavy] {
+        for look in [Look::Charcoal, Look::Standard, Look::Bolt, Look::Heavy] {
             let label = look.rifle().specs().label;
             assert_eq!(Look::of_label(label), look, "the board's {label}");
         }
-        assert_eq!(Look::of_label("Frag"), Look::Standard);
+        assert_eq!(Look::of_label("Frag"), Look::Charcoal);
 
         let board = |id| match id {
             4 => Some("M82A1"),
@@ -443,12 +441,12 @@ mod tests {
         assert_eq!(wanted(Owner::Remote(9), local, board), Look::Standard);
         assert_eq!(
             wanted(Owner::Remote(5), local, board),
-            Look::Standard,
+            Look::Charcoal,
             "a soldier off the board"
         );
         assert_eq!(
             wanted(Owner::Fixed, local, board),
-            Look::Standard,
+            Look::Charcoal,
             "range dummies keep the service rifle"
         );
     }
@@ -525,9 +523,10 @@ mod tests {
         let mut holder = |owner, stretch| {
             app.world_mut()
                 .spawn(RifleSlot { owner, stretch })
-                .with_child(RifleLook {
-                    look: Look::Standard,
-                    owner,
+                .with_children(|slot| {
+                    for look in [Look::Charcoal, Look::Standard] {
+                        slot.spawn(RifleLook { look, owner });
+                    }
                 })
                 .id()
         };
@@ -548,11 +547,12 @@ mod tests {
             (RifleVariant::SniperBolt, Look::Bolt),
             (RifleVariant::SniperHeavy, Look::Heavy),
             (RifleVariant::Carbine, Look::Standard),
+            (RifleVariant::Service, Look::Charcoal),
         ] {
             app.world_mut().resource_mut::<Player>().rifle = rifle;
             app.update();
             assert_eq!(shown(&mut app, mine), [look], "{rifle:?}");
-            assert_eq!(shown(&mut app, dummy), [Look::Standard]);
+            assert_eq!(shown(&mut app, dummy), [Look::Charcoal]);
         }
         // Each sniper look is built once per slot, and a third-person one is
         // stretched to its rifle's barrel.
