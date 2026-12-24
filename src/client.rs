@@ -58,6 +58,8 @@ mod kit_menu;
 mod rifle_models;
 #[path = "spectate.rs"]
 mod spectate;
+#[path = "view_finish.rs"]
+mod view_finish;
 use crate::{net, sim};
 #[path = "cache_settings.rs"]
 mod cache_settings;
@@ -917,6 +919,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level, m
         )
         .add_audio_source::<directional::Voice>()
         .add_plugins(kit::shadow_only_plugin)
+        .add_plugins(view_finish::plugin)
         // Needs the mesh and material assets of the default plugins.
         .init_resource::<rifle_models::RifleModels>()
         .add_systems(

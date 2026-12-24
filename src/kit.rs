@@ -14,6 +14,7 @@ pub fn model(assets: &AssetServer, name: &str) -> SceneRoot {
 pub enum ViewPart {
     Magazine,
     Hand,
+    Grip,
     Sleeve,
     GripSleeve,
 }
@@ -32,14 +33,11 @@ fn segment(start: Vec3, end: Vec3) -> Transform {
         .with_rotation(Quat::from_rotation_arc(Vec3::Y, axis.normalize_or(Vec3::Y)))
         .with_scale(vec3(1., axis.length() / 0.34, 1.))
 }
-fn forearm_with_elbow(hand: Vec3, side: f32, elbow_shift: Vec3) -> Transform {
+fn forearm(hand: Transform, side: f32, elbow_shift: Vec3) -> Transform {
     segment(
         vec3(side * 0.215, -0.25, -0.1) + elbow_shift,
-        hand + vec3(side * 0.07, -0.04, 0.06),
+        hand.transform_point(vec3(side * 0.07, -0.04, 0.06)),
     )
-}
-fn forearm(hand: Vec3, side: f32) -> Transform {
-    forearm_with_elbow(hand, side, Vec3::ZERO)
 }
 const MODULAR_RIFLES: [(Look, &str, &str); 4] = [
     (Look::Charcoal, "rifle-charcoal", "magazine-charcoal"),
@@ -66,25 +64,47 @@ pub fn view(gun: &mut ChildSpawnerCommands, assets: &AssetServer) {
         owner: Owner::Local,
         stretch: false,
     });
+    let support = Transform::from_translation(SUPPORT);
+    let grip = Transform::from_translation(GRIP);
+    // Both glove poses share their fabric textures. Leave the lighter
+    // third-person meshes on remote soldiers and the local shadow.
+    let glove = |index| {
+        SceneRoot(assets.load(GltfAssetLabel::Scene(index).from_asset("kit/hands-view.glb")))
+    };
+    gun.spawn((glove(0), ViewPart::Hand, support));
     gun.spawn((
-        model(assets, "support"),
-        ViewPart::Hand,
-        Transform::from_translation(SUPPORT),
-    ));
-    gun.spawn((
-        model(assets, "sleeve"),
+        model(assets, "sleeve-view"),
         ViewPart::Sleeve,
-        forearm(SUPPORT, -1.),
+        forearm(support, -1., Vec3::ZERO),
     ));
-    gun.spawn((model(assets, "grip"), Transform::from_translation(GRIP)));
+    gun.spawn((glove(1), ViewPart::Grip, grip));
     gun.spawn((
-        model(assets, "sleeve"),
+        model(assets, "sleeve-view"),
         ViewPart::GripSleeve,
-        forearm(GRIP, 1.),
+        forearm(grip, 1., Vec3::ZERO),
     ));
 }
-// Cradle the back of the launcher below the forward ribs.
-const LAUNCHER_SUPPORT: Vec3 = Vec3::new(0.008, -0.145, -0.493);
+// Rest between the launcher saddles, clear of the receiver.
+const LAUNCHER_SUPPORT: Vec3 = Vec3::new(-0.005, -0.140, -0.548);
+
+/// Offset the thumb pad for narrow fore-ends. By the time the wrist has
+/// turned to grasp the magazine, all looks use the same reload pose.
+fn support_pose(look: Look, progress: f32) -> (Vec3, f32, Transform) {
+    let (rest, pitch) = match look {
+        Look::Charcoal => (SUPPORT, 0.),
+        Look::Carbon => (LAUNCHER_SUPPORT, 0.),
+        Look::Coyote | Look::Midnight => (SUPPORT + vec3(0.003, 0.002, 0.), 0.),
+        Look::Bolt => (vec3(0.013, -0.099, -0.535), -0.34),
+        Look::Heavy => (vec3(0.012, -0.072, -0.535), -0.18),
+    };
+    let (mag, mag_tilt, hand, tilt) = injury::reload_pose_from(progress, rest);
+    let rotation = Quat::from_rotation_x(tilt + pitch * (1. - tilt).max(0.));
+    (
+        mag,
+        mag_tilt,
+        Transform::from_translation(hand).with_rotation(rotation),
+    )
+}
 
 pub fn animate(
     c: Res<Controls>,
@@ -92,13 +112,15 @@ pub fn animate(
     p: Res<Player>,
     mut parts: Query<(&ViewPart, &mut Transform)>,
 ) {
-    let support = if p.role == UnitRole::Grenadier {
-        LAUNCHER_SUPPORT
-    } else {
-        SUPPORT
-    };
-    let (mag, mag_tilt, hand, hand_tilt) =
-        injury::reload_pose_from(c.reload_view.progress(fixed.overstep_fraction()), support);
+    let look = Look::equipped(&p);
+    // Keep the fingertips on the far side of the solid sniper stocks.
+    let grip = Transform::from_translation(match look {
+        Look::Bolt => GRIP + vec3(0.026, -0.024, 0.),
+        Look::Heavy => GRIP + vec3(0.021, -0.026, 0.),
+        _ => GRIP,
+    });
+    let (mag, mag_tilt, hand) =
+        support_pose(look, c.reload_view.progress(fixed.overstep_fraction()));
     let prone = ((1.25 - p.height) / 0.57).clamp(0., 1.);
     let local_move = (Quat::from_rotation_y(p.yaw).inverse() * p.speed).clamp_length_max(3.) / 3.;
     let fp_crawl = if c.reload_view.elapsed.is_none() {
@@ -123,11 +145,10 @@ pub fn animate(
             ViewPart::Magazine => {
                 Transform::from_translation(mag).with_rotation(Quat::from_rotation_x(mag_tilt))
             }
-            ViewPart::Hand => {
-                Transform::from_translation(hand).with_rotation(Quat::from_rotation_x(hand_tilt))
-            }
-            ViewPart::Sleeve => forearm_with_elbow(hand, -1., elbow_shift(-1.)),
-            ViewPart::GripSleeve => forearm_with_elbow(GRIP, 1., elbow_shift(1.)),
+            ViewPart::Hand => hand,
+            ViewPart::Grip => grip,
+            ViewPart::Sleeve => forearm(hand, -1., elbow_shift(-1.)),
+            ViewPart::GripSleeve => forearm(grip, 1., elbow_shift(1.)),
         };
     }
 }
@@ -203,6 +224,7 @@ pub fn shadow_casters(
     added: Query<Entity, Added<Mesh3d>>,
     parents: Query<&ChildOf>,
     rifles: Query<(), With<scene::Rifle>>,
+    looks: Query<(), With<RifleLook>>,
     shadow_bodies: Query<(), With<LocalShadowBody>>,
 ) {
     for entity in &added {
@@ -210,7 +232,11 @@ pub fn shadow_casters(
         while let Ok(parent) = parents.get(cursor) {
             let p = parent.parent();
             if rifles.contains(p) {
-                commands.entity(entity).insert(bevy::light::NotShadowCaster);
+                let weapon = parents.iter_ancestors(entity).any(|p| looks.contains(p));
+                commands.entity(entity).insert((
+                    bevy::light::NotShadowCaster,
+                    view_finish::ViewSurface { weapon },
+                ));
                 break;
             }
             if shadow_bodies.contains(p) {
@@ -967,6 +993,20 @@ mod tests {
             .with_child(Mesh3d::default())
             .id();
         let fp_child = app.world().get::<Children>(fp_mesh).unwrap()[0];
+        let look = app
+            .world_mut()
+            .spawn((
+                RifleLook {
+                    look: Look::Charcoal,
+                    owner: Owner::Local,
+                },
+                ChildOf(fp_mesh),
+            ))
+            .id();
+        let barrel = app
+            .world_mut()
+            .spawn((Mesh3d::default(), ChildOf(look)))
+            .id();
         let body = app
             .world_mut()
             .spawn(LocalShadowBody::default())
@@ -993,6 +1033,15 @@ mod tests {
         let body_mesh = app.world().entity(body_child);
         assert!(body_mesh.contains::<MeshMaterial3d<ShadowOnly>>());
         assert!(!body_mesh.contains::<MeshMaterial3d<StandardMaterial>>());
+        assert!(!body_mesh.contains::<view_finish::ViewSurface>());
+        let receives_hand_shadow = |id| {
+            app.world()
+                .get::<view_finish::ViewSurface>(id)
+                .unwrap()
+                .weapon
+        };
+        assert!(receives_hand_shadow(barrel));
+        assert!(!receives_hand_shadow(fp_child));
     }
 
     #[test]
@@ -1074,6 +1123,23 @@ mod tests {
                 .collapse
                 .is_none()
         );
+    }
+
+    #[test]
+    fn every_view_grip_meets_the_same_magazine_and_returns_to_rest() {
+        for look in MODULAR_RIFLES
+            .map(|(look, _, _)| look)
+            .into_iter()
+            .chain(Look::SNIPERS)
+        {
+            assert_eq!(support_pose(look, 0.), support_pose(look, 1.));
+            for progress in [0.22, 0.5, 0.77] {
+                let (mag, tilt, hand) = support_pose(look, progress);
+                let (pos, angle, grasp, pitch) = reload_pose(progress);
+                assert_eq!((mag, tilt, hand.translation), (pos, angle, grasp));
+                assert_eq!(hand.rotation, Quat::from_rotation_x(pitch));
+            }
+        }
     }
 
     #[test]

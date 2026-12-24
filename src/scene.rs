@@ -462,7 +462,11 @@ pub fn setup(
             hud_style::panel_outline(hud_style::BORDER_NORMAL),
             bevy::ui::FocusPolicy::Pass,
         ));
-    commands.insert_resource(SkyTexture(sky::build_sky_image(&mut images)));
+    let sky = sky::build_sky_image(&mut images);
+    commands.insert_resource(SkyTexture {
+        fallback: sky.clone(),
+        active: sky,
+    });
     for slot in 0..3 {
         for i in -8..=8 {
             commands.spawn((
@@ -868,7 +872,10 @@ fn readouts_average_the_last_three_samples() {
 pub struct Scenery(Level, Option<[u8; 32]>);
 
 #[derive(Resource)]
-pub struct SkyTexture(pub Handle<Image>);
+pub struct SkyTexture {
+    fallback: Handle<Image>,
+    pub active: Handle<Image>,
+}
 
 #[allow(clippy::too_many_arguments)]
 pub fn scenery(
@@ -879,7 +886,7 @@ pub fn scenery(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
     assets: Res<AssetServer>,
-    sky_tex: Res<SkyTexture>,
+    mut sky_tex: ResMut<SkyTexture>,
     mut fog: Query<&mut DistanceFog, With<Camera3d>>,
     mut sun: Query<(&mut DirectionalLight, &mut Transform)>,
     mut ambient: ResMut<GlobalAmbientLight>,
@@ -910,6 +917,12 @@ pub fn scenery(
     ambient.brightness = env
         .and_then(|e| e.ambient_brightness)
         .unwrap_or(night_vision::NORMAL_AMBIENT_BRIGHTNESS);
+    let sky_path = crate::map_art::path("sky.jpg");
+    sky_tex.active = if sky_path == "sky.jpg" {
+        sky_tex.fallback.clone()
+    } else {
+        assets.load(sky_path)
+    };
     commands
         .spawn((
             Scenery(map.3, map.4),
@@ -924,7 +937,7 @@ pub fn scenery(
                 &mut materials,
                 &mut images,
                 &assets,
-                &sky_tex.0,
+                &sky_tex.active,
             );
         });
 }
@@ -938,18 +951,12 @@ fn spawn_map(
     assets: &AssetServer,
     sky_tex: &Handle<Image>,
 ) {
-    let sky_path = crate::map_art::path("sky.jpg");
-    let sky_texture = if sky_path == "sky.jpg" {
-        sky_tex.clone()
-    } else {
-        assets.load(sky_path)
-    };
     commands.spawn((
         // UV spheres use +Z for the north pole.
         Transform::from_rotation(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2)),
         Mesh3d(meshes.add(Sphere::new(700.).mesh().uv(96, 48))),
         MeshMaterial3d(materials.add(StandardMaterial {
-            base_color_texture: Some(sky_texture),
+            base_color_texture: Some(sky_tex.clone()),
             unlit: true,
             fog_enabled: false,
             cull_mode: Some(bevy::render::render_resource::Face::Front),

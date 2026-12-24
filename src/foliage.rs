@@ -206,10 +206,11 @@ pub fn enhance_foliage(
     mut processed: ResMut<ProcessedFoliage>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
+    sky: Res<scene::SkyTexture>,
     mut mat_events: MessageReader<AssetEvent<StandardMaterial>>,
     mut img_events: MessageReader<AssetEvent<Image>>,
 ) {
-    let mut dirty = false;
+    let mut dirty = sky.is_changed();
     for ev in mat_events.read() {
         if matches!(ev, AssetEvent::Added { .. } | AssetEvent::Modified { .. }) {
             dirty = true;
@@ -225,6 +226,11 @@ pub fn enhance_foliage(
     }
 
     let mut pending_images: Vec<(Handle<Image>, Option<f32>)> = Vec::new();
+    // Both the generated dome and custom map skies are unlit, but the
+    // rifle samples their mip levels according to the surface roughness.
+    if images.contains(&sky.active) && !processed.images.contains(&sky.active.id()) {
+        pending_images.push((sky.active.clone(), None));
+    }
     let mat_ids: Vec<AssetId<StandardMaterial>> = materials
         .iter()
         .filter(|(id, mat)| {
@@ -240,10 +246,19 @@ pub fn enhance_foliage(
                     processed.materials.insert(id);
                     pending_images.push((tex, Some(cutoff)));
                 }
-            } else if let Some(tex) = mat.base_color_texture.clone() {
-                if images.contains(&tex) {
+            } else if let Some(tex) = &mat.base_color_texture {
+                // Filter the authored grain and packed surface maps with the
+                // albedo. Otherwise they sparkle when the rifle moves.
+                let maps = [
+                    Some(tex),
+                    mat.normal_map_texture.as_ref(),
+                    mat.metallic_roughness_texture.as_ref(),
+                    mat.occlusion_texture.as_ref(),
+                ];
+                if maps.into_iter().flatten().all(|map| images.contains(map)) {
                     processed.materials.insert(id);
-                    pending_images.push((tex, None));
+                    pending_images
+                        .extend(maps.into_iter().flatten().map(|map| (map.clone(), None)));
                 }
             } else {
                 processed.materials.insert(id);

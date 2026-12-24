@@ -37,6 +37,14 @@ pub enum Look {
 impl Look {
     pub const SNIPERS: [Look; 2] = [Look::Bolt, Look::Heavy];
 
+    pub fn equipped(player: &Player) -> Self {
+        if player.role == UnitRole::Grenadier {
+            Self::Carbon
+        } else {
+            Self::of(player.rifle)
+        }
+    }
+
     pub fn of(rifle: RifleVariant) -> Self {
         match rifle {
             RifleVariant::SniperBolt => Self::Bolt,
@@ -209,8 +217,8 @@ fn bronze_scope() -> Vec<Part> {
             tone: OpticTrim,
             ..ring(0.025, 0.020, 0.007, -0.219, false)
         },
-        lens(0.0225, [0., y, -0.596]),
-        lens(0.0205, [0., y, -0.234]),
+        lens(0.0225, [0., y, -0.596], Lens),
+        lens(0.0205, [0., y, -0.234], Lens),
         upright(0.011, 0.025, [0., y + 0.018, -0.395], Optic),
         upright(0.013, 0.006, [0., y + 0.032, -0.395], Metal),
         across(0.0105, 0.024, [0.019, y, -0.395], Optic),
@@ -223,12 +231,12 @@ fn bronze_scope() -> Vec<Part> {
     parts
 }
 
-fn lens(radius: f32, at: [f32; 3]) -> Part {
+fn lens(radius: f32, at: [f32; 3], tone: Tone) -> Part {
     Part {
         shape: Shape::ConvexLens(radius),
         at: Vec3::from_array(at),
         turn: Quat::IDENTITY,
-        tone: Tone::Lens,
+        tone,
     }
 }
 
@@ -255,9 +263,15 @@ fn olive_scope() -> Vec<Part> {
         tube(0.017, 0.040, [0., y, -0.264], Optic),
         // The rim projects in front of the glass on both ends.
         scope_ring(0.023, 0.018, 0.031, -0.582, true),
-        scope_ring(0.022, 0.017, 0.029, -0.237, true),
-        tube(0.0185, 0.002, [0., y, -0.589], OliveLens),
-        tube(0.0175, 0.002, [0., y, -0.244], OliveLens),
+        scope_ring(0.022, 0.0167, 0.029, -0.237, true),
+        // A stepped, blackened seat leaves the curved glass visible from
+        // the oblique low-ready view without bringing it out past the rim.
+        Part {
+            tone: Rubber,
+            ..scope_ring(0.0175, 0.0155, 0.006, -0.230, false)
+        },
+        lens(0.0185, [0., y, -0.589], OliveLens),
+        lens(0.017, [0., y, -0.233], OliveLens),
         upright(0.0105, 0.018, [0., y + 0.016, -0.389], Optic),
         upright(0.0113, 0.006, [0., y + 0.026, -0.389], Metal),
         across(0.0095, 0.014, [0.016, y, -0.389], Optic),
@@ -356,26 +370,35 @@ pub fn parts(look: Look) -> Vec<Part> {
 fn material(tone: Tone) -> StandardMaterial {
     let (rgb, metallic, roughness) = match tone {
         Tone::Metal => (0x26292c, 0.6, 0.45),
-        Tone::Stock => (0x4a4f3a, 0., 0.8),
+        Tone::Stock => (0x596040, 0., 0.76),
         Tone::Body => (0x9b6b47, 0.40, 0.58),
         Tone::Optic => (0x151617, 0.4, 0.35),
         Tone::OpticTrim => (0x35312b, 0.62, 0.43),
         Tone::Rubber => (0x111111, 0., 0.95),
         Tone::Lens => (0x15353f, 0., 0.19),
-        Tone::OliveLens => (0x173b40, 0.34, 0.12),
+        Tone::OliveLens => (0x071f20, 0., 0.12),
     };
     StandardMaterial {
         base_color: scene::color(rgb),
         metallic,
         perceptual_roughness: roughness,
-        reflectance: if tone == Tone::Lens { 0.78 } else { 0.5 },
+        reflectance: if matches!(tone, Tone::Lens | Tone::OliveLens) {
+            0.78
+        } else {
+            0.5
+        },
+        specular_tint: match tone {
+            Tone::OliveLens => scene::color(0xcaedff),
+            Tone::Lens => scene::color(0xe4dbff),
+            _ => Color::WHITE,
+        },
         ..default()
     }
 }
 
 /// Stock cross sections, from forend to shoulder. Each section gives z,
 /// half-width, top and bottom in the existing rifle rig.
-const OLIVE_STOCK: [[f32; 4]; 12] = [
+const OLIVE_STOCK: [[f32; 4]; 20] = [
     [-0.673, 0.015, -0.083, -0.111],
     [-0.662, 0.021, -0.078, -0.119],
     [-0.592, 0.024, -0.075, -0.121],
@@ -383,10 +406,18 @@ const OLIVE_STOCK: [[f32; 4]; 12] = [
     [-0.410, 0.026, -0.065, -0.131],
     [-0.356, 0.022, -0.066, -0.136],
     [-0.303, 0.017, -0.068, -0.174],
-    [-0.269, 0.018, -0.059, -0.167],
-    [-0.228, 0.020, -0.045, -0.134],
-    [-0.169, 0.021, -0.041, -0.145],
-    [-0.085, 0.023, -0.055, -0.161],
+    [-0.283, 0.018, -0.067, -0.174],
+    [-0.266, 0.018, -0.064, -0.163],
+    [-0.249, 0.017, -0.057, -0.145],
+    [-0.235, 0.019, -0.048, -0.136],
+    [-0.221, 0.022, -0.043, -0.134],
+    [-0.203, 0.024, -0.040, -0.136],
+    [-0.181, 0.025, -0.039, -0.141],
+    [-0.156, 0.026, -0.040, -0.147],
+    [-0.130, 0.026, -0.042, -0.153],
+    [-0.104, 0.025, -0.046, -0.158],
+    [-0.082, 0.023, -0.051, -0.161],
+    [-0.066, 0.022, -0.057, -0.161],
     [-0.056, 0.022, -0.062, -0.161],
 ];
 
@@ -405,41 +436,66 @@ fn join_rings(indices: &mut Vec<u32>, first: u32, second: u32, sides: u32) {
     }
 }
 
+fn grain(brushed: bool) -> Image {
+    use bevy::image::ImageAddressMode::Repeat;
+    const SIZE: u32 = 128;
+    let mut pixels = Vec::with_capacity((SIZE * SIZE * 4) as usize);
+    let mut seed = 41_u32;
+    let mut noise = || {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 29) as u8
+    };
+    for _ in 0..SIZE {
+        // The surface pass derives normals and roughness too. Keep this
+        // narrow so a glancing reflection still follows the metal curve.
+        let line = if brushed { 222 + noise() / 4 } else { 210 };
+        for _ in 0..SIZE {
+            let value = line + if brushed { noise() / 2 } else { noise() };
+            pixels.extend([value, value, value, 255]);
+        }
+    }
+    surfaces::make_linear_map_image(&pixels, SIZE, SIZE, Repeat, Repeat)
+}
+
 fn olive_stock_mesh() -> Mesh {
-    const SIDES: u32 = 24;
+    const SIDES: u32 = 32;
     let mut vertices = Vec::new();
     let mut colors = Vec::new();
+    let mut uvs = Vec::new();
     let mut indices = Vec::new();
     for (n, &[z, width, top, bottom]) in OLIVE_STOCK.iter().enumerate() {
         let center = (top + bottom) * 0.5;
         let height = (top - bottom) * 0.5;
-        for i in 0..SIDES {
-            let (sin, cos) = (std::f32::consts::TAU * i as f32 / SIDES as f32).sin_cos();
-            // Soft bevels around mostly flat sides, fuller at the support hand.
-            let rounded = |v: f32| v.abs().sqrt().copysign(v);
+        // Keep the square fore-end in the palm. Round the crown behind
+        // the wrist and blend it back into the flat recoil pad.
+        let cheek = ((z + 0.28) / 0.06).clamp(0., 1.) * ((-z - 0.056) / 0.05).clamp(0., 1.);
+        // Duplicate the underside seam so the grain wraps around the stock.
+        for i in 0..=SIDES {
+            let around = i as f32 / SIDES as f32;
+            let (sin, cos) = (std::f32::consts::TAU * around - FRAC_PI_2).sin_cos();
+            let power = 0.5 + 0.46 * cheek * sin.max(0.);
+            let rounded = |v: f32| v.abs().powf(power).copysign(v);
             vertices.push([width * rounded(cos), center + height * rounded(sin), z]);
-            let speckle = ((i * 13 + n as u32 * 23) % 17) as f32 * 0.005;
-            let shade = 0.93 - speckle + sin.abs() * 0.05;
+            uvs.push([z * 20., around * 4.]);
+            let shade = 0.90 + sin * 0.10;
             colors.push([shade, shade, shade, 1.]);
-        }
-        if n > 0 {
-            join_rings(
-                &mut indices,
-                (n as u32 - 1) * SIDES,
-                n as u32 * SIDES,
-                SIDES,
-            );
+            if n > 0 && i < SIDES {
+                let b = n as u32 * (SIDES + 1) + i;
+                let a = b - (SIDES + 1);
+                indices.extend([a, a + 1, b + 1, a, b + 1, b]);
+            }
         }
     }
-    let last = (OLIVE_STOCK.len() as u32 - 1) * SIDES;
+    let last = (OLIVE_STOCK.len() as u32 - 1) * (SIDES + 1);
     for i in 1..SIDES - 1 {
         indices.extend([0, i + 1, i, last, last + i, last + i + 1]);
     }
     Mesh::new(PrimitiveTopology::TriangleList, default())
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vertices)
         .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
         .with_inserted_indices(Indices::U32(indices))
-        .with_computed_smooth_normals()
+        .with_computed_area_weighted_normals()
 }
 
 fn scope_ring_mesh(outer: f32, inner: f32, length: f32, knurled: bool) -> Mesh {
@@ -470,9 +526,11 @@ fn scope_ring_mesh(outer: f32, inner: f32, length: f32, knurled: bool) -> Mesh {
             };
             vertices.push([radius * cos, radius * sin, z]);
             let shade = if groove {
-                0.69
+                0.58
             } else if matches!(n, 0 | 3) {
                 1.0
+            } else if matches!(n, 5 | 6) {
+                0.46
             } else {
                 0.84
             };
@@ -489,7 +547,9 @@ fn scope_ring_mesh(outer: f32, inner: f32, length: f32, knurled: bool) -> Mesh {
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vertices)
         .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
         .with_inserted_indices(Indices::U32(indices))
-        .with_computed_smooth_normals()
+        // The small bevel faces fall below the angle-weighted normal
+        // threshold in metres. Area weights also keep the rim faces flat.
+        .with_computed_area_weighted_normals()
 }
 
 fn bronze_panel(size: [f32; 3], at: [f32; 3]) -> Part {
@@ -499,25 +559,26 @@ fn bronze_panel(size: [f32; 3], at: [f32; 3]) -> Part {
     }
 }
 
-/// Keep the rubbed finish on the bevel and just beside it, with darker
-/// bronze across the broad faces.
-fn panel_mesh(size: Vec3) -> Mesh {
+/// Keep the rubbed finish on the bevel and just beside it. The small
+/// mount blocks use a narrower bevel than the bronze receiver.
+fn panel_mesh(size: Vec3, bronze: bool) -> Mesh {
     const SIDES: u32 = 16;
     let half = size * 0.5;
-    let bevel = 0.003;
+    let bevel = (size.min_element() * 0.13).min(if bronze { 0.003 } else { 0.001 });
+    let span = half.z - bevel;
     let mut vertices = Vec::new();
     let mut colors = Vec::new();
     let mut indices = Vec::new();
     let sections = [
         (-half.z, bevel),
-        (-half.z + bevel, 0.),
-        (-half.z * 0.76, 0.),
-        (-half.z * 0.49, 0.),
-        (-half.z * 0.15, 0.),
-        (half.z * 0.24, 0.),
-        (half.z * 0.56, 0.),
-        (half.z * 0.83, 0.),
-        (half.z - bevel, 0.),
+        (-span, 0.),
+        (-span * 0.76, 0.),
+        (-span * 0.49, 0.),
+        (-span * 0.15, 0.),
+        (span * 0.24, 0.),
+        (span * 0.56, 0.),
+        (span * 0.83, 0.),
+        (span, 0.),
         (half.z, bevel),
     ];
     for (row, (z, inset)) in sections.into_iter().enumerate() {
@@ -549,8 +610,12 @@ fn panel_mesh(size: Vec3) -> Mesh {
             let exposed = matches!(i % 4, 0 | 3) || inset > 0.;
             let mottling = ((row * 17 + i * 7) % 13) as f32 * 0.013;
             let shade = if exposed { 0.91 } else { 0.67 } + mottling;
-            let warmth = if exposed { 0.97 } else { 0.87 };
-            colors.push([shade, shade * 0.96, shade * warmth, 1.]);
+            colors.push(if bronze {
+                let warmth = if exposed { 0.97 } else { 0.87 };
+                [shade, shade * 0.96, shade * warmth, 1.]
+            } else {
+                [shade, shade, shade, 1.]
+            });
         }
         if row > 0 {
             join_rings(
@@ -569,27 +634,57 @@ fn panel_mesh(size: Vec3) -> Mesh {
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vertices)
         .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
         .with_inserted_indices(Indices::U32(indices))
-        .with_computed_smooth_normals()
+        .with_computed_area_weighted_normals()
 }
 
 fn mesh(shape: Shape) -> Mesh {
-    match shape {
-        Shape::Block(size) => Cuboid::from_size(size).into(),
-        Shape::Tube { radius, length } => Cylinder::new(radius, length).into(),
-        Shape::Ball(radius) => Sphere::new(radius).into(),
+    let mut mesh = match shape {
+        Shape::Block(size) => panel_mesh(size, false),
+        Shape::Tube { radius, length } => {
+            Cylinder::new(radius, length).mesh().resolution(48).build()
+        }
+        Shape::Ball(radius) => Sphere::new(radius).mesh().uv(24, 12),
         Shape::OliveStock => olive_stock_mesh(),
-        Shape::BronzePanel(size) => panel_mesh(size),
-        Shape::ConvexLens(radius) => Sphere::new(radius)
-            .mesh()
-            .uv(24, 12)
-            .scaled_by(vec3(1., 1., 0.13)),
+        Shape::BronzePanel(size) => panel_mesh(size, true),
+        Shape::ConvexLens(radius) => {
+            return Sphere::new(radius)
+                .mesh()
+                .uv(48, 24)
+                .scaled_by(vec3(1., 1., 0.36));
+        }
         Shape::ScopeRing {
             outer,
             inner,
             length,
             knurled,
         } => scope_ring_mesh(outer, inner, length, knurled),
+    };
+    if let Shape::Tube { radius, length } = shape {
+        // Keep the grain at the same scale along long tubes and small knobs.
+        let turns = (std::f32::consts::TAU * radius * 32.).round().max(1.);
+        if let Some(bevy::mesh::VertexAttributeValues::Float32x2(uvs)) =
+            mesh.attribute_mut(Mesh::ATTRIBUTE_UV_0)
+        {
+            for [u, v] in uvs {
+                *u *= turns;
+                *v *= (length * 32.).max(1.);
+            }
+        }
+    } else if !mesh.contains_attribute(Mesh::ATTRIBUTE_UV_0) {
+        // Oblique projection keeps the small-scale grain continuous over
+        // the bevels, including the end faces perpendicular to the bore.
+        let uvs = mesh
+            .attribute(Mesh::ATTRIBUTE_POSITION)
+            .unwrap()
+            .as_float3()
+            .unwrap()
+            .iter()
+            .map(|&[x, y, z]| [(z + 0.43 * x) * 24., (y + 0.71 * x) * 24.])
+            .collect::<Vec<_>>();
+        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
     }
+    mesh.with_generated_tangents()
+        .expect("textured rifle parts have indexed triangles and UVs")
 }
 
 /// The solids of one look, ready to spawn.
@@ -603,6 +698,9 @@ pub struct RifleModels {
 
 impl FromWorld for RifleModels {
     fn from_world(world: &mut World) -> Self {
+        let mut images = world.resource_mut::<Assets<Image>>();
+        let composite = images.add(grain(false));
+        let metal = images.add(grain(true));
         let mut tones = vec![];
         let mut looks = vec![];
         world.resource_scope(|world, mut meshes: Mut<Assets<Mesh>>| {
@@ -614,7 +712,15 @@ impl FromWorld for RifleModels {
                         let material = match tones.iter().find(|(t, _)| *t == part.tone) {
                             Some((_, handle)) => Handle::clone(handle),
                             None => {
-                                let handle = materials.add(material(part.tone));
+                                let mut finish = material(part.tone);
+                                finish.base_color_texture = match part.tone {
+                                    Tone::OliveLens | Tone::Lens => None,
+                                    Tone::Stock | Tone::Rubber | Tone::Body => {
+                                        Some(composite.clone())
+                                    }
+                                    _ => Some(metal.clone()),
+                                };
+                                let handle = materials.add(finish);
                                 tones.push((part.tone, handle.clone()));
                                 handle
                             }
@@ -687,11 +793,7 @@ pub fn show(
             .find(|s| s.id == id)
             .map(|s| s.weapon.as_str())
     };
-    let local = if p.role == UnitRole::Grenadier {
-        Look::Carbon
-    } else {
-        Look::of(p.rifle)
-    };
+    let local = Look::equipped(&p);
     for (rifle, mut visibility) in &mut looks {
         visibility.set_if_neq(if wanted(rifle.owner, local, weapon) == rifle.look {
             Visibility::Inherited
@@ -774,6 +876,30 @@ mod tests {
     }
 
     #[test]
+    fn even_the_smallest_scope_rings_have_usable_normals() {
+        for look in Look::SNIPERS {
+            for part in parts(look) {
+                let model = mesh(part.shape);
+                if !matches!(part.shape, Shape::ConvexLens(_)) {
+                    assert!(model.contains_attribute(Mesh::ATTRIBUTE_TANGENT));
+                }
+                let normals = model
+                    .attribute(Mesh::ATTRIBUTE_NORMAL)
+                    .unwrap()
+                    .as_float3()
+                    .unwrap();
+                for &normal in normals {
+                    assert!(
+                        Vec3::from(normal).is_normalized(),
+                        "{look:?} {:?} has normal {normal:?}",
+                        part.shape
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn the_sniper_rifles_have_scopes_and_their_own_silhouettes() {
         let (bolt_lo, bolt_hi) = bounds(Look::Bolt);
         let (heavy_lo, heavy_hi) = bounds(Look::Heavy);
@@ -834,6 +960,7 @@ mod tests {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, AssetPlugin::default()))
             .init_asset::<Mesh>()
+            .init_asset::<Image>()
             .init_asset::<StandardMaterial>()
             .init_resource::<Player>()
             .init_resource::<RifleModels>()
