@@ -1,5 +1,7 @@
 #[path = "ambience.rs"]
 mod ambience;
+#[path = "ambient_occlusion.rs"]
+mod ambient_occlusion;
 #[path = "debug_geometry.rs"]
 mod debug_geometry;
 #[path = "dev_shot.rs"]
@@ -1005,6 +1007,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
                 meadow::stream.after(scene::scenery).after(display),
                 scene::shadowless_meshes,
                 scene::shadow_quality,
+                ambient_occlusion::apply.after(scene::apply_occlusion_culling),
                 scene::find_flowing_water,
                 scene::flow_water,
                 surfaces::enhance_surfaces.after(foliage::enhance_foliage),
