@@ -18,8 +18,13 @@ impl View {
         // speed, with faster convergence if the camera gets far from the body.
         self.offset -= correction;
         let error = self.offset.length();
-        let speed = 0.32 + (error - 0.12).max(0.) * 10.;
-        self.offset -= (self.offset * (1. - (-DT / 0.065).exp())).clamp_length_max(speed * DT);
+        // Filter millimetre noise gently. Once the error exceeds roughly
+        // one walking tick, catch up sooner to limit camera/body separation.
+        let urgency = ((error - 0.02) / 0.10).clamp(0., 1.);
+        let decay_seconds = 0.095 - 0.05 * urgency;
+        let speed = 0.32 + (error - 0.06).max(0.) * 10.;
+        self.offset -=
+            (self.offset * (1. - (-DT / decay_seconds).exp())).clamp_length_max(speed * DT);
         if reset || self.offset.length() > 0.35 {
             *self = Self::default();
         } else {
@@ -27,14 +32,18 @@ impl View {
         }
     }
 
-    // Recover three quarters of the one-tick interpolation delay in open
+    // Recover the one-tick interpolation delay in open
     // space. Predict only horizontal travel, never a peek or collision.
     pub fn predict_walk(&mut self, p: &crate::sim::Player, map: &crate::sim::Range) {
         if self.previous.is_none() || p.health.hp == 0 || p.lean.abs() > 0.001 || p.velocity != 0. {
             return;
         }
-        let lead = (p.speed.with_y(0.) * (DT * 0.75)).clamp_length_max(0.07);
-        if lead != Vec3::ZERO && !map.overlaps(p.feet + lead + Vec3::Y * 0.015, p.height) {
+        let lead = (p.speed.with_y(0.) * DT).clamp_length_max(6. * DT);
+        let target = p.feet + lead + Vec3::Y * 0.015;
+        if lead != Vec3::ZERO
+            && !map.overlaps(target, p.height)
+            && (self.offset == Vec3::ZERO || !map.overlaps(target + self.offset, p.height))
+        {
             self.lead = lead;
         }
     }
@@ -308,6 +317,46 @@ mod tests {
     }
 
     #[test]
+    fn small_errors_ease_while_larger_errors_converge_faster() {
+        for error in [0.01, 0.12] {
+            let mut view = View::default();
+            view.step(Vec3::ZERO, Vec3::X * error, false);
+            let first = error - view.residual();
+            if error < 0.02 {
+                assert!(first > 0. && first < 0.002);
+            } else {
+                assert!(first > 0.01 && first < 0.015);
+            }
+            for _ in 0..32 {
+                let prior = view.residual();
+                view.step(Vec3::X * error, Vec3::ZERO, false);
+                assert!(view.residual() < prior);
+            }
+            assert!(view.residual() < 0.001);
+        }
+    }
+
+    #[test]
+    fn running_leads_one_tick_but_never_extends_a_peek_or_jump() {
+        let map = crate::sim::Range::default();
+        let mut p = crate::sim::Player {
+            speed: Vec3::X * 6.,
+            ..default()
+        };
+        let mut view = View::default();
+        view.step(p.eye(), Vec3::ZERO, false);
+        view.predict_walk(&p, &map);
+        assert_eq!(view.smoothing().1, 6. * DT);
+        for (lean, velocity) in [(1., 0.), (0., 1.)] {
+            p.lean = lean;
+            p.velocity = velocity;
+            view.step(p.eye(), Vec3::ZERO, false);
+            view.predict_walk(&p, &map);
+            assert_eq!(view.smoothing().1, 0.);
+        }
+    }
+
+    #[test]
     fn walk_prediction_is_local_and_stops_before_walls() {
         let mut map = crate::sim::Range::default();
         let p = crate::sim::Player {
@@ -317,7 +366,7 @@ mod tests {
         let mut view = View::default();
         view.step(p.eye(), Vec3::ZERO, false);
         view.predict_walk(&p, &map);
-        assert!((view.eye(p.eye(), 1.).x - p.eye().x - 3.8 * DT * 0.75).abs() < 0.0001);
+        assert!((view.eye(p.eye(), 1.).x - p.eye().x - 3.8 * DT).abs() < 0.0001);
         map.block("wall", p.feet + vec3(0.37, 1., 0.), vec3(0.2, 2., 2.), 0);
         view.step(p.eye(), Vec3::ZERO, false);
         view.predict_walk(&p, &map);
