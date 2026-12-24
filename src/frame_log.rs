@@ -1,0 +1,288 @@
+//! Opt-in frame timing capture for profiling stalls (#157). Set
+//! `FC_FRAME_LOG` to a file path. The game then skips `FC_FRAME_WARMUP`
+//! frames (default 180), records `FC_FRAME_COUNT` frames (default 720) and
+//! writes a report to that file. It also prints the summary.
+//!
+//! The report gives:
+//! - frame-time percentiles, the 1% low, and the frames in the 14–29 FPS
+//!   band from the original report;
+//! - the fixed simulation time per frame (every fixed step in that frame);
+//! - with `FC_FRAME_PASSES=1`, each render pass from Bevy's render
+//!   diagnostics. CPU time is always there, GPU time only where the backend
+//!   supports timestamp queries.
+//!
+//! The raw frame times follow, so runs can be compared afterwards. Without
+//! `FC_FRAME_LOG` nothing is added. The pass diagnostics are separate
+//! because their timestamp queries add work to every frame.
+use bevy::app::{RunFixedMainLoop, RunFixedMainLoopSystems};
+use bevy::diagnostic::DiagnosticsStore;
+use bevy::prelude::*;
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::time::Instant;
+
+const WARMUP: u32 = 180;
+const FRAMES: usize = 720;
+
+#[derive(Resource)]
+pub struct FrameLog {
+    path: PathBuf,
+    warmup: u32,
+    frames: usize,
+    frame_ms: Vec<f64>,
+    sim_ms: Vec<f64>,
+    sim_started: Option<Instant>,
+    sim_this_frame: f64,
+    passes: BTreeMap<String, Vec<f64>>,
+    seen: BTreeMap<String, Instant>,
+    done: bool,
+}
+
+impl FrameLog {
+    fn new(path: PathBuf, warmup: u32, frames: usize) -> Self {
+        Self {
+            path,
+            warmup,
+            frames: frames.max(1),
+            frame_ms: Vec::new(),
+            sim_ms: Vec::new(),
+            sim_started: None,
+            sim_this_frame: 0.,
+            passes: BTreeMap::new(),
+            seen: BTreeMap::new(),
+            done: false,
+        }
+    }
+}
+
+/// Adds the capture when `FC_FRAME_LOG` is set. Call after the default
+/// plugins, because the render diagnostics need the render app.
+pub fn install(app: &mut App) {
+    let Some(path) = std::env::var_os("FC_FRAME_LOG") else {
+        return;
+    };
+    let number = |key: &str, default: usize| {
+        std::env::var(key)
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(default)
+    };
+    if std::env::var_os("FC_FRAME_PASSES").is_some_and(|v| v != "0") {
+        app.add_plugins(bevy::render::diagnostic::RenderDiagnosticsPlugin);
+    }
+    app.insert_resource(FrameLog::new(
+        path.into(),
+        number("FC_FRAME_WARMUP", WARMUP as usize) as u32,
+        number("FC_FRAME_COUNT", FRAMES),
+    ))
+    .add_systems(
+        RunFixedMainLoop,
+        (
+            sim_start.in_set(RunFixedMainLoopSystems::BeforeFixedMainLoop),
+            sim_end.in_set(RunFixedMainLoopSystems::AfterFixedMainLoop),
+        ),
+    )
+    .add_systems(Last, record);
+}
+
+fn sim_start(mut log: ResMut<FrameLog>) {
+    log.sim_started = Some(Instant::now());
+}
+
+fn sim_end(mut log: ResMut<FrameLog>) {
+    if let Some(start) = log.sim_started.take() {
+        log.sim_this_frame += start.elapsed().as_secs_f64() * 1000.;
+    }
+}
+
+fn record(mut log: ResMut<FrameLog>, time: Res<Time<Real>>, store: Option<Res<DiagnosticsStore>>) {
+    let sim = std::mem::take(&mut log.sim_this_frame);
+    if log.done {
+        return;
+    }
+    // The first frame after start-up has no duration yet.
+    let frame = time.delta_secs_f64() * 1000.;
+    if frame <= 0. {
+        return;
+    }
+    if log.warmup > 0 {
+        log.warmup -= 1;
+        return;
+    }
+    log.frame_ms.push(frame);
+    log.sim_ms.push(sim);
+    for diagnostic in store.iter().flat_map(|store| store.iter()) {
+        let path = diagnostic.path().as_str();
+        // Bevy also counts shader invocations and primitives; keep the timings.
+        let timing = path.ends_with("/elapsed_cpu") || path.ends_with("/elapsed_gpu");
+        if !path.starts_with("render/") || !timing {
+            continue;
+        }
+        let Some(m) = diagnostic.measurement() else {
+            continue;
+        };
+        if log.seen.get(path).is_some_and(|&at| at >= m.time) {
+            continue;
+        }
+        log.seen.insert(path.to_owned(), m.time);
+        log.passes.entry(path.to_owned()).or_default().push(m.value);
+    }
+    if log.frame_ms.len() >= log.frames {
+        log.done = true;
+        let text = report(crate::version(), &log.frame_ms, &log.sim_ms, &log.passes);
+        let summary: String = text
+            .lines()
+            .take_while(|l| !l.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
+        match std::fs::write(&log.path, &text) {
+            Ok(()) => println!("{summary}\nFrame log written to {}", log.path.display()),
+            Err(e) => eprintln!(
+                "{summary}\nCannot write the frame log {}: {e}",
+                log.path.display()
+            ),
+        }
+    }
+}
+
+/// Percentiles of a set of millisecond samples.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Stats {
+    count: usize,
+    p50: f64,
+    p95: f64,
+    p99: f64,
+    max: f64,
+    /// Mean of the slowest 1% of samples (at least one).
+    worst_1pct: f64,
+}
+
+/// Nearest-rank percentiles; `None` without samples.
+fn stats(samples: &[f64]) -> Option<Stats> {
+    if samples.is_empty() {
+        return None;
+    }
+    let mut sorted = samples.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    let n = sorted.len();
+    let rank = |p: f64| sorted[((p * n as f64).ceil() as usize).clamp(1, n) - 1];
+    let worst = n.div_ceil(100);
+    Some(Stats {
+        count: n,
+        p50: rank(0.50),
+        p95: rank(0.95),
+        p99: rank(0.99),
+        max: sorted[n - 1],
+        worst_1pct: sorted[n - worst..].iter().sum::<f64>() / worst as f64,
+    })
+}
+
+fn line(s: &Stats) -> String {
+    format!(
+        "{:.2} / {:.2} / {:.2} / {:.2} ms (p50 / p95 / p99 / max, {} samples)",
+        s.p50, s.p95, s.p99, s.max, s.count
+    )
+}
+
+/// The written report: a summary block, a blank line, then details.
+fn report(
+    version: &str,
+    frame_ms: &[f64],
+    sim_ms: &[f64],
+    passes: &BTreeMap<String, Vec<f64>>,
+) -> String {
+    let mut out = format!("First Contact v{version} frame log\n");
+    if let Some(f) = stats(frame_ms) {
+        let fps = |ms: f64| if ms > 0. { 1000. / ms } else { f64::INFINITY };
+        let band = frame_ms
+            .iter()
+            .filter(|&&ms| (14.0..=29.0).contains(&fps(ms)))
+            .count();
+        out += &format!("frame time: {}\n", line(&f));
+        out += &format!(
+            "1% low: {:.1} FPS (target 80), median {:.1} FPS (target 120)\n",
+            fps(f.worst_1pct),
+            fps(f.p50)
+        );
+        out += &format!("frames at 14–29 FPS: {band} / {}\n", f.count);
+    }
+    if let Some(s) = stats(sim_ms) {
+        out += &format!("fixed simulation per frame: {}\n", line(&s));
+    }
+    if passes.is_empty() {
+        out += "render passes: not recorded, set FC_FRAME_PASSES=1\n";
+    } else if !passes.keys().any(|p| p.ends_with("/elapsed_gpu")) {
+        out += "GPU pass times: none, this backend reports no GPU timestamps\n";
+    }
+    if !passes.is_empty() {
+        out += "\nrender passes:\n";
+    }
+    for (path, values) in passes {
+        if let Some(s) = stats(values) {
+            out += &format!("{path}: {}\n", line(&s));
+        }
+    }
+    out += "\nframe times, ms:\n";
+    out += &frame_ms
+        .iter()
+        .map(|ms| format!("{ms:.3}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    out.push('\n');
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn percentiles_use_nearest_rank_and_the_1pct_low_averages_the_slowest_frames() {
+        // 1..=200 ms: p50 is the 100th, p99 the 198th; the slowest 1% is
+        // the two slowest frames.
+        let samples: Vec<f64> = (1..=200).rev().map(f64::from).collect();
+        let s = stats(&samples).unwrap();
+        assert_eq!(
+            (s.count, s.p50, s.p95, s.p99, s.max),
+            (200, 100., 190., 198., 200.)
+        );
+        assert_eq!(s.worst_1pct, 199.5);
+        assert_eq!(stats(&[7.]).unwrap().worst_1pct, 7.);
+        assert_eq!(stats(&[]), None);
+    }
+
+    #[test]
+    fn the_report_counts_the_stall_band_and_says_when_gpu_times_are_missing() {
+        // 40 ms is 25 FPS, in the band; 10 ms and 100 ms are not.
+        let frames = [10., 40., 40., 100.];
+        let mut passes = BTreeMap::new();
+        passes.insert("render/opaque_3d/elapsed_cpu".to_owned(), vec![1.0, 2.0]);
+        let text = report("1.2.3", &frames, &[0.5; 4], &passes);
+        assert!(
+            text.starts_with("First Contact v1.2.3 frame log\n"),
+            "{text}"
+        );
+        assert!(text.contains("frames at 14–29 FPS: 2 / 4\n"), "{text}");
+        assert!(text.contains("1% low: 10.0 FPS"), "{text}");
+        assert!(text.contains("no GPU timestamps"), "{text}");
+        assert!(
+            text.contains("render/opaque_3d/elapsed_cpu: 1.00 / 2.00"),
+            "{text}"
+        );
+        assert!(text.ends_with("\n40.000\n40.000\n100.000\n"), "{text}");
+        let without = report("1.2.3", &frames, &[0.5; 4], &BTreeMap::new());
+        assert!(
+            without.contains("not recorded, set FC_FRAME_PASSES=1"),
+            "{without}"
+        );
+        assert!(!without.contains("no GPU timestamps"), "{without}");
+
+        passes.insert("render/opaque_3d/elapsed_gpu".to_owned(), vec![0.7]);
+        let text = report("1.2.3", &frames, &[0.5; 4], &passes);
+        assert!(!text.contains("no GPU timestamps"), "{text}");
+        assert!(
+            text.contains("render/opaque_3d/elapsed_gpu: 0.70"),
+            "{text}"
+        );
+    }
+}
