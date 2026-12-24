@@ -110,6 +110,19 @@ impl Seed {
     }
 }
 
+// Sample the same field on either side of tile edges, including negative coordinates.
+fn growth(p: Vec2) -> f32 {
+    let cell = p.floor().as_ivec2();
+    let t = p - p.floor();
+    let w = t * t * (Vec2::splat(3.) - t * 2.);
+    let sample = |c: IVec2| {
+        let v = (c.x as u32).wrapping_mul(0x9e3779b9) ^ (c.y as u32).wrapping_mul(0x85ebca6b);
+        Seed(v ^ (v >> 16)).next()
+    };
+    let row = |c| sample(c).lerp(sample(c + IVec2::X), w.x);
+    row(cell).lerp(row(cell + IVec2::Y), w.y)
+}
+
 fn patch(map: &Range, tile: IVec2) -> Option<Mesh> {
     let origin = tile.as_vec2() * TILE;
     // Range tracks are visual overlays, invisible to the physics ray.
@@ -170,10 +183,11 @@ fn patch(map: &Range, tile: IVec2) -> Option<Mesh> {
             continue;
         }
         let angle = rng.next() * std::f32::consts::PI;
-        let height = 0.18 + 0.12 * rng.next();
-        let tint = 0.66 + 0.35 * rng.next() + 0.12 * (p.x * 1.7 + p.y.sin()).sin();
-        for a in [angle, angle + std::f32::consts::FRAC_PI_2] {
-            let mut side = vec3(a.cos(), 0., a.sin()) * (0.24 + 0.09 * rng.next());
+        let lush = growth(p * 0.37) * 0.65 + growth(p * 1.4) * 0.35;
+        let height = (0.055 + 0.26 * lush) * (0.68 + 0.55 * rng.next());
+        let tint = 0.68 + 0.31 * rng.next();
+        for a in [angle, angle + 0.94 + rng.next() * 1.25] {
+            let mut side = vec3(a.cos(), 0., a.sin()) * (0.18 + 0.18 * rng.next() + lush * 0.17);
             side.y = -side.dot(h.normal) / h.normal.y;
             let root = h.point - Vec3::Y * 0.018;
             let tip = h.point + Vec3::Y * height + side.cross(Vec3::Y) * (rng.next() - 0.5) * 0.6;
@@ -183,7 +197,14 @@ fn patch(map: &Range, tile: IVec2) -> Option<Mesh> {
             }
             let u = rng.next() * 0.49;
             uv.extend([[u, 1.], [u + 0.5, 1.], [u + 0.5, 0.], [u, 0.]]);
-            colors.extend([[tint, tint, tint * 0.93, 1.]; 4]);
+            let tip_color = [
+                tint * (1.22 - 0.42 * lush),
+                tint,
+                tint * (0.73 + lush * 0.3),
+                1.,
+            ];
+            let base = [tint * 0.48, tint * 0.53, tint * 0.42, 1.];
+            colors.extend([base, base, tip_color, tip_color]);
             indices.extend([k, k + 1, k + 2, k, k + 2, k + 3]);
         }
     }
