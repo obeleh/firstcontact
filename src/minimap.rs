@@ -463,6 +463,14 @@ fn circle_box(drawn: &Drawn, center: Vec2, radius: f32) -> (Vec2, Vec2) {
 #[derive(Resource, Default)]
 pub struct KillerView(Option<Seen>);
 
+impl KillerView {
+    /// Where the followed player stands and how many marks they see.
+    #[cfg(test)]
+    pub(super) fn seen(&self) -> Option<(Vec3, usize)> {
+        self.0.as_ref().map(|s| (s.feet, s.marks.len()))
+    }
+}
+
 struct Seen {
     feet: Vec3,
     yaw: f32,
@@ -511,30 +519,35 @@ fn killer_view(
     })
 }
 
-/// Follows the killer through the killcam replay, for the minimap.
+/// Follows the killer through the killcam replay, and the followed player
+/// through a recording being watched (#417), for the minimap.
 pub(super) fn follow_killer(
     map: Res<Range>,
-    killcam: Res<killcam::Killcam>,
+    (killcam, watch): (Res<killcam::Killcam>, Res<super::watch::Watch>),
     link: Option<Res<net::Client>>,
     fixed: Res<Time<Fixed>>,
     mut view: ResMut<KillerView>,
 ) {
+    let sees = |eyes: &[Vec3], p: &net::Pose| {
+        let enemy = Enemy {
+            id: p.id,
+            feet: p.feet,
+            speed: 0.,
+            alive: true,
+            shots: None,
+        };
+        spotted(&map, eyes, &enemy, p.height)
+    };
+    if let Some((poses, followed)) = watch.followed() {
+        view.0 = killer_view(poses, followed, |id| watch.team(id), sees);
+        return;
+    }
     view.0 = killcam
         .replay
         .as_ref()
         .zip(link.as_deref())
         .and_then(|(replay, link)| {
             let poses = link.recording.at(replay.tick(fixed.overstep_fraction()));
-            let sees = |eyes: &[Vec3], p: &net::Pose| {
-                let enemy = Enemy {
-                    id: p.id,
-                    feet: p.feet,
-                    speed: 0.,
-                    alive: true,
-                    shots: None,
-                };
-                spotted(&map, eyes, &enemy, p.height)
-            };
             killer_view(&poses, replay.killer, |id| link.team(id), sees)
         });
 }
