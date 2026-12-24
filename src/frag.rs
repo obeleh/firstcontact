@@ -249,23 +249,43 @@ fn haze_layout(radius: f32) -> impl Iterator<Item = (Vec3, f32, f32)> {
     })
 }
 
-/// The team whose colour the haze shows: the one gaining on the zone in a
-/// live Capture match, else none and the haze clears.
-pub fn haze_team(game: Option<crate::net::Match>) -> Option<crate::net::Team> {
+/// What the capture zone's haze shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HazeShade {
+    /// Plain smoke grey: nobody is gaining on the zone, but the haze still
+    /// marks where it is (#424).
+    Neutral,
+    /// The colour of the team alone in the zone and gaining on it (#329).
+    Team(crate::net::Team),
+}
+
+/// The plain grey of the zone's haze and of a smoke grenade.
+const SMOKE_GREY: Srgba = Srgba::rgb(0.66, 0.66, 0.64);
+
+/// The haze a match shows: in any Capture match, the team gaining on the
+/// zone in a live round, else neutral grey. No haze in other modes.
+pub fn haze_shade(game: Option<crate::net::Match>) -> Option<HazeShade> {
     use crate::net::{GameMode, Phase};
-    game.filter(|g| g.mode == GameMode::Capture && g.phase == Phase::Live)
-        .and_then(|g| g.capturing)
+    let game = game.filter(|g| g.mode == GameMode::Capture)?;
+    Some(match game.capturing.filter(|_| game.phase == Phase::Live) {
+        Some(team) => HazeShade::Team(team),
+        None => HazeShade::Neutral,
+    })
 }
 
-/// The haze's colour: the team's, with a little of the smoke's grey.
-fn haze_tint(team: crate::net::Team) -> Color {
-    let grey = Srgba::rgb(0.66, 0.66, 0.64);
-    grey.mix(&super::match_hud::team_color(team).to_srgba(), 0.9)
-        .into()
+/// The haze's colour: grey, or the team's with a little of the smoke's grey.
+fn haze_tint(shade: HazeShade) -> Srgba {
+    match shade {
+        HazeShade::Neutral => SMOKE_GREY,
+        HazeShade::Team(team) => {
+            SMOKE_GREY.mix(&super::match_hud::team_color(team).to_srgba(), 0.9)
+        }
+    }
 }
 
-/// Raises faint smoke in the capturing team's colour over the capture zone,
-/// and clears it when the capture stops or is contested (#329).
+/// Keeps faint smoke over the capture zone in Capture matches: grey while
+/// nobody gains on it (#424), in the capturing team's colour while one does
+/// (#329). The colour eases between the two; the haze clears in other modes.
 #[allow(clippy::too_many_arguments)]
 pub fn zone_haze(
     mut commands: Commands,
@@ -281,21 +301,24 @@ pub fn zone_haze(
         &mut Visibility,
         &MeshMaterial3d<StandardMaterial>,
     )>,
-    // How strong the haze is now, and the colour it last showed.
-    mut shown: Local<(f32, Option<crate::net::Team>)>,
+    // How strong the haze is now, and the colour it shows.
+    mut shown: Local<(f32, Option<Srgba>)>,
 ) {
     let game = link.as_deref().and_then(|l| l.game());
-    let team = haze_team(game);
-    let (strength, last) = &mut *shown;
+    let target = haze_shade(game).map(haze_tint);
+    let (strength, colour) = &mut *shown;
     let step = time.delta_secs() / HAZE_FADE;
-    *strength = if team.is_some() {
+    *strength = if target.is_some() {
         (*strength + step).min(1.)
     } else {
         (*strength - step).max(0.)
     };
-    *last = team.or(*last);
+    *colour = match (*colour, target) {
+        (Some(now), Some(target)) => Some(now.mix(&target, step.min(1.))),
+        (now, target) => target.or(now),
+    };
     let zone = crate::net::GameMode::Capture.objective();
-    let (Some(zone), Some(tint)) = (zone, last.map(haze_tint)) else {
+    let (Some(zone), Some(tint)) = (zone, colour.map(Color::from)) else {
         return;
     };
     if billows.is_empty() {
@@ -529,7 +552,8 @@ mod haze_tests {
     use super::*;
     use crate::net::{GameMode, Match, Phase, Team};
 
-    /// #329: the haze shows the capturing team in a live Capture match only.
+    /// #329, #424: in a Capture match the haze always marks the zone. It
+    /// shows the team gaining on it in a live round, else neutral grey.
     #[test]
     fn the_haze_follows_the_team_gaining_on_the_zone() {
         let live = |capturing| Match {
@@ -538,26 +562,41 @@ mod haze_tests {
             capturing,
             ..default()
         };
-        assert_eq!(haze_team(Some(live(Some(Team::Gold)))), Some(Team::Gold));
-        assert_eq!(haze_team(Some(live(Some(Team::Blue)))), Some(Team::Blue));
-        assert_eq!(haze_team(Some(live(None))), None, "contested or empty");
-        let countdown = Match {
-            phase: Phase::Countdown,
-            ..live(Some(Team::Gold))
-        };
-        assert_eq!(haze_team(Some(countdown)), None);
+        let shade = |game| haze_shade(Some(game));
+        assert_eq!(
+            shade(live(Some(Team::Gold))),
+            Some(HazeShade::Team(Team::Gold))
+        );
+        assert_eq!(
+            shade(live(Some(Team::Blue))),
+            Some(HazeShade::Team(Team::Blue))
+        );
+        assert_eq!(
+            shade(live(None)),
+            Some(HazeShade::Neutral),
+            "contested or empty"
+        );
+        for phase in [Phase::Warmup, Phase::Countdown, Phase::Over(None)] {
+            let between = Match {
+                phase,
+                ..live(Some(Team::Gold))
+            };
+            assert_eq!(shade(between), Some(HazeShade::Neutral), "{phase:?}");
+        }
         let team = Match {
             mode: GameMode::Team,
             ..live(Some(Team::Gold))
         };
-        assert_eq!(haze_team(Some(team)), None);
-        assert_eq!(haze_team(None), None);
-        // The two sides read apart.
-        let (gold, blue) = (
-            haze_tint(Team::Gold).to_srgba(),
-            haze_tint(Team::Blue).to_srgba(),
-        );
+        assert_eq!(shade(team), None);
+        assert_eq!(haze_shade(None), None);
+        // The two sides read apart, and the neutral haze is grey.
+        let gold = haze_tint(HazeShade::Team(Team::Gold));
+        let blue = haze_tint(HazeShade::Team(Team::Blue));
+        let grey = haze_tint(HazeShade::Neutral);
         assert!(gold.red - gold.blue > 0.2 && blue.blue - blue.red > 0.2);
+        let spread =
+            grey.red.max(grey.green).max(grey.blue) - grey.red.min(grey.green).min(grey.blue);
+        assert!(spread < 0.05 && grey.red > 0.5, "{grey:?}");
     }
 
     /// #329: however you look through the zone, the billows in the way add

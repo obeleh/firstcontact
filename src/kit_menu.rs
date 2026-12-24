@@ -1,7 +1,8 @@
 //! The kit menu (#243): choose a role and a rifle without chat commands.
 //! It opens with K in play or from the match lobby, shows the kit in hand,
-//! and lists every role with the rifles it may carry. Mouse or the arrow
-//! keys move through it; Enter or APPLY confirms, Esc or CANCEL keeps the
+//! and lists every role with the rifles it may carry. A click or the arrow
+//! keys pick a row, and the pick stays while the pointer crosses other rows
+//! on its way to APPLY (#412). Enter or APPLY confirms, Esc or CANCEL keeps the
 //! current kit. Online the choice goes to the server as `/role`, which
 //! validates it and answers when it applies.
 use super::{Controls, browser, hud_style, scene, settings};
@@ -103,9 +104,10 @@ impl KitMenu {
         None
     }
 
-    /// Moves the highlight to the row under the pointer.
-    pub fn hover(&mut self, row: usize) {
-        if row < options().len() {
+    /// Answers the pointer on a row. Only a click picks it: passing over
+    /// rows on the way to APPLY must not change the kit (#412).
+    pub fn pointer(&mut self, row: usize, interaction: Interaction) {
+        if interaction == Interaction::Pressed && row < options().len() {
             self.highlight = row;
         }
     }
@@ -130,6 +132,8 @@ pub(super) struct OpenKit;
 
 const ROW_FILL: Color = Color::srgba(0.08, 0.11, 0.10, 0.96);
 const ROW_LIT: Color = Color::srgba(0.20, 0.32, 0.26, 0.98);
+/// A row under the pointer that is not picked: shaded, not selected.
+const ROW_HOVER: Color = Color::srgba(0.12, 0.17, 0.15, 0.97);
 
 fn label(text: &str, size: f32, color: Color) -> impl Bundle {
     (
@@ -252,7 +256,7 @@ pub(super) fn update(
     rows: Query<(&Interaction, &KitRow), Changed<Interaction>>,
     actions: Query<(&Interaction, &KitAction), Changed<Interaction>>,
     openers: Query<&Interaction, (Changed<Interaction>, With<OpenKit>)>,
-    mut fills: Query<(&KitRow, &mut BackgroundColor)>,
+    mut fills: Query<(&KitRow, &Interaction, &mut BackgroundColor)>,
 ) {
     let was_open = menu.open;
     menu.just_closed = false;
@@ -292,13 +296,9 @@ pub(super) fn update(
         if let Some(key) = key {
             chosen = menu.press(key);
         }
+        // A click picks the row; APPLY or Enter confirms it.
         for (interaction, row) in &rows {
-            match interaction {
-                Interaction::Hovered => menu.hover(row.0),
-                // A click picks the row; APPLY or Enter confirms it.
-                Interaction::Pressed => menu.hover(row.0),
-                Interaction::None => {}
-            }
+            menu.pointer(row.0, *interaction);
         }
         for (interaction, action) in &actions {
             if *interaction == Interaction::Pressed {
@@ -332,7 +332,7 @@ pub(super) fn update(
         texts.p0().0 = current(&p);
     }
     texts.p1().0 = format!(
-        "Up/Down or the mouse to choose, Enter to apply, Esc or {} to cancel.{}",
+        "Click or Up/Down to choose, Enter to apply, Esc or {} to cancel.{}",
         prefs.label(KeyCode::KeyK),
         if link.is_some() {
             " The server answers in chat: at once, or from your next life while down."
@@ -340,9 +340,11 @@ pub(super) fn update(
             ""
         }
     );
-    for (row, mut fill) in &mut fills {
+    for (row, interaction, mut fill) in &mut fills {
         fill.0 = if row.0 == menu.highlight {
             ROW_LIT
+        } else if *interaction == Interaction::Hovered {
+            ROW_HOVER
         } else {
             ROW_FILL
         };
@@ -379,6 +381,35 @@ mod tests {
             assert_eq!(words.next().and_then(RifleVariant::parse), Some(kit.1));
         }
         assert!(row_label((UnitRole::Grenadier, RifleVariant::Service)).contains("40mm"));
+    }
+
+    #[test]
+    fn a_clicked_kit_stays_picked_while_the_pointer_crosses_other_rows() {
+        let row = |kit: Kit| options().iter().position(|&k| k == kit).unwrap();
+        let mk12 = row((UnitRole::Rifleman, RifleVariant::Marksman));
+        let medic = row((UnitRole::Medic, RifleVariant::Carbine));
+        let mut menu = KitMenu::default();
+        menu.show((UnitRole::Rifleman, RifleVariant::Service));
+        menu.pointer(mk12, Interaction::Pressed);
+        menu.pointer(mk12, Interaction::Hovered);
+        menu.pointer(mk12, Interaction::None);
+        menu.pointer(medic, Interaction::Hovered);
+        menu.pointer(medic, Interaction::None);
+        assert_eq!(
+            menu.press(MenuKey::Confirm),
+            Some((UnitRole::Rifleman, RifleVariant::Marksman)),
+            "APPLY takes the clicked kit, not the last row passed over"
+        );
+        menu.show((UnitRole::Rifleman, RifleVariant::Service));
+        menu.pointer(mk12, Interaction::Pressed);
+        menu.pointer(medic, Interaction::Pressed);
+        assert_eq!(
+            options()[menu.highlight],
+            (UnitRole::Medic, RifleVariant::Carbine),
+            "clicking another row changes the pick"
+        );
+        menu.press(MenuKey::Up);
+        assert_ne!(menu.highlight, medic, "arrow keys still move the pick");
     }
 
     #[test]

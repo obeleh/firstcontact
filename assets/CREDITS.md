@@ -24,6 +24,9 @@ Additional Poly Haven assets under the same CC0 terms (use, modification and red
 ## Original First Contact assets
 
 The modular rifle, magazine, gloves, sleeves, uniform and equipment in `kit/` and procedural cloud texture `sky.jpg` were generated for this project without third-party source art.
+The shared uniform texture `kit/field-ripstop.png` is the original ripstop weave embedded in `kit/sleeve-view.glb`.
+
+The field gloves use reduced geometry and the three original weave textures from `kit/hands-view.glb`. The uniform bindings, pouches and boots reuse the glove fabric.
 
 ## Reload and crawl recordings
 
@@ -45,7 +48,7 @@ WhiteFire43's [Clothing Ruffle 03-1](https://freesound.org/people/WhiteFire43/so
 
 [Infinite, 3D Head Scan by Lee Perry-Smith](https://github.com/mrdoob/three.js/tree/dev/examples/models/gltf/LeePerrySmith), based on work at [Triplegangers](https://www.triplegangers.com/). The [source license](https://github.com/mrdoob/three.js/blob/dev/examples/models/gltf/LeePerrySmith/LeePerrySmith_License.txt) is [Creative Commons Attribution 3.0 Unported](https://creativecommons.org/licenses/by/3.0/). Modification and redistribution are permitted with attribution. Keep these credits with the game and any redistribution of the adapted model.
 
-The head was cropped at the neck, scaled, rotated and fitted into the uniform in `kit/torso.glb` with its color and tangent-space normal textures. The collar, headset, glasses, chin strap and helmet are original additions.
+The head is independently posed in the second scene of `kit/torso.glb` with vertex shading for the jaw and brow. The head was cropped at the neck, scaled, rotated and fitted into the uniform in `kit/torso.glb` with its color and tangent-space normal textures. The collar, headset, glasses, chin strap and helmet are original additions.
 
 The second scene in `fir.glb` uses a further simplified version of the same CC0 Fir Tree 01 model for distant woods. Both scenes share the original material textures.
 
@@ -79,3 +82,12 @@ The hitmarker cues `hit.ogg` and `hit-kill.ogg` were synthesized for First Conta
 The sprint breathing loop `breath.ogg` is cut from mikeask's [breathing tired](https://opengameart.org/content/breathing-tired) on OpenGameArt, a person catching their breath after running. `scripts/make-breath-sound.py` trims two breaths, removes hiss and sets the level. [CC0](https://creativecommons.org/publicdomain/zero/1.0/) permits modification and redistribution without attribution.
 
 - `privet.glb` — Original First Contact procedural wild privet. Solid-color folded leaf geometry and tapered branches, no third-party textures.
+
+The weighted jacket and trouser meshes (near and far), twill and brushed-metal
+maps are original procedural assets. Rebuild them with the command in
+`scripts/bake_uniform.py`. Hair cards and loose webbing are generated in
+`src/garment.rs` and use no external source art.
+
+The articulated boot scene, pack, headset fittings and wraparound frames
+are original edits to the existing field kit. The rear pouch uses the
+same field ripstop as the carrier.
