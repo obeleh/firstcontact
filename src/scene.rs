@@ -1665,7 +1665,12 @@ fn spawn_map_visuals(
         } else {
             let texture = m.texture.as_ref().map(texture_asset_path);
             let handle = materials.add(StandardMaterial {
-                base_color: color(m.color),
+                base_color: color(m.color).with_alpha(m.opacity.unwrap_or(1.)),
+                alpha_mode: if m.opacity.is_some_and(|a| a < 1.) {
+                    AlphaMode::Blend
+                } else {
+                    AlphaMode::Opaque
+                },
                 base_color_texture: texture.map(|path| {
                     use bevy::image::{
                         ImageAddressMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor,

@@ -225,6 +225,8 @@ pub enum Texture {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DecorationMaterial {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<f32>,
     pub color: u32,
     pub roughness: f32,
     pub metallic: f32,
@@ -877,6 +879,7 @@ impl MapFile {
                 .size
                 .into_iter()
                 .all(|v| bounded(v, MIN_SIZE, MAX_SIZE))
+                || prop.material.opacity.is_some_and(|a| !bounded(a, 0., 1.))
                 || !bounded(prop.material.roughness, 0., 1.)
                 || !bounded(prop.material.metallic, 0., 1.)
                 || prop.material.color > 0xffffff
@@ -1596,6 +1599,27 @@ pub fn fixture(level: Level) -> MapFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn embassy_phone_box_has_an_open_front_and_three_closed_sides() {
+        use crate::sim::Player;
+        let map = fixture(Level::Embassy).to_range(Level::Embassy).unwrap();
+        let mut p = Player {
+            feet: Vec3::new(-32., 0.02, -5.7),
+            ..Default::default()
+        };
+        for _ in 0..64 {
+            p.walk(&map, Vec2::NEG_Y, false, 1. / 64.);
+        }
+        assert!((-7.45..-7.).contains(&p.feet.z), "{:?}", p.feet);
+        for x in [-32.58, -31.42] {
+            assert!(map.overlaps(Vec3::new(x, 0.02, -7.), p.height));
+        }
+        for _ in 0..64 {
+            p.walk(&map, Vec2::Y, false, 1. / 64.);
+        }
+        assert!(p.feet.z > -6.25);
+    }
 
     #[test]
     fn validation_rejects_wrong_schema_and_id() {
