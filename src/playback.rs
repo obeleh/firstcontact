@@ -181,7 +181,12 @@ impl Playback {
         // Stay the playback delay behind the server. Slew the clock instead of jumping on packet bursts.
         let goal = *tick as f64 - self.delay;
         let cursor = self.cursor.get_or_insert(goal);
-        let rate = (1. + (goal - *cursor) * 0.04).clamp(0.90, 1.10);
+        // Each arrival steps the goal by one tick, or two when snapshots come
+        // in pairs. Slewing hard on that step pulses remote players' walking
+        // speed (#37), so drift within two ticks is pulled back only gently.
+        let error = goal - *cursor;
+        let drift = error - error.clamp(-1., 1.);
+        let rate = (1. + drift * 0.04 + error * 0.005).clamp(0.90, 1.10);
         *cursor = (*cursor + seconds as f64 / DT as f64 * rate)
             .clamp(goal - MAX_DELAY, *tick as f64 + 2.);
         if *cursor > *tick as f64 {
@@ -196,7 +201,12 @@ impl Playback {
             return latest
                 .iter()
                 .map(|p| Pose {
-                    feet: p.feet + p.speed * dt,
+                    // A fallen soldier stays where they fell.
+                    feet: if p.alive() {
+                        p.feet + p.speed * dt
+                    } else {
+                        p.feet
+                    },
                     ..*p
                 })
                 .collect();
@@ -423,7 +433,11 @@ mod tests {
             }
             // Never rougher, and never run dry noticeably more often.
             assert!(adaptive.jumps <= fixed.jumps, "{name}");
-            assert!(adaptive.speed_error <= fixed.speed_error + 0.1, "{name}");
+            // Growing the delay after a loss slows the clock briefly.
+            assert!(adaptive.speed_error <= fixed.speed_error + 0.25, "{name}");
+            // Arrival steps must not pulse the walking speed (#37).
+            assert!(adaptive.speed_error < 2., "{name}");
+            assert!(fixed.speed_error < 2., "{name}");
             assert!(
                 adaptive.extrapolated_ms <= fixed.extrapolated_ms + 20.,
                 "{name}"
@@ -441,6 +455,26 @@ mod tests {
                     "{name}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn paired_snapshots_play_back_at_an_even_speed() {
+        // The server's sends sometimes coalesce, so two ticks arrive together
+        // every other tick. Remote players must still walk at a steady pace.
+        let sent = |t: u64| (t + t % 2) as f64 * DT as f64 + LINK;
+        let paired: Vec<_> = (1..=640u64).map(|t| (t, sent(t))).collect();
+        for (mode, playback) in [
+            ("fixed 3", Playback::fixed(3.)),
+            ("adaptive", Playback::default()),
+        ] {
+            let r = replay(playback, &paired, 10.);
+            println!(
+                "paired {mode:9} jumps {:4}  speed error {:5.2}%  extrapolated {:6.1} ms",
+                r.jumps, r.speed_error, r.extrapolated_ms
+            );
+            assert_eq!(r.jumps, 0, "{mode}");
+            assert!(r.speed_error < 1., "{mode}: {:.2}%", r.speed_error);
         }
     }
 
@@ -485,6 +519,11 @@ mod tests {
         assert_eq!(buffer.sample(DT * 0.5)[0].feet.x, 3.5 * DT);
         assert_eq!(buffer.sample(2.)[0].feet.x, 8. * DT);
         assert_eq!(buffer.sample(2.)[0].feet.x, 8. * DT);
+        // A soldier who died with speed on the last snapshot does not slide.
+        let mut fallen = buffer.frames.back().unwrap().1[0];
+        fallen.hp = 0;
+        buffer.push(7, vec![fallen]);
+        assert_eq!(buffer.sample(2.)[0].feet.x, 6. * DT);
     }
 
     #[test]
