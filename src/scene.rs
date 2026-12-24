@@ -1038,7 +1038,7 @@ fn spawn_map(
                 base_color: match rgb {
                     0x2b2d2a => color(0xbcc0c5),
                     0xc39f7c => color(0xe4b48c),
-                    0xbfa987 => color(0x8799ad),
+                    0xbfa987 => color(0xe4ddcf),
                     0x5e3523 => color(0xc9bab1),
                     0x3f2c1e => color(0x825c48),
                     0xcbb591 | 0xa99a7b | 0x8f7d5e => Color::linear_rgb(1.25, 1.18, 1.04),
@@ -1051,12 +1051,12 @@ fn spawn_map(
                 },
                 perceptual_roughness: match rgb {
                     0xffffff => 0.38,                       // Embassy hall marble
-                    0xbfa987 => 0.54,                       // Painted metal shutters
+                    0x42484a => 0.54,                       // Painted metal shutters
                     0x2b2d2a => 0.78,                       // Asphalt road sheen
                     0x8f4a35 | 0x986451 | 0x5e3523 => 0.88, // Masonry & brick
                     _ => 0.92,
                 },
-                metallic: if rgb == 0xbfa987 { 0.35 } else { 0.0 },
+                metallic: if rgb == 0x42484a { 0.35 } else { 0.0 },
                 ..default()
             }),
         );
@@ -1392,7 +1392,10 @@ fn spawn_map(
         let clipped;
         let shape = if map.3 == Level::Embassy {
             let period = match s.color {
-                0x8f4a35 | 0x5e3523 => 1.8,
+                0x8f4a35 | 0x5e3523 | 0x986451 | 0x958c76 => 1.8,
+                0x999890 => 2.4,
+                0x909090 => 3.2,
+                0x74734b => 5.,
                 0x2b2d2a => 6.,
                 0xbfa987 | 0xa99a7b => 3.,
                 _ => fallback_surface(s.name).1,
@@ -2070,9 +2073,18 @@ fn trim_shared_faces(
     }
     let masonry = matches!(
         s.color,
-        0x8f4a35 | 0x5e3523 | 0xd6b997 | 0xc39f7c | 0xa99a7b | 0xcbb591
+        0x909090
+            | 0x986451
+            | 0x958c76
+            | 0x8f4a35
+            | 0x5e3523
+            | 0xd6b997
+            | 0xc39f7c
+            | 0xa99a7b
+            | 0xcbb591
     );
-    if !masonry && planes.iter().all(Vec::is_empty) {
+    let ground = matches!(s.color, 0x999890 | 0x74734b | 0xbfa987);
+    if !ground && !masonry && planes.iter().all(Vec::is_empty) {
         return None;
     }
     let mut vertices = Vec::new();
@@ -2110,12 +2122,15 @@ fn trim_shared_faces(
         let positive = face % 2 == 1;
         let mut normal = Vec3::ZERO;
         normal[axis] = if positive { 1. } else { -1. };
-        // Interpolate weathering over small patches on vertical walls only.
+        // Use a coarser grid for broad changes in soil and paving tone.
         // Generate once at load time, without extra textures or draw passes.
-        if masonry && axis != 1 {
+        if (masonry && axis != 1) || (ground && axis == 1 && positive) {
             let mut cells = Vec::new();
             for r in pieces {
-                let count = (r.size() / 0.58).ceil().max(Vec2::ONE).as_uvec2();
+                let count = (r.size() / if ground { 2. } else { 0.58 })
+                    .ceil()
+                    .max(Vec2::ONE)
+                    .as_uvec2();
                 if cells.len() + count.x as usize * count.y as usize > 8192 {
                     return None;
                 }
@@ -2148,12 +2163,18 @@ fn trim_shared_faces(
         }
     }
     let mut mesh = Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, default());
-    if masonry {
+    if masonry || ground {
         let colors: Vec<_> = vertices
             .iter()
             .map(|p| {
                 let world = s.pose.translation + Vec3::from_array(*p) * s.size;
-                wall_weathering(world)
+                if ground {
+                    let variation = wall_weathering(world * 0.38 + Vec3::Y * 4.);
+                    let shade = 0.45 + variation[1] * 0.51;
+                    [shade, shade, 0.35 + variation[2] * 0.60, 1.]
+                } else {
+                    wall_weathering(world)
+                }
             })
             .collect();
         mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
