@@ -33,6 +33,9 @@ const FLANK_RANGE: f32 = 10.;
 const FLANK_ANGLE: f32 = 1.4;
 /// How long after losing sight of a target a bot keeps up covering fire.
 const SUPPRESS_SECS: f32 = 2.;
+/// Covering fire must land this close to where the target was last seen, in
+/// metres, pinning their cover rather than a wall in front of the bot (#313).
+const PIN_REACH: f32 = 3.;
 /// A teammate this close to the line of fire, in metres, holds it.
 const FRIENDLY_CLEARANCE: f32 = 0.8;
 
@@ -135,6 +138,9 @@ struct Memory {
     /// trails a moving target by the bot's tracking lag, so strafing and
     /// sudden reversals throw the aim off as they would a person's (#238).
     tracked: Vec3,
+    /// Where on the body a shot can reach past cover, as a fraction of its
+    /// height; `None` when cover stops every shot (#313).
+    aim_at: Option<f32>,
 }
 
 struct Params {
@@ -365,6 +371,7 @@ impl Bot {
                     visible: false,
                     reassess: params.reaction,
                     tracked: c.feet,
+                    aim_at: None,
                 });
             }
         }
@@ -512,7 +519,11 @@ impl Bot {
         let range_fire_chance = 1.0 / (1.0 + (over_range / 18.0).powi(2));
         let in_range_gate = over_range <= 0.0 || (self.signed() * 0.5 + 0.5) < range_fire_chance;
         let effective_cone = params.fire_cone * (1.0 + (dist / 80.0).min(0.8));
-        let want_fire = los
+        // In sight is not enough: a round from the muzzle must clear cover.
+        let clear = target
+            .as_ref()
+            .is_some_and(|t| t.visible && t.aim_at.is_some());
+        let want_fire = clear
             && self.reaction <= 0.0
             && me.ammo > 0
             && me.reload <= 0.0
@@ -526,6 +537,7 @@ impl Bot {
             && target.as_ref().is_some_and(|t| {
                 (self.tick.saturating_sub(t.last_tick)) as f32 * DT <= SUPPRESS_SECS
                     && self.mates.iter().any(|m| m.flanking == Some(t.id))
+                    && pins_cover(map, me.eye(), t)
             })
             && me.ammo >= 10
             && me.reload <= 0.0
@@ -666,6 +678,7 @@ impl Bot {
             visible: false,
             reassess: reassess_delay(&params, angle, distance),
             tracked: feet,
+            aim_at: None,
         });
     }
 
@@ -679,6 +692,7 @@ impl Bot {
             m.visible = false;
         }
         let eye = me.eye();
+        let muzzle = eye + me.rot() * me.barrel();
         let params = params_for(self.skill);
         let mut seen_this_tick: Vec<u64> = Vec::new();
         for (id, opp) in opponents {
@@ -694,7 +708,9 @@ impl Bot {
                 continue;
             }
             seen_this_tick.push(*id);
+            let aim_at = clear_shot(map, muzzle, opp);
             if let Some(m) = self.memories.iter_mut().find(|m| m.id == *id) {
+                m.aim_at = aim_at;
                 if now.wrapping_sub(m.last_tick) > 1 {
                     // Back in view: the estimate starts from where it is seen.
                     m.tracked = opp.feet;
@@ -743,6 +759,7 @@ impl Bot {
                     visible: true,
                     reassess: reassess_delay(&params, angle, dist),
                     tracked: opp.feet,
+                    aim_at,
                 });
             }
         }
@@ -775,7 +792,10 @@ impl Bot {
         let (ny, np) = (ny * settle_scale, np * settle_scale);
         match target {
             Some(mem) if mem.visible => {
-                let aim_point = mem.tracked + Vec3::Y * mem.height * 0.55;
+                // Seeing any part is not a shot: aim where a round gets past
+                // the cover, the head over a wall rather than the chest behind
+                // it (#313).
+                let aim_point = mem.tracked + Vec3::Y * mem.height * mem.aim_at.unwrap_or(0.55);
                 let to = aim_point - me.eye();
                 let dist = to.length();
                 let dir = if dist > 1e-4 { to / dist } else { Vec3::NEG_Z };
@@ -1228,6 +1248,32 @@ fn step_angle(current: f32, target: f32, max_delta: f32) -> f32 {
     current + wrapped.clamp(-max_delta, max_delta)
 }
 
+/// Whether covering fire from `eye` at where `target` was last seen lands
+/// near them, on the cover they went behind, instead of in a wall closer to
+/// the bot.
+fn pins_cover(map: &Range, eye: Vec3, target: &Memory) -> bool {
+    let at = target.feet + Vec3::Y * target.height * 0.55;
+    let d = at - eye;
+    let dist = d.length();
+    dist < 1e-3
+        || map
+            .ray(eye, d / dist, dist)
+            .is_none_or(|hit| hit.point.distance(at) <= PIN_REACH)
+}
+
+/// The height on `opp`'s body, as a fraction of their height, that a shot
+/// from `muzzle` reaches without hitting a solid: the chest first, then the
+/// head, then the hips. `None` when cover stops all three, though some of
+/// the body may still show (#313).
+fn clear_shot(map: &Range, muzzle: Vec3, opp: &Player) -> Option<f32> {
+    let head = (opp.eye().y - opp.feet.y) / opp.height.max(0.1);
+    [0.55, head, 0.3].into_iter().find(|&frac| {
+        let d = opp.feet + Vec3::Y * opp.height * frac - muzzle;
+        let dist = d.length();
+        dist < 1e-3 || map.ray(muzzle, d / dist, dist * 0.995).is_none()
+    })
+}
+
 fn line_of_sight(map: &Range, smoke: &[Smoke], from: Vec3, opp: &Player) -> bool {
     crate::sim::body_visible(map, smoke, from, opp.feet, opp.height, opp.eye())
 }
@@ -1422,7 +1468,10 @@ mod tests {
             engaging: None,
             flanking,
         };
-        for flanking in [None, Some(9)] {
+        // A wall that goes up just in front of the bot once the enemy is out
+        // of sight takes the covering fire instead of the enemy's cover
+        // (#313).
+        for (flanking, walled) in [(None, false), (Some(9), false), (Some(9), true)] {
             let mut bot = Bot::new(3, 5);
             let mut me = Player::default();
             // Fight the enemy in sight for three seconds, then lose them.
@@ -1433,9 +1482,18 @@ mod tests {
                 me.ammo = 30;
             }
             let mut fired = 0;
+            let mut after = open_field();
+            if walled {
+                after.block(
+                    "wall",
+                    me.eye().with_y(1.) + Vec3::NEG_Z * 2.,
+                    vec3(4., 3., 0.3),
+                    0,
+                );
+            }
             for tick in 0..64 * 4 {
                 bot.see_team(&[mate(flanking)], &[]);
-                let cmd = bot.think(&map, &mut Nav::default(), &me, &[]);
+                let cmd = bot.think(&after, &mut Nav::default(), &me, &[]);
                 if cmd.fire {
                     fired += 1;
                     assert!(tick as f32 * DT <= SUPPRESS_SECS + 0.1, "fired at {tick}");
@@ -1445,10 +1503,73 @@ mod tests {
             }
             assert_eq!(
                 fired > 0,
-                flanking.is_some(),
-                "{fired} shots, flanking {flanking:?}"
+                flanking.is_some() && !walled,
+                "{fired} shots, flanking {flanking:?}, walled {walled}"
             );
         }
+    }
+
+    /// Where each shot a bot fires in `secs` lands, standing still at the origin
+    /// against `enemy`: the name of the solid it hits, or `None` for open air
+    /// (a hit on the enemy or a miss).
+    fn shots_landing(
+        map: &Range,
+        enemy: &Player,
+        skill: u8,
+        secs: u32,
+    ) -> Vec<Option<&'static str>> {
+        let mut bot = Bot::new(skill, 7);
+        let mut me = Player::default();
+        let mut landed = Vec::new();
+        for _ in 0..64 * secs {
+            let cmd = bot.think(map, &mut Nav::default(), &me, &[(9, enemy)]);
+            cmd.apply(&mut me, map);
+            me.feet = Vec3::ZERO;
+            me.ammo = 30;
+            if cmd.fire {
+                landed.push(
+                    map.shoot(me.eye(), me.rot(), me.barrel())
+                        .hit
+                        .map(|h| h.name),
+                );
+            }
+        }
+        landed
+    }
+
+    #[test]
+    fn bots_do_not_empty_their_rifles_into_a_wall_the_target_hides_behind() {
+        // A stone wall a metre in front of the enemy hides the chest and the
+        // hips; only the head shows over it (#313).
+        let mut map = open_field();
+        map.block("stone wall", vec3(0., 0.675, -14.), vec3(3., 1.35, 0.3), 0);
+        let enemy = Player {
+            feet: vec3(0., 0., -15.),
+            ..default()
+        };
+        // Before the fix 77–84% of every bot's shots went into the wall.
+        // Skilled bots now put none there; a novice's aim noise still clips
+        // the top now and then.
+        for (skill, most) in [(1, 0.2), (3, 0.), (5, 0.)] {
+            let landed = shots_landing(&map, &enemy, skill, 6);
+            let into_wall = landed.iter().filter(|h| **h == Some("stone wall")).count();
+            assert!(
+                into_wall as f32 <= most * landed.len() as f32,
+                "skill {skill}: {into_wall} of {} shots hit the wall",
+                landed.len()
+            );
+            assert!(landed.len() > 20, "skill {skill} rarely fired at the head");
+        }
+        // Fully behind the wall the bot holds fire.
+        let crouched = Player {
+            feet: vec3(0., 0., -15.),
+            height: 1.2,
+            ..default()
+        };
+        assert!(shots_landing(&map, &crouched, 5, 4).is_empty());
+        // In the open it still engages.
+        let open = open_field();
+        assert!(shots_landing(&open, &enemy, 5, 4).len() > 3);
     }
 
     #[test]
