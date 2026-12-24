@@ -1,6 +1,6 @@
 # First Contact development rules
 
-Read plan.md before changing the project. Start with the first unblocked task. State its ID, the player-visible outcome and how to verify it. Keep one task in progress per owner. The planning owner updates the task table and records decisions.
+Read plan.md before changing the project. Start with the first unblocked task. State its ID, the player-visible outcome and how to verify it. Keep one task in progress per owner except during the [issue loop](docs/issue-loop.md), where a second independent issue may be claimed while the first waits for checks or review. The planning owner updates the task table and records decisions.
 
 - Prioritize local movement, shooting accuracy, repeatable range checks and grounded visuals. Networking follows the local range. Defer missions, co-op objectives and enemy AI. Flag changes to these goals for Sjuul. Keep new ideas in the backlog until selected.
 - Keep main buildable. Make small local commits. Do not push, add remotes, publish assets or buy packs without permission. Treat references/ as read-only. First Contact is noncommercial. Consider noncommercial assets and record the terms for use, modification, attribution and redistribution before importing code or art.
