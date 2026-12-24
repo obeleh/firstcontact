@@ -524,6 +524,8 @@ pub fn soldier(
     owner: Owner,
     appearance: usize,
 ) {
+    let variant = appearance % 3;
+    let veteran = variant == 2;
     for sign in [-1., 1.] {
         let thigh = body
             .spawn((
@@ -555,6 +557,7 @@ pub fn soldier(
             garment::Garment {
                 joints: [thigh, shin],
                 leg: true,
+                veteran,
             },
             Transform::default(),
             Visibility::default(),
@@ -562,14 +565,17 @@ pub fn soldier(
     }
     // Paired glTF scenes share the same chest and neck pivots. Choose once at
     // spawn so equipment changes and interpolation cannot change a silhouette.
-    let chest = (appearance % 2) * 2;
+    let chest = variant * 2;
     let part =
         |index| SceneRoot(assets.load(GltfAssetLabel::Scene(index).from_asset("kit/torso.glb")));
-    body.spawn((
+    let mut head = body.spawn((
         Joint::Head,
         part(chest + 1),
         Transform::from_xyz(0., 0.855, 0.),
     ));
+    if veteran {
+        head.insert(garment::Bareheaded);
+    }
     body.spawn((
         Joint::Chest,
         part(chest),
@@ -643,6 +649,7 @@ pub fn soldier(
                 garment::Garment {
                     joints: [proximal, distal],
                     leg: false,
+                    veteran,
                 },
                 Transform::default(),
                 Visibility::default(),

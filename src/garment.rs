@@ -7,10 +7,15 @@ use bevy::image::{
 };
 use bevy::mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes};
 
+/// The bareheaded model includes its own scalp and nape.
+#[derive(Component)]
+pub(super) struct Bareheaded;
+
 #[derive(Component)]
 pub(super) struct Garment {
     pub joints: [Entity; 2],
     pub leg: bool,
+    pub veteran: bool,
 }
 
 struct Cut {
@@ -26,6 +31,7 @@ struct Wardrobe {
     brown: Handle<StandardMaterial>,
     sleeve: Cut,
     trouser: Cut,
+    faded: Handle<StandardMaterial>,
     cloth: Handle<StandardMaterial>,
 }
 
@@ -86,6 +92,12 @@ impl FromWorld for Wardrobe {
             perceptual_roughness: 0.96,
             ..default()
         };
+        let faded = world
+            .resource_mut::<Assets<StandardMaterial>>()
+            .add(StandardMaterial {
+                base_color: Color::srgb(0.99, 0.77, 0.66),
+                ..cloth.clone()
+            });
         let cloth = world.resource_mut::<Assets<StandardMaterial>>().add(cloth);
         let mut binds = world.resource_mut::<Assets<SkinnedMeshInverseBindposes>>();
         let mut make = |(near, far, matrices): (_, _, [Mat4; 2])| Cut {
@@ -99,6 +111,7 @@ impl FromWorld for Wardrobe {
             brown,
             sleeve: make(arms),
             trouser: make(legs),
+            faded,
             cloth,
         }
     }
@@ -159,7 +172,11 @@ fn dress(
             } else {
                 cut.near.clone()
             }),
-            MeshMaterial3d(wardrobe.cloth.clone()),
+            MeshMaterial3d(if piece.veteran {
+                wardrobe.faded.clone()
+            } else {
+                wardrobe.cloth.clone()
+            }),
             SkinnedMesh {
                 inverse_bindposes: cut.bind.clone(),
                 joints: piece.joints.to_vec(),
@@ -240,9 +257,11 @@ struct Webbing {
     speed: f32,
 }
 
+type NewUniformJoint = (Added<kit::Joint>, Without<Bareheaded>);
+
 fn detail(
     mut commands: Commands,
-    joints: Query<(Entity, &kit::Joint), Added<kit::Joint>>,
+    joints: Query<(Entity, &kit::Joint), NewUniformJoint>,
     kit: Res<Wardrobe>,
 ) {
     for (parent, joint) in &joints {
