@@ -104,6 +104,7 @@ pub enum Shape {
     },
     Ball(f32),
     OliveStock,
+    BronzePanel(Vec3),
     ScopeRing {
         outer: f32,
         inner: f32,
@@ -118,7 +119,7 @@ pub enum Tone {
     Metal,
     /// The M24's olive composite stock.
     Stock,
-    /// The M82A1's dark grey receiver.
+    /// The M82A1’s weathered bronze receiver.
     Body,
     /// Scopes and their rings.
     Optic,
@@ -186,21 +187,30 @@ fn upright(radius: f32, length: f32, at: [f32; 3], tone: Tone) -> Part {
     }
 }
 
-/// A scope on the sight line: tube, objective and ocular bells, turrets,
-/// rings and the lens. `y` is the tube's axis height and `scale` its size.
-fn scope(y: f32, scale: f32, rings: [f32; 2]) -> Vec<Part> {
+fn bronze_scope() -> Vec<Part> {
     use Tone::*;
-    let s = scale;
+    let y = 0.012;
+    let ring = |outer, inner, length, z, knurled| Part {
+        at: vec3(0., y, z),
+        ..scope_ring(outer, inner, length, z, knurled)
+    };
     let mut parts = vec![
-        tube(0.0135 * s, 0.27, [0., y, -0.39], Optic),
-        tube(0.022 * s, 0.075, [0., y, -0.56], Optic),
-        tube(0.0195 * s, 0.002, [0., y, -0.598], Lens),
-        tube(0.018 * s, 0.05, [0., y, -0.245], Optic),
-        upright(0.0095 * s, 0.026 * s, [0., y + 0.02 * s, -0.39], Optic),
-        across(0.0095 * s, 0.026 * s, [0.02 * s, y, -0.39], Optic),
+        tube(0.016, 0.29, [0., y, -0.398], Optic),
+        tube(0.024, 0.058, [0., y, -0.555], Optic),
+        tube(0.021, 0.044, [0., y, -0.259], Optic),
+        ring(0.028, 0.022, 0.033, -0.59, true),
+        ring(0.027, 0.020, 0.031, -0.238, true),
+        ring(0.025, 0.020, 0.007, -0.219, false),
+        tube(0.0225, 0.002, [0., y, -0.597], Lens),
+        tube(0.0205, 0.002, [0., y, -0.237], Lens),
+        upright(0.011, 0.025, [0., y + 0.018, -0.395], Optic),
+        upright(0.013, 0.006, [0., y + 0.032, -0.395], Metal),
+        across(0.0105, 0.024, [0.019, y, -0.395], Optic),
+        across(0.012, 0.006, [0.03, y, -0.395], Metal),
     ];
-    for z in rings {
-        parts.push(block([0.026, 0.03, 0.016], [0., y - 0.022, z], Optic));
+    for z in [-0.33, -0.47] {
+        parts.push(block([0.030, 0.036, 0.017], [0., y - 0.021, z], Optic));
+        parts.push(ring(0.020, 0.016, 0.016, z, false));
     }
     parts
 }
@@ -283,11 +293,11 @@ pub fn parts(look: Look) -> Vec<Part> {
         Look::Heavy => {
             let mut parts = vec![
                 // Slab upper receiver, perforated jacket and lower receiver.
-                block([0.05, 0.062, 0.4], [0., -0.062, -0.4], Body),
-                block([0.044, 0.05, 0.1], [0., -0.07, -0.65], Body),
-                block([0.046, 0.05, 0.24], [0., -0.115, -0.33], Body),
+                bronze_panel([0.05, 0.062, 0.4], [0., -0.062, -0.4]),
+                bronze_panel([0.044, 0.05, 0.1], [0., -0.07, -0.65]),
+                bronze_panel([0.046, 0.05, 0.24], [0., -0.115, -0.33]),
                 // Buttstock, recoil pad and cheek rest.
-                block([0.046, 0.09, 0.14], [0., -0.085, -0.13], Body),
+                bronze_panel([0.046, 0.09, 0.14], [0., -0.085, -0.13]),
                 block([0.05, 0.105, 0.03], [0., -0.085, -0.045], Rubber),
                 block([0.04, 0.018, 0.1], [0., -0.032, -0.14], Rubber),
                 // Pistol grip, trigger guard and the straight box magazine.
@@ -296,7 +306,7 @@ pub fn parts(look: Look) -> Vec<Part> {
                     ..block([0.03, 0.075, 0.038], [0., -0.165, -0.27], Rubber)
                 },
                 block([0.012, 0.03, 0.06], [0., -0.15, -0.32], Metal),
-                block([0.036, 0.095, 0.07], [0., -0.175, -0.4], Body),
+                block([0.036, 0.095, 0.07], [0., -0.175, -0.4], Metal),
                 // Barrel and the wide two-port muzzle brake.
                 tube(0.013, 0.05, [0., -0.075, -0.72], Metal),
                 block([0.058, 0.034, 0.05], [0., -0.075, -0.77], Metal),
@@ -311,13 +321,16 @@ pub fn parts(look: Look) -> Vec<Part> {
                 tube(0.006, 0.18, [-0.022, -0.1, -0.69], Metal),
                 tube(0.006, 0.18, [0.022, -0.1, -0.69], Metal),
                 // Scope rail.
-                block([0.024, 0.012, 0.34], [0., -0.026, -0.4], Metal),
+                block([0.020, 0.008, 0.34], [0., -0.028, -0.4], Rubber),
             ];
             // Jacket perforations, through both sides.
             for z in [-0.625, -0.65, -0.675] {
                 parts.push(block([0.046, 0.016, 0.018], [0., -0.068, z], Rubber));
             }
-            parts.extend(scope(0.012, 1.2, [-0.33, -0.47]));
+            for z in [-0.26, -0.30, -0.34, -0.38, -0.42, -0.46, -0.50, -0.54] {
+                parts.push(block([0.028, 0.004, 0.030], [0., -0.022, z], Metal));
+            }
+            parts.extend(bronze_scope());
             parts
         }
     }
@@ -327,7 +340,7 @@ fn material(tone: Tone) -> StandardMaterial {
     let (rgb, metallic, roughness) = match tone {
         Tone::Metal => (0x26292c, 0.6, 0.45),
         Tone::Stock => (0x4a4f3a, 0., 0.8),
-        Tone::Body => (0x2b2d2f, 0.3, 0.6),
+        Tone::Body => (0x886044, 0.55, 0.53),
         Tone::Optic => (0x151617, 0.4, 0.35),
         Tone::Rubber => (0x111111, 0., 0.95),
         Tone::Lens => (0x1b2a3a, 0.2, 0.1),
@@ -460,12 +473,71 @@ fn scope_ring_mesh(outer: f32, inner: f32, length: f32, knurled: bool) -> Mesh {
         .with_computed_smooth_normals()
 }
 
+fn bronze_panel(size: [f32; 3], at: [f32; 3]) -> Part {
+    Part {
+        shape: Shape::BronzePanel(Vec3::from_array(size)),
+        ..block(size, at, Tone::Body)
+    }
+}
+
+/// Beveled panel with lighter corners and longitudinal variation in the finish.
+fn panel_mesh(size: Vec3) -> Mesh {
+    let half = size * 0.5;
+    let bevel = 0.003;
+    let mut vertices = Vec::new();
+    let mut colors = Vec::new();
+    let mut indices = Vec::new();
+    for (row, (z, inset)) in [
+        (-half.z, bevel),
+        (-half.z + bevel, 0.),
+        (-half.z * 0.48, 0.),
+        (half.z * 0.19, 0.),
+        (half.z - bevel, 0.),
+        (half.z, bevel),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let x = half.x - inset;
+        let y = half.y - inset;
+        for (i, [x, y]) in [
+            [-x + bevel, -y],
+            [x - bevel, -y],
+            [x, -y + bevel],
+            [x, y - bevel],
+            [x - bevel, y],
+            [-x + bevel, y],
+            [-x, y - bevel],
+            [-x, -y + bevel],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            vertices.push([x, y, z]);
+            let shade = 0.80 + ((row * 17 + i * 7) % 13) as f32 * 0.012;
+            colors.push([shade, shade * 0.96, shade * 0.90, 1.]);
+        }
+        if row > 0 {
+            join_rings(&mut indices, (row as u32 - 1) * 8, row as u32 * 8, 8);
+        }
+    }
+    for i in 1..7 {
+        indices.extend([0, i + 1, i, 40, 40 + i, 41 + i]);
+    }
+    Mesh::new(PrimitiveTopology::TriangleList, default())
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vertices)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
+        .with_inserted_indices(Indices::U32(indices))
+        .with_computed_smooth_normals()
+}
+
 fn mesh(shape: Shape) -> Mesh {
     match shape {
         Shape::Block(size) => Cuboid::from_size(size).into(),
         Shape::Tube { radius, length } => Cylinder::new(radius, length).into(),
         Shape::Ball(radius) => Sphere::new(radius).into(),
         Shape::OliveStock => olive_stock_mesh(),
+        Shape::BronzePanel(size) => panel_mesh(size),
         Shape::ScopeRing {
             outer,
             inner,
