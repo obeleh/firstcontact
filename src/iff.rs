@@ -97,12 +97,9 @@ pub(super) fn setup(mut commands: Commands) {
 
 pub(super) fn update(
     link: Option<Res<net::Client>>,
-    map: Res<Range>,
-    grenades: Res<frag::Grenades>,
-    (camera, window): (
-        Single<(&Camera, &GlobalTransform), With<Camera3d>>,
-        Single<&Window>,
-    ),
+    (map, grenades): (Res<Range>, Res<frag::Grenades>),
+    camera: Single<(&Camera, &GlobalTransform), With<Camera3d>>,
+    window: Single<&Window>,
     soldiers: Query<(&kit::Remote, &GlobalTransform)>,
     mut bodies: Local<Vec<(u64, Vec3, f32)>>,
     mut labels: Query<(&mut Node, &mut Text, &mut TextColor, &ComputedNode), With<Label>>,
