@@ -64,7 +64,7 @@ impl Look {
         }
     }
 
-    fn rifle(self) -> RifleVariant {
+    pub(super) fn rifle(self) -> RifleVariant {
         match self {
             Self::Charcoal | Self::Carbon => RifleVariant::Service,
             Self::Coyote => RifleVariant::Carbine,
@@ -999,22 +999,27 @@ pub fn attach(
 
 /// Shows each soldier's rifle in the look of the weapon they carry.
 pub fn show(
+    watch: Option<Res<watch::Watch>>,
     link: Option<Res<net::Client>>,
     p: Res<Player>,
     mut looks: Query<(&RifleLook, &mut Visibility)>,
 ) {
-    let scores = link.as_ref().map_or(&[][..], |l| l.scores());
+    let replay = watch.as_deref().and_then(watch::Watch::recorded_scores);
+    let scores = replay.unwrap_or_else(|| link.as_ref().map_or(&[][..], |l| l.scores()));
     let weapon = |id| {
         scores
             .iter()
             .find(|s| s.id == id)
             .map(|s| s.weapon.as_str())
     };
-    let local = Look::equipped(&p);
+    let local = watch
+        .as_deref()
+        .and_then(watch::Watch::view_weapon)
+        .map_or_else(|| Look::equipped(&p), |(look, _)| look);
     for (rifle, mut visibility) in &mut looks {
         // The local shadow has no first-person rifle parent to hide when
         // the player stows the rifle. Apply the same rule to both models.
-        let drawn = rifle.owner != Owner::Local || rifle_in_hand(p.slot);
+        let drawn = replay.is_some() || rifle.owner != Owner::Local || rifle_in_hand(p.slot);
         visibility.set_if_neq(
             if drawn && wanted(rifle.owner, local, weapon) == rifle.look {
                 Visibility::Inherited
