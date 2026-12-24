@@ -1,6 +1,6 @@
 [package]
 name = "first-contact"
-version = "0.129.10"
+version = "0.129.11"
 edition = "2024"
 
 [workspace]

@@ -81,7 +81,7 @@ impl Rng {
     pub fn new(seed: u64) -> Self {
         Self(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1)
     }
-    pub fn next(&mut self) -> u64 {
+    pub fn next_u64(&mut self) -> u64 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
@@ -89,7 +89,7 @@ impl Rng {
     }
     /// Uniform in [0, 1).
     pub fn unit(&mut self) -> f32 {
-        (self.next() >> 40) as f32 / (1u64 << 24) as f32
+        (self.next_u64() >> 40) as f32 / (1u64 << 24) as f32
     }
 }
 
@@ -104,9 +104,9 @@ pub fn behave(
     others: &[(bevy::math::Vec3, bool)],
 ) -> Input {
     let phase = tick + index as u64 * 7;
-    if tick % 128 == 0 {
+    if tick.is_multiple_of(128) {
         // Re-roll the strafing direction every two seconds.
-        rng.next();
+        rng.next_u64();
     }
     let angle = (rng.0 >> 40) as f32 / (1u64 << 24) as f32 * std::f32::consts::TAU;
     let nearest = others
@@ -155,7 +155,7 @@ fn player(index: usize, address: &str, opts: &Options, stop: &AtomicBool) -> Cli
         let input = behave(index, tick, &mut rng, &me, &others);
         report.fire_ticks += u64::from(input.fire);
         // Every 15 s, offset per player, choose a death so respawns happen even when nobody hits.
-        if tick > 0 && (tick + index as u64 * 61) % (64 * 15) == 0 && me.health.hp > 0 {
+        if tick > 0 && (tick + index as u64 * 61).is_multiple_of(64 * 15) && me.health.hp > 0 {
             client.say("/kill".into());
         }
         if let Err(e) = client.update(input, &mut me, &mut map) {
