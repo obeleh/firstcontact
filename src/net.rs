@@ -548,6 +548,98 @@ pub struct Score {
     pub weapon: String,
     /// Round trip the client last reported, in milliseconds. Bots have none.
     pub ping: Option<u16>,
+    /// Accuracy, damage and streaks behind the scoreboard's extra columns (#284).
+    pub stats: Stats,
+}
+
+/// What a player did to enemies this match (#284). Hits on teammates and
+/// damage to them count for nothing.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Stats {
+    /// Health taken from enemies by bullets and grenades.
+    pub damage: u32,
+    /// Bullets fired.
+    pub fired: u32,
+    /// Bullets that struck an enemy.
+    pub hit: u32,
+    /// Enemies killed. Unlike [`Score::kills`], a teamkill takes nothing away.
+    pub frags: u32,
+    /// Enemies whose killing blow struck the head.
+    pub headshots: u32,
+    /// Enemies killed since this player last died.
+    pub streak: u32,
+    /// The longest streak this match.
+    pub best_streak: u32,
+}
+
+impl Stats {
+    fn frag(&mut self) {
+        self.frags += 1;
+        self.streak += 1;
+        self.best_streak = self.best_streak.max(self.streak);
+    }
+}
+
+/// Health one attacker took from one victim this tick: `bullet` is false
+/// for a grenade blast.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Dealt {
+    by: u64,
+    to: u64,
+    hp: u32,
+    bullet: bool,
+}
+
+/// Whether `a` and `b` are enemies: everyone is in free-for-all.
+fn enemies(scores: &[Score], a: u64, b: u64) -> bool {
+    let team = |id| scores.iter().find(|r| r.id == id).and_then(|r| r.team);
+    a != b && (team(a).is_none() || team(a) != team(b))
+}
+
+/// Count this tick's bullets fired and the hits and damage they and the
+/// grenades dealt. Returns whether any row changed.
+fn credit_stats(scores: &mut [Score], fired: impl Iterator<Item = u64>, dealt: &[Dealt]) -> bool {
+    let mut changed = false;
+    for shooter in fired {
+        if let Some(row) = scores.iter_mut().find(|r| r.id == shooter) {
+            row.stats.fired += 1;
+            changed = true;
+        }
+    }
+    for d in dealt {
+        if !enemies(scores, d.by, d.to) {
+            continue;
+        }
+        if let Some(row) = scores.iter_mut().find(|r| r.id == d.by) {
+            row.stats.damage += d.hp;
+            row.stats.hit += u32::from(d.bullet);
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// Count each enemy finished with a shot to the head. Only the killing
+/// blow matters: a body shot after a helmet hit is not a headshot kill.
+fn credit_headshots(scores: &mut [Score], ended: &[(u64, Option<u64>)], events: &[Event]) {
+    for &(victim, killer) in ended {
+        let headshot = events
+            .iter()
+            .find(|e| e.victim == Some(victim) && e.shot.strike.is_some_and(|s| s.remaining == 0))
+            .filter(|e| Some(e.shooter) == killer)
+            .is_some_and(|e| {
+                e.shot
+                    .strike
+                    .is_some_and(|s| s.region == injury::Region::Head)
+            });
+        if headshot
+            && let Some(k) = killer
+            && enemies(scores, k, victim)
+            && let Some(row) = scores.iter_mut().find(|r| r.id == k)
+        {
+            row.stats.headshots += 1;
+        }
+    }
 }
 
 /// A player named in a kill feed row, as they were when the life ended.
@@ -1292,12 +1384,16 @@ fn update_scores<'a>(
         row.alive = alive;
         if !alive {
             row.deaths += 1;
+            row.stats.streak = 0;
             if let Some(k) = killer
                 && k != id
                 && let Some(shooter) = scores.iter_mut().find(|r| r.id == k)
             {
                 let friendly = team.is_some() && shooter.team == team;
                 shooter.kills += if friendly { -1 } else { 1 };
+                if !friendly {
+                    shooter.stats.frag();
+                }
                 if let Some(side) = shooter.team {
                     tally[side.index()] += if friendly { -1 } else { 1 };
                 }
@@ -2077,6 +2173,7 @@ fn launcher_hits(
     peers: &mut [Peer],
     bots: &mut [Computer],
     damage: &mut std::collections::HashMap<u64, Vec<u64>>,
+    dealt: &mut Vec<Dealt>,
 ) -> usize {
     if !blast.armed {
         return 0;
@@ -2094,10 +2191,17 @@ fn launcher_hits(
             continue;
         }
         let dmg = grenade_blast_damage(map, blast.impact, player.feet, player.height);
+        let before = player.health.hp;
         if !player.health.blast(dmg) {
             continue;
         }
         damage.entry(id).or_default().push(owner);
+        dealt.push(Dealt {
+            by: owner,
+            to: id,
+            hp: u32::from(before - player.health.hp),
+            bullet: false,
+        });
         if player.health.hp == 0 {
             *killer = Some((owner, owner_eye));
         }
@@ -2697,6 +2801,10 @@ pub fn serve_with_art(
     let mut rescore = false;
     // Everyone who damaged each player during their current life.
     let mut damage = std::collections::HashMap::<u64, Vec<u64>>::new();
+    // Health taken this tick, for the scoreboard's damage and accuracy (#284).
+    let mut dealt: Vec<Dealt> = vec![];
+    // The board changed only in those stats; sent at most a few times a second.
+    let mut restat = false;
     let mut current_slug = maps::active_slug(level);
     let mut bytes = maps::bytes(level)?;
     if bytes.len() > map_join::MAX_BYTES {
@@ -3161,6 +3269,7 @@ pub fn serve_with_art(
                                 &mut peers,
                                 &mut bots,
                                 &mut damage,
+                                &mut dealt,
                             );
                             if !blast.armed {
                                 Ok(format!(
@@ -3683,6 +3792,7 @@ pub fn serve_with_art(
         // Launch and fly after all movement so the order of connected peers
         // cannot shift hitboxes. Bullets meet the poses their shooter saw.
         history.record(tick, &poses(&peers, &bots));
+        let fired: Vec<u64> = events.iter().map(|e| e.shooter).collect();
         for event in &mut events {
             let others = peers
                 .iter()
@@ -3723,9 +3833,15 @@ pub fn serve_with_art(
                 ..*fired
             };
             if let Some(victim) = event.victim
-                && event.shot.strike.is_some()
+                && let Some(strike) = event.shot.strike
             {
                 damage.entry(victim).or_default().push(event.shooter);
+                dealt.push(Dealt {
+                    by: event.shooter,
+                    to: victim,
+                    hp: u32::from(strike.damage),
+                    bullet: true,
+                });
             }
             if let Some(victim) = event.victim
                 && event.shot.strike.is_some_and(|s| s.remaining == 0)
@@ -3796,6 +3912,7 @@ pub fn serve_with_art(
                 &mut peers,
                 &mut bots,
                 &mut damage,
+                &mut dealt,
             );
             println!(
                 "40mm {owner} landed at {} armed {} hits {hits}",
@@ -3848,10 +3965,17 @@ pub fn serve_with_art(
                     continue;
                 }
                 player.knock(frag_knockback(blast, player.feet, player.height));
+                let before = player.health.hp;
                 if !player.health.blast(dmg) {
                     continue;
                 }
                 damage.entry(id).or_default().push(owner);
+                dealt.push(Dealt {
+                    by: owner,
+                    to: id,
+                    hp: u32::from(before - player.health.hp),
+                    bullet: false,
+                });
                 if player.health.hp == 0 {
                     *killer = Some((owner, owner_eye));
                 }
@@ -3916,8 +4040,10 @@ pub fn serve_with_art(
             }));
         let mut tally = [0; 2];
         let ended = deaths(&scores, roster.clone());
+        credit_headshots(&mut scores, &ended, &events);
         credit_assists(&mut scores, &ended, &mut damage);
         let changed = update_scores(&mut scores, roster, &mut tally);
+        restat |= credit_stats(&mut scores, fired.into_iter(), &std::mem::take(&mut dealt));
         let details = peers
             .iter()
             .map(|p| (p.id, p.player.rifle.specs().label, p.ping))
@@ -3926,7 +4052,11 @@ pub fn serve_with_art(
                     .map(|b| (b.id, b.player.rifle.specs().label, None)),
             );
         let detailed = refresh_details(&mut scores, details);
-        if changed || detailed || std::mem::take(&mut rescore) {
+        // Every shot changes someone's accuracy: send those changes a few
+        // times a second, not every tick.
+        let stats_due = restat && tick % 16 == 0;
+        if changed || detailed || std::mem::take(&mut rescore) || stats_due {
+            restat = false;
             let weapon = |id| {
                 peers
                     .iter()
@@ -5138,6 +5268,137 @@ mod tests {
         let public = status_table(&rows, false);
         assert!(!public.contains("203.0.113.7") && !public.contains("ADDRESS"));
         assert!(public.contains("| Viper     | GOLD | 24 ms |"));
+    }
+    #[test]
+    fn the_board_counts_damage_accuracy_headshot_kills_and_streaks_against_enemies_only() {
+        let (gold, blue) = (Some(Team::Gold), Some(Team::Blue));
+        let mut board: Vec<_> = [(1, gold), (2, blue), (3, gold)]
+            .map(|(id, team)| Score {
+                id,
+                team,
+                alive: true,
+                ..default()
+            })
+            .into();
+        let stats = |board: &[Score], id: u64| board.iter().find(|r| r.id == id).unwrap().stats;
+        // Gold 1 fires four bullets: one hits Blue 2 for 30, one hits
+        // teammate 3, and a grenade takes 40 more from Blue 2.
+        let dealt = [
+            Dealt {
+                by: 1,
+                to: 2,
+                hp: 30,
+                bullet: true,
+            },
+            Dealt {
+                by: 1,
+                to: 3,
+                hp: 25,
+                bullet: true,
+            },
+            Dealt {
+                by: 1,
+                to: 2,
+                hp: 40,
+                bullet: false,
+            },
+        ];
+        assert!(credit_stats(&mut board, [1, 1, 1, 1].into_iter(), &dealt));
+        let s = stats(&board, 1);
+        assert_eq!((s.fired, s.hit, s.damage), (4, 1, 70));
+        assert!(!credit_stats(&mut board, std::iter::empty(), &[]));
+
+        let strike = |shooter, victim, region, remaining| Event {
+            victim: Some(victim),
+            tick: 0,
+            id: 0,
+            shooter,
+            seq: 0,
+            shot: Shot {
+                tracer: false,
+                strike: Some(injury::Strike {
+                    region,
+                    damage: 30,
+                    remaining,
+                    count: 1,
+                }),
+                eye: Vec3::ZERO,
+                aim: Vec3::Z,
+                end: Vec3::Z,
+                muzzle: Vec3::ZERO,
+                hit: None,
+                entry: None,
+            },
+            landed: true,
+            rifle: RifleVariant::Service,
+            rewind: 0.,
+        };
+        use injury::Region::{Chest, Head};
+        // Body shots finished with the head are a headshot kill; a helmet
+        // hit finished in the body is not.
+        let finished_in_the_head = [strike(1, 2, Chest, 70), strike(1, 2, Head, 0)];
+        let finished_in_the_body = [strike(1, 2, Head, 40), strike(1, 2, Chest, 0)];
+        let roster = |alive2: bool, alive1: bool, killer2, killer1| {
+            [
+                (1, None, false, alive1, killer1, gold),
+                (2, None, false, alive2, killer2, blue),
+                (3, None, false, true, None, gold),
+            ]
+        };
+        let mut tally = [0; 2];
+        // Gold 1 kills Blue 2 three times, the first with a headshot.
+        for (life, events) in [
+            &finished_in_the_head[..],
+            &finished_in_the_body[..],
+            &finished_in_the_body[..],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let ended = [(2, Some(1))];
+            credit_headshots(&mut board, &ended, events);
+            update_scores(
+                &mut board,
+                roster(false, true, Some(1), None).into_iter(),
+                &mut tally,
+            );
+            update_scores(
+                &mut board,
+                roster(true, true, None, None).into_iter(),
+                &mut tally,
+            );
+            assert_eq!(stats(&board, 1).streak, life as u32 + 1);
+        }
+        let s = stats(&board, 1);
+        assert_eq!(
+            (s.frags, s.headshots, s.streak, s.best_streak),
+            (3, 1, 3, 3)
+        );
+        // Blue 2 ends the streak; the best stays. Gold 1's teamkill on 3
+        // costs a kill but is no frag and starts no streak.
+        update_scores(
+            &mut board,
+            roster(true, false, None, Some(2)).into_iter(),
+            &mut tally,
+        );
+        let s = stats(&board, 1);
+        assert_eq!((s.streak, s.best_streak), (0, 3));
+        assert_eq!(stats(&board, 2).streak, 1);
+        update_scores(
+            &mut board,
+            roster(true, true, None, None).into_iter(),
+            &mut tally,
+        );
+        let teamkill = [
+            (1, None, false, true, None, gold),
+            (2, None, false, true, None, blue),
+            (3, None, false, false, Some(1), gold),
+        ];
+        credit_headshots(&mut board, &[(3, Some(1))], &[strike(1, 3, Head, 0)]);
+        update_scores(&mut board, teamkill.into_iter(), &mut tally);
+        let s = stats(&board, 1);
+        assert_eq!((s.frags, s.headshots, s.streak), (3, 1, 0));
+        assert_eq!(board.iter().find(|r| r.id == 1).unwrap().kills, 2);
     }
     #[test]
     fn assists_go_to_other_enemies_who_damaged_the_victim() {
@@ -6481,7 +6742,15 @@ mod tests {
         };
         let mut peers = vec![fresh, exposed];
         let mut damage = default();
-        let hurt = launcher_hits(&map, blast, (9, Vec3::Y), &mut peers, &mut [], &mut damage);
+        let hurt = launcher_hits(
+            &map,
+            blast,
+            (9, Vec3::Y),
+            &mut peers,
+            &mut [],
+            &mut damage,
+            &mut vec![],
+        );
         assert_eq!(hurt, 1);
         assert_eq!(peers[0].player.health.hp, 100);
         assert!(peers[1].player.health.hp < 100);
@@ -6787,8 +7056,8 @@ mod tests {
         let encoded =
             transport::encode(&transport::Reply::Welcome(Level::Embassy, 3, revision)).unwrap();
         assert!(
-            encoded.starts_with(b"FC35"),
-            "expected FC35 tag, got {:?}",
+            encoded.starts_with(b"FC36"),
+            "expected FC36 tag, got {:?}",
             &encoded[..4.min(encoded.len())]
         );
         match transport::decode::<transport::Reply>(&encoded).unwrap() {
@@ -6807,7 +7076,7 @@ mod tests {
         // accepted — it would bypass the revision handshake entirely.
         for tag in [
             b"FC10", b"FC21", b"FC22", b"FC23", b"FC24", b"FC25", b"FC26", b"FC27", b"FC28",
-            b"FC29", b"FC30", b"FC31", b"FC32", b"FC33", b"FC34",
+            b"FC29", b"FC30", b"FC31", b"FC32", b"FC33", b"FC34", b"FC35",
         ] {
             let mut legacy = tag.to_vec();
             legacy.extend_from_slice(&[0; 8]);
@@ -8385,6 +8654,8 @@ mod tests {
         let (mut agreed, mut disputes) = (0, vec![]);
         let mut rewinds = std::collections::HashMap::new();
         let (mut placed, mut heading) = (false, 1.);
+        // Hits the shooter saw land, to check the scoreboard's counts (#284).
+        let (mut triggers, mut hits, mut dealt) = (0, 0, 0);
         // Match the server's 64 Hz clock. Sleeping a full tick after processing
         // both clients makes the shooter drift beyond the rewind window.
         let mut next = std::time::Instant::now();
@@ -8430,6 +8701,7 @@ mod tests {
                 input.yaw = (-aim.x).atan2(-aim.z);
                 input.pitch = aim.y.asin();
                 input.fire = true;
+                triggers += 1;
                 let mut predicted = a.clone();
                 if let Some(shot) = input.apply(&mut predicted, &map_a) {
                     let hit = crate::hit_audit::strikes(&mut map_a, shot, pose);
@@ -8438,6 +8710,12 @@ mod tests {
             }
             for event in shooter.update(input, &mut a, &mut map_a).unwrap() {
                 if event.landed && event.shooter == shooter.id {
+                    if event.victim == Some(target.id)
+                        && let Some(strike) = event.shot.strike
+                    {
+                        hits += 1;
+                        dealt += u32::from(strike.damage);
+                    }
                     match seen.remove(&event.seq) {
                         Some(true) if event.victim == Some(target.id) => agreed += 1,
                         Some(true) => disputes.push(event.seq),
@@ -8468,6 +8746,28 @@ mod tests {
         assert!(
             disputed * 10 <= agreed,
             "agreed {agreed} disputed {disputed} capped {capped}"
+        );
+        // Hold fire until the board has caught up with the last shot.
+        let idle = Input {
+            respawn: true,
+            ..default()
+        };
+        for _ in 0..64 {
+            target.update(idle, &mut b, &mut map_b).unwrap();
+            shooter.update(idle, &mut a, &mut map_a).unwrap();
+            std::thread::sleep(Duration::from_secs_f32(DT));
+        }
+        let board = shooter.scores().iter().find(|r| r.id == shooter.id);
+        let stats = board.expect("the shooter is on the board").stats;
+        // Every hit the shooter saw is on the board; a lost datagram can
+        // only hide hits from the shooter, never add them to the board.
+        assert!(
+            stats.hit >= hits && stats.damage >= dealt,
+            "{stats:?} after {hits} hits for {dealt}"
+        );
+        assert!(
+            stats.hit > 0 && stats.hit <= stats.fired && stats.fired <= triggers,
+            "{stats:?} from {triggers} triggers"
         );
     }
 
