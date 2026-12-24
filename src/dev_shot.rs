@@ -4,7 +4,10 @@
 //! `shot-<n>.png` into `FC_SHOT_DIR` (default `.`) and exits after the last.
 //! Angles are in degrees. `FC_SHOT_SETTLE` sets the frames each pose settles
 //! for (default 90). `FC_SHOT_RIFLE` names rifles, as in `m24,m82a1`, for the
-//! poses in turn, starting over after the last. Without `FC_SHOT` nothing
+//! poses in turn, starting over after the last. With `FC_SHOT_F5` set to a
+//! server's admin password, an online session signs in, opens the F5 server
+//! controls and counts the settle frames only once the server grants admin,
+//! for screenshots of the admin menu (#330). Without `FC_SHOT` nothing
 //! changes.
 use crate::sim::{Player, RifleVariant};
 use bevy::{
@@ -54,6 +57,9 @@ pub(super) struct Shots {
     shot: usize,
     frame: u32,
     settle: u32,
+    /// The admin password to sign in with before shooting F5.
+    f5: Option<String>,
+    signed_in: bool,
 }
 
 impl Shots {
@@ -84,6 +90,8 @@ impl Shots {
                 .ok()
                 .and_then(|n| n.parse().ok())
                 .unwrap_or(SETTLE),
+            f5: std::env::var("FC_SHOT_F5").ok(),
+            signed_in: false,
         })
     }
 }
@@ -100,6 +108,44 @@ pub(super) fn pin(shots: Option<Res<Shots>>, mut p: ResMut<Player>) {
         p.feet = pose.feet;
         p.yaw = pose.yaw;
         p.pitch = pose.pitch;
+    }
+}
+
+/// Signs in and holds the F5 server controls open, for `FC_SHOT_F5`. A
+/// software renderer can stall long enough to drop the connection while it
+/// starts, so a dropped session reconnects and signs in again.
+pub(super) fn open_f5(
+    shots: Option<ResMut<Shots>>,
+    link: Option<ResMut<crate::net::Client>>,
+    mut state: ResMut<super::server_controls::ServerControls>,
+    mut browser: ResMut<super::browser::Browser>,
+) {
+    let Some(mut shots) = shots else {
+        return;
+    };
+    let Some(password) = shots.f5.clone() else {
+        return;
+    };
+    let Some(mut link) = link else {
+        shots.frame = 0;
+        return;
+    };
+    if link.error.is_some() || link.retrying() || link.id == 0 {
+        if link.error.is_some() && !link.retrying() {
+            link.reconnect(true);
+        }
+        shots.signed_in = false;
+        shots.frame = 0;
+        return;
+    }
+    browser.open = false;
+    if !shots.signed_in {
+        link.say(format!("/login {password}"));
+        shots.signed_in = true;
+    }
+    state.open = true;
+    if !link.admin() {
+        shots.frame = 0;
     }
 }
 
