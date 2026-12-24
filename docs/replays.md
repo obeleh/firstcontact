@@ -62,6 +62,8 @@ Choose a row with **Up**/**Down**, **Page Up**/**Page Down** or the mouse to see
 
 Watching needs the offline game: leave the server first. The recording's map replaces the offline map until you leave, and every soldier moves as recorded. You look through the recording player's eyes. When the player you watch goes down, the camera circles where they fell.
 
+Shots fire with muzzle flashes, tracers and impact marks. Gunshots and impacts are heard from where the watched player stands. Grenades, smoke clouds and doors follow the recording. Effects run at the playback speed and freeze while paused. After a seek they start again from the new time, without replaying the shots in between.
+
 | Control | Action |
 | --- | --- |
 | **Space** | Play or pause. Playing from the end starts again. |
@@ -88,5 +90,4 @@ Watching needs the offline game: leave the server first. The recording's map rep
 `replay::list` reads the `replays/` folder, newest first. For each file it gives the map, mode, date, duration and final score, or the reason the file cannot be played.
 
 Not built yet (#255):
-- shots, grenades, smoke and doors while watching;
 - the spectator overlay.

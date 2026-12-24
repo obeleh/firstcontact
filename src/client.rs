@@ -915,6 +915,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
                     theater::update,
                     (
                         watch::update.after(display).before(kit::remotes),
+                        watch::effects,
                         watch::hud,
                     )
                         .chain(),
@@ -2035,6 +2036,33 @@ fn simulate(
             c.marks.push_back(mark);
         }
     }
+    play_sounds(
+        &mut c,
+        &p,
+        now,
+        &map,
+        &audio,
+        &clips,
+        &mut voices,
+        &mut commands,
+    );
+    c.fire = false;
+    c.reload = false;
+    c.jump = false;
+}
+/// Plays the queued sounds that are due by `now`, heard from the watched
+/// player when there is one and from `p` otherwise.
+#[allow(clippy::too_many_arguments)]
+fn play_sounds(
+    c: &mut Controls,
+    p: &Player,
+    now: f32,
+    map: &Range,
+    audio: &RangeAudio,
+    clips: &Assets<AudioSource>,
+    voices: &mut Assets<directional::Voice>,
+    commands: &mut Commands,
+) {
     let listener = c.listener.clone().unwrap_or_else(|| p.clone());
     c.sounds.retain(|sound| {
         if sound.at > now {
@@ -2049,7 +2077,7 @@ fn simulate(
                 return now - sound.at < 0.25;
             };
             // Walls between you and the sound muffle it (#176).
-            let occlusion = directional::occlusion(&map, listener.eye(), source);
+            let occlusion = directional::occlusion(map, listener.eye(), source);
             let (voice, emitter) =
                 directional::Voice::new(data.clone(), source, &listener, occlusion);
             commands.spawn((AudioPlayer(voices.add(voice)), settings, emitter));
@@ -2058,9 +2086,6 @@ fn simulate(
         }
         false
     });
-    c.fire = false;
-    c.reload = false;
-    c.jump = false;
 }
 fn rifle_sound(map: &Range) -> &'static str {
     if map.3 == Level::Embassy {

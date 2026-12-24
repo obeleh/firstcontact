@@ -530,6 +530,30 @@ impl Playback {
         Ok(&frames[i])
     }
 
+    /// Every frame after tick `after` up to the playhead, oldest first, for
+    /// the shots fired since the last look.
+    pub fn frames_since(&mut self, after: u64) -> Result<Vec<Frame>, ReplayError> {
+        let upto = self.tick();
+        let mut found = vec![];
+        let mut at = after.saturating_add(1);
+        while at <= upto {
+            let chunk = self.replay.chunk_at(at);
+            let frames = self.load(at)?;
+            found.extend(
+                frames
+                    .iter()
+                    .filter(|f| f.tick >= at && f.tick <= upto)
+                    .cloned(),
+            );
+            // The next chunk starts after this one's last tick.
+            match self.replay.chunks.get(chunk + 1) {
+                Some(next) => at = next.first,
+                None => break,
+            }
+        }
+        Ok(found)
+    }
+
     /// The scoreboard as it stood under the playhead.
     pub fn scores(&mut self) -> Result<&[Score], ReplayError> {
         let tick = self.tick();
@@ -746,6 +770,28 @@ mod tests {
 
     fn feet_x(playback: &mut Playback) -> f32 {
         playback.frame().unwrap().poses[0].feet.x
+    }
+
+    #[test]
+    fn the_frames_since_a_tick_run_across_chunks_up_to_the_playhead() {
+        let dir = scratch();
+        let path = record(&dir, 1_798_067_973, 700);
+        let mut playback = Playback::new(Replay::open(&path).unwrap());
+        // 320 ticks to a chunk: from tick 300 to 340 crosses into the second.
+        playback.seek(340. * DT);
+        let ticks: Vec<u64> = playback
+            .frames_since(START + 300)
+            .unwrap()
+            .iter()
+            .map(|f| f.tick)
+            .collect();
+        assert_eq!(ticks, (START + 301..=START + 340).collect::<Vec<_>>());
+        // Nothing new at the same tick, or after a jump back.
+        assert!(playback.frames_since(START + 340).unwrap().is_empty());
+        assert!(playback.frames_since(START + 600).unwrap().is_empty());
+        // The playhead's own chunk stays loaded for the next frame.
+        assert!((feet_x(&mut playback) - 13.4).abs() < 0.01);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
