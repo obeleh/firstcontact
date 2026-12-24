@@ -912,6 +912,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
                 settings::setup,
                 scoreboard::setup,
                 match_hud::setup,
+                setup_recording_indicator,
                 match_lobby::setup,
                 server_controls::setup,
                 kit_menu::setup,
@@ -957,7 +958,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
                 (
                     respawn_message,
                     doors,
-                    record_matches,
+                    (record_matches, show_recording_indicator).chain(),
                     killcam::hud.after(respawn_message),
                     killcam::status_line.after(killcam::hud),
                     killcam::camera.after(display),
@@ -2208,6 +2209,43 @@ fn respawn_wait(start: Option<std::time::Instant>) -> u64 {
 }
 #[derive(Component)]
 struct DownPrompt;
+#[derive(Component)]
+struct RecordingIndicator;
+
+fn setup_recording_indicator(mut commands: Commands) {
+    commands.spawn((
+        RecordingIndicator,
+        Node {
+            position_type: PositionType::Absolute,
+            top: px(hud_style::MARGIN),
+            left: px(hud_style::MARGIN),
+            ..default()
+        },
+        bevy::ui::FocusPolicy::Pass,
+        Text::new("Recording replay"),
+        TextFont {
+            font_size: 14.,
+            ..default()
+        },
+        TextColor(scene::color(hud_style::TEXT_PRIMARY).with_alpha(0.65)),
+        Visibility::Hidden,
+    ));
+}
+
+fn show_recording_indicator(
+    link: Option<Res<net::Client>>,
+    mut indicator: Single<&mut Visibility, With<RecordingIndicator>>,
+) {
+    let recording = link.is_some_and(|link| {
+        link.id != 0 && link.error.is_none() && !link.retrying() && link.recording().is_some()
+    });
+    indicator.set_if_neq(if recording {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    });
+}
+
 /// Records online matches to `replays/` beside the game (#255): each one
 /// when `record_matches = true` is in settings.cfg, and on F9 by hand.
 /// F9 starts or stops the recording until the next connection.
