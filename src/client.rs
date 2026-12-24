@@ -869,6 +869,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
         .init_resource::<match_lobby::MatchLobby>()
         .init_resource::<minimap::Drawn>()
         .init_resource::<minimap::Contacts>()
+        .init_resource::<minimap::KillerView>()
         .init_resource::<frag::Grenades>()
         .init_resource::<server_controls::ServerControls>()
         .init_resource::<dynamic_res::DynamicRes>()
@@ -992,6 +993,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level) {
                         .chain(),
                     level_editor::update,
                     kit::team_bands,
+                    minimap::follow_killer.before(minimap::update),
                     minimap::update,
                     minimap::contacts.after(minimap::update),
                     minimap::zones.after(minimap::update),
