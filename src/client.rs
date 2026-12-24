@@ -4,6 +4,8 @@ mod ambience;
 mod ambient_occlusion;
 #[path = "ammo_hud.rs"]
 mod ammo_hud;
+#[path = "callout.rs"]
+mod callout;
 #[path = "console.rs"]
 mod console;
 #[path = "debug_geometry.rs"]
@@ -1024,7 +1026,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level, m
                     spectate::update.after(display).after(kit::remotes),
                     spectate::hud.after(spectate::update).after(respawn_message),
                 ),
-                scene::fps,
+                (scene::fps, callout::update),
                 scene::reticle.after(killcam::camera).after(watch::update),
                 scene::hit_arcs,
                 directional::update,
