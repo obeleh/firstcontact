@@ -1,5 +1,5 @@
-//! Rifle model selection. The M16A4 uses the charcoal GLB, and the carbine
-//! and marksman rifles share the original modular GLB. The M24 SWS and M82A1
+//! Rifle model selection. The M16A4 and Mk12 have distinct GLBs, while the
+//! M4A1 uses the original modular GLB. The M24 SWS and M82A1
 //! (#199) use models built here from simple solids:
 //!
 //! - The M24 is a bolt action in an olive composite stock. It has a slim
@@ -21,7 +21,9 @@ use std::f32::consts::FRAC_PI_2;
 pub enum Look {
     /// The charcoal M16A4 with its raised carry handle.
     Charcoal,
-    /// The shared carbine and marksman model.
+    /// The Mk12 with its midnight steel finish and long optic.
+    Midnight,
+    /// The original carbine model.
     Standard,
     /// The M24 SWS.
     Bolt,
@@ -37,7 +39,8 @@ impl Look {
             RifleVariant::SniperBolt => Self::Bolt,
             RifleVariant::SniperHeavy => Self::Heavy,
             RifleVariant::Service => Self::Charcoal,
-            RifleVariant::Carbine | RifleVariant::Marksman => Self::Standard,
+            RifleVariant::Carbine => Self::Standard,
+            RifleVariant::Marksman => Self::Midnight,
         }
     }
 
@@ -50,6 +53,7 @@ impl Look {
         match self {
             Self::Charcoal => RifleVariant::Service,
             Self::Standard => RifleVariant::Carbine,
+            Self::Midnight => RifleVariant::Marksman,
             Self::Bolt => RifleVariant::SniperBolt,
             Self::Heavy => RifleVariant::SniperHeavy,
         }
@@ -184,7 +188,7 @@ fn scope(y: f32, scale: f32, rings: [f32; 2]) -> Vec<Part> {
 pub fn parts(look: Look) -> Vec<Part> {
     use Tone::*;
     match look {
-        Look::Charcoal | Look::Standard => vec![],
+        Look::Charcoal | Look::Midnight | Look::Standard => vec![],
         Look::Bolt => {
             let mut parts = vec![
                 // Composite stock: butt, cheek, wrist, action bed and forend.
@@ -419,10 +423,15 @@ mod tests {
         assert_eq!(Look::of(RifleVariant::SniperBolt), Look::Bolt);
         assert_eq!(Look::of(RifleVariant::SniperHeavy), Look::Heavy);
         assert_eq!(Look::of(RifleVariant::Service), Look::Charcoal);
-        for rifle in [RifleVariant::Carbine, RifleVariant::Marksman] {
-            assert_eq!(Look::of(rifle), Look::Standard, "{rifle:?}");
-        }
-        for look in [Look::Charcoal, Look::Standard, Look::Bolt, Look::Heavy] {
+        assert_eq!(Look::of(RifleVariant::Carbine), Look::Standard);
+        assert_eq!(Look::of(RifleVariant::Marksman), Look::Midnight);
+        for look in [
+            Look::Charcoal,
+            Look::Midnight,
+            Look::Standard,
+            Look::Bolt,
+            Look::Heavy,
+        ] {
             let label = look.rifle().specs().label;
             assert_eq!(Look::of_label(label), look, "the board's {label}");
         }
@@ -524,7 +533,7 @@ mod tests {
             app.world_mut()
                 .spawn(RifleSlot { owner, stretch })
                 .with_children(|slot| {
-                    for look in [Look::Charcoal, Look::Standard] {
+                    for look in [Look::Charcoal, Look::Midnight, Look::Standard] {
                         slot.spawn(RifleLook { look, owner });
                     }
                 })
@@ -547,6 +556,7 @@ mod tests {
             (RifleVariant::SniperBolt, Look::Bolt),
             (RifleVariant::SniperHeavy, Look::Heavy),
             (RifleVariant::Carbine, Look::Standard),
+            (RifleVariant::Marksman, Look::Midnight),
             (RifleVariant::Service, Look::Charcoal),
         ] {
             app.world_mut().resource_mut::<Player>().rifle = rifle;
