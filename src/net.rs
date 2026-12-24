@@ -1515,6 +1515,9 @@ fn smaller_team(members: impl Iterator<Item = (Team, bool)>, human: bool) -> Tea
 }
 
 const MATCH_USAGE: &str = "Use /match start, /match restart or /match end.";
+/// The answer to `/match` on a deathmatch server, which has no rounds (#468).
+/// F5 shows the same text in place of the round buttons.
+pub const NO_ROUNDS: &str = "Deathmatch has no rounds to start, restart or end. Switch Mode to Team Deathmatch, Elimination, Capture or Search & Destroy to use the round controls.";
 const TEAM_USAGE: &str = "Use /team gold, /team blue or /team auto.";
 
 /// Pick a side for a player. `humans` counts the players, bots excluded, on
@@ -3993,7 +3996,7 @@ pub fn serve_with_art(
                 }
             } else if text.split_whitespace().next() == Some("/match") {
                 match &mut game {
-                    None => Err("Match control needs a team server (--mode team).".into()),
+                    None => Err(NO_ROUNDS.into()),
                     Some(_) if !admin => Err("Only server admins can control the match.".into()),
                     Some(g) => g.force(&text, tick).map(|(phase, done)| {
                         if phase == Phase::Live {
@@ -9915,6 +9918,19 @@ mod tests {
         run(64, &mut host, &mut guest);
         assert_eq!(host.deathmatch_clock(), None);
         assert_eq!(guest.deathmatch_clock(), None);
+
+        // F5's round buttons send /match. A deathmatch has no rounds, so the
+        // answer names the in-game way out, not a launch flag (#468).
+        std::thread::sleep(Duration::from_millis(1100));
+        host.say("/match restart".into());
+        run(64, &mut host, &mut guest);
+        let answer = host.console().iter().find(|l| l.contains("no rounds"));
+        assert_eq!(
+            answer.map(|l| l.contains(NO_ROUNDS)),
+            Some(true),
+            "{answer:?}"
+        );
+        assert!(!host.console().iter().any(|l| l.contains("--mode")));
     }
 
     #[cfg(feature = "client")]

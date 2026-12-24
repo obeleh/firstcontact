@@ -1045,6 +1045,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level, m
                         server_controls::update,
                         server_controls::tools_view,
                         server_controls::team_limits_view,
+                        server_controls::round_controls_view,
                     )
                         .chain(),
                     kit_menu::update,
