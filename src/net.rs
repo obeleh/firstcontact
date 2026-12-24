@@ -6338,6 +6338,30 @@ mod tests {
     }
 
     #[test]
+    fn a_held_burst_kicks_the_server_player_as_predicted() {
+        let (_sender, mut peer) = connected_peer();
+        let map = Range::layout();
+        let mut predicted = peer.player.clone();
+        let mut rounds = 0;
+        for seq in 1..=40 {
+            let cmd = Input {
+                seq,
+                yaw: predicted.yaw,
+                pitch: predicted.pitch,
+                aim: true,
+                fire: seq > 16,
+                ..default()
+            };
+            peer.enqueue(vec![cmd]).unwrap();
+            peer.step(&map, &mut default(), &mut vec![], 0).unwrap();
+            rounds += usize::from(cmd.apply(&mut predicted, &map).is_some());
+            let state = |p: &Player| (p.pitch, p.yaw, p.recoil, p.kick, p.burst, p.ammo);
+            assert_eq!(state(&peer.player), state(&predicted), "seq {seq}");
+        }
+        assert!(rounds >= 4, "{rounds}");
+    }
+
+    #[test]
     fn only_a_signed_lobby_admin_ticket_grants_admin_and_says_so() {
         let map = Range::layout();
         let mut tickets = identity::Tickets::with_key("test-only-join-key");
