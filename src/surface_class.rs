@@ -108,6 +108,8 @@ pub fn classify_physical_material(
         "steel",
         "iron",
         "ibeam",
+        "mp05_interior_track.rsb",
+        "mp06_texset_2.rsb",
         "vbeam",
         "barrel",
         "ammo_can",
@@ -142,9 +144,34 @@ pub fn classify_physical_material(
             matched: true,
         }
     } else if has(&[
-        "stone", "rock", "brick", "masonry", "concrete", "conctere", "cement", "cinder", "stucco",
-        "castle", "asphalt", "parking", "street", "road", "walk_way", "porch", "wall", "ceiling",
-        "cieling", "floor", "roof", "tile", "cave", "cracks", "plaster", "bldg",
+        "stone",
+        "rock",
+        "brick",
+        "masonry",
+        "concrete",
+        "conctere",
+        "cement",
+        "cinder",
+        "stucco",
+        "mp06_texset_6.rsb",
+        "mp06_texset_9.rsb",
+        "castle",
+        "asphalt",
+        "parking",
+        "street",
+        "road",
+        "walk_way",
+        "porch",
+        "wall",
+        "ceiling",
+        "cieling",
+        "floor",
+        "roof",
+        "tile",
+        "cave",
+        "cracks",
+        "plaster",
+        "bldg",
     ]) {
         MaterialClassification {
             category: "stone",
@@ -198,39 +225,97 @@ pub fn is_combined_tree_material(name: &str) -> bool {
     lower.contains("tree") && !lower.contains("tree_line") && !lower.contains("treeline")
 }
 
-/// A verified rectangle on a mixed texture. See docs/impact-audit-221.md.
-pub struct AtlasRegion {
-    u: std::ops::RangeInclusive<f32>,
-    v: std::ops::RangeInclusive<f32>,
-    surface: u8,
-}
+/// A single, continuous patch on a mixed texture. The U and V ranges
+/// are inclusive. See docs/impact-audit-221.md for the inspected packages.
+type Patch = (
+    std::ops::RangeInclusive<f32>,
+    std::ops::RangeInclusive<f32>,
+    &'static str,
+);
+
+pub struct AtlasRegion(&'static [Patch]);
 
 pub fn atlas_region(name: &str) -> Option<AtlasRegion> {
-    let (u, v, material) = if name.eq_ignore_ascii_case("mp05_tex_set2.rsb") {
-        (0.75..=1., 0.5..=1., "metal")
-    } else if name.eq_ignore_ascii_case("mp06_texset_4.rsb")
-        || name.eq_ignore_ascii_case("mp01_texset_4.rsb")
-    {
-        (0.0..=1., 0.125..=0.625, "wood")
-    } else {
-        return None;
+    let patches: &[Patch] = match name.to_ascii_lowercase().as_str() {
+        // Cargo crates and steel drums, leaving the tarp alone.
+        "mp06_texset_1.rsb" => &[
+            (0.0..=0.5, 0.75..=1., "wood"),
+            (0.75..=1., 0.75..=1., "metal"),
+        ],
+        // Logs and boards below the van.
+        "mp06_texset_3.rsb" | "mp01_texset_3.rsb" => &[
+            (0.5..=0.75, 0.25..=0.375, "wood"),
+            (0.5..=1., 0.375..=0.5, "wood"),
+        ],
+        // Planks, the sink and a wooden inset beside it.
+        "mp06_texset_4.rsb" | "mp01_texset_4.rsb" => &[
+            (0.0..=1., 0.125..=0.625, "wood"),
+            (0.75..=1., 0.625..=0.875, "metal"),
+            (0.75..=1., 0.875..=1., "wood"),
+        ],
+        // Wooden lockers, crate and boards.
+        "mp06_texset_7.rsb" | "mp01_texset_7.rsb" => &[
+            (0.0..=0.25, 0.5..=0.75, "wood"),
+            (0.25..=0.5, 0.625..=0.75, "wood"),
+            (0.0..=0.5, 0.75..=1., "wood"),
+        ],
+        // Wall panelling includes its narrow top trim below the plaster.
+        "mp06_texset_8.rsb" => &[(0.0..=1., 0.495..=0.75, "wood")],
+        // Crates and wooden cabinets.
+        "mp06_texset_10.rsb" | "mp01_texset_10.rsb" => &[
+            (0.0..=0.5, 0.25..=0.5, "wood"),
+            (0.5..=1., 0.375..=1., "wood"),
+        ],
+        // Sink, stove and wooden doors.
+        "mp06_texset_11.rsb" | "mp01_texset_11.rsb" => &[
+            (0.0..=0.44, 0.0..=0.25, "metal"),
+            (0.0..=0.5, 0.5..=0.75, "metal"),
+            (0.0..=0.5, 0.875..=1., "wood"),
+            (0.5..=1., 0.625..=1., "wood"),
+        ],
+        "mp06_texset_12.rsb" => &[
+            (0.0..=0.49, 0.0..=0.25, "wood"),
+            (0.5..=1., 0.25..=0.5, "metal"),
+        ],
+        "mp01_objects01.rsb" => &[(0.5..=1., 0.0..=1., "wood"), (0.0..=0.5, 0.5..=1., "wood")],
+        // Yellow bollards and ribbed shutters.
+        "mp05_tex_set.rsb" => &[
+            (0.0..=0.25, 0.0..=0.252, "metal"),
+            (0.25..=0.75, 0.0..=0.5, "metal"),
+        ],
+        // Steel personnel doors, shutter and vented locker.
+        "mp05_tex_set2.rsb" => &[
+            (0.75..=1., 0.5..=1., "metal"),
+            (0.0..=0.25, 0.0625..=0.25, "metal"),
+            (0.125..=0.25, 0.375..=0.625, "metal"),
+        ],
+        "mp05_tex_set3.rsb" => &[(0.5..=1., 0.0..=1., "metal")],
+        // Corrugated cargo walls above the asphalt. Some faces use the
+        // next tile. Keep a face crossing the asphalt boundary untagged.
+        "mp05_tex_set4.rsb" | "mp05_tex_set4_damaged.rsb" => &[
+            (0.0..=1., 0.0..=0.5, "metal"),
+            (0.0..=1., 1.0..=1.5, "metal"),
+        ],
+        "mp05_office_stuff.rsb" => &[(0.0..=0.25, 0.0..=0.5, "metal")],
+        _ => return None,
     };
-    let surface = super::maps::PHYSICAL_SURFACES
-        .iter()
-        .position(|&s| s == material)? as u8;
-    Some(AtlasRegion { u, v, surface })
+    Some(AtlasRegion(patches))
 }
 
 impl AtlasRegion {
-    /// Faces crossing a seam or repeating the atlas keep their fallback.
+    /// All corners must be in the same patch. A triangle joining two wood
+    /// patches can cross a metal sink even when all its corners touch wood.
     pub fn classify(&self, uvs: &[[f32; 2]], triangle: [usize; 3]) -> Option<u8> {
-        for index in triangle {
-            let [x, y] = uvs.get(index)?;
-            if !self.u.contains(x) || !self.v.contains(y) {
-                return None;
-            }
-        }
-        Some(self.surface)
+        let (_, _, material) = self.0.iter().find(|(u, v, _)| {
+            triangle.iter().all(|&index| {
+                uvs.get(index)
+                    .is_some_and(|[x, y]| u.contains(x) && v.contains(y))
+            })
+        })?;
+        super::maps::PHYSICAL_SURFACES
+            .iter()
+            .position(|s| s == material)
+            .map(|i| i as u8)
     }
 }
 
@@ -247,7 +332,31 @@ fn atlas_boundaries_do_not_turn_adjacent_surfaces_into_doors_or_planks() {
     assert_eq!(surface("mp05_tex_set2.rsb", &uv), None);
     uv[2][1] = 0.6;
     assert_eq!(surface("mp06_texset_4.rsb", &uv), Some("wood"));
-    assert_eq!(surface("mp06_texset_8.rsb", &uv), None);
+    assert_eq!(surface("mp06_texset_8.rsb", &uv), Some("wood"));
+    assert_eq!(surface("mp06_texset_9.rsb", &uv), None);
     uv[2][0] = 1.1;
     assert_eq!(surface("mp01_texset_4.rsb", &uv), None);
+
+    let shutter = [[0.005, 0.075], [0.247, 0.075], [0.005, 0.246]];
+    assert_eq!(surface("mp05_tex_set2.rsb", &shutter), Some("metal"));
+    let panel = [[0.003, 0.49528], [0.993, 0.49528], [0.993, 0.74751]];
+    assert_eq!(surface("MP06_TEXSET_8.RSB", &panel), Some("wood"));
+    let plaster = [[0.003, 0.245], [0.993, 0.245], [0.993, 0.504]];
+    assert_eq!(surface("mp06_texset_8.rsb", &plaster), None);
+    let mut inset = [[0.754, 0.879], [0.99, 0.88], [0.99, 0.99]];
+    for name in ["mp06_texset_4.rsb", "mp01_texset_4.rsb"] {
+        assert_eq!(surface(name, &inset), Some("wood"));
+    }
+    let sink = [[0.8, 0.65], [0.98, 0.7], [0.94, 0.85]];
+    assert_eq!(surface("mp06_texset_4.rsb", &sink), Some("metal"));
+    inset[0][1] = 0.5;
+    assert_eq!(surface("mp06_texset_4.rsb", &inset), None);
+    assert_eq!(surface("mp05_tex_set2.rsb", &shutter[..2]), None);
+
+    let mut cargo = [[0., 1.25], [1., 1.25], [0., 1.38]];
+    assert_eq!(surface("mp05_tex_set4_damaged.rsb", &cargo), Some("metal"));
+    cargo[0][1] = 0.25; // Crosses the road even though both ends touch metal.
+    assert_eq!(surface("mp05_tex_set4.rsb", &cargo), None);
+    cargo[0][1] = f32::NAN;
+    assert_eq!(surface("mp05_tex_set4.rsb", &cargo), None);
 }
