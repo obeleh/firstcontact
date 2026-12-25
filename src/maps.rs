@@ -994,7 +994,7 @@ impl MapFile {
         fn bounded(value: f32, min: f32, max: f32) -> bool {
             value.is_finite() && (min..=max).contains(&value)
         }
-        if self.decorations.len() > 5632 || self.models.len() > 4096 || self.lights.len() > 24 {
+        if self.decorations.len() > 6400 || self.models.len() > 4096 || self.lights.len() > 24 {
             return Err(invalid(
                 "map exceeds decoration, model, or light count limit",
             ));
@@ -1858,6 +1858,62 @@ pub fn fixture(level: Level) -> MapFile {
 mod tests {
     use super::*;
 
+    /// The townhouses look lived in (#500): glazed windows instead of roller
+    /// shutters, front doors in many colours, and a kerbed garden strip that
+    /// leaves each doorway clear.
+    #[test]
+    fn embassy_townhouses_are_glazed_varied_and_have_front_gardens() {
+        let map = fixture(Level::Embassy);
+        let outer = |s: &SolidData| s.pos[0].abs() > 49.5;
+        assert!(
+            !map.solids.iter().any(|s| s.name == "shutter" && outer(s)),
+            "no shuttered windows on the townhouses"
+        );
+        let doors: Vec<_> = map
+            .solids
+            .iter()
+            .filter(|s| {
+                outer(s) && s.name == "wood" && s.pos[1] - s.size[1] / 2. < 0.01 && s.size[1] > 2.
+            })
+            .collect();
+        assert!(doors.len() >= 39, "{} doors", doors.len());
+        let colours: std::collections::HashSet<_> = doors.iter().map(|d| d.color).collect();
+        assert!(colours.len() >= 6, "{} door colours", colours.len());
+        let glass = map
+            .decorations
+            .iter()
+            .filter(|d| d.material.color == 0x2a3843 && d.pos[0].abs() > 49.5)
+            .count();
+        assert!(glass >= 117 + 2 * 39, "{glass} panes");
+        let kerbs: Vec<_> = map
+            .solids
+            .iter()
+            .filter(|s| s.name == "stone" && outer(s) && s.size[1] < 0.3 && s.size[0] > 0.4)
+            .collect();
+        assert!(kerbs.len() >= 39, "{} garden strips", kerbs.len());
+        let planted = map
+            .models
+            .iter()
+            .filter(|m| m.pos[0].abs() > 49.5 && m.pos[1] > 0.1)
+            .count();
+        assert!(planted >= 150, "{planted} garden plants");
+        // From the road, a walker reaches every front door: no kerb or hedge
+        // stands in a doorway.
+        let range = map.to_range(Level::Embassy).unwrap();
+        for d in &doors {
+            let inward = -d.pos[0].signum();
+            let origin = Vec3::new(d.pos[0] + inward * 3., 0.5, d.pos[2]);
+            let hit = range.ray(origin, Vec3::X * -inward, 4.).unwrap();
+            let face = d.pos[0] + inward * d.size[0] / 2.;
+            assert!(
+                (hit.point.x - face).abs() < 0.02,
+                "door at {:?} blocked at {}",
+                d.pos,
+                hit.point
+            );
+        }
+    }
+
     /// Embassy's bare outer walls carry townhouse fronts (#462): brick and
     /// limestone-coloured fronts with a street door and windows on every floor, all
     /// within 15 cm of the wall so cover and movement barely change.
@@ -1870,6 +1926,16 @@ mod tests {
         let near = |s: &SolidData, face: f32, out: f32| {
             let back = s.pos[0] - out * s.size[0] / 2.;
             (back - face).abs() < 0.01
+        };
+        // A window is a painted frame (#500), glazed in front with dark glass.
+        let is_window = |s: &&SolidData| {
+            s.name == "wood"
+                && (s.size[1] - 1.5).abs() < 1e-3
+                && map.decorations.iter().any(|d| {
+                    d.material.color == 0x2a3843
+                        && (d.pos[1] - s.pos[1]).abs() < 1e-3
+                        && (d.pos[2] - s.pos[2]).abs() < 1e-3
+                })
         };
         let mut covered = [0.; 4];
         let mut fronts = 0;
@@ -1900,7 +1966,7 @@ mod tests {
                 let panes = |lo: f32, hi: f32| {
                     pieces
                         .iter()
-                        .filter(|s| s.name == "shutter" && (lo..hi).contains(&s.pos[1]))
+                        .filter(|s| is_window(s) && (lo..hi).contains(&s.pos[1]))
                         .count()
                 };
                 assert!(
