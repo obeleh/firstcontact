@@ -292,6 +292,7 @@ pub fn body(p: &Pose) -> Body {
         p.stride,
         injury::gait_velocity(p.speed, p.yaw, p.jumped),
         p.reload,
+        if p.aiming { 1. } else { 0. },
     )
 }
 

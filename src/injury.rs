@@ -346,6 +346,10 @@ impl Rig {
 
 /// Where a third-person soldier holds the rifle, in the `Joint::Arms` frame.
 pub const RIFLE: Vec3 = Vec3::new(0.123, 0.52, 0.02);
+/// How far the rifle moves from [`RIFLE`] when the soldier aims, in the
+/// `Joint::Arms` frame: up to the cheek, in under the right eye and back
+/// into the shoulder pocket (#717).
+pub const AIM_RAISE: Vec3 = Vec3::new(-0.07, 0.13, 0.03);
 /// The support hand on the handguard, relative to [`RIFLE`].
 pub const SUPPORT: Vec3 = Vec3::new(0., -0.086, -0.535);
 /// The firing hand on the pistol grip, relative to [`RIFLE`].
@@ -428,6 +432,9 @@ pub struct Figure {
     pub hands: [Vec3; 2],
     /// Reload progress from 0 to 1; 1 when not reloading.
     pub reload: f32,
+    /// Where the rifle has moved from [`RIFLE`], in the arms frame: zero at
+    /// the ready and [`AIM_RAISE`] once the sights are up (#717).
+    pub raise: Vec3,
 }
 impl Figure {
     /// `speed` is the soldier's velocity with their yaw taken out, and
@@ -492,7 +499,28 @@ impl Figure {
             elbows: [-1., 1.].map(|side| crawl_elbow(side, rig.prone, stride, movement)),
             hands: [RIFLE + support, RIFLE + GRIP],
             reload,
+            raise: Vec3::ZERO,
         }
+    }
+
+    /// Raises the rifle to the eye `aim` of the way (0 at the ready, 1 on
+    /// the sights). The hands go with it and the elbows lift, the firing
+    /// elbow out to the side. A prone soldier already aims from the ground,
+    /// and a reload keeps the rifle down (#717).
+    pub fn aimed(mut self, aim: f32) -> Self {
+        let aim = smoothstep(aim) * (1. - self.prone) * smoothstep((self.reload - 0.9) / 0.1);
+        if aim <= 0. {
+            return self;
+        }
+        self.raise = AIM_RAISE * aim;
+        for hand in &mut self.hands {
+            *hand += self.raise;
+        }
+        for (elbow, side) in self.elbows.iter_mut().zip([-1., 1.]) {
+            *elbow += vec3(0., self.raise.y, self.raise.z) * 0.75
+                + vec3(side * 0.05, 0.03 * (side + 1.), 0.) * aim;
+        }
+        self
     }
 }
 
@@ -580,11 +608,13 @@ impl Body {
             p.stride,
             gait_velocity(p.speed, p.yaw, p.jumped),
             p.reload.max(0.),
+            p.ads,
         )
     }
 
-    /// The soldier as drawn: `speed` in the world frame and `reload` the
-    /// seconds left on the reload timer.
+    /// The soldier as drawn: `speed` in the world frame, `reload` the
+    /// seconds left on the reload timer and `aim` how far the sights are up.
+    #[allow(clippy::too_many_arguments)]
     pub fn from_pose(
         feet: Vec3,
         yaw: f32,
@@ -593,12 +623,13 @@ impl Body {
         stride: f32,
         speed: Vec3,
         reload: f32,
+        aim: f32,
     ) -> Self {
         let yaw = Quat::from_rotation_y(yaw);
         let rig = Rig::new(height, lean, 0.);
         Self {
             root: Transform::from_translation(feet).with_rotation(yaw),
-            figure: Figure::new(&rig, stride, yaw.inverse() * speed, reload),
+            figure: Figure::new(&rig, stride, yaw.inverse() * speed, reload).aimed(aim),
         }
     }
 
@@ -2050,7 +2081,7 @@ mod tests {
             "the elbow must have moved: {} vs {rest}",
             figure.elbows[1]
         );
-        let body = Body::from_pose(Vec3::ZERO, 0., 0.68, 0., stride, speed, 0.);
+        let body = Body::from_pose(Vec3::ZERO, 0., 0.68, 0., stride, speed, 0., 0.);
         let elbow = on_arms(&figure, figure.elbows[1]);
         // Both right arm volumes meet at the drawn elbow.
         body.visit_volumes(|v| match (v.region, v.right) {
@@ -2075,8 +2106,9 @@ mod tests {
             0.,
             Vec3::ZERO,
             crate::sim::RELOAD_SECONDS / 2.,
+            0.,
         );
-        let aiming = Body::from_pose(Vec3::ZERO, 0., 1.75, 0., 0., Vec3::ZERO, 0.);
+        let aiming = Body::from_pose(Vec3::ZERO, 0., 1.75, 0., 0., Vec3::ZERO, 0., 0.);
         let figure = reloading.figure;
         let hand = on_arms(&figure, figure.hands[0]);
         assert!(
@@ -2096,11 +2128,62 @@ mod tests {
     }
 
     #[test]
+    fn an_aiming_soldier_raises_the_rifle_to_the_eye_and_the_arms_follow() {
+        let ready = Body::from_pose(Vec3::ZERO, 0., 1.75, 0., 0., Vec3::ZERO, 0., 0.);
+        let aiming = Body::from_pose(Vec3::ZERO, 0., 1.75, 0., 0., Vec3::ZERO, 0., 1.);
+        let (r, a) = (ready.figure, aiming.figure);
+        assert_eq!(r.raise, Vec3::ZERO);
+        assert_eq!(a.raise, AIM_RAISE);
+        // The stock comes up to just under the eye (1.55 m for a standing
+        // soldier) and in towards the centre line, under the right eye.
+        let eye = 1.75 - 0.2;
+        let stock = on_arms(&a, RIFLE + a.raise);
+        assert!((eye - 0.12..eye - 0.03).contains(&stock.y), "{stock}");
+        assert!(
+            stock.x > 0. && stock.x < on_arms(&r, RIFLE).x - 0.05,
+            "{stock}"
+        );
+        // Both hands go with the rifle and the firing elbow lifts out.
+        for i in 0..2 {
+            assert!(a.hands[i].distance(r.hands[i] + AIM_RAISE) < 1e-5);
+            assert!(a.elbows[i].y > r.elbows[i].y + 0.08);
+        }
+        assert!(a.elbows[1].x > r.elbows[1].x + 0.03);
+        // The damage volumes are built from the same figure: a shot that
+        // passes over the forearms at the ready meets them on the sights.
+        let grip = on_arms(&a, a.hands[1]);
+        assert_eq!(
+            struck_at(&aiming, grip, Vec3::NEG_X),
+            Some((Region::Forearm, true))
+        );
+        assert_ne!(
+            struck_at(&ready, grip, Vec3::NEG_X),
+            Some((Region::Forearm, true))
+        );
+        // Halfway up, the rifle is partway; prone and mid-reload it stays down.
+        let half = Body::from_pose(Vec3::ZERO, 0., 1.75, 0., 0., Vec3::ZERO, 0., 0.5).figure;
+        assert!(half.raise.y > 0. && half.raise.y < AIM_RAISE.y);
+        let prone = Body::from_pose(Vec3::ZERO, 0., 0.68, 0., 0., Vec3::ZERO, 0., 1.).figure;
+        assert_eq!(prone.raise, Vec3::ZERO);
+        let reloading = Body::from_pose(
+            Vec3::ZERO,
+            0.,
+            1.75,
+            0.,
+            0.,
+            Vec3::ZERO,
+            crate::sim::RELOAD_SECONDS / 2.,
+            1.,
+        );
+        assert_eq!(reloading.figure.raise, Vec3::ZERO);
+    }
+
+    #[test]
     fn a_climbers_raised_arms_take_the_hit() {
         let up = vec3(0., 1., 0.);
         let stride = std::f32::consts::FRAC_PI_2;
-        let climbing = Body::from_pose(Vec3::ZERO, 0., 1.75, 0., stride, up, 0.);
-        let standing = Body::from_pose(Vec3::ZERO, 0., 1.75, 0., stride, Vec3::ZERO, 0.);
+        let climbing = Body::from_pose(Vec3::ZERO, 0., 1.75, 0., stride, up, 0., 0.);
+        let standing = Body::from_pose(Vec3::ZERO, 0., 1.75, 0., stride, Vec3::ZERO, 0., 0.);
         let figure = climbing.figure;
         let hand = on_arms(&figure, figure.hands[1]);
         let still = on_arms(&standing.figure, standing.figure.hands[1]);
