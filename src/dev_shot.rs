@@ -5,7 +5,9 @@
 //! Angles are in degrees. `FC_SHOT_SETTLE` sets the frames each pose settles
 //! for (default 90). `FC_SHOT_RIFLE` names rifles, as in `m24,m82a1`, for the
 //! poses in turn, starting over after the last. Set `FC_SHOT_ADS=1` to hold
-//! the sights up for motion comparisons (#171). With `FC_SHOT_F5` set to a
+//! the sights up for motion comparisons (#171). `FC_SHOT_CYCLE` holds each
+//! pose that far through the bolt cycle after a shot, as in `0.1,0.25,0.5`
+//! (#539). With `FC_SHOT_F5` set to a
 //! server's admin password, an online session signs in, opens the F5 server
 //! controls and counts the settle frames only once the server grants admin,
 //! for screenshots of the admin menu (#330). Without `FC_SHOT` nothing
@@ -54,6 +56,8 @@ pub fn parse(spec: &str) -> Option<Vec<Pose>> {
 pub(super) struct Shots {
     poses: Vec<Pose>,
     rifles: Vec<RifleVariant>,
+    /// How far through the bolt cycle each pose is held, by pose.
+    cycle: Vec<f32>,
     ads: bool,
     dir: PathBuf,
     shot: usize,
@@ -86,6 +90,18 @@ impl Shots {
             poses,
             ads: std::env::var("FC_SHOT_ADS").is_ok_and(|v| v == "1"),
             rifles,
+            cycle: std::env::var("FC_SHOT_CYCLE").map_or_else(
+                |_| vec![],
+                |list| {
+                    list.split(',')
+                        .map(|t| {
+                            t.trim()
+                                .parse()
+                                .unwrap_or_else(|_| panic!("FC_SHOT_CYCLE: not a number {t:?}"))
+                        })
+                        .collect()
+                },
+            ),
             dir: std::env::var_os("FC_SHOT_DIR").map_or_else(|| ".".into(), PathBuf::from),
             shot: 0,
             frame: 0,
@@ -110,6 +126,9 @@ pub(super) fn pin(shots: Option<Res<Shots>>, mut p: ResMut<Player>) {
     if let Some(pose) = shots.poses.get(shots.shot).copied() {
         if shots.ads {
             p.ads = 1.;
+        }
+        if let Some(&t) = shots.cycle.get(shots.shot % shots.cycle.len().max(1)) {
+            p.cooldown = (1. - t) * p.rifle.specs().cooldown;
         }
         p.feet = pose.feet;
         p.yaw = pose.yaw;
@@ -197,6 +216,7 @@ mod tests {
         world.insert_resource(Shots {
             poses: parse("1,0,-2,90,-10").unwrap(),
             rifles: vec![],
+            cycle: vec![],
             ads: false,
             dir: PathBuf::new(),
             shot: 0,

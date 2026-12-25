@@ -823,6 +823,7 @@ pub fn update(
             &player,
             player.weapon_offset(),
             crate::injury::reload_progress(player.reload),
+            None,
         );
     }
     for mut visibility in &mut rig {
