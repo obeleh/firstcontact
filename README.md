@@ -2,7 +2,7 @@
 
 **A tactical first-person shooter for Windows and macOS.** Practice on the range, run a match against bots or join a multiplayer server.
 
-[Download the game](https://github.com/obeleh/firstcontact/releases) · [Browse live servers](https://firstcontact.kubemaster.com/) · [Controls](#controls)
+[Download the game](https://github.com/obeleh/firstcontact/releases) · [Browse live servers](https://firstcontact.kubemaster.com/)
 
 ![First-person view of the Embassy fountain and portico](docs/showcase/embassy.jpg)
 
@@ -27,7 +27,7 @@ The client and Linux dedicated server share movement and shooting physics with 6
    - Or connect directly: `./first-contact --connect firstcontact.kubemaster.com:30762`.
 4. **Update**: close the game and run `./first-contact --update` (verified against GitHub SHA-256 checksums with automatic backup). Use `--update-assets` to refresh only `assets/`.
 
-## Controls
+## Mouse and Graphics Settings
 
 On macOS, **F1 → Raw mouse input** defaults to on. To use it with a USB
 or Bluetooth mouse, add First Contact in **System Settings → Privacy &
@@ -35,26 +35,6 @@ Security → Input Monitoring** and restart the game. With the cursor locked,
 aim uses relative mouse counts and the in-game sensitivity. Without access
 or raw movement reports, the game uses normal macOS input. Your system
 pointer settings stay unchanged.
-
-| Key | Action |
-| --- | --- |
-| **WASD / Shift / C / Z / Q / E** | Move, sprint, crouch, prone, lean left/right |
-| **Left Ctrl** (hold) | Shuffle walk: 40% speed, footsteps hushed to a tenth and heard only within about 3 m |
-| **LMB / RMB / R / B** | Fire, aim down sights, reload, semi/auto |
-| **2 / 4, then hold LMB** | Frag / smoke grenade: tap for a short toss (about 6 m), hold up to a second to throw farther (a full frag throw lands up to about 40 m away); release to throw (**G** throws a frag at full strength) |
-| **5, then LMB** | Motion sensor: set it down ahead of you. For 90 s it shows your team enemies moving within 25 m: walkers as a faint square, sprinters exactly. Standing still or a shuffle walk slips past. It blinks silently, and anyone's bullet or frag destroys it. The minimap rings the range of yours and your team's with a dotted circle |
-| **V** | Open or close the door you look at, within 2 m |
-| **F1** | Settings & key bindings (saved in `settings.cfg`) |
-| **F2** | Server browser |
-| **F3** | Resolution scale (High / Native / Performance); **F1 → Graphics** can also lower the world resolution to hold a target frame rate (`dynamic_resolution` in `settings.cfg`) |
-| **F4** | Pre-match / between-round team lobby |
-| **F5** | Server Controls (Admin login, match, bots, map switch, kick, Diagnostics Information) |
-| **I** | Toggle Inspect Last Shot after verifying the admin password with F5 or `/login <password>`. Local and lobby admins can use `/login` to unlock inspection. |
-| **F6** | Offline Level Editor (place cover/assets/spawns, save `.map.json`, playtest) |
-| **F8** | In-game feedback screenshot & crop (save locally with F6 or submit via lobby code) |
-| **F9** | Start or stop recording the match to `replays/` ([Record matches](docs/replays.md)) |
-| **F11 / Alt+Enter** | Borderless fullscreen or a window; the game starts borderless and remembers the choice in `settings.cfg` |
-| **Enter / `` ` `` / Tab** | Chat / command console / scoreboard |
 
 Anti-aliasing is MSAA 4× by default. If foliage, railings or distant walls shimmer as you move, set `anti_aliasing = taa` in `settings.cfg` and restart. Temporal anti-aliasing calms the shimmer but softens the image a little and can leave faint trails behind fast movement.
 
