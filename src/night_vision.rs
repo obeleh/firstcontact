@@ -228,30 +228,37 @@ impl NightVision {
 /// How much brighter than the room night vision shows a person, as a share
 /// of its ambient light: enough to pick them out of the gloom, too little to
 /// glow (#541).
-const PERSON_LIFT: f32 = 0.22;
+const PERSON_LIFT: f32 = 0.35;
+
+/// A finish's own emissive colour, emissive texture and exposure weight.
+type Emission = (LinearRgba, Option<Handle<Image>>, f32);
 
 /// The finishes of everyone's soldiers, which night vision lifts a little
 /// above their surroundings, as warm bodies read through real goggles.
 #[derive(Resource, Default)]
 pub struct PersonFinishes {
-    /// Each finish with its own emissive colour and texture, to restore.
-    originals:
-        std::collections::HashMap<AssetId<StandardMaterial>, (LinearRgba, Option<Handle<Image>>)>,
+    /// Each finish with its own emissive colour, texture and exposure
+    /// weight, to restore.
+    originals: std::collections::HashMap<AssetId<StandardMaterial>, Emission>,
     lit: bool,
 }
 
 impl PersonFinishes {
     fn light(&self, id: AssetId<StandardMaterial>, material: &mut StandardMaterial) {
-        let Some((emissive, texture)) = self.originals.get(&id) else {
+        let Some((emissive, texture, weight)) = self.originals.get(&id) else {
             return;
         };
         if self.lit {
+            // Through the camera's exposure, like the room's own light, so
+            // the lift stays a share of it however the goggles adapt.
             let base = material.base_color.to_linear();
             material.emissive = *emissive + base * (NVG_AMBIENT_BRIGHTNESS * PERSON_LIFT);
             material.emissive_texture = material.base_color_texture.clone();
+            material.emissive_exposure_weight = 1.;
         } else {
             material.emissive = *emissive;
             material.emissive_texture = texture.clone();
+            material.emissive_exposure_weight = *weight;
         }
     }
 }
@@ -288,9 +295,14 @@ pub fn lift_people(
         if finish.unlit {
             continue;
         }
-        finishes
-            .originals
-            .insert(id, (finish.emissive, finish.emissive_texture.clone()));
+        finishes.originals.insert(
+            id,
+            (
+                finish.emissive,
+                finish.emissive_texture.clone(),
+                finish.emissive_exposure_weight,
+            ),
+        );
         finishes.light(id, finish);
     }
     if finishes.lit != nvg.enabled {
@@ -582,11 +594,18 @@ mod tests {
         app.world_mut().resource_mut::<NightVision>().enabled = true;
         app.update();
         let lift = glow(&app, &cloth);
+        // A fifth of the ambient light, put through the camera's exposure.
         assert!(lift > 0.02 && lift < 0.1, "a subtle lift: {lift}");
+        let weight = |app: &App| {
+            let materials = app.world().resource::<Assets<StandardMaterial>>();
+            materials.get(&cloth).unwrap().emissive_exposure_weight
+        };
+        assert_eq!(weight(&app), 1.);
         assert_eq!(glow(&app, &wall), 0., "the room keeps its light");
         app.world_mut().resource_mut::<NightVision>().enabled = false;
         app.update();
         assert_eq!(glow(&app, &cloth), 0., "normal vision is unchanged");
+        assert_eq!(weight(&app), 0.);
     }
 
     #[test]

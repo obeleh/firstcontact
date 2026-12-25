@@ -1017,7 +1017,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level, m
             (
                 dev_shot::update,
                 dev_shot::open_f5,
-                dev_shot::goggles,
+                dev_shot::goggles.before(dev_shot::update),
                 fullscreen::toggle,
             ),
         )
