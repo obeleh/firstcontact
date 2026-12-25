@@ -112,8 +112,14 @@ pub(super) fn setup(mut commands: Commands) {
         });
 }
 
+type Sources<'w> = (
+    Option<Res<'w, net::Client>>,
+    Res<'w, super::watch::Watch>,
+    Res<'w, super::settings::Settings>,
+);
+
 pub(super) fn update(
-    link: Option<Res<net::Client>>,
+    (link, watch, prefs): Sources,
     (map, grenades): (Res<Range>, Res<frag::Grenades>),
     camera: Single<(&Camera, &GlobalTransform), With<Camera3d>>,
     window: Single<&Window>,
@@ -122,8 +128,20 @@ pub(super) fn update(
     mut labels: Query<(&mut Node, &mut Text, &mut TextColor, &ComputedNode), With<Label>>,
 ) {
     let mut labels = labels.iter_mut();
-    if let Some(link) =
-        link.filter(|l| l.error.is_none() && l.iff() != Iff::Off && l.team(l.id).is_some())
+    // Never use a viewer preference to relax the live server's policy.
+    let source = if let Some(link) = link.as_deref() {
+        link.error
+            .is_none()
+            .then(|| (link.iff(), link.team(link.id), link.scores(), None))
+    } else {
+        let mode = prefs.replay_iff();
+        watch.recorded_scores().map(|scores| {
+            let hidden = watch.shown().and_then(|(_, eyes)| eyes);
+            (mode, watch.iff_team(mode), scores, hidden)
+        })
+    };
+    if let Some((mode, Some(mine), scores, hidden)) = source
+        && mode != Iff::Off
     {
         let (camera, view) = *camera;
         let eye = view.translation();
@@ -132,17 +150,18 @@ pub(super) fn update(
         bodies.extend(
             soldiers
                 .iter()
-                .filter(|(soldier, _)| soldier.alive())
+                .filter(|(soldier, _)| soldier.alive() && Some(soldier.id()) != hidden)
                 .map(|(soldier, at)| (soldier.id(), at.translation(), soldier.height())),
         );
-        let mode = link.iff();
-        let mine = link.team(link.id);
         let aimed = (mode == Iff::Reticle)
             .then(|| under_crosshair(&map, eye, dir, &bodies))
             .flatten();
         for &(id, feet, height) in bodies.iter() {
-            let theirs = link.team(id);
-            if !mode.names(mine, theirs, aimed == Some(id)) {
+            let Some(score) = scores.iter().find(|s| s.id == id) else {
+                continue;
+            };
+            let theirs = score.team;
+            if !mode.names(Some(mine), theirs, aimed == Some(id)) {
                 continue;
             }
             // The world renders into an image stretched over the window.
@@ -153,9 +172,6 @@ pub(super) fn update(
                 continue;
             };
             let at = (vec2(ndc.x, -ndc.y) + 1.) / 2. * window.size();
-            let Some(score) = link.scores().iter().find(|s| s.id == id) else {
-                continue;
-            };
             if !in_view(mode, &map, &grenades.smokes, eye, feet, height) {
                 continue;
             }

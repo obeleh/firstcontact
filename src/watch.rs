@@ -10,8 +10,9 @@
 //! C changes the camera: through the eyes, chasing the player (right drag
 //! orbits, the wheel zooms) or flying free (right drag looks, WASD moves,
 //! Q/E go down and up, Shift is faster). H hides every panel for clean
-//! footage. O shows the overlay: each soldier's name, health and weapon
-//! over their head, and an outline in their team colour through walls.
+//! footage. I cycles teammate names for recordings. O shows each soldier's
+//! name, health and weapon over their head, and an outline in their team
+//! colour through walls.
 //! Space plays or pauses, Up and Down change the speed, Left and
 //! Right skip five seconds and a click on the timeline jumps there. Esc
 //! leaves.
@@ -374,6 +375,19 @@ impl Watch {
         self.scores.iter().find(|s| s.id == id).and_then(|s| s.team)
     }
 
+    /// The followed player's side supplies replay IFF. The full overlay
+    /// already has names, and only the eyes camera has a reticle.
+    pub(super) fn iff_team(&self, mode: net::Iff) -> Option<Team> {
+        if self.clean
+            || self.overlay
+            || mode == net::Iff::Off
+            || mode == net::Iff::Reticle && !self.crosshair()
+        {
+            return None;
+        }
+        self.team(self.eyes?)
+    }
+
     /// The kill feed under the playhead (#417); `None` when nothing is
     /// being watched.
     pub fn feed(&self) -> Option<KillFeed<'_>> {
@@ -543,6 +557,8 @@ pub struct Panel;
 pub struct Status;
 #[derive(Component)]
 pub struct Caption;
+#[derive(Component)]
+pub struct IffButton;
 /// The clickable timeline.
 #[derive(Component)]
 pub struct Timeline;
@@ -600,7 +616,26 @@ pub fn setup(mut commands: Commands) {
         ))
         .with_children(|card| {
             card.spawn((Status, text(14., hud_style::TEXT_PRIMARY)));
-            card.spawn((Caption, text(18., hud_style::TEXT_PRIMARY)));
+            card.spawn(Node {
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::SpaceBetween,
+                ..default()
+            })
+            .with_children(|row| {
+                row.spawn((Caption, text(18., hud_style::TEXT_PRIMARY)));
+                row.spawn((
+                    Button,
+                    IffButton,
+                    text(13., hud_style::TEXT_PRIMARY),
+                    Node {
+                        padding: UiRect::axes(px(10), px(4)),
+                        ..default()
+                    },
+                    BackgroundColor(hud_style::PANEL_BG_SUBTLE),
+                    hud_style::panel_outline(hud_style::BORDER_NORMAL),
+                ));
+            });
+
             card.spawn((
                 Button,
                 Timeline,
@@ -623,8 +658,8 @@ pub fn setup(mut commands: Commands) {
             ));
             card.spawn(text(11., hud_style::TEXT_MUTED))
                 .insert(Text::new(
-                    "SPACE pause  UP/DOWN speed  LEFT/RIGHT 5 s  C camera  O overlay  \
-                 H hide  click: next  right drag: turn  ESC leave",
+                    "SPACE pause  UP/DN speed  LEFT/RIGHT 5s  C camera  O overlay  \
+                 H hide  Click next  RMB turn  ESC leave",
                 ));
         });
     commands
@@ -694,7 +729,8 @@ pub fn update(
     mut watch: ResMut<Watch>,
     mut map: ResMut<Range>,
     mut c: ResMut<Controls>,
-    overlays: (Res<theater::Theater>, Res<super::settings::Settings>),
+    overlays: (Res<theater::Theater>, ResMut<super::settings::Settings>),
+    iff: Single<(&Interaction, &mut Text, &mut BackgroundColor), With<IffButton>>,
     input: (
         Res<ButtonInput<KeyCode>>,
         Res<ButtonInput<MouseButton>>,
@@ -728,7 +764,8 @@ pub fn update(
         return;
     }
     // The Replays menu and the settings take the keys while they are open.
-    let (theater, prefs) = overlays;
+    let (theater, mut prefs) = overlays;
+    let (interaction, mut iff_text, mut iff_color) = iff.into_inner();
     if theater.open {
         // The menu must show even with the panels hidden.
         watch.clean = false;
@@ -767,10 +804,17 @@ pub fn update(
         if keys.just_pressed(KeyCode::KeyH) {
             watch.clean = !watch.clean;
         }
+        if keys.just_pressed(KeyCode::KeyI)
+            || (!watch.clean
+                && *interaction == Interaction::Pressed
+                && mouse.just_pressed(MouseButton::Left))
+        {
+            prefs.cycle_replay_iff();
+        }
         if keys.just_pressed(KeyCode::KeyO) {
             watch.overlay = !watch.overlay;
         }
-        let over_panel = panel.cursor_over() && !watch.clean;
+        let over_panel = (panel.cursor_over() || *interaction != Interaction::None) && !watch.clean;
         let drag = if mouse.pressed(MouseButton::Right) && !over_panel {
             -motion.delta * LOOK
         } else {
@@ -813,6 +857,15 @@ pub fn update(
             }
         }
     }
+    let label = super::settings::replay_iff_label(prefs.replay_iff());
+    if !iff_text.0.ends_with(label) {
+        iff_text.0 = format!("[I]  IFF   {label}");
+    }
+    iff_color.set_if_neq(BackgroundColor(if *interaction == Interaction::None {
+        hud_style::PANEL_BG_SUBTLE
+    } else {
+        hud_style::BORDER_NORMAL
+    }));
     watch.advance(dt);
     let crosshair = watch.crosshair();
     // Through a scope its mask replaces the rifle, as in live play.
@@ -1529,6 +1582,36 @@ mod tests {
         assert!((free.rotation * Vec3::NEG_Z).distance(chase_view.rotation * Vec3::NEG_Z) < 1e-4);
         watch.cycle(&Range::layout(), &at);
         assert_eq!(watch.view, View::Eyes);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn replay_iff_follows_the_viewpoint_and_yields_to_clean_footage_and_overlay() {
+        use net::Iff;
+        let (dir, replay) = recording();
+        let mut watch = Watch::default();
+        watch.start(replay);
+        assert_eq!(watch.iff_team(Iff::Names), None, "no team in deathmatch");
+        watch.scores[0].team = Some(Team::Gold);
+        watch.scores.push(Score {
+            id: 9,
+            team: Some(Team::Blue),
+            ..default()
+        });
+        assert_eq!(watch.iff_team(Iff::Names), Some(Team::Gold));
+        watch.look(1);
+        assert_eq!(watch.iff_team(Iff::Reticle), Some(Team::Blue));
+        watch.view = View::Chase;
+        assert_eq!(watch.iff_team(Iff::Reticle), None);
+        assert_eq!(watch.iff_team(Iff::LineOfSight), Some(Team::Blue));
+        watch.view = View::Free;
+        assert_eq!(watch.iff_team(Iff::Reticle), None);
+        assert_eq!(watch.iff_team(Iff::Off), None);
+        watch.clean = true;
+        assert_eq!(watch.iff_team(Iff::Names), None);
+        watch.clean = false;
+        watch.overlay = true;
+        assert_eq!(watch.iff_team(Iff::Names), None);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
