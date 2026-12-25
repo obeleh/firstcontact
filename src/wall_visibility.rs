@@ -132,6 +132,8 @@ pub(super) struct Group {
 pub(super) struct Cells {
     walls: Vec<Wall>,
     groups: Vec<Bounds>,
+    rooms: Vec<(Bounds, [usize; 4])>,
+    interior: Vec<Option<usize>>,
     indices: HashMap<IVec3, usize>,
     masks: HashMap<IVec3, Vec<Option<bool>>>,
     order: VecDeque<IVec3>,
@@ -179,6 +181,41 @@ impl Cells {
         });
     }
 
+    // Bin static details by the nearest opaque panels in the four cardinal
+    // directions. These are candidates, never a claim that a room is sealed.
+    pub fn index_rooms(&mut self) {
+        let mut bins = HashMap::new();
+        self.interior.resize(self.groups.len(), None);
+        for (index, group) in self.groups.iter().enumerate() {
+            let center = (group.lo + group.hi) * 0.5;
+            let mut panels = [usize::MAX; 4];
+            let mut distance = [f32::INFINITY; 4];
+            for (i, wall) in self.walls.iter().enumerate() {
+                let p = vec2(center[2 - wall.axis], center.y);
+                if p.cmplt(wall.lo).any() || p.cmpgt(wall.hi).any() {
+                    continue;
+                }
+                let d = wall.plane - center[wall.axis];
+                let side = wall.axis + usize::from(d > 0.);
+                if d.abs() < distance[side] {
+                    panels[side] = i;
+                    distance[side] = d.abs();
+                }
+            }
+            if panels.contains(&usize::MAX) {
+                continue;
+            }
+            let room = *bins.entry(panels).or_insert_with(|| {
+                self.rooms.push((*group, panels));
+                self.rooms.len() - 1
+            });
+            let bounds = &mut self.rooms[room].0;
+            bounds.lo = bounds.lo.min(group.lo);
+            bounds.hi = bounds.hi.max(group.hi);
+            self.interior[index] = Some(room);
+        }
+    }
+
     fn shadow_mask(&mut self, sun: Vec3) -> &[bool] {
         if self.shadow.as_ref().is_none_or(|(dir, _)| *dir != sun) {
             self.shadow = Some((
@@ -209,6 +246,8 @@ impl Cells {
             recycled = self.masks.remove(&old);
         }
         let groups = &self.groups;
+        let rooms = &self.rooms;
+        let interior = &self.interior;
         let walls = &self.walls;
         let hidden = self.masks.entry(key).or_insert_with(|| {
             self.order.push_back(key);
@@ -216,10 +255,24 @@ impl Cells {
                 mask.fill(None);
                 mask
             } else {
-                vec![None; groups.len()]
+                vec![None; groups.len() + rooms.len()]
             }
         });
-        move |index| {
+        move |index: usize| {
+            if let Some(result) = hidden[index] {
+                return result;
+            }
+            // Only reject the entire room if one solid panel covers every
+            // ray to its contents. A doorway or window forces finer tests.
+            if let Some(&Some(room)) = interior.get(index) {
+                let (bounds, panels) = &rooms[room];
+                if *hidden[groups.len() + room]
+                    .get_or_insert_with(|| panels.iter().any(|&i| walls[i].hides(cell, *bounds)))
+                {
+                    hidden[index] = Some(true);
+                    return true;
+                }
+            }
             *hidden[index].get_or_insert_with(|| {
                 let group = groups[index];
                 walls.iter().any(|wall| wall.hides(cell, group))
@@ -438,6 +491,26 @@ mod tests {
             );
             meshes.push(entity.id());
         }
+        cells.index_rooms();
+        assert!(!cells.rooms.is_empty());
+        // Compare the coarse pass to the exhaustive visibility oracle, including
+        // doorways and views from inside the building.
+        let mut plain = Cells::new(&map.0);
+        plain.groups.clone_from(&cells.groups);
+        let count = cells.groups.len();
+        for eye in [vec3(-27., 1.6, -13.), vec3(6., 1.6, 7.), vec3(0., 1.6, 0.)] {
+            let mut reference = plain.mask(eye);
+            let mut indexed = cells.mask(eye);
+            for i in 0..count {
+                assert_eq!(indexed(i), reference(i));
+            }
+        }
+        assert!(
+            cells
+                .masks
+                .values()
+                .any(|mask| mask[count..].contains(&Some(true)))
+        );
         world.flush();
         let actor = world.spawn_empty().id();
         meshes.push(actor);

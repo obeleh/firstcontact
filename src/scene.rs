@@ -111,16 +111,88 @@ pub(super) fn shadow_map_size(detail: Detail) -> usize {
     }
 }
 
-pub(super) fn shadow_quality(
-    detail: Res<Detail>,
-    mut map: ResMut<bevy::light::DirectionalLightShadowMap>,
-) {
-    let size = shadow_map_size(*detail);
-    if map.size != size {
-        map.size = size;
+#[derive(Default)]
+pub(super) struct ShadowBudget {
+    reduced: bool,
+    seconds: f32,
+}
+
+impl ShadowBudget {
+    fn update(&mut self, target: Option<u16>, dt: f32) {
+        let Some(fps) = target else {
+            *self = Self::default();
+            return;
+        };
+        // Ignore loading pauses. Require sustained pressure and much longer
+        // headroom before reallocating the directional shadow array.
+        let ratio = dt * f32::from(fps);
+        if dt > 0.2 {
+            return;
+        }
+        let pressure = if self.reduced {
+            ratio < 0.80
+        } else {
+            ratio > 1.10
+        };
+        self.seconds = (self.seconds + if pressure { dt } else { -dt * 2. }).max(0.);
+        if self.seconds >= if self.reduced { 8. } else { 2. } {
+            self.reduced = !self.reduced;
+            self.seconds = 0.;
+        }
     }
 }
 
+pub(super) fn shadow_quality(
+    detail: Res<Detail>,
+    settings: Res<super::settings::Settings>,
+    time: Res<Time<Real>>,
+    cap: Res<super::frame_cap::FrameCap>,
+    mut budget: Local<ShadowBudget>,
+    mut lights: Query<&mut bevy::light::CascadeShadowConfig, With<DirectionalLight>>,
+    mut map: ResMut<bevy::light::DirectionalLightShadowMap>,
+) {
+    let target = if matches!(*detail, Detail::Native) {
+        None
+    } else {
+        settings.dynamic().fps
+    };
+    budget.update(
+        target,
+        (time.delta_secs() - cap.waited.as_secs_f32()).max(0.),
+    );
+    let size = shadow_map_size(*detail) >> usize::from(budget.reduced);
+    if map.size != size {
+        map.size = size;
+    }
+    for mut config in &mut lights {
+        if config.bounds.len() != if budget.reduced { 3 } else { 4 } {
+            *config = cascade_config(budget.reduced);
+        }
+    }
+}
+
+#[test]
+fn shadow_budget_ignores_hitches_and_requires_sustained_headroom() {
+    let mut budget = ShadowBudget::default();
+    budget.update(Some(60), 3.);
+    assert!(!budget.reduced);
+    for _ in 0..90 {
+        budget.update(Some(60), 0.025);
+    }
+    assert!(budget.reduced);
+    for _ in 0..200 {
+        budget.update(Some(60), 0.01);
+    }
+    assert!(budget.reduced);
+    for _ in 0..650 {
+        budget.update(Some(60), 0.01);
+    }
+    assert!(!budget.reduced);
+    assert_eq!(
+        cascade_config(true).bounds[0],
+        shadow_cascade_config().bounds[0]
+    );
+}
 /// Meshes under this entity cast no shadow: low ground foliage, whose
 /// alpha-tested shadows cost every cascade a pass but barely show.
 #[derive(Component)]
@@ -262,11 +334,15 @@ pub(super) fn tree_lods(
 }
 
 pub fn shadow_cascade_config() -> bevy::light::CascadeShadowConfig {
+    cascade_config(false)
+}
+
+fn cascade_config(reduced: bool) -> bevy::light::CascadeShadowConfig {
     bevy::light::CascadeShadowConfigBuilder {
-        num_cascades: 4,
+        num_cascades: if reduced { 3 } else { 4 },
         minimum_distance: 0.1,
         first_cascade_far_bound: 8.5,
-        maximum_distance: 140.,
+        maximum_distance: if reduced { 90. } else { 140. },
         overlap_proportion: 0.25,
     }
     .build()
@@ -1876,6 +1952,9 @@ fn spawn_map_visuals(
             palette.push((m, handle.clone()));
             handle
         };
+        if cells.is_some() && groups.surface(prop, &material) {
+            continue;
+        }
         let mesh = match prop.shape {
             Shape::Box => prop.texture_repeats.map_or_else(
                 || cube.clone(),
@@ -1941,7 +2020,7 @@ fn spawn_map_visuals(
             }
             Model::Fern02 | Model::Grass => 0.045,
         };
-        let mut entity = commands.spawn((pose, super::foliage::WindSway::new(pose, strength)));
+        let mut entity = commands.spawn(pose);
         if model.name == Model::Privet {
             if let Some(cells) = &mut cells {
                 cells.add(
@@ -1962,14 +2041,10 @@ fn spawn_map_visuals(
                         .from_asset(path),
                     )
                 };
-                let material = GltfAssetLabel::Material {
-                    index: 0,
-                    is_scale_inverted: false,
-                };
                 (
                     mesh(asset),
                     mesh("privet-far.glb"),
-                    assets.load::<StandardMaterial>(material.from_asset(asset)),
+                    assets.add(super::foliage::hedge_material()),
                 )
             });
             entity.insert((
@@ -1983,6 +2058,7 @@ fn spawn_map_visuals(
                 },
             ));
         } else {
+            entity.insert(super::foliage::WindSway::new(pose, strength));
             entity.insert(SceneRoot(assets.load(
                 GltfAssetLabel::Scene(scene).from_asset(crate::map_art::path(asset)),
             )));
@@ -1997,7 +2073,8 @@ fn spawn_map_visuals(
             entity.insert(Concealment::Plants);
         }
     }
-    if let Some(cells) = cells {
+    if let Some(mut cells) = cells {
+        cells.index_rooms();
         commands.spawn(cells);
     }
     for flag in &visuals.flags {
@@ -2260,7 +2337,7 @@ fn build_terrain_mesh(terrain: &crate::sim::maps::TerrainMesh) -> Mesh {
 }
 
 // Project each face in metres, keeping masonry courses horizontal on all walls.
-fn tiled_box(repeats: Vec3) -> Mesh {
+pub(super) fn tiled_box(repeats: Vec3) -> Mesh {
     project_uv(Mesh::from(Cuboid::default()), repeats, Vec3::ZERO)
 }
 fn project_uv(mut mesh: Mesh, repeats: Vec3, origin: Vec3) -> Mesh {
@@ -3070,6 +3147,7 @@ mod tests {
         app.add_plugins((MinimalPlugins, AssetPlugin::default()))
             .init_asset::<Mesh>()
             .init_asset::<StandardMaterial>()
+            .init_asset::<super::super::foliage::Hedge>()
             .init_asset::<Image>()
             .init_asset::<Scene>()
             .init_asset::<bevy::gltf::Gltf>();
