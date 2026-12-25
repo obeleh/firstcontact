@@ -103,6 +103,7 @@ pub(super) struct Stream {
     budget: usize,
     trace: bool,
     frames: u32,
+    settled: bool,
 }
 
 impl Default for Stream {
@@ -116,6 +117,7 @@ impl Default for Stream {
             budget: mb.saturating_mul(MIB),
             trace: std::env::var_os("FC_TEXTURE_LOG").is_some(),
             frames: 0,
+            settled: false,
         }
     }
 }
@@ -164,6 +166,7 @@ impl Stream {
         );
         let task =
             AsyncComputeTaskPool::get().spawn(async move { prepare(bc, data, size, address) });
+        self.settled = false;
         self.entries.insert(
             handle.id(),
             Entry {
@@ -217,6 +220,7 @@ pub(super) fn update(
     }
     stream.frames = stream.frames.wrapping_add(1);
     let mut changed = None;
+    let count = stream.entries.len();
     stream.entries.retain(|id, _| images.contains(*id));
     maps.derived_maps.retain(|id, _| images.contains(*id));
     if stream.frames % 4 == 1 {
@@ -246,6 +250,11 @@ pub(super) fn update(
                 .distance
                 .min((delta - half).max(default()).length_squared());
         }
+    }
+    // Distances only change on survey frames. After all transfers finish
+    // there is nothing to rank again until the next survey or catalog edit.
+    if stream.settled && count == stream.entries.len() && stream.frames % 4 != 1 {
+        return;
     }
     let wanted = select(&stream.entries, stream.budget);
     // Reclaim space before promoting or installing late arrivals. Include all
@@ -305,6 +314,7 @@ pub(super) fn update(
             }
         }
     }
+    stream.settled = changed.is_none() && stream.entries.values().all(|e| e.task.is_none());
     if let Some(id) = changed {
         // Rebind existing materials when the GPU image view changes.
         let users: Vec<_> = materials
