@@ -395,6 +395,13 @@ const ACTIONS: &[ActionSpec] = {
             default_primary: KeyN,
             default_alt: None,
         },
+        ActionSpec {
+            category: Category::Utility,
+            name: "Scoreboard",
+            detail: "Hold to show the match or replay scoreboard.",
+            default_primary: Tab,
+            default_alt: None,
+        },
     ]
 };
 
@@ -1137,6 +1144,24 @@ impl Settings {
                 .iter()
                 .any(|b| b.primary == key || b.alt == Some(key))
     }
+    pub(super) fn scoreboard_held(&self, keys: &ButtonInput<KeyCode>) -> bool {
+        let index = self.index_of(KeyCode::Tab).unwrap();
+        let binding = self.bindings[index];
+        // Older settings may already use Tab for another action.
+        [Some(binding.primary), binding.alt]
+            .into_iter()
+            .flatten()
+            .any(|key| {
+                keys.pressed(key)
+                    && !self.aim.inputs().any(|i| i == AimInput::Key(key))
+                    && !self
+                        .bindings
+                        .iter()
+                        .enumerate()
+                        .any(|(i, b)| i != index && (b.primary == key || b.alt == Some(key)))
+            })
+    }
+
     pub fn update_aim(
         &self,
         aim: &mut AimState,
@@ -4168,6 +4193,20 @@ mod tests {
             KeyCode::KeyS,
             "reserved key refused"
         );
+    }
+
+    #[test]
+    fn scoreboard_respects_alternate_keys_and_legacy_tab_bindings() {
+        let mut settings = Settings::fresh();
+        let mut keys = ButtonInput::default();
+        keys.press(KeyCode::Tab);
+        assert!(settings.scoreboard_held(&keys));
+        settings.bindings[0].alt = Some(KeyCode::Tab);
+        assert!(!settings.scoreboard_held(&keys));
+        let index = settings.index_of(KeyCode::Tab).unwrap();
+        settings.bindings[index].alt = Some(KeyCode::KeyP);
+        keys.press(KeyCode::KeyP);
+        assert!(settings.scoreboard_held(&keys));
     }
 
     #[test]
