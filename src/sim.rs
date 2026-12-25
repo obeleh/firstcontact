@@ -70,6 +70,12 @@ const GROUND_CLEARANCE: f32 = 0.015;
 const PRONE_RECOIL: f32 = 0.45;
 const KNEEL_RECOIL: f32 = 0.7;
 const RUN_RECOIL: f32 = 1.5;
+/// On a ladder one hand holds a rung (#517): rounds leave at least this
+/// cone, in radians, sights or not, recoil kicks this much harder, and the
+/// view rocks this far with each rung.
+const CLIMB_SPREAD: f32 = 0.05;
+const CLIMB_RECOIL: f32 = 2.;
+const CLIMB_SWAY: f32 = 0.012;
 /// Side-to-side sway and rifle shove from firing in each stance, on top of
 /// the stance recoil: braced stances steady the weapon most.
 const STAND_FIRE_SWAY: f32 = 0.85;
@@ -1310,6 +1316,10 @@ pub struct Player {
     pub calibration: bool,
     #[serde(skip)]
     pub last: Option<Shot>,
+    /// On a ladder this tick (#517). Movement sets it on the server and in
+    /// the client's prediction alike, so it needs no room on the wire.
+    #[serde(skip)]
+    pub climbing: bool,
     pub steps: f32,
     pub flash: f32,
     /// Set at takeoff and cleared by the landing it causes.
@@ -1361,6 +1371,7 @@ impl Default for Player {
             shuffle: false,
             speed: Vec3::ZERO,
             ads: 0.,
+            climbing: false,
             lean: 0.,
             lean_speed: 0.,
             kick: 0.,
@@ -1557,11 +1568,17 @@ impl Player {
     /// settled sights shoot where they point (#196).
     pub fn hip_cone(&self) -> f32 {
         let specs = self.rifle.specs();
-        if specs.bolt_action {
-            return if self.scoped() { 0. } else { specs.hip_spread };
+        let cone = if specs.bolt_action {
+            if self.scoped() { 0. } else { specs.hip_spread }
+        } else {
+            let open = 1. - self.ads.clamp(0., 1.);
+            specs.hip_spread * open * open
+        };
+        if self.climbing {
+            cone.max(CLIMB_SPREAD)
+        } else {
+            cone
         }
-        let open = 1. - self.ads.clamp(0., 1.);
-        specs.hip_spread * open * open
     }
     /// How much firing sways and shoves the rifle in the current stance.
     pub fn fire_sway(&self) -> f32 {
@@ -1575,7 +1592,8 @@ impl Player {
         } else {
             0.
         };
-        braced * (1. + (RUN_RECOIL - 1.) * running)
+        let climbing = if self.climbing { CLIMB_RECOIL } else { 1. };
+        braced * (1. + (RUN_RECOIL - 1.) * running) * climbing
     }
     /// Holds breath while `hold` is down and the scope is up, until the
     /// breath runs out. A released breath recovers over
@@ -1880,7 +1898,8 @@ impl Player {
     pub fn view_rotation(&self, gait: Vec2) -> Quat {
         let gait = gait + self.scope_sway();
         let sway = (1. - self.health.steadiness()) * INJURY_SWAY * self.injury_sway_share()
-            + 0.014 * self.recovery / RECOVERY_SECONDS;
+            + 0.014 * self.recovery / RECOVERY_SECONDS
+            + if self.climbing { CLIMB_SWAY } else { 0. };
         Quat::from_rotation_y(self.yaw + gait.x + self.kick + sway * (self.sway_time * 5.2).sin())
             * Quat::from_rotation_x(
                 self.pitch + gait.y + self.recoil + sway * (self.sway_time * 7.1).cos(),
@@ -2136,6 +2155,7 @@ impl Player {
         self.unstick(map);
         // Climbable ladder movement (#113, #114): climbing up/down overrides gravity
         // and steps smoothly onto the rooftop at the top or back onto ground at the base.
+        self.climbing = false;
         if let Some(ladder) = map.active_ladder(self.feet).copied() {
             let climb_dir = if movement.y < -0.1 {
                 if self.pitch < -0.55 { -1.0 } else { 1.0 }
@@ -2154,6 +2174,7 @@ impl Player {
                 above_base || climb_dir > 0.0
             };
             if engage {
+                self.climbing = true;
                 self.prone = false;
                 self.height = STAND_HEIGHT;
                 self.velocity = 0.0;
@@ -3296,6 +3317,50 @@ mod tests {
             p.feet
         );
     }
+    #[test]
+    fn a_soldier_on_a_ladder_shoots_wide_kicks_harder_and_sways() {
+        let map = Level::Embassy.build();
+        let ladder = map.5.ladders[0];
+        let base = ladder.base + Vec3::new(ladder.normal.x * 0.45, 0.0, ladder.normal.y * 0.45);
+        for rifle in [RifleVariant::Service, RifleVariant::SniperBolt] {
+            let mut p = Player {
+                feet: base,
+                rifle,
+                ..default()
+            };
+            p.ads = 1.;
+            let (aimed, kick) = (p.hip_cone(), p.stance_recoil());
+            let still = p.view_rotation(Vec2::ZERO);
+            for _ in 0..40 {
+                p.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
+            }
+            assert!(
+                p.climbing && p.feet.y > ladder.base.y + 1.,
+                "{rifle:?} climbs"
+            );
+            assert!(
+                p.hip_cone() >= CLIMB_SPREAD && p.hip_cone() > aimed,
+                "{rifle:?}"
+            );
+            assert!(p.stance_recoil() > 1.9 * kick, "{rifle:?} kicks harder");
+            p.sway_time = 0.3;
+            assert!(
+                p.view_rotation(Vec2::ZERO).angle_between(still) > 0.005,
+                "sways"
+            );
+            // Off the top onto the roof, the aim settles again.
+            for _ in 0..300 {
+                p.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
+            }
+            assert!(!p.climbing, "{rifle:?} on the roof");
+            assert_eq!(
+                (p.hip_cone(), p.stance_recoil()),
+                (aimed, kick),
+                "{rifle:?}"
+            );
+        }
+    }
+
     #[test]
     fn player_climbs_and_descends_embassy_rooftop_ladder_cleanly() {
         let map = Level::Embassy.build();
