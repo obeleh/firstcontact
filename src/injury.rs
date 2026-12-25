@@ -789,7 +789,7 @@ fn penetration_class(surface: &str) -> Option<f32> {
         | "cobble" | "parapet" | "column" | "balcony" | "arch" | "floor" | "ceiling"
         | "partition" | "stair" | "platform" => 0.08,
         "metal" | "board" | "moving plate" | "rail" | "rail support" | "shutter" => 0.012,
-        "ground" | "grass" | "lawn" | "dirt" | "asphalt" | "backstop" | "bank" => 0.,
+        "ground" | "water" | "grass" | "lawn" | "dirt" | "asphalt" | "backstop" | "bank" => 0.,
         _ => return None,
     })
 }

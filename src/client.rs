@@ -319,6 +319,8 @@ impl Controls {
 struct RangeAudio(std::collections::HashMap<&'static str, Handle<AudioSource>>);
 
 const GRAVEL: [&str; 4] = ["gravel0.ogg", "gravel1.ogg", "gravel2.ogg", "gravel3.ogg"];
+const SPLASH: [&str; 4] = ["splash0.ogg", "splash1.ogg", "splash2.ogg", "splash3.ogg"];
+const BOARDS: [&str; 4] = ["boards0.ogg", "boards1.ogg", "boards2.ogg", "boards3.ogg"];
 const GRASS: [&str; 4] = ["grass0.ogg", "grass1.ogg", "grass2.ogg", "grass3.ogg"];
 
 #[derive(Component)]
@@ -483,6 +485,8 @@ fn preload_audio(mut commands: Commands, assets: Res<AssetServer>) {
             .into_iter()
             .chain(GRAVEL)
             .chain(GRASS)
+            .chain(SPLASH)
+            .chain(BOARDS)
             .map(|path| (path, assets.load(path)))
             .collect(),
     ));
@@ -676,6 +680,7 @@ fn surface_cue(h: &Hit) -> (&'static str, f32) {
         "siding" if h.point.x > 0. => ("stone.ogg", 0.68),
         "wood" | "trunk" | "post" | "timber" | "beam" | "backstop" | "siding" | "gable"
         | "ridge" | "threshold" | "step" | "crawlspace" | "counter" | "door" => ("wood.ogg", 0.64),
+        "water" => (SPLASH[0], 0.58),
         "asphalt" => ("grit.ogg", 0.60),
         "ground" if on_gravel(h.point) => ("grit.ogg", 0.60),
         "grass" | "lawn" => ("dirt.ogg", 0.44),
@@ -684,12 +689,23 @@ fn surface_cue(h: &Hit) -> (&'static str, f32) {
     }
 }
 
-/// Select soft (`GRASS`) vs hard (`GRAVEL`) footstep bank from the actual physical
-/// surface underneath `feet` (#94). `on_gravel` only applies on `Level::Range`.
+/// Select local and remote steps from the surface actually underfoot. A
+/// bridge over a stream should sound like boards until the player steps off.
 fn footstep_bank(map: &Range, feet: Vec3) -> [&'static str; 4] {
     if let Some(surface) = map.ground_surface(feet) {
         return match surface {
+            "water" => SPLASH,
+            "wood" | "timber" | "beam" => BOARDS,
             "grass" | "lawn" | "dirt" | "bank" => GRASS,
+            "ground"
+                if map
+                    .5
+                    .terrain
+                    .as_ref()
+                    .is_some_and(|t| t.texture == crate::sim::maps::Texture::Track) =>
+            {
+                GRAVEL
+            }
             "ground" => {
                 if map.3 == Level::Embassy || (map.3 == Level::Range && on_gravel(feet)) {
                     GRAVEL
@@ -3172,6 +3188,20 @@ mod tests {
     }
 
     #[test]
+    fn crossing_a_bridge_uses_the_surface_above_the_creek() {
+        let mut map = Range::layout();
+        map.solids_mut().clear();
+        map.5.terrain = None;
+        map.block("water", vec3(0., -0.05, 0.), vec3(6., 0.1, 6.), 0);
+        map.block("wood", vec3(0., 0.1, 0.), vec3(1., 0.1, 6.), 0);
+        assert_eq!(footstep_bank(&map, Vec3::X), SPLASH);
+        let deck = Vec3::Y * 0.15;
+        let steps = hop_sounds(&map, deck, false, 1., 5., 0);
+        assert_eq!(steps[0].path, BOARDS[0]);
+        assert_eq!(steps[0].source, Some(deck));
+    }
+
+    #[test]
     fn landing_on_converted_grass_trimesh_uses_soft_grass_and_dirt_audio_never_metal_or_stone() {
         let file = crate::sim::maps::MapFile {
             schema: crate::sim::maps::SCHEMA,
@@ -3331,6 +3361,7 @@ mod tests {
                 "stone" | "brick" | "wall" | "lintel" | "roof" | "facade" | "stucco"
                 | "concrete" | "cobble" | "parapet" | "column" | "balcony" | "arch" | "floor"
                 | "ceiling" | "partition" | "stair" | "platform" => "stone.ogg",
+                "water" => "splash0.ogg",
                 "glass" => "glass.ogg",
                 // The Range backstop is drawn as planks.
                 "wood" | "trunk" | "post" | "timber" | "beam" | "backstop" | "siding" | "gable"

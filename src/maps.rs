@@ -769,6 +769,7 @@ fn bundled(path: impl AsRef<Path>) -> PathBuf {
 /// rather than leaking a fresh `&'static str`.
 pub const SOLID_NAMES: &[&str] = &[
     "ground",
+    "water",
     // A mown lawn: grass underfoot, drawn with short meadow blades (#466).
     "lawn",
     "backstop",
