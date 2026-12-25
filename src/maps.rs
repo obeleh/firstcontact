@@ -2743,6 +2743,35 @@ mod tests {
         }
     }
 
+    /// The grey metal block in the East Alley is a stack of cardboard parcels
+    /// of the same footprint (#647): kraft boxes in three layers, with
+    /// collision that steps down where the top parcel ends.
+    #[test]
+    fn embassy_east_alley_block_is_a_parcel_stack() {
+        let map = fixture(Level::Embassy);
+        let inside =
+            |p: [f32; 3]| (26.1..=27.9).contains(&p[0]) && (-18.65..=-17.35).contains(&p[2]);
+        let solids: Vec<_> = map.solids.iter().filter(|s| inside(s.pos)).collect();
+        assert_eq!(solids.len(), 2);
+        assert!(solids.iter().all(|s| s.collision_only && s.name == "wood"));
+        let pieces: Vec<_> = map.decorations.iter().filter(|d| inside(d.pos)).collect();
+        assert!(pieces.iter().all(|d| d.material.metallic == 0.));
+        let kraft = [0xB98E5E, 0xA97F52, 0xC49A6C];
+        let parcels = pieces.iter().filter(|d| kraft.contains(&d.material.color));
+        assert_eq!(parcels.count(), 8);
+        let range = map.to_range(Level::Embassy).unwrap();
+        let wood = |x: f32, y: f32| {
+            range
+                .ray(Vec3::new(x, y, -21.), Vec3::Z, 4.)
+                .is_some_and(|h| h.name == "wood")
+        };
+        assert!(wood(26.3, 0.5) && wood(27.7, 0.8) && wood(27.05, 1.0));
+        assert!(
+            !wood(26.3, 1.0),
+            "nothing to stand on beside the top parcel"
+        );
+    }
+
     #[test]
     fn validation_rejects_wrong_schema_and_id() {
         let mut rust = fixture(Level::Range);
