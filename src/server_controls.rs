@@ -52,6 +52,8 @@ pub enum AdminAction {
     TimeLimit(u8),
     TeamTime(u8),
     TeamKills(u8),
+    /// Open or close the field for a winning score of the admin's own (#641).
+    CustomKills,
     MatchRestart,
     MatchEnd,
     AddBot,
@@ -186,6 +188,7 @@ impl AdminAction {
             Self::TeamKills(30) => "30 kills",
             Self::TeamKills(50) => "50 kills",
             Self::TeamKills(_) => "Kill limit",
+            Self::CustomKills => "Custom",
             Self::MatchStart => "Force Start",
             Self::MatchRestart => "Restart Round",
             Self::MatchEnd => "End Match",
@@ -225,6 +228,26 @@ impl AdminAction {
 pub(super) enum Field {
     Login,
     NewPassword,
+    /// A team deathmatch winning score, in digits (#641).
+    WinningScore,
+}
+
+impl Field {
+    /// Whether `c` may be typed into this field.
+    fn takes(self, c: char) -> bool {
+        match self {
+            Self::WinningScore => c.is_ascii_digit(),
+            Self::Login | Self::NewPassword => c.is_ascii_graphic(),
+        }
+    }
+
+    /// The most characters this field holds.
+    fn limit(self) -> usize {
+        match self {
+            Self::WinningScore => net::TEAM_KILLS_MAX.to_string().len(),
+            Self::Login | Self::NewPassword => PASSWORD_LIMIT,
+        }
+    }
 }
 
 #[derive(Resource, Default)]
@@ -244,6 +267,8 @@ pub(super) struct ServerControls {
     pub roster: Vec<(u64, String)>,
     /// Whether the new-password field is showing.
     pub changing: bool,
+    /// Whether the custom winning score field is showing (#641).
+    pub scoring: bool,
     pub typed: String,
     /// Skill picked for the next added bot, if not the default.
     pub bot_skill: Option<u8>,
@@ -334,7 +359,20 @@ impl ServerControls {
             }
             AdminAction::Password => {
                 self.changing = !self.changing;
+                self.scoring = false;
                 self.typed.clear();
+                return None;
+            }
+            AdminAction::CustomKills => {
+                self.scoring = !self.scoring;
+                self.changing = false;
+                self.typed.clear();
+                if self.scoring {
+                    self.feedback = format!(
+                        "Type a winning score from 1 to {} and press Enter.",
+                        net::TEAM_KILLS_MAX
+                    );
+                }
                 return None;
             }
             AdminAction::Login => return self.submit(Field::Login),
@@ -394,6 +432,21 @@ impl ServerControls {
                 self.feedback = "Saving new password...".into();
                 format!("/password {typed}")
             }
+            Field::WinningScore => match typed.parse::<u32>() {
+                Ok(kills @ 1..) if kills <= net::TEAM_KILLS_MAX => {
+                    self.scoring = false;
+                    let command = format!("/teamkills {kills}");
+                    self.feedback = format!("Sent {command}");
+                    command
+                }
+                _ => {
+                    self.feedback = format!(
+                        "A winning score is a whole number from 1 to {}.",
+                        net::TEAM_KILLS_MAX
+                    );
+                    return None;
+                }
+            },
         })
     }
 
@@ -430,10 +483,11 @@ impl ServerControls {
     }
 
     fn field(&self, admin: bool) -> Option<Field> {
-        match (admin, self.changing) {
-            (false, _) => Some(Field::Login),
-            (true, true) => Some(Field::NewPassword),
-            (true, false) => None,
+        match (admin, self.changing, self.scoring) {
+            (false, _, _) => Some(Field::Login),
+            (true, true, _) => Some(Field::NewPassword),
+            (true, false, true) => Some(Field::WinningScore),
+            (true, false, false) => None,
         }
     }
 }
@@ -577,6 +631,11 @@ fn selected(
         AdminAction::TeamKills(kills) => {
             game.is_some_and(|g| g.mode == net::GameMode::Team && g.limit == i32::from(kills))
         }
+        // Lit while a score of the admin's own is in force.
+        AdminAction::CustomKills => game.is_some_and(|g| {
+            g.mode == net::GameMode::Team
+                && !TEAM_KILL_CHOICES.iter().any(|&k| g.limit == i32::from(k))
+        }),
         _ => false,
     }
 }
@@ -873,6 +932,8 @@ pub(super) fn setup(mut commands: Commands) {
                                     for kills in TEAM_KILL_CHOICES {
                                         row.spawn(chip(AdminAction::TeamKills(kills), calm));
                                     }
+                                    row.spawn(chip(AdminAction::CustomKills, calm));
+                                    row.spawn(field(Field::WinningScore));
                                 });
                             });
                             left.spawn(heading("BOTS", amber));
@@ -1018,7 +1079,11 @@ fn dropdown() -> Node {
 }
 
 /// Type into the active field. Returns true when Enter submits it.
-fn type_into(typed: &mut String, keyboard: &mut MessageReader<KeyboardInput>) -> bool {
+fn type_into(
+    typed: &mut String,
+    field: Field,
+    keyboard: &mut MessageReader<KeyboardInput>,
+) -> bool {
     let mut enter = false;
     for event in keyboard.read().filter(|e| e.state.is_pressed()) {
         match &event.logical_key {
@@ -1030,8 +1095,8 @@ fn type_into(typed: &mut String, keyboard: &mut MessageReader<KeyboardInput>) ->
                 if let Some(text) = &event.text {
                     typed.extend(
                         text.chars()
-                            .filter(|c| c.is_ascii_graphic())
-                            .take(PASSWORD_LIMIT.saturating_sub(typed.len())),
+                            .filter(|c| field.takes(*c))
+                            .take(field.limit().saturating_sub(typed.len())),
                     );
                 }
             }
@@ -1111,6 +1176,7 @@ pub(super) fn update(
         state.modes_open = false;
         state.maps_open = false;
         state.changing = false;
+        state.scoring = false;
         state.typed.clear();
     }
 
@@ -1132,7 +1198,7 @@ pub(super) fn update(
     let start = state.map_start;
     let mut orders = vec![];
     match state.field(admin).filter(|_| !offline) {
-        Some(field) if type_into(&mut state.typed, &mut keyboard) => {
+        Some(field) if type_into(&mut state.typed, field, &mut keyboard) => {
             orders.extend(state.submit(field));
         }
         _ => keyboard.clear(),
@@ -1258,25 +1324,26 @@ pub(super) fn update(
     }
     let active = state.field(admin);
     let masked = format!("{}_", "*".repeat(state.typed.len()));
-    let mut new_password_box = None;
+    let mut boxes = vec![];
     for (FieldText(kind), mut text, parent) in &mut texts.p3() {
-        text.0 = if active == Some(*kind) {
-            masked.clone()
-        } else {
-            String::new()
+        text.0 = match active {
+            // A score is not secret: it shows as typed.
+            Some(Field::WinningScore) if *kind == Field::WinningScore => {
+                format!("{}_", state.typed)
+            }
+            Some(field) if field == *kind => masked.clone(),
+            _ => String::new(),
         };
-        if *kind == Field::NewPassword {
-            new_password_box = Some(parent.parent());
+        match kind {
+            Field::NewPassword => boxes.push((parent.parent(), state.changing)),
+            Field::WinningScore => boxes.push((parent.parent(), state.scoring)),
+            Field::Login => {}
         }
     }
-    if let Some(entity) = new_password_box
-        && let Ok(mut node) = nodes.p6().get_mut(entity)
-    {
-        node.display = if state.changing {
-            Display::Flex
-        } else {
-            Display::None
-        };
+    for (entity, shown) in boxes {
+        if let Ok(mut node) = nodes.p6().get_mut(entity) {
+            node.display = if shown { Display::Flex } else { Display::None };
+        }
     }
     let skill = state.bot_skill();
     texts.p6().0 = format!("next bot: {skill}  (1 easiest, 5 hardest)");
@@ -1652,6 +1719,58 @@ mod tests {
         ] {
             assert_eq!(controls.trigger(action).as_deref(), Some(command));
         }
+    }
+
+    #[test]
+    fn a_custom_winning_score_is_typed_in_digits_and_sent_once_valid() {
+        let mut controls = ServerControls::default();
+        assert_eq!(controls.field(true), None);
+        assert_eq!(controls.trigger(AdminAction::CustomKills), None);
+        assert!(controls.scoring);
+        assert_eq!(controls.field(true), Some(Field::WinningScore));
+        assert_eq!(controls.field(false), Some(Field::Login), "admins only");
+        // Only digits go in, three at most.
+        let field = Field::WinningScore;
+        assert!(field.takes('7') && !field.takes('-') && !field.takes('a'));
+        assert_eq!(field.limit(), 3);
+        for refused in ["0", "000"] {
+            controls.typed = refused.into();
+            assert_eq!(controls.submit(field), None, "{refused}");
+            assert!(controls.scoring, "the field stays open to try again");
+            assert!(
+                controls.feedback.contains("1 to 999"),
+                "{}",
+                controls.feedback
+            );
+        }
+        controls.typed = "042".into();
+        assert_eq!(controls.submit(field).as_deref(), Some("/teamkills 42"));
+        assert!(!controls.scoring, "sent: the field closes");
+        assert!(controls.typed.is_empty());
+        // Changing the password and the score share the keyboard: one at a time.
+        controls.trigger(AdminAction::CustomKills);
+        controls.trigger(AdminAction::Password);
+        assert!(controls.changing && !controls.scoring);
+        assert_eq!(controls.field(true), Some(Field::NewPassword));
+        controls.trigger(AdminAction::CustomKills);
+        assert!(controls.scoring && !controls.changing);
+
+        // The Custom chip lights only while a score off the presets is in force.
+        let team = |limit| Match {
+            limit,
+            mode: net::GameMode::Team,
+            ..default()
+        };
+        let lit =
+            |game: Match, action| selected(action, Some(&game), net::Iff::Names, 2, default());
+        assert!(lit(team(42), AdminAction::CustomKills));
+        assert!(!lit(team(42), AdminAction::TeamKills(30)));
+        assert!(!lit(team(30), AdminAction::CustomKills));
+        let deathmatch = Match {
+            mode: net::GameMode::Deathmatch,
+            ..team(42)
+        };
+        assert!(!lit(deathmatch, AdminAction::CustomKills));
     }
 
     #[test]

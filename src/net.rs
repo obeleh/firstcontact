@@ -992,6 +992,8 @@ const COUNTDOWN_TICKS: u64 = 64 * 15;
 const MATCH_TICKS: u64 = 64 * 600;
 const RESULT_TICKS: u64 = 64 * 10;
 const SCORE_LIMIT: i32 = 30;
+/// The highest team deathmatch winning score `/teamkills` sets (#641).
+pub const TEAM_KILLS_MAX: u32 = 999;
 const ELIMINATION_ROUND_TICKS: u64 = 64 * 180;
 const ELIMINATION_RESET_TICKS: u64 = 64 * 5;
 const ELIMINATION_WIN_ROUNDS: i32 = 5;
@@ -1885,7 +1887,7 @@ Admins only:
   /mode <mode>        switch mode (deathmatch|team|elimination|capture|snd)
   /match start|restart|end
   /teamtime 5|10|15   set the team-deathmatch clock
-  /teamkills 15|30|50 set the team-deathmatch winning score
+  /teamkills 1-999    set the team-deathmatch winning score
   /kick <id or name>  disconnect a player
   /password <new>     change the admin password
   /bot add [skill] | /bot remove [number or name]";
@@ -3651,7 +3653,7 @@ pub fn serve_with_art(
                             "set the team deathmatch clock to {minutes} minutes"
                         ))
                     }
-                    (Some(g), _, "/teamkills", Some(kills @ (15 | 30 | 50)), None) => {
+                    (Some(g), _, "/teamkills", Some(kills @ 1..=TEAM_KILLS_MAX), None) => {
                         team_limits.kills = kills as i32;
                         g.team_limits = team_limits;
                         Ok(format!(
@@ -3659,7 +3661,7 @@ pub fn serve_with_art(
                         ))
                     }
                     _ if command == "/teamtime" => Err("Usage: /teamtime 5 | 10 | 15".into()),
-                    _ => Err("Usage: /teamkills 15 | 30 | 50".into()),
+                    _ => Err(format!("Usage: /teamkills <1-{TEAM_KILLS_MAX}>")),
                 }
             } else if let Some(command @ ("/time" | "/weather")) = first {
                 use crate::weather::{TimeOfDay, Weather};
@@ -10564,11 +10566,14 @@ mod tests {
         let mut guest = Client::with_latency(&addr, 0).unwrap();
         let (mut map, mut player) = host.world();
         let (mut guest_map, mut other) = guest.world();
-        for tick in 0..300 {
+        for tick in 0..460 {
             match tick {
                 16 => host.say("/teamtime 5".into()),
-                96 => host.say("/teamkills 15".into()),
-                176 => host.say("/match start".into()),
+                // Any score up to the limit (#641); one past it is refused.
+                96 => host.say("/teamkills 42".into()),
+                176 => host.say(format!("/teamkills {}", TEAM_KILLS_MAX + 1)),
+                256 => host.say("/teamkills 0".into()),
+                336 => host.say("/match start".into()),
                 _ => {}
             }
             host.update(default(), &mut player, &mut map).unwrap();
@@ -10579,7 +10584,7 @@ mod tests {
             let game = client.game().expect("team match state");
             assert_eq!(game.mode, GameMode::Team);
             assert_eq!(game.phase, Phase::Live);
-            assert_eq!(game.limit, 15);
+            assert_eq!(game.limit, 42);
             assert!(
                 (295..=300).contains(&game.seconds.saturating_sub(u32::from(game.freeze))),
                 "{game:?}"
