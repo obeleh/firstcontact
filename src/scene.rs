@@ -845,6 +845,12 @@ fn the_resting_reticle_tightens_braced_and_widens_on_the_run() {
         "{prone} {kneel} {stand} {run}"
     );
     assert_eq!(r(1.75, true, 0.), stand, "holding sprint without running");
+    // A ladder opens the marks wider than a run (#517).
+    let climbing = Player {
+        climbing: true,
+        ..default()
+    };
+    assert!(recoil_radius(Aim::of(&climbing), 720., 1.05) > run);
 }
 
 #[derive(Component)]
