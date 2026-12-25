@@ -3521,6 +3521,83 @@ mod tests {
     /// stands, hangs or glows between the perimeter wall and the courtyard
     /// there, while the gate posts and the wall's railing stay.
     #[test]
+    fn embassy_kiosk_stands_on_the_pavement_dressed_on_every_side() {
+        let file = fixture(Level::Embassy);
+        let body = file
+            .solids
+            .iter()
+            .find(|s| {
+                s.name == "wood" && s.size == [1.8, 2.0, 1.8] && (s.pos[0] - 32.).abs() < 0.01
+            })
+            .expect("the Main Street kiosk");
+        let [bx, _, bz] = body.pos;
+        let kiosk = |p: [f32; 3]| (p[0] - bx).abs() < 1.2 && (p[2] - bz).abs() < 1.6 && p[1] < 2.7;
+        let pavement = file
+            .solids
+            .iter()
+            .find(|s| {
+                s.name == "stone"
+                    && s.pos[1] + s.size[1] / 2. < 0.12
+                    && (s.pos[0] - bx).abs() < s.size[0] / 2.
+                    && (s.pos[2] - bz).abs() < s.size[2] / 2.
+            })
+            .expect("the pavement under the kiosk");
+        let (back, curb) = (
+            pavement.pos[2] - pavement.size[2] / 2.,
+            pavement.pos[2] + pavement.size[2] / 2.,
+        );
+        // Every part, counter and roof included, stays over the pavement (#609).
+        let parts = file
+            .solids
+            .iter()
+            .map(|s| (s.pos, s.size, s.rot))
+            .chain(file.decorations.iter().map(|d| (d.pos, d.size, d.rot)))
+            .filter(|(p, _, _)| kiosk(*p));
+        let mut count = 0;
+        for (p, size, rot) in parts {
+            let half = if rot[1].abs() > 1e-4 {
+                size[0].hypot(size[2]) / 2.
+            } else {
+                size[2] / 2.
+            };
+            assert!(
+                p[2] - half >= back && p[2] + half <= curb,
+                "kiosk part at {p:?} reaches z {}..{} beyond the pavement {back}..{curb}",
+                p[2] - half,
+                p[2] + half
+            );
+            count += 1;
+        }
+        assert!(count > 40, "kiosk parts: {count}");
+        // Something to look at on all four sides and on the roof.
+        let on = |face: &dyn Fn([f32; 3]) -> bool| {
+            file.decorations
+                .iter()
+                .filter(|d| kiosk(d.pos) && face(d.pos))
+                .count()
+        };
+        let sides = [
+            ("counter", on(&|p| p[2] > bz + 0.88 && p[1] < 2.2)),
+            ("back", on(&|p| p[2] < bz - 0.92)),
+            ("street end", on(&|p| p[0] > bx + 0.92)),
+            ("door end", on(&|p| p[0] < bx - 0.92)),
+            ("roof", on(&|p| p[1] > 2.25)),
+        ];
+        for (side, n) in sides {
+            assert!(n >= 3, "{side} carries {n} details");
+        }
+        let map = file.to_range(Level::Embassy).unwrap();
+        // The road beside the curb is clear, and so is a walkway behind.
+        for z in [curb + 0.1, back + 0.4] {
+            let from = Vec3::new(bx - 3., 1.0, z);
+            assert!(map.ray(from, Vec3::X, 6.).is_none(), "blocked along z {z}");
+        }
+        // The kiosk itself still stops a player or a round.
+        let hit = map.ray(Vec3::new(bx - 3., 1.0, bz), Vec3::X, 6.);
+        assert!(hit.is_some(), "the kiosk is solid");
+    }
+
+    #[test]
     fn embassy_main_gate_has_no_guard_booth() {
         let file = fixture(Level::Embassy);
         let booth = |p: [f32; 3]| (-6.0..=-3.4).contains(&p[0]) && (-12.6..=-10.2).contains(&p[2]);
