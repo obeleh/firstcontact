@@ -131,6 +131,30 @@ pub struct MuralData {
     /// Varies the wave, wear, drips and splatter between murals.
     #[serde(default)]
     pub seed: u32,
+    /// What is painted: the weathered flag (#520) unless the map says.
+    /// Older clients ignore it and paint the flag.
+    #[serde(default, skip_serializing_if = "MuralTheme::is_flag")]
+    pub theme: MuralTheme,
+    /// A hole left unpainted for a doorway: `[left, bottom, right, top]` in
+    /// metres from the mural's centre, left and right as seen facing it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cutout: Option<[f32; 4]>,
+}
+
+/// The picture a mural paints.
+#[derive(Serialize, Deserialize, PartialEq, Eq, Debug, Clone, Copy, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum MuralTheme {
+    /// A weathered stars-and-stripes with a tag (#520).
+    #[default]
+    Flag,
+    /// Graffiti swallows over a dusk sky, covering the wall (#552).
+    Birds,
+}
+impl MuralTheme {
+    pub fn is_flag(&self) -> bool {
+        *self == Self::Flag
+    }
 }
 
 /// Most fountains a map may have, and most jets in one.
@@ -1072,6 +1096,20 @@ impl MapFile {
                 return Err(invalid(format!(
                     "mural {i} needs a finite yaw, a 0.5-32 m size and an RGB wall colour"
                 )));
+            }
+            if let Some([l, b, r, t]) = mural.cutout {
+                let half = [mural.size[0] / 2. + 1e-3, mural.size[1] / 2. + 1e-3];
+                let across = -half[0]..=half[0];
+                let up = -half[1]..=half[1];
+                if !(l < r
+                    && b < t
+                    && [l, r].iter().all(|v| across.contains(v))
+                    && [b, t].iter().all(|v| up.contains(v)))
+                {
+                    return Err(invalid(format!(
+                        "mural {i}'s cutout must be a rectangle inside the mural"
+                    )));
+                }
             }
         }
         if self.fountains.len() > MAX_FOUNTAINS {
@@ -2671,8 +2709,13 @@ mod tests {
         let map: MapFile =
             serde_json::from_str(include_str!("../assets/maps/embassy.map.json")).unwrap();
         map.validate(Level::Embassy).unwrap();
-        let [mural] = map.murals[..] else {
-            panic!("{} murals", map.murals.len());
+        let [mural] = map.murals[..]
+            .iter()
+            .filter(|m| m.theme == MuralTheme::Flag)
+            .copied()
+            .collect::<Vec<_>>()[..]
+        else {
+            panic!("{} flag murals", map.murals.len());
         };
         // The plain west wall of the garage block south-east of the embassy.
         let block = map
@@ -2691,6 +2734,78 @@ mod tests {
         assert_eq!([mural.pos[1], mural.pos[2]], [block.pos[1], block.pos[2]]);
         let mut bad = map;
         bad.murals[0].size = [40., 5.];
+        assert!(bad.validate(Level::Embassy).is_err());
+    }
+
+    #[test]
+    fn joes_garage_side_wall_is_covered_by_a_bird_mural() {
+        let map: MapFile =
+            serde_json::from_str(include_str!("../assets/maps/embassy.map.json")).unwrap();
+        let [mural] = map.murals[..]
+            .iter()
+            .filter(|m| m.theme == MuralTheme::Birds)
+            .copied()
+            .collect::<Vec<_>>()[..]
+        else {
+            panic!("expected one bird mural");
+        };
+        // Joe's Garage on West Road: its whole west wall, both storeys.
+        let wall = |pos: [f32; 3]| {
+            map.solids
+                .iter()
+                .find(|s| s.name == "brick" && s.pos == pos)
+                .expect("a garage wall")
+        };
+        let lower = wall([-41.3, 2.5, 21.725]);
+        let upper = wall([-37., 6.5, 20.]);
+        let face_x = lower.pos[0] - lower.size[0] / 2.;
+        assert_eq!(face_x, upper.pos[0] - upper.size[0] / 2.);
+        let out = Quat::from_rotation_y(mural.yaw) * Vec3::Z;
+        assert!(out.abs_diff_eq(Vec3::NEG_X, 1e-4), "{out}");
+        let gap = face_x - mural.pos[0];
+        assert!(gap > 0.002 && gap < 0.03, "{gap}");
+        // From the front corner to the back one, and from the pavement to
+        // the top of the upper storey.
+        let (z0, z1) = (
+            mural.pos[2] - mural.size[0] / 2.,
+            mural.pos[2] + mural.size[0] / 2.,
+        );
+        let (y0, y1) = (
+            mural.pos[1] - mural.size[1] / 2.,
+            mural.pos[1] + mural.size[1] / 2.,
+        );
+        let door = map
+            .doors
+            .iter()
+            .find(|d| (d.hinge[0] - face_x).abs() < 0.2)
+            .expect("the side door");
+        let front = upper.pos[2] - upper.size[2] / 2.;
+        let back = lower.pos[2] + lower.size[2] / 2.;
+        assert!((0. ..0.05).contains(&(z0 - front)), "{z0} {front}");
+        assert!((0. ..0.05).contains(&(back - z1)), "{z1} {back}");
+        let top = upper.pos[1] + upper.size[1] / 2.;
+        assert!((0. ..0.05).contains(&y0), "{y0}");
+        assert!((0. ..0.05).contains(&(top - y1)), "{y1} {top}");
+        // The side door's opening is cut out, so the door still shows.
+        let [l, b, r, t] = mural.cutout.expect("a doorway cutout");
+        let rot = Quat::from_rotation_y(mural.yaw);
+        let at = |x: f32, y: f32| Vec3::from_array(mural.pos) + rot * Vec3::new(x, y, 0.);
+        let (a, c) = (at(l, b), at(r, t));
+        let (cz0, cz1) = (a.z.min(c.z), a.z.max(c.z));
+        let (hinge, width) = (door.hinge[2], door.size[0]);
+        assert!((cz0 - hinge).abs() < 0.01 && (cz1 - (hinge + width)).abs() < 0.01);
+        assert!((a.y - y0).abs() < 1e-3, "the cutout reaches the pavement");
+        let lintel = wall([-41.3, 3.55, 15.]);
+        let opening = lintel.pos[1] - lintel.size[1] / 2.;
+        assert!(
+            c.y >= door.size[1] && (c.y - opening).abs() < 0.01,
+            "{}",
+            c.y
+        );
+        map.validate(Level::Embassy).unwrap();
+        let mut bad = map;
+        let i = bad.murals.iter().position(|m| m.cutout.is_some()).unwrap();
+        bad.murals[i].cutout = Some([l, b, r, mural.size[1]]);
         assert!(bad.validate(Level::Embassy).is_err());
     }
 
