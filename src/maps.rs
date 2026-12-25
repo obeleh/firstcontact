@@ -3354,6 +3354,51 @@ mod tests {
         assert!(floor, "no plank floor across the shop");
     }
 
+    /// The guard booth west of Embassy's Main Gate is gone (#562): nothing
+    /// stands, hangs or glows between the perimeter wall and the courtyard
+    /// there, while the gate posts and the wall's railing stay.
+    #[test]
+    fn embassy_main_gate_has_no_guard_booth() {
+        let file = fixture(Level::Embassy);
+        let booth = |p: [f32; 3]| (-6.0..=-3.4).contains(&p[0]) && (-12.6..=-10.2).contains(&p[2]);
+        let standing: Vec<_> = file
+            .solids
+            .iter()
+            .filter(|s| booth(s.pos) && s.size[1] > 0.1)
+            .collect();
+        assert!(standing.is_empty(), "booth solids left: {standing:?}");
+        assert!(
+            !file.decorations.iter().any(|d| booth(d.pos)),
+            "booth dressing left"
+        );
+        assert!(!file.lights.iter().any(|l| booth(l.pos)), "booth lamp left");
+        let map = file.to_range(Level::Embassy).unwrap();
+        // Across where the booth stood, from the wall to the courtyard.
+        for x in [-5.3, -4.7, -4.1] {
+            for y in [0.5, 1.5] {
+                let from = Vec3::new(x, y, -10.3);
+                assert!(
+                    map.ray(from, Vec3::NEG_Z, 2.2).is_none(),
+                    "blocked at {from}"
+                );
+            }
+        }
+        // The gate posts and the perimeter railing are still there.
+        for x in [-2.3, 2.3] {
+            assert!(
+                file.solids
+                    .iter()
+                    .any(|s| s.pos == [x, 1.3, -10.] && s.size == [0.5, 2.6, 0.5])
+            );
+        }
+        let rails = file
+            .solids
+            .iter()
+            .filter(|s| s.name == "wood" && s.pos[2] == -10. && (-8.0..-4.0).contains(&s.pos[0]))
+            .count();
+        assert_eq!(rails, 10, "railing balusters beside the gate");
+    }
+
     /// The telephone booth on Embassy's west sidewalk has three glazed sides,
     /// each one a pane that a shot breaks for everyone (#495). The doorway
     /// side is open, and no unbreakable glass is left in the booth.
