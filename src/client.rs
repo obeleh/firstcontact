@@ -4,6 +4,8 @@ mod ambience;
 mod ambient_occlusion;
 #[path = "ammo_hud.rs"]
 mod ammo_hud;
+#[path = "atmosphere.rs"]
+mod atmosphere;
 #[path = "callout.rs"]
 mod callout;
 #[path = "console.rs"]
@@ -845,6 +847,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level, m
     settings::install(&mut app);
     volume::install(&mut app);
     ambience::install(&mut app);
+    atmosphere::install(&mut app);
     app.add_systems(
         PreUpdate,
         |link: Option<Res<net::Client>>, time: Res<Time<Real>>| {

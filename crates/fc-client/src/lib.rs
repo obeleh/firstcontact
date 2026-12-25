@@ -8,7 +8,7 @@
 //! the `assets` link next to this crate's manifest.
 
 #[cfg(feature = "client")]
-pub use fc_server::{map_art, net, playback, replay};
+pub use fc_server::{map_art, net, playback, replay, weather};
 #[cfg(feature = "client")]
 pub use fc_sim::{injury, sim};
 
