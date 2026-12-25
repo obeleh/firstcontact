@@ -619,6 +619,16 @@ fn sent_marks(marks: &[Mark], id: u64, team: Option<Team>) -> Vec<Vec3> {
         .collect()
 }
 
+/// Only a team can issue an attack order. Free-for-all marks are private.
+fn attack_order(marks: &[Mark], team: Option<Team>) -> Option<Vec3> {
+    let team = team?;
+    marks
+        .iter()
+        .rev()
+        .find(|m| m.team == Some(team))
+        .map(|m| m.pos)
+}
+
 /// Puts `owner`'s mark at `pos`, replacing the one they had.
 fn place_mark(marks: &mut Vec<Mark>, owner: u64, team: Option<Team>, pos: Vec3) {
     marks.retain(|m| m.owner != owner);
@@ -4434,6 +4444,12 @@ pub fn serve_with_art(
                 mates[humans..].sort_unstable_by_key(|m| std::cmp::Reverse(m.id));
                 bot.brain.see_team(&mates, &callouts);
                 bot.brain.assign_partner(humans, rank);
+                bot.brain.attack_mark(
+                    &map,
+                    bot.player.feet,
+                    rank,
+                    attack_order(&combat.marks, side),
+                );
                 actions[i] = bot.brain.think(&map, &mut nav, &bot.player, &opponents);
             }
             let mut occupied: Vec<_> = peers
@@ -6979,14 +6995,20 @@ mod tests {
             "a teammate who marked nothing sees both"
         );
         assert_eq!(xs(&marks, 3, blue), [1.], "Blue sees only its own");
+        assert_eq!(attack_order(&marks, gold), Some(Vec3::X * 2.));
+        assert_eq!(attack_order(&marks, blue), Some(Vec3::X));
         // A new mark replaces the soldier's last one.
         place_mark(&mut marks, 1, gold, vec3(9., 0., 0.));
         assert_eq!(xs(&marks, 1, gold), [9., 2.]);
+        assert_eq!(attack_order(&marks, gold), Some(Vec3::X * 9.));
+        assert_eq!(attack_order(&marks, blue), Some(Vec3::X));
         // Without teams a mark is its owner's alone.
         let mut lone = vec![];
         place_mark(&mut lone, 1, None, Vec3::X);
         assert_eq!(sent_marks(&lone, 1, None), [Vec3::X]);
         assert!(sent_marks(&lone, 2, None).is_empty());
+        assert_eq!(attack_order(&lone, None), None);
+        assert_eq!(attack_order(&lone, gold), None);
         // A player is sent at most SENT_MARKS, the newest.
         let many: Vec<_> = (0..9)
             .map(|i| Mark {

@@ -208,12 +208,9 @@ impl Nav {
                 return None;
             }
             let (floor, slope) = self.floor(map, at, y, SAFE_DROP)?;
-            let mut stand = floor
-                + if floor >= y - 0.001 {
-                    slope_lift(slope)
-                } else {
-                    0.
-                };
+            // The capsule rests above the terrain even when walking
+            // downhill. Without the lift, walkable slopes look blocked.
+            let mut stand = floor + slope_lift(slope);
             if !self.fits(map, next.with_y(stand)) {
                 // A walker meets the step at the first spot their body stops
                 // fitting, which can lie between two samples. Their toes must
@@ -386,8 +383,8 @@ impl Nav {
 
     /// The floor under `at` when a soldier fits there.
     fn settle(&mut self, map: &Range, at: Vec3) -> Option<Vec3> {
-        let (y, _) = self.floor(map, at.xz(), at.y, 3.)?;
-        let feet = at.with_y(y);
+        let (y, slope) = self.floor(map, at.xz(), at.y, 3.)?;
+        let feet = at.with_y(y + slope_lift(slope));
         self.fits(map, feet).then_some(feet)
     }
 
@@ -870,6 +867,20 @@ pub(crate) mod tests {
         wall(v(0.5, 3.), v(3., 3.));
         map.5.collision_trimesh = Some(avian3d::prelude::Collider::trimesh(verts, tris));
         map
+    }
+
+    #[test]
+    fn a_bot_can_route_downhill_to_a_mark_on_a_slope() {
+        let mut map = hillside();
+        // A 1 in 2 incline. At the terrain height the rounded foot of the
+        // capsule clips the uphill side, both en route and at the mark.
+        for h in &mut map.5.terrain.as_mut().unwrap().heights {
+            *h *= 5.;
+        }
+        let from = vec3(9., 14. + slope_lift(1. / 1.25_f32.sqrt()), 8.);
+        let to = vec3(9., 6., -8.);
+        let (_, player) = walked(&map, from, to);
+        assert!(player.feet.distance(to) < 0.6, "{}", player.feet);
     }
 
     #[test]
