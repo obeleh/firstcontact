@@ -199,23 +199,22 @@ pub fn tune_foliage_material(mat: &mut StandardMaterial) -> Option<(Handle<Image
 #[derive(Component)]
 pub(super) struct MeadowGrass;
 
+type BladeCandidate = (
+    &'static MeshMaterial3d<StandardMaterial>,
+    Option<&'static bevy::gltf::GltfMaterialName>,
+    Has<MeadowGrass>,
+);
+
 /// Thin blades flicker between fully covered and empty pixels with a hard mask.
 /// Blend the filtered blade edges after generating the coverage-preserving mips.
 /// Castle's grass ground texture also has a mask and must stay depth-writing.
 pub(super) fn grass_coverage(
-    added: Query<
-        (
-            &MeshMaterial3d<StandardMaterial>,
-            Option<&bevy::gltf::GltfMaterialName>,
-            Has<MeadowGrass>,
-        ),
-        Added<MeshMaterial3d<StandardMaterial>>,
-    >,
+    added: Query<BladeCandidate, Added<MeshMaterial3d<StandardMaterial>>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     for (handle, name, meadow) in &added {
         if (meadow || name.is_some_and(|n| n.eq_ignore_ascii_case("Oat grass")))
-            && let Some(mut mat) = materials.get_mut(&handle.0)
+            && let Some(mat) = materials.get_mut(&handle.0)
             && matches!(mat.alpha_mode, AlphaMode::Mask(_))
         {
             mat.alpha_mode = AlphaMode::Blend;
