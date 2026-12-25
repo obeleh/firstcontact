@@ -4512,6 +4512,11 @@ pub fn serve_with_art(
             .filter_map(|p| p.launch.take().map(|blast| (p.id, p.player.eye(), blast)))
             .collect();
         for (owner, eye, blast) in launches {
+            if blast.armed {
+                // Every client sees and hears the round go off (#490).
+                blast_id += 1;
+                combat.blasts.push((blast_id, tick, blast.impact));
+            }
             let hits = launcher_hits(
                 &mut map,
                 blast,
@@ -9415,6 +9420,7 @@ mod tests {
         let (mut map, mut player) = client.world();
         let mut slots = vec![];
         let mut rounds = vec![];
+        let mut blasts = vec![];
         for tick in 0..480 {
             if tick == 8 {
                 client.say("/role grenadier".into());
@@ -9433,8 +9439,17 @@ mod tests {
             if rounds.last() != Some(&player.grenades) {
                 rounds.push(player.grenades);
             }
+            blasts.extend(client.blasts.iter().copied());
             std::thread::sleep(Duration::from_secs_f32(DT));
         }
+        // The round goes off where it lands, for everyone to see (#490).
+        assert_eq!(blasts.len(), 1, "one 40mm detonation: {blasts:?}");
+        let downrange = blasts[0] - player.feet;
+        assert!(
+            downrange.length() > crate::sim::GRENADE_ARM_DIST,
+            "it lands downrange, armed: {}",
+            blasts[0]
+        );
         assert_eq!(
             client
                 .scores()
