@@ -380,8 +380,89 @@ fn olive_scope() -> Vec<Part> {
     parts
 }
 
-/// The solids a look is built from. The modular looks use glTF scenes.
-pub fn parts(look: Look) -> Vec<Part> {
+/// Where the M24's bolt turns and slides: on the bore axis, under the
+/// handle (#539).
+pub const BOLT_PIVOT: Vec3 = vec3(0., -0.07, -0.31);
+
+/// The parts that move when the bolt is worked, around [`BOLT_PIVOT`]: the
+/// handle and its knob on the right. Only the M24 has any.
+pub fn bolt(look: Look) -> Vec<Part> {
+    match look {
+        Look::Bolt => vec![
+            across(0.0045, 0.05, [0.035, 0., 0.], Tone::Metal),
+            Part {
+                shape: Shape::Ball(0.009),
+                at: vec3(0.062, -0.004, 0.),
+                turn: Quat::IDENTITY,
+                tone: Tone::Metal,
+            },
+        ],
+        _ => vec![],
+    }
+}
+
+/// The bolt's pose `t` of the way through its cycle after a shot (0 at the
+/// shot, 1 chambered): the handle's lift in radians and its slide back in
+/// metres. The stroke back ends at 30% and the stroke home at 58%, with the
+/// two bolt sounds.
+pub fn bolt_stroke(t: f32) -> (f32, f32) {
+    let ease = |a: f32, b: f32| {
+        let x = ((t - a) / (b - a)).clamp(0., 1.);
+        x * x * (3. - 2. * x)
+    };
+    let lift = 1.05 * (ease(0.06, 0.17) - ease(0.6, 0.7));
+    let slide = 0.085 * (ease(0.18, 0.3) - ease(0.45, 0.58));
+    (lift, slide)
+}
+
+/// Marks the moving bolt of a rifle look, posed by [`work_bolts`].
+#[derive(Component, Clone, Copy, Debug)]
+pub struct BoltHandle {
+    pub owner: Owner,
+}
+
+/// Works the bolt of the local soldier's rifle, in first person and on its
+/// shadow, through the cycle after each M24 shot (#539).
+pub fn work_bolts(
+    p: Res<Player>,
+    fixed: Res<Time<Fixed>>,
+    mut bolts: Query<(&BoltHandle, &mut Transform)>,
+) {
+    let t = cycle(&p, fixed.overstep_fraction()).unwrap_or(1.);
+    let (lift, slide) = bolt_stroke(t);
+    for (bolt, mut pose) in &mut bolts {
+        let (lift, slide) = if bolt.owner == Owner::Local {
+            (lift, slide)
+        } else {
+            (0., 0.)
+        };
+        pose.translation = BOLT_PIVOT + Vec3::Z * slide;
+        pose.rotation = Quat::from_rotation_z(lift);
+    }
+}
+
+/// How far through its bolt cycle the player's rifle is, from 0 at the shot
+/// to 1, or `None` when no bolt is being worked.
+pub fn cycle(p: &Player, fraction: f32) -> Option<f32> {
+    let specs = p.rifle.specs();
+    (specs.bolt_action && p.cooldown > 0.)
+        .then(|| (1. - (p.cooldown - fraction * crate::sim::DT) / specs.cooldown).clamp(0., 1.))
+}
+
+/// The solids a look is built from, with its bolt closed. The modular looks
+/// use glTF scenes.
+#[cfg(test)]
+fn parts(look: Look) -> Vec<Part> {
+    let mut parts = frame(look);
+    parts.extend(bolt(look).into_iter().map(|part| Part {
+        at: part.at + BOLT_PIVOT,
+        ..part
+    }));
+    parts
+}
+
+/// The solids that stay put when the bolt is worked.
+fn frame(look: Look) -> Vec<Part> {
     use Tone::*;
     match look {
         Look::Charcoal | Look::Carbon | Look::Coyote | Look::Midnight => vec![],
@@ -401,14 +482,6 @@ pub fn parts(look: Look) -> Vec<Part> {
                 tube(0.012, 0.03, [0., -0.07, -0.27], Metal),
                 tube(0.011, 0.31, [0., -0.075, -0.625], Metal),
                 tube(0.0125, 0.012, [0., -0.075, -0.774], Metal),
-                // Bolt handle and knob on the right.
-                across(0.0045, 0.05, [0.035, -0.07, -0.31], Metal),
-                Part {
-                    shape: Shape::Ball(0.009),
-                    at: vec3(0.062, -0.074, -0.31),
-                    turn: Quat::IDENTITY,
-                    tone: Metal,
-                },
             ];
             // The cheek pad rises just above the comb, with a folded edge.
             parts.push(block([0.039, 0.009, 0.099], [0., -0.041, -0.173], Rubber));
@@ -872,8 +945,12 @@ fn mesh(shape: Shape) -> Mesh {
 /// The scope, its fasteners and the stock are rigid. Bake their poses
 /// into one mesh per material once, shared by every copy of the rifle.
 fn assembled(look: Look) -> Vec<(Tone, Mesh)> {
+    batch(frame(look))
+}
+
+fn batch(parts: Vec<Part>) -> Vec<(Tone, Mesh)> {
     let mut groups: Vec<(Tone, Mesh)> = Vec::new();
-    for part in parts(look) {
+    for part in parts {
         let mut piece = mesh(part.shape).transformed_by(part.pose());
         // A plain cylinder and a bevel with edge wear can share a material.
         // Mesh::merge needs matching attributes on both sides.
@@ -897,7 +974,8 @@ type Solids = Vec<(Tone, Handle<Mesh>, Handle<StandardMaterial>)>;
 /// The meshes and materials of every sniper look, made once.
 #[derive(Resource)]
 pub struct RifleModels {
-    looks: Vec<(Look, Solids)>,
+    /// Each look's rigid solids and its moving bolt.
+    looks: Vec<(Look, Solids, Solids)>,
 }
 
 impl FromWorld for RifleModels {
@@ -918,38 +996,42 @@ impl FromWorld for RifleModels {
         world.resource_scope(|world, mut meshes: Mut<Assets<Mesh>>| {
             let mut materials = world.resource_mut::<Assets<StandardMaterial>>();
             for look in Look::SNIPERS {
-                let parts = assembled(look)
-                    .into_iter()
-                    .map(|(tone, mesh)| {
-                        let material = match tones.iter().find(|(t, _)| *t == tone) {
-                            Some((_, handle)) => Handle::clone(handle),
-                            None => {
-                                let mut finish = material(tone);
-                                finish.base_color_texture = match tone {
-                                    Tone::OliveLens | Tone::Lens => None,
-                                    Tone::Stock => Some(stock.clone()),
-                                    Tone::Knurl => Some(knurl.clone()),
-                                    Tone::Rubber => Some(composite.clone()),
-                                    Tone::Body => Some(bronze.clone()),
-                                    _ => Some(metal.clone()),
-                                };
-                                if matches!(
-                                    tone,
-                                    Tone::Metal | Tone::Optic | Tone::OpticTrim | Tone::Body
-                                ) {
-                                    finish.normal_map_texture = Some(normal.clone());
-                                    finish.occlusion_texture = Some(orm.clone());
-                                    finish.metallic_roughness_texture = Some(orm.clone());
+                let mut solids = |groups: Vec<(Tone, Mesh)>| -> Solids {
+                    groups
+                        .into_iter()
+                        .map(|(tone, mesh)| {
+                            let material = match tones.iter().find(|(t, _)| *t == tone) {
+                                Some((_, handle)) => Handle::clone(handle),
+                                None => {
+                                    let mut finish = material(tone);
+                                    finish.base_color_texture = match tone {
+                                        Tone::OliveLens | Tone::Lens => None,
+                                        Tone::Stock => Some(stock.clone()),
+                                        Tone::Knurl => Some(knurl.clone()),
+                                        Tone::Rubber => Some(composite.clone()),
+                                        Tone::Body => Some(bronze.clone()),
+                                        _ => Some(metal.clone()),
+                                    };
+                                    if matches!(
+                                        tone,
+                                        Tone::Metal | Tone::Optic | Tone::OpticTrim | Tone::Body
+                                    ) {
+                                        finish.normal_map_texture = Some(normal.clone());
+                                        finish.occlusion_texture = Some(orm.clone());
+                                        finish.metallic_roughness_texture = Some(orm.clone());
+                                    }
+                                    let handle = materials.add(finish);
+                                    tones.push((tone, handle.clone()));
+                                    handle
                                 }
-                                let handle = materials.add(finish);
-                                tones.push((tone, handle.clone()));
-                                handle
-                            }
-                        };
-                        (tone, meshes.add(mesh), material)
-                    })
-                    .collect();
-                looks.push((look, parts));
+                            };
+                            (tone, meshes.add(mesh), material)
+                        })
+                        .collect()
+                };
+                let rigid = solids(assembled(look));
+                let moving = solids(batch(bolt(look)));
+                looks.push((look, rigid, moving));
             }
         });
         Self { looks }
@@ -973,7 +1055,7 @@ pub fn attach(
 ) {
     for (slot, RifleSlot { owner, stretch }) in &slots {
         commands.entity(slot).with_children(|gun| {
-            for (look, parts) in &models.looks {
+            for (look, parts, bolt) in &models.looks {
                 let length = if *stretch {
                     look.rifle().specs().barrel_scale
                 } else {
@@ -988,12 +1070,28 @@ pub fn attach(
                     Visibility::Hidden,
                 ))
                 .with_children(|model| {
-                    for (tone, mesh, material) in parts {
-                        model.spawn((
+                    let solid = |(tone, mesh, material): &(Tone, Handle<Mesh>, _)| {
+                        (
                             *tone,
                             Mesh3d(mesh.clone()),
-                            MeshMaterial3d(material.clone()),
-                        ));
+                            MeshMaterial3d(Handle::clone(material)),
+                        )
+                    };
+                    for part in parts {
+                        model.spawn(solid(part));
+                    }
+                    if !bolt.is_empty() {
+                        model
+                            .spawn((
+                                BoltHandle { owner: *owner },
+                                Transform::from_translation(BOLT_PIVOT),
+                                Visibility::Inherited,
+                            ))
+                            .with_children(|handle| {
+                                for part in bolt {
+                                    handle.spawn(solid(part));
+                                }
+                            });
                     }
                 });
             }
@@ -1136,7 +1234,7 @@ mod tests {
             for (tone, batch) in assembled(look) {
                 let mut vertices = Vec::new();
                 let mut indices = 0;
-                for part in parts(look).iter().filter(|part| part.tone == tone) {
+                for part in frame(look).iter().filter(|part| part.tone == tone) {
                     let piece = mesh(part.shape);
                     let positions = piece
                         .attribute(Mesh::ATTRIBUTE_POSITION)
@@ -1303,10 +1401,77 @@ mod tests {
             };
             assert_eq!(transform.scale.z, stretch, "{rifle:?}");
             let finishes: std::collections::HashSet<_> =
-                parts(rifle.look).iter().map(|part| part.tone).collect();
-            assert_eq!(children.len(), finishes.len());
+                frame(rifle.look).iter().map(|part| part.tone).collect();
+            let bolts = usize::from(!bolt(rifle.look).is_empty());
+            assert_eq!(children.len(), finishes.len() + bolts);
             built += 1;
         }
         assert_eq!(built, 4, "two sniper looks in each of two slots");
+    }
+
+    #[test]
+    fn the_m24_works_its_bolt_between_shots_in_its_own_hands_only() {
+        // Closed at the shot and once chambered; the handle lifts before the
+        // bolt slides and comes down only after it is home.
+        assert_eq!(bolt_stroke(0.), (0., 0.));
+        assert_eq!(bolt_stroke(1.), (0., 0.));
+        let (lift, slide) = bolt_stroke(0.17);
+        assert!(lift > 1. && slide == 0., "lifted, not yet drawn");
+        let (lift, slide) = bolt_stroke(0.35);
+        assert!(lift > 1. && slide > 0.08, "drawn back by the first stroke");
+        let (lift, slide) = bolt_stroke(0.6);
+        assert!(lift > 1. && slide == 0., "home by the second stroke");
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Mesh>()
+            .init_asset::<Image>()
+            .init_asset::<StandardMaterial>()
+            .init_resource::<Player>()
+            .init_resource::<RifleModels>()
+            .add_systems(Update, (attach, show, work_bolts).chain());
+        for owner in [Owner::Local, Owner::Fixed] {
+            app.world_mut().spawn(RifleSlot {
+                owner,
+                stretch: false,
+            });
+        }
+        let bolts = |app: &mut App| {
+            let world = app.world_mut();
+            let mut query = world.query::<(&BoltHandle, &Transform, &Children)>();
+            query
+                .iter(world)
+                .map(|(bolt, pose, children)| (bolt.owner, *pose, children.len()))
+                .collect::<Vec<_>>()
+        };
+        let mut player = app.world_mut().resource_mut::<Player>();
+        player.rifle = RifleVariant::SniperBolt;
+        player.slot = crate::sim::WeaponSlot::Rifle;
+        player.cooldown = 0.65 * RifleVariant::SniperBolt.specs().cooldown;
+        app.update();
+        let posed = bolts(&mut app);
+        assert_eq!(posed.len(), 2, "only the M24 look has a moving bolt");
+        for (owner, pose, solids) in &posed {
+            assert_eq!(*solids, 1, "handle and knob share the bolt's metal");
+            if *owner == Owner::Local {
+                assert!((pose.translation.z - BOLT_PIVOT.z - 0.085).abs() < 0.005);
+                assert!(pose.rotation.angle_between(Quat::IDENTITY) > 1.);
+            } else {
+                assert_eq!(pose.translation, BOLT_PIVOT, "a range dummy never fires");
+            }
+        }
+        app.world_mut().resource_mut::<Player>().cooldown = 0.;
+        app.update();
+        for (_, pose, _) in bolts(&mut app) {
+            assert_eq!(
+                (pose.translation, pose.rotation),
+                (BOLT_PIVOT, Quat::IDENTITY)
+            );
+        }
+        // A semi-automatic rifle cycles itself.
+        let mut player = app.world_mut().resource_mut::<Player>();
+        player.rifle = RifleVariant::SniperHeavy;
+        player.cooldown = 0.5 * RifleVariant::SniperHeavy.specs().cooldown;
+        assert_eq!(cycle(&player, 0.), None);
     }
 }

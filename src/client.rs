@@ -1019,7 +1019,13 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level, m
                 kit::animate.after(watch::update),
                 kit::local_shadow,
                 kit::shadow_casters,
-                (kit::remotes, rifle_models::attach, rifle_models::show).chain(),
+                (
+                    kit::remotes,
+                    rifle_models::attach,
+                    rifle_models::show,
+                    rifle_models::work_bolts,
+                )
+                    .chain(),
                 (wounds::attach_marks.after(kit::remotes), wounds::soak),
                 muzzle_flash::update.after(kit::remotes),
                 (
@@ -2580,13 +2586,38 @@ fn respawn_message(
     };
 }
 
-fn position_rifle(rifle: &mut Transform, p: &Player, offset: Vec3, progress: f32) {
+/// How far the rifle is canted to work its bolt, `t` of the way through the
+/// cycle after a shot: it rolls over as the handle lifts and settles back
+/// once the bolt is home (#539).
+fn bolt_cant(t: Option<f32>) -> f32 {
+    let ease = |a: f32, b: f32, t: f32| {
+        let x = ((t - a) / (b - a)).clamp(0., 1.);
+        x * x * (3. - 2. * x)
+    };
+    t.map_or(0., |t| ease(0.02, 0.15, t) * (1. - ease(0.62, 0.82, t)))
+}
+
+fn position_rifle(
+    rifle: &mut Transform,
+    p: &Player,
+    offset: Vec3,
+    progress: f32,
+    cycle: Option<f32>,
+) {
     let reload = (std::f32::consts::PI * progress).sin().max(0.);
+    let work = bolt_cant(cycle);
     // The rifle rises from below the frame while it is brought up.
     let raise = (p.equip / EQUIP_SECONDS).clamp(0., 1.);
-    rifle.translation =
-        offset + vec3(-0.09, 0.015, -0.13) * reload + vec3(0.02, -0.22, 0.08) * raise * raise;
-    rifle.rotation = Quat::from_euler(EulerRot::XYZ, 0.16 * reload, -0.07 * reload, 0.72 * reload);
+    rifle.translation = offset
+        + vec3(-0.09, 0.015, -0.13) * reload
+        + vec3(-0.035, 0.025, -0.02) * work
+        + vec3(0.02, -0.22, 0.08) * raise * raise;
+    rifle.rotation = Quat::from_euler(
+        EulerRot::XYZ,
+        0.16 * reload + 0.05 * work,
+        -0.07 * reload - 0.1 * work,
+        0.72 * reload + 0.38 * work,
+    );
     rifle.scale = vec3(1.0, 1.0, p.rifle.specs().barrel_scale);
 }
 
@@ -2646,6 +2677,7 @@ fn display(
         &p,
         c.previous_weapon.lerp(p.weapon_offset(), fraction),
         c.reload_view.progress(fraction),
+        rifle_models::cycle(&p, fraction),
     );
     let offset = p.rot() * p.barrel();
     let obstruction = map.ray(p.eye(), offset.normalize(), offset.length() + 0.04);
