@@ -106,6 +106,31 @@ pub struct MapFile {
     /// ignore it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fountains: Vec<FountainData>,
+    /// Street-art murals painted on walls (#520). Visual only, and older
+    /// clients ignore them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub murals: Vec<MuralData>,
+}
+
+/// Most murals a map may have; each paints its own texture at load.
+pub const MAX_MURALS: usize = 4;
+
+/// A street-art mural (#520): a flat face laid just off a wall, painted by
+/// the client when the map loads.
+#[derive(Serialize, Deserialize, PartialEq, Debug, Clone, Copy)]
+pub struct MuralData {
+    /// The face's centre: `[x, y, z]`.
+    pub pos: [f32; 3],
+    /// Heading of the face's outward normal in radians about +Y. Zero
+    /// faces +Z.
+    pub yaw: f32,
+    /// Width and height in metres.
+    pub size: [f32; 2],
+    /// The wall's own colour as `0xRRGGBB`, for the unpainted plaster.
+    pub wall: u32,
+    /// Varies the wave, wear, drips and splatter between murals.
+    #[serde(default)]
+    pub seed: u32,
 }
 
 /// Most fountains a map may have, and most jets in one.
@@ -678,6 +703,8 @@ pub struct MapDetails {
     pub signs: Vec<SignData>,
     /// Animated fountain water (#513).
     pub fountains: Vec<FountainData>,
+    /// Street-art murals (#520).
+    pub murals: Vec<MuralData>,
 }
 
 /// True when `slug` is a safe map identifier (`1..=32` lowercase ASCII letters,
@@ -1009,6 +1036,22 @@ impl MapFile {
                 )));
             }
         }
+        if self.murals.len() > MAX_MURALS {
+            return Err(invalid(format!("too many murals (max {MAX_MURALS})")));
+        }
+        for (i, mural) in self.murals.iter().enumerate() {
+            for v in mural.pos {
+                check_coord("mural", i, "", v, MAX_COORD)?;
+            }
+            if !mural.yaw.is_finite()
+                || !mural.size.iter().all(|&v| bounded(v, 0.5, 32.))
+                || mural.wall > 0xffffff
+            {
+                return Err(invalid(format!(
+                    "mural {i} needs a finite yaw, a 0.5-32 m size and an RGB wall colour"
+                )));
+            }
+        }
         if self.fountains.len() > MAX_FOUNTAINS {
             return Err(invalid(format!("too many fountains (max {MAX_FOUNTAINS})")));
         }
@@ -1301,6 +1344,7 @@ impl MapFile {
             panes: Vec::new(),
             signs: self.signs.clone(),
             fountains: self.fountains.clone(),
+            murals: self.murals.clone(),
         };
         for s in &self.solids {
             let name = intern_solid(&s.name).unwrap();
@@ -1971,6 +2015,34 @@ mod tests {
         let mut rising = map;
         rising.fountains[0].jets[0].land[1] = 1.2;
         assert!(rising.validate(Level::Embassy).is_err());
+    }
+
+    #[test]
+    fn embassy_garage_wall_carries_a_mural_over_its_whole_face() {
+        let map: MapFile =
+            serde_json::from_str(include_str!("../assets/maps/embassy.map.json")).unwrap();
+        map.validate(Level::Embassy).unwrap();
+        let [mural] = map.murals[..] else {
+            panic!("{} murals", map.murals.len());
+        };
+        // The plain west wall of the garage block south-east of the embassy.
+        let block = map
+            .solids
+            .iter()
+            .find(|s| s.name == "brick" && s.pos == [23., 2.5, -61.])
+            .expect("the garage block");
+        let face_x = block.pos[0] - block.size[0] / 2.;
+        let out = Quat::from_rotation_y(mural.yaw) * Vec3::Z;
+        assert!(out.abs_diff_eq(Vec3::NEG_X, 1e-4), "{out}");
+        let gap = face_x - mural.pos[0];
+        assert!(gap > 0.002 && gap < 0.03, "{gap}");
+        // It covers the face, and no more.
+        assert!((mural.size[0] - block.size[2]).abs() < 1e-3);
+        assert!((mural.size[1] - block.size[1]).abs() < 1e-3);
+        assert_eq!([mural.pos[1], mural.pos[2]], [block.pos[1], block.pos[2]]);
+        let mut bad = map;
+        bad.murals[0].size = [40., 5.];
+        assert!(bad.validate(Level::Embassy).is_err());
     }
 
     #[test]

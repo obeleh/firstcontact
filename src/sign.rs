@@ -47,7 +47,7 @@ pub(super) fn spawn(
 
 /// The 5x7 glyph for `c`: seven rows, top first, with bit 4 the left
 /// column. Characters without a glyph come out blank.
-fn glyph(c: u8) -> [u8; 7] {
+pub(super) fn glyph(c: u8) -> [u8; 7] {
     match c {
         b'A' => [0x0e, 0x11, 0x11, 0x1f, 0x11, 0x11, 0x11],
         b'B' => [0x1e, 0x11, 0x11, 0x1e, 0x11, 0x11, 0x1e],
