@@ -2168,35 +2168,31 @@ fn spawn_map_visuals(
     }
     let mut privet = None;
     for model in &visuals.models {
-        let (asset, scene) = match model.name {
-            Model::Privet => ("privet.glb", 0),
-            Model::Shrub02 => ("shrub_02.glb", 0),
-            Model::Shrub03 => ("shrub_03.glb", 0),
-            Model::Shrub04 => ("shrub_04.glb", 0),
-            Model::Fern02 => ("fern_02.glb", 0),
-            Model::Shrub => ("shrub.glb", 0),
-            Model::Grass => ("grass.glb", 0),
-            Model::DistantFir => ("fir.glb", 1),
+        let (asset, scene, wind) = match model.name {
+            Model::GarageCar => ("garage-car.glb", 0, None),
+            Model::Privet => ("privet.glb", 0, None),
+            Model::Shrub02 => ("shrub_02.glb", 0, Some(0.010)),
+            Model::Shrub03 => ("shrub_03.glb", 0, Some(0.010)),
+            Model::Shrub04 => ("shrub_04.glb", 0, Some(0.010)),
+            Model::Fern02 => ("fern_02.glb", 0, Some(0.045)),
+            Model::Shrub => ("shrub.glb", 0, Some(0.010)),
+            Model::Grass => ("grass.glb", 0, Some(0.045)),
+            Model::DistantFir => ("fir.glb", 1, Some(0.006)),
         };
         let pose = Transform::from_translation(Vec3::from_array(model.pos))
             .with_rotation(Quat::from_array(model.rot))
             .with_scale(Vec3::from_array(model.scale));
-        let strength = match model.name {
-            Model::DistantFir => 0.006,
-            Model::Privet | Model::Shrub | Model::Shrub02 | Model::Shrub03 | Model::Shrub04 => {
-                0.010
-            }
-            Model::Fern02 | Model::Grass => 0.045,
-        };
         let mut entity = commands.spawn(pose);
+        if wind.is_none()
+            && let Some(cells) = &mut cells
+        {
+            cells.add(
+                &mut entity,
+                pose.translation,
+                2.5 * pose.scale.abs().max_element(),
+            );
+        }
         if model.name == Model::Privet {
-            if let Some(cells) = &mut cells {
-                cells.add(
-                    &mut entity,
-                    pose.translation,
-                    2.5 * pose.scale.abs().max_element(),
-                );
-            }
             // The bundled privet is a single vertex-coloured primitive. Share
             // both meshes and the original material across all hedge plants.
             let (near, far, material) = privet.get_or_insert_with(|| {
@@ -2226,7 +2222,9 @@ fn spawn_map_visuals(
                 },
             ));
         } else {
-            entity.insert(super::foliage::WindSway::new(pose, strength));
+            if let Some(strength) = wind {
+                entity.insert(super::foliage::WindSway::new(pose, strength));
+            }
             entity.insert(SceneRoot(assets.load(
                 GltfAssetLabel::Scene(scene).from_asset(crate::map_art::path(asset)),
             )));
@@ -3272,6 +3270,42 @@ fn shadow_cascades_and_contact_bias_ground_near_boots_and_reduce_distant_popping
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn garage_car_has_four_separate_wheels_and_clearance_under_both_axles() {
+        let car = gltf::Gltf::open("assets/garage-car.glb").unwrap();
+        let mut wheels = [0; 4];
+        let mut glass = false;
+        let mut lamps = false;
+        for node in car.scenes().next().unwrap().nodes() {
+            let pose = Mat4::from_cols_array_2d(&node.transform().matrix());
+            for part in node.mesh().unwrap().primitives() {
+                let mat = part.material();
+                glass |= mat.alpha_mode() == gltf::material::AlphaMode::Blend;
+                lamps |= mat.emissive_factor()[0] > 0.;
+                // The old rubber cylinders filled the space below the
+                // chassis. Only tread should reach the bottom of the wheels.
+                let mut low = Vec3::MAX;
+                let mut high = Vec3::MIN;
+                let reader = part.reader(|_| car.blob.as_deref());
+                for p in reader.read_positions().unwrap() {
+                    let p = pose.transform_point3(Vec3::from_array(p));
+                    low = low.min(p);
+                    high = high.max(p);
+                }
+                if low.y < -0.74 {
+                    let size = high - low;
+                    let center = (low + high) * 0.5;
+                    assert!((0.16..0.26).contains(&size.x), "tyre width {size:?}");
+                    assert!((0.60..0.68).contains(&size.y) && (size.y - size.z).abs() < 0.01);
+                    assert!(center.x.abs() > 0.65 && center.z.abs() > 1.);
+                    wheels[usize::from(center.x > 0.) + 2 * usize::from(center.z > 0.)] += 1;
+                }
+            }
+        }
+        assert_eq!(wheels, [1; 4]);
+        assert!(glass && lamps);
+    }
 
     #[test]
     fn distant_curves_hold_their_level_until_zoomed_in() {
