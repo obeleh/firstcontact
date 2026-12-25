@@ -2229,6 +2229,25 @@ mod tests {
                 "{leaf:?}"
             );
         }
+        // The pale capitals and keystone overlap the arch stones. Their
+        // faces must stand proud of the brickwork to avoid depth flicker.
+        let fronts = |color| {
+            map.decorations
+                .iter()
+                .filter(|d| {
+                    let [x, y, z] = d.pos;
+                    (34.9..39.1).contains(&x)
+                        && (2.7..4.7).contains(&y)
+                        && (11.9..12.).contains(&z)
+                        && d.material.color == color
+                })
+                .map(|d| d.pos[2] - d.size[2] / 2.)
+                .collect::<Vec<_>>()
+        };
+        let trim = fronts(0xb6a284);
+        let bricks = fronts(0x7a3b2e);
+        assert_eq!((trim.len(), bricks.len()), (3, 8));
+        assert!(trim.iter().all(|t| bricks.iter().all(|b| t + 0.01 < *b)));
         // Through the middle of the port, and through each leaf.
         let rays = [36.2, 37.8].map(|x| Vec3::new(x, 1.4, 10.));
         for origin in rays {
