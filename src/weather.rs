@@ -29,6 +29,7 @@ pub enum Weather {
     LightFog,
     DenseFog,
     Storm,
+    Snow,
 }
 
 /// What the server sends: the admin's time of day and weather.
@@ -65,7 +66,7 @@ impl TimeOfDay {
 }
 
 impl Weather {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Default,
         Self::Clear,
         Self::Clouded,
@@ -74,6 +75,7 @@ impl Weather {
         Self::LightFog,
         Self::DenseFog,
         Self::Storm,
+        Self::Snow,
     ];
 
     pub fn label(self) -> &'static str {
@@ -86,6 +88,7 @@ impl Weather {
             Self::LightFog => "Light Fog",
             Self::DenseFog => "Dense Fog",
             Self::Storm => "Storm",
+            Self::Snow => "Snow",
         }
     }
 
@@ -227,6 +230,9 @@ impl Atmosphere {
             )),
             Weather::DenseFog => Some((
                 0.35, 0.9, 1., 42., 0xc2c7ca, 0xbfc4c7, 0., false, 0., 0., 0.,
+            )),
+            Weather::Snow => Some((
+                0.16, 1.05, 8., 105., 0xd4dce4, 0xbfc9d0, 0., false, 0.16, 0., 0.,
             )),
             Weather::Storm => Some((
                 0.05, 0.6, 20., 140., 0x6d747a, 0x50565c, 1.0, true, 0.38, 0., 0.45,
@@ -372,6 +378,10 @@ mod tests {
                 assert!(b - r < 0.08 && (g - r).abs() < 0.08, "{weather:?} is grey");
             }
         }
+        let snow = w(Weather::Snow);
+        assert!(snow.fog_end < w(Weather::Rain).fog_end);
+        assert!(snow.wind > 0. && !snow.lightning);
+        assert_eq!((snow.rain, snow.rain_bed, snow.downpour), (0., 0., 0.));
         // Weather at night stays dark.
         let storm_night = at(TimeOfDay::Night, Weather::Storm);
         assert!(storm_night.sun_illuminance < night.sun_illuminance);
@@ -388,6 +398,6 @@ mod tests {
             assert_eq!(Weather::parse(weather.label()), Some(weather));
         }
         assert_eq!(Weather::parse("dense-fog"), Some(Weather::DenseFog));
-        assert_eq!(Weather::parse("snow"), None);
+        assert_eq!(Weather::parse("hail"), None);
     }
 }
