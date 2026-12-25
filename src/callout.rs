@@ -6,7 +6,7 @@ pub(super) struct Location;
 
 // Check the building footprint and small landmarks before the larger streets.
 // Vehicle zones include enough space to stand alongside the collision box.
-fn embassy(feet: Vec3) -> &'static str {
+pub(super) fn embassy(feet: Vec3) -> &'static str {
     let Vec3 { x, y, z } = feet;
     let side = x.abs();
     if side <= 13. && (-40. ..=-18.).contains(&z) {
@@ -31,7 +31,7 @@ fn embassy(feet: Vec3) -> &'static str {
     if z >= 9.5 {
         return match x {
             -32.0..-22. => "West Shop",
-            -22.0..-6. => "Pizza Place",
+            -22.0..-6. => "Trattoria Luna",
             -6.0..1. => "Law Office",
             1.0..=10. => "Bakery",
             12.0..=30. => "Ice Cream Shop",
@@ -120,7 +120,7 @@ mod tests {
             (0., 3., "Main Street"),
             (6., 5., "Taxi"),
             (27., 5., "U-Haul Van"),
-            (-14., 12., "Pizza Place"),
+            (-14., 12., "Trattoria Luna"),
             (-3., 14., "Law Office"),
             (6., 14., "Bakery"),
             (37., 14., "Fire Station"),
