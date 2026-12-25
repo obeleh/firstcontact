@@ -1896,7 +1896,7 @@ impl Player {
     /// Share of the arm-injury sway left: eased through a scope, more so
     /// while holding breath.
     fn injury_sway_share(&self) -> f32 {
-        match (self.scoped(), self.steady) {
+        0.75 * match (self.scoped(), self.steady) {
             (false, _) => 1.,
             (true, false) => SCOPED_INJURY_SWAY,
             (true, true) => STEADY_INJURY_SWAY,
@@ -2669,13 +2669,25 @@ mod tests {
         let healthy = peak(0, 1., false);
         let hit = peak(1, 1., false);
         assert!(hit < 0.0203 * 0.6, "scoped {hit}");
-        assert!(hit > healthy * 2., "still noticeable: {hit} vs {healthy}");
+        assert!(hit > healthy, "still noticeable: {hit} vs {healthy}");
+        // At time zero scope drift is zero and vertical injury sway peaks.
+        // Check the injury contribution independently of healthy scope drift.
+        for (ads, steady, share) in [(0., false, 1.), (1., false, 0.45), (1., true, 0.25)] {
+            let mut p = sniper();
+            p.health.arms = 1;
+            p.ads = ads;
+            p.steady = steady;
+            p.sway_time = 0.;
+            let pitch = (p.view_rotation(Vec2::ZERO) * Vec3::NEG_Z).y.asin();
+            let previous = 0.026 * (1. - 0.58) * share;
+            assert!((pitch - previous * 0.75).abs() < 1e-6);
+        }
         let held = peak(1, 1., true);
         assert!(held < 0.0157 * 0.3, "holding breath {held}");
         assert!(held > peak(0, 1., true) * 2., "still noticeable when held");
         assert!(peak(2, 1., false) > hit, "two hits sway more than one");
-        // Outside the scope an arm hit sways as much as before.
-        assert!((peak(1, 0., false) - 0.0154).abs() < 0.0005);
+        // Retain three quarters of the old unscoped peak.
+        assert!((peak(1, 0., false) - 0.0154 * 0.75).abs() < 0.0005);
     }
     fn sniper() -> Player {
         let mut p = Player::default();
