@@ -527,6 +527,9 @@ pub struct RifleSpecs {
     /// line. It closes as the sights settle and is gone once they are up
     /// (#196). Bolt-action rifles use [`HIP_SPREAD`] outside the scope.
     pub hip_spread: f32,
+    /// Share of [`SCOPE_SWAY`] the picture drifts through this rifle's
+    /// optic, held steadier by holding breath; 0 without an optic (#614).
+    pub optic_sway: f32,
 }
 
 impl RifleVariant {
@@ -564,6 +567,7 @@ impl RifleVariant {
                 auto_capable: true,
                 barrel_scale: 1.0,
                 scoped: false,
+                optic_sway: 0.,
                 bolt_action: false,
                 damage_scale: 1.0,
                 hip_spread: 0.018,
@@ -579,6 +583,7 @@ impl RifleVariant {
                 auto_capable: true,
                 barrel_scale: 0.88,
                 scoped: false,
+                optic_sway: 0.,
                 bolt_action: false,
                 damage_scale: 1.0,
                 hip_spread: 0.016,
@@ -594,6 +599,7 @@ impl RifleVariant {
                 auto_capable: false,
                 barrel_scale: 1.14,
                 scoped: false,
+                optic_sway: 0.6,
                 bolt_action: false,
                 damage_scale: 1.0,
                 hip_spread: 0.021,
@@ -609,6 +615,7 @@ impl RifleVariant {
                 auto_capable: false,
                 barrel_scale: 1.26,
                 scoped: true,
+                optic_sway: 1.,
                 bolt_action: true,
                 damage_scale: 1.85,
                 hip_spread: HIP_SPREAD,
@@ -624,6 +631,7 @@ impl RifleVariant {
                 auto_capable: false,
                 barrel_scale: 1.38,
                 scoped: true,
+                optic_sway: 1.,
                 bolt_action: false,
                 damage_scale: 2.2,
                 hip_spread: 0.035,
@@ -1558,6 +1566,11 @@ impl Player {
     pub fn scoped(&self) -> bool {
         self.slot == WeaponSlot::Rifle && self.rifle.specs().scoped && self.ads > SCOPE_ADS
     }
+    /// Aiming through any rifle optic, the Mk12's included: the picture
+    /// sways and breath steadies it (#614).
+    pub fn optic_up(&self) -> bool {
+        self.slot == WeaponSlot::Rifle && self.rifle.specs().optic_sway > 0. && self.ads > SCOPE_ADS
+    }
     /// Share of a shot's recoil the shooter takes: braced on the ground it
     /// is least, kneeling less than standing, and running adds to it.
     /// Blend per-stance values by eye height, so crouching eases between them.
@@ -1606,7 +1619,7 @@ impl Player {
     /// breath runs out. A released breath recovers over
     /// [`BREATH_RECOVERY_SECONDS`]; a spent one must be released first.
     pub fn breathe(&mut self, hold: bool, dt: f32) {
-        self.steady = hold && self.scoped() && self.breath > 0.;
+        self.steady = hold && self.optic_up() && self.breath > 0.;
         if self.steady {
             self.breath = (self.breath - dt).max(0.);
         } else if !hold {
@@ -1616,10 +1629,11 @@ impl Player {
     }
     /// Drift of the scope picture, zero outside the scope.
     pub fn scope_sway(&self) -> Vec2 {
-        if !self.scoped() || self.calibration {
+        if !self.optic_up() || self.calibration {
             return Vec2::ZERO;
         }
         let amplitude = SCOPE_SWAY
+            * self.rifle.specs().optic_sway
             * if self.steady { STEADY_SWAY } else { 1. }
             * (1. + self.injury_sway_share() * (1. - self.health.steadiness()));
         let t = self.sway_time;
@@ -1896,7 +1910,7 @@ impl Player {
     /// Share of the arm-injury sway left: eased through a scope, more so
     /// while holding breath.
     fn injury_sway_share(&self) -> f32 {
-        0.75 * match (self.scoped(), self.steady) {
+        0.75 * match (self.optic_up(), self.steady) {
             (false, _) => 1.,
             (true, false) => SCOPED_INJURY_SWAY,
             (true, true) => STEADY_INJURY_SWAY,
@@ -2739,8 +2753,18 @@ mod tests {
                 "{:6} 25 m groups: hip {hip:5.1} cm  half-raised {half:5.1} cm  iron sights {sights:4.1} cm (max {off:.1} cm off the aim point)",
                 rifle.specs().label
             );
-            // Settled sights put every round on the sight picture.
-            assert!(sights < 0.5 && off < 0.5, "{rifle:?}: {sights} {off}");
+            if rifle.specs().optic_sway == 0. {
+                // Settled iron sights put every round on the sight picture.
+                assert!(sights < 0.5 && off < 0.5, "{rifle:?}: {sights} {off}");
+            } else {
+                // The Mk12's optic sways (#614): settled rounds land where
+                // the sway carries the reticle, well inside the half-raised
+                // group. A held breath steadies it; see net.rs.
+                assert!(
+                    sights > 0.5 && sights < half * 0.75,
+                    "{rifle:?}: {sights} {half}"
+                );
+            }
             // From the hip the same shots scatter over a hand's breadth or more.
             assert!(hip > 40., "{rifle:?}: {hip}");
             assert!(

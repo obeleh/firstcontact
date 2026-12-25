@@ -109,8 +109,8 @@ pub fn spawn(commands: &mut Commands) {
         ));
 }
 
-/// The MK12 has an optic but keeps its own spread and movement rules.
-/// Only sniper rifles get the simulation's sway and breath control.
+/// The MK12 has an optic but keeps its own spread and movement rules. It
+/// sways and steadies on a held breath like the sniper rifles, if less (#614).
 pub(super) fn through_optic(p: &Player) -> bool {
     p.scoped()
         || (p.slot == WeaponSlot::Rifle && p.rifle == RifleVariant::Marksman && p.ads > SCOPE_ADS)
@@ -148,7 +148,7 @@ pub fn update(
             mask.0.image = images.add(scope_image(width, MASK_HEIGHT));
         }
     }
-    let breathing = !replaying && scoped && p.scoped() && (p.steady || p.breath < BREATH_SECONDS);
+    let breathing = !replaying && scoped && p.optic_up() && (p.steady || p.breath < BREATH_SECONDS);
     bar.display = if breathing {
         Display::Flex
     } else {

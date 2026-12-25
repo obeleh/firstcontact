@@ -195,7 +195,7 @@ impl Input {
         p.pitch = self.pitch.clamp(-1.47, 1.47);
         p.prone = self.prone;
         // Through a scope the sprint key holds breath instead.
-        p.jog = self.jog && !p.scoped();
+        p.jog = self.jog && !p.optic_up();
         p.breathe(self.jog, DT);
         p.shuffle = self.shuffle;
         if self.calibration {
@@ -5894,6 +5894,35 @@ mod tests {
             aim_input(true, false).apply(&mut p, &map);
         }
         assert!(p.scoped(), "a fresh press does");
+    }
+    #[test]
+    fn every_rifle_optic_sways_and_a_held_breath_steadies_it() {
+        let map = Range::layout();
+        let drift = |rifle, jog| {
+            let mut p = Player::default();
+            p.select_rifle(rifle);
+            for _ in 0..64 {
+                aim_input(true, false).apply(&mut p, &map);
+            }
+            aim_input(true, jog).apply(&mut p, &map);
+            let peak = (0..400)
+                .map(|i| {
+                    let mut q = p.clone();
+                    q.sway_time = i as f32 * 0.02;
+                    q.scope_sway().length()
+                })
+                .fold(0f32, f32::max);
+            (peak, p.steady, p.jog)
+        };
+        // Iron sights do not drift; the Mk12's optic does, if less than a
+        // sniper scope (#614).
+        assert_eq!(drift(RifleVariant::Service, false).0, 0.);
+        let (mk12, ..) = drift(RifleVariant::Marksman, false);
+        let (m24, ..) = drift(RifleVariant::SniperBolt, false);
+        assert!(mk12 > 0.3 * m24 && mk12 < 0.8 * m24, "{mk12} vs {m24}");
+        let (held, steady, jog) = drift(RifleVariant::Marksman, true);
+        assert!(steady && !jog, "sprint holds breath through the Mk12 optic");
+        assert!(held < mk12 * 0.1, "{held} vs {mk12}");
     }
     #[test]
     fn holding_breath_steadies_the_scope_for_four_seconds_then_recovers() {
