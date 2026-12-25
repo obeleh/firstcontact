@@ -49,7 +49,7 @@ pub fn launcher_elevation(distance: f32) -> Option<f32> {
 }
 pub const GRENADE_RELOAD_SECONDS: f32 = 2.4;
 pub const GRENADE_ARM_DIST: f32 = 6.0;
-pub const GRENADE_BLAST_RADIUS: f32 = 5.5;
+pub const GRENADE_BLAST_RADIUS: f32 = 8.25;
 
 pub const FRAG_COUNT: u8 = 2;
 pub const FRAG_COOLDOWN_SECONDS: f32 = 1.0;
@@ -2750,8 +2750,20 @@ mod tests {
         // Splash damage falls off with distance and is blocked by solid cover.
         let open_dmg = grenade_blast_damage(&map, vec3(0., 0.2, -10.), vec3(1.5, 0., -10.), 1.75);
         let far_dmg = grenade_blast_damage(&map, vec3(0., 0.2, -10.), vec3(4.5, 0., -10.), 1.75);
-        let out_dmg = grenade_blast_damage(&map, vec3(0., 0.2, -10.), vec3(8.0, 0., -10.), 1.75);
-        assert!(open_dmg > far_dmg && far_dmg > 0 && out_dmg == 0);
+        assert!(open_dmg > far_dmg && far_dmg > 0);
+        // Keep the explosion level with the torso to measure the exact radius.
+        let splash = |distance| {
+            grenade_blast_damage(
+                &map,
+                vec3(0., 1.75 * 0.55, -10.),
+                vec3(distance, 0., -10.),
+                1.75,
+            )
+        };
+        assert_eq!(splash(0.), 100);
+        assert_eq!(splash(5.5), 33);
+        assert!(splash(8.24) > 0);
+        assert_eq!(splash(8.25), 0);
         // Solid wall between blast (z = -1) and target (z = -4) blocks blast damage completely.
         let blocked_dmg = grenade_blast_damage(&map, vec3(0., 0.5, -1.0), vec3(0., 0., -4.0), 1.75);
         assert_eq!(
