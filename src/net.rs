@@ -1882,7 +1882,7 @@ Admins only:
   /map <name>         switch map
   /map next           switch to the next map in the server's rotation
   /iff names|friendly|off   set teammate name visibility
-  /time default|dawn|day|night   set the time of day at once
+  /time default|dawn|day|sunset|night   set the time of day at once
   /weather default|clear|clouded|drizzle|rain|lightfog|densefog|storm
   /mode <mode>        switch mode (deathmatch|team|elimination|capture|snd)
   /match start|restart|end
@@ -8468,8 +8468,8 @@ mod tests {
         let encoded =
             transport::encode(&transport::Reply::Welcome(Level::Embassy, 3, revision)).unwrap();
         assert!(
-            encoded.starts_with(b"FC47"),
-            "expected FC47 tag, got {:?}",
+            encoded.starts_with(b"FC48"),
+            "expected FC48 tag, got {:?}",
             &encoded[..4.min(encoded.len())]
         );
         match transport::decode::<transport::Reply>(&encoded).unwrap() {
@@ -9201,6 +9201,9 @@ mod tests {
                 guest.environment()
             );
         };
+        step(true, "/time sunset", &|h, g| {
+            h.environment().time == TimeOfDay::Sunset && g.environment().time == TimeOfDay::Sunset
+        });
         let night = Environment {
             time: TimeOfDay::Night,
             weather: Weather::Default,
