@@ -2052,6 +2052,16 @@ mod tests {
                 hit.map(|h| h.name)
             );
         }
+        // Keep the full sidewalk approaches clear of the street lamp
+        // and utility cabinet, including the edges nearest the divider.
+        for x in [-0.4, 0., 2., 2.4] {
+            for z in [10., 10.5, 11., 11.3, 11.5] {
+                assert!(
+                    range.fits(Vec3::new(x, 0.108, z), crate::sim::STAND_HEIGHT),
+                    "blocked shop approach at {x},{z}"
+                );
+            }
+        }
         // The bakery's bay window stops walkers before its glass.
         let hit = range
             .ray(Vec3::new(6.3, 1.2, 10.5), Vec3::Z, 2.)
@@ -2487,7 +2497,7 @@ mod tests {
             (-6., -7., 1.),
             (18., -7., 1.),
             (-24., 11.5, -1.),
-            (0., 11.5, -1.),
+            (-5.7, 10.1, -1.),
             (24., 11.5, -1.),
         ];
         for (x, z, out) in lamps {
