@@ -2347,7 +2347,11 @@ impl Player {
         }
         let distance = (self.feet - before).xz().length();
         self.steps += distance;
-        self.stride += distance * 4.8;
+        // Keep the takeoff phase in snapshots. Ground motion advances it
+        // again from the same point, including the landing recovery.
+        if !self.jumped {
+            self.stride += distance * 4.8;
+        }
     }
     pub fn tick(&mut self, map: &Range, fire: bool, reload: bool, dt: f32) -> Option<Shot> {
         self.sway_time = (self.sway_time + dt) % 62.83185;

@@ -519,6 +519,16 @@ pub struct Body {
     root: Transform,
     figure: Figure,
 }
+/// Keep a jumper's legs facing forward in body space through midair
+/// turns. Leave world velocity intact for prediction and extrapolation.
+pub fn gait_velocity(speed: Vec3, yaw: f32, jumped: bool) -> Vec3 {
+    if jumped {
+        Quat::from_rotation_y(yaw) * Vec3::NEG_Z * speed.xz().length()
+    } else {
+        speed
+    }
+}
+
 impl Body {
     pub fn player(p: &Player) -> Self {
         Self::from_pose(
@@ -527,7 +537,7 @@ impl Body {
             p.height,
             p.lean,
             p.stride,
-            p.speed,
+            gait_velocity(p.speed, p.yaw, p.jumped),
             p.reload.max(0.),
         )
     }

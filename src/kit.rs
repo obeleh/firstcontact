@@ -377,7 +377,7 @@ pub fn local_shadow(
         let mut figure = Figure::new(
             &Rig::new(p.height, p.lean, 0.),
             p.stride,
-            root.rotation.inverse() * p.speed,
+            root.rotation.inverse() * injury::gait_velocity(p.speed, p.yaw, p.jumped),
             p.reload.max(0.),
         );
         if !rifle_in_hand(p.slot) {
@@ -758,7 +758,7 @@ pub fn remotes(
             let figure = Figure::new(
                 &Rig::new(actor.height, pose.lean, 0.),
                 pose.stride,
-                root.rotation.inverse() * pose.speed,
+                root.rotation.inverse() * injury::gait_velocity(pose.speed, pose.yaw, pose.jumped),
                 pose.reload,
             );
             for child in children.iter() {
