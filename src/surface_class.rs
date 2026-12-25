@@ -197,3 +197,57 @@ pub fn is_combined_tree_material(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     lower.contains("tree") && !lower.contains("tree_line") && !lower.contains("treeline")
 }
+
+/// A verified rectangle on a mixed texture. See docs/impact-audit-221.md.
+pub struct AtlasRegion {
+    u: std::ops::RangeInclusive<f32>,
+    v: std::ops::RangeInclusive<f32>,
+    surface: u8,
+}
+
+pub fn atlas_region(name: &str) -> Option<AtlasRegion> {
+    let (u, v, material) = if name.eq_ignore_ascii_case("mp05_tex_set2.rsb") {
+        (0.75..=1., 0.5..=1., "metal")
+    } else if name.eq_ignore_ascii_case("mp06_texset_4.rsb")
+        || name.eq_ignore_ascii_case("mp01_texset_4.rsb")
+    {
+        (0.0..=1., 0.125..=0.625, "wood")
+    } else {
+        return None;
+    };
+    let surface = super::maps::PHYSICAL_SURFACES
+        .iter()
+        .position(|&s| s == material)? as u8;
+    Some(AtlasRegion { u, v, surface })
+}
+
+impl AtlasRegion {
+    /// Faces crossing a seam or repeating the atlas keep their fallback.
+    pub fn classify(&self, uvs: &[[f32; 2]], triangle: [usize; 3]) -> Option<u8> {
+        for index in triangle {
+            let [x, y] = uvs.get(index)?;
+            if !self.u.contains(x) || !self.v.contains(y) {
+                return None;
+            }
+        }
+        Some(self.surface)
+    }
+}
+
+#[test]
+fn atlas_boundaries_do_not_turn_adjacent_surfaces_into_doors_or_planks() {
+    let mut uv = [[0.75, 0.5], [1., 0.5], [0.8, 1.]];
+    let surface = |name, uv: &[[f32; 2]]| {
+        atlas_region(name)?
+            .classify(uv, [0, 1, 2])
+            .map(|i| super::maps::PHYSICAL_SURFACES[i as usize])
+    };
+    assert_eq!(surface("mp05_tex_set2.rsb", &uv), Some("metal"));
+    uv[0][0] = 0.74;
+    assert_eq!(surface("mp05_tex_set2.rsb", &uv), None);
+    uv[2][1] = 0.6;
+    assert_eq!(surface("mp06_texset_4.rsb", &uv), Some("wood"));
+    assert_eq!(surface("mp06_texset_8.rsb", &uv), None);
+    uv[2][0] = 1.1;
+    assert_eq!(surface("mp01_texset_4.rsb", &uv), None);
+}

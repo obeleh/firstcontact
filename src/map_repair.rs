@@ -14,7 +14,7 @@
 
 use super::maps::{MapFile, PHYSICAL_SURFACES};
 use super::surface_class::{
-    classify_physical_material, is_combined_tree_material, is_passthrough_material,
+    atlas_region, classify_physical_material, is_combined_tree_material, is_passthrough_material,
 };
 use bevy::math::Vec3;
 use std::collections::HashMap;
@@ -116,6 +116,7 @@ fn scene_verdicts(glb: &[u8]) -> Option<HashMap<TriKey, Verdict>> {
         } else {
             classify_physical_material("", Some(&prim.material), &[]).category
         };
+        let atlas = atlas_region(&prim.material);
         let keep = Verdict::Keep(
             PHYSICAL_SURFACES
                 .iter()
@@ -146,6 +147,8 @@ fn scene_verdicts(glb: &[u8]) -> Option<HashMap<TriKey, Verdict>> {
                 } else {
                     keep
                 }
+            } else if let Some(i) = atlas.as_ref().and_then(|r| r.classify(&prim.uvs, *t)) {
+                Verdict::Keep(i)
             } else {
                 keep
             };
@@ -164,6 +167,7 @@ struct ScenePrimitive {
     material: String,
     alpha_mask: bool,
     positions: Vec<[f32; 3]>,
+    uvs: Vec<[f32; 2]>,
     triangles: Vec<[usize; 3]>,
 }
 
@@ -213,7 +217,8 @@ fn read_scene_primitives(glb: &[u8]) -> Option<Vec<ScenePrimitive>> {
                 return None;
             }
             let material = &doc["materials"][prim["material"].as_u64()? as usize];
-            let positions = read_accessor(&doc, bin, prim["attributes"]["POSITION"].as_u64()?)?;
+            let positions =
+                read_accessor(&doc, bin, prim["attributes"]["POSITION"].as_u64()?, "VEC3")?;
             if positions.len() % 3 != 0 {
                 return None;
             }
@@ -221,12 +226,26 @@ fn read_scene_primitives(glb: &[u8]) -> Option<Vec<ScenePrimitive>> {
                 .chunks_exact(3)
                 .map(|p| [p[0], p[1], p[2]].map(f32::from_bits))
                 .collect();
-            let indices = read_accessor(&doc, bin, prim["indices"].as_u64()?)?;
+            let indices = read_accessor(&doc, bin, prim["indices"].as_u64()?, "SCALAR")?;
             if indices.len() % 3 != 0 || indices.iter().any(|&i| i as usize >= positions.len()) {
                 return None;
             }
+            // Older scenes without a usable UV set still get name-based repair.
+            let name = material["name"].as_str().unwrap_or("");
+            let uvs = atlas_region(name)
+                .and_then(|_| prim["attributes"]["TEXCOORD_0"].as_u64())
+                .and_then(|i| read_accessor(&doc, bin, i, "VEC2"))
+                .filter(|words| words.len() == positions.len() * 2)
+                .map(|words| {
+                    words
+                        .chunks_exact(2)
+                        .map(|p| [p[0], p[1]].map(f32::from_bits))
+                        .collect()
+                })
+                .unwrap_or_default();
             out.push(ScenePrimitive {
-                material: material["name"].as_str().unwrap_or("").to_owned(),
+                uvs,
+                material: name.to_owned(),
                 alpha_mask: material["alphaMode"].as_str() == Some("MASK"),
                 triangles: indices
                     .chunks_exact(3)
@@ -240,9 +259,17 @@ fn read_scene_primitives(glb: &[u8]) -> Option<Vec<ScenePrimitive>> {
 }
 
 /// Reads a tightly packed accessor as raw 32-bit words: float bits for
-/// `VEC3` floats, values for unsigned scalar indices.
-fn read_accessor(doc: &serde_json::Value, bin: &[u8], index: u64) -> Option<Vec<u32>> {
+/// `VEC2` or `VEC3` floats, values for unsigned scalar indices.
+fn read_accessor(
+    doc: &serde_json::Value,
+    bin: &[u8],
+    index: u64,
+    expected: &str,
+) -> Option<Vec<u32>> {
     let acc = &doc["accessors"][index as usize];
+    if acc["type"] != expected {
+        return None;
+    }
     let view = &doc["bufferViews"][acc["bufferView"].as_u64()? as usize];
     if view["buffer"].as_u64().unwrap_or(0) != 0 {
         return None;
@@ -250,6 +277,7 @@ fn read_accessor(doc: &serde_json::Value, bin: &[u8], index: u64) -> Option<Vec<
     let count = acc["count"].as_u64()? as usize;
     let (width, size) = match (acc["type"].as_str()?, acc["componentType"].as_u64()?) {
         ("VEC3", 5126) => (3, 4),
+        ("VEC2", 5126) => (2, 4),
         ("SCALAR", 5125) => (1, 4),
         ("SCALAR", 5123) => (1, 2),
         ("SCALAR", 5121) => (1, 1),
@@ -261,8 +289,8 @@ fn read_accessor(doc: &serde_json::Value, bin: &[u8], index: u64) -> Option<Vec<
     {
         return None;
     }
-    let start = view["byteOffset"].as_u64().unwrap_or(0) as usize
-        + acc["byteOffset"].as_u64().unwrap_or(0) as usize;
+    let start = (view["byteOffset"].as_u64().unwrap_or(0) as usize)
+        .checked_add(acc["byteOffset"].as_u64().unwrap_or(0) as usize)?;
     let len = count.checked_mul(width as usize * size)?;
     let view_end = (view["byteOffset"].as_u64().unwrap_or(0) as usize)
         .checked_add(view["byteLength"].as_u64()? as usize)?;
