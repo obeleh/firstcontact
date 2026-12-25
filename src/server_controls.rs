@@ -8,10 +8,9 @@
 //! admin password. Disruptive actions need a second click. Every server action
 //! is a server command, so the server enforces permissions.
 //!
-//! The range tools live only here (#288). Online, an admin can inspect their
-//! last shot and toggle calibration, and the server ignores calibration from
-//! anyone else. Offline, the player is their own server, so F5 opens straight
-//! to the tools, which add revealing soldiers and resetting the range.
+//! Online, admins can toggle diagnostics and calibration. Inspection also
+//! requires password verification on the current connection. Offline, F5
+//! offers reveal, calibration and range reset.
 
 use super::{Controls, browser, hud_style, scene, settings};
 use crate::net::{self, Match, Phase, Score};
@@ -80,26 +79,26 @@ pub enum AdminAction {
     Reveal,
     /// Draw the last shot's path and, for admins, the damage volumes.
     Inspect,
+    Diagnostics,
     /// Shoot without recoil.
     Calibration,
     /// Return dummies, ammunition and position to the spawn state (offline).
     ResetRange,
 }
 
-/// Every range tool, offline-only ones first and last.
-const TOOLS: [AdminAction; 4] = [
+// Offline and online tools overlap at calibration.
+const TOOLS: [AdminAction; 5] = [
     AdminAction::Reveal,
-    AdminAction::Inspect,
-    AdminAction::Calibration,
     AdminAction::ResetRange,
+    AdminAction::Calibration,
+    AdminAction::Diagnostics,
+    AdminAction::Inspect,
 ];
 
-/// The range tools this session may use: all of them offline, inspecting
-/// and calibration for an admin online, and none for anyone else.
 pub fn tools(offline: bool, admin: bool) -> &'static [AdminAction] {
     match (offline, admin) {
-        (true, _) => &TOOLS,
-        (false, true) => &TOOLS[1..3],
+        (true, _) => &TOOLS[..3],
+        (false, true) => &TOOLS[2..],
         (false, false) => &[],
     }
 }
@@ -109,6 +108,7 @@ pub(super) fn use_tool(
     action: AdminAction,
     offline: bool,
     admin: bool,
+    can_inspect: bool,
     map: &mut Range,
     p: &mut Player,
     c: &mut Controls,
@@ -121,6 +121,13 @@ pub(super) fn use_tool(
         AdminAction::Reveal => {
             c.reveal = !c.reveal;
             format!("Reveal soldiers {}.", on(c.reveal))
+        }
+        AdminAction::Diagnostics => {
+            c.diagnostics = !c.diagnostics;
+            format!("Diagnostics information {}.", on(c.diagnostics))
+        }
+        AdminAction::Inspect if !can_inspect => {
+            "Enter /login <password> in the console to unlock shot inspection.".into()
         }
         AdminAction::Inspect => {
             c.debug = !c.debug;
@@ -153,6 +160,7 @@ pub(super) fn use_tool(
 pub(super) fn revoke(offline: bool, admin: bool, p: &mut Player, c: &mut Controls) {
     let allowed = tools(offline, admin);
     c.reveal &= allowed.contains(&AdminAction::Reveal);
+    c.diagnostics &= allowed.contains(&AdminAction::Diagnostics);
     c.debug &= allowed.contains(&AdminAction::Inspect);
     p.calibration &= allowed.contains(&AdminAction::Calibration);
 }
@@ -218,7 +226,8 @@ impl AdminAction {
             Self::Password => "Change Password",
             Self::Close => "Close (Esc)",
             Self::Reveal => "Reveal Soldiers",
-            Self::Inspect => "Inspect Last Shot",
+            Self::Inspect => "Inspect Last Shot (I)",
+            Self::Diagnostics => "Diagnostics Information",
             Self::Calibration => "Toggle Calibration",
             Self::ResetRange => "Reset Range",
         }
@@ -412,6 +421,7 @@ impl ServerControls {
             // Range tools act on this client; see [`use_tool`].
             AdminAction::Reveal
             | AdminAction::Inspect
+            | AdminAction::Diagnostics
             | AdminAction::Calibration
             | AdminAction::ResetRange => return None,
         };
@@ -1159,6 +1169,8 @@ pub(super) fn update(
     let offline = link.is_none();
     let admin = online && link.as_deref().is_some_and(net::Client::admin);
     revoke(offline, admin, &mut player, &mut controls);
+    let can_inspect = link.as_deref().is_some_and(net::Client::can_inspect);
+    controls.debug &= can_inspect;
     let occluded = prefs.open
         || browser.open
         || controls.feedback
@@ -1250,6 +1262,7 @@ pub(super) fn update(
             *action,
             offline,
             admin,
+            can_inspect,
             &mut map,
             &mut player,
             &mut controls,
@@ -1453,6 +1466,7 @@ pub(super) fn tools_view(
         let lit = match action {
             AdminAction::Reveal => controls.reveal,
             AdminAction::Inspect => controls.debug,
+            AdminAction::Diagnostics => controls.diagnostics,
             AdminAction::Calibration => player.calibration,
             AdminAction::ResetRange => false,
             _ => continue,
@@ -1706,11 +1720,8 @@ mod tests {
             &[] as &[AdminAction],
             "players get none"
         );
-        assert_eq!(tools(false, true), &[Inspect, Calibration]);
-        assert_eq!(
-            tools(true, false),
-            &[Reveal, Inspect, Calibration, ResetRange]
-        );
+        assert_eq!(tools(false, true), &[Calibration, Diagnostics, Inspect]);
+        assert_eq!(tools(true, false), &[Reveal, ResetRange, Calibration]);
         for action in TOOLS {
             assert!(
                 ServerControls::default().trigger(action).is_none(),
@@ -1720,8 +1731,10 @@ mod tests {
 
         let mut map = Range::layout();
         let (mut p, mut c) = (Player::default(), Controls::default());
+        use_tool(Inspect, false, true, false, &mut map, &mut p, &mut c);
+        assert!(!c.debug, "an automatic admin grant is insufficient");
         let mut use_as = |action, offline, admin, p: &mut Player, c: &mut Controls| {
-            use_tool(action, offline, admin, &mut map, p, c)
+            use_tool(action, offline, admin, admin, &mut map, p, c)
         };
         for action in TOOLS {
             assert_eq!(use_as(action, false, false, &mut p, &mut c), None);
@@ -1733,10 +1746,12 @@ mod tests {
         p.recoil = 0.4;
         assert!(use_as(Calibration, false, true, &mut p, &mut c).is_some());
         assert!(use_as(Inspect, false, true, &mut p, &mut c).is_some());
-        assert!(p.calibration && p.recoil == 0. && c.debug);
+        assert!(use_as(Diagnostics, false, true, &mut p, &mut c).is_some());
+        assert!(p.calibration && p.recoil == 0. && c.debug && c.diagnostics);
         revoke(false, true, &mut p, &mut c);
         assert!(p.calibration && c.debug, "an admin keeps them");
         revoke(false, false, &mut p, &mut c);
+        assert!(!c.diagnostics);
         assert!(!p.calibration && !c.debug, "signing out turns them off");
 
         assert!(use_as(Reveal, true, false, &mut p, &mut c).is_some());

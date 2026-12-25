@@ -677,7 +677,7 @@ pub fn setup(
             Visibility::default(),
         ))
         .with_children(|body| kit::soldier(body, &assets, None, rifle_models::Owner::Local, 0));
-    // The minimap stacks above the stance panel in the bottom-left corner.
+    // The location stays below the minimap even with diagnostics hidden.
     let column = commands
         .spawn((
             Node {
@@ -691,11 +691,26 @@ pub fn setup(
             },
             bevy::ui::FocusPolicy::Pass,
         ))
-        .with_children(|column| minimap::spawn(column, &mut images))
+        .with_children(|column| {
+            minimap::spawn(column, &mut images);
+            column.spawn((
+                callout::Location,
+                Text::default(),
+                TextFont::from_font_size(18.),
+                TextColor(Color::WHITE),
+                TextShadow::default(),
+                Node {
+                    display: Display::None,
+                    ..default()
+                },
+            ));
+        })
         .id();
     commands
         .spawn((
+            DiagnosticsPanel,
             Node {
+                display: Display::None,
                 padding: UiRect::axes(px(hud_style::PAD_X), px(hud_style::PAD_Y)),
                 flex_direction: FlexDirection::Column,
                 row_gap: px(4),
@@ -708,21 +723,8 @@ pub fn setup(
         ))
         .with_children(|panel| {
             panel.spawn((
-                callout::Location,
+                DiagnosticTitle,
                 Text::default(),
-                TextFont {
-                    font_size: 16.,
-                    ..default()
-                },
-                TextColor(color(hud_style::ACCENT_NORMAL)),
-                Node {
-                    display: Display::None,
-                    ..default()
-                },
-            ));
-            panel.spawn((
-                StanceLabel,
-                Text::new("STAND"),
                 TextFont {
                     font_size: 18.,
                     ..default()
@@ -944,6 +946,36 @@ fn the_resting_reticle_tightens_braced_and_widens_on_the_run() {
         ..default()
     };
     assert!(recoil_radius(Aim::of(&climbing), 720., 1.05) > run);
+}
+
+#[derive(Component)]
+pub(super) struct DiagnosticsPanel;
+
+pub(super) fn show_diagnostics(controls: &Controls, link: Option<&net::Client>) -> bool {
+    // Connection failures and join progress must remain visible to everyone.
+    link.is_some_and(|l| {
+        l.error.is_some()
+            || l.id == 0
+            || l.join_progress().is_some()
+            || (l.admin() && controls.diagnostics)
+            || (l.can_inspect() && controls.debug)
+    })
+}
+
+pub(super) fn diagnostics(
+    controls: Res<Controls>,
+    link: Option<Res<net::Client>>,
+    mut panel: Single<&mut Node, With<DiagnosticsPanel>>,
+) {
+    let visible = show_diagnostics(&controls, link.as_deref());
+    let display = if visible {
+        Display::Flex
+    } else {
+        Display::None
+    };
+    if panel.display != display {
+        panel.display = display;
+    }
 }
 
 #[derive(Component)]
