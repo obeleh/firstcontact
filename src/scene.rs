@@ -960,12 +960,10 @@ fn recoil_radius(aim: Aim, height: f32, fov: f32) -> f32 {
 
 pub fn reticle(
     p: Res<Player>,
-    replay: Res<ReplayAim>,
-    watch: Res<super::watch::Watch>,
+    (replay, watch): (Res<ReplayAim>, Res<super::watch::Watch>),
     window: Single<&Window>,
     lens: Single<&Projection, With<Camera3d>>,
-    controls: Res<Controls>,
-    map: Res<Range>,
+    (controls, map): (Res<Controls>, Res<Range>),
     mut marks: Query<(&RecoilMark, &mut Node)>,
     mut ladder: Query<(&LadderMark, &mut Node), Without<RecoilMark>>,
 ) {
