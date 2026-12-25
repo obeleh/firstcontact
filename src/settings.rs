@@ -357,6 +357,13 @@ const ACTIONS: &[ActionSpec] = {
             category: Category::Weapons,
             name: "Toggle fire mode",
             detail: "Switch between semi-automatic and automatic fire.",
+            default_primary: KeyF,
+            default_alt: None,
+        },
+        ActionSpec {
+            category: Category::Weapons,
+            name: "Binoculars",
+            detail: "Hold the binoculars. Aim to look through them: the wheel zooms, the rangefinder reads the distance and fire marks the spot for your team.",
             default_primary: KeyB,
             default_alt: None,
         },
@@ -419,6 +426,17 @@ pub(super) enum Slot {
 struct Binding {
     primary: KeyCode,
     alt: Option<KeyCode>,
+}
+
+/// The name a binding is saved under: the key the action had by default
+/// when it was first saved. Fire mode moved from B to F when B became the
+/// binoculars (#680), so its saved bindings keep their old name.
+fn storage_key(action: &ActionSpec) -> String {
+    match action.name {
+        "Toggle fire mode" => key_token(KeyCode::KeyB),
+        "Binoculars" => "Binoculars".to_owned(),
+        _ => key_token(action.default_primary),
+    }
 }
 
 fn default_bindings() -> Vec<Binding> {
@@ -760,8 +778,7 @@ fn to_text(cfg: &SavedConfig) -> String {
     }
     out += "\n";
     for action in ACTIONS {
-        let token = key_token(action.default_primary);
-        let stored = cfg.bindings.get(&token);
+        let stored = cfg.bindings.get(&storage_key(action));
         let key = |t: &str| {
             key_from_token(t)
                 .map(key_name)
@@ -881,14 +898,14 @@ fn from_text(text: &str) -> SavedConfig {
             continue;
         };
         cfg.bindings.insert(
-            key_token(action.default_primary),
+            storage_key(action),
             StoredBinding {
                 primary: key_token(primary),
                 alt: parts.next().and_then(key_from_name).map(key_token),
             },
         );
     }
-    cfg
+    migrate_fire_mode(cfg)
 }
 
 /// Write `settings.cfg` with the current settings if it is missing, so
@@ -924,8 +941,9 @@ fn load_saved() -> SavedConfig {
         };
     };
     match std::fs::read(&path) {
-        Ok(bytes) => {
-            serde_json::from_slice::<SavedConfig>(&bytes).unwrap_or_else(|_| SavedConfig {
+        Ok(bytes) => serde_json::from_slice::<SavedConfig>(&bytes)
+            .map(migrate_fire_mode)
+            .unwrap_or_else(|_| SavedConfig {
                 sensitivity: 1.0,
                 invert: false,
                 volume: 1.0,
@@ -942,8 +960,7 @@ fn load_saved() -> SavedConfig {
                 max_fps: None,
                 raw_mouse: default_raw_mouse(),
                 scroll_weapons: true,
-            })
-        }
+            }),
         Err(_) => SavedConfig {
             sensitivity: 1.0,
             invert: false,
@@ -987,8 +1004,7 @@ fn save_config(cfg: &SavedConfig) -> std::io::Result<()> {
 fn bindings_from_saved(cfg: &SavedConfig) -> Vec<Binding> {
     let mut out = default_bindings();
     for (i, action) in ACTIONS.iter().enumerate() {
-        let token = key_token(action.default_primary);
-        if let Some(stored) = cfg.bindings.get(&token) {
+        if let Some(stored) = cfg.bindings.get(&storage_key(action)) {
             if let Some(k) = key_from_token(&stored.primary).filter(|k| !reserved(*k)) {
                 out[i].primary = k;
             }
@@ -1002,6 +1018,51 @@ fn bindings_from_saved(cfg: &SavedConfig) -> Vec<Binding> {
     out
 }
 
+/// Settings saved before the binoculars (#680) list fire mode on B, the
+/// binoculars' new default, because every binding is written out. Move fire
+/// mode to its new default, F, unless the player has put F to other use.
+/// Runs on every loaded file, so a rewritten one keeps the move.
+fn migrate_fire_mode(mut cfg: SavedConfig) -> SavedConfig {
+    let at = |name: &str| ACTIONS.iter().position(|a| a.name == name);
+    let (Some(fire), Some(binoculars)) = (at("Toggle fire mode"), at("Binoculars")) else {
+        return cfg;
+    };
+    let binocular_key = storage_key(&ACTIONS[binoculars]);
+    if cfg.bindings.contains_key(&binocular_key) {
+        return cfg;
+    }
+    let bindings = bindings_from_saved(&cfg);
+    let taken = |key, except| {
+        bindings.iter().enumerate().any(|(i, b)| {
+            i != binoculars && i != except && (b.primary == key || b.alt == Some(key))
+        }) || cfg.aim.inputs().any(|input| input == AimInput::Key(key))
+    };
+    let f = ACTIONS[fire].default_primary;
+    let migrate = bindings[fire].primary == KeyCode::KeyB && !taken(f, fire);
+    if migrate && let Some(stored) = cfg.bindings.get_mut(&storage_key(&ACTIONS[fire])) {
+        stored.primary = key_token(f);
+    }
+    // A custom F binding can leave fire mode on B. Pick a free key for
+    // binoculars so a single press never equips them and toggles fire mode.
+    let b = ACTIONS[binoculars].default_primary;
+    if (taken(b, fire)
+        || (!migrate && bindings[fire].primary == b)
+        || bindings[fire].alt == Some(b))
+        && let Some(&key) = allowed_keys()
+            .iter()
+            .find(|&&k| !reserved(k) && k != f && !taken(k, binoculars))
+    {
+        cfg.bindings.insert(
+            binocular_key,
+            StoredBinding {
+                primary: key_token(key),
+                alt: None,
+            },
+        );
+    }
+    cfg
+}
+
 fn saved_from(
     sensitivity: f32,
     invert: bool,
@@ -1013,7 +1074,7 @@ fn saved_from(
     let mut map = std::collections::BTreeMap::new();
     for (i, action) in ACTIONS.iter().enumerate() {
         map.insert(
-            key_token(action.default_primary),
+            storage_key(action),
             StoredBinding {
                 primary: key_token(bindings[i].primary),
                 alt: bindings[i].alt.map(key_token),
@@ -4170,6 +4231,59 @@ mod tests {
         assert!(text.contains("\nfullscreen = false\n"), "{text}");
         assert!(!from_text(&text).fullscreen);
         assert!(from_text("fullscreen = maybe\n").fullscreen);
+    }
+
+    #[test]
+    fn binoculars_take_b_and_fire_mode_moves_to_f_for_old_settings() {
+        let named = |name: &str| ACTIONS.iter().position(|a| a.name == name).unwrap();
+        let (fire, glasses) = (named("Toggle fire mode"), named("Binoculars"));
+        let keys = |text: &str| {
+            let b = bindings_from_saved(&from_text(text));
+            (b[fire].primary, b[glasses].primary)
+        };
+        let fresh = default_bindings();
+        assert_eq!(
+            (fresh[fire].primary, fresh[glasses].primary),
+            (KeyCode::KeyF, KeyCode::KeyB)
+        );
+        // Every older settings.cfg lists fire mode on B: it moves to F.
+        assert_eq!(
+            keys("[keys]\ntoggle_fire_mode = B\n"),
+            (KeyCode::KeyF, KeyCode::KeyB)
+        );
+        // A fire mode the player moved elsewhere stays where they put it.
+        assert_eq!(
+            keys("[keys]\ntoggle_fire_mode = M\n"),
+            (KeyCode::KeyM, KeyCode::KeyB)
+        );
+        // With F put to other use, fire mode keeps B rather than steal it.
+        let (mode, binoculars) = keys("[keys]\ntoggle_fire_mode = B\nnight_vision = F\n");
+        assert_eq!(mode, KeyCode::KeyB);
+        assert!(![KeyCode::KeyB, KeyCode::KeyF].contains(&binoculars));
+        // Once saved with the binoculars, B on fire mode is a choice.
+        assert_eq!(
+            keys("[keys]\ntoggle_fire_mode = B\nbinoculars = J\n"),
+            (KeyCode::KeyB, KeyCode::KeyJ)
+        );
+        // The rewritten file keeps the move and lists both.
+        let text = to_text(&from_text("[keys]\ntoggle_fire_mode = B\n"));
+        assert!(text.contains("\ntoggle_fire_mode = F\n"), "{text}");
+        assert!(text.contains("\nbinoculars = B\n"), "{text}");
+        // Older JSON settings, converted to settings.cfg, keep it too.
+        let json: SavedConfig = migrate_fire_mode(
+            serde_json::from_str(r#"{"bindings":{"KeyB":{"primary":"KeyB"}}}"#).unwrap(),
+        );
+        assert!(to_text(&json).contains("\ntoggle_fire_mode = F\n"));
+        let again = bindings_from_saved(&from_text(&text));
+        assert_eq!(again[glasses].primary, KeyCode::KeyB);
+        // The older JSON settings saved fire mode under its old default, B.
+        let json: SavedConfig =
+            serde_json::from_str(r#"{"bindings":{"KeyB":{"primary":"KeyP"}}}"#).unwrap();
+        let b = bindings_from_saved(&json);
+        assert_eq!(
+            (b[fire].primary, b[glasses].primary),
+            (KeyCode::KeyP, KeyCode::KeyB)
+        );
     }
 
     #[test]

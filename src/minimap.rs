@@ -641,6 +641,7 @@ fn killer_view(
                 exact: true,
                 team: None,
                 heading: None,
+                spot: false,
             }),
     );
     marks.truncate(BLIPS);
@@ -771,6 +772,8 @@ struct Mark {
     team: Option<net::Team>,
     /// A teammate's yaw: they show as an arrowhead that faces it.
     heading: Option<f32>,
+    /// A binocular mark (#680): an amber diamond.
+    spot: bool,
 }
 
 impl Mark {
@@ -794,6 +797,15 @@ struct BlipLook {
 
 fn blip_look(mark: &Mark, side: f32) -> BlipLook {
     let grow = side / BASE;
+    if mark.spot {
+        return BlipLook {
+            size: 8. * grow,
+            round: false,
+            dot: scene::color(hud_style::WARN_AMBER).with_alpha(mark.alpha),
+            arrow: Color::NONE,
+            turn: std::f32::consts::FRAC_PI_4,
+        };
+    }
     match mark.heading {
         Some(yaw) => BlipLook {
             size: MATE_ARROW * grow,
@@ -882,6 +894,7 @@ impl Contacts {
                         exact: true,
                         team: None,
                         heading: None,
+                        spot: false,
                     });
                 }
                 let (at, spot) = track.heard.filter(|(at, _)| now - at < ECHO)?;
@@ -891,6 +904,7 @@ impl Contacts {
                     exact: false,
                     team: None,
                     heading: None,
+                    spot: false,
                 })
             })
             .collect();
@@ -913,9 +927,22 @@ fn friendly_mark(
             exact: true,
             team,
             heading: Some(pose.yaw),
+            spot: false,
         })
     } else {
         None
+    }
+}
+
+/// A spot you or a teammate marked through binoculars (#680).
+fn spot_mark(at: Vec3) -> Mark {
+    Mark {
+        at: at.xz(),
+        alpha: 1.,
+        exact: true,
+        team: None,
+        heading: None,
+        spot: true,
     }
 }
 
@@ -929,6 +956,7 @@ fn sensor_mark(contact: &net::Contact) -> Mark {
         exact: clear,
         team: None,
         heading: None,
+        spot: false,
     }
 }
 
@@ -954,6 +982,7 @@ pub(super) fn contacts(
     time: Res<Time>,
     drawn: Res<Drawn>,
     killer: Res<KillerView>,
+    glasses: Res<binoculars::Binoculars>,
     mut contacts: ResMut<Contacts>,
     mut blips: Query<(
         &Blip,
@@ -966,6 +995,10 @@ pub(super) fn contacts(
 ) {
     let now = time.elapsed_secs();
     let mut marks = vec![];
+    if killer.0.is_none() {
+        marks.extend(glasses.marks.iter().copied().map(spot_mark));
+        marks.truncate(BLIPS / 2);
+    }
     if let Some(seen) = &killer.0 {
         marks.extend_from_slice(&seen.marks);
     } else if let Some(link) = link
@@ -1505,6 +1538,7 @@ mod tests {
             exact: true,
             team: None,
             heading: None,
+            spot: false,
         };
         let look = blip_look(&enemy, BASE);
         assert!(look.round);

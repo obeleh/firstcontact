@@ -162,6 +162,12 @@ const SENSOR_STILL: f32 = 0.3;
 pub const SENSOR_SIZE: f32 = 0.15;
 /// Height of a sensor's centre above the ground it stands on.
 pub const SENSOR_HEIGHT: f32 = 0.1;
+/// Binocular magnifications, stepped with the mouse wheel (#680).
+pub const BINOCULAR_ZOOMS: [f32; 3] = [4., 8., 12.];
+/// The rangefinder reads and a mark can be placed out to this distance.
+pub const BINOCULAR_RANGE: f32 = 1500.;
+/// Seconds a binocular mark stays on the team's map (#680).
+pub const MARK_SECONDS: f32 = 60.;
 /// A frag blast this close destroys a sensor.
 pub const SENSOR_BLAST: f32 = 4.0;
 /// A faint contact shows only which square of this size a soldier is in.
@@ -687,15 +693,19 @@ pub enum WeaponSlot {
     Smoke,
     /// A motion sensor to set down (#209).
     Sensor,
+    /// Binoculars, carried by everyone (#680): aim looks through them with a
+    /// rangefinder, and the trigger marks the aimed spot for the team.
+    Binoculars,
 }
 impl WeaponSlot {
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Rifle,
         Self::Frag,
         Self::Launcher,
         Self::Smoke,
         Self::Sensor,
+        Self::Binoculars,
     ];
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
     pub const fn label(self) -> &'static str {
@@ -705,6 +715,7 @@ impl WeaponSlot {
             Self::Launcher => "40MM",
             Self::Smoke => "SMOKE",
             Self::Sensor => "SENSOR",
+            Self::Binoculars => "BINOCULARS",
         }
     }
 }
@@ -1598,6 +1609,7 @@ impl Player {
             WeaponSlot::Launcher => self.role == UnitRole::Grenadier && self.grenades > 0,
             WeaponSlot::Smoke => self.smokes > 0,
             WeaponSlot::Sensor => self.sensors > 0,
+            WeaponSlot::Binoculars => true,
         }
     }
     /// Puts `slot` in hand. Selecting the weapon already in hand or an empty
@@ -1637,6 +1649,21 @@ impl Player {
     /// Looking through a rifle scope.
     pub fn scoped(&self) -> bool {
         self.slot == WeaponSlot::Rifle && self.rifle.specs().scoped && self.ads > SCOPE_ADS
+    }
+    /// Looking through the binoculars (#680).
+    pub fn binoculars_up(&self) -> bool {
+        self.slot == WeaponSlot::Binoculars && self.ads > SCOPE_ADS
+    }
+    /// Where the binoculars' centre rests on the map, within
+    /// [`BINOCULAR_RANGE`]: the rangefinder's reading and a mark's spot.
+    /// `None` while they are down or the line of sight reaches open sky.
+    pub fn binocular_target(&self, map: &Range) -> Option<Vec3> {
+        if self.health.hp == 0 || !self.binoculars_up() {
+            return None;
+        }
+        let eye = self.eye();
+        map.ray(eye, self.rot() * Vec3::NEG_Z, BINOCULAR_RANGE)
+            .map(|hit| hit.point)
     }
     /// Aiming through any rifle optic, the Mk12's included: the picture
     /// sways and breath steadies it (#614).
@@ -1949,6 +1976,7 @@ impl Player {
             WeaponSlot::Launcher => (self.grenades, self.role.specs().grenades),
             WeaponSlot::Smoke => (self.smokes, SMOKE_COUNT),
             WeaponSlot::Sensor => (self.sensors, SENSOR_COUNT),
+            WeaponSlot::Binoculars => (0, 0),
         };
         AmmoReadout {
             in_magazine,
@@ -3085,8 +3113,8 @@ mod tests {
         assert_eq!(p.cycle_slot(1), WeaponSlot::Frag);
         assert_eq!(
             p.cycle_slot(-1),
-            WeaponSlot::Sensor,
-            "the wheel wraps round"
+            WeaponSlot::Binoculars,
+            "the wheel wraps round to the binoculars, always carried"
         );
         let held = Player {
             slot: WeaponSlot::Smoke,

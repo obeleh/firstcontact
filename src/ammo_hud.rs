@@ -132,6 +132,16 @@ pub fn low_threshold(capacity: u8) -> u8 {
 
 impl AmmoPresentation {
     pub fn from_state(readout: AmmoReadout, reload_progress: f32, reload_key: &str) -> Self {
+        // Binoculars hold no rounds: name them, never call them empty (#680).
+        if readout.held == WeaponSlot::Binoculars {
+            return Self {
+                tone: AmmoTone::Normal,
+                count_text: String::new(),
+                capacity_text: String::new(),
+                status_text: readout.held.label().to_owned(),
+                bar_fraction: 0.,
+            };
+        }
         let tone = if readout.reloading {
             AmmoTone::Reloading
         } else if readout.capacity == 0 || readout.in_magazine == 0 {
@@ -524,6 +534,19 @@ mod tests {
         assert_eq!(fresh.tone, AmmoTone::Normal);
         assert_eq!(fresh.count_text, "20");
         assert_eq!(fresh.bar_fraction, 1.);
+    }
+
+    #[test]
+    fn binoculars_name_themselves_and_never_read_empty() {
+        let mut p = Player::default();
+        assert!(p.switch_weapon(WeaponSlot::Binoculars));
+        let view = AmmoPresentation::from_state(p.ammo_readout(), 0., "R");
+        assert_eq!(view.tone, AmmoTone::Normal);
+        assert_eq!(view.status_text, "BINOCULARS");
+        assert_eq!(
+            (view.count_text.as_str(), view.capacity_text.as_str()),
+            ("", "")
+        );
     }
 
     #[test]
