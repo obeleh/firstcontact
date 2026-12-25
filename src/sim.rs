@@ -76,6 +76,10 @@ const RUN_RECOIL: f32 = 1.5;
 const CLIMB_SPREAD: f32 = 0.05;
 const CLIMB_RECOIL: f32 = 2.;
 const CLIMB_SWAY: f32 = 0.012;
+/// Jumping off a ladder (#558): the push away from the rungs and the lift,
+/// in metres a second.
+const LADDER_JUMP_OUT: f32 = 2.;
+const LADDER_JUMP_UP: f32 = 2.4;
 /// Side-to-side sway and rifle shove from firing in each stance, on top of
 /// the stance recoil: braced stances steady the weapon most.
 const STAND_FIRE_SWAY: f32 = 0.85;
@@ -1977,6 +1981,23 @@ impl Player {
     }
 
     pub fn try_jump(&mut self, map: &Range, movement: Vec2) {
+        // Jumping while on a ladder, climbing, descending or holding still,
+        // lets go of it (#558): a hop back off the rungs, then a fall.
+        if self.climbing
+            && let Some(ladder) = map.active_ladder(self.feet).copied()
+        {
+            self.climbing = false;
+            self.jumped = true;
+            let out = Vec3::new(ladder.normal.x, 0., ladder.normal.y);
+            self.speed = out * LADDER_JUMP_OUT;
+            // Injured legs cannot push off; the player only lets go.
+            self.velocity = if self.health.legs == 0 {
+                LADDER_JUMP_UP
+            } else {
+                0.
+            };
+            return;
+        }
         if self.health.legs == 0
             && self.height >= STAND_HEIGHT
             && self.recovery == 0.
@@ -2156,7 +2177,18 @@ impl Player {
         // Climbable ladder movement (#113, #114): climbing up/down overrides gravity
         // and steps smoothly onto the rooftop at the top or back onto ground at the base.
         self.climbing = false;
-        if let Some(ladder) = map.active_ladder(self.feet).copied() {
+        // A jump carrying the player away from a ladder does not grab it,
+        // so a player who jumped off falls clear of the rungs (#558). This
+        // reads only state that rides in snapshots, so the client's replayed
+        // prediction lets go exactly as the server does.
+        let leaving = |l: &maps::Ladder| {
+            self.jumped && self.speed.x * l.normal.x + self.speed.z * l.normal.y > 0.5
+        };
+        if let Some(ladder) = map
+            .active_ladder(self.feet)
+            .copied()
+            .filter(|l| !leaving(l))
+        {
             let climb_dir = if movement.y < -0.1 {
                 if self.pitch < -0.55 { -1.0 } else { 1.0 }
             } else if movement.y > 0.1 {
@@ -3415,6 +3447,93 @@ mod tests {
             p.health.hp, 100,
             "descending ladder must not cause fall damage"
         );
+    }
+
+    /// Jump lets go of a ladder whether the player is climbing, descending
+    /// or holding still (#558). Keys held after the jump do not grab the
+    /// same rungs again on the way down; the player lands clear of the
+    /// ladder and can climb it again from there.
+    #[test]
+    fn jumping_off_a_ladder_lets_go_and_lands_clear() {
+        let map = Level::Embassy.build();
+        let ladder = map.5.ladders[0];
+        let out = Vec3::new(ladder.normal.x, 0., ladder.normal.y);
+        let base = ladder.base + out * 0.45;
+        for held in [Vec2::NEG_Y, Vec2::Y, Vec2::ZERO] {
+            let mut p = Player {
+                feet: base,
+                ..default()
+            };
+            while p.feet.y < ladder.base.y + 1.8 {
+                p.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
+            }
+            // One tick in the held direction, as the jump key goes down.
+            p.walk(&map, held, false, crate::net::DT);
+            assert!(p.climbing, "{held}: on the ladder");
+            let height = p.feet.y;
+            p.try_jump(&map, held);
+            assert!(p.jumped && !p.climbing, "{held}: let go");
+            let mut peak = height;
+            for _ in 0..256 {
+                p.walk(&map, held, false, crate::net::DT);
+                assert!(!p.climbing, "{held}: grabbed the ladder again");
+                peak = peak.max(p.feet.y);
+                if !p.jumped {
+                    break;
+                }
+            }
+            assert!(!p.jumped, "{held}: never landed: {:?}", p.feet);
+            assert!(peak > height + 0.1, "{held}: no hop off the rungs");
+            assert!(
+                (p.feet.y - ladder.base.y).abs() < 0.1,
+                "{held}: landed at {:?}",
+                p.feet
+            );
+            let away = (p.feet - ladder.base).dot(out);
+            assert!(away > 0.9, "{held}: landed {away} m from the wall");
+            assert_eq!(p.health.hp, 100, "{held}: hurt by the drop");
+            // Once clear, the same ladder climbs again.
+            p.feet = base;
+            for _ in 0..40 {
+                p.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
+            }
+            assert!(p.climbing && p.feet.y > ladder.base.y + 0.5, "{held}");
+        }
+        // A jump toward a ladder still catches it.
+        let mut p = Player {
+            feet: ladder.base + out * 1.3,
+            yaw: (-out.x).atan2(-out.z) + std::f32::consts::PI,
+            ..default()
+        };
+        p.try_jump(&map, Vec2::NEG_Y);
+        assert!(p.jumped && p.speed.dot(out) < 0., "jumps at the wall");
+        let caught = (0..64).any(|_| {
+            p.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
+            p.climbing
+        });
+        assert!(caught, "a jump at the ladder grabs it: {:?}", p.feet);
+    }
+
+    /// With leg wounds a jump only lets go of the ladder: no push upward
+    /// (#558), as a jump from the ground needs both legs.
+    #[test]
+    fn wounded_legs_let_go_of_a_ladder_without_a_hop() {
+        let map = Level::Embassy.build();
+        let ladder = map.5.ladders[0];
+        let out = Vec3::new(ladder.normal.x, 0., ladder.normal.y);
+        let mut p = Player {
+            feet: ladder.base + out * 0.45,
+            ..default()
+        };
+        while p.feet.y < ladder.base.y + 1.5 {
+            p.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
+        }
+        p.health.legs = 1;
+        let height = p.feet.y;
+        p.try_jump(&map, Vec2::ZERO);
+        assert!(!p.climbing && p.velocity == 0.);
+        p.walk(&map, Vec2::ZERO, false, crate::net::DT);
+        assert!(p.feet.y < height, "falls at once");
     }
     #[test]
     fn calibration_and_edges() {
