@@ -727,7 +727,7 @@ fn to_text(cfg: &SavedConfig) -> String {
         if cfg.ambient_occlusion { "on" } else { "off" }
     );
     out += &format!(
-        "# unlimited, 30, 60, 120, 144, 165 or 240\nmax_fps = {}\n",
+        "# unlimited, 30, 60, 100, 120, 144, 165 or 240\nmax_fps = {}\n",
         frame_cap::token(cfg.max_fps)
     );
     out += &format!("aim_down_sights_mode = {:?}\n", cfg.aim.mode);
@@ -1858,8 +1858,8 @@ fn build_graphics(panel: &mut ChildSpawnerCommands) {
                 width: percent(100),
                 flex_grow: 1.,
                 flex_direction: FlexDirection::Column,
-                padding: UiRect::axes(px(28), px(24)),
-                row_gap: px(12),
+                padding: UiRect::axes(px(28), px(10)),
+                row_gap: px(4),
                 display: Display::None,
                 ..default()
             },
@@ -1890,7 +1890,7 @@ fn build_graphics(panel: &mut ChildSpawnerCommands) {
                     PresetButton(detail),
                     Button,
                     Node {
-                        padding: UiRect::axes(px(18), px(14)),
+                        padding: UiRect::axes(px(18), px(6)),
                         flex_direction: FlexDirection::Column,
                         row_gap: px(6),
                         ..default()
@@ -1919,7 +1919,7 @@ fn build_graphics(panel: &mut ChildSpawnerCommands) {
                         kind,
                         Button,
                         Node {
-                            padding: UiRect::axes(px(16), px(10)),
+                            padding: UiRect::axes(px(16), px(6)),
                             ..default()
                         },
                         BackgroundColor(pal::ROW),
@@ -1945,7 +1945,7 @@ fn build_graphics(panel: &mut ChildSpawnerCommands) {
                 OcclusionButton,
                 Button,
                 Node {
-                    padding: UiRect::axes(px(16), px(10)),
+                    padding: UiRect::axes(px(16), px(6)),
                     align_self: AlignSelf::FlexStart,
                     ..default()
                 },
@@ -1973,7 +1973,7 @@ fn build_graphics(panel: &mut ChildSpawnerCommands) {
                         MaxFpsButton(cap),
                         Button,
                         Node {
-                            padding: UiRect::axes(px(14), px(10)),
+                            padding: UiRect::axes(px(14), px(6)),
                             ..default()
                         },
                         BackgroundColor(pal::ROW),
@@ -3839,28 +3839,28 @@ mod tests {
         app.update();
         assert_eq!(
             selected(&app),
-            [true, false, false, false, false, false, false]
+            [true, false, false, false, false, false, false, false]
         );
-        // Seven choices: Unlimited, 30, 60, 120, 144, 165 and 240.
+        assert_eq!(&frame_cap::CAPS[2..5], &[Some(60), Some(100), Some(120)]);
         app.world_mut()
-            .entity_mut(buttons[5])
+            .entity_mut(buttons[3])
             .insert(Interaction::Pressed);
         app.update();
         assert_eq!(
             selected(&app),
-            [false, false, false, false, false, true, false]
+            [false, false, false, true, false, false, false, false]
         );
         let mut s = app.world_mut().resource_mut::<Settings>();
-        assert_eq!(s.draft_max_fps, Some(165));
+        assert_eq!(s.draft_max_fps, Some(100));
         assert!(s.draft_changed());
         assert_eq!(s.max_fps(), None, "the draft is not applied");
         s.apply();
-        assert_eq!(s.max_fps(), Some(165));
-        assert_eq!(s.saved().max_fps, Some(165));
+        assert_eq!(s.max_fps(), Some(100));
+        assert_eq!(from_text(&to_text(&s.saved())).max_fps, Some(100));
         s.restore_defaults();
         assert_eq!(s.draft_max_fps, None);
         s.cancel();
-        assert_eq!(s.draft_max_fps, Some(165));
+        assert_eq!(s.draft_max_fps, Some(100));
     }
 
     #[test]
