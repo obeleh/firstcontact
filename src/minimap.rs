@@ -1,11 +1,14 @@
 //! Bottom-left minimap (#104): the loaded map's ground outline, its
 //! structures and trees, with the local player's position and heading.
+//! The player shows as an arrowhead with a wide view cone, both turning
+//! with their heading (#522).
 //! North-up: world -Z points up the panel and +X to the right. The panel
 //! is a window [`radius`] metres from its centre to each edge, centred on
 //! the player until the chart edge (#225). It spans [`VIEW`] metres, or
 //! [`VIEW_SHARE`] of a larger map's longer side (#309).
 //!
-//! Living teammates show in their team color at their current position.
+//! Living teammates show as arrowheads in their team color at their
+//! current position, pointing where they face (#522).
 //! Enemies show as red blips (#105-#108): an exact dot where you or a
 //! teammate last saw them, and a fainter, offset blip where they were
 //! heard walking, sprinting or firing nearby.
@@ -47,6 +50,18 @@ const STRUCTURE: [u8; 4] = [196, 220, 206, 255];
 /// The local player's marker: lemon yellow, apart from structures and from
 /// gold teammates.
 const YOU: u32 = 0xfff200;
+/// Arrowhead sides in panel pixels at [`BASE`]: the player's and a
+/// teammate's (#522).
+const ARROW: f32 = 18.;
+const MATE_ARROW: f32 = 14.;
+/// The view cone: half its angle, about the game's horizontal field of
+/// view, how far it reaches in panel pixels at [`BASE`], and its color.
+const CONE_HALF_ANGLE: f32 = std::f32::consts::FRAC_PI_4;
+const CONE_REACH: f32 = 46.;
+const CONE_COLOR: u32 = 0x9be05a;
+/// Texels on a side of the arrowhead and view cone images.
+const ARROW_RES: u32 = 32;
+const CONE_RES: u32 = 128;
 
 /// A spotted enemy stays marked where they were last seen for `HOLD`
 /// seconds after sight breaks, then fades out over `FADE`.
@@ -73,6 +88,111 @@ pub(super) struct Chart;
 pub(super) struct You;
 #[derive(Component)]
 pub(super) struct Blip(usize);
+
+/// The marker images, drawn once at startup.
+struct Art {
+    chart: Handle<Image>,
+    arrow: Handle<Image>,
+    cone: Handle<Image>,
+}
+
+/// Texel `(x, y)` of a `res`-wide image as a point in [-1, 1]², y up.
+fn texel_point(x: f32, y: f32, res: u32) -> Vec2 {
+    vec2(2. * x / res as f32 - 1., 1. - 2. * y / res as f32)
+}
+
+/// Whether `p` lies inside the triangle `a b c`, either winding.
+fn in_triangle(p: Vec2, a: Vec2, b: Vec2, c: Vec2) -> bool {
+    let side = |a: Vec2, b: Vec2| (b - a).perp_dot(p - a);
+    let d = [side(a, b), side(b, c), side(c, a)];
+    d.iter().all(|&s| s >= 0.) || d.iter().all(|&s| s <= 0.)
+}
+
+/// Whether `p`, in [-1, 1]² with y up, lies on an arrowhead pointing up
+/// with a notch in its back.
+fn on_arrow(p: Vec2) -> bool {
+    let (tip, notch) = (vec2(0., 0.92), vec2(0., -0.38));
+    let (left, right) = (vec2(-0.74, -0.86), vec2(0.74, -0.86));
+    in_triangle(p, tip, left, notch) || in_triangle(p, tip, notch, right)
+}
+
+/// Supersampled image from `texel(p)`, the straight-alpha color at a point
+/// in [-1, 1]² with y up.
+fn render(res: u32, texel: impl Fn(Vec2) -> [f32; 4]) -> Image {
+    const N: u32 = 4;
+    let mut pixels = Vec::with_capacity((res * res * 4) as usize);
+    for y in 0..res {
+        for x in 0..res {
+            let mut sum = [0.; 4];
+            for sy in 0..N {
+                for sx in 0..N {
+                    let p = texel_point(
+                        x as f32 + (sx as f32 + 0.5) / N as f32,
+                        y as f32 + (sy as f32 + 0.5) / N as f32,
+                        res,
+                    );
+                    let [r, g, b, a] = texel(p);
+                    for (s, v) in sum.iter_mut().zip([r * a, g * a, b * a, a]) {
+                        *s += v;
+                    }
+                }
+            }
+            let a = sum[3] / (N * N) as f32;
+            let rgb = sum.map(|v| if sum[3] > 0. { v / sum[3] } else { 0. });
+            pixels.extend(
+                [rgb[0], rgb[1], rgb[2], a].map(|v| (v.clamp(0., 1.) * 255.).round() as u8),
+            );
+        }
+    }
+    Image::new(
+        Extent3d {
+            width: res,
+            height: res,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        pixels,
+        TextureFormat::Rgba8UnormSrgb,
+        default(),
+    )
+}
+
+/// A white arrowhead with a dark rim, pointing up; a tint colors it.
+fn arrow_image() -> Image {
+    render(ARROW_RES, |p| {
+        if on_arrow(p / 0.78) {
+            [1., 1., 1., 1.]
+        } else if on_arrow(p) {
+            [0.05, 0.07, 0.06, 0.9]
+        } else {
+            [0.; 4]
+        }
+    })
+}
+
+/// The view cone from the image's centre upward: a translucent fan that
+/// fades with distance, with brighter edges so its angle reads clearly.
+fn cone_image() -> Image {
+    let [r, g, b] = rgb(CONE_COLOR);
+    render(CONE_RES, move |p| {
+        let (reach, off_axis) = (p.length(), p.x.atan2(p.y).abs());
+        if reach > 1. || off_axis > CONE_HALF_ANGLE {
+            return [0.; 4];
+        }
+        let fill = 0.5 * (1. - reach).powf(0.6);
+        let edge = if CONE_HALF_ANGLE - off_axis < 0.06 {
+            0.55 * (1. - reach)
+        } else {
+            0.
+        };
+        [r, g, b, (fill + edge).min(0.85)]
+    })
+}
+
+/// Straight color channels of a hex color, 0 to 1.
+fn rgb(hex: u32) -> [f32; 3] {
+    [16, 8, 0].map(|shift| ((hex >> shift) & 0xff) as f32 / 255.)
+}
 /// The ring marking a game mode's objective zone (#268).
 #[derive(Component)]
 pub(super) struct Zone(net::ObjectiveKind);
@@ -195,7 +315,11 @@ fn draw(map: &Range, res: impl Fn(Vec2) -> u32) -> Option<(UVec2, Vec<u8>, Vec2,
 }
 
 pub(super) fn spawn(column: &mut ChildSpawnerCommands, images: &mut Assets<Image>) {
-    let image = images.add(Image::default());
+    let art = Art {
+        chart: images.add(Image::default()),
+        arrow: images.add(arrow_image()),
+        cone: images.add(cone_image()),
+    };
     column
         .spawn((
             Minimap,
@@ -220,16 +344,16 @@ pub(super) fn spawn(column: &mut ChildSpawnerCommands, images: &mut Assets<Image
                     },
                 ))
                 .with_children(|view| {
-                    spawn_chart(view, image);
+                    spawn_chart(view, art);
                 });
         });
 }
 
 /// The chart image with the blips and the player's marker on it.
-fn spawn_chart(view: &mut ChildSpawnerCommands, image: Handle<Image>) {
+fn spawn_chart(view: &mut ChildSpawnerCommands, art: Art) {
     view.spawn((
         Chart,
-        ImageNode::new(image),
+        ImageNode::new(art.chart),
         Node {
             position_type: PositionType::Absolute,
             width: px(BASE),
@@ -299,6 +423,7 @@ fn spawn_chart(view: &mut ChildSpawnerCommands, image: Handle<Image>) {
                 });
         }
         for slot in 0..BLIPS {
+            // A dot for an enemy, an arrowhead for a teammate.
             chart.spawn((
                 Blip(slot),
                 Node {
@@ -307,6 +432,8 @@ fn spawn_chart(view: &mut ChildSpawnerCommands, image: Handle<Image>) {
                     ..default()
                 },
                 BackgroundColor(Color::NONE),
+                ImageNode::new(art.arrow.clone()).with_color(Color::NONE),
+                UiTransform::default(),
                 Visibility::Hidden,
             ));
         }
@@ -329,25 +456,28 @@ fn spawn_chart(view: &mut ChildSpawnerCommands, image: Handle<Image>) {
                 UiTransform::default(),
             ))
             .with_children(|marker| {
+                // The cone's apex sits on the arrowhead's centre.
                 marker.spawn((
+                    ImageNode::new(art.cone),
                     Node {
                         position_type: PositionType::Absolute,
-                        left: px(7),
-                        top: px(0),
-                        width: px(2),
-                        height: px(8),
+                        left: px(8. - CONE_REACH),
+                        top: px(8. - CONE_REACH),
+                        width: px(2. * CONE_REACH),
+                        height: px(2. * CONE_REACH),
                         ..default()
                     },
-                    BackgroundColor(scene::color(YOU)),
                 ));
                 marker.spawn((
+                    ImageNode::new(art.arrow).with_color(scene::color(YOU)),
                     Node {
-                        width: px(6),
-                        height: px(6),
-                        border_radius: BorderRadius::MAX,
+                        position_type: PositionType::Absolute,
+                        left: px(8. - ARROW / 2.),
+                        top: px(8. - ARROW / 2.),
+                        width: px(ARROW),
+                        height: px(ARROW),
                         ..default()
                     },
-                    BackgroundColor(scene::color(YOU)),
                 ));
             });
     });
@@ -510,6 +640,7 @@ fn killer_view(
                 alpha: 1.,
                 exact: true,
                 team: None,
+                heading: None,
             }),
     );
     marks.truncate(BLIPS);
@@ -638,6 +769,8 @@ struct Mark {
     alpha: f32,
     exact: bool,
     team: Option<net::Team>,
+    /// A teammate's yaw: they show as an arrowhead that faces it.
+    heading: Option<f32>,
 }
 
 impl Mark {
@@ -645,6 +778,37 @@ impl Mark {
         self.team
             .map_or_else(|| scene::color(hud_style::ALERT_RED), match_hud::team_color)
             .with_alpha(self.alpha)
+    }
+}
+
+/// How a blip draws a mark on a panel `side` pixels wide: an enemy as a
+/// round dot, a teammate as an arrowhead turned to their heading.
+struct BlipLook {
+    size: f32,
+    round: bool,
+    dot: Color,
+    arrow: Color,
+    /// Clockwise screen rotation, as for the player's own marker.
+    turn: f32,
+}
+
+fn blip_look(mark: &Mark, side: f32) -> BlipLook {
+    let grow = side / BASE;
+    match mark.heading {
+        Some(yaw) => BlipLook {
+            size: MATE_ARROW * grow,
+            round: false,
+            dot: Color::NONE,
+            arrow: mark.color(),
+            turn: -yaw,
+        },
+        None => BlipLook {
+            size: if mark.exact { 6. } else { 12. } * grow,
+            round: true,
+            dot: mark.color(),
+            arrow: Color::NONE,
+            turn: 0.,
+        },
     }
 }
 
@@ -717,6 +881,7 @@ impl Contacts {
                         alpha,
                         exact: true,
                         team: None,
+                        heading: None,
                     });
                 }
                 let (at, spot) = track.heard.filter(|(at, _)| now - at < ECHO)?;
@@ -725,6 +890,7 @@ impl Contacts {
                     alpha: 0.6 * (1. - (now - at) / ECHO),
                     exact: false,
                     team: None,
+                    heading: None,
                 })
             })
             .collect();
@@ -746,6 +912,7 @@ fn friendly_mark(
             alpha: 1.,
             exact: true,
             team,
+            heading: Some(pose.yaw),
         })
     } else {
         None
@@ -761,6 +928,7 @@ fn sensor_mark(contact: &net::Contact) -> Mark {
         alpha: if clear { 1. } else { 0.35 },
         exact: clear,
         team: None,
+        heading: None,
     }
 }
 
@@ -787,7 +955,14 @@ pub(super) fn contacts(
     drawn: Res<Drawn>,
     killer: Res<KillerView>,
     mut contacts: ResMut<Contacts>,
-    mut blips: Query<(&Blip, &mut Node, &mut BackgroundColor, &mut Visibility)>,
+    mut blips: Query<(
+        &Blip,
+        &mut Node,
+        &mut BackgroundColor,
+        &mut ImageNode,
+        &mut UiTransform,
+        &mut Visibility,
+    )>,
 ) {
     let now = time.elapsed_secs();
     let mut marks = vec![];
@@ -856,23 +1031,30 @@ pub(super) fn contacts(
     if drawn.span == Vec2::ZERO {
         marks.clear();
     }
-    for (blip, mut node, mut color, mut visible) in &mut blips {
+    for (blip, mut node, mut color, mut arrow, mut turn, mut visible) in &mut blips {
         let Some(mark) = marks.get(blip.0) else {
             visible.set_if_neq(Visibility::Hidden);
             continue;
         };
         let at = ((mark.at - drawn.min) / drawn.span).clamp(Vec2::ZERO, Vec2::ONE);
-        let size = if mark.exact { 6. } else { 12. } * drawn.side / BASE;
+        let look = blip_look(mark, drawn.side);
         node.left = percent(at.x * 100.);
         node.top = percent(at.y * 100.);
-        node.width = px(size);
-        node.height = px(size);
+        node.width = px(look.size);
+        node.height = px(look.size);
         node.margin = UiRect {
-            left: px(-size / 2.),
-            top: px(-size / 2.),
+            left: px(-look.size / 2.),
+            top: px(-look.size / 2.),
             ..default()
         };
-        color.0 = mark.color();
+        node.border_radius = if look.round {
+            BorderRadius::MAX
+        } else {
+            BorderRadius::ZERO
+        };
+        color.0 = look.dot;
+        arrow.color = look.arrow;
+        turn.rotation = Rot2::radians(look.turn);
         visible.set_if_neq(Visibility::Inherited);
     }
 }
@@ -1242,6 +1424,101 @@ mod tests {
         assert_eq!(turn, 0.);
         let (edge, _) = place(&drawn, vec3(99., 0., -99.), 0.);
         assert_eq!(edge, vec2(1., 0.));
+    }
+
+    /// Alpha of the image texel nearest `p`, a point in [-1, 1]² with y up.
+    fn alpha_at(image: &Image, p: Vec2) -> u8 {
+        let res = image.width() as f32;
+        let x = ((p.x + 1.) / 2. * res).min(res - 1.) as usize;
+        let y = ((1. - p.y) / 2. * res).min(res - 1.) as usize;
+        image.data.as_ref().unwrap()[(y * res as usize + x) * 4 + 3]
+    }
+
+    #[test]
+    fn the_arrowhead_points_up_with_a_notched_back_and_a_dark_rim() {
+        let arrow = arrow_image();
+        let at = |x, y| alpha_at(&arrow, vec2(x, y));
+        assert_eq!(at(0., 0.3), 255, "solid body");
+        assert!(at(0., 0.8) > 0, "the point reaches the top");
+        assert_eq!(at(0., -0.7), 0, "the notch is open");
+        assert!(at(-0.6, -0.75) > 0 && at(0.6, -0.75) > 0, "both barbs");
+        assert_eq!(at(-0.6, 0.6), 0, "clear beside the point");
+        assert_eq!(at(0., -0.95), 0, "clear behind the barbs");
+        // A tint colours the white body; the rim stays dark against any map.
+        let texel = |p: Vec2| {
+            let res = arrow.width() as f32;
+            let x = ((p.x + 1.) / 2. * res) as usize;
+            let y = ((1. - p.y) / 2. * res) as usize;
+            let i = (y * res as usize + x) * 4;
+            arrow.data.as_ref().unwrap()[i]
+        };
+        assert_eq!(texel(vec2(0., 0.2)), 255);
+        assert!(texel(vec2(-0.66, -0.8)) < 60, "rim at the barb");
+    }
+
+    #[test]
+    fn the_view_cone_opens_ahead_with_clear_edges_and_fades_out() {
+        let cone = cone_image();
+        let at = |p: Vec2| alpha_at(&cone, p);
+        let ray = |angle: f32, reach: f32| reach * vec2(angle.sin(), angle.cos());
+        assert!(at(ray(0., 0.2)) > 80, "plain to see ahead");
+        assert!(at(ray(0., 0.2)) > at(ray(0., 0.8)), "fades with distance");
+        assert_eq!(at(ray(0., -0.4)), 0, "nothing behind");
+        let half = CONE_HALF_ANGLE;
+        assert_eq!(at(ray(half + 0.1, 0.4)), 0, "nothing past the edge");
+        assert_eq!(at(ray(-half - 0.1, 0.4)), 0, "on either side");
+        assert!(
+            at(ray(half - 0.03, 0.6)) > at(ray(half - 0.3, 0.6)),
+            "the edge is brighter than the fill"
+        );
+        // About the game's horizontal field of view at 16:9.
+        assert!((80f32..100.).contains(&(2. * half).to_degrees()));
+    }
+
+    #[test]
+    fn teammates_show_as_arrowheads_facing_their_heading_and_enemies_as_dots() {
+        let mate = net::Pose {
+            yaw: 1.2,
+            feet: vec3(4., 0., -3.),
+            ..net::Pose::of(7, &Player::default())
+        };
+        let gold = Some(net::Team::Gold);
+        let mark = friendly_mark(&mate, gold, gold).unwrap();
+        assert_eq!(mark.heading, Some(1.2));
+        let look = blip_look(&mark, 2. * BASE);
+        assert!(!look.round);
+        assert_eq!(look.size, 2. * MATE_ARROW);
+        assert_eq!(look.dot, Color::NONE);
+        assert_eq!(look.arrow, match_hud::team_color(net::Team::Gold));
+        // The same turn as the player's own marker at that yaw.
+        let drawn = Drawn {
+            key: None,
+            min: vec2(-10., -10.),
+            span: vec2(20., 20.),
+            side: BASE,
+        };
+        assert_eq!(look.turn, place(&drawn, mate.feet, mate.yaw).1);
+        // Enemies stay round dots that never turn.
+        let enemy = Mark {
+            at: Vec2::ZERO,
+            alpha: 1.,
+            exact: true,
+            team: None,
+            heading: None,
+        };
+        let look = blip_look(&enemy, BASE);
+        assert!(look.round);
+        assert_eq!((look.size, look.turn), (6., 0.));
+        assert_eq!(look.arrow, Color::NONE);
+        // A teammate in a killcam replay faces the recorded way too.
+        let seen = killer_view(
+            &[mate, net::Pose::of(8, &Player::default())],
+            8,
+            |_| gold,
+            |_, _| false,
+        )
+        .unwrap();
+        assert_eq!(seen.marks[0].heading, Some(1.2));
     }
 
     #[test]
