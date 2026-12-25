@@ -511,6 +511,7 @@ impl ReloadView {
 }
 
 struct Sound {
+    damp_metal: bool,
     source: Option<Vec3>,
     path: &'static str,
     at: f32,
@@ -562,6 +563,7 @@ fn bolt_cycle(
 impl Sound {
     fn distant(path: &'static str, now: f32, distance: f32, volume: f32) -> Self {
         Self {
+            damp_metal: false,
             source: None,
             path,
             at: now + distance / 343.,
@@ -619,6 +621,7 @@ impl Hitmarker {
             HitKind::Kill => ("hit-kill.ogg", 1., 0.55),
         };
         Some(Sound {
+            damp_metal: false,
             source: None,
             path,
             at: now,
@@ -632,6 +635,7 @@ fn wound_sounds(previous: u8, health: injury::Health, now: f32) -> impl Iterator
     (previous..health.hits)
         .enumerate()
         .map(move |(i, hit)| Sound {
+            damp_metal: false,
             source: None,
             path: "wound.ogg",
             at: now + i as f32 * 0.035,
@@ -773,6 +777,7 @@ fn near_miss_zing_sound(shot: &Shot, listener: Vec3, now: f32, index: usize) -> 
     let volume = 0.12 + 0.30 * closeness * closeness;
     let pitch = [1.0, 0.94, 1.06, 0.97, 1.04][index % 5];
     Some(Sound {
+        damp_metal: false,
         source: Some(closest),
         path: "zing.ogg",
         at: now,
@@ -795,6 +800,7 @@ fn impact_sound(shot: &Shot, listener: Vec3, now: f32, index: usize) -> Option<S
         let volume = body_hit_volume(dist)?;
         let delay = (dist / 343.).min(0.45);
         return Some(Sound {
+            damp_metal: false,
             source: Some(shot.end),
             path: "body.ogg",
             at: now + delay,
@@ -807,7 +813,14 @@ fn impact_sound(shot: &Shot, listener: Vec3, now: f32, index: usize) -> Option<S
     // The bullet's flight already passed before the landing was reported.
     let mut sound = Sound::distant(path, now, listener.distance(h.point), gain);
     sound.source = Some(h.point);
-    sound.speed = pitch;
+    // Slow the steel resonance without stretching its ring. Bounces,
+    // footsteps and spawn protection share this clip but keep their own tone.
+    sound.damp_metal = path == "metal.ogg";
+    sound.speed = if sound.damp_metal {
+        0.57 * pitch
+    } else {
+        pitch
+    };
     Some(sound)
 }
 
@@ -2253,6 +2266,7 @@ fn simulate(
         let speed = [0.95, 1.01, 0.97, 0.99, 0.93][index % 5];
         c.step_index = c.step_index.wrapping_add(1);
         c.sounds.push(Sound {
+            damp_metal: false,
             source: None,
             path: surface[sample],
             at: now,
@@ -2365,8 +2379,9 @@ fn play_sounds(
             };
             // Walls between you and the sound muffle it (#176).
             let occlusion = directional::occlusion(map, listener.eye(), source);
-            let (voice, emitter) =
+            let (mut voice, emitter) =
                 directional::Voice::new(data.clone(), source, &listener, occlusion);
+            voice.damp_metal = sound.damp_metal;
             commands.spawn((AudioPlayer(voices.add(voice)), settings, emitter));
         } else {
             commands.spawn((AudioPlayer::new(clip.clone()), settings));
@@ -3159,6 +3174,22 @@ mod tests {
     }
 
     #[test]
+    fn steel_knocks_vary_at_the_point_of_impact() {
+        let map = Level::Embassy.build();
+        let eye = vec3(27.2, 1.6, 0.);
+        let shot = map.shoot(eye, Quat::from_rotation_y(std::f32::consts::PI), MUZZLE);
+        let hit = shot.hit.unwrap();
+        assert_eq!(hit.name, "metal", "fire engine body");
+        let a = impact_sound(&shot, eye, 1., 0).unwrap();
+        let b = impact_sound(&shot, eye, 1., 1).unwrap();
+        assert!(a.damp_metal && b.damp_metal);
+        assert!(a.speed < 0.7 && a.speed != b.speed);
+        assert_eq!(a.source, Some(hit.point));
+        let original = Sound::distant("metal.ogg", 1., eye.distance(hit.point), 0.8);
+        assert_eq!((a.at, a.volume), (original.at, original.volume));
+    }
+
+    #[test]
     fn impacts_follow_the_hit_not_the_shooter() {
         let map = Range::layout();
         let mut shot = map.shoot(Player::default().eye(), Quat::IDENTITY, MUZZLE);
@@ -3185,6 +3216,7 @@ mod tests {
             });
             let sound = impact_sound(&shot, shot.eye, 1., 0).unwrap();
             assert_eq!(sound.path, path);
+            assert_eq!(sound.damp_metal, path == "metal.ogg");
             assert_eq!(sound.source, Some(shot.hit.unwrap().point));
             assert!(sound.at > 1.);
             let remote = impact_sound(&shot, Vec3::X * 12., 1., 1).unwrap();
