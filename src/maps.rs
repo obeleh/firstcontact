@@ -2223,6 +2223,62 @@ mod tests {
     }
 
     #[test]
+    fn embassy_window_frames_stand_proud_of_the_stone_reveals() {
+        // A frame face lying on the wall face beside it flickers through it
+        // at every angle (#602). Bounds of a box turned only about y.
+        fn bounds(pos: [f32; 3], size: [f32; 3], rot: [f32; 4]) -> Option<[[f32; 2]; 3]> {
+            let size = match rot {
+                [0., 0., 0., _] if rot[3].abs() > 0.999 => size,
+                [0., y, 0., w] if (y.abs() - w.abs()).abs() < 1e-3 => [size[2], size[1], size[0]],
+                _ => return None,
+            };
+            Some(std::array::from_fn(|i| {
+                [pos[i] - size[i] / 2., pos[i] + size[i] / 2.]
+            }))
+        }
+        let map = fixture(Level::Embassy);
+        let stone: Vec<_> = map
+            .solids
+            .iter()
+            .filter(|s| s.name == "stone")
+            .filter_map(|s| bounds(s.pos, s.size, s.rot))
+            .collect();
+        // Pale trim set in the wall around a glazed window.
+        let around_window = |[x, y, z]: [f32; 3]| {
+            map.windows.iter().any(|w| {
+                let [wx, wy, wz] = w.pos;
+                (y - wy).abs() < 1.2
+                    && (((x - wx).abs() < 0.3 && (z - wz).abs() < 1.2)
+                        || ((z - wz).abs() < 0.3 && (x - wx).abs() < 1.2))
+            })
+        };
+        let frames: Vec<_> = map
+            .decorations
+            .iter()
+            .filter(|d| d.material.color == 0xdccca6 && d.shape == Shape::Box)
+            .filter(|d| around_window(d.pos))
+            .filter_map(|d| bounds(d.pos, d.size, d.rot))
+            .collect();
+        assert!(frames.len() > 60, "{} frame pieces", frames.len());
+        let mut tied = vec![];
+        for frame in &frames {
+            for wall in &stone {
+                for axis in 0..3 {
+                    let across = [0, 1, 2]
+                        .map(|a| frame[a][1].min(wall[a][1]) - frame[a][0].max(wall[a][0]));
+                    let touches = (0..3).filter(|&a| a != axis).all(|a| across[a] > 0.003);
+                    for side in 0..2 {
+                        if touches && (frame[axis][side] - wall[axis][side]).abs() < 0.0015 {
+                            tied.push((frame[axis][side], axis, side));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(tied.is_empty(), "frame faces lie on stone faces: {tied:?}");
+    }
+
+    #[test]
     fn embassy_firehouse_port_opens_onto_an_apparatus_bay() {
         let map = fixture(Level::Embassy);
         assert!(map.signs.iter().any(|s| s.text == "FIRE STATION"));
