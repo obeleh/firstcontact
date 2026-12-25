@@ -4,18 +4,17 @@
 //! angles. This reads the relative X/Y counts the mouse itself reports,
 //! through an IOKit HID manager on its own run loop thread.
 //!
-//! Trackpads and the Magic Mouse send no such counts, so mouse look keeps
-//! the system deltas whenever no raw counts arrived. Reading HID input may
-//! need the Input Monitoring permission; without it the game keeps the
-//! system deltas and the settings menu says why.
+//! Devices without relative reports use system motion. Without Input
+//! Monitoring access the game keeps system motion and explains how to
+//! enable raw movement in settings.
 
 use bevy::math::Vec2;
 use std::ffi::{c_char, c_void};
-use std::sync::OnceLock;
-use std::sync::atomic::{AtomicI64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
-/// Raw counts per point of system movement at normal speed, so sensitivity
-/// 1.0 feels about the same with raw input on.
+/// Linear gain, before the existing sensitivity and scope multipliers.
 const SCALE: f32 = 1.0;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -28,8 +27,8 @@ pub(super) enum Status {
     Failed,
 }
 
-static X: AtomicI64 = AtomicI64::new(0);
-static Y: AtomicI64 = AtomicI64::new(0);
+// Both axes and the report timestamp must cross the frame boundary together.
+static MOTION: std::sync::LazyLock<Mutex<Motion>> = std::sync::LazyLock::new(Mutex::default);
 static STATUS: AtomicU8 = AtomicU8::new(0);
 static STARTED: OnceLock<()> = OnceLock::new();
 
@@ -43,36 +42,68 @@ pub(super) fn status() -> Status {
     }
 }
 
-/// The counts gathered since the last call. Starts the reader the first
-/// time raw input is wanted; while it is not, counts are dropped.
-pub(super) fn take(wanted: bool) -> Vec2 {
-    let counts = Vec2::new(
-        X.swap(0, Ordering::Relaxed) as f32,
-        Y.swap(0, Ordering::Relaxed) as f32,
-    );
-    if !wanted {
-        return Vec2::ZERO;
-    }
-    STARTED.get_or_init(|| {
-        STATUS.store(1, Ordering::Relaxed);
-        let spawned = std::thread::Builder::new()
-            .name("raw-mouse".into())
-            .spawn(run);
-        if spawned.is_err() {
-            STATUS.store(4, Ordering::Relaxed);
-        }
-    });
-    counts
+#[derive(Default)]
+struct Motion {
+    active: bool,
+    delta: Vec2,
+    last: Option<Instant>,
+    pending: bool,
 }
 
-/// Mouse-look movement for one frame: a mouse's raw counts when any
-/// arrived, otherwise the system deltas, which is all a trackpad sends.
-pub(super) fn pick(system: Vec2, counts: Vec2) -> Vec2 {
-    if counts == Vec2::ZERO {
-        system
-    } else {
-        counts * SCALE
+impl Motion {
+    fn report(&mut self, delta: Vec2, now: Instant) {
+        if self.active && delta != Vec2::ZERO {
+            self.delta += delta;
+            self.pending = true;
+            self.last = Some(now);
+        }
     }
+
+    fn frame(&mut self, system: Vec2, wanted: bool, now: Instant) -> Vec2 {
+        if !wanted {
+            *self = Self::default();
+            return system;
+        }
+        self.active = true;
+        // The same movement can reach AppKit a frame later than IOKit.
+        // Never add the accelerated tail to a flick. After a short idle
+        // interval a trackpad can take over without changing settings.
+        if std::mem::take(&mut self.pending)
+            || self
+                .last
+                .is_some_and(|t| now.saturating_duration_since(t) < Duration::from_millis(50))
+        {
+            std::mem::take(&mut self.delta) * SCALE
+        } else {
+            system
+        }
+    }
+}
+
+pub(super) fn look(system: Vec2, wanted: bool) -> Vec2 {
+    if wanted {
+        STARTED.get_or_init(|| {
+            // Opening an HID manager can request Input Monitoring. Check
+            // first so launching or capturing the cursor cannot prompt.
+            // SAFETY: the request type is the IOKit listen-event constant.
+            if unsafe { IOHIDCheckAccess(LISTEN_EVENT) } != ACCESS_GRANTED {
+                STATUS.store(3, Ordering::Relaxed);
+                return;
+            }
+            STATUS.store(1, Ordering::Relaxed);
+            if std::thread::Builder::new()
+                .name("raw-mouse".into())
+                .spawn(run)
+                .is_err()
+            {
+                STATUS.store(4, Ordering::Relaxed);
+            }
+        });
+    }
+    MOTION
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .frame(system, wanted, Instant::now())
 }
 
 type CFTypeRef = *const c_void;
@@ -82,6 +113,8 @@ type IOHIDElementRef = *mut c_void;
 type IOReturn = i32;
 type Callback = extern "C" fn(*mut c_void, IOReturn, *mut c_void, IOHIDValueRef);
 
+const LISTEN_EVENT: u32 = 1;
+const ACCESS_GRANTED: u32 = 0;
 const GENERIC_DESKTOP: u32 = 0x01;
 const MOUSE: u32 = 0x02;
 const USAGE_X: u32 = 0x30;
@@ -115,6 +148,8 @@ unsafe extern "C" {
 
 #[link(name = "IOKit", kind = "framework")]
 unsafe extern "C" {
+    fn IOHIDCheckAccess(request: u32) -> u32;
+    fn IOHIDElementIsRelative(element: IOHIDElementRef) -> u8;
     fn IOHIDManagerCreate(allocator: CFTypeRef, options: u32) -> IOHIDManagerRef;
     fn IOHIDManagerSetDeviceMatching(manager: IOHIDManagerRef, matching: CFTypeRef);
     fn IOHIDManagerRegisterInputValueCallback(
@@ -134,24 +169,29 @@ unsafe extern "C" {
     fn IOHIDElementGetUsage(element: IOHIDElementRef) -> u32;
 }
 
-extern "C" fn moved(_: *mut c_void, _: IOReturn, _: *mut c_void, value: IOHIDValueRef) {
-    // SAFETY: IOKit passes a valid value, and its element, for the call.
-    let (page, usage, amount) = unsafe {
+extern "C" fn moved(_: *mut c_void, result: IOReturn, _: *mut c_void, value: IOHIDValueRef) {
+    if result != 0 || value.is_null() {
+        return;
+    }
+    // SAFETY: IOKit keeps the value and element alive during this callback.
+    let delta = unsafe {
         let element = IOHIDValueGetElement(value);
-        if element.is_null() {
+        if element.is_null()
+            || IOHIDElementGetUsagePage(element) != GENERIC_DESKTOP
+            || IOHIDElementIsRelative(element) == 0
+        {
             return;
         }
-        (
-            IOHIDElementGetUsagePage(element),
-            IOHIDElementGetUsage(element),
-            IOHIDValueGetIntegerValue(value) as i64,
-        )
+        match IOHIDElementGetUsage(element) {
+            USAGE_X => Vec2::X * IOHIDValueGetIntegerValue(value) as f32,
+            USAGE_Y => Vec2::Y * IOHIDValueGetIntegerValue(value) as f32,
+            _ => return,
+        }
     };
-    match (page, usage) {
-        (GENERIC_DESKTOP, USAGE_X) => X.fetch_add(amount, Ordering::Relaxed),
-        (GENERIC_DESKTOP, USAGE_Y) => Y.fetch_add(amount, Ordering::Relaxed),
-        _ => return,
-    };
+    MOTION
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .report(delta, Instant::now());
 }
 
 /// Opens every mouse and runs the thread's run loop for good.
@@ -204,25 +244,49 @@ mod tests {
     use super::*;
 
     #[test]
-    fn raw_counts_replace_system_motion_only_when_a_mouse_sent_some() {
-        let system = Vec2::new(12., -3.);
-        assert_eq!(
-            pick(system, Vec2::ZERO),
-            system,
-            "trackpads keep system motion"
-        );
-        assert_eq!(pick(system, Vec2::new(4., 1.)), Vec2::new(4., 1.) * SCALE);
-        assert_eq!(
-            pick(Vec2::ZERO, Vec2::new(0., 2.)),
-            Vec2::new(0., 2.) * SCALE
-        );
+    fn slow_pan_and_flick_turn_the_same_distance_even_with_delayed_system_motion() {
+        let turn = |frames: u32| {
+            let mut input = Motion::default();
+            let start = Instant::now();
+            let mut delta = Vec2::ZERO;
+            input.frame(Vec2::ZERO, true, start);
+            for i in 0..frames {
+                let t = start + Duration::from_millis(16 * i as u64);
+                input.report(Vec2::new(240., -120.) / frames as f32, t);
+                delta += input.frame(Vec2::splat(900. / (frames * frames) as f32), true, t);
+            }
+            delta
+                + input.frame(
+                    Vec2::splat(40.),
+                    true,
+                    start + Duration::from_millis(16 * frames as u64),
+                )
+        };
+        assert_eq!(turn(1), Vec2::new(240., -120.) * SCALE);
+        assert_eq!(turn(1), turn(60));
     }
 
     #[test]
-    fn unwanted_raw_input_never_starts_the_reader() {
-        X.fetch_add(5, Ordering::Relaxed);
-        assert_eq!(take(false), Vec2::ZERO);
+    fn cancelling_reports_do_not_leak_acceleration_or_stale_menu_motion() {
+        let now = Instant::now();
+        let mut input = Motion::default();
+        assert_eq!(input.frame(Vec2::Y, true, now), Vec2::Y);
+        input.report(Vec2::X, now);
+        input.report(-Vec2::X, now);
+        assert_eq!(input.frame(Vec2::Y, true, now), Vec2::ZERO);
+        assert_eq!(
+            input.frame(Vec2::Y, true, now + Duration::from_millis(100)),
+            Vec2::Y
+        );
+        input.report(Vec2::X, now);
+        assert_eq!(input.frame(Vec2::Y, false, now), Vec2::Y);
+        input.report(Vec2::X, now);
+        assert_eq!(input.frame(Vec2::ZERO, true, now), Vec2::ZERO);
+    }
+
+    #[test]
+    fn inactive_look_never_starts_the_reader() {
+        assert_eq!(look(Vec2::Y, false), Vec2::Y);
         assert_eq!(status(), Status::Off);
-        assert_eq!(X.load(Ordering::Relaxed), 0, "stale counts are dropped");
     }
 }

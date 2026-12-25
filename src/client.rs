@@ -1240,7 +1240,7 @@ fn chat_display(
 /// own counts replace the accelerated system motion (#126).
 fn look_motion(system: Vec2, raw: bool) -> Vec2 {
     #[cfg(target_os = "macos")]
-    return raw_mouse::pick(system, raw_mouse::take(raw));
+    return raw_mouse::look(system, raw);
     #[cfg(not(target_os = "macos"))]
     {
         let _ = raw;
@@ -1280,7 +1280,15 @@ fn input(
     overlays: Overlays,
 ) {
     use KeyCode::*;
-    let look = look_motion(motion.delta, prefs.raw_mouse);
+    let look = look_motion(
+        motion.delta,
+        prefs.raw_mouse
+            && window.focused
+            && cursor.grab_mode == CursorGrabMode::Locked
+            && c.active
+            && !prefs.open
+            && !c.feedback,
+    );
     if c.feedback {
         c.aim.block();
         keyboard.clear();
@@ -1487,6 +1495,9 @@ fn input(
             c.active = true;
             cursor.visible = false;
             cursor.grab_mode = CursorGrabMode::Locked;
+            // Start collecting on capture so the first turn uses raw counts.
+            #[cfg(target_os = "macos")]
+            let _ = raw_mouse::look(Vec2::ZERO, prefs.raw_mouse);
         }
         return;
     }

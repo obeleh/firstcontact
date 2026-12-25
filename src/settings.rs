@@ -2491,9 +2491,9 @@ fn raw_mouse_note(on: bool) -> &'static str {
         use super::raw_mouse::{Status, status};
         match status() {
             Status::Denied => {
-                return "macOS has not allowed reading the mouse. Allow First Contact under \
+                return "Using accelerated input. Add First Contact to \
                         System Settings > Privacy & Security > Input Monitoring, then \
-                        restart the game. Until then the system's accelerated movement is used.";
+                        restart the game for raw mouse input.";
             }
             Status::Failed => {
                 return "Raw mouse input could not start, so the system's accelerated \
