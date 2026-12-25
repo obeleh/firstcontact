@@ -196,6 +196,33 @@ pub fn tune_foliage_material(mat: &mut StandardMaterial) -> Option<(Handle<Image
     mat.base_color_texture.clone().map(|h| (h, tuned_cutoff))
 }
 
+#[derive(Component)]
+pub(super) struct MeadowGrass;
+
+/// Thin blades flicker between fully covered and empty pixels with a hard mask.
+/// Blend the filtered blade edges after generating the coverage-preserving mips.
+/// Castle's grass ground texture also has a mask and must stay depth-writing.
+pub(super) fn grass_coverage(
+    added: Query<
+        (
+            &MeshMaterial3d<StandardMaterial>,
+            Option<&bevy::gltf::GltfMaterialName>,
+            Has<MeadowGrass>,
+        ),
+        Added<MeshMaterial3d<StandardMaterial>>,
+    >,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    for (handle, name, meadow) in &added {
+        if (meadow || name.is_some_and(|n| n.eq_ignore_ascii_case("Oat grass")))
+            && let Some(mut mat) = materials.get_mut(&handle.0)
+            && matches!(mat.alpha_mode, AlphaMode::Mask(_))
+        {
+            mat.alpha_mode = AlphaMode::Blend;
+        }
+    }
+}
+
 #[derive(Resource, Default)]
 pub struct ProcessedFoliage {
     materials: HashSet<AssetId<StandardMaterial>>,
@@ -531,6 +558,54 @@ mod tests {
         assert!(cutoff <= 0.18);
         assert_eq!(mat.cull_mode, None);
         assert!(!mat.double_sided);
+    }
+
+    #[test]
+    fn only_blade_cards_blend_over_the_depth_writing_ground() {
+        let mut world = World::new();
+        let mut materials = Assets::<StandardMaterial>::default();
+        for (name, meadow) in [
+            ("Oat grass", false),
+            ("mp06_grass_hirez2.rsb", false),
+            ("", true),
+        ] {
+            let handle = materials.add(StandardMaterial {
+                alpha_mode: AlphaMode::Mask(0.18),
+                ..default()
+            });
+            let mut entity = world.spawn((
+                MeshMaterial3d(handle),
+                bevy::gltf::GltfMaterialName(name.into()),
+            ));
+            if meadow {
+                entity.insert(MeadowGrass);
+            }
+        }
+        world.insert_resource(materials);
+        Schedule::default()
+            .add_systems(grass_coverage)
+            .run(&mut world);
+        for (handle, name) in world
+            .query::<(
+                &MeshMaterial3d<StandardMaterial>,
+                &bevy::gltf::GltfMaterialName,
+            )>()
+            .iter(&world)
+        {
+            let mode = world
+                .resource::<Assets<StandardMaterial>>()
+                .get(&handle.0)
+                .unwrap()
+                .alpha_mode;
+            assert_eq!(
+                mode,
+                if name.starts_with("mp06") {
+                    AlphaMode::Mask(0.18)
+                } else {
+                    AlphaMode::Blend
+                }
+            );
+        }
     }
 
     #[test]

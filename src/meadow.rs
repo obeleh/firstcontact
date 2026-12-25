@@ -110,6 +110,7 @@ pub(super) fn stream(
                 .spawn((
                     Mesh3d(meshes.add(mesh.translated_by(-centre))),
                     MeshMaterial3d(material.clone()),
+                    foliage::MeadowGrass,
                     Transform::from_translation(centre),
                     ChildOf(*root),
                     bevy::light::NotShadowCaster,
