@@ -1650,6 +1650,15 @@ fn launch_offline(map: &mut Range, blast: sim::GrenadeBlast) -> u32 {
     }
     hits.len() as u32
 }
+/// A grenade going off at `blast`, heard at `eye`. No explosion recording
+/// yet: a slowed rifle report stands in for the boom.
+fn blast_sound(blast: Vec3, eye: Vec3, now: f32) -> Sound {
+    let mut boom = Sound::distant("shot.ogg", now, eye.distance(blast), 2.4);
+    boom.source = Some(blast);
+    boom.speed = 0.42;
+    boom
+}
+
 /// Metres at which another soldier's footsteps fade out.
 const STEP_REACH: f32 = 32.;
 fn remote_steps(c: &mut Controls, others: &[net::Pose], map: &Range, eye: Vec3) {
@@ -2032,12 +2041,8 @@ fn simulate(
     }
     let now = c.elapsed;
     c.sounds.extend(wound_sounds(previous_hits, p.health, now));
-    // No explosion recording yet: a slowed rifle report stands in for the boom.
     for &blast in &grenades.blasts[first_blast..] {
-        let mut boom = Sound::distant("shot.ogg", now, p.eye().distance(blast), 2.4);
-        boom.source = Some(blast);
-        boom.speed = 0.42;
-        c.sounds.push(boom);
+        c.sounds.push(blast_sound(blast, p.eye(), now));
     }
     let takeoff = !previous_hop.0 && p.jumped && now - c.hop_cues.0 > 0.3;
     let landing = p.recovery > previous_hop.1 && now - c.hop_cues.1 > 0.3;
@@ -3431,6 +3436,7 @@ fn remote_footfalls_use_motion_and_reset_on_death() {
         reload: 0.,
         ammo: 0,
         recoil: 0.,
+        aiming: false,
     };
     let eye = Vec3::Y * 1.6;
     for x in [3., 3., 3.8, 4.7, 4.7, 15.] {
@@ -3466,6 +3472,7 @@ fn a_shuffling_opponent_is_quieter_and_heard_only_close_by() {
             reload: 0.,
             ammo: 0,
             recoil: 0.,
+            aiming: false,
         };
         for x in [-1., -0.2, 0.7] {
             o.feet.x = x;
@@ -3502,6 +3509,7 @@ fn remote_hops_play_one_takeoff_and_one_landing() {
         reload: 0.,
         ammo: 0,
         recoil: 0.,
+        aiming: false,
     };
     let eye = Vec3::Y * 1.6;
     remote_steps(&mut c, &[o], &map, eye);

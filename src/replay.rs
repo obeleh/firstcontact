@@ -8,7 +8,7 @@
 //! 24-byte prefix (data length, first tick, last tick, frame count) and the
 //! deflated postcard of its frames. A recording cut off by a crash plays up
 //! to its last whole chunk.
-use crate::net::{Event, GameMode, Kill, Match, Phase, Pose, Score, Site};
+use crate::net::{Event, GameMode, GrenadeCue, Kill, Match, Phase, Pose, Score, Site};
 use crate::sim::{DT, Smoke};
 use bevy::math::Vec3;
 use flate2::{Compression, read::DeflateDecoder, write::DeflateEncoder};
@@ -34,7 +34,9 @@ pub const MAGIC: &[u8; 4] = b"FCRP";
 /// Format 10: [`Pose`] carries recoil for the replayed crosshair (#415).
 /// Format 11: each frame carries the glass panes' states (#366).
 /// Format 12: [`Score`] carries the selected rifle finish (#152).
-pub const FORMAT: u16 = 12;
+/// Format 13: [`Pose`] carries aiming down the sights, and each frame its
+/// grenade sounds and blasts (#496).
+pub const FORMAT: u16 = 13;
 /// The file name extension, without the dot.
 pub const EXTENSION: &str = "replay";
 /// Frames in a full chunk: five seconds at 64 ticks a second.
@@ -71,6 +73,10 @@ pub struct Frame {
     /// Lives that ended this tick.
     pub kills: Vec<Kill>,
     pub grenades: Vec<Vec3>,
+    /// Grenade throws, bounces and smoke ignitions heard this tick (#496).
+    pub cues: Vec<GrenadeCue>,
+    /// Grenades that went off this tick (#496).
+    pub blasts: Vec<Vec3>,
     pub smokes: Vec<Smoke>,
     /// How far open each door stands, out of 255.
     pub doors: Vec<u8>,

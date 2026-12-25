@@ -16,7 +16,7 @@
 //! Right skip five seconds and a click on the timeline jumps there. Esc
 //! leaves.
 use super::{Controls, hud_style, killcam, scene, spectate, theater};
-use crate::net::{self, Event, Kill, Pose, Score, Team};
+use crate::net::{self, Event, GrenadeCue, Kill, Pose, Score, Team};
 use crate::replay::{MarkerKind, Playback, Replay, ReplayError};
 use crate::sim::{DT, Level, Player, Range, RifleVariant, Smoke};
 use bevy::{
@@ -129,6 +129,15 @@ pub struct Watch {
     /// Kills recent enough for the kill feed, with their tick, oldest first.
     kills: Vec<(u64, Kill)>,
     grenades: Vec<Vec3>,
+    /// How far the watched soldier's sights are up, 0 to 1. A recording
+    /// keeps only whether they aim, so the sights ease up and down here at
+    /// the rifle's speed (#496).
+    ads: f32,
+    /// Whose sights those are; another soldier's start where theirs stand.
+    sights_of: Option<u64>,
+    /// Grenade sounds and blasts since the last frame (#496).
+    cues: Vec<GrenadeCue>,
+    blasts: Vec<Vec3>,
     smokes: Vec<Smoke>,
     /// How far each door stands open, out of 255.
     doors: Vec<u8>,
@@ -161,15 +170,50 @@ impl Watch {
         self.orbit = vec2(0., 0.35);
         self.distance = CHASE;
         self.refresh();
+        self.ease_sights(f32::INFINITY);
     }
 
     /// Moves the playhead on by `dt` seconds of real time and reads the
     /// soldiers under it.
     pub fn advance(&mut self, dt: f32) {
+        let mut played = 0.;
         if let Some(playback) = &mut self.playback {
+            if !playback.paused {
+                played = dt * playback.speed();
+            }
             playback.advance(dt);
         }
         self.refresh();
+        self.ease_sights(if self.jumped { f32::INFINITY } else { played });
+    }
+
+    /// Moves the sights toward the recorded aim over `dt` seconds of play.
+    fn ease_sights(&mut self, dt: f32) {
+        let Some((poses, Some(id))) = self.shown() else {
+            self.ads = 0.;
+            return;
+        };
+        let aiming = poses.iter().find(|p| p.id == id).is_some_and(|p| p.aiming);
+        let dt = if self.sights_of == Some(id) {
+            dt
+        } else {
+            f32::INFINITY
+        };
+        self.sights_of = Some(id);
+        let rifle = self
+            .scores
+            .iter()
+            .find(|s| s.id == id)
+            .map_or(RifleVariant::Service, |s| {
+                super::rifle_models::Look::of_label(&s.weapon).rifle()
+            });
+        // As fast as the server raises them for a steady soldier.
+        let step = dt * 6. * rifle.specs().ads_speed;
+        self.ads = if aiming {
+            (self.ads + step).min(1.)
+        } else {
+            (self.ads - step).max(0.)
+        };
     }
 
     fn refresh(&mut self) {
@@ -208,6 +252,8 @@ impl Watch {
                         let at = frame.tick;
                         self.kills.extend(frame.kills.into_iter().map(|k| (at, k)));
                         self.fresh.extend(frame.events.into_iter().map(|e| (at, e)));
+                        self.cues.extend(frame.cues);
+                        self.blasts.extend(frame.blasts);
                     }
                 }
                 Err(e) => broken = broken.or(Some(e)),
@@ -345,8 +391,8 @@ impl Watch {
         self.playback.as_ref().map(|_| self.scores.as_slice())
     }
 
-    // Recordings lack ADS and recoil inputs. Use a neutral hip pose and the
-    // recorded reload clock, independent of the live player's equipment.
+    // The watched soldier's rifle as recorded: its finish, the reload clock
+    // and how far down the sights, independent of the live player's kit.
     pub fn view_weapon(&self) -> Option<(super::rifle_models::Look, Player)> {
         let (poses, Some(id)) = self.shown()? else {
             return None;
@@ -361,10 +407,19 @@ impl Watch {
             });
         let mut player = killcam::soldier(pose);
         player.rifle = look.rifle();
+        player.ads = self.ads;
         player.reload = pose.reload;
         player.speed = pose.speed;
         player.stride = pose.stride;
         Some((look, player))
+    }
+
+    /// Whether the camera looks through the watched soldier's scope (#496).
+    pub fn scoped(&self) -> bool {
+        self.crosshair()
+            && self
+                .view_weapon()
+                .is_some_and(|(_, player)| player.scoped())
     }
 
     /// The crosshair shows through a living player's eyes, where it marks
@@ -760,6 +815,8 @@ pub fn update(
     }
     watch.advance(dt);
     let crosshair = watch.crosshair();
+    // Through a scope its mask replaces the rifle, as in live play.
+    let scoped = watch.scoped();
     if let Some((_, player)) = watch.view_weapon() {
         super::position_rifle(
             &mut rifle,
@@ -769,16 +826,21 @@ pub fn update(
         );
     }
     for mut visibility in &mut rig {
-        visibility.set_if_neq(if crosshair {
+        visibility.set_if_neq(if crosshair && !scoped {
             Visibility::Inherited
         } else {
             Visibility::Hidden
         });
     }
+    // Through the eyes the lens zooms as the soldier aims (#496).
+    let zoom = watch
+        .view_weapon()
+        .filter(|_| crosshair)
+        .map_or(0., |(_, player)| player.rifle.specs().ads_zoom * player.ads);
     if let Some(view) = watch.camera(&map, time.elapsed_secs() * 0.4) {
         *camera.0 = view;
         if let Projection::Perspective(lens) = &mut *camera.1 {
-            lens.fov = 1.05;
+            lens.fov = 1.05 - zoom;
         }
     }
     c.listener = watch
@@ -809,6 +871,7 @@ pub fn effects(
     if watch.just_closed {
         c.marks.clear();
         c.tracers.clear();
+        c.walkers.clear();
         grenades.live.clear();
         grenades.smokes.clear();
         return;
@@ -816,14 +879,18 @@ pub fn effects(
     let Some(playback) = watch.playback.as_ref().filter(|_| watch.open) else {
         return;
     };
-    if !playback.paused {
+    let paused = playback.paused;
+    if !paused {
         c.elapsed += time.delta_secs() * playback.speed();
     }
     let now = c.elapsed;
     if std::mem::take(&mut watch.jumped) {
         c.marks.clear();
         c.tracers.clear();
+        c.walkers.clear();
         watch.fresh.clear();
+        watch.cues.clear();
+        watch.blasts.clear();
     }
     let listener = c.listener.clone().unwrap_or_else(|| p.clone());
     let eyes = watch.shown().and_then(|(_, eyes)| eyes);
@@ -865,6 +932,8 @@ pub fn effects(
                 .push_back(super::Impact::new(hit, plate, false, now));
         }
     }
+    let blasts = recorded_sounds(&mut watch, &mut c, &map, listener.eye(), paused);
+    grenades.blasts.extend(blasts);
     c.tracers.retain(|tracer| tracer.span(now).is_some());
     grenades.live.clone_from(&watch.grenades);
     grenades.smokes.clone_from(&watch.smokes);
@@ -882,6 +951,30 @@ pub fn effects(
         &mut voices,
         &mut commands,
     );
+}
+
+/// Queues what live play would let the listener at `eye` hear: footsteps,
+/// jumps and landings from the recorded poses, and the grenades' throws,
+/// bounces and blasts (#496). Returns the blasts, which also flash.
+fn recorded_sounds(
+    watch: &mut Watch,
+    c: &mut Controls,
+    map: &Range,
+    eye: Vec3,
+    paused: bool,
+) -> Vec<Vec3> {
+    if !paused {
+        super::remote_steps(c, &watch.poses, map, eye);
+    }
+    for cue in std::mem::take(&mut watch.cues) {
+        super::grenade_audio::play(c, eye, cue);
+    }
+    let blasts = std::mem::take(&mut watch.blasts);
+    for &blast in &blasts {
+        let boom = super::blast_sound(blast, eye, c.elapsed);
+        c.sounds.push(boom);
+    }
+    blasts
 }
 
 /// `12:05`.
@@ -1569,6 +1662,127 @@ mod tests {
         watch.playback.as_mut().unwrap().seek(1.9);
         watch.advance(0.);
         assert!(watch.jumped && watch.fresh.is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Two seconds of the recording player walking at 3.8 m/s along x on
+    /// flat ground: aiming from 0.25 to 0.75 s, a grenade thrown at tick 20
+    /// that bounces at 30 and goes off at 40, and a jump at 1.5 s.
+    fn walk() -> (PathBuf, Replay) {
+        let dir = std::env::temp_dir().join(format!("fc-walk-{}", getrandom::u64().unwrap()));
+        let mut rec = Recorder::create(
+            &dir,
+            Header {
+                game_version: "0.123.0".into(),
+                map: "Embassy".into(),
+                mode: GameMode::Deathmatch,
+                started: 1_798_065_665,
+                me: ME,
+            },
+        )
+        .unwrap();
+        for tick in 0..128u64 {
+            let mut me = pose(ME, -20. + tick as f32 * 3.8 * DT, true);
+            me.speed = Vec3::X * 3.8;
+            me.height = 1.75;
+            me.aiming = (16..48).contains(&tick);
+            me.jumped = (96..110).contains(&tick);
+            let at = vec3(-15., 0.2, 1.);
+            rec.record(Frame {
+                tick: 1000 + tick,
+                poses: vec![me],
+                cues: match tick {
+                    20 => vec![net::GrenadeCue::Throw(at)],
+                    30 => vec![net::GrenadeCue::Bounce(at)],
+                    _ => vec![],
+                },
+                blasts: if tick == 40 { vec![at] } else { vec![] },
+                scores: (tick == 0).then(|| {
+                    vec![Score {
+                        id: ME,
+                        name: "Sjuul".into(),
+                        ..default()
+                    }]
+                }),
+                ..default()
+            })
+            .unwrap();
+        }
+        let path = rec.finish().unwrap();
+        (dir, Replay::open(&path).unwrap())
+    }
+
+    #[test]
+    fn a_replay_plays_the_watched_soldiers_steps_jumps_and_grenades() {
+        let (dir, replay) = walk();
+        let mut map = Range::default();
+        map.block("ground", vec3(0., -0.5, 0.), vec3(90., 1., 90.), 0);
+        let mut c = Controls::default();
+        let mut watch = Watch::default();
+        watch.start(replay);
+        watch.jumped = false;
+        let mut heard = vec![];
+        let mut blasts = vec![];
+        // Play the first second in 60 frames, as the viewer would.
+        for _ in 0..60 {
+            watch.advance(1. / 60.);
+            let eye = watch.poses[0].feet + Vec3::Y * 1.6;
+            blasts.extend(recorded_sounds(&mut watch, &mut c, &map, eye, false));
+            heard.extend(c.sounds.drain(..).map(|s| s.path));
+        }
+        let banks = [super::super::GRAVEL, super::super::GRASS].concat();
+        let steps = heard.iter().filter(|p| banks.contains(p)).count();
+        assert!(steps >= 1, "a second's walk is heard: {heard:?}");
+        assert_eq!(
+            heard.iter().filter(|p| **p == "zing.ogg").count(),
+            1,
+            "one throw"
+        );
+        assert_eq!(blasts.len(), 1, "one blast, which flashes too");
+        assert!(heard.contains(&"shot.ogg"), "and booms: {heard:?}");
+        // Paused, the soldiers stand and nothing more is heard.
+        watch.playback.as_mut().unwrap().paused = true;
+        for _ in 0..10 {
+            watch.advance(1. / 60.);
+            recorded_sounds(&mut watch, &mut c, &map, Vec3::Y, true);
+        }
+        assert!(c.sounds.is_empty());
+        // Seeking back replays none of the cues again.
+        watch.playback.as_mut().unwrap().paused = false;
+        watch.playback.as_mut().unwrap().seek(0.1);
+        watch.advance(0.);
+        assert!(watch.jumped && watch.cues.is_empty() && watch.blasts.is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_watched_soldiers_sights_rise_and_fall_as_recorded() {
+        let (dir, replay) = walk();
+        let mut watch = Watch::default();
+        watch.start(replay);
+        // The effects take the start's jump on the first frame.
+        watch.jumped = false;
+        let sights = |w: &Watch| w.view_weapon().unwrap().1.ads;
+        assert_eq!(sights(&watch), 0., "at the hip to start");
+        watch.advance(0.24);
+        assert_eq!(sights(&watch), 0., "not yet aiming");
+        watch.advance(0.05);
+        let rising = sights(&watch);
+        assert!(rising > 0. && rising < 1., "eases up: {rising}");
+        watch.advance(0.3);
+        assert_eq!(sights(&watch), 1., "up through the sights");
+        let fov_drop = watch.view_weapon().unwrap().1.rifle.specs().ads_zoom;
+        assert!(fov_drop > 0.);
+        assert!(
+            !watch.scoped(),
+            "a service rifle has iron sights, not a scope"
+        );
+        watch.advance(0.5);
+        assert_eq!(sights(&watch), 0., "back at the hip");
+        // A jump lands the sights where the recording stands.
+        watch.playback.as_mut().unwrap().seek(0.5);
+        watch.advance(0.);
+        assert_eq!(sights(&watch), 1.);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
