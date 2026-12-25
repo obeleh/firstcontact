@@ -478,6 +478,14 @@ pub fn setup(
                 ..default()
             },
             TextColor(color(hud_style::TEXT_SECONDARY)),
+            children![
+                (TextSpan::default(), TextFont::from_font_size(13.)),
+                (
+                    TextSpan::default(),
+                    TextFont::from_font_size(13.),
+                    TextColor(color(hud_style::TEXT_SECONDARY))
+                ),
+            ],
             Node {
                 padding: UiRect::axes(px(10), px(5)),
                 ..default()
@@ -890,15 +898,16 @@ const PRESET_SHOWN: f32 = 2.;
 
 /// The bottom-centre readout: frame rate and ping (#503), and for a moment
 /// after F3 the graphics preset it picked.
-pub fn fps_label(fps: u32, ping_ms: Option<u32>, preset: Option<&str>) -> String {
-    let mut label = format!("{fps} FPS");
-    if let Some(ms) = ping_ms {
-        label += &format!("  /  {ms} ms");
-    }
-    if let Some(preset) = preset {
-        label += &format!("  /  F3 {preset}");
-    }
-    label
+fn fps_label(fps: u32, ping_ms: Option<u32>, preset: Option<&str>) -> [String; 3] {
+    [
+        format!("{fps} FPS"),
+        ping_ms
+            .map(|ms| format!("  /  {ms} ms"))
+            .unwrap_or_default(),
+        preset
+            .map(|name| format!("  /  F3 {name}"))
+            .unwrap_or_default(),
+    ]
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -909,7 +918,8 @@ pub fn fps(
     time: Res<Time<Real>>,
     link: Option<Res<net::Client>>,
     mut readouts: ResMut<Readouts>,
-    mut label: Single<&mut Text, With<Fps>>,
+    label: Single<Entity, With<Fps>>,
+    mut writer: TextUiWriter,
 ) {
     if detail.is_changed() && !detail.is_added() {
         *preset_until = time.elapsed_secs() + PRESET_SHOWN;
@@ -926,9 +936,16 @@ pub fn fps(
         .and_then(|link| link.ping_ms())
         .map(|ms| ms.round() as u32);
     let preset = (time.elapsed_secs() < *preset_until).then(|| detail.label());
-    label.0 = fps_label(readouts.fps, readouts.ping_ms, preset);
+    let [rate, ping, mut detail_label] = fps_label(readouts.fps, readouts.ping_ms, preset);
     if preset.is_some() && dynamic.scale < 1. {
-        label.0 += &format!(" {:.0}%", dynamic.scale * 100.);
+        detail_label += &format!(" {:.0}%", dynamic.scale * 100.);
+    }
+    // Clear the span on disconnect. Only the ping takes the latency tint.
+    *writer.text(*label, 0) = rate;
+    *writer.text(*label, 1) = ping;
+    *writer.text(*label, 2) = detail_label;
+    if let Some(ms) = readouts.ping_ms {
+        writer.color(*label, 1).0 = hud_style::ping_color(ms);
     }
 }
 
@@ -971,10 +988,10 @@ fn readouts_average_the_last_three_samples() {
 
 #[test]
 fn the_frame_readout_shows_ping_and_the_preset_only_after_f3() {
-    assert_eq!(fps_label(60, None, None), "60 FPS");
-    assert_eq!(fps_label(60, Some(42), None), "60 FPS  /  42 ms");
+    assert_eq!(fps_label(60, None, None).concat(), "60 FPS");
+    assert_eq!(fps_label(60, Some(42), None).concat(), "60 FPS  /  42 ms");
     assert_eq!(
-        fps_label(60, Some(42), Some("High")),
+        fps_label(60, Some(42), Some("High")).concat(),
         "60 FPS  /  42 ms  /  F3 High"
     );
 }

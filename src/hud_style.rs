@@ -30,6 +30,15 @@ pub const WARN_AMBER: u32 = 0xffb84d;
 pub const ALERT_RED: u32 = 0xff5c4d;
 pub const INJURY_PEACH: u32 = 0xffb49a;
 
+/// Round-trip latency in the status strip and the Tab scoreboard.
+pub fn ping_color(ms: u32) -> Color {
+    match ms {
+        0..70 => Color::srgb(0.49, 0.77, 0.63),
+        70..140 => Color::srgb(1.0, 0.68, 0.33),
+        _ => Color::srgb(1.0, 0.36, 0.30),
+    }
+}
+
 pub const BORDER_NORMAL: Color = Color::srgba(0.45, 0.62, 0.54, 0.38);
 pub const BORDER_WARN: Color = Color::srgba(1.0, 0.72, 0.30, 0.72);
 pub const BORDER_ALERT: Color = Color::srgba(1.0, 0.36, 0.30, 0.85);
