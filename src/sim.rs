@@ -1343,6 +1343,8 @@ pub struct Player {
     pub pitch: f32,
     pub height: f32,
     pub prone: bool,
+    /// Body heading while prone, independent of the direction of aim.
+    pub prone_yaw: f32,
     pub jog: bool,
     /// Held shuffle walk: a slow, careful step that barely makes a sound (#208).
     pub shuffle: bool,
@@ -1366,6 +1368,8 @@ pub struct Player {
     /// the client's prediction alike, so it needs no room on the wire.
     #[serde(skip)]
     pub climbing: bool,
+    /// Local footstep cadence survives prediction replay on the client.
+    #[serde(skip)]
     pub steps: f32,
     pub flash: f32,
     /// Set at takeoff and cleared by the landing it causes.
@@ -1413,6 +1417,7 @@ impl Default for Player {
             pitch: 0.,
             height: STAND_HEIGHT,
             prone: false,
+            prone_yaw: 0.,
             jog: false,
             shuffle: false,
             speed: Vec3::ZERO,
@@ -1528,6 +1533,38 @@ fn hip_spread(time: f32, ammo: u8, cone: f32) -> Quat {
     Quat::from_rotation_y(radius * angle.cos()) * Quat::from_rotation_x(radius * angle.sin())
 }
 impl Player {
+    const PRONE_LIMIT: f32 = 65_f32.to_radians();
+
+    /// Mouse deltas can cross half a turn in one frame. Preserve their
+    /// direction so a fast flick cannot wrap to the opposite shoulder.
+    pub fn turn_by(&mut self, delta: f32) {
+        self.yaw += delta;
+        if self.prone {
+            self.yaw = self.yaw.clamp(
+                self.prone_yaw - Self::PRONE_LIMIT,
+                self.prone_yaw + Self::PRONE_LIMIT,
+            );
+        }
+    }
+
+    /// Keep absolute network angles on the same arc across the ±π seam.
+    pub fn limited_yaw(&self, yaw: f32) -> f32 {
+        if !self.prone {
+            return yaw;
+        }
+        let limit = Self::PRONE_LIMIT;
+        let delta = yaw - self.prone_yaw;
+        let twist = delta.sin().atan2(delta.cos());
+        self.prone_yaw + twist.clamp(-limit, limit)
+    }
+
+    pub fn set_prone(&mut self, prone: bool) {
+        if prone && !self.prone {
+            self.prone_yaw = self.yaw;
+        }
+        self.prone = prone;
+    }
+
     pub fn select_role(&mut self, role: UnitRole) {
         self.role = role;
         self.medkits = role.specs().medkits;
@@ -2500,6 +2537,12 @@ impl Player {
         }
         self.keep_body_clear(map);
         let distance = (self.feet - before).xz().length();
+        if self.prone && was_grounded && movement != Vec2::ZERO {
+            // A quarter metre catches up even at full twist. Sliding along
+            // a wall counts, pushing against one without moving does not.
+            let turn = Self::PRONE_LIMIT * distance / 0.25;
+            self.prone_yaw += (self.yaw - self.prone_yaw).clamp(-turn, turn);
+        }
         self.steps += distance;
         // Keep the takeoff phase in snapshots. Ground motion advances it
         // again from the same point, including the landing recovery.
@@ -2573,7 +2616,7 @@ impl Player {
                 1.
             };
             self.pitch = (self.pitch + rise).min(1.47);
-            self.yaw += drift;
+            self.turn_by(drift);
             self.recoil = (self.recoil + (0.018 + 0.004 * buildup) * scale * early).min(0.085);
             self.kick += (0.005 + 0.002 * buildup) * sway * early * (self.ammo as f32 * 2.4).sin();
             self.burst = (self.burst + 0.30).min(1.15);

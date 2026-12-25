@@ -189,11 +189,12 @@ impl Input {
             p.charge = 0.;
             return None;
         }
-        let turn = (self.yaw - p.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
+        p.set_prone(self.prone);
+        let yaw = p.limited_yaw(self.yaw);
+        let turn = (yaw - p.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
             - std::f32::consts::PI;
-        p.yaw = self.yaw;
+        p.yaw = yaw;
         p.pitch = self.pitch.clamp(-1.47, 1.47);
-        p.prone = self.prone;
         // Through a scope the sprint key holds breath instead.
         p.jog = self.jog && !p.optic_up();
         p.breathe(self.jog, DT);
@@ -5817,6 +5818,61 @@ mod tests {
             ..default()
         }
     }
+    #[test]
+    fn prone_turn_stops_each_way_until_a_short_crawl() {
+        let map = Range::layout();
+        let body = 175_f32.to_radians();
+        let mut p = Player {
+            feet: Vec3::new(-5., 0., 0.),
+            yaw: body,
+            ..default()
+        };
+        let mut cmd = Input {
+            prone: true,
+            yaw: -90_f32.to_radians(),
+            ..default()
+        };
+        let check =
+            |yaw: f32, degrees: f32| assert!(((yaw - body).to_degrees() - degrees).abs() < 0.001);
+        for _ in 0..120 {
+            cmd.apply(&mut p, &map);
+            check(p.yaw, 65.);
+        }
+        p.turn_by(4.);
+        check(p.yaw, 65.);
+        p.turn_by(-1_f32.to_radians());
+        cmd.yaw = p.yaw;
+        cmd.apply(&mut p, &map);
+        check(p.yaw, 64.);
+        cmd.yaw = body - 2.;
+        cmd.apply(&mut p, &map);
+        check(p.yaw, -65.);
+        cmd.yaw = p.yaw;
+        cmd.movement = Vec2::X;
+        let start = p.feet;
+        for _ in 0..90 {
+            cmd.apply(&mut p, &map);
+            check(p.yaw, -65.);
+            if p.feet.distance(start) >= 0.25 {
+                break;
+            }
+            check(p.prone_yaw, -65. * p.feet.distance(start) / 0.25);
+        }
+        check(p.prone_yaw, -65.);
+        cmd.yaw -= 1.;
+        cmd.apply(&mut p, &map);
+        assert!((p.yaw - cmd.yaw).abs() < 1e-5);
+        for duck in [true, false] {
+            cmd = Input {
+                duck,
+                yaw: p.yaw + 2.5,
+                ..default()
+            };
+            cmd.apply(&mut p, &map);
+            assert_eq!(p.yaw, cmd.yaw);
+        }
+    }
+
     /// A sprint-jump on an open Range lane through `Input::apply`. Each
     /// airborne tick strafes with `strafe` and turns the view by `turn`
     /// radians per second. Returns the takeoff-to-landing distance, the
@@ -8576,8 +8632,8 @@ mod tests {
         let encoded =
             transport::encode(&transport::Reply::Welcome(Level::Embassy, 3, revision)).unwrap();
         assert!(
-            encoded.starts_with(b"FC58"),
-            "expected FC58 tag, got {:?}",
+            encoded.starts_with(b"FC59"),
+            "expected FC59 tag, got {:?}",
             &encoded[..4.min(encoded.len())]
         );
         match transport::decode::<transport::Reply>(&encoded).unwrap() {
@@ -8599,7 +8655,7 @@ mod tests {
             b"FC29", b"FC30", b"FC31", b"FC32", b"FC33", b"FC34", b"FC35", b"FC36", b"FC37",
             b"FC38", b"FC39", b"FC40", b"FC41", b"FC42", b"FC43", b"FC44", b"FC45", b"FC46",
             b"FC47", b"FC48", b"FC49", b"FC50", b"FC51", b"FC52", b"FC53", b"FC54", b"FC55",
-            b"FC56", b"FC57",
+            b"FC56", b"FC57", b"FC58",
         ] {
             let mut legacy = tag.to_vec();
             legacy.extend_from_slice(&[0; 8]);
