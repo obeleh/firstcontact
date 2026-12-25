@@ -933,8 +933,7 @@ impl Joint {
                 // foot comes up, and throughout crawling and ladder poses.
                 // Keep the sole flat through the last millimetre of contact.
                 let lift = ((ankle.y - 0.067) / 0.149).clamp(0., 1.);
-                let prone = ((0.5 - figure.chest.translation.y) / 0.27).clamp(0., 1.);
-                let follow = lift.max(prone);
+                let follow = lift.max(figure.prone);
                 let rest = Quat::from_rotation_y(-side * 0.08);
                 Transform::from_translation(ankle).with_rotation(
                     rest.slerp(shin.at.rotation, follow * follow * (3. - 2. * follow)),

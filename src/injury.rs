@@ -416,6 +416,7 @@ impl Limb {
 /// included (#164).
 #[derive(Clone, Copy)]
 pub struct Figure {
+    pub prone: f32,
     pub chest: Transform,
     pub arms: Transform,
     /// Left then right.
@@ -443,7 +444,18 @@ impl Figure {
         // the feet fixed in their own frame.
         if !climbing && speed.y.abs() < 0.35 {
             let weight = smoothstep(movement.xz().length() / 0.45) * (1. - rig.prone);
-            let shift = vec3(-0.024 * stride.cos(), -0.032 * phase * phase, 0.) * weight;
+            // Drive the shoulders into the rifle without pitching the barrel.
+            // Keep the shoulder pivot attached as the torso leans forward.
+            let drive = smoothstep(-movement.z / 0.72) * (1. - rig.prone);
+            let pivot = vec3(0., 0.446, -0.015);
+            let shoulder = rig.chest.rotation * pivot;
+            rig.chest.rotation *= Quat::from_rotation_x(-0.185 * drive);
+            rig.arms.translation += rig.chest.rotation * pivot - shoulder;
+            let shift = vec3(
+                -0.031 * stride.cos(),
+                -0.032 * phase * phase - 0.035 * drive,
+                0.,
+            ) * weight;
             rig.chest.translation += shift;
             rig.arms.translation += shift;
         }
@@ -470,6 +482,7 @@ impl Figure {
             (thigh, shin)
         });
         Self {
+            prone: rig.prone,
             chest: rig.chest,
             arms,
             thighs: limbs.map(|l| l.0),
