@@ -1723,10 +1723,11 @@ mod tests {
         let steps = heard.iter().filter(|p| banks.contains(p)).count();
         assert!(steps >= 1, "a second's walk is heard: {heard:?}");
         assert_eq!(
-            heard.iter().filter(|p| **p == "zing.ogg").count(),
+            heard.iter().filter(|p| **p == "stand.ogg").count(),
             1,
             "one throw"
         );
+        assert!(!heard.contains(&"zing.ogg"), "no bullet zing on release");
         assert_eq!(blasts.len(), 1, "one blast, which flashes too");
         assert!(heard.contains(&"shot.ogg"), "and booms: {heard:?}");
         // Paused, the soldiers stand and nothing more is heard.
