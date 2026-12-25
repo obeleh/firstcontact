@@ -32,8 +32,9 @@ fc-map-convert --input <source-map> --inspect
 | `-i, --input <PATH>` | Read-only source map file (`.map`, `.env`, or synthetic `.json`). |
 | `-o, --output <PATH>` | Destination `.map.json` file path. |
 | `--mission <PATH>` | Optional Ghost Recon 1 `.mis` companion file for spawn zones (`Map Base`, `Insertion Zone`, `Map Point`). |
-| `--textures-out <DIR>` | Decode companion GR1 `.rsb` bitmaps (RGB565, ARGB4444, ARGB1555, BGR888, BGRA8888) into RGBA8 `.png` files in `DIR` (case-insensitive companion lookup). |
-| `--visual-glb-out <PATH>` | Export full triangle geometry, normals, UVs, and embedded PNG textures to a `.glb` file (and emit an exact `collision_mesh` trimesh). |
+| `--textures-out <DIR>` | Decode companion GR1 `.rsb` bitmaps (RGB565, ARGB4444, ARGB1555, BGR888, BGRA8888) into PNG files or, with `--ktx2`, BC3 files in `DIR` (case-insensitive companion lookup). |
+| `--visual-glb-out <PATH>` | Export full triangle geometry, normals, UVs, and embedded textures (PNG by default) to a `.glb` file (and emit an exact `collision_mesh` trimesh). |
+| `--ktx2` | With `--visual-glb-out`, embed BC3 textures with mipmaps for the First Contact client. For other viewers or hardware without BC3 support, keep the default PNG encoding. |
 | `--visual-scene <REL>` | Relative asset path written into `MapFile.visual_scene` (e.g. `maps/castle.glb`). |
 | `--id <range\|embassy\|castle>` | Override the target First Contact level ID. |
 | `--scale <FLOAT>` | Uniform coordinate scale multiplier (default: `1.0`). |
@@ -91,11 +92,12 @@ fc-map-convert \
 
 - Converts GR1 Z-up `(x, y, z)` coordinates to First Contact Y-up `(x, z, -y)` normalized to ground `y = 0`, applying `--scale` and `--yaw-offset-deg`.
 - Extracts `MaterialList` diffuse colors, decodes companion `.rsb` textures (case-insensitively) to sample real average surface RGB colors, and optionally exports RGBA8 `.png` files via `--textures-out <DIR>`.
-- Decomposes room triangle faces (`MN = 4`) into thin coplanar wall and elevated-floor slabs so hollow interiors stay walkable, and maps foliage/prop meshes (`MN = 35` / `++*`) to `#34` scenery placements.
+- Decomposes room triangle faces (`MN = 4`) into thin coplanar wall and elevated-floor slabs so hollow interiors stay walkable, and maps foliage and prop meshes (`MN = 35` / `++*`) to scenery. The base of each prop uses the lowest source vertex relative to the same floor as the rooms.
+- Check conversion diagnostics for the map and bitmap names of missing or unreadable textures. A fallback tint can hide a missing bitmap. Verify the scene before publishing.
 - Selects up to 4 clear standing-player spawns from `.mis` `Map Base` / `Insertion Zone` / `Map Point` entries, filling remaining slots with verified non-overlapping perimeter spawns.
 
 ## Current Limitations
 
-- **Geometry approximation:** First Contact schema v2 (`#34`) represents collision solids as oriented cuboids (`SolidData`), so GR1 triangle-mesh rooms are approximated by bounding volumes rather than raw triangle soup.
-- **Textures & lighting:** `.rsb` textures, `.pob` skyboxes, and `.sht` 2D sherman collision tables are inspected/reported rather than converted.
+- **Geometry and placement**. Without a visual GLB, rooms use simplified box collision. A visual GLB export also writes collision triangles for solid faces. The converter reads prop geometry bounds. Objects stored in local coordinates still need their instance transforms for correct world placement. Earlier exports with flattened heights need reconversion from source.
+- **Textures and lighting**. The client reads native BC3 from the embedded KTX2 image through the texture source. This is specific to First Contact. Skyboxes (`.pob`) and Sherman tables (`.sht`) are not converted.
 - **Asset redistribution:** Original game files and derived proprietary assets must remain outside the public repository and releases unless redistribution rights are confirmed.

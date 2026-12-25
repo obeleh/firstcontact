@@ -69,35 +69,25 @@ pub fn encode_glb(
     let mut gltf_primitives: Vec<serde_json::Value> = Vec::new();
 
     // 1. Materials + embedded PNG or GPU-compressed KTX2 images (#128).
-    let mut uses_ktx2 = false;
     for mat in materials {
         let mut pbr = json!({
             "baseColorFactor": mat.base_color,
             "metallicFactor": 0.0,
             "roughnessFactor": mat.roughness.clamp(0.05, 1.0),
         });
-        if let Some(ktx2) = &mat.ktx2_bytes {
-            uses_ktx2 = true;
-            let bv = push_view(&mut bin, &mut buffer_views, ktx2, None);
+        // Our KTX2 payload is native BC3. Bevy reads the embedded
+        // image through texture.source and dispatches on its MIME type.
+        let image = mat
+            .ktx2_bytes
+            .as_ref()
+            .map(|bytes| (bytes, "image/ktx2"))
+            .or_else(|| mat.png_bytes.as_ref().map(|bytes| (bytes, "image/png")));
+        if let Some((bytes, mime)) = image {
+            let bv = push_view(&mut bin, &mut buffer_views, bytes, None);
             let img_idx = images.len();
             images.push(json!({
                 "bufferView": bv,
-                "mimeType": "image/ktx2",
-            }));
-            let tex_idx = textures.len();
-            textures.push(json!({
-                "sampler": 0,
-                "extensions": {
-                    "KHR_texture_basisu": { "source": img_idx }
-                }
-            }));
-            pbr["baseColorTexture"] = json!({ "index": tex_idx });
-        } else if let Some(png) = &mat.png_bytes {
-            let bv = push_view(&mut bin, &mut buffer_views, png, None);
-            let img_idx = images.len();
-            images.push(json!({
-                "bufferView": bv,
-                "mimeType": "image/png",
+                "mimeType": mime,
             }));
             let tex_idx = textures.len();
             textures.push(json!({
@@ -242,11 +232,6 @@ pub fn encode_glb(
             "wrapT": 10497,    // REPEAT
         }]);
     }
-    if uses_ktx2 {
-        root["extensionsUsed"] = json!(["KHR_texture_basisu"]);
-        root["extensionsRequired"] = json!(["KHR_texture_basisu"]);
-    }
-
     let mut json_bytes =
         serde_json::to_vec(&root).map_err(|e| format!("failed to serialize glTF JSON: {e}"))?;
     pad4(&mut json_bytes, b' ');
@@ -326,6 +311,7 @@ mod tests {
         let jlen = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
         let doc: serde_json::Value = serde_json::from_slice(&glb[20..20 + jlen]).unwrap();
         assert_eq!(doc["images"][0]["mimeType"], "image/ktx2");
-        assert_eq!(doc["extensionsUsed"][0], "KHR_texture_basisu");
+        assert_eq!(doc["textures"][0]["source"], 0);
+        assert!(doc.get("extensionsRequired").is_none());
     }
 }

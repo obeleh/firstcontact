@@ -71,10 +71,10 @@ impl RsbImage {
         ]
     }
 
-    /// Encode a grayscale detail texture brightened to match DirectX `MODULATE2X`
+    /// Prepare a grayscale detail texture brightened to match DirectX `MODULATE2X`
     /// so `macro_color * detail` preserves natural daylight brightness and crisp
     /// grass/soil micro-detail.
-    pub fn to_modulate2x_png_bytes(&self) -> Vec<u8> {
+    pub fn modulate2x(&self) -> Self {
         let mut boosted = Vec::with_capacity(self.rgba.len());
         for px in self.rgba.chunks_exact(4) {
             for &c in &px[..3] {
@@ -83,7 +83,10 @@ impl RsbImage {
             }
             boosted.push(px[3]);
         }
-        encode_png_rgba(self.width, self.height, &boosted)
+        Self {
+            rgba: boosted,
+            ..*self
+        }
     }
 }
 
