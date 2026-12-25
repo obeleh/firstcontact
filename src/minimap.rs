@@ -30,10 +30,11 @@ const VIEW: f32 = 150.;
 const VIEW_SHARE: f32 = 0.4;
 
 /// World metres from the panel's centre to its edges, for a chart `span`
-/// metres along its longer side. The chart's margin is not map.
+/// metres along its longer side. The chart's margin is not map. A chart
+/// smaller than the view fills the panel instead of floating in it (#504).
 fn radius(span: f32) -> f32 {
     let width = span / (1. + 2. * chart::PAD);
-    (VIEW_SHARE * width).max(VIEW) / 2.
+    (VIEW_SHARE * width).max(VIEW.min(span)) / 2.
 }
 /// Longest texture side in texels, matched to the chart's physical pixels.
 const RES: (u32, u32) = (128, 2048);
@@ -1259,7 +1260,11 @@ mod tests {
         );
         assert_eq!(resolution(BASE, 1., 300.), 528, "a larger map, more texels");
         assert_eq!(resolution(SIDE.1, 4., 2000.), RES.1);
-        assert_eq!(resolution(BASE, 1., 10.), RES.0);
+        assert_eq!(
+            resolution(BASE, 1., 10.),
+            264,
+            "a tiny map fills the panel too (#504)"
+        );
     }
 
     #[test]
@@ -1321,7 +1326,41 @@ mod tests {
         assert!((view(375.) - 150.).abs() < 1e-3, "the threshold");
         assert!((view(500.) - 200.).abs() < 1e-3, "{}", view(500.));
         assert!((view(1000.) - 400.).abs() < 1e-3);
-        assert!((view(60.) - 150.).abs() < 1e-3, "small maps keep 150 m");
+        // A map under 150 m fills the panel, its chart margin included.
+        let fill = |width: f32| width * (1. + 2. * chart::PAD);
+        assert!((view(60.) - fill(60.)).abs() < 1e-3, "{}", view(60.));
+        assert!((view(140.) - fill(140.)).abs() < 1e-3);
+        assert!((view(148.) - 150.).abs() < 1e-3, "no wider than the view");
+    }
+
+    #[test]
+    fn a_small_map_fills_the_panel_wherever_the_player_stands() {
+        let (_, _, min, span) = draw(&Level::Embassy.build(), |_| 256).unwrap();
+        assert!(
+            span.max_element() < VIEW,
+            "Embassy is smaller than the view"
+        );
+        let side = BASE;
+        let drawn = Drawn {
+            key: None,
+            min,
+            span,
+            side,
+        };
+        for feet in [min, min + span / 2., min + span] {
+            let at = offset(&drawn, feet, side);
+            let corner = chart_point(&drawn, min, side) + at;
+            let far = chart_point(&drawn, min + span, side) + at;
+            // The longer side runs edge to edge; the shorter one is centred.
+            let long = if span.x >= span.y { 0 } else { 1 };
+            assert!(corner[long].abs() < 1e-2, "{corner}");
+            assert!((far[long] - side).abs() < 1e-2, "{far}");
+            let short = 1 - long;
+            assert!(
+                (corner[short] - (side - far[short])).abs() < 1e-2,
+                "centred"
+            );
+        }
     }
 
     #[test]
