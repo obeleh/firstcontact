@@ -63,6 +63,14 @@ const CROSSFIRE_BEHIND: f32 = 4.;
 /// A post this close, in metres, is reached.
 const POST_REACHED: f32 = 1.5;
 
+/// A binocular order (#714) has a point to watch and a spot to approach.
+/// The mark itself can be halfway up a wall.
+#[derive(Clone, Copy)]
+struct Attack {
+    mark: Vec3,
+    at: Vec3,
+}
+
 /// A teammate, as a bot knows them (#179).
 #[derive(Clone, Copy, Debug)]
 pub struct Mate {
@@ -174,6 +182,7 @@ pub struct Bot {
     /// The partner is a human, whom the bot escorts.
     escorting: bool,
     regrouping: bool,
+    attack: Option<Attack>,
     /// The crossfire post held while escorting a human.
     post: Option<Post>,
     /// No crossfire post is looked for before this tick.
@@ -435,6 +444,7 @@ impl Bot {
             partner: None,
             escorting: false,
             regrouping: false,
+            attack: None,
             post: None,
             next_post: 0,
             flank: None,
@@ -497,6 +507,36 @@ impl Bot {
             self.regrouping = false;
             self.post = None;
         }
+    }
+
+    /// Follow the newest live mark from our side (#714). Pick the approach
+    /// once, so it stays put as we move or a teammate respawns. A mark is
+    /// an order to move, never a sighting that could trigger a shot.
+    pub fn attack_mark(&mut self, map: &Range, from: Vec3, rank: usize, mark: Option<Vec3>) {
+        if self.attack.map(|a| a.mark) == mark {
+            return;
+        }
+        self.trip = None;
+        self.nav_rest = 0;
+        self.nav_failures = 0;
+        self.attack = mark.map(|mark| {
+            // Fan out on the near side, in rows of five. Try the other
+            // approaches if the preferred flank has no footing.
+            let back = (from - mark).with_y(0.).normalize_or_zero();
+            let mut angles = [0., -0.85, 0.85, -1.5, 1.5];
+            let slot = rank % angles.len();
+            angles.swap(0, slot);
+            let radius = 3. + 2. * (rank / angles.len()) as f32;
+            let at = angles
+                .into_iter()
+                .find_map(|turn| {
+                    let p = mark + Quat::from_rotation_y(turn) * back * radius;
+                    let feet = p.with_y(landing(map, p + Vec3::Y)?);
+                    (map.in_bounds(feet) && map.fits(feet, STAND_HEIGHT)).then_some(feet)
+                })
+                .unwrap_or(mark);
+            Attack { mark, at }
+        });
     }
 
     fn partner(&self) -> Option<&Mate> {
@@ -1094,6 +1134,9 @@ impl Bot {
         params: &Params,
     ) -> (Vec2, bool) {
         let stuck = (me.feet - self.last_feet).length_squared() < 0.0004;
+        // Fight a visible opponent as usual. While the mark is live,
+        // advance on it instead of chasing old contacts or regrouping.
+        let target = target.filter(|m| m.visible || self.attack.is_none());
         let post = target.and_then(|mem| self.crossfire(map, nav, me, mem));
         if target.is_none() {
             self.post = None;
@@ -1125,7 +1168,16 @@ impl Bot {
                 .or_else(|| ((mem.feet - me.feet).with_y(0.).length() >= 3.).then_some(mem.feet)),
             None => {
                 self.flank = None;
-                if let Some(at) = self.regroup(map, me) {
+                if let Some(attack) = self.attack {
+                    if me.feet.distance(attack.at) < POST_REACHED {
+                        let dir = attack.mark - me.feet;
+                        self.patrol_yaw = (-dir.x).atan2(-dir.z);
+                        self.trip = None;
+                        self.last_feet = me.feet;
+                        return (Vec2::ZERO, false);
+                    }
+                    Some(attack.at)
+                } else if let Some(at) = self.regroup(map, me) {
                     Some(at)
                 } else if self
                     .partner()
@@ -1198,7 +1250,7 @@ impl Bot {
                     Vec3::new(f.x, 0.0, f.y)
                 }
             }
-            None if self.regrouping
+            None if (self.regrouping || self.attack.is_some())
                 && let Some(at) = destination =>
             {
                 let dir = (at - me.feet).with_y(0.);
@@ -1673,14 +1725,14 @@ fn behind(map: &Range, me: Vec3, human: Vec3, threat: Vec3) -> Option<Vec3> {
         .map(|h| at.with_y(h.point.y))
 }
 
-/// The height of ground a soldier could walk on after stepping off at `at`:
-/// the first surface within 10 m below, as `Player::walk` finds its floor.
+/// Height where the feet rest on the first walkable surface within 10 m
+/// below `at`, allowing for the rounded foot on slopes as in `Player::walk`.
 /// None for a surface too steep to stand on, and for missing ground: past
 /// the map's edge a soldier drops to the world floor but cannot walk there.
 fn landing(map: &Range, at: Vec3) -> Option<f32> {
     map.ray(at + Vec3::Y * 0.5, Vec3::NEG_Y, 10.5)
         .filter(|hit| hit.normal.y > WALKABLE_NORMAL_Y)
-        .map(|hit| hit.point.y)
+        .map(|hit| hit.point.y + crate::sim::slope_lift(hit.normal.y))
 }
 
 /// Whether the bot lands within [`SAFE_DROP`] from every point it could
@@ -1904,6 +1956,45 @@ mod tests {
         bot.assign_partner(0, 0);
         assert!(bot.partner().is_none());
         assert_ne!(bot.think(&map, &mut nav, &me, &[]).movement, Vec2::ZERO);
+    }
+
+    #[test]
+    fn escorts_advance_to_marks_then_return_without_firing_at_them() {
+        let mut map = open_field();
+        // One obstacle on the way, and a mark too high to stand on.
+        map.block("wall", vec3(0., 1.5, -8.), vec3(8., 3., 0.4), 0);
+        map.block("wall", vec3(0., 3., -20.), vec3(10., 6., 0.4), 0);
+        let mut bot = Bot::new(4, 17);
+        let mut me = Player {
+            feet: Vec3::ZERO,
+            ..default()
+        };
+        let mut nav = Nav::default();
+        let human = human_at(vec3(0., 0., 4.));
+        let high = vec3(0., 4., -19.8);
+        let next = vec3(15., 0., -16.);
+        for mark in [Some(high), Some(next), None] {
+            for _ in 0..(10. / DT) as usize {
+                nav.begin_tick();
+                bot.see_team(&[human], &[]);
+                bot.assign_partner(1, 0);
+                bot.attack_mark(&map, me.feet, 0, mark);
+                let cmd = bot.think(&map, &mut nav, &me, &[]);
+                assert!(!cmd.fire && !cmd.aim);
+                cmd.apply(&mut me, &map);
+            }
+            if let Some(at) = mark {
+                assert!(
+                    me.feet.xz().distance(at.xz()) < 4.6,
+                    "{at} from {}",
+                    me.feet
+                );
+                assert!(yaw_offset(me.yaw, at - me.feet) < 0.1);
+                assert_eq!(bot.think(&map, &mut nav, &me, &[]).movement, Vec2::ZERO);
+            } else {
+                assert!(me.feet.distance(human.feet) < 5.2, "{}", me.feet);
+            }
+        }
     }
 
     /// A human teammate standing at `feet`.
