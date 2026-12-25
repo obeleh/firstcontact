@@ -1656,7 +1656,8 @@ fn input(
         } else {
             0.002
         };
-    p.yaw -= look.x * scale;
+    p.set_prone(c.stance == Stance::Prone);
+    p.turn_by(-look.x * scale);
     p.pitch = (p.pitch - look.y * scale * if prefs.invert { -1. } else { 1. }).clamp(-1.47, 1.47);
     let down = |k| prefs.pressed(&keys, k) as u8 as f32;
     c.movement = vec2(down(KeyD) - down(KeyA), down(KeyS) - down(KeyW));
