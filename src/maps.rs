@@ -886,7 +886,7 @@ impl MapFile {
         fn bounded(value: f32, min: f32, max: f32) -> bool {
             value.is_finite() && (min..=max).contains(&value)
         }
-        if self.decorations.len() > 5376 || self.models.len() > 4096 || self.lights.len() > 24 {
+        if self.decorations.len() > 5632 || self.models.len() > 4096 || self.lights.len() > 24 {
             return Err(invalid(
                 "map exceeds decoration, model, or light count limit",
             ));
@@ -1773,6 +1773,91 @@ mod tests {
             p.walk(&map, Vec2::Y, false, 1. / 64.);
         }
         assert!(p.feet.z > -6.25);
+    }
+
+    /// Embassy's six street lamps are classical cast-iron lamps (#505): all
+    /// round, from a wide plinth up a tapering shaft into a crook that
+    /// carries a bell lantern with a glowing globe out over the street. The
+    /// street-name boards and the slim collision posts stay as they were.
+    #[test]
+    fn embassy_street_lamps_are_round_classical_lamps_with_a_crook() {
+        let map = fixture(Level::Embassy);
+        let range = map.to_range(Level::Embassy).unwrap();
+        let lamps = [
+            (-36., -7., 1.),
+            (-6., -7., 1.),
+            (18., -7., 1.),
+            (-24., 11.5, -1.),
+            (0., 11.5, -1.),
+            (24., 11.5, -1.),
+        ];
+        for (x, z, out) in lamps {
+            let iron: Vec<_> = map
+                .decorations
+                .iter()
+                .filter(|d| {
+                    (d.pos[0] - x).abs() < 0.05
+                        && (d.pos[2] - z).abs() < 1.
+                        && d.material.color == 0x1d2622
+                })
+                .collect();
+            assert!(iron.len() >= 12, "lamp at {x},{z}: {}", iron.len());
+            assert!(
+                iron.iter().all(|d| d.shape != Shape::Box),
+                "lamp at {x},{z} has square pieces"
+            );
+            // Widest at the foot, slimmer up the shaft.
+            let width_at = |y: f32| {
+                iron.iter()
+                    .filter(|d| (d.pos[2] - z).abs() < 0.01)
+                    .filter(|d| (d.pos[1] - y).abs() <= d.size[1] / 2.)
+                    .map(|d| d.size[0])
+                    .fold(0f32, f32::max)
+            };
+            assert!(width_at(0.05) > width_at(1.5) && width_at(1.5) > width_at(4.));
+            assert!(width_at(4.) > 0.1, "a shaft runs up to the crook");
+            // The crook is tilted round pieces rising over the top.
+            let tilted = iron
+                .iter()
+                .filter(|d| d.rot[0].abs() > 0.05 && d.pos[1] > 4.98)
+                .count();
+            assert!(tilted >= 3, "lamp at {x},{z}: {tilted} crook pieces");
+            let top = iron.iter().map(|d| d.pos[1]).fold(0f32, f32::max);
+            assert!((5.2..5.5).contains(&top), "crook top {top}");
+            // The globe hangs from the crook, out over the street.
+            let globes: Vec<_> = map
+                .decorations
+                .iter()
+                .filter(|d| {
+                    (d.pos[0] - x).abs() < 0.05
+                        && (d.pos[2] - z).abs() < 1.
+                        && d.material.emissive.is_some()
+                })
+                .collect();
+            assert_eq!(globes.len(), 1, "lamp at {x},{z}");
+            let globe = globes[0];
+            assert_eq!(globe.shape, Shape::Sphere);
+            assert!(((globe.pos[2] - z) * out - 0.84).abs() < 0.01);
+            assert!(globe.pos[1] < 4.8 && globe.pos[1] > 4.5);
+            // The street-name boards on the three lamps along z = -7 stay.
+            let boards = map.decorations.iter().filter(|d| {
+                d.material.color == 0xe5dcc0
+                    && (d.pos[0] - x).abs() < 0.05
+                    && (d.pos[2] - z).abs() < 0.05
+                    && (d.pos[1] - 3.6).abs() < 0.05
+            });
+            assert_eq!(boards.count(), usize::from(z < 0.), "lamp at {x},{z}");
+            // Shots still stop on the post, and only on the post.
+            let hit = range
+                .ray(Vec3::new(x, 2., z + 3. * out), Vec3::NEG_Z * out, 6.)
+                .expect("the post stops shots");
+            assert_eq!(hit.name, "metal");
+            assert!(
+                range
+                    .ray(Vec3::new(x + 0.2, 2., z + 3. * out), Vec3::NEG_Z * out, 6.)
+                    .is_none_or(|h| h.name != "metal")
+            );
+        }
     }
 
     /// The capped grey posts on Embassy's sidewalk are burgundy Amsterdam
