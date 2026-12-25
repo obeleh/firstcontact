@@ -2883,6 +2883,73 @@ mod tests {
         assert_eq!(wide, 2, "only the two mirrors stand proud");
     }
 
+    /// The dark East Alley van is a Pullman Brown step van (#645): a tall
+    /// brown box body with reflective glass, lit lamps, wheels with hubs and
+    /// a gold shield plate on each side, and collision that fits its shape.
+    #[test]
+    fn embassy_east_alley_van_is_a_brown_step_van() {
+        let map = fixture(Level::Embassy);
+        let van = |p: [f32; 3]| (24.8..=27.2).contains(&p[0]) && (-12.4..=-7.6).contains(&p[2]);
+        let parts: Vec<_> = map.decorations.iter().filter(|d| van(d.pos)).collect();
+        let body = parts
+            .iter()
+            .find(|d| d.material.color == 0x644117 && d.size[1] > 1.5)
+            .expect("a brown box body");
+        let roof = parts
+            .iter()
+            .filter(|d| d.material.color == 0x644117 && d.shape == Shape::Box)
+            .map(|d| d.pos[1] + d.size[1] / 2.)
+            .fold(0., f32::max);
+        assert!(roof > 2.2, "a step van stands tall: roof at {roof}");
+        assert!(body.material.metallic > 0.3, "painted metal reflects");
+        assert!(
+            !parts.iter().any(|d| d.material.color == 0x24282a),
+            "old dark shell gone"
+        );
+        let glass = parts
+            .iter()
+            .filter(|d| d.material.opacity.is_some())
+            .count();
+        assert_eq!(glass, 3, "windscreen and both cab side windows");
+        let lit = parts
+            .iter()
+            .filter(|d| d.material.emissive.is_some())
+            .count();
+        assert_eq!(lit, 4, "two headlights and two tail lights");
+        let wheels = parts
+            .iter()
+            .filter(|d| {
+                d.shape == Shape::Cylinder && [0x1C1C1C, 0xB8BCC2].contains(&d.material.color)
+            })
+            .count();
+        assert_eq!(wheels, 8, "four tyres and four hubs");
+        let shields = parts
+            .iter()
+            .filter(|d| d.material.color == 0xC8A04A)
+            .count();
+        assert_eq!(shields, 4, "a two-piece gold shield on each side");
+
+        let range = map.to_range(Level::Embassy).unwrap();
+        // Shots meet the body at its sides and up at the roof line...
+        for y in [0.5, 1.4, 2.2] {
+            let hit = range
+                .ray(Vec3::new(23., y, -10.), Vec3::X, 3.)
+                .expect("the van side");
+            assert_eq!(hit.name, "metal");
+            assert!((hit.point.x - 25.05).abs() < 0.02, "{}", hit.point);
+        }
+        // ...and at the front: the low nose, then the windscreen set back.
+        let low = range.ray(Vec3::new(26., 0.5, -14.), Vec3::Z, 3.).unwrap();
+        assert!((low.point.z + 12.).abs() < 0.02, "{}", low.point);
+        let high = range.ray(Vec3::new(26., 1.6, -14.), Vec3::Z, 3.).unwrap();
+        assert!((high.point.z + 11.75).abs() < 0.02, "{}", high.point);
+        assert!(
+            range
+                .ray(Vec3::new(26., 2.45, -14.), Vec3::Z, 6.)
+                .is_none_or(|h| h.name != "metal")
+        );
+    }
+
     #[test]
     fn validation_rejects_wrong_schema_and_id() {
         let mut rust = fixture(Level::Range);
