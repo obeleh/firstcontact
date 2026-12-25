@@ -29,6 +29,20 @@ enum Change {
 }
 
 impl MasterVolume {
+    /// Starts at the saved `level` (#598), so the first sounds play at it.
+    /// At 0% the last audible level is full volume, for when it rises again.
+    pub fn at(level: f32) -> Self {
+        let level = level.clamp(0., 1.);
+        Self {
+            level,
+            audible: if level == 0. { 1. } else { level },
+        }
+    }
+
+    pub fn level(&self) -> f32 {
+        self.level
+    }
+
     /// The last level above zero. Systems that set a sink's volume every frame
     /// multiply by this; at 0% the sinks are muted and keep that volume for
     /// when the sound comes back.
@@ -98,5 +112,22 @@ mod tests {
         assert_eq!(master.set(1.), Some(Change::Scale(2.)));
         assert_eq!(master.set(7.), None);
         assert_eq!(master.audible(), 1.);
+    }
+
+    #[test]
+    fn the_mixer_starts_at_the_saved_level() {
+        for (saved, level, audible) in
+            [(0., 0., 1.), (0.35, 0.35, 0.35), (1., 1., 1.), (3., 1., 1.)]
+        {
+            let mut master = MasterVolume::at(saved);
+            assert_eq!(
+                (master.level(), master.audible()),
+                (level, audible),
+                "{saved}"
+            );
+            assert_eq!(master.set(saved), None, "the first frame changes nothing");
+        }
+        let mut muted = MasterVolume::at(0.);
+        assert_eq!(muted.set(0.5), Some(Change::Scale(0.5)));
     }
 }
