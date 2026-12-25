@@ -181,6 +181,8 @@ impl Input {
             p.charge = 0.;
             return None;
         }
+        let turn = (self.yaw - p.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
+            - std::f32::consts::PI;
         p.yaw = self.yaw;
         p.pitch = self.pitch.clamp(-1.47, 1.47);
         p.prone = self.prone;
@@ -207,6 +209,7 @@ impl Input {
         if self.jump && !self.duck && !self.prone {
             p.try_jump(map, self.movement);
         }
+        p.air_strafe(self.movement, turn, DT);
         p.walk(map, self.movement, self.duck, DT);
         if p.health.hp == 0 {
             p.charge = 0.;
@@ -5654,6 +5657,94 @@ mod tests {
             jog,
             ..default()
         }
+    }
+    /// A sprint-jump on an open Range lane through `Input::apply`. Each
+    /// airborne tick strafes with `strafe` and turns the view by `turn`
+    /// radians per second. Returns the takeoff-to-landing distance, the
+    /// fastest horizontal air speed and the player after landing.
+    fn sprint_jump(strafe: f32, turn: f32) -> (f32, f32, Player) {
+        let map = Range::layout();
+        let mut p = Player {
+            feet: Vec3::new(-5., 0., 0.),
+            ..default()
+        };
+        let mut input = Input {
+            movement: Vec2::NEG_Y,
+            jog: true,
+            ..default()
+        };
+        for _ in 0..64 {
+            input.apply(&mut p, &map);
+        }
+        input.jump = true;
+        input.apply(&mut p, &map);
+        input.jump = false;
+        let start = p.feet;
+        assert!(p.jumped && p.velocity != 0., "the sprint-jump took off");
+        input.movement = Vec2::new(strafe, -1.);
+        let mut fastest: f32 = 0.;
+        for _ in 0..128 {
+            if p.velocity == 0. {
+                break;
+            }
+            input.yaw += turn * DT;
+            fastest = fastest.max(p.speed.xz().length());
+            input.apply(&mut p, &map);
+        }
+        assert_eq!(p.velocity, 0., "the jump landed");
+        ((p.feet - start).xz().length(), fastest, p)
+    }
+    #[test]
+    fn a_matched_air_strafe_carries_a_sprint_jump_further_within_the_cap() {
+        let (plain, plain_top, _) = sprint_jump(0., 0.);
+        // Forward alone and a strafe with a steady view gain nothing.
+        let (strafe, _, _) = sprint_jump(1., 0.);
+        assert!(
+            (strafe - plain).abs() < 0.01,
+            "strafe {strafe} plain {plain}"
+        );
+        // Turning against the strafe gains nothing either.
+        let (against, _, _) = sprint_jump(1., 1.2);
+        assert!(against <= plain + 0.01, "against {against} plain {plain}");
+        // A right strafe with a right turn at the optimal rate (yaw falls).
+        let (best, top, landed) = sprint_jump(1., -1.2);
+        let gain = best / plain - 1.;
+        assert!(
+            (0.08..=0.12).contains(&gain),
+            "gain {gain}: {best} vs {plain}"
+        );
+        // The cap holds: never above 1.12 times sprint pace.
+        assert!(
+            top <= plain_top * 1.12 + 1e-3,
+            "top {top} sprint {plain_top}"
+        );
+        // The left strafe mirrors it.
+        let (left, _, _) = sprint_jump(-1., 1.2);
+        assert!((left - best).abs() < 0.02, "left {left} right {best}");
+        // A whipped mouse, twice the optimal rate, gains nothing.
+        let (whip, _, _) = sprint_jump(1., -2.4);
+        assert!(whip < plain * 1.02, "whip {whip} plain {plain}");
+        // The landing scrubs the extra speed like any other jump.
+        assert!(landed.recovery > 0.);
+        assert!(landed.speed.xz().length() <= plain_top * 0.56 * 1.12 + 1e-3);
+    }
+    #[test]
+    fn an_air_strafe_needs_a_sprint_jump() {
+        // A fall or a running jump gains nothing from a strafe and turn.
+        let mut p = Player {
+            feet: Vec3::new(-5., 0., 0.),
+            speed: Vec3::new(0., 0., -3.8),
+            velocity: 2.,
+            ..default()
+        };
+        p.air_strafe(Vec2::new(1., -1.), -1.2 * DT, DT);
+        assert_eq!(p.speed.z, -3.8, "a fall is no jump");
+        p.jumped = true;
+        p.air_strafe(Vec2::new(1., -1.), -1.2 * DT, DT);
+        assert_eq!(p.speed.z, -3.8, "a running jump is no sprint-jump");
+        p.speed.z = -6.;
+        p.air_strafe(Vec2::new(1., -1.), -1.2 * DT, DT);
+        assert!(p.speed.z < -6., "a sprint-jump gains");
     }
     #[test]
     fn a_held_shuffle_slows_the_server_player_and_reaches_the_snapshot() {

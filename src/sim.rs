@@ -1401,6 +1401,35 @@ impl Default for Player {
 pub const RECOVERY_SECONDS: f32 = 0.4;
 /// Share of horizontal speed kept through a jump landing and its recovery.
 const LANDING_CARRY: f32 = 0.55;
+/// Standing sprint pace in metres per second, before health and role scaling.
+const SPRINT_PACE: f32 = 6.0;
+
+/// Tunables for the single sprint-jump air strafe (#482).
+///
+/// These are constants, not a runtime resource: the server and every
+/// client's prediction must move a player the same way, so a tuned value
+/// ships with the build.
+pub struct MovementConfig {
+    /// Speed gained per second of air strafe at the optimal turn rate, in m/s².
+    pub air_accelerate: f32,
+    /// The Quake test: the strafe direction may carry at most this much of
+    /// the motion (velocity · strafe direction, m/s) for the strafe to gain.
+    pub air_wish_speed_cap: f32,
+    /// Yaw rate toward the strafe side that gains the most, in rad/s. The
+    /// gain falls to zero at twice this rate, so a whipped mouse gains nothing.
+    pub optimal_turn_rate: f32,
+    /// Hard ceiling on horizontal air speed, as a multiple of the player's
+    /// sprint pace.
+    pub max_air_speed_multiplier: f32,
+}
+
+pub const MOVEMENT: MovementConfig = MovementConfig {
+    air_accelerate: 4.0,
+    air_wish_speed_cap: 0.8,
+    optimal_turn_rate: 1.2,
+    max_air_speed_multiplier: 1.12,
+};
+
 /// Share of the walking or crouched pace a shuffle walk keeps (#208).
 pub const SHUFFLE_PACE: f32 = 0.4;
 /// Share of the footstep volume and of its audible radius a shuffle keeps.
@@ -1963,6 +1992,46 @@ impl Player {
         }
     }
 
+    /// Air strafe during a sprint-jump (#482). `turn` is this tick's yaw
+    /// change. A strafe with a matching turn toward the strafe side adds
+    /// speed along the current heading, so the jump carries further without
+    /// bending its path. A forward key alone, a strafe without a turn, a
+    /// turn against the strafe or a fall without a jump gain nothing. The
+    /// gain stops at [`MovementConfig::max_air_speed_multiplier`] times the
+    /// sprint pace, and the landing scrubs it with the usual carry and
+    /// recovery, so chained jumps cannot stack it.
+    pub fn air_strafe(&mut self, movement: Vec2, turn: f32, dt: f32) {
+        let config = &MOVEMENT;
+        let side = movement.x.signum();
+        if !self.jumped || self.velocity == 0. || movement.x == 0. || dt <= 0. {
+            return;
+        }
+        let pace = SPRINT_PACE * self.health.pace() * self.role.specs().pace_scale;
+        let horizontal = self.speed.with_y(0.);
+        let speed = horizontal.length();
+        // Only a jump from a sprint, not from a run or a standstill.
+        if speed < 0.75 * pace {
+            return;
+        }
+        // Yaw grows to the left, so a right strafe (positive x) needs a
+        // falling yaw.
+        let rate = -turn * side / dt;
+        if rate <= 0. {
+            return;
+        }
+        let r = rate / config.optimal_turn_rate;
+        let efficiency = if r <= 1. { r } else { (2. - r).max(0.) };
+        let wish = Quat::from_rotation_y(self.yaw) * Vec3::X * side;
+        let room = config.air_wish_speed_cap - horizontal.dot(wish);
+        if room <= 0. {
+            return;
+        }
+        let gain = (config.air_accelerate * efficiency * dt).min(room);
+        let ceiling = config.max_air_speed_multiplier * pace;
+        let boosted = (speed + gain).min(ceiling.max(speed));
+        self.speed = horizontal / speed * boosted + Vec3::Y * self.speed.y;
+    }
+
     /// Moves the feet by `delta`, one horizontal axis at a time, stepping up
     /// onto low ledges and stopping the axis a wall blocks.
     fn slide(&mut self, map: &Range, delta: Vec3, was_grounded: bool) {
@@ -2142,7 +2211,7 @@ impl Player {
                 1.7
             } else if sprinting {
                 // Sprint only drives forward; backwards and sideways stay at run pace.
-                6.0
+                SPRINT_PACE
             } else {
                 3.8
             };
