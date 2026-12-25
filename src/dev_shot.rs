@@ -7,7 +7,8 @@
 //! poses in turn, starting over after the last. Set `FC_SHOT_ADS=1` to hold
 //! the sights up for motion comparisons (#171). `FC_SHOT_CYCLE` holds each
 //! pose that far through the bolt cycle after a shot, as in `0.1,0.25,0.5`
-//! (#539). With `FC_SHOT_F5` set to a
+//! (#539). `FC_SHOT_NV` switches night vision on or off by pose, as in
+//! `0,1`, starting over after the last (#541). With `FC_SHOT_F5` set to a
 //! server's admin password, an online session signs in, opens the F5 server
 //! controls and counts the settle frames only once the server grants admin,
 //! for screenshots of the admin menu (#330). Without `FC_SHOT` nothing
@@ -58,6 +59,8 @@ pub(super) struct Shots {
     rifles: Vec<RifleVariant>,
     /// How far through the bolt cycle each pose is held, by pose.
     cycle: Vec<f32>,
+    /// Whether night vision is on, by pose.
+    goggles: Vec<bool>,
     ads: bool,
     dir: PathBuf,
     shot: usize,
@@ -102,6 +105,10 @@ impl Shots {
                         .collect()
                 },
             ),
+            goggles: std::env::var("FC_SHOT_NV").map_or_else(
+                |_| vec![],
+                |list| list.split(',').map(|v| v.trim() == "1").collect(),
+            ),
             dir: std::env::var_os("FC_SHOT_DIR").map_or_else(|| ".".into(), PathBuf::from),
             shot: 0,
             frame: 0,
@@ -133,6 +140,19 @@ pub(super) fn pin(shots: Option<Res<Shots>>, mut p: ResMut<Player>) {
         p.feet = pose.feet;
         p.yaw = pose.yaw;
         p.pitch = pose.pitch;
+    }
+}
+
+/// Holds night vision on or off for the pose, as `FC_SHOT_NV` asks.
+pub(super) fn goggles(
+    shots: Option<Res<Shots>>,
+    mut nvg: ResMut<super::night_vision::NightVision>,
+) {
+    let Some(shots) = shots else {
+        return;
+    };
+    if let Some(&on) = shots.goggles.get(shots.shot % shots.goggles.len().max(1)) {
+        nvg.enabled = on;
     }
 }
 
@@ -217,6 +237,7 @@ mod tests {
             poses: parse("1,0,-2,90,-10").unwrap(),
             rifles: vec![],
             cycle: vec![],
+            goggles: vec![],
             ads: false,
             dir: PathBuf::new(),
             shot: 0,

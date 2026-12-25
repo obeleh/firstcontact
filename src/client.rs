@@ -933,6 +933,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level, m
         .add_systems(Update, feedback::draw)
         .init_resource::<muzzle_flash::MuzzleFlashes>()
         .init_resource::<night_vision::NightVision>()
+        .init_resource::<night_vision::PersonFinishes>()
         .init_resource::<wounds::WoundQueue>()
         .init_resource::<foliage::ProcessedFoliage>()
         .init_resource::<texture_stream::Stream>()
@@ -1021,7 +1022,12 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level, m
         )
         .add_systems(
             Update,
-            (dev_shot::update, dev_shot::open_f5, fullscreen::toggle),
+            (
+                dev_shot::update,
+                dev_shot::open_f5,
+                dev_shot::goggles.before(dev_shot::update),
+                fullscreen::toggle,
+            ),
         )
         .add_systems(
             Update,
@@ -1041,6 +1047,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level, m
                 muzzle_flash::update.after(kit::remotes),
                 (
                     night_vision::update.after(muzzle_flash::update),
+                    night_vision::lift_people.after(night_vision::update),
                     night_vision::fit_tubes,
                     scope::update,
                 ),

@@ -32,6 +32,18 @@ pub struct TubeMask;
 
 const MASK_HEIGHT: u32 = 270;
 
+/// The tube's flare at a full, face-on muzzle flash: a brief wash that leaves
+/// the target and cover readable (#541).
+const FLARE_PEAK: f32 = 0.5;
+/// How fast a flare fades, in seconds: gone well before the next round of
+/// automatic fire.
+const FLARE_SECONDS: f32 = 0.08;
+/// How much the tube cuts its flare gain for each recent flash it has seen,
+/// so sustained fire never builds into a washout.
+const FIRE_FATIGUE: f32 = 0.6;
+/// How long the tube remembers gunfire, in seconds.
+const FIRE_MEMORY: f32 = 0.7;
+
 fn ramp(from: f32, to: f32, x: f32) -> f32 {
     let u = ((x - from) / (to - from)).clamp(0., 1.);
     u * u * (3. - 2. * u)
@@ -102,7 +114,13 @@ pub struct NightVision {
     pub enabled: bool,
     pub adapted_light: f32,
     pub normal_light: f32,
+    /// The bloom from a sudden step into bright light.
     pub glare: f32,
+    /// The brief flare from the muzzle flashes the tube sees (#541).
+    pub flare: f32,
+    /// Recent gunfire the tube has seen, in flashes. Its flare gain backs
+    /// off as this rises.
+    pub fire_load: f32,
 }
 
 impl Default for NightVision {
@@ -112,6 +130,8 @@ impl Default for NightVision {
             adapted_light: 1.0,
             normal_light: 1.0,
             glare: 0.0,
+            flare: 0.0,
+            fire_load: 0.0,
         }
     }
 }
@@ -126,9 +146,14 @@ impl NightVision {
         } else {
             self.glare = 0.;
         }
+        self.flare = 0.;
+        self.fire_load = 0.;
     }
 
-    pub fn step(&mut self, dt: f32, scene_light: f32, flash_intensity: f32) {
+    /// Advances the tube by `dt` in `scene_light`, with `flash` the strength
+    /// of the muzzle flashes in view, from
+    /// [`muzzle_flash::MuzzleFlashes::glare`].
+    pub fn step(&mut self, dt: f32, scene_light: f32, flash: f32) {
         let dt = dt.max(0.);
         // Smooth human eye adaptation across portico/doorway transitions (~0.55 s).
         let eye_rate = 1. - (-dt / 0.55).exp();
@@ -137,6 +162,8 @@ impl NightVision {
         if !self.enabled {
             self.adapted_light = scene_light;
             self.glare = 0.;
+            self.flare = 0.;
+            self.fire_load = 0.;
             return;
         }
         // Cut gain faster than we build it. Keep the flash response immediate,
@@ -149,8 +176,15 @@ impl NightVision {
         let decay = (-dt / 0.28).exp();
         self.glare = (self.glare * decay)
             .max(excess * excess * 0.72)
-            .max(flash_intensity * 0.65)
             .clamp(0., 0.85);
+
+        // A flash flares the tube only briefly, and the tube cuts its gain
+        // under sustained fire, so a burst reads as a flicker, not a wash.
+        let flash = flash.clamp(0., 1.);
+        let gain = 1. / (1. + FIRE_FATIGUE * self.fire_load);
+        self.flare = (self.flare * (-dt / FLARE_SECONDS).exp()).max(flash * FLARE_PEAK * gain);
+        self.fire_load =
+            self.fire_load * (-dt / FIRE_MEMORY).exp() + flash * dt / muzzle_flash::FLASH_DURATION;
     }
 
     pub fn indoor_factor(&self) -> f32 {
@@ -187,7 +221,98 @@ impl NightVision {
         if !self.enabled {
             return 0.;
         }
-        (0.025 + self.glare * 0.62).clamp(0., 0.62)
+        (0.025 + self.glare * 0.62 + self.flare * 0.45).clamp(0., 0.62)
+    }
+}
+
+/// How much brighter than the room night vision shows a person, as a share
+/// of its ambient light: enough to pick them out of the gloom, too little to
+/// glow (#541).
+const PERSON_LIFT: f32 = 0.35;
+
+/// A finish's own emissive colour, emissive texture and exposure weight.
+type Emission = (LinearRgba, Option<Handle<Image>>, f32);
+
+/// The finishes of everyone's soldiers, which night vision lifts a little
+/// above their surroundings, as warm bodies read through real goggles.
+#[derive(Resource, Default)]
+pub struct PersonFinishes {
+    /// Each finish with its own emissive colour, texture and exposure
+    /// weight, to restore.
+    originals: std::collections::HashMap<AssetId<StandardMaterial>, Emission>,
+    lit: bool,
+}
+
+impl PersonFinishes {
+    fn light(&self, id: AssetId<StandardMaterial>, material: &mut StandardMaterial) {
+        let Some((emissive, texture, weight)) = self.originals.get(&id) else {
+            return;
+        };
+        if self.lit {
+            // Through the camera's exposure, like the room's own light, so
+            // the lift stays a share of it however the goggles adapt.
+            let base = material.base_color.to_linear();
+            material.emissive = *emissive + base * (NVG_AMBIENT_BRIGHTNESS * PERSON_LIFT);
+            material.emissive_texture = material.base_color_texture.clone();
+            material.emissive_exposure_weight = 1.;
+        } else {
+            material.emissive = *emissive;
+            material.emissive_texture = texture.clone();
+            material.emissive_exposure_weight = *weight;
+        }
+    }
+}
+
+/// Collects the finishes of soldiers as they load and lifts them while the
+/// goggles are on (#541).
+#[allow(clippy::type_complexity)]
+pub fn lift_people(
+    nvg: Res<NightVision>,
+    mut finishes: ResMut<PersonFinishes>,
+    added: Query<
+        (Entity, &MeshMaterial3d<StandardMaterial>),
+        (
+            Added<MeshMaterial3d<StandardMaterial>>,
+            Without<kit::TeamBand>,
+        ),
+    >,
+    parents: Query<&ChildOf>,
+    people: Query<(), Or<(With<kit::Remote>, With<kit::Dummy>)>>,
+    rifles: Query<(), With<rifle_models::RifleLook>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    for (entity, material) in &added {
+        let id = material.id();
+        // The rifle finishes are shared with the first-person rifle.
+        let person = parents.iter_ancestors(entity).any(|p| people.contains(p));
+        let rifle = parents.iter_ancestors(entity).any(|p| rifles.contains(p));
+        if finishes.originals.contains_key(&id) || !person || rifle {
+            continue;
+        }
+        let Some(finish) = materials.get_mut(id) else {
+            continue;
+        };
+        if finish.unlit {
+            continue;
+        }
+        finishes.originals.insert(
+            id,
+            (
+                finish.emissive,
+                finish.emissive_texture.clone(),
+                finish.emissive_exposure_weight,
+            ),
+        );
+        finishes.light(id, finish);
+    }
+    if finishes.lit != nvg.enabled {
+        finishes.lit = nvg.enabled;
+        let ids: Vec<_> = finishes.originals.keys().copied().collect();
+        for id in ids {
+            if let Some(finish) = materials.get_mut(id) {
+                finishes.light(id, finish);
+            }
+        }
     }
 }
 
@@ -280,19 +405,8 @@ pub fn update(
     mut tubes: Single<&mut Node, (With<TubeMask>, Without<GlareOverlay>, Without<NvgBadge>)>,
 ) {
     let scene_light = scene_brightness(&map, p.eye());
-    let local_flash = if p.health.hp == 0 {
-        0.
-    } else {
-        flashes.local.intensity()
-    };
-    let remote_flash = flashes
-        .remotes
-        .values()
-        .map(muzzle_flash::FlashTimer::intensity)
-        .fold(0.0f32, f32::max);
-    let flash_intensity = local_flash.max(remote_flash * 0.75);
-
-    nvg.step(time.delta_secs(), scene_light, flash_intensity);
+    let flash = if p.health.hp == 0 { 0. } else { flashes.glare };
+    nvg.step(time.delta_secs(), scene_light, flash);
 
     exposure.ev100 = nvg.exposure_ev100();
     if nvg.enabled {
@@ -377,13 +491,121 @@ mod tests {
         assert!(nvg.glare < 0.08);
         assert!(nvg.exposure_ev100() > settled_indoor_ev + 0.8);
 
-        // A muzzle flash briefly spikes glare and then decays back down.
+        // A muzzle flash briefly flares the tube and then decays back down.
         nvg.step(1. / 60., 0.2, 1.0);
-        assert!(nvg.glare > 0.55);
+        assert!(nvg.flare > 0.4 && nvg.glare < 0.08);
         for _ in 0..90 {
             nvg.step(1. / 60., 0.2, 0.);
         }
-        assert!(nvg.glare < 0.08);
+        assert!(nvg.flare < 0.01);
+    }
+
+    /// The goggles' overlay through `seconds` of fire every `interval`, a
+    /// frame at a time, with the shooter's flash as the muzzle-flash module
+    /// reports it.
+    fn overlay_under_fire(interval: f32, seconds: f32) -> Vec<f32> {
+        let dt = 1. / 60.;
+        let mut nvg = NightVision::default();
+        nvg.toggle(0.18);
+        for _ in 0..120 {
+            nvg.step(dt, 0.18, 0.);
+        }
+        let mut flash = muzzle_flash::FlashTimer::default();
+        let mut next = 0.;
+        let mut alphas = vec![];
+        for frame in 0..(seconds / dt) as usize {
+            let now = frame as f32 * dt;
+            if now >= next {
+                flash.trigger();
+                next += interval;
+            }
+            nvg.step(dt, 0.18, flash.intensity() * 0.8);
+            flash.step(dt);
+            alphas.push(nvg.overlay_alpha());
+        }
+        alphas
+    }
+
+    #[test]
+    fn a_shot_flares_the_goggles_briefly_and_a_burst_never_washes_them_out() {
+        let rest = {
+            let mut nvg = NightVision::default();
+            nvg.toggle(0.18);
+            for _ in 0..120 {
+                nvg.step(1. / 60., 0.18, 0.);
+            }
+            nvg.overlay_alpha()
+        };
+        // One sniper round: a noticeable flare that leaves the view readable
+        // and is gone within a third of a second.
+        let single = overlay_under_fire(10., 1.);
+        let peak = single.iter().copied().fold(0., f32::max);
+        assert!(peak > rest + 0.12 && peak < 0.3, "flare {peak} over {rest}");
+        assert!(single[20] < rest + 0.01, "faded: {}", single[20]);
+
+        // A three-second burst at 640 rounds a minute: after the first round
+        // the tube backs off, so the wash neither builds nor pulses hard.
+        let burst = overlay_under_fire(60. / 640., 3.);
+        let last = &burst[120..];
+        let high = last.iter().copied().fold(0., f32::max);
+        let low = last.iter().copied().fold(1., f32::min);
+        assert!(
+            high < peak * 0.6,
+            "sustained fire washes out: {high} vs {peak}"
+        );
+        assert!(high - low < 0.06, "brightness swings {low}..{high}");
+    }
+
+    #[test]
+    fn night_vision_lifts_people_a_little_and_only_while_it_is_on() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Image>()
+            .init_asset::<StandardMaterial>()
+            .init_resource::<NightVision>()
+            .init_resource::<PersonFinishes>()
+            .add_systems(Update, lift_people);
+        let mut materials = app.world_mut().resource_mut::<Assets<StandardMaterial>>();
+        let cloth = materials.add(StandardMaterial {
+            base_color: Color::srgb(0.5, 0.52, 0.45),
+            ..default()
+        });
+        let wall = materials.add(StandardMaterial {
+            base_color: Color::srgb(0.5, 0.52, 0.45),
+            ..default()
+        });
+        app.world_mut()
+            .spawn(kit::Dummy::new(0))
+            .with_children(|body| {
+                body.spawn((Mesh3d::default(), MeshMaterial3d(cloth.clone())));
+            });
+        app.world_mut()
+            .spawn((Mesh3d::default(), MeshMaterial3d(wall.clone())));
+        let glow = |app: &App, handle: &Handle<StandardMaterial>| {
+            let m = app
+                .world()
+                .resource::<Assets<StandardMaterial>>()
+                .get(handle)
+                .unwrap();
+            m.emissive.to_vec3().max_element() / NVG_AMBIENT_BRIGHTNESS
+        };
+        app.update();
+        assert_eq!((glow(&app, &cloth), glow(&app, &wall)), (0., 0.));
+        app.world_mut().resource_mut::<NightVision>().enabled = true;
+        app.update();
+        let lift = glow(&app, &cloth);
+        // A fifth of the ambient light, put through the camera's exposure.
+        assert!(lift > 0.02 && lift < 0.1, "a subtle lift: {lift}");
+        let weight = |app: &App| {
+            let materials = app.world().resource::<Assets<StandardMaterial>>();
+            materials.get(&cloth).unwrap().emissive_exposure_weight
+        };
+        assert_eq!(weight(&app), 1.);
+        assert_eq!(glow(&app, &wall), 0., "the room keeps its light");
+        app.world_mut().resource_mut::<NightVision>().enabled = false;
+        app.update();
+        assert_eq!(glow(&app, &cloth), 0., "normal vision is unchanged");
+        assert_eq!(weight(&app), 0.);
     }
 
     #[test]

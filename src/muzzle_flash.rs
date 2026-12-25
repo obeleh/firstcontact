@@ -23,6 +23,13 @@ pub const THIRD_PERSON_OFFSET: Vec3 = Vec3::new(
 const LOCAL_LIGHT_LUMENS: f32 = 1600.;
 const REMOTE_LIGHT_LUMENS: f32 = 2200.;
 const FLASH_LIGHT_RANGE: f32 = 5.5;
+/// What share of a flash's light reaches the scene through night vision.
+/// The goggles already amplify it several times over, so without this cut
+/// each shot floods the image (#541).
+const NIGHT_VISION_LIGHT: f32 = 0.35;
+/// How strongly the viewer's own flash, just under the sights, flares the
+/// goggles.
+const OWN_FLASH_GLARE: f32 = 0.8;
 
 #[derive(Resource, Clone)]
 pub struct FlashAssets {
@@ -92,6 +99,9 @@ impl FlashTimer {
 pub struct MuzzleFlashes {
     pub local: FlashTimer,
     pub remotes: HashMap<u64, FlashTimer>,
+    /// The strongest flash the viewer sees this frame, weighted by where it
+    /// is in view, from 0 to 1. Night vision flares from this (#541).
+    pub glare: f32,
 }
 
 impl MuzzleFlashes {
@@ -417,6 +427,22 @@ pub fn flash_visible_from(map: &Range, observer: Vec3, muzzle: Vec3) -> bool {
     }
 }
 
+/// How much a flash at `muzzle` dazzles a viewer at `observer` looking along
+/// `forward`: fully when it is in the middle of the view, faintly at the edge
+/// and barely from behind, and less with distance.
+pub fn glare_weight(forward: Vec3, observer: Vec3, muzzle: Vec3) -> f32 {
+    let to = muzzle - observer;
+    let distance = to.length();
+    if distance <= 0.08 {
+        return 1.;
+    }
+    let facing = forward.normalize_or_zero().dot(to / distance);
+    let x = ((facing - 0.2) / (0.9 - 0.2)).clamp(0., 1.);
+    let in_view = 0.08 + 0.92 * x * x * (3. - 2. * x);
+    let near = 1. / (1. + distance / 25.);
+    in_view * near
+}
+
 /// Compute local first-person flash scale: smaller while ADS so the iron
 /// sights and target remain clearly readable during bursts.
 pub fn local_scale(intensity: f32, ads: f32) -> Vec3 {
@@ -432,6 +458,7 @@ pub fn update(
     map: Res<Range>,
     p: Res<Player>,
     watch: Option<Res<watch::Watch>>,
+    nvg: Option<Res<night_vision::NightVision>>,
     killcam: Option<Res<super::killcam::Killcam>>,
     mut flashes: ResMut<MuzzleFlashes>,
     mut local_flash: Single<
@@ -451,6 +478,11 @@ pub fn update(
     mut remote_lights: Query<(&RemoteFlashLight, &mut PointLight), Without<LocalFlashLight>>,
 ) {
     flashes.step(time.delta_secs());
+    let lumens = if nvg.is_some_and(|n| n.enabled) {
+        NIGHT_VISION_LIGHT
+    } else {
+        1.
+    };
 
     // Local first-person flash.
     let replay = watch.as_deref().filter(|w| w.open);
@@ -481,7 +513,7 @@ pub fn update(
         };
         let base_s = local_scale(local_intensity, ads);
         local_flash.1.scale = vec3(base_s.x * v_xy, base_s.y * v_xy, base_s.z * v_z);
-        local_light.intensity = LOCAL_LIGHT_LUMENS * local_intensity * v_light;
+        local_light.intensity = LOCAL_LIGHT_LUMENS * local_intensity * v_light * lumens;
     } else {
         *local_flash.0 = Visibility::Hidden;
         local_light.intensity = 0.;
@@ -489,6 +521,8 @@ pub fn update(
 
     // Remote third-person flashes (players and bots).
     let observer = p.eye();
+    let forward = p.rot() * Vec3::NEG_Z;
+    let mut glare = local_intensity * OWN_FLASH_GLARE;
     let mut visible_intensity: HashMap<u64, f32> = HashMap::new();
     for (remote, global, mut vis, mut transform) in &mut remote_flashes {
         let timer = flashes.remotes.get(&remote.0).copied();
@@ -502,14 +536,16 @@ pub fn update(
             let s = 0.72 + 0.45 * intensity;
             transform.scale = vec3(s * v_xy, s * v_xy, s * 1.15 * v_z);
             visible_intensity.insert(remote.0, intensity * v_light);
+            glare = glare.max(intensity * glare_weight(forward, observer, global.translation()));
         } else {
             *vis = Visibility::Hidden;
         }
     }
     for (remote, mut light) in &mut remote_lights {
         let intensity = visible_intensity.get(&remote.0).copied().unwrap_or(0.);
-        light.intensity = REMOTE_LIGHT_LUMENS * intensity;
+        light.intensity = REMOTE_LIGHT_LUMENS * intensity * lumens;
     }
+    flashes.glare = glare;
 }
 
 #[cfg(test)]
@@ -543,6 +579,18 @@ mod tests {
         assert_eq!(flashes.local.shots(), 2);
         assert!(flashes.local.intensity() > 0.99);
         assert_ne!(flashes.local.roll(), roll_first);
+    }
+
+    #[test]
+    fn a_flash_in_view_dazzles_and_one_behind_barely_does() {
+        let eye = vec3(0., 1.6, 0.);
+        let ahead = glare_weight(Vec3::NEG_Z, eye, vec3(0., 1.4, -10.));
+        let aside = glare_weight(Vec3::NEG_Z, eye, vec3(10., 1.4, 0.));
+        let behind = glare_weight(Vec3::NEG_Z, eye, vec3(0., 1.4, 10.));
+        let far = glare_weight(Vec3::NEG_Z, eye, vec3(0., 1.4, -80.));
+        assert!(ahead > 0.65, "{ahead}");
+        assert!(aside < 0.1 && behind < 0.1, "{aside} {behind}");
+        assert!(far < ahead * 0.5 && far > aside, "{far}");
     }
 
     #[test]
