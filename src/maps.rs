@@ -2595,7 +2595,7 @@ mod tests {
         let map = fixture(Level::Embassy);
         let range = map.to_range(Level::Embassy).unwrap();
         let lamps = [
-            (-36., -7., 1.),
+            (-40., -7., 1.), // West Road, aligned with the brick corner (#654).
             (-6., -7., 1.),
             (18., -7., 1.),
             (-24., 11.5, -1.),
