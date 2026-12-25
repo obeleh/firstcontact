@@ -2841,6 +2841,48 @@ mod tests {
         );
     }
 
+    /// The red car on the lift in Joe's Garage is built from shaped parts
+    /// (#546): tyres with rims and hubs, see-through glass, lights and
+    /// plates, all on the old footprint and its unchanged collision box.
+    #[test]
+    fn embassy_garage_car_is_built_from_shaped_parts() {
+        let map = fixture(Level::Embassy);
+        let near3 = |p: [f32; 3], q: [f32; 3]| p.iter().zip(q).all(|(a, b)| (a - b).abs() < 1e-3);
+        let body = map
+            .solids
+            .iter()
+            .find(|s| near3(s.pos, [-37., 2.2, 20.]))
+            .expect("the car's collision");
+        assert!(body.collision_only);
+        assert_eq!(body.size, [1.75, 1.1, 4.2]);
+        let car: Vec<_> = map
+            .decorations
+            .iter()
+            .filter(|d| {
+                (d.pos[0] + 37.).abs() < 1.05
+                    && (1.4..2.9).contains(&d.pos[1])
+                    && (d.pos[2] - 20.).abs() < 2.25
+                    // The lift's posts and arms are not the car.
+                    && ![0x3A3D40, 0x2D5AA0].contains(&d.material.color)
+            })
+            .collect();
+        assert!(car.len() >= 60, "{} parts", car.len());
+        let count = |f: fn(&Decoration) -> bool| car.iter().filter(|d| f(d)).count();
+        let tyres = count(|d| d.shape == Shape::Cylinder && d.material.color == 0x1E1F21);
+        let rims = count(|d| d.shape == Shape::Cylinder && d.material.color == 0xC3C7CA);
+        assert_eq!((tyres, rims), (4, 4));
+        assert!(count(|d| d.material.opacity.is_some()) >= 4, "glass");
+        assert!(count(|d| d.shape == Shape::Sphere) >= 4, "curved panels");
+        assert_eq!(
+            count(|d| d.material.emissive.is_some()),
+            4,
+            "head and tail lights"
+        );
+        // Everything but the mirrors stays within the old 1.75 m width.
+        let wide = count(|d| (d.pos[0] + 37.).abs() > 0.9);
+        assert_eq!(wide, 2, "only the two mirrors stand proud");
+    }
+
     #[test]
     fn validation_rejects_wrong_schema_and_id() {
         let mut rust = fixture(Level::Range);
