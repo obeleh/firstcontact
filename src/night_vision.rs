@@ -49,24 +49,25 @@ fn ramp(from: f32, to: f32, x: f32) -> f32 {
     u * u * (3. - 2. * u)
 }
 
+/// Transmission at a point relative to the centre, in viewport units.
+/// Use exactly the same aperture for the overlay and remote flash metering.
+pub(super) fn tube_transmission(offset: Vec2, size: Vec2) -> f32 {
+    let scale = size.y.min(size.x / 1.78);
+    let nearest = vec2(0.36 * scale, 0.);
+    let d = offset.abs().distance(nearest) / (0.5 * scale);
+    1. - (0.4 * ramp(0.6, 1., d) + 0.6 * ramp(0.95, 1., d))
+}
+
 /// Housing opacity for each pixel of a `width` x `height` view, row by row.
 /// The tubes stay round on any aspect ratio and darken towards their rims.
 fn tube_mask(width: u32, height: u32) -> Vec<u8> {
     let (w, h) = (width as f32, height as f32);
-    let scale = h.min(w / 1.78);
-    let radius = 0.5 * scale;
-    let tubes = [-0.36, 0.36].map(|x| vec2(w / 2. + x * scale, h / 2.));
+    let size = vec2(w, h);
     let mut alpha = Vec::with_capacity((width * height) as usize);
     for y in 0..height {
         for x in 0..width {
             let p = vec2(x as f32 + 0.5, y as f32 + 0.5);
-            let dark = tubes
-                .iter()
-                .map(|c| {
-                    let d = p.distance(*c) / radius;
-                    0.4 * ramp(0.6, 1., d) + 0.6 * ramp(0.95, 1., d)
-                })
-                .fold(1f32, f32::min);
+            let dark = 1. - tube_transmission(p - size * 0.5, size);
             alpha.push((dark * 255.).round() as u8);
         }
     }
