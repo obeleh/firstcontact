@@ -3407,6 +3407,29 @@ mod tests {
     }
 
     #[test]
+    fn embassy_fire_engine_can_be_climbed_from_the_street() {
+        let map = Level::Embassy.build();
+        let mut p = Player {
+            feet: Vec3::new(30.65, 0., 3.4),
+            yaw: std::f32::consts::FRAC_PI_2,
+            ..default()
+        };
+        for _ in 0..65 {
+            p.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
+        }
+        for _ in 0..20 {
+            p.walk(&map, Vec2::ZERO, false, crate::net::DT);
+        }
+        assert!(
+            !p.climbing && p.grounded(&map),
+            "landed on the deck: {:?}",
+            p.feet
+        );
+        assert!((24.5..29.9).contains(&p.feet.x));
+        assert!((p.feet.y - 2.09).abs() < 0.02, "{:?}", p.feet);
+    }
+
+    #[test]
     fn player_climbs_and_descends_embassy_rooftop_ladder_cleanly() {
         let map = Level::Embassy.build();
         let ladder = map
