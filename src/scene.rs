@@ -819,6 +819,7 @@ pub fn setup(
             },
         ))
         .with_children(|dot| {
+            launcher_ladder(dot);
             for axis in [Vec2::X, Vec2::NEG_X, Vec2::Y, Vec2::NEG_Y] {
                 let size = Vec2::splat(1.5) + axis.abs() * 5.;
                 dot.spawn((
@@ -838,6 +839,90 @@ pub fn setup(
                 ));
             }
         });
+}
+
+const LAUNCHER_RANGES: [u16; 5] = [50, 75, 100, 125, 150];
+
+#[derive(Component)]
+pub(super) enum LadderMark {
+    Tick(f32),
+    Label(f32),
+    TooClose,
+}
+
+fn launcher_ladder(dot: &mut ChildSpawnerCommands) {
+    let hidden = Node {
+        position_type: PositionType::Absolute,
+        display: Display::None,
+        ..default()
+    };
+    for metres in LAUNCHER_RANGES {
+        let Some(angle) = launcher_elevation(metres as f32) else {
+            continue;
+        };
+        let width = if metres % 50 == 0 { 32. } else { 16. };
+        dot.spawn((
+            LadderMark::Tick(angle),
+            Node {
+                left: px(1.5 - width / 2.),
+                width: px(width),
+                height: px(1.5),
+                ..hidden.clone()
+            },
+            BackgroundColor(Color::srgba(1., 0.96, 0.8, 0.9)),
+            Outline {
+                width: px(1.),
+                offset: px(0.),
+                color: Color::srgba(0., 0., 0., 0.6),
+            },
+        ));
+        dot.spawn((
+            LadderMark::Label(angle),
+            Node {
+                left: px(23.),
+                ..hidden.clone()
+            },
+            Text::new(format!("{metres}m")),
+            TextFont::from_font_size(13.),
+            TextColor(Color::srgb(1., 0.96, 0.8)),
+            TextShadow::default(),
+        ));
+    }
+    dot.spawn((
+        LadderMark::TooClose,
+        Node {
+            left: px(-51.),
+            width: px(106.),
+            top: px(-38.),
+            ..hidden
+        },
+        Text::new(format!("DUD  < {GRENADE_ARM_DIST}m")),
+        TextFont::from_font_size(16.),
+        TextColor(Color::srgb(1., 0.48, 0.19)),
+        TextShadow::default(),
+    ));
+}
+
+#[test]
+fn launcher_marks_land_at_eye_height_on_the_labelled_target() {
+    for metres in LAUNCHER_RANGES {
+        let distance = metres as f32;
+        let mut map = Range::default();
+        let mut p = Player::default();
+        p.select_role(UnitRole::Grenadier);
+        p.slot = WeaponSlot::Launcher;
+        p.pitch = launcher_elevation(distance).unwrap();
+        let target = p.eye() + Vec3::NEG_Z * distance;
+        map.block("wall", target + Vec3::NEG_Z * 0.1, vec3(10., 10., 0.2), 0);
+        assert!(!p.launcher_too_close(&map));
+        let blast = p.fire_grenade(&map).unwrap();
+        assert!(
+            blast.armed && blast.impact.distance(target) < 0.01,
+            "{metres}m: {:?}",
+            blast.impact
+        );
+    }
+    assert!(launcher_elevation(200.).is_none());
 }
 
 #[derive(Component)]
@@ -879,7 +964,10 @@ pub fn reticle(
     watch: Res<super::watch::Watch>,
     window: Single<&Window>,
     lens: Single<&Projection, With<Camera3d>>,
+    controls: Res<Controls>,
+    map: Res<Range>,
     mut marks: Query<(&RecoilMark, &mut Node)>,
+    mut ladder: Query<(&LadderMark, &mut Node), Without<RecoilMark>>,
 ) {
     let Projection::Perspective(lens) = &**lens else {
         return;
@@ -889,8 +977,38 @@ pub fn reticle(
         .and_then(|(poses, id)| super::killcam::crosshair(poses, id?))
         .or(replay.0)
         .unwrap_or_else(|| Aim::of(&p));
+    let launcher = p.slot == WeaponSlot::Launcher && replay.0.is_none() && watch.shown().is_none();
+    let focal = 0.5 * window.height() / (0.5 * lens.fov).tan();
+    for (mark, mut node) in &mut ladder {
+        let visible = launcher
+            && match *mark {
+                LadderMark::TooClose => p.launcher_too_close(&map),
+                LadderMark::Tick(angle) => {
+                    node.top = px(0.75 + focal * angle.tan());
+                    true
+                }
+                LadderMark::Label(angle) => {
+                    node.top = px(focal * angle.tan() - 6.);
+                    controls.aim.active
+                }
+            };
+        let display = if visible {
+            Display::Flex
+        } else {
+            Display::None
+        };
+        if node.display != display {
+            node.display = display;
+        }
+    }
     let radius = recoil_radius(aim, window.height(), lens.fov);
     for (mark, mut node) in &mut marks {
+        // Keep the horizontal spread indicators clear of the range ladder.
+        node.display = if launcher && mark.0.y != 0. {
+            Display::None
+        } else {
+            Display::Flex
+        };
         let corner = Vec2::splat(0.75) + mark.0 * radius - mark.0.abs() * 2.5;
         node.left = px(corner.x);
         node.top = px(corner.y);

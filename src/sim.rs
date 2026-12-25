@@ -23,6 +23,30 @@ pub const RELOAD_SECONDS: f32 = 1.5;
 pub const MAGAZINE_CAPACITY: u8 = 20;
 
 pub const GRENADE_SPEED: f32 = 42.0;
+const GL_MUZZLE: f32 = 0.6;
+const GL_LIFT: f32 = 3.5;
+const GL_GRAVITY: f32 = 9.81;
+const GL_STEP: f32 = 0.02;
+const GL_STEPS: usize = 200;
+
+/// Low-arc elevation for a target at eye height. The launch adds lift in
+/// world space, so include it separately from the muzzle's forward speed.
+#[cfg(feature = "client")]
+pub fn launcher_elevation(distance: f32) -> Option<f32> {
+    let (mut lo, mut hi) = (0_f32, std::f32::consts::FRAC_PI_4);
+    for _ in 0..20 {
+        let angle = (lo + hi) * 0.5;
+        let t = (distance / angle.cos() - GL_MUZZLE) / GRENADE_SPEED;
+        let height = distance * angle.tan() + (GL_LIFT - 0.5 * GL_GRAVITY * t) * t;
+        if height < 0. {
+            lo = angle;
+        } else {
+            hi = angle;
+        }
+    }
+    let time = (distance / hi.cos() - GL_MUZZLE) / GRENADE_SPEED;
+    (lo > 0. && time <= GL_STEPS as f32 * GL_STEP).then_some(hi)
+}
 pub const GRENADE_RELOAD_SECONDS: f32 = 2.4;
 pub const GRENADE_ARM_DIST: f32 = 6.0;
 pub const GRENADE_BLAST_RADIUS: f32 = 5.5;
@@ -1685,36 +1709,46 @@ impl Player {
         if self.slot == WeaponSlot::Launcher {
             self.drop_empty_slot();
         }
-        let forward = self.rot() * Vec3::NEG_Z;
-        let mut pos = self.eye() + forward * 0.6;
-        let mut vel = forward * GRENADE_SPEED + Vec3::Y * 3.5;
-        let dt = 0.02f32;
+        let spread = hip_spread(self.sway_time, self.grenades, self.movement_spread());
+        Some(self.grenade_path(map, self.rot() * spread * Vec3::NEG_Z, false))
+    }
+
+    /// Check only the first six metres of the sighted arc, before random spread.
+    #[cfg(feature = "client")]
+    pub fn launcher_too_close(&self, map: &Range) -> bool {
+        !self.grenade_path(map, self.rot() * Vec3::NEG_Z, true).armed
+    }
+
+    fn grenade_path(&self, map: &Range, forward: Vec3, stop_at_arming: bool) -> GrenadeBlast {
+        let mut pos = self.eye() + forward * GL_MUZZLE;
+        let mut vel = forward * GRENADE_SPEED + Vec3::Y * GL_LIFT;
+        let dt = GL_STEP;
         let mut travel = 0.0f32;
-        for _ in 0..200 {
-            let step = vel * dt + Vec3::NEG_Y * (0.5 * 9.81 * dt * dt);
+        for _ in 0..GL_STEPS {
+            let step = vel * dt + Vec3::NEG_Y * (0.5 * GL_GRAVITY * dt * dt);
             let len = step.length();
             if len > 1e-4
                 && let Some(hit) = map.ray(pos, step / len, len)
             {
                 travel += pos.distance(hit.point);
-                return Some(GrenadeBlast {
+                return GrenadeBlast {
                     impact: hit.point,
                     armed: travel >= GRENADE_ARM_DIST,
                     distance: self.eye().distance(hit.point),
-                });
+                };
             }
             pos += step;
-            vel.y -= 9.81 * dt;
+            vel.y -= GL_GRAVITY * dt;
             travel += len;
-            if pos.y < -50. {
+            if pos.y < -50. || (stop_at_arming && travel >= GRENADE_ARM_DIST) {
                 break;
             }
         }
-        Some(GrenadeBlast {
+        GrenadeBlast {
             impact: pos,
             armed: travel >= GRENADE_ARM_DIST,
             distance: self.eye().distance(pos),
-        })
+        }
     }
     /// Throws a frag from the eye, lobbed slightly upward and carrying the
     /// thrower's own speed.
@@ -2708,6 +2742,8 @@ mod tests {
             g.tick(&map, false, false, 1. / 64.);
         }
         map.block("wall", vec3(0., 1.5, -2.5), vec3(4., 3., 0.5), 0);
+        #[cfg(feature = "client")]
+        assert!(g.launcher_too_close(&map));
         let dud = g.fire_grenade(&map).expect("fires into close wall");
         assert!(!dud.armed, "close impact (< 6 m) should not arm: {:?}", dud);
 
