@@ -107,3 +107,7 @@ texture is included in this pass.
 `gallery.jpg` (three original landscape paintings), `damask.jpg` (rug) and `caustics.jpg` (pool
 surface) were generated for First Contact using OpenAI image generation,
 December 2026. Bundled with the game, no third-party art used as input.
+
+## Creek and timber footsteps
+
+The four splash and four board steps were synthesized for First Contact from filtered noise, damped resonances and brief bubble sounds. See `scripts/make-country-steps.py`. No sampled recordings were used.
