@@ -130,18 +130,19 @@ fn dress(
     mut commands: Commands,
     wardrobe: Res<Wardrobe>,
     meshes: Res<Assets<Mesh>>,
-    camera: Single<&GlobalTransform, With<Camera3d>>,
+    camera: Single<(&GlobalTransform, &Projection), With<Camera3d>>,
     mut pieces: Query<(Entity, &Garment, &GlobalTransform, Option<&mut Mesh3d>)>,
     children: Query<&Children>,
     names: Query<&Name>,
 ) {
+    let scale = scene::distance_scale(camera.1).powi(2);
     for (entity, piece, at, mesh) in &mut pieces {
         let cut = if piece.leg {
             &wardrobe.trouser
         } else {
             &wardrobe.sleeve
         };
-        let distance = at.translation().distance_squared(camera.translation());
+        let distance = at.translation().distance_squared(camera.0.translation()) * scale;
         if let Some(mut mesh) = mesh {
             let target = if far_lod(distance, mesh.0 == cut.far) {
                 &cut.far

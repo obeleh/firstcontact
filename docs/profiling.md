@@ -173,3 +173,57 @@ frames 26–28 the moving bot was softer under TAA, especially its legs and
 rifle, without a separate trailing silhouette. HUD text stayed crisp. The higher
 median GPU cost and lower worst frame came from single sequential runs.
 Keep MSAA as the default pending a Windows comparison and repeat runs.
+
+## Embassy scenery detail (#170)
+
+On b7399ee, map decorations already share primitive meshes, material
+handles and vegetation scenes. The foliage changes from #139 also keep
+low ground cover out of the shadow passes. One exception to instancing
+was the 80 tiled box decorations. They use just 17 distinct UV repeat
+triples, so the client now shares the mesh for each triple. Materials
+still determine which instances Bevy can draw together.
+
+The new levels use the projected diameter of curved pieces on buildings
+and props. They change tessellation without removing any pieces. Zoom
+also affects the existing skinned sleeves and trousers, which keep the
+same bones and animations. Collision geometry stays unchanged.
+
+For the comparison, use Embassy on High at 2560×1440. Use the pan
+procedure above with 120 warm-up frames, 240 samples, 60 final frames
+and this route.
+
+```sh
+route=$(python3 -c 'print(";".join(f"{-23+46*t:.4f},0,8,{25-50*t:.4f},-5" for i in range(420) for t in [min(1,max(0,(i-120)/239))]))')
+```
+
+A windowless check on the 240 eye positions at 1.65 m, vertical FOV
+1.05 radians, counted the triangles in the selected round decoration
+meshes before visibility culling. Their combined count fell from
+262,008 at full detail to 113,020–120,572 (median sample 115,024).
+These counts describe geometry, not frame rate.
+
+### Experiment with combined walls
+
+I also tried merging trimmed walls by material in 16 m cells alongside
+the detail changes. This reduced the median visible mesh count from
+8,458 to 8,318. Counting the queued Bevy batch sets in a separate run
+showed the same median 305 opaque and 1,557 shadow submissions on both
+builds. These are CPU-side groups, not individual GPU draw commands
+inside a multi-draw. Alley, taxi and archway captures preserved the
+visible edges of buildings and cover.
+
+Two runs of each release build on M5 Pro Metal, in the order below,
+gave the following milliseconds. Each row has 240 samples, none missing.
+Another game process was active on this machine, so treat these as
+shared-machine measurements.
+
+| Build | Frame p50 / p99 / max | GPU p50 / p99 / max |
+|---|---|---|
+| b7399ee | 16.73 / 23.88 / 29.14 | 19.24 / 28.64 / 32.99 |
+| Detail and combined walls | 16.83 / 23.94 / 30.95 | 19.33 / 34.86 / 37.05 |
+| Detail and combined walls | 16.73 / 21.61 / 30.40 | 19.47 / 35.40 / 36.11 |
+| b7399ee | 16.73 / 25.83 / 28.98 | 19.72 / 28.23 / 30.18 |
+
+GPU p99 was worse on the combined variant. I dropped the wall merge
+to keep per-wall culling. Repeat the GPU runs on an idle machine with
+the remaining changes before drawing conclusions about frame pacing.

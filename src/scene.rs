@@ -1709,6 +1709,49 @@ fn ladder_parts(ladder: &crate::sim::maps::Ladder) -> Vec<(Transform, u32)> {
     parts
 }
 
+/// Apparent distance at the normal field of view. A scope brings fine
+/// detail back without changing which objects hide a player.
+pub(super) fn distance_scale(projection: &Projection) -> f32 {
+    match projection {
+        Projection::Perspective(lens) => (lens.fov * 0.5).tan() / (1.05_f32 * 0.5).tan(),
+        _ => 1.,
+    }
+}
+
+#[derive(Component)]
+pub(super) struct RoundDetail {
+    near: Handle<Mesh>,
+    far: Handle<Mesh>,
+    diameter: f32,
+}
+
+impl RoundDetail {
+    // At 1440p a diameter 100 times smaller than the viewing distance
+    // spans about 12 pixels. Hold the current mesh across the transition.
+    fn distant(&self, distance_squared: f32, was_far: bool) -> bool {
+        let threshold = if was_far { 80. } else { 100. };
+        distance_squared > (threshold * self.diameter).powi(2)
+    }
+}
+
+pub(super) fn round_details(
+    camera: Single<(&Transform, &Projection), With<Camera3d>>,
+    mut parts: Query<(&Transform, &RoundDetail, &mut Mesh3d)>,
+) {
+    let scale = distance_scale(camera.1).powi(2);
+    for (pose, detail, mut mesh) in &mut parts {
+        let d2 = pose.translation.distance_squared(camera.0.translation) * scale;
+        let far = mesh.0 == detail.far;
+        if detail.distant(d2, far) != far {
+            mesh.0 = if far {
+                detail.near.clone()
+            } else {
+                detail.far.clone()
+            };
+        }
+    }
+}
+
 fn spawn_map_visuals(
     commands: &mut ChildSpawnerCommands,
     meshes: &mut Assets<Mesh>,
@@ -1721,6 +1764,9 @@ fn spawn_map_visuals(
     let cube = meshes.add(Cuboid::default());
     let cylinder = meshes.add(Cylinder::new(0.5, 1.0));
     let sphere = meshes.add(Sphere::new(0.5).mesh().uv(14, 10));
+    let far_cylinder = meshes.add(Cylinder::new(0.5, 1.).mesh().resolution(10));
+    let far_sphere = meshes.add(Sphere::new(0.5).mesh().uv(8, 6));
+    let mut tiled = std::collections::HashMap::new();
     if let Some(scene_path) = &visuals.visual_scene {
         commands.spawn((
             SceneRoot(
@@ -1807,7 +1853,12 @@ fn spawn_map_visuals(
         let mesh = match prop.shape {
             Shape::Box => prop.texture_repeats.map_or_else(
                 || cube.clone(),
-                |r| meshes.add(tiled_box(Vec3::from_array(r))),
+                |r| {
+                    tiled
+                        .entry(r.map(f32::to_bits))
+                        .or_insert_with(|| meshes.add(tiled_box(Vec3::from_array(r))))
+                        .clone()
+                },
             ),
             Shape::Cylinder => cylinder.clone(),
             Shape::Sphere => sphere.clone(),
@@ -1819,6 +1870,19 @@ fn spawn_map_visuals(
                 .with_rotation(Quat::from_array(prop.rot))
                 .with_scale(Vec3::from_array(prop.size)),
         ));
+        let size = Vec3::from_array(prop.size).abs();
+        let levels = match prop.shape {
+            Shape::Cylinder => Some((&cylinder, &far_cylinder, size.x.max(size.z))),
+            Shape::Sphere => Some((&sphere, &far_sphere, size.max_element())),
+            Shape::Box => None,
+        };
+        if let Some((near, far, diameter)) = levels {
+            entity.insert(RoundDetail {
+                near: near.clone(),
+                far: far.clone(),
+                diameter,
+            });
+        }
         if m.texture == Some(Texture::Pool) {
             entity.insert(Flowing(0.06));
         }
@@ -2840,6 +2904,23 @@ fn shadow_cascades_and_contact_bias_ground_near_boots_and_reduce_distant_popping
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn distant_curves_hold_their_level_until_zoomed_in() {
+        let detail = RoundDetail {
+            near: default(),
+            far: default(),
+            diameter: 0.2,
+        };
+        assert!(detail.distant(21. * 21., false));
+        assert!(detail.distant(18. * 18., true));
+        assert!(!detail.distant(18. * 18., false));
+        let scope = Projection::Perspective(PerspectiveProjection {
+            fov: 0.35,
+            ..default()
+        });
+        assert!(!detail.distant((21. * distance_scale(&scope)).powi(2), true));
+    }
 
     #[test]
     fn taa_replaces_msaa_on_the_world_camera_and_switching_back_stops_the_jitter() {
