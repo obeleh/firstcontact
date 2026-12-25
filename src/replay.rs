@@ -62,10 +62,19 @@ pub struct Header {
     pub me: u64,
 }
 
+/// Stored after the format-13 frame vector so earlier recordings still load.
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct WorldState {
+    pub environment: Option<crate::weather::Environment>,
+    pub sensors: Vec<Vec3>,
+}
+
 /// One tick as the recording player saw it.
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Frame {
     pub tick: u64,
+    #[serde(skip)]
+    pub world: WorldState,
     /// Every soldier, the recording player included.
     pub poses: Vec<Pose>,
     /// Shots fired and landed this tick.
@@ -256,7 +265,9 @@ impl Recorder {
             return Ok(());
         };
         let (first, last) = (first.tick, last.tick);
-        let plain = postcard::to_stdvec(&self.chunk).map_err(io::Error::other)?;
+        let mut plain = postcard::to_stdvec(&self.chunk).map_err(io::Error::other)?;
+        let world: Vec<_> = self.chunk.iter().map(|f| &f.world).collect();
+        plain.extend(postcard::to_stdvec(&world).map_err(io::Error::other)?);
         let mut deflate = DeflateEncoder::new(vec![], Compression::default());
         deflate.write_all(&plain)?;
         let data = deflate.finish()?;
@@ -392,8 +403,18 @@ impl Replay {
         if plain.len() as u64 > MAX_INFLATED {
             return Err(ReplayError::Broken("oversized chunk"));
         }
-        let frames: Vec<Frame> =
-            postcard::from_bytes(&plain).map_err(|_| ReplayError::Broken("unreadable ticks"))?;
+        let (mut frames, tail): (Vec<Frame>, _) = postcard::take_from_bytes(&plain)
+            .map_err(|_| ReplayError::Broken("unreadable ticks"))?;
+        if !tail.is_empty() {
+            let world: Vec<WorldState> = postcard::from_bytes(tail)
+                .map_err(|_| ReplayError::Broken("unreadable world state"))?;
+            if world.len() != frames.len() {
+                return Err(ReplayError::Broken("world state does not match ticks"));
+            }
+            for (frame, state) in frames.iter_mut().zip(world) {
+                frame.world = state;
+            }
+        }
         let ticks_match = frames.first().map(|f| f.tick) == Some(c.first)
             && frames.last().map(|f| f.tick) == Some(c.last)
             && frames.len() == c.frames as usize
@@ -835,6 +856,17 @@ mod tests {
                 },
                 ..default()
             }),
+            world: if tick - START >= 400 {
+                WorldState {
+                    environment: Some(crate::weather::Environment {
+                        time: crate::weather::TimeOfDay::Night,
+                        weather: crate::weather::Weather::Rain,
+                    }),
+                    sensors: vec![Vec3::X],
+                }
+            } else {
+                WorldState::default()
+            },
             scores: Some(scores(i32::from(tick - START >= 400))),
             ..default()
         }
@@ -910,10 +942,17 @@ mod tests {
         assert_eq!(playback.tick(), START + 576);
         assert!((feet_x(&mut playback) - 15.76).abs() < 0.01);
         assert_eq!(playback.scores().unwrap(), scores(1));
+        let world = &playback.frame().unwrap().world;
+        assert_eq!(world.sensors, [Vec3::X]);
+        let env = world.environment.unwrap();
+        assert_eq!(env.time, crate::weather::TimeOfDay::Night);
+        assert_eq!(env.weather, crate::weather::Weather::Rain);
         playback.seek(0.5);
         assert_eq!(playback.tick(), START + 32);
         assert!((feet_x(&mut playback) - 10.32).abs() < 0.01);
         assert_eq!(playback.scores().unwrap(), scores(0));
+        let world = &playback.frame().unwrap().world;
+        assert!(world.sensors.is_empty() && world.environment.is_none());
         // It pauses at the end, and plays again from the start.
         playback.set_speed(4.);
         playback.advance(60.);

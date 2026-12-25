@@ -5299,6 +5299,10 @@ mod prediction {
             poses.extend(self.others.iter().copied());
             let frame = crate::replay::Frame {
                 tick: self.authoritative_tick,
+                world: crate::replay::WorldState {
+                    environment: Some(self.channel.environment),
+                    sensors: self.sensors.clone(),
+                },
                 poses,
                 events: events.to_vec(),
                 kills,

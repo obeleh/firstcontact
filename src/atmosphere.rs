@@ -107,13 +107,16 @@ fn srgb(c: [f32; 3]) -> Color {
 
 /// Applies the atmosphere when the map or the admin's presets change.
 fn apply(
+    watch: Res<super::watch::Watch>,
     link: Option<Res<net::Client>>,
     map: Res<Range>,
     mut sky: ResMut<Sky>,
     mut fog: Query<&mut DistanceFog, With<Camera3d>>,
     mut sun: Query<(&mut DirectionalLight, &mut Transform)>,
 ) {
-    let env = link.map_or_else(offline_environment, |l| l.environment());
+    let env = watch
+        .environment()
+        .unwrap_or_else(|| link.map_or_else(offline_environment, |l| l.environment()));
     let key = (map.3, map.4, env);
     if sky.key == Some(key) {
         // Only a flash changes between presets.
