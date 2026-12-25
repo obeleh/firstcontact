@@ -98,6 +98,104 @@ pub struct MapFile {
     /// Glass panes that shots pass through and break (#366).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub windows: Vec<WindowData>,
+    /// Lettered signs such as street names (#521). Visual only, and older
+    /// clients ignore them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub signs: Vec<SignData>,
+    /// Animated fountain water (#513). Visual only, and older clients
+    /// ignore it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fountains: Vec<FountainData>,
+    /// Street-art murals painted on walls (#520). Visual only, and older
+    /// clients ignore them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub murals: Vec<MuralData>,
+}
+
+/// Most murals a map may have; each paints its own texture at load.
+pub const MAX_MURALS: usize = 4;
+
+/// A street-art mural (#520): a flat face laid just off a wall, painted by
+/// the client when the map loads.
+#[derive(Serialize, Deserialize, PartialEq, Debug, Clone, Copy)]
+pub struct MuralData {
+    /// The face's centre: `[x, y, z]`.
+    pub pos: [f32; 3],
+    /// Heading of the face's outward normal in radians about +Y. Zero
+    /// faces +Z.
+    pub yaw: f32,
+    /// Width and height in metres.
+    pub size: [f32; 2],
+    /// The wall's own colour as `0xRRGGBB`, for the unpainted plaster.
+    pub wall: u32,
+    /// Varies the wave, wear, drips and splatter between murals.
+    #[serde(default)]
+    pub seed: u32,
+}
+
+/// Most fountains a map may have, and most jets in one.
+pub const MAX_FOUNTAINS: usize = 4;
+pub const MAX_JETS: usize = 8;
+
+/// A fountain's moving water (#513): a rectangular basin surface that
+/// ripples, and jets that arc from a spout into it. The client draws all of
+/// it; the basin's stone and floor stay ordinary decorations.
+#[derive(Serialize, Deserialize, PartialEq, Debug, Clone)]
+pub struct FountainData {
+    /// The middle of the still water surface: `[x, y, z]`.
+    pub surface: [f32; 3],
+    /// The surface's extent along X and Z in metres.
+    pub size: [f32; 2],
+    /// Water colour as `0xRRGGBB`.
+    pub color: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub jets: Vec<JetData>,
+}
+
+/// One stream of a fountain: a parabola from `spout` to `land`, which
+/// should lie on the basin surface.
+#[derive(Serialize, Deserialize, PartialEq, Debug, Clone, Copy)]
+pub struct JetData {
+    pub spout: [f32; 3],
+    pub land: [f32; 3],
+}
+
+/// Most signs a map may have.
+pub const MAX_SIGNS: usize = 32;
+/// Most characters on one sign.
+pub const MAX_SIGN_TEXT: usize = 24;
+
+/// A flat lettered face (#521), such as one side of a street-name board.
+/// The client draws `text` in a built-in pixel font, dark on cream, centred
+/// on a quad. One sign is one face: a board read from both sides needs two.
+#[derive(Serialize, Deserialize, PartialEq, Debug, Clone)]
+pub struct SignData {
+    /// The face's centre: `[x, y, z]`.
+    pub pos: [f32; 3],
+    /// Heading of the face's outward normal in radians about +Y. Zero
+    /// faces +Z.
+    pub yaw: f32,
+    /// Width and height in metres.
+    pub size: [f32; 2],
+    /// Upper-case ASCII letters, digits, spaces, `&` and `'`.
+    pub text: String,
+    /// The board's colour as `0xRRGGBB` in sRGB (#512). Street-name cream
+    /// when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paper: Option<u32>,
+    /// The letters' colour as `0xRRGGBB` in sRGB. Lamp-post green-black
+    /// when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ink: Option<u32>,
+}
+
+/// True when the pixel font has a glyph for every character of `text`.
+pub fn sign_text_is_valid(text: &str) -> bool {
+    !text.trim().is_empty()
+        && text.len() <= MAX_SIGN_TEXT
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b" &'".contains(&b))
 }
 
 /// A glass window pane (#366): a thin box that stops walkers until a shot or
@@ -184,6 +282,10 @@ pub struct DoorData {
     #[serde(default, skip_serializing_if = "is_false")]
     pub open: bool,
     pub color: u32,
+    /// Whether the leaf is painted in `color` alone, rather than drawn as
+    /// wood stained with it (#499).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub painted: bool,
 }
 
 /// Most doors a map may have. A full server's snapshot, with every door,
@@ -265,6 +367,11 @@ pub enum Texture {
     Planks,
     RoofTile,
     MetalShutter,
+    Pool,
+    Damask,
+    Hills,
+    Canal,
+    Alps,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -604,6 +711,12 @@ pub struct MapDetails {
     pub flags: Vec<FlagData>,
     /// Glass window panes and how they stand (#366).
     pub panes: Vec<super::glass::Pane>,
+    /// Lettered signs (#521).
+    pub signs: Vec<SignData>,
+    /// Animated fountain water (#513).
+    pub fountains: Vec<FountainData>,
+    /// Street-art murals (#520).
+    pub murals: Vec<MuralData>,
 }
 
 /// True when `slug` is a safe map identifier (`1..=32` lowercase ASCII letters,
@@ -881,7 +994,7 @@ impl MapFile {
         fn bounded(value: f32, min: f32, max: f32) -> bool {
             value.is_finite() && (min..=max).contains(&value)
         }
-        if self.decorations.len() > 4608 || self.models.len() > 4096 || self.lights.len() > 24 {
+        if self.decorations.len() > 6400 || self.models.len() > 4096 || self.lights.len() > 24 {
             return Err(invalid(
                 "map exceeds decoration, model, or light count limit",
             ));
@@ -915,6 +1028,67 @@ impl MapFile {
             if !flag.yaw.is_finite() || !flag.size.iter().all(|&v| bounded(v, 0.2, 6.)) {
                 return Err(invalid(format!(
                     "flag {i} needs a finite yaw and a 0.2-6 m size"
+                )));
+            }
+        }
+        if self.signs.len() > MAX_SIGNS {
+            return Err(invalid(format!("too many signs (max {MAX_SIGNS})")));
+        }
+        for (i, sign) in self.signs.iter().enumerate() {
+            for v in sign.pos {
+                check_coord("sign", i, "", v, MAX_COORD)?;
+            }
+            if !sign.yaw.is_finite()
+                || !sign.size.iter().all(|&v| bounded(v, 0.05, 8.))
+                || !sign_text_is_valid(&sign.text)
+                || [sign.paper, sign.ink]
+                    .iter()
+                    .flatten()
+                    .any(|&c| c > 0xff_ffff)
+            {
+                return Err(invalid(format!(
+                    "sign {i} needs a finite yaw, a 0.05-8 m size and 1-{MAX_SIGN_TEXT} \
+                     upper-case letters, digits, spaces, & or ', \
+                     and 0xRRGGBB colours"
+                )));
+            }
+        }
+        if self.murals.len() > MAX_MURALS {
+            return Err(invalid(format!("too many murals (max {MAX_MURALS})")));
+        }
+        for (i, mural) in self.murals.iter().enumerate() {
+            for v in mural.pos {
+                check_coord("mural", i, "", v, MAX_COORD)?;
+            }
+            if !mural.yaw.is_finite()
+                || !mural.size.iter().all(|&v| bounded(v, 0.5, 32.))
+                || mural.wall > 0xffffff
+            {
+                return Err(invalid(format!(
+                    "mural {i} needs a finite yaw, a 0.5-32 m size and an RGB wall colour"
+                )));
+            }
+        }
+        if self.fountains.len() > MAX_FOUNTAINS {
+            return Err(invalid(format!("too many fountains (max {MAX_FOUNTAINS})")));
+        }
+        for (i, fountain) in self.fountains.iter().enumerate() {
+            for v in fountain.surface {
+                check_coord("fountain", i, "", v, MAX_COORD)?;
+            }
+            for jet in &fountain.jets {
+                for v in jet.spout.into_iter().chain(jet.land) {
+                    check_coord("fountain", i, " jet", v, MAX_COORD)?;
+                }
+            }
+            if !fountain.size.iter().all(|&v| bounded(v, 0.2, 16.))
+                || fountain.color > 0xffffff
+                || fountain.jets.len() > MAX_JETS
+                || fountain.jets.iter().any(|j| j.spout[1] <= j.land[1])
+            {
+                return Err(invalid(format!(
+                    "fountain {i} needs a 0.2-16 m surface, an RGB colour and at \
+                     most {MAX_JETS} jets that each fall from their spout"
                 )));
             }
         }
@@ -1185,6 +1359,9 @@ impl MapFile {
             doors: Vec::new(),
             flags: self.flags.clone(),
             panes: Vec::new(),
+            signs: self.signs.clone(),
+            fountains: self.fountains.clone(),
+            murals: self.murals.clone(),
         };
         for s in &self.solids {
             let name = intern_solid(&s.name).unwrap();
@@ -1681,6 +1858,62 @@ pub fn fixture(level: Level) -> MapFile {
 mod tests {
     use super::*;
 
+    /// The townhouses look lived in (#500): glazed windows instead of roller
+    /// shutters, front doors in many colours, and a kerbed garden strip that
+    /// leaves each doorway clear.
+    #[test]
+    fn embassy_townhouses_are_glazed_varied_and_have_front_gardens() {
+        let map = fixture(Level::Embassy);
+        let outer = |s: &SolidData| s.pos[0].abs() > 49.5;
+        assert!(
+            !map.solids.iter().any(|s| s.name == "shutter" && outer(s)),
+            "no shuttered windows on the townhouses"
+        );
+        let doors: Vec<_> = map
+            .solids
+            .iter()
+            .filter(|s| {
+                outer(s) && s.name == "wood" && s.pos[1] - s.size[1] / 2. < 0.01 && s.size[1] > 2.
+            })
+            .collect();
+        assert!(doors.len() >= 39, "{} doors", doors.len());
+        let colours: std::collections::HashSet<_> = doors.iter().map(|d| d.color).collect();
+        assert!(colours.len() >= 6, "{} door colours", colours.len());
+        let glass = map
+            .decorations
+            .iter()
+            .filter(|d| d.material.color == 0x2a3843 && d.pos[0].abs() > 49.5)
+            .count();
+        assert!(glass >= 117 + 2 * 39, "{glass} panes");
+        let kerbs: Vec<_> = map
+            .solids
+            .iter()
+            .filter(|s| s.name == "stone" && outer(s) && s.size[1] < 0.3 && s.size[0] > 0.4)
+            .collect();
+        assert!(kerbs.len() >= 39, "{} garden strips", kerbs.len());
+        let planted = map
+            .models
+            .iter()
+            .filter(|m| m.pos[0].abs() > 49.5 && m.pos[1] > 0.1)
+            .count();
+        assert!(planted >= 150, "{planted} garden plants");
+        // From the road, a walker reaches every front door: no kerb or hedge
+        // stands in a doorway.
+        let range = map.to_range(Level::Embassy).unwrap();
+        for d in &doors {
+            let inward = -d.pos[0].signum();
+            let origin = Vec3::new(d.pos[0] + inward * 3., 0.5, d.pos[2]);
+            let hit = range.ray(origin, Vec3::X * -inward, 4.).unwrap();
+            let face = d.pos[0] + inward * d.size[0] / 2.;
+            assert!(
+                (hit.point.x - face).abs() < 0.02,
+                "door at {:?} blocked at {}",
+                d.pos,
+                hit.point
+            );
+        }
+    }
+
     /// Embassy's bare outer walls carry townhouse fronts (#462): brick and
     /// limestone-coloured fronts with a street door and windows on every floor, all
     /// within 15 cm of the wall so cover and movement barely change.
@@ -1693,6 +1926,16 @@ mod tests {
         let near = |s: &SolidData, face: f32, out: f32| {
             let back = s.pos[0] - out * s.size[0] / 2.;
             (back - face).abs() < 0.01
+        };
+        // A window is a painted frame (#500), glazed in front with dark glass.
+        let is_window = |s: &&SolidData| {
+            s.name == "wood"
+                && (s.size[1] - 1.5).abs() < 1e-3
+                && map.decorations.iter().any(|d| {
+                    d.material.color == 0x2a3843
+                        && (d.pos[1] - s.pos[1]).abs() < 1e-3
+                        && (d.pos[2] - s.pos[2]).abs() < 1e-3
+                })
         };
         let mut covered = [0.; 4];
         let mut fronts = 0;
@@ -1723,7 +1966,7 @@ mod tests {
                 let panes = |lo: f32, hi: f32| {
                     pieces
                         .iter()
-                        .filter(|s| s.name == "shutter" && (lo..hi).contains(&s.pos[1]))
+                        .filter(|s| is_window(s) && (lo..hi).contains(&s.pos[1]))
                         .count()
                 };
                 assert!(
@@ -1768,6 +2011,552 @@ mod tests {
             p.walk(&map, Vec2::Y, false, 1. / 64.);
         }
         assert!(p.feet.z > -6.25);
+    }
+
+    /// Embassy's four grey street cabinets are round slatted trash cans in
+    /// British racing green (#514), and stop shots only where they stand.
+    #[test]
+    fn embassy_apartments_split_into_a_bakery_and_a_law_practice() {
+        let map = fixture(Level::Embassy);
+        // Each business names itself in its own half of the street face.
+        let facing_street = |text: &str| {
+            let sign = map.signs.iter().find(|s| s.text == text).unwrap();
+            assert!(
+                (sign.yaw - std::f32::consts::PI).abs() < 1e-3,
+                "{text} faces the street"
+            );
+            assert!((11.6..11.8).contains(&sign.pos[2]), "{text} on the facade");
+            assert!(
+                sign.paper.is_some() && sign.ink.is_some(),
+                "{text} has its own colours"
+            );
+            sign.pos[0]
+        };
+        assert!((1.0..10.).contains(&facing_street("LOAF AT FIRST SIGHT")));
+        assert!((-6.0..1.).contains(&facing_street("SUE YOO & ASSOCIATES")));
+
+        let range = map.to_range(Level::Embassy).unwrap();
+        // A wall now divides the hall: a shot across it from the law office
+        // stops at x 1 in brick.
+        let hit = range
+            .ray(Vec3::new(-3., 1.2, 20.), Vec3::X, 9.)
+            .expect("the dividing wall");
+        assert_eq!(hit.name, "brick");
+        assert!((hit.point.x - 0.9).abs() < 0.05, "{}", hit.point);
+        // Each business keeps its own way in from the street.
+        for x in [-0.4, 2.4] {
+            let hit = range.ray(Vec3::new(x, 1.2, 10.5), Vec3::Z, 4.);
+            assert!(
+                hit.is_none(),
+                "door at x {x} is open: {:?}",
+                hit.map(|h| h.name)
+            );
+        }
+        // The bakery's bay window stops walkers before its glass.
+        let hit = range
+            .ray(Vec3::new(6.3, 1.2, 10.5), Vec3::Z, 2.)
+            .expect("the bay");
+        assert!(hit.point.z < 11.45, "{}", hit.point);
+    }
+
+    #[test]
+    fn embassy_pizza_place_is_trattoria_luna_behind_a_privet_hedge() {
+        let map = fixture(Level::Embassy);
+        let range = map.to_range(Level::Embassy).unwrap();
+        // A hedge, not the old stone planter wall, screens the terrace: privet
+        // all along its 14 m, over a waist-high box that still stops players.
+        assert!(!map.solids.iter().any(|s| s.name == "stone"
+            && (-21. ..=-7.).contains(&s.pos[0])
+            && (10. ..11.).contains(&s.pos[2])));
+        let hedge: Vec<_> = map
+            .models
+            .iter()
+            .filter(|m| {
+                m.name == Model::Privet
+                    && (-21. ..=-7.).contains(&m.pos[0])
+                    && (10. ..11.).contains(&m.pos[2])
+            })
+            .collect();
+        for x in (0..=28).map(|i| -21. + i as f32 * 0.5) {
+            assert!(
+                hedge.iter().any(|m| (m.pos[0] - x).abs() < 0.35),
+                "a gap in the hedge at x {x}"
+            );
+        }
+        for x in [-20.5, -14., -7.5] {
+            let hit = range.ray(Vec3::new(x, 0.9, 8.), Vec3::Z, 4.).unwrap();
+            assert!(
+                (hit.point.z - 10.15).abs() < 0.02,
+                "hedge at {x}: {}",
+                hit.point
+            );
+            let over = range.ray(Vec3::new(x, 1.2, 8.), Vec3::Z, 2.9);
+            assert!(over.is_none(), "a shot clears the hedge at {x}");
+        }
+        // The fascia's name board, in cream on Italian green.
+        let name = map
+            .signs
+            .iter()
+            .find(|s| s.text == "TRATTORIA LUNA")
+            .unwrap();
+        assert_eq!(name.paper, Some(0x1e4d2b));
+        assert!(name.pos[2] < 12. && (name.pos[0] + 14.).abs() < 0.01);
+        // Every terrace table has a bud vase with a red flower in it.
+        for x in [-18., -14., -10.] {
+            let on_table = |d: &&Decoration| {
+                (d.pos[0] - x).abs() < 0.5 && (11.1..12.1).contains(&d.pos[2]) && d.pos[1] > 0.9
+            };
+            assert!(
+                map.decorations
+                    .iter()
+                    .filter(on_table)
+                    .any(|d| d.shape == Shape::Sphere && d.material.color == 0xb81e2a),
+                "a flower on the table at {x}"
+            );
+        }
+    }
+
+    #[test]
+    fn embassy_west_garage_is_joes_workshop_with_a_port_a_side_door_and_a_lift() {
+        use super::super::{DT, doors};
+        let map = fixture(Level::Embassy);
+        assert!(map.signs.iter().any(|s| s.text == "JOE'S GARAGE"));
+        let joes: Vec<_> = map.doors.iter().filter(|d| d.hinge[0] < -30.).collect();
+        assert_eq!(joes.len(), 3, "two port leaves and a side door");
+        assert!(joes.iter().all(|d| d.painted), "painted, not stained wood");
+        let mut range = map.to_range(Level::Embassy).unwrap();
+        let open_all = |range: &mut Range, eyes: &[(Vec3, Vec3)]| {
+            for &(eye, look) in eyes {
+                let door = range.door_at(eye, look).expect("a leaf in reach");
+                range.use_door(door);
+            }
+            for _ in 0..(doors::SWING_SECS / DT) as usize + 2 {
+                range.swing_doors(&[]);
+            }
+        };
+        // The port: two leaves, shut at the start of a round.
+        let port = [-37.8, -36.2].map(|x| Vec3::new(x, 1.4, 10.));
+        for origin in port {
+            assert_eq!(range.ray(origin, Vec3::Z, 20.).unwrap().name, doors::NAME);
+        }
+        // The side door, on the west wall that faces West Road.
+        let side = Vec3::new(-43., 1.2, 15.);
+        assert_eq!(range.ray(side, Vec3::X, 4.).unwrap().name, doors::NAME);
+        let eyes: Vec<_> = port
+            .iter()
+            .map(|o| (o.with_z(11.), Vec3::Z))
+            .chain([(side.with_x(-42.5), Vec3::X)])
+            .collect();
+        open_all(&mut range, &eyes);
+        // Through the open port a shot crosses the workshop to the lift's
+        // car, which stands up on its arms between two posts.
+        let hit = range.ray(Vec3::new(-37., 2.2, 10.), Vec3::Z, 20.).unwrap();
+        assert_eq!(hit.name, "metal");
+        assert!((hit.point.z - 17.9).abs() < 0.05, "the car: {}", hit.point);
+        for x in [-38.6, -35.4] {
+            let hit = range.ray(Vec3::new(x, 1., 10.), Vec3::Z, 20.).unwrap();
+            assert!(
+                (hit.point.z - 19.82).abs() < 0.05,
+                "a lift post: {}",
+                hit.point
+            );
+        }
+        // Low under the car the shop runs on to the back wall.
+        let hit = range.ray(Vec3::new(-37.8, 0.5, 10.), Vec3::Z, 20.).unwrap();
+        assert!((hit.point.z - 27.6).abs() < 0.05, "{}", hit.point);
+        // The side door leads in from the road as well.
+        let hit = range.ray(side, Vec3::X, 12.).unwrap();
+        assert_eq!(hit.name, "brick");
+        assert!(
+            (hit.point.x + 32.9).abs() < 0.05,
+            "across the workshop: {}",
+            hit.point
+        );
+        // The corner tree has left the road for the sidewalk.
+        let fir = map
+            .scenery
+            .iter()
+            .find(|t| t.name == "fir" && (-46.0..-42.).contains(&t.pos[0]) && t.pos[2] < 14.)
+            .unwrap();
+        assert!(
+            (9.67..12.5).contains(&fir.pos[2]),
+            "on the sidewalk: {:?}",
+            fir.pos
+        );
+    }
+
+    #[test]
+    fn embassy_firehouse_port_opens_onto_an_apparatus_bay() {
+        let map = fixture(Level::Embassy);
+        assert!(map.signs.iter().any(|s| s.text == "FIRE STATION"));
+        let mut range = map.to_range(Level::Embassy).unwrap();
+        let leaves: Vec<_> = map.doors.iter().filter(|d| d.hinge[0] > 30.).collect();
+        assert_eq!(leaves.len(), 2, "a pair of leaves");
+        // Painted the red of the fanlight above them, not stained wood.
+        let fanlight = map
+            .decorations
+            .iter()
+            .find(|d| d.pos[0] == 37. && (2.8..4.6).contains(&d.pos[1]) && d.pos[2] > 11.9)
+            .unwrap();
+        for leaf in &leaves {
+            assert!(
+                leaf.painted && leaf.color == fanlight.material.color,
+                "{leaf:?}"
+            );
+        }
+        // Through the middle of the port, and through each leaf.
+        let rays = [36.2, 37.8].map(|x| Vec3::new(x, 1.4, 10.));
+        for origin in rays {
+            let hit = range.ray(origin, Vec3::Z, 20.).unwrap();
+            assert_eq!(hit.name, super::super::doors::NAME, "shut at {origin}");
+        }
+        // A soldier at the port can reach either leaf and opens both.
+        for origin in rays {
+            let eye = origin.with_z(11.);
+            let door = range.door_at(eye, Vec3::Z).expect("a leaf in reach");
+            range.use_door(door);
+        }
+        for _ in 0..(super::super::doors::SWING_SECS / super::super::DT) as usize + 2 {
+            range.swing_doors(&[]);
+        }
+        // Open, the port lets walkers and shots into the bay as far as its
+        // back wall, and the leaves fold inside, clear of the pavement.
+        for origin in rays {
+            let hit = range.ray(origin, Vec3::Z, 20.).unwrap();
+            assert_eq!(hit.name, "brick", "open at {origin}");
+            assert!((hit.point.z - 27.6).abs() < 0.05, "{}", hit.point);
+        }
+        for door in range.doors().iter().filter(|d| d.hinge.x > 30.) {
+            let leaf = &range.0[door.solid];
+            assert!(
+                leaf.pose.translation.z > 12.2,
+                "leaf swings in: {}",
+                leaf.pose.translation
+            );
+        }
+        // The arch's upper wall still stands above the leaves.
+        let hit = range.ray(Vec3::new(37., 3.6, 10.), Vec3::Z, 4.).unwrap();
+        assert!((hit.point.z - 12.).abs() < 0.05, "{}", hit.point);
+    }
+
+    #[test]
+    fn embassy_street_signs_name_main_street_and_west_road_on_both_faces() {
+        let map: MapFile =
+            serde_json::from_str(include_str!("../assets/maps/embassy.map.json")).unwrap();
+        map.validate(Level::Embassy).unwrap();
+        let count = |text: &str| map.signs.iter().filter(|s| s.text == text).count();
+        assert_eq!(count("MAIN STREET"), 12);
+        assert_eq!(count("WEST ROAD"), 2);
+        for sign in &map.signs {
+            // Each face lies just off a board of its own paper colour (street-
+            // name cream unless it says otherwise), facing away from it, and
+            // covers no more than the board does.
+            let paper = sign.paper.unwrap_or(0xe5dcc0);
+            let boards = map
+                .decorations
+                .iter()
+                .filter(|d| d.material.color == paper && d.shape == Shape::Box);
+            let at = Vec3::from_array(sign.pos);
+            let normal = Quat::from_rotation_y(sign.yaw) * Vec3::Z;
+            let on = boards.filter(|b| {
+                let rot = Quat::from_array(b.rot);
+                let local = rot.inverse() * (at - Vec3::from_array(b.pos));
+                let [w, h, t] = b.size;
+                (rot.inverse() * normal).abs_diff_eq(Vec3::Z * local.z.signum(), 1e-3)
+                    && (local.z.abs() - t / 2.).abs() < 0.005
+                    && local.x.abs() + sign.size[0] / 2. <= w / 2. + 1e-3
+                    && local.y.abs() + sign.size[1] / 2. <= h / 2. + 1e-3
+            });
+            assert_eq!(on.count(), 1, "{sign:?}");
+        }
+        // The pixel font has upper-case letters, digits, spaces, & and ' only.
+        for text in [
+            "Main Street",
+            "",
+            "   ",
+            "ROUTE 66!",
+            &"A".repeat(MAX_SIGN_TEXT + 1),
+        ] {
+            let mut bad: MapFile =
+                serde_json::from_str(include_str!("../assets/maps/embassy.map.json")).unwrap();
+            bad.signs[0].text = text.into();
+            assert!(bad.validate(Level::Embassy).is_err(), "{text:?}");
+        }
+        // Colours are 0xRRGGBB.
+        let mut bad: MapFile =
+            serde_json::from_str(include_str!("../assets/maps/embassy.map.json")).unwrap();
+        bad.signs[0].ink = Some(0x100_0000);
+        assert!(bad.validate(Level::Embassy).is_err());
+    }
+
+    #[test]
+    fn embassy_box_truck_is_now_a_red_fire_engine_with_a_roof_ladder() {
+        let map: MapFile =
+            serde_json::from_str(include_str!("../assets/maps/embassy.map.json")).unwrap();
+        map.validate(Level::Embassy).unwrap();
+        let parts: Vec<_> = map
+            .decorations
+            .iter()
+            .filter(|d| (21.8..30.4).contains(&d.pos[0]) && (2.0..4.8).contains(&d.pos[2]))
+            .collect();
+        // The white box body is gone, and the body is fire-engine red.
+        assert!(!parts.iter().any(|d| d.material.color == 0xd4cdb7));
+        let red = parts
+            .iter()
+            .find(|d| d.material.color == 0xb3241c && d.size[0] > 5.)
+            .expect("a red body");
+        // A ladder rides on the roof: two long rails and a row of rungs.
+        let deck = red.pos[1] + red.size[1] / 2.;
+        let rails = parts
+            .iter()
+            .filter(|d| d.size[0] > 5.4 && d.pos[1] > deck && d.material.metallic > 0.5)
+            .count();
+        let rungs = parts
+            .iter()
+            .filter(|d| {
+                d.shape == Shape::Cylinder && d.pos[1] > deck && (d.size[1] - 1.04).abs() < 0.01
+            })
+            .count();
+        assert_eq!((rails, rungs), (2, 16));
+        // Roll-up doors on both sides, and lights that glow.
+        let doors = parts
+            .iter()
+            .filter(|d| d.material.color == 0xa6abae)
+            .count();
+        assert_eq!(doors, 6);
+        assert!(
+            parts
+                .iter()
+                .filter(|d| d.material.emissive.is_some())
+                .count()
+                >= 6
+        );
+        // The body's collision box ends at its deck, not the old box roof.
+        let range = map.to_range(Level::Embassy).unwrap();
+        let hit = range
+            .ray(Vec3::new(27.2, 2.6, 0.), Vec3::Z, 6.)
+            .map(|h| h.name);
+        assert_ne!(hit, Some("metal"), "a shot over the deck should pass");
+        let hit = range
+            .ray(Vec3::new(27.2, 1.6, 0.), Vec3::Z, 6.)
+            .expect("the body stops shots");
+        assert_eq!(hit.name, "metal");
+    }
+
+    #[test]
+    fn embassy_colonnade_fountain_has_moving_water_inside_its_basin() {
+        let map: MapFile =
+            serde_json::from_str(include_str!("../assets/maps/embassy.map.json")).unwrap();
+        map.validate(Level::Embassy).unwrap();
+        let [fountain] = &map.fountains[..] else {
+            panic!("{} fountains", map.fountains.len());
+        };
+        let [x, y, z] = fountain.surface;
+        // Above the pale basin floor, below the top of the stone rim.
+        let floor = map
+            .decorations
+            .iter()
+            .find(|d| d.material.color == 0xc6ecf7 && (d.pos[2] - z).abs() < 0.1)
+            .expect("the basin floor");
+        assert!(y > floor.pos[1] + floor.size[1] / 2. && y < 0.71, "{y}");
+        assert!(fountain.size.iter().all(|&s| s <= floor.size[0] + 1e-3));
+        assert_eq!(fountain.jets.len(), 2);
+        for jet in &fountain.jets {
+            // Each jet leaves a brass spout pipe and lands in the water.
+            assert!(map.decorations.iter().any(|d| {
+                d.material.color == 0xc48b3a
+                    && d.shape == Shape::Cylinder
+                    && (d.pos[1] - jet.spout[1]).abs() < 0.01
+                    && (d.pos[0].abs() - (jet.spout[0].abs() - 0.12)).abs() < 0.01
+            }));
+            assert!((jet.land[1] - y).abs() < 1e-3);
+            assert!((jet.land[0] - x).abs() < fountain.size[0] / 2.);
+            assert!((jet.land[2] - z).abs() < fountain.size[1] / 2.);
+        }
+        // The animation replaces the painted ripples and frozen droplets.
+        assert!(!map.decorations.iter().any(|d| {
+            [0x658383, 0x9dd8cc, 0xd3f6ff].contains(&d.material.color)
+                && (d.pos[0] - x).abs() < 1.6
+                && (d.pos[2] - z).abs() < 1.6
+        }));
+        let mut rising = map;
+        rising.fountains[0].jets[0].land[1] = 1.2;
+        assert!(rising.validate(Level::Embassy).is_err());
+    }
+
+    #[test]
+    fn embassy_garage_wall_carries_a_mural_over_its_whole_face() {
+        let map: MapFile =
+            serde_json::from_str(include_str!("../assets/maps/embassy.map.json")).unwrap();
+        map.validate(Level::Embassy).unwrap();
+        let [mural] = map.murals[..] else {
+            panic!("{} murals", map.murals.len());
+        };
+        // The plain west wall of the garage block south-east of the embassy.
+        let block = map
+            .solids
+            .iter()
+            .find(|s| s.name == "brick" && s.pos == [23., 2.5, -61.])
+            .expect("the garage block");
+        let face_x = block.pos[0] - block.size[0] / 2.;
+        let out = Quat::from_rotation_y(mural.yaw) * Vec3::Z;
+        assert!(out.abs_diff_eq(Vec3::NEG_X, 1e-4), "{out}");
+        let gap = face_x - mural.pos[0];
+        assert!(gap > 0.002 && gap < 0.03, "{gap}");
+        // It covers the face, and no more.
+        assert!((mural.size[0] - block.size[2]).abs() < 1e-3);
+        assert!((mural.size[1] - block.size[1]).abs() < 1e-3);
+        assert_eq!([mural.pos[1], mural.pos[2]], [block.pos[1], block.pos[2]]);
+        let mut bad = map;
+        bad.murals[0].size = [40., 5.];
+        assert!(bad.validate(Level::Embassy).is_err());
+    }
+
+    #[test]
+    fn embassy_street_cabinets_are_green_slatted_trash_cans() {
+        let map = fixture(Level::Embassy);
+        let range = map.to_range(Level::Embassy).unwrap();
+        for (x, z) in [(-10., -6.5), (12., -6.5), (-16., 11.3), (20., 11.3)] {
+            let here = |p: [f32; 3]| (p[0] - x).abs() < 0.4 && (p[2] - z).abs() < 0.4;
+            let solids: Vec<_> = map.solids.iter().filter(|s| here(s.pos)).collect();
+            assert_eq!(solids.len(), 1, "bin at {x},{z}");
+            let can = solids[0];
+            assert!(
+                can.collision_only,
+                "the bin at {x},{z} is drawn by its pieces"
+            );
+            assert!(can.size[0] < 0.5 && (0.8..0.9).contains(&can.size[1]));
+            let pieces: Vec<_> = map
+                .decorations
+                .iter()
+                .filter(|d| here(d.pos) && d.pos[1] < 1.)
+                .collect();
+            let green = |d: &&Decoration| d.material.color == 0x004225;
+            // No grey cabinet parts are left: only green iron and a dark liner.
+            assert!(
+                pieces
+                    .iter()
+                    .all(|d| green(d) || d.material.color == 0x0b1610),
+                "bin at {x},{z}"
+            );
+            // Upright slats stand round the bin, each facing out.
+            let slats: Vec<_> = pieces
+                .iter()
+                .filter(|d| green(d) && d.shape == Shape::Box)
+                .collect();
+            assert!(slats.len() >= 12, "bin at {x},{z}: {} slats", slats.len());
+            for slat in &slats {
+                let out = Vec2::new(slat.pos[0] - x, slat.pos[2] - z);
+                assert!((out.length() - 0.25).abs() < 0.01);
+                let turn = Quat::from_array(slat.rot);
+                let face = turn * Vec3::Z;
+                assert!(Vec2::new(face.x, face.z).normalize().dot(out.normalize()) > 0.99);
+            }
+            // A flared rim wider than the body crowns it.
+            let rim = pieces
+                .iter()
+                .filter(|d| green(d) && d.shape == Shape::Cylinder)
+                .max_by(|a, b| a.pos[1].total_cmp(&b.pos[1]))
+                .unwrap();
+            assert!(rim.size[0] > 0.55 && rim.pos[1] > 0.8, "{rim:?}");
+            // A shot from above stops on the bin, but 30 cm beside it, where
+            // the wider cabinet stood, reaches the pavement.
+            let hit = range
+                .ray(Vec3::new(x, 2., z), Vec3::NEG_Y, 3.)
+                .expect("the bin stops shots");
+            assert_eq!(hit.name, "metal");
+            assert!((hit.point.y - 0.86).abs() < 0.02, "{:?}", hit.point);
+            assert!(
+                range
+                    .ray(Vec3::new(x + 0.3, 2., z), Vec3::NEG_Y, 3.)
+                    .is_none_or(|h| h.name != "metal")
+            );
+        }
+    }
+
+    /// Embassy's six street lamps are classical cast-iron lamps (#505): all
+    /// round, from a wide plinth up a tapering shaft into a crook that
+    /// carries a bell lantern with a glowing globe out over the street. The
+    /// street-name boards and the slim collision posts stay as they were.
+    #[test]
+    fn embassy_street_lamps_are_round_classical_lamps_with_a_crook() {
+        let map = fixture(Level::Embassy);
+        let range = map.to_range(Level::Embassy).unwrap();
+        let lamps = [
+            (-36., -7., 1.),
+            (-6., -7., 1.),
+            (18., -7., 1.),
+            (-24., 11.5, -1.),
+            (0., 11.5, -1.),
+            (24., 11.5, -1.),
+        ];
+        for (x, z, out) in lamps {
+            let iron: Vec<_> = map
+                .decorations
+                .iter()
+                .filter(|d| {
+                    (d.pos[0] - x).abs() < 0.05
+                        && (d.pos[2] - z).abs() < 1.
+                        && d.material.color == 0x1d2622
+                })
+                .collect();
+            assert!(iron.len() >= 12, "lamp at {x},{z}: {}", iron.len());
+            assert!(
+                iron.iter().all(|d| d.shape != Shape::Box),
+                "lamp at {x},{z} has square pieces"
+            );
+            // Widest at the foot, slimmer up the shaft.
+            let width_at = |y: f32| {
+                iron.iter()
+                    .filter(|d| (d.pos[2] - z).abs() < 0.01)
+                    .filter(|d| (d.pos[1] - y).abs() <= d.size[1] / 2.)
+                    .map(|d| d.size[0])
+                    .fold(0f32, f32::max)
+            };
+            assert!(width_at(0.05) > width_at(1.5) && width_at(1.5) > width_at(4.));
+            assert!(width_at(4.) > 0.1, "a shaft runs up to the crook");
+            // The crook is tilted round pieces rising over the top.
+            let tilted = iron
+                .iter()
+                .filter(|d| d.rot[0].abs() > 0.05 && d.pos[1] > 4.98)
+                .count();
+            assert!(tilted >= 3, "lamp at {x},{z}: {tilted} crook pieces");
+            let top = iron.iter().map(|d| d.pos[1]).fold(0f32, f32::max);
+            assert!((5.2..5.5).contains(&top), "crook top {top}");
+            // The globe hangs from the crook, out over the street.
+            let globes: Vec<_> = map
+                .decorations
+                .iter()
+                .filter(|d| {
+                    (d.pos[0] - x).abs() < 0.05
+                        && (d.pos[2] - z).abs() < 1.
+                        && d.material.emissive.is_some()
+                })
+                .collect();
+            assert_eq!(globes.len(), 1, "lamp at {x},{z}");
+            let globe = globes[0];
+            assert_eq!(globe.shape, Shape::Sphere);
+            assert!(((globe.pos[2] - z) * out - 0.84).abs() < 0.01);
+            assert!(globe.pos[1] < 4.8 && globe.pos[1] > 4.5);
+            // A street-name blade beside the post on every lamp (#521).
+            let boards = map.decorations.iter().filter(|d| {
+                d.material.color == 0xe5dcc0
+                    && (d.pos[0] - x - 0.51).abs() < 0.05
+                    && (d.pos[2] - z).abs() < 0.05
+                    && (d.pos[1] - 3.6).abs() < 0.05
+            });
+            assert_eq!(boards.count(), 1, "lamp at {x},{z}");
+            // Shots still stop on the post, and only on the post.
+            let hit = range
+                .ray(Vec3::new(x, 2., z + 3. * out), Vec3::NEG_Z * out, 6.)
+                .expect("the post stops shots");
+            assert_eq!(hit.name, "metal");
+            assert!(
+                range
+                    .ray(Vec3::new(x + 0.2, 2., z + 3. * out), Vec3::NEG_Z * out, 6.)
+                    .is_none_or(|h| h.name != "metal")
+            );
+        }
     }
 
     /// The capped grey posts on Embassy's sidewalk are burgundy Amsterdam
@@ -2572,13 +3361,21 @@ mod tests {
     #[test]
     fn embassy_trees_stand_beside_the_garage_doors() {
         let map = fixture(Level::Embassy);
+        // Each garage port's leaf (#507, #499): its centre when shut and half
+        // its width, plus 30 cm for the port's frame.
         let doors: Vec<_> = map
-            .decorations
+            .doors
             .iter()
-            .filter(|d| (2.9..3.1).contains(&d.size[1]) && (3.4..3.6).contains(&d.size[0]))
-            .filter(|d| d.size[2] < 0.1)
+            .filter(|d| d.size[0] >= 1.5)
+            .map(|d| {
+                let along = Quat::from_rotation_y(d.yaw) * Vec3::X * (d.size[0] / 2.);
+                (
+                    (Vec3::from_array(d.hinge) + along).to_array(),
+                    d.size[0] / 2. + 0.3,
+                )
+            })
             .collect();
-        assert_eq!(doors.len(), 2);
+        assert_eq!(doors.len(), 4, "two leaves for each of the two ports");
         let planters: Vec<_> = map
             .solids
             .iter()
@@ -2592,17 +3389,14 @@ mod tests {
             })
             .collect();
         assert!(planters.len() >= 2, "{} planted firs", planters.len());
-        for door in doors {
-            // The frame stands 15 cm wider than the panel on each side.
-            let half = door.size[0] / 2. + 0.15;
+        for (door, half) in doors {
             for planter in &planters {
-                let in_front = (planter.pos[2] - door.pos[2]).abs() < 2.5;
-                let overlap = (planter.pos[0] - door.pos[0]).abs() < half + planter.size[0] / 2.;
+                let in_front = (planter.pos[2] - door[2]).abs() < 2.5;
+                let overlap = (planter.pos[0] - door[0]).abs() < half + planter.size[0] / 2.;
                 assert!(
                     !(in_front && overlap),
-                    "planter at {:?} stands in front of the garage door at {:?}",
+                    "planter at {:?} stands in front of the garage door at {door:?}",
                     planter.pos,
-                    door.pos
                 );
             }
         }
@@ -2878,6 +3672,11 @@ mod tests {
             Texture::Planks,
             Texture::RoofTile,
             Texture::MetalShutter,
+            Texture::Pool,
+            Texture::Damask,
+            Texture::Hills,
+            Texture::Canal,
+            Texture::Alps,
         ];
         for t in &textures {
             let json = serde_json::to_string(t).unwrap();

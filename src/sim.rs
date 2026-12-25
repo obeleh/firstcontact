@@ -70,6 +70,12 @@ const GROUND_CLEARANCE: f32 = 0.015;
 const PRONE_RECOIL: f32 = 0.45;
 const KNEEL_RECOIL: f32 = 0.7;
 const RUN_RECOIL: f32 = 1.5;
+/// On a ladder one hand holds a rung (#517): rounds leave at least this
+/// cone, in radians, sights or not, recoil kicks this much harder, and the
+/// view rocks this far with each rung.
+const CLIMB_SPREAD: f32 = 0.05;
+const CLIMB_RECOIL: f32 = 2.;
+const CLIMB_SWAY: f32 = 0.012;
 /// Side-to-side sway and rifle shove from firing in each stance, on top of
 /// the stance recoil: braced stances steady the weapon most.
 const STAND_FIRE_SWAY: f32 = 0.85;
@@ -1310,6 +1316,10 @@ pub struct Player {
     pub calibration: bool,
     #[serde(skip)]
     pub last: Option<Shot>,
+    /// On a ladder this tick (#517). Movement sets it on the server and in
+    /// the client's prediction alike, so it needs no room on the wire.
+    #[serde(skip)]
+    pub climbing: bool,
     pub steps: f32,
     pub flash: f32,
     /// Set at takeoff and cleared by the landing it causes.
@@ -1361,6 +1371,7 @@ impl Default for Player {
             shuffle: false,
             speed: Vec3::ZERO,
             ads: 0.,
+            climbing: false,
             lean: 0.,
             lean_speed: 0.,
             kick: 0.,
@@ -1401,6 +1412,35 @@ impl Default for Player {
 pub const RECOVERY_SECONDS: f32 = 0.4;
 /// Share of horizontal speed kept through a jump landing and its recovery.
 const LANDING_CARRY: f32 = 0.55;
+/// Standing sprint pace in metres per second, before health and role scaling.
+const SPRINT_PACE: f32 = 6.0;
+
+/// Tunables for the single sprint-jump air strafe (#482).
+///
+/// These are constants, not a runtime resource: the server and every
+/// client's prediction must move a player the same way, so a tuned value
+/// ships with the build.
+pub struct MovementConfig {
+    /// Speed gained per second of air strafe at the optimal turn rate, in m/s².
+    pub air_accelerate: f32,
+    /// The Quake test: the strafe direction may carry at most this much of
+    /// the motion (velocity · strafe direction, m/s) for the strafe to gain.
+    pub air_wish_speed_cap: f32,
+    /// Yaw rate toward the strafe side that gains the most, in rad/s. The
+    /// gain falls to zero at twice this rate, so a whipped mouse gains nothing.
+    pub optimal_turn_rate: f32,
+    /// Hard ceiling on horizontal air speed, as a multiple of the player's
+    /// sprint pace.
+    pub max_air_speed_multiplier: f32,
+}
+
+pub const MOVEMENT: MovementConfig = MovementConfig {
+    air_accelerate: 4.0,
+    air_wish_speed_cap: 0.8,
+    optimal_turn_rate: 1.2,
+    max_air_speed_multiplier: 1.12,
+};
+
 /// Share of the walking or crouched pace a shuffle walk keeps (#208).
 pub const SHUFFLE_PACE: f32 = 0.4;
 /// Share of the footstep volume and of its audible radius a shuffle keeps.
@@ -1528,11 +1568,17 @@ impl Player {
     /// settled sights shoot where they point (#196).
     pub fn hip_cone(&self) -> f32 {
         let specs = self.rifle.specs();
-        if specs.bolt_action {
-            return if self.scoped() { 0. } else { specs.hip_spread };
+        let cone = if specs.bolt_action {
+            if self.scoped() { 0. } else { specs.hip_spread }
+        } else {
+            let open = 1. - self.ads.clamp(0., 1.);
+            specs.hip_spread * open * open
+        };
+        if self.climbing {
+            cone.max(CLIMB_SPREAD)
+        } else {
+            cone
         }
-        let open = 1. - self.ads.clamp(0., 1.);
-        specs.hip_spread * open * open
     }
     /// How much firing sways and shoves the rifle in the current stance.
     pub fn fire_sway(&self) -> f32 {
@@ -1546,7 +1592,8 @@ impl Player {
         } else {
             0.
         };
-        braced * (1. + (RUN_RECOIL - 1.) * running)
+        let climbing = if self.climbing { CLIMB_RECOIL } else { 1. };
+        braced * (1. + (RUN_RECOIL - 1.) * running) * climbing
     }
     /// Holds breath while `hold` is down and the scope is up, until the
     /// breath runs out. A released breath recovers over
@@ -1851,7 +1898,8 @@ impl Player {
     pub fn view_rotation(&self, gait: Vec2) -> Quat {
         let gait = gait + self.scope_sway();
         let sway = (1. - self.health.steadiness()) * INJURY_SWAY * self.injury_sway_share()
-            + 0.014 * self.recovery / RECOVERY_SECONDS;
+            + 0.014 * self.recovery / RECOVERY_SECONDS
+            + if self.climbing { CLIMB_SWAY } else { 0. };
         Quat::from_rotation_y(self.yaw + gait.x + self.kick + sway * (self.sway_time * 5.2).sin())
             * Quat::from_rotation_x(
                 self.pitch + gait.y + self.recoil + sway * (self.sway_time * 7.1).cos(),
@@ -1963,6 +2011,46 @@ impl Player {
         }
     }
 
+    /// Air strafe during a sprint-jump (#482). `turn` is this tick's yaw
+    /// change. A strafe with a matching turn toward the strafe side adds
+    /// speed along the current heading, so the jump carries further without
+    /// bending its path. A forward key alone, a strafe without a turn, a
+    /// turn against the strafe or a fall without a jump gain nothing. The
+    /// gain stops at [`MovementConfig::max_air_speed_multiplier`] times the
+    /// sprint pace, and the landing scrubs it with the usual carry and
+    /// recovery, so chained jumps cannot stack it.
+    pub fn air_strafe(&mut self, movement: Vec2, turn: f32, dt: f32) {
+        let config = &MOVEMENT;
+        let side = movement.x.signum();
+        if !self.jumped || self.velocity == 0. || movement.x == 0. || dt <= 0. {
+            return;
+        }
+        let pace = SPRINT_PACE * self.health.pace() * self.role.specs().pace_scale;
+        let horizontal = self.speed.with_y(0.);
+        let speed = horizontal.length();
+        // Only a jump from a sprint, not from a run or a standstill.
+        if speed < 0.75 * pace {
+            return;
+        }
+        // Yaw grows to the left, so a right strafe (positive x) needs a
+        // falling yaw.
+        let rate = -turn * side / dt;
+        if rate <= 0. {
+            return;
+        }
+        let r = rate / config.optimal_turn_rate;
+        let efficiency = if r <= 1. { r } else { (2. - r).max(0.) };
+        let wish = Quat::from_rotation_y(self.yaw) * Vec3::X * side;
+        let room = config.air_wish_speed_cap - horizontal.dot(wish);
+        if room <= 0. {
+            return;
+        }
+        let gain = (config.air_accelerate * efficiency * dt).min(room);
+        let ceiling = config.max_air_speed_multiplier * pace;
+        let boosted = (speed + gain).min(ceiling.max(speed));
+        self.speed = horizontal / speed * boosted + Vec3::Y * self.speed.y;
+    }
+
     /// Moves the feet by `delta`, one horizontal axis at a time, stepping up
     /// onto low ledges and stopping the axis a wall blocks.
     fn slide(&mut self, map: &Range, delta: Vec3, was_grounded: bool) {
@@ -2067,6 +2155,7 @@ impl Player {
         self.unstick(map);
         // Climbable ladder movement (#113, #114): climbing up/down overrides gravity
         // and steps smoothly onto the rooftop at the top or back onto ground at the base.
+        self.climbing = false;
         if let Some(ladder) = map.active_ladder(self.feet).copied() {
             let climb_dir = if movement.y < -0.1 {
                 if self.pitch < -0.55 { -1.0 } else { 1.0 }
@@ -2085,6 +2174,7 @@ impl Player {
                 above_base || climb_dir > 0.0
             };
             if engage {
+                self.climbing = true;
                 self.prone = false;
                 self.height = STAND_HEIGHT;
                 self.velocity = 0.0;
@@ -2142,7 +2232,7 @@ impl Player {
                 1.7
             } else if sprinting {
                 // Sprint only drives forward; backwards and sideways stay at run pace.
-                6.0
+                SPRINT_PACE
             } else {
                 3.8
             };
@@ -3228,6 +3318,50 @@ mod tests {
         );
     }
     #[test]
+    fn a_soldier_on_a_ladder_shoots_wide_kicks_harder_and_sways() {
+        let map = Level::Embassy.build();
+        let ladder = map.5.ladders[0];
+        let base = ladder.base + Vec3::new(ladder.normal.x * 0.45, 0.0, ladder.normal.y * 0.45);
+        for rifle in [RifleVariant::Service, RifleVariant::SniperBolt] {
+            let mut p = Player {
+                feet: base,
+                rifle,
+                ..default()
+            };
+            p.ads = 1.;
+            let (aimed, kick) = (p.hip_cone(), p.stance_recoil());
+            let still = p.view_rotation(Vec2::ZERO);
+            for _ in 0..40 {
+                p.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
+            }
+            assert!(
+                p.climbing && p.feet.y > ladder.base.y + 1.,
+                "{rifle:?} climbs"
+            );
+            assert!(
+                p.hip_cone() >= CLIMB_SPREAD && p.hip_cone() > aimed,
+                "{rifle:?}"
+            );
+            assert!(p.stance_recoil() > 1.9 * kick, "{rifle:?} kicks harder");
+            p.sway_time = 0.3;
+            assert!(
+                p.view_rotation(Vec2::ZERO).angle_between(still) > 0.005,
+                "sways"
+            );
+            // Off the top onto the roof, the aim settles again.
+            for _ in 0..300 {
+                p.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
+            }
+            assert!(!p.climbing, "{rifle:?} on the roof");
+            assert_eq!(
+                (p.hip_cone(), p.stance_recoil()),
+                (aimed, kick),
+                "{rifle:?}"
+            );
+        }
+    }
+
+    #[test]
     fn player_climbs_and_descends_embassy_rooftop_ladder_cleanly() {
         let map = Level::Embassy.build();
         let ladder = map
@@ -4057,7 +4191,8 @@ mod tests {
     #[test]
     fn landing_thresholds_and_single_impact() {
         let map = Range::layout();
-        for (height, hp) in [(1.99, 100), (2., 88), (7.99, 1), (8., 0)] {
+        // No harm below 3 m (#518); 8 m kills.
+        for (height, hp) in [(2., 100), (2.99, 100), (3., 88), (7.99, 1), (8., 0)] {
             let mut p = Player::default();
             p.feet.y = height;
             for _ in 0..100 {

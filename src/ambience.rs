@@ -1,6 +1,7 @@
 //! Low-level environmental beds and occasional positional outdoor cues.
 use super::{browser::Browser, directional, volume};
 use crate::sim::{Level, Player, Range};
+use crate::weather::Atmosphere;
 use bevy::{
     audio::{AudioSink, AudioSinkPlayback, Volume},
     prelude::*,
@@ -11,6 +12,11 @@ enum Bed {
     Wind,
     Street,
     Room,
+    /// Weather (#491): a drizzle and a downpour.
+    Rain,
+    Downpour,
+    /// Trattoria Luna's dining-room music (#498).
+    Music,
 }
 
 #[derive(Component)]
@@ -27,7 +33,7 @@ struct Ambience {
     shelter: f32,
     next_sample: f32,
     next_cue: f32,
-    levels: [f32; 3],
+    levels: [f32; 6],
     seed: u32,
     level: Option<Level>,
 }
@@ -41,6 +47,9 @@ fn setup(mut commands: Commands, assets: Res<AssetServer>) {
         (Bed::Wind, "amb-range-wind.ogg"),
         (Bed::Street, "amb-embassy-street.ogg"),
         (Bed::Room, "amb-embassy-room.ogg"),
+        (Bed::Rain, "rain-light.ogg"),
+        (Bed::Downpour, "rain-heavy.ogg"),
+        (Bed::Music, "amb-restaurant.ogg"),
     ] {
         commands.spawn((
             bed,
@@ -59,7 +68,7 @@ fn setup(mut commands: Commands, assets: Res<AssetServer>) {
         shelter: 0.,
         next_sample: 0.,
         next_cue: 4.,
-        levels: [0.; 3],
+        levels: [0.; 6],
         seed: getrandom::u32().unwrap_or(71039),
         level: None,
     });
@@ -94,6 +103,32 @@ fn targets(level: Level, room: f32, browser_open: bool) -> [f32; 3] {
     }
 }
 
+/// Where Trattoria Luna's music plays from: above the Embassy restaurant's
+/// counters (#498).
+const TRATTORIA: Vec3 = Vec3::new(-14., 2.2, 16.5);
+
+/// The restaurant music is faint: clear at the tables, a murmur from the
+/// street and gone a block away.
+fn music_level(level: Level, eye: Vec3, browser_open: bool) -> f32 {
+    if browser_open || level != Level::Embassy {
+        return 0.;
+    }
+    0.12 * (1. - eye.distance(TRATTORIA) / 20.).clamp(0., 1.).powi(2)
+}
+
+/// Wind, drizzle and downpour levels for the admin's weather (#491). A
+/// roof muffles the rain more than the wind.
+fn weather_targets(sky: &Atmosphere, room: f32, browser_open: bool) -> [f32; 3] {
+    if browser_open {
+        return [0.; 3];
+    }
+    [
+        sky.wind * (1. - 0.6 * room),
+        sky.rain_bed * (1. - 0.75 * room),
+        sky.downpour * (1. - 0.7 * room),
+    ]
+}
+
 impl Ambience {
     fn random(&mut self) -> f32 {
         self.seed = self.seed.wrapping_mul(1664525).wrapping_add(1013904223);
@@ -108,6 +143,7 @@ fn update(
     map: Res<Range>,
     player: Res<Player>,
     browser: Res<Browser>,
+    sky: Res<super::atmosphere::Sky>,
     mut ambience: ResMut<Ambience>,
     clips: Res<Assets<AudioSource>>,
     mut voices: ResMut<Assets<directional::Voice>>,
@@ -126,7 +162,8 @@ fn update(
             commands.entity(entity).despawn();
         }
     }
-    if map.3 == Level::Embassy {
+    let weather = weather_targets(&sky.now, 0., false);
+    if map.3 == Level::Embassy || weather.iter().any(|&level| level > 0.) {
         ambience.next_sample -= dt;
         if ambience.next_sample <= 0. {
             ambience.shelter = overhead_cover(&map, eye);
@@ -135,7 +172,10 @@ fn update(
         let mix = 1. - (-3.5 * dt).exp();
         ambience.room = ambience.room.lerp(ambience.shelter, mix);
     }
-    let desired = targets(map.3, ambience.room, browser.open);
+    let [wind, street, room] = targets(map.3, ambience.room, browser.open);
+    let [gust, rain, downpour] = weather_targets(&sky.now, ambience.room, browser.open);
+    let music = music_level(map.3, eye, browser.open);
+    let desired = [wind.max(gust), street, room, rain, downpour, music];
     let mix = 1. - (-4.2 * dt).exp();
     for (gain, target) in ambience.levels.iter_mut().zip(desired) {
         *gain = gain.lerp(target, mix);
@@ -145,6 +185,9 @@ fn update(
             Bed::Wind => 0,
             Bed::Street => 1,
             Bed::Room => 2,
+            Bed::Rain => 3,
+            Bed::Downpour => 4,
+            Bed::Music => 5,
         };
         sink.set_volume(Volume::Linear(ambience.levels[i] * master.audible()));
     }
@@ -260,6 +303,27 @@ mod tests {
     }
 
     #[test]
+    fn rain_and_wind_beds_follow_the_weather_and_a_roof_muffles_them() {
+        use crate::weather::{Environment, Weather};
+        let at = |weather| {
+            Atmosphere::new(
+                None,
+                Environment {
+                    weather,
+                    ..default()
+                },
+            )
+        };
+        assert_eq!(weather_targets(&at(Weather::Clear), 0., false), [0.; 3]);
+        let [_, drizzle, _] = weather_targets(&at(Weather::Drizzle), 0., false);
+        let [storm_wind, _, storm_rain] = weather_targets(&at(Weather::Storm), 0., false);
+        let [indoor_wind, _, indoor_rain] = weather_targets(&at(Weather::Storm), 1., false);
+        assert!(drizzle > 0. && storm_rain > 0. && storm_wind > 0.);
+        assert!(indoor_rain < 0.35 * storm_rain && indoor_wind < storm_wind);
+        assert_eq!(weather_targets(&at(Weather::Storm), 0., true), [0.; 3]);
+    }
+
+    #[test]
     fn embassy_trees_have_wind_creak_sources_and_fall_off_with_distance() {
         let map = Level::Embassy.build();
         let tree_count = map
@@ -273,6 +337,29 @@ mod tests {
         );
         assert!(cue_volume(0.16, 10.) > cue_volume(0.16, 30.));
         assert_eq!(cue_volume(0.16, 50.), 0.);
+    }
+
+    #[test]
+    fn trattoria_music_is_faint_inside_and_fades_out_down_the_street() {
+        let map = Level::Embassy.build();
+        // It plays from under the restaurant's own roof.
+        assert_eq!(overhead_cover(&map, TRATTORIA), 1.);
+        assert_eq!(
+            super::super::callout::embassy(TRATTORIA - Vec3::Y * 2.2),
+            "Trattoria Luna"
+        );
+        let level = |x, z| music_level(Level::Embassy, vec3(x, 1.65, z), false);
+        let (inside, terrace, street, far) = (
+            level(-14., 18.),
+            level(-14., 11.2),
+            level(-14., 4.),
+            level(20., 4.),
+        );
+        assert!(inside > terrace && terrace > street && street > 0.);
+        assert!(inside <= 0.12, "faint beside the room bed: {inside}");
+        assert_eq!(far, 0.);
+        assert_eq!(music_level(Level::Embassy, TRATTORIA, true), 0.);
+        assert_eq!(music_level(Level::Range, TRATTORIA, false), 0.);
     }
 
     #[test]

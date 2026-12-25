@@ -32,6 +32,8 @@ pub struct Door {
     pub swing: f32,
     /// Whether the door starts each round open.
     pub starts_open: bool,
+    /// Whether the client draws the leaf in plain paint instead of wood.
+    pub painted: bool,
     /// The leaf's index in [`Range::0`].
     pub solid: usize,
     /// How far open the leaf stands: 0 shut, 1 fully open.
@@ -75,6 +77,7 @@ impl Range {
             size: Vec3::from_array(d.size),
             swing: d.swing,
             starts_open: d.open,
+            painted: d.painted,
             solid: self.0.len(),
             open: if d.open { 1. } else { 0. },
             opening: d.open,
@@ -228,6 +231,7 @@ mod tests {
             swing: std::f32::consts::FRAC_PI_2,
             open: false,
             color: 0x6b4a2b,
+            painted: false,
         });
         map
     }

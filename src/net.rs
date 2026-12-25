@@ -181,6 +181,8 @@ impl Input {
             p.charge = 0.;
             return None;
         }
+        let turn = (self.yaw - p.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
+            - std::f32::consts::PI;
         p.yaw = self.yaw;
         p.pitch = self.pitch.clamp(-1.47, 1.47);
         p.prone = self.prone;
@@ -207,6 +209,7 @@ impl Input {
         if self.jump && !self.duck && !self.prone {
             p.try_jump(map, self.movement);
         }
+        p.air_strafe(self.movement, turn, DT);
         p.walk(map, self.movement, self.duck, DT);
         if p.health.hp == 0 {
             p.charge = 0.;
@@ -295,6 +298,9 @@ pub struct Pose {
     /// How far recoil has thrown the aim, in radians, so the killcam's
     /// crosshair opens with the killer's shots (#415).
     pub recoil: f32,
+    /// Aiming down the sights, so a replay raises the rifle and zooms with
+    /// the soldier (#496).
+    pub aiming: bool,
 }
 impl Pose {
     pub fn alive(&self) -> bool {
@@ -318,6 +324,7 @@ impl Pose {
             reload: p.reload.max(0.),
             ammo: p.ammo_readout().in_magazine,
             recoil: p.recoil.hypot(p.kick),
+            aiming: p.ads >= 0.5,
         }
     }
 }
@@ -332,6 +339,7 @@ struct WirePose {
     stride: f32,
     #[serde(with = "packed::speed")]
     speed: Vec3,
+    /// Health in bits 0 to 6 (it never passes 100), aiming in bit 7 (#496).
     hp: u8,
     id: u64,
     feet: Vec3,
@@ -354,7 +362,7 @@ impl From<Pose> for WirePose {
         WirePose {
             stride: p.stride,
             speed: p.speed,
-            hp: p.hp,
+            hp: p.hp.min(127) | u8::from(p.aiming) << 7,
             id: p.id,
             feet: p.feet,
             height: p.height,
@@ -374,7 +382,7 @@ impl From<WirePose> for Pose {
         Pose {
             stride: w.stride,
             speed: w.speed,
-            hp: w.hp,
+            hp: w.hp & 127,
             id: w.id,
             feet: w.feet,
             height: w.height,
@@ -386,6 +394,7 @@ impl From<WirePose> for Pose {
             reload: w.reload,
             ammo: w.ammo,
             recoil: f32::from(w.flags >> 2) * RECOIL_STEP,
+            aiming: w.hp & 128 != 0,
         }
     }
 }
@@ -1863,6 +1872,8 @@ Admins only:
   /map <name>         switch map
   /map next           switch to the next map in the server's rotation
   /iff names|friendly|off   set teammate name visibility
+  /time default|dawn|day|night   set the time of day at once
+  /weather default|clear|clouded|drizzle|rain|lightfog|densefog|storm
   /mode <mode>        switch mode (deathmatch|team|elimination|capture|snd)
   /match start|restart|end
   /teamtime 5|10|15   set the team-deathmatch clock
@@ -2134,6 +2145,7 @@ struct Peer {
     told_iff: Option<Iff>,
     /// The glass panes' states this client was last told (#366).
     told_panes: Option<crate::sim::glass::PaneStates>,
+    told_environment: Option<crate::weather::Environment>,
     /// Wrong `/login` passwords on this connection.
     failed_logins: u8,
     throttle: chat::Throttle,
@@ -3153,6 +3165,8 @@ pub fn serve_with_art(
     mut art: Vec<Option<Vec<u8>>>,
     rotation: &[String],
 ) -> io::Result<()> {
+    // The admin's time of day and weather; each map starts at its own (#491).
+    let mut environment = crate::weather::Environment::default();
     let mut iff = match std::env::var("FC_IFF") {
         Ok(value) => Iff::parse(&value).ok_or_else(|| {
             io::Error::new(
@@ -3463,6 +3477,17 @@ pub fn serve_with_art(
             p.told_admin = p.admin;
             let _ = p.wire.send(&transport::Reply::Admin(p.admin));
         }
+        for p in peers
+            .iter_mut()
+            .filter(|p| p.told_environment != Some(environment))
+        {
+            if p.wire
+                .send(&transport::Reply::Environment(environment))
+                .is_ok()
+            {
+                p.told_environment = Some(environment);
+            }
+        }
         for p in peers.iter_mut().filter(|p| p.told_iff != Some(iff)) {
             if p.wire.send(&transport::Reply::Iff(iff)).is_ok() {
                 p.told_iff = Some(iff);
@@ -3618,6 +3643,34 @@ pub fn serve_with_art(
                     }
                     _ if command == "/teamtime" => Err("Usage: /teamtime 5 | 10 | 15".into()),
                     _ => Err("Usage: /teamkills 15 | 30 | 50".into()),
+                }
+            } else if let Some(command @ ("/time" | "/weather")) = first {
+                use crate::weather::{TimeOfDay, Weather};
+                let word = text
+                    .split_whitespace()
+                    .skip(1)
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let times = TimeOfDay::ALL.map(|t| t.label().to_ascii_lowercase());
+                let skies = Weather::ALL.map(|w| w.slug());
+                match command {
+                    _ if !admin => {
+                        Err("Only server admins can change the time and weather.".into())
+                    }
+                    "/time" => match TimeOfDay::parse(&word) {
+                        Some(time) => {
+                            environment.time = time;
+                            Ok(format!("set the time of day to {}", time.label()))
+                        }
+                        None => Err(format!("Usage: /time {}", times.join(" | "))),
+                    },
+                    _ => match Weather::parse(&word) {
+                        Some(weather) => {
+                            environment.weather = weather;
+                            Ok(format!("set the weather to {}", weather.label()))
+                        }
+                        None => Err(format!("Usage: /weather {}", skies.join(" | "))),
+                    },
                 }
             } else if first == Some("/iff") {
                 let mut args = text.split_whitespace().skip(1);
@@ -4102,6 +4155,8 @@ pub fn serve_with_art(
             }
         }
         if let Some((new_slug, target, new_rev, new_bytes, scene)) = switch_to.take() {
+            // A new map starts with its own time of day and weather (#491).
+            environment = crate::weather::Environment::default();
             if art.len() > crate::map_art::SCENE_ID {
                 art[crate::map_art::SCENE_ID] = scene;
                 scene_index = index_scene(&art);
@@ -4909,6 +4964,7 @@ pub fn serve_with_art(
                 owe_maps: true,
                 told_iff: None,
                 told_panes: None,
+                told_environment: None,
                 failed_logins: 0,
                 throttle: default(),
                 message: None,
@@ -5190,6 +5246,8 @@ mod prediction {
                 events: events.to_vec(),
                 kills,
                 grenades: self.grenades.clone(),
+                cues: self.channel.cues.clone(),
+                blasts: self.blasts.clone(),
                 smokes: self.smokes.clone(),
                 doors: map.door_states(),
                 panes: map.pane_states(),
@@ -5254,6 +5312,10 @@ mod prediction {
         /// Hide labels until the server supplies its policy.
         pub fn iff(&self) -> Iff {
             self.channel.iff.unwrap_or(Iff::Off)
+        }
+        /// The time of day and weather the server set (#491).
+        pub fn environment(&self) -> crate::weather::Environment {
+            self.channel.environment
         }
         /// Whether the server lets this client use the admin controls.
         pub fn admin(&self) -> bool {
@@ -5654,6 +5716,94 @@ mod tests {
             jog,
             ..default()
         }
+    }
+    /// A sprint-jump on an open Range lane through `Input::apply`. Each
+    /// airborne tick strafes with `strafe` and turns the view by `turn`
+    /// radians per second. Returns the takeoff-to-landing distance, the
+    /// fastest horizontal air speed and the player after landing.
+    fn sprint_jump(strafe: f32, turn: f32) -> (f32, f32, Player) {
+        let map = Range::layout();
+        let mut p = Player {
+            feet: Vec3::new(-5., 0., 0.),
+            ..default()
+        };
+        let mut input = Input {
+            movement: Vec2::NEG_Y,
+            jog: true,
+            ..default()
+        };
+        for _ in 0..64 {
+            input.apply(&mut p, &map);
+        }
+        input.jump = true;
+        input.apply(&mut p, &map);
+        input.jump = false;
+        let start = p.feet;
+        assert!(p.jumped && p.velocity != 0., "the sprint-jump took off");
+        input.movement = Vec2::new(strafe, -1.);
+        let mut fastest: f32 = 0.;
+        for _ in 0..128 {
+            if p.velocity == 0. {
+                break;
+            }
+            input.yaw += turn * DT;
+            fastest = fastest.max(p.speed.xz().length());
+            input.apply(&mut p, &map);
+        }
+        assert_eq!(p.velocity, 0., "the jump landed");
+        ((p.feet - start).xz().length(), fastest, p)
+    }
+    #[test]
+    fn a_matched_air_strafe_carries_a_sprint_jump_further_within_the_cap() {
+        let (plain, plain_top, _) = sprint_jump(0., 0.);
+        // Forward alone and a strafe with a steady view gain nothing.
+        let (strafe, _, _) = sprint_jump(1., 0.);
+        assert!(
+            (strafe - plain).abs() < 0.01,
+            "strafe {strafe} plain {plain}"
+        );
+        // Turning against the strafe gains nothing either.
+        let (against, _, _) = sprint_jump(1., 1.2);
+        assert!(against <= plain + 0.01, "against {against} plain {plain}");
+        // A right strafe with a right turn at the optimal rate (yaw falls).
+        let (best, top, landed) = sprint_jump(1., -1.2);
+        let gain = best / plain - 1.;
+        assert!(
+            (0.08..=0.12).contains(&gain),
+            "gain {gain}: {best} vs {plain}"
+        );
+        // The cap holds: never above 1.12 times sprint pace.
+        assert!(
+            top <= plain_top * 1.12 + 1e-3,
+            "top {top} sprint {plain_top}"
+        );
+        // The left strafe mirrors it.
+        let (left, _, _) = sprint_jump(-1., 1.2);
+        assert!((left - best).abs() < 0.02, "left {left} right {best}");
+        // A whipped mouse, twice the optimal rate, gains nothing.
+        let (whip, _, _) = sprint_jump(1., -2.4);
+        assert!(whip < plain * 1.02, "whip {whip} plain {plain}");
+        // The landing scrubs the extra speed like any other jump.
+        assert!(landed.recovery > 0.);
+        assert!(landed.speed.xz().length() <= plain_top * 0.56 * 1.12 + 1e-3);
+    }
+    #[test]
+    fn an_air_strafe_needs_a_sprint_jump() {
+        // A fall or a running jump gains nothing from a strafe and turn.
+        let mut p = Player {
+            feet: Vec3::new(-5., 0., 0.),
+            speed: Vec3::new(0., 0., -3.8),
+            velocity: 2.,
+            ..default()
+        };
+        p.air_strafe(Vec2::new(1., -1.), -1.2 * DT, DT);
+        assert_eq!(p.speed.z, -3.8, "a fall is no jump");
+        p.jumped = true;
+        p.air_strafe(Vec2::new(1., -1.), -1.2 * DT, DT);
+        assert_eq!(p.speed.z, -3.8, "a running jump is no sprint-jump");
+        p.speed.z = -6.;
+        p.air_strafe(Vec2::new(1., -1.), -1.2 * DT, DT);
+        assert!(p.speed.z < -6., "a sprint-jump gains");
     }
     #[test]
     fn a_held_shuffle_slows_the_server_player_and_reaches_the_snapshot() {
@@ -7391,11 +7541,13 @@ mod tests {
                 ammo: 27,
                 recoil: 0.,
                 hp: 64,
+                aiming: jumped,
                 ..Pose::of(9, &Player::default())
             };
             let back: Pose = postcard::from_bytes(&postcard::to_stdvec(&pose).unwrap()).unwrap();
             assert_eq!((back.jumped, back.shuffle), (jumped, shuffle));
             assert_eq!((back.ammo, back.hp, back.id), (27, 64, 9));
+            assert_eq!(back.aiming, jumped, "aiming shares the health byte");
         }
     }
 
@@ -7416,6 +7568,7 @@ mod tests {
             reload: 2.15,
             ammo: 0,
             recoil: 0.0371,
+            aiming: false,
         };
         // Bot ids are the longest on the wire.
         let others = (1..MAX_PLAYERS as u64)
@@ -7601,6 +7754,7 @@ mod tests {
             owe_maps: true,
             told_iff: None,
             told_panes: None,
+            told_environment: None,
             failed_logins: 0,
             stats: None,
             name: None,
@@ -8173,8 +8327,8 @@ mod tests {
         let encoded =
             transport::encode(&transport::Reply::Welcome(Level::Embassy, 3, revision)).unwrap();
         assert!(
-            encoded.starts_with(b"FC45"),
-            "expected FC45 tag, got {:?}",
+            encoded.starts_with(b"FC47"),
+            "expected FC47 tag, got {:?}",
             &encoded[..4.min(encoded.len())]
         );
         match transport::decode::<transport::Reply>(&encoded).unwrap() {
@@ -8194,7 +8348,7 @@ mod tests {
         for tag in [
             b"FC10", b"FC21", b"FC22", b"FC23", b"FC24", b"FC25", b"FC26", b"FC27", b"FC28",
             b"FC29", b"FC30", b"FC31", b"FC32", b"FC33", b"FC34", b"FC35", b"FC36", b"FC37",
-            b"FC38", b"FC39", b"FC40", b"FC41", b"FC42", b"FC43", b"FC44",
+            b"FC38", b"FC39", b"FC40", b"FC41", b"FC42", b"FC43", b"FC44", b"FC45", b"FC46",
         ] {
             let mut legacy = tag.to_vec();
             legacy.extend_from_slice(&[0; 8]);
@@ -8860,6 +9014,83 @@ mod tests {
             std::thread::sleep(Duration::from_secs_f32(DT));
         }
         panic!("live IFF change did not reach both clients");
+    }
+
+    #[cfg(feature = "client")]
+    #[test]
+    fn admins_set_time_and_weather_for_current_and_joining_players() {
+        use crate::weather::{Environment, TimeOfDay, Weather};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            let _ = serve(listener, Level::Embassy, &[], GameMode::Deathmatch);
+        });
+        let mut host = Client::with_latency(&addr, 0).unwrap();
+        let (mut map, mut player) = host.world();
+        let mut guest = Client::with_latency(&addr, 0).unwrap();
+        let (mut other, mut soldier) = guest.world();
+        guest.say("/logout".into());
+        // The server takes one command a second from each player, so each
+        // step waits out the throttle, sends, and runs until `done`.
+        let mut step = |by_host: bool, command: &str, done: &dyn Fn(&Client, &Client) -> bool| {
+            for tick in 0..64 * 4 {
+                if tick == 70 {
+                    if by_host {
+                        host.say(command.into());
+                    } else {
+                        guest.say(command.into());
+                    }
+                }
+                host.update(default(), &mut player, &mut map).unwrap();
+                guest.update(default(), &mut soldier, &mut other).unwrap();
+                if tick > 70 && done(&host, &guest) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_secs_f32(DT));
+            }
+            panic!(
+                "{command}: host {:?}, guest {:?}",
+                host.environment(),
+                guest.environment()
+            );
+        };
+        let night = Environment {
+            time: TimeOfDay::Night,
+            weather: Weather::Default,
+        };
+        step(true, "/time night", &|h, g| {
+            h.environment() == night && g.environment() == night
+        });
+        let fog = Environment {
+            weather: Weather::DenseFog,
+            ..night
+        };
+        step(true, "/weather dense fog", &|h, g| {
+            h.environment() == fog && g.environment() == fog
+        });
+        // A guest cannot change it.
+        let console_has = |c: &Client, text: &str| c.console().iter().any(|s| s.contains(text));
+        step(false, "/weather clear", &|_, g| {
+            console_has(g, "Only server admins can change the time and weather")
+                && !g.admin()
+                && g.environment() == fog
+        });
+        // A word the server does not know leaves the weather as it was.
+        step(true, "/weather snow", &|h, _| {
+            console_has(h, "Usage: /weather") && h.environment() == fog
+        });
+        // A player who joins now is told at once.
+        let mut late = Client::with_latency(&addr, 0).unwrap();
+        let (mut late_map, mut late_player) = late.world();
+        for _ in 0..160 {
+            late.update(default(), &mut late_player, &mut late_map)
+                .unwrap();
+            if late.environment() == fog {
+                return;
+            }
+            std::thread::sleep(Duration::from_secs_f32(DT));
+        }
+        panic!("the late joiner was not told: {:?}", late.environment());
     }
 
     #[cfg(feature = "client")]

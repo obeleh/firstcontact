@@ -9,7 +9,6 @@ use super::*;
 
 pub const NORMAL_EV100: f32 = 13.25;
 pub const NORMAL_INDOOR_EV100: f32 = 12.55;
-pub const NORMAL_AMBIENT_BRIGHTNESS: f32 = 5300.;
 pub const NORMAL_AMBIENT_COLOR: u32 = 0xc7dafa;
 
 const NVG_INDOOR_EV100: f32 = 11.40;
@@ -267,6 +266,7 @@ pub fn update(
     time: Res<Time>,
     map: Res<Range>,
     p: Res<Player>,
+    sky: Res<super::atmosphere::Sky>,
     flashes: Res<muzzle_flash::MuzzleFlashes>,
     mut nvg: ResMut<NightVision>,
     mut exposure: Single<&mut bevy::camera::Exposure, With<Camera3d>>,
@@ -304,15 +304,14 @@ pub fn update(
         badge.display = Display::Flex;
         tubes.display = Display::Flex;
     } else {
-        let base_ambient = map
-            .5
-            .environment
-            .as_ref()
-            .and_then(|environment| environment.ambient_brightness)
-            .unwrap_or(NORMAL_AMBIENT_BRIGHTNESS);
+        // The map's ambient light with the admin's time and weather (#491),
+        // lifted by a storm's lightning.
+        let base_ambient = sky.now.ambient_brightness + 9000. * sky.flash;
         let (brightness, color) = nvg.normal_ambient(base_ambient);
+        let [r, g, b] = sky.now.ambient_tint;
+        let c = color.to_srgba();
         ambient.brightness = brightness;
-        ambient.color = color;
+        ambient.color = Color::srgb(c.red * r, c.green * g, c.blue * b);
         viewport.color = Color::WHITE;
         overlay.0.display = Display::None;
         overlay.1.0 = Color::NONE;
@@ -447,10 +446,11 @@ mod tests {
                 ..default()
             })
             .insert_resource(muzzle_flash::MuzzleFlashes::default())
+            .init_resource::<super::super::atmosphere::Sky>()
             .init_resource::<Assets<Image>>()
             .insert_resource(NightVision::default())
             .insert_resource(GlobalAmbientLight {
-                brightness: NORMAL_AMBIENT_BRIGHTNESS,
+                brightness: crate::weather::AMBIENT_BRIGHTNESS,
                 color: scene::color(NORMAL_AMBIENT_COLOR),
                 ..default()
             })
@@ -465,6 +465,14 @@ mod tests {
                 spawn(&mut commands);
             })
             .add_systems(Update, update);
+
+        // The atmosphere system sets the sky from the map; do it here.
+        let map_sky = crate::weather::Atmosphere::of_map(
+            app.world().resource::<Range>().5.environment.as_ref(),
+        );
+        app.world_mut()
+            .resource_mut::<super::super::atmosphere::Sky>()
+            .now = map_sky;
 
         // Initially OFF -> normal vision.
         app.update();

@@ -4,6 +4,10 @@ mod ambience;
 mod ambient_occlusion;
 #[path = "ammo_hud.rs"]
 mod ammo_hud;
+#[path = "atmosphere.rs"]
+mod atmosphere;
+#[path = "callout.rs"]
+mod callout;
 #[path = "console.rs"]
 mod console;
 #[path = "debug_geometry.rs"]
@@ -18,6 +22,8 @@ mod feedback;
 mod flag;
 #[path = "foliage.rs"]
 mod foliage;
+#[path = "fountain.rs"]
+mod fountain;
 #[path = "frag.rs"]
 mod frag;
 #[path = "freeze.rs"]
@@ -30,6 +36,8 @@ mod iff;
 mod kill_feed;
 #[path = "minimap.rs"]
 mod minimap;
+#[path = "mural.rs"]
+mod mural;
 #[path = "muzzle_flash.rs"]
 mod muzzle_flash;
 #[path = "night_vision.rs"]
@@ -38,6 +46,8 @@ mod night_vision;
 mod scope;
 #[path = "shards.rs"]
 mod shards;
+#[path = "sign.rs"]
+mod sign;
 #[path = "vitals.rs"]
 mod vitals;
 #[path = "volume.rs"]
@@ -650,7 +660,7 @@ fn surface_cue(h: &Hit) -> (&'static str, f32) {
         }
         "stone" | "brick" | "wall" | "lintel" | "roof" | "facade" | "stucco" | "concrete"
         | "cobble" | "parapet" | "column" | "balcony" | "arch" | "floor" | "ceiling"
-        | "partition" | "stair" => ("stone.ogg", 0.68),
+        | "partition" | "stair" | "platform" => ("stone.ogg", 0.68),
         // A pane that holds rings out; one that breaks is heard shattering.
         "glass" | sim::glass::NAME => ("glass.ogg", 0.3),
         "siding" if h.point.x > 0. => ("stone.ogg", 0.68),
@@ -659,7 +669,7 @@ fn surface_cue(h: &Hit) -> (&'static str, f32) {
         "asphalt" => ("grit.ogg", 0.60),
         "ground" if on_gravel(h.point) => ("grit.ogg", 0.60),
         "grass" | "lawn" => ("dirt.ogg", 0.44),
-        "dirt" => ("dirt.ogg", 0.56),
+        // Unlisted names, such as `ground` and `bank`, are earth.
         _ => ("dirt.ogg", 0.56),
     }
 }
@@ -846,6 +856,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level, m
     settings::install(&mut app);
     volume::install(&mut app);
     ambience::install(&mut app);
+    atmosphere::install(&mut app);
     app.add_systems(
         PreUpdate,
         |link: Option<Res<net::Client>>, time: Res<Time<Real>>| {
@@ -1027,7 +1038,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level, m
                     spectate::update.after(display).after(kit::remotes),
                     spectate::hud.after(spectate::update).after(respawn_message),
                 ),
-                scene::fps,
+                (scene::fps, callout::update),
                 scene::reticle.after(killcam::camera).after(watch::update),
                 scene::hit_arcs,
                 directional::update,
@@ -1084,7 +1095,9 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level, m
                 foliage::enhance_foliage,
                 foliage::sway.after(display),
                 flag::wave.after(display),
+                fountain::animate.after(display),
                 scene::tree_lods.after(display),
+                scene::round_details.after(display),
                 meadow::stream.after(scene::scenery).after(display),
                 scene::shadowless_meshes,
                 scene::shadow_quality,
@@ -1663,6 +1676,15 @@ fn launch_offline(map: &mut Range, blast: sim::GrenadeBlast) -> u32 {
     }
     hits.len() as u32
 }
+/// A grenade going off at `blast`, heard at `eye`. No explosion recording
+/// yet: a slowed rifle report stands in for the boom.
+fn blast_sound(blast: Vec3, eye: Vec3, now: f32) -> Sound {
+    let mut boom = Sound::distant("shot.ogg", now, eye.distance(blast), 2.4);
+    boom.source = Some(blast);
+    boom.speed = 0.42;
+    boom
+}
+
 /// Metres at which another soldier's footsteps fade out.
 const STEP_REACH: f32 = 32.;
 fn remote_steps(c: &mut Controls, others: &[net::Pose], map: &Range, eye: Vec3) {
@@ -2045,12 +2067,8 @@ fn simulate(
     }
     let now = c.elapsed;
     c.sounds.extend(wound_sounds(previous_hits, p.health, now));
-    // No explosion recording yet: a slowed rifle report stands in for the boom.
     for &blast in &grenades.blasts[first_blast..] {
-        let mut boom = Sound::distant("shot.ogg", now, p.eye().distance(blast), 2.4);
-        boom.source = Some(blast);
-        boom.speed = 0.42;
-        c.sounds.push(boom);
+        c.sounds.push(blast_sound(blast, p.eye(), now));
     }
     let takeoff = !previous_hop.0 && p.jumped && now - c.hop_cues.0 > 0.3;
     let landing = p.recovery > previous_hop.1 && now - c.hop_cues.1 > 0.3;
@@ -3046,6 +3064,46 @@ mod tests {
     }
 
     #[test]
+    fn every_surface_name_has_the_impact_sound_of_its_material() {
+        // Every solid name, every converted collision-mesh material and the
+        // door leaves, with the sound its look and its penetration class call
+        // for (#221). A new name must be added here.
+        let expected = |name: &str| {
+            Some(match name {
+                "metal" | "board" | "moving plate" | "rail" | "rail support" | "shutter" => {
+                    "metal.ogg"
+                }
+                "stone" | "brick" | "wall" | "lintel" | "roof" | "facade" | "stucco"
+                | "concrete" | "cobble" | "parapet" | "column" | "balcony" | "arch" | "floor"
+                | "ceiling" | "partition" | "stair" | "platform" => "stone.ogg",
+                "glass" => "glass.ogg",
+                // The Range backstop is drawn as planks.
+                "wood" | "trunk" | "post" | "timber" | "beam" | "backstop" | "siding" | "gable"
+                | "ridge" | "threshold" | "step" | "crawlspace" | "counter" | "door" => "wood.ogg",
+                "asphalt" => "grit.ogg",
+                "ground" | "bank" | "grass" | "lawn" | "dirt" => "dirt.ogg",
+                _ => return None,
+            })
+        };
+        let converted = ["dirt", "glass", "grass", "metal", "stone", "wood"];
+        for &name in sim::maps::SOLID_NAMES
+            .iter()
+            .chain(&converted)
+            .chain(&["door"])
+        {
+            let hit = Hit {
+                surface: 0,
+                name,
+                // West of the Range's gravel and its stone-faced siding.
+                point: vec3(-12., 0., -10.),
+                normal: Vec3::Y,
+            };
+            let want = expected(name).unwrap_or_else(|| panic!("no impact sound for '{name}'"));
+            assert_eq!(surface_cue(&hit).0, want, "'{name}'");
+        }
+    }
+
+    #[test]
     fn breathing_builds_with_the_sprint_and_fades_when_it_ends() {
         let dt = 1. / 60.;
         let run = |b: &mut Breath, sprinting, secs: f32| {
@@ -3404,6 +3462,7 @@ fn remote_footfalls_use_motion_and_reset_on_death() {
         reload: 0.,
         ammo: 0,
         recoil: 0.,
+        aiming: false,
     };
     let eye = Vec3::Y * 1.6;
     for x in [3., 3., 3.8, 4.7, 4.7, 15.] {
@@ -3439,6 +3498,7 @@ fn a_shuffling_opponent_is_quieter_and_heard_only_close_by() {
             reload: 0.,
             ammo: 0,
             recoil: 0.,
+            aiming: false,
         };
         for x in [-1., -0.2, 0.7] {
             o.feet.x = x;
@@ -3475,6 +3535,7 @@ fn remote_hops_play_one_takeoff_and_one_landing() {
         reload: 0.,
         ammo: 0,
         recoil: 0.,
+        aiming: false,
     };
     let eye = Vec3::Y * 1.6;
     remote_steps(&mut c, &[o], &map, eye);

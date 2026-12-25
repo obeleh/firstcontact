@@ -543,6 +543,11 @@ pub fn setup(
     commands
         .spawn((
             Camera3d::default(),
+            bevy::light::VolumetricFog {
+                ambient_intensity: 0.,
+                step_count: 32,
+                ..default()
+            },
             Camera {
                 order: -1,
                 ..default()
@@ -569,6 +574,7 @@ pub fn setup(
         });
     commands.spawn((
         shadow_cascade_config(),
+        bevy::light::VolumetricLight,
         DirectionalLight {
             illuminance: 76500.,
             color: color(0xffefd9),
@@ -616,6 +622,19 @@ pub fn setup(
             ChildOf(column),
         ))
         .with_children(|panel| {
+            panel.spawn((
+                callout::Location,
+                Text::default(),
+                TextFont {
+                    font_size: 16.,
+                    ..default()
+                },
+                TextColor(color(hud_style::ACCENT_NORMAL)),
+                Node {
+                    display: Display::None,
+                    ..default()
+                },
+            ));
             panel.spawn((
                 StanceLabel,
                 Text::new("STAND"),
@@ -826,6 +845,12 @@ fn the_resting_reticle_tightens_braced_and_widens_on_the_run() {
         "{prone} {kneel} {stand} {run}"
     );
     assert_eq!(r(1.75, true, 0.), stand, "holding sprint without running");
+    // A ladder opens the marks wider than a run (#517).
+    let climbing = Player {
+        climbing: true,
+        ..default()
+    };
+    assert!(recoil_radius(Aim::of(&climbing), 720., 1.05) > run);
 }
 
 #[derive(Component)]
@@ -859,14 +884,36 @@ fn frame_rate(frames: &net::Last3) -> u32 {
         .map_or(0, |seconds| (1. / seconds).round() as u32)
 }
 
+/// Seconds the preset name stays in the frame readout after F3 (#503).
+const PRESET_SHOWN: f32 = 2.;
+
+/// The bottom-centre readout: frame rate and ping (#503), and for a moment
+/// after F3 the graphics preset it picked.
+pub fn fps_label(fps: u32, ping_ms: Option<u32>, preset: Option<&str>) -> String {
+    let mut label = format!("{fps} FPS");
+    if let Some(ms) = ping_ms {
+        label += &format!("  /  {ms} ms");
+    }
+    if let Some(preset) = preset {
+        label += &format!("  /  F3 {preset}");
+    }
+    label
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn fps(
     detail: Res<Detail>,
+    mut preset_until: Local<f32>,
     dynamic: Res<dynamic_res::DynamicRes>,
     time: Res<Time<Real>>,
     link: Option<Res<net::Client>>,
     mut readouts: ResMut<Readouts>,
     mut label: Single<&mut Text, With<Fps>>,
 ) {
+    if detail.is_changed() && !detail.is_added() {
+        *preset_until = time.elapsed_secs() + PRESET_SHOWN;
+        readouts.since = f32::INFINITY;
+    }
     readouts.frames.push(time.delta_secs());
     readouts.since += time.delta_secs();
     if readouts.since < 0.25 {
@@ -877,8 +924,9 @@ pub fn fps(
     readouts.ping_ms = link
         .and_then(|link| link.ping_ms())
         .map(|ms| ms.round() as u32);
-    label.0 = format!("{} FPS  /  F3 {}", readouts.fps, detail.label());
-    if dynamic.scale < 1. {
+    let preset = (time.elapsed_secs() < *preset_until).then(|| detail.label());
+    label.0 = fps_label(readouts.fps, readouts.ping_ms, preset);
+    if preset.is_some() && dynamic.scale < 1. {
         label.0 += &format!(" {:.0}%", dynamic.scale * 100.);
     }
 }
@@ -920,6 +968,16 @@ fn readouts_average_the_last_three_samples() {
     assert_eq!(readouts.line(), "Ping 42 ms   FPS 75");
 }
 
+#[test]
+fn the_frame_readout_shows_ping_and_the_preset_only_after_f3() {
+    assert_eq!(fps_label(60, None, None), "60 FPS");
+    assert_eq!(fps_label(60, Some(42), None), "60 FPS  /  42 ms");
+    assert_eq!(
+        fps_label(60, Some(42), Some("High")),
+        "60 FPS  /  42 ms  /  F3 High"
+    );
+}
+
 #[derive(Component)]
 pub struct Scenery(Level, Option<[u8; 32]>);
 
@@ -939,9 +997,6 @@ pub fn scenery(
     mut images: ResMut<Assets<Image>>,
     assets: Res<AssetServer>,
     mut sky_tex: ResMut<SkyTexture>,
-    mut fog: Query<&mut DistanceFog, With<Camera3d>>,
-    mut sun: Query<(&mut DirectionalLight, &mut Transform)>,
-    mut ambient: ResMut<GlobalAmbientLight>,
 ) {
     for (entity, level) in &current {
         if level.0 == map.3 && level.1 == map.4 {
@@ -949,26 +1004,7 @@ pub fn scenery(
         }
         commands.entity(entity).despawn();
     }
-    // Apply per-map environment lighting/fog when specified; restore defaults otherwise.
-    let env = map.5.environment.as_ref();
-    for mut f in &mut fog {
-        f.color = color(env.and_then(|e| e.fog_color).unwrap_or(0xc7d2d7));
-        f.falloff = FogFalloff::Linear {
-            start: env.and_then(|e| e.fog_start).unwrap_or(55.),
-            end: env.and_then(|e| e.fog_end).unwrap_or(380.),
-        };
-    }
-    for (mut light, mut tf) in &mut sun {
-        light.illuminance = env.and_then(|e| e.sun_illuminance).unwrap_or(76500.);
-        let dir = env
-            .and_then(|e| e.sun_direction)
-            .map(Vec3::from_array)
-            .unwrap_or(vec3(8., 6., 3.));
-        *tf = Transform::from_translation(dir).looking_at(Vec3::ZERO, Vec3::Y);
-    }
-    ambient.brightness = env
-        .and_then(|e| e.ambient_brightness)
-        .unwrap_or(night_vision::NORMAL_AMBIENT_BRIGHTNESS);
+    // The map's lighting, fog and the admin's presets: `atmosphere::apply` (#491).
     let sky_path = crate::map_art::path("sky.jpg");
     sky_tex.active = if sky_path == "sky.jpg" {
         sky_tex.fallback.clone()
@@ -1015,6 +1051,7 @@ fn spawn_map(
             ..default()
         })),
         bevy::light::NotShadowCaster,
+        super::atmosphere::SkyDome(sky_tex.clone()),
     ));
     spawn_doors(commands, map, meshes, materials, assets);
     spawn_panes(commands, map, meshes, materials);
@@ -1551,6 +1588,15 @@ fn spawn_map(
     spawn_map_visuals(commands, meshes, materials, assets, &map.5);
 }
 
+// Crop the three stacked landscape prints inside their borders to avoid bleed.
+fn painting_uv(row: f32) -> bevy::math::Affine2 {
+    bevy::math::Affine2::from_scale_angle_translation(
+        Vec2::new(0.64, -0.31),
+        0.,
+        Vec2::new(0.18, row / 3. + 0.321),
+    )
+}
+
 fn texture_asset_path(tex: &crate::sim::maps::Texture) -> &'static str {
     use crate::sim::maps::Texture;
     match tex {
@@ -1569,14 +1615,17 @@ fn texture_asset_path(tex: &crate::sim::maps::Texture) -> &'static str {
         Texture::Planks => "wood_plank_wall.jpg",
         Texture::RoofTile => "grey_roof_tiles.jpg",
         Texture::MetalShutter => "painted_metal_shutter.jpg",
+        Texture::Pool => "caustics.jpg",
+        Texture::Damask => "damask.jpg",
+        Texture::Hills | Texture::Canal | Texture::Alps => "gallery.jpg",
     }
 }
 
 /// The boxes that draw a climbable steel ladder: side rails with grab
 /// extensions, rungs and wall brackets (#113, #114), each with its colour.
 /// Every map draws its ladders from these (#193).
-/// Draws each door leaf as a wooden box; [`DoorLeaf`] keeps it where the
-/// door stands.
+/// Draws each door leaf as a wooden box, or a plainly painted one;
+/// [`DoorLeaf`] keeps it where the door stands.
 fn spawn_doors(
     commands: &mut ChildSpawnerCommands,
     map: &Range,
@@ -1596,8 +1645,8 @@ fn spawn_doors(
             Mesh3d(meshes.add(tiled_box(leaf.size / period))),
             MeshMaterial3d(materials.add(StandardMaterial {
                 base_color: color(leaf.color),
-                base_color_texture: Some(texture.clone()),
-                perceptual_roughness: roughness,
+                base_color_texture: (!door.painted).then(|| texture.clone()),
+                perceptual_roughness: if door.painted { 0.55 } else { roughness },
                 ..default()
             })),
             leaf.pose.with_scale(leaf.size),
@@ -1660,6 +1709,49 @@ fn ladder_parts(ladder: &crate::sim::maps::Ladder) -> Vec<(Transform, u32)> {
     parts
 }
 
+/// Apparent distance at the normal field of view. A scope brings fine
+/// detail back without changing which objects hide a player.
+pub(super) fn distance_scale(projection: &Projection) -> f32 {
+    match projection {
+        Projection::Perspective(lens) => (lens.fov * 0.5).tan() / (1.05_f32 * 0.5).tan(),
+        _ => 1.,
+    }
+}
+
+#[derive(Component)]
+pub(super) struct RoundDetail {
+    near: Handle<Mesh>,
+    far: Handle<Mesh>,
+    diameter: f32,
+}
+
+impl RoundDetail {
+    // At 1440p a diameter 100 times smaller than the viewing distance
+    // spans about 12 pixels. Hold the current mesh across the transition.
+    fn distant(&self, distance_squared: f32, was_far: bool) -> bool {
+        let threshold = if was_far { 80. } else { 100. };
+        distance_squared > (threshold * self.diameter).powi(2)
+    }
+}
+
+pub(super) fn round_details(
+    camera: Single<(&Transform, &Projection), With<Camera3d>>,
+    mut parts: Query<(&Transform, &RoundDetail, &mut Mesh3d)>,
+) {
+    let scale = distance_scale(camera.1).powi(2);
+    for (pose, detail, mut mesh) in &mut parts {
+        let d2 = pose.translation.distance_squared(camera.0.translation) * scale;
+        let far = mesh.0 == detail.far;
+        if detail.distant(d2, far) != far {
+            mesh.0 = if far {
+                detail.near.clone()
+            } else {
+                detail.far.clone()
+            };
+        }
+    }
+}
+
 fn spawn_map_visuals(
     commands: &mut ChildSpawnerCommands,
     meshes: &mut Assets<Mesh>,
@@ -1672,6 +1764,9 @@ fn spawn_map_visuals(
     let cube = meshes.add(Cuboid::default());
     let cylinder = meshes.add(Cylinder::new(0.5, 1.0));
     let sphere = meshes.add(Sphere::new(0.5).mesh().uv(14, 10));
+    let far_cylinder = meshes.add(Cylinder::new(0.5, 1.).mesh().resolution(10));
+    let far_sphere = meshes.add(Sphere::new(0.5).mesh().uv(8, 6));
+    let mut tiled = std::collections::HashMap::new();
     if let Some(scene_path) = &visuals.visual_scene {
         commands.spawn((
             SceneRoot(
@@ -1709,6 +1804,7 @@ fn spawn_map_visuals(
         }
     }
     let mut palette = Vec::new();
+    use crate::sim::maps::Texture;
     for prop in &visuals.decorations {
         let m = &prop.material;
         let material = if let Some((_, handle)) = palette.iter().find(|(key, _)| *key == m) {
@@ -1738,6 +1834,12 @@ fn spawn_map_visuals(
                         },
                     )
                 }),
+                uv_transform: match m.texture {
+                    Some(Texture::Hills) => painting_uv(0.),
+                    Some(Texture::Canal) => painting_uv(1.),
+                    Some(Texture::Alps) => painting_uv(2.),
+                    _ => default(),
+                },
                 perceptual_roughness: m.roughness,
                 metallic: m.metallic,
                 emissive: m
@@ -1751,18 +1853,39 @@ fn spawn_map_visuals(
         let mesh = match prop.shape {
             Shape::Box => prop.texture_repeats.map_or_else(
                 || cube.clone(),
-                |r| meshes.add(tiled_box(Vec3::from_array(r))),
+                |r| {
+                    tiled
+                        .entry(r.map(f32::to_bits))
+                        .or_insert_with(|| meshes.add(tiled_box(Vec3::from_array(r))))
+                        .clone()
+                },
             ),
             Shape::Cylinder => cylinder.clone(),
             Shape::Sphere => sphere.clone(),
         };
-        commands.spawn((
+        let mut entity = commands.spawn((
             Mesh3d(mesh),
             MeshMaterial3d(material),
             Transform::from_translation(Vec3::from_array(prop.pos))
                 .with_rotation(Quat::from_array(prop.rot))
                 .with_scale(Vec3::from_array(prop.size)),
         ));
+        let size = Vec3::from_array(prop.size).abs();
+        let levels = match prop.shape {
+            Shape::Cylinder => Some((&cylinder, &far_cylinder, size.x.max(size.z))),
+            Shape::Sphere => Some((&sphere, &far_sphere, size.max_element())),
+            Shape::Box => None,
+        };
+        if let Some((near, far, diameter)) = levels {
+            entity.insert(RoundDetail {
+                near: near.clone(),
+                far: far.clone(),
+                diameter,
+            });
+        }
+        if m.texture == Some(Texture::Pool) {
+            entity.insert(Flowing(0.06));
+        }
     }
     for model in &visuals.models {
         let (asset, scene) = match model.name {
@@ -1804,6 +1927,15 @@ fn spawn_map_visuals(
     }
     for flag in &visuals.flags {
         super::flag::spawn(commands, meshes, materials, assets, flag);
+    }
+    for fountain in &visuals.fountains {
+        super::fountain::spawn(commands, meshes, materials, fountain);
+    }
+    for mural in &visuals.murals {
+        super::mural::spawn(commands, meshes, materials, assets, mural);
+    }
+    for sign in &visuals.signs {
+        super::sign::spawn(commands, meshes, materials, assets, sign);
     }
     for light in &visuals.lights {
         let [r, g, b] = light.color;
@@ -2772,6 +2904,23 @@ fn shadow_cascades_and_contact_bias_ground_near_boots_and_reduce_distant_popping
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn distant_curves_hold_their_level_until_zoomed_in() {
+        let detail = RoundDetail {
+            near: default(),
+            far: default(),
+            diameter: 0.2,
+        };
+        assert!(detail.distant(21. * 21., false));
+        assert!(detail.distant(18. * 18., true));
+        assert!(!detail.distant(18. * 18., false));
+        let scope = Projection::Perspective(PerspectiveProjection {
+            fov: 0.35,
+            ..default()
+        });
+        assert!(!detail.distant((21. * distance_scale(&scope)).powi(2), true));
+    }
 
     #[test]
     fn taa_replaces_msaa_on_the_world_camera_and_switching_back_stops_the_jitter() {

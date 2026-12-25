@@ -111,3 +111,119 @@ before attributing the near-60 FPS median to a simulation limit. A frame
 interval over 16 ms is a warning for the latency target. Measuring time
 from physical input to first visible response still requires synchronized
 input and display capture.
+
+## Motion comparison for MSAA and TAA (#171)
+
+Use a release client on Range with High graphics, fixed resolution and the
+same window size for both runs. Set `anti_aliasing = msaa` in settings.cfg,
+then repeat with `anti_aliasing = taa` after restarting. Keep the HUD on.
+On macOS use the background wrapper below. On Windows set `game` to the
+release executable in Git Bash and omit the Metal variables.
+
+The first 90 poses hold still. The next 240 strafe 1.8 m while panning
+14 degrees across the Range. The final hold lets GPU reporting catch up.
+Use a separate output directory for each mode.
+
+```sh
+game="$(scripts/background-app.sh tmp/target/release/first-contact)"
+mode=msaa
+mkdir -p "tmp/$mode"
+route=$(python3 -c 'print(";".join(f"{-9.9+1.8*t:.5f},0,-7,{7-14*t:.5f},-7" for i in range(390) for t in [min(1,max(0,(i-90)/239))]))')
+FC_SHOT="$route" FC_SHOT_SETTLE=1 FC_SHOT_TIMING_ONLY=1 \
+FC_FRAME_WARMUP=90 FC_FRAME_COUNT=240 FC_FRAME_LOG="$PWD/tmp/$mode/report" \
+MTL_HUD_ENABLED=1 MTL_HUD_LOG_ENABLED=1 "$game" --map range >"tmp/$mode/hud" 2>&1
+```
+
+For Metal use the GPU interval method above for indices 90–329. On Windows
+use a GPU profiler with the same route. Frame intervals include waiting
+and simulation. Report them separately from GPU time.
+
+Capture the centre of the sweep separately so image readback cannot
+affect the timing sample. Compare consecutive frames at native scale.
+Inspect the front post against the bright background, leaves against the
+sky and the edges of small HUD text. Repeat without FC_SHOT_ADS to see
+the wider field of view. Use a fresh directory for each capture.
+
+```sh
+mkdir -p "tmp/$mode/ads"
+route=$(python3 -c 'print(";".join(f"{-9.12+i*.02:.4f},0,-7,{1-i*.15:.3f},-7" for i in range(14)))')
+FC_SHOT="$route" FC_SHOT_SETTLE=3 FC_SHOT_ADS=1 \
+FC_SHOT_DIR="$PWD/tmp/$mode/ads" "$game" --map range
+```
+
+For moving silhouettes, repeat the visual check during a practice match
+with `--bots 2,3,4,1,1,3`. Use the overhead pose `0,10,9,0,-46` repeated
+40 times at FC_SHOT_SETTLE=8, without FC_SHOT_ADS. Bot positions vary,
+so compare trails behind moving figures within each sequence. Keep those
+runs out of the timing comparison.
+
+### Apple M5 Pro, Metal, 2560×1440, High
+
+Release client based on a786bd1. Each row is one launch with 240 samples
+after warm-up and no missing GPU indices. Times are milliseconds.
+
+| Mode | Frame p50 / p99 / max | GPU p50 / p99 / max |
+|---|---|---|
+| MSAA 4× | 19.45 / 37.47 / 40.53 | 26.23 / 48.19 / 48.34 |
+| TAA | 19.37 / 21.12 / 21.30 | 29.31 / 31.48 / 31.88 |
+
+TAA softened fine leaf edges and the sight ring. The reticle stayed sharp.
+Frames 6–8 showed no distinct second outline on the front post. In overhead
+frames 26–28 the moving bot was softer under TAA, especially its legs and
+rifle, without a separate trailing silhouette. HUD text stayed crisp. The higher
+median GPU cost and lower worst frame came from single sequential runs.
+Keep MSAA as the default pending a Windows comparison and repeat runs.
+
+## Embassy scenery detail (#170)
+
+On b7399ee, map decorations already share primitive meshes, material
+handles and vegetation scenes. The foliage changes from #139 also keep
+low ground cover out of the shadow passes. One exception to instancing
+was the 80 tiled box decorations. They use just 17 distinct UV repeat
+triples, so the client now shares the mesh for each triple. Materials
+still determine which instances Bevy can draw together.
+
+The new levels use the projected diameter of curved pieces on buildings
+and props. They change tessellation without removing any pieces. Zoom
+also affects the existing skinned sleeves and trousers, which keep the
+same bones and animations. Collision geometry stays unchanged.
+
+For the comparison, use Embassy on High at 2560×1440. Use the pan
+procedure above with 120 warm-up frames, 240 samples, 60 final frames
+and this route.
+
+```sh
+route=$(python3 -c 'print(";".join(f"{-23+46*t:.4f},0,8,{25-50*t:.4f},-5" for i in range(420) for t in [min(1,max(0,(i-120)/239))]))')
+```
+
+A windowless check on the 240 eye positions at 1.65 m, vertical FOV
+1.05 radians, counted the triangles in the selected round decoration
+meshes before visibility culling. Their combined count fell from
+262,008 at full detail to 113,020–120,572 (median sample 115,024).
+These counts describe geometry, not frame rate.
+
+### Experiment with combined walls
+
+I also tried merging trimmed walls by material in 16 m cells alongside
+the detail changes. This reduced the median visible mesh count from
+8,458 to 8,318. Counting the queued Bevy batch sets in a separate run
+showed the same median 305 opaque and 1,557 shadow submissions on both
+builds. These are CPU-side groups, not individual GPU draw commands
+inside a multi-draw. Alley, taxi and archway captures preserved the
+visible edges of buildings and cover.
+
+Two runs of each release build on M5 Pro Metal, in the order below,
+gave the following milliseconds. Each row has 240 samples, none missing.
+Another game process was active on this machine, so treat these as
+shared-machine measurements.
+
+| Build | Frame p50 / p99 / max | GPU p50 / p99 / max |
+|---|---|---|
+| b7399ee | 16.73 / 23.88 / 29.14 | 19.24 / 28.64 / 32.99 |
+| Detail and combined walls | 16.83 / 23.94 / 30.95 | 19.33 / 34.86 / 37.05 |
+| Detail and combined walls | 16.73 / 21.61 / 30.40 | 19.47 / 35.40 / 36.11 |
+| b7399ee | 16.73 / 25.83 / 28.98 | 19.72 / 28.23 / 30.18 |
+
+GPU p99 was worse on the combined variant. I dropped the wall merge
+to keep per-wall culling. Repeat the GPU runs on an idle machine with
+the remaining changes before drawing conclusions about frame pacing.

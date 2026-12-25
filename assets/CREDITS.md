@@ -77,6 +77,8 @@ The sniper reports shot-m24.ogg and shot-m82.ogg are made from shot.ogg, the sam
 
 The `amb-*.ogg` environmental beds and cues were synthesized for First Contact from noise, filters, and oscillators. They contain no third-party recordings.
 
+Trattoria Luna's dining-room music `amb-restaurant.ogg` is an original waltz written for First Contact. `scripts/make-restaurant-music.py` composes and synthesizes it: a Karplus-Strong mandolin, tremolo-picked, over a detuned additive accordion. It contains no third-party recordings or compositions.
+
 The hitmarker cues `hit.ogg` and `hit-kill.ogg` were synthesized for First Contact from damped oscillators and a short noise burst by `scripts/make-hit-sounds.py`. They contain no third-party recordings.
 
 The window shatter `glass.ogg` was synthesized for First Contact from a noise burst and hundreds of damped, inharmonic pings by `scripts/make-glass-sound.py`. It contains no third-party recordings.
@@ -99,3 +101,8 @@ original geometry added to the existing First Contact kit. The carrier reuses
 the field fabric. Short-range ambient occlusion was baked into vertex colours
 on the kit and modular rifles with Trimesh and Embree. No external model or
 texture is included in this pass.
+
+### Embassy interior and fountain
+`gallery.jpg` (three original landscape paintings), `damask.jpg` (rug) and `caustics.jpg` (pool
+surface) were generated for First Contact using OpenAI image generation,
+December 2026. Bundled with the game, no third-party art used as input.

@@ -11,6 +11,9 @@
 //!   diagnostics. CPU time is always there, GPU time only where the backend
 //!   supports timestamp queries.
 //!
+//! - the number of meshes visible to any camera or shadow view each frame, a stand-in
+//!   for draw work that does not depend on the GPU (#170).
+//!
 //! The raw frame times follow, so runs can be compared afterwards. Without
 //! `FC_FRAME_LOG` nothing is added. The pass diagnostics are separate
 //! because their timestamp queries add work to every frame.
@@ -33,6 +36,7 @@ pub struct FrameLog {
     sim_ms: Vec<f64>,
     sim_started: Option<Instant>,
     sim_this_frame: f64,
+    meshes: Vec<f64>,
     passes: BTreeMap<String, Vec<f64>>,
     seen: BTreeMap<String, Instant>,
     done: bool,
@@ -48,6 +52,7 @@ impl FrameLog {
             sim_ms: Vec::new(),
             sim_started: None,
             sim_this_frame: 0.,
+            meshes: Vec::new(),
             passes: BTreeMap::new(),
             seen: BTreeMap::new(),
             done: false,
@@ -95,7 +100,12 @@ fn sim_end(mut log: ResMut<FrameLog>) {
     }
 }
 
-fn record(mut log: ResMut<FrameLog>, time: Res<Time<Real>>, store: Option<Res<DiagnosticsStore>>) {
+fn record(
+    mut log: ResMut<FrameLog>,
+    time: Res<Time<Real>>,
+    store: Option<Res<DiagnosticsStore>>,
+    meshes: Query<&ViewVisibility, With<Mesh3d>>,
+) {
     let sim = std::mem::take(&mut log.sim_this_frame);
     if log.done {
         return;
@@ -111,6 +121,8 @@ fn record(mut log: ResMut<FrameLog>, time: Res<Time<Real>>, store: Option<Res<Di
     }
     log.frame_ms.push(frame);
     log.sim_ms.push(sim);
+    let visible = meshes.iter().filter(|v| v.get()).count();
+    log.meshes.push(visible as f64);
     for diagnostic in store.iter().flat_map(|store| store.iter()) {
         let path = diagnostic.path().as_str();
         // Bevy also counts shader invocations and primitives; keep the timings.
@@ -129,7 +141,13 @@ fn record(mut log: ResMut<FrameLog>, time: Res<Time<Real>>, store: Option<Res<Di
     }
     if log.frame_ms.len() >= log.frames {
         log.done = true;
-        let text = report(crate::version(), &log.frame_ms, &log.sim_ms, &log.passes);
+        let text = report(
+            crate::version(),
+            &log.frame_ms,
+            &log.sim_ms,
+            &log.meshes,
+            &log.passes,
+        );
         let summary: String = text
             .lines()
             .take_while(|l| !l.is_empty())
@@ -189,6 +207,7 @@ fn report(
     version: &str,
     frame_ms: &[f64],
     sim_ms: &[f64],
+    meshes: &[f64],
     passes: &BTreeMap<String, Vec<f64>>,
 ) -> String {
     let mut out = format!("First Contact v{version} frame log\n");
@@ -208,6 +227,12 @@ fn report(
     }
     if let Some(s) = stats(sim_ms) {
         out += &format!("fixed simulation per frame: {}\n", line(&s));
+    }
+    if let Some(m) = stats(meshes) {
+        out += &format!(
+            "visible meshes: {:.0} / {:.0} / {:.0} (p50 / p95 / max)\n",
+            m.p50, m.p95, m.max
+        );
     }
     if passes.is_empty() {
         out += "render passes: not recorded, set FC_FRAME_PASSES=1\n";
@@ -257,20 +282,24 @@ mod tests {
         let frames = [10., 40., 40., 100.];
         let mut passes = BTreeMap::new();
         passes.insert("render/opaque_3d/elapsed_cpu".to_owned(), vec![1.0, 2.0]);
-        let text = report("1.2.3", &frames, &[0.5; 4], &passes);
+        let text = report("1.2.3", &frames, &[0.5; 4], &[1200.; 4], &passes);
         assert!(
             text.starts_with("First Contact v1.2.3 frame log\n"),
             "{text}"
         );
         assert!(text.contains("frames at 14–29 FPS: 2 / 4\n"), "{text}");
         assert!(text.contains("1% low: 10.0 FPS"), "{text}");
+        assert!(
+            text.contains("visible meshes: 1200 / 1200 / 1200 (p50 / p95 / max)\n"),
+            "{text}"
+        );
         assert!(text.contains("no GPU timestamps"), "{text}");
         assert!(
             text.contains("render/opaque_3d/elapsed_cpu: 1.00 / 2.00"),
             "{text}"
         );
         assert!(text.ends_with("\n40.000\n40.000\n100.000\n"), "{text}");
-        let without = report("1.2.3", &frames, &[0.5; 4], &BTreeMap::new());
+        let without = report("1.2.3", &frames, &[0.5; 4], &[1200.; 4], &BTreeMap::new());
         assert!(
             without.contains("not recorded, set FC_FRAME_PASSES=1"),
             "{without}"
@@ -278,7 +307,7 @@ mod tests {
         assert!(!without.contains("no GPU timestamps"), "{without}");
 
         passes.insert("render/opaque_3d/elapsed_gpu".to_owned(), vec![0.7]);
-        let text = report("1.2.3", &frames, &[0.5; 4], &passes);
+        let text = report("1.2.3", &frames, &[0.5; 4], &[1200.; 4], &passes);
         assert!(!text.contains("no GPU timestamps"), "{text}");
         assert!(
             text.contains("render/opaque_3d/elapsed_gpu: 0.70"),

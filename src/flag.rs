@@ -192,7 +192,7 @@ fn us_flag_colour(x: f32, y: f32) -> [u8; 4] {
 
 /// Whether `(dx, dy)` lies in an upright five-pointed star of outer radius
 /// `r` (+y points down, as on the texture).
-fn in_star(dx: f32, dy: f32, r: f32) -> bool {
+pub(super) fn in_star(dx: f32, dy: f32, r: f32) -> bool {
     // Inner radius of a regular five-pointed star.
     let inner = r * 0.381_966;
     let corner = |k: usize| {
