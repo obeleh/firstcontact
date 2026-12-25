@@ -209,8 +209,10 @@ pub fn enhance_foliage(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
     sky: Res<scene::SkyTexture>,
-    mut mat_events: MessageReader<AssetEvent<StandardMaterial>>,
-    mut img_events: MessageReader<AssetEvent<Image>>,
+    (mut mat_events, mut img_events): (
+        MessageReader<AssetEvent<StandardMaterial>>,
+        MessageReader<AssetEvent<Image>>,
+    ),
 ) {
     let bc = device.is_some_and(|d| {
         d.features()
