@@ -1423,6 +1423,34 @@ mod tests {
     }
 
     #[test]
+    fn veteran_eyes_are_free_of_the_helmeted_heads_visor_shadow() {
+        let kit = gltf::Gltf::open("assets/kit/torso.glb").unwrap();
+        let head = kit.scenes().nth(2 * 2 + 1).expect("veteran head");
+        // The old vertex colours darkened the bare eyes a second time,
+        // multiplying the skin texture by just 0.35 to 0.45 in linear light.
+        let mut eyes = [(0., 0); 2];
+        for node in head.nodes() {
+            for part in node.mesh().unwrap().primitives() {
+                let reader = part.reader(|_| kit.blob.as_deref());
+                let mut colors = reader.read_colors(0).map(|c| c.into_rgb_f32());
+                for [x, y, z] in reader.read_positions().unwrap() {
+                    let tint = colors.as_mut().map_or([1.; 3], |c| c.next().unwrap());
+                    // Both eyelids on the fitted scan, in metres relative to the chest.
+                    if (x.abs() - 0.032).abs() < 0.012 && (y - 0.649).abs() < 0.005 && z < -0.106 {
+                        let (light, samples) = &mut eyes[usize::from(x > 0.)];
+                        *light += tint.iter().sum::<f32>() / 3.;
+                        *samples += 1;
+                    }
+                }
+            }
+        }
+        for (light, samples) in eyes {
+            assert!(samples > 0, "missing eyelid surface");
+            assert!(light / samples as f32 > 0.7, "visor shadow on exposed skin");
+        }
+    }
+
+    #[test]
     fn aimed_rifles_leave_the_crosshair_clear() {
         use avian3d::parry::{
             query::{Ray, RayCast},
