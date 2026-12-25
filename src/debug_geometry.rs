@@ -1,6 +1,5 @@
-//! Inspect view, from Inspect Last Shot in the F5 admin menu (#288). It is
-//! available only in offline practice or to a connected, server-authorized
-//! administrator.
+//! Inspect Last Shot (I or F5) requires a server admin who verified
+//! the password on this connection.
 use super::*;
 
 #[derive(Default, Reflect, GizmoConfigGroup)]
@@ -23,7 +22,7 @@ pub(super) fn configure(app: &mut App) {
 }
 
 pub(super) fn authorized(link: Option<&net::Client>) -> bool {
-    link.is_none_or(|link| link.admin() && link.error.is_none() && !link.retrying())
+    link.is_some_and(net::Client::can_inspect)
 }
 
 fn region_color(region: injury::Region) -> Color {

@@ -48,7 +48,8 @@ pointer settings stay unchanged.
 | **F2** | Server browser |
 | **F3** | Resolution scale (High / Native / Performance); **F1 → Graphics** can also lower the world resolution to hold a target frame rate (`dynamic_resolution` in `settings.cfg`) |
 | **F4** | Pre-match / between-round team lobby |
-| **F5** | Server Controls (Admin login, match, bots, map switch, kick) |
+| **F5** | Server Controls (Admin login, match, bots, map switch, kick, Diagnostics Information) |
+| **I** | Toggle Inspect Last Shot after verifying the admin password with F5 or `/login <password>`. Local and lobby admins can use `/login` to unlock inspection. |
 | **F6** | Offline Level Editor (place cover/assets/spawns, save `.map.json`, playtest) |
 | **F8** | In-game feedback screenshot & crop (save locally with F6 or submit via lobby code) |
 | **F9** | Start or stop recording the match to `replays/` ([Record matches](docs/replays.md)) |
