@@ -842,11 +842,12 @@ pub fn setup(
 pub struct RecoilMark(Vec2);
 
 /// What opens the crosshair's marks: the recoil throwing the aim, in
-/// radians, and the stance's recoil factor.
+/// radians, movement spread and the stance's recoil factor.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Aim {
     pub recoil: f32,
     pub stance: f32,
+    pub spread: f32,
 }
 
 impl Aim {
@@ -854,6 +855,7 @@ impl Aim {
         Self {
             recoil: p.recoil.hypot(p.kick),
             stance: p.stance_recoil(),
+            spread: p.movement_spread(),
         }
     }
 }
@@ -866,7 +868,7 @@ pub struct ReplayAim(pub Option<Aim>);
 fn recoil_radius(aim: Aim, height: f32, fov: f32) -> f32 {
     // Project the recoverable angular offset onto the HUD. The dot remains the aim point.
     // At rest the gap previews how hard the stance lets the next shot kick.
-    3. + 6. * aim.stance + 0.5 * height * aim.recoil.tan() / (0.5 * fov).tan()
+    3. + 6. * aim.stance + 0.5 * height * (aim.recoil + aim.spread).tan() / (0.5 * fov).tan()
 }
 
 pub fn reticle(
@@ -930,6 +932,12 @@ fn the_resting_reticle_tightens_braced_and_widens_on_the_run() {
         "{prone} {kneel} {stand} {run}"
     );
     assert_eq!(r(1.75, true, 0.), stand, "holding sprint without running");
+    let jump = Player {
+        jumped: true,
+        ..default()
+    };
+    assert!(recoil_radius(Aim::of(&jump), 720., 1.05) > run);
+    assert!(run > stand * 2.);
     // A ladder opens the marks wider than a run (#517).
     let climbing = Player {
         climbing: true,

@@ -1592,9 +1592,25 @@ impl Player {
             kneel + (stand - kneel) * t.min(1.)
         }
     }
+    /// Extra half-angle in radians, shared by firing and the crosshair.
+    /// Use actual pace so releasing sprint in midair cannot steady the shot.
+    pub fn movement_spread(&self) -> f32 {
+        if self.climbing {
+            return CLIMB_SPREAD;
+        }
+        let sprint = (self.jog || self.jumped)
+            && self.speed.xz().length_squared() > SPRINT_THRESHOLD * SPRINT_THRESHOLD;
+        match (sprint, self.jumped) {
+            (true, true) => 0.075,
+            (false, true) => 0.05,
+            (true, false) => 0.035,
+            (false, false) => 0.,
+        }
+    }
+
     /// How far, in radians, the next round may leave the sight line: the
     /// rifle's hip cone, closing with the square of the sights' travel so
-    /// settled sights shoot where they point (#196).
+    /// settled sights shoot where they point when steady (#196).
     pub fn hip_cone(&self) -> f32 {
         let specs = self.rifle.specs();
         let cone = if specs.bolt_action {
@@ -1604,9 +1620,9 @@ impl Player {
             specs.hip_spread * open * open
         };
         if self.climbing {
-            cone.max(CLIMB_SPREAD)
+            cone.max(self.movement_spread())
         } else {
-            cone
+            cone + self.movement_spread()
         }
     }
     /// How much firing sways and shoves the rifle in the current stance.
@@ -4408,6 +4424,36 @@ mod tests {
             assert!((distance - metres).abs() < 0.001, "jog={jog}: {distance} m");
             assert_eq!(p.stance_recoil(), kick);
         }
+    }
+
+    #[test]
+    fn sprint_and_jump_spread_survives_aiming_until_landing() {
+        let map = Range::layout();
+        let mut p = Player {
+            jog: true,
+            ..default()
+        };
+        let still = p.hip_cone();
+        p.speed = Vec3::NEG_Z * WALK_PACE;
+        assert_eq!(p.hip_cone(), still);
+        p.speed = Vec3::NEG_Z * SPRINT_PACE;
+        let running = p.hip_cone();
+        assert!(running > 2. * still);
+        p.try_jump(&map, Vec2::NEG_Y);
+        p.jog = false;
+        assert!(p.hip_cone() > running);
+        p.ads = 1.;
+        p.calibration = true;
+        let shot = p.tick(&map, true, false, 1. / 64.).unwrap();
+        let angle = (shot.aim - shot.eye).angle_between(p.rot() * Vec3::NEG_Z);
+        assert!(angle > 0.001 && angle <= p.hip_cone() + 1e-4);
+        p.speed = Vec3::ZERO;
+        assert!(p.hip_cone() > still);
+        for _ in 0..64 {
+            p.walk(&map, Vec2::ZERO, false, 1. / 64.);
+        }
+        assert!(!p.jumped);
+        assert_eq!(p.hip_cone(), 0.);
     }
 
     #[test]
