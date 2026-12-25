@@ -2103,6 +2103,21 @@ mod tests {
             let over = range.ray(Vec3::new(x, 1.2, 8.), Vec3::Z, 2.9);
             assert!(over.is_none(), "a shot clears the hedge at {x}");
         }
+        // The bench used to intersect the window, with both front faces
+        // at the same depth. Keep even the rear of the backrest clear.
+        let terrace_piece = |size| {
+            map.decorations
+                .iter()
+                .find(|d| {
+                    (-22. ..-19.).contains(&d.pos[0])
+                        && (11. ..12.).contains(&d.pos[2])
+                        && d.size == size
+                })
+                .expect("restaurant terrace furnishing")
+        };
+        let pane = terrace_piece([1.5, 1.5, 0.04]);
+        let back = terrace_piece([2.24, 0.42, 0.06]);
+        assert!(back.pos[2] + back.size[2] / 2. < pane.pos[2] - pane.size[2] / 2.);
         // The fascia's name board, in cream on Italian green.
         let name = map
             .signs
