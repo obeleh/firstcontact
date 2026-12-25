@@ -15,6 +15,7 @@ pub enum TimeOfDay {
     Dawn,
     Day,
     Night,
+    Sunset,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,7 +39,13 @@ pub struct Environment {
 }
 
 impl TimeOfDay {
-    pub const ALL: [Self; 4] = [Self::Default, Self::Dawn, Self::Day, Self::Night];
+    pub const ALL: [Self; 5] = [
+        Self::Default,
+        Self::Dawn,
+        Self::Day,
+        Self::Sunset,
+        Self::Night,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -46,6 +53,7 @@ impl TimeOfDay {
             Self::Dawn => "Dawn",
             Self::Day => "Day",
             Self::Night => "Night",
+            Self::Sunset => "Sunset",
         }
     }
 
@@ -181,6 +189,10 @@ impl Atmosphere {
             TimeOfDay::Day => Some(([4., 9., 2.], 88000., 0xfff6ea, 1.05, 0xffffff, 0xffffff)),
             // A low sun in the east, warm light and a pink sky.
             TimeOfDay::Dawn => Some(([-9., 1.7, 3.], 21000., 0xffb37c, 0.5, 0xffd9c4, 0xf2b896)),
+            // Western sun casts long shadows. Cool skylight keeps doorways readable.
+            TimeOfDay::Sunset => {
+                Some(([9., 1.45, -2.], 16500., 0xff9752, 0.44, 0xb9c9ed, 0xffac89))
+            }
             // Moonlight: faint and blue. Night vision is the answer.
             TimeOfDay::Night => Some(([3., 7., -5.], 900., 0x9db4ff, 0.06, 0x8ea6ff, 0x141c33)),
         };
@@ -306,6 +318,11 @@ mod tests {
         // Dawn's sun is low and night's light is blue.
         let elevation = |d: [f32; 3]| d[1] / (d[0] * d[0] + d[2] * d[2]).sqrt();
         assert!(elevation(dawn.sun_direction) < 0.25 && elevation(day.sun_direction) > 1.);
+        let sunset = at(TimeOfDay::Sunset, Weather::Default);
+        assert!(sunset.sun_direction[0] * dawn.sun_direction[0] < 0.);
+        assert!((0.0..0.25).contains(&elevation(sunset.sun_direction)));
+        assert!(sunset.sun_color[0] > sunset.sun_color[2]);
+        assert!(sunset.ambient_tint[0] < sunset.ambient_tint[2]);
         assert!(night.sun_color[2] > night.sun_color[0]);
 
         let w = |weather| at(TimeOfDay::Default, weather);
