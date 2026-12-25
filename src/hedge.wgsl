@@ -23,8 +23,10 @@ fn vertex(v: Vertex) -> VertexOutput {
     var world = mesh_functions::mesh_position_local_to_world(model, vec4(v.position, 1.0));
     let phase = dot(model[3].xz, vec2(0.36, 0.21));
     let height = max(world.y - model[3].y, 0.0);
+#ifdef PREPASS_PIPELINE
 #ifdef MOTION_VECTOR_PREPASS
     out.previous_world_position = world + bend(globals.time - globals.delta_time, phase, height);
+#endif
 #endif
     world += bend(globals.time, phase, height);
     out.world_position = world;
