@@ -991,6 +991,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level, m
         .insert_resource(player)
         .init_resource::<Controls>()
         .init_resource::<binoculars::Binoculars>()
+        .init_resource::<binoculars::Held>()
         .init_resource::<console::History>()
         .init_resource::<killcam::Killcam>()
         .init_resource::<scene::ReplayAim>()
@@ -1113,6 +1114,8 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level, m
                 kit::shadow_casters,
                 (
                     kit::remotes,
+                    binoculars::in_hand,
+                    binoculars::view,
                     rifle_models::attach,
                     rifle_models::show,
                     rifle_models::work_bolts,
@@ -3879,6 +3882,7 @@ fn remote_footfalls_use_motion_and_reset_on_death() {
         ammo: 0,
         recoil: 0.,
         aiming: false,
+        glasses: false,
     };
     let eye = Vec3::Y * 1.6;
     for x in [3., 3., 3.8, 4.7, 4.7, 15.] {
@@ -3915,6 +3919,7 @@ fn a_shuffling_opponent_is_quieter_and_heard_only_close_by() {
             ammo: 0,
             recoil: 0.,
             aiming: false,
+            glasses: false,
         };
         for x in [-1., -0.2, 0.7] {
             o.feet.x = x;
@@ -3952,6 +3957,7 @@ fn remote_hops_play_one_takeoff_and_one_landing() {
         ammo: 0,
         recoil: 0.,
         aiming: false,
+        glasses: false,
     };
     let eye = Vec3::Y * 1.6;
     remote_steps(&mut c, &[o], &map, eye);

@@ -269,6 +269,7 @@ mod tests {
             ammo: 0,
             recoil: 0.,
             aiming: false,
+            glasses: false,
         };
         assert_eq!(caption(&score, Some(&pose)), "Ace   62 HP   M16A4");
         pose.hp = 0;

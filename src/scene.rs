@@ -656,6 +656,12 @@ pub fn setup(
                     kit::view(gun, &assets);
                     muzzle_flash::spawn_local(gun, &flash_assets);
                 });
+            cam.spawn((
+                binoculars::ViewGlasses,
+                Transform::default(),
+                Visibility::Hidden,
+            ))
+            .with_children(|pair| binoculars::model(pair, &assets, true));
         });
     commands.spawn((
         shadow_cascade_config(),

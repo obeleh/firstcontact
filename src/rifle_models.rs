@@ -1160,6 +1160,7 @@ pub fn show(
     killcam: Option<Res<super::killcam::Killcam>>,
     link: Option<Res<net::Client>>,
     p: Res<Player>,
+    held: Option<Res<super::binoculars::Held>>,
     mut looks: Query<(&RifleLook, &mut Visibility)>,
 ) {
     let replay = watch.as_deref().and_then(watch::Watch::recorded_scores);
@@ -1186,8 +1187,12 @@ pub fn show(
         // the player stows the rifle. Apply the same rule to both models.
         let drawn = replay.is_some()
             || killer.is_some()
-            || rifle.owner != Owner::Local
-            || rifle_in_hand(p.slot);
+            || match rifle.owner {
+                Owner::Local => rifle_in_hand(p.slot),
+                // Binoculars in hand put the rifle away (#723).
+                Owner::Remote(id) => held.as_ref().is_none_or(|h| h.get(id).is_none()),
+                Owner::Fixed => true,
+            };
         visibility.set_if_neq(
             if drawn && wanted(rifle.owner, local, weapon) == rifle.look {
                 Visibility::Inherited

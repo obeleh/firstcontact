@@ -335,6 +335,15 @@ pub fn shadow_casters(
     }
 }
 
+/// Both hands on the binoculars, at the eyes when `raised` (#723).
+fn hold_glasses(figure: &mut Figure, raised: bool) {
+    let at = super::binoculars::in_arms(raised);
+    for (i, side) in [(0, -1.), (1, 1.)] {
+        figure.hands[i] = at + vec3(side * 0.045, -0.012, -0.07);
+        figure.elbows[i] = at + vec3(side * 0.19, -0.2, 0.1);
+    }
+}
+
 fn held_item(p: &Player) -> Option<frag::Held> {
     if p.health.hp == 0 || !p.carries(p.slot) {
         return None;
@@ -390,7 +399,9 @@ pub fn local_shadow(
             p.reload.max(0.),
         )
         .aimed(p.ads);
-        if !rifle_in_hand(p.slot) {
+        if p.slot == WeaponSlot::Binoculars {
+            hold_glasses(&mut figure, p.ads >= 0.5);
+        } else if !rifle_in_hand(p.slot) {
             // Only the local shadow changes pose. Keep the elbow motion
             // from crawling and draw the throwing hand back as it charges.
             let windup = p.throw_strength();
@@ -635,6 +646,13 @@ pub fn soldier(
                 Transform::from_translation(rifle + MAG),
             ));
         }
+        upper
+            .spawn((
+                super::binoculars::InHand(owner),
+                Transform::from_translation(super::binoculars::in_arms(false)),
+                Visibility::Hidden,
+            ))
+            .with_children(|pair| super::binoculars::model(pair, assets, false));
         for (side, grasp, name) in [(-1., SUPPORT, "support"), (1., GRIP, "grip")] {
             let shoulder = shoulder(side);
             let elbow = injury::crawl_elbow(side, 0., 0., Vec3::ZERO);
@@ -642,8 +660,13 @@ pub fn soldier(
             let mut grip = upper.spawn((model(assets, name), Transform::from_translation(hand)));
             if side < 0. {
                 grip.insert(ArmJoint::SupportHand);
-            } else if owner == Owner::Local {
-                grip.insert((ArmJoint::GripHand, LocalGrip));
+            } else {
+                // Every firing hand follows the figure, so it can leave the
+                // grip for the binoculars (#723).
+                grip.insert(ArmJoint::GripHand);
+                if owner == Owner::Local {
+                    grip.insert(LocalGrip);
+                }
             }
             let mut arm = upper.spawn((
                 ArmJoint::Upper(side),
@@ -712,8 +735,8 @@ pub fn remotes(
     flash_assets: Res<muzzle_flash::FlashAssets>,
     bands: Res<Bands>,
     mut flashes: ResMut<muzzle_flash::MuzzleFlashes>,
-    time: Res<Time>,
-    fixed: Res<Time<Fixed>>,
+    (time, fixed): (Res<Time>, Res<Time<Fixed>>),
+    mut held: ResMut<super::binoculars::Held>,
     killcam: Res<super::killcam::Killcam>,
     spectate: Res<super::spectate::Spectate>,
     watch: Res<super::watch::Watch>,
@@ -744,6 +767,11 @@ pub fn remotes(
         return;
     };
     let dt = time.delta_secs();
+    held.0 = poses
+        .iter()
+        .filter(|p| p.alive() && p.glasses)
+        .map(|p| (p.id, p.aiming))
+        .collect();
     for (entity, mut actor, mut root, children, mut visibility) in &mut existing {
         visibility.set_if_neq(if hidden == Some(actor.id) {
             Visibility::Hidden
@@ -783,13 +811,16 @@ pub fn remotes(
             );
             // The same figure the server builds this soldier's damage
             // volumes from (#164).
-            let figure = Figure::new(
+            let mut figure = Figure::new(
                 &Rig::new(actor.height, pose.lean, 0.),
                 pose.stride,
                 root.rotation.inverse() * injury::gait_velocity(pose.speed, pose.yaw, pose.jumped),
                 pose.reload,
             )
             .aimed(actor.ads);
+            if pose.glasses {
+                hold_glasses(&mut figure, pose.aiming);
+            }
             for child in children.iter() {
                 if let Ok((joint, mut transform, arm_children)) = joints.get_mut(child) {
                     let mut posed = joint.pose(&figure);
