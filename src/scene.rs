@@ -997,9 +997,6 @@ pub fn scenery(
     mut images: ResMut<Assets<Image>>,
     assets: Res<AssetServer>,
     mut sky_tex: ResMut<SkyTexture>,
-    mut fog: Query<&mut DistanceFog, With<Camera3d>>,
-    mut sun: Query<(&mut DirectionalLight, &mut Transform)>,
-    mut ambient: ResMut<GlobalAmbientLight>,
 ) {
     for (entity, level) in &current {
         if level.0 == map.3 && level.1 == map.4 {
@@ -1007,26 +1004,7 @@ pub fn scenery(
         }
         commands.entity(entity).despawn();
     }
-    // Apply per-map environment lighting/fog when specified; restore defaults otherwise.
-    let env = map.5.environment.as_ref();
-    for mut f in &mut fog {
-        f.color = color(env.and_then(|e| e.fog_color).unwrap_or(0xc7d2d7));
-        f.falloff = FogFalloff::Linear {
-            start: env.and_then(|e| e.fog_start).unwrap_or(55.),
-            end: env.and_then(|e| e.fog_end).unwrap_or(380.),
-        };
-    }
-    for (mut light, mut tf) in &mut sun {
-        light.illuminance = env.and_then(|e| e.sun_illuminance).unwrap_or(76500.);
-        let dir = env
-            .and_then(|e| e.sun_direction)
-            .map(Vec3::from_array)
-            .unwrap_or(vec3(8., 6., 3.));
-        *tf = Transform::from_translation(dir).looking_at(Vec3::ZERO, Vec3::Y);
-    }
-    ambient.brightness = env
-        .and_then(|e| e.ambient_brightness)
-        .unwrap_or(night_vision::NORMAL_AMBIENT_BRIGHTNESS);
+    // The map's lighting, fog and the admin's presets: `atmosphere::apply` (#491).
     let sky_path = crate::map_art::path("sky.jpg");
     sky_tex.active = if sky_path == "sky.jpg" {
         sky_tex.fallback.clone()
@@ -1073,6 +1051,7 @@ fn spawn_map(
             ..default()
         })),
         bevy::light::NotShadowCaster,
+        super::atmosphere::SkyDome(sky_tex.clone()),
     ));
     spawn_doors(commands, map, meshes, materials, assets);
     spawn_panes(commands, map, meshes, materials);

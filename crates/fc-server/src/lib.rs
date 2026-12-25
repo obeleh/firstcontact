@@ -31,3 +31,5 @@ pub mod replay;
 pub mod rewind;
 #[path = "../../../src/shot_trace.rs"]
 pub mod shot_trace;
+#[path = "../../../src/weather.rs"]
+pub mod weather;

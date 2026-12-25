@@ -1,6 +1,7 @@
 //! Low-level environmental beds and occasional positional outdoor cues.
 use super::{browser::Browser, directional, volume};
 use crate::sim::{Level, Player, Range};
+use crate::weather::Atmosphere;
 use bevy::{
     audio::{AudioSink, AudioSinkPlayback, Volume},
     prelude::*,
@@ -11,6 +12,9 @@ enum Bed {
     Wind,
     Street,
     Room,
+    /// Weather (#491): a drizzle and a downpour.
+    Rain,
+    Downpour,
 }
 
 #[derive(Component)]
@@ -27,7 +31,7 @@ struct Ambience {
     shelter: f32,
     next_sample: f32,
     next_cue: f32,
-    levels: [f32; 3],
+    levels: [f32; 5],
     seed: u32,
     level: Option<Level>,
 }
@@ -41,6 +45,8 @@ fn setup(mut commands: Commands, assets: Res<AssetServer>) {
         (Bed::Wind, "amb-range-wind.ogg"),
         (Bed::Street, "amb-embassy-street.ogg"),
         (Bed::Room, "amb-embassy-room.ogg"),
+        (Bed::Rain, "rain-light.ogg"),
+        (Bed::Downpour, "rain-heavy.ogg"),
     ] {
         commands.spawn((
             bed,
@@ -59,7 +65,7 @@ fn setup(mut commands: Commands, assets: Res<AssetServer>) {
         shelter: 0.,
         next_sample: 0.,
         next_cue: 4.,
-        levels: [0.; 3],
+        levels: [0.; 5],
         seed: getrandom::u32().unwrap_or(71039),
         level: None,
     });
@@ -94,6 +100,19 @@ fn targets(level: Level, room: f32, browser_open: bool) -> [f32; 3] {
     }
 }
 
+/// Wind, drizzle and downpour levels for the admin's weather (#491). A
+/// roof muffles the rain more than the wind.
+fn weather_targets(sky: &Atmosphere, room: f32, browser_open: bool) -> [f32; 3] {
+    if browser_open {
+        return [0.; 3];
+    }
+    [
+        sky.wind * (1. - 0.6 * room),
+        sky.rain_bed * (1. - 0.75 * room),
+        sky.downpour * (1. - 0.7 * room),
+    ]
+}
+
 impl Ambience {
     fn random(&mut self) -> f32 {
         self.seed = self.seed.wrapping_mul(1664525).wrapping_add(1013904223);
@@ -108,6 +127,7 @@ fn update(
     map: Res<Range>,
     player: Res<Player>,
     browser: Res<Browser>,
+    sky: Res<super::atmosphere::Sky>,
     mut ambience: ResMut<Ambience>,
     clips: Res<Assets<AudioSource>>,
     mut voices: ResMut<Assets<directional::Voice>>,
@@ -126,7 +146,8 @@ fn update(
             commands.entity(entity).despawn();
         }
     }
-    if map.3 == Level::Embassy {
+    let weather = weather_targets(&sky.now, 0., false);
+    if map.3 == Level::Embassy || weather.iter().any(|&level| level > 0.) {
         ambience.next_sample -= dt;
         if ambience.next_sample <= 0. {
             ambience.shelter = overhead_cover(&map, eye);
@@ -135,7 +156,9 @@ fn update(
         let mix = 1. - (-3.5 * dt).exp();
         ambience.room = ambience.room.lerp(ambience.shelter, mix);
     }
-    let desired = targets(map.3, ambience.room, browser.open);
+    let [wind, street, room] = targets(map.3, ambience.room, browser.open);
+    let [gust, rain, downpour] = weather_targets(&sky.now, ambience.room, browser.open);
+    let desired = [wind.max(gust), street, room, rain, downpour];
     let mix = 1. - (-4.2 * dt).exp();
     for (gain, target) in ambience.levels.iter_mut().zip(desired) {
         *gain = gain.lerp(target, mix);
@@ -145,6 +168,8 @@ fn update(
             Bed::Wind => 0,
             Bed::Street => 1,
             Bed::Room => 2,
+            Bed::Rain => 3,
+            Bed::Downpour => 4,
         };
         sink.set_volume(Volume::Linear(ambience.levels[i] * master.audible()));
     }
@@ -257,6 +282,27 @@ mod tests {
         assert_eq!(targets(Level::Embassy, outside, false), [0., 0.36, 0.]);
         assert_eq!(targets(Level::Embassy, inside, false), [0., 0., 0.30]);
         assert_eq!(targets(Level::Range, inside, true), [0.; 3]);
+    }
+
+    #[test]
+    fn rain_and_wind_beds_follow_the_weather_and_a_roof_muffles_them() {
+        use crate::weather::{Environment, Weather};
+        let at = |weather| {
+            Atmosphere::new(
+                None,
+                Environment {
+                    weather,
+                    ..default()
+                },
+            )
+        };
+        assert_eq!(weather_targets(&at(Weather::Clear), 0., false), [0.; 3]);
+        let [_, drizzle, _] = weather_targets(&at(Weather::Drizzle), 0., false);
+        let [storm_wind, _, storm_rain] = weather_targets(&at(Weather::Storm), 0., false);
+        let [indoor_wind, _, indoor_rain] = weather_targets(&at(Weather::Storm), 1., false);
+        assert!(drizzle > 0. && storm_rain > 0. && storm_wind > 0.);
+        assert!(indoor_rain < 0.35 * storm_rain && indoor_wind < storm_wind);
+        assert_eq!(weather_targets(&at(Weather::Storm), 0., true), [0.; 3]);
     }
 
     #[test]

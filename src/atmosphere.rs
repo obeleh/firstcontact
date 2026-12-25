@@ -1,0 +1,308 @@
+//! Draws the admin's time of day and weather (#491): sun, ambient light,
+//! fog and sky from [`weather::Atmosphere`], rain around the camera and
+//! lightning in a storm. A change applies at once, as the issue asks.
+//! Ambient sound beds for the weather live in `ambience`.
+use super::{directional, scene, volume};
+use crate::net;
+use crate::sim::{Level, Player, Range};
+use crate::weather::{Atmosphere, Environment};
+use bevy::audio::Volume;
+use bevy::prelude::*;
+
+/// The atmosphere in force and the storm's lightning state.
+#[derive(Resource)]
+pub struct Sky {
+    key: Option<(Level, Option<[u8; 32]>, Environment)>,
+    pub now: Atmosphere,
+    /// Brightness of a lightning flash now, 0 to 1.
+    pub flash: f32,
+    flash_age: f32,
+    next_flash: f32,
+    thunder_in: Option<f32>,
+    seed: u32,
+    thunder: Handle<AudioSource>,
+}
+
+impl Default for Sky {
+    fn default() -> Self {
+        Self {
+            key: None,
+            now: Atmosphere::of_map(None),
+            flash: 0.,
+            flash_age: 1.,
+            next_flash: 6.,
+            thunder_in: None,
+            seed: 4910,
+            thunder: Handle::default(),
+        }
+    }
+}
+
+impl Sky {
+    fn random(&mut self) -> f32 {
+        self.seed = self.seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        (self.seed >> 8) as f32 / (1 << 24) as f32
+    }
+}
+
+/// Marks the sky dome, whose colour the atmosphere tints, with its blue
+/// sky texture. An overcast sky hides the texture for a flat grey.
+#[derive(Component)]
+pub struct SkyDome(pub Handle<Image>);
+
+/// One falling drop: where it lands, and how fast it falls.
+#[derive(Component)]
+struct Drop {
+    floor: f32,
+    speed: f32,
+}
+
+/// Shared look of the rain drops.
+#[derive(Resource)]
+struct RainArt {
+    mesh: Handle<Mesh>,
+    material: Handle<StandardMaterial>,
+}
+
+/// Drops at full rain; a drizzle shows a quarter of them.
+const MAX_DROPS: usize = 2400;
+/// Rain falls inside this distance of the camera, and from this high above it.
+const RAIN_RADIUS: f32 = 16.;
+const RAIN_HEIGHT: f32 = 12.;
+/// Lux a lightning flash adds at its peak.
+const FLASH_LUX: f32 = 55000.;
+
+pub(super) fn install(app: &mut App) {
+    app.add_systems(Startup, setup).add_systems(
+        Update,
+        (apply.after(scene::scenery), tint_sky, lightning, rain),
+    );
+}
+
+fn setup(
+    mut commands: Commands,
+    assets: Res<AssetServer>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    commands.insert_resource(Sky {
+        seed: getrandom::u32().unwrap_or(4910),
+        thunder: assets.load("thunder.ogg"),
+        ..default()
+    });
+    commands.insert_resource(RainArt {
+        mesh: meshes.add(Cuboid::new(0.012, 0.55, 0.012)),
+        material: materials.add(StandardMaterial {
+            base_color: Color::srgba(0.78, 0.82, 0.86, 0.32),
+            alpha_mode: AlphaMode::Blend,
+            unlit: true,
+            ..default()
+        }),
+    });
+}
+
+fn srgb(c: [f32; 3]) -> Color {
+    Color::srgb(c[0], c[1], c[2])
+}
+
+/// Applies the atmosphere when the map or the admin's presets change.
+fn apply(
+    link: Option<Res<net::Client>>,
+    map: Res<Range>,
+    mut sky: ResMut<Sky>,
+    mut fog: Query<&mut DistanceFog, With<Camera3d>>,
+    mut sun: Query<(&mut DirectionalLight, &mut Transform)>,
+) {
+    let env = link.map_or_else(offline_environment, |l| l.environment());
+    let key = (map.3, map.4, env);
+    if sky.key == Some(key) {
+        // Only a flash changes between presets.
+        if sky.now.lightning || sky.flash > 0. {
+            for (mut light, _) in &mut sun {
+                light.illuminance = sky.now.sun_illuminance + FLASH_LUX * sky.flash;
+            }
+        }
+        return;
+    }
+    sky.key = Some(key);
+    sky.now = Atmosphere::new(map.5.environment.as_ref(), env);
+    let a = sky.now;
+    for mut f in &mut fog {
+        f.color = srgb(a.fog_color);
+        f.falloff = FogFalloff::Linear {
+            start: a.fog_start,
+            end: a.fog_end,
+        };
+    }
+    for (mut light, mut pose) in &mut sun {
+        light.illuminance = a.sun_illuminance;
+        light.color = srgb(a.sun_color);
+        *pose = Transform::from_translation(Vec3::from_array(a.sun_direction))
+            .looking_at(Vec3::ZERO, Vec3::Y);
+    }
+}
+
+/// Without a server, `FC_SHOT_WEATHER="night,storm"` sets the presets, so a
+/// dev screenshot can show them.
+fn offline_environment() -> Environment {
+    static ENV: std::sync::OnceLock<Environment> = std::sync::OnceLock::new();
+    *ENV.get_or_init(|| {
+        let spec = std::env::var("FC_SHOT_WEATHER").unwrap_or_default();
+        let mut env = Environment::default();
+        for word in spec.split(',').map(str::trim).filter(|w| !w.is_empty()) {
+            if let Some(time) = crate::weather::TimeOfDay::parse(word) {
+                env.time = time;
+            } else if let Some(weather) = crate::weather::Weather::parse(word) {
+                env.weather = weather;
+            }
+        }
+        env
+    })
+}
+
+/// Tints the sky dome, also a new map's dome.
+fn tint_sky(
+    sky: Res<Sky>,
+    domes: Query<(&MeshMaterial3d<StandardMaterial>, &SkyDome)>,
+    added: Query<(), Added<SkyDome>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    if !sky.is_changed() && added.is_empty() {
+        return;
+    }
+    let c = sky.now.sky_tint;
+    let flash = sky.flash * 0.8;
+    let tint = Color::srgb(
+        (c[0] + flash).min(1.),
+        (c[1] + flash).min(1.),
+        (c[2] + flash).min(1.),
+    );
+    for (handle, dome) in &domes {
+        let texture = (!sky.now.overcast).then(|| dome.0.clone());
+        // Look before writing: a write marks the material for upload.
+        if materials
+            .get(&handle.0)
+            .is_some_and(|m| m.base_color != tint || m.base_color_texture != texture)
+            && let Some(material) = materials.get_mut(&handle.0)
+        {
+            material.base_color = tint;
+            material.base_color_texture = texture;
+        }
+    }
+}
+
+/// A storm flashes every 6 to 20 seconds, twice in quick succession, and
+/// its thunder follows a second or three later.
+#[allow(clippy::too_many_arguments)]
+fn lightning(
+    mut commands: Commands,
+    time: Res<Time>,
+    mut sky: ResMut<Sky>,
+    player: Res<Player>,
+    clips: Res<Assets<AudioSource>>,
+    mut voices: ResMut<Assets<directional::Voice>>,
+    master: Res<volume::MasterVolume>,
+) {
+    let dt = time.delta_secs();
+    if !sky.now.lightning {
+        if sky.flash > 0. || sky.thunder_in.is_some() {
+            sky.flash = 0.;
+            sky.thunder_in = None;
+        }
+        return;
+    }
+    sky.next_flash -= dt;
+    if sky.next_flash <= 0. {
+        sky.next_flash = 6. + 14. * sky.random();
+        sky.flash_age = 0.;
+        sky.thunder_in = Some(0.8 + 2.4 * sky.random());
+    }
+    sky.flash_age += dt;
+    // Two strokes: a bright one and a dimmer echo 0.12 s later.
+    let stroke = |age: f32| (1. - age / 0.07).clamp(0., 1.);
+    let flash = stroke(sky.flash_age).max(0.6 * stroke(sky.flash_age - 0.12));
+    if flash != sky.flash {
+        sky.flash = flash;
+    }
+    if let Some(left) = sky.thunder_in.as_mut() {
+        *left -= dt;
+        if *left <= 0. {
+            sky.thunder_in = None;
+            if let Some(clip) = clips.get(&sky.thunder) {
+                // Far off, above and to one side of the listener.
+                let side = if sky.random() < 0.5 { -1. } else { 1. };
+                let at = player.eye() + vec3(side * 60., 40., -30. * sky.random());
+                let (voice, emitter) = directional::Voice::new(clip.clone(), at, &player, 0.);
+                commands.spawn((
+                    AudioPlayer(voices.add(voice)),
+                    PlaybackSettings::DESPAWN.with_volume(Volume::Linear(0.55 * master.audible())),
+                    emitter,
+                ));
+            }
+        }
+    }
+}
+
+/// Keeps the drops around the camera. Each drop stops at the first surface
+/// below where it starts, so roofs keep the rain out of buildings.
+#[allow(clippy::too_many_arguments)]
+fn rain(
+    mut commands: Commands,
+    time: Res<Time>,
+    map: Res<Range>,
+    player: Res<Player>,
+    art: Res<RainArt>,
+    mut sky: ResMut<Sky>,
+    mut drops: Query<(Entity, &mut Drop, &mut Transform)>,
+) {
+    let wanted = (sky.now.rain * MAX_DROPS as f32) as usize;
+    let have = drops.iter().count();
+    for (entity, ..) in drops.iter().skip(wanted) {
+        commands.entity(entity).despawn();
+    }
+    if wanted == 0 {
+        return;
+    }
+    let eye = player.eye();
+    let place = |sky: &mut Sky, high: bool| {
+        let angle = sky.random() * std::f32::consts::TAU;
+        let r = RAIN_RADIUS * sky.random().sqrt();
+        let y = eye.y
+            + if high {
+                RAIN_HEIGHT
+            } else {
+                RAIN_HEIGHT * sky.random()
+            };
+        let at = vec3(eye.x + r * angle.cos(), y, eye.z + r * angle.sin());
+        let floor = map
+            .ray(at, Vec3::NEG_Y, RAIN_HEIGHT * 3.)
+            .map_or(eye.y - RAIN_HEIGHT, |hit| hit.point.y);
+        (at, floor)
+    };
+    // A storm drives the rain on a slant.
+    let slant = if sky.now.lightning { 0.22 } else { 0.06 };
+    let dt = time.delta_secs();
+    for (_, mut drop, mut pose) in drops.iter_mut().take(wanted) {
+        pose.translation.y -= drop.speed * dt;
+        pose.translation.x += drop.speed * slant * dt;
+        let far = pose.translation.xz().distance(eye.xz()) > RAIN_RADIUS;
+        if pose.translation.y < drop.floor || far {
+            let (at, floor) = place(&mut sky, !far);
+            pose.translation = at;
+            drop.floor = floor;
+        }
+    }
+    let tilt = Quat::from_rotation_z(-slant.atan());
+    for _ in have..wanted {
+        let (at, floor) = place(&mut sky, false);
+        let speed = 7.5 + 2.5 * sky.random();
+        commands.spawn((
+            Drop { floor, speed },
+            Mesh3d(art.mesh.clone()),
+            MeshMaterial3d(art.material.clone()),
+            Transform::from_translation(at).with_rotation(tilt),
+            bevy::light::NotShadowCaster,
+            bevy::light::NotShadowReceiver,
+        ));
+    }
+}
