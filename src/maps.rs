@@ -3206,12 +3206,18 @@ mod tests {
             .iter()
             .filter(|d| PANES.contains(&d.material.color))
             .map(|d| (d.pos, d.size))
-            // The bookstore's shopfront panes sit in their own dark frame (#497).
-            .chain(map.windows.iter().filter(|w| w.color != 0x3b5760).map(|w| {
-                // A pane's world-aligned extent, whichever way it is turned.
-                let turn = bevy::math::Mat3::from_quat(Quat::from_array(w.rot)).abs();
-                (w.pos, (turn * Vec3::from_array(w.size)).to_array())
-            }))
+            // The bookstore's shopfront panes (#497) and the telephone booth's
+            // panes (#495) sit in their own frames.
+            .chain(
+                map.windows
+                    .iter()
+                    .filter(|w| ![0x3b5760, 0x88b4bf].contains(&w.color))
+                    .map(|w| {
+                        // A pane's world-aligned extent, whichever way it is turned.
+                        let turn = bevy::math::Mat3::from_quat(Quat::from_array(w.rot)).abs();
+                        (w.pos, (turn * Vec3::from_array(w.size)).to_array())
+                    }),
+            )
             .collect();
         assert_eq!(panes.len(), 22);
         for (pos, size) in panes {
@@ -3292,6 +3298,36 @@ mod tests {
         assert!(floor, "no plank floor across the shop");
     }
 
+    /// The telephone booth on Embassy's west sidewalk has three glazed sides,
+    /// each one a pane that a shot breaks for everyone (#495). The doorway
+    /// side is open, and no unbreakable glass is left in the booth.
+    #[test]
+    fn embassy_telephone_booth_glass_breaks() {
+        let booth = Vec3::new(-32., 1.17, -7.);
+        let file = fixture(Level::Embassy);
+        let near = |p: [f32; 3]| (p[0] - booth.x).abs().max((p[2] - booth.z).abs()) < 0.7;
+        assert!(
+            !file.solids.iter().any(|s| s.name == "glass" && near(s.pos)),
+            "unbreakable glass left in the booth"
+        );
+        let mut map = file.to_range(Level::Embassy).unwrap();
+        let panes: Vec<_> = (0..map.panes().len())
+            .filter(|&i| near(map.panes()[i].pose.translation.to_array()))
+            .collect();
+        assert_eq!(panes.len(), 3, "booth panes");
+        // Through the doorway on the +Z side, at each pane in turn.
+        let eye = booth + Vec3::Z * 1.5;
+        for &i in &panes {
+            let target = map.panes()[i].pose.translation;
+            let dir = (target - eye).normalize();
+            let hit = map.ray(eye, dir, 3.).expect("the pane is in the way");
+            assert_eq!(hit.name, super::super::glass::NAME, "pane at {target}");
+            map.strike_pane(i, dir);
+            let past = map.ray(eye, dir, eye.distance(target) + 0.05);
+            assert!(past.is_none(), "pane at {target} still stops it: {past:?}");
+        }
+    }
+
     /// Embassy's glazed windows open into the building (#366): with a pane
     /// broken, a look straight through it meets no wall for a metre, and a
     /// whole pane is the first thing in the way. Windows behind closed
@@ -3299,7 +3335,7 @@ mod tests {
     #[test]
     fn embassy_glass_opens_into_the_building() {
         let file = fixture(Level::Embassy);
-        assert_eq!(file.windows.len(), 19);
+        assert_eq!(file.windows.len(), 22);
         let mut map = file.to_range(Level::Embassy).unwrap();
         for i in 0..map.panes().len() {
             let pane = map.panes()[i].clone();
