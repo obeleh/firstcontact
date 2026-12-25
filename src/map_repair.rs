@@ -238,8 +238,10 @@ fn read_scene_primitives(glb: &[u8]) -> Option<Vec<ScenePrimitive>> {
                 .filter(|words| words.len() == positions.len() * 2)
                 .map(|words| {
                     words
-                        .chunks_exact(2)
-                        .map(|p| [p[0], p[1]].map(f32::from_bits))
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|p| p.map(f32::from_bits))
                         .collect()
                 })
                 .unwrap_or_default();
