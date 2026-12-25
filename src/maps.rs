@@ -1990,6 +1990,47 @@ mod tests {
     }
 
     #[test]
+    fn embassy_firehouse_port_opens_onto_an_apparatus_bay() {
+        let map = fixture(Level::Embassy);
+        assert!(map.signs.iter().any(|s| s.text == "FIRE STATION"));
+        let mut range = map.to_range(Level::Embassy).unwrap();
+        assert_eq!(range.doors().len(), 2, "a pair of leaves");
+        // Through the middle of the port, and through each leaf.
+        let rays = [36.2, 37.8].map(|x| Vec3::new(x, 1.4, 10.));
+        for origin in rays {
+            let hit = range.ray(origin, Vec3::Z, 20.).unwrap();
+            assert_eq!(hit.name, super::super::doors::NAME, "shut at {origin}");
+        }
+        // A soldier at the port can reach either leaf and opens both.
+        for origin in rays {
+            let eye = origin.with_z(11.);
+            let door = range.door_at(eye, Vec3::Z).expect("a leaf in reach");
+            range.use_door(door);
+        }
+        for _ in 0..(super::super::doors::SWING_SECS / super::super::DT) as usize + 2 {
+            range.swing_doors(&[]);
+        }
+        // Open, the port lets walkers and shots into the bay as far as its
+        // back wall, and the leaves fold inside, clear of the pavement.
+        for origin in rays {
+            let hit = range.ray(origin, Vec3::Z, 20.).unwrap();
+            assert_eq!(hit.name, "brick", "open at {origin}");
+            assert!((hit.point.z - 27.6).abs() < 0.05, "{}", hit.point);
+        }
+        for door in range.doors() {
+            let leaf = &range.0[door.solid];
+            assert!(
+                leaf.pose.translation.z > 12.2,
+                "leaf swings in: {}",
+                leaf.pose.translation
+            );
+        }
+        // The arch's upper wall still stands above the leaves.
+        let hit = range.ray(Vec3::new(37., 3.6, 10.), Vec3::Z, 4.).unwrap();
+        assert!((hit.point.z - 12.).abs() < 0.05, "{}", hit.point);
+    }
+
+    #[test]
     fn embassy_street_signs_name_main_street_and_west_road_on_both_faces() {
         let map: MapFile =
             serde_json::from_str(include_str!("../assets/maps/embassy.map.json")).unwrap();
@@ -3111,12 +3152,18 @@ mod tests {
     #[test]
     fn embassy_trees_stand_beside_the_garage_doors() {
         let map = fixture(Level::Embassy);
-        let doors: Vec<_> = map
+        // Each port's centre on the facade and half its width: the west
+        // garage's painted panel, with a frame 15 cm wider on each side, and
+        // the firehouse's pair of leaves, with its arch ring (#507).
+        let mut doors: Vec<_> = map
             .decorations
             .iter()
             .filter(|d| (2.9..3.1).contains(&d.size[1]) && (3.4..3.6).contains(&d.size[0]))
             .filter(|d| d.size[2] < 0.1)
+            .map(|d| (d.pos, d.size[0] / 2. + 0.15))
             .collect();
+        let [a, b] = [&map.doors[0], &map.doors[1]].map(|d| Vec3::from_array(d.hinge));
+        doors.push((((a + b) / 2.).to_array(), (a.x - b.x).abs() / 2. + 0.3));
         assert_eq!(doors.len(), 2);
         let planters: Vec<_> = map
             .solids
@@ -3131,17 +3178,14 @@ mod tests {
             })
             .collect();
         assert!(planters.len() >= 2, "{} planted firs", planters.len());
-        for door in doors {
-            // The frame stands 15 cm wider than the panel on each side.
-            let half = door.size[0] / 2. + 0.15;
+        for (door, half) in doors {
             for planter in &planters {
-                let in_front = (planter.pos[2] - door.pos[2]).abs() < 2.5;
-                let overlap = (planter.pos[0] - door.pos[0]).abs() < half + planter.size[0] / 2.;
+                let in_front = (planter.pos[2] - door[2]).abs() < 2.5;
+                let overlap = (planter.pos[0] - door[0]).abs() < half + planter.size[0] / 2.;
                 assert!(
                     !(in_front && overlap),
-                    "planter at {:?} stands in front of the garage door at {:?}",
+                    "planter at {:?} stands in front of the garage door at {door:?}",
                     planter.pos,
-                    door.pos
                 );
             }
         }
