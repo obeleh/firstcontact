@@ -107,14 +107,17 @@ impl Health {
             .clamp(1., 255.);
         self.damage(region, right, amount as u8);
     }
+    /// A drop under [`SAFE_FALL`] does no harm (#518); from there the
+    /// injury grows until a drop of [`LETHAL_FALL`] kills.
     pub fn land(&mut self, drop_m: f32, right: bool) {
-        if drop_m < 2. {
+        if drop_m < SAFE_FALL {
             return;
         }
-        let damage = if drop_m >= 8. {
+        let damage = if drop_m >= LETHAL_FALL {
             100
         } else {
-            (12. + (drop_m - 2.) * 14.5).round().min(99.) as u8
+            let per_m = (99. - 12.) / (LETHAL_FALL - SAFE_FALL);
+            (12. + (drop_m - SAFE_FALL) * per_m).round().min(99.) as u8
         };
         self.damage(Region::Shin, right, damage);
     }
@@ -184,6 +187,10 @@ impl Strike {
     }
 }
 
+/// Drops shorter than this, in metres, do no harm (#518).
+pub const SAFE_FALL: f32 = 3.;
+/// A drop this long kills.
+pub const LETHAL_FALL: f32 = 8.;
 pub const CRAWL_STRIDE_MULT: f32 = 3.0;
 const CRAWL_CYCLE_DIST: f32 = std::f32::consts::TAU / (4.8 * CRAWL_STRIDE_MULT);
 

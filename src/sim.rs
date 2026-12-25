@@ -4191,7 +4191,8 @@ mod tests {
     #[test]
     fn landing_thresholds_and_single_impact() {
         let map = Range::layout();
-        for (height, hp) in [(1.99, 100), (2., 88), (7.99, 1), (8., 0)] {
+        // No harm below 3 m (#518); 8 m kills.
+        for (height, hp) in [(2., 100), (2.99, 100), (3., 88), (7.99, 1), (8., 0)] {
             let mut p = Player::default();
             p.feet.y = height;
             for _ in 0..100 {
