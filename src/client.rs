@@ -107,7 +107,7 @@ mod surfaces;
 #[path = "texture_stream.rs"]
 mod texture_stream;
 use bevy::{
-    input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll},
+    input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollUnit},
     prelude::*,
     window::{CursorGrabMode, CursorOptions},
 };
@@ -1268,6 +1268,42 @@ type Overlays<'w> = (
     Res<'w, escape_menu::EscapeMenu>,
 );
 
+// Pixel scrolling includes touch and momentum events. Treat a burst as
+// one gesture, ignoring small touches. Line events are discrete wheel ticks.
+#[derive(Default)]
+struct WeaponScroll {
+    last: Option<std::time::Instant>,
+    pixels: f32,
+    fired: bool,
+}
+
+impl WeaponScroll {
+    fn step(&mut self, scroll: &AccumulatedMouseScroll, now: std::time::Instant) -> Option<i8> {
+        let y = scroll.delta.y;
+        if y == 0. {
+            return None;
+        }
+        if scroll.unit == MouseScrollUnit::Line {
+            *self = Self::default();
+            return Some(if y < 0. { 1 } else { -1 });
+        }
+        if self
+            .last
+            .is_none_or(|last| now.duration_since(last).as_millis() >= 180)
+        {
+            self.pixels = 0.;
+            self.fired = false;
+        }
+        self.last = Some(now);
+        self.pixels += y;
+        if self.fired || self.pixels.abs() < 8. {
+            return None;
+        }
+        self.fired = true;
+        Some(if self.pixels < 0. { 1 } else { -1 })
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn input(
     mut detail: ResMut<scene::Detail>,
@@ -1278,7 +1314,11 @@ fn input(
     mut link: Option<ResMut<net::Client>>,
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
-    (motion, scroll): (Res<AccumulatedMouseMotion>, Res<AccumulatedMouseScroll>),
+    (motion, scroll, mut wheel): (
+        Res<AccumulatedMouseMotion>,
+        Res<AccumulatedMouseScroll>,
+        Local<WeaponScroll>,
+    ),
     window: Single<&Window>,
     mut cursor: Single<&mut CursorOptions>,
     mut map: ResMut<Range>,
@@ -1288,6 +1328,8 @@ fn input(
     overlays: Overlays,
 ) {
     use KeyCode::*;
+    // Track bursts even in menus so their momentum cannot select a weapon.
+    let wheel_step = wheel.step(&scroll, std::time::Instant::now());
     let look = look_motion(
         motion.delta,
         prefs.raw_mouse
@@ -1585,9 +1627,9 @@ fn input(
         Some(WeaponSlot::Smoke)
     } else if prefs.just_pressed(&keys, Digit5) {
         Some(WeaponSlot::Sensor)
-    } else if scroll.delta.y != 0. {
+    } else if prefs.scroll_weapons {
         // Wheel down moves to the next slot, as in most shooters.
-        Some(p.cycle_slot(if scroll.delta.y < 0. { 1 } else { -1 }))
+        wheel_step.map(|step| p.cycle_slot(step))
     } else {
         None
     };
@@ -2922,6 +2964,31 @@ fn display(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn touch_scroll_cycles_once_per_burst_and_wheel_ticks_stay_discrete() {
+        let start = std::time::Instant::now();
+        let mut wheel = WeaponScroll::default();
+        let mut step = |ms, unit, y| {
+            wheel.step(
+                &AccumulatedMouseScroll {
+                    unit,
+                    delta: vec2(0., y),
+                },
+                start + std::time::Duration::from_millis(ms),
+            )
+        };
+        use MouseScrollUnit::{Line, Pixel};
+        assert_eq!(step(0, Pixel, 0.2), None);
+        assert_eq!(step(10, Pixel, -5.), None);
+        assert_eq!(step(20, Pixel, -4.), Some(1));
+        for ms in (30..500).step_by(10) {
+            assert_eq!(step(ms, Pixel, -1.), None);
+        }
+        assert_eq!(step(800, Pixel, 10.), Some(-1));
+        assert_eq!(step(810, Line, -1.), Some(1));
+        assert_eq!(step(820, Line, 1.), Some(-1));
+    }
+
     use super::*;
     #[test]
     fn the_chat_shows_no_key_hints_until_typing() {
