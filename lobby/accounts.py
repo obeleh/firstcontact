@@ -53,7 +53,7 @@ def digest(value):
     return hashlib.sha256(value.encode()).digest()
 
 
-# Each feedback submission spends one code, so this caps submissions too (#410).
+# Code requests per account. Reports have their own hourly cap, in feedback.py (#550).
 FEEDBACK_CODES_PER_HOUR = 25
 
 
@@ -196,7 +196,10 @@ def route(request, registry, admin_servers, staged_for=lambda servers: {}):
                     return respond(request, 503, {"error": "Feedback posting is disabled."})
                 if not allowed(conn, "feedback:"+email, FEEDBACK_CODES_PER_HOUR, 3600):
                     return respond(request, 429, {"error": f"{FEEDBACK_CODES_PER_HOUR} feedback codes per hour. Try later."})
-                return respond(request, 200, {"code": feedback.issue_code(conn)})
+                code = feedback.issue_code(conn, email)
+                # Store the code before the player can paste it (#550).
+                conn.commit()
+                return respond(request, 200, {"code": code})
             if path == "/v1/clan":
                 status, result = clans.act(conn, email, name, data, allowed)
             elif path == "/v1/fixture":
