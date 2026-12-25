@@ -177,8 +177,16 @@ pub struct SignData {
     pub yaw: f32,
     /// Width and height in metres.
     pub size: [f32; 2],
-    /// Upper-case ASCII letters, digits and spaces.
+    /// Upper-case ASCII letters, digits, spaces, `&` and `'`.
     pub text: String,
+    /// The board's colour as `0xRRGGBB` in sRGB (#512). Street-name cream
+    /// when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paper: Option<u32>,
+    /// The letters' colour as `0xRRGGBB` in sRGB. Lamp-post green-black
+    /// when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ink: Option<u32>,
 }
 
 /// True when the pixel font has a glyph for every character of `text`.
@@ -187,7 +195,7 @@ pub fn sign_text_is_valid(text: &str) -> bool {
         && text.len() <= MAX_SIGN_TEXT
         && text
             .bytes()
-            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b' ')
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b" &'".contains(&b))
 }
 
 /// A glass window pane (#366): a thin box that stops walkers until a shot or
@@ -1029,10 +1037,15 @@ impl MapFile {
             if !sign.yaw.is_finite()
                 || !sign.size.iter().all(|&v| bounded(v, 0.05, 8.))
                 || !sign_text_is_valid(&sign.text)
+                || [sign.paper, sign.ink]
+                    .iter()
+                    .flatten()
+                    .any(|&c| c > 0xff_ffff)
             {
                 return Err(invalid(format!(
                     "sign {i} needs a finite yaw, a 0.05-8 m size and 1-{MAX_SIGN_TEXT} \
-                     upper-case letters, digits or spaces"
+                     upper-case letters, digits, spaces, & or ', \
+                     and 0xRRGGBB colours"
                 )));
             }
         }
@@ -1933,6 +1946,50 @@ mod tests {
     /// Embassy's four grey street cabinets are round slatted trash cans in
     /// British racing green (#514), and stop shots only where they stand.
     #[test]
+    fn embassy_apartments_split_into_a_bakery_and_a_law_practice() {
+        let map = fixture(Level::Embassy);
+        // Each business names itself in its own half of the street face.
+        let facing_street = |text: &str| {
+            let sign = map.signs.iter().find(|s| s.text == text).unwrap();
+            assert!(
+                (sign.yaw - std::f32::consts::PI).abs() < 1e-3,
+                "{text} faces the street"
+            );
+            assert!((11.6..11.8).contains(&sign.pos[2]), "{text} on the facade");
+            assert!(
+                sign.paper.is_some() && sign.ink.is_some(),
+                "{text} has its own colours"
+            );
+            sign.pos[0]
+        };
+        assert!((1.0..10.).contains(&facing_street("LOAF AT FIRST SIGHT")));
+        assert!((-6.0..1.).contains(&facing_street("SUE YOO & ASSOCIATES")));
+
+        let range = map.to_range(Level::Embassy).unwrap();
+        // A wall now divides the hall: a shot across it from the law office
+        // stops at x 1 in brick.
+        let hit = range
+            .ray(Vec3::new(-3., 1.2, 20.), Vec3::X, 9.)
+            .expect("the dividing wall");
+        assert_eq!(hit.name, "brick");
+        assert!((hit.point.x - 0.9).abs() < 0.05, "{}", hit.point);
+        // Each business keeps its own way in from the street.
+        for x in [-0.4, 2.4] {
+            let hit = range.ray(Vec3::new(x, 1.2, 10.5), Vec3::Z, 4.);
+            assert!(
+                hit.is_none(),
+                "door at x {x} is open: {:?}",
+                hit.map(|h| h.name)
+            );
+        }
+        // The bakery's bay window stops walkers before its glass.
+        let hit = range
+            .ray(Vec3::new(6.3, 1.2, 10.5), Vec3::Z, 2.)
+            .expect("the bay");
+        assert!(hit.point.z < 11.45, "{}", hit.point);
+    }
+
+    #[test]
     fn embassy_street_signs_name_main_street_and_west_road_on_both_faces() {
         let map: MapFile =
             serde_json::from_str(include_str!("../assets/maps/embassy.map.json")).unwrap();
@@ -1940,17 +1997,18 @@ mod tests {
         let count = |text: &str| map.signs.iter().filter(|s| s.text == text).count();
         assert_eq!(count("MAIN STREET"), 12);
         assert_eq!(count("WEST ROAD"), 2);
-        let boards: Vec<_> = map
-            .decorations
-            .iter()
-            .filter(|d| d.material.color == 0xe5dcc0 && d.shape == Shape::Box)
-            .collect();
         for sign in &map.signs {
-            // Each face lies just off a cream board, facing away from it,
-            // and covers no more than the board does.
+            // Each face lies just off a board of its own paper colour (street-
+            // name cream unless it says otherwise), facing away from it, and
+            // covers no more than the board does.
+            let paper = sign.paper.unwrap_or(0xe5dcc0);
+            let boards = map
+                .decorations
+                .iter()
+                .filter(|d| d.material.color == paper && d.shape == Shape::Box);
             let at = Vec3::from_array(sign.pos);
             let normal = Quat::from_rotation_y(sign.yaw) * Vec3::Z;
-            let on = boards.iter().filter(|b| {
+            let on = boards.filter(|b| {
                 let rot = Quat::from_array(b.rot);
                 let local = rot.inverse() * (at - Vec3::from_array(b.pos));
                 let [w, h, t] = b.size;
@@ -1961,7 +2019,7 @@ mod tests {
             });
             assert_eq!(on.count(), 1, "{sign:?}");
         }
-        // The pixel font has upper-case letters, digits and spaces only.
+        // The pixel font has upper-case letters, digits, spaces, & and ' only.
         for text in [
             "Main Street",
             "",
@@ -1974,6 +2032,11 @@ mod tests {
             bad.signs[0].text = text.into();
             assert!(bad.validate(Level::Embassy).is_err(), "{text:?}");
         }
+        // Colours are 0xRRGGBB.
+        let mut bad: MapFile =
+            serde_json::from_str(include_str!("../assets/maps/embassy.map.json")).unwrap();
+        bad.signs[0].ink = Some(0x100_0000);
+        assert!(bad.validate(Level::Embassy).is_err());
     }
 
     #[test]

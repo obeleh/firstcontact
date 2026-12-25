@@ -11,10 +11,10 @@ use bevy::image::{Image, ImageSampler};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
-/// The board's cream, as `0xe5dcc0` in sRGB.
-const PAPER: [u8; 4] = [0xe5, 0xdc, 0xc0, 0xff];
-/// The lamp posts' dark green-black, `0x1d2622`.
-const INK: [u8; 4] = [0x1d, 0x26, 0x22, 0xff];
+/// The street-name boards' cream, in sRGB.
+const PAPER: u32 = 0xe5dcc0;
+/// The lamp posts' dark green-black, the street names' letters.
+const INK: u32 = 0x1d2622;
 /// Glyph cells in font pixels: 5 wide plus a 1-pixel gap, 7 tall.
 const GLYPH_W: u32 = 5;
 const GLYPH_H: u32 = 7;
@@ -31,7 +31,8 @@ pub(super) fn spawn(
     sign: &SignData,
 ) {
     let size = Vec2::from_array(sign.size);
-    let texture = assets.add(sign_image(&sign.text, size.x / size.y));
+    let (paper, ink) = (sign.paper.unwrap_or(PAPER), sign.ink.unwrap_or(INK));
+    let texture = assets.add(sign_image(&sign.text, size.x / size.y, paper, ink));
     let material = materials.add(StandardMaterial {
         base_color_texture: Some(texture),
         perceptual_roughness: 0.9,
@@ -85,18 +86,22 @@ pub(super) fn glyph(c: u8) -> [u8; 7] {
         b'7' => [0x1f, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08],
         b'8' => [0x0e, 0x11, 0x11, 0x0e, 0x11, 0x11, 0x0e],
         b'9' => [0x0e, 0x11, 0x11, 0x0f, 0x01, 0x02, 0x0c],
+        b'&' => [0x0c, 0x12, 0x14, 0x08, 0x15, 0x12, 0x0d],
+        b'\'' => [0x04, 0x04, 0x08, 0x00, 0x00, 0x00, 0x00],
         _ => [0; 7],
     }
 }
 
-/// Draws `text` centred on a cream face whose width is `aspect` times its
-/// height. The letters fill the middle 7/11 of the height, or less when a
-/// long line must shrink to fit the width with a margin.
-fn sign_image(text: &str, aspect: f32) -> Image {
+/// Draws `text` in `ink` centred on a `paper` face whose width is `aspect`
+/// times its height. The letters fill the middle 7/11 of the height, or less
+/// when a long line must shrink to fit the width with a margin.
+fn sign_image(text: &str, aspect: f32, paper: u32, ink: u32) -> Image {
     let (w, h, pixels) = sign_pixels(text, aspect);
+    let rgba = |c: u32| [(c >> 16) as u8, (c >> 8) as u8, c as u8, 0xff];
+    let (paper, ink) = (rgba(paper), rgba(ink));
     let mut data = Vec::with_capacity(pixels.len() * 4);
-    for ink in pixels {
-        data.extend_from_slice(if ink { &INK } else { &PAPER });
+    for inked in pixels {
+        data.extend_from_slice(if inked { &ink } else { &paper });
     }
     let mut image = Image::new(
         Extent3d {
@@ -198,9 +203,23 @@ mod tests {
 
     #[test]
     fn every_valid_sign_character_has_a_glyph() {
-        for c in (b'A'..=b'Z').chain(b'0'..=b'9') {
+        for c in (b'A'..=b'Z').chain(b'0'..=b'9').chain(*b"&'") {
             assert_ne!(glyph(c), [0; 7], "{}", c as char);
         }
         assert_eq!(glyph(b' '), [0; 7]);
+    }
+
+    #[test]
+    fn a_sign_draws_in_its_own_paper_and_ink() {
+        let image = sign_image("SUE YOO & ASSOCIATES", 6., 0x1f3a2e, 0xd8b45a);
+        let data = image.data.unwrap();
+        let mut texels: Vec<_> = data.chunks(4).map(|t| [t[0], t[1], t[2], t[3]]).collect();
+        texels.sort();
+        texels.dedup();
+        assert_eq!(
+            texels,
+            [[0x1f, 0x3a, 0x2e, 0xff], [0xd8, 0xb4, 0x5a, 0xff]],
+            "only the board's green and the gold letters"
+        );
     }
 }
