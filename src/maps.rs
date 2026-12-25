@@ -2169,10 +2169,13 @@ mod tests {
                     && (10. ..11.).contains(&m.pos[2])
             })
             .collect();
+        // The only gap is the walk-through at x = -12 (#649).
         for x in (0..=28).map(|i| -21. + i as f32 * 0.5) {
-            assert!(
+            let walkway = (x + 12.).abs() < 0.9;
+            assert_eq!(
                 hedge.iter().any(|m| (m.pos[0] - x).abs() < 0.35),
-                "a gap in the hedge at x {x}"
+                !walkway,
+                "the hedge at x {x}"
             );
         }
         for x in [-20.5, -14., -7.5] {
@@ -2646,7 +2649,8 @@ mod tests {
     fn embassy_street_cabinets_are_green_slatted_trash_cans() {
         let map = fixture(Level::Embassy);
         let range = map.to_range(Level::Embassy).unwrap();
-        for (x, z) in [(-10., -6.5), (12., -6.5), (-16., 11.3), (20., 11.3)] {
+        // The terrace bin at -16, 11.3 went with #649.
+        for (x, z) in [(-10., -6.5), (12., -6.5), (20., 11.3)] {
             let here = |p: [f32; 3]| (p[0] - x).abs() < 0.4 && (p[2] - z).abs() < 0.4;
             let solids: Vec<_> = map.solids.iter().filter(|s| here(s.pos)).collect();
             assert_eq!(solids.len(), 1, "bin at {x},{z}");
@@ -2702,6 +2706,39 @@ mod tests {
                     .is_none_or(|h| h.name != "metal")
             );
         }
+    }
+
+    /// Trattoria Luna (#649): a walking gap through the street hedge, no bin
+    /// on the terrace, a terracotta floor, and red leather booths along the
+    /// west and back walls.
+    #[test]
+    fn embassy_trattoria_has_a_hedge_gap_booths_and_no_terrace_bin() {
+        let map = fixture(Level::Embassy);
+        let range = map.to_range(Level::Embassy).unwrap();
+        // Walk from the pavement through the hedge onto the terrace.
+        let chest = Vec3::new(-12., 0.6, 9.6);
+        let blocked = range.ray(chest, Vec3::Z, 1.6);
+        assert!(blocked.is_none(), "the hedge gap is blocked: {blocked:?}");
+        // Either side of the gap the hedge still stands.
+        for x in [-14., -10.] {
+            assert!(range.ray(Vec3::new(x, 0.6, 9.6), Vec3::Z, 1.6).is_some());
+        }
+        let at_bin = |p: [f32; 3]| (p[0] + 16.).abs() < 0.4 && (p[2] - 11.3).abs() < 0.4;
+        assert!(!map.solids.iter().any(|s| at_bin(s.pos)));
+        assert!(!map.decorations.iter().any(|d| at_bin(d.pos)));
+        let inside = |p: [f32; 3]| (-21.8..-6.2).contains(&p[0]) && (12.2..27.8).contains(&p[2]);
+        assert!(
+            map.solids.iter().any(|s| s.name == "brick"
+                && s.color == 0xD07048
+                && inside(s.pos)
+                && s.pos[1] < 0.05)
+        );
+        let cushions = map
+            .solids
+            .iter()
+            .filter(|s| s.color == 0xC0201C && inside(s.pos) && (s.pos[1] - 0.46).abs() < 0.01)
+            .count();
+        assert_eq!(cushions, 16, "two benches in each of eight booths");
     }
 
     /// Embassy's six street lamps are classical cast-iron lamps (#505): all
