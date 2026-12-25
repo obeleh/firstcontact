@@ -134,6 +134,14 @@ impl DynamicRes {
 
     /// Takes one frame's time in seconds and returns the scale to draw at.
     pub fn step(&mut self, setting: Dynamic, frame: f32) -> f32 {
+        self.step_worked(setting, frame, frame)
+    }
+
+    /// As [`Self::step`], for a frame of which only `work` seconds were
+    /// spent working: the rest waited for the frame cap (#615). The clock
+    /// runs on the whole frame and the budget is judged on the work.
+    pub fn step_worked(&mut self, setting: Dynamic, frame: f32, work: f32) -> f32 {
+        let work = work.clamp(0., frame);
         let Some(fps) = setting.fps.filter(|_| frame.is_finite() && frame > 0.) else {
             if setting.fps.is_none() {
                 *self = default();
@@ -146,7 +154,7 @@ impl DynamicRes {
         }
         self.hold = (self.hold - frame).max(0.);
         let (sum, count) = self.measured;
-        self.measured = (sum + frame, count + 1);
+        self.measured = (sum + work, count + 1);
         self.since += frame;
         if self.since < SETTLE {
             return self.scale;
@@ -175,13 +183,16 @@ impl DynamicRes {
     }
 }
 
-/// Feeds each frame's time to the controller.
+/// Feeds each frame's time to the controller. The time the frame cap
+/// (#615) spent waiting is not work, so it is left out.
 pub(super) fn update(
     time: Res<Time<Real>>,
     settings: Res<super::settings::Settings>,
+    cap: Res<super::frame_cap::FrameCap>,
     mut dynamic: ResMut<DynamicRes>,
 ) {
-    dynamic.step(settings.dynamic(), time.delta_secs());
+    let frame = time.delta_secs();
+    dynamic.step_worked(settings.dynamic(), frame, frame - cap.waited.as_secs_f32());
 }
 
 #[cfg(test)]
@@ -231,6 +242,28 @@ mod tests {
         // When the load lifts it grows back to full size.
         run(&mut res, AT_60, 20., gpu(0.008));
         assert_eq!(res.scale, 1.);
+    }
+
+    #[test]
+    fn frames_waiting_for_a_lower_frame_cap_keep_the_full_resolution() {
+        // A 60 FPS cap (#615) under a 120 FPS target: 5 ms of work, the rest
+        // of each 16.7 ms frame waiting for its slot.
+        let setting = Dynamic {
+            fps: Some(120),
+            floor: 50,
+        };
+        let mut res = DynamicRes::default();
+        let mut clock = 0.;
+        while clock < 20. {
+            res.step_worked(setting, 1. / 60., 0.005);
+            clock += 1. / 60.;
+        }
+        assert_eq!(res.scale, 1., "the wait is not load");
+        assert!(!res.cpu_bound(), "it never tried a smaller world");
+        // Measured as whole frames, the same pace reads as over budget: the
+        // controller shrinks the world, sees no gain and calls it CPU-bound.
+        run(&mut res, setting, 2., |_| 1. / 60.);
+        assert!(res.cpu_bound());
     }
 
     #[test]

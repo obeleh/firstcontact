@@ -26,6 +26,8 @@ mod foliage;
 mod fountain;
 #[path = "frag.rs"]
 mod frag;
+#[path = "frame_cap.rs"]
+mod frame_cap;
 #[path = "freeze.rs"]
 mod freeze;
 #[path = "hud_style.rs"]
@@ -961,6 +963,8 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level, m
         .init_resource::<frag::Grenades>()
         .init_resource::<server_controls::ServerControls>()
         .init_resource::<dynamic_res::DynamicRes>()
+        .init_resource::<frame_cap::FrameCap>()
+        .add_systems(Last, frame_cap::limit)
         .init_resource::<kit_menu::KitMenu>()
         .init_resource::<theater::Theater>()
         .init_resource::<watch::Watch>()
