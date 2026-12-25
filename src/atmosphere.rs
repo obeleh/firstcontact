@@ -243,8 +243,28 @@ fn lightning(
     }
 }
 
+/// Where a drop at `at` falls from and lands, falling along `slant` from
+/// `top`, the top of the rain. The path is traced from the top, so a drop
+/// that would start under a roof or ceiling starts instead on the open part
+/// of its path, and a slanted drop stops at the eave it would pass under
+/// (#603). `pick` chooses how far along the open part, from 0 at the top.
+fn drop_path(map: &Range, at: Vec3, top: f32, slant: f32, pick: f32) -> (Vec3, f32) {
+    let fall = vec3(slant, -1., 0.);
+    let rise = (top - at.y).max(0.);
+    let start = at - fall * rise;
+    let floor = map
+        .ray(start, fall.normalize(), RAIN_HEIGHT * 3.)
+        .map_or(top - RAIN_HEIGHT * 3., |hit| hit.point.y);
+    if at.y >= floor {
+        return (at, floor);
+    }
+    // Under cover: fall from somewhere open instead.
+    let drop = (top - floor) * pick;
+    (start + fall * drop, floor)
+}
+
 /// Keeps the drops around the camera. Each drop stops at the first surface
-/// below where it starts, so roofs keep the rain out of buildings.
+/// on its path from the top of the rain, so roofs keep it out of buildings.
 #[allow(clippy::too_many_arguments)]
 fn rain(
     mut commands: Commands,
@@ -264,6 +284,9 @@ fn rain(
         return;
     }
     let eye = player.eye();
+    // A storm drives the rain on a slant.
+    let slant = if sky.now.lightning { 0.22 } else { 0.06 };
+    let top = eye.y + RAIN_HEIGHT;
     let place = |sky: &mut Sky, high: bool| {
         let angle = sky.random() * std::f32::consts::TAU;
         let r = RAIN_RADIUS * sky.random().sqrt();
@@ -274,13 +297,9 @@ fn rain(
                 RAIN_HEIGHT * sky.random()
             };
         let at = vec3(eye.x + r * angle.cos(), y, eye.z + r * angle.sin());
-        let floor = map
-            .ray(at, Vec3::NEG_Y, RAIN_HEIGHT * 3.)
-            .map_or(eye.y - RAIN_HEIGHT, |hit| hit.point.y);
-        (at, floor)
+        let pick = sky.random();
+        drop_path(&map, at, top, slant, pick)
     };
-    // A storm drives the rain on a slant.
-    let slant = if sky.now.lightning { 0.22 } else { 0.06 };
     let dt = time.delta_secs();
     for (_, mut drop, mut pose) in drops.iter_mut().take(wanted) {
         pose.translation.y -= drop.speed * dt;
@@ -304,5 +323,64 @@ fn rain(
             bevy::light::NotShadowCaster,
             bevy::light::NotShadowReceiver,
         ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Inside the Embassy, under its upper floor and roof.
+    const HALL: Vec3 = vec3(0., 1.65, -33.);
+
+    fn drops(map: &Range, eye: Vec3, slant: f32) -> Vec<(Vec3, f32)> {
+        let mut out = vec![];
+        for i in 0..40 {
+            for j in 0..40 {
+                let (dx, dz) = (i as f32 / 39. * 2. - 1., j as f32 / 39. * 2. - 1.);
+                let at = eye
+                    + vec3(
+                        dx * RAIN_RADIUS,
+                        RAIN_HEIGHT * (i * 7 + j) as f32 % 40. / 40.,
+                        dz * RAIN_RADIUS,
+                    );
+                out.push(drop_path(
+                    map,
+                    at,
+                    eye.y + RAIN_HEIGHT,
+                    slant,
+                    (j as f32 + 0.5) / 40.,
+                ));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn rain_never_falls_inside_the_embassy() {
+        let map = Level::Embassy.build();
+        for slant in [0.06, 0.22] {
+            for (start, floor) in drops(&map, HALL, slant) {
+                // A drop's whole fall, from its start to where it stops.
+                let fall = vec3(slant, -1., 0.);
+                let end = start + fall * (start.y - floor).max(0.);
+                for t in 0..=20 {
+                    let p = start.lerp(end, t as f32 / 20.);
+                    let indoors = p.x.abs() < 12.8 && (-39.8..-18.2).contains(&p.z) && p.y < 6.2;
+                    assert!(!indoors, "a drop falls through {p} (slant {slant})");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rain_still_falls_to_the_open_street() {
+        let map = Level::Embassy.build();
+        let street = vec3(0., 1.65, -5.);
+        let landed = drops(&map, street, 0.06)
+            .iter()
+            .filter(|(start, floor)| *floor < 0.2 && start.y > *floor)
+            .count();
+        assert!(landed > 400, "only {landed} of 1600 drops reach the street");
     }
 }
