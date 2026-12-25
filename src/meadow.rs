@@ -363,7 +363,7 @@ fn blades() -> Image {
     }
     // Feather the sides of each tuft and break up the straight soil line.
     let width = W / TUFTS;
-    for (i, pixel) in pixels.chunks_exact_mut(4).enumerate() {
+    for (i, pixel) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         let x = i % width;
         let edge = x.min(width - 1 - x) as f32 / width as f32;
         let rise = 1. - (i / W) as f32 / H as f32;
@@ -398,7 +398,13 @@ mod tests {
         let image = blades();
         let width = image.width() as usize / TUFTS;
         let pixels = image.data.as_ref().unwrap();
-        assert!(pixels.chunks_exact(4).any(|pixel| pixel[3] == 255));
+        assert!(
+            pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|pixel| pixel[3] == 255)
+        );
         for row in pixels.chunks_exact(width * 4) {
             assert_eq!(row[3], 0);
             assert_eq!(row[row.len() - 1], 0);
