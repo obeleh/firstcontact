@@ -64,6 +64,8 @@ Watching needs the offline game: leave the server first. The recording's map rep
 
 Shots fire with muzzle flashes, tracers and impact marks. Gunshots and impacts are heard from where the watched player stands. Grenades, smoke clouds and doors follow the recording. Effects run at the playback speed and freeze while paused. After a seek they start again from the new time, without replaying the shots in between.
 
+Click **IFF** or press **I** to cycle teammate names for the player you follow. **Always** is the default and shows names through cover. **Line of sight** hides names behind walls, camouflage nets and smoke. **Reticle** shows only a visible teammate under the crosshair in first person. **Off** hides teammate names. The viewer remembers this choice across recordings and restarts. The server controls names during live play.
+
 The overlay (**O**) shows each living soldier's name, health bar and weapon over their head, and outlines them in their team colour through walls. Soldiers without a team are outlined in orange. The player whose eyes you look through has no overlay.
 
 | Control | Action |
@@ -77,6 +79,7 @@ The overlay (**O**) shows each living soldier's name, health bar and weapon over
 | Right drag | Chase: turn around the player. Free: look around. |
 | Mouse wheel | Chase: move closer or further away. |
 | **W A S D**, **Q** / **E**, **Shift** | Free camera: fly forward, left, back and right, down and up; Shift flies faster. |
+| **I** | Cycle teammate names. |
 | **O** | Show or hide the overlay. |
 | **H** | Hide every panel for clean footage, and press again to show them. The overlay stays. |
 | **Esc** | Stop watching and return to the offline map. |

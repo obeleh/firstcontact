@@ -597,6 +597,9 @@ struct SavedConfig {
     /// Record every online match to `replays/` (#255).
     #[serde(default)]
     record_matches: bool,
+    /// Teammate names in recordings. Online play always uses the server rule.
+    #[serde(default = "default_replay_iff")]
+    replay_iff: net::Iff,
     /// Borderless fullscreen rather than a decorated window (#286).
     #[serde(default = "default_fullscreen")]
     fullscreen: bool,
@@ -625,6 +628,17 @@ struct SavedConfig {
 
 fn scroll_enabled() -> bool {
     true
+}
+
+fn default_replay_iff() -> net::Iff {
+    net::Iff::Names
+}
+
+pub(super) fn replay_iff_label(mode: net::Iff) -> &'static str {
+    match mode {
+        net::Iff::Names => "Always",
+        _ => mode.label(),
+    }
 }
 
 fn default_fullscreen() -> bool {
@@ -753,6 +767,7 @@ fn to_text(cfg: &SavedConfig) -> String {
         out += &format!("map_cache = {}\n", dir.display());
     }
     out += &format!("record_matches = {}\n", cfg.record_matches);
+    out += &format!("replay_iff = {}\n", replay_iff_label(cfg.replay_iff));
     out += &format!("fullscreen = {}\n", cfg.fullscreen);
     out += &format!(
         "# msaa (default) or taa, which calms shimmering in motion\nanti_aliasing = {}\n",
@@ -810,6 +825,7 @@ fn from_text(text: &str) -> SavedConfig {
         graphics: Detail::default(),
         map_cache: None,
         record_matches: false,
+        replay_iff: default_replay_iff(),
         fullscreen: true,
         anti_aliasing: AntiAliasing::Msaa,
         dynamic: Dynamic::default(),
@@ -850,6 +866,9 @@ fn from_text(text: &str) -> SavedConfig {
                 "map_cache" if !value.is_empty() => cfg.map_cache = Some(PathBuf::from(value)),
                 "record_matches" => {
                     cfg.record_matches = value.parse().unwrap_or(cfg.record_matches)
+                }
+                "replay_iff" => {
+                    cfg.replay_iff = net::Iff::parse(value).unwrap_or_else(default_replay_iff)
                 }
                 "fullscreen" => cfg.fullscreen = value.parse().unwrap_or(cfg.fullscreen),
                 "anti_aliasing" => {
@@ -930,6 +949,7 @@ fn load_saved() -> SavedConfig {
             graphics: Detail::default(),
             map_cache: None,
             record_matches: false,
+            replay_iff: default_replay_iff(),
             fullscreen: true,
             anti_aliasing: AntiAliasing::Msaa,
             dynamic: Dynamic::default(),
@@ -952,6 +972,7 @@ fn load_saved() -> SavedConfig {
                 graphics: Detail::default(),
                 map_cache: None,
                 record_matches: false,
+                replay_iff: default_replay_iff(),
                 fullscreen: true,
                 anti_aliasing: AntiAliasing::Msaa,
                 dynamic: Dynamic::default(),
@@ -970,6 +991,7 @@ fn load_saved() -> SavedConfig {
             graphics: Detail::default(),
             map_cache: None,
             record_matches: false,
+            replay_iff: default_replay_iff(),
             fullscreen: true,
             anti_aliasing: AntiAliasing::Msaa,
             dynamic: Dynamic::default(),
@@ -1090,6 +1112,7 @@ fn saved_from(
         graphics,
         map_cache: None,
         record_matches: false,
+        replay_iff: default_replay_iff(),
         fullscreen: true,
         anti_aliasing: AntiAliasing::Msaa,
         dynamic: Dynamic::default(),
@@ -1136,6 +1159,7 @@ pub(super) struct Settings {
     map_cache: Option<PathBuf>,
     /// Set only in settings.cfg; see [`Settings::record_matches`].
     record_matches: bool,
+    replay_iff: net::Iff,
     /// Saved when F11 or Alt+Enter toggles it; see [`Settings::set_fullscreen`].
     fullscreen: bool,
     /// Set only in settings.cfg; see [`Settings::anti_aliasing`].
@@ -1183,6 +1207,7 @@ impl Default for Settings {
             draft_max_fps: frame_cap::validated(saved.max_fps),
             map_cache: saved.map_cache,
             record_matches: saved.record_matches,
+            replay_iff: saved.replay_iff,
             fullscreen: saved.fullscreen,
             anti_aliasing: saved.anti_aliasing,
             occlusion_culling: saved.occlusion_culling,
@@ -1340,6 +1365,21 @@ impl Settings {
         self.fullscreen
     }
 
+    pub(super) fn replay_iff(&self) -> net::Iff {
+        self.replay_iff
+    }
+
+    pub(super) fn cycle_replay_iff(&mut self) {
+        use net::Iff::*;
+        self.replay_iff = match self.replay_iff {
+            Names => LineOfSight,
+            LineOfSight => Reticle,
+            Reticle => Off,
+            Off => Names,
+        };
+        self.save_active();
+    }
+
     /// Remember the window mode for the next start.
     pub(super) fn set_fullscreen(&mut self, on: bool) {
         if self.fullscreen != on {
@@ -1391,6 +1431,7 @@ impl Settings {
         );
         saved.map_cache = self.map_cache.clone();
         saved.record_matches = self.record_matches;
+        saved.replay_iff = self.replay_iff;
         saved.fullscreen = self.fullscreen;
         saved.anti_aliasing = self.anti_aliasing;
         saved.dynamic = self.dynamic;
@@ -3482,6 +3523,7 @@ impl Settings {
             graphics: Detail::default(),
             map_cache: None,
             record_matches: false,
+            replay_iff: default_replay_iff(),
             fullscreen: true,
             anti_aliasing: AntiAliasing::Msaa,
             dynamic: Dynamic::default(),
@@ -3518,6 +3560,7 @@ impl Settings {
             draft_max_fps: frame_cap::validated(saved.max_fps),
             map_cache: None,
             record_matches: false,
+            replay_iff: default_replay_iff(),
             fullscreen: true,
             anti_aliasing: AntiAliasing::Msaa,
             occlusion_culling: false,
@@ -3994,10 +4037,32 @@ mod tests {
     }
 
     #[test]
+    fn replay_iff_starts_at_always_and_round_trips_independently_of_live_iff() {
+        use net::Iff;
+        let mut settings = Settings::fresh();
+        assert_eq!(settings.replay_iff(), Iff::Names);
+        assert_eq!(from_text("iff = Off").replay_iff, Iff::Names);
+        assert_eq!(from_text("replay_iff = unexpected").replay_iff, Iff::Names);
+        let old: SavedConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.replay_iff, Iff::Names);
+        for mode in Iff::ALL {
+            assert_eq!(settings.replay_iff(), mode);
+            let text = to_text(&settings.saved());
+            if mode == Iff::Names {
+                assert!(text.contains("\nreplay_iff = Always\n"));
+            }
+            assert_eq!(from_text(&text).replay_iff, mode);
+            settings.cycle_replay_iff();
+        }
+        assert_eq!(settings.replay_iff(), Iff::Names);
+        assert_eq!(Iff::default(), Iff::LineOfSight);
+    }
+
+    #[test]
     fn legacy_iff_preferences_are_ignored() {
         let old = from_text("iff = Off\nvolume = 0.5");
         assert_eq!(old.volume, 0.5);
-        assert!(!to_text(&old).contains("iff ="));
+        assert!(!to_text(&old).lines().any(|line| line.starts_with("iff =")));
         let old: SavedConfig = serde_json::from_str(r#"{"iff":"Friendly","volume":0.5}"#).unwrap();
         assert_eq!(old.volume, 0.5);
         assert!(!serde_json::to_string(&old).unwrap().contains("\"iff\""));
