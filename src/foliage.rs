@@ -196,6 +196,32 @@ pub fn tune_foliage_material(mat: &mut StandardMaterial) -> Option<(Handle<Image
     mat.base_color_texture.clone().map(|h| (h, tuned_cutoff))
 }
 
+#[derive(Component)]
+pub(super) struct MeadowGrass;
+
+type BladeCandidate = (
+    &'static MeshMaterial3d<StandardMaterial>,
+    Option<&'static bevy::gltf::GltfMaterialName>,
+    Has<MeadowGrass>,
+);
+
+/// Thin blades flicker between fully covered and empty pixels with a hard mask.
+/// Blend the filtered blade edges after generating the coverage-preserving mips.
+/// Castle's grass ground texture also has a mask and must stay depth-writing.
+pub(super) fn grass_coverage(
+    added: Query<BladeCandidate, Added<MeshMaterial3d<StandardMaterial>>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    for (handle, name, meadow) in &added {
+        if (meadow || name.is_some_and(|n| n.eq_ignore_ascii_case("Oat grass")))
+            && let Some(mat) = materials.get_mut(&handle.0)
+            && matches!(mat.alpha_mode, AlphaMode::Mask(_))
+        {
+            mat.alpha_mode = AlphaMode::Blend;
+        }
+    }
+}
+
 #[derive(Resource, Default)]
 pub struct ProcessedFoliage {
     materials: HashSet<AssetId<StandardMaterial>>,
@@ -203,14 +229,21 @@ pub struct ProcessedFoliage {
 }
 
 pub fn enhance_foliage(
+    device: Option<Res<bevy::render::renderer::RenderDevice>>,
     mut processed: ResMut<ProcessedFoliage>,
     mut stream: ResMut<texture_stream::Stream>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
     sky: Res<scene::SkyTexture>,
-    mut mat_events: MessageReader<AssetEvent<StandardMaterial>>,
-    mut img_events: MessageReader<AssetEvent<Image>>,
+    (mut mat_events, mut img_events): (
+        MessageReader<AssetEvent<StandardMaterial>>,
+        MessageReader<AssetEvent<Image>>,
+    ),
 ) {
+    let bc = device.is_some_and(|d| {
+        d.features()
+            .contains(bevy::render::settings::WgpuFeatures::TEXTURE_COMPRESSION_BC)
+    });
     let mut dirty = sky.is_changed();
     for ev in mat_events.read() {
         if matches!(ev, AssetEvent::Added { .. } | AssetEvent::Modified { .. }) {
@@ -306,7 +339,7 @@ pub fn enhance_foliage(
             anisotropy_clamp: existing.anisotropy_clamp.max(scene::TEXTURE_ANISOTROPY),
             ..existing
         });
-        if cutoff.is_none() && stream.start(&tex, img) {
+        if cutoff.is_none() && stream.start(bc, &tex, img) {
             continue;
         }
         let data = img.data.as_ref().unwrap();
@@ -327,6 +360,7 @@ pub(super) struct WindSway {
     strength: f32,
     phase: f32,
     at_rest: bool,
+    wind_tick: i64,
 }
 
 impl WindSway {
@@ -336,6 +370,7 @@ impl WindSway {
             strength,
             phase: pose.translation.x * 0.36 + pose.translation.z * 0.21,
             at_rest: true,
+            wind_tick: -1,
         }
     }
 
@@ -363,18 +398,73 @@ pub(super) fn sway(
     let eye = player.eye();
     let time = time.elapsed_secs();
     for (mut transform, mut wind) in &mut plants {
-        let weight = wind_weight(eye.distance_squared(transform.translation));
+        let d2 = eye.distance_squared(transform.translation);
+        let weight = wind_weight(d2);
         if weight == 0. {
             if !wind.at_rest {
                 transform.rotation = wind.rest;
                 wind.at_rest = true;
             }
         } else {
+            // Stagger distant updates by plant. Use absolute time, so coming
+            // back into range never has to catch up on missed rotations.
+            let tick = (time * 30. + wind.phase.rem_euclid(1.)).floor() as i64;
+            if d2 > 24. * 24. && !wind.at_rest && wind.wind_tick == tick {
+                continue;
+            }
+            if wind.wind_tick != tick {
+                wind.wind_tick = tick;
+            }
             transform.rotation = wind.rotation(time, weight);
             if wind.at_rest {
                 wind.at_rest = false;
             }
         }
+    }
+}
+
+use bevy::{
+    pbr::{ExtendedMaterial, MaterialExtension},
+    render::render_resource::AsBindGroup,
+    shader::ShaderRef,
+};
+const WIND: Handle<Shader> = bevy::asset::uuid_handle!("71bade05-d18e-4672-b128-89230620a0f4");
+
+#[derive(Asset, TypePath, AsBindGroup, Clone)]
+pub(super) struct HedgeWind {}
+
+impl MaterialExtension for HedgeWind {
+    fn vertex_shader() -> ShaderRef {
+        WIND.into()
+    }
+    fn prepass_vertex_shader() -> ShaderRef {
+        WIND.into()
+    }
+}
+
+pub(super) type Hedge = ExtendedMaterial<StandardMaterial, HedgeWind>;
+
+pub(super) fn wind_plugin(app: &mut App) {
+    app.add_plugins(MaterialPlugin::<Hedge>::default());
+    app.world_mut()
+        .resource_mut::<Assets<Shader>>()
+        .insert(
+            WIND.id(),
+            Shader::from_wgsl(include_str!("hedge.wgsl"), "hedge.wgsl"),
+        )
+        .expect("static shader UUID");
+}
+
+// Both bundled privet LODs have the same double-sided vertex-colour finish.
+pub(super) fn hedge_material() -> Hedge {
+    ExtendedMaterial {
+        base: StandardMaterial {
+            double_sided: true,
+            cull_mode: None,
+            perceptual_roughness: 0.85,
+            ..default()
+        },
+        extension: HedgeWind {},
     }
 }
 
@@ -467,6 +557,54 @@ mod tests {
         assert!(cutoff <= 0.18);
         assert_eq!(mat.cull_mode, None);
         assert!(!mat.double_sided);
+    }
+
+    #[test]
+    fn only_blade_cards_blend_over_the_depth_writing_ground() {
+        let mut world = World::new();
+        let mut materials = Assets::<StandardMaterial>::default();
+        for (name, meadow) in [
+            ("Oat grass", false),
+            ("mp06_grass_hirez2.rsb", false),
+            ("", true),
+        ] {
+            let handle = materials.add(StandardMaterial {
+                alpha_mode: AlphaMode::Mask(0.18),
+                ..default()
+            });
+            let mut entity = world.spawn((
+                MeshMaterial3d(handle),
+                bevy::gltf::GltfMaterialName(name.into()),
+            ));
+            if meadow {
+                entity.insert(MeadowGrass);
+            }
+        }
+        world.insert_resource(materials);
+        Schedule::default()
+            .add_systems(grass_coverage)
+            .run(&mut world);
+        for (handle, name) in world
+            .query::<(
+                &MeshMaterial3d<StandardMaterial>,
+                &bevy::gltf::GltfMaterialName,
+            )>()
+            .iter(&world)
+        {
+            let mode = world
+                .resource::<Assets<StandardMaterial>>()
+                .get(&handle.0)
+                .unwrap()
+                .alpha_mode;
+            assert_eq!(
+                mode,
+                if name.starts_with("mp06") {
+                    AlphaMode::Mask(0.18)
+                } else {
+                    AlphaMode::Blend
+                }
+            );
+        }
     }
 
     #[test]

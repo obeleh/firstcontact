@@ -17,6 +17,7 @@ import unittest
 from unittest.mock import patch
 
 import accounts
+import feedback
 import packages
 import service
 
@@ -83,8 +84,9 @@ class Accounts(unittest.TestCase):
                 response.status = 201
                 response.read.return_value = b'{"number":42}'
                 self.assertEqual(call("feedback", data)[:2], (201, {"number": 42}))
-                self.assertEqual(call("feedback", data)[0], 403)
-                github.return_value.request.assert_called_once()
+                # The code stays valid for the next report in the hour (#550).
+                self.assertEqual(call("feedback", data)[:2], (201, {"number": 42}))
+                self.assertEqual(github.return_value.request.call_count, 2)
                 # Two codes are spent above; the hour allows 25, then refuses (#410).
                 for _ in range(accounts.FEEDBACK_CODES_PER_HOUR - 2):
                     self.assertEqual(call("feedback-code", {}, session)[0], 200)
@@ -217,6 +219,100 @@ class Accounts(unittest.TestCase):
             self.assertEqual(call("login", {"email": address, "password": password})[0], 200)
             self.assertEqual(call("signup", {"email": address})[0], 202)
             self.assertTrue(delivery.empty())
+
+    def test_feedback_code_authorizes_an_hour_of_reports(self):
+        """One code covers 25 reports an hour per account (#550)."""
+        accounts.setup()
+        service.accounts = accounts
+        service.registry = []
+        server = service.ThreadingHTTPServer(("127.0.0.1", 0), service.Directory)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+
+        def call(path, body, cookie=""):
+            conn = http.client.HTTPConnection(*server.server_address, timeout=5)
+            conn.request("POST", "/v1/" + path, json.dumps(body),
+                         {"Content-Type": "application/json", "Cookie": cookie, "Origin": accounts.ORIGIN})
+            res = conn.getresponse()
+            result = res.status, json.loads(res.read() or b"{}")
+            conn.close()
+            return result
+
+        def player():
+            email, token = secrets.token_hex(8) + "@example.com", secrets.token_urlsafe(32)
+            with accounts.db() as conn:
+                conn.execute("INSERT INTO players(email,password_hash) VALUES (%s,'unused')", (email,))
+                conn.execute("INSERT INTO sessions(digest,email) VALUES (%s,%s)", (accounts.digest(token), email))
+            return email, accounts.COOKIE + "=" + token
+
+        def sql(query, *args):
+            # The controlled clock: move stored times instead of waiting.
+            with accounts.db() as conn:
+                return conn.execute(query, args).fetchall() if "RETURNING" in query or query.startswith("SELECT") \
+                    else conn.execute(query, args)
+
+        image = io.BytesIO()
+        Image.new("RGB", (64, 48)).save(image, "JPEG")
+        jpeg = base64.b64encode(image.getvalue()).decode()
+
+        def report(code, note="Move the crate"):
+            return call("feedback", dict(code=code, map="Embassy", version="0.3.0", note=note, jpeg=jpeg))
+
+        published = []
+
+        def publish(*_):
+            published.append(len(published) + 100)
+            return json.dumps({"number": published[-1]}).encode()
+
+        (alice, a), (bob, b) = player(), player()
+        with patch.dict(os.environ, FC_GITHUB_ISSUES_TOKEN="test-only"), \
+                patch("feedback.HTTPSConnection") as github:
+            response = github.return_value.getresponse.return_value
+            response.read.side_effect = publish
+            code = call("feedback-code", {}, a)[1]["code"]
+            [(account, validated)] = sql("SELECT account, validated FROM feedback_codes WHERE digest=%s",
+                                         accounts.digest(code))
+            self.assertEqual((account, validated), (alice, None), "unused code has no hour yet")
+            # A rejected issue and a bad screenshot do not use up a report.
+            response.status = 422
+            self.assertEqual(report(code)[0], 502)
+            response.status = 201
+            self.assertEqual(call("feedback", dict(code=code, map="Embassy", version="0.3.0",
+                                                   note="x", jpeg="bm9wZQ=="))[0], 400)
+            [(left,)] = sql("SELECT expires - validated FROM feedback_codes WHERE digest=%s", accounts.digest(code))
+            self.assertEqual(left.total_seconds(), 3600, "the hour starts at the first use")
+            for n in range(feedback.REPORTS_PER_HOUR):
+                self.assertEqual(report(code, f"Report {n}")[0], 201, f"report {n + 1}")
+            status, body = report(code)
+            self.assertEqual(status, 429)
+            self.assertEqual(body["error"], "25 reports per hour. Try again in 60 minutes.")
+            self.assertAlmostEqual(body["retry"], 3600, delta=30)
+            # A fresh code does not reset the account's hour.
+            other = call("feedback-code", {}, a)[1]["code"]
+            self.assertEqual(report(other)[0], 429)
+            # Another account is unaffected.
+            self.assertEqual(report(call("feedback-code", {}, b)[1]["code"])[0], 201)
+            # The oldest report leaves the rolling hour, and its slot opens.
+            sql("""UPDATE feedback_reports SET created=created-interval '61 minutes'
+                   WHERE id=(SELECT id FROM feedback_reports WHERE account=%s ORDER BY created LIMIT 1)""", alice)
+            self.assertEqual(report(code)[0], 201)
+            self.assertEqual(report(code)[0], 429)
+            sql("DELETE FROM feedback_reports WHERE account=%s", alice)
+            # Near the end of the hour the code still works; past it, it asks again.
+            sql("UPDATE feedback_codes SET validated=now()-interval '59 minutes 55 seconds',"
+                " expires=now()+interval '5 seconds' WHERE digest=%s", accounts.digest(code))
+            self.assertEqual(report(code)[0], 201)
+            sql("UPDATE feedback_codes SET expires=now()-interval '1 second' WHERE digest=%s", accounts.digest(code))
+            self.assertEqual(report(code), (403, {"error": "Request a fresh feedback code.", "reauth": True}))
+            # A code that was never presented keeps its 24 hours.
+            unused = call("feedback-code", {}, a)[1]["code"]
+            [(unused,)] = sql("SELECT expires-now() FROM feedback_codes WHERE digest=%s", accounts.digest(unused))
+            self.assertAlmostEqual(unused.total_seconds(), 86400, delta=60)
+            self.assertEqual(len(published), feedback.REPORTS_PER_HOUR + 3)
+            for args in github.return_value.request.call_args_list:
+                self.assertNotIn(code, args.args[2])
+                self.assertNotIn(alice, args.args[2])
 
     def test_clans(self):
         accounts.setup()

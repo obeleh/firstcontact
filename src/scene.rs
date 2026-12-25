@@ -111,16 +111,88 @@ pub(super) fn shadow_map_size(detail: Detail) -> usize {
     }
 }
 
-pub(super) fn shadow_quality(
-    detail: Res<Detail>,
-    mut map: ResMut<bevy::light::DirectionalLightShadowMap>,
-) {
-    let size = shadow_map_size(*detail);
-    if map.size != size {
-        map.size = size;
+#[derive(Default)]
+pub(super) struct ShadowBudget {
+    reduced: bool,
+    seconds: f32,
+}
+
+impl ShadowBudget {
+    fn update(&mut self, target: Option<u16>, dt: f32) {
+        let Some(fps) = target else {
+            *self = Self::default();
+            return;
+        };
+        // Ignore loading pauses. Require sustained pressure and much longer
+        // headroom before reallocating the directional shadow array.
+        let ratio = dt * f32::from(fps);
+        if dt > 0.2 {
+            return;
+        }
+        let pressure = if self.reduced {
+            ratio < 0.80
+        } else {
+            ratio > 1.10
+        };
+        self.seconds = (self.seconds + if pressure { dt } else { -dt * 2. }).max(0.);
+        if self.seconds >= if self.reduced { 8. } else { 2. } {
+            self.reduced = !self.reduced;
+            self.seconds = 0.;
+        }
     }
 }
 
+pub(super) fn shadow_quality(
+    detail: Res<Detail>,
+    settings: Res<super::settings::Settings>,
+    time: Res<Time<Real>>,
+    cap: Res<super::frame_cap::FrameCap>,
+    mut budget: Local<ShadowBudget>,
+    mut lights: Query<&mut bevy::light::CascadeShadowConfig, With<DirectionalLight>>,
+    mut map: ResMut<bevy::light::DirectionalLightShadowMap>,
+) {
+    let target = if matches!(*detail, Detail::Native) {
+        None
+    } else {
+        settings.dynamic().fps
+    };
+    budget.update(
+        target,
+        (time.delta_secs() - cap.waited.as_secs_f32()).max(0.),
+    );
+    let size = shadow_map_size(*detail) >> usize::from(budget.reduced);
+    if map.size != size {
+        map.size = size;
+    }
+    for mut config in &mut lights {
+        if config.bounds.len() != if budget.reduced { 3 } else { 4 } {
+            *config = cascade_config(budget.reduced);
+        }
+    }
+}
+
+#[test]
+fn shadow_budget_ignores_hitches_and_requires_sustained_headroom() {
+    let mut budget = ShadowBudget::default();
+    budget.update(Some(60), 3.);
+    assert!(!budget.reduced);
+    for _ in 0..90 {
+        budget.update(Some(60), 0.025);
+    }
+    assert!(budget.reduced);
+    for _ in 0..200 {
+        budget.update(Some(60), 0.01);
+    }
+    assert!(budget.reduced);
+    for _ in 0..650 {
+        budget.update(Some(60), 0.01);
+    }
+    assert!(!budget.reduced);
+    assert_eq!(
+        cascade_config(true).bounds[0],
+        shadow_cascade_config().bounds[0]
+    );
+}
 /// Meshes under this entity cast no shadow: low ground foliage, whose
 /// alpha-tested shadows cost every cascade a pass but barely show.
 #[derive(Component)]
@@ -262,11 +334,15 @@ pub(super) fn tree_lods(
 }
 
 pub fn shadow_cascade_config() -> bevy::light::CascadeShadowConfig {
+    cascade_config(false)
+}
+
+fn cascade_config(reduced: bool) -> bevy::light::CascadeShadowConfig {
     bevy::light::CascadeShadowConfigBuilder {
-        num_cascades: 4,
+        num_cascades: if reduced { 3 } else { 4 },
         minimum_distance: 0.1,
         first_cascade_far_bound: 8.5,
-        maximum_distance: 140.,
+        maximum_distance: if reduced { 90. } else { 140. },
         overlap_proportion: 0.25,
     }
     .build()
@@ -478,6 +554,14 @@ pub fn setup(
                 ..default()
             },
             TextColor(color(hud_style::TEXT_SECONDARY)),
+            children![
+                (TextSpan::default(), TextFont::from_font_size(13.)),
+                (
+                    TextSpan::default(),
+                    TextFont::from_font_size(13.),
+                    TextColor(color(hud_style::TEXT_SECONDARY))
+                ),
+            ],
             Node {
                 padding: UiRect::axes(px(10), px(5)),
                 ..default()
@@ -566,6 +650,7 @@ pub fn setup(
             },
         ))
         .with_children(|cam| {
+            muzzle_flash::prewarm(cam, &flash_assets);
             cam.spawn((Rifle, Transform::default(), Visibility::default()))
                 .with_children(|gun| {
                     kit::view(gun, &assets);
@@ -592,7 +677,7 @@ pub fn setup(
             Visibility::default(),
         ))
         .with_children(|body| kit::soldier(body, &assets, None, rifle_models::Owner::Local, 0));
-    // The minimap stacks above the stance panel in the bottom-left corner.
+    // The location stays below the minimap even with diagnostics hidden.
     let column = commands
         .spawn((
             Node {
@@ -606,11 +691,26 @@ pub fn setup(
             },
             bevy::ui::FocusPolicy::Pass,
         ))
-        .with_children(|column| minimap::spawn(column, &mut images))
+        .with_children(|column| {
+            minimap::spawn(column, &mut images);
+            column.spawn((
+                callout::Location,
+                Text::default(),
+                TextFont::from_font_size(18.),
+                TextColor(Color::WHITE),
+                TextShadow::default(),
+                Node {
+                    display: Display::None,
+                    ..default()
+                },
+            ));
+        })
         .id();
     commands
         .spawn((
+            DiagnosticsPanel,
             Node {
+                display: Display::None,
                 padding: UiRect::axes(px(hud_style::PAD_X), px(hud_style::PAD_Y)),
                 flex_direction: FlexDirection::Column,
                 row_gap: px(4),
@@ -623,21 +723,8 @@ pub fn setup(
         ))
         .with_children(|panel| {
             panel.spawn((
-                callout::Location,
+                DiagnosticTitle,
                 Text::default(),
-                TextFont {
-                    font_size: 16.,
-                    ..default()
-                },
-                TextColor(color(hud_style::ACCENT_NORMAL)),
-                Node {
-                    display: Display::None,
-                    ..default()
-                },
-            ));
-            panel.spawn((
-                StanceLabel,
-                Text::new("STAND"),
                 TextFont {
                     font_size: 18.,
                     ..default()
@@ -732,6 +819,7 @@ pub fn setup(
             },
         ))
         .with_children(|dot| {
+            launcher_ladder(dot);
             for axis in [Vec2::X, Vec2::NEG_X, Vec2::Y, Vec2::NEG_Y] {
                 let size = Vec2::splat(1.5) + axis.abs() * 5.;
                 dot.spawn((
@@ -753,15 +841,100 @@ pub fn setup(
         });
 }
 
+const LAUNCHER_RANGES: [u16; 5] = [50, 75, 100, 125, 150];
+
+#[derive(Component)]
+pub(super) enum LadderMark {
+    Tick(f32),
+    Label(f32),
+    TooClose,
+}
+
+fn launcher_ladder(dot: &mut ChildSpawnerCommands) {
+    let hidden = Node {
+        position_type: PositionType::Absolute,
+        display: Display::None,
+        ..default()
+    };
+    for metres in LAUNCHER_RANGES {
+        let Some(angle) = launcher_elevation(metres as f32) else {
+            continue;
+        };
+        let width = if metres % 50 == 0 { 32. } else { 16. };
+        dot.spawn((
+            LadderMark::Tick(angle),
+            Node {
+                left: px(1.5 - width / 2.),
+                width: px(width),
+                height: px(1.5),
+                ..hidden.clone()
+            },
+            BackgroundColor(Color::srgba(1., 0.96, 0.8, 0.9)),
+            Outline {
+                width: px(1.),
+                offset: px(0.),
+                color: Color::srgba(0., 0., 0., 0.6),
+            },
+        ));
+        dot.spawn((
+            LadderMark::Label(angle),
+            Node {
+                left: px(23.),
+                ..hidden.clone()
+            },
+            Text::new(format!("{metres}m")),
+            TextFont::from_font_size(13.),
+            TextColor(Color::srgb(1., 0.96, 0.8)),
+            TextShadow::default(),
+        ));
+    }
+    dot.spawn((
+        LadderMark::TooClose,
+        Node {
+            left: px(-51.),
+            width: px(106.),
+            top: px(-38.),
+            ..hidden
+        },
+        Text::new(format!("DUD  < {GRENADE_ARM_DIST}m")),
+        TextFont::from_font_size(16.),
+        TextColor(Color::srgb(1., 0.48, 0.19)),
+        TextShadow::default(),
+    ));
+}
+
+#[test]
+fn launcher_marks_land_at_eye_height_on_the_labelled_target() {
+    for metres in LAUNCHER_RANGES {
+        let distance = metres as f32;
+        let mut map = Range::default();
+        let mut p = Player::default();
+        p.select_role(UnitRole::Grenadier);
+        p.slot = WeaponSlot::Launcher;
+        p.pitch = launcher_elevation(distance).unwrap();
+        let target = p.eye() + Vec3::NEG_Z * distance;
+        map.block("wall", target + Vec3::NEG_Z * 0.1, vec3(10., 10., 0.2), 0);
+        assert!(!p.launcher_too_close(&map));
+        let blast = p.fire_grenade(&map).unwrap();
+        assert!(
+            blast.armed && blast.impact.distance(target) < 0.01,
+            "{metres}m: {:?}",
+            blast.impact
+        );
+    }
+    assert!(launcher_elevation(200.).is_none());
+}
+
 #[derive(Component)]
 pub struct RecoilMark(Vec2);
 
 /// What opens the crosshair's marks: the recoil throwing the aim, in
-/// radians, and the stance's recoil factor.
+/// radians, movement spread and the stance's recoil factor.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Aim {
     pub recoil: f32,
     pub stance: f32,
+    pub spread: f32,
 }
 
 impl Aim {
@@ -769,6 +942,7 @@ impl Aim {
         Self {
             recoil: p.recoil.hypot(p.kick),
             stance: p.stance_recoil(),
+            spread: p.movement_spread(),
         }
     }
 }
@@ -781,16 +955,17 @@ pub struct ReplayAim(pub Option<Aim>);
 fn recoil_radius(aim: Aim, height: f32, fov: f32) -> f32 {
     // Project the recoverable angular offset onto the HUD. The dot remains the aim point.
     // At rest the gap previews how hard the stance lets the next shot kick.
-    3. + 6. * aim.stance + 0.5 * height * aim.recoil.tan() / (0.5 * fov).tan()
+    3. + 6. * aim.stance + 0.5 * height * (aim.recoil + aim.spread).tan() / (0.5 * fov).tan()
 }
 
 pub fn reticle(
     p: Res<Player>,
-    replay: Res<ReplayAim>,
-    watch: Res<super::watch::Watch>,
+    (replay, watch): (Res<ReplayAim>, Res<super::watch::Watch>),
     window: Single<&Window>,
     lens: Single<&Projection, With<Camera3d>>,
+    (controls, map): (Res<Controls>, Res<Range>),
     mut marks: Query<(&RecoilMark, &mut Node)>,
+    mut ladder: Query<(&LadderMark, &mut Node), Without<RecoilMark>>,
 ) {
     let Projection::Perspective(lens) = &**lens else {
         return;
@@ -800,8 +975,38 @@ pub fn reticle(
         .and_then(|(poses, id)| super::killcam::crosshair(poses, id?))
         .or(replay.0)
         .unwrap_or_else(|| Aim::of(&p));
+    let launcher = p.slot == WeaponSlot::Launcher && replay.0.is_none() && watch.shown().is_none();
+    let focal = 0.5 * window.height() / (0.5 * lens.fov).tan();
+    for (mark, mut node) in &mut ladder {
+        let visible = launcher
+            && match *mark {
+                LadderMark::TooClose => p.launcher_too_close(&map),
+                LadderMark::Tick(angle) => {
+                    node.top = px(0.75 + focal * angle.tan());
+                    true
+                }
+                LadderMark::Label(angle) => {
+                    node.top = px(focal * angle.tan() - 6.);
+                    controls.aim.active
+                }
+            };
+        let display = if visible {
+            Display::Flex
+        } else {
+            Display::None
+        };
+        if node.display != display {
+            node.display = display;
+        }
+    }
     let radius = recoil_radius(aim, window.height(), lens.fov);
     for (mark, mut node) in &mut marks {
+        // Keep the horizontal spread indicators clear of the range ladder.
+        node.display = if launcher && mark.0.y != 0. {
+            Display::None
+        } else {
+            Display::Flex
+        };
         let corner = Vec2::splat(0.75) + mark.0 * radius - mark.0.abs() * 2.5;
         node.left = px(corner.x);
         node.top = px(corner.y);
@@ -845,12 +1050,48 @@ fn the_resting_reticle_tightens_braced_and_widens_on_the_run() {
         "{prone} {kneel} {stand} {run}"
     );
     assert_eq!(r(1.75, true, 0.), stand, "holding sprint without running");
+    let jump = Player {
+        jumped: true,
+        ..default()
+    };
+    assert!(recoil_radius(Aim::of(&jump), 720., 1.05) > run);
+    assert!(run > stand * 2.);
     // A ladder opens the marks wider than a run (#517).
     let climbing = Player {
         climbing: true,
         ..default()
     };
     assert!(recoil_radius(Aim::of(&climbing), 720., 1.05) > run);
+}
+
+#[derive(Component)]
+pub(super) struct DiagnosticsPanel;
+
+pub(super) fn show_diagnostics(controls: &Controls, link: Option<&net::Client>) -> bool {
+    // Connection failures and join progress must remain visible to everyone.
+    link.is_some_and(|l| {
+        l.error.is_some()
+            || l.id == 0
+            || l.join_progress().is_some()
+            || (l.admin() && controls.diagnostics)
+            || (l.can_inspect() && controls.debug)
+    })
+}
+
+pub(super) fn diagnostics(
+    controls: Res<Controls>,
+    link: Option<Res<net::Client>>,
+    mut panel: Single<&mut Node, With<DiagnosticsPanel>>,
+) {
+    let visible = show_diagnostics(&controls, link.as_deref());
+    let display = if visible {
+        Display::Flex
+    } else {
+        Display::None
+    };
+    if panel.display != display {
+        panel.display = display;
+    }
 }
 
 #[derive(Component)]
@@ -889,15 +1130,16 @@ const PRESET_SHOWN: f32 = 2.;
 
 /// The bottom-centre readout: frame rate and ping (#503), and for a moment
 /// after F3 the graphics preset it picked.
-pub fn fps_label(fps: u32, ping_ms: Option<u32>, preset: Option<&str>) -> String {
-    let mut label = format!("{fps} FPS");
-    if let Some(ms) = ping_ms {
-        label += &format!("  /  {ms} ms");
-    }
-    if let Some(preset) = preset {
-        label += &format!("  /  F3 {preset}");
-    }
-    label
+fn fps_label(fps: u32, ping_ms: Option<u32>, preset: Option<&str>) -> [String; 3] {
+    [
+        format!("{fps} FPS"),
+        ping_ms
+            .map(|ms| format!("  /  {ms} ms"))
+            .unwrap_or_default(),
+        preset
+            .map(|name| format!("  /  F3 {name}"))
+            .unwrap_or_default(),
+    ]
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -908,7 +1150,8 @@ pub fn fps(
     time: Res<Time<Real>>,
     link: Option<Res<net::Client>>,
     mut readouts: ResMut<Readouts>,
-    mut label: Single<&mut Text, With<Fps>>,
+    label: Single<Entity, With<Fps>>,
+    mut writer: TextUiWriter,
 ) {
     if detail.is_changed() && !detail.is_added() {
         *preset_until = time.elapsed_secs() + PRESET_SHOWN;
@@ -925,9 +1168,16 @@ pub fn fps(
         .and_then(|link| link.ping_ms())
         .map(|ms| ms.round() as u32);
     let preset = (time.elapsed_secs() < *preset_until).then(|| detail.label());
-    label.0 = fps_label(readouts.fps, readouts.ping_ms, preset);
+    let [rate, ping, mut detail_label] = fps_label(readouts.fps, readouts.ping_ms, preset);
     if preset.is_some() && dynamic.scale < 1. {
-        label.0 += &format!(" {:.0}%", dynamic.scale * 100.);
+        detail_label += &format!(" {:.0}%", dynamic.scale * 100.);
+    }
+    // Clear the span on disconnect. Only the ping takes the latency tint.
+    *writer.text(*label, 0) = rate;
+    *writer.text(*label, 1) = ping;
+    *writer.text(*label, 2) = detail_label;
+    if let Some(ms) = readouts.ping_ms {
+        writer.color(*label, 1).0 = hud_style::ping_color(ms);
     }
 }
 
@@ -970,10 +1220,10 @@ fn readouts_average_the_last_three_samples() {
 
 #[test]
 fn the_frame_readout_shows_ping_and_the_preset_only_after_f3() {
-    assert_eq!(fps_label(60, None, None), "60 FPS");
-    assert_eq!(fps_label(60, Some(42), None), "60 FPS  /  42 ms");
+    assert_eq!(fps_label(60, None, None).concat(), "60 FPS");
+    assert_eq!(fps_label(60, Some(42), None).concat(), "60 FPS  /  42 ms");
     assert_eq!(
-        fps_label(60, Some(42), Some("High")),
+        fps_label(60, Some(42), Some("High")).concat(),
         "60 FPS  /  42 ms  /  F3 High"
     );
 }
@@ -1442,7 +1692,7 @@ fn spawn_map(
             });
             commands.spawn((Mesh3d(mesh), MeshMaterial3d(mat), Transform::default()));
         }
-        spawn_map_visuals(commands, meshes, materials, assets, &map.5);
+        spawn_map_visuals(commands, meshes, materials, assets, map);
         return;
     }
     // Bound generated geometry even for densely overlapping downloaded walls.
@@ -1510,7 +1760,7 @@ fn spawn_map(
         }
     }
     if map.3 != Level::Range {
-        spawn_map_visuals(commands, meshes, materials, assets, &map.5);
+        spawn_map_visuals(commands, meshes, materials, assets, map);
         return;
     }
     let mut labels = Vec::new();
@@ -1585,7 +1835,7 @@ fn spawn_map(
             sign.insert((Concealment::Markers, Visibility::Hidden));
         }
     }
-    spawn_map_visuals(commands, meshes, materials, assets, &map.5);
+    spawn_map_visuals(commands, meshes, materials, assets, map);
 }
 
 // Crop the three stacked landscape prints inside their borders to avoid bleed.
@@ -1719,30 +1969,32 @@ pub(super) fn distance_scale(projection: &Projection) -> f32 {
 }
 
 #[derive(Component)]
-pub(super) struct RoundDetail {
-    near: Handle<Mesh>,
-    far: Handle<Mesh>,
-    diameter: f32,
+pub(super) struct MeshDetail {
+    pub(super) near: Handle<Mesh>,
+    pub(super) far: Handle<Mesh>,
+    pub(super) switch_distance: f32,
 }
 
-impl RoundDetail {
-    // At 1440p a diameter 100 times smaller than the viewing distance
-    // spans about 12 pixels. Hold the current mesh across the transition.
+impl MeshDetail {
+    // Move 20% closer before restoring detail to avoid flicker at the boundary.
     fn distant(&self, distance_squared: f32, was_far: bool) -> bool {
-        let threshold = if was_far { 80. } else { 100. };
-        distance_squared > (threshold * self.diameter).powi(2)
+        let threshold = if was_far { 0.8 } else { 1. };
+        distance_squared > (threshold * self.switch_distance).powi(2)
     }
 }
 
-pub(super) fn round_details(
+pub(super) fn mesh_details(
+    meshes: Res<Assets<Mesh>>,
     camera: Single<(&Transform, &Projection), With<Camera3d>>,
-    mut parts: Query<(&Transform, &RoundDetail, &mut Mesh3d)>,
+    mut parts: Query<(&Transform, &MeshDetail, &mut Mesh3d)>,
 ) {
     let scale = distance_scale(camera.1).powi(2);
     for (pose, detail, mut mesh) in &mut parts {
         let d2 = pose.translation.distance_squared(camera.0.translation) * scale;
         let far = mesh.0 == detail.far;
-        if detail.distant(d2, far) != far {
+        if detail.distant(d2, far) != far
+            && meshes.contains(if far { &detail.near } else { &detail.far })
+        {
             mesh.0 = if far {
                 detail.near.clone()
             } else {
@@ -1757,8 +2009,10 @@ fn spawn_map_visuals(
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
     assets: &AssetServer,
-    visuals: &crate::sim::maps::MapDetails,
+    map: &Range,
 ) {
+    let visuals = &map.5;
+    let mut cells = (map.3 == Level::Embassy).then(|| super::wall_visibility::Cells::new(&map.0));
     use crate::sim::maps::{Model, Shape};
 
     let cube = meshes.add(Cuboid::default());
@@ -1805,7 +2059,11 @@ fn spawn_map_visuals(
     }
     let mut palette = Vec::new();
     use crate::sim::maps::Texture;
+    let mut groups = super::facade_batches::Batches::default();
     for prop in &visuals.decorations {
+        if cells.is_some() && groups.collect(prop) {
+            continue;
+        }
         let m = &prop.material;
         let material = if let Some((_, handle)) = palette.iter().find(|(key, _)| *key == m) {
             Handle::clone(handle)
@@ -1850,6 +2108,9 @@ fn spawn_map_visuals(
             palette.push((m, handle.clone()));
             handle
         };
+        if cells.is_some() && groups.surface(prop, &material) {
+            continue;
+        }
         let mesh = match prop.shape {
             Shape::Box => prop.texture_repeats.map_or_else(
                 || cube.clone(),
@@ -1871,22 +2132,29 @@ fn spawn_map_visuals(
                 .with_scale(Vec3::from_array(prop.size)),
         ));
         let size = Vec3::from_array(prop.size).abs();
+        if let Some(cells) = &mut cells {
+            cells.add(&mut entity, Vec3::from_array(prop.pos), size.length() * 0.5);
+        }
         let levels = match prop.shape {
             Shape::Cylinder => Some((&cylinder, &far_cylinder, size.x.max(size.z))),
             Shape::Sphere => Some((&sphere, &far_sphere, size.max_element())),
             Shape::Box => None,
         };
         if let Some((near, far, diameter)) = levels {
-            entity.insert(RoundDetail {
+            entity.insert(MeshDetail {
                 near: near.clone(),
                 far: far.clone(),
-                diameter,
+                switch_distance: diameter * 100.,
             });
         }
         if m.texture == Some(Texture::Pool) {
             entity.insert(Flowing(0.06));
         }
     }
+    if let Some(cells) = &mut cells {
+        groups.spawn(commands, meshes, materials, cells);
+    }
+    let mut privet = None;
     for model in &visuals.models {
         let (asset, scene) = match model.name {
             Model::Privet => ("privet.glb", 0),
@@ -1908,13 +2176,49 @@ fn spawn_map_visuals(
             }
             Model::Fern02 | Model::Grass => 0.045,
         };
-        let mut entity = commands.spawn((
-            SceneRoot(
-                assets.load(GltfAssetLabel::Scene(scene).from_asset(crate::map_art::path(asset))),
-            ),
-            pose,
-            super::foliage::WindSway::new(pose, strength),
-        ));
+        let mut entity = commands.spawn(pose);
+        if model.name == Model::Privet {
+            if let Some(cells) = &mut cells {
+                cells.add(
+                    &mut entity,
+                    pose.translation,
+                    2.5 * pose.scale.abs().max_element(),
+                );
+            }
+            // The bundled privet is a single vertex-coloured primitive. Share
+            // both meshes and the original material across all hedge plants.
+            let (near, far, material) = privet.get_or_insert_with(|| {
+                let mesh = |path| {
+                    assets.load::<Mesh>(
+                        GltfAssetLabel::Primitive {
+                            mesh: 0,
+                            primitive: 0,
+                        }
+                        .from_asset(path),
+                    )
+                };
+                (
+                    mesh(asset),
+                    mesh("privet-far.glb"),
+                    assets.add(super::foliage::hedge_material()),
+                )
+            });
+            entity.insert((
+                Mesh3d(near.clone()),
+                MeshMaterial3d(material.clone()),
+                MeshDetail {
+                    near: near.clone(),
+                    far: far.clone(),
+                    // Switch when a 1.65 m plant spans about 60 px at 1440p.
+                    switch_distance: pose.scale.abs().max_element() * 35.,
+                },
+            ));
+        } else {
+            entity.insert(super::foliage::WindSway::new(pose, strength));
+            entity.insert(SceneRoot(assets.load(
+                GltfAssetLabel::Scene(scene).from_asset(crate::map_art::path(asset)),
+            )));
+        }
         if matches!(
             model.name,
             Model::DistantFir | Model::Fern02 | Model::Grass | Model::Shrub04
@@ -1924,6 +2228,10 @@ fn spawn_map_visuals(
         if model.concealment {
             entity.insert(Concealment::Plants);
         }
+    }
+    if let Some(mut cells) = cells {
+        cells.index_rooms();
+        commands.spawn(cells);
     }
     for flag in &visuals.flags {
         super::flag::spawn(commands, meshes, materials, assets, flag);
@@ -2185,7 +2493,7 @@ fn build_terrain_mesh(terrain: &crate::sim::maps::TerrainMesh) -> Mesh {
 }
 
 // Project each face in metres, keeping masonry courses horizontal on all walls.
-fn tiled_box(repeats: Vec3) -> Mesh {
+pub(super) fn tiled_box(repeats: Vec3) -> Mesh {
     project_uv(Mesh::from(Cuboid::default()), repeats, Vec3::ZERO)
 }
 fn project_uv(mut mesh: Mesh, repeats: Vec3, origin: Vec3) -> Mesh {
@@ -2907,10 +3215,10 @@ mod tests {
 
     #[test]
     fn distant_curves_hold_their_level_until_zoomed_in() {
-        let detail = RoundDetail {
+        let detail = MeshDetail {
             near: default(),
             far: default(),
-            diameter: 0.2,
+            switch_distance: 20.,
         };
         assert!(detail.distant(21. * 21., false));
         assert!(detail.distant(18. * 18., true));
@@ -2995,6 +3303,7 @@ mod tests {
         app.add_plugins((MinimalPlugins, AssetPlugin::default()))
             .init_asset::<Mesh>()
             .init_asset::<StandardMaterial>()
+            .init_asset::<super::super::foliage::Hedge>()
             .init_asset::<Image>()
             .init_asset::<Scene>()
             .init_asset::<bevy::gltf::Gltf>();
@@ -3032,9 +3341,12 @@ mod tests {
     fn embassy_ladder_is_drawn_clear_of_the_wall_where_it_is_climbed() {
         // The Embassy ladder could be climbed but was never drawn (#193).
         let map = Level::Embassy.build();
-        let [ladder] = map.5.ladders.as_slice() else {
-            panic!("Embassy has one ladder");
-        };
+        let ladder = map
+            .5
+            .ladders
+            .iter()
+            .find(|ladder| ladder.height > 7.)
+            .expect("Embassy rooftop ladder");
         let parts = ladder_parts(ladder);
         let rungs = (ladder.height / 0.32).floor() as usize;
         assert_eq!(parts.len(), 2 + rungs + 6);

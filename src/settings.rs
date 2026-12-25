@@ -8,12 +8,15 @@
 //!
 //! Persistence lives in `settings.cfg` in the game folder (#102): plain
 //! `key = value` lines with readable action and key names, so players can
-//! edit it in any text editor. When that folder is not writable the game
+//! edit it in any text editor. An installed game keeps it beside its
+//! executable however it is launched (#598); a development build keeps it in
+//! the checkout it runs from. When that folder is not writable the game
 //! falls back to `settings.json` in the OS user config directory. The
 //! menu system runs in `PreUpdate` before the gameplay input system so the
 //! client sees a consistent snapshot every frame.
 
 use super::dynamic_res::Dynamic;
+use super::frame_cap;
 use super::net;
 use super::scene::{AntiAliasing, Detail};
 use bevy::input::ButtonInput;
@@ -392,6 +395,13 @@ const ACTIONS: &[ActionSpec] = {
             default_primary: KeyN,
             default_alt: None,
         },
+        ActionSpec {
+            category: Category::Utility,
+            name: "Scoreboard",
+            detail: "Hold to show the match or replay scoreboard.",
+            default_primary: Tab,
+            default_alt: None,
+        },
     ]
 };
 
@@ -584,6 +594,9 @@ struct SavedConfig {
     /// Screen-space ambient occlusion on the world camera (#172).
     #[serde(default)]
     ambient_occlusion: bool,
+    /// The frame rate cap, or `None` for Unlimited (#615).
+    #[serde(default)]
+    max_fps: Option<u16>,
     /// Read the mouse's own movement instead of the accelerated system
     /// motion (#126).
     #[serde(default = "default_raw_mouse")]
@@ -655,8 +668,21 @@ pub(super) fn replays_dir() -> Option<PathBuf> {
     game_root().map(|root| root.join("replays"))
 }
 
+/// The folder that keeps `settings.cfg`: an installed game's own folder,
+/// where its executable sits beside `assets/`, whatever folder launched it
+/// (#598). A development build, whose executable has no `assets/` beside it,
+/// keeps the game folder of the checkout it runs from, so CI and test
+/// checkouts never share a player's settings.
+fn settings_root(exe: Option<PathBuf>, game: Option<PathBuf>) -> Option<PathBuf> {
+    let installed = exe
+        .as_deref()
+        .and_then(std::path::Path::parent)
+        .filter(|dir| dir.join("assets").is_dir());
+    installed.map(PathBuf::from).or(game)
+}
+
 fn text_path() -> Option<PathBuf> {
-    game_root().map(|root| root.join("settings.cfg"))
+    settings_root(std::env::current_exe().ok(), game_root()).map(|root| root.join("settings.cfg"))
 }
 
 /// `Move forward` becomes `move_forward`.
@@ -699,6 +725,10 @@ fn to_text(cfg: &SavedConfig) -> String {
     out += &format!(
         "ambient_occlusion = {}\n",
         if cfg.ambient_occlusion { "on" } else { "off" }
+    );
+    out += &format!(
+        "# unlimited, 30, 60, 100, 120, 144, 165 or 240\nmax_fps = {}\n",
+        frame_cap::token(cfg.max_fps)
     );
     out += &format!("aim_down_sights_mode = {:?}\n", cfg.aim.mode);
     if let Some(dir) = &cfg.map_cache {
@@ -768,6 +798,7 @@ fn from_text(text: &str) -> SavedConfig {
         dynamic: Dynamic::default(),
         occlusion_culling: false,
         ambient_occlusion: false,
+        max_fps: None,
         raw_mouse: default_raw_mouse(),
         scroll_weapons: true,
     };
@@ -787,6 +818,11 @@ fn from_text(text: &str) -> SavedConfig {
                 "invert_mouse" => cfg.invert = value.parse().unwrap_or(cfg.invert),
                 "volume" => cfg.volume = value.parse().unwrap_or(cfg.volume),
                 "graphics" => cfg.graphics = Detail::parse(value).unwrap_or_default(),
+                "max_fps" => {
+                    if let Some(cap) = frame_cap::parse(value) {
+                        cfg.max_fps = cap;
+                    }
+                }
                 "ambient_occlusion" => {
                     cfg.ambient_occlusion = match value.to_ascii_lowercase().as_str() {
                         "on" | "true" => true,
@@ -882,6 +918,7 @@ fn load_saved() -> SavedConfig {
             dynamic: Dynamic::default(),
             occlusion_culling: false,
             ambient_occlusion: false,
+            max_fps: None,
             raw_mouse: default_raw_mouse(),
             scroll_weapons: true,
         };
@@ -902,6 +939,7 @@ fn load_saved() -> SavedConfig {
                 dynamic: Dynamic::default(),
                 occlusion_culling: false,
                 ambient_occlusion: false,
+                max_fps: None,
                 raw_mouse: default_raw_mouse(),
                 scroll_weapons: true,
             })
@@ -920,6 +958,7 @@ fn load_saved() -> SavedConfig {
             dynamic: Dynamic::default(),
             occlusion_culling: false,
             ambient_occlusion: false,
+            max_fps: None,
             raw_mouse: default_raw_mouse(),
             scroll_weapons: true,
         },
@@ -995,6 +1034,7 @@ fn saved_from(
         dynamic: Dynamic::default(),
         occlusion_culling: false,
         ambient_occlusion: false,
+        max_fps: None,
         raw_mouse: default_raw_mouse(),
         scroll_weapons: true,
     }
@@ -1018,6 +1058,7 @@ pub(super) struct Settings {
     graphics: Detail,
     dynamic: Dynamic,
     ambient_occlusion: bool,
+    max_fps: Option<u16>,
     // Draft (uncommitted) state — mirrors active until the user edits.
     draft_sensitivity: f32,
     draft_invert: bool,
@@ -1029,6 +1070,7 @@ pub(super) struct Settings {
     draft_graphics: Detail,
     draft_dynamic: Dynamic,
     draft_ambient_occlusion: bool,
+    draft_max_fps: Option<u16>,
     /// Applied as soon as it is chosen; see [`Settings::use_map_cache`].
     map_cache: Option<PathBuf>,
     /// Set only in settings.cfg; see [`Settings::record_matches`].
@@ -1076,6 +1118,8 @@ impl Default for Settings {
             draft_dynamic: saved.dynamic.validated(),
             ambient_occlusion: saved.ambient_occlusion,
             draft_ambient_occlusion: saved.ambient_occlusion,
+            max_fps: frame_cap::validated(saved.max_fps),
+            draft_max_fps: frame_cap::validated(saved.max_fps),
             map_cache: saved.map_cache,
             record_matches: saved.record_matches,
             fullscreen: saved.fullscreen,
@@ -1100,6 +1144,24 @@ impl Settings {
                 .iter()
                 .any(|b| b.primary == key || b.alt == Some(key))
     }
+    pub(super) fn scoreboard_held(&self, keys: &ButtonInput<KeyCode>) -> bool {
+        let index = self.index_of(KeyCode::Tab).unwrap();
+        let binding = self.bindings[index];
+        // Older settings may already use Tab for another action.
+        [Some(binding.primary), binding.alt]
+            .into_iter()
+            .flatten()
+            .any(|key| {
+                keys.pressed(key)
+                    && !self.aim.inputs().any(|i| i == AimInput::Key(key))
+                    && !self
+                        .bindings
+                        .iter()
+                        .enumerate()
+                        .any(|(i, b)| i != index && (b.primary == key || b.alt == Some(key)))
+            })
+    }
+
     pub fn update_aim(
         &self,
         aim: &mut AimState,
@@ -1160,6 +1222,11 @@ impl Settings {
     /// Whether the applied settings turn on ambient occlusion (#172).
     pub fn ambient_occlusion(&self) -> bool {
         self.ambient_occlusion
+    }
+
+    /// The applied frame rate cap, or `None` for Unlimited (#615).
+    pub fn max_fps(&self) -> Option<u16> {
+        self.max_fps
     }
 
     pub fn cycle_graphics(&mut self) -> Detail {
@@ -1240,10 +1307,19 @@ impl Settings {
         self.graphics = self.draft_graphics;
         self.dynamic = self.draft_dynamic;
         self.ambient_occlusion = self.draft_ambient_occlusion;
+        self.max_fps = self.draft_max_fps;
         self.save_active();
     }
 
     fn save_active(&mut self) {
+        match save_config(&self.saved()) {
+            Ok(()) => self.set_status("Saved."),
+            Err(err) => self.set_status(format!("Save failed: {err}")),
+        }
+    }
+
+    /// The active settings as `settings.cfg` stores them.
+    fn saved(&self) -> SavedConfig {
         let mut saved = saved_from(
             self.sensitivity,
             self.invert,
@@ -1259,12 +1335,30 @@ impl Settings {
         saved.dynamic = self.dynamic;
         saved.occlusion_culling = self.occlusion_culling;
         saved.ambient_occlusion = self.ambient_occlusion;
+        saved.max_fps = self.max_fps;
         saved.raw_mouse = self.raw_mouse;
         saved.scroll_weapons = self.scroll_weapons;
-        match save_config(&saved) {
-            Ok(()) => self.set_status("Saved."),
-            Err(err) => self.set_status(format!("Save failed: {err}")),
+        saved
+    }
+
+    /// Closes the menu the normal way, with Esc (#598): the volume, which
+    /// plays as it is dragged, stays where the player left it and is saved
+    /// once; every other draft is discarded as before. A failed save stays
+    /// on the status line, which shows when the menu opens again.
+    fn leave(&mut self) {
+        let failed = if self.draft_volume == self.volume {
+            None
+        } else {
+            self.volume = self.draft_volume;
+            self.save_active();
+            Some(self.status.clone()).filter(|status| status.starts_with("Save failed"))
+        };
+        self.cancel();
+        if let Some(status) = failed {
+            warn!("Could not save the volume: {status}");
+            self.set_status(status);
         }
+        self.open = false;
     }
 
     fn cancel(&mut self) {
@@ -1278,6 +1372,7 @@ impl Settings {
         self.draft_graphics = self.graphics;
         self.draft_dynamic = self.dynamic;
         self.draft_ambient_occlusion = self.ambient_occlusion;
+        self.draft_max_fps = self.max_fps;
         self.capturing = None;
         self.status.clear();
     }
@@ -1288,6 +1383,7 @@ impl Settings {
         self.draft_graphics = Detail::High;
         self.draft_dynamic = Dynamic::default();
         self.draft_ambient_occlusion = false;
+        self.draft_max_fps = None;
         self.draft_sensitivity = 1.0;
         self.draft_invert = false;
         self.draft_raw_mouse = default_raw_mouse();
@@ -1308,6 +1404,7 @@ impl Settings {
             || self.draft_graphics != self.graphics
             || self.draft_dynamic != self.dynamic
             || self.draft_ambient_occlusion != self.ambient_occlusion
+            || self.draft_max_fps != self.max_fps
     }
 
     /// Assign `new_key` into (`index`, `slot`) in the draft. Collisions with
@@ -1497,6 +1594,9 @@ struct PresetButton(Detail);
 pub(super) struct OcclusionButton;
 #[derive(Component)]
 pub(super) struct OcclusionLabel;
+/// Picks a frame rate cap in the draft (#615).
+#[derive(Component, Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) struct MaxFpsButton(Option<u16>);
 #[derive(Component)]
 pub(super) struct Root;
 #[derive(Component)]
@@ -1758,8 +1858,8 @@ fn build_graphics(panel: &mut ChildSpawnerCommands) {
                 width: percent(100),
                 flex_grow: 1.,
                 flex_direction: FlexDirection::Column,
-                padding: UiRect::axes(px(28), px(24)),
-                row_gap: px(12),
+                padding: UiRect::axes(px(28), px(10)),
+                row_gap: px(4),
                 display: Display::None,
                 ..default()
             },
@@ -1790,7 +1890,7 @@ fn build_graphics(panel: &mut ChildSpawnerCommands) {
                     PresetButton(detail),
                     Button,
                     Node {
-                        padding: UiRect::axes(px(18), px(14)),
+                        padding: UiRect::axes(px(18), px(6)),
                         flex_direction: FlexDirection::Column,
                         row_gap: px(6),
                         ..default()
@@ -1819,7 +1919,7 @@ fn build_graphics(panel: &mut ChildSpawnerCommands) {
                         kind,
                         Button,
                         Node {
-                            padding: UiRect::axes(px(16), px(10)),
+                            padding: UiRect::axes(px(16), px(6)),
                             ..default()
                         },
                         BackgroundColor(pal::ROW),
@@ -1845,7 +1945,7 @@ fn build_graphics(panel: &mut ChildSpawnerCommands) {
                 OcclusionButton,
                 Button,
                 Node {
-                    padding: UiRect::axes(px(16), px(10)),
+                    padding: UiRect::axes(px(16), px(6)),
                     align_self: AlignSelf::FlexStart,
                     ..default()
                 },
@@ -1853,6 +1953,35 @@ fn build_graphics(panel: &mut ChildSpawnerCommands) {
             ))
             .with_children(|button| {
                 button.spawn((OcclusionLabel, text_small("", pal::TEXT, 14.)));
+            });
+            body.spawn(text_small("Max FPS", pal::AMBER, 17.));
+            body.spawn(text_small(
+                "Caps the frame rate to save power and heat, or to hold an even pace.",
+                pal::TEXT_MUTED,
+                13.,
+            ));
+            body.spawn(Node {
+                flex_direction: FlexDirection::Row,
+                flex_wrap: FlexWrap::Wrap,
+                column_gap: px(8),
+                row_gap: px(8),
+                ..default()
+            })
+            .with_children(|row| {
+                for cap in frame_cap::CAPS {
+                    row.spawn((
+                        MaxFpsButton(cap),
+                        Button,
+                        Node {
+                            padding: UiRect::axes(px(14), px(6)),
+                            ..default()
+                        },
+                        BackgroundColor(pal::ROW),
+                    ))
+                    .with_children(|button| {
+                        button.spawn(text_small(&frame_cap::label(cap), pal::TEXT, 14.));
+                    });
+                }
             });
             body.spawn((
                 StatusLabel,
@@ -2308,7 +2437,13 @@ fn build_diagram(side: &mut ChildSpawnerCommands) {
 
 fn build_sensitivity(side: &mut ChildSpawnerCommands) {
     let markers = (SensValue, SensFill, SensMinus, SensPlus);
-    build_slider(side, "Mouse sensitivity", "1.00", markers);
+    build_slider(
+        side,
+        Slider::Sensitivity,
+        "Mouse sensitivity",
+        "1.00",
+        markers,
+    );
 }
 
 fn build_audio(side: &mut ChildSpawnerCommands) {
@@ -2320,12 +2455,19 @@ fn build_audio(side: &mut ChildSpawnerCommands) {
         },
     ));
     let markers = (VolumeValue, VolumeFill, VolumeMinus, VolumePlus);
-    build_slider(side, "Master volume", "100%", markers);
+    build_slider(side, Slider::Volume, "Master volume", "100%", markers);
+}
+
+#[derive(Component, Clone, Copy, PartialEq)]
+enum Slider {
+    Sensitivity,
+    Volume,
 }
 
 /// A labelled value with a `-` button, a fill bar and a `+` button.
 fn build_slider<V: Component, F: Component, M: Component, P: Component>(
     side: &mut ChildSpawnerCommands,
+    kind: Slider,
     label: &str,
     initial: &str,
     (value, fill, minus, plus): (V, F, M, P),
@@ -2383,25 +2525,54 @@ fn build_slider<V: Component, F: Component, M: Component, P: Component>(
                 .with_children(|c| {
                     c.spawn(text_small("-", pal::AMBER, 15.));
                 });
+            // Match the buttons' hit height while keeping the rail narrow.
             slider
                 .spawn((
+                    kind,
+                    Interaction::default(),
+                    bevy::ui::RelativeCursorPosition::default(),
                     Node {
                         flex_grow: 1.,
-                        height: px(6),
+                        height: px(22),
+                        align_items: AlignItems::Center,
                         ..default()
                     },
-                    BackgroundColor(pal::KEY_BG),
                 ))
-                .with_children(|track| {
-                    track.spawn((
-                        fill,
+                .with_children(|hit| {
+                    hit.spawn((
                         Node {
-                            width: percent(25.),
-                            height: percent(100),
+                            width: percent(100),
+                            height: px(6),
                             ..default()
                         },
-                        BackgroundColor(pal::AMBER),
-                    ));
+                        bevy::ui::FocusPolicy::Pass,
+                        BackgroundColor(pal::KEY_BG),
+                    ))
+                    .with_children(|track| {
+                        track
+                            .spawn((
+                                fill,
+                                Node {
+                                    width: percent(25.),
+                                    height: percent(100),
+                                    ..default()
+                                },
+                                bevy::ui::FocusPolicy::Pass,
+                                BackgroundColor(pal::AMBER),
+                            ))
+                            .with_child((
+                                Node {
+                                    position_type: PositionType::Absolute,
+                                    right: px(-4),
+                                    top: px(-5),
+                                    width: px(8),
+                                    height: px(16),
+                                    ..default()
+                                },
+                                bevy::ui::FocusPolicy::Pass,
+                                BackgroundColor(pal::AMBER),
+                            ));
+                    });
                 });
             slider
                 .spawn((
@@ -2670,8 +2841,34 @@ pub(super) fn install(app: &mut App) {
             super::cache_settings::update.after(menu),
             dynamic_controls.after(menu),
             occlusion_controls.after(menu),
+            max_fps_controls.after(menu),
         ),
     );
+}
+
+/// Picks the frame rate cap in the draft and marks it; Apply saves it.
+fn max_fps_controls(
+    mut s: ResMut<Settings>,
+    mut buttons: Query<(&Interaction, &MaxFpsButton, &mut BackgroundColor)>,
+) {
+    if !s.open {
+        return;
+    }
+    for (interaction, MaxFpsButton(cap), _) in &buttons {
+        if *interaction == Interaction::Pressed {
+            s.draft_max_fps = *cap;
+        }
+    }
+    for (_, MaxFpsButton(cap), mut bg) in &mut buttons {
+        let col = if *cap == s.draft_max_fps {
+            pal::ROW_SELECTED
+        } else {
+            pal::ROW
+        };
+        if bg.0 != col {
+            bg.0 = col;
+        }
+    }
 }
 
 /// Toggles ambient occlusion in the draft and shows it; Apply saves it.
@@ -2704,6 +2901,8 @@ fn menu(
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
     time: Res<Time<Real>>,
+    sliders: Query<(&Slider, &Interaction, &bevy::ui::RelativeCursorPosition)>,
+    mut dragging: Local<Option<Slider>>,
     interactions: Query<InteractionTuple>,
     mut texts: Query<TextTuple>,
     mut bgs: Query<BgTuple>,
@@ -2734,6 +2933,32 @@ fn menu(
             } else {
                 Display::None
             };
+        }
+    }
+
+    let can_drag = s.open && s.tab == Tab::Controls && s.capturing.is_none();
+    if !can_drag || !mouse.pressed(MouseButton::Left) {
+        *dragging = None;
+    } else {
+        if mouse.just_pressed(MouseButton::Left) {
+            *dragging = sliders
+                .iter()
+                .find(|(_, interaction, _)| **interaction == Interaction::Pressed)
+                .map(|(kind, _, _)| *kind);
+        }
+        // Capture the original track until release, even over another control.
+        for (kind, _, cursor) in &sliders {
+            if Some(*kind) == *dragging
+                && let Some(p) = cursor.normalized
+            {
+                let fraction = (p.x + 0.5).clamp(0., 1.);
+                match kind {
+                    Slider::Volume => s.draft_volume = (fraction * 100.).round() / 100.,
+                    Slider::Sensitivity => {
+                        s.draft_sensitivity = ((0.1 + fraction * 3.9) * 100.).round() / 100.
+                    }
+                }
+            }
         }
     }
 
@@ -2783,8 +3008,7 @@ fn menu(
             }
         }
     } else if keys.just_pressed(KeyCode::Escape) {
-        s.cancel();
-        s.open = false;
+        s.leave();
         return;
     } else if s.tab == Tab::Controls && keys.just_pressed(KeyCode::Tab) {
         let i = Category::ALL.iter().position(|c| *c == s.category).unwrap();
@@ -3103,7 +3327,7 @@ fn menu(
     }
 
     // Node-driven mutations (slider fill width, peek diagram visibility).
-    let fill_frac = (s.draft_sensitivity.clamp(0.1, 4.0) / 4.0) * 100.0;
+    let fill_frac = ((s.draft_sensitivity.clamp(0.1, 4.0) - 0.1) / 3.9) * 100.0;
     let peek_visible = matches!(selected_action.name(), "Peek left" | "Peek right");
     for (mut node, _root, _group, _banner, fill, peek, volume_fill, _) in nodes.iter_mut() {
         if fill.is_some() {
@@ -3202,6 +3426,7 @@ impl Settings {
             dynamic: Dynamic::default(),
             occlusion_culling: false,
             ambient_occlusion: false,
+            max_fps: None,
             raw_mouse: default_raw_mouse(),
             scroll_weapons: true,
         };
@@ -3228,6 +3453,8 @@ impl Settings {
             draft_dynamic: saved.dynamic,
             ambient_occlusion: saved.ambient_occlusion,
             draft_ambient_occlusion: saved.ambient_occlusion,
+            max_fps: frame_cap::validated(saved.max_fps),
+            draft_max_fps: frame_cap::validated(saved.max_fps),
             map_cache: None,
             record_matches: false,
             fullscreen: true,
@@ -3247,6 +3474,11 @@ impl Settings {
     pub(super) fn set_ambient_occlusion(&mut self, on: bool) {
         self.ambient_occlusion = on;
         self.draft_ambient_occlusion = on;
+    }
+
+    pub(super) fn set_max_fps(&mut self, cap: Option<u16>) {
+        self.max_fps = cap;
+        self.draft_max_fps = cap;
     }
 }
 
@@ -3363,8 +3595,7 @@ mod tests {
         assert_eq!(invalid.sensitivity, 2.0);
     }
 
-    #[test]
-    fn graphics_tab_selects_a_draft_and_cancel_and_defaults_restore_it() {
+    fn open_controls() -> App {
         let mut settings = Settings::fresh();
         settings.open = true;
         let mut app = App::new();
@@ -3376,6 +3607,60 @@ mod tests {
             .add_systems(Startup, setup)
             .add_systems(Update, menu);
         app.update();
+        app
+    }
+
+    #[test]
+    fn drag_stays_on_the_pressed_track_until_release() {
+        let mut app = open_controls();
+        let mut tracks = app.world_mut().query::<(Entity, &Slider)>();
+        let mut track = |kind| {
+            tracks
+                .iter(app.world())
+                .find(|(_, s)| **s == kind)
+                .unwrap()
+                .0
+        };
+        let volume = track(Slider::Volume);
+        let sensitivity = track(Slider::Sensitivity);
+        let point = |app: &mut App, id: Entity, x: f32, interaction: Interaction| {
+            app.world_mut().entity_mut(id).insert((
+                interaction,
+                bevy::ui::RelativeCursorPosition {
+                    cursor_over: interaction != Interaction::None,
+                    normalized: Some(vec2(x, 0.)),
+                },
+            ));
+        };
+        let left = MouseButton::Left;
+        type Mouse = ButtonInput<MouseButton>;
+        app.world_mut().resource_mut::<Mouse>().press(left);
+        point(&mut app, volume, -0.23, Interaction::Pressed);
+        app.update();
+        assert_eq!(app.world().resource::<Settings>().volume(), 0.27);
+        app.world_mut().resource_mut::<Mouse>().clear();
+        point(&mut app, volume, 0.8, Interaction::None);
+        point(&mut app, sensitivity, 0.1, Interaction::Hovered);
+        app.update();
+        let s = app.world().resource::<Settings>();
+        assert_eq!((s.draft_volume, s.draft_sensitivity), (1., 1.));
+        app.world_mut().resource_mut::<Mouse>().release(left);
+        point(&mut app, volume, -0.5, Interaction::Hovered);
+        app.update();
+        assert_eq!(app.world().resource::<Settings>().draft_volume, 1.);
+        app.world_mut().resource_mut::<Mouse>().press(left);
+        point(&mut app, sensitivity, -0.5, Interaction::Pressed);
+        app.update();
+        assert_eq!(app.world().resource::<Settings>().draft_sensitivity, 0.1);
+        app.world_mut().resource_mut::<Mouse>().clear();
+        point(&mut app, sensitivity, 0.6, Interaction::None);
+        app.update();
+        assert_eq!(app.world().resource::<Settings>().draft_sensitivity, 4.);
+    }
+
+    #[test]
+    fn graphics_tab_selects_a_draft_and_cancel_and_defaults_restore_it() {
+        let mut app = open_controls();
         let tab = app
             .world_mut()
             .query::<(Entity, &TabButton)>()
@@ -3506,6 +3791,76 @@ mod tests {
         s.draft_ambient_occlusion = true;
         s.restore_defaults();
         assert!(!s.draft_ambient_occlusion);
+    }
+
+    #[test]
+    fn max_fps_round_trips_settings_cfg_and_the_choice_list_picks_it() {
+        assert_eq!(
+            from_text("volume = 0.5").max_fps,
+            None,
+            "unlimited by default"
+        );
+        let mut cfg = from_text("max_fps = 144");
+        assert_eq!(cfg.max_fps, Some(144));
+        let text = to_text(&cfg);
+        assert!(text.contains("\nmax_fps = 144\n"), "{text}");
+        assert_eq!(from_text(&text).max_fps, Some(144));
+        cfg.max_fps = None;
+        assert!(to_text(&cfg).contains("\nmax_fps = unlimited\n"));
+        assert_eq!(from_text("max_fps = 75").max_fps, None, "not on offer");
+        let json: SavedConfig = serde_json::from_str(r#"{"volume":0.4}"#).unwrap();
+        assert_eq!(json.max_fps, None, "older saves stay unlimited");
+        let json: SavedConfig = serde_json::from_str(r#"{"max_fps":165}"#).unwrap();
+        assert_eq!(json.max_fps, Some(165));
+
+        let mut app = App::new();
+        let mut settings = Settings::fresh();
+        settings.open = true;
+        app.insert_resource(settings)
+            .add_systems(Update, max_fps_controls);
+        let buttons: Vec<_> = frame_cap::CAPS
+            .iter()
+            .map(|cap| {
+                app.world_mut()
+                    .spawn((
+                        MaxFpsButton(*cap),
+                        Interaction::None,
+                        BackgroundColor(pal::ROW),
+                    ))
+                    .id()
+            })
+            .collect();
+        let selected = |app: &App| -> Vec<bool> {
+            buttons
+                .iter()
+                .map(|b| app.world().get::<BackgroundColor>(*b).unwrap().0 == pal::ROW_SELECTED)
+                .collect()
+        };
+        app.update();
+        assert_eq!(
+            selected(&app),
+            [true, false, false, false, false, false, false, false]
+        );
+        assert_eq!(&frame_cap::CAPS[2..5], &[Some(60), Some(100), Some(120)]);
+        app.world_mut()
+            .entity_mut(buttons[3])
+            .insert(Interaction::Pressed);
+        app.update();
+        assert_eq!(
+            selected(&app),
+            [false, false, false, true, false, false, false, false]
+        );
+        let mut s = app.world_mut().resource_mut::<Settings>();
+        assert_eq!(s.draft_max_fps, Some(100));
+        assert!(s.draft_changed());
+        assert_eq!(s.max_fps(), None, "the draft is not applied");
+        s.apply();
+        assert_eq!(s.max_fps(), Some(100));
+        assert_eq!(from_text(&to_text(&s.saved())).max_fps, Some(100));
+        s.restore_defaults();
+        assert_eq!(s.draft_max_fps, None);
+        s.cancel();
+        assert_eq!(s.draft_max_fps, Some(100));
     }
 
     #[test]
@@ -3841,6 +4196,20 @@ mod tests {
     }
 
     #[test]
+    fn scoreboard_respects_alternate_keys_and_legacy_tab_bindings() {
+        let mut settings = Settings::fresh();
+        let mut keys = ButtonInput::default();
+        keys.press(KeyCode::Tab);
+        assert!(settings.scoreboard_held(&keys));
+        settings.bindings[0].alt = Some(KeyCode::Tab);
+        assert!(!settings.scoreboard_held(&keys));
+        let index = settings.index_of(KeyCode::Tab).unwrap();
+        settings.bindings[index].alt = Some(KeyCode::KeyP);
+        keys.press(KeyCode::KeyP);
+        assert!(settings.scoreboard_held(&keys));
+    }
+
+    #[test]
     fn every_action_has_a_unique_file_name() {
         let ids: std::collections::HashSet<_> = ACTIONS.iter().map(|a| action_id(a.name)).collect();
         assert_eq!(ids.len(), ACTIONS.len());
@@ -3923,6 +4292,89 @@ mod tests {
         assert!(s.assign(fwd, Slot::Primary, KeyCode::F1).is_err());
         assert!(s.assign(fwd, Slot::Primary, KeyCode::F2).is_err());
         assert!(s.assign(fwd, Slot::Alt, KeyCode::Enter).is_err());
+    }
+
+    #[test]
+    fn leaving_audio_with_esc_keeps_and_saves_the_volume() {
+        for (steps, level) in [(20, 0.), (13, 0.35), (0, 1.)] {
+            let mut s = Settings::fresh();
+            s.open = true;
+            for _ in 0..steps {
+                static_dispatch(&mut s, Action::Volume(-VOLUME_STEP));
+            }
+            s.draft_sensitivity = 2.5;
+            s.leave();
+            assert!(!s.open);
+            assert!((s.volume() - level).abs() < 1e-4, "{level}: {}", s.volume());
+            assert!(
+                (s.volume - level).abs() < 1e-4,
+                "{level} becomes the setting"
+            );
+            assert_eq!(s.draft_sensitivity, 1.0, "other drafts are discarded");
+            // What is saved reads back as the same level.
+            let reloaded = from_text(&to_text(&s.saved()));
+            assert!((reloaded.volume - level).abs() < 1e-4, "{level} reloads");
+            assert_eq!(reloaded.sensitivity, 1.0);
+        }
+        // Esc in the menu leaves the same way.
+        let mut settings = Settings::fresh();
+        settings.open = true;
+        static_dispatch(&mut settings, Action::Volume(-VOLUME_STEP));
+        let mut app = App::new();
+        app.insert_resource(settings)
+            .insert_resource(Detail::High)
+            .insert_resource(Time::<Real>::default())
+            .insert_resource(ButtonInput::<KeyCode>::default())
+            .insert_resource(ButtonInput::<MouseButton>::default())
+            .add_systems(Startup, setup)
+            .add_systems(Update, menu);
+        app.update();
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::Escape);
+        app.update();
+        let s = app.world().resource::<Settings>();
+        assert!(!s.open, "Esc closes the menu");
+        assert!(
+            (s.volume - 0.95).abs() < 1e-4,
+            "and keeps the volume: {}",
+            s.volume
+        );
+        // Cancel still puts the volume back.
+        let mut s = Settings::fresh();
+        static_dispatch(&mut s, Action::Volume(-VOLUME_STEP));
+        static_dispatch(&mut s, Action::Cancel);
+        assert_eq!(s.volume(), 1.);
+        // Esc without a change writes nothing.
+        let mut s = Settings::fresh();
+        s.status.clear();
+        s.leave();
+        assert!(s.status.is_empty(), "no save: {:?}", s.status);
+    }
+
+    #[test]
+    fn an_installed_game_keeps_its_settings_whatever_folder_launches_it() {
+        let root = std::env::temp_dir().join(format!("fc-settings-root-{}", std::process::id()));
+        let installed = root.join("First Contact");
+        let dev = root.join("target/release");
+        std::fs::create_dir_all(installed.join("assets")).unwrap();
+        std::fs::create_dir_all(&dev).unwrap();
+        let checkout = Some(root.join("checkout"));
+        assert_eq!(
+            settings_root(Some(installed.join("first-contact")), checkout.clone()),
+            Some(installed.clone()),
+            "an installed game ignores the launch folder"
+        );
+        assert_eq!(
+            settings_root(Some(installed.join("first-contact")), None),
+            Some(installed)
+        );
+        assert_eq!(
+            settings_root(Some(dev.join("first-contact")), checkout.clone()),
+            checkout,
+            "a development build keeps its checkout's settings"
+        );
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

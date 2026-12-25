@@ -38,7 +38,7 @@ feedbackCode.onclick = async () => {
   const version = sessionVersion;
   feedbackCode.disabled = true;
   feedbackStatus.hidden = false;
-  feedbackStatus.textContent = 'Requesting a one-time code…';
+  feedbackStatus.textContent = 'Requesting a feedback code…';
   try {
     const {code} = await accountRequest('feedback-code', {});
     if (version !== sessionVersion) return;
@@ -57,7 +57,7 @@ feedbackCode.onclick = async () => {
       }
     };
     feedbackStatus.replaceChildren(value, ' ', copy,
-      ' Valid once for 24 hours. Press F8, add a note, then press Enter and paste the code. Reports are public.');
+      ' Use it within 24 hours. Press F8, add a note, then press Enter and paste the code. The game keeps it for an hour of reports. Reports are public.');
   } catch (error) {
     if (version === sessionVersion) feedbackStatus.textContent = error.message;
   } finally { feedbackCode.disabled = false; }
@@ -78,7 +78,7 @@ function stagedCheck(address, level) {
   }
   const active = activeMaps.get(address);
   if (active && active.revision === check.revision) return 'Staged ' + revision + ' is the active map.';
-  return 'Server check passed for staged ' + revision + '. It becomes active on the next restart.';
+  return 'Server check passed for staged ' + revision + '. Switch to this map in F4 or F5. If it is already running, switch away and back to load the new version.';
 }
 
 async function awaitCheck(row, address, level, revision) {
@@ -91,7 +91,10 @@ async function awaitCheck(row, address, level, revision) {
       continue;
     }
     mapControls(row, address);
-    if ((mapPackages.get(address) || []).some(item => item.slug === level && item.revision === revision)) return;
+    if ((mapPackages.get(address) || []).some(item => item.slug === level && item.revision === revision)) {
+      row.querySelector('.map-admin [role=status]').textContent = '';
+      return;
+    }
   }
 }
 
@@ -108,7 +111,7 @@ function mapControls(row, address) {
   }
   panel.querySelector('.note').textContent =
     'Choose ' + level + '.map.json or a ZIP with assets/maps/' + level +
-    '.map.json and a self-contained GLB under assets/ if referenced. Joining players receive the layout and scene. Takes effect on restart.';
+    '.map.json and a self-contained GLB under assets/ if referenced. Joining players receive the layout and scene. After validation, select the map in F4 or F5.';
   panel.querySelector('form').onsubmit = async event => {
     event.preventDefault();
     const button = panel.querySelector('button');
@@ -133,7 +136,7 @@ function mapControls(row, address) {
       });
       const data = await result.json();
       if (!result.ok) throw new Error(data.error || 'Upload failed.');
-      status.textContent = 'Staged ' + data.revision.slice(0, 12) + ' for the next server restart. Current match unchanged. Waiting for the server to check it…';
+      status.textContent = 'Staged ' + data.revision.slice(0, 12) + '. Current match unchanged. Waiting for the server to check it…';
       panel.querySelector('form').reset();
       awaitCheck(row, address, level, data.revision);
     } catch (error) {

@@ -109,23 +109,35 @@ pub fn spawn(commands: &mut Commands) {
         ));
 }
 
+/// The MK12 has an optic but keeps its own spread and movement rules. It
+/// sways and steadies on a held breath like the sniper rifles, if less (#614).
+pub(super) fn through_optic(p: &Player) -> bool {
+    p.scoped()
+        || (p.slot == WeaponSlot::Rifle && p.rifle == RifleVariant::Marksman && p.ads > SCOPE_ADS)
+}
+
 /// Shows the scope while aimed through it, redrawn when the window's aspect
 /// ratio changes, and the breath left while breath is held or recovering.
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn update(
     p: Res<Player>,
     watch: Res<super::watch::Watch>,
+    killcam: Res<super::killcam::Killcam>,
     window: Single<&Window>,
     mut images: ResMut<Assets<Image>>,
     mut mask: Single<(&mut ImageNode, &mut Node), (With<ScopeMask>, Without<BreathBar>)>,
     mut bar: Single<&mut Node, (With<BreathBar>, Without<ScopeMask>, Without<BreathFill>)>,
     mut fill: Single<&mut Node, (With<BreathFill>, Without<ScopeMask>, Without<BreathBar>)>,
 ) {
-    // A replay shows the scope while the watched soldier aims through it.
+    // A replay shows the scope while the watched soldier aims through it,
+    // and the killcam while the killer does (#561).
+    let replaying = watch.open || killcam.replay.is_some();
     let scoped = if watch.open {
         watch.scoped()
+    } else if killcam.replay.is_some() {
+        killcam.scoped()
     } else {
-        p.health.hp > 0 && p.scoped()
+        p.health.hp > 0 && through_optic(&p)
     };
     let display = if scoped { Display::Flex } else { Display::None };
     mask.1.display = display;
@@ -136,7 +148,7 @@ pub fn update(
             mask.0.image = images.add(scope_image(width, MASK_HEIGHT));
         }
     }
-    let breathing = !watch.open && scoped && (p.steady || p.breath < BREATH_SECONDS);
+    let breathing = !replaying && scoped && p.optic_up() && (p.steady || p.breath < BREATH_SECONDS);
     bar.display = if breathing {
         Display::Flex
     } else {
@@ -150,13 +162,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_aimed_sniper_rifles_use_the_scope_crosshair() {
+    fn the_mk12_uses_the_scope_picture_without_sniper_handling() {
         use RifleVariant::*;
         for rifle in [Service, Carbine, Marksman, SniperBolt, SniperHeavy] {
             let mut player = Player { rifle, ..default() };
-            assert!(!player.scoped());
+            player.ads = SCOPE_ADS;
+            assert!(!through_optic(&player));
             player.ads = 1.;
+            assert_eq!(
+                through_optic(&player),
+                matches!(rifle, Marksman | SniperBolt | SniperHeavy)
+            );
             assert_eq!(player.scoped(), matches!(rifle, SniperBolt | SniperHeavy));
+            player.slot = WeaponSlot::Frag;
+            assert!(!through_optic(&player));
         }
     }
 

@@ -106,6 +106,8 @@ pub struct Watch {
     poses: Vec<Pose>,
     /// Shared by the HUD, overlay and weapon models at the current tick.
     scores: Vec<Score>,
+    world: crate::replay::WorldState,
+    game: Option<net::Match>,
     /// Why playback stopped early.
     error: Option<String>,
     /// The map in play before watching, to put back afterwards.
@@ -207,13 +209,7 @@ impl Watch {
             .map_or(RifleVariant::Service, |s| {
                 super::rifle_models::Look::of_label(&s.weapon).rifle()
             });
-        // As fast as the server raises them for a steady soldier.
-        let step = dt * 6. * rifle.specs().ads_speed;
-        self.ads = if aiming {
-            (self.ads + step).min(1.)
-        } else {
-            (self.ads - step).max(0.)
-        };
+        self.ads = killcam::ease_sights(self.ads, aiming, rifle, dt);
     }
 
     fn refresh(&mut self) {
@@ -227,6 +223,8 @@ impl Watch {
         {
             Ok((poses, frame)) => {
                 self.poses = poses;
+                self.world.clone_from(&frame.world);
+                self.game = frame.game;
                 self.grenades.clone_from(&frame.grenades);
                 self.smokes.clone_from(&frame.smokes);
                 self.doors.clone_from(&frame.doors);
@@ -387,6 +385,14 @@ impl Watch {
         })
     }
 
+    pub fn environment(&self) -> Option<crate::weather::Environment> {
+        self.playback.as_ref().and(self.world.environment)
+    }
+
+    pub fn scoreboard(&self) -> Option<(&crate::replay::Header, &[Score], Option<net::Match>)> {
+        Some((self.playback.as_ref()?.header(), &self.scores, self.game))
+    }
+
     pub fn recorded_scores(&self) -> Option<&[Score]> {
         self.playback.as_ref().map(|_| self.scores.as_slice())
     }
@@ -405,13 +411,7 @@ impl Watch {
             .map_or(super::rifle_models::Look::Charcoal, |s| {
                 super::rifle_models::Look::of_label(&s.weapon)
             });
-        let mut player = killcam::soldier(pose);
-        player.rifle = look.rifle();
-        player.ads = self.ads;
-        player.reload = pose.reload;
-        player.speed = pose.speed;
-        player.stride = pose.stride;
-        Some((look, player))
+        Some((look, killcam::holding(pose, look, self.ads)))
     }
 
     /// Whether the camera looks through the watched soldier's scope (#496).
@@ -419,7 +419,7 @@ impl Watch {
         self.crosshair()
             && self
                 .view_weapon()
-                .is_some_and(|(_, player)| player.scoped())
+                .is_some_and(|(_, player)| super::scope::through_optic(&player))
     }
 
     /// The crosshair shows through a living player's eyes, where it marks
@@ -874,6 +874,7 @@ pub fn effects(
         c.tracers.clear();
         c.walkers.clear();
         grenades.live.clear();
+        grenades.sensors.clear();
         grenades.smokes.clear();
         return;
     }
@@ -920,6 +921,12 @@ pub fn effects(
             continue;
         }
         c.land_tracer(key, e.shot);
+        if eyes == Some(e.shooter)
+            && let Some(kind) = e.shot.strike.and_then(super::HitKind::of)
+            && let Some(cue) = c.hitmarker.cue(kind, now)
+        {
+            c.sounds.push(cue);
+        }
         if let Some(sound) = super::impact_sound(&e.shot, listener.eye(), now, c.impact_index) {
             c.impact_index = c.impact_index.wrapping_add(1);
             c.sounds.push(sound);
@@ -937,6 +944,7 @@ pub fn effects(
     grenades.blasts.extend(blasts);
     c.tracers.retain(|tracer| tracer.span(now).is_some());
     grenades.live.clone_from(&watch.grenades);
+    grenades.sensors.clone_from(&watch.world.sensors);
     grenades.smokes.clone_from(&watch.smokes);
     grenades.clock = now;
     map.set_door_states(&watch.doors);
@@ -1735,10 +1743,11 @@ mod tests {
         let steps = heard.iter().filter(|p| banks.contains(p)).count();
         assert!(steps >= 1, "a second's walk is heard: {heard:?}");
         assert_eq!(
-            heard.iter().filter(|p| **p == "zing.ogg").count(),
+            heard.iter().filter(|p| **p == "stand.ogg").count(),
             1,
             "one throw"
         );
+        assert!(!heard.contains(&"zing.ogg"), "no bullet zing on release");
         assert_eq!(blasts.len(), 1, "one blast, which flashes too");
         assert!(heard.contains(&"shot.ogg"), "and booms: {heard:?}");
         // Paused, the soldiers stand and nothing more is heard.

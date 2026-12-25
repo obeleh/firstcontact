@@ -195,7 +195,7 @@ impl Input {
         p.pitch = self.pitch.clamp(-1.47, 1.47);
         p.prone = self.prone;
         // Through a scope the sprint key holds breath instead.
-        p.jog = self.jog && !p.scoped();
+        p.jog = self.jog && !p.optic_up();
         p.breathe(self.jog, DT);
         p.shuffle = self.shuffle;
         if self.calibration {
@@ -992,6 +992,8 @@ const COUNTDOWN_TICKS: u64 = 64 * 15;
 const MATCH_TICKS: u64 = 64 * 600;
 const RESULT_TICKS: u64 = 64 * 10;
 const SCORE_LIMIT: i32 = 30;
+/// The highest team deathmatch winning score `/teamkills` sets (#641).
+pub const TEAM_KILLS_MAX: u32 = 999;
 const ELIMINATION_ROUND_TICKS: u64 = 64 * 180;
 const ELIMINATION_RESET_TICKS: u64 = 64 * 5;
 const ELIMINATION_WIN_ROUNDS: i32 = 5;
@@ -1800,7 +1802,7 @@ fn refresh_details<'a>(
     dirty
 }
 
-const BOT_USAGE: &str = "Use /bot add [skill 1-5] or /bot remove [bot number or name].";
+const BOT_USAGE: &str = "Use /bot add [skill 1-5] or /bot remove [bot number, name or all].";
 
 const BOT_NAMES: [&str; 50] = [
     "Rambo", "Batman", "John Doe", "Maverick", "Ghost", "Viking", "Bishop", "Cobra", "Nomad",
@@ -1880,15 +1882,15 @@ Admins only:
   /map <name>         switch map
   /map next           switch to the next map in the server's rotation
   /iff names|friendly|off   set teammate name visibility
-  /time default|dawn|day|night   set the time of day at once
+  /time default|dawn|day|sunset|night   set the time of day at once
   /weather default|clear|clouded|drizzle|rain|lightfog|densefog|storm
   /mode <mode>        switch mode (deathmatch|team|elimination|capture|snd)
   /match start|restart|end
   /teamtime 5|10|15   set the team-deathmatch clock
-  /teamkills 15|30|50 set the team-deathmatch winning score
+  /teamkills 1-999    set the team-deathmatch winning score
   /kick <id or name>  disconnect a player
   /password <new>     change the admin password
-  /bot add [skill] | /bot remove [number or name]";
+  /bot add [skill] | /bot remove [number, name or all]";
 
 struct StatusRow {
     id: String,
@@ -2081,6 +2083,13 @@ fn bot_command(
             let bot = bots.pop().ok_or("No such bot.")?;
             Ok(format!("removed {}", bot_name(bot.index)))
         }
+        (Some("remove"), Some(target), None) if target.eq_ignore_ascii_case("all") => {
+            if bots.is_empty() {
+                return Err("No bots to remove.".into());
+            }
+            bots.clear();
+            Ok("removed all bots".into())
+        }
         (Some("remove"), Some(_), _) => {
             // A name may contain a space, like "John Doe".
             let wanted = text
@@ -2147,7 +2156,8 @@ struct Peer {
     name: Option<String>,
     admin: bool,
     /// The admin status this client was last told.
-    told_admin: bool,
+    told_admin: (bool, bool),
+    password_verified: bool,
     /// Owes this client the map list: on join, and when it asks (#204).
     owe_maps: bool,
     told_iff: Option<Iff>,
@@ -3060,7 +3070,12 @@ type MapSwitch = (
 /// Validates an admin `/map <slug>` request against bundled and uploaded PVC maps (#92, #129).
 /// Hot-reloads any newly staged PVC package from `FC_PACKAGES` and keeps the current map
 /// active on any validation or permission failure.
-fn validate_map_switch(current_slug: &str, text: &str, admin: bool) -> Result<MapSwitch, String> {
+fn validate_map_switch(
+    current_slug: &str,
+    text: &str,
+    admin: bool,
+    available: &[String],
+) -> Result<MapSwitch, String> {
     if !admin {
         return Err("Only server admins can switch maps.".into());
     }
@@ -3068,12 +3083,12 @@ fn validate_map_switch(current_slug: &str, text: &str, admin: bool) -> Result<Ma
     let raw_slug = match (words.next(), words.next()) {
         (Some(s), None) => s.trim().to_ascii_lowercase(),
         _ => {
-            let list = maps::discover_maps().join(", ");
+            let list = available.join(", ");
             return Err(format!("Usage: /map <name> (available: {list})"));
         }
     };
     if !maps::valid_slug(&raw_slug) {
-        let list = maps::discover_maps().join(", ");
+        let list = available.join(", ");
         return Err(format!("Unknown map '{raw_slug}'. Available: {list}"));
     }
     if raw_slug == current_slug {
@@ -3231,7 +3246,8 @@ pub fn serve_with_art(
     }
     // The heartbeat reports the active map and the server's verdict on staged uploads (#181).
     let map_slot = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(map_state::encode(level)));
-    map_state::spawn(map_slot.clone());
+    let map_updates = map_state::spawn(map_slot.clone())?;
+    let mut available = Vec::new();
     listener.set_nonblocking(true)?;
     let udp = transport::bind(listener.local_addr()?).ok();
     println!("UDP enabled: {}", udp.is_some());
@@ -3481,9 +3497,15 @@ pub fn serve_with_art(
                 }
             }
         }
-        for p in peers.iter_mut().filter(|p| p.admin != p.told_admin) {
-            p.told_admin = p.admin;
-            let _ = p.wire.send(&transport::Reply::Admin(p.admin));
+        for p in peers
+            .iter_mut()
+            .filter(|p| (p.admin, p.password_verified) != p.told_admin)
+        {
+            p.told_admin = (p.admin, p.password_verified);
+            let _ = p.wire.send(&transport::Reply::Admin {
+                granted: p.admin,
+                password_verified: p.password_verified,
+            });
         }
         for p in peers
             .iter_mut()
@@ -3512,13 +3534,16 @@ pub fn serve_with_art(
                 p.told_panes = Some(panes.clone());
             }
         }
+        while let Ok(maps) = map_updates.try_recv() {
+            available = maps;
+            for peer in &mut peers {
+                peer.owe_maps = true;
+            }
+        }
         if peers.iter().any(|p| p.owe_maps) {
-            let mut slugs = maps::discover_maps();
-            slugs.truncate(transport::MAX_MAPS);
-            let list = transport::Reply::Maps(slugs, current_slug.clone());
+            let list = transport::Reply::Maps(available.clone(), current_slug.clone());
             for p in peers.iter_mut().filter(|p| p.owe_maps) {
-                p.owe_maps = false;
-                let _ = p.wire.send(&list);
+                p.owe_maps = p.wire.send(&list).is_err();
             }
         }
         let orders: Vec<_> = peers
@@ -3546,11 +3571,18 @@ pub fn serve_with_art(
             let result = if first == Some("/login") {
                 let guess = text.split_whitespace().nth(1).unwrap_or("");
                 match peers.iter_mut().find(|p| p.id == sender) {
-                    Some(p) if p.admin => Err("You are already an admin.".into()),
+                    Some(p) if p.password_verified => Err("You are already an admin.".into()),
                     Some(p) if p.failed_logins >= MAX_LOGINS => {
                         Err("Too many wrong passwords. Reconnect to try again.".into())
                     }
                     Some(p) if password.matches(guess) => {
+                        p.password_verified = true;
+                        if p.admin {
+                            let _ = p.wire.send(&transport::Reply::Notice(
+                                "Shot inspection unlocked. Press I to toggle.".into(),
+                            ));
+                            continue;
+                        }
                         p.admin = true;
                         Ok("is now a server admin".into())
                     }
@@ -3564,6 +3596,7 @@ pub fn serve_with_art(
                 match peers.iter_mut().find(|p| p.id == sender) {
                     Some(p) if p.admin => {
                         p.admin = false;
+                        p.password_verified = false;
                         Ok("is no longer a server admin".into())
                     }
                     _ => Err("You are not an admin.".into()),
@@ -3642,7 +3675,7 @@ pub fn serve_with_art(
                             "set the team deathmatch clock to {minutes} minutes"
                         ))
                     }
-                    (Some(g), _, "/teamkills", Some(kills @ (15 | 30 | 50)), None) => {
+                    (Some(g), _, "/teamkills", Some(kills @ 1..=TEAM_KILLS_MAX), None) => {
                         team_limits.kills = kills as i32;
                         g.team_limits = team_limits;
                         Ok(format!(
@@ -3650,7 +3683,7 @@ pub fn serve_with_art(
                         ))
                     }
                     _ if command == "/teamtime" => Err("Usage: /teamtime 5 | 10 | 15".into()),
-                    _ => Err("Usage: /teamkills 15 | 30 | 50".into()),
+                    _ => Err(format!("Usage: /teamkills <1-{TEAM_KILLS_MAX}>")),
                 }
             } else if let Some(command @ ("/time" | "/weather")) = first {
                 use crate::weather::{TimeOfDay, Weather};
@@ -3982,7 +4015,7 @@ pub fn serve_with_art(
                     ),
                 }
             } else if text.split_whitespace().next() == Some("/maps") {
-                let list = maps::discover_maps().join(", ");
+                let list = available.join(", ");
                 Ok(format!("available maps: {list} (current: {current_slug})"))
             } else if text.split_whitespace().next() == Some("/map") {
                 let next = text.split_whitespace().nth(1) == Some("next");
@@ -3991,7 +4024,7 @@ pub fn serve_with_art(
                         .ok_or_else(|| "The server has no map rotation.".to_owned())
                         .and_then(|slug| load_map_switch(slug.to_owned()))
                 } else {
-                    validate_map_switch(&current_slug, &text, admin)
+                    validate_map_switch(&current_slug, &text, admin, &available)
                 };
                 chosen.map(|switch| {
                     let done = format!("switched map to {}", switch.0);
@@ -4170,6 +4203,9 @@ pub fn serve_with_art(
                 scene_index = index_scene(&art);
             }
             current_slug = new_slug;
+            for peer in &mut peers {
+                peer.owe_maps = true;
+            }
             level = target;
             map_slot.store(
                 map_state::encode(level),
@@ -4267,11 +4303,14 @@ pub fn serve_with_art(
                         flanking: None,
                     });
                 }
+                let humans = mates.len();
+                let mut rank = 0;
                 for b in left
                     .iter()
                     .chain(right.iter())
                     .filter(|b| friend(b.team) && b.player.health.hp > 0)
                 {
+                    rank += usize::from(b.index < bot.index);
                     mates.push(crate::bot::Mate {
                         id: b.id,
                         feet: b.player.feet,
@@ -4281,7 +4320,11 @@ pub fn serve_with_art(
                     });
                     callouts.extend(b.brain.callouts());
                 }
+                // Bot IDs descend with seat index. Keep pairs stable even
+                // when the server rotates who thinks first each tick.
+                mates[humans..].sort_unstable_by_key(|m| std::cmp::Reverse(m.id));
                 bot.brain.see_team(&mates, &callouts);
+                bot.brain.assign_partner(humans, rank);
                 actions[i] = bot.brain.think(&map, &mut nav, &bot.player, &opponents);
             }
             let mut occupied: Vec<_> = peers
@@ -4973,7 +5016,8 @@ pub fn serve_with_art(
                 stats: None,
                 name: restored_name,
                 admin,
-                told_admin: false,
+                told_admin: (false, false),
+                password_verified: false,
                 owe_maps: true,
                 told_iff: None,
                 told_panes: None,
@@ -5255,6 +5299,10 @@ mod prediction {
             poses.extend(self.others.iter().copied());
             let frame = crate::replay::Frame {
                 tick: self.authoritative_tick,
+                world: crate::replay::WorldState {
+                    environment: Some(self.channel.environment),
+                    sensors: self.sensors.clone(),
+                },
                 poses,
                 events: events.to_vec(),
                 kills,
@@ -5333,6 +5381,14 @@ mod prediction {
         /// Whether the server lets this client use the admin controls.
         pub fn admin(&self) -> bool {
             self.channel.admin
+        }
+        /// Lobby and local admin rights alone do not unlock shot inspection.
+        pub fn can_inspect(&self) -> bool {
+            self.admin()
+                && self.channel.password_verified
+                && self.id != 0
+                && self.error.is_none()
+                && !self.retrying()
         }
         pub fn console(&self) -> &std::collections::VecDeque<String> {
             &self.channel.console
@@ -5589,10 +5645,17 @@ mod prediction {
                 let last = p.last;
                 *p = state.player;
                 self.tick = state.tick;
+                // Inputs sent before the client learned of a freeze still
+                // carry movement; the server holds them, so replay them held.
+                let game = self.channel.game;
                 for (input, _) in &self.pending {
                     self.tick += 1;
                     map.move_plate(self.tick as f32 * DT);
-                    input.apply(p, map);
+                    if game.is_some_and(|g| g.frozen(self.tick)) {
+                        input.frozen().apply(p, map);
+                    } else {
+                        input.apply(p, map);
+                    }
                 }
                 self.shift = p.eye() - before;
                 self.correction = self.shift.length();
@@ -5805,18 +5868,18 @@ mod tests {
         // A fall or a running jump gains nothing from a strafe and turn.
         let mut p = Player {
             feet: Vec3::new(-5., 0., 0.),
-            speed: Vec3::new(0., 0., -3.8),
+            speed: Vec3::new(0., 0., -3.23),
             velocity: 2.,
             ..default()
         };
         p.air_strafe(Vec2::new(1., -1.), -1.2 * DT, DT);
-        assert_eq!(p.speed.z, -3.8, "a fall is no jump");
+        assert_eq!(p.speed.z, -3.23, "a fall is no jump");
         p.jumped = true;
         p.air_strafe(Vec2::new(1., -1.), -1.2 * DT, DT);
-        assert_eq!(p.speed.z, -3.8, "a running jump is no sprint-jump");
-        p.speed.z = -6.;
+        assert_eq!(p.speed.z, -3.23, "a running jump is no sprint-jump");
+        p.speed.z = -4.5;
         p.air_strafe(Vec2::new(1., -1.), -1.2 * DT, DT);
-        assert!(p.speed.z < -6., "a sprint-jump gains");
+        assert!(p.speed.z < -4.5, "a sprint-jump gains");
     }
     #[test]
     fn a_held_shuffle_slows_the_server_player_and_reaches_the_snapshot() {
@@ -5868,6 +5931,35 @@ mod tests {
             aim_input(true, false).apply(&mut p, &map);
         }
         assert!(p.scoped(), "a fresh press does");
+    }
+    #[test]
+    fn every_rifle_optic_sways_and_a_held_breath_steadies_it() {
+        let map = Range::layout();
+        let drift = |rifle, jog| {
+            let mut p = Player::default();
+            p.select_rifle(rifle);
+            for _ in 0..64 {
+                aim_input(true, false).apply(&mut p, &map);
+            }
+            aim_input(true, jog).apply(&mut p, &map);
+            let peak = (0..400)
+                .map(|i| {
+                    let mut q = p.clone();
+                    q.sway_time = i as f32 * 0.02;
+                    q.scope_sway().length()
+                })
+                .fold(0f32, f32::max);
+            (peak, p.steady, p.jog)
+        };
+        // Iron sights do not drift; the Mk12's optic does, if less than a
+        // sniper scope (#614).
+        assert_eq!(drift(RifleVariant::Service, false).0, 0.);
+        let (mk12, ..) = drift(RifleVariant::Marksman, false);
+        let (m24, ..) = drift(RifleVariant::SniperBolt, false);
+        assert!(mk12 > 0.3 * m24 && mk12 < 0.8 * m24, "{mk12} vs {m24}");
+        let (held, steady, jog) = drift(RifleVariant::Marksman, true);
+        assert!(steady && !jog, "sprint holds breath through the Mk12 optic");
+        assert!(held < mk12 * 0.1, "{held} vs {mk12}");
     }
     #[test]
     fn holding_breath_steadies_the_scope_for_four_seconds_then_recovers() {
@@ -7016,13 +7108,14 @@ mod tests {
         assert_eq!(parse_level("unknown"), None);
 
         // Guests / non-admins cannot switch maps.
-        assert!(validate_map_switch("embassy", "/map range", false).is_err());
+        assert!(validate_map_switch("embassy", "/map range", false, &[]).is_err());
         // Unknown or same map rejected with actionable error.
-        assert!(validate_map_switch("embassy", "/map embassy", true).is_err());
-        assert!(validate_map_switch("embassy", "/map moon", true).is_err());
+        assert!(validate_map_switch("embassy", "/map embassy", true, &[]).is_err());
+        assert!(validate_map_switch("embassy", "/map moon", true, &[]).is_err());
         // Authorized admin switching to a valid bundled map succeeds with matching revision.
         let (slug, target, rev, bytes, _scene) =
-            validate_map_switch("embassy", "/map range", true).expect("valid admin map switch");
+            validate_map_switch("embassy", "/map range", true, &[])
+                .expect("valid admin map switch");
         assert_eq!(slug, "range");
         assert_eq!(target, Level::Range);
         assert_eq!(rev, Level::Range.revision().unwrap());
@@ -7763,7 +7856,8 @@ mod tests {
         let wire = Wire::new(listener.accept().unwrap().0).unwrap();
         let peer = Peer {
             finish: default(),
-            told_admin: false,
+            told_admin: (false, false),
+            password_verified: false,
             owe_maps: true,
             told_iff: None,
             told_panes: None,
@@ -8129,6 +8223,76 @@ mod tests {
         assert_eq!(peer.credit, 0);
     }
 
+    #[cfg(feature = "client")]
+    #[test]
+    fn observer_sees_still_boots_in_flight_then_running_or_idle() {
+        for release in [false, true] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap().to_string();
+            std::thread::spawn(move || {
+                let _ = serve(listener, Level::Range, &[], GameMode::Deathmatch);
+            });
+            let mut runner = Client::with_latency(&addr, 0).unwrap();
+            let mut observer = Client::with_latency(&addr, 0).unwrap();
+            let (mut map, mut me) = runner.world();
+            let (mut view, mut them) = observer.world();
+            let mut poses = Vec::new();
+            for frame in 0..150 {
+                let cmd = Input {
+                    movement: if release && frame >= 40 {
+                        Vec2::ZERO
+                    } else {
+                        Vec2::NEG_Y
+                    },
+                    jump: frame == 32,
+                    jog: true,
+                    yaw: if frame >= 45 { 0.25 } else { 0. },
+                    ..default()
+                };
+                runner.update(cmd, &mut me, &mut map).unwrap();
+                observer.update(default(), &mut them, &mut view).unwrap();
+                if let Some(pose) = observer.others.iter().find(|o| o.id == runner.id) {
+                    poses.push(*pose);
+                }
+                std::thread::sleep(Duration::from_secs_f32(DT));
+            }
+            let takeoff = poses.iter().position(|p| p.jumped).expect("jump observed");
+            assert!(
+                poses[..takeoff]
+                    .windows(2)
+                    .any(|s| s[1].stride > s[0].stride)
+            );
+            let (air, ground) =
+                poses[takeoff..].split_at(poses[takeoff..].iter().take_while(|p| p.jumped).count());
+            let boots = |p: &Pose| {
+                let velocity = injury::gait_velocity(p.speed, p.yaw, p.jumped);
+                let figure = injury::Figure::new(
+                    &injury::Rig::new(p.height, p.lean, 0.),
+                    p.stride,
+                    Quat::from_rotation_y(-p.yaw) * velocity,
+                    p.reload,
+                );
+                figure.shins.map(|shin| shin.end())
+            };
+            assert!(air.windows(2).any(|s| s[1].feet.y > s[0].feet.y));
+            assert!(air.windows(2).any(|s| s[1].feet.y < s[0].feet.y));
+            for p in air {
+                assert_eq!(p.stride, air[0].stride);
+                for (a, b) in boots(p).into_iter().zip(boots(&air[0])) {
+                    assert!(a.distance(b) < 0.001, "boot moved in flight: {a} -> {b}");
+                }
+            }
+            let last = ground.last().expect("landing observed");
+            if release {
+                assert_eq!(last.speed, Vec3::ZERO);
+                assert_eq!(last.stride, ground[ground.len() - 5].stride);
+            } else {
+                assert!(last.stride > ground[0].stride);
+                assert!(last.speed.length() > 0.);
+            }
+        }
+    }
+
     #[test]
     fn chained_jump_landings_match_prediction() {
         let (_sender, mut peer) = connected_peer();
@@ -8340,8 +8504,8 @@ mod tests {
         let encoded =
             transport::encode(&transport::Reply::Welcome(Level::Embassy, 3, revision)).unwrap();
         assert!(
-            encoded.starts_with(b"FC47"),
-            "expected FC47 tag, got {:?}",
+            encoded.starts_with(b"FC52"),
+            "expected FC52 tag, got {:?}",
             &encoded[..4.min(encoded.len())]
         );
         match transport::decode::<transport::Reply>(&encoded).unwrap() {
@@ -8362,6 +8526,7 @@ mod tests {
             b"FC10", b"FC21", b"FC22", b"FC23", b"FC24", b"FC25", b"FC26", b"FC27", b"FC28",
             b"FC29", b"FC30", b"FC31", b"FC32", b"FC33", b"FC34", b"FC35", b"FC36", b"FC37",
             b"FC38", b"FC39", b"FC40", b"FC41", b"FC42", b"FC43", b"FC44", b"FC45", b"FC46",
+            b"FC47", b"FC48", b"FC49", b"FC50", b"FC51",
         ] {
             let mut legacy = tag.to_vec();
             legacy.extend_from_slice(&[0; 8]);
@@ -8557,6 +8722,17 @@ mod tests {
         let left: Vec<_> = bots.iter().map(|b| (b.index, b.id)).collect();
         assert_eq!(left.len(), MAX_PLAYERS - 3);
         assert_eq!(left[0], (2, u64::MAX - 2));
+        assert!(run("/bot remove all extra", &mut bots).is_err());
+        assert_eq!(bots.len(), left.len());
+        assert_eq!(
+            run("/bots remove all", &mut bots).unwrap(),
+            "removed all bots"
+        );
+        assert!(bots.is_empty());
+        assert_eq!(
+            run("/bot remove all", &mut bots).unwrap_err(),
+            "No bots to remove."
+        );
     }
 
     #[cfg(feature = "client")]
@@ -8728,7 +8904,7 @@ mod tests {
         let mut seen = vec![];
         let mut respawned = false;
         // Chat allows one message a second.
-        for tick in 0..480 {
+        for tick in 0..560 {
             match tick {
                 16 => client.say("/kill".into()),
                 96 => client.say("/logout".into()),
@@ -8736,6 +8912,7 @@ mod tests {
                 256 => client.say("/login admin".into()),
                 336 => client.say("/match start".into()),
                 416 => client.say("/match restart".into()),
+                496 => client.say("/logout".into()),
                 _ => {}
             }
             let cmd = Input {
@@ -8747,13 +8924,14 @@ mod tests {
             respawned |= tick > 300 && !alive && player.health.hp > 0;
             if tick % 80 == 79 {
                 seen.push(client.admin());
+                assert_eq!(client.can_inspect(), (256..496).contains(&tick));
             }
             std::thread::sleep(Duration::from_secs_f32(DT));
         }
         assert_eq!(
             seen,
-            [true, false, false, true, true, true],
-            "local, signed out, wrong password, retry, new round, after it"
+            [true, false, false, true, true, true, false],
+            "local, signed out, wrong password, retry, new round, after it, signed out"
         );
         assert!(respawned, "respawned while signed in");
         let notices: Vec<_> = client
@@ -8933,6 +9111,7 @@ mod tests {
         let mut held_at = None;
         let mut first_frozen = None;
         let mut largest_correction: f32 = 0.;
+        let mut next = std::time::Instant::now();
         for tick in 0..640 {
             if tick == 80 {
                 host.say("/match start".into());
@@ -8969,7 +9148,12 @@ mod tests {
                 );
                 return;
             }
-            std::thread::sleep(Duration::from_secs_f32(DT));
+            // Pace by deadline, as the game's fixed timestep does: sleep
+            // overshoot (large on macOS) would otherwise leave this client
+            // ticking slower than the server, which then repeats a held
+            // input and corrects the walk by a step (#592).
+            next += Duration::from_secs_f32(DT);
+            std::thread::sleep(next.saturating_duration_since(std::time::Instant::now()));
         }
         panic!("the player never moved off spawn ({frozen_ticks} frozen ticks)");
     }
@@ -9067,6 +9251,9 @@ mod tests {
                 guest.environment()
             );
         };
+        step(true, "/time sunset", &|h, g| {
+            h.environment().time == TimeOfDay::Sunset && g.environment().time == TimeOfDay::Sunset
+        });
         let night = Environment {
             time: TimeOfDay::Night,
             weather: Weather::Default,
@@ -9104,6 +9291,102 @@ mod tests {
             std::thread::sleep(Duration::from_secs_f32(DT));
         }
         panic!("the late joiner was not told: {:?}", late.environment());
+    }
+
+    #[cfg(feature = "client")]
+    #[test]
+    fn installed_maps_reach_a_connected_player_without_a_rescan() {
+        use sha2::{Digest, Sha256};
+        // Isolate the package environment and the active map registry from
+        // all the other servers running concurrently in this test binary.
+        const CHILD: &str = "FC_CATALOG_TEST_CHILD";
+        const KEY: &str = "catalog-test";
+        if std::env::var_os(CHILD).is_none() {
+            let root = std::env::temp_dir().join(format!("fc-catalog-{}", std::process::id()));
+            std::fs::create_dir(&root).unwrap();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "installed_maps_reach_a_connected_player_without_a_rescan",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .env("FC_PACKAGES", &root)
+                .env("FC_JOIN_KEY", KEY)
+                .env_remove("FC_MAP_STATE_FILE")
+                .status()
+                .unwrap();
+            std::fs::remove_dir_all(root).unwrap();
+            assert!(status.success());
+            return;
+        }
+        let root = std::path::PathBuf::from(std::env::var_os("FC_PACKAGES").unwrap())
+            .join(format!("{:x}", Sha256::digest(KEY)));
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            serve(listener, Level::Range, &[], GameMode::Deathmatch).unwrap();
+        });
+        let mut client = Client::with_latency(&addr, 0).unwrap();
+        let (mut map, mut player) = client.world();
+        let wait = |client: &mut Client, map: &mut Range, player: &mut Player, slug: &str| {
+            let start = Instant::now();
+            loop {
+                client.update(default(), player, map).unwrap();
+                if let Some((list, current)) = client.maps()
+                    && list.iter().any(|s| s == slug)
+                {
+                    assert_eq!(current, "range");
+                    assert_eq!(list.iter().filter(|s| *s == slug).count(), 1);
+                    assert_eq!(map.3, Level::Range);
+                    println!("{slug} visible after {:?}", start.elapsed());
+                    break;
+                }
+                assert!(start.elapsed() < Duration::from_secs(20), "missing {slug}");
+                std::thread::sleep(Duration::from_millis(15));
+            }
+        };
+        wait(&mut client, &mut map, &mut player, "range");
+        let direct = root.join("courtyard/current/assets/maps");
+        std::fs::create_dir_all(&direct).unwrap();
+        let layout = direct.join("courtyard.map.json");
+        std::fs::write(&layout, b"{").unwrap();
+        let stage = root.join("plaza/revision/assets/maps");
+        std::fs::create_dir_all(&stage).unwrap();
+        let mut fixture = maps::fixture(Level::Castle);
+        fixture.id = "plaza".into();
+        std::fs::write(stage.join("plaza.map.json"), maps::to_bytes(&fixture)).unwrap();
+        std::fs::rename(root.join("plaza/revision"), root.join("plaza/current")).unwrap();
+        wait(&mut client, &mut map, &mut player, "plaza");
+        assert!(!client.maps().unwrap().0.iter().any(|s| s == "courtyard"));
+        fixture.id = "courtyard".into();
+        std::fs::write(layout, maps::to_bytes(&fixture)).unwrap();
+        wait(&mut client, &mut map, &mut player, "courtyard");
+        assert!(client.admin());
+        client.say("/map courtyard".into());
+        let start = Instant::now();
+        while client.level != Level::Castle {
+            if client.error.is_some() {
+                client.reconnect(false);
+            } else if let Err(e) = client.update(default(), &mut player, &mut map) {
+                client.error = Some(e.to_string());
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(20),
+                "map switch failed"
+            );
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        let mut guest = Client::with_latency(&addr, 0).unwrap();
+        let (mut map, mut player) = guest.world();
+        assert_eq!(map.3, Level::Castle);
+        while guest.maps().is_none() {
+            guest.update(default(), &mut player, &mut map).unwrap();
+            assert!(start.elapsed() < Duration::from_secs(30));
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        let (list, current) = guest.maps().unwrap();
+        assert_eq!(current, "courtyard");
+        assert_eq!(list.iter().filter(|s| *s == current).count(), 1);
     }
 
     #[cfg(feature = "client")]
@@ -10336,11 +10619,14 @@ mod tests {
         let mut guest = Client::with_latency(&addr, 0).unwrap();
         let (mut map, mut player) = host.world();
         let (mut guest_map, mut other) = guest.world();
-        for tick in 0..300 {
+        for tick in 0..460 {
             match tick {
                 16 => host.say("/teamtime 5".into()),
-                96 => host.say("/teamkills 15".into()),
-                176 => host.say("/match start".into()),
+                // Any score up to the limit (#641); one past it is refused.
+                96 => host.say("/teamkills 42".into()),
+                176 => host.say(format!("/teamkills {}", TEAM_KILLS_MAX + 1)),
+                256 => host.say("/teamkills 0".into()),
+                336 => host.say("/match start".into()),
                 _ => {}
             }
             host.update(default(), &mut player, &mut map).unwrap();
@@ -10351,7 +10637,7 @@ mod tests {
             let game = client.game().expect("team match state");
             assert_eq!(game.mode, GameMode::Team);
             assert_eq!(game.phase, Phase::Live);
-            assert_eq!(game.limit, 15);
+            assert_eq!(game.limit, 42);
             assert!(
                 (295..=300).contains(&game.seconds.saturating_sub(u32::from(game.freeze))),
                 "{game:?}"
@@ -10374,6 +10660,7 @@ mod tests {
             match tick {
                 16 => client.say("/bot add 4".into()),
                 96 => client.say("/bot remove 1".into()),
+                160 => client.say("/bots remove all".into()),
                 _ => {}
             }
             client.update(default(), &mut player, &mut map).unwrap();
@@ -10394,7 +10681,8 @@ mod tests {
                 vec![],
                 vec![bot_name(0)],
                 vec![bot_name(1), bot_name(0)],
-                vec![bot_name(1)]
+                vec![bot_name(1)],
+                vec![]
             ]
         );
     }

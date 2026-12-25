@@ -1539,6 +1539,9 @@ fn packages_root() -> Option<PathBuf> {
     Some(PathBuf::from(root).join(format!("{:x}", Sha256::digest(key.as_bytes()))))
 }
 
+/// Largest layout a joining player can download.
+pub const MAX_LAYOUT_BYTES: usize = 8 * 1024 * 1024;
+
 /// Why a staged map package cannot be activated (#181).
 #[derive(Debug, PartialEq)]
 enum PackageError {
@@ -1574,6 +1577,9 @@ fn read_package(
     let rel = format!("assets/maps/{slug}.map.json");
     let bytes =
         std::fs::read(folder.join(&rel)).map_err(|e| reject(format!("cannot read {rel}: {e}")))?;
+    if bytes.len() > MAX_LAYOUT_BYTES {
+        return Err(reject("layout exceeds transfer limit".into()));
+    }
     let mut map: MapFile = serde_json::from_slice(&bytes)
         .map_err(|e| reject(format!("{rel} is not a valid layout: {e}")))?;
     let scene = match map.visual_scene.as_deref() {
@@ -1679,9 +1685,8 @@ pub fn active_is_uploaded(level: Level) -> bool {
         .is_some_and(|c| c.uploaded)
 }
 
-/// Discover all available map slugs from bundled `assets/maps/*.map.json` and
-/// any staged PVC packages under `FC_PACKAGES` (#129).
-pub fn discover_maps() -> Vec<String> {
+/// The base catalog, before any server packages override bundled maps.
+pub fn bundled_maps() -> BTreeSet<String> {
     let mut found = BTreeSet::new();
     if let Ok(entries) = std::fs::read_dir(bundled("assets/maps")) {
         for entry in entries.flatten() {
@@ -1693,6 +1698,13 @@ pub fn discover_maps() -> Vec<String> {
             }
         }
     }
+    found
+}
+
+/// Discover all available map slugs from bundled `assets/maps/*.map.json` and
+/// any staged PVC packages under `FC_PACKAGES` (#129).
+pub fn discover_maps() -> Vec<String> {
+    let mut found = bundled_maps();
     if let Some(root) = packages_root()
         && let Ok(entries) = std::fs::read_dir(root)
     {
@@ -2052,6 +2064,16 @@ mod tests {
                 hit.map(|h| h.name)
             );
         }
+        // Keep the full sidewalk approaches clear of the street lamp
+        // and utility cabinet, including the edges nearest the divider.
+        for x in [-0.4, 0., 2., 2.4] {
+            for z in [10., 10.5, 11., 11.3, 11.5] {
+                assert!(
+                    range.fits(Vec3::new(x, 0.108, z), crate::sim::STAND_HEIGHT),
+                    "blocked shop approach at {x},{z}"
+                );
+            }
+        }
         // The bakery's bay window stops walkers before its glass.
         let hit = range
             .ray(Vec3::new(6.3, 1.2, 10.5), Vec3::Z, 2.)
@@ -2093,6 +2115,21 @@ mod tests {
             let over = range.ray(Vec3::new(x, 1.2, 8.), Vec3::Z, 2.9);
             assert!(over.is_none(), "a shot clears the hedge at {x}");
         }
+        // The bench used to intersect the window, with both front faces
+        // at the same depth. Keep even the rear of the backrest clear.
+        let terrace_piece = |size| {
+            map.decorations
+                .iter()
+                .find(|d| {
+                    (-22. ..-19.).contains(&d.pos[0])
+                        && (11. ..12.).contains(&d.pos[2])
+                        && d.size == size
+                })
+                .expect("restaurant terrace furnishing")
+        };
+        let pane = terrace_piece([1.5, 1.5, 0.04]);
+        let back = terrace_piece([2.24, 0.42, 0.06]);
+        assert!(back.pos[2] + back.size[2] / 2. < pane.pos[2] - pane.size[2] / 2.);
         // The fascia's name board, in cream on Italian green.
         let name = map
             .signs
@@ -2186,6 +2223,62 @@ mod tests {
     }
 
     #[test]
+    fn embassy_window_frames_stand_proud_of_the_stone_reveals() {
+        // A frame face lying on the wall face beside it flickers through it
+        // at every angle (#602). Bounds of a box turned only about y.
+        fn bounds(pos: [f32; 3], size: [f32; 3], rot: [f32; 4]) -> Option<[[f32; 2]; 3]> {
+            let size = match rot {
+                [0., 0., 0., _] if rot[3].abs() > 0.999 => size,
+                [0., y, 0., w] if (y.abs() - w.abs()).abs() < 1e-3 => [size[2], size[1], size[0]],
+                _ => return None,
+            };
+            Some(std::array::from_fn(|i| {
+                [pos[i] - size[i] / 2., pos[i] + size[i] / 2.]
+            }))
+        }
+        let map = fixture(Level::Embassy);
+        let stone: Vec<_> = map
+            .solids
+            .iter()
+            .filter(|s| s.name == "stone")
+            .filter_map(|s| bounds(s.pos, s.size, s.rot))
+            .collect();
+        // Pale trim set in the wall around a glazed window.
+        let around_window = |[x, y, z]: [f32; 3]| {
+            map.windows.iter().any(|w| {
+                let [wx, wy, wz] = w.pos;
+                (y - wy).abs() < 1.2
+                    && (((x - wx).abs() < 0.3 && (z - wz).abs() < 1.2)
+                        || ((z - wz).abs() < 0.3 && (x - wx).abs() < 1.2))
+            })
+        };
+        let frames: Vec<_> = map
+            .decorations
+            .iter()
+            .filter(|d| d.material.color == 0xdccca6 && d.shape == Shape::Box)
+            .filter(|d| around_window(d.pos))
+            .filter_map(|d| bounds(d.pos, d.size, d.rot))
+            .collect();
+        assert!(frames.len() > 60, "{} frame pieces", frames.len());
+        let mut tied = vec![];
+        for frame in &frames {
+            for wall in &stone {
+                for axis in 0..3 {
+                    let across = [0, 1, 2]
+                        .map(|a| frame[a][1].min(wall[a][1]) - frame[a][0].max(wall[a][0]));
+                    let touches = (0..3).filter(|&a| a != axis).all(|a| across[a] > 0.003);
+                    for side in 0..2 {
+                        if touches && (frame[axis][side] - wall[axis][side]).abs() < 0.0015 {
+                            tied.push((frame[axis][side], axis, side));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(tied.is_empty(), "frame faces lie on stone faces: {tied:?}");
+    }
+
+    #[test]
     fn embassy_firehouse_port_opens_onto_an_apparatus_bay() {
         let map = fixture(Level::Embassy);
         assert!(map.signs.iter().any(|s| s.text == "FIRE STATION"));
@@ -2204,6 +2297,25 @@ mod tests {
                 "{leaf:?}"
             );
         }
+        // The pale capitals and keystone overlap the arch stones. Their
+        // faces must stand proud of the brickwork to avoid depth flicker.
+        let fronts = |color| {
+            map.decorations
+                .iter()
+                .filter(|d| {
+                    let [x, y, z] = d.pos;
+                    (34.9..39.1).contains(&x)
+                        && (2.7..4.7).contains(&y)
+                        && (11.9..12.).contains(&z)
+                        && d.material.color == color
+                })
+                .map(|d| d.pos[2] - d.size[2] / 2.)
+                .collect::<Vec<_>>()
+        };
+        let trim = fronts(0xb6a284);
+        let bricks = fronts(0x7a3b2e);
+        assert_eq!((trim.len(), bricks.len()), (3, 8));
+        assert!(trim.iter().all(|t| bricks.iter().all(|b| t + 0.01 < *b)));
         // Through the middle of the port, and through each leaf.
         let rays = [36.2, 37.8].map(|x| Vec3::new(x, 1.4, 10.));
         for origin in rays {
@@ -2483,11 +2595,11 @@ mod tests {
         let map = fixture(Level::Embassy);
         let range = map.to_range(Level::Embassy).unwrap();
         let lamps = [
-            (-36., -7., 1.),
+            (-40., -7., 1.), // West Road, aligned with the brick corner (#654).
             (-6., -7., 1.),
             (18., -7., 1.),
             (-24., 11.5, -1.),
-            (0., 11.5, -1.),
+            (-5.7, 10.1, -1.),
             (24., 11.5, -1.),
         ];
         for (x, z, out) in lamps {
@@ -2594,6 +2706,40 @@ mod tests {
                 .ray(center, Vec3::NEG_Z, 5.)
                 .expect("bollard stops shots");
             assert_eq!(hit.name, "metal");
+        }
+    }
+
+    /// The long stone strips laid flat in the West and East Lawn are gone
+    /// (#623); the row of lawn trees beside them stays.
+    #[test]
+    fn embassy_lawns_have_no_stone_strips() {
+        let map = fixture(Level::Embassy);
+        let strip = |d: &&Decoration| {
+            (d.pos[0].abs() - 17.2).abs() < 0.5
+                && (-43. ..-31.).contains(&d.pos[2])
+                && d.pos[1] < 0.1
+                && d.size[2] > 2.
+        };
+        assert_eq!(map.decorations.iter().filter(strip).count(), 0);
+        let trees = map
+            .scenery
+            .iter()
+            .filter(|s| (s.pos[0].abs() - 18.7).abs() < 0.1 && (-52. ..-18.).contains(&s.pos[2]));
+        assert_eq!(trees.count(), 16);
+    }
+
+    /// The knee-high sandstone box posts along the Main Street pavement are
+    /// gone (#655); the slim burgundy bollards remain the only posts there.
+    #[test]
+    fn embassy_main_street_pavement_has_no_box_posts() {
+        let map = fixture(Level::Embassy);
+        let range = map.to_range(Level::Embassy).unwrap();
+        for x in [-34., -31., -28., 14., 17., 20.] {
+            // 0.3 m keeps the sign pole at x = -31.42 out of the window.
+            let here = |p: [f32; 3]| (p[0] - x).abs() < 0.3 && (p[2] + 6.).abs() < 0.3;
+            assert!(!map.solids.iter().any(|s| here(s.pos)), "post at x={x}");
+            let hit = range.ray(Vec3::new(x, 0.35, -3.), Vec3::NEG_Z, 5.);
+            assert!(hit.is_none_or(|h| h.name != "stone"), "post at x={x}");
         }
     }
 
@@ -3296,6 +3442,235 @@ mod tests {
                 && d.pos[1] + d.size[1] / 2. < 0.02
         });
         assert!(floor, "no plank floor across the shop");
+    }
+
+    /// Embassy's facades show a little earlier fighting (#584): bullet holes
+    /// beside a few doorways and two blast scars, each flush on a building's
+    /// street face, spread down both sides of the street, and clear of the
+    /// windows and doors so those still read from across the street.
+    #[test]
+    fn embassy_facades_carry_scattered_battle_damage() {
+        const PIT: u32 = 0x1f1b18;
+        const SOOT: [u32; 3] = [0x1e1c1a, 0x2a2724, 0x37332f];
+        let file = fixture(Level::Embassy);
+        // The outer townhouse walls and the street face each looks onto.
+        let faces: Vec<_> = file
+            .solids
+            .iter()
+            .filter(|s| {
+                ["brick", "concrete", "facade"].contains(&s.name.as_str())
+                    && s.size[0] < 0.1
+                    && (s.pos[0].abs() - 50.7).abs() < 0.9
+            })
+            .map(|s| (s, s.pos[0] - s.pos[0].signum() * s.size[0] / 2.))
+            .collect();
+        let on_face = |d: &Decoration| {
+            faces.iter().position(|(s, plane)| {
+                (d.pos[0] - plane).abs() < 0.05
+                    && d.pos[0].abs() < plane.abs()
+                    && (d.pos[2] - s.pos[2]).abs() < s.size[2] / 2.
+                    && d.pos[1] < s.pos[1] + s.size[1] / 2.
+            })
+        };
+        let pits: Vec<_> = file
+            .decorations
+            .iter()
+            .filter(|d| d.material.color == PIT)
+            .collect();
+        let soot: Vec<_> = file
+            .decorations
+            .iter()
+            .filter(|d| SOOT.contains(&d.material.color))
+            .collect();
+        assert!(pits.len() >= 30, "bullet holes: {}", pits.len());
+        assert!(soot.len() >= 6, "blast soot: {}", soot.len());
+        let mut walls = std::collections::BTreeMap::<usize, Vec<[f32; 3]>>::new();
+        for d in pits.iter().chain(&soot) {
+            let wall =
+                on_face(d).unwrap_or_else(|| panic!("mark off a street face at {:?}", d.pos));
+            walls.entry(wall).or_default().push(d.pos);
+            assert!(
+                d.size.iter().all(|&v| v <= 1.1),
+                "a mark, not a panel: {:?}",
+                d.size
+            );
+        }
+        // Most facades stay intact, and damage reaches both sides of the street.
+        assert!(
+            (6..=10).contains(&walls.len()),
+            "damaged facades: {}",
+            walls.len()
+        );
+        assert!(walls.len() * 3 < faces.len(), "most facades intact");
+        let sides: std::collections::BTreeSet<_> =
+            walls.keys().map(|&w| faces[w].0.pos[0] > 0.).collect();
+        assert_eq!(sides.len(), 2, "both sides of the street");
+        // The bursts differ: no two walls carry the same pattern.
+        let shapes: std::collections::BTreeSet<_> = walls
+            .values()
+            .map(|marks| {
+                let (u, v) = (marks[0][2], marks[0][1]);
+                let mut shape: Vec<_> = marks
+                    .iter()
+                    .map(|p| {
+                        (
+                            ((p[2] - u) * 100.).round() as i32,
+                            ((p[1] - v) * 100.).round() as i32,
+                        )
+                    })
+                    .collect();
+                shape.sort();
+                shape
+            })
+            .collect();
+        assert_eq!(shapes.len(), walls.len(), "repeated damage pattern");
+        // Window panes and door leaves stay clear of every mark.
+        let openings: Vec<_> = file
+            .decorations
+            .iter()
+            .filter(|d| {
+                d.size[0] <= 0.02
+                    && (d.material.color == 0x2a3843
+                        || (0.6..1.0).contains(&d.size[1]) && (0.25..0.5).contains(&d.size[2]))
+                    && on_face(d).is_some()
+            })
+            .collect();
+        assert!(openings.len() > 100, "openings found: {}", openings.len());
+        for d in pits.iter().chain(&soot) {
+            for o in &openings {
+                let apart = |axis: usize| {
+                    (d.pos[axis] - o.pos[axis]).abs() >= (d.size[axis] + o.size[axis]) / 2.
+                };
+                assert!(
+                    (d.pos[0] - o.pos[0]).abs() > 0.3 || apart(1) || apart(2),
+                    "mark at {:?} over the opening at {:?}",
+                    d.pos,
+                    o.pos
+                );
+            }
+        }
+    }
+
+    /// The guard booth west of Embassy's Main Gate is gone (#562): nothing
+    /// stands, hangs or glows between the perimeter wall and the courtyard
+    /// there, while the gate posts and the wall's railing stay.
+    #[test]
+    fn embassy_kiosk_stands_on_the_pavement_dressed_on_every_side() {
+        let file = fixture(Level::Embassy);
+        let body = file
+            .solids
+            .iter()
+            .find(|s| {
+                s.name == "wood" && s.size == [1.8, 2.0, 1.8] && (s.pos[0] - 32.).abs() < 0.01
+            })
+            .expect("the Main Street kiosk");
+        let [bx, _, bz] = body.pos;
+        let kiosk = |p: [f32; 3]| (p[0] - bx).abs() < 1.2 && (p[2] - bz).abs() < 1.6 && p[1] < 2.7;
+        let pavement = file
+            .solids
+            .iter()
+            .find(|s| {
+                s.name == "stone"
+                    && s.pos[1] + s.size[1] / 2. < 0.12
+                    && (s.pos[0] - bx).abs() < s.size[0] / 2.
+                    && (s.pos[2] - bz).abs() < s.size[2] / 2.
+            })
+            .expect("the pavement under the kiosk");
+        let (back, curb) = (
+            pavement.pos[2] - pavement.size[2] / 2.,
+            pavement.pos[2] + pavement.size[2] / 2.,
+        );
+        // Every part, counter and roof included, stays over the pavement (#609).
+        let parts = file
+            .solids
+            .iter()
+            .map(|s| (s.pos, s.size, s.rot))
+            .chain(file.decorations.iter().map(|d| (d.pos, d.size, d.rot)))
+            .filter(|(p, _, _)| kiosk(*p));
+        let mut count = 0;
+        for (p, size, rot) in parts {
+            let half = if rot[1].abs() > 1e-4 {
+                size[0].hypot(size[2]) / 2.
+            } else {
+                size[2] / 2.
+            };
+            assert!(
+                p[2] - half >= back && p[2] + half <= curb,
+                "kiosk part at {p:?} reaches z {}..{} beyond the pavement {back}..{curb}",
+                p[2] - half,
+                p[2] + half
+            );
+            count += 1;
+        }
+        assert!(count > 40, "kiosk parts: {count}");
+        // Something to look at on all four sides and on the roof.
+        let on = |face: &dyn Fn([f32; 3]) -> bool| {
+            file.decorations
+                .iter()
+                .filter(|d| kiosk(d.pos) && face(d.pos))
+                .count()
+        };
+        let sides = [
+            ("counter", on(&|p| p[2] > bz + 0.88 && p[1] < 2.2)),
+            ("back", on(&|p| p[2] < bz - 0.92)),
+            ("street end", on(&|p| p[0] > bx + 0.92)),
+            ("door end", on(&|p| p[0] < bx - 0.92)),
+            ("roof", on(&|p| p[1] > 2.25)),
+        ];
+        for (side, n) in sides {
+            assert!(n >= 3, "{side} carries {n} details");
+        }
+        let map = file.to_range(Level::Embassy).unwrap();
+        // The road beside the curb is clear, and so is a walkway behind.
+        for z in [curb + 0.1, back + 0.4] {
+            let from = Vec3::new(bx - 3., 1.0, z);
+            assert!(map.ray(from, Vec3::X, 6.).is_none(), "blocked along z {z}");
+        }
+        // The kiosk itself still stops a player or a round.
+        let hit = map.ray(Vec3::new(bx - 3., 1.0, bz), Vec3::X, 6.);
+        assert!(hit.is_some(), "the kiosk is solid");
+    }
+
+    #[test]
+    fn embassy_main_gate_has_no_guard_booth() {
+        let file = fixture(Level::Embassy);
+        let booth = |p: [f32; 3]| (-6.0..=-3.4).contains(&p[0]) && (-12.6..=-10.2).contains(&p[2]);
+        let standing: Vec<_> = file
+            .solids
+            .iter()
+            .filter(|s| booth(s.pos) && s.size[1] > 0.1)
+            .collect();
+        assert!(standing.is_empty(), "booth solids left: {standing:?}");
+        assert!(
+            !file.decorations.iter().any(|d| booth(d.pos)),
+            "booth dressing left"
+        );
+        assert!(!file.lights.iter().any(|l| booth(l.pos)), "booth lamp left");
+        let map = file.to_range(Level::Embassy).unwrap();
+        // Across where the booth stood, from the wall to the courtyard.
+        for x in [-5.3, -4.7, -4.1] {
+            for y in [0.5, 1.5] {
+                let from = Vec3::new(x, y, -10.3);
+                assert!(
+                    map.ray(from, Vec3::NEG_Z, 2.2).is_none(),
+                    "blocked at {from}"
+                );
+            }
+        }
+        // The gate posts and the perimeter railing are still there.
+        for x in [-2.3, 2.3] {
+            assert!(
+                file.solids
+                    .iter()
+                    .any(|s| s.pos == [x, 1.3, -10.] && s.size == [0.5, 2.6, 0.5])
+            );
+        }
+        let rails = file
+            .solids
+            .iter()
+            .filter(|s| s.name == "wood" && s.pos[2] == -10. && (-8.0..-4.0).contains(&s.pos[0]))
+            .count();
+        assert_eq!(rails, 10, "railing balusters beside the gate");
     }
 
     /// The telephone booth on Embassy's west sidewalk has three glazed sides,

@@ -227,3 +227,35 @@ shared-machine measurements.
 GPU p99 was worse on the combined variant. I dropped the wall merge
 to keep per-wall culling. Repeat the GPU runs on an idle machine with
 the remaining changes before drawing conclusions about frame pacing.
+
+## Embassy rendering and GPU occlusion retest (#574)
+
+Release client on Apple M5 Pro, Metal, High, windowed 2560×1440.
+Use FC_FRAME_WARMUP=100, FC_FRAME_COUNT=845, FC_SHOT_SETTLE=120,
+FC_SHOT_TIMING_ONLY=1 and the Metal HUD logging above. The route was
+
+```
+FC_SHOT='-27,0,-13,36,-11;6,0,7,0,-12;-26,0,6.8,-62,-6;-25,0,-63.3,0,-4;-25,0,-63.3,64,-6;-25,0,-63.3,-116,-6;-25,0,-63.3,0,-4;-25,0,-63.3,64,-6'
+```
+
+All seven runs completed with 845 frames each. Times are milliseconds.
+GPU samples cover 845 indices per run except occlusion, which reported 843.
+
+| Run in order | Frame p50 / p99 / max | GPU p50 / p99 / max |
+|---|---|---|
+| Baseline 84e93ff | 16.66 / 20.78 / 237.50 | 5.79 / 10.18 / 11.59 |
+| Combined | 16.59 / 21.28 / 237.45 | 5.61 / 10.49 / 11.58 |
+| Combined with GPU occlusion | 16.66 / 20.16 / 367.72 | 6.89 / 12.96 / 13.94 |
+| Combined with dynamic target 144 | 16.65 / 21.51 / 33.84 | 5.05 / 9.19 / 9.69 |
+| Batching alone | 16.54 / 40.49 / 75.83 | 5.85 / 10.40 / 11.07 |
+| Baseline repeat | 16.66 / 21.69 / 30.77 | 5.96 / 10.18 / 11.22 |
+| Combined repeat | 16.67 / 23.06 / 46.31 | 6.11 / 10.30 / 11.29 |
+
+Batching reduced median visible meshes from 6,007 to 5,281. The combined
+build included the intervening HUD, scope and frame cap merges through
+8d1abc8 with no cap selected. The median stayed near 60 FPS and frame p99
+was slightly worse in both pairs. These runs show less submission work,
+with no demonstrated improvement in frame pacing. Dynamic resolution
+and shadow changes share a target so the GPU reduction cannot be
+attributed to shadows alone. GPU occlusion increased both median and p99
+GPU time. Keep it opt-in on this machine.

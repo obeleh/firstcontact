@@ -15,6 +15,7 @@ pub enum TimeOfDay {
     Dawn,
     Day,
     Night,
+    Sunset,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,7 +39,13 @@ pub struct Environment {
 }
 
 impl TimeOfDay {
-    pub const ALL: [Self; 4] = [Self::Default, Self::Dawn, Self::Day, Self::Night];
+    pub const ALL: [Self; 5] = [
+        Self::Default,
+        Self::Dawn,
+        Self::Day,
+        Self::Sunset,
+        Self::Night,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -46,6 +53,7 @@ impl TimeOfDay {
             Self::Dawn => "Dawn",
             Self::Day => "Day",
             Self::Night => "Night",
+            Self::Sunset => "Sunset",
         }
     }
 
@@ -181,6 +189,10 @@ impl Atmosphere {
             TimeOfDay::Day => Some(([4., 9., 2.], 88000., 0xfff6ea, 1.05, 0xffffff, 0xffffff)),
             // A low sun in the east, warm light and a pink sky.
             TimeOfDay::Dawn => Some(([-9., 1.7, 3.], 21000., 0xffb37c, 0.5, 0xffd9c4, 0xf2b896)),
+            // Western sun casts long shadows. Cool skylight keeps doorways readable.
+            TimeOfDay::Sunset => {
+                Some(([9., 1.45, -2.], 16500., 0xff9752, 0.44, 0xb9c9ed, 0xffac89))
+            }
             // Moonlight: faint and blue. Night vision is the answer.
             TimeOfDay::Night => Some(([3., 7., -5.], 900., 0x9db4ff, 0.06, 0x8ea6ff, 0x141c33)),
         };
@@ -197,8 +209,9 @@ impl Atmosphere {
         let w = match env.weather {
             Weather::Default => None,
             //            sun  amb   fog start, end, colour, sky   rain lightning wind rain downpour
+            // A light aerial haze beyond close combat, about 9% at 100 m.
             Weather::Clear => Some((
-                1.0, 1.0, 120., 900., FOG_COLOR, 0xffffff, 0., false, 0., 0., 0.,
+                1.0, 1.0, 35., 720., FOG_COLOR, 0xffffff, 0., false, 0., 0., 0.,
             )),
             Weather::Clouded => Some((
                 0.25, 0.9, 50., 320., 0xb4bbc0, 0xa9b0b6, 0., false, 0.22, 0., 0.,
@@ -274,6 +287,24 @@ mod tests {
     }
 
     #[test]
+    fn clear_keeps_nearby_targets_sharp_and_softens_the_distance() {
+        let clear = Atmosphere::new(
+            None,
+            Environment {
+                weather: Weather::Clear,
+                ..Default::default()
+            },
+        );
+        // The camera uses linear fog between the two distances.
+        let haze = |distance: f32| {
+            ((distance - clear.fog_start) / (clear.fog_end - clear.fog_start)).clamp(0., 1.)
+        };
+        assert_eq!(haze(30.), 0.);
+        assert!((0.01..0.05).contains(&haze(50.)));
+        assert!((0.07..0.12).contains(&haze(100.)));
+    }
+
+    #[test]
     fn presets_order_light_visibility_and_rain_as_named() {
         let at = |time, weather| Atmosphere::new(None, Environment { time, weather });
         let (day, dawn, night) = (
@@ -287,6 +318,11 @@ mod tests {
         // Dawn's sun is low and night's light is blue.
         let elevation = |d: [f32; 3]| d[1] / (d[0] * d[0] + d[2] * d[2]).sqrt();
         assert!(elevation(dawn.sun_direction) < 0.25 && elevation(day.sun_direction) > 1.);
+        let sunset = at(TimeOfDay::Sunset, Weather::Default);
+        assert!(sunset.sun_direction[0] * dawn.sun_direction[0] < 0.);
+        assert!((0.0..0.25).contains(&elevation(sunset.sun_direction)));
+        assert!(sunset.sun_color[0] > sunset.sun_color[2]);
+        assert!(sunset.ambient_tint[0] < sunset.ambient_tint[2]);
         assert!(night.sun_color[2] > night.sun_color[0]);
 
         let w = |weather| at(TimeOfDay::Default, weather);

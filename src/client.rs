@@ -26,6 +26,8 @@ mod foliage;
 mod fountain;
 #[path = "frag.rs"]
 mod frag;
+#[path = "frame_cap.rs"]
+mod frame_cap;
 #[path = "freeze.rs"]
 mod freeze;
 #[path = "hud_style.rs"]
@@ -81,6 +83,8 @@ mod view_finish;
 use crate::{net, sim};
 #[path = "cache_settings.rs"]
 mod cache_settings;
+#[path = "facade_batches.rs"]
+mod facade_batches;
 #[path = "level_editor.rs"]
 mod level_editor;
 #[path = "match_hud.rs"]
@@ -106,6 +110,8 @@ mod sky;
 mod surfaces;
 #[path = "texture_stream.rs"]
 mod texture_stream;
+#[path = "wall_visibility.rs"]
+mod wall_visibility;
 use bevy::{
     input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollUnit},
     prelude::*,
@@ -125,7 +131,7 @@ mod watch;
 #[derive(Component)]
 struct Hud;
 #[derive(Component)]
-struct StanceLabel;
+struct DiagnosticTitle;
 #[derive(Component)]
 struct DownPromptPanel;
 /// The open or close offer for the door in view (#270).
@@ -237,6 +243,7 @@ struct Controls {
     previous_weapon: Vec3,
     reload: bool,
     debug: bool,
+    diagnostics: bool,
     reveal: bool,
     elapsed: f32,
     sounds: Vec<Sound>,
@@ -351,9 +358,6 @@ fn crawl_audio(
     }
 }
 
-/// Horizontal speed above the 3.8 run pace that only a sprint reaches.
-const SPRINT_SPEED: f32 = 4.5;
-
 /// Hard breathing that builds while you sprint and settles after (#187).
 ///
 /// `effort` climbs to 1 over about six seconds of sprinting and drains over
@@ -414,7 +418,7 @@ fn breath_audio(
         && p.jog
         && p.velocity == 0.
         && !p.jumped
-        && p.speed.xz().length() > SPRINT_SPEED;
+        && p.speed.xz().length() > SPRINT_THRESHOLD;
     let (gain, speed) = breath.step(sprinting, time.delta_secs());
     sink.set_volume(bevy::audio::Volume::Linear(gain * master.audible()));
     if gain == 0. {
@@ -510,6 +514,7 @@ impl ReloadView {
 }
 
 struct Sound {
+    damp_metal: bool,
     source: Option<Vec3>,
     path: &'static str,
     at: f32,
@@ -561,6 +566,7 @@ fn bolt_cycle(
 impl Sound {
     fn distant(path: &'static str, now: f32, distance: f32, volume: f32) -> Self {
         Self {
+            damp_metal: false,
             source: None,
             path,
             at: now + distance / 343.,
@@ -618,6 +624,7 @@ impl Hitmarker {
             HitKind::Kill => ("hit-kill.ogg", 1., 0.55),
         };
         Some(Sound {
+            damp_metal: false,
             source: None,
             path,
             at: now,
@@ -631,6 +638,7 @@ fn wound_sounds(previous: u8, health: injury::Health, now: f32) -> impl Iterator
     (previous..health.hits)
         .enumerate()
         .map(move |(i, hit)| Sound {
+            damp_metal: false,
             source: None,
             path: "wound.ogg",
             at: now + i as f32 * 0.035,
@@ -772,6 +780,7 @@ fn near_miss_zing_sound(shot: &Shot, listener: Vec3, now: f32, index: usize) -> 
     let volume = 0.12 + 0.30 * closeness * closeness;
     let pitch = [1.0, 0.94, 1.06, 0.97, 1.04][index % 5];
     Some(Sound {
+        damp_metal: false,
         source: Some(closest),
         path: "zing.ogg",
         at: now,
@@ -794,6 +803,7 @@ fn impact_sound(shot: &Shot, listener: Vec3, now: f32, index: usize) -> Option<S
         let volume = body_hit_volume(dist)?;
         let delay = (dist / 343.).min(0.45);
         return Some(Sound {
+            damp_metal: false,
             source: Some(shot.end),
             path: "body.ogg",
             at: now + delay,
@@ -806,7 +816,14 @@ fn impact_sound(shot: &Shot, listener: Vec3, now: f32, index: usize) -> Option<S
     // The bullet's flight already passed before the landing was reported.
     let mut sound = Sound::distant(path, now, listener.distance(h.point), gain);
     sound.source = Some(h.point);
-    sound.speed = pitch;
+    // Slow the steel resonance without stretching its ring. Bounces,
+    // footsteps and spawn protection share this clip but keep their own tone.
+    sound.damp_metal = path == "metal.ogg";
+    sound.speed = if sound.damp_metal {
+        0.57 * pitch
+    } else {
+        pitch
+    };
     Some(sound)
 }
 
@@ -874,6 +891,16 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level, m
         main_menu::hide_hud
             .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
     );
+    app.add_systems(
+        PostUpdate,
+        (
+            wall_visibility::cull
+                .after(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
+            wall_visibility::shadow_detail
+                .after(bevy::light::SimulationLightSystems::CheckLightVisibility),
+        ),
+    );
+    app.add_systems(Update, muzzle_flash::finish_warmup);
     app.init_resource::<escape_menu::EscapeMenu>();
     if let Some(link) = link {
         app.insert_resource(link);
@@ -891,6 +918,8 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level, m
         )
         .add_systems(Update, (chat_display, kill_feed::update, console::update));
     let prefs = settings::Settings::default();
+    // The mixer starts at the saved level, before the first sound (#598).
+    let volume = prefs.volume();
     let detail = prefs.graphics();
     let anti_aliasing = prefs.anti_aliasing();
     let hidden_scenery = scene::HiddenScenery {
@@ -898,6 +927,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level, m
     };
     let window_mode = fullscreen::mode(prefs.fullscreen());
     app.insert_resource(prefs)
+        .insert_resource(volume::MasterVolume::at(volume))
         .insert_resource(detail)
         .insert_resource(anti_aliasing)
         .insert_resource(hidden_scenery)
@@ -922,6 +952,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level, m
         .add_systems(Update, feedback::draw)
         .init_resource::<muzzle_flash::MuzzleFlashes>()
         .init_resource::<night_vision::NightVision>()
+        .init_resource::<night_vision::PersonFinishes>()
         .init_resource::<wounds::WoundQueue>()
         .init_resource::<foliage::ProcessedFoliage>()
         .init_resource::<texture_stream::Stream>()
@@ -933,12 +964,20 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level, m
         .init_resource::<frag::Grenades>()
         .init_resource::<server_controls::ServerControls>()
         .init_resource::<dynamic_res::DynamicRes>()
+        .init_resource::<frame_cap::FrameCap>()
+        .add_systems(Last, frame_cap::limit)
         .init_resource::<kit_menu::KitMenu>()
         .init_resource::<theater::Theater>()
         .init_resource::<watch::Watch>()
         .init_resource::<level_editor::LevelEditor>()
         .add_plugins(
             DefaultPlugins
+                .set(bevy::audio::AudioPlugin {
+                    global_volume: bevy::audio::GlobalVolume::new(bevy::audio::Volume::Linear(
+                        volume::MasterVolume::at(volume).level(),
+                    )),
+                    ..default()
+                })
                 .set(AssetPlugin {
                     file_path: if std::path::Path::new("assets").is_dir() {
                         std::env::current_dir()
@@ -963,7 +1002,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level, m
         )
         .add_audio_source::<directional::Voice>()
         .add_plugins(kit::shadow_only_plugin)
-        .add_plugins((view_finish::plugin, garment::plugin))
+        .add_plugins((view_finish::plugin, garment::plugin, foliage::wind_plugin))
         // Needs the mesh and material assets of the default plugins.
         .init_resource::<rifle_models::RifleModels>()
         .add_systems(
@@ -1010,7 +1049,12 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level, m
         )
         .add_systems(
             Update,
-            (dev_shot::update, dev_shot::open_f5, fullscreen::toggle),
+            (
+                dev_shot::update,
+                dev_shot::open_f5,
+                dev_shot::goggles.before(dev_shot::update),
+                fullscreen::toggle,
+            ),
         )
         .add_systems(
             Update,
@@ -1030,6 +1074,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level, m
                 muzzle_flash::update.after(kit::remotes),
                 (
                     night_vision::update.after(muzzle_flash::update),
+                    night_vision::lift_people.after(night_vision::update),
                     night_vision::fit_tubes,
                     scope::update,
                 ),
@@ -1046,7 +1091,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level, m
                     spectate::update.after(display).after(kit::remotes),
                     spectate::hud.after(spectate::update).after(respawn_message),
                 ),
-                (scene::fps, callout::update),
+                (scene::fps, callout::update, scene::diagnostics),
                 scene::reticle.after(killcam::camera).after(watch::update),
                 scene::hit_arcs,
                 directional::update,
@@ -1066,7 +1111,6 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level, m
                     (
                         server_controls::update,
                         server_controls::tools_view,
-                        server_controls::team_limits_view,
                         server_controls::round_controls_view,
                     )
                         .chain(),
@@ -1101,11 +1145,12 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level, m
             Update,
             (
                 foliage::enhance_foliage,
+                foliage::grass_coverage.after(foliage::enhance_foliage),
                 foliage::sway.after(display),
                 flag::wave.after(display),
                 fountain::animate.after(display),
                 scene::tree_lods.after(display),
-                scene::round_details.after(display),
+                scene::mesh_details.after(display),
                 meadow::stream.after(scene::scenery).after(display),
                 scene::shadowless_meshes,
                 scene::shadow_quality,
@@ -1119,6 +1164,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level, m
     debug_geometry::configure(&mut app);
     watch::configure(&mut app);
     frame_log::install(&mut app);
+    warn_if_translated(&mut app);
     app.run();
 }
 #[derive(Component)]
@@ -1574,8 +1620,10 @@ fn input(
         c.movement = Vec2::ZERO;
         return;
     }
-    // Reveal, inspect, calibration and range reset live in the admin menu
-    // (F5) only (#288).
+    if keys.just_pressed(KeyI) && !prefs.bound(KeyI) && debug_geometry::authorized(link.as_deref())
+    {
+        c.debug = !c.debug;
+    }
     if prefs.just_pressed(&keys, KeyG) {
         if p.health.hp > 0 && p.equip <= 0. && p.frags > 0 && p.frag_cooldown <= 0. {
             grenade_audio::pin(&mut c);
@@ -1787,7 +1835,7 @@ fn remote_steps(c: &mut Controls, others: &[net::Pose], map: &Range, eye: Vec3) 
         }
         let (stride, gain) = if o.height < 1.6 {
             (0.95, 0.32)
-        } else if o.speed.length() > 4.2 {
+        } else if o.speed.length() > SPRINT_THRESHOLD {
             (1.84, 0.95)
         } else {
             (1.6, 0.65)
@@ -2198,7 +2246,7 @@ fn simulate(
     }
     let (stride, volume) = if p.height < 1.6 {
         (0.95, 0.24)
-    } else if p.jog && p.speed.xz().length() > 5. {
+    } else if p.jog && p.speed.xz().length() > SPRINT_THRESHOLD {
         // Sprint gait only at sprint speed, which needs the forward key (#100).
         (1.84, 0.78)
     } else {
@@ -2226,6 +2274,7 @@ fn simulate(
         let speed = [0.95, 1.01, 0.97, 0.99, 0.93][index % 5];
         c.step_index = c.step_index.wrapping_add(1);
         c.sounds.push(Sound {
+            damp_metal: false,
             source: None,
             path: surface[sample],
             at: now,
@@ -2338,8 +2387,9 @@ fn play_sounds(
             };
             // Walls between you and the sound muffle it (#176).
             let occlusion = directional::occlusion(map, listener.eye(), source);
-            let (voice, emitter) =
+            let (mut voice, emitter) =
                 directional::Voice::new(data.clone(), source, &listener, occlusion);
+            voice.damp_metal = sound.damp_metal;
             commands.spawn((AudioPlayer(voices.add(voice)), settings, emitter));
         } else {
             commands.spawn((AudioPlayer::new(clip.clone()), settings));
@@ -2399,6 +2449,84 @@ fn respawn_wait(start: Option<std::time::Instant>) -> u64 {
 struct DownPrompt;
 #[derive(Component)]
 struct RecordingIndicator;
+
+/// The browser can hand off to any registered copy, including an Intel
+/// launcher on Apple silicon. Check the game binary itself on startup.
+fn warn_if_translated(app: &mut App) {
+    if !cfg!(all(target_os = "macos", target_arch = "x86_64")) {
+        return;
+    }
+    let Ok(cpu) = std::process::Command::new("/usr/sbin/sysctl")
+        .args(["-n", "hw.optional.arm64"])
+        .output()
+    else {
+        return;
+    };
+    if cpu.status.success() && cpu.stdout.trim_ascii() == b"1" {
+        show_architecture_warning(app);
+    }
+}
+
+fn show_architecture_warning(app: &mut App) {
+    const MESSAGE: &str = "Intel build on Apple silicon (Rosetta)\nFor better performance, download the Apple silicon build from the lobby.";
+    eprintln!("{MESSAGE}");
+    app.add_systems(Startup, |mut commands: Commands| {
+        commands.spawn((
+            ArchitectureWarning,
+            GlobalZIndex(60),
+            Node {
+                position_type: PositionType::Absolute,
+                top: px(56.),
+                left: percent(10.),
+                max_width: percent(80.),
+                padding: UiRect::axes(px(16.), px(10.)),
+                ..default()
+            },
+            bevy::ui::FocusPolicy::Pass,
+            BackgroundColor(hud_style::MENU_PANEL),
+            hud_style::panel_outline(hud_style::BORDER_WARN),
+            Text::new(MESSAGE),
+            TextFont {
+                font_size: 17.,
+                ..default()
+            },
+            TextColor(scene::color(hud_style::WARN_AMBER)),
+        ));
+    });
+    app.add_systems(
+        Update,
+        |mut commands: Commands,
+         time: Res<Time<Real>>,
+         banner: Single<Entity, With<ArchitectureWarning>>| {
+            if time.elapsed_secs() >= 15. {
+                commands.entity(*banner).despawn();
+            }
+        },
+    );
+}
+
+#[derive(Component)]
+struct ArchitectureWarning;
+
+#[test]
+fn architecture_warning_is_temporary_and_does_not_capture_input() {
+    let mut app = App::new();
+    app.init_resource::<Time<Real>>();
+    show_architecture_warning(&mut app);
+    app.update();
+    let mut banners = app
+        .world_mut()
+        .query_filtered::<&bevy::ui::FocusPolicy, With<ArchitectureWarning>>();
+    assert!(matches!(
+        banners.single(app.world()),
+        Ok(bevy::ui::FocusPolicy::Pass)
+    ));
+    app.world_mut()
+        .resource_mut::<Time<Real>>()
+        .advance_by(std::time::Duration::from_secs(16));
+    app.update();
+    assert_eq!(banners.iter(app.world()).count(), 0);
+}
 
 fn setup_recording_indicator(mut commands: Commands) {
     commands.spawn((
@@ -2679,18 +2807,17 @@ fn display(
     >,
     mut dot: Single<&mut BackgroundColor, With<scene::Reticle>>,
     mut death: Local<Option<DeathView>>,
-    mut stance_label: Single<&mut Text, (With<StanceLabel>, Without<Hud>)>,
-    mut hud: Single<&mut Text, (With<Hud>, Without<StanceLabel>)>,
+    mut diagnostic_title: Single<&mut Text, (With<DiagnosticTitle>, Without<Hud>)>,
+    mut hud: Single<&mut Text, (With<Hud>, Without<DiagnosticTitle>)>,
     mut gizmos: Gizmos,
     time: Res<Time>,
     readouts: Res<scene::Readouts>,
 ) {
     let inspection_authorized = debug_geometry::authorized(link.as_deref());
-    let online = link.is_some();
     let fraction = fixed.overstep_fraction();
     let dead = p.health.hp == 0;
     // The scope draws its own crosshair.
-    let scoped = p.scoped();
+    let scoped = scope::through_optic(&p);
     let stowed = !rifle_in_hand(p.slot);
     for (mut visibility, is_rifle) in &mut rig_visibility {
         visibility.set_if_neq(if dead || scoped || (is_rifle && stowed) {
@@ -2731,6 +2858,42 @@ fn display(
     if let Some(h) = obstruction {
         rifle.translation.z += (offset.length() - p.eye().distance(h.point) + 0.04).max(0.);
     }
+    let tint = scene::color(0xffbf43).with_alpha(0.8);
+    for tracer in &c.tracers {
+        if let Some((tail, head)) = tracer.span(c.elapsed) {
+            let points = (0..=4).map(|i| tracer.point(tail + (head - tail) * i as f32 / 4.));
+            gizmos.linestrip(points, tint);
+        }
+    }
+    for mark in &c.marks {
+        let h = mark.hit;
+        let point = mark.position(&map);
+        gizmos.sphere(
+            point + h.normal * 0.012,
+            0.023,
+            scene::color(if mark.local { 0xff4020 } else { 0x50caff }),
+        );
+        let age = c.elapsed - mark.confirmed;
+        if age > 0.09 {
+            continue;
+        }
+        let tint = match h.name {
+            "board" | "moving plate" => 0xffcc66,
+            "wall" | "brick" => 0xd8cdba,
+            _ => 0xa78764,
+        };
+        for i in 0..8 {
+            let angle = i as f32 * 2.4;
+            gizmos.line(
+                point,
+                point + (h.normal + vec3(angle.sin(), angle.cos(), 0.)) * age * 3.,
+                scene::color(tint),
+            );
+        }
+    }
+    if !scene::show_diagnostics(&c, link.as_deref()) {
+        return;
+    }
     let mode = if p.calibration {
         "CALIBRATION"
     } else {
@@ -2769,13 +2932,6 @@ fn display(
             None => "miss".into(),
         }
     });
-    let stance = if p.height < 1. {
-        "PRONE"
-    } else if p.height < 1.6 {
-        "CROUCH"
-    } else {
-        "STAND"
-    };
     use KeyCode::*;
     let help = if c.active {
         format!(
@@ -2812,18 +2968,7 @@ fn display(
         }
         _ => format!("{} ({})", p.role.specs().label, rifle_specs.label),
     };
-    stance_label.0 = format!("{stance}   /   {role_tag}   /   {mode}");
-    if p.health.shielded() && p.health.hp > 0 {
-        stance_label.0.push_str(&format!(
-            "   /   SPAWN PROTECTED {:.1} s",
-            p.health.shield as f32 * net::DT
-        ));
-    }
-    if p.charge > 0. {
-        stance_label
-            .0
-            .push_str(&format!("   /   THROW {}", throw_meter(p.throw_strength())));
-    }
+    diagnostic_title.0 = format!("{role_tag}   /   {mode}");
     hud.0 = format!(
         "{state}   {:02} / {}   {result}   {}\n{help}",
         p.ammo,
@@ -2877,60 +3022,19 @@ fn display(
             }
         }
     }
-    let tint = scene::color(0xffbf43).with_alpha(0.8);
-    for tracer in &c.tracers {
-        if let Some((tail, head)) = tracer.span(c.elapsed) {
-            let points = (0..=4).map(|i| tracer.point(tail + (head - tail) * i as f32 / 4.));
-            gizmos.linestrip(points, tint);
-        }
-    }
-    for mark in &c.marks {
-        let h = mark.hit;
-        let point = mark.position(&map);
-        gizmos.sphere(
-            point + h.normal * 0.012,
-            0.023,
-            scene::color(if mark.local { 0xff4020 } else { 0x50caff }),
+    if c.debug && inspection_authorized {
+        hud.0.push_str(
+            "\n  Hitboxes: the pose you see; the server rewinds your shots to it (up to 250 ms)",
         );
-        let age = c.elapsed - mark.confirmed;
-        if age > 0.09 {
-            continue;
-        }
-        let tint = match h.name {
-            "board" | "moving plate" => 0xffcc66,
-            "wall" | "brick" => 0xd8cdba,
-            _ => 0xa78764,
-        };
-        for i in 0..8 {
-            let angle = i as f32 * 2.4;
-            gizmos.line(
-                point,
-                point + (h.normal + vec3(angle.sin(), angle.cos(), 0.)) * age * 3.,
-                scene::color(tint),
+        hud.0.push_str("\n  Head yellow | Chest cyan | Abdomen orange | Pelvis purple\n  Upper arm blue | Forearm mint | Thigh pink | Shin green | Collision teal (60m)");
+        if let Some(trace) = link.as_deref().and_then(|l| l.traces().next_back()) {
+            let scores = link.as_deref().map_or(&[][..], |l| l.scores());
+            hud.0.push_str("\n  ");
+            hud.0.push_str(
+                &trace.summary(|id| scores.iter().find(|s| s.id == id).map(|s| s.name.as_str())),
             );
-        }
-    }
-    if c.debug {
-        if inspection_authorized {
-            hud.0.push_str(if online {
-                "\n  Hitboxes: the pose you see; the server rewinds your shots to it (up to 250 ms)"
-            } else {
-                "\n  Hitboxes: current simulation pose"
-            });
-            hud.0.push_str("\n  Head yellow | Chest cyan | Abdomen orange | Pelvis purple\n  Upper arm blue | Forearm mint | Thigh pink | Shin green | Collision teal (60m)");
-            if let Some(trace) = link.as_deref().and_then(|l| l.traces().next_back()) {
-                let scores = link.as_deref().map_or(&[][..], |l| l.scores());
-                hud.0.push_str("\n  ");
-                hud.0.push_str(
-                    &trace
-                        .summary(|id| scores.iter().find(|s| s.id == id).map(|s| s.name.as_str())),
-                );
-                hud.0
-                    .push_str("\n  Trace: path red, met pose drawn, gap white");
-            }
-        } else {
             hud.0
-                .push_str("\n  Geometry inspection requires server admin.");
+                .push_str("\n  Trace: path red, met pose drawn, gap white");
         }
         if let Some(s) = c.confirmed_shot.or(p.last) {
             gizmos.line(s.eye, s.aim, Color::WHITE);
@@ -2955,10 +3059,8 @@ fn display(
                 s.end
             ));
         }
-        if online {
-            hud.0.push_str("\n  ");
-            hud.0.push_str(&c.predictions.summary());
-        }
+        hud.0.push_str("\n  ");
+        hud.0.push_str(&c.predictions.summary());
     }
 }
 
@@ -3132,6 +3234,22 @@ mod tests {
     }
 
     #[test]
+    fn steel_knocks_vary_at_the_point_of_impact() {
+        let map = Level::Embassy.build();
+        let eye = vec3(27.2, 1.6, 0.);
+        let shot = map.shoot(eye, Quat::from_rotation_y(std::f32::consts::PI), MUZZLE);
+        let hit = shot.hit.unwrap();
+        assert_eq!(hit.name, "metal", "fire engine body");
+        let a = impact_sound(&shot, eye, 1., 0).unwrap();
+        let b = impact_sound(&shot, eye, 1., 1).unwrap();
+        assert!(a.damp_metal && b.damp_metal);
+        assert!(a.speed < 0.7 && a.speed != b.speed);
+        assert_eq!(a.source, Some(hit.point));
+        let original = Sound::distant("metal.ogg", 1., eye.distance(hit.point), 0.8);
+        assert_eq!((a.at, a.volume), (original.at, original.volume));
+    }
+
+    #[test]
     fn impacts_follow_the_hit_not_the_shooter() {
         let map = Range::layout();
         let mut shot = map.shoot(Player::default().eye(), Quat::IDENTITY, MUZZLE);
@@ -3158,6 +3276,7 @@ mod tests {
             });
             let sound = impact_sound(&shot, shot.eye, 1., 0).unwrap();
             assert_eq!(sound.path, path);
+            assert_eq!(sound.damp_metal, path == "metal.ogg");
             assert_eq!(sound.source, Some(shot.hit.unwrap().point));
             assert!(sound.at > 1.);
             let remote = impact_sound(&shot, Vec3::X * 12., 1., 1).unwrap();

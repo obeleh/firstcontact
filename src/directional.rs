@@ -17,6 +17,7 @@ use std::time::Duration;
 
 #[derive(Asset, TypePath)]
 pub struct Voice {
+    pub(super) damp_metal: bool,
     clip: AudioSource,
     angle: Arc<AtomicU32>,
     occlusion: f32,
@@ -87,6 +88,7 @@ impl Voice {
         (
             Self {
                 clip,
+                damp_metal: false,
                 angle: angle.clone(),
                 occlusion: occlusion.clamp(0., 1.),
             },
@@ -100,7 +102,50 @@ pub fn update(p: Res<crate::sim::Player>, voices: Query<&Emitter>) {
     }
 }
 
+// Keep the initial crack, then let the low knock outlast the bright
+// overtones. Times are in clip seconds, before the slower playback rate.
+struct Steel {
+    hold: u32,
+    gain: f32,
+    decay: f32,
+    low: f32,
+    alpha: f32,
+    bright: f32,
+    fade: f32,
+}
+
+impl Steel {
+    fn new(rate: u32) -> Self {
+        let hz = rate as f32;
+        Self {
+            // The rifle report peaks after the crack. Keep the knock audible
+            // through that peak (~95 ms at the usual 0.57 playback speed).
+            hold: rate * 54 / 1000,
+            gain: 1.,
+            decay: (-1. / (0.023 * hz)).exp(),
+            low: 0.,
+            alpha: 1. - (-std::f32::consts::TAU * 540. / hz).exp(),
+            bright: 1.,
+            fade: (-1. / (0.004 * hz)).exp(),
+        }
+    }
+
+    fn filter(&mut self, sample: f32) -> f32 {
+        self.low += (sample - self.low) * self.alpha;
+        let knock = (3.9 * self.low + 0.55 * sample).tanh();
+        let output = self.gain * knock.lerp(sample, self.bright);
+        self.bright *= self.fade;
+        if self.hold > 0 {
+            self.hold -= 1;
+        } else {
+            self.gain *= self.decay;
+        }
+        output
+    }
+}
+
 pub struct Stereo {
+    steel: Option<Steel>,
     input: <AudioSource as Decodable>::Decoder,
     angle: Arc<AtomicU32>,
     history: Vec<f32>,
@@ -119,6 +164,7 @@ impl Decodable for Voice {
         let angle = f32::from_bits(self.angle.load(Ordering::Relaxed));
         let size = (input.sample_rate() as f32 * 0.00065).ceil() as usize + 2;
         Stereo {
+            steel: self.damp_metal.then(|| Steel::new(input.sample_rate())),
             angle: self.angle.clone(),
             input,
             history: vec![0.; size],
@@ -142,7 +188,11 @@ impl Iterator for Stereo {
         for _ in 0..channels {
             sample += self.input.next()? as f32;
         }
-        self.history[self.cursor] = sample / (32768. * channels as f32);
+        sample /= 32768. * channels as f32;
+        if let Some(steel) = &mut self.steel {
+            sample = steel.filter(sample);
+        }
+        self.history[self.cursor] = sample;
         let angle = f32::from_bits(self.angle.load(Ordering::Relaxed));
         self.side += (angle.sin() - self.side) * 0.004;
         self.rear += ((-angle.cos()).max(0.) - self.rear) * 0.004;
@@ -179,6 +229,39 @@ impl Source for Stereo {
     fn total_duration(&self) -> Option<Duration> {
         self.input.total_duration()
     }
+}
+
+#[test]
+fn steel_keeps_the_crack_and_damps_the_ring() {
+    let clip = AudioSource {
+        bytes: Arc::from(&include_bytes!("../assets/metal.ogg")[..]),
+    };
+    let p = crate::sim::Player::default();
+    let (mut voice, _) = Voice::new(clip, p.eye() + Vec3::NEG_Z, &p, 0.);
+    let original = voice.decoder();
+    voice.damp_metal = true;
+    let damped = voice.decoder();
+    let rate = original.sample_rate() as usize * 2;
+    let mut attack = [0.; 2];
+    let mut knock = [0.; 2];
+    let mut tail = [0.; 2];
+    for (i, (a, b)) in original.zip(damped).enumerate() {
+        let energy = if i < rate / 200 {
+            &mut attack
+        } else if (rate / 50..rate / 18).contains(&i) {
+            &mut knock
+        } else if i > rate / 8 {
+            &mut tail
+        } else {
+            continue;
+        };
+        energy[0] += a * a;
+        energy[1] += b * b;
+    }
+    assert!(attack[1] > 0.4 * attack[0], "{attack:?}");
+    // At 0.57x this overlaps the loudest part of the rifle report.
+    assert!(knock[1] > knock[0], "{knock:?}");
+    assert!(tail[1] < 0.01 * tail[0], "{tail:?}");
 }
 
 #[test]

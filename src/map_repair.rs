@@ -1,9 +1,6 @@
-//! Load-time repair for converted map packages whose collision mesh predates
-//! per-triangle physical materials (#228, #221).
-//!
-//! Such packages were converted before the converter dropped pass-through
-//! plants from the collision mesh and classified the remaining triangles.
-//! So grass blocks players and bullets, and every hit sounds like stone.
+//! Load-time repair for converted map packages (#228, #221, #572).
+//! Surface labels can be added to an old mesh without removing plant cards.
+//! Filter pass-through triangles independently of physical surface labels.
 //! Their visual scene still holds the answer: the converter writes the same
 //! positions to the collision mesh and to the scene, and each scene
 //! primitive names its texture and marks alpha-masked cards. The loader
@@ -52,19 +49,27 @@ fn tri_key(a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> TriKey {
     k
 }
 
-/// Repairs `map`'s collision mesh from its visual scene `glb` when the mesh
-/// has no per-triangle materials. Returns `None` and leaves `map` unchanged
+/// Repairs `map`'s collision mesh from its visual scene `glb` while preserving
+/// existing physical materials on every retained triangle. Returns `None` and leaves `map` unchanged
 /// when there is nothing to repair or the scene cannot be read.
 pub fn repair_legacy_collision(map: &mut MapFile, glb: &[u8]) -> Option<Repair> {
     let mesh = map.collision_mesh.as_mut()?;
-    if !mesh.tri_materials.is_empty() || mesh.indices.is_empty() {
+    let labelled = !mesh.tri_materials.is_empty();
+    if mesh.indices.is_empty()
+        || (labelled
+            && (mesh.tri_materials.len() != mesh.indices.len()
+                || mesh
+                    .tri_materials
+                    .iter()
+                    .any(|&i| i as usize >= mesh.materials.len())))
+    {
         return None;
     }
     let verdicts = scene_verdicts(glb)?;
     let mut repair = Repair::default();
     let mut indices = Vec::with_capacity(mesh.indices.len());
     let mut tri_materials = Vec::with_capacity(mesh.indices.len());
-    for &[a, b, c] in &mesh.indices {
+    for (i, &[a, b, c]) in mesh.indices.iter().enumerate() {
         let at = |i: u32| mesh.vertices.get(i as usize).copied();
         let (Some(pa), Some(pb), Some(pc)) = (at(a), at(b), at(c)) else {
             // Validation rejects this mesh later; keep it as it is.
@@ -75,6 +80,7 @@ pub fn repair_legacy_collision(map: &mut MapFile, glb: &[u8]) -> Option<Repair> 
                 repair.dropped += 1;
                 continue;
             }
+            _ if labelled => mesh.tri_materials[i],
             Some(&Verdict::Keep(m)) => {
                 repair.classified += 1;
                 m
@@ -87,9 +93,14 @@ pub fn repair_legacy_collision(map: &mut MapFile, glb: &[u8]) -> Option<Repair> 
         indices.push([a, b, c]);
         tri_materials.push(material);
     }
+    if labelled && repair.dropped == 0 {
+        return None;
+    }
     mesh.indices = indices;
     mesh.tri_materials = tri_materials;
-    mesh.materials = PHYSICAL_SURFACES.iter().map(|&s| s.to_owned()).collect();
+    if !labelled {
+        mesh.materials = PHYSICAL_SURFACES.iter().map(|&s| s.to_owned()).collect();
+    }
     Some(repair)
 }
 
@@ -499,9 +510,48 @@ mod tests {
     }
 
     #[test]
+    fn labelled_grass_and_laundry_allow_passage_but_a_masked_fence_stops_players_and_shots() {
+        let card = |x| [[x, 30., -1.], [x, 32., -1.], [x, 32., 1.], [x, 30., 1.]];
+        let (grass, cloth, fence) = (card(0.), card(2.), card(4.));
+        let ix = &[0, 2, 1, 0, 3, 2];
+        let glb = scene(&[
+            ("mp06_grass_hirez2.rsb", true, &grass, ix),
+            ("mp06_alpha_1.rsb", true, &cloth, ix),
+            ("chain_fence.rsb", true, &fence, ix),
+        ]);
+        let mut map = legacy_map(
+            [grass, cloth, fence].concat(),
+            vec![
+                [0, 1, 2],
+                [0, 2, 3],
+                [4, 5, 6],
+                [4, 6, 7],
+                [8, 9, 10],
+                [8, 10, 11],
+            ],
+        );
+        let mesh = map.collision_mesh.as_mut().unwrap();
+        mesh.materials = vec!["stone".into(), "grass".into()];
+        mesh.tri_materials = vec![0, 0, 1, 1, 1, 0];
+        let before = map.to_range(Level::Range).unwrap();
+        let at = |x| Vec3::new(x, 30.1, 0.);
+        assert!(before.overlaps(at(0.), 1.75));
+        assert_eq!(repair_legacy_collision(&mut map, &glb).unwrap().dropped, 4);
+        assert_eq!(repair_legacy_collision(&mut map, &glb), None);
+        assert_eq!(map.collision_mesh.as_ref().unwrap().tri_materials, [1, 0]);
+        let world = map.to_range(Level::Range).unwrap();
+        for step in -10..=35 {
+            assert!(world.fits(at(step as f32 * 0.1), 1.75));
+        }
+        assert!(world.overlaps(at(4.), 1.75));
+        let hit = world.ray(at(-1.) + Vec3::Y, Vec3::X, 6.).unwrap();
+        assert!((hit.point.x - 4.).abs() < 0.001);
+    }
+
+    #[test]
     fn current_packages_and_unreadable_scenes_are_left_alone() {
         let wall = quad(0.);
-        let glb = scene(&[("mp06_grass.rsb", true, &wall, &[0, 2, 1, 0, 3, 2])]);
+        let glb = scene(&[("stone_wall.rsb", false, &wall, &[0, 2, 1, 0, 3, 2])]);
         let mut map = legacy_map(wall.to_vec(), vec![[0, 1, 2], [0, 2, 3]]);
         let before = map.collision_mesh.clone();
         assert_eq!(repair_legacy_collision(&mut map, b"not a scene"), None);

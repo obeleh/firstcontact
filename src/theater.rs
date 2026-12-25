@@ -406,7 +406,8 @@ pub(super) fn update(
             theater.step(ROWS as isize);
         }
         for (interaction, slot) in &hovered {
-            if *interaction != Interaction::None && theater.top + slot.0 < theater.entries.len() {
+            if *interaction == Interaction::Pressed && theater.top + slot.0 < theater.entries.len()
+            {
                 theater.highlight = theater.top + slot.0;
             }
         }

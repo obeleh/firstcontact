@@ -1,13 +1,8 @@
 //! Held-Tab scoreboard, centred over a translucent panel. Owned by
 //! `src/client.rs` via `#[path = "scoreboard.rs"] mod scoreboard;`.
 //!
-//! Visibility rules:
-//!  * shown only while the local player holds Tab,
-//!  * hidden whenever chat is drafting, the settings menu is open, the server
-//!    browser is open, the window has lost focus, or the client has no live
-//!    session (offline, joining, reconnecting, disconnected),
-//!  * suppressed when the user has rebound Tab to another gameplay action, so
-//!    their binding wins instead of fighting the scoreboard.
+//! Hold the configured scoreboard key in a live session or recording.
+//! Chat, settings, the browser and loss of focus hide the board.
 //!
 //! The header names the mode, map, clock and team scores. Team modes list
 //! your team first, then the enemy, whose weapons stay hidden. Free-for-all
@@ -36,9 +31,6 @@ const TEXT: Color = Color::srgb(0.86, 0.86, 0.82);
 const TEXT_DIM: Color = Color::srgb(0.46, 0.48, 0.44);
 const TEXT_MUTED: Color = Color::srgb(0.54, 0.58, 0.54);
 const TEXT_FAINT: Color = Color::srgb(0.38, 0.43, 0.40);
-const GOOD: Color = Color::srgb(0.49, 0.77, 0.63);
-const BAD: Color = Color::srgb(1.0, 0.36, 0.30);
-
 const WIDTH: f32 = 960.;
 /// Fixed columns after the name: label and width.
 const COLUMNS: [(&str, f32); 12] = [
@@ -196,10 +188,21 @@ fn ping(row: &Score) -> (String, Color) {
     match (row.bot, row.ping) {
         (true, _) => ("BOT".into(), TEXT_FAINT),
         (false, None) => ("-".into(), TEXT_FAINT),
-        (false, Some(ms)) if ms < 70 => (ms.to_string(), GOOD),
-        (false, Some(ms)) if ms < 140 => (ms.to_string(), AMBER),
-        (false, Some(ms)) => (ms.to_string(), BAD),
+        (false, Some(ms)) => (ms.to_string(), hud_style::ping_color(ms.into())),
     }
+}
+
+pub(super) fn ranked(scores: &[Score], team: Option<Team>) -> Vec<&Score> {
+    let mut rows: Vec<&Score> = scores.iter().filter(|r| r.team == team).collect();
+    rows.sort_by_key(|r| {
+        (
+            std::cmp::Reverse(r.kills),
+            std::cmp::Reverse(r.assists),
+            r.deaths,
+            r.name.to_lowercase(),
+        )
+    });
+    rows
 }
 
 /// Everything below the header, in drawing order.
@@ -242,22 +245,14 @@ pub fn layout(
             alive: row.alive,
         }
     };
-    let sorted = |team: Option<Team>| {
-        let mut rows: Vec<&Score> = scores.iter().filter(|r| r.team == team).collect();
-        rows.sort_by_key(|r| {
-            (
-                std::cmp::Reverse(r.kills),
-                std::cmp::Reverse(r.assists),
-                r.deaths,
-                r.name.to_lowercase(),
-            )
-        });
-        rows
-    };
     let mut blocks = vec![];
     let Some(game) = game else {
         blocks.push(Block::Columns);
-        blocks.extend(sorted(None).into_iter().map(|r| Block::Line(line(r))));
+        blocks.extend(
+            ranked(scores, None)
+                .into_iter()
+                .map(|r| Block::Line(line(r))),
+        );
         return blocks;
     };
     let first = mine.unwrap_or(Team::Gold);
@@ -270,7 +265,7 @@ pub fn layout(
         },
     ];
     for team in order {
-        let rows = sorted(Some(team));
+        let rows = ranked(scores, Some(team));
         let alive = rows.iter().filter(|r| r.alive).count();
         let you = if Some(team) == mine {
             "  (your team)"
@@ -289,7 +284,7 @@ pub fn layout(
         blocks.extend(rows.into_iter().map(|r| Block::Line(line(r))));
     }
     // Players still choosing a side.
-    let unassigned = sorted(None);
+    let unassigned = ranked(scores, None);
     if !unassigned.is_empty() {
         blocks.push(Block::Columns);
         blocks.extend(unassigned.into_iter().map(|r| Block::Line(line(r))));
@@ -573,7 +568,7 @@ fn draw(
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(super) fn update(
-    link: Option<Res<net::Client>>,
+    (link, watch): (Option<Res<net::Client>>, Res<super::watch::Watch>),
     prefs: Res<settings::Settings>,
     browser: Res<browser::Browser>,
     controls: Res<super::Controls>,
@@ -597,9 +592,9 @@ pub(super) fn update(
     let session = link
         .as_ref()
         .filter(|l| l.error.is_none() && !l.retrying() && l.id != 0);
-    let rebound = prefs.bound(KeyCode::Tab);
-    let holding = keys.pressed(KeyCode::Tab);
-    let visible = session.is_some() && !occluded && !rebound && holding;
+    let replay = watch.scoreboard();
+    let visible =
+        (session.is_some() || replay.is_some()) && !occluded && prefs.scoreboard_held(&keys);
     root_node.display = if visible {
         Display::Flex
     } else {
@@ -608,15 +603,29 @@ pub(super) fn update(
     if !visible {
         return;
     }
-    let link = session.unwrap();
-    let scores = link.scores();
-    let game = link.game();
-    let heading = format!(
-        "/// {}",
-        mode_title(game.map_or(GameMode::Deathmatch, |g| g.mode))
-    );
-    let side = summary(game, &format!("{:?}", link.level), scores.len());
-    let blocks = layout(scores, link.id, game, link.supplies());
+    let (scores, game, id, map, mode, supplies) = if let Some((header, rows, game)) = replay {
+        (
+            rows,
+            game,
+            header.me,
+            header.map.clone(),
+            header.mode,
+            &[][..],
+        )
+    } else {
+        let link = session.unwrap();
+        (
+            link.scores(),
+            link.game(),
+            link.id,
+            format!("{:?}", link.level),
+            GameMode::Deathmatch,
+            link.supplies(),
+        )
+    };
+    let heading = format!("/// {}", mode_title(game.map_or(mode, |g| g.mode)));
+    let side = summary(game, &map, scores.len());
+    let blocks = layout(scores, id, game, supplies);
     if drawn.0 == blocks && drawn.1 == heading && drawn.2 == side {
         return;
     }
@@ -627,10 +636,11 @@ pub(super) fn update(
         t.0 = side.clone();
     }
     if let Ok(mut t) = hint.single_mut() {
-        t.0 = if link.verified_name().is_some() {
-            "Hold TAB  |  Release to hide".into()
+        let key = prefs.label(KeyCode::Tab);
+        t.0 = if replay.is_some() || session.is_some_and(|link| link.verified_name().is_some()) {
+            format!("Hold {key}  |  Release to hide")
         } else {
-            "Hold TAB  |  Guest session: join from the lobby for your nickname".into()
+            format!("Hold {key}  |  Guest session: join from the lobby for your nickname")
         };
     }
     let Ok((table_e, children)) = table_q.single() else {
@@ -663,6 +673,24 @@ mod tests {
             ping: Some(40),
             ..default()
         }
+    }
+
+    #[test]
+    fn ping_uses_the_hud_bands_only_for_reported_latency() {
+        let mut player = row(1, None, 0, 0);
+        for (ms, tint) in [
+            (69, Color::srgb(0.49, 0.77, 0.63)),
+            (70, AMBER),
+            (139, AMBER),
+            (140, Color::srgb(1., 0.36, 0.30)),
+        ] {
+            player.ping = Some(ms);
+            assert_eq!(ping(&player), (ms.to_string(), tint));
+        }
+        player.ping = None;
+        assert_eq!(ping(&player), ("-".into(), TEXT_FAINT));
+        player.bot = true;
+        assert_eq!(ping(&player), ("BOT".into(), TEXT_FAINT));
     }
 
     fn lines(blocks: &[Block]) -> Vec<&Line> {

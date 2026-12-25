@@ -121,27 +121,37 @@ fn sign_image(text: &str, aspect: f32, paper: u32, ink: u32) -> Image {
 /// The face as a `w` by `h` grid of texels, row by row from the top: true
 /// where a letter's ink is.
 fn sign_pixels(text: &str, aspect: f32) -> (u32, u32, Vec<bool>) {
-    let chars = text.len().max(1) as u32;
-    let line_w = chars * ADVANCE - 1;
-    // Font pixels across the face height, then across its width: at least
-    // the line plus a glyph-wide margin on each side.
-    let rows = (GLYPH_H + 4).max(((line_w + 2 * GLYPH_W) as f32 / aspect).ceil() as u32);
+    // Tall posters have room to stack words. Keep street names and other
+    // landscape signs on one line.
+    let lines: Vec<_> = if aspect < 1. {
+        text.split_whitespace().collect()
+    } else {
+        vec![text]
+    };
+    let width = |line: &str| line.len().max(1) as u32 * ADVANCE - 1;
+    let line_w = lines.iter().map(|line| width(line)).max().unwrap_or(1);
+    let pitch = GLYPH_H + 4;
+    let block_h = lines.len().max(1) as u32 * pitch - 4;
+    let rows = (block_h + 4).max(((line_w + 2 * GLYPH_W) as f32 / aspect).ceil() as u32);
     let cols = ((rows as f32 * aspect).round() as u32).max(line_w + 2);
-    let (left, top) = ((cols - line_w) / 2, (rows - GLYPH_H) / 2);
     let (w, h) = (cols * TEXEL, rows * TEXEL);
     let mut pixels = vec![false; (w * h) as usize];
-    for (i, c) in text.bytes().enumerate() {
-        let rows_of = glyph(c);
-        for (gy, bits) in rows_of.iter().enumerate() {
-            for gx in 0..GLYPH_W {
-                if bits >> (GLYPH_W - 1 - gx) & 1 == 0 {
-                    continue;
-                }
-                let (fx, fy) = (left + i as u32 * ADVANCE + gx, top + gy as u32);
-                for ty in 0..TEXEL {
-                    let row = (fy * TEXEL + ty) * w;
-                    for tx in 0..TEXEL {
-                        pixels[(row + fx * TEXEL + tx) as usize] = true;
+    for (row, line) in lines.iter().enumerate() {
+        let left = (cols - width(line)) / 2;
+        let top = (rows - block_h) / 2 + row as u32 * pitch;
+        for (i, c) in line.bytes().enumerate() {
+            let rows_of = glyph(c);
+            for (gy, bits) in rows_of.iter().enumerate() {
+                for gx in 0..GLYPH_W {
+                    if bits >> (GLYPH_W - 1 - gx) & 1 == 0 {
+                        continue;
+                    }
+                    let (fx, fy) = (left + i as u32 * ADVANCE + gx, top + gy as u32);
+                    for ty in 0..TEXEL {
+                        let row = (fy * TEXEL + ty) * w;
+                        for tx in 0..TEXEL {
+                            pixels[(row + fx * TEXEL + tx) as usize] = true;
+                        }
                     }
                 }
             }
@@ -177,6 +187,22 @@ mod tests {
         // H's crossbar, the gap, then I's stem.
         assert_eq!(inked[3].trim_matches('.'), "#####...#", "{grid:#?}");
         assert_eq!(grid[0].len(), grid.len() * 3);
+    }
+
+    #[test]
+    fn narrow_posters_stack_and_center_each_word() {
+        let grid = rows("NO SIGNS ALLOWED", 0.45);
+        let words: Vec<_> = grid
+            .split(|row| !row.contains('#'))
+            .filter(|word| !word.is_empty())
+            .collect();
+        assert_eq!(words.len(), 3);
+        for word in words {
+            assert_eq!(word.len(), GLYPH_H as usize);
+            let left = word.iter().filter_map(|row| row.find('#')).min().unwrap();
+            let right = word.iter().filter_map(|row| row.rfind('#')).max().unwrap();
+            assert!(left.abs_diff(grid[0].len() - right - 1) <= 1);
+        }
     }
 
     #[test]

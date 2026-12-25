@@ -1157,6 +1157,7 @@ pub fn attach(
 /// Shows each soldier's rifle in the look of the weapon they carry.
 pub fn show(
     watch: Option<Res<watch::Watch>>,
+    killcam: Option<Res<super::killcam::Killcam>>,
     link: Option<Res<net::Client>>,
     p: Res<Player>,
     mut looks: Query<(&RifleLook, &mut Visibility)>,
@@ -1169,14 +1170,24 @@ pub fn show(
             .find(|s| s.id == id)
             .map(|s| s.weapon.as_str())
     };
+    // The killcam draws the killer's gun, whatever the player carried (#561).
+    let killer = killcam
+        .as_deref()
+        .and_then(super::killcam::Killcam::view_weapon)
+        .map(|(look, _)| look);
     let local = watch
         .as_deref()
         .and_then(watch::Watch::view_weapon)
-        .map_or_else(|| Look::equipped(&p), |(look, _)| look);
+        .map(|(look, _)| look)
+        .or(killer)
+        .unwrap_or_else(|| Look::equipped(&p));
     for (rifle, mut visibility) in &mut looks {
         // The local shadow has no first-person rifle parent to hide when
         // the player stows the rifle. Apply the same rule to both models.
-        let drawn = replay.is_some() || rifle.owner != Owner::Local || rifle_in_hand(p.slot);
+        let drawn = replay.is_some()
+            || killer.is_some()
+            || rifle.owner != Owner::Local
+            || rifle_in_hand(p.slot);
         visibility.set_if_neq(
             if drawn && wanted(rifle.owner, local, weapon) == rifle.look {
                 Visibility::Inherited

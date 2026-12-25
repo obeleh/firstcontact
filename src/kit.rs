@@ -159,12 +159,18 @@ fn finger_weights(look: Look, progress: f32) -> [f32; 6] {
 
 pub fn animate(
     watch: Res<watch::Watch>,
+    killcam: Res<super::killcam::Killcam>,
     c: Res<Controls>,
     fixed: Res<Time<Fixed>>,
     p: Res<Player>,
     mut parts: Query<(&ViewPart, &mut Transform, Option<&mut MeshMorphWeights>)>,
 ) {
-    let replay = watch.view_weapon();
+    // The killcam holds the killer's rifle (#561), as the replay viewer
+    // holds the watched soldier's.
+    let replay = watch.view_weapon().or_else(|| {
+        let (look, killer) = killcam.view_weapon()?;
+        Some((look, killer.clone()))
+    });
     let (look, p) = replay.as_ref().map_or_else(
         || (Look::equipped(&p), &*p),
         |(look, player)| (*look, player),
@@ -377,7 +383,7 @@ pub fn local_shadow(
         let mut figure = Figure::new(
             &Rig::new(p.height, p.lean, 0.),
             p.stride,
-            root.rotation.inverse() * p.speed,
+            root.rotation.inverse() * injury::gait_velocity(p.speed, p.yaw, p.jumped),
             p.reload.max(0.),
         );
         if !rifle_in_hand(p.slot) {
@@ -758,7 +764,7 @@ pub fn remotes(
             let figure = Figure::new(
                 &Rig::new(actor.height, pose.lean, 0.),
                 pose.stride,
-                root.rotation.inverse() * pose.speed,
+                root.rotation.inverse() * injury::gait_velocity(pose.speed, pose.yaw, pose.jumped),
                 pose.reload,
             );
             for child in children.iter() {

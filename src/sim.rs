@@ -23,9 +23,33 @@ pub const RELOAD_SECONDS: f32 = 1.5;
 pub const MAGAZINE_CAPACITY: u8 = 20;
 
 pub const GRENADE_SPEED: f32 = 42.0;
+const GL_MUZZLE: f32 = 0.6;
+const GL_LIFT: f32 = 3.5;
+const GL_GRAVITY: f32 = 9.81;
+const GL_STEP: f32 = 0.02;
+const GL_STEPS: usize = 200;
+
+/// Low-arc elevation for a target at eye height. The launch adds lift in
+/// world space, so include it separately from the muzzle's forward speed.
+#[cfg(feature = "client")]
+pub fn launcher_elevation(distance: f32) -> Option<f32> {
+    let (mut lo, mut hi) = (0_f32, std::f32::consts::FRAC_PI_4);
+    for _ in 0..20 {
+        let angle = (lo + hi) * 0.5;
+        let t = (distance / angle.cos() - GL_MUZZLE) / GRENADE_SPEED;
+        let height = distance * angle.tan() + (GL_LIFT - 0.5 * GL_GRAVITY * t) * t;
+        if height < 0. {
+            lo = angle;
+        } else {
+            hi = angle;
+        }
+    }
+    let time = (distance / hi.cos() - GL_MUZZLE) / GRENADE_SPEED;
+    (lo > 0. && time <= GL_STEPS as f32 * GL_STEP).then_some(hi)
+}
 pub const GRENADE_RELOAD_SECONDS: f32 = 2.4;
 pub const GRENADE_ARM_DIST: f32 = 6.0;
-pub const GRENADE_BLAST_RADIUS: f32 = 5.5;
+pub const GRENADE_BLAST_RADIUS: f32 = 8.25;
 
 pub const FRAG_COUNT: u8 = 2;
 pub const FRAG_COOLDOWN_SECONDS: f32 = 1.0;
@@ -64,6 +88,15 @@ pub const KNEEL_HEIGHT: f32 = 1.25;
 pub const STAND_HEIGHT: f32 = 1.75;
 /// Radius of the player's collision capsule.
 pub const PLAYER_RADIUS: f32 = 0.25;
+/// The crown of the head's damage capsule, in the rig's chest frame: the
+/// part that reaches furthest ahead as the torso bends forward.
+const HEAD_CROWN: Vec3 = vec3(0., 0.719, -0.03);
+/// The head's damage radius and a little air, kept off walls (#642).
+const HEAD_CLEARANCE: f32 = 0.12;
+/// The chest's damage radius and a little air, kept off walls (#642).
+const CHEST_CLEARANCE: f32 = 0.15;
+/// Surfaces steeper than this count as walls for [`Player::keep_body_clear`].
+pub const WALL_NORMAL_Y: f32 = 0.5;
 /// Gap under the feet for fit checks, so resting on a floor is not an overlap.
 const GROUND_CLEARANCE: f32 = 0.015;
 /// Recoil taken in each stance, relative to standing still.
@@ -76,6 +109,10 @@ const RUN_RECOIL: f32 = 1.5;
 const CLIMB_SPREAD: f32 = 0.05;
 const CLIMB_RECOIL: f32 = 2.;
 const CLIMB_SWAY: f32 = 0.012;
+/// Jumping off a ladder (#558): the push away from the rungs and the lift,
+/// in metres a second.
+const LADDER_JUMP_OUT: f32 = 2.;
+const LADDER_JUMP_UP: f32 = 2.4;
 /// Side-to-side sway and rifle shove from firing in each stance, on top of
 /// the stance recoil: braced stances steady the weapon most.
 const STAND_FIRE_SWAY: f32 = 0.85;
@@ -121,9 +158,6 @@ pub const SENSOR_RADIUS: f32 = 25.0;
 pub const SENSOR_SECONDS: f32 = 90.0;
 /// A sensor reads a soldier slower than this, in m/s, as standing still.
 const SENSOR_STILL: f32 = 0.3;
-/// A sensor reads a soldier faster than this as sprinting: faster than
-/// any walk or run, slower than a sprint.
-const SENSOR_SPRINT: f32 = 4.5;
 /// A bullet passing this close to a sensor's centre destroys it.
 pub const SENSOR_SIZE: f32 = 0.15;
 /// Height of a sensor's centre above the ground it stands on.
@@ -151,7 +185,7 @@ pub fn sense(sensor: Vec3, p: &Player) -> Option<Reading> {
         return None;
     }
     let speed = p.speed.xz().length();
-    if speed > SENSOR_SPRINT {
+    if speed > SPRINT_THRESHOLD {
         Some(Reading::Clear)
     } else if speed < SENSOR_STILL || p.shuffle {
         None
@@ -526,6 +560,9 @@ pub struct RifleSpecs {
     /// line. It closes as the sights settle and is gone once they are up
     /// (#196). Bolt-action rifles use [`HIP_SPREAD`] outside the scope.
     pub hip_spread: f32,
+    /// Share of [`SCOPE_SWAY`] the picture drifts through this rifle's
+    /// optic, held steadier by holding breath; 0 without an optic (#614).
+    pub optic_sway: f32,
 }
 
 impl RifleVariant {
@@ -563,6 +600,7 @@ impl RifleVariant {
                 auto_capable: true,
                 barrel_scale: 1.0,
                 scoped: false,
+                optic_sway: 0.,
                 bolt_action: false,
                 damage_scale: 1.0,
                 hip_spread: 0.018,
@@ -578,6 +616,7 @@ impl RifleVariant {
                 auto_capable: true,
                 barrel_scale: 0.88,
                 scoped: false,
+                optic_sway: 0.,
                 bolt_action: false,
                 damage_scale: 1.0,
                 hip_spread: 0.016,
@@ -593,6 +632,7 @@ impl RifleVariant {
                 auto_capable: false,
                 barrel_scale: 1.14,
                 scoped: false,
+                optic_sway: 0.6,
                 bolt_action: false,
                 damage_scale: 1.0,
                 hip_spread: 0.021,
@@ -608,6 +648,7 @@ impl RifleVariant {
                 auto_capable: false,
                 barrel_scale: 1.26,
                 scoped: true,
+                optic_sway: 1.,
                 bolt_action: true,
                 damage_scale: 1.85,
                 hip_spread: HIP_SPREAD,
@@ -623,6 +664,7 @@ impl RifleVariant {
                 auto_capable: false,
                 barrel_scale: 1.38,
                 scoped: true,
+                optic_sway: 1.,
                 bolt_action: false,
                 damage_scale: 2.2,
                 hip_spread: 0.035,
@@ -1174,9 +1216,11 @@ impl Range {
         {
             return Some(Blocker::Terrain);
         }
+        // Leave a millimetre at mesh seams so rounding at a wall cannot
+        // trap a player taking the next step parallel to it.
         if let Some(trimesh) = &self.5.collision_trimesh
             && avian3d::collision::collider::contact_query::intersection_test(
-                &body,
+                &Collider::capsule(PLAYER_RADIUS + 0.001, height - 2. * PLAYER_RADIUS),
                 center,
                 Quat::IDENTITY,
                 trimesh,
@@ -1413,7 +1457,11 @@ pub const RECOVERY_SECONDS: f32 = 0.4;
 /// Share of horizontal speed kept through a jump landing and its recovery.
 const LANDING_CARRY: f32 = 0.55;
 /// Standing sprint pace in metres per second, before health and role scaling.
-const SPRINT_PACE: f32 = 6.0;
+const SPRINT_PACE: f32 = 4.5;
+const WALK_PACE: f32 = 3.23;
+/// Between the fastest diagonal walk (3.92 m/s) and slowest healthy
+/// role's forward sprint (4.23 m/s). Shared by sensors, audio and jumps.
+pub const SPRINT_THRESHOLD: f32 = 4.0;
 
 /// Tunables for the single sprint-jump air strafe (#482).
 ///
@@ -1551,6 +1599,11 @@ impl Player {
     pub fn scoped(&self) -> bool {
         self.slot == WeaponSlot::Rifle && self.rifle.specs().scoped && self.ads > SCOPE_ADS
     }
+    /// Aiming through any rifle optic, the Mk12's included: the picture
+    /// sways and breath steadies it (#614).
+    pub fn optic_up(&self) -> bool {
+        self.slot == WeaponSlot::Rifle && self.rifle.specs().optic_sway > 0. && self.ads > SCOPE_ADS
+    }
     /// Share of a shot's recoil the shooter takes: braced on the ground it
     /// is least, kneeling less than standing, and running adds to it.
     /// Blend per-stance values by eye height, so crouching eases between them.
@@ -1563,9 +1616,25 @@ impl Player {
             kneel + (stand - kneel) * t.min(1.)
         }
     }
+    /// Extra half-angle in radians, shared by firing and the crosshair.
+    /// Use actual pace so releasing sprint in midair cannot steady the shot.
+    pub fn movement_spread(&self) -> f32 {
+        if self.climbing {
+            return CLIMB_SPREAD;
+        }
+        let sprint = (self.jog || self.jumped)
+            && self.speed.xz().length_squared() > SPRINT_THRESHOLD * SPRINT_THRESHOLD;
+        match (sprint, self.jumped) {
+            (true, true) => 0.075,
+            (false, true) => 0.05,
+            (true, false) => 0.035,
+            (false, false) => 0.,
+        }
+    }
+
     /// How far, in radians, the next round may leave the sight line: the
     /// rifle's hip cone, closing with the square of the sights' travel so
-    /// settled sights shoot where they point (#196).
+    /// settled sights shoot where they point when steady (#196).
     pub fn hip_cone(&self) -> f32 {
         let specs = self.rifle.specs();
         let cone = if specs.bolt_action {
@@ -1575,9 +1644,9 @@ impl Player {
             specs.hip_spread * open * open
         };
         if self.climbing {
-            cone.max(CLIMB_SPREAD)
+            cone.max(self.movement_spread())
         } else {
-            cone
+            cone + self.movement_spread()
         }
     }
     /// How much firing sways and shoves the rifle in the current stance.
@@ -1588,7 +1657,7 @@ impl Player {
         let braced = self.by_stance(PRONE_RECOIL, KNEEL_RECOIL, 1.);
         let pace = vec2(self.speed.x, self.speed.z).length();
         let running = if self.jog {
-            ((pace - 3.8) / (6. - 3.8)).clamp(0., 1.)
+            ((pace - WALK_PACE) / (SPRINT_PACE - WALK_PACE)).clamp(0., 1.)
         } else {
             0.
         };
@@ -1599,7 +1668,7 @@ impl Player {
     /// breath runs out. A released breath recovers over
     /// [`BREATH_RECOVERY_SECONDS`]; a spent one must be released first.
     pub fn breathe(&mut self, hold: bool, dt: f32) {
-        self.steady = hold && self.scoped() && self.breath > 0.;
+        self.steady = hold && self.optic_up() && self.breath > 0.;
         if self.steady {
             self.breath = (self.breath - dt).max(0.);
         } else if !hold {
@@ -1609,10 +1678,11 @@ impl Player {
     }
     /// Drift of the scope picture, zero outside the scope.
     pub fn scope_sway(&self) -> Vec2 {
-        if !self.scoped() || self.calibration {
+        if !self.optic_up() || self.calibration {
             return Vec2::ZERO;
         }
         let amplitude = SCOPE_SWAY
+            * self.rifle.specs().optic_sway
             * if self.steady { STEADY_SWAY } else { 1. }
             * (1. + self.injury_sway_share() * (1. - self.health.steadiness()));
         let t = self.sway_time;
@@ -1639,36 +1709,46 @@ impl Player {
         if self.slot == WeaponSlot::Launcher {
             self.drop_empty_slot();
         }
-        let forward = self.rot() * Vec3::NEG_Z;
-        let mut pos = self.eye() + forward * 0.6;
-        let mut vel = forward * GRENADE_SPEED + Vec3::Y * 3.5;
-        let dt = 0.02f32;
+        let spread = hip_spread(self.sway_time, self.grenades, self.movement_spread());
+        Some(self.grenade_path(map, self.rot() * spread * Vec3::NEG_Z, false))
+    }
+
+    /// Check only the first six metres of the sighted arc, before random spread.
+    #[cfg(feature = "client")]
+    pub fn launcher_too_close(&self, map: &Range) -> bool {
+        !self.grenade_path(map, self.rot() * Vec3::NEG_Z, true).armed
+    }
+
+    fn grenade_path(&self, map: &Range, forward: Vec3, stop_at_arming: bool) -> GrenadeBlast {
+        let mut pos = self.eye() + forward * GL_MUZZLE;
+        let mut vel = forward * GRENADE_SPEED + Vec3::Y * GL_LIFT;
+        let dt = GL_STEP;
         let mut travel = 0.0f32;
-        for _ in 0..200 {
-            let step = vel * dt + Vec3::NEG_Y * (0.5 * 9.81 * dt * dt);
+        for _ in 0..GL_STEPS {
+            let step = vel * dt + Vec3::NEG_Y * (0.5 * GL_GRAVITY * dt * dt);
             let len = step.length();
             if len > 1e-4
                 && let Some(hit) = map.ray(pos, step / len, len)
             {
                 travel += pos.distance(hit.point);
-                return Some(GrenadeBlast {
+                return GrenadeBlast {
                     impact: hit.point,
                     armed: travel >= GRENADE_ARM_DIST,
                     distance: self.eye().distance(hit.point),
-                });
+                };
             }
             pos += step;
-            vel.y -= 9.81 * dt;
+            vel.y -= GL_GRAVITY * dt;
             travel += len;
-            if pos.y < -50. {
+            if pos.y < -50. || (stop_at_arming && travel >= GRENADE_ARM_DIST) {
                 break;
             }
         }
-        Some(GrenadeBlast {
+        GrenadeBlast {
             impact: pos,
             armed: travel >= GRENADE_ARM_DIST,
             distance: self.eye().distance(pos),
-        })
+        }
     }
     /// Throws a frag from the eye, lobbed slightly upward and carrying the
     /// thrower's own speed.
@@ -1878,7 +1958,7 @@ impl Player {
         if self.calibration || self.velocity != 0. {
             return Vec2::ZERO;
         }
-        let pace = (self.speed.xz().length() / 6.).min(1.);
+        let pace = (self.speed.xz().length() / SPRINT_PACE).min(1.);
         let amplitude =
             0.0055 * pace * pace * (1. - 0.65 * self.ads) * self.role.specs().sway_scale;
         vec2((self.stride * 0.5).sin(), 0.72 * self.stride.sin()) * amplitude
@@ -1889,7 +1969,7 @@ impl Player {
     /// Share of the arm-injury sway left: eased through a scope, more so
     /// while holding breath.
     fn injury_sway_share(&self) -> f32 {
-        match (self.scoped(), self.steady) {
+        0.75 * match (self.optic_up(), self.steady) {
             (false, _) => 1.,
             (true, false) => SCOPED_INJURY_SWAY,
             (true, true) => STEADY_INJURY_SWAY,
@@ -1977,6 +2057,23 @@ impl Player {
     }
 
     pub fn try_jump(&mut self, map: &Range, movement: Vec2) {
+        // Jumping while on a ladder, climbing, descending or holding still,
+        // lets go of it (#558): a hop back off the rungs, then a fall.
+        if self.climbing
+            && let Some(ladder) = map.active_ladder(self.feet).copied()
+        {
+            self.climbing = false;
+            self.jumped = true;
+            let out = Vec3::new(ladder.normal.x, 0., ladder.normal.y);
+            self.speed = out * LADDER_JUMP_OUT;
+            // Injured legs cannot push off; the player only lets go.
+            self.velocity = if self.health.legs == 0 {
+                LADDER_JUMP_UP
+            } else {
+                0.
+            };
+            return;
+        }
         if self.health.legs == 0
             && self.height >= STAND_HEIGHT
             && self.recovery == 0.
@@ -2029,7 +2126,7 @@ impl Player {
         let horizontal = self.speed.with_y(0.);
         let speed = horizontal.length();
         // Only a jump from a sprint, not from a run or a standstill.
-        if speed < 0.75 * pace {
+        if speed <= SPRINT_THRESHOLD * self.health.pace() * self.role.specs().pace_scale {
             return;
         }
         // Yaw grows to the left, so a right strafe (positive x) needs a
@@ -2068,9 +2165,8 @@ impl Player {
                 MAX_STEP_UP + 0.21,
             );
             let mut candidate = next;
-            // Slope clearance only lifts a player whose floor stays level or
-            // rises. Over a crest it would bob the feet up before the ground
-            // snap below takes them down the slope (#166).
+            // Only lift on an ascent. On a level or descending step at a
+            // crest, slope clearance can push the feet back up (#166).
             let underfoot = map
                 .ray(
                     self.feet + Vec3::Y * MAX_STEP_UP,
@@ -2079,7 +2175,7 @@ impl Player {
                 )
                 .map(|h| h.point.y);
             if let Some(h) = floor.filter(|h| {
-                h.normal.y > WALKABLE_NORMAL_Y && underfoot.is_none_or(|y| h.point.y >= y - 0.001)
+                h.normal.y > WALKABLE_NORMAL_Y && underfoot.is_none_or(|y| h.point.y > y + 0.001)
             }) {
                 candidate.y = candidate.y.max(h.point.y + slope_lift(h.normal.y));
             }
@@ -2151,12 +2247,58 @@ impl Player {
         }
     }
 
+    /// Keeps the head and chest on the player's own side of a wall (#642).
+    /// A kneeling or prone body leans out past the upright capsule that
+    /// collides with the world: a kneeler's head reaches 0.45 m ahead of
+    /// the feet and a prone one 0.82 m, against a 0.25 m radius. Facing a
+    /// thin wall, they would show through it and could be shot from the
+    /// other side. A level ray from the capsule's axis to each one finds
+    /// the wall, and the player moves back until it clears. Floors, slopes
+    /// and terrain do not count, so a prone player still crawls uphill.
+    fn keep_body_clear(&mut self, map: &Range) {
+        let rig = crate::injury::Rig::new(self.height, self.lean, 0.);
+        let facing = Quat::from_rotation_y(self.yaw);
+        for (part, radius) in [
+            (HEAD_CROWN, HEAD_CLEARANCE),
+            (vec3(0., 0.36, 0.), CHEST_CLEARANCE),
+        ] {
+            let point = self.feet + facing * rig.chest.transform_point(part);
+            let origin = vec3(self.feet.x, point.y, self.feet.z);
+            let reach = origin.distance(point);
+            if reach < 1e-3 {
+                continue;
+            }
+            let dir = (point - origin) / reach;
+            let Some(hit) = map
+                .ray(origin, dir, reach + radius)
+                .filter(|hit| hit.normal.y.abs() < WALL_NORMAL_Y)
+            else {
+                continue;
+            };
+            let back = reach + radius - origin.distance(hit.point);
+            let moved = self.feet - dir * back;
+            if back > 0. && map.fits(moved, self.height) {
+                self.feet = moved;
+            }
+        }
+    }
     pub fn walk(&mut self, map: &Range, movement: Vec2, duck: bool, dt: f32) {
         self.unstick(map);
         // Climbable ladder movement (#113, #114): climbing up/down overrides gravity
         // and steps smoothly onto the rooftop at the top or back onto ground at the base.
         self.climbing = false;
-        if let Some(ladder) = map.active_ladder(self.feet).copied() {
+        // A jump carrying the player away from a ladder does not grab it,
+        // so a player who jumped off falls clear of the rungs (#558). This
+        // reads only state that rides in snapshots, so the client's replayed
+        // prediction lets go exactly as the server does.
+        let leaving = |l: &maps::Ladder| {
+            self.jumped && self.speed.x * l.normal.x + self.speed.z * l.normal.y > 0.5
+        };
+        if let Some(ladder) = map
+            .active_ladder(self.feet)
+            .copied()
+            .filter(|l| !leaving(l))
+        {
             let climb_dir = if movement.y < -0.1 {
                 if self.pitch < -0.55 { -1.0 } else { 1.0 }
             } else if movement.y > 0.1 {
@@ -2234,7 +2376,7 @@ impl Player {
                 // Sprint only drives forward; backwards and sideways stay at run pace.
                 SPRINT_PACE
             } else {
-                3.8
+                WALK_PACE
             };
             // A shuffle slows a standing or crouched step; sprinting overrides it.
             let pace = if self.shuffle && !sprinting && self.height >= 1. {
@@ -2312,15 +2454,16 @@ impl Player {
         let impact = -self.velocity;
         let predicted_y = self.feet.y;
         if self.feet.y <= ground {
-            // Over a crest the slope clearance below the centre can lie above
-            // feet that rest clear on the edge. Keep them there rather than
-            // bob up before the slope takes them down (#166).
+            // Check clearance before gravity, which can cross the surface
+            // even on a tiny downhill step at a crest (#166).
             let resting = was_grounded
-                && self.feet.y >= surface
-                && !map.overlaps(self.feet + clearance, self.height);
-            if !resting {
-                self.feet.y = ground;
-            }
+                && previous_y >= surface
+                && map.fits(self.feet.with_y(previous_y), self.height);
+            self.feet.y = if resting {
+                previous_y.min(ground)
+            } else {
+                ground
+            };
             self.velocity = 0.;
         }
         // Stop at the last clear height, so a fast rise or fall cannot pass
@@ -2345,9 +2488,14 @@ impl Player {
                 self.speed *= LANDING_CARRY;
             }
         }
+        self.keep_body_clear(map);
         let distance = (self.feet - before).xz().length();
         self.steps += distance;
-        self.stride += distance * 4.8;
+        // Keep the takeoff phase in snapshots. Ground motion advances it
+        // again from the same point, including the landing recovery.
+        if !self.jumped {
+            self.stride += distance * 4.8;
+        }
     }
     pub fn tick(&mut self, map: &Range, fire: bool, reload: bool, dt: f32) -> Option<Shot> {
         self.sway_time = (self.sway_time + dt) % 62.83185;
@@ -2594,20 +2742,142 @@ mod tests {
             g.tick(&map, false, false, 1. / 64.);
         }
         map.block("wall", vec3(0., 1.5, -2.5), vec3(4., 3., 0.5), 0);
+        #[cfg(feature = "client")]
+        assert!(g.launcher_too_close(&map));
         let dud = g.fire_grenade(&map).expect("fires into close wall");
         assert!(!dud.armed, "close impact (< 6 m) should not arm: {:?}", dud);
 
         // Splash damage falls off with distance and is blocked by solid cover.
         let open_dmg = grenade_blast_damage(&map, vec3(0., 0.2, -10.), vec3(1.5, 0., -10.), 1.75);
         let far_dmg = grenade_blast_damage(&map, vec3(0., 0.2, -10.), vec3(4.5, 0., -10.), 1.75);
-        let out_dmg = grenade_blast_damage(&map, vec3(0., 0.2, -10.), vec3(8.0, 0., -10.), 1.75);
-        assert!(open_dmg > far_dmg && far_dmg > 0 && out_dmg == 0);
+        assert!(open_dmg > far_dmg && far_dmg > 0);
+        // Keep the explosion level with the torso to measure the exact radius.
+        let splash = |distance| {
+            grenade_blast_damage(
+                &map,
+                vec3(0., 1.75 * 0.55, -10.),
+                vec3(distance, 0., -10.),
+                1.75,
+            )
+        };
+        assert_eq!(splash(0.), 100);
+        assert_eq!(splash(5.5), 33);
+        assert!(splash(8.24) > 0);
+        assert_eq!(splash(8.25), 0);
         // Solid wall between blast (z = -1) and target (z = -4) blocks blast damage completely.
         let blocked_dmg = grenade_blast_damage(&map, vec3(0., 0.5, -1.0), vec3(0., 0., -4.0), 1.75);
         assert_eq!(
             blocked_dmg, 0,
             "solid cover should block 40mm splash damage"
         );
+    }
+    /// A room divided by a 12 cm wall whose near face is at z = -1.
+    fn thin_wall() -> Range {
+        let mut map = Range::default();
+        map.block("dirt", vec3(0., -0.5, 0.), vec3(40., 1., 40.), 0);
+        map.block("plaster", vec3(0., 1.5, -1.06), vec3(8., 3., 0.12), 0);
+        map
+    }
+    /// How far the body's head and chest reach past the near face of
+    /// [`thin_wall`], in metres; zero or less is clear of it.
+    fn past_the_wall(p: &Player) -> f32 {
+        let mut reach = f32::MIN;
+        crate::injury::Body::player(p).visit_volumes(|v| {
+            if matches!(
+                v.region,
+                crate::injury::Region::Head | crate::injury::Region::Chest
+            ) {
+                reach = reach.max(-1. - (v.a.z.min(v.b.z) - v.radius));
+            }
+        });
+        reach
+    }
+    #[test]
+    fn a_kneeling_or_prone_body_stays_behind_the_wall_it_faces() {
+        let map = thin_wall();
+        for (stance, prone) in [("kneeling", false), ("prone", true)] {
+            let mut p = Player {
+                feet: vec3(0., 0., 1.),
+                prone,
+                ..default()
+            };
+            for _ in 0..256 {
+                p.walk(&map, Vec2::NEG_Y, true, DT);
+            }
+            assert!(past_the_wall(&p) <= 0., "{stance}: {}", past_the_wall(&p));
+            assert!(p.feet.z > -0.75, "{stance} at {}", p.feet);
+            // Pressing on does not shuffle it closer or play footsteps.
+            let (feet, steps) = (p.feet, p.steps);
+            for _ in 0..64 {
+                p.walk(&map, Vec2::NEG_Y, true, DT);
+            }
+            assert!(
+                p.feet.distance(feet) < 1e-3 && p.steps - steps < 1e-3,
+                "{stance}"
+            );
+        }
+        // Turning to face the wall from beside it backs the body off too.
+        let mut p = Player {
+            feet: vec3(0., 0., -0.74),
+            yaw: std::f32::consts::FRAC_PI_2,
+            ..default()
+        };
+        for _ in 0..64 {
+            p.walk(&map, Vec2::ZERO, true, DT);
+        }
+        p.yaw = 0.;
+        p.walk(&map, Vec2::ZERO, true, DT);
+        assert!(past_the_wall(&p) <= 0., "turned: {}", past_the_wall(&p));
+        // A standing body already clears it and still walks right up to it.
+        let mut p = Player {
+            feet: vec3(0., 0., 1.),
+            ..default()
+        };
+        for _ in 0..256 {
+            p.walk(&map, Vec2::NEG_Y, false, DT);
+        }
+        assert!(p.feet.z < -0.73, "standing at {}", p.feet);
+    }
+    #[test]
+    fn a_limb_reaching_through_a_wall_cannot_be_shot_from_behind_it() {
+        // Kneeling hard against the wall: the rifle hands still reach past.
+        let mut map = thin_wall();
+        let mut target = Player {
+            feet: vec3(0., 0., -0.74),
+            height: KNEEL_HEIGHT,
+            ..default()
+        };
+        let mut hands = None;
+        crate::injury::Body::player(&target).visit_volumes(|v| {
+            if v.region == crate::injury::Region::Forearm && v.b.z < -1.1 {
+                hands = Some(v.b);
+            }
+        });
+        let hands = hands.expect("a forearm reaches through the 12 cm wall");
+        let body = crate::injury::Body::player(&target);
+        let shoot = |map: &mut Range, health: &mut Health, from: Vec3| {
+            let rot = Quat::from_rotation_arc(Vec3::NEG_Z, (hands - from).normalize());
+            let mut shot = map.shoot(from, rot, MUZZLE);
+            crate::injury::resolve(map, &mut shot, std::iter::once((7, body, health)))
+        };
+        let behind = hands + vec3(0.3, 0.1, -3.);
+        assert_eq!(
+            shoot(&mut map, &mut target.health, behind),
+            None,
+            "the wall takes it"
+        );
+        assert_eq!(target.health.hp, 100);
+        // From the target's own side the body beside the wall is fair game.
+        let chest = target.feet + Vec3::Y * 0.85;
+        let rot = Quat::from_rotation_arc(Vec3::NEG_Z, (chest - vec3(2., 1.2, 3.)).normalize());
+        let mut shot = map.shoot(vec3(2., 1.2, 3.), rot, MUZZLE);
+        let hit = crate::injury::resolve(
+            &mut map,
+            &mut shot,
+            std::iter::once((7, body, &mut target.health)),
+        );
+        assert_eq!(hit, Some(7));
+        assert!(target.health.hp < 100);
     }
     #[test]
     fn an_arm_hit_sways_a_scope_less_than_before_but_still_more_than_healthy() {
@@ -2630,13 +2900,27 @@ mod tests {
         let healthy = peak(0, 1., false);
         let hit = peak(1, 1., false);
         assert!(hit < 0.0203 * 0.6, "scoped {hit}");
-        assert!(hit > healthy * 2., "still noticeable: {hit} vs {healthy}");
+        assert!(hit > healthy, "still noticeable: {hit} vs {healthy}");
+        // At time zero both vertical sway and scope drift peak.
+        // Check the injury contribution independently of healthy scope drift.
+        for (ads, steady, share) in [(0., false, 1.), (1., false, 0.45), (1., true, 0.25)] {
+            let mut p = sniper();
+            p.health.arms = 1;
+            p.ads = ads;
+            p.steady = steady;
+            p.sway_time = 0.;
+            let pitch = (p.view_rotation(Vec2::ZERO) * Vec3::NEG_Z).y.asin();
+            p.health.arms = 0;
+            let healthy_pitch = p.scope_sway().y;
+            let previous = (0.026 + healthy_pitch) * (1. - 0.58) * share;
+            assert!((pitch - healthy_pitch - previous * 0.75).abs() < 1e-6);
+        }
         let held = peak(1, 1., true);
         assert!(held < 0.0157 * 0.3, "holding breath {held}");
         assert!(held > peak(0, 1., true) * 2., "still noticeable when held");
         assert!(peak(2, 1., false) > hit, "two hits sway more than one");
-        // Outside the scope an arm hit sways as much as before.
-        assert!((peak(1, 0., false) - 0.0154).abs() < 0.0005);
+        // Retain three quarters of the old unscoped peak.
+        assert!((peak(1, 0., false) - 0.0154 * 0.75).abs() < 0.0005);
     }
     fn sniper() -> Player {
         let mut p = Player::default();
@@ -2686,8 +2970,18 @@ mod tests {
                 "{:6} 25 m groups: hip {hip:5.1} cm  half-raised {half:5.1} cm  iron sights {sights:4.1} cm (max {off:.1} cm off the aim point)",
                 rifle.specs().label
             );
-            // Settled sights put every round on the sight picture.
-            assert!(sights < 0.5 && off < 0.5, "{rifle:?}: {sights} {off}");
+            if rifle.specs().optic_sway == 0. {
+                // Settled iron sights put every round on the sight picture.
+                assert!(sights < 0.5 && off < 0.5, "{rifle:?}: {sights} {off}");
+            } else {
+                // The Mk12's optic sways (#614): settled rounds land where
+                // the sway carries the reticle, well inside the half-raised
+                // group. A held breath steadies it; see net.rs.
+                assert!(
+                    sights > 0.5 && sights < half * 0.75,
+                    "{rifle:?}: {sights} {half}"
+                );
+            }
             // From the hip the same shots scatter over a hand's breadth or more.
             assert!(hip > 40., "{rifle:?}: {hip}");
             assert!(
@@ -2931,11 +3225,11 @@ mod tests {
         };
         // A sprint at full pace, a run and a crouched walk.
         assert_eq!(
-            sense(sensor, &soldier(10., 6., false)),
+            sense(sensor, &soldier(10., SPRINT_PACE, false)),
             Some(Reading::Clear)
         );
         assert_eq!(
-            sense(sensor, &soldier(10., 3.8, false)),
+            sense(sensor, &soldier(10., WALK_PACE, false)),
             Some(Reading::Faint)
         );
         assert_eq!(
@@ -2943,17 +3237,23 @@ mod tests {
             Some(Reading::Faint)
         );
         // A shuffle, standing or crouched, and standing still go unread.
-        assert_eq!(sense(sensor, &soldier(10., 3.8 * SHUFFLE_PACE, true)), None);
+        assert_eq!(
+            sense(sensor, &soldier(10., WALK_PACE * SHUFFLE_PACE, true)),
+            None
+        );
         assert_eq!(sense(sensor, &soldier(10., 1.7 * SHUFFLE_PACE, true)), None);
         assert_eq!(sense(sensor, &soldier(10., 0., false)), None);
         // A sprint shows even with the shuffle key held.
-        assert_eq!(sense(sensor, &soldier(10., 6., true)), Some(Reading::Clear));
+        assert_eq!(
+            sense(sensor, &soldier(10., SPRINT_PACE, true)),
+            Some(Reading::Clear)
+        );
         // Out of range or dead, nothing.
         assert_eq!(
-            sense(sensor, &soldier(SENSOR_RADIUS + 0.5, 6., false)),
+            sense(sensor, &soldier(SENSOR_RADIUS + 0.5, SPRINT_PACE, false)),
             None
         );
-        let mut dead = soldier(10., 6., false);
+        let mut dead = soldier(10., SPRINT_PACE, false);
         dead.health.hp = 0;
         assert_eq!(sense(sensor, &dead), None);
         // A faint contact shows only the centre of its square.
@@ -3281,7 +3581,9 @@ mod tests {
         let map = file.to_range(Level::Castle).expect("groove mesh validates");
 
         for (prone, duck) in [(false, false), (false, true), (true, false)] {
-            for (from, to, yaw) in [(-1.2, 1.8, -FRAC_PI_2), (1.8, -1.2, FRAC_PI_2)] {
+            // Eastward the crossing ends 1 m short of the box: a prone
+            // body keeps its head out of the box's face (#642).
+            for (from, to, yaw) in [(-1.2, 1.5, -FRAC_PI_2), (1.8, -1.2, FRAC_PI_2)] {
                 let mut p = Player {
                     feet: vec3(from, 0., 0.),
                     yaw,
@@ -3362,6 +3664,29 @@ mod tests {
     }
 
     #[test]
+    fn embassy_fire_engine_can_be_climbed_from_the_street() {
+        let map = Level::Embassy.build();
+        let mut p = Player {
+            feet: Vec3::new(30.65, 0., 3.4),
+            yaw: std::f32::consts::FRAC_PI_2,
+            ..default()
+        };
+        for _ in 0..65 {
+            p.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
+        }
+        for _ in 0..20 {
+            p.walk(&map, Vec2::ZERO, false, crate::net::DT);
+        }
+        assert!(
+            !p.climbing && p.grounded(&map),
+            "landed on the deck: {:?}",
+            p.feet
+        );
+        assert!((24.5..29.9).contains(&p.feet.x));
+        assert!((p.feet.y - 2.09).abs() < 0.02, "{:?}", p.feet);
+    }
+
+    #[test]
     fn player_climbs_and_descends_embassy_rooftop_ladder_cleanly() {
         let map = Level::Embassy.build();
         let ladder = map
@@ -3415,6 +3740,93 @@ mod tests {
             p.health.hp, 100,
             "descending ladder must not cause fall damage"
         );
+    }
+
+    /// Jump lets go of a ladder whether the player is climbing, descending
+    /// or holding still (#558). Keys held after the jump do not grab the
+    /// same rungs again on the way down; the player lands clear of the
+    /// ladder and can climb it again from there.
+    #[test]
+    fn jumping_off_a_ladder_lets_go_and_lands_clear() {
+        let map = Level::Embassy.build();
+        let ladder = map.5.ladders[0];
+        let out = Vec3::new(ladder.normal.x, 0., ladder.normal.y);
+        let base = ladder.base + out * 0.45;
+        for held in [Vec2::NEG_Y, Vec2::Y, Vec2::ZERO] {
+            let mut p = Player {
+                feet: base,
+                ..default()
+            };
+            while p.feet.y < ladder.base.y + 1.8 {
+                p.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
+            }
+            // One tick in the held direction, as the jump key goes down.
+            p.walk(&map, held, false, crate::net::DT);
+            assert!(p.climbing, "{held}: on the ladder");
+            let height = p.feet.y;
+            p.try_jump(&map, held);
+            assert!(p.jumped && !p.climbing, "{held}: let go");
+            let mut peak = height;
+            for _ in 0..256 {
+                p.walk(&map, held, false, crate::net::DT);
+                assert!(!p.climbing, "{held}: grabbed the ladder again");
+                peak = peak.max(p.feet.y);
+                if !p.jumped {
+                    break;
+                }
+            }
+            assert!(!p.jumped, "{held}: never landed: {:?}", p.feet);
+            assert!(peak > height + 0.1, "{held}: no hop off the rungs");
+            assert!(
+                (p.feet.y - ladder.base.y).abs() < 0.1,
+                "{held}: landed at {:?}",
+                p.feet
+            );
+            let away = (p.feet - ladder.base).dot(out);
+            assert!(away > 0.9, "{held}: landed {away} m from the wall");
+            assert_eq!(p.health.hp, 100, "{held}: hurt by the drop");
+            // Once clear, the same ladder climbs again.
+            p.feet = base;
+            for _ in 0..40 {
+                p.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
+            }
+            assert!(p.climbing && p.feet.y > ladder.base.y + 0.5, "{held}");
+        }
+        // A jump toward a ladder still catches it.
+        let mut p = Player {
+            feet: ladder.base + out * 1.3,
+            yaw: (-out.x).atan2(-out.z) + std::f32::consts::PI,
+            ..default()
+        };
+        p.try_jump(&map, Vec2::NEG_Y);
+        assert!(p.jumped && p.speed.dot(out) < 0., "jumps at the wall");
+        let caught = (0..64).any(|_| {
+            p.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
+            p.climbing
+        });
+        assert!(caught, "a jump at the ladder grabs it: {:?}", p.feet);
+    }
+
+    /// With leg wounds a jump only lets go of the ladder: no push upward
+    /// (#558), as a jump from the ground needs both legs.
+    #[test]
+    fn wounded_legs_let_go_of_a_ladder_without_a_hop() {
+        let map = Level::Embassy.build();
+        let ladder = map.5.ladders[0];
+        let out = Vec3::new(ladder.normal.x, 0., ladder.normal.y);
+        let mut p = Player {
+            feet: ladder.base + out * 0.45,
+            ..default()
+        };
+        while p.feet.y < ladder.base.y + 1.5 {
+            p.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
+        }
+        p.health.legs = 1;
+        let height = p.feet.y;
+        p.try_jump(&map, Vec2::ZERO);
+        assert!(!p.climbing && p.velocity == 0.);
+        p.walk(&map, Vec2::ZERO, false, crate::net::DT);
+        assert!(p.feet.y < height, "falls at once");
     }
     #[test]
     fn calibration_and_edges() {
@@ -3666,10 +4078,10 @@ mod tests {
             ..default()
         };
         assert_eq!(p.gait_sway(), Vec2::ZERO);
-        p.speed = Vec3::NEG_Z * 3.8;
+        p.speed = Vec3::NEG_Z * WALK_PACE;
         let walk = p.gait_sway().length();
-        p.speed = Vec3::NEG_Z * 6.;
-        assert!(p.gait_sway().length() > walk * 2.);
+        p.speed = Vec3::NEG_Z * SPRINT_PACE;
+        assert!(p.gait_sway().length() > walk * 1.9);
         p.ads = 1.;
         assert!(p.gait_sway().length() < walk);
         let direction = p.rot() * Vec3::NEG_Z;
@@ -3744,7 +4156,7 @@ mod tests {
             feet: vec3(11., 0., -13.),
             ..default()
         };
-        for _ in 0..330 {
+        for _ in 0..390 {
             p.walk(&map, Vec2::NEG_Y, false, 1. / 64.);
         }
         assert!(
@@ -3776,7 +4188,7 @@ mod tests {
         let prone = kick(PRONE_HEIGHT, false, 0.);
         let kneel = kick(KNEEL_HEIGHT, false, 0.);
         let stand = kick(STAND_HEIGHT, false, 0.);
-        let run = kick(STAND_HEIGHT, true, 6.);
+        let run = kick(STAND_HEIGHT, true, SPRINT_PACE);
         for (lower, higher) in [(prone, kneel), (kneel, stand), (stand, run)] {
             assert!(
                 lower.0 < higher.0 && lower.1 < higher.1,
@@ -3784,7 +4196,7 @@ mod tests {
             );
         }
         assert_eq!(
-            kick(STAND_HEIGHT, false, 3.8),
+            kick(STAND_HEIGHT, false, WALK_PACE),
             stand,
             "an ordinary run pace"
         );
@@ -4044,6 +4456,55 @@ mod tests {
         }
     }
     #[test]
+    fn upright_steady_paces_cover_ten_seconds_and_set_recoil() {
+        let mut map = Range::default();
+        map.block("ground", vec3(0., -0.5, 0.), vec3(120., 1., 120.), 0);
+        for (jog, metres, kick) in [(false, 32.3, 1.), (true, 45., RUN_RECOIL)] {
+            let mut p = Player { jog, ..default() };
+            for _ in 0..64 {
+                p.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
+            }
+            let start = p.feet;
+            for _ in 0..640 {
+                p.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
+            }
+            let distance = start.z - p.feet.z;
+            assert!((distance - metres).abs() < 0.001, "jog={jog}: {distance} m");
+            assert_eq!(p.stance_recoil(), kick);
+        }
+    }
+
+    #[test]
+    fn sprint_and_jump_spread_survives_aiming_until_landing() {
+        let map = Range::layout();
+        let mut p = Player {
+            jog: true,
+            ..default()
+        };
+        let still = p.hip_cone();
+        p.speed = Vec3::NEG_Z * WALK_PACE;
+        assert_eq!(p.hip_cone(), still);
+        p.speed = Vec3::NEG_Z * SPRINT_PACE;
+        let running = p.hip_cone();
+        assert!(running > 2. * still);
+        p.try_jump(&map, Vec2::NEG_Y);
+        p.jog = false;
+        assert!(p.hip_cone() > running);
+        p.ads = 1.;
+        p.calibration = true;
+        let shot = p.tick(&map, true, false, 1. / 64.).unwrap();
+        let angle = (shot.aim - shot.eye).angle_between(p.rot() * Vec3::NEG_Z);
+        assert!(angle > 0.001 && angle <= p.hip_cone() + 1e-4);
+        p.speed = Vec3::ZERO;
+        assert!(p.hip_cone() > still);
+        for _ in 0..64 {
+            p.walk(&map, Vec2::ZERO, false, 1. / 64.);
+        }
+        assert!(!p.jumped);
+        assert_eq!(p.hip_cone(), 0.);
+    }
+
+    #[test]
     fn sprint_needs_the_forward_key() {
         let map = Range::layout();
         let pace = |movement: Vec2| {
@@ -4057,14 +4518,14 @@ mod tests {
             p.speed.xz().length()
         };
         let forward = pace(vec2(0., -1.));
-        assert!((forward - 6.).abs() < 0.001, "{forward}");
+        assert!((forward - SPRINT_PACE).abs() < 0.001, "{forward}");
         for other in [vec2(0., 1.), vec2(1., 0.), vec2(-1., 0.)] {
             let speed = pace(other);
-            assert!((speed - 3.8).abs() < 0.001, "{other} {speed}");
-            assert!(speed <= forward * 0.65);
+            assert!((speed - WALK_PACE).abs() < 0.001, "{other} {speed}");
+            assert!(speed < SPRINT_THRESHOLD);
         }
         // Forward with a strafe still sprints.
-        assert!(pace(vec2(1., -1.)) > 6.);
+        assert!(pace(vec2(1., -1.)) > SPRINT_PACE);
     }
     #[test]
     fn a_shuffle_slows_walking_and_crouching_but_sprinting_overrides_it() {
@@ -4093,7 +4554,7 @@ mod tests {
             "{crouch} {crouched_shuffle}"
         );
         // Sprinting wins over the shuffle key.
-        assert!((pace(true, true, false) - 6.).abs() < 0.001);
+        assert!((pace(true, true, false) - SPRINT_PACE).abs() < 0.001);
     }
     #[test]
     fn peeking_slows_strafing_and_stops_sprinting() {
@@ -4108,8 +4569,8 @@ mod tests {
                 for _ in 0..24 {
                     p.walk(&map, vec2(side, -1.), false, crate::net::DT);
                 }
-                assert!((p.speed.x - side * 3.8 * 0.6 * 0.3).abs() < 0.001);
-                assert!((p.speed.z + 3.8).abs() < 0.001);
+                assert!((p.speed.x - side * WALK_PACE * 0.6 * 0.3).abs() < 0.001);
+                assert!((p.speed.z + WALK_PACE).abs() < 0.001);
             }
             let mut p = Player {
                 lean: side * 0.42,
@@ -4118,7 +4579,7 @@ mod tests {
             for _ in 0..24 {
                 p.walk(&map, vec2(side, 0.), false, crate::net::DT);
             }
-            assert!((p.speed.x - side * 3.8 * 0.3).abs() < 0.001);
+            assert!((p.speed.x - side * WALK_PACE * 0.3).abs() < 0.001);
         }
     }
     #[test]
@@ -4210,7 +4671,7 @@ mod tests {
                 feet: vec3(x, 3.4, -27.),
                 ..default()
             };
-            for _ in 0..132 {
+            for _ in 0..156 {
                 p.walk(&map, Vec2::Y, false, crate::net::DT);
             }
             assert!(p.feet.y < 0.1, "{:?}", p.feet);
@@ -4285,7 +4746,7 @@ mod tests {
         // The first jump still carries full sprint speed until it lands.
         let (first, _, p) = run(true, 40);
         assert!(p.velocity != 0. && p.recovery == 0.);
-        assert!((first - 40. * dt * 6.).abs() < 0.05, "{first}");
+        assert!((first - 40. * dt * SPRINT_PACE).abs() < 0.05, "{first}");
     }
     #[test]
     fn walking_down_stairs_needs_no_recovery() {
@@ -4294,7 +4755,7 @@ mod tests {
             feet: vec3(-9., 3.4, -27.),
             ..default()
         };
-        for _ in 0..132 {
+        for _ in 0..156 {
             p.walk(&map, Vec2::Y, false, crate::net::DT);
             assert_eq!(p.recovery, 0.);
         }
@@ -4310,9 +4771,9 @@ mod tests {
             }
             for _ in 0..32 {
                 p.walk(&map, vec2(side, -1.), false, 1. / 64.);
-                assert!((p.speed.z + 3.8).abs() < 0.001);
+                assert!((p.speed.z + WALK_PACE).abs() < 0.001);
             }
-            assert!((p.speed.x - side * 2.28).abs() < 0.001);
+            assert!((p.speed.x - side * WALK_PACE * 0.6).abs() < 0.001);
         }
     }
     #[test]
@@ -4509,7 +4970,7 @@ mod tests {
             feet: vec3(0., 0., 2.0),
             ..default()
         };
-        for _ in 0..200 {
+        for _ in 0..236 {
             p.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
         }
         assert!(
@@ -4521,7 +4982,7 @@ mod tests {
 
         // Walk DOWN the hillside without losing ground contact or jittering.
         let mut prev_y = p.feet.y;
-        for tick in 0..100 {
+        for tick in 0..118 {
             p.walk(&map, Vec2::Y, false, crate::net::DT);
             assert!(
                 p.grounded(&map),
@@ -4610,12 +5071,12 @@ mod tests {
         for _ in 0..64 {
             p.walk(&map, Vec2::NEG_Y, false, 1. / 64.);
         }
-        assert!((-3.8..-3.4).contains(&p.feet.z));
+        assert!((-3.23..-3.0).contains(&p.feet.z));
         p.jog = true;
         for _ in 0..16 {
             p.walk(&map, Vec2::NEG_Y, false, 1. / 64.);
         }
-        assert_eq!(p.speed.z, -6.);
+        assert_eq!(p.speed.z, -SPRINT_PACE);
         p.jog = false;
         p.feet = vec3(8., 0., 0.);
         for _ in 0..128 {
@@ -4706,7 +5167,7 @@ mod level_tests {
                 feet: vec3(side * 46., 0., z),
                 ..default()
             };
-            for _ in 0..420 {
+            for _ in 0..496 {
                 p.walk(&map, Vec2::X * -side, false, crate::net::DT);
             }
             assert!(p.feet.x.abs() < 22.5, "passage blocked at {:?}", p.feet);
@@ -4721,7 +5182,7 @@ mod level_tests {
                 feet: vec3(side * 22., 0., z),
                 ..default()
             };
-            for _ in 0..200 {
+            for _ in 0..236 {
                 p.walk(&map, Vec2::X * -side, false, crate::net::DT);
             }
             assert!(
@@ -4731,9 +5192,9 @@ mod level_tests {
             );
         }
         for (x, z, steps, end, y) in [
-            (-22., -2., 820, -46., 0.),
-            (22., -2., 820, -46., 0.),
-            (-9., -18.55, 212, -27., 3.35),
+            (-22., -2., 965, -46., 0.),
+            (22., -2., 965, -46., 0.),
+            (-9., -18.55, 250, -27., 3.35),
         ] {
             let mut p = Player {
                 feet: vec3(x, 0., z),

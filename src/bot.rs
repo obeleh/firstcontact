@@ -137,6 +137,8 @@ pub struct Bot {
     nav_rest: u32,
     /// Teammates, as of the last [`Bot::see_team`].
     mates: Vec<Mate>,
+    partner: Option<u64>,
+    regrouping: bool,
     flank: Option<Flank>,
     /// The enemy fought in plain sight on the last tick.
     engaging: Option<u64>,
@@ -148,6 +150,8 @@ struct Memory {
     feet: Vec3,
     height: f32,
     last_tick: u32,
+    // Gunfire and radio reports refresh memory, never personal sight.
+    last_visual: Option<u32>,
     visible: bool,
     reassess: f32,
     /// Where the bot believes the target's feet are while tracking it. It
@@ -222,7 +226,7 @@ fn params_for(skill: u8) -> Params {
             react_per_100m: 0.34,
             spot_scale: 1.00,
             range_noise_gain: 0.95,
-            hear_delay: 0.12,
+            hear_delay: 0.16,
             track_lag: 0.09,
             aim_noise: 0.013,
             turn_rate: 3.8,
@@ -239,10 +243,10 @@ fn params_for(skill: u8) -> Params {
             react_per_100m: 0.25,
             spot_scale: 0.78,
             range_noise_gain: 0.72,
-            hear_delay: 0.08,
+            hear_delay: 0.14,
             track_lag: 0.078,
             aim_noise: 0.008,
-            turn_rate: 5.2,
+            turn_rate: 4.5,
             burst: (22, 40),
             rest: (10, 18),
             fire_cone: 0.014,
@@ -256,10 +260,10 @@ fn params_for(skill: u8) -> Params {
             react_per_100m: 0.18,
             spot_scale: 0.60,
             range_noise_gain: 0.52,
-            hear_delay: 0.05,
+            hear_delay: 0.12,
             track_lag: 0.068,
             aim_noise: 0.0045,
-            turn_rate: 7.0,
+            turn_rate: 5.25,
             burst: (26, 48),
             rest: (6, 12),
             fire_cone: 0.009,
@@ -389,6 +393,8 @@ impl Bot {
             nav_failures: 0,
             nav_rest: 0,
             mates: Vec::new(),
+            partner: None,
+            regrouping: false,
             flank: None,
             engaging: None,
         }
@@ -421,6 +427,7 @@ impl Bot {
                     feet: c.feet,
                     height: c.height,
                     last_tick: self.tick,
+                    last_visual: None,
                     visible: false,
                     reassess: params.reaction,
                     tracked: c.feet,
@@ -428,6 +435,43 @@ impl Bot {
                 });
             }
         }
+    }
+
+    /// One escort per human, then pairs of bots. Only the second bot in
+    /// each pair follows, so the first can keep leading a patrol. The bot
+    /// itself is absent from mates, so its predecessor is at rank - 1.
+    pub fn assign_partner(&mut self, humans: usize, rank: usize) {
+        let next = if rank < humans {
+            self.mates.get(rank)
+        } else if (rank - humans) % 2 == 1 {
+            self.mates.get(humans + rank - 1)
+        } else {
+            None
+        }
+        .map(|m| m.id);
+        if next != self.partner {
+            self.partner = next;
+            self.regrouping = false;
+        }
+    }
+
+    fn partner(&self) -> Option<&Mate> {
+        let id = self.partner?;
+        self.mates.iter().find(|m| m.id == id)
+    }
+
+    fn regroup(&mut self, map: &Range, me: &Player) -> Option<Vec3> {
+        let mate = self.partner()?;
+        let at = mate.feet;
+        let delta = at + Vec3::Y * (mate.height * 0.75) - me.eye();
+        // Leave space for the point player to turn and retreat.
+        let radius: f32 = if self.regrouping { 5. } else { 10. };
+        self.regrouping = me.feet.distance_squared(at) > radius.powi(2)
+            || (delta.length_squared() > 1.
+                && map
+                    .ray(me.eye(), delta.normalize(), delta.length())
+                    .is_some());
+        self.regrouping.then_some(at)
     }
 
     /// The enemies this bot saw on its last tick, to call out to its team.
@@ -460,6 +504,11 @@ impl Bot {
         }
         if self.flank.as_ref().is_none_or(|f| f.enemy != enemy.id) {
             self.flank = None;
+            // Leave someone on the direct approach rather than sending
+            // every supporting bot around the same corner.
+            if self.mates.iter().any(|m| m.flanking == Some(enemy.id)) {
+                return None;
+            }
             let mate = self.mates.iter().find(|m| m.engaging == Some(enemy.id))?;
             let from_mate = (mate.feet - enemy.feet).with_y(0.).normalize_or_zero();
             let mine = (me.feet - enemy.feet).with_y(0.);
@@ -564,10 +613,22 @@ impl Bot {
 
         // Angle-based reassessment only counts down once the bot has finished
         // turning onto the visible target — never while still spinning (#124).
-        let on_target = los && aim_err <= params.fire_cone.max(0.14);
+        let on_target = los
+            && target.as_ref().is_some_and(|t| t.aim_at.is_some())
+            && aim_err <= params.fire_cone.max(0.14);
         if let Some(t) = target.as_ref()
             && let Some(m) = self.memories.iter_mut().find(|m| m.id == t.id)
         {
+            // A radio cue can direct a turn, but cannot pre-pay the time
+            // needed to identify the target at the end of that turn.
+            if !los && (m.last_visual.is_none() || yaw_offset(me.yaw, m.feet - me.feet) > 1.2) {
+                let bearing = m.feet - me.feet;
+                m.reassess = m.reassess.max(reassess_delay(
+                    &params,
+                    yaw_offset(me.yaw, bearing),
+                    bearing.length(),
+                ));
+            }
             if on_target {
                 m.reassess = (m.reassess - DT).max(0.0);
             }
@@ -597,9 +658,11 @@ impl Bot {
         // Covering fire: keep a target that just went out of sight pinned
         // while a teammate works round it.
         let suppress = !los
+            && self.reaction <= 0.
             && self.skill >= 3
             && target.as_ref().is_some_and(|t| {
-                (self.tick.saturating_sub(t.last_tick)) as f32 * DT <= SUPPRESS_SECS
+                t.last_visual
+                    .is_some_and(|seen| self.tick.wrapping_sub(seen) as f32 * DT <= SUPPRESS_SECS)
                     && self.mates.iter().any(|m| m.flanking == Some(t.id))
                     && pins_cover(map, me.eye(), t)
             })
@@ -741,6 +804,7 @@ impl Bot {
             feet,
             height: me.height,
             last_tick: now,
+            last_visual: None,
             visible: false,
             reassess: reassess_delay(&params, angle, distance),
             tracked: feet,
@@ -773,21 +837,14 @@ impl Bot {
             if view_dot < 0.42 || !line_of_sight(map, &self.smoke, eye, opp) {
                 continue;
             }
-            if let Some(m) = self.memories.iter_mut().find(|m| m.id == *id) {
-                m.aim_at = clear_shot(map, muzzle, opp);
-                if now.wrapping_sub(m.last_tick) > 1 {
-                    // Back in view: the estimate starts from where it is seen.
-                    m.tracked = opp.feet;
-                }
-                m.tracked = m
-                    .tracked
-                    .lerp(opp.feet, 1. - (-DT / params.track_lag).exp());
-                m.feet = opp.feet;
-                m.height = opp.height;
-                m.last_tick = now;
-                m.visible = true;
-                self.spotting.retain(|s| s.id != *id);
-            } else {
+            let known = self.memories.iter_mut().find(|m| m.id == *id);
+            // Tolerate a few ticks of silhouette flicker. A real break in
+            // sight requires spotting again, even if a friend kept calling.
+            let fresh = known
+                .as_ref()
+                .and_then(|m| m.last_visual)
+                .is_none_or(|seen| now.wrapping_sub(seen) > 5);
+            if fresh {
                 // Distant or low-profile opponents require continuous visual detection time (#125).
                 let spot_secs = spot_time_secs(&params, dist, view_dot, opp);
                 if spot_secs > 0.0 {
@@ -809,6 +866,37 @@ impl Bot {
                     }
                 }
                 self.spotting.retain(|s| s.id != *id);
+            }
+            let aim_at = clear_shot(map, muzzle, opp);
+            let delay = if fresh {
+                reassess_delay(&params, yaw_offset(me.yaw, toward), dist)
+            } else {
+                0.
+            };
+            // A narrow head peek needs a more deliberate sight picture.
+            // Charge once on exposure, not every frame of a sustained burst.
+            let head = aim_at.is_some_and(|h| h > 0.7);
+            let precision = if head { 0.20 } else { 0. };
+            if let Some(m) = known {
+                if fresh {
+                    m.tracked = opp.feet;
+                    // Include the turn cost from the original cue. Cap it so
+                    // repeated peeks cannot stack an unlimited delay.
+                    let max_turn = reassess_delay(&params, std::f32::consts::PI, dist);
+                    m.reassess = m.reassess.max(delay).min(max_turn) + precision;
+                } else if head && m.aim_at.is_none_or(|h| h <= 0.7) {
+                    m.reassess = m.reassess.max(precision);
+                }
+                m.aim_at = aim_at;
+                m.tracked = m
+                    .tracked
+                    .lerp(opp.feet, 1. - (-DT / params.track_lag).exp());
+                m.feet = opp.feet;
+                m.height = opp.height;
+                m.last_tick = now;
+                m.last_visual = Some(now);
+                m.visible = true;
+            } else {
                 if self.memories.len() >= MEMORY_CAP
                     && let Some((i, _)) = self
                         .memories
@@ -818,16 +906,16 @@ impl Bot {
                 {
                     self.memories.swap_remove(i);
                 }
-                let angle = yaw_offset(me.yaw, toward);
                 self.memories.push(Memory {
                     id: *id,
                     feet: opp.feet,
                     height: opp.height,
                     last_tick: now,
+                    last_visual: Some(now),
                     visible: true,
-                    reassess: reassess_delay(&params, angle, dist),
+                    reassess: delay + precision,
                     tracked: opp.feet,
-                    aim_at: clear_shot(map, muzzle, opp),
+                    aim_at,
                 });
             }
         }
@@ -846,6 +934,32 @@ impl Bot {
                 .distance_squared(a.feet)
                 .total_cmp(&me.feet.distance_squared(b.feet))
         });
+        // Support a partner's fight only with our own clear sight line.
+        // Humans do not broadcast targets, so guard their immediate vicinity.
+        if let (Some(close), Some(mate)) = (nearest_visible, self.partner()) {
+            let distance = me.feet.distance(close.feet);
+            if distance > 7. {
+                let support = self
+                    .memories
+                    .iter()
+                    .filter(|m| {
+                        m.visible
+                            && m.aim_at.is_some()
+                            && me.feet.distance_squared(m.feet) <= (distance + 6.).powi(2)
+                            && (mate.engaging == Some(m.id)
+                                || mate.feet.distance_squared(m.feet) < 36.)
+                    })
+                    .min_by_key(|m| {
+                        (
+                            mate.engaging != Some(m.id),
+                            mate.feet.distance_squared(m.feet) as u32,
+                        )
+                    });
+                if support.is_some() {
+                    return support;
+                }
+            }
+        }
         nearest_visible.or_else(|| self.memories.iter().max_by_key(|m| m.last_tick))
     }
 
@@ -905,7 +1019,21 @@ impl Bot {
                 .or_else(|| ((mem.feet - me.feet).with_y(0.).length() >= 3.).then_some(mem.feet)),
             None => {
                 self.flank = None;
-                self.patrol_goal(map, me)
+                if let Some(at) = self.regroup(map, me) {
+                    Some(at)
+                } else if self
+                    .partner()
+                    .is_some_and(|m| m.feet.distance_squared(me.feet) >= 2.5 * 2.5)
+                {
+                    // In support range: scan instead of repeatedly running
+                    // away to a patrol spawn and doubling back.
+                    self.trip = None;
+                    self.patrol_dir();
+                    self.last_feet = me.feet;
+                    return (Vec2::ZERO, false);
+                } else {
+                    self.patrol_goal(map, me)
+                }
             }
         };
         let routed = match destination {
@@ -951,6 +1079,13 @@ impl Bot {
                     let f = to.normalize();
                     Vec3::new(f.x, 0.0, f.y)
                 }
+            }
+            None if self.regrouping
+                && let Some(at) = destination =>
+            {
+                let dir = (at - me.feet).with_y(0.);
+                self.patrol_yaw = (-dir.x).atan2(-dir.z);
+                dir
             }
             None => self.patrol_dir(),
         };
@@ -1509,6 +1644,83 @@ mod tests {
     }
 
     #[test]
+    fn escorts_catch_up_then_guard_and_release_on_team_change() {
+        let map = open_field();
+        let mut nav = Nav::default();
+        let mut bot = Bot::new(3, 83);
+        let mut me = Player {
+            feet: Vec3::ZERO,
+            ..default()
+        };
+        let human = Mate {
+            id: 1,
+            feet: vec3(0., 0., -16.),
+            height: STAND_HEIGHT,
+            engaging: None,
+            flanking: None,
+        };
+        for _ in 0..64 * 6 {
+            nav.begin_tick();
+            bot.see_team(&[human], &[]);
+            bot.assign_partner(1, 0);
+            let cmd = bot.think(&map, &mut nav, &me, &[]);
+            cmd.apply(&mut me, &map);
+        }
+        let gap = me.feet.distance(human.feet);
+        assert!((2.5..=5.1).contains(&gap), "escort gap {gap}");
+        assert_eq!(bot.think(&map, &mut nav, &me, &[]).movement, Vec2::ZERO);
+        bot.see_team(&[], &[]);
+        bot.assign_partner(0, 0);
+        assert!(bot.partner().is_none());
+        assert_ne!(bot.think(&map, &mut nav, &me, &[]).movement, Vec2::ZERO);
+    }
+
+    #[test]
+    fn remaining_bots_pair_without_following_each_other_or_ignoring_close_danger() {
+        let mut bot = Bot::new(3, 80);
+        let me = Player {
+            feet: Vec3::ZERO,
+            ..default()
+        };
+        let human = as_mate(1, &bot, &me);
+        let lead = Mate {
+            engaging: Some(9),
+            ..as_mate(3, &bot, &me)
+        };
+        bot.see_team(&[human, as_mate(2, &bot, &me), lead], &[]);
+        bot.assign_partner(1, 1);
+        assert!(bot.partner().is_none());
+        bot.assign_partner(1, 2);
+        assert_eq!(bot.partner().unwrap().id, 3);
+        for (id, z) in [(8, -12.), (9, -15.)] {
+            let feet = vec3(0., 0., z);
+            bot.memories.push(Memory {
+                id,
+                feet,
+                tracked: feet,
+                height: STAND_HEIGHT,
+                last_tick: 0,
+                last_visual: Some(0),
+                visible: true,
+                aim_at: Some(0.7),
+                reassess: 0.,
+            });
+        }
+        assert_eq!(bot.pick_target(&me).unwrap().id, 9);
+        bot.memories[1].visible = false;
+        assert_eq!(bot.pick_target(&me).unwrap().id, 8);
+        let contact = bot.memories[1].clone();
+        let map = open_field();
+        bot.mates[1].flanking = Some(9);
+        assert!(bot.flank_point(&map, &me, &contact).is_none());
+        bot.mates[1].flanking = None;
+        assert!(bot.flank_point(&map, &me, &contact).is_some());
+        bot.memories[1].visible = true;
+        bot.memories[0].feet.z = -4.;
+        assert_eq!(bot.pick_target(&me).unwrap().id, 8);
+    }
+
+    #[test]
     fn a_pair_fights_from_the_front_and_works_round_the_side() {
         // A 3 m wall hides the enemy from B; A sees past its left end.
         let mut map = open_field();
@@ -2056,6 +2268,104 @@ mod tests {
                 !bot.think(&map, &mut Nav::default(), &me, &[(1, &target)])
                     .fire
             );
+        }
+    }
+
+    #[test]
+    fn surprise_and_precision_cost_time_even_with_a_callout() {
+        let open = open_field();
+        let mut wall = open_field();
+        wall.block("low wall", vec3(0., 0.675, -14.), vec3(3., 1.35, 0.3), 0);
+        let target = Player {
+            feet: vec3(0., 0., -15.),
+            ..default()
+        };
+        for skill in 1..=5 {
+            let time = |map: &Range, rear: bool, radio: bool| {
+                let mut bot = Bot::new(skill, 42);
+                let mut me = Player {
+                    feet: Vec3::ZERO,
+                    ads: 1.,
+                    yaw: if rear { std::f32::consts::PI } else { 0. },
+                    ..default()
+                };
+                let mut nav = Nav::default();
+                if rear && !radio {
+                    bot.hear(map, &me, 1, target.eye());
+                }
+                for tick in 1..=512 {
+                    if radio {
+                        bot.see_team(
+                            &[],
+                            &[Callout {
+                                enemy: 1,
+                                feet: target.feet,
+                                height: target.height,
+                            }],
+                        );
+                    }
+                    let out = bot.think(map, &mut nav, &me, &[(1, &target)]);
+                    me.yaw = out.yaw;
+                    me.pitch = out.pitch;
+                    if out.fire {
+                        return tick;
+                    }
+                }
+                panic!("skill {skill} never fired");
+            };
+            let front = time(&open, false, false);
+            let sound = time(&open, true, false);
+            let radio = time(&open, true, true);
+            let head = time(&wall, false, false);
+            let rear_head = time(&wall, true, true);
+            assert!(
+                rear_head >= radio + 8,
+                "skill {skill}: head {rear_head}, radio {radio}"
+            );
+            assert!(
+                sound >= 64 && radio >= 64,
+                "skill {skill}: rear sound {sound}, radio {radio}"
+            );
+            assert!(
+                head >= front + 8,
+                "skill {skill}: head {head}, front {front}"
+            );
+            println!(
+                "skill {skill}: front {front}, sound {sound}, radio {radio}, head {head}, rear head {rear_head}"
+            );
+        }
+    }
+
+    #[test]
+    fn returning_to_the_same_sightline_requires_a_fresh_reaction() {
+        let map = open_field();
+        let target = Player {
+            feet: vec3(0., 0., -12.),
+            ..default()
+        };
+        let mut me = Player {
+            feet: Vec3::ZERO,
+            ads: 1.,
+            ..default()
+        };
+        let mut bot = fresh(5);
+        let mut nav = Nav::default();
+        for present in [true, false, true] {
+            for tick in 1..=128 {
+                if !present && tick > 24 {
+                    break;
+                }
+                let opponents = [(1, &target)];
+                let out = bot.think(&map, &mut nav, &me, if present { &opponents } else { &[] });
+                me.yaw = out.yaw;
+                me.pitch = out.pitch;
+                if out.fire {
+                    assert!(present && tick >= 16, "fired on tick {tick}");
+                    println!("first trigger {tick}");
+                    break;
+                }
+                assert!(tick < 128);
+            }
         }
     }
 
