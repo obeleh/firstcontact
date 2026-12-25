@@ -77,7 +77,7 @@ impl Wire {
                     return Ok(Some(item));
                 }
             }
-            if self.input.len() > max + 2 || self.last_read.elapsed() > Duration::from_secs(8) {
+            if self.input.len() > max + 2 {
                 return Err(io::Error::other("invalid or stalled connection"));
             }
             match self.socket.read(&mut buf) {
@@ -87,7 +87,15 @@ impl Wire {
                     self.input.extend_from_slice(&buf[..n]);
                     self.last_read = Instant::now();
                 }
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(None),
+                // Stalled means the peer has sent nothing for 8 s. Data that
+                // waits in the socket while this side is busy (a client
+                // loading a map) is read above, not taken for a stall.
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    if self.last_read.elapsed() > Duration::from_secs(8) {
+                        return Err(io::Error::other("invalid or stalled connection"));
+                    }
+                    return Ok(None);
+                }
                 Err(e) => return Err(e),
             }
         }
