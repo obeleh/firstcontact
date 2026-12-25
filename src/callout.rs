@@ -45,7 +45,7 @@ pub(super) fn embassy(feet: Vec3) -> &'static str {
             -37.0..=-23. => return "Bus",
             -18.0..=-10. => return "Sedan",
             2.0..=10. => return "Taxi",
-            20.0..=32. => return "U-Haul Van",
+            20.0..=32. => return "Fire Engine",
             _ => {}
         }
     }
@@ -119,7 +119,7 @@ mod tests {
             (25., -25., "East Alley"),
             (0., 3., "Main Street"),
             (6., 5., "Taxi"),
-            (27., 5., "U-Haul Van"),
+            (27., 5., "Fire Engine"),
             (-14., 12., "Trattoria Luna"),
             (-3., 14., "Law Office"),
             (6., 14., "Bakery"),
