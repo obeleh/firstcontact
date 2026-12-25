@@ -20,14 +20,7 @@ use crate::weather::{Environment, TimeOfDay, Weather};
 use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::prelude::*;
 
-const MAPS: [(&str, &str); 6] = [
-    ("range", "Range"),
-    ("embassy", "Embassy"),
-    ("castle", "Castle"),
-    ("wilderness", "Wilderness"),
-    ("river", "River"),
-    ("docks", "Docks"),
-];
+const MAP_PAGE: usize = 4;
 const MODES: [(&str, &str); 5] = [
     ("deathmatch", "Deathmatch"),
     ("team", "Team Deathmatch"),
@@ -71,7 +64,9 @@ pub enum AdminAction {
     SwitchMode,
     /// Open or close the map dropdown.
     Maps,
-    Pick(&'static str),
+    Pick(usize),
+    PreviousMaps,
+    NextMaps,
     SwitchMap,
     Kick(usize),
     Login,
@@ -208,10 +203,9 @@ impl AdminAction {
                 .map_or(slug, |(_, label)| *label),
             Self::SwitchMode => "Switch Mode",
             Self::Maps => "Map",
-            Self::Pick(slug) => MAPS
-                .iter()
-                .find(|(s, _)| *s == slug)
-                .map_or(slug, |(_, label)| *label),
+            Self::Pick(_) => "Pick map",
+            Self::NextMaps => "Next",
+            Self::PreviousMaps => "Prev",
             Self::SwitchMap => "Switch Map",
             Self::Kick(_) => "Kick",
             Self::Login => "Log In",
@@ -242,7 +236,9 @@ pub(super) struct ServerControls {
     pub mode_choice: Option<&'static str>,
     pub modes_open: bool,
     /// The map picked in the dropdown, if it differs from the current one.
-    pub choice: Option<&'static str>,
+    pub choice: Option<String>,
+    maps: Vec<String>,
+    map_start: usize,
     pub maps_open: bool,
     /// Player ids behind the kick rows, top to bottom.
     pub roster: Vec<(u64, String)>,
@@ -260,6 +256,27 @@ pub(super) struct ServerControls {
 }
 
 impl ServerControls {
+    /// Keep a pending choice by slug when the live list changes order.
+    fn sync_maps(&mut self, maps: &[String], current: &str) -> bool {
+        if self
+            .choice
+            .as_ref()
+            .is_some_and(|s| s == current || !maps.contains(s))
+        {
+            self.choice = None;
+            if self.pending_confirm == Some(AdminAction::SwitchMap) {
+                self.pending_confirm = None;
+                self.feedback.clear();
+            }
+        }
+        if self.maps == maps {
+            return false;
+        }
+        self.maps = maps.to_vec();
+        self.map_start = 0;
+        true
+    }
+
     /// Handle a button. Disruptive actions need a second click; returns the
     /// server command to send, if any.
     pub fn trigger(&mut self, action: AdminAction) -> Option<String> {
@@ -300,8 +317,18 @@ impl ServerControls {
                 }
                 return None;
             }
-            AdminAction::Pick(slug) => {
-                self.choice = Some(slug);
+            AdminAction::PreviousMaps => {
+                self.map_start = self.map_start.saturating_sub(MAP_PAGE);
+                return None;
+            }
+            AdminAction::NextMaps => {
+                if self.map_start + MAP_PAGE < self.maps.len() {
+                    self.map_start += MAP_PAGE;
+                }
+                return None;
+            }
+            AdminAction::Pick(index) => {
+                self.choice = Some(self.maps.get(index)?.clone());
                 self.maps_open = false;
                 return None;
             }
@@ -311,7 +338,7 @@ impl ServerControls {
                 return None;
             }
             AdminAction::Login => return self.submit(Field::Login),
-            AdminAction::SwitchMap => match self.choice {
+            AdminAction::SwitchMap => match &self.choice {
                 Some(slug) => format!("/map {slug}"),
                 None => {
                     self.feedback = "Pick another map in the dropdown first.".into();
@@ -614,6 +641,10 @@ fn btn(action: AdminAction, accent: Color) -> impl Bundle {
 
 /// A smaller button for one choice among several.
 fn chip(action: AdminAction, accent: Color) -> impl Bundle {
+    named_chip(action, accent, action.label())
+}
+
+fn named_chip(action: AdminAction, accent: Color, name: &str) -> impl Bundle {
     (
         Button,
         ControlBtn(action),
@@ -624,7 +655,7 @@ fn chip(action: AdminAction, accent: Color) -> impl Bundle {
         },
         BackgroundColor(BUTTON_BACKGROUND),
         BorderColor::all(accent),
-        children![label(action.label(), 12., hud_style::MENU_TEXT)],
+        children![label(name, 12., hud_style::MENU_TEXT)],
     )
 }
 
@@ -894,11 +925,7 @@ pub(super) fn setup(mut commands: Commands) {
                                     .with_child((DropdownLabel::Map, label("", 13., amber)));
                                 row.spawn(btn(AdminAction::SwitchMap, warn));
                             });
-                            right.spawn((MapList, dropdown())).with_children(|list| {
-                                for (slug, _) in MAPS {
-                                    list.spawn(chip(AdminAction::Pick(slug), calm));
-                                }
-                            });
+                            right.spawn((MapList, dropdown()));
                             setting(right, "TIME OF DAY", muted, |row| {
                                 for time in TimeOfDay::ALL {
                                     row.spawn(chip(AdminAction::TimeOfDay(time), calm));
@@ -1015,6 +1042,7 @@ fn type_into(typed: &mut String, keyboard: &mut MessageReader<KeyboardInput>) ->
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(super) fn update(
+    mut commands: Commands,
     mut state: ResMut<ServerControls>,
     mut link: Option<ResMut<net::Client>>,
     mut map: ResMut<Range>,
@@ -1029,7 +1057,7 @@ pub(super) fn update(
         Single<&mut Node, With<LoginView>>,
         Single<&mut Node, With<AdminView>>,
         Single<&mut Node, With<ModeList>>,
-        Single<&mut Node, With<MapList>>,
+        Single<(Entity, &mut Node), With<MapList>>,
         Query<(&PlayerRow, &mut Node)>,
         Query<&mut Node>,
     )>,
@@ -1096,6 +1124,12 @@ pub(super) fn update(
         return;
     }
 
+    let (maps, current_slug) = link
+        .as_deref()
+        .and_then(net::Client::maps)
+        .unwrap_or((&[], crate::sim::maps::id(map.3)));
+    let changed = state.sync_maps(maps, current_slug);
+    let start = state.map_start;
     let mut orders = vec![];
     match state.field(admin).filter(|_| !offline) {
         Some(field) if type_into(&mut state.typed, &mut keyboard) => {
@@ -1105,6 +1139,10 @@ pub(super) fn update(
     }
     for (interaction, ControlBtn(action)) in &interactions {
         if *interaction != Interaction::Pressed {
+            continue;
+        }
+        // A click on a row rendered before an insertion must not pick its new occupant.
+        if changed && matches!(action, AdminAction::Pick(_)) {
             continue;
         }
         if let Some(said) = use_tool(
@@ -1160,17 +1198,36 @@ pub(super) fn update(
     if state.mode_choice == Some(current_mode_slug) {
         state.mode_choice = None;
     }
-    let current_slug = crate::sim::maps::id(map.3);
-    if state.choice == Some(current_slug) && current_slug != "castle" {
-        state.choice = None;
+    if changed || start != state.map_start {
+        let entity = nodes.p4().0;
+        let start = state.map_start;
+        commands
+            .entity(entity)
+            .despawn_related::<Children>()
+            .with_children(|list| {
+                let calm = hud_style::BORDER_NORMAL;
+                if start > 0 {
+                    list.spawn(chip(AdminAction::PreviousMaps, calm));
+                }
+                for (index, slug) in state.maps.iter().enumerate().skip(start).take(MAP_PAGE) {
+                    let name = super::match_lobby::map_label(slug);
+                    list.spawn(named_chip(AdminAction::Pick(index), calm, &name));
+                }
+                if start + MAP_PAGE < state.maps.len() {
+                    list.spawn(chip(AdminAction::NextMaps, calm));
+                }
+            });
     }
+    let current_slug = link
+        .maps()
+        .map_or(crate::sim::maps::id(map.3), |(_, current)| current);
 
     nodes.p3().display = if state.modes_open {
         Display::Flex
     } else {
         Display::None
     };
-    nodes.p4().display = if state.maps_open {
+    nodes.p4().1.display = if state.maps_open {
         Display::Flex
     } else {
         Display::None
@@ -1192,11 +1249,11 @@ pub(super) fn update(
         };
     }
     let picked_mode = state.mode_choice.unwrap_or(current_mode_slug);
-    let picked_map = state.choice.unwrap_or(current_slug);
+    let picked_map = state.choice.as_deref().unwrap_or(current_slug);
     for (kind, mut text) in &mut texts.p2() {
         text.0 = match kind {
             DropdownLabel::Mode => format!(": {}  [v]", AdminAction::PickMode(picked_mode).label()),
-            DropdownLabel::Map => format!(": {}  [v]", AdminAction::Pick(picked_map).label()),
+            DropdownLabel::Map => format!(": {}  [v]", super::match_lobby::map_label(picked_map)),
         };
     }
     let active = state.field(admin);
@@ -1237,7 +1294,7 @@ pub(super) fn update(
         ) {
             LIT
         } else if matches!(
-            (action, state.mode_choice, state.choice),
+            (action, state.mode_choice, state.choice.as_ref()),
             (AdminAction::SwitchMode, None, _) | (AdminAction::SwitchMap, _, None)
         ) {
             DISABLED
@@ -1312,6 +1369,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn open_map_pages_follow_updates_and_confirm_by_slug() {
+        let mut ctrl = ServerControls::default();
+        ctrl.trigger(AdminAction::Maps);
+        let mut maps = ["castle", "docks", "embassy", "range", "river"]
+            .map(String::from)
+            .to_vec();
+        assert!(ctrl.sync_maps(&maps, "range"));
+        ctrl.trigger(AdminAction::NextMaps);
+        assert_eq!(ctrl.map_start, 4);
+        maps.insert(0, "alley".into());
+        assert!(ctrl.sync_maps(&maps, "range"));
+        assert!(ctrl.maps_open);
+        ctrl.trigger(AdminAction::Pick(0));
+        assert_eq!(ctrl.trigger(AdminAction::SwitchMap), None);
+        maps.insert(0, "abbey".into());
+        ctrl.sync_maps(&maps, "range");
+        assert_eq!(
+            ctrl.trigger(AdminAction::SwitchMap).as_deref(),
+            Some("/map alley")
+        );
+        ctrl.trigger(AdminAction::SwitchMap);
+        maps.remove(1);
+        ctrl.sync_maps(&maps, "range");
+        assert_eq!(ctrl.choice, None);
+        assert_eq!(ctrl.pending_confirm, None);
+    }
+
+    #[test]
     fn server_controls_confirm_disruptive_actions_and_summarize_match_roster() {
         let mut ctrl = ServerControls {
             open: true,
@@ -1338,7 +1423,8 @@ mod tests {
         // Switching map needs a pick from the dropdown, then two clicks.
         ctrl.trigger(AdminAction::Maps);
         assert!(ctrl.maps_open);
-        ctrl.trigger(AdminAction::Pick("castle"));
+        ctrl.sync_maps(&["castle".into()], "range");
+        ctrl.trigger(AdminAction::Pick(0));
         assert!(!ctrl.maps_open);
         assert_eq!(ctrl.trigger(AdminAction::SwitchMap), None);
         assert_eq!(ctrl.pending_confirm, Some(AdminAction::SwitchMap));

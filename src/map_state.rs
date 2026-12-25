@@ -9,7 +9,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::time::Duration;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 /// The longest rejection reason the report carries.
 pub const MAX_ERROR: usize = 300;
@@ -85,10 +86,11 @@ pub fn staged(check: &maps::PackageCheck) -> Staged {
     }
 }
 
-/// Re-checks a staged package only when its `current` link points at a new
-/// package, so an unchanged upload is validated once.
+/// The lobby replaces a symlink atomically. Direct installs can also
+/// complete or change in place without replacing that link.
 #[derive(Default)]
 pub struct Checker {
+    last_full_scan: Option<Instant>,
     seen: BTreeMap<String, (PathBuf, maps::PackageCheck)>,
 }
 
@@ -98,17 +100,28 @@ impl Checker {
         packages: &[(String, PathBuf)],
         read_scene: impl Fn(&Path, &str) -> std::io::Result<Vec<u8>>,
     ) -> Vec<Staged> {
+        // Recheck even unchanged links periodically for in-place replacements.
+        let now = Instant::now();
+        if self
+            .last_full_scan
+            .is_none_or(|at| now.duration_since(at) >= Duration::from_secs(300))
+        {
+            self.seen.clear();
+            self.last_full_scan = Some(now);
+        }
         self.seen
             .retain(|slug, _| packages.iter().any(|(s, _)| s == slug));
         let mut out = Vec::new();
-        for (slug, current) in packages.iter().take(MAX_STAGED) {
+        for (slug, current) in packages {
             let target = current.canonicalize().unwrap_or_else(|_| current.clone());
-            let fresh = !matches!(self.seen.get(slug), Some((seen, _)) if *seen == target);
+            let fresh = !matches!(self.seen.get(slug), Some((seen, check)) if *seen == target && check.verdict.is_ok());
             if fresh {
                 let check = maps::check_package(current, slug, &read_scene);
-                match &check.verdict {
-                    Ok(()) => println!("Staged map '{slug}' passed server checks"),
-                    Err(e) => eprintln!("Staged map '{slug}' will not be activated: {e}"),
+                if self.seen.get(slug).is_none_or(|(_, old)| *old != check) {
+                    match &check.verdict {
+                        Ok(()) => println!("Staged map '{slug}' passed server checks"),
+                        Err(e) => eprintln!("Staged map '{slug}' will not be activated: {e}"),
+                    }
                 }
                 self.seen.insert(slug.clone(), (target, check));
             }
@@ -127,34 +140,61 @@ pub fn write(path: &Path, report: &Report) -> std::io::Result<()> {
     std::fs::rename(tmp, path)
 }
 
-/// Publish the map report to `FC_MAP_STATE_FILE` every few seconds. The game
-/// loop stores the active wire slot in `level` when an admin switches maps.
-pub fn spawn(level: Arc<AtomicU8>) {
-    let Some(path) = std::env::var_os("FC_MAP_STATE_FILE").map(PathBuf::from) else {
-        return;
-    };
-    let spawned = std::thread::Builder::new()
+/// A rejected override hides the bundled name too: loading it would fail.
+fn catalog(staged: &[Staged]) -> Vec<String> {
+    let mut maps = maps::bundled_maps();
+    for package in staged {
+        if package.ok {
+            maps.insert(package.slug.clone());
+        } else {
+            maps.remove(&package.slug);
+        }
+    }
+    maps.into_iter().take(super::transport::MAX_MAPS).collect()
+}
+
+/// Validate off the simulation thread. The lobby report is optional and its
+/// header limit does not apply to the list sent to players.
+pub fn spawn(level: Arc<AtomicU8>) -> std::io::Result<mpsc::Receiver<Vec<String>>> {
+    let path = std::env::var_os("FC_MAP_STATE_FILE").map(PathBuf::from);
+    let (tx, rx) = mpsc::channel();
+    if path.is_none() && std::env::var_os("FC_PACKAGES").is_none() {
+        tx.send(catalog(&[])).unwrap();
+        return Ok(rx);
+    }
+    std::thread::Builder::new()
         .name("map-state".into())
         .spawn(move || {
             let mut checker = Checker::default();
             let mut last = None;
-            loop {
-                let report = Report {
-                    active: active(decode(level.load(Ordering::Relaxed))),
-                    staged: checker.refresh(&maps::staged_packages(), crate::map_art::read_scene),
-                };
-                if last.as_ref() != Some(&report) {
-                    if let Err(e) = write(&path, &report) {
-                        println!("cannot publish map state: {e}");
+            let mut sent = None;
+            while Arc::strong_count(&level) > 1 {
+                let mut staged =
+                    checker.refresh(&maps::staged_packages(), crate::map_art::read_scene);
+                let maps = catalog(&staged);
+                if sent.as_ref() != Some(&maps) {
+                    if tx.send(maps.clone()).is_err() {
+                        return;
                     }
-                    last = Some(report);
+                    sent = Some(maps);
+                }
+                if let Some(path) = &path {
+                    staged.truncate(MAX_STAGED);
+                    let report = Report {
+                        active: active(decode(level.load(Ordering::Relaxed))),
+                        staged,
+                    };
+                    if last.as_ref() != Some(&report) {
+                        match write(path, &report) {
+                            Ok(()) => last = Some(report),
+                            Err(e) => println!("cannot publish map state: {e}"),
+                        }
+                    }
                 }
                 std::thread::sleep(POLL);
             }
-        });
-    if let Err(e) = spawned {
-        println!("cannot start map state reporter: {e}");
-    }
+        })?;
+    Ok(rx)
 }
 
 pub fn encode(level: Level) -> u8 {
@@ -177,6 +217,23 @@ fn decode(v: u8) -> Level {
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    #[test]
+    fn catalog_is_distinct_honors_rejected_overrides_and_exceeds_report_limit() {
+        let entry = |slug: String, ok| Staged {
+            slug,
+            revision: None,
+            ok,
+            error: None,
+        };
+        let mut staged = vec![entry("range".into(), true), entry("castle".into(), false)];
+        staged.extend((0..=MAX_STAGED).map(|i| entry(format!("custom-{i}"), true)));
+        let list = catalog(&staged);
+        assert!(list.windows(2).all(|pair| pair[0] < pair[1]));
+        assert!(list.contains(&"range".to_string()));
+        assert!(!list.contains(&"castle".to_string()));
+        assert!(list.contains(&format!("custom-{MAX_STAGED}")));
+    }
 
     #[test]
     fn reasons_fit_on_one_header_line() {
