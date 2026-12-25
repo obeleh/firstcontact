@@ -427,20 +427,27 @@ pub fn flash_visible_from(map: &Range, observer: Vec3, muzzle: Vec3) -> bool {
     }
 }
 
-/// How much a flash at `muzzle` dazzles a viewer at `observer` looking along
-/// `forward`: fully when it is in the middle of the view, faintly at the edge
-/// and barely from behind, and less with distance.
-pub fn glare_weight(forward: Vec3, observer: Vec3, muzzle: Vec3) -> f32 {
-    let to = muzzle - observer;
-    let distance = to.length();
-    if distance <= 0.08 {
-        return 1.;
+/// A visible plume can still be too small to affect the entire tube.
+/// Use the rendered eye and lens, including zoom, rather than a fixed cone.
+fn glare_weight(view: &GlobalTransform, lens: &Projection, muzzle: Vec3) -> f32 {
+    let local = view.affine().inverse().transform_point3(muzzle);
+    let clip = lens.get_clip_from_view() * local.extend(1.);
+    if clip.w <= 0. || clip.z <= 0. || clip.z > clip.w {
+        return 0.;
     }
-    let facing = forward.normalize_or_zero().dot(to / distance);
-    let x = ((facing - 0.2) / (0.9 - 0.2)).clamp(0., 1.);
-    let in_view = 0.08 + 0.92 * x * x * (3. - 2. * x);
-    let near = 1. / (1. + distance / 25.);
-    in_view * near
+    let Projection::Perspective(lens) = lens else {
+        return 0.;
+    };
+    let size = vec2(lens.aspect_ratio, 1.);
+    let ndc = clip.truncate().truncate() / clip.w;
+    let transmission = night_vision::tube_transmission(ndc * size * 0.5, size);
+    let fade = |x: f32| {
+        let t = x.clamp(0., 1.);
+        1. - t * t * (3. - 2. * t)
+    };
+    // Fade to zero by 40 m. A nonzero floor would cause even distant
+    // automatic fire to affect adaptation to the next nearby flash.
+    transmission * fade(local.length() / 40.)
 }
 
 /// Compute local first-person flash scale: smaller while ADS so the iron
@@ -456,6 +463,7 @@ pub fn local_scale(intensity: f32, ads: f32) -> Vec3 {
 pub fn update(
     time: Res<Time>,
     map: Res<Range>,
+    camera: Single<(&GlobalTransform, &Projection), With<Camera3d>>,
     p: Res<Player>,
     watch: Option<Res<watch::Watch>>,
     nvg: Option<Res<night_vision::NightVision>>,
@@ -520,8 +528,8 @@ pub fn update(
     }
 
     // Remote third-person flashes (players and bots).
-    let observer = p.eye();
-    let forward = p.rot() * Vec3::NEG_Z;
+    let (view, lens) = *camera;
+    let observer = view.translation();
     let mut glare = local_intensity * OWN_FLASH_GLARE;
     let mut visible_intensity: HashMap<u64, f32> = HashMap::new();
     for (remote, global, mut vis, mut transform) in &mut remote_flashes {
@@ -536,7 +544,7 @@ pub fn update(
             let s = 0.72 + 0.45 * intensity;
             transform.scale = vec3(s * v_xy, s * v_xy, s * 1.15 * v_z);
             visible_intensity.insert(remote.0, intensity * v_light);
-            glare = glare.max(intensity * glare_weight(forward, observer, global.translation()));
+            glare = glare.max(intensity * glare_weight(view, lens, global.translation()));
         } else {
             *vis = Visibility::Hidden;
         }
@@ -582,15 +590,24 @@ mod tests {
     }
 
     #[test]
-    fn a_flash_in_view_dazzles_and_one_behind_barely_does() {
-        let eye = vec3(0., 1.6, 0.);
-        let ahead = glare_weight(Vec3::NEG_Z, eye, vec3(0., 1.4, -10.));
-        let aside = glare_weight(Vec3::NEG_Z, eye, vec3(10., 1.4, 0.));
-        let behind = glare_weight(Vec3::NEG_Z, eye, vec3(0., 1.4, 10.));
-        let far = glare_weight(Vec3::NEG_Z, eye, vec3(0., 1.4, -80.));
-        assert!(ahead > 0.65, "{ahead}");
-        assert!(aside < 0.1 && behind < 0.1, "{aside} {behind}");
-        assert!(far < ahead * 0.5 && far > aside, "{far}");
+    fn only_nearby_flashes_inside_the_current_lens_dazzle() {
+        let eye = GlobalTransform::IDENTITY;
+        let lens = Projection::Perspective(PerspectiveProjection::default());
+        let weight = |x, z| glare_weight(&eye, &lens, vec3(x, 0., z));
+        assert!(weight(0., -10.) > 0.65);
+        assert!(weight(0., -30.) > 0. && weight(0., -30.) < weight(0., -10.));
+        assert_eq!(weight(0., -40.), 0.);
+        assert_eq!(weight(0., -80.), 0.);
+        assert_eq!(weight(0., 10.), 0.);
+        assert_eq!(weight(10., -1.), 0.);
+        // Inside the rectangular viewport but hidden by the goggle housing.
+        assert_eq!(glare_weight(&eye, &lens, vec3(0., 3.8, -10.)), 0.);
+        let zoom = Projection::Perspective(PerspectiveProjection {
+            fov: 0.1,
+            ..default()
+        });
+        assert!(weight(2., -10.) > 0.);
+        assert_eq!(glare_weight(&eye, &zoom, vec3(2., 0., -10.)), 0.);
     }
 
     #[test]
@@ -622,8 +639,7 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn ecs_update_drives_local_and_remote_flash_visibility_with_cover() {
+    fn flash_app() -> App {
         let mut app = App::new();
         let mut time = Time::<()>::default();
         time.advance_by(std::time::Duration::from_secs_f32(0.01));
@@ -636,6 +652,10 @@ mod tests {
             })
             .insert_resource(MuzzleFlashes::default())
             .add_systems(Startup, |mut commands: Commands| {
+                commands.spawn((
+                    Camera3d::default(),
+                    GlobalTransform::from_translation(vec3(8., 1.2, -1.5)),
+                ));
                 commands.spawn((
                     scene::Flash,
                     Visibility::Hidden,
@@ -679,6 +699,64 @@ mod tests {
             })
             .add_systems(Update, update);
 
+        app
+    }
+
+    #[test]
+    fn embassy_hidden_bursts_leave_the_tube_and_next_visible_shot_unchanged() {
+        let mut app = flash_app();
+        app.insert_resource(Level::Embassy.build());
+        app.update();
+        let world = app.world_mut();
+        let eye = vec3(0., 1.6, -12.);
+        *world
+            .query_filtered::<&mut GlobalTransform, With<Camera3d>>()
+            .single_mut(world)
+            .unwrap() = GlobalTransform::from_translation(eye);
+        let mut tube = night_vision::NightVision::default();
+        tube.toggle(0.18);
+        let mut baseline = night_vision::NightVision::default();
+        baseline.toggle(0.18);
+        // Looking down the portico, the central passage is open. The
+        // column at (1.5, -16.3) hides the first muzzle along its ray.
+        for (muzzle, visible) in [
+            (vec3(3., 1.6, -20.6), false),
+            (vec3(0., 1.6, -62.), false),
+            (vec3(0., 1.6, -20.6), true),
+        ] {
+            let world = app.world_mut();
+            for (id, mut pose) in world
+                .query::<(&RemoteFlash, &mut GlobalTransform)>()
+                .iter_mut(world)
+            {
+                if id.0 == 1 {
+                    *pose = GlobalTransform::from_translation(muzzle);
+                }
+            }
+            for frame in 0..30 {
+                if frame % 10 == 0 {
+                    app.world_mut()
+                        .resource_mut::<MuzzleFlashes>()
+                        .trigger_remote(1);
+                }
+                app.update();
+                let glare = app.world().resource::<MuzzleFlashes>().glare;
+                tube.step(0.01, 0.18, glare);
+                baseline.step(0.01, 0.18, 0.);
+                if !visible {
+                    assert_eq!(glare, 0.);
+                    assert_eq!(tube.overlay_alpha(), baseline.overlay_alpha());
+                    assert_eq!(tube.fire_load, 0.);
+                } else if frame == 0 {
+                    assert!(tube.overlay_alpha() > baseline.overlay_alpha());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ecs_update_drives_local_and_remote_flash_visibility_with_cover() {
+        let mut app = flash_app();
         // Trigger local and both remote flashes.
         {
             let mut flashes = app.world_mut().resource_mut::<MuzzleFlashes>();
