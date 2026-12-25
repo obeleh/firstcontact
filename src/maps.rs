@@ -102,6 +102,37 @@ pub struct MapFile {
     /// clients ignore them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub signs: Vec<SignData>,
+    /// Animated fountain water (#513). Visual only, and older clients
+    /// ignore it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fountains: Vec<FountainData>,
+}
+
+/// Most fountains a map may have, and most jets in one.
+pub const MAX_FOUNTAINS: usize = 4;
+pub const MAX_JETS: usize = 8;
+
+/// A fountain's moving water (#513): a rectangular basin surface that
+/// ripples, and jets that arc from a spout into it. The client draws all of
+/// it; the basin's stone and floor stay ordinary decorations.
+#[derive(Serialize, Deserialize, PartialEq, Debug, Clone)]
+pub struct FountainData {
+    /// The middle of the still water surface: `[x, y, z]`.
+    pub surface: [f32; 3],
+    /// The surface's extent along X and Z in metres.
+    pub size: [f32; 2],
+    /// Water colour as `0xRRGGBB`.
+    pub color: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub jets: Vec<JetData>,
+}
+
+/// One stream of a fountain: a parabola from `spout` to `land`, which
+/// should lie on the basin surface.
+#[derive(Serialize, Deserialize, PartialEq, Debug, Clone, Copy)]
+pub struct JetData {
+    pub spout: [f32; 3],
+    pub land: [f32; 3],
 }
 
 /// Most signs a map may have.
@@ -645,6 +676,8 @@ pub struct MapDetails {
     pub panes: Vec<super::glass::Pane>,
     /// Lettered signs (#521).
     pub signs: Vec<SignData>,
+    /// Animated fountain water (#513).
+    pub fountains: Vec<FountainData>,
 }
 
 /// True when `slug` is a safe map identifier (`1..=32` lowercase ASCII letters,
@@ -976,6 +1009,29 @@ impl MapFile {
                 )));
             }
         }
+        if self.fountains.len() > MAX_FOUNTAINS {
+            return Err(invalid(format!("too many fountains (max {MAX_FOUNTAINS})")));
+        }
+        for (i, fountain) in self.fountains.iter().enumerate() {
+            for v in fountain.surface {
+                check_coord("fountain", i, "", v, MAX_COORD)?;
+            }
+            for jet in &fountain.jets {
+                for v in jet.spout.into_iter().chain(jet.land) {
+                    check_coord("fountain", i, " jet", v, MAX_COORD)?;
+                }
+            }
+            if !fountain.size.iter().all(|&v| bounded(v, 0.2, 16.))
+                || fountain.color > 0xffffff
+                || fountain.jets.len() > MAX_JETS
+                || fountain.jets.iter().any(|j| j.spout[1] <= j.land[1])
+            {
+                return Err(invalid(format!(
+                    "fountain {i} needs a 0.2-16 m surface, an RGB colour and at \
+                     most {MAX_JETS} jets that each fall from their spout"
+                )));
+            }
+        }
         for (i, prop) in self.decorations.iter().enumerate() {
             for v in prop.pos {
                 check_coord("decoration", i, "", v, MAX_COORD)?;
@@ -1244,6 +1300,7 @@ impl MapFile {
             flags: self.flags.clone(),
             panes: Vec::new(),
             signs: self.signs.clone(),
+            fountains: self.fountains.clone(),
         };
         for s in &self.solids {
             let name = intern_solid(&s.name).unwrap();
@@ -1873,6 +1930,47 @@ mod tests {
             bad.signs[0].text = text.into();
             assert!(bad.validate(Level::Embassy).is_err(), "{text:?}");
         }
+    }
+
+    #[test]
+    fn embassy_colonnade_fountain_has_moving_water_inside_its_basin() {
+        let map: MapFile =
+            serde_json::from_str(include_str!("../assets/maps/embassy.map.json")).unwrap();
+        map.validate(Level::Embassy).unwrap();
+        let [fountain] = &map.fountains[..] else {
+            panic!("{} fountains", map.fountains.len());
+        };
+        let [x, y, z] = fountain.surface;
+        // Above the pale basin floor, below the top of the stone rim.
+        let floor = map
+            .decorations
+            .iter()
+            .find(|d| d.material.color == 0xc6ecf7 && (d.pos[2] - z).abs() < 0.1)
+            .expect("the basin floor");
+        assert!(y > floor.pos[1] + floor.size[1] / 2. && y < 0.71, "{y}");
+        assert!(fountain.size.iter().all(|&s| s <= floor.size[0] + 1e-3));
+        assert_eq!(fountain.jets.len(), 2);
+        for jet in &fountain.jets {
+            // Each jet leaves a brass spout pipe and lands in the water.
+            assert!(map.decorations.iter().any(|d| {
+                d.material.color == 0xc48b3a
+                    && d.shape == Shape::Cylinder
+                    && (d.pos[1] - jet.spout[1]).abs() < 0.01
+                    && (d.pos[0].abs() - (jet.spout[0].abs() - 0.12)).abs() < 0.01
+            }));
+            assert!((jet.land[1] - y).abs() < 1e-3);
+            assert!((jet.land[0] - x).abs() < fountain.size[0] / 2.);
+            assert!((jet.land[2] - z).abs() < fountain.size[1] / 2.);
+        }
+        // The animation replaces the painted ripples and frozen droplets.
+        assert!(!map.decorations.iter().any(|d| {
+            [0x658383, 0x9dd8cc, 0xd3f6ff].contains(&d.material.color)
+                && (d.pos[0] - x).abs() < 1.6
+                && (d.pos[2] - z).abs() < 1.6
+        }));
+        let mut rising = map;
+        rising.fountains[0].jets[0].land[1] = 1.2;
+        assert!(rising.validate(Level::Embassy).is_err());
     }
 
     #[test]

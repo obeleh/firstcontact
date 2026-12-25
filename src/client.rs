@@ -22,6 +22,8 @@ mod feedback;
 mod flag;
 #[path = "foliage.rs"]
 mod foliage;
+#[path = "fountain.rs"]
+mod fountain;
 #[path = "frag.rs"]
 mod frag;
 #[path = "freeze.rs"]
@@ -1088,6 +1090,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level, m
                 foliage::enhance_foliage,
                 foliage::sway.after(display),
                 flag::wave.after(display),
+                fountain::animate.after(display),
                 scene::tree_lods.after(display),
                 meadow::stream.after(scene::scenery).after(display),
                 scene::shadowless_meshes,

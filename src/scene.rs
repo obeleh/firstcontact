@@ -1820,7 +1820,7 @@ fn spawn_map_visuals(
                 .with_scale(Vec3::from_array(prop.size)),
         ));
         if m.texture == Some(Texture::Pool) {
-            entity.insert(Flowing(0.025));
+            entity.insert(Flowing(0.06));
         }
     }
     for model in &visuals.models {
@@ -1863,6 +1863,9 @@ fn spawn_map_visuals(
     }
     for flag in &visuals.flags {
         super::flag::spawn(commands, meshes, materials, assets, flag);
+    }
+    for fountain in &visuals.fountains {
+        super::fountain::spawn(commands, meshes, materials, fountain);
     }
     for sign in &visuals.signs {
         super::sign::spawn(commands, meshes, materials, assets, sign);
