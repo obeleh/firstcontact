@@ -14,7 +14,8 @@
 //! uses one table. Rows sort by kills, then assists, then fewest deaths.
 //! Rows are rebuilt only when what they show changes.
 //!
-//! Each row shows the weapon as its silhouette, then K, D and A, then K/D,
+//! Each row shows health and status (#501), the weapon as its silhouette,
+//! then K, D and A, then K/D,
 //! damage dealt, hit and headshot percentages and the killstreak (#284).
 
 use super::kill_feed::{self, Icon, IconCache};
@@ -42,8 +43,8 @@ const WIDTH: f32 = 960.;
 /// Fixed columns after the name: label and width.
 const COLUMNS: [(&str, f32); 12] = [
     ("HP", 30.),
-    ("WEAPON", 122.),
     ("STATUS", 96.),
+    ("WEAPON", 122.),
     ("K", 30.),
     ("D", 30.),
     ("A", 30.),
@@ -492,13 +493,19 @@ fn draw(
                         name_color,
                         13.,
                     ));
-                    let [hp, weapon, columns @ ..] = COLUMNS;
+                    let [hp, status, weapon, columns @ ..] = COLUMNS;
                     let health = line
                         .supplies
                         .filter(|s| line.alive && s.hp > 0)
                         .map_or_else(|| "-".into(), |s| s.hp.to_string());
                     row.spawn(cell(hp.1))
                         .with_child(chip(&health, TEXT_MUTED, 12.));
+                    row.spawn(Node {
+                        column_gap: px(2),
+                        align_items: AlignItems::Center,
+                        ..cell(status.1)
+                    })
+                    .with_child(chip(&line.status.0, line.status.1, 11.));
                     let mut slot = row.spawn(cell(weapon.1));
                     match kill_feed::weapon_icon(&line.weapon) {
                         Some(icon) => {
@@ -523,7 +530,6 @@ fn draw(
                     }
                     let (streak, flame) = &line.streak;
                     let cells = [
-                        (line.status.0.clone(), line.status.1, 11.),
                         (line.kills.to_string(), stat_color, 13.),
                         (line.deaths.to_string(), stat_color, 13.),
                         (line.assists.to_string(), stat_color, 13.),
@@ -667,6 +673,63 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// The first text under `e`, depth first.
+    fn first_text(world: &World, e: Entity) -> Option<String> {
+        if let Some(text) = world.get::<Text>(e) {
+            return Some(text.0.clone());
+        }
+        world
+            .get::<Children>(e)?
+            .iter()
+            .find_map(|child| first_text(world, child))
+    }
+
+    #[test]
+    fn health_and_status_come_before_the_weapon_in_header_and_rows() {
+        let blocks = layout(&[row(1, None, 2, 0)], 1, None, &[]);
+        let mut world = World::new();
+        let table = world.spawn(Node::default()).id();
+        world
+            .commands()
+            .entity(table)
+            .with_children(|rows| draw(rows, &blocks, &mut |_| Handle::default()));
+        world.flush();
+        let rows: Vec<Entity> = world.get::<Children>(table).unwrap().to_vec();
+        // Each drawn row's cells after the player's name, as text.
+        let cells = |row: Entity| -> Vec<Option<String>> {
+            let children = world.get::<Children>(row).unwrap();
+            children
+                .iter()
+                .skip(1)
+                .map(|c| first_text(&world, c))
+                .collect()
+        };
+        let header = rows
+            .iter()
+            .map(|&r| cells(r))
+            .find(|c| c.first() == Some(&Some("HP".into())))
+            .expect("a header row");
+        let line = lines(&blocks)[0];
+        assert_eq!(
+            header[..4],
+            [
+                Some("HP".into()),
+                Some("STATUS".into()),
+                Some("WEAPON".into()),
+                Some("K".into())
+            ],
+            "player, HP, status, weapon, then the rest"
+        );
+        let shown = rows
+            .iter()
+            .map(|&r| cells(r))
+            .find(|c| c.len() == header.len() && c[0] != header[0])
+            .expect("the player's row");
+        assert_eq!(shown[1].as_deref(), Some(line.status.0.as_str()));
+        assert_eq!(shown[2], None, "the weapon shows as its silhouette");
+        assert_eq!(shown[3].as_deref(), Some("2"), "kills follow the weapon");
     }
 
     #[test]
