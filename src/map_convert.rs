@@ -17,6 +17,7 @@ use crate::sim::maps::{
 use bevy::math::{EulerRot, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::hash_map::Entry;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -487,6 +488,14 @@ fn index_dir_ci(dir: &Path) -> std::collections::HashMap<String, PathBuf> {
     map
 }
 
+fn encode_texture(img: &rsb::RsbImage, ktx2: bool, alpha_mask: bool) -> Result<Vec<u8>, String> {
+    if ktx2 {
+        crate::ktx2_enc::encode_rgba8_to_ktx2_bc3(&img.rgba, img.width, img.height, alpha_mask)
+    } else {
+        Ok(img.to_png_bytes())
+    }
+}
+
 fn convert_gr1(opts: &ConvertOptions, kind: SourceKind) -> Result<ConversionReport, String> {
     let (map_path, env_opt) = resolve_gr1_paths(&opts.input, kind)?;
     let raw = fs::read(&map_path)
@@ -540,8 +549,9 @@ fn convert_gr1(opts: &ConvertOptions, kind: SourceKind) -> Result<ConversionRepo
     let mut missing_assets = Vec::new();
     let mut warnings = Vec::new();
     let mut unsupported = Vec::new();
+    let map_name = map_path.file_name().unwrap_or_default().to_string_lossy();
     let mut texture_colors: Vec<Option<u32>> = vec![None; gr1.textures.len()];
-    let mut texture_pngs: Vec<Option<(Vec<u8>, bool)>> = vec![None; gr1.textures.len()];
+    let mut encoded_textures: Vec<Option<(Vec<u8>, bool)>> = vec![None; gr1.textures.len()];
     let mut texture_imgs: Vec<Option<rsb::RsbImage>> = vec![None; gr1.textures.len()];
     let mut textures_converted = 0usize;
     let mut written_textures: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -572,13 +582,7 @@ fn convert_gr1(opts: &ConvertOptions, kind: SourceKind) -> Result<ConversionRepo
                 let need_tex =
                     opts.visual_glb_out.is_some() || (opts.textures_out.is_some() && !opts.dry_run);
                 if need_tex {
-                    let encoded = if opts.ktx2 {
-                        crate::ktx2_enc::encode_rgba8_to_ktx2_bc3(
-                            &img.rgba, img.width, img.height, has_alpha,
-                        )?
-                    } else {
-                        img.to_png_bytes()
-                    };
+                    let encoded = encode_texture(&img, opts.ktx2, has_alpha)?;
                     if let Some(tex_dir) = opts.textures_out.as_deref()
                         && !opts.dry_run
                         && written_textures.insert(lookup_name.clone())
@@ -604,20 +608,21 @@ fn convert_gr1(opts: &ConvertOptions, kind: SourceKind) -> Result<ConversionRepo
                         textures_converted += 1;
                     }
                     if opts.visual_glb_out.is_some() {
-                        texture_pngs[idx] = Some((encoded, has_alpha));
+                        encoded_textures[idx] = Some((encoded, has_alpha));
                         texture_imgs[idx] = Some(img);
                     }
                 }
             }
             Err(err) => {
-                unsupported.push(format!("texture '{}': {err}", tex.filename));
+                unsupported.push(format!("{map_name} texture '{}': {err}", tex.filename));
             }
         }
     }
     if !missing_assets.is_empty() {
         warnings.push(format!(
-            "missing {} companion .rsb texture(s)",
-            missing_assets.len()
+            "{map_name} is missing {} companion .rsb texture(s): {}",
+            missing_assets.len(),
+            missing_assets.join(", ")
         ));
     }
 
@@ -651,7 +656,9 @@ fn convert_gr1(opts: &ConvertOptions, kind: SourceKind) -> Result<ConversionRepo
             let s = (dz / 6.0).clamp(0.4, 3.0).clamp(MIN_SCALE, 100.0);
             scenery.push(SceneryData {
                 name: classify_gr1_scenery(&g.name).to_owned(),
-                pos: [fc_pos.x, 0., fc_pos.z],
+                // Scenery models are anchored at the base. Keep the source
+                // elevation relative to the same floor as the room mesh.
+                pos: to_fc(cx, cy, g.min[2]).to_array(),
                 rot: yaw_rot.to_array(),
                 scale: [s, s, s],
             });
@@ -849,8 +856,7 @@ fn convert_gr1(opts: &ConvertOptions, kind: SourceKind) -> Result<ConversionRepo
     let mut unknown_materials: Vec<String> = Vec::new();
     if let Some(glb_out) = opts.visual_glb_out.as_deref() {
         let mut glb_materials: Vec<glb::GlbMaterial> = Vec::new();
-        let mut mat_map: std::collections::HashMap<Option<usize>, usize> =
-            std::collections::HashMap::new();
+        let mut mat_map = std::collections::HashMap::new();
         let mut glb_primitives: Vec<glb::GlbPrimitive> = Vec::new();
         let mut col_verts: Vec<[f32; 3]> = Vec::new();
         let mut col_indices: Vec<[u32; 3]> = Vec::new();
@@ -889,50 +895,69 @@ fn convert_gr1(opts: &ConvertOptions, kind: SourceKind) -> Result<ConversionRepo
                 } else {
                     sm.texture_index
                 };
-                let mat_idx = *mat_map.entry(mat_key).or_insert_with(|| {
-                    let id = glb_materials.len();
-                    let (png, alpha_mask, name) = match mat_key {
-                        Some(ti) => {
-                            let name = gr1
-                                .textures
-                                .get(ti)
-                                .map(|t| t.filename.clone())
-                                .unwrap_or_else(|| format!("tex_{ti}"));
-                            if use_detail
-                                && let Some(img) = texture_imgs.get(ti).and_then(Option::as_ref)
-                            {
-                                (Some(img.to_modulate2x_png_bytes()), false, name)
-                            } else {
-                                let (png, alpha) = texture_pngs
-                                    .get_mut(ti)
-                                    .and_then(Option::take)
-                                    .map_or((None, false), |(p, a)| (Some(p), a));
-                                (png, alpha, name)
+                // A bitmap can be both a regular surface and a brightened
+                // detail layer. Untextured surfaces keep their own tint.
+                let fallback = if mat_key
+                    .and_then(|i| texture_imgs.get(i))
+                    .is_some_and(Option::is_some)
+                {
+                    None
+                } else {
+                    sm.material_index
+                };
+                let mat_idx = match mat_map.entry((mat_key, use_detail, fallback)) {
+                    Entry::Occupied(entry) => *entry.get(),
+                    Entry::Vacant(entry) => {
+                        let id = glb_materials.len();
+                        let (encoded, alpha_mask, name) = match mat_key {
+                            Some(ti) => {
+                                let name = gr1
+                                    .textures
+                                    .get(ti)
+                                    .map(|t| t.filename.clone())
+                                    .unwrap_or_else(|| format!("tex_{ti}"));
+                                if use_detail
+                                    && let Some(img) = texture_imgs.get(ti).and_then(Option::as_ref)
+                                {
+                                    let detail =
+                                        encode_texture(&img.modulate2x(), opts.ktx2, false)?;
+                                    (Some(detail), false, name)
+                                } else {
+                                    let (bytes, alpha) = encoded_textures
+                                        .get_mut(ti)
+                                        .and_then(Option::take)
+                                        .map_or((None, false), |(p, a)| (Some(p), a));
+                                    (bytes, alpha, name)
+                                }
                             }
-                        }
-                        None => (None, false, "default_stone".to_owned()),
-                    };
-                    let base_color = if png.is_some() {
-                        [1., 1., 1., 1.]
-                    } else if let Some(mi) = sm.material_index
-                        && let Some(m) = gr1.materials.get(mi)
-                    {
-                        [m.diffuse_rgb[0], m.diffuse_rgb[1], m.diffuse_rgb[2], 1.]
-                    } else {
-                        [0.65, 0.62, 0.56, 1.]
-                    };
-                    let (png_bytes, ktx2_bytes) = if opts.ktx2 { (None, png) } else { (png, None) };
-                    glb_materials.push(glb::GlbMaterial {
-                        name,
-                        base_color,
-                        roughness: 0.90,
-                        png_bytes,
-                        ktx2_bytes,
-                        alpha_mask,
-                        double_sided: true,
-                    });
-                    id
-                });
+                            None => (None, false, "default_stone".to_owned()),
+                        };
+                        let base_color = if encoded.is_some() {
+                            [1., 1., 1., 1.]
+                        } else if let Some(mi) = sm.material_index
+                            && let Some(m) = gr1.materials.get(mi)
+                        {
+                            [m.diffuse_rgb[0], m.diffuse_rgb[1], m.diffuse_rgb[2], 1.]
+                        } else {
+                            [0.65, 0.62, 0.56, 1.]
+                        };
+                        let (png_bytes, ktx2_bytes) = if opts.ktx2 {
+                            (None, encoded)
+                        } else {
+                            (encoded, None)
+                        };
+                        glb_materials.push(glb::GlbMaterial {
+                            name,
+                            base_color,
+                            roughness: 0.90,
+                            png_bytes,
+                            ktx2_bytes,
+                            alpha_mask,
+                            double_sided: true,
+                        });
+                        *entry.insert(id)
+                    }
+                };
 
                 let mut positions = Vec::with_capacity(sm.positions.len());
                 let mut normals = Vec::with_capacity(sm.normals.len());
@@ -1691,6 +1716,72 @@ mod tests {
         let info = inspect_source(&gr1_path).expect("inspect gr1 path");
         assert_eq!(info.kind, SourceKind::Gr1Map);
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn converted_props_keep_their_height_and_detail_textures_keep_their_encoding() {
+        let dir = temp_dir("detail");
+        let input = dir.join("yard.map");
+        let layout = dir.join("yard.map.json");
+        let scene = dir.join("yard.glb");
+        fs::write(&input, crate::gr1_map::build_synthetic_gr1_map_bytes()).unwrap();
+        let opts = ConvertOptions {
+            input,
+            output: Some(layout.clone()),
+            visual_glb_out: Some(scene.clone()),
+            scale: 2.,
+            ktx2: true,
+            ..default_opts()
+        };
+        let report = convert(&ConvertOptions {
+            dry_run: true,
+            ..opts.clone()
+        })
+        .unwrap();
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|w| w.contains("yard.map") && w.contains("stone_wall.rsb"))
+        );
+        fs::write(dir.join("stone_wall.rsb"), b"broken").unwrap();
+        let broken = convert(&ConvertOptions {
+            dry_run: true,
+            ..opts.clone()
+        })
+        .unwrap();
+        assert!(
+            broken
+                .unsupported
+                .iter()
+                .any(|w| w.contains("yard.map") && w.contains("stone_wall.rsb"))
+        );
+        fs::write(
+            dir.join("stone_wall.rsb"),
+            crate::rsb::build_synthetic_rsb_rgb565(8, 8, [50, 80, 60]),
+        )
+        .unwrap();
+        convert(&opts).unwrap();
+        let file: MapFile = serde_json::from_slice(&fs::read(layout).unwrap()).unwrap();
+        assert!((file.scenery[0].pos[1] - 0.4).abs() < 1e-5);
+        let range = file.to_range(Level::Range).unwrap();
+        let tree = range.0.iter().find(|solid| solid.name == "trunk").unwrap();
+        let base = tree.pose.translation.y - tree.size.y * 0.5;
+        assert!((base - file.scenery[0].pos[1]).abs() < 1e-5);
+        let glb = fs::read(scene).unwrap();
+        let len = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+        let doc: serde_json::Value = serde_json::from_slice(&glb[20..20 + len]).unwrap();
+        let faces = &doc["meshes"][0]["primitives"];
+        assert_ne!(faces[0]["material"], faces[1]["material"]);
+        let images = doc["images"].as_array().unwrap();
+        assert_eq!(images.len(), 2);
+        for image in images {
+            assert_eq!(image["mimeType"], "image/ktx2");
+            let view = &doc["bufferViews"][image["bufferView"].as_u64().unwrap() as usize];
+            let start = 28 + len + view["byteOffset"].as_u64().unwrap_or(0) as usize;
+            assert_eq!(&glb[start..start + 7], b"\xabKTX 20");
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 

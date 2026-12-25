@@ -703,9 +703,36 @@ pub fn build_synthetic_gr1_map_bytes() -> Vec<u8> {
                 obj.extend_from_slice(&c.to_le_bytes());
             }
         }
-        obj.extend_from_slice(&1u32.to_le_bytes()); // 1 submesh
-        obj.extend_from_slice(&[1, 0, 0]);
-        obj.extend_from_slice(&0u32.to_le_bytes()); // material 0
+        if name == "1_ground" {
+            // The same bitmap is a detail layer on one face and an
+            // ordinary diffuse colour on the next (#543).
+            obj.extend_from_slice(&2u32.to_le_bytes());
+            for (channels, triangle) in [(2u32, [0u16, 1, 2]), (1, [0, 2, 3])] {
+                obj.extend_from_slice(&[1, 0, 0]);
+                obj.extend_from_slice(&0u32.to_le_bytes()); // material
+                obj.extend_from_slice(&channels.to_le_bytes());
+                obj.extend_from_slice(&[0; 4].repeat(channels as usize)); // texture 0
+                obj.extend_from_slice(&[0; 24]); // mapping
+                obj.extend_from_slice(&1u32.to_le_bytes()); // one face
+                for c in [0f32, 0., 1., 0.] {
+                    obj.extend_from_slice(&c.to_le_bytes());
+                }
+                for i in triangle.into_iter().chain([0, 1, 2]) {
+                    obj.extend_from_slice(&i.to_le_bytes());
+                }
+                obj.extend_from_slice(&3u32.to_le_bytes()); // texture vertices
+                obj.extend_from_slice(&channels.to_le_bytes());
+                for c in [0f32, 0., 1.].repeat(3) {
+                    obj.extend_from_slice(&c.to_le_bytes());
+                }
+                for c in [0f32, 0., 0., 1., 1., 1.].repeat(channels as usize) {
+                    obj.extend_from_slice(&c.to_le_bytes());
+                }
+                obj.extend_from_slice(&[0; 3 * 16]); // vertex colours
+            }
+        } else {
+            obj.extend_from_slice(&0u32.to_le_bytes());
+        }
         push_section(dst, mn, 8, name, &obj);
     };
 
@@ -713,7 +740,12 @@ pub fn build_synthetic_gr1_map_bytes() -> Vec<u8> {
         &mut geo_body,
         4,
         "1_ground",
-        &[[-20., -20., 0.], [20., 20., 0.2]],
+        &[
+            [-20., -20., 0.],
+            [20., -20., 0.],
+            [20., 20., 0.],
+            [-20., 20., 0.],
+        ],
     );
     push_geo(
         &mut geo_body,
