@@ -351,9 +351,6 @@ fn crawl_audio(
     }
 }
 
-/// Horizontal speed above the 3.8 run pace that only a sprint reaches.
-const SPRINT_SPEED: f32 = 4.5;
-
 /// Hard breathing that builds while you sprint and settles after (#187).
 ///
 /// `effort` climbs to 1 over about six seconds of sprinting and drains over
@@ -414,7 +411,7 @@ fn breath_audio(
         && p.jog
         && p.velocity == 0.
         && !p.jumped
-        && p.speed.xz().length() > SPRINT_SPEED;
+        && p.speed.xz().length() > SPRINT_THRESHOLD;
     let (gain, speed) = breath.step(sprinting, time.delta_secs());
     sink.set_volume(bevy::audio::Volume::Linear(gain * master.audible()));
     if gain == 0. {
@@ -1787,7 +1784,7 @@ fn remote_steps(c: &mut Controls, others: &[net::Pose], map: &Range, eye: Vec3) 
         }
         let (stride, gain) = if o.height < 1.6 {
             (0.95, 0.32)
-        } else if o.speed.length() > 4.2 {
+        } else if o.speed.length() > SPRINT_THRESHOLD {
             (1.84, 0.95)
         } else {
             (1.6, 0.65)
@@ -2198,7 +2195,7 @@ fn simulate(
     }
     let (stride, volume) = if p.height < 1.6 {
         (0.95, 0.24)
-    } else if p.jog && p.speed.xz().length() > 5. {
+    } else if p.jog && p.speed.xz().length() > SPRINT_THRESHOLD {
         // Sprint gait only at sprint speed, which needs the forward key (#100).
         (1.84, 0.78)
     } else {
