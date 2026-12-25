@@ -2847,6 +2847,7 @@ mod tests {
             p.walk(&map, Vec2::NEG_Y, false, DT);
         }
         assert!(p.feet.z < -0.73, "standing at {}", p.feet);
+        assert!(past_the_wall(&p) <= 0., "standing: {}", past_the_wall(&p));
     }
     #[test]
     fn a_limb_reaching_through_a_wall_cannot_be_shot_from_behind_it() {

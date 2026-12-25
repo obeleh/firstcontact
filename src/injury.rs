@@ -445,8 +445,10 @@ impl Figure {
         if !climbing && speed.y.abs() < 0.35 {
             let weight = smoothstep(movement.xz().length() / 0.45) * (1. - rig.prone);
             // Drive the shoulders into the rifle without pitching the barrel.
-            // Keep the shoulder pivot attached as the torso leans forward.
-            let drive = smoothstep(-movement.z / 0.72) * (1. - rig.prone);
+            // Keep the shoulder pivot attached and sit the hips back so the
+            // moving head stays inside the standing wall clearance.
+            let standing = smoothstep((rig.chest.translation.y - 0.525) / 0.33);
+            let drive = smoothstep(-movement.z / 0.72) * standing;
             let pivot = vec3(0., 0.446, -0.015);
             let shoulder = rig.chest.rotation * pivot;
             rig.chest.rotation *= Quat::from_rotation_x(-0.185 * drive);
@@ -454,7 +456,7 @@ impl Figure {
             let shift = vec3(
                 -0.031 * stride.cos(),
                 -0.032 * phase * phase - 0.035 * drive,
-                0.,
+                0.085 * drive,
             ) * weight;
             rig.chest.translation += shift;
             rig.arms.translation += shift;
