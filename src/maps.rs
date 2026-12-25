@@ -1994,6 +1994,63 @@ mod tests {
     }
 
     #[test]
+    fn embassy_pizza_place_is_trattoria_luna_behind_a_privet_hedge() {
+        let map = fixture(Level::Embassy);
+        let range = map.to_range(Level::Embassy).unwrap();
+        // A hedge, not the old stone planter wall, screens the terrace: privet
+        // all along its 14 m, over a waist-high box that still stops players.
+        assert!(!map.solids.iter().any(|s| s.name == "stone"
+            && (-21. ..=-7.).contains(&s.pos[0])
+            && (10. ..11.).contains(&s.pos[2])));
+        let hedge: Vec<_> = map
+            .models
+            .iter()
+            .filter(|m| {
+                m.name == Model::Privet
+                    && (-21. ..=-7.).contains(&m.pos[0])
+                    && (10. ..11.).contains(&m.pos[2])
+            })
+            .collect();
+        for x in (0..=28).map(|i| -21. + i as f32 * 0.5) {
+            assert!(
+                hedge.iter().any(|m| (m.pos[0] - x).abs() < 0.35),
+                "a gap in the hedge at x {x}"
+            );
+        }
+        for x in [-20.5, -14., -7.5] {
+            let hit = range.ray(Vec3::new(x, 0.9, 8.), Vec3::Z, 4.).unwrap();
+            assert!(
+                (hit.point.z - 10.15).abs() < 0.02,
+                "hedge at {x}: {}",
+                hit.point
+            );
+            let over = range.ray(Vec3::new(x, 1.2, 8.), Vec3::Z, 2.9);
+            assert!(over.is_none(), "a shot clears the hedge at {x}");
+        }
+        // The fascia's name board, in cream on Italian green.
+        let name = map
+            .signs
+            .iter()
+            .find(|s| s.text == "TRATTORIA LUNA")
+            .unwrap();
+        assert_eq!(name.paper, Some(0x1e4d2b));
+        assert!(name.pos[2] < 12. && (name.pos[0] + 14.).abs() < 0.01);
+        // Every terrace table has a bud vase with a red flower in it.
+        for x in [-18., -14., -10.] {
+            let on_table = |d: &&Decoration| {
+                (d.pos[0] - x).abs() < 0.5 && (11.1..12.1).contains(&d.pos[2]) && d.pos[1] > 0.9
+            };
+            assert!(
+                map.decorations
+                    .iter()
+                    .filter(on_table)
+                    .any(|d| d.shape == Shape::Sphere && d.material.color == 0xb81e2a),
+                "a flower on the table at {x}"
+            );
+        }
+    }
+
+    #[test]
     fn embassy_west_garage_is_joes_workshop_with_a_port_a_side_door_and_a_lift() {
         use super::super::{DT, doors};
         let map = fixture(Level::Embassy);
