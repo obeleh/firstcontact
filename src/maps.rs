@@ -2018,6 +2018,34 @@ mod tests {
     }
 
     #[test]
+    fn embassy_garage_wall_carries_a_mural_over_its_whole_face() {
+        let map: MapFile =
+            serde_json::from_str(include_str!("../assets/maps/embassy.map.json")).unwrap();
+        map.validate(Level::Embassy).unwrap();
+        let [mural] = map.murals[..] else {
+            panic!("{} murals", map.murals.len());
+        };
+        // The plain west wall of the garage block south-east of the embassy.
+        let block = map
+            .solids
+            .iter()
+            .find(|s| s.name == "brick" && s.pos == [23., 2.5, -61.])
+            .expect("the garage block");
+        let face_x = block.pos[0] - block.size[0] / 2.;
+        let out = Quat::from_rotation_y(mural.yaw) * Vec3::Z;
+        assert!(out.abs_diff_eq(Vec3::NEG_X, 1e-4), "{out}");
+        let gap = face_x - mural.pos[0];
+        assert!(gap > 0.002 && gap < 0.03, "{gap}");
+        // It covers the face, and no more.
+        assert!((mural.size[0] - block.size[2]).abs() < 1e-3);
+        assert!((mural.size[1] - block.size[1]).abs() < 1e-3);
+        assert_eq!([mural.pos[1], mural.pos[2]], [block.pos[1], block.pos[2]]);
+        let mut bad = map;
+        bad.murals[0].size = [40., 5.];
+        assert!(bad.validate(Level::Embassy).is_err());
+    }
+
+    #[test]
     fn embassy_street_cabinets_are_green_slatted_trash_cans() {
         let map = fixture(Level::Embassy);
         let range = map.to_range(Level::Embassy).unwrap();

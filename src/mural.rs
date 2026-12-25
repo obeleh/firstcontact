@@ -31,7 +31,7 @@ const RED: Vec3 = Vec3::new(0.61, 0.23, 0.2);
 const WHITE: Vec3 = Vec3::new(0.85, 0.82, 0.76);
 const NAVY: Vec3 = Vec3::new(0.18, 0.23, 0.32);
 /// The tag's fill, outline and the second tag's colour.
-const OCHRE: Vec3 = Vec3::new(0.69, 0.55, 0.24);
+const OCHRE: Vec3 = Vec3::new(0.76, 0.6, 0.26);
 const OUTLINE: Vec3 = Vec3::new(0.14, 0.14, 0.15);
 const TEAL: Vec3 = Vec3::new(0.3, 0.49, 0.47);
 
@@ -150,8 +150,8 @@ pub(super) fn paint(size: Vec2, wall: u32, seed: u32) -> Art {
             let mut painted = false;
             if let Some(paint) = flag.colour(p, s) {
                 // Worn patches let the plaster through, most at the edges.
-                let wear = fbm(p * 3.7 + s * 2.1, 3) - 0.18 * flag.edge(p);
-                if wear > 0.34 {
+                let wear = fbm(p * 6.5 + s * 2.1, 3) - 0.22 * flag.edge(p);
+                if wear > 0.27 {
                     colour = paint * (0.9 + 0.12 * fine);
                     relief += 0.05;
                     painted = true;
@@ -239,7 +239,11 @@ impl FlagArea {
             // Fifty stars in nine staggered rows, as on the flag.
             let (cx, cy) = (u / CANTON_W * 12., v / CANTON_H * 10.);
             let row = (cy - 1.).round().clamp(0., 8.);
-            let first = if row as u32 % 2 == 0 { 1. } else { 2. };
+            let first = if (row as u32).is_multiple_of(2) {
+                1.
+            } else {
+                2.
+            };
             let col = ((cx - first) / 2.)
                 .round()
                 .clamp(0., if first == 1. { 5. } else { 4. });
@@ -324,7 +328,7 @@ fn lettering(p: Vec2, text: &str, centre: Vec2, cell: f32, fill: Vec3) -> Option
     let fx = local.x + (local.y - 3.5) * 0.22;
     let fy = local.y;
     let ink = |x: f32, y: f32| -> bool {
-        if x < 0. || y < 0. || y >= 7. {
+        if x < 0. || !(0. ..7.).contains(&y) {
             return false;
         }
         let (i, gx) = ((x / advance) as usize, x % advance);
