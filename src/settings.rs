@@ -16,6 +16,7 @@
 //! client sees a consistent snapshot every frame.
 
 use super::dynamic_res::Dynamic;
+use super::frame_cap;
 use super::net;
 use super::scene::{AntiAliasing, Detail};
 use bevy::input::ButtonInput;
@@ -586,6 +587,9 @@ struct SavedConfig {
     /// Screen-space ambient occlusion on the world camera (#172).
     #[serde(default)]
     ambient_occlusion: bool,
+    /// The frame rate cap, or `None` for Unlimited (#615).
+    #[serde(default)]
+    max_fps: Option<u16>,
     /// Read the mouse's own movement instead of the accelerated system
     /// motion (#126).
     #[serde(default = "default_raw_mouse")]
@@ -715,6 +719,10 @@ fn to_text(cfg: &SavedConfig) -> String {
         "ambient_occlusion = {}\n",
         if cfg.ambient_occlusion { "on" } else { "off" }
     );
+    out += &format!(
+        "# unlimited, 30, 60, 120, 144, 165 or 240\nmax_fps = {}\n",
+        frame_cap::token(cfg.max_fps)
+    );
     out += &format!("aim_down_sights_mode = {:?}\n", cfg.aim.mode);
     if let Some(dir) = &cfg.map_cache {
         out += &format!("map_cache = {}\n", dir.display());
@@ -783,6 +791,7 @@ fn from_text(text: &str) -> SavedConfig {
         dynamic: Dynamic::default(),
         occlusion_culling: false,
         ambient_occlusion: false,
+        max_fps: None,
         raw_mouse: default_raw_mouse(),
         scroll_weapons: true,
     };
@@ -802,6 +811,11 @@ fn from_text(text: &str) -> SavedConfig {
                 "invert_mouse" => cfg.invert = value.parse().unwrap_or(cfg.invert),
                 "volume" => cfg.volume = value.parse().unwrap_or(cfg.volume),
                 "graphics" => cfg.graphics = Detail::parse(value).unwrap_or_default(),
+                "max_fps" => {
+                    if let Some(cap) = frame_cap::parse(value) {
+                        cfg.max_fps = cap;
+                    }
+                }
                 "ambient_occlusion" => {
                     cfg.ambient_occlusion = match value.to_ascii_lowercase().as_str() {
                         "on" | "true" => true,
@@ -897,6 +911,7 @@ fn load_saved() -> SavedConfig {
             dynamic: Dynamic::default(),
             occlusion_culling: false,
             ambient_occlusion: false,
+            max_fps: None,
             raw_mouse: default_raw_mouse(),
             scroll_weapons: true,
         };
@@ -917,6 +932,7 @@ fn load_saved() -> SavedConfig {
                 dynamic: Dynamic::default(),
                 occlusion_culling: false,
                 ambient_occlusion: false,
+                max_fps: None,
                 raw_mouse: default_raw_mouse(),
                 scroll_weapons: true,
             })
@@ -935,6 +951,7 @@ fn load_saved() -> SavedConfig {
             dynamic: Dynamic::default(),
             occlusion_culling: false,
             ambient_occlusion: false,
+            max_fps: None,
             raw_mouse: default_raw_mouse(),
             scroll_weapons: true,
         },
@@ -1010,6 +1027,7 @@ fn saved_from(
         dynamic: Dynamic::default(),
         occlusion_culling: false,
         ambient_occlusion: false,
+        max_fps: None,
         raw_mouse: default_raw_mouse(),
         scroll_weapons: true,
     }
@@ -1033,6 +1051,7 @@ pub(super) struct Settings {
     graphics: Detail,
     dynamic: Dynamic,
     ambient_occlusion: bool,
+    max_fps: Option<u16>,
     // Draft (uncommitted) state — mirrors active until the user edits.
     draft_sensitivity: f32,
     draft_invert: bool,
@@ -1044,6 +1063,7 @@ pub(super) struct Settings {
     draft_graphics: Detail,
     draft_dynamic: Dynamic,
     draft_ambient_occlusion: bool,
+    draft_max_fps: Option<u16>,
     /// Applied as soon as it is chosen; see [`Settings::use_map_cache`].
     map_cache: Option<PathBuf>,
     /// Set only in settings.cfg; see [`Settings::record_matches`].
@@ -1091,6 +1111,8 @@ impl Default for Settings {
             draft_dynamic: saved.dynamic.validated(),
             ambient_occlusion: saved.ambient_occlusion,
             draft_ambient_occlusion: saved.ambient_occlusion,
+            max_fps: frame_cap::validated(saved.max_fps),
+            draft_max_fps: frame_cap::validated(saved.max_fps),
             map_cache: saved.map_cache,
             record_matches: saved.record_matches,
             fullscreen: saved.fullscreen,
@@ -1177,6 +1199,11 @@ impl Settings {
         self.ambient_occlusion
     }
 
+    /// The applied frame rate cap, or `None` for Unlimited (#615).
+    pub fn max_fps(&self) -> Option<u16> {
+        self.max_fps
+    }
+
     pub fn cycle_graphics(&mut self) -> Detail {
         self.graphics.cycle();
         self.draft_graphics = self.graphics;
@@ -1255,6 +1282,7 @@ impl Settings {
         self.graphics = self.draft_graphics;
         self.dynamic = self.draft_dynamic;
         self.ambient_occlusion = self.draft_ambient_occlusion;
+        self.max_fps = self.draft_max_fps;
         self.save_active();
     }
 
@@ -1282,6 +1310,7 @@ impl Settings {
         saved.dynamic = self.dynamic;
         saved.occlusion_culling = self.occlusion_culling;
         saved.ambient_occlusion = self.ambient_occlusion;
+        saved.max_fps = self.max_fps;
         saved.raw_mouse = self.raw_mouse;
         saved.scroll_weapons = self.scroll_weapons;
         saved
@@ -1318,6 +1347,7 @@ impl Settings {
         self.draft_graphics = self.graphics;
         self.draft_dynamic = self.dynamic;
         self.draft_ambient_occlusion = self.ambient_occlusion;
+        self.draft_max_fps = self.max_fps;
         self.capturing = None;
         self.status.clear();
     }
@@ -1328,6 +1358,7 @@ impl Settings {
         self.draft_graphics = Detail::High;
         self.draft_dynamic = Dynamic::default();
         self.draft_ambient_occlusion = false;
+        self.draft_max_fps = None;
         self.draft_sensitivity = 1.0;
         self.draft_invert = false;
         self.draft_raw_mouse = default_raw_mouse();
@@ -1348,6 +1379,7 @@ impl Settings {
             || self.draft_graphics != self.graphics
             || self.draft_dynamic != self.dynamic
             || self.draft_ambient_occlusion != self.ambient_occlusion
+            || self.draft_max_fps != self.max_fps
     }
 
     /// Assign `new_key` into (`index`, `slot`) in the draft. Collisions with
@@ -1537,6 +1569,9 @@ struct PresetButton(Detail);
 pub(super) struct OcclusionButton;
 #[derive(Component)]
 pub(super) struct OcclusionLabel;
+/// Picks a frame rate cap in the draft (#615).
+#[derive(Component, Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) struct MaxFpsButton(Option<u16>);
 #[derive(Component)]
 pub(super) struct Root;
 #[derive(Component)]
@@ -1893,6 +1928,35 @@ fn build_graphics(panel: &mut ChildSpawnerCommands) {
             ))
             .with_children(|button| {
                 button.spawn((OcclusionLabel, text_small("", pal::TEXT, 14.)));
+            });
+            body.spawn(text_small("Max FPS", pal::AMBER, 17.));
+            body.spawn(text_small(
+                "Caps the frame rate to save power and heat, or to hold an even pace.",
+                pal::TEXT_MUTED,
+                13.,
+            ));
+            body.spawn(Node {
+                flex_direction: FlexDirection::Row,
+                flex_wrap: FlexWrap::Wrap,
+                column_gap: px(8),
+                row_gap: px(8),
+                ..default()
+            })
+            .with_children(|row| {
+                for cap in frame_cap::CAPS {
+                    row.spawn((
+                        MaxFpsButton(cap),
+                        Button,
+                        Node {
+                            padding: UiRect::axes(px(14), px(10)),
+                            ..default()
+                        },
+                        BackgroundColor(pal::ROW),
+                    ))
+                    .with_children(|button| {
+                        button.spawn(text_small(&frame_cap::label(cap), pal::TEXT, 14.));
+                    });
+                }
             });
             body.spawn((
                 StatusLabel,
@@ -2752,8 +2816,34 @@ pub(super) fn install(app: &mut App) {
             super::cache_settings::update.after(menu),
             dynamic_controls.after(menu),
             occlusion_controls.after(menu),
+            max_fps_controls.after(menu),
         ),
     );
+}
+
+/// Picks the frame rate cap in the draft and marks it; Apply saves it.
+fn max_fps_controls(
+    mut s: ResMut<Settings>,
+    mut buttons: Query<(&Interaction, &MaxFpsButton, &mut BackgroundColor)>,
+) {
+    if !s.open {
+        return;
+    }
+    for (interaction, MaxFpsButton(cap), _) in &buttons {
+        if *interaction == Interaction::Pressed {
+            s.draft_max_fps = *cap;
+        }
+    }
+    for (_, MaxFpsButton(cap), mut bg) in &mut buttons {
+        let col = if *cap == s.draft_max_fps {
+            pal::ROW_SELECTED
+        } else {
+            pal::ROW
+        };
+        if bg.0 != col {
+            bg.0 = col;
+        }
+    }
 }
 
 /// Toggles ambient occlusion in the draft and shows it; Apply saves it.
@@ -3311,6 +3401,7 @@ impl Settings {
             dynamic: Dynamic::default(),
             occlusion_culling: false,
             ambient_occlusion: false,
+            max_fps: None,
             raw_mouse: default_raw_mouse(),
             scroll_weapons: true,
         };
@@ -3337,6 +3428,8 @@ impl Settings {
             draft_dynamic: saved.dynamic,
             ambient_occlusion: saved.ambient_occlusion,
             draft_ambient_occlusion: saved.ambient_occlusion,
+            max_fps: frame_cap::validated(saved.max_fps),
+            draft_max_fps: frame_cap::validated(saved.max_fps),
             map_cache: None,
             record_matches: false,
             fullscreen: true,
@@ -3356,6 +3449,11 @@ impl Settings {
     pub(super) fn set_ambient_occlusion(&mut self, on: bool) {
         self.ambient_occlusion = on;
         self.draft_ambient_occlusion = on;
+    }
+
+    pub(super) fn set_max_fps(&mut self, cap: Option<u16>) {
+        self.max_fps = cap;
+        self.draft_max_fps = cap;
     }
 }
 
@@ -3668,6 +3766,76 @@ mod tests {
         s.draft_ambient_occlusion = true;
         s.restore_defaults();
         assert!(!s.draft_ambient_occlusion);
+    }
+
+    #[test]
+    fn max_fps_round_trips_settings_cfg_and_the_choice_list_picks_it() {
+        assert_eq!(
+            from_text("volume = 0.5").max_fps,
+            None,
+            "unlimited by default"
+        );
+        let mut cfg = from_text("max_fps = 144");
+        assert_eq!(cfg.max_fps, Some(144));
+        let text = to_text(&cfg);
+        assert!(text.contains("\nmax_fps = 144\n"), "{text}");
+        assert_eq!(from_text(&text).max_fps, Some(144));
+        cfg.max_fps = None;
+        assert!(to_text(&cfg).contains("\nmax_fps = unlimited\n"));
+        assert_eq!(from_text("max_fps = 75").max_fps, None, "not on offer");
+        let json: SavedConfig = serde_json::from_str(r#"{"volume":0.4}"#).unwrap();
+        assert_eq!(json.max_fps, None, "older saves stay unlimited");
+        let json: SavedConfig = serde_json::from_str(r#"{"max_fps":165}"#).unwrap();
+        assert_eq!(json.max_fps, Some(165));
+
+        let mut app = App::new();
+        let mut settings = Settings::fresh();
+        settings.open = true;
+        app.insert_resource(settings)
+            .add_systems(Update, max_fps_controls);
+        let buttons: Vec<_> = frame_cap::CAPS
+            .iter()
+            .map(|cap| {
+                app.world_mut()
+                    .spawn((
+                        MaxFpsButton(*cap),
+                        Interaction::None,
+                        BackgroundColor(pal::ROW),
+                    ))
+                    .id()
+            })
+            .collect();
+        let selected = |app: &App| -> Vec<bool> {
+            buttons
+                .iter()
+                .map(|b| app.world().get::<BackgroundColor>(*b).unwrap().0 == pal::ROW_SELECTED)
+                .collect()
+        };
+        app.update();
+        assert_eq!(
+            selected(&app),
+            [true, false, false, false, false, false, false]
+        );
+        // Seven choices: Unlimited, 30, 60, 120, 144, 165 and 240.
+        app.world_mut()
+            .entity_mut(buttons[5])
+            .insert(Interaction::Pressed);
+        app.update();
+        assert_eq!(
+            selected(&app),
+            [false, false, false, false, false, true, false]
+        );
+        let mut s = app.world_mut().resource_mut::<Settings>();
+        assert_eq!(s.draft_max_fps, Some(165));
+        assert!(s.draft_changed());
+        assert_eq!(s.max_fps(), None, "the draft is not applied");
+        s.apply();
+        assert_eq!(s.max_fps(), Some(165));
+        assert_eq!(s.saved().max_fps, Some(165));
+        s.restore_defaults();
+        assert_eq!(s.draft_max_fps, None);
+        s.cancel();
+        assert_eq!(s.draft_max_fps, Some(165));
     }
 
     #[test]
