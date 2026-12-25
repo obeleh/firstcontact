@@ -1834,27 +1834,38 @@ fn bot_name(index: usize) -> String {
 pub enum Iff {
     /// Every visible teammate.
     #[default]
-    Names,
+    LineOfSight,
     /// Only the teammate under the crosshair.
-    Friendly,
+    Reticle,
     Off,
+    /// All living teammates, including those behind cover.
+    Names,
 }
 
 impl Iff {
-    pub const ALL: [Self; 3] = [Self::Names, Self::Friendly, Self::Off];
+    pub const ALL: [Self; 4] = [Self::Names, Self::LineOfSight, Self::Reticle, Self::Off];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Names => "Names",
-            Self::Friendly => "Friendly",
+            Self::LineOfSight => "Line of sight",
+            Self::Reticle => "Reticle",
             Self::Off => "Off",
         }
     }
 
     pub fn parse(name: &str) -> Option<Self> {
+        let name = name.trim();
+        // Keep existing server configs and admin macros working.
+        if name.eq_ignore_ascii_case("friendly") {
+            return Some(Self::Reticle);
+        }
+        if name.eq_ignore_ascii_case("los") {
+            return Some(Self::LineOfSight);
+        }
         Self::ALL
             .into_iter()
-            .find(|mode| mode.label().eq_ignore_ascii_case(name.trim()))
+            .find(|mode| mode.label().eq_ignore_ascii_case(name))
     }
 
     /// Whether a soldier on `theirs` gets a name for a player on `mine`.
@@ -1862,8 +1873,8 @@ impl Iff {
         mine.is_some()
             && mine == theirs
             && match self {
-                Self::Names => true,
-                Self::Friendly => aimed,
+                Self::LineOfSight | Self::Names => true,
+                Self::Reticle => aimed,
                 Self::Off => false,
             }
     }
@@ -1881,7 +1892,7 @@ Commands (type them here or in chat with a leading /):
 Admins only:
   /map <name>         switch map
   /map next           switch to the next map in the server's rotation
-  /iff names|friendly|off   set teammate name visibility
+  /iff names|los|reticle|off   set teammate name visibility
   /time default|dawn|day|sunset|night   set the time of day at once
   /weather default|clear|clouded|drizzle|rain|lightfog|densefog|storm|snow
   /mode <mode>        switch mode (deathmatch|team|elimination|capture|snd)
@@ -3194,7 +3205,7 @@ pub fn serve_with_art(
         Ok(value) => Iff::parse(&value).ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "FC_IFF must be names, friendly or off",
+                "FC_IFF must be names, line of sight (los), reticle or off",
             )
         })?,
         Err(_) => Iff::default(),
@@ -3714,14 +3725,18 @@ pub fn serve_with_art(
                     },
                 }
             } else if first == Some("/iff") {
-                let mut args = text.split_whitespace().skip(1);
-                match (args.next().and_then(Iff::parse), args.next()) {
+                let name = text
+                    .split_whitespace()
+                    .skip(1)
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                match Iff::parse(&name) {
                     _ if !admin => Err("Only server admins can change IFF.".into()),
-                    (Some(mode), None) => {
+                    Some(mode) => {
                         iff = mode;
                         Ok(format!("set IFF to {}", mode.label()))
                     }
-                    _ => Err("Usage: /iff names | friendly | off".into()),
+                    _ => Err("Usage: /iff names | line of sight | reticle | off".into()),
                 }
             } else if first == Some("/kick") {
                 let target = text
@@ -8504,8 +8519,8 @@ mod tests {
         let encoded =
             transport::encode(&transport::Reply::Welcome(Level::Embassy, 3, revision)).unwrap();
         assert!(
-            encoded.starts_with(b"FC55"),
-            "expected FC55 tag, got {:?}",
+            encoded.starts_with(b"FC57"),
+            "expected FC57 tag, got {:?}",
             &encoded[..4.min(encoded.len())]
         );
         match transport::decode::<transport::Reply>(&encoded).unwrap() {
@@ -8526,7 +8541,8 @@ mod tests {
             b"FC10", b"FC21", b"FC22", b"FC23", b"FC24", b"FC25", b"FC26", b"FC27", b"FC28",
             b"FC29", b"FC30", b"FC31", b"FC32", b"FC33", b"FC34", b"FC35", b"FC36", b"FC37",
             b"FC38", b"FC39", b"FC40", b"FC41", b"FC42", b"FC43", b"FC44", b"FC45", b"FC46",
-            b"FC47", b"FC48", b"FC49", b"FC50", b"FC51",
+            b"FC47", b"FC48", b"FC49", b"FC50", b"FC51", b"FC52", b"FC53", b"FC54", b"FC55",
+            b"FC56",
         ] {
             let mut legacy = tag.to_vec();
             legacy.extend_from_slice(&[0; 8]);
@@ -9168,15 +9184,15 @@ mod tests {
         });
         let mut host = Client::with_latency(&addr, 0).unwrap();
         let (mut map, mut player) = host.world();
-        host.say("/iff friendly".into());
+        host.say("/iff reticle".into());
         for _ in 0..160 {
             host.update(default(), &mut player, &mut map).unwrap();
-            if host.iff() == Iff::Friendly {
+            if host.iff() == Iff::Reticle {
                 break;
             }
             std::thread::sleep(Duration::from_secs_f32(DT));
         }
-        assert_eq!(host.iff(), Iff::Friendly);
+        assert_eq!(host.iff(), Iff::Reticle);
         let mut guest = Client::with_latency(&addr, 0).unwrap();
         let (mut other, mut soldier) = guest.world();
         guest.say("/logout".into());
@@ -9185,7 +9201,7 @@ mod tests {
             host.update(default(), &mut player, &mut map).unwrap();
             std::thread::sleep(Duration::from_secs_f32(DT));
         }
-        assert_eq!(guest.iff(), Iff::Friendly);
+        assert_eq!(guest.iff(), Iff::Reticle);
         assert!(!guest.admin());
         let denied = |c: &Client| {
             c.console()
@@ -9201,16 +9217,17 @@ mod tests {
             std::thread::sleep(Duration::from_secs_f32(DT));
         }
         assert!(denied(&guest));
-        host.say("/iff off".into());
-        for _ in 0..160 {
-            guest.update(default(), &mut soldier, &mut other).unwrap();
-            host.update(default(), &mut player, &mut map).unwrap();
-            if guest.iff() == Iff::Off && host.iff() == Iff::Off {
-                return;
+        for mode in [Iff::LineOfSight, Iff::Names, Iff::Off] {
+            host.say(format!("/iff {}", mode.label()));
+            // Keep both clients connected across the chat rate limit.
+            for _ in 0..80 {
+                guest.update(default(), &mut soldier, &mut other).unwrap();
+                host.update(default(), &mut player, &mut map).unwrap();
+                std::thread::sleep(Duration::from_secs_f32(DT));
             }
-            std::thread::sleep(Duration::from_secs_f32(DT));
+            assert_eq!(guest.iff(), mode);
+            assert_eq!(host.iff(), mode);
         }
-        panic!("live IFF change did not reach both clients");
     }
 
     #[cfg(feature = "client")]

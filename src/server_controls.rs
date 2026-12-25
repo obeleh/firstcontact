@@ -713,11 +713,17 @@ fn chip(action: AdminAction, accent: Color) -> impl Bundle {
 }
 
 fn named_chip(action: AdminAction, accent: Color, name: &str) -> impl Bundle {
+    // Keep all four IFF choices together alongside the setting label.
+    let inset = if matches!(action, AdminAction::Iff(_)) {
+        5
+    } else {
+        9
+    };
     (
         Button,
         ControlBtn(action),
         Node {
-            padding: UiRect::axes(px(9), px(4)),
+            padding: UiRect::axes(px(inset), px(4)),
             border: UiRect::all(px(1.)),
             ..default()
         },

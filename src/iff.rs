@@ -1,7 +1,5 @@
-//! Teammate names above soldiers in the game view (IFF). The server decides
-//! when they show: always for visible teammates, only for the teammate under
-//! the crosshair, or never. Opponents are never named, and a name never shows
-//! through walls, camouflage nets or dense smoke.
+//! IFF labels are only for living teammates. Names works through cover.
+//! Line of sight and Reticle respect walls, camouflage nets and smoke.
 
 use super::{frag, kit, match_hud, scene};
 use crate::net::{self, Iff, Team};
@@ -56,6 +54,25 @@ fn under_crosshair(map: &Range, eye: Vec3, dir: Vec3, bodies: &[(u64, Vec3, f32)
         .filter_map(|&(id, feet, height)| Some((id, body_hit(eye, dir, feet, height)?)))
         .min_by(|a, b| a.1.total_cmp(&b.1))?;
     map.ray(eye, dir, t).is_none().then_some(id)
+}
+
+fn in_view(
+    mode: Iff,
+    map: &Range,
+    smokes: &[sim::Smoke],
+    eye: Vec3,
+    feet: Vec3,
+    height: f32,
+) -> bool {
+    mode == Iff::Names
+        || sim::body_visible(
+            map,
+            smokes,
+            eye,
+            feet,
+            height,
+            feet + Vec3::Y * (height - 0.2),
+        )
 }
 
 #[derive(Component)]
@@ -120,7 +137,7 @@ pub(super) fn update(
         );
         let mode = link.iff();
         let mine = link.team(link.id);
-        let aimed = (mode == Iff::Friendly)
+        let aimed = (mode == Iff::Reticle)
             .then(|| under_crosshair(&map, eye, dir, &bodies))
             .flatten();
         for &(id, feet, height) in bodies.iter() {
@@ -139,8 +156,7 @@ pub(super) fn update(
             let Some(score) = link.scores().iter().find(|s| s.id == id) else {
                 continue;
             };
-            let head = feet + Vec3::Y * (height - 0.2);
-            if !sim::body_visible(&map, &grenades.smokes, eye, feet, height, head) {
+            if !in_view(mode, &map, &grenades.smokes, eye, feet, height) {
                 continue;
             }
             let color = match theirs {
@@ -181,12 +197,13 @@ mod tests {
     use bevy::math::vec3;
 
     #[test]
-    fn only_teammates_get_names_and_friendly_needs_the_crosshair() {
+    fn only_teammates_get_names_and_reticle_needs_the_crosshair() {
         use Team::{Blue, Gold};
         for (mode, aimed, named) in [
             (Iff::Names, false, true),
-            (Iff::Friendly, false, false),
-            (Iff::Friendly, true, true),
+            (Iff::LineOfSight, false, true),
+            (Iff::Reticle, false, false),
+            (Iff::Reticle, true, true),
             (Iff::Off, true, false),
         ] {
             assert_eq!(mode.names(Some(Blue), Some(Blue), aimed), named, "{mode:?}");
@@ -206,7 +223,10 @@ mod tests {
         for mode in Iff::ALL {
             assert_eq!(Iff::parse(&mode.label().to_uppercase()), Some(mode));
         }
-        assert_eq!(Iff::parse("bogus"), None);
+        assert_eq!(Iff::default(), Iff::LineOfSight);
+        assert_eq!(Iff::parse("friendly"), Some(Iff::Reticle));
+        assert_eq!(Iff::parse("los"), Some(Iff::LineOfSight));
+        assert_eq!(Iff::parse("names extra"), None);
     }
 
     #[test]
@@ -238,39 +258,28 @@ mod tests {
     }
 
     #[test]
-    fn names_never_show_through_walls_or_dense_smoke() {
+    fn only_names_shows_through_walls_or_dense_smoke() {
         let mut map = Range::layout();
         let eye = vec3(0., 1.6, 0.);
         let feet = vec3(0., 0., -8.);
-        assert!(sim::body_visible(
-            &map,
-            &[],
-            eye,
-            feet,
-            1.8,
-            feet + Vec3::Y * 1.6
-        ));
+        for mode in [Iff::Names, Iff::LineOfSight, Iff::Reticle] {
+            assert!(in_view(mode, &map, &[], eye, feet, 1.8));
+        }
         let mut cloud = sim::Smoke::new(vec3(0., 0., -4.));
         // Four seconds in, the cloud has poured and not begun to thin.
         for _ in 0..(4. / net::DT) as usize {
             cloud.step(net::DT);
         }
-        assert!(!sim::body_visible(
-            &map,
-            &[cloud],
-            eye,
-            feet,
-            1.8,
-            feet + Vec3::Y * 1.6
-        ));
+        let check = |map: &Range, smoke: &[sim::Smoke]| {
+            for mode in [Iff::Names, Iff::LineOfSight, Iff::Reticle] {
+                assert_eq!(
+                    in_view(mode, map, smoke, eye, feet, 1.8),
+                    mode == Iff::Names
+                );
+            }
+        };
+        check(&map, &[cloud]);
         map.block("wall", vec3(0., 1.5, -4.), vec3(4., 3., 0.4), 0);
-        assert!(!sim::body_visible(
-            &map,
-            &[],
-            eye,
-            feet,
-            1.8,
-            feet + Vec3::Y * 1.6
-        ));
+        check(&map, &[]);
     }
 }
