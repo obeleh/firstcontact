@@ -998,7 +998,7 @@ impl MapFile {
         fn bounded(value: f32, min: f32, max: f32) -> bool {
             value.is_finite() && (min..=max).contains(&value)
         }
-        if self.decorations.len() > 6400 || self.models.len() > 4096 || self.lights.len() > 24 {
+        if self.decorations.len() > 6656 || self.models.len() > 4096 || self.lights.len() > 24 {
             return Err(invalid(
                 "map exceeds decoration, model, or light count limit",
             ));
@@ -2084,6 +2084,70 @@ mod tests {
             .ray(Vec3::new(6.3, 1.2, 10.5), Vec3::Z, 2.)
             .expect("the bay");
         assert!(hit.point.z < 11.45, "{}", hit.point);
+    }
+
+    /// The bakery's bay window looks into a furnished shop, the blue block
+    /// beside it is a collection mailbox, and the loaves are scored (#652).
+    #[test]
+    fn embassy_bakery_window_shows_the_shop_and_a_mailbox_stands_outside() {
+        let map = fixture(Level::Embassy);
+        let range = map.to_range(Level::Embassy).unwrap();
+        // From inside the shop, a look out through the window reaches the
+        // bay; no brick wall stands behind the glass any more.
+        for (x, y) in [(4.9, 1.2), (6.3, 1.55), (7.7, 1.9)] {
+            let hit = range
+                .ray(Vec3::new(x, y, 13.5), Vec3::NEG_Z, 2.5)
+                .expect("the bay");
+            assert_ne!(hit.name, "brick", "wall behind the glass at {x},{y}");
+            assert!(hit.point.z < 11.9, "{}", hit.point);
+        }
+        // Nothing opaque is drawn across the opening.
+        let blocks = |d: &&Decoration| {
+            let [x, y, z] = d.pos;
+            let [w, h, _] = d.size;
+            (11.7..12.3).contains(&z)
+                && (x - 6.3).abs() < w / 2.
+                && (y - 1.55).abs() < h / 2.
+                && d.material.opacity.is_none()
+        };
+        assert_eq!(map.decorations.iter().filter(blocks).count(), 0);
+        // The shop behind has a counter and bread shelves that stop walkers.
+        let hit = range.ray(Vec3::new(6.3, 0.5, 13.), Vec3::Z, 3.).unwrap();
+        assert_eq!(hit.name, "counter");
+        let hit = range.ray(Vec3::new(6.3, 1.5, 16.), Vec3::Z, 3.).unwrap();
+        assert_eq!(hit.name, "wood");
+
+        // The mailbox: blue, with a domed top, and collision that fits it.
+        let mailbox: Vec<_> = map
+            .decorations
+            .iter()
+            .filter(|d| (d.pos[0] - 8.65).abs() < 0.3 && (d.pos[2] - 11.3).abs() < 0.3)
+            .collect();
+        assert!(
+            mailbox
+                .iter()
+                .any(|d| d.shape == Shape::Cylinder && d.material.color == 0x1F4C8F)
+        );
+        let hit = range
+            .ray(Vec3::new(8.65, 1.0, 10.), Vec3::Z, 2.)
+            .expect("the mailbox");
+        assert_eq!(hit.name, "metal");
+        assert!((hit.point.z - 11.07).abs() < 0.02, "{}", hit.point);
+        assert!(
+            range
+                .ray(Vec3::new(8.65, 1.2, 10.), Vec3::Z, 2.)
+                .is_none_or(|h| h.name != "metal"),
+            "nothing to hit above the dome"
+        );
+
+        // Every loaf in the window carries crumb-coloured scoring: two cuts on
+        // each of 6 boules, 7 batards and 4 baguettes.
+        let cuts = map
+            .decorations
+            .iter()
+            .filter(|d| d.material.color == 0xEBCB91 && (11.5..11.8).contains(&d.pos[2]))
+            .count();
+        assert_eq!(cuts, 2 * (6 + 7 + 4));
     }
 
     #[test]
