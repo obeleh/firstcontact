@@ -978,6 +978,12 @@ fn convert_gr1(opts: &ConvertOptions, kind: SourceKind) -> Result<ConversionRepo
                     && col_verts.len() + positions.len() <= 98_000
                     && col_indices.len() + sm.indices.len() <= 148_000
                 {
+                    // Overrides and known materials win over atlas regions.
+                    let atlas = if phys_class.matched || use_detail {
+                        None
+                    } else {
+                        crate::sim::surface_class::atlas_region(mat_name)
+                    };
                     if !phys_class.matched {
                         unknown_mat_set.insert(mat_name.clone());
                     }
@@ -1005,7 +1011,10 @@ fn convert_gr1(opts: &ConvertOptions, kind: SourceKind) -> Result<ConversionRepo
                             pushed_any = true;
                         }
                         col_indices.push([base + a, base + c, base + b]);
-                        col_tri_materials.push(phys_idx);
+                        let region = atlas
+                            .as_ref()
+                            .and_then(|r| r.classify(&sm.uvs, [a, b, c].map(|i| i as usize)));
+                        col_tri_materials.push(region.unwrap_or(phys_idx));
                     }
                 }
                 let (prim_uvs, prim_colors) = if use_detail {
