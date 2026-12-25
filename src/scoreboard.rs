@@ -36,9 +36,6 @@ const TEXT: Color = Color::srgb(0.86, 0.86, 0.82);
 const TEXT_DIM: Color = Color::srgb(0.46, 0.48, 0.44);
 const TEXT_MUTED: Color = Color::srgb(0.54, 0.58, 0.54);
 const TEXT_FAINT: Color = Color::srgb(0.38, 0.43, 0.40);
-const GOOD: Color = Color::srgb(0.49, 0.77, 0.63);
-const BAD: Color = Color::srgb(1.0, 0.36, 0.30);
-
 const WIDTH: f32 = 960.;
 /// Fixed columns after the name: label and width.
 const COLUMNS: [(&str, f32); 12] = [
@@ -196,9 +193,7 @@ fn ping(row: &Score) -> (String, Color) {
     match (row.bot, row.ping) {
         (true, _) => ("BOT".into(), TEXT_FAINT),
         (false, None) => ("-".into(), TEXT_FAINT),
-        (false, Some(ms)) if ms < 70 => (ms.to_string(), GOOD),
-        (false, Some(ms)) if ms < 140 => (ms.to_string(), AMBER),
-        (false, Some(ms)) => (ms.to_string(), BAD),
+        (false, Some(ms)) => (ms.to_string(), hud_style::ping_color(ms.into())),
     }
 }
 
@@ -663,6 +658,24 @@ mod tests {
             ping: Some(40),
             ..default()
         }
+    }
+
+    #[test]
+    fn ping_uses_the_hud_bands_only_for_reported_latency() {
+        let mut player = row(1, None, 0, 0);
+        for (ms, tint) in [
+            (69, Color::srgb(0.49, 0.77, 0.63)),
+            (70, AMBER),
+            (139, AMBER),
+            (140, Color::srgb(1., 0.36, 0.30)),
+        ] {
+            player.ping = Some(ms);
+            assert_eq!(ping(&player), (ms.to_string(), tint));
+        }
+        player.ping = None;
+        assert_eq!(ping(&player), ("-".into(), TEXT_FAINT));
+        player.bot = true;
+        assert_eq!(ping(&player), ("BOT".into(), TEXT_FAINT));
     }
 
     fn lines(blocks: &[Block]) -> Vec<&Line> {
