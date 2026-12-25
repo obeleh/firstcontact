@@ -2526,6 +2526,54 @@ mod tests {
     }
 
     #[test]
+    fn embassy_fire_engine_has_gloss_paint_chrome_and_reflective_glass() {
+        let map: MapFile =
+            serde_json::from_str(include_str!("../assets/maps/embassy.map.json")).unwrap();
+        map.validate(Level::Embassy).unwrap();
+        let parts: Vec<_> = map
+            .decorations
+            .iter()
+            .filter(|d| (21.8..30.4).contains(&d.pos[0]) && (1.5..5.3).contains(&d.pos[2]))
+            .collect();
+        // The red paint has a clear coat: every red part is smooth.
+        let red: Vec<_> = parts
+            .iter()
+            .filter(|d| d.material.color == 0xb3241c)
+            .collect();
+        assert!(red.len() >= 20, "{}", red.len());
+        assert!(red.iter().all(|d| d.material.roughness <= 0.2));
+        // Real chrome: many fully metallic, mirror-smooth parts, the ladder rails among them.
+        let chrome = |d: &&&Decoration| d.material.metallic >= 0.95 && d.material.roughness <= 0.1;
+        assert!(parts.iter().filter(chrome).count() >= 50);
+        assert!(
+            parts
+                .iter()
+                .filter(|d| d.size[0] > 5.4 && d.pos[1] > 2.2)
+                .all(|d| chrome(&d))
+        );
+        // The bumper and the grille in front of the cab are chrome.
+        let front: Vec<_> = parts.iter().filter(|d| d.pos[0] < 22.05).collect();
+        assert!(front.iter().filter(|d| chrome(d)).count() >= 6);
+        // The windscreen and side windows are dark, smooth, reflective glass, with sky
+        // reflections painted across them.
+        let glass: Vec<_> = parts
+            .iter()
+            .filter(|d| d.material.color == 0x22343e)
+            .collect();
+        assert_eq!(glass.len(), 3);
+        assert!(
+            glass
+                .iter()
+                .all(|d| d.material.roughness <= 0.05 && d.material.metallic >= 0.5)
+        );
+        let streaks = parts
+            .iter()
+            .filter(|d| d.material.opacity.is_some_and(|o| o < 0.4) && d.material.color == 0xe4eef8)
+            .count();
+        assert!(streaks >= 6, "{streaks}");
+    }
+
+    #[test]
     fn embassy_colonnade_fountain_has_moving_water_inside_its_basin() {
         let map: MapFile =
             serde_json::from_str(include_str!("../assets/maps/embassy.map.json")).unwrap();
