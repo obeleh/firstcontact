@@ -878,14 +878,36 @@ fn frame_rate(frames: &net::Last3) -> u32 {
         .map_or(0, |seconds| (1. / seconds).round() as u32)
 }
 
+/// Seconds the preset name stays in the frame readout after F3 (#503).
+const PRESET_SHOWN: f32 = 2.;
+
+/// The bottom-centre readout: frame rate and ping (#503), and for a moment
+/// after F3 the graphics preset it picked.
+pub fn fps_label(fps: u32, ping_ms: Option<u32>, preset: Option<&str>) -> String {
+    let mut label = format!("{fps} FPS");
+    if let Some(ms) = ping_ms {
+        label += &format!("  /  {ms} ms");
+    }
+    if let Some(preset) = preset {
+        label += &format!("  /  F3 {preset}");
+    }
+    label
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn fps(
     detail: Res<Detail>,
+    mut preset_until: Local<f32>,
     dynamic: Res<dynamic_res::DynamicRes>,
     time: Res<Time<Real>>,
     link: Option<Res<net::Client>>,
     mut readouts: ResMut<Readouts>,
     mut label: Single<&mut Text, With<Fps>>,
 ) {
+    if detail.is_changed() && !detail.is_added() {
+        *preset_until = time.elapsed_secs() + PRESET_SHOWN;
+        readouts.since = f32::INFINITY;
+    }
     readouts.frames.push(time.delta_secs());
     readouts.since += time.delta_secs();
     if readouts.since < 0.25 {
@@ -896,8 +918,9 @@ pub fn fps(
     readouts.ping_ms = link
         .and_then(|link| link.ping_ms())
         .map(|ms| ms.round() as u32);
-    label.0 = format!("{} FPS  /  F3 {}", readouts.fps, detail.label());
-    if dynamic.scale < 1. {
+    let preset = (time.elapsed_secs() < *preset_until).then(|| detail.label());
+    label.0 = fps_label(readouts.fps, readouts.ping_ms, preset);
+    if preset.is_some() && dynamic.scale < 1. {
         label.0 += &format!(" {:.0}%", dynamic.scale * 100.);
     }
 }
@@ -937,6 +960,16 @@ fn readouts_average_the_last_three_samples() {
     assert_eq!(readouts.line(), "FPS 75");
     readouts.ping_ms = Some(42);
     assert_eq!(readouts.line(), "Ping 42 ms   FPS 75");
+}
+
+#[test]
+fn the_frame_readout_shows_ping_and_the_preset_only_after_f3() {
+    assert_eq!(fps_label(60, None, None), "60 FPS");
+    assert_eq!(fps_label(60, Some(42), None), "60 FPS  /  42 ms");
+    assert_eq!(
+        fps_label(60, Some(42), Some("High")),
+        "60 FPS  /  42 ms  /  F3 High"
+    );
 }
 
 #[derive(Component)]
