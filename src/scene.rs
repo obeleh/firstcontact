@@ -1871,9 +1871,6 @@ fn texture_asset_path(tex: &crate::sim::maps::Texture) -> &'static str {
     }
 }
 
-/// The boxes that draw a climbable steel ladder: side rails with grab
-/// extensions, rungs and wall brackets (#113, #114), each with its colour.
-/// Every map draws its ladders from these (#193).
 /// Draws each door leaf as a wooden box, or a plainly painted one;
 /// [`DoorLeaf`] keeps it where the door stands.
 fn spawn_doors(
@@ -1927,6 +1924,7 @@ fn spawn_panes(
     }
 }
 
+/// Visual rails, rungs and brackets. The climb volume is independent of the fittings.
 fn ladder_parts(ladder: &crate::sim::maps::Ladder) -> Vec<(Transform, u32)> {
     let out = Vec3::new(ladder.normal.x, 0., ladder.normal.y);
     let right = Vec3::Y.cross(out).normalize_or(Vec3::Z);
@@ -1939,22 +1937,43 @@ fn ladder_parts(ladder: &crate::sim::maps::Ladder) -> Vec<(Transform, u32)> {
         };
         (pose, rgb)
     };
-    let rail_h = ladder.height + 0.85;
     let mut parts = Vec::new();
-    for side in [-0.26f32, 0.26] {
-        let rail = ladder.base + right * side + Vec3::Y * (rail_h * 0.5);
-        parts.push(part(rail, vec3(0.045, rail_h, 0.045), 0x30342f));
-    }
-    for r in 1..=(ladder.height / 0.32).floor() as usize {
-        let rung = ladder.base + Vec3::Y * (r as f32 * 0.32);
-        parts.push(part(rung, vec3(0.52, 0.032, 0.032), 0x464845));
-    }
-    for frac in [0.15f32, 0.50, 0.85] {
-        for side in [-0.26f32, 0.26] {
-            let bracket =
-                ladder.base - out * 0.16 + right * side + Vec3::Y * (ladder.height * frac);
-            parts.push(part(bracket, vec3(0.04, 0.04, 0.32), 0x252928));
+    let (half_width, bottom, top, rail_color, rung_color) = if ladder.vehicle {
+        (0.22, 0.39, ladder.height + 0.09, 0x171b20, 0x282e34)
+    } else {
+        (0.26, 0., ladder.height + 0.85, 0x30342f, 0x464845)
+    };
+    let gauge = if ladder.vehicle { 0.034 } else { 0.045 };
+    for side in [-half_width, half_width] {
+        let foot = ladder.base + right * side;
+        parts.push(part(
+            foot + Vec3::Y * ((bottom + top) * 0.5),
+            vec3(gauge, top - bottom, gauge),
+            rail_color,
+        ));
+        for frac in [0.15, 0.50, 0.85] {
+            let mount = foot + Vec3::Y * (bottom + (ladder.height - bottom) * frac);
+            parts.push(part(mount - out * 0.16, vec3(0.04, 0.04, 0.32), 0x252928));
+            if ladder.vehicle {
+                parts.push(part(mount, vec3(0.05, 0.073, 0.048), 0x101419));
+                parts.push(part(
+                    mount + out * 0.026,
+                    vec3(0.017, 0.017, 0.008),
+                    0x848786,
+                ));
+            }
         }
+    }
+    let spacing = if ladder.vehicle { 0.26 } else { 0.32 };
+    let first = if ladder.vehicle {
+        bottom + 0.06
+    } else {
+        spacing
+    };
+    let count = ((ladder.height - first) / spacing).floor() as usize + 1;
+    for r in 0..count {
+        let rung = ladder.base + Vec3::Y * (first + r as f32 * spacing);
+        parts.push(part(rung, vec3(2. * half_width, 0.032, 0.032), rung_color));
     }
     parts
 }

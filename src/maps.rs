@@ -302,6 +302,9 @@ pub struct LadderData {
     pub height: f32,
     /// Horizontal unit normal `[nx, nz]` pointing outward from the wall toward the climber.
     pub normal: [f32; 2],
+    /// Short vehicle rails above the bumper. The climb still starts at ground level.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub vehicle: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -309,6 +312,7 @@ pub struct Ladder {
     pub base: Vec3,
     pub height: f32,
     pub normal: Vec2,
+    pub vehicle: bool,
 }
 
 #[derive(Serialize, Deserialize, PartialEq, Debug, Clone, Copy)]
@@ -1352,6 +1356,7 @@ impl MapFile {
                 .map(|l| Ladder {
                     base: Vec3::from_array(l.pos),
                     height: l.height,
+                    vehicle: l.vehicle,
                     normal: Vec2::from_array(l.normal).normalize_or(Vec2::X),
                 })
                 .collect(),
