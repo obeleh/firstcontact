@@ -27,6 +27,9 @@ pub enum ArmJoint {
     Magazine,
     SupportHand,
     GripHand,
+    /// Carries the rifle bodies, the rifle slot and the muzzle flash, so
+    /// they rise to the eye with the hands when the soldier aims (#717).
+    Rifle,
 }
 
 /// The right hand of the local shadow body, where handheld items attach.
@@ -385,7 +388,8 @@ pub fn local_shadow(
             p.stride,
             root.rotation.inverse() * injury::gait_velocity(p.speed, p.yaw, p.jumped),
             p.reload.max(0.),
-        );
+        )
+        .aimed(p.ads);
         if !rifle_in_hand(p.slot) {
             // Only the local shadow changes pose. Keep the elbow motion
             // from crawling and draw the throwing hand back as it charges.
@@ -446,6 +450,8 @@ pub struct Remote {
     collapse: Option<Collapse>,
     rest_feet: Vec3,
     rest_yaw: f32,
+    /// How far the sights are up, eased like the server raises them.
+    ads: f32,
 }
 impl Remote {
     pub fn id(&self) -> u64 {
@@ -599,29 +605,35 @@ pub fn soldier(
     ))
     .with_children(|upper| {
         let rifle = muzzle_flash::THIRD_PERSON_RIFLE;
-        for (look, body, magazine) in MODULAR_RIFLES {
+        upper
+            .spawn((ArmJoint::Rifle, Transform::default(), Visibility::default()))
+            .with_children(|mount| {
+                for (look, body, _) in MODULAR_RIFLES {
+                    mount.spawn((
+                        model(assets, body),
+                        RifleLook { look, owner },
+                        Transform::from_translation(rifle),
+                    ));
+                }
+                mount.spawn((
+                    RifleSlot {
+                        owner,
+                        stretch: true,
+                    },
+                    Transform::from_translation(rifle),
+                ));
+                if let Some((id, flash_assets, _)) = remote {
+                    muzzle_flash::spawn_remote(mount, id, flash_assets);
+                }
+            });
+        for (look, _, magazine) in MODULAR_RIFLES {
             let visible = RifleLook { look, owner };
-            upper.spawn((
-                model(assets, body),
-                visible,
-                Transform::from_translation(rifle),
-            ));
             upper.spawn((
                 ArmJoint::Magazine,
                 model(assets, magazine),
                 visible,
                 Transform::from_translation(rifle + MAG),
             ));
-        }
-        upper.spawn((
-            RifleSlot {
-                owner,
-                stretch: true,
-            },
-            Transform::from_translation(rifle),
-        ));
-        if let Some((id, flash_assets, _)) = remote {
-            muzzle_flash::spawn_remote(upper, id, flash_assets);
         }
         for (side, grasp, name) in [(-1., SUPPORT, "support"), (1., GRIP, "grip")] {
             let shoulder = shoulder(side);
@@ -761,6 +773,14 @@ pub fn remotes(
             actor.height = pose.height;
             actor.rest_feet = pose.feet;
             actor.rest_yaw = pose.yaw;
+            // The sights come up and go down over the time the server
+            // takes to raise them (#717).
+            actor.ads = super::killcam::ease_sights(
+                actor.ads,
+                pose.aiming,
+                crate::sim::RifleVariant::default(),
+                dt,
+            );
             // The same figure the server builds this soldier's damage
             // volumes from (#164).
             let figure = Figure::new(
@@ -768,7 +788,8 @@ pub fn remotes(
                 pose.stride,
                 root.rotation.inverse() * injury::gait_velocity(pose.speed, pose.yaw, pose.jumped),
                 pose.reload,
-            );
+            )
+            .aimed(actor.ads);
             for child in children.iter() {
                 if let Ok((joint, mut transform, arm_children)) = joints.get_mut(child) {
                     let mut posed = joint.pose(&figure);
@@ -852,6 +873,7 @@ pub fn remotes(
                     collapse: None,
                     rest_feet: pose.feet,
                     rest_yaw: pose.yaw,
+                    ads: 0.,
                 },
                 Transform::from_translation(pose.feet)
                     .with_rotation(Quat::from_rotation_y(pose.yaw)),
@@ -888,8 +910,11 @@ impl ArmJoint {
         let (mag, mag_tilt, _, support_tilt) = reload_pose(figure.reload);
         match *self {
             Self::Upper(side) => segment(shoulder(side), figure.elbows[side_index(side)]),
-            Self::Magazine => Transform::from_translation(muzzle_flash::THIRD_PERSON_RIFLE + mag)
-                .with_rotation(Quat::from_rotation_x(mag_tilt)),
+            Self::Magazine => {
+                Transform::from_translation(muzzle_flash::THIRD_PERSON_RIFLE + figure.raise + mag)
+                    .with_rotation(Quat::from_rotation_x(mag_tilt))
+            }
+            Self::Rifle => Transform::from_translation(figure.raise),
             Self::SupportHand => Transform::from_translation(figure.hands[0])
                 .with_rotation(Quat::from_rotation_x(support_tilt)),
             Self::GripHand => Transform::from_translation(figure.hands[1]),
@@ -1099,6 +1124,7 @@ mod tests {
                 stride,
                 world.rotation * speed,
                 reload,
+                0.,
             );
             let mut volumes = vec![];
             body.visit_volumes(|v| volumes.push(v));
