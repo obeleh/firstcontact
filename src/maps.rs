@@ -2728,6 +2728,21 @@ mod tests {
         assert_eq!(trees.count(), 16);
     }
 
+    /// The knee-high sandstone box posts along the Main Street pavement are
+    /// gone (#655); the slim burgundy bollards remain the only posts there.
+    #[test]
+    fn embassy_main_street_pavement_has_no_box_posts() {
+        let map = fixture(Level::Embassy);
+        let range = map.to_range(Level::Embassy).unwrap();
+        for x in [-34., -31., -28., 14., 17., 20.] {
+            // 0.3 m keeps the sign pole at x = -31.42 out of the window.
+            let here = |p: [f32; 3]| (p[0] - x).abs() < 0.3 && (p[2] + 6.).abs() < 0.3;
+            assert!(!map.solids.iter().any(|s| here(s.pos)), "post at x={x}");
+            let hit = range.ray(Vec3::new(x, 0.35, -3.), Vec3::NEG_Z, 5.);
+            assert!(hit.is_none_or(|h| h.name != "stone"), "post at x={x}");
+        }
+    }
+
     #[test]
     fn validation_rejects_wrong_schema_and_id() {
         let mut rust = fixture(Level::Range);
