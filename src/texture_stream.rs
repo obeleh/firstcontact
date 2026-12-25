@@ -27,7 +27,13 @@ fn compact_normal(image: &mut Image, bc: bool) {
     let data = image.data.take().unwrap();
     if !bc {
         image.texture_descriptor.format = TextureFormat::Rg8Unorm;
-        image.data = Some(data.chunks_exact(4).flat_map(|p| [p[0], p[1]]).collect());
+        image.data = Some(
+            data.as_chunks::<4>()
+                .0
+                .iter()
+                .flat_map(|p| [p[0], p[1]])
+                .collect(),
+        );
         return;
     }
     let mut bytes = Vec::with_capacity(data.len() / 4 + 32);
@@ -343,7 +349,12 @@ mod tests {
         compact_normal(&mut normal, true);
         let data = normal.data.unwrap();
         assert_eq!(data.len(), (4 + 1 + 1 + 1) * 16);
-        assert!(data.chunks_exact(16).all(|b| b[0] == 124 && b[8] == 132));
+        assert!(
+            data.as_chunks::<16>()
+                .0
+                .iter()
+                .all(|b| b[0] == 124 && b[8] == 132)
+        );
         compact_normal(&mut fallback, false);
         assert_eq!(fallback.data.unwrap(), [124, 132].repeat(64 + 16 + 4 + 1));
     }
