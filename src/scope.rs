@@ -118,19 +118,24 @@ pub(super) fn through_optic(p: &Player) -> bool {
 
 /// Shows the scope while aimed through it, redrawn when the window's aspect
 /// ratio changes, and the breath left while breath is held or recovering.
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn update(
     p: Res<Player>,
     watch: Res<super::watch::Watch>,
+    killcam: Res<super::killcam::Killcam>,
     window: Single<&Window>,
     mut images: ResMut<Assets<Image>>,
     mut mask: Single<(&mut ImageNode, &mut Node), (With<ScopeMask>, Without<BreathBar>)>,
     mut bar: Single<&mut Node, (With<BreathBar>, Without<ScopeMask>, Without<BreathFill>)>,
     mut fill: Single<&mut Node, (With<BreathFill>, Without<ScopeMask>, Without<BreathBar>)>,
 ) {
-    // A replay shows the scope while the watched soldier aims through it.
+    // A replay shows the scope while the watched soldier aims through it,
+    // and the killcam while the killer does (#561).
+    let replaying = watch.open || killcam.replay.is_some();
     let scoped = if watch.open {
         watch.scoped()
+    } else if killcam.replay.is_some() {
+        killcam.scoped()
     } else {
         p.health.hp > 0 && through_optic(&p)
     };
@@ -143,7 +148,7 @@ pub fn update(
             mask.0.image = images.add(scope_image(width, MASK_HEIGHT));
         }
     }
-    let breathing = !watch.open && scoped && p.scoped() && (p.steady || p.breath < BREATH_SECONDS);
+    let breathing = !replaying && scoped && p.scoped() && (p.steady || p.breath < BREATH_SECONDS);
     bar.display = if breathing {
         Display::Flex
     } else {

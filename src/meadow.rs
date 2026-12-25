@@ -34,6 +34,7 @@ pub(super) struct Meadow {
     tiles: HashMap<IVec2, Option<Entity>>,
     pending: Vec<IVec2>,
     center: Option<IVec2>,
+    ground: Ground,
 }
 
 pub(super) fn stream(
@@ -61,6 +62,7 @@ pub(super) fn stream(
         {
             return;
         }
+        state.ground = Ground::new(&map);
         state.material = Some(materials.add(StandardMaterial {
             base_color_texture: Some(images.add(blades())),
             alpha_mode: AlphaMode::Mask(0.48),
@@ -89,7 +91,7 @@ pub(super) fn stream(
         for x in -RADIUS..=RADIUS {
             for z in -RADIUS..=RADIUS {
                 let p = center + IVec2::new(x, z);
-                if !state.tiles.contains_key(&p) {
+                if in_reach(p - center) && !state.tiles.contains_key(&p) {
                     state.pending.push(p);
                 }
             }
@@ -101,7 +103,7 @@ pub(super) fn stream(
     // Bound sampling per frame even on very large downloaded levels.
     for _ in 0..2 {
         let Some(p) = state.pending.pop() else { break };
-        let entity = patch(&map, p).map(|mesh| {
+        let entity = patch(&map, p, &state.ground).map(|mesh| {
             // The fade's dither measures to the mesh origin, so put it at the tile.
             let centre = tile_centre(p);
             commands
@@ -147,25 +149,79 @@ fn growth(p: Vec2) -> f32 {
     row(cell).lerp(row(cell + IVec2::Y), w.y)
 }
 
-fn patch(map: &Range, tile: IVec2) -> Option<Mesh> {
-    let origin = tile.as_vec2() * TILE;
-    // Range tracks are visual overlays, invisible to the physics ray.
-    let paths: Vec<_> = map
-        .5
-        .decorations
-        .iter()
-        .filter(|d| {
-            matches!(
-                d.material.texture,
-                Some(
-                    Texture::Track
-                        | Texture::Asphalt
-                        | Texture::Paving
-                        | Texture::Cobblestone
-                        | Texture::Concrete
+// Use the nearest possible camera position within the current cell, not
+// the current eye. Keep half a tile of lead for the streaming queue.
+fn in_reach(delta: IVec2) -> bool {
+    let nearest = (delta.abs().as_vec2() - Vec2::splat(0.5)).max(Vec2::ZERO) * TILE;
+    nearest.length_squared() <= (fade().end_margin.end + TILE * 0.5).powi(2)
+}
+
+#[derive(Default)]
+struct Ground {
+    // None means the ground can be a heightfield or imported triangles.
+    lawns: Option<Vec<(Vec2, Vec2)>>,
+    paths: Vec<(Vec3, Quat, Vec3)>,
+}
+
+impl Ground {
+    fn new(map: &Range) -> Self {
+        let lawns = (map.5.terrain.is_none() && map.5.collision_trimesh.is_none()).then(|| {
+            map.0
+                .iter()
+                .filter(|s| native_grass(s) || s.name == "grass")
+                .map(|s| {
+                    let half = Mat3::from_quat(s.pose.rotation).abs() * s.size.abs() * 0.5;
+                    (
+                        s.pose.translation.xz(),
+                        half.xz() + Vec2::splat(TILE * 0.5 + 0.01),
+                    )
+                })
+                .collect()
+        });
+        // Track overlays are invisible to the physics ray.
+        let paths = map
+            .5
+            .decorations
+            .iter()
+            .filter(|d| {
+                matches!(
+                    d.material.texture,
+                    Some(
+                        Texture::Track
+                            | Texture::Asphalt
+                            | Texture::Paving
+                            | Texture::Cobblestone
+                            | Texture::Concrete
+                    )
                 )
-            ) && (Vec3::from_array(d.pos).xz() - origin - Vec2::splat(TILE / 2.)).length()
-                < TILE + Vec3::from_array(d.size).length() / 2.
+            })
+            .map(|d| {
+                (
+                    Vec3::from_array(d.pos),
+                    Quat::from_array(d.rot).inverse(),
+                    Vec3::from_array(d.size) * 0.5 + Vec3::splat(0.28),
+                )
+            })
+            .collect();
+        Self { lawns, paths }
+    }
+}
+
+fn patch(map: &Range, tile: IVec2, ground: &Ground) -> Option<Mesh> {
+    let origin = tile.as_vec2() * TILE;
+    let centre = tile_centre(tile).xz();
+    if ground.lawns.as_ref().is_some_and(|lawns| {
+        !lawns
+            .iter()
+            .any(|&(pos, half)| (centre - pos).abs().cmple(half).all())
+    }) {
+        return None;
+    }
+    let paths: Vec<_> = ground
+        .paths
+        .iter()
+        .filter(|(pos, _, half)| {
+            (pos.xz() - centre).length_squared() <= (TILE + half.length()).powi(2)
         })
         .collect();
     let mut rng =
@@ -175,6 +231,7 @@ fn patch(map: &Range, tile: IVec2) -> Option<Mesh> {
     let mut uv = Vec::new();
     let mut indices = Vec::new();
     const N: usize = 14;
+    const _: () = assert!(N * N * 8 <= u16::MAX as usize);
     for i in 0..N * N {
         let p = origin
             + vec2((i % N) as f32 + rng.next(), (i / N) as f32 + rng.next()) * (TILE / N as f32);
@@ -197,13 +254,10 @@ fn patch(map: &Range, tile: IVec2) -> Option<Mesh> {
         {
             continue;
         }
-        if paths.iter().any(|d| {
-            let local = Quat::from_array(d.rot).inverse() * (h.point - Vec3::from_array(d.pos));
-            local
-                .abs()
-                .cmple(Vec3::from_array(d.size) * 0.5 + Vec3::splat(0.28))
-                .all()
-        }) {
+        if paths
+            .iter()
+            .any(|&&(pos, inverse, half)| (inverse * (h.point - pos)).abs().cmple(half).all())
+        {
             continue;
         }
         let angle = rng.next() * std::f32::consts::PI;
@@ -219,7 +273,7 @@ fn patch(map: &Range, tile: IVec2) -> Option<Mesh> {
             side.y = -side.dot(h.normal) / h.normal.y;
             let root = h.point - Vec3::Y * 0.018;
             let tip = h.point + Vec3::Y * height + side.cross(Vec3::Y) * (rng.next() - 0.5) * 0.6;
-            let k = positions.len() as u32;
+            let k = positions.len() as u16;
             for v in [root - side, root + side, tip + side, tip - side] {
                 positions.push(v.to_array());
             }
@@ -247,7 +301,7 @@ fn patch(map: &Range, tile: IVec2) -> Option<Mesh> {
     mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
     mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
     mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uv);
-    mesh.insert_indices(Indices::U32(indices));
+    mesh.insert_indices(Indices::U16(indices));
     Some(mesh)
 }
 
@@ -314,6 +368,41 @@ fn blades() -> Image {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn patch(map: &Range, tile: IVec2) -> Option<Mesh> {
+        super::patch(map, tile, &Ground::new(map))
+    }
+
+    #[test]
+    fn stream_skips_only_fully_faded_corners() {
+        assert!(!in_reach(IVec2::splat(RADIUS)));
+        assert!(in_reach(IVec2::new(-RADIUS, 0)));
+        for x in -RADIUS..=RADIUS {
+            for z in -RADIUS..=RADIUS {
+                let tile = IVec2::new(x, z);
+                let centre = tile_centre(tile).xz();
+                let nearest = centre.clamp(Vec2::ZERO, Vec2::splat(TILE));
+                assert!(in_reach(tile) || fade().is_culled(centre.distance(nearest)));
+            }
+        }
+    }
+
+    #[test]
+    fn embassy_ground_filter_preserves_grass() {
+        let map = Level::Embassy.build();
+        let ground = Ground::new(&map);
+        let reference = Ground {
+            lawns: None,
+            paths: ground.paths.clone(),
+        };
+        for x in -7..=6 {
+            for z in -9..=6 {
+                let tile = IVec2::new(x, z);
+                let count = |g| super::patch(&map, tile, g).map(|m| m.count_vertices());
+                assert_eq!(count(&ground), count(&reference), "{tile:?}");
+            }
+        }
+    }
     #[test]
     fn imported_slope_only_grows_on_tagged_triangles() {
         use crate::sim::maps::{CollisionMesh, fixture};

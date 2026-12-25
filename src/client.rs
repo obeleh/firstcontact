@@ -81,6 +81,8 @@ mod view_finish;
 use crate::{net, sim};
 #[path = "cache_settings.rs"]
 mod cache_settings;
+#[path = "facade_batches.rs"]
+mod facade_batches;
 #[path = "level_editor.rs"]
 mod level_editor;
 #[path = "match_hud.rs"]
@@ -875,8 +877,14 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level, m
     );
     app.add_systems(
         PostUpdate,
-        wall_visibility::cull.after(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
+        (
+            wall_visibility::cull
+                .after(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
+            wall_visibility::shadow_detail
+                .after(bevy::light::SimulationLightSystems::CheckLightVisibility),
+        ),
     );
+    app.add_systems(Update, muzzle_flash::finish_warmup);
     app.init_resource::<escape_menu::EscapeMenu>();
     if let Some(link) = link {
         app.insert_resource(link);
