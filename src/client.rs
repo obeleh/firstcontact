@@ -1094,6 +1094,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level, m
                 flag::wave.after(display),
                 fountain::animate.after(display),
                 scene::tree_lods.after(display),
+                scene::round_details.after(display),
                 meadow::stream.after(scene::scenery).after(display),
                 scene::shadowless_meshes,
                 scene::shadow_quality,
