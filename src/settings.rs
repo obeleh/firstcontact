@@ -2348,7 +2348,13 @@ fn build_diagram(side: &mut ChildSpawnerCommands) {
 
 fn build_sensitivity(side: &mut ChildSpawnerCommands) {
     let markers = (SensValue, SensFill, SensMinus, SensPlus);
-    build_slider(side, "Mouse sensitivity", "1.00", markers);
+    build_slider(
+        side,
+        Slider::Sensitivity,
+        "Mouse sensitivity",
+        "1.00",
+        markers,
+    );
 }
 
 fn build_audio(side: &mut ChildSpawnerCommands) {
@@ -2360,12 +2366,19 @@ fn build_audio(side: &mut ChildSpawnerCommands) {
         },
     ));
     let markers = (VolumeValue, VolumeFill, VolumeMinus, VolumePlus);
-    build_slider(side, "Master volume", "100%", markers);
+    build_slider(side, Slider::Volume, "Master volume", "100%", markers);
+}
+
+#[derive(Component, Clone, Copy, PartialEq)]
+enum Slider {
+    Sensitivity,
+    Volume,
 }
 
 /// A labelled value with a `-` button, a fill bar and a `+` button.
 fn build_slider<V: Component, F: Component, M: Component, P: Component>(
     side: &mut ChildSpawnerCommands,
+    kind: Slider,
     label: &str,
     initial: &str,
     (value, fill, minus, plus): (V, F, M, P),
@@ -2423,25 +2436,54 @@ fn build_slider<V: Component, F: Component, M: Component, P: Component>(
                 .with_children(|c| {
                     c.spawn(text_small("-", pal::AMBER, 15.));
                 });
+            // Match the buttons' hit height while keeping the rail narrow.
             slider
                 .spawn((
+                    kind,
+                    Interaction::default(),
+                    bevy::ui::RelativeCursorPosition::default(),
                     Node {
                         flex_grow: 1.,
-                        height: px(6),
+                        height: px(22),
+                        align_items: AlignItems::Center,
                         ..default()
                     },
-                    BackgroundColor(pal::KEY_BG),
                 ))
-                .with_children(|track| {
-                    track.spawn((
-                        fill,
+                .with_children(|hit| {
+                    hit.spawn((
                         Node {
-                            width: percent(25.),
-                            height: percent(100),
+                            width: percent(100),
+                            height: px(6),
                             ..default()
                         },
-                        BackgroundColor(pal::AMBER),
-                    ));
+                        bevy::ui::FocusPolicy::Pass,
+                        BackgroundColor(pal::KEY_BG),
+                    ))
+                    .with_children(|track| {
+                        track
+                            .spawn((
+                                fill,
+                                Node {
+                                    width: percent(25.),
+                                    height: percent(100),
+                                    ..default()
+                                },
+                                bevy::ui::FocusPolicy::Pass,
+                                BackgroundColor(pal::AMBER),
+                            ))
+                            .with_child((
+                                Node {
+                                    position_type: PositionType::Absolute,
+                                    right: px(-4),
+                                    top: px(-5),
+                                    width: px(8),
+                                    height: px(16),
+                                    ..default()
+                                },
+                                bevy::ui::FocusPolicy::Pass,
+                                BackgroundColor(pal::AMBER),
+                            ));
+                    });
                 });
             slider
                 .spawn((
@@ -2744,6 +2786,8 @@ fn menu(
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
     time: Res<Time<Real>>,
+    sliders: Query<(&Slider, &Interaction, &bevy::ui::RelativeCursorPosition)>,
+    mut dragging: Local<Option<Slider>>,
     interactions: Query<InteractionTuple>,
     mut texts: Query<TextTuple>,
     mut bgs: Query<BgTuple>,
@@ -2774,6 +2818,32 @@ fn menu(
             } else {
                 Display::None
             };
+        }
+    }
+
+    let can_drag = s.open && s.tab == Tab::Controls && s.capturing.is_none();
+    if !can_drag || !mouse.pressed(MouseButton::Left) {
+        *dragging = None;
+    } else {
+        if mouse.just_pressed(MouseButton::Left) {
+            *dragging = sliders
+                .iter()
+                .find(|(_, interaction, _)| **interaction == Interaction::Pressed)
+                .map(|(kind, _, _)| *kind);
+        }
+        // Capture the original track until release, even over another control.
+        for (kind, _, cursor) in &sliders {
+            if Some(*kind) == *dragging
+                && let Some(p) = cursor.normalized
+            {
+                let fraction = (p.x + 0.5).clamp(0., 1.);
+                match kind {
+                    Slider::Volume => s.draft_volume = (fraction * 100.).round() / 100.,
+                    Slider::Sensitivity => {
+                        s.draft_sensitivity = ((0.1 + fraction * 3.9) * 100.).round() / 100.
+                    }
+                }
+            }
         }
     }
 
@@ -3142,7 +3212,7 @@ fn menu(
     }
 
     // Node-driven mutations (slider fill width, peek diagram visibility).
-    let fill_frac = (s.draft_sensitivity.clamp(0.1, 4.0) / 4.0) * 100.0;
+    let fill_frac = ((s.draft_sensitivity.clamp(0.1, 4.0) - 0.1) / 3.9) * 100.0;
     let peek_visible = matches!(selected_action.name(), "Peek left" | "Peek right");
     for (mut node, _root, _group, _banner, fill, peek, volume_fill, _) in nodes.iter_mut() {
         if fill.is_some() {
@@ -3402,8 +3472,7 @@ mod tests {
         assert_eq!(invalid.sensitivity, 2.0);
     }
 
-    #[test]
-    fn graphics_tab_selects_a_draft_and_cancel_and_defaults_restore_it() {
+    fn open_controls() -> App {
         let mut settings = Settings::fresh();
         settings.open = true;
         let mut app = App::new();
@@ -3415,6 +3484,60 @@ mod tests {
             .add_systems(Startup, setup)
             .add_systems(Update, menu);
         app.update();
+        app
+    }
+
+    #[test]
+    fn drag_stays_on_the_pressed_track_until_release() {
+        let mut app = open_controls();
+        let mut tracks = app.world_mut().query::<(Entity, &Slider)>();
+        let mut track = |kind| {
+            tracks
+                .iter(app.world())
+                .find(|(_, s)| **s == kind)
+                .unwrap()
+                .0
+        };
+        let volume = track(Slider::Volume);
+        let sensitivity = track(Slider::Sensitivity);
+        let point = |app: &mut App, id: Entity, x: f32, interaction: Interaction| {
+            app.world_mut().entity_mut(id).insert((
+                interaction,
+                bevy::ui::RelativeCursorPosition {
+                    cursor_over: interaction != Interaction::None,
+                    normalized: Some(vec2(x, 0.)),
+                },
+            ));
+        };
+        let left = MouseButton::Left;
+        type Mouse = ButtonInput<MouseButton>;
+        app.world_mut().resource_mut::<Mouse>().press(left);
+        point(&mut app, volume, -0.23, Interaction::Pressed);
+        app.update();
+        assert_eq!(app.world().resource::<Settings>().volume(), 0.27);
+        app.world_mut().resource_mut::<Mouse>().clear();
+        point(&mut app, volume, 0.8, Interaction::None);
+        point(&mut app, sensitivity, 0.1, Interaction::Hovered);
+        app.update();
+        let s = app.world().resource::<Settings>();
+        assert_eq!((s.draft_volume, s.draft_sensitivity), (1., 1.));
+        app.world_mut().resource_mut::<Mouse>().release(left);
+        point(&mut app, volume, -0.5, Interaction::Hovered);
+        app.update();
+        assert_eq!(app.world().resource::<Settings>().draft_volume, 1.);
+        app.world_mut().resource_mut::<Mouse>().press(left);
+        point(&mut app, sensitivity, -0.5, Interaction::Pressed);
+        app.update();
+        assert_eq!(app.world().resource::<Settings>().draft_sensitivity, 0.1);
+        app.world_mut().resource_mut::<Mouse>().clear();
+        point(&mut app, sensitivity, 0.6, Interaction::None);
+        app.update();
+        assert_eq!(app.world().resource::<Settings>().draft_sensitivity, 4.);
+    }
+
+    #[test]
+    fn graphics_tab_selects_a_draft_and_cancel_and_defaults_restore_it() {
+        let mut app = open_controls();
         let tab = app
             .world_mut()
             .query::<(Entity, &TabButton)>()
