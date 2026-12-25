@@ -432,6 +432,7 @@ pub fn update(
     map: Res<Range>,
     p: Res<Player>,
     watch: Option<Res<watch::Watch>>,
+    killcam: Option<Res<super::killcam::Killcam>>,
     mut flashes: ResMut<MuzzleFlashes>,
     mut local_flash: Single<
         (&mut Visibility, &mut Transform),
@@ -453,7 +454,16 @@ pub fn update(
 
     // Local first-person flash.
     let replay = watch.as_deref().filter(|w| w.open);
-    let visible = replay.map_or(p.health.hp > 0, watch::Watch::crosshair);
+    // The killcam fires the killer's rifle in front of their eyes (#561).
+    let killer = killcam
+        .as_deref()
+        .and_then(super::killcam::Killcam::view_weapon)
+        .map(|(_, killer)| killer.ads);
+    let visible = match (replay, killer) {
+        (Some(watch), _) => watch.crosshair(),
+        (None, Some(_)) => true,
+        (None, None) => p.health.hp > 0,
+    };
     let local_intensity = if !visible {
         0.
     } else {
@@ -464,7 +474,12 @@ pub fn update(
         *local_flash.0 = Visibility::Visible;
         local_flash.1.translation = FIRST_PERSON_OFFSET;
         local_flash.1.rotation = Quat::from_rotation_z(flashes.local.roll());
-        let base_s = local_scale(local_intensity, if replay.is_some() { 0. } else { p.ads });
+        let ads = match (replay, killer) {
+            (Some(_), _) => 0.,
+            (None, Some(ads)) => ads,
+            (None, None) => p.ads,
+        };
+        let base_s = local_scale(local_intensity, ads);
         local_flash.1.scale = vec3(base_s.x * v_xy, base_s.y * v_xy, base_s.z * v_z);
         local_light.intensity = LOCAL_LIGHT_LUMENS * local_intensity * v_light;
     } else {

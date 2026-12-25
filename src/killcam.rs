@@ -4,6 +4,11 @@
 //! left as the replay runs (#341), which the bottom-right health and ammo
 //! HUD show too (#414). A fall, a team switch or your own grenade has
 //! no killer to watch, so those deaths keep the plain death view.
+//!
+//! Through the killer's eyes the first-person rifle and hands are theirs
+//! (#561): the gun they carried, raised or aimed as they were, through the
+//! scope when they looked through it, with their recoil and reload.
+use super::rifle_models::Look;
 use super::{Controls, Sound, hud_style, muzzle_flash, rifle_report, scene};
 use crate::injury::Health;
 use crate::net::{self, Cause, DT, Kill, Pose};
@@ -41,6 +46,16 @@ pub struct Replay {
     start: u64,
     /// Ticks replayed so far.
     ticks: u64,
+    /// The killer's gun as the first-person view draws it.
+    look: Look,
+    /// How far down the sights the killer is, eased toward their recorded
+    /// aim as the server raises them.
+    ads: f32,
+    /// Seconds of the killer's last shot's kick left, as [`Player::flash`].
+    flash: f32,
+    /// The killer as the first-person rifle shows them at the replayed
+    /// tick; `None` once they are down.
+    held: Option<Player>,
 }
 
 impl Killcam {
@@ -48,7 +63,49 @@ impl Killcam {
     pub fn finished(&self) -> bool {
         self.done
     }
+
+    /// The killer's gun and the killer holding it while the replay looks
+    /// through their eyes, for the first-person rifle, hands, scope and
+    /// muzzle flash (#561). `None` outside a replay or once they are down,
+    /// so the live view keeps the player's own kit.
+    pub fn view_weapon(&self) -> Option<(Look, &Player)> {
+        let replay = self.replay.as_ref()?;
+        Some((replay.look, replay.held.as_ref()?))
+    }
+
+    /// Whether the replay looks through the killer's scope.
+    pub fn scoped(&self) -> bool {
+        self.view_weapon()
+            .is_some_and(|(_, killer)| super::scope::through_optic(killer))
+    }
 }
+
+/// Moves the sights `dt` seconds toward `aiming`, as fast as the server
+/// raises them for a steady soldier carrying `rifle`.
+pub fn ease_sights(ads: f32, aiming: bool, rifle: RifleVariant, dt: f32) -> f32 {
+    let step = dt * 6. * rifle.specs().ads_speed;
+    if aiming {
+        (ads + step).min(1.)
+    } else {
+        (ads - step).max(0.)
+    }
+}
+
+/// The soldier in `pose` holding `look` with the sights `ads` of the way
+/// up, as the first-person rifle draws them.
+pub fn holding(pose: &Pose, look: Look, ads: f32) -> Player {
+    let mut player = soldier(pose);
+    player.rifle = look.rifle();
+    player.ads = ads;
+    player.reload = pose.reload;
+    player.speed = pose.speed;
+    player.stride = pose.stride;
+    player
+}
+
+/// Ticks of recording read before the replay so the sights start where
+/// the killer held them, raised or partway up.
+const SIGHTS_LEAD_IN: u64 = 64;
 
 impl Replay {
     pub fn length() -> u64 {
@@ -61,14 +118,50 @@ impl Replay {
     pub fn tick(&self, fraction: f32) -> f64 {
         (self.start + self.ticks) as f64 + f64::from(fraction)
     }
+
+    /// The living killer in `poses` holding their gun as the replay has
+    /// them: sights, kick, recoil and reload.
+    fn holding(&self, poses: &[Pose]) -> Option<Player> {
+        let pose = poses.iter().find(|p| p.id == self.killer && p.alive())?;
+        let mut player = holding(pose, self.look, self.ads);
+        player.flash = self.flash;
+        player.recoil = pose.recoil;
+        Some(player)
+    }
+
+    /// Steps the killer's sights and kick on one tick, to `poses`, firing
+    /// when `fired`.
+    fn step(&mut self, poses: &[Pose], fired: bool) {
+        let aiming = poses
+            .iter()
+            .find(|p| p.id == self.killer)
+            .is_some_and(|p| p.aiming);
+        self.ads = ease_sights(self.ads, aiming, self.look.rifle(), DT);
+        self.flash = if fired {
+            FLASH
+        } else {
+            (self.flash - DT).max(0.)
+        };
+        self.held = self.holding(poses);
+    }
 }
 
-/// The replay of `kill`, when someone else made it.
-pub fn replay(kill: &Kill, me: u64, recording: &Recording) -> Option<Replay> {
+/// Seconds a shot kicks the first-person rifle back, as in live play.
+const FLASH: f32 = 0.07;
+
+/// The replay of `kill`, when someone else made it. `carried` is the
+/// weapon the scoreboard lists for the killer, which shows in their hands
+/// when a grenade made the kill.
+pub fn replay(
+    kill: &Kill,
+    me: u64,
+    recording: &Recording,
+    carried: Option<&str>,
+) -> Option<Replay> {
     let killer = kill.killer.as_ref().filter(|k| k.id != me)?;
-    let weapon = match &kill.cause {
-        Cause::Rifle { weapon, .. } => weapon.clone(),
-        Cause::Grenade => "Grenade".to_owned(),
+    let (weapon, gun) = match &kill.cause {
+        Cause::Rifle { weapon, .. } => (weapon.clone(), Some(weapon.as_str())),
+        Cause::Grenade => ("Grenade".to_owned(), carried),
         Cause::Fall | Cause::TeamSwitch | Cause::Suicide => return None,
     };
     let death = recording.death(me)?;
@@ -88,7 +181,17 @@ pub fn replay(kill: &Kill, me: u64, recording: &Recording) -> Option<Replay> {
             damage += u32::from(strike.damage);
         }
     }
-    Some(Replay {
+    let look = gun.map_or_else(|| rifle.map_or(Look::Charcoal, Look::of), Look::of_label);
+    // Ease the sights over the recording before the replay, so a killer
+    // already aimed starts aimed. The oldest frame counts as settled.
+    let mut ads = None;
+    for tick in start.saturating_sub(SIGHTS_LEAD_IN)..=start {
+        if let Some(pose) = recording.at(tick as f64).iter().find(|p| p.id == killer.id) {
+            let settled = if pose.aiming { 1. } else { 0. };
+            ads = Some(ads.map_or(settled, |a| ease_sights(a, pose.aiming, look.rifle(), DT)));
+        }
+    }
+    let mut replay = Replay {
         killer: killer.id,
         name: killer.name.clone(),
         weapon,
@@ -97,7 +200,13 @@ pub fn replay(kill: &Kill, me: u64, recording: &Recording) -> Option<Replay> {
         rifle,
         start,
         ticks: 0,
-    })
+        look,
+        ads: ads.unwrap_or(0.),
+        flash: 0.,
+        held: None,
+    };
+    replay.held = replay.holding(&recording.at(start as f64));
+    Some(replay)
 }
 
 /// A soldier as a player, for their eyes and as the listener.
@@ -117,7 +226,11 @@ pub fn soldier(pose: &Pose) -> Player {
 pub fn view(map: &Range, poses: &[Pose], killer: u64, orbit: f32) -> Option<Transform> {
     let pose = poses.iter().find(|p| p.id == killer)?;
     if pose.alive() {
-        let eyes = soldier(pose);
+        // The recorded recoil throws the view up as it threw the killer's.
+        let eyes = Player {
+            recoil: pose.recoil,
+            ..soldier(pose)
+        };
         return Some(
             Transform::from_translation(eyes.eye()).with_rotation(eyes.view_rotation(Vec2::ZERO)),
         );
@@ -184,7 +297,11 @@ pub fn update(
             .find(|(at, k)| k.victim.id == link.id && at.elapsed().as_secs_f32() < since);
         match kill {
             Some((_, kill)) => {
-                killcam.replay = replay(kill, link.id, &link.recording);
+                let carried = kill.killer.as_ref().and_then(|k| {
+                    let row = link.scores().iter().find(|s| s.id == k.id)?;
+                    Some(row.weapon.as_str())
+                });
+                killcam.replay = replay(kill, link.id, &link.recording, carried);
                 killcam.done = killcam.replay.is_none();
             }
             None => killcam.done = *down >= DELAY + KILL_WAIT,
@@ -200,6 +317,11 @@ pub fn update(
     };
     let listener = soldier(killer);
     let now = c.elapsed;
+    let fired = link
+        .recording
+        .events(tick - 1, tick)
+        .any(|e| !e.landed && e.shooter == replay.killer);
+    replay.step(&poses, fired);
     for e in link.recording.events(tick - 1, tick).filter(|e| !e.landed) {
         if e.shooter == replay.killer {
             flashes.trigger_local();
@@ -226,9 +348,10 @@ pub fn update(
 }
 
 /// Puts the camera on the replay, after the normal view has been set, with
-/// the crosshair on the killer's aim. Once the replay ends the normal view
-/// hides the crosshair again.
-#[allow(clippy::too_many_arguments)]
+/// the crosshair on the killer's aim and their rifle in hand (#561). Once
+/// the replay ends the normal view takes the camera, rifle and crosshair
+/// back.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn camera(
     link: Option<Res<net::Client>>,
     killcam: Res<Killcam>,
@@ -236,7 +359,12 @@ pub fn camera(
     fixed: Res<Time<Fixed>>,
     time: Res<Time>,
     mut camera: Single<(&mut Transform, &mut Projection), With<Camera3d>>,
-    mut reticle: Single<(&mut Visibility, &mut BackgroundColor), With<scene::Reticle>>,
+    mut rifle: Single<&mut Transform, (With<scene::Rifle>, Without<Camera3d>)>,
+    mut rig: Query<
+        (&mut Visibility, Has<scene::Reticle>),
+        Or<(With<scene::Rifle>, With<scene::Reticle>)>,
+    >,
+    mut dot: Single<&mut BackgroundColor, With<scene::Reticle>>,
     mut aim: ResMut<scene::ReplayAim>,
 ) {
     let (Some(link), Some(replay)) = (link, &killcam.replay) else {
@@ -248,20 +376,45 @@ pub fn camera(
     };
     let poses = link.recording.at(replay.tick(fixed.overstep_fraction()));
     let killer_aim = crosshair(&poses, replay.killer);
+    let weapon = killcam.view_weapon();
+    // Through a scope its mask replaces the rifle and crosshair.
+    let scoped = killcam.scoped();
+    for (mut visibility, is_reticle) in &mut rig {
+        let shown = if is_reticle {
+            killer_aim.is_some()
+        } else {
+            weapon.is_some()
+        };
+        visibility.set_if_neq(if shown && !scoped {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
+    }
     if killer_aim.is_some() {
-        reticle.0.set_if_neq(Visibility::Inherited);
-        reticle.1.0 = Color::WHITE;
+        dot.0 = Color::WHITE;
     }
     if aim.0 != killer_aim {
         aim.0 = killer_aim;
+    }
+    if let Some((_, killer)) = weapon {
+        super::position_rifle(
+            &mut rifle,
+            killer,
+            killer.weapon_offset(),
+            crate::injury::reload_progress(killer.reload),
+            None,
+        );
     }
     let orbit = time.elapsed_secs() * 0.4;
     let Some(view) = view(&map, &poses, replay.killer, orbit) else {
         return;
     };
     *camera.0 = view;
+    // The lens zooms as the killer aims, as theirs did.
+    let zoom = weapon.map_or(0., |(_, killer)| killer.rifle.specs().ads_zoom * killer.ads);
     if let Projection::Perspective(lens) = &mut *camera.1 {
-        lens.fov = 1.05;
+        lens.fov = 1.05 - zoom;
     }
 }
 
@@ -559,7 +712,7 @@ mod tests {
             headshot: false,
             wallbang: false,
         };
-        let replay = replay(&kill(2, rifle), 1, &recording()).unwrap();
+        let replay = replay(&kill(2, rifle), 1, &recording(), None).unwrap();
         assert_eq!((replay.killer, replay.name.as_str()), (2, "Soldier 2"));
         assert_eq!(replay.weapon, "M16A4");
         // The hit before the window and the other shooter's hit don't count.
@@ -585,7 +738,7 @@ mod tests {
             headshot: false,
             wallbang: false,
         };
-        let replay = replay(&kill(2, rifle), 1, &recorded).unwrap();
+        let replay = replay(&kill(2, rifle), 1, &recorded, None).unwrap();
         let shown = |tick: f64| {
             let poses = recorded.at(tick);
             poses.iter().find(|p| p.id == 2).map(status)
@@ -621,7 +774,7 @@ mod tests {
             headshot: false,
             wallbang: false,
         };
-        let mut replay = replay(&kill(2, rifle.clone()), 1, &recorded).unwrap();
+        let mut replay = replay(&kill(2, rifle.clone()), 1, &recorded, None).unwrap();
         let own = Player {
             health: Health { hp: 0, ..default() },
             rifle: Service,
@@ -659,7 +812,7 @@ mod tests {
         for tick in 600..1100u64 {
             quiet.push(tick, vec![pose(1, tick < 1000, 5.), pose(2, true, 0.)]);
         }
-        let replay = super::replay(&kill(2, rifle), 1, &quiet).unwrap();
+        let replay = super::replay(&kill(2, rifle), 1, &quiet, None).unwrap();
         let shown = killer_at(&quiet, &replay, &own, 0.).unwrap();
         assert_eq!(shown.health.hp, 100);
         let readout = shown.ammo_readout();
@@ -669,8 +822,116 @@ mod tests {
         );
     }
 
+    /// The killer, player 2, aims from `aim_from` on and is shot down at
+    /// `down`; player 1 dies at tick 1000.
+    fn aimed(aim_from: u64, down: u64) -> Recording {
+        let mut r = Recording::default();
+        for tick in 600..1100u64 {
+            let mut killer = pose(2, tick < down, 0.);
+            killer.aiming = tick >= aim_from;
+            r.push(tick, vec![pose(1, tick < 1000, 5.), killer]);
+        }
+        r
+    }
+
+    fn sniped(recording: &Recording) -> Killcam {
+        let cause = Cause::Rifle {
+            weapon: RifleVariant::SniperBolt.specs().label.into(),
+            headshot: false,
+            wallbang: false,
+        };
+        // The victim carried a service rifle; the killcam ignores it.
+        let replay = replay(&kill(2, cause), 1, recording, Some("M16A4"));
+        Killcam {
+            replay,
+            ..default()
+        }
+    }
+
+    /// Plays `killcam` on to `tick`, as [`update`] does.
+    fn play_to(killcam: &mut Killcam, recording: &Recording, tick: u64, fired: &[u64]) {
+        let replay = killcam.replay.as_mut().unwrap();
+        while replay.start + replay.ticks < tick {
+            replay.ticks += 1;
+            let at = replay.start + replay.ticks;
+            replay.step(&recording.at(at as f64), fired.contains(&at));
+        }
+    }
+
+    #[test]
+    fn the_killcam_holds_the_killers_gun_from_the_first_frame() {
+        let killcam = sniped(&aimed(2000, 2000));
+        let (look, killer) = killcam.view_weapon().expect("the killer's rifle in hand");
+        assert_eq!(
+            look,
+            Look::Bolt,
+            "the killer's sniper, not the victim's rifle"
+        );
+        assert_eq!(killer.rifle, RifleVariant::SniperBolt);
+        assert_eq!(killer.ads, 0., "hip fire");
+        assert!(!killcam.scoped());
+
+        // A grenade kill shows the rifle the scoreboard lists for the killer.
+        let grenade = replay(
+            &kill(2, Cause::Grenade),
+            1,
+            &recording(),
+            Some(RifleVariant::Carbine.specs().label),
+        )
+        .unwrap();
+        assert_eq!(grenade.look, Look::Coyote);
+        // Without one, the rifle they fired in the window.
+        let unlisted = replay(&kill(2, Cause::Grenade), 1, &recording(), None).unwrap();
+        assert_eq!(unlisted.look, Look::Charcoal);
+
+        // Skipped or played out, the live view keeps the player's own kit.
+        assert!(Killcam::default().view_weapon().is_none());
+    }
+
+    #[test]
+    fn a_killer_already_aimed_starts_through_the_scope() {
+        let recording = aimed(0, 2000);
+        let killcam = sniped(&recording);
+        let killer = killcam.view_weapon().unwrap().1;
+        assert_eq!(killer.ads, 1., "aimed before the replay began");
+        assert!(killcam.scoped(), "the scope shows from the first frame");
+
+        // Raising the sights just before the replay starts them partway up.
+        let start = sniped(&recording).replay.unwrap().start;
+        let raising = sniped(&aimed(start - 3, 2000));
+        let partway = raising.view_weapon().unwrap().1.ads;
+        assert!(partway > 0. && partway < 1., "mid-transition: {partway}");
+    }
+
+    #[test]
+    fn the_killers_sights_kick_and_fall_replay_as_recorded() {
+        let recording = aimed(900, 1060);
+        let mut killcam = sniped(&recording);
+        assert_eq!(killcam.view_weapon().unwrap().1.ads, 0.);
+
+        // They aim in over a few ticks, as the server raises the sights.
+        play_to(&mut killcam, &recording, 901, &[]);
+        let first = killcam.view_weapon().unwrap().1.ads;
+        assert!(first > 0. && first < 1., "easing in: {first}");
+        play_to(&mut killcam, &recording, 960, &[]);
+        assert!(killcam.scoped(), "through the scope once aimed");
+
+        // The fatal shot kicks the rifle back, then it settles.
+        play_to(&mut killcam, &recording, 1000, &[1000]);
+        let kicked = killcam.view_weapon().unwrap().1;
+        assert_eq!(kicked.flash, FLASH);
+        assert!(kicked.weapon_offset().z > 0., "pushed back by the shot");
+        play_to(&mut killcam, &recording, 1010, &[1000]);
+        assert_eq!(killcam.view_weapon().unwrap().1.flash, 0.);
+
+        // Once the killer is down the camera circles them with no rifle.
+        play_to(&mut killcam, &recording, 1061, &[1000]);
+        assert!(killcam.view_weapon().is_none());
+        assert!(!killcam.scoped());
+    }
+
     fn replay_of(cause: Cause) -> Option<Replay> {
-        replay(&kill(2, cause), 1, &recording())
+        replay(&kill(2, cause), 1, &recording(), None)
     }
 
     #[test]
@@ -678,9 +939,9 @@ mod tests {
         assert!(replay_of(Cause::Fall).is_none());
         assert!(replay_of(Cause::Suicide).is_none());
         assert!(replay_of(Cause::TeamSwitch).is_none());
-        assert!(replay(&kill(1, Cause::Grenade), 1, &recording()).is_none());
+        assert!(replay(&kill(1, Cause::Grenade), 1, &recording(), None).is_none());
         // Nothing recorded the death: a replay would show the wrong moment.
-        assert!(replay(&kill(2, Cause::Grenade), 1, &Recording::default()).is_none());
+        assert!(replay(&kill(2, Cause::Grenade), 1, &Recording::default(), None).is_none());
     }
 
     #[test]

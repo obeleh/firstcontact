@@ -159,12 +159,18 @@ fn finger_weights(look: Look, progress: f32) -> [f32; 6] {
 
 pub fn animate(
     watch: Res<watch::Watch>,
+    killcam: Res<super::killcam::Killcam>,
     c: Res<Controls>,
     fixed: Res<Time<Fixed>>,
     p: Res<Player>,
     mut parts: Query<(&ViewPart, &mut Transform, Option<&mut MeshMorphWeights>)>,
 ) {
-    let replay = watch.view_weapon();
+    // The killcam holds the killer's rifle (#561), as the replay viewer
+    // holds the watched soldier's.
+    let replay = watch.view_weapon().or_else(|| {
+        let (look, killer) = killcam.view_weapon()?;
+        Some((look, killer.clone()))
+    });
     let (look, p) = replay.as_ref().map_or_else(
         || (Look::equipped(&p), &*p),
         |(look, player)| (*look, player),
