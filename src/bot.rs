@@ -14,7 +14,7 @@ use crate::net::{DT, Input};
 use crate::sim::{
     KNEEL_HEIGHT, PLAYER_RADIUS, Player, Range, STAND_HEIGHT, Smoke, WALKABLE_NORMAL_Y,
 };
-use bevy::math::{Quat, Vec2, Vec3};
+use bevy::math::{Quat, Vec2, Vec3, Vec3Swizzles};
 
 const MEMORY_CAP: usize = 8;
 const FORGET_SECS: f32 = 6.0;
@@ -38,6 +38,30 @@ const SUPPRESS_SECS: f32 = 2.;
 const PIN_REACH: f32 = 3.;
 /// A teammate this close to the line of fire, in metres, holds it.
 const FRIENDLY_CLEARANCE: f32 = 0.8;
+
+/// The angle at the threat between an escort's crossfire post and its
+/// human's position that a post is scored towards, in radians (#696).
+const CROSSFIRE_ANGLE: f32 = 1.22;
+/// The narrowest and widest angles at the threat a new post may make with
+/// the human's line, in radians.
+const CROSSFIRE_MIN: f32 = 0.61;
+const CROSSFIRE_MAX: f32 = 1.92;
+/// A held post is given up once its angle with the human's line at the
+/// threat narrows below this, in radians.
+const CROSSFIRE_KEEP: f32 = 0.44;
+/// The nearest and furthest from the threat a post is taken, in metres.
+const CROSSFIRE_NEAR: f32 = 8.;
+const CROSSFIRE_FAR: f32 = 30.;
+/// How far a post keeps out of the human's line to the threat, and the
+/// bot's own line to the threat out from the human, in metres.
+const CROSSFIRE_CLEAR: f32 = 2.;
+/// How close to the human a post may be, in metres.
+const CROSSFIRE_SPACE: f32 = 3.;
+/// With no second angle, how far behind the human an escort waits, in
+/// metres, rather than stacking in the same doorway.
+const CROSSFIRE_BEHIND: f32 = 4.;
+/// A post this close, in metres, is reached.
+const POST_REACHED: f32 = 1.5;
 
 /// A teammate, as a bot knows them (#179).
 #[derive(Clone, Copy, Debug)]
@@ -64,6 +88,15 @@ struct Flank {
     enemy: u64,
     point: Vec3,
     reached: bool,
+}
+
+/// Where an escort covers `threat` from a second angle beside its human
+/// (#696), picked while the threat was last known at `threat_at`.
+#[derive(Clone, Copy, Debug)]
+struct Post {
+    threat: u64,
+    threat_at: Vec3,
+    at: Vec3,
 }
 
 /// A walk to `to` by route: planned while `search` runs, then followed.
@@ -138,7 +171,13 @@ pub struct Bot {
     /// Teammates, as of the last [`Bot::see_team`].
     mates: Vec<Mate>,
     partner: Option<u64>,
+    /// The partner is a human, whom the bot escorts.
+    escorting: bool,
     regrouping: bool,
+    /// The crossfire post held while escorting a human.
+    post: Option<Post>,
+    /// No crossfire post is looked for before this tick.
+    next_post: u32,
     flank: Option<Flank>,
     /// The enemy fought in plain sight on the last tick.
     engaging: Option<u64>,
@@ -394,7 +433,10 @@ impl Bot {
             nav_rest: 0,
             mates: Vec::new(),
             partner: None,
+            escorting: false,
             regrouping: false,
+            post: None,
+            next_post: 0,
             flank: None,
             engaging: None,
         }
@@ -449,9 +491,11 @@ impl Bot {
             None
         }
         .map(|m| m.id);
+        self.escorting = next.is_some() && rank < humans;
         if next != self.partner {
             self.partner = next;
             self.regrouping = false;
+            self.post = None;
         }
     }
 
@@ -536,6 +580,44 @@ impl Bot {
             flank.reached = true;
         }
         (!flank.reached).then_some(flank.point)
+    }
+
+    /// The human this bot escorts.
+    fn escorted(&self) -> Option<&Mate> {
+        self.partner().filter(|_| self.escorting)
+    }
+
+    /// Where an escort covers `threat` from a second angle beside its human
+    /// (#696). A post is kept while the human moves, until the threat moves
+    /// on, or the human's move leaves too narrow an angle or puts the post
+    /// in their way. None when not escorting and when no post is to be had.
+    fn crossfire(
+        &mut self,
+        map: &Range,
+        nav: &mut Nav,
+        me: &Player,
+        threat: &Memory,
+    ) -> Option<Vec3> {
+        let human = *self.escorted()?;
+        if let Some(post) = self.post
+            && post.threat == threat.id
+            && post.threat_at.distance(threat.feet) <= REPLAN
+            && post_holds(human.feet, threat.feet, post.at)
+        {
+            return Some(post.at);
+        }
+        self.post = None;
+        if self.tick < self.next_post {
+            return None;
+        }
+        self.next_post = self.tick + 32;
+        let at = crossfire_post(map, nav, me.feet, human.feet, threat.feet, threat.height)?;
+        self.post = Some(Post {
+            threat: threat.id,
+            threat_at: threat.feet,
+            at,
+        });
+        Some(at)
     }
 
     /// Whether a teammate stands within [`FRIENDLY_CLEARANCE`] of the line
@@ -1012,9 +1094,32 @@ impl Bot {
         params: &Params,
     ) -> (Vec2, bool) {
         let stuck = (me.feet - self.last_feet).length_squared() < 0.0004;
+        let post = target.and_then(|mem| self.crossfire(map, nav, me, mem));
+        if target.is_none() {
+            self.post = None;
+        }
+        let human = self.escorted().map(|m| m.feet);
         // Walk a route to a remembered enemy, or to the next patrol spawn.
         let destination = match target {
             Some(mem) if mem.visible => None,
+            // An escort covers a known threat from a second angle beside its
+            // human, and holds the post while the human moves (#696).
+            Some(_) if let Some(at) = post => {
+                if (at - me.feet).with_y(0.).length() < POST_REACHED {
+                    self.trip = None;
+                    self.last_feet = me.feet;
+                    return (Vec2::ZERO, false);
+                }
+                Some(at)
+            }
+            Some(mem) if let Some(human) = human => {
+                let Some(at) = behind(map, me.feet, human, mem.feet) else {
+                    self.trip = None;
+                    self.last_feet = me.feet;
+                    return (Vec2::ZERO, false);
+                };
+                Some(at)
+            }
             Some(mem) => self
                 .flank_point(map, me, mem)
                 .or_else(|| ((mem.feet - me.feet).with_y(0.).length() >= 3.).then_some(mem.feet)),
@@ -1056,6 +1161,18 @@ impl Bot {
             return (movement, !careful);
         }
         let world_dir = match target {
+            // Fight from the post rather than drifting off it.
+            Some(mem)
+                if mem.visible
+                    && let Some(at) = post =>
+            {
+                let to = (at - me.feet).with_y(0.);
+                if to.length() > POST_REACHED {
+                    to
+                } else {
+                    Vec3::ZERO
+                }
+            }
             Some(mem) if mem.visible => {
                 let to = Vec2::new(mem.feet.x - me.feet.x, mem.feet.z - me.feet.z);
                 let dist = to.length().max(0.01);
@@ -1443,6 +1560,119 @@ fn find_cover(map: &Range, nav: &mut Nav, start: Vec3, threat: Vec3) -> Option<C
     best.map(|(_, site)| site)
 }
 
+/// The angle at `threat` between the directions to `a` and `b`, seen from
+/// above.
+fn angle_at(threat: Vec3, a: Vec3, b: Vec3) -> f32 {
+    let a = (a - threat).xz().normalize_or_zero();
+    let b = (b - threat).xz().normalize_or_zero();
+    a.dot(b).clamp(-1., 1.).acos()
+}
+
+/// How far `p` is from the segment from `a` to `b`, seen from above.
+fn off_line(p: Vec3, a: Vec3, b: Vec3) -> f32 {
+    let (p, a, b) = (p.xz(), a.xz(), b.xz());
+    let ab = b - a;
+    let t = ((p - a).dot(ab) / ab.length_squared().max(1e-6)).clamp(0., 1.);
+    p.distance(a + ab * t)
+}
+
+/// Whether an escort at `post` keeps out of the way of its human at `human`
+/// fighting `threat`: not at their elbow, not in their line of fire, and
+/// with its own line of fire clear of them.
+fn post_clear(human: Vec3, threat: Vec3, post: Vec3) -> bool {
+    post.xz().distance(human.xz()) >= CROSSFIRE_SPACE
+        && off_line(post, human, threat) >= CROSSFIRE_CLEAR
+        && off_line(human, post, threat) >= CROSSFIRE_CLEAR
+}
+
+/// Whether a post taken earlier still covers `threat` from a second angle
+/// beside the human, wherever they have moved since.
+fn post_holds(human: Vec3, threat: Vec3, post: Vec3) -> bool {
+    post_clear(human, threat, post) && angle_at(threat, human, post) >= CROSSFIRE_KEEP
+}
+
+/// The best crossfire post for an escort at `start` against a threat last
+/// known at `threat` (feet) and `height` tall, beside a human at `human`
+/// (#696). Posts are tried on a fan round the threat at about the human's
+/// range, between [`CROSSFIRE_MIN`] and [`CROSSFIRE_MAX`] from the human's
+/// line on either side. A post must be standable, out of the human's way
+/// ([`post_clear`]), see the threat standing, and be a straight walk from
+/// the bot or the human, so it is not round the far side of the threat. The angle at the threat is
+/// scored towards [`CROSSFIRE_ANGLE`], then the walk there; low cover, which
+/// hides the bot kneeling, counts for a few metres more. None when no post
+/// gives a second angle, as in a corridor.
+fn crossfire_post(
+    map: &Range,
+    nav: &mut Nav,
+    start: Vec3,
+    human: Vec3,
+    threat: Vec3,
+    height: f32,
+) -> Option<Vec3> {
+    let eye = threat + Vec3::Y * (height - 0.12);
+    let from = (human - threat).with_y(0.);
+    let dir = from.normalize_or_zero();
+    if dir == Vec3::ZERO {
+        return None;
+    }
+    let range = from.length().clamp(CROSSFIRE_NEAR, CROSSFIRE_FAR);
+    let top = human.y.max(threat.y) + 3.;
+    let mut best: Option<(f32, Vec3)> = None;
+    const STEPS: usize = 10;
+    for side in [1., -1.] {
+        for k in 0..=STEPS {
+            let angle = CROSSFIRE_MIN + (CROSSFIRE_MAX - CROSSFIRE_MIN) * k as f32 / STEPS as f32;
+            for scale in [0.8, 1., 1.2] {
+                let at = threat + Quat::from_rotation_y(side * angle) * dir * range * scale;
+                let Some(floor) = map
+                    .ray(at.with_y(top), Vec3::NEG_Y, 8.)
+                    .filter(|h| h.normal.y > WALKABLE_NORMAL_Y)
+                else {
+                    continue;
+                };
+                let post = at.with_y(floor.point.y);
+                let low = hidden(map, eye, post, KNEEL_HEIGHT);
+                let score = (angle - CROSSFIRE_ANGLE).abs() * 10. + post.distance(start) / 5.
+                    - if low { 2. } else { 0. };
+                if best.is_some_and(|(b, _)| b <= score)
+                    || !post_clear(human, threat, post)
+                    || !map.fits(post + Vec3::Y * 0.02, STAND_HEIGHT)
+                {
+                    continue;
+                }
+                let sight = post + Vec3::Y * (STAND_HEIGHT - 0.1);
+                let d = eye - sight;
+                if map.ray(sight, d.normalize(), d.length()).is_some()
+                    || !(nav.clear(map, start, post) || nav.clear(map, human, post))
+                {
+                    continue;
+                }
+                best = Some((score, post));
+            }
+        }
+    }
+    best.map(|(_, post)| post)
+}
+
+/// With no second angle on `threat`, where an escort waits:
+/// [`CROSSFIRE_BEHIND`] behind its human, rather than stacking with them in
+/// the same doorway. None when the bot already waits further back, or there
+/// is no ground there.
+fn behind(map: &Range, me: Vec3, human: Vec3, threat: Vec3) -> Option<Vec3> {
+    let back = (human - threat).with_y(0.).normalize_or_zero();
+    let reach = |p: Vec3| (p - threat).xz().length();
+    if back == Vec3::ZERO
+        || (reach(me) >= reach(human) + CROSSFIRE_BEHIND - 1.
+            && me.xz().distance(human.xz()) <= 2. * CROSSFIRE_BEHIND)
+    {
+        return None;
+    }
+    let at = human + back * CROSSFIRE_BEHIND;
+    map.ray(at + Vec3::Y * 2., Vec3::NEG_Y, 4.)
+        .filter(|h| h.normal.y > WALKABLE_NORMAL_Y)
+        .map(|h| at.with_y(h.point.y))
+}
+
 /// The height of ground a soldier could walk on after stepping off at `at`:
 /// the first surface within 10 m below, as `Player::walk` finds its floor.
 /// None for a surface too steep to stand on, and for missing ground: past
@@ -1674,6 +1904,184 @@ mod tests {
         bot.assign_partner(0, 0);
         assert!(bot.partner().is_none());
         assert_ne!(bot.think(&map, &mut nav, &me, &[]).movement, Vec2::ZERO);
+    }
+
+    /// A human teammate standing at `feet`.
+    fn human_at(feet: Vec3) -> Mate {
+        Mate {
+            id: 1,
+            feet,
+            height: STAND_HEIGHT,
+            engaging: None,
+            flanking: None,
+        }
+    }
+
+    /// Runs an escort of `human` for `secs`, against `enemy` in plain view
+    /// or, with none, a threat its team calls out at `called`.
+    fn escort(
+        map: &Range,
+        bot: &mut Bot,
+        me: &mut Player,
+        human: Mate,
+        enemy: Option<&Player>,
+        called: Option<Vec3>,
+        secs: u32,
+    ) {
+        let mut nav = Nav::default();
+        let callouts: Vec<Callout> = called
+            .map(|feet| Callout {
+                enemy: 9,
+                feet,
+                height: STAND_HEIGHT,
+            })
+            .into_iter()
+            .collect();
+        for _ in 0..64 * secs {
+            nav.begin_tick();
+            bot.see_team(&[human], &callouts);
+            bot.assign_partner(1, 0);
+            let opponents: Vec<(u64, &Player)> = enemy.map(|e| (9, e)).into_iter().collect();
+            let cmd = bot.think(map, &mut nav, me, &opponents);
+            cmd.apply(me, map);
+        }
+    }
+
+    #[test]
+    fn a_crossfire_post_watches_the_threat_from_a_second_angle() {
+        let map = open_field();
+        let threat = vec3(0., 0., -20.);
+        let human = vec3(-4., 0., -6.);
+        let start = vec3(-4., 0., 0.);
+        let post = crossfire_post(
+            &map,
+            &mut Nav::default(),
+            start,
+            human,
+            threat,
+            STAND_HEIGHT,
+        )
+        .expect("an open courtyard has a second angle");
+        let angle = angle_at(threat, human, post);
+        assert!(
+            (angle - CROSSFIRE_ANGLE).abs() < 0.2,
+            "{angle} rad between the lines at {post}"
+        );
+        assert!(post_clear(human, threat, post), "{post} is in the way");
+        // The rule scores the angle at the threat, not nearness to the human.
+        assert!(post.distance(human) > 8., "{post} hugs the human");
+        // A low wall where the bot can kneel out of sight draws the post.
+        let mut walled = open_field();
+        // On the fan of tried posts: the fourth step out, just short of the
+        // nearest range.
+        let swing = CROSSFIRE_MIN + (CROSSFIRE_MAX - CROSSFIRE_MIN) * 0.4;
+        let wall = threat + Quat::from_rotation_y(-swing) * (human - threat).normalize() * 12.5;
+        walled.block("wall", wall + Vec3::Y * 0.675, vec3(3., 1.35, 0.3), 0);
+        let turn = (threat - wall).with_y(0.);
+        walled.solids_mut().last_mut().unwrap().pose.rotation =
+            Quat::from_rotation_y((-turn.x).atan2(-turn.z));
+        let low = crossfire_post(
+            &walled,
+            &mut Nav::default(),
+            start,
+            human,
+            threat,
+            STAND_HEIGHT,
+        )
+        .unwrap();
+        assert!(low.distance(wall) < 2.5, "{low} ignores the wall at {wall}");
+        assert!(hidden(&walled, threat + Vec3::Y * 1.6, low, KNEEL_HEIGHT));
+        assert!(!hidden(&walled, threat + Vec3::Y * 1.6, low, STAND_HEIGHT));
+    }
+
+    #[test]
+    fn an_escort_sets_up_crossfire_instead_of_following_behind() {
+        let map = open_field();
+        let enemy = Player {
+            feet: vec3(0., 0., -22.),
+            yaw: std::f32::consts::PI,
+            ..default()
+        };
+        let mut human = human_at(vec3(-4., 0., -6.));
+        let mut bot = Bot::new(3, 83);
+        let mut me = Player {
+            feet: vec3(-4., 0., 0.),
+            ..default()
+        };
+        escort(&map, &mut bot, &mut me, human, Some(&enemy), None, 10);
+        let angle = angle_at(enemy.feet, human.feet, me.feet);
+        assert!(
+            angle > CROSSFIRE_MIN - 0.1,
+            "followed behind: {angle} rad at the threat from {}",
+            me.feet
+        );
+        assert!(
+            post_clear(human.feet, enemy.feet, me.feet),
+            "in the way at {}",
+            me.feet
+        );
+        // The human strafes; the bot holds its post.
+        let held = bot.post.expect("a post").at;
+        for x in [-6., -2., -5.] {
+            human.feet.x = x;
+            escort(&map, &mut bot, &mut me, human, Some(&enemy), None, 1);
+            assert_eq!(bot.post.map(|p| p.at), Some(held), "mirrored a strafe");
+        }
+        // The human walks over to the bot's side: it takes up a new angle.
+        let side = (held - enemy.feet).with_y(0.).normalize();
+        human.feet = enemy.feet + side * 14.;
+        escort(&map, &mut bot, &mut me, human, Some(&enemy), None, 10);
+        assert_ne!(bot.post.map(|p| p.at), Some(held), "kept a spoiled post");
+        let angle = angle_at(enemy.feet, human.feet, me.feet);
+        assert!(angle > CROSSFIRE_MIN - 0.1, "{angle} rad from {}", me.feet);
+        assert!(
+            post_clear(human.feet, enemy.feet, me.feet),
+            "in the way at {}",
+            me.feet
+        );
+    }
+
+    #[test]
+    fn in_a_corridor_an_escort_waits_behind_instead_of_stacking_in_the_doorway() {
+        let mut map = open_field();
+        // A corridor from z = 0 to z = -16 opening on a yard to the north.
+        for x in [-1.4, 1.4] {
+            map.block("wall", vec3(x, 1.5, -8.), vec3(0.3, 3., 16.), 0);
+        }
+        for x in [-21., 21.] {
+            map.block("wall", vec3(x, 1.5, -16.), vec3(39., 3., 0.3), 0);
+        }
+        let human = human_at(vec3(0., 0., -14.));
+        let threat = vec3(0., 0., -26.);
+        assert!(
+            crossfire_post(
+                &map,
+                &mut Nav::default(),
+                vec3(0., 0., -6.),
+                human.feet,
+                threat,
+                1.8
+            )
+            .is_none(),
+            "no second angle from inside the corridor"
+        );
+        let mut bot = Bot::new(3, 83);
+        let mut me = Player {
+            feet: vec3(0., 0., -2.),
+            ..default()
+        };
+        escort(&map, &mut bot, &mut me, human, None, Some(threat), 8);
+        let back = (me.feet - threat).length() - (human.feet - threat).length();
+        assert!(
+            back > CROSSFIRE_BEHIND - 1.5,
+            "stacked {back} m behind the human, at {}",
+            me.feet
+        );
+        assert!(
+            me.feet.distance(human.feet) < 2. * CROSSFIRE_BEHIND + 1.,
+            "{}",
+            me.feet
+        );
     }
 
     #[test]
