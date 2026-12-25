@@ -3206,7 +3206,8 @@ mod tests {
             .iter()
             .filter(|d| PANES.contains(&d.material.color))
             .map(|d| (d.pos, d.size))
-            .chain(map.windows.iter().map(|w| {
+            // The bookstore's shopfront panes sit in their own dark frame (#497).
+            .chain(map.windows.iter().filter(|w| w.color != 0x3b5760).map(|w| {
                 // A pane's world-aligned extent, whichever way it is turned.
                 let turn = bevy::math::Mat3::from_quat(Quat::from_array(w.rot)).abs();
                 (w.pos, (turn * Vec3::from_array(w.size)).to_array())
@@ -3258,6 +3259,39 @@ mod tests {
         }
     }
 
+    /// Embassy's corner shop is a bookstore (#497). Its shopfront windows
+    /// are glass a shot from the avenue breaks, opening onto the shop, and
+    /// the shop has a plank floor.
+    #[test]
+    fn embassy_bookstore_shopfront_glass_breaks_from_the_avenue() {
+        let file = fixture(Level::Embassy);
+        let shopfront = |p: Vec3| (14.0..29.0).contains(&p.x) && (p.z - 11.74).abs() < 0.05;
+        let mut map = file.to_range(Level::Embassy).unwrap();
+        let panes: Vec<_> = (0..map.panes().len())
+            .filter(|&i| shopfront(map.panes()[i].pose.translation))
+            .collect();
+        assert_eq!(panes.len(), 2, "shopfront panes");
+        for &i in &panes {
+            let target = map.panes()[i].pose.translation;
+            let eye = Vec3::new(target.x, 1.5, 9.5);
+            let dir = (target - eye).normalize();
+            let hit = map.ray(eye, dir, 4.).expect("the pane is in the way");
+            assert_eq!(hit.name, super::super::glass::NAME, "pane at {target}");
+            map.strike_pane(i, dir);
+            // Through the hole and on into the shop.
+            let past = map.ray(eye, dir, 6.);
+            assert!(past.is_none(), "pane at {target} still stops it: {past:?}");
+        }
+        let floor = file.decorations.iter().any(|d| {
+            d.material.texture == Some(Texture::Wood)
+                && (d.pos[0] - 21.).abs() + 8. <= d.size[0] / 2.
+                && (d.pos[2] - 20.).abs() + 7. <= d.size[2] / 2.
+                && d.pos[1] - d.size[1] / 2. >= 0.
+                && d.pos[1] + d.size[1] / 2. < 0.02
+        });
+        assert!(floor, "no plank floor across the shop");
+    }
+
     /// Embassy's glazed windows open into the building (#366): with a pane
     /// broken, a look straight through it meets no wall for a metre, and a
     /// whole pane is the first thing in the way. Windows behind closed
@@ -3265,7 +3299,7 @@ mod tests {
     #[test]
     fn embassy_glass_opens_into_the_building() {
         let file = fixture(Level::Embassy);
-        assert_eq!(file.windows.len(), 17);
+        assert_eq!(file.windows.len(), 19);
         let mut map = file.to_range(Level::Embassy).unwrap();
         for i in 0..map.panes().len() {
             let pane = map.panes()[i].clone();
