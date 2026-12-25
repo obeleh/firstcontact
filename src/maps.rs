@@ -98,6 +98,40 @@ pub struct MapFile {
     /// Glass panes that shots pass through and break (#366).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub windows: Vec<WindowData>,
+    /// Lettered signs such as street names (#521). Visual only, and older
+    /// clients ignore them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub signs: Vec<SignData>,
+}
+
+/// Most signs a map may have.
+pub const MAX_SIGNS: usize = 32;
+/// Most characters on one sign.
+pub const MAX_SIGN_TEXT: usize = 24;
+
+/// A flat lettered face (#521), such as one side of a street-name board.
+/// The client draws `text` in a built-in pixel font, dark on cream, centred
+/// on a quad. One sign is one face: a board read from both sides needs two.
+#[derive(Serialize, Deserialize, PartialEq, Debug, Clone)]
+pub struct SignData {
+    /// The face's centre: `[x, y, z]`.
+    pub pos: [f32; 3],
+    /// Heading of the face's outward normal in radians about +Y. Zero
+    /// faces +Z.
+    pub yaw: f32,
+    /// Width and height in metres.
+    pub size: [f32; 2],
+    /// Upper-case ASCII letters, digits and spaces.
+    pub text: String,
+}
+
+/// True when the pixel font has a glyph for every character of `text`.
+pub fn sign_text_is_valid(text: &str) -> bool {
+    !text.trim().is_empty()
+        && text.len() <= MAX_SIGN_TEXT
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b' ')
 }
 
 /// A glass window pane (#366): a thin box that stops walkers until a shot or
@@ -609,6 +643,8 @@ pub struct MapDetails {
     pub flags: Vec<FlagData>,
     /// Glass window panes and how they stand (#366).
     pub panes: Vec<super::glass::Pane>,
+    /// Lettered signs (#521).
+    pub signs: Vec<SignData>,
 }
 
 /// True when `slug` is a safe map identifier (`1..=32` lowercase ASCII letters,
@@ -923,6 +959,23 @@ impl MapFile {
                 )));
             }
         }
+        if self.signs.len() > MAX_SIGNS {
+            return Err(invalid(format!("too many signs (max {MAX_SIGNS})")));
+        }
+        for (i, sign) in self.signs.iter().enumerate() {
+            for v in sign.pos {
+                check_coord("sign", i, "", v, MAX_COORD)?;
+            }
+            if !sign.yaw.is_finite()
+                || !sign.size.iter().all(|&v| bounded(v, 0.05, 8.))
+                || !sign_text_is_valid(&sign.text)
+            {
+                return Err(invalid(format!(
+                    "sign {i} needs a finite yaw, a 0.05-8 m size and 1-{MAX_SIGN_TEXT} \
+                     upper-case letters, digits or spaces"
+                )));
+            }
+        }
         for (i, prop) in self.decorations.iter().enumerate() {
             for v in prop.pos {
                 check_coord("decoration", i, "", v, MAX_COORD)?;
@@ -1190,6 +1243,7 @@ impl MapFile {
             doors: Vec::new(),
             flags: self.flags.clone(),
             panes: Vec::new(),
+            signs: self.signs.clone(),
         };
         for s in &self.solids {
             let name = intern_solid(&s.name).unwrap();
@@ -1778,6 +1832,50 @@ mod tests {
     /// Embassy's four grey street cabinets are round slatted trash cans in
     /// British racing green (#514), and stop shots only where they stand.
     #[test]
+    fn embassy_street_signs_name_main_street_and_west_road_on_both_faces() {
+        let map: MapFile =
+            serde_json::from_str(include_str!("../assets/maps/embassy.map.json")).unwrap();
+        map.validate(Level::Embassy).unwrap();
+        let count = |text: &str| map.signs.iter().filter(|s| s.text == text).count();
+        assert_eq!(count("MAIN STREET"), 12);
+        assert_eq!(count("WEST ROAD"), 2);
+        let boards: Vec<_> = map
+            .decorations
+            .iter()
+            .filter(|d| d.material.color == 0xe5dcc0 && d.shape == Shape::Box)
+            .collect();
+        for sign in &map.signs {
+            // Each face lies just off a cream board, facing away from it,
+            // and covers no more than the board does.
+            let at = Vec3::from_array(sign.pos);
+            let normal = Quat::from_rotation_y(sign.yaw) * Vec3::Z;
+            let on = boards.iter().filter(|b| {
+                let rot = Quat::from_array(b.rot);
+                let local = rot.inverse() * (at - Vec3::from_array(b.pos));
+                let [w, h, t] = b.size;
+                (rot.inverse() * normal).abs_diff_eq(Vec3::Z * local.z.signum(), 1e-3)
+                    && (local.z.abs() - t / 2.).abs() < 0.005
+                    && local.x.abs() + sign.size[0] / 2. <= w / 2. + 1e-3
+                    && local.y.abs() + sign.size[1] / 2. <= h / 2. + 1e-3
+            });
+            assert_eq!(on.count(), 1, "{sign:?}");
+        }
+        // The pixel font has upper-case letters, digits and spaces only.
+        for text in [
+            "Main Street",
+            "",
+            "   ",
+            "ROUTE 66!",
+            &"A".repeat(MAX_SIGN_TEXT + 1),
+        ] {
+            let mut bad: MapFile =
+                serde_json::from_str(include_str!("../assets/maps/embassy.map.json")).unwrap();
+            bad.signs[0].text = text.into();
+            assert!(bad.validate(Level::Embassy).is_err(), "{text:?}");
+        }
+    }
+
+    #[test]
     fn embassy_street_cabinets_are_green_slatted_trash_cans() {
         let map = fixture(Level::Embassy);
         let range = map.to_range(Level::Embassy).unwrap();
@@ -1903,14 +2001,14 @@ mod tests {
             assert_eq!(globe.shape, Shape::Sphere);
             assert!(((globe.pos[2] - z) * out - 0.84).abs() < 0.01);
             assert!(globe.pos[1] < 4.8 && globe.pos[1] > 4.5);
-            // The street-name boards on the three lamps along z = -7 stay.
+            // A street-name blade beside the post on every lamp (#521).
             let boards = map.decorations.iter().filter(|d| {
                 d.material.color == 0xe5dcc0
-                    && (d.pos[0] - x).abs() < 0.05
+                    && (d.pos[0] - x - 0.51).abs() < 0.05
                     && (d.pos[2] - z).abs() < 0.05
                     && (d.pos[1] - 3.6).abs() < 0.05
             });
-            assert_eq!(boards.count(), usize::from(z < 0.), "lamp at {x},{z}");
+            assert_eq!(boards.count(), 1, "lamp at {x},{z}");
             // Shots still stop on the post, and only on the post.
             let hit = range
                 .ray(Vec3::new(x, 2., z + 3. * out), Vec3::NEG_Z * out, 6.)

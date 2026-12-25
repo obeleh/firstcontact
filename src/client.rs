@@ -42,6 +42,8 @@ mod night_vision;
 mod scope;
 #[path = "shards.rs"]
 mod shards;
+#[path = "sign.rs"]
+mod sign;
 #[path = "vitals.rs"]
 mod vitals;
 #[path = "volume.rs"]

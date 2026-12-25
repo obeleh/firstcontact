@@ -1864,6 +1864,9 @@ fn spawn_map_visuals(
     for flag in &visuals.flags {
         super::flag::spawn(commands, meshes, materials, assets, flag);
     }
+    for sign in &visuals.signs {
+        super::sign::spawn(commands, meshes, materials, assets, sign);
+    }
     for light in &visuals.lights {
         let [r, g, b] = light.color;
         commands.spawn((
