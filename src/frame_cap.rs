@@ -11,10 +11,11 @@ use bevy::prelude::*;
 use std::time::{Duration, Instant};
 
 /// The caps the settings offer; `None` is Unlimited.
-pub const CAPS: [Option<u16>; 7] = [
+pub const CAPS: [Option<u16>; 8] = [
     None,
     Some(30),
     Some(60),
+    Some(100),
     Some(120),
     Some(144),
     Some(165),
@@ -167,7 +168,7 @@ mod tests {
         assert_eq!(parse("Unlimited"), Some(None));
         assert_eq!(parse("off"), Some(None));
         assert_eq!(parse("144"), Some(Some(144)));
-        assert_eq!(parse("100"), None);
+        assert_eq!(parse("100"), Some(Some(100)));
         assert_eq!(parse("fast"), None);
         for cap in CAPS {
             assert_eq!(parse(&token(cap)), Some(cap));
