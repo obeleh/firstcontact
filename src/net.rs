@@ -5805,18 +5805,18 @@ mod tests {
         // A fall or a running jump gains nothing from a strafe and turn.
         let mut p = Player {
             feet: Vec3::new(-5., 0., 0.),
-            speed: Vec3::new(0., 0., -3.8),
+            speed: Vec3::new(0., 0., -3.23),
             velocity: 2.,
             ..default()
         };
         p.air_strafe(Vec2::new(1., -1.), -1.2 * DT, DT);
-        assert_eq!(p.speed.z, -3.8, "a fall is no jump");
+        assert_eq!(p.speed.z, -3.23, "a fall is no jump");
         p.jumped = true;
         p.air_strafe(Vec2::new(1., -1.), -1.2 * DT, DT);
-        assert_eq!(p.speed.z, -3.8, "a running jump is no sprint-jump");
-        p.speed.z = -6.;
+        assert_eq!(p.speed.z, -3.23, "a running jump is no sprint-jump");
+        p.speed.z = -4.5;
         p.air_strafe(Vec2::new(1., -1.), -1.2 * DT, DT);
-        assert!(p.speed.z < -6., "a sprint-jump gains");
+        assert!(p.speed.z < -4.5, "a sprint-jump gains");
     }
     #[test]
     fn a_held_shuffle_slows_the_server_player_and_reaches_the_snapshot() {
