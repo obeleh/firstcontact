@@ -931,7 +931,8 @@ impl Joint {
                 let ankle = shin.end();
                 // A planted foot stays level. Let it follow the shin as the
                 // foot comes up, and throughout crawling and ladder poses.
-                let lift = ((ankle.y - 0.066) / 0.15).clamp(0., 1.);
+                // Keep the sole flat through the last millimetre of contact.
+                let lift = ((ankle.y - 0.067) / 0.149).clamp(0., 1.);
                 let prone = ((0.5 - figure.chest.translation.y) / 0.27).clamp(0., 1.);
                 let follow = lift.max(prone);
                 let rest = Quat::from_rotation_y(-side * 0.08);
