@@ -1442,7 +1442,7 @@ fn spawn_map(
             });
             commands.spawn((Mesh3d(mesh), MeshMaterial3d(mat), Transform::default()));
         }
-        spawn_map_visuals(commands, meshes, materials, assets, &map.5);
+        spawn_map_visuals(commands, meshes, materials, assets, map);
         return;
     }
     // Bound generated geometry even for densely overlapping downloaded walls.
@@ -1510,7 +1510,7 @@ fn spawn_map(
         }
     }
     if map.3 != Level::Range {
-        spawn_map_visuals(commands, meshes, materials, assets, &map.5);
+        spawn_map_visuals(commands, meshes, materials, assets, map);
         return;
     }
     let mut labels = Vec::new();
@@ -1585,7 +1585,7 @@ fn spawn_map(
             sign.insert((Concealment::Markers, Visibility::Hidden));
         }
     }
-    spawn_map_visuals(commands, meshes, materials, assets, &map.5);
+    spawn_map_visuals(commands, meshes, materials, assets, map);
 }
 
 // Crop the three stacked landscape prints inside their borders to avoid bleed.
@@ -1759,8 +1759,10 @@ fn spawn_map_visuals(
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
     assets: &AssetServer,
-    visuals: &crate::sim::maps::MapDetails,
+    map: &Range,
 ) {
+    let visuals = &map.5;
+    let mut cells = (map.3 == Level::Embassy).then(|| super::wall_visibility::Cells::new(&map.0));
     use crate::sim::maps::{Model, Shape};
 
     let cube = meshes.add(Cuboid::default());
@@ -1873,6 +1875,9 @@ fn spawn_map_visuals(
                 .with_scale(Vec3::from_array(prop.size)),
         ));
         let size = Vec3::from_array(prop.size).abs();
+        if let Some(cells) = &mut cells {
+            cells.add(&mut entity, Vec3::from_array(prop.pos), size.length() * 0.5);
+        }
         let levels = match prop.shape {
             Shape::Cylinder => Some((&cylinder, &far_cylinder, size.x.max(size.z))),
             Shape::Sphere => Some((&sphere, &far_sphere, size.max_element())),
@@ -1913,6 +1918,13 @@ fn spawn_map_visuals(
         };
         let mut entity = commands.spawn((pose, super::foliage::WindSway::new(pose, strength)));
         if model.name == Model::Privet {
+            if let Some(cells) = &mut cells {
+                cells.add(
+                    &mut entity,
+                    pose.translation,
+                    2.5 * pose.scale.abs().max_element(),
+                );
+            }
             // The bundled privet is a single vertex-coloured primitive. Share
             // both meshes and the original material across all hedge plants.
             let (near, far, material) = privet.get_or_insert_with(|| {
@@ -1959,6 +1971,9 @@ fn spawn_map_visuals(
         if model.concealment {
             entity.insert(Concealment::Plants);
         }
+    }
+    if let Some(cells) = cells {
+        commands.spawn(cells);
     }
     for flag in &visuals.flags {
         super::flag::spawn(commands, meshes, materials, assets, flag);

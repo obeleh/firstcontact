@@ -106,6 +106,8 @@ mod sky;
 mod surfaces;
 #[path = "texture_stream.rs"]
 mod texture_stream;
+#[path = "wall_visibility.rs"]
+mod wall_visibility;
 use bevy::{
     input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollUnit},
     prelude::*,
@@ -870,6 +872,10 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level, m
         PostUpdate,
         main_menu::hide_hud
             .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
+    );
+    app.add_systems(
+        PostUpdate,
+        wall_visibility::cull.after(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
     );
     app.init_resource::<escape_menu::EscapeMenu>();
     if let Some(link) = link {
