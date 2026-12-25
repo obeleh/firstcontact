@@ -1775,6 +1775,70 @@ mod tests {
         assert!(p.feet.z > -6.25);
     }
 
+    /// Embassy's four grey street cabinets are round slatted trash cans in
+    /// British racing green (#514), and stop shots only where they stand.
+    #[test]
+    fn embassy_street_cabinets_are_green_slatted_trash_cans() {
+        let map = fixture(Level::Embassy);
+        let range = map.to_range(Level::Embassy).unwrap();
+        for (x, z) in [(-10., -6.5), (12., -6.5), (-16., 11.3), (20., 11.3)] {
+            let here = |p: [f32; 3]| (p[0] - x).abs() < 0.4 && (p[2] - z).abs() < 0.4;
+            let solids: Vec<_> = map.solids.iter().filter(|s| here(s.pos)).collect();
+            assert_eq!(solids.len(), 1, "bin at {x},{z}");
+            let can = solids[0];
+            assert!(
+                can.collision_only,
+                "the bin at {x},{z} is drawn by its pieces"
+            );
+            assert!(can.size[0] < 0.5 && (0.8..0.9).contains(&can.size[1]));
+            let pieces: Vec<_> = map
+                .decorations
+                .iter()
+                .filter(|d| here(d.pos) && d.pos[1] < 1.)
+                .collect();
+            let green = |d: &&Decoration| d.material.color == 0x004225;
+            // No grey cabinet parts are left: only green iron and a dark liner.
+            assert!(
+                pieces
+                    .iter()
+                    .all(|d| green(d) || d.material.color == 0x0b1610),
+                "bin at {x},{z}"
+            );
+            // Upright slats stand round the bin, each facing out.
+            let slats: Vec<_> = pieces
+                .iter()
+                .filter(|d| green(d) && d.shape == Shape::Box)
+                .collect();
+            assert!(slats.len() >= 12, "bin at {x},{z}: {} slats", slats.len());
+            for slat in &slats {
+                let out = Vec2::new(slat.pos[0] - x, slat.pos[2] - z);
+                assert!((out.length() - 0.25).abs() < 0.01);
+                let turn = Quat::from_array(slat.rot);
+                let face = turn * Vec3::Z;
+                assert!(Vec2::new(face.x, face.z).normalize().dot(out.normalize()) > 0.99);
+            }
+            // A flared rim wider than the body crowns it.
+            let rim = pieces
+                .iter()
+                .filter(|d| green(d) && d.shape == Shape::Cylinder)
+                .max_by(|a, b| a.pos[1].total_cmp(&b.pos[1]))
+                .unwrap();
+            assert!(rim.size[0] > 0.55 && rim.pos[1] > 0.8, "{rim:?}");
+            // A shot from above stops on the bin, but 30 cm beside it, where
+            // the wider cabinet stood, reaches the pavement.
+            let hit = range
+                .ray(Vec3::new(x, 2., z), Vec3::NEG_Y, 3.)
+                .expect("the bin stops shots");
+            assert_eq!(hit.name, "metal");
+            assert!((hit.point.y - 0.86).abs() < 0.02, "{:?}", hit.point);
+            assert!(
+                range
+                    .ray(Vec3::new(x + 0.3, 2., z), Vec3::NEG_Y, 3.)
+                    .is_none_or(|h| h.name != "metal")
+            );
+        }
+    }
+
     /// Embassy's six street lamps are classical cast-iron lamps (#505): all
     /// round, from a wide plinth up a tapering shaft into a crook that
     /// carries a bell lantern with a glowing globe out over the street. The
