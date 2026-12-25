@@ -397,6 +397,51 @@ pub(super) fn sway(
     }
 }
 
+use bevy::{
+    pbr::{ExtendedMaterial, MaterialExtension},
+    render::render_resource::AsBindGroup,
+    shader::ShaderRef,
+};
+const WIND: Handle<Shader> = bevy::asset::uuid_handle!("71bade05-d18e-4672-b128-89230620a0f4");
+
+#[derive(Asset, TypePath, AsBindGroup, Clone)]
+pub(super) struct HedgeWind {}
+
+impl MaterialExtension for HedgeWind {
+    fn vertex_shader() -> ShaderRef {
+        WIND.into()
+    }
+    fn prepass_vertex_shader() -> ShaderRef {
+        WIND.into()
+    }
+}
+
+pub(super) type Hedge = ExtendedMaterial<StandardMaterial, HedgeWind>;
+
+pub(super) fn wind_plugin(app: &mut App) {
+    app.add_plugins(MaterialPlugin::<Hedge>::default());
+    app.world_mut()
+        .resource_mut::<Assets<Shader>>()
+        .insert(
+            WIND.id(),
+            Shader::from_wgsl(include_str!("hedge.wgsl"), "hedge.wgsl"),
+        )
+        .expect("static shader UUID");
+}
+
+// Both bundled privet LODs have the same double-sided vertex-colour finish.
+pub(super) fn hedge_material() -> Hedge {
+    ExtendedMaterial {
+        base: StandardMaterial {
+            double_sided: true,
+            cull_mode: None,
+            perceptual_roughness: 0.85,
+            ..default()
+        },
+        extension: HedgeWind {},
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
