@@ -112,6 +112,9 @@ pub struct Bot {
     target: Option<u64>,
     turn_delay: f32,
     turn_unsettle: f32,
+    /// How unsteady the bot's own walking or strafing leaves its aim (#540):
+    /// it builds as the bot moves and settles once it stands still.
+    move_unsettle: f32,
     /// The yaw and pitch the bot asked for last tick; a shot's lasting climb
     /// shows up as the difference.
     last_aim: Option<Vec2>,
@@ -301,6 +304,31 @@ fn spot_time_secs(params: &Params, dist: f32, view_dot: f32, opp: &Player) -> f3
     base * stance_mul * motion_mul * periphery_mul * params.spot_scale
 }
 
+/// How much a bot's own movement at full unsteadiness multiplies its aim
+/// noise (#540). Noise is an angle, so up close the shots still land.
+const MOVE_AIM_GAIN: f32 = 2.0;
+/// Peak muzzle sway, in radians, from a bot's own steps at full unsteadiness.
+const MOVE_SWAY: f32 = 0.011;
+/// Steps a second: one sway to each side per stride.
+const GAIT_HZ: f32 = 0.9;
+/// Ground speed, in m/s, at which a walking bot's aim is fully unsteady.
+const UNSTEADY_SPEED: f32 = 4.0;
+
+/// How unsteady a soldier's gait makes its aim: 0 standing still, about 1
+/// walking at pace, and more when strafing, since a sidestep swings the
+/// muzzle across the line of fire.
+fn gait_unsteadiness(me: &Player) -> f32 {
+    let local = Quat::from_rotation_y(me.yaw).inverse() * me.speed.with_y(0.);
+    ((local.z.abs() * 0.85 + local.x.abs() * 1.25) / UNSTEADY_SPEED).min(1.25)
+}
+
+/// Unsteadiness builds within a few steps and settles in about half a
+/// second once the bot stops.
+fn settle_toward(current: f32, target: f32) -> f32 {
+    let rate = if target > current { 7.0 } else { 4.5 };
+    current + (target - current) * (1.0 - (-rate * DT).exp())
+}
+
 /// Superlinear aim-noise multiplier with range, plus gradual penalty past `engage_range` (#125).
 fn range_aim_scale(dist: f32, params: &Params) -> f32 {
     let base = 1.0 + (dist / 45.0).powf(1.35) * params.range_noise_gain;
@@ -347,6 +375,7 @@ impl Bot {
             target: None,
             turn_delay: 0.0,
             turn_unsettle: 0.0,
+            move_unsettle: 0.0,
             last_aim: None,
             climb: Vec2::ZERO,
             held: 0.0,
@@ -497,9 +526,15 @@ impl Bot {
             self.target = switched;
         }
 
+        self.move_unsettle = settle_toward(self.move_unsettle, gait_unsteadiness(me));
         let (desired_yaw, desired_pitch, aim_point, los, dist) =
             self.aim_target(me, target.as_ref(), &params);
-        let climb = self.recoil_climb(me, &params);
+        // Each step sways the muzzle, whatever the bot's skill (#540). Like
+        // recoil climb, the sway is not something the bot waits out: it
+        // fires on its sense of the aim, so rounds leave mid-sway.
+        let step = self.tick as f32 * DT * std::f32::consts::TAU * GAIT_HZ;
+        let sway = self.move_unsettle * MOVE_SWAY * Vec2::new(step.sin(), 0.6 * (2. * step).sin());
+        let climb = self.recoil_climb(me, &params) + sway;
         let (desired_yaw, desired_pitch) = (desired_yaw + climb.x, desired_pitch + climb.y);
 
         let max_delta = params.turn_rate * DT;
@@ -821,7 +856,8 @@ impl Bot {
         params: &Params,
     ) -> (f32, f32, Vec3, bool, f32) {
         let (ny, np) = self.aim_noise(params);
-        let settle_scale = 1.0 + self.turn_unsettle * 2.2;
+        let settle_scale =
+            (1.0 + self.turn_unsettle * 2.2) * (1.0 + self.move_unsettle * MOVE_AIM_GAIN);
         let (ny, np) = (ny * settle_scale, np * settle_scale);
         match target {
             Some(mem) if mem.visible => {
@@ -1592,6 +1628,7 @@ mod tests {
             let cmd = bot.think(map, &mut Nav::default(), &me, &[(9, enemy)]);
             cmd.apply(&mut me, map);
             me.feet = Vec3::ZERO;
+            me.speed = Vec3::ZERO;
             me.ammo = 30;
             if cmd.fire {
                 landed.push(
@@ -1657,6 +1694,7 @@ mod tests {
             let cmd = bot.think(&map, &mut Nav::default(), &me, &[(9, &enemy)]);
             let shot = cmd.apply(&mut me, &map);
             me.feet = Vec3::ZERO;
+            me.speed = Vec3::ZERO;
             me.ammo = me.ammo.max(5);
             if !cmd.fire {
                 round = 0;
@@ -1674,6 +1712,70 @@ mod tests {
         sums.into_iter()
             .map(|(sum, n)| (sum / n.max(1) as f32, n))
             .collect()
+    }
+
+    /// The share of a bot's rounds that pass within a torso of a soldier
+    /// `range` metres away while the bot holds `gait` (local m/s: x right,
+    /// z back), with the same skill, weapon and stance each time (#540).
+    fn hit_rate(skill: u8, range: f32, gait: Vec3, secs: u32) -> f32 {
+        let map = open_field();
+        let enemy = Player {
+            feet: vec3(0., 0., -range),
+            ..default()
+        };
+        let chest = enemy.feet + Vec3::Y * enemy.height * 0.55;
+        let mut bot = Bot::new(skill, 23);
+        let mut me = Player::default();
+        let (mut hits, mut shots) = (0, 0);
+        for _ in 0..64 * secs {
+            let cmd = bot.think(&map, &mut Nav::default(), &me, &[(9, &enemy)]);
+            let shot = cmd.apply(&mut me, &map);
+            me.feet = Vec3::ZERO;
+            me.speed = Quat::from_rotation_y(me.yaw) * gait;
+            me.ammo = me.ammo.max(5);
+            if let Some(shot) = shot {
+                let dir = (shot.end - shot.muzzle).normalize();
+                let off = (chest - shot.muzzle).reject_from(dir);
+                shots += 1;
+                if off.x.abs().max(off.z.abs()) < 0.22 && off.y.abs() < 0.4 {
+                    hits += 1;
+                }
+            }
+        }
+        assert!(shots > 20, "{shots} shots");
+        hits as f32 / shots as f32
+    }
+
+    #[test]
+    fn walking_and_strafing_bots_give_up_accuracy_but_stay_dangerous_up_close() {
+        let still = Vec3::ZERO;
+        let walk = Vec3::new(0., 0., -3.2);
+        let strafe = Vec3::new(3.2, 0., 0.);
+        for skill in [3, 5] {
+            let rate = |range, gait| hit_rate(skill, range, gait, 40);
+            let (s, w, x) = (rate(30., still), rate(30., walk), rate(30., strafe));
+            println!("skill {skill} at 30 m: still {s:.2} walk {w:.2} strafe {x:.2}");
+            assert!(w < s * 0.7, "skill {skill}: walking {w} against still {s}");
+            assert!(x < s * 0.7, "skill {skill}: strafing {x} against still {s}");
+            // Up close a moving bot still lands most of its rounds.
+            let close = rate(6., strafe);
+            assert!(close > 0.6, "skill {skill}: {close} at 6 m on the move");
+        }
+        // A bot that stops settles back to its stationary aim within a second.
+        let mut bot = Bot::new(4, 3);
+        let mut me = Player {
+            speed: Vec3::new(3.2, 0., 0.),
+            ..default()
+        };
+        for _ in 0..64 {
+            bot.move_unsettle = settle_toward(bot.move_unsettle, gait_unsteadiness(&me));
+        }
+        assert!(bot.move_unsettle > 0.9);
+        me.speed = Vec3::ZERO;
+        for _ in 0..64 {
+            bot.move_unsettle = settle_toward(bot.move_unsettle, gait_unsteadiness(&me));
+        }
+        assert!(bot.move_unsettle < 0.02, "{}", bot.move_unsettle);
     }
 
     #[test]
