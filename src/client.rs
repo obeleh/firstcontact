@@ -574,6 +574,29 @@ fn bolt_cycle(
     })
 }
 
+/// Everything one round from `rifle` queues: a single report and, for a bolt
+/// action, the bolt worked after it. The echo is in the report itself and sits
+/// well below the shot, so a round is heard once (#697). `heard` places a
+/// distant shooter's round at their eye and distance; `None` is your own.
+fn shot_sounds(
+    rifle: RifleVariant,
+    level: Level,
+    now: f32,
+    heard: Option<(Vec3, f32)>,
+    speed: f32,
+) -> impl Iterator<Item = Sound> {
+    let (source, distance, volume) = match heard {
+        Some((eye, distance)) => (Some(eye), distance, 0.8),
+        None => (None, 0., 1.),
+    };
+    let report = Sound {
+        source,
+        speed,
+        ..Sound::distant(rifle_report(rifle, level), now, distance, volume)
+    };
+    std::iter::once(report).chain(bolt_cycle(rifle, now, distance, source))
+}
+
 impl Sound {
     fn distant(path: &'static str, now: f32, distance: f32, volume: f32) -> Self {
         Self {
@@ -2293,17 +2316,13 @@ fn simulate(
     }
     for _ in 0..reports {
         flashes.trigger_local();
-        let mut shot = Sound::distant(rifle_report(p.rifle, map.3), now, 0., 1.);
-        shot.speed = [1., 0.988, 1.014, 0.995, 1.008][p.ammo as usize % 5];
-        c.sounds.push(shot);
-        c.sounds.extend(bolt_cycle(p.rifle, now, 0., None));
+        let speed = [1., 0.988, 1.014, 0.995, 1.008][p.ammo as usize % 5];
+        c.sounds
+            .extend(shot_sounds(p.rifle, map.3, now, None, speed));
     }
     for (eye, rifle) in remote_reports {
-        let distance = p.eye().distance(eye);
-        let mut report = Sound::distant(rifle_report(rifle, map.3), now, distance, 0.8);
-        report.source = Some(eye);
-        c.sounds.push(report);
-        c.sounds.extend(bolt_cycle(rifle, now, distance, Some(eye)));
+        let heard = Some((eye, p.eye().distance(eye)));
+        c.sounds.extend(shot_sounds(rifle, map.3, now, heard, 1.));
     }
     let (stride, volume) = if p.height < 1.6 {
         (0.95, 0.24)
@@ -3535,6 +3554,71 @@ mod tests {
         // The M82A1 and service rifle cycle themselves.
         assert_eq!(bolt_cycle(SniperHeavy, 10., 0., None).count(), 0);
         assert_eq!(bolt_cycle(Service, 10., 0., None).count(), 0);
+    }
+
+    #[test]
+    fn one_sniper_round_is_heard_once_with_only_a_quiet_echo() {
+        use RifleVariant::*;
+        use bevy::audio::{Decodable, Source};
+        // Your own round and a nearby soldier's each queue one report.
+        let eye = Vec3::new(4., 1.6, 0.);
+        for rifle in [SniperBolt, SniperHeavy] {
+            for heard in [None, Some((eye, 4.))] {
+                let sounds: Vec<_> = shot_sounds(rifle, Level::Range, 10., heard, 1.).collect();
+                let reports: Vec<_> = sounds
+                    .iter()
+                    .filter(|s| s.path == rifle_report(rifle, Level::Range))
+                    .collect();
+                assert_eq!(reports.len(), 1, "{rifle:?} {heard:?}");
+                let mut others = sounds.iter().filter(|s| s.path != reports[0].path);
+                assert!(others.all(|s| s.path == "reload-bolt.ogg" && s.volume < 0.5));
+            }
+        }
+        // Two deliberate rounds stay two distinct reports.
+        let cooldown = SniperBolt.specs().cooldown;
+        let twice: Vec<_> = [10., 10. + cooldown]
+            .into_iter()
+            .flat_map(|now| shot_sounds(SniperBolt, Level::Range, now, None, 1.))
+            .filter(|s| s.path == "shot-m24.ogg")
+            .collect();
+        assert_eq!(twice.len(), 2);
+        assert!(twice[1].at - twice[0].at >= cooldown);
+
+        // In the clip, once the report's loudness (RMS over 50 ms) falls 12
+        // dB below its peak, no echo climbs back that close: a louder repeat
+        // sounds like another round. The old clips came back to -8 and -6 dB.
+        for path in ["shot-m24.ogg", "shot-m82.ogg"] {
+            let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../assets")
+                .join(path);
+            let clip = AudioSource {
+                bytes: std::sync::Arc::from(std::fs::read(&file).unwrap()),
+            };
+            let decoder = clip.decoder();
+            let window = decoder.sample_rate() as usize * decoder.channels() as usize / 20;
+            let samples: Vec<f32> = decoder.map(|x| f32::from(x) / 32768.).collect();
+            let levels: Vec<f32> = samples
+                .chunks(window)
+                .map(|w| (w.iter().map(|x| x * x).sum::<f32>() / w.len() as f32).sqrt())
+                .collect();
+            let peak = levels.iter().copied().fold(0., f32::max);
+            let quiet = peak / 4.;
+            let loudest = levels.iter().rposition(|&l| l == peak).unwrap();
+            // The report is over once it falls 10 dB; echoes must stay 12 dB down.
+            let over = peak / 10f32.sqrt();
+            let after = loudest + levels[loudest..].iter().position(|&l| l < over).unwrap();
+            let echo = levels[after + 1..].iter().copied().fold(0., f32::max);
+            println!(
+                "{path}: report ends at {} ms, loudest echo {:.1} dB",
+                after * 50,
+                20. * (echo / peak).log10()
+            );
+            assert!(
+                echo < quiet,
+                "{path}: an echo at {:.1} dB",
+                20. * (echo / peak).log10()
+            );
+        }
     }
 
     #[test]
