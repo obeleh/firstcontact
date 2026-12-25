@@ -11,7 +11,10 @@
 //! It has no lettering. The plaster grain, relief and image building are
 //! shared with the flag mural in [`super`].
 
-use super::{Art, MAX_TEXELS, OUTLINE, TEXELS_PER_M, fbm, hash, srgb_hex};
+use super::{Art, MAX_TEXELS, TEXELS_PER_M, fbm, hash, srgb_hex};
+
+/// The birds' soft charcoal outline.
+const OUTLINE: Vec3 = Vec3::new(0.14, 0.14, 0.15);
 use bevy::prelude::*;
 
 /// Sky gradient stops, top to bottom of the wall.
