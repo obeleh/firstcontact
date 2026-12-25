@@ -60,6 +60,7 @@ pub enum AdminAction {
     /// Pick the skill, 1 to 5, the next added bot plays at.
     Skill(u8),
     RemoveBot,
+    RemoveAllBots,
     /// Open or close the mode dropdown.
     Modes,
     PickMode(&'static str),
@@ -199,6 +200,7 @@ impl AdminAction {
             Self::Skill(4) => "4",
             Self::Skill(_) => "5",
             Self::RemoveBot => "- Remove Bot",
+            Self::RemoveAllBots => "Remove All Bots",
             Self::Modes => "Mode",
             Self::PickMode(slug) => MODES
                 .iter()
@@ -406,6 +408,7 @@ impl ServerControls {
             }
             AdminAction::AddBot => format!("/bots add {}", self.bot_skill()),
             AdminAction::RemoveBot => "/bots remove".into(),
+            AdminAction::RemoveAllBots => "/bots remove all".into(),
             // Range tools act on this client; see [`use_tool`].
             AdminAction::Reveal
             | AdminAction::Inspect
@@ -949,6 +952,7 @@ pub(super) fn setup(mut commands: Commands) {
                             left.spawn(row()).with_children(|row| {
                                 row.spawn(btn(AdminAction::AddBot, amber));
                                 row.spawn(btn(AdminAction::RemoveBot, calm));
+                                row.spawn(btn(AdminAction::RemoveAllBots, calm));
                             });
                             setting(left, "BOT SKILL", muted, |row| {
                                 for skill in 1..=5 {
