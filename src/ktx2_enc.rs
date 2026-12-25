@@ -6,6 +6,9 @@
 //! coverage-preserving for alpha-masked foliage). Supported natively on macOS
 //! Metal, Windows DX12/Vulkan, and Linux Vulkan via Bevy 0.18 / wgpu.
 
+#[path = "bc4.rs"]
+mod bc4;
+
 const KTX2_MAGIC: [u8; 12] = [
     0xAB, 0x4B, 0x54, 0x58, 0x20, 0x32, 0x30, 0xBB, 0x0D, 0x0A, 0x1A, 0x0A,
 ];
@@ -32,49 +35,7 @@ fn rgb565_to_rgb8(c: u16) -> [i32; 3] {
 fn encode_bc3_block(block: &[[u8; 4]; 16]) -> [u8; 16] {
     let mut out = [0u8; 16];
 
-    // --- 1. Alpha block (8 bytes: a0, a1, 16 x 3-bit indices) ---
-    let mut a_min = 255u8;
-    let mut a_max = 0u8;
-    for px in block {
-        a_min = a_min.min(px[3]);
-        a_max = a_max.max(px[3]);
-    }
-    let (a0, a1) = (a_max, a_min);
-    out[0] = a0;
-    out[1] = a1;
-
-    let mut a_pal = [0i32; 8];
-    a_pal[0] = a0 as i32;
-    a_pal[1] = a1 as i32;
-    if a0 > a1 {
-        for i in 1..7 {
-            a_pal[i + 1] = ((7 - i as i32) * a0 as i32 + (i as i32) * a1 as i32) / 7;
-        }
-    } else {
-        for i in 1..5 {
-            a_pal[i + 1] = ((5 - i as i32) * a0 as i32 + (i as i32) * a1 as i32) / 5;
-        }
-        a_pal[6] = 0;
-        a_pal[7] = 255;
-    }
-
-    let mut a_bits = 0u64;
-    for (idx, px) in block.iter().enumerate() {
-        let a = px[3] as i32;
-        let mut best_i = 0u64;
-        let mut best_d = i32::MAX;
-        for (pi, &pv) in a_pal.iter().enumerate() {
-            let d = (a - pv).abs();
-            if d < best_d {
-                best_d = d;
-                best_i = pi as u64;
-            }
-        }
-        a_bits |= best_i << (idx * 3);
-    }
-    for i in 0..6 {
-        out[2 + i] = ((a_bits >> (i * 8)) & 0xFF) as u8;
-    }
+    out[..8].copy_from_slice(&bc4::encode(block, 3));
 
     // --- 2. Color block (8 bytes: c0, c1 in RGB565 + 16 x 2-bit indices) ---
     let mut min_c = [255u8; 3];

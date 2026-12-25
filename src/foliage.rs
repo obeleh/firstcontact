@@ -203,6 +203,7 @@ pub struct ProcessedFoliage {
 }
 
 pub fn enhance_foliage(
+    device: Option<Res<bevy::render::renderer::RenderDevice>>,
     mut processed: ResMut<ProcessedFoliage>,
     mut stream: ResMut<texture_stream::Stream>,
     mut materials: ResMut<Assets<StandardMaterial>>,
@@ -211,6 +212,10 @@ pub fn enhance_foliage(
     mut mat_events: MessageReader<AssetEvent<StandardMaterial>>,
     mut img_events: MessageReader<AssetEvent<Image>>,
 ) {
+    let bc = device.is_some_and(|d| {
+        d.features()
+            .contains(bevy::render::settings::WgpuFeatures::TEXTURE_COMPRESSION_BC)
+    });
     let mut dirty = sky.is_changed();
     for ev in mat_events.read() {
         if matches!(ev, AssetEvent::Added { .. } | AssetEvent::Modified { .. }) {
@@ -306,7 +311,7 @@ pub fn enhance_foliage(
             anisotropy_clamp: existing.anisotropy_clamp.max(scene::TEXTURE_ANISOTROPY),
             ..existing
         });
-        if cutoff.is_none() && stream.start(&tex, img) {
+        if cutoff.is_none() && stream.start(bc, &tex, img) {
             continue;
         }
         let data = img.data.as_ref().unwrap();
