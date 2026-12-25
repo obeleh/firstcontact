@@ -1159,6 +1159,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level, m
     debug_geometry::configure(&mut app);
     watch::configure(&mut app);
     frame_log::install(&mut app);
+    warn_if_translated(&mut app);
     app.run();
 }
 #[derive(Component)]
@@ -2441,6 +2442,84 @@ fn respawn_wait(start: Option<std::time::Instant>) -> u64 {
 struct DownPrompt;
 #[derive(Component)]
 struct RecordingIndicator;
+
+/// The browser can hand off to any registered copy, including an Intel
+/// launcher on Apple silicon. Check the game binary itself on startup.
+fn warn_if_translated(app: &mut App) {
+    if !cfg!(all(target_os = "macos", target_arch = "x86_64")) {
+        return;
+    }
+    let Ok(cpu) = std::process::Command::new("/usr/sbin/sysctl")
+        .args(["-n", "hw.optional.arm64"])
+        .output()
+    else {
+        return;
+    };
+    if cpu.status.success() && cpu.stdout.trim_ascii() == b"1" {
+        show_architecture_warning(app);
+    }
+}
+
+fn show_architecture_warning(app: &mut App) {
+    const MESSAGE: &str = "Intel build on Apple silicon (Rosetta)\nFor better performance, download the Apple silicon build from the lobby.";
+    eprintln!("{MESSAGE}");
+    app.add_systems(Startup, |mut commands: Commands| {
+        commands.spawn((
+            ArchitectureWarning,
+            GlobalZIndex(60),
+            Node {
+                position_type: PositionType::Absolute,
+                top: px(56.),
+                left: percent(10.),
+                max_width: percent(80.),
+                padding: UiRect::axes(px(16.), px(10.)),
+                ..default()
+            },
+            bevy::ui::FocusPolicy::Pass,
+            BackgroundColor(hud_style::MENU_PANEL),
+            hud_style::panel_outline(hud_style::BORDER_WARN),
+            Text::new(MESSAGE),
+            TextFont {
+                font_size: 17.,
+                ..default()
+            },
+            TextColor(scene::color(hud_style::WARN_AMBER)),
+        ));
+    });
+    app.add_systems(
+        Update,
+        |mut commands: Commands,
+         time: Res<Time<Real>>,
+         banner: Single<Entity, With<ArchitectureWarning>>| {
+            if time.elapsed_secs() >= 15. {
+                commands.entity(*banner).despawn();
+            }
+        },
+    );
+}
+
+#[derive(Component)]
+struct ArchitectureWarning;
+
+#[test]
+fn architecture_warning_is_temporary_and_does_not_capture_input() {
+    let mut app = App::new();
+    app.init_resource::<Time<Real>>();
+    show_architecture_warning(&mut app);
+    app.update();
+    let mut banners = app
+        .world_mut()
+        .query_filtered::<&bevy::ui::FocusPolicy, With<ArchitectureWarning>>();
+    assert!(matches!(
+        banners.single(app.world()),
+        Ok(bevy::ui::FocusPolicy::Pass)
+    ));
+    app.world_mut()
+        .resource_mut::<Time<Real>>()
+        .advance_by(std::time::Duration::from_secs(16));
+    app.update();
+    assert_eq!(banners.iter(app.world()).count(), 0);
+}
 
 fn setup_recording_indicator(mut commands: Commands) {
     commands.spawn((

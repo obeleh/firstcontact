@@ -68,17 +68,23 @@ jobs:
       - name: Sign and package each Mac architecture
         run: |
           mkdir dist
+          # A persistent runner workspace can become the default browser
+          # launcher on this Mac. Keep the signed app in temporary staging.
+          stage=$(mktemp -d "$RUNNER_TEMP/firstcontact.XXXXXXXX")
+          trap 'rm -rf "$stage"' EXIT
           for cpu in aarch64 x86_64; do
             case "$cpu" in
               aarch64) arch=arm64; suffix=arm64 ;;
               x86_64) arch=x86_64; suffix=x64 ;;
             esac
-            cp "${CARGO_TARGET_DIR:-target}/$cpu-apple-darwin/release/first-contact" first-contact
-            lipo first-contact -verify_arch "$arch"
-            codesign --force --sign - first-contact
-            bash packaging/mac-launcher.sh "First Contact.app" "$cpu"
-            lipo "First Contact.app/Contents/MacOS/Join" -verify_arch "$arch"
-            zip -qr "dist/first-contact-macos-$suffix.zip" first-contact "First Contact.app" assets README.md -x "assets/maps/castle.map.json"
+            cp "${CARGO_TARGET_DIR:-target}/$cpu-apple-darwin/release/first-contact" "$stage/first-contact"
+            lipo "$stage/first-contact" -verify_arch "$arch"
+            codesign --force --sign - "$stage/first-contact"
+            bash packaging/mac-launcher.sh "$stage/First Contact.app" "$cpu"
+            lipo "$stage/First Contact.app/Contents/MacOS/Join" -verify_arch "$arch"
+            archive="$PWD/dist/first-contact-macos-$suffix.zip"
+            (cd "$stage" && zip -qr "$archive" first-contact "First Contact.app")
+            zip -qr "$archive" assets README.md -x "assets/maps/castle.map.json"
           done
       - uses: actions/upload-artifact@v7
         with:
