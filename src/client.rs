@@ -6,6 +6,8 @@ mod ambient_occlusion;
 mod ammo_hud;
 #[path = "atmosphere.rs"]
 mod atmosphere;
+#[path = "binoculars.rs"]
+mod binoculars;
 #[path = "callout.rs"]
 mod callout;
 #[path = "console.rs"]
@@ -959,6 +961,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level, m
         .insert_resource(world)
         .insert_resource(player)
         .init_resource::<Controls>()
+        .init_resource::<binoculars::Binoculars>()
         .init_resource::<console::History>()
         .init_resource::<killcam::Killcam>()
         .init_resource::<scene::ReplayAim>()
@@ -1093,6 +1096,8 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level, m
                     night_vision::lift_people.after(night_vision::update),
                     night_vision::fit_tubes,
                     scope::update,
+                    binoculars::update,
+                    binoculars::draw_marks.after(binoculars::update),
                 ),
                 kit::react,
                 (
@@ -1386,7 +1391,11 @@ fn input(
     mut map: ResMut<Range>,
     mut p: ResMut<Player>,
     mut c: ResMut<Controls>,
-    (mut nvg, mut history): (ResMut<night_vision::NightVision>, ResMut<console::History>),
+    (mut nvg, mut history, mut glasses): (
+        ResMut<night_vision::NightVision>,
+        ResMut<console::History>,
+        ResMut<binoculars::Binoculars>,
+    ),
     overlays: Overlays,
 ) {
     use KeyCode::*;
@@ -1661,7 +1670,10 @@ fn input(
     p.shuffle = prefs.pressed(&keys, ControlLeft);
     c.peek = prefs.pressed(&keys, KeyE) as i8 - prefs.pressed(&keys, KeyQ) as i8;
     prefs.update_aim(&mut c.aim, &keys, &mouse);
-    let aim_fov_scale = if c.aim.active {
+    let aim_fov_scale = if c.aim.active && p.slot == WeaponSlot::Binoculars {
+        // Turn as slowly as the view is narrow, so a mark lands where aimed.
+        (binoculars::fov(1.05, glasses.magnification(), 1.) / (1.05 - 0.51)).clamp(0.05, 1.15)
+    } else if c.aim.active {
         ((1.05 - p.rifle.specs().ads_zoom) / (1.05 - 0.51)).clamp(0.28, 1.15)
     } else {
         1.0
@@ -1692,6 +1704,17 @@ fn input(
         Some(WeaponSlot::Smoke)
     } else if prefs.just_pressed(&keys, Digit5) {
         Some(WeaponSlot::Sensor)
+    } else if prefs.just_pressed(&keys, KeyB) {
+        // B raises the binoculars and puts them away again (#680).
+        Some(if p.slot == WeaponSlot::Binoculars {
+            WeaponSlot::Rifle
+        } else {
+            WeaponSlot::Binoculars
+        })
+    } else if let Some(step) = wheel_step.filter(|_| p.binoculars_up()) {
+        // Through the binoculars the wheel zooms instead.
+        glasses.step(step);
+        None
     } else if prefs.scroll_weapons {
         // Wheel down moves to the next slot, as in most shooters.
         wheel_step.map(|step| p.cycle_slot(step))
@@ -1744,7 +1767,7 @@ fn input(
     {
         c.hits += launch_offline(&mut map, blast, &mut c.launched);
     }
-    if prefs.just_pressed(&keys, KeyB) {
+    if prefs.just_pressed(&keys, KeyF) {
         if p.rifle.specs().auto_capable {
             c.semi = !c.semi;
         } else {
@@ -1760,7 +1783,7 @@ fn input(
     let single = match p.slot {
         WeaponSlot::Rifle => c.semi,
         WeaponSlot::Frag | WeaponSlot::Smoke => false,
-        WeaponSlot::Launcher | WeaponSlot::Sensor => true,
+        WeaponSlot::Launcher | WeaponSlot::Sensor | WeaponSlot::Binoculars => true,
     };
     // A click used to capture the cursor must never start a burst.
     if mouse.just_pressed(MouseButton::Left) {
@@ -1904,6 +1927,7 @@ fn simulate(
     mut flashes: ResMut<muzzle_flash::MuzzleFlashes>,
     mut wound_queue: ResMut<wounds::WoundQueue>,
     mut grenades: ResMut<frag::Grenades>,
+    mut glasses: ResMut<binoculars::Binoculars>,
 ) {
     c.previous_ads = p.ads;
     c.previous_gait = p.gait_sway();
@@ -2112,6 +2136,11 @@ fn simulate(
         if let Some(frag) = thrown {
             grenade_audio::play(&mut c, p.eye(), net::GrenadeCue::Throw(frag.pos));
             c.frags.push(frag);
+        }
+        if input.marks(&p)
+            && let Some(at) = p.binocular_target(&map)
+        {
+            glasses.place_offline(at, c.elapsed);
         }
         if input.deploys(&p)
             && let Some(pos) = p.deploy_sensor(&map)
@@ -2830,7 +2859,7 @@ fn display(
     mut hud: Single<&mut Text, (With<Hud>, Without<DiagnosticTitle>)>,
     mut gizmos: Gizmos,
     time: Res<Time>,
-    readouts: Res<scene::Readouts>,
+    (readouts, glasses): (Res<scene::Readouts>, Res<binoculars::Binoculars>),
 ) {
     let inspection_authorized = debug_geometry::authorized(link.as_deref());
     let fraction = fixed.overstep_fraction();
@@ -2854,10 +2883,13 @@ fn display(
         camera.0.rotation = p.view_rotation(c.previous_gait.lerp(p.gait_sway(), fraction));
     }
     if let Projection::Perspective(lens) = &mut *camera.1 {
-        lens.fov = 1.05
-            - p.rifle.specs().ads_zoom
-                * c.previous_ads.lerp(p.ads, fraction)
-                * death.as_ref().map_or(1., |v| 1. - v.fall.progress());
+        let raised = c.previous_ads.lerp(p.ads, fraction)
+            * death.as_ref().map_or(1., |v| 1. - v.fall.progress());
+        lens.fov = if p.slot == WeaponSlot::Binoculars {
+            binoculars::fov(1.05, glasses.magnification(), raised)
+        } else {
+            1.05 - p.rifle.specs().ads_zoom * raised
+        };
         lens.near = 0.025;
     }
     position_rifle(
@@ -2960,7 +2992,7 @@ fn display(
             prefs.label(KeyE),
             prefs.label(KeyZ),
             prefs.label(Space),
-            prefs.label(KeyB),
+            prefs.label(KeyF),
             prefs.label(KeyR)
         )
     } else {

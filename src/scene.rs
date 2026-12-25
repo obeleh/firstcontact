@@ -800,6 +800,7 @@ pub fn setup(
     ammo_hud::spawn(&mut commands);
     night_vision::spawn(&mut commands);
     scope::spawn(&mut commands);
+    binoculars::spawn(&mut commands);
     commands
         .spawn((
             Reticle,

@@ -1437,7 +1437,12 @@ mod tests {
             player.slot = WeaponSlot::Rifle;
             app.update();
             assert_eq!(shown(&mut app, mine), [look], "{rifle:?}");
-            for slot in [WeaponSlot::Frag, WeaponSlot::Smoke, WeaponSlot::Sensor] {
+            for slot in [
+                WeaponSlot::Frag,
+                WeaponSlot::Smoke,
+                WeaponSlot::Sensor,
+                WeaponSlot::Binoculars,
+            ] {
                 app.world_mut().resource_mut::<Player>().slot = slot;
                 app.update();
                 assert!(shown(&mut app, mine).is_empty(), "{slot:?} with {rifle:?}");

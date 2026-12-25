@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const VERSION: &[u8] = b"FC59";
+const VERSION: &[u8] = b"FC60";
 /// Most map slugs a client keeps from one map list.
 pub(super) const MAX_MAPS: usize = 256;
 /// Largest snapshot sent as one datagram; bigger ones go over TCP.
@@ -111,6 +111,9 @@ pub(super) enum Reply {
     Panes(crate::sim::glass::PaneStates),
     /// The admin's time of day and weather, whenever it changes (#491).
     Environment(crate::weather::Environment),
+    /// The binocular marks this player and their team see, whenever they
+    /// change (#680). Kept out of the snapshot, which has no room left.
+    Marks(Vec<bevy::math::Vec3>),
 }
 
 pub(super) struct Route {
@@ -265,6 +268,8 @@ pub(super) struct Channel {
     pub log: super::chat::Log,
     pub name: Option<String>,
     pub supplies: Vec<super::Supplies>,
+    /// Binocular marks from the latest [`Reply::Marks`] (#680).
+    pub marks: Vec<bevy::math::Vec3>,
     pub scores: Vec<super::Score>,
     pub game: Option<super::Match>,
     /// Seconds left on a timed deathmatch when the server last said (#360).
@@ -465,6 +470,7 @@ impl Channel {
                     self.traces.push_back(*trace);
                 }
                 (_, false, Reply::Supplies(rows)) => self.supplies = rows,
+                (_, false, Reply::Marks(marks)) => self.marks = marks,
                 (_, false, Reply::Panes(states)) => self.panes = Some(states),
                 (_, false, Reply::Environment(env)) => self.environment = env,
                 (_, false, Reply::Scores(rows)) => {

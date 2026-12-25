@@ -208,11 +208,13 @@ impl Input {
             p.switch_weapon(slot);
         }
         p.rechamber &= self.aim;
-        let zoom = if self.aim && !p.rechamber && p.reload <= 0. && p.slot == WeaponSlot::Rifle {
-            1.
-        } else {
-            0.
+        let raise = match p.slot {
+            WeaponSlot::Rifle => !p.rechamber && p.reload <= 0.,
+            // Binoculars come up to the eyes once they are in hand (#680).
+            WeaponSlot::Binoculars => p.ready(),
+            _ => false,
         };
+        let zoom = if self.aim && raise { 1. } else { 0. };
         let step = DT * 6. * p.health.steadiness() * p.rifle.specs().ads_speed;
         p.ads += (zoom - p.ads).clamp(-step, step);
         if self.jump && !self.duck && !self.prone {
@@ -256,6 +258,10 @@ impl Input {
     /// Whether this tick sets down the motion sensor held in hand (#209).
     pub fn deploys(&self, p: &Player) -> bool {
         self.fire && p.slot == WeaponSlot::Sensor
+    }
+    /// Whether this tick marks the spot the binoculars look at (#680).
+    pub fn marks(&self, p: &Player) -> bool {
+        self.fire && p.binoculars_up()
     }
     /// Whether this tick fires the 40mm launcher held in hand.
     pub fn launches(&self, p: &Player) -> bool {
@@ -556,6 +562,41 @@ const SENT_SENSORS: usize = 4;
 const _: () = assert!(SENT_SENSORS <= u8::BITS as usize, "Snapshot::ours");
 /// Sensor contacts sent in a snapshot, clearest and nearest first.
 const SENT_CONTACTS: usize = 6;
+/// Binocular marks a player is sent at most, the newest (#680).
+const SENT_MARKS: usize = 8;
+
+/// A spot a soldier marked through binoculars for their side (#680). Each
+/// soldier has one: a new mark replaces it.
+#[derive(Clone, Copy, Debug)]
+struct Mark {
+    owner: u64,
+    team: Option<Team>,
+    pos: Vec3,
+    age: f32,
+}
+
+/// The marks shown to `id` on `team`: their own and their teammates',
+/// newest first. Enemies never see them.
+fn sent_marks(marks: &[Mark], id: u64, team: Option<Team>) -> Vec<Vec3> {
+    marks
+        .iter()
+        .rev()
+        .filter(|m| m.owner == id || (m.team.is_some() && m.team == team))
+        .take(SENT_MARKS)
+        .map(|m| m.pos)
+        .collect()
+}
+
+/// Puts `owner`'s mark at `pos`, replacing the one they had.
+fn place_mark(marks: &mut Vec<Mark>, owner: u64, team: Option<Team>, pos: Vec3) {
+    marks.retain(|m| m.owner != owner);
+    marks.push(Mark {
+        owner,
+        team,
+        pos,
+        age: 0.,
+    });
+}
 
 /// An enemy a motion sensor picked up (#209). A faint contact carries only
 /// the square the soldier is in.
@@ -591,6 +632,7 @@ struct Combat {
     blasts: Vec<(u64, u64, Vec3)>,
     smokes: Vec<Smoke>,
     sensors: Vec<Deployed>,
+    marks: Vec<Mark>,
     /// Everyone who damaged each player during their current life.
     damage: std::collections::HashMap<u64, Vec<u64>>,
     /// Poses sent to clients, for lag compensation (#162).
@@ -605,6 +647,7 @@ impl Combat {
             blasts: vec![],
             smokes: vec![],
             sensors: vec![],
+            marks: vec![],
             damage: default(),
             history,
         }
@@ -617,6 +660,7 @@ impl Combat {
         self.blasts.clear();
         self.smokes.clear();
         self.sensors.clear();
+        self.marks.clear();
         self.damage.clear();
         self.history.clear();
     }
@@ -2203,6 +2247,10 @@ struct Peer {
     launch: Option<GrenadeBlast>,
     /// Where a motion sensor was set down this tick (#209).
     deploy: Option<Vec3>,
+    /// Where this tick's binocular mark landed (#680).
+    mark: Option<Vec3>,
+    /// The marks last sent to this player.
+    marks_sent: Vec<Vec3>,
     /// Asked this tick to open or close the door they look at (#270).
     use_door: bool,
     killer: Option<(u64, Vec3)>,
@@ -2523,6 +2571,9 @@ impl Peer {
         }
         if self.held.deploys(&self.player) {
             self.deploy = self.player.deploy_sensor(map);
+        }
+        if self.held.marks(&self.player) {
+            self.mark = self.player.binocular_target(map);
         }
         self.held.throw = false;
         self.held.switch = None;
@@ -4608,6 +4659,9 @@ pub fn serve_with_art(
                     age: 0.,
                 });
             }
+            if let Some(pos) = p.mark.take() {
+                place_mark(&mut combat.marks, p.id, p.team, pos);
+            }
         }
         combat.frags.retain_mut(|(owner, frag)| {
             if !frag.step_with_bounce(&map, DT, |at| cues.push(GrenadeCue::Bounce(at))) {
@@ -4691,6 +4745,17 @@ pub fn serve_with_art(
             }
             sensor.age < SENSOR_SECONDS && !struck
         });
+        combat.marks.retain_mut(|mark| {
+            mark.age += DT;
+            mark.age < MARK_SECONDS
+        });
+        for p in &mut peers {
+            let marks = sent_marks(&combat.marks, p.id, p.team);
+            if marks != p.marks_sent && p.wire.send(&transport::Reply::Marks(marks.clone())).is_ok()
+            {
+                p.marks_sent = marks;
+            }
+        }
         let grenades: Vec<_> = combat.frags.iter().map(|(_, f)| f.pos).collect();
         let recent: Vec<_> = combat
             .blasts
@@ -5068,6 +5133,8 @@ pub fn serve_with_art(
                 frag: None,
                 launch: None,
                 deploy: None,
+                mark: None,
+                marks_sent: vec![],
                 use_door: false,
                 team,
                 allow_respawn: true,
@@ -5164,6 +5231,8 @@ mod prediction {
         pub own_sensors: Vec<Vec3>,
         /// Enemies this player's side's sensors pick up.
         pub contacts: Vec<Contact>,
+        /// The player's and their team's binocular marks (#680).
+        pub marks: Vec<Vec3>,
         last_blast: u64,
         /// Smoothed time for an input to come back acknowledged, in ms.
         /// Recent input-ack round trips, in milliseconds.
@@ -5252,6 +5321,7 @@ mod prediction {
                 sensors: vec![],
                 own_sensors: vec![],
                 contacts: vec![],
+                marks: vec![],
                 last_blast: 0,
                 rtt: Last3::default(),
                 ping_sent: None,
@@ -5637,6 +5707,7 @@ mod prediction {
                     .collect();
                 self.sensors = state.sensors;
                 self.contacts = state.contacts;
+                self.marks = self.channel.marks.clone();
                 let ack_ms = self
                     .pending
                     .iter()
@@ -6837,6 +6908,140 @@ mod tests {
         assert_eq!(sent_sensors(&lone, 2, None, Vec3::ZERO).1, 0b10);
     }
 
+    #[test]
+    fn binocular_marks_reach_the_marker_and_their_team_but_never_the_enemy() {
+        let (gold, blue) = (Some(Team::Gold), Some(Team::Blue));
+        let mut marks = vec![];
+        place_mark(&mut marks, 1, gold, vec3(5., 0., 0.));
+        place_mark(&mut marks, 2, gold, vec3(2., 0., 0.));
+        place_mark(&mut marks, 3, blue, vec3(1., 0., 0.));
+        let xs = |marks: &[Mark], id, team| -> Vec<f32> {
+            sent_marks(marks, id, team).iter().map(|p| p.x).collect()
+        };
+        assert_eq!(
+            xs(&marks, 1, gold),
+            [2., 5.],
+            "own and a teammate's, newest first"
+        );
+        assert_eq!(
+            xs(&marks, 4, gold),
+            [2., 5.],
+            "a teammate who marked nothing sees both"
+        );
+        assert_eq!(xs(&marks, 3, blue), [1.], "Blue sees only its own");
+        // A new mark replaces the soldier's last one.
+        place_mark(&mut marks, 1, gold, vec3(9., 0., 0.));
+        assert_eq!(xs(&marks, 1, gold), [9., 2.]);
+        // Without teams a mark is its owner's alone.
+        let mut lone = vec![];
+        place_mark(&mut lone, 1, None, Vec3::X);
+        assert_eq!(sent_marks(&lone, 1, None), [Vec3::X]);
+        assert!(sent_marks(&lone, 2, None).is_empty());
+        // A player is sent at most SENT_MARKS, the newest.
+        let many: Vec<_> = (0..9)
+            .map(|i| Mark {
+                owner: i,
+                team: gold,
+                pos: Vec3::X * i as f32,
+                age: 0.,
+            })
+            .collect();
+        assert_eq!(sent_marks(&many, 0, gold).len(), SENT_MARKS);
+    }
+
+    #[test]
+    fn binoculars_come_up_on_aim_and_the_trigger_marks_instead_of_firing() {
+        let map = Range::layout();
+        let mut p = Player::default();
+        assert!(p.carries(WeaponSlot::Binoculars), "default kit");
+        let ammo = p.ammo;
+        let look = |aim, fire, switch| Input {
+            aim,
+            fire,
+            switch,
+            pitch: -0.2,
+            ..default()
+        };
+        look(false, false, Some(WeaponSlot::Binoculars)).apply(&mut p, &map);
+        assert_eq!(p.slot, WeaponSlot::Binoculars);
+        for _ in 0..60 {
+            let fire = look(false, true, None);
+            assert!(fire.apply(&mut p, &map).is_none());
+            assert!(!fire.marks(&p), "lowered, the trigger marks nothing");
+        }
+        assert!(p.binocular_target(&map).is_none(), "lowered, no reading");
+        for _ in 0..60 {
+            look(true, false, None).apply(&mut p, &map);
+        }
+        assert!(p.binoculars_up());
+        let fire = look(true, true, None);
+        assert!(fire.apply(&mut p, &map).is_none(), "no shot leaves");
+        assert!(fire.marks(&p));
+        assert_eq!(p.ammo, ammo);
+        let at = p.binocular_target(&map).expect("the ground ahead");
+        let range = p.eye().distance(at);
+        let flat = (p.eye().y - at.y) / 0.2f32.tan();
+        assert!((range - flat).abs() < 0.5 + 0.1 * flat, "{range} vs {flat}");
+        // Straight up there is only sky: no reading.
+        p.pitch = 1.4;
+        assert!(p.binocular_target(&map).is_none());
+    }
+
+    #[cfg(feature = "client")]
+    #[test]
+    fn a_binocular_mark_reaches_its_marker_but_not_another_side() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            let _ = serve(listener, Level::Range, &[], GameMode::Deathmatch);
+        });
+        let mut owner = Client::with_latency(&addr, 0).unwrap();
+        let mut enemy = Client::with_latency(&addr, 0).unwrap();
+        let (mut map, mut player) = owner.world();
+        let (mut other_map, mut other) = enemy.world();
+        let mut marked = None;
+        for tick in 0..200u32 {
+            let cmd = Input {
+                switch: (tick == 16).then_some(WeaponSlot::Binoculars),
+                aim: tick > 20,
+                fire: tick == 80,
+                yaw: player.yaw,
+                pitch: -0.2,
+                ..default()
+            };
+            if tick == 80 {
+                marked = player.binocular_target(&map);
+            }
+            owner.update(cmd, &mut player, &mut map).unwrap();
+            enemy
+                .update(
+                    Input {
+                        yaw: other.yaw,
+                        ..default()
+                    },
+                    &mut other,
+                    &mut other_map,
+                )
+                .unwrap();
+            assert!(
+                enemy.marks.is_empty(),
+                "tick {tick}: the enemy never sees it"
+            );
+            if tick > 100 {
+                break;
+            }
+            std::thread::sleep(Duration::from_secs_f32(DT));
+        }
+        let marked = marked.expect("binoculars up by the trigger pull");
+        assert_eq!(owner.marks.len(), 1, "the marker sees their mark");
+        assert!(
+            owner.marks[0].distance(marked) < 0.2,
+            "{} vs {marked}",
+            owner.marks[0]
+        );
+        assert_eq!(player.slot, WeaponSlot::Binoculars);
+    }
+
     #[cfg(feature = "client")]
     #[test]
     fn a_motion_sensor_reports_an_enemy_sprinting_past_but_not_a_shuffle() {
@@ -7966,6 +8171,8 @@ mod tests {
             frag: None,
             launch: None,
             deploy: None,
+            mark: None,
+            marks_sent: vec![],
             use_door: false,
             killer: None,
             idle_ticks: 0,
@@ -8632,8 +8839,8 @@ mod tests {
         let encoded =
             transport::encode(&transport::Reply::Welcome(Level::Embassy, 3, revision)).unwrap();
         assert!(
-            encoded.starts_with(b"FC59"),
-            "expected FC59 tag, got {:?}",
+            encoded.starts_with(b"FC60"),
+            "expected FC60 tag, got {:?}",
             &encoded[..4.min(encoded.len())]
         );
         match transport::decode::<transport::Reply>(&encoded).unwrap() {
@@ -8655,7 +8862,7 @@ mod tests {
             b"FC29", b"FC30", b"FC31", b"FC32", b"FC33", b"FC34", b"FC35", b"FC36", b"FC37",
             b"FC38", b"FC39", b"FC40", b"FC41", b"FC42", b"FC43", b"FC44", b"FC45", b"FC46",
             b"FC47", b"FC48", b"FC49", b"FC50", b"FC51", b"FC52", b"FC53", b"FC54", b"FC55",
-            b"FC56", b"FC57", b"FC58",
+            b"FC56", b"FC57", b"FC58", b"FC59",
         ] {
             let mut legacy = tag.to_vec();
             legacy.extend_from_slice(&[0; 8]);
