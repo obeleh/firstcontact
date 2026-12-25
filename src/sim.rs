@@ -25,7 +25,7 @@ pub const MAGAZINE_CAPACITY: u8 = 20;
 pub const GRENADE_SPEED: f32 = 42.0;
 const GL_MUZZLE: f32 = 0.6;
 const GL_LIFT: f32 = 3.5;
-const GL_GRAVITY: f32 = 9.81;
+pub const GL_GRAVITY: f32 = 9.81;
 const GL_STEP: f32 = 0.02;
 const GL_STEPS: usize = 200;
 
@@ -367,8 +367,10 @@ pub fn body_visible(
     })
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct GrenadeBlast {
+    pub muzzle: Vec3,
+    pub flight_seconds: f32,
     pub impact: Vec3,
     pub armed: bool,
     pub distance: f32,
@@ -1720,7 +1722,9 @@ impl Player {
     }
 
     fn grenade_path(&self, map: &Range, forward: Vec3, stop_at_arming: bool) -> GrenadeBlast {
-        let mut pos = self.eye() + forward * GL_MUZZLE;
+        let muzzle = self.eye() + forward * GL_MUZZLE;
+        let mut pos = muzzle;
+        let mut elapsed = 0.;
         let mut vel = forward * GRENADE_SPEED + Vec3::Y * GL_LIFT;
         let dt = GL_STEP;
         let mut travel = 0.0f32;
@@ -1730,13 +1734,17 @@ impl Player {
             if len > 1e-4
                 && let Some(hit) = map.ray(pos, step / len, len)
             {
-                travel += pos.distance(hit.point);
+                let partial = pos.distance(hit.point);
+                travel += partial;
                 return GrenadeBlast {
+                    muzzle,
+                    flight_seconds: elapsed + dt * partial / len,
                     impact: hit.point,
                     armed: travel >= GRENADE_ARM_DIST,
                     distance: self.eye().distance(hit.point),
                 };
             }
+            elapsed += dt;
             pos += step;
             vel.y -= GL_GRAVITY * dt;
             travel += len;
@@ -1745,6 +1753,8 @@ impl Player {
             }
         }
         GrenadeBlast {
+            muzzle,
+            flight_seconds: elapsed,
             impact: pos,
             armed: travel >= GRENADE_ARM_DIST,
             distance: self.eye().distance(pos),

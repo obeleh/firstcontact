@@ -244,11 +244,20 @@ pub const RECORDED_TICKS: u64 = 640;
 /// and of every shot, for the killcam (#252).
 #[derive(Default)]
 pub struct Recording {
+    pub fatal_launcher: Option<(u64, crate::sim::GrenadeBlast)>,
     frames: VecDeque<(u64, Vec<Pose>)>,
     events: VecDeque<crate::net::Event>,
 }
 
 impl Recording {
+    /// The reliable launch can arrive before or after the fatal snapshot.
+    /// Match its tick to the transition, even with dropped UDP frames.
+    pub fn launcher_at(&self, death: u64) -> Option<crate::sim::GrenadeBlast> {
+        let (tick, blast) = self.fatal_launcher?;
+        let (previous, _) = self.frames.iter().rev().find(|(t, _)| *t < death)?;
+        (*previous < tick && tick <= death).then_some(blast)
+    }
+
     pub fn push(&mut self, tick: u64, poses: Vec<Pose>) {
         if self.frames.back().is_some_and(|(last, _)| *last >= tick) {
             return;

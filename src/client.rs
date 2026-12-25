@@ -2015,8 +2015,10 @@ fn simulate(
                 for &cue in link.grenade_cues() {
                     grenade_audio::play(&mut c, p.eye(), cue);
                 }
-                grenades.live.clone_from(&link.grenades);
-                grenades.blasts.extend(&link.blasts);
+                if !c.killcam {
+                    grenades.live.clone_from(&link.grenades);
+                    grenades.blasts.extend(&link.blasts);
+                }
                 grenades.smokes.clone_from(&link.smokes);
                 grenades.sensors.clone_from(&link.sensors);
                 shift = link.shift;
@@ -3303,6 +3305,8 @@ mod tests {
         let mut blasts = vec![];
         let impact = vec3(0., 0., -30.);
         let round = |armed| sim::GrenadeBlast {
+            muzzle: Vec3::ZERO,
+            flight_seconds: 0.7,
             impact,
             armed,
             distance: 30.,

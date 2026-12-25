@@ -2553,7 +2553,7 @@ fn poses(peers: &[Peer], bots: &[Computer]) -> Vec<Pose> {
 fn launcher_hits(
     map: &mut Range,
     blast: GrenadeBlast,
-    (owner, owner_eye): (u64, Vec3),
+    (owner, owner_eye, tick): (u64, Vec3, u64),
     peers: &mut [Peer],
     bots: &mut [Computer],
     damage: &mut std::collections::HashMap<u64, Vec<u64>>,
@@ -2566,13 +2566,13 @@ fn launcher_hits(
     map.blast_panes(blast.impact);
     let targets = peers
         .iter_mut()
-        .map(|p| (p.id, &mut p.player, &mut p.killer))
+        .map(|p| (p.id, &mut p.player, &mut p.killer, Some(&mut p.wire)))
         .chain(
             bots.iter_mut()
-                .map(|b| (b.id, &mut b.player, &mut b.killer)),
+                .map(|b| (b.id, &mut b.player, &mut b.killer, None)),
         );
     let mut hits = 0;
-    for (id, player, killer) in targets {
+    for (id, player, killer, wire) in targets {
         if player.health.hp == 0 {
             continue;
         }
@@ -2590,6 +2590,12 @@ fn launcher_hits(
         });
         if player.health.hp == 0 {
             *killer = Some((owner, owner_eye));
+            // Only the victim needs the trajectory, and only for a killcam.
+            if id != owner
+                && let Some(wire) = wire
+            {
+                let _ = wire.send(&transport::Reply::FatalLauncher(tick, blast));
+            }
         }
         hits += 1;
     }
@@ -3881,7 +3887,7 @@ pub fn serve_with_art(
                             let hits = launcher_hits(
                                 &mut map,
                                 blast,
-                                (shooter_id, shooter_eye),
+                                (shooter_id, shooter_eye, tick),
                                 &mut peers,
                                 &mut bots,
                                 &mut combat.damage,
@@ -4578,7 +4584,7 @@ pub fn serve_with_art(
             let hits = launcher_hits(
                 &mut map,
                 blast,
-                (owner, eye),
+                (owner, eye, tick),
                 &mut peers,
                 &mut bots,
                 &mut combat.damage,
@@ -5553,6 +5559,9 @@ mod prediction {
             let previous_tick = self.authoritative_tick;
             let udp_before = self.channel.received;
             let frames = self.channel.frames(&mut self.wire)?;
+            if let Some(launch) = self.channel.fatal_launcher.take() {
+                self.recording.fatal_launcher = Some(launch);
+            }
             for trace in &mut self.channel.traces {
                 for h in [&mut trace.shot.hit, &mut trace.shot.entry]
                     .into_iter()
@@ -8129,6 +8138,8 @@ mod tests {
         exposed.id = 2;
         exposed.player.feet = vec3(1., 0., -20.);
         let blast = GrenadeBlast {
+            muzzle: Vec3::Y,
+            flight_seconds: 0.5,
             impact: vec3(0.5, 0.1, -20.),
             armed: true,
             distance: 20.,
@@ -8138,7 +8149,7 @@ mod tests {
         let hurt = launcher_hits(
             &mut map,
             blast,
-            (9, Vec3::Y),
+            (9, Vec3::Y, 42),
             &mut peers,
             &mut [],
             &mut damage,
@@ -8148,6 +8159,52 @@ mod tests {
         assert_eq!(peers[0].player.health.hp, 100);
         assert!(peers[1].player.health.hp < 100);
         assert!(!damage.contains_key(&1) && damage.contains_key(&2));
+    }
+
+    #[test]
+    fn only_a_fatal_launcher_hit_sends_the_victim_the_killcam_arc() {
+        let mut map = Range::default();
+        let (socket, mut target) = connected_peer();
+        let mut receiver = Wire::new(socket).unwrap();
+        target.id = 2;
+        target.player.feet = vec3(0., 0., -20.);
+        let mut shooter = Player::default();
+        shooter.select_role(UnitRole::Grenadier);
+        shooter.pitch = -0.1;
+        let blast = shooter.fire_grenade(&map).unwrap();
+        assert!(blast.armed && blast.flight_seconds > 0.);
+        target.player.feet = blast.impact;
+        let mut peers = [target];
+        for tick in [10, 11] {
+            assert_eq!(
+                launcher_hits(
+                    &mut map,
+                    blast,
+                    (1, shooter.eye(), tick),
+                    &mut peers,
+                    &mut [],
+                    &mut default(),
+                    &mut vec![]
+                ),
+                1
+            );
+        }
+        assert_eq!(peers[0].player.health.hp, 0);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            if let Some(reply) = receiver.receive::<transport::Reply>(4096).unwrap() {
+                let transport::Reply::FatalLauncher(11, round) = reply else {
+                    panic!("expected the lethal shot only")
+                };
+                assert_eq!(
+                    (round.muzzle, round.impact, round.flight_seconds),
+                    (blast.muzzle, blast.impact, blast.flight_seconds)
+                );
+                break;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 
     #[test]
@@ -8519,8 +8576,8 @@ mod tests {
         let encoded =
             transport::encode(&transport::Reply::Welcome(Level::Embassy, 3, revision)).unwrap();
         assert!(
-            encoded.starts_with(b"FC57"),
-            "expected FC57 tag, got {:?}",
+            encoded.starts_with(b"FC58"),
+            "expected FC58 tag, got {:?}",
             &encoded[..4.min(encoded.len())]
         );
         match transport::decode::<transport::Reply>(&encoded).unwrap() {
@@ -8542,7 +8599,7 @@ mod tests {
             b"FC29", b"FC30", b"FC31", b"FC32", b"FC33", b"FC34", b"FC35", b"FC36", b"FC37",
             b"FC38", b"FC39", b"FC40", b"FC41", b"FC42", b"FC43", b"FC44", b"FC45", b"FC46",
             b"FC47", b"FC48", b"FC49", b"FC50", b"FC51", b"FC52", b"FC53", b"FC54", b"FC55",
-            b"FC56",
+            b"FC56", b"FC57",
         ] {
             let mut legacy = tag.to_vec();
             legacy.extend_from_slice(&[0; 8]);
