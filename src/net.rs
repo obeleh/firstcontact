@@ -1883,7 +1883,7 @@ Admins only:
   /map next           switch to the next map in the server's rotation
   /iff names|friendly|off   set teammate name visibility
   /time default|dawn|day|sunset|night   set the time of day at once
-  /weather default|clear|clouded|drizzle|rain|lightfog|densefog|storm
+  /weather default|clear|clouded|drizzle|rain|lightfog|densefog|storm|snow
   /mode <mode>        switch mode (deathmatch|team|elimination|capture|snd)
   /match start|restart|end
   /teamtime 5|10|15   set the team-deathmatch clock
@@ -8504,8 +8504,8 @@ mod tests {
         let encoded =
             transport::encode(&transport::Reply::Welcome(Level::Embassy, 3, revision)).unwrap();
         assert!(
-            encoded.starts_with(b"FC52"),
-            "expected FC52 tag, got {:?}",
+            encoded.starts_with(b"FC55"),
+            "expected FC55 tag, got {:?}",
             &encoded[..4.min(encoded.len())]
         );
         match transport::decode::<transport::Reply>(&encoded).unwrap() {
@@ -9276,8 +9276,15 @@ mod tests {
                 && g.environment() == fog
         });
         // A word the server does not know leaves the weather as it was.
-        step(true, "/weather snow", &|h, _| {
+        step(true, "/weather hail", &|h, _| {
             console_has(h, "Usage: /weather") && h.environment() == fog
+        });
+        let snow = Environment {
+            weather: Weather::Snow,
+            ..night
+        };
+        step(true, "/weather snow", &|h, g| {
+            h.environment() == snow && g.environment() == snow
         });
         // A player who joins now is told at once.
         let mut late = Client::with_latency(&addr, 0).unwrap();
@@ -9285,7 +9292,7 @@ mod tests {
         for _ in 0..160 {
             late.update(default(), &mut late_player, &mut late_map)
                 .unwrap();
-            if late.environment() == fog {
+            if late.environment() == snow {
                 return;
             }
             std::thread::sleep(Duration::from_secs_f32(DT));

@@ -1,5 +1,5 @@
 //! Draws the admin's time of day and weather (#491): sun, ambient light,
-//! fog and sky from [`weather::Atmosphere`], rain around the camera and
+//! fog and sky from [`weather::Atmosphere`], rain or snow around the camera and
 //! lightning in a storm. A change applies at once, as the issue asks.
 //! Ambient sound beds for the weather live in `ambience`.
 use super::{directional, scene, volume};
@@ -55,17 +55,21 @@ pub struct SkyDome(pub Handle<Image>);
 struct Drop {
     floor: f32,
     speed: f32,
+    snow: bool,
 }
 
-/// Shared look of the rain drops.
+/// Shared meshes and materials for rain and snow.
 #[derive(Resource)]
-struct RainArt {
+struct PrecipitationArt {
+    flake: Handle<Mesh>,
+    ice: Handle<StandardMaterial>,
     mesh: Handle<Mesh>,
     material: Handle<StandardMaterial>,
 }
 
 /// Drops at full rain; a drizzle shows a quarter of them.
 const MAX_DROPS: usize = 2400;
+const SNOW_SLANT: f32 = 0.32;
 /// Rain falls inside this distance of the camera, and from this high above it.
 const RAIN_RADIUS: f32 = 16.;
 const RAIN_HEIGHT: f32 = 12.;
@@ -75,7 +79,12 @@ const FLASH_LUX: f32 = 55000.;
 pub(super) fn install(app: &mut App) {
     app.add_systems(Startup, setup).add_systems(
         Update,
-        (apply.after(scene::scenery), tint_sky, lightning, rain),
+        (
+            apply.after(scene::scenery),
+            tint_sky,
+            lightning,
+            precipitation.after(apply),
+        ),
     );
 }
 
@@ -90,7 +99,14 @@ fn setup(
         thunder: assets.load("thunder.ogg"),
         ..default()
     });
-    commands.insert_resource(RainArt {
+    commands.insert_resource(PrecipitationArt {
+        flake: meshes.add(Sphere::new(0.019).mesh().ico(0).unwrap()),
+        ice: materials.add(StandardMaterial {
+            base_color: Color::srgba(0.94, 0.97, 1., 0.78),
+            unlit: true,
+            alpha_mode: AlphaMode::Blend,
+            ..default()
+        }),
         mesh: meshes.add(Cuboid::new(0.012, 0.55, 0.012)),
         material: materials.add(StandardMaterial {
             base_color: Color::srgba(0.78, 0.82, 0.86, 0.32),
@@ -269,26 +285,32 @@ fn drop_path(map: &Range, at: Vec3, top: f32, slant: f32, pick: f32) -> (Vec3, f
 /// Keeps the drops around the camera. Each drop stops at the first surface
 /// on its path from the top of the rain, so roofs keep it out of buildings.
 #[allow(clippy::too_many_arguments)]
-fn rain(
+fn precipitation(
     mut commands: Commands,
     time: Res<Time>,
     map: Res<Range>,
     player: Res<Player>,
-    art: Res<RainArt>,
+    art: Res<PrecipitationArt>,
     mut sky: ResMut<Sky>,
     mut drops: Query<(Entity, &mut Drop, &mut Transform)>,
 ) {
-    let wanted = (sky.now.rain * MAX_DROPS as f32) as usize;
-    let have = drops.iter().count();
-    for (entity, ..) in drops.iter().skip(wanted) {
-        commands.entity(entity).despawn();
-    }
-    if wanted == 0 {
-        return;
-    }
+    let snow = sky
+        .key
+        .is_some_and(|(_, _, env)| env.weather == crate::weather::Weather::Snow);
+    let wanted = if snow {
+        MAX_DROPS
+    } else {
+        (sky.now.rain * MAX_DROPS as f32) as usize
+    };
     let eye = player.eye();
-    // A storm drives the rain on a slant.
-    let slant = if sky.now.lightning { 0.22 } else { 0.06 };
+    // Keep motion on the ray traced at spawn, including wind-blown snow.
+    let slant = if snow {
+        SNOW_SLANT
+    } else if sky.now.lightning {
+        0.22
+    } else {
+        0.06
+    };
     let top = eye.y + RAIN_HEIGHT;
     let place = |sky: &mut Sky, high: bool| {
         let angle = sky.random() * std::f32::consts::TAU;
@@ -304,7 +326,13 @@ fn rain(
         drop_path(&map, at, top, slant, pick)
     };
     let dt = time.delta_secs();
-    for (_, mut drop, mut pose) in drops.iter_mut().take(wanted) {
+    let mut have = 0;
+    for (entity, mut drop, mut pose) in &mut drops {
+        if drop.snow != snow || have >= wanted {
+            commands.entity(entity).despawn();
+            continue;
+        }
+        have += 1;
         pose.translation.y -= drop.speed * dt;
         pose.translation.x += drop.speed * slant * dt;
         let far = pose.translation.xz().distance(eye.xz()) > RAIN_RADIUS;
@@ -315,13 +343,22 @@ fn rain(
         }
     }
     let tilt = Quat::from_rotation_z(-slant.atan());
+    let (mesh, material) = if snow {
+        (&art.flake, &art.ice)
+    } else {
+        (&art.mesh, &art.material)
+    };
     for _ in have..wanted {
         let (at, floor) = place(&mut sky, false);
-        let speed = 7.5 + 2.5 * sky.random();
+        let speed = if snow {
+            1.1 + 1.3 * sky.random()
+        } else {
+            7.5 + 2.5 * sky.random()
+        };
         commands.spawn((
-            Drop { floor, speed },
-            Mesh3d(art.mesh.clone()),
-            MeshMaterial3d(art.material.clone()),
+            Drop { floor, speed, snow },
+            Mesh3d(mesh.clone()),
+            MeshMaterial3d(material.clone()),
             Transform::from_translation(at).with_rotation(tilt),
             bevy::light::NotShadowCaster,
             bevy::light::NotShadowReceiver,
@@ -360,9 +397,9 @@ mod tests {
     }
 
     #[test]
-    fn rain_never_falls_inside_the_embassy() {
+    fn precipitation_never_falls_inside_the_embassy() {
         let map = Level::Embassy.build();
-        for slant in [0.06, 0.22] {
+        for slant in [0.06, 0.22, SNOW_SLANT] {
             for (start, floor) in drops(&map, HALL, slant) {
                 // A drop's whole fall, from its start to where it stops.
                 let fall = vec3(slant, -1., 0.);
