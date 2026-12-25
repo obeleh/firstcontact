@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const VERSION: &[u8] = b"FC57";
+const VERSION: &[u8] = b"FC58";
 /// Most map slugs a client keeps from one map list.
 pub(super) const MAX_MAPS: usize = 256;
 /// Largest snapshot sent as one datagram; bigger ones go over TCP.
@@ -105,6 +105,7 @@ pub(super) enum Reply {
     Trace(Box<super::shot_trace::ShotTrace>),
     Iff(super::Iff),
     Grenade(super::GrenadeCue),
+    FatalLauncher(u64, crate::sim::GrenadeBlast),
     Supplies(Vec<super::Supplies>),
     /// Every glass pane's state, two bits a pane, whenever one changes (#366).
     Panes(crate::sim::glass::PaneStates),
@@ -272,6 +273,7 @@ pub(super) struct Channel {
     pub kills: Vec<(Instant, super::Kill)>,
     /// One-shot sounds received since the last client step.
     pub cues: Vec<super::GrenadeCue>,
+    pub fatal_launcher: Option<(u64, crate::sim::GrenadeBlast)>,
     /// Traces of this admin's latest shots, oldest first (#163).
     pub traces: VecDeque<super::shot_trace::ShotTrace>,
     /// Players who are down and when the client learned of it.
@@ -451,6 +453,9 @@ impl Channel {
                 (_, false, Reply::Maps(mut slugs, current)) => {
                     slugs.truncate(MAX_MAPS);
                     self.maps = Some((slugs, current));
+                }
+                (_, false, Reply::FatalLauncher(tick, blast)) => {
+                    self.fatal_launcher = Some((tick, blast))
                 }
                 (_, false, Reply::Grenade(event)) => self.cues.push(event),
                 (_, false, Reply::Trace(trace)) => {

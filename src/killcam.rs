@@ -39,6 +39,7 @@ pub struct Replay {
     pub weapon: String,
     pub hits: u32,
     pub damage: u32,
+    launcher: Option<(u64, crate::sim::GrenadeBlast)>,
     /// The rifle the killer last fired in the replay, which sets the
     /// magazine size the ammo HUD shows (#414). `None` when they fired none.
     rifle: Option<RifleVariant>,
@@ -108,6 +109,39 @@ pub fn holding(pose: &Pose, look: Look, ads: f32) -> Player {
 const SIGHTS_LEAD_IN: u64 = 64;
 
 impl Replay {
+    // Live damage resolves immediately. Work backwards from the fatal
+    // tick so the recorded ballistic arc ends where the victim fell.
+    fn launcher_effects(
+        &self,
+        tick: u64,
+        eye: Vec3,
+        c: &mut Controls,
+        grenades: &mut super::frag::Grenades,
+    ) {
+        grenades.live.clear();
+        let Some((death, blast)) = self.launcher else {
+            return;
+        };
+        let duration = (blast.flight_seconds / DT).round().max(1.) as u64;
+        let start = death.saturating_sub(duration).max(self.start + 1);
+        if tick == death {
+            grenades.blasts.push(blast.impact);
+            c.sounds
+                .push(super::blast_sound(blast.impact, eye, c.elapsed));
+        } else if (start..death).contains(&tick) {
+            if tick == start {
+                let mut launch = Sound::distant("shot.ogg", c.elapsed, 0., 0.65);
+                launch.speed = 0.72;
+                c.sounds.push(launch);
+            }
+            let t = (tick - start) as f32 / (death - start) as f32;
+            let lift = 0.5 * crate::sim::GL_GRAVITY * blast.flight_seconds.powi(2) * t * (1. - t);
+            grenades
+                .live
+                .push(blast.muzzle.lerp(blast.impact, t) + Vec3::Y * lift);
+        }
+    }
+
     pub fn length() -> u64 {
         ((LEAD + TAIL) / DT).round() as u64
     }
@@ -191,10 +225,20 @@ pub fn replay(
             ads = Some(ads.map_or(settled, |a| ease_sights(a, pose.aiming, look.rifle(), DT)));
         }
     }
+    let launcher = if matches!(kill.cause, Cause::Grenade) {
+        recording.launcher_at(death).map(|blast| (death, blast))
+    } else {
+        None
+    };
     let mut replay = Replay {
+        launcher,
         killer: killer.id,
         name: killer.name.clone(),
-        weapon,
+        weapon: if launcher.is_some() {
+            "40mm launcher".into()
+        } else {
+            weapon
+        },
         hits,
         damage,
         rifle,
@@ -271,6 +315,7 @@ pub fn update(
     mut killcam: ResMut<Killcam>,
     mut c: ResMut<Controls>,
     mut flashes: ResMut<muzzle_flash::MuzzleFlashes>,
+    mut grenades: ResMut<super::frag::Grenades>,
 ) {
     let link = link.filter(|l| l.error.is_none());
     let Some(link) = link.filter(|_| p.health.hp == 0) else {
@@ -310,6 +355,7 @@ pub fn update(
     let tick = replay.start + replay.ticks;
     let poses = link.recording.at(tick as f64);
     let Some(killer) = poses.iter().find(|p| p.id == replay.killer) else {
+        grenades.live.clear();
         c.listener = None;
         return;
     };
@@ -320,6 +366,7 @@ pub fn update(
         .events(tick - 1, tick)
         .any(|e| !e.landed && e.shooter == replay.killer);
     replay.step(&poses, fired);
+    replay.launcher_effects(tick, listener.eye(), &mut c, &mut grenades);
     for e in link.recording.events(tick - 1, tick).filter(|e| !e.landed) {
         if e.shooter == replay.killer {
             flashes.trigger_local();
@@ -701,6 +748,53 @@ mod tests {
             cause,
             victim: fighter(1),
         }
+    }
+
+    #[test]
+    fn launcher_kill_replays_one_report_an_arc_and_one_blast_on_death() {
+        let mut history = recording();
+        let muzzle = vec3(0., 1.5, 0.);
+        let impact = vec3(0., 0., -21.);
+        let blast = crate::sim::GrenadeBlast {
+            muzzle,
+            impact,
+            flight_seconds: 0.5,
+            armed: true,
+            distance: 21.,
+        };
+        history.fatal_launcher = Some((1000, blast));
+        let replay = super::replay(&kill(2, Cause::Grenade), 1, &history, None).unwrap();
+        assert_eq!(replay.weapon, "40mm launcher");
+        let mut controls = Controls::default();
+        let mut effects = super::super::frag::Grenades::default();
+        let first = 1000 - (blast.flight_seconds / DT).round() as u64;
+        for tick in first - 1..=1001 {
+            replay.launcher_effects(tick, muzzle, &mut controls, &mut effects);
+            assert_eq!(
+                effects.live.len(),
+                usize::from((first..1000).contains(&tick))
+            );
+            if tick == first {
+                assert_eq!(effects.live, [muzzle]);
+            }
+            if tick == first.midpoint(1000) {
+                assert!(effects.live[0].y > muzzle.lerp(impact, 0.5).y);
+            }
+            if tick < 1000 {
+                assert!(effects.blasts.is_empty());
+            }
+        }
+        assert_eq!(effects.blasts, [impact]);
+        assert_eq!(controls.sounds.len(), 2);
+        assert!(controls.sounds[0].source.is_none());
+        assert_eq!(controls.sounds[1].source, Some(impact));
+        history.fatal_launcher = Some((999, blast));
+        assert!(
+            super::replay(&kill(2, Cause::Grenade), 1, &history, None)
+                .unwrap()
+                .launcher
+                .is_none()
+        );
     }
 
     #[test]
