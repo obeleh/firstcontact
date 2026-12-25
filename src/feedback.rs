@@ -37,11 +37,53 @@ pub(super) struct Editor {
     crop: Option<Rect>,
     strokes: Vec<Vec<Vec2>>,
     note: String,
+    /// The lobby code. A report keeps it for the rest of the session, so
+    /// later reports reuse it until the lobby asks for a fresh one (#550).
     code: String,
+    /// The lobby accepted `code` for an earlier report this session.
+    saved: bool,
     map: String,
     status: String,
-    job: Option<JoinHandle<Result<u64, String>>>,
+    job: Option<JoinHandle<Result<u64, Rejection>>>,
     posted: bool,
+}
+
+/// Why the lobby turned a report down.
+#[derive(Debug, PartialEq)]
+struct Rejection {
+    message: String,
+    /// The code has expired or is unknown: ask for a fresh one.
+    reauth: bool,
+}
+
+impl Editor {
+    /// A blank editor that keeps the session's lobby code.
+    fn reset(&mut self) -> Self {
+        Self {
+            code: std::mem::take(&mut self.code),
+            saved: self.saved,
+            ..default()
+        }
+    }
+
+    /// Show how a submission ended. The code is kept unless the lobby asked
+    /// for a fresh one; the draft is kept either way so it can be sent again.
+    fn settle(&mut self, result: Result<u64, Rejection>) {
+        self.posted = result.is_ok();
+        self.status = match result {
+            Ok(id) => {
+                self.saved = true;
+                format!("Created github.com/obeleh/firstcontact/issues/{id}")
+            }
+            Err(Rejection { message, reauth }) => {
+                if reauth {
+                    self.code.clear();
+                    self.saved = false;
+                }
+                message
+            }
+        };
+    }
 }
 
 fn tool_buttons(window: Vec2) -> (Rect, Rect) {
@@ -259,8 +301,11 @@ fn annotated(src: &RgbImage, crop: Option<Rect>, strokes: &[Vec<Vec2>], note: &s
     result
 }
 
-fn publish(body: Vec<u8>) -> Result<u64, String> {
-    let failed = || "Could not confirm submission. Check GitHub before retrying.".to_owned();
+fn publish(body: Vec<u8>) -> Result<u64, Rejection> {
+    let failed = || Rejection {
+        message: "Could not confirm submission. Check GitHub before retrying.".into(),
+        reauth: false,
+    };
     let mut child = crate::update::curl()
         .args([
             "--no-location",
@@ -287,7 +332,12 @@ fn publish(body: Vec<u8>) -> Result<u64, String> {
     }
     let data: serde_json::Value = serde_json::from_slice(&output.stdout).map_err(|_| failed())?;
     if let Some(error) = data["error"].as_str() {
-        return Err(error.chars().take(96).collect());
+        return Err(Rejection {
+            message: error.chars().take(96).collect(),
+            // Lobbies from before #550 spend the code and send only this message.
+            reauth: data["reauth"].as_bool() == Some(true)
+                || error == "Request a fresh feedback code.",
+        });
     }
     data["number"].as_u64().ok_or_else(failed)
 }
@@ -367,7 +417,7 @@ pub(super) fn edit(
             *editor = Editor {
                 capture: Some((entity, Instant::now())),
                 map: map.title(),
-                ..default()
+                ..editor.reset()
             };
             c.feedback = true;
             c.active = false;
@@ -393,18 +443,13 @@ pub(super) fn edit(
     }
     if let Some(job) = &editor.job {
         if job.is_finished() {
-            let result = editor
-                .job
-                .take()
-                .unwrap()
-                .join()
-                .unwrap_or_else(|_| Err("Check GitHub before retrying.".into()));
-            editor.code.clear();
-            editor.posted = result.is_ok();
-            editor.status = match result {
-                Ok(id) => format!("Created github.com/obeleh/firstcontact/issues/{id}"),
-                Err(e) => e,
-            };
+            let result = editor.job.take().unwrap().join().unwrap_or_else(|_| {
+                Err(Rejection {
+                    message: "Check GitHub before retrying.".into(),
+                    reauth: false,
+                })
+            });
+            editor.settle(result);
         }
         keyboard.clear();
         return;
@@ -417,10 +462,9 @@ pub(super) fn edit(
         if editor.preview.is_some() && !editor.posted {
             editor.preview = None;
             editor.jpeg.clear();
-            editor.code.clear();
             editor.status.clear();
         } else {
-            *editor = default();
+            *editor = editor.reset();
             c.feedback = false;
         }
         keyboard.clear();
@@ -741,7 +785,8 @@ pub(super) fn draw(
             ui.spawn(text("Report posted    /    F6 save image    /    Esc close".into(),bottom,17.,muted));
         } else if review {
             ui.spawn(text("Public on obeleh/firstcontact  /  Check the crop for private details before sending.".into(),bottom,16.,muted));
-            ui.spawn(text(format!("Lobby code (Cmd+V / Ctrl+V)    {}_", editor.code),bottom+34.,18.,Color::WHITE));
+            let label = if editor.saved { "Lobby code (kept for this session)" } else { "Lobby code (Cmd+V / Ctrl+V)" };
+            ui.spawn(text(format!("{label}    {}_", editor.code),bottom+34.,18.,Color::WHITE));
             ui.spawn(text("Ctrl + Enter  Publish issue     /     F6  Save image     /     Esc  Edit".into(),bottom+76.,16.,accent));
         } else {
             let hint = match editor.tool {
@@ -758,6 +803,52 @@ pub(super) fn draw(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One code serves every report in a session until the lobby asks for
+    /// a fresh one (#550). Closing and reopening F8 keeps it; a refusal
+    /// keeps the draft.
+    #[test]
+    fn the_lobby_code_lasts_the_session_until_the_lobby_asks_again() {
+        let mut editor = Editor {
+            code: "ab23xy9z".into(),
+            note: "Move the crate".into(),
+            jpeg: vec![1, 2, 3],
+            ..default()
+        };
+        editor.settle(Ok(7));
+        assert!(editor.posted && editor.saved);
+        assert_eq!(editor.code, "ab23xy9z");
+        // Esc closes, F8 opens the next report: a blank draft, same code.
+        let next = editor.reset();
+        assert_eq!((next.code.as_str(), next.saved), ("ab23xy9z", true));
+        assert!(next.note.is_empty() && next.jpeg.is_empty() && !next.posted);
+        let mut editor = Editor {
+            note: "Fix the door".into(),
+            jpeg: vec![4],
+            ..next
+        };
+        // A rate limit keeps the code and shows when to retry.
+        let wait = "25 reports per hour. Try again in 12 minutes.";
+        editor.settle(Err(Rejection {
+            message: wait.into(),
+            reauth: false,
+        }));
+        assert_eq!(
+            (editor.code.as_str(), editor.status.as_str()),
+            ("ab23xy9z", wait)
+        );
+        assert!(!editor.posted);
+        // An expired code is dropped, but the draft stays for a fresh code.
+        editor.settle(Err(Rejection {
+            message: "Request a fresh feedback code.".into(),
+            reauth: true,
+        }));
+        assert!(editor.code.is_empty() && !editor.saved && !editor.posted);
+        assert_eq!(
+            (editor.note.as_str(), editor.jpeg.as_slice()),
+            ("Fix the door", &[4][..])
+        );
+    }
     #[test]
     fn clipboard_requires_one_complete_code() {
         assert_eq!(feedback_code("  AB23XY9Z\r\n").as_deref(), Some("ab23xy9z"));

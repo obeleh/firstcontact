@@ -38,7 +38,7 @@ feedbackCode.onclick = async () => {
   const version = sessionVersion;
   feedbackCode.disabled = true;
   feedbackStatus.hidden = false;
-  feedbackStatus.textContent = 'Requesting a one-time code…';
+  feedbackStatus.textContent = 'Requesting a feedback code…';
   try {
     const {code} = await accountRequest('feedback-code', {});
     if (version !== sessionVersion) return;
@@ -57,7 +57,7 @@ feedbackCode.onclick = async () => {
       }
     };
     feedbackStatus.replaceChildren(value, ' ', copy,
-      ' Valid once for 24 hours. Press F8, add a note, then press Enter and paste the code. Reports are public.');
+      ' Use it within 24 hours. Press F8, add a note, then press Enter and paste the code. The game keeps it for an hour of reports. Reports are public.');
   } catch (error) {
     if (version === sessionVersion) feedbackStatus.textContent = error.message;
   } finally { feedbackCode.disabled = false; }

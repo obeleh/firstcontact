@@ -1,4 +1,11 @@
-"""One-time verified submissions. Only the lobby has GitHub credentials."""
+"""Verified submissions. Only the lobby has GitHub credentials.
+
+A feedback code is issued to a signed-in account and stays valid for 24 hours
+until its first use. The first submission that presents it starts a one-hour
+authorization (#550): every later report in that hour reuses the same code.
+Each account may publish REPORTS_PER_HOUR reports in any rolling hour, counted
+separately from code issuance. Failed submissions give their slot back.
+"""
 import base64
 import hashlib
 import io
@@ -15,16 +22,48 @@ CREATE TABLE IF NOT EXISTS feedback_codes(
     digest bytea PRIMARY KEY, expires timestamptz NOT NULL);
 CREATE TABLE IF NOT EXISTS feedback_images(
     id text PRIMARY KEY, jpeg bytea NOT NULL, created timestamptz NOT NULL DEFAULT now());
+ALTER TABLE feedback_codes ADD COLUMN IF NOT EXISTS account text;
+ALTER TABLE feedback_codes ADD COLUMN IF NOT EXISTS validated timestamptz;
+CREATE TABLE IF NOT EXISTS feedback_reports(
+    id text PRIMARY KEY, account text NOT NULL, created timestamptz NOT NULL DEFAULT now());
+CREATE INDEX IF NOT EXISTS feedback_reports_recent ON feedback_reports(account, created);
 """
+REPORTS_PER_HOUR = 25
 TOKEN = "FC_GITHUB_ISSUES_TOKEN"
 
 
-def issue_code(conn):
+def issue_code(conn, account):
     code = "".join(secrets.choice("abcdefghjkmnpqrstuvwxyz23456789") for _ in range(8))
     conn.execute("DELETE FROM feedback_codes WHERE expires < now()")
-    conn.execute("INSERT INTO feedback_codes VALUES (%s,now()+interval '24 hours')",
-                 (hashlib.sha256(code.encode()).digest(),))
+    conn.execute("DELETE FROM feedback_reports WHERE created < now()-interval '1 hour'")
+    conn.execute("INSERT INTO feedback_codes(digest,expires,account) VALUES (%s,now()+interval '24 hours',%s)",
+                 (hashlib.sha256(code.encode()).digest(), account))
     return code
+
+
+def authorize(conn, code):
+    """The account a valid code speaks for, starting its hour on first use."""
+    row = conn.execute("""
+        UPDATE feedback_codes SET validated=COALESCE(validated, now()),
+          expires=CASE WHEN validated IS NULL THEN now()+interval '1 hour' ELSE expires END
+        WHERE digest=%s AND expires>now()
+        RETURNING COALESCE(account, encode(digest, 'hex'))
+    """, (hashlib.sha256(code.encode()).digest(),)).fetchone()
+    return row and row[0]
+
+
+def reserve(conn, account):
+    """Hold one of the account's report slots, or return the seconds to wait."""
+    conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", ("feedback:" + account,))
+    count, wait = conn.execute("""
+        SELECT count(*), ceil(extract(epoch FROM min(created)+interval '1 hour'-now()))
+        FROM feedback_reports WHERE account=%s AND created>now()-interval '1 hour'
+    """, (account,)).fetchone()
+    if count >= REPORTS_PER_HOUR:
+        return None, max(int(wait), 1)
+    slot = secrets.token_hex(16)
+    conn.execute("INSERT INTO feedback_reports(id,account) VALUES (%s,%s)", (slot, account))
+    return slot, 0
 
 
 def create_issue(note, level, version, url):
@@ -60,9 +99,9 @@ def submit(request, db, reply, origin):
             and isinstance(note, str) and 1 <= len(note) <= 240 and note.isprintable() and note.strip()):
         return reply(request, 400, {"error": "Invalid feedback."})
     with db() as conn:
-        if not conn.execute("DELETE FROM feedback_codes WHERE digest=%s AND expires>now() RETURNING 1",
-                            (hashlib.sha256(code.encode()).digest(),)).fetchone():
-            return reply(request, 403, {"error": "Request a fresh feedback code."})
+        account = authorize(conn, code)
+        if not account:
+            return reply(request, 403, {"error": "Request a fresh feedback code.", "reauth": True})
         # Decode and re-encode only JPEG pixels. Never serve arbitrary uploads or EXIF.
         try:
             raw = base64.b64decode(data["jpeg"], validate=True)
@@ -76,15 +115,26 @@ def submit(request, db, reply, origin):
         # Leave space for accounts and sessions in the shared database.
         if conn.execute("SELECT pg_total_relation_size('feedback_images')").fetchone()[0] >= 512 * 1024**2:
             return reply(request, 507, {"error": "Feedback storage is full. Save the image locally."})
+        slot, wait = reserve(conn, account)
+        if not slot:
+            minutes = -(-wait // 60)
+            return reply(request, 429, {"error": f"{REPORTS_PER_HOUR} reports per hour. Try again in "
+                                                 f"{minutes} minute{'s' * (minutes != 1)}.",
+                                        "retry": wait})
         key = secrets.token_hex(16)
         conn.execute("INSERT INTO feedback_images(id,jpeg) VALUES (%s,%s)", (key, clean.getvalue()))
+
+    def release():
+        with db() as conn:
+            conn.execute("DELETE FROM feedback_images WHERE id=%s", (key,))
+            conn.execute("DELETE FROM feedback_reports WHERE id=%s", (slot,))
     try:
         number = create_issue(note, level, version, f"{origin}/feedback/{key}.jpg")
     except (OSError, HTTPException, ValueError, KeyError):
+        # The issue may exist, so keep the slot and image it would use.
         return reply(request, 502, {"error": "Check GitHub before retrying."})
     if not number:
-        with db() as conn:
-            conn.execute("DELETE FROM feedback_images WHERE id=%s", (key,))
+        release()
         return reply(request, 502, {"error": "GitHub rejected the issue."})
     return reply(request, 201, {"number": number})
 
