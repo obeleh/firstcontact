@@ -302,6 +302,9 @@ pub struct LadderData {
     pub height: f32,
     /// Horizontal unit normal `[nx, nz]` pointing outward from the wall toward the climber.
     pub normal: [f32; 2],
+    /// Short vehicle rails above the bumper. The climb still starts at ground level.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub vehicle: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -309,6 +312,7 @@ pub struct Ladder {
     pub base: Vec3,
     pub height: f32,
     pub normal: Vec2,
+    pub vehicle: bool,
 }
 
 #[derive(Serialize, Deserialize, PartialEq, Debug, Clone, Copy)]
@@ -1352,6 +1356,7 @@ impl MapFile {
                 .map(|l| Ladder {
                     base: Vec3::from_array(l.pos),
                     height: l.height,
+                    vehicle: l.vehicle,
                     normal: Vec2::from_array(l.normal).normalize_or(Vec2::X),
                 })
                 .collect(),
@@ -2726,6 +2731,21 @@ mod tests {
             .iter()
             .filter(|s| (s.pos[0].abs() - 18.7).abs() < 0.1 && (-52. ..-18.).contains(&s.pos[2]));
         assert_eq!(trees.count(), 16);
+    }
+
+    /// The knee-high sandstone box posts along the Main Street pavement are
+    /// gone (#655); the slim burgundy bollards remain the only posts there.
+    #[test]
+    fn embassy_main_street_pavement_has_no_box_posts() {
+        let map = fixture(Level::Embassy);
+        let range = map.to_range(Level::Embassy).unwrap();
+        for x in [-34., -31., -28., 14., 17., 20.] {
+            // 0.3 m keeps the sign pole at x = -31.42 out of the window.
+            let here = |p: [f32; 3]| (p[0] - x).abs() < 0.3 && (p[2] + 6.).abs() < 0.3;
+            assert!(!map.solids.iter().any(|s| here(s.pos)), "post at x={x}");
+            let hit = range.ray(Vec3::new(x, 0.35, -3.), Vec3::NEG_Z, 5.);
+            assert!(hit.is_none_or(|h| h.name != "stone"), "post at x={x}");
+        }
     }
 
     #[test]

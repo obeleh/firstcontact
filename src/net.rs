@@ -1894,7 +1894,7 @@ Admins only:
   /map next           switch to the next map in the server's rotation
   /iff names|los|reticle|off   set teammate name visibility
   /time default|dawn|day|sunset|night   set the time of day at once
-  /weather default|clear|clouded|drizzle|rain|lightfog|densefog|storm
+  /weather default|clear|clouded|drizzle|rain|lightfog|densefog|storm|snow
   /mode <mode>        switch mode (deathmatch|team|elimination|capture|snd)
   /match start|restart|end
   /teamtime 5|10|15   set the team-deathmatch clock
@@ -8519,8 +8519,8 @@ mod tests {
         let encoded =
             transport::encode(&transport::Reply::Welcome(Level::Embassy, 3, revision)).unwrap();
         assert!(
-            encoded.starts_with(b"FC54"),
-            "expected FC54 tag, got {:?}",
+            encoded.starts_with(b"FC57"),
+            "expected FC57 tag, got {:?}",
             &encoded[..4.min(encoded.len())]
         );
         match transport::decode::<transport::Reply>(&encoded).unwrap() {
@@ -8541,7 +8541,8 @@ mod tests {
             b"FC10", b"FC21", b"FC22", b"FC23", b"FC24", b"FC25", b"FC26", b"FC27", b"FC28",
             b"FC29", b"FC30", b"FC31", b"FC32", b"FC33", b"FC34", b"FC35", b"FC36", b"FC37",
             b"FC38", b"FC39", b"FC40", b"FC41", b"FC42", b"FC43", b"FC44", b"FC45", b"FC46",
-            b"FC47", b"FC48", b"FC49", b"FC50", b"FC51", b"FC52", b"FC53",
+            b"FC47", b"FC48", b"FC49", b"FC50", b"FC51", b"FC52", b"FC53", b"FC54", b"FC55",
+            b"FC56",
         ] {
             let mut legacy = tag.to_vec();
             legacy.extend_from_slice(&[0; 8]);
@@ -9292,8 +9293,15 @@ mod tests {
                 && g.environment() == fog
         });
         // A word the server does not know leaves the weather as it was.
-        step(true, "/weather snow", &|h, _| {
+        step(true, "/weather hail", &|h, _| {
             console_has(h, "Usage: /weather") && h.environment() == fog
+        });
+        let snow = Environment {
+            weather: Weather::Snow,
+            ..night
+        };
+        step(true, "/weather snow", &|h, g| {
+            h.environment() == snow && g.environment() == snow
         });
         // A player who joins now is told at once.
         let mut late = Client::with_latency(&addr, 0).unwrap();
@@ -9301,7 +9309,7 @@ mod tests {
         for _ in 0..160 {
             late.update(default(), &mut late_player, &mut late_map)
                 .unwrap();
-            if late.environment() == fog {
+            if late.environment() == snow {
                 return;
             }
             std::thread::sleep(Duration::from_secs_f32(DT));

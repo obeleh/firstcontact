@@ -248,10 +248,10 @@ fn bronze_scope() -> Vec<Part> {
         // Smooth light trap inside the textured eyepiece.
         Part {
             tone: Rubber,
-            ..ring(0.0202, 0.0189, 0.012, -0.226, false)
+            ..ring(0.0202, 0.0184, 0.008, -0.222, false)
         },
         lens(0.0225, [0., y, -0.596], Lens),
-        lens(0.0205, [0., y, -0.226], Lens),
+        lens(0.0205, [0., y, -0.224], Lens),
         upright(0.011, 0.025, [0., y + 0.018, -0.395], Optic),
         upright(0.013, 0.006, [0., y + 0.032, -0.395], Metal),
         across(0.0105, 0.024, [0.019, y, -0.395], Optic),
@@ -259,15 +259,28 @@ fn bronze_scope() -> Vec<Part> {
     ];
     parts.push(Part {
         tone: Metal,
-        ..ring(0.0255, 0.020, 0.002, -0.216, false)
+        ..ring(0.0245, 0.0198, 0.002, -0.215, false)
     });
     parts.push(ring(0.024, 0.020, 0.009, -0.265, false));
+    parts.push(Part {
+        tone: Rubber,
+        ..ring(0.022, 0.0185, 0.0015, -0.214, false)
+    });
+    focus_marks(&mut parts, y, 0.0251, -0.216);
     focus_marks(&mut parts, y, 0.0241, -0.262);
     parts.push(Part {
         at: vec3(0., y + 0.031, -0.395),
         turn: Quat::from_rotation_x(-FRAC_PI_2),
         ..scope_ring(0.014, 0.012, 0.007, 0., true)
     });
+    // Graduation on the elevation drum, perpendicular to the focus scale.
+    let drum = Quat::from_rotation_x(-FRAC_PI_2);
+    let start = parts.len();
+    focus_marks(&mut parts, 0., 0.0111, 0.);
+    for mark in &mut parts[start..] {
+        mark.at = vec3(0., y + 0.027, -0.395) + drum * mark.at;
+        mark.turn = drum * mark.turn;
+    }
     for z in [-0.33, -0.47] {
         parts.push(block([0.030, 0.036, 0.017], [0., y - 0.021, z], Optic));
         parts.push(ring(0.020, 0.016, 0.016, z, false));
@@ -461,6 +474,15 @@ fn parts(look: Look) -> Vec<Part> {
     parts
 }
 
+// A recessed dark bore behind the raised metal lip.
+fn muzzle_crown(outer: f32, bore: f32, length: f32, z: f32) -> Part {
+    Part {
+        at: vec3(0., -0.075, z),
+        tone: Tone::Metal,
+        ..scope_ring(outer, bore, length, z, false)
+    }
+}
+
 /// The solids that stay put when the bolt is worked.
 fn frame(look: Look) -> Vec<Part> {
     use Tone::*;
@@ -480,8 +502,9 @@ fn frame(look: Look) -> Vec<Part> {
                 // Round receiver, bolt shroud and the free-floated barrel.
                 tube(0.017, 0.21, [0., -0.07, -0.385], Metal),
                 tube(0.012, 0.03, [0., -0.07, -0.27], Metal),
-                tube(0.011, 0.31, [0., -0.075, -0.625], Metal),
-                tube(0.0125, 0.012, [0., -0.075, -0.774], Metal),
+                tube(0.011, 0.304, [0., -0.075, -0.622], Metal),
+                tube(0.005, 0.001, [0., -0.075, -0.774], Rubber),
+                muzzle_crown(0.0125, 0.004, 0.012, -0.774),
             ];
             // The cheek pad rises just above the comb, with a folded edge.
             parts.push(block([0.039, 0.009, 0.099], [0., -0.041, -0.173], Rubber));
@@ -499,7 +522,11 @@ fn frame(look: Look) -> Vec<Part> {
             let mut parts = vec![
                 // Slab upper receiver, perforated jacket and lower receiver.
                 bronze_panel([0.05, 0.062, 0.4], [0., -0.062, -0.4]),
-                bronze_panel([0.044, 0.05, 0.1], [0., -0.07, -0.65]),
+                // Jacket folded around a visible barrel with three open vents.
+                bronze_panel([0.044, 0.015, 0.1], [0., -0.0525, -0.65]),
+                bronze_panel([0.044, 0.019, 0.1], [0., -0.0855, -0.65]),
+                tube(0.012, 0.104, [0., -0.075, -0.65], Optic),
+                tube(0.017, 0.008, [0., -0.075, -0.704], Metal),
                 bronze_panel([0.046, 0.05, 0.24], [0., -0.115, -0.33]),
                 // Buttstock, recoil pad and cheek rest.
                 bronze_panel([0.046, 0.09, 0.14], [0., -0.085, -0.13]),
@@ -513,10 +540,19 @@ fn frame(look: Look) -> Vec<Part> {
                 block([0.012, 0.03, 0.06], [0., -0.15, -0.32], Metal),
                 block([0.036, 0.095, 0.07], [0., -0.175, -0.4], Metal),
                 // Barrel and the wide two-port muzzle brake.
-                tube(0.013, 0.05, [0., -0.075, -0.72], Metal),
-                block([0.058, 0.034, 0.05], [0., -0.075, -0.77], Metal),
-                block([0.06, 0.02, 0.008], [0., -0.075, -0.762], Rubber),
-                block([0.06, 0.02, 0.008], [0., -0.075, -0.778], Rubber),
+                tube(0.013, 0.057, [0., -0.075, -0.718], Metal),
+                tube(0.016, 0.012, [0., -0.075, -0.740], Optic),
+                // Bridge the three baffles above and below, leaving the side ports open.
+                block([0.060, 0.006, 0.049], [0., -0.060, -0.770], Metal),
+                block([0.060, 0.006, 0.049], [0., -0.090, -0.770], Metal),
+                block([0.058, 0.026, 0.007], [0., -0.075, -0.748], Optic),
+                Part {
+                    turn: Quat::from_rotation_x(0.28),
+                    ..block([0.058, 0.028, 0.006], [0., -0.075, -0.769], Optic)
+                },
+                block([0.058, 0.026, 0.006], [0., -0.075, -0.791], Optic),
+                tube(0.007, 0.001, [0., -0.075, -0.794], Rubber),
+                muzzle_crown(0.011, 0.0065, 0.005, -0.796),
                 // Carry handle over the jacket.
                 block([0.012, 0.03, 0.012], [0., -0.03, -0.64], Metal),
                 block([0.012, 0.03, 0.012], [0., -0.03, -0.7], Metal),
@@ -528,9 +564,24 @@ fn frame(look: Look) -> Vec<Part> {
                 // Scope rail.
                 block([0.019, 0.004, 0.34], [0., -0.029, -0.4], Rubber),
             ];
-            // Jacket perforations, through both sides.
-            for z in [-0.625, -0.65, -0.675] {
-                parts.push(block([0.046, 0.016, 0.018], [0., -0.068, z], Rubber));
+            for (z, width) in [
+                (-0.608, 0.016),
+                (-0.6375, 0.007),
+                (-0.6625, 0.007),
+                (-0.692, 0.016),
+            ] {
+                parts.push(bronze_panel([0.044, 0.016, width], [0., -0.068, z]));
+            }
+            for side in [-1., 1.] {
+                // Folded bipod feet, locking collars and pivot pins.
+                let x = side * 0.022;
+                parts.push(tube(0.009, 0.021, [x, -0.1, -0.772], Rubber));
+                parts.push(tube(0.008, 0.007, [x, -0.1, -0.755], OpticTrim));
+                parts.push(across(0.006, 0.005, [side * 0.031, -0.1, -0.6], Optic));
+                parts.push(across(0.003, 0.002, [side * 0.034, -0.1, -0.6], Metal));
+            }
+            for z in [-0.64, -0.7] {
+                parts.push(across(0.0035, 0.014, [0., -0.022, z], OpticTrim));
             }
             for i in 0..25 {
                 let z = -0.24 - i as f32 * 0.013;
@@ -559,7 +610,11 @@ fn frame(look: Look) -> Vec<Part> {
                     Rubber,
                 ));
             }
-            parts.push(block([0.044, 0.005, 0.015], [0., -0.031, -0.21], OpticTrim));
+            parts.push(block([0.044, 0.005, 0.015], [0., -0.031, -0.21], Metal));
+            for x in [-0.015, 0.015] {
+                parts.push(upright(0.0042, 0.0015, [x, -0.028, -0.21], OpticTrim));
+                parts.push(upright(0.0024, 0.001, [x, -0.0275, -0.21], Rubber));
+            }
             for z in [-0.26, -0.38, -0.50] {
                 parts.push(upright(0.004, 0.001, [0., -0.0198, z], Rubber));
                 parts.push(upright(0.0025, 0.001, [0., -0.0195, z], Metal));
@@ -588,28 +643,28 @@ fn frame(look: Look) -> Vec<Part> {
 
 fn material(tone: Tone) -> StandardMaterial {
     let (rgb, metallic, roughness) = match tone {
-        Tone::Metal => (0x26292c, 0.6, 0.45),
+        Tone::Metal => (0x343437, 0.38, 0.64),
         Tone::Stock => (0x676742, 0., 0.78),
-        Tone::Body => (0x865937, 0.47, 0.51),
-        Tone::Optic => (0x101112, 0.48, 0.31),
-        Tone::Knurl => (0x292a29, 0.52, 0.49),
-        Tone::OpticTrim => (0x57534a, 0.65, 0.38),
+        Tone::Body => (0x865933, 0.30, 0.66),
+        Tone::Optic => (0x27272a, 0.30, 0.62),
+        Tone::Knurl => (0x20201f, 0.22, 0.70),
+        Tone::OpticTrim => (0x534b40, 0.44, 0.64),
         Tone::Rubber => (0x111111, 0., 0.95),
-        Tone::Lens => (0x15353f, 0., 0.19),
-        Tone::OliveLens => (0x031015, 0., 0.12),
+        Tone::Lens => (0x081b20, 0., 0.12),
+        Tone::OliveLens => (0x08171f, 0., 0.12),
     };
     StandardMaterial {
         base_color: scene::color(rgb),
         metallic,
         perceptual_roughness: roughness,
         reflectance: match tone {
-            Tone::OliveLens => 0.60,
-            Tone::Lens => 0.78,
-            _ => 0.5,
+            Tone::OliveLens => 0.36,
+            Tone::Lens => 0.34,
+            _ => 0.29,
         },
         specular_tint: match tone {
             Tone::OliveLens => scene::color(0x9fe5ec),
-            Tone::Lens => scene::color(0xe4dbff),
+            Tone::Lens => scene::color(0x86cbd1),
             _ => Color::WHITE,
         },
         ..default()
@@ -676,7 +731,7 @@ fn grain(tone: Tone) -> Image {
                 // wrap the pattern around the collar without a seam.
                 Tone::Knurl => {
                     let ridge = |d: u32| (d % 16).abs_diff(8) as u8;
-                    153 + 11 * ridge(x + y).min(ridge(x + SIZE - y)) + noise()
+                    182 + 7 * ridge(x + y).min(ridge(x + SIZE - y)) + noise()
                 }
                 Tone::Body => {
                     // Periodic variation across the coating. Short broken
@@ -745,7 +800,7 @@ fn olive_stock_mesh() -> Mesh {
 }
 
 fn scope_ring_mesh(outer: f32, inner: f32, length: f32, knurled: bool) -> Mesh {
-    let sides: u32 = if knurled { 72 } else { 32 };
+    let sides: u32 = if knurled { 144 } else { 48 };
     let half = length * 0.5;
     let bevel = ((outer - inner) * 0.30).min(length * 0.12);
     let cross_section = [
@@ -766,15 +821,15 @@ fn scope_ring_mesh(outer: f32, inner: f32, length: f32, knurled: bool) -> Mesh {
             let (sin, cos) = (std::f32::consts::TAU * i as f32 / sides as f32).sin_cos();
             let groove = knurled && matches!(n, 1 | 2) && i % 2 == 0;
             let radius = if groove {
-                radius - bevel * 0.55
+                radius - bevel * 0.38
             } else {
                 radius
             };
             vertices.push([radius * cos, radius * sin, z]);
             let shade = if groove {
-                0.58
-            } else if matches!(n, 0 | 3) {
-                1.0
+                0.65
+            } else if matches!(n, 0 | 3 | 4) {
+                1.45
             } else if matches!(n, 5 | 6) {
                 0.46
             } else {
@@ -905,7 +960,7 @@ fn mesh(shape: Shape) -> Mesh {
             return Sphere::new(radius)
                 .mesh()
                 .uv(48, 24)
-                .scaled_by(vec3(1., 1., 0.36));
+                .scaled_by(vec3(1., 1., 0.245));
         }
         Shape::ScopeRing {
             outer,
