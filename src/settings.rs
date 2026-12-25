@@ -584,10 +584,22 @@ struct SavedConfig {
     /// Screen-space ambient occlusion on the world camera (#172).
     #[serde(default)]
     ambient_occlusion: bool,
+    /// Read the mouse's own movement instead of the accelerated system
+    /// motion (#126).
+    #[serde(default = "default_raw_mouse")]
+    raw_mouse: bool,
 }
 
 fn default_fullscreen() -> bool {
     true
+}
+
+/// Raw mouse input (#126) reads the mouse's own movement instead of the
+/// accelerated system motion. Only macOS adds acceleration to that motion.
+pub(super) const RAW_MOUSE: bool = cfg!(target_os = "macos");
+
+fn default_raw_mouse() -> bool {
+    RAW_MOUSE
 }
 
 fn read_graphics<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Detail, D::Error> {
@@ -701,6 +713,9 @@ fn to_text(cfg: &SavedConfig) -> String {
         "# true skips scenery hidden behind walls and terrain (experimental)\nocclusion_culling = {}\n",
         cfg.occlusion_culling
     );
+    if RAW_MOUSE {
+        out += &format!("raw_mouse = {}\n", cfg.raw_mouse);
+    }
     out += "\n[keys]\n# action = key[, alternate key]\n";
     out += &format!("aim_down_sights = {}", cfg.aim.primary.name());
     if let Some(alt) = cfg.aim.alt {
@@ -746,6 +761,7 @@ fn from_text(text: &str) -> SavedConfig {
         dynamic: Dynamic::default(),
         occlusion_culling: false,
         ambient_occlusion: false,
+        raw_mouse: default_raw_mouse(),
     };
     let mut keys = false;
     for line in text.lines().map(str::trim) {
@@ -788,6 +804,7 @@ fn from_text(text: &str) -> SavedConfig {
                     cfg.dynamic = cfg.dynamic.validated();
                 }
                 "occlusion_culling" => cfg.occlusion_culling = value.parse().unwrap_or(false),
+                "raw_mouse" => cfg.raw_mouse = value.parse().unwrap_or(cfg.raw_mouse),
                 "aim_down_sights_mode" if value.eq_ignore_ascii_case("toggle") => {
                     cfg.aim.mode = AimMode::Toggle
                 }
@@ -854,6 +871,7 @@ fn load_saved() -> SavedConfig {
             dynamic: Dynamic::default(),
             occlusion_culling: false,
             ambient_occlusion: false,
+            raw_mouse: default_raw_mouse(),
         };
     };
     match std::fs::read(&path) {
@@ -872,6 +890,7 @@ fn load_saved() -> SavedConfig {
                 dynamic: Dynamic::default(),
                 occlusion_culling: false,
                 ambient_occlusion: false,
+                raw_mouse: default_raw_mouse(),
             })
         }
         Err(_) => SavedConfig {
@@ -888,6 +907,7 @@ fn load_saved() -> SavedConfig {
             dynamic: Dynamic::default(),
             occlusion_culling: false,
             ambient_occlusion: false,
+            raw_mouse: default_raw_mouse(),
         },
     }
 }
@@ -961,6 +981,7 @@ fn saved_from(
         dynamic: Dynamic::default(),
         occlusion_culling: false,
         ambient_occlusion: false,
+        raw_mouse: default_raw_mouse(),
     }
 }
 
@@ -973,6 +994,7 @@ pub(super) struct Settings {
     pub open: bool,
     pub sensitivity: f32,
     pub invert: bool,
+    pub raw_mouse: bool,
     volume: f32,
     // Active (persisted) state.
     bindings: Vec<Binding>,
@@ -983,6 +1005,7 @@ pub(super) struct Settings {
     // Draft (uncommitted) state — mirrors active until the user edits.
     draft_sensitivity: f32,
     draft_invert: bool,
+    draft_raw_mouse: bool,
     draft_volume: f32,
     draft_bindings: Vec<Binding>,
     draft_aim: AimBinding,
@@ -1018,9 +1041,11 @@ impl Default for Settings {
             open: false,
             sensitivity: saved.sensitivity.clamp(0.1, 4.0),
             invert: saved.invert,
+            raw_mouse: saved.raw_mouse,
             volume: saved.volume.clamp(0., 1.),
             draft_sensitivity: saved.sensitivity.clamp(0.1, 4.0),
             draft_invert: saved.invert,
+            draft_raw_mouse: saved.raw_mouse,
             draft_volume: saved.volume.clamp(0., 1.),
             draft_bindings: bindings.clone(),
             bindings,
@@ -1188,6 +1213,7 @@ impl Settings {
     fn apply(&mut self) {
         self.sensitivity = self.draft_sensitivity.clamp(0.1, 4.0);
         self.invert = self.draft_invert;
+        self.raw_mouse = self.draft_raw_mouse;
         self.volume = self.draft_volume;
         self.bindings = self.draft_bindings.clone();
         self.aim = self.draft_aim;
@@ -1213,6 +1239,7 @@ impl Settings {
         saved.dynamic = self.dynamic;
         saved.occlusion_culling = self.occlusion_culling;
         saved.ambient_occlusion = self.ambient_occlusion;
+        saved.raw_mouse = self.raw_mouse;
         match save_config(&saved) {
             Ok(()) => self.set_status("Saved."),
             Err(err) => self.set_status(format!("Save failed: {err}")),
@@ -1222,6 +1249,7 @@ impl Settings {
     fn cancel(&mut self) {
         self.draft_sensitivity = self.sensitivity;
         self.draft_invert = self.invert;
+        self.draft_raw_mouse = self.raw_mouse;
         self.draft_volume = self.volume;
         self.draft_bindings = self.bindings.clone();
         self.draft_aim = self.aim;
@@ -1240,6 +1268,7 @@ impl Settings {
         self.draft_ambient_occlusion = false;
         self.draft_sensitivity = 1.0;
         self.draft_invert = false;
+        self.draft_raw_mouse = default_raw_mouse();
         self.draft_volume = 1.0;
         self.capturing = None;
         self.set_status("Defaults restored. Apply to save.");
@@ -1248,6 +1277,7 @@ impl Settings {
     fn draft_changed(&self) -> bool {
         self.draft_sensitivity != self.sensitivity
             || self.draft_invert != self.invert
+            || self.draft_raw_mouse != self.raw_mouse
             || self.draft_volume != self.volume
             || self.draft_bindings != self.bindings
             || self.draft_aim != self.aim
@@ -1537,6 +1567,12 @@ struct VolumePlus;
 struct InvertButton;
 #[derive(Component)]
 struct InvertLabel;
+#[derive(Component)]
+struct RawMouseButton;
+#[derive(Component)]
+struct RawMouseLabel;
+#[derive(Component)]
+struct RawMouseNote;
 #[derive(Component)]
 struct DefaultsBtn;
 #[derive(Component)]
@@ -2112,6 +2148,9 @@ fn build_details(body: &mut ChildSpawnerCommands) {
         build_diagram(side);
         build_sensitivity(side);
         build_invert(side);
+        if RAW_MOUSE {
+            build_raw_mouse(side);
+        }
         build_audio(side);
     });
 }
@@ -2393,6 +2432,80 @@ fn build_invert(side: &mut ChildSpawnerCommands) {
     });
 }
 
+fn build_raw_mouse(side: &mut ChildSpawnerCommands) {
+    side.spawn(Node {
+        column_gap: px(8),
+        align_items: AlignItems::Center,
+        margin: UiRect::top(px(10)),
+        ..default()
+    })
+    .with_children(|row| {
+        row.spawn(Node {
+            flex_grow: 1.,
+            ..default()
+        })
+        .with_children(|c| {
+            c.spawn(text_small("Raw mouse input", pal::TEXT, 12.));
+        });
+        row.spawn((
+            RawMouseButton,
+            Button,
+            Node {
+                padding: UiRect::axes(px(10), px(4)),
+                ..default()
+            },
+            BackgroundColor(pal::KEY_BG),
+        ))
+        .with_children(|c| {
+            c.spawn((
+                RawMouseLabel,
+                Text::new("On"),
+                TextFont {
+                    font_size: 12.,
+                    ..default()
+                },
+                TextColor(pal::TEXT),
+            ));
+        });
+    });
+    side.spawn((
+        RawMouseNote,
+        Text::new(""),
+        TextFont {
+            font_size: 11.,
+            ..default()
+        },
+        TextColor(pal::TEXT_MUTED),
+        Node {
+            max_width: percent(100),
+            margin: UiRect::top(px(4)),
+            ..default()
+        },
+    ));
+}
+
+/// Why raw mouse input is not in use although it is switched on.
+fn raw_mouse_note(on: bool) -> &'static str {
+    #[cfg(target_os = "macos")]
+    if on {
+        use super::raw_mouse::{Status, status};
+        match status() {
+            Status::Denied => {
+                return "Using accelerated input. Add First Contact to \
+                        System Settings > Privacy & Security > Input Monitoring, then \
+                        restart the game for raw mouse input.";
+            }
+            Status::Failed => {
+                return "Raw mouse input could not start, so the system's accelerated \
+                        movement is used.";
+            }
+            _ => {}
+        }
+    }
+    let _ = on;
+    ""
+}
+
 fn build_footer(panel: &mut ChildSpawnerCommands) {
     panel
         .spawn((
@@ -2469,7 +2582,8 @@ type InteractionTuple<'a> = (
     Option<&'a ApplyBtn>,
     Option<&'a SensMinus>,
     Option<&'a SensPlus>,
-    Option<&'a InvertButton>,
+    // Nested: a query tuple holds at most 15 items.
+    (Option<&'a InvertButton>, Option<&'a RawMouseButton>),
     Option<&'a VolumeMinus>,
     Option<&'a VolumePlus>,
     Option<&'a AimModeButton>,
@@ -2487,6 +2601,8 @@ type TextTuple<'a> = (
     Option<&'a DetailKeyChip>,
     Option<&'a SensValue>,
     Option<&'a InvertLabel>,
+    Option<&'a RawMouseLabel>,
+    Option<&'a RawMouseNote>,
     Option<&'a StatusLabel>,
     Option<&'a VolumeValue>,
     Option<&'a AimModeLabel>,
@@ -2668,7 +2784,7 @@ fn menu(
         apply,
         dec,
         inc,
-        invert,
+        (invert, raw),
         quieter,
         louder,
         aim_mode,
@@ -2717,6 +2833,9 @@ fn menu(
         }
         if invert.is_some() && pressed {
             action = Action::ToggleInvert;
+        }
+        if raw.is_some() && pressed {
+            action = Action::ToggleRawMouse;
         }
         if quieter.is_some() && pressed {
             action = Action::Volume(-VOLUME_STEP);
@@ -2803,6 +2922,8 @@ fn menu(
         chip,
         sens_val,
         invert_lbl,
+        raw_lbl,
+        raw_note,
         status,
         volume,
         aim_mode,
@@ -2832,6 +2953,15 @@ fn menu(
         }
         if invert_lbl.is_some() {
             text.0 = if s.draft_invert { "On" } else { "Off" }.into();
+        }
+        if raw_lbl.is_some() {
+            text.0 = if s.draft_raw_mouse { "On" } else { "Off" }.into();
+        }
+        if raw_note.is_some() {
+            let note = raw_mouse_note(s.raw_mouse && s.draft_raw_mouse);
+            if text.0 != note {
+                text.0 = note.into();
+            }
         }
         if status.is_some() {
             text.0 = s.status.clone();
@@ -2959,6 +3089,7 @@ enum Action {
     Apply,
     Sensitivity(f32),
     ToggleInvert,
+    ToggleRawMouse,
     ToggleAimMode,
     Volume(f32),
 }
@@ -2990,6 +3121,9 @@ fn static_dispatch(s: &mut Settings, action: Action) {
         }
         Action::ToggleInvert => {
             s.draft_invert = !s.draft_invert;
+        }
+        Action::ToggleRawMouse => {
+            s.draft_raw_mouse = !s.draft_raw_mouse;
         }
         Action::ToggleAimMode => {
             s.draft_aim.mode = match s.draft_aim.mode {
@@ -3026,15 +3160,18 @@ impl Settings {
             dynamic: Dynamic::default(),
             occlusion_culling: false,
             ambient_occlusion: false,
+            raw_mouse: default_raw_mouse(),
         };
         let bindings = bindings_from_saved(&saved);
         Self {
             open: false,
             sensitivity: 1.0,
             invert: false,
+            raw_mouse: RAW_MOUSE,
             volume: 1.0,
             draft_sensitivity: 1.0,
             draft_invert: false,
+            draft_raw_mouse: RAW_MOUSE,
             draft_volume: 1.0,
             draft_bindings: bindings.clone(),
             bindings,
@@ -3099,6 +3236,36 @@ mod tests {
         let text = to_text(&taa);
         assert!(text.contains("\nanti_aliasing = taa\n"), "{text}");
         assert_eq!(from_text(&text).anti_aliasing, AntiAliasing::Taa);
+    }
+
+    #[test]
+    fn raw_mouse_input_defaults_on_for_macos_and_applies_like_any_setting() {
+        assert_eq!(from_text("").raw_mouse, cfg!(target_os = "macos"));
+        let mut s = Settings::fresh();
+        assert_eq!(s.raw_mouse, RAW_MOUSE);
+        static_dispatch(&mut s, Action::ToggleRawMouse);
+        assert!(s.draft_changed());
+        s.cancel();
+        assert_eq!(s.draft_raw_mouse, RAW_MOUSE, "cancel keeps the old value");
+        static_dispatch(&mut s, Action::ToggleRawMouse);
+        s.restore_defaults();
+        assert_eq!(s.draft_raw_mouse, RAW_MOUSE);
+        if RAW_MOUSE {
+            let off = SavedConfig {
+                raw_mouse: false,
+                ..saved_from(
+                    1.0,
+                    false,
+                    1.0,
+                    &default_bindings(),
+                    AimBinding::default(),
+                    Detail::High,
+                )
+            };
+            let text = to_text(&off);
+            assert!(text.contains("\nraw_mouse = false\n"), "{text}");
+            assert!(!from_text(&text).raw_mouse);
+        }
     }
 
     #[test]

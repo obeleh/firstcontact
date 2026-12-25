@@ -29,6 +29,13 @@ The client and Linux dedicated server share movement and shooting physics with 6
 
 ## Controls
 
+On macOS, **F1 → Raw mouse input** defaults to on. To use it with a USB
+or Bluetooth mouse, add First Contact in **System Settings → Privacy &
+Security → Input Monitoring** and restart the game. With the cursor locked,
+aim uses relative mouse counts and the in-game sensitivity. Without access
+or raw movement reports, the game uses normal macOS input. Your system
+pointer settings stay unchanged.
+
 | Key | Action |
 | --- | --- |
 | **WASD / Shift / C / Z / Q / E** | Move, sprint, crouch, prone, lean left/right |
