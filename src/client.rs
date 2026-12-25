@@ -902,6 +902,8 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level, m
         )
         .add_systems(Update, (chat_display, kill_feed::update, console::update));
     let prefs = settings::Settings::default();
+    // The mixer starts at the saved level, before the first sound (#598).
+    let volume = prefs.volume();
     let detail = prefs.graphics();
     let anti_aliasing = prefs.anti_aliasing();
     let hidden_scenery = scene::HiddenScenery {
@@ -909,6 +911,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level, m
     };
     let window_mode = fullscreen::mode(prefs.fullscreen());
     app.insert_resource(prefs)
+        .insert_resource(volume::MasterVolume::at(volume))
         .insert_resource(detail)
         .insert_resource(anti_aliasing)
         .insert_resource(hidden_scenery)
@@ -951,6 +954,12 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level, m
         .init_resource::<level_editor::LevelEditor>()
         .add_plugins(
             DefaultPlugins
+                .set(bevy::audio::AudioPlugin {
+                    global_volume: bevy::audio::GlobalVolume::new(bevy::audio::Volume::Linear(
+                        volume::MasterVolume::at(volume).level(),
+                    )),
+                    ..default()
+                })
                 .set(AssetPlugin {
                     file_path: if std::path::Path::new("assets").is_dir() {
                         std::env::current_dir()

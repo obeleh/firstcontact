@@ -8,7 +8,9 @@
 //!
 //! Persistence lives in `settings.cfg` in the game folder (#102): plain
 //! `key = value` lines with readable action and key names, so players can
-//! edit it in any text editor. When that folder is not writable the game
+//! edit it in any text editor. An installed game keeps it beside its
+//! executable however it is launched (#598); a development build keeps it in
+//! the checkout it runs from. When that folder is not writable the game
 //! falls back to `settings.json` in the OS user config directory. The
 //! menu system runs in `PreUpdate` before the gameplay input system so the
 //! client sees a consistent snapshot every frame.
@@ -655,8 +657,21 @@ pub(super) fn replays_dir() -> Option<PathBuf> {
     game_root().map(|root| root.join("replays"))
 }
 
+/// The folder that keeps `settings.cfg`: an installed game's own folder,
+/// where its executable sits beside `assets/`, whatever folder launched it
+/// (#598). A development build, whose executable has no `assets/` beside it,
+/// keeps the game folder of the checkout it runs from, so CI and test
+/// checkouts never share a player's settings.
+fn settings_root(exe: Option<PathBuf>, game: Option<PathBuf>) -> Option<PathBuf> {
+    let installed = exe
+        .as_deref()
+        .and_then(std::path::Path::parent)
+        .filter(|dir| dir.join("assets").is_dir());
+    installed.map(PathBuf::from).or(game)
+}
+
 fn text_path() -> Option<PathBuf> {
-    game_root().map(|root| root.join("settings.cfg"))
+    settings_root(std::env::current_exe().ok(), game_root()).map(|root| root.join("settings.cfg"))
 }
 
 /// `Move forward` becomes `move_forward`.
@@ -1244,6 +1259,14 @@ impl Settings {
     }
 
     fn save_active(&mut self) {
+        match save_config(&self.saved()) {
+            Ok(()) => self.set_status("Saved."),
+            Err(err) => self.set_status(format!("Save failed: {err}")),
+        }
+    }
+
+    /// The active settings as `settings.cfg` stores them.
+    fn saved(&self) -> SavedConfig {
         let mut saved = saved_from(
             self.sensitivity,
             self.invert,
@@ -1261,10 +1284,27 @@ impl Settings {
         saved.ambient_occlusion = self.ambient_occlusion;
         saved.raw_mouse = self.raw_mouse;
         saved.scroll_weapons = self.scroll_weapons;
-        match save_config(&saved) {
-            Ok(()) => self.set_status("Saved."),
-            Err(err) => self.set_status(format!("Save failed: {err}")),
+        saved
+    }
+
+    /// Closes the menu the normal way, with Esc (#598): the volume, which
+    /// plays as it is dragged, stays where the player left it and is saved
+    /// once; every other draft is discarded as before. A failed save stays
+    /// on the status line, which shows when the menu opens again.
+    fn leave(&mut self) {
+        let failed = if self.draft_volume == self.volume {
+            None
+        } else {
+            self.volume = self.draft_volume;
+            self.save_active();
+            Some(self.status.clone()).filter(|status| status.starts_with("Save failed"))
+        };
+        self.cancel();
+        if let Some(status) = failed {
+            warn!("Could not save the volume: {status}");
+            self.set_status(status);
         }
+        self.open = false;
     }
 
     fn cancel(&mut self) {
@@ -2783,8 +2823,7 @@ fn menu(
             }
         }
     } else if keys.just_pressed(KeyCode::Escape) {
-        s.cancel();
-        s.open = false;
+        s.leave();
         return;
     } else if s.tab == Tab::Controls && keys.just_pressed(KeyCode::Tab) {
         let i = Category::ALL.iter().position(|c| *c == s.category).unwrap();
@@ -3923,6 +3962,89 @@ mod tests {
         assert!(s.assign(fwd, Slot::Primary, KeyCode::F1).is_err());
         assert!(s.assign(fwd, Slot::Primary, KeyCode::F2).is_err());
         assert!(s.assign(fwd, Slot::Alt, KeyCode::Enter).is_err());
+    }
+
+    #[test]
+    fn leaving_audio_with_esc_keeps_and_saves_the_volume() {
+        for (steps, level) in [(20, 0.), (13, 0.35), (0, 1.)] {
+            let mut s = Settings::fresh();
+            s.open = true;
+            for _ in 0..steps {
+                static_dispatch(&mut s, Action::Volume(-VOLUME_STEP));
+            }
+            s.draft_sensitivity = 2.5;
+            s.leave();
+            assert!(!s.open);
+            assert!((s.volume() - level).abs() < 1e-4, "{level}: {}", s.volume());
+            assert!(
+                (s.volume - level).abs() < 1e-4,
+                "{level} becomes the setting"
+            );
+            assert_eq!(s.draft_sensitivity, 1.0, "other drafts are discarded");
+            // What is saved reads back as the same level.
+            let reloaded = from_text(&to_text(&s.saved()));
+            assert!((reloaded.volume - level).abs() < 1e-4, "{level} reloads");
+            assert_eq!(reloaded.sensitivity, 1.0);
+        }
+        // Esc in the menu leaves the same way.
+        let mut settings = Settings::fresh();
+        settings.open = true;
+        static_dispatch(&mut settings, Action::Volume(-VOLUME_STEP));
+        let mut app = App::new();
+        app.insert_resource(settings)
+            .insert_resource(Detail::High)
+            .insert_resource(Time::<Real>::default())
+            .insert_resource(ButtonInput::<KeyCode>::default())
+            .insert_resource(ButtonInput::<MouseButton>::default())
+            .add_systems(Startup, setup)
+            .add_systems(Update, menu);
+        app.update();
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::Escape);
+        app.update();
+        let s = app.world().resource::<Settings>();
+        assert!(!s.open, "Esc closes the menu");
+        assert!(
+            (s.volume - 0.95).abs() < 1e-4,
+            "and keeps the volume: {}",
+            s.volume
+        );
+        // Cancel still puts the volume back.
+        let mut s = Settings::fresh();
+        static_dispatch(&mut s, Action::Volume(-VOLUME_STEP));
+        static_dispatch(&mut s, Action::Cancel);
+        assert_eq!(s.volume(), 1.);
+        // Esc without a change writes nothing.
+        let mut s = Settings::fresh();
+        s.status.clear();
+        s.leave();
+        assert!(s.status.is_empty(), "no save: {:?}", s.status);
+    }
+
+    #[test]
+    fn an_installed_game_keeps_its_settings_whatever_folder_launches_it() {
+        let root = std::env::temp_dir().join(format!("fc-settings-root-{}", std::process::id()));
+        let installed = root.join("First Contact");
+        let dev = root.join("target/release");
+        std::fs::create_dir_all(installed.join("assets")).unwrap();
+        std::fs::create_dir_all(&dev).unwrap();
+        let checkout = Some(root.join("checkout"));
+        assert_eq!(
+            settings_root(Some(installed.join("first-contact")), checkout.clone()),
+            Some(installed.clone()),
+            "an installed game ignores the launch folder"
+        );
+        assert_eq!(
+            settings_root(Some(installed.join("first-contact")), None),
+            Some(installed)
+        );
+        assert_eq!(
+            settings_root(Some(dev.join("first-contact")), checkout.clone()),
+            checkout,
+            "a development build keeps its checkout's settings"
+        );
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
