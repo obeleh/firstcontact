@@ -251,17 +251,15 @@ pub fn view(map: &Range, poses: &[Pose], killer: u64, orbit: f32) -> Option<Tran
 pub fn crosshair(poses: &[Pose], killer: u64) -> Option<scene::Aim> {
     let pose = poses.iter().find(|p| p.id == killer && p.alive())?;
     // Only a sprint passes 3.8 m/s, so a pose's pace alone tells a run.
-    let stance = Player {
+    let mut aim = scene::Aim::of(&Player {
         height: pose.height,
+        jumped: pose.jumped,
         speed: pose.speed,
         jog: true,
         ..default()
-    }
-    .stance_recoil();
-    Some(scene::Aim {
-        recoil: pose.recoil,
-        stance,
-    })
+    });
+    aim.recoil = pose.recoil;
+    Some(aim)
 }
 
 /// Starts, advances and ends the replay, and plays its shots as the killer

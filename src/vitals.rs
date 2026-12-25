@@ -6,6 +6,8 @@ use injury::{Health, Region};
 #[derive(Component)]
 pub struct VitalsPanel;
 #[derive(Component)]
+pub(super) struct StanceText;
+#[derive(Component)]
 pub struct BodyMap;
 #[derive(Component)]
 pub struct Readout;
@@ -165,6 +167,12 @@ pub fn spawn(commands: &mut Commands, images: &mut Assets<Image>) {
                 })
                 .with_children(|col| {
                     col.spawn((
+                        StanceText,
+                        Text::new("STAND"),
+                        TextFont::from_font_size(18.),
+                        TextColor(scene::color(hud_style::TEXT_PRIMARY)),
+                    ));
+                    col.spawn((
                         Readout,
                         Text::new("100 HP"),
                         TextFont {
@@ -199,6 +207,7 @@ pub fn update(
         Res<Time<Fixed>>,
         Res<watch::Watch>,
     ),
+    mut stance: Single<&mut Text, (With<StanceText>, Without<Readout>, Without<InjuryNote>)>,
     mut panel: Single<&mut Outline, With<VitalsPanel>>,
     body: Single<&ImageNode, With<BodyMap>>,
     mut text: Single<(&mut Text, &mut TextColor), (With<Readout>, Without<InjuryNote>)>,
@@ -212,7 +221,23 @@ pub fn update(
         .as_deref()
         .and_then(|l| killcam::killer(l, &killcam, &p, fixed.overstep_fraction()))
         .or_else(|| watch.hud(&p));
-    let h = killer.as_ref().unwrap_or(&p).health;
+    let shown = killer.as_ref().unwrap_or(&p);
+    let h = shown.health;
+    let mut label = if shown.height < 1. {
+        "PRONE"
+    } else if shown.height < 1.6 {
+        "CROUCH"
+    } else {
+        "STAND"
+    }
+    .to_owned();
+    if h.shielded() && h.hp > 0 {
+        label.push_str(&format!("\nPROTECTED {:.1}s", h.shield as f32 * net::DT));
+    }
+    if shown.charge > 0. {
+        label.push_str(&format!("\nTHROW {}", throw_meter(shown.throw_strength())));
+    }
+    stance.set_if_neq(Text::new(label));
     let key = Some((h.hp, h.wounds, h.last));
     if *last == key {
         return;

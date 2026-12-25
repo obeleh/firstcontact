@@ -5,7 +5,7 @@
 //! around during warmup). Hides automatically the instant `Phase::Live` begins
 //! and returns between rounds without disconnecting.
 
-use super::{Controls, browser, hud_style, match_hud, scene, settings};
+use super::{Controls, browser, hud_style, match_hud, scene, scoreboard, settings};
 use crate::net::{self, Match, Phase, Score, Team};
 use crate::sim::Range;
 use bevy::prelude::*;
@@ -227,6 +227,28 @@ pub fn split_rosters(
     (gold, blue)
 }
 
+/// Keep the lobby controls accessible while showing both teams in Tab order.
+fn final_standings(scores: &[Score], team: Team, me: u64) -> String {
+    let rows = scoreboard::ranked(scores, Some(team));
+    if rows.is_empty() {
+        return "(empty)".into();
+    }
+    let mut table = String::from("  K   D   A     DMG  PLAYER");
+    for row in rows {
+        let tag = if row.id == me { " (you)" } else { "" };
+        let name = row.name.replace(['\r', '\n', '\t'], " ");
+        table.push_str(&format!(
+            "\n{:>3} {:>3} {:>3} {:>7}  {}{tag}",
+            row.kills,
+            row.deaths,
+            row.assists,
+            scoreboard::damage(row.stats.damage),
+            hud_style::truncate_name(&name, 20 - tag.len()),
+        ));
+    }
+    table
+}
+
 pub fn header_line(map_name: &str, game: Match) -> String {
     let phase = match game.phase {
         Phase::Warmup => "WARMUP — Waiting for players".to_owned(),
@@ -237,7 +259,12 @@ pub fn header_line(map_name: &str, game: Match) -> String {
         }
         Phase::Over(None) => format!("DRAW ({} - {})", game.score[0], game.score[1]),
     };
-    format!("/// MATCH LOBBY   /   {map_name}   /   {phase}")
+    let title = if matches!(game.phase, Phase::Over(_)) {
+        "FINAL SCOREBOARD"
+    } else {
+        "MATCH LOBBY"
+    };
+    format!("/// {title}   /   {map_name}   /   {phase}")
 }
 
 pub(super) fn setup(mut commands: Commands) {
@@ -625,12 +652,20 @@ pub(super) fn update(
     if let Ok(mut h) = header_q.single_mut() {
         h.0 = header_line(&map.title(), game);
     }
-    let (gold, blue) = split_rosters(link.scores(), link.id, lobby.ready);
+    let (gold, blue) = if matches!(game.phase, Phase::Over(_)) {
+        (
+            final_standings(link.scores(), Team::Gold, link.id),
+            final_standings(link.scores(), Team::Blue, link.id),
+        )
+    } else {
+        let (gold, blue) = split_rosters(link.scores(), link.id, lobby.ready);
+        (gold.join("\n"), blue.join("\n"))
+    };
     if let Ok(mut r) = gold_q.single_mut() {
-        r.0 = gold.join("\n");
+        r.set_if_neq(Text::new(gold));
     }
     if let Ok(mut b) = blue_q.single_mut() {
-        b.0 = blue.join("\n");
+        b.set_if_neq(Text::new(blue));
     }
     if let Ok(mut lbl) = ready_q.single_mut() {
         lbl.0 = if lobby.ready { "Unready" } else { "Ready" }.into();
@@ -888,6 +923,22 @@ mod tests {
         let (gold, blue) = split_rosters(&scores, 1, true);
         assert_eq!(gold, vec!["Finch (you)  [READY]"]);
         assert_eq!(blue, vec!["Viper"]);
+        assert!(header_line("Embassy", over).contains("FINAL SCOREBOARD"));
+        let mut final_scores = scores.to_vec();
+        let mut leader = scores[0].clone();
+        leader.id = 3;
+        leader.name = "Ace".into();
+        leader.assists = 3;
+        leader.stats.damage = 1234;
+        final_scores.push(leader);
+        let table = final_standings(&final_scores, Team::Gold, 1);
+        let mut lines = table.lines().skip(1);
+        assert_eq!(
+            lines.next().unwrap().split_whitespace().collect::<Vec<_>>(),
+            ["2", "1", "3", "1,234", "Ace"]
+        );
+        assert!(lines.next().unwrap().ends_with("Finch (you)"));
+        assert!(lines.next().is_none());
         let mut long = scores.clone();
         long[0].name = "名".repeat(64);
         let line = &split_rosters(&long, 1, true).0[0];
