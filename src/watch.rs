@@ -419,7 +419,7 @@ impl Watch {
         self.crosshair()
             && self
                 .view_weapon()
-                .is_some_and(|(_, player)| player.scoped())
+                .is_some_and(|(_, player)| super::scope::through_optic(&player))
     }
 
     /// The crosshair shows through a living player's eyes, where it marks

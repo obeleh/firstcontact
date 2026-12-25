@@ -2687,7 +2687,7 @@ fn display(
     let fraction = fixed.overstep_fraction();
     let dead = p.health.hp == 0;
     // The scope draws its own crosshair.
-    let scoped = p.scoped();
+    let scoped = scope::through_optic(&p);
     let stowed = !rifle_in_hand(p.slot);
     for (mut visibility, is_rifle) in &mut rig_visibility {
         visibility.set_if_neq(if dead || scoped || (is_rifle && stowed) {
