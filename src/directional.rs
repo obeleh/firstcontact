@@ -105,6 +105,7 @@ pub fn update(p: Res<crate::sim::Player>, voices: Query<&Emitter>) {
 // Keep the initial crack, then let the low knock outlast the bright
 // overtones. Times are in clip seconds, before the slower playback rate.
 struct Steel {
+    hold: u32,
     gain: f32,
     decay: f32,
     low: f32,
@@ -117,8 +118,11 @@ impl Steel {
     fn new(rate: u32) -> Self {
         let hz = rate as f32;
         Self {
+            // The rifle report peaks after the crack. Keep the knock audible
+            // through that peak (~95 ms at the usual 0.57 playback speed).
+            hold: rate * 54 / 1000,
             gain: 1.,
-            decay: (-1. / (0.034 * hz)).exp(),
+            decay: (-1. / (0.023 * hz)).exp(),
             low: 0.,
             alpha: 1. - (-std::f32::consts::TAU * 540. / hz).exp(),
             bright: 1.,
@@ -128,10 +132,14 @@ impl Steel {
 
     fn filter(&mut self, sample: f32) -> f32 {
         self.low += (sample - self.low) * self.alpha;
-        let knock = 1.55 * self.low + 0.12 * sample;
+        let knock = (3.9 * self.low + 0.55 * sample).tanh();
         let output = self.gain * knock.lerp(sample, self.bright);
         self.bright *= self.fade;
-        self.gain *= self.decay;
+        if self.hold > 0 {
+            self.hold -= 1;
+        } else {
+            self.gain *= self.decay;
+        }
         output
     }
 }
@@ -235,10 +243,13 @@ fn steel_keeps_the_crack_and_damps_the_ring() {
     let damped = voice.decoder();
     let rate = original.sample_rate() as usize * 2;
     let mut attack = [0.; 2];
+    let mut knock = [0.; 2];
     let mut tail = [0.; 2];
     for (i, (a, b)) in original.zip(damped).enumerate() {
         let energy = if i < rate / 200 {
             &mut attack
+        } else if (rate / 50..rate / 18).contains(&i) {
+            &mut knock
         } else if i > rate / 8 {
             &mut tail
         } else {
@@ -248,6 +259,8 @@ fn steel_keeps_the_crack_and_damps_the_ring() {
         energy[1] += b * b;
     }
     assert!(attack[1] > 0.4 * attack[0], "{attack:?}");
+    // At 0.57x this overlaps the loudest part of the rifle report.
+    assert!(knock[1] > knock[0], "{knock:?}");
     assert!(tail[1] < 0.01 * tail[0], "{tail:?}");
 }
 
