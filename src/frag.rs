@@ -176,12 +176,15 @@ fn smoke_volume() -> Image {
                     - glam::Vec3::ONE;
                 let noise = super::sky::fbm_3d(Vec3::from_array(p.to_array()) * 4., 3);
                 let density = view.density_at(p * (4.4 - 1.6 * noise));
-                // Keep the 0.8-radius sight blocker dense, with a soft edge
-                // that reaches zero before the sides of the volume.
-                let core = ((0.72 - p.length()) * 10.).clamp(0., 1.);
-                let edge = ((0.96 - p.abs().max_element()) * 6.).clamp(0., 1.);
-                pixels
-                    .push((255. * density.max(core).min(1.) * edge * (0.45 + 0.55 * noise)) as u8);
+                // The sight blocker reaches 0.64 in texture space. Keep it
+                // opaque, but give incoming light a gradual path into it:
+                // Bevy attenuates light exponentially in dense samples.
+                let r = p.length();
+                let core = ((0.74 - r) / 0.12).clamp(0., 1.);
+                let edge = ((0.96 - r) / 0.32).clamp(0., 1.);
+                let wisps = density.max(core).clamp(0., 1.) * (0.45 + 0.55 * noise);
+                let veil = (0.08 + 0.14 * noise) * edge;
+                pixels.push((255. * (wisps * edge * edge).max(veil)) as u8);
             }
         }
     }
@@ -567,6 +570,16 @@ fn smoke_has_a_dense_core_and_clear_volume_boundaries() {
     assert!(data[(middle * side + middle) * side + middle] > 100);
     for (i, density) in data.into_iter().enumerate() {
         let coords = [i % side, i / side % side, i / (side * side)];
+        let r = (Vec3::from_array(coords.map(|c| c as f32 + 0.5)) * (2. / side as f32) - Vec3::ONE)
+            .length();
+        if r < 0.6 {
+            assert!(density > 100, "thin core at {coords:?}");
+        } else if (0.85..0.9).contains(&r) {
+            assert!(
+                (1..=32).contains(&density),
+                "missing or opaque fringe at {coords:?}"
+            );
+        }
         if coords.contains(&0) || coords.contains(&(side - 1)) {
             assert_eq!(density, 0, "visible box face at {coords:?}");
         }
