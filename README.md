@@ -48,7 +48,8 @@ pointer settings stay unchanged.
 | **F2** | Server browser |
 | **F3** | Resolution scale (High / Native / Performance); **F1 → Graphics** can also lower the world resolution to hold a target frame rate (`dynamic_resolution` in `settings.cfg`) |
 | **F4** | Pre-match / between-round team lobby |
-| **F5** | Server Controls (Admin login, match, bots, map switch, kick) |
+| **F5** | Server Controls (Admin login, match, bots, map switch, kick, Diagnostics Information) |
+| **I** | Toggle Inspect Last Shot after verifying the admin password with F5 or `/login <password>`. Local and lobby admins can use `/login` to unlock inspection. |
 | **F6** | Offline Level Editor (place cover/assets/spawns, save `.map.json`, playtest) |
 | **F8** | In-game feedback screenshot & crop (save locally with F6 or submit via lobby code) |
 | **F9** | Start or stop recording the match to `replays/` ([Record matches](docs/replays.md)) |
@@ -79,7 +80,7 @@ docker run --rm -p 4762:4762 -p 4762:4762/udp \
 - **Freeze time** holds every player at spawn for the first seconds of each round in the team modes: they can look around, aim, reload and switch weapons, but not move or fire. Set `FC_FREEZE` to 0–30 seconds (default 10, 0 turns it off). Admins can use F5 or `/freeze <seconds>` to change it from the next round.
 - **Map rotation**: set `FC_MAP_ROTATION` to a comma-separated list of maps, for example `embassy,range,castle`. In the team modes the server moves to the next map in the list when the match results have shown. Admins can use `/map next` to move on at once. Connected players follow the server to the new map without rejoining. Without the variable the map changes only when an admin uses `/map`.
 - **Rifle finish** — Press **K** and click **Factory**, **Service** or **Field**, or use Left/Right. Press Enter to apply or Esc to cancel. A finish alone keeps your ammunition and reload progress. Other players see your choice, which stays through kit changes and respawns for this session.
-- **Common commands**: `/map <range|embassy|castle>`, `/map next`, `/match <start|restart|end>`, `/bot add [1-5]`, `/bot remove [id|name]`, `/team <red|blue|auto>`, `/role <rifleman|sniper|medic|grenadier> [rifle [finish]]`, `/finish <factory|service|field>` (or **K**, the kit menu), `/name <name>` (alias `/nick`), `/kick <id|name>`, `/status`, `/help`.
+- **Common commands**: `/map <range|embassy|castle>`, `/map next`, `/match <start|restart|end>`, `/bot add [1-5]`, `/bot remove [id|name|all]`, `/team <red|blue|auto>`, `/role <rifleman|sniper|medic|grenadier> [rifle [finish]]`, `/finish <factory|service|field>` (or **K**, the kit menu), `/name <name>` (alias `/nick`), `/kick <id|name>`, `/status`, `/help`.
 - **Bots** (`/bot add [1-5]`) plan walking routes over any map's ground, through doorways and up stairs and ramps, to the enemies they lost and to patrol spawns; see [docs/bots.md](docs/bots.md).
 - **Switching teams**: a player cannot leave their team with fewer humans than the one they join. When a bot plays on the full team, it takes the player's old place instead, so both teams keep their size. Switching during a live round still costs a life.
 - Clients automatically download missing or updated maps and bundled/scene `.glb` art over TCP before spawning (verified by SHA-256, cached locally). F1 Settings › STORAGE shows the cache folder; players can open it, choose another folder, or restore the platform default. `FIRST_CONTACT_MAP_CACHE=<dir>` overrides the choice. Joins and map switches load in the background and show their stage (checking the cache, downloading with percent, verifying, loading); a failed switch retries twice before offering a rejoin.

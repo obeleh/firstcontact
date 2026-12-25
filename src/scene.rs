@@ -677,7 +677,7 @@ pub fn setup(
             Visibility::default(),
         ))
         .with_children(|body| kit::soldier(body, &assets, None, rifle_models::Owner::Local, 0));
-    // The minimap stacks above the stance panel in the bottom-left corner.
+    // The location stays below the minimap even with diagnostics hidden.
     let column = commands
         .spawn((
             Node {
@@ -691,11 +691,26 @@ pub fn setup(
             },
             bevy::ui::FocusPolicy::Pass,
         ))
-        .with_children(|column| minimap::spawn(column, &mut images))
+        .with_children(|column| {
+            minimap::spawn(column, &mut images);
+            column.spawn((
+                callout::Location,
+                Text::default(),
+                TextFont::from_font_size(18.),
+                TextColor(Color::WHITE),
+                TextShadow::default(),
+                Node {
+                    display: Display::None,
+                    ..default()
+                },
+            ));
+        })
         .id();
     commands
         .spawn((
+            DiagnosticsPanel,
             Node {
+                display: Display::None,
                 padding: UiRect::axes(px(hud_style::PAD_X), px(hud_style::PAD_Y)),
                 flex_direction: FlexDirection::Column,
                 row_gap: px(4),
@@ -708,21 +723,8 @@ pub fn setup(
         ))
         .with_children(|panel| {
             panel.spawn((
-                callout::Location,
+                DiagnosticTitle,
                 Text::default(),
-                TextFont {
-                    font_size: 16.,
-                    ..default()
-                },
-                TextColor(color(hud_style::ACCENT_NORMAL)),
-                Node {
-                    display: Display::None,
-                    ..default()
-                },
-            ));
-            panel.spawn((
-                StanceLabel,
-                Text::new("STAND"),
                 TextFont {
                     font_size: 18.,
                     ..default()
@@ -817,6 +819,7 @@ pub fn setup(
             },
         ))
         .with_children(|dot| {
+            launcher_ladder(dot);
             for axis in [Vec2::X, Vec2::NEG_X, Vec2::Y, Vec2::NEG_Y] {
                 let size = Vec2::splat(1.5) + axis.abs() * 5.;
                 dot.spawn((
@@ -838,15 +841,100 @@ pub fn setup(
         });
 }
 
+const LAUNCHER_RANGES: [u16; 5] = [50, 75, 100, 125, 150];
+
+#[derive(Component)]
+pub(super) enum LadderMark {
+    Tick(f32),
+    Label(f32),
+    TooClose,
+}
+
+fn launcher_ladder(dot: &mut ChildSpawnerCommands) {
+    let hidden = Node {
+        position_type: PositionType::Absolute,
+        display: Display::None,
+        ..default()
+    };
+    for metres in LAUNCHER_RANGES {
+        let Some(angle) = launcher_elevation(metres as f32) else {
+            continue;
+        };
+        let width = if metres % 50 == 0 { 32. } else { 16. };
+        dot.spawn((
+            LadderMark::Tick(angle),
+            Node {
+                left: px(1.5 - width / 2.),
+                width: px(width),
+                height: px(1.5),
+                ..hidden.clone()
+            },
+            BackgroundColor(Color::srgba(1., 0.96, 0.8, 0.9)),
+            Outline {
+                width: px(1.),
+                offset: px(0.),
+                color: Color::srgba(0., 0., 0., 0.6),
+            },
+        ));
+        dot.spawn((
+            LadderMark::Label(angle),
+            Node {
+                left: px(23.),
+                ..hidden.clone()
+            },
+            Text::new(format!("{metres}m")),
+            TextFont::from_font_size(13.),
+            TextColor(Color::srgb(1., 0.96, 0.8)),
+            TextShadow::default(),
+        ));
+    }
+    dot.spawn((
+        LadderMark::TooClose,
+        Node {
+            left: px(-51.),
+            width: px(106.),
+            top: px(-38.),
+            ..hidden
+        },
+        Text::new(format!("DUD  < {GRENADE_ARM_DIST}m")),
+        TextFont::from_font_size(16.),
+        TextColor(Color::srgb(1., 0.48, 0.19)),
+        TextShadow::default(),
+    ));
+}
+
+#[test]
+fn launcher_marks_land_at_eye_height_on_the_labelled_target() {
+    for metres in LAUNCHER_RANGES {
+        let distance = metres as f32;
+        let mut map = Range::default();
+        let mut p = Player::default();
+        p.select_role(UnitRole::Grenadier);
+        p.slot = WeaponSlot::Launcher;
+        p.pitch = launcher_elevation(distance).unwrap();
+        let target = p.eye() + Vec3::NEG_Z * distance;
+        map.block("wall", target + Vec3::NEG_Z * 0.1, vec3(10., 10., 0.2), 0);
+        assert!(!p.launcher_too_close(&map));
+        let blast = p.fire_grenade(&map).unwrap();
+        assert!(
+            blast.armed && blast.impact.distance(target) < 0.01,
+            "{metres}m: {:?}",
+            blast.impact
+        );
+    }
+    assert!(launcher_elevation(200.).is_none());
+}
+
 #[derive(Component)]
 pub struct RecoilMark(Vec2);
 
 /// What opens the crosshair's marks: the recoil throwing the aim, in
-/// radians, and the stance's recoil factor.
+/// radians, movement spread and the stance's recoil factor.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Aim {
     pub recoil: f32,
     pub stance: f32,
+    pub spread: f32,
 }
 
 impl Aim {
@@ -854,6 +942,7 @@ impl Aim {
         Self {
             recoil: p.recoil.hypot(p.kick),
             stance: p.stance_recoil(),
+            spread: p.movement_spread(),
         }
     }
 }
@@ -866,16 +955,17 @@ pub struct ReplayAim(pub Option<Aim>);
 fn recoil_radius(aim: Aim, height: f32, fov: f32) -> f32 {
     // Project the recoverable angular offset onto the HUD. The dot remains the aim point.
     // At rest the gap previews how hard the stance lets the next shot kick.
-    3. + 6. * aim.stance + 0.5 * height * aim.recoil.tan() / (0.5 * fov).tan()
+    3. + 6. * aim.stance + 0.5 * height * (aim.recoil + aim.spread).tan() / (0.5 * fov).tan()
 }
 
 pub fn reticle(
     p: Res<Player>,
-    replay: Res<ReplayAim>,
-    watch: Res<super::watch::Watch>,
+    (replay, watch): (Res<ReplayAim>, Res<super::watch::Watch>),
     window: Single<&Window>,
     lens: Single<&Projection, With<Camera3d>>,
+    (controls, map): (Res<Controls>, Res<Range>),
     mut marks: Query<(&RecoilMark, &mut Node)>,
+    mut ladder: Query<(&LadderMark, &mut Node), Without<RecoilMark>>,
 ) {
     let Projection::Perspective(lens) = &**lens else {
         return;
@@ -885,8 +975,38 @@ pub fn reticle(
         .and_then(|(poses, id)| super::killcam::crosshair(poses, id?))
         .or(replay.0)
         .unwrap_or_else(|| Aim::of(&p));
+    let launcher = p.slot == WeaponSlot::Launcher && replay.0.is_none() && watch.shown().is_none();
+    let focal = 0.5 * window.height() / (0.5 * lens.fov).tan();
+    for (mark, mut node) in &mut ladder {
+        let visible = launcher
+            && match *mark {
+                LadderMark::TooClose => p.launcher_too_close(&map),
+                LadderMark::Tick(angle) => {
+                    node.top = px(0.75 + focal * angle.tan());
+                    true
+                }
+                LadderMark::Label(angle) => {
+                    node.top = px(focal * angle.tan() - 6.);
+                    controls.aim.active
+                }
+            };
+        let display = if visible {
+            Display::Flex
+        } else {
+            Display::None
+        };
+        if node.display != display {
+            node.display = display;
+        }
+    }
     let radius = recoil_radius(aim, window.height(), lens.fov);
     for (mark, mut node) in &mut marks {
+        // Keep the horizontal spread indicators clear of the range ladder.
+        node.display = if launcher && mark.0.y != 0. {
+            Display::None
+        } else {
+            Display::Flex
+        };
         let corner = Vec2::splat(0.75) + mark.0 * radius - mark.0.abs() * 2.5;
         node.left = px(corner.x);
         node.top = px(corner.y);
@@ -930,12 +1050,48 @@ fn the_resting_reticle_tightens_braced_and_widens_on_the_run() {
         "{prone} {kneel} {stand} {run}"
     );
     assert_eq!(r(1.75, true, 0.), stand, "holding sprint without running");
+    let jump = Player {
+        jumped: true,
+        ..default()
+    };
+    assert!(recoil_radius(Aim::of(&jump), 720., 1.05) > run);
+    assert!(run > stand * 2.);
     // A ladder opens the marks wider than a run (#517).
     let climbing = Player {
         climbing: true,
         ..default()
     };
     assert!(recoil_radius(Aim::of(&climbing), 720., 1.05) > run);
+}
+
+#[derive(Component)]
+pub(super) struct DiagnosticsPanel;
+
+pub(super) fn show_diagnostics(controls: &Controls, link: Option<&net::Client>) -> bool {
+    // Connection failures and join progress must remain visible to everyone.
+    link.is_some_and(|l| {
+        l.error.is_some()
+            || l.id == 0
+            || l.join_progress().is_some()
+            || (l.admin() && controls.diagnostics)
+            || (l.can_inspect() && controls.debug)
+    })
+}
+
+pub(super) fn diagnostics(
+    controls: Res<Controls>,
+    link: Option<Res<net::Client>>,
+    mut panel: Single<&mut Node, With<DiagnosticsPanel>>,
+) {
+    let visible = show_diagnostics(&controls, link.as_deref());
+    let display = if visible {
+        Display::Flex
+    } else {
+        Display::None
+    };
+    if panel.display != display {
+        panel.display = display;
+    }
 }
 
 #[derive(Component)]

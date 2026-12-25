@@ -1802,7 +1802,7 @@ fn refresh_details<'a>(
     dirty
 }
 
-const BOT_USAGE: &str = "Use /bot add [skill 1-5] or /bot remove [bot number or name].";
+const BOT_USAGE: &str = "Use /bot add [skill 1-5] or /bot remove [bot number, name or all].";
 
 const BOT_NAMES: [&str; 50] = [
     "Rambo", "Batman", "John Doe", "Maverick", "Ghost", "Viking", "Bishop", "Cobra", "Nomad",
@@ -1893,7 +1893,7 @@ Admins only:
   /map <name>         switch map
   /map next           switch to the next map in the server's rotation
   /iff names|los|reticle|off   set teammate name visibility
-  /time default|dawn|day|night   set the time of day at once
+  /time default|dawn|day|sunset|night   set the time of day at once
   /weather default|clear|clouded|drizzle|rain|lightfog|densefog|storm
   /mode <mode>        switch mode (deathmatch|team|elimination|capture|snd)
   /match start|restart|end
@@ -1901,7 +1901,7 @@ Admins only:
   /teamkills 1-999    set the team-deathmatch winning score
   /kick <id or name>  disconnect a player
   /password <new>     change the admin password
-  /bot add [skill] | /bot remove [number or name]";
+  /bot add [skill] | /bot remove [number, name or all]";
 
 struct StatusRow {
     id: String,
@@ -2094,6 +2094,13 @@ fn bot_command(
             let bot = bots.pop().ok_or("No such bot.")?;
             Ok(format!("removed {}", bot_name(bot.index)))
         }
+        (Some("remove"), Some(target), None) if target.eq_ignore_ascii_case("all") => {
+            if bots.is_empty() {
+                return Err("No bots to remove.".into());
+            }
+            bots.clear();
+            Ok("removed all bots".into())
+        }
         (Some("remove"), Some(_), _) => {
             // A name may contain a space, like "John Doe".
             let wanted = text
@@ -2160,7 +2167,8 @@ struct Peer {
     name: Option<String>,
     admin: bool,
     /// The admin status this client was last told.
-    told_admin: bool,
+    told_admin: (bool, bool),
+    password_verified: bool,
     /// Owes this client the map list: on join, and when it asks (#204).
     owe_maps: bool,
     told_iff: Option<Iff>,
@@ -3500,9 +3508,15 @@ pub fn serve_with_art(
                 }
             }
         }
-        for p in peers.iter_mut().filter(|p| p.admin != p.told_admin) {
-            p.told_admin = p.admin;
-            let _ = p.wire.send(&transport::Reply::Admin(p.admin));
+        for p in peers
+            .iter_mut()
+            .filter(|p| (p.admin, p.password_verified) != p.told_admin)
+        {
+            p.told_admin = (p.admin, p.password_verified);
+            let _ = p.wire.send(&transport::Reply::Admin {
+                granted: p.admin,
+                password_verified: p.password_verified,
+            });
         }
         for p in peers
             .iter_mut()
@@ -3568,11 +3582,18 @@ pub fn serve_with_art(
             let result = if first == Some("/login") {
                 let guess = text.split_whitespace().nth(1).unwrap_or("");
                 match peers.iter_mut().find(|p| p.id == sender) {
-                    Some(p) if p.admin => Err("You are already an admin.".into()),
+                    Some(p) if p.password_verified => Err("You are already an admin.".into()),
                     Some(p) if p.failed_logins >= MAX_LOGINS => {
                         Err("Too many wrong passwords. Reconnect to try again.".into())
                     }
                     Some(p) if password.matches(guess) => {
+                        p.password_verified = true;
+                        if p.admin {
+                            let _ = p.wire.send(&transport::Reply::Notice(
+                                "Shot inspection unlocked. Press I to toggle.".into(),
+                            ));
+                            continue;
+                        }
                         p.admin = true;
                         Ok("is now a server admin".into())
                     }
@@ -3586,6 +3607,7 @@ pub fn serve_with_art(
                 match peers.iter_mut().find(|p| p.id == sender) {
                     Some(p) if p.admin => {
                         p.admin = false;
+                        p.password_verified = false;
                         Ok("is no longer a server admin".into())
                     }
                     _ => Err("You are not an admin.".into()),
@@ -5009,7 +5031,8 @@ pub fn serve_with_art(
                 stats: None,
                 name: restored_name,
                 admin,
-                told_admin: false,
+                told_admin: (false, false),
+                password_verified: false,
                 owe_maps: true,
                 told_iff: None,
                 told_panes: None,
@@ -5291,6 +5314,10 @@ mod prediction {
             poses.extend(self.others.iter().copied());
             let frame = crate::replay::Frame {
                 tick: self.authoritative_tick,
+                world: crate::replay::WorldState {
+                    environment: Some(self.channel.environment),
+                    sensors: self.sensors.clone(),
+                },
                 poses,
                 events: events.to_vec(),
                 kills,
@@ -5369,6 +5396,14 @@ mod prediction {
         /// Whether the server lets this client use the admin controls.
         pub fn admin(&self) -> bool {
             self.channel.admin
+        }
+        /// Lobby and local admin rights alone do not unlock shot inspection.
+        pub fn can_inspect(&self) -> bool {
+            self.admin()
+                && self.channel.password_verified
+                && self.id != 0
+                && self.error.is_none()
+                && !self.retrying()
         }
         pub fn console(&self) -> &std::collections::VecDeque<String> {
             &self.channel.console
@@ -7836,7 +7871,8 @@ mod tests {
         let wire = Wire::new(listener.accept().unwrap().0).unwrap();
         let peer = Peer {
             finish: default(),
-            told_admin: false,
+            told_admin: (false, false),
+            password_verified: false,
             owe_maps: true,
             told_iff: None,
             told_panes: None,
@@ -8483,8 +8519,8 @@ mod tests {
         let encoded =
             transport::encode(&transport::Reply::Welcome(Level::Embassy, 3, revision)).unwrap();
         assert!(
-            encoded.starts_with(b"FC50"),
-            "expected FC50 tag, got {:?}",
+            encoded.starts_with(b"FC54"),
+            "expected FC54 tag, got {:?}",
             &encoded[..4.min(encoded.len())]
         );
         match transport::decode::<transport::Reply>(&encoded).unwrap() {
@@ -8505,7 +8541,7 @@ mod tests {
             b"FC10", b"FC21", b"FC22", b"FC23", b"FC24", b"FC25", b"FC26", b"FC27", b"FC28",
             b"FC29", b"FC30", b"FC31", b"FC32", b"FC33", b"FC34", b"FC35", b"FC36", b"FC37",
             b"FC38", b"FC39", b"FC40", b"FC41", b"FC42", b"FC43", b"FC44", b"FC45", b"FC46",
-            b"FC47", b"FC48", b"FC49",
+            b"FC47", b"FC48", b"FC49", b"FC50", b"FC51", b"FC52", b"FC53",
         ] {
             let mut legacy = tag.to_vec();
             legacy.extend_from_slice(&[0; 8]);
@@ -8701,6 +8737,17 @@ mod tests {
         let left: Vec<_> = bots.iter().map(|b| (b.index, b.id)).collect();
         assert_eq!(left.len(), MAX_PLAYERS - 3);
         assert_eq!(left[0], (2, u64::MAX - 2));
+        assert!(run("/bot remove all extra", &mut bots).is_err());
+        assert_eq!(bots.len(), left.len());
+        assert_eq!(
+            run("/bots remove all", &mut bots).unwrap(),
+            "removed all bots"
+        );
+        assert!(bots.is_empty());
+        assert_eq!(
+            run("/bot remove all", &mut bots).unwrap_err(),
+            "No bots to remove."
+        );
     }
 
     #[cfg(feature = "client")]
@@ -8872,7 +8919,7 @@ mod tests {
         let mut seen = vec![];
         let mut respawned = false;
         // Chat allows one message a second.
-        for tick in 0..480 {
+        for tick in 0..560 {
             match tick {
                 16 => client.say("/kill".into()),
                 96 => client.say("/logout".into()),
@@ -8880,6 +8927,7 @@ mod tests {
                 256 => client.say("/login admin".into()),
                 336 => client.say("/match start".into()),
                 416 => client.say("/match restart".into()),
+                496 => client.say("/logout".into()),
                 _ => {}
             }
             let cmd = Input {
@@ -8891,13 +8939,14 @@ mod tests {
             respawned |= tick > 300 && !alive && player.health.hp > 0;
             if tick % 80 == 79 {
                 seen.push(client.admin());
+                assert_eq!(client.can_inspect(), (256..496).contains(&tick));
             }
             std::thread::sleep(Duration::from_secs_f32(DT));
         }
         assert_eq!(
             seen,
-            [true, false, false, true, true, true],
-            "local, signed out, wrong password, retry, new round, after it"
+            [true, false, false, true, true, true, false],
+            "local, signed out, wrong password, retry, new round, after it, signed out"
         );
         assert!(respawned, "respawned while signed in");
         let notices: Vec<_> = client
@@ -9218,6 +9267,9 @@ mod tests {
                 guest.environment()
             );
         };
+        step(true, "/time sunset", &|h, g| {
+            h.environment().time == TimeOfDay::Sunset && g.environment().time == TimeOfDay::Sunset
+        });
         let night = Environment {
             time: TimeOfDay::Night,
             weather: Weather::Default,
@@ -10624,6 +10676,7 @@ mod tests {
             match tick {
                 16 => client.say("/bot add 4".into()),
                 96 => client.say("/bot remove 1".into()),
+                160 => client.say("/bots remove all".into()),
                 _ => {}
             }
             client.update(default(), &mut player, &mut map).unwrap();
@@ -10644,7 +10697,8 @@ mod tests {
                 vec![],
                 vec![bot_name(0)],
                 vec![bot_name(1), bot_name(0)],
-                vec![bot_name(1)]
+                vec![bot_name(1)],
+                vec![]
             ]
         );
     }

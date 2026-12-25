@@ -131,7 +131,7 @@ mod watch;
 #[derive(Component)]
 struct Hud;
 #[derive(Component)]
-struct StanceLabel;
+struct DiagnosticTitle;
 #[derive(Component)]
 struct DownPromptPanel;
 /// The open or close offer for the door in view (#270).
@@ -243,6 +243,7 @@ struct Controls {
     previous_weapon: Vec3,
     reload: bool,
     debug: bool,
+    diagnostics: bool,
     reveal: bool,
     elapsed: f32,
     sounds: Vec<Sound>,
@@ -1090,7 +1091,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level, m
                     spectate::update.after(display).after(kit::remotes),
                     spectate::hud.after(spectate::update).after(respawn_message),
                 ),
-                (scene::fps, callout::update),
+                (scene::fps, callout::update, scene::diagnostics),
                 scene::reticle.after(killcam::camera).after(watch::update),
                 scene::hit_arcs,
                 directional::update,
@@ -1110,7 +1111,6 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level, m
                     (
                         server_controls::update,
                         server_controls::tools_view,
-                        server_controls::team_limits_view,
                         server_controls::round_controls_view,
                     )
                         .chain(),
@@ -1145,6 +1145,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level, m
             Update,
             (
                 foliage::enhance_foliage,
+                foliage::grass_coverage.after(foliage::enhance_foliage),
                 foliage::sway.after(display),
                 flag::wave.after(display),
                 fountain::animate.after(display),
@@ -1619,8 +1620,10 @@ fn input(
         c.movement = Vec2::ZERO;
         return;
     }
-    // Reveal, inspect, calibration and range reset live in the admin menu
-    // (F5) only (#288).
+    if keys.just_pressed(KeyI) && !prefs.bound(KeyI) && debug_geometry::authorized(link.as_deref())
+    {
+        c.debug = !c.debug;
+    }
     if prefs.just_pressed(&keys, KeyG) {
         if p.health.hp > 0 && p.equip <= 0. && p.frags > 0 && p.frag_cooldown <= 0. {
             grenade_audio::pin(&mut c);
@@ -2804,14 +2807,13 @@ fn display(
     >,
     mut dot: Single<&mut BackgroundColor, With<scene::Reticle>>,
     mut death: Local<Option<DeathView>>,
-    mut stance_label: Single<&mut Text, (With<StanceLabel>, Without<Hud>)>,
-    mut hud: Single<&mut Text, (With<Hud>, Without<StanceLabel>)>,
+    mut diagnostic_title: Single<&mut Text, (With<DiagnosticTitle>, Without<Hud>)>,
+    mut hud: Single<&mut Text, (With<Hud>, Without<DiagnosticTitle>)>,
     mut gizmos: Gizmos,
     time: Res<Time>,
     readouts: Res<scene::Readouts>,
 ) {
     let inspection_authorized = debug_geometry::authorized(link.as_deref());
-    let online = link.is_some();
     let fraction = fixed.overstep_fraction();
     let dead = p.health.hp == 0;
     // The scope draws its own crosshair.
@@ -2856,6 +2858,42 @@ fn display(
     if let Some(h) = obstruction {
         rifle.translation.z += (offset.length() - p.eye().distance(h.point) + 0.04).max(0.);
     }
+    let tint = scene::color(0xffbf43).with_alpha(0.8);
+    for tracer in &c.tracers {
+        if let Some((tail, head)) = tracer.span(c.elapsed) {
+            let points = (0..=4).map(|i| tracer.point(tail + (head - tail) * i as f32 / 4.));
+            gizmos.linestrip(points, tint);
+        }
+    }
+    for mark in &c.marks {
+        let h = mark.hit;
+        let point = mark.position(&map);
+        gizmos.sphere(
+            point + h.normal * 0.012,
+            0.023,
+            scene::color(if mark.local { 0xff4020 } else { 0x50caff }),
+        );
+        let age = c.elapsed - mark.confirmed;
+        if age > 0.09 {
+            continue;
+        }
+        let tint = match h.name {
+            "board" | "moving plate" => 0xffcc66,
+            "wall" | "brick" => 0xd8cdba,
+            _ => 0xa78764,
+        };
+        for i in 0..8 {
+            let angle = i as f32 * 2.4;
+            gizmos.line(
+                point,
+                point + (h.normal + vec3(angle.sin(), angle.cos(), 0.)) * age * 3.,
+                scene::color(tint),
+            );
+        }
+    }
+    if !scene::show_diagnostics(&c, link.as_deref()) {
+        return;
+    }
     let mode = if p.calibration {
         "CALIBRATION"
     } else {
@@ -2894,13 +2932,6 @@ fn display(
             None => "miss".into(),
         }
     });
-    let stance = if p.height < 1. {
-        "PRONE"
-    } else if p.height < 1.6 {
-        "CROUCH"
-    } else {
-        "STAND"
-    };
     use KeyCode::*;
     let help = if c.active {
         format!(
@@ -2937,18 +2968,7 @@ fn display(
         }
         _ => format!("{} ({})", p.role.specs().label, rifle_specs.label),
     };
-    stance_label.0 = format!("{stance}   /   {role_tag}   /   {mode}");
-    if p.health.shielded() && p.health.hp > 0 {
-        stance_label.0.push_str(&format!(
-            "   /   SPAWN PROTECTED {:.1} s",
-            p.health.shield as f32 * net::DT
-        ));
-    }
-    if p.charge > 0. {
-        stance_label
-            .0
-            .push_str(&format!("   /   THROW {}", throw_meter(p.throw_strength())));
-    }
+    diagnostic_title.0 = format!("{role_tag}   /   {mode}");
     hud.0 = format!(
         "{state}   {:02} / {}   {result}   {}\n{help}",
         p.ammo,
@@ -3002,60 +3022,19 @@ fn display(
             }
         }
     }
-    let tint = scene::color(0xffbf43).with_alpha(0.8);
-    for tracer in &c.tracers {
-        if let Some((tail, head)) = tracer.span(c.elapsed) {
-            let points = (0..=4).map(|i| tracer.point(tail + (head - tail) * i as f32 / 4.));
-            gizmos.linestrip(points, tint);
-        }
-    }
-    for mark in &c.marks {
-        let h = mark.hit;
-        let point = mark.position(&map);
-        gizmos.sphere(
-            point + h.normal * 0.012,
-            0.023,
-            scene::color(if mark.local { 0xff4020 } else { 0x50caff }),
+    if c.debug && inspection_authorized {
+        hud.0.push_str(
+            "\n  Hitboxes: the pose you see; the server rewinds your shots to it (up to 250 ms)",
         );
-        let age = c.elapsed - mark.confirmed;
-        if age > 0.09 {
-            continue;
-        }
-        let tint = match h.name {
-            "board" | "moving plate" => 0xffcc66,
-            "wall" | "brick" => 0xd8cdba,
-            _ => 0xa78764,
-        };
-        for i in 0..8 {
-            let angle = i as f32 * 2.4;
-            gizmos.line(
-                point,
-                point + (h.normal + vec3(angle.sin(), angle.cos(), 0.)) * age * 3.,
-                scene::color(tint),
+        hud.0.push_str("\n  Head yellow | Chest cyan | Abdomen orange | Pelvis purple\n  Upper arm blue | Forearm mint | Thigh pink | Shin green | Collision teal (60m)");
+        if let Some(trace) = link.as_deref().and_then(|l| l.traces().next_back()) {
+            let scores = link.as_deref().map_or(&[][..], |l| l.scores());
+            hud.0.push_str("\n  ");
+            hud.0.push_str(
+                &trace.summary(|id| scores.iter().find(|s| s.id == id).map(|s| s.name.as_str())),
             );
-        }
-    }
-    if c.debug {
-        if inspection_authorized {
-            hud.0.push_str(if online {
-                "\n  Hitboxes: the pose you see; the server rewinds your shots to it (up to 250 ms)"
-            } else {
-                "\n  Hitboxes: current simulation pose"
-            });
-            hud.0.push_str("\n  Head yellow | Chest cyan | Abdomen orange | Pelvis purple\n  Upper arm blue | Forearm mint | Thigh pink | Shin green | Collision teal (60m)");
-            if let Some(trace) = link.as_deref().and_then(|l| l.traces().next_back()) {
-                let scores = link.as_deref().map_or(&[][..], |l| l.scores());
-                hud.0.push_str("\n  ");
-                hud.0.push_str(
-                    &trace
-                        .summary(|id| scores.iter().find(|s| s.id == id).map(|s| s.name.as_str())),
-                );
-                hud.0
-                    .push_str("\n  Trace: path red, met pose drawn, gap white");
-            }
-        } else {
             hud.0
-                .push_str("\n  Geometry inspection requires server admin.");
+                .push_str("\n  Trace: path red, met pose drawn, gap white");
         }
         if let Some(s) = c.confirmed_shot.or(p.last) {
             gizmos.line(s.eye, s.aim, Color::WHITE);
@@ -3080,10 +3059,8 @@ fn display(
                 s.end
             ));
         }
-        if online {
-            hud.0.push_str("\n  ");
-            hud.0.push_str(&c.predictions.summary());
-        }
+        hud.0.push_str("\n  ");
+        hud.0.push_str(&c.predictions.summary());
     }
 }
 

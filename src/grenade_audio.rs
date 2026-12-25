@@ -15,7 +15,8 @@ pub(super) fn pin(c: &mut Controls) {
 
 pub(super) fn play(c: &mut Controls, eye: Vec3, cue: GrenadeCue) {
     let (source, path, volume, speed) = match cue {
-        GrenadeCue::Throw(pos) => (pos, "zing.ogg", 0.17, 0.65),
+        // Shorten the cloth movement to a sleeve swish at release.
+        GrenadeCue::Throw(pos) => (pos, "stand.ogg", 0.19, 1.85),
         GrenadeCue::Bounce(pos) => (pos, "metal.ogg", 0.32, 1.9),
         GrenadeCue::Ignite(pos) => (pos, "grit.ogg", 0.85, 1.45),
     };
@@ -106,4 +107,23 @@ fn smoke_voices_follow_cloud_lifetimes_without_stacking() {
         let actual: Vec<_> = voices.iter(app.world()).map(|h| h.0).collect();
         assert_eq!(actual, sources);
     }
+}
+
+#[test]
+fn thrower_and_nearby_listener_hear_one_sleeve_swish_from_the_hand() {
+    let hand = Vec3::new(4., 1.4, 6.);
+    let hear = |eye| {
+        let mut c = Controls::default();
+        play(&mut c, eye, GrenadeCue::Throw(hand));
+        assert_eq!(c.sounds.len(), 1);
+        let cue = c.sounds.pop().unwrap();
+        assert_eq!(cue.source, Some(hand));
+        assert_eq!(cue.path, "stand.ogg");
+        assert_eq!(cue.speed, 1.85);
+        cue
+    };
+    let local = hear(hand + Vec3::Y * 0.2);
+    let nearby = hear(hand + Vec3::X * 6.);
+    assert!(nearby.at > local.at);
+    assert!(nearby.volume > 0. && nearby.volume < local.volume);
 }

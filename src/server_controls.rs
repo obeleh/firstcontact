@@ -8,10 +8,9 @@
 //! admin password. Disruptive actions need a second click. Every server action
 //! is a server command, so the server enforces permissions.
 //!
-//! The range tools live only here (#288). Online, an admin can inspect their
-//! last shot and toggle calibration, and the server ignores calibration from
-//! anyone else. Offline, the player is their own server, so F5 opens straight
-//! to the tools, which add revealing soldiers and resetting the range.
+//! Online, admins can toggle diagnostics and calibration. Inspection also
+//! requires password verification on the current connection. Offline, F5
+//! offers reveal, calibration and range reset.
 
 use super::{Controls, browser, hud_style, scene, settings};
 use crate::net::{self, Match, Phase, Score};
@@ -60,6 +59,7 @@ pub enum AdminAction {
     /// Pick the skill, 1 to 5, the next added bot plays at.
     Skill(u8),
     RemoveBot,
+    RemoveAllBots,
     /// Open or close the mode dropdown.
     Modes,
     PickMode(&'static str),
@@ -79,26 +79,26 @@ pub enum AdminAction {
     Reveal,
     /// Draw the last shot's path and, for admins, the damage volumes.
     Inspect,
+    Diagnostics,
     /// Shoot without recoil.
     Calibration,
     /// Return dummies, ammunition and position to the spawn state (offline).
     ResetRange,
 }
 
-/// Every range tool, offline-only ones first and last.
-const TOOLS: [AdminAction; 4] = [
+// Offline and online tools overlap at calibration.
+const TOOLS: [AdminAction; 5] = [
     AdminAction::Reveal,
-    AdminAction::Inspect,
-    AdminAction::Calibration,
     AdminAction::ResetRange,
+    AdminAction::Calibration,
+    AdminAction::Diagnostics,
+    AdminAction::Inspect,
 ];
 
-/// The range tools this session may use: all of them offline, inspecting
-/// and calibration for an admin online, and none for anyone else.
 pub fn tools(offline: bool, admin: bool) -> &'static [AdminAction] {
     match (offline, admin) {
-        (true, _) => &TOOLS,
-        (false, true) => &TOOLS[1..3],
+        (true, _) => &TOOLS[..3],
+        (false, true) => &TOOLS[2..],
         (false, false) => &[],
     }
 }
@@ -108,6 +108,7 @@ pub(super) fn use_tool(
     action: AdminAction,
     offline: bool,
     admin: bool,
+    can_inspect: bool,
     map: &mut Range,
     p: &mut Player,
     c: &mut Controls,
@@ -120,6 +121,13 @@ pub(super) fn use_tool(
         AdminAction::Reveal => {
             c.reveal = !c.reveal;
             format!("Reveal soldiers {}.", on(c.reveal))
+        }
+        AdminAction::Diagnostics => {
+            c.diagnostics = !c.diagnostics;
+            format!("Diagnostics information {}.", on(c.diagnostics))
+        }
+        AdminAction::Inspect if !can_inspect => {
+            "Enter /login <password> in the console to unlock shot inspection.".into()
         }
         AdminAction::Inspect => {
             c.debug = !c.debug;
@@ -152,6 +160,7 @@ pub(super) fn use_tool(
 pub(super) fn revoke(offline: bool, admin: bool, p: &mut Player, c: &mut Controls) {
     let allowed = tools(offline, admin);
     c.reveal &= allowed.contains(&AdminAction::Reveal);
+    c.diagnostics &= allowed.contains(&AdminAction::Diagnostics);
     c.debug &= allowed.contains(&AdminAction::Inspect);
     p.calibration &= allowed.contains(&AdminAction::Calibration);
 }
@@ -199,6 +208,7 @@ impl AdminAction {
             Self::Skill(4) => "4",
             Self::Skill(_) => "5",
             Self::RemoveBot => "- Remove Bot",
+            Self::RemoveAllBots => "Remove All Bots",
             Self::Modes => "Mode",
             Self::PickMode(slug) => MODES
                 .iter()
@@ -216,7 +226,8 @@ impl AdminAction {
             Self::Password => "Change Password",
             Self::Close => "Close (Esc)",
             Self::Reveal => "Reveal Soldiers",
-            Self::Inspect => "Inspect Last Shot",
+            Self::Inspect => "Inspect Last Shot (I)",
+            Self::Diagnostics => "Diagnostics Information",
             Self::Calibration => "Toggle Calibration",
             Self::ResetRange => "Reset Range",
         }
@@ -406,9 +417,11 @@ impl ServerControls {
             }
             AdminAction::AddBot => format!("/bots add {}", self.bot_skill()),
             AdminAction::RemoveBot => "/bots remove".into(),
+            AdminAction::RemoveAllBots => "/bots remove all".into(),
             // Range tools act on this client; see [`use_tool`].
             AdminAction::Reveal
             | AdminAction::Inspect
+            | AdminAction::Diagnostics
             | AdminAction::Calibration
             | AdminAction::ResetRange => return None,
         };
@@ -499,20 +512,16 @@ pub(super) struct LoginView;
 #[derive(Component)]
 pub(super) struct AdminView;
 #[derive(Component)]
-pub(super) struct TeamLimitsView;
+pub(super) struct LimitsView(net::GameMode);
 
-pub(super) fn team_limits_view(
-    link: Option<Res<net::Client>>,
-    mut panel: Single<&mut Node, With<TeamLimitsView>>,
-) {
-    panel.display = if link
-        .and_then(|link| link.game())
-        .is_some_and(|game| game.mode == net::GameMode::Team)
-    {
-        Display::Flex
-    } else {
-        Display::None
-    };
+fn show_limits(mode: net::GameMode, panels: &mut Query<(&LimitsView, &mut Node)>) {
+    for (view, mut panel) in panels {
+        panel.display = if view.0 == mode {
+            Display::Flex
+        } else {
+            Display::None
+        };
+    }
 }
 
 /// Force Start, Restart Round, End Match and their headings: only a mode with
@@ -914,38 +923,52 @@ pub(super) fn setup(mut commands: Commands) {
                                     row.spawn(chip(AdminAction::Freeze(seconds), calm));
                                 }
                             });
-                            setting(left, "DEATHMATCH TIME", muted, |row| {
-                                for minutes in TIME_LIMIT_CHOICES {
-                                    row.spawn(chip(AdminAction::TimeLimit(minutes), calm));
-                                }
-                            });
-                            left.spawn((
-                                TeamLimitsView,
-                                Node {
-                                    display: Display::None,
-                                    flex_direction: FlexDirection::Column,
-                                    row_gap: px(8),
-                                    ..default()
-                                },
-                            ))
-                            .with_children(|panel| {
-                                setting(panel, "TEAM TIME", muted, |row| {
-                                    for minutes in TEAM_TIME_CHOICES {
-                                        row.spawn(chip(AdminAction::TeamTime(minutes), calm));
+                            for (mode, choices, action) in [
+                                (
+                                    net::GameMode::Deathmatch,
+                                    TIME_LIMIT_CHOICES.as_slice(),
+                                    AdminAction::TimeLimit as fn(u8) -> AdminAction,
+                                ),
+                                (
+                                    net::GameMode::Team,
+                                    TEAM_TIME_CHOICES.as_slice(),
+                                    AdminAction::TeamTime,
+                                ),
+                            ] {
+                                left.spawn((
+                                    LimitsView(mode),
+                                    Node {
+                                        display: Display::None,
+                                        flex_direction: FlexDirection::Column,
+                                        row_gap: px(8),
+                                        ..default()
+                                    },
+                                ))
+                                .with_children(|panel| {
+                                    setting(panel, "TIME LIMIT", muted, |row| {
+                                        for &minutes in choices {
+                                            row.spawn(chip(action(minutes), calm));
+                                        }
+                                    });
+                                    if mode == net::GameMode::Team {
+                                        setting(panel, "WINNING SCORE", muted, |row| {
+                                            for kills in TEAM_KILL_CHOICES {
+                                                row.spawn(chip(
+                                                    AdminAction::TeamKills(kills),
+                                                    calm,
+                                                ));
+                                            }
+                                            row.spawn(chip(AdminAction::CustomKills, calm));
+                                            row.spawn(field(Field::WinningScore));
+                                        });
                                     }
                                 });
-                                setting(panel, "WINNING SCORE", muted, |row| {
-                                    for kills in TEAM_KILL_CHOICES {
-                                        row.spawn(chip(AdminAction::TeamKills(kills), calm));
-                                    }
-                                    row.spawn(chip(AdminAction::CustomKills, calm));
-                                    row.spawn(field(Field::WinningScore));
-                                });
-                            });
+                            }
                             left.spawn(heading("BOTS", amber));
                             left.spawn(row()).with_children(|row| {
                                 row.spawn(btn(AdminAction::AddBot, amber));
                                 row.spawn(btn(AdminAction::RemoveBot, calm));
+                                row.spawn(btn(AdminAction::RemoveAllBots, calm));
                             });
                             setting(left, "BOT SKILL", muted, |row| {
                                 for skill in 1..=5 {
@@ -1131,6 +1154,7 @@ pub(super) fn update(
         Single<(Entity, &mut Node), With<MapList>>,
         Query<(&PlayerRow, &mut Node)>,
         Query<&mut Node>,
+        Query<(&LimitsView, &mut Node)>,
     )>,
     mut texts: ParamSet<(
         Query<(&mut Text, Has<StatusDetail>), Or<(With<StatusText>, With<StatusDetail>)>>,
@@ -1151,6 +1175,8 @@ pub(super) fn update(
     let offline = link.is_none();
     let admin = online && link.as_deref().is_some_and(net::Client::admin);
     revoke(offline, admin, &mut player, &mut controls);
+    let can_inspect = link.as_deref().is_some_and(net::Client::can_inspect);
+    controls.debug &= can_inspect;
     let occluded = prefs.open
         || browser.open
         || controls.feedback
@@ -1196,6 +1222,17 @@ pub(super) fn update(
         return;
     }
 
+    // The transport represents free-for-all with no team match. A pending
+    // mode selection must not retarget a click before the server switches.
+    let mode = link
+        .as_deref()
+        .and_then(net::Client::game)
+        .map_or(net::GameMode::Deathmatch, |g| g.mode);
+    show_limits(mode, &mut nodes.p7());
+    if mode != net::GameMode::Team && state.scoring {
+        state.scoring = false;
+        state.typed.clear();
+    }
     let (maps, current_slug) = link
         .as_deref()
         .and_then(net::Client::maps)
@@ -1217,10 +1254,21 @@ pub(super) fn update(
         if changed && matches!(action, AdminAction::Pick(_)) {
             continue;
         }
+        // A pressed button may belong to the previous frame's panel.
+        match action {
+            AdminAction::TimeLimit(_) if mode != net::GameMode::Deathmatch => continue,
+            AdminAction::TeamTime(_) | AdminAction::TeamKills(_) | AdminAction::CustomKills
+                if mode != net::GameMode::Team =>
+            {
+                continue;
+            }
+            _ => {}
+        }
         if let Some(said) = use_tool(
             *action,
             offline,
             admin,
+            can_inspect,
             &mut map,
             &mut player,
             &mut controls,
@@ -1266,7 +1314,7 @@ pub(super) fn update(
         .take(ROWS)
         .map(|s| (s.id, s.name.clone()))
         .collect();
-    let current_mode_slug = link.game().map_or("deathmatch", |g| g.mode.slug());
+    let current_mode_slug = mode.slug();
     if state.mode_choice == Some(current_mode_slug) {
         state.mode_choice = None;
     }
@@ -1424,6 +1472,7 @@ pub(super) fn tools_view(
         let lit = match action {
             AdminAction::Reveal => controls.reveal,
             AdminAction::Inspect => controls.debug,
+            AdminAction::Diagnostics => controls.diagnostics,
             AdminAction::Calibration => player.calibration,
             AdminAction::ResetRange => false,
             _ => continue,
@@ -1576,6 +1625,61 @@ mod tests {
     }
 
     #[test]
+    fn f5_shows_only_the_running_modes_clock_and_score() {
+        use bevy::ecs::system::RunSystemOnce;
+        use net::GameMode::*;
+        let mut app = App::new();
+        app.add_systems(Startup, setup);
+        app.update();
+        let world = app.world_mut();
+        for mode in [
+            Deathmatch,
+            Team,
+            Elimination,
+            Capture,
+            SearchAndDestroy,
+            Deathmatch,
+        ] {
+            world
+                .run_system_once(move |mut panels: Query<(&LimitsView, &mut Node)>| {
+                    show_limits(mode, &mut panels)
+                })
+                .unwrap();
+            let panels = world
+                .query::<(Entity, &LimitsView, &Node)>()
+                .iter(world)
+                .filter(|(_, _, node)| node.display == Display::Flex)
+                .map(|(id, _, _)| id)
+                .collect::<Vec<_>>();
+            if !matches!(mode, Deathmatch | Team) {
+                assert!(panels.is_empty());
+                continue;
+            }
+            assert_eq!(panels.len(), 1);
+            let rows = world.get::<Children>(panels[0]).unwrap();
+            assert_eq!(rows.len(), if mode == Team { 2 } else { 1 });
+            let buttons = world.get::<Children>(rows[0]).unwrap();
+            assert_eq!(world.get::<Text>(buttons[0]).unwrap().0, "TIME LIMIT");
+            let actions = buttons
+                .iter()
+                .filter_map(|id| world.get::<ControlBtn>(id).map(|btn| btn.0))
+                .collect::<Vec<_>>();
+            if mode == Team {
+                assert_eq!(actions, [5, 10, 15].map(AdminAction::TeamTime));
+                assert_eq!(
+                    world
+                        .get::<Text>(world.get::<Children>(rows[1]).unwrap()[0])
+                        .unwrap()
+                        .0,
+                    "WINNING SCORE"
+                );
+            } else {
+                assert_eq!(actions, [5, 10, 15, 0].map(AdminAction::TimeLimit));
+            }
+        }
+    }
+
+    #[test]
     fn round_buttons_show_only_for_modes_with_rounds() {
         // A deathmatch server sends no match state, or a free-for-all clock.
         assert!(!has_rounds(None));
@@ -1622,11 +1726,8 @@ mod tests {
             &[] as &[AdminAction],
             "players get none"
         );
-        assert_eq!(tools(false, true), &[Inspect, Calibration]);
-        assert_eq!(
-            tools(true, false),
-            &[Reveal, Inspect, Calibration, ResetRange]
-        );
+        assert_eq!(tools(false, true), &[Calibration, Diagnostics, Inspect]);
+        assert_eq!(tools(true, false), &[Reveal, ResetRange, Calibration]);
         for action in TOOLS {
             assert!(
                 ServerControls::default().trigger(action).is_none(),
@@ -1636,8 +1737,10 @@ mod tests {
 
         let mut map = Range::layout();
         let (mut p, mut c) = (Player::default(), Controls::default());
+        use_tool(Inspect, false, true, false, &mut map, &mut p, &mut c);
+        assert!(!c.debug, "an automatic admin grant is insufficient");
         let mut use_as = |action, offline, admin, p: &mut Player, c: &mut Controls| {
-            use_tool(action, offline, admin, &mut map, p, c)
+            use_tool(action, offline, admin, admin, &mut map, p, c)
         };
         for action in TOOLS {
             assert_eq!(use_as(action, false, false, &mut p, &mut c), None);
@@ -1649,10 +1752,12 @@ mod tests {
         p.recoil = 0.4;
         assert!(use_as(Calibration, false, true, &mut p, &mut c).is_some());
         assert!(use_as(Inspect, false, true, &mut p, &mut c).is_some());
-        assert!(p.calibration && p.recoil == 0. && c.debug);
+        assert!(use_as(Diagnostics, false, true, &mut p, &mut c).is_some());
+        assert!(p.calibration && p.recoil == 0. && c.debug && c.diagnostics);
         revoke(false, true, &mut p, &mut c);
         assert!(p.calibration && c.debug, "an admin keeps them");
         revoke(false, false, &mut p, &mut c);
+        assert!(!c.diagnostics);
         assert!(!p.calibration && !c.debug, "signing out turns them off");
 
         assert!(use_as(Reveal, true, false, &mut p, &mut c).is_some());

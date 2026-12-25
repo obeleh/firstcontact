@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const VERSION: &[u8] = b"FC50";
+const VERSION: &[u8] = b"FC54";
 /// Most map slugs a client keeps from one map list.
 pub(super) const MAX_MAPS: usize = 256;
 /// Largest snapshot sent as one datagram; bigger ones go over TCP.
@@ -95,7 +95,10 @@ pub(super) enum Reply {
     /// Command output for the sender's console only.
     Console(String),
     /// Whether this client may use the admin controls.
-    Admin(bool),
+    Admin {
+        granted: bool,
+        password_verified: bool,
+    },
     /// Every map slug the server can switch to, bundled and uploaded, and the current one (#204).
     Maps(Vec<String>, String),
     /// Why one of this admin's shots hit or missed (#163).
@@ -278,6 +281,7 @@ pub(super) struct Channel {
     /// Lines ever added to the console, including ones scrolled out.
     pub printed: u64,
     pub admin: bool,
+    pub password_verified: bool,
     pub iff: Option<super::Iff>,
     /// The glass panes' states the server last sent (#366).
     pub panes: Option<crate::sim::glass::PaneStates>,
@@ -433,7 +437,17 @@ impl Channel {
                 }
                 (_, false, Reply::Console(text)) => self.print(&text),
                 (_, false, Reply::Iff(mode)) => self.iff = Some(mode),
-                (_, false, Reply::Admin(admin)) => self.admin = admin,
+                (
+                    _,
+                    false,
+                    Reply::Admin {
+                        granted,
+                        password_verified,
+                    },
+                ) => {
+                    self.admin = granted;
+                    self.password_verified = password_verified;
+                }
                 (_, false, Reply::Maps(mut slugs, current)) => {
                     slugs.truncate(MAX_MAPS);
                     self.maps = Some((slugs, current));

@@ -2595,7 +2595,7 @@ mod tests {
         let map = fixture(Level::Embassy);
         let range = map.to_range(Level::Embassy).unwrap();
         let lamps = [
-            (-36., -7., 1.),
+            (-40., -7., 1.), // West Road, aligned with the brick corner (#654).
             (-6., -7., 1.),
             (18., -7., 1.),
             (-24., 11.5, -1.),
@@ -2707,6 +2707,25 @@ mod tests {
                 .expect("bollard stops shots");
             assert_eq!(hit.name, "metal");
         }
+    }
+
+    /// The long stone strips laid flat in the West and East Lawn are gone
+    /// (#623); the row of lawn trees beside them stays.
+    #[test]
+    fn embassy_lawns_have_no_stone_strips() {
+        let map = fixture(Level::Embassy);
+        let strip = |d: &&Decoration| {
+            (d.pos[0].abs() - 17.2).abs() < 0.5
+                && (-43. ..-31.).contains(&d.pos[2])
+                && d.pos[1] < 0.1
+                && d.size[2] > 2.
+        };
+        assert_eq!(map.decorations.iter().filter(strip).count(), 0);
+        let trees = map
+            .scenery
+            .iter()
+            .filter(|s| (s.pos[0].abs() - 18.7).abs() < 0.1 && (-52. ..-18.).contains(&s.pos[2]));
+        assert_eq!(trees.count(), 16);
     }
 
     #[test]
