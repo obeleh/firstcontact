@@ -161,7 +161,7 @@ pub struct JetData {
 }
 
 /// Most signs a map may have.
-pub const MAX_SIGNS: usize = 32;
+pub const MAX_SIGNS: usize = 40;
 /// Most characters on one sign.
 pub const MAX_SIGN_TEXT: usize = 24;
 
@@ -2151,6 +2151,55 @@ mod tests {
         assert_eq!(cuts, 2 * (6 + 7 + 4));
     }
 
+    /// The empty store between Trattoria Luna and Joe's Garage is the
+    /// Ghillie & Grill camping store (#648): named on its fascia, glazed
+    /// shop windows, tents and gear inside, and a clear aisle from the door.
+    #[test]
+    fn embassy_empty_store_is_the_ghillie_and_grill_camping_store() {
+        let map = fixture(Level::Embassy);
+        let range = map.to_range(Level::Embassy).unwrap();
+        let on_front = |text: &str| {
+            map.signs.iter().any(|s| {
+                s.text == text
+                    && (-31.8..=-22.2).contains(&s.pos[0])
+                    && (s.pos[2] - 11.7).abs() < 0.05
+                    && (s.yaw - std::f32::consts::PI).abs() < 1e-3
+            })
+        };
+        for text in ["GHILLIE & GRILL", "TENTS", "OUTDOOR GEAR"] {
+            assert!(on_front(text), "{text} faces the street");
+        }
+        // The blank ground-floor windows are real panes now: a shot from
+        // the street meets glass in the opening, not brick.
+        for x in [-30.6, -23.4] {
+            assert!(
+                map.windows
+                    .iter()
+                    .any(|w| (w.pos[0] - x).abs() < 0.01 && (w.pos[2] - 11.82).abs() < 0.03),
+                "a pane at {x}"
+            );
+            let hit = range.ray(Vec3::new(x, 1.6, 9.), Vec3::Z, 4.).unwrap();
+            assert!((hit.point.z - 11.81).abs() < 0.03, "{}", hit.point);
+        }
+        // Two tents stand on the shop floor, either side of the aisle.
+        for (from, dir) in [(-28.5, -Vec3::X), (-26., Vec3::X)] {
+            let hit = range
+                .ray(Vec3::new(from, 0.4, 18.), dir, 3.)
+                .expect("a tent");
+            let x = hit.point.x;
+            assert!((-31.8..-22.2).contains(&x), "{}", hit.point);
+        }
+        // From the door the aisle runs clear to the back wall.
+        let hit = range.ray(Vec3::new(-28., 1., 10.), Vec3::Z, 20.).unwrap();
+        assert!((hit.point.z - 27.8).abs() < 0.03, "{}", hit.point);
+        // The shop is lit.
+        assert!(
+            map.lights.iter().any(|l| {
+                (-31.8..-22.2).contains(&l.pos[0]) && (12.2..27.8).contains(&l.pos[2])
+            })
+        );
+    }
+
     #[test]
     fn embassy_pizza_place_is_trattoria_luna_behind_a_privet_hedge() {
         let map = fixture(Level::Embassy);
@@ -3658,7 +3707,7 @@ mod tests {
                     }),
             )
             .collect();
-        assert_eq!(panes.len(), 22);
+        assert_eq!(panes.len(), 24);
         for (pos, size) in panes {
             let pane = Decoration {
                 shape: Shape::Box,
@@ -4003,7 +4052,7 @@ mod tests {
     #[test]
     fn embassy_glass_opens_into_the_building() {
         let file = fixture(Level::Embassy);
-        assert_eq!(file.windows.len(), 22);
+        assert_eq!(file.windows.len(), 24);
         let mut map = file.to_range(Level::Embassy).unwrap();
         for i in 0..map.panes().len() {
             let pane = map.panes()[i].clone();

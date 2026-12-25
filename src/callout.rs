@@ -30,7 +30,7 @@ pub(super) fn embassy(feet: Vec3) -> &'static str {
     }
     if z >= 9.5 {
         return match x {
-            -32.0..-22. => "West Shop",
+            -32.0..-22. => "Ghillie & Grill",
             -22.0..-6. => "Trattoria Luna",
             -6.0..1. => "Law Office",
             1.0..=10. => "Bakery",
