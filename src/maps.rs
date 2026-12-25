@@ -3402,6 +3402,63 @@ mod tests {
         }
     }
 
+    /// A car's side windows meet its slanted A and C pillars (#720): the
+    /// triangle between a rectangular side window and a slanted end pane is
+    /// glazed, so no gap shows the end pane's edge or the empty cabin.
+    #[test]
+    fn embassy_car_side_windows_reach_their_slanted_pillars() {
+        let map = fixture(Level::Embassy);
+        let tint = 0x1c2830;
+        let glass: Vec<_> = map
+            .decorations
+            .iter()
+            .filter(|d| d.material.color == tint && d.shape == Shape::Box)
+            .collect();
+        let glazed = |p: Vec3| {
+            glass.iter().any(|d| {
+                let local = Quat::from_array(d.rot).inverse() * (p - Vec3::from_array(d.pos));
+                (local.abs() - Vec3::from_array(d.size) / 2.).max_element() < 0.004
+            })
+        };
+        let cabins: Vec<_> = glass
+            .iter()
+            .filter(|d| d.rot == [0., 0., 0., 1.] && (d.size[1] - 0.54).abs() < 1e-4)
+            .collect();
+        assert_eq!(cabins.len(), 2, "the taxi and the sedan");
+        for cabin in cabins {
+            let [cx, cy, cz] = cabin.pos;
+            let [sx, sy, sz] = cabin.size;
+            let ends: Vec<_> = glass
+                .iter()
+                .filter(|d| d.pos[2] == cz && d.rot[2] != 0. && d.size[2] > 1.)
+                .filter(|d| (d.pos[0] - cx).abs() < sx / 2. + 0.4)
+                .collect();
+            assert_eq!(ends.len(), 2, "cabin at {:?}", cabin.pos);
+            for end in ends {
+                let toward = (end.pos[0] - cx).signum();
+                let edge = cx + toward * sx / 2.;
+                let turn = Quat::from_array(end.rot);
+                let up = turn * Vec3::Y;
+                let centre = Vec3::from_array(end.pos);
+                for i in 1..10 {
+                    let y = cy - sy / 2. + sy * i as f32 / 10.;
+                    // Where the end pane's centre line crosses this height.
+                    let line = centre.x + up.x * (y - centre.y) / up.y;
+                    for f in [0.1, 0.5, 0.9] {
+                        let x = edge + (line - edge) * f;
+                        if (x - edge) * toward <= 0. {
+                            continue;
+                        }
+                        for side in [-1., 1.] {
+                            let p = Vec3::new(x, y, cz + side * (sz / 2. - 0.003));
+                            assert!(glazed(p), "a gap in the side window at {p}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// Embassy flies a cloth US flag from its pole (#354), not the three
     /// flat stripe boxes it had, and a bad flag fails validation.
     #[test]
