@@ -298,6 +298,9 @@ pub struct Pose {
     /// How far recoil has thrown the aim, in radians, so the killcam's
     /// crosshair opens with the killer's shots (#415).
     pub recoil: f32,
+    /// Aiming down the sights, so a replay raises the rifle and zooms with
+    /// the soldier (#496).
+    pub aiming: bool,
 }
 impl Pose {
     pub fn alive(&self) -> bool {
@@ -321,6 +324,7 @@ impl Pose {
             reload: p.reload.max(0.),
             ammo: p.ammo_readout().in_magazine,
             recoil: p.recoil.hypot(p.kick),
+            aiming: p.ads >= 0.5,
         }
     }
 }
@@ -335,6 +339,7 @@ struct WirePose {
     stride: f32,
     #[serde(with = "packed::speed")]
     speed: Vec3,
+    /// Health in bits 0 to 6 (it never passes 100), aiming in bit 7 (#496).
     hp: u8,
     id: u64,
     feet: Vec3,
@@ -357,7 +362,7 @@ impl From<Pose> for WirePose {
         WirePose {
             stride: p.stride,
             speed: p.speed,
-            hp: p.hp,
+            hp: p.hp.min(127) | u8::from(p.aiming) << 7,
             id: p.id,
             feet: p.feet,
             height: p.height,
@@ -377,7 +382,7 @@ impl From<WirePose> for Pose {
         Pose {
             stride: w.stride,
             speed: w.speed,
-            hp: w.hp,
+            hp: w.hp & 127,
             id: w.id,
             feet: w.feet,
             height: w.height,
@@ -389,6 +394,7 @@ impl From<WirePose> for Pose {
             reload: w.reload,
             ammo: w.ammo,
             recoil: f32::from(w.flags >> 2) * RECOIL_STEP,
+            aiming: w.hp & 128 != 0,
         }
     }
 }
@@ -5193,6 +5199,8 @@ mod prediction {
                 events: events.to_vec(),
                 kills,
                 grenades: self.grenades.clone(),
+                cues: self.channel.cues.clone(),
+                blasts: self.blasts.clone(),
                 smokes: self.smokes.clone(),
                 doors: map.door_states(),
                 panes: map.pane_states(),
@@ -7482,11 +7490,13 @@ mod tests {
                 ammo: 27,
                 recoil: 0.,
                 hp: 64,
+                aiming: jumped,
                 ..Pose::of(9, &Player::default())
             };
             let back: Pose = postcard::from_bytes(&postcard::to_stdvec(&pose).unwrap()).unwrap();
             assert_eq!((back.jumped, back.shuffle), (jumped, shuffle));
             assert_eq!((back.ammo, back.hp, back.id), (27, 64, 9));
+            assert_eq!(back.aiming, jumped, "aiming shares the health byte");
         }
     }
 
@@ -7507,6 +7517,7 @@ mod tests {
             reload: 2.15,
             ammo: 0,
             recoil: 0.0371,
+            aiming: false,
         };
         // Bot ids are the longest on the wire.
         let others = (1..MAX_PLAYERS as u64)
@@ -8264,8 +8275,8 @@ mod tests {
         let encoded =
             transport::encode(&transport::Reply::Welcome(Level::Embassy, 3, revision)).unwrap();
         assert!(
-            encoded.starts_with(b"FC45"),
-            "expected FC45 tag, got {:?}",
+            encoded.starts_with(b"FC46"),
+            "expected FC46 tag, got {:?}",
             &encoded[..4.min(encoded.len())]
         );
         match transport::decode::<transport::Reply>(&encoded).unwrap() {
@@ -8285,7 +8296,7 @@ mod tests {
         for tag in [
             b"FC10", b"FC21", b"FC22", b"FC23", b"FC24", b"FC25", b"FC26", b"FC27", b"FC28",
             b"FC29", b"FC30", b"FC31", b"FC32", b"FC33", b"FC34", b"FC35", b"FC36", b"FC37",
-            b"FC38", b"FC39", b"FC40", b"FC41", b"FC42", b"FC43", b"FC44",
+            b"FC38", b"FC39", b"FC40", b"FC41", b"FC42", b"FC43", b"FC44", b"FC45",
         ] {
             let mut legacy = tag.to_vec();
             legacy.extend_from_slice(&[0; 8]);

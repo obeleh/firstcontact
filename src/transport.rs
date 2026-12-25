@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const VERSION: &[u8] = b"FC45";
+const VERSION: &[u8] = b"FC46";
 /// Most map slugs a client keeps from one map list.
 pub(super) const MAX_MAPS: usize = 256;
 /// Largest snapshot sent as one datagram; bigger ones go over TCP.
@@ -668,6 +668,7 @@ mod tests {
                     reload: 0.333,
                     ammo: 0,
                     recoil: 0.,
+                    aiming: false,
                 })
                 .collect(),
             events: vec![],

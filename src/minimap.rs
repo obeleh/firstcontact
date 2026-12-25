@@ -1020,6 +1020,7 @@ mod tests {
             reload: 0.,
             ammo: 0,
             recoil: 0.,
+            aiming: false,
         };
         let red = scene::color(hud_style::ALERT_RED);
         for (mine, opponent) in [
