@@ -197,6 +197,19 @@ fn ping(row: &Score) -> (String, Color) {
     }
 }
 
+pub(super) fn ranked(scores: &[Score], team: Option<Team>) -> Vec<&Score> {
+    let mut rows: Vec<&Score> = scores.iter().filter(|r| r.team == team).collect();
+    rows.sort_by_key(|r| {
+        (
+            std::cmp::Reverse(r.kills),
+            std::cmp::Reverse(r.assists),
+            r.deaths,
+            r.name.to_lowercase(),
+        )
+    });
+    rows
+}
+
 /// Everything below the header, in drawing order.
 pub fn layout(
     scores: &[Score],
@@ -237,22 +250,14 @@ pub fn layout(
             alive: row.alive,
         }
     };
-    let sorted = |team: Option<Team>| {
-        let mut rows: Vec<&Score> = scores.iter().filter(|r| r.team == team).collect();
-        rows.sort_by_key(|r| {
-            (
-                std::cmp::Reverse(r.kills),
-                std::cmp::Reverse(r.assists),
-                r.deaths,
-                r.name.to_lowercase(),
-            )
-        });
-        rows
-    };
     let mut blocks = vec![];
     let Some(game) = game else {
         blocks.push(Block::Columns);
-        blocks.extend(sorted(None).into_iter().map(|r| Block::Line(line(r))));
+        blocks.extend(
+            ranked(scores, None)
+                .into_iter()
+                .map(|r| Block::Line(line(r))),
+        );
         return blocks;
     };
     let first = mine.unwrap_or(Team::Gold);
@@ -265,7 +270,7 @@ pub fn layout(
         },
     ];
     for team in order {
-        let rows = sorted(Some(team));
+        let rows = ranked(scores, Some(team));
         let alive = rows.iter().filter(|r| r.alive).count();
         let you = if Some(team) == mine {
             "  (your team)"
@@ -284,7 +289,7 @@ pub fn layout(
         blocks.extend(rows.into_iter().map(|r| Block::Line(line(r))));
     }
     // Players still choosing a side.
-    let unassigned = sorted(None);
+    let unassigned = ranked(scores, None);
     if !unassigned.is_empty() {
         blocks.push(Block::Columns);
         blocks.extend(unassigned.into_iter().map(|r| Block::Line(line(r))));
