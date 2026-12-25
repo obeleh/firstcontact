@@ -1606,8 +1606,10 @@ mod tests {
         let map = open_field();
         let mut nav = Nav::default();
         let mut bot = Bot::new(3, 83);
-        let mut me = Player::default();
-        me.feet = Vec3::ZERO;
+        let mut me = Player {
+            feet: Vec3::ZERO,
+            ..default()
+        };
         let human = Mate {
             id: 1,
             feet: vec3(0., 0., -16.),
@@ -1664,6 +1666,12 @@ mod tests {
         assert_eq!(bot.pick_target(&me).unwrap().id, 9);
         bot.memories[1].visible = false;
         assert_eq!(bot.pick_target(&me).unwrap().id, 8);
+        let contact = bot.memories[1].clone();
+        let map = open_field();
+        bot.mates[1].flanking = Some(9);
+        assert!(bot.flank_point(&map, &me, &contact).is_none());
+        bot.mates[1].flanking = None;
+        assert!(bot.flank_point(&map, &me, &contact).is_some());
         bot.memories[1].visible = true;
         bot.memories[0].feet.z = -4.;
         assert_eq!(bot.pick_target(&me).unwrap().id, 8);
