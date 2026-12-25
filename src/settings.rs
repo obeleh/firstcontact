@@ -588,6 +588,12 @@ struct SavedConfig {
     /// motion (#126).
     #[serde(default = "default_raw_mouse")]
     raw_mouse: bool,
+    #[serde(default = "scroll_enabled")]
+    scroll_weapons: bool,
+}
+
+fn scroll_enabled() -> bool {
+    true
 }
 
 fn default_fullscreen() -> bool {
@@ -713,6 +719,7 @@ fn to_text(cfg: &SavedConfig) -> String {
         "# true skips scenery hidden behind walls and terrain (experimental)\nocclusion_culling = {}\n",
         cfg.occlusion_culling
     );
+    out += &format!("scroll_weapons = {}\n", cfg.scroll_weapons);
     if RAW_MOUSE {
         out += &format!("raw_mouse = {}\n", cfg.raw_mouse);
     }
@@ -762,6 +769,7 @@ fn from_text(text: &str) -> SavedConfig {
         occlusion_culling: false,
         ambient_occlusion: false,
         raw_mouse: default_raw_mouse(),
+        scroll_weapons: true,
     };
     let mut keys = false;
     for line in text.lines().map(str::trim) {
@@ -805,6 +813,9 @@ fn from_text(text: &str) -> SavedConfig {
                 }
                 "occlusion_culling" => cfg.occlusion_culling = value.parse().unwrap_or(false),
                 "raw_mouse" => cfg.raw_mouse = value.parse().unwrap_or(cfg.raw_mouse),
+                "scroll_weapons" => {
+                    cfg.scroll_weapons = value.parse().unwrap_or(cfg.scroll_weapons)
+                }
                 "aim_down_sights_mode" if value.eq_ignore_ascii_case("toggle") => {
                     cfg.aim.mode = AimMode::Toggle
                 }
@@ -872,6 +883,7 @@ fn load_saved() -> SavedConfig {
             occlusion_culling: false,
             ambient_occlusion: false,
             raw_mouse: default_raw_mouse(),
+            scroll_weapons: true,
         };
     };
     match std::fs::read(&path) {
@@ -891,6 +903,7 @@ fn load_saved() -> SavedConfig {
                 occlusion_culling: false,
                 ambient_occlusion: false,
                 raw_mouse: default_raw_mouse(),
+                scroll_weapons: true,
             })
         }
         Err(_) => SavedConfig {
@@ -908,6 +921,7 @@ fn load_saved() -> SavedConfig {
             occlusion_culling: false,
             ambient_occlusion: false,
             raw_mouse: default_raw_mouse(),
+            scroll_weapons: true,
         },
     }
 }
@@ -982,6 +996,7 @@ fn saved_from(
         occlusion_culling: false,
         ambient_occlusion: false,
         raw_mouse: default_raw_mouse(),
+        scroll_weapons: true,
     }
 }
 
@@ -995,6 +1010,7 @@ pub(super) struct Settings {
     pub sensitivity: f32,
     pub invert: bool,
     pub raw_mouse: bool,
+    pub scroll_weapons: bool,
     volume: f32,
     // Active (persisted) state.
     bindings: Vec<Binding>,
@@ -1006,6 +1022,7 @@ pub(super) struct Settings {
     draft_sensitivity: f32,
     draft_invert: bool,
     draft_raw_mouse: bool,
+    draft_scroll_weapons: bool,
     draft_volume: f32,
     draft_bindings: Vec<Binding>,
     draft_aim: AimBinding,
@@ -1042,10 +1059,12 @@ impl Default for Settings {
             sensitivity: saved.sensitivity.clamp(0.1, 4.0),
             invert: saved.invert,
             raw_mouse: saved.raw_mouse,
+            scroll_weapons: saved.scroll_weapons,
             volume: saved.volume.clamp(0., 1.),
             draft_sensitivity: saved.sensitivity.clamp(0.1, 4.0),
             draft_invert: saved.invert,
             draft_raw_mouse: saved.raw_mouse,
+            draft_scroll_weapons: saved.scroll_weapons,
             draft_volume: saved.volume.clamp(0., 1.),
             draft_bindings: bindings.clone(),
             bindings,
@@ -1214,6 +1233,7 @@ impl Settings {
         self.sensitivity = self.draft_sensitivity.clamp(0.1, 4.0);
         self.invert = self.draft_invert;
         self.raw_mouse = self.draft_raw_mouse;
+        self.scroll_weapons = self.draft_scroll_weapons;
         self.volume = self.draft_volume;
         self.bindings = self.draft_bindings.clone();
         self.aim = self.draft_aim;
@@ -1240,6 +1260,7 @@ impl Settings {
         saved.occlusion_culling = self.occlusion_culling;
         saved.ambient_occlusion = self.ambient_occlusion;
         saved.raw_mouse = self.raw_mouse;
+        saved.scroll_weapons = self.scroll_weapons;
         match save_config(&saved) {
             Ok(()) => self.set_status("Saved."),
             Err(err) => self.set_status(format!("Save failed: {err}")),
@@ -1250,6 +1271,7 @@ impl Settings {
         self.draft_sensitivity = self.sensitivity;
         self.draft_invert = self.invert;
         self.draft_raw_mouse = self.raw_mouse;
+        self.draft_scroll_weapons = self.scroll_weapons;
         self.draft_volume = self.volume;
         self.draft_bindings = self.bindings.clone();
         self.draft_aim = self.aim;
@@ -1269,6 +1291,7 @@ impl Settings {
         self.draft_sensitivity = 1.0;
         self.draft_invert = false;
         self.draft_raw_mouse = default_raw_mouse();
+        self.draft_scroll_weapons = true;
         self.draft_volume = 1.0;
         self.capturing = None;
         self.set_status("Defaults restored. Apply to save.");
@@ -1278,6 +1301,7 @@ impl Settings {
         self.draft_sensitivity != self.sensitivity
             || self.draft_invert != self.invert
             || self.draft_raw_mouse != self.raw_mouse
+            || self.draft_scroll_weapons != self.scroll_weapons
             || self.draft_volume != self.volume
             || self.draft_bindings != self.bindings
             || self.draft_aim != self.aim
@@ -1567,10 +1591,13 @@ struct VolumePlus;
 struct InvertButton;
 #[derive(Component)]
 struct InvertLabel;
+#[derive(Component, Clone, Copy)]
+enum MouseToggle {
+    Raw,
+    Scroll,
+}
 #[derive(Component)]
-struct RawMouseButton;
-#[derive(Component)]
-struct RawMouseLabel;
+struct MouseToggleLabel(MouseToggle);
 #[derive(Component)]
 struct RawMouseNote;
 #[derive(Component)]
@@ -2149,8 +2176,10 @@ fn build_details(body: &mut ChildSpawnerCommands) {
         build_sensitivity(side);
         build_invert(side);
         if RAW_MOUSE {
-            build_raw_mouse(side);
+            build_mouse_toggle(side, "Raw mouse input", MouseToggle::Raw);
+            build_raw_note(side);
         }
+        build_mouse_toggle(side, "Scroll to switch weapons", MouseToggle::Scroll);
         build_audio(side);
     });
 }
@@ -2432,7 +2461,7 @@ fn build_invert(side: &mut ChildSpawnerCommands) {
     });
 }
 
-fn build_raw_mouse(side: &mut ChildSpawnerCommands) {
+fn build_mouse_toggle(side: &mut ChildSpawnerCommands, label: &'static str, toggle: MouseToggle) {
     side.spawn(Node {
         column_gap: px(8),
         align_items: AlignItems::Center,
@@ -2445,10 +2474,10 @@ fn build_raw_mouse(side: &mut ChildSpawnerCommands) {
             ..default()
         })
         .with_children(|c| {
-            c.spawn(text_small("Raw mouse input", pal::TEXT, 12.));
+            c.spawn(text_small(label, pal::TEXT, 12.));
         });
         row.spawn((
-            RawMouseButton,
+            toggle,
             Button,
             Node {
                 padding: UiRect::axes(px(10), px(4)),
@@ -2458,7 +2487,7 @@ fn build_raw_mouse(side: &mut ChildSpawnerCommands) {
         ))
         .with_children(|c| {
             c.spawn((
-                RawMouseLabel,
+                MouseToggleLabel(toggle),
                 Text::new("On"),
                 TextFont {
                     font_size: 12.,
@@ -2468,6 +2497,8 @@ fn build_raw_mouse(side: &mut ChildSpawnerCommands) {
             ));
         });
     });
+}
+fn build_raw_note(side: &mut ChildSpawnerCommands) {
     side.spawn((
         RawMouseNote,
         Text::new(""),
@@ -2583,7 +2614,7 @@ type InteractionTuple<'a> = (
     Option<&'a SensMinus>,
     Option<&'a SensPlus>,
     // Nested: a query tuple holds at most 15 items.
-    (Option<&'a InvertButton>, Option<&'a RawMouseButton>),
+    (Option<&'a InvertButton>, Option<&'a MouseToggle>),
     Option<&'a VolumeMinus>,
     Option<&'a VolumePlus>,
     Option<&'a AimModeButton>,
@@ -2601,7 +2632,7 @@ type TextTuple<'a> = (
     Option<&'a DetailKeyChip>,
     Option<&'a SensValue>,
     Option<&'a InvertLabel>,
-    Option<&'a RawMouseLabel>,
+    Option<&'a MouseToggleLabel>,
     Option<&'a RawMouseNote>,
     Option<&'a StatusLabel>,
     Option<&'a VolumeValue>,
@@ -2784,7 +2815,7 @@ fn menu(
         apply,
         dec,
         inc,
-        (invert, raw),
+        (invert, toggle),
         quieter,
         louder,
         aim_mode,
@@ -2834,8 +2865,13 @@ fn menu(
         if invert.is_some() && pressed {
             action = Action::ToggleInvert;
         }
-        if raw.is_some() && pressed {
-            action = Action::ToggleRawMouse;
+        if let Some(toggle) = toggle
+            && pressed
+        {
+            action = match toggle {
+                MouseToggle::Raw => Action::ToggleRawMouse,
+                MouseToggle::Scroll => Action::ToggleScroll,
+            };
         }
         if quieter.is_some() && pressed {
             action = Action::Volume(-VOLUME_STEP);
@@ -2922,7 +2958,7 @@ fn menu(
         chip,
         sens_val,
         invert_lbl,
-        raw_lbl,
+        toggle_lbl,
         raw_note,
         status,
         volume,
@@ -2954,8 +2990,12 @@ fn menu(
         if invert_lbl.is_some() {
             text.0 = if s.draft_invert { "On" } else { "Off" }.into();
         }
-        if raw_lbl.is_some() {
-            text.0 = if s.draft_raw_mouse { "On" } else { "Off" }.into();
+        if let Some(label) = toggle_lbl {
+            let enabled = match label.0 {
+                MouseToggle::Raw => s.draft_raw_mouse,
+                MouseToggle::Scroll => s.draft_scroll_weapons,
+            };
+            text.0 = if enabled { "On" } else { "Off" }.into();
         }
         if raw_note.is_some() {
             let note = raw_mouse_note(s.raw_mouse && s.draft_raw_mouse);
@@ -3090,6 +3130,7 @@ enum Action {
     Sensitivity(f32),
     ToggleInvert,
     ToggleRawMouse,
+    ToggleScroll,
     ToggleAimMode,
     Volume(f32),
 }
@@ -3122,6 +3163,7 @@ fn static_dispatch(s: &mut Settings, action: Action) {
         Action::ToggleInvert => {
             s.draft_invert = !s.draft_invert;
         }
+        Action::ToggleScroll => s.draft_scroll_weapons = !s.draft_scroll_weapons,
         Action::ToggleRawMouse => {
             s.draft_raw_mouse = !s.draft_raw_mouse;
         }
@@ -3161,6 +3203,7 @@ impl Settings {
             occlusion_culling: false,
             ambient_occlusion: false,
             raw_mouse: default_raw_mouse(),
+            scroll_weapons: true,
         };
         let bindings = bindings_from_saved(&saved);
         Self {
@@ -3168,10 +3211,12 @@ impl Settings {
             sensitivity: 1.0,
             invert: false,
             raw_mouse: RAW_MOUSE,
+            scroll_weapons: true,
             volume: 1.0,
             draft_sensitivity: 1.0,
             draft_invert: false,
             draft_raw_mouse: RAW_MOUSE,
+            draft_scroll_weapons: true,
             draft_volume: 1.0,
             draft_bindings: bindings.clone(),
             bindings,
@@ -3236,6 +3281,23 @@ mod tests {
         let text = to_text(&taa);
         assert!(text.contains("\nanti_aliasing = taa\n"), "{text}");
         assert_eq!(from_text(&text).anti_aliasing, AntiAliasing::Taa);
+    }
+
+    #[test]
+    fn scroll_switch_defaults_on_and_round_trips() {
+        assert!(from_text("").scroll_weapons);
+        let mut s = Settings::fresh();
+        static_dispatch(&mut s, Action::ToggleScroll);
+        assert!(s.draft_changed());
+        assert!(s.scroll_weapons);
+        s.cancel();
+        assert!(s.draft_scroll_weapons);
+        let mut saved = from_text("");
+        saved.scroll_weapons = false;
+        assert!(!from_text(&to_text(&saved)).scroll_weapons);
+        static_dispatch(&mut s, Action::ToggleScroll);
+        s.restore_defaults();
+        assert!(s.draft_scroll_weapons);
     }
 
     #[test]
