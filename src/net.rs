@@ -4279,11 +4279,14 @@ pub fn serve_with_art(
                         flanking: None,
                     });
                 }
+                let humans = mates.len();
+                let mut rank = 0;
                 for b in left
                     .iter()
                     .chain(right.iter())
                     .filter(|b| friend(b.team) && b.player.health.hp > 0)
                 {
+                    rank += usize::from(b.index < bot.index);
                     mates.push(crate::bot::Mate {
                         id: b.id,
                         feet: b.player.feet,
@@ -4293,7 +4296,11 @@ pub fn serve_with_art(
                     });
                     callouts.extend(b.brain.callouts());
                 }
+                // Bot IDs descend with seat index. Keep pairs stable even
+                // when the server rotates who thinks first each tick.
+                mates[humans..].sort_unstable_by_key(|m| std::cmp::Reverse(m.id));
                 bot.brain.see_team(&mates, &callouts);
+                bot.brain.assign_partner(humans, rank);
                 actions[i] = bot.brain.think(&map, &mut nav, &bot.player, &opponents);
             }
             let mut occupied: Vec<_> = peers
