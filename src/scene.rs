@@ -1719,30 +1719,32 @@ pub(super) fn distance_scale(projection: &Projection) -> f32 {
 }
 
 #[derive(Component)]
-pub(super) struct RoundDetail {
+pub(super) struct MeshDetail {
     near: Handle<Mesh>,
     far: Handle<Mesh>,
-    diameter: f32,
+    switch_distance: f32,
 }
 
-impl RoundDetail {
-    // At 1440p a diameter 100 times smaller than the viewing distance
-    // spans about 12 pixels. Hold the current mesh across the transition.
+impl MeshDetail {
+    // Move 20% closer before restoring detail to avoid flicker at the boundary.
     fn distant(&self, distance_squared: f32, was_far: bool) -> bool {
-        let threshold = if was_far { 80. } else { 100. };
-        distance_squared > (threshold * self.diameter).powi(2)
+        let threshold = if was_far { 0.8 } else { 1. };
+        distance_squared > (threshold * self.switch_distance).powi(2)
     }
 }
 
-pub(super) fn round_details(
+pub(super) fn mesh_details(
+    meshes: Res<Assets<Mesh>>,
     camera: Single<(&Transform, &Projection), With<Camera3d>>,
-    mut parts: Query<(&Transform, &RoundDetail, &mut Mesh3d)>,
+    mut parts: Query<(&Transform, &MeshDetail, &mut Mesh3d)>,
 ) {
     let scale = distance_scale(camera.1).powi(2);
     for (pose, detail, mut mesh) in &mut parts {
         let d2 = pose.translation.distance_squared(camera.0.translation) * scale;
         let far = mesh.0 == detail.far;
-        if detail.distant(d2, far) != far {
+        if detail.distant(d2, far) != far
+            && meshes.contains(if far { &detail.near } else { &detail.far })
+        {
             mesh.0 = if far {
                 detail.near.clone()
             } else {
@@ -1877,16 +1879,17 @@ fn spawn_map_visuals(
             Shape::Box => None,
         };
         if let Some((near, far, diameter)) = levels {
-            entity.insert(RoundDetail {
+            entity.insert(MeshDetail {
                 near: near.clone(),
                 far: far.clone(),
-                diameter,
+                switch_distance: diameter * 100.,
             });
         }
         if m.texture == Some(Texture::Pool) {
             entity.insert(Flowing(0.06));
         }
     }
+    let mut privet = None;
     for model in &visuals.models {
         let (asset, scene) = match model.name {
             Model::Privet => ("privet.glb", 0),
@@ -1908,13 +1911,45 @@ fn spawn_map_visuals(
             }
             Model::Fern02 | Model::Grass => 0.045,
         };
-        let mut entity = commands.spawn((
-            SceneRoot(
-                assets.load(GltfAssetLabel::Scene(scene).from_asset(crate::map_art::path(asset))),
-            ),
-            pose,
-            super::foliage::WindSway::new(pose, strength),
-        ));
+        let mut entity = commands.spawn((pose, super::foliage::WindSway::new(pose, strength)));
+        if model.name == Model::Privet {
+            // The bundled privet is a single vertex-coloured primitive. Share
+            // both meshes and the original material across all hedge plants.
+            let (near, far, material) = privet.get_or_insert_with(|| {
+                let mesh = |path| {
+                    assets.load::<Mesh>(
+                        GltfAssetLabel::Primitive {
+                            mesh: 0,
+                            primitive: 0,
+                        }
+                        .from_asset(path),
+                    )
+                };
+                let material = GltfAssetLabel::Material {
+                    index: 0,
+                    is_scale_inverted: false,
+                };
+                (
+                    mesh(asset),
+                    mesh("privet-far.glb"),
+                    assets.load::<StandardMaterial>(material.from_asset(asset)),
+                )
+            });
+            entity.insert((
+                Mesh3d(near.clone()),
+                MeshMaterial3d(material.clone()),
+                MeshDetail {
+                    near: near.clone(),
+                    far: far.clone(),
+                    // Switch when a 1.65 m plant spans about 60 px at 1440p.
+                    switch_distance: pose.scale.abs().max_element() * 35.,
+                },
+            ));
+        } else {
+            entity.insert(SceneRoot(assets.load(
+                GltfAssetLabel::Scene(scene).from_asset(crate::map_art::path(asset)),
+            )));
+        }
         if matches!(
             model.name,
             Model::DistantFir | Model::Fern02 | Model::Grass | Model::Shrub04
@@ -2907,10 +2942,10 @@ mod tests {
 
     #[test]
     fn distant_curves_hold_their_level_until_zoomed_in() {
-        let detail = RoundDetail {
+        let detail = MeshDetail {
             near: default(),
             far: default(),
-            diameter: 0.2,
+            switch_distance: 20.,
         };
         assert!(detail.distant(21. * 21., false));
         assert!(detail.distant(18. * 18., true));
