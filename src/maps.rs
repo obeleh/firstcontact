@@ -3410,6 +3410,113 @@ mod tests {
         assert!(floor, "no plank floor across the shop");
     }
 
+    /// Embassy's facades show a little earlier fighting (#584): bullet holes
+    /// beside a few doorways and two blast scars, each flush on a building's
+    /// street face, spread down both sides of the street, and clear of the
+    /// windows and doors so those still read from across the street.
+    #[test]
+    fn embassy_facades_carry_scattered_battle_damage() {
+        const PIT: u32 = 0x1f1b18;
+        const SOOT: [u32; 3] = [0x1e1c1a, 0x2a2724, 0x37332f];
+        let file = fixture(Level::Embassy);
+        // The outer townhouse walls and the street face each looks onto.
+        let faces: Vec<_> = file
+            .solids
+            .iter()
+            .filter(|s| {
+                ["brick", "concrete", "facade"].contains(&s.name.as_str())
+                    && s.size[0] < 0.1
+                    && (s.pos[0].abs() - 50.7).abs() < 0.9
+            })
+            .map(|s| (s, s.pos[0] - s.pos[0].signum() * s.size[0] / 2.))
+            .collect();
+        let on_face = |d: &Decoration| {
+            faces.iter().position(|(s, plane)| {
+                (d.pos[0] - plane).abs() < 0.05
+                    && d.pos[0].abs() < plane.abs()
+                    && (d.pos[2] - s.pos[2]).abs() < s.size[2] / 2.
+                    && d.pos[1] < s.pos[1] + s.size[1] / 2.
+            })
+        };
+        let pits: Vec<_> = file
+            .decorations
+            .iter()
+            .filter(|d| d.material.color == PIT)
+            .collect();
+        let soot: Vec<_> = file
+            .decorations
+            .iter()
+            .filter(|d| SOOT.contains(&d.material.color))
+            .collect();
+        assert!(pits.len() >= 30, "bullet holes: {}", pits.len());
+        assert!(soot.len() >= 6, "blast soot: {}", soot.len());
+        let mut walls = std::collections::BTreeMap::<usize, Vec<[f32; 3]>>::new();
+        for d in pits.iter().chain(&soot) {
+            let wall =
+                on_face(d).unwrap_or_else(|| panic!("mark off a street face at {:?}", d.pos));
+            walls.entry(wall).or_default().push(d.pos);
+            assert!(
+                d.size.iter().all(|&v| v <= 1.1),
+                "a mark, not a panel: {:?}",
+                d.size
+            );
+        }
+        // Most facades stay intact, and damage reaches both sides of the street.
+        assert!(
+            (6..=10).contains(&walls.len()),
+            "damaged facades: {}",
+            walls.len()
+        );
+        assert!(walls.len() * 3 < faces.len(), "most facades intact");
+        let sides: std::collections::BTreeSet<_> =
+            walls.keys().map(|&w| faces[w].0.pos[0] > 0.).collect();
+        assert_eq!(sides.len(), 2, "both sides of the street");
+        // The bursts differ: no two walls carry the same pattern.
+        let shapes: std::collections::BTreeSet<_> = walls
+            .values()
+            .map(|marks| {
+                let (u, v) = (marks[0][2], marks[0][1]);
+                let mut shape: Vec<_> = marks
+                    .iter()
+                    .map(|p| {
+                        (
+                            ((p[2] - u) * 100.).round() as i32,
+                            ((p[1] - v) * 100.).round() as i32,
+                        )
+                    })
+                    .collect();
+                shape.sort();
+                shape
+            })
+            .collect();
+        assert_eq!(shapes.len(), walls.len(), "repeated damage pattern");
+        // Window panes and door leaves stay clear of every mark.
+        let openings: Vec<_> = file
+            .decorations
+            .iter()
+            .filter(|d| {
+                d.size[0] <= 0.02
+                    && (d.material.color == 0x2a3843
+                        || (0.6..1.0).contains(&d.size[1]) && (0.25..0.5).contains(&d.size[2]))
+                    && on_face(d).is_some()
+            })
+            .collect();
+        assert!(openings.len() > 100, "openings found: {}", openings.len());
+        for d in pits.iter().chain(&soot) {
+            for o in &openings {
+                let apart = |axis: usize| {
+                    (d.pos[axis] - o.pos[axis]).abs() >= (d.size[axis] + o.size[axis]) / 2.
+                };
+                assert!(
+                    (d.pos[0] - o.pos[0]).abs() > 0.3 || apart(1) || apart(2),
+                    "mark at {:?} over the opening at {:?}",
+                    d.pos,
+                    o.pos
+                );
+            }
+        }
+    }
+
     /// The guard booth west of Embassy's Main Gate is gone (#562): nothing
     /// stands, hangs or glows between the perimeter wall and the courtyard
     /// there, while the gate posts and the wall's railing stay.
