@@ -499,20 +499,16 @@ pub(super) struct LoginView;
 #[derive(Component)]
 pub(super) struct AdminView;
 #[derive(Component)]
-pub(super) struct TeamLimitsView;
+pub(super) struct LimitsView(net::GameMode);
 
-pub(super) fn team_limits_view(
-    link: Option<Res<net::Client>>,
-    mut panel: Single<&mut Node, With<TeamLimitsView>>,
-) {
-    panel.display = if link
-        .and_then(|link| link.game())
-        .is_some_and(|game| game.mode == net::GameMode::Team)
-    {
-        Display::Flex
-    } else {
-        Display::None
-    };
+fn show_limits(mode: net::GameMode, panels: &mut Query<(&LimitsView, &mut Node)>) {
+    for (view, mut panel) in panels {
+        panel.display = if view.0 == mode {
+            Display::Flex
+        } else {
+            Display::None
+        };
+    }
 }
 
 /// Force Start, Restart Round, End Match and their headings: only a mode with
@@ -908,34 +904,47 @@ pub(super) fn setup(mut commands: Commands) {
                                     row.spawn(chip(AdminAction::Freeze(seconds), calm));
                                 }
                             });
-                            setting(left, "DEATHMATCH TIME", muted, |row| {
-                                for minutes in TIME_LIMIT_CHOICES {
-                                    row.spawn(chip(AdminAction::TimeLimit(minutes), calm));
-                                }
-                            });
-                            left.spawn((
-                                TeamLimitsView,
-                                Node {
-                                    display: Display::None,
-                                    flex_direction: FlexDirection::Column,
-                                    row_gap: px(8),
-                                    ..default()
-                                },
-                            ))
-                            .with_children(|panel| {
-                                setting(panel, "TEAM TIME", muted, |row| {
-                                    for minutes in TEAM_TIME_CHOICES {
-                                        row.spawn(chip(AdminAction::TeamTime(minutes), calm));
+                            for (mode, choices, action) in [
+                                (
+                                    net::GameMode::Deathmatch,
+                                    TIME_LIMIT_CHOICES.as_slice(),
+                                    AdminAction::TimeLimit as fn(u8) -> AdminAction,
+                                ),
+                                (
+                                    net::GameMode::Team,
+                                    TEAM_TIME_CHOICES.as_slice(),
+                                    AdminAction::TeamTime,
+                                ),
+                            ] {
+                                left.spawn((
+                                    LimitsView(mode),
+                                    Node {
+                                        display: Display::None,
+                                        flex_direction: FlexDirection::Column,
+                                        row_gap: px(8),
+                                        ..default()
+                                    },
+                                ))
+                                .with_children(|panel| {
+                                    setting(panel, "TIME LIMIT", muted, |row| {
+                                        for &minutes in choices {
+                                            row.spawn(chip(action(minutes), calm));
+                                        }
+                                    });
+                                    if mode == net::GameMode::Team {
+                                        setting(panel, "WINNING SCORE", muted, |row| {
+                                            for kills in TEAM_KILL_CHOICES {
+                                                row.spawn(chip(
+                                                    AdminAction::TeamKills(kills),
+                                                    calm,
+                                                ));
+                                            }
+                                            row.spawn(chip(AdminAction::CustomKills, calm));
+                                            row.spawn(field(Field::WinningScore));
+                                        });
                                     }
                                 });
-                                setting(panel, "WINNING SCORE", muted, |row| {
-                                    for kills in TEAM_KILL_CHOICES {
-                                        row.spawn(chip(AdminAction::TeamKills(kills), calm));
-                                    }
-                                    row.spawn(chip(AdminAction::CustomKills, calm));
-                                    row.spawn(field(Field::WinningScore));
-                                });
-                            });
+                            }
                             left.spawn(heading("BOTS", amber));
                             left.spawn(row()).with_children(|row| {
                                 row.spawn(btn(AdminAction::AddBot, amber));
@@ -1125,6 +1134,7 @@ pub(super) fn update(
         Single<(Entity, &mut Node), With<MapList>>,
         Query<(&PlayerRow, &mut Node)>,
         Query<&mut Node>,
+        Query<(&LimitsView, &mut Node)>,
     )>,
     mut texts: ParamSet<(
         Query<(&mut Text, Has<StatusDetail>), Or<(With<StatusText>, With<StatusDetail>)>>,
@@ -1190,6 +1200,17 @@ pub(super) fn update(
         return;
     }
 
+    // The transport represents free-for-all with no team match. A pending
+    // mode selection must not retarget a click before the server switches.
+    let mode = link
+        .as_deref()
+        .and_then(net::Client::game)
+        .map_or(net::GameMode::Deathmatch, |g| g.mode);
+    show_limits(mode, &mut nodes.p7());
+    if mode != net::GameMode::Team && state.scoring {
+        state.scoring = false;
+        state.typed.clear();
+    }
     let (maps, current_slug) = link
         .as_deref()
         .and_then(net::Client::maps)
@@ -1210,6 +1231,16 @@ pub(super) fn update(
         // A click on a row rendered before an insertion must not pick its new occupant.
         if changed && matches!(action, AdminAction::Pick(_)) {
             continue;
+        }
+        // A pressed button may belong to the previous frame's panel.
+        match action {
+            AdminAction::TimeLimit(_) if mode != net::GameMode::Deathmatch => continue,
+            AdminAction::TeamTime(_) | AdminAction::TeamKills(_) | AdminAction::CustomKills
+                if mode != net::GameMode::Team =>
+            {
+                continue;
+            }
+            _ => {}
         }
         if let Some(said) = use_tool(
             *action,
@@ -1260,7 +1291,7 @@ pub(super) fn update(
         .take(ROWS)
         .map(|s| (s.id, s.name.clone()))
         .collect();
-    let current_mode_slug = link.game().map_or("deathmatch", |g| g.mode.slug());
+    let current_mode_slug = mode.slug();
     if state.mode_choice == Some(current_mode_slug) {
         state.mode_choice = None;
     }
@@ -1567,6 +1598,61 @@ mod tests {
             "a deathmatch limit is no team score"
         );
         assert!(!selected(Freeze(0), None, net::Iff::Off, 3, default()));
+    }
+
+    #[test]
+    fn f5_shows_only_the_running_modes_clock_and_score() {
+        use bevy::ecs::system::RunSystemOnce;
+        use net::GameMode::*;
+        let mut app = App::new();
+        app.add_systems(Startup, setup);
+        app.update();
+        let world = app.world_mut();
+        for mode in [
+            Deathmatch,
+            Team,
+            Elimination,
+            Capture,
+            SearchAndDestroy,
+            Deathmatch,
+        ] {
+            world
+                .run_system_once(move |mut panels: Query<(&LimitsView, &mut Node)>| {
+                    show_limits(mode, &mut panels)
+                })
+                .unwrap();
+            let panels = world
+                .query::<(Entity, &LimitsView, &Node)>()
+                .iter(world)
+                .filter(|(_, _, node)| node.display == Display::Flex)
+                .map(|(id, _, _)| id)
+                .collect::<Vec<_>>();
+            if !matches!(mode, Deathmatch | Team) {
+                assert!(panels.is_empty());
+                continue;
+            }
+            assert_eq!(panels.len(), 1);
+            let rows = world.get::<Children>(panels[0]).unwrap();
+            assert_eq!(rows.len(), if mode == Team { 2 } else { 1 });
+            let buttons = world.get::<Children>(rows[0]).unwrap();
+            assert_eq!(world.get::<Text>(buttons[0]).unwrap().0, "TIME LIMIT");
+            let actions = buttons
+                .iter()
+                .filter_map(|id| world.get::<ControlBtn>(id).map(|btn| btn.0))
+                .collect::<Vec<_>>();
+            if mode == Team {
+                assert_eq!(actions, [5, 10, 15].map(AdminAction::TeamTime));
+                assert_eq!(
+                    world
+                        .get::<Text>(world.get::<Children>(rows[1]).unwrap()[0])
+                        .unwrap()
+                        .0,
+                    "WINNING SCORE"
+                );
+            } else {
+                assert_eq!(actions, [5, 10, 15, 0].map(AdminAction::TimeLimit));
+            }
+        }
     }
 
     #[test]
