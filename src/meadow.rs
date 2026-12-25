@@ -6,6 +6,7 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use std::collections::HashMap;
 
 const TILE: f32 = 8.;
+const TUFTS: usize = 3;
 /// How tall the blades of a mown lawn stand, in metres.
 const MOWN: f32 = 0.045;
 const RADIUS: i32 = 7;
@@ -273,13 +274,20 @@ fn patch(map: &Range, tile: IVec2, ground: &Ground) -> Option<Mesh> {
             let mut side = vec3(a.cos(), 0., a.sin()) * (0.18 + 0.18 * rng.next() + lush * 0.17);
             side.y = -side.dot(h.normal) / h.normal.y;
             let root = h.point - Vec3::Y * 0.018;
-            let tip = h.point + Vec3::Y * height + side.cross(Vec3::Y) * (rng.next() - 0.5) * 0.6;
+            // Gather the blades at the root and fan out at different heights.
+            let lean = rng.next() - 0.5;
+            let tip = h.point
+                + Vec3::Y * height * (1. - 0.55 * lean.abs())
+                + side.cross(Vec3::Y) * lean * height;
+            let spread = side * (0.53 + 0.24 * lean);
             let k = positions.len() as u16;
-            for v in [root - side, root + side, tip + side, tip - side] {
+            for v in [root - spread, root + spread, tip + side, tip - side] {
                 positions.push(v.to_array());
             }
-            let u = rng.next() * 0.49;
-            uv.extend([[u, 1.], [u + 0.5, 1.], [u + 0.5, 0.], [u, 0.]]);
+            // Use a complete tuft, never a rectangular slice through live blades.
+            let u = (rng.next() * TUFTS as f32).floor() / TUFTS as f32;
+            let end = u + 1. / TUFTS as f32;
+            uv.extend([[u, 1.], [end, 1.], [end, 0.], [u, 0.]]);
             let tip_color = [
                 tint * (1.22 - 0.42 * lush),
                 tint,
@@ -353,6 +361,17 @@ fn blades() -> Image {
             }
         }
     }
+    // Feather the sides of each tuft and break up the straight soil line.
+    let width = W / TUFTS;
+    for (i, pixel) in pixels.chunks_exact_mut(4).enumerate() {
+        let x = i % width;
+        let edge = x.min(width - 1 - x) as f32 / width as f32;
+        let rise = 1. - (i / W) as f32 / H as f32;
+        let margin = 0.018 + 0.19 * rise * rise;
+        let fade = ((edge - margin) * 6.).clamp(0., 1.);
+        let root = ((rise - 0.065 * rng.next()) * 9.).clamp(0., 1.);
+        pixel[3] = (pixel[3] as f32 * fade * root) as u8;
+    }
     Image::new(
         Extent3d {
             width: W as u32,
@@ -372,6 +391,18 @@ mod tests {
 
     fn patch(map: &Range, tile: IVec2) -> Option<Mesh> {
         super::patch(map, tile, &Ground::new(map))
+    }
+
+    #[test]
+    fn tuft_edges_fade_before_the_texture_cut() {
+        let image = blades();
+        let width = image.width() as usize / TUFTS;
+        let pixels = image.data.as_ref().unwrap();
+        assert!(pixels.chunks_exact(4).any(|pixel| pixel[3] == 255));
+        for row in pixels.chunks_exact(width * 4) {
+            assert_eq!(row[3], 0);
+            assert_eq!(row[row.len() - 1], 0);
+        }
     }
 
     #[test]
