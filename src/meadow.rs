@@ -8,7 +8,24 @@ use std::collections::HashMap;
 const TILE: f32 = 8.;
 /// How tall the blades of a mown lawn stand, in metres.
 const MOWN: f32 = 0.045;
-const RADIUS: i32 = 6;
+const RADIUS: i32 = 7;
+
+/// Dither each tile out by the distance to its centre, so the streamed square
+/// thins into the ground instead of ending on a line (#256). Grass still
+/// reaches as far as the six-tile square used to, and the fade is over before
+/// the nearest tile the stream might not have built yet.
+fn fade() -> bevy::camera::visibility::VisibilityRange {
+    bevy::camera::visibility::VisibilityRange {
+        start_margin: 0.0..0.0,
+        end_margin: 36.0..RADIUS as f32 * TILE - TILE / 2.,
+        use_aabb: false,
+    }
+}
+
+fn tile_centre(tile: IVec2) -> Vec3 {
+    let c = (tile.as_vec2() + 0.5) * TILE;
+    vec3(c.x, 0., c.y)
+}
 
 #[derive(Default)]
 pub(super) struct Meadow {
@@ -85,12 +102,16 @@ pub(super) fn stream(
     for _ in 0..2 {
         let Some(p) = state.pending.pop() else { break };
         let entity = patch(&map, p).map(|mesh| {
+            // The fade's dither measures to the mesh origin, so put it at the tile.
+            let centre = tile_centre(p);
             commands
                 .spawn((
-                    Mesh3d(meshes.add(mesh)),
+                    Mesh3d(meshes.add(mesh.translated_by(-centre))),
                     MeshMaterial3d(material.clone()),
+                    Transform::from_translation(centre),
                     ChildOf(*root),
                     bevy::light::NotShadowCaster,
+                    fade(),
                 ))
                 .id()
         });
@@ -357,6 +378,25 @@ mod tests {
         let meadow = heights("ground", 0x74734b);
         assert!(lawn <= 0.08, "lawn blades reach {lawn} m");
         assert!(meadow > 2. * lawn, "meadow {meadow} m, lawn {lawn} m");
+    }
+
+    #[test]
+    fn the_meadow_fades_out_inside_the_streamed_square() {
+        let fade = fade();
+        // The camera can stand anywhere in its own tile. A tile whose centre is
+        // closer than the end of the fade is always within RADIUS of it.
+        let nearest_unbuilt = (RADIUS + 1) as f32 * TILE - TILE / 2.;
+        assert!(fade.end_margin.end < nearest_unbuilt);
+        // At the fade's end the outer ring is still built along the axes.
+        let nearest_outer = RADIUS as f32 * TILE - TILE / 2.;
+        assert!(fade.end_margin.end <= nearest_outer);
+        // Grass is full out to where the old six-tile square always reached.
+        assert!(fade.end_margin.start >= 6. * TILE - TILE / 2. - 8.);
+        // Culling and the shader's dither both measure to the entity's
+        // origin, which is the tile's centre.
+        assert!(!fade.use_aabb);
+        assert_eq!(tile_centre(IVec2::new(-1, 2)), vec3(-4., 0., 20.));
+        assert!(!fade.is_culled(35.) && fade.is_culled(nearest_outer));
     }
 
     #[test]
