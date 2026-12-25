@@ -3090,9 +3090,12 @@ mod tests {
     fn embassy_ladder_is_drawn_clear_of_the_wall_where_it_is_climbed() {
         // The Embassy ladder could be climbed but was never drawn (#193).
         let map = Level::Embassy.build();
-        let [ladder] = map.5.ladders.as_slice() else {
-            panic!("Embassy has one ladder");
-        };
+        let ladder = map
+            .5
+            .ladders
+            .iter()
+            .find(|ladder| ladder.height > 7.)
+            .expect("Embassy rooftop ladder");
         let parts = ladder_parts(ladder);
         let rungs = (ladder.height / 0.32).floor() as usize;
         assert_eq!(parts.len(), 2 + rungs + 6);
