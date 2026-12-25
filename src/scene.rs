@@ -1363,10 +1363,10 @@ fn spawn_map(
                     bevy::math::Affine2::from_scale(size / 5.)
                 },
                 perceptual_roughness: match rgb {
-                    0xffffff => 0.38,                       // Embassy hall marble
-                    0x42484a => 0.54,                       // Painted metal shutters
-                    0x2b2d2a => 0.78,                       // Asphalt road sheen
-                    0x8f4a35 | 0x986451 | 0x5e3523 => 0.88, // Masonry & brick
+                    0xffffff => 0.38,                                  // Embassy hall marble
+                    0x42484a => 0.54,                                  // Painted metal shutters
+                    0x2b2d2a => 0.78,                                  // Asphalt road sheen
+                    0x8f4a35 | 0x986451 | 0x5e3523 | 0xb06a4e => 0.88, // Masonry & brick
                     _ => 0.92,
                 },
                 metallic: if rgb == 0x42484a { 0.35 } else { 0.0 },
@@ -1704,15 +1704,7 @@ fn spawn_map(
         }
         let clipped;
         let shape = if map.3 == Level::Embassy {
-            let period = match s.color {
-                0x8f4a35 | 0x5e3523 | 0x986451 | 0x958c76 => 1.8,
-                0x999890 => 2.4,
-                0x909090 => 3.2,
-                0x74734b => 5.,
-                0x2b2d2a => 6.,
-                0xbfa987 | 0xa99a7b => 3.,
-                _ => fallback_surface(s.name).1,
-            };
+            let period = embassy_texture_period(s.color, s.name);
             if mesh_budget > 0
                 && let Some(mesh) = trim_shared_faces(s, &map.0[..index], period)
             {
@@ -2297,6 +2289,22 @@ fn load_repeating_texture(assets: &AssetServer, path: &'static str) -> Handle<Im
     )
 }
 
+/// World-space metres covered by one repeat of an Embassy solid's texture.
+fn embassy_texture_period(color: u32, name: &str) -> f32 {
+    match color {
+        0x8f4a35 | 0x5e3523 | 0x986451 | 0x958c76 => 1.8,
+        // large_red_bricks.jpg has 12 courses, so about 8 cm per course: the
+        // height of a real brick plus its mortar joint.
+        0xb06a4e => 1.,
+        0x999890 => 2.4,
+        0x909090 => 3.2,
+        0x74734b => 5.,
+        0x2b2d2a => 6.,
+        0xbfa987 | 0xa99a7b => 3.,
+        _ => fallback_surface(name).1,
+    }
+}
+
 /// Lift dark fallback tints gently toward neutral white so tiled PBR textures
 /// keep surface detail readable instead of crushing into flat dark slabs.
 fn soft_surface_tint(rgb: u32) -> Color {
@@ -2590,6 +2598,7 @@ fn trim_shared_faces(
             | 0xc39f7c
             | 0xa99a7b
             | 0xcbb591
+            | 0xb06a4e
     );
     let ground = matches!(s.color, 0x999890 | 0x74734b | 0xbfa987);
     if !ground && !masonry && planes.iter().all(Vec::is_empty) {
@@ -2743,6 +2752,37 @@ fn dynamic_resolution_scales_each_preset_on_both_sides() {
         world_size(size, Detail::Native, 0.).min_element() > 0,
         "never empty"
     );
+}
+
+#[test]
+fn embassy_main_building_walls_are_brick_at_real_course_size() {
+    let map: crate::sim::maps::MapFile =
+        serde_json::from_str(include_str!("../assets/maps/embassy.map.json")).unwrap();
+    // The tall outer walls of both storeys of the main building (#634).
+    let walls: Vec<_> = map
+        .solids
+        .iter()
+        .filter(|s| {
+            let ([x, _, z], [w, h, d]) = (s.pos, s.size);
+            !s.collision_only
+                && x.abs() <= 13.5
+                && (-40.5..=-17.5).contains(&z)
+                && h >= 1.5
+                && w.min(d) <= 0.6
+                && (x.abs() >= 12.9 || z <= -39.9 || z >= -18.1)
+        })
+        .collect();
+    assert!(walls.len() >= 30, "{}", walls.len());
+    for s in walls {
+        let texture = crate::map_art::PALETTE
+            .iter()
+            .find(|&&(rgb, _)| rgb == s.color)
+            .map(|&(_, file)| file);
+        assert_eq!(texture, Some("large_red_bricks.jpg"), "{s:?}");
+        // 12 courses per repeat; a real course is 7 to 9 cm.
+        let course = embassy_texture_period(s.color, &s.name) / 12.;
+        assert!((0.07..=0.09).contains(&course), "{course}");
+    }
 }
 
 #[test]

@@ -17,6 +17,7 @@ pub const PALETTE: &[(u32, &str)] = &[
     (0x2b2d2a, "asphalt_02.jpg"),
     (0xbfa987, "concrete_pavement_02.jpg"),
     (0xcbb591, "clay_plaster.jpg"),
+    (0xb06a4e, "large_red_bricks.jpg"), // Exposed brick of the main Embassy walls
     (0xa99a7b, "old_sandstone_02.jpg"),
     (0x8f7d5e, "clay_plaster.jpg"),
     (0x986451, "brick.jpg"),
