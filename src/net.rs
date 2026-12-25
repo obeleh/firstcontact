@@ -5608,10 +5608,17 @@ mod prediction {
                 let last = p.last;
                 *p = state.player;
                 self.tick = state.tick;
+                // Inputs sent before the client learned of a freeze still
+                // carry movement; the server holds them, so replay them held.
+                let game = self.channel.game;
                 for (input, _) in &self.pending {
                     self.tick += 1;
                     map.move_plate(self.tick as f32 * DT);
-                    input.apply(p, map);
+                    if game.is_some_and(|g| g.frozen(self.tick)) {
+                        input.frozen().apply(p, map);
+                    } else {
+                        input.apply(p, map);
+                    }
                 }
                 self.shift = p.eye() - before;
                 self.correction = self.shift.length();
@@ -9023,6 +9030,7 @@ mod tests {
         let mut held_at = None;
         let mut first_frozen = None;
         let mut largest_correction: f32 = 0.;
+        let mut next = std::time::Instant::now();
         for tick in 0..640 {
             if tick == 80 {
                 host.say("/match start".into());
@@ -9059,7 +9067,12 @@ mod tests {
                 );
                 return;
             }
-            std::thread::sleep(Duration::from_secs_f32(DT));
+            // Pace by deadline, as the game's fixed timestep does: sleep
+            // overshoot (large on macOS) would otherwise leave this client
+            // ticking slower than the server, which then repeats a held
+            // input and corrects the walk by a step (#592).
+            next += Duration::from_secs_f32(DT);
+            std::thread::sleep(next.saturating_duration_since(std::time::Instant::now()));
         }
         panic!("the player never moved off spawn ({frozen_ticks} frozen ticks)");
     }
