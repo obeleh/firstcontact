@@ -597,6 +597,19 @@ impl Body {
         region.map(|(part, right)| (limit, part, right))
     }
 
+    /// Whether `point`, on this body, lies past a wall from the body's own
+    /// upright axis (#642): a limb or rifle reaching through a thin wall.
+    /// Such a part is not hit; the bullet carries on into the wall.
+    fn through_wall(&self, map: &Range, point: Vec3) -> bool {
+        let feet = self.root.translation;
+        let origin = vec3(feet.x, point.y, feet.z);
+        let reach = origin.distance(point);
+        reach > 1e-3
+            && map
+                .ray(origin, (point - origin) / reach, reach)
+                .is_some_and(|hit| hit.normal.y.abs() < crate::sim::WALL_NORMAL_Y)
+    }
+
     fn cast_moving(
         &self,
         end: &Body,
@@ -800,13 +813,6 @@ impl Flight {
     }
 }
 
-fn dummies(map: &mut Range) -> impl Iterator<Item = (Option<u64>, Body, &mut Health)> {
-    map.2
-        .iter_mut()
-        .zip(&map.5.stations)
-        .map(|(h, &pos)| (None, Body::dummy(pos, *h), h))
-}
-
 /// Fires `shot` from the muzzle. `bodies` are the live players the sights can see.
 pub fn launch(map: &Range, mut shot: Shot, bodies: impl Iterator<Item = Body>) -> Flight {
     // Converge the bore on the nearest visible body, not the scenery behind it.
@@ -860,21 +866,34 @@ pub fn fly_moving<'a>(
     dt: f32,
 ) -> Option<Option<u64>> {
     let path = trace(map, flight, dt);
-    let bodies: Vec<_> = players
-        .map(|(id, b, end, h)| (Some(id), b, end, h))
-        .chain(dummies(map).map(|(id, b, h)| (id, b, None, h)))
-        .filter(|(_, _, _, h)| h.hp > 0)
+    let mut players: Vec<_> = players.filter(|(_, _, _, h)| h.hp > 0).collect();
+    // Stations are copied out so the map stays free for the wall test;
+    // the struck one's health is borrowed once the victim is known.
+    let stations: Vec<_> = map
+        .2
+        .iter()
+        .zip(&map.5.stations)
+        .enumerate()
+        .filter(|(_, (h, _))| h.hp > 0)
+        .map(|(j, (h, &pos))| (j, Body::dummy(pos, *h)))
+        .collect();
+    let bodies: Vec<(&Body, Option<&Body>)> = players
+        .iter()
+        .map(|(_, b, end, _)| (b, end.as_ref()))
+        .chain(stations.iter().map(|(_, b)| (b, None)))
         .collect();
     let mut nearest = None;
     let mut reached = path.stretches.len();
     for (k, &segment) in path.stretches.iter().enumerate() {
         let mut best = segment.length;
-        for (i, (_, body, end, _)) in bodies.iter().enumerate() {
+        for (i, &(body, end)) in bodies.iter().enumerate() {
             let contact = match end {
                 Some(to) if segment.per_metre > 0. => body.cast_moving(to, segment, best),
                 _ => body.cast(segment.start, segment.ray, best),
             };
-            if let Some((d, region, right)) = contact {
+            if let Some((d, region, right)) = contact
+                && !body.through_wall(map, segment.start + segment.ray * d)
+            {
                 best = d;
                 nearest = Some((
                     i,
@@ -890,8 +909,12 @@ pub fn fly_moving<'a>(
             break;
         }
     }
+    drop(bodies);
     let victim = nearest.map(|(i, region, right, point, energy)| {
-        let (id, _, _, health) = bodies.into_iter().nth(i).unwrap();
+        let (id, health) = match players.get_mut(i) {
+            Some((id, _, _, health)) => (Some(*id), &mut **health),
+            None => (None, &mut map.2[stations[i - players.len()].0]),
+        };
         let previous = health.hp;
         health.wound_with(region, right, energy * flight.power);
         flight.shot.hit = None;

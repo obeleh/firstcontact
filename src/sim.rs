@@ -64,6 +64,15 @@ pub const KNEEL_HEIGHT: f32 = 1.25;
 pub const STAND_HEIGHT: f32 = 1.75;
 /// Radius of the player's collision capsule.
 pub const PLAYER_RADIUS: f32 = 0.25;
+/// The crown of the head's damage capsule, in the rig's chest frame: the
+/// part that reaches furthest ahead as the torso bends forward.
+const HEAD_CROWN: Vec3 = vec3(0., 0.719, -0.03);
+/// The head's damage radius and a little air, kept off walls (#642).
+const HEAD_CLEARANCE: f32 = 0.12;
+/// The chest's damage radius and a little air, kept off walls (#642).
+const CHEST_CLEARANCE: f32 = 0.15;
+/// Surfaces steeper than this count as walls for [`Player::keep_body_clear`].
+pub const WALL_NORMAL_Y: f32 = 0.5;
 /// Gap under the feet for fit checks, so resting on a floor is not an overlap.
 const GROUND_CLEARANCE: f32 = 0.015;
 /// Recoil taken in each stance, relative to standing still.
@@ -2188,6 +2197,41 @@ impl Player {
         }
     }
 
+    /// Keeps the head and chest on the player's own side of a wall (#642).
+    /// A kneeling or prone body leans out past the upright capsule that
+    /// collides with the world: a kneeler's head reaches 0.45 m ahead of
+    /// the feet and a prone one 0.82 m, against a 0.25 m radius. Facing a
+    /// thin wall, they would show through it and could be shot from the
+    /// other side. A level ray from the capsule's axis to each one finds
+    /// the wall, and the player moves back until it clears. Floors, slopes
+    /// and terrain do not count, so a prone player still crawls uphill.
+    fn keep_body_clear(&mut self, map: &Range) {
+        let rig = crate::injury::Rig::new(self.height, self.lean, 0.);
+        let facing = Quat::from_rotation_y(self.yaw);
+        for (part, radius) in [
+            (HEAD_CROWN, HEAD_CLEARANCE),
+            (vec3(0., 0.36, 0.), CHEST_CLEARANCE),
+        ] {
+            let point = self.feet + facing * rig.chest.transform_point(part);
+            let origin = vec3(self.feet.x, point.y, self.feet.z);
+            let reach = origin.distance(point);
+            if reach < 1e-3 {
+                continue;
+            }
+            let dir = (point - origin) / reach;
+            let Some(hit) = map
+                .ray(origin, dir, reach + radius)
+                .filter(|hit| hit.normal.y.abs() < WALL_NORMAL_Y)
+            else {
+                continue;
+            };
+            let back = reach + radius - origin.distance(hit.point);
+            let moved = self.feet - dir * back;
+            if back > 0. && map.fits(moved, self.height) {
+                self.feet = moved;
+            }
+        }
+    }
     pub fn walk(&mut self, map: &Range, movement: Vec2, duck: bool, dt: f32) {
         self.unstick(map);
         // Climbable ladder movement (#113, #114): climbing up/down overrides gravity
@@ -2394,6 +2438,7 @@ impl Player {
                 self.speed *= LANDING_CARRY;
             }
         }
+        self.keep_body_clear(map);
         let distance = (self.feet - before).xz().length();
         self.steps += distance;
         // Keep the takeoff phase in snapshots. Ground motion advances it
@@ -2661,6 +2706,114 @@ mod tests {
             blocked_dmg, 0,
             "solid cover should block 40mm splash damage"
         );
+    }
+    /// A room divided by a 12 cm wall whose near face is at z = -1.
+    fn thin_wall() -> Range {
+        let mut map = Range::default();
+        map.block("dirt", vec3(0., -0.5, 0.), vec3(40., 1., 40.), 0);
+        map.block("plaster", vec3(0., 1.5, -1.06), vec3(8., 3., 0.12), 0);
+        map
+    }
+    /// How far the body's head and chest reach past the near face of
+    /// [`thin_wall`], in metres; zero or less is clear of it.
+    fn past_the_wall(p: &Player) -> f32 {
+        let mut reach = f32::MIN;
+        crate::injury::Body::player(p).visit_volumes(|v| {
+            if matches!(
+                v.region,
+                crate::injury::Region::Head | crate::injury::Region::Chest
+            ) {
+                reach = reach.max(-1. - (v.a.z.min(v.b.z) - v.radius));
+            }
+        });
+        reach
+    }
+    #[test]
+    fn a_kneeling_or_prone_body_stays_behind_the_wall_it_faces() {
+        let map = thin_wall();
+        for (stance, prone) in [("kneeling", false), ("prone", true)] {
+            let mut p = Player {
+                feet: vec3(0., 0., 1.),
+                prone,
+                ..default()
+            };
+            for _ in 0..256 {
+                p.walk(&map, Vec2::NEG_Y, true, DT);
+            }
+            assert!(past_the_wall(&p) <= 0., "{stance}: {}", past_the_wall(&p));
+            assert!(p.feet.z > -0.75, "{stance} at {}", p.feet);
+            // Pressing on does not shuffle it closer or play footsteps.
+            let (feet, steps) = (p.feet, p.steps);
+            for _ in 0..64 {
+                p.walk(&map, Vec2::NEG_Y, true, DT);
+            }
+            assert!(
+                p.feet.distance(feet) < 1e-3 && p.steps - steps < 1e-3,
+                "{stance}"
+            );
+        }
+        // Turning to face the wall from beside it backs the body off too.
+        let mut p = Player {
+            feet: vec3(0., 0., -0.74),
+            yaw: std::f32::consts::FRAC_PI_2,
+            ..default()
+        };
+        for _ in 0..64 {
+            p.walk(&map, Vec2::ZERO, true, DT);
+        }
+        p.yaw = 0.;
+        p.walk(&map, Vec2::ZERO, true, DT);
+        assert!(past_the_wall(&p) <= 0., "turned: {}", past_the_wall(&p));
+        // A standing body already clears it and still walks right up to it.
+        let mut p = Player {
+            feet: vec3(0., 0., 1.),
+            ..default()
+        };
+        for _ in 0..256 {
+            p.walk(&map, Vec2::NEG_Y, false, DT);
+        }
+        assert!(p.feet.z < -0.73, "standing at {}", p.feet);
+    }
+    #[test]
+    fn a_limb_reaching_through_a_wall_cannot_be_shot_from_behind_it() {
+        // Kneeling hard against the wall: the rifle hands still reach past.
+        let mut map = thin_wall();
+        let mut target = Player {
+            feet: vec3(0., 0., -0.74),
+            height: KNEEL_HEIGHT,
+            ..default()
+        };
+        let mut hands = None;
+        crate::injury::Body::player(&target).visit_volumes(|v| {
+            if v.region == crate::injury::Region::Forearm && v.b.z < -1.1 {
+                hands = Some(v.b);
+            }
+        });
+        let hands = hands.expect("a forearm reaches through the 12 cm wall");
+        let body = crate::injury::Body::player(&target);
+        let shoot = |map: &mut Range, health: &mut Health, from: Vec3| {
+            let rot = Quat::from_rotation_arc(Vec3::NEG_Z, (hands - from).normalize());
+            let mut shot = map.shoot(from, rot, MUZZLE);
+            crate::injury::resolve(map, &mut shot, std::iter::once((7, body, health)))
+        };
+        let behind = hands + vec3(0.3, 0.1, -3.);
+        assert_eq!(
+            shoot(&mut map, &mut target.health, behind),
+            None,
+            "the wall takes it"
+        );
+        assert_eq!(target.health.hp, 100);
+        // From the target's own side the body beside the wall is fair game.
+        let chest = target.feet + Vec3::Y * 0.85;
+        let rot = Quat::from_rotation_arc(Vec3::NEG_Z, (chest - vec3(2., 1.2, 3.)).normalize());
+        let mut shot = map.shoot(vec3(2., 1.2, 3.), rot, MUZZLE);
+        let hit = crate::injury::resolve(
+            &mut map,
+            &mut shot,
+            std::iter::once((7, body, &mut target.health)),
+        );
+        assert_eq!(hit, Some(7));
+        assert!(target.health.hp < 100);
     }
     #[test]
     fn an_arm_hit_sways_a_scope_less_than_before_but_still_more_than_healthy() {
@@ -3364,7 +3517,9 @@ mod tests {
         let map = file.to_range(Level::Castle).expect("groove mesh validates");
 
         for (prone, duck) in [(false, false), (false, true), (true, false)] {
-            for (from, to, yaw) in [(-1.2, 1.8, -FRAC_PI_2), (1.8, -1.2, FRAC_PI_2)] {
+            // Eastward the crossing ends 1 m short of the box: a prone
+            // body keeps its head out of the box's face (#642).
+            for (from, to, yaw) in [(-1.2, 1.5, -FRAC_PI_2), (1.8, -1.2, FRAC_PI_2)] {
                 let mut p = Player {
                     feet: vec3(from, 0., 0.),
                     yaw,
