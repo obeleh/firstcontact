@@ -106,6 +106,31 @@ pub struct MapFile {
     /// ignore it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fountains: Vec<FountainData>,
+    /// Street-art murals painted on walls (#520). Visual only, and older
+    /// clients ignore them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub murals: Vec<MuralData>,
+}
+
+/// Most murals a map may have; each paints its own texture at load.
+pub const MAX_MURALS: usize = 4;
+
+/// A street-art mural (#520): a flat face laid just off a wall, painted by
+/// the client when the map loads.
+#[derive(Serialize, Deserialize, PartialEq, Debug, Clone, Copy)]
+pub struct MuralData {
+    /// The face's centre: `[x, y, z]`.
+    pub pos: [f32; 3],
+    /// Heading of the face's outward normal in radians about +Y. Zero
+    /// faces +Z.
+    pub yaw: f32,
+    /// Width and height in metres.
+    pub size: [f32; 2],
+    /// The wall's own colour as `0xRRGGBB`, for the unpainted plaster.
+    pub wall: u32,
+    /// Varies the wave, wear, drips and splatter between murals.
+    #[serde(default)]
+    pub seed: u32,
 }
 
 /// Most fountains a map may have, and most jets in one.
@@ -678,6 +703,8 @@ pub struct MapDetails {
     pub signs: Vec<SignData>,
     /// Animated fountain water (#513).
     pub fountains: Vec<FountainData>,
+    /// Street-art murals (#520).
+    pub murals: Vec<MuralData>,
 }
 
 /// True when `slug` is a safe map identifier (`1..=32` lowercase ASCII letters,
@@ -1009,6 +1036,22 @@ impl MapFile {
                 )));
             }
         }
+        if self.murals.len() > MAX_MURALS {
+            return Err(invalid(format!("too many murals (max {MAX_MURALS})")));
+        }
+        for (i, mural) in self.murals.iter().enumerate() {
+            for v in mural.pos {
+                check_coord("mural", i, "", v, MAX_COORD)?;
+            }
+            if !mural.yaw.is_finite()
+                || !mural.size.iter().all(|&v| bounded(v, 0.5, 32.))
+                || mural.wall > 0xffffff
+            {
+                return Err(invalid(format!(
+                    "mural {i} needs a finite yaw, a 0.5-32 m size and an RGB wall colour"
+                )));
+            }
+        }
         if self.fountains.len() > MAX_FOUNTAINS {
             return Err(invalid(format!("too many fountains (max {MAX_FOUNTAINS})")));
         }
@@ -1301,6 +1344,7 @@ impl MapFile {
             panes: Vec::new(),
             signs: self.signs.clone(),
             fountains: self.fountains.clone(),
+            murals: self.murals.clone(),
         };
         for s in &self.solids {
             let name = intern_solid(&s.name).unwrap();

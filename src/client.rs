@@ -36,6 +36,8 @@ mod iff;
 mod kill_feed;
 #[path = "minimap.rs"]
 mod minimap;
+#[path = "mural.rs"]
+mod mural;
 #[path = "muzzle_flash.rs"]
 mod muzzle_flash;
 #[path = "night_vision.rs"]

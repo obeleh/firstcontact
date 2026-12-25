@@ -1867,6 +1867,9 @@ fn spawn_map_visuals(
     for fountain in &visuals.fountains {
         super::fountain::spawn(commands, meshes, materials, fountain);
     }
+    for mural in &visuals.murals {
+        super::mural::spawn(commands, meshes, materials, assets, mural);
+    }
     for sign in &visuals.signs {
         super::sign::spawn(commands, meshes, materials, assets, sign);
     }
