@@ -16,6 +16,7 @@
 use super::{Controls, browser, hud_style, scene, settings};
 use crate::net::{self, Match, Phase, Score};
 use crate::sim::{Player, Range};
+use crate::weather::{Environment, TimeOfDay, Weather};
 use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::prelude::*;
 
@@ -50,6 +51,8 @@ const TEAM_KILL_CHOICES: [u8; 3] = [15, 30, 50];
 pub enum AdminAction {
     MatchStart,
     Iff(net::Iff),
+    TimeOfDay(TimeOfDay),
+    Weather(Weather),
     /// Seconds of freeze time at the start of each round (#257).
     Freeze(u8),
     /// Minutes a deathmatch lasts, 0 for no limit (#360).
@@ -171,6 +174,8 @@ impl AdminAction {
 
     pub fn label(self) -> &'static str {
         match self {
+            Self::TimeOfDay(time) => time.label(),
+            Self::Weather(weather) => weather.label(),
             Self::Iff(mode) => mode.label(),
             Self::Freeze(0) => "Off",
             Self::Freeze(5) => "5s",
@@ -318,6 +323,8 @@ impl ServerControls {
                 format!("/kick {id}")
             }
             AdminAction::Logout => "/logout".into(),
+            AdminAction::TimeOfDay(time) => format!("/time {}", time.label().to_ascii_lowercase()),
+            AdminAction::Weather(weather) => format!("/weather {}", weather.slug()),
             AdminAction::Iff(mode) => format!("/iff {}", mode.label()),
             AdminAction::Freeze(seconds) => format!("/freeze {seconds}"),
             AdminAction::TimeLimit(0) => "/timelimit off".into(),
@@ -527,8 +534,16 @@ pub fn header(map_name: &str, game: Option<Match>, scores: &[Score], iff: net::I
 }
 
 /// Whether `action` is the setting in force, so its button shows lit.
-fn selected(action: AdminAction, game: Option<&Match>, iff: net::Iff, skill: u8) -> bool {
+fn selected(
+    action: AdminAction,
+    game: Option<&Match>,
+    iff: net::Iff,
+    skill: u8,
+    environment: Environment,
+) -> bool {
     match action {
+        AdminAction::TimeOfDay(time) => time == environment.time,
+        AdminAction::Weather(weather) => weather == environment.weather,
         AdminAction::Skill(level) => level == skill,
         AdminAction::Iff(mode) => mode == iff,
         AdminAction::Freeze(seconds) => game.is_some_and(|g| g.freeze == seconds),
@@ -884,6 +899,16 @@ pub(super) fn setup(mut commands: Commands) {
                                     list.spawn(chip(AdminAction::Pick(slug), calm));
                                 }
                             });
+                            setting(right, "TIME OF DAY", muted, |row| {
+                                for time in TimeOfDay::ALL {
+                                    row.spawn(chip(AdminAction::TimeOfDay(time), calm));
+                                }
+                            });
+                            setting(right, "WEATHER", muted, |row| {
+                                for weather in Weather::ALL {
+                                    row.spawn(chip(AdminAction::Weather(weather), calm));
+                                }
+                            });
                             // Players (#109): each Kick sits in line with its name.
                             right.spawn((PlayersLabel, heading("PLAYERS", amber)));
                             // Rows sit close, so a full server still fits 720 px.
@@ -1203,7 +1228,13 @@ pub(super) fn update(
     for (ControlBtn(action), mut colour) in &mut buttons {
         let shade = if state.pending_confirm == Some(*action) {
             ARMED
-        } else if selected(*action, game.as_ref(), link.iff(), skill) {
+        } else if selected(
+            *action,
+            game.as_ref(),
+            link.iff(),
+            skill,
+            link.environment(),
+        ) {
             LIT
         } else if matches!(
             (action, state.mode_choice, state.choice),
@@ -1362,7 +1393,7 @@ mod tests {
         );
 
         use AdminAction::*;
-        let lit = |action| selected(action, Some(&game), net::Iff::Names, 2);
+        let lit = |action| selected(action, Some(&game), net::Iff::Names, 2, default());
         assert!(lit(Freeze(5)) && !lit(Freeze(10)));
         assert!(lit(Iff(net::Iff::Names)) && !lit(Iff(net::Iff::Off)));
         assert!(lit(TeamKills(30)) && !lit(TeamKills(50)));
@@ -1373,10 +1404,16 @@ mod tests {
             ..game
         };
         assert!(
-            !selected(TeamKills(30), Some(&deathmatch), net::Iff::Off, 3),
+            !selected(
+                TeamKills(30),
+                Some(&deathmatch),
+                net::Iff::Off,
+                3,
+                default()
+            ),
             "a deathmatch limit is no team score"
         );
-        assert!(!selected(Freeze(0), None, net::Iff::Off, 3));
+        assert!(!selected(Freeze(0), None, net::Iff::Off, 3, default()));
     }
 
     #[test]
@@ -1490,6 +1527,34 @@ mod tests {
             ctrl.trigger(AdminAction::Kick(0)).as_deref(),
             Some("/kick 4")
         );
+    }
+
+    #[test]
+    fn environment_buttons_send_server_presets_and_light_the_live_values() {
+        let mut controls = ServerControls::default();
+        let live = Environment {
+            time: TimeOfDay::Night,
+            weather: Weather::DenseFog,
+        };
+        let lit = |action| selected(action, None, net::Iff::Off, 3, live);
+        for time in TimeOfDay::ALL {
+            let action = AdminAction::TimeOfDay(time);
+            let command = controls.trigger(action).unwrap();
+            assert_eq!(
+                TimeOfDay::parse(command.strip_prefix("/time ").unwrap()),
+                Some(time)
+            );
+            assert_eq!(lit(action), time == live.time);
+        }
+        for weather in Weather::ALL {
+            let action = AdminAction::Weather(weather);
+            let command = controls.trigger(action).unwrap();
+            assert_eq!(
+                Weather::parse(command.strip_prefix("/weather ").unwrap()),
+                Some(weather)
+            );
+            assert_eq!(lit(action), weather == live.weather);
+        }
     }
 
     #[test]
