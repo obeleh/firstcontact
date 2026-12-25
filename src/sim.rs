@@ -1373,6 +1373,12 @@ pub struct Player {
     pub recoil: f32,
     pub burst: f32,
     pub calibration: bool,
+    /// An admin flying through walls to inspect the map (#616). The server
+    /// grants it only to admins and keeps the flier out of other soldiers'
+    /// view, aim and harm. A full server's snapshot has no byte to spare, so
+    /// it stays off the wire: the client follows its acknowledged inputs.
+    #[serde(skip)]
+    pub noclip: bool,
     #[serde(skip)]
     pub last: Option<Shot>,
     /// On a ladder this tick (#517). Movement sets it on the server and in
@@ -1445,6 +1451,7 @@ impl Default for Player {
             recoil: 0.,
             burst: 0.,
             calibration: false,
+            noclip: false,
             last: None,
             steps: 0.,
             flash: 0.,
@@ -1477,6 +1484,12 @@ const LANDING_CARRY: f32 = 0.55;
 /// Standing sprint pace in metres per second, before health and role scaling.
 const SPRINT_PACE: f32 = 4.5;
 const WALK_PACE: f32 = 3.23;
+/// Noclip flight speed in metres per second, and with the sprint key (#616).
+pub const FLY_PACE: f32 = 8.;
+pub const FLY_FAST_PACE: f32 = 24.;
+/// How far below (or, from under the terrain, above) leaving noclip
+/// searches for ground to stand on.
+const FLY_LANDING_REACH: f32 = 2000.;
 /// Between the fastest diagonal walk (3.92 m/s) and slowest healthy
 /// role's forward sprint (4.23 m/s). Shared by sensors, audio and jumps.
 pub const SPRINT_THRESHOLD: f32 = 4.0;
@@ -2191,6 +2204,45 @@ impl Player {
     /// gain stops at [`MovementConfig::max_air_speed_multiplier`] times the
     /// sprint pace, and the landing scrubs it with the usual carry and
     /// recovery, so chained jumps cannot stack it.
+    /// Noclip flight (#616): move where the view points, straight through
+    /// solids and without gravity. `movement` is the walk input (negative
+    /// `y` forward), `rise` is up minus down.
+    pub fn fly(&mut self, movement: Vec2, rise: f32, fast: bool, dt: f32) {
+        let look = Quat::from_rotation_y(self.yaw) * Quat::from_rotation_x(self.pitch);
+        let wish = look * vec3(movement.x, 0., movement.y) + Vec3::Y * rise;
+        let pace = if fast { FLY_FAST_PACE } else { FLY_PACE };
+        self.speed = wish.clamp_length_max(1.) * pace;
+        self.feet += self.speed * dt;
+        self.velocity = 0.;
+        self.jumped = false;
+        self.recovery = 0.;
+        self.climbing = false;
+        self.prone = false;
+        self.height = STAND_HEIGHT;
+        self.lean = 0.;
+        self.lean_speed = 0.;
+        self.charge = 0.;
+    }
+    /// Leave noclip flight standing on the ground under the flier, so
+    /// switching it off neither drops them to a fatal fall nor leaves them
+    /// inside the terrain. Normal movement frees them from any prop.
+    pub fn land_from_flight(&mut self, map: &Range) {
+        let walkable = |h: &Hit| h.normal.y > WALKABLE_NORMAL_Y;
+        let below = map
+            .ray(self.feet + Vec3::Y * 0.1, Vec3::NEG_Y, FLY_LANDING_REACH)
+            .filter(walkable)
+            .or_else(|| {
+                map.ray(
+                    self.feet + Vec3::Y * FLY_LANDING_REACH,
+                    Vec3::NEG_Y,
+                    FLY_LANDING_REACH,
+                )
+                .filter(walkable)
+            });
+        self.feet.y = below.map_or(0., |h| h.point.y + slope_lift(h.normal.y));
+        self.speed = Vec3::ZERO;
+        self.velocity = 0.;
+    }
     pub fn air_strafe(&mut self, movement: Vec2, turn: f32, dt: f32) {
         let config = &MOVEMENT;
         let side = movement.x.signum();
@@ -2659,6 +2711,61 @@ impl Player {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Noclip (#616) passes the first wall a walker stops at, ignores
+    /// gravity, and landing puts the flier back on walkable ground.
+    #[test]
+    fn noclip_flight_passes_walls_and_lands_on_the_ground() {
+        let map = Range::layout();
+        let spawn = map.3.spawn(0);
+        let chest = spawn.feet + Vec3::Y * 1.;
+        let (yaw, wall) = (0..16)
+            .map(|i| i as f32 * std::f32::consts::TAU / 16.)
+            .find_map(|yaw| {
+                let ahead = Quat::from_rotation_y(yaw) * Vec3::NEG_Z;
+                let hit = map.ray(chest, ahead, 30.)?;
+                let distance = hit.point.distance(chest);
+                (hit.normal.y.abs() < 0.3 && distance > 1.).then_some((yaw, distance))
+            })
+            .expect("a wall within 30 m of the spawn");
+        let along =
+            |p: &Player| (p.feet - spawn.feet).dot(Quat::from_rotation_y(yaw) * Vec3::NEG_Z);
+        let seconds = |s: f32| (s / DT) as usize;
+        let mut walker = Player {
+            yaw,
+            ..spawn.clone()
+        };
+        for _ in 0..seconds((wall + 4.) / WALK_PACE + 1.) {
+            walker.walk(&map, vec2(0., -1.), false, DT);
+        }
+        assert!(along(&walker) < wall, "the walker stops at the wall");
+
+        let mut flier = Player {
+            yaw,
+            noclip: true,
+            ..spawn.clone()
+        };
+        for _ in 0..seconds((wall + 4.) / FLY_PACE + 0.5) {
+            flier.fly(vec2(0., -1.), 0., false, DT);
+        }
+        assert!(along(&flier) > wall + 2., "the flier passes it");
+        assert!(
+            (flier.feet.y - spawn.feet.y).abs() < 0.01,
+            "and does not fall"
+        );
+
+        let start = flier.feet;
+        for _ in 0..seconds(1.) {
+            flier.fly(Vec2::ZERO, -1., true, DT);
+        }
+        assert!(flier.feet.y < start.y - 20., "it sinks through the ground");
+        flier.land_from_flight(&map);
+        assert!(flier.feet.y > start.y - 3., "landing climbs back out");
+        assert!(flier.grounded(&map), "onto walkable ground");
+        for _ in 0..seconds(1.) {
+            flier.walk(&map, Vec2::ZERO, false, DT);
+        }
+        assert_eq!(flier.health.hp, 100, "with no fall");
+    }
     #[test]
     fn rifle_variants_have_distinct_capacity_cadence_recoil_handling_and_optics() {
         let map = Range::layout();

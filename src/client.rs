@@ -247,6 +247,11 @@ struct Controls {
     debug: bool,
     diagnostics: bool,
     reveal: bool,
+    /// Asked for noclip flight from the admin menu (#616). The player's own
+    /// `noclip` follows it once the input is applied.
+    noclip: bool,
+    /// Held sink key while flying; `jump` holds the rise key then.
+    sink: bool,
     elapsed: f32,
     sounds: Vec<Sound>,
     /// Who hears positioned sounds instead of the player: the killer while
@@ -1661,7 +1666,13 @@ fn input(
     if prefs.just_pressed(&keys, KeyN) {
         nvg.toggle(night_vision::scene_brightness(&map, p.eye()));
     }
-    if prefs.just_pressed(&keys, KeyZ) != prefs.just_pressed(&keys, Space) {
+    if p.noclip {
+        // Flying, the stance keys rise and sink while held (#616).
+        c.jump = prefs.pressed(&keys, Space);
+        c.sink = prefs.pressed(&keys, KeyZ);
+        c.stance = Stance::Standing;
+    } else if prefs.just_pressed(&keys, KeyZ) != prefs.just_pressed(&keys, Space) {
+        c.sink = false;
         let down = prefs.just_pressed(&keys, KeyZ);
         c.jump = !down && c.stance == Stance::Standing && p.height >= 1.75;
         c.stance = c.stance.step(down);
@@ -1951,7 +1962,7 @@ fn simulate(
         pitch: p.pitch,
         peek: c.peek,
         jump: c.jump,
-        duck: c.stance == Stance::Crouched,
+        duck: c.stance == Stance::Crouched || c.noclip && c.sink,
         prone: c.stance == Stance::Prone,
         jog: p.jog,
         shuffle: p.shuffle,
@@ -1964,7 +1975,9 @@ fn simulate(
         // Subsequent automatic rounds use the last displayed frame.
         shown: if c.fire { c.click_view.take() } else { None },
         interact: std::mem::take(&mut c.interact),
+        noclip: c.noclip,
     };
+    let input = if c.noclip { input.inspecting() } else { input };
     let mut shots = vec![];
     // Other soldiers' reports: where each was fired and by which rifle (#240).
     let mut remote_reports = vec![];
