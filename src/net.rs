@@ -1802,7 +1802,7 @@ fn refresh_details<'a>(
     dirty
 }
 
-const BOT_USAGE: &str = "Use /bot add [skill 1-5] or /bot remove [bot number or name].";
+const BOT_USAGE: &str = "Use /bot add [skill 1-5] or /bot remove [bot number, name or all].";
 
 const BOT_NAMES: [&str; 50] = [
     "Rambo", "Batman", "John Doe", "Maverick", "Ghost", "Viking", "Bishop", "Cobra", "Nomad",
@@ -1890,7 +1890,7 @@ Admins only:
   /teamkills 1-999    set the team-deathmatch winning score
   /kick <id or name>  disconnect a player
   /password <new>     change the admin password
-  /bot add [skill] | /bot remove [number or name]";
+  /bot add [skill] | /bot remove [number, name or all]";
 
 struct StatusRow {
     id: String,
@@ -2082,6 +2082,13 @@ fn bot_command(
         (Some("remove"), None, None) => {
             let bot = bots.pop().ok_or("No such bot.")?;
             Ok(format!("removed {}", bot_name(bot.index)))
+        }
+        (Some("remove"), Some(target), None) if target.eq_ignore_ascii_case("all") => {
+            if bots.is_empty() {
+                return Err("No bots to remove.".into());
+            }
+            bots.clear();
+            Ok("removed all bots".into())
         }
         (Some("remove"), Some(_), _) => {
             // A name may contain a space, like "John Doe".
@@ -8685,6 +8692,17 @@ mod tests {
         let left: Vec<_> = bots.iter().map(|b| (b.index, b.id)).collect();
         assert_eq!(left.len(), MAX_PLAYERS - 3);
         assert_eq!(left[0], (2, u64::MAX - 2));
+        assert!(run("/bot remove all extra", &mut bots).is_err());
+        assert_eq!(bots.len(), left.len());
+        assert_eq!(
+            run("/bots remove all", &mut bots).unwrap(),
+            "removed all bots"
+        );
+        assert!(bots.is_empty());
+        assert_eq!(
+            run("/bot remove all", &mut bots).unwrap_err(),
+            "No bots to remove."
+        );
     }
 
     #[cfg(feature = "client")]
@@ -10607,6 +10625,7 @@ mod tests {
             match tick {
                 16 => client.say("/bot add 4".into()),
                 96 => client.say("/bot remove 1".into()),
+                160 => client.say("/bots remove all".into()),
                 _ => {}
             }
             client.update(default(), &mut player, &mut map).unwrap();
@@ -10627,7 +10646,8 @@ mod tests {
                 vec![],
                 vec![bot_name(0)],
                 vec![bot_name(1), bot_name(0)],
-                vec![bot_name(1)]
+                vec![bot_name(1)],
+                vec![]
             ]
         );
     }
