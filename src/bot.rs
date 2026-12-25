@@ -758,6 +758,7 @@ impl Bot {
             // Bots act on the live server state: nothing to rewind.
             shown: None,
             interact,
+            noclip: false,
         }
     }
 

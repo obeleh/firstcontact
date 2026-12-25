@@ -82,14 +82,17 @@ pub enum AdminAction {
     Diagnostics,
     /// Shoot without recoil.
     Calibration,
+    /// Fly through walls to inspect the map, unseen and unharmed (#616).
+    Noclip,
     /// Return dummies, ammunition and position to the spawn state (offline).
     ResetRange,
 }
 
-// Offline and online tools overlap at calibration.
-const TOOLS: [AdminAction; 5] = [
+// Offline and online tools overlap at noclip and calibration.
+const TOOLS: [AdminAction; 6] = [
     AdminAction::Reveal,
     AdminAction::ResetRange,
+    AdminAction::Noclip,
     AdminAction::Calibration,
     AdminAction::Diagnostics,
     AdminAction::Inspect,
@@ -97,7 +100,7 @@ const TOOLS: [AdminAction; 5] = [
 
 pub fn tools(offline: bool, admin: bool) -> &'static [AdminAction] {
     match (offline, admin) {
-        (true, _) => &TOOLS[..3],
+        (true, _) => &TOOLS[..4],
         (false, true) => &TOOLS[2..],
         (false, false) => &[],
     }
@@ -143,6 +146,19 @@ pub(super) fn use_tool(
                 on(!p.calibration)
             )
         }
+        AdminAction::Noclip => {
+            c.noclip = !c.noclip;
+            format!(
+                "Noclip {}.{}",
+                on(c.noclip),
+                if c.noclip {
+                    " Fly with WASD where you look, Space up, Z down, Shift fast. \
+                     Nobody sees you, and you cannot fire."
+                } else {
+                    ""
+                }
+            )
+        }
         AdminAction::ResetRange => {
             map.2 = default();
             *p = map.3.spawn(0);
@@ -163,6 +179,7 @@ pub(super) fn revoke(offline: bool, admin: bool, p: &mut Player, c: &mut Control
     c.diagnostics &= allowed.contains(&AdminAction::Diagnostics);
     c.debug &= allowed.contains(&AdminAction::Inspect);
     p.calibration &= allowed.contains(&AdminAction::Calibration);
+    c.noclip &= allowed.contains(&AdminAction::Noclip);
 }
 
 impl AdminAction {
@@ -229,6 +246,7 @@ impl AdminAction {
             Self::Inspect => "Inspect Last Shot (I)",
             Self::Diagnostics => "Diagnostics Information",
             Self::Calibration => "Toggle Calibration",
+            Self::Noclip => "Toggle Noclip",
             Self::ResetRange => "Reset Range",
         }
     }
@@ -423,6 +441,7 @@ impl ServerControls {
             | AdminAction::Inspect
             | AdminAction::Diagnostics
             | AdminAction::Calibration
+            | AdminAction::Noclip
             | AdminAction::ResetRange => return None,
         };
         self.feedback = format!("Sent {command}");
@@ -1474,6 +1493,7 @@ pub(super) fn tools_view(
             AdminAction::Inspect => controls.debug,
             AdminAction::Diagnostics => controls.diagnostics,
             AdminAction::Calibration => player.calibration,
+            AdminAction::Noclip => controls.noclip,
             AdminAction::ResetRange => false,
             _ => continue,
         };
@@ -1726,8 +1746,14 @@ mod tests {
             &[] as &[AdminAction],
             "players get none"
         );
-        assert_eq!(tools(false, true), &[Calibration, Diagnostics, Inspect]);
-        assert_eq!(tools(true, false), &[Reveal, ResetRange, Calibration]);
+        assert_eq!(
+            tools(false, true),
+            &[Noclip, Calibration, Diagnostics, Inspect]
+        );
+        assert_eq!(
+            tools(true, false),
+            &[Reveal, ResetRange, Noclip, Calibration]
+        );
         for action in TOOLS {
             assert!(
                 ServerControls::default().trigger(action).is_none(),
@@ -1755,10 +1781,16 @@ mod tests {
         assert!(use_as(Diagnostics, false, true, &mut p, &mut c).is_some());
         assert!(p.calibration && p.recoil == 0. && c.debug && c.diagnostics);
         revoke(false, true, &mut p, &mut c);
-        assert!(p.calibration && c.debug, "an admin keeps them");
+        assert!(use_as(Noclip, false, true, &mut p, &mut c).is_some());
+        assert!(c.noclip);
+        revoke(false, true, &mut p, &mut c);
+        assert!(p.calibration && c.debug && c.noclip, "an admin keeps them");
         revoke(false, false, &mut p, &mut c);
         assert!(!c.diagnostics);
-        assert!(!p.calibration && !c.debug, "signing out turns them off");
+        assert!(
+            !p.calibration && !c.debug && !c.noclip,
+            "signing out turns them off"
+        );
 
         assert!(use_as(Reveal, true, false, &mut p, &mut c).is_some());
         assert!(c.reveal);

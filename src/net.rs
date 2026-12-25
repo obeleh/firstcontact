@@ -165,6 +165,10 @@ pub struct Input {
     /// Open or close the door the player looks at, on this tick (#270).
     #[serde(default)]
     pub interact: bool,
+    /// Fly through the map as an admin (#616). While it is on, `jump` and
+    /// `duck` are held keys that rise and sink.
+    #[serde(default)]
+    pub noclip: bool,
 }
 impl Input {
     /// What a soldier may still do during freeze time: look, aim, reload and
@@ -183,6 +187,20 @@ impl Input {
             ..self
         }
     }
+    /// What a noclip flier may do: move and look, nothing that touches
+    /// anyone else (#616).
+    pub fn inspecting(self) -> Self {
+        Self {
+            fire: false,
+            reload: false,
+            throw: false,
+            interact: false,
+            switch: None,
+            shown: None,
+            peek: 0,
+            ..self
+        }
+    }
     pub fn apply(self, p: &mut Player, map: &Range) -> Option<Shot> {
         if p.health.hp == 0 {
             // Dying drops a building throw; the grenade stays unthrown.
@@ -195,6 +213,20 @@ impl Input {
             - std::f32::consts::PI;
         p.yaw = yaw;
         p.pitch = self.pitch.clamp(-1.47, 1.47);
+        if p.noclip != self.noclip {
+            p.noclip = self.noclip;
+            if !self.noclip {
+                p.land_from_flight(map);
+            }
+        }
+        if p.noclip {
+            // A flier inspects: nothing hurts them and they cannot fire,
+            // throw, reload or open doors (see `Input::inspecting`).
+            p.health.shield = p.health.shield.max(1);
+            let rise = f32::from(u8::from(self.jump)) - f32::from(u8::from(self.duck));
+            p.fly(self.movement, rise, self.jog, DT);
+            return None;
+        }
         // Through a scope the sprint key holds breath instead.
         p.jog = self.jog && !p.optic_up();
         p.breathe(self.jog, DT);
@@ -2349,11 +2381,14 @@ impl Peer {
                 return Err(io::Error::other("invalid input"));
             }
             if let std::collections::btree_map::Entry::Vacant(slot) = self.queue.entry(cmd.seq) {
-                // Only an admin may shoot without recoil (#288).
-                slot.insert(Input {
+                // Only an admin may shoot without recoil (#288) or fly (#616).
+                let noclip = cmd.noclip && self.admin;
+                let cmd = Input {
                     calibration: cmd.calibration && self.admin,
+                    noclip,
                     ..cmd
-                });
+                };
+                slot.insert(if noclip { cmd.inspecting() } else { cmd });
                 if let Some(stats) = &mut self.stats {
                     stats.new_inputs += 1;
                 }
@@ -2591,10 +2626,12 @@ impl Peer {
         Ok(shot)
     }
 }
-/// Every soldier as a snapshot shows them.
+/// Every soldier as a snapshot shows them. A noclip flier is left out, so
+/// nobody sees or shoots them (#616).
 fn poses(peers: &[Peer], bots: &[Computer]) -> Vec<Pose> {
     peers
         .iter()
+        .filter(|p| !p.player.noclip)
         .map(|p| (p.id, &p.player))
         .chain(bots.iter().map(|b| (b.id, &b.player)))
         .map(|(id, p)| Pose::of(id, p))
@@ -4350,7 +4387,7 @@ pub fn serve_with_art(
                     peers
                         .iter()
                         // Allow two seconds of acknowledged inputs for the scene to load.
-                        .filter(|p| p.ack >= 128 && foe(p.team))
+                        .filter(|p| p.ack >= 128 && foe(p.team) && !p.player.noclip)
                         .map(|p| (p.id, &p.player))
                         .chain(
                             left.iter()
@@ -4364,10 +4401,9 @@ pub fn serve_with_art(
                 let friend = |team: Option<Team>| side.is_some() && team == side;
                 mates.clear();
                 callouts.clear();
-                for p in peers
-                    .iter()
-                    .filter(|p| p.ack >= 128 && friend(p.team) && p.player.health.hp > 0)
-                {
+                for p in peers.iter().filter(|p| {
+                    p.ack >= 128 && friend(p.team) && p.player.health.hp > 0 && !p.player.noclip
+                }) {
                     mates.push(crate::bot::Mate {
                         id: p.id,
                         feet: p.player.feet,
@@ -4968,6 +5004,7 @@ pub fn serve_with_art(
         let poses = poses(&peers, &bots);
         let soldiers: Vec<_> = peers
             .iter()
+            .filter(|p| !p.player.noclip)
             .map(|p| (p.id, p.team, &p.player))
             .chain(bots.iter().map(|b| (b.id, b.team, &b.player)))
             .collect();
@@ -5215,6 +5252,10 @@ mod prediction {
         /// Recent poses and shots, for the killcam (#252).
         pub recording: crate::playback::Recording,
         pub predicted_fire: bool,
+        /// Whether the newest input the server acknowledged asked for noclip
+        /// (#616). The snapshot leaves `Player::noclip` out, so the client
+        /// restores it from this and its admin grant, as the server does.
+        acked_noclip: bool,
         /// The shot this tick's input fired, by its input sequence, so the
         /// game can draw it as it leaves the rifle (#206).
         pub predicted_shot: Option<(u64, Shot)>,
@@ -5313,6 +5354,7 @@ mod prediction {
                 playback: default(),
                 recording: default(),
                 predicted_fire: false,
+                acked_noclip: false,
                 predicted_shot: None,
                 predicted_ids: default(),
                 grenades: vec![],
@@ -5732,6 +5774,11 @@ mod prediction {
                     let ping = transport::Request::Ping(rtt.round().min(999.) as u16);
                     self.channel.reliable(&mut self.wire, ping)?;
                 }
+                if let Some((acked, _)) =
+                    self.pending.iter().rev().find(|(i, _)| i.seq <= state.ack)
+                {
+                    self.acked_noclip = acked.noclip;
+                }
                 self.pending.retain(|(i, _)| i.seq > state.ack);
                 if let Some(t) = &mut self.trace {
                     t.row.replayed = self.pending.len();
@@ -5740,6 +5787,7 @@ mod prediction {
                 let steps = p.steps;
                 let last = p.last;
                 *p = state.player;
+                p.noclip = self.acked_noclip && self.channel.admin;
                 self.tick = state.tick;
                 // Inputs sent before the client learned of a freeze still
                 // carry movement; the server holds them, so replay them held.
@@ -5763,6 +5811,8 @@ mod prediction {
             }
             self.seq += 1;
             cmd.seq = self.seq;
+            // The server lets only an admin fly; predict as it decides (#616).
+            cmd.noclip &= self.channel.admin;
             // The server applies this input on the next predicted tick, and
             // holds it the same way if the round's freeze time covers it.
             if self.channel.game.is_some_and(|g| g.frozen(self.tick + 1)) {
@@ -8283,6 +8333,63 @@ mod tests {
     }
 
     #[test]
+    fn only_an_admin_flies_and_then_unseen_unharmed_and_unarmed() {
+        let (_sender, mut peer) = connected_peer();
+        let map = Range::layout();
+        peer.player.feet = map.3.spawn(0).feet;
+        let ground = peer.player.feet.y;
+        let mut seq = 0;
+        let mut fly = |peer: &mut Peer, admin: bool, ticks: usize, input: Input| {
+            peer.admin = admin;
+            let mut shots = 0;
+            for _ in 0..ticks {
+                seq += 1;
+                peer.enqueue(vec![Input { seq, ..input }]).unwrap();
+                let shot = peer.step(&map, &mut default(), &mut vec![], 0).unwrap();
+                shots += usize::from(shot.is_some());
+            }
+            shots
+        };
+        let sink = Input {
+            noclip: true,
+            duck: true,
+            ..default()
+        };
+        fly(&mut peer, false, 64, sink);
+        assert!(!peer.player.noclip, "a player cannot fly");
+        assert!(
+            peer.player.feet.y > ground - 0.3,
+            "nor sink into the ground"
+        );
+        assert_eq!(poses(std::slice::from_ref(&peer), &[]).len(), 1);
+
+        fly(&mut peer, true, 64, sink);
+        assert!(peer.player.noclip, "an admin flies");
+        assert!(peer.player.feet.y < ground - 5., "through the ground");
+        assert!(
+            poses(std::slice::from_ref(&peer), &[]).is_empty(),
+            "out of every snapshot and the shot history"
+        );
+        assert!(!peer.player.health.blast(100), "nothing hurts a flier");
+        let ammo = peer.player.ammo;
+        let fire = Input {
+            noclip: true,
+            fire: true,
+            throw: true,
+            ..default()
+        };
+        assert_eq!(fly(&mut peer, true, 64, fire), 0, "a flier does not fire");
+        assert_eq!((peer.player.ammo, peer.player.frags), (ammo, FRAG_COUNT));
+
+        fly(&mut peer, true, 128, Input::default());
+        assert!(!peer.player.noclip, "switching it off lands");
+        assert!(peer.player.feet.y > ground - 3., "back on the ground");
+        assert_eq!(peer.player.health.hp, 100, "without a fall");
+        assert!(!peer.player.health.shielded(), "and harm applies again");
+        assert_eq!(poses(std::slice::from_ref(&peer), &[]).len(), 1);
+    }
+
+    #[test]
     fn the_server_lets_only_an_admin_fire_without_recoil() {
         let (_sender, mut peer) = connected_peer();
         let map = Range::layout();
@@ -8839,8 +8946,8 @@ mod tests {
         let encoded =
             transport::encode(&transport::Reply::Welcome(Level::Embassy, 3, revision)).unwrap();
         assert!(
-            encoded.starts_with(b"FC60"),
-            "expected FC60 tag, got {:?}",
+            encoded.starts_with(b"FC61"),
+            "expected FC61 tag, got {:?}",
             &encoded[..4.min(encoded.len())]
         );
         match transport::decode::<transport::Reply>(&encoded).unwrap() {
@@ -8862,7 +8969,7 @@ mod tests {
             b"FC29", b"FC30", b"FC31", b"FC32", b"FC33", b"FC34", b"FC35", b"FC36", b"FC37",
             b"FC38", b"FC39", b"FC40", b"FC41", b"FC42", b"FC43", b"FC44", b"FC45", b"FC46",
             b"FC47", b"FC48", b"FC49", b"FC50", b"FC51", b"FC52", b"FC53", b"FC54", b"FC55",
-            b"FC56", b"FC57", b"FC58", b"FC59",
+            b"FC56", b"FC57", b"FC58", b"FC59", b"FC60",
         ] {
             let mut legacy = tag.to_vec();
             legacy.extend_from_slice(&[0; 8]);
@@ -9286,6 +9393,67 @@ mod tests {
         assert!(
             !notices.iter().any(|n| n.contains("/login")),
             "passwords are never echoed"
+        );
+    }
+
+    #[cfg(feature = "client")]
+    #[test]
+    fn a_flying_admin_predicts_the_flight_and_vanishes_from_other_players() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            let _ = serve(listener, Level::Range, &[], GameMode::Deathmatch);
+        });
+        let mut a = Client::with_latency(&addr, 0).unwrap();
+        let mut b = Client::with_latency(&addr, 0).unwrap();
+        let (mut map_a, mut pa) = a.world();
+        let (mut map_b, mut pb) = b.world();
+        let sink = Input {
+            noclip: true,
+            duck: true,
+            ..default()
+        };
+        let (mut ground, mut deepest, mut worst) = (None, f32::MAX, 0f32);
+        let (mut hidden, mut shown_again, mut b_flew) = (false, false, false);
+        // Chat allows one message a second.
+        for tick in 0..640 {
+            if tick == 16 {
+                b.say("/logout".into());
+            }
+            let flying = (200..328).contains(&tick);
+            let ia = if flying { sink } else { Input::default() };
+            let ib = if tick >= 200 { sink } else { Input::default() };
+            a.update(ia, &mut pa, &mut map_a).unwrap();
+            b.update(ib, &mut pb, &mut map_b).unwrap();
+            if tick == 199 {
+                ground = Some(pa.feet.y);
+            }
+            if (240..400).contains(&tick) {
+                worst = worst.max(a.correction);
+            }
+            if flying && tick > 240 {
+                deepest = deepest.min(pa.feet.y);
+                hidden |= tick > 300 && b.others.iter().all(|o| o.id != a.id);
+            }
+            if tick > 600 {
+                shown_again |= b.others.iter().any(|o| o.id == a.id);
+                b_flew |= pb.noclip;
+            }
+            std::thread::sleep(Duration::from_secs_f32(DT));
+        }
+        let ground = ground.unwrap();
+        assert!(deepest < ground - 5., "A flew down through the ground");
+        assert!(
+            worst < 0.5,
+            "the client predicts the flight and the landing: {worst}"
+        );
+        assert!(hidden, "B stops seeing A in flight");
+        assert!(!pa.noclip && pa.feet.y > ground - 3., "A lands again");
+        assert_eq!(pa.health.hp, 100, "unhurt");
+        assert!(shown_again, "and B sees A again");
+        assert!(
+            !b_flew && pb.feet.y > ground - 3.,
+            "B, signed out, cannot fly"
         );
     }
 

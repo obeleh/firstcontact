@@ -223,7 +223,10 @@ pub fn update(
         .or_else(|| watch.hud(&p));
     let shown = killer.as_ref().unwrap_or(&p);
     let h = shown.health;
-    let mut label = if shown.height < 1. {
+    let mut label = if shown.noclip {
+        // Flying through the map as an admin (#616).
+        "NOCLIP\nF5 to land"
+    } else if shown.height < 1. {
         "PRONE"
     } else if shown.height < 1.6 {
         "CROUCH"
@@ -231,7 +234,7 @@ pub fn update(
         "STAND"
     }
     .to_owned();
-    if h.shielded() && h.hp > 0 {
+    if h.shielded() && h.hp > 0 && !shown.noclip {
         label.push_str(&format!("\nPROTECTED {:.1}s", h.shield as f32 * net::DT));
     }
     if shown.charge > 0. {
