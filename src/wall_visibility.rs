@@ -2,7 +2,10 @@
 //! visibility of whole eye cells. Shadow views use independent sun masks.
 use bevy::ecs::system::EntityCommands;
 use bevy::{camera::visibility::VisibleEntities, prelude::*};
-use std::{any::TypeId, collections::HashMap};
+use std::{
+    any::TypeId,
+    collections::{HashMap, VecDeque},
+};
 
 #[derive(Clone, Copy)]
 struct Bounds {
@@ -130,7 +133,8 @@ pub(super) struct Cells {
     walls: Vec<Wall>,
     groups: Vec<Bounds>,
     indices: HashMap<IVec3, usize>,
-    masks: HashMap<IVec3, Vec<bool>>,
+    masks: HashMap<IVec3, Vec<Option<bool>>>,
+    order: VecDeque<IVec3>,
     shadow: Option<(Vec3, Vec<bool>)>,
 }
 
@@ -188,20 +192,39 @@ impl Cells {
         &self.shadow.as_ref().unwrap().1
     }
 
-    fn mask(&mut self, eye: Vec3) -> &[bool] {
+    // The frustum usually contains only part of the map. Project a group
+    // against walls once, the first time it enters this cell's view.
+    fn mask(&mut self, eye: Vec3) -> impl FnMut(usize) -> bool + '_ {
+        const CAPACITY: usize = 128;
         let size = vec3(2., 0.5, 2.);
         let key = (eye / size).floor().as_ivec3();
-        if self.masks.len() >= 128 && !self.masks.contains_key(&key) {
-            self.masks.clear();
+        let lo = key.as_vec3() * size;
+        let cell = Bounds { lo, hi: lo + size };
+        let mut recycled = None;
+        if self.order.len() == CAPACITY
+            && !self.masks.contains_key(&key)
+            && let Some(old) = self.order.pop_front()
+        {
+            // Evict just the oldest cell, keeping the return path warm.
+            recycled = self.masks.remove(&old);
         }
-        self.masks.entry(key).or_insert_with(|| {
-            let lo = key.as_vec3() * size;
-            let cell = Bounds { lo, hi: lo + size };
-            self.groups
-                .iter()
-                .map(|&g| self.walls.iter().any(|w| w.hides(cell, g)))
-                .collect()
-        })
+        let groups = &self.groups;
+        let walls = &self.walls;
+        let hidden = self.masks.entry(key).or_insert_with(|| {
+            self.order.push_back(key);
+            if let Some(mut mask) = recycled {
+                mask.fill(None);
+                mask
+            } else {
+                vec![None; groups.len()]
+            }
+        });
+        move |index| {
+            *hidden[index].get_or_insert_with(|| {
+                let group = groups[index];
+                walls.iter().any(|wall| wall.hides(cell, group))
+            })
+        }
     }
 }
 
@@ -217,7 +240,7 @@ pub(super) fn cull(
         return;
     };
     let eye = camera.0.translation();
-    let hidden = cells.mask(eye);
+    let mut hidden = cells.mask(eye);
     // Only trim subpixel decorations. View depth (rather than Euclidean
     // distance) protects off-centre silhouettes and zoomed-in views.
     let forward = *camera.0.forward();
@@ -230,7 +253,7 @@ pub(super) fn cull(
     camera.1.get_mut(TypeId::of::<Mesh3d>()).retain(|&e| {
         !groups
             .get(e)
-            .is_ok_and(|g| hidden[g.index] || g.diameter < slope * (g.center - eye).dot(forward))
+            .is_ok_and(|g| hidden(g.index) || g.diameter < slope * (g.center - eye).dot(forward))
     });
 }
 
@@ -358,10 +381,43 @@ mod tests {
             hi: vec3(5., 2., 0.1),
         });
         let blocked = vec3(-4., 1.7, -8.);
-        assert!(cells.mask(blocked)[0]);
-        assert!(!cells.mask(vec3(-4., 1.7, 0.))[0]);
-        assert!(!cells.mask(vec3(-4., 10., -8.))[0]);
-        assert!(cells.mask(blocked)[0]);
+        assert!(cells.mask(blocked)(0));
+        assert!(!cells.mask(vec3(-4., 1.7, 0.))(0));
+        assert!(!cells.mask(vec3(-4., 10., -8.))(0));
+        assert!(cells.mask(blocked)(0));
+    }
+
+    #[test]
+    fn turning_reveals_new_groups_and_crossing_the_cache_limit_keeps_recent_cells() {
+        let mut cells = Cells::default();
+        cells.walls.push(Wall {
+            axis: 2,
+            plane: 0.,
+            lo: vec2(-3., 0.),
+            hi: vec2(3., 4.),
+        });
+        let g = Bounds {
+            lo: vec3(0., 1., 3.),
+            hi: vec3(1., 2., 4.),
+        };
+        cells.groups.extend([
+            g,
+            Bounds {
+                lo: g.lo + Vec3::X * 20.,
+                hi: g.hi + Vec3::X * 20.,
+            },
+        ]);
+        let eye = vec3(0., 1.5, -4.);
+        assert!(cells.mask(eye)(0));
+        assert_eq!(cells.masks.values().next().unwrap(), &[Some(true), None]);
+        assert!(!cells.mask(eye)(1));
+        for i in 1..=128 {
+            cells.mask(eye - Vec3::Z * (i as f32 * 2.))(0);
+        }
+        assert_eq!(cells.masks.len(), 128);
+        assert_eq!(cells.order.len(), 128);
+        assert!(cells.mask(eye)(0));
+        assert_eq!(cells.masks.len(), 128);
     }
 
     #[test]
