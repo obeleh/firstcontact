@@ -1977,6 +1977,60 @@ mod tests {
     }
 
     #[test]
+    fn embassy_box_truck_is_now_a_red_fire_engine_with_a_roof_ladder() {
+        let map: MapFile =
+            serde_json::from_str(include_str!("../assets/maps/embassy.map.json")).unwrap();
+        map.validate(Level::Embassy).unwrap();
+        let parts: Vec<_> = map
+            .decorations
+            .iter()
+            .filter(|d| (21.8..30.4).contains(&d.pos[0]) && (2.0..4.8).contains(&d.pos[2]))
+            .collect();
+        // The white box body is gone, and the body is fire-engine red.
+        assert!(!parts.iter().any(|d| d.material.color == 0xd4cdb7));
+        let red = parts
+            .iter()
+            .find(|d| d.material.color == 0xb3241c && d.size[0] > 5.)
+            .expect("a red body");
+        // A ladder rides on the roof: two long rails and a row of rungs.
+        let deck = red.pos[1] + red.size[1] / 2.;
+        let rails = parts
+            .iter()
+            .filter(|d| d.size[0] > 5.4 && d.pos[1] > deck && d.material.metallic > 0.5)
+            .count();
+        let rungs = parts
+            .iter()
+            .filter(|d| {
+                d.shape == Shape::Cylinder && d.pos[1] > deck && (d.size[1] - 1.04).abs() < 0.01
+            })
+            .count();
+        assert_eq!((rails, rungs), (2, 16));
+        // Roll-up doors on both sides, and lights that glow.
+        let doors = parts
+            .iter()
+            .filter(|d| d.material.color == 0xa6abae)
+            .count();
+        assert_eq!(doors, 6);
+        assert!(
+            parts
+                .iter()
+                .filter(|d| d.material.emissive.is_some())
+                .count()
+                >= 6
+        );
+        // The body's collision box ends at its deck, not the old box roof.
+        let range = map.to_range(Level::Embassy).unwrap();
+        let hit = range
+            .ray(Vec3::new(27.2, 2.6, 0.), Vec3::Z, 6.)
+            .map(|h| h.name);
+        assert_ne!(hit, Some("metal"), "a shot over the deck should pass");
+        let hit = range
+            .ray(Vec3::new(27.2, 1.6, 0.), Vec3::Z, 6.)
+            .expect("the body stops shots");
+        assert_eq!(hit.name, "metal");
+    }
+
+    #[test]
     fn embassy_colonnade_fountain_has_moving_water_inside_its_basin() {
         let map: MapFile =
             serde_json::from_str(include_str!("../assets/maps/embassy.map.json")).unwrap();
