@@ -242,6 +242,32 @@ pub fn crawl_elbow(side: f32, prone: f32, stride: f32, movement: Vec3) -> Vec3 {
     rest + (dir * along + vec3(side * 0.015 * lift, 0.025 * lift, 0.)) * blend
 }
 
+/// The planted ankle cancels ground travel. Only the swinging foot
+/// advances to the next footprint, easing into and out of contact.
+fn walking_step(stride: f32, side: f32, movement: Vec3) -> Vec3 {
+    use std::f32::consts::{PI, TAU};
+    let ground = vec3(movement.x, 0., movement.z);
+    let direction = ground.normalize_or_zero();
+    const RATE: f32 = 4.8;
+    let lateral = direction.x.abs();
+    let phase = (stride + if side < 0. { PI } else { 0. }).rem_euclid(TAU);
+    let u = phase / TAU;
+    // Release the foot before a sidestep would bring the boots together.
+    let duty = 0.42_f32.min(0.18 / lateral.max(0.01));
+    let t = (u - 0.5 + duty * 0.5).rem_euclid(1.);
+    let swing = ((t - duty) / (1. - duty)).max(0.);
+    let along = (0.5 * duty - t + smoothstep(swing)) * TAU / RATE;
+    let arc = (PI * swing).sin().powi(2);
+    let lift = arc * (1. - 0.67 * lateral) * (0.075 + 0.055 * ground.length());
+    // Limit only the airborne sweep, after the boot has lifted.
+    let width = side * (lateral * 0.25).min(0.115);
+    let x = direction.x * along;
+    let edge = (x.abs() - 0.12).max(0.);
+    let roll = edge / (0.06 + edge);
+    let sweep = x.signum() * (x.abs().min(0.12) + 0.06 * roll);
+    vec3(sweep + width, lift, direction.z * along) * smoothstep(ground.length() / 0.12)
+}
+
 // Local joint transforms are shared by the rendered figure and the hit volumes.
 #[derive(Clone, Copy)]
 pub struct Rig {
@@ -275,14 +301,14 @@ impl Rig {
     }
     pub fn leg(&self, side: f32, stride: f32, movement: Vec3) -> [Vec3; 3] {
         let start = self.chest.translation + Vec3::X * side * 0.103;
-        let lift = (stride.cos() * side).max(0.) * movement.length();
-        // A sideways step must leave room for the planted boot.
-        let step = vec3(movement.x * 0.065, movement.y * 0.205, movement.z * 0.205);
-        let foot_stand = vec3(
-            side * (0.14 + 0.08 * self.prone),
-            0.066 + lift * 0.11,
-            0.72 * self.prone,
-        ) + step * stride.sin() * side;
+        let rest = vec3(side * (0.14 + 0.08 * self.prone), 0.066, 0.72 * self.prone);
+        let foot_stand = if self.prone > 0. || movement.y.abs() > 0.35 / 3. {
+            let lift = (stride.cos() * side).max(0.) * movement.length();
+            let step = vec3(movement.x * 0.065, movement.y * 0.205, movement.z * 0.205);
+            rest + step * stride.sin() * side + Vec3::Y * lift * 0.11
+        } else {
+            rest + walking_step(stride, side, movement)
+        };
         let line = foot_stand - start;
         let bend = Vec3::NEG_Z
             .lerp(Vec3::NEG_Y, self.prone)
@@ -416,8 +442,8 @@ impl Figure {
         // the chest and solve the knees from the shifted hips, keeping
         // the feet fixed in their own frame.
         if !climbing && speed.y.abs() < 0.35 {
-            let weight = movement.xz().length() * (1. - rig.prone);
-            let shift = vec3(-0.024 * stride.cos(), -0.018 * phase * phase, 0.) * weight;
+            let weight = smoothstep(movement.xz().length() / 0.45) * (1. - rig.prone);
+            let shift = vec3(-0.024 * stride.cos(), -0.032 * phase * phase, 0.) * weight;
             rig.chest.translation += shift;
             rig.arms.translation += shift;
         }
@@ -1866,6 +1892,42 @@ mod tests {
             assert_eq!(far.health.hp, 100);
         }
     }
+
+    #[test]
+    fn planted_boot_holds_world_position_at_walk_and_sprint_speeds() {
+        for dir in [
+            Vec3::NEG_Z,
+            Vec3::Z,
+            Vec3::X,
+            Vec3::NEG_X,
+            vec3(0.6, 0., -0.8),
+        ] {
+            for speed in [1.2_f32, 3.23, 4.5] {
+                for side in [-1., 1.] {
+                    let center = if side > 0. { std::f32::consts::PI } else { 0. };
+                    let rate = 4.8;
+                    let world = |offset: f32| {
+                        let pose =
+                            Figure::new(&Rig::new(1.75, 0., 0.), center + offset, dir * speed, 0.);
+                        dir * (offset / rate) + pose.shins[usize::from(side > 0.)].end()
+                    };
+                    let mut contacts = 0;
+                    for sample in -180..=180 {
+                        let boot = world((sample as f32).to_radians());
+                        if boot.y <= 0.066001 {
+                            contacts += 1;
+                            assert!(
+                                boot.abs_diff_eq(world(0.), 1e-5),
+                                "{dir:?} {sample} {boot:?}"
+                            );
+                        }
+                    }
+                    assert!(contacts >= if dir.x == 0. { 150 } else { 64 });
+                }
+            }
+        }
+    }
+
     #[test]
     fn sidesteps_keep_boots_apart_and_shift_weight_to_the_planted_side() {
         let rig = Rig::new(1.75, 0., 0.);
@@ -1875,8 +1937,9 @@ mod tests {
                 let pose = Figure::new(&rig, stride, direction * 3., 0.);
                 let [left, right] = pose.shins.map(|leg| leg.end());
                 assert!(right.x - left.x >= 0.149);
-                assert!((left.y.min(right.y) - 0.066).abs() < 1e-5);
-                if (right.y - left.y).abs() > 0.05 {
+                // Brief transfer between contacts, with at most 15 mm clearance.
+                assert!((left.y.min(right.y) - 0.066).abs() < 0.015);
+                if (right.y - left.y).abs() > 0.025 {
                     assert!(pose.chest.translation.x * (right.y - left.y) < 0.);
                 }
             }
