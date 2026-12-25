@@ -2709,6 +2709,25 @@ mod tests {
         }
     }
 
+    /// The long stone strips laid flat in the West and East Lawn are gone
+    /// (#623); the row of lawn trees beside them stays.
+    #[test]
+    fn embassy_lawns_have_no_stone_strips() {
+        let map = fixture(Level::Embassy);
+        let strip = |d: &&Decoration| {
+            (d.pos[0].abs() - 17.2).abs() < 0.5
+                && (-43. ..-31.).contains(&d.pos[2])
+                && d.pos[1] < 0.1
+                && d.size[2] > 2.
+        };
+        assert_eq!(map.decorations.iter().filter(strip).count(), 0);
+        let trees = map
+            .scenery
+            .iter()
+            .filter(|s| (s.pos[0].abs() - 18.7).abs() < 0.1 && (-52. ..-18.).contains(&s.pos[2]));
+        assert_eq!(trees.count(), 16);
+    }
+
     #[test]
     fn validation_rejects_wrong_schema_and_id() {
         let mut rust = fixture(Level::Range);
