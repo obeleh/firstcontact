@@ -110,4 +110,4 @@ December 2026. Bundled with the game, no third-party art used as input.
 
 ## Creek and timber footsteps
 
-The four splash and four board steps were synthesized for First Contact from filtered noise, damped resonances and brief bubble sounds. See `scripts/make-country-steps.py`. No sampled recordings were used.
+The four splash steps use filtered noise and bubble sounds synthesized by `scripts/make-country-steps.py`. The four `boards*.ogg` footsteps are original Foley generated with OpenAI Sound for First Contact. Each combines separate boot and sole contacts on wooden floorboards, edited, filtered and levelled for individual footfalls. No third-party recordings were used.
