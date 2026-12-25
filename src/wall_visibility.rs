@@ -1,5 +1,5 @@
 //! Embassy static scenery only. Precompute groups at load, then cache the
-//! visibility of whole eye cells. Never remove a caster from a shadow view.
+//! visibility of whole eye cells. Shadow views use independent sun masks.
 use bevy::ecs::system::EntityCommands;
 use bevy::{camera::visibility::VisibleEntities, prelude::*};
 use std::{any::TypeId, collections::HashMap};
@@ -20,7 +20,7 @@ struct Wall {
 impl Wall {
     fn new(s: &crate::sim::Solid) -> Option<Self> {
         if s.collision_only
-            || !matches!(s.name, "brick" | "stone" | "concrete")
+            || !matches!(s.name, "brick" | "stone" | "concrete" | "facade")
             || s.pose.rotation != Quat::IDENTITY
             || s.size.y < 2.4
             || s.size.x.max(s.size.z) < 3.
@@ -31,12 +31,61 @@ impl Wall {
         let axis = if s.size.x < s.size.z { 0 } else { 2 };
         let c = s.pose.translation;
         let center = vec2(c[2 - axis], c.y);
-        let half = vec2(s.size[2 - axis], s.size.y) * 0.5 - Vec2::splat(0.04);
+        let half = vec2(s.size[2 - axis], s.size.y) * 0.5;
         Some(Self {
             axis,
             plane: c[axis],
             lo: center - half,
             hi: center + half,
+        })
+    }
+
+    // A portal has jambs, a lintel and sometimes a sill. Extend each
+    // opaque strip through touching coplanar panels, stopping at openings.
+    // Inset bounds by 4 cm only after checking for an actual shared edge.
+    fn joined(&self, other: &Self, along: usize) -> Option<Self> {
+        if self.axis != other.axis || self.plane != other.plane {
+            return None;
+        }
+        let across = 1 - along;
+        let mut lo = self.lo.max(other.lo);
+        let mut hi = self.hi.min(other.hi);
+        if lo[along] > hi[along] || hi[across] <= lo[across] {
+            return None;
+        }
+        lo[along] = self.lo[along].min(other.lo[along]);
+        hi[along] = self.hi[along].max(other.hi[along]);
+        if (lo.cmpge(self.lo).all() && hi.cmple(self.hi).all())
+            || (lo.cmpge(other.lo).all() && hi.cmple(other.hi).all())
+        {
+            return None;
+        }
+        Some(Self {
+            axis: self.axis,
+            plane: self.plane,
+            lo,
+            hi,
+        })
+    }
+
+    // A detail in the umbra of an opaque wall cannot add any shadow
+    // downstream. Test the entire source box, including sway allowance.
+    fn shades(&self, target: Bounds, sun: Vec3) -> bool {
+        let a = self.axis;
+        if sun[a].abs() < 0.001 {
+            return false;
+        }
+        let project = |p: Vec3| vec2(p[2 - a], p.y);
+        [target.lo[a], target.hi[a]].into_iter().all(|edge| {
+            let t = (self.plane - edge) / sun[a];
+            let offset = project(sun) * t;
+            t > 0.25
+                && (project(target.lo) + offset)
+                    .cmpge(self.lo + Vec2::splat(0.12))
+                    .all()
+                && (project(target.hi) + offset)
+                    .cmple(self.hi - Vec2::splat(0.12))
+                    .all()
         })
     }
 
@@ -59,18 +108,22 @@ impl Wall {
         [t0, t1].into_iter().all(|t| {
             project(left.lo)
                 .lerp(project(right.lo), t)
-                .cmpge(self.lo)
+                .cmpge(self.lo + Vec2::splat(0.04))
                 .all()
                 && project(left.hi)
                     .lerp(project(right.hi), t)
-                    .cmple(self.hi)
+                    .cmple(self.hi - Vec2::splat(0.04))
                     .all()
         })
     }
 }
 
 #[derive(Component)]
-pub(super) struct Group(usize);
+pub(super) struct Group {
+    index: usize,
+    center: Vec3,
+    diameter: f32,
+}
 
 #[derive(Component, Default)]
 pub(super) struct Cells {
@@ -78,14 +131,26 @@ pub(super) struct Cells {
     groups: Vec<Bounds>,
     indices: HashMap<IVec3, usize>,
     masks: HashMap<IVec3, Vec<bool>>,
+    shadow: Option<(Vec3, Vec<bool>)>,
 }
 
 impl Cells {
     pub fn new(solids: &[crate::sim::Solid]) -> Self {
-        Self {
-            walls: solids.iter().filter_map(Wall::new).take(192).collect(),
-            ..default()
+        let mut walls: Vec<_> = solids.iter().filter_map(Wall::new).take(192).collect();
+        let n = walls.len();
+        'pairs: for i in 0..n {
+            for j in i + 1..n {
+                for axis in 0..2 {
+                    if let Some(strip) = walls[i].joined(&walls[j], axis) {
+                        walls.push(strip);
+                        if walls.len() >= 256 {
+                            break 'pairs;
+                        }
+                    }
+                }
+            }
         }
+        Self { walls, ..default() }
     }
 
     pub fn add(&mut self, entity: &mut EntityCommands, center: Vec3, radius: f32) {
@@ -103,7 +168,24 @@ impl Cells {
         let group = &mut self.groups[index];
         group.lo = group.lo.min(center - Vec3::splat(radius));
         group.hi = group.hi.max(center + Vec3::splat(radius));
-        entity.insert(Group(index));
+        entity.insert(Group {
+            index,
+            center,
+            diameter: 2. * radius,
+        });
+    }
+
+    fn shadow_mask(&mut self, sun: Vec3) -> &[bool] {
+        if self.shadow.as_ref().is_none_or(|(dir, _)| *dir != sun) {
+            self.shadow = Some((
+                sun,
+                self.groups
+                    .iter()
+                    .map(|&g| self.walls.iter().any(|w| w.shades(g, sun)))
+                    .collect(),
+            ));
+        }
+        &self.shadow.as_ref().unwrap().1
     }
 
     fn mask(&mut self, eye: Vec3) -> &[bool] {
@@ -125,17 +207,62 @@ impl Cells {
 
 pub(super) fn cull(
     mut maps: Query<&mut Cells>,
-    mut camera: Single<(&GlobalTransform, &mut VisibleEntities), With<Camera3d>>,
+    mut camera: Single<
+        (&GlobalTransform, &mut VisibleEntities, &Camera, &Projection),
+        With<Camera3d>,
+    >,
     groups: Query<&Group>,
 ) {
     let Ok(mut cells) = maps.single_mut() else {
         return;
     };
-    let hidden = cells.mask(camera.0.translation());
-    camera
-        .1
-        .get_mut(TypeId::of::<Mesh3d>())
-        .retain(|&e| !groups.get(e).is_ok_and(|g| hidden[g.0]));
+    let eye = camera.0.translation();
+    let hidden = cells.mask(eye);
+    // Only trim subpixel decorations. View depth (rather than Euclidean
+    // distance) protects off-centre silhouettes and zoomed-in views.
+    let forward = *camera.0.forward();
+    let slope = match (camera.2.physical_viewport_size(), camera.3) {
+        (Some(size), Projection::Perspective(p)) if size.y > 0 => {
+            (p.fov * 0.5).tan() / size.y as f32
+        }
+        _ => 0.,
+    };
+    camera.1.get_mut(TypeId::of::<Mesh3d>()).retain(|&e| {
+        !groups
+            .get(e)
+            .is_ok_and(|g| hidden[g.index] || g.diameter < slope * (g.center - eye).dot(forward))
+    });
+}
+
+// Do not queue static details smaller than one shadow texel in that cascade.
+// Bevy rebuilds these lists every frame. Leave dynamic actors untouched.
+pub(super) fn shadow_detail(
+    mut maps: Query<&mut Cells>,
+    mut lights: Query<(
+        &GlobalTransform,
+        &bevy::light::Cascades,
+        &mut bevy::camera::visibility::CascadesVisibleEntities,
+    )>,
+    groups: Query<&Group>,
+) {
+    let Ok(mut cells) = maps.single_mut() else {
+        return;
+    };
+    for (sun, cascades, mut visible) in &mut lights {
+        let shaded = cells.shadow_mask(*sun.back());
+        for (camera, views) in &mut visible.entities {
+            let Some(levels) = cascades.cascades.get(camera) else {
+                continue;
+            };
+            for (view, level) in views.iter_mut().zip(levels) {
+                view.entities.retain(|&e| {
+                    !groups
+                        .get(e)
+                        .is_ok_and(|g| shaded[g.index] || g.diameter < level.texel_size)
+                });
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -172,6 +299,47 @@ mod tests {
             },
             group
         ));
+    }
+
+    #[test]
+    fn lintel_extends_a_jamb_but_never_bridges_a_doorway() {
+        let panel = |x, y, w, h| Wall {
+            axis: 2,
+            plane: 0.,
+            lo: vec2(x, y),
+            hi: vec2(x + w, y + h),
+        };
+        let jamb = panel(-4., 0., 3., 2.);
+        let lintel = panel(-4., 2., 8., 1.);
+        let strip = jamb.joined(&lintel, 1).unwrap();
+        assert_eq!(strip.hi.x, jamb.hi.x);
+        assert_eq!(strip.hi.y, lintel.hi.y);
+        assert!(jamb.joined(&panel(1., 0., 3., 2.), 0).is_none());
+    }
+
+    #[test]
+    fn cached_umbra_tracks_sun_and_keeps_partly_lit_groups() {
+        let mut cells = Cells::default();
+        cells.walls.push(Wall {
+            axis: 2,
+            plane: 0.,
+            lo: vec2(-2., 0.),
+            hi: vec2(2., 4.),
+        });
+        let target = Bounds {
+            lo: vec3(-1., 1., -5.),
+            hi: vec3(1., 2., -3.),
+        };
+        cells.groups.extend([
+            target,
+            Bounds {
+                hi: vec3(3., 2., -3.),
+                ..target
+            },
+        ]);
+        assert_eq!(cells.shadow_mask(Vec3::Z), [true, false]);
+        assert_eq!(cells.shadow_mask(Vec3::NEG_Z), [false, false]);
+        assert_eq!(cells.shadow_mask(Vec3::Y), [false, false]);
     }
 
     #[test]

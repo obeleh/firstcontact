@@ -7,6 +7,8 @@ use bevy::image::{ImageAddressMode, ImageSampler};
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
 use std::any::TypeId;
 use std::collections::{HashMap, HashSet};
+#[path = "bc4.rs"]
+mod bc4;
 type Id = AssetId<Image>;
 const MIB: usize = 1024 * 1024;
 const FLOOR: u32 = 512;
@@ -18,15 +20,59 @@ struct Prepared {
     rough: Image,
 }
 
-fn prepare(data: Vec<u8>, size: u32, address: (ImageAddressMode, ImageAddressMode)) -> Prepared {
+// Bevy reconstructs Z for two-component normal maps. Encode every mip
+// on the existing worker, including the padded 2x2 and 1x1 tail blocks.
+fn compact_normal(image: &mut Image, bc: bool) {
+    use bevy::render::render_resource::TextureFormat;
+    let data = image.data.take().unwrap();
+    if !bc {
+        image.texture_descriptor.format = TextureFormat::Rg8Unorm;
+        image.data = Some(
+            data.as_chunks::<4>()
+                .0
+                .iter()
+                .flat_map(|p| [p[0], p[1]])
+                .collect(),
+        );
+        return;
+    }
+    let mut bytes = Vec::with_capacity(data.len() / 4 + 32);
+    let mut source = data.as_chunks::<4>().0;
+    let mut side = image.width() as usize;
+    for _ in 0..image.texture_descriptor.mip_level_count {
+        let (level, rest) = source.split_at(side * side);
+        for y in (0..side).step_by(4) {
+            for x in (0..side).step_by(4) {
+                let block = std::array::from_fn(|i| {
+                    level[(y + i / 4).min(side - 1) * side + (x + i % 4).min(side - 1)]
+                });
+                bytes.extend_from_slice(&bc4::encode(&block, 0));
+                bytes.extend_from_slice(&bc4::encode(&block, 1));
+            }
+        }
+        source = rest;
+        side = (side / 2).max(1);
+    }
+    image.texture_descriptor.format = TextureFormat::Bc5RgUnorm;
+    image.data = Some(bytes);
+}
+
+fn prepare(
+    bc: bool,
+    data: Vec<u8>,
+    size: u32,
+    address: (ImageAddressMode, ImageAddressMode),
+) -> Prepared {
     let (n, r, w, h) = surfaces::derive_normal_and_roughness(&data, size, size, 1.45);
     let linear = |px: &[u8]| surfaces::make_linear_map_image(px, w, h, address.0, address.1);
     let (full, _) = foliage::generate_opaque_mips(&data, size, size);
     let base = full[full.len() - bytes(FLOOR)..].to_vec();
+    let mut normal = linear(&n);
+    compact_normal(&mut normal, bc);
     Prepared {
         full,
         base,
-        normal: linear(&n),
+        normal,
         rough: linear(&r),
     }
 }
@@ -57,6 +103,7 @@ pub(super) struct Stream {
     budget: usize,
     trace: bool,
     frames: u32,
+    settled: bool,
 }
 
 impl Default for Stream {
@@ -70,6 +117,7 @@ impl Default for Stream {
             budget: mb.saturating_mul(MIB),
             trace: std::env::var_os("FC_TEXTURE_LOG").is_some(),
             frames: 0,
+            settled: false,
         }
     }
 }
@@ -78,7 +126,7 @@ impl Stream {
     pub fn pending(&self, id: Id) -> bool {
         self.entries.get(&id).is_some_and(|e| e.task.is_some())
     }
-    pub fn start(&mut self, handle: &Handle<Image>, image: &mut Image) -> bool {
+    pub fn start(&mut self, bc: bool, handle: &Handle<Image>, image: &mut Image) -> bool {
         let size = image.width();
         if self.budget == 0
             || size <= FLOOR
@@ -116,7 +164,9 @@ impl Stream {
             128,
             foliage::generate_opaque_mips(&preview, 128, 128).0,
         );
-        let task = AsyncComputeTaskPool::get().spawn(async move { prepare(data, size, address) });
+        let task =
+            AsyncComputeTaskPool::get().spawn(async move { prepare(bc, data, size, address) });
+        self.settled = false;
         self.entries.insert(
             handle.id(),
             Entry {
@@ -170,6 +220,7 @@ pub(super) fn update(
     }
     stream.frames = stream.frames.wrapping_add(1);
     let mut changed = None;
+    let count = stream.entries.len();
     stream.entries.retain(|id, _| images.contains(*id));
     maps.derived_maps.retain(|id, _| images.contains(*id));
     if stream.frames % 4 == 1 {
@@ -199,6 +250,11 @@ pub(super) fn update(
                 .distance
                 .min((delta - half).max(default()).length_squared());
         }
+    }
+    // Distances only change on survey frames. After all transfers finish
+    // there is nothing to rank again until the next survey or catalog edit.
+    if stream.settled && count == stream.entries.len() && stream.frames % 4 != 1 {
+        return;
     }
     let wanted = select(&stream.entries, stream.budget);
     // Reclaim space before promoting or installing late arrivals. Include all
@@ -258,6 +314,7 @@ pub(super) fn update(
             }
         }
     }
+    stream.settled = changed.is_none() && stream.entries.values().all(|e| e.task.is_none());
     if let Some(id) = changed {
         // Rebind existing materials when the GPU image view changes.
         let users: Vec<_> = materials
@@ -288,6 +345,29 @@ pub(super) fn update(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_normals_keep_both_channels_and_the_smallest_mips() {
+        let mut normal = surfaces::make_linear_map_image(
+            &[124, 132, 255, 255].repeat(64),
+            8,
+            8,
+            ImageAddressMode::Repeat,
+            ImageAddressMode::Repeat,
+        );
+        let mut fallback = normal.clone();
+        compact_normal(&mut normal, true);
+        let data = normal.data.unwrap();
+        assert_eq!(data.len(), (4 + 1 + 1 + 1) * 16);
+        assert!(
+            data.as_chunks::<16>()
+                .0
+                .iter()
+                .all(|b| b[0] == 124 && b[8] == 132)
+        );
+        compact_normal(&mut fallback, false);
+        assert_eq!(fallback.data.unwrap(), [124, 132].repeat(64 + 16 + 4 + 1));
+    }
 
     #[test]
     fn visibility_and_distance_share_the_budget_with_pending_fallbacks() {

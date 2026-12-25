@@ -203,14 +203,21 @@ pub struct ProcessedFoliage {
 }
 
 pub fn enhance_foliage(
+    device: Option<Res<bevy::render::renderer::RenderDevice>>,
     mut processed: ResMut<ProcessedFoliage>,
     mut stream: ResMut<texture_stream::Stream>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
     sky: Res<scene::SkyTexture>,
-    mut mat_events: MessageReader<AssetEvent<StandardMaterial>>,
-    mut img_events: MessageReader<AssetEvent<Image>>,
+    (mut mat_events, mut img_events): (
+        MessageReader<AssetEvent<StandardMaterial>>,
+        MessageReader<AssetEvent<Image>>,
+    ),
 ) {
+    let bc = device.is_some_and(|d| {
+        d.features()
+            .contains(bevy::render::settings::WgpuFeatures::TEXTURE_COMPRESSION_BC)
+    });
     let mut dirty = sky.is_changed();
     for ev in mat_events.read() {
         if matches!(ev, AssetEvent::Added { .. } | AssetEvent::Modified { .. }) {
@@ -306,7 +313,7 @@ pub fn enhance_foliage(
             anisotropy_clamp: existing.anisotropy_clamp.max(scene::TEXTURE_ANISOTROPY),
             ..existing
         });
-        if cutoff.is_none() && stream.start(&tex, img) {
+        if cutoff.is_none() && stream.start(bc, &tex, img) {
             continue;
         }
         let data = img.data.as_ref().unwrap();
@@ -327,6 +334,7 @@ pub(super) struct WindSway {
     strength: f32,
     phase: f32,
     at_rest: bool,
+    wind_tick: i64,
 }
 
 impl WindSway {
@@ -336,6 +344,7 @@ impl WindSway {
             strength,
             phase: pose.translation.x * 0.36 + pose.translation.z * 0.21,
             at_rest: true,
+            wind_tick: -1,
         }
     }
 
@@ -363,13 +372,23 @@ pub(super) fn sway(
     let eye = player.eye();
     let time = time.elapsed_secs();
     for (mut transform, mut wind) in &mut plants {
-        let weight = wind_weight(eye.distance_squared(transform.translation));
+        let d2 = eye.distance_squared(transform.translation);
+        let weight = wind_weight(d2);
         if weight == 0. {
             if !wind.at_rest {
                 transform.rotation = wind.rest;
                 wind.at_rest = true;
             }
         } else {
+            // Stagger distant updates by plant. Use absolute time, so coming
+            // back into range never has to catch up on missed rotations.
+            let tick = (time * 30. + wind.phase.rem_euclid(1.)).floor() as i64;
+            if d2 > 24. * 24. && !wind.at_rest && wind.wind_tick == tick {
+                continue;
+            }
+            if wind.wind_tick != tick {
+                wind.wind_tick = tick;
+            }
             transform.rotation = wind.rotation(time, weight);
             if wind.at_rest {
                 wind.at_rest = false;

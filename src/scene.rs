@@ -566,6 +566,7 @@ pub fn setup(
             },
         ))
         .with_children(|cam| {
+            muzzle_flash::prewarm(cam, &flash_assets);
             cam.spawn((Rifle, Transform::default(), Visibility::default()))
                 .with_children(|gun| {
                     kit::view(gun, &assets);
@@ -1720,9 +1721,9 @@ pub(super) fn distance_scale(projection: &Projection) -> f32 {
 
 #[derive(Component)]
 pub(super) struct MeshDetail {
-    near: Handle<Mesh>,
-    far: Handle<Mesh>,
-    switch_distance: f32,
+    pub(super) near: Handle<Mesh>,
+    pub(super) far: Handle<Mesh>,
+    pub(super) switch_distance: f32,
 }
 
 impl MeshDetail {
@@ -1809,7 +1810,11 @@ fn spawn_map_visuals(
     }
     let mut palette = Vec::new();
     use crate::sim::maps::Texture;
+    let mut groups = super::facade_batches::Batches::default();
     for prop in &visuals.decorations {
+        if cells.is_some() && groups.collect(prop) {
+            continue;
+        }
         let m = &prop.material;
         let material = if let Some((_, handle)) = palette.iter().find(|(key, _)| *key == m) {
             Handle::clone(handle)
@@ -1893,6 +1898,9 @@ fn spawn_map_visuals(
         if m.texture == Some(Texture::Pool) {
             entity.insert(Flowing(0.06));
         }
+    }
+    if let Some(cells) = &mut cells {
+        groups.spawn(commands, meshes, materials, cells);
     }
     let mut privet = None;
     for model in &visuals.models {

@@ -300,13 +300,26 @@ fn detail(
     }
 }
 
-fn swing(time: Res<Time>, mut straps: Query<(&mut Webbing, &mut Transform, &GlobalTransform)>) {
+fn swing(
+    time: Res<Time>,
+    camera: Single<&GlobalTransform, With<Camera3d>>,
+    mut straps: Query<(&mut Webbing, &mut Transform, &GlobalTransform)>,
+) {
     let dt = time.delta_secs().min(0.05);
     if dt <= 0. {
         return;
     }
     for (mut state, mut local, world) in &mut straps {
         let now = world.translation();
+        // The strap mesh already fades out at ten metres. Drop accumulated
+        // motion outside that range so a return cannot kick the strap.
+        if now.distance_squared(camera.translation()) > 10. * 10. {
+            if state.last.is_some() {
+                *state = Webbing::default();
+                local.rotation = Quat::IDENTITY;
+            }
+            continue;
+        }
         let Some(old) = state.last.replace(now) else {
             continue;
         };
