@@ -3060,7 +3060,12 @@ type MapSwitch = (
 /// Validates an admin `/map <slug>` request against bundled and uploaded PVC maps (#92, #129).
 /// Hot-reloads any newly staged PVC package from `FC_PACKAGES` and keeps the current map
 /// active on any validation or permission failure.
-fn validate_map_switch(current_slug: &str, text: &str, admin: bool) -> Result<MapSwitch, String> {
+fn validate_map_switch(
+    current_slug: &str,
+    text: &str,
+    admin: bool,
+    available: &[String],
+) -> Result<MapSwitch, String> {
     if !admin {
         return Err("Only server admins can switch maps.".into());
     }
@@ -3068,12 +3073,12 @@ fn validate_map_switch(current_slug: &str, text: &str, admin: bool) -> Result<Ma
     let raw_slug = match (words.next(), words.next()) {
         (Some(s), None) => s.trim().to_ascii_lowercase(),
         _ => {
-            let list = maps::discover_maps().join(", ");
+            let list = available.join(", ");
             return Err(format!("Usage: /map <name> (available: {list})"));
         }
     };
     if !maps::valid_slug(&raw_slug) {
-        let list = maps::discover_maps().join(", ");
+        let list = available.join(", ");
         return Err(format!("Unknown map '{raw_slug}'. Available: {list}"));
     }
     if raw_slug == current_slug {
@@ -3231,7 +3236,8 @@ pub fn serve_with_art(
     }
     // The heartbeat reports the active map and the server's verdict on staged uploads (#181).
     let map_slot = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(map_state::encode(level)));
-    map_state::spawn(map_slot.clone());
+    let map_updates = map_state::spawn(map_slot.clone())?;
+    let mut available = Vec::new();
     listener.set_nonblocking(true)?;
     let udp = transport::bind(listener.local_addr()?).ok();
     println!("UDP enabled: {}", udp.is_some());
@@ -3512,13 +3518,16 @@ pub fn serve_with_art(
                 p.told_panes = Some(panes.clone());
             }
         }
+        while let Ok(maps) = map_updates.try_recv() {
+            available = maps;
+            for peer in &mut peers {
+                peer.owe_maps = true;
+            }
+        }
         if peers.iter().any(|p| p.owe_maps) {
-            let mut slugs = maps::discover_maps();
-            slugs.truncate(transport::MAX_MAPS);
-            let list = transport::Reply::Maps(slugs, current_slug.clone());
+            let list = transport::Reply::Maps(available.clone(), current_slug.clone());
             for p in peers.iter_mut().filter(|p| p.owe_maps) {
-                p.owe_maps = false;
-                let _ = p.wire.send(&list);
+                p.owe_maps = p.wire.send(&list).is_err();
             }
         }
         let orders: Vec<_> = peers
@@ -3982,7 +3991,7 @@ pub fn serve_with_art(
                     ),
                 }
             } else if text.split_whitespace().next() == Some("/maps") {
-                let list = maps::discover_maps().join(", ");
+                let list = available.join(", ");
                 Ok(format!("available maps: {list} (current: {current_slug})"))
             } else if text.split_whitespace().next() == Some("/map") {
                 let next = text.split_whitespace().nth(1) == Some("next");
@@ -3991,7 +4000,7 @@ pub fn serve_with_art(
                         .ok_or_else(|| "The server has no map rotation.".to_owned())
                         .and_then(|slug| load_map_switch(slug.to_owned()))
                 } else {
-                    validate_map_switch(&current_slug, &text, admin)
+                    validate_map_switch(&current_slug, &text, admin, &available)
                 };
                 chosen.map(|switch| {
                     let done = format!("switched map to {}", switch.0);
@@ -4170,6 +4179,9 @@ pub fn serve_with_art(
                 scene_index = index_scene(&art);
             }
             current_slug = new_slug;
+            for peer in &mut peers {
+                peer.owe_maps = true;
+            }
             level = target;
             map_slot.store(
                 map_state::encode(level),
@@ -7016,13 +7028,14 @@ mod tests {
         assert_eq!(parse_level("unknown"), None);
 
         // Guests / non-admins cannot switch maps.
-        assert!(validate_map_switch("embassy", "/map range", false).is_err());
+        assert!(validate_map_switch("embassy", "/map range", false, &[]).is_err());
         // Unknown or same map rejected with actionable error.
-        assert!(validate_map_switch("embassy", "/map embassy", true).is_err());
-        assert!(validate_map_switch("embassy", "/map moon", true).is_err());
+        assert!(validate_map_switch("embassy", "/map embassy", true, &[]).is_err());
+        assert!(validate_map_switch("embassy", "/map moon", true, &[]).is_err());
         // Authorized admin switching to a valid bundled map succeeds with matching revision.
         let (slug, target, rev, bytes, _scene) =
-            validate_map_switch("embassy", "/map range", true).expect("valid admin map switch");
+            validate_map_switch("embassy", "/map range", true, &[])
+                .expect("valid admin map switch");
         assert_eq!(slug, "range");
         assert_eq!(target, Level::Range);
         assert_eq!(rev, Level::Range.revision().unwrap());
@@ -9174,6 +9187,102 @@ mod tests {
             std::thread::sleep(Duration::from_secs_f32(DT));
         }
         panic!("the late joiner was not told: {:?}", late.environment());
+    }
+
+    #[cfg(feature = "client")]
+    #[test]
+    fn installed_maps_reach_a_connected_player_without_a_rescan() {
+        use sha2::{Digest, Sha256};
+        // Isolate the package environment and the active map registry from
+        // all the other servers running concurrently in this test binary.
+        const CHILD: &str = "FC_CATALOG_TEST_CHILD";
+        const KEY: &str = "catalog-test";
+        if std::env::var_os(CHILD).is_none() {
+            let root = std::env::temp_dir().join(format!("fc-catalog-{}", std::process::id()));
+            std::fs::create_dir(&root).unwrap();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "installed_maps_reach_a_connected_player_without_a_rescan",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .env("FC_PACKAGES", &root)
+                .env("FC_JOIN_KEY", KEY)
+                .env_remove("FC_MAP_STATE_FILE")
+                .status()
+                .unwrap();
+            std::fs::remove_dir_all(root).unwrap();
+            assert!(status.success());
+            return;
+        }
+        let root = std::path::PathBuf::from(std::env::var_os("FC_PACKAGES").unwrap())
+            .join(format!("{:x}", Sha256::digest(KEY)));
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            serve(listener, Level::Range, &[], GameMode::Deathmatch).unwrap();
+        });
+        let mut client = Client::with_latency(&addr, 0).unwrap();
+        let (mut map, mut player) = client.world();
+        let wait = |client: &mut Client, map: &mut Range, player: &mut Player, slug: &str| {
+            let start = Instant::now();
+            loop {
+                client.update(default(), player, map).unwrap();
+                if let Some((list, current)) = client.maps()
+                    && list.iter().any(|s| s == slug)
+                {
+                    assert_eq!(current, "range");
+                    assert_eq!(list.iter().filter(|s| *s == slug).count(), 1);
+                    assert_eq!(map.3, Level::Range);
+                    println!("{slug} visible after {:?}", start.elapsed());
+                    break;
+                }
+                assert!(start.elapsed() < Duration::from_secs(20), "missing {slug}");
+                std::thread::sleep(Duration::from_millis(15));
+            }
+        };
+        wait(&mut client, &mut map, &mut player, "range");
+        let direct = root.join("courtyard/current/assets/maps");
+        std::fs::create_dir_all(&direct).unwrap();
+        let layout = direct.join("courtyard.map.json");
+        std::fs::write(&layout, b"{").unwrap();
+        let stage = root.join("plaza/revision/assets/maps");
+        std::fs::create_dir_all(&stage).unwrap();
+        let mut fixture = maps::fixture(Level::Castle);
+        fixture.id = "plaza".into();
+        std::fs::write(stage.join("plaza.map.json"), maps::to_bytes(&fixture)).unwrap();
+        std::fs::rename(root.join("plaza/revision"), root.join("plaza/current")).unwrap();
+        wait(&mut client, &mut map, &mut player, "plaza");
+        assert!(!client.maps().unwrap().0.iter().any(|s| s == "courtyard"));
+        fixture.id = "courtyard".into();
+        std::fs::write(layout, maps::to_bytes(&fixture)).unwrap();
+        wait(&mut client, &mut map, &mut player, "courtyard");
+        assert!(client.admin());
+        client.say("/map courtyard".into());
+        let start = Instant::now();
+        while client.level != Level::Castle {
+            if client.error.is_some() {
+                client.reconnect(false);
+            } else if let Err(e) = client.update(default(), &mut player, &mut map) {
+                client.error = Some(e.to_string());
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(20),
+                "map switch failed"
+            );
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        let mut guest = Client::with_latency(&addr, 0).unwrap();
+        let (mut map, mut player) = guest.world();
+        assert_eq!(map.3, Level::Castle);
+        while guest.maps().is_none() {
+            guest.update(default(), &mut player, &mut map).unwrap();
+            assert!(start.elapsed() < Duration::from_secs(30));
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        let (list, current) = guest.maps().unwrap();
+        assert_eq!(current, "courtyard");
+        assert_eq!(list.iter().filter(|s| *s == current).count(), 1);
     }
 
     #[cfg(feature = "client")]

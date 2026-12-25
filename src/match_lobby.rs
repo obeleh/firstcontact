@@ -682,7 +682,16 @@ pub(super) fn map_combo(
         .map(|(m, c)| (m.to_vec(), c.to_owned()))
         .unwrap_or_default();
 
-    if *shown != maps {
+    let changed = *shown != maps;
+    if changed {
+        // Keep keyboard selection on the same slug across insertions.
+        let combo = &mut lobby.combo;
+        if combo.open {
+            combo.highlight = shown
+                .get(combo.highlight)
+                .and_then(|slug| maps.iter().position(|m| m == slug))
+                .unwrap_or(0);
+        }
         commands.entity(*list_entity).despawn_related::<Children>();
         commands.entity(*list_entity).with_children(|list| {
             for (i, slug) in maps.iter().enumerate() {
@@ -710,7 +719,7 @@ pub(super) fn map_combo(
                 ));
             }
         });
-        scroll.0.y = 0.;
+        scroll.0.y = scroll_to(0., combo.highlight);
         *shown = maps.clone();
     }
 
@@ -724,13 +733,17 @@ pub(super) fn map_combo(
                     scroll.0.y = scroll_to(scroll.0.y, combo.highlight);
                 }
             }
-            (Interaction::Pressed, MapControl::Row(i)) => combo.pick(*i, &maps, &current),
+            (Interaction::Pressed, MapControl::Row(i)) if !changed => {
+                combo.pick(*i, &maps, &current)
+            }
             (Interaction::Pressed, MapControl::Switch) => {
                 if let Some(command) = combo.confirm(link.admin()) {
                     link.say(command);
                 }
             }
-            (Interaction::Hovered, MapControl::Row(i)) if combo.open => combo.highlight = *i,
+            (Interaction::Hovered, MapControl::Row(i)) if combo.open && !changed => {
+                combo.highlight = *i
+            }
             _ => {}
         }
     }
@@ -746,7 +759,10 @@ pub(super) fn map_combo(
         (KeyCode::Escape, ComboKey::Escape),
     ];
     for (code, key) in pressed {
-        if keys.just_pressed(code) && combo.key(key, &maps, &current) {
+        if !(changed && key == ComboKey::Enter)
+            && keys.just_pressed(code)
+            && combo.key(key, &maps, &current)
+        {
             scroll.0.y = scroll_to(scroll.0.y, combo.highlight);
         }
     }

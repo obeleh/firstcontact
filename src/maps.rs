@@ -1539,6 +1539,9 @@ fn packages_root() -> Option<PathBuf> {
     Some(PathBuf::from(root).join(format!("{:x}", Sha256::digest(key.as_bytes()))))
 }
 
+/// Largest layout a joining player can download.
+pub const MAX_LAYOUT_BYTES: usize = 8 * 1024 * 1024;
+
 /// Why a staged map package cannot be activated (#181).
 #[derive(Debug, PartialEq)]
 enum PackageError {
@@ -1574,6 +1577,9 @@ fn read_package(
     let rel = format!("assets/maps/{slug}.map.json");
     let bytes =
         std::fs::read(folder.join(&rel)).map_err(|e| reject(format!("cannot read {rel}: {e}")))?;
+    if bytes.len() > MAX_LAYOUT_BYTES {
+        return Err(reject("layout exceeds transfer limit".into()));
+    }
     let mut map: MapFile = serde_json::from_slice(&bytes)
         .map_err(|e| reject(format!("{rel} is not a valid layout: {e}")))?;
     let scene = match map.visual_scene.as_deref() {
@@ -1679,9 +1685,8 @@ pub fn active_is_uploaded(level: Level) -> bool {
         .is_some_and(|c| c.uploaded)
 }
 
-/// Discover all available map slugs from bundled `assets/maps/*.map.json` and
-/// any staged PVC packages under `FC_PACKAGES` (#129).
-pub fn discover_maps() -> Vec<String> {
+/// The base catalog, before any server packages override bundled maps.
+pub fn bundled_maps() -> BTreeSet<String> {
     let mut found = BTreeSet::new();
     if let Ok(entries) = std::fs::read_dir(bundled("assets/maps")) {
         for entry in entries.flatten() {
@@ -1693,6 +1698,13 @@ pub fn discover_maps() -> Vec<String> {
             }
         }
     }
+    found
+}
+
+/// Discover all available map slugs from bundled `assets/maps/*.map.json` and
+/// any staged PVC packages under `FC_PACKAGES` (#129).
+pub fn discover_maps() -> Vec<String> {
+    let mut found = bundled_maps();
     if let Some(root) = packages_root()
         && let Ok(entries) = std::fs::read_dir(root)
     {
