@@ -207,13 +207,7 @@ impl Watch {
             .map_or(RifleVariant::Service, |s| {
                 super::rifle_models::Look::of_label(&s.weapon).rifle()
             });
-        // As fast as the server raises them for a steady soldier.
-        let step = dt * 6. * rifle.specs().ads_speed;
-        self.ads = if aiming {
-            (self.ads + step).min(1.)
-        } else {
-            (self.ads - step).max(0.)
-        };
+        self.ads = killcam::ease_sights(self.ads, aiming, rifle, dt);
     }
 
     fn refresh(&mut self) {
@@ -405,13 +399,7 @@ impl Watch {
             .map_or(super::rifle_models::Look::Charcoal, |s| {
                 super::rifle_models::Look::of_label(&s.weapon)
             });
-        let mut player = killcam::soldier(pose);
-        player.rifle = look.rifle();
-        player.ads = self.ads;
-        player.reload = pose.reload;
-        player.speed = pose.speed;
-        player.stride = pose.stride;
-        Some((look, player))
+        Some((look, killcam::holding(pose, look, self.ads)))
     }
 
     /// Whether the camera looks through the watched soldier's scope (#496).
