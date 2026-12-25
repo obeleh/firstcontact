@@ -12,9 +12,13 @@
 //! A normal map built from the same plaster and paint relief keeps the
 //! surface from looking smooth.
 
-use crate::sim::maps::MuralData;
+#[path = "mural_birds.rs"]
+mod birds;
+
+use crate::sim::maps::{MuralData, MuralTheme};
 use bevy::asset::RenderAssetUsages;
 use bevy::image::{Image, ImageSampler};
+use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
@@ -43,10 +47,9 @@ pub(super) fn spawn(
     assets: &AssetServer,
     mural: &MuralData,
 ) {
-    let size = Vec2::from_array(mural.size);
-    let art = paint(size, mural.wall, mural.seed);
+    let art = art(mural);
     let (colour, normal) = art.images();
-    let mesh = Mesh::from(Rectangle::from_size(size))
+    let mesh = panel(Vec2::from_array(mural.size), mural.cutout)
         .with_generated_tangents()
         .expect("a rectangle has indexed triangles and UVs");
     commands.spawn((
@@ -60,6 +63,47 @@ pub(super) fn spawn(
         Transform::from_translation(Vec3::from_array(mural.pos))
             .with_rotation(Quat::from_rotation_y(mural.yaw)),
     ));
+}
+
+/// The mural's face, centred on the origin and facing +Z like a
+/// `Rectangle`, less `cutout` (`[left, bottom, right, top]`) if it has one.
+fn panel(size: Vec2, cutout: Option<[f32; 4]>) -> Mesh {
+    let half = size / 2.;
+    let [l, b, r, t] = cutout.unwrap_or([-half.x, -half.y, -half.x, -half.y]);
+    let (xs, ys) = ([-half.x, l, r, half.x], [-half.y, b, t, half.y]);
+    let (mut positions, mut uvs, mut indices) = (vec![], vec![], vec![]);
+    for i in 0..3 {
+        for j in 0..3 {
+            let (x0, x1, y0, y1) = (xs[i], xs[i + 1], ys[j], ys[j + 1]);
+            if x1 <= x0 || y1 <= y0 || (cutout.is_some() && (i, j) == (1, 1)) {
+                continue;
+            }
+            let base = positions.len() as u32;
+            for (x, y) in [(x0, y0), (x1, y0), (x1, y1), (x0, y1)] {
+                positions.push([x, y, 0.]);
+                uvs.push([x / size.x + 0.5, 0.5 - y / size.y]);
+            }
+            indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+        }
+    }
+    let normals = vec![[0., 0., 1.]; positions.len()];
+    Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::default(),
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
+    .with_inserted_indices(Indices::U32(indices))
+}
+
+/// Paints `mural`'s picture.
+fn art(mural: &MuralData) -> Art {
+    let size = Vec2::from_array(mural.size);
+    match mural.theme {
+        MuralTheme::Flag => paint(size, mural.wall, mural.seed),
+        MuralTheme::Birds => birds::paint(size, mural.wall, mural.seed),
+    }
 }
 
 /// A painted mural: linear colour and relief per texel, row by row from the
@@ -394,6 +438,70 @@ fn fbm(p: Vec2, octaves: u32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy::mesh::VertexAttributeValues;
+
+    /// The mesh's triangles as corner positions and UVs.
+    fn triangles(mesh: &Mesh) -> Vec<[(Vec3, Vec2); 3]> {
+        let Some(VertexAttributeValues::Float32x3(pos)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+        else {
+            panic!("positions")
+        };
+        let Some(VertexAttributeValues::Float32x2(uv)) = mesh.attribute(Mesh::ATTRIBUTE_UV_0)
+        else {
+            panic!("uvs")
+        };
+        let corner = |i: usize| (Vec3::from_array(pos[i]), Vec2::from_array(uv[i]));
+        let index: Vec<usize> = mesh.indices().unwrap().iter().collect();
+        index
+            .chunks(3)
+            .map(|t| [corner(t[0]), corner(t[1]), corner(t[2])])
+            .collect()
+    }
+
+    fn area(t: &[(Vec3, Vec2); 3]) -> f32 {
+        (t[1].0 - t[0].0).cross(t[2].0 - t[0].0).z / 2.
+    }
+
+    #[test]
+    fn a_plain_panel_matches_a_rectangle() {
+        let size = Vec2::new(7., 5.);
+        let mine = triangles(&panel(size, None));
+        let theirs = triangles(&Mesh::from(Rectangle::from_size(size)));
+        let total = |ts: &[[(Vec3, Vec2); 3]]| ts.iter().map(area).sum::<f32>();
+        assert!((total(&mine) - 35.).abs() < 1e-3 && (total(&theirs) - 35.).abs() < 1e-3);
+        // Every corner has the UV a rectangle gives the same point.
+        let uv_at = |p: Vec3| {
+            theirs
+                .iter()
+                .flatten()
+                .find(|(q, _)| q.distance(p) < 1e-4)
+                .map(|&(_, uv)| uv)
+        };
+        for &(p, uv) in mine.iter().flatten() {
+            assert_eq!(uv_at(p), Some(uv), "{p}");
+        }
+    }
+
+    #[test]
+    fn a_cutout_leaves_a_doorway_unpainted() {
+        let size = Vec2::new(16., 8.);
+        let door = [-5.45, -4., -4.55, -1.9];
+        let ts = triangles(&panel(size, Some(door)));
+        // Front-facing, and the face less the doorway.
+        assert!(ts.iter().all(|t| area(t) > 0.));
+        let total: f32 = ts.iter().map(area).sum();
+        assert!((total - (128. - 0.9 * 2.1)).abs() < 1e-3, "{total}");
+        for t in &ts {
+            let c = (t[0].0 + t[1].0 + t[2].0) / 3.;
+            let inside = c.x > door[0] && c.x < door[2] && c.y > door[1] && c.y < door[3];
+            assert!(!inside, "a triangle covers the doorway at {c}");
+            // The UVs still map the whole face onto the whole texture.
+            for &(p, uv) in t {
+                let want = Vec2::new(p.x / size.x + 0.5, 0.5 - p.y / size.y);
+                assert!(uv.abs_diff_eq(want, 1e-5));
+            }
+        }
+    }
 
     fn at(art: &Art, x: f32, y: f32) -> usize {
         let px = (x * art.width as f32) as usize;
