@@ -8129,6 +8129,76 @@ mod tests {
         assert_eq!(peer.credit, 0);
     }
 
+    #[cfg(feature = "client")]
+    #[test]
+    fn observer_sees_still_boots_in_flight_then_running_or_idle() {
+        for release in [false, true] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap().to_string();
+            std::thread::spawn(move || {
+                let _ = serve(listener, Level::Range, &[], GameMode::Deathmatch);
+            });
+            let mut runner = Client::with_latency(&addr, 0).unwrap();
+            let mut observer = Client::with_latency(&addr, 0).unwrap();
+            let (mut map, mut me) = runner.world();
+            let (mut view, mut them) = observer.world();
+            let mut poses = Vec::new();
+            for frame in 0..150 {
+                let cmd = Input {
+                    movement: if release && frame >= 40 {
+                        Vec2::ZERO
+                    } else {
+                        Vec2::NEG_Y
+                    },
+                    jump: frame == 32,
+                    jog: true,
+                    yaw: if frame >= 45 { 0.25 } else { 0. },
+                    ..default()
+                };
+                runner.update(cmd, &mut me, &mut map).unwrap();
+                observer.update(default(), &mut them, &mut view).unwrap();
+                if let Some(pose) = observer.others.iter().find(|o| o.id == runner.id) {
+                    poses.push(*pose);
+                }
+                std::thread::sleep(Duration::from_secs_f32(DT));
+            }
+            let takeoff = poses.iter().position(|p| p.jumped).expect("jump observed");
+            assert!(
+                poses[..takeoff]
+                    .windows(2)
+                    .any(|s| s[1].stride > s[0].stride)
+            );
+            let (air, ground) =
+                poses[takeoff..].split_at(poses[takeoff..].iter().take_while(|p| p.jumped).count());
+            let boots = |p: &Pose| {
+                let velocity = injury::gait_velocity(p.speed, p.yaw, p.jumped);
+                let figure = injury::Figure::new(
+                    &injury::Rig::new(p.height, p.lean, 0.),
+                    p.stride,
+                    Quat::from_rotation_y(-p.yaw) * velocity,
+                    p.reload,
+                );
+                figure.shins.map(|shin| shin.end())
+            };
+            assert!(air.windows(2).any(|s| s[1].feet.y > s[0].feet.y));
+            assert!(air.windows(2).any(|s| s[1].feet.y < s[0].feet.y));
+            for p in air {
+                assert_eq!(p.stride, air[0].stride);
+                for (a, b) in boots(p).into_iter().zip(boots(&air[0])) {
+                    assert!(a.distance(b) < 0.001, "boot moved in flight: {a} -> {b}");
+                }
+            }
+            let last = ground.last().expect("landing observed");
+            if release {
+                assert_eq!(last.speed, Vec3::ZERO);
+                assert_eq!(last.stride, ground[ground.len() - 5].stride);
+            } else {
+                assert!(last.stride > ground[0].stride);
+                assert!(last.speed.length() > 0.);
+            }
+        }
+    }
+
     #[test]
     fn chained_jump_landings_match_prediction() {
         let (_sender, mut peer) = connected_peer();

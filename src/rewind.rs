@@ -284,7 +284,15 @@ fn blend_pose(p: &Pose, q: &Pose, t: f32) -> Pose {
 }
 
 pub fn body(p: &Pose) -> Body {
-    Body::from_pose(p.feet, p.yaw, p.height, p.lean, p.stride, p.speed, p.reload)
+    Body::from_pose(
+        p.feet,
+        p.yaw,
+        p.height,
+        p.lean,
+        p.stride,
+        injury::gait_velocity(p.speed, p.yaw, p.jumped),
+        p.reload,
+    )
 }
 
 /// Milliseconds for a lag in ticks.
