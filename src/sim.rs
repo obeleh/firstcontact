@@ -2670,7 +2670,7 @@ mod tests {
         let hit = peak(1, 1., false);
         assert!(hit < 0.0203 * 0.6, "scoped {hit}");
         assert!(hit > healthy, "still noticeable: {hit} vs {healthy}");
-        // At time zero scope drift is zero and vertical injury sway peaks.
+        // At time zero both vertical sway and scope drift peak.
         // Check the injury contribution independently of healthy scope drift.
         for (ads, steady, share) in [(0., false, 1.), (1., false, 0.45), (1., true, 0.25)] {
             let mut p = sniper();
@@ -2679,8 +2679,10 @@ mod tests {
             p.steady = steady;
             p.sway_time = 0.;
             let pitch = (p.view_rotation(Vec2::ZERO) * Vec3::NEG_Z).y.asin();
-            let previous = 0.026 * (1. - 0.58) * share;
-            assert!((pitch - previous * 0.75).abs() < 1e-6);
+            p.health.arms = 0;
+            let healthy_pitch = p.scope_sway().y;
+            let previous = (0.026 + healthy_pitch) * (1. - 0.58) * share;
+            assert!((pitch - healthy_pitch - previous * 0.75).abs() < 1e-6);
         }
         let held = peak(1, 1., true);
         assert!(held < 0.0157 * 0.3, "holding breath {held}");
