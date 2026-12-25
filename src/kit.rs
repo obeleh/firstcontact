@@ -584,6 +584,8 @@ pub fn soldier(
     ));
     if veteran {
         head.insert(garment::Bareheaded);
+    } else if variant == 1 {
+        head.insert(garment::Ghillie);
     }
     body.spawn((
         Joint::Chest,
