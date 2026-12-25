@@ -1145,6 +1145,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level, m
             Update,
             (
                 foliage::enhance_foliage,
+                foliage::grass_coverage.after(foliage::enhance_foliage),
                 foliage::sway.after(display),
                 flag::wave.after(display),
                 fountain::animate.after(display),
