@@ -1624,8 +1624,8 @@ fn texture_asset_path(tex: &crate::sim::maps::Texture) -> &'static str {
 /// The boxes that draw a climbable steel ladder: side rails with grab
 /// extensions, rungs and wall brackets (#113, #114), each with its colour.
 /// Every map draws its ladders from these (#193).
-/// Draws each door leaf as a wooden box; [`DoorLeaf`] keeps it where the
-/// door stands.
+/// Draws each door leaf as a wooden box, or a plainly painted one;
+/// [`DoorLeaf`] keeps it where the door stands.
 fn spawn_doors(
     commands: &mut ChildSpawnerCommands,
     map: &Range,
@@ -1645,8 +1645,8 @@ fn spawn_doors(
             Mesh3d(meshes.add(tiled_box(leaf.size / period))),
             MeshMaterial3d(materials.add(StandardMaterial {
                 base_color: color(leaf.color),
-                base_color_texture: Some(texture.clone()),
-                perceptual_roughness: roughness,
+                base_color_texture: (!door.painted).then(|| texture.clone()),
+                perceptual_roughness: if door.painted { 0.55 } else { roughness },
                 ..default()
             })),
             leaf.pose.with_scale(leaf.size),

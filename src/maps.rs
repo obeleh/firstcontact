@@ -282,6 +282,10 @@ pub struct DoorData {
     #[serde(default, skip_serializing_if = "is_false")]
     pub open: bool,
     pub color: u32,
+    /// Whether the leaf is painted in `color` alone, rather than drawn as
+    /// wood stained with it (#499).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub painted: bool,
 }
 
 /// Most doors a map may have. A full server's snapshot, with every door,
@@ -1990,11 +1994,93 @@ mod tests {
     }
 
     #[test]
+    fn embassy_west_garage_is_joes_workshop_with_a_port_a_side_door_and_a_lift() {
+        use super::super::{DT, doors};
+        let map = fixture(Level::Embassy);
+        assert!(map.signs.iter().any(|s| s.text == "JOE'S GARAGE"));
+        let joes: Vec<_> = map.doors.iter().filter(|d| d.hinge[0] < -30.).collect();
+        assert_eq!(joes.len(), 3, "two port leaves and a side door");
+        assert!(joes.iter().all(|d| d.painted), "painted, not stained wood");
+        let mut range = map.to_range(Level::Embassy).unwrap();
+        let open_all = |range: &mut Range, eyes: &[(Vec3, Vec3)]| {
+            for &(eye, look) in eyes {
+                let door = range.door_at(eye, look).expect("a leaf in reach");
+                range.use_door(door);
+            }
+            for _ in 0..(doors::SWING_SECS / DT) as usize + 2 {
+                range.swing_doors(&[]);
+            }
+        };
+        // The port: two leaves, shut at the start of a round.
+        let port = [-37.8, -36.2].map(|x| Vec3::new(x, 1.4, 10.));
+        for origin in port {
+            assert_eq!(range.ray(origin, Vec3::Z, 20.).unwrap().name, doors::NAME);
+        }
+        // The side door, on the west wall that faces West Road.
+        let side = Vec3::new(-43., 1.2, 15.);
+        assert_eq!(range.ray(side, Vec3::X, 4.).unwrap().name, doors::NAME);
+        let eyes: Vec<_> = port
+            .iter()
+            .map(|o| (o.with_z(11.), Vec3::Z))
+            .chain([(side.with_x(-42.5), Vec3::X)])
+            .collect();
+        open_all(&mut range, &eyes);
+        // Through the open port a shot crosses the workshop to the lift's
+        // car, which stands up on its arms between two posts.
+        let hit = range.ray(Vec3::new(-37., 2.2, 10.), Vec3::Z, 20.).unwrap();
+        assert_eq!(hit.name, "metal");
+        assert!((hit.point.z - 17.9).abs() < 0.05, "the car: {}", hit.point);
+        for x in [-38.6, -35.4] {
+            let hit = range.ray(Vec3::new(x, 1., 10.), Vec3::Z, 20.).unwrap();
+            assert!(
+                (hit.point.z - 19.82).abs() < 0.05,
+                "a lift post: {}",
+                hit.point
+            );
+        }
+        // Low under the car the shop runs on to the back wall.
+        let hit = range.ray(Vec3::new(-37.8, 0.5, 10.), Vec3::Z, 20.).unwrap();
+        assert!((hit.point.z - 27.6).abs() < 0.05, "{}", hit.point);
+        // The side door leads in from the road as well.
+        let hit = range.ray(side, Vec3::X, 12.).unwrap();
+        assert_eq!(hit.name, "brick");
+        assert!(
+            (hit.point.x + 32.9).abs() < 0.05,
+            "across the workshop: {}",
+            hit.point
+        );
+        // The corner tree has left the road for the sidewalk.
+        let fir = map
+            .scenery
+            .iter()
+            .find(|t| t.name == "fir" && (-46.0..-42.).contains(&t.pos[0]) && t.pos[2] < 14.)
+            .unwrap();
+        assert!(
+            (9.67..12.5).contains(&fir.pos[2]),
+            "on the sidewalk: {:?}",
+            fir.pos
+        );
+    }
+
+    #[test]
     fn embassy_firehouse_port_opens_onto_an_apparatus_bay() {
         let map = fixture(Level::Embassy);
         assert!(map.signs.iter().any(|s| s.text == "FIRE STATION"));
         let mut range = map.to_range(Level::Embassy).unwrap();
-        assert_eq!(range.doors().len(), 2, "a pair of leaves");
+        let leaves: Vec<_> = map.doors.iter().filter(|d| d.hinge[0] > 30.).collect();
+        assert_eq!(leaves.len(), 2, "a pair of leaves");
+        // Painted the red of the fanlight above them, not stained wood.
+        let fanlight = map
+            .decorations
+            .iter()
+            .find(|d| d.pos[0] == 37. && (2.8..4.6).contains(&d.pos[1]) && d.pos[2] > 11.9)
+            .unwrap();
+        for leaf in &leaves {
+            assert!(
+                leaf.painted && leaf.color == fanlight.material.color,
+                "{leaf:?}"
+            );
+        }
         // Through the middle of the port, and through each leaf.
         let rays = [36.2, 37.8].map(|x| Vec3::new(x, 1.4, 10.));
         for origin in rays {
@@ -2017,7 +2103,7 @@ mod tests {
             assert_eq!(hit.name, "brick", "open at {origin}");
             assert!((hit.point.z - 27.6).abs() < 0.05, "{}", hit.point);
         }
-        for door in range.doors() {
+        for door in range.doors().iter().filter(|d| d.hinge.x > 30.) {
             let leaf = &range.0[door.solid];
             assert!(
                 leaf.pose.translation.z > 12.2,
@@ -3152,19 +3238,21 @@ mod tests {
     #[test]
     fn embassy_trees_stand_beside_the_garage_doors() {
         let map = fixture(Level::Embassy);
-        // Each port's centre on the facade and half its width: the west
-        // garage's painted panel, with a frame 15 cm wider on each side, and
-        // the firehouse's pair of leaves, with its arch ring (#507).
-        let mut doors: Vec<_> = map
-            .decorations
+        // Each garage port's leaf (#507, #499): its centre when shut and half
+        // its width, plus 30 cm for the port's frame.
+        let doors: Vec<_> = map
+            .doors
             .iter()
-            .filter(|d| (2.9..3.1).contains(&d.size[1]) && (3.4..3.6).contains(&d.size[0]))
-            .filter(|d| d.size[2] < 0.1)
-            .map(|d| (d.pos, d.size[0] / 2. + 0.15))
+            .filter(|d| d.size[0] >= 1.5)
+            .map(|d| {
+                let along = Quat::from_rotation_y(d.yaw) * Vec3::X * (d.size[0] / 2.);
+                (
+                    (Vec3::from_array(d.hinge) + along).to_array(),
+                    d.size[0] / 2. + 0.3,
+                )
+            })
             .collect();
-        let [a, b] = [&map.doors[0], &map.doors[1]].map(|d| Vec3::from_array(d.hinge));
-        doors.push((((a + b) / 2.).to_array(), (a.x - b.x).abs() / 2. + 0.3));
-        assert_eq!(doors.len(), 2);
+        assert_eq!(doors.len(), 4, "two leaves for each of the two ports");
         let planters: Vec<_> = map
             .solids
             .iter()

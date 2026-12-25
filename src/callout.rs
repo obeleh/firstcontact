@@ -36,6 +36,7 @@ fn embassy(feet: Vec3) -> &'static str {
             1.0..=10. => "Bakery",
             12.0..=30. => "Ice Cream Shop",
             32.5..40. => "Fire Station",
+            -40.0..-32.5 => "Joe's Garage",
             _ => "Shop Alley",
         };
     }
@@ -123,6 +124,7 @@ mod tests {
             (-3., 14., "Law Office"),
             (6., 14., "Bakery"),
             (37., 14., "Fire Station"),
+            (-37., 14., "Joe's Garage"),
             (21., 12., "Ice Cream Shop"),
         ] {
             assert_eq!(embassy(vec3(x, 0., z)), name, "{x}, {z}");
