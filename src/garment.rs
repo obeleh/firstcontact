@@ -12,6 +12,9 @@ use bevy::mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes};
 pub(super) struct Bareheaded;
 
 #[derive(Component)]
+pub(super) struct Ghillie;
+
+#[derive(Component)]
 pub(super) struct Garment {
     pub joints: [Entity; 2],
     pub leg: bool,
@@ -27,6 +30,7 @@ struct Cut {
 #[derive(Resource)]
 struct Wardrobe {
     hair: Handle<Mesh>,
+    strips: Handle<Mesh>,
     strap: Handle<Mesh>,
     brown: Handle<StandardMaterial>,
     sleeve: Cut,
@@ -42,6 +46,7 @@ impl FromWorld for Wardrobe {
     fn from_world(world: &mut World) -> Self {
         let mut meshes = world.resource_mut::<Assets<Mesh>>();
         let hair = meshes.add(hair_cards());
+        let strips = meshes.add(ghillie_strips());
         let strap = meshes.add(Cuboid::new(0.027, 0.156, 0.005));
         let brown = world
             .resource_mut::<Assets<StandardMaterial>>()
@@ -107,6 +112,7 @@ impl FromWorld for Wardrobe {
         };
         Self {
             hair,
+            strips,
             strap,
             brown,
             sleeve: make(arms),
@@ -210,6 +216,88 @@ pub(super) fn relief(
     (add(normal), add(orm))
 }
 
+/// Curled, folded strips over the observer's draped hood (#570). The roots
+/// sit inside the hood, leaving the face and the rifle sight line clear.
+fn ghillie_strips() -> Mesh {
+    let mut positions = Vec::new();
+    let mut colors = Vec::new();
+    let mut seed = 570u32;
+    let mut sample = || {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        (seed >> 8) as f32 / 16_777_216.
+    };
+    let palette = [
+        [0.105, 0.116, 0.049],
+        [0.16, 0.145, 0.075],
+        [0.055, 0.077, 0.032],
+        [0.185, 0.182, 0.108],
+        [0.086, 0.081, 0.04],
+    ];
+    for i in 0..560 {
+        // Stagger the roots around the taper from the nape to the crown.
+        let crown = i >= 400;
+        let h = if crown { 1. } else { sample() };
+        let angle = (sample() - 0.5) * if crown { std::f32::consts::TAU } else { 4.85 };
+        let (s, c) = angle.sin_cos();
+        let out = vec3(s, 0., c);
+        let side = vec3(c, 0., -s);
+        let radius = if crown {
+            sample() * 0.075
+        } else {
+            0.173 - 0.038 * h - 0.059 * h.powi(9)
+        };
+        let root = out * radius + Vec3::Y * (0.50 + 0.32 * h);
+        let reach =
+            0.032 + 0.026 * sample() + 0.046 * h.powi(8) - if crown { 0.38 * radius } else { 0. };
+        let lift = if crown {
+            0.014 + 0.016 * sample()
+        } else {
+            0.012
+        };
+        let fall = if crown {
+            0.006 + 0.036 * sample()
+        } else {
+            0.064 + sample() * 0.068
+        };
+        let drift = (sample() - 0.5) * 0.105;
+        let width = 0.004 + sample().powi(2) * 0.013;
+        let twist = sample() - 0.5;
+        let [r, g, b] = palette[(sample() * palette.len() as f32) as usize];
+        let section = |t: f32, w: f32| {
+            let rib = root
+                + out * (reach * (2. * t - t * t))
+                + side * (drift * t)
+                + Vec3::Y * (4. * lift * t * (1. - t) - fall * t * t);
+            let fold = if crown { Vec3::Y } else { out };
+            let edge = (side + fold * (twist * (3. * t - 1.5))) * (width * w);
+            [rib - edge, rib + fold * (width * w * 0.42), rib + edge]
+        };
+        let mut last = section(0., 0.35);
+        for (t, w) in [(0.36, 1.), (0.7, 0.8), (1., 0.09)] {
+            let next = section(t, w);
+            for k in 0..2 {
+                for vertex in [
+                    last[k],
+                    next[k],
+                    last[k + 1],
+                    last[k + 1],
+                    next[k],
+                    next[k + 1],
+                ] {
+                    positions.push(vertex.to_array());
+                    let value = 0.62 + 0.38 * t;
+                    colors.push([r * value, g * value, b * value, 1.]);
+                }
+            }
+            last = next;
+        }
+    }
+    Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, default())
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
+        .with_computed_flat_normals()
+}
+
 // Layer overlapping, tapered locks along the nape under the helmet rim.
 fn hair_cards() -> Mesh {
     let mut positions = vec![];
@@ -262,10 +350,10 @@ type NewUniformJoint = (Added<kit::Joint>, Without<Bareheaded>);
 
 fn detail(
     mut commands: Commands,
-    joints: Query<(Entity, &kit::Joint), NewUniformJoint>,
+    joints: Query<(Entity, &kit::Joint, Has<Ghillie>), NewUniformJoint>,
     kit: Res<Wardrobe>,
 ) {
-    for (parent, joint) in &joints {
+    for (parent, joint, ghillie) in &joints {
         let range = bevy::camera::visibility::VisibilityRange {
             start_margin: 0.0..0.0,
             end_margin: 8.0..10.0,
@@ -273,6 +361,14 @@ fn detail(
         };
         match joint {
             kit::Joint::Head => {
+                if ghillie {
+                    commands.spawn((
+                        ChildOf(parent),
+                        Mesh3d(kit.strips.clone()),
+                        MeshMaterial3d(kit.brown.clone()),
+                        range.clone(),
+                    ));
+                }
                 commands.spawn((
                     ChildOf(parent),
                     Mesh3d(kit.hair.clone()),
