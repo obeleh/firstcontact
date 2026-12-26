@@ -1021,6 +1021,7 @@ fn launch(
                 .after(bevy::light::SimulationLightSystems::UpdateLightFrusta)
                 .before(bevy::light::SimulationLightSystems::CheckLightVisibility),
             wall_visibility::shadow_detail
+                .after(wall_visibility::cull)
                 .after(bevy::light::SimulationLightSystems::CheckLightVisibility),
         ),
     );

@@ -764,3 +764,139 @@ Mean absolute RGB differences per image ranged from 0.032 to 0.302
 on a 0–255 scale. No visible loss of shadows in these views. The
 first pose was under the map and adds little coverage. Motion, other
 hardware and live multiplayer remain unverified.
+
+## FPS-20 · Avoid shadows for empty space below the scene
+
+DONE locally. Started from #818 (aab7451). Tested whether the
+downward view in Taxi includes empty space below the lowest visible
+receiver. Keep the existing shadow quality, overlap and wind allowance.
+Compare the same offscreen six-bot route and inverted block order as
+FPS-19. Aim for over 1% median FPS gain with fewer frames beyond
+9.09 ms. Check p99, max, longest streak and reference images including
+night vision before retaining the change.
+
+### Height measurements
+
+The merged release build at aab7451 used Embassy 9da2917cdeaa. In a
+full lap during compilation, 695 of 2,016 frames missed the 110 FPS
+budget, 376 of them in Taxi. Only 18 misses fell in the first 12
+frames after each cut combined. Median 123.9 FPS, p99 33.57 ms, max
+113.59 ms. The host was busy enough for a fixed simulation peak of
+47.18 ms. Use within-view comparisons for attribution.
+
+The first two trials counted the unlit sky sphere in the visible bounds.
+The minimum stayed at −700 m. Discarded that approach. Marked the sky,
+stars and moon as non-receivers. The lowest bound was then usually −2 m.
+Fall back to the full view for missing bounds and volumetric smoke.
+
+Testing the additional planes after Bevy visibility cut Taxi's median
+counts in cascades 3 and 4 from 2,382 and 2,226 to 2,155 and 1,248.
+In four launches with compiler overlap, 3,360 samples per mode, median
+FPS rose 124.7 → 129.4, misses fell 1,040 → 997 and Taxi misses fell
+379 → 326. P99 rose 21.94 → 23.25 ms and max fell 74.78 → 71.45 ms.
+The host load was variable enough to warrant a second approach.
+
+### Updated Embassy
+
+Repeated on a723224 with the new playground blocks (revision
+a1dadcbd04da). Tested clipping all camera slices to the lowest visible
+receiver before Bevy builds the lists, in addition to the extra planes
+afterwards. Four launches without sampled compiler activity, 3,360
+frames per mode, gave 134.2 → 127.7 median FPS. P99 fell 20.29 →
+17.69 ms and max fell 81.71 → 66.06 ms, but 911 → 1,022 frames took
+over 9.09 ms. Dropped the early clip.
+
+Retested only the extra planes. The temporary binary computed the
+height before light visibility so the variants could share a switch.
+Use the normal release six-bot command from docs/profiling.md, High
+1440p MSAA 4×. Each view alternated eight 84-frame blocks as in FPS-19,
+retaining offsets 10–79 and reversing the sequence in launches two
+and three. Kept the entire 2,016-frame warm-up out of the samples.
+
+| Updated map, 3,360 samples per mode | Existing | Extra planes |
+| --- | ---: | ---: |
+| Median FPS | 126.12 | 132.72 |
+| Frames within 5 ms | 608 | 711 |
+| Frames below 110 FPS | 787 | 680 |
+| Longest streak within a measured block | 16 | 29 |
+| p99 frame time (ms) | 29.33 | 24.44 |
+| Max frame time (ms) | 81.86 | 73.03 |
+| 1% low FPS | 23.7 | 28.9 |
+
+All four launches overlapped compilation. West Alley gained the most,
+117.54 → 131.16 median FPS and 319 → 217 misses. Taxi had 289 → 322
+misses and 125.42 → 124.70 median FPS. Garden had 179 → 141 misses,
+but median FPS fell 178.92 → 150.99. In the two launches with less
+background CPU use, Garden medians were 231.48 → 229.70 and Taxi
+134.53 → 145.21. Treat isolated view results as noisy. The tighter
+test is most effective in West Alley, where the summed median counts
+in the two distant lists fell from about 3,937 to 1,160.
+
+### Implementation
+
+Recompute the floor from the current visible meshes after camera
+culling. Use the same world bounds as caster testing and account for
+vertex sway on both sides. Combine the floor constraint with each
+camera plane that points away from the sun, making the new normal
+perpendicular to the sun. An offscreen object that can shadow a
+visible surface still passes. Only the two far cascades use this
+extra test. No cross-frame cache or new render targets are needed.
+
+### Release verification
+
+Removed trial switches and counters. The final implementation reads
+the visible meshes after both visibility passes. Ran the following
+with CARGO_TARGET_DIR set to the worktree's tmp/target.
+
+```sh
+cargo build --release --locked --bin first-contact
+cargo test --release --locked -p fc-client --lib
+cargo fmt --all --check
+git diff --check
+python3 scripts/lint-changed.py a723224 --release
+```
+
+419 client tests passed, one ignored, including a new test that keeps
+casters along rays from the clipped boundary and rejects a caster that
+can only reach below it. Formatting, diff and changed-line lint passed.
+Ran the FPS-19 release command with matched20 and live20a.txt. No
+compiler was sampled. Across 2,016 frames after 2,016 warm-up frames,
+median 156.7 FPS, 1% low 88.3 FPS, p99 10.57 ms, max 20.08 ms. There
+were 640 frames within 5 ms, 102 below 110 FPS (longest run two) and
+47 below 100 FPS (longest run one). West Alley contributed 71 misses,
+Taxi 29, Garden two. Fixed simulation p99 0.30 ms and max 0.49 ms.
+A single full lap cannot establish the speedup.
+
+Compared the nine FPS-19 fixed views with the updated map in both
+builds, 96 frames per pose without bots. Mean absolute RGB differences
+were 0.016–1.026 out of 255. No apparent loss of shadows outdoors,
+inside or in night vision. The under-map pose remains unrepresentative.
+Motion, grenade smoke and live multiplayer remain unverified.
+
+### Repeat and decision
+
+Two more alternating trials on the updated map started after a quiet
+period but compilation resumed. Among 1,680 frames per mode, median
+FPS rose 135.11 → 148.73, misses fell 199 → 138, p99 fell 16.46 →
+11.69 ms and max rose 40.72 → 88.44 ms.
+
+Pooled all six updated-map comparisons, 5,040 frames per mode. No
+failed launches. Each run had some build activity during timing.
+The same game process rendered both paths with no external frame
+pacing. The numbers include changes in combat and machine load.
+
+| View | Median FPS before → after | Below 110 FPS before → after |
+| --- | ---: | ---: |
+| West Alley | 119.30 → 129.14 | 362 → 277 |
+| Taxi | 127.86 → 132.77 | 353 → 359 |
+| Garden | 169.62 → 157.67 | 271 → 182 |
+| All | 128.40 → 136.41 | 986 → 818 |
+
+Keep the late filter. Pooled median FPS rose 6.2%, misses fell 17.0%,
+5 ms hits rose 869 → 1,119, 1% lows rose 26.4 → 31.3 FPS and p99
+fell 25.38 → 21.17 ms. The longest streak within a measured block
+rose 16 → 29 and max rose 81.86 → 88.44 ms. Taxi contributed both.
+Garden lost median throughput while reducing misses. The 110 FPS floor
+and steady 200 FPS remain open. Next isolate the periods of elevated
+frame times around player death, killcam and flash lighting with
+matched game events before attributing the remaining stalls.

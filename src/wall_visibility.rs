@@ -323,8 +323,10 @@ fn minimum_projection(corners: &[Vec3A; 8], normal: Vec3A) -> f32 {
 }
 
 // Both tests must cover leaf movement, jitter, normal bias and filtering.
+const SWAY_MARGIN: f32 = 0.3;
+
 fn caster_padding(texel_size: f32) -> f32 {
-    0.3 + texel_size * 12.
+    SWAY_MARGIN + texel_size * 12.
 }
 
 // Only the portion of a sun cascade sampled by the camera needs casters.
@@ -405,22 +407,83 @@ fn add_caster_planes(
     }
 }
 
-fn misses_receivers(planes: &[HalfSpace], local: &Aabb, transform: &GlobalTransform) -> bool {
+// Every receiver satisfies n·p >= limit for each inward camera face,
+// and p.y >= bottom. Add a nonnegative multiple of the latter to the
+// former so the new normal is perpendicular to the sun. The resulting
+// plane retains all points on every ray from a receiver to the sun.
+fn add_floor_planes(
+    planes: &mut Vec<HalfSpace>,
+    corners: &[Vec3A; 8],
+    sun: Vec3A,
+    camera: &Frustum,
+    padding: f32,
+    bottom: f32,
+) {
+    if sun.y < 0.01 {
+        return;
+    }
+    for face in &camera.half_spaces {
+        let n = face.normal();
+        let k = -n.dot(sun) / sun.y;
+        if k <= 0. {
+            continue;
+        }
+        let axis = n + Vec3A::Y * k;
+        let length = axis.length();
+        if length > 0.001 {
+            let limit = minimum_projection(corners, n) + k * bottom;
+            planes.push(HalfSpace::new(
+                Vec3::from(-axis).extend(limit - padding * length),
+            ));
+        }
+    }
+}
+
+fn world_bounds(local: &Aabb, transform: &GlobalTransform) -> Aabb {
     let affine = transform.affine();
-    let world = Aabb {
+    Aabb {
         center: affine.transform_point3a(local.center),
         half_extents: affine.matrix3.abs() * local.half_extents.abs(),
-    };
+    }
+}
+
+fn misses_receivers(planes: &[HalfSpace], local: &Aabb, transform: &GlobalTransform) -> bool {
+    let world = world_bounds(local, transform);
     planes
         .iter()
         .any(|plane| world.is_in_half_space_identity(plane))
+}
+
+fn receiver_floor(
+    visible: &VisibleEntities,
+    bounds: &Query<(&Aabb, &GlobalTransform), Without<NoFrustumCulling>>,
+    non_receivers: &Query<(), With<bevy::light::NotShadowReceiver>>,
+) -> Option<f32> {
+    let mut low = f32::INFINITY;
+    for &entity in visible.iter(TypeId::of::<Mesh3d>()) {
+        // Missing or opted-out bounds make the height limit unreliable.
+        let (aabb, transform) = bounds.get(entity).ok()?;
+        let y = world_bounds(aabb, transform).min().y;
+        if !y.is_finite() {
+            return None;
+        }
+        // Only look up the marker for a new minimum, such as the sky dome.
+        if y < low && !non_receivers.contains(entity) {
+            low = y;
+        }
+    }
+    low.is_finite().then_some(low)
 }
 
 // Filter Bevy's per-camera shadow lists. The near cascades retain
 // their original detail policy, including moving actors.
 pub(super) fn shadow_detail(
     mut planes: Local<Vec<HalfSpace>>,
-    cameras: Query<(&GlobalTransform, &Projection, &Frustum), With<Camera3d>>,
+    cameras: Query<(&GlobalTransform, &Projection, &Frustum, &VisibleEntities), With<Camera3d>>,
+    (non_receivers, fog): (
+        Query<(), With<bevy::light::NotShadowReceiver>>,
+        Query<(), With<bevy::light::FogVolume>>,
+    ),
     bounds: Query<(&Aabb, &GlobalTransform), Without<NoFrustumCulling>>,
     mut maps: Query<&mut Cells>,
     mut lights: Query<(
@@ -441,11 +504,18 @@ pub(super) fn shadow_detail(
                 continue;
             };
             let receiver = cameras.get(*camera).ok();
+            // Smoke also receives shadows between mesh surfaces.
+            let bottom = match receiver {
+                Some((_, Projection::Perspective(_), _, visible)) if fog.is_empty() => {
+                    receiver_floor(visible, &bounds, &non_receivers)
+                }
+                _ => None,
+            };
             for (i, (view, level)) in views.iter_mut().zip(levels).enumerate() {
                 planes.clear();
                 if i >= 2
                     && let Some(&far) = config.bounds.get(i)
-                    && let Some((eye, Projection::Perspective(lens), frustum)) = receiver
+                    && let Some((eye, Projection::Perspective(lens), frustum, _)) = receiver
                 {
                     // The previous slice already samples this cascade in its blend band.
                     let near = config.bounds[i - 1] * (1. - config.overlap_proportion);
@@ -453,13 +523,19 @@ pub(super) fn shadow_detail(
                         .get_frustum_corners(-near, -far)
                         .map(|p| eye.affine().transform_point3a(p));
                     let to_sun = Vec3A::from_vec4(level.world_from_cascade.z_axis);
-                    add_caster_planes(
-                        &mut planes,
-                        corners,
-                        to_sun,
-                        frustum,
-                        caster_padding(level.texel_size),
-                    );
+                    let padding = caster_padding(level.texel_size);
+                    if let Some(y) = bottom {
+                        // Allow for vertex animation beyond the receiver bounds.
+                        add_floor_planes(
+                            &mut planes,
+                            &corners,
+                            to_sun,
+                            frustum,
+                            padding,
+                            y - SWAY_MARGIN,
+                        );
+                    }
+                    add_caster_planes(&mut planes, corners, to_sun, frustum, padding);
                 }
                 view.entities.retain(|&e| {
                     if !planes.is_empty()
@@ -556,6 +632,27 @@ mod tests {
                     true
                 ));
             }
+        }
+    }
+
+    #[test]
+    fn height_limit_keeps_casters_on_rays_from_the_floor() {
+        let lens = PerspectiveProjection::default();
+        let camera = lens.compute_frustum(&GlobalTransform::IDENTITY);
+        let sun = Vec3A::new(1., 1., 0.).normalize();
+        let corners = lens.get_frustum_corners(-6., -20.);
+        let cube = Aabb::from_min_max(Vec3::splat(-0.1), Vec3::splat(0.1));
+        let below = GlobalTransform::from_xyz(8., 0., -10.);
+        let mut planes = Vec::new();
+        add_caster_planes(&mut planes, corners, sun, &camera, 0.5);
+        // This object's shadow enters the view only below the floor.
+        assert!(!misses_receivers(&planes, &cube, &below));
+        add_floor_planes(&mut planes, &corners, sun, &camera, 0.5, 0.);
+        assert!(misses_receivers(&planes, &cube, &below));
+        for corner in corners {
+            let floor = Vec3A::new(corner.x, 0., corner.z);
+            let caster = GlobalTransform::from_translation((floor + sun * 32.).into());
+            assert!(!misses_receivers(&planes, &cube, &caster));
         }
     }
 
