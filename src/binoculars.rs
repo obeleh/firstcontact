@@ -44,29 +44,84 @@ pub fn in_arms(raised: bool) -> Vec3 {
     }
 }
 
-/// Two rubber-armoured barrels with eyecups and objective rims, joined by
-/// a hinge bridge. The eyepieces sit at the origin and the lenses face -Z.
-fn parts() -> Vec<(Mesh, Vec3, bool)> {
+/// What a binocular part is made of.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Finish {
+    /// The olive rubber armour over the barrels.
+    Armour,
+    /// Black rubber: eyecups, the objective bells, the focus wheel.
+    Rubber,
+    /// The dark eyepiece glass, set back inside each eyecup.
+    Ocular,
+    /// The coated objective glass at the far end of each barrel.
+    Objective,
+}
+
+/// Two armoured barrels, each with a rolled rubber eyecup round recessed
+/// eyepiece glass, a body that widens to a rimmed objective bell, and a
+/// grip ridge. A hinge axle, two bridge plates and a focus wheel join the
+/// barrels (#774). The eyepieces sit at the origin and the lenses face -Z.
+fn parts() -> Vec<(Mesh, Transform, Finish)> {
+    use Finish::*;
+    // Primitives stand along +Y; barrel parts lie along Z, eye end at +Z.
+    let along = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+    let at = |x: f32, y: f32, z: f32| Transform::from_xyz(x, y, z).with_rotation(along);
+    let ring = |major: f32, minor: f32| -> Mesh {
+        Torus::new(major - minor, major + minor)
+            .mesh()
+            .minor_resolution(12)
+            .build()
+    };
     let mut parts = vec![];
     for side in [-1., 1.] {
         let x = side * 0.034;
+        // The eyecup: a sleeve with a rolled lip, glass set back inside.
+        parts.push((ring(0.0165, 0.0045), at(x, 0., -0.004), Rubber));
         parts.push((
-            Cylinder::new(0.026, 0.12).into(),
-            vec3(x, 0., -0.075),
-            false,
+            Cylinder::new(0.0205, 0.02).into(),
+            at(x, 0., -0.014),
+            Rubber,
         ));
         parts.push((
-            Cylinder::new(0.019, 0.022).into(),
-            vec3(x, 0., -0.006),
-            true,
+            Cylinder::new(0.0125, 0.002).into(),
+            at(x, 0., -0.003),
+            Ocular,
         ));
-        parts.push((Cylinder::new(0.03, 0.018).into(), vec3(x, 0., -0.139), true));
+        // The body widens from the eyepiece to the objective.
+        let body = ConicalFrustum {
+            radius_top: 0.0225,
+            radius_bottom: 0.0275,
+            height: 0.098,
+        };
+        parts.push((body.into(), at(x, 0., -0.073), Armour));
+        parts.push((ring(0.026, 0.0028), at(x, 0., -0.092), Rubber));
+        // The objective bell, its rim and the coated glass inside.
+        parts.push((
+            Cylinder::new(0.0305, 0.024).into(),
+            at(x, 0., -0.132),
+            Rubber,
+        ));
+        parts.push((ring(0.0285, 0.003), at(x, 0., -0.146), Rubber));
+        parts.push((
+            Cylinder::new(0.0262, 0.002).into(),
+            at(x, 0., -0.145),
+            Objective,
+        ));
     }
+    // The hinge: a central axle and two plates out to the barrels.
     parts.push((
-        Cuboid::new(0.036, 0.022, 0.085).into(),
-        vec3(0., 0.004, -0.06),
-        false,
+        Cylinder::new(0.0105, 0.104).into(),
+        at(0., 0., -0.07),
+        Armour,
     ));
+    for z in [-0.046, -0.104] {
+        let plate = Transform::from_xyz(0., 0.001, z);
+        parts.push((Cuboid::new(0.05, 0.009, 0.026).into(), plate, Armour));
+    }
+    // The focus wheel turns across the barrels, just ahead of the eyecups.
+    let wheel = Transform::from_xyz(0., 0.0125, -0.033)
+        .with_rotation(Quat::from_rotation_z(std::f32::consts::FRAC_PI_2));
+    parts.push((Cylinder::new(0.012, 0.024).into(), wheel, Rubber));
     parts
 }
 
@@ -77,19 +132,25 @@ pub fn model(parent: &mut ChildSpawnerCommands, assets: &AssetServer, view: bool
         perceptual_roughness: roughness,
         ..default()
     };
-    let armour = assets.add(paint(0x55603f, 0.8));
-    let rubber = assets.add(paint(0x16181a, 0.7));
-    let upright = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
-    for (mesh, at, trim) in parts() {
-        let mut part = parent.spawn((
-            Mesh3d(assets.add(mesh)),
-            MeshMaterial3d(if trim { rubber.clone() } else { armour.clone() }),
-            Transform::from_translation(at).with_rotation(if trim || at.x != 0. {
-                upright
-            } else {
-                Quat::IDENTITY
-            }),
-        ));
+    let armour = assets.add(paint(0x4b5337, 0.85));
+    let rubber = assets.add(paint(0x17191b, 0.75));
+    let ocular = assets.add(StandardMaterial {
+        reflectance: 0.35,
+        ..paint(0x050608, 0.1)
+    });
+    let objective = assets.add(StandardMaterial {
+        metallic: 0.35,
+        reflectance: 0.9,
+        ..paint(0x1c2a3e, 0.05)
+    });
+    for (mesh, pose, finish) in parts() {
+        let material = match finish {
+            Finish::Armour => armour.clone(),
+            Finish::Rubber => rubber.clone(),
+            Finish::Ocular => ocular.clone(),
+            Finish::Objective => objective.clone(),
+        };
+        let mut part = parent.spawn((Mesh3d(assets.add(mesh)), MeshMaterial3d(material), pose));
         if view {
             part.insert(bevy::light::NotShadowCaster);
         }
@@ -130,9 +191,11 @@ pub fn in_hand(
 /// up, `raise` 0 to 1 towards the eyes, and `equip` 1 while still coming out.
 fn view_pose(raise: f32, equip: f32) -> Transform {
     let t = raise * raise * (3. - 2. * raise);
-    let low = vec3(0.05, -0.13, -0.28) + vec3(0.02, -0.18, 0.05) * equip * equip;
-    // Lowered, they tip forward to show their tops and lean a little right.
-    let tipped = Quat::from_euler(EulerRot::XYZ, -0.7, 0.12, -0.12);
+    let low = vec3(0.06, -0.12, -0.28) + vec3(0.02, -0.18, 0.05) * equip * equip;
+    // Lowered, the barrels lie about level and turn a little across the
+    // body, so the eye sees the bridge, focus wheel and barrels side-on
+    // rather than looking straight into the eyecups (#774).
+    let tipped = Quat::from_euler(EulerRot::YXZ, 0.32, 0.12, -0.1);
     Transform::from_translation(low.lerp(vec3(0., -0.004, -0.05), t))
         .with_rotation(tipped.slerp(Quat::IDENTITY, t))
 }
@@ -446,9 +509,49 @@ mod tests {
             view_pose(0., 1.).translation.y < low.translation.y,
             "still coming out"
         );
+        // Lowered, the barrels lie across the line of sight, so the eye sees
+        // them side-on and not as two discs down the eyecups (#774).
+        let barrels = low.rotation * Vec3::NEG_Z;
+        let sight = low.translation.normalize();
+        assert!(barrels.angle_between(sight) > 0.6, "{barrels} vs {sight}");
+        assert!(barrels.y.abs() < 0.2, "about level: {barrels}");
         // The eyepieces stay behind the lenses, so the far rims face away.
-        let rim = parts().iter().map(|p| p.1.z).fold(0f32, f32::min);
+        let rim = parts()
+            .iter()
+            .map(|p| p.1.translation.z)
+            .fold(0f32, f32::min);
         assert!(rim < -0.12);
+    }
+
+    #[test]
+    fn each_eyecup_rings_recessed_glass_and_each_objective_is_glazed() {
+        let parts = parts();
+        let glass = |finish: Finish| -> Vec<Vec3> {
+            parts
+                .iter()
+                .filter(|p| p.2 == finish)
+                .map(|p| p.1.translation)
+                .collect()
+        };
+        let (oculars, objectives) = (glass(Finish::Ocular), glass(Finish::Objective));
+        assert_eq!((oculars.len(), objectives.len()), (2, 2));
+        for (eye, far) in oculars.iter().zip(&objectives) {
+            assert_eq!(eye.x, far.x, "one barrel per side");
+            assert!(eye.z < 0., "set back inside the eyecup");
+            assert!(far.z < -0.13, "at the far end");
+            // Something rubber stands just behind the glass at each end.
+            let rubber_at = |z: f32| {
+                parts.iter().any(|p| {
+                    p.2 == Finish::Rubber
+                        && p.1.translation.x == eye.x
+                        && (p.1.translation.z - z).abs() < 0.01
+                })
+            };
+            assert!(
+                rubber_at(eye.z) && rubber_at(far.z),
+                "a rim round each lens"
+            );
+        }
     }
 
     #[test]
