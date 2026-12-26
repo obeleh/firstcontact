@@ -1415,8 +1415,8 @@ fn spawn_map(
         super::atmosphere::Stars,
     ));
     commands.spawn((
-        Mesh3d(meshes.add(Circle::new(9.))),
-        MeshMaterial3d(materials.add(night(None))),
+        Mesh3d(meshes.add(Rectangle::new(144., 144.))),
+        MeshMaterial3d(materials.add(night(Some(super::atmosphere::moon_image(images))))),
         Transform::from_xyz(0., 600., 0.),
         bevy::light::NotShadowCaster,
         super::atmosphere::Moon,
@@ -1802,7 +1802,7 @@ fn spawn_map(
         }
         for (name, group) in buckets {
             let (tex_path, period, roughness) = fallback_surface(name);
-            let mesh = meshes.add(build_batched_surface_mesh(&group, period));
+            let mesh = meshes.add(build_batched_surface_mesh(&group, period, map));
             let mat = materials.add(StandardMaterial {
                 base_color: Color::WHITE,
                 base_color_texture: Some(load_repeating_texture(assets, tex_path)),
@@ -2290,6 +2290,58 @@ fn pool_surface(
     surface
 }
 
+/// Bake soft contact shade into existing terrain vertices once at map load.
+/// Only the strongest occluder counts, even at overlapping wall corners.
+fn ground_contacts(terrain: &crate::sim::maps::TerrainMesh, map: &Range) -> Vec<f32> {
+    let mut gain = vec![1.0_f32; terrain.heights.len()];
+    let origin = Vec2::from_array(terrain.origin);
+    let cell = terrain.cell_size;
+    // Bound the total raster work for downloaded maps with overlapping solids.
+    let mut remaining = 1_000_000;
+    for s in &map.0 {
+        // Invisible perimeter barriers surround open sand and quay slabs.
+        if s.collision_only && s.name == "wall" && s.size.y >= 40. {
+            continue;
+        }
+        if !matches!(
+            s.name,
+            "wall" | "stone" | "trunk" | "metal" | "wood" | "brick"
+        ) || s.size.y < 0.28
+        {
+            continue;
+        }
+        let pos = s.pose.translation;
+        let half = s.size.xz() * 0.5;
+        let reach = half.length() + 1.8;
+        let inverse = s.pose.rotation.inverse();
+        let lo = ((pos.xz() - origin - reach) / cell).ceil().max(Vec2::ZERO);
+        let hi = ((pos.xz() - origin + reach) / cell).floor();
+        if hi.min_element() < 0. {
+            continue;
+        }
+        for r in lo.y as usize..=(hi.y as usize).min(terrain.rows - 1) {
+            for c in lo.x as usize..=(hi.x as usize).min(terrain.cols - 1) {
+                if remaining == 0 {
+                    return gain;
+                }
+                remaining -= 1;
+                let idx = r * terrain.cols + c;
+                let y = terrain.heights[idx];
+                let gap = (pos.y - y).abs() - s.size.y * 0.5;
+                if gap > 0.35 {
+                    continue;
+                }
+                let delta = origin + vec2(c as f32, r as f32) * cell - pos.xz();
+                let local = (inverse * vec3(delta.x, 0., delta.y)).xz();
+                let dist = (local.abs() - half).max(Vec2::ZERO).length();
+                let weight = (1. - dist / 1.8).max(0.) * (1. - gap.max(0.) / 0.35);
+                gain[idx] = gain[idx].min(1. - 0.72 * weight * weight);
+            }
+        }
+    }
+    gain
+}
+
 fn spawn_map_visuals(
     commands: &mut ChildSpawnerCommands,
     meshes: &mut Assets<Mesh>,
@@ -2302,6 +2354,7 @@ fn spawn_map_visuals(
     let mut water_sheets = 0;
     let mut roofs = std::collections::HashMap::new();
     let mut frond = None;
+    let mut ridge = None;
     let mut bamboo = None;
     let mut bloom = None;
     let mut trail = None;
@@ -2395,12 +2448,22 @@ fn spawn_map_visuals(
                 .map(|&[x, y, z]| {
                     let ridge = (y / 2.4).clamp(0., 1.);
                     let drift = (x * 0.31 + z * 0.18 + (z * 0.8).cos()).sin();
-                    let wet = ((0.09 - y) * 4.).clamp(0., 1.);
-                    let gain = (1.48 + ridge * 1.14 + drift * 0.14) * (1. - 0.65 * wet);
+                    let wet = ((0.25 - y) * 2.8).clamp(0., 1.);
+                    let gain = (1.86 + ridge * 2.35 + drift * 0.27) * (1. - 0.77 * wet);
                     [gain * 0.93, gain * 1.25, gain * 1.86, 1.]
                 })
                 .collect();
             mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, tint);
+        }
+        if matches!(visuals.name.as_str(), "temple" | "waldau" | "oasis")
+            && let Some(bevy::mesh::VertexAttributeValues::Float32x4(colors)) =
+                mesh.attribute_mut(Mesh::ATTRIBUTE_COLOR)
+        {
+            for (rgba, shade) in colors.iter_mut().zip(ground_contacts(terrain, map)) {
+                for channel in &mut rgba[..3] {
+                    *channel *= shade;
+                }
+            }
         }
         // Detail follows the terrain under changing moonlight, without
         // floating geometry or any extra collision on the dune slopes.
@@ -2511,6 +2574,10 @@ fn spawn_map_visuals(
             continue;
         }
         let mut reflection = false;
+        let dune = visuals.name == "oasis"
+            && m.texture == Some(Texture::Sand)
+            && prop.size[0] > 30.
+            && prop.size[2] > 20.;
         let mesh = match prop.shape {
             Shape::Box if m.texture == Some(Texture::BambooLeaf) => bamboo
                 .get_or_insert_with(|| meshes.add(bamboo_spray()))
@@ -2604,6 +2671,9 @@ fn spawn_map_visuals(
                 )
                 .0
             }
+            Shape::Sphere if dune => ridge
+                .get_or_insert_with(|| meshes.add(dune_crest()))
+                .clone(),
             Shape::Sphere => sphere.clone(),
         };
         let mut entity = commands.spawn((
@@ -2627,6 +2697,7 @@ fn spawn_map_visuals(
                 );
                 Some((near, far, size.x.max(size.z)))
             }
+            Shape::Sphere if dune => None,
             Shape::Sphere => Some((sphere.clone(), far_sphere.clone(), size.max_element())),
             Shape::Box => None,
         };
@@ -2813,7 +2884,7 @@ use crate::map_art::fallback_surface;
 
 /// Merge many static solids of the same semantic surface into a single world-space
 /// mesh with world-scale tiling UVs and per-solid vertex-color tinting.
-fn build_batched_surface_mesh(solids: &[&crate::sim::Solid], period: f32) -> Mesh {
+fn build_batched_surface_mesh(solids: &[&crate::sim::Solid], period: f32, map: &Range) -> Mesh {
     use bevy::asset::RenderAssetUsages;
     use bevy::mesh::{Indices, PrimitiveTopology};
 
@@ -2895,6 +2966,8 @@ fn build_batched_surface_mesh(solids: &[&crate::sim::Solid], period: f32) -> Mes
     let mut colors = Vec::with_capacity(vcap);
     let mut indices = Vec::with_capacity(icap);
 
+    // Bound the extra vertices and footprint passes even on custom maps.
+    let mut streets = 7;
     for s in solids {
         let tint = soft_surface_tint(s.color).to_linear();
         let inv_period = 1. / period.max(0.25);
@@ -2914,6 +2987,51 @@ fn build_batched_surface_mesh(solids: &[&crate::sim::Solid], period: f32) -> Mes
             } else {
                 0.96
             };
+            // The broad cobbled terraces are each a single face. Sample the
+            // building footprints at metre intervals, keeping the whole
+            // street in its existing material batch and its exact bounds.
+            if local_n == Vec3::Y
+                && s.name == "cobble"
+                && map.5.name == "waldau"
+                && streets > 0
+                && s.pose.rotation == Quat::IDENTITY
+                && s.size.xz().min_element() >= 5.
+                && s.size.xz().max_element() <= 180.
+                && s.size.xz().fract() == Vec2::ZERO
+            {
+                streets -= 1;
+                let origin = s.pose.translation + corners[0] * s.size;
+                let cols = s.size.x as usize + 1;
+                let rows = s.size.z as usize + 1;
+                let street = crate::sim::maps::TerrainMesh {
+                    origin: origin.xz().to_array(),
+                    cell_size: 1.,
+                    rows,
+                    cols,
+                    heights: vec![origin.y; cols * rows],
+                    texture: crate::sim::maps::Texture::Cobblestone,
+                    color: s.color,
+                    uv_scale: period,
+                };
+                for (idx, contact) in ground_contacts(&street, map).into_iter().enumerate() {
+                    let c = idx % cols;
+                    let r = idx / cols;
+                    let point = origin + vec3(c as f32, 0., r as f32);
+                    let patina = (point.x * 0.49 + (point.z * 0.73).sin()).cos()
+                        * (point.z * 0.83 + point.x * 0.21).sin();
+                    let shade = contact * (0.87 + patina * 0.21);
+                    positions.push(point.to_array());
+                    normals.push(Vec3::Y.to_array());
+                    uvs.push((point.xz() * inv_period).to_array());
+                    colors.push([shade * tint.red, shade * tint.green, shade * tint.blue, 1.]);
+                    if c + 1 < cols && r + 1 < rows {
+                        let a = base + idx as u32;
+                        let b = a + cols as u32;
+                        indices.extend_from_slice(&[a, b, a + 1, a + 1, b, b + 1]);
+                    }
+                }
+                continue;
+            }
             for c in corners {
                 let scaled = c * s.size;
                 let world_p = s.pose.translation + s.pose.rotation * scaled;
@@ -2951,6 +3069,40 @@ fn build_batched_surface_mesh(solids: &[&crate::sim::Solid], period: f32) -> Mes
     mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
     mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
     mesh.insert_indices(Indices::U32(indices));
+    mesh
+}
+
+/// A scalloped windward face and shorter slip face for the distant sand
+/// banks. Only the decorative horizon uses this shared unit mesh.
+fn dune_crest() -> Mesh {
+    use crate::sim::maps::{TerrainMesh, Texture};
+    const SIDE: usize = 41;
+    let mut heights = Vec::with_capacity(SIDE * SIDE);
+    let mut tint = Vec::with_capacity(SIDE * SIDE);
+    for r in 0..SIDE {
+        for c in 0..SIDE {
+            let x = c as f32 / 40. - 0.5;
+            let z = r as f32 / 40. - 0.5;
+            let crest = 0.075 * (x * 9.).sin() + 0.026 * (x * 18.).cos();
+            let flank = z - crest;
+            let slope = if flank > 0. { 1.65 } else { 1.05 };
+            let top = 0.465 + 0.035 * (x * 13.).sin() - 2.85 * x * x;
+            heights.push(top - slope * flank.abs() - 0.54 * z * z);
+            let shine = 0.58 + 1.42 * (-flank.abs() * 17.).exp();
+            tint.push([shine * 0.88, shine * 1.14, shine * 1.52, 1.]);
+        }
+    }
+    let mut mesh = build_terrain_mesh(&TerrainMesh {
+        origin: [-0.5, -0.5],
+        cell_size: 0.025,
+        cols: SIDE,
+        rows: SIDE,
+        heights,
+        texture: Texture::Sand,
+        color: 0xffffff,
+        uv_scale: 0.09,
+    });
+    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, tint);
     mesh
 }
 

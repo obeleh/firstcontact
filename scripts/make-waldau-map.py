@@ -39,7 +39,7 @@ RISE, TREAD = 0.3, 0.32  # stone steps
 # and Bamberg references read against the grey render texture.
 CREAM, OCHRE, ROSE, SKY, SAGE, CHALK, APRICOT = (0xFFF4DC, 0xFFDC70, 0xF6B4A6, 0xBCD6F2, 0xCFE4A6,
                                                  0xFFFFFF, 0xFFC890)
-TIMBER = 0x5A3A26
+TIMBER = 0xA5704D  # wood.jpg already carries a dark oak grain
 ROOF, ROOF_DARK, ROOF_OLD = 0xF08A6A, 0xD9735A, 0xC98A72
 STONE = 0xF2EEE6  # grey dressed stone (the paving texture)
 STONE_DARK = 0xC4BEB4
@@ -273,15 +273,44 @@ def shopfront(f, a, b, normal, w, awning, shutter=None, glow=True, named=False):
             fdeco(f, "box", a + sign * off, dy, b + along, depth, sy, s_along, color, rough, local=local,
                   texture=tex, **extra)
 
+    # The display sits behind the glazing bars. Model the contents on
+    # signed fronts, where the shop type is legible from the street.
+    label = SHOP_SIGNS[_shop[0] % len(SHOP_SIGNS)][0] if named else None
+    yaw = {"+b": 0.0, "-b": math.pi, "+a": math.pi / 2, "-a": -math.pi / 2}[normal]
+
+    def display(name, height, scale):
+        da, db = (0, 0.115 * sign) if axis == "b" else (0.115 * sign, 0)
+        # These shop fittings face local -Z. The bakery's rear shelving
+        # must recede into the solid shop, never extend into the street.
+        models.append({"name": name, "pos": [r4(c) for c in f.vec(a + da, height, b + db)],
+                       "rot": f.rot(yaw_q(yaw + math.pi)), "scale": [r4(c) for c in scale]})
+
     # Folded-back board shutters frame the window (they also stand proud of the wall).
-    put(0.06, 1.45, w + 0.7, shutter if shutter is not None else 0x6A4A2E, 0.08, 1.48, 0.82, "planks")
-    extra = {"emissive": [0.49, 0.22, 0.048]} if glow else {}
-    put(0.11, 1.25, w, 0xFFFFFF, 0.03, 1.48, 0.24, tex="shopfront", **extra)
-    # Glazing bars: a transom and two mullions make six panes.
-    put(0.14, 0.07, w, FRAME, 0.05, 1.78, 0.6)
-    for s in (-1, 1):
-        put(0.14, 1.25, 0.06, FRAME, 0.05, 1.48, 0.6, along=s * w / 6)
-    put(0.18, 0.1, w + 0.3, STONE_DARK, 0.16, 0.8, 0.9, "sandstone")  # stall sill
+    put(0.024, 1.45, w + 0.7, shutter if shutter is not None else 0x6A4A2E, 0.05, 1.48, 0.82, "planks")
+    # Leave clearance for an eye 25 cm from the collision wall. The
+    # outer mullion faces are at 20 cm on named shops and 17 cm elsewhere.
+    depth = 0.16 if named else 0.13
+    if label == "BUCHHANDLUNG":
+        display("bookcase", 0.85, (w / 1.46, 0.59, 0.28))
+    else:
+        # Keep the shelves visible through the glazing. A high emissive
+        # tint washed the bottles and pendant lights out in direct sun.
+        extra = {"emissive": [0.075, 0.036, 0.012]} if glow else {}
+        put(0.056, 1.25, w, 0xFFFFFF, 0.018, 1.48, 0.69, tex="shopfront", **extra)
+    if named:
+        put(depth + 0.014, 1.25, w, 0xA9C6CC, 0.01, 1.48, 0.16, opacity=0.16)
+        if label == "BLUMEN":
+            for j in (-1, 0, 1):
+                put(0.115, 0.55, 0.41, 0xFFFFFF, 0.018, 1.17, tex="geranium", along=j * w * 0.29)
+        elif label in ("BAECKEREI", "KONDITOREI"):
+            display("bread_display", 1.37, (w / 3.4, 1.0, 0.21))
+            for y in (0.95, 1.32, 1.68):
+                put(0.11, 0.035, w, TIMBER, 0.1, y, tex="wood")
+    # Deep mullions give the glazing a reveal even at a grazing angle.
+    put(depth / 2 + 0.045, 0.075, w, FRAME, depth - 0.025, 1.78, 0.6)
+    for side in (-1, 1):
+        put(depth / 2 + 0.05, 1.25, 0.065, FRAME, depth - 0.02, 1.48, 0.6, along=side * w / 6)
+    put(depth / 2 + 0.02, 0.11, w + 0.3, STONE, depth + 0.06, 0.8, 0.9, "sandstone")
     tilt = ROT_X(sign * 0.45) if axis == "b" else ROT_Z(-sign * 0.45)  # outer edge hangs lower
     put(0.55, 0.05, w + 0.4, awning, 0.95, 2.72, 0.95, "metal_shutter", local=tilt)
     # A scalloped hem hanging from the front edge of the canvas (the thin
@@ -290,7 +319,6 @@ def shopfront(f, a, b, normal, w, awning, shutter=None, glow=True, named=False):
     if named and len(signs) < 38:
         text, paper, ink = SHOP_SIGNS[_shop[0] % len(SHOP_SIGNS)]
         _shop[0] += 1
-        yaw = {"+b": 0.0, "-b": math.pi, "+a": math.pi / 2, "-a": -math.pi / 2}[normal]
         pa, pb = (a, b + sign * 0.12) if axis == "b" else (a + sign * 0.12, b)
         signs.append({"pos": list(f.vec(pa, 2.32, pb)), "yaw": r4(f.yaw + yaw), "size": [r4(min(w + 0.3, 1.9)), 0.3],
                       "text": text, "paper": paper, "ink": ink})
@@ -387,7 +415,7 @@ def gable_roof(f, L, D, H, wall, roof, timbered, overhang=0.5, chimney=None, fas
         fdeco(f, "box", 0, H + dy, db, L - 0.02, width, width, wall, 0.92,
               local=ROT_X(math.pi / 4), texture="limewash")
     slope = (D / 2 + overhang) * math.sqrt(2)
-    thick = 0.2
+    thick = 0.24
     for side in (1, -1):
         theta = side * math.pi / 4
         d = (0.0, -math.sin(math.pi / 4), side * math.cos(math.pi / 4))  # from ridge towards the eave
@@ -398,10 +426,10 @@ def gable_roof(f, L, D, H, wall, roof, timbered, overhang=0.5, chimney=None, fas
               texture="roof_tile", period=1.95 + 0.13 * (int(L + D) % 4))
         # Fascia boards along the eaves (left off the distant backdrop houses).
         if fascia:
-            fdeco(f, "box", 0, H - overhang + 0.02, side * (D / 2 + overhang - 0.04), L + 2 * overhang * 0.8,
-              0.16, 0.06, TIMBER, 0.8, texture="wood")
-    fdeco(f, "box", 0, H + D / 2 + 0.18, 0, L + 2 * overhang * 0.8 + 0.05, 0.2, 0.3, shade(roof, 0.8), 0.8,
-          texture="roof_tile")  # ridge tiles
+            fdeco(f, "box", 0, H - overhang - 0.055, side * (D / 2 + overhang + 0.025), L + 2 * overhang * 0.8,
+              0.23, 0.16, TIMBER, 0.8, texture="wood")
+    fdeco(f, "box", 0, H + D / 2 + 0.235, 0, L + 2 * overhang * 0.8 + 0.1, 0.31, 0.42, shade(roof, 1.13), 0.8,
+          texture="roof_tile", period=1.2)  # raised cap course
     for (da, ds, kind) in dormers:
         dormer(f, da, ds, kind, D, H, wall, roof)
     if chimney is not None:
@@ -505,6 +533,9 @@ def house(u, v, phi, L, D, H, wall, tier, roof=ROOF, timbered=True, shutter=None
                 continue
             if side in hero:
                 spots = (-0.27 * L, 0.04 * L if s > 0 else 0.27 * L) if L >= 12 else (-0.12 * L,)
+            elif (u, v, side) == (-10, -14, "-b"):
+                # The back slope of the apricot house faces the market.
+                spots = (-0.16 * L,)
             elif (seed + k) % 2 == 0:
                 spots = (-0.2 * L,) if s > 0 else (0.15 * L,)
             else:
@@ -569,11 +600,14 @@ def house(u, v, phi, L, D, H, wall, tier, roof=ROOF, timbered=True, shutter=None
         for b in (b0, -b0):
             window_deco(f, end * (L / 2 + j), y, b, normal, w=w, h=1.3, shutter=shutter)
     # A dressed stone plinth round the foot of the walls.
-    fdeco(f, "box", 0, 0.2, 0, L + 0.12, 0.6, D + 0.12, STONE_DARK, 0.95, texture="paving")
+    fdeco(f, "box", 0, 0.23, 0, L + 0.12, 0.65, D + 0.12, 0xDDCEB7, 0.96, texture="concrete", period=2.1)
     if hero:
-        # A damp, rough stone toe and a projecting drip edge beneath the plaster.
+        # Water-stained render immediately above the plinth. The wider
+        # dark course at street level reads as a gutter beneath the jetty.
+        fdeco(f, "box", 0, 0.66, 0, L + 0.036, 0.27, D + 0.036, ground, texture="concrete", period=3.2)
+        fdeco(f, "box", 0, -0.026, 0, L + 0.94, 0.086, D + 0.94, 0x847968, texture="cobblestone", period=1.36)
         fdeco(f, "box", 0, 0.08, 0, L + 0.17, 0.19, D + 0.17, 0x918674, texture="cobblestone", period=1.2)
-        fdeco(f, "box", 0, 0.51, 0, L + 0.19, 0.095, D + 0.19, 0xD6BF9F, texture="sandstone")
+        fdeco(f, "box", 0, 0.555, 0, L + 0.19, 0.095, D + 0.19, 0xD6BF9F, texture="sandstone")
     # Weeds and moss tufts in the gutter where the plinth meets the setts.
     for k, (ta, tb) in enumerate(((0.42, 0.5), (-0.31, -0.5), (0.5, -0.18), (-0.5, 0.27))):
         x, z = f.at(ta * (L + 0.5), tb * (D + 0.5))
@@ -729,7 +763,7 @@ def hollow(f, L, D, h, wall, openings, floor_y=0.0):
 
 
 def enterable(u, v, phi, L, D, wall, tier, openings, H=7.0, room=3.6, roof=ROOF, shutter=None,
-              timbered=True):
+              timbered=True, dormers=()):
     """A building with a ground-floor room you walk into; the upper storeys
     above the room are solid."""
     f = Frame(u, v, phi, tier)
@@ -747,7 +781,7 @@ def enterable(u, v, phi, L, D, wall, tier, openings, H=7.0, room=3.6, roof=ROOF,
             for k in range(floors):
                 window_deco(f, a, room + (H - room) * (k + 0.5) / floors, side * (D / 2 + 0.15), normal,
                             shutter=shutter)
-    gable_roof(f, L + 0.3, D + 0.3, H, wall, roof, timbered, chimney=(-L * 0.3, D * 0.15))
+    gable_roof(f, L + 0.3, D + 0.3, H, wall, roof, timbered, chimney=(-L * 0.3, D * 0.15), dormers=dormers)
     # Ceiling beams.
     for i in range(1, int(L / 1.6)):
         a = -L / 2 + i * 1.6
@@ -755,14 +789,13 @@ def enterable(u, v, phi, L, D, wall, tier, openings, H=7.0, room=3.6, roof=ROOF,
     return f
 
 
-def table(f, a, b, chairs=True):
-    fdeco(f, "cylinder", a, 0.37, b, 0.12, 0.74, 0.12, TIMBER, 0.8)
-    fbox(f, "counter", a, 0.76, b, 1.0, 0.06, 1.0, 0x7A5232, "wood")
+def table(f, a, b):
+    # The cane set has a 10.8 cm origin offset. Seat it on the floor,
+    # matching the existing tabletop and pedestal collision.
+    models.append({"name": "bistro_table", "pos": [r4(c) for c in f.vec(a, -0.108, b)],
+                   "rot": f.rot(), "scale": [1.0, 1.0, 1.0]})
+    fsolid(f, "counter", a, 0.76, b, 1.0, 0.06, 1.0)
     fsolid(f, "counter", a, 0.38, b, 0.5, 0.74, 0.5)
-    if chairs:
-        for da, db in ((0.85, 0), (-0.85, 0)):
-            fdeco(f, "box", a + da, 0.45, b + db, 0.45, 0.06, 0.45, TIMBER, 0.8, texture="wood")
-            fdeco(f, "box", a + da * 1.22, 0.8, b + db, 0.06, 0.7, 0.45, TIMBER, 0.8, texture="wood")
 
 
 def barrel(f, a, y, b, lying=False):
@@ -1511,6 +1544,29 @@ for i, (u, v, phi, c) in enumerate([(-56, -5, 10, 0xB8402E), (-52, 10, -20, 0x2E
     stall(u, v, MID, phi, c)
 for i, (u, v) in enumerate([(-58, 4), (-35, 1), (-44, -9), (-49, 12), (-28, 12), (-30, -10)]):
     crate_stack(u, v, MID, i + 3)
+    # Dress existing market cover as flower stands with linen parasols.
+    # The canopy clears heads and leaves the lanes between stalls open.
+    if i % 2:
+        canopy = (0xB44330, 0x3B826F, 0xD59439)[i // 2]
+        pdeco("cylinder", u, v, 1.75, 0.075, 1.8, 0.075, TIMBER, texture="wood")
+        for j in range(3):
+            diameter = 2.85 - j * 0.86
+            pdeco("cylinder", u, v, 2.57 + j * 0.135, diameter, 0.15, diameter,
+                  0xF9E4BE if j == 1 else canopy, texture="limewash")
+        for sign in (-1, 1):
+            x, z = W(u, v)
+            dx, _, dz = q_rot(yaw_q((i + 3) * 0.37), (sign * 0.46, 0, 0))
+            model("shrub04", (x + dx, 0.91, z + dz), 0.5, i)
+            deco("box", (x + dx, 1.17, z + dz), (0.77, 0.61, 0.018), 0xFFFFFF,
+                 rot=yaw_q((i + 3) * 0.37), texture="geranium")
+# Low planted tubs hug the market counters, keeping sightlines clear
+# between the existing pieces of cover.
+for u, v in ((-57.6, -5.3), (-50.4, 9.5), (-36.4, 9.4), (-41.6, -5.7)):
+    pdeco("cylinder", u, v, 0.24, 0.64, 0.48, 0.64, 0xB96138, texture="limewash")
+    pdeco("cylinder", u, v, 0.46, 0.72, 0.11, 0.72, 0xD69566, texture="limewash")
+    x, z = W(u, v)
+    model("privet", (x, 0.42, z), 0.79, round(u))
+    model("fern02", (x, 0.45, z), 0.63, round(v))
 for u, v in ((-60, -8), (-36, 12), (-59, 13), (-34, -10)):
     lamp(u, v, MID, light=True)
 # No flat paved disc or spokes: the square's own cobbles run up to a narrow
@@ -1520,6 +1576,10 @@ for k in range(8):
     t = k / 8 * 2 * math.pi
     fdeco(mf, "box", 3.75 * math.cos(t), 0.03, 3.75 * math.sin(t), 3.2, 0.06, 0.7, 0x9C958A, 0.95,
           local=yaw_q(-t + math.pi / 2), texture="cobblestone", period=1.0)
+# Narrow wheel-worn bands on either side of the crown lead to the gate.
+# Stop at the ramp so no horizontal surface pokes through the incline.
+for gu in (-2.15, 2.15):
+    pdeco("box", gu, 7.0, 0.003, 0.72, 0.022, 25.8, 0xC6B9A1, texture="cobblestone", period=1.5)
 for (gu, gv0, gv1) in ((5.0, -39.6, -1.0), (-60.0, -39.6, -27.0)):
     pdeco("box", gu, (gv0 + gv1) / 2, 0.012, 0.5, 0.024, gv1 - gv0, 0x8A8478, 0.95, texture="paving")
 tree(-62, -10, MID, "birch", 1.1, 3)
@@ -1533,7 +1593,8 @@ th = enterable(-33, -24, 0, 18, 12, CREAM, MID, {
     "+b": [(-5.0, 1.6, 1.0, 2.4, "glass"), (0.0, 1.4, 0.0, 2.4, "door"), (5.0, 1.6, 1.0, 2.4, "glass")],
     "+a": [(1.5, 1.4, 0.0, 2.4, "door")],
     "-a": [(0.0, 1.2, 1.0, 2.4, "open")],
-}, H=8.4, shutter=SHUTTERS[1])
+}, H=8.4, shutter=SHUTTERS[1], roof=0xFFAA7D,
+   dormers=((-5.1, -1, "gable"), (0, -1, "shed"), (5.1, -1, "gable")))
 for a, b in ((-5.5, -2.5), (-1.5, -2.5), (2.5, -2.5), (-5.5, 2.0), (2.5, 2.2)):
     table(th, a, b)
 fbox(th, "counter", 6.6, 0.55, -1.5, 1.0, 1.1, 5.0, 0x6A4426, "wood")
@@ -1544,7 +1605,7 @@ signs.append({"pos": [r4(c) for c in th.vec(0, 4.3, -6.22)], "yaw": r4(th.yaw + 
               "text": "RATHAUS CAFE", "paper": 0xF2E6C8, "ink": 0x5A2A1A})
 # Outdoor cafe tables on the market side.
 for i, a in enumerate((-7.0, 3.5)):
-    table(th, a, -8.5, chairs=True)
+    table(th, a, -8.5)
     # A parasol over each table, its pole standing in the table.
     fdeco(th, "cylinder", a, 1.6, -8.5, 0.06, 1.8, 0.06, 0xE8E2D4, 0.6)
     fdeco(th, "cylinder", a, 2.5, -8.5, 2.8, 0.1, 2.8, (0xF2EAD8, 0x9A3A2E)[i], 0.9)
@@ -1752,7 +1813,7 @@ for gv in (12.0, -8.0):
     for side in (-1, 1):
         fbox(gf, "wall", side * 3.6, 6.0, 0, 2.4, 12.0, 6.0, 0xE0D2B6, "limewash")
     fbox(gf, "arch", 0, 9.0, 0, 4.8, 6.0, 6.0, 0xE0D2B6, "limewash")
-    gable_roof(gf, 9.6, 6.0, 12.0, 0xE0D2B6, ROOF, False, overhang=0.3)
+    gable_roof(gf, 9.6, 6.0, 12.0, 0xE0D2B6, ROOF, False, overhang=0.3, fascia=False)
     # Barricade: carts, beams and sandbags across the arch.
     for k in range(4):
         fdeco(gf, "box", 0, 0.4 + 0.55 * k, 1.5, 4.8, 0.3, 0.3, 0x6A5034, 0.85, local=ROT_Z(0.12 * (-1) ** k),
@@ -1864,8 +1925,24 @@ for (u, v, phi, L, D, H, c) in [(140, -30, 90, 12, 9, 8, CREAM), (146, 10, 0, 14
 for (u, v, s, h) in [(-30, 118, 9, 22), (10, 122, 12, 28), (46, 116, 9, 20)]:
     cf = Frame(u, v, 0, height(u, v) - 1)
     fdeco(cf, "box", 0, h / 2, 0, s, h, s, 0xD3C6AE, texture="paving")
-    gable_roof(cf, s + 0.4, s + 0.4, h, 0xD3C6AE, ROOF_DARK, False, overhang=0.4)
-pdeco("box", 8, 120, height(8, 120) + 7, 80, 14, 3, 0xD3C6AE, texture="paving")
+    gable_roof(cf, s + 0.4, s + 0.4, h, 0xD3C6AE, ROOF_DARK, False, overhang=0.4, fascia=False)
+# Keep the curtain wall below the treetops. The towers should punctuate
+# the skyline instead of sitting on a straight band of brown stone.
+pdeco("box", 8, 120, height(8, 120) + 2, 80, 7, 3, WALLSTONE, texture=WALLTEX, period=3.0)
+# Overlapping stands follow the northern escarpment behind the gate
+# and the far ridge seen between the market gables across the river.
+for row in range(3):
+    for i in range(22):
+        u = -42 + i * 4.1 + 1.65 * math.sin(i * 5 + row * 2)
+        v = 94 + row * 8 + 2.4 * math.cos(i * 3.7 + row)
+        scale = 0.88 + 0.38 * math.sin(i * 1.63 + row * 2) + 0.13 * row
+        tree(u, v, height(u, v) - 0.48, "pine" if i % 4 == 2 else "fir", scale, 11 * row + i)
+for row in range(2):
+    for i in range(28):
+        v = -63 + i * 4.8 + 1.8 * math.sin(i * 4 + row)
+        u = 151 + 12 * row + 3.4 * math.sin(i * 2.7 + row * 4)
+        scale = 1.52 + 0.29 * math.cos(i * 0.45) + 0.32 * math.sin(i * 3.2 + row * 1.3)
+        tree(u, v, height(u, v) - 0.44, "pine" if i % 3 else "fir", scale, i + 13 * row)
 # Forests: firs on the cliffs and the far banks.
 rnd = 748
 placed = 0
