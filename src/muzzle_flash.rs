@@ -321,33 +321,12 @@ pub fn init_assets(
     }
 }
 
-// Request the additive pipelines during startup. The samples stay behind
-// the camera, so they cannot light the scene or generate a visible flash.
-#[derive(Component)]
-pub(super) struct Warmup(u8);
-
 pub(super) fn prewarm(camera: &mut ChildSpawnerCommands, assets: &FlashAssets) {
     for (mesh, material) in [
         (&assets.plume_mesh, &assets.plume_material),
         (&assets.star_mesh, &assets.star_material),
     ] {
-        camera.spawn((
-            Warmup(8),
-            Mesh3d(mesh.clone()),
-            MeshMaterial3d(material.clone()),
-            Transform::from_xyz(0., 0., 4.),
-            bevy::camera::visibility::NoFrustumCulling,
-            bevy::light::NotShadowCaster,
-        ));
-    }
-}
-
-pub(super) fn finish_warmup(mut commands: Commands, mut samples: Query<(Entity, &mut Warmup)>) {
-    for (entity, mut frames) in &mut samples {
-        frames.0 -= 1;
-        if frames.0 == 0 {
-            commands.entity(entity).despawn();
-        }
+        camera.spawn(scene::warmup(mesh.clone(), material.clone()));
     }
 }
 

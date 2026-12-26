@@ -15,7 +15,7 @@ const RADIUS: i32 = 7;
 /// thins into the ground instead of ending on a line (#256). Grass still
 /// reaches as far as the six-tile square used to, and the fade is over before
 /// the nearest tile the stream might not have built yet.
-fn fade() -> bevy::camera::visibility::VisibilityRange {
+pub(super) fn fade() -> bevy::camera::visibility::VisibilityRange {
     bevy::camera::visibility::VisibilityRange {
         start_margin: 0.0..0.0,
         end_margin: 36.0..RADIUS as f32 * TILE - TILE / 2.,
