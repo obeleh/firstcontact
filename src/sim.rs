@@ -3861,6 +3861,45 @@ mod tests {
     }
 
     #[test]
+    fn embassy_playground_is_walkable_up_the_steps_across_the_bridge_and_down_the_slide() {
+        let map = Level::Embassy.build();
+        let mut p = Player {
+            feet: Vec3::new(2.85, 0.008, -56.3),
+            ..default()
+        };
+        for _ in 0..110 {
+            p.walk(&map, Vec2::Y, false, crate::net::DT);
+            if p.feet.z >= -52.28 {
+                break;
+            }
+        }
+        assert!(
+            (p.feet.y - 1.556).abs() < 0.03 && p.feet.z >= -52.28,
+            "steps {:?}",
+            p.feet
+        );
+        for direction in [1., -1.] {
+            for _ in 0..110 {
+                p.walk(&map, Vec2::X * direction, false, crate::net::DT);
+                assert!(p.feet.y > 1.49, "bridge {:?}", p.feet);
+                if (p.feet.x - 4.945) * direction >= 2.065 {
+                    break;
+                }
+            }
+            assert!((p.feet.x - 4.945) * direction >= 2.065, "deck {:?}", p.feet);
+        }
+        for _ in 0..105 {
+            p.walk(&map, Vec2::Y, false, crate::net::DT);
+        }
+        assert!(
+            p.feet.z > -47.7 && p.feet.y < 0.035 && p.grounded(&map),
+            "slide {:?}",
+            p.feet
+        );
+        assert_eq!(p.health.hp, 100);
+    }
+
+    #[test]
     fn embassy_fire_engine_can_be_climbed_from_the_street() {
         let map = Level::Embassy.build();
         let mut p = Player {
