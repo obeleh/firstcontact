@@ -4,6 +4,56 @@ use fc_server::{map_art, net};
 use fc_sim::sim;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+fn startup_map(
+    mode: Option<&str>,
+    map_slug: &str,
+) -> std::io::Result<(sim::Level, Option<Vec<u8>>)> {
+    // Solo and bot practice share this path. Install the exact layout before
+    // building a world or starting the local server (#753).
+    if mode.is_none() {
+        let level = sim::maps::select_bundled(map_slug).map_err(|e| {
+            std::io::Error::new(e.kind(), format!("cannot load map '{map_slug}': {e}. Run `first-contact --update-assets` to restore bundled maps."))
+        })?;
+        return Ok((level, None));
+    }
+    let level = sim::maps::level_for_slug(map_slug);
+    if mode != Some("--server") {
+        // Joining clients resolve the map during the server handshake.
+        return Ok((level, None));
+    }
+    let scene = match sim::maps::load_slug(map_slug, map_art::read_scene) {
+        Ok((_, _, _, scene)) => scene,
+        // Never swap in another uploaded package. Say which map runs instead (#181).
+        Err(e) => {
+            let fallback = sim::maps::id(level);
+            eprintln!(
+                "cannot start map '{map_slug}': {e}. Starting the bundled {fallback} map instead."
+            );
+            level.revision().map_err(|e| {
+                std::io::Error::other(format!(
+                    "cannot load {level:?} map: {e}. Check assets/maps/{fallback}.map.json."
+                ))
+            })?;
+            None
+        }
+    };
+    Ok((level, scene))
+}
+
+#[test]
+fn offline_and_practice_use_the_named_map_even_in_the_shared_slot() {
+    for slug in ["waldau", "oasis"] {
+        let (level, _) = startup_map(None, slug).unwrap();
+        assert_eq!(sim::maps::active_slug(level), slug);
+        let path = format!("assets/maps/{slug}.map.json");
+        assert_eq!(sim::maps::path(level), std::path::Path::new(&path));
+        assert_eq!(sim::maps::load(level).unwrap().5.name, slug);
+    }
+    let error = startup_map(None, "missing-map").unwrap_err();
+    assert!(error.to_string().contains("missing-map"));
+    assert_eq!(sim::maps::active_slug(sim::Level::Castle), "oasis");
+}
+
 fn main() -> std::io::Result<()> {
     #[cfg(feature = "client")]
     fc_client::set_version(VERSION);
@@ -26,25 +76,24 @@ fn main() -> std::io::Result<()> {
     let game_mode = team_mode(&mut args)?;
     #[cfg(feature = "client")]
     let chose_map = args.iter().any(|v| v == "--map");
-    let (map_slug, level) = if let Some(i) = args.iter().position(|v| v == "--map") {
+    let map_slug = if let Some(i) = args.iter().position(|v| v == "--map") {
         let slug = match args.get(i + 1).map(|s| s.trim().to_ascii_lowercase()) {
             Some(s) if sim::maps::valid_slug(&s) => s,
             _ => {
                 return Err(std::io::Error::other(
-                    "expected --map <slug> (e.g. range, embassy, castle, wilderness, river, docks)",
+                    "expected --map <slug> (e.g. range, embassy, waldau, oasis)",
                 ));
             }
         };
-        let level = sim::maps::level_for_slug(&slug);
         args.drain(i..=i + 1);
         if !args.is_empty() && args[0] != "--server" {
             return Err(std::io::Error::other(
                 "only offline and server modes select a map",
             ));
         }
-        (slug, level)
+        slug
     } else {
-        ("range".to_owned(), sim::Level::Range)
+        "range".to_owned()
     };
     if !skills.is_empty() && !args.is_empty() && args[0] != "--server" {
         return Err(std::io::Error::other("bots are configured by the host"));
@@ -60,35 +109,7 @@ fn main() -> std::io::Result<()> {
     let mut args = args.into_iter();
     let mode = args.next();
     let address = args.next().unwrap_or_else(|| "127.0.0.1:4762".into());
-    let scene = if mode.as_deref() == Some("--server") {
-        match sim::maps::load_slug(&map_slug, map_art::read_scene) {
-            Ok((_, _, _, scene)) => scene,
-            // Never swap in another uploaded package. Say which map runs instead (#181).
-            Err(e) => {
-                eprintln!(
-                    "cannot start map '{map_slug}': {e}. Starting the bundled {} map instead.",
-                    sim::maps::id(level)
-                );
-                None
-            }
-        }
-    } else {
-        None
-    };
-    // Multiplayer sessions resolve their map from the server handshake.
-    if mode.is_none() || mode.as_deref() == Some("--server") {
-        level.revision().map_err(|e| {
-            std::io::Error::other(format!(
-                "cannot load {level:?} map: {e}. Run `first-contact --update-assets` \
-                 or reinstall the preview so assets/maps/{}.map.json is present.",
-                match level {
-                    sim::Level::Range => "range",
-                    sim::Level::Embassy => "embassy",
-                    sim::Level::Castle => "castle",
-                }
-            ))
-        })?;
-    }
+    let (level, scene) = startup_map(mode.as_deref(), &map_slug)?;
     match mode.as_deref() {
         #[cfg(all(feature = "client", windows))]
         Some("--enable-web-join") => enable_join(),

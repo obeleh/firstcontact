@@ -832,8 +832,10 @@ pub fn id(level: Level) -> &'static str {
     }
 }
 
+/// The editor and local practice client need the selected file, even when
+/// several bundled maps share one wire slot.
 pub fn path(level: Level) -> PathBuf {
-    PathBuf::from(format!("assets/maps/{}.map.json", id(level)))
+    PathBuf::from(format!("assets/maps/{}.map.json", active_slug(level)))
 }
 
 /// A bundled file under the game folder. `fc-sim`'s own tests run from
@@ -1608,7 +1610,7 @@ fn cached(level: Level) -> io::Result<Arc<Cached>> {
     if let Some(entry) = registry().read().unwrap().slots[idx].clone() {
         return Ok(entry);
     }
-    let fresh = Arc::new(load_fresh(level)?);
+    let fresh = Arc::new(read_bundled(id(level), level)?);
     let mut guard = registry().write().unwrap();
     if let Some(existing) = guard.slots[idx].clone() {
         return Ok(existing);
@@ -1880,37 +1882,41 @@ pub fn load_slug(
         }
     }
 
-    // 2. Fall back to bundled assets/maps/<slug>.map.json.
-    let bundled = bundled(format!("assets/maps/{slug}.map.json"));
-    let bytes = std::fs::read(&bundled).map_err(|e| {
-        io::Error::new(
-            e.kind(),
-            format!("cannot read bundled map '{}': {e}", bundled.display()),
-        )
-    })?;
-    let map: MapFile = serde_json::from_slice(&bytes)
-        .map_err(|e| invalid(format!("cannot parse {}: {e}", bundled.display())))?;
-    map.validate(level)?;
-    let rev: [u8; 32] = Sha256::digest(&bytes).into();
+    let cached = read_bundled(&slug, level)?;
+    let rev = Sha256::digest(&cached.bytes).into();
     let mut guard = registry().write().unwrap();
     if let Some(existing) = &guard.slots[slot_index(level)]
         && existing.slug == slug
-        && existing.bytes.as_ref() == bytes.as_slice()
+        && existing.bytes == cached.bytes
     {
         return Ok((level, rev, existing.bytes.clone(), None));
     }
-    let bytes_arc: Arc<[u8]> = bytes.into();
-    guard.slots[slot_index(level)] = Some(Arc::new(Cached {
-        bytes: bytes_arc.clone(),
-        map,
-        slug,
-        uploaded: false,
-    }));
-    Ok((level, rev, bytes_arc, None))
+    let bytes = cached.bytes.clone();
+    guard.slots[slot_index(level)] = Some(Arc::new(cached));
+    Ok((level, rev, bytes, None))
 }
 
-fn load_fresh(level: Level) -> io::Result<Cached> {
-    let path = bundled(path(level));
+/// Select a local layout before either solo play or a practice server starts.
+/// Server uploads belong to the dedicated server, even if its environment
+/// variables are set when a player launches the game.
+pub fn select_bundled(slug: &str) -> io::Result<Level> {
+    if !valid_slug(slug) {
+        return Err(invalid(format!("invalid map name '{slug}'")));
+    }
+    let level = level_for_slug(slug);
+    let cached = read_bundled(slug, level)?;
+    if cached.map.id != slug {
+        return Err(invalid(format!(
+            "map '{slug}' contains layout '{}'",
+            cached.map.id
+        )));
+    }
+    registry().write().unwrap().slots[slot_index(level)] = Some(Arc::new(cached));
+    Ok(level)
+}
+
+fn read_bundled(slug: &str, level: Level) -> io::Result<Cached> {
+    let path = bundled(format!("assets/maps/{slug}.map.json"));
     let bytes = std::fs::read(&path)
         .map_err(|e| io::Error::new(e.kind(), format!("cannot read {}: {e}", path.display())))?;
     let map: MapFile = serde_json::from_slice(&bytes)
@@ -1919,7 +1925,7 @@ fn load_fresh(level: Level) -> io::Result<Cached> {
     Ok(Cached {
         bytes: bytes.into(),
         map,
-        slug: id(level).to_owned(),
+        slug: slug.to_owned(),
         uploaded: false,
     })
 }
