@@ -1238,7 +1238,32 @@ impl Bot {
                 };
                 self.tick_strafe();
                 let right = Vec2::new(forward.y, -forward.x);
-                let v = forward * advance + right * self.strafe_sign * 0.8;
+                // Leave a clear lane for a teammate firing past us. Keep the
+                // usual pace and let obstacle and drop avoidance steer the step.
+                let lane = self.mates.iter().find_map(|mate| {
+                    let rel = (me.feet - mate.feet).xz();
+                    let side = right.dot(rel);
+                    (mate.engaging == Some(mem.id)
+                        && rel.dot(forward) > 0.
+                        && side.abs() < 1.45
+                        && rel.length_squared() < 100.)
+                        .then_some(side.signum())
+                });
+                // Only the second bot of a pair anchors. Keep moving at
+                // close range, behind a teammate or without a clear shot.
+                if lane.is_none()
+                    && !self.escorting
+                    && self.partner().is_some()
+                    && dist > 7.
+                    && let Some(height) = mem.aim_at
+                {
+                    let line = mem.feet + Vec3::Y * (height * mem.height) - me.eye();
+                    if !self.mate_in_line(me.eye(), line.normalize_or_zero(), line.length() + 2.) {
+                        self.last_feet = me.feet;
+                        return (Vec2::ZERO, false);
+                    }
+                }
+                let v = forward * advance + right * lane.unwrap_or(self.strafe_sign) * 0.8;
                 Vec3::new(v.x, 0.0, v.y)
             }
             Some(mem) => {
@@ -2173,6 +2198,49 @@ mod tests {
             "{}",
             me.feet
         );
+    }
+
+    #[test]
+    fn support_holds_a_clear_lane_but_moves_when_blocked_or_rushed() {
+        let map = open_field();
+        let mut nav = Nav::default();
+        let me = Player {
+            feet: Vec3::ZERO,
+            ..default()
+        };
+        let mut bot = Bot::new(3, 80);
+        let mut lead = Mate {
+            feet: vec3(4., 0., -3.),
+            engaging: Some(9),
+            ..as_mate(3, &bot, &me)
+        };
+        let mut step = |mate: Mate, rank, z| {
+            bot.see_team(&[mate], &[]);
+            bot.assign_partner(0, rank);
+            let feet = vec3(0., 0., z);
+            let target = Memory {
+                id: 9,
+                feet,
+                tracked: feet,
+                height: STAND_HEIGHT,
+                last_tick: 0,
+                last_visual: Some(0),
+                visible: true,
+                aim_at: Some(0.7),
+                reassess: 0.,
+            };
+            bot.move_decision(&map, &mut nav, &me, Some(&target), &params_for(3))
+                .0
+        };
+        assert_eq!(step(lead, 1, -20.), Vec2::ZERO);
+        assert_ne!(step(lead, 0, -20.), Vec2::ZERO);
+        assert_ne!(step(lead, 1, -6.), Vec2::ZERO);
+        lead.feet.x = 0.;
+        assert_ne!(step(lead, 1, -20.), Vec2::ZERO);
+        for x in [-0.5, 0.5] {
+            lead.feet = vec3(x, 0., 3.);
+            assert!(step(lead, 1, -20.).x * x < 0.);
+        }
     }
 
     #[test]
