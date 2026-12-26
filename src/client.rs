@@ -971,10 +971,11 @@ fn launch(
     };
     let reference_size =
         shots.is_some() && std::env::var("FC_SHOT_1440P").is_ok_and(|value| value == "1");
+    let offscreen = reference_size
+        && (practice || (link.is_none() && !lobby))
+        && std::env::var("FC_SHOT_OFFSCREEN").is_ok_and(|v| v == "1");
     if reference_size {
-        if (practice || (link.is_none() && !lobby))
-            && std::env::var("FC_SHOT_OFFSCREEN").is_ok_and(|v| v == "1")
-        {
+        if offscreen {
             app.add_systems(PostStartup, dev_shot::offscreen);
         }
         // A macOS window can open one logical point taller after creation.
@@ -1328,7 +1329,7 @@ fn launch(
         );
     debug_geometry::configure(&mut app);
     watch::configure(&mut app);
-    frame_log::install(&mut app);
+    frame_log::install(&mut app, offscreen);
     warn_if_translated(&mut app);
     app.run();
 }

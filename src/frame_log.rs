@@ -75,7 +75,7 @@ impl FrameLog {
 
 /// Adds the capture when `FC_FRAME_LOG` is set. Call after the default
 /// plugins, because the render diagnostics need the render app.
-pub fn install(app: &mut App) {
+pub fn install(app: &mut App, offscreen: bool) {
     let Some(path) = std::env::var_os("FC_FRAME_LOG") else {
         return;
     };
@@ -87,6 +87,10 @@ pub fn install(app: &mut App) {
     };
     if std::env::var_os("FC_FRAME_PASSES").is_some_and(|v| v != "0") {
         app.add_plugins(bevy::render::diagnostic::RenderDiagnosticsPlugin);
+    }
+    let queue_limit = number("FC_FRAME_QUEUE", 0);
+    if queue_limit > 0 && offscreen && std::env::var_os("FC_SHOT_TIMING_ONLY").is_some() {
+        limit_queued_frames(app, queue_limit);
     }
     app.insert_resource(FrameLog::new(
         path.into(),
@@ -101,6 +105,35 @@ pub fn install(app: &mut App) {
         ),
     )
     .add_systems(Last, (combat, record).chain());
+}
+
+// Image targets have no swapchain backpressure. Without a limit we
+// measured over 100 outstanding frames on Metal, enough to charge a
+// GPU stall to the wrong camera or the wrong side of an A/B test.
+fn limit_queued_frames(app: &mut App, limit: usize) {
+    use bevy::render::{
+        Render, RenderApp, RenderSystems,
+        render_resource::PollType,
+        renderer::{RenderDevice, RenderQueue},
+    };
+    let mut pending = std::collections::VecDeque::new();
+    app.sub_app_mut(RenderApp).add_systems(
+        Render,
+        (move |queue: Res<RenderQueue>, device: Res<RenderDevice>| {
+            // An empty submission after the graph gives us an ordered
+            // completion marker without a readback or a full queue drain.
+            pending.push_back(queue.submit([]));
+            if pending.len() >= limit {
+                device
+                    .poll(PollType::Wait {
+                        submission_index: pending.pop_front(),
+                        timeout: None,
+                    })
+                    .expect("waiting for offscreen frame completion");
+            }
+        })
+        .in_set(RenderSystems::Cleanup),
+    );
 }
 
 // Time<Real> covers the interval since the preceding update. Save
