@@ -1423,7 +1423,7 @@ mod tests {
             // The embassy's glass is no part of the wall's frame (#366).
             .filter(|&i| map.0[i].name != crate::sim::glass::NAME)
             .collect();
-        assert_eq!(frame.len(), 226, "218 posts (#772) and 8 rails");
+        assert_eq!(frame.len(), 230, "222 posts (#772, #814) and 8 rails");
         assert!(frame.iter().all(|&i| map.0[i].name == "wood"));
 
         // The north-wall post nearest x = -12, clear of the gate.

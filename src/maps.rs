@@ -2137,6 +2137,57 @@ mod tests {
     /// Embassy's bare outer walls carry townhouse fronts (#462): brick and
     /// limestone-coloured fronts with a street door and windows on every floor, all
     /// within 15 cm of the wall so cover and movement barely change.
+    /// The compound's grounds (#814): every lawn wears the playground's
+    /// green, the two bare planters beside the embassy are lawn again, and
+    /// the front wall runs right up to the gate piers, leaving the gate as
+    /// the only way in from the street.
+    #[test]
+    fn embassy_lawns_match_and_the_front_wall_meets_the_gate() {
+        let map = fixture(Level::Embassy);
+        let lawns: Vec<_> = map.solids.iter().filter(|s| s.name == "lawn").collect();
+        assert!(lawns.len() >= 6);
+        assert!(
+            lawns.iter().all(|s| s.color == lawns[0].color),
+            "lawns differ in colour"
+        );
+        for x in [-15., 15.] {
+            assert!(
+                !map.solids.iter().any(|s| s.name == "stone"
+                    && s.size[1] > 0.3
+                    && (s.pos[0] - x).abs() < 2.
+                    && (s.pos[2] + 36.).abs() < 1.5),
+                "a planter still stands on the lawn at x {x}"
+            );
+        }
+        // The front wall's inner ends against the gate's stone piers.
+        let pier = map
+            .solids
+            .iter()
+            .filter(|s| s.name == "stone" && (s.pos[2] + 10.).abs() < 0.01 && s.pos[0] > 0.)
+            .map(|s| s.pos[0] + s.size[0] / 2.)
+            .filter(|&edge| edge < 3.)
+            .fold(0f32, f32::max);
+        assert!(pier > 2.5, "gate pier edge {pier}");
+        for sign in [-1f32, 1.] {
+            let wall = map
+                .solids
+                .iter()
+                .find(|s| {
+                    s.name == "stone"
+                        && (s.pos[2] + 10.).abs() < 0.01
+                        && s.size[0] > 10.
+                        && s.pos[0] * sign > 0.
+                })
+                .expect("front wall");
+            let inner = wall.pos[0].abs() - wall.size[0] / 2.;
+            assert!(
+                inner <= pier + 0.01,
+                "a {:.2} m gap beside the gate",
+                inner - pier
+            );
+        }
+    }
+
     #[test]
     fn embassy_outer_walls_have_townhouse_fronts() {
         let map = fixture(Level::Embassy);
@@ -2406,7 +2457,7 @@ mod tests {
         }
     }
 
-    /// The empty store between Trattoria Luna and Joe's Garage is the
+    /// The empty store between Luigi's Pizza and Joe's Garage is the
     /// Ghillie & Grill camping store (#648): named on its fascia, glazed
     /// shop windows, tents and gear inside, and a clear aisle from the door.
     #[test]
@@ -2456,7 +2507,7 @@ mod tests {
     }
 
     #[test]
-    fn embassy_pizza_place_is_trattoria_luna_behind_a_privet_hedge() {
+    fn embassy_pizza_place_is_luigis_pizza_behind_a_privet_hedge() {
         let map = fixture(Level::Embassy);
         let range = map.to_range(Level::Embassy).unwrap();
         // A hedge, not the old stone planter wall, screens the terrace: privet
@@ -2522,7 +2573,7 @@ mod tests {
         let name = map
             .signs
             .iter()
-            .find(|s| s.text == "TRATTORIA LUNA")
+            .find(|s| s.text == "LUIGI'S PIZZA")
             .unwrap();
         assert_eq!(name.paper, Some(0x1e4d2b));
         assert!(name.pos[2] < 12. && (name.pos[0] + 14.).abs() < 0.01);
@@ -3051,11 +3102,11 @@ mod tests {
         }
     }
 
-    /// Trattoria Luna (#649): a walking gap through the street hedge, no bin
+    /// Luigi's Pizza (#649): a walking gap through the street hedge, no bin
     /// on the terrace, a terracotta floor, and red leather booths along the
     /// west and back walls.
     #[test]
-    fn embassy_trattoria_has_a_hedge_gap_booths_and_no_terrace_bin() {
+    fn embassy_luigis_pizza_has_a_hedge_gap_booths_and_no_terrace_bin() {
         let map = fixture(Level::Embassy);
         let range = map.to_range(Level::Embassy).unwrap();
         // Walk from the pavement through the hedge onto the terrace.
@@ -3836,7 +3887,7 @@ mod tests {
                 }
             }
         }
-        assert!(planted > 80, "{planted} shrubs on planters");
+        assert!(planted > 68, "{planted} shrubs on planters");
     }
 
     /// The generator is gone (#421). The furniture moved to the western
@@ -4375,11 +4426,18 @@ mod tests {
             }
         }
         assert!(file.models.iter().any(|m| m.name == Model::Gateway));
-        // Through the arch and the narrow pedestrian lanes on both sides.
-        for x in [-3.3, -1.6, 0., 1.6, 3.3] {
+        // Through the arch. The front wall now meets the piers (#814), so
+        // the old pedestrian lanes beside them are closed.
+        for x in [-1.6, 0., 1.6] {
             let at = Vec3::new(x, 0.03, -10.);
             assert!(!map.overlaps(at, 1.8), "gate blocked at {at:?}");
             assert!(map.ray(at + Vec3::Y * 1.6, Vec3::NEG_Z, 1.8).is_none());
+        }
+        for x in [-3.3, 3.3] {
+            assert!(
+                map.overlaps(Vec3::new(x, 0.03, -10.), 1.8),
+                "a lane beside the gate at x {x}"
+            );
         }
         // The gate posts and the perimeter railing are still there.
         for x in [-2.3, 2.3] {

@@ -31,7 +31,7 @@ pub(super) fn embassy(feet: Vec3) -> &'static str {
     if z >= 9.5 {
         return match x {
             -32.0..-22. => "Ghillie & Grill",
-            -22.0..-6. => "Trattoria Luna",
+            -22.0..-6. => "Luigi's Pizza",
             -6.0..1. => "Law Office",
             1.0..=10. => "Bakery",
             12.0..=30. => "Bookstore",
@@ -120,7 +120,7 @@ mod tests {
             (0., 3., "Main Street"),
             (6., 5., "Taxi"),
             (27., 5., "Fire Engine"),
-            (-14., 12., "Trattoria Luna"),
+            (-14., 12., "Luigi's Pizza"),
             (-3., 14., "Law Office"),
             (6., 14., "Bakery"),
             (37., 14., "Fire Station"),

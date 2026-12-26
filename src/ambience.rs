@@ -15,7 +15,7 @@ enum Bed {
     /// Weather (#491): a drizzle and a downpour.
     Rain,
     Downpour,
-    /// Trattoria Luna's dining-room music (#498).
+    /// The dining-room music at Luigi's Pizza (#498).
     Music,
 }
 
@@ -103,7 +103,7 @@ fn targets(level: Level, room: f32, browser_open: bool) -> [f32; 3] {
     }
 }
 
-/// Where Trattoria Luna's music plays from: above the Embassy restaurant's
+/// Where the music at Luigi's Pizza plays from: above the Embassy restaurant's
 /// counters (#498).
 const TRATTORIA: Vec3 = Vec3::new(-14., 2.2, 16.5);
 
@@ -346,7 +346,7 @@ mod tests {
         assert_eq!(overhead_cover(&map, TRATTORIA), 1.);
         assert_eq!(
             super::super::callout::embassy(TRATTORIA - Vec3::Y * 2.2),
-            "Trattoria Luna"
+            "Luigi's Pizza"
         );
         let level = |x, z| music_level(Level::Embassy, vec3(x, 1.65, z), false);
         let (inside, terrace, street, far) = (
