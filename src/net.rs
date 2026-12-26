@@ -2906,7 +2906,8 @@ fn spawn_ring_sites(map: &Range) -> Vec<Vec3> {
 fn ring_sites(map: &Range, spawns: &[[f32; 2]]) -> Vec<Vec3> {
     let mut sites = vec![];
     for &[x, z] in spawns {
-        let Some(y) = map.surface_height(x, z) else {
+        // A spawn inside a building stands on its floor, not its roof (#873).
+        let Some(y) = map.spawn_height(x, z) else {
             continue;
         };
         sites.push(vec3(x, y, z));
@@ -2914,10 +2915,12 @@ fn ring_sites(map: &Range, spawns: &[[f32; 2]]) -> Vec<Vec3> {
             for step in 0..count {
                 let angle = step as f32 * std::f32::consts::TAU / count as f32;
                 let (rx, rz) = (x + angle.cos() * radius, z + angle.sin() * radius);
-                // Skip ring points on a cliff, a roof or off the map.
+                // The floor level with the spawn: skip ring points on a
+                // cliff, a roof or off the map.
                 if let Some(ry) = map
-                    .surface_height(rx, rz)
-                    .filter(|ry| (ry - y).abs() <= 1.5)
+                    .floors(rx, rz)
+                    .into_iter()
+                    .find(|ry| (ry - y).abs() <= 1.5)
                 {
                     sites.push(vec3(rx, ry, rz));
                 }
@@ -8315,6 +8318,100 @@ mod tests {
         let killer = Some(vec3(-30., 6.5, 0.));
         let far = respawn_site(&map, Vec3::ZERO, Vec3::ZERO, &[], killer, None).unwrap();
         assert!(far.x > 0., "respawns away from the killer: {far}");
+    }
+
+    /// A converted map's spawns inside a warehouse put soldiers on its floor,
+    /// not on its roof (#873). Converted spawns only carry `(x, z)`, and the
+    /// first walkable surface a ray from the sky meets is the roof.
+    #[test]
+    fn spawns_inside_a_building_stand_on_its_floor_not_its_roof() {
+        // Ground at y = 50 and a 6 m high roof over each half's spawns; a
+        // closed box roof on the west, a single roof face on the east.
+        let mut vertices = vec![
+            [-60., 50., -60.],
+            [-60., 50., 60.],
+            [60., 50., -60.],
+            [60., 50., 60.],
+            [15., 56., -15.],
+            [15., 56., 35.],
+            [45., 56., -15.],
+            [45., 56., 35.],
+        ];
+        let mut indices = vec![[0, 1, 2], [2, 1, 3], [4, 5, 6], [6, 5, 7]];
+        let base = vertices.len() as u32;
+        for y in [56., 56.4] {
+            vertices.extend([
+                [-45., y, -15.],
+                [-45., y, 35.],
+                [-15., y, -15.],
+                [-15., y, 35.],
+            ]);
+        }
+        indices.extend([[0, 1, 2], [2, 1, 3], [4, 5, 6], [6, 5, 7]].map(|t| t.map(|i| i + base)));
+        let file = maps::MapFile {
+            schema: 2,
+            id: "docks".into(),
+            spawns: [(-30., 0.), (-30., 20.), (30., 0.), (30., 20.)]
+                .map(|(x, z)| maps::SpawnData {
+                    pos: [x, z],
+                    yaw: 0.,
+                })
+                .to_vec(),
+            collision_mesh: Some(maps::CollisionMesh {
+                vertices,
+                indices,
+                materials: vec![],
+                tri_materials: vec![],
+            }),
+            ..Default::default()
+        };
+        let map = file.to_range(Level::Castle).unwrap();
+        // The roof is walkable, so a spawn used to land on it.
+        assert!(map.surface_height(-30., 0.).unwrap() > 55.);
+        for slot in 0..4 {
+            let [x, z] = file.spawns[slot].pos;
+            let floor = map.spawn_height(x, z).unwrap();
+            assert!((floor - 50.).abs() < 0.01, "spawn {slot} at y = {floor}");
+        }
+        for _ in 0..24 {
+            for team in [Team::Gold, Team::Blue] {
+                let site =
+                    respawn_site(&map, Vec3::ZERO, Vec3::ZERO, &[], None, Some(team)).unwrap();
+                assert!(
+                    (site.y - 50.).abs() < 0.01,
+                    "{team:?} respawned on a roof: {site}"
+                );
+            }
+        }
+        // Open ground is unchanged.
+        assert!((map.spawn_height(0., -50.).unwrap() - 50.).abs() < 0.01);
+    }
+
+    /// Every bundled map's spawns stand open to the sky, so taking the
+    /// lowest clear floor (#873) leaves them where they were.
+    #[test]
+    fn bundled_spawns_keep_their_height() {
+        for (name, level) in [
+            ("range", Level::Range),
+            ("embassy", Level::Embassy),
+            ("castle", Level::Castle),
+            ("oasis", Level::Castle),
+            ("temple", Level::Castle),
+            ("waldau", Level::Castle),
+        ] {
+            let path = format!("{}/assets/maps/{name}.map.json", env!("CARGO_MANIFEST_DIR"));
+            let file: maps::MapFile =
+                serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+            let map = file.to_range(level).unwrap();
+            let spots = file.spawns.iter().map(|s| s.pos);
+            for [x, z] in spots.chain(file.fallback_spawns.iter().copied()) {
+                let (top, spawn) = (map.surface_height(x, z), map.spawn_height(x, z));
+                assert!(
+                    top.zip(spawn).is_some_and(|(a, b)| (a - b).abs() < 0.01),
+                    "{name} spawn at ({x}, {z}): top {top:?}, spawn {spawn:?}"
+                );
+            }
+        }
     }
     #[test]
     fn teams_respawn_on_their_own_half() {

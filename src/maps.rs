@@ -1918,7 +1918,7 @@ fn read_package(
     let world = map.to_range(level).map_err(|e| reject(e.to_string()))?;
     for (i, spawn) in map.spawns.iter().enumerate() {
         let [x, z] = spawn.pos;
-        let y = world.surface_height(x, z).unwrap_or(0.);
+        let y = world.spawn_height(x, z).unwrap_or(0.);
         if let Some(blocker) = world.blocker(Vec3::new(x, y + 0.015, z), 1.75) {
             let at = match blocker {
                 crate::sim::Blocker::Solid(index, _) => {

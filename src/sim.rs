@@ -806,7 +806,7 @@ impl Level {
         });
         let y = maps::load(self)
             .ok()
-            .and_then(|map| map.surface_height(x, z))
+            .and_then(|map| map.spawn_height(x, z))
             .unwrap_or(0.);
         Player {
             feet: vec3(x, y, z),
@@ -1031,6 +1031,61 @@ impl Range {
             }
         }
         false
+    }
+    /// Every floor at `(x, z)` a soldier can stand on with full headroom,
+    /// from the top down: a roof and the floor of the room beneath it, or a
+    /// deck and the ground under it.
+    pub fn floors(&self, x: f32, z: f32) -> Vec<f32> {
+        // Start this far below a face so the next ray does not find it again.
+        const SKIN: f32 = 0.002;
+        let mut floors = vec![];
+        let mut top = maps::MAX_COORD * 0.5;
+        for _ in 0..64 {
+            let origin = Vec3::new(x, top, z);
+            let Some(hit) = self.ray(origin, Vec3::NEG_Y, top + maps::MAX_COORD * 0.5) else {
+                break;
+            };
+            if hit.normal.y > WALKABLE_NORMAL_Y
+                && !self.overlaps(hit.point + Vec3::Y * 0.015, STAND_HEIGHT)
+            {
+                floors.push(hit.point.y);
+            }
+            // Nothing stands under the terrain.
+            if hit.name == "ground" && hit.surface == self.0.len() {
+                break;
+            }
+            let mut next = hit.point.y - SKIN;
+            // A ray that starts inside a box meets it at once: carry on
+            // from the box's underside.
+            if origin.y - hit.point.y < SKIN
+                && let Some(solid) = self.0.get(hit.surface)
+            {
+                let extent = Mat3::from_quat(solid.pose.rotation).abs() * (solid.size * 0.5);
+                next = next.min(solid.pose.translation.y - extent.y - SKIN);
+            }
+            top = next;
+        }
+        floors
+    }
+    /// Where a spawn at `(x, z)` stands. A spawn inside a building lands on
+    /// its floor rather than its roof (#873): from the top floor it steps down
+    /// to each clear floor at most [`ROOF_SPAN`] below, through every storey.
+    /// A deeper gap is not a building, as under Castle's raised hill plates.
+    /// Falls back to the top surface when no floor is clear, so a blocked
+    /// spawn still reports what blocks it.
+    pub fn spawn_height(&self, x: f32, z: f32) -> Option<f32> {
+        let floors = self.floors(x, z);
+        let mut floors = floors.into_iter();
+        let Some(mut at) = floors.next() else {
+            return self.surface_height(x, z);
+        };
+        for below in floors {
+            if at - below > ROOF_SPAN {
+                break;
+            }
+            at = below;
+        }
+        Some(at)
     }
     #[allow(dead_code)]
     pub fn surface_height(&self, x: f32, z: f32) -> Option<f32> {
@@ -1532,6 +1587,10 @@ pub const SHUFFLE_HUSH: f32 = 0.1;
 /// Minimum upward normal Y for a walkable slope (~49.5°; allows 45° stone aprons
 /// while blocking >= 50° steep slopes and vertical walls).
 pub const WALKABLE_NORMAL_Y: f32 = 0.65;
+/// The tallest storey a spawn looks through: a clear floor at most this far
+/// under the top surface is the floor of a building, not ground under a
+/// raised plate (#873).
+pub const ROOF_SPAN: f32 = 12.;
 /// Longest move between two overlap checks. It is shorter than
 /// [`PLAYER_RADIUS`], so a moving player cannot skip a wall however
 /// thin it is (#165).

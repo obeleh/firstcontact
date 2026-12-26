@@ -1134,7 +1134,7 @@ fn convert_gr1(opts: &ConvertOptions, kind: SourceKind) -> Result<ConversionRepo
     // overlaps the trimesh onto a clear, grounded, well-separated walkable point.
     if map_file.collision_mesh.is_some() {
         let is_clear = |x: f32, z: f32| -> bool {
-            let Some(y) = range.surface_height(x, z) else {
+            let Some(y) = range.spawn_height(x, z) else {
                 return false;
             };
             !range.overlaps(Vec3::new(x, y + 0.015, z), 1.75)
@@ -1172,9 +1172,7 @@ fn convert_gr1(opts: &ConvertOptions, kind: SourceKind) -> Result<ConversionRepo
         }
     }
     for (i, spawn) in map_file.spawns.iter().enumerate() {
-        let ground_y = range
-            .surface_height(spawn.pos[0], spawn.pos[1])
-            .unwrap_or(0.);
+        let ground_y = range.spawn_height(spawn.pos[0], spawn.pos[1]).unwrap_or(0.);
         let feet = Vec3::new(spawn.pos[0], ground_y + 0.015, spawn.pos[1]);
         if range.overlaps(feet, 1.75) {
             return Err(format!(
