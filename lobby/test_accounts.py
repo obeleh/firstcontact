@@ -72,6 +72,7 @@ class Accounts(unittest.TestCase):
                 image = io.BytesIO()
                 Image.new("RGB", (240, 150)).save(image, "JPEG")
                 data = dict(code=code, map="Range", version="0.3.0", note="Fix @example wall",
+                            where="-12.35,1.50,40.00,270.0,-5.7",
                             jpeg=base64.b64encode(image.getvalue()).decode())
                 expired = call("feedback-code", {}, session)[1]["code"]
                 with accounts.db() as conn:
@@ -97,6 +98,10 @@ class Accounts(unittest.TestCase):
                 self.assertNotIn(address, payload)
                 self.assertNotIn(code, payload)
                 self.assertNotIn("@example", payload)
+                # The pose comes through, so the view can be rendered again (#784).
+                self.assertIn("`FC_SHOT=-12.35,1.50,40.00,270.0,-5.7`", json.loads(payload)["body"])
+                bad = dict(data, where="1,2,3`@x")
+                self.assertEqual(call("feedback", bad)[0], 400)
                 path = json.loads(payload)["body"].split(accounts.ORIGIN)[1].rstrip(")")
                 conn = http.client.HTTPConnection(*server.server_address, timeout=5)
                 conn.request("GET", path)

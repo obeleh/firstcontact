@@ -66,12 +66,23 @@ def reserve(conn, account):
     return slot, 0
 
 
-def create_issue(note, level, version, url):
+# An FC_SHOT pose: feet x,y,z in metres, then yaw and pitch in degrees (#784).
+POSE = r"-?[0-9]{1,6}(?:\.[0-9]{1,3})?(?:,-?[0-9]{1,6}(?:\.[0-9]{1,3})?){4}"
+
+
+def issue(note, level, version, url, where=None):
+    """The GitHub issue for a report: where it was taken, the note quoted as
+    plain text, and the annotated screenshot."""
     # Quote player input so markdown, mentions and task lists remain plain text.
     note = note.replace("@", "@\u200b").replace(chr(96), "'")
-    body = {"title": "[Feedback] " + note[:100],
-            "body": f"- [ ] Review player feedback for {level} · v{version}\n\n"
+    place = f"\n\nTaken on **{level}** at `FC_SHOT={where}` (feet x,y,z, yaw, pitch)" if where else ""
+    return {"title": "[Feedback] " + note[:100],
+            "body": f"- [ ] Review player feedback for {level} · v{version}{place}\n\n"
                     + "    " + note + f"\n\n![Annotated gameplay screenshot]({url})"}
+
+
+def create_issue(note, level, version, url, where=None):
+    body = issue(note, level, version, url, where)
     github = HTTPSConnection("api.github.com", timeout=12)
     try:
         github.request("POST", "/repos/obeleh/firstcontact/issues", json.dumps(body), {
@@ -94,7 +105,10 @@ def submit(request, db, reply, origin):
         return reply(request, 400, {"error": "Invalid report size."})
     data = json.loads(request.rfile.read(length))
     code, level, version, note = (data[key] for key in ("code", "map", "version", "note"))
+    # Older clients send no pose.
+    where = data.get("where")
     if not (re.fullmatch("[a-z2-9]{8}", code) and re.fullmatch("[A-Za-z0-9_-]{1,48}", level)
+            and (where is None or isinstance(where, str) and re.fullmatch(POSE, where))
             and re.fullmatch(r"[0-9]{1,10}(?:\.[0-9]{1,10}){2}", version)
             and isinstance(note, str) and 1 <= len(note) <= 240 and note.isprintable() and note.strip()):
         return reply(request, 400, {"error": "Invalid feedback."})
@@ -129,7 +143,7 @@ def submit(request, db, reply, origin):
             conn.execute("DELETE FROM feedback_images WHERE id=%s", (key,))
             conn.execute("DELETE FROM feedback_reports WHERE id=%s", (slot,))
     try:
-        number = create_issue(note, level, version, f"{origin}/feedback/{key}.jpg")
+        number = create_issue(note, level, version, f"{origin}/feedback/{key}.jpg", where)
     except (OSError, HTTPException, ValueError, KeyError):
         # The issue may exist, so keep the slot and image it would use.
         return reply(request, 502, {"error": "Check GitHub before retrying."})

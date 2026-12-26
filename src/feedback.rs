@@ -43,6 +43,9 @@ pub(super) struct Editor {
     /// The lobby accepted `code` for an earlier report this session.
     saved: bool,
     map: String,
+    /// Where the player stood and looked when the shot was taken, as an
+    /// `FC_SHOT` pose, so the view can be rendered again (#784).
+    pose: String,
     status: String,
     job: Option<JoinHandle<Result<u64, Rejection>>>,
     posted: bool,
@@ -237,7 +240,35 @@ fn bounds(window: Vec2, size: Vec2) -> Rect {
     Rect::from_corners(min, min + extent)
 }
 
-fn annotated(src: &RgbImage, crop: Option<Rect>, strokes: &[Vec<Vec2>], note: &str) -> RgbImage {
+/// The colour of the stamp line under a feedback picture.
+const STAMP: [u8; 3] = [255, 172, 83];
+
+/// The player's pose as `FC_SHOT` reads it: feet `x,y,z` in metres, then
+/// yaw and pitch in degrees (#784).
+fn pose(feet: Vec3, yaw: f32, pitch: f32) -> String {
+    let yaw = yaw.to_degrees().rem_euclid(360.);
+    format!(
+        "{:.2},{:.2},{:.2},{:.1},{:.1}",
+        feet.x,
+        feet.y,
+        feet.z,
+        yaw,
+        pitch.to_degrees()
+    )
+}
+
+/// The line stamped under every picture: map, build and pose.
+fn stamp(map: &str, pose: &str) -> String {
+    format!("{map}   /   v{}   /   FC_SHOT={pose}", crate::version())
+}
+
+fn annotated(
+    src: &RgbImage,
+    crop: Option<Rect>,
+    strokes: &[Vec<Vec2>],
+    note: &str,
+    stamp: &str,
+) -> RgbImage {
     let rect = crop.unwrap_or(Rect::new(0., 0., 1., 1.));
     let size = Vec2::new(src.width() as f32, src.height() as f32);
     let min = (rect.min * size).floor().as_uvec2();
@@ -263,21 +294,28 @@ fn annotated(src: &RgbImage, crop: Option<Rect>, strokes: &[Vec<Vec2>], note: &s
     );
     let width = picture.width().max(640);
     let font = FontRef::try_from_slice(bevy::text::DEFAULT_FONT_DATA).unwrap();
-    let scaled = font.as_scaled(24.);
-    let mut x = 22.;
-    let mut y = picture.height() as f32 + 36.;
+    let mut y = picture.height() as f32 + 8.;
     let mut glyphs = Vec::new();
-    for ch in note.chars() {
-        let id = scaled.glyph_id(ch);
-        let advance = scaled.h_advance(id);
-        if x + advance > width as f32 - 22. {
-            x = 22.;
-            y += 30.;
+    // The stamp, then the note, each wrapped to the picture's width.
+    for (text, size, colour) in [(stamp, 18., STAMP), (note, 24., [245; 3])] {
+        if text.is_empty() {
+            continue;
         }
-        if let Some(g) = font.outline_glyph(id.with_scale_and_position(24., point(x, y))) {
-            glyphs.push(g);
+        let scaled = font.as_scaled(size);
+        let mut x = 22.;
+        y += size * 1.25;
+        for ch in text.chars() {
+            let id = scaled.glyph_id(ch);
+            let advance = scaled.h_advance(id);
+            if x + advance > width as f32 - 22. {
+                x = 22.;
+                y += size * 1.25;
+            }
+            if let Some(g) = font.outline_glyph(id.with_scale_and_position(size, point(x, y))) {
+                glyphs.push((g, colour));
+            }
+            x += advance;
         }
-        x += advance;
     }
     let mut result = RgbImage::from_pixel(width, y as u32 + 18, Rgb([16, 23, 21]));
     imageops::replace(
@@ -289,12 +327,13 @@ fn annotated(src: &RgbImage, crop: Option<Rect>, strokes: &[Vec<Vec2>], note: &s
     for col in 0..width {
         result.put_pixel(col, picture.height(), Rgb([255, 172, 83]));
     }
-    for g in glyphs {
+    for (g, colour) in glyphs {
         let p = g.px_bounds().min;
         g.draw(|x, y, a| {
-            let v = (20. + 225. * a) as u8;
             if let Some(pixel) = result.get_pixel_mut_checked(p.x as u32 + x, p.y as u32 + y) {
-                *pixel = Rgb([v, v, v]);
+                *pixel = Rgb(std::array::from_fn(|i| {
+                    (f32::from(pixel.0[i]) * (1. - a) + f32::from(colour[i]) * a) as u8
+                }));
             }
         });
     }
@@ -394,6 +433,7 @@ pub(super) fn edit(
     prefs: Res<Settings>,
     browser: Res<Browser>,
     map: Res<Range>,
+    p: Res<crate::sim::Player>,
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
     mut keyboard: MessageReader<KeyboardInput>,
@@ -417,6 +457,7 @@ pub(super) fn edit(
             *editor = Editor {
                 capture: Some((entity, Instant::now())),
                 map: map.title(),
+                pose: pose(p.feet, p.yaw, p.pitch),
                 ..editor.reset()
             };
             c.feedback = true;
@@ -546,7 +587,7 @@ pub(super) fn edit(
             }
             let body = serde_json::to_vec(
                 &serde_json::json!({"note":editor.note.trim(),"map":editor.map,
-                "version":crate::version(),"code":editor.code,"jpeg":STANDARD.encode(&editor.jpeg)}),
+                "where":editor.pose,"version":crate::version(),"code":editor.code,"jpeg":STANDARD.encode(&editor.jpeg)}),
             )
             .unwrap();
             editor.status = "Sending to GitHub...".into();
@@ -656,7 +697,14 @@ pub(super) fn edit(
             return;
         };
         let src = original.clone().try_into_dynamic().unwrap().into_rgb8();
-        let marked = annotated(&src, editor.crop, &editor.strokes, editor.note.trim());
+        let stamp = stamp(&editor.map, &editor.pose);
+        let marked = annotated(
+            &src,
+            editor.crop,
+            &editor.strokes,
+            editor.note.trim(),
+            &stamp,
+        );
         let mut bytes = Vec::new();
         if image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 90)
             .encode_image(&marked)
@@ -724,7 +772,7 @@ pub(super) fn draw(
     .with_children(|ui|{
         let review=editor.preview.is_some();
         let title=if review {"REVIEW PUBLIC REPORT"} else {"CAPTURE FEEDBACK"};
-        ui.spawn(text(format!("{}    /    {}    /    v{}",title,editor.map,crate::version()),20.,20.,accent));
+        ui.spawn(text(format!("{}    /    {}    /    v{}    /    {}",title,editor.map,crate::version(),editor.pose),20.,20.,accent));
         if !review {
             let (crop_btn, draw_btn) = tool_buttons(win);
             let btn_specs = [
@@ -867,7 +915,7 @@ mod tests {
             }
         });
         let crop = Rect::from_corners(Vec2::splat(0.75), Vec2::splat(0.25));
-        let result = annotated(&photo, Some(crop), &[], "Move this wall");
+        let result = annotated(&photo, Some(crop), &[], "Move this wall", "");
         assert_eq!(result.width(), 800);
         assert!(result.height() > 400);
         assert!(result.pixels().take(800 * 400).all(|p| p.0 == [12, 32, 90]));
@@ -886,7 +934,7 @@ mod tests {
 
         // 1. Cropped view: center of crop is (600, 300) where both strokes intersect.
         let crop = Rect::from_corners(Vec2::splat(0.25), Vec2::splat(0.75));
-        let cropped = annotated(&photo, Some(crop), &strokes, "Circle this spot");
+        let cropped = annotated(&photo, Some(crop), &strokes, "Circle this spot", "");
         assert_eq!(cropped.width(), 1200);
         let mid_h = cropped.get_pixel(300, 300).0; // uv (0.375, 0.50) on stroke 1
         let mid_v = cropped.get_pixel(600, 150).0; // uv (0.50, 0.375) on stroke 2
@@ -902,7 +950,7 @@ mod tests {
         assert_eq!(bg, [20, 40, 80], "background should remain clean");
 
         // 2. Full-frame downscaled view (2400x1200 -> 1600x800): uv (0.5, 0.5) maps to (800, 400).
-        let scaled = annotated(&photo, None, &strokes, "Full frame check");
+        let scaled = annotated(&photo, None, &strokes, "Full frame check", "");
         assert_eq!(scaled.width(), 1600);
         let center = scaled.get_pixel(800, 400).0;
         let corner = scaled.get_pixel(40, 40).0;
@@ -911,5 +959,32 @@ mod tests {
             "scaled center missing: {center:?}"
         );
         assert_eq!(corner, [20, 40, 80]);
+    }
+
+    #[test]
+    fn every_picture_is_stamped_with_its_map_and_pose() {
+        let feet = vec3(-12.345, 1.5, 40.);
+        let at = pose(feet, -std::f32::consts::FRAC_PI_2, -0.1);
+        assert_eq!(at, "-12.35,1.50,40.00,270.0,-5.7");
+        // FC_SHOT reads the pose straight back.
+        let back = &super::super::dev_shot::parse(&at).unwrap()[0];
+        assert!(back.feet.distance(feet) < 0.01);
+        let line = stamp("The-country", &at);
+        assert!(line.starts_with("The-country"));
+        assert!(line.ends_with("FC_SHOT=-12.35,1.50,40.00,270.0,-5.7"));
+        assert!(line.contains(crate::version()));
+
+        let photo = RgbImage::from_pixel(800, 400, Rgb([12, 32, 90]));
+        let bare = annotated(&photo, None, &[], "Move this wall", "");
+        let stamped = annotated(&photo, None, &[], "Move this wall", &line);
+        assert!(stamped.height() > bare.height(), "the stamp takes a line");
+        let below = |picture: &RgbImage| -> Vec<[u8; 3]> {
+            picture.pixels().skip(800 * 401).map(|p| p.0).collect()
+        };
+        assert!(
+            below(&stamped).contains(&STAMP),
+            "drawn in the stamp colour"
+        );
+        assert!(!below(&bare).contains(&STAMP));
     }
 }
