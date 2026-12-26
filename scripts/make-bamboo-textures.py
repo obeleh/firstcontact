@@ -87,14 +87,14 @@ def culm():
             # Brighter, yellower towards the middle of the internode.
             base = mix(base, (124, 160, 66), 0.5 * math.sin(math.pi * t))
             c = tuple(v * shade for v in base)
-            if t < 0.012:  # the dark line where the sheath fell
-                c = mix(c, GROOVE, 0.85)
-            elif t < 0.045:  # the raised node ring, lit on top
-                c = mix(c, NODE, 0.9 - 4 * (t - 0.012))
-            elif t < 0.062:  # its groove
-                c = mix(c, GROOVE, 0.85)
+            if t < 0.023:  # the dark line where the sheath fell
+                c = mix(c, GROOVE, 0.96)
+            elif t < 0.068:  # the raised node ring, lit on top
+                c = mix(c, NODE, 0.9 - 3 * (t - 0.023))
+            elif t < 0.097:  # its groove
+                c = mix(c, GROOVE, 0.96)
             elif t < 0.2:  # the waxy bloom just above it, fading out
-                c = mix(c, BLOOM, 0.6 * (1 - (t - 0.062) / 0.138))
+                c = mix(c, BLOOM, 0.6 * (1 - (t - 0.097) / 0.103))
             elif t > 0.94:  # the swelling under the next ring
                 c = mix(c, (78, 104, 40), 0.7 * (t - 0.94) / 0.06)
             row.append((clamp8(c[0]), clamp8(c[1]), clamp8(c[2]), 255))

@@ -53,9 +53,9 @@ BLOSSOM = (0xF7C6D4, 0xF2B0C4, 0xFBDDE6, 0xEFA3BB)
 BARK = 0x4E3A30
 # Bamboo carries its colour in its textures (#767): the culm's nodes and
 # fibres, the leaf cards' lance-shaped leaves. These tints only vary it.
-BAMBOO = (0xFFFFFF, 0xEEF4DE, 0xF8F0D0, 0xDDE8CC, 0xF6E4AC, 0xD2DCBE)  # older culms yellow or dusky (#791)
-BAMBOO_LEAF = (0xFFFFFF, 0xE4EED8, 0xF4F4DC)
-INTERNODE = 0.32  # metres between bamboo nodes
+BAMBOO = (0xBFCB98, 0x95AE84, 0xF8D874, 0x849F88, 0xD8BD70, 0x719579)  # older culms yellow or dusky (#791)
+BAMBOO_LEAF = (0xDBE9BE, 0xB9D2AD, 0xF4E8B4)
+INTERNODE = 0.38  # metres between bamboo nodes
 # Spring wildflowers: white, pale primrose, violet, soft pink and cream.
 FLOWERS = (0xF4F2EA, 0xF2E08A, 0xA88AD0, 0xF0B4CC, 0xEFE2C2)
 WATER_FLOOR = -0.45  # the stream bed you wade on
@@ -443,7 +443,7 @@ def culm(p0, p1, d, color):
     """A bamboo stalk: the culm texture once round it and one internode
     every INTERNODE metres along it, so its nodes show (#767)."""
     length = math.dist(p0, p1)
-    cylinder_between(p0, p1, d, color, 0.55, texture="bamboo", repeats=(1, max(1, round(length / INTERNODE)), 1),
+    cylinder_between(p0, p1, d, color, 0.76, texture="bamboo", repeats=(1, max(1, math.ceil(length / INTERNODE)), 1),
                      sway="stem")
 
 
@@ -455,8 +455,10 @@ def leaf_sprays(tip, a, k, drops=(0.3, 1.2, 2.2), base=None):
     stalk itself even where it leans (#791)."""
     for j, drop in enumerate(drops):
         side = a + j * 2.1 + k
-        size = 2.35 - 0.25 * j  # full sprays: the canopy that shades the paths
-        tilt = (0.35 + 0.1 * ((k + j) % 3)) * (1 if (k + j) % 2 else -1)
+        # Slender fans at varied angles keep daylight between leaves.
+        size = 2.45 - 0.21 * j + 0.24 * math.sin(side * 3)
+        width = size * (0.67 + 0.12 * math.cos(side))
+        tilt = (0.44 + 0.17 * ((k + j) % 3)) * (1 if (k + j) % 2 else -1)
         at = tip
         if base is not None:
             f = drop / max(tip[1] - base[1], 1.0)
@@ -467,7 +469,7 @@ def leaf_sprays(tip, a, k, drops=(0.3, 1.2, 2.2), base=None):
         # outwards, so the card hangs from the stalk by that edge.
         down = q_rot(rot, (0.0, -size / 2, 0.0))
         deco("box", (top[0] + down[0], top[1] + down[1], top[2] + down[2]),
-             (size, size, 0.01), BAMBOO_LEAF[(k + j) % 3], 0.75, rot=rot, texture="bamboo_leaf",
+             (width, size, 0.01), BAMBOO_LEAF[(k + j) % 3], 0.75, rot=rot, texture="bamboo_leaf",
              repeats=(1, 1, 1), sway="hang")
 
 
@@ -499,9 +501,9 @@ def bamboo_grove(u, v, radius, count, seed, keep=lambda u, v: True):
         # high and one lower down, or a single one somewhere between, so the
         # grove has no bare poles and the foliage reaches down the stalks.
         if placed % 2 == 0:
-            drops = (0.2 + 0.3 * r(), 1.4 + 1.2 * r())
+            drops = (0.2 + 0.3 * r(), 1.8 + 1.08 * r())
         else:
-            drops = (0.5 + 1.6 * r(),)
+            drops = (0.18 + 1.28 * r(),)
         leaf_sprays(tip, a, placed, drops, (x, y, z))
         placed += 1
     return placed
@@ -876,8 +878,8 @@ x0, z0 = W(WU0, -EDGE)
 x1, z1 = W(WU1, EDGE)
 # Clear, shallow, faintly green water over a gravel bed: thin enough that
 # the stones on the bottom read through it.
-deco("box", ((x0 + x1) / 2, WATER_SURFACE, (z0 + z1) / 2), (abs(x1 - x0), 0.04, abs(z1 - z0)), 0x3F6A60, 0.25,
-     0.04, opacity=0.46, texture="pool", repeats=(43, 1, 5.2))
+deco("box", ((x0 + x1) / 2, WATER_SURFACE, (z0 + z1) / 2), (abs(x1 - x0), 0.04, abs(z1 - z0)), 0x497666, 0.32,
+     0.04, opacity=0.36, texture="pool", repeats=(43, 1, 5.2))
 # River stones on the bed: rounded, flat-lying cobbles in greys, ochres and
 # algae greens, crowded on the inside of bends and in the shallows by the
 # banks, sparse down the current. Ankle-high at most, so they never pose
@@ -893,8 +895,8 @@ while _bed < 74:
     off = STREAM_HALF * (0.15 + 0.8 * math.sqrt(_rb())) * side
     u = stream_u(v) + off
     x, z = W(u, v)
-    s = 0.22 + 0.5 * _rb() * (0.5 + 0.5 * abs(off) / STREAM_HALF)
-    deco("sphere", (x, WATER_FLOOR - 0.02, z), (s, min(0.2, 0.3 * s), s * (0.6 + 0.35 * _rb())),
+    s = 0.38 + 0.68 * _rb() * (0.5 + 0.5 * abs(off) / STREAM_HALF)
+    deco("sphere", (x, WATER_FLOOR + 0.04, z), (s, min(0.28, 0.4 * s), s * (0.6 + 0.35 * _rb())),
          _BED[int(_rb() * 7) % 7], 0.9, rot=yaw_q(_rb() * 6.28), texture="paving", repeats=(0.3, 0.3, 0.3))
     _bed += 1
 # Broken shale shoals and ferns gather on alternate bends. Leave the
@@ -1246,6 +1248,19 @@ for k, (u, v, rad) in enumerate(grove_sites):
             continue
         name = ("fern02", "fern02", "shrub04", "fern02", "shrub02")[(j + k) % 5]
         plant(name, fu, fv, 0.9 + 0.7 * r(), 900 + 8 * k + j)
+# Tight islands of new growth around the established ferns. Keep the
+# edges low and broken so the gaps between groves still read as paths.
+shoot = rand_stream(791)
+for k, (u, v, rad) in enumerate(grove_sites):
+    for j in range(6):
+        a = j * 2.4 + k
+        rr = rad * (0.36 + 0.55 * shoot())
+        for m, name in enumerate(("privet", "fern02", "grass", "grass", "shrub04")):
+            fu = u + rr * math.cos(a) + 1.6 * (shoot() - 0.5)
+            fv = v + rr * math.sin(a) + 1.6 * (shoot() - 0.5)
+            if clear(fu, fv):
+                scale = (0.35, 1.13, 2.1, 2.7, 1.54)[m]
+                plant(name, fu, fv, scale * (0.8 + 0.45 * shoot()), k * 30 + j * 5 + m)
 # The impassable thickets round the edge: a dense band of bamboo on the
 # embankment, with an invisible bank behind it.
 r = rand_stream(4242)
@@ -1314,6 +1329,19 @@ while placed < 240:
     scenery.append({"name": "fir" if placed % 3 else "pine", "pos": [r4(x), r4(ground(u, v) - 0.3), r4(z)],
                     "rot": yaw_q(placed * 0.7), "scale": [r4(s)] * 3})
     placed += 1
+# Stagger dark evergreen silhouettes on the near and middle slopes.
+# Distant spires remain visible between the stands through the valley haze.
+woods = rand_stream(4175)
+for side in range(4):
+    for stand in range(17):
+        along = -92 + stand * 11 + 6 * woods()
+        depth = HALF + 12 + 30 * woods()
+        for i in range(5):
+            d = depth + 12 * woods()
+            t = along + 14 * (woods() - 0.5)
+            u, v = ((d, t), (-d, t), (t, d), (t, -d))[side]
+            if abs(u - stream_u(v)) > 13:
+                plant("distant_fir", u, v, 0.54 + 0.84 * woods(), side * 85 + stand * 5 + i)
 # Valley mist comes from the scene fog alone (see "environment"): the old
 # translucent mist volumes had hard rims that read as grey walls behind
 # the trees, against the brief's "no artificial boundary walls".
@@ -1381,8 +1409,8 @@ m = {
     # The sun sits lower and warmer so the culms throw long bars of shade
     # across the moss; the shade itself is cooler and greener, and the far
     # haze takes the blue-green of the valley rather than plain grey.
-    "environment": {"fog_color": 0xE2E3D6, "sky_tint": 0xFFEACD, "fog_start": 80.0, "fog_end": 402.0, "ambient_brightness": 11400.0,
-                    "sun_direction": [0.54, 0.32, 0.66], "sun_color": 0xFFDEAE, "ambient_tint": 0xDAE9D4},
+    "environment": {"fog_color": 0xD5DDD4, "sky_tint": 0xFFF2DF, "fog_start": 80.0, "fog_end": 402.0, "ambient_brightness": 11400.0,
+                    "sun_direction": [0.54, 0.32, 0.66], "sun_color": 0xFFE6C8, "ambient_tint": 0xD4E5DF},
 }
 assert len(falls) <= 64, len(falls)
 # Mirror the art budgets the map tests hold the garden to.

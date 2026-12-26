@@ -104,7 +104,7 @@ def deco(shape, pos, size, color, rough=0.9, metal=0.0, rot=None, **extra):
 
 # Lamps: map lights are in lumens against a 9900 lux moon, so a lantern needs
 # around a hundred times its old output to pool warm light on the plaster.
-LUMENS = 95.0
+LUMENS = 116.0
 GLOW = 14.0  # emissive gain for lantern glass, to read as the light's source
 
 
@@ -334,7 +334,7 @@ SILL = 0xB59E7A
 
 # Hand-laid lime-and-clay render over the adobe: warm, pale and patchy, so the
 # walls catch the moon and lamplight instead of reading as dark boxes.
-RENDER_TONES = (0xE6C9A0, 0xDDBD92, 0xEAD2AE, 0xD4B286)
+RENDER_TONES = (0xFFF2D8, 0xF5D29E, 0xFFE7BA, 0xE6C496)
 render_rng = Rng(8123)
 
 
@@ -1150,10 +1150,10 @@ solid("water", (0, -0.9, pz), (60, 0.6, pw), 0x3A3626)
 # headings, so the ripple light never lines up into a visible tile. The
 # shoreline is wherever the sand rises through the water: irregular, with no
 # flat disks or seams of our own.
-deco("box", (0, -0.15, pz), (60, 0.04, pw), 0x10252C, 0.03, 0.0, opacity=0.6)
-deco("box", (0, -0.128, pz), (60, 0.008, pw), 0x528698, 0.32, 0.0, opacity=0.7,
+deco("box", (0, -0.15, pz), (60, 0.04, pw), 0x0C434E, 0.84, 0.0, opacity=0.84)
+deco("box", (0, -0.128, pz), (60, 0.008, pw), 0x217E98, 0.46, 0.0, opacity=0.92,
      texture="pool", repeats=(60 / 4.5, 0.01, pw / 4.5))
-deco("box", (0, -0.138, pz), (74, 0.008, 78), 0x6B969E, 0.18, 0.0, yaw_q(0.61), opacity=0.42,
+deco("box", (0, -0.138, pz), (74, 0.008, 78), 0x418592, 0.59, 0.0, yaw_q(0.61), opacity=0.22,
      texture="pool", repeats=(74 / 11.0, 0.01, 78 / 11.0))
 # Wet sand: overlapping damp lobes where the water laps the shore.
 start = len(decorations)
@@ -1322,7 +1322,7 @@ for rank, (dist, count) in enumerate(((178.0, 15), (240.0, 11))):
         # gentle crest, not tall domes that facet into rocky peaks.
         length = r(110.0, 170.0) * (1 + 0.3 * rank)
         depth = r(60.0, 85.0)
-        top = (15.0 + 9.0 * rank) * r(0.8, 1.15) * (1 - 0.45 * moonward)
+        top = (20.0 + 14.0 * rank) * r(0.8, 1.15) * (1 - 0.28 * moonward)
         if u < 0 and v < 100.0 + depth / 2 + 20.0:
             # Moonward of the arena: low enough that the shadow ends outside it.
             top = max(5.0, min(top, 0.42 * (abs(u) - depth / 2 - 104.0)))
@@ -1377,8 +1377,8 @@ m = {
         # pale horizon haze layers the far dunes, while the sky stays dark
         # enough for the stars.
         "fog_color": 0x344D72, "fog_start": 55.0, "fog_end": 380.0,
-        "sun_direction": [0.29, 0.46, 0.85], "sun_illuminance": 9900.0,
-        "ambient_brightness": 7200.0, "sun_color": 0xB2D7FF, "ambient_tint": 0x9CC4FF,
+        "sun_direction": [0.49, 0.42, 0.85], "sun_illuminance": 9900.0,
+        "ambient_brightness": 7200.0, "sun_color": 0xA4CFFF, "ambient_tint": 0x9CC4FF,
         "sky_tint": 0x14223A,
     },
     "ladders": ladders,

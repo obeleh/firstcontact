@@ -182,7 +182,7 @@ ROT_X = lambda t: axis_q((1, 0, 0), t)  # noqa: E731
 ROT_Z = lambda t: axis_q((0, 0, 1), t)  # noqa: E731
 
 
-def beam(f, a0, y0, b0, a1, y1, b1, t=0.16, color=TIMBER, depth=0.07):
+def beam(f, a0, y0, b0, a1, y1, b1, t=0.16, color=TIMBER, depth=0.14):
     """A timber strip on a facade between two local points in a plane of
     constant a or b (the strip's thickness points out of the wall)."""
     da, dy, db = a1 - a0, y1 - y0, b1 - b0
@@ -226,12 +226,12 @@ def window_deco(f, a, y, b, normal, w=0.95, h=1.3, shutter=None, sill=True, mull
             fdeco(f, shape, a + sign * off, y + dy, b + along, depth, sy, sz_along, color, rough, metal,
                   texture=tex)
 
-    put(0.1, 0, h + 0.18, w + 0.18, FRAME, 0.06)
+    put(0.075, 0, h + 0.18, w + 0.18, FRAME, 0.16)
     # Vary curtain tint and interior shade between neighbouring rooms.
     glass = (0xC1DAEA, 0xFFF3CF, 0x889BAB, 0xDAE3EC, 0x998E89)[round(13*a + 3*b + 7*y) % 5]
-    put(0.135, 0, h - 0.06, w - 0.1, glass, 0.03, 0.49, 0.03, tex="casement")
+    put(0.16, 0, h - 0.06, w - 0.1, glass, 0.03, 0.49, 0.03, tex="casement")
     if mullion:
-        put(0.16, 0, h - 0.06, 0.07, FRAME, 0.04)
+        put(0.19, 0, h - 0.06, 0.07, FRAME, 0.04)
     if head:
         # A moulded head proud of the frame: it casts a shadow line on the glass.
         put(0.17, 0, 0.13, w + 0.42, STONE_DARK, 0.2, 0.9, dy=h / 2 + 0.16, tex="paving")
@@ -240,7 +240,7 @@ def window_deco(f, a, y, b, normal, w=0.95, h=1.3, shutter=None, sill=True, mull
     if shutter is not None:
         # One planked board behind the frame shows as a folded-back,
         # board-and-batten shutter leaf on either side.
-        put(0.085, 0, h, w + 0.95, shutter, 0.03, 0.8, tex="planks")
+        put(0.06, 0, h, w + 0.95, shutter, 0.13, 0.8, tex="planks")
     if flowers is not None:
         # A planked window box with geraniums spilling over it.
         put(0.36, 0, 0.26, w + 0.1, 0x6A4426, 0.3, 0.85, dy=-h / 2 - 0.02, tex="planks")
@@ -308,6 +308,11 @@ def entrance(f, a, b, normal, color=0x5A3A22, glow=True):
 
     put(0.06, 2.9, 1.6, 0xE8DCCC, 0.12, 1.4, 0.9, "sandstone")
     put(0.1, 2.1, 1.1, color, 0.08, 1.05, 0.7, "planks")
+    # Raised oak panels edged by dark stiles, with a brass latch.
+    for y in (0.57, 1.53):
+        put(0.155, 0.78, 0.82, 0x96673D, 0.055, y, 0.8, "wood")
+    da, db = (0.39, sign * 0.21) if axis == "b" else (sign * 0.21, 0.39)
+    fdeco(f, "sphere", a + da, 1.05, b + db, 0.12, 0.12, 0.12, 0xDEB86C, 0.4, 0.65)
     extra = {"emissive": [0.12, 0.08, 0.03]} if glow else {}
     put(0.13, 0.4, 1.0, GLASS_WARM, 0.03, 2.45, 0.2, **extra)
     put(0.2, 0.08, 1.7, STONE, 0.3, 0.04, 0.95, "paving")  # a worn threshold, flush enough to walk over
@@ -408,7 +413,8 @@ def gable_roof(f, L, D, H, wall, roof, timbered, overhang=0.5, chimney=None, fas
             for side in (-1, 1):
                 post = side * D / 4
                 beam(f, a, H, post, a, H + D / 4, post)
-                beam(f, a, H, side * (D / 2 - 0.22), a, H + D / 4 - 0.22, post, depth=0.06)
+                # Brace the outer triangle from the post foot to the rafter.
+                beam(f, a, H, post, a, H + D / 8, side * 3 * D / 8, depth=0.12)
 
 
 def bays(width, bay=2.4):
@@ -449,10 +455,12 @@ def facade_timber(f, L, D, y0, y1, floors, bay=2.4, skip_faces=(), hero_faces=()
                 ya, yb = y0 + (y1 - y0) * k / floors, y0 + (y1 - y0) * (k + 1) / floors
                 step = other / n
                 if low:
-                    yb = ya + 0.42
+                    yb = ya + min(0.72, (yb - ya) / 2 - 0.86)
                 for corner in (-1, 1):
                     t0 = corner * other / 2
-                    t1 = corner * (other / 2 - step * (0.28 if low else 1.0))
+                    t1 = corner * (other / 2 - step * (0.34 if low else 1.0))
+                    if low:
+                        t0, t1 = t1, t0
                     if face == "b":
                         beam(f, t0, ya + 0.1, off, t1, yb - 0.1, off, t=0.13)
                     else:
@@ -533,6 +541,14 @@ def house(u, v, phi, L, D, H, wall, tier, roof=ROOF, timbered=True, shutter=None
                       seed)
             # Attic windows over the collar beam and a small one near the peak.
             Dj = D + 2 * j
+            # A collar above the paired lights and a central stud between
+            # them. Keep the two high braces outside the small peak light.
+            face = end * (L / 2 + j + 0.035)
+            collar = H + Dj / 4 - 0.08
+            beam(f, face, collar, -Dj / 4, face, collar, Dj / 4, depth=0.12)
+            beam(f, face, H, 0, face, collar, 0)
+            for s in (-1, 1):
+                beam(f, face, collar, s * Dj / 7, face, H + Dj / 2 - 0.7, s * 0.7, depth=0.13)
             for bb in (-Dj / 7, Dj / 7):
                 window_deco(f, end * (L / 2 + j), H + 1.05, bb, normal, w=0.7, h=1.0, mullion=True, head=True,
                             flowers=FLOWERS[(seed + 1) % 4] if bb > 0 else None)
@@ -547,6 +563,10 @@ def house(u, v, phi, L, D, H, wall, tier, roof=ROOF, timbered=True, shutter=None
             window_deco(f, end * (L / 2 + j), y, b, normal, w=w, h=1.3, shutter=shutter)
     # A dressed stone plinth round the foot of the walls.
     fdeco(f, "box", 0, 0.2, 0, L + 0.12, 0.6, D + 0.12, STONE_DARK, 0.95, texture="paving")
+    if hero:
+        # A damp, rough stone toe and a projecting drip edge beneath the plaster.
+        fdeco(f, "box", 0, 0.08, 0, L + 0.17, 0.19, D + 0.17, 0x918674, texture="cobblestone", period=1.2)
+        fdeco(f, "box", 0, 0.51, 0, L + 0.19, 0.095, D + 0.19, 0xD6BF9F, texture="sandstone")
     # Weeds and moss tufts in the gutter where the plinth meets the setts.
     for k, (ta, tb) in enumerate(((0.42, 0.5), (-0.31, -0.5), (0.5, -0.18), (-0.5, 0.27))):
         x, z = f.at(ta * (L + 0.5), tb * (D + 0.5))
@@ -604,7 +624,9 @@ def hero_face(f, normal, ground_w, upper_w, ground_off, upper_off, g, H, floors,
         if (i + seed) % 3 == 0:
             a, b = at((centres[i] + centres[i + 1]) / 2 * scale, ground_off + out * 0.3)
             x, z = f.at(a, b)
-            model(("shrub03", "privet", "shrub02")[(i + seed) % 3], (x, f.y, z), 0.42, seed + i)
+            fdeco(f, "cylinder", a, 0.19, b, 0.45, 0.38, 0.45, 0xBA6343, texture="limewash")
+            fdeco(f, "cylinder", a, 0.36, b, 0.5, 0.09, 0.5, 0xD58359, texture="limewash")
+            model(("shrub03", "privet", "shrub02")[(i + seed) % 3], (x, f.y + 0.3, z), 0.54, seed + i)
 
 
 def door_deco(f, a, b, normal, color=0x5A3A22):
@@ -821,7 +843,11 @@ def crate_stack(u, v, y, seed):
     x, z = W(u, v)
     rot = yaw_q(seed * 0.37)
     solid("wood", (x, y + 0.45, z), (1.8, 0.9, 0.9), rot, collision_only=True)
-    deco("box", (x, y + 0.45, z), (1.8, 0.9, 0.9), 0xFFDBAA, 0.85, rot=rot, texture="planks")
+    deco("box", (x, y + 0.45, z), (1.8, 0.9, 0.9), 0xFFDBAA, 0.85, rot=rot, texture="planks", period=0.78)
+    for side in (-1, 1):
+        dx, _, dz = q_rot(rot, (0, 0, side * 0.46))
+        deco("box", (x + dx, y + 0.45, z + dz), (1.51, 0.105, 0.06), 0xB98956, 0.85,
+             rot=q_mul(rot, ROT_Z(side * 0.51)), texture="wood")
     for offset in (-0.68, 0.68):
         deco("box", (x + offset * math.cos(seed * 0.37), y + 0.45, z - offset * math.sin(seed * 0.37)),
              (0.065, 0.92, 0.92), 0x605049, 0.65, 0.4, rot=rot)
@@ -1532,7 +1558,7 @@ tree(7, 64, HIGH, "birch", 1.5, 9)
 wf = Frame(-12, 54, 0, HIGH)
 fbox(wf, "stone", 0, 0.45, 0, 2.2, 0.9, 2.2, STONE, "paving")
 for a in (-0.9, 0.9):
-    fdeco(wf, "box", a, 1.8, 0, 0.18, 1.9, 0.18, TIMBER, 0.85, texture="wood")
+    fdeco(wf, "box", a, 1.97, 0, 0.18, 2.24, 0.18, TIMBER, 0.85, texture="wood")
 # Seat both rafters on the same ridge, with one eave on each side.
 pitch = 0.4
 ridge = 3.14
@@ -1541,8 +1567,18 @@ for side in (-1, 1):
           2.6, 0.12, 1.6, ROOF, 0.85, local=ROT_X(side * pitch), texture="roof_tile")
 fdeco(wf, "box", 0, ridge + 0.04, 0, 2.68, 0.13, 0.19, ROOF_DARK, 0.83, texture="roof_tile")
 for a in (-0.9, 0.9):
-    fdeco(wf, "box", a, 2.89, 0, 0.18, 0.4, 0.18, TIMBER, 0.85, texture="wood")
     fdeco(wf, "box", a, 2.64, 0, 0.16, 0.15, 2.18, TIMBER, 0.85, texture="wood")
+# Hand-cranked windlass, hemp coil and a suspended iron-bound pail.
+fdeco(wf, "cylinder", 0, 2.15, 0, 0.23, 2.24, 0.23, 0xB7854F, local=ROT_Z(math.pi / 2), texture="wood")
+fdeco(wf, "cylinder", 0, 2.15, 0, 0.3, 0.46, 0.3, 0xCDB083, local=ROT_Z(math.pi / 2), texture="planks", period=0.22)
+fdeco(wf, "box", 1.13, 1.96, 0, 0.065, 0.45, 0.065, IRON)
+fdeco(wf, "cylinder", 1.26, 1.77, 0, 0.08, 0.28, 0.08, TIMBER, local=ROT_Z(math.pi / 2), texture="wood")
+fdeco(wf, "cylinder", 0, 1.87, 0.14, 0.035, 0.56, 0.035, 0xCDB083)
+for side in (-1, 1):
+    beam(wf, 0, 1.6, 0.14, side * 0.19, 1.4, 0.14, 0.025, IRON, 0.025)
+    fdeco(wf, "cylinder", 0, 1.24 + side * 0.14, 0.14, 0.405, 0.045, 0.405, IRON)
+fdeco(wf, "cylinder", 0, 1.24, 0.14, 0.38, 0.36, 0.38, 0xB08C61, texture="planks", period=0.45)
+fdeco(wf, "cylinder", 0, 1.423, 0.14, 0.32, 0.01, 0.32, 0x392F29)
 for u, v in ((-12, 48), (24, 50), (-14, 66), (30, 66)):
     lamp(u, v, HIGH, light=True)
 for i, (u, v) in enumerate([(-8, 64), (22, 62), (-18, 50), (14, 48)]):
