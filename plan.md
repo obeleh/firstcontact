@@ -282,7 +282,7 @@ output is already enabled in both FPS-03 baselines.
 
 ## FPS-03 · Limit work to visible shadow receivers
 
-IN PROGRESS. Compare the shipped v0.268.1 renderer with its stock path,
+BLOCKED pending FPS-18. Compare the shipped v0.268.1 renderer with its stock path,
 then test conservative cascade culling on 23b5db6 with the same renderer
 and bot code in both modes. Keep 2560×1440 High, MSAA 4×, four 4096
 shadow maps, the existing light projection, fog and full distance. Preserve
@@ -494,3 +494,117 @@ tests and 408 client tests passed, one client test ignored.
 Nine matched 1440p views without bots, including indoor, outdoor and
 night vision shots, showed no obvious loss of lighting or shadows.
 Live multiplayer and other hardware remain unverified.
+
+## FPS-18 · Raise the frame rate floor to 110 FPS
+
+IN PROGRESS. Engine candidate implemented locally, floor unverified. A slow interval exceeds 1000/110 ms. Track counts and
+streaks alongside 1% lows, p99, max and the 5 ms goal. On the prior
+six-bot run 30 of 41 misses were in West Alley. Target p99 at or
+below 9.09 ms, no consecutive misses and a 1% low of 110 FPS. Test
+whether batching shadow passes reduces CPU submission and GPU waits.
+Compare against 7393741 in offscreen High 1440p MSAA 4× through the
+same six-bot Embassy route, 2,016 warm-up and 2,016 measured frames.
+Use the fixed firing schedule from FPS-17 for reproducibility. Retain
+only repeatable gains over 1% with better tails and identical settings.
+
+### Tests in one match
+
+Built a temporary release client with the FPS-17 light schedule and
+switches for batching and dormant views. Alternated 84-frame blocks
+in ABBA BAAB order within each view, reversed the next match and kept
+offsets 10–79. Counts below include only these block interiors. Use
+whole matches for streaks. Both paths used the same binary, with the
+control issuing one task per shadow pass. The temporary client staged
+the control passes individually. This can add CPU overhead compared
+with the prior clean build.
+
+- Batching alone reduced West Alley misses from 444 to 57 per 840
+  frames without concurrent compilation. Median FPS rose 109.5 → 127.3
+  and p99 fell 15.57 → 10.34 ms. The trial with compiler overlap had
+  more misses (589 → 800) and lost 11.6% median FPS.
+- Rejected skipping dormant views on its own. Two whole West Alley
+  launches with no compiler during measurement gave 92 → 573 misses
+  per 2,016 frames even though the median rose from 117.3 to 127.3.
+  The six frames during a pulse were particularly slow.
+- Combined both changes. West Alley misses fell 459 → 12 then
+  531 → 76 per 840 frames. Both runs were free of compiler overlap.
+  Across 1,680 frames per path median FPS rose 106.9 → 142.9, p99
+  fell 16.55 → 10.56 ms, max rose 22.02 → 22.38 ms and the 1% low
+  improved from 57.7 to 75.4 FPS.
+- On the ordinary route with no extra lights, misses fell 83 → 29
+  then 66 → 6. The second launch overlapped compilation. Across
+  1,680 frames per path median FPS rose 169.4 → 171.2 (+1.07%),
+  p99 fell 12.35 → 9.74 ms and 1% low rose 69.8 → 83.8 FPS,
+  but max rose 15.99 → 20.69 ms.
+
+### Whole matches under sustained fire
+
+Kept the setting fixed for all 4,032 frames in West Alley, including
+the warm-up. These launches had different host loads and bot actions.
+CPU percentages below are medians across the measured seconds for all
+other processes, with 100% representing a single core. Compiler samples
+come from one-second process checks. The lack of a compiler does not
+guarantee an idle host.
+
+| Mode | Other CPU | Compiler | Misses / 2,016 | Streak | Median FPS | p99 / max ms | 1% low FPS |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| Control | 336% | yes | 98 | 7 | 121.1 | 11.61 / 18.95 | 71.8 |
+| Batch | 290% | yes | 36 | 1 | 121.2 | 9.19 / 10.24 | 107.0 |
+| Batch | 602% | yes | 542 | 139 | 118.7 | 42.33 / 118.52 | 15.2 |
+| Control | 880% | warm-up | 1,308 | 165 | 90.1 | 30.60 / 60.16 | 26.7 |
+| Combined | 573% | no | 283 | 14 | 120.8 | 11.29 / 18.89 | 78.0 |
+| Combined | 696% | no | 1,337 | 113 | 100.8 | 26.13 / 95.40 | 27.5 |
+
+The combined change improved the alternating comparisons. The full
+matches do not establish a sustained 110 FPS floor. Keep the candidate
+local. The diagnostic build batched all shadows of a camera together.
+The clean version batches up to ten passes (one cube plus four cascades)
+on macOS, leaving larger scenes parallel. It keeps clear/load decisions
+in graph order and each pass's shadow texture, samples and diagnostics.
+Other platforms keep one pass per buffer and the prior handling of
+dormant shadows. No changes to shadow distance, filtering or resolution.
+
+### Local verification
+
+Bevy 92d0943 on top of 7393741. Used the same bevy_pbr paths override
+as FPS-17 with `cargo build --release --locked --bin first-contact`.
+The two `cargo test --release --locked -p <package> --lib` runs passed
+3 bevy_pbr and 408 fc-client tests with one client test ignored.
+`cargo fmt --all --check`, rustfmt on the changed light module and
+`python3 scripts/lint-changed.py origin/main --release` passed.
+The client logs both floors, with a test for exact budgets and streaks
+ending on the last frame. No trial switches or extra lights in the
+final build. The game pin is still 3397efe.
+
+The trial build captured nine pairs with FC_SHOT_DIR, FC_SHOT_SETTLE=96
+and no bots. Mean absolute RGB differences were 0.08–0.97 out of 255.
+West Alley, taxi and night vision comparisons showed no obvious lighting
+loss. Motion and live multiplayer are unverified.
+
+### Final binaries, ordinary route
+
+Compared clean 7393741 and 92d0943 builds via the offscreen six-bot
+command in docs/profiling.md with FC_STOCK_RENDERER=0. Measured each
+full lap after 2,016 warm-up frames. Kept cuts and the entire tail.
+The first four launches used ABBA order. After the compiler stopped,
+the extra pair used BA. New compilations started during the retry.
+
+| Mode | Other CPU | Compiler | Misses / 2,016 | Streak | Median FPS | p99 / max ms | 1% low FPS |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| Control | 285% | none | 27 | 4 | 205.8 | 9.55 / 22.17 | 77.2 |
+| Candidate | 1008% | active | 818 | 96 | 118.7 | 56.06 / 131.61 | 13.6 |
+| Candidate | 579% | active | 78 | 11 | 166.4 | 15.37 / 93.78 | 30.8 |
+| Control | 507% | active | 148 | 8 | 162.0 | 23.12 / 96.23 | 23.2 |
+| Candidate | 1133% | active | 1362 | 160 | 98.9 | 59.69 / 133.98 | 12.8 |
+| Control | 1159% | active | 355 | 21 | 148.1 | 50.45 / 124.56 | 14.5 |
+| Candidate | 278% | idle cargo | 16 | 2 | 182.7 | 8.94 / 27.67 | 89.2 |
+
+A final candidate launch after compilation stopped had an idle Cargo
+process. P99 met the 110 FPS budget at 8.94 ms. There were 16 misses,
+11 in the taxi view, with two consecutive at most. Compared with the
+only quiet control, the median fell and maximum rose, while p99 and
+1% low improved. Under heavy load the last BA pair also showed more
+misses with the candidate. Bot actions vary. This is insufficient to
+claim a general speedup or a stable floor. Keep the engine pin unchanged.
+Next isolate the taxi transition and record frame waits near the
+remaining spikes before deciding whether to adopt the candidate.
