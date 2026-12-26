@@ -3738,6 +3738,63 @@ mod tests {
         }
     }
 
+    /// The noughts-and-crosses blocks have been spun and came to rest at
+    /// random angles on their axles (#813). Each block stops a shot, and the
+    /// cracks between turned blocks let shots through.
+    #[test]
+    fn embassy_noughts_and_crosses_blocks_rest_turned_with_open_cracks() {
+        // Board-space rows and columns of the block axles.
+        const ROWS: [f32; 3] = [0.708, 1.12, 1.532];
+        const COLS: [f32; 3] = [-0.44, 0.0, 0.44];
+        let map = fixture(Level::Embassy);
+        let world = map.to_range(Level::Embassy).expect("embassy validates");
+        for x in [-4.615_f32, 4.615] {
+            let face = x.signum() * 0.6;
+            let mut angles = Vec::new();
+            for y in ROWS {
+                for z in COLS {
+                    let centre = Vec3::new(x, y, -48. + z);
+                    let block = map
+                        .solids
+                        .iter()
+                        .find(|s| {
+                            Vec3::from_array(s.pos).distance(centre) < 0.01 && s.size[1] > 0.3
+                        })
+                        .unwrap_or_else(|| panic!("a block turns on its axle at {centre}"));
+                    // Turned only about the axle, which runs along the board.
+                    let turn = Quat::from_array(block.rot);
+                    assert!((turn * Vec3::Z).z.abs() > 0.999, "{turn} at {centre}");
+                    // Where its face points. Half a turn shows the other face.
+                    let normal = turn * Vec3::X;
+                    angles.push(normal.y.atan2(normal.x).to_degrees().rem_euclid(360.));
+                    let hit = world
+                        .ray(centre + Vec3::X * face, -Vec3::X * face.signum(), 1.)
+                        .expect("a block stops a shot at its axle");
+                    // A turned block reaches up to 0.214 m from its axle.
+                    assert!(hit.point.distance(centre) < 0.22, "{centre}: {}", hit.point);
+                }
+            }
+            // Blocks spun by hand rest at different angles, not in rows.
+            angles.sort_by(f32::total_cmp);
+            angles.dedup_by(|a, b| (*a - *b).abs() < 5.);
+            assert!(angles.len() >= 7, "{angles:?}");
+            // Some straight shots across the board pass between the blocks.
+            let mut open = 0;
+            for i in 0..40 {
+                for k in 0..40 {
+                    let y = 0.55 + 1.15 * i as f32 / 39.;
+                    let z = -48. - 0.62 + 1.24 * k as f32 / 39.;
+                    let from = Vec3::new(x + face, y, z);
+                    open += usize::from(world.ray(from, -Vec3::X * face.signum(), 1.2).is_none());
+                }
+            }
+            assert!(
+                open > 160,
+                "only {open} of 1600 shots pass the board at {x}"
+            );
+        }
+    }
+
     /// Every shrub standing on a box stays inside the box's top (#411).
     /// `shrub.glb` is a long, thin strip that runs from its pivot along
     /// local -X, so a large or turned shrub can reach past a planter and
@@ -3789,7 +3846,11 @@ mod tests {
         let map = fixture(Level::Embassy);
         let spot =
             |p: [f32; 3]| (-20.05..-16.35).contains(&p[0]) && (-51.22..-48.22).contains(&p[2]);
-        let old = |p: [f32; 3]| (-7.45..-3.75).contains(&p[0]) && (-49.45..-46.45).contains(&p[2]);
+        // The noughts-and-crosses board now stands there, on metal axles (#813).
+        let board = |p: [f32; 3]| (p[0] + 4.615).abs() < 0.01;
+        let old = |p: [f32; 3]| {
+            (-7.45..-3.75).contains(&p[0]) && (-49.45..-46.45).contains(&p[2]) && !board(p)
+        };
         assert!(
             !map.solids
                 .iter()
