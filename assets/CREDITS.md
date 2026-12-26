@@ -141,3 +141,11 @@ Original procedural artwork created for First Contact. Run the scripts from the 
 - `scripts/make-ripple-normals.py` generates `dune-normal.png` and `pool-normal.png` as linear tangent-space normals.
 - `scripts/make-map-surfaces.py` generates `cedar-post.png`, `pantile.png` and `pantile-normal.png` with NumPy and Pillow.
 - `scripts/make-date-leaf.py` draws the individual leaflets and midrib in `date-leaf.png` with Pillow.
+
+## Shop lettering
+
+The serif, sans and script faces on the Embassy shop fascias (`src/fonts/*.jhf`) are Hershey font data, drawn as antialiased strokes by `src/lettering.rs`. The data may be used, modified and redistributed with this acknowledgement:
+
+The Hershey Fonts were originally created by Dr. A. V. Hershey while working at the U. S. National Bureau of Standards.
+
+The format of the Font data in this distribution was originally created by James Hurt, Cognition, Inc., 900 Technology Park Drive, Billerica, MA 01821.

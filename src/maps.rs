@@ -2524,6 +2524,32 @@ mod tests {
     }
 
     #[test]
+    fn embassy_shop_fascias_are_signwritten_and_street_plates_are_not() {
+        use super::SignStyle::*;
+        let map = fixture(Level::Embassy);
+        let style = |text: &str| map.signs.iter().find(|s| s.text == text).unwrap().style;
+        for (text, want) in [
+            ("LUIGI'S PIZZA", Script),
+            ("LOAF AT FIRST SIGHT", Script),
+            ("SUE YOO & ASSOCIATES", Serif),
+            ("FIRE STATION", Serif),
+            ("GHILLIE & GRILL", Serif),
+            ("JOE'S GARAGE", Sans),
+            ("OUTDOOR GEAR", Sans),
+        ] {
+            assert_eq!(style(text), Some(want), "{text}");
+        }
+        // Street plates and the joke signpost keep the pixel font.
+        assert!(
+            map.signs
+                .iter()
+                .filter(|s| s.text.ends_with("STREET") || s.text.ends_with("ROAD"))
+                .all(|s| s.style.is_none())
+        );
+        assert_eq!(style("DUCKS ON STRIKE"), None);
+    }
+
+    #[test]
     fn embassy_pizza_place_is_luigis_pizza_behind_a_privet_hedge() {
         let map = fixture(Level::Embassy);
         let range = map.to_range(Level::Embassy).unwrap();
