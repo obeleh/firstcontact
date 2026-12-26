@@ -528,6 +528,26 @@ mod packed {
             }
         }
     }
+    /// Positions as plain `f32`s, each with a flag in the lowest bit of its
+    /// height, which moves it by well under a micrometre (#777).
+    pub mod flagged {
+        use super::*;
+        pub fn pack((v, flag): (Vec3, bool)) -> [f32; 3] {
+            let y = f32::from_bits(v.y.to_bits() & !1 | u32::from(flag));
+            [v.x, y, v.z]
+        }
+        pub fn unpack([x, y, z]: [f32; 3]) -> (Vec3, bool) {
+            (Vec3::new(x, y, z), y.to_bits() & 1 != 0)
+        }
+        pub fn serialize<S: Serializer>(v: &[(Vec3, bool)], s: S) -> Result<S::Ok, S::Error> {
+            let packed: Vec<[f32; 3]> = v.iter().map(|&p| pack(p)).collect();
+            serde::Serialize::serialize(&packed, s)
+        }
+        pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<(Vec3, bool)>, D::Error> {
+            let packed = Vec::<[f32; 3]>::deserialize(d)?;
+            Ok(packed.into_iter().map(unpack).collect())
+        }
+    }
     /// A velocity in centimetres per second, one `i16` per axis.
     pub mod speed {
         use super::*;
@@ -576,8 +596,10 @@ struct Snapshot {
     player: Player,
     others: Vec<Pose>,
     events: Vec<Event>,
-    /// Frag grenades in flight or rolling.
-    grenades: Vec<Vec3>,
+    /// Grenades in flight or rolling, and whether each is a smoke grenade,
+    /// so it is drawn as a canister (#777).
+    #[serde(with = "packed::flagged")]
+    grenades: Vec<(Vec3, bool)>,
     /// Recent frag explosions, repeated for a few ticks so a dropped
     /// snapshot cannot lose one.
     blasts: Vec<(u64, Vec3)>,
@@ -4941,7 +4963,7 @@ pub fn serve_with_art(
                 p.marks_sent = marks;
             }
         }
-        let grenades: Vec<_> = combat.frags.iter().map(|(_, f)| f.pos).collect();
+        let grenades: Vec<_> = combat.frags.iter().map(|(_, f)| (f.pos, f.smoke)).collect();
         let recent: Vec<_> = combat
             .blasts
             .iter()
@@ -5431,6 +5453,8 @@ mod prediction {
         pub predicted_ids: VecDeque<u64>,
         /// Frag grenades from the latest snapshot.
         pub grenades: Vec<Vec3>,
+        /// Which of `grenades` are smoke grenades (#777).
+        pub smoking: Vec<bool>,
         /// Frag explosions first seen in the last update.
         pub blasts: Vec<Vec3>,
         /// Smoke clouds from the latest snapshot.
@@ -5527,6 +5551,7 @@ mod prediction {
                 predicted_shot: None,
                 predicted_ids: default(),
                 grenades: vec![],
+                smoking: vec![],
                 blasts: vec![],
                 smokes: vec![],
                 sensors: vec![],
@@ -5918,7 +5943,7 @@ mod prediction {
                     map.set_pane_states(panes);
                 }
                 self.others = state.others;
-                self.grenades = state.grenades;
+                (self.grenades, self.smoking) = state.grenades.into_iter().unzip();
                 self.smokes = state.smokes;
                 self.own_sensors = (state.sensors.iter().enumerate())
                     .filter(|(i, _)| state.ours & 1 << i != 0)
@@ -8368,6 +8393,20 @@ mod tests {
     }
 
     #[test]
+    fn grenades_carry_their_kind_without_a_visible_shift() {
+        for (pos, smoke) in [
+            (vec3(-120.5, 3.2, 88.1), true),
+            (vec3(-120.5, 3.2, 88.1), false),
+            (vec3(1., 0., -1.), true),
+            (vec3(1., -0.75, 2000.), false),
+        ] {
+            let (back, flag) = packed::flagged::unpack(packed::flagged::pack((pos, smoke)));
+            assert_eq!(flag, smoke);
+            assert!(back.distance(pos) < 1e-6, "{pos} became {back}");
+        }
+    }
+
+    #[test]
     fn a_full_servers_snapshot_fits_one_datagram() {
         let pose = |id| Pose {
             stride: 13.7,
@@ -8404,7 +8443,7 @@ mod tests {
             },
             others,
             events: vec![],
-            grenades: vec![Vec3::ONE; 3],
+            grenades: vec![(Vec3::ONE, true); 3],
             blasts: vec![(u32::MAX as u64, Vec3::ONE); 3],
             smokes: vec![Smoke::new(Vec3::ONE); 2],
             sensors: vec![vec3(-3000., 300., 3000.); SENT_SENSORS],
@@ -9335,8 +9374,8 @@ mod tests {
         let encoded =
             transport::encode(&transport::Reply::Welcome(Level::Embassy, 3, revision)).unwrap();
         assert!(
-            encoded.starts_with(b"FC62"),
-            "expected FC62 tag, got {:?}",
+            encoded.starts_with(b"FC63"),
+            "expected FC63 tag, got {:?}",
             &encoded[..4.min(encoded.len())]
         );
         match transport::decode::<transport::Reply>(&encoded).unwrap() {
@@ -9358,7 +9397,7 @@ mod tests {
             b"FC29", b"FC30", b"FC31", b"FC32", b"FC33", b"FC34", b"FC35", b"FC36", b"FC37",
             b"FC38", b"FC39", b"FC40", b"FC41", b"FC42", b"FC43", b"FC44", b"FC45", b"FC46",
             b"FC47", b"FC48", b"FC49", b"FC50", b"FC51", b"FC52", b"FC53", b"FC54", b"FC55",
-            b"FC56", b"FC57", b"FC58", b"FC59", b"FC60", b"FC61",
+            b"FC56", b"FC57", b"FC58", b"FC59", b"FC60", b"FC61", b"FC62",
         ] {
             let mut legacy = tag.to_vec();
             legacy.extend_from_slice(&[0; 8]);
@@ -10536,6 +10575,8 @@ mod tests {
             client.update(cmd, &mut player, &mut map).unwrap();
             cues.extend_from_slice(client.grenade_cues());
             flying += usize::from(!client.grenades.is_empty());
+            assert_eq!(client.smoking.len(), client.grenades.len());
+            assert!(!client.smoking.contains(&true), "a frag is no canister");
             blasts.extend(client.blasts.iter().copied());
             std::thread::sleep(Duration::from_secs_f32(DT));
         }
@@ -11244,6 +11285,7 @@ mod tests {
         let (mut other_map, mut other) = watcher.world();
         let (mut blasts, mut slots, mut clouds) = (0, vec![], vec![]);
         let mut ignitions = Vec::new();
+        let mut canisters = 0;
         for tick in 0..400 {
             let cmd = Input {
                 switch: (tick == 16).then_some(WeaponSlot::Smoke),
@@ -11263,6 +11305,8 @@ mod tests {
                 _ => None,
             }));
             blasts += client.blasts.len();
+            assert_eq!(watcher.smoking.len(), watcher.grenades.len());
+            canisters += watcher.smoking.iter().filter(|s| **s).count();
             if slots.last() != Some(&player.slot) {
                 slots.push(player.slot);
             }
@@ -11282,6 +11326,7 @@ mod tests {
             "observer hears a single ignition at the cloud"
         );
         assert_eq!(blasts, 0, "smoke does not explode");
+        assert!(canisters > 0, "the other client sees a canister fly (#777)");
         assert_eq!(player.health.hp, 100, "smoke does not hurt");
         assert!(clouds.len() > 150, "the cloud hangs on: {}", clouds.len());
         let last = clouds.last().unwrap();

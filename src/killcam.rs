@@ -119,6 +119,7 @@ impl Replay {
         grenades: &mut super::frag::Grenades,
     ) {
         grenades.live.clear();
+        grenades.smoking.clear();
         let Some((death, blast)) = self.launcher else {
             return;
         };
@@ -356,6 +357,7 @@ pub fn update(
     let poses = link.recording.at(tick as f64);
     let Some(killer) = poses.iter().find(|p| p.id == replay.killer) else {
         grenades.live.clear();
+        grenades.smoking.clear();
         c.listener = None;
         return;
     };

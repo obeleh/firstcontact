@@ -2207,6 +2207,7 @@ fn simulate(
                 }
                 if !c.killcam {
                     grenades.live.clone_from(&link.grenades);
+                    grenades.smoking.clone_from(&link.smoking);
                     grenades.blasts.extend(&link.blasts);
                 }
                 grenades.smokes.clone_from(&link.smokes);
@@ -2340,6 +2341,7 @@ fn simulate(
         });
         c.frags = frags;
         grenades.live = c.frags.iter().map(|f| f.pos).collect();
+        grenades.smoking = c.frags.iter().map(|f| f.smoke).collect();
         grenades.smokes.clone_from(&c.smokes);
         grenades.sensors = c.sensors.iter().map(|&(pos, _)| pos).collect();
     }
