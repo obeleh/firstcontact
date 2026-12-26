@@ -1363,11 +1363,11 @@ MX, MV = -47.0, 2.0
 mf = Frame(MX, MV, 0, MID)
 # An octagonal Justitia-style fountain after the Roemerberg reference (ref03):
 # a carved, reeded sandstone basin with corner pilasters and cartouches, a
-# ring of bronze bosses around the basin, a pedestal
+# row of low wrought-iron swags around the basin, a pedestal
 # with lion-mask spouts, a fluted shaft and a dark bronze Justice figure
 # with raised sword and scales. Collision is unchanged: the eight basin
 # slabs and the 0.7 m column only.
-BASIN, BASIN_LIGHT, BASIN_DARK = 0xA77B62, 0xFFF1CE, 0x867363
+BASIN, BASIN_LIGHT, BASIN_DARK = 0xE2CDBE, 0xF0E4D6, 0xA89A8E
 BRONZE = 0x3F5148
 GILT = 0xB08E4A
 
@@ -1390,6 +1390,8 @@ def ring_at(r, u, t):
     return r * math.cos(t) - u * math.sin(t), r * math.sin(t) + u * math.cos(t)
 
 
+RAIL_R = 3.25
+RAIL_H = RAIL_R * math.tan(math.pi / 8)
 for k in range(8):
     t = k / 8 * 2 * math.pi
     side = yaw_q(-t + math.pi / 2)
@@ -1402,19 +1404,22 @@ for k in range(8):
     fdeco(mf, "box", a, 0.845, b, 2.95, 0.12, 0.62, BASIN_LIGHT, 0.88, local=side, texture="paving", period=1.4)
     # Carved reeds either side of an oval cartouche on every panel.
     for u in (-0.95, -0.6, 0.6, 0.95):
-        a, b = ring_at(3.425, u, t)
-        fdeco(mf, "cylinder", a, 0.49, b, 0.2, 0.61, 0.2, BASIN_LIGHT, 0.9, texture="paving", period=1.0)
-    a, b = ring_at(3.415, 0, t)
-    fdeco(mf, "sphere", a, 0.49, b, 0.82, 0.59, 0.18, BASIN_LIGHT, 0.85, local=side, texture="paving", period=0.8)
+        a, b = ring_at(3.4, u, t)
+        fdeco(mf, "cylinder", a, 0.52, b, 0.11, 0.52, 0.11, BASIN_LIGHT, 0.9, texture="paving", period=1.0)
+    a, b = ring_at(3.4, 0, t)
+    fdeco(mf, "sphere", a, 0.53, b, 0.62, 0.46, 0.12, BASIN_LIGHT, 0.85, local=side, texture="paving", period=0.8)
     # Pilaster over each corner joint.
     tv = t + math.pi / 8
     a, b = ring_at(3.6, 0, tv)
     fdeco(mf, "box", a, 0.53, b, 0.28, 0.7, 0.3, BASIN_LIGHT, 0.9, local=yaw_q(-tv + math.pi / 2),
           texture="paving", period=1.2)
-    # A bronze boss and gilded centre stand proud of the pale stone.
-    for r, size, tint in ((3.49, 0.44, BRONZE), (3.55, 0.24, GILT)):
-        a, b = ring_at(r, 0, t)
-        fdeco(mf, "sphere", a, 0.49, b, size * 1.25, size, 0.13, tint, 0.55, 0.58, local=side)
+    # Recess the ironwork into the carved face. Keep the 0.9 m rim
+    # walkable and the space above it clear of non-colliding bars.
+    pts = [(-RAIL_H, 0.76), (-0.67, 0.54), (0.0, 0.46), (0.67, 0.54), (RAIL_H, 0.76)]
+    for (u0, y0), (u1, y1) in zip(pts, pts[1:]):
+        a0, b0 = ring_at(3.54, u0, t)
+        a1, b1 = ring_at(3.54, u1, t)
+        seg(mf, (a0, y0, b0), (a1, y1, b1), 0.038, IRON)
 # Pedestal, lion-mask drum, fluted shaft and a moulded capital.
 fsolid(mf, "column", 0, 1.3, 0, 0.7, 2.6, 0.7)
 fdeco(mf, "cylinder", 0, 0.8, 0, 1.5, 0.22, 1.5, BASIN_DARK, 0.92, texture="paving", period=1.2)

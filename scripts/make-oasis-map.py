@@ -1331,7 +1331,7 @@ for rank, (dist, count) in enumerate(((178.0, 15), (240.0, 11))):
         if u < 0 and v < 100.0 + depth / 2 + 20.0:
             # Moonward of the arena: low enough that the shadow ends outside it.
             top = max(5.0, min(top, 0.42 * (abs(u) - depth / 2 - 104.0)))
-        tone = (0xE4D6BC, 0xD9CCB2)[rank] if moonward < 0.5 else (0xBDB8B0, 0xB0AEAC)[rank]
+        tone = (0xC2A678, 0xC9B493)[rank] if moonward < 0.5 else (0xB8ABA0, 0xABA397)[rank]
         yaw = math.atan2(-x, -z) + r(-0.25, 0.25)
         deco("sphere", (x, top - 2.6 * top / 2, z), (length, 2.6 * top, depth), tone, 0.98, 0.0,
              yaw_q(yaw), texture="sand", repeats=(length / 9.0, top / 9.0, depth / 9.0))
