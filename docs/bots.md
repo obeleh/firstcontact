@@ -50,11 +50,17 @@ teammates too, but they make no callouts.
   A nearby bot in front of a teammate engaging the same enemy strafes away from that firing lane.
   Close threats, blocked shots, cover and existing escort orders still take priority. Solo bots
   keep their normal combat movement.
+- **Human firing lanes:** even without a shot or target callout, bots steer away from the first
+  24 m of a teammate’s sightline. The check accounts for leaning, aim elevation and walls. A bot
+  already in the lane tries to step aside. Obstacles and unsafe drops can prevent a clear exit.
+- **Spacing:** mobile bots in combat bias their strafe away from teammates within 2.5 m.
+  A supporting bot can hold its angle while the mobile teammate creates room.
 - **Flanking (skill 2 and up):** when a teammate is fighting an enemy that this bot cannot see, the
   bot does not walk straight at them. It routes to a point 10 m from the enemy, swung 80° round from
-  the teammate's line, on its own side of that line. The teammate holds the enemy's attention from
-  the front while the bot comes in from the side. Once the bot reaches the point, or sees the enemy,
-  it fights as usual.
+  the teammate's line. If the post is blocked or occupied, the bot tries a narrower angle and
+  the opposite side. A new report more than 4 m from the previous flank target triggers replanning.
+  The teammate holds the enemy's attention from the front while the bot approaches from the side.
+  Once the bot reaches the point or sees the enemy, it fights as usual.
 - **Covering fire (skill 3 and up):** when a bot loses sight of its target while a teammate is
   flanking that target, it holds its position. For up to 2 s after it last saw the target, it fires
   bursts at the target's last position to keep them pinned down. It does not do this with fewer than

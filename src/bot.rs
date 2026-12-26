@@ -22,6 +22,8 @@ const STUCK_TICKS: u16 = 32;
 const HEARING_RANGE: f32 = 150.;
 /// A remembered enemy this far from the route's destination gets a new route.
 const REPLAN: f32 = 4.;
+/// Give nearby teammates room to strafe, in metres.
+const TEAM_SPACE: f32 = 2.5;
 /// Ticks a bot walks without routes after its routes keep failing.
 const NAV_REST: u32 = 64 * 5;
 /// Patrol spawns at least this far away, in metres.
@@ -81,6 +83,8 @@ pub struct Mate {
     pub engaging: Option<u64>,
     /// The enemy they are working round.
     pub flanking: Option<u64>,
+    /// Lean-aware eye and sight direction, only for human teammates.
+    pub sight: Option<(Vec3, Vec3)>,
 }
 
 /// An enemy a teammate can see, called out to the team.
@@ -93,6 +97,7 @@ pub struct Callout {
 
 /// Working round an enemy a teammate is fighting: walk to `point`, then in.
 struct Flank {
+    threat: Vec3,
     enemy: u64,
     point: Vec3,
     reached: bool,
@@ -586,7 +591,9 @@ impl Bot {
         if self.skill < 2 {
             return None;
         }
-        if self.flank.as_ref().is_none_or(|f| f.enemy != enemy.id) {
+        if self.flank.as_ref().is_none_or(|f| {
+            f.enemy != enemy.id || f.threat.distance_squared(enemy.feet) > REPLAN * REPLAN
+        }) {
             self.flank = None;
             // Leave someone on the direct approach rather than sending
             // every supporting bot around the same corner.
@@ -604,14 +611,28 @@ impl Bot {
             } else {
                 -1.
             };
-            let at =
-                enemy.feet + Quat::from_rotation_y(side * FLANK_ANGLE) * from_mate * FLANK_RANGE;
-            let floor = map
-                .ray(at + Vec3::Y * 3., Vec3::NEG_Y, 6.)
-                .filter(|h| h.normal.y > WALKABLE_NORMAL_Y)?;
+            // Prefer the near wing, but try a tighter angle and the other
+            // wing if the nominal post is inside a wall or already occupied.
+            let point = [side, side * 0.7, -side, -side * 0.7]
+                .into_iter()
+                .find_map(|turn| {
+                    let at = enemy.feet
+                        + Quat::from_rotation_y(turn * FLANK_ANGLE) * from_mate * FLANK_RANGE;
+                    let floor = map.ray(at + Vec3::Y * 3., Vec3::NEG_Y, 6.)?;
+                    let post = at.with_y(floor.point.y);
+                    (floor.normal.y > WALKABLE_NORMAL_Y
+                        && map.in_bounds(post)
+                        && map.fits(post + Vec3::Y * 0.02, STAND_HEIGHT)
+                        && self
+                            .mates
+                            .iter()
+                            .all(|m| m.feet.distance_squared(post) > TEAM_SPACE * TEAM_SPACE))
+                    .then_some(post)
+                })?;
             self.flank = Some(Flank {
                 enemy: enemy.id,
-                point: at.with_y(floor.point.y),
+                threat: enemy.feet,
+                point,
                 reached: false,
             });
         }
@@ -669,6 +690,54 @@ impl Bot {
                 crate::shot_trace::closest(eye, eye + dir * range, body.0, body.1);
             on_line.distance(on_body) < FRIENDLY_CLEARANCE
         })
+    }
+
+    /// Reserve a strip in front of a human even before the first shot.
+    /// Brake lateral approaches early, step out if already in it. Keep
+    /// the ordinary drop check after this steering correction.
+    fn yield_sightline(&self, map: &Range, me: &Player, yaw: f32, movement: Vec2) -> Vec2 {
+        let facing = Quat::from_rotation_y(yaw);
+        let planned = facing * Vec3::new(movement.x, 0., movement.y);
+        let mut best = 1.65;
+        let mut result = movement;
+        for mate in &self.mates {
+            let Some((eye, dir)) = mate.sight else {
+                continue;
+            };
+            let delta = me.feet - eye;
+            let flat = dir.with_y(0.);
+            let along = delta.dot(flat) / flat.length_squared().max(0.001);
+            if !(0.0..=24.).contains(&along) {
+                continue;
+            }
+            let hit_y = dir.y * along - delta.y;
+            let right = flat.cross(Vec3::Y).normalize_or_zero();
+            let offset = delta.dot(right);
+            if offset.abs() >= best
+                || !(-0.15..=me.height + 0.15).contains(&hit_y)
+                || map.ray(eye, dir, along).is_some()
+            {
+                continue;
+            }
+            let away = if offset.abs() < 0.05 {
+                right * self.strafe_sign
+            } else {
+                right * offset.signum()
+            };
+            let across = planned.dot(away);
+            let push = if offset.abs() < 1.05 { 1. } else { 0. };
+            if across >= push {
+                continue;
+            }
+            let desired = planned + away * (push - across);
+            let mut step = self.avoid_obstacles(map, me, desired.normalize_or_zero());
+            if step.dot(away) < -0.01 {
+                step = Vec3::ZERO;
+            }
+            result = (facing.inverse() * step).xz() * desired.length().min(1.);
+            best = offset.abs();
+        }
+        result
     }
 
     /// The bot's input for this tick. Routes are planned on `nav`, which all
@@ -849,6 +918,7 @@ impl Bot {
             None if suppress => (Vec2::ZERO, false),
             None => self.move_decision(map, nav, me, target.as_ref(), &params),
         };
+        let movement = self.yield_sightline(map, me, yaw, movement);
         let movement = self.keep_footing(map, me, yaw, movement);
         let aim = aim && !jog;
         let reload = reload || (holding && me.ammo < 12 && me.reload <= 0.);
@@ -1248,6 +1318,18 @@ impl Bot {
                         && side.abs() < 1.45
                         && rel.length_squared() < 100.)
                         .then_some(side.signum())
+                });
+                // The mobile teammate opens space. Do not drag a support
+                // shooter off a good angle just because the leader passed by.
+                let lane = lane.or_else(|| {
+                    if self.partner().is_some() {
+                        return None;
+                    }
+                    self.mates.iter().find_map(|mate| {
+                        let rel = me.feet - mate.feet;
+                        (rel.length_squared() < TEAM_SPACE * TEAM_SPACE)
+                            .then(|| right.dot(rel.xz()).signum())
+                    })
                 });
                 // Only the second bot of a pair anchors. Keep moving at
                 // close range, behind a teammate or without a clear shot.
@@ -1941,6 +2023,7 @@ mod tests {
             feet: me.feet,
             height: me.height,
             engaging: bot.engaging(),
+            sight: None,
             flanking: bot.flanking(),
         }
     }
@@ -1965,6 +2048,7 @@ mod tests {
             feet: vec3(0., 0., -16.),
             height: STAND_HEIGHT,
             engaging: None,
+            sight: None,
             flanking: None,
         };
         for _ in 0..64 * 6 {
@@ -2029,6 +2113,7 @@ mod tests {
             feet,
             height: STAND_HEIGHT,
             engaging: None,
+            sight: None,
             flanking: None,
         }
     }
@@ -2201,6 +2286,72 @@ mod tests {
     }
 
     #[test]
+    fn human_sight_deters_crossing_and_clears_a_stationary_blocker() {
+        let mut map = open_field();
+        let mut bot = Bot::new(3, 73);
+        let mut me = Player {
+            feet: vec3(0., 0., -5.),
+            ..default()
+        };
+        let eye = vec3(0., 1.55, 0.);
+        let mut human = human_at(Vec3::ZERO);
+        human.sight = Some((eye, Vec3::NEG_Z));
+        bot.see_team(&[human], &[]);
+        bot.assign_partner(1, 0);
+        let mut nav = Nav::default();
+        for _ in 0..64 {
+            nav.begin_tick();
+            bot.think(&map, &mut nav, &me, &[]).apply(&mut me, &map);
+        }
+        assert!(me.feet.x.abs() > 0.9, "still in the way at {}", me.feet);
+        for side in [-1., 1.] {
+            me.feet.x = 1.35 * side;
+            let step = bot.yield_sightline(&map, &me, 0., -Vec2::X * side);
+            assert!(step.x * side >= 0.);
+        }
+        me.feet = vec3(0., 0., -5.);
+        human.sight = Some((eye, Vec3::new(0., 1., -1.).normalize()));
+        bot.see_team(&[human], &[]);
+        assert_eq!(bot.yield_sightline(&map, &me, 0., Vec2::ZERO), Vec2::ZERO);
+        human.sight = Some((eye, Vec3::NEG_Z));
+        bot.see_team(&[human], &[]);
+        map.block("wall", vec3(0., 1.5, -2.), vec3(5., 3., 0.3), 0);
+        assert_eq!(bot.yield_sightline(&map, &me, 0., Vec2::ZERO), Vec2::ZERO);
+    }
+
+    #[test]
+    fn a_flanker_avoids_a_blocked_wing_and_tracks_a_moving_callout() {
+        let mut map = open_field();
+        let mut bot = Bot::new(3, 73);
+        let me = Player {
+            feet: vec3(2., 0., 0.),
+            ..default()
+        };
+        let mate = Mate {
+            engaging: Some(9),
+            ..human_at(Vec3::ZERO)
+        };
+        let mut call = Callout {
+            enemy: 9,
+            feet: vec3(0., 0., -18.),
+            height: STAND_HEIGHT,
+        };
+        map.block("wall", vec3(9., 2., -14.), vec3(5., 4., 8.), 0);
+        bot.see_team(&[mate], &[call]);
+        let at = bot
+            .flank_point(&map, &me, &bot.memories[0].clone())
+            .unwrap();
+        assert!(at.x < 0., "chose the blocked wing {at}");
+        call.feet.z -= 7.;
+        bot.see_team(&[mate], &[call]);
+        let next = bot
+            .flank_point(&map, &me, &bot.memories[0].clone())
+            .unwrap();
+        assert!((next.distance(call.feet) - FLANK_RANGE).abs() < 0.1);
+        assert!(at.distance(next) > REPLAN);
+    }
+
+    #[test]
     fn support_holds_a_clear_lane_but_moves_when_blocked_or_rushed() {
         let map = open_field();
         let mut nav = Nav::default();
@@ -2235,7 +2386,12 @@ mod tests {
         assert_eq!(step(lead, 1, -20.), Vec2::ZERO);
         assert_ne!(step(lead, 0, -20.), Vec2::ZERO);
         assert_ne!(step(lead, 1, -6.), Vec2::ZERO);
-        lead.feet.x = 0.;
+        lead.feet = vec3(1., 0., 0.);
+        assert_eq!(step(lead, 1, -20.), Vec2::ZERO);
+        assert!(step(lead, 0, -20.).x < 0.);
+        lead.feet.x = -1.;
+        assert!(step(lead, 0, -20.).x > 0.);
+        lead.feet = vec3(0., 0., -3.);
         assert_ne!(step(lead, 1, -20.), Vec2::ZERO);
         for x in [-0.5, 0.5] {
             lead.feet = vec3(x, 0., 3.);
@@ -2349,6 +2505,7 @@ mod tests {
             feet: vec3(12., 0., -4.),
             height: STAND_HEIGHT,
             engaging: None,
+            sight: None,
             flanking,
         };
         // A wall that goes up just in front of the bot once the enemy is out
@@ -2593,6 +2750,7 @@ mod tests {
             feet: vec3(0.2, 0., -7.),
             height: STAND_HEIGHT,
             engaging: Some(9),
+            sight: None,
             flanking: None,
         };
         for tick in 0..64 * 6 {
@@ -2630,6 +2788,7 @@ mod tests {
             feet: vec3(-12., 0., -20.),
             height: STAND_HEIGHT,
             engaging: Some(9),
+            sight: None,
             flanking: None,
         };
         for _ in 0..64 {
