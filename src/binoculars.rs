@@ -14,6 +14,155 @@ pub struct BinocularMask;
 #[derive(Component)]
 pub struct Readout;
 
+/// A pair of binoculars in a soldier's hands, shown only while that soldier
+/// holds them (#723).
+#[derive(Component)]
+pub struct InHand(pub rifle_models::Owner);
+
+/// The first-person pair: held below the view, raised to the eyes on aim.
+#[derive(Component)]
+pub struct ViewGlasses;
+
+/// The remote soldiers holding binoculars this frame, and whether each has
+/// them at the eyes, as their poses show.
+#[derive(Resource, Default)]
+pub struct Held(pub Vec<(u64, bool)>);
+
+impl Held {
+    pub fn get(&self, id: u64) -> Option<bool> {
+        self.0.iter().find(|h| h.0 == id).map(|h| h.1)
+    }
+}
+
+/// Where a third-person soldier holds the binoculars, in the `Joint::Arms`
+/// frame: at the eyes when raised, else low at the chest.
+pub fn in_arms(raised: bool) -> Vec3 {
+    if raised {
+        vec3(0., 0.6, -0.15)
+    } else {
+        vec3(0., 0.34, -0.27)
+    }
+}
+
+/// Two rubber-armoured barrels with eyecups and objective rims, joined by
+/// a hinge bridge. The eyepieces sit at the origin and the lenses face -Z.
+fn parts() -> Vec<(Mesh, Vec3, bool)> {
+    let mut parts = vec![];
+    for side in [-1., 1.] {
+        let x = side * 0.034;
+        parts.push((
+            Cylinder::new(0.026, 0.12).into(),
+            vec3(x, 0., -0.075),
+            false,
+        ));
+        parts.push((
+            Cylinder::new(0.019, 0.022).into(),
+            vec3(x, 0., -0.006),
+            true,
+        ));
+        parts.push((Cylinder::new(0.03, 0.018).into(), vec3(x, 0., -0.139), true));
+    }
+    parts.push((
+        Cuboid::new(0.036, 0.022, 0.085).into(),
+        vec3(0., 0.004, -0.06),
+        false,
+    ));
+    parts
+}
+
+/// Adds the binocular meshes under `parent`.
+pub fn model(parent: &mut ChildSpawnerCommands, assets: &AssetServer, view: bool) {
+    let paint = |color: u32, roughness: f32| StandardMaterial {
+        base_color: scene::color(color),
+        perceptual_roughness: roughness,
+        ..default()
+    };
+    let armour = assets.add(paint(0x55603f, 0.8));
+    let rubber = assets.add(paint(0x16181a, 0.7));
+    let upright = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+    for (mesh, at, trim) in parts() {
+        let mut part = parent.spawn((
+            Mesh3d(assets.add(mesh)),
+            MeshMaterial3d(if trim { rubber.clone() } else { armour.clone() }),
+            Transform::from_translation(at).with_rotation(if trim || at.x != 0. {
+                upright
+            } else {
+                Quat::IDENTITY
+            }),
+        ));
+        if view {
+            part.insert(bevy::light::NotShadowCaster);
+        }
+    }
+}
+
+/// Whether `owner` holds binoculars, and whether at the eyes.
+fn holding(owner: rifle_models::Owner, p: &Player, held: &Held) -> Option<bool> {
+    match owner {
+        rifle_models::Owner::Local => {
+            (p.health.hp > 0 && p.slot == WeaponSlot::Binoculars).then_some(p.ads >= 0.5)
+        }
+        rifle_models::Owner::Remote(id) => held.get(id),
+        rifle_models::Owner::Fixed => None,
+    }
+}
+
+/// Shows each soldier's binoculars while they hold them, raised or low.
+pub fn in_hand(
+    p: Res<Player>,
+    held: Res<Held>,
+    mut glasses: Query<(&InHand, &mut Transform, &mut Visibility)>,
+) {
+    for (owner, mut at, mut visibility) in &mut glasses {
+        let state = holding(owner.0, &p, &held);
+        visibility.set_if_neq(if state.is_some() {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
+        if let Some(raised) = state {
+            at.translation = in_arms(raised);
+        }
+    }
+}
+
+/// Where the first-person binoculars sit in the camera's frame as they come
+/// up, `raise` 0 to 1 towards the eyes, and `equip` 1 while still coming out.
+fn view_pose(raise: f32, equip: f32) -> Transform {
+    let t = raise * raise * (3. - 2. * raise);
+    let low = vec3(0.05, -0.13, -0.28) + vec3(0.02, -0.18, 0.05) * equip * equip;
+    // Lowered, they tip forward to show their tops and lean a little right.
+    let tipped = Quat::from_euler(EulerRot::XYZ, -0.7, 0.12, -0.12);
+    Transform::from_translation(low.lerp(vec3(0., -0.004, -0.05), t))
+        .with_rotation(tipped.slerp(Quat::IDENTITY, t))
+}
+
+/// Holds the first-person binoculars below the view, then lifts them to the
+/// eyes as aim comes up; the lens view takes over once they are there.
+#[allow(clippy::type_complexity)]
+pub fn view(
+    p: Res<Player>,
+    c: Res<Controls>,
+    fixed: Res<Time<Fixed>>,
+    watch: Res<super::watch::Watch>,
+    killcam: Res<super::killcam::Killcam>,
+    mut glasses: Single<(&mut Transform, &mut Visibility), With<ViewGlasses>>,
+) {
+    let replaying = watch.open || killcam.replay.is_some();
+    let ads = c.previous_ads.lerp(p.ads, fixed.overstep_fraction());
+    let shown =
+        !replaying && p.health.hp > 0 && p.slot == WeaponSlot::Binoculars && ads < sim::SCOPE_ADS;
+    glasses.1.set_if_neq(if shown {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    });
+    if shown {
+        let equip = (p.equip / sim::EQUIP_SECONDS).clamp(0., 1.);
+        *glasses.0 = view_pose(ads / sim::SCOPE_ADS, equip);
+    }
+}
+
 /// Binocular state the client keeps: the zoom step, the marks shown to
 /// this player and, offline, the player's own mark.
 #[derive(Resource, Default)]
@@ -264,6 +413,42 @@ mod tests {
     fn the_rangefinder_reads_metres_or_dashes_for_open_sky() {
         assert_eq!(readout(8., Some(245.4)), "8x   RANGE 245 m");
         assert_eq!(readout(12., None), "12x   RANGE ---");
+    }
+
+    #[test]
+    fn binoculars_show_only_in_the_hands_that_hold_them() {
+        let mut p = Player::default();
+        let held = Held(vec![(7, true), (9, false)]);
+        use rifle_models::Owner;
+        assert_eq!(holding(Owner::Local, &p, &held), None, "the rifle first");
+        assert!(p.switch_weapon(WeaponSlot::Binoculars));
+        assert_eq!(holding(Owner::Local, &p, &held), Some(false));
+        p.ads = 1.;
+        assert_eq!(holding(Owner::Local, &p, &held), Some(true));
+        p.health.hp = 0;
+        assert_eq!(holding(Owner::Local, &p, &held), None, "dropped on death");
+        assert_eq!(holding(Owner::Remote(7), &p, &held), Some(true));
+        assert_eq!(holding(Owner::Remote(9), &p, &held), Some(false));
+        assert_eq!(holding(Owner::Remote(8), &p, &held), None);
+        assert_eq!(holding(Owner::Fixed, &p, &held), None);
+        assert!(
+            in_arms(true).y > in_arms(false).y + 0.2,
+            "raised to the eyes"
+        );
+    }
+
+    #[test]
+    fn the_first_person_pair_rises_from_below_the_view_to_the_eyes() {
+        let (low, high) = (view_pose(0., 0.), view_pose(1., 0.));
+        assert!(low.translation.y < -0.1 && low.translation.z < -0.25);
+        assert!(high.translation.length() < 0.06, "at the eyes");
+        assert!(
+            view_pose(0., 1.).translation.y < low.translation.y,
+            "still coming out"
+        );
+        // The eyepieces stay behind the lenses, so the far rims face away.
+        let rim = parts().iter().map(|p| p.1.z).fold(0f32, f32::min);
+        assert!(rim < -0.12);
     }
 
     #[test]

@@ -348,6 +348,8 @@ pub struct Pose {
     /// Aiming down the sights, so a replay raises the rifle and zooms with
     /// the soldier (#496).
     pub aiming: bool,
+    /// Binoculars in hand, so others see them instead of the rifle (#723).
+    pub glasses: bool,
 }
 impl Pose {
     pub fn alive(&self) -> bool {
@@ -372,6 +374,7 @@ impl Pose {
             ammo: p.ammo_readout().in_magazine,
             recoil: p.recoil.hypot(p.kick),
             aiming: p.ads >= 0.5,
+            glasses: p.slot == WeaponSlot::Binoculars,
         }
     }
 }
@@ -402,6 +405,8 @@ struct WirePose {
     flags: u8,
     #[serde(with = "packed::fiftieths")]
     reload: f32,
+    /// Rounds in bits 0 to 6 (no magazine holds more than 127), binoculars
+    /// in hand in bit 7 (#723). Older senders leave bit 7 clear.
     ammo: u8,
 }
 impl From<Pose> for WirePose {
@@ -420,7 +425,7 @@ impl From<Pose> for WirePose {
                 | u8::from(p.shuffle) << 1
                 | ((p.recoil / RECOIL_STEP).round().clamp(0., 63.) as u8) << 2,
             reload: p.reload,
-            ammo: p.ammo,
+            ammo: p.ammo.min(127) | u8::from(p.glasses) << 7,
         }
     }
 }
@@ -439,9 +444,10 @@ impl From<WirePose> for Pose {
             jumped: w.flags & 1 != 0,
             shuffle: w.flags & 2 != 0,
             reload: w.reload,
-            ammo: w.ammo,
+            ammo: w.ammo & 127,
             recoil: f32::from(w.flags >> 2) * RECOIL_STEP,
             aiming: w.hp & 128 != 0,
+            glasses: w.ammo & 128 != 0,
         }
     }
 }
@@ -7071,7 +7077,7 @@ mod tests {
         let mut enemy = Client::with_latency(&addr, 0).unwrap();
         let (mut map, mut player) = owner.world();
         let (mut other_map, mut other) = enemy.world();
-        let mut marked = None;
+        let (mut marked, mut glasses_seen) = (None, false);
         for tick in 0..200u32 {
             let cmd = Input {
                 switch: (tick == 16).then_some(WeaponSlot::Binoculars),
@@ -7099,6 +7105,14 @@ mod tests {
                 enemy.marks.is_empty(),
                 "tick {tick}: the enemy never sees it"
             );
+            // The enemy sees the binoculars in hand, not the rifle (#723).
+            let pose = enemy.others.iter().find(|o| o.id == owner.id);
+            if let Some(pose) = pose {
+                if tick < 10 {
+                    assert!(!pose.glasses, "tick {tick}: the rifle comes first");
+                }
+                glasses_seen |= pose.glasses;
+            }
             if tick > 100 {
                 break;
             }
@@ -7112,6 +7126,7 @@ mod tests {
             owner.marks[0]
         );
         assert_eq!(player.slot, WeaponSlot::Binoculars);
+        assert!(glasses_seen, "the other side sees the binoculars in hand");
     }
 
     #[cfg(feature = "client")]
@@ -8005,6 +8020,7 @@ mod tests {
                 recoil: 0.,
                 hp: 64,
                 aiming: jumped,
+                glasses: false,
                 ..Pose::of(9, &Player::default())
             };
             let back: Pose = postcard::from_bytes(&postcard::to_stdvec(&pose).unwrap()).unwrap();
@@ -8032,6 +8048,7 @@ mod tests {
             ammo: 0,
             recoil: 0.0371,
             aiming: false,
+            glasses: false,
         };
         // Bot ids are the longest on the wire.
         let others = (1..MAX_PLAYERS as u64)
@@ -8106,6 +8123,19 @@ mod tests {
         };
         let got: Pose = transport::decode(&transport::encode(&calm).unwrap()).unwrap();
         assert_eq!((got.recoil, got.jumped, got.shuffle), (0., true, false));
+        // Binoculars share the rounds byte and leave the count alone (#723).
+        for (glasses, ammo) in [(true, 30), (false, 30), (true, 0)] {
+            let got: Pose = transport::decode(
+                &transport::encode(&Pose {
+                    glasses,
+                    ammo,
+                    ..sent
+                })
+                .unwrap(),
+            )
+            .unwrap();
+            assert_eq!((got.glasses, got.ammo), (glasses, ammo));
+        }
     }
 
     #[test]
@@ -8968,8 +8998,8 @@ mod tests {
         let encoded =
             transport::encode(&transport::Reply::Welcome(Level::Embassy, 3, revision)).unwrap();
         assert!(
-            encoded.starts_with(b"FC61"),
-            "expected FC61 tag, got {:?}",
+            encoded.starts_with(b"FC62"),
+            "expected FC62 tag, got {:?}",
             &encoded[..4.min(encoded.len())]
         );
         match transport::decode::<transport::Reply>(&encoded).unwrap() {
@@ -8991,7 +9021,7 @@ mod tests {
             b"FC29", b"FC30", b"FC31", b"FC32", b"FC33", b"FC34", b"FC35", b"FC36", b"FC37",
             b"FC38", b"FC39", b"FC40", b"FC41", b"FC42", b"FC43", b"FC44", b"FC45", b"FC46",
             b"FC47", b"FC48", b"FC49", b"FC50", b"FC51", b"FC52", b"FC53", b"FC54", b"FC55",
-            b"FC56", b"FC57", b"FC58", b"FC59", b"FC60",
+            b"FC56", b"FC57", b"FC58", b"FC59", b"FC60", b"FC61",
         ] {
             let mut legacy = tag.to_vec();
             legacy.extend_from_slice(&[0; 8]);
