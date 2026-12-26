@@ -623,6 +623,15 @@ impl TerrainMesh {
         Some((y, if n.y < 0. { -n } else { n }))
     }
 
+    /// Match the diagonal used by the rendered terrain and height samples.
+    fn cell_triangles(&self, c: usize, r: usize) -> [(Vec3, Vec3, Vec3); 2] {
+        let v00 = self.vertex(c, r);
+        let v10 = self.vertex(c + 1, r);
+        let v01 = self.vertex(c, r + 1);
+        let v11 = self.vertex(c + 1, r + 1);
+        [(v00, v01, v10), (v10, v01, v11)]
+    }
+
     /// Exact ray intersection against the triangulated terrain grid.
     pub fn cast_ray(&self, origin: Vec3, dir: Vec3, limit: f32) -> Option<(f32, Vec3)> {
         let min_x = self.origin[0];
@@ -660,11 +669,7 @@ impl TerrainMesh {
         let mut hit = None;
         for r in r0..=r1 {
             for c in c0..=c1 {
-                let v00 = self.vertex(c, r);
-                let v10 = self.vertex(c + 1, r);
-                let v01 = self.vertex(c, r + 1);
-                let v11 = self.vertex(c + 1, r + 1);
-                for (a, b, d) in [(v00, v01, v10), (v10, v01, v11)] {
+                for (a, b, d) in self.cell_triangles(c, r) {
                     if let Some((t, n)) = ray_triangle(origin, dir, a, b, d, best) {
                         best = t;
                         hit = Some((t, n));
@@ -675,31 +680,37 @@ impl TerrainMesh {
         hit
     }
 
-    /// Check whether a player capsule `(feet, height, radius)` penetrates below
-    /// the terrain surface or into a steep terrain slope.
+    /// Check the foot of the capsule against the finite triangles it overlaps.
     pub fn overlaps_capsule(&self, feet: Vec3, _height: f32, radius: f32) -> bool {
-        let lower_center = feet + Vec3::Y * radius;
-        // Sample center plus 8 perimeter points around the capsule foot ring.
-        for &(dx, dz) in &[
-            (0., 0.),
-            (radius, 0.),
-            (-radius, 0.),
-            (0., radius),
-            (0., -radius),
-            (radius * 0.707, radius * 0.707),
-            (-radius * 0.707, radius * 0.707),
-            (radius * 0.707, -radius * 0.707),
-            (-radius * 0.707, -radius * 0.707),
-        ] {
-            if let Some((y, normal)) = self.sample(feet.x + dx, feet.z + dz) {
-                let surf = Vec3::new(feet.x + dx, y, feet.z + dz);
-                // Distance from lower capsule hemisphere center to the tangent plane.
-                let signed_dist = (lower_center - surf).dot(normal);
-                if signed_dist < radius - 0.002 {
-                    return true;
-                }
-                if dx == 0. && dz == 0. && feet.y < y - 0.002 {
-                    return true;
+        use avian3d::parry::{query::PointQuery, shape::Triangle};
+
+        const SKIN: f32 = 0.002;
+        if self
+            .sample(feet.x, feet.z)
+            .is_some_and(|(y, _)| feet.y < y - SKIN)
+        {
+            return true;
+        }
+        // An infinite tangent plane on the far side of a crest reaches up
+        // through flat ground on this side. Only the triangle itself can block.
+        let center = feet + Vec3::Y * radius;
+        let cells = |v: f32, origin: f32, count: usize| {
+            let at = |x| (((x - origin) / self.cell_size) as usize).min(count - 2);
+            at(v - radius)..=at(v + radius)
+        };
+        let cols = cells(feet.x, self.origin[0], self.cols);
+        let rows = cells(feet.z, self.origin[1], self.rows);
+        for r in rows {
+            for c in cols.clone() {
+                for (a, b, d) in self.cell_triangles(c, r) {
+                    if feet.y >= a.y.max(b.y).max(d.y) - SKIN {
+                        continue;
+                    }
+                    let face = Triangle::new(a.into(), b.into(), d.into());
+                    let nearest = face.project_local_point(&center.into(), false).point;
+                    if center.distance_squared(nearest.into()) < (radius - SKIN).powi(2) {
+                        return true;
+                    }
                 }
             }
         }
@@ -3349,6 +3360,27 @@ mod tests {
     }
 
     #[test]
+    fn a_bank_does_not_extend_over_the_flat_ground_at_its_crest() {
+        let terrain = TerrainMesh {
+            origin: [0., 0.],
+            cell_size: 1.,
+            cols: 2,
+            rows: 3,
+            heights: vec![0., 0., 0., 0., -1., -1.],
+            texture: Texture::Soil,
+            color: 0xffffff,
+            uv_scale: 1.,
+        };
+        // One edge of the foot reaches the downhill triangle, but the
+        // capsule still rests on the horizontal face.
+        let overlaps = |y, z| terrain.overlaps_capsule(Vec3::new(0.5, y, z), 1.75, 0.25);
+        assert!(!overlaps(0., 0.9));
+        assert!(overlaps(-0.02, 0.9));
+        assert!(overlaps(-0.5, 1.5));
+        assert!(!overlaps(-0.38, 1.5));
+    }
+
+    #[test]
     fn collision_only_solids_preserve_physics_and_terrain_validates() {
         let map = MapFile {
             schema: SCHEMA,
@@ -5647,6 +5679,13 @@ mod temple_tests {
         let (dx, dz) = plan(-4., -13.);
         let walked = vec2(dry.x - dx, dry.z - dz).length();
         assert!(waded < 0.7 * walked, "waded {waded} m, walked {walked} m");
+        // A clear line between the bridges used to block the player
+        // before the water, where the flat ground begins to slope down.
+        for direction in [-1., 1.] {
+            let centre = stream_u(0.);
+            let end = walk(&map, centre - direction * 6.75, 0., (direction, 0.), 6.);
+            assert!((-end.z - centre) * direction > 5., "bank at {end}");
+        }
         // Two footbridges cross dry and soft-footed, one in each half.
         for v in [24., -27.] {
             let uc = stream_u(v);
