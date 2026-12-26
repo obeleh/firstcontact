@@ -2151,6 +2151,26 @@ pub(super) fn mesh_details(
     }
 }
 
+// Keep the twig roots on the sway pivot. Rotate the lateral fans in the
+// plane of the spray because its source box is only a centimetre deep.
+fn bamboo_spray() -> Mesh {
+    let twig = Mesh::from(Rectangle::new(1., 1.));
+    let mut spray = twig.clone();
+    for side in [-1., 1.] {
+        let root = Vec3::Y * 0.5;
+        let rotation = Quat::from_rotation_z(side * 0.92);
+        let half = 0.37;
+        let offset = root - rotation * Vec3::Y * half;
+        let transform = Transform::from_translation(offset + Vec3::Z * side * 0.3)
+            .with_rotation(rotation)
+            .with_scale(Vec3::splat(2. * half));
+        spray
+            .merge(&twig.clone().transformed_by(transform))
+            .expect("same twig layout");
+    }
+    spray
+}
+
 // Local X runs from crown to tip. Fold the two rows of leaflets
 // around their rib and increase the droop toward the tip.
 fn palm_frond() -> Mesh {
@@ -2282,6 +2302,7 @@ fn spawn_map_visuals(
     let mut water_sheets = 0;
     let mut roofs = std::collections::HashMap::new();
     let mut frond = None;
+    let mut bamboo = None;
     let mut bloom = None;
     let mut trail = None;
     let mut planters = [None, None];
@@ -2472,6 +2493,9 @@ fn spawn_map_visuals(
         }
         let mut reflection = false;
         let mesh = match prop.shape {
+            Shape::Box if m.texture == Some(Texture::BambooLeaf) => bamboo
+                .get_or_insert_with(|| meshes.add(bamboo_spray()))
+                .clone(),
             Shape::Box if m.texture == Some(Texture::PalmFrond) => frond
                 .get_or_insert_with(|| meshes.add(palm_frond()))
                 .clone(),

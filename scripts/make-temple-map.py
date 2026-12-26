@@ -501,7 +501,7 @@ def bamboo_grove(u, v, radius, count, seed, keep=lambda u, v: True):
         # high and one lower down, or a single one somewhere between, so the
         # grove has no bare poles and the foliage reaches down the stalks.
         if placed % 2 == 0:
-            drops = (0.2 + 0.3 * r(), 2.6 + 2.2 * r())
+            drops = (0.2 + 0.3 * r(), 2.0 + 0.96 * r())
         else:
             drops = (0.18 + 1.28 * r(),)
         leaf_sprays(tip, a, placed, drops, (x, y, z))
