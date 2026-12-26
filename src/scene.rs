@@ -363,6 +363,71 @@ pub struct DoorLeaf(pub usize);
 #[derive(Component)]
 pub struct WindowPane(pub usize);
 
+/// Specular reflectance of ground, grass and converted map scenery (#809).
+/// Bevy's default of 0.5 gives f0 = 0.04, but a grazing reflectance of 1
+/// (f90 = saturate(49.5·f0)). Rough ground then still turns white when the
+/// player looks toward the sun. At 0.2 the grazing term is about 0.32, so
+/// sunlit grass and soil stay matte.
+pub const MATTE_REFLECTANCE: f32 = 0.2;
+
+/// Bevy's grazing Fresnel term f90 for a dielectric `reflectance`:
+/// f0 = 0.16·r² and f90 = saturate(49.5·f0) (pbr_lighting.wgsl).
+#[cfg(test)]
+fn grazing_fresnel(reflectance: f32) -> f32 {
+    (49.5 * 0.16 * reflectance * reflectance).min(1.)
+}
+
+/// A solid that is ground cover rather than a built surface.
+fn is_ground(name: &str) -> bool {
+    matches!(name, "grass" | "lawn" | "ground" | "bank" | "terrain")
+}
+
+/// Marks the converted map's own scene (a `visual_scene` GLB). Its art
+/// has only diffuse colour, so every rough, opaque dielectric in it gets
+/// the matte reflectance.
+#[derive(Component)]
+pub struct ConvertedScenery;
+
+/// Makes the materials of converted map scenery matte as their meshes
+/// appear. Drops any roughness map that was derived from the colour texture:
+/// the converter writes none, and a derived map would make the flat
+/// parts glossier again.
+pub(super) fn matte_converted_scenery(
+    added: Query<
+        (Entity, &MeshMaterial3d<StandardMaterial>),
+        Added<MeshMaterial3d<StandardMaterial>>,
+    >,
+    parents: Query<&ChildOf>,
+    roots: Query<(), With<ConvertedScenery>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    if roots.is_empty() {
+        return;
+    }
+    for (entity, material) in &added {
+        if !parents.iter_ancestors(entity).any(|a| roots.contains(a)) {
+            continue;
+        }
+        if materials.get(&material.0).is_some_and(needs_matte) {
+            let material = materials.get_mut(&material.0).expect("checked above");
+            make_matte(material);
+        }
+    }
+}
+
+fn needs_matte(material: &StandardMaterial) -> bool {
+    material.metallic < 0.1
+        && material.perceptual_roughness >= 0.7
+        && !matches!(material.alpha_mode, AlphaMode::Blend | AlphaMode::Add)
+        && (material.reflectance > MATTE_REFLECTANCE
+            || material.metallic_roughness_texture.is_some())
+}
+
+fn make_matte(material: &mut StandardMaterial) {
+    material.reflectance = MATTE_REFLECTANCE;
+    material.metallic_roughness_texture = None;
+}
+
 /// How a whole pane of `rgb` looks: clear enough to spot a soldier behind
 /// it, with a glossy surface that catches the sky. A cracked pane clouds.
 pub fn glass_material(rgb: u32, cracked: bool) -> StandardMaterial {
@@ -1488,6 +1553,11 @@ fn spawn_map(
                 _ => 0.92,
             },
             metallic: if rgb == 0x42484a { 0.35 } else { 0.0 },
+            reflectance: if map.0.iter().any(|s| s.color == rgb && is_ground(s.name)) {
+                MATTE_REFLECTANCE
+            } else {
+                0.5
+            },
             ..default()
         });
         if rgb == crate::map_art::PALE_STONE {
@@ -1526,6 +1596,11 @@ fn spawn_map(
                             0.45
                         } else {
                             0.
+                        },
+                        reflectance: if is_ground(s.name) {
+                            MATTE_REFLECTANCE
+                        } else {
+                            0.5
                         },
                         ..default()
                     })
@@ -1814,6 +1889,11 @@ fn spawn_map(
                     0.45
                 } else {
                     0.
+                },
+                reflectance: if is_ground(name) {
+                    MATTE_REFLECTANCE
+                } else {
+                    0.5
                 },
                 ..default()
             });
@@ -2380,6 +2460,7 @@ fn spawn_map_visuals(
                 assets.load(GltfAssetLabel::Scene(0).from_asset(crate::map_art::path(scene_path))),
             ),
             Transform::default(),
+            ConvertedScenery,
         ));
     }
     if let Some(terrain) = &visuals.terrain {
@@ -2478,6 +2559,7 @@ fn spawn_map_visuals(
             base_color: color(terrain.color),
             base_color_texture: Some(load_repeating_texture(assets, tex_path)),
             perceptual_roughness: 0.94,
+            reflectance: MATTE_REFLECTANCE,
             ..default()
         });
         commands.spawn((
@@ -2560,6 +2642,8 @@ fn spawn_map_visuals(
                 // Keep grazing reflections from washing out the shallow bed.
                 reflectance: if visuals.name == "oasis" && m.texture == Some(Texture::Pool) {
                     0.28
+                } else if matches!(m.texture, Some(Texture::Soil | Texture::Sand)) {
+                    MATTE_REFLECTANCE
                 } else {
                     0.5
                 },
@@ -4680,5 +4764,161 @@ mod tests {
                 .expect("the ladder stands against a wall");
             assert!(gap >= 0.3, "part {pose:?} sits {gap} m from the wall");
         }
+    }
+
+    /// Every material a map draws, after spawning it the way the client does.
+    fn drawn_materials(map: &Range) -> Vec<StandardMaterial> {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Mesh>()
+            .init_asset::<StandardMaterial>()
+            .init_asset::<super::super::foliage::Hedge>()
+            .init_asset::<Image>()
+            .init_asset::<Scene>()
+            .init_asset::<bevy::gltf::Gltf>();
+        let world = app.world_mut();
+        world.resource_scope(|world, mut meshes: Mut<Assets<Mesh>>| {
+            world.resource_scope(|world, mut materials: Mut<Assets<StandardMaterial>>| {
+                world.resource_scope(|world, mut images: Mut<Assets<Image>>| {
+                    let assets = world.resource::<AssetServer>().clone();
+                    let sky = images.add(Image::default());
+                    let mut commands = world.commands();
+                    commands
+                        .spawn(Transform::default())
+                        .with_children(|parent| {
+                            spawn_map(
+                                parent,
+                                map,
+                                &mut meshes,
+                                &mut materials,
+                                &mut images,
+                                &assets,
+                                &sky,
+                            );
+                        });
+                });
+            });
+        });
+        world.flush();
+        let handles: Vec<_> = world
+            .query::<&MeshMaterial3d<StandardMaterial>>()
+            .iter(world)
+            .map(|m| m.0.clone())
+            .collect();
+        let materials = world.resource::<Assets<StandardMaterial>>();
+        handles
+            .iter()
+            .filter_map(|h| materials.get(h).cloned())
+            .collect()
+    }
+
+    fn colour_file(material: &StandardMaterial) -> Option<String> {
+        let path = material.base_color_texture.as_ref()?.path()?;
+        Some(path.path().file_name()?.to_str()?.to_owned())
+    }
+
+    /// Bevy's default reflectance gives rough ground a full white grazing
+    /// reflection, so a sunlit slope glowed when the player faced the sun
+    /// (#809). Soil, lawn, ground, bank and sand now use the matte
+    /// reflectance on every bundled map, while walls keep the default.
+    #[test]
+    fn sunlit_ground_and_grass_stay_matte_toward_the_sun() {
+        assert_eq!(grazing_fresnel(0.5), 1.);
+        assert!(grazing_fresnel(MATTE_REFLECTANCE) < 0.35);
+        let blades = super::super::meadow::blade_material(Handle::default());
+        assert!(grazing_fresnel(blades.reflectance) < 0.35);
+        assert!(blades.perceptual_roughness >= 0.9);
+
+        use crate::sim::maps::Texture;
+        let ground = [
+            texture_asset_path(&Texture::Soil),
+            texture_asset_path(&Texture::Sand),
+        ];
+        let mut maps: Vec<(String, Range)> = [Level::Range, Level::Embassy]
+            .into_iter()
+            .map(|level| (format!("{level:?}"), level.build()))
+            .collect();
+        for slug in ["waldau", "oasis", "temple"] {
+            let bytes = std::fs::read(format!("assets/maps/{slug}.map.json")).unwrap();
+            let file: crate::sim::maps::MapFile = serde_json::from_slice(&bytes).unwrap();
+            maps.push((slug.into(), file.to_range(Level::Castle).unwrap()));
+        }
+        for (name, map) in &maps {
+            let drawn = drawn_materials(map);
+            let on_ground: Vec<_> = drawn
+                .iter()
+                .filter(|m| colour_file(m).is_some_and(|f| ground.contains(&f.as_str())))
+                .collect();
+            assert!(!on_ground.is_empty(), "{name} draws no ground");
+            for m in on_ground {
+                assert!(
+                    grazing_fresnel(m.reflectance) < 0.35,
+                    "{name}: ground {:?} still has reflectance {}",
+                    colour_file(m),
+                    m.reflectance
+                );
+                // Embassy planter soil is authored at 0.72 roughness.
+                assert!(m.perceptual_roughness >= 0.7, "{name}: glossy ground");
+            }
+            assert!(
+                drawn.iter().any(|m| m.reflectance == 0.5),
+                "{name}: built surfaces lost their default reflectance"
+            );
+        }
+    }
+
+    /// Converted maps draw their whole scene from one GLB with only diffuse
+    /// colour (#809). Its rough surfaces become matte, and a roughness map
+    /// derived from their colour is dropped. Metal, glass and models outside
+    /// the converted scene keep their finish.
+    #[test]
+    fn converted_scenery_is_matte_but_other_models_keep_their_finish() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        let mut materials = Assets::<StandardMaterial>::default();
+        let derived = Handle::<Image>::default();
+        let grass = materials.add(StandardMaterial {
+            perceptual_roughness: 0.9,
+            metallic_roughness_texture: Some(derived.clone()),
+            ..default()
+        });
+        let iron = materials.add(StandardMaterial {
+            perceptual_roughness: 0.9,
+            metallic: 0.8,
+            ..default()
+        });
+        let pane = materials.add(StandardMaterial {
+            perceptual_roughness: 0.9,
+            alpha_mode: AlphaMode::Blend,
+            ..default()
+        });
+        let rifle = materials.add(StandardMaterial {
+            perceptual_roughness: 0.9,
+            metallic_roughness_texture: Some(derived),
+            ..default()
+        });
+        world.insert_resource(materials);
+        let root = world.spawn(ConvertedScenery).id();
+        let node = world.spawn(ChildOf(root)).id();
+        for material in [&grass, &iron, &pane] {
+            world.spawn((ChildOf(node), MeshMaterial3d(material.clone())));
+        }
+        world.spawn(MeshMaterial3d(rifle.clone()));
+        world.run_system_once(matte_converted_scenery).unwrap();
+
+        let materials = world.resource::<Assets<StandardMaterial>>();
+        let grass = materials.get(&grass).unwrap();
+        assert_eq!(grass.reflectance, MATTE_REFLECTANCE);
+        assert!(grass.metallic_roughness_texture.is_none());
+        for kept in [&iron, &pane, &rifle] {
+            assert_eq!(materials.get(kept).unwrap().reflectance, 0.5);
+        }
+        assert!(
+            materials
+                .get(&rifle)
+                .unwrap()
+                .metallic_roughness_texture
+                .is_some()
+        );
     }
 }
