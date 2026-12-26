@@ -87,14 +87,16 @@ def culm():
             # Brighter, yellower towards the middle of the internode.
             base = mix(base, (124, 160, 66), 0.5 * math.sin(math.pi * t))
             c = tuple(v * shade for v in base)
-            if t < 0.03:  # the raised node ring
-                c = mix(c, NODE, 0.85)
-            elif t < 0.042:  # its groove
-                c = mix(c, GROOVE, 0.8)
-            elif t < 0.16:  # the waxy bloom just above it, fading out
-                c = mix(c, BLOOM, 0.45 * (1 - (t - 0.042) / 0.118))
-            elif t > 0.955:  # the sheath scar under the next ring
-                c = mix(c, (78, 104, 40), 0.6 * (t - 0.955) / 0.045)
+            if t < 0.012:  # the dark line where the sheath fell
+                c = mix(c, GROOVE, 0.85)
+            elif t < 0.045:  # the raised node ring, lit on top
+                c = mix(c, NODE, 0.9 - 4 * (t - 0.012))
+            elif t < 0.062:  # its groove
+                c = mix(c, GROOVE, 0.85)
+            elif t < 0.2:  # the waxy bloom just above it, fading out
+                c = mix(c, BLOOM, 0.6 * (1 - (t - 0.062) / 0.138))
+            elif t > 0.94:  # the swelling under the next ring
+                c = mix(c, (78, 104, 40), 0.7 * (t - 0.94) / 0.06)
             row.append((clamp8(c[0]), clamp8(c[1]), clamp8(c[2]), 255))
         rows.append(row)
     # The node sits at the bottom of the image so the ring meets the next
@@ -105,88 +107,138 @@ def culm():
 
 # --- Leaf spray ------------------------------------------------------------------------------
 
-LEAF_N = 256
-LEAF_DARK = (56, 98, 34)
-LEAF_LIGHT = (104, 146, 52)
+LEAF_N = 512
+SS = 3  # supersamples per texel along each axis
+LEAF_DARK = (44, 86, 30)
+LEAF_MID = (78, 124, 42)
+LEAF_YOUNG = (132, 162, 64)
+STRAW = (176, 160, 104)
+TWIG = (104, 112, 58)
 
 
 def leaf_spray():
-    r = rand_stream(1767)
-    n = LEAF_N
-    # Coverage (alpha) and colour accumulated per texel, supersampled 3x3.
-    cover = [[0.0] * n for _ in range(n)]
-    col = [[LEAF_LIGHT] * n for _ in range(n)]
-    shapes = []
+    """A bamboo branch as it hangs from a node (#791): a main twig arching
+    out from the top centre with side twigs off it, each ending in a fan
+    of five to seven narrow leaves. Clusters differ in tone, from dark old
+    leaves to yellow-green new ones, and a few leaves have dried tips."""
+    r = rand_stream(1791)
+    n = LEAF_N * SS
+    cover = bytearray(n * n)
+    colour = [None] * (n * n)
 
-    # The twig: from the top centre, arching out and down.
-    twig = [(n * (0.5 + 0.18 * math.sin(k / 20 * 1.4)), n * (0.02 + 0.62 * k / 20)) for k in range(21)]
-    # Leaves hang from nodes along the twig in a loose fan, tips pointing down.
-    for k in range(12):
-        at = twig[2 + int(k * 17 / 12)]
-        side = -1 if k % 2 else 1
-        angle = math.radians(90 + side * (18 + 40 * r()) + (k - 6) * 3)  # 90 = straight down
-        length = n * (0.36 + 0.14 * r())
-        width = length * (0.11 + 0.03 * r())
-        droop = (r() - 0.5) * 0.5
-        tone = r()
-        shapes.append((at, angle, length, width, droop, tone))
+    def stroke(a, b, width, c):
+        ax, ay = a
+        bx, by = b
+        vx, vy = bx - ax, by - ay
+        vv = vx * vx + vy * vy or 1.0
+        for y in range(max(0, int(min(ay, by) - width)), min(n, int(max(ay, by) + width) + 1)):
+            for x in range(max(0, int(min(ax, bx) - width)), min(n, int(max(ax, bx) + width) + 1)):
+                t = max(0.0, min(1.0, ((x - ax) * vx + (y - ay) * vy) / vv))
+                if math.hypot(x - (ax + vx * t), y - (ay + vy * t)) < width:
+                    cover[y * n + x] = 1
+                    colour[y * n + x] = c
 
-    def leaf_hit(px, py):
-        best = None
-        for (ox, oy), angle, length, width, droop, tone in shapes:
-            dx, dy = px - ox, py - oy
-            ca, sa = math.cos(angle), math.sin(angle)
-            along = dx * ca + dy * sa
-            across = -dx * sa + dy * ca
-            if along <= 0 or along >= length:
-                continue
-            t = along / length
-            # A gentle curve along the leaf.
-            across -= droop * length * t * t
-            # Lanceolate: a short stalk, widest near a third, a long fine tip.
-            half = width / 2 * (math.sin(math.pi * min(1.0, t ** 0.75)) if t > 0.04 else 0.15)
-            if abs(across) < half:
-                rib = abs(across) < max(0.7, half * 0.12)
-                shade = 0.82 + 0.18 * (across / max(half, 1e-6)) + 0.1 * (tone - 0.5)
-                best = (shade, rib, tone)
-        return best
+    def curve(p0, angle, length, bend, steps):
+        pts, (x, y) = [p0], p0
+        for k in range(steps):
+            a = angle + bend * k / steps
+            x += math.cos(a) * length / steps
+            y += math.sin(a) * length / steps
+            pts.append((x, y))
+        return pts
 
-    def twig_hit(px, py):
-        for a, b in zip(twig, twig[1:]):
-            ax, ay = a
-            bx, by = b
-            vx, vy = bx - ax, by - ay
-            t = max(0.0, min(1.0, ((px - ax) * vx + (py - ay) * vy) / (vx * vx + vy * vy)))
-            if math.hypot(px - (ax + vx * t), py - (ay + vy * t)) < 1.3:
-                return True
-        return False
+    def leaf(origin, angle, length, width, droop, base, dried):
+        ox, oy = origin
+        ca, sa = math.cos(angle), math.sin(angle)
+        # Points along the curved midrib bound the leaf.
+        reach = [(ox + ca * length * t - sa * droop * length * t * t,
+                  oy + sa * length * t + ca * droop * length * t * t) for t in (0, 0.25, 0.5, 0.75, 1)]
+        x0 = max(0, int(min(p[0] for p in reach) - width))
+        x1 = min(n - 1, int(max(p[0] for p in reach) + width))
+        y0 = max(0, int(min(p[1] for p in reach) - width))
+        y1 = min(n - 1, int(max(p[1] for p in reach) + width))
+        light = 0.9 + 0.2 * r()
+        for y in range(y0, y1 + 1):
+            for x in range(x0, x1 + 1):
+                dx, dy = x - ox, y - oy
+                along = dx * ca + dy * sa
+                if along <= 0 or along >= length:
+                    continue
+                t = along / length
+                across = -dx * sa + dy * ca - droop * length * t * t
+                # Lanceolate: a short stalk, widest near a third, a long
+                # fine tip.
+                half = width / 2 * (math.sin(math.pi * min(1.0, t ** 0.7)) if t > 0.05 else 0.12)
+                if abs(across) >= half:
+                    continue
+                f = across / half
+                # The blade folds along its midrib: one half catches more
+                # light, and the edges are a touch paler.
+                shade = light * (0.86 + 0.12 * (1 if f > 0 else -0.4) * abs(f) ** 0.5 + 0.06 * f * f)
+                c = tuple(v * shade for v in base)
+                if abs(f) < 0.07 and t < 0.92:
+                    c = mix(c, (168, 186, 108), 0.5)  # the pale midrib
+                if dried and t > dried:
+                    c = mix(c, STRAW, min(1.0, (t - dried) / 0.06))
+                cover[y * n + x] = 1
+                colour[y * n + x] = c
 
-    for y in range(n):
-        for x in range(n):
+    def fan(at, out, count, scale, base):
+        """Leaves splayed from a twig tip, hanging down and outwards."""
+        for k in range(count):
+            spread = (k - (count - 1) / 2) / max(1, count - 1)
+            angle = out + spread * 1.5 + (r() - 0.5) * 0.25
+            # Gravity: leaves pointing up droop back over.
+            angle = angle + 0.35 * math.cos(angle)
+            length = n * scale * (0.75 + 0.35 * r())
+            tone = mix(base, LEAF_YOUNG if r() < 0.5 else LEAF_DARK, 0.25 * r())
+            dried = 0.78 + 0.15 * r() if r() < 0.15 else None
+            leaf(at, angle, length, length * (0.13 + 0.035 * r()), (r() - 0.5) * 0.35 * (1 if angle > 1.57 else -1),
+                 tone, dried)
+
+    # The main twig: from the top centre, arching out to one side and down.
+    main = curve((n * 0.5, n * 0.01), math.radians(84), n * 0.56, -0.45, 24)
+    side_twigs = []
+    for k, (i, side) in enumerate(((5, -1), (9, 1), (13, -1), (17, 1), (21, -1))):
+        a = math.radians(90 + side * (38 + 18 * r()))
+        side_twigs.append(curve(main[i], a, n * (0.13 + 0.08 * r()), side * 0.35, 8))
+    for pts in [main] + side_twigs:
+        width = SS * (2.6 if pts is main else 1.5)
+        for a, b in zip(pts, pts[1:]):
+            stroke(a, b, width, TWIG)
+    # Each twig ends in its own fan, in its own tone, and a few single
+    # leaves sprout along the main twig.
+    bases = (LEAF_MID, LEAF_DARK, LEAF_YOUNG, LEAF_MID, LEAF_DARK, mix(LEAF_MID, LEAF_YOUNG, 0.5))
+    for k, pts in enumerate(side_twigs + [main]):
+        (px, py), (qx, qy) = pts[-3], pts[-1]
+        # Fans hang: mostly down, a little along the twig.
+        out = 0.35 * math.atan2(qy - py, qx - px) + 0.65 * math.pi / 2
+        fan(pts[-1], out, 5 + (k % 3), 0.38 if pts is main else 0.33, bases[k])
+    for i in (3, 7, 11, 15, 19):
+        side = 1 if i % 8 == 3 else -1
+        fan(main[i], math.radians(90 + side * 55), 2, 0.26, bases[i % 6])
+
+    rows = []
+    for y in range(LEAF_N):
+        row = []
+        for x in range(LEAF_N):
             hits, acc = 0, [0.0, 0.0, 0.0]
-            for sy in (0.17, 0.5, 0.83):
-                for sx in (0.17, 0.5, 0.83):
-                    px, py = x + sx, y + sy
-                    leaf = leaf_hit(px, py)
-                    if leaf:
-                        shade, rib, tone = leaf
-                        c = mix(LEAF_DARK, LEAF_LIGHT, tone)
-                        c = tuple(v * shade for v in c)
-                        if rib:
-                            c = mix(c, (150, 176, 92), 0.55)
-                    elif twig_hit(px, py):
-                        c = (96, 112, 52)
-                    else:
-                        continue
-                    hits += 1
-                    for i in range(3):
-                        acc[i] += c[i]
+            for sy in range(SS):
+                base = (y * SS + sy) * n + x * SS
+                for sx in range(SS):
+                    if cover[base + sx]:
+                        c = colour[base + sx]
+                        hits += 1
+                        acc[0] += c[0]
+                        acc[1] += c[1]
+                        acc[2] += c[2]
             if hits:
-                cover[y][x] = hits / 9
-                col[y][x] = tuple(v / hits for v in acc)
-    rows = [[(clamp8(col[y][x][0]), clamp8(col[y][x][1]), clamp8(col[y][x][2]), clamp8(cover[y][x] * 255))
-             for x in range(n)] for y in range(n)]
-    write_png("assets/bamboo-leaf.png", n, n, rows, alpha=True)
+                c = (acc[0] / hits, acc[1] / hits, acc[2] / hits)
+            else:
+                c = LEAF_MID  # transparent texels keep the leaf colour
+            row.append((clamp8(c[0]), clamp8(c[1]), clamp8(c[2]), clamp8(255 * hits / (SS * SS))))
+        rows.append(row)
+    write_png("assets/bamboo-leaf.png", LEAF_N, LEAF_N, rows, alpha=True)
 
 
 culm()
