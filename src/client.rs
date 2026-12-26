@@ -946,7 +946,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level, m
                 .after(bevy::light::SimulationLightSystems::CheckLightVisibility),
         ),
     );
-    app.add_systems(Update, muzzle_flash::finish_warmup);
+    app.add_systems(Update, scene::finish_warmup);
     app.init_resource::<escape_menu::EscapeMenu>();
     if let Some(link) = link {
         app.insert_resource(link);

@@ -1229,6 +1229,68 @@ fn the_frame_readout_shows_ping_and_the_preset_only_after_f3() {
     );
 }
 
+/// Bevy compiles Metal pipelines synchronously. Request the Embassy
+/// mural, double-sided relief and fading lawn variants before a camera
+/// turn can cause the first draw (#732).
+fn warm_embassy(
+    camera: &mut ChildSpawnerCommands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+) {
+    // Only the vertex layout and material features select a pipeline.
+    // Use the built-in white image, so no map textures are loaded twice.
+    let panel = Mesh::from(Rectangle::new(0.01, 0.01));
+    let relief = StandardMaterial {
+        normal_map_texture: Some(Handle::default()),
+        ..default()
+    };
+    let mural = panel
+        .clone()
+        .with_generated_tangents()
+        .expect("a rectangle has indexed triangles and UVs");
+    camera.spawn(warmup(meshes.add(mural), materials.add(relief.clone())));
+
+    let two_sided = StandardMaterial {
+        double_sided: true,
+        cull_mode: None,
+        ..relief
+    };
+    camera.spawn(warmup(meshes.add(panel.clone()), materials.add(two_sided)));
+
+    let blades = panel.with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, vec![[1.; 4]; 4]);
+    let grass = materials.add(StandardMaterial {
+        alpha_mode: AlphaMode::Blend,
+        cull_mode: None,
+        ..default()
+    });
+    camera.spawn((warmup(meshes.add(blades), grass), meadow::fade()));
+}
+
+#[derive(Component)]
+pub(super) struct Warmup(u8);
+
+/// The sample stays behind the camera. It must reach the render queue
+/// without casting a shadow or putting a pixel on screen.
+pub(super) fn warmup(mesh: Handle<Mesh>, material: Handle<StandardMaterial>) -> impl Bundle {
+    (
+        Warmup(8),
+        Mesh3d(mesh),
+        MeshMaterial3d(material),
+        Transform::from_xyz(0., 0., 4.),
+        bevy::camera::visibility::NoFrustumCulling,
+        bevy::light::NotShadowCaster,
+    )
+}
+
+pub(super) fn finish_warmup(mut commands: Commands, mut samples: Query<(Entity, &mut Warmup)>) {
+    for (entity, mut frames) in &mut samples {
+        frames.0 -= 1;
+        if frames.0 == 0 {
+            commands.entity(entity).despawn();
+        }
+    }
+}
+
 #[derive(Component)]
 pub struct Scenery(Level, Option<[u8; 32]>);
 
@@ -1241,6 +1303,7 @@ pub struct SkyTexture {
 #[allow(clippy::too_many_arguments)]
 pub fn scenery(
     mut commands: Commands,
+    camera: Query<Entity, With<Camera3d>>,
     current: Query<(Entity, &Scenery)>,
     map: Res<Range>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -1254,6 +1317,14 @@ pub fn scenery(
             return;
         }
         commands.entity(entity).despawn();
+    }
+    if cfg!(target_os = "macos")
+        && map.3 == Level::Embassy
+        && let Ok(camera) = camera.single()
+    {
+        commands.entity(camera).with_children(|cam| {
+            warm_embassy(cam, &mut meshes, &mut materials);
+        });
     }
     // The map's lighting, fog and the admin's presets: `atmosphere::apply` (#491).
     let sky_path = crate::map_art::path("sky.jpg");
@@ -3322,6 +3393,51 @@ mod tests {
             ..default()
         });
         assert!(!detail.distant((21. * distance_scale(&scope)).powi(2), true));
+    }
+
+    #[test]
+    fn embassy_warmup_stays_behind_the_camera_and_leaves_no_draws() {
+        use bevy::camera::visibility::{NoFrustumCulling, VisibilityRange};
+        use bevy::ecs::system::RunSystemOnce;
+        use bevy::light::NotShadowCaster;
+
+        let mut world = World::new();
+        let mut meshes = Assets::default();
+        let mut materials = Assets::default();
+        let camera = world
+            .commands()
+            .spawn(Camera3d::default())
+            .with_children(|cam| {
+                warm_embassy(cam, &mut meshes, &mut materials);
+            })
+            .id();
+        world.flush();
+        let samples = world.get::<Children>(camera).unwrap();
+        assert_eq!(samples.len(), 3);
+        for id in samples.iter() {
+            let sample = world.entity(id);
+            assert!(sample.contains::<NoFrustumCulling>());
+            assert!(sample.contains::<NotShadowCaster>());
+            assert!(sample.get::<Transform>().unwrap().translation.z > 0.);
+            let mesh = meshes.get(&sample.get::<Mesh3d>().unwrap().0).unwrap();
+            let material = materials
+                .get(&sample.get::<MeshMaterial3d<StandardMaterial>>().unwrap().0)
+                .unwrap();
+            if sample.contains::<VisibilityRange>() {
+                assert!(mesh.contains_attribute(Mesh::ATTRIBUTE_COLOR));
+                assert_eq!(material.alpha_mode, AlphaMode::Blend);
+            } else {
+                assert!(material.normal_map_texture.is_some());
+                assert_eq!(
+                    mesh.contains_attribute(Mesh::ATTRIBUTE_TANGENT),
+                    material.cull_mode.is_some()
+                );
+            }
+        }
+        for _ in 0..8 {
+            world.run_system_once(finish_warmup).unwrap();
+        }
+        assert!(world.get::<Children>(camera).is_none());
     }
 
     #[test]
