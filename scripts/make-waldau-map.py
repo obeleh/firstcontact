@@ -740,8 +740,14 @@ def stall(u, v, y, phi, canopy):
     for i in range(4):
         fdeco(f, "box", -1.05 + i * 0.7, 2.45, 0.38, 0.7, 0.05, 2.0, canopy if i % 2 == 0 else 0xF4EFE3, 0.9,
               local=ROT_X(-0.25))
+    # Produce heaped in two shallow plank crates, a striped cloth hung over
+    # the customer side of the counter and a chalk price board.
+    for a in (-0.6, 0.6):
+        fdeco(f, "box", a, 1.08, 0.1, 1.15, 0.16, 0.6, 0xC49A6A, 0.85, texture="planks")
     for i, c in enumerate((0xC8402E, 0xE2B13C, 0x6E9A3C, 0xD86A2A)):
-        fdeco(f, "sphere", -0.9 + i * 0.6, 1.08, 0.1, 0.42, 0.18, 0.42, c, 0.7)
+        fdeco(f, "sphere", -0.9 + i * 0.6, 1.17, 0.1, 0.46, 0.2, 0.46, c, 0.7)
+    fdeco(f, "box", 0, 0.78, -0.515, 2.5, 0.42, 0.02, canopy, 0.9)
+    fdeco(f, "box", 1.05, 1.16, -0.3, 0.42, 0.3, 0.03, 0x2E302C, 0.8, local=ROT_X(-0.3))
 
 
 # --- Ground tiers ----------------------------------------------------------------------------
@@ -1132,45 +1138,118 @@ signs.append({"pos": list(CT.vec(CTL / 2 + 0.25, 2.9, -2.0)), "yaw": r4(CT.yaw +
 
 MX, MV = -47.0, 2.0
 mf = Frame(MX, MV, 0, MID)
-# An octagonal stone basin with a central column and four jets.
+# An octagonal Justitia-style fountain after the Roemerberg reference (ref03):
+# a carved, reeded sandstone basin with corner pilasters and cartouches, a
+# row of low wrought-iron swags around the basin, a pedestal
+# with lion-mask spouts, a fluted shaft and a dark bronze Justice figure
+# with raised sword and scales. Collision is unchanged: the eight basin
+# slabs and the 0.7 m column only.
+BASIN, BASIN_LIGHT, BASIN_DARK = 0xE2CDBE, 0xF0E4D6, 0xA89A8E
+BRONZE = 0x3F5148
+GILT = 0xB08E4A
+
+
+def seg(f, p0, p1, t, color, rough=0.55, metal=0.5, shape="box"):
+    """A bar or rod (its local y axis) from frame point p0 to p1."""
+    w0, w1 = f.vec(*p0), f.vec(*p1)
+    d = [w1[i] - w0[i] for i in range(3)]
+    n = math.sqrt(sum(c * c for c in d))
+    dx, dy, dz = (c / n for c in d)
+    q = [dz, 0.0, -dx, 1.0 + dy]
+    if dy < -0.999999:
+        q = [1., 0., 0., 0.]
+    m = math.sqrt(sum(c * c for c in q))
+    deco(shape, [(w0[i] + w1[i]) / 2 for i in range(3)], (t, n, t), color, rough, metal,
+         rot=[r4(c / m) for c in q])
+
+
+def ring_at(r, u, t):
+    return r * math.cos(t) - u * math.sin(t), r * math.sin(t) + u * math.cos(t)
+
+
+RAIL_R = 3.25
+RAIL_H = RAIL_R * math.tan(math.pi / 8)
 for k in range(8):
     t = k / 8 * 2 * math.pi
-    fbox(mf, "stone", 3.2 * math.cos(t), 0.45, 3.2 * math.sin(t), 2.75, 0.9, 0.4, STONE, "paving",
-         local=yaw_q(-t + math.pi / 2))
-    for y, h, width, tint in ((0.89, 0.16, 0.57, 0xE4DCCE), (0.16, 0.24, 0.56, 0xA49C90)):
-        fdeco(mf, "box", 3.2 * math.cos(t), y, 3.2 * math.sin(t), 2.82, h, width,
-              tint, 0.9, local=yaw_q(-t + math.pi / 2), texture="sandstone", period=1.2)
-    # Recessed weathered-bronze quatrefoils on the basin panels.
-    for j in range(4):
-        u = 0.086 * math.cos(j*math.pi/2)
-        h = 0.52 + 0.086 * math.sin(j*math.pi/2)
-        fdeco(mf, "sphere", 3.405*math.cos(t)-u*math.sin(t), h, 3.405*math.sin(t)+u*math.cos(t),
-              0.19, 0.19, 0.19, 0x416357, 0.54, 0.55)
-# Turned limestone and patinated bronze mouldings around the four spouts.
-for y, d, h in ((0.82, 1.32, 0.32), (1.09, 1.17, 0.18), (1.92, 1.06, 0.11),
-                 (2.12, 1.23, 0.21), (2.42, 1.08, 0.12), (2.9, 0.93, 0.23),
-                 (3.15, 0.6, 0.16), (3.71, 0.65, 0.12), (3.83, 0.8, 0.1)):
-    fdeco(mf, "cylinder", 0, y, 0, d, h, d, 0xE6DCCC, 0.85, texture="sandstone", period=1.2)
+    side = yaw_q(-t + math.pi / 2)
+    a, b = ring_at(3.2, 0, t)
+    fbox(mf, "stone", a, 0.45, b, 2.75, 0.9, 0.4, BASIN, "paving", local=side)
+    # Moulded plinth and an overhanging coping.
+    a, b = ring_at(3.28, 0, t)
+    fdeco(mf, "box", a, 0.09, b, 2.95, 0.18, 0.5, BASIN_DARK, 0.95, local=side, texture="paving", period=1.4)
+    a, b = ring_at(3.2, 0, t)
+    fdeco(mf, "box", a, 0.845, b, 2.95, 0.12, 0.62, BASIN_LIGHT, 0.88, local=side, texture="paving", period=1.4)
+    # Carved reeds either side of an oval cartouche on every panel.
+    for u in (-0.95, -0.6, 0.6, 0.95):
+        a, b = ring_at(3.4, u, t)
+        fdeco(mf, "cylinder", a, 0.52, b, 0.11, 0.52, 0.11, BASIN_LIGHT, 0.9, texture="paving", period=1.0)
+    a, b = ring_at(3.4, 0, t)
+    fdeco(mf, "sphere", a, 0.53, b, 0.62, 0.46, 0.12, BASIN_LIGHT, 0.85, local=side, texture="paving", period=0.8)
+    # Pilaster over each corner joint.
+    tv = t + math.pi / 8
+    a, b = ring_at(3.6, 0, tv)
+    fdeco(mf, "box", a, 0.53, b, 0.28, 0.7, 0.3, BASIN_LIGHT, 0.9, local=yaw_q(-tv + math.pi / 2),
+          texture="paving", period=1.2)
+    # Recess the ironwork into the carved face. Keep the 0.9 m rim
+    # walkable and the space above it clear of non-colliding bars.
+    pts = [(-RAIL_H, 0.76), (-0.67, 0.54), (0.0, 0.46), (0.67, 0.54), (RAIL_H, 0.76)]
+    for (u0, y0), (u1, y1) in zip(pts, pts[1:]):
+        a0, b0 = ring_at(3.47, u0, t)
+        a1, b1 = ring_at(3.47, u1, t)
+        seg(mf, (a0, y0, b0), (a1, y1, b1), 0.028, IRON)
+# Pedestal, lion-mask drum, fluted shaft and a moulded capital.
+fsolid(mf, "column", 0, 1.3, 0, 0.7, 2.6, 0.7)
+fdeco(mf, "cylinder", 0, 0.8, 0, 1.5, 0.22, 1.5, BASIN_DARK, 0.92, texture="paving", period=1.2)
+fdeco(mf, "box", 0, 1.32, 0, 0.92, 0.9, 0.92, BASIN, 0.9, texture="paving", period=1.4)
+fdeco(mf, "box", 0, 1.83, 0, 1.08, 0.12, 1.08, BASIN_LIGHT, 0.88, texture="paving", period=1.4)
+for da, db in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+    fdeco(mf, "box", 0.465 * da, 1.3, 0.465 * db, 0.5 if db else 0.03, 0.5, 0.03 if db else 0.5,
+          BRONZE, 0.5, 0.55)
+fdeco(mf, "cylinder", 0, 2.24, 0, 0.94, 0.7, 0.94, BASIN, 0.9, texture="paving", period=1.2)
 for k in range(4):
-    a = k * math.pi / 2 + math.pi / 4
-    fdeco(mf, "sphere", 0.48 * math.cos(a), 2.54, 0.48 * math.sin(a), 0.29, 0.3, 0.29, 0x567565, 0.45, 0.6)
-fdeco(mf, "cylinder", 0, 0.02, 0, 6.4, 0.04, 6.4, 0x6C7468, 0.9)
-fbox(mf, "column", 0, 1.3, 0, 0.7, 2.6, 0.7, STONE, "paving")
-fdeco(mf, "cylinder", 0, 2.7, 0, 1.6, 0.25, 1.6, STONE_DARK, 0.9, texture="paving")
-fdeco(mf, "cylinder", 0, 3.3, 0, 0.35, 1.2, 0.35, STONE, 0.9, texture="paving")
-# A weathered bronze market figure on the column in place of a plain ball:
-# plinth, robed body, head, arms and a gilt banner staff.
-BRONZE = 0x5E7A68
-for shape, a, y, b, size, color, rough, metal in (
-        ("cylinder", 0, 3.98, 0, (0.5, 0.16, 0.5), STONE_DARK, 0.9, 0.0),
-        ("cylinder", 0, 4.45, 0, (0.36, 0.8, 0.3), BRONZE, 0.5, 0.6),
-        ("sphere", 0, 5.0, 0, (0.3, 0.36, 0.3), BRONZE, 0.5, 0.6),
-        ("sphere", 0, 5.2, 0, (0.18, 0.2, 0.18), BRONZE, 0.5, 0.6),
-        ("box", 0.22, 4.75, 0.0, (0.1, 0.5, 0.1), BRONZE, 0.5, 0.6),
-        ("cylinder", 0.3, 5.0, 0.0, (0.04, 1.5, 0.04), 0xC9A24A, 0.35, 0.85),
-        ("box", 0.48, 5.5, 0.0, (0.32, 0.4, 0.02), 0xC9A24A, 0.35, 0.85),
-        ("box", -0.2, 4.4, 0.1, (0.08, 0.5, 0.36), BRONZE, 0.5, 0.6)):
-    fdeco(mf, shape, a, y, b, *size, color, rough, metal)
+    t = k * math.pi / 2 + math.pi / 4
+    fdeco(mf, "sphere", 0.47 * math.cos(t), 2.5, 0.47 * math.sin(t), 0.2, 0.22, 0.2, BRONZE, 0.5, 0.55)
+fdeco(mf, "cylinder", 0, 2.64, 0, 1.2, 0.1, 1.2, BASIN_LIGHT, 0.88, texture="paving", period=1.2)
+fdeco(mf, "cylinder", 0, 2.74, 0, 0.58, 0.1, 0.58, BASIN_LIGHT, 0.88, texture="paving", period=1.0)
+fdeco(mf, "cylinder", 0, 3.3, 0, 0.42, 1.2, 0.42, BASIN, 0.9, texture="paving", period=1.0)
+for k in range(8):
+    t = k * math.pi / 4
+    fdeco(mf, "cylinder", 0.205 * math.cos(t), 3.3, 0.205 * math.sin(t), 0.075, 1.12, 0.075, BASIN_LIGHT, 0.9)
+fdeco(mf, "cylinder", 0, 3.94, 0, 0.56, 0.12, 0.56, BASIN_LIGHT, 0.88, texture="paving", period=1.0)
+fdeco(mf, "box", 0, 4.05, 0, 0.7, 0.1, 0.7, BASIN_LIGHT, 0.88, texture="paving", period=1.0)
+for k in range(4):
+    t = k * math.pi / 2 + math.pi / 4
+    fdeco(mf, "sphere", 0.36 * math.cos(t), 3.98, 0.36 * math.sin(t), 0.13, 0.13, 0.13, BASIN_LIGHT, 0.88)
+fdeco(mf, "cylinder", 0, 4.18, 0, 0.5, 0.16, 0.5, BASIN_DARK, 0.9, texture="paving", period=1.0)
+# Justitia in dark patinated bronze, facing the west approach across the square:
+# sword raised in her right hand, scales held out in her left.
+statue = Frame(MX, MV, -90, MID)
+S0 = 4.26
+for shape, a, y, b, size in (
+        ("cylinder", 0, 0.06, 0, (0.5, 0.12, 0.46)),     # robe hem
+        ("cylinder", 0, 0.42, 0, (0.44, 0.62, 0.38)),    # skirt
+        ("cylinder", 0, 0.86, 0, (0.34, 0.32, 0.28)),    # waist
+        ("sphere", 0, 1.1, 0, (0.38, 0.5, 0.28)),        # bodice
+        ("sphere", 0, 1.3, 0, (0.48, 0.16, 0.26)),       # shoulders
+        ("cylinder", 0, 1.42, 0, (0.11, 0.12, 0.11)),    # neck
+        ("sphere", 0, 1.56, 0.01, (0.2, 0.25, 0.21)),    # head
+        ("sphere", 0, 1.62, -0.09, (0.13, 0.12, 0.12)),  # hair knot
+        ("box", 0.08, 0.45, 0.2, (0.07, 0.6, 0.05)),     # drapery folds
+        ("box", -0.1, 0.5, 0.19, (0.06, 0.5, 0.05)),
+        ("sphere", -0.36, 1.72, 0.03, (0.09, 0.1, 0.09)),  # sword hand
+        ("sphere", 0.6, 1.2, 0.04, (0.09, 0.09, 0.09))):   # scales hand
+    fdeco(statue, shape, a, S0 + y, b, *size, BRONZE, 0.5, 0.55)
+seg(statue, (-0.2, S0 + 1.3, 0.0), (-0.36, S0 + 1.7, 0.03), 0.095, BRONZE, 0.5, 0.55)
+seg(statue, (0.2, S0 + 1.3, 0.0), (0.6, S0 + 1.2, 0.04), 0.095, BRONZE, 0.5, 0.55)
+seg(statue, (0.17, S0 + 1.22, 0.1), (-0.15, S0 + 0.86, 0.15), 0.06, BRONZE, 0.5, 0.55)  # sash
+fdeco(statue, "box", -0.36, S0 + 2.2, 0.03, 0.045, 0.9, 0.014, GILT, 0.45, 0.7)
+fdeco(statue, "box", -0.36, S0 + 1.77, 0.03, 0.22, 0.03, 0.035, GILT, 0.45, 0.7)
+fdeco(statue, "sphere", -0.36, S0 + 1.64, 0.03, 0.05, 0.05, 0.05, GILT, 0.45, 0.7)
+fdeco(statue, "cylinder", 0.6, S0 + 1.11, 0.04, 0.025, 0.14, 0.025, GILT, 0.45, 0.7)
+fdeco(statue, "box", 0.6, S0 + 1.04, 0.04, 0.46, 0.025, 0.025, GILT, 0.45, 0.7)
+for pa in (0.4, 0.8):
+    fdeco(statue, "box", pa, S0 + 0.93, 0.04, 0.012, 0.22, 0.012, GILT, 0.45, 0.7)
+    fdeco(statue, "cylinder", pa, S0 + 0.82, 0.04, 0.2, 0.03, 0.2, GILT, 0.45, 0.7)
 fx, fy, fz = mf.vec(0, 0.7, 0)
 jets = []
 for k in range(4):
@@ -1587,6 +1666,7 @@ m = {
     "signs": signs,
 }
 assert len(decorations) <= 6656, len(decorations)
+assert len(lights) <= 24, len(lights)
 OUT.write_text(json.dumps(m, separators=(",", ":")) + "\n")
 print(f"solids {len(solids)} decorations {len(decorations)} scenery {len(scenery)} models {len(models)} "
       f"lights {len(lights)} doors {len(doors)} windows {len(windows)} signs {len(signs)} "
