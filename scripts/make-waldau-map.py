@@ -97,7 +97,7 @@ def W(u, v):
 IDENTITY = [0.0, 0.0, 0.0, 1.0]
 # Limewashed walls use the cracked render at a broad scale, so it reads as
 # soft weathering rather than blotches at arm's length.
-PERIOD = {"concrete": 8.5, "pool": 7.3, "limewash": 2.6, "roof_tile": 1.6, "wood": 1.4, "planks": 1.6, "sandstone": 2.4,
+PERIOD = {"concrete": 8.5, "pool": 7.3, "limewash": 3.9, "roof_tile": 2.1, "wood": 1.05, "planks": 1.6, "sandstone": 2.4,
           "cobblestone": 1.8, "soil": 6.0, "paving": 2.6, "marble": 2.0, "metal_shutter": 0.9}
 
 
@@ -275,7 +275,7 @@ def shopfront(f, a, b, normal, w, awning, shutter=None, glow=True, named=False):
 
     # Folded-back board shutters frame the window (they also stand proud of the wall).
     put(0.06, 1.45, w + 0.7, shutter if shutter is not None else 0x6A4A2E, 0.08, 1.48, 0.82, "planks")
-    extra = {"emissive": [0.14, 0.07, 0.022]} if glow else {}
+    extra = {"emissive": [0.49, 0.22, 0.048]} if glow else {}
     put(0.11, 1.25, w, 0xFFFFFF, 0.03, 1.48, 0.24, tex="shopfront", **extra)
     # Glazing bars: a transom and two mullions make six panes.
     put(0.14, 0.07, w, FRAME, 0.05, 1.78, 0.6)
@@ -313,7 +313,7 @@ def entrance(f, a, b, normal, color=0x5A3A22, glow=True):
         put(0.155, 0.78, 0.82, 0x96673D, 0.055, y, 0.8, "wood")
     da, db = (0.39, sign * 0.21) if axis == "b" else (sign * 0.21, 0.39)
     fdeco(f, "sphere", a + da, 1.05, b + db, 0.12, 0.12, 0.12, 0xDEB86C, 0.4, 0.65)
-    extra = {"emissive": [0.12, 0.08, 0.03]} if glow else {}
+    extra = {"emissive": [1.35, 0.62, 0.135]} if glow else {}
     put(0.13, 0.4, 1.0, GLASS_WARM, 0.03, 2.45, 0.2, **extra)
     put(0.2, 0.08, 1.7, STONE, 0.3, 0.04, 0.95, "paving")  # a worn threshold, flush enough to walk over
     # Soft greenery (passable foliage) either side of the door.
@@ -333,7 +333,7 @@ def shade(c, k):
 
 # Weathered clay in several firings, and one Mosel slate roof (the
 # Beilstein reference), all on the same roof_tile texture.
-ROOF_VARIANTS = (0xF08A6A, 0xD9735A, 0xE89A70, 0xC98A72, 0xD06850, 0xA9AEB8, 0xE2805E)
+ROOF_VARIANTS = (0xF08A6A, 0xD9735A, 0xE89A70, 0xC98A72, 0xE87A57, 0xA9AEB8, 0xEB966D)
 
 
 def dormer(f, a, s, kind, D, H, wall, roof):
@@ -378,8 +378,13 @@ def gable_roof(f, L, D, H, wall, roof, timbered, overhang=0.5, chimney=None, fas
     fsolid(f, "roof", 0, H, 0, L, s, s, ROT_X(math.pi / 4))
     # Three half-size diamonds fill the same triangle above the eaves,
     # without the lower point poking out below an overhanging storey.
-    for dy, db in ((D / 4, 0), (0, -D / 4), (0, D / 4)):
-        fdeco(f, "box", 0, H + dy, db, L - 0.02, s / 2, s / 2, wall, 0.92,
+    # On tall backdrop houses the entire diamond fits inside the upper floor.
+    parts = ((D / 4, 0), (0, -D / 4), (0, D / 4))
+    if not fascia and H - D / 2 >= 3.1:
+        parts = ((0, 0),)
+    width = s if len(parts) == 1 else s / 2
+    for dy, db in parts:
+        fdeco(f, "box", 0, H + dy, db, L - 0.02, width, width, wall, 0.92,
               local=ROT_X(math.pi / 4), texture="limewash")
     slope = (D / 2 + overhang) * math.sqrt(2)
     thick = 0.2
@@ -390,7 +395,7 @@ def gable_roof(f, L, D, H, wall, roof, timbered, overhang=0.5, chimney=None, fas
         cy = H + D / 2 + d[1] * slope / 2 + n[1] * thick / 2
         cb = d[2] * slope / 2 + n[2] * thick / 2
         fdeco(f, "box", 0, cy, cb, L + 2 * overhang * 0.8, thick, slope, roof, 0.8, local=ROT_X(theta),
-              texture="roof_tile")
+              texture="roof_tile", period=1.95 + 0.13 * (int(L + D) % 4))
         # Fascia boards along the eaves (left off the distant backdrop houses).
         if fascia:
             fdeco(f, "box", 0, H - overhang + 0.02, side * (D / 2 + overhang - 0.04), L + 2 * overhang * 0.8,
@@ -476,15 +481,17 @@ def house(u, v, phi, L, D, H, wall, tier, roof=ROOF, timbered=True, shutter=None
     g = 3.1  # ground storey height
     j = 0.35 if jetty else 0.0  # upper storeys overhang the street
     bottom = -1.0
+    # Vary local lime and sand tints between neighbouring street fronts.
+    seed = int(abs(u * 3 + v * 7))
+    ground = (ground, 0xF5DCB9, 0xEED6C3, 0xE3DFCF)[seed % 4]
     fbox(f, "wall", 0, (g + bottom) / 2, 0, L, g - bottom, D, ground, "limewash")
     fbox(f, "wall", 0, (H + g) / 2, 0, L + 2 * j, H - g, D + 2 * j, wall, "limewash")
     if j:
         # The jetty sill: one beam ring under the overhanging upper storeys.
-        fdeco(f, "box", 0, g + 0.08, 0, L + 2 * j + 0.08, 0.2, D + 2 * j + 0.08, TIMBER, 0.85, texture="wood")
+        fdeco(f, "box", 0, g + 0.08, 0, L + 2 * j + 0.29, 0.27, D + 2 * j + 0.29, TIMBER, 0.85, texture="wood")
     floors = max(1, round((H - g) / 2.8))
     if timbered:
         facade_timber(f, L + 2 * j, D + 2 * j, g, H, floors, bay, skip_faces, hero, jetty=bool(j))
-    seed = int(abs(u * 3 + v * 7))
     if roof == ROOF:
         roof = ROOF_VARIANTS[seed % len(ROOF_VARIANTS)]
     # Dormers break the long roof lines as in the Bamberg and Rothenburg
@@ -538,7 +545,7 @@ def house(u, v, phi, L, D, H, wall, tier, roof=ROOF, timbered=True, shutter=None
             continue
         if normal in hero:
             hero_face(f, normal, D, D + 2 * j, end * L / 2, end * (L / 2 + j), g, H, floors, bay, shutter, awn,
-                      seed)
+                      seed, oriel=wall)
             # Attic windows over the collar beam and a small one near the peak.
             Dj = D + 2 * j
             # A collar above the paired lights and a central stud between
@@ -574,7 +581,7 @@ def house(u, v, phi, L, D, H, wall, tier, roof=ROOF, timbered=True, shutter=None
     return f
 
 
-def hero_face(f, normal, ground_w, upper_w, ground_off, upper_off, g, H, floors, bay, shutter, awning, seed):
+def hero_face(f, normal, ground_w, upper_w, ground_off, upper_off, g, H, floors, bay, shutter, awning, seed, oriel=None):
     """A street front that players look at: a window in every timber bay
     with casements, heads and geranium boxes, and a ground storey of shop
     windows under awnings around a front door."""
@@ -586,16 +593,36 @@ def hero_face(f, normal, ground_w, upper_w, ground_off, upper_off, g, H, floors,
     def at(t, off):
         return (off, t) if axis == "a" else (t, off)
 
+    # Project one timber bay above the entrance on gable fronts. Its
+    # cheeks, sills and braces sit above the shop threshold.
+    door = len(centres) // 2
+    out = 1 if normal[0] == "+" else -1
+    projection = 0.58 if oriel is not None else 0.0
+    if oriel is not None:
+        t = centres[door]
+        centre = upper_off + out * projection / 2
+        fdeco(f, "box", centre, (g + H) / 2, t, projection, H - g, step, oriel, texture="limewash")
+        for side in (-1, 1):
+            edge = t + side * step / 2
+            fdeco(f, "box", centre, (g + H) / 2, edge, projection + 0.14, H - g, 0.15, TIMBER, texture="wood")
+            beam(f, ground_off, g - 0.55, edge, upper_off + out * 0.43, g, edge, t=0.15, depth=0.16)
+        for k in range(floors + 1):
+            fdeco(f, "box", centre, g + k * (H - g) / floors, t, projection + 0.25, 0.21, step + 0.26,
+                  TIMBER, texture="wood")
+        fdeco(f, "box", centre, H + 0.19, t, projection + 0.36, 0.12, step + 0.38, ROOF_DARK,
+              local=ROT_Z(-out * 0.19), texture="roof_tile")
+        lights.append({"pos": [r4(c) for c in f.vec(ground_off + out * 0.7, 2.36, t)],
+                       "color": [1.0, 0.57, 0.23], "intensity": 98000.0, "range": 6.0, "radius": 0.22})
+
     for i, t in enumerate(centres):
         for k in range(floors):
             y = g + (H - g) * (k + 0.5) / floors
-            a, b = at(t, upper_off)
+            a, b = at(t, upper_off + (out * projection if i == door else 0))
             fl = FLOWERS[(seed + i + k) % 4] if (i + k + seed) % 2 == 0 else None
             style = (seed + i * 7 + k * 3) % 5
             window_deco(f, a, y, b, normal, w=w * (0.87 if style == 0 else 1), h=1.45,
                         shutter=shutter if style != 3 else None, mullion=True, head=style != 1, flowers=fl)
     scale = ground_w / upper_w
-    door = len(centres) // 2
     for i, t in enumerate(centres):
         a, b = at(t * scale, ground_off)
         if i == door:
@@ -604,7 +631,6 @@ def hero_face(f, normal, ground_w, upper_w, ground_off, upper_off, g, H, floors,
             shopfront(f, a, b, normal, min(1.6, step * scale - 0.8), awning, shutter,
                       glow=(seed + i) % 3 != 1, named=abs(i - door) == 1 and (i < door or len(centres) > 4))
     # Ferns where the walls meet the cobbles.
-    out = 1 if normal[0] == "+" else -1
     for e, t in enumerate((-ground_w / 2 + 0.35, ground_w / 2 - 0.35)):
         a, b = at(t, ground_off + out * 0.35)
         x, z = f.at(a, b)
@@ -1789,16 +1815,26 @@ def height(u, v):
 
 
 WATER_Y = LOW - 1.6
-# Ripples on the lake and the channel beyond the quay.
-lx_, lz_ = W(0, -HALF - 90)
-deco("box", (lx_, WATER_Y, lz_), (180, 0.04, 2 * EDGE), 0x36606A, 0.28, 0.1, opacity=0.88, texture="pool")
-for k in range(12):
-    v0, v1 = -EDGE + k * 2 * EDGE / 12, -EDGE + (k + 1) * 2 * EDGE / 12
-    vm = (v0 + v1) / 2
-    um = river_u(vm)
-    x, z = W(um, vm)
-    ang = math.atan2(river_u(v1) - river_u(v0), v1 - v0)
-    deco("box", (x, WATER_Y, z), (v1 - v0 + 4, 0.04, 26.0), 0x3E6E68, 0.27, 0.1, rot=yaw_q(-ang), opacity=0.86, texture="pool")
+# One continuous surface across the river mouth and lake. The ground
+# outside those two channels is above the waterline and hides the sheet.
+pdeco("box", 0, 0, WATER_Y, 2 * EDGE, 0.04, 2 * EDGE,
+      0x487B80, 0.21, 0.13, opacity=0.9, texture="pool", period=5.3)
+
+# A narrow riverside garden beyond the quay rail breaks up the exposed
+# edge of the cobbled platform. Leave the broken bridge approach open.
+for u in (75.35, 80.4):
+    pdeco("box", u, -21.7, LOW + 0.13, 0.38, 0.34, 36.2, STONE_DARK, texture="sandstone")
+pdeco("box", 77.9, -21.7, LOW + 0.07, 4.9, 0.19, 36.2, 0x918953, texture="soil")
+for k in range(72):
+    v = -39.35 + k * 0.49
+    u = 76.1 + (k * 7 % 13) * 0.28
+    x, z = W(u, v)
+    model(("fern02", "shrub02", "shrub04", "privet")[k % 4], (x, LOW + 0.12, z), 0.61 + 0.11 * (k % 5), k)
+    if k % 8 == 0:
+        pdeco("box", 75.72, v, LOW + 0.51, 0.015, 0.68, 1.24, 0xFFFFFF, texture="geranium")
+        x, z = W(75.88, v)
+        model("shrub04", (x, LOW + 0.13, z), 0.72, k)
+
 # Mossy boulders breaking the river's surface, as in the reference stream.
 for k, (dv, du, s) in enumerate(((-52, -3.0, 1.6), (-31, 2.5, 1.2), (-12, -4.0, 1.4), (22, 3.5, 1.7),
                                  (38, -2.0, 1.1), (55, 1.5, 1.5))):
@@ -1847,33 +1883,37 @@ while placed < 430:
     s = 0.9 + ((rnd >> 3) % 100) / 160
     tree(u, v, height(u, v) - 0.2, "fir" if (rnd >> 5) % 3 else "pine", s, rnd % 9)
     placed += 1
-# Reeds along the river and the lake shore.
-for k in range(60):
-    v = -HALF + k * 2.4
-    u = river_u(v) - 8.0 - (k % 3)
-    x, z = W(u, v)
-    scenery.append({"name": "tall_grass", "pos": [r4(x), r4(height(u, v)), r4(z)], "rot": yaw_q(k * 0.9),
-                    "scale": [1.2, 1.4, 1.2]})
-# The river shore of the reference: birches and alders leaning over both
-# banks, reeds on the far side and shrubs along the near bank (all beyond
-# the bounds).
-for k in range(14):
-    v = -HALF - 20 + k * 13.0 + (k % 3) * 2.5
-    tree(max(79.0, river_u(v) - 10.5 - (k % 2) * 2), v, height(max(79.0, river_u(v) - 10.5 - (k % 2) * 2), v),
-         "birch", 0.9 + 0.12 * (k % 3), k)
-    uf = river_u(v) + 11.5 + (k % 3) * 1.5
-    tree(uf, v + 5, height(uf, v + 5) - 0.1, "birch", 1.0 + 0.1 * (k % 2), k + 3)
-for k in range(40):
-    v = -HALF + 4 + k * 3.7
-    u = river_u(v) + 7.5 + (k % 3) * 0.8
-    x, z = W(u, v)
-    scenery.append({"name": "tall_grass", "pos": [r4(x), r4(height(u, v)), r4(z)], "rot": yaw_q(k * 1.3),
-                    "scale": [1.1, 1.3, 1.1]})
-for k in range(22):
-    v = -HALF + 3 + k * 6.6
-    u = max(77.0, river_u(v) - 9.5 + (k % 3))
-    x, z = W(u, v)
-    model(("shrub02", "privet", "fern02", "shrub03")[k % 4], (x, height(u, v), z), 0.8 + 0.15 * (k % 3), k)
+# Locate the actual waterline rather than placing trunks in the river.
+# The two banks have different slopes, and the river bends at the quay.
+for side in (-1, 1):
+    for k in range(112):
+        v = -71 + k * 1.25
+        if abs(v) < 3.6:
+            continue
+        wet, dry = 0.0, 17.0
+        for _ in range(9):
+            mid = (wet + dry) / 2
+            if height(river_u(v) + side * mid, v) < WATER_Y:
+                wet = mid
+            else:
+                dry = mid
+        u = river_u(v) + side * dry
+        if u < 81.2:
+            continue
+        x, z = W(u, v)
+        scenery.append({"name": "tall_grass", "pos": [r4(x), WATER_Y - 0.04, r4(z)], "rot": yaw_q(k * 0.9),
+                        "scale": [1.2, 1.4, 1.2]})
+        inset = u + side * (0.45 + 0.17 * (k % 5))
+        x, z = W(inset, v)
+        model(("fern02", "shrub02", "privet", "shrub04")[k % 4],
+              (x, height(inset, v) - 0.1, z), 0.78 + 0.12 * (k % 5), k)
+        if k % 9 == 2:
+            bank = u + side * 2.5
+            if bank > 81:
+                tree(bank, v, height(bank, v) - 0.18, "birch", 0.78 + 0.08 * (k % 4), k)
+        if side > 0 and -35 < v < 5 and k % 3 == 0:
+            pdeco("sphere", u - 0.42, v, WATER_Y - 0.09, 1.3, 0.8, 2.1, 0xACAA92,
+                  texture="sandstone", rot=yaw_q(k * 0.72))
 
 # Warm light in the enterable rooms, so their windows and doorways read from the street.
 for f_, a, b in ((th, 0.0, 0.0), (bk, -2.0, 0.0), (inn, 0.0, 0.0), (wc, 0.0, -1.0)):

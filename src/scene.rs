@@ -2393,11 +2393,11 @@ fn spawn_map_visuals(
                 .unwrap()
                 .iter()
                 .map(|&[x, y, z]| {
-                    let ridge = (y / 3.).clamp(0., 1.);
+                    let ridge = (y / 2.4).clamp(0., 1.);
                     let drift = (x * 0.31 + z * 0.18 + (z * 0.8).cos()).sin();
                     let wet = ((0.09 - y) * 4.).clamp(0., 1.);
-                    let gain = (1.32 + ridge * 0.62 + drift * 0.10) * (1. - 0.65 * wet);
-                    [gain * 0.84, gain * 1.26, gain * 1.98, 1.]
+                    let gain = (1.48 + ridge * 1.14 + drift * 0.14) * (1. - 0.65 * wet);
+                    [gain * 0.93, gain * 1.25, gain * 1.86, 1.]
                 })
                 .collect();
             mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, tint);

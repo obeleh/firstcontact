@@ -36,12 +36,12 @@ falls = []  # canopies dropping petals (#758)
 HALF = 75.0  # playable half-width
 EDGE = 175.0  # terrain half-width: a 100 m backdrop beyond the bounds
 
-MOSS = 0x9DBE78  # mossy ground (soil texture): a deeper, damper green
+MOSS = 0x94C174  # mossy ground (soil texture): a deeper, damper green
 STONE = 0xC9CEBF  # grey-green weathered stone (paving texture)
 STONE_MOSS = 0x9DAE86
 CEDAR = 0x948779  # silvered, rain-weathered cedar (wood texture): grey-brown, no fresh lacquer
-CEDAR_DARK = 0x5F5349
-FADED_RED = 0x775D4D  # the old vermilion, worn back to the grain
+CEDAR_DARK = 0x736B60
+FADED_RED = 0x665D4E  # the old vermilion, worn back to the grain
 DECK = 0xD2B08C  # plank deck
 # Deck boards: silvered by sun and rain, damp ones, a few newer patches and
 # moss-stained ones, so the floor reads as old timber, not red lacquer.
@@ -654,16 +654,12 @@ for a in PILLAR_GRID:
             continue
         h = PILLAR_TOP - DECK_TOP
         solid("timber", (a, DECK_TOP + h / 2, b), (0.7, h, 0.7), collision_only=True)
-        deco("cylinder", (a, DECK_TOP + h / 2, b), (0.72, h, 0.72), CEDAR, 0.93, texture="wood", repeats=(2.2, 1, 1))
+        # Rotate each log so knots and checks land on different faces.
+        # The damp foot is painted into the grain, with no horizontal seam.
+        tint = (0xB6A798, 0x9E9588, 0xA29B8E, 0x988C7E, 0xA99B94)[round(3*a + 7*b) % 5]
+        deco("cylinder", (a, DECK_TOP + h / 2, b), (0.72, h, 0.72), tint, 0.95,
+             rot=yaw_q(a * 2.71 + b), texture="wood", repeats=(1, 1, 1))
         deco("cylinder", (a, DECK_TOP + 0.12, b), (0.95, 0.24, 0.95), STONE, 0.95, texture="paving")
-        # Rain wicking up the foot of every post: a tall, faint damp zone
-        # and a shorter darker one inside it, so the stain fades upward
-        # instead of ending in one hard band.
-        wet = (0.76 if outer else 0.46) + 0.18 * math.sin(a + 2 * b)
-        deco("cylinder", (a, DECK_TOP + 0.2 + 0.7 * wet, b), (0.727, 1.4 * wet, 0.727), 0x827668, 0.95,
-             texture="wood", repeats=(2.2, 1, 1))
-        deco("cylinder", (a, DECK_TOP + 0.22 + 0.27 * wet, b), (0.734, 0.54 * wet, 0.734), 0x6C6252, 0.98,
-             texture="wood", repeats=(2.2, 1, 1))
         if outer:
             # Damp moss on the weather (outer) side of the plinth stone.
             oa, ob = 0.14 * (abs(a) == 7.0) * math.copysign(1, a), 0.14 * (abs(b) == 7.0) * math.copysign(1, b)
@@ -691,7 +687,7 @@ deco("box", (0, PILLAR_TOP + 0.05, 0), (15.0, 0.1, 15.0), 0xE0C8A8, 0.95, textur
 # Soft bounce from the sunlit deck and the clearing lifts the ceiling, so
 # the undercroft reads as old timber in shade rather than a black void.
 for (a, b) in ((-4.7, 0.0), (4.7, 0.0), (0.0, -4.7), (0.0, 4.7)):
-    lights.append({"pos": [a, r4(PILLAR_TOP - 0.7), b], "color": [1.0, 0.9, 0.76], "intensity": 420000.0,
+    lights.append({"pos": [a, r4(PILLAR_TOP - 0.7), b], "color": [1.0, 0.9, 0.76], "intensity": 720000.0,
                    "range": 8.5, "radius": 1.2})
 for c in (-4.7, 4.7):
     deco("box", (c, PILLAR_TOP - 0.12, 0), (0.24, 0.26, 14.6), CEDAR, 0.88, texture="wood")
@@ -784,12 +780,22 @@ models.append({"name": "pavilion_roof", "pos": [0, PILLAR_TOP, 0],
 drip = rand_stream(951)
 for sx, sz in ((1, 0), (-1, 0), (0, 1), (0, -1)):
     for start in (-8.4, -5.8, -1.6, 3.6, 6.5):
+        # Set the mat into the tile lip. Dark trailing growth underneath
+        # and bright fern tips above break up the gold line of the eaves.
+        t = start + 0.92
+        y = PILLAR_TOP + 0.35 + 0.32 * (abs(t) / 9) ** 5
+        deco("sphere", (sx * 10.58 + sz * t, y, sz * 10.58 + sx * t),
+             (0.84, 0.44, 2.48) if sx else (2.48, 0.44, 0.84),
+             0x739246, 0.99, texture="soil", repeats=(0.44, 0.3, 0.44))
         for j in range(5):
             along = start + 1.9 * drip()
-            edge = 10.32 + 0.28 * drip()
-            y = PILLAR_TOP + 0.31 + 0.32 * (abs(along) / 9) ** 5
-            cushion(sx * edge + sz * along, y, sz * edge + sx * along,
-                    0.47 + 0.5 * drip(), 0.18 + 0.34 * drip(), along)
+            edge = 10.55 + 0.19 * drip()
+            y = PILLAR_TOP + 0.39 + 0.32 * (abs(along) / 9) ** 5
+            px, pz = sx * edge + sz * along, sz * edge + sx * along
+            models.append({"name": "fern02" if j % 2 else "privet",
+                           "pos": [r4(px), r4(y), r4(pz)],
+                           "rot": q_mul(yaw_q(along), ROT_X(0 if j % 2 else math.pi)),
+                           "scale": [0.41, r4(0.19 + 0.56 * drip()), 0.41]})
 # High reflected light from the open bays catches the edge of the bell.
 lights.append({"pos": [-2.9, 3.8, 6.1], "color": [1.0, 0.84, 0.59],
                "intensity": 600000.0, "range": 7.0, "radius": 0.65})
@@ -896,14 +902,17 @@ for n in range(44):
         pv = v + 1.45 * (j - 1) + bank_rng() * 0.6
         pu = stream_u(pv) + side * (STREAM_HALF + 0.45 + bank_rng() - 0.56 * j)
         x, z = W(pu, pv)
-        w = 2.45 + 0.74 * bank_rng() - 0.64 * j
-        h = (0.94, 0.66, 0.38)[j] + bank_rng() * 0.24
+        w = 2.08 + 0.53 * bank_rng() - 0.57 * j
+        h = (1.24, 0.89, 0.52)[j] + bank_rng() * 0.26
         y = max(WATER_SURFACE - 0.12, ground(pu, pv) - 0.15)
-        rock = (0x8B8C73, 0xA29B82, 0x74776B, 0xB9B497)[(n+j) % 4]
+        rock = (0x7B8782, 0xA7B3A7, 0x62716F, 0xA1B2B7)[(n+j) % 4]
         deco("sphere", (x, y, z), (w, h, w * 0.72), rock, 0.93, texture="paving",
-             rot=q_mul(yaw_q(2.4 * n + j), ROT_X(side * 0.21)), repeats=(0.8, 0.6, 0.8))
+             rot=q_mul(yaw_q(2.4 * n + j), ROT_X(side * (0.22 + 0.14*j))), repeats=(0.8, 0.6, 0.8))
         if j == 0:
-            cushion(x, y + h * 0.34, z, 1.22, 0.74, n)
+            deco("sphere", (x + 0.07, y + h * 0.32, z), (w * 0.88, h * 0.46, w * 0.68),
+                 (0x839E47, 0x5D803E, 0x98B755)[n % 3], 1.0, texture="soil",
+                 rot=q_mul(yaw_q(2.4*n), ROT_X(side * 0.21)), repeats=(0.4, 0.2, 0.4))
+            cushion(x, y + h * 0.5, z, 1.65, 1.17, n)
             plant("fern02", pu + side * 0.94, pv, 1.32, n)
         if j == 1:
             deco("box", (x + 0.92, WATER_SURFACE + 0.28, z), (1.36, 0.82, 1.06),
@@ -1116,11 +1125,11 @@ while mounds < 100:
         continue
     x, z = W(u, v)
     w = 1.4 + 2.4 * r()
-    deco("sphere", (x, ground(u, v) - 0.05, z), (w, 0.35 + 0.3 * r(), w * (0.6 + 0.4 * r())),
+    deco("sphere", (x, ground(u, v) - 0.05, z), (w, 0.49 + 0.39 * r(), w * (0.6 + 0.4 * r())),
          (0x6E9446, 0x7FA552, 0x5E8540, 0x8FB060)[mounds % 4], 1.0, rot=yaw_q(r() * 6.28), texture="soil",
          repeats=(0.6, 0.2, 0.6))
     if mounds < 44:
-        cushion(x, ground(u, v) + 0.04, z, w * 0.54, 0.46, mounds)
+        cushion(x, ground(u, v) + 0.04, z, w * 0.75, 1.36, mounds)
         plant("fern02", u + w * 0.31, v, 0.55 + 0.18 * (mounds % 4), mounds)
     mounds += 1
 for k in range(40):
@@ -1366,6 +1375,26 @@ for i, (u, v) in enumerate(((12, 8), (10, -13), (-11, -9), (-14, 11),
               u + 1.2 * math.cos(a), v + 1.2 * math.sin(a), 1.3, k)
 for u, v in ((-7, -13), (13, -8), (7, 13), (-13, 8)):
     bamboo_grove(u, v, 1.4, 5, 250 + u)
+# Low spreading ground cover on the sheltered sides of the approaches.
+# Leave the four stair axes open.
+floor_rng = rand_stream(7504)
+for sx, sz in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+    for sign in (-1, 1):
+        for i in range(8):
+            t = sign * (3.4 + floor_rng() * 7.7)
+            d = 9.35 + floor_rng() * 4.8
+            px, pz = sx*d + sz*t, sz*d + sx*t
+            plant(("grass", "fern02", "shrub04", "grass")[i % 4], -pz, -px,
+                  0.68 + floor_rng() * (0.54 if i % 4 == 1 else 1.68), i+sign)
+# Stagger leafy shrubs against the toe of the outer bank to soften its
+# silhouette, leaving the stream and both approaches to it clear.
+for side in range(4):
+    for i in range(18):
+        t = -72 + 8*i + floor_rng()
+        d = HALF + 0.7 + 4.6 * floor_rng()
+        u, v = ((d,t),(-d,t),(t,d),(t,-d))[side]
+        if abs(u - stream_u(v)) > STREAM_HALF + 2.5:
+            plant("privet", u, v, 1.12 + 0.7 * floor_rng(), side + i)
 # --- Spawns, terrain and the spring morning --------------------------------------------------
 
 spawns = []
@@ -1405,8 +1434,8 @@ m = {
     # The sun sits lower and warmer so the culms throw long bars of shade
     # across the moss; the shade itself is cooler and greener, and the far
     # haze takes the blue-green of the valley rather than plain grey.
-    "environment": {"fog_color": 0xD5DDD4, "sky_tint": 0xFFF2DF, "fog_start": 80.0, "fog_end": 402.0, "ambient_brightness": 11400.0,
-                    "sun_direction": [0.54, 0.32, 0.66], "sun_color": 0xFFE6C8, "ambient_tint": 0xD4E5DF},
+    "environment": {"fog_color": 0xDEE6D9, "sky_tint": 0xFFECCC, "fog_start": 80.0, "fog_end": 402.0, "ambient_brightness": 11400.0,
+                    "sun_direction": [0.54, 0.32, 0.66], "sun_color": 0xFFE6C8, "ambient_tint": 0xD1E6D8},
 }
 assert len(falls) <= 64, len(falls)
 # Mirror the art budgets the map tests hold the garden to.
