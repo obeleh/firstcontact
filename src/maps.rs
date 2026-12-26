@@ -5289,6 +5289,58 @@ mod oasis_tests {
         );
         assert!(env.sun_illuminance.unwrap() < 10_000.);
     }
+
+    #[test]
+    fn crumbling_ruin_walls_show_footings_cracks_and_putlog_holes_up_close() {
+        // #793: from a few metres the ruins' stepped walls read as blank slabs.
+        use bevy::math::{Quat, Vec3};
+        let (file, _) = oasis();
+        let dark = |d: &Decoration| {
+            let c = d.material.color;
+            let [r, g, b] = [16, 8, 0].map(|s| ((c >> s) & 0xff) as f32 / 255.);
+            0.3 * r + 0.59 * g + 0.11 * b < 0.35
+        };
+        let ruins: Vec<_> = file
+            .solids
+            .iter()
+            .filter(|s| s.name == "wall" && (s.size[2] - 0.55).abs() < 1e-3)
+            .collect();
+        assert!(ruins.len() >= 40, "only {} ruin wall segments", ruins.len());
+        for s in ruins {
+            let rot = Quat::from_array(s.rot);
+            let (along, normal) = (rot * Vec3::X, rot * Vec3::Z);
+            let centre = Vec3::from_array(s.pos);
+            let (bottom, top) = (centre.y - s.size[1] / 2., centre.y + s.size[1] / 2.);
+            // Offsets along and across the wall.
+            let at = |d: &Decoration| {
+                let off = Vec3::from_array(d.pos) - centre;
+                (off.dot(along).abs(), off.dot(normal))
+            };
+            let footing = file.decorations.iter().any(|d| {
+                let (a, n) = at(d);
+                n.abs() < 0.05
+                    && a + s.size[0] / 2. <= d.size[0] / 2. + 0.05
+                    && d.material.texture == Some(Texture::Sandstone)
+                    && d.pos[1] < bottom + 0.6
+            });
+            assert!(footing, "no footing along the ruin wall at {:?}", s.pos);
+            let within = |d: &Decoration| at(d).0 <= s.size[0] / 2. + 0.05 && d.pos[1] < top;
+            let crack = file
+                .decorations
+                .iter()
+                .any(|d| within(d) && dark(d) && (at(d).1.abs() - 0.28).abs() < 0.02);
+            assert!(crack, "no crack in the ruin wall at {:?}", s.pos);
+            // A tall segment has a putlog hole right through it, so a socket
+            // shows on both faces.
+            if s.size[1] > 2.15 {
+                let hole = file
+                    .decorations
+                    .iter()
+                    .any(|d| within(d) && dark(d) && at(d).1.abs() < 0.05 && d.size[2] > s.size[2]);
+                assert!(hole, "no putlog hole through the ruin wall at {:?}", s.pos);
+            }
+        }
+    }
 }
 
 /// The Waldau village map (#748), from `scripts/make-waldau-map.py`.
