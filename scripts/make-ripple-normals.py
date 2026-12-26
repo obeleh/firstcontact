@@ -23,15 +23,19 @@ image.putdata(pixels)
 image.save("assets/dune-normal.png")
 
 # Intersect two wave trains. Integer frequencies match across all four edges.
+# Random phases and directions prevent aligned bands at grazing angles.
+waves = [(rng.randint(-22, 22), rng.randint(4, 33), rng.random()*tau,
+          rng.uniform(.023, .06)) for _ in range(18)]
 pixels = []
 for j in range(n):
     v = tau * j / n
     for i in range(n):
         u = tau * i / n
-        swell = sin(9*v + 3*u + sin(3*u + v))
-        chop = sin(23*v - 6*u + 2*cos(5*u + 2*v))
-        x = 0.06*swell - 0.04*chop + 0.04*cos(8*u - 3*v)
-        y = 0.18*swell + 0.16*chop + 0.06*cos(47*v + 11*u)
+        x = y = 0.
+        for a,b,phase,strength in waves:
+            slope = strength * sin(a*u + b*v + phase) / sqrt(a*a+b*b)
+            x += a*slope
+            y += b*slope
         scale = 127 / sqrt(1 + x*x + y*y)
         pixels.append((round(128+x*scale), round(128+y*scale), round(128+scale)))
 image.putdata(pixels)

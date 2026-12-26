@@ -90,6 +90,8 @@ use crate::{net, sim};
 mod cache_settings;
 #[path = "facade_batches.rs"]
 mod facade_batches;
+#[path = "lagoon.rs"]
+mod lagoon;
 #[path = "level_editor.rs"]
 mod level_editor;
 #[path = "match_hud.rs"]
@@ -1141,7 +1143,12 @@ fn launch(
         )
         .add_audio_source::<directional::Voice>()
         .add_plugins(kit::shadow_only_plugin)
-        .add_plugins((view_finish::plugin, garment::plugin, foliage::wind_plugin))
+        .add_plugins((
+            view_finish::plugin,
+            garment::plugin,
+            foliage::wind_plugin,
+            lagoon::plugin,
+        ))
         // Needs the mesh and material assets of the default plugins.
         .init_resource::<rifle_models::RifleModels>()
         .add_systems(
