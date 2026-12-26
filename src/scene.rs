@@ -451,7 +451,7 @@ fn world_size(size: UVec2, detail: Detail, scale: f32) -> UVec2 {
     (size * ratio).round().as_uvec2().max(UVec2::ONE)
 }
 
-fn world_texture(size: UVec2) -> Image {
+pub(super) fn world_texture(size: UVec2) -> Image {
     use bevy::render::render_resource::TextureFormat;
     Image::new_target_texture(
         size.x,
@@ -604,7 +604,14 @@ pub fn setup(
         1.,
     )));
     commands.insert_resource(WorldImage(target.clone()));
-    commands.spawn((Camera2d, IsDefaultUiCamera, Msaa::Off));
+    // These cameras own separate targets. Keep the stock path available for
+    // comparison and let Bevy fall back when a pass needs intermediate data.
+    use bevy::core_pipeline::direct_output::DirectOutput;
+    let direct = !std::env::var("FC_STOCK_RENDERER").is_ok_and(|v| v == "1");
+    let mut ui = commands.spawn((Camera2d, IsDefaultUiCamera, Msaa::Off));
+    if direct {
+        ui.insert(DirectOutput);
+    }
     commands.spawn((
         night_vision::WorldViewport,
         ImageNode::new(target.clone()),
@@ -624,45 +631,47 @@ pub fn setup(
         &mut materials,
         &mut images,
     ));
-    commands
-        .spawn((
-            Camera3d::default(),
-            bevy::light::VolumetricFog {
-                ambient_intensity: 0.,
-                step_count: 32,
-                ..default()
+    let mut camera = commands.spawn((
+        Camera3d::default(),
+        bevy::light::VolumetricFog {
+            ambient_intensity: 0.,
+            step_count: 32,
+            ..default()
+        },
+        Camera {
+            order: -1,
+            ..default()
+        },
+        bevy::camera::RenderTarget::Image(target.into()),
+        WORLD_MSAA,
+        bevy::camera::Exposure { ev100: 13.25 },
+        Transform::default(),
+        DistanceFog {
+            color: color(0xc7d2d7),
+            falloff: FogFalloff::Linear {
+                start: 55.,
+                end: 380.,
             },
-            Camera {
-                order: -1,
-                ..default()
-            },
-            bevy::camera::RenderTarget::Image(target.into()),
-            WORLD_MSAA,
-            bevy::camera::Exposure { ev100: 13.25 },
+            ..default()
+        },
+    ));
+    if direct {
+        camera.insert(DirectOutput);
+    }
+    camera.with_children(|cam| {
+        muzzle_flash::prewarm(cam, &flash_assets);
+        cam.spawn((Rifle, Transform::default(), Visibility::default()))
+            .with_children(|gun| {
+                kit::view(gun, &assets);
+                muzzle_flash::spawn_local(gun, &flash_assets);
+            });
+        cam.spawn((
+            binoculars::ViewGlasses,
             Transform::default(),
-            DistanceFog {
-                color: color(0xc7d2d7),
-                falloff: FogFalloff::Linear {
-                    start: 55.,
-                    end: 380.,
-                },
-                ..default()
-            },
+            Visibility::Hidden,
         ))
-        .with_children(|cam| {
-            muzzle_flash::prewarm(cam, &flash_assets);
-            cam.spawn((Rifle, Transform::default(), Visibility::default()))
-                .with_children(|gun| {
-                    kit::view(gun, &assets);
-                    muzzle_flash::spawn_local(gun, &flash_assets);
-                });
-            cam.spawn((
-                binoculars::ViewGlasses,
-                Transform::default(),
-                Visibility::Hidden,
-            ))
-            .with_children(|pair| binoculars::model(pair, &assets, true));
-        });
+        .with_children(|pair| binoculars::model(pair, &assets, true));
+    });
     commands.spawn((
         shadow_cascade_config(),
         bevy::light::VolumetricLight,
@@ -989,11 +998,15 @@ pub fn reticle(
             && match *mark {
                 LadderMark::TooClose => p.launcher_too_close(&map),
                 LadderMark::Tick(angle) => {
-                    node.top = px(0.75 + focal * angle.tan());
+                    node.reborrow()
+                        .map_unchanged(|n| &mut n.top)
+                        .set_if_neq(px(0.75 + focal * angle.tan()));
                     true
                 }
                 LadderMark::Label(angle) => {
-                    node.top = px(focal * angle.tan() - 6.);
+                    node.reborrow()
+                        .map_unchanged(|n| &mut n.top)
+                        .set_if_neq(px(focal * angle.tan() - 6.));
                     controls.aim.active
                 }
             };
@@ -1009,14 +1022,18 @@ pub fn reticle(
     let radius = recoil_radius(aim, window.height(), lens.fov);
     for (mark, mut node) in &mut marks {
         // Keep the horizontal spread indicators clear of the range ladder.
-        node.display = if launcher && mark.0.y != 0. {
+        let display = if launcher && mark.0.y != 0. {
             Display::None
         } else {
             Display::Flex
         };
         let corner = Vec2::splat(0.75) + mark.0 * radius - mark.0.abs() * 2.5;
-        node.left = px(corner.x);
-        node.top = px(corner.y);
+        // Mutable access alone invalidates Bevy's cached layout.
+        if (node.display, node.left, node.top) != (display, px(corner.x), px(corner.y)) {
+            node.display = display;
+            node.left = px(corner.x);
+            node.top = px(corner.y);
+        }
     }
 }
 

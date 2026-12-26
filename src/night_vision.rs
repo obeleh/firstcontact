@@ -397,27 +397,46 @@ pub fn update(
     mut nvg: ResMut<NightVision>,
     mut exposure: Single<&mut bevy::camera::Exposure, With<Camera3d>>,
     mut ambient: ResMut<GlobalAmbientLight>,
-    mut viewport: Single<&mut ImageNode, With<WorldViewport>>,
+    viewport: Single<&mut ImageNode, With<WorldViewport>>,
     mut overlay: Single<
         (&mut Node, &mut BackgroundColor),
         (With<GlareOverlay>, Without<NvgBadge>, Without<TubeMask>),
     >,
-    mut badge: Single<&mut Node, (With<NvgBadge>, Without<GlareOverlay>, Without<TubeMask>)>,
-    mut tubes: Single<&mut Node, (With<TubeMask>, Without<GlareOverlay>, Without<NvgBadge>)>,
+    badge: Single<&mut Node, (With<NvgBadge>, Without<GlareOverlay>, Without<TubeMask>)>,
+    tubes: Single<&mut Node, (With<TubeMask>, Without<GlareOverlay>, Without<NvgBadge>)>,
 ) {
     let scene_light = scene_brightness(&map, p.eye());
     let flash = if p.health.hp == 0 { 0. } else { flashes.glare };
     nvg.step(time.delta_secs(), scene_light, flash);
 
+    // Keep the existing layout until the goggles actually change state.
+    let display = if nvg.enabled {
+        Display::Flex
+    } else {
+        Display::None
+    };
+    for node in [overlay.0.reborrow(), badge.into_inner(), tubes.into_inner()] {
+        node.map_unchanged(|n| &mut n.display).set_if_neq(display);
+    }
+    let tint = if nvg.enabled {
+        NVG_WORLD_TINT
+    } else {
+        Color::WHITE
+    };
+    viewport
+        .into_inner()
+        .map_unchanged(|image| &mut image.color)
+        .set_if_neq(tint);
     exposure.ev100 = nvg.exposure_ev100();
     if nvg.enabled {
         ambient.brightness = NVG_AMBIENT_BRIGHTNESS;
         ambient.color = scene::color(NVG_AMBIENT_COLOR);
-        viewport.color = NVG_WORLD_TINT;
-        overlay.0.display = Display::Flex;
-        overlay.1.0 = Color::srgba(0.62, 1.0, 0.70, nvg.overlay_alpha());
-        badge.display = Display::Flex;
-        tubes.display = Display::Flex;
+        overlay.1.set_if_neq(BackgroundColor(Color::srgba(
+            0.62,
+            1.0,
+            0.70,
+            nvg.overlay_alpha(),
+        )));
     } else {
         // The map's ambient light with the admin's time and weather (#491),
         // lifted by a storm's lightning.
@@ -427,11 +446,7 @@ pub fn update(
         let c = color.to_srgba();
         ambient.brightness = brightness;
         ambient.color = Color::srgb(c.red * r, c.green * g, c.blue * b);
-        viewport.color = Color::WHITE;
-        overlay.0.display = Display::None;
-        overlay.1.0 = Color::NONE;
-        badge.display = Display::None;
-        tubes.display = Display::None;
+        overlay.1.set_if_neq(BackgroundColor(Color::NONE));
     }
 }
 
@@ -732,6 +747,25 @@ mod tests {
                 .unwrap()
                 .display,
             Display::None
+        );
+
+        // A second frame with unchanged goggles must leave the layout clean.
+        app.world_mut().clear_trackers();
+        app.update();
+        let world = app.world_mut();
+        assert_eq!(
+            world
+                .query_filtered::<Entity, Changed<Node>>()
+                .iter(world)
+                .count(),
+            0
+        );
+        assert_eq!(
+            world
+                .query_filtered::<Entity, (With<WorldViewport>, Changed<ImageNode>)>()
+                .iter(world)
+                .count(),
+            0
         );
 
         // Toggle ON indoors -> amplified EV100, phosphor viewport tint, overlay & badge visible.

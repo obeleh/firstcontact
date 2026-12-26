@@ -37,6 +37,7 @@ pub struct FrameLog {
     sim_started: Option<Instant>,
     sim_this_frame: f64,
     meshes: Vec<f64>,
+    sizes: BTreeMap<(u32, u32, u32, u32), usize>,
     passes: BTreeMap<String, Vec<f64>>,
     seen: BTreeMap<String, Instant>,
     done: bool,
@@ -53,6 +54,7 @@ impl FrameLog {
             sim_started: None,
             sim_this_frame: 0.,
             meshes: Vec::new(),
+            sizes: BTreeMap::new(),
             passes: BTreeMap::new(),
             seen: BTreeMap::new(),
             done: false,
@@ -105,6 +107,8 @@ fn record(
     time: Res<Time<Real>>,
     store: Option<Res<DiagnosticsStore>>,
     meshes: Query<&ViewVisibility, With<Mesh3d>>,
+    window: Query<&Window, With<bevy::window::PrimaryWindow>>,
+    camera: Query<&Camera, With<Camera3d>>,
 ) {
     let sim = std::mem::take(&mut log.sim_this_frame);
     if log.done {
@@ -118,6 +122,14 @@ fn record(
     if log.warmup > 0 {
         log.warmup -= 1;
         return;
+    }
+    if let (Ok(window), Ok(camera)) = (window.single(), camera.single())
+        && let Some(world) = camera.physical_viewport_size()
+    {
+        let size = window.physical_size();
+        *log.sizes
+            .entry((size.x, size.y, world.x, world.y))
+            .or_default() += 1;
     }
     log.frame_ms.push(frame);
     log.sim_ms.push(sim);
@@ -147,6 +159,7 @@ fn record(
             &log.sim_ms,
             &log.meshes,
             &log.passes,
+            &log.sizes,
         );
         let summary: String = text
             .lines()
@@ -209,6 +222,7 @@ fn report(
     sim_ms: &[f64],
     meshes: &[f64],
     passes: &BTreeMap<String, Vec<f64>>,
+    sizes: &BTreeMap<(u32, u32, u32, u32), usize>,
 ) -> String {
     let mut out = format!("First Contact v{version} frame log\n");
     if let Some(f) = stats(frame_ms) {
@@ -219,10 +233,12 @@ fn report(
             .count();
         out += &format!("frame time: {}\n", line(&f));
         out += &format!(
-            "1% low: {:.1} FPS (target 80), median {:.1} FPS (target 120)\n",
+            "1% low: {:.1} FPS, median {:.1} FPS\n",
             fps(f.worst_1pct),
             fps(f.p50)
         );
+        let on_time = frame_ms.iter().filter(|&&ms| ms <= 5.).count();
+        out += &format!("frames within 5 ms (200 FPS): {on_time} / {}\n", f.count);
         out += &format!("frames at 14–29 FPS: {band} / {}\n", f.count);
     }
     if let Some(s) = stats(sim_ms) {
@@ -233,6 +249,9 @@ fn report(
             "visible meshes: {:.0} / {:.0} / {:.0} (p50 / p95 / max)\n",
             m.p50, m.p95, m.max
         );
+    }
+    for ((w, h, x, y), count) in sizes {
+        out += &format!("window {w}x{h}, world {x}x{y}: {count} frames\n");
     }
     if passes.is_empty() {
         out += "render passes: not recorded, set FC_FRAME_PASSES=1\n";
@@ -277,12 +296,32 @@ mod tests {
     }
 
     #[test]
+    fn five_milliseconds_counts_as_meeting_the_200_fps_budget() {
+        let text = report(
+            "test",
+            &[4., 5., 5.001],
+            &[],
+            &[],
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        );
+        assert!(text.contains("frames within 5 ms (200 FPS): 2 / 3"));
+    }
+
+    #[test]
     fn the_report_counts_the_stall_band_and_says_when_gpu_times_are_missing() {
         // 40 ms is 25 FPS, in the band; 10 ms and 100 ms are not.
         let frames = [10., 40., 40., 100.];
         let mut passes = BTreeMap::new();
         passes.insert("render/opaque_3d/elapsed_cpu".to_owned(), vec![1.0, 2.0]);
-        let text = report("1.2.3", &frames, &[0.5; 4], &[1200.; 4], &passes);
+        let text = report(
+            "1.2.3",
+            &frames,
+            &[0.5; 4],
+            &[1200.; 4],
+            &passes,
+            &BTreeMap::new(),
+        );
         assert!(
             text.starts_with("First Contact v1.2.3 frame log\n"),
             "{text}"
@@ -299,7 +338,14 @@ mod tests {
             "{text}"
         );
         assert!(text.ends_with("\n40.000\n40.000\n100.000\n"), "{text}");
-        let without = report("1.2.3", &frames, &[0.5; 4], &[1200.; 4], &BTreeMap::new());
+        let without = report(
+            "1.2.3",
+            &frames,
+            &[0.5; 4],
+            &[1200.; 4],
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        );
         assert!(
             without.contains("not recorded, set FC_FRAME_PASSES=1"),
             "{without}"
@@ -307,7 +353,14 @@ mod tests {
         assert!(!without.contains("no GPU timestamps"), "{without}");
 
         passes.insert("render/opaque_3d/elapsed_gpu".to_owned(), vec![0.7]);
-        let text = report("1.2.3", &frames, &[0.5; 4], &[1200.; 4], &passes);
+        let text = report(
+            "1.2.3",
+            &frames,
+            &[0.5; 4],
+            &[1200.; 4],
+            &passes,
+            &BTreeMap::new(),
+        );
         assert!(!text.contains("no GPU timestamps"), "{text}");
         assert!(
             text.contains("render/opaque_3d/elapsed_gpu: 0.70"),

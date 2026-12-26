@@ -14,6 +14,8 @@
 //! for screenshots of the admin menu (#330). `FC_SHOT_RUSTLE` passes a
 //! round along the view that many frames before each picture, so swaying
 //! growth can be seen (#758). Without `FC_SHOT` nothing changes.
+//! In local --bots practice, FC_SHOT_FIXED_VIEW=1 keeps a standing,
+//! unzoomed camera at each pose even through a death.
 use crate::sim::{Player, RifleVariant};
 use bevy::{
     prelude::*,
@@ -225,8 +227,34 @@ pub(super) fn open_f5(
     }
 }
 
+/// Render the entire scripted 1440p frame, including the HUD, into an image.
+pub(super) fn offscreen(
+    mut images: ResMut<Assets<Image>>,
+    mut target: Single<&mut bevy::camera::RenderTarget, With<Camera2d>>,
+) {
+    let output = images.add(super::scene::world_texture(UVec2::new(2560, 1440)));
+    **target = bevy::camera::RenderTarget::Image(output.into());
+}
+
+/// In scripted local practice keep a standing observer at the requested pose
+/// even after death. Server simulation and remote playback continue normally.
+pub(super) fn fixed_view(
+    shots: Res<Shots>,
+    mut camera: Single<(&mut Transform, &mut Projection), With<Camera3d>>,
+) {
+    let Some(pose) = shots.poses.get(shots.shot).or_else(|| shots.poses.last()) else {
+        return;
+    };
+    camera.0.translation = pose.feet + Vec3::Y * (crate::sim::STAND_HEIGHT - 0.2);
+    camera.0.rotation = Quat::from_rotation_y(pose.yaw) * Quat::from_rotation_x(pose.pitch);
+    if let Projection::Perspective(lens) = &mut *camera.1 {
+        lens.fov = 1.05;
+    }
+}
+
 /// Counts rendered frames, saves each pose's picture and exits at the end.
 pub(super) fn update(
+    targets: Query<&bevy::camera::RenderTarget, With<Camera2d>>,
     mut commands: Commands,
     shots: Option<ResMut<Shots>>,
     mut exit: MessageWriter<AppExit>,
@@ -244,7 +272,12 @@ pub(super) fn update(
         if std::env::var_os("FC_SHOT_TIMING_ONLY").is_none() {
             let path = shots.dir.join(format!("shot-{}.png", shots.shot));
             commands
-                .spawn(Screenshot::primary_window())
+                .spawn(match targets.single() {
+                    Ok(bevy::camera::RenderTarget::Image(img)) => {
+                        Screenshot::image(img.handle.clone())
+                    }
+                    _ => Screenshot::primary_window(),
+                })
                 .observe(save_to_disk(path));
         }
         shots.shot += 1;
@@ -283,6 +316,49 @@ mod tests {
         world.resource_mut::<Shots>().ads = true;
         world.run_system_once(pin).unwrap();
         assert_eq!(world.resource::<Player>().ads, 1.);
+    }
+
+    #[test]
+    fn fixed_view_restores_the_standing_eye_and_lens_after_death() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        let camera = world
+            .spawn((
+                Camera3d::default(),
+                Transform::from_xyz(0., 0.1, 0.),
+                Projection::Perspective(PerspectiveProjection {
+                    fov: 0.3,
+                    ..default()
+                }),
+            ))
+            .id();
+        world.insert_resource(Shots {
+            poses: parse("1,0,-2,90,0;4,1,6,0,0").unwrap(),
+            rifles: vec![],
+            cycle: vec![],
+            goggles: vec![],
+            ads: false,
+            dir: PathBuf::new(),
+            shot: 0,
+            frame: 0,
+            settle: 1,
+            f5: None,
+            signed_in: false,
+            rustle: None,
+        });
+        world.run_system_once(fixed_view).unwrap();
+        let view = world.get::<Transform>(camera).unwrap();
+        assert_eq!(
+            view.translation,
+            vec3(1., crate::sim::STAND_HEIGHT - 0.2, -2.)
+        );
+        assert!(view.forward().abs_diff_eq(Vec3::NEG_X, 1e-5));
+        assert!(
+            matches!(world.get::<Projection>(camera), Some(Projection::Perspective(lens)) if lens.fov == 1.05)
+        );
+        world.resource_mut::<Shots>().shot = 1;
+        world.run_system_once(fixed_view).unwrap();
+        assert_eq!(world.get::<Transform>(camera).unwrap().translation.x, 4.);
     }
 
     #[test]
