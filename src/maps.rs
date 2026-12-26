@@ -417,6 +417,12 @@ pub enum Texture {
     Hills,
     Canal,
     Alps,
+    /// One internode of a bamboo culm, node ring at the bottom, for
+    /// cylinders repeated along their length (#767).
+    Bamboo,
+    /// A drooping spray of lance-shaped bamboo leaves, cut out with alpha,
+    /// for thin leaf cards (#767).
+    BambooLeaf,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -4768,6 +4774,8 @@ mod tests {
             Texture::Hills,
             Texture::Canal,
             Texture::Alps,
+            Texture::Bamboo,
+            Texture::BambooLeaf,
         ];
         for t in &textures {
             let json = serde_json::to_string(t).unwrap();
@@ -5532,7 +5540,7 @@ mod waldau_tests {
 mod temple_tests {
     use super::*;
     use crate::sim::{Player, STAND_HEIGHT};
-    use bevy::math::{vec2, vec3};
+    use bevy::math::{Quat, Vec3, vec2, vec3};
 
     const DECK_TOP: f32 = 1.23;
 
@@ -5815,7 +5823,14 @@ mod temple_tests {
         assert!(all(&stalk, Some(Sway::Stem)), "bamboo sways from its foot");
         assert!(all(&strand, Some(Sway::Hang)), "blossom strands hang");
         // Timber, bark and stone never move.
-        assert!(all(&|d| d.material.texture.is_some(), None));
+        // Timber, bark and stone never move; only bamboo's own textures do.
+        let bamboo = |d: &Decoration| {
+            matches!(
+                d.material.texture,
+                Some(Texture::Bamboo | Texture::BambooLeaf)
+            )
+        };
+        assert!(all(&|d| d.material.texture.is_some() && !bamboo(d), None));
         let swaying = file.decorations.iter().filter(|d| d.sway.is_some()).count();
         assert!(swaying >= 4000, "{swaying} swaying growths");
         // Swaying is only visual: the same round still crosses the grove,
@@ -5835,6 +5850,72 @@ mod temple_tests {
             assert!(fall.height > 2. && fall.height < 6. && fall.radius < 4.);
         }
         assert_eq!(map.5.petals, file.petals);
+    }
+
+    /// Feedback on #767: the groves read as plain green poles topped with
+    /// round discs. Every stalk now shows nodes and carries sprays of
+    /// narrow leaves hung from it.
+    #[test]
+    fn temple_bamboo_has_jointed_stalks_and_hanging_sprays_of_narrow_leaves() {
+        let (file, _) = temple();
+        let stalks: Vec<_> = file
+            .decorations
+            .iter()
+            .filter(|d| d.sway == Some(Sway::Stem) && matches!(d.shape, Shape::Cylinder))
+            .collect();
+        assert!(stalks.len() >= 1500, "{} stalks", stalks.len());
+        for d in &stalks {
+            assert_eq!(d.material.texture, Some(Texture::Bamboo));
+            // Once round the stalk, one internode every 25-40 cm along it.
+            let [round, along, _] = d.texture_repeats.expect("tiled culm");
+            assert_eq!(round, 1.);
+            let internode = d.size[1] / along;
+            assert!(
+                along.fract() == 0. && (0.25..0.4).contains(&internode),
+                "{internode} m between nodes"
+            );
+        }
+        // No round blobs hang anywhere any more: the leaves are thin
+        // cut-out cards of the leaf spray.
+        let hanging: Vec<_> = file
+            .decorations
+            .iter()
+            .filter(|d| d.sway == Some(Sway::Hang) && d.material.texture.is_some())
+            .collect();
+        assert!(
+            file.decorations
+                .iter()
+                .all(|d| !(matches!(d.shape, Shape::Sphere) && d.sway == Some(Sway::Hang))),
+            "a swaying round blob"
+        );
+        assert!(hanging.len() >= 2000, "{} leaf sprays", hanging.len());
+        let tops: Vec<Vec3> = stalks
+            .iter()
+            .map(|d| {
+                let rot = Quat::from_array(d.rot);
+                Vec3::from_array(d.pos) + rot * Vec3::Y * (d.size[1] / 2.)
+            })
+            .collect();
+        for d in &hanging {
+            assert!(matches!(d.shape, Shape::Box));
+            assert_eq!(d.material.texture, Some(Texture::BambooLeaf));
+            assert_eq!(d.texture_repeats, Some([1., 1., 1.]));
+            assert!(d.size[2] <= 0.02 && d.size[0] >= 1. && d.size[1] >= 1.);
+            // Each card hangs from its top edge, near the top of a stalk.
+            let rot = Quat::from_array(d.rot);
+            let top = Vec3::from_array(d.pos) + rot * Vec3::Y * (d.size[1] / 2.);
+            assert!(
+                tops.iter().any(|t| {
+                    vec2(t.x - top.x, t.z - top.z).length() < 0.4
+                        && (0.1..3.).contains(&(t.y - top.y))
+                }),
+                "a leaf spray at {top} hangs from no stalk"
+            );
+        }
+        for texture in ["assets/bamboo.png", "assets/bamboo-leaf.png"] {
+            let bytes = std::fs::read(bundled(texture)).expect(texture);
+            assert!(bytes.starts_with(b"\x89PNG"), "{texture}");
+        }
     }
 
     #[test]
