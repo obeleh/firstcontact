@@ -36,12 +36,15 @@ falls = []  # canopies dropping petals (#758)
 HALF = 75.0  # playable half-width
 EDGE = 175.0  # terrain half-width: a 100 m backdrop beyond the bounds
 
-MOSS = 0xA9C48A  # mossy ground (soil texture)
+MOSS = 0x9DBE78  # mossy ground (soil texture): a deeper, damper green
 STONE = 0xC9CEBF  # grey-green weathered stone (paving texture)
 STONE_MOSS = 0x9DAE86
-CEDAR = 0x9A5A3C  # weathered cedar (wood texture)
-CEDAR_DARK = 0x6A3E2C
-DECK = 0xB58A62  # plank deck
+CEDAR = 0x9C8070  # silvered, rain-weathered cedar (wood texture): no fresh lacquer
+CEDAR_DARK = 0x6E5A4C
+FADED_RED = 0x8E6250  # the old vermilion, worn back to the grain
+DECK = 0xD2B08C  # plank deck
+# Deck boards: sun-bleached, damp, newer patches and moss-stained ones.
+DECK_BOARDS = (0xD8B894, 0xC4A27E, 0xE0C6A2, 0xB89878, 0xCDB08A, 0xA99A78, 0xD2AA84)
 VERMILION = 0xC8452E  # torii lacquer
 BLOSSOM = (0xF7C6D4, 0xF2B0C4, 0xFBDDE6, 0xEFA3BB)
 BARK = 0x4E3A30
@@ -319,49 +322,114 @@ def lantern(u, v, light=False, y=None):
                        "range": 9.0, "radius": 0.1})
 
 
-def cherry(u, v, seed, scale=1.0, weeping=False, collide=True, petals=True):
-    """A cherry tree in full blossom. The trunk stops bullets; the blossom
-    only hides."""
+BLOSSOM_LIGHT = 0xFCEAF0  # sunlit crown, almost white
+BLOSSOM_DEEP = 0xD68AA3  # shaded underside of a spray
+BRANCH = 0x3B2C25  # dark, rain-darkened cherry bark
+
+
+def _step(p, a, elev, length):
+    return (p[0] + math.cos(a) * math.cos(elev) * length, p[1] + math.sin(elev) * length,
+            p[2] + math.sin(a) * math.cos(elev) * length)
+
+
+def _lerp(p, q, t):
+    return tuple(p[i] + (q[i] - p[i]) * t for i in range(3))
+
+
+def blossom_puff(p, s, shade, r):
+    """One small, lumpy cluster of blossom. Shade 0 is the underside of the
+    crown (deeper pink, as if in its own shadow), 1 its sunlit top."""
+    if shade < 0.3:
+        c = BLOSSOM_DEEP if r() < 0.55 else BLOSSOM[3]
+    elif shade < 0.72:
+        c = BLOSSOM[int(r() * 4) % 4]
+    else:
+        c = BLOSSOM_LIGHT if r() < 0.55 else BLOSSOM[2]
+    rot = q_mul(yaw_q(r() * 6.28), ROT_X(0.35 * (r() - 0.5)))
+    deco("box", p, (s * (1.7 + 0.45 * r()), s * (1.2 + 0.4 * r()), s * 1.4), c, 1.0,
+         rot=rot, texture="cherry_spray", repeats=(1, 1, 1))
+
+
+def cherry(u, v, seed, scale=1.0, weeping=False, collide=True, petals=True, far=False):
+    """A cherry tree in full blossom: a short, leaning, forking trunk, limbs
+    that spread (or, weeping, arch and fall), twigs, and blossom held in
+    many small clusters along the outer wood with sky between them. The
+    trunk stops bullets; the blossom only hides."""
     r = rand_stream(seed)
     x, z = W(u, v)
     y = ground(u, v)
-    trunk_h = (2.4 if weeping else 2.8) * scale
-    cylinder_between((x, y - 0.2, z), (x + 0.2 * scale, y + trunk_h, z - 0.1 * scale), 0.42 * scale, BARK,
-                     0.95, texture="wood")
+    s = scale
+    trunk_h = (2.4 if weeping else 2.8) * s
+    top = (x + 0.2 * s, y + trunk_h, z - 0.1 * s)
+    lean = r() * 6.28
+    mid = (x + 0.1 * s + 0.22 * s * math.cos(lean), y + 0.5 * trunk_h, z - 0.05 * s + 0.22 * s * math.sin(lean))
+    if not far:
+        # The root flare where the trunk meets the moss.
+        deco("sphere", (x, y + 0.05, z), (0.95 * s, 0.55 * s, 0.85 * s), BRANCH, 0.95, rot=yaw_q(lean),
+             texture="wood")
+        cylinder_between((x, y - 0.2, z), mid, 0.5 * s, BRANCH, 0.95, texture="wood")
+        cylinder_between(mid, top, 0.4 * s, BRANCH, 0.95, texture="wood")
+    else:
+        cylinder_between((x, y - 0.2, z), top, 0.45 * s, BRANCH, 0.95)
     if collide:
-        solid("trunk", (x, y + trunk_h / 2, z), (0.45 * scale, trunk_h, 0.45 * scale), collision_only=True)
-    top = (x + 0.2 * scale, y + trunk_h, z - 0.1 * scale)
-    for k in range(3):
-        a = r() * 6.28
-        reach = (2.2 + r()) * scale
-        tip = (top[0] + math.cos(a) * reach, top[1] + (0.4 if weeping else 1.4) * scale, top[2] + math.sin(a) * reach)
-        cylinder_between(top, tip, 0.2 * scale, BARK, 0.95, texture="wood")
-    n = 7 if weeping else 6
+        solid("trunk", (x, y + trunk_h / 2, z), (0.45 * s, trunk_h, 0.45 * s), collision_only=True)
+    puffs = []
+    n = 3 if far else (5 if weeping else 4)
     for k in range(n):
-        a = k / n * 6.28 + r()
-        rr = (1.2 + 1.6 * r()) * scale
-        cy = top[1] + ((0.9 + 0.7 * r()) if weeping else (1.0 + 1.4 * r())) * scale
-        s = ((1.7 + 0.9 * r()) if weeping else (2.2 + 1.4 * r())) * scale
-        deco("sphere", (top[0] + math.cos(a) * rr, cy, top[2] + math.sin(a) * rr), (s, s * 0.75, s),
-             BLOSSOM[k % 4], 0.8)
-    if weeping:
-        # Drooping strands of blossom hanging almost to the ground.
-        for k in range(16):
-            a = k / 16 * 6.28 + 0.3 * r()
-            rr = (2.2 + 0.9 * r()) * scale
-            hang = (1.4 + 0.8 * r()) * scale
-            deco("box", (top[0] + math.cos(a) * rr, top[1] + 0.9 * scale - hang / 2, top[2] + math.sin(a) * rr),
-                 (0.1, hang, 0.1), BLOSSOM[(k + 1) % 4], 0.85, rot=yaw_q(a), sway="hang")
+        a = k / n * 6.28 + 0.7 * r()
+        base = _lerp(mid, top, 0.7 + 0.3 * k / n)
+        if weeping:
+            e1, e2 = 0.8 + 0.2 * r(), 0.1 + 0.15 * r()
+        else:
+            e1, e2 = 0.65 + 0.35 * r(), 0.3 + 0.25 * r()
+        p1 = _step(base, a, e1, (1.3 + 0.5 * r()) * s)
+        a2 = a + 0.5 * (r() - 0.5)
+        p2 = _step(p1, a2, e2, (1.2 + 0.6 * r()) * s)
+        if far:
+            cylinder_between(base, p2, 0.2 * s, BRANCH, 0.95)
+            puffs += [(p1, 1.3 * s), (p2, 1.5 * s), (_step(p2, a2, 0.3, 0.8 * s), 1.1 * s)]
+            continue
+        cylinder_between(base, p1, 0.25 * s, BRANCH, 0.95, texture="wood")
+        cylinder_between(p1, p2, 0.15 * s, BRANCH, 0.95, texture="wood")
+        puffs.append(((p1[0], p1[1] + 0.35 * s, p1[2]), 0.85 * s))
+        puffs.append(((p2[0], p2[1] + 0.25 * s, p2[2]), 1.1 * s))
+        for j in (-1, 1):
+            at = a2 + j * (0.45 + 0.35 * r())
+            et = -(0.55 + 0.35 * r()) if weeping else 0.2 + 0.5 * r()
+            p3 = _step(p2, at, et, (1.0 + 0.6 * r()) * s)
+            cylinder_between(p2, p3, 0.07 * s, BRANCH, 0.95)
+            puffs.append((_lerp(p2, p3, 0.55), (0.75 + 0.25 * r()) * s))
+            puffs.append((p3, (0.6 + 0.25 * r()) * s))
+            if weeping:
+                # Long falling cascades of blossom from the twig ends.
+                for i in range(2):
+                    ang = r() * 6.28
+                    hang = min((1.1 + 0.62 * r()) * s, p3[1] - y - 0.7)
+                    if hang < 1.05:
+                        continue
+                    hx, hz = p3[0] + 0.3 * math.cos(ang), p3[2] + 0.3 * math.sin(ang)
+                    deco("box", (hx, p3[1] - hang * 0.41, hz), (0.6 - 0.16 * i, hang * 0.9, 0.47),
+                         BLOSSOM[(k + i + j) % 4], 1.0, rot=yaw_q(ang), sway="hang",
+                         texture="cherry_trail", repeats=(1, 1, 1))
+    # A few clusters fill the crown over the fork.
+    for k in range(2 if far else 3):
+        a = r() * 6.28
+        puffs.append(((top[0] + 0.9 * s * math.cos(a), top[1] + (0.6 if weeping else 1.1) * s + 0.5 * r() * s,
+                       top[2] + 0.9 * s * math.sin(a)), (1.0 + 0.3 * r()) * s))
+    lo = min(p[1] for p, _ in puffs)
+    hi = max(p[1] for p, _ in puffs)
+    for p, size in puffs:
+        blossom_puff(p, size, (p[1] - lo) / max(hi - lo, 0.1), r)
     if petals:
-        # Petals drift down under the canopy (#758).
+        # Petals drift down under the canopy (#758) and lie on the moss.
         falls.append({"pos": [r4(top[0]), r4(y), r4(top[2])], "radius": r4(2.6 * scale),
                       "height": r4(trunk_h + 0.6 * scale)})
-        for k in range(8):
-            a, rr = r() * 6.28, 0.8 + 3.2 * r()
+        for k in range(5):
+            a, rr = r() * 6.28, 0.8 + 3.4 * r()
             pu, pv = u + math.cos(a) * rr, v + math.sin(a) * rr
             px, pz = W(pu, pv)
-            deco("box", (px, ground(pu, pv) + 0.02, pz), (0.25 + 0.3 * r(), 0.02, 0.2 + 0.3 * r()), BLOSSOM[k % 4], 0.9,
-                 rot=yaw_q(a))
+            deco("box", (px, ground(pu, pv) + 0.015, pz), (0.048 + 0.042 * r(), 0.009, 0.032 + 0.03 * r()),
+                 (BLOSSOM_LIGHT, BLOSSOM[2], BLOSSOM[0])[k % 3], 1.0, rot=yaw_q(a))
 
 
 def culm(p0, p1, d, color):
@@ -378,7 +446,7 @@ def leaf_sprays(tip, a, k):
     little so they also read from below (#767)."""
     for j, drop in enumerate((0.3, 1.2, 2.2)):
         side = a + j * 2.1 + k
-        size = 1.5 - 0.15 * j
+        size = 2.05 - 0.25 * j
         tilt = (0.35 + 0.1 * ((k + j) % 3)) * (1 if (k + j) % 2 else -1)
         top = (tip[0] + 0.1 * math.cos(side), tip[1] - drop, tip[2] + 0.1 * math.sin(side))
         rot = q_mul(yaw_q(-side), axis_q((1, 0, 0), tilt))
@@ -456,12 +524,41 @@ PILLAR_GRID = (-7.0, -2.35, 2.35, 7.0)
 
 # Raised stone foundation, with a mossy skirt.
 solid("stone", (0, BASE_H / 2 - 0.25, 0), (2 * BASE_HALF, BASE_H + 0.5, 2 * BASE_HALF), collision_only=True)
-deco("box", (0, BASE_H / 2 - 0.25, 0), (2 * BASE_HALF, BASE_H + 0.5, 2 * BASE_HALF), STONE, 0.95, texture="paving")
+deco("box", (0, BASE_H / 2 - 0.25, 0), (2 * BASE_HALF, BASE_H + 0.5, 2 * BASE_HALF), 0xB4B8A4, 0.95, texture="paving")
+# Moss creeping over the rim of the foundation and spilling down its faces
+# in uneven cushions; the stair mouths stay clear.
+_rm = rand_stream(9311)
+for _side in range(4):
+    for _k in range(7):
+        _along = -BASE_HALF + 0.9 + (2 * BASE_HALF - 1.8) * (_k + 0.5 * _rm()) / 7
+        if abs(_along) < 3.4:
+            continue
+        _w = 1.2 + 1.3 * _rm()
+        _sx, _sz = ((1, 0), (-1, 0), (0, 1), (0, -1))[_side]
+        _px = _sx * (BASE_HALF + 0.02) + (_sz != 0) * _along
+        _pz = _sz * (BASE_HALF + 0.02) + (_sx != 0) * _along
+        _size = (0.22, 0.5 + 0.5 * _rm(), _w) if _sx else (_w, 0.5 + 0.5 * _rm(), 0.22)
+        deco("sphere", (_px, BASE_H - 0.15 - 0.3 * _rm(), _pz), _size, (0x6E8F45, 0x7E9E52, 0x5F7F3E)[_k % 3], 1.0,
+             texture="soil", repeats=(0.3, 0.2, 0.3))
 deco("box", (0, BASE_H + 0.005, 0), (2 * BASE_HALF + 0.12, 0.02, 2 * BASE_HALF + 0.12), STONE_MOSS, 1.0,
      texture="soil")
 # The creaking plank deck.
 solid("wood", (0, DECK_TOP - 0.05, 0), (2 * DECK_HALF, 0.1, 2 * DECK_HALF), collision_only=True)
-deco("box", (0, DECK_TOP - 0.05, 0), (2 * DECK_HALF, 0.1, 2 * DECK_HALF), DECK, 0.8, texture="planks")
+deco("box", (0, DECK_TOP - 0.06, 0), (2 * DECK_HALF, 0.1, 2 * DECK_HALF), 0x7A6450, 0.95, texture="planks")
+# Individual boards over it, each its own tint and length, butt joints
+# staggered, a dark gap between them: an old floor, not one flat sheet.
+_rd = rand_stream(4711)
+_BW = 0.41
+for _i in range(int(2 * DECK_HALF / _BW)):
+    _z = -DECK_HALF + (_i + 0.5) * _BW
+    _x = -DECK_HALF
+    while _x < DECK_HALF - 0.05:
+        _len = min(DECK_HALF - _x, 4.2 + 3.6 * _rd())
+        _c = DECK_BOARDS[int(_rd() * len(DECK_BOARDS)) % len(DECK_BOARDS)]
+        _ry = 0.006 * (_rd() - 0.5)
+        deco("box", (_x + _len / 2, DECK_TOP - 0.012 + _ry, _z), (_len - 0.025, 0.03, _BW - 0.035), _c,
+             0.88 + 0.1 * _rd(), texture="planks", repeats=(_len / 2.0, 1, 0.2))
+        _x += _len
 # Steps up on all four sides (rises of 0.3 under the 0.36 m step height).
 for side in range(4):
     for i in range(4):
@@ -475,7 +572,7 @@ for side in range(4):
             sz = 1 if side == 2 else -1
             pos, size = (0, top / 2 - 0.2, sz * out), (6.0, top + 0.4, depth)
         solid("stair", pos, size, collision_only=True)
-        deco("box", pos, size, STONE, 0.95, texture="paving")
+        deco("box", pos, size, 0x998F7D, 0.95, texture="cobblestone")
 # Thick cedar pillars: hard cover all round, and none of them walls.
 for a in PILLAR_GRID:
     for b in PILLAR_GRID:
@@ -485,14 +582,23 @@ for a in PILLAR_GRID:
             continue
         h = PILLAR_TOP - DECK_TOP
         solid("timber", (a, DECK_TOP + h / 2, b), (0.7, h, 0.7), collision_only=True)
-        deco("cylinder", (a, DECK_TOP + h / 2, b), (0.72, h, 0.72), CEDAR, 0.85, texture="wood")
+        deco("cylinder", (a, DECK_TOP + h / 2, b), (0.72, h, 0.72), CEDAR, 0.85, texture="wood", repeats=(2.2, 1, 1))
         deco("cylinder", (a, DECK_TOP + 0.12, b), (0.95, 0.24, 0.95), STONE, 0.95, texture="paving")
+        if outer:
+            # Damp moss on the weather side of the plinth stone and a dark
+            # rain stain wicking up the foot of the post.
+            deco("sphere", (a, DECK_TOP + 0.2, b), (1.02, 0.2, 1.02), 0x6F8E48, 1.0, texture="soil",
+                 repeats=(0.3, 0.1, 0.3))
+            deco("cylinder", (a, DECK_TOP + 0.62, b), (0.735, 0.8, 0.735), 0x5E5246, 0.97, texture="wood")
 # Tie beams and the bracket course under the eaves.
 for s in (-7.0, 7.0):
     deco("box", (s, PILLAR_TOP - 0.25, 0), (0.45, 0.5, 14.9), CEDAR_DARK, 0.85, texture="wood")
     deco("box", (0, PILLAR_TOP - 0.25, s), (14.9, 0.5, 0.45), CEDAR_DARK, 0.85, texture="wood")
-    deco("box", (s, PILLAR_TOP - 1.0, 0), (0.3, 0.3, 14.4), VERMILION, 0.8)
-    deco("box", (0, PILLAR_TOP - 1.0, s), (14.4, 0.3, 0.3), VERMILION, 0.8)
+    deco("box", (s, PILLAR_TOP - 1.0, 0), (0.3, 0.3, 14.4), FADED_RED, 0.93, texture="wood")
+    deco("box", (0, PILLAR_TOP - 1.0, s), (14.4, 0.3, 0.3), FADED_RED, 0.93, texture="wood")
+    # Moss and lichen settled along the top of the old beams.
+    deco("box", (s, PILLAR_TOP - 0.84, 0), (0.26, 0.035, 13.2), 0x7E9A5A, 1.0, texture="soil")
+    deco("box", (0, PILLAR_TOP - 0.84, s), (13.2, 0.035, 0.26), 0x7E9A5A, 1.0, texture="soil")
 for s in (-2.35, 2.35):
     deco("box", (s, PILLAR_TOP - 0.25, 0), (0.4, 0.45, 14.9), CEDAR_DARK, 0.85, texture="wood")
     deco("box", (0, PILLAR_TOP - 0.25, s), (14.9, 0.45, 0.4), CEDAR_DARK, 0.85, texture="wood")
@@ -500,17 +606,129 @@ for s in (-2.35, 2.35):
 solid("roof", (0, PILLAR_TOP + 0.3, 0), (21.0, 0.6, 21.0), collision_only=True)
 solid("roof", (0, PILLAR_TOP + 1.6, 0), (12.0, 2.0, 12.0), collision_only=True)
 solid("roof", (0, PILLAR_TOP + 3.6, 0), (7.0, 2.0, 7.0), collision_only=True)
-deco("box", (0, PILLAR_TOP + 0.05, 0), (15.0, 0.1, 15.0), CEDAR_DARK, 0.9, texture="planks")  # ceiling
+# The ceiling: warm, sun-bleached boards between a grid of joists, so the
+# undercroft reads as timber rather than a black void.
+deco("box", (0, PILLAR_TOP + 0.05, 0), (15.0, 0.1, 15.0), 0xE0C8A8, 0.95, texture="planks")
+# Soft bounce from the sunlit deck and the clearing lifts the ceiling, so
+# the undercroft reads as old timber in shade rather than a black void.
+for (a, b) in ((-4.7, 0.0), (4.7, 0.0), (0.0, -4.7), (0.0, 4.7)):
+    lights.append({"pos": [a, r4(PILLAR_TOP - 0.7), b], "color": [1.0, 0.9, 0.76], "intensity": 420000.0,
+                   "range": 8.5, "radius": 1.2})
+for c in (-4.7, 4.7):
+    deco("box", (c, PILLAR_TOP - 0.12, 0), (0.24, 0.26, 14.6), CEDAR, 0.88, texture="wood")
+    deco("box", (0, PILLAR_TOP - 0.12, c), (14.6, 0.26, 0.24), CEDAR, 0.88, texture="wood")
+for c in (-5.85, -3.5, -1.2, 1.2, 3.5, 5.85):
+    deco("box", (c, PILLAR_TOP - 0.06, 0), (0.12, 0.14, 14.6), CEDAR_DARK, 0.9, texture="wood")
+# Bracket blocks (masu) on every outer pillar head.
+for a in PILLAR_GRID:
+    for b in PILLAR_GRID:
+        if abs(a) == 7.0 or abs(b) == 7.0:
+            deco("box", (a, PILLAR_TOP - 0.62, b), (0.95, 0.24, 0.95), CEDAR_DARK, 0.88, texture="wood")
+# Paper lanterns hang in the four inner bays and light the deck warmly.
+for (a, b) in ((-4.7, -4.7), (4.7, -4.7), (-4.7, 4.7), (4.7, 4.7)):
+    if b > 0 and a < 0:
+        continue  # the bell hangs on this side
+    deco("cylinder", (a, PILLAR_TOP - 0.45, b), (0.03, 0.9, 0.03), 0x2A2420, 0.8)
+    deco("sphere", (a, PILLAR_TOP - 1.15, b), (0.5, 0.62, 0.5), 0xFFE2B8, 0.6, emissive=[1.6, 1.05, 0.55])
+    deco("cylinder", (a, PILLAR_TOP - 0.82, b), (0.3, 0.06, 0.3), 0x2A2420, 0.7)
+    deco("cylinder", (a, PILLAR_TOP - 1.48, b), (0.3, 0.06, 0.3), 0x2A2420, 0.7)
+    lights.append({"pos": [a, r4(PILLAR_TOP - 1.25), b], "color": [1.0, 0.8, 0.56], "intensity": 1250000.0,
+                   "range": 11.0, "radius": 0.2})
+# Weathered stone coping round the base and moss creeping up its faces.
+for sgn in (-1, 1):
+    deco("box", (sgn * BASE_HALF, BASE_H - 0.06, 0), (0.6, 0.14, 2 * BASE_HALF + 0.4), 0xA9AE9C, 0.95,
+         texture="paving")
+    deco("box", (0, BASE_H - 0.06, sgn * BASE_HALF), (2 * BASE_HALF + 0.4, 0.14, 0.6), 0xA9AE9C, 0.95,
+         texture="paving")
+    for side in (-1, 1):
+        mid = side * (3.0 + (BASE_HALF - 3.0) / 2)
+        deco("box", (sgn * (BASE_HALF + 0.02), 0.12, mid), (0.06, 0.7, BASE_HALF - 3.2), 0x7E9A5A, 1.0,
+             texture="soil")
+        deco("box", (mid, 0.12, sgn * (BASE_HALF + 0.02)), (BASE_HALF - 3.2, 0.7, 0.06), 0x7E9A5A, 1.0,
+             texture="soil")
+# Moss on the worn step ends, and soft mounds at their feet.
+for side in range(4):
+    for i in range(4):
+        top = 0.3 * (i + 1)
+        depth = 0.36 * (4 - i)
+        out = BASE_HALF + depth - 0.18
+        for end in (-1, 1):
+            w = 0.7 + 0.25 * ((side + i + end) % 3)
+            along = end * (3.0 - w / 2)
+            pos = (out, top + 0.005, along) if side < 2 else (along, top + 0.005, out)
+            if side % 2 == 1:
+                pos = (-pos[0], pos[1], pos[2]) if side < 2 else (pos[0], pos[1], -pos[2])
+            size = (0.43, 0.09, w) if side < 2 else (w, 0.09, 0.43)
+            deco("sphere", pos, size, 0x7FA052 if i < 2 else 0x96AE6E, 1.0, texture="soil")
+    for end in (-1, 1):
+        sx, sz = ((1, 0), (-1, 0), (0, 1), (0, -1))[side]
+        px = sx * (BASE_HALF + 1.2) + (sz != 0) * end * 3.9
+        pz = sz * (BASE_HALF + 1.2) + (sx != 0) * end * 3.9
+        deco("sphere", (px, 0.0, pz), (2.2, 0.7, 1.6), 0x6F9246, 1.0, rot=yaw_q(side + end), texture="soil")
 # The two tile courses, their joined hips, the eaves and the finial all
 # share one roof model. Its origin is the centre of the pavilion ceiling.
 models.append({"name": "pavilion_roof", "pos": [0, PILLAR_TOP, 0],
                "rot": IDENTITY, "scale": [1, 1, 1]})
+# High reflected light from the open bays catches the edge of the bell.
+lights.append({"pos": [-2.9, 3.8, 6.1], "color": [1.0, 0.84, 0.59],
+               "intensity": 600000.0, "range": 7.0, "radius": 0.65})
 # The altar, an incense bowl and a bronze bell under the roof.
 solid("stone", (0, DECK_TOP + 0.5, 0), (1.8, 1.0, 1.1), collision_only=True)
-deco("box", (0, DECK_TOP + 0.5, 0), (1.8, 1.0, 1.1), STONE, 0.9, texture="paving")
+# The altar sits inside the original waist-high block. Cut stone feet,
+# a shadow line under the cap, bronze fittings and a pair of votives.
+for h, w, depth, t, tint in ((0.09, 1.94, 1.22, 0.18, 0x746F5C),
+                              (0.24, 1.78, 1.06, 0.12, 0xC4BD97),
+                              (0.52, 1.64, 0.98, 0.46, 0x988D6E),
+                              (0.78, 1.78, 1.08, 0.10, 0x565746),
+                              (0.91, 1.94, 1.22, 0.18, 0xC7BFA6)):
+    deco("box", (0, DECK_TOP + h, 0), (w, t, depth), tint, 0.86, texture="sandstone")
+for side in (-1, 1):
+    for radius, ink in ((0.38, 0x564738), (0.30, 0xB59356), (0.22, 0x734B26)):
+        deco("cylinder", (0, DECK_TOP + 0.52, side * (0.56 - radius * 0.15)),
+             (radius, 0.046, radius), ink, 0.45, 0.4, rot=ROT_X(math.pi / 2))
+    x = 0.71 * side
+    for h, width, length, ink in ((1.04, 0.22, 0.08, 0x695032), (1.18, 0.07, 0.26, 0x87623A),
+                                   (1.32, 0.19, 0.06, 0xC69F5A), (1.44, 0.09, 0.22, 0xF9D39D)):
+        deco("cylinder", (x, DECK_TOP + h, 0), (width, length, width), ink, 0.48)
+    deco("sphere", (x, DECK_TOP + 1.6, 0), (0.05, 0.14, 0.05), 0xFFD476, emissive=[7., 3., 0.8])
+    lights.append({"pos": [x, 2.91, 0], "color": [1., 0.62, 0.32], "intensity": 21000.,
+                   "range": 2.5, "radius": 0.12})
+    # Bronze collars and carved impost blocks on the central columns.
+    for z in (-2.35, 2.35):
+        for h in (1.55, 4.54):
+            deco("cylinder", (side * 2.35, h, z), (0.78, 0.13, 0.78), 0x7A8064, 0.75, 0.3)
+        deco("box", (side * 2.35, 4.78, z), (0.92, 0.28, 0.92), FADED_RED, 0.92, texture="wood")
+        deco("box", (side * 2.35, 4.95, z), (1.2, 0.1, 1.2), 0x617A60)
+lights.append({"pos": [0, 4.2, 0], "color": [1., 0.73, 0.45], "intensity": 780000.,
+               "range": 9., "radius": 1.})
+
 deco("cylinder", (0, DECK_TOP + 1.12, 0), (0.6, 0.25, 0.6), 0x6A5A3A, 0.4, 0.7)
-deco("cylinder", (0, PILLAR_TOP - 1.4, 4.7), (0.06, 1.4, 0.06), 0x3A3A3A, 0.6, 0.5)
-deco("cylinder", (0, PILLAR_TOP - 2.4, 4.7), (0.9, 1.2, 0.9), 0x6C5A2E, 0.35, 0.85)
+# The bonsho: a patinated bronze temple bell under its own beam, with a
+# dragon loop, domed crown, cast bands, a lip and a striking boss, and the
+# roped log that rings it.
+BX, BZ, BY = -4.7, 4.7, PILLAR_TOP - 2.4  # bell centre
+BRONZE, BRONZE_DARK = 0x56604A, 0x3E4636
+deco("box", (BX, PILLAR_TOP - 0.42, BZ), (0.34, 0.4, 4.6), CEDAR_DARK, 0.88, texture="wood")
+deco("box", (BX, BY + 0.98, BZ), (0.12, 0.42, 0.34), BRONZE_DARK, 0.5, 0.6)
+deco("cylinder", (BX, PILLAR_TOP - 0.85, BZ), (0.07, 0.5, 0.07), 0x2E2A26, 0.6, 0.5)
+deco("sphere", (BX, BY + 0.6, BZ), (0.9, 0.42, 0.9), BRONZE, 0.55, 0.6)
+deco("cylinder", (BX, BY, BZ), (0.86, 1.2, 0.86), BRONZE, 0.55, 0.6)
+for (dy, d, h) in ((0.5, 0.9, 0.06), (0.05, 0.9, 0.05), (-0.25, 0.9, 0.05), (-0.58, 0.96, 0.14)):
+    deco("cylinder", (BX, BY + dy, BZ), (d, h, d), BRONZE_DARK, 0.5, 0.6)
+for yaw in (0.0, math.pi / 2):
+    deco("box", (BX, BY + 0.25, BZ), (0.9, 0.5, 0.05), BRONZE_DARK, 0.5, 0.6, rot=yaw_q(yaw))
+for ka in range(4):  # rows of cast bosses in the upper panels
+    for kb in range(3):
+        ang = math.pi / 4 + ka * math.pi / 2
+        deco("sphere", (BX + 0.44 * math.cos(ang) + 0.06 * (kb - 1) * math.sin(ang), BY + 0.38 - 0.13 * kb,
+                        BZ + 0.44 * math.sin(ang) - 0.06 * (kb - 1) * math.cos(ang)), (0.07, 0.07, 0.07),
+             BRONZE_DARK, 0.5, 0.6)
+deco("cylinder", (BX + 0.44, BY - 0.35, BZ), (0.2, 0.04, 0.2), 0x8A7A4E, 0.45, 0.7, rot=ROT_Z(math.pi / 2))
+deco("cylinder", (BX + 1.45, BY - 0.35, BZ), (0.22, 1.7, 0.22), 0x8E7556, 0.9, rot=ROT_Z(math.pi / 2),
+     texture="wood")
+for dx in (0.95, 1.95):
+    deco("cylinder", (BX + dx, (BY - 0.35 + PILLAR_TOP) / 2, BZ), (0.035, PILLAR_TOP - BY + 0.35, 0.035),
+         0xC9B48A, 1.0)
 # Stone lanterns at the corners of the clearing.
 for (u, v) in ((13.5, 13.5), (-13.5, 13.5), (13.5, -13.5), (-13.5, -13.5)):
     lantern(u, v, light=True)
@@ -528,8 +746,25 @@ x1, z1 = W(WU1, HALF + 1)
 solid("water", ((x0 + x1) / 2, WATER_FLOOR - 0.3, (z0 + z1) / 2), (abs(x1 - x0), 0.6, abs(z1 - z0)), color=0x3A4A36)
 x0, z0 = W(WU0, -EDGE)
 x1, z1 = W(WU1, EDGE)
-deco("box", ((x0 + x1) / 2, WATER_SURFACE, (z0 + z1) / 2), (abs(x1 - x0), 0.04, abs(z1 - z0)), 0x3E6A66, 0.05,
-     0.1, opacity=0.82)
+deco("box", ((x0 + x1) / 2, WATER_SURFACE, (z0 + z1) / 2), (abs(x1 - x0), 0.04, abs(z1 - z0)), 0x426D69, 0.25,
+     0.04, opacity=0.52, texture="pool", repeats=(36, 1, 3.3))
+# Broken shale shoals and ferns gather on alternate bends. Leave the
+# wading line and the two bridges clear. No new collision in the stream.
+bank_rng = rand_stream(799)
+for n in range(38):
+    v = -67 + n * 3.6 + bank_rng()
+    if min(abs(v-24), abs(v+27)) < 3:
+        continue
+    side = (-1) ** (n // 3)
+    u = stream_u(v) + side * (STREAM_HALF + 0.7 + bank_rng() * 0.7)
+    x, z = W(u, v)
+    width = 0.6 + bank_rng() * 1.15
+    deco("sphere", (x, WATER_SURFACE - 0.08, z), (width, 0.38 + width * 0.25, width * 0.75),
+         (STONE_MOSS, STONE, 0x7F805D)[n % 3], 0.98, rot=yaw_q(n), texture="soil")
+    for j in range(6):
+        pv = v + 2.4 * (bank_rng() - 0.5)
+        pu = stream_u(pv) + side * (STREAM_HALF + 1.4 + bank_rng())
+        plant(("fern02", "shrub04", "grass")[j % 3], pu, pv, 0.6 + bank_rng(), n*6+j)
 
 
 def footbridge(v, seed):
@@ -583,7 +818,7 @@ for k in range(58):
     v = -72 + k * 2.5 + r()
     side = (-1) ** k
     u = stream_u(v) + side * (STREAM_HALF + 2.0 + 3.0 * r())
-    flowers(u, v, 300 + k)
+    flowers(u, v, 300 + k, 3)
     grass("tall_grass", stream_u(v) - side * (STREAM_HALF + 1.6 + r()), v + 1, 1.1 + 0.4 * r(), k)
 for k in range(44):
     v = -72 + k * 3.3 + r()
@@ -708,11 +943,76 @@ for k in range(150):
         plant(("fern02", "shrub04", "fern02", "shrub02")[k % 4], u, v, 0.8 + 0.6 * r(), k)
     else:
         grass(("grass", "tall_grass", "fern", "ground_cover")[k % 4], u, v, 1.0 + 0.5 * r(), k)
+for k in range(300):  # a thicker forest floor of ferns, grass and low cover
+    u, v = -73 + 146 * r(), -73 + 146 * r()
+    if math.hypot(u, v) < 11.5 or abs(u - stream_u(v)) < STREAM_HALF + 1.5:
+        continue
+    if any(math.hypot(u - su, v - sv) < 4 for su, sv in SPAWN_PLAN + POCKET_PLAN):
+        continue
+    if k % 5 == 0:
+        plant(("fern02", "fern02", "shrub02")[k % 3], u, v, 0.7 + 0.5 * r(), k + 400)
+    else:
+        grass(("fern", "ground_cover", "grass", "ground_cover")[k % 4], u, v, 0.9 + 0.5 * r(), k + 400)
+# Cushions of bright moss (the moss garden of the references): low, soft
+# mounds round the clearing, under the cherries and against the boulders.
+r = rand_stream(7750)
+mounds = 0
+while mounds < 120:
+    if mounds < 44:
+        a, rr = r() * 6.28, 11.5 + 9.0 * r()
+        u, v = rr * math.cos(a), rr * math.sin(a)
+    else:
+        u, v = -72 + 144 * r(), -72 + 144 * r()
+    if abs(u - stream_u(v)) < STREAM_HALF + 1.0 or max(abs(u), abs(v)) < BASE_HALF + 2.0:
+        continue
+    if any(math.hypot(u - su, v - sv) < 3 for su, sv in SPAWN_PLAN + POCKET_PLAN):
+        continue
+    x, z = W(u, v)
+    w = 1.4 + 2.4 * r()
+    deco("sphere", (x, ground(u, v) - 0.05, z), (w, 0.35 + 0.3 * r(), w * (0.6 + 0.4 * r())),
+         (0x6E9446, 0x7FA552, 0x5E8540, 0x8FB060)[mounds % 4], 1.0, rot=yaw_q(r() * 6.28), texture="soil",
+         repeats=(0.6, 0.2, 0.6))
+    mounds += 1
 for k in range(40):
     u, v = -70 + 140 * r(), -70 + 140 * r()
     if math.hypot(u, v) < 14 or abs(u - stream_u(v)) < STREAM_HALF + 1:
         continue
-    flowers(u, v, 1000 + k, 4)
+    flowers(u, v, 1000 + k, 2)
+# Fallen bamboo leaves: drifts of dry, straw-coloured leaf cards lying flat
+# on the moss, thickest under the groves, so the floor reads as an old
+# forest floor rather than a lawn. Each drift is two crossed cards.
+LITTER = (0xC9B27E, 0xB89E6A, 0xD6C493, 0xA89464, 0xBFAE7A)
+r = rand_stream(7760)
+litter = 0
+GROVES_FOR_LITTER = [(24, 12, 5.5), (12, 25, 5.0), (-14, 24, 5.5), (-25, 10, 4.5), (-24, -14, 5.5),
+                     (-10, -26, 5.0), (14, -25, 5.5), (26, -10, 4.5), (40, 20, 5.0), (44, -18, 6.0),
+                     (36, 46, 6.0), (40, -54, 5.5), (-14, 44, 5.0), (-12, -48, 5.5), (1, -38, 4.5), (5, 38, 4.5)]
+while litter < 160:
+    gu, gv, gr = GROVES_FOR_LITTER[litter % len(GROVES_FOR_LITTER)]
+    a, rr = r() * 6.28, (gr + 2.5) * math.sqrt(r())
+    u, v = gu + math.cos(a) * rr, gv + math.sin(a) * rr
+    if abs(u - stream_u(v)) < STREAM_HALF + 1.0 or max(abs(u), abs(v)) < BASE_HALF + 1.6:
+        continue
+    x, z = W(u, v)
+    y = ground(u, v) + 0.02 + 0.004 * (litter % 3)
+    s = 1.1 + 0.9 * r()
+    deco("box", (x, y, z), (s, 0.01, s * (0.8 + 0.3 * r())), LITTER[litter % len(LITTER)], 1.0,
+         rot=yaw_q(r() * 6.28), texture="bamboo_leaf", repeats=(1, 1, 1))
+    litter += 1
+# Blown drifts of fallen petals collect at the foot of the plinth and round
+# the stone lanterns, the way the references' moss gardens hold them.
+r = rand_stream(7770)
+for k in range(12):
+    a = k / 12 * 6.28 + 0.15 * r()
+    rr = 11.2 + 3.5 * r()
+    u, v = rr * math.cos(a), rr * math.sin(a)
+    if min(abs(u), abs(v)) < 3.6 and max(abs(u), abs(v)) < 13:
+        continue  # clear of the stair mouths
+    x, z = W(u, v)
+    for j in range(3):
+        x1, z1 = x + (r() - 0.5)*0.45, z + (r() - 0.5)*0.35
+        deco("sphere", (x1, ground(-z1, -x1) + 0.012, z1), (0.068, 0.012, 0.042),
+             (BLOSSOM_LIGHT, BLOSSOM[2], BLOSSOM[0])[j], 1.0, rot=yaw_q(r() * 6.28))
 
 # --- Bamboo -----------------------------------------------------------------------------------
 
@@ -745,8 +1045,8 @@ for k, (u, v, rad) in enumerate(grove_sites):
 r = rand_stream(4242)
 band = 0
 for side in range(4):
-    for k in range(int(2 * (HALF + 8) / 0.85)):
-        t = -HALF - 8 + k * 0.85 + 0.4 * r()
+    for k in range(int(2 * (HALF + 8) / 0.95)):
+        t = -HALF - 8 + k * 0.95 + 0.4 * r()
         depth = HALF + 0.8 + 6.5 * r()
         u, v = ((depth, t), (-depth, t), (t, depth), (t, -depth))[side]
         if not clear(u, v):
@@ -755,7 +1055,7 @@ for side in range(4):
         y = ground(u, v) - 0.2
         h = 7.0 + 5.0 * r()
         culm((x, y, z), (x + 0.3 * (r() - 0.5), y + h, z + 0.3 * (r() - 0.5)), 0.08 + 0.05 * r(), BAMBOO[k % 4])
-        if k % 3 == 0:
+        if k % 4 == 0:
             leaf_sprays((x, y + h, z), k * 0.7, k)
         band += 1
 for (pos, size) in (((-HALF - 0.5, 0), (1.0, 2 * HALF + 2)), ((HALF + 0.5, 0), (1.0, 2 * HALF + 2)),
@@ -784,12 +1084,18 @@ for (u, v, tiers, s) in ((-40, 150, 5, 1.4), (120, 110, 3, 1.2), (130, -120, 5, 
 # Blossom on the slopes and forest on the far ridges.
 r = rand_stream(1750)
 placed = 0
-while placed < 70:
+tries = 0
+while placed < 15:
     u, v = -EDGE + 10 + (2 * EDGE - 20) * r(), -EDGE + 10 + (2 * EDGE - 20) * r()
     e = max(abs(u), abs(v)) - HALF
+    tries += 1
     if not (12 < e < 70) or abs(u - stream_u(v)) < 10:
         continue
-    cherry(u, v, 5000 + placed, 1.4 + r(), collide=False, petals=False)
+    # Fewer, farther blossom trees on the slopes: the fog melts them into
+    # the haze, and the budget goes to the floor and the pavilion.
+    if e <= 22 and tries % 2:
+        continue
+    cherry(u, v, 5000 + placed, 1.4 + r(), collide=False, petals=False, far=e > 22)
     placed += 1
 placed = 0
 while placed < 240:
@@ -802,11 +1108,30 @@ while placed < 240:
     scenery.append({"name": "fir" if placed % 3 else "pine", "pos": [r4(x), r4(ground(u, v) - 0.3), r4(z)],
                     "rot": yaw_q(placed * 0.7), "scale": [r4(s)] * 3})
     placed += 1
-# Low mist lying in the stream valley beyond the bounds.
-for vv in (-150, -120, 120, 150):
-    x, z = W(stream_u(vv), vv)
-    deco("box", (x, ground(stream_u(vv), vv) + 3.0, z), (26.0, 2.5, 22.0), 0xF4F6F8, 1.0, opacity=0.18)
+# Valley mist comes from the scene fog alone (see "environment"): the old
+# translucent mist volumes had hard rims that read as grey walls behind
+# the trees, against the brief's "no artificial boundary walls".
 
+# Fringes of ferns at the foot of the plinth, clear of the stairways.
+for side in range(4):
+    for k in range(14):
+        along = (-1 if k % 2 else 1) * (3.4 + 0.83 * (k // 2))
+        edge = (9.44 + 0.38 * math.sin(k * 1.8)) * (1 if side < 2 else -1)
+        u, v = (along, edge) if side % 2 else (edge, along)
+        plant("fern02", u, v, 1.1 + 0.34 * (k % 3), k + 50 * side)
+
+# High, fine branches filter the morning sun in the gaps between groves.
+# Keep the approach clear on all four sides.
+for i, (u, v) in enumerate(((12, 8), (10, -13), (-11, -9), (-14, 11),
+                            (19, -6), (-16, -16), (20, 13), (-21, 5),
+                            (-38, 6), (-37, -10), (-42, -19), (-53, 4))):
+    grass("birch", u, v, 1.25 + 0.22 * (i % 3), 78 + i)
+    for k in range(7):
+        a = 2.4 * k + i
+        plant(("fern02", "shrub04", "grass")[k % 3],
+              u + 1.2 * math.cos(a), v + 1.2 * math.sin(a), 1.3, k)
+for u, v in ((-7, -13), (13, -8), (7, 13), (-13, 8)):
+    bamboo_grove(u, v, 1.4, 5, 250 + u)
 # --- Spawns, terrain and the spring morning --------------------------------------------------
 
 spawns = []
@@ -840,10 +1165,29 @@ m = {
     "models": models,
     "terrain": {"origin": [-EDGE, -EDGE], "cell_size": CELL, "cols": N, "rows": N, "heights": heights,
                 "texture": "soil", "color": MOSS, "uv_scale": 5.0},
-    "environment": {"fog_color": 0xD8E2E0, "fog_start": 90.0, "fog_end": 520.0,
-                    "sun_direction": [0.7, 0.5, 0.35], "sun_color": 0xFFEBD0, "ambient_tint": 0xEAF2E4},
+    # A hazy spring morning: low warm sun, pale green-white valley haze that
+    # starts beyond combat range so silhouettes stay clear, and a lifted,
+    # slightly green ambient for the bounce off the moss.
+    "environment": {"fog_color": 0xD8E2DA, "fog_start": 80.0, "fog_end": 402.0, "ambient_brightness": 9300.0,
+                    "sun_direction": [0.6, 0.33, 0.62], "sun_color": 0xFFE8CD, "ambient_tint": 0xE6F0DC},
 }
 assert len(falls) <= 64, len(falls)
+# Mirror the art budgets the map tests hold the garden to.
+_pink = set(BLOSSOM)
+_counts = {
+    "blossom": sum(d["material"].get("texture") == "cherry_spray" and d["material"]["color"] in _pink for d in decorations),
+    "stalks": sum(d.get("sway") == "stem" and d["shape"] == "cylinder" for d in decorations),
+    "sprays": sum(d.get("sway") == "hang" and d["material"].get("texture") == "bamboo_leaf" for d in decorations),
+    "swaying": sum("sway" in d for d in decorations),
+    "cascades": sum(d["shape"] == "box" and d["material"].get("texture") == "cherry_trail" and d["size"][1] > 1
+                    and d["material"]["color"] in _pink and d.get("sway") == "hang" for d in decorations),
+}
+assert _counts["cascades"] >= 20, _counts
+assert _counts["blossom"] >= 100 and _counts["stalks"] >= 1500 and _counts["sprays"] >= 2000 \
+    and _counts["swaying"] >= 4000, _counts
+assert not any(d["shape"] == "sphere" and d.get("sway") == "hang" for d in decorations)
+assert sum(s["name"] == "trunk" for s in solids) >= 25
+print(_counts)
 assert len(decorations) <= 6656 and len(models) <= 4096 and len(lights) <= 24, \
     (len(decorations), len(models), len(lights))
 OUT.write_text(json.dumps(m, separators=(",", ":")) + "\n")

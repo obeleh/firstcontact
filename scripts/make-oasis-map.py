@@ -54,6 +54,14 @@ def q_mul(a, b):
     ]
 
 
+def q_rot(q, v):
+    """Rotate vector v by unit quaternion q."""
+    x, y, z, w = q
+    vx, vy, vz = v
+    tx, ty, tz = 2 * (y * vz - z * vy), 2 * (z * vx - x * vz), 2 * (x * vy - y * vx)
+    return (vx + w * tx + y * tz - z * ty, vy + w * ty + z * tx - x * tz, vz + w * tz + x * ty - y * tx)
+
+
 def world(u, v):
     """Plan (east, north) to world (x, z)."""
     return -v, -u
@@ -89,7 +97,84 @@ def deco(shape, pos, size, color, rough=0.9, metal=0.0, rot=None, **extra):
             mat[k] = extra[k]
     d = {"shape": shape, "material": mat, "pos": [r4(p) for p in pos],
          "size": [r4(v) for v in size], "rot": rot or [0.0, 0.0, 0.0, 1.0]}
+    if "repeats" in extra:
+        d["texture_repeats"] = [r4(max(0.01, v)) for v in extra["repeats"]]
     decorations.append(d)
+
+
+# Lamps: map lights are in lumens against a 9900 lux moon, so a lantern needs
+# around a hundred times its old output to pool warm light on the plaster.
+LUMENS = 95.0
+GLOW = 14.0  # emissive gain for lantern glass, to read as the light's source
+
+
+def basis_q(X, Y, Z):
+    """Quaternion of the rotation whose columns are the unit axes X, Y, Z."""
+    m00, m10, m20 = X
+    m01, m11, m21 = Y
+    m02, m12, m22 = Z
+    tr = m00 + m11 + m22
+    if tr > 0:
+        s = math.sqrt(tr + 1.0) * 2
+        q = [(m21 - m12) / s, (m02 - m20) / s, (m10 - m01) / s, 0.25 * s]
+    elif m00 > m11 and m00 > m22:
+        s = math.sqrt(1.0 + m00 - m11 - m22) * 2
+        q = [0.25 * s, (m01 + m10) / s, (m02 + m20) / s, (m21 - m12) / s]
+    elif m11 > m22:
+        s = math.sqrt(1.0 + m11 - m00 - m22) * 2
+        q = [(m01 + m10) / s, 0.25 * s, (m12 + m21) / s, (m02 - m20) / s]
+    else:
+        s = math.sqrt(1.0 + m22 - m00 - m11) * 2
+        q = [(m02 + m20) / s, (m12 + m21) / s, 0.25 * s, (m10 - m01) / s]
+    n = math.sqrt(sum(c * c for c in q))
+    return [r4(c / n) for c in q]
+
+
+def hw(x, z):
+    """Terrain height at world (x, z)."""
+    return height(-z, -x)
+
+
+def ground_q(x, z, yaw, roll=0.0, pitch=0.0):
+    """Orientation that lays a prop's local X along heading yaw on the slope."""
+    e = 0.5
+    gx = (hw(x + e, z) - hw(x - e, z)) / (2 * e)
+    gz = (hw(x, z + e) - hw(x, z - e)) / (2 * e)
+    n = (-gx, 1.0, -gz)
+    ln = math.sqrt(sum(c * c for c in n))
+    n = tuple(c / ln for c in n)
+    d = (math.cos(yaw), 0.0, -math.sin(yaw))
+    dn = sum(a * b for a, b in zip(d, n))
+    X = tuple(a - dn * b for a, b in zip(d, n))
+    lx = math.sqrt(sum(c * c for c in X))
+    X = tuple(c / lx for c in X)
+    Y = n
+    Z = (X[1] * Y[2] - X[2] * Y[1], X[2] * Y[0] - X[0] * Y[2], X[0] * Y[1] - X[1] * Y[0])
+    q = basis_q(X, Y, Z)
+    if roll:
+        q = q_mul(q, axis_q((1, 0, 0), roll))
+    if pitch:
+        q = q_mul(q, axis_q((0, 0, 1), pitch))
+    return q
+
+
+def mirror_since(start):
+    """Mirror decorations added since index start across x = 0 (for props on
+    the centre line, so both teams see the same thing)."""
+    for d in list(decorations[start:]):
+        twin = json.loads(json.dumps(d))
+        twin["pos"][0] = r4(-twin["pos"][0])
+        twin["rot"] = [r4(twin["rot"][0]), r4(-twin["rot"][1]), r4(-twin["rot"][2]), r4(twin["rot"][3])]
+        decorations.append(twin)
+
+
+class Rng:
+    def __init__(self, seed):
+        self.s = seed
+
+    def __call__(self, lo=0.0, hi=1.0):
+        self.s = (self.s * 1103515245 + 12345) % 2 ** 31
+        return lo + (hi - lo) * ((self.s >> 7) % 100000) / 100000
 
 
 def fbox(f, name, a, y, b, sa, sy, sb, color, yaw=0.0):
@@ -172,6 +257,25 @@ def flat_mask(u, v):
     return m
 
 
+def horizon(u, v, out):
+    """Sand beyond the invisible walls (out > 0 only, so play is untouched):
+    the old berm, its crest rising and falling along the edge, and a train
+    of windward dunes. The wind blows from the moon (plan west), so each dune
+    has a long lit slope facing west and a short, steep lee in shadow, and the
+    skyline reads as a sawtooth of sharp crests rather than one flat bank."""
+    rise = smoothstep(0.0, 18.0, out)
+    swell = 1.0 + 0.32 * math.sin(u / 13.0 + 0.7) * math.cos(v / 17.0) \
+        + 0.22 * math.sin((u + v) / 7.3) + 0.12 * math.cos(v / 4.1 - u / 9.0)
+    h = 7.5 * rise * swell
+    phase = (u * 0.92 + 7.0 * math.sin(v / 21.0) + 3.0 * math.sin(v / 8.3)) / 12.5
+    f = phase - math.floor(phase)
+    saw = f / 0.76 if f < 0.76 else (1.0 - f) / 0.24  # long windward rise, steep lee
+    saw = saw ** 1.6  # a crisp crest, a soft trough
+    amp = 2.5 * (0.55 + 0.45 * math.sin(v / 9.0 + u / 23.0))
+    h += amp * saw * smoothstep(1.5, 9.0, out)
+    return h
+
+
 def height(u, v):
     v = abs(v)  # mirrored north and south
     h = 0.0
@@ -202,7 +306,8 @@ def height(u, v):
         h += arc * saddle * crest * math.exp(-((off / width) ** 2))
     # Beyond the arena the sand climbs to a berm, a horizon past the walls.
     out = max(abs(u), v) - HALF
-    h += 11.0 * smoothstep(0.0, 18.0, out)
+    if out > 0.0:
+        h += horizon(u, v, out)
     # The oasis basin: sand dips to a pool floor below the water.
     d = pool_d(u, v)
     basin = 1 - smoothstep(0.80, 1.14, d)
@@ -219,7 +324,12 @@ def height(u, v):
 WALL_T = 0.45
 
 
-def wall(f, a0, b0, a1, b1, y0, y1, color, openings=(), name="wall", t=WALL_T, lintels=True):
+SHUTTER = 0x4D6E6B  # faded teal paint, the village's one accent colour
+SILL = 0xB59E7A
+
+
+def wall(f, a0, b0, a1, b1, y0, y1, color, openings=(), name="wall", t=WALL_T, lintels=True,
+         inside=None):
     """A straight wall in frame f from (a0, b0) to (a1, b1). Openings are
     (centre along the wall, width, bottom, top) holes for doors and windows."""
     length = math.hypot(a1 - a0, b1 - b0)
@@ -246,11 +356,27 @@ def wall(f, a0, b0, a1, b1, y0, y1, color, openings=(), name="wall", t=WALL_T, l
                 na, nb = -ub * side * (t / 2 + 0.03), ua * side * (t / 2 + 0.03)
                 fdeco(f, "box", a + na, hi + 0.09, b + nb, (width + 0.5, 0.18, 0.08), TIMBER,
                       local=yaw_q(-yaw))
+            if inside is not None and lo > 0.5:
+                # A window: a stone sill and a pair of weathered shutters
+                # folded back flat against the outer face.
+                fdeco(f, "box", a, lo - 0.04, b, (width + 0.24, 0.08, t + 0.14), SILL, 0.95,
+                      local=yaw_q(-yaw))
+                na, nb = -ub * (t / 2 + 0.03), ua * (t / 2 + 0.03)
+                if (a + na - inside[0]) * na + (b + nb - inside[1]) * nb < 0:
+                    na, nb = -na, -nb
+                for side in (-1, 1):
+                    sa = a + na + ua * side * (width / 2 + 0.3)
+                    sb = b + nb + ub * side * (width / 2 + 0.3)
+                    fdeco(f, "box", sa, (lo + hi) / 2, sb, (0.52, hi - lo + 0.06, 0.04), SHUTTER, 0.9,
+                          local=yaw_q(-yaw))
+                    for yy in (lo + 0.2, hi - 0.2):
+                        fdeco(f, "box", sa + na * 0.4, yy, sb + nb * 0.4, (0.54, 0.05, 0.05), TIMBER, 0.95,
+                              local=yaw_q(-yaw))
         s = centre + width / 2
     piece(s, length, y0, y1)
 
 
-def house(u, v, lu, lv, h, color, doors, windows, collapsed=False, lamp=False):
+def house(u, v, lu, lv, h, color, doors, windows, collapsed=False, lamp=False, glow=False):
     """An adobe house on plan centre (u, v), lu x lv metres, h tall. Doors and
     windows name a side (W, E, N, S on the plan) and an offset along it."""
     x, z = world(u, v)
@@ -272,7 +398,7 @@ def house(u, v, lu, lv, h, color, doors, windows, collapsed=False, lamp=False):
     for k, (a0, b0, a1, b1) in sides.items():
         length = math.hypot(a1 - a0, b1 - b0)
         holes_k = [(length / 2 + o, w, lo, hi) for o, w, lo, hi in holes[k]]
-        wall(f, a0, b0, a1, b1, -0.5, h, color, holes_k)
+        wall(f, a0, b0, a1, b1, -0.5, h, color, holes_k, inside=(0.0, 0.0))
     # Floor of packed earth, and a roof slab with a parapet and beam ends.
     fbox(f, "floor", 0, -0.05, 0, lv - 0.2, 0.1, lu - 0.2, SANDSTONE)
     roof_y = h - 0.15
@@ -307,8 +433,32 @@ def house(u, v, lu, lv, h, color, doors, windows, collapsed=False, lamp=False):
         na = 0 if along_a else (WALL_T / 2 + 0.01) * (1 if a > 0 else -1)
         nb = (WALL_T / 2 + 0.01) * (1 if b > 0 else -1) if along_a else 0
         fdeco(f, "box", a + na, 0.25, b + nb, size, ADOBE_OLD, 0.98, opacity=0.55)
+    # Canales: timber rain spouts through the parapet, each with a dark streak below.
+    a0, b0, a1, b1 = sides["W"]
+    out = 1 if b0 > 0 else -1
+    for t in (0.22, 0.78):
+        a = a0 + (a1 - a0) * t
+        fdeco(f, "box", a, h + 0.05, b0 + out * (WALL_T / 2 + 0.3), (0.22, 0.16, 0.7), TIMBER, 0.95)
+        fdeco(f, "box", a, h - 1.0, b0 + out * (WALL_T / 2 + 0.012), (0.3, 1.9, 0.02), ADOBE_OLD, 0.98,
+              opacity=0.5)
+    # Clay water jars beside the pool-side door.
+    side, off = doors[0]
+    da0, db0, da1, db1 = sides[side]
+    dl = math.hypot(da1 - da0, db1 - db0)
+    for dt, s in ((1.4, 0.62), (1.95, 0.5)):
+        tt = (dl / 2 + off + dt) / dl
+        a, b = da0 + (da1 - da0) * tt, db0 + (db1 - db0) * tt
+        jo = (WALL_T / 2 + 0.4) * (1 if b > 0 else -1)
+        fdeco(f, "sphere", a, s * 0.45, b + jo, (s, s * 0.95, s), 0x9A5E3A, 0.85)
+        fdeco(f, "cylinder", a, s * 0.95, b + jo, (s * 0.42, 0.12, s * 0.42), 0x7E4A2C, 0.85)
+    if glow:
+        # Warm lamplight inside, spilling out of the doors and windows.
+        gx, gz = f.at(0.0, 0.0)
+        deco("box", (gx, h - 0.55, gz), (0.2, 0.28, 0.2), 0xFFC27A, 0.4, 0.0, emissive=[3.0 * GLOW, 1.55 * GLOW, 0.5 * GLOW])
+        lights.append({"pos": [r4(gx), r4(h - 0.8), r4(gz)], "color": [1.0, 0.66, 0.36],
+                       "intensity": 7000.0 * LUMENS, "range": 12.0, "radius": 0.1})
     if lamp:
-        # A lantern above the pool-side door.
+        # A lantern on a bracket above the pool-side door.
         side, off = doors[0]
         a0, b0, a1, b1 = sides[side]
         length = math.hypot(a1 - a0, b1 - b0)
@@ -316,10 +466,13 @@ def house(u, v, lu, lv, h, color, doors, windows, collapsed=False, lamp=False):
         a, b = a0 + (a1 - a0) * t, b0 + (b1 - b0) * t
         out = (WALL_T / 2 + 0.25) * (1 if b > 0 else -1)
         x2, z2 = f.at(a, b + out)
-        deco("box", (x2, 2.75, z2), (0.16, 0.24, 0.16), 0xFFC27A, 0.4, 0.0,
-             emissive=[3.2, 1.7, 0.6])
+        x3, z3 = f.at(a, b + out * 0.5)
+        deco("box", (x3, 2.98, z3), (0.06, 0.06, abs(out) + 0.1), TIMBER, 0.95)
+        deco("box", (x2, 2.75, z2), (0.2, 0.3, 0.2), 0xFFC27A, 0.4, 0.0,
+             emissive=[6.0 * GLOW, 3.1 * GLOW, 1.1 * GLOW])
+        deco("box", (x2, 2.93, z2), (0.27, 0.05, 0.27), 0x2A2420, 0.6, 0.6)  # lantern cap
         lights.append({"pos": [r4(x2), 2.7, r4(z2 + 0.15 * (1 if b > 0 else -1))],
-                       "color": [1.0, 0.72, 0.42], "intensity": 9000.0, "range": 12.0,
+                       "color": [1.0, 0.7, 0.4], "intensity": 16000.0 * LUMENS, "range": 24.0,
                        "radius": 0.08})
 
 
@@ -340,11 +493,94 @@ def shack(u, v, lu, lv, yaw_deg, door_side=1):
     tilt = math.atan2(front - back, lu) * door_side
     fbox(f, "roof", 0, (front + back) / 2 + 0.06, 0, lv + 0.5, 0.06, lu + 0.7, IRON)
     solids[-1]["rot"] = f.rot(axis_q((1, 0, 0), tilt))
+    # Corrugation ribs on the exposed upper side, and a storm lamp under the eave.
+    for rib in range(-10, 11):
+        fdeco(f, "box", rib * sa / 10, (front + back) / 2 + 0.085, 0,
+              (0.04, 0.04, lu + 0.46), 0x958779, 0.75, 0.45, local=axis_q((1, 0, 0), tilt))
+    x, z = f.at(-sa * 0.63, sb * door_side + 0.23 * door_side)
+    deco("cylinder", (x, 2.03, z), (0.19, 0.23, 0.19), 0xFFC67F, emissive=[9., 4.5, 1.9])
+    deco("cylinder", (x, 2.17, z), (0.31, 0.06, 0.31), 0x453A2F)
+    lights.append({"pos": [r4(x), 2.02, r4(z + door_side * 0.4)], "color": [1., 0.65, 0.32],
+                   "intensity": 290000., "range": 8., "radius": 0.12})
     # Rust streaks and a stone weighting the roof sheet.
     for i in range(3):
         fdeco(f, "box", -sa + (i + 0.6) * lv / 3.5, back - 0.55, -sb * door_side - 0.07 * door_side,
               (0.25, 0.9, 0.02), 0x7A3E22, 0.95, opacity=0.6)
     fdeco(f, "sphere", sa * 0.4, front + 0.08, 0, (0.35, 0.22, 0.3), SANDSTONE, 0.95)
+    ds = door_side
+    r = Rng(int(abs(u) * 97 + abs(v) * 13 + lu * 7))
+    roof_q = axis_q((1, 0, 0), tilt)
+    mid = (front + back) / 2 + 0.06
+
+    def on_roof(a, dy, b):
+        p = q_rot(roof_q, (a, dy, b))
+        return p[0], mid + p[1], p[2]
+
+    # Patchwork sheets over the ribs: one rusted through, one faded blue-grey,
+    # their corrugations running with the fall of the roof.
+    for a, w, tone in ((-sa * 0.45, 1.3, 0x7A4428), (sa * 0.5, 1.1, 0x5E6C72)):
+        b = r(-0.3, 0.3) * sb
+        pa, py, pb = on_roof(a, 0.06, b)
+        fdeco(f, "box", pa, py, pb, (w, 0.012, lu * r(0.45, 0.6)), tone, 0.8, 0.4, local=roof_q,
+              texture="metal_shutter", repeats=(w / 0.9, 0.01, lu * 0.25))
+    # Drip edges along both eaves, and a weathered ridge flashing.
+    for eb in (-1, 1):
+        pa, py, pb = on_roof(0, 0.0, eb * (lu + 0.7) / 2)
+        fdeco(f, "box", pa, py - 0.04, pb, (lv + 0.55, 0.1, 0.05), 0x3A3634, 0.7, 0.55, local=roof_q)
+    # A worn tyre and two stones holding the sheets down against the wind.
+    pa, py, pb = on_roof(-sa * 0.15, 0.13, sb * 0.3)
+    fdeco(f, "cylinder", pa, py, pb, (0.62, 0.18, 0.62), 0x181513, 0.95, local=roof_q)
+    for a in (sa * 0.75, -sa * 0.8):
+        pa, py, pb = on_roof(a, 0.13, r(-0.6, 0.6) * sb)
+        fdeco(f, "sphere", pa, py, pb, (0.3, 0.18, 0.26), 0xA89676, 0.95, local=roof_q)
+    # Timber corner posts and a cap board on the raised plank front.
+    for a in (-sa, sa):
+        for b in (-sb, sb):
+            fdeco(f, "box", a + 0.04 * (1 if a > 0 else -1), (front if b * ds > 0 else back) / 2 - 0.2,
+                  b + 0.04 * (1 if b > 0 else -1), (0.12, (front if b * ds > 0 else back) + 0.4, 0.12),
+                  TIMBER, 0.95)
+    fdeco(f, "box", 0, front + 0.03, sb * ds, (lv + 0.22, 0.07, 0.2), TIMBER, 0.95)
+    # Battens over the board joints of the plank front, skipping the doorway.
+    for i in range(-5, 6):
+        a = i * sa / 5.5
+        if abs(a) < 0.72:
+            continue
+        fdeco(f, "box", a, front / 2 - 0.25, ds * (sb + 0.075), (0.07, front + 0.4, 0.03), 0x2E2116, 0.95)
+    # The door leaf, swung right back flat against the front wall, ajar on a
+    # leather hinge; a tin sign and a hook board beside it.
+    fdeco(f, "box", -1.15, 0.98, ds * (sb + 0.1), (1.0, 1.95, 0.04), 0x5A4030, 0.92,
+          texture="planks", repeats=(0.5, 1.0, 0.02))
+    fdeco(f, "box", -1.15, 1.6, ds * (sb + 0.125), (0.95, 0.08, 0.02), TIMBER, 0.95)
+    fdeco(f, "box", -1.15, 0.45, ds * (sb + 0.125), (0.95, 0.08, 0.02), TIMBER, 0.95)
+    fdeco(f, "box", sa * 0.62, 1.55, ds * (sb + 0.08), (0.55, 0.36, 0.015), 0x6F7A6A, 0.7, 0.45,
+          local=axis_q((0, 0, 1), 0.06))
+    # Corrugated sheet skin on the tin walls, the back window framed in timber
+    # and hung with sacking, and a slatted vent under the high eave.
+    fdeco(f, "box", 0, back / 2 - 0.25, -ds * (sb + 0.055), (lv - 0.1, back - 0.55, 0.012), 0x55585A, 0.75,
+          0.45, texture="metal_shutter", repeats=(lv / 0.8, 1.6, 0.01))
+    fdeco(f, "box", sa + 0.065, back / 2 - 0.25, 0, (0.012, back - 0.55, lu - 0.1), 0x4C5254, 0.75, 0.45,
+          texture="metal_shutter", repeats=(0.01, 1.6, lu / 0.8))
+    wa = sa - sa * 0.7
+    for y, sz in ((1.1, (1.1, 0.08, 0.08)), (1.8, (1.1, 0.08, 0.08))):
+        fdeco(f, "box", wa, y, -ds * (sb + 0.08), sz, TIMBER, 0.95)
+    for da in (-0.5, 0.5):
+        fdeco(f, "box", wa + da, 1.45, -ds * (sb + 0.08), (0.08, 0.78, 0.08), TIMBER, 0.95)
+    fdeco(f, "box", wa - 0.18, 1.5, -ds * (sb - 0.02), (0.5, 0.62, 0.02), 0x7E6A4C, 0.98,
+          local=axis_q((0, 0, 1), 0.08))
+    gap_lo, gap_hi = back, on_roof(0, 0.0, -sb * ds)[1]
+    if gap_hi - gap_lo > 0.12:
+        for i in range(-7, 8):
+            fdeco(f, "box", i * sa / 7.5, (gap_lo + gap_hi) / 2, -ds * sb, (0.05, gap_hi - gap_lo, 0.04),
+                  TIMBER, 0.95)
+    # Use and neglect at the threshold: a jerrycan, a dented bucket, a coil
+    # of wire and sand drifted against the tin.
+    ja, jb = sa * 0.55, ds * (sb + 0.45)
+    fdeco(f, "box", ja, 0.22, jb, (0.34, 0.46, 0.17), 0x4A5236, 0.6, 0.3, local=yaw_q(0.3))
+    fdeco(f, "cylinder", ja + 0.45, 0.15, jb + 0.1 * ds, (0.3, 0.3, 0.3), 0x6A6E6C, 0.6, 0.5)
+    fdeco(f, "cylinder", -sa - 0.5, 0.05, -sb * 0.4, (0.55, 0.07, 0.55), 0x3E3A36, 0.6, 0.6,
+          local=axis_q((1, 0, 0), 0.15))
+    fdeco(f, "sphere", 0, -0.12, -ds * (sb + 0.4), (lv * 0.9, 0.55, 1.1), 0xB59E80, 0.98)
+    fdeco(f, "sphere", sa + 0.35, -0.12, 0, (0.9, 0.45, lu * 0.8), 0xB59E80, 0.98)
 
 
 def ruin(u, v, arms, yaw_deg, seed):
@@ -361,10 +597,39 @@ def ruin(u, v, arms, yaw_deg, seed):
             t0, t1 = i / n, (i + 1) / n
             wall(f, a0 + (a1 - a0) * t0, b0 + (b1 - b0) * t0, a0 + (a1 - a0) * t1,
                  b0 + (b1 - b0) * t1, -0.5, hgt, ADOBE_OLD, t=0.55, lintels=False)
+            # Erosion: rain-rounded crumbs on the stepped top, exposed brick
+            # courses where the plaster has sloughed off, and a sand drift
+            # banked against the foot of the wall.
+            ma, mb = a0 + (a1 - a0) * (t0 + t1) / 2, b0 + (b1 - b0) * (t0 + t1) / 2
+            seg = length / n
+            yaw = -math.atan2(b1 - b0, a1 - a0)
+            rr = Rng(rnd)
+            for k in range(2):
+                fdeco(f, "box", ma + (a1 - a0) / length * rr(-0.3, 0.3) * seg, hgt + 0.04,
+                      mb + (b1 - b0) / length * rr(-0.3, 0.3) * seg, (rr(0.25, 0.5), rr(0.1, 0.18), 0.4),
+                      0x9C8462, 0.98, local=q_mul(yaw_q(yaw), axis_q((1, 0, 0), rr(-0.4, 0.4))),
+                      texture="plaster", repeats=(0.2, 0.08, 0.2))
+            na, nb = -(b1 - b0) / length, (a1 - a0) / length
+            for side in (-1, 1):
+                if rr() < 0.55:
+                    fdeco(f, "box", ma + na * side * 0.285, rr(0.5, hgt - 0.4), mb + nb * side * 0.285,
+                          (seg * rr(0.3, 0.6), rr(0.35, 0.6), 0.02), 0x8A6A4C, 0.98, local=yaw_q(yaw),
+                          texture="brick", repeats=(0.35, 0.25, 0.02))
+                fdeco(f, "sphere", ma + na * side * 0.55, -0.12, mb + nb * side * 0.55,
+                      (seg * 1.3, rr(0.5, 0.9), 1.1), 0x786449, 0.98, local=yaw_q(yaw))
     rubble(f, 1.5, 1.2, seed)
 
 
 def rubble(f, a, b, seed, n=7):
+    # In the open lane the same low hard cover is a weathered outcrop.
+    # Retain the whole collision box, covering its corners with stone.
+    if f.z > 18:
+        fbox(f, "stone", a, 0.2, b, 2.0, 0.5, 1.6, SANDSTONE)
+        for i in range(4):
+            x, z = f.at(a + (-0.62 if i % 2 else 0.62), b + (-0.48 if i < 2 else 0.48))
+            scenery.append({"name": "rock", "pos": [r4(x), r4(f.y - 0.12), r4(z)],
+                            "rot": f.rot(yaw_q(seed + i * 0.71)), "scale": [6.8, 4.5, 6.4]})
+        return
     rnd = seed
     for i in range(n):
         rnd = (rnd * 1103515245 + 12345) % 2 ** 31
@@ -372,9 +637,25 @@ def rubble(f, a, b, seed, n=7):
         db = ((rnd >> 12) % 200) / 100 - 1
         s = 0.25 + ((rnd >> 20) % 50) / 100
         fdeco(f, "box", a + da * 1.4, s * 0.3, b + db * 1.4, (s * 1.3, s * 0.6, s),
-              ADOBE_OLD if i % 2 else SANDSTONE, 0.97,
-              local=q_mul(yaw_q(rnd % 7), axis_q((1, 0, 0), 0.25 * da)))
+              0xB49A7A if i % 2 else 0xC9B497, 0.97,
+              local=q_mul(yaw_q(rnd % 7), axis_q((1, 0, 0), 0.25 * da)),
+              texture="plaster" if i % 2 else "sandstone", repeats=(s * 0.65, s * 0.3, s * 0.5))
     fbox(f, "stone", a, 0.2, b, 2.0, 0.5, 1.6, SANDSTONE)
+    # Drifted sand hides the hard edges of the buried masonry.
+    fdeco(f, "sphere", a, 0.042, b, (2.92, 0.84, 2.44), 0xE2CCAF,
+          texture="sand", repeats=(0.6, 0.18, 0.5))
+    # Mud bricks spilled from the heap, and sand drifted against its lee.
+    r = Rng(seed * 7 + 3)
+    for i in range(6):
+        fdeco(f, "box", a + r(-2.4, 2.4), 0.06, b + r(-2.0, 2.0), (0.38, 0.1, 0.2), 0xB08E6C, 0.97,
+              local=q_mul(yaw_q(r(0, 3.1)), axis_q((1, 0, 0), r(-0.3, 0.3))),
+              texture="plaster", repeats=(0.2, 0.06, 0.1))
+    # Break up the square exposed top with tumbled adobe coping stones.
+    for i in range(8):
+        fdeco(f, "box", a + r(-0.88, 0.88), r(0.39, 0.48), b + r(-0.72, 0.72),
+              (r(0.27, 0.61), r(0.12, 0.26), r(0.27, 0.52)), 0xBC9969, 0.97,
+              local=q_mul(yaw_q(r(0, 3)), axis_q((1, 0, 0), r(-0.58, 0.58))),
+              texture="sandstone", repeats=(0.2, 0.1, 0.2))
 
 
 def wreck(u, v, yaw_deg):
@@ -395,7 +676,71 @@ def wreck(u, v, yaw_deg):
         for b in (-1.35, 1.35):
             fdeco(f, "cylinder", a, 0.2, b, (0.5, 0.1, 0.5), CHAR, 0.95, 0.3,
                   local=axis_q((0, 0, 1), math.pi / 2))  # bare rims
-    fdeco(f, "sphere", 1.1, 0.0, 0.4, (1.6, 1.0, 4.6), 0xC49A6C, 0.98)  # drift on the lee side
+    fdeco(f, "sphere", 1.1, 0.0, 0.4, (1.6, 1.0, 4.6), 0x796351, 0.98)  # drift on the lee side
+    # Skin of the shell: rusted, sun-bleached panels with flaking blue paint,
+    # dark wheel arches, sills and bumpers, a boot lid sprung open.
+    PAINT = 0x56656A
+    for side in (-1, 1):
+        a = side * 0.885
+        fdeco(f, "box", a, 0.5, 0.05, (0.02, 0.55, 4.1), 0x6E4028, 0.85, 0.35,
+              texture="metal_shutter", repeats=(0.01, 0.3, 2.0))
+        fdeco(f, "box", a * 1.003, 0.6, -0.4, (0.02, 0.32, 1.5), PAINT, 0.8, 0.3)
+        fdeco(f, "box", a * 1.006, 0.32, 0.05, (0.02, 0.05, 4.1), 0x1E1A16, 0.9, 0.3)  # belt line
+        for b in (-1.35, 1.35):
+            fdeco(f, "cylinder", a * 1.004, 0.22, b, (0.95, 0.03, 0.95), 0x14110E, 0.95,
+                  local=axis_q((0, 0, 1), math.pi / 2))  # wheel arch
+        fdeco(f, "box", a * 0.98, 0.78, 0.6, (0.04, 0.05, 1.6), 0x2E2620, 0.8, 0.5)  # window sill
+    for b, w in ((-2.17, 1.8), (2.17, 1.78)):
+        fdeco(f, "box", 0, 0.38, b, (w, 0.14, 0.12), 0x3A3028, 0.6, 0.7)  # bumper
+        fdeco(f, "box", 0, 0.6, b * 1.004, (1.6, 0.3, 0.02), 0x6A3C24, 0.85, 0.35,
+              texture="metal_shutter", repeats=(0.8, 0.15, 0.01))
+    for a in (-0.55, 0.55):
+        fdeco(f, "cylinder", a, 0.62, -2.19, (0.22, 0.03, 0.22), 0x0E0C0A, 0.9,
+              local=axis_q((1, 0, 0), math.pi / 2))  # empty headlight sockets
+    fdeco(f, "box", 0, 1.05, 1.85, (1.65, 0.05, 0.9), 0x6A3A22, 0.85, 0.35,
+          local=axis_q((1, 0, 0), 0.9), texture="metal_shutter", repeats=(0.8, 0.02, 0.45))
+    fdeco(f, "box", 0, 1.38, 0.25, (1.5, 0.02, 1.85), 0x5A3420, 0.85, 0.35,
+          texture="metal_shutter", repeats=(0.75, 0.01, 0.9))
+    for b in (-0.3, 0.75):  # seat frames, springs bare
+        fdeco(f, "box", 0, 0.98, b, (1.3, 0.2, 0.08), 0x2A2018, 0.9, 0.5,
+              local=axis_q((1, 0, 0), -0.25))
+    # A door torn off and lying in the sand, a half-buried tyre, and the
+    # sand that has blown in round the sills.
+    fdeco(f, "box", -1.9, 0.08, 0.6, (0.06, 1.15, 1.0), 0x6A3E26, 0.85, 0.35,
+          local=q_mul(axis_q((0, 0, 1), 1.35), yaw_q(0.4)), texture="metal_shutter", repeats=(0.02, 0.5, 0.5))
+    fdeco(f, "cylinder", 2.2, 0.05, -2.6, (0.7, 0.24, 0.7), 0x161412, 0.95,
+          local=axis_q((1, 0, 0), 0.35))
+    fdeco(f, "sphere", -1.0, -0.15, -0.8, (1.2, 0.55, 2.6), 0xCDB08A, 0.98)
+    fdeco(f, "sphere", 0.2, -0.1, 2.5, (2.2, 0.45, 1.3), 0xCDB08A, 0.98)
+    # Fire scorch: a sooted band along the roof line and round the bonnet,
+    # blistered paint lifting in flakes below it.
+    for side in (-1, 1):
+        a = side * 0.895
+        fdeco(f, "box", a, 0.72, 0.1, (0.012, 0.16, 3.6), 0x1C1714, 0.95, 0.2, opacity=0.8)
+        for b in (-1.2, -0.2, 0.9, 1.7):
+            fdeco(f, "box", a * 1.002, 0.52 + 0.12 * math.sin(b * 3), b, (0.012, 0.12, 0.28), 0x8A7A62, 0.9,
+                  0.1, local=axis_q((1, 0, 0), 0.3 * b))
+        for b, y in ((-0.9, 0.58), (-0.75, 0.48), (0.35, 0.62), (0.5, 0.55), (0.62, 0.66)):
+            fdeco(f, "cylinder", a * 1.008, y, b, (0.035, 0.01, 0.035), 0x050403, 0.95,
+                  local=axis_q((0, 0, 1), math.pi / 2))  # bullet holes from an old firefight
+    fdeco(f, "box", 0, 0.835, -1.55, (1.2, 0.02, 0.8), 0x1E1916, 0.95, 0.2, opacity=0.75,
+          local=axis_q((1, 0, 0), -0.12))
+    # The front: grille slats, a dangling bumper corner and a buckled windscreen
+    # frame with a last shard of crazed glass.
+    for i in range(5):
+        fdeco(f, "box", -0.4 + i * 0.2, 0.55, -2.185, (0.05, 0.22, 0.03), 0x2A2420, 0.7, 0.6)
+    fdeco(f, "box", 0.75, 0.3, -2.2, (0.4, 0.12, 0.1), 0x3A3028, 0.6, 0.7, local=axis_q((1, 0, 0), 0.5))
+    fdeco(f, "box", 0, 1.32, -0.72, (1.52, 0.06, 0.06), RUST, 0.9, 0.4)
+    fdeco(f, "box", -0.35, 1.12, -0.85, (0.55, 0.3, 0.015), 0x8FA4A8, 0.15, 0.2, opacity=0.35,
+          local=q_mul(axis_q((1, 0, 0), 0.35), axis_q((0, 0, 1), 0.2)))
+    # Roof dented in, an exhaust stub, a sun-split seat cushion and the sand
+    # that has filled the footwells.
+    fdeco(f, "sphere", 0.1, 1.36, 0.2, (0.9, 0.08, 0.8), 0x4A2C1C, 0.9, 0.35)
+    fdeco(f, "cylinder", -0.5, 0.18, 2.3, (0.07, 0.45, 0.07), 0x2A2420, 0.7, 0.6,
+          local=axis_q((1, 0, 0), math.pi / 2))
+    fdeco(f, "box", 0.35, 1.02, 0.75, (0.55, 0.1, 0.5), 0x6E5A44, 0.98, local=axis_q((1, 0, 0), -0.2))
+    fdeco(f, "sphere", -0.3, 0.86, -0.5, (1.2, 0.3, 1.0), 0xC6AA84, 0.98)
+    fdeco(f, "sphere", 0.4, 0.86, 1.1, (0.9, 0.22, 0.8), 0xC6AA84, 0.98)
 
 
 def palm(u, v, hgt, lean_deg, seed):
@@ -419,29 +764,54 @@ def palm(u, v, hgt, lean_deg, seed):
         deco("cylinder", ((px + nx) / 2, (py + ny) / 2, (pz + nz) / 2), (r * 2, step + 0.05, r * 2),
              0x6B5639 if i % 2 else 0x5E4B33, 0.97, 0.0, tilt)
         px, py, pz = nx, ny, nz
-    deco("sphere", (px, py, pz), (0.7, 0.6, 0.7), 0x4E4A2C, 0.95)
-    for i in range(14):
+    # Crownshaft: old frond bases, a fibrous boss under the crown.
+    deco("cylinder", (px, py - 0.35, pz), (0.62, 0.8, 0.62), 0x5E4A30, 0.98)
+    deco("sphere", (px, py, pz), (0.75, 0.55, 0.75), 0x55603A, 0.95)
+    # A skirt of dead fronds hanging against the trunk, pale straw in moonlight.
+    for i in range(9):
         rnd = (rnd * 1103515245 + 12345) % 2 ** 31
-        az = 2 * math.pi * i / 14 + ((rnd >> 8) % 100) / 300
-        droop = 0.25 + ((rnd >> 16) % 100) / 220
-        length = 3.0 + ((rnd >> 4) % 100) / 80
-        green = (0x3E5A2A, 0x4A6631, 0x56702F, 0x6E6A3A)[i % 4]
+        az = 2 * math.pi * i / 9 + ((rnd >> 8) % 100) / 200
+        pitch = 1.15 + ((rnd >> 16) % 100) / 400
+        length = 1.7 + ((rnd >> 4) % 100) / 160
         cx, cz = math.cos(az), math.sin(az)
-        # Two segments: rising from the crown, then drooping at the tip.
-        ox, oy, oz = px, py, pz
-        for k, (pitch, frac) in enumerate(((-0.25 + droop * 0.5, 0.5), (droop + 0.5, 0.5))):
-            seg = length * frac
-            ex = ox + cx * math.cos(pitch) * seg
-            ey = oy - math.sin(pitch) * seg
-            ez = oz + cz * math.cos(pitch) * seg
-            rot = q_mul(yaw_q(-az), axis_q((0, 0, 1), -pitch))
-            deco("box", ((ox + ex) / 2, (oy + ey) / 2, (oz + ez) / 2),
-                 (seg + 0.05, 0.03, 0.75 - 0.3 * k), green, 0.8, 0.0, rot)
-            ox, oy, oz = ex, ey, ez
-    for k in range(3):
-        a = heading + k * 2.1
-        deco("sphere", (px + 0.35 * math.cos(a), py - 0.45, pz + 0.35 * math.sin(a)),
-             (0.35, 0.5, 0.35), 0x8A4A1E, 0.7)
+        rot = q_mul(yaw_q(-az), axis_q((0, 0, 1), -pitch))
+        deco("box", (px + cx * math.cos(pitch) * length / 2 + cx * 0.2, py - 0.4 - math.sin(pitch) * length / 2,
+                     pz + cz * math.cos(pitch) * length / 2 + cz * 0.2),
+             (length, 0.03, 0.5), (0x8A7448, 0x7A6440, 0x9A8456)[i % 3], 0.95, 0.0, rot)
+    # Live fronds in three tiers: young ones rising, mature ones arching out,
+    # old ones drooping. Each frond is three segments of folded leaflets, a V
+    # in section, tapering to the tip.
+    tiers = ((-0.75, 0.10, 7, 2.6, (0x6F8E42, 0x7C9A4A, 0x66843D)),
+             (-0.30, 0.0, 9, 3.6, (0x5E7E3A, 0x6B8A42, 0x587538)),
+             (0.10, -0.12, 8, 3.9, (0x6E7A40, 0x7E8A4A, 0x8A8650)))
+    for ti, (lift, dy, count, reach, greens) in enumerate(tiers):
+        for i in range(count):
+            rnd = (rnd * 1103515245 + 12345) % 2 ** 31
+            az = 2 * math.pi * (i + 0.5 * ti) / count + ((rnd >> 8) % 100) / 260
+            droop = ((rnd >> 16) % 100) / 300
+            length = reach * (0.85 + ((rnd >> 4) % 100) / 400)
+            green = greens[i % 3]
+            cx, cz = math.cos(az), math.sin(az)
+            ox, oy, oz = px + cx * 0.25, py + dy, pz + cz * 0.25
+            for k, (bend, frac, w) in enumerate(((0.0, 0.34, 0.95), (0.42, 0.36, 0.78), (0.95, 0.30, 0.42))):
+                pitch = lift + droop + bend * (1.0 + 0.35 * ti)
+                seg = length * frac
+                ex = ox + cx * math.cos(pitch) * seg
+                ey = oy - math.sin(pitch) * seg
+                ez = oz + cz * math.cos(pitch) * seg
+                frame = q_mul(yaw_q(-az), axis_q((0, 0, 1), -pitch))
+                for half in (-1, 1):
+                    roll = -half * 0.5
+                    off = q_rot(frame, (0.0, (w / 4) * math.sin(0.5), half * (w / 4) * math.cos(0.5)))
+                    deco("box", ((ox + ex) / 2 + off[0], (oy + ey) / 2 + off[1], (oz + ez) / 2 + off[2]),
+                         (seg + 0.06, 0.02, w / 2), green, 0.72, 0.0,
+                         q_mul(frame, axis_q((1, 0, 0), roll)))
+                ox, oy, oz = ex, ey, ez
+    # Hanging date clusters under the crown, amber and ripe brown.
+    for k in range(4):
+        a = heading + k * 1.6
+        deco("sphere", (px + 0.42 * math.cos(a), py - 0.55, pz + 0.42 * math.sin(a)),
+             (0.36, 0.55, 0.36), (0xA8641E, 0x8A4A1E)[k % 2], 0.65)
 
 
 def boulder(u, v, scale, yaw_deg):
@@ -452,17 +822,46 @@ def boulder(u, v, scale, yaw_deg):
                     "scale": [scale, scale * 0.9, scale]})
     solid("stone", (x, y + 0.06 * scale, z), (0.14 * scale, 0.11 * scale, 0.27 * scale), SANDSTONE,
           rot, collision_only=True)
+    outcrop(x, z, scale, yaw_deg)
 
 
+def outcrop(x, z, scale, yaw_deg):
+    """Weathering round a boulder: a talus apron of spalled, frost-cracked
+    slabs, wind-scoured gravel, low knuckles of bedrock breaking the sand and
+    a long drift trailing in its lee."""
+    r = Rng(int(abs(x) * 131 + abs(z) * 17 + scale))
+    reach = 0.16 * scale
+    f = Frame(x, z, math.radians(yaw_deg))
+    for i in range(26):
+        ang = r(0, 2 * math.pi)
+        d = reach * r(0.95, 1.9) if i < 18 else reach * r(1.6, 3.0)
+        a, b = d * math.cos(ang) * 0.6, d * math.sin(ang)
+        px, pz = f.at(a, b)
+        s = r(0.15, 0.42) if i < 18 else r(0.06, 0.16)
+        tone = (0xA8957A, 0x948470, 0xB8A68A)[i % 3]
+        if i % 3 == 0:
+            deco("sphere", (px, hw(px, pz) - s * 0.15, pz), (s * 1.6, s * 0.7, s * 1.2), tone, 0.95, 0.0,
+                 ground_q(px, pz, r(0, 6.3)))
+        else:
+            deco("box", (px, hw(px, pz) + s * 0.12, pz), (s * 1.7, s * 0.45, s * 1.1), tone, 0.95, 0.0,
+                 ground_q(px, pz, r(0, 6.3), r(-0.35, 0.35), r(-0.3, 0.3)),
+                 texture="sandstone", repeats=(s * 0.8, s * 0.25, s * 0.55))
+    for i in range(3):  # bedrock knuckles, low and flat-topped
+        ang = r(0, 2 * math.pi)
+        a, b = reach * 1.25 * math.cos(ang) * 0.6, reach * 1.25 * math.sin(ang)
+        px, pz = f.at(a, b)
+        w = r(0.9, 1.6)
+        deco("box", (px, hw(px, pz) + 0.02, pz), (w, 0.22, w * 0.6), 0x9A8A70, 0.95, 0.0,
+             ground_q(px, pz, r(0, 6.3), r(-0.1, 0.1)), texture="sandstone", repeats=(w * 0.5, 0.1, w * 0.3))
 # --- The north half (mirrored below) ---------------------------------------------------------
 
 # Village: adobe houses round the oasis.
 house(47, 41, 16, 10, 3.6, ADOBE, doors=[("W", -3.0), ("S", 2.0)], windows=[("W", 3.5), ("N", 0.0), ("E", -2)],
-      collapsed=True)
+      collapsed=True, lamp=True)
 house(57, 26, 13, 12, 4.4, ADOBE_LIGHT, doors=[("W", 1.5), ("N", -2.5)], windows=[("W", -3.0), ("E", 2.5), ("S", 2.0)],
-      lamp=True)
+      lamp=True, glow=True)
 house(72, 14, 12, 12, 3.8, ADOBE, doors=[("W", -1.5), ("S", -2.0)], windows=[("W", 2.5), ("N", 2.0), ("E", 0.0)],
-      lamp=True)
+      lamp=True, glow=True)
 # Corrugated-iron shacks between the ruins and the oasis.
 shack(23, 39, 8.5, 5.5, 10)
 shack(8, 31, 7.0, 5.0, -15, door_side=-1)
@@ -482,6 +881,49 @@ wreck(-60, 35, 28)
 for i, (u, v, hgt, lean) in enumerate([(34, 27.5, 9.0, 10), (45.5, 24.5, 7.5, 14), (13.5, 24.5, 8.5, 12),
                                        (3.5, 16, 7.0, 16), (56, 10, 9.5, 6), (22, 31, 6.5, 18)]):
     palm(u, v, hgt, lean, 37 + 53 * i)
+
+OBST = [world(u, v) for u, v in ((-82, 56), (-56, 26), (-77, 13), (-60, 35), (-76, 0), (-44, 0))]
+# Remnants in the barren west: the footings of a long-abandoned farmstead
+# (wall stubs no higher than a boot), a buried well head and a scatter of
+# windblown gravel, so the open lane reads as used ground.
+r = Rng(5150)
+for fu, fv, fyaw, fl, fw in ((-66, 70, 12, 9.0, 6.0), (-88, 30, -20, 7.0, 5.0)):
+    fx, fz = world(fu, fv)
+    f = Frame(fx, fz, math.radians(fyaw))
+    for a0, b0, a1, b1 in ((-fw / 2, -fl / 2, fw / 2, -fl / 2), (fw / 2, -fl / 2, fw / 2, fl / 2),
+                           (fw / 2, fl / 2, -fw / 2, fl / 2), (-fw / 2, fl / 2, -fw / 2, -fl / 2)):
+        length = math.hypot(a1 - a0, b1 - b0)
+        n = int(length / 0.9)
+        for i in range(n):
+            if r() < 0.3:
+                continue  # robbed out
+            t = (i + 0.5) / n
+            a, b = a0 + (a1 - a0) * t, b0 + (b1 - b0) * t
+            px, pz = f.at(a, b)
+            hgt = r(0.08, 0.24)
+            deco("box", (px, hw(px, pz) + hgt / 2 - 0.08, pz), (0.85, hgt + 0.08, 0.45), 0xA48C6C, 0.97, 0.0,
+                 q_mul(f.rot(yaw_q(-math.atan2(b1 - b0, a1 - a0))), axis_q((1, 0, 0), r(-0.08, 0.08))),
+                 texture="plaster", repeats=(0.4, 0.1, 0.2))
+    for i in range(10):
+        px, pz = f.at(r(-fw, fw), r(-fl, fl))
+        s = r(0.15, 0.3)
+        deco("box", (px, hw(px, pz) + 0.03, pz), (s * 1.6, 0.09, s), 0xA38A68, 0.97, 0.0,
+             ground_q(px, pz, r(0, 6.3), r(-0.2, 0.2)), texture="plaster", repeats=(s * 0.8, 0.05, s * 0.5))
+wx, wz = world(-70, 62)
+for k in range(10):  # well head: a ring of stones, sanded up to the brim
+    ang = 2 * math.pi * k / 10
+    px, pz = wx + 0.9 * math.cos(ang), wz + 0.9 * math.sin(ang)
+    deco("box", (px, hw(px, pz) + 0.05, pz), (0.5, 0.2, 0.3), 0x9C8B72, 0.95, 0.0, yaw_q(-ang + math.pi / 2),
+         texture="sandstone", repeats=(0.25, 0.1, 0.15))
+deco("cylinder", (wx, hw(wx, wz) + 0.02, wz), (1.4, 0.04, 1.4), 0x2A241C, 0.98)
+for i in range(240):  # gravel lag on the scoured swells
+    u, v = r(-97, -42), r(2, 97)
+    x, z = world(u, v)
+    if any(math.hypot(x - ox, z - oz) < 3.0 for ox, oz in OBST):
+        continue
+    s = r(0.05, 0.14)
+    deco("sphere", (x, hw(x, z) - s * 0.1, z), (s * 1.5, s * 0.6, s), (0x8E7E68, 0x7A6C5A, 0xA49278)[i % 3],
+         0.95, 0.0, yaw_q(r(0, 6.3)))
 
 NORTH = (len(solids), len(decorations), len(scenery), len(lights))
 
@@ -518,12 +960,14 @@ for a in (-1.2, 1.2):
     fdeco(tf, "box", -TS / 2 - 0.01, 5.2, a, (0.03, 0.9, 0.18), 0x161310, 0.95)
 ladders.append({"pos": [r4(tx), 0.0, r4(tz + TS / 2 + 0.15)], "height": TOP, "normal": [0.0, 1.0]})
 fdeco(tf, "box", TS / 2 - 0.35, TOP + 1.35, -TS / 2 + 0.35, (0.18, 0.26, 0.18), 0xFFC27A, 0.4,
-      emissive=[3.0, 1.6, 0.55])
+      emissive=[3.0 * GLOW, 1.6 * GLOW, 0.55 * GLOW])
 lx, lz = tf.at(TS / 2 - 0.35, -TS / 2 + 0.35)
-lights.append({"pos": [r4(lx), TOP + 1.35, r4(lz)], "color": [1.0, 0.7, 0.4], "intensity": 7000.0,
-               "range": 14.0, "radius": 0.08})
+lights.append({"pos": [r4(lx), TOP + 1.35, r4(lz)], "color": [1.0, 0.7, 0.4],
+               "intensity": 9800.0 * LUMENS, "range": 24.0, "radius": 0.08})
 # A boulder and a wreck on the centre line of the open desert.
+start = len(decorations)
 boulder(-76, 0, 9, 90)
+mirror_since(start)
 wreck(-44, 0, 0)
 
 # The oasis: a sunken floor you wade on, under a still, dark water surface.
@@ -532,7 +976,141 @@ x0, z0 = world(pu0, 0)
 x1, z1 = world(pu1, 0)
 pz, pw = (z0 + z1) / 2, abs(z1 - z0)
 solid("water", (0, -0.9, pz), (60, 0.6, pw), 0x3A3626)
-deco("box", (0, -0.15, pz), (60, 0.04, pw), 0x10252C, 0.04, 0.0, opacity=0.86)
+# The surface: a glossy dark film whose depth comes from the sunken sand
+# floor showing through, darkest where the basin is deepest. Over it, two
+# drifting sheets of the engine's animated caustics at different scales and
+# headings, so the ripple light never lines up into a visible tile. The
+# shoreline is wherever the sand rises through the water: irregular, with no
+# flat disks or seams of our own.
+deco("box", (0, -0.15, pz), (60, 0.04, pw), 0x10252C, 0.03, 0.0, opacity=0.6)
+deco("box", (0, -0.128, pz), (60, 0.008, pw), 0x528698, 0.32, 0.0, opacity=0.66,
+     texture="pool", repeats=(60 / 4.5, 0.01, pw / 4.5))
+deco("box", (0, -0.138, pz), (74, 0.008, 78), 0x6B969E, 0.18, 0.0, yaw_q(0.61), opacity=0.42,
+     texture="pool", repeats=(74 / 11.0, 0.01, 78 / 11.0))
+# Wet sand: overlapping damp lobes where the water laps the shore.
+start = len(decorations)
+r = Rng(777)
+for i in range(46):
+    theta = math.pi * (i + r(0, 0.6)) / 46
+    rr = pool_radius(theta) * r(1.0, 1.07)
+    u, v = POOL[0] + rr * math.cos(theta), POOL[1] + rr * math.sin(theta)
+    x, z = world(u, v)
+    w = r(2.6, 4.0)
+    deco("sphere", (x, max(hw(x, z), -0.18) - 0.1, z), (w, 0.22, r(1.2, 1.9)), 0xA8977E, 0.55, 0.0,
+         yaw_q(theta + r(-0.2, 0.2)))
+# Reed beds standing in the shallows: clumps of thin stalks, some seed-heads.
+for i in range(38):
+    theta = math.pi * r(0.04, 0.96)
+    if 0.35 < theta < 1.1 and r() < 0.6:
+        continue  # keep the ruin-side shore open for crossing fire
+    rr = pool_radius(theta) * r(0.9, 1.0)
+    u, v = POOL[0] + rr * math.cos(theta), POOL[1] + rr * math.sin(theta)
+    cx, cz = world(u, v)
+    for k in range(9):
+        x, z = cx + r(-0.6, 0.6), cz + r(-0.6, 0.6)
+        hgt = r(1.1, 2.1)
+        lean = q_mul(yaw_q(r(0, 6.3)), axis_q((1, 0, 0), r(-0.22, 0.22)))
+        if k % 3 == 0:
+            deco("box", (x, max(hw(x, z), -0.6) + hgt * 0.39 - 0.1, z), (0.78, hgt * 0.82, 0.73),
+                 0xFFFFFF, 0.86, 0.0, lean, texture="reed_bed", repeats=(1, 1, 1))
+            deco("cylinder", (x, max(hw(x, z), -0.6) + hgt / 2 - 0.1, z), (0.014, hgt, 0.014),
+                 0x9B9E57, 0.85, 0.0, lean)
+            deco("cylinder", (x, max(hw(x, z), -0.6) + hgt - 0.05, z), (0.036, 0.16, 0.036), 0x5A3E26, 0.9,
+                 0.0, lean)
+
+
+def waterline(theta, level=-0.125):
+    """Radius factor where the sand rises through the water surface."""
+    lo, hi = 0.85, 1.3
+    for _ in range(22):
+        m = (lo + hi) / 2
+        rr = pool_radius(theta) * m
+        if height(POOL[0] + rr * math.cos(theta), POOL[1] + rr * math.sin(theta)) < level:
+            lo = m
+        else:
+            hi = m
+    return (lo + hi) / 2
+
+
+def shore(theta, k):
+    rr = pool_radius(theta) * k
+    return world(POOL[0] + rr * math.cos(theta), POOL[1] + rr * math.sin(theta))
+
+
+# The waterline itself, banded like a real shore: a dark, glossy lip of
+# saturated sand right at the water, a thin pale lap line where the ripples
+# break, a damp middle band and, highest, a crust of dried salt and silt
+# left by a higher water level. Bands wander in width so the edge never
+# reads as a drawn outline.
+r = Rng(9091)
+for i in range(64):
+    theta = math.pi * (i + r(0.1, 0.9)) / 64
+    k = waterline(theta)
+    tang = theta + math.pi / 2
+    x, z = shore(theta, k * r(1.0, 1.025))
+    deco("sphere", (x, max(hw(x, z), -0.14) - 0.065, z), (r(2.2, 3.4), 0.14, r(0.7, 1.2)), 0x5E5040, 0.3,
+         0.0, yaw_q(tang + math.pi / 2 + r(-0.15, 0.15)))
+    if r() < 0.8:
+        x, z = shore(theta, k * r(0.992, 1.0))
+        deco("box", (x, -0.118, z), (r(1.2, 2.6), 0.008, r(0.08, 0.18)), 0xC9D6D4, 0.25, 0.0,
+             yaw_q(tang + math.pi / 2 + r(-0.12, 0.12)), opacity=r(0.35, 0.55))
+    if i % 2 == 0:
+        x, z = shore(theta, k * r(1.1, 1.17))
+        deco("sphere", (x, hw(x, z) - 0.045, z), (r(1.4, 2.8), 0.1, r(0.3, 0.6)), 0xD4C9AE, 0.97, 0.0,
+             yaw_q(tang + math.pi / 2 + r(-0.3, 0.3)))
+# Reed litter: broken stalks washed up and dried pale along the lap line.
+for i in range(30):
+    theta = math.pi * r(0.03, 0.97)
+    x, z = shore(theta, waterline(theta) * r(1.01, 1.08))
+    ln = r(0.5, 1.3)
+    deco("box", (x, hw(x, z) + 0.015, z), (ln, 0.025, 0.035), (0xA8986A, 0x8E7E58, 0xBCAC80)[i % 3], 0.95,
+         0.0, ground_q(x, z, r(0, 6.3)))
+# Dense cattail stands in a few bays on the village side, marking where the
+# wading starts: clustered stalks with broad blades arching out, seed heads,
+# and the green-brown of living reed shading to straw at the tips.
+for theta in (0.12, 0.2, 0.3, 1.25, 1.36, 1.5, 1.62, 1.9, 2.05, 2.3, 2.42):
+    k = waterline(theta) * 0.97
+    cx, cz = shore(theta, k)
+    for j in range(4):
+        x, z = cx + r(-0.9, 0.9), cz + r(-0.9, 0.9)
+        g = max(hw(x, z), -0.55)
+        hgt = r(1.5, 2.4)
+        lean = q_mul(yaw_q(r(0, 6.3)), axis_q((1, 0, 0), r(-0.12, 0.12)))
+        deco("cylinder", (x, g + hgt / 2 - 0.1, z), (0.045, hgt, 0.045), (0x5A6A34, 0x6E7A3E)[j % 2], 0.8,
+             0.0, lean)
+        if j % 2 == 0:
+            deco("cylinder", (x, g + hgt - 0.25, z), (0.048, 0.2, 0.048), 0x4A3020, 0.92, 0.0, lean)
+    for j in range(6):
+        x, z = cx + r(-1.0, 1.0), cz + r(-1.0, 1.0)
+        g = max(hw(x, z), -0.55)
+        ln = r(1.1, 1.9)
+        az, pitch = r(0, 6.3), r(0.12, 0.5)
+        rot = q_mul(yaw_q(az), axis_q((0, 0, 1), math.pi / 2 - pitch))
+        deco("box", (x + math.cos(az) * math.sin(pitch) * ln / 2, g + math.cos(pitch) * ln / 2 - 0.1,
+                     z - math.sin(az) * math.sin(pitch) * ln / 2), (ln, 0.012, 0.07),
+             (0x63753A, 0x7A8446, 0x9A9058)[j % 3], 0.75, 0.0, rot)
+mirror_since(start)
+# Smooth pale stones half sunk at the water's edge.
+rnd = 4242
+for i in range(22):
+    rnd = (rnd * 1103515245 + 12345) % 2 ** 31
+    theta = 2 * math.pi * (i + ((rnd >> 8) % 100) / 140) / 22
+    rr = pool_radius(theta) * (1.03 + ((rnd >> 3) % 100) / 2000)
+    u, v = POOL[0] + rr * math.cos(theta), POOL[1] + rr * math.sin(theta)
+    x, z = world(u, v)
+    s = 0.45 + ((rnd >> 17) % 100) / 160
+    deco("sphere", (x, max(height(u, v), -0.2) - 0.05, z), (s * 1.4, s * 0.55, s), 0xB7AC94, 0.8, 0.0,
+         yaw_q(theta))
+# Shore lanterns on timber posts, warm pools of light on the village side.
+for su, sv in ((POOL[0] + 12.0, 23.5), (POOL[0] + 12.0, -23.5), (POOL[0] - 20.0, 20.0), (POOL[0] - 20.0, -20.0)):
+    x, z = world(su, sv)
+    g = height(su, sv)
+    deco("cylinder", (x, g + 1.15, z), (0.12, 2.3, 0.12), TIMBER, 0.95)
+    deco("box", (x, g + 2.3, z), (0.5, 0.06, 0.06), TIMBER, 0.95)
+    deco("box", (x + 0.22, g + 2.08, z), (0.18, 0.28, 0.18), 0xFFC27A, 0.4, 0.0, emissive=[21.0, 11.0, 4.0])
+    deco("box", (x + 0.22, g + 2.24, z), (0.24, 0.05, 0.24), 0x2A2420, 0.6, 0.6)
+    lights.append({"pos": [r4(x + 0.22), r4(g + 2.0), r4(z)], "color": [1.0, 0.68, 0.38],
+                   "intensity": 700000.0, "range": 13.0, "radius": 0.08})
 # Reeds and shrubs along the shore, and lush cover round the palms.
 rnd = 734
 for i in range(110):
@@ -555,6 +1133,44 @@ for i in range(36):
     s = 0.8 + ((rnd >> 17) % 100) / 160
     models.append({"name": ("shrub02", "shrub03", "shrub04", "fern02")[i % 4],
                    "pos": [r4(x), r4(height(u, v)), r4(z)], "rot": yaw_q(theta), "scale": [s, s, s]})
+
+# --- The far horizon ------------------------------------------------------------------------
+# Beyond the terrain, two ranks of tall dunes stand in the haze so the
+# skyline layers like the issue's dune photographs instead of ending at one
+# bank. Each is a broad textured mound, half buried, its crest offset towards
+# the lee. Towards the moon (plan west) they stand back-lit, low and cool
+# silver-blue; opposite they face the moon, taller and paler, catching the
+# light, so the horizon brightens and darkens round the compass. All of it
+# stands well outside the walls, and the moon-side ones are low and far
+# enough that their shadows end before the arena.
+start = len(decorations)
+r = Rng(2468)
+for rank, (dist, count) in enumerate(((165.0, 15), (230.0, 11))):
+    for i in range(count):
+        theta = math.pi * (i + r(0.2, 0.8)) / count  # plan angle, north half
+        cu, cv = math.cos(theta), math.sin(theta)
+        d = dist * r(0.92, 1.08) / max(abs(cu), abs(cv)) ** 0.35
+        u, v = d * cu, d * cv
+        x, z = world(u, v)
+        moonward = smoothstep(0.2, -0.9, cu)  # 1 on the open-desert side
+        length = r(70.0, 120.0) * (1 + 0.35 * rank)
+        depth = r(45.0, 70.0)
+        top = (26.0 + 18.0 * rank) * r(0.75, 1.2) * (1 - 0.5 * moonward)
+        if u < 0 and v < 100.0 + depth / 2 + 20.0:
+            # Moonward of the arena: low enough that the shadow ends outside it.
+            top = max(6.0, min(top, 0.42 * (abs(u) - depth / 2 - 104.0)))
+        tone = (0xE4D6BC, 0xD9CCB2)[rank] if moonward < 0.5 else (0xA9AFB8, 0x9CA4B2)[rank]
+        yaw = math.atan2(-x, -z) + r(-0.25, 0.25)
+        deco("sphere", (x, top - 2.2 * top / 2, z), (length, 2.2 * top, depth), tone, 0.98, 0.0,
+             yaw_q(yaw), texture="sand", repeats=(length / 9.0, top / 9.0, depth / 9.0))
+        # A secondary, sharper crest riding on the shoulder of the big mound.
+        off = r(-0.3, 0.3) * length
+        sx, sz = x + math.cos(yaw) * off, z - math.sin(yaw) * off
+        crest = top * r(0.75, 1.05)
+        deco("sphere", (sx, crest - 1.6 * crest / 2 + top * 0.15, sz), (length * 0.45, 1.6 * crest, depth * 0.35),
+             tone, 0.98, 0.0, yaw_q(yaw + r(-0.3, 0.3)), texture="sand",
+             repeats=(length * 0.05, crest / 9.0, depth * 0.04))
+mirror_since(start)
 
 # --- Bounds, spawns and the night ----------------------------------------------------------
 
@@ -588,13 +1204,20 @@ m = {
     "terrain": {"origin": [-EDGE, -EDGE], "cell_size": 1.0, "cols": N, "rows": N, "heights": heights,
                 "texture": "sand", "color": 0xFFFFFF, "uv_scale": 5.0},
     "environment": {
-        "fog_color": 0x0D1524, "fog_start": 70.0, "fog_end": 440.0,
-        "sun_direction": [0.35, 0.9, 0.75], "sun_illuminance": 3200.0,
-        "ambient_brightness": 720.0, "sun_color": 0xB4C8FF, "ambient_tint": 0x8EA6FF,
-        "sky_tint": 0x0B1326,
+        # A bright, silver-blue moon low over the open desert (plan west), the
+        # same for both teams: raking light models the dunes and casts long,
+        # clean shadows. A lifted blue fill keeps shadow dips readable and a
+        # pale horizon haze layers the far dunes, while the sky stays dark
+        # enough for the stars.
+        "fog_color": 0x344D72, "fog_start": 55.0, "fog_end": 380.0,
+        "sun_direction": [0.0, 0.53, 0.85], "sun_illuminance": 9900.0,
+        "ambient_brightness": 7200.0, "sun_color": 0xD4EEFF, "ambient_tint": 0xAECFFF,
+        "sky_tint": 0x14223A,
     },
     "ladders": ladders,
 }
+assert len(decorations) <= 6400, f"{len(decorations)} decorations, keep headroom under the 6656 cap"
+assert len(lights) <= 24 and len(models) <= 4096
 OUT.write_text(json.dumps(m, separators=(",", ":")) + "\n")
 print(f"solids {len(solids)} decorations {len(decorations)} scenery {len(scenery)} models {len(models)} "
       f"lights {len(lights)} bytes {OUT.stat().st_size}")
