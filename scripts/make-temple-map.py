@@ -45,7 +45,7 @@ FADED_RED = 0x665D4E  # the old vermilion, worn back to the grain
 DECK = 0xD2B08C  # plank deck
 # Deck boards: silvered by sun and rain, damp ones, a few newer patches and
 # moss-stained ones, so the floor reads as old timber, not red lacquer.
-DECK_BOARDS = (0xCDB99E, 0xB8A488, 0xD9C8AA, 0xA69582, 0xC4B194, 0x9E9B80, 0xC8AE90)
+DECK_BOARDS = (0xD9C5AA, 0xB8A488, 0xE2D6C1, 0xAD9E92, 0xDEC29E, 0xA39F86, 0xC8AE90)
 # Old iron and dull bronze fittings, dark with patina and soot: never mint.
 FITTING = 0x4A4236
 VERMILION = 0xC8452E  # torii lacquer
@@ -354,10 +354,12 @@ def blossom_puff(p, s, shade, r):
         c = BLOSSOM[int(r() * 4) % 4]
     else:
         c = BLOSSOM_LIGHT if r() < 0.55 else BLOSSOM[2]
-    # Tilt the sprays through the branch instead of stacking upright fans.
+    # Each blossom mesh has three crossed surfaces. Keep their projected
+    # widths similar and roll the whole cluster off the vertical so a
+    # single edge-on spray cannot form a long streak through the crown.
     twist = r() * 6.28
-    rot = q_mul(yaw_q(twist), q_mul(ROT_X(1.35 * (r() - 0.5)), ROT_Z(0.5 * math.sin(twist))))
-    deco("box", p, (s * (1.35 + 0.78 * r()), s * (1.05 + 0.65 * r()), s * 1.65), c, 1.0,
+    rot = q_mul(yaw_q(twist), q_mul(ROT_X(0.45 + 0.83 * r()), ROT_Z(0.35 + 0.72 * math.sin(twist))))
+    deco("box", p, (s * (1.52 + 0.27 * r()), s * (1.43 + 0.32 * r()), s * 1.58), c, 1.0,
          rot=rot, texture="cherry_spray", repeats=(1, 1, 1))
 
 
@@ -417,11 +419,14 @@ def cherry(u, v, seed, scale=1.0, weeping=False, collide=True, petals=True, far=
                 # One short, airy flowering spur per limb. Anchor the top
                 # at the twig and fan it outwards instead of trailing to eye level.
                 hang = 1.03 + 0.11 * r()
-                rot = q_mul(yaw_q(-at), ROT_Z(0.23 + 0.32 * r()))
+                rot = q_mul(yaw_q(-at), ROT_Z(0.48 + 0.42 * r()))
                 down = q_rot(rot, (0, -hang / 2, 0))
-                deco("box", tuple(c + d for c, d in zip(p3, down)), (1.04, hang, 1.02),
+                deco("box", tuple(c + d for c, d in zip(p3, down)), (1.17, hang, 1.15),
                      BLOSSOM[k % 4], 1.0, rot=rot, sway="hang",
                      texture="cherry_trail", repeats=(1, 1, 1))
+                # A round knot of flowers at the bend breaks up the
+                # trailing twig, leaving the final few petals in motion.
+                puffs.append((tuple(c + 0.75 * d for c, d in zip(p3, down)), 0.44 * s))
     # A few clusters fill the crown over the fork.
     for k in range(2 if far else 3):
         a = r() * 6.28
@@ -586,7 +591,7 @@ deco("box", (0, BASE_H + 0.005, 0), (2 * BASE_HALF + 0.12, 0.02, 2 * BASE_HALF +
      texture="soil")
 # The creaking plank deck.
 solid("wood", (0, DECK_TOP - 0.05, 0), (2 * DECK_HALF, 0.1, 2 * DECK_HALF), collision_only=True)
-deco("box", (0, DECK_TOP - 0.06, 0), (2 * DECK_HALF, 0.1, 2 * DECK_HALF), 0x7A6450, 0.95, texture="planks")
+deco("box", (0, DECK_TOP - 0.06, 0), (2 * DECK_HALF, 0.1, 2 * DECK_HALF), 0x4D4B34, 0.99, texture="soil")
 # Individual boards over it, each its own tint and length, butt joints
 # staggered, a dark gap between them: an old floor, not one flat sheet.
 _rd = rand_stream(4711)
@@ -601,9 +606,15 @@ for _i in range(int(2 * DECK_HALF / _BW)):
         # Foot traffic has scoured the centre of each approach to paler
         # wood. Stagger the wear so that no stripe runs across the floor.
         worn = (abs(_z) < 1.65 or abs(_x + _len / 2) < 1.75) and _i % 5 != 2
-        deco("box", (_x + _len / 2, DECK_TOP - 0.012 + _ry, _z), (_len - 0.025, 0.03, _BW - 0.035), _c,
-             (0.8 if worn else 0.88) + 0.08 * _rd(), texture="planks",
-             repeats=(_len / 1.4, 1, 0.24 + 0.06 * (_i % 3)))
+        # Select different bands of grain and turn alternate boards end
+        # for end. Vary finish on the actual timber without an overlay.
+        if worn:
+            _c = (0xEAD3B8, 0xD9C9B6, 0xC7B79E)[_i % 3]
+        elif abs(_z) > 7.3:
+            _c = (0x99977D, 0xAD9A7B)[_i % 2]
+        deco("box", (_x + _len / 2, DECK_TOP - 0.012 + _ry, _z), (_len - 0.018, 0.03, _BW - 0.019), _c,
+             (0.84 if worn else 0.88) + 0.08 * _rd(), texture="planks", rot=yaw_q(math.pi * (_i % 2)),
+             repeats=(_len / (2.1 + 0.42 * (_i % 4)), 1, 0.12 + 0.027 * (_i % 4)))
         _x += _len
 # Steps up on all four sides (rises of 0.3 under the 0.36 m step height).
 for side in range(4):
@@ -829,7 +840,19 @@ for h, w, depth, t, tint in ((0.09, 1.94, 1.22, 0.18, 0x746F5C),
                               (0.78, 1.78, 1.08, 0.10, 0x565746),
                               (0.91, 1.94, 1.22, 0.18, 0xC7BFA6)):
     deco("box", (0, DECK_TOP + h, 0), (w, t, depth), tint, 0.86, texture="sandstone")
+# A narrow brocade runner folds over the stone cap. The bronze crest
+# remains visible below its hem, flanked by two timber relief panels.
+deco("box", (0, DECK_TOP + 1.008, 0), (0.94, 0.016, 1.26), 0xFFEBCC,
+     texture="damask", repeats=(1, 0.1, 1.3))
 for side in (-1, 1):
+    deco("box", (0, DECK_TOP + 0.877, side * 0.62), (0.94, 0.246, 0.02), 0xFFEBCC,
+         texture="damask", repeats=(1, 0.27, 1))
+    deco("box", (0, DECK_TOP + 0.763, side * 0.631), (0.94, 0.037, 0.018), 0xD4A45E, 0.53, 0.3)
+    for dx in (-0.55, 0.55):
+        deco("box", (dx, DECK_TOP + 0.51, side * 0.493), (0.42, 0.31, 0.024),
+             0x814936, 0.81, texture="wood", repeats=(0.4, 0.1, 0.3))
+        deco("box", (dx, DECK_TOP + 0.51, side * 0.509), (0.14, 0.14, 0.019),
+             0xCAA15C, 0.48, 0.45, rot=ROT_Z(math.pi / 4))
     for radius, ink in ((0.38, 0x564738), (0.30, 0xB59356), (0.22, 0x734B26)):
         deco("cylinder", (0, DECK_TOP + 0.52, side * (0.56 - radius * 0.15)),
              (radius, 0.046, radius), ink, 0.45, 0.4, rot=ROT_X(math.pi / 2))
@@ -854,7 +877,14 @@ for side in (-1, 1):
 lights.append({"pos": [0, 4.2, 0], "color": [1., 0.73, 0.45], "intensity": 780000.,
                "range": 9., "radius": 1.})
 
-deco("cylinder", (0, DECK_TOP + 1.12, 0), (0.6, 0.25, 0.6), 0x6A5A3A, 0.4, 0.7)
+# Round bronze censer, with a foot, rolled lip and pale ash inside.
+deco("cylinder", (0, DECK_TOP + 1.06, 0), (0.35, 0.09, 0.35), 0x5D503E, 0.61, 0.4)
+deco("sphere", (0, DECK_TOP + 1.19, 0), (0.59, 0.25, 0.59), 0x61705A, 0.47, 0.52)
+deco("cylinder", (0, DECK_TOP + 1.302, 0), (0.49, 0.058, 0.49), 0xAF8752, 0.45, 0.53)
+deco("cylinder", (0, DECK_TOP + 1.33, 0), (0.42, 0.012, 0.42), 0xB1A794, 0.95)
+for k in (-1, 0, 1):
+    cylinder_between((k * 0.05, DECK_TOP + 1.32, 0), (k * 0.13, DECK_TOP + 1.64 + 0.03*k, 0),
+                     0.018, 0x572F26)
 # The bonsho: a patinated bronze temple bell under its own beam, with a
 # dragon loop, domed crown, cast bands, a lip and a striking boss, and the
 # roped log that rings it.
@@ -882,6 +912,9 @@ deco("cylinder", (BX + 1.45, BY - 0.35, BZ), (0.22, 1.7, 0.22), 0x8E7556, 0.9, r
 # and handling, slung from the beam's underside and wrapping the log, so
 # they read as rope under load rather than pale rods ending in mid-air.
 for dx in (0.95, 1.95):
+    for offset in (-0.068, 0.068):
+        deco("cylinder", (BX + dx + offset, BY - 0.35, BZ), (0.254, 0.038, 0.254),
+             0xAF9063, 0.88, rot=ROT_Z(math.pi / 2))
     top_y, low_y = PILLAR_TOP - 0.23, BY - 0.35 - 0.1  # into the joist over the bell bay
     deco("cylinder", (BX + dx, (top_y + low_y) / 2, BZ), (0.042, top_y - low_y, 0.042), 0x5C4D3A, 1.0)
     deco("cylinder", (BX + dx, BY - 0.35, BZ), (0.27, 0.09, 0.27), 0x4E4233, 1.0, rot=ROT_Z(math.pi / 2))
@@ -1235,7 +1268,7 @@ for a in PILLAR_GRID:
                  texture="bamboo_leaf", repeats=(1, 1, 1))
 r = rand_stream(7760)
 litter = 0
-while litter < 58:
+while litter < 15:
     gu, gv, gr = GROVES_FOR_LITTER[litter % len(GROVES_FOR_LITTER)]
     a, rr = r() * 6.28, (gr + 2.5) * math.sqrt(r())
     u, v = gu + math.cos(a) * rr, gv + math.sin(a) * rr

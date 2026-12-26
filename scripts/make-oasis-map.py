@@ -998,7 +998,7 @@ def palm(u, v, hgt, lean_deg, seed):
             az = 2 * math.pi * (i + 0.5 * ti) / count + ((rnd >> 8) % 100) / 260
             droop = ((rnd >> 16) % 100) / 205 - 0.09
             length = reach * (0.71 + ((rnd >> 4) % 100) / 210)
-            leaf((px, py + dy, pz), az, lift + droop + 0.19 * ti, length, 1.06 + 0.12 * ti,
+            leaf((px, py + dy, pz), az, lift + droop + 0.19 * ti, length*1.14, 1.27 + 0.14 * ti,
                  greens[i % 3], 0.33 * math.sin(az * 5 + ti))
     # Hanging date clusters under the crown, amber and ripe brown.
     for k in range(4):
@@ -1029,6 +1029,14 @@ def boulder(u, v, scale, yaw_deg):
                     "scale": [scale, scale * 0.9, scale]})
     solid("stone", (x, y + 0.06 * scale, z), (0.14 * scale, 0.11 * scale, 0.27 * scale), SANDSTONE,
           rot, collision_only=True)
+    # Round off the broad, flat rock meshes with overlapping weathered
+    # sandstone crowns contained within the existing cover envelope.
+    for i, (offset, width, length, rise) in enumerate((
+        (-0.056, 0.132, 0.154, 0.095), (0.03, 0.124, 0.163, 0.11), (0.088, 0.115, 0.089, 0.084)
+    )):
+        dx, _, dz = q_rot(rot, (0, 0, offset * scale))
+        deco("sphere", (x+dx, y+rise*scale*0.49, z+dz), (width*scale,rise*scale,length*scale),
+             (0xC19B73,0xCEAF8F,0xB89B7C)[i], 0.98, 0., rot, texture="sandstone", repeats=(1,1,1))
     outcrop(x, z, scale, yaw_deg)
 
 
@@ -1171,6 +1179,22 @@ fdeco(tf, "box", TS / 2 - 0.35, TOP + 1.35, -TS / 2 + 0.35, (0.18, 0.26, 0.18), 
 lx, lz = tf.at(TS / 2 - 0.35, -TS / 2 + 0.35)
 lights.append({"pos": [r4(lx), TOP + 1.35, r4(lz)], "color": [1.0, 0.7, 0.4],
                "intensity": 9800.0 * LUMENS, "range": 24.0, "radius": 0.08})
+# Bright pierced lantern windows mark the two flanks of the watchtower.
+# Leave the ladder face and the lookout clear, with the cornice below it.
+for side in (-1, 1):
+    for y, h, out in ((7.7, 0.21, 0.22), (6.1, 0.14, 0.17), (5.91, 0.09, 0.12)):
+        fdeco(tf, "box", side * (TS/2 + out/2), y, 0, (out,h,TS+0.12),
+              ADOBE_LIGHT, texture="plaster", repeats=(0.12,0.12,2.1))
+    for k in (-1,0,1):
+        b = k * 1.15
+        fdeco(tf, "box", side * 2.13, 6.87, b, (0.08,1.18,0.91), TIMBER)
+        fdeco(tf, "box", side * 2.18, 6.87, b, (0.04,1.02,0.78), 0xFFC27A,
+              emissive=[GLOW*1.65,GLOW*0.72,GLOW*0.22])
+        for off in (-0.22,0,0.22):
+            fdeco(tf, "box", side * 2.23, 6.87, b+off, (0.085,1.10,0.053), TIMBER)
+        fdeco(tf, "box", side * 2.24, 7.11, b, (0.085,0.064,0.9), TIMBER)
+    lights.append({"pos": [r4(tx+side*3.1),6.82,r4(tz)], "color":[1.,0.61,0.3],
+                   "intensity": 9200*LUMENS, "range": 11., "radius": 0.35})
 # A boulder and a wreck on the centre line of the open desert.
 start = len(decorations)
 boulder(-76, 0, 9, 90)
@@ -1203,7 +1227,7 @@ for i in range(46):
     u, v = POOL[0] + rr * math.cos(theta), POOL[1] + rr * math.sin(theta)
     x, z = world(u, v)
     w = r(2.6, 4.0)
-    deco("sphere", (x, max(hw(x, z), -0.18) - 0.1, z), (w, 0.22, r(1.2, 1.9)), 0xA8977E, 0.55, 0.0,
+    deco("sphere", (x, max(hw(x, z), -0.18) - 0.1, z), (w, 0.22, r(1.2, 1.9)), 0x897456, 0.89, 0.0,
          yaw_q(theta + r(-0.2, 0.2)))
 # Reed beds in the shallows: tapered reed tufts (cut-out cards, no bare
 # sticks) grouped in irregular stands, tall and dense in the middle of a
@@ -1255,8 +1279,8 @@ def shore(theta, k):
 
 
 # The waterline itself, banded like a real shore: a dark, glossy lip of
-# saturated sand right at the water, a thin pale lap line where the ripples
-# break, a damp middle band and, highest, a crust of dried salt and silt
+# saturated sand right at the water, a damp middle band and, highest,
+# a crust of dried salt and silt
 # left by a higher water level. Bands wander in width so the edge never
 # reads as a drawn outline.
 r = Rng(9091)
@@ -1265,16 +1289,23 @@ for i in range(64):
     k = waterline(theta)
     tang = theta + math.pi / 2
     x, z = shore(theta, k * r(1.0, 1.025))
-    deco("sphere", (x, max(hw(x, z), -0.14) - 0.065, z), (r(2.2, 3.4), 0.20, r(0.9, 1.4)), 0x443626, 0.6,
+    deco("sphere", (x, max(hw(x, z), -0.14) - 0.065, z), (r(2.2, 3.4), 0.20, r(0.9, 1.4)), 0x443626, 0.91,
          0.0, yaw_q(tang + math.pi / 2 + r(-0.15, 0.15)))
-    if r() < 0.8:
-        x, z = shore(theta, k * r(0.992, 1.0))
-        deco("box", (x, -0.118, z), (r(1.2, 2.6), 0.008, r(0.08, 0.18)), 0xC9D6D4, 0.25, 0.0,
-             yaw_q(tang + math.pi / 2 + r(-0.12, 0.12)), opacity=r(0.35, 0.55))
     if i % 2 == 0:
         x, z = shore(theta, k * r(1.1, 1.17))
         deco("sphere", (x, hw(x, z) - 0.045, z), (r(1.4, 2.8), 0.1, r(0.3, 0.6)), 0xD4C9AE, 0.97, 0.0,
              yaw_q(tang + math.pi / 2 + r(-0.3, 0.3)))
+# Sandstone shelves break the hard perimeter at the feet of the palms.
+# Sink the edge cobbles into the local bed and keep them ankle high.
+bank = Rng(8093)
+for arc in (0.09, 0.38, 0.53, 0.81, 0.94):
+    for j in range(13):
+        theta = math.pi * arc + bank(-0.094, 0.094)
+        x, z = shore(theta, waterline(theta) * bank(0.974, 1.075))
+        w = bank(0.38, 1.65)
+        deco("sphere", (x, hw(x, z) - 0.035, z), (w, 0.3*w, 0.58*w),
+             (0x947357, 0xC6A786, 0xCDB380)[j%3], 0.78, 0., yaw_q(theta+bank(-0.6,0.6)),
+             texture="sandstone", repeats=(1,1,1))
 # Reed litter: broken stalks washed up and dried pale along the lap line.
 for i in range(30):
     theta = math.pi * r(0.03, 0.97)
@@ -1327,13 +1358,13 @@ for i in range(110):
     s = 1.1 + ((rnd >> 17) % 100) / 120
     scenery.append({"name": "tall_grass", "pos": [r4(x), r4(height(u, v)), r4(z)],
                     "rot": yaw_q(theta), "scale": [s, s * 1.25, s]})
-for i in range(36):
+for i in range(68):
     rnd = (rnd * 1103515245 + 12345) % 2 ** 31
     theta = 2 * math.pi * ((rnd >> 8) % 10000) / 10000
     rr = pool_radius(theta) * (1.12 + ((rnd >> 3) % 100) / 400)
     u, v = POOL[0] + rr * math.cos(theta), POOL[1] + rr * math.sin(theta)
     x, z = world(u, v)
-    s = 0.8 + ((rnd >> 17) % 100) / 160
+    s = 1.35 + ((rnd >> 17) % 100) / 105
     models.append({"name": ("shrub02", "shrub03", "shrub04", "fern02")[i % 4],
                    "pos": [r4(x), r4(height(u, v)), r4(z)], "rot": yaw_q(theta), "scale": [s, s, s]})
 
