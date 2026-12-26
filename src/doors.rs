@@ -34,6 +34,8 @@ pub struct Door {
     pub starts_open: bool,
     /// Whether the client draws the leaf in plain paint instead of wood.
     pub painted: bool,
+    /// The joinery the client draws on the leaf (#814).
+    pub style: Option<super::maps::DoorStyle>,
     /// The leaf's index in [`Range::0`].
     pub solid: usize,
     /// How far open the leaf stands: 0 shut, 1 fully open.
@@ -78,6 +80,7 @@ impl Range {
             swing: d.swing,
             starts_open: d.open,
             painted: d.painted,
+            style: d.style,
             solid: self.0.len(),
             open: if d.open { 1. } else { 0. },
             opening: d.open,
@@ -232,6 +235,7 @@ mod tests {
             open: false,
             color: 0x6b4a2b,
             painted: false,
+            style: None,
         });
         map
     }

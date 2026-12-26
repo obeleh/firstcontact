@@ -2096,19 +2096,67 @@ fn spawn_doors(
     }
     let (path, period, roughness) = crate::map_art::fallback_surface("wood");
     let texture = load_repeating_texture(assets, path);
+    let cube = meshes.add(Cuboid::default());
     for (i, door) in map.doors().iter().enumerate() {
         let leaf = &map.0[door.solid];
-        commands.spawn((
-            DoorLeaf(i),
-            Mesh3d(meshes.add(tiled_box(leaf.size / period))),
-            MeshMaterial3d(materials.add(StandardMaterial {
-                base_color: color(leaf.color),
-                base_color_texture: (!door.painted).then(|| texture.clone()),
-                perceptual_roughness: if door.painted { 0.55 } else { roughness },
-                ..default()
-            })),
-            leaf.pose.with_scale(leaf.size),
-        ));
+        let mut finish = |f: super::door_art::Finish| {
+            use super::door_art::Finish;
+            materials.add(match f {
+                Finish::Paint(k) => StandardMaterial {
+                    // Shaded joinery: lighter fields, darker stiles.
+                    base_color: (color(leaf.color).to_linear() * k).with_alpha(1.).into(),
+                    base_color_texture: (!door.painted).then(|| texture.clone()),
+                    perceptual_roughness: if door.painted { 0.55 } else { roughness },
+                    ..default()
+                },
+                Finish::Glass => StandardMaterial {
+                    base_color: color(0x1f2a30),
+                    perceptual_roughness: 0.08,
+                    metallic: 0.2,
+                    reflectance: 0.6,
+                    ..default()
+                },
+                Finish::Iron => StandardMaterial {
+                    base_color: color(0x1c1c1e),
+                    perceptual_roughness: 0.6,
+                    metallic: 0.7,
+                    ..default()
+                },
+                Finish::Brass => StandardMaterial {
+                    base_color: color(0xb08d3c),
+                    perceptual_roughness: 0.3,
+                    metallic: 1.,
+                    ..default()
+                },
+            })
+        };
+        let slab = finish(super::door_art::Finish::Paint(1.));
+        let parts: Vec<_> = door
+            .style
+            .map(|style| super::door_art::parts(style, leaf.size))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|p| {
+                let pose = Transform::from_translation(p.centre)
+                    .with_rotation(Quat::from_rotation_z(p.tilt))
+                    .with_scale(p.size);
+                (finish(p.finish), pose)
+            })
+            .collect();
+        // The leaf stands unscaled so the parts keep their shape; the slab
+        // is scaled to the leaf's size underneath them.
+        commands
+            .spawn((DoorLeaf(i), leaf.pose, Visibility::default()))
+            .with_children(|leaf_parts| {
+                leaf_parts.spawn((
+                    Mesh3d(meshes.add(tiled_box(leaf.size / period))),
+                    MeshMaterial3d(slab),
+                    Transform::from_scale(leaf.size),
+                ));
+                for (material, pose) in parts {
+                    leaf_parts.spawn((Mesh3d(cube.clone()), MeshMaterial3d(material), pose));
+                }
+            });
     }
 }
 

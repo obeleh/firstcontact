@@ -16,6 +16,8 @@ mod console;
 mod debug_geometry;
 #[path = "dev_shot.rs"]
 mod dev_shot;
+#[path = "door_art.rs"]
+mod door_art;
 #[path = "dynamic_res.rs"]
 mod dynamic_res;
 #[path = "feedback.rs"]
@@ -2831,8 +2833,8 @@ fn doors(
     let doors = map.doors();
     for (leaf, mut pose) in &mut leaves {
         if let Some(door) = doors.get(leaf.0) {
-            let solid = &map.0[door.solid];
-            *pose = solid.pose.with_scale(solid.size);
+            // The leaf's slab and joinery are its children (#814).
+            *pose = map.0[door.solid].pose;
         }
     }
     if last.len() != doors.len() {

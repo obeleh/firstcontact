@@ -345,6 +345,22 @@ pub struct DoorData {
     /// wood stained with it (#499).
     #[serde(default, skip_serializing_if = "is_false")]
     pub painted: bool,
+    /// Joinery the client adds to the leaf (#814); a plain slab when absent.
+    /// Clients that predate the field ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<DoorStyle>,
+}
+
+/// How a door leaf is made up (#814).
+#[derive(Serialize, Deserialize, PartialEq, Eq, Debug, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
+pub enum DoorStyle {
+    /// Stiles and rails round a glazed top row and fielded panels: a
+    /// firehouse or carriage door.
+    Panelled,
+    /// Boards under a row of lights, ledged and braced: a coach-house or
+    /// workshop door.
+    Boarded,
 }
 
 /// Most doors a map may have. A full server's snapshot, with every door,
@@ -2521,6 +2537,22 @@ mod tests {
                 (-31.8..-22.2).contains(&l.pos[0]) && (12.2..27.8).contains(&l.pos[2])
             })
         );
+    }
+
+    #[test]
+    fn embassy_fire_station_and_garage_gates_are_joinered_doors() {
+        let map = fixture(Level::Embassy);
+        let gate = |x: f32| -> Vec<_> {
+            map.doors
+                .iter()
+                .filter(|d| (d.hinge[0] - x).abs() < 2. && (d.hinge[2] - 12.06).abs() < 0.1)
+                .map(|d| d.style)
+                .collect()
+        };
+        assert_eq!(gate(37.), [Some(DoorStyle::Panelled); 2]);
+        assert_eq!(gate(-37.), [Some(DoorStyle::Boarded); 2]);
+        // The garage's side door stays a plain slab.
+        assert!(map.doors.iter().any(|d| d.style.is_none()));
     }
 
     #[test]
