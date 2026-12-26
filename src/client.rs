@@ -328,6 +328,8 @@ struct RangeAudio(std::collections::HashMap<&'static str, Handle<AudioSource>>);
 const GRAVEL: [&str; 4] = ["gravel0.ogg", "gravel1.ogg", "gravel2.ogg", "gravel3.ogg"];
 const SPLASH: [&str; 4] = ["splash0.ogg", "splash1.ogg", "splash2.ogg", "splash3.ogg"];
 const BOARDS: [&str; 4] = ["boards0.ogg", "boards1.ogg", "boards2.ogg", "boards3.ogg"];
+/// Boots on cobbles and stone stairs (#748).
+const STONE: [&str; 4] = ["stone0.ogg", "stone1.ogg", "stone2.ogg", "stone3.ogg"];
 const GRASS: [&str; 4] = ["grass0.ogg", "grass1.ogg", "grass2.ogg", "grass3.ogg"];
 
 #[derive(Component)]
@@ -494,6 +496,7 @@ fn preload_audio(mut commands: Commands, assets: Res<AssetServer>) {
             .chain(GRASS)
             .chain(SPLASH)
             .chain(BOARDS)
+            .chain(STONE)
             .map(|path| (path, assets.load(path)))
             .collect(),
     ));
@@ -726,6 +729,7 @@ fn footstep_bank(map: &Range, feet: Vec3) -> [&'static str; 4] {
         return match surface {
             "water" => SPLASH,
             "wood" | "timber" | "beam" => BOARDS,
+            "cobble" | "stair" => STONE,
             "grass" | "lawn" | "dirt" | "bank" => GRASS,
             "ground"
                 if map.5.terrain.as_ref().is_some_and(|t| {
@@ -3267,6 +3271,30 @@ mod tests {
         let steps = hop_sounds(&map, deck, false, 1., 5., 0);
         assert_eq!(steps[0].path, BOARDS[0]);
         assert_eq!(steps[0].source, Some(deck));
+    }
+
+    /// Cobbled streets and stone steps sound like boots on stone, not
+    /// gravel, grass or boards (#748).
+    #[test]
+    fn cobbles_and_stone_steps_use_the_stone_bank() {
+        let mut map = Range::layout();
+        map.solids_mut().clear();
+        map.5.terrain = None;
+        map.block("cobble", vec3(0., -0.05, 0.), vec3(6., 0.1, 6.), 0);
+        map.block("stair", vec3(10., -0.05, 0.), vec3(2., 0.1, 2.), 0);
+        map.block("wood", vec3(-10., -0.05, 0.), vec3(2., 0.1, 2.), 0);
+        assert_eq!(footstep_bank(&map, Vec3::ZERO), STONE);
+        assert_eq!(footstep_bank(&map, vec3(10., 0., 0.)), STONE);
+        assert_eq!(footstep_bank(&map, vec3(-10., 0., 0.)), BOARDS);
+        for other in [GRAVEL, GRASS, BOARDS, SPLASH] {
+            assert!(STONE.iter().all(|s| !other.contains(s)));
+        }
+        for name in STONE {
+            assert!(
+                std::path::Path::new("assets").join(name).is_file(),
+                "{name}"
+            );
+        }
     }
 
     #[test]

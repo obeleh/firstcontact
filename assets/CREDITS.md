@@ -11,6 +11,7 @@ The six impact cues (metal, wood, stone, dirt, grit and body) are original synth
 Footsteps were excerpted, filtered, faded and level adjusted from these [CC0](https://creativecommons.org/publicdomain/zero/1.0/) recordings. Modification and redistribution are permitted without attribution.
 
 - [Hiking Boot Footsteps on Gravel](https://freesound.org/people/Fission9/sounds/521588/) by Fission9, split into gravel0–3.ogg
+- [Hiking Boot Footsteps on Stone](https://freesound.org/people/Fission9/sounds/521590/) by Fission9, split into stone0–3.ogg for cobbles and stone stairs
 - Grassy Footstep [1](https://freesound.org/people/OwlStorm/sounds/151230/), [2](https://freesound.org/people/OwlStorm/sounds/151229/), [3](https://freesound.org/people/OwlStorm/sounds/151228/) and [4](https://freesound.org/people/OwlStorm/sounds/151235/) by Ashe Kirk (OwlStorm), grass0–3.ogg
 
 Additional Poly Haven assets under the same CC0 terms (use, modification and redistribution permitted, attribution optional). Selected model variants are simplified with gltfpack and repositioned for instancing.
