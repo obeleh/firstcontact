@@ -4321,7 +4321,10 @@ mod tests {
             .iter()
             .filter(|s| s.name == "wood" && s.pos[2] == -10. && (-8.0..-4.0).contains(&s.pos[0]))
             .count();
-        assert_eq!(rails, 10, "railing balusters beside the gate");
+        assert_eq!(
+            rails, 7,
+            "railing balusters beside the gate, 0.6 m apart (#772)"
+        );
     }
 
     /// The telephone booth on Embassy's west sidewalk has three glazed sides,

@@ -5394,13 +5394,14 @@ mod level_tests {
     #[test]
     fn compound_fence_frame_is_timber_with_gaps() {
         // The wall-top posts and rails are wood (#185); rounds can pierce them.
+        // Posts stand 0.6 m apart (#772), one at x = -12 and the next at -12.6.
         let map = Level::Embassy.build();
-        for (x, y) in [(-12.2, 1.58), (-12., 1.98)] {
+        for (x, y) in [(-12., 1.58), (-12.3, 1.98)] {
             let hit = map.ray(vec3(x, y, -9.), Vec3::NEG_Z, 2.).unwrap();
             assert_eq!(hit.name, "wood");
             assert!((hit.point.z + 10.).abs() <= 0.05);
         }
-        assert!(map.ray(vec3(-12., 1.58, -9.), Vec3::NEG_Z, 2.).is_none());
+        assert!(map.ray(vec3(-12.3, 1.58, -9.), Vec3::NEG_Z, 2.).is_none());
     }
 
     #[test]
