@@ -385,6 +385,8 @@ pub fn fallback_surface(name: &str) -> (&'static str, f32, f32) {
         "stucco" | "ceiling" | "partition" => ("clay_plaster.jpg", 3.0, 0.92),
         "platform" | "balcony" | "stair" => ("concrete_pavement_02.jpg", 3.5, 0.92),
         "asphalt" => ("asphalt_02.jpg", 6.0, 0.80),
+        // Rounded 2-4 cm roof ballast (#814), drawn by make-gravel-texture.py.
+        "gravel" => ("gravel.png", 1.3, 0.95),
         "wood" | "siding" | "timber" | "beam" | "post" | "board" => {
             ("wood_plank_wall.jpg", 2.4, 0.88)
         }

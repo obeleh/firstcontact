@@ -735,7 +735,7 @@ fn surface_cue(h: &Hit) -> (&'static str, f32) {
         "wood" | "trunk" | "post" | "timber" | "beam" | "backstop" | "siding" | "gable"
         | "ridge" | "threshold" | "step" | "crawlspace" | "counter" | "door" => ("wood.ogg", 0.64),
         "water" => (SPLASH[0], 0.58),
-        "asphalt" => ("grit.ogg", 0.60),
+        "asphalt" | "gravel" => ("grit.ogg", 0.60),
         "ground" if on_gravel(h.point) => ("grit.ogg", 0.60),
         "grass" | "lawn" => ("dirt.ogg", 0.44),
         // Unlisted names, such as `ground` and `bank`, are earth.
@@ -758,6 +758,8 @@ fn surface_steps(map: &Range, feet: Vec3, surface: Option<&str>) -> Option<[&'st
         Some("water") => SPLASH,
         Some("wood" | "timber" | "beam") => BOARDS,
         Some("cobble" | "stair") => STONE,
+        // Loose stones, such as the Embassy warehouse's ballasted roof (#814).
+        Some("gravel") => GRAVEL,
         Some("grass" | "lawn" | "dirt" | "bank") => GRASS,
         Some("ground")
             if map.5.terrain.as_ref().is_some_and(|t| {
@@ -3428,6 +3430,17 @@ mod tests {
     }
 
     #[test]
+    fn the_embassy_warehouse_roof_crunches_underfoot_like_gravel() {
+        let map = Level::Embassy.build();
+        // On the ballasted roof, past the ladder's head (#814).
+        let roof = vec3(-35., 8.2, -25.);
+        assert_eq!(map.ground_surface(roof), Some("gravel"));
+        assert_eq!(footstep_bank(&map, roof), Some(GRAVEL));
+        let landing = hop_sounds(&map, roof, true, 0., 0., 0);
+        assert!(landing.iter().any(|s| s.path == "grit.ogg"));
+    }
+
+    #[test]
     fn waldau_distinguishes_stone_steps_from_cobbles_and_wood() {
         let mut map = Range::default();
         map.5.name = "waldau".into();
@@ -3636,7 +3649,7 @@ mod tests {
                 // The Range backstop is drawn as planks.
                 "wood" | "trunk" | "post" | "timber" | "beam" | "backstop" | "siding" | "gable"
                 | "ridge" | "threshold" | "step" | "crawlspace" | "counter" | "door" => "wood.ogg",
-                "asphalt" => "grit.ogg",
+                "asphalt" | "gravel" => "grit.ogg",
                 "ground" | "bank" | "grass" | "lawn" | "dirt" => "dirt.ogg",
                 _ => return None,
             })

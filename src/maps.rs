@@ -998,6 +998,8 @@ pub const SOLID_NAMES: &[&str] = &[
     "counter",
     "partition",
     "stair",
+    // Loose roof ballast, crunching underfoot (#814).
+    "gravel",
 ];
 
 fn intern_solid(name: &str) -> Option<&'static str> {
@@ -2537,6 +2539,39 @@ mod tests {
                 (-31.8..-22.2).contains(&l.pos[0]) && (12.2..27.8).contains(&l.pos[2])
             })
         );
+    }
+
+    #[test]
+    fn embassy_warehouse_is_a_whisky_bond_with_casks_at_its_gate() {
+        let map = fixture(Level::Embassy);
+        let near =
+            |p: [f32; 3], x: f32, z: f32, r: f32| (p[0] - x).abs() < r && (p[2] - z).abs() < r;
+        // Casks, not crates, by the middle gate: lying on a stillage and one
+        // stood on end, each banded with iron hoops.
+        let casks = map
+            .decorations
+            .iter()
+            .filter(|d| d.shape == Shape::Cylinder && near(d.pos, -24.5, -22., 1.6))
+            .count();
+        assert!(casks >= 50, "{casks} cask parts");
+        assert!(
+            !map.solids
+                .iter()
+                .any(|s| s.name == "wood" && !s.collision_only && near(s.pos, -24., -22., 1.))
+        );
+        // The bond's name on both long sides.
+        for text in ["DUNMORE DISTILLERY CO", "BONDED WAREHOUSE NO 4"] {
+            let sign = map.signs.iter().find(|s| s.text == text).expect(text);
+            assert_eq!(sign.style, Some(SignStyle::Serif));
+        }
+        // A ballasted roof the ladder climbs onto.
+        let roof = map
+            .solids
+            .iter()
+            .find(|s| s.name == "gravel")
+            .expect("gravel roof");
+        assert!((roof.pos[1] + roof.size[1] / 2. - 8.2).abs() < 1e-3);
+        assert!(map.ladders.iter().any(|l| (l.height - 8.2).abs() < 1e-3));
     }
 
     #[test]
