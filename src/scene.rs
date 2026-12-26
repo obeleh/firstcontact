@@ -3486,6 +3486,90 @@ mod tests {
     use super::*;
 
     #[test]
+    fn loading_a_second_scene_keeps_fir_mips_and_surface_detail() {
+        use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+        let mut world = World::new();
+        world.init_resource::<foliage::ProcessedFoliage>();
+        world.init_resource::<texture_stream::Stream>();
+        world.init_resource::<surfaces::SurfaceMaps>();
+        world.init_resource::<Messages<AssetEvent<Image>>>();
+        world.init_resource::<Messages<AssetEvent<StandardMaterial>>>();
+        world.insert_resource(SkyTexture {
+            fallback: default(),
+            active: default(),
+        });
+
+        let image = Image::new_fill(
+            Extent3d {
+                width: 64,
+                height: 64,
+                depth_or_array_layers: 1,
+            },
+            TextureDimension::D2,
+            &[32, 96, 38, 255],
+            TextureFormat::Rgba8UnormSrgb,
+            default(),
+        );
+        let images = Assets::<Image>::default();
+        let texture = images.reserve_handle();
+        let needles = StandardMaterial {
+            base_color_texture: Some(texture.clone()),
+            alpha_mode: AlphaMode::Mask(0.5),
+            ..default()
+        };
+        let cloth = StandardMaterial {
+            perceptual_roughness: 0.9,
+            ..default()
+        };
+        let mats = Assets::<StandardMaterial>::default();
+        let canopy = mats.reserve_handle();
+        let kit = mats.reserve_handle();
+        world.insert_resource(images);
+        world.insert_resource(mats);
+        let mut schedule = Schedule::default();
+        schedule.add_systems((foliage::enhance_foliage, surfaces::enhance_surfaces).chain());
+        // Loading two scenes from the same GLB can replace all three assets
+        // under the original handles, one frame after the first load.
+        // The third event replaces only the image.
+        for load in 1..=3 {
+            world
+                .resource_mut::<Assets<Image>>()
+                .insert(texture.id(), image.clone())
+                .unwrap();
+            world.write_message(AssetEvent::LoadedWithDependencies { id: texture.id() });
+            if load != 3 {
+                for (handle, mat) in [(&canopy, &needles), (&kit, &cloth)] {
+                    world
+                        .resource_mut::<Assets<StandardMaterial>>()
+                        .insert(handle.id(), mat.clone())
+                        .unwrap();
+                    world.write_message(AssetEvent::LoadedWithDependencies { id: handle.id() });
+                    world.write_message(AssetEvent::Modified { id: handle.id() });
+                }
+            }
+            schedule.run(&mut world);
+            let filtered = world.resource::<Assets<Image>>().get(&texture).unwrap();
+            assert_eq!(
+                filtered.texture_descriptor.mip_level_count, 7,
+                "load {load}"
+            );
+            let materials = world.resource::<Assets<StandardMaterial>>();
+            assert_eq!(
+                materials.get(&canopy).unwrap().alpha_mode,
+                AlphaMode::Mask(0.18)
+            );
+            assert!(materials.get(&kit).unwrap().normal_map_texture.is_some());
+        }
+
+        world.clear_trackers();
+        world.write_message(AssetEvent::Modified { id: texture.id() });
+        world.write_message(AssetEvent::Modified { id: canopy.id() });
+        schedule.run(&mut world);
+        assert!(!world.is_resource_changed::<Assets<Image>>());
+        assert!(!world.is_resource_changed::<Assets<StandardMaterial>>());
+    }
+
+    #[test]
     fn garage_car_has_four_separate_wheels_and_clearance_under_both_axles() {
         let car = gltf::Gltf::open("assets/garage-car.glb").unwrap();
         let mut wheels = [0; 4];
