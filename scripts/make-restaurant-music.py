@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Synthesize the Trattoria Luna background music (#498).
+"""Synthesize the Luigi's Pizza background music (#498).
 
     python3 scripts/make-restaurant-music.py
 

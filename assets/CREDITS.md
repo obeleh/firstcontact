@@ -79,7 +79,7 @@ The sniper reports shot-m24.ogg and shot-m82.ogg are made from shot.ogg, the sam
 
 The `amb-*.ogg` environmental beds and cues were synthesized for First Contact from noise, filters, and oscillators. They contain no third-party recordings.
 
-Trattoria Luna's dining-room music `amb-restaurant.ogg` is an original waltz written for First Contact. `scripts/make-restaurant-music.py` composes and synthesizes it: a Karplus-Strong mandolin, tremolo-picked, over a detuned additive accordion. It contains no third-party recordings or compositions.
+The dining-room music at Luigi's Pizza, `amb-restaurant.ogg`, is an original waltz written for First Contact. `scripts/make-restaurant-music.py` composes and synthesizes it: a Karplus-Strong mandolin, tremolo-picked, over a detuned additive accordion. It contains no third-party recordings or compositions.
 
 The hitmarker cues `hit.ogg` and `hit-kill.ogg` were synthesized for First Contact from damped oscillators and a short noise burst by `scripts/make-hit-sounds.py`. They contain no third-party recordings.
 
