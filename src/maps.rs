@@ -229,6 +229,23 @@ pub struct SignData {
     /// when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ink: Option<u32>,
+    /// Shop lettering (#814): a signwriter's face for a fascia. The pixel
+    /// font of the street-name plates when absent. Clients that predate the
+    /// field ignore it and draw the pixel font.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<SignStyle>,
+}
+
+/// A fascia's lettering (#814), drawn from the Hershey vector fonts.
+#[derive(Serialize, Deserialize, PartialEq, Eq, Debug, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
+pub enum SignStyle {
+    /// A bold, shaded serif: law offices, outfitters, the fire station.
+    Serif,
+    /// A heavy, plain sans: workshops and garages.
+    Sans,
+    /// A flowing script, written in title case: cafés, bakers, pizzerias.
+    Script,
 }
 
 /// True when the pixel font has a glyph for every character of `text`.

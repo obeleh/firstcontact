@@ -38,6 +38,8 @@ mod hud_style;
 mod iff;
 #[path = "kill_feed.rs"]
 mod kill_feed;
+#[path = "lettering.rs"]
+mod lettering;
 #[path = "minimap.rs"]
 mod minimap;
 #[path = "mural.rs"]
