@@ -2,6 +2,7 @@ Poly Haven 1K diffuse maps, unmodified except filenames. [CC0](https://polyhaven
 
 - fc-ground.jpg — [Grass Path 2](https://polyhaven.com/a/grass_path_2), Rob Tuytel
 - fc-track.jpg — [Rocky Terrain 02](https://polyhaven.com/a/rocky_terrain_02), Amal Kumar
+- sand.jpg — [Gravelly Sand](https://polyhaven.com/a/gravelly_sand), Dario Barresi (Oasis dunes, #734)
 
 [Semi-Auto Rifle Shot (Open Field/Mixed)](https://freesound.org/people/EvanBoyerman/sounds/378204/) by EvanBoyerman, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/). The high-quality stereo preview was trimmed, faded, reduced by 7 dB and encoded as shot.ogg. Playback speed varies slightly. Modification and redistribution are permitted with attribution. Include this credit with distributed builds.
 

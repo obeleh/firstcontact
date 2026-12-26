@@ -397,6 +397,8 @@ pub enum Texture {
     MetalShutter,
     Pool,
     Damask,
+    /// Warm desert sand, for dune terrain (#734).
+    Sand,
     Hills,
     Canal,
     Alps,
@@ -656,7 +658,7 @@ impl TerrainMesh {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct MapEnvironment {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fog_color: Option<u32>,
@@ -670,6 +672,17 @@ pub struct MapEnvironment {
     pub sun_illuminance: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ambient_brightness: Option<f32>,
+    /// Colour of the sun or moon light as `0xRRGGBB`, such as a blue moon
+    /// for a night map (#734).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sun_color: Option<u32>,
+    /// Multiplies the ambient light's colour as `0xRRGGBB`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ambient_tint: Option<u32>,
+    /// Multiplies the sky dome and fog as `0xRRGGBB`; a dark tint brings
+    /// out the stars.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sky_tint: Option<u32>,
 }
 
 /// Canonical physical material categories for collision trimesh triangles (#94).
@@ -1222,7 +1235,9 @@ impl MapFile {
             )));
         }
         if let Some(env) = &self.environment
-            && (env.fog_color.is_some_and(|c| c > 0xffffff)
+            && ([env.fog_color, env.sun_color, env.ambient_tint, env.sky_tint]
+                .iter()
+                .any(|c| c.is_some_and(|c| c > 0xffffff))
                 || env.fog_start.is_some_and(|v| !bounded(v, 0., 2000.))
                 || env.fog_end.is_some_and(|v| !bounded(v, 1., 4000.))
                 || env
@@ -4614,6 +4629,7 @@ mod tests {
             Texture::MetalShutter,
             Texture::Pool,
             Texture::Damask,
+            Texture::Sand,
             Texture::Hills,
             Texture::Canal,
             Texture::Alps,
@@ -4898,6 +4914,220 @@ mod tests {
         assert!(found.contains(&"range".to_owned()));
         assert!(found.contains(&"embassy".to_owned()));
         assert!(found.contains(&"castle".to_owned()));
+    }
+}
+
+/// The Oasis desert night map (#734), from `scripts/make-oasis-map.py`.
+#[cfg(test)]
+mod oasis_tests {
+    use super::*;
+    use crate::sim::{Player, STAND_HEIGHT};
+    use bevy::math::{vec2, vec3};
+
+    fn oasis() -> (MapFile, Range) {
+        let bytes = std::fs::read(bundled("assets/maps/oasis.map.json")).expect("oasis map");
+        let file: MapFile = serde_json::from_slice(&bytes).expect("oasis parses");
+        assert!(bytes.len() <= MAX_LAYOUT_BYTES);
+        let map = serde_json::from_slice::<MapFile>(&bytes)
+            .unwrap()
+            .to_range(Level::Castle)
+            .expect("oasis validates");
+        (file, map)
+    }
+
+    /// Plan metres east (`u`) and north (`v`) to world `(x, z)`.
+    fn plan(u: f32, v: f32) -> (f32, f32) {
+        (-v, -u)
+    }
+
+    #[test]
+    fn oasis_is_listed_and_loads_into_the_custom_map_slot() {
+        assert!(bundled_maps().contains("oasis"));
+        assert_eq!(level_for_slug("oasis"), Level::Castle);
+        let (file, map) = oasis();
+        assert_eq!(file.id, "oasis");
+        assert_eq!(map.5.terrain.as_ref().unwrap().texture, Texture::Sand);
+    }
+
+    #[test]
+    fn oasis_mirrors_north_and_south_inside_a_200_m_square() {
+        let (file, map) = oasis();
+        let key = |s: &SolidData, flip: f32| {
+            (
+                s.name.clone(),
+                (s.pos[0] * flip * 10.).round() as i32,
+                (s.pos[1] * 10.).round() as i32,
+                (s.pos[2] * 10.).round() as i32,
+                s.size.map(|v| (v * 10.).round() as i32),
+            )
+        };
+        let solids: std::collections::HashSet<_> = file.solids.iter().map(|s| key(s, 1.)).collect();
+        for s in &file.solids {
+            assert!(
+                solids.contains(&key(s, -1.)),
+                "no mirror twin for {} at {:?}",
+                s.name,
+                s.pos
+            );
+        }
+        // Invisible walls close the square; nothing playable lies outside it.
+        for (x, z) in [(-99.5, 0.), (99.5, 0.), (0., -99.5), (0., 99.5), (0., -60.)] {
+            let feet = vec3(x, map.surface_height(x, z).unwrap(), z);
+            assert!(map.fits(feet, STAND_HEIGHT), "{feet}");
+        }
+        for (x, z) in [(-101f32, 0f32), (101., 0.), (0., -101.), (0., 101.)] {
+            let inside = vec3(x.clamp(-99.5, 99.5), 30., z.clamp(-99.5, 99.5));
+            let out = vec3(x, 30., z) - inside;
+            assert!(
+                map.ray(inside, out.normalize(), out.length() + 0.1)
+                    .is_some(),
+                "the edge at ({x}, {z}) is open"
+            );
+        }
+        let terrain = map.5.terrain.as_ref().unwrap();
+        for (x, z) in [(10., 40.), (-33., 71.), (55., -20.), (-80., -95.)] {
+            let (a, _) = terrain.sample(x, z).unwrap();
+            let (b, _) = terrain.sample(-x, z).unwrap();
+            assert!(
+                (a - b).abs() < 0.02,
+                "terrain is not mirrored at ({x}, {z}): {a} vs {b}"
+            );
+        }
+    }
+
+    #[test]
+    fn oasis_spawns_face_each_other_from_north_and_south_on_level_sand() {
+        let (file, map) = oasis();
+        assert_eq!(file.spawns.len(), 4);
+        for s in &file.spawns {
+            let [x, z] = s.pos;
+            assert!((x.abs() - 86.).abs() < 0.01, "{x}");
+            // Facing the enemy spawn: north (Gold, -X) looks along +X.
+            let facing = vec3(-s.yaw.sin(), 0., -s.yaw.cos());
+            assert!(facing.x * -x.signum() > 0.99, "{s:?}");
+            let y = map.surface_height(x, z).unwrap();
+            assert!(y.abs() < 0.05, "spawn on a slope: {y}");
+            assert!(map.fits(vec3(x, y, z), STAND_HEIGHT));
+        }
+    }
+
+    #[test]
+    fn oasis_lanes_have_open_slopes_low_and_medium_dunes_and_a_wadeable_pool() {
+        let (file, map) = oasis();
+        let terrain = map.5.terrain.as_ref().unwrap();
+        let ground = |u: f32, v: f32| {
+            let (x, z) = plan(u, v);
+            terrain.sample(x, z).unwrap().0
+        };
+        let max_in = |u0: f32, u1: f32, v0: f32, v1: f32| {
+            let mut top = f32::MIN;
+            for i in 0..=40 {
+                for j in 0..=40 {
+                    let u = u0 + (u1 - u0) * i as f32 / 40.;
+                    let v = v0 + (v1 - v0) * j as f32 / 40.;
+                    top = top.max(ground(u, v));
+                }
+            }
+            top
+        };
+        // The open desert rolls 1-4 m, with almost no cover.
+        let desert = max_in(-95., -45., -60., 60.);
+        assert!((1.0..=4.0).contains(&desert), "open desert {desert}");
+        let cover = file
+            .solids
+            .iter()
+            .filter(|s| !s.collision_only && s.pos[2] > 45. && s.pos[0].abs() < 95.)
+            .count();
+        assert!(cover <= 8, "the open desert has {cover} solids");
+        // Low dunes of 3-4 m beside the ruins, medium dunes of 5-7 m east of the town.
+        let low = max_in(-38., -26., 12., 42.);
+        assert!((3.0..=4.0).contains(&low), "low dune {low}");
+        let medium = max_in(70., 98., 25., 70.);
+        assert!((5.0..=7.0).contains(&medium), "medium dune {medium}");
+        // The oasis: a shallow pool to wade, at half pace, below a water surface.
+        let (x, z) = plan(29., 0.);
+        let floor = map.surface_height(x, z).unwrap();
+        assert!((floor + 0.6).abs() < 0.05, "pool floor {floor}");
+        assert_eq!(map.ground_surface(vec3(x, floor, z)), Some("water"));
+        let surface = file
+            .decorations
+            .iter()
+            .find(|d| d.material.color == 0x10252c)
+            .expect("water surface");
+        let depth = surface.pos[1] - floor;
+        assert!((0.3..0.6).contains(&depth), "wading depth {depth}");
+        let wade = |feet: Vec3| {
+            let mut p = Player {
+                feet,
+                ..Default::default()
+            };
+            for _ in 0..48 {
+                p.walk(&map, vec2(1., 0.), false, crate::net::DT);
+            }
+            vec2(p.speed.x, p.speed.z).length()
+        };
+        let (dx, dz) = plan(29., 62.);
+        let dry = wade(vec3(dx, map.surface_height(dx, dz).unwrap(), dz));
+        let wet = wade(vec3(x, floor, z));
+        assert!(
+            (wet - dry * crate::sim::WADE_PACE).abs() < 0.05,
+            "{wet} vs {dry}"
+        );
+        // Reeds and palms line the shore; the village has lit doorways.
+        assert!(
+            file.scenery
+                .iter()
+                .filter(|s| s.name == "tall_grass")
+                .count()
+                >= 60
+        );
+        assert!(file.solids.iter().filter(|s| s.name == "trunk").count() >= 10);
+        assert!(file.lights.len() >= 5);
+    }
+
+    #[test]
+    fn the_oasis_tower_has_one_ladder_up_to_a_lookout_above_the_dunes() {
+        let (_, map) = oasis();
+        let ladders = &map.5.ladders;
+        assert_eq!(ladders.len(), 1);
+        let ladder = ladders[0];
+        let roof = ladder.base.y + ladder.height;
+        let top = vec3(
+            ladder.base.x - ladder.normal.x * 0.85,
+            roof + 0.02,
+            ladder.base.z - ladder.normal.y * 0.85,
+        );
+        let deck = map.surface_height(top.x, top.z).unwrap();
+        assert!(
+            (deck - roof).abs() < 0.05,
+            "deck {deck} vs ladder top {roof}"
+        );
+        assert!(map.fits(top, STAND_HEIGHT), "no room to step off at {top}");
+        assert!(roof > 7.5, "the lookout clears the 5-7 m dunes");
+        // Climb it.
+        let mut p = Player {
+            feet: ladder.base + vec3(ladder.normal.x, 0., ladder.normal.y) * 0.45,
+            yaw: (ladder.normal.x).atan2(ladder.normal.y),
+            ..Default::default()
+        };
+        for _ in 0..(6. / crate::net::DT) as usize {
+            p.walk(&map, vec2(0., -1.), false, crate::net::DT);
+        }
+        assert!(p.feet.y > roof - 0.1, "climbed only to {:?}", p.feet);
+    }
+
+    #[test]
+    fn oasis_is_a_clear_moonlit_night() {
+        let (file, _) = oasis();
+        let env = file.environment.unwrap();
+        let [r, g, b] = [16, 8, 0].map(|s| (env.sun_color.unwrap() >> s) & 0xff);
+        assert!(b > r && b > g, "moonlight is blue-white");
+        let sky = env.sky_tint.unwrap();
+        assert!(
+            (sky >> 16) & 0xff < 0x20 && sky & 0xff < 0x40,
+            "a dark sky shows the stars"
+        );
+        assert!(env.sun_illuminance.unwrap() < 10_000.);
     }
 }
 

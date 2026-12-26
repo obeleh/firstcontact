@@ -297,6 +297,8 @@ mod client {
             Texture::MetalShutter => "painted_metal_shutter.jpg",
             Texture::Pool => "caustics.jpg",
             Texture::Damask => "damask.jpg",
+            // Bundled locally, outside the wire catalog.
+            Texture::Sand => "sand.jpg",
             Texture::Hills | Texture::Canal | Texture::Alps => "gallery.jpg",
         };
         if file.models.iter().any(|m| {

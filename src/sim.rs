@@ -1484,6 +1484,8 @@ const LANDING_CARRY: f32 = 0.55;
 /// Standing sprint pace in metres per second, before health and role scaling.
 const SPRINT_PACE: f32 = 4.5;
 const WALK_PACE: f32 = 3.23;
+/// Share of the usual pace left while wading on a `water` floor (#734).
+pub const WADE_PACE: f32 = 0.5;
 /// Noclip flight speed in metres per second, and with the sprint key (#616).
 pub const FLY_PACE: f32 = 8.;
 pub const FLY_FAST_PACE: f32 = 24.;
@@ -2508,6 +2510,12 @@ impl Player {
             // A shuffle slows a standing or crouched step; sprinting overrides it.
             let pace = if self.shuffle && !sprinting && self.height >= 1. {
                 pace * SHUFFLE_PACE
+            } else {
+                pace
+            };
+            // Shallow water drags at the legs: wading is slow and exposed.
+            let pace = if map.ground_surface(self.feet) == Some("water") {
+                pace * WADE_PACE
             } else {
                 pace
             };
@@ -4744,6 +4752,53 @@ mod tests {
         );
         // Sprinting wins over the shuffle key.
         assert!((pace(true, true, false) - SPRINT_PACE).abs() < 0.001);
+    }
+    #[test]
+    fn wading_through_shallow_water_halves_the_pace_and_dry_land_restores_it() {
+        let mut file = maps::fixture(Level::Castle);
+        let floor = |name: &str, x: f32| maps::SolidData {
+            name: name.into(),
+            pos: [x, -0.5, 0.],
+            rot: [0., 0., 0., 1.],
+            size: [20., 1., 40.],
+            color: 0x445544,
+            collision_only: false,
+        };
+        // A pool floor beside dry ground, both flush with y = 0.
+        file.solids = vec![floor("water", 0.), floor("ground", 20.)];
+        file.collision_mesh = None;
+        file.terrain = None;
+        file.scenery.clear();
+        file.spawns = vec![
+            maps::SpawnData {
+                pos: [20., 0.],
+                yaw: 0.
+            };
+            4
+        ];
+        let map = file.to_range(Level::Castle).expect("pool map validates");
+        let pace = |x: f32, jog: bool| {
+            let mut p = Player {
+                feet: vec3(x, 0., 0.),
+                jog,
+                ..default()
+            };
+            for _ in 0..48 {
+                p.walk(&map, vec2(0., -1.), false, crate::net::DT);
+            }
+            assert_eq!(
+                map.ground_surface(p.feet),
+                Some(if x < 10. { "water" } else { "ground" })
+            );
+            p.speed.xz().length()
+        };
+        for jog in [false, true] {
+            let (wet, dry) = (pace(0., jog), pace(20., jog));
+            assert!(
+                (wet - dry * WADE_PACE).abs() < 0.001,
+                "jog={jog}: {wet} vs {dry}"
+            );
+        }
     }
     #[test]
     fn peeking_slows_strafing_and_stops_sprinting() {

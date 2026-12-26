@@ -50,6 +50,113 @@ impl Sky {
 #[derive(Component)]
 pub struct SkyDome(pub Handle<Image>);
 
+/// The night sky's stars (#734): soft dots on a dome inside the sky, shown
+/// as the sky darkens and hidden by cloud.
+#[derive(Component)]
+pub struct Stars;
+
+/// The moon: a pale disc where the night light comes from.
+#[derive(Component)]
+pub struct Moon;
+
+const STAR_RADIUS: f32 = 650.;
+const STAR_COUNT: usize = 1800;
+const MOON_DISTANCE: f32 = 600.;
+
+/// How strongly stars and the moon show, 0 by day to 1 on a clear night.
+pub fn star_visibility(a: &Atmosphere) -> f32 {
+    if a.overcast {
+        return 0.;
+    }
+    let [r, g, b] = a.sky_tint;
+    let luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    ((0.3 - luminance) / 0.18).clamp(0., 1.)
+}
+
+/// Seeded quads facing the centre, above the horizon, with a little colour
+/// and brightness variation. Each quad shows [`star_image`]'s round dot.
+pub fn star_mesh() -> Mesh {
+    use bevy::asset::RenderAssetUsages;
+    use bevy::mesh::{Indices, PrimitiveTopology};
+    let mut seed = 734u32;
+    let mut random = || {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        (seed >> 8) as f32 / (1 << 24) as f32
+    };
+    let (mut positions, mut colors, mut uvs, mut indices) = (vec![], vec![], vec![], vec![]);
+    while positions.len() < STAR_COUNT * 4 {
+        // Uniform on the sphere, keeping stars 3° clear of the horizon.
+        let y = random();
+        let angle = random() * std::f32::consts::TAU;
+        if y < 0.05 {
+            continue;
+        }
+        let ring = (1. - y * y).sqrt();
+        let dir = vec3(ring * angle.cos(), y, ring * angle.sin());
+        // Most stars are faint; a few are bright and a little larger.
+        let magnitude = random().powf(3.);
+        let size = 2.2 + 3.8 * magnitude;
+        let bright = 0.25 + 0.95 * magnitude;
+        let warmth = random() - 0.5;
+        let color = [
+            bright * (1. + 0.12 * warmth),
+            bright,
+            bright * (1. - 0.12 * warmth),
+            1.,
+        ];
+        let right = dir.cross(Vec3::Y).normalize() * size * 0.5;
+        let up = right.cross(dir).normalize() * size * 0.5;
+        let centre = dir * STAR_RADIUS;
+        let base = positions.len() as u32;
+        for (corner, uv) in [
+            (-right - up, [0., 1.]),
+            (right - up, [1., 1.]),
+            (right + up, [1., 0.]),
+            (-right + up, [0., 0.]),
+        ] {
+            positions.push((centre + corner).to_array());
+            colors.push(color);
+            uvs.push(uv);
+        }
+        indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+    Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::default(),
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
+    .with_inserted_indices(Indices::U32(indices))
+}
+
+/// A soft round dot that fades to black, so additive quads read as points
+/// even through a scope.
+pub fn star_image(images: &mut Assets<Image>) -> Handle<Image> {
+    use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+    const SIZE: u32 = 16;
+    let mut pixels = Vec::with_capacity((SIZE * SIZE * 4) as usize);
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let d = vec2(x as f32 + 0.5, y as f32 + 0.5).distance(Vec2::splat(SIZE as f32 / 2.))
+                / (SIZE as f32 / 2.);
+            let v = ((1. - d).max(0.).powf(2.2) * 255.) as u8;
+            pixels.extend([v, v, v, 255]);
+        }
+    }
+    images.add(Image::new(
+        Extent3d {
+            width: SIZE,
+            height: SIZE,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        pixels,
+        TextureFormat::Rgba8UnormSrgb,
+        default(),
+    ))
+}
+
 /// One falling drop: where it lands, and how fast it falls.
 #[derive(Component)]
 struct Drop {
@@ -180,14 +287,48 @@ fn offline_environment() -> Environment {
 }
 
 /// Tints the sky dome, also a new map's dome.
+#[allow(clippy::type_complexity)]
 fn tint_sky(
     sky: Res<Sky>,
     domes: Query<(&MeshMaterial3d<StandardMaterial>, &SkyDome)>,
     added: Query<(), Added<SkyDome>>,
+    stars: Query<&MeshMaterial3d<StandardMaterial>, (With<Stars>, Without<SkyDome>)>,
+    mut moons: Query<
+        (&MeshMaterial3d<StandardMaterial>, &mut Transform),
+        (With<Moon>, Without<Stars>, Without<SkyDome>),
+    >,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     if !sky.is_changed() && added.is_empty() {
         return;
+    }
+    // Stars and the moon come out as the sky darkens.
+    let shown = star_visibility(&sky.now);
+    let glow = Color::linear_rgb(shown, shown, shown);
+    let mut set = |handle: &Handle<StandardMaterial>, color: Color| {
+        if materials.get(handle).is_some_and(|m| m.base_color != color)
+            && let Some(material) = materials.get_mut(handle)
+        {
+            material.base_color = color;
+        }
+    };
+    for handle in &stars {
+        set(&handle.0, glow);
+    }
+    let light = Vec3::from_array(sky.now.sun_direction).normalize_or(Vec3::Y);
+    for (handle, mut transform) in &mut moons {
+        set(
+            &handle.0,
+            Color::linear_rgb(0.85 * shown, 0.9 * shown, shown),
+        );
+        // A circle faces +Z: point -Z outwards so the disc faces the map.
+        let up = if light.y.abs() > 0.99 {
+            Vec3::Z
+        } else {
+            Vec3::Y
+        };
+        let at = light * MOON_DISTANCE;
+        *transform = Transform::from_translation(at).looking_at(at * 2., up);
     }
     let c = sky.now.sky_tint;
     let flash = sky.flash * 0.8;
@@ -207,6 +348,38 @@ fn tint_sky(
             material.base_color = tint;
             material.base_color_texture = texture;
         }
+    }
+}
+
+#[cfg(test)]
+mod star_tests {
+    use super::*;
+    use crate::weather::{TimeOfDay, Weather};
+
+    #[test]
+    fn stars_fill_the_sky_above_the_horizon_and_come_out_only_on_clear_nights() {
+        let mesh = star_mesh();
+        let Some(bevy::mesh::VertexAttributeValues::Float32x3(positions)) =
+            mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+        else {
+            panic!("star positions");
+        };
+        assert_eq!(positions.len(), STAR_COUNT * 4);
+        for p in positions {
+            let p = Vec3::from_array(*p);
+            assert!(p.y > 0.04 * STAR_RADIUS, "below the horizon: {p}");
+            assert!((p.length() - STAR_RADIUS).abs() < 4., "off the dome: {p}");
+        }
+        let at =
+            |time, weather| star_visibility(&Atmosphere::new(None, Environment { time, weather }));
+        assert_eq!(at(TimeOfDay::Default, Weather::Default), 0.);
+        assert_eq!(at(TimeOfDay::Day, Weather::Default), 0.);
+        assert_eq!(at(TimeOfDay::Sunset, Weather::Default), 0.);
+        assert!(at(TimeOfDay::Night, Weather::Default) > 0.9);
+        assert!(at(TimeOfDay::Night, Weather::Clear) > 0.9);
+        // Cloud hides them.
+        assert_eq!(at(TimeOfDay::Night, Weather::Clouded), 0.);
+        assert_eq!(at(TimeOfDay::Night, Weather::Storm), 0.);
     }
 }
 

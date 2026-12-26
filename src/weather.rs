@@ -168,12 +168,12 @@ impl Atmosphere {
             sun_illuminance: map
                 .and_then(|e| e.sun_illuminance)
                 .unwrap_or(SUN_ILLUMINANCE),
-            sun_color: rgb(SUN_COLOR),
+            sun_color: rgb(map.and_then(|e| e.sun_color).unwrap_or(SUN_COLOR)),
             ambient_brightness: map
                 .and_then(|e| e.ambient_brightness)
                 .unwrap_or(AMBIENT_BRIGHTNESS),
-            ambient_tint: [1.; 3],
-            sky_tint: [1.; 3],
+            ambient_tint: map.and_then(|e| e.ambient_tint).map_or([1.; 3], rgb),
+            sky_tint: map.and_then(|e| e.sky_tint).map_or([1.; 3], rgb),
             overcast: false,
             rain: 0.,
             lightning: false,
@@ -276,6 +276,7 @@ mod tests {
             sun_direction: Some([1., 2., 3.]),
             sun_illuminance: Some(1234.),
             ambient_brightness: Some(77.),
+            ..Default::default()
         };
         let a = Atmosphere::new(Some(&map), Environment::default());
         assert_eq!(a, Atmosphere::of_map(Some(&map)));
@@ -290,6 +291,36 @@ mod tests {
         assert_eq!((plain.fog_start, plain.fog_end), (FOG_START, FOG_END));
         assert_eq!(plain.sun_illuminance, SUN_ILLUMINANCE);
         assert_eq!((plain.rain, plain.lightning), (0., false));
+    }
+
+    #[test]
+    fn a_night_map_brings_its_own_moonlight_until_an_admin_sets_the_time() {
+        let night = MapEnvironment {
+            sun_illuminance: Some(2400.),
+            sun_color: Some(0xb4c8ff),
+            ambient_tint: Some(0x8ea6ff),
+            sky_tint: Some(0x0c1428),
+            ..Default::default()
+        };
+        let a = Atmosphere::new(Some(&night), Environment::default());
+        assert_eq!(a.sun_color, rgb(0xb4c8ff));
+        assert_eq!(a.ambient_tint, rgb(0x8ea6ff));
+        assert_eq!(a.sky_tint, rgb(0x0c1428));
+        assert!(a.sun_color[2] > a.sun_color[0], "moonlight is blue");
+        // An admin's time of day still wins.
+        let day = Atmosphere::new(
+            Some(&night),
+            Environment {
+                time: TimeOfDay::Day,
+                ..Default::default()
+            },
+        );
+        assert_eq!(day.sky_tint, [1.; 3]);
+        assert!(day.sun_illuminance > 10. * a.sun_illuminance);
+        // Maps without the fields keep the usual daylight colours.
+        let plain = Atmosphere::of_map(None);
+        assert_eq!((plain.ambient_tint, plain.sky_tint), ([1.; 3], [1.; 3]));
+        assert_eq!(plain.sun_color, rgb(SUN_COLOR));
     }
 
     #[test]
