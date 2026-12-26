@@ -10,6 +10,9 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 #[derive(Resource, Default)]
 pub struct Grenades {
     pub live: Vec<Vec3>,
+    /// Which of `live` are smoke grenades, drawn as canisters (#777). Empty
+    /// where only positions are known, as in replays: those draw as frags.
+    pub smoking: Vec<bool>,
     pub blasts: Vec<Vec3>,
     pub smokes: Vec<Smoke>,
     /// Centres of the motion sensors set down nearby (#209).
@@ -40,6 +43,9 @@ pub fn sensor_lit(sensor: Vec3, clock: f32) -> bool {
 pub struct Looks {
     body: Handle<Mesh>,
     paint: Handle<StandardMaterial>,
+    /// The parts of a live frag and smoke grenade (#777).
+    frag_model: Vec<Part>,
+    smoke_model: Vec<Part>,
     shard: Handle<Mesh>,
     volume: Handle<Image>,
     smoke_card: Handle<Mesh>,
@@ -49,8 +55,247 @@ pub struct Looks {
     glow: Handle<StandardMaterial>,
 }
 
+/// One mesh of a grenade model, placed in the grenade's frame.
+type Part = (Handle<Mesh>, Transform, Handle<StandardMaterial>);
+
+/// A live grenade as drawn: which kind it is, where the simulation last put
+/// it, and how far it has rolled about its long axis.
 #[derive(Component)]
-pub struct Body;
+pub struct Body {
+    smoke: bool,
+    last: Vec3,
+    heading: f32,
+    spin: f32,
+}
+
+/// What a grenade part is made of.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Finish {
+    /// The painted steel shell: olive on a frag, grey-green on a canister.
+    Shell,
+    /// The bare steel fuse, spoon, pin and ring.
+    Steel,
+    /// The coloured band: yellow on a frag, the smoke's colour on a canister.
+    Band,
+    /// The emission holes in a canister's lid.
+    Hole,
+}
+
+/// The radius each model rolls on, lying on its side.
+const FRAG_BODY: f32 = 0.032;
+const CANISTER: f32 = 0.03;
+
+/// A strip of sheet steel from `a` to `b`, both `(y, z)` in the grenade's
+/// frame, `width` across X: the safety lever's bends.
+fn strip(a: Vec2, b: Vec2, width: f32) -> (Mesh, Transform, Finish) {
+    let run = b - a;
+    let mid = (a + b) / 2.;
+    (
+        Cuboid::new(width, run.length(), 0.0022).into(),
+        Transform::from_xyz(0., mid.x, mid.y)
+            .with_rotation(Quat::from_rotation_x(run.y.atan2(run.x))),
+        Finish::Steel,
+    )
+}
+
+/// The pin through the fuse at height `y`, and its pull ring off to +X.
+fn pin_and_ring(y: f32) -> [(Mesh, Transform, Finish); 2] {
+    let across = Quat::from_rotation_z(std::f32::consts::FRAC_PI_2);
+    let upright = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+    [
+        (
+            Cylinder::new(0.0012, 0.03).into(),
+            Transform::from_xyz(0.002, y, 0.).with_rotation(across),
+            Finish::Steel,
+        ),
+        (
+            Torus::new(0.0083, 0.0107).into(),
+            Transform::from_xyz(0.026, y, 0.).with_rotation(upright),
+            Finish::Steel,
+        ),
+    ]
+}
+
+/// A fragmentation grenade, fuse up (+Y), its body centred on the origin:
+/// a ribbed steel egg with a yellow band round the fuse well, a fuse and
+/// striker housing, the safety lever curving down the +Z side over the
+/// body, and the pin and pull ring.
+fn frag_parts() -> Vec<(Mesh, Transform, Finish)> {
+    use Finish::*;
+    let ring = |major: f32, minor: f32, y: f32, finish| {
+        (
+            Mesh::from(Torus::new(major - minor, major + minor)),
+            Transform::from_xyz(0., y, 0.),
+            finish,
+        )
+    };
+    let mut parts = vec![(
+        Sphere::new(FRAG_BODY).mesh().uv(32, 18),
+        Transform::from_scale(vec3(1., 1.08, 1.)),
+        Shell,
+    )];
+    // Pressed seams ring the body, the way cast and welded shells show.
+    for (y, major) in [(-0.016, 0.0281), (0., FRAG_BODY), (0.016, 0.0281)] {
+        parts.push(ring(major, 0.0011, y, Shell));
+    }
+    parts.push((
+        Cylinder::new(0.0115, 0.008).into(),
+        Transform::from_xyz(0., 0.036, 0.),
+        Shell,
+    ));
+    parts.push(ring(0.0124, 0.0017, 0.035, Band));
+    parts.push((
+        Cylinder::new(0.0102, 0.02).into(),
+        Transform::from_xyz(0., 0.048, 0.),
+        Steel,
+    ));
+    parts.push((
+        Cylinder::new(0.0085, 0.007).into(),
+        Transform::from_xyz(0., 0.0615, 0.),
+        Steel,
+    ));
+    // The lever: a tab over the fuse, a drop down its side, then curving
+    // round the body.
+    parts.push(strip(vec2(0.0655, -0.002), vec2(0.0655, 0.02), 0.011));
+    parts.push(strip(vec2(0.0655, 0.02), vec2(0.0264, 0.0222), 0.011));
+    let arc = |degrees: f32| {
+        let a = degrees.to_radians();
+        vec2(0.0345 * 1.08 * a.cos(), 0.0345 * a.sin())
+    };
+    for k in 0..5 {
+        let (from, to) = (40. + 18. * k as f32, 58. + 18. * k as f32);
+        parts.push(strip(arc(from), arc(to), 0.011 - 0.0008 * k as f32));
+    }
+    parts.extend(pin_and_ring(0.05));
+    parts
+}
+
+/// A smoke grenade, fuse up (+Y), centred on the origin: a sheet-steel
+/// canister with rolled rims, a band in the smoke's colour, four emission
+/// holes in the lid, the fuse, a straight lever down the +Z side, and the
+/// pin and pull ring.
+fn smoke_parts() -> Vec<(Mesh, Transform, Finish)> {
+    use Finish::*;
+    let at = |y: f32| Transform::from_xyz(0., y, 0.);
+    let mut parts = vec![
+        (Cylinder::new(CANISTER, 0.11).into(), at(0.), Shell),
+        (
+            Cylinder::new(CANISTER + 0.0003, 0.014).into(),
+            at(0.044),
+            Band,
+        ),
+        (Cylinder::new(0.026, 0.003).into(), at(0.0565), Steel),
+        (Cylinder::new(0.009, 0.018).into(), at(0.067), Steel),
+        (Cylinder::new(0.0075, 0.006).into(), at(0.079), Steel),
+    ];
+    for y in [-0.055, 0.055] {
+        let rim = Torus::new(CANISTER - 0.0016, CANISTER + 0.0016);
+        parts.push((rim.into(), at(y), Shell));
+    }
+    for k in 0..4 {
+        let a = (45. + 90. * k as f32).to_radians();
+        let hole = Transform::from_xyz(0.017 * a.cos(), 0.0582, 0.017 * a.sin());
+        parts.push((Cylinder::new(0.0035, 0.001).into(), hole, Hole));
+    }
+    parts.push(strip(vec2(0.0835, -0.002), vec2(0.0835, 0.0245), 0.012));
+    parts.push(strip(vec2(0.0835, 0.0245), vec2(0.057, 0.0315), 0.012));
+    parts.push(strip(vec2(0.057, 0.0315), vec2(-0.03, 0.0315), 0.012));
+    parts.extend(pin_and_ring(0.07));
+    parts
+}
+
+/// Turns a grenade model's parts into meshes and materials, with `shell`
+/// and `band` the colours that set the two kinds apart.
+fn build(
+    parts: Vec<(Mesh, Transform, Finish)>,
+    shell: Color,
+    band: Color,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+) -> Vec<Part> {
+    let mut paint = |base_color, perceptual_roughness, metallic| {
+        materials.add(StandardMaterial {
+            base_color,
+            perceptual_roughness,
+            metallic,
+            ..default()
+        })
+    };
+    let shell = paint(shell, 0.55, 0.25);
+    let steel = paint(Color::srgb(0.42, 0.42, 0.39), 0.4, 0.85);
+    let band = paint(band, 0.6, 0.1);
+    let hole = paint(Color::srgb(0.02, 0.02, 0.02), 0.9, 0.);
+    parts
+        .into_iter()
+        .map(|(mesh, pose, finish)| {
+            let material = match finish {
+                Finish::Shell => shell.clone(),
+                Finish::Steel => steel.clone(),
+                Finish::Band => band.clone(),
+                Finish::Hole => hole.clone(),
+            };
+            (meshes.add(mesh), pose, material)
+        })
+        .collect()
+}
+
+/// Where a live grenade's model sits and how it is turned. It lies on its
+/// side, so it drops from the simulated ball's centre to its own radius,
+/// and turns its long axis across its heading to roll along it.
+fn body_pose(pos: Vec3, smoke: bool, heading: f32, spin: f32) -> Transform {
+    let radius = if smoke { CANISTER } else { FRAG_BODY };
+    Transform::from_translation(pos - Vec3::Y * (crate::sim::FRAG_RADIUS - radius)).with_rotation(
+        Quat::from_rotation_y(heading)
+            * Quat::from_rotation_z(std::f32::consts::FRAC_PI_2)
+            * Quat::from_rotation_y(spin),
+    )
+}
+
+/// Farthest a grenade travels between two frames; a body farther from every
+/// grenade of its kind has lost its own.
+const BODY_REACH: f32 = 4.;
+
+/// Pairs each drawn body, `(last, smoke)`, with a live grenade of its kind
+/// within [`BODY_REACH`], closest pairs first, so each body keeps following
+/// its own grenade when others go off or are thrown. A body left unpaired
+/// has lost its grenade.
+fn pair_bodies(bodies: &[(Vec3, bool)], wanted: &[(Vec3, bool)]) -> Vec<Option<usize>> {
+    let mut near = vec![];
+    for (b, &(last, smoke)) in bodies.iter().enumerate() {
+        for (i, &(pos, kind)) in wanted.iter().enumerate() {
+            let d = pos.distance(last);
+            if kind == smoke && d < BODY_REACH {
+                near.push((d, b, i));
+            }
+        }
+    }
+    near.sort_by(|x, y| x.0.total_cmp(&y.0));
+    let mut pairs = vec![None; bodies.len()];
+    let mut taken = vec![false; wanted.len()];
+    for (_, b, i) in near {
+        if pairs[b].is_none() && !taken[i] {
+            pairs[b] = Some(i);
+            taken[i] = true;
+        }
+    }
+    pairs
+}
+
+impl Body {
+    /// Follows the simulation to `pos`: heads where it travels and turns
+    /// one radian for each radius it covers, so it rolls without sliding.
+    fn follow(&mut self, pos: Vec3) -> Transform {
+        let moved = pos - self.last;
+        let flat = vec2(moved.x, moved.z);
+        if flat.length() > 1e-4 {
+            self.heading = (-flat.x).atan2(-flat.y);
+        }
+        let radius = if self.smoke { CANISTER } else { FRAG_BODY };
+        self.spin = (self.spin + moved.length() / radius) % std::f32::consts::TAU;
+        self.last = pos;
+        body_pose(pos, self.smoke, self.heading, self.spin)
+    }
+}
 
 /// Held items are children of the shadow hand, separate from the live
 /// projectiles and placed sensors managed by `update` and `sensors`.
@@ -264,7 +509,23 @@ pub fn setup(
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
+    let frag_model = build(
+        frag_parts(),
+        Color::srgb(0.2, 0.24, 0.14),
+        Color::srgb(0.8, 0.63, 0.13),
+        &mut meshes,
+        &mut materials,
+    );
+    let smoke_model = build(
+        smoke_parts(),
+        Color::srgb(0.3, 0.34, 0.26),
+        Color::srgb(0.86, 0.85, 0.8),
+        &mut meshes,
+        &mut materials,
+    );
     commands.insert_resource(Looks {
+        frag_model,
+        smoke_model,
         body: meshes.add(Sphere::new(0.05)),
         paint: materials.add(StandardMaterial {
             base_color: Color::srgb(0.18, 0.21, 0.12),
@@ -625,7 +886,7 @@ pub fn update(
     map: Res<Range>,
     detail: Res<Detail>,
     camera: Single<&GlobalTransform, With<Camera3d>>,
-    mut bodies: Query<(Entity, &mut Transform), (With<Body>, Without<Burst>)>,
+    mut bodies: Query<(Entity, &mut Body, &mut Transform), Without<Burst>>,
     mut bursts: Query<(
         Entity,
         &mut Burst,
@@ -634,20 +895,60 @@ pub fn update(
         Option<&mut PointLight>,
     )>,
 ) {
-    let mut live = grenades.live.iter();
-    for (entity, mut pose) in &mut bodies {
-        match live.next() {
-            Some(&pos) => pose.translation = pos,
+    let wanted: Vec<_> = grenades
+        .live
+        .iter()
+        .enumerate()
+        .map(|(i, &pos)| (pos, grenades.smoking.get(i).copied().unwrap_or(false)))
+        .collect();
+    let mut held: Vec<_> = bodies
+        .iter()
+        .map(|(e, b, _)| (e, b.last, b.smoke))
+        .collect();
+    held.sort_by_key(|h| h.0);
+    let pairs = pair_bodies(
+        &held.iter().map(|h| (h.1, h.2)).collect::<Vec<_>>(),
+        &wanted,
+    );
+    let mut drawn = vec![false; wanted.len()];
+    for (k, &(entity, ..)) in held.iter().enumerate() {
+        let Ok((_, mut body, mut pose)) = bodies.get_mut(entity) else {
+            continue;
+        };
+        match pairs[k] {
+            Some(i) => {
+                *pose = body.follow(wanted[i].0);
+                drawn[i] = true;
+            }
             None => commands.entity(entity).despawn(),
         }
     }
-    for &pos in live {
-        commands.spawn((
-            Body,
-            Mesh3d(looks.body.clone()),
-            MeshMaterial3d(looks.paint.clone()),
-            Transform::from_translation(pos),
-        ));
+    for (&(pos, smoke), _) in wanted.iter().zip(&drawn).filter(|(_, drawn)| !**drawn) {
+        let model = if smoke {
+            &looks.smoke_model
+        } else {
+            &looks.frag_model
+        };
+        commands
+            .spawn((
+                Body {
+                    smoke,
+                    last: pos,
+                    heading: 0.,
+                    spin: 0.,
+                },
+                body_pose(pos, smoke, 0., 0.),
+                Visibility::default(),
+            ))
+            .with_children(|grenade| {
+                for (mesh, pose, material) in model {
+                    grenade.spawn((
+                        Mesh3d(mesh.clone()),
+                        MeshMaterial3d(material.clone()),
+                        *pose,
+                    ));
+                }
+            });
     }
     for pos in grenades.blasts.drain(..) {
         detonate(
@@ -874,5 +1175,86 @@ mod haze_tests {
         assert!(low > 0.65, "visible at all: {low}");
         assert!(low < 0.85, "players' feet vanish: {low}");
         assert!(high < 0.3, "players hide in it: {high}");
+    }
+}
+
+#[cfg(test)]
+mod model_tests {
+    use super::*;
+
+    #[test]
+    fn each_body_keeps_its_own_grenade_when_another_goes_off() {
+        let frag = |x: f32| (vec3(x, 0., 0.), false);
+        // The grenade at 0 went off; the one at 2 moved on a little.
+        let pairs = pair_bodies(&[frag(0.), frag(2.)], &[frag(2.1)]);
+        assert_eq!(pairs, [None, Some(0)]);
+        // A new throw gets a new body, and kinds never swap.
+        let smoke = (vec3(0.2, 0., 0.), true);
+        assert_eq!(pair_bodies(&[frag(0.)], &[smoke, frag(0.3)]), [Some(1)]);
+        assert_eq!(pair_bodies(&[frag(0.)], &[smoke]), [None]);
+        assert_eq!(pair_bodies(&[frag(0.)], &[frag(BODY_REACH + 1.)]), [None]);
+    }
+
+    #[test]
+    fn a_grenade_rests_on_the_ground_and_rolls_along_its_path() {
+        let ground = 3.;
+        let ball = vec3(1., ground + crate::sim::FRAG_RADIUS, 2.);
+        for (smoke, radius) in [(false, FRAG_BODY), (true, CANISTER)] {
+            let mut body = Body {
+                smoke,
+                last: ball,
+                heading: 0.,
+                spin: 0.,
+            };
+            let pose = body.follow(ball + Vec3::X * 0.1);
+            assert!(
+                (pose.translation.y - radius - ground).abs() < 1e-5,
+                "{smoke}"
+            );
+            // Lying on its side, its long axis lies level and across its
+            // path, and it has turned one radian a radius travelled.
+            let long = pose.rotation * Vec3::Y;
+            assert!(long.y.abs() < 1e-4 && long.x.abs() < 1e-4, "{long}");
+            assert!((body.spin - 0.1 / radius).abs() < 1e-4);
+            // Rolling forward: the point on top moves the way it travels.
+            let ahead = body.follow(ball + Vec3::X * 0.11).rotation;
+            let up = pose.rotation.inverse() * Vec3::Y;
+            assert!((ahead * up).x > 0., "the top rolls ahead, {smoke}");
+        }
+    }
+
+    #[test]
+    fn frags_and_smoke_grenades_are_told_apart_and_fully_fitted() {
+        let count = |parts: &[(Mesh, Transform, Finish)], finish| {
+            parts.iter().filter(|p| p.2 == finish).count()
+        };
+        let (frag, smoke) = (frag_parts(), smoke_parts());
+        for parts in [&frag, &smoke] {
+            assert!(parts.len() >= 14, "{} parts", parts.len());
+            assert!(count(parts, Finish::Band) >= 1, "a marking band");
+            // A fuse, lever, pin and ring in bare steel.
+            assert!(count(parts, Finish::Steel) >= 6);
+            // The lever lies along +Z, the ring hangs off +X.
+            assert!(
+                parts
+                    .iter()
+                    .any(|p| p.2 == Finish::Steel && p.1.translation.z > 0.025)
+            );
+            assert!(
+                parts
+                    .iter()
+                    .any(|p| p.2 == Finish::Steel && p.1.translation.x > 0.02)
+            );
+        }
+        assert_eq!(count(&smoke, Finish::Hole), 4, "emission holes in the lid");
+        assert_eq!(count(&frag, Finish::Hole), 0);
+        // The canister stands taller than the egg.
+        let top = |parts: &[(Mesh, Transform, Finish)]| {
+            parts
+                .iter()
+                .map(|p| p.1.translation.y)
+                .fold(f32::MIN, f32::max)
+        };
+        assert!(top(&smoke) > top(&frag) + 0.01);
     }
 }

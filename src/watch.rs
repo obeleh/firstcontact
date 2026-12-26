@@ -1031,6 +1031,8 @@ pub fn effects(
     grenades.blasts.extend(blasts);
     c.tracers.retain(|tracer| tracer.span(now).is_some());
     grenades.live.clone_from(&watch.grenades);
+    // Recordings keep positions only, so their grenades draw as frags.
+    grenades.smoking.clear();
     grenades.sensors.clone_from(&watch.world.sensors);
     grenades.smokes.clone_from(&watch.smokes);
     grenades.clock = now;

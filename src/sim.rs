@@ -133,7 +133,7 @@ const FRAG_TOSS_SPEED: f32 = 5.0;
 /// Holding the trigger this long builds a grenade throw to full strength.
 pub const THROW_CHARGE_SECONDS: f32 = 1.0;
 /// Distance kept between the grenade's centre and any surface.
-const FRAG_RADIUS: f32 = 0.05;
+pub const FRAG_RADIUS: f32 = 0.05;
 const FRAG_RESTITUTION: f32 = 0.35;
 /// Horizontal speed a player gains at the centre of a frag blast.
 const FRAG_KNOCKBACK: f32 = 7.0;
