@@ -2,8 +2,8 @@
 //!
 //! A map sign is a flat quad that shows a line of text in a small built-in
 //! 5x7 pixel font: dark green-black letters on the cream of the street-name
-//! boards. The texture is drawn in code, so a sign needs no image or font
-//! asset.
+//! boards. Shop fascias with a `style` are lettered by `lettering.rs`
+//! instead (#814). Textures are drawn in code from data in the source tree.
 
 use crate::sim::maps::SignData;
 use bevy::asset::RenderAssetUsages;
@@ -32,7 +32,26 @@ pub(super) fn spawn(
 ) {
     let size = Vec2::from_array(sign.size);
     let (paper, ink) = (sign.paper.unwrap_or(PAPER), sign.ink.unwrap_or(INK));
-    let texture = assets.add(sign_image(&sign.text, size.x / size.y, paper, ink));
+    let texture = assets.add(match sign.style {
+        Some(style) => {
+            let (w, h, data) =
+                super::lettering::board(style, &sign.text, size.x / size.y, paper, ink);
+            let mut image = Image::new(
+                Extent3d {
+                    width: w,
+                    height: h,
+                    depth_or_array_layers: 1,
+                },
+                TextureDimension::D2,
+                data,
+                TextureFormat::Rgba8UnormSrgb,
+                RenderAssetUsages::RENDER_WORLD,
+            );
+            image.sampler = ImageSampler::linear();
+            image
+        }
+        None => sign_image(&sign.text, size.x / size.y, paper, ink),
+    });
     let material = materials.add(StandardMaterial {
         base_color_texture: Some(texture),
         perceptual_roughness: 0.9,
