@@ -1021,10 +1021,10 @@ solid("water", (0, -0.9, pz), (60, 0.6, pw), 0x3A3626)
 # headings, so the ripple light never lines up into a visible tile. The
 # shoreline is wherever the sand rises through the water: irregular, with no
 # flat disks or seams of our own.
-deco("box", (0, -0.15, pz), (60, 0.04, pw), 0x10252C, 0.58, 0.0, opacity=0.72)
-deco("box", (0, -0.128, pz), (60, 0.008, pw), 0x28645D, 0.49, 0.0, opacity=0.54,
+deco("box", (0, -0.15, pz), (60, 0.04, pw), 0x10252C, 0.03, 0.0, opacity=0.6)
+deco("box", (0, -0.128, pz), (60, 0.008, pw), 0x528698, 0.32, 0.0, opacity=0.66,
      texture="pool", repeats=(60 / 4.5, 0.01, pw / 4.5))
-deco("box", (0, -0.138, pz), (74, 0.008, 78), 0x407471, 0.46, 0.0, yaw_q(0.61), opacity=0.27,
+deco("box", (0, -0.138, pz), (74, 0.008, 78), 0x6B969E, 0.18, 0.0, yaw_q(0.61), opacity=0.42,
      texture="pool", repeats=(74 / 11.0, 0.01, 78 / 11.0))
 # Wet sand: overlapping damp lobes where the water laps the shore.
 start = len(decorations)
@@ -1107,13 +1107,6 @@ for i in range(64):
         x, z = shore(theta, k * r(1.1, 1.17))
         deco("sphere", (x, hw(x, z) - 0.045, z), (r(1.4, 2.8), 0.1, r(0.3, 0.6)), 0xD4C9AE, 0.97, 0.0,
              yaw_q(tang + math.pi / 2 + r(-0.3, 0.3)))
-# Shallows: a pale band of sand showing through the thin water along the
-# shore, so the pool deepens from the edge instead of meeting it on a line.
-for i in range(34):
-    theta = math.pi * (i + r(0.1, 0.9)) / 34
-    x, z = shore(theta, waterline(theta) * r(0.93, 0.97))
-    deco("sphere", (x, -0.121, z), (r(4.5, 6.5), 0.006, r(1.6, 2.6)), 0x8FAAA0, 0.2, 0.0,
-         yaw_q(theta + math.pi / 2 + r(-0.2, 0.2)), opacity=r(0.2, 0.3))
 # Reed litter: broken stalks washed up and dried pale along the lap line.
 for i in range(30):
     theta = math.pi * r(0.03, 0.97)

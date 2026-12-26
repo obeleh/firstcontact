@@ -677,13 +677,13 @@ for side in range(4):
         # the step's edge, so only a soft wedge shows, not a disc.
         out = BASE_HALF + depth - 0.36 + (0.08 if i == 3 else 0.0)
         for end in (-1, 1):
-            w = 0.55 + 0.3 * ((side * 3 + i + end) % 3) / 2
-            along = end * (3.0 - w * 0.3)
+            w = 0.78 + 0.21 * ((side + i + end) % 3)
+            along = end * (3.0 - w * 0.41)
             pos = (out, top - 0.012, along) if side < 2 else (along, top - 0.012, out)
             if side % 2 == 1:
                 pos = (-pos[0], pos[1], pos[2]) if side < 2 else (pos[0], pos[1], -pos[2])
             size = (0.38, 0.13, w) if side < 2 else (w, 0.13, 0.38)
-            deco("sphere", pos, size, (0x758C4E, 0x6B8247, 0x83966A)[(side + i + end) % 3], 1.0, texture="soil",
+            deco("sphere", pos, size, (0x839D50, 0x728F4A, 0x96AE6E)[(side + i + end) % 3], 1.0, texture="soil",
                  rot=yaw_q(0.25 * end * (1 if side % 2 else -1)), repeats=(0.25, 0.1, 0.25))
     for end in (-1, 1):
         sx, sz = ((1, 0), (-1, 0), (0, 1), (0, -1))[side]
