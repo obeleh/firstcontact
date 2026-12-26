@@ -459,13 +459,19 @@ def bays(width, bay=2.4):
 def facade_timber(f, L, D, y0, y1, floors, bay=2.4, skip_faces=(), hero_faces=(), jetty=False, glazed=("a", "b")):
     """Half-timbering over the walls between y0 and y1: posts, rails at each
     floor and braces in the end panels, on all four faces."""
+    # A single square oak post turns the corner, instead of intersecting
+    # a post on the gable with a second one on the long wall.
+    for a in (-L / 2, L / 2):
+        for b in (-D / 2, D / 2):
+            fdeco(f, "box", a, (y0 + y1) / 2, b, 0.235, y1 - y0, 0.235, TIMBER, 0.84,
+                  texture="wood", period=1.65)
     for face, half, other in (("b", D / 2, L), ("a", L / 2, D)):
         n = max(2, round(other / bay))
         for sign in (1, -1):
             if ("+" if sign > 0 else "-") + face in skip_faces:
                 continue
             off = sign * (half + 0.035)
-            for i in range(n + 1):
+            for i in range(1, n):
                 t = -other / 2 + other * i / n
                 if face == "b":
                     beam(f, t, y0, off, t, y1, off)
@@ -512,6 +518,11 @@ def house(u, v, phi, L, D, H, wall, tier, roof=ROOF, timbered=True, shutter=None
     # Vary local lime and sand tints between neighbouring street fronts.
     seed = int(abs(u * 3 + v * 7))
     ground = (ground, 0xF5DCB9, 0xEED6C3, 0xE3DFCF)[seed % 4]
+    # Warm lime on the shadowed fork and the two market returns. Keep
+    # the plaster a little lighter here than on the sunlit shop fronts.
+    shaded = (u, v) in ((-12, 8), (-10, -14), (-44, 32))
+    if shaded:
+        ground = 0xFFE7BD
     fbox(f, "wall", 0, (g + bottom) / 2, 0, L, g - bottom, D, ground, "limewash")
     fbox(f, "wall", 0, (H + g) / 2, 0, L + 2 * j, H - g, D + 2 * j, wall, "limewash")
     if j:
@@ -599,15 +610,40 @@ def house(u, v, phi, L, D, H, wall, tier, roof=ROOF, timbered=True, shutter=None
         b0 = centres[len(centres) // 4]
         for b in (b0, -b0):
             window_deco(f, end * (L / 2 + j), y, b, normal, w=w, h=1.3, shutter=shutter)
+    if shaded:
+        # Projecting sandstone quoins catch the raking sun along the
+        # exposed corners, terminating against the underside of the jetty.
+        for sa in (-1, 1):
+            for sb in (-1, 1):
+                fdeco(f, "box", sa * (L / 2 - 0.14), 1.77, sb * (D / 2 - 0.14),
+                      0.51, 2.58, 0.51, 0xF5D8AC, texture="sandstone", period=1.42)
+        # Warm wall sconces under the street-side beam. Keep the iron
+        # brackets against the wall, above standing eye level.
+        outward = -1 if "+b" in hero else 1
+        for side in (-1, 1):
+            a = side * (L / 2 - 0.62)
+            b = outward * (D / 2 + 0.24)
+            fdeco(f, "box", a, 2.92, b, 0.085, 0.09, 0.54, IRON, 0.51, 0.5)
+            fdeco(f, "box", a, 2.7, b + outward * 0.18, 0.24, 0.36, 0.24, 0xFFD890, 0.4,
+                  emissive=[2.5, 1.18, 0.26])
+            fdeco(f, "box", a, 2.5, b + outward * 0.18, 0.28, 0.06, 0.28, IRON, 0.47, 0.5)
     # A dressed stone plinth round the foot of the walls.
-    fdeco(f, "box", 0, 0.23, 0, L + 0.12, 0.65, D + 0.12, 0xDDCEB7, 0.96, texture="concrete", period=2.1)
+    fdeco(f, "box", 0, 0.23, 0, L + 0.12, 0.65, D + 0.12, 0xBCAE96, 0.96, texture="concrete", period=1.62)
     if hero:
         # Water-stained render immediately above the plinth. The wider
         # dark course at street level reads as a gutter beneath the jetty.
         fdeco(f, "box", 0, 0.66, 0, L + 0.036, 0.27, D + 0.036, ground, texture="concrete", period=3.2)
-        fdeco(f, "box", 0, -0.026, 0, L + 0.94, 0.086, D + 0.94, 0x847968, texture="cobblestone", period=1.36)
-        fdeco(f, "box", 0, 0.08, 0, L + 0.17, 0.19, D + 0.17, 0x918674, texture="cobblestone", period=1.2)
+        fdeco(f, "box", 0, -0.026, 0, L + 1.38, 0.086, D + 1.38, 0x9E9685, texture="cobblestone", period=1.17)
+        fdeco(f, "box", 0, 0.092, 0, L + 0.26, 0.22, D + 0.26, 0x847C67, texture="sandstone", period=1.3)
         fdeco(f, "box", 0, 0.555, 0, L + 0.19, 0.095, D + 0.19, 0xD6BF9F, texture="sandstone")
+    # Clusters of low growth at the ends of the dressed plinths. Keep
+    # the doors, shop thresholds and the centre of the street clear.
+    if hero:
+        for sa in (-1, 1):
+            for sb in (-1, 1):
+                for i, size in enumerate((0.42, 0.31, 0.23)):
+                    x, z = f.at(sa * (L / 2 + 0.19), sb * (D / 2 - 0.41 * i))
+                    model(("fern02", "shrub04", "grass")[i], (x, f.y + 0.016, z), size, seed + i + sa)
     # Weeds and moss tufts in the gutter where the plinth meets the setts.
     for k, (ta, tb) in enumerate(((0.42, 0.5), (-0.31, -0.5), (0.5, -0.18), (-0.5, 0.27))):
         x, z = f.at(ta * (L + 0.5), tb * (D + 0.5))
@@ -882,9 +918,17 @@ def railing(u0, v0, u1, v1, y, h=1.05):
 
 def lamp(u, v, y, light=False):
     x, z = W(u, v)
-    deco("cylinder", (x, y + 1.7, z), (0.12, 3.4, 0.12), IRON, 0.5, 0.6)
-    deco("box", (x, y + 3.55, z), (0.32, 0.45, 0.32), 0xFFE2A8, 0.4, emissive=[3.2, 2.1, 0.9])
-    deco("box", (x, y + 3.85, z), (0.42, 0.1, 0.42), IRON, 0.5, 0.6)
+    # Cast iron foot, narrow stem, flared lantern seat and brass finial.
+    deco("cylinder", (x, y + 0.29, z), (0.32, 0.58, 0.32), IRON, 0.52, 0.58)
+    deco("cylinder", (x, y + 1.88, z), (0.12, 2.72, 0.12), IRON, 0.5, 0.6)
+    deco("cylinder", (x, y + 3.22, z), (0.42, 0.12, 0.42), IRON, 0.48, 0.6)
+    deco("box", (x, y + 3.55, z), (0.36, 0.55, 0.36), 0xFFD692, 0.38, emissive=[2.6, 1.48, 0.38])
+    deco("box", (x, y + 3.87, z), (0.51, 0.1, 0.51), IRON, 0.48, 0.6)
+    deco("sphere", (x, y + 4.0, z), (0.17, 0.22, 0.17), 0xDEA550, 0.42, 0.68)
+    if y == MID:
+        for dx in (-0.178, 0.178):
+            for dz in (-0.178, 0.178):
+                deco("box", (x + dx, y + 3.55, z + dz), (0.036, 0.56, 0.036), IRON, 0.55, 0.55)
     solid("post", (x, y + 1.7, z), (0.16, 3.4, 0.16), collision_only=True)
     if light:
         # Sodium-warm lantern pools in the sunset (lumens).
@@ -1603,13 +1647,26 @@ for k in range(4):
     barrel(th, 8.2, 0.55, -3.4 + 1.0 * k)
 signs.append({"pos": [r4(c) for c in th.vec(0, 4.3, -6.22)], "yaw": r4(th.yaw + math.pi), "size": [4.2, 0.6],
               "text": "RATHAUS CAFE", "paper": 0xF2E6C8, "ink": 0x5A2A1A})
-# Outdoor cafe tables on the market side.
-for i, a in enumerate((-7.0, 3.5)):
+# Alternating wine and linen canvas over the two café tables. Each
+# awning meets the wall above the glazing and clears the door swing.
+for a in (-7.0, 3.5):
     table(th, a, -8.5)
-    # A parasol over each table, its pole standing in the table.
-    fdeco(th, "cylinder", a, 1.6, -8.5, 0.06, 1.8, 0.06, 0xE8E2D4, 0.6)
-    fdeco(th, "cylinder", a, 2.5, -8.5, 2.8, 0.1, 2.8, (0xF2EAD8, 0x9A3A2E)[i], 0.9)
-    fdeco(th, "cylinder", a, 2.62, -8.5, 1.3, 0.16, 1.3, (0xF2EAD8, 0x9A3A2E)[i], 0.9)
+    for k in range(7):
+        colour = 0xA72D23 if k % 2 == 0 else 0xFFF0CB
+        fdeco(th, "box", a + (k - 3) * 0.54, 2.98, -7.86, 0.54, 0.062, 3.6,
+              colour, 0.92, local=ROT_X(-0.31), texture="limewash")
+    fdeco(th, "box", a, 2.32, -9.56, 3.78, 0.27, 0.055, 0xA72D23, texture="metal_shutter")
+    for side in (-1, 1):
+        edge = a + side * 1.84
+        beam(th, edge, 2.62, -6.19, edge, 2.39, -9.55, t=0.075, color=IRON, depth=0.078)
+# Break the stone base and the gutter at the actual opening on the -b
+# face. The exterior jambs extend 20 cm beyond the 1.4 m doorway.
+# hollow() traverses this face from +a to -a, so centre -4 maps to a=+4.
+for start, end in ((-9.0, 3.1), (4.9, 9.0)):
+    centre = (start + end) / 2
+    fdeco(th, "box", centre, 0.34, -6.205, end - start, 0.74, 0.11, 0xC5B79E, texture="concrete", period=1.55)
+    fdeco(th, "box", centre, 0.73, -6.23, end - start, 0.1, 0.16, STONE, texture="sandstone")
+    fdeco(th, "box", centre, 0.005, -6.48, end - start, 0.042, 0.61, 0x978775, texture="cobblestone", period=1.22)
 for name, a, b in (("privet", -5.9, -6.5), ("shrub03", -2.1, -6.5), ("fern02", 3.0, -6.5), ("privet", -8.5, -6.5)):
     x, z = th.at(a, b)
     model(name, (x, MID, z), 0.6, int(a))
@@ -1931,13 +1988,13 @@ for (u, v, s, h) in [(-30, 118, 9, 22), (10, 122, 12, 28), (46, 116, 9, 20)]:
 pdeco("box", 8, 120, height(8, 120) + 2, 80, 7, 3, WALLSTONE, texture=WALLTEX, period=3.0)
 # Overlapping stands follow the northern escarpment behind the gate
 # and the far ridge seen between the market gables across the river.
-for row in range(3):
+for row in (0, 2):
     for i in range(22):
         u = -42 + i * 4.1 + 1.65 * math.sin(i * 5 + row * 2)
         v = 94 + row * 8 + 2.4 * math.cos(i * 3.7 + row)
         scale = 0.88 + 0.38 * math.sin(i * 1.63 + row * 2) + 0.13 * row
         tree(u, v, height(u, v) - 0.48, "pine" if i % 4 == 2 else "fir", scale, 11 * row + i)
-for row in range(2):
+for row in (0,):
     for i in range(28):
         v = -63 + i * 4.8 + 1.8 * math.sin(i * 4 + row)
         u = 151 + 12 * row + 3.4 * math.sin(i * 2.7 + row * 4)
