@@ -1396,6 +1396,7 @@ fn spawn_map(
             ..default()
         })),
         bevy::light::NotShadowCaster,
+        bevy::light::NotShadowReceiver,
         super::atmosphere::SkyDome(sky_tex.clone()),
     ));
     // Stars and the moon start dark; the atmosphere lights them at night.
@@ -1412,6 +1413,7 @@ fn spawn_map(
         MeshMaterial3d(materials.add(night(Some(super::atmosphere::star_image(images))))),
         Transform::default(),
         bevy::light::NotShadowCaster,
+        bevy::light::NotShadowReceiver,
         super::atmosphere::Stars,
     ));
     commands.spawn((
@@ -1419,6 +1421,7 @@ fn spawn_map(
         MeshMaterial3d(materials.add(night(Some(super::atmosphere::moon_image(images))))),
         Transform::from_xyz(0., 600., 0.),
         bevy::light::NotShadowCaster,
+        bevy::light::NotShadowReceiver,
         super::atmosphere::Moon,
     ));
     spawn_doors(commands, map, meshes, materials, assets);
