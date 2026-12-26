@@ -282,8 +282,8 @@ output is already enabled in both FPS-03 baselines.
 
 ## FPS-03 · Limit work to visible shadow receivers
 
-BLOCKED pending FPS-18. Compare the shipped v0.268.1 renderer with its stock path,
-then test conservative cascade culling on 23b5db6 with the same renderer
+DONE. Compared the shipped v0.268.1 renderer with its stock path,
+then tested conservative cascade culling on 23b5db6 with the same renderer
 and bot code in both modes. Keep 2560×1440 High, MSAA 4×, four 4096
 shadow maps, the existing light projection, fog and full distance. Preserve
 offscreen casters whose shadows reach the camera, including both cascades
@@ -328,7 +328,7 @@ West Alley gained 1.8%, taxi 12.7% and garden 21.7%. Mean world shadow
 entries fell from 12,483 to 7,373 and HUD entries from 19,973 to zero.
 The maximum fell from 27.82 to 24.07 ms and budget hits rose from
 0 to 106. But p99 rose from 12.72 to 14.95 ms and 1% low fell from 61.3
-to 58.0 FPS. Keep the candidate local pending a slow-frame investigation.
+to 58.0 FPS. FPS-17 and FPS-18 below investigate those slow frames.
 Two shorter isolation tests disagreed between pooled and paired medians.
 There is no reliable separate FPS estimate for the HUD exclusion.
 
@@ -420,7 +420,7 @@ after the last active point shadow. It has no casters or cluster entries.
 This avoids repeated teardown during a burst. Additional active lights
 still receive their own shadows immediately. Shadow map size, filtering,
 flash strength, duration, distance and simulation are unchanged.
-FC still pins 3397efe until the new engine commits are published.
+Both commits are included in the 92d0943 pin below.
 
 ### Experiments and rejection criteria
 
@@ -497,7 +497,8 @@ Live multiplayer and other hardware remain unverified.
 
 ## FPS-18 · Raise the frame rate floor to 110 FPS
 
-IN PROGRESS. Engine candidate implemented locally, floor unverified. A slow interval exceeds 1000/110 ms. Track counts and
+IN PROGRESS. First Contact pins obeleh/bevy 92d0943. A steady 110 FPS
+floor remains unverified. A slow interval exceeds 1000/110 ms. Track counts and
 streaks alongside 1% lows, p99, max and the 5 ms goal. On the prior
 six-bot run 30 of 41 misses were in West Alley. Target p99 at or
 below 9.09 ms, no consecutive misses and a 1% low of 110 FPS. Test
@@ -556,8 +557,8 @@ guarantee an idle host.
 | Combined | 696% | no | 1,337 | 113 | 100.8 | 26.13 / 95.40 | 27.5 |
 
 The combined change improved the alternating comparisons. The full
-matches do not establish a sustained 110 FPS floor. Keep the candidate
-local. The diagnostic build batched all shadows of a camera together.
+matches do not establish a sustained 110 FPS floor. The diagnostic
+build batched all shadows of a camera together.
 The clean version batches up to ten passes (one cube plus four cascades)
 on macOS, leaving larger scenes parallel. It keeps clear/load decisions
 in graph order and each pass's shadow texture, samples and diagnostics.
@@ -574,7 +575,7 @@ The two `cargo test --release --locked -p <package> --lib` runs passed
 `python3 scripts/lint-changed.py origin/main --release` passed.
 The client logs both floors, with a test for exact budgets and streaks
 ending on the last frame. No trial switches or extra lights in the
-final build. The game pin is still 3397efe.
+final build. These trials used 3397efe with the local override.
 
 The trial build captured nine pairs with FC_SHOT_DIR, FC_SHOT_SETTLE=96
 and no bots. Mean absolute RGB differences were 0.08–0.97 out of 255.
@@ -605,6 +606,14 @@ process. P99 met the 110 FPS budget at 8.94 ms. There were 16 misses,
 only quiet control, the median fell and maximum rose, while p99 and
 1% low improved. Under heavy load the last BA pair also showed more
 misses with the candidate. Bot actions vary. This is insufficient to
-claim a general speedup or a stable floor. Keep the engine pin unchanged.
+claim a general speedup or a stable floor.
 Next isolate the taxi transition and record frame waits near the
 remaining spikes before deciding whether to adopt the candidate.
+
+### Integration
+
+The game uses the published obeleh/bevy first-contact-0.18 revision
+92d094360d3ae77368f9dc652b202974cd132468. Verified the pinned source
+with `cargo metadata --locked --format-version 1 --filter-platform aarch64-apple-darwin`.
+The timings above predate the rebase onto a808902, which includes
+changes to the Embassy map. Repeat the six-bot run on the updated map.
