@@ -54,7 +54,7 @@ The head is independently posed in the second scene of `kit/torso.glb` with vert
 
 The second scene in `fir.glb` uses a further simplified version of the same CC0 Fir Tree 01 model for distant woods. Both scenes share the original material textures.
 
-The close fir uses the original CC0 Poly Haven Fir Tree 01 branch geometry. Both detail levels use its diffuse texture with the twig opacity mask. Distant trees omit the branch mesh. The local wound sound layers the original synthesized body impact with a decaying bass pulse and filtered noise.
+The close fir uses the original CC0 Poly Haven Fir Tree 01 branch geometry. Trimming the transparent corners of the needle planes reduces the area shaded in the close model’s shadow passes. Both detail levels use its diffuse texture with the twig opacity mask. Distant trees omit the branch mesh. The local wound sound layers the original synthesized body impact with a decaying bass pulse and filtered noise.
 
 ### Embassy architectural finishes
 

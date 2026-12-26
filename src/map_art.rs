@@ -80,8 +80,8 @@ pub const FILES: &[(&str, usize, &str)] = &[
     ),
     (
         "fir.glb",
-        10579892,
-        "9cd121a30652fa5c257e38c1f80ef5c125b6b3cdfe66537f490fb6984b8a0abf",
+        10708332,
+        "47fbc8da48445cd6b28914b9ce7e6c87a2ff4e12a665d4c5ef428166a40a9403",
     ),
     (
         "grass.glb",
