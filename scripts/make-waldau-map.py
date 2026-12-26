@@ -1003,13 +1003,14 @@ for side in (-1, 1):
               0.085, 1.16, 0.085, IRON, 0.65, 0.4)
     for k in range(4):
         v = 4.9 + k * 1.64
-        y = min(HIGH - 0.3, stair_y(v) + 1.7)
-        pdeco("box", uc, v, y, 0.48, 0.29, 1.55, 0xB0603F, texture="sandstone")
+        y = min(HIGH - 0.3, stair_y(v) + 2.45)
+        recess = uc + side * 0.27  # keep the lip inside the player radius
+        pdeco("box", recess, v, y, 0.48, 0.29, 1.55, 0xB0603F, texture="sandstone")
         for j in range(5):
-            x, z = W(uc - side * 0.09, v + (j - 2) * 0.31)
-            model(("shrub04", "privet", "shrub02")[(k + j) % 3], (x, y + 0.09, z), 0.6, ivy)
+            x, z = W(recess - side * 0.09, v + (j - 2) * 0.31)
+            model(("shrub04", "privet", "shrub02")[(k + j) % 3], (x, y + 0.09, z), 0.38, ivy)
             ivy += 1
-        x, z = W(uc - side * 0.25, v)
+        x, z = W(recess - side * 0.25, v)
         deco("box", (x, y + 0.24, z), (1.46, 0.65, 0.018), 0xFFFFFF, texture="geranium")
     for j in range(18):
         x, z = W(uc, 4.28 + j * 0.43)
