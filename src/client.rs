@@ -3680,6 +3680,57 @@ mod tests {
         assert!(clip.exists(), "{}", clip.display());
     }
 
+    /// The breathing loop repeats every 2.34 s while sprinting, so a tone in
+    /// it is heard as a recurring hum (#812). The recording's exhales ended
+    /// in a voiced 132 Hz tail, 19 dB above the median of the spectrum.
+    /// Breath is noise: nothing below 300 Hz may stand out from it.
+    #[test]
+    fn the_breathing_loop_has_no_low_hum() {
+        use bevy::audio::Source;
+        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/breath.ogg");
+        let clip = AudioSource {
+            bytes: std::sync::Arc::from(std::fs::read(&file).unwrap()),
+        };
+        let decoder = clip.decoder();
+        let (rate, channels) = (decoder.sample_rate() as f32, decoder.channels() as usize);
+        let raw: Vec<f32> = decoder.map(f32::from).collect();
+        let mono: Vec<f32> = raw
+            .chunks(channels)
+            .map(|frame| frame.iter().sum::<f32>() / channels as f32)
+            .collect();
+        let n = mono.len() as f32;
+        let windowed: Vec<f32> = mono
+            .iter()
+            .enumerate()
+            .map(|(i, x)| x * (0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / (n - 1.)).cos()))
+            .collect();
+        // Goertzel power every 2 Hz from 60 Hz to 1.2 kHz.
+        let power = |hz: f32| {
+            let k = 2. * (std::f32::consts::TAU * hz / rate).cos();
+            let (mut s1, mut s2) = (0f64, 0f64);
+            for &x in &windowed {
+                let s0 = x as f64 + k as f64 * s1 - s2;
+                (s2, s1) = (s1, s0);
+            }
+            s1 * s1 + s2 * s2 - k as f64 * s1 * s2
+        };
+        let spectrum: Vec<(f32, f64)> = (30..600)
+            .map(|i| i as f32 * 2.)
+            .map(|hz| (hz, power(hz)))
+            .collect();
+        let mut sorted: Vec<f64> = spectrum.iter().map(|s| s.1).collect();
+        sorted.sort_by(f64::total_cmp);
+        let median = sorted[sorted.len() / 2];
+        let (hz, loudest) = spectrum
+            .iter()
+            .filter(|s| s.0 < 300.)
+            .copied()
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .unwrap();
+        let db = 10. * (loudest / median).log10();
+        assert!(db < 6., "a {hz} Hz tone stands {db:.1} dB above the breath");
+    }
+
     #[test]
     fn each_sniper_rifle_has_its_own_report_and_only_the_m24_works_a_bolt() {
         use RifleVariant::*;

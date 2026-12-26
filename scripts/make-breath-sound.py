@@ -7,9 +7,11 @@
 The source is mikeask's "breathing tired" on OpenGameArt
 (https://opengameart.org/content/breathing-tired, CC0): a person catching
 their breath after running. This keeps two whole breaths, from 0 to 2.34 s,
-cut in the quiet between them so the loop has no seam. It removes rumble and
-hiss, sinks the room tone between breaths, and brings the peak to about
--9 dBFS, a faint layer under the footsteps. Writes assets/breath.ogg. Needs ffmpeg with libvorbis.
+cut in the quiet between them so the loop has no seam. It removes hiss and,
+with a steep 250 Hz high-pass, the voiced 132 Hz tail of each exhale: that
+tone repeated with the loop as a faint hum while sprinting (#812). It sinks
+the room tone between breaths and brings the peak to about -9 dBFS, a faint
+layer under the footsteps. Writes assets/breath.ogg. Needs ffmpeg with libvorbis.
 """
 
 import pathlib
@@ -37,7 +39,7 @@ def main():
     source = pathlib.Path(sys.argv[1])
     chain = (
         f"atrim={START}:{END},asetpts=PTS-STARTPTS,pan=mono|c0=0.5*c0+0.5*c1,"
-        "highpass=f=90,lowpass=f=9000,afftdn=nf=-50:nr=30,"
+        "highpass=f=250,highpass=f=250,lowpass=f=9000,afftdn=nf=-50:nr=30,"
         "agate=threshold=0.006:ratio=4:range=0.1:attack=15:release=200,"
         f"afade=t=in:d={EDGE},afade=t=out:st={END - START - EDGE}:d={EDGE}"
     )
