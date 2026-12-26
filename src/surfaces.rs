@@ -197,12 +197,8 @@ pub fn enhance_surfaces(
     mut mat_events: MessageReader<AssetEvent<StandardMaterial>>,
     mut img_events: MessageReader<AssetEvent<Image>>,
 ) {
-    let mut dirty = false;
-    for ev in mat_events.read() {
-        if matches!(ev, AssetEvent::Added { .. } | AssetEvent::Modified { .. }) {
-            dirty = true;
-        }
-    }
+    // Reattach the cached maps if a second scene replaced the material.
+    let mut dirty = foliage::asset_changes(&mut mat_events, &mut state.processed_materials);
     for ev in img_events.read() {
         if matches!(ev, AssetEvent::Added { .. } | AssetEvent::Modified { .. }) {
             dirty = true;

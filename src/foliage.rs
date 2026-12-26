@@ -228,6 +228,30 @@ pub struct ProcessedFoliage {
     images: HashSet<AssetId<Image>>,
 }
 
+/// Different scenes from one GLB can finish on separate frames. Bevy
+/// replaces assets under the same IDs on the second load. Forget the
+/// previous work on a load, but never on our own Modified messages.
+pub(super) fn asset_changes<A: Asset>(
+    events: &mut MessageReader<AssetEvent<A>>,
+    processed: &mut HashSet<AssetId<A>>,
+) -> bool {
+    let mut dirty = false;
+    for event in events.read() {
+        match event {
+            AssetEvent::LoadedWithDependencies { id } => {
+                processed.remove(id);
+                dirty = true;
+            }
+            AssetEvent::Added { .. } | AssetEvent::Modified { .. } => dirty = true,
+            AssetEvent::Removed { id } => {
+                processed.remove(id);
+            }
+            AssetEvent::Unused { .. } => {}
+        }
+    }
+    dirty
+}
+
 pub fn enhance_foliage(
     device: Option<Res<bevy::render::renderer::RenderDevice>>,
     mut processed: ResMut<ProcessedFoliage>,
@@ -245,16 +269,8 @@ pub fn enhance_foliage(
             .contains(bevy::render::settings::WgpuFeatures::TEXTURE_COMPRESSION_BC)
     });
     let mut dirty = sky.is_changed();
-    for ev in mat_events.read() {
-        if matches!(ev, AssetEvent::Added { .. } | AssetEvent::Modified { .. }) {
-            dirty = true;
-        }
-    }
-    for ev in img_events.read() {
-        if matches!(ev, AssetEvent::Added { .. } | AssetEvent::Modified { .. }) {
-            dirty = true;
-        }
-    }
+    dirty |= asset_changes(&mut mat_events, &mut processed.materials);
+    dirty |= asset_changes(&mut img_events, &mut processed.images);
     if !dirty {
         return;
     }
@@ -268,7 +284,10 @@ pub fn enhance_foliage(
     let mat_ids: Vec<AssetId<StandardMaterial>> = materials
         .iter()
         .filter(|(id, mat)| {
-            !processed.materials.contains(id) && !mat.unlit && mat.base_color_texture.is_some()
+            !mat.unlit
+                && mat.base_color_texture.as_ref().is_some_and(|tex| {
+                    !processed.materials.contains(id) || !processed.images.contains(&tex.id())
+                })
         })
         .map(|(id, _)| id)
         .collect();
