@@ -379,8 +379,8 @@ fn surface(map: &Range, pos: Vec3) -> (Surface, Vec3) {
     let kind = match hit.name {
         "metal" | "board" | "moving plate" | "rail" | "rail support" | "shutter" => Surface::Steel,
         "dirt" | "ground" | "grass" | "lawn" | "bank" => Surface::Earth,
-        "stone" | "brick" | "concrete" | "asphalt" | "cobble" | "wall" | "floor" | "stair"
-        | "stucco" => Surface::Stone,
+        "stone" | "brick" | "concrete" | "asphalt" | "gravel" | "cobble" | "wall" | "floor"
+        | "stair" | "stucco" => Surface::Stone,
         _ => Surface::Other,
     };
     (kind, hit.normal)

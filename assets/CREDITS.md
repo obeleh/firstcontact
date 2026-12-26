@@ -140,6 +140,7 @@ Original procedural artwork created for First Contact. Run the scripts from the 
 - `scripts/make-window-textures.py` paints `limewash.png`, `casement.png` and `shopfront.png`.
 - `scripts/make-ripple-normals.py` generates `dune-normal.png` and `pool-normal.png` as linear tangent-space normals.
 - `scripts/make-map-surfaces.py` generates `cedar-post.png`, `pantile.png` and `pantile-normal.png` with NumPy and Pillow.
+- `scripts/make-gravel-texture.py` draws the Embassy warehouse's roof ballast, `gravel.png`, in pure Python.
 - `scripts/make-date-leaf.py` draws the individual leaflets and midrib in `date-leaf.png` with Pillow.
 
 ## Shop lettering
