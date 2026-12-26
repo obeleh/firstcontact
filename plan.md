@@ -391,3 +391,106 @@ in slow frames and matching visuals. At 7.73 ms the cutoff saves about
 10. Reproject only validated smoke lighting samples under GPU pressure.
     Keep new pixels, moving silhouettes, opacity and the HUD current.
     Cut smoke p99 by 25% with three grenades and check the clear route too.
+
+## FPS-17 · Prevent sustained drops below 100 FPS
+
+DONE locally. Prioritize reductions in frames over 10 ms, the longest
+consecutive run over 10 ms, p99 and 1% lows. Retain the 200 FPS goal.
+In two prior matches 700 of 980 slow frames were in West Alley, including
+a 96-frame streak. First test skipping sun shading when its contribution
+is zero in Bevy, retaining coat and transmission. Track visible point
+light changes around spikes. Test West Alley with six level-3 bots and
+the full Embassy lap, High 1440p MSAA 4× after 2,016 warm-up frames.
+Reverse trial order, count frames and streaks over 10 ms, separate camera
+cuts, monitor host load and inspect comparable shots. Target 20% fewer
+slow frames, over 1% median FPS gain and no change to visual quality.
+
+### What changed in the Bevy fork
+
+A point light that disappeared from every cluster could still schedule
+six shadow faces indefinitely. Clearing the caster lists left the light
+in the render world. A 45 ms flash could keep work alive for hundreds
+of frames. In one trace Bevy was preparing five cubes after several
+shooters had fired.
+
+On the local Bevy branch perf/embassy-stalls, 54cd8bb releases absent
+point and spot lights while preserving their synchronized entities.
+7393741 keeps at most one unused point shadow cube for up to 24 frames
+after the last active point shadow. It has no casters or cluster entries.
+This avoids repeated teardown during a burst. Additional active lights
+still receive their own shadows immediately. Shadow map size, filtering,
+flash strength, duration, distance and simulation are unchanged.
+FC still pins 3397efe until the new engine commits are published.
+
+### Experiments and rejection criteria
+
+M5 Pro Metal, FC 07e0f2c plus the FPS-03 candidate. Used the six-bot
+command in docs/profiling.md. Every launch used 2,016 warm-up and 2,016
+measured frames. Compare the number of frames over 10 ms and the longest
+streak in complete matches, including camera cuts.
+
+- The sunlight shortcut gained only 0.2% on the route and lost 0.3%
+  in West Alley. Dropped it.
+- Immediate removal alone looked promising in short blocks. In the
+  alley the temporary local muzzle effect pulsed every 21 frames.
+  Eight 84-frame blocks per view in ABBA BAAB order, then reversed,
+  retaining offsets 10–79, gave 400 → 50 slow frames in 1,680 per path.
+  An already removed light stays absent until it becomes visible again.
+  On the ordinary route slow frames were rare, 2 → 3 per 1,680.
+- Continuous removal alone gained 9% median FPS, but slow frames rose
+  from 65 to 525 per 4,032, concentrated during active shots. Rejected
+  that version in favor of bounded reuse. A point-light shading shortcut
+  had inconsistent results, including a 319 ms hitch and one match where
+  the player died and the local flash stopped. Dropped the shortcut.
+
+### Fixed firing schedule
+
+To keep the light schedule independent of player death, the temporary
+test used three camera-mounted lights with the same range, intensity
+and shadow settings as the local flash. Two appeared for six frames
+each in warm-up (frames 1686–1691 and 1692–1697). The third appeared
+for the first six frames out of every 21. Six level-3 bots were still
+free to fire and move. Repeat West Alley for all views. Keep one mode
+for the entire launch. Both paths logged active and prepared light
+counts. The control reproduced the old behavior of clearing caster
+lists without removing stale point lights. No pulses, extra lights,
+diagnostic switches or tracing remain in the clean build.
+
+| West Alley launch | Frames over 10 ms / 2,016 | Longest streak | Median FPS | p99 / max ms | 1% low FPS |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Control 1 | 1,516 | 596 | 91.4 | 13.79 / 31.43 | 58.8 |
+| Bounded reuse 1 | 2 | 1 | 126.8 | 8.59 / 14.56 | 108.7 |
+| Bounded reuse 2 | 4 | 1 | 126.6 | 8.64 / 15.93 | 104.7 |
+| Control 2 (concurrent compiler) | 1,405 | 263 | 96.0 | 20.65 / 42.71 | 38.0 |
+| Control 3 (concurrent compiler) | 1,592 | 896 | 89.4 | 33.68 / 145.20 | 18.8 |
+| Control 4 (concurrent compiler) | 1,831 | 321 | 88.5 | 26.52 / 65.22 | 26.6 |
+
+The first pair without compiler overlap gained 38.7% median FPS. The
+second bounded run repeated the result. Compiler activity overlapped
+all three remaining controls, so the clean comparison has only one
+control. This measures a specific buildup of inactive lights. Bot
+movement and gunfire still varied between launches.
+
+### Ordinary Embassy route
+
+The final release build without any test lights or diagnostic switches
+ran the three views with six bots after the same warm-up. With no
+compiler overlap, 10 of 2,016 frames exceeded 10 ms, all isolated.
+Three were near camera cuts. Median 166.8 FPS, p99 9.54 ms, max
+23.56 ms, 1% low 86.1 FPS, 427 frames within 5 ms. An earlier run of
+the same binary during a build had 247 slow frames (longest run 15),
+139.0 median FPS, p99 37.98 ms and max 100.31 ms. Fixed simulation
+peaked at 28.15 ms during the build and 0.57 ms in the repeat.
+There is no paired clean baseline for this route. Recheck the taxi
+view and fixed simulation under load separately.
+
+Used a local Cargo paths override for bevy_pbr only with
+`cargo build --release --locked --bin first-contact`,
+`cargo test --release --locked -p bevy_pbr --lib` and
+`cargo test --release --locked -p fc-client --lib`. Three engine
+tests and 408 client tests passed, one client test ignored.
+`cargo fmt --all --check` and
+`python3 scripts/lint-changed.py origin/main --release` passed.
+Nine matched 1440p views without bots, including indoor, outdoor and
+night vision shots, showed no obvious loss of lighting or shadows.
+Live multiplayer and other hardware remain unverified.
