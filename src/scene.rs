@@ -525,6 +525,7 @@ fn hit_direction_tracks_view_rotation() {
 }
 
 pub fn setup(
+    offscreen: Option<Res<super::dev_shot::Offscreen>>,
     window: Single<&Window>,
     detail: Res<Detail>,
     mut images: ResMut<Assets<Image>>,
@@ -604,7 +605,18 @@ pub fn setup(
         1.,
     )));
     commands.insert_resource(WorldImage(target.clone()));
-    commands.spawn((Camera2d, IsDefaultUiCamera, Msaa::Off));
+    // These cameras own separate targets. Keep the stock path available for
+    // comparison and let Bevy fall back when a pass needs intermediate data.
+    use bevy::core_pipeline::direct_output::DirectOutput;
+    let direct = !std::env::var("FC_STOCK_RENDERER").is_ok_and(|v| v == "1");
+    let mut ui = commands.spawn((Camera2d, IsDefaultUiCamera, Msaa::Off));
+    if direct {
+        ui.insert(DirectOutput);
+    }
+    if offscreen.is_some() {
+        let output = images.add(world_texture(UVec2::new(2560, 1440)));
+        ui.insert(bevy::camera::RenderTarget::Image(output.into()));
+    }
     commands.spawn((
         night_vision::WorldViewport,
         ImageNode::new(target.clone()),
@@ -624,45 +636,47 @@ pub fn setup(
         &mut materials,
         &mut images,
     ));
-    commands
-        .spawn((
-            Camera3d::default(),
-            bevy::light::VolumetricFog {
-                ambient_intensity: 0.,
-                step_count: 32,
-                ..default()
+    let mut camera = commands.spawn((
+        Camera3d::default(),
+        bevy::light::VolumetricFog {
+            ambient_intensity: 0.,
+            step_count: 32,
+            ..default()
+        },
+        Camera {
+            order: -1,
+            ..default()
+        },
+        bevy::camera::RenderTarget::Image(target.into()),
+        WORLD_MSAA,
+        bevy::camera::Exposure { ev100: 13.25 },
+        Transform::default(),
+        DistanceFog {
+            color: color(0xc7d2d7),
+            falloff: FogFalloff::Linear {
+                start: 55.,
+                end: 380.,
             },
-            Camera {
-                order: -1,
-                ..default()
-            },
-            bevy::camera::RenderTarget::Image(target.into()),
-            WORLD_MSAA,
-            bevy::camera::Exposure { ev100: 13.25 },
+            ..default()
+        },
+    ));
+    if direct {
+        camera.insert(DirectOutput);
+    }
+    camera.with_children(|cam| {
+        muzzle_flash::prewarm(cam, &flash_assets);
+        cam.spawn((Rifle, Transform::default(), Visibility::default()))
+            .with_children(|gun| {
+                kit::view(gun, &assets);
+                muzzle_flash::spawn_local(gun, &flash_assets);
+            });
+        cam.spawn((
+            binoculars::ViewGlasses,
             Transform::default(),
-            DistanceFog {
-                color: color(0xc7d2d7),
-                falloff: FogFalloff::Linear {
-                    start: 55.,
-                    end: 380.,
-                },
-                ..default()
-            },
+            Visibility::Hidden,
         ))
-        .with_children(|cam| {
-            muzzle_flash::prewarm(cam, &flash_assets);
-            cam.spawn((Rifle, Transform::default(), Visibility::default()))
-                .with_children(|gun| {
-                    kit::view(gun, &assets);
-                    muzzle_flash::spawn_local(gun, &flash_assets);
-                });
-            cam.spawn((
-                binoculars::ViewGlasses,
-                Transform::default(),
-                Visibility::Hidden,
-            ))
-            .with_children(|pair| binoculars::model(pair, &assets, true));
-        });
+        .with_children(|pair| binoculars::model(pair, &assets, true));
+    });
     commands.spawn((
         shadow_cascade_config(),
         bevy::light::VolumetricLight,

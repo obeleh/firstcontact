@@ -17,6 +17,47 @@ Add `FC_FRAME_PASSES=1` for Bevy's render diagnostics per pass below the summary
 
 To compare conditions, play the same route each time, for example with and without a background build, or Embassy at 2560×1410 on High. Use a release build, because debug builds are several times slower. Leave `FC_FRAME_LOG` unset when you are not measuring.
 
+## Compare direct output on Embassy
+
+The client opts its two dedicated cameras into the pinned [Bevy fork](https://github.com/obeleh/bevy/tree/first-contact-0.18).
+On compatible views, opaque geometry, the sky and transparent objects share
+one render pass. It resolves four samples directly into the world image.
+The HUD can also draw straight to a compatible output. The stock path still
+handles incompatible formats and views that need their intermediate buffers,
+including TAA, depth prepasses, transmission and volumetric fog. When adding
+a post-process or a camera that shares a target, remove the direct output
+marker from the affected camera until the new pass is supported.
+
+Build with `cargo build --locked --release --bin first-contact`. Select High,
+MSAA, unlimited FPS and dynamic resolution off. Run both paths from the
+same binary. This measures rendering independently of display pacing. It
+still runs the local server, six bots, player simulation and HUD. The bots
+can take different routes between runs.
+
+```sh
+game=target/release/first-contact
+if [ "$(uname -s)" = Darwin ]; then game="$(scripts/background-app.sh "$game")"; fi
+lap='-27,0,-13,36,-11;6,0,7,0,-12;-25,0,-63.3,64,-6'
+for run in stock1 direct1 direct2 stock2; do
+    case "$run" in stock*) stock=1 ;; *) stock=0 ;; esac
+    FC_STOCK_RENDERER="$stock" FC_FRAME_LOG="$run.txt" \
+    FC_SHOT_1440P=1 FC_SHOT_OFFSCREEN=1 FC_SHOT_FIXED_VIEW=1 \
+    FC_SHOT_TIMING_ONLY=1 FC_SHOT_SETTLE=672 FC_SHOT="$lap;$lap" \
+    FC_FRAME_WARMUP=2016 FC_FRAME_COUNT=2016 \
+    "$game" --map embassy --bots 3,3,3,3,3,3
+done
+```
+
+Discard the first lap as warm-up. Check that the log reports 2,016 measured
+frames at 2560×1440 for both the window and world. Pool the raw intervals
+by path and compare median FPS, p99 and max. A 10% median gain is the
+adoption threshold. Steady 200 FPS requires a 5 ms frame budget.
+
+Omit `FC_SHOT_TIMING_ONLY` and set `FC_SHOT_DIR` to capture a separate
+visual pass. Omit `FC_SHOT_OFFSCREEN` to check window presentation.
+Offscreen capture requires scripted 1440p offline or practice mode.
+The fixed standing viewpoint applies only to local bot practice.
+
 ## Map texture budget
 
 The client targets 96 MiB of RGBA8 colour mip data for large square power-of-two

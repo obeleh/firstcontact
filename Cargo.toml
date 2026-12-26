@@ -37,3 +37,10 @@ sha2 = "0.10.9"
 [dev-dependencies]
 fc-sim = { path = "crates/fc-sim", features = ["test-support"] }
 fc-server = { path = "crates/fc-server", features = ["test-support"] }
+
+# Bevy 0.18.1 with direct output for dedicated cameras. Avian and its helpers
+# also import math and reflect directly and must share the same types.
+[patch.crates-io]
+bevy_internal = { git = "https://github.com/obeleh/bevy", rev = "a57a94062a15e5ef9bf1e7e3bcc83ff8fc2a2199" }
+bevy_math = { git = "https://github.com/obeleh/bevy", rev = "a57a94062a15e5ef9bf1e7e3bcc83ff8fc2a2199" }
+bevy_reflect = { git = "https://github.com/obeleh/bevy", rev = "a57a94062a15e5ef9bf1e7e3bcc83ff8fc2a2199" }

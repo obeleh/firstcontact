@@ -925,8 +925,35 @@ impl Impact {
 pub mod browser;
 /// `menu` opens the main menu over the offline range (#339).
 pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level, menu: bool) {
+    launch(link, lobby, latency, level, menu, false);
+}
+
+pub fn practice(link: net::Client, level: Level) {
+    launch(Some(link), false, 0, level, false, true);
+}
+
+fn launch(
+    link: Option<net::Client>,
+    lobby: bool,
+    latency: u64,
+    level: Level,
+    menu: bool,
+    practice: bool,
+) {
     let mut app = App::new();
     let shots = dev_shot::Shots::from_env();
+    let fixed_view =
+        practice && shots.is_some() && std::env::var("FC_SHOT_FIXED_VIEW").is_ok_and(|v| v == "1");
+    if fixed_view {
+        app.add_systems(
+            Update,
+            dev_shot::fixed_view
+                .after(killcam::camera)
+                .after(spectate::update)
+                .after(watch::update)
+                .before(dev_shot::update),
+        );
+    }
     let menu = menu && shots.is_none() && link.is_none() && !lobby;
     let (world, player) = match &link {
         Some(session) => session.world(),
@@ -934,7 +961,31 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level, m
         None if lobby && level.revision().is_err() => (Range::default(), Player::default()),
         None => (level.build(), level.spawn(0)),
     };
+    let reference_size =
+        shots.is_some() && std::env::var("FC_SHOT_1440P").is_ok_and(|value| value == "1");
+    if reference_size {
+        if (practice || (link.is_none() && !lobby))
+            && std::env::var("FC_SHOT_OFFSCREEN").is_ok_and(|v| v == "1")
+        {
+            app.insert_resource(dev_shot::Offscreen);
+        }
+        // A macOS window can open one logical point taller after creation.
+        // Retry once during warm-up, then report the actual size as usual.
+        app.add_systems(
+            Update,
+            |frame: Res<bevy::diagnostic::FrameCount>, mut window: Single<&mut Window>| {
+                if frame.0 == 8 && window.physical_size() != UVec2::new(2560, 1440) {
+                    window.resolution.set_physical_resolution(2560, 1440);
+                }
+            },
+        );
+    }
     if let Some(shots) = shots {
+        // Match focused gameplay during scripted timing runs. Bevy otherwise
+        // schedules unfocused windows at 60 Hz even with vsync disabled.
+        if std::env::var_os("FC_SHOT_TIMING_ONLY").is_some() {
+            app.insert_resource(bevy::winit::WinitSettings::continuous());
+        }
         app.insert_resource(shots);
     }
     crate::map_art::register(&mut app);
@@ -991,7 +1042,13 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level, m
     let hidden_scenery = scene::HiddenScenery {
         cull: prefs.occlusion_culling(),
     };
-    let window_mode = fullscreen::mode(prefs.fullscreen());
+    let window_mode = fullscreen::mode(!reference_size && prefs.fullscreen());
+    // Request physical pixels at creation, independent of the monitor's DPI.
+    let resolution = if reference_size {
+        bevy::window::WindowResolution::new(2560, 1440).with_scale_factor_override(2.)
+    } else {
+        default()
+    };
     app.insert_resource(prefs)
         .insert_resource(volume::MasterVolume::at(volume))
         .insert_resource(detail)
@@ -1063,6 +1120,15 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level, m
                         present_mode: bevy::window::PresentMode::AutoNoVsync,
                         title: format!("First Contact v{}", crate::version()),
                         mode: window_mode,
+                        resolution,
+                        decorations: !reference_size,
+                        position: if reference_size {
+                            bevy::window::WindowPosition::Centered(
+                                bevy::window::MonitorSelection::Primary,
+                            )
+                        } else {
+                            default()
+                        },
                         ..default()
                     }),
                     ..default()
@@ -1113,7 +1179,13 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level, m
         )
         .add_systems(
             FixedUpdate,
-            (simulate, dev_shot::pin, freeze::sounds, killcam::update).chain(),
+            (
+                simulate,
+                dev_shot::pin,
+                freeze::sounds,
+                killcam::update.run_if(move || !fixed_view),
+            )
+                .chain(),
         )
         .add_systems(
             Update,

@@ -261,3 +261,19 @@ GitHub Actions run 51290758714 on fc-linux-cross-02 passed at eb76e79 in 4m18s. 
 #119 — Manual mac_test dispatch uses the fc-native-mac label and omits publication and Windows jobs. The local Swift launcher compiled and passed codesign verification with the Command Line Tools. Actionlint passed. Verify both architectures via the workflow artifact.
 
 #119 — Automatic Mac selection uses an expiring idle signal and a hosted fallback. The first laptop run needed SDKROOT for the C compiler. Confirmed C headers, Swift compilation, signing and runner registration before enabling routing. Check Mac job assignment and release files separately.
+
+## FPS-06 · Direct world and HUD output
+
+IN PROGRESS. Pin the Bevy renderer and opt in only the two game cameras.
+Keep the existing resolution, four MSAA samples, weapon, fog, glass and
+HUD. Compare stock and direct paths at High 1440p with six level-3 bots on
+Embassy after one full warm-up lap. Target a median offscreen FPS gain
+above 10%, check p99 and the worst interval and compare the same poses
+with and without night vision. Check the normal window path separately.
+
+Ran the four-launch command in docs/profiling.md on Apple M5 Pro at
+2175210 with obeleh/bevy a57a940. All 4,032 measured frames per path
+were 2560×1440. Stock and direct medians were 109.2 and 108.1 FPS.
+The p99 fell from 15.27 to 14.82 ms but max rose from 29.52 to
+33.67 ms. The two pairs gained 2.1% and lost 3.0%. The current build
+misses the cutoff. Verify active passes and visual parity before adoption.

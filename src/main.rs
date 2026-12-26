@@ -166,13 +166,7 @@ fn main() -> std::io::Result<()> {
                     eprintln!("Practice server stopped: {e}");
                 }
             });
-            client::run(
-                Some(net::Client::with_latency(&local, 0)?),
-                false,
-                0,
-                level,
-                false,
-            );
+            client::practice(net::Client::with_latency(&local, 0)?, level);
             Ok(())
         }
         #[cfg(feature = "client")]
