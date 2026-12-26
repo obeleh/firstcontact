@@ -284,7 +284,7 @@ pub fn enhance_surfaces(
                     }
                 } else if metallic < 0.1 && roughness >= 0.75 {
                     mat.normal_map_texture = Some(fabric.0.clone());
-                    if mat.metallic_roughness_texture.is_none() {
+                    if mat.metallic_roughness_texture.is_none() && !is_matte(mat) {
                         mat.metallic_roughness_texture = Some(fabric.1.clone());
                     }
                 }
@@ -360,12 +360,18 @@ pub fn enhance_surfaces(
             && let Some(mat) = materials.get_mut(mat_id)
         {
             mat.normal_map_texture = Some(n_h);
-            if mat.metallic_roughness_texture.is_none() {
+            if mat.metallic_roughness_texture.is_none() && !is_matte(mat) {
                 mat.metallic_roughness_texture = Some(r_h);
             }
             state.processed_materials.insert(mat_id);
         }
     }
+}
+
+/// Ground and grass keep their flat roughness (#809). A map derived from
+/// the colour texture would make the bright, flat parts glossier.
+fn is_matte(material: &StandardMaterial) -> bool {
+    material.reflectance <= scene::MATTE_REFLECTANCE
 }
 
 #[cfg(test)]

@@ -64,13 +64,7 @@ pub(super) fn stream(
             return;
         }
         state.ground = Ground::new(&map);
-        state.material = Some(materials.add(StandardMaterial {
-            base_color_texture: Some(images.add(blades())),
-            alpha_mode: AlphaMode::Mask(0.48),
-            cull_mode: None,
-            perceptual_roughness: 1.,
-            ..default()
-        }));
+        state.material = Some(materials.add(blade_material(images.add(blades()))));
     }
     let Some(material) = state.material.clone() else {
         return;
@@ -120,6 +114,19 @@ pub(super) fn stream(
                 .id()
         });
         state.tiles.insert(p, entity);
+    }
+}
+
+/// Cut-out grass blades: fully rough, with the matte reflectance, so a
+/// sunlit meadow does not glow white toward the sun (#809).
+pub(super) fn blade_material(texture: Handle<Image>) -> StandardMaterial {
+    StandardMaterial {
+        base_color_texture: Some(texture),
+        alpha_mode: AlphaMode::Mask(0.48),
+        cull_mode: None,
+        perceptual_roughness: 1.,
+        reflectance: scene::MATTE_REFLECTANCE,
+        ..default()
     }
 }
 
