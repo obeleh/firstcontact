@@ -28,7 +28,7 @@ fn parse(jhf: &str) -> Vec<Glyph> {
             let data = line.as_bytes();
             let coord = |b: u8| f32::from(b) - f32::from(b'R');
             let mut strokes = vec![Vec::new()];
-            for pair in data[10..].chunks_exact(2) {
+            for pair in data[10..].as_chunks::<2>().0 {
                 if pair == b" R" {
                     strokes.push(Vec::new());
                 } else {
