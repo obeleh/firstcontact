@@ -259,3 +259,60 @@ with no demonstrated improvement in frame pacing. Dynamic resolution
 and shadow changes share a target so the GPU reduction cannot be
 attributed to shadows alone. GPU occlusion increased both median and p99
 GPU time. Keep it opt-in on this machine.
+
+## Nearby fir shadows on Range (#751)
+
+Each close fir has 3,730 flat pieces of geometry carrying needle textures.
+Many pixels in their rectangular corners are transparent. The sun still
+had to sample and discard those pixels in the shadow maps. Trimming these
+corners reduced the total surface area from 2,532 to 2,156 m² per tree.
+Every new edge stays at least five source texels from the nearest texel
+centre with nonzero opacity. The needle clusters, UV scale, textures,
+normals, tree distances and shadow settings are unchanged.
+The close tree now uses 19,890 of its 20,000 triangles. The distant tree
+still uses 3,573.
+
+Strafe 1.8 m to the right as yaw goes from +7° to −7°. Use the same
+High settings, physical window size and frame cap on both builds. Set
+`game` to the release executable, using the background wrapper on macOS.
+Run each build four times in mixed order.
+
+```sh
+route=$(python3 -c 'print(";".join(f"{-9.9+1.8*t:.4f},0,-7,{7-14*t:.4f},-7" for i in range(815) for t in [min(1,max(0,(i-180)/600))]))')
+FC_FRAME_LOG=range.txt FC_FRAME_WARMUP=180 FC_FRAME_COUNT=600 \
+FC_SHOT_SETTLE=1 FC_SHOT_TIMING_ONLY=1 FC_SHOT="$route" \
+MTL_HUD_ENABLED=1 MTL_HUD_LOG_ENABLED=1 "$game" --map range
+```
+
+Record whether the window has focus. Bevy's default game loop uses a
+60 Hz timer in unfocused windows. A background run can therefore stay
+near 60 FPS even when the GPU has headroom. To compare the active game
+loop without taking focus, the local measurement builds inserted
+`app.insert_resource(bevy::winit::WinitSettings::continuous())` before
+`app.run()` in `client::run`. Both builds had the same temporary phase
+timestamps and fixed window placement. These changes were for measurement
+only. The shipping client keeps the default focus behaviour.
+
+Apple M5 Pro, Metal, High, 2560×1442, uncapped. Each row pools 2,400
+frames from the same four-run comparison, with 2,400 GPU samples.
+
+| Version | Median FPS | 1% low FPS | Frame p99 / max ms | GPU p50 / p99 / max ms |
+|---|---:|---:|---:|---:|
+| 7ab2737 | 56.15 | 50.18 | 19.16 / 23.04 | 24.42 / 25.60 / 25.91 |
+| Trimmed needle planes | 57.96 | 52.07 | 18.77 / 20.26 | 23.31 / 24.72 / 25.74 |
+
+One earlier 480-frame trial of the same mesh alternated short and long
+frames and recorded a 37.4 FPS low. The GPU gain repeated more reliably
+than the improvement in frame pacing. For a new comparison, keep the
+long frames in the results and compare several launches. GPU and CPU
+work can overlap. Do not add their durations.
+
+A second comparison covered six routes with 960 frames and matching GPU
+samples per build on each route. In the dense woods, median GPU time fell
+from 27.91 to 26.43 ms and the 1% low rose from 44.11 to 47.05 FPS.
+Through the M24 on Range, median GPU time fell from 15.33 to 14.11 ms,
+but the 1% low stayed near 37 FPS. On Embassy the scope view dropped
+from 97.14 to 94.64 FPS at the 1% low. The longest frame in the eight-bot
+match rose from 26.51 to 33.75 ms, even as p99 fell from 11.09 to 10.22 ms.
+These results support reducing GPU work in dense woods. They do not
+establish a consistent improvement in frame pacing across maps.
