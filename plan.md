@@ -497,7 +497,7 @@ Live multiplayer and other hardware remain unverified.
 
 ## FPS-18 · Raise the frame rate floor to 110 FPS
 
-IN PROGRESS. First Contact pins obeleh/bevy 92d0943. A steady 110 FPS
+IN PROGRESS. First Contact pins obeleh/bevy 3365813. A steady 110 FPS
 floor remains unverified. A slow interval exceeds 1000/110 ms. Track counts and
 streaks alongside 1% lows, p99, max and the 5 ms goal. On the prior
 six-bot run 30 of 41 misses were in West Alley. Target p99 at or
@@ -900,3 +900,327 @@ Garden lost median throughput while reducing misses. The 110 FPS floor
 and steady 200 FPS remain open. Next isolate the periods of elevated
 frame times around player death, killcam and flash lighting with
 matched game events before attributing the remaining stalls.
+
+## FPS-21 · Identify sustained drops in six-bot combat
+
+DONE locally. On fe5294a, align health, killcam, muzzle light and
+smoke transitions with the existing raw frame intervals. Compare
+like-for-like views after 2,016 warm-up frames. Reproduce the most
+expensive state in alternating blocks with rendering layers isolated
+temporarily. Keep improvements over 1% with fewer misses over 9.09 ms,
+inspect p99, max and 5 ms hits and retain the same combat and visuals.
+For the fork, prototype reuse of unchanged static directional shadow
+depth, invalidating changed views and geometry. Target at least 0.25 ms
+saved after cache maintenance without stale casters.
+
+### Combat and timing
+
+The map with #824 is d53bbe8c3d91. The rebased baseline reached
+153.2 median FPS, p99 15.07 ms and max 54.44 ms with 356 of 2,016
+frames below 110 FPS. Load and bot routes vary. The earlier FPS-20
+paired results cover the previous map.
+
+Added state changes before the raw intervals in FC_FRAME_LOG. A full
+six-bot run spent 637 frames alive in West Alley without muzzle lights
+or smoke, median 118.4 FPS and 36 misses. All 35 lit frames in that
+view met 110 FPS. A separate stationary West Alley run showed 115.5
+FPS alive before death and 115.6 FPS afterwards in the middle block
+without muzzle lights. The slow state occurs without a killcam.
+
+The fixed-view route disables killcam playback. Repeated the Taxi
+pose with FC_SHOT_FIXED_VIEW=0, 720 warm-up frames and 3,310 measured.
+The player died at sample 2,021, replay started at 2,274 and 8 of
+1,036 replay frames took over 9.09 ms. The camera moves during replay,
+so this cannot isolate its cost. Whole run p99 8.69 ms, max 16.12 ms.
+
+### Cursor release
+
+Used `sample "$pid" 8 2 -file tmp/combat21.sample` in a fixed West Alley
+run. The main thread was in Winit cursor grab for 282 of 2,461 samples,
+280 waiting on the window server. Bevy retries grab on every changed
+CursorOptions, even for an identical value. Skip the redundant write
+when the cursor is already released and visible. Preserve the explicit
+capture request on click. In the repeated sample, zero of 2,475 main
+thread samples were in cursor grab. The sampled West Alley median
+changed only from 116.8 to 117.1 FPS.
+
+Four paired runs used the FPS-19 protocol and the same executable.
+The control marked existing released cursor state changed on each
+PostUpdate to reproduce the original Winit work. No compiler activity
+was sampled during timing. This measures a background window, not
+active play with a captured mouse.
+
+| View | Median FPS before → after | Frames below 110 | p99 ms | Max ms |
+| --- | --- | --- | --- | --- |
+| West Alley | 118.98 → 119.90 | 134 → 109 | 10.50 → 10.78 | 15.81 → 13.42 |
+| Taxi | 139.32 → 165.49 | 112 → 40 | 11.12 → 10.19 | 26.51 → 19.76 |
+| Garden | 218.03 → 257.73 | 29 → 0 | 9.64 → 6.55 | 30.54 → 8.00 |
+| All | 144.83 → 184.88 | 275 → 149 | 10.62 → 10.32 | 30.54 → 19.76 |
+
+Each mode covers 1,120 frames per view, 3,360 total. Median FPS rose
+27.7%, 1% low rose 72.4 → 87.4 FPS, 5 ms hits rose 906 → 1,399 and
+the longest streak within a block stayed at four. Future background
+comparisons need this same cursor behavior on both sides.
+
+### Static directional depth experiment
+
+Built the local obeleh/bevy prototype on 92d0943 with
+`cargo --config 'paths=["tmp/pbr-21"]' build --release --locked --bin first-contact`.
+In the temporary client, mark fixed Embassy solids and non-pool box
+props after excluding moving plates. Split visible casters per cascade,
+bake static depth on a miss, copy it to the working array and draw moving
+casters each frame. At four 4096² Depth32Float layers the extra texture
+and each full copy cost 256 MiB apiece. The cache key tracks light,
+view, matrices, caster membership and revision. Asset reloads and
+pipeline changes still need explicit invalidation. The experiment
+logged refreshes to stderr, replaced with trace logging in the local
+fork branch perf/embassy-static-depth (0bdc129).
+
+Repeated the four alternating launches with FC_MODE=2, FC_FLIP=0,1,1,0.
+Saw 7,123 hits and 241 refreshes including warm-up and switches.
+Among 3,360 retained frames per mode, median FPS rose 151.11 → 155.24
+(0.176 ms saved), misses fell 647 → 507, 5 ms hits rose 873 → 918
+and max fell 33.70 → 25.22 ms. However p99 rose 11.55 → 12.75 ms
+and the longest streak rose 14 → 23 frames. Taxi accounted for 97
+fewer misses while Garden added 12. Excluding launch two with compiler
+activity, median rose 153.62 → 155.00 (+0.9%, 2,520 frames each), p99
+rose 11.98 → 13.01 ms and West Alley fell 115.21 → 113.97 FPS.
+
+Compared twelve 2560×1440 no-bot pairs. Mean absolute differences
+were below 0.50 on an 8-bit scale. Inspected West Alley, Taxi, Garden,
+interior and night vision. No obvious missing shadows in those views.
+These checks cannot establish correctness during motion or asset changes.
+Keep the prototype local. It missed the savings target and prolonged
+dips. The game keeps its existing renderer and dependency pin.
+
+### Release verification
+
+Repeated the FPS-19 release commands using base fe5294a, executable
+tmp/done21 and report tmp/live21a.txt. The client suite passed 421
+tests, one ignored. Formatting, diff and changed-line lint passed.
+The release used the pinned fork without experimental switches.
+No compiler activity was sampled. All 2,016 frames after 2,016 warm-up
+frames rendered at 2560×1440. Median 161.5 FPS, 1% low 90.3 FPS,
+p99 10.04 ms, max 17.35 ms. Fixed simulation p99 0.27 ms. There
+were 724 frames within 5 ms, 42 below 110 FPS (longest four), and
+21 below 100 FPS (longest one). Separate launches had different
+background load and bot movement. Use the paired results for attribution.
+
+West Alley accounted for 27 misses, Taxi 14 and Garden one. All 27 in
+West Alley occurred while alive with no muzzle light or fog volume.
+Investigate that steady view next, separating opaque shading and
+geometry submission from full-screen passes. A steady 110 FPS floor,
+200 FPS, and any benefit with the mouse captured remain unverified.
+
+## FPS-22 · Reduce West Alley stalls
+
+DONE. The performance trials used main 160a8f3 and the FPS-21 cursor and logging fixes.
+Separate opaque pixel cost from geometry submission, shadow rendering
+and other layers with temporary render controls. Use the FPS-19
+six-bot offscreen route at High 1440p MSAA 4× after 2,016 warm-up
+frames. Target more than 1% improvement in the affected view with
+fewer frames over 9.09 ms. Compare p99, max, longest streak and
+5 ms hits. Restore all layers and compare matched views before keeping
+an optimization. Preserve lighting, moving foliage and player detail.
+
+### Attribution and GPU queue depth
+
+The new Embassy revision is cbec6a3c10cf. The unbounded six-bot
+baseline on 30cab61 overlapped a build. Median 129.1 FPS, p99
+45.01 ms, max 91.69 ms and 781 of 2,016 frames over 9.09 ms.
+Several subsequent runs also overlapped a second game.
+
+A temporary build used the pinned engine sources with per-frame
+render diagnostics in bevy_core_pipeline and bevy_pbr. Scissoring
+opaque draws to one pixel retains geometry submission and removes
+almost all raster work. Skipping those draws also removes encoding
+and geometry. Neither test removes CPU phase preparation. Other
+modes isolate alpha mask, sky and transparency together, and sun
+draws by cascade. These controls are only for attribution. Skipping
+an opaque draw also changes depth and later overdraw.
+
+In an unbounded run the slow intervals shifted well past camera
+changes. Registered queue completion callbacks after render submission
+and sampled the distance to the latest completed frame every tenth
+render update. In the measured lap, the West Alley median gap was
+114 frames, Taxi 105 and Garden 92.5. Peak 114. This is a pipeline
+backlog measurement including callback delivery. There was other
+work on the host. A busy GPU can move the cost into the next
+84-frame block. Discard unbounded short-block results for GPU
+attribution, including earlier renderer trials. Recheck the size
+of the FPS-21 cursor gain with a bounded queue as well.
+
+Added FC_FRAME_QUEUE=3 for offscreen timings with FC_FRAME_LOG.
+An ordered completion marker after the render graph bounds the
+frames in flight. A temporary probe confirmed a maximum gap of
+three frames before waiting. It initially ran before RenderApp
+existed, so moved it after plugin installation. Unset or zero
+preserves the original protocol. This setting adds a submission
+and can stall the renderer. Keep it identical in both variants.
+
+### Which work matters
+
+Two reversed, queue-limited trials ran sixteen 42-frame blocks per
+view, cycling eight modes and reversing, retaining offsets 10–37.
+Pooled West Alley medians across 112 intervals per mode follow.
+Both launches had background work, heavier on the first. These
+are overlapping diagnostic costs. The camera test without opaque
+pixels also allows later draws behind them to reach the screen.
+
+| Diagnostic | West Alley ms |
+| --- | ---: |
+| Full frame | 16.61 |
+| Scissor camera opaque to 1 pixel | 13.44 |
+| Skip camera opaque draws | 12.88 |
+| Skip combined alpha mask, sky and transparent draws | 15.28 |
+| Scissor shadow draws to 1 pixel | 8.16 |
+| Skip all shadow draws | 5.39 |
+| Skip two far cascades | 12.74 |
+| Skip two near cascades | 7.69 |
+
+Both orders identified the near shadow passes as more expensive
+than the far ones. In the fork test a conservative scissor around
+the camera slice already fitted by fit_shadows. Keep full resolution,
+the cascade matrices, overlap, filter footprint, wind and bias padding.
+
+### Hidden receivers
+
+A distant caster behind a wall can still shadow a visible surface.
+Project each of the wall's five inward-facing planes along the
+downward sunlight ray as far as the lowest receiver. Drop an
+inflated box only when the entire segment stays behind one opaque
+panel. Retain all candidates during volumetric fog, for shallow
+sunlight or missing receiver bounds. Leave near cascades unchanged.
+
+In the west view the two far lists fell from 774 + 299 entries to
+294 + 64. In four launches using FPS-19 alternating blocks and a
+three-frame queue, West Alley median rose 98.08 → 102.80 FPS
+(1,120 frames each), misses fell 764 → 712, p99 rose 17.80 → 18.30
+ms and max fell 80.24 → 75.41 ms. Two runs had concurrent builds or
+another game. The two without sampled contention gave 106.97 → 108.25
+FPS and 326 → 302 misses in West Alley. Taxi spent extra CPU work
+without removing casters. Across all views and launches the median
+fell 131.63 → 129.23 FPS and misses rose 1,273 → 1,278. Restrict
+the test to large panels the camera faces and repeat.
+
+### Cursor retest
+
+Recreated the redundant Winit notification in the control as in
+FPS-21, with the three-frame limit on both sides. One run without
+sampled build or game contention gave median 164.58 → 169.02 FPS
+(+2.7%), p99 10.72 → 10.63 ms, max 14.46 → 14.76 ms and 69 → 86
+misses in 840 frames per mode. Garden had the clearest gain,
+241.28 → 268.96 FPS. A second run overlapped other work. Pooled
+median was 141.90 → 150.22 FPS, p99 16.86 → 13.81 ms, max 44.13 →
+19.34 ms and misses 407 → 368. The original 27.7% estimate is
+unreliable. This still only applies to an unfocused window.
+
+### Directional shadow scissors
+
+Keep all caster geometry. Convert the inward translation of each
+fitted cascade side into texels using the orthographic projection.
+Round outwards with four extra texels beyond the game's padded planes.
+Fall back for nonparallel planes, invalid bounds and normal unfitted
+maps. Scissors leave clear operations and the sampling transform
+alone. In West Alley the first cascade drew into a 3,201 × 2,950
+rectangle within the original 4,096² texture, about 44% less area.
+
+Two reversed launches on the same binary with the gated wall test on
+both sides had no sampled compiler or second game. Used the FPS-19
+blocks with FC_FRAME_QUEUE=3. Across 1,680 frames per mode median
+rose 160.38 → 178.09 FPS, p99 fell 10.14 → 8.94 ms, max fell
+11.34 → 10.33 ms, 1% low rose 94.4 → 107.7 FPS, 5 ms hits rose
+586 → 735, misses fell 157 → 11 and longest streak fell 2 → 1.
+West Alley rose 117.79 → 132.68 FPS, Taxi 162.69 → 173.94 FPS
+and Garden 245.88 → 316.36 FPS.
+
+The narrower wall test on its own gave 119.83 → 119.45 FPS in the
+target view, p99 11.02 → 10.72 ms, max 11.94 → 16.97 ms and
+178 → 157 misses (560 frames each). It missed the median target.
+With scissors active it also gave 119.47 → 119.61 FPS in the one
+uncontended West Alley comparison, with 93 → 98 misses. Across
+that lap the median fell 162.47 → 153.44 FPS and misses rose
+107 → 136. Drop the wall test.
+
+The first two runs of scissors alone overlapped CI and local builds.
+At median background use of 9.5 and 13.4 CPU cores, 1,680 frames
+per mode gave 123.44 → 115.92 FPS, p99 31.21 → 22.39 ms, max
+86.73 → 90.24 ms and 696 → 768 misses. This test showed no
+reliable improvement under build contention.
+
+Repeated the standalone comparison. The run without sampled compiler
+or game contention gave 164.11 → 180.78 FPS, p99 15.61 → 13.14 ms,
+max 20.92 → 28.55 ms, 5 ms hits 300 → 366 and 135 → 97 misses
+(840 frames each). West Alley improved 121.46 → 130.42 FPS and
+91 → 57 misses, Taxi 157.85 → 172.27 FPS and Garden 250.13 →
+315.81 FPS. The reversed run overlapped compilation.
+
+Across **all four standalone runs**, including three with sampled
+contention, 3,360 frames per mode, the same six bots, settings,
+three-frame queue and map revision produced the following results.
+
+| Metric | Full shadow area | Scissored |
+| --- | ---: | ---: |
+| Median FPS | 133.15 | 140.98 |
+| West Alley median FPS | 107.81 | 114.84 |
+| West Alley below 110 FPS | 587 | 491 |
+| Frames below 110 FPS | 1,100 | 967 |
+| Longest streak within a block | 24 | 30 |
+| Frames within 5 ms | 673 | 837 |
+| 1% low FPS | 24.7 | 34.0 |
+| p99 ms | 27.32 | 18.98 |
+| Maximum ms | 86.73 | 90.24 |
+
+The median and number of misses cleared the target. Worst-case
+time and longest streak regressed in the pooled data. The result
+does not establish a steady 110 or 200 FPS.
+
+### Local verification
+
+The initial comparison used Bevy f602199 on perf/embassy-shadow-scissor
+against the previous game pin 92d0943.
+For local verification only, tmp/pbr-21 supplies the candidate
+bevy_pbr sources with all other engine crates at the pinned revision.
+No temporary visibility modes, cursor overrides or timing probes
+remain in the release build. Set CARGO_TARGET_DIR to tmp/target.
+
+```sh
+cargo --config 'paths=["tmp/pbr-21"]' test --release --locked -p bevy_pbr --lib
+cargo --config 'paths=["tmp/pbr-21"]' build --release --locked --bin first-contact
+cargo test --release --locked -p fc-client --lib
+cargo fmt --all --check
+git diff --check
+python3 scripts/lint-changed.py 160a8f3 --release
+```
+
+All four renderer tests and 427 client tests passed, one client
+test ignored. No new changed-line lint findings. Formatting and
+diff checks passed. Compared 13 matched no-bot 1440p shots of
+West Alley, Taxi, Garden, a tunnel, interiors, doorway approaches
+and night vision after 126 frames per pose. Mean absolute RGB
+differences ranged from 0.018 to 0.724 on a 0–255 scale. No obvious
+loss of shadows. These stills do not cover every sun angle, fast
+motion, live multiplayer or other GPUs.
+
+Repeated the FPS-19 release command using scripts/background-app.sh,
+tmp/done22 and FC_FRAME_QUEUE=3. In tmp/live22.txt, after 2,016
+warm-up frames, 2,016 frames at 2560×1440 gave median 176.6 FPS,
+1% low 107.0 FPS, p99 8.90 ms, max 11.76 ms. 878 frames met 5 ms,
+11 missed 110 FPS, two missed 100 FPS and no misses were consecutive.
+Nine of the 11 misses were in West Alley, two immediately after
+switching to Taxi. No compiler or second game was sampled.
+
+The repeat tmp/live22b.txt had the same sample size and no sampled
+compiler or second game. Median 175.0 FPS, 1% low 102.8 FPS,
+p99 8.99 ms, max 12.65 ms, 878 frames within 5 ms, 17 below
+110 FPS and three below 100 FPS. Again, no consecutive misses.
+Both maxima were at sample 673, the second frame of Taxi. Check
+the cost of view changes separately from sustained West Alley load.
+
+### Integration with main
+
+Pin the published obeleh/bevy first-contact-0.18 revision
+336581362cd95ccb6d14be0b7223f07f7b881b5b in the workspace manifest
+and lockfile. Repeat the six-bot route on the latest Embassy with
+FC_FRAME_QUEUE=3 and no local source override. Track the remaining
+West Alley stalls and the first frames of Taxi in #574.

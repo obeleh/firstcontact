@@ -971,10 +971,11 @@ fn launch(
     };
     let reference_size =
         shots.is_some() && std::env::var("FC_SHOT_1440P").is_ok_and(|value| value == "1");
+    let offscreen = reference_size
+        && (practice || (link.is_none() && !lobby))
+        && std::env::var("FC_SHOT_OFFSCREEN").is_ok_and(|v| v == "1");
     if reference_size {
-        if (practice || (link.is_none() && !lobby))
-            && std::env::var("FC_SHOT_OFFSCREEN").is_ok_and(|v| v == "1")
-        {
+        if offscreen {
             app.add_systems(PostStartup, dev_shot::offscreen);
         }
         // A macOS window can open one logical point taller after creation.
@@ -1328,7 +1329,7 @@ fn launch(
         );
     debug_geometry::configure(&mut app);
     watch::configure(&mut app);
-    frame_log::install(&mut app);
+    frame_log::install(&mut app, offscreen);
     warn_if_translated(&mut app);
     app.run();
 }
@@ -1515,6 +1516,16 @@ impl WeaponScroll {
     }
 }
 
+// Bevy sends every Changed<CursorOptions> to the window server, even
+// if only an identical grab mode was written. Still retry a failed
+// release, since Winit restores the previous grab mode on failure.
+fn release_cursor(cursor: &mut Mut<CursorOptions>) {
+    if !cursor.visible || cursor.grab_mode != CursorGrabMode::None {
+        cursor.visible = true;
+        cursor.grab_mode = CursorGrabMode::None;
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn input(
     mut detail: ResMut<scene::Detail>,
@@ -1579,8 +1590,7 @@ fn input(
     }
     // Consume the closing click as well as clicks used to edit bindings.
     if std::mem::replace(&mut *menu_was_open, prefs.open) || prefs.open {
-        cursor.visible = true;
-        cursor.grab_mode = CursorGrabMode::None;
+        release_cursor(&mut cursor);
         c.active = false;
         c.fire = false;
         c.held = false;
@@ -1600,8 +1610,7 @@ fn input(
     }
     let offline = link.is_none();
     if let Some(session) = link.as_mut().filter(|session| session.error.is_some()) {
-        cursor.visible = true;
-        cursor.grab_mode = CursorGrabMode::None;
+        release_cursor(&mut cursor);
         *c = default();
         *p = default();
         session.reconnect(window.focused && keys.just_pressed(KeyCode::Enter));
@@ -1740,8 +1749,7 @@ fn input(
         || overlays.5.just_closed
         || overlays.7.open
     {
-        cursor.visible = true;
-        cursor.grab_mode = CursorGrabMode::None;
+        release_cursor(&mut cursor);
         c.active = false;
         c.fire = false;
         c.held = false;
@@ -3280,6 +3288,29 @@ fn display(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn releasing_a_visible_free_cursor_does_not_notify_winit_again() {
+        let mut world = World::new();
+        let entity = world
+            .spawn(CursorOptions {
+                grab_mode: CursorGrabMode::Locked,
+                visible: false,
+                ..default()
+            })
+            .id();
+        world.clear_trackers();
+        let mut cursor = world.get_mut::<CursorOptions>(entity).unwrap();
+        release_cursor(&mut cursor);
+        assert!(cursor.is_changed());
+        assert!(cursor.visible);
+        assert_eq!(cursor.grab_mode, CursorGrabMode::None);
+
+        world.clear_trackers();
+        let mut cursor = world.get_mut::<CursorOptions>(entity).unwrap();
+        release_cursor(&mut cursor);
+        assert!(!cursor.is_changed());
+    }
+
     #[test]
     fn touch_scroll_cycles_once_per_burst_and_wheel_ticks_stay_discrete() {
         let start = std::time::Instant::now();

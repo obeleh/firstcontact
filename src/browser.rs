@@ -1,10 +1,7 @@
 //! Discovery runs off the render thread. A successful selection hands the live
 //! connection to the same prediction code as a direct --connect launch.
 use super::{Controls, Player, Range, hud_style, muzzle_flash, net};
-use bevy::{
-    prelude::*,
-    window::{CursorGrabMode, CursorOptions},
-};
+use bevy::{prelude::*, window::CursorOptions};
 use serde::Deserialize;
 use std::{
     io,
@@ -283,8 +280,7 @@ pub(super) fn browse(
         flashes.clear_local();
         *c = default();
         p.jog = false;
-        cursor.visible = true;
-        cursor.grab_mode = CursorGrabMode::None;
+        super::release_cursor(&mut cursor);
         b.joining = None;
         b.refresh();
         b.status = format!("Disconnected: {reason}. Select a server or press R to retry.");
@@ -302,8 +298,7 @@ pub(super) fn browse(
         c.jump = false;
         c.reload = false;
         p.jog = false;
-        cursor.visible = true;
-        cursor.grab_mode = CursorGrabMode::None;
+        super::release_cursor(&mut cursor);
     }
     set_panel(
         &mut layout_nodes,
@@ -394,8 +389,7 @@ pub(super) fn browse(
         flashes.clear_local();
         *c = default();
         p.jog = false;
-        cursor.visible = true;
-        cursor.grab_mode = CursorGrabMode::None;
+        super::release_cursor(&mut cursor);
         b.joining = None;
         b.refresh();
         b.status = "Disconnected. Choose a server or press Esc for offline play.".into();

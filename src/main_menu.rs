@@ -366,8 +366,7 @@ pub(super) fn update(
     c.fire = false;
     c.held = false;
     c.aim.block();
-    cursor.visible = true;
-    cursor.grab_mode = CursorGrabMode::None;
+    super::release_cursor(&mut cursor);
     for (choice, interaction, mut color) in &mut buttons {
         if !interaction.is_changed() {
             continue;
