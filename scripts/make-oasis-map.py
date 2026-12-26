@@ -1227,7 +1227,7 @@ for i in range(46):
     u, v = POOL[0] + rr * math.cos(theta), POOL[1] + rr * math.sin(theta)
     x, z = world(u, v)
     w = r(2.6, 4.0)
-    deco("sphere", (x, max(hw(x, z), -0.18) - 0.1, z), (w, 0.22, r(1.2, 1.9)), 0xA8977E, 0.55, 0.0,
+    deco("sphere", (x, max(hw(x, z), -0.18) - 0.1, z), (w, 0.22, r(1.2, 1.9)), 0x897456, 0.89, 0.0,
          yaw_q(theta + r(-0.2, 0.2)))
 # Reed beds in the shallows: tapered reed tufts (cut-out cards, no bare
 # sticks) grouped in irregular stands, tall and dense in the middle of a
@@ -1279,8 +1279,8 @@ def shore(theta, k):
 
 
 # The waterline itself, banded like a real shore: a dark, glossy lip of
-# saturated sand right at the water, a thin pale lap line where the ripples
-# break, a damp middle band and, highest, a crust of dried salt and silt
+# saturated sand right at the water, a damp middle band and, highest,
+# a crust of dried salt and silt
 # left by a higher water level. Bands wander in width so the edge never
 # reads as a drawn outline.
 r = Rng(9091)
@@ -1289,12 +1289,8 @@ for i in range(64):
     k = waterline(theta)
     tang = theta + math.pi / 2
     x, z = shore(theta, k * r(1.0, 1.025))
-    deco("sphere", (x, max(hw(x, z), -0.14) - 0.065, z), (r(2.2, 3.4), 0.20, r(0.9, 1.4)), 0x443626, 0.6,
+    deco("sphere", (x, max(hw(x, z), -0.14) - 0.065, z), (r(2.2, 3.4), 0.20, r(0.9, 1.4)), 0x443626, 0.91,
          0.0, yaw_q(tang + math.pi / 2 + r(-0.15, 0.15)))
-    if r() < 0.8:
-        x, z = shore(theta, k * r(0.992, 1.0))
-        deco("box", (x, -0.118, z), (r(1.2, 2.6), 0.008, r(0.08, 0.18)), 0xC9D6D4, 0.25, 0.0,
-             yaw_q(tang + math.pi / 2 + r(-0.12, 0.12)), opacity=r(0.35, 0.55))
     if i % 2 == 0:
         x, z = shore(theta, k * r(1.1, 1.17))
         deco("sphere", (x, hw(x, z) - 0.045, z), (r(1.4, 2.8), 0.1, r(0.3, 0.6)), 0xD4C9AE, 0.97, 0.0,
