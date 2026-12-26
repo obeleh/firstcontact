@@ -2152,7 +2152,7 @@ pub(super) fn mesh_details(
 
 // Intersect the sprays through the branch, with a third sloping plane
 // visible from below. Unlike a textured box this has no stretched edge faces.
-fn blossom_cluster(trailing: bool) -> Mesh {
+fn plant_cluster(trailing: bool) -> Mesh {
     let card = Mesh::from(Rectangle::new(1., 1.));
     let mut mesh = card.clone();
     for rotation in [
@@ -2170,6 +2170,17 @@ fn blossom_cluster(trailing: bool) -> Mesh {
         )
         .expect("identical rectangle layouts");
     }
+    // Light one rounded canopy rather than three differently lit rectangles.
+    // The foliage pass keeps this shading on the back of each cutout too.
+    let normals: Vec<_> = mesh
+        .attribute(Mesh::ATTRIBUTE_POSITION)
+        .unwrap()
+        .as_float3()
+        .unwrap()
+        .iter()
+        .map(|&[x, y, z]| Vec3::new(x, 0.75 + y, z).normalize().to_array())
+        .collect();
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
     mesh
 }
 
@@ -2296,11 +2307,11 @@ fn spawn_map_visuals(
         }
         let mesh = match prop.shape {
             Shape::Box if m.texture == Some(Texture::CherrySpray) => bloom
-                .get_or_insert_with(|| meshes.add(blossom_cluster(false)))
+                .get_or_insert_with(|| meshes.add(plant_cluster(false)))
                 .clone(),
             Shape::Box if matches!(m.texture, Some(Texture::CherryTrail | Texture::ReedBed)) => {
                 trail
-                    .get_or_insert_with(|| meshes.add(blossom_cluster(true)))
+                    .get_or_insert_with(|| meshes.add(plant_cluster(true)))
                     .clone()
             }
             Shape::Box if m.texture == Some(Texture::Geranium) => {

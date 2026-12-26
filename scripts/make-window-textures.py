@@ -53,5 +53,11 @@ plaster = Image.new("L", (512, 512), 224)
 for scale, spread in ((8, 4), (32, 4), (128, 6), (512, 9)):
     grain = Image.new("L", (scale, scale))
     grain.putdata([round(rng.gauss(128, spread)) for _ in range(scale*scale)])
-    plaster = ImageChops.add(plaster, grain.resize(plaster.size, Image.Resampling.BICUBIC), offset=-128)
+    # Pad the bicubic filter with neighbouring tiles to wrap the grain at seams.
+    tiled = Image.new("L", (3 * scale, 3 * scale))
+    for row in range(3):
+        for col in range(3):
+            tiled.paste(grain, (col * scale, row * scale))
+    detail = tiled.resize(plaster.size, Image.Resampling.BICUBIC, box=(scale, scale, 2 * scale, 2 * scale))
+    plaster = ImageChops.add(plaster, detail, offset=-128)
 plaster.convert("RGB").save("assets/limewash.png")
