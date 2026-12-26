@@ -25,6 +25,8 @@ use std::sync::{Arc, OnceLock, RwLock};
 
 pub const SCHEMA: u32 = 2;
 pub const SPAWN_SLOTS: usize = 4;
+/// Most reserve respawn pockets a map may name (#750).
+pub const MAX_FALLBACK_SPAWNS: usize = 8;
 
 // --- Hard limits applied to every parsed MapFile ----------------------
 //
@@ -73,6 +75,10 @@ pub struct MapFile {
     pub models: Vec<MapModel>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hideouts: Vec<[f32; 2]>,
+    /// Reserve respawn pockets (#750), `(x, z)`: a team respawns here only
+    /// when none of its own spawns is safe. Older clients ignore them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fallback_spawns: Vec<[f32; 2]>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stations: Vec<[f32; 2]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -781,6 +787,8 @@ pub struct MapDetails {
     pub lights: Vec<MapLight>,
     pub models: Vec<MapModel>,
     pub spawns: Vec<[f32; 2]>,
+    /// Reserve respawn pockets used when a team's own spawns are unsafe (#750).
+    pub fallback_spawns: Vec<[f32; 2]>,
     pub hideouts: Vec<[f32; 2]>,
     pub stations: Vec<[f32; 2]>,
     pub terrain: Option<TerrainMesh>,
@@ -1093,6 +1101,17 @@ impl MapFile {
         for (i, pos) in self.hideouts.iter().enumerate() {
             for &v in pos {
                 check_coord("hideout", i, "", v, MAX_COORD)?;
+            }
+        }
+        if self.fallback_spawns.len() > MAX_FALLBACK_SPAWNS {
+            return Err(invalid(format!(
+                "map has {} fallback spawns, max {MAX_FALLBACK_SPAWNS}",
+                self.fallback_spawns.len()
+            )));
+        }
+        for (i, pos) in self.fallback_spawns.iter().enumerate() {
+            for &v in pos {
+                check_coord("fallback spawn", i, "", v, MAX_SPAWN_COORD)?;
             }
         }
         if self.stations.len() > SPAWN_SLOTS || (self.id != "range" && !self.stations.is_empty()) {
@@ -1443,6 +1462,7 @@ impl MapFile {
             lights: self.lights.clone(),
             models: self.models.clone(),
             spawns: self.spawns.iter().map(|s| s.pos).collect(),
+            fallback_spawns: self.fallback_spawns.clone(),
             hideouts: self.hideouts.clone(),
             stations: self.stations.clone(),
             terrain: self.terrain.clone(),
@@ -5394,6 +5414,331 @@ mod waldau_tests {
             .count();
         assert!(trees >= 200, "{trees} trees");
         assert!(file.models.len() >= 100, "vineyard rows");
+    }
+}
+
+/// The overgrown temple garden (#750), from `scripts/make-temple-map.py`.
+#[cfg(test)]
+mod temple_tests {
+    use super::*;
+    use crate::sim::{Player, STAND_HEIGHT};
+    use bevy::math::{vec2, vec3};
+
+    const DECK_TOP: f32 = 1.23;
+
+    fn temple() -> (MapFile, Range) {
+        let bytes = std::fs::read(bundled("assets/maps/temple.map.json")).expect("temple map");
+        assert!(bytes.len() <= MAX_LAYOUT_BYTES);
+        let file: MapFile = serde_json::from_slice(&bytes).expect("temple parses");
+        let map = serde_json::from_slice::<MapFile>(&bytes)
+            .unwrap()
+            .to_range(Level::Castle)
+            .expect("temple validates");
+        (file, map)
+    }
+
+    /// Plan metres east (`u`) and north (`v`) to world `(x, z)`.
+    fn plan(u: f32, v: f32) -> (f32, f32) {
+        (-v, -u)
+    }
+
+    /// The stream's centre line, as the generator draws it.
+    fn stream_u(v: f32) -> f32 {
+        -48. + 7. * (v / 16. + 0.5).sin() + 3.5 * (v / 6.5).sin()
+    }
+
+    /// The ground under plan `(u, v)`, below anything higher than `below`.
+    fn ground(map: &Range, u: f32, v: f32, below: f32) -> f32 {
+        let (x, z) = plan(u, v);
+        map.ray(vec3(x, below, z), Vec3::NEG_Y, 50.)
+            .unwrap()
+            .point
+            .y
+    }
+
+    /// Walks from plan `(u, v)` towards a plan heading for `seconds` and
+    /// returns where the walker ends up.
+    fn walk(map: &Range, u: f32, v: f32, heading: (f32, f32), seconds: f32) -> Vec3 {
+        let (x, z) = plan(u, v);
+        let (dx, dz) = (-heading.1, -heading.0);
+        let mut p = Player {
+            feet: vec3(x, ground(map, u, v, 3.), z),
+            yaw: (-dx).atan2(-dz),
+            ..Default::default()
+        };
+        for _ in 0..(seconds / crate::net::DT) as usize {
+            p.walk(map, vec2(0., -1.), false, crate::net::DT);
+        }
+        p.feet
+    }
+
+    /// A level ray at plan `(u, v)` towards `heading`, `y` above the ground.
+    fn shot(
+        map: &Range,
+        u: f32,
+        v: f32,
+        y: f32,
+        heading: (f32, f32),
+        reach: f32,
+    ) -> Option<&'static str> {
+        let (x, z) = plan(u, v);
+        let dir = vec3(-heading.1, 0., -heading.0).normalize();
+        map.ray(vec3(x, y, z), dir, reach).map(|h| h.name)
+    }
+
+    #[test]
+    fn temple_is_listed_and_loads_into_the_custom_map_slot() {
+        assert!(bundled_maps().contains("temple"));
+        assert_eq!(level_for_slug("temple"), Level::Castle);
+        let (file, map) = temple();
+        assert_eq!(file.id, "temple");
+        assert_eq!(map.5.terrain.as_ref().unwrap().texture, Texture::Soil);
+    }
+
+    #[test]
+    fn the_garden_plays_inside_a_150_m_square_in_a_100_m_mountain_valley() {
+        let (file, map) = temple();
+        for (u, v) in [(-74.5, -30.), (74.5, 30.), (20., -74.5), (-20., 74.5)] {
+            let (x, z) = plan(u, v);
+            let feet = vec3(x, ground(&map, u, v, 20.), z);
+            assert!(map.fits(feet, STAND_HEIGHT), "({u}, {v}) at {feet}");
+        }
+        // Invisible banks close every edge behind the bamboo thickets.
+        for (x, z) in [(-77f32, 10f32), (77., 10.), (10., -77.), (10., 77.)] {
+            for y in [1., 15., 30.] {
+                let inside = vec3(x.clamp(-74.5, 74.5), y, z.clamp(-74.5, 74.5));
+                let out = vec3(x, y, z) - inside;
+                assert!(
+                    map.ray(inside, out.normalize(), out.length() + 0.1)
+                        .is_some(),
+                    "the edge at ({x}, {y}, {z}) is open"
+                );
+            }
+        }
+        let t = map.5.terrain.as_ref().unwrap();
+        let reach = t.origin[0].abs().min(t.origin[1].abs());
+        assert!(reach >= 175., "the backdrop reaches {reach} m");
+        // Steep embankments just outside, mountains beyond.
+        for (u, v) in [(0., 84.), (84., 0.), (0., -84.), (-84., 30.)] {
+            let (x, z) = plan(u, v);
+            assert!(t.sample(x, z).unwrap().0 > 5., "embankment at ({u}, {v})");
+        }
+        for (u, v) in [(30., 160.), (160., -40.), (40., -165.), (-165., 60.)] {
+            let (x, z) = plan(u, v);
+            assert!(t.sample(x, z).unwrap().0 > 35., "mountain at ({u}, {v})");
+        }
+        // Distant pagodas: tall red towers well outside the bounds.
+        let pagodas = file
+            .decorations
+            .iter()
+            .filter(|d| d.material.color == 0xA4423A && d.pos[0].abs().max(d.pos[2].abs()) > 100.)
+            .count();
+        assert!(pagodas >= 4, "{pagodas} pagodas");
+    }
+
+    #[test]
+    fn the_open_pavilion_stands_at_the_centre_on_a_raised_base() {
+        let (_, map) = temple();
+        // The deck is up the steps from every side, and its planks creak.
+        for heading in [(1., 0.), (-1., 0.), (0., 1.), (0., -1.)] {
+            let start = (-16. * heading.0, -16. * heading.1);
+            let end = walk(
+                &map,
+                start.0 + 3. * heading.1,
+                start.1 + 3. * heading.0,
+                heading,
+                3.,
+            );
+            assert!((end.y - DECK_TOP).abs() < 0.05, "from {start:?}: {end}");
+            assert_eq!(map.ground_surface(end), Some("wood"), "{end}");
+        }
+        // No walls: level shots across the deck leave through every side.
+        for along in [-4.675, 0., 4.675] {
+            for heading in [(1., 0.), (-1., 0.), (0., 1.), (0., -1.)] {
+                let (u, v): (f32, f32) = (along * f32::abs(heading.1), along * f32::abs(heading.0));
+                assert_eq!(
+                    shot(&map, u, v, DECK_TOP + 1.4, heading, 13.),
+                    None,
+                    "({u}, {v}) {heading:?}"
+                );
+            }
+        }
+        // Cedar pillars and the base are hard cover; the tiled roof stops
+        // a lobbed grenade.
+        let (px, pz) = (7., 7.);
+        let hit = map
+            .ray(vec3(px, DECK_TOP + 1., pz + 5.), Vec3::NEG_Z, 6.)
+            .unwrap();
+        assert_eq!(hit.name, "timber");
+        let pillars = map
+            .0
+            .iter()
+            .filter(|s| s.name == "timber" && s.pose.translation.y > 2.)
+            .count();
+        assert!(pillars >= 16, "{pillars} pillars");
+        assert!(map.0.iter().any(|s| s.name == "timber" && s.size.x >= 0.7));
+        let up = map
+            .ray(vec3(4.7, DECK_TOP + 1.5, 0.), Vec3::Y, 10.)
+            .unwrap();
+        assert_eq!(up.name, "roof");
+        let drop = map.ray(vec3(3., 30., 3.), Vec3::NEG_Y, 30.).unwrap();
+        assert_eq!(drop.name, "roof", "grenades from above land on the roof");
+        assert_eq!(shot(&map, 0., -14., 0.6, (0., 1.), 6.), Some("stair"));
+        assert_eq!(shot(&map, 6., -14., 0.6, (0., 1.), 6.), Some("stone"));
+    }
+
+    #[test]
+    fn the_western_stream_is_slow_and_loud_to_wade_and_its_bridges_are_quiet() {
+        let (file, map) = temple();
+        // The bed is shallow water from the north edge to the south edge.
+        for v in (-72..=72).step_by(4).map(|v| v as f32) {
+            if (v - 24.).abs() < 2. || (v + 27.).abs() < 2. {
+                continue;
+            }
+            let (x, z) = plan(stream_u(v), v);
+            let feet = vec3(x, map.surface_height(x, z).unwrap(), z);
+            assert_eq!(map.ground_surface(feet), Some("water"), "v = {v}");
+            assert!((feet.y + 0.45).abs() < 0.05, "v = {v}: {feet}");
+        }
+        assert!(file.decorations.iter().any(|d| {
+            d.material.opacity.is_some() && (d.pos[1] + 0.12).abs() < 0.01 && d.size[2] > 20.
+        }));
+        // It winds: no straight sightline down the bed.
+        let swing = (-70..70)
+            .map(|v| stream_u(v as f32))
+            .fold((f32::MAX, f32::MIN), |(lo, hi), u| (lo.min(u), hi.max(u)));
+        assert!(swing.1 - swing.0 > 12., "{swing:?}");
+        // Wading halves the pace; open moss does not.
+        let along = |v: f32| {
+            let d = 7. / 16. * (v / 16. + 0.5).cos() + 3.5 / 6.5 * (v / 6.5).cos();
+            (d, 1.)
+        };
+        let wade = walk(&map, stream_u(0.), 0., along(0.), 1.);
+        let (sx, sz) = plan(stream_u(0.), 0.);
+        let waded = vec2(wade.x - sx, wade.z - sz).length();
+        let dry = walk(&map, -4., -13., (1., 0.), 1.);
+        let (dx, dz) = plan(-4., -13.);
+        let walked = vec2(dry.x - dx, dry.z - dz).length();
+        assert!(waded < 0.7 * walked, "waded {waded} m, walked {walked} m");
+        // Two footbridges cross dry and soft-footed, one in each half.
+        for v in [24., -27.] {
+            let uc = stream_u(v);
+            let (x, z) = plan(uc, v);
+            let deck = map.surface_height(x, z).unwrap();
+            assert!(deck > 0.2, "bridge at {v}: {deck}");
+            assert_eq!(map.ground_surface(vec3(x, deck, z)), Some("bank"));
+            let end = walk(&map, uc + 7.5, v, (-1., 0.), 4.);
+            // World z is minus plan east: the walker reached the west bank dry.
+            assert!(-end.z < uc - 5. && end.y > 0., "crossed at {v}: {end}");
+        }
+    }
+
+    #[test]
+    fn bamboo_hides_while_boulders_logs_and_pillars_stop_rounds() {
+        let (file, map) = temple();
+        // Bamboo is all decoration: rounds and sight pass through a grove.
+        let y = ground(&map, 33., 20., 5.).max(ground(&map, 47., 20., 5.)) + 1.2;
+        assert_eq!(shot(&map, 33., 20., y, (1., 0.), 14.), None);
+        let stalks = file
+            .decorations
+            .iter()
+            .filter(|d| matches!(d.shape, Shape::Cylinder) && d.size[0] < 0.13 && d.size[1] > 6.)
+            .count();
+        assert!(stalks >= 1200, "{stalks} bamboo stalks");
+        // A mossy boulder and a fallen log stop them.
+        let y = ground(&map, 23., 30., 5.) + 0.6;
+        assert_eq!(shot(&map, 23., 30., y, (1., 0.), 8.), Some("stone"));
+        let (nu, nv) = (0.5f32, -0.866f32);
+        let (su, sv) = (20. - 3.5 * nu, 22. - 3.5 * nv);
+        let y = ground(&map, su, sv, 5.) + 0.35;
+        assert_eq!(shot(&map, su, sv, y, (nu, nv), 6.), Some("trunk"));
+        // Cherry trees in blossom, their trunks solid.
+        let blossom = file
+            .decorations
+            .iter()
+            .filter(|d| {
+                matches!(d.shape, Shape::Sphere)
+                    && matches!(d.material.color, 0xF7C6D4 | 0xF2B0C4 | 0xFBDDE6 | 0xEFA3BB)
+            })
+            .count();
+        assert!(blossom >= 100, "{blossom} blossom clouds");
+        assert!(file.solids.iter().filter(|s| s.name == "trunk").count() >= 25);
+        // Stone lanterns and stepping stones mark the old ways.
+        assert!(
+            map.0
+                .iter()
+                .filter(|s| s.name == "stone" && s.size.x == 0.6)
+                .count()
+                >= 12
+        );
+    }
+
+    #[test]
+    fn spawns_lie_behind_the_ruins_and_the_torii_with_reserve_pockets_east_and_west() {
+        let (file, map) = temple();
+        assert_eq!(file.spawns.len(), 4);
+        for s in &file.spawns {
+            let [x, z] = s.pos;
+            let y = map.surface_height(x, z).unwrap();
+            assert!(x.abs() > 60., "{s:?} at the north or south edge");
+            assert!(map.fits(vec3(x, y, z), STAND_HEIGHT));
+            let facing = vec3(-s.yaw.sin(), 0., -s.yaw.cos());
+            assert!(facing.x * -x.signum() > 0.99, "{s:?}");
+        }
+        // Ruins shelter the north (Gold) spawn, a vermilion torii the south.
+        let ruins = file
+            .solids
+            .iter()
+            .filter(|s| {
+                matches!(s.name.as_str(), "stone" | "column") && s.pos[0] < -50. && s.pos[0] > -62.
+            })
+            .count();
+        assert!(ruins >= 8, "{ruins} ruin stones");
+        let torii = file
+            .decorations
+            .iter()
+            .filter(|d| d.material.color == 0xC8452E && (d.pos[0] - 58.).abs() < 2.)
+            .count();
+        assert!(torii >= 4, "{torii} torii parts");
+        // Two reserve pockets per side, east and west, clear of the spawns.
+        let pockets = &file.fallback_spawns;
+        assert_eq!(pockets.len(), 4);
+        for side in [-1f32, 1.] {
+            let ours: Vec<_> = pockets.iter().filter(|p| p[0].signum() == side).collect();
+            assert_eq!(ours.len(), 2, "side {side}");
+            assert!(ours.iter().any(|p| p[1] < -55.) && ours.iter().any(|p| p[1] > 55.));
+            for p in ours {
+                let y = map.surface_height(p[0], p[1]).unwrap();
+                assert!(map.fits(vec3(p[0], y, p[1]), STAND_HEIGHT), "{p:?}");
+                for s in file.spawns.iter().filter(|s| s.pos[0].signum() == side) {
+                    let gap = vec2(p[0] - s.pos[0], p[1] - s.pos[1]).length();
+                    assert!(gap > 40., "{p:?} is {gap} m from {s:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_misty_spring_morning() {
+        let (file, _) = temple();
+        let env = file.environment.unwrap();
+        assert!(
+            env.fog_start.unwrap() >= 80.,
+            "mist beyond close combat range"
+        );
+        assert!(env.fog_end.unwrap() > 400.);
+        let sun = env.sun_direction.unwrap();
+        assert!(
+            sun[1] < 0.6 * vec3(sun[0], sun[1], sun[2]).length(),
+            "a low morning sun"
+        );
+        let trees = file
+            .scenery
+            .iter()
+            .filter(|s| matches!(s.name.as_str(), "fir" | "pine"))
+            .count();
+        assert!(trees >= 200, "{trees} trees on the ridges");
+        assert!(file.models.len() >= 60, "ferns and shrubs");
     }
 }
 

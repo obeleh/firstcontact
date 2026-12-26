@@ -2785,8 +2785,13 @@ const EMBASSY_STARTS: [(f32, f32); 16] = [
 /// surface. The outer ring lies beyond the 10 m a respawn keeps from anyone,
 /// so someone standing on a spawn leaves the outer sites free.
 fn spawn_ring_sites(map: &Range) -> Vec<Vec3> {
+    ring_sites(map, &map.5.spawns)
+}
+
+/// Each spawn and rings of sites round it at its own height.
+fn ring_sites(map: &Range, spawns: &[[f32; 2]]) -> Vec<Vec3> {
     let mut sites = vec![];
-    for &[x, z] in &map.5.spawns {
+    for &[x, z] in spawns {
         let Some(y) = map.surface_height(x, z) else {
             continue;
         };
@@ -2911,6 +2916,19 @@ fn respawn_site(
         Some(Team::Blue) => p.x >= center.x,
         None => true,
     };
+    // A map's reserve pockets (#750) open only once no home spawn is safe,
+    // so a pushed team re-enters from the flanks instead of the enemy's guns.
+    let home_safe = scored
+        .iter()
+        .any(|((near, seen, _), p)| (*near, *seen) == (0, false) && home(p));
+    if !home_safe && !map.5.fallback_spawns.is_empty() {
+        let pockets = free(&ring_sites(map, &map.5.fallback_spawns), SPAWN_CLEARANCE);
+        scored.extend(
+            pockets
+                .into_iter()
+                .map(|p| (spawn_danger(map, p, &enemies), p)),
+        );
+    }
     let safest = |sites: &[((usize, bool, u32), Vec3)], keep: &dyn Fn(&Vec3) -> bool| {
         sites
             .iter()
@@ -7839,6 +7857,105 @@ mod tests {
         for _ in 0..12 {
             let site = respawn_site(&map, Vec3::ZERO, Vec3::ZERO, &crowd, None, None).unwrap();
             assert!(near(site, zone(300., 60.)), "the one empty zone: {site}");
+        }
+    }
+
+    /// Reserve pockets (#750) stay shut while a home spawn is safe, and
+    /// open, ahead of the enemy's half, once campers hold every home spawn.
+    #[test]
+    fn a_pushed_team_respawns_in_its_reserve_pocket_not_across_the_map() {
+        let mut map = four_zone_map(vec![]);
+        let pocket = vec3(-40., 5., 300.);
+        map.5.fallback_spawns = vec![[pocket.x, pocket.z]];
+        let zone = |x: f32, z: f32| vec3(x, 5., z);
+        let near = |site: Vec3, at: Vec3| site.xz().distance(at.xz()) < 20.;
+        let gold = |occupied: &[Occupant]| {
+            respawn_site(
+                &map,
+                Vec3::ZERO,
+                Vec3::ZERO,
+                occupied,
+                None,
+                Some(Team::Gold),
+            )
+            .unwrap()
+        };
+        // Enemies in mid-field: the home zones are safe, so the pocket stays shut.
+        let mut occupied = vec![(zone(0., 0.), Some(Team::Blue))];
+        for _ in 0..24 {
+            let site = gold(&occupied);
+            assert!(site.x < -250., "home zone, not the pocket: {site}");
+        }
+        // Campers at both home zones: gold comes in from its pocket rather
+        // than crossing to the enemy's half.
+        occupied.extend([zone(-300., -60.), zone(-300., 60.)].map(|p| (p, Some(Team::Blue))));
+        for _ in 0..24 {
+            let site = gold(&occupied);
+            assert!(near(site, pocket), "reserve pocket: {site}");
+        }
+        // Blue's own spawns are safe, so blue never uses gold's pocket.
+        for _ in 0..24 {
+            let site =
+                respawn_site(&map, Vec3::ZERO, Vec3::ZERO, &[], None, Some(Team::Blue)).unwrap();
+            assert!(site.x > 250., "blue home zone: {site}");
+        }
+    }
+
+    /// On the temple map (#750), defenders driven off both north spawns
+    /// come back in through an east or west garden pocket on their own half.
+    #[test]
+    fn temple_defenders_pushed_off_their_spawns_respawn_in_a_garden_pocket() {
+        let bytes = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets/maps/temple.map.json"
+        ))
+        .unwrap();
+        let file: maps::MapFile = serde_json::from_slice(&bytes).unwrap();
+        let pockets: Vec<_> = file
+            .fallback_spawns
+            .iter()
+            .filter(|p| p[0] < 0.)
+            .copied()
+            .collect();
+        let homes: Vec<_> = file
+            .spawns
+            .iter()
+            .filter(|s| s.pos[0] < 0.)
+            .map(|s| s.pos)
+            .collect();
+        let map = file.to_range(Level::Castle).unwrap();
+        let near = |site: Vec3, spots: &[[f32; 2]]| {
+            spots
+                .iter()
+                .any(|p| site.xz().distance(Vec2::from_array(*p)) < 17.)
+        };
+        let feet = |p: [f32; 2]| vec3(p[0], map.surface_height(p[0], p[1]).unwrap(), p[1]);
+        let gold = |occupied: &[Occupant]| {
+            respawn_site(
+                &map,
+                Vec3::ZERO,
+                Vec3::ZERO,
+                occupied,
+                None,
+                Some(Team::Gold),
+            )
+            .unwrap()
+        };
+        // Attackers fighting at the pavilion: defenders use their own spawns.
+        let fight = [(vec3(0., 1.23, 4.), Some(Team::Blue))];
+        for _ in 0..16 {
+            let site = gold(&fight);
+            assert!(
+                near(site, &homes) && !near(site, &pockets),
+                "home spawn: {site}"
+            );
+        }
+        // Attackers on both north spawns: defenders enter from a pocket.
+        let camp: Vec<Occupant> = homes.iter().map(|&p| (feet(p), Some(Team::Blue))).collect();
+        for _ in 0..16 {
+            let site = gold(&camp);
+            assert!(near(site, &pockets), "garden pocket: {site}");
+            assert!(site.x < 0., "stays on the defenders' half: {site}");
         }
     }
 
