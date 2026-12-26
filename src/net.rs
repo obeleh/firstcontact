@@ -1181,6 +1181,7 @@ impl Default for TeamLimits {
 
 #[derive(Default)]
 struct Game {
+    last_loss: [Option<(u64, Vec3)>; 2],
     phase: Phase,
     until: u64,
     score: [i32; 2],
@@ -1222,6 +1223,92 @@ impl Game {
             ..Self::default()
         }
     }
+    /// Only scoreboard counts, friendly casualties and public round state
+    /// enter the plan. Reassign vacant posts by living bot rank.
+    fn squad(
+        &self,
+        tick: u64,
+        team: Team,
+        rank: usize,
+        allies: usize,
+        foes: usize,
+    ) -> crate::bot::Squad {
+        if self.phase != Phase::Live {
+            return Default::default();
+        }
+        let loss = self.last_loss[team.index()]
+            .filter(|(at, _)| tick.saturating_sub(*at) < 64 * 8)
+            .map(|(_, p)| p);
+        let mode = if self.snd {
+            GameMode::SearchAndDestroy
+        } else if self.capture {
+            GameMode::Capture
+        } else {
+            GameMode::Team
+        };
+        let site = mode.objective().map(|zone| {
+            // Attackers switch to defending the instant the site is planted.
+            let defending = self.snd
+                && if self.bomb_until.is_some() {
+                    Some(team) == self.attackers
+                } else {
+                    team == self.defenders()
+                };
+            let urgent = self.until.saturating_sub(tick) < 64 * 15
+                || self.bomb_until.is_some()
+                || self.capturing.is_some_and(|t| t != team);
+            let entrants = if defending {
+                0
+            } else if self.capture {
+                // Keep three inside even once progress starts.
+                if urgent { 4 } else { 3 }
+            } else if urgent || allies > foes {
+                2
+            } else {
+                1
+            };
+            crate::bot::SiteOrder {
+                center: zone.center,
+                radius: zone.radius,
+                guard: rank >= entrants,
+                slot: rank,
+            }
+        });
+        crate::bot::Squad {
+            site,
+            loss,
+            numbers: allies.cmp(&foes),
+        }
+    }
+
+    /// Bots must stay alive and eligible inside the site for a full
+    /// second. Use the same authoritative actions as /plant and /defuse.
+    fn bot_site_action(&mut self, tick: u64, bot: &mut Computer) -> Option<String> {
+        let team = bot.team?;
+        let plant = Some(team) == self.attackers;
+        if !self.snd
+            || self.phase != Phase::Live
+            || self.frozen(tick)
+            || tick >= self.until
+            || self.bomb_defused
+            || plant == self.bomb_until.is_some()
+            || !in_capture_zone(bot.player.feet, bot.player.health.hp > 0)
+        {
+            bot.site_ticks = 0;
+            return None;
+        }
+        bot.site_ticks += 1;
+        if bot.site_ticks < 64 {
+            return None;
+        }
+        bot.site_ticks = 0;
+        if plant {
+            self.plant_bomb(tick, team, bot.player.feet, true).ok()
+        } else {
+            self.defuse_bomb(team, bot.player.feet, true).ok()
+        }
+    }
+
     fn defenders(&self) -> Team {
         match self.attackers.unwrap_or(Team::Gold) {
             Team::Gold => Team::Blue,
@@ -1280,6 +1367,7 @@ impl Game {
     }
     /// Hold everyone at spawn from `tick`, then run the round clock.
     fn go_live(&mut self, tick: u64) {
+        self.last_loss = [None; 2];
         self.site = Site::Open;
         self.freeze_until = tick + u64::from(self.freeze) * 64;
         self.until = self.freeze_until + self.round_ticks();
@@ -2707,6 +2795,7 @@ fn launcher_hits(
     hits
 }
 struct Computer {
+    site_ticks: u8,
     id: u64,
     index: usize,
     skill: u8,
@@ -2737,6 +2826,7 @@ impl Computer {
             id,
             index,
             skill,
+            site_ticks: 0,
             brain: crate::bot::Bot::new(skill, (index as u64 + 1) * 7919 + tick),
             killer: None,
             spawn_feet: player.feet,
@@ -4473,11 +4563,25 @@ pub fn serve_with_art(
                 mates[humans..].sort_unstable_by_key(|m| std::cmp::Reverse(m.id));
                 bot.brain.see_team(&mates, &callouts);
                 bot.brain.assign_partner(humans, rank);
-                bot.brain.attack_mark(
+                let squad = game
+                    .as_ref()
+                    .zip(side)
+                    .map(|(g, team)| {
+                        g.squad(
+                            tick,
+                            team,
+                            rank,
+                            mates.len() + 1,
+                            opponents.iter().filter(|(_, p)| p.health.hp > 0).count(),
+                        )
+                    })
+                    .unwrap_or_default();
+                bot.brain.orders(
                     &map,
                     bot.player.feet,
                     rank,
                     attack_order(&combat.marks, side),
+                    squad,
                 );
                 actions[i] = bot.brain.think(&map, &mut nav, &bot.player, &opponents);
             }
@@ -4874,6 +4978,18 @@ pub fn serve_with_art(
             }));
         let mut tally = [0; 2];
         let ended = deaths(&scores, roster.clone());
+        if let Some(g) = game.as_mut().filter(|g| g.phase == Phase::Live) {
+            for &(victim, _) in &ended {
+                if let Some((_, Some(team), feet)) = peers
+                    .iter()
+                    .map(|p| (p.id, p.team, p.player.feet))
+                    .chain(bots.iter().map(|b| (b.id, b.team, b.player.feet)))
+                    .find(|(id, _, _)| *id == victim)
+                {
+                    g.last_loss[team.index()] = Some((tick, feet));
+                }
+            }
+        }
         credit_headshots(&mut scores, &ended, &events);
         credit_assists(&mut scores, &ended, &mut combat.damage);
         let changed = update_scores(&mut scores, roster, &mut tally);
@@ -4966,6 +5082,14 @@ pub fn serve_with_art(
                         if in_capture_zone(feet, true) {
                             in_zone[team.index()] += 1;
                         }
+                    }
+                }
+            }
+            if g.snd && peers.iter().any(|p| p.ack >= 128) {
+                for bot in &mut bots {
+                    if let Some(msg) = g.bot_site_action(tick, bot) {
+                        let notice = transport::Reply::Notice(msg);
+                        peers.retain_mut(|p| p.wire.send(&notice).is_ok());
                     }
                 }
             }
@@ -7315,6 +7439,89 @@ mod tests {
 
     /// #329: the match state names the team gaining on the zone, and
     /// nobody while it is empty, contested or between rounds.
+    #[test]
+    fn squad_orders_follow_live_objectives_and_forget_friendly_losses() {
+        let mut game = Game::new_capture();
+        assert!(game.squad(0, Team::Blue, 0, 3, 2).site.is_none());
+        game.phase = Phase::Live;
+        game.go_live(0);
+        game.last_loss[Team::Blue.index()] = Some((10, Vec3::X));
+        let order = game.squad(11, Team::Blue, 1, 3, 2);
+        assert!(order.numbers.is_gt());
+        assert_eq!(order.loss, Some(Vec3::X));
+        assert!(!order.site.unwrap().guard);
+        assert!(game.squad(11, Team::Gold, 1, 2, 3).loss.is_none());
+        game.capturing = Some(Team::Blue);
+        assert!(game.squad(11, Team::Blue, 3, 4, 3).site.unwrap().guard);
+        assert!(game.squad(522, Team::Blue, 1, 2, 3).loss.is_none());
+        game.go_live(12);
+        assert!(game.squad(12, Team::Blue, 0, 1, 1).loss.is_none());
+    }
+
+    #[test]
+    fn bots_must_hold_the_site_and_switch_duties_after_a_plant() {
+        let mut game = Game::new_snd();
+        game.phase = Phase::Live;
+        game.go_live(0);
+        let mut bot = Computer::new(Level::Range, 0, 3, 0);
+        bot.team = Some(Team::Gold);
+        bot.player.feet = Vec3::ZERO;
+        assert!(game.squad(1, Team::Blue, 0, 1, 1).site.unwrap().guard);
+        for tick in 1..64 {
+            assert!(game.bot_site_action(tick, &mut bot).is_none());
+        }
+        bot.player.feet = Vec3::X * 6.;
+        assert!(game.bot_site_action(64, &mut bot).is_none());
+        bot.player.feet = Vec3::ZERO;
+        for tick in 65..128 {
+            assert!(game.bot_site_action(tick, &mut bot).is_none());
+        }
+        assert!(game.bot_site_action(128, &mut bot).is_some());
+        assert_eq!(game.site, Site::Planted);
+        assert!(game.squad(129, Team::Gold, 0, 1, 1).site.unwrap().guard);
+        assert!(!game.squad(129, Team::Blue, 0, 1, 1).site.unwrap().guard);
+        bot.team = Some(Team::Blue);
+        for tick in 129..192 {
+            assert!(game.bot_site_action(tick, &mut bot).is_none());
+        }
+        assert!(game.bot_site_action(192, &mut bot).is_some());
+        assert_eq!(game.site, Site::Defused);
+    }
+
+    #[test]
+    fn a_bot_can_reach_the_embassy_objective() {
+        let map = Level::Embassy.build();
+        let mut game = Game::new_snd();
+        game.phase = Phase::Live;
+        game.go_live(0);
+        let mut nav = crate::nav::Nav::default();
+        for (x, z) in [(-11., -2.), (11., -2.)] {
+            let mut bot = Computer::new(Level::Embassy, 0, 3, 0);
+            bot.team = Some(Team::Gold);
+            bot.player.feet = vec3(x, 0., z);
+            for tick in 1..=64 * 25 {
+                nav.begin_tick();
+                bot.brain.orders(
+                    &map,
+                    bot.player.feet,
+                    0,
+                    None,
+                    game.squad(tick, Team::Gold, 0, 1, 1),
+                );
+                let input = bot.brain.think(&map, &mut nav, &bot.player, &[]);
+                input.apply(&mut bot.player, &map);
+                if in_capture_zone(bot.player.feet, true) {
+                    break;
+                }
+            }
+            assert!(
+                in_capture_zone(bot.player.feet, true),
+                "from {x} to {:?}",
+                bot.player.feet
+            );
+        }
+    }
+
     #[test]
     fn the_match_state_names_the_team_capturing_the_zone() {
         let mut game = Game::new_capture();

@@ -3,11 +3,32 @@
 Bots plan routes over the walkable ground of any map: the bundled native maps and maps converted
 from other formats. The code is in `src/nav.rs` and `src/bot.rs` (#177).
 
+## Objectives and squad decisions
+
+During live team rounds the server assigns objective posts in living bot seat order.
+A surviving bot takes over a vacant slot. Player binocular marks override automatic
+destinations. Bots still fight visible threats and take cover.
+
+- In Capture, up to three bots enter the circle. A fourth joins if the enemy is
+  capturing or less than 15 seconds remain. The rest guard approaches.
+- In Search & Destroy, one attacker approaches the site, with a second when ahead
+  in living players or short on time. After planting, attackers guard and up to two
+  defenders move in. Any eligible bot inside for one uninterrupted second can use
+  the same plant or defuse action as a player. Freeze time does not count.
+- An outnumbered bot without orders can regroup with the nearest ally when separated
+  by more than 10 m. Mobile fighters prefer 2 m more distance when behind and
+  2 m less when ahead. These decisions use living counts, never hidden enemy locations.
+- For eight seconds the team remembers its latest casualty position. Bots prefer
+  alternative patrol, flank and objective posts when choosing a new destination.
+  The memory resets each round.
+
 ## What a bot walks to
 
 - **A remembered enemy**: one it saw and lost sight of, or one it heard. When the memory moves more
-  than 4 m, the bot plans a new route.
-- **A patrol spawn**: when it knows of no enemy, it walks to a random spawn at least 10 m away, then
+  than 4 m, the bot plans a new route. For one second after losing visual contact,
+  skill 2+ bots can search up to 2 m ahead of the last observed movement. This changes
+  only the search destination. A wall, new radio report or sound cancels the estimate.
+- **A patrol spawn**: when it has no order or known enemy, it walks to a random spawn at least 10 m away, then
   picks another.
 
 A bot that can see its enemy fights as before: it advances, backs off and strafes without a route.
