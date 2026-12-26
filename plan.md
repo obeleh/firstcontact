@@ -264,7 +264,8 @@ GitHub Actions run 51290758714 on fc-linux-cross-02 passed at eb76e79 in 4m18s. 
 
 ## FPS-06 · Direct world and HUD output
 
-IN PROGRESS. Pin the Bevy renderer and opt in only the two game cameras.
+DONE in v0.268.1 (#766) with obeleh/bevy 3397efe. Only the two game
+cameras opt in.
 Keep the existing resolution, four MSAA samples, weapon, fog, glass and
 HUD. Compare stock and direct paths at High 1440p with six level-3 bots on
 Embassy after one full warm-up lap. Target a median offscreen FPS gain
@@ -275,5 +276,118 @@ Ran the four-launch command in docs/profiling.md on Apple M5 Pro at
 2175210 with obeleh/bevy a57a940. All 4,032 measured frames per path
 were 2560×1440. Stock and direct medians were 109.2 and 108.1 FPS.
 The p99 fell from 15.27 to 14.82 ms but max rose from 29.52 to
-33.67 ms. The two pairs gained 2.1% and lost 3.0%. The current build
-misses the cutoff. Verify active passes and visual parity before adoption.
+33.67 ms. The two pairs gained 2.1% and lost 3.0%. This earlier build
+missed the cutoff. The later fork also defers empty HUD clears. Its direct
+output is already enabled in both FPS-03 baselines.
+
+## FPS-03 · Limit work to visible shadow receivers
+
+IN PROGRESS. Compare the shipped v0.268.1 renderer with its stock path,
+then test conservative cascade culling on 23b5db6 with the same renderer
+and bot code in both modes. Keep 2560×1440 High, MSAA 4×, four 4096
+shadow maps, the existing light projection, fog and full distance. Preserve
+offscreen casters whose shadows reach the camera, including both cascades
+in a blend. Test a separate exclusion for the HUD camera's unused shadow
+lists. Warm up one complete Embassy lap with six level-3 bots, then time
+2,016 frames. Reverse block order and repeat whole launches. Retain game
+changes above 1% median FPS gain with consistent tails and matching views.
+Report p99, max, 1% low and the share within 5 ms. Inspect normal and
+night vision captures before keeping any change.
+
+As a second FPS-03 trial in the pinned Bevy fork, use the same padded
+side planes to scissor directional shadow draws. Large buildings that
+straddle the planes can still fill pixels outside the useful rectangle.
+Keep a full clear and unchanged texel coordinates. The fork has already cleared
+the adoption threshold. Require more than 1% median FPS for each new
+change in either repository with equivalent visuals and stable tails.
+
+Built with `cargo build --release --locked --bin first-contact`. Used
+the six-bot command in docs/profiling.md with FC_STOCK_RENDERER=0 in
+both builds. Used scripts/background-app.sh on M5 Pro Metal. Measured
+4,032 frames per build in release, candidate, candidate, release order.
+The local candidate includes #775. The v0.268.1 comparison also includes
+that change in bot behavior and every launch overlapped compilation.
+The v0.269.0 preview (23b5db6) and candidate have identical bot code.
+
+| Baseline | Median FPS | Pair gains | p99 ms | Max ms | 1% low FPS | ≤5 ms |
+| --- | --- | --- | --- | --- | --- | --- |
+| v0.268.1 | 111.4 → 114.9 | +10.4%, −5.2% | 20.54 → 45.09 | 139.25 → 77.86 | 24.1 → 18.2 | 0 → 19 |
+| v0.269.0 | 109.5 → 122.2 | +30.8%, +2.3% | 14.20 → 15.74 | 35.41 → 37.07 | 56.9 → 51.6 | 12 → 135 |
+
+In the v0.269.0 comparison the first pair had no sampled compiler during
+timing. Both runs in the second pair overlapped the Mac CI build. The
++11.6% pooled median is load sensitive. Slow frames still need work.
+
+Repeated the two game changes together against unmodified 23b5db6 in
+four local matches. In the temporary test build, each view used eight
+84-frame blocks in ABBA BAAB order. Reverse the order in alternate
+matches and retain offsets 10–79 to exclude switches. No compiler or
+second game was sampled. Both paths rendered 3,360 timed frames.
+Median rose 118.1 → 129.3 FPS (+9.48%), winning 38/48 adjacent pairs.
+West Alley gained 1.8%, taxi 12.7% and garden 21.7%. Mean world shadow
+entries fell from 12,483 to 7,373 and HUD entries from 19,973 to zero.
+The maximum fell from 27.82 to 24.07 ms and budget hits rose from
+0 to 106. But p99 rose from 12.72 to 14.95 ms and 1% low fell from 61.3
+to 58.0 FPS. Keep the candidate local pending a slow-frame investigation.
+Two shorter isolation tests disagreed between pooled and paired medians.
+There is no reliable separate FPS estimate for the HUD exclusion.
+
+In separate no-bot checks against v0.269.0, used FC_SHOT_DIR in place of
+FC_SHOT_TIMING_ONLY with FC_SHOT_SETTLE=96, repeating with FC_SHOT_ADS=1.
+Inspected 18 pairs at 1440p including normal, aiming and night vision.
+Mean absolute RGB differences were 0.06–1.54 out of 255. No obvious lost
+shadows. Moving silhouettes, smoke, rapid turns and other maps remain open.
+
+Rejected the fork scissor trial. Used a temporary bevy_pbr override of
+3397efe and the same four-match block protocol, now with the game change
+always enabled. The draw rectangle covered 49.5% of the shadow texels.
+Across 3,360 samples per mode the pooled median fell 154.7 → 152.6 FPS.
+The paired median gain was 0.81% (27/48 wins). P99 fell 13.34 → 10.80 ms,
+max 28.43 → 25.99 ms and 1% low rose 60.8 → 76.0 FPS. Budget hits fell
+752 → 697. One mixed-mode run reached 202.1 median FPS, but only 1,043
+of 2,016 frames met 5 ms. The previous run reached 142.8. The fork pin
+is unchanged.
+
+`cargo test --release --locked -p fc-client --lib` passed 405 tests with
+one ignored. Includes offscreen casters and the 2D compositor exclusion.
+`cargo fmt --all --check` and `python3 scripts/lint-changed.py origin/main --release` passed.
+
+## FPS · Next ten experiments
+
+TODO in priority order for six bots on Embassy. The targets below guide
+measurement. They are not projected FPS gains. Compare each change against
+the fastest retained build, then recheck combined costs. Use the same
+two-lap route, reverse order, include cuts in whole runs and separate
+concurrent builds. Require over 1% median FPS, no repeatable regression
+in slow frames and matching visuals. At 7.73 ms the cutoff saves about
+0.077 ms. Steady 200 FPS needs 5 ms including the slow frames.
+
+1. Draw the HUD on the 3D camera when sizes match. Remove one full-screen
+   image read and draw. Retain the compositor for night vision and scaling.
+2. Specialize the common opaque shader. Avoid irrelevant material branches
+   and skip sun lighting only where its contribution is zero. Target
+   10% less shading time in West Alley, including a glass and flash check.
+3. Instance repeated soldier gear across players using a shared mesh and
+   separate joint transforms. Cut gear submissions by 25% with six visible
+   players. Keep hit tests, silhouettes and animation timing unchanged.
+4. Sort opaque batches by approximate depth within compatible materials.
+   Test whether drawing large close walls first saves 10% of fragment
+   work without another depth pass or disturbing transparent draw order.
+5. Keep static shadow depth in reusable tiles. Redraw dynamic casters
+   each frame and invalidate moved geometry, sun and projection changes.
+   Save 0.25 ms after accounting for depth copies and tile management.
+6. Replace distant building detail with screen-error-bounded geometry.
+   Target 30% fewer distant triangles under 0.5 pixel error. Recalculate
+   for zoom and preserve windows, doorways and breakable cover.
+7. Retain static draw commands across frames. Refresh changed bins on
+   visibility, material, pipeline or mesh changes. Cut CPU queue time by
+   20% without expanding the bounds of individual objects.
+8. Share deformation across world and shadow passes. Start with two-bone
+   garments and wind-driven hedges. Require 15% less vertex processing
+   time including any compute pass and temporary buffers.
+9. Reject hidden actor parts as a group before doing individual render
+   preparation. Keep each actor that could contribute a visible shadow.
+   Cut hidden-player render CPU time by 25% while leaving simulation live.
+10. Reproject only validated smoke lighting samples under GPU pressure.
+    Keep new pixels, moving silhouettes, opacity and the HUD current.
+    Cut smoke p99 by 25% with three grenades and check the clear route too.
