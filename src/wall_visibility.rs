@@ -1,6 +1,7 @@
-//! Embassy static scenery only. Precompute groups at load, then cache the
-//! visibility of whole eye cells. Shadow views use independent sun masks.
+//! Cull directional shadows against their receiving camera slices on every map.
+//! Embassy also caches static scenery visibility by eye cell and sun direction.
 use bevy::ecs::system::EntityCommands;
+use bevy::{camera::CameraProjection, math::Vec3A};
 use bevy::{camera::visibility::VisibleEntities, prelude::*};
 use std::{
     any::TypeId,
@@ -310,6 +311,62 @@ pub(super) fn cull(
     });
 }
 
+// Only the portion of a sun cascade sampled by the camera needs casters.
+// Move its side planes inwards along their existing normals. They stay
+// parallel to sun rays, so off-screen objects can still cast into view.
+// Never move the near plane or change the light's actual projection.
+fn fit_receivers(
+    frustum: &mut bevy::camera::primitives::Frustum,
+    corners: [Vec3A; 8],
+    padding: f32,
+) {
+    use bevy::camera::primitives::{Frustum, HalfSpace};
+    for plane in &mut frustum.half_spaces[..Frustum::NEAR_PLANE_IDX] {
+        let normal = plane.normal();
+        let limit = corners
+            .iter()
+            .map(|&p| normal.dot(p))
+            .fold(f32::INFINITY, f32::min);
+        let d = padding - limit;
+        if d < plane.d() {
+            *plane = HalfSpace::new(Vec3::from(normal).extend(d));
+        }
+    }
+}
+
+pub(super) fn fit_shadows(
+    mut lights: Query<(
+        &bevy::light::CascadeShadowConfig,
+        &bevy::light::Cascades,
+        &mut bevy::camera::primitives::CascadesFrusta,
+    )>,
+    cameras: Query<(&GlobalTransform, &Projection), With<Camera3d>>,
+    hud: Query<(), (With<Camera2d>, Without<Camera3d>)>,
+) {
+    for (config, cascades, mut frusta) in &mut lights {
+        // Bevy builds cascades for all cameras, but prepares lights only
+        // for 3D views. Avoid testing every 3D caster again for the HUD.
+        frusta.frusta.retain(|camera, _| !hud.contains(*camera));
+        for (camera, views) in &mut frusta.frusta {
+            let (Some(levels), Ok((eye, Projection::Perspective(lens)))) =
+                (cascades.cascades.get(camera), cameras.get(*camera))
+            else {
+                continue;
+            };
+            let mut near: f32 = 0.;
+            for ((view, level), &far) in views.iter_mut().zip(levels).zip(&config.bounds) {
+                let corners = lens
+                    .get_frustum_corners(-near, -far)
+                    .map(|p| eye.affine().transform_point3a(p));
+                // Both adjacent cascades contribute in the blend region.
+                near = far * (1. - config.overlap_proportion);
+                // Allow for leaf movement, jitter, normal bias and filtering.
+                fit_receivers(view, corners, 0.3 + level.texel_size * 12.);
+            }
+        }
+    }
+}
+
 // Do not queue static details smaller than one shadow texel in that cascade.
 // Bevy rebuilds these lists every frame. Leave dynamic actors untouched.
 pub(super) fn shadow_detail(
@@ -344,6 +401,64 @@ pub(super) fn shadow_detail(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_2d_compositor_loses_its_shadow_views() {
+        use bevy::camera::primitives::{CascadesFrusta, Frustum};
+        use bevy::ecs::system::RunSystemOnce;
+        use bevy::light::{CascadeShadowConfigBuilder, Cascades};
+
+        let mut world = World::new();
+        let hud = world.spawn(Camera2d).id();
+        let eye = world.spawn(Camera3d::default()).id();
+        let other = world.spawn_empty().id();
+        let mut views = CascadesFrusta::default();
+        for camera in [hud, eye, other] {
+            views.frusta.insert(camera, vec![Frustum::default()]);
+        }
+        let sun = world
+            .spawn((
+                CascadeShadowConfigBuilder::default().build(),
+                Cascades::default(),
+                views,
+            ))
+            .id();
+        world.run_system_once(fit_shadows).unwrap();
+        let views = &world.get::<CascadesFrusta>(sun).unwrap().frusta;
+        assert!(!views.contains_key(&hud));
+        assert!(views.contains_key(&eye));
+        assert!(views.contains_key(&other));
+    }
+
+    #[test]
+    fn shadow_fit_preserves_sun_rays_but_rejects_unused_map_edges() {
+        use bevy::camera::primitives::{Frustum, Sphere};
+        let light = Mat4::look_at_rh(vec3(16., 21., 14.), Vec3::ZERO, Vec3::Y);
+        let clip = Mat4::orthographic_rh(-64., 64., -64., 64., 100., 0.1) * light;
+        let mut frustum = Frustum::from_clip_from_world(&clip);
+        let lens = PerspectiveProjection::default();
+        let corners = lens.get_frustum_corners(-6., -20.);
+        let toward_light = Vec3A::from(vec3(16., 21., 14.).normalize());
+        let edge = Sphere {
+            center: Vec3A::from(light.inverse().transform_point3(vec3(60., 0., -30.))),
+            radius: 1.,
+        };
+        assert!(frustum.intersects_sphere(&edge, true));
+        fit_receivers(&mut frustum, corners, 0.5);
+        assert!(!frustum.intersects_sphere(&edge, true));
+        for corner in corners {
+            // A caster outside the camera can still shadow a corner.
+            for center in [corner, corner + toward_light * 16.] {
+                assert!(frustum.intersects_sphere(
+                    &Sphere {
+                        center,
+                        radius: 0.01
+                    },
+                    true
+                ));
+            }
+        }
+    }
 
     #[test]
     fn only_a_fully_covered_group_is_hidden_from_both_sides() {

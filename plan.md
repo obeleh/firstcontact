@@ -264,7 +264,8 @@ GitHub Actions run 51290758714 on fc-linux-cross-02 passed at eb76e79 in 4m18s. 
 
 ## FPS-06 · Direct world and HUD output
 
-IN PROGRESS. Pin the Bevy renderer and opt in only the two game cameras.
+DONE in v0.268.1 (#766) with obeleh/bevy 3397efe. Only the two game
+cameras opt in.
 Keep the existing resolution, four MSAA samples, weapon, fog, glass and
 HUD. Compare stock and direct paths at High 1440p with six level-3 bots on
 Embassy after one full warm-up lap. Target a median offscreen FPS gain
@@ -275,5 +276,344 @@ Ran the four-launch command in docs/profiling.md on Apple M5 Pro at
 2175210 with obeleh/bevy a57a940. All 4,032 measured frames per path
 were 2560×1440. Stock and direct medians were 109.2 and 108.1 FPS.
 The p99 fell from 15.27 to 14.82 ms but max rose from 29.52 to
-33.67 ms. The two pairs gained 2.1% and lost 3.0%. The current build
-misses the cutoff. Verify active passes and visual parity before adoption.
+33.67 ms. The two pairs gained 2.1% and lost 3.0%. This earlier build
+missed the cutoff. The later fork also defers empty HUD clears. Its direct
+output is already enabled in both FPS-03 baselines.
+
+## FPS-03 · Limit work to visible shadow receivers
+
+DONE. Compared the shipped v0.268.1 renderer with its stock path,
+then tested conservative cascade culling on 23b5db6 with the same renderer
+and bot code in both modes. Keep 2560×1440 High, MSAA 4×, four 4096
+shadow maps, the existing light projection, fog and full distance. Preserve
+offscreen casters whose shadows reach the camera, including both cascades
+in a blend. Test a separate exclusion for the HUD camera's unused shadow
+lists. Warm up one complete Embassy lap with six level-3 bots, then time
+2,016 frames. Reverse block order and repeat whole launches. Retain game
+changes above 1% median FPS gain with consistent tails and matching views.
+Report p99, max, 1% low and the share within 5 ms. Inspect normal and
+night vision captures before keeping any change.
+
+As a second FPS-03 trial in the pinned Bevy fork, use the same padded
+side planes to scissor directional shadow draws. Large buildings that
+straddle the planes can still fill pixels outside the useful rectangle.
+Keep a full clear and unchanged texel coordinates. The fork has already cleared
+the adoption threshold. Require more than 1% median FPS for each new
+change in either repository with equivalent visuals and stable tails.
+
+Built with `cargo build --release --locked --bin first-contact`. Used
+the six-bot command in docs/profiling.md with FC_STOCK_RENDERER=0 in
+both builds. Used scripts/background-app.sh on M5 Pro Metal. Measured
+4,032 frames per build in release, candidate, candidate, release order.
+The local candidate includes #775. The v0.268.1 comparison also includes
+that change in bot behavior and every launch overlapped compilation.
+The v0.269.0 preview (23b5db6) and candidate have identical bot code.
+
+| Baseline | Median FPS | Pair gains | p99 ms | Max ms | 1% low FPS | ≤5 ms |
+| --- | --- | --- | --- | --- | --- | --- |
+| v0.268.1 | 111.4 → 114.9 | +10.4%, −5.2% | 20.54 → 45.09 | 139.25 → 77.86 | 24.1 → 18.2 | 0 → 19 |
+| v0.269.0 | 109.5 → 122.2 | +30.8%, +2.3% | 14.20 → 15.74 | 35.41 → 37.07 | 56.9 → 51.6 | 12 → 135 |
+
+In the v0.269.0 comparison the first pair had no sampled compiler during
+timing. Both runs in the second pair overlapped the Mac CI build. The
++11.6% pooled median is load sensitive. Slow frames still need work.
+
+Repeated the two game changes together against unmodified 23b5db6 in
+four local matches. In the temporary test build, each view used eight
+84-frame blocks in ABBA BAAB order. Reverse the order in alternate
+matches and retain offsets 10–79 to exclude switches. No compiler or
+second game was sampled. Both paths rendered 3,360 timed frames.
+Median rose 118.1 → 129.3 FPS (+9.48%), winning 38/48 adjacent pairs.
+West Alley gained 1.8%, taxi 12.7% and garden 21.7%. Mean world shadow
+entries fell from 12,483 to 7,373 and HUD entries from 19,973 to zero.
+The maximum fell from 27.82 to 24.07 ms and budget hits rose from
+0 to 106. But p99 rose from 12.72 to 14.95 ms and 1% low fell from 61.3
+to 58.0 FPS. FPS-17 and FPS-18 below investigate those slow frames.
+Two shorter isolation tests disagreed between pooled and paired medians.
+There is no reliable separate FPS estimate for the HUD exclusion.
+
+In separate no-bot checks against v0.269.0, used FC_SHOT_DIR in place of
+FC_SHOT_TIMING_ONLY with FC_SHOT_SETTLE=96, repeating with FC_SHOT_ADS=1.
+Inspected 18 pairs at 1440p including normal, aiming and night vision.
+Mean absolute RGB differences were 0.06–1.54 out of 255. No obvious lost
+shadows. Moving silhouettes, smoke, rapid turns and other maps remain open.
+
+Rejected the fork scissor trial. Used a temporary bevy_pbr override of
+3397efe and the same four-match block protocol, now with the game change
+always enabled. The draw rectangle covered 49.5% of the shadow texels.
+Across 3,360 samples per mode the pooled median fell 154.7 → 152.6 FPS.
+The paired median gain was 0.81% (27/48 wins). P99 fell 13.34 → 10.80 ms,
+max 28.43 → 25.99 ms and 1% low rose 60.8 → 76.0 FPS. Budget hits fell
+752 → 697. One mixed-mode run reached 202.1 median FPS, but only 1,043
+of 2,016 frames met 5 ms. The previous run reached 142.8. The fork pin
+is unchanged.
+
+`cargo test --release --locked -p fc-client --lib` passed 405 tests with
+one ignored. Includes offscreen casters and the 2D compositor exclusion.
+`cargo fmt --all --check` and `python3 scripts/lint-changed.py origin/main --release` passed.
+
+## FPS · Next ten experiments
+
+TODO in priority order for six bots on Embassy. The targets below guide
+measurement. They are not projected FPS gains. Compare each change against
+the fastest retained build, then recheck combined costs. Use the same
+two-lap route, reverse order, include cuts in whole runs and separate
+concurrent builds. Require over 1% median FPS, no repeatable regression
+in slow frames and matching visuals. At 7.73 ms the cutoff saves about
+0.077 ms. Steady 200 FPS needs 5 ms including the slow frames.
+
+1. Draw the HUD on the 3D camera when sizes match. Remove one full-screen
+   image read and draw. Retain the compositor for night vision and scaling.
+2. Specialize the common opaque shader. Avoid irrelevant material branches
+   and skip sun lighting only where its contribution is zero. Target
+   10% less shading time in West Alley, including a glass and flash check.
+3. Instance repeated soldier gear across players using a shared mesh and
+   separate joint transforms. Cut gear submissions by 25% with six visible
+   players. Keep hit tests, silhouettes and animation timing unchanged.
+4. Sort opaque batches by approximate depth within compatible materials.
+   Test whether drawing large close walls first saves 10% of fragment
+   work without another depth pass or disturbing transparent draw order.
+5. Keep static shadow depth in reusable tiles. Redraw dynamic casters
+   each frame and invalidate moved geometry, sun and projection changes.
+   Save 0.25 ms after accounting for depth copies and tile management.
+6. Replace distant building detail with screen-error-bounded geometry.
+   Target 30% fewer distant triangles under 0.5 pixel error. Recalculate
+   for zoom and preserve windows, doorways and breakable cover.
+7. Retain static draw commands across frames. Refresh changed bins on
+   visibility, material, pipeline or mesh changes. Cut CPU queue time by
+   20% without expanding the bounds of individual objects.
+8. Share deformation across world and shadow passes. Start with two-bone
+   garments and wind-driven hedges. Require 15% less vertex processing
+   time including any compute pass and temporary buffers.
+9. Reject hidden actor parts as a group before doing individual render
+   preparation. Keep each actor that could contribute a visible shadow.
+   Cut hidden-player render CPU time by 25% while leaving simulation live.
+10. Reproject only validated smoke lighting samples under GPU pressure.
+    Keep new pixels, moving silhouettes, opacity and the HUD current.
+    Cut smoke p99 by 25% with three grenades and check the clear route too.
+
+## FPS-17 · Prevent sustained drops below 100 FPS
+
+DONE locally. Prioritize reductions in frames over 10 ms, the longest
+consecutive run over 10 ms, p99 and 1% lows. Retain the 200 FPS goal.
+In two prior matches 700 of 980 slow frames were in West Alley, including
+a 96-frame streak. First test skipping sun shading when its contribution
+is zero in Bevy, retaining coat and transmission. Track visible point
+light changes around spikes. Test West Alley with six level-3 bots and
+the full Embassy lap, High 1440p MSAA 4× after 2,016 warm-up frames.
+Reverse trial order, count frames and streaks over 10 ms, separate camera
+cuts, monitor host load and inspect comparable shots. Target 20% fewer
+slow frames, over 1% median FPS gain and no change to visual quality.
+
+### What changed in the Bevy fork
+
+A point light that disappeared from every cluster could still schedule
+six shadow faces indefinitely. Clearing the caster lists left the light
+in the render world. A 45 ms flash could keep work alive for hundreds
+of frames. In one trace Bevy was preparing five cubes after several
+shooters had fired.
+
+On the local Bevy branch perf/embassy-stalls, 54cd8bb releases absent
+point and spot lights while preserving their synchronized entities.
+7393741 keeps at most one unused point shadow cube for up to 24 frames
+after the last active point shadow. It has no casters or cluster entries.
+This avoids repeated teardown during a burst. Additional active lights
+still receive their own shadows immediately. Shadow map size, filtering,
+flash strength, duration, distance and simulation are unchanged.
+Both commits are included in the 92d0943 pin below.
+
+### Experiments and rejection criteria
+
+M5 Pro Metal, FC 07e0f2c plus the FPS-03 candidate. Used the six-bot
+command in docs/profiling.md. Every launch used 2,016 warm-up and 2,016
+measured frames. Compare the number of frames over 10 ms and the longest
+streak in complete matches, including camera cuts.
+
+- The sunlight shortcut gained only 0.2% on the route and lost 0.3%
+  in West Alley. Dropped it.
+- Immediate removal alone looked promising in short blocks. In the
+  alley the temporary local muzzle effect pulsed every 21 frames.
+  Eight 84-frame blocks per view in ABBA BAAB order, then reversed,
+  retaining offsets 10–79, gave 400 → 50 slow frames in 1,680 per path.
+  An already removed light stays absent until it becomes visible again.
+  On the ordinary route slow frames were rare, 2 → 3 per 1,680.
+- Continuous removal alone gained 9% median FPS, but slow frames rose
+  from 65 to 525 per 4,032, concentrated during active shots. Rejected
+  that version in favor of bounded reuse. A point-light shading shortcut
+  had inconsistent results, including a 319 ms hitch and one match where
+  the player died and the local flash stopped. Dropped the shortcut.
+
+### Fixed firing schedule
+
+To keep the light schedule independent of player death, the temporary
+test used three camera-mounted lights with the same range, intensity
+and shadow settings as the local flash. Two appeared for six frames
+each in warm-up (frames 1686–1691 and 1692–1697). The third appeared
+for the first six frames out of every 21. Six level-3 bots were still
+free to fire and move. Repeat West Alley for all views. Keep one mode
+for the entire launch. Both paths logged active and prepared light
+counts. The control reproduced the old behavior of clearing caster
+lists without removing stale point lights. No pulses, extra lights,
+diagnostic switches or tracing remain in the clean build.
+
+| West Alley launch | Frames over 10 ms / 2,016 | Longest streak | Median FPS | p99 / max ms | 1% low FPS |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Control 1 | 1,516 | 596 | 91.4 | 13.79 / 31.43 | 58.8 |
+| Bounded reuse 1 | 2 | 1 | 126.8 | 8.59 / 14.56 | 108.7 |
+| Bounded reuse 2 | 4 | 1 | 126.6 | 8.64 / 15.93 | 104.7 |
+| Control 2 (concurrent compiler) | 1,405 | 263 | 96.0 | 20.65 / 42.71 | 38.0 |
+| Control 3 (concurrent compiler) | 1,592 | 896 | 89.4 | 33.68 / 145.20 | 18.8 |
+| Control 4 (concurrent compiler) | 1,831 | 321 | 88.5 | 26.52 / 65.22 | 26.6 |
+
+The first pair without compiler overlap gained 38.7% median FPS. The
+second bounded run repeated the result. Compiler activity overlapped
+all three remaining controls, so the clean comparison has only one
+control. This measures a specific buildup of inactive lights. Bot
+movement and gunfire still varied between launches.
+
+### Ordinary Embassy route
+
+The final release build without any test lights or diagnostic switches
+ran the three views with six bots after the same warm-up. With no
+compiler overlap, 10 of 2,016 frames exceeded 10 ms, all isolated.
+Three were near camera cuts. Median 166.8 FPS, p99 9.54 ms, max
+23.56 ms, 1% low 86.1 FPS, 427 frames within 5 ms. An earlier run of
+the same binary during a build had 247 slow frames (longest run 15),
+139.0 median FPS, p99 37.98 ms and max 100.31 ms. Fixed simulation
+peaked at 28.15 ms during the build and 0.57 ms in the repeat.
+There is no paired clean baseline for this route. Recheck the taxi
+view and fixed simulation under load separately.
+
+Used a local Cargo paths override for bevy_pbr only with
+`cargo build --release --locked --bin first-contact`,
+`cargo test --release --locked -p bevy_pbr --lib` and
+`cargo test --release --locked -p fc-client --lib`. Three engine
+tests and 408 client tests passed, one client test ignored.
+`cargo fmt --all --check` and
+`python3 scripts/lint-changed.py origin/main --release` passed.
+Nine matched 1440p views without bots, including indoor, outdoor and
+night vision shots, showed no obvious loss of lighting or shadows.
+Live multiplayer and other hardware remain unverified.
+
+## FPS-18 · Raise the frame rate floor to 110 FPS
+
+IN PROGRESS. First Contact pins obeleh/bevy 92d0943. A steady 110 FPS
+floor remains unverified. A slow interval exceeds 1000/110 ms. Track counts and
+streaks alongside 1% lows, p99, max and the 5 ms goal. On the prior
+six-bot run 30 of 41 misses were in West Alley. Target p99 at or
+below 9.09 ms, no consecutive misses and a 1% low of 110 FPS. Test
+whether batching shadow passes reduces CPU submission and GPU waits.
+Compare against 7393741 in offscreen High 1440p MSAA 4× through the
+same six-bot Embassy route, 2,016 warm-up and 2,016 measured frames.
+Use the fixed firing schedule from FPS-17 for reproducibility. Retain
+only repeatable gains over 1% with better tails and identical settings.
+
+### Tests in one match
+
+Built a temporary release client with the FPS-17 light schedule and
+switches for batching and dormant views. Alternated 84-frame blocks
+in ABBA BAAB order within each view, reversed the next match and kept
+offsets 10–79. Counts below include only these block interiors. Use
+whole matches for streaks. Both paths used the same binary, with the
+control issuing one task per shadow pass. The temporary client staged
+the control passes individually. This can add CPU overhead compared
+with the prior clean build.
+
+- Batching alone reduced West Alley misses from 444 to 57 per 840
+  frames without concurrent compilation. Median FPS rose 109.5 → 127.3
+  and p99 fell 15.57 → 10.34 ms. The trial with compiler overlap had
+  more misses (589 → 800) and lost 11.6% median FPS.
+- Rejected skipping dormant views on its own. Two whole West Alley
+  launches with no compiler during measurement gave 92 → 573 misses
+  per 2,016 frames even though the median rose from 117.3 to 127.3.
+  The six frames during a pulse were particularly slow.
+- Combined both changes. West Alley misses fell 459 → 12 then
+  531 → 76 per 840 frames. Both runs were free of compiler overlap.
+  Across 1,680 frames per path median FPS rose 106.9 → 142.9, p99
+  fell 16.55 → 10.56 ms, max rose 22.02 → 22.38 ms and the 1% low
+  improved from 57.7 to 75.4 FPS.
+- On the ordinary route with no extra lights, misses fell 83 → 29
+  then 66 → 6. The second launch overlapped compilation. Across
+  1,680 frames per path median FPS rose 169.4 → 171.2 (+1.07%),
+  p99 fell 12.35 → 9.74 ms and 1% low rose 69.8 → 83.8 FPS,
+  but max rose 15.99 → 20.69 ms.
+
+### Whole matches under sustained fire
+
+Kept the setting fixed for all 4,032 frames in West Alley, including
+the warm-up. These launches had different host loads and bot actions.
+CPU percentages below are medians across the measured seconds for all
+other processes, with 100% representing a single core. Compiler samples
+come from one-second process checks. The lack of a compiler does not
+guarantee an idle host.
+
+| Mode | Other CPU | Compiler | Misses / 2,016 | Streak | Median FPS | p99 / max ms | 1% low FPS |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| Control | 336% | yes | 98 | 7 | 121.1 | 11.61 / 18.95 | 71.8 |
+| Batch | 290% | yes | 36 | 1 | 121.2 | 9.19 / 10.24 | 107.0 |
+| Batch | 602% | yes | 542 | 139 | 118.7 | 42.33 / 118.52 | 15.2 |
+| Control | 880% | warm-up | 1,308 | 165 | 90.1 | 30.60 / 60.16 | 26.7 |
+| Combined | 573% | no | 283 | 14 | 120.8 | 11.29 / 18.89 | 78.0 |
+| Combined | 696% | no | 1,337 | 113 | 100.8 | 26.13 / 95.40 | 27.5 |
+
+The combined change improved the alternating comparisons. The full
+matches do not establish a sustained 110 FPS floor. The diagnostic
+build batched all shadows of a camera together.
+The clean version batches up to ten passes (one cube plus four cascades)
+on macOS, leaving larger scenes parallel. It keeps clear/load decisions
+in graph order and each pass's shadow texture, samples and diagnostics.
+Other platforms keep one pass per buffer and the prior handling of
+dormant shadows. No changes to shadow distance, filtering or resolution.
+
+### Local verification
+
+Bevy 92d0943 on top of 7393741. Used the same bevy_pbr paths override
+as FPS-17 with `cargo build --release --locked --bin first-contact`.
+The two `cargo test --release --locked -p <package> --lib` runs passed
+3 bevy_pbr and 408 fc-client tests with one client test ignored.
+`cargo fmt --all --check`, rustfmt on the changed light module and
+`python3 scripts/lint-changed.py origin/main --release` passed.
+The client logs both floors, with a test for exact budgets and streaks
+ending on the last frame. No trial switches or extra lights in the
+final build. These trials used 3397efe with the local override.
+
+The trial build captured nine pairs with FC_SHOT_DIR, FC_SHOT_SETTLE=96
+and no bots. Mean absolute RGB differences were 0.08–0.97 out of 255.
+West Alley, taxi and night vision comparisons showed no obvious lighting
+loss. Motion and live multiplayer are unverified.
+
+### Final binaries, ordinary route
+
+Compared clean 7393741 and 92d0943 builds via the offscreen six-bot
+command in docs/profiling.md with FC_STOCK_RENDERER=0. Measured each
+full lap after 2,016 warm-up frames. Kept cuts and the entire tail.
+The first four launches used ABBA order. After the compiler stopped,
+the extra pair used BA. New compilations started during the retry.
+
+| Mode | Other CPU | Compiler | Misses / 2,016 | Streak | Median FPS | p99 / max ms | 1% low FPS |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| Control | 285% | none | 27 | 4 | 205.8 | 9.55 / 22.17 | 77.2 |
+| Candidate | 1008% | active | 818 | 96 | 118.7 | 56.06 / 131.61 | 13.6 |
+| Candidate | 579% | active | 78 | 11 | 166.4 | 15.37 / 93.78 | 30.8 |
+| Control | 507% | active | 148 | 8 | 162.0 | 23.12 / 96.23 | 23.2 |
+| Candidate | 1133% | active | 1362 | 160 | 98.9 | 59.69 / 133.98 | 12.8 |
+| Control | 1159% | active | 355 | 21 | 148.1 | 50.45 / 124.56 | 14.5 |
+| Candidate | 278% | idle cargo | 16 | 2 | 182.7 | 8.94 / 27.67 | 89.2 |
+
+A final candidate launch after compilation stopped had an idle Cargo
+process. P99 met the 110 FPS budget at 8.94 ms. There were 16 misses,
+11 in the taxi view, with two consecutive at most. Compared with the
+only quiet control, the median fell and maximum rose, while p99 and
+1% low improved. Under heavy load the last BA pair also showed more
+misses with the candidate. Bot actions vary. This is insufficient to
+claim a general speedup or a stable floor.
+Next isolate the taxi transition and record frame waits near the
+remaining spikes before deciding whether to adopt the candidate.
+
+### Integration
+
+The game uses the published obeleh/bevy first-contact-0.18 revision
+92d094360d3ae77368f9dc652b202974cd132468. Verified the pinned source
+with `cargo metadata --locked --format-version 1 --filter-platform aarch64-apple-darwin`.
+The timings above predate the rebase onto a808902, which includes
+changes to the Embassy map. Repeat the six-bot run on the updated map.

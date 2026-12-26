@@ -10,7 +10,7 @@ The game skips the first 180 frames while assets load, then records 720 frames a
 
 - frame time p50 / p95 / p99 / max, and the sample count;
 - the 1% low, the mean of the slowest 1% of frames, as FPS against the 80 FPS target, and the median FPS against 120;
-- how many frames ran at 14–29 FPS, the band from the original report;
+- the number of frames and longest consecutive run below each of 110 and 100 FPS (using the full 1,000 / FPS budget in milliseconds), plus the 14–29 FPS band from the original report;
 - the fixed simulation time per frame, which covers every fixed step in that frame.
 
 Add `FC_FRAME_PASSES=1` for Bevy's render diagnostics per pass below the summary: `elapsed_cpu` always, and `elapsed_gpu` where the graphics backend supports timestamp queries. Without GPU timestamps, the report says so. They are off by default because the timestamp queries and their read-back add work to every frame. The raw frame times come last, so two runs can be compared afterwards.
@@ -50,8 +50,10 @@ done
 
 Discard the first lap as warm-up. Check that the log reports 2,016 measured
 frames at 2560×1440 for both the window and world. Pool the raw intervals
-by path and compare median FPS, p99 and max. A 10% median gain is the
-adoption threshold. Steady 200 FPS requires a 5 ms frame budget.
+by path and compare median FPS, p99 and max. The fork cleared the original 10% adoption
+threshold. Look for individual gains over 1% and compare misses and
+streaks below 110 FPS across complete runs. Steady 200 FPS requires a
+5 ms frame budget.
 
 Omit `FC_SHOT_TIMING_ONLY` and set `FC_SHOT_DIR` to capture a separate
 visual pass. Omit `FC_SHOT_OFFSCREEN` to check window presentation.
