@@ -359,6 +359,17 @@ def wall(f, a0, b0, a1, b1, y0, y1, color, openings=(), name="wall", t=WALL_T, l
         a, b = a0 + ua * m, b0 + ub * m
         x, z = f.at(a, b)
         solid(name, (x, f.y + (lo + hi) / 2, z), (s1 - s0, hi - lo, t), color, f.rot(yaw_q(-yaw)))
+        # Faded zinc and driftwood catch the moon even at grazing angles.
+        # Clad each solid panel independently to leave window/door cuts open.
+        if color in (PLANKS, IRON):
+            zinc = color == IRON
+            off = t / 2 + 0.008
+            width = s1 - s0
+            fdeco(f, "box", a + oa * off, (lo + hi) / 2, b + ob * off,
+                  (width, hi - lo, 0.013), 0xD4D4C4 if zinc else 0xD4B084,
+                  0.53 if zinc else 0.89, 0.28 if zinc else 0., local=yaw_q(-yaw),
+                  texture="metal_shutter" if zinc else "planks",
+                  repeats=(width / 1.65, (hi - lo) / 2.8, 0.01))
         if skin:
             lo2 = max(lo, -0.05)
             off = t / 2 + 0.006
@@ -550,11 +561,11 @@ def shack(u, v, lu, lv, yaw_deg, door_side=1):
     front, back = 2.45, 2.1
     # Plank walls with a doorway and a window gap; tin patches on one side.
     door = [(sa, 1.1, -0.5, 2.0)]
-    wall(f, -sa, sb * door_side, sa, sb * door_side, -0.5, front, PLANKS, door, t=0.12)
+    wall(f, -sa, sb * door_side, sa, sb * door_side, -0.5, front, PLANKS, door, t=0.12, inside=(0., 0.))
     wall(f, sa, -sb * door_side, -sa, -sb * door_side, -0.5, back, IRON, [(sa * 0.7, 0.9, 1.1, 1.8)],
-         t=0.08, lintels=False)
+         t=0.08, lintels=False, inside=(0., 0.))
     for a in (-sa, sa):
-        wall(f, a, -sb, a, sb, -0.5, back, PLANKS if a < 0 else IRON, t=0.1, lintels=False)
+        wall(f, a, -sb, a, sb, -0.5, back, PLANKS if a < 0 else IRON, t=0.1, lintels=False, inside=(0., 0.))
     # A corrugated iron roof pitched front to back, with an overhang.
     tilt = math.atan2(front - back, lu) * door_side
     fbox(f, "roof", 0, (front + back) / 2 + 0.06, 0, lv + 0.5, 0.06, lu + 0.7, IRON)
@@ -1382,8 +1393,8 @@ m = {
         # pale horizon haze layers the far dunes, while the sky stays dark
         # enough for the stars.
         "fog_color": 0x344D72, "fog_start": 55.0, "fog_end": 380.0,
-        "sun_direction": [0.34, 0.50, 0.83], "sun_illuminance": 9900.0,
-        "ambient_brightness": 4300.0, "sun_color": 0xB4DBFF, "ambient_tint": 0xB7D5FF,
+        "sun_direction": [0.39, 0.38, 0.84], "sun_illuminance": 9900.0,
+        "ambient_brightness": 3350.0, "sun_color": 0xB4DBFF, "ambient_tint": 0xB7D5FF,
         "sky_tint": 0x14223A,
     },
     "ladders": ladders,

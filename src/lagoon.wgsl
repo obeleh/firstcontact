@@ -27,14 +27,22 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
         let glint = saturate(dot(ray, lights.directional_lights[0].direction_to_light));
         sky += vec3(0.57, 0.76, 1.0) * (pow(glint, 90.0) + 6.0 * pow(glint, 600.0));
     }
-    // A rough vertical streak follows each lantern as the observer moves.
+    // Separate the broad reflection from the fine caustic normals. At a
+    // grazing angle a single normal-map texel can otherwise erase a lamp.
+    let plane = reflect(-pbr.V, vec3(0., 1., 0.));
+    let ripples = mix(plane, ray, 0.19);
+    let sparkle = 0.32 + 0.9 * smoothstep(0.0, 0.18, ray.y - plane.y);
+    var glow = vec3(0.);
+    // The projected lantern and its reflection share an azimuth.
+
     for (var i = 0u; i < 8u; i++) {
         let delta = lamps[i].xyz - pbr.world_position.xyz;
         let dir = delta * inverseSqrt(max(0.01, dot(delta, delta)));
-        let gap = (ray - dir) * vec3(1., 0.32, 1.);
-        sky += vec3(1.0, 0.49, 0.14) * lamps[i].w * (1.0 - daylight) * 3.2 /
-            ((1.0 + 245.0 * dot(gap, gap)) * (1.0 + dot(delta, delta) * 0.002));
+        let gap = (ripples - dir) * vec3(1., 0.22, 1.);
+        let falloff = (1.0 + 840.0 * dot(gap, gap)) * (1.0 + dot(delta, delta) * 0.001);
+        glow += vec3(1.0, 0.42, 0.085) * lamps[i].w * sparkle * 2.05 / falloff;
     }
+    sky += (1. - daylight) * (glow + vec3(0.005, 0.043, 0.065) * (0.65 + 0.32 * ray.y));
     let fresnel = 0.12 + 0.68 * pow(1.0 - saturate(dot(pbr.N, pbr.V)), 4.0);
     var out: FragmentOutput;
     out.color = main_pass_post_lighting_processing(pbr, vec4(mix(lit.rgb, sky, fresnel), lit.a));
