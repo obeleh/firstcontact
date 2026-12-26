@@ -45,6 +45,11 @@ teammates too, but they make no callouts.
   remembers that enemy at the called position, as if it had heard them. A callout never lets a bot
   see through walls: it aims and fires only at enemies it sees itself. When nobody on the team sees
   the enemy any more, the memory fades after 6 s as usual.
+- **Fire support:** after assigning human escorts, the server pairs the remaining bots by living
+  seat order. The second bot in each pair holds a clear shot beyond 7 m while the leader moves.
+  A nearby bot in front of a teammate engaging the same enemy strafes away from that firing lane.
+  Close threats, blocked shots, cover and existing escort orders still take priority. Solo bots
+  keep their normal combat movement.
 - **Flanking (skill 2 and up):** when a teammate is fighting an enemy that this bot cannot see, the
   bot does not walk straight at them. It routes to a point 10 m from the enemy, swung 80° round from
   the teammate's line, on its own side of that line. The teammate holds the enemy's attention from
