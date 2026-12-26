@@ -65,6 +65,31 @@ const CROSSFIRE_BEHIND: f32 = 4.;
 /// A post this close, in metres, is reached.
 const POST_REACHED: f32 = 1.5;
 
+/// Round information available to the squad. No opponent positions.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Squad {
+    pub site: Option<SiteOrder>,
+    pub loss: Option<Vec3>,
+    pub numbers: std::cmp::Ordering,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SiteOrder {
+    pub center: Vec2,
+    pub radius: f32,
+    pub guard: bool,
+    pub slot: usize,
+}
+
+impl Default for Squad {
+    fn default() -> Self {
+        Self {
+            site: None,
+            loss: None,
+            numbers: std::cmp::Ordering::Equal,
+        }
+    }
+}
 /// A binocular order (#714) has a point to watch and a spot to approach.
 /// The mark itself can be halfway up a wall.
 #[derive(Clone, Copy)]
@@ -188,6 +213,7 @@ pub struct Bot {
     escorting: bool,
     regrouping: bool,
     attack: Option<Attack>,
+    squad: Squad,
     /// The crossfire post held while escorting a human.
     post: Option<Post>,
     /// No crossfire post is looked for before this tick.
@@ -450,6 +476,7 @@ impl Bot {
             escorting: false,
             regrouping: false,
             attack: None,
+            squad: Squad::default(),
             post: None,
             next_post: 0,
             flank: None,
@@ -514,10 +541,59 @@ impl Bot {
         }
     }
 
+    /// A player order overrides automatic positions. Resolve the floor only
+    /// on assignment, so the post does not drift as the bot approaches.
+    pub(crate) fn orders(
+        &mut self,
+        map: &Range,
+        from: Vec3,
+        rank: usize,
+        mark: Option<Vec3>,
+        mut squad: Squad,
+    ) {
+        if mark.is_some() {
+            squad.site = None;
+        }
+        let changed = self.squad.site != squad.site;
+        self.squad = squad;
+        if changed {
+            self.attack = None;
+            self.trip = None;
+            self.nav_rest = 0;
+            self.nav_failures = 0;
+        }
+        let Some(site) = squad.site else {
+            self.attack_mark(map, from, rank, mark);
+            return;
+        };
+        if !changed {
+            return;
+        }
+        let center = Vec3::new(site.center.x, from.y, site.center.y);
+        let back = (from - center).normalize_or(Vec3::Z);
+        let radius = if site.guard {
+            site.radius + 1.5 + 2.5 * (site.slot / 5) as f32
+        } else {
+            site.radius * 0.55
+        };
+        let turns = [0., -1.25, 1.25, -2.5, 2.5];
+        self.attack = (0..turns.len())
+            .filter_map(|i| {
+                let angle = turns[(site.slot + i) % turns.len()];
+                let p = center + Quat::from_rotation_y(angle) * back * radius;
+                let at =
+                    p.with_y(landing(map, p + Vec3::Y).or_else(|| map.surface_height(p.x, p.z))?);
+                (map.in_bounds(at) && map.fits(at + Vec3::Y * 0.02, STAND_HEIGHT))
+                    .then_some((i, at))
+            })
+            .min_by_key(|(i, at)| (squad.loss.is_some_and(|p| at.distance_squared(p) < 16.), *i))
+            .map(|(_, at)| Attack { mark: center, at });
+    }
+
     /// Follow the newest live mark from our side (#714). Pick the approach
     /// once, so it stays put as we move or a teammate respawns. A mark is
     /// an order to move, never a sighting that could trigger a shot.
-    pub fn attack_mark(&mut self, map: &Range, from: Vec3, rank: usize, mark: Option<Vec3>) {
+    fn attack_mark(&mut self, map: &Range, from: Vec3, rank: usize, mark: Option<Vec3>) {
         if self.attack.map(|a| a.mark) == mark {
             return;
         }
@@ -643,7 +719,11 @@ impl Bot {
                         .into_iter()
                         .filter(|&t| exposed(me.feet.lerp(post, t)))
                         .count();
-                    Some(((!exposed(post), rank * 3 + risk * 2), post))
+                    let danger = self
+                        .squad
+                        .loss
+                        .is_some_and(|p| post.distance_squared(p) < 25.);
+                    Some(((!exposed(post), danger, rank * 3 + risk * 2), post))
                 })
                 .min_by_key(|&(key, _)| key)?
                 .1;
@@ -1228,6 +1308,31 @@ impl Bot {
         }
     }
 
+    // Extrapolate only a personal, recent sighting. Radio and sound
+    // updates invalidate the estimate. Never feed this point into aim.
+    fn search_point(&self, map: &Range, mem: &Memory) -> Vec3 {
+        if self.skill < 2
+            || mem.last_visual != Some(mem.last_tick)
+            || self.tick.wrapping_sub(mem.last_tick) > 64
+        {
+            return mem.feet;
+        }
+        let step = ((mem.feet - mem.tracked).with_y(0.) * 4.).clamp_length_max(2.);
+        let at = mem.feet + step;
+        if step.length_squared() > 0.04
+            && map.in_bounds(at)
+            && map
+                .ray(mem.feet + Vec3::Y, step.normalize(), step.length())
+                .is_none()
+            && let Some(y) = landing(map, at)
+            && (y - at.y).abs() <= 0.36
+            && map.fits(at.with_y(y + 0.02), STAND_HEIGHT)
+        {
+            return at.with_y(y);
+        }
+        mem.feet
+    }
+
     fn move_decision(
         &mut self,
         map: &Range,
@@ -1245,9 +1350,31 @@ impl Bot {
             self.post = None;
         }
         let human = self.escorted().map(|m| m.feet);
-        // Walk a route to a remembered enemy, or to the next patrol spawn.
+        // Stay together when down a player instead of sending a lone
+        // pursuer after a stale sighting. Never override an explicit order.
+        let rally = if self.squad.numbers.is_lt()
+            && self.attack.is_none()
+            && !self.escorting
+            && !target.is_some_and(|m| m.visible)
+        {
+            self.mates
+                .iter()
+                .min_by(|a, b| {
+                    a.feet
+                        .distance_squared(me.feet)
+                        .total_cmp(&b.feet.distance_squared(me.feet))
+                })
+                .filter(|m| m.feet.distance_squared(me.feet) > 100.)
+                .map(|m| m.feet)
+        } else {
+            None
+        };
         let destination = match target {
             Some(mem) if mem.visible => None,
+            _ if rally.is_some() => {
+                self.flank = None;
+                rally
+            }
             // An escort covers a known threat from a second angle beside its
             // human, and holds the post while the human moves (#696).
             Some(_) if let Some(at) = post => {
@@ -1266,9 +1393,10 @@ impl Bot {
                 };
                 Some(at)
             }
-            Some(mem) => self
-                .flank_point(map, me, mem)
-                .or_else(|| ((mem.feet - me.feet).with_y(0.).length() >= 3.).then_some(mem.feet)),
+            Some(mem) => self.flank_point(map, me, mem).or_else(|| {
+                let at = self.search_point(map, mem);
+                ((at - me.feet).with_y(0.).length() >= 3.).then_some(at)
+            }),
             None => {
                 self.flank = None;
                 if let Some(attack) = self.attack {
@@ -1332,9 +1460,15 @@ impl Bot {
                 let to = Vec2::new(mem.feet.x - me.feet.x, mem.feet.z - me.feet.z);
                 let dist = to.length().max(0.01);
                 let forward = to / dist;
-                let advance = if dist > params.desired_distance + 4.0 {
+                let preferred = params.desired_distance
+                    + match self.squad.numbers {
+                        std::cmp::Ordering::Less => 2.,
+                        std::cmp::Ordering::Greater => -2.,
+                        std::cmp::Ordering::Equal => 0.,
+                    };
+                let advance = if dist > preferred + 4.0 {
                     0.9
-                } else if dist < params.desired_distance - 4.0 {
+                } else if dist < preferred - 4.0 {
                     -0.7
                 } else {
                     0.0
@@ -1372,6 +1506,28 @@ impl Bot {
                             || (m.engaging == Some(mem.id)
                                 && m.feet.distance_squared(me.feet) > TEAM_SPACE * TEAM_SPACE)
                     });
+                // The assigned runner can still return fire while stepping
+                // inside the circle. Friendly lanes and cover take priority.
+                if lane.is_none()
+                    && let Some(site) = self.squad.site
+                    && !site.guard
+                    && let Some(order) = self.attack
+                    && dist > 7.
+                {
+                    if me.feet.xz().distance(site.center) < site.radius - 0.25 {
+                        self.last_feet = me.feet;
+                        return (Vec2::ZERO, false);
+                    }
+                    let dir = (order.at - me.feet).with_y(0.);
+                    if dir.length_squared() < 64.
+                        && dir.length_squared() > 0.01
+                        && map.ray(me.eye(), dir.normalize(), dir.length()).is_none()
+                    {
+                        self.last_feet = me.feet;
+                        let step = self.avoid_obstacles(map, me, dir.normalize_or_zero());
+                        return ((Quat::from_rotation_y(me.yaw).inverse() * step).xz(), false);
+                    }
+                }
                 if lane.is_none()
                     && !self.escorting
                     && supporting
@@ -1396,7 +1552,7 @@ impl Bot {
                     Vec3::new(f.x, 0.0, f.y)
                 }
             }
-            None if (self.regrouping || self.attack.is_some())
+            None if (self.regrouping || self.attack.is_some() || rally.is_some())
                 && let Some(at) = destination =>
             {
                 let dir = (at - me.feet).with_y(0.);
@@ -1483,13 +1639,18 @@ impl Bot {
         {
             return Some(to);
         }
-        let far: Vec<Vec3> = map
+        let mut far: Vec<Vec3> = map
             .5
             .spawns
             .iter()
             .map(|&[x, z]| Vec3::new(x, map.surface_height(x, z).unwrap_or(me.feet.y), z))
             .filter(|s| (*s - me.feet).with_y(0.).length() >= PATROL_MIN)
             .collect();
+        if let Some(loss) = self.squad.loss
+            && far.iter().any(|at| at.distance_squared(loss) > 64.)
+        {
+            far.retain(|at| at.distance_squared(loss) > 64.);
+        }
         self.patrol_to = (!far.is_empty())
             .then(|| far[((self.rand() * far.len() as f32) as usize).min(far.len() - 1)]);
         self.patrol_to
@@ -2125,6 +2286,31 @@ mod tests {
         bot.assign_partner(0, 0);
         assert!(bot.partner().is_none());
         assert_ne!(bot.think(&map, &mut nav, &me, &[]).movement, Vec2::ZERO);
+    }
+
+    #[test]
+    fn search_projects_recent_motion_but_never_through_a_wall_or_from_radio() {
+        let mut map = open_field();
+        let mut bot = Bot::new(3, 3);
+        bot.see_team(
+            &[],
+            &[Callout {
+                enemy: 7,
+                feet: Vec3::ZERO,
+                height: STAND_HEIGHT,
+            }],
+        );
+        let mut mem = bot.memories[0].clone();
+        mem.tracked = -Vec3::X;
+        assert_eq!(bot.search_point(&map, &mem), mem.feet);
+        mem.last_visual = Some(0);
+        bot.tick = 1;
+        assert_eq!(bot.search_point(&map, &mem).x, 2.);
+        bot.tick = 65;
+        assert_eq!(bot.search_point(&map, &mem), mem.feet);
+        bot.tick = 2;
+        map.block("wall", vec3(1., 1., 0.), vec3(0.3, 2., 4.), 0);
+        assert_eq!(bot.search_point(&map, &mem), mem.feet);
     }
 
     #[test]
