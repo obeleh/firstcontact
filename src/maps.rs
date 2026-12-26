@@ -5157,6 +5157,240 @@ mod oasis_tests {
     }
 }
 
+/// The Waldau village map (#748), from `scripts/make-waldau-map.py`.
+#[cfg(test)]
+mod waldau_tests {
+    use super::*;
+    use crate::sim::{Player, STAND_HEIGHT};
+    use bevy::math::{vec2, vec3};
+
+    const LOW: f32 = -3.;
+    const MID: f32 = 0.;
+    const HIGH: f32 = 4.5;
+
+    fn waldau() -> (MapFile, Range) {
+        let bytes = std::fs::read(bundled("assets/maps/waldau.map.json")).expect("waldau map");
+        assert!(bytes.len() <= MAX_LAYOUT_BYTES);
+        let file: MapFile = serde_json::from_slice(&bytes).expect("waldau parses");
+        let map = serde_json::from_slice::<MapFile>(&bytes)
+            .unwrap()
+            .to_range(Level::Castle)
+            .expect("waldau validates");
+        (file, map)
+    }
+
+    /// Plan metres east (`u`) and north (`v`) to world `(x, z)`.
+    fn plan(u: f32, v: f32) -> (f32, f32) {
+        (-v, -u)
+    }
+
+    fn ground(map: &Range, u: f32, v: f32) -> f32 {
+        let (x, z) = plan(u, v);
+        map.surface_height(x, z).unwrap()
+    }
+
+    /// Walks from plan `(u, v)` towards a plan heading for `seconds` and
+    /// returns where the walker ends up.
+    fn walk(map: &Range, u: f32, v: f32, heading: (f32, f32), seconds: f32) -> Vec3 {
+        let (x, z) = plan(u, v);
+        let (dx, dz) = (-heading.1, -heading.0);
+        let mut p = Player {
+            feet: vec3(x, map.surface_height(x, z).unwrap(), z),
+            yaw: (-dx).atan2(-dz),
+            ..Default::default()
+        };
+        for _ in 0..(seconds / crate::net::DT) as usize {
+            p.walk(map, vec2(0., -1.), false, crate::net::DT);
+        }
+        p.feet
+    }
+
+    #[test]
+    fn waldau_is_listed_and_loads_into_the_custom_map_slot() {
+        assert!(bundled_maps().contains("waldau"));
+        assert_eq!(level_for_slug("waldau"), Level::Castle);
+        let (file, map) = waldau();
+        assert_eq!(file.id, "waldau");
+        assert_eq!(map.5.terrain.as_ref().unwrap().texture, Texture::Soil);
+        assert!(file.signs.iter().all(|s| sign_text_is_valid(&s.text)));
+    }
+
+    #[test]
+    fn waldau_plays_inside_a_150_m_square_with_a_100_m_backdrop() {
+        let (file, map) = waldau();
+        for (u, v) in [(-74.5, -20.), (73.5, -20.), (6., -73.5), (6., 74.5)] {
+            let (x, z) = plan(u, v);
+            let feet = vec3(x, map.surface_height(x, z).unwrap(), z);
+            assert!(map.fits(feet, STAND_HEIGHT), "({u}, {v}) at {feet}");
+        }
+        // Invisible walls close every edge, above the tallest roof.
+        for (x, z) in [(-77f32, 10f32), (77., 10.), (10., -77.), (10., 77.)] {
+            for y in [0., 20., 40.] {
+                let inside = vec3(x.clamp(-74.5, 74.5), y, z.clamp(-74.5, 74.5));
+                let out = vec3(x, y, z) - inside;
+                assert!(
+                    map.ray(inside, out.normalize(), out.length() + 0.1)
+                        .is_some(),
+                    "the edge at ({x}, {y}, {z}) is open"
+                );
+            }
+        }
+        let terrain = file.terrain.as_ref().unwrap();
+        let reach = terrain.origin[0].abs().min(terrain.origin[1].abs());
+        assert!(reach >= 175., "the backdrop reaches {reach} m");
+        // The castle cliffs rise north, the river and lake lie below the town.
+        let t = map.5.terrain.as_ref().unwrap();
+        let (cx, cz) = plan(0., 110.);
+        assert!(t.sample(cx, cz).unwrap().0 > HIGH + 20.);
+        let (lx, lz) = plan(0., -120.);
+        assert!(t.sample(lx, lz).unwrap().0 < LOW - 3.);
+        let (rx, rz) = plan(98., 0.);
+        assert!(t.sample(rx, rz).unwrap().0 < LOW - 3.);
+    }
+
+    #[test]
+    fn defenders_hold_the_upper_courtyard_and_attackers_the_promenade() {
+        let (file, map) = waldau();
+        assert_eq!(file.spawns.len(), 4);
+        for s in &file.spawns {
+            let [x, z] = s.pos;
+            let y = map.surface_height(x, z).unwrap();
+            // North (Gold, -X) on the high tier, south (Blue, +X) on the low.
+            let tier = if x < 0. { HIGH } else { LOW };
+            assert!((y - tier).abs() < 0.05, "spawn {s:?} at {y}");
+            assert!(map.fits(vec3(x, y, z), STAND_HEIGHT));
+            let facing = vec3(-s.yaw.sin(), 0., -s.yaw.cos());
+            assert!(facing.x * -x.signum() > 0.99, "{s:?}");
+        }
+    }
+
+    #[test]
+    fn waldau_has_three_tiers_joined_by_ramps_and_stone_stairs() {
+        let (_, map) = waldau();
+        // Riverbank and promenade low, market mid, courtyard and winery high.
+        for (u, v, tier) in [
+            (6., -68., LOW),
+            (40., -12., LOW),
+            (-50., 20., MID),
+            (6., -10., MID),
+            (6., 52., HIGH),
+            (40., 10., HIGH),
+        ] {
+            let y = ground(&map, u, v);
+            assert!((y - tier).abs() < 0.05, "({u}, {v}) at {y}, not {tier}");
+        }
+        // Every route climbs or descends to the next tier on foot.
+        for (u, v, heading, seconds, tier) in [
+            (5., -62., (0., 1.), 8., MID),    // promenade ramp up to the fork
+            (-27.5, -47., (0., 1.), 6., MID), // stone steps up to the town hall
+            (0., 14., (0., 1.), 12., HIGH),   // the north road through the gate
+            (-55.5, 34., (0., 1.), 4., HIGH), // market steps up to the courtyard
+            (22., 18., (1., 0.), 4., HIGH),   // fork steps up to the winery
+            (69., 0., (0., 1.), 5., HIGH),    // the steep Winery Stairs
+            (20., -2., (1., 0.), 11., LOW),   // the lower road down to the river
+            (-60., -36., (0., -1.), 9., LOW), // the west lane down to the lake
+        ] {
+            let end = walk(&map, u, v, heading, seconds);
+            assert!(
+                (end.y - tier).abs() < 0.1,
+                "from ({u}, {v}) towards {heading:?} ended at {end}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_winery_stairs_are_the_steep_shortcut() {
+        let (file, _) = waldau();
+        // Find the longest single flight: its steps rise 0.3 m on 0.32 m treads.
+        let stairs: Vec<_> = file
+            .solids
+            .iter()
+            .filter(|s| s.name == "stair" && s.pos[2] < -60. && s.pos[2] > -78.)
+            .collect();
+        assert!(stairs.len() >= 25, "{} steps", stairs.len());
+        let mut tops: Vec<f32> = stairs.iter().map(|s| s.pos[1] + s.size[1] / 2.).collect();
+        tops.sort_by(f32::total_cmp);
+        assert!((tops[0] - (LOW + 0.3)).abs() < 0.01);
+        assert!((tops[tops.len() - 1] - HIGH).abs() < 0.01);
+        for pair in tops.windows(2) {
+            assert!(pair[1] - pair[0] <= crate::sim::MAX_STEP_UP);
+        }
+    }
+
+    #[test]
+    fn no_more_than_five_buildings_open_and_the_rest_are_roofed_blocks() {
+        let (file, map) = waldau();
+        assert!(file.doors.len() <= MAX_DOORS && file.windows.len() <= MAX_WINDOWS);
+        // Group doors that share a building: they lie within 16 m of each other.
+        let mut buildings: Vec<Vec<[f32; 3]>> = vec![];
+        for d in &file.doors {
+            let near = buildings.iter_mut().find(|b| {
+                b.iter()
+                    .any(|h| vec2(h[0] - d.hinge[0], h[2] - d.hinge[2]).length() < 16.)
+            });
+            match near {
+                Some(b) => b.push(d.hinge),
+                None => buildings.push(vec![d.hinge]),
+            }
+        }
+        assert_eq!(buildings.len(), 5, "{buildings:?}");
+        // Each enterable building has a wooden floor behind its doors.
+        for (u, v, tier) in [
+            (-33., -24., MID),
+            (50., 24., HIGH),
+            (-8., 22., MID),
+            (56., -14., LOW),
+            (-66., 24., MID),
+        ] {
+            let (x, z) = plan(u, v);
+            // Floors stand 3 cm proud of the street outside.
+            let feet = vec3(x, tier + 0.03, z);
+            assert_eq!(map.ground_surface(feet), Some("wood"), "({u}, {v})");
+            assert!(map.fits(feet, STAND_HEIGHT), "no room inside at ({u}, {v})");
+        }
+        // Solid houses: a closed body and a pitched roof over it.
+        let roofs = file.solids.iter().filter(|s| s.name == "roof").count();
+        assert!(roofs >= 25, "{roofs} roofs");
+        let (x, z) = plan(19., -20.);
+        assert!(!map.fits(vec3(x, MID, z), STAND_HEIGHT));
+    }
+
+    #[test]
+    fn streets_steps_and_floors_sound_different() {
+        let (_, map) = waldau();
+        for (u, v, y, surface) in [
+            (-50., 20., MID, "cobble"),
+            (6., -68., LOW, "cobble"),
+            (69., 6., LOW + 0.3 * 7., "stair"),
+            (-33., -24., MID, "wood"),
+        ] {
+            let (x, z) = plan(u, v);
+            let feet = vec3(x, map.surface_height(x, z).unwrap_or(y).min(y + 0.1), z);
+            assert_eq!(map.ground_surface(feet), Some(surface), "({u}, {v})");
+        }
+    }
+
+    #[test]
+    fn waldau_has_a_market_fountain_and_a_daylit_sky() {
+        let (file, _) = waldau();
+        let (mx, mz) = plan(-47., 2.);
+        assert!(file.fountains.iter().any(|f| {
+            vec2(f.surface[0] - mx, f.surface[2] - mz).length() < 1. && f.jets.len() >= 4
+        }));
+        // Daylight follows the server's time of day: the map only adds haze.
+        let env = file.environment.unwrap();
+        assert!(env.sun_illuminance.is_none() && env.ambient_brightness.is_none());
+        assert!(env.fog_end.unwrap() > 500.);
+        let trees = file
+            .scenery
+            .iter()
+            .filter(|s| matches!(s.name.as_str(), "fir" | "pine" | "birch"))
+            .count();
+        assert!(trees >= 200, "{trees} trees");
+        assert!(file.models.len() >= 100, "vineyard rows");
+    }
+}
+
 /// Server validation of staged packages (#181).
 #[cfg(test)]
 mod package_tests {
