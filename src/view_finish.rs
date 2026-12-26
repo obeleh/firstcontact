@@ -6,7 +6,8 @@ use bevy::gltf::GltfMaterialName;
 use bevy::{
     pbr::{ExtendedMaterial, MaterialExtension},
     render::{
-        render_resource::{AsBindGroup, Buffer, ShaderType, StorageBuffer},
+        Extract, ExtractSchedule, Render, RenderApp, RenderSystems,
+        render_resource::{AsBindGroup, Buffer, ShaderType, StorageBuffer, encase},
         renderer::{RenderDevice, RenderQueue},
     },
     shader::ShaderRef,
@@ -51,7 +52,7 @@ type ViewMaterial = ExtendedMaterial<StandardMaterial, Finish>;
 
 /// One small buffer shared by all finishes. Directions are in world space
 /// (+X, -X, +Y, -Y, +Z, -Z), as are the two glove contact points.
-#[derive(ShaderType, Default)]
+#[derive(ShaderType, Clone, Copy, Default)]
 struct Surroundings {
     faces: [Vec4; 6],
     thumb: Vec3,
@@ -81,6 +82,41 @@ pub(super) fn plugin(app: &mut App) {
             Shader::from_wgsl(include_str!("view_finish.wgsl"), "view_finish.wgsl"),
         )
         .expect("static shader UUID");
+    if let Some(render) = app.get_sub_app_mut(RenderApp) {
+        render
+            .add_systems(ExtractSchedule, extract_light)
+            .add_systems(Render, upload_light.in_set(RenderSystems::PrepareResources));
+    }
+}
+
+/// This frame's light, copied into the render world for [`upload_light`].
+#[derive(Resource)]
+struct LightUpload {
+    buffer: Buffer,
+    light: Surroundings,
+}
+
+fn extract_light(mut commands: Commands, probe: Extract<Res<Probe>>) {
+    if let Some(buffer) = probe.buffer.buffer() {
+        commands.insert_resource(LightUpload {
+            buffer: buffer.clone(),
+            light: *probe.buffer.get(),
+        });
+    }
+}
+
+/// Write the light from the render thread, in order with its own submits.
+/// A queue write from the main world waits for the render thread to release
+/// the queue, so it held each game update until the previous frame had been
+/// presented (#574).
+fn upload_light(upload: Option<Res<LightUpload>>, queue: Res<RenderQueue>) {
+    let Some(upload) = upload else {
+        return;
+    };
+    let mut bytes = encase::StorageBuffer::new(Vec::<u8>::new());
+    if bytes.write(&upload.light).is_ok() {
+        queue.write_buffer(&upload.buffer, 0, bytes.as_ref());
+    }
 }
 
 /// RGB is the local bounce colour. Alpha is the portion of the sky
@@ -146,7 +182,12 @@ fn sample_light(
         light.thumb = hand.transform_point(vec3(-0.044, 0.026, -0.035));
         light.palm = hand.transform_point(vec3(-0.025, -0.032, 0.));
     }
-    probe.buffer.write_buffer(&device, &queue);
+    // Create the buffer once, from data. With no buffer yet `write_buffer`
+    // takes that path and does not touch the queue. The render world writes
+    // every later frame (`upload_light`).
+    if probe.buffer.buffer().is_none() {
+        probe.buffer.write_buffer(&device, &queue);
+    }
 }
 
 /// Protect glass, rubber, apertures, markings and small hardware. Unknown
