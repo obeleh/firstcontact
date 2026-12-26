@@ -4138,6 +4138,60 @@ mod tests {
         assert!(files.contains(Model::BreadDisplay.file()));
     }
 
+    /// Each turned noughts-and-crosses block is drawn where its collision box
+    /// is, at the same angle, and fills it (#813).
+    #[test]
+    fn embassy_noughts_and_crosses_blocks_are_drawn_where_they_collide() {
+        use crate::sim::maps::{Model, fixture};
+        let map = fixture(Level::Embassy);
+        let model = map
+            .models
+            .iter()
+            .find(|m| m.name == Model::Playground)
+            .unwrap();
+        let base = Transform::from_translation(Vec3::from_array(model.pos))
+            .with_rotation(Quat::from_array(model.rot));
+        let glb = gltf::Gltf::open(format!("assets/{}", Model::Playground.file())).unwrap();
+        let mut blocks = 0;
+        for node in glb.scenes().next().unwrap().nodes() {
+            if !node.name().unwrap_or_default().contains(" block ") {
+                continue;
+            }
+            blocks += 1;
+            let (t, r, _) = node.transform().decomposed();
+            let pose = base
+                * Transform::from_translation(Vec3::from_array(t))
+                    .with_rotation(Quat::from_array(r));
+            let solid = map
+                .solids
+                .iter()
+                .find(|s| {
+                    // The middle column shares its centre with the axle.
+                    Vec3::from_array(s.pos).distance(pose.translation) < 0.01 && s.size[1] > 0.3
+                })
+                .expect("a collision box at each block");
+            let turn = Quat::from_array(solid.rot);
+            assert!(turn.dot(pose.rotation).abs() > 0.9999, "{:?}", node.name());
+            let half = Vec3::from_array(solid.size) * 0.5;
+            let mut lo = Vec3::MAX;
+            let mut hi = Vec3::MIN;
+            for part in node.mesh().unwrap().primitives() {
+                let reader = part.reader(|_| glb.blob.as_deref());
+                for p in reader.read_positions().unwrap() {
+                    let world = pose.transform_point(Vec3::from_array(p));
+                    let local = turn.inverse() * (world - pose.translation);
+                    lo = lo.min(local);
+                    hi = hi.max(local);
+                }
+            }
+            // The raised marks stand a little proud of the body's faces.
+            let slack = Vec3::new(0.02, 0.002, 0.002);
+            assert!(hi.cmple(half + slack).all() && lo.cmpge(-half - slack).all());
+            assert!((hi - lo - 2. * half).abs().max_element() < 0.02 + 0.02);
+        }
+        assert_eq!(blocks, 18, "nine blocks on each board");
+    }
+
     #[test]
     fn embassy_trucks_have_one_tyre_per_wheel_and_one_deck_surface() {
         use crate::sim::maps::Model;
