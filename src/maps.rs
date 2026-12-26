@@ -469,6 +469,7 @@ pub enum Model {
     Playground,
     Gateway,
     FountainBasin,
+    PavilionRoof,
 }
 
 impl Model {
@@ -496,6 +497,7 @@ impl Model {
             Self::Playground => "embassy-playground.glb",
             Self::Gateway => "embassy-gate.glb",
             Self::FountainBasin => "embassy-basin.glb",
+            Self::PavilionRoof => "temple-roof.glb",
         }
     }
 }
@@ -5565,7 +5567,13 @@ mod temple_tests {
 
     #[test]
     fn the_open_pavilion_stands_at_the_centre_on_a_raised_base() {
-        let (_, map) = temple();
+        let (file, map) = temple();
+        let roof = file
+            .models
+            .iter()
+            .find(|m| m.name == Model::PavilionRoof)
+            .expect("tile roof");
+        assert!(bundled(Path::new("assets").join(roof.name.file())).is_file());
         // The deck is up the steps from every side, and its planks creak.
         for heading in [(1., 0.), (-1., 0.), (0., 1.), (0., -1.)] {
             let start = (-16. * heading.0, -16. * heading.1);

@@ -117,6 +117,12 @@ and materials are procedural. The 24 original book covers inside
 `embassy-folio.glb` were generated with OpenAI image generation in
 December 2026. The photographs in #742 were visual references only.
 
+### Temple pavilion
+
+The ceramic tiles, cedar rafters, brackets and bronze finial in
+`temple-roof.glb` are original First Contact geometry. The glaze, moss
+and timber colours are procedural, with baked ambient occlusion.
+
 ## Creek and timber footsteps
 
 The four splash steps use filtered noise and bubble sounds synthesized by `scripts/make-country-steps.py`. The four `boards*.ogg` footsteps are original Foley generated with OpenAI Sound for First Contact. Each combines separate boot and sole contacts on wooden floorboards, edited, filtered and levelled for individual footfalls. No third-party recordings were used.
