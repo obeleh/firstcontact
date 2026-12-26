@@ -562,12 +562,12 @@ def shack(u, v, lu, lv, yaw_deg, door_side=1):
     # Corrugation ribs on the exposed upper side, and a storm lamp under the eave.
     for rib in range(-10, 11):
         fdeco(f, "box", rib * sa / 10, (front + back) / 2 + 0.085, 0,
-              (0.04, 0.04, lu + 0.46), 0x958779, 0.75, 0.45, local=axis_q((1, 0, 0), tilt))
+              (0.065, 0.06, lu + 0.68), 0xCDC7B5, 0.47, 0.38, local=axis_q((1, 0, 0), tilt))
     x, z = f.at(-sa * 0.63, sb * door_side + 0.23 * door_side)
-    deco("cylinder", (x, 2.03, z), (0.19, 0.23, 0.19), 0xFFC67F, emissive=[9., 4.5, 1.9])
+    deco("cylinder", (x, 2.03, z), (0.19, 0.23, 0.19), 0xFFC67F, emissive=[46., 23., 9.])
     deco("cylinder", (x, 2.17, z), (0.31, 0.06, 0.31), 0x453A2F)
     lights.append({"pos": [r4(x), 2.02, r4(z + door_side * 0.4)], "color": [1., 0.65, 0.32],
-                   "intensity": 290000., "range": 8., "radius": 0.12})
+                   "intensity": 1430000., "range": 15., "radius": 0.12})
     # Rust streaks and a stone weighting the roof sheet.
     for i in range(3):
         fdeco(f, "box", -sa + (i + 0.6) * lv / 3.5, back - 0.55, -sb * door_side - 0.07 * door_side,
@@ -751,10 +751,15 @@ def rubble(f, a, b, seed, n=7):
         # it so the stone, not a tiled slab, is what the player sees and hits.
         fbox(f, "stone", a, 0.2, b, 2.0, 0.5, 1.6, SANDSTONE, collision_only=True)
         stone_cover(f, a, b, seed, (0x9C8C74, 0x8A7C68, 0xB09E82))
-        for i in range(4):
-            x, z = f.at(a + (-0.62 if i % 2 else 0.62), b + (-0.48 if i < 2 else 0.48))
-            scenery.append({"name": "rock", "pos": [r4(x), r4(f.y - 0.12), r4(z)],
-                            "rot": f.rot(yaw_q(seed + i * 0.71)), "scale": [6.1, 4.2 + ((seed + i) % 4) * 0.39, 5.9]})
+        # Exposed, tilted faces taper into the sand instead of forming a
+        # rectangular row of four identical dark rocks over the rubble.
+        rng = Rng(349 * seed)
+        for side in (-1, 1):
+            x, z = f.at(a + side * 0.47, b + rng(-0.2, 0.2))
+            yaw = rng(-0.33, 0.33)
+            slope = axis_q((0, 0, 1), -side * rng(0.12, 0.28))
+            scenery.append({"name": "rock", "pos": [r4(x), r4(f.y - 0.16), r4(z)],
+                            "rot": f.rot(q_mul(yaw_q(yaw), slope)), "scale": [7.6, rng(4.0, 5.3), 5.5]})
         return
     rnd = seed
     for i in range(n):
@@ -826,7 +831,7 @@ def wreck(u, v, yaw_deg):
     fbox(f, "metal", 0, 1.33, 0.25, 1.55, 0.08, 1.9, RUST, collision_only=True)
     # Sun-bleached powder-blue paint, faded to chalk on the upper surfaces,
     # rotted through to orange-brown rust along the sills and arches.
-    PAINT, PAINT_TOP, PAINT_D, RUST_L = 0x7E949A, 0x93A6A8, 0x5F7176, 0x8A5232
+    PAINT, PAINT_TOP, PAINT_D, RUST_L = 0xA3B4B5, 0xDDD8CD, 0x788589, 0x8A5232
     flat = axis_q((0, 0, 1), math.pi / 2)  # cylinder axis across the car
     along = axis_q((1, 0, 0), math.pi / 2)  # cylinder axis along the car
     fdeco(f, "box", 0, 0.36, 0, (1.68, 0.5, 3.86), PAINT_D, 0.78, 0.3)  # lower tub
@@ -1226,7 +1231,7 @@ for i in range(64):
     k = waterline(theta)
     tang = theta + math.pi / 2
     x, z = shore(theta, k * r(1.0, 1.025))
-    deco("sphere", (x, max(hw(x, z), -0.14) - 0.065, z), (r(2.2, 3.4), 0.14, r(0.7, 1.2)), 0x665846, 0.3,
+    deco("sphere", (x, max(hw(x, z), -0.14) - 0.065, z), (r(2.2, 3.4), 0.20, r(0.9, 1.4)), 0x443626, 0.6,
          0.0, yaw_q(tang + math.pi / 2 + r(-0.15, 0.15)))
     if r() < 0.8:
         x, z = shore(theta, k * r(0.992, 1.0))
@@ -1326,7 +1331,7 @@ for rank, (dist, count) in enumerate(((178.0, 15), (240.0, 11))):
         if u < 0 and v < 100.0 + depth / 2 + 20.0:
             # Moonward of the arena: low enough that the shadow ends outside it.
             top = max(5.0, min(top, 0.42 * (abs(u) - depth / 2 - 104.0)))
-        tone = (0xE4D6BC, 0xD9CCB2)[rank] if moonward < 0.5 else (0xBDB8B0, 0xB0AEAC)[rank]
+        tone = (0xC2A678, 0xC9B493)[rank] if moonward < 0.5 else (0xB8ABA0, 0xABA397)[rank]
         yaw = math.atan2(-x, -z) + r(-0.25, 0.25)
         deco("sphere", (x, top - 2.6 * top / 2, z), (length, 2.6 * top, depth), tone, 0.98, 0.0,
              yaw_q(yaw), texture="sand", repeats=(length / 9.0, top / 9.0, depth / 9.0))
@@ -1377,8 +1382,8 @@ m = {
         # pale horizon haze layers the far dunes, while the sky stays dark
         # enough for the stars.
         "fog_color": 0x344D72, "fog_start": 55.0, "fog_end": 380.0,
-        "sun_direction": [0.49, 0.42, 0.85], "sun_illuminance": 9900.0,
-        "ambient_brightness": 7200.0, "sun_color": 0xA4CFFF, "ambient_tint": 0x9CC4FF,
+        "sun_direction": [0.34, 0.50, 0.83], "sun_illuminance": 9900.0,
+        "ambient_brightness": 4300.0, "sun_color": 0xB4DBFF, "ambient_tint": 0xB7D5FF,
         "sky_tint": 0x14223A,
     },
     "ladders": ladders,

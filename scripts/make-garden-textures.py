@@ -31,16 +31,18 @@ def spray(hanging):
             y = rand(28, 455)
             x = 256 + cos(angle) * (210 - y * 0.35) * reach
         root = (256, 0 if hanging else 256)
-        draw.line([root, ((x+256)/2, (y+root[1])/2-30), (x, y)], (90, 62, 44), 5)
+        draw.line([root, ((x+256)/2, (y+root[1])/2-30), (x, y)], (105, 75, 58), 2)
         for j in range(50):
             u, v = rng.gauss(x, 23), rng.gauss(y, 19)
             if not (16 < u < 496 and 16 < v < 496):
                 continue
+            # Separate small racemes with daylight between the flowering twigs.
+            u, v = x + (u - x) * 0.78, y + (v - y) * 0.75
             if j < 12:
-                draw.ellipse((u-6, v-11, u+6, v+11), (98, 119, 65))
+                draw.ellipse((u-3, v-6, u+3, v+6), (126, 145, 83))
             else:
                 value = int(rand(188, 245) + j / 5)
-                bloom(draw, u, v, rand(3, 8), (value, value-22, value-12))
+                bloom(draw, u, v, rand(2, 5 if hanging else 7), (value, value-11, value-5))
     im.save("assets/cherry-" + ("trail" if hanging else "spray") + ".png")
 
 

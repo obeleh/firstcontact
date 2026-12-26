@@ -390,7 +390,7 @@ def cherry(u, v, seed, scale=1.0, weeping=False, collide=True, petals=True, far=
         a = k / n * 6.28 + 0.7 * r()
         base = _lerp(mid, top, 0.7 + 0.3 * k / n)
         if weeping:
-            e1, e2 = 0.8 + 0.2 * r(), 0.1 + 0.15 * r()
+            e1, e2 = 0.95 + 0.27 * r(), 0.16 + 0.32 * r()
         else:
             e1, e2 = 0.65 + 0.35 * r(), 0.3 + 0.25 * r()
         p1 = _step(base, a, e1, (1.3 + 0.5 * r()) * s)
@@ -406,22 +406,22 @@ def cherry(u, v, seed, scale=1.0, weeping=False, collide=True, petals=True, far=
         puffs.append(((p2[0], p2[1] + 0.25 * s, p2[2]), 1.1 * s))
         for j in (-1, 1):
             at = a2 + j * (0.45 + 0.35 * r())
-            et = -(0.38 + 0.74 * r()) if weeping else -0.18 + 0.98 * r()
+            et = -(0.3 + 0.46 * r()) if weeping else -0.18 + 0.98 * r()
             p3 = _step(p2, at, et, (1.0 + 0.6 * r()) * s)
             cylinder_between(p2, p3, 0.07 * s, BRANCH, 0.95)
-            puffs.append((_lerp(p2, p3, 0.55), (0.75 + 0.25 * r()) * s))
+            # Expose the arching fork between the crown and each tip.
+            if not weeping or j == 1:
+                puffs.append((_lerp(p2, p3, 0.55), (0.75 + 0.25 * r()) * s))
             puffs.append((p3, (0.6 + 0.25 * r()) * s))
-            if weeping:
-                # Long falling cascades of blossom from the twig ends.
-                for i in range(2):
-                    ang = r() * 6.28
-                    hang = min((1.1 + 0.62 * r()) * s, p3[1] - y - 0.7)
-                    if hang < 1.05:
-                        continue
-                    hx, hz = p3[0] + 0.3 * math.cos(ang), p3[2] + 0.3 * math.sin(ang)
-                    deco("box", (hx, p3[1] - hang * 0.41, hz), (0.49 - 0.18 * i, hang * 0.94, 0.36),
-                         BLOSSOM[(k + i + j) % 4], 1.0, rot=q_mul(yaw_q(ang), ROT_Z(0.16 + 0.14 * i)), sway="hang",
-                         texture="cherry_trail", repeats=(1, 1, 1))
+            if weeping and j == -1:
+                # One short, airy flowering spur per limb. Anchor the top
+                # at the twig and fan it outwards instead of trailing to eye level.
+                hang = 1.04 + 0.22 * r()
+                rot = q_mul(yaw_q(-at), ROT_Z(0.23 + 0.32 * r()))
+                down = q_rot(rot, (0, -hang / 2, 0))
+                deco("box", tuple(c + d for c, d in zip(p3, down)), (0.82, hang, 0.76),
+                     BLOSSOM[k % 4], 1.0, rot=rot, sway="hang",
+                     texture="cherry_trail", repeats=(1, 1, 1))
     # A few clusters fill the crown over the fork.
     for k in range(2 if far else 3):
         a = r() * 6.28
@@ -430,7 +430,7 @@ def cherry(u, v, seed, scale=1.0, weeping=False, collide=True, petals=True, far=
     lo = min(p[1] for p, _ in puffs)
     hi = max(p[1] for p, _ in puffs)
     for p, size in puffs:
-        blossom_puff(p, size, (p[1] - lo) / max(hi - lo, 0.1), r)
+        blossom_puff(p, size * (0.77 if weeping else 1.0), (p[1] - lo) / max(hi - lo, 0.1), r)
     if petals:
         # Petals drift down under the canopy (#758) and lie on the moss.
         # (The five-centimetre petal specks once scattered on the moss here
@@ -879,42 +879,38 @@ x1, z1 = W(WU1, EDGE)
 # Clear, shallow, faintly green water over a gravel bed: thin enough that
 # the stones on the bottom read through it.
 deco("box", ((x0 + x1) / 2, WATER_SURFACE, (z0 + z1) / 2), (abs(x1 - x0), 0.04, abs(z1 - z0)), 0x497666, 0.32,
-     0.04, opacity=0.36, texture="pool", repeats=(43, 1, 5.2))
-# River stones on the bed: rounded, flat-lying cobbles in greys, ochres and
-# algae greens, crowded on the inside of bends and in the shallows by the
-# banks, sparse down the current. Ankle-high at most, so they never pose
-# as cover; the wading floor is unchanged.
-_rb = rand_stream(8801)
-_BED = (0x8C8878, 0x7A7666, 0x9E957C, 0x6E7258, 0xA8A290, 0x5F6A4E, 0x8F8268)
-_bed = 0
-while _bed < 74:
-    v = -HALF + 2 * HALF * _rb()
-    if min(abs(v - 24), abs(v + 27)) < 2.5:
-        continue
-    side = 1 if _rb() < 0.5 else -1
-    off = STREAM_HALF * (0.15 + 0.8 * math.sqrt(_rb())) * side
-    u = stream_u(v) + off
-    x, z = W(u, v)
-    s = 0.38 + 0.68 * _rb() * (0.5 + 0.5 * abs(off) / STREAM_HALF)
-    deco("sphere", (x, WATER_FLOOR + 0.04, z), (s, min(0.28, 0.4 * s), s * (0.6 + 0.35 * _rb())),
-         _BED[int(_rb() * 7) % 7], 0.9, rot=yaw_q(_rb() * 6.28), texture="paving", repeats=(0.3, 0.3, 0.3))
-    _bed += 1
-# Broken shale shoals and ferns gather on alternate bends. Leave the
-# wading line and the two bridges clear. No new collision in the stream.
+     0.04, opacity=0.28, texture="pool", repeats=(29, 1, 6.8))
+# Fine shingle just above the wading floor. The terrain masks both sides.
+for reach in range(5):
+    deco("box", (-140 + reach * 70, WATER_FLOOR + 0.005, (z0 + z1) / 2),
+         (70, 0.02, abs(z1 - z0)), 0xB9AA8B, 0.96, texture="cobblestone", repeats=(35, 1, 16))
+# Low shelves of wet, fractured rock alternate between banks. Set the
+# inner stones in the shallows and embed the larger ones into the slope.
 bank_rng = rand_stream(799)
-for n in range(38):
-    v = -67 + n * 3.6 + bank_rng()
-    if min(abs(v-24), abs(v+27)) < 3:
+for n in range(44):
+    v = -70 + n * 3.25 + bank_rng()
+    if min(abs(v - 24), abs(v + 27)) < 3:
         continue
-    side = (-1) ** (n // 3)
-    u = stream_u(v) + side * (STREAM_HALF + 0.15 + bank_rng() * 0.44)
-    x, z = W(u, v)
-    width = 0.9 + bank_rng() * 1.23
-    deco("sphere", (x, WATER_SURFACE - 0.08, z), (width, 0.38 + width * 0.25, width * 0.75),
-         (STONE_MOSS, STONE, 0x7F805D)[n % 3], 0.98, rot=yaw_q(n), texture="soil")
+    side = (-1) ** n
+    for j in range(3):
+        pv = v + 1.45 * (j - 1) + bank_rng() * 0.6
+        pu = stream_u(pv) + side * (STREAM_HALF + 0.45 + bank_rng() - 0.56 * j)
+        x, z = W(pu, pv)
+        w = 2.45 + 0.74 * bank_rng() - 0.64 * j
+        h = (0.94, 0.66, 0.38)[j] + bank_rng() * 0.24
+        y = max(WATER_SURFACE - 0.12, ground(pu, pv) - 0.15)
+        rock = (0x8B8C73, 0xA29B82, 0x74776B, 0xB9B497)[(n+j) % 4]
+        deco("sphere", (x, y, z), (w, h, w * 0.72), rock, 0.93, texture="paving",
+             rot=q_mul(yaw_q(2.4 * n + j), ROT_X(side * 0.21)), repeats=(0.8, 0.6, 0.8))
+        if j == 0:
+            cushion(x, y + h * 0.34, z, 1.22, 0.74, n)
+            plant("fern02", pu + side * 0.94, pv, 1.32, n)
+        if j == 1:
+            deco("box", (x + 0.92, WATER_SURFACE + 0.28, z), (1.36, 0.82, 1.06),
+                 0xCFDA94, 0.93, texture="reed_bed", rot=yaw_q(n * 1.32), repeats=(1, 1, 1))
     for j in range(6):
-        pv = v + 2.4 * (bank_rng() - 0.5)
-        pu = stream_u(pv) + side * (STREAM_HALF + 0.95 + bank_rng())
+        pv = v + 4.7 * (bank_rng() - 0.5)
+        pu = stream_u(pv) + side * (STREAM_HALF + 1.48 + bank_rng())
         plant(("fern02", "shrub04", "grass")[j % 3], pu, pv, 1.05 + bank_rng(), n*6+j)
 
 
