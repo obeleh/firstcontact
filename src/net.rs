@@ -5405,7 +5405,8 @@ mod prediction {
         ) -> io::Result<std::path::PathBuf> {
             let header = crate::replay::Header {
                 game_version: game_version.into(),
-                map: format!("{:?}", self.level),
+                // The map's own name: a custom map shares Castle's slot (#746).
+                map: crate::replay::map_name(&self.file.id),
                 mode: self.game().map(|g| g.mode).unwrap_or_default(),
                 started: std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
@@ -5414,6 +5415,12 @@ mod prediction {
             };
             let recorder = crate::replay::Recorder::create(dir, header)?;
             let path = recorder.path().to_path_buf();
+            // Players never get Castle-slot maps with the game, and the map
+            // cache keeps one of them, so keep this one beside the recording.
+            if self.level == Level::Castle {
+                let json = serde_json::to_vec(&self.file).map_err(io::Error::other)?;
+                crate::net::map_cache::write_atomic(&crate::replay::map_path(&path), &json)?;
+            }
             self.recorded_kill = self.kills().last().map(|(at, _)| *at);
             self.recorder = Some(recorder);
             Ok(path)
@@ -5436,7 +5443,8 @@ mod prediction {
             let Some(recorder) = &mut self.recorder else {
                 return;
             };
-            if recorder.header().map != format!("{:?}", self.level) {
+            // Two custom maps share a slot, so compare the maps' names (#746).
+            if recorder.header().map != crate::replay::map_name(&self.file.id) {
                 self.stop_recording();
                 return;
             }
@@ -9951,6 +9959,23 @@ mod tests {
         let (list, current) = guest.maps().unwrap();
         assert_eq!(current, "courtyard");
         assert_eq!(list.iter().filter(|s| *s == current).count(), 1);
+        // A recording names the custom map, not the Castle slot it shares,
+        // and keeps that map beside it for playback (#746).
+        let dir = root.join("replays");
+        let path = guest.record_to(&dir, "9.9.9").unwrap();
+        for _ in 0..80 {
+            guest.update(default(), &mut player, &mut map).unwrap();
+            std::thread::sleep(Duration::from_secs_f32(DT));
+        }
+        guest.stop_recording().unwrap().unwrap();
+        let replay = crate::replay::Replay::open(&path).unwrap();
+        assert_eq!(replay.header.map, "Courtyard");
+        let name = path.file_name().unwrap().to_str().unwrap();
+        assert!(name.ends_with("_Courtyard.replay"), "{name}");
+        let kept = std::fs::read(crate::replay::map_path(&path)).unwrap();
+        let kept: maps::MapFile = serde_json::from_slice(&kept).unwrap();
+        assert_eq!(kept.id, "courtyard");
+        assert!(kept.validate(Level::Castle).is_ok());
     }
 
     #[cfg(feature = "client")]
