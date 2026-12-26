@@ -657,6 +657,7 @@ def ruin(u, v, arms, yaw_deg, seed):
     for (a0, b0, a1, b1, top) in arms:
         length = math.hypot(a1 - a0, b1 - b0)
         n = max(2, int(length / 1.1))
+        ruin_footing(f, a0, b0, a1, b1, seed + n)
         for i in range(n):
             rnd = (rnd * 1103515245 + 12345) % 2 ** 31
             hgt = top * (0.45 + 0.55 * ((rnd >> 8) % 1000) / 1000)
@@ -683,7 +684,62 @@ def ruin(u, v, arms, yaw_deg, seed):
                           texture="brick", repeats=(0.35, 0.25, 0.02))
                 fdeco(f, "sphere", ma + na * side * 0.55, -0.12, mb + nb * side * 0.55,
                       (seg * 1.3, rr(0.5, 0.9), 1.1), 0x786449, 0.98, local=yaw_q(yaw))
+            ruin_detail(f, a0, b0, a1, b1, t0, t1, hgt, prev if i else None, Rng(rnd + 7))
+            prev = hgt
     rubble(f, 1.5, 1.2, seed)
+
+
+def ruin_footing(f, a0, b0, a1, b1, seed):
+    """A course of rough fieldstone stepping out along the foot of a ruin
+    arm (#793), one long block so the arm's detail stays within budget."""
+    length = math.hypot(a1 - a0, b1 - b0)
+    r = Rng(seed)
+    fdeco(f, "box", (a0 + a1) / 2, -0.05, (b0 + b1) / 2, (length + 0.1, r(0.55, 0.7), 0.75), 0x8E7E66, 0.97,
+          local=yaw_q(-math.atan2(b1 - b0, a1 - a0)), texture="sandstone", repeats=(length * 0.5, 0.2, 0.3))
+
+
+def ruin_detail(f, a0, b0, a1, b1, t0, t1, hgt, prev, r):
+    """Close-up detail on one stepped ruin segment (#793): toothed brick
+    where the top steps down, the putlog sockets of the old scaffolding and
+    a settlement crack."""
+    length = math.hypot(a1 - a0, b1 - b0)
+    ua, ub = (a1 - a0) / length, (b1 - b0) / length
+    na, nb = -ub, ua
+    seg = length * (t1 - t0)
+    ma, mb = a0 + (a1 - a0) * (t0 + t1) / 2, b0 + (b1 - b0) * (t0 + t1) / 2
+    yaw = -math.atan2(ub, ua)
+    face = 0.275  # half the ruin's wall thickness
+    # Toothed brick at a step: courses staircase down from the taller
+    # neighbour onto this segment's top (or from this one onto it).
+    if prev is not None and abs(prev - hgt) > 0.3:
+        ja, jb = a0 + (a1 - a0) * t0, b0 + (b1 - b0) * t0
+        low, drop = min(prev, hgt), abs(prev - hgt)
+        d = 1 if prev > hgt else -1  # towards the lower segment
+        for j in range(2):
+            hb = drop * (0.7 - 0.35 * j) + r(-0.05, 0.05)
+            s = d * (0.12 + 0.24 * j)
+            fdeco(f, "box", ja + ua * s, low + hb / 2 - 0.02, jb + ub * s, (0.24, hb, 0.5 - 0.06 * j),
+                  0x8A6A4C, 0.98, local=q_mul(yaw_q(yaw), axis_q((0, 0, 1), r(-0.05, 0.05))),
+                  texture="brick", repeats=(0.14, hb * 0.5, 0.3))
+    # A putlog hole where a scaffold beam passed right through the wall: one
+    # dark block a hair thicker than the wall shows as a socket on both faces.
+    if hgt > 1.6:
+        s = r(-0.25, 0.25) * seg
+        fdeco(f, "box", ma + ua * s, 1.45, mb + ub * s, (0.14, 0.13, 2 * face + 0.02), 0x1E1812, 0.99,
+              local=yaw_q(yaw))
+    # One settlement crack zigzagging down from the top, thinning as it goes.
+    side = 1 if r() < 0.5 else -1
+    piece = r(0.5, min(1.1, hgt * 0.6)) / 2
+    s, y = r(-0.3, 0.3) * seg, hgt - 0.02
+    lean = r(-0.35, 0.35)
+    for k in range(2):
+        th = lean + (0.35 if k % 2 else -0.35) * (1 if lean < 0 else -1) + r(-0.15, 0.15)
+        ds, dy = math.sin(th) * piece, -math.cos(th) * piece
+        s2 = max(-seg / 2 + 0.05, min(seg / 2 - 0.05, s + ds / 2))
+        fdeco(f, "box", ma + ua * s2 + na * side * (face + 0.006), y + dy / 2,
+              mb + ub * s2 + nb * side * (face + 0.006), (0.02 - 0.005 * k, piece + 0.02, 0.012), 0x2A2118,
+              0.99, local=q_mul(yaw_q(yaw), axis_q((0, 0, 1), th)))
+        s, y = s + ds, y + dy
 
 
 def rubble(f, a, b, seed, n=7):
@@ -1347,7 +1403,9 @@ m = {
     },
     "ladders": ladders,
 }
-assert len(decorations) <= 6400, f"{len(decorations)} decorations, keep headroom under the 6656 cap"
+# The ruins' close-up detail (#793) spends most of the old 6400 headroom; keep
+# about a hundred spare under the loader's cap.
+assert len(decorations) <= 6560, f"{len(decorations)} decorations, keep headroom under the 6656 cap"
 assert len(lights) <= 24 and len(models) <= 4096
 OUT.write_text(json.dumps(m, separators=(",", ":")) + "\n")
 print(f"solids {len(solids)} decorations {len(decorations)} scenery {len(scenery)} models {len(models)} "
