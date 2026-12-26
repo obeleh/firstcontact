@@ -53,7 +53,7 @@ BLOSSOM = (0xF7C6D4, 0xF2B0C4, 0xFBDDE6, 0xEFA3BB)
 BARK = 0x4E3A30
 # Bamboo carries its colour in its textures (#767): the culm's nodes and
 # fibres, the leaf cards' lance-shaped leaves. These tints only vary it.
-BAMBOO = (0xFFFFFF, 0xEEF4DE, 0xF8F0D0, 0xDDE8CC)
+BAMBOO = (0xFFFFFF, 0xEEF4DE, 0xF8F0D0, 0xDDE8CC, 0xF6E4AC, 0xD2DCBE)  # older culms yellow or dusky (#791)
 BAMBOO_LEAF = (0xFFFFFF, 0xE4EED8, 0xF4F4DC)
 INTERNODE = 0.32  # metres between bamboo nodes
 # Spring wildflowers: white, pale primrose, violet, soft pink and cream.
@@ -445,17 +445,23 @@ def culm(p0, p1, d, color):
                      sway="stem")
 
 
-def leaf_sprays(tip, a, k):
-    """Drooping sprays of narrow leaves down the top of a bamboo stalk: thin
-    cut-out cards hung from the stalk, each turned outwards and tipped a
-    little so they also read from below (#767)."""
-    for j, drop in enumerate((0.3, 1.2, 2.2)):
+def leaf_sprays(tip, a, k, drops=(0.3, 1.2, 2.2), base=None):
+    """Drooping branches of narrow leaves down the top of a bamboo stalk:
+    thin cut-out cards hung from the stalk, each turned outwards and tipped
+    a little so they also read from below (#767). `drops` are how far
+    below the tip each hangs; with the stalk's `base` they hang on the
+    stalk itself even where it leans (#791)."""
+    for j, drop in enumerate(drops):
         side = a + j * 2.1 + k
         size = 2.35 - 0.25 * j  # full sprays: the canopy that shades the paths
         tilt = (0.35 + 0.1 * ((k + j) % 3)) * (1 if (k + j) % 2 else -1)
-        top = (tip[0] + 0.1 * math.cos(side), tip[1] - drop, tip[2] + 0.1 * math.sin(side))
+        at = tip
+        if base is not None:
+            f = drop / max(tip[1] - base[1], 1.0)
+            at = tuple(tip[i] + (base[i] - tip[i]) * f for i in range(3))
+        top = (at[0] + 0.1 * math.cos(side), tip[1] - drop, at[2] + 0.1 * math.sin(side))
         rot = q_mul(yaw_q(-side), axis_q((1, 0, 0), tilt))
-        # The spray's twig starts at the top centre of the card and arches
+        # The branch's twig starts at the top centre of the card and arches
         # outwards, so the card hangs from the stalk by that edge.
         down = q_rot(rot, (0.0, -size / 2, 0.0))
         deco("box", (top[0] + down[0], top[1] + down[1], top[2] + down[2]),
@@ -486,9 +492,15 @@ def bamboo_grove(u, v, radius, count, seed, keep=lambda u, v: True):
         lean = 0.03 + (0.1 + 0.12 * r()) * out
         ox, oz = W(math.cos(a), math.sin(a))
         tip = (x + ox * h * lean, y + h, z + oz * h * lean)
-        culm((x, y, z), tip, 0.07 + 0.05 * r(), BAMBOO[placed % 4])
+        culm((x, y, z), tip, 0.07 + 0.05 * r(), BAMBOO[placed % len(BAMBOO)])
+        # Every stalk carries leaves (#791): alternately two branches, one
+        # high and one lower down, or a single one somewhere between, so the
+        # grove has no bare poles and the foliage reaches down the stalks.
         if placed % 2 == 0:
-            leaf_sprays(tip, a, placed)
+            drops = (0.2 + 0.3 * r(), 1.4 + 1.2 * r())
+        else:
+            drops = (0.5 + 1.6 * r(),)
+        leaf_sprays(tip, a, placed, drops, (x, y, z))
         placed += 1
     return placed
 
@@ -1222,7 +1234,7 @@ for side in range(4):
         x, z = W(u, v)
         y = ground(u, v) - 0.2
         h = 7.0 + 5.0 * r()
-        culm((x, y, z), (x + 0.3 * (r() - 0.5), y + h, z + 0.3 * (r() - 0.5)), 0.08 + 0.05 * r(), BAMBOO[k % 4])
+        culm((x, y, z), (x + 0.3 * (r() - 0.5), y + h, z + 0.3 * (r() - 0.5)), 0.08 + 0.05 * r(), BAMBOO[k % len(BAMBOO)])
         if k % 4 == 0:
             leaf_sprays((x, y + h, z), k * 0.7, k)
         band += 1

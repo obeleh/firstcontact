@@ -5969,6 +5969,10 @@ mod temple_tests {
                 Vec3::from_array(d.pos) + rot * Vec3::Y * (d.size[1] / 2.)
             })
             .collect();
+        let holds = |t: &Vec3, top: &Vec3| {
+            vec2(t.x - top.x, t.z - top.z).length() < 0.4 && (0.1..3.).contains(&(t.y - top.y))
+        };
+        let mut card_tops = Vec::new();
         for d in &hanging {
             assert!(matches!(d.shape, Shape::Box));
             assert_eq!(d.material.texture, Some(Texture::BambooLeaf));
@@ -5978,13 +5982,22 @@ mod temple_tests {
             let rot = Quat::from_array(d.rot);
             let top = Vec3::from_array(d.pos) + rot * Vec3::Y * (d.size[1] / 2.);
             assert!(
-                tops.iter().any(|t| {
-                    vec2(t.x - top.x, t.z - top.z).length() < 0.4
-                        && (0.1..3.).contains(&(t.y - top.y))
-                }),
+                tops.iter().any(|t| holds(t, &top)),
                 "a leaf spray at {top} hangs from no stalk"
             );
+            card_tops.push(top);
         }
+        // Most stalks carry leaves (#791): a grove of bare poles with a few
+        // leafy ones read as unfinished. Only the edge thicket thins out.
+        let leafy = tops
+            .iter()
+            .filter(|t| card_tops.iter().any(|top| holds(t, top)))
+            .count();
+        assert!(
+            leafy * 5 >= tops.len() * 3,
+            "{leafy} of {} stalks in leaf",
+            tops.len()
+        );
         for texture in ["assets/bamboo.png", "assets/bamboo-leaf.png"] {
             let bytes = std::fs::read(bundled(texture)).expect(texture);
             assert!(bytes.starts_with(b"\x89PNG"), "{texture}");
