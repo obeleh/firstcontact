@@ -171,7 +171,7 @@ impl Theater {
 
     /// Opens the chosen recording to watch and closes the menu, or says
     /// why it cannot be watched. Online, the match keeps the world.
-    pub fn watch(&mut self, online: bool) -> Option<Replay> {
+    pub fn watch(&mut self, online: bool) -> Option<(Replay, crate::sim::Range)> {
         let entry = self.entries.get(self.highlight)?;
         let opened = if online {
             Err("Leave the server to watch a recording.".into())
@@ -180,7 +180,7 @@ impl Theater {
         } else {
             Replay::open(&entry.path)
                 .map_err(|e| format!("Cannot play this recording: {e}."))
-                .and_then(|replay| watch::level(&replay).map(|_| replay))
+                .and_then(|replay| watch::world(&replay, &entry.path).map(|world| (replay, world)))
         };
         match opened {
             Ok(replay) => {
@@ -590,8 +590,9 @@ mod tests {
         );
         assert!(theater.open);
         // Offline it hands over the opened recording and closes.
-        let replay = theater.watch(false).unwrap();
+        let (replay, world) = theater.watch(false).unwrap();
         assert_eq!(replay.header.map, "Embassy");
+        assert_eq!(world.3, crate::sim::Level::Embassy);
         assert!(!theater.open && theater.just_closed);
         std::fs::remove_dir_all(dir).unwrap();
     }

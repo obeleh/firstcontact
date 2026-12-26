@@ -26,6 +26,8 @@ use bevy::{
     ui::RelativeCursorPosition,
     window::PrimaryWindow,
 };
+use sha2::Digest;
+use std::path::{Path, PathBuf};
 
 /// Seconds the arrow keys skip.
 const SKIP: f32 = 5.;
@@ -98,8 +100,8 @@ pub struct Watch {
     /// Watching ended this frame, so the key that ended it must not reach
     /// the game.
     pub just_closed: bool,
-    /// A recording the Replays menu asked to watch.
-    pub request: Option<Replay>,
+    /// A recording the Replays menu asked to watch, with its map.
+    pub request: Option<(Replay, Range)>,
     playback: Option<Playback>,
     /// The player whose eyes the camera is in.
     eyes: Option<u64>,
@@ -155,10 +157,45 @@ const JUMP: u64 = 64;
 /// How far back the kill feed reaches: the longest a row stays on screen.
 const FEED_TICKS: u64 = 8 * 64;
 
-/// The map a recording was made on, or why it cannot be shown here.
-pub fn level(replay: &Replay) -> Result<Level, String> {
-    net::parse_level(&replay.header.map)
-        .ok_or_else(|| format!("This game has no map called {}.", replay.header.map))
+/// The map the recording at `path` was made on, or why it cannot be shown
+/// here. A custom map comes from the copy kept beside the recording, or
+/// else from the game's own files; it is never swapped for another map
+/// that shares its slot, and a missing map is a message, not a crash (#746).
+pub fn world(replay: &Replay, path: &Path) -> Result<Range, String> {
+    let name = &replay.header.map;
+    let slug = name.trim().to_ascii_lowercase();
+    let unknown = || format!("This game has no map called {name}.");
+    if let Some(level @ (Level::Range | Level::Embassy)) = net::parse_level(&slug) {
+        return crate::sim::maps::load(level).map_err(|e| format!("Cannot load {name}: {e}."));
+    }
+    if !crate::sim::maps::valid_slug(&slug) {
+        return Err(unknown());
+    }
+    let kept = crate::replay::map_path(path);
+    let shipped = PathBuf::from(format!("assets/maps/{slug}.map.json"));
+    for file in [kept, shipped] {
+        let Ok(bytes) = std::fs::read(&file) else {
+            continue;
+        };
+        let map: crate::sim::maps::MapFile = serde_json::from_slice(&bytes)
+            .map_err(|e| format!("Cannot read the map {name} kept with this recording: {e}."))?;
+        let mut world = map
+            .to_range(Level::Castle)
+            .map_err(|e| format!("Cannot load {name}: {e}."))?;
+        // The scene rebuilds when the revision changes, so two recordings
+        // on different custom maps never share one scene.
+        world.4 = Some(sha2::Sha256::digest(&bytes).into());
+        return Ok(world);
+    }
+    // Recordings from before #746 call every custom map Castle.
+    if slug == "castle"
+        && let Ok(world) = crate::sim::maps::load(Level::Castle)
+    {
+        return Ok(world);
+    }
+    Err(format!(
+        "{name} is not on this computer. Join a server running {name} to get it."
+    ))
 }
 
 impl Watch {
@@ -746,14 +783,11 @@ pub fn update(
 ) {
     let (keys, mouse, motion, scroll) = input;
     watch.just_closed = false;
-    if let Some(replay) = watch.request.take() {
-        let Ok(level) = level(&replay) else {
-            return;
-        };
+    if let Some((replay, world)) = watch.request.take() {
         if watch.restore.is_none() {
-            watch.restore = Some(std::mem::replace(&mut *map, level.build()));
-        } else if map.3 != level {
-            *map = level.build();
+            watch.restore = Some(std::mem::replace(&mut *map, world));
+        } else if (map.3, map.4) != (world.3, world.4) {
+            *map = world;
         }
         watch.start(replay);
     }
@@ -1306,7 +1340,7 @@ mod tests {
     #[test]
     fn plays_the_recording_through_the_recording_players_eyes_then_their_fall() {
         let (dir, replay) = recording();
-        assert_eq!(level(&replay), Ok(Level::Embassy));
+        assert_eq!(replay.header.map, "Embassy");
         let mut watch = Watch::default();
         assert!(watch.shown().is_none());
         watch.start(replay);
@@ -1882,11 +1916,47 @@ mod tests {
     #[test]
     fn a_map_this_game_lacks_is_refused_with_its_name() {
         let (dir, mut replay) = recording();
+        let path = dir.join("missing.replay");
         replay.header.map = "Atlantis".into();
         assert_eq!(
-            level(&replay),
-            Err("This game has no map called Atlantis.".into())
+            world(&replay, &path).err(),
+            Some(
+                "Atlantis is not on this computer. Join a server running Atlantis to get it."
+                    .into()
+            )
         );
+        replay.header.map = "../Atlantis".into();
+        assert_eq!(
+            world(&replay, &path).err(),
+            Some("This game has no map called ../Atlantis.".into())
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Aurora shares Castle's slot. Its recording plays on the copy kept
+    /// beside it, and a broken copy is a message, not a crash (#746).
+    #[test]
+    fn a_custom_map_recording_plays_on_its_own_map_not_castle() {
+        let (dir, mut replay) = recording();
+        let path = dir.join("aurora.replay");
+        replay.header.map = "Aurora".into();
+        let bytes = include_bytes!("../assets/maps/oasis.map.json");
+        std::fs::write(crate::replay::map_path(&path), bytes).unwrap();
+        let world = world(&replay, &path).unwrap();
+        let file: crate::sim::maps::MapFile = serde_json::from_slice(bytes).unwrap();
+        assert_eq!(world.3, Level::Castle);
+        assert_eq!(world.0.len(), file.to_range(Level::Castle).unwrap().0.len());
+        assert_eq!(world.4, Some(sha2::Sha256::digest(bytes).into()));
+        // Another custom map is another scene, even in the same slot.
+        let mut other = file;
+        other.id = "dunes".into();
+        let other_bytes = serde_json::to_vec(&other).unwrap();
+        let other_path = dir.join("dunes.replay");
+        std::fs::write(crate::replay::map_path(&other_path), &other_bytes).unwrap();
+        assert_ne!(super::world(&replay, &other_path).unwrap().4, world.4);
+        std::fs::write(crate::replay::map_path(&path), b"{").unwrap();
+        let broken = super::world(&replay, &path).err().unwrap();
+        assert!(broken.starts_with("Cannot read the map Aurora"), "{broken}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

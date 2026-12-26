@@ -39,6 +39,20 @@ pub const MAGIC: &[u8; 4] = b"FCRP";
 pub const FORMAT: u16 = 13;
 /// The file name extension, without the dot.
 pub const EXTENSION: &str = "replay";
+/// The name a recording gives its map: the slug with a capital, as in
+/// `"Embassy"` or `"Aurora"`, never the wire slot a custom map shares (#746).
+pub fn map_name(slug: &str) -> String {
+    let mut chars = slug.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(chars).collect()
+    })
+}
+
+/// Where the map of a recording made on a custom map is kept (#746).
+pub fn map_path(replay: &Path) -> PathBuf {
+    replay.with_extension("map.json")
+}
+
 /// Frames in a full chunk: five seconds at 64 ticks a second.
 pub const CHUNK_FRAMES: usize = 320;
 /// Playback speeds, slowest first.
@@ -788,6 +802,17 @@ mod tests {
 
     fn scratch() -> PathBuf {
         std::env::temp_dir().join(format!("fc-replay-{}", getrandom::u64().unwrap()))
+    }
+
+    #[test]
+    fn a_recording_names_its_map_by_the_map_not_its_slot() {
+        assert_eq!(map_name("aurora"), "Aurora");
+        assert_eq!(map_name("embassy"), "Embassy");
+        assert_eq!(map_name(""), "");
+        assert_eq!(
+            map_path(Path::new("r/2026_Aurora.replay")),
+            Path::new("r/2026_Aurora.map.json")
+        );
     }
 
     fn header(started: u64) -> Header {
