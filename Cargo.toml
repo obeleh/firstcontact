@@ -41,6 +41,6 @@ fc-server = { path = "crates/fc-server", features = ["test-support"] }
 # Bevy 0.18.1 with direct output for dedicated cameras. Avian and its helpers
 # also import math and reflect directly and must share the same types.
 [patch.crates-io]
-bevy_internal = { git = "https://github.com/obeleh/bevy", rev = "92d094360d3ae77368f9dc652b202974cd132468" }
-bevy_math = { git = "https://github.com/obeleh/bevy", rev = "92d094360d3ae77368f9dc652b202974cd132468" }
-bevy_reflect = { git = "https://github.com/obeleh/bevy", rev = "92d094360d3ae77368f9dc652b202974cd132468" }
+bevy_internal = { git = "https://github.com/obeleh/bevy", rev = "f602199df4231944afcd7a725c611d6e5e859259" }
+bevy_math = { git = "https://github.com/obeleh/bevy", rev = "f602199df4231944afcd7a725c611d6e5e859259" }
+bevy_reflect = { git = "https://github.com/obeleh/bevy", rev = "f602199df4231944afcd7a725c611d6e5e859259" }

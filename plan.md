@@ -497,7 +497,7 @@ Live multiplayer and other hardware remain unverified.
 
 ## FPS-18 · Raise the frame rate floor to 110 FPS
 
-IN PROGRESS. First Contact pins obeleh/bevy 92d0943. A steady 110 FPS
+IN PROGRESS. First Contact pins obeleh/bevy f602199. A steady 110 FPS
 floor remains unverified. A slow interval exceeds 1000/110 ms. Track counts and
 streaks alongside 1% lows, p99, max and the 5 ms goal. On the prior
 six-bot run 30 of 41 misses were in West Alley. Target p99 at or
@@ -1014,7 +1014,7 @@ geometry submission from full-screen passes. A steady 110 FPS floor,
 
 ## FPS-22 · Reduce West Alley stalls
 
-DONE locally. Use main 160a8f3 and the FPS-21 cursor and logging fixes.
+DONE. The performance trials used main 160a8f3 and the FPS-21 cursor and logging fixes.
 Separate opaque pixel cost from geometry submission, shadow rendering
 and other layers with temporary render controls. Use the FPS-19
 six-bot offscreen route at High 1440p MSAA 4× after 2,016 warm-up
@@ -1177,8 +1177,8 @@ does not establish a steady 110 or 200 FPS.
 
 ### Local verification
 
-The candidate Bevy commit is f602199 on perf/embassy-shadow-scissor,
-based on the game's existing 92d0943. The game still pins 92d0943.
+The initial comparison used Bevy f602199 on perf/embassy-shadow-scissor
+against the previous game pin 92d0943.
 For local verification only, tmp/pbr-21 supplies the candidate
 bevy_pbr sources with all other engine crates at the pinned revision.
 No temporary visibility modes, cursor overrides or timing probes
@@ -1216,3 +1216,11 @@ p99 8.99 ms, max 12.65 ms, 878 frames within 5 ms, 17 below
 110 FPS and three below 100 FPS. Again, no consecutive misses.
 Both maxima were at sample 673, the second frame of Taxi. Check
 the cost of view changes separately from sustained West Alley load.
+
+### Integration with main
+
+Pin the published obeleh/bevy first-contact-0.18 revision
+f602199df4231944afcd7a725c611d6e5e859259 in the workspace manifest
+and lockfile. Repeat the six-bot route on the latest Embassy with
+FC_FRAME_QUEUE=3 and no local source override. Track the remaining
+West Alley stalls and the first frames of Taxi in #574.
