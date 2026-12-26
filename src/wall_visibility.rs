@@ -1,5 +1,9 @@
 //! Cull directional shadows against their receiving camera slices on every map.
 //! Embassy also caches static scenery visibility by eye cell and sun direction.
+use bevy::camera::{
+    primitives::{Aabb, Frustum, HalfSpace},
+    visibility::NoFrustumCulling,
+};
 use bevy::ecs::system::EntityCommands;
 use bevy::{camera::CameraProjection, math::Vec3A};
 use bevy::{camera::visibility::VisibleEntities, prelude::*};
@@ -311,22 +315,26 @@ pub(super) fn cull(
     });
 }
 
+fn minimum_projection(corners: &[Vec3A; 8], normal: Vec3A) -> f32 {
+    corners
+        .iter()
+        .map(|&p| normal.dot(p))
+        .fold(f32::INFINITY, f32::min)
+}
+
+// Both tests must cover leaf movement, jitter, normal bias and filtering.
+fn caster_padding(texel_size: f32) -> f32 {
+    0.3 + texel_size * 12.
+}
+
 // Only the portion of a sun cascade sampled by the camera needs casters.
 // Move its side planes inwards along their existing normals. They stay
 // parallel to sun rays, so off-screen objects can still cast into view.
 // Never move the near plane or change the light's actual projection.
-fn fit_receivers(
-    frustum: &mut bevy::camera::primitives::Frustum,
-    corners: [Vec3A; 8],
-    padding: f32,
-) {
-    use bevy::camera::primitives::{Frustum, HalfSpace};
+fn fit_receivers(frustum: &mut Frustum, corners: [Vec3A; 8], padding: f32) {
     for plane in &mut frustum.half_spaces[..Frustum::NEAR_PLANE_IDX] {
         let normal = plane.normal();
-        let limit = corners
-            .iter()
-            .map(|&p| normal.dot(p))
-            .fold(f32::INFINITY, f32::min);
+        let limit = minimum_projection(&corners, normal);
         let d = padding - limit;
         if d < plane.d() {
             *plane = HalfSpace::new(Vec3::from(normal).extend(d));
@@ -360,20 +368,65 @@ pub(super) fn fit_shadows(
                     .map(|p| eye.affine().transform_point3a(p));
                 // Both adjacent cascades contribute in the blend region.
                 near = far * (1. - config.overlap_proportion);
-                // Allow for leaf movement, jitter, normal bias and filtering.
-                fit_receivers(view, corners, 0.3 + level.texel_size * 12.);
+                fit_receivers(view, corners, caster_padding(level.texel_size));
             }
         }
     }
 }
 
-// Do not queue static details smaller than one shadow texel in that cascade.
-// Bevy rebuilds these lists every frame. Leave dynamic actors untouched.
+// A caster can reach the camera slice only along a ray from a
+// receiver toward the sun. For each test direction the minimum over
+// the eight corners bounds every receiver, including cascade overlap.
+fn add_caster_planes(
+    planes: &mut Vec<HalfSpace>,
+    corners: [Vec3A; 8],
+    sun: Vec3A,
+    camera: &Frustum,
+    padding: f32,
+) {
+    let mut support = |normal: Vec3A| {
+        let limit = minimum_projection(&corners, normal);
+        // Point outward so a box fully inside this half-space can be dropped.
+        planes.push(HalfSpace::new(Vec3::from(-normal).extend(limit - padding)));
+    };
+    for face in &camera.half_spaces {
+        let normal = face.normal();
+        if normal.dot(sun) > 0. {
+            support(normal);
+        }
+    }
+    // Project the slice along the sun rays. Each silhouette edge is
+    // horizontal, vertical or one of the four near-to-far edges.
+    for (a, b) in [(4, 5), (5, 6), (0, 4), (1, 5), (2, 6), (3, 7)] {
+        if let Some(axis) = sun.cross(corners[b] - corners[a]).try_normalize() {
+            support(axis);
+            support(-axis);
+        }
+    }
+}
+
+fn misses_receivers(planes: &[HalfSpace], local: &Aabb, transform: &GlobalTransform) -> bool {
+    let affine = transform.affine();
+    let world = Aabb {
+        center: affine.transform_point3a(local.center),
+        half_extents: affine.matrix3.abs() * local.half_extents.abs(),
+    };
+    planes
+        .iter()
+        .any(|plane| world.is_in_half_space_identity(plane))
+}
+
+// Filter Bevy's per-camera shadow lists. The near cascades retain
+// their original detail policy, including moving actors.
 pub(super) fn shadow_detail(
+    mut planes: Local<Vec<HalfSpace>>,
+    cameras: Query<(&GlobalTransform, &Projection, &Frustum), With<Camera3d>>,
+    bounds: Query<(&Aabb, &GlobalTransform), Without<NoFrustumCulling>>,
     mut maps: Query<&mut Cells>,
     mut lights: Query<(
         &GlobalTransform,
         &bevy::light::Cascades,
+        &bevy::light::CascadeShadowConfig,
         &mut bevy::camera::visibility::CascadesVisibleEntities,
     )>,
     groups: Query<&Group>,
@@ -381,14 +434,40 @@ pub(super) fn shadow_detail(
     let Ok(mut cells) = maps.single_mut() else {
         return;
     };
-    for (sun, cascades, mut visible) in &mut lights {
+    for (sun, cascades, config, mut visible) in &mut lights {
         let shaded = cells.shadow_mask(*sun.back());
         for (camera, views) in &mut visible.entities {
             let Some(levels) = cascades.cascades.get(camera) else {
                 continue;
             };
-            for (view, level) in views.iter_mut().zip(levels) {
+            let receiver = cameras.get(*camera).ok();
+            for (i, (view, level)) in views.iter_mut().zip(levels).enumerate() {
+                planes.clear();
+                if i >= 2
+                    && let Some(&far) = config.bounds.get(i)
+                    && let Some((eye, Projection::Perspective(lens), frustum)) = receiver
+                {
+                    // The previous slice already samples this cascade in its blend band.
+                    let near = config.bounds[i - 1] * (1. - config.overlap_proportion);
+                    let corners = lens
+                        .get_frustum_corners(-near, -far)
+                        .map(|p| eye.affine().transform_point3a(p));
+                    let to_sun = Vec3A::from_vec4(level.world_from_cascade.z_axis);
+                    add_caster_planes(
+                        &mut planes,
+                        corners,
+                        to_sun,
+                        frustum,
+                        caster_padding(level.texel_size),
+                    );
+                }
                 view.entities.retain(|&e| {
+                    if !planes.is_empty()
+                        && let Ok((aabb, transform)) = bounds.get(e)
+                        && misses_receivers(&planes, aabb, transform)
+                    {
+                        return false;
+                    }
                     !groups
                         .get(e)
                         .is_ok_and(|g| shaded[g.index] || g.diameter < level.texel_size)
@@ -446,9 +525,29 @@ mod tests {
         assert!(frustum.intersects_sphere(&edge, true));
         fit_receivers(&mut frustum, corners, 0.5);
         assert!(!frustum.intersects_sphere(&edge, true));
+        let camera = lens.compute_frustum(&GlobalTransform::IDENTITY);
+        let mut planes = Vec::new();
+        add_caster_planes(&mut planes, corners, toward_light, &camera, 0.5);
+        let cube = Aabb::from_min_max(Vec3::splat(-0.1), Vec3::splat(0.1));
+        assert!(misses_receivers(
+            &planes,
+            &cube,
+            &GlobalTransform::from_xyz(0., 0., -25.)
+        ));
+        // A rotated, stretched mesh crosses the far plane even though
+        // its pivot sits outside. Never reject a box by its center alone.
+        let crossing = Transform::from_xyz(0., 0., -25.)
+            .with_rotation(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2))
+            .with_scale(vec3(60., 1., 1.));
+        assert!(!misses_receivers(&planes, &cube, &crossing.into()));
         for corner in corners {
             // A caster outside the camera can still shadow a corner.
             for center in [corner, corner + toward_light * 16.] {
+                assert!(!misses_receivers(
+                    &planes,
+                    &cube,
+                    &GlobalTransform::from_translation(center.into())
+                ));
                 assert!(frustum.intersects_sphere(
                     &Sphere {
                         center,
