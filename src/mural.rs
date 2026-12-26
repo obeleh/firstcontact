@@ -1,16 +1,20 @@
-//! Street-art murals painted on walls (#520).
+//! Street-art murals painted on walls (#520), as a graffiti piece (#643).
 //!
 //! A map mural is a flat face laid just off a wall. Its texture is painted
 //! in code when the map loads, so a mural needs no image asset:
 //!
 //! - rough plaster in the wall's own colour, so unpainted margins match;
-//! - a large waving stars-and-stripes in muted, weathered colours, with
-//!   the plaster showing through where the paint has worn;
-//! - drips running down from the flag, and splatter around it;
-//! - a blocky outlined tag along the bottom, drawn with the sign font.
+//! - a bubbly backdrop sprayed in bright cyan, violet and pink behind the
+//!   piece, with a fuzzy overspray edge and star sparkles;
+//! - a waving stars-and-stripes in saturated spray paint, shaded like a can
+//!   fades, with a white keyline just inside a heavy black outline and a 3D
+//!   block shadow dropping down and to the right;
+//! - drips running down from the piece and the backdrop, and splatter.
 //!
-//! A normal map built from the same plaster and paint relief keeps the
-//! surface from looking smooth.
+//! No lettering: the piece carries no game name (#643). A normal map built
+//! from the same plaster and paint relief keeps the surface from looking
+//! smooth. A mural themed `birds` is painted by `mural_birds.rs` instead
+//! (#552).
 
 #[path = "mural_birds.rs"]
 mod birds;
@@ -30,14 +34,26 @@ const MAX_TEXELS: f32 = 1536.;
 /// How strongly the relief tips the normals.
 const RELIEF: f32 = 6.;
 
-/// Muted paint: brick red, bone white, slate navy.
-const RED: Vec3 = Vec3::new(0.61, 0.23, 0.2);
-const WHITE: Vec3 = Vec3::new(0.85, 0.82, 0.76);
-const NAVY: Vec3 = Vec3::new(0.18, 0.23, 0.32);
-/// The tag's fill, outline and the second tag's colour.
-const OCHRE: Vec3 = Vec3::new(0.76, 0.6, 0.26);
-const OUTLINE: Vec3 = Vec3::new(0.14, 0.14, 0.15);
-const TEAL: Vec3 = Vec3::new(0.3, 0.49, 0.47);
+/// Spray paint: saturated, as fresh cans give.
+const RED: Vec3 = Vec3::new(0.78, 0.06, 0.08);
+const WHITE: Vec3 = Vec3::new(0.92, 0.9, 0.86);
+const NAVY: Vec3 = Vec3::new(0.04, 0.1, 0.42);
+/// The outline, the keyline inside it and the block shadow's colour.
+const OUTLINE: Vec3 = Vec3::new(0.02, 0.02, 0.025);
+const KEYLINE: Vec3 = Vec3::new(0.95, 0.95, 0.92);
+const SHADOW: Vec3 = Vec3::new(0.14, 0.03, 0.2);
+/// The backdrop fades across the wall from cyan through violet to pink.
+const CYAN: Vec3 = Vec3::new(0.02, 0.55, 0.75);
+const VIOLET: Vec3 = Vec3::new(0.32, 0.08, 0.62);
+const PINK: Vec3 = Vec3::new(0.85, 0.08, 0.45);
+const YELLOW: Vec3 = Vec3::new(0.95, 0.75, 0.05);
+
+/// The outline's width, in metres.
+const OUTLINE_M: f32 = 0.07;
+/// The keyline's width just inside the outline.
+const KEYLINE_M: f32 = 0.025;
+/// How far the block shadow drops, right and down.
+const SHADOW_DROP: Vec2 = Vec2::new(0.16, 0.13);
 
 /// Spawns `mural` as a child of the map's visuals.
 pub(super) fn spawn(
@@ -191,30 +207,12 @@ pub(super) fn paint(size: Vec2, wall: u32, seed: u32) -> Art {
             let plaster = 0.2 * grain + 0.08 * fine + 0.1 * fbm(p * 55. + s, 2);
             let mut colour = base * (0.84 + 0.22 * grain + 0.08 * fine);
             let mut relief = plaster;
-            let mut painted = false;
-            if let Some(paint) = flag.colour(p, s) {
-                // Worn patches let the plaster through, most at the edges.
-                let wear = fbm(p * 6.5 + s * 2.1, 3) - 0.22 * flag.edge(p);
-                if wear > 0.27 {
-                    colour = paint * (0.9 + 0.12 * fine);
-                    relief += 0.05;
-                    painted = true;
-                }
-            }
-            if let Some(drip) = flag.drip(p, s) {
-                colour = drip;
-                relief += 0.04;
-                painted = true;
-            }
-            if let Some(dot) = splatter(p, size, s) {
-                colour = dot;
-                relief += 0.03;
-                painted = true;
-            }
-            if let Some(tag) = tags(p, size) {
-                colour = tag;
+            let paint = piece(&flag, p, size, s).or_else(|| splatter(p, size, s));
+            let painted = paint.is_some();
+            if let Some(paint) = paint {
+                // Spray paint is thin: the plaster's grain still shades it.
+                colour = paint * (0.92 + 0.1 * fine + 0.06 * (grain - 0.5));
                 relief += 0.05;
-                painted = true;
             }
             art.colour.push(colour);
             art.relief.push(relief * 2.5);
@@ -222,6 +220,120 @@ pub(super) fn paint(size: Vec2, wall: u32, seed: u32) -> Art {
         }
     }
     art
+}
+
+/// The paint the piece puts at `p`, front layer first: the flag's fill and
+/// keyline, its outline, the block shadow, drips, then the backdrop.
+fn piece(flag: &FlagArea, p: Vec2, size: Vec2, s: f32) -> Option<Vec3> {
+    let d = flag.distance(p, s);
+    if d < 0. {
+        if -d < KEYLINE_M {
+            return Some(KEYLINE);
+        }
+        let paint = flag.colour(p, s)?;
+        return Some(paint * flag.spray(p, s) + shine(flag, p));
+    }
+    if d < OUTLINE_M {
+        return Some(OUTLINE);
+    }
+    // The block shadow: the outlined flag moved right and down.
+    if flag.distance(p - SHADOW_DROP, s) < OUTLINE_M {
+        let t = ((p.y - flag.top) / flag.h).clamp(0., 1.);
+        return Some(SHADOW * (0.8 + 0.4 * t));
+    }
+    if let Some(drip) = flag.drip(p, s) {
+        return Some(drip);
+    }
+    let reach = backdrop_reach(p, s);
+    let tint = backdrop(p, size);
+    if d < reach {
+        if let Some(star) = sparkle(p, s) {
+            return Some(star);
+        }
+        // Brightest near the piece, as the can was held closest there.
+        let near = 1. - (d / reach).clamp(0., 1.);
+        let mist = fbm(p * 40. + s * 3.1, 2);
+        // A fuzzy overspray edge: speckles thin out over the last 8 cm.
+        let edge = ((reach - d) / 0.08).clamp(0., 1.);
+        if mist < 1.0 - edge * 0.8 - 0.15 {
+            return None;
+        }
+        return Some(tint * (0.7 + 0.45 * near));
+    }
+    // Drips run down from the backdrop's lower edge.
+    backdrop_drip(flag, p, s).map(|_| tint * 0.75)
+}
+
+/// How far the backdrop spreads beyond the outline at `p`: lumpy, so it
+/// reads as overlapping bubbles of spray.
+fn backdrop_reach(p: Vec2, s: f32) -> f32 {
+    0.3 + 0.28 * fbm(p * 1.3 + s * 0.7, 2) + 0.06 * (p.x * 3.1 + s).sin()
+}
+
+/// The backdrop's colour at `p`: cyan at the left, violet, then pink.
+fn backdrop(p: Vec2, size: Vec2) -> Vec3 {
+    let t = (p.x / size.x + 0.15 * (p.y / size.y - 0.5)).clamp(0., 1.);
+    if t < 0.5 {
+        CYAN.lerp(VIOLET, t * 2.)
+    } else {
+        VIOLET.lerp(PINK, t * 2. - 1.)
+    }
+}
+
+/// A drip run down from the backdrop below the piece, if one covers `p`.
+fn backdrop_drip(flag: &FlagArea, p: Vec2, s: f32) -> Option<()> {
+    let column = (p.x / 0.09).floor();
+    let k = column * 5.7 + s * 0.3;
+    if hash(k) < 0.6 {
+        return None;
+    }
+    let x = (column + 0.5) * 0.09;
+    let u = (x - flag.left) / flag.w;
+    if !(-0.05..1.05).contains(&u) {
+        return None;
+    }
+    let (dy, _) = flag.wave(u.clamp(0., 1.), s);
+    let start = flag.top + flag.h + dy + OUTLINE_M + 0.2;
+    let length = 0.2 + 0.7 * hash(k + 1.3).powi(2);
+    let t = (p.y - start) / length;
+    let half = 0.012 * (1. - 0.5 * t.clamp(0., 1.)) + if t > 0.93 { 0.006 } else { 0. };
+    ((0. ..=1.).contains(&t) && (p.x - x).abs() < half).then_some(())
+}
+
+/// A four-point star of white sparkle in the backdrop, if one covers `p`.
+fn sparkle(p: Vec2, s: f32) -> Option<Vec3> {
+    let cell = 0.7;
+    let (cx, cy) = ((p.x / cell).floor(), (p.y / cell).floor());
+    let k = cx * 13.1 + cy * 71.3 + s;
+    if hash(k) > 0.35 {
+        return None;
+    }
+    let centre = Vec2::new(
+        cx + 0.2 + 0.6 * hash(k + 0.7),
+        cy + 0.2 + 0.6 * hash(k + 1.9),
+    ) * cell;
+    let r = 0.06 + 0.08 * hash(k + 2.6);
+    let q = (p - centre).abs() / r;
+    // Two thin crossed spikes and a bright core.
+    let spikes = q.x * q.y < 0.012 && q.x + q.y < 1.;
+    (spikes || q.length() < 0.15).then_some(WHITE)
+}
+
+/// Short white highlight strokes across the fill, as a writer adds last.
+fn shine(flag: &FlagArea, p: Vec2) -> Vec3 {
+    let u = (p.x - flag.left) / flag.w;
+    let v = (p.y - flag.top) / flag.h;
+    // Two diagonal glints near the top left, and one near the bottom right.
+    let glint = |u0: f32, v0: f32, len: f32| {
+        let along = (u - u0) * 0.7 + (v - v0) * 0.7;
+        let across = ((u - u0) * 0.7 - (v - v0) * 0.7).abs();
+        (0. ..len).contains(&along) && across < 0.006
+    };
+    if glint(0.06, 0.1, 0.06) || glint(0.08, 0.06, 0.04) || glint(0.86, 0.78, 0.07) {
+        Vec3::splat(0.6)
+    } else {
+        Vec3::ZERO
+    }
 }
 
 /// Where the flag is painted: a rectangle with a ragged edge, bent by a
@@ -235,14 +347,37 @@ struct FlagArea {
 
 impl FlagArea {
     fn new(size: Vec2, _s: f32) -> Self {
-        let w = size.x * 0.84;
-        let h = (w / 1.9).min(size.y * 0.62);
+        // Room all round for the outline, shadow and backdrop.
+        let w = size.x * 0.7;
+        let h = (w / 1.9).min(size.y * 0.52);
         Self {
-            left: (size.x - w) / 2.,
-            top: size.y * 0.1,
+            left: (size.x - w) / 2. - SHADOW_DROP.x / 2.,
+            top: (size.y - h) / 2. - 0.15 * size.y,
             w,
             h,
         }
+    }
+
+    /// Metres from `p` to the flag's ragged edge: negative inside.
+    fn distance(&self, p: Vec2, s: f32) -> f32 {
+        let (u, v, _) = self.local(p, s);
+        let (x, y) = (u * self.w, v * self.h);
+        let outside = Vec2::new((-x).max(x - self.w).max(0.), (-y).max(y - self.h).max(0.));
+        let inside = x.min(self.w - x).min(y).min(self.h - y);
+        let rag = 0.012 * (fbm(p * 9. + s, 2) - 0.5);
+        if outside == Vec2::ZERO {
+            -inside + rag
+        } else {
+            outside.length() + rag
+        }
+    }
+
+    /// How a spray can shades the fill: lighter towards the top, darker
+    /// in the waves' troughs, with a fine mist of grain.
+    fn spray(&self, p: Vec2, s: f32) -> f32 {
+        let (_, v, light) = self.local(p, s);
+        let mist = fbm(p * 60. + s * 2.7, 2);
+        1.08 - 0.22 * v.clamp(0., 1.) + 0.18 * light + 0.1 * (mist - 0.5)
     }
 
     /// The wave's vertical offset at fraction `u` across the flag, in
@@ -260,23 +395,13 @@ impl FlagArea {
         (u, (p.y - self.top - dy) / self.h, light)
     }
 
-    /// How close `p` is to the flag's edge: 1 on it, 0 a fifth in.
-    fn edge(&self, p: Vec2) -> f32 {
-        let u = ((p.x - self.left) / self.w).clamp(0., 1.);
-        let v = ((p.y - self.top) / self.h).clamp(0., 1.);
-        let d = u.min(1. - u).min(v.min(1. - v));
-        (1. - d * 5.).clamp(0., 1.)
-    }
-
-    /// The paint at `p`, before wear, if `p` lies on the flag.
+    /// The flag's own paint at `p`, if `p` lies on it.
     fn colour(&self, p: Vec2, s: f32) -> Option<Vec3> {
-        let (u, v, light) = self.local(p, s);
-        // A ragged, brushed boundary rather than a ruled one.
-        let rag = 0.012 * (fbm(p * 9. + s, 2) - 0.5);
-        if !(rag..1. - rag).contains(&u) || !(rag..1. - rag).contains(&v) {
+        let (u, v, _) = self.local(p, s);
+        if !(0. ..=1.).contains(&u) || !(0. ..=1.).contains(&v) {
             return None;
         }
-        let shade = 1. + 0.16 * light;
+        let shade = 1.;
         const CANTON_W: f32 = 0.4;
         const CANTON_H: f32 = 7. / 13.;
         if u < CANTON_W && v < CANTON_H {
@@ -319,7 +444,7 @@ impl FlagArea {
             return None;
         }
         let (dy, _) = self.wave(u, s);
-        let start = self.top + self.h + dy - 0.03;
+        let start = self.top + self.h + dy + OUTLINE_M - 0.01;
         let length = 0.15 + 0.9 * hash(column * 3.1 + s).powi(2);
         let t = (p.y - start) / length;
         // Thins out as it runs, and ends in a bead.
@@ -332,7 +457,7 @@ impl FlagArea {
     }
 }
 
-/// A fleck of thrown paint near the flag's ends, if one covers `p`.
+/// A fleck of thrown paint near the wall's ends, if one covers `p`.
 fn splatter(p: Vec2, size: Vec2, s: f32) -> Option<Vec3> {
     let cell = 0.22;
     let (cx, cy) = ((p.x / cell).floor(), (p.y / cell).floor());
@@ -347,58 +472,8 @@ fn splatter(p: Vec2, size: Vec2, s: f32) -> Option<Vec3> {
     if p.distance(centre) > r {
         return None;
     }
-    let colours = [RED, WHITE, NAVY, OCHRE, TEAL];
+    let colours = [RED, WHITE, CYAN, PINK, YELLOW];
     Some(colours[(hash(k + 4.9) * colours.len() as f32) as usize % colours.len()])
-}
-
-/// The tags: "FIRST CONTACT" big along the bottom in outlined ochre, and a
-/// small teal "FC" in the top right corner.
-fn tags(p: Vec2, size: Vec2) -> Option<Vec3> {
-    let big = (size.x * 0.8 / (13. * 6.)).min(size.y * 0.13 / 7.);
-    let bottom = Vec2::new(size.x / 2., size.y * 0.9);
-    let small = big * 0.45;
-    let corner = Vec2::new(size.x * 0.88, size.y * 0.06);
-    lettering(p, "FIRST CONTACT", bottom, big, OCHRE)
-        .or_else(|| lettering(p, "FC", corner, small, TEAL))
-}
-
-/// `text` in the sign font centred on `centre`, each font pixel `cell`
-/// metres, leaning forward like a sprayed tag, with a dark outline.
-fn lettering(p: Vec2, text: &str, centre: Vec2, cell: f32, fill: Vec3) -> Option<Vec3> {
-    let advance = 6.;
-    let width = text.len() as f32 * advance - 1.;
-    // Font pixels from the text's top-left, sheared so letters lean right.
-    let local = (p - centre) / cell + Vec2::new(width / 2., 3.5);
-    let fx = local.x + (local.y - 3.5) * 0.22;
-    let fy = local.y;
-    let ink = |x: f32, y: f32| -> bool {
-        if x < 0. || !(0. ..7.).contains(&y) {
-            return false;
-        }
-        let (i, gx) = ((x / advance) as usize, x % advance);
-        let Some(&c) = text.as_bytes().get(i) else {
-            return false;
-        };
-        gx < 5. && super::sign::glyph(c)[y as usize] >> (4 - gx as u32) & 1 == 1
-    };
-    if ink(fx, fy) {
-        return Some(fill);
-    }
-    // Anything within a third of a font pixel of ink is outline.
-    let o = 0.34;
-    [
-        (-o, 0.),
-        (o, 0.),
-        (0., -o),
-        (0., o),
-        (o, o),
-        (-o, -o),
-        (o, -o),
-        (-o, o),
-    ]
-    .iter()
-    .any(|&(dx, dy)| ink(fx + dx, fy + dy))
-    .then_some(OUTLINE)
 }
 
 /// Linear colour of `0xRRGGBB`.
@@ -509,23 +584,45 @@ mod tests {
         py * art.width as usize + px
     }
 
+    /// The garage block's west wall on Embassy, as the map paints it.
+    const SIZE: Vec2 = Vec2::new(7., 5.);
+    const WALL: u32 = 0x8f6d50;
+
     fn mural() -> Art {
-        paint(Vec2::new(4.5, 5.5), 0x8f4a35, 3)
+        paint(SIZE, WALL, 7)
+    }
+
+    const S: f32 = 7. * 17.31;
+
+    /// How much of the box `x0..x1` by `y0..y1` (fractions of the wall) the
+    /// mural paints.
+    fn painted_in(art: &Art, x0: f32, x1: f32, y0: f32, y1: f32) -> f32 {
+        let (w, h) = (art.width as usize, art.height as usize);
+        let (xs, ys) = (
+            (x0 * w as f32) as usize..(x1 * w as f32) as usize,
+            (y0 * h as f32) as usize..(y1 * h as f32) as usize,
+        );
+        let total = xs.len() * ys.len();
+        let painted = ys
+            .flat_map(|y| xs.clone().map(move |x| y * w + x))
+            .filter(|&i| art.painted[i])
+            .count();
+        painted as f32 / total as f32
+    }
+
+    fn flag() -> FlagArea {
+        FlagArea::new(SIZE, S)
     }
 
     #[test]
-    fn the_flag_shows_stripes_and_a_starred_canton_in_muted_paint() {
+    fn the_flag_shows_stripes_and_a_starred_canton_in_spray_paint() {
         let art = mural();
-        let flag = FlagArea::new(Vec2::new(4.5, 5.5), 3. * 17.31);
+        let flag = flag();
         let sample = |u: f32, v: f32| {
-            flag.colour(
-                Vec2::new(flag.left + u * flag.w, flag.top + v * flag.h),
-                3. * 17.31,
-            )
+            flag.colour(Vec2::new(flag.left + u * flag.w, flag.top + v * flag.h), S)
         };
-        // Top-left is the navy canton; across the top to the right a red
-        // stripe, then white below it.
-        let canton = sample(0.03, 0.03).unwrap() / 1.16;
+        // Top-left is the navy canton.
+        let canton = sample(0.03, 0.03).unwrap();
         assert!(canton.z > canton.x, "{canton}");
         // Somewhere in the canton there are white stars.
         let stars = (0..400)
@@ -535,34 +632,85 @@ mod tests {
             })
             .count();
         assert!(stars > 20, "{stars}");
-        // Muted: no channel of any paint goes near full strength.
-        for c in [RED, WHITE, NAVY, OCHRE, TEAL] {
-            assert!(c.max_element() < 0.9 && c.min_element() > 0.1, "{c}");
-        }
-        // The flag and tag cover a good part of the wall.
-        assert!(art.painted.iter().filter(|p| **p).count() > art.painted.len() / 5);
+        // Spray paint is saturated: the red is clearly redder than brick.
+        assert!(RED.x > 4. * RED.y.max(RED.z), "{RED}");
+        // The piece and its backdrop cover most of the wall.
+        assert!(art.painted.iter().filter(|p| **p).count() > art.painted.len() / 2);
     }
 
     #[test]
-    fn worn_paint_lets_the_plaster_show_through() {
-        let art = mural();
-        // Inside the flag, some texels are still bare plaster.
-        let (x0, x1) = (0.15, 0.85);
-        let (y0, y1) = (0.15, 0.4);
-        let mut bare = 0;
-        let mut total = 0;
-        for i in 0..40 {
-            for j in 0..20 {
-                let k = at(
-                    &art,
-                    x0 + (x1 - x0) * i as f32 / 40.,
-                    y0 + (y1 - y0) * j as f32 / 20.,
-                );
-                total += 1;
-                bare += usize::from(!art.painted[k]);
+    fn a_black_outline_and_white_keyline_frame_the_flag() {
+        let size = SIZE;
+        let flag = flag();
+        // Walk left from the flag's middle out across its edge.
+        let y = flag.top + flag.h * 0.5;
+        let mut seen = Vec::new();
+        let mut x = flag.left + 0.3;
+        while x > flag.left - 0.15 {
+            let paint = piece(&flag, Vec2::new(x, y), size, S);
+            if seen.last() != Some(&paint) {
+                seen.push(paint);
             }
+            x -= 0.003;
         }
-        assert!(bare > total / 50 && bare < total / 2, "{bare} of {total}");
+        let keyline = seen.iter().position(|c| *c == Some(KEYLINE));
+        let outline = seen.iter().position(|c| *c == Some(OUTLINE));
+        assert!(
+            matches!((keyline, outline), (Some(k), Some(o)) if k < o),
+            "{seen:?}"
+        );
+    }
+
+    #[test]
+    fn a_block_shadow_drops_below_and_right_of_the_piece() {
+        let size = SIZE;
+        let flag = flag();
+        // Just past the outline at the bottom-right corner.
+        let corner = Vec2::new(flag.left + flag.w, flag.top + flag.h);
+        let shadowed = (0..40)
+            .filter(|i| {
+                let p = corner + Vec2::new(-0.3 + 0.01 * *i as f32, OUTLINE_M + 0.06);
+                piece(&flag, p, size, S).is_some_and(|c| (c - SHADOW).abs().max_element() < 0.1)
+            })
+            .count();
+        assert!(shadowed > 10, "{shadowed}");
+        // None above the top edge, where the shadow does not fall.
+        let above = Vec2::new(flag.left + flag.w * 0.5, flag.top - OUTLINE_M - 0.04);
+        assert_ne!(
+            piece(&flag, above, size, S).map(|c| c == SHADOW),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn a_bright_backdrop_fades_from_cyan_to_pink_and_leaves_bare_margins() {
+        let size = SIZE;
+        assert_eq!(backdrop(Vec2::ZERO, size), CYAN);
+        assert_eq!(backdrop(Vec2::new(size.x, size.y / 2.), size), PINK);
+        let art = mural();
+        // The corners stay bare plaster, so the wall frames the piece.
+        assert!(!art.painted[at(&art, 0.01, 0.99)]);
+        assert!(!art.painted[at(&art, 0.99, 0.99)]);
+    }
+
+    #[test]
+    fn the_piece_carries_no_lettering() {
+        // #520 tagged FIRST CONTACT along the bottom and FC in the top-right
+        // corner; #643 removed both. Only stray flecks of splatter land in
+        // the old tag's band.
+        let art = mural();
+        let bottom = painted_in(&art, 0.1, 0.9, 0.84, 0.97);
+        assert!(bottom < 0.03, "{bottom}");
+        // Everything painted is the piece (with its backdrop and drips) or
+        // a fleck of splatter: no other layer, such as lettering, paints.
+        let flag = flag();
+        let scale = art.width as f32 / SIZE.x;
+        for (i, &painted) in art.painted.iter().enumerate() {
+            let (x, y) = (i % art.width as usize, i / art.width as usize);
+            let p = Vec2::new(x as f32 + 0.5, y as f32 + 0.5) / scale;
+            let layers = piece(&flag, p, SIZE, S).or_else(|| splatter(p, SIZE, S));
+            assert_eq!(painted, layers.is_some(), "{p}");
+        }
     }
 
     #[test]
@@ -580,33 +728,9 @@ mod tests {
     }
 
     #[test]
-    fn the_tag_spells_first_contact_along_the_bottom() {
-        let size = Vec2::new(4.5, 5.5);
-        let big = (size.x * 0.8 / 78.).min(size.y * 0.13 / 7.);
-        let centre = Vec2::new(size.x / 2., size.y * 0.9);
-        let left = centre.x - (13. * 6. - 1.) / 2. * big;
-        // The F's top bar: ink across its top row, outline just above.
-        let top = centre.y - 3.5 * big;
-        let fill = tags(
-            Vec2::new(left + 2.5 * big + 0.77 * big, top + 0.5 * big),
-            size,
-        );
-        assert_eq!(fill, Some(OCHRE));
-        assert_eq!(
-            tags(
-                Vec2::new(left + 2.5 * big + 0.77 * big, top - 0.2 * big),
-                size
-            ),
-            Some(OUTLINE)
-        );
-        // Clear plaster well above the tag.
-        assert_eq!(tags(Vec2::new(centre.x, top - 3. * big), size), None);
-    }
-
-    #[test]
     fn unpainted_plaster_keeps_the_walls_colour() {
         let art = mural();
-        let base = srgb_hex(0x8f4a35);
+        let base = srgb_hex(WALL);
         let bare: Vec<_> = art
             .colour
             .iter()
