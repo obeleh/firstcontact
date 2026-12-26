@@ -4444,6 +4444,10 @@ pub fn serve_with_art(
                         height: p.player.height,
                         engaging: None,
                         flanking: None,
+                        sight: Some((
+                            p.player.eye(),
+                            p.player.view_rotation(p.player.gait_sway()) * Vec3::NEG_Z,
+                        )),
                     });
                 }
                 let humans = mates.len();
@@ -4460,6 +4464,7 @@ pub fn serve_with_art(
                         height: b.player.height,
                         engaging: b.brain.engaging(),
                         flanking: b.brain.flanking(),
+                        sight: None,
                     });
                     callouts.extend(b.brain.callouts());
                 }
