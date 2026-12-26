@@ -1991,6 +1991,7 @@ fn texture_asset_path(tex: &crate::sim::maps::Texture) -> &'static str {
         Texture::CherryTrail => "cherry-trail.png",
         Texture::Geranium => "geranium.png",
         Texture::ReedBed => "reed-bed.png",
+        Texture::PalmFrond => "date-leaf.png",
         Texture::Limewash => "limewash.png",
         Texture::Casement => "casement.png",
         Texture::Shopfront => "shopfront.png",
@@ -2150,6 +2151,30 @@ pub(super) fn mesh_details(
     }
 }
 
+// Local X runs from crown to tip. Fold the two rows of leaflets
+// around their rib and increase the droop toward the tip.
+fn palm_frond() -> Mesh {
+    let mut mesh = Plane3d::default()
+        .mesh()
+        .size(1., 1.)
+        .subdivisions(7)
+        .build();
+    let mut uv = Vec::new();
+    if let Some(bevy::mesh::VertexAttributeValues::Float32x3(positions)) =
+        mesh.attribute_mut(Mesh::ATTRIBUTE_POSITION)
+    {
+        for p in positions {
+            let [x, _, z] = *p;
+            let u = x + 0.5;
+            uv.push([u, z + 0.5]);
+            *p = [x, -z, 0.65 * u * (1. - u) - 0.36 * z.abs()];
+        }
+    }
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uv);
+    mesh.compute_smooth_normals();
+    mesh
+}
+
 // Intersect the sprays through the branch, with a third sloping plane
 // visible from below. Unlike a textured box this has no stretched edge faces.
 fn plant_cluster(trailing: bool) -> Mesh {
@@ -2256,6 +2281,7 @@ fn spawn_map_visuals(
     // Limit dense meshes even when a downloaded map declares extra sheets.
     let mut water_sheets = 0;
     let mut roofs = std::collections::HashMap::new();
+    let mut frond = None;
     let mut bloom = None;
     let mut trail = None;
     let mut planters = [None, None];
@@ -2282,6 +2308,35 @@ fn spawn_map_visuals(
     if let Some(terrain) = &visuals.terrain {
         let tex_path = texture_asset_path(&terrain.texture);
         let mut mesh = build_terrain_mesh(terrain);
+        if visuals.name == "waldau" && terrain.texture == Texture::Soil {
+            // Warp the six-metre grass repeat at two incommensurate scales.
+            // Broad dry patches keep rows of identical tufts from reading at range.
+            let mut uv = Vec::new();
+            let mut tint = Vec::new();
+            for &[x, y, z] in mesh
+                .attribute(Mesh::ATTRIBUTE_POSITION)
+                .unwrap()
+                .as_float3()
+                .unwrap()
+            {
+                let a = (x * 0.193 + z * 0.14 + (z * 0.45).sin()).sin();
+                let b = (z * 0.27 - x * 0.11 + (x * 0.37).cos()).cos();
+                uv.push([
+                    (x + b * 0.69) / terrain.uv_scale,
+                    (z + a * 0.82) / terrain.uv_scale,
+                ]);
+                let dry = 0.5 + 0.25 * (a + b);
+                let shade = 0.86 + 0.14 * (x * 0.71 + z * 0.58 + y).sin();
+                tint.push([
+                    shade * (0.62 + 0.58 * dry),
+                    shade * (0.91 + 0.15 * dry),
+                    shade * (0.85 - 0.18 * dry),
+                    1.,
+                ]);
+            }
+            mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uv);
+            mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, tint);
+        }
         if visuals.name == "temple" && terrain.texture == Texture::Soil {
             // Patchy moss in the garden. Anchor colour variation in metres so
             // the damp hollows stay in place across texture repeats.
@@ -2372,6 +2427,7 @@ fn spawn_map_visuals(
                             | Texture::CherryTrail
                             | Texture::Geranium
                             | Texture::ReedBed
+                            | Texture::PalmFrond
                     )
                 ) {
                     // Cut-out leaf cards: the foliage pass tunes the cutoff,
@@ -2416,6 +2472,9 @@ fn spawn_map_visuals(
         }
         let mut reflection = false;
         let mesh = match prop.shape {
+            Shape::Box if m.texture == Some(Texture::PalmFrond) => frond
+                .get_or_insert_with(|| meshes.add(palm_frond()))
+                .clone(),
             Shape::Box if m.texture == Some(Texture::CherrySpray) => bloom
                 .get_or_insert_with(|| meshes.add(plant_cluster(false)))
                 .clone(),

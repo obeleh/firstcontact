@@ -371,7 +371,11 @@ def gable_roof(f, L, D, H, wall, roof, timbered, overhang=0.5, chimney=None, fas
     the gables (half of it inside the body) and two tile slabs."""
     s = D / math.sqrt(2)
     fsolid(f, "roof", 0, H, 0, L, s, s, ROT_X(math.pi / 4))
-    fdeco(f, "box", 0, H, 0, L - 0.02, s, s, wall, 0.92, local=ROT_X(math.pi / 4), texture="limewash")
+    # Three half-size diamonds fill the same triangle above the eaves,
+    # without the lower point poking out below an overhanging storey.
+    for dy, db in ((D / 4, 0), (0, -D / 4), (0, D / 4)):
+        fdeco(f, "box", 0, H + dy, db, L - 0.02, s / 2, s / 2, wall, 0.92,
+              local=ROT_X(math.pi / 4), texture="limewash")
     slope = (D / 2 + overhang) * math.sqrt(2)
     thick = 0.2
     for side in (1, -1):
@@ -397,15 +401,14 @@ def gable_roof(f, L, D, H, wall, roof, timbered, overhang=0.5, chimney=None, fas
         fbox(f, "wall", ca, (top + bottom) / 2, cb, 0.7, top - bottom, 0.7, 0xD8C8B8, "paving")
         fdeco(f, "box", ca, top + 0.06, cb, 0.85, 0.12, 0.85, STONE_DARK, 0.9)
     if timbered:
-        # Gable-end framing: a collar beam, a king post and two struts.
+        # Frame the attic lights between paired posts. The upper storey
+        # already supplies the bottom rail. Tie each brace into a post.
         for end in (1, -1):
             a = end * (L / 2 + 0.035)
-            fy = H + 0.05
-            beam(f, a, fy, -D / 2, a, fy, D / 2)
-            beam(f, a, fy, 0, a, H + D / 2 - 0.15, 0)
-            for s2 in (-1, 1):
-                beam(f, a, fy, s2 * D / 4, a, H + D / 4 - 0.05, s2 * D / 4)
-                beam(f, a, fy, s2 * D / 2 * 0.85, a, H + D / 4, s2 * D / 4 * 0.3)
+            for side in (-1, 1):
+                post = side * D / 4
+                beam(f, a, H, post, a, H + D / 4, post)
+                beam(f, a, H, side * (D / 2 - 0.22), a, H + D / 4 - 0.22, post, depth=0.06)
 
 
 def bays(width, bay=2.4):
@@ -414,7 +417,7 @@ def bays(width, bay=2.4):
     return [-width / 2 + width * (i + 0.5) / n for i in range(n)]
 
 
-def facade_timber(f, L, D, y0, y1, floors, bay=2.4, skip_faces=(), hero_faces=(), jetty=False):
+def facade_timber(f, L, D, y0, y1, floors, bay=2.4, skip_faces=(), hero_faces=(), jetty=False, glazed=("a", "b")):
     """Half-timbering over the walls between y0 and y1: posts, rails at each
     floor and braces in the end panels, on all four faces."""
     for face, half, other in (("b", D / 2, L), ("a", L / 2, D)):
@@ -440,14 +443,16 @@ def facade_timber(f, L, D, y0, y1, floors, bay=2.4, skip_faces=(), hero_faces=()
             # Braces in the corner panels of each storey (the "Mann" figure);
             # under the windows of a glazed hero face they become short foot braces.
             low = ("+" if sign > 0 else "-") + face in hero_faces
+            if face in glazed and not low:
+                continue
             for k in range(floors):
                 ya, yb = y0 + (y1 - y0) * k / floors, y0 + (y1 - y0) * (k + 1) / floors
                 step = other / n
                 if low:
-                    yb = ya + 1.0
+                    yb = ya + 0.42
                 for corner in (-1, 1):
                     t0 = corner * other / 2
-                    t1 = corner * (other / 2 - step * (0.42 if low else 1.0))
+                    t1 = corner * (other / 2 - step * (0.28 if low else 1.0))
                     if face == "b":
                         beam(f, t0, ya + 0.1, off, t1, yb - 0.1, off, t=0.13)
                     else:
@@ -505,12 +510,15 @@ def house(u, v, phi, L, D, H, wall, tier, roof=ROOF, timbered=True, shutter=None
             hero_face(f, normal, L, L + 2 * j, side * D / 2, side * (D / 2 + j), g, H, floors, bay, shutter,
                       awn, seed)
             continue
+        centres = bays(L + 2 * j, bay)
         n = max(2, int(L / 3.0))
+        w = min(1.05, (L + 2 * j) / len(centres) - 1.2)
         for i in range(n):
-            a = -L / 2 + L * (i + 0.5) / n
+            upper = centres[int((i + 0.5) * len(centres) / n)]
             for k in range(floors):
-                y = g + (H - g) * (k + 0.55) / floors
-                window_deco(f, a, y, side * (D / 2 + j), normal, w=1.05, h=1.4, shutter=shutter)
+                y = g + (H - g) * (k + 0.5) / floors
+                window_deco(f, upper, y, side * (D / 2 + j), normal, w=w, h=1.4, shutter=shutter)
+            a = -L / 2 + L * (i + 0.5) / n
             if side == door_side and i == n // 2:
                 door_deco(f, a, side * D / 2, normal)
             elif i % 2 == 0:
@@ -531,9 +539,12 @@ def house(u, v, phi, L, D, H, wall, tier, roof=ROOF, timbered=True, shutter=None
             window_deco(f, end * (L / 2 + j), H + Dj / 2 - 1.25, 0, normal, w=0.5, h=0.7, sill=False)
             continue
         window_deco(f, end * (L / 2 + j), H + D / 4, 0, normal, w=0.7, h=0.9, sill=False)
-        y = g + (H - g) * 0.55 / floors
-        for b in (-D / 4, D / 4):
-            window_deco(f, end * (L / 2 + j), y, b, normal, w=1.0, h=1.3, shutter=shutter)
+        y = g + (H - g) * 0.5 / floors
+        centres = bays(D + 2 * j, bay)
+        w = min(1.0, (D + 2 * j) / len(centres) - 1.2)
+        b0 = centres[len(centres) // 4]
+        for b in (b0, -b0):
+            window_deco(f, end * (L / 2 + j), y, b, normal, w=w, h=1.3, shutter=shutter)
     # A dressed stone plinth round the foot of the walls.
     fdeco(f, "box", 0, 0.2, 0, L + 0.12, 0.6, D + 0.12, STONE_DARK, 0.95, texture="paving")
     # Weeds and moss tufts in the gutter where the plinth meets the setts.
@@ -550,14 +561,14 @@ def hero_face(f, normal, ground_w, upper_w, ground_off, upper_off, g, H, floors,
     axis = normal[1]
     centres = bays(upper_w, bay)
     step = upper_w / len(centres)
-    w = min(1.25, step - 0.7)
+    w = min(1.25, step - 1.2)
 
     def at(t, off):
         return (off, t) if axis == "a" else (t, off)
 
     for i, t in enumerate(centres):
         for k in range(floors):
-            y = g + (H - g) * (k + 0.55) / floors
+            y = g + (H - g) * (k + 0.5) / floors
             a, b = at(t, upper_off)
             fl = FLOWERS[(seed + i + k) % 4] if (i + k + seed) % 2 == 0 else None
             style = (seed + i * 7 + k * 3) % 5
@@ -645,12 +656,15 @@ def hollow(f, L, D, h, wall, openings, floor_y=0.0):
             piece(c - width / 2, c + width / 2, hi, h)
             a, b = a0 + ua * c, b0 + ub * c
             # Stone surround through the wall, proud of both faces of the opening.
+            # Cover the wall cut edges so the plaster and stone never
+            # share a plane in the reveal. Leave the passage collider intact.
             thru = WALL_T + 0.14
-            fdeco(f, "box", a, floor_y + hi + 0.1, b, width + 0.4, 0.2, thru, STONE_DARK, 0.9,
+            reveal = 0.015 if kind == "door" else 0.0
+            fdeco(f, "box", a, floor_y + hi + 0.1 - reveal, b, width + 0.4, 0.2, thru, STONE_DARK, 0.9,
                   local=yaw_q(local_yaw), texture="paving")
             for e in (-1, 1):
-                fdeco(f, "box", a + ua * e * (width / 2 + 0.1), floor_y + (lo + hi) / 2,
-                      b + ub * e * (width / 2 + 0.1), 0.2, hi - lo, thru, STONE_DARK, 0.9,
+                fdeco(f, "box", a + ua * e * (width / 2 + 0.1 - reveal), floor_y + (lo + hi - reveal) / 2,
+                      b + ub * e * (width / 2 + 0.1 - reveal), 0.2, hi - lo - reveal, thru, STONE_DARK, 0.9,
                       local=yaw_q(local_yaw), texture="paving")
             if kind == "door":
                 hx, hz = f.at(a - ua * width / 2, b - ub * width / 2)
@@ -678,14 +692,12 @@ def enterable(u, v, phi, L, D, wall, tier, openings, H=7.0, room=3.6, roof=ROOF,
     fbox(f, "wall", 0, (H + room) / 2, 0, L + 0.3, H - room, D + 0.3, wall, "limewash")
     floors = max(1, round((H - room) / 2.8))
     if timbered:
-        facade_timber(f, L + 0.3, D + 0.3, room, H, floors)
+        facade_timber(f, L + 0.3, D + 0.3, room, H, floors, glazed=("b",))
     for side in (1, -1):
         normal = ("+" if side > 0 else "-") + "b"
-        n = max(2, int(L / 2.6))
-        for i in range(n):
-            a = -L / 2 + L * (i + 0.5) / n
+        for a in bays(L + 0.3):
             for k in range(floors):
-                window_deco(f, a, room + (H - room) * (k + 0.55) / floors, side * (D / 2 + 0.15), normal,
+                window_deco(f, a, room + (H - room) * (k + 0.5) / floors, side * (D / 2 + 0.15), normal,
                             shutter=shutter)
     gable_roof(f, L + 0.3, D + 0.3, H, wall, roof, timbered, chimney=(-L * 0.3, D * 0.15))
     # Ceiling beams.
@@ -975,6 +987,16 @@ parapet(10, -40.3, 29.7, -40.3, MID)
 parapet(29.7, -40.3, 29.7, -5.5, MID)
 parapet(29.7, 1.5, 29.7, 4, MID)
 parapet(-HALF, 44.3, -58, 44.3, HIGH)
+# Return the coping along the west boundary. The existing bounds solid
+# supplies the collision from u = -HALF outwards.
+pdeco("box", -HALF - 0.25, 59.8, HIGH + 0.5, 0.5, 1, 30.5, WALLSTONE, 0.95,
+      texture=WALLTEX, period=2.8)
+pdeco("box", -HALF - 0.25, 59.85, HIGH + 1.06, 0.6, 0.12, 30.5, STONE_DARK, texture="paving")
+for v in (44.3, 51, 58, 65, 72):
+    pdeco("box", -HALF - 0.27, v, HIGH + 0.59, 0.66, 1.18, 0.7, STONE, texture="paving")
+    pdeco("box", -HALF - 0.27, v, HIGH + 1.26, 0.76, 0.16, 0.8, STONE_DARK, texture="paving")
+    x, z = W(-HALF + 0.06, v + 0.52)
+    model("fern02", (x, HIGH, z), 0.55, int(v))
 parapet(-53, 44.3, -3.5, 44.3, HIGH)
 parapet(3.5, 44.3, 30.3, 44.3, HIGH)
 parapet(30.3, 44, 30.3, 20, HIGH)
@@ -1184,19 +1206,45 @@ hollow(CT, CTL, CTL, 7.75, CHALK, {
     "-b": [(0.0, 1.2, 5.4, 6.8, "open")],
     "-a": [(1.4, 1.1, 5.4, 6.8, "open")],
 })
-CT_IN = CTL - 2 * WALL_T
+# hollow() centres the masonry on the perimeter. Meet its interior
+# surface so daylight cannot leak around the floors or behind the steps.
+CT_IN = CTL - WALL_T
 fsolid(CT, "wood", 0, -0.085, 0, CT_IN, 0.23, CT_IN, collision_only=False)
-# 15 steps along the west wall, then a lookout floor at HIGH.
-for i in range(15):
+# Turn on a full-width landing instead of entering the first step
+# sideways against the wall. Keep the upper flight clear of the floor.
+flight = 1.85
+run = 0.36
+corner = -CT_IN / 2 + flight
+centre = corner - flight / 2
+oak = 0xD6A36B
+for i in range(6):
     top = RISE * (i + 1)
-    a = -CT_IN / 2 + 0.5
-    b0 = -CT_IN / 2 + TREAD * i
-    fsolid(CT, "stair", a, top / 2, b0 + TREAD / 2, 1.0, top, TREAD, collision_only=False)
-# The lookout floor, open over the stairwell beside the first steps.
-fsolid(CT, "wood", 0.5, HIGH - 0.1, 0.9, CT_IN - 1.0, 0.2, CT_IN - 1.8, collision_only=False)
-landing = -CT_IN / 2 + 15 * TREAD
-fsolid(CT, "wood", -CT_IN / 2 + 0.5, HIGH - 0.1, (landing + CT_IN / 2) / 2, 1.0, 0.2, CT_IN / 2 - landing,
+    a = corner + (5.5 - i) * run
+    fsolid(CT, "stair", a, top / 2, centre, run, top, flight, collision_only=False)
+    fdeco(CT, "box", a + run / 2, top - 0.022, centre, 0.07, 0.06, flight, oak, texture="wood")
+fsolid(CT, "stair", centre, 7 * RISE / 2, centre, flight, 7 * RISE, flight, collision_only=False)
+fdeco(CT, "box", corner, 7 * RISE - 0.022, centre, 0.07, 0.06, flight, oak, texture="wood")
+for i in range(8):
+    top = RISE * (8 + i)
+    b = corner + (i + 0.5) * run
+    fsolid(CT, "stair", centre, top / 2, b, flight, top, run, collision_only=False)
+    fdeco(CT, "box", centre, top - 0.022, b - run / 2, flight, 0.06, 0.07, oak, texture="wood")
+landing = corner + 8 * run
+fsolid(CT, "wood", flight / 2, HIGH - 0.1, 0, CT_IN - flight, 0.2, CT_IN, collision_only=False)
+fsolid(CT, "wood", centre, HIGH - 0.1, (landing + CT_IN / 2) / 2, flight, 0.2, CT_IN / 2 - landing,
        collision_only=False)
+fdeco(CT, "box", centre, HIGH + 0.008, landing, flight, 0.02, 0.12, oak, texture="wood")
+# Oak handrail around the outside of the turn, on iron wall brackets.
+rail = -CT_IN / 2 + 0.12
+turn = 7 * RISE + 0.9
+beam(CT, corner + 6 * run, turn - 6 * RISE, rail, corner, turn, rail, 0.09, oak, 0.09)
+beam(CT, corner, turn, rail, rail, turn, rail, 0.09, oak, 0.09)
+beam(CT, rail, turn, rail, rail, turn, corner, 0.09, oak, 0.09)
+beam(CT, rail, turn, corner, rail, HIGH + 0.9, landing, 0.09, oak, 0.09)
+for i in (0, 3, 6):
+    fdeco(CT, "box", corner + i * run, turn - i * RISE - 0.055, rail - 0.06, 0.055, 0.06, 0.15, IRON)
+for i in (0, 4, 8):
+    fdeco(CT, "box", rail - 0.06, turn + i * RISE - 0.055, corner + i * run, 0.15, 0.06, 0.055, IRON)
 fbox(CT, "ceiling", 0, 7.6, 0, CT_IN, 0.3, CT_IN, 0xEFE6D6, "limewash")
 fbox(CT, "wall", 0, (CTH + 7.75) / 2, 0, CTL + 0.1, CTH - 7.75, CTL + 0.1, CHALK, "limewash")
 gable_roof(CT, CTL + 0.4, CTL + 0.4, CTH, CHALK, ROOF_DARK, False, overhang=0.4)
@@ -1359,7 +1407,7 @@ for k in range(4):
     t = k / 4 * 2 * math.pi + math.pi / 4
     sx, sz = fx + 0.5 * math.cos(t), fz + 0.5 * math.sin(t)
     jets.append({"spout": [r4(sx), 2.55, r4(sz)], "land": [r4(fx + 2.0 * math.cos(t)), 0.7, r4(fz + 2.0 * math.sin(t))]})
-fountains.append({"surface": [r4(fx), 0.7, r4(fz)], "size": [4.2, 4.2], "color": 0x4A7C88, "jets": jets})
+fountains.append({"surface": [r4(fx), 0.7, r4(fz)], "size": [6.1, 6.1], "octagonal": True, "color": 0x4A7C88, "jets": jets})
 for i, (u, v, phi, c) in enumerate([(-56, -5, 10, 0xB8402E), (-52, 10, -20, 0x2E6B8A), (-38, 9, 15, 0x6E8A2E),
                                     (-40, -6, -10, 0xD8922A)]):
     stall(u, v, MID, phi, c)
@@ -1450,10 +1498,31 @@ for tu, ts, th_ in ((-6, 7.0, 15.0), (18, 6.0, 13.0)):
     for a in (-ts / 2 + 0.6, 0, ts / 2 - 0.6):
         for b in (-1, 1):
             fbox(tf, "parapet", a, th_ + 0.55, b * (ts / 2 - 0.3), 1.0, 1.1, 0.6, 0xD9CDB5, "paving")
-    for k in range(2):
-        window_deco(tf, 0, 5.0 + 4.5 * k, -ts / 2, "-b", w=0.5, h=1.1, sill=False)
+    # The courtyard faces +b. Dressed courses wrap both returns below the battlements.
+    for y, h, lip, tint in ((0.55, 1.1, 0.14, STONE_DARK), (3.3, 0.24, 0.22, STONE),
+                            (th_ - 0.36, 0.55, 0.44, STONE)):
+        fdeco(tf, "box", 0, y, 0, ts + lip, h, ts + lip, tint, texture="paving")
+    for side in (-1, 1):
+        window_deco(tf, side * 1.65, 5.0, ts / 2, "+b", w=0.48, h=1.4, sill=False)
+        window_deco(tf, side * ts / 2, 8.5, 0, "+a" if side > 0 else "-a", w=0.5, h=1.4, sill=False)
+    # Suspended wine-red pennant with a gold lozenge and pointed hem.
+    b = ts / 2 + 0.16
+    fdeco(tf, "box", 0, th_ - 1.65, b, 2.4, 0.13, 0.14, TIMBER, texture="wood")
+    fdeco(tf, "box", 0, th_ - 3.65, b, 1.7, 4, 0.06, 0x982D30)
+    fdeco(tf, "box", 0, th_ - 5.65, b, 1.2, 1.2, 0.05, 0x982D30, local=ROT_Z(math.pi / 4))
+    fdeco(tf, "box", 0, th_ - 3.65, b + 0.04, 0.82, 0.82, 0.04, 0xFFD063, local=ROT_Z(math.pi / 4))
+    for k in range(7):
+        model("privet", tf.vec(-ts / 2 + 0.28 + 0.18 * (k % 2), th_ - 1.35 - k * 0.8, ts / 2),
+              0.9 - k * 0.08, k)
 # Castle wall linking the towers, along the boundary.
 pbox("wall", -HALF, HALF - 10, 75.2, 77.2, HIGH - 1, HIGH + 7.0, "paving", 0xD9CDB5)
+for y, h, tint in ((0.52, 1.04, STONE_DARK), (6.8, 0.4, STONE)):
+    pdeco("box", -5, 76.1, HIGH + y, 140, h, 2.4, tint, texture="paving")
+for u in (-20, -13, 1, 9, 25, 32, 38):
+    for k in range(5):
+        x, z = W(u + 0.33 * (k % 2), 75.02)
+        model("shrub04" if k < 2 else "privet", (x, HIGH + 6.65 - k * 0.82, z), 0.92 - k * 0.1, u + k)
+    model("fern02", (x + 0.15, HIGH, z), 0.8, u)
 for i in range(int(2 * HALF / 2.6) - 3):
     u = -HALF + 1.3 + i * 2.6
     if i % 2 == 0:
@@ -1464,8 +1533,16 @@ wf = Frame(-12, 54, 0, HIGH)
 fbox(wf, "stone", 0, 0.45, 0, 2.2, 0.9, 2.2, STONE, "paving")
 for a in (-0.9, 0.9):
     fdeco(wf, "box", a, 1.8, 0, 0.18, 1.9, 0.18, TIMBER, 0.85, texture="wood")
-fdeco(wf, "box", 0, 2.9, 0, 2.6, 0.12, 1.6, ROOF, 0.85, local=ROT_X(0.4), texture="roof_tile")
-fdeco(wf, "box", 0, 2.9, 0, 2.6, 0.12, 1.6, ROOF, 0.85, local=ROT_X(-0.4), texture="roof_tile")
+# Seat both rafters on the same ridge, with one eave on each side.
+pitch = 0.4
+ridge = 3.14
+for side in (-1, 1):
+    fdeco(wf, "box", 0, ridge - 0.8 * math.sin(pitch), side * 0.8 * math.cos(pitch),
+          2.6, 0.12, 1.6, ROOF, 0.85, local=ROT_X(side * pitch), texture="roof_tile")
+fdeco(wf, "box", 0, ridge + 0.04, 0, 2.68, 0.13, 0.19, ROOF_DARK, 0.83, texture="roof_tile")
+for a in (-0.9, 0.9):
+    fdeco(wf, "box", a, 2.89, 0, 0.18, 0.4, 0.18, TIMBER, 0.85, texture="wood")
+    fdeco(wf, "box", a, 2.64, 0, 0.16, 0.15, 2.18, TIMBER, 0.85, texture="wood")
 for u, v in ((-12, 48), (24, 50), (-14, 66), (30, 66)):
     lamp(u, v, HIGH, light=True)
 for i, (u, v) in enumerate([(-8, 64), (22, 62), (-18, 50), (14, 48)]):
