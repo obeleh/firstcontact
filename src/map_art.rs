@@ -126,8 +126,8 @@ pub const FILES: &[(&str, usize, &str)] = &[
     ),
     (
         "rock.glb",
-        1790292,
-        "2c1c6b49d4a4f339ad4c1ff87b0b3346799db8b5805fa596a47bfb257386fb86",
+        1677348,
+        "81603d246bf35db7887f0a575be0bfe37ecd39245a471c5018e8e0c19bddd7e9",
     ),
     (
         "shrub.glb",

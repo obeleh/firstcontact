@@ -3822,6 +3822,33 @@ fn shadow_cascades_and_contact_bias_ground_near_boots_and_reduce_distant_popping
 mod tests {
     use super::*;
 
+    /// glTF reads roughness from the green channel. The scenery rock's map
+    /// once kept its roughness in red and a flat 0.3 in green, so every rock
+    /// mirrored the blue sky like wet glass (#792).
+    #[test]
+    fn scenery_rock_reads_as_matte_stone() {
+        let model = gltf::Gltf::open("assets/rock.glb").unwrap();
+        let blob = model.blob.as_deref().unwrap();
+        let material = model.materials().next().unwrap();
+        let pbr = material.pbr_metallic_roughness();
+        let texture = pbr.metallic_roughness_texture().unwrap().texture();
+        let gltf::image::Source::View { view, .. } = texture.source().source() else {
+            panic!("embedded roughness map");
+        };
+        let bytes = &blob[view.offset()..view.offset() + view.length()];
+        let map = image::load_from_memory(bytes).unwrap().to_rgb8();
+        let n = map.pixels().len() as f32;
+        let green = map.pixels().map(|p| p[1] as f32 / 255.).collect::<Vec<_>>();
+        let mean = green.iter().sum::<f32>() / n;
+        let glossy = green.iter().filter(|&&g| g < 0.5).count() as f32 / n;
+        assert!(
+            pbr.roughness_factor() * mean > 0.75,
+            "mean roughness {mean}"
+        );
+        assert!(glossy < 0.01, "{glossy} of the rock is glossy");
+        assert!(pbr.metallic_factor() == 0.);
+    }
+
     /// Bamboo culms repeat their internode along the stalk (#767), near and
     /// far, so the nodes neither stretch nor vanish with distance.
     #[test]
