@@ -1380,7 +1380,7 @@ for u, v in ((-7, -13), (13, -8), (7, 13), (-13, 8)):
 floor_rng = rand_stream(7504)
 for sx, sz in ((1, 0), (-1, 0), (0, 1), (0, -1)):
     for sign in (-1, 1):
-        for i in range(32):
+        for i in range(8):
             t = sign * (3.4 + floor_rng() * 7.7)
             d = 9.35 + floor_rng() * 4.8
             px, pz = sx*d + sz*t, sz*d + sx*t
@@ -1389,12 +1389,12 @@ for sx, sz in ((1, 0), (-1, 0), (0, 1), (0, -1)):
 # Stagger leafy shrubs against the toe of the outer bank to soften its
 # silhouette, leaving the stream and both approaches to it clear.
 for side in range(4):
-    for i in range(74):
-        t = -74 + 2*i + floor_rng()
+    for i in range(18):
+        t = -72 + 8*i + floor_rng()
         d = HALF + 0.7 + 4.6 * floor_rng()
         u, v = ((d,t),(-d,t),(t,d),(t,-d))[side]
         if abs(u - stream_u(v)) > STREAM_HALF + 2.5:
-            plant("privet", u, v, 1.22 + 1.22 * floor_rng(), side + i)
+            plant("privet", u, v, 1.12 + 0.7 * floor_rng(), side + i)
 # --- Spawns, terrain and the spring morning --------------------------------------------------
 
 spawns = []
