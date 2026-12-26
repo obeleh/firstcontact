@@ -328,8 +328,9 @@ struct RangeAudio(std::collections::HashMap<&'static str, Handle<AudioSource>>);
 const GRAVEL: [&str; 4] = ["gravel0.ogg", "gravel1.ogg", "gravel2.ogg", "gravel3.ogg"];
 const SPLASH: [&str; 4] = ["splash0.ogg", "splash1.ogg", "splash2.ogg", "splash3.ogg"];
 const BOARDS: [&str; 4] = ["boards0.ogg", "boards1.ogg", "boards2.ogg", "boards3.ogg"];
-/// Boots on cobbles and stone stairs (#748).
 const STONE: [&str; 4] = ["stone0.ogg", "stone1.ogg", "stone2.ogg", "stone3.ogg"];
+const STAIRS: [&str; 4] = ["stairs0.ogg", "stairs1.ogg", "stairs2.ogg", "stairs3.ogg"];
+const LEAVES: [&str; 4] = ["leaves0.ogg", "leaves1.ogg", "leaves2.ogg", "leaves3.ogg"];
 const GRASS: [&str; 4] = ["grass0.ogg", "grass1.ogg", "grass2.ogg", "grass3.ogg"];
 
 #[derive(Component)]
@@ -497,6 +498,8 @@ fn preload_audio(mut commands: Commands, assets: Res<AssetServer>) {
             .chain(SPLASH)
             .chain(BOARDS)
             .chain(STONE)
+            .chain(STAIRS)
+            .chain(LEAVES)
             .map(|path| (path, assets.load(path)))
             .collect(),
     ));
@@ -722,40 +725,40 @@ fn surface_cue(h: &Hit) -> (&'static str, f32) {
     }
 }
 
-/// Select local and remote steps from the surface actually underfoot. A
-/// bridge over a stream should sound like boards until the player steps off.
-fn footstep_bank(map: &Range, feet: Vec3) -> [&'static str; 4] {
-    if let Some(surface) = map.ground_surface(feet) {
-        return match surface {
-            "water" => SPLASH,
-            "wood" | "timber" | "beam" => BOARDS,
-            "cobble" | "stair" => STONE,
-            "grass" | "lawn" | "dirt" | "bank" => GRASS,
-            "ground"
-                if map.5.terrain.as_ref().is_some_and(|t| {
-                    matches!(
-                        t.texture,
-                        crate::sim::maps::Texture::Track | crate::sim::maps::Texture::Sand
-                    )
-                }) =>
-            {
-                GRAVEL
-            }
-            "ground" => {
-                if map.3 == Level::Embassy || (map.3 == Level::Range && on_gravel(feet)) {
-                    GRAVEL
-                } else {
-                    GRASS
-                }
-            }
-            _ => GRAVEL,
-        };
-    }
-    if map.3 == Level::Embassy || (map.3 == Level::Range && on_gravel(feet)) {
-        GRAVEL
-    } else {
-        GRASS
-    }
+/// Sample the surface under the walker, even over water. None silences
+/// the whole footfall, including the impact layer of a jump landing.
+fn footstep_bank(map: &Range, feet: Vec3) -> Option<[&'static str; 4]> {
+    surface_steps(map, feet, map.ground_surface(feet))
+}
+
+fn surface_steps(map: &Range, feet: Vec3, surface: Option<&str>) -> Option<[&'static str; 4]> {
+    Some(match surface {
+        // Temple's only walkable "bank" solids are the two mossy bridges.
+        Some("bank") if map.5.name == "temple" => return None,
+        Some("ground") if map.5.name == "temple" => LEAVES,
+        Some("stair") if map.5.name == "waldau" => STAIRS,
+        Some("water") => SPLASH,
+        Some("wood" | "timber" | "beam") => BOARDS,
+        Some("cobble" | "stair") => STONE,
+        Some("grass" | "lawn" | "dirt" | "bank") => GRASS,
+        Some("ground")
+            if map.5.terrain.as_ref().is_some_and(|t| {
+                matches!(
+                    t.texture,
+                    crate::sim::maps::Texture::Track | crate::sim::maps::Texture::Sand
+                )
+            }) =>
+        {
+            GRAVEL
+        }
+        Some("ground") | None
+            if map.3 == Level::Embassy || (map.3 == Level::Range && on_gravel(feet)) =>
+        {
+            GRAVEL
+        }
+        Some("ground") | None => GRASS,
+        _ => GRAVEL,
+    })
 }
 
 /// A takeoff is one firm push-off step. A landing is both feet striking the
@@ -768,7 +771,9 @@ fn hop_sounds(
     distance: f32,
     index: usize,
 ) -> Vec<Sound> {
-    let steps = footstep_bank(map, feet);
+    let Some(steps) = footstep_bank(map, feet) else {
+        return Vec::new();
+    };
     let pitch = [1., 0.96, 1.03, 0.98, 1.05][index % 5];
     let source = (distance > 0.).then_some(feet);
     let fade = (1. - distance / 32.).powi(2);
@@ -1934,14 +1939,26 @@ fn remote_steps(c: &mut Controls, others: &[net::Pose], map: &Range, eye: Vec3) 
         }
         *progress %= stride;
         let distance = eye.distance(o.feet);
-        if distance >= reach
-            || !map
-                .ray(o.feet + Vec3::Y * 0.08, Vec3::NEG_Y, 0.16)
-                .is_some_and(|h| h.normal.y > sim::WALKABLE_NORMAL_Y)
+        if distance >= reach || o.jumped {
+            continue;
+        }
+        // On stairs the capsule can be resting on the next tread, up to
+        // one riser above the surface directly below the walker.
+        let Some(hit) = map.ray(
+            o.feet + Vec3::Y * 0.08,
+            Vec3::NEG_Y,
+            0.08 + sim::MAX_STEP_UP,
+        ) else {
+            continue;
+        };
+        if hit.normal.y <= sim::WALKABLE_NORMAL_Y
+            || (hit.name != "stair" && o.feet.y - hit.point.y > 0.08)
         {
             continue;
         }
-        let surface = footstep_bank(map, o.feet);
+        let Some(surface) = surface_steps(map, o.feet, Some(hit.name)) else {
+            continue;
+        };
         let mut sound = Sound::distant(
             surface[*index % 4],
             c.elapsed,
@@ -2356,19 +2373,20 @@ fn simulate(
         p.steps = 0.;
     } else if p.steps >= stride {
         p.steps %= stride;
-        let surface = footstep_bank(&map, p.feet);
-        let sample = foot + 2 * [0, 0, 1, 1, 0, 1, 1, 0, 1, 1, 0, 0, 1, 0][index % 14];
-        let volume = volume * [0.89, 0.98, 0.86, 1.0, 0.94, 0.92, 0.84, 0.96, 0.91][index % 9];
-        let speed = [0.95, 1.01, 0.97, 0.99, 0.93][index % 5];
-        c.step_index = c.step_index.wrapping_add(1);
-        c.sounds.push(Sound {
-            damp_metal: false,
-            source: None,
-            path: surface[sample],
-            at: now,
-            speed,
-            volume,
-        });
+        if let Some(surface) = footstep_bank(&map, p.feet) {
+            let sample = foot + 2 * [0, 0, 1, 1, 0, 1, 1, 0, 1, 1, 0, 0, 1, 0][index % 14];
+            let volume = volume * [0.89, 0.98, 0.86, 1.0, 0.94, 0.92, 0.84, 0.96, 0.91][index % 9];
+            let speed = [0.95, 1.01, 0.97, 0.99, 0.93][index % 5];
+            c.step_index = c.step_index.wrapping_add(1);
+            c.sounds.push(Sound {
+                damp_metal: false,
+                source: None,
+                path: surface[sample],
+                at: now,
+                speed,
+                volume,
+            });
+        }
     }
     c.tracers.retain(|tracer| tracer.span(now).is_some());
     // Motion sensors flash silently (#209, #359).
@@ -3266,35 +3284,55 @@ mod tests {
         map.5.terrain = None;
         map.block("water", vec3(0., -0.05, 0.), vec3(6., 0.1, 6.), 0);
         map.block("wood", vec3(0., 0.1, 0.), vec3(1., 0.1, 6.), 0);
-        assert_eq!(footstep_bank(&map, Vec3::X), SPLASH);
+        assert_eq!(footstep_bank(&map, Vec3::X), Some(SPLASH));
         let deck = Vec3::Y * 0.15;
         let steps = hop_sounds(&map, deck, false, 1., 5., 0);
         assert_eq!(steps[0].path, BOARDS[0]);
         assert_eq!(steps[0].source, Some(deck));
     }
 
-    /// Cobbled streets and stone steps sound like boots on stone, not
-    /// gravel, grass or boards (#748).
     #[test]
-    fn cobbles_and_stone_steps_use_the_stone_bank() {
-        let mut map = Range::layout();
-        map.solids_mut().clear();
-        map.5.terrain = None;
+    fn waldau_distinguishes_stone_steps_from_cobbles_and_wood() {
+        let mut map = Range::default();
+        map.5.name = "waldau".into();
         map.block("cobble", vec3(0., -0.05, 0.), vec3(6., 0.1, 6.), 0);
         map.block("stair", vec3(10., -0.05, 0.), vec3(2., 0.1, 2.), 0);
         map.block("wood", vec3(-10., -0.05, 0.), vec3(2., 0.1, 2.), 0);
-        assert_eq!(footstep_bank(&map, Vec3::ZERO), STONE);
-        assert_eq!(footstep_bank(&map, vec3(10., 0., 0.)), STONE);
-        assert_eq!(footstep_bank(&map, vec3(-10., 0., 0.)), BOARDS);
-        for other in [GRAVEL, GRASS, BOARDS, SPLASH] {
-            assert!(STONE.iter().all(|s| !other.contains(s)));
+        let street = footstep_bank(&map, Vec3::ZERO).unwrap();
+        let stairs = footstep_bank(&map, Vec3::X * 10.).unwrap();
+        let floor = footstep_bank(&map, Vec3::NEG_X * 10.).unwrap();
+        assert_eq!((street, stairs, floor), (STONE, STAIRS, BOARDS));
+        assert!(stairs.iter().all(|s| !street.contains(s)));
+        for other in [GRAVEL, GRASS, BOARDS, SPLASH, LEAVES] {
+            assert!(street.iter().chain(&stairs).all(|s| !other.contains(s)));
         }
-        for name in STONE {
+        for name in STONE.into_iter().chain(STAIRS).chain(LEAVES) {
             assert!(
                 std::path::Path::new("assets").join(name).is_file(),
                 "{name}"
             );
         }
+    }
+
+    #[test]
+    fn temple_footbridges_are_silent_even_when_landing_over_the_water() {
+        let file: sim::maps::MapFile =
+            serde_json::from_slice(&std::fs::read("assets/maps/temple.map.json").unwrap()).unwrap();
+        let map = file.to_range(Level::Castle).unwrap();
+        let feet = |x, z| vec3(x, map.surface_height(x, z).unwrap(), z);
+        for deck in [feet(-24., 43.5), feet(27., 51.5)] {
+            assert_eq!(map.ground_surface(deck), Some("bank"));
+            assert_eq!(footstep_bank(&map, deck), None);
+            for distance in [0., 4.] {
+                for landing in [false, true] {
+                    assert!(hop_sounds(&map, deck, landing, 0., distance, 0).is_empty());
+                }
+            }
+        }
+        assert_eq!(footstep_bank(&map, feet(15., 0.)), Some(LEAVES));
+        assert_eq!(footstep_bank(&map, feet(0., 44.6)), Some(SPLASH));
+        // Walk next to the stone altar at the centre of the deck.
+        assert_eq!(footstep_bank(&map, vec3(4., 1.23, 1.)), Some(BOARDS));
     }
 
     #[test]

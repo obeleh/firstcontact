@@ -120,3 +120,7 @@ December 2026. The photographs in #742 were visual references only.
 ## Creek and timber footsteps
 
 The four splash steps use filtered noise and bubble sounds synthesized by `scripts/make-country-steps.py`. The four `boards*.ogg` footsteps are original Foley generated with OpenAI Sound for First Contact. Each combines separate boot and sole contacts on wooden floorboards, edited, filtered and levelled for individual footfalls. No third-party recordings were used.
+
+## Temple and Waldau footsteps
+
+The four `leaves*.ogg` steps and the heel contacts for `stairs*.ogg` are original Foley generated with OpenAI Sound for First Contact. The leaves were filtered and softened to suggest moss underfoot. Each stair step combines two of the heel contacts with a trimmed, filtered and retimed sole impact from Fission9’s CC0 stone recording credited above.

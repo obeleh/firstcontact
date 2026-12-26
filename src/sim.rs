@@ -2558,12 +2558,13 @@ impl Player {
         let surface = floor.map_or(0., |h| h.point.y);
         let ground = floor.map_or(0., |h| h.point.y + slope_lift(h.normal.y));
         let previous_y = self.feet.y;
-        // Stay smoothly planted when descending walkable slopes (<= 0.22 m/step)
-        // so walking or jogging down ramps and hillsides never micro-bounces.
+        // A step the capsule can climb must also support a descent. Its
+        // rim can be on the next tread while the centre is still over the
+        // lower one. Only follow the floor from an already grounded move.
         if was_grounded
             && self.velocity <= 0.
             && self.feet.y > ground
-            && self.feet.y - ground <= 0.22
+            && self.feet.y - ground <= MAX_STEP_UP
         {
             let snapped = Vec3::new(self.feet.x, ground, self.feet.z);
             if !map.overlaps(snapped + clearance, self.height) {
