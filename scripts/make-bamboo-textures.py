@@ -193,7 +193,7 @@ def leaf_spray():
             length = n * scale * (0.75 + 0.35 * r())
             tone = mix(base, LEAF_YOUNG if r() < 0.5 else LEAF_DARK, 0.25 * r())
             dried = 0.78 + 0.15 * r() if r() < 0.15 else None
-            leaf(at, angle, length, length * (0.13 + 0.035 * r()), (r() - 0.5) * 0.35 * (1 if angle > 1.57 else -1),
+            leaf(at, angle, length, length * (0.084 + 0.024 * r()), (r() - 0.5) * 0.35 * (1 if angle > 1.57 else -1),
                  tone, dried)
 
     # The main twig: from the top centre, arching out to one side and down.
@@ -213,10 +213,10 @@ def leaf_spray():
         (px, py), (qx, qy) = pts[-3], pts[-1]
         # Fans hang: mostly down, a little along the twig.
         out = 0.35 * math.atan2(qy - py, qx - px) + 0.65 * math.pi / 2
-        fan(pts[-1], out, 5 + (k % 3), 0.38 if pts is main else 0.33, bases[k])
+        fan(pts[-1], out, 5 + (k % 3), 0.31 if pts is main else 0.235, bases[k])
     for i in (3, 7, 11, 15, 19):
         side = 1 if i % 8 == 3 else -1
-        fan(main[i], math.radians(90 + side * 55), 2, 0.26, bases[i % 6])
+        fan(main[i], math.radians(90 + side * 55), 3, 0.19, bases[i % 6])
 
     rows = []
     for y in range(LEAF_N):

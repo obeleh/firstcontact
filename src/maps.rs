@@ -5218,7 +5218,7 @@ mod oasis_tests {
         let surface = file
             .decorations
             .iter()
-            .find(|d| d.material.color == 0x10252c)
+            .find(|d| d.material.texture == Some(Texture::Pool))
             .expect("water surface");
         let depth = surface.pos[1] - floor;
         assert!((0.3..0.6).contains(&depth), "wading depth {depth}");
