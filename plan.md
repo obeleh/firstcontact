@@ -617,3 +617,150 @@ The game uses the published obeleh/bevy first-contact-0.18 revision
 with `cargo metadata --locked --format-version 1 --filter-platform aarch64-apple-darwin`.
 The timings above predate the rebase onto a808902, which includes
 changes to the Embassy map. Repeat the six-bot run on the updated map.
+
+## FPS-19 · Identify the cost of the slow Embassy views
+
+DONE locally. Target fewer dips below 110 FPS and
+more frames within 5 ms without changing gameplay or visual settings.
+Use the normal release six-bot command from docs/profiling.md, offscreen
+High 1440p MSAA 4×. Measure 2,016 frames after a full 2,016-frame
+warm-up. Base interval p50 / p99 / max 5.42 / 9.75 / 31.42 ms,
+32 misses, longest 4. Fixed simulation p99 0.28 ms. FC_FRAME_PASSES=1
+failed on Metal (cannot allocate counter sample buffer). Temporarily
+isolate scene layers in alternating blocks to identify expensive work.
+Restore every layer, require over 1% median improvement on the affected
+workload, check p99, streaks and screenshots before keeping changes.
+
+The layer diagnostic used 16 blocks of 42 frames per view, cycling
+eight modes then reversing them. Reversed the next match. Kept offsets
+10–37. Removing the last two cascades' casters saved 1.32, 0.47 and
+0.41 ms in alley, taxi and garden on the compiler-free run. Test
+tighter caster bounds along the direction of incoming sunlight. Keep
+both cascades, overlap, map sizes, bias, filtering and render distance.
+
+The serial and parallel trials used identical bounds and the same
+client. Both preserved entity order. Timings included scheduling
+on Bevy's compute pool.
+
+### Where the time went
+
+The #788 baseline above used cc6ff9a. The complete layer tests and
+culling trials used 97073ce (same Embassy map revision 9da2917cdeaa).
+An initial vertex counter failed on GPU-only meshes. Retried with
+fallible position access. The counts below exclude unreadable vertices,
+include repeated instances and cascades and precede GPU culling.
+
+Median frame intervals in ms in the compiler-free diagnostic, 168
+measured frames per mode. Removing a layer estimates its marginal
+cost, including changes to occlusion and queueing. These savings
+overlap and cannot be added.
+
+| Temporarily omitted | West Alley | Taxi | Garden |
+| --- | ---: | ---: | ---: |
+| Nothing | 5.56 | 5.35 | 4.20 |
+| All sun casters | 3.82 | 4.63 | 3.89 |
+| Two far sun caster lists | 4.25 | 4.88 | 3.80 |
+| Camera Mesh3d list | 5.53 | 4.98 | 3.99 |
+| Meshes outside the scenery hierarchy | 5.58 | 5.94 | 4.27 |
+
+In one alley sample, 13.3 million of 14.0 million readable vertex
+references were in the sun lists. The largest two meshes by repeated
+vertex count were distant privet (3.83 million) and shrubs (3.30
+million). Actors were a smaller contributor in these views. This does
+not measure a room containing six directly visible opponents.
+
+### Tighter bounds on distant casters
+
+Retain the two near cascades. For each farther perspective slice,
+extrude its corners toward the light. Test each world-space bounding
+box against the resulting planes. Reject only a box lying entirely
+beyond a padded plane. Include the blend region, retain meshes without
+bounds and respect NoFrustumCulling. Recompute from the current view
+and light each frame and reuse the storage.
+
+The first four launches used temporary release switches in shadow_detail.
+Each view had eight 84-frame blocks in ABBA BAAB order, reversed in
+launches two and three. Kept offsets 10–79 to exclude switches. Two launches
+overlapped builds during measurement and one during warm-up. Among
+3,360 measured frames per mode the median rose 124.3 → 127.3 FPS
+(+2.43%), p99 fell 31.99 → 22.92 ms, max fell 103.00 → 91.09 ms,
+1% low rose 17.6 → 23.9 FPS and 5 ms hits rose 281 → 365. Misses
+below 110 FPS fell 736 → 541. The worst single frame in West Alley
+rose 25.43 → 81.79 ms and garden median fell 0.4%. Median counts in
+the two far cascades in West Alley fell from 9,344 to 3,740 entries.
+For the two launches without builds during measurement, the median
+rose 131.9 → 140.0 FPS and misses fell 258 → 200 per 1,680 frames,
+but max rose 48.51 → 59.36 ms. Host load and bot actions varied.
+
+### CPU scheduling
+
+Compared one worker task per cascade with serial filtering in the same
+alternating blocks. In the first two launches, during builds,
+median FPS rose 4.9%, but p99 culling time rose 0.32 → 1.95 ms.
+In a compiler-free repeat the median culling time fell 0.110 → 0.077 ms,
+but its p99 rose 0.185 → 1.041 ms and frame misses rose 70 → 107 per
+840 samples. The next repeat also lost median FPS. Keep the CPU filter
+serial. It runs after Bevy's existing parallel visibility pass.
+
+### Combined results and remaining risk
+
+Two more paired launches with CPU timing added 1,680 frames per mode.
+The culling pass went from 0.029 to 0.136 ms median, 0.078 to 0.281 ms
+p99 and 0.198 to 1.264 ms max. Median FPS rose 130.3 → 150.8 and
+misses fell 298 → 156, but frame p99 rose 20.57 → 24.18 ms and max
+rose 54.81 → 74.71 ms.
+
+The six paired launches yielded 5,040 frames per mode, including busy periods.
+
+| Metric | Existing | Tighter bounds |
+| --- | ---: | ---: |
+| Median FPS | 126.1 | 136.2 |
+| West Alley median FPS | 120.0 | 140.7 |
+| Frames below 110 FPS | 1,034 | 697 |
+| Longest streak within a measured block | 36 | 24 |
+| Frames within 5 ms | 389 | 626 |
+| 1% low FPS | 20.8 | 23.9 |
+| p99 frame time (ms) | 26.48 | 23.67 |
+| Max frame time (ms) | 103.00 | 91.09 |
+
+For the three launches without sampled compiler activity during timing,
+2,520 frames per mode, median FPS rose 132.0 → 146.7 and misses fell
+391 → 230. P99 fell 19.31 → 14.23 ms but max rose 54.81 → 66.08 ms.
+Garden misses rose 24 → 50 in this subset. The improvement is clearest
+in West Alley. Investigate individual stalls in Taxi and Garden next.
+The timings do not establish a steady 110 or 200 FPS.
+
+### Release verification
+
+Removed diagnostic switches and counters. Ran the following commands
+with CARGO_TARGET_DIR set to the worktree's tmp/target.
+
+```sh
+cargo build --release --locked --bin first-contact
+cargo test --release --locked -p fc-client --lib
+cargo fmt --all --check
+git diff --check
+python3 scripts/lint-changed.py 97073ce --release
+cp "$CARGO_TARGET_DIR/release/first-contact" tmp/matched19
+game="$(scripts/background-app.sh "$PWD/tmp/matched19")"
+FC_SHOT_OFFSCREEN=1 FC_SHOT_1440P=1 FC_SHOT_FIXED_VIEW=1 \
+FC_SHOT_TIMING_ONLY=1 FC_SHOT_SETTLE=672 FC_FRAME_WARMUP=2016 \
+FC_FRAME_COUNT=2016 FC_FRAME_LOG="$PWD/tmp/live19a.txt" \
+FC_SHOT='-27,0,-13,36,-11;6,0,7,0,-12;-25,0,-63.3,64,-6;-27,0,-13,36,-11;6,0,7,0,-12;-25,0,-63.3,64,-6' \
+"$game" --map embassy --bots 3,3,3,3,3,3
+```
+
+415 client tests passed, one ignored. Formatting and diff checks
+passed. No new Clippy findings. The release run overlapped a build.
+Median 144.4 FPS, 1% low 35.2 FPS, p99 19.75 ms, max 82.70 ms,
+229 of 2,016 frames within 5 ms, 341 below 110 FPS, longest streak 46.
+Taxi contributed 219 misses. Fixed simulation p99 was 0.49 ms.
+Compare paired blocks above for the effect of this change. Background
+load varied too much to compare separate launches directly.
+
+Compared nine fixed 1440p stills without bots after 96 frames per
+pose, including the tunnel, lobby, outdoor views and night vision.
+Mean absolute RGB differences per image ranged from 0.032 to 0.302
+on a 0–255 scale. No visible loss of shadows in these views. The
+first pose was under the map and adds little coverage. Motion, other
+hardware and live multiplayer remain unverified.
