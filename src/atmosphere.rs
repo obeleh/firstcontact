@@ -133,14 +133,29 @@ pub fn star_mesh() -> Mesh {
 /// A soft round dot that fades to black, so additive quads read as points
 /// even through a scope.
 pub fn star_image(images: &mut Assets<Image>) -> Handle<Image> {
+    radial_image::<16>(images, |d| (1. - d).max(0.).powf(2.2))
+}
+
+/// Keep the nine-metre disc inside a much wider, fading aureole. Both
+/// share the additive night material so daylight extinguishes the glow.
+pub fn moon_image(images: &mut Assets<Image>) -> Handle<Image> {
+    radial_image::<256>(images, |d| {
+        let rim = (d - 0.125).max(0.);
+        (1. - rim * 115.).max(0.) + 0.49 * (-rim * 5.).exp() * (1. - d).max(0.)
+    })
+}
+
+fn radial_image<const SIZE: u32>(
+    images: &mut Assets<Image>,
+    brightness: impl Fn(f32) -> f32,
+) -> Handle<Image> {
     use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
-    const SIZE: u32 = 16;
     let mut pixels = Vec::with_capacity((SIZE * SIZE * 4) as usize);
     for y in 0..SIZE {
         for x in 0..SIZE {
             let d = vec2(x as f32 + 0.5, y as f32 + 0.5).distance(Vec2::splat(SIZE as f32 / 2.))
                 / (SIZE as f32 / 2.);
-            let v = ((1. - d).max(0.).powf(2.2) * 255.) as u8;
+            let v = (brightness(d) * 255.) as u8;
             pixels.extend([v, v, v, 255]);
         }
     }
@@ -321,7 +336,7 @@ fn tint_sky(
             &handle.0,
             Color::linear_rgb(0.85 * shown, 0.9 * shown, shown),
         );
-        // A circle faces +Z: point -Z outwards so the disc faces the map.
+        // The moon quad faces +Z: point -Z outwards so the disc faces the map.
         let up = if light.y.abs() > 0.99 {
             Vec3::Z
         } else {

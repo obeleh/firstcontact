@@ -15,9 +15,19 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
     wave.uv.x += globals.time * 0.06;
     var pbr = pbr_input_from_standard_material(wave, front);
     let lit = apply_pbr_lighting(pbr);
-    let ray = reflect(-pbr.V, pbr.N);
+    // Long wind waves survive minification of the fine normal texture.
+    let xz = in.world_position.xz;
+    let drift = sin(xz.yx * vec2(1.38, 2.21) + globals.time * 0.63);
+    let wavefronts = sin(vec3(
+        dot(xz, vec2(4.1, 7.7)) + drift.x * 2.2,
+        dot(xz, vec2(-5.3, 3.8)) + drift.y * 1.8,
+        dot(xz, vec2(1.9, 12.3)) + drift.x + drift.y
+    ) + globals.time * vec3(1.75, -1.32, 2.54));
+    let slope = wavefronts.xy * 0.044 + wavefronts.z * vec2(0.012, 0.027);
+    let surface = normalize(pbr.N + vec3(slope.x, 0., slope.y));
+    let ray = reflect(-pbr.V, surface);
     let horizon = smoothstep(-0.15, 0.3, ray.y);
-    var sky = mix(vec3(0.006, 0.011, 0.014), vec3(0.075, 0.17, 0.345), horizon);
+    var sky = mix(vec3(0.006, 0.014, 0.022), vec3(0.24, 0.52, 0.85), horizon);
     var daylight = 0.0;
     if lights.n_directional_lights > 0u {
         let sun = lights.directional_lights[0].color.rgb;
@@ -32,6 +42,13 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
     let plane = reflect(-pbr.V, vec3(0., 1., 0.));
     let ripples = mix(plane, ray, 0.19);
     let sparkle = 0.32 + 0.9 * smoothstep(0.0, 0.18, ray.y - plane.y);
+    // The broken silver path follows the moon rather than the camera.
+    if lights.n_directional_lights > 0u {
+        let moon = lights.directional_lights[0].direction_to_light;
+        let miss = (ripples - moon) * vec3(1., 0.24, 1.);
+        sky += (1. - daylight) * sparkle * vec3(0.72, 1.04, 1.72)
+             / (1. + 270. * dot(miss, miss));
+    }
     var glow = vec3(0.);
     // The projected lantern and its reflection share an azimuth.
 
@@ -40,9 +57,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
         let dir = delta * inverseSqrt(max(0.01, dot(delta, delta)));
         let gap = (ripples - dir) * vec3(1., 0.22, 1.);
         let falloff = (1.0 + 840.0 * dot(gap, gap)) * (1.0 + dot(delta, delta) * 0.001);
-        glow += vec3(1.0, 0.42, 0.085) * lamps[i].w * sparkle * 2.05 / falloff;
+        glow += vec3(1.0, 0.42, 0.085) * lamps[i].w * sparkle * 4.65 / falloff;
     }
-    sky += (1. - daylight) * (glow + vec3(0.005, 0.043, 0.065) * (0.65 + 0.32 * ray.y));
+    sky += (1. - daylight) * (glow + vec3(0.012, 0.12, 0.15) * (0.76 + 0.62 * ray.y));
     let fresnel = 0.12 + 0.68 * pow(1.0 - saturate(dot(pbr.N, pbr.V)), 4.0);
     var out: FragmentOutput;
     out.color = main_pass_post_lighting_processing(pbr, vec4(mix(lit.rgb, sky, fresnel), lit.a));

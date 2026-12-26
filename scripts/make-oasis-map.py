@@ -511,6 +511,29 @@ def house(u, v, lu, lv, h, color, doors, windows, collapsed=False, lamp=False, g
         fdeco(f, "box", a, h + 0.05, b0 + out * (WALL_T / 2 + 0.3), (0.22, 0.16, 0.7), TIMBER, 0.95)
         fdeco(f, "box", a, h - 1.0, b0 + out * (WALL_T / 2 + 0.012), (0.3, 1.9, 0.02), ADOBE_OLD, 0.98,
               opacity=0.5)
+    if glow:
+        # Set-back drying rooms step up from the parapet. Seal the volume
+        # above the intact slab so sight lines agree with the silhouette.
+        a, b = (-1.6 if h > 4 else 1.3), -1.1
+        rise = 3.2 if h > 4 else 2.25
+        w = 6.4 if h > 4 else 5.2
+        fbox(f, "wall", a, h + rise/2, b, w, rise, 4.8, color, collision_only=True)
+        fdeco(f, "box", a, h + rise/2, b, (w, rise, 4.8), color,
+              texture="plaster", repeats=(w/2.6, rise/2.6, 1.85))
+        fdeco(f, "box", a, h + rise, b, (w+.24,.18,5.04), ADOBE_LIGHT,
+              texture="plaster", repeats=(2.5,.1,2))
+        for i in range(-4, 5):
+            fdeco(f, "box", a+i*w/10, h+rise-.23, b+2.55, (.13,.15,.46), TIMBER)
+        for side in (-1, 1):
+            for i in (-1,0,1):
+                cx, cy = a + i*w/4.2, h+rise-.98
+                fdeco(f, "box", cx, cy, b+side*2.42, (.78,1.04,.06), TIMBER)
+                if i != side:
+                    fdeco(f, "box", cx, cy, b+side*2.46, (.61,.88,.04), 0xF5A563,
+                          emissive=[GLOW*.72,GLOW*.29,GLOW*.064])
+                for dx in (-.17,0,.17):
+                    fdeco(f, "box", cx+dx, cy, b+side*2.5, (.048,.92,.065), TIMBER)
+                fdeco(f, "box", cx, cy-.52, b+side*2.51, (.97,.13,.32), ADOBE_OLD)
     # Clay water jars beside the pool-side door.
     side, off = doors[0]
     da0, db0, da1, db1 = sides[side]
@@ -1393,8 +1416,8 @@ m = {
         # pale horizon haze layers the far dunes, while the sky stays dark
         # enough for the stars.
         "fog_color": 0x344D72, "fog_start": 55.0, "fog_end": 380.0,
-        "sun_direction": [0.39, 0.38, 0.84], "sun_illuminance": 9900.0,
-        "ambient_brightness": 3350.0, "sun_color": 0xB4DBFF, "ambient_tint": 0xB7D5FF,
+        "sun_direction": [0.39, 0.36, 0.84], "sun_illuminance": 9900.0,
+        "ambient_brightness": 2120.0, "sun_color": 0xB4DBFF, "ambient_tint": 0xB7D5FF,
         "sky_tint": 0x14223A,
     },
     "ladders": ladders,
