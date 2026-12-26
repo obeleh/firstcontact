@@ -5291,6 +5291,33 @@ mod waldau_tests {
     }
 
     #[test]
+    fn winery_stairs_keep_the_walker_grounded_in_both_directions() {
+        let (_, map) = waldau();
+        // A 30 cm riser used to reset the stride on ascent and turn
+        // sprinting down the flight into a fall that injured the player.
+        for (start, end, sign) in [(0.7, 13., 1.), (14.5, 2., -1.)] {
+            for jog in [false, true] {
+                let (x, z) = plan(69., start);
+                let mut player = Player {
+                    feet: vec3(x, ground(&map, 69., start), z),
+                    yaw: sign * std::f32::consts::FRAC_PI_2,
+                    jog,
+                    ..Default::default()
+                };
+                for _ in 0..(5. / crate::net::DT) as usize {
+                    player.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
+                    assert_eq!(player.velocity, 0., "jog={jog} at {}", player.feet);
+                    if (-player.feet.x - end) * sign >= 0. {
+                        break;
+                    }
+                }
+                assert!((-player.feet.x - end) * sign >= 0., "{}", player.feet);
+                assert_eq!(player.health.hp, 100);
+            }
+        }
+    }
+
+    #[test]
     fn waldau_has_three_tiers_joined_by_ramps_and_stone_stairs() {
         let (_, map) = waldau();
         // Riverbank and promenade low, market mid, courtyard and winery high.
