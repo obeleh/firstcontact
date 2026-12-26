@@ -44,11 +44,10 @@ pub(super) struct Meadow {
 
 pub(super) fn stream(
     mut commands: Commands,
-    map: Res<Range>,
+    (map, detail): (Res<Range>, Res<scene::Detail>),
     root: Single<Entity, With<scene::Scenery>>,
     camera: Single<&Transform, With<Camera3d>>,
     mut state: Local<Meadow>,
-    detail: Res<scene::Detail>,
     (mut winds, mut meshes): (ResMut<Assets<foliage::Hedge>>, ResMut<Assets<Mesh>>),
     (mut materials, mut images): (ResMut<Assets<StandardMaterial>>, ResMut<Assets<Image>>),
 ) {
@@ -540,8 +539,10 @@ mod tests {
         assert_eq!(patch.uv.len(), BLADES * 7);
         for (points, weights) in patch
             .positions
-            .chunks_exact(7)
-            .zip(patch.uv.chunks_exact(7))
+            .as_chunks::<7>()
+            .0
+            .iter()
+            .zip(patch.uv.as_chunks::<7>().0)
         {
             assert_eq!(weights[0][1], 0.);
             assert!(weights[6][1] > 0.);
