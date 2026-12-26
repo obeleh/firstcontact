@@ -19,7 +19,8 @@ To compare conditions, play the same route each time, for example with and witho
 
 The combat section gives the state at sample zero and whenever it changes. The sample number is the zero-based index into the raw frame times. Each row gives local HP, killcam playback (0 or 1), local muzzle light (0 or 1), the number of active remote muzzle lights and the number of fog volumes. Each interval uses the state at the end of the preceding update, including the last warm-up frame. Rendering can run several frames behind, so use these markers to locate a stall and run a matched comparison to test its cause. Use `FC_SHOT_FIXED_VIEW=0` to include killcam playback.
 
-For offscreen timing runs set `FC_FRAME_QUEUE=3` on **both** builds. With
+For scripted offline or local practice runs set `FC_SHOT_1440P=1` and
+`FC_FRAME_QUEUE=3` on **both** builds. With
 `FC_FRAME_LOG`, `FC_SHOT_TIMING_ONLY` and `FC_SHOT_OFFSCREEN=1`, this limits
 outstanding GPU frames to three. Image targets can queue over 100 frames
 on Metal, enough to charge slow frames to the next view or test block.

@@ -497,7 +497,7 @@ Live multiplayer and other hardware remain unverified.
 
 ## FPS-18 · Raise the frame rate floor to 110 FPS
 
-IN PROGRESS. First Contact pins obeleh/bevy f602199. A steady 110 FPS
+IN PROGRESS. First Contact pins obeleh/bevy 3365813. A steady 110 FPS
 floor remains unverified. A slow interval exceeds 1000/110 ms. Track counts and
 streaks alongside 1% lows, p99, max and the 5 ms goal. On the prior
 six-bot run 30 of 41 misses were in West Alley. Target p99 at or
@@ -1220,7 +1220,7 @@ the cost of view changes separately from sustained West Alley load.
 ### Integration with main
 
 Pin the published obeleh/bevy first-contact-0.18 revision
-f602199df4231944afcd7a725c611d6e5e859259 in the workspace manifest
+336581362cd95ccb6d14be0b7223f07f7b881b5b in the workspace manifest
 and lockfile. Repeat the six-bot route on the latest Embassy with
 FC_FRAME_QUEUE=3 and no local source override. Track the remaining
 West Alley stalls and the first frames of Taxi in #574.
