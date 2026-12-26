@@ -843,18 +843,22 @@ def crate_stack(u, v, y, seed):
     x, z = W(u, v)
     rot = yaw_q(seed * 0.37)
     solid("wood", (x, y + 0.45, z), (1.8, 0.9, 0.9), rot, collision_only=True)
-    deco("box", (x, y + 0.45, z), (1.8, 0.9, 0.9), 0xFFDBAA, 0.85, rot=rot, texture="planks", period=0.78)
+    # Recess the stained boards between pale, rough-sawn battens. Wrap
+    # the end hoops round the lid so the stacked crates read from above.
+    deco("box", (x, y + 0.45, z), (1.76, 0.87, 0.85), 0xC69463, 0.85, rot=rot, texture="planks", period=0.78)
     for side in (-1, 1):
-        dx, _, dz = q_rot(rot, (0, 0, side * 0.46))
-        deco("box", (x + dx, y + 0.45, z + dz), (1.51, 0.105, 0.06), 0xB98956, 0.85,
-             rot=q_mul(rot, ROT_Z(side * 0.51)), texture="wood")
-    for offset in (-0.68, 0.68):
-        deco("box", (x + offset * math.cos(seed * 0.37), y + 0.45, z - offset * math.sin(seed * 0.37)),
-             (0.065, 0.92, 0.92), 0x605049, 0.65, 0.4, rot=rot)
+        dx, _, dz = q_rot(rot, (0, 0, side * 0.438))
+        deco("box", (x + dx, y + 0.45, z + dz), (1.52, 0.13, 0.06), 0xFFD898, 0.85,
+             rot=q_mul(rot, ROT_Z(side * 0.46)), texture="wood")
+        dx, _, dz = q_rot(rot, (side * 0.74, 0, 0))
+        deco("box", (x + dx, y + 0.45, z + dz), (0.13, 0.91, 0.96), 0xEAC58D, 0.85, rot=rot, texture="wood")
+        deco("box", (x, y + 0.45 + side * 0.39, z), (1.8, 0.12, 0.94), 0xFFDBA1, 0.85, rot=rot, texture="wood")
     if seed % 2:
         q = yaw_q(seed * 0.37 + 0.2)
         solid("wood", (x, y + 1.25, z), (0.8, 0.7, 0.8), q, collision_only=True)
-        deco("box", (x, y + 1.25, z), (0.8, 0.7, 0.8), 0xEDC697, 0.85, rot=q, texture="planks")
+        deco("box", (x, y + 1.25, z), (0.8, 0.7, 0.8), 0xE5B97D, 0.85, rot=q, texture="planks", period=0.7)
+        for h in (0.99, 1.51):
+            deco("box", (x, y + h, z), (0.84, 0.085, 0.84), 0x59493E, 0.7, 0.4, rot=q)
 
 
 def stall(u, v, y, phi, canopy):
@@ -976,6 +980,7 @@ for i in range(25):
     v0 = 4 + TREAD * i - 0.012
     pdeco("box", 69.0, (v0 + 12.0) / 2, top - 0.15 + 0.006, 6.0 - 0.01, 0.312, 12.0 - v0, 0xE2DCD2, 0.95,
           texture="cobblestone")
+    pdeco("box", 69, v0, top - 0.03, 5.99, 0.09, 0.105, 0xFCEDD1, texture="sandstone")
 for uc in (66.0 - 0.05, 72.0 + 0.05):
     pdeco("box", uc, 7.985, (LOW + HIGH) / 2, 0.12, HIGH - LOW, 8.03, 0xB8B2A8, 0.96, texture=WALLTEX,
           period=2.6)
@@ -985,14 +990,42 @@ def stair_y(v):
     return LOW + RISE * (min(24, max(0, (v - 4) / TREAD)) + 1)
 
 
+# Handrails follow the nosings. Set planters into the masonry above
+# them; trail foliage back down the wall without narrowing the walk.
 ivy = 0
-for side, uc in ((-1, 66.25), (1, 71.75)):
-    for k in range(7):
-        v = 4.6 + k * 1.15
-        y = min(HIGH - 0.4, stair_y(v) + 2.3 + 0.5 * (k % 2))
-        x, z = W(uc, v)
-        model(("shrub04", "privet", "shrub02")[(k + side) % 3], (x, y, z), 0.42 + 0.06 * (k % 3), ivy)
+for side in (-1, 1):
+    uc = 69 + side * 2.8
+    rail = Frame(uc, 4, 90, LOW)
+    for h in (0.63, 1.12):
+        beam(rail, 0, h, 0, 8, h + 25 * RISE, 0, 0.065, 0x675A46, 0.07)
+    for k in range(6):
+        pdeco("box", uc, 4 + k * 5 * TREAD, LOW + k * 5 * RISE + 0.55,
+              0.085, 1.16, 0.085, IRON, 0.65, 0.4)
+    for k in range(4):
+        v = 4.9 + k * 1.64
+        y = min(HIGH - 0.3, stair_y(v) + 1.7)
+        pdeco("box", uc, v, y, 0.48, 0.29, 1.55, 0xB0603F, texture="sandstone")
+        for j in range(5):
+            x, z = W(uc - side * 0.09, v + (j - 2) * 0.31)
+            model(("shrub04", "privet", "shrub02")[(k + j) % 3], (x, y + 0.09, z), 0.6, ivy)
+            ivy += 1
+        x, z = W(uc - side * 0.25, v)
+        deco("box", (x, y + 0.24, z), (1.46, 0.65, 0.018), 0xFFFFFF, texture="geranium")
+    for j in range(18):
+        x, z = W(uc, 4.28 + j * 0.43)
+        model(("privet", "shrub04", "fern02")[j % 3], (x, HIGH - 0.18, z), 0.78, ivy)
         ivy += 1
+# Projecting string courses and planted terraces flank the alley mouth.
+for u, width in ((59, 14), (73.5, 3)):
+    for y in (0.45, 3.75):
+        pdeco("box", u, 3.82, y, width, 0.29, 0.4, 0xE1C7A1, texture="sandstone")
+        for k in range(round(width * 2)):
+            x, z = W(u - width / 2 + 0.25 + k * 0.5, 3.72)
+            model(("shrub04", "shrub02", "privet")[k % 3], (x, y + 0.06, z), 0.8 + 0.12 * (k % 3), ivy)
+            ivy += 1
+            if k % 3 == 1:
+                model("shrub04", (x + 0.05, y - 0.52, z), 0.68, ivy)
+                ivy += 1
 # Ivy curtains hanging from the terrace edge over the river lane, and ferns at the foot.
 for u in (58.5, 61.0, 63.5, 65.2, 72.8, 74.5):
     for y, name, s in ((HIGH - 0.7, "shrub04", 0.55), (HIGH - 2.1, "privet", 0.42), (LOW, "fern02", 0.7)):
@@ -1002,6 +1035,9 @@ for u in (58.5, 61.0, 63.5, 65.2, 72.8, 74.5):
 # A wall lantern at the foot of the stairs.
 lx_, lz_ = W(72.5, 3.75)
 deco("box", (lx_, LOW + 3.0, lz_), (0.26, 0.38, 0.26), 0xFFE2A8, 0.4, emissive=[3.2, 2.1, 0.9])
+for h in (2.79, 3.21):
+    deco("box", (lx_, LOW + h, lz_), (0.39, 0.07, 0.39), IRON)
+deco("box", (lx_ - 0.14, LOW + 3.32, lz_), (0.42, 0.2, 0.07), IRON)
 lights.append({"pos": [r4(lx_ + 0.4), LOW + 2.9, r4(lz_)], "color": [1.0, 0.72, 0.42], "intensity": 30000.0,
                "range": 14.0, "radius": 0.1})
 
@@ -1053,7 +1089,16 @@ yf = house(11, 9.5, 90, 10, 7.5, 9.6, OCHRE, MID, roof=ROOF, shutter=SHUTTERS[0]
 fx, fz = W(10.5, 1.6)
 solid("stone", (fx, 0.45, fz), (2.2, 0.9, 2.2), collision_only=True)
 for dx, dz, sx, sz in ((1.0, 0, 0.2, 2.2), (-1.0, 0, 0.2, 2.2), (0, 1.0, 1.8, 0.2), (0, -1.0, 1.8, 0.2)):
-    deco("box", (fx + dx, 0.45, fz + dz), (sx, 0.9, sz), STONE, 0.9, texture="paving")
+    deco("box", (fx + dx, 0.45, fz + dz), (sx, 0.9, sz), 0xAD8972, 0.9, texture="sandstone")
+    deco("box", (fx + dx, 0.85, fz + dz), (sx + 0.12, 0.13, sz + 0.12), 0xFFF1CF, texture="paving")
+    deco("sphere", (fx + dx * 1.12, 0.46, fz + dz * 1.12), (0.13, 0.44, 0.5) if not dz else
+         (0.5, 0.44, 0.13), 0xB5914A, 0.6, 0.55)
+deco("box", (fx, 0.1, fz), (2.38, 0.2, 2.38), 0x837669, texture="paving")
+for dx in (-1, 1):
+    for dz in (-1, 1):
+        deco("cylinder", (fx + dx, 0.48, fz + dz), (0.4, 0.82, 0.4), STONE, texture="sandstone")
+for h, width in ((1.02, 0.55), (2.45, 0.52), (2.57, 0.63)):
+    deco("cylinder", (fx, h, fz - 0.95), (width, 0.13, width), 0xCFAB69, 0.62, 0.34)
 deco("box", (fx, 0.05, fz), (1.8, 0.1, 1.8), 0x5A5E52, 0.9)
 deco("cylinder", (fx, 1.6, fz - 0.95), (0.3, 2.2, 0.3), STONE_DARK, 0.9, texture="paving")
 deco("sphere", (fx, 2.8, fz - 0.95), (0.42, 0.42, 0.42), 0xB89A5A, 0.5, 0.5)
@@ -1317,11 +1362,11 @@ MX, MV = -47.0, 2.0
 mf = Frame(MX, MV, 0, MID)
 # An octagonal Justitia-style fountain after the Roemerberg reference (ref03):
 # a carved, reeded sandstone basin with corner pilasters and cartouches, a
-# row of low wrought-iron swags around the basin, a pedestal
+# ring of bronze bosses around the basin, a pedestal
 # with lion-mask spouts, a fluted shaft and a dark bronze Justice figure
 # with raised sword and scales. Collision is unchanged: the eight basin
 # slabs and the 0.7 m column only.
-BASIN, BASIN_LIGHT, BASIN_DARK = 0xE2CDBE, 0xF0E4D6, 0xA89A8E
+BASIN, BASIN_LIGHT, BASIN_DARK = 0xA77B62, 0xFFF1CE, 0x867363
 BRONZE = 0x3F5148
 GILT = 0xB08E4A
 
@@ -1344,8 +1389,6 @@ def ring_at(r, u, t):
     return r * math.cos(t) - u * math.sin(t), r * math.sin(t) + u * math.cos(t)
 
 
-RAIL_R = 3.25
-RAIL_H = RAIL_R * math.tan(math.pi / 8)
 for k in range(8):
     t = k / 8 * 2 * math.pi
     side = yaw_q(-t + math.pi / 2)
@@ -1358,22 +1401,19 @@ for k in range(8):
     fdeco(mf, "box", a, 0.845, b, 2.95, 0.12, 0.62, BASIN_LIGHT, 0.88, local=side, texture="paving", period=1.4)
     # Carved reeds either side of an oval cartouche on every panel.
     for u in (-0.95, -0.6, 0.6, 0.95):
-        a, b = ring_at(3.4, u, t)
-        fdeco(mf, "cylinder", a, 0.52, b, 0.11, 0.52, 0.11, BASIN_LIGHT, 0.9, texture="paving", period=1.0)
-    a, b = ring_at(3.4, 0, t)
-    fdeco(mf, "sphere", a, 0.53, b, 0.62, 0.46, 0.12, BASIN_LIGHT, 0.85, local=side, texture="paving", period=0.8)
+        a, b = ring_at(3.425, u, t)
+        fdeco(mf, "cylinder", a, 0.49, b, 0.2, 0.61, 0.2, BASIN_LIGHT, 0.9, texture="paving", period=1.0)
+    a, b = ring_at(3.415, 0, t)
+    fdeco(mf, "sphere", a, 0.49, b, 0.82, 0.59, 0.18, BASIN_LIGHT, 0.85, local=side, texture="paving", period=0.8)
     # Pilaster over each corner joint.
     tv = t + math.pi / 8
     a, b = ring_at(3.6, 0, tv)
     fdeco(mf, "box", a, 0.53, b, 0.28, 0.7, 0.3, BASIN_LIGHT, 0.9, local=yaw_q(-tv + math.pi / 2),
           texture="paving", period=1.2)
-    # Recess the ironwork into the carved face. Keep the 0.9 m rim
-    # walkable and the space above it clear of non-colliding bars.
-    pts = [(-RAIL_H, 0.76), (-0.67, 0.54), (0.0, 0.46), (0.67, 0.54), (RAIL_H, 0.76)]
-    for (u0, y0), (u1, y1) in zip(pts, pts[1:]):
-        a0, b0 = ring_at(3.47, u0, t)
-        a1, b1 = ring_at(3.47, u1, t)
-        seg(mf, (a0, y0, b0), (a1, y1, b1), 0.028, IRON)
+    # A bronze boss and gilded centre stand proud of the pale stone.
+    for r, size, tint in ((3.49, 0.44, BRONZE), (3.55, 0.24, GILT)):
+        a, b = ring_at(r, 0, t)
+        fdeco(mf, "sphere", a, 0.49, b, size * 1.25, size, 0.13, tint, 0.55, 0.58, local=side)
 # Pedestal, lion-mask drum, fluted shaft and a moulded capital.
 fsolid(mf, "column", 0, 1.3, 0, 0.7, 2.6, 0.7)
 fdeco(mf, "cylinder", 0, 0.8, 0, 1.5, 0.22, 1.5, BASIN_DARK, 0.92, texture="paving", period=1.2)

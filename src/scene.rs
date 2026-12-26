@@ -2383,6 +2383,25 @@ fn spawn_map_visuals(
                 .collect();
             mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, tint);
         }
+        if visuals.name == "oasis" && terrain.texture == Texture::Sand {
+            // Wind sorts bright quartz onto exposed ridges. Darken damp
+            // sand near the water, leaving actual shadows to the sun pass.
+            let tint: Vec<_> = mesh
+                .attribute(Mesh::ATTRIBUTE_POSITION)
+                .unwrap()
+                .as_float3()
+                .unwrap()
+                .iter()
+                .map(|&[x, y, z]| {
+                    let ridge = (y / 3.).clamp(0., 1.);
+                    let drift = (x * 0.31 + z * 0.18 + (z * 0.8).cos()).sin();
+                    let wet = ((0.09 - y) * 4.).clamp(0., 1.);
+                    let gain = (1.32 + ridge * 0.62 + drift * 0.10) * (1. - 0.65 * wet);
+                    [gain * 0.84, gain * 1.26, gain * 1.98, 1.]
+                })
+                .collect();
+            mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, tint);
+        }
         // Detail follows the terrain under changing moonlight, without
         // floating geometry or any extra collision on the dune slopes.
         let normal_map_texture = (terrain.texture == crate::sim::maps::Texture::Sand
