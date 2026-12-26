@@ -2622,6 +2622,63 @@ fn project_uv(mut mesh: Mesh, repeats: Vec3, origin: Vec3) -> Mesh {
     mesh
 }
 
+/// Lay the existing Flemish bond in short runs, cutting through mortar
+/// instead of through the faces of the bricks. Keep the grid in world
+/// space so a wall split by a window still has continuous courses.
+fn brick_courses(pieces: &[Rect], axis: usize) -> Option<Vec<(Rect, Vec2)>> {
+    // The X faces of a box use YZ coordinates. Lay both wall directions
+    // out as (horizontal distance, elevation), then restore the face axes.
+    let orient = |p: Vec2| if axis == 0 { p.yx() } else { p };
+    let mut runs = Vec::new();
+    for piece in pieces {
+        let lo = orient(piece.min);
+        let hi = orient(piece.max);
+        for row in (lo.y * 12.).floor() as i32..(hi.y * 12.).ceil() as i32 {
+            // Two stretchers and two headers per run. Stagger the
+            // vertical joints by half a stretcher-header pair.
+            let shift = (row & 1) as f32 / 6.;
+            let first = ((lo.x - shift) * 1.5).floor() as i32;
+            let end = ((hi.x - shift) * 1.5).ceil() as i32;
+            if runs.len() + (end - first) as usize > 8192 {
+                return None;
+            }
+            for column in first..end {
+                let corner = |c: i32, r: i32| vec2(c as f32 / 1.5 + shift, r as f32 / 12.);
+                let origin = corner(column, row);
+                let a = origin.max(lo);
+                let b = corner(column + 1, row + 1).min(hi);
+                if (b - a).min_element() < 0.000001 {
+                    continue;
+                }
+
+                // Three starting joints in each of twelve courses in
+                // large_red_bricks.jpg. The first bed is 26 px into 2048.
+                let mut seed =
+                    (column as u32).wrapping_mul(73856093) ^ (row as u32).wrapping_mul(19349663);
+                seed = (seed ^ (seed >> 16)).wrapping_mul(0x7feb352d);
+                let source = (seed ^ (seed >> 15)) % 36;
+                let course = source / 3;
+                let joint = if course.is_multiple_of(2) {
+                    1. / 6.
+                } else {
+                    12. / 2048.
+                };
+                let x = (source % 3) as f32 / 3. + joint;
+                let y = (course + 1) as f32 / 12. + 26. / 2048.;
+                let uv_offset = vec2(x - origin.x, y + origin.y);
+                runs.push((
+                    Rect {
+                        min: orient(a),
+                        max: orient(b),
+                    },
+                    uv_offset,
+                ));
+            }
+        }
+    }
+    Some(runs)
+}
+
 // Give the first solid ownership of a shared plane. Subtract just the
 // overlapping rectangle from later faces, leaving collision geometry intact.
 fn trim_shared_faces(
@@ -2675,6 +2732,8 @@ fn trim_shared_faces(
     }
     let mut vertices = Vec::new();
     let mut normals = Vec::new();
+    let brick = s.color == 0xb06a4e;
+    let mut brick_uvs = Vec::new();
     for (face, cuts) in planes.into_iter().enumerate() {
         let axis = face / 2;
         let u = (axis + 1) % 3;
@@ -2710,7 +2769,11 @@ fn trim_shared_faces(
         normal[axis] = if positive { 1. } else { -1. };
         // Use a coarser grid for broad changes in soil and paving tone.
         // Generate once at load time, without extra textures or draw passes.
-        if (masonry && axis != 1) || (ground && axis == 1 && positive) {
+        let mut courses = Vec::new();
+        if brick && axis != 1 {
+            let runs = brick_courses(&pieces, axis)?;
+            (pieces, courses) = runs.into_iter().unzip();
+        } else if (masonry && axis != 1) || (ground && axis == 1 && positive) {
             let mut cells = Vec::new();
             for r in pieces {
                 let count = (r.size() / if ground { 2. } else { 0.58 })
@@ -2733,7 +2796,7 @@ fn trim_shared_faces(
             }
             pieces = cells;
         }
-        for r in pieces {
+        for (index, r) in pieces.into_iter().enumerate() {
             let order = if positive {
                 [0, 1, 3, 0, 3, 2]
             } else {
@@ -2743,6 +2806,15 @@ fn trim_shared_faces(
                 let mut p = normal * 0.5;
                 p[u] = ((if i & 1 == 0 { r.min.x } else { r.max.x }) - min[u]) / s.size[u] - 0.5;
                 p[v] = ((if i & 2 == 0 { r.min.y } else { r.max.y }) - min[v]) / s.size[v] - 0.5;
+                if brick {
+                    let world = s.pose.translation + p * s.size;
+                    let uv = if axis == 1 {
+                        world.xz()
+                    } else {
+                        vec2(world[2 - axis], -world.y) + courses[index]
+                    };
+                    brick_uvs.push(uv.to_array());
+                }
                 vertices.push(p.to_array());
                 normals.push(normal.to_array());
             }
@@ -2767,7 +2839,12 @@ fn trim_shared_faces(
     }
     mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, vertices);
     mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
-    Some(project_uv(mesh, s.size / period, min / period))
+    if brick {
+        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, brick_uvs);
+        Some(mesh)
+    } else {
+        Some(project_uv(mesh, s.size / period, min / period))
+    }
 }
 
 #[test]
@@ -2824,24 +2901,60 @@ fn dynamic_resolution_scales_each_preset_on_both_sides() {
 }
 
 #[test]
+fn brick_courses_continue_across_openings_without_repeating_the_photo() {
+    // Cutting the wall into two solids must not restart the pattern.
+    // The old projection used the same texel again every metre.
+    for axis in [0, 2] {
+        let front = |left, right| {
+            let face = if axis == 0 {
+                Rect::new(-1., left, 2., right)
+            } else {
+                Rect::new(left, -1., right, 2.)
+            };
+            brick_courses(&[face], axis).unwrap()
+        };
+        let whole = front(-3., 3.);
+        let mut split = front(-3., -0.75);
+        split.extend(front(-0.75, 3.));
+        let area: f32 = split.iter().map(|(r, _)| r.size().element_product()).sum();
+        assert!((area - 18.).abs() < 0.001);
+        let sample = |pieces: &[(Rect, Vec2)], x, y| {
+            let p = if axis == 0 { vec2(y, x) } else { vec2(x, y) };
+            let (_, offset) = pieces.iter().find(|(r, _)| r.contains(p)).unwrap();
+            (vec2(x, -y) + *offset).rem_euclid(Vec2::ONE)
+        };
+        let mut sources = std::collections::BTreeSet::new();
+        for j in -1..2 {
+            for i in -3..3 {
+                let (x, y) = (i as f32 + 0.07, j as f32 + 0.04);
+                let uv = sample(&whole, x, y);
+                assert_eq!(uv, sample(&split, x, y));
+                sources.insert((uv * 100.).round().as_ivec2().to_array());
+            }
+        }
+        assert!(sources.len() >= 8);
+    }
+}
+
+#[test]
 fn embassy_main_building_walls_are_brick_at_real_course_size() {
     let map: crate::sim::maps::MapFile =
         serde_json::from_str(include_str!("../assets/maps/embassy.map.json")).unwrap();
-    // The tall outer walls of both storeys of the main building (#634).
+    // Include the short walls above doors and below windows (#634, #735).
     let walls: Vec<_> = map
         .solids
         .iter()
         .filter(|s| {
-            let ([x, _, z], [w, h, d]) = (s.pos, s.size);
+            let ([x, y, z], [w, h, d]) = (s.pos, s.size);
             !s.collision_only
                 && x.abs() <= 13.5
                 && (-40.5..=-17.5).contains(&z)
-                && h >= 1.5
+                && (h >= 1.5 || (y < 6.2 && w.min(d) == 0.4))
                 && w.min(d) <= 0.6
                 && (x.abs() >= 12.9 || z <= -39.9 || z >= -18.1)
         })
         .collect();
-    assert!(walls.len() >= 30, "{}", walls.len());
+    assert!(walls.len() >= 69, "{}", walls.len());
     for s in walls {
         let texture = crate::map_art::PALETTE
             .iter()
