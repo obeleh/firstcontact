@@ -728,11 +728,12 @@ fn footstep_bank(map: &Range, feet: Vec3) -> [&'static str; 4] {
             "wood" | "timber" | "beam" => BOARDS,
             "grass" | "lawn" | "dirt" | "bank" => GRASS,
             "ground"
-                if map
-                    .5
-                    .terrain
-                    .as_ref()
-                    .is_some_and(|t| t.texture == crate::sim::maps::Texture::Track) =>
+                if map.5.terrain.as_ref().is_some_and(|t| {
+                    matches!(
+                        t.texture,
+                        crate::sim::maps::Texture::Track | crate::sim::maps::Texture::Sand
+                    )
+                }) =>
             {
                 GRAVEL
             }

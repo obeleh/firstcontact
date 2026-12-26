@@ -1375,6 +1375,29 @@ fn spawn_map(
         bevy::light::NotShadowCaster,
         super::atmosphere::SkyDome(sky_tex.clone()),
     ));
+    // Stars and the moon start dark; the atmosphere lights them at night.
+    let night = |texture: Option<Handle<Image>>| StandardMaterial {
+        base_color: Color::BLACK,
+        base_color_texture: texture,
+        unlit: true,
+        fog_enabled: false,
+        alpha_mode: AlphaMode::Add,
+        ..default()
+    };
+    commands.spawn((
+        Mesh3d(meshes.add(super::atmosphere::star_mesh())),
+        MeshMaterial3d(materials.add(night(Some(super::atmosphere::star_image(images))))),
+        Transform::default(),
+        bevy::light::NotShadowCaster,
+        super::atmosphere::Stars,
+    ));
+    commands.spawn((
+        Mesh3d(meshes.add(Circle::new(9.))),
+        MeshMaterial3d(materials.add(night(None))),
+        Transform::from_xyz(0., 600., 0.),
+        bevy::light::NotShadowCaster,
+        super::atmosphere::Moon,
+    ));
     spawn_doors(commands, map, meshes, materials, assets);
     spawn_panes(commands, map, meshes, materials);
     let cube = meshes.add(Cuboid::default());
@@ -1931,6 +1954,7 @@ fn texture_asset_path(tex: &crate::sim::maps::Texture) -> &'static str {
         Texture::MetalShutter => "painted_metal_shutter.jpg",
         Texture::Pool => "caustics.jpg",
         Texture::Damask => "damask.jpg",
+        Texture::Sand => "sand.jpg",
         Texture::Hills | Texture::Canal | Texture::Alps => "gallery.jpg",
     }
 }

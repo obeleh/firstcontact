@@ -73,7 +73,7 @@ jobs:
           pathlib.Path("dist/protocol-tag").write_bytes(match[1].encode("ascii"))
           PY
           cp assets/CREDITS.md assets/*.jpg assets/*.glb dist/assets/
-          cp assets/maps/range.map.json assets/maps/embassy.map.json dist/assets/maps/
+          cp assets/maps/range.map.json assets/maps/embassy.map.json assets/maps/oasis.map.json dist/assets/maps/
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ env.TARGET }}

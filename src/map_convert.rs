@@ -844,6 +844,7 @@ fn convert_gr1(opts: &ConvertOptions, kind: SourceKind) -> Result<ConversionRepo
             sun_direction: Some([12., 16., 8.]),
             sun_illuminance: Some(68000.),
             ambient_brightness: Some(9500.),
+            ..Default::default()
         })
     });
 
