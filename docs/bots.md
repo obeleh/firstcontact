@@ -33,7 +33,8 @@ Each site is also checked for a standing soldier:
 - **Full cover** hides a standing soldier too. The bot stays on its feet there.
 - **Low cover** hides only a kneeling soldier. The bot kneels behind it.
 
-The nearest site wins, but full cover is worth 1.5 m of extra walking. The bot holds the site for
+The bot prefers a short walk. Full cover is worth 1.5 m of extra walking and hiding from the
+nearest other visible enemy at the chosen stance is worth another 2 m. The bot holds the site for
 a second, reloads there if it needs to, and then returns to where it fired from.
 
 ## Team tactics
@@ -48,6 +49,8 @@ teammates too, but they make no callouts.
 - **Fire support:** after assigning human escorts, the server pairs the remaining bots by living
   seat order. The second bot in each pair holds a clear shot beyond 7 m while the leader moves.
   A nearby bot in front of a teammate engaging the same enemy strafes away from that firing lane.
+  A teammate can also anchor while another bot flanks the same target. Once two bots more than
+  2.5 m apart have contact with the same enemy, both can hold their angles beyond 7 m.
   Close threats, blocked shots, cover and existing escort orders still take priority. Solo bots
   keep their normal combat movement.
 - **Human firing lanes:** even without a shot or target callout, bots steer away from the first
@@ -57,8 +60,10 @@ teammates too, but they make no callouts.
   A supporting bot can hold its angle while the mobile teammate creates room.
 - **Flanking (skill 2 and up):** when a teammate is fighting an enemy that this bot cannot see, the
   bot does not walk straight at them. It routes to a point 10 m from the enemy, swung 80° round from
-  the teammate's line. If the post is blocked or occupied, the bot tries a narrower angle and
-  the opposite side. A new report more than 4 m from the previous flank target triggers replanning.
+  the teammate's line. It compares both wings at full and narrower angles, excluding blocked or
+  occupied posts. A clear firing angle on the reported position comes first. Two samples along
+  the straight approach favor less exposure when choosing between similar posts. This estimates
+  risk before routing and does not check every turn. A report moving over 4 m triggers replanning.
   The teammate holds the enemy's attention from the front while the bot approaches from the side.
   Once the bot reaches the point or sees the enemy, it fights as usual.
 - **Covering fire (skill 3 and up):** when a bot loses sight of its target while a teammate is

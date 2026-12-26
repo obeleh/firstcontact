@@ -615,7 +615,8 @@ impl Bot {
             // wing if the nominal post is inside a wall or already occupied.
             let point = [side, side * 0.7, -side, -side * 0.7]
                 .into_iter()
-                .find_map(|turn| {
+                .enumerate()
+                .filter_map(|(rank, turn)| {
                     let at = enemy.feet
                         + Quat::from_rotation_y(turn * FLANK_ANGLE) * from_mate * FLANK_RANGE;
                     let floor = map.ray(at + Vec3::Y * 3., Vec3::NEG_Y, 6.)?;
@@ -627,8 +628,25 @@ impl Bot {
                             .mates
                             .iter()
                             .all(|m| m.feet.distance_squared(post) > TEAM_SPACE * TEAM_SPACE))
-                    .then_some(post)
-                })?;
+                    .then_some(())?;
+                    // Prefer a usable firing angle over an empty dead end.
+                    // This tests geometry at the reported position only.
+                    let eye = enemy.feet + Vec3::Y * (enemy.height - 0.12);
+                    let exposed = |p: Vec3| {
+                        let d = p + Vec3::Y * 1.25 - eye;
+                        d.length_squared() > 1e-4
+                            && map.ray(eye, d.normalize(), d.length()).is_none()
+                    };
+                    // Use the approach as a tie breaker within a wing. Two
+                    // exposed samples can outweigh one rank, never two.
+                    let risk = [0.33, 0.66]
+                        .into_iter()
+                        .filter(|&t| exposed(me.feet.lerp(post, t)))
+                        .count();
+                    Some(((!exposed(post), rank * 3 + risk * 2), post))
+                })
+                .min_by_key(|&(key, _)| key)?
+                .1;
             self.flank = Some(Flank {
                 enemy: enemy.id,
                 threat: enemy.feet,
@@ -863,6 +881,11 @@ impl Bot {
         let fire = self.burst_tick(want_fire || suppress, &params)
             && !self.mate_in_line(me.eye(), forward, dist.max(1.) + 2.);
         self.engaging = target.as_ref().filter(|t| t.visible).map(|t| t.id);
+        // Once contact is made, teammates can coordinate on engagement
+        // instead of suppressing for a flank that is no longer underway.
+        if self.engaging.is_some() {
+            self.flank = None;
+        }
 
         let aim = matches!(target.as_ref(), Some(m) if m.visible) && me.reload <= 0.0;
         let reload = me.reload <= 0.0 && me.ammo < 20 && (me.ammo == 0 || (!los && !suppress));
@@ -876,7 +899,17 @@ impl Bot {
         {
             self.next_cover = self.tick + 64;
             let eye = enemy.feet + Vec3::Y * (enemy.height - 0.12);
-            if let Some(site) = find_cover(map, nav, me.feet, eye) {
+            let other = self
+                .memories
+                .iter()
+                .filter(|m| m.id != enemy.id && m.visible)
+                .min_by(|a, b| {
+                    a.feet
+                        .distance_squared(me.feet)
+                        .total_cmp(&b.feet.distance_squared(me.feet))
+                })
+                .map(|m| m.feet + Vec3::Y * (m.height - 0.12));
+            if let Some(site) = find_cover(map, nav, me.feet, eye, other) {
                 self.cover = Some(Cover {
                     hide: site.at,
                     low: site.low,
@@ -1331,11 +1364,17 @@ impl Bot {
                             .then(|| right.dot(rel.xz()).signum())
                     })
                 });
-                // Only the second bot of a pair anchors. Keep moving at
-                // close range, behind a teammate or without a clear shot.
+                // Cover a flanker, then hold the crossfire while both have
+                // contact. A rush or an obstructed shot breaks the hold.
+                let supporting = self.partner().is_some()
+                    || self.mates.iter().any(|m| {
+                        m.flanking == Some(mem.id)
+                            || (m.engaging == Some(mem.id)
+                                && m.feet.distance_squared(me.feet) > TEAM_SPACE * TEAM_SPACE)
+                    });
                 if lane.is_none()
                     && !self.escorting
-                    && self.partner().is_some()
+                    && supporting
                     && dist > 7.
                     && let Some(height) = mem.aim_at
                 {
@@ -1677,12 +1716,19 @@ fn hidden(map: &Range, threat: Vec3, feet: Vec3, height: f32) -> bool {
         })
 }
 
-/// The nearest place within [`COVER_REACH`] that hides a kneeling soldier
+/// The lowest-cost place within [`COVER_REACH`] that hides a kneeling soldier
 /// from `threat` and that the bot can walk straight to. Places are sampled
 /// on the ground itself, so walls at any angle, terrain and the collision
 /// meshes of converted maps all give cover. Cover that also hides a standing
-/// soldier is preferred over low cover by [`LOW_COVER`].
-fn find_cover(map: &Range, nav: &mut Nav, start: Vec3, threat: Vec3) -> Option<CoverSite> {
+/// soldier is preferred over low cover by [`LOW_COVER`]. Allow up to two
+/// extra metres to hide from the closest other visible opponent as well.
+fn find_cover(
+    map: &Range,
+    nav: &mut Nav,
+    start: Vec3,
+    threat: Vec3,
+    other: Option<Vec3>,
+) -> Option<CoverSite> {
     let mut best: Option<(f32, CoverSite)> = None;
     let rings = (COVER_REACH / COVER_SPACING) as usize;
     for ring in 1..=rings {
@@ -1706,7 +1752,21 @@ fn find_cover(map: &Range, nav: &mut Nav, start: Vec3, threat: Vec3) -> Option<C
                 continue;
             }
             let low = !hidden(map, threat, feet, STAND_HEIGHT);
-            let score = radius + if low { LOW_COVER } else { 0. };
+            let mut score = radius + if low { LOW_COVER } else { 0. };
+            // Skip extra rays when even perfect cover cannot win.
+            if best.is_some_and(|(b, _)| b <= score) {
+                continue;
+            }
+            if other.is_some_and(|eye| {
+                !hidden(
+                    map,
+                    eye,
+                    feet,
+                    if low { KNEEL_HEIGHT } else { STAND_HEIGHT },
+                )
+            }) {
+                score += 2.;
+            }
             if best.is_some_and(|(b, _)| b <= score)
                 || !map.fits(feet + Vec3::Y * 0.02, STAND_HEIGHT)
                 || !nav.clear(map, start, feet)
@@ -1965,7 +2025,7 @@ mod tests {
             map.block("wall", vec3(1., height / 2., -4.), vec3(4., height, 0.3), 0);
             map.solids_mut().last_mut().unwrap().pose.rotation = Quat::from_rotation_y(0.6);
             assert!(seen(&map, threat, start, KNEEL_HEIGHT), "starts exposed");
-            let site = find_cover(&map, &mut Nav::default(), start, threat)
+            let site = find_cover(&map, &mut Nav::default(), start, threat, None)
                 .unwrap_or_else(|| panic!("no cover behind the {height} m wall"));
             assert!(!seen(&map, threat, site.at, KNEEL_HEIGHT), "{site:?}");
             assert_eq!(site.low, !tall, "{site:?}");
@@ -2006,7 +2066,7 @@ mod tests {
         let threat = ground(0., -14.) + Vec3::Y * 1.63;
         let start = ground(5.5, 4.);
         assert!(seen(&map, threat, start, KNEEL_HEIGHT));
-        let site = find_cover(&map, &mut Nav::default(), start, threat).expect("cover");
+        let site = find_cover(&map, &mut Nav::default(), start, threat, None).expect("cover");
         assert!(!seen(&map, threat, site.at, KNEEL_HEIGHT), "{site:?}");
         assert!(!site.low, "the hut is 4 m tall: {site:?}");
         // The hut's mesh, not the slope, is what hides it.
@@ -2320,6 +2380,47 @@ mod tests {
     }
 
     #[test]
+    fn a_flanker_prefers_a_clear_angle_over_an_empty_but_blind_post() {
+        let mut map = open_field();
+        let mut bot = Bot::new(3, 73);
+        let me = Player {
+            feet: vec3(2., 0., 0.),
+            ..default()
+        };
+        let mate = Mate {
+            engaging: Some(9),
+            ..human_at(Vec3::ZERO)
+        };
+        let call = Callout {
+            enemy: 9,
+            feet: vec3(0., 0., -18.),
+            height: STAND_HEIGHT,
+        };
+        // Both right-hand posts fit, but the wall blocks their view.
+        map.block("wall", vec3(4., 2., -16.), vec3(0.5, 4., 6.), 0);
+        bot.see_team(&[mate], &[call]);
+        let at = bot
+            .flank_point(&map, &me, &bot.memories[0].clone())
+            .unwrap();
+        assert!(at.x < 0., "blind post {at}");
+    }
+
+    #[test]
+    fn cover_considers_a_second_visible_shooter() {
+        let mut map = open_field();
+        let start = vec3(-2., 0., 0.);
+        let front = vec3(0., 1.6, -12.);
+        let side = vec3(-9., 1.6, -12.);
+        map.block("wall", vec3(1., 1.5, -2.), vec3(4., 3., 0.3), 0);
+        let mut nav = Nav::default();
+        let near = find_cover(&map, &mut nav, start, front, None).unwrap();
+        let safer = find_cover(&map, &mut nav, start, front, Some(side)).unwrap();
+        assert!(!hidden(&map, side, near.at, STAND_HEIGHT));
+        assert!(hidden(&map, side, safer.at, STAND_HEIGHT));
+        assert!(hidden(&map, front, safer.at, STAND_HEIGHT));
+    }
+
+    #[test]
     fn a_flanker_avoids_a_blocked_wing_and_tracks_a_moving_callout() {
         let mut map = open_field();
         let mut bot = Bot::new(3, 73);
@@ -2384,7 +2485,14 @@ mod tests {
                 .0
         };
         assert_eq!(step(lead, 1, -20.), Vec2::ZERO);
-        assert_ne!(step(lead, 0, -20.), Vec2::ZERO);
+        assert_eq!(step(lead, 0, -20.), Vec2::ZERO, "maintain crossfire");
+        lead.engaging = None;
+        assert_ne!(step(lead, 0, -20.), Vec2::ZERO, "resume moving");
+        lead.flanking = Some(9);
+        assert_eq!(step(lead, 0, -20.), Vec2::ZERO, "cover the flank");
+        assert_ne!(step(lead, 0, -6.), Vec2::ZERO);
+        lead.flanking = None;
+        lead.engaging = Some(9);
         assert_ne!(step(lead, 1, -6.), Vec2::ZERO);
         lead.feet = vec3(1., 0., 0.);
         assert_eq!(step(lead, 1, -20.), Vec2::ZERO);
