@@ -1,6 +1,9 @@
 //! Fixed catalog plus one content-addressed, self-contained scene per uploaded map.
 use sha2::{Digest, Sha256};
 use std::path::Path;
+/// Solid colour for pale old stone blocks (#773).
+#[cfg(feature = "client")]
+pub const PALE_STONE: u32 = 0xd6d0c2;
 #[cfg(feature = "client")]
 pub const PALETTE: &[(u32, &str)] = &[
     (0xd6b997, "clay_plaster.jpg"),
@@ -17,8 +20,11 @@ pub const PALETTE: &[(u32, &str)] = &[
     (0x2b2d2a, "asphalt_02.jpg"),
     (0xbfa987, "concrete_pavement_02.jpg"),
     (0xcbb591, "clay_plaster.jpg"),
-    (0xb06a4e, "large_red_bricks.jpg"), // Exposed brick of the main Embassy walls
+    (0xb06a4e, "large_red_bricks.jpg"), // Exposed brick with varied courses (#741)
     (0xa99a7b, "old_sandstone_02.jpg"),
+    // Pale weathered ashlar of the Embassy building (#773), bleached from the
+    // sandstone blocks in the client. See `pale_stone`.
+    (PALE_STONE, "old_sandstone_02.jpg"),
     (0x8f7d5e, "clay_plaster.jpg"),
     (0x986451, "brick.jpg"),
     (0x958c76, "brick.jpg"),
