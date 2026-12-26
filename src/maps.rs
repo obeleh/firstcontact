@@ -423,6 +423,13 @@ pub enum Texture {
     /// A drooping spray of lance-shaped bamboo leaves, cut out with alpha,
     /// for thin leaf cards (#767).
     BambooLeaf,
+    CherrySpray,
+    CherryTrail,
+    Geranium,
+    ReedBed,
+    Limewash,
+    Casement,
+    Shopfront,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -4779,6 +4786,13 @@ mod tests {
             Texture::Alps,
             Texture::Bamboo,
             Texture::BambooLeaf,
+            Texture::CherrySpray,
+            Texture::CherryTrail,
+            Texture::Geranium,
+            Texture::ReedBed,
+            Texture::Limewash,
+            Texture::Casement,
+            Texture::Shopfront,
         ];
         for t in &textures {
             let json = serde_json::to_string(t).unwrap();
@@ -5791,7 +5805,8 @@ mod temple_tests {
             .decorations
             .iter()
             .filter(|d| {
-                matches!(d.shape, Shape::Sphere)
+                matches!(d.shape, Shape::Box)
+                    && d.material.texture == Some(Texture::CherrySpray)
                     && matches!(d.material.color, 0xF7C6D4 | 0xF2B0C4 | 0xFBDDE6 | 0xEFA3BB)
             })
             .count();
@@ -5815,7 +5830,7 @@ mod temple_tests {
         };
         let strand = |d: &Decoration| {
             matches!(d.shape, Shape::Box)
-                && d.size[0] == 0.1
+                && d.material.texture == Some(Texture::CherryTrail)
                 && d.size[1] > 1.
                 && matches!(d.material.color, 0xF7C6D4 | 0xF2B0C4 | 0xFBDDE6 | 0xEFA3BB)
         };
@@ -5825,15 +5840,14 @@ mod temple_tests {
         };
         assert!(all(&stalk, Some(Sway::Stem)), "bamboo sways from its foot");
         assert!(all(&strand, Some(Sway::Hang)), "blossom strands hang");
-        // Timber, bark and stone never move.
-        // Timber, bark and stone never move; only bamboo's own textures do.
-        let bamboo = |d: &Decoration| {
+        // Only bamboo and hanging blossom move.
+        let flexible = |d: &Decoration| {
             matches!(
                 d.material.texture,
-                Some(Texture::Bamboo | Texture::BambooLeaf)
+                Some(Texture::Bamboo | Texture::BambooLeaf | Texture::CherryTrail)
             )
         };
-        assert!(all(&|d| d.material.texture.is_some() && !bamboo(d), None));
+        assert!(all(&|d| d.material.texture.is_some() && !flexible(d), None));
         let swaying = file.decorations.iter().filter(|d| d.sway.is_some()).count();
         assert!(swaying >= 4000, "{swaying} swaying growths");
         // Swaying is only visual: the same round still crosses the grove,
@@ -5883,7 +5897,11 @@ mod temple_tests {
         let hanging: Vec<_> = file
             .decorations
             .iter()
-            .filter(|d| d.sway == Some(Sway::Hang) && d.material.texture.is_some())
+            .filter(|d| {
+                d.sway == Some(Sway::Hang)
+                    && d.material.texture.is_some()
+                    && d.material.texture != Some(Texture::CherryTrail)
+            })
             .collect();
         assert!(
             file.decorations

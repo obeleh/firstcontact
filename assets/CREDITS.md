@@ -131,3 +131,11 @@ The four splash steps use filtered noise and bubble sounds synthesized by `scrip
 ## Temple and Waldau footsteps
 
 The four `leaves*.ogg` steps and the heel contacts for `stairs*.ogg` are original Foley generated with OpenAI Sound for First Contact. The leaves were filtered and softened to suggest moss underfoot. Each stair step combines two of the heel contacts with a trimmed, filtered and retimed sole impact from Fission9’s CC0 stone recording credited above.
+
+## Oasis, Waldau and Temple surface details
+
+Original procedural artwork created for First Contact. Run the scripts from the repository root with Pillow.
+
+- `scripts/make-garden-textures.py` draws `cherry-spray.png`, `cherry-trail.png`, `geranium.png` and `reed-bed.png`.
+- `scripts/make-window-textures.py` paints `limewash.png`, `casement.png` and `shopfront.png`.
+- `scripts/make-ripple-normals.py` generates `dune-normal.png` and `pool-normal.png` as linear tangent-space normals.
