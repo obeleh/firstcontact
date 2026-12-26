@@ -7,7 +7,7 @@ use bevy::{
     input::keyboard::KeyboardInput,
     prelude::*,
     render::view::screenshot::{Screenshot, ScreenshotCaptured},
-    window::{CursorGrabMode, CursorOptions},
+    window::CursorOptions,
 };
 use image::{Rgb, RgbImage, imageops};
 use std::{io::Write, process::Stdio, thread::JoinHandle, time::Instant};
@@ -470,8 +470,7 @@ pub(super) fn edit(
             c.jump = false;
             c.respawn = false;
             c.peek = 0;
-            cursor.visible = true;
-            cursor.grab_mode = CursorGrabMode::None;
+            super::release_cursor(&mut cursor);
         }
         return;
     }

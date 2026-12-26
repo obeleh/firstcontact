@@ -900,3 +900,114 @@ Garden lost median throughput while reducing misses. The 110 FPS floor
 and steady 200 FPS remain open. Next isolate the periods of elevated
 frame times around player death, killcam and flash lighting with
 matched game events before attributing the remaining stalls.
+
+## FPS-21 · Identify sustained drops in six-bot combat
+
+DONE locally. On fe5294a, align health, killcam, muzzle light and
+smoke transitions with the existing raw frame intervals. Compare
+like-for-like views after 2,016 warm-up frames. Reproduce the most
+expensive state in alternating blocks with rendering layers isolated
+temporarily. Keep improvements over 1% with fewer misses over 9.09 ms,
+inspect p99, max and 5 ms hits and retain the same combat and visuals.
+For the fork, prototype reuse of unchanged static directional shadow
+depth, invalidating changed views and geometry. Target at least 0.25 ms
+saved after cache maintenance without stale casters.
+
+### Combat and timing
+
+The map with #824 is d53bbe8c3d91. The rebased baseline reached
+153.2 median FPS, p99 15.07 ms and max 54.44 ms with 356 of 2,016
+frames below 110 FPS. Load and bot routes vary. The earlier FPS-20
+paired results cover the previous map.
+
+Added state changes before the raw intervals in FC_FRAME_LOG. A full
+six-bot run spent 637 frames alive in West Alley without muzzle lights
+or smoke, median 118.4 FPS and 36 misses. All 35 lit frames in that
+view met 110 FPS. A separate stationary West Alley run showed 115.5
+FPS alive before death and 115.6 FPS afterwards in the middle block
+without muzzle lights. The slow state occurs without a killcam.
+
+The fixed-view route disables killcam playback. Repeated the Taxi
+pose with FC_SHOT_FIXED_VIEW=0, 720 warm-up frames and 3,310 measured.
+The player died at sample 2,021, replay started at 2,274 and 8 of
+1,036 replay frames took over 9.09 ms. The camera moves during replay,
+so this cannot isolate its cost. Whole run p99 8.69 ms, max 16.12 ms.
+
+### Cursor release
+
+Used `sample "$pid" 8 2 -file tmp/combat21.sample` in a fixed West Alley
+run. The main thread was in Winit cursor grab for 282 of 2,461 samples,
+280 waiting on the window server. Bevy retries grab on every changed
+CursorOptions, even for an identical value. Skip the redundant write
+when the cursor is already released and visible. Preserve the explicit
+capture request on click. In the repeated sample, zero of 2,475 main
+thread samples were in cursor grab. The sampled West Alley median
+changed only from 116.8 to 117.1 FPS.
+
+Four paired runs used the FPS-19 protocol and the same executable.
+The control marked existing released cursor state changed on each
+PostUpdate to reproduce the original Winit work. No compiler activity
+was sampled during timing. This measures a background window, not
+active play with a captured mouse.
+
+| View | Median FPS before → after | Frames below 110 | p99 ms | Max ms |
+| --- | --- | --- | --- | --- |
+| West Alley | 118.98 → 119.90 | 134 → 109 | 10.50 → 10.78 | 15.81 → 13.42 |
+| Taxi | 139.32 → 165.49 | 112 → 40 | 11.12 → 10.19 | 26.51 → 19.76 |
+| Garden | 218.03 → 257.73 | 29 → 0 | 9.64 → 6.55 | 30.54 → 8.00 |
+| All | 144.83 → 184.88 | 275 → 149 | 10.62 → 10.32 | 30.54 → 19.76 |
+
+Each mode covers 1,120 frames per view, 3,360 total. Median FPS rose
+27.7%, 1% low rose 72.4 → 87.4 FPS, 5 ms hits rose 906 → 1,399 and
+the longest streak within a block stayed at four. Future background
+comparisons need this same cursor behavior on both sides.
+
+### Static directional depth experiment
+
+Built the local obeleh/bevy prototype on 92d0943 with
+`cargo --config 'paths=["tmp/pbr-21"]' build --release --locked --bin first-contact`.
+In the temporary client, mark fixed Embassy solids and non-pool box
+props after excluding moving plates. Split visible casters per cascade,
+bake static depth on a miss, copy it to the working array and draw moving
+casters each frame. At four 4096² Depth32Float layers the extra texture
+and each full copy cost 256 MiB apiece. The cache key tracks light,
+view, matrices, caster membership and revision. Asset reloads and
+pipeline changes still need explicit invalidation. The experiment
+logged refreshes to stderr, replaced with trace logging in the local
+fork branch perf/embassy-static-depth (0bdc129).
+
+Repeated the four alternating launches with FC_MODE=2, FC_FLIP=0,1,1,0.
+Saw 7,123 hits and 241 refreshes including warm-up and switches.
+Among 3,360 retained frames per mode, median FPS rose 151.11 → 155.24
+(0.176 ms saved), misses fell 647 → 507, 5 ms hits rose 873 → 918
+and max fell 33.70 → 25.22 ms. However p99 rose 11.55 → 12.75 ms
+and the longest streak rose 14 → 23 frames. Taxi accounted for 97
+fewer misses while Garden added 12. Excluding launch two with compiler
+activity, median rose 153.62 → 155.00 (+0.9%, 2,520 frames each), p99
+rose 11.98 → 13.01 ms and West Alley fell 115.21 → 113.97 FPS.
+
+Compared twelve 2560×1440 no-bot pairs. Mean absolute differences
+were below 0.50 on an 8-bit scale. Inspected West Alley, Taxi, Garden,
+interior and night vision. No obvious missing shadows in those views.
+These checks cannot establish correctness during motion or asset changes.
+Keep the prototype local. It missed the savings target and prolonged
+dips. The game keeps its existing renderer and dependency pin.
+
+### Release verification
+
+Repeated the FPS-19 release commands using base fe5294a, executable
+tmp/done21 and report tmp/live21a.txt. The client suite passed 421
+tests, one ignored. Formatting, diff and changed-line lint passed.
+The release used the pinned fork without experimental switches.
+No compiler activity was sampled. All 2,016 frames after 2,016 warm-up
+frames rendered at 2560×1440. Median 161.5 FPS, 1% low 90.3 FPS,
+p99 10.04 ms, max 17.35 ms. Fixed simulation p99 0.27 ms. There
+were 724 frames within 5 ms, 42 below 110 FPS (longest four), and
+21 below 100 FPS (longest one). Separate launches had different
+background load and bot movement. Use the paired results for attribution.
+
+West Alley accounted for 27 misses, Taxi 14 and Garden one. All 27 in
+West Alley occurred while alive with no muzzle light or fog volume.
+Investigate that steady view next, separating opaque shading and
+geometry submission from full-screen passes. A steady 110 FPS floor,
+200 FPS, and any benefit with the mouse captured remain unverified.

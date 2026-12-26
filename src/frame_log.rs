@@ -27,6 +27,15 @@ use std::time::Instant;
 const WARMUP: u32 = 180;
 const FRAMES: usize = 720;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Combat {
+    hp: u8,
+    replay: bool,
+    local_light: bool,
+    remote_lights: usize,
+    smoke: usize,
+}
+
 #[derive(Resource)]
 pub struct FrameLog {
     path: PathBuf,
@@ -40,6 +49,7 @@ pub struct FrameLog {
     sizes: BTreeMap<(u32, u32, u32, u32), usize>,
     passes: BTreeMap<String, Vec<f64>>,
     seen: BTreeMap<String, Instant>,
+    combat: Vec<(usize, Combat)>,
     done: bool,
 }
 
@@ -57,6 +67,7 @@ impl FrameLog {
             sizes: BTreeMap::new(),
             passes: BTreeMap::new(),
             seen: BTreeMap::new(),
+            combat: Vec::new(),
             done: false,
         }
     }
@@ -89,7 +100,39 @@ pub fn install(app: &mut App) {
             sim_end.in_set(RunFixedMainLoopSystems::AfterFixedMainLoop),
         ),
     )
-    .add_systems(Last, record);
+    .add_systems(Last, (combat, record).chain());
+}
+
+// Time<Real> covers the interval since the preceding update. Save
+// that update's state, including the last frame of warm-up. Rendering
+// may be pipelined, so transitions are timing markers, not GPU fences.
+fn combat(
+    mut log: ResMut<FrameLog>,
+    time: Res<Time<Real>>,
+    (player, killcam): (Res<super::Player>, Res<super::killcam::Killcam>),
+    local: Query<&PointLight, With<super::muzzle_flash::LocalFlashLight>>,
+    remote: Query<&PointLight, With<super::muzzle_flash::RemoteFlashLight>>,
+    smoke: Query<(), With<bevy::light::FogVolume>>,
+    mut previous: Local<Option<Combat>>,
+) {
+    if log.done {
+        return;
+    }
+    let current = Combat {
+        hp: player.health.hp,
+        replay: killcam.replay.is_some(),
+        local_light: local.iter().any(|light| light.intensity > 0.),
+        remote_lights: remote.iter().filter(|light| light.intensity > 0.).count(),
+        smoke: smoke.iter().count(),
+    };
+    let state = previous.replace(current).unwrap_or(current);
+    if !time.delta().is_zero()
+        && log.warmup == 0
+        && log.combat.last().is_none_or(|(_, last)| *last != state)
+    {
+        let index = log.frame_ms.len();
+        log.combat.push((index, state));
+    }
 }
 
 fn sim_start(mut log: ResMut<FrameLog>) {
@@ -160,6 +203,7 @@ fn record(
             &log.meshes,
             &log.passes,
             &log.sizes,
+            &log.combat,
         );
         let summary: String = text
             .lines()
@@ -223,6 +267,7 @@ fn report(
     meshes: &[f64],
     passes: &BTreeMap<String, Vec<f64>>,
     sizes: &BTreeMap<(u32, u32, u32, u32), usize>,
+    combat: &[(usize, Combat)],
 ) -> String {
     let mut out = format!("First Contact v{version} frame log\n");
     if let Some(f) = stats(frame_ms) {
@@ -286,6 +331,19 @@ fn report(
             out += &format!("{path}: {}\n", line(&s));
         }
     }
+    if !combat.is_empty() {
+        out += "\ncombat changes (sample hp killcam local_light remote_lights smoke):\n";
+        for (index, c) in combat {
+            out += &format!(
+                "{index} {} {} {} {} {}\n",
+                c.hp,
+                u8::from(c.replay),
+                u8::from(c.local_light),
+                c.remote_lights,
+                c.smoke
+            );
+        }
+    }
     out += "\nframe times, ms:\n";
     out += &frame_ms
         .iter()
@@ -324,7 +382,18 @@ mod tests {
             &[],
             &BTreeMap::new(),
             &BTreeMap::new(),
+            &[(
+                0,
+                Combat {
+                    hp: 100,
+                    replay: false,
+                    local_light: false,
+                    remote_lights: 1,
+                    smoke: 0,
+                },
+            )],
         );
+        assert!(text.contains("\n0 100 0 0 1 0\n\nframe times, ms:"));
         assert!(text.contains("frames within 5 ms (200 FPS): 2 / 3"));
     }
 
@@ -337,6 +406,7 @@ mod tests {
             &[],
             &BTreeMap::new(),
             &BTreeMap::new(),
+            &[],
         );
         assert!(text.contains("frames below 110 FPS (>9.09 ms): 5 / 6, longest streak 3 frames"));
         assert!(text.contains("frames below 100 FPS (>10.00 ms): 3 / 6, longest streak 2 frames"));
@@ -355,6 +425,7 @@ mod tests {
             &[1200.; 4],
             &passes,
             &BTreeMap::new(),
+            &[],
         );
         assert!(
             text.starts_with("First Contact v1.2.3 frame log\n"),
@@ -379,6 +450,7 @@ mod tests {
             &[1200.; 4],
             &BTreeMap::new(),
             &BTreeMap::new(),
+            &[],
         );
         assert!(
             without.contains("not recorded, set FC_FRAME_PASSES=1"),
@@ -394,6 +466,7 @@ mod tests {
             &[1200.; 4],
             &passes,
             &BTreeMap::new(),
+            &[],
         );
         assert!(!text.contains("no GPU timestamps"), "{text}");
         assert!(

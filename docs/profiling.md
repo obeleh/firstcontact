@@ -17,6 +17,8 @@ Add `FC_FRAME_PASSES=1` for Bevy's render diagnostics per pass below the summary
 
 To compare conditions, play the same route each time, for example with and without a background build, or Embassy at 2560×1410 on High. Use a release build, because debug builds are several times slower. Leave `FC_FRAME_LOG` unset when you are not measuring.
 
+The combat section gives the state at sample zero and whenever it changes. The sample number is the zero-based index into the raw frame times. Each row gives local HP, killcam playback (0 or 1), local muzzle light (0 or 1), the number of active remote muzzle lights and the number of fog volumes. Each interval uses the state at the end of the preceding update, including the last warm-up frame. Rendering can run several frames behind, so use these markers to locate a stall and run a matched comparison to test its cause. Use `FC_SHOT_FIXED_VIEW=0` to include killcam playback.
+
 ## Compare direct output on Embassy
 
 The client opts its two dedicated cameras into the pinned [Bevy fork](https://github.com/obeleh/bevy/tree/first-contact-0.18).
