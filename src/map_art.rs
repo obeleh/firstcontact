@@ -312,6 +312,7 @@ mod client {
             Texture::CherryTrail => "cherry-trail.png",
             Texture::Geranium => "geranium.png",
             Texture::ReedBed => "reed-bed.png",
+            Texture::PalmFrond => "date-leaf.png",
             Texture::Limewash => "limewash.png",
             Texture::Casement => "casement.png",
             Texture::Shopfront => "shopfront.png",

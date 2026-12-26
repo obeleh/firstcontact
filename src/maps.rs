@@ -185,6 +185,9 @@ pub struct FountainData {
     /// Round or elliptical water, inscribed in the same footprint.
     #[serde(default, skip_serializing_if = "is_false")]
     pub round: bool,
+    /// Eight flat walls, with size measured across opposing sides.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub octagonal: bool,
     /// Water colour as `0xRRGGBB`.
     pub color: u32,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -427,6 +430,7 @@ pub enum Texture {
     CherryTrail,
     Geranium,
     ReedBed,
+    PalmFrond,
     Limewash,
     Casement,
     Shopfront,
@@ -1276,6 +1280,7 @@ impl MapFile {
                 }
             }
             if !fountain.size.iter().all(|&v| bounded(v, 0.2, 16.))
+                || (fountain.round && fountain.octagonal)
                 || fountain.color > 0xffffff
                 || fountain.jets.len() > MAX_JETS
                 || fountain.jets.iter().any(|j| j.spout[1] <= j.land[1])
@@ -4790,6 +4795,7 @@ mod tests {
             Texture::CherryTrail,
             Texture::Geranium,
             Texture::ReedBed,
+            Texture::PalmFrond,
             Texture::Limewash,
             Texture::Casement,
             Texture::Shopfront,
@@ -5212,7 +5218,7 @@ mod oasis_tests {
         let surface = file
             .decorations
             .iter()
-            .find(|d| d.material.color == 0x10252c)
+            .find(|d| d.material.texture == Some(Texture::Pool))
             .expect("water surface");
         let depth = surface.pos[1] - floor;
         assert!((0.3..0.6).contains(&depth), "wading depth {depth}");
@@ -5447,6 +5453,36 @@ mod waldau_tests {
             assert!(map.fits(vec3(x, y, z), STAND_HEIGHT));
             let facing = vec3(-s.yaw.sin(), 0., -s.yaw.cos());
             assert!(facing.x * -x.signum() > 0.99, "{s:?}");
+        }
+    }
+
+    #[test]
+    fn clocktower_stairs_allow_a_standing_walk_to_the_lookout() {
+        let (_, map) = waldau();
+        // Start on the ground floor under the lookout. Turn on the landing,
+        // climb the second flight, then walk off the stairs onto the deck.
+        let mut player = Player {
+            feet: vec3(-24.275, 0.03, 8.5),
+            ..Default::default()
+        };
+        for target in [
+            vec3(-24.275, 2.1, 12.275),
+            vec3(-19.725, HIGH, 12.275),
+            vec3(-19.725, HIGH, 10.),
+        ] {
+            for _ in 0..(3. / crate::net::DT) as usize {
+                let delta = target - player.feet;
+                player.yaw = (-delta.x).atan2(-delta.z);
+                player.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
+                if player.feet.distance(target) < 0.1 {
+                    break;
+                }
+            }
+            assert!(
+                player.feet.distance(target) < 0.1,
+                "stuck at {} heading to {target}",
+                player.feet
+            );
         }
     }
 

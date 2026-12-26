@@ -87,14 +87,14 @@ def culm():
             # Brighter, yellower towards the middle of the internode.
             base = mix(base, (124, 160, 66), 0.5 * math.sin(math.pi * t))
             c = tuple(v * shade for v in base)
-            if t < 0.012:  # the dark line where the sheath fell
-                c = mix(c, GROOVE, 0.85)
-            elif t < 0.045:  # the raised node ring, lit on top
-                c = mix(c, NODE, 0.9 - 4 * (t - 0.012))
-            elif t < 0.062:  # its groove
-                c = mix(c, GROOVE, 0.85)
+            if t < 0.023:  # the dark line where the sheath fell
+                c = mix(c, GROOVE, 0.96)
+            elif t < 0.068:  # the raised node ring, lit on top
+                c = mix(c, NODE, 0.9 - 3 * (t - 0.023))
+            elif t < 0.097:  # its groove
+                c = mix(c, GROOVE, 0.96)
             elif t < 0.2:  # the waxy bloom just above it, fading out
-                c = mix(c, BLOOM, 0.6 * (1 - (t - 0.062) / 0.138))
+                c = mix(c, BLOOM, 0.6 * (1 - (t - 0.097) / 0.103))
             elif t > 0.94:  # the swelling under the next ring
                 c = mix(c, (78, 104, 40), 0.7 * (t - 0.94) / 0.06)
             row.append((clamp8(c[0]), clamp8(c[1]), clamp8(c[2]), 255))
@@ -193,7 +193,7 @@ def leaf_spray():
             length = n * scale * (0.75 + 0.35 * r())
             tone = mix(base, LEAF_YOUNG if r() < 0.5 else LEAF_DARK, 0.25 * r())
             dried = 0.78 + 0.15 * r() if r() < 0.15 else None
-            leaf(at, angle, length, length * (0.13 + 0.035 * r()), (r() - 0.5) * 0.35 * (1 if angle > 1.57 else -1),
+            leaf(at, angle, length, length * (0.084 + 0.024 * r()), (r() - 0.5) * 0.35 * (1 if angle > 1.57 else -1),
                  tone, dried)
 
     # The main twig: from the top centre, arching out to one side and down.
@@ -213,10 +213,10 @@ def leaf_spray():
         (px, py), (qx, qy) = pts[-3], pts[-1]
         # Fans hang: mostly down, a little along the twig.
         out = 0.35 * math.atan2(qy - py, qx - px) + 0.65 * math.pi / 2
-        fan(pts[-1], out, 5 + (k % 3), 0.38 if pts is main else 0.33, bases[k])
+        fan(pts[-1], out, 5 + (k % 3), 0.31 if pts is main else 0.235, bases[k])
     for i in (3, 7, 11, 15, 19):
         side = 1 if i % 8 == 3 else -1
-        fan(main[i], math.radians(90 + side * 55), 2, 0.26, bases[i % 6])
+        fan(main[i], math.radians(90 + side * 55), 3, 0.19, bases[i % 6])
 
     rows = []
     for y in range(LEAF_N):

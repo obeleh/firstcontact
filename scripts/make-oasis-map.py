@@ -104,7 +104,7 @@ def deco(shape, pos, size, color, rough=0.9, metal=0.0, rot=None, **extra):
 
 # Lamps: map lights are in lumens against a 9900 lux moon, so a lantern needs
 # around a hundred times its old output to pool warm light on the plaster.
-LUMENS = 95.0
+LUMENS = 116.0
 GLOW = 14.0  # emissive gain for lantern glass, to read as the light's source
 
 
@@ -334,7 +334,7 @@ SILL = 0xB59E7A
 
 # Hand-laid lime-and-clay render over the adobe: warm, pale and patchy, so the
 # walls catch the moon and lamplight instead of reading as dark boxes.
-RENDER_TONES = (0xE6C9A0, 0xDDBD92, 0xEAD2AE, 0xD4B286)
+RENDER_TONES = (0xFFF2D8, 0xF5D29E, 0xFFE7BA, 0xE6C496)
 render_rng = Rng(8123)
 
 
@@ -479,10 +479,10 @@ def house(u, v, lu, lv, h, color, doors, windows, collapsed=False, lamp=False, g
         out = 1 if b0 > 0 else -1
         for i in range(n):
             a = a0 + (a1 - a0) * (i + 0.5 + pr(-0.12, 0.12)) / n
-            ln, d = pr(0.65, 1.15), pr(0.17, 0.25)
-            fdeco(f, "cylinder", a, h - 0.42 + pr(-0.04, 0.04), b0 + out * (WALL_T / 2 + ln / 2 - 0.12),
+            ln, d = pr(0.52, 0.76), pr(0.17, 0.25)
+            fdeco(f, "cylinder", a, h - 0.42 + pr(-0.012, 0.012), b0 + out * (WALL_T / 2 + ln / 2 - 0.12),
                   (d, ln, d), (TIMBER, 0x4A3524, 0x352518)[i % 3], 0.95,
-                  local=axis_q((1, 0, 0), math.pi / 2 + out * pr(-0.06, 0.1)),
+                  local=axis_q((1, 0, 0), math.pi / 2 + out * pr(-0.025, 0.025)),
                   texture="wood", repeats=(0.3, ln / 1.5, 0.3))
     # Weathering: a darker plinth band of splashed earth.
     for k, (a0, b0, a1, b1) in sides.items():
@@ -694,7 +694,7 @@ def ruin_footing(f, a0, b0, a1, b1, seed):
     arm (#793), one long block so the arm's detail stays within budget."""
     length = math.hypot(a1 - a0, b1 - b0)
     r = Rng(seed)
-    fdeco(f, "box", (a0 + a1) / 2, -0.05, (b0 + b1) / 2, (length + 0.1, r(0.55, 0.7), 0.75), 0x8E7E66, 0.97,
+    fdeco(f, "box", (a0 + a1) / 2, 0.095, (b0 + b1) / 2, (length + 0.1, r(0.55, 0.7), 0.78), 0xC6AA86, 0.97,
           local=yaw_q(-math.atan2(b1 - b0, a1 - a0)), texture="sandstone", repeats=(length * 0.5, 0.2, 0.3))
 
 
@@ -737,7 +737,7 @@ def ruin_detail(f, a0, b0, a1, b1, t0, t1, hgt, prev, r):
         ds, dy = math.sin(th) * piece, -math.cos(th) * piece
         s2 = max(-seg / 2 + 0.05, min(seg / 2 - 0.05, s + ds / 2))
         fdeco(f, "box", ma + ua * s2 + na * side * (face + 0.006), y + dy / 2,
-              mb + ub * s2 + nb * side * (face + 0.006), (0.02 - 0.005 * k, piece + 0.02, 0.012), 0x2A2118,
+              mb + ub * s2 + nb * side * (face + 0.006), (0.015 - 0.006 * k, piece + 0.01, 0.012), 0x534031,
               0.99, local=q_mul(yaw_q(yaw), axis_q((0, 0, 1), th)))
         s, y = s + ds, y + dy
 
@@ -754,7 +754,7 @@ def rubble(f, a, b, seed, n=7):
         for i in range(4):
             x, z = f.at(a + (-0.62 if i % 2 else 0.62), b + (-0.48 if i < 2 else 0.48))
             scenery.append({"name": "rock", "pos": [r4(x), r4(f.y - 0.12), r4(z)],
-                            "rot": f.rot(yaw_q(seed + i * 0.71)), "scale": [6.8, 4.5, 6.4]})
+                            "rot": f.rot(yaw_q(seed + i * 0.71)), "scale": [6.1, 4.2 + ((seed + i) % 4) * 0.39, 5.9]})
         return
     rnd = seed
     for i in range(n):
@@ -792,7 +792,7 @@ def stone_cover(f, a, b, seed, tones):
     its corners and crown that break the square top and outline without
     standing more than a hand's width proud of the collision."""
     r = Rng(seed * 13 + 5)
-    fdeco(f, "box", a, 0.17, b, (1.9, 0.5, 1.5), tones[1], 0.96,
+    fdeco(f, "box", a, 0.11, b, (1.86, 0.44, 1.45), tones[1], 0.96,
           local=yaw_q(r(-0.04, 0.04)), texture="concrete", repeats=(0.45, 0.12, 0.36))
     for da, db in ((-1, -1), (1, -1), (-1, 1), (1, 1), (0, 0)):
         big = da == 0
@@ -926,24 +926,30 @@ def palm(u, v, hgt, lean_deg, seed):
         deco("cylinder", ((px + nx) / 2, (py + ny) / 2, (pz + nz) / 2), (r * 2, step + 0.05, r * 2),
              0x9A7E5C if i % 2 else 0x8C7252, 0.97, 0.0, tilt, texture="brick",
              repeats=(1.2, (step + 0.05) / 0.34, 1.2))
+        for t in (0.18, 0.55, 0.86):
+            diameter = r * 2 + 0.038
+            deco("cylinder", (px + t * (nx - px), py + t * (ny - py), pz + t * (nz - pz)),
+                 (diameter, 0.064, diameter), 0x695338, 0.98, 0.0, tilt)
         px, py, pz = nx, ny, nz
     # Crownshaft: old frond bases, a fibrous boss under the crown.
     deco("cylinder", (px, py - 0.35, pz), (0.62, 0.8, 0.62), 0x5E4A30, 0.98)
     deco("sphere", (px, py, pz), (0.75, 0.55, 0.75), 0x55603A, 0.95)
+    def leaf(origin, az, pitch, length, width, tint, twist):
+        frame = q_mul(yaw_q(-az), axis_q((0, 0, 1), -pitch))
+        dx, dy, dz = q_rot(frame, (length / 2, 0, 0))
+        centre = (origin[0] + dx, origin[1] + dy, origin[2] + dz)
+        deco("box", centre, (length, width, width), tint, 0.81, 0.0,
+             q_mul(frame, axis_q((1, 0, 0), twist - math.pi / 2)),
+             texture="palm_frond", repeats=(1, 1, 1))
+
     # A skirt of dead fronds hanging against the trunk, pale straw in moonlight.
     for i in range(9):
         rnd = (rnd * 1103515245 + 12345) % 2 ** 31
         az = 2 * math.pi * i / 9 + ((rnd >> 8) % 100) / 200
         pitch = 1.15 + ((rnd >> 16) % 100) / 400
-        length = 1.7 + ((rnd >> 4) % 100) / 160
-        cx, cz = math.cos(az), math.sin(az)
-        rot = q_mul(yaw_q(-az), axis_q((0, 0, 1), -pitch))
-        deco("box", (px + cx * math.cos(pitch) * length / 2 + cx * 0.2, py - 0.4 - math.sin(pitch) * length / 2,
-                     pz + cz * math.cos(pitch) * length / 2 + cz * 0.2),
-             (length, 0.03, 0.5), (0x8A7448, 0x7A6440, 0x9A8456)[i % 3], 0.95, 0.0, rot)
-    # Live fronds in three tiers: young ones rising, mature ones arching out,
-    # old ones drooping. Each frond is three segments of folded leaflets, a V
-    # in section, tapering to the tip.
+        length = 1.85 + ((rnd >> 4) % 100) / 91
+        leaf((px, py - 0.25, pz), az, pitch, length, 0.86, (0xD99B52, 0x99774B, 0xC19B66)[i % 3], 0.24)
+    # Young upright spears open into a lower skirt of long arching leaves.
     tiers = ((-0.75, 0.10, 7, 2.6, (0x6F8E42, 0x7C9A4A, 0x66843D)),
              (-0.30, 0.0, 9, 3.6, (0x5E7E3A, 0x6B8A42, 0x587538)),
              (0.10, -0.12, 8, 3.9, (0x6E7A40, 0x7E8A4A, 0x8A8650)))
@@ -951,25 +957,10 @@ def palm(u, v, hgt, lean_deg, seed):
         for i in range(count):
             rnd = (rnd * 1103515245 + 12345) % 2 ** 31
             az = 2 * math.pi * (i + 0.5 * ti) / count + ((rnd >> 8) % 100) / 260
-            droop = ((rnd >> 16) % 100) / 300
-            length = reach * (0.85 + ((rnd >> 4) % 100) / 400)
-            green = greens[i % 3]
-            cx, cz = math.cos(az), math.sin(az)
-            ox, oy, oz = px + cx * 0.25, py + dy, pz + cz * 0.25
-            for k, (bend, frac, w) in enumerate(((0.0, 0.34, 0.95), (0.42, 0.36, 0.78), (0.95, 0.30, 0.42))):
-                pitch = lift + droop + bend * (1.0 + 0.35 * ti)
-                seg = length * frac
-                ex = ox + cx * math.cos(pitch) * seg
-                ey = oy - math.sin(pitch) * seg
-                ez = oz + cz * math.cos(pitch) * seg
-                frame = q_mul(yaw_q(-az), axis_q((0, 0, 1), -pitch))
-                for half in (-1, 1):
-                    roll = -half * 0.5
-                    off = q_rot(frame, (0.0, (w / 4) * math.sin(0.5), half * (w / 4) * math.cos(0.5)))
-                    deco("box", ((ox + ex) / 2 + off[0], (oy + ey) / 2 + off[1], (oz + ez) / 2 + off[2]),
-                         (seg + 0.06, 0.02, w / 2), green, 0.72, 0.0,
-                         q_mul(frame, axis_q((1, 0, 0), roll)))
-                ox, oy, oz = ex, ey, ez
+            droop = ((rnd >> 16) % 100) / 205 - 0.09
+            length = reach * (0.71 + ((rnd >> 4) % 100) / 210)
+            leaf((px, py + dy, pz), az, lift + droop + 0.19 * ti, length, 1.06 + 0.12 * ti,
+                 greens[i % 3], 0.33 * math.sin(az * 5 + ti))
     # Hanging date clusters under the crown, amber and ripe brown.
     for k in range(4):
         a = heading + k * 1.6
@@ -987,19 +978,8 @@ def palm(u, v, hgt, lean_deg, seed):
             rnd = (rnd * 1103515245 + 12345) % 2 ** 31
             az = 2 * math.pi * i / 6 + ((rnd >> 8) % 100) / 160
             length = (1.5 + ((rnd >> 4) % 100) / 120) * size
-            cx, cz = math.cos(az), math.sin(az)
-            ox, oy, oz = ox0, g + 0.35 * size, oz0
-            for bend, frac, w in ((0.0, 0.55, 0.55 * size), (0.75, 0.45, 0.32 * size)):
-                pitch = -0.95 + ((rnd >> 16) % 100) / 250 + bend
-                seg = length * frac
-                ex, ey, ez = ox + cx * math.cos(pitch) * seg, oy - math.sin(pitch) * seg, oz + cz * math.cos(pitch) * seg
-                frame = q_mul(yaw_q(-az), axis_q((0, 0, 1), -pitch))
-                for half in (-1, 1):
-                    off = q_rot(frame, (0.0, (w / 4) * math.sin(0.5), half * (w / 4) * math.cos(0.5)))
-                    deco("box", ((ox + ex) / 2 + off[0], (oy + ey) / 2 + off[1], (oz + ez) / 2 + off[2]),
-                         (seg + 0.05, 0.02, w / 2), (0x6B8A42, 0x7C9A4A, 0x5E7E3A)[(i + j) % 3], 0.72, 0.0,
-                         q_mul(frame, axis_q((1, 0, 0), -half * 0.5)))
-                ox, oy, oz = ex, ey, ez
+            leaf((ox0, g + 0.35 * size, oz0), az, -0.72 + ((rnd >> 16) % 100) / 170,
+                 length, 0.7 * size, (0x83AC50, 0x8AB85A, 0x74974D)[(i+j) % 3], 0.1 * i)
 
 
 def boulder(u, v, scale, yaw_deg):
@@ -1170,10 +1150,10 @@ solid("water", (0, -0.9, pz), (60, 0.6, pw), 0x3A3626)
 # headings, so the ripple light never lines up into a visible tile. The
 # shoreline is wherever the sand rises through the water: irregular, with no
 # flat disks or seams of our own.
-deco("box", (0, -0.15, pz), (60, 0.04, pw), 0x10252C, 0.03, 0.0, opacity=0.6)
-deco("box", (0, -0.128, pz), (60, 0.008, pw), 0x528698, 0.32, 0.0, opacity=0.7,
+deco("box", (0, -0.15, pz), (60, 0.04, pw), 0x0C434E, 0.84, 0.0, opacity=0.84)
+deco("box", (0, -0.128, pz), (60, 0.008, pw), 0x217E98, 0.46, 0.0, opacity=0.92,
      texture="pool", repeats=(60 / 4.5, 0.01, pw / 4.5))
-deco("box", (0, -0.138, pz), (74, 0.008, 78), 0x6B969E, 0.18, 0.0, yaw_q(0.61), opacity=0.42,
+deco("box", (0, -0.138, pz), (74, 0.008, 78), 0x418592, 0.59, 0.0, yaw_q(0.61), opacity=0.22,
      texture="pool", repeats=(74 / 11.0, 0.01, 78 / 11.0))
 # Wet sand: overlapping damp lobes where the water laps the shore.
 start = len(decorations)
@@ -1342,7 +1322,7 @@ for rank, (dist, count) in enumerate(((178.0, 15), (240.0, 11))):
         # gentle crest, not tall domes that facet into rocky peaks.
         length = r(110.0, 170.0) * (1 + 0.3 * rank)
         depth = r(60.0, 85.0)
-        top = (15.0 + 9.0 * rank) * r(0.8, 1.15) * (1 - 0.45 * moonward)
+        top = (20.0 + 14.0 * rank) * r(0.8, 1.15) * (1 - 0.28 * moonward)
         if u < 0 and v < 100.0 + depth / 2 + 20.0:
             # Moonward of the arena: low enough that the shadow ends outside it.
             top = max(5.0, min(top, 0.42 * (abs(u) - depth / 2 - 104.0)))
@@ -1397,8 +1377,8 @@ m = {
         # pale horizon haze layers the far dunes, while the sky stays dark
         # enough for the stars.
         "fog_color": 0x344D72, "fog_start": 55.0, "fog_end": 380.0,
-        "sun_direction": [0.29, 0.46, 0.85], "sun_illuminance": 9900.0,
-        "ambient_brightness": 7200.0, "sun_color": 0xC1E5FF, "ambient_tint": 0x98B7E9,
+        "sun_direction": [0.49, 0.42, 0.85], "sun_illuminance": 9900.0,
+        "ambient_brightness": 7200.0, "sun_color": 0xA4CFFF, "ambient_tint": 0x9CC4FF,
         "sky_tint": 0x14223A,
     },
     "ladders": ladders,
