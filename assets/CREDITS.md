@@ -105,9 +105,16 @@ on the kit and modular rifles with Trimesh and Embree. No external model or
 texture is included in this pass.
 
 ### Embassy interior and fountain
-`gallery.jpg` (three original landscape paintings), `damask.jpg` (rug) and `caustics.jpg` (pool
+`gallery.jpg` (original paintings of the US Capitol, Independence Hall and
+the Brooklyn Bridge), `damask.jpg` (rug) and `caustics.jpg` (pool
 surface) were generated for First Contact using OpenAI image generation,
 December 2026. Bundled with the game, no third-party art used as input.
+
+The storefront interiors, loaves, vehicles, playground, gate and circular
+basin in `embassy-*.glb` are original First Contact meshes. Their colours
+and materials are procedural. The 24 original book covers inside
+`embassy-folio.glb` were generated with OpenAI image generation in
+December 2026. The photographs in #742 were visual references only.
 
 ## Creek and timber footsteps
 

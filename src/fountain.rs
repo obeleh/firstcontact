@@ -29,6 +29,7 @@ const SPRAY_FLIGHT: f32 = 0.22;
 pub(super) struct Surface {
     mesh: Handle<Mesh>,
     size: Vec2,
+    round: bool,
     /// Landing points in the surface's local XZ.
     rings: Vec<Vec2>,
 }
@@ -96,7 +97,7 @@ pub(super) fn spawn(
         .iter()
         .map(|j| Vec2::new(j.land[0] - centre.x, j.land[2] - centre.z))
         .collect();
-    let mesh = meshes.add(surface_mesh(size, &rings, 0.));
+    let mesh = meshes.add(surface_mesh(size, fountain.round, &rings, 0.));
     let [r, g, b] = [16, 8, 0].map(|s| ((fountain.color >> s) & 0xff) as u8);
     commands.spawn((
         Mesh3d(mesh.clone()),
@@ -108,7 +109,12 @@ pub(super) fn spawn(
             ..default()
         })),
         Transform::from_translation(centre),
-        Surface { mesh, size, rings },
+        Surface {
+            mesh,
+            size,
+            round: fountain.round,
+            rings,
+        },
     ));
     if fountain.jets.is_empty() {
         return;
@@ -176,7 +182,7 @@ pub(super) fn animate(
         let Some(mesh) = meshes.get_mut(&surface.mesh) else {
             continue;
         };
-        let (positions, normals) = surface_vertices(surface.size, &surface.rings, t);
+        let (positions, normals) = surface_vertices(surface.size, surface.round, &surface.rings, t);
         if let Some(VertexAttributeValues::Float32x3(p)) =
             mesh.attribute_mut(Mesh::ATTRIBUTE_POSITION)
         {
@@ -193,7 +199,12 @@ pub(super) fn animate(
             continue;
         }
         let s = (drop.phase + t / drop.jet.flight).fract();
-        // The scatter grows as the stream breaks up on its way down.
+        // Stretch the existing drops along the parabola so the stream
+        // leaves the pipe in one piece and breaks up near the basin.
+        let mut tangent = drop.jet.land - drop.jet.spout;
+        tangent.y *= 2. * s;
+        transform.rotation = Quat::from_rotation_arc(Vec3::Y, tangent.normalize_or(Vec3::NEG_Y));
+        transform.scale.y = 0.016 + 0.026 * (1. - s * s);
         transform.translation = drop.jet.at(s) + drop.offset * s;
     }
     for (mut transform, drop) in &mut spray {
@@ -231,13 +242,25 @@ fn height(p: Vec2, rings: &[Vec2], t: f32) -> f32 {
 
 /// The surface's vertex positions and normals at time `t`, centred on the
 /// surface's rest point.
-fn surface_vertices(size: Vec2, rings: &[Vec2], t: f32) -> (Vec<[f32; 3]>, Vec<[f32; 3]>) {
+fn surface_vertices(
+    size: Vec2,
+    round: bool,
+    rings: &[Vec2],
+    t: f32,
+) -> (Vec<[f32; 3]>, Vec<[f32; 3]>) {
     let cell = size / GRID as f32;
     let mut positions = Vec::with_capacity((GRID + 1) * (GRID + 1));
     let mut normals = Vec::with_capacity((GRID + 1) * (GRID + 1));
     for iz in 0..=GRID {
         for ix in 0..=GRID {
-            let p = Vec2::new(ix as f32, iz as f32) * cell - size / 2.;
+            let mut p = Vec2::new(ix as f32, iz as f32) * cell - size / 2.;
+            if round {
+                // Map the square grid to a disk without collapsing a row of
+                // triangles at the centre. Sample the waves in world metres.
+                let q = p * 2. / size;
+                p.x *= (1. - 0.5 * q.y * q.y).sqrt();
+                p.y *= (1. - 0.5 * q.x * q.x).sqrt();
+            }
             let y = height(p, rings, t);
             let dx =
                 height(p + Vec2::X * cell.x, rings, t) - height(p - Vec2::X * cell.x, rings, t);
@@ -254,8 +277,8 @@ fn surface_vertices(size: Vec2, rings: &[Vec2], t: f32) -> (Vec<[f32; 3]>, Vec<[
     (positions, normals)
 }
 
-fn surface_mesh(size: Vec2, rings: &[Vec2], t: f32) -> Mesh {
-    let (positions, normals) = surface_vertices(size, rings, t);
+fn surface_mesh(size: Vec2, round: bool, rings: &[Vec2], t: f32) -> Mesh {
+    let (positions, normals) = surface_vertices(size, round, rings, t);
     let mut uvs = Vec::with_capacity(positions.len());
     for iz in 0..=GRID {
         for ix in 0..=GRID {
@@ -351,11 +374,26 @@ mod tests {
     }
 
     #[test]
+    fn round_water_meets_the_rim_even_as_the_surface_moves() {
+        for t in [0., 1.1] {
+            let (vertices, _) = surface_vertices(Vec2::splat(3.), true, &[], t);
+            for (i, [x, _, z]) in vertices.into_iter().enumerate() {
+                let r = x.hypot(z);
+                assert!(r <= 1.501);
+                let edge = |n| n == 0 || n == GRID;
+                if edge(i % (GRID + 1)) || edge(i / (GRID + 1)) {
+                    assert!((r - 1.5).abs() < 0.001);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn the_surface_mesh_faces_up() {
-        let (positions, normals) = surface_vertices(Vec2::splat(3.), &[], 0.4);
+        let (positions, normals) = surface_vertices(Vec2::splat(3.), false, &[], 0.4);
         assert_eq!(positions.len(), (GRID + 1) * (GRID + 1));
         assert!(normals.iter().all(|n| n[1] > 0.99));
-        let mesh = surface_mesh(Vec2::splat(3.), &[], 0.4);
+        let mesh = surface_mesh(Vec2::splat(3.), false, &[], 0.4);
         let Some(Indices::U32(indices)) = mesh.indices() else {
             panic!("u32 indices")
         };

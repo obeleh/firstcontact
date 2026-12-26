@@ -278,7 +278,7 @@ mod client {
     }
     pub fn required(file: &MapFile, level: Level, i: usize) -> bool {
         let name = FILES[i].0;
-        use crate::sim::maps::{Model, Texture};
+        use crate::sim::maps::Texture;
         let texture = |t: &Texture| match t {
             Texture::Soil => "fc-ground.jpg",
             Texture::Track => "fc-track.jpg",
@@ -301,22 +301,12 @@ mod client {
             Texture::Sand => "sand.jpg",
             Texture::Hills | Texture::Canal | Texture::Alps => "gallery.jpg",
         };
-        if file.models.iter().any(|m| {
-            name == match m.name {
-                // Bundled locally to preserve the FC wire catalog and scene ID.
-                Model::Privet | Model::GarageCar => return false,
-                Model::Shrub02 => "shrub_02.glb",
-                Model::Shrub03 => "shrub_03.glb",
-                Model::Shrub04 => "shrub_04.glb",
-                Model::Fern02 => "fern_02.glb",
-                Model::Shrub => "shrub.glb",
-                Model::Grass => "grass.glb",
-                Model::DistantFir => "fir.glb",
-            }
-        }) || file
-            .decorations
-            .iter()
-            .any(|d| d.material.texture.as_ref().map(texture) == Some(name))
+        // Models outside FILES ship with the game, leaving the wire catalog intact.
+        if file.models.iter().any(|m| m.name.file() == name)
+            || file
+                .decorations
+                .iter()
+                .any(|d| d.material.texture.as_ref().map(texture) == Some(name))
             || file
                 .terrain
                 .as_ref()

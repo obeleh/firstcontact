@@ -1931,12 +1931,12 @@ fn spawn_map(
     spawn_map_visuals(commands, meshes, materials, assets, map);
 }
 
-// Crop the three stacked landscape prints inside their borders to avoid bleed.
+// Crop the three stacked gallery prints inside their borders to avoid bleed.
 fn painting_uv(row: f32) -> bevy::math::Affine2 {
     bevy::math::Affine2::from_scale_angle_translation(
-        Vec2::new(0.64, -0.31),
+        Vec2::new(0.675, -0.321),
         0.,
-        Vec2::new(0.18, row / 3. + 0.321),
+        Vec2::new(0.1625, row / 3. + 0.325),
     )
 }
 
@@ -2269,23 +2269,24 @@ fn spawn_map_visuals(
     }
     let mut privet = None;
     for model in &visuals.models {
-        let (asset, scene, wind) = match model.name {
-            Model::GarageCar => ("garage-car.glb", 0, None),
-            Model::Privet => ("privet.glb", 0, None),
-            Model::Shrub02 => ("shrub_02.glb", 0, Some(0.010)),
-            Model::Shrub03 => ("shrub_03.glb", 0, Some(0.010)),
-            Model::Shrub04 => ("shrub_04.glb", 0, Some(0.010)),
-            Model::Fern02 => ("fern_02.glb", 0, Some(0.045)),
-            Model::Shrub => ("shrub.glb", 0, Some(0.010)),
-            Model::Grass => ("grass.glb", 0, Some(0.045)),
-            Model::DistantFir => ("fir.glb", 1, Some(0.006)),
+        let asset = model.name.file();
+        let scene = usize::from(model.name == Model::DistantFir);
+        let wind = match model.name {
+            Model::Shrub02 | Model::Shrub03 | Model::Shrub04 | Model::Shrub => Some(0.010),
+            Model::Fern02 | Model::Grass => Some(0.045),
+            Model::DistantFir => Some(0.006),
+            _ => None,
         };
         let pose = Transform::from_translation(Vec3::from_array(model.pos))
             .with_rotation(Quat::from_array(model.rot))
             .with_scale(Vec3::from_array(model.scale));
         let mut entity = commands.spawn(pose);
-        if wind.is_none()
-            && let Some(cells) = &mut cells
+        // Large assemblies span several cells. Let Bevy cull their
+        // individual meshes rather than hiding them by their pivot.
+        if matches!(
+            model.name,
+            Model::Privet | Model::GarageCar | Model::BistroTable | Model::Bookcase
+        ) && let Some(cells) = &mut cells
         {
             cells.add(
                 &mut entity,
@@ -3567,6 +3568,147 @@ mod tests {
         schedule.run(&mut world);
         assert!(!world.is_resource_changed::<Assets<Image>>());
         assert!(!world.is_resource_changed::<Assets<StandardMaterial>>());
+    }
+
+    #[test]
+    fn embassy_models_have_their_bundled_scenes_and_bakery_stock() {
+        use crate::sim::maps::{Model, fixture};
+        let scene = fixture(Level::Embassy);
+        let mut files = std::collections::BTreeSet::new();
+        for model in &scene.models {
+            let path = model.name.file();
+            if !path.starts_with("embassy-") || !files.insert(path) {
+                continue;
+            }
+            let glb = gltf::Gltf::open(format!("assets/{path}")).unwrap();
+            let nodes = glb.scenes().next().unwrap().nodes();
+            assert!(
+                nodes.clone().next().is_some() && glb.blob.is_some(),
+                "{path}"
+            );
+            // The original trim repeated an entire side of both piers.
+            // Compare positions, since each copy had its own vertex indices.
+            // Keep opposite windings, used for two-sided petals and cloth.
+            for mesh in glb.meshes() {
+                let mut faces = std::collections::HashSet::new();
+                for part in mesh.primitives() {
+                    let reader = part.reader(|_| glb.blob.as_deref());
+                    let points: Vec<_> = reader
+                        .read_positions()
+                        .unwrap()
+                        .map(|p| p.map(f32::to_bits))
+                        .collect();
+                    let indices: Vec<_> = reader.read_indices().unwrap().into_u32().collect();
+                    for tri in indices.chunks_exact(3) {
+                        let [a, b, c] = [tri[0], tri[1], tri[2]].map(|i| points[i as usize]);
+                        let key = [a, b, c].min([b, c, a]).min([c, a, b]);
+                        assert!(
+                            faces.insert(key),
+                            "duplicate face in {path}, mesh {}",
+                            mesh.index()
+                        );
+                    }
+                }
+            }
+            if model.name == Model::BreadDisplay {
+                // Seventeen loaves in the window, the rest on the counter
+                // and rear shelves. The scores are now part of each mesh.
+                let mut trays = [0; 3];
+                for node in nodes {
+                    let [x, y, z] = node.transform().decomposed().0;
+                    let pos = Vec3::from_array(model.pos) + Vec3::new(x, y, z);
+                    if (11.5..11.8).contains(&pos.z) {
+                        let row = ((pos.y - 1.) / 0.365).round() as usize;
+                        trays[row] += 1;
+                    }
+                }
+                assert_eq!(trays, [6, 7, 4]);
+            }
+        }
+        assert!(files.contains(Model::BreadDisplay.file()));
+    }
+
+    #[test]
+    fn embassy_trucks_have_one_tyre_per_wheel_and_one_deck_surface() {
+        use crate::sim::maps::Model;
+        for (model, axles) in [
+            (Model::FireEngine, &[-2.59, -1.33, 2.91][..]),
+            (Model::ParcelVan, &[-1.4, 1.456][..]),
+        ] {
+            let truck = gltf::Gltf::open(format!("assets/{}", model.file())).unwrap();
+            let mut wheels = vec![[0, 0]; axles.len()];
+            let mut deck = 0;
+            let mut lights = false;
+            let mut chrome = false;
+            let mut glass = false;
+            for node in truck.scenes().next().unwrap().nodes() {
+                let pose = Mat4::from_cols_array_2d(&node.transform().matrix());
+                for part in node.mesh().unwrap().primitives() {
+                    let mat = part.material();
+                    let pbr = mat.pbr_metallic_roughness();
+                    chrome |= pbr.metallic_factor() > 0.95 && pbr.roughness_factor() < 0.1;
+                    lights |= mat.emissive_factor()[0] > 0.1;
+                    glass |= mat.alpha_mode() == gltf::material::AlphaMode::Blend
+                        && pbr.roughness_factor() <= 0.05
+                        && pbr.metallic_factor() >= 0.5;
+                    let reader = part.reader(|_| truck.blob.as_deref());
+                    let mut lo = Vec3::MAX;
+                    let mut hi = Vec3::MIN;
+                    let points: Vec<_> = reader
+                        .read_positions()
+                        .unwrap()
+                        .map(|p| pose.transform_point3(Vec3::from_array(p)))
+                        .collect();
+                    for &p in &points {
+                        lo = lo.min(p);
+                        hi = hi.max(p);
+                    }
+                    // Count broad flat faces at deck height. An individual
+                    // vertex on a hose or rail is harmless. A second sheet
+                    // covering this point under the ladder will flicker.
+                    if model == Model::FireEngine && lo.y <= 2.091 && hi.y >= 2.089 {
+                        let indices: Vec<_> = reader.read_indices().unwrap().into_u32().collect();
+                        for tri in indices.chunks_exact(3) {
+                            let [a, b, c] = [tri[0], tri[1], tri[2]].map(|i| points[i as usize]);
+                            if [a, b, c].iter().all(|p| (p.y - 2.09).abs() < 0.0001)
+                                && [(a, b), (b, c), (c, a)].into_iter().all(|(p, q)| {
+                                    (q - p).cross(Vec3::new(0.31, 2.09, -2.45) - p).y > 0.
+                                })
+                            {
+                                deck += 1;
+                            }
+                        }
+                    }
+                    if lo.y < 0.02 {
+                        let size = hi - lo;
+                        let center = (hi + lo) * 0.5;
+                        assert!(lo.y > -0.01 && size.x < 0.32);
+                        assert!((size.y - size.z).abs() < 0.012 && center.x.abs() > 0.85);
+                        let axle = axles
+                            .iter()
+                            .position(|z| (center.z - z).abs() < 0.01)
+                            .unwrap();
+                        let radius = if model == Model::FireEngine {
+                            0.462
+                        } else {
+                            0.37
+                        };
+                        assert!((size.y - 2. * radius).abs() < 0.01);
+                        wheels[axle][usize::from(center.x > 0.)] += 1;
+                    }
+                }
+            }
+            assert!(wheels.iter().all(|w| w == &[1, 1]), "{wheels:?}");
+            assert!(lights && chrome);
+            if model == Model::FireEngine {
+                assert!(glass);
+                assert_eq!(deck, 1);
+            } else {
+                // The windscreen is a real pane in the map. Leaving glass
+                // in the mesh would still show it after a shot breaks it.
+                assert!(!glass);
+            }
+        }
     }
 
     #[test]
