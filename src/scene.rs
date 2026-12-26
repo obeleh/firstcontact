@@ -451,7 +451,7 @@ fn world_size(size: UVec2, detail: Detail, scale: f32) -> UVec2 {
     (size * ratio).round().as_uvec2().max(UVec2::ONE)
 }
 
-fn world_texture(size: UVec2) -> Image {
+pub(super) fn world_texture(size: UVec2) -> Image {
     use bevy::render::render_resource::TextureFormat;
     Image::new_target_texture(
         size.x,
@@ -525,7 +525,6 @@ fn hit_direction_tracks_view_rotation() {
 }
 
 pub fn setup(
-    offscreen: Option<Res<super::dev_shot::Offscreen>>,
     window: Single<&Window>,
     detail: Res<Detail>,
     mut images: ResMut<Assets<Image>>,
@@ -612,10 +611,6 @@ pub fn setup(
     let mut ui = commands.spawn((Camera2d, IsDefaultUiCamera, Msaa::Off));
     if direct {
         ui.insert(DirectOutput);
-    }
-    if offscreen.is_some() {
-        let output = images.add(world_texture(UVec2::new(2560, 1440)));
-        ui.insert(bevy::camera::RenderTarget::Image(output.into()));
     }
     commands.spawn((
         night_vision::WorldViewport,
@@ -1003,11 +998,15 @@ pub fn reticle(
             && match *mark {
                 LadderMark::TooClose => p.launcher_too_close(&map),
                 LadderMark::Tick(angle) => {
-                    node.top = px(0.75 + focal * angle.tan());
+                    node.reborrow()
+                        .map_unchanged(|n| &mut n.top)
+                        .set_if_neq(px(0.75 + focal * angle.tan()));
                     true
                 }
                 LadderMark::Label(angle) => {
-                    node.top = px(focal * angle.tan() - 6.);
+                    node.reborrow()
+                        .map_unchanged(|n| &mut n.top)
+                        .set_if_neq(px(focal * angle.tan() - 6.));
                     controls.aim.active
                 }
             };
@@ -1023,14 +1022,18 @@ pub fn reticle(
     let radius = recoil_radius(aim, window.height(), lens.fov);
     for (mark, mut node) in &mut marks {
         // Keep the horizontal spread indicators clear of the range ladder.
-        node.display = if launcher && mark.0.y != 0. {
+        let display = if launcher && mark.0.y != 0. {
             Display::None
         } else {
             Display::Flex
         };
         let corner = Vec2::splat(0.75) + mark.0 * radius - mark.0.abs() * 2.5;
-        node.left = px(corner.x);
-        node.top = px(corner.y);
+        // Mutable access alone invalidates Bevy's cached layout.
+        if (node.display, node.left, node.top) != (display, px(corner.x), px(corner.y)) {
+            node.display = display;
+            node.left = px(corner.x);
+            node.top = px(corner.y);
+        }
     }
 }
 

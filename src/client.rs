@@ -967,7 +967,7 @@ fn launch(
         if (practice || (link.is_none() && !lobby))
             && std::env::var("FC_SHOT_OFFSCREEN").is_ok_and(|v| v == "1")
         {
-            app.insert_resource(dev_shot::Offscreen);
+            app.add_systems(PostStartup, dev_shot::offscreen);
         }
         // A macOS window can open one logical point taller after creation.
         // Retry once during warm-up, then report the actual size as usual.

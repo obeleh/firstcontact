@@ -228,8 +228,13 @@ pub(super) fn open_f5(
 }
 
 /// Render the entire scripted 1440p frame, including the HUD, into an image.
-#[derive(Resource)]
-pub(super) struct Offscreen;
+pub(super) fn offscreen(
+    mut images: ResMut<Assets<Image>>,
+    mut target: Single<&mut bevy::camera::RenderTarget, With<Camera2d>>,
+) {
+    let output = images.add(super::scene::world_texture(UVec2::new(2560, 1440)));
+    **target = bevy::camera::RenderTarget::Image(output.into());
+}
 
 /// In scripted local practice keep a standing observer at the requested pose
 /// even after death. Server simulation and remote playback continue normally.
