@@ -46,6 +46,7 @@ mod mural;
 mod muzzle_flash;
 #[path = "night_vision.rs"]
 mod night_vision;
+mod rustle;
 #[path = "scope.rs"]
 mod scope;
 #[path = "shards.rs"]
@@ -276,6 +277,8 @@ struct Controls {
     tracers: Vec<Tracer>,
     /// Shots whose firing has been seen, newest last.
     fired: std::collections::VecDeque<(u64, u64)>,
+    /// Rounds in flight, for the growth they pass to sway (#758).
+    passes: Vec<rustle::Pass>,
     confirmed_shot: Option<Shot>,
     hitmarker: Hitmarker,
     /// The player's own impacts shown before the server confirms them.
@@ -305,6 +308,7 @@ impl Controls {
         }
         self.fired.push_back(key);
         let end = shot.hit.map_or(shot.end, |h| h.point);
+        self.passes.push(rustle::Pass::new(key, shot.muzzle, end));
         if shot.tracer {
             self.tracers
                 .extend(Tracer::new(key, shot.muzzle, end, self.elapsed));
@@ -316,8 +320,14 @@ impl Controls {
     fn land_tracer(&mut self, key: (u64, u64), shot: Shot) {
         if !self.fired.contains(&key) {
             self.fire_tracer(key, Shot { hit: None, ..shot });
-        } else if let Some(tracer) = self.tracers.iter_mut().find(|t| t.key == key) {
-            tracer.end = shot.end;
+        } else {
+            if let Some(tracer) = self.tracers.iter_mut().find(|t| t.key == key) {
+                tracer.end = shot.end;
+            }
+            // Growth past where it landed stays still.
+            if let Some(pass) = self.passes.iter_mut().find(|p| p.key == key) {
+                pass.stop = shot.end;
+            }
         }
     }
 }
@@ -1111,6 +1121,7 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level, m
                 dev_shot::update,
                 dev_shot::open_f5,
                 dev_shot::goggles.before(dev_shot::update),
+                dev_shot::rustle.before(dev_shot::update),
                 fullscreen::toggle,
             ),
         )
@@ -1209,6 +1220,8 @@ pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level, m
                 foliage::enhance_foliage,
                 foliage::grass_coverage.after(foliage::enhance_foliage),
                 foliage::sway.after(display),
+                rustle::rustle.after(display),
+                rustle::drift.after(display),
                 flag::wave.after(display),
                 fountain::animate.after(display),
                 scene::tree_lods.after(display),

@@ -11,8 +11,9 @@
 //! `0,1`, starting over after the last (#541). With `FC_SHOT_F5` set to a
 //! server's admin password, an online session signs in, opens the F5 server
 //! controls and counts the settle frames only once the server grants admin,
-//! for screenshots of the admin menu (#330). Without `FC_SHOT` nothing
-//! changes.
+//! for screenshots of the admin menu (#330). `FC_SHOT_RUSTLE` passes a
+//! round along the view that many frames before each picture, so swaying
+//! growth can be seen (#758). Without `FC_SHOT` nothing changes.
 use crate::sim::{Player, RifleVariant};
 use bevy::{
     prelude::*,
@@ -69,6 +70,8 @@ pub(super) struct Shots {
     /// The admin password to sign in with before shooting F5.
     f5: Option<String>,
     signed_in: bool,
+    /// Frames before each picture to pass a round along the view.
+    rustle: Option<u32>,
 }
 
 impl Shots {
@@ -118,6 +121,10 @@ impl Shots {
                 .unwrap_or(SETTLE),
             f5: std::env::var("FC_SHOT_F5").ok(),
             signed_in: false,
+            rustle: std::env::var("FC_SHOT_RUSTLE").ok().map(|n| {
+                n.parse()
+                    .expect("FC_SHOT_RUSTLE: frames before the picture")
+            }),
         })
     }
 }
@@ -140,6 +147,30 @@ pub(super) fn pin(shots: Option<Res<Shots>>, mut p: ResMut<Player>) {
         p.feet = pose.feet;
         p.yaw = pose.yaw;
         p.pitch = pose.pitch;
+    }
+}
+
+/// Passes a round 80 m along the view before the picture, as
+/// `FC_SHOT_RUSTLE` asks.
+pub(super) fn rustle(
+    shots: Option<Res<Shots>>,
+    player: Res<Player>,
+    mut controls: ResMut<super::Controls>,
+) {
+    let Some(shots) = shots else {
+        return;
+    };
+    if shots
+        .rustle
+        .is_some_and(|n| shots.frame + n == shots.settle)
+    {
+        let eye = player.eye();
+        let look = Quat::from_rotation_y(player.yaw) * Quat::from_rotation_x(player.pitch);
+        let key = (u64::MAX, shots.shot as u64);
+        let stop = eye + look * Vec3::NEG_Z * 80.;
+        controls
+            .passes
+            .push(super::rustle::Pass::new(key, eye, stop));
     }
 }
 
@@ -245,6 +276,7 @@ mod tests {
             settle: 1,
             f5: None,
             signed_in: false,
+            rustle: None,
         });
         world.run_system_once(pin).unwrap();
         assert_eq!(world.resource::<Player>().ads, 0.4);

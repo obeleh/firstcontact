@@ -27,6 +27,8 @@ pub const SCHEMA: u32 = 2;
 pub const SPAWN_SLOTS: usize = 4;
 /// Most reserve respawn pockets a map may name (#750).
 pub const MAX_FALLBACK_SPAWNS: usize = 8;
+/// Most canopies a map may drop petals from (#758).
+pub const MAX_PETAL_FALLS: usize = 64;
 
 // --- Hard limits applied to every parsed MapFile ----------------------
 //
@@ -79,6 +81,10 @@ pub struct MapFile {
     /// when none of its own spawns is safe. Older clients ignore them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fallback_spawns: Vec<[f32; 2]>,
+    /// Canopies that drop drifting petals (#758). Visual only; older
+    /// clients ignore them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub petals: Vec<PetalFall>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stations: Vec<[f32; 2]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -435,6 +441,29 @@ pub struct Decoration {
     pub rot: [f32; 4],
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub texture_repeats: Option<[f32; 3]>,
+    /// Soft growth that a passing round sets swaying (#758). Visual only:
+    /// decorations never stop rounds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sway: Option<Sway>,
+}
+
+/// Where a swaying decoration is fixed (#758).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Sway {
+    /// Fixed at the bottom of its local height, like a stalk or a flower.
+    Stem,
+    /// Fixed at the top of its local height, like a hanging spray.
+    Hang,
+}
+
+/// A canopy that drops petals (#758): they fall from `height` above the
+/// ground point `pos` to the ground, within `radius` of it.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PetalFall {
+    pub pos: [f32; 3],
+    pub radius: f32,
+    pub height: f32,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -802,6 +831,8 @@ pub struct MapDetails {
     pub spawns: Vec<[f32; 2]>,
     /// Reserve respawn pockets used when a team's own spawns are unsafe (#750).
     pub fallback_spawns: Vec<[f32; 2]>,
+    /// Canopies that drop drifting petals (#758).
+    pub petals: Vec<PetalFall>,
     pub hideouts: Vec<[f32; 2]>,
     pub stations: Vec<[f32; 2]>,
     pub terrain: Option<TerrainMesh>,
@@ -1121,6 +1152,22 @@ impl MapFile {
                 "map has {} fallback spawns, max {MAX_FALLBACK_SPAWNS}",
                 self.fallback_spawns.len()
             )));
+        }
+        if self.petals.len() > MAX_PETAL_FALLS {
+            return Err(invalid(format!(
+                "map has {} petal falls, max {MAX_PETAL_FALLS}",
+                self.petals.len()
+            )));
+        }
+        for (i, fall) in self.petals.iter().enumerate() {
+            for &v in &fall.pos {
+                check_coord("petal fall", i, "", v, MAX_COORD)?;
+            }
+            if !(fall.radius > 0. && fall.radius <= 20. && fall.height > 0. && fall.height <= 30.) {
+                return Err(invalid(format!(
+                    "petal fall {i} needs a radius in (0, 20] and a height in (0, 30]"
+                )));
+            }
         }
         for (i, pos) in self.fallback_spawns.iter().enumerate() {
             for &v in pos {
@@ -1476,6 +1523,7 @@ impl MapFile {
             models: self.models.clone(),
             spawns: self.spawns.iter().map(|s| s.pos).collect(),
             fallback_spawns: self.fallback_spawns.clone(),
+            petals: self.petals.clone(),
             hideouts: self.hideouts.clone(),
             stations: self.stations.clone(),
             terrain: self.terrain.clone(),
@@ -3970,6 +4018,7 @@ mod tests {
                 size,
                 rot: [0., 0., 0., 1.],
                 texture_repeats: None,
+                sway: None,
             };
             let thin = if pane.size[0] < pane.size[2] { 0 } else { 2 };
             let along = 2 - thin;
@@ -5745,6 +5794,73 @@ mod temple_tests {
                 .count()
                 >= 12
         );
+    }
+
+    #[test]
+    fn bamboo_flowers_and_hanging_blossom_sway_while_wood_and_stone_stand_still() {
+        let (file, map) = temple();
+        let stalk = |d: &Decoration| {
+            matches!(d.shape, Shape::Cylinder) && d.size[0] < 0.13 && d.size[1] > 6.
+        };
+        let strand = |d: &Decoration| {
+            matches!(d.shape, Shape::Box)
+                && d.size[0] == 0.1
+                && d.size[1] > 1.
+                && matches!(d.material.color, 0xF7C6D4 | 0xF2B0C4 | 0xFBDDE6 | 0xEFA3BB)
+        };
+        let all = |pick: &dyn Fn(&Decoration) -> bool, sway| {
+            let picked: Vec<_> = file.decorations.iter().filter(|d| pick(d)).collect();
+            !picked.is_empty() && picked.iter().all(|d| d.sway == sway)
+        };
+        assert!(all(&stalk, Some(Sway::Stem)), "bamboo sways from its foot");
+        assert!(all(&strand, Some(Sway::Hang)), "blossom strands hang");
+        // Timber, bark and stone never move.
+        assert!(all(&|d| d.material.texture.is_some(), None));
+        let swaying = file.decorations.iter().filter(|d| d.sway.is_some()).count();
+        assert!(swaying >= 4000, "{swaying} swaying growths");
+        // Swaying is only visual: the same round still crosses the grove,
+        // and the hard cover is untouched.
+        let y = ground(&map, 33., 20., 5.).max(ground(&map, 47., 20., 5.)) + 1.2;
+        assert_eq!(shot(&map, 33., 20., y, (1., 0.), 14.), None);
+        // Petals fall under the cherries in play, each over a solid trunk.
+        assert!((10..=MAX_PETAL_FALLS).contains(&file.petals.len()));
+        for fall in &file.petals {
+            let [x, y, z] = fall.pos;
+            assert!(
+                file.solids.iter().any(|s| s.name == "trunk"
+                    && vec2(s.pos[0] - x, s.pos[2] - z).length() < 1.
+                    && (s.pos[1] - s.size[1] / 2. - y).abs() < 1.),
+                "petals at {x}, {z} fall under no cherry"
+            );
+            assert!(fall.height > 2. && fall.height < 6. && fall.radius < 4.);
+        }
+        assert_eq!(map.5.petals, file.petals);
+    }
+
+    #[test]
+    fn only_temple_sways_or_drops_petals() {
+        for slug in bundled_maps() {
+            if slug == "temple" {
+                continue;
+            }
+            let path = bundled(format!("assets/maps/{slug}.map.json"));
+            let file: MapFile = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+            assert!(file.petals.is_empty(), "{slug} drops petals");
+            assert!(
+                file.decorations.iter().all(|d| d.sway.is_none()),
+                "{slug} sways"
+            );
+        }
+    }
+
+    #[test]
+    fn a_map_with_too_many_petal_falls_is_refused() {
+        let (mut file, _) = temple();
+        let fall = file.petals[0];
+        file.petals = vec![fall; MAX_PETAL_FALLS + 1];
+        assert!(file.to_range(Level::Castle).is_err());
+        file.petals = vec![PetalFall { height: 0., ..fall }];
+        assert!(file.to_range(Level::Castle).is_err());
     }
 
     #[test]

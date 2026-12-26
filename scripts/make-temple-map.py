@@ -31,6 +31,7 @@ from pathlib import Path
 
 OUT = Path("assets/maps/temple.map.json")
 solids, decorations, scenery, models, lights = [], [], [], [], []
+falls = []  # canopies dropping petals (#758)
 
 HALF = 75.0  # playable half-width
 EDGE = 175.0  # terrain half-width: a 100 m backdrop beyond the bounds
@@ -114,6 +115,9 @@ def deco(shape, pos, size, color, rough=0.9, metal=0.0, rot=None, texture=None, 
         mat["texture"] = texture
         p = PERIOD[texture]
         d["texture_repeats"] = [r4(max(v / p, 0.05)) for v in size]
+    if "sway" in extra:
+        # Soft growth a passing round sets swaying (#758).
+        d["sway"] = extra["sway"]
     decorations.append(d)
 
 
@@ -252,7 +256,7 @@ def hip_tier(cx, cz, y0, half0, y1, half1, color, thick=0.22, texture="roof_tile
         deco("box", (cx + sx * mid, ym, cz + sz * mid), size, color, 0.6, rot=rot, texture=texture)
 
 
-def cylinder_between(p0, p1, d, color, rough=0.85, texture=None):
+def cylinder_between(p0, p1, d, color, rough=0.85, texture=None, **extra):
     """A cylinder decoration from point p0 to p1 (world)."""
     dx, dy, dz = p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]
     length = math.sqrt(dx * dx + dy * dy + dz * dz)
@@ -265,7 +269,7 @@ def cylinder_between(p0, p1, d, color, rough=0.85, texture=None):
     else:
         rot = axis_q((ax / s, 0.0, az / s), math.atan2(s, ny))
     mid = ((p0[0] + p1[0]) / 2, (p0[1] + p1[1]) / 2, (p0[2] + p1[2]) / 2)
-    deco("cylinder", mid, (d, length, d), color, rough, rot=rot, texture=texture)
+    deco("cylinder", mid, (d, length, d), color, rough, rot=rot, texture=texture, **extra)
 
 
 def boulder(u, v, s, seed):
@@ -341,8 +345,11 @@ def cherry(u, v, seed, scale=1.0, weeping=False, collide=True, petals=True):
             rr = (2.2 + 0.9 * r()) * scale
             hang = (1.4 + 0.8 * r()) * scale
             deco("box", (top[0] + math.cos(a) * rr, top[1] + 0.9 * scale - hang / 2, top[2] + math.sin(a) * rr),
-                 (0.1, hang, 0.1), BLOSSOM[(k + 1) % 4], 0.85, rot=yaw_q(a))
+                 (0.1, hang, 0.1), BLOSSOM[(k + 1) % 4], 0.85, rot=yaw_q(a), sway="hang")
     if petals:
+        # Petals drift down under the canopy (#758).
+        falls.append({"pos": [r4(top[0]), r4(y), r4(top[2])], "radius": r4(2.6 * scale),
+                      "height": r4(trunk_h + 0.6 * scale)})
         for k in range(8):
             a, rr = r() * 6.28, 0.8 + 3.2 * r()
             pu, pv = u + math.cos(a) * rr, v + math.sin(a) * rr
@@ -356,7 +363,7 @@ def leaf_sprays(tip, a, k):
     for j, drop in enumerate((0.5, 1.5, 2.6)):
         side = a + j * 2.1 + k
         deco("sphere", (tip[0] + 0.45 * math.cos(side), tip[1] - drop, tip[2] + 0.45 * math.sin(side)),
-             (1.2, 0.35, 0.6), BAMBOO_LEAF[(k + j) % 3], 0.9, rot=q_mul(yaw_q(side), ROT_Z(-0.35)))
+             (1.2, 0.35, 0.6), BAMBOO_LEAF[(k + j) % 3], 0.9, rot=q_mul(yaw_q(side), ROT_Z(-0.35)), sway="hang")
 
 
 def bamboo_grove(u, v, radius, count, seed, keep=lambda u, v: True):
@@ -376,7 +383,7 @@ def bamboo_grove(u, v, radius, count, seed, keep=lambda u, v: True):
         h = 6.5 + 5.0 * r()
         lean = 0.12 * (r() - 0.5)
         tip = (x + math.cos(a) * h * lean, y + h, z + math.sin(a) * h * lean)
-        cylinder_between((x, y, z), tip, 0.07 + 0.05 * r(), BAMBOO[placed % 4], 0.6)
+        cylinder_between((x, y, z), tip, 0.07 + 0.05 * r(), BAMBOO[placed % 4], 0.6, sway="stem")
         if placed % 2 == 0:
             leaf_sprays(tip, a, placed)
         placed += 1
@@ -391,7 +398,7 @@ def flowers(u, v, seed, n=5):
         fu, fv = u + math.cos(a) * rr, v + math.sin(a) * rr
         x, z = W(fu, fv)
         s = 0.14 + 0.1 * r()
-        deco("sphere", (x, ground(fu, fv) + 0.35 + 0.25 * r(), z), (s, s * 0.7, s), c, 0.8)
+        deco("sphere", (x, ground(fu, fv) + 0.35 + 0.25 * r(), z), (s, s * 0.7, s), c, 0.8, sway="stem")
 
 
 def plant(name, u, v, s, seed):
@@ -724,7 +731,7 @@ for side in range(4):
         y = ground(u, v) - 0.2
         h = 7.0 + 5.0 * r()
         cylinder_between((x, y, z), (x + 0.3 * (r() - 0.5), y + h, z + 0.3 * (r() - 0.5)), 0.08 + 0.05 * r(),
-                         BAMBOO[k % 4], 0.6)
+                         BAMBOO[k % 4], 0.6, sway="stem")
         if k % 3 == 0:
             leaf_sprays((x, y + h, z), k * 0.7, k)
         band += 1
@@ -802,6 +809,7 @@ m = {
     "id": "temple",
     "spawns": spawns,
     "fallback_spawns": fallback,
+    "petals": falls,
     "solids": solids,
     "scenery": scenery,
     "decorations": decorations,
@@ -812,6 +820,7 @@ m = {
     "environment": {"fog_color": 0xD8E2E0, "fog_start": 90.0, "fog_end": 520.0,
                     "sun_direction": [0.7, 0.5, 0.35], "sun_color": 0xFFEBD0, "ambient_tint": 0xEAF2E4},
 }
+assert len(falls) <= 64, len(falls)
 assert len(decorations) <= 6656 and len(models) <= 4096 and len(lights) <= 24, \
     (len(decorations), len(models), len(lights))
 OUT.write_text(json.dumps(m, separators=(",", ":")) + "\n")

@@ -2174,7 +2174,8 @@ fn spawn_map_visuals(
     use crate::sim::maps::Texture;
     let mut groups = super::facade_batches::Batches::default();
     for prop in &visuals.decorations {
-        if cells.is_some() && groups.collect(prop) {
+        // Swaying growth needs an entity of its own (#758).
+        if cells.is_some() && prop.sway.is_none() && groups.collect(prop) {
             continue;
         }
         let m = &prop.material;
@@ -2221,7 +2222,7 @@ fn spawn_map_visuals(
             palette.push((m, handle.clone()));
             handle
         };
-        if cells.is_some() && groups.surface(prop, &material) {
+        if cells.is_some() && prop.sway.is_none() && groups.surface(prop, &material) {
             continue;
         }
         let mesh = match prop.shape {
@@ -2263,7 +2264,11 @@ fn spawn_map_visuals(
         if m.texture == Some(Texture::Pool) {
             entity.insert(Flowing(0.06));
         }
+        if let Some(sway) = prop.sway {
+            entity.insert(super::rustle::Rustle::new(prop, sway));
+        }
     }
+    super::rustle::spawn_petals(commands, &cube, materials, &visuals.petals);
     if let Some(cells) = &mut cells {
         groups.spawn(commands, meshes, materials, cells);
     }
