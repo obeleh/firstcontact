@@ -45,8 +45,11 @@ DECK = 0xB58A62  # plank deck
 VERMILION = 0xC8452E  # torii lacquer
 BLOSSOM = (0xF7C6D4, 0xF2B0C4, 0xFBDDE6, 0xEFA3BB)
 BARK = 0x4E3A30
-BAMBOO = (0x8DAE52, 0x7FA046, 0x9CB860, 0x6F9440)
-BAMBOO_LEAF = (0x6E9A3E, 0x7DA84A, 0x5F8A36)
+# Bamboo carries its colour in its textures (#767): the culm's nodes and
+# fibres, the leaf cards' lance-shaped leaves. These tints only vary it.
+BAMBOO = (0xFFFFFF, 0xEEF4DE, 0xF8F0D0, 0xDDE8CC)
+BAMBOO_LEAF = (0xFFFFFF, 0xE4EED8, 0xF4F4DC)
+INTERNODE = 0.32  # metres between bamboo nodes
 FLOWERS = (0xFFFFFF, 0xFFE36A, 0xB48AE0, 0xF6A6C8, 0xFFB65C)
 WATER_FLOOR = -0.45  # the stream bed you wade on
 WATER_SURFACE = -0.12
@@ -113,8 +116,11 @@ def deco(shape, pos, size, color, rough=0.9, metal=0.0, rot=None, texture=None, 
          "size": [r4(v) for v in size], "rot": rot or IDENTITY}
     if texture:
         mat["texture"] = texture
-        p = PERIOD[texture]
-        d["texture_repeats"] = [r4(max(v / p, 0.05)) for v in size]
+        if "repeats" in extra:
+            d["texture_repeats"] = [r4(v) for v in extra["repeats"]]
+        else:
+            p = PERIOD[texture]
+            d["texture_repeats"] = [r4(max(v / p, 0.05)) for v in size]
     if "sway" in extra:
         # Soft growth a passing round sets swaying (#758).
         d["sway"] = extra["sway"]
@@ -358,12 +364,30 @@ def cherry(u, v, seed, scale=1.0, weeping=False, collide=True, petals=True):
                  rot=yaw_q(a))
 
 
+def culm(p0, p1, d, color):
+    """A bamboo stalk: the culm texture once round it and one internode
+    every INTERNODE metres along it, so its nodes show (#767)."""
+    length = math.dist(p0, p1)
+    cylinder_between(p0, p1, d, color, 0.55, texture="bamboo", repeats=(1, max(1, round(length / INTERNODE)), 1),
+                     sway="stem")
+
+
 def leaf_sprays(tip, a, k):
-    """Small feathery leaf sprays down the top of a bamboo stalk."""
-    for j, drop in enumerate((0.5, 1.5, 2.6)):
+    """Drooping sprays of narrow leaves down the top of a bamboo stalk: thin
+    cut-out cards hung from the stalk, each turned outwards and tipped a
+    little so they also read from below (#767)."""
+    for j, drop in enumerate((0.3, 1.2, 2.2)):
         side = a + j * 2.1 + k
-        deco("sphere", (tip[0] + 0.45 * math.cos(side), tip[1] - drop, tip[2] + 0.45 * math.sin(side)),
-             (1.2, 0.35, 0.6), BAMBOO_LEAF[(k + j) % 3], 0.9, rot=q_mul(yaw_q(side), ROT_Z(-0.35)), sway="hang")
+        size = 1.5 - 0.15 * j
+        tilt = (0.35 + 0.1 * ((k + j) % 3)) * (1 if (k + j) % 2 else -1)
+        top = (tip[0] + 0.1 * math.cos(side), tip[1] - drop, tip[2] + 0.1 * math.sin(side))
+        rot = q_mul(yaw_q(-side), axis_q((1, 0, 0), tilt))
+        # The spray's twig starts at the top centre of the card and arches
+        # outwards, so the card hangs from the stalk by that edge.
+        down = q_rot(rot, (0.0, -size / 2, 0.0))
+        deco("box", (top[0] + down[0], top[1] + down[1], top[2] + down[2]),
+             (size, size, 0.01), BAMBOO_LEAF[(k + j) % 3], 0.75, rot=rot, texture="bamboo_leaf",
+             repeats=(1, 1, 1), sway="hang")
 
 
 def bamboo_grove(u, v, radius, count, seed, keep=lambda u, v: True):
@@ -383,7 +407,7 @@ def bamboo_grove(u, v, radius, count, seed, keep=lambda u, v: True):
         h = 6.5 + 5.0 * r()
         lean = 0.12 * (r() - 0.5)
         tip = (x + math.cos(a) * h * lean, y + h, z + math.sin(a) * h * lean)
-        cylinder_between((x, y, z), tip, 0.07 + 0.05 * r(), BAMBOO[placed % 4], 0.6, sway="stem")
+        culm((x, y, z), tip, 0.07 + 0.05 * r(), BAMBOO[placed % 4])
         if placed % 2 == 0:
             leaf_sprays(tip, a, placed)
         placed += 1
@@ -730,8 +754,7 @@ for side in range(4):
         x, z = W(u, v)
         y = ground(u, v) - 0.2
         h = 7.0 + 5.0 * r()
-        cylinder_between((x, y, z), (x + 0.3 * (r() - 0.5), y + h, z + 0.3 * (r() - 0.5)), 0.08 + 0.05 * r(),
-                         BAMBOO[k % 4], 0.6, sway="stem")
+        culm((x, y, z), (x + 0.3 * (r() - 0.5), y + h, z + 0.3 * (r() - 0.5)), 0.08 + 0.05 * r(), BAMBOO[k % 4])
         if k % 3 == 0:
             leaf_sprays((x, y + h, z), k * 0.7, k)
         band += 1
