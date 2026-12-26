@@ -1461,35 +1461,41 @@ fn spawn_map(
             0x796c56 => vec2(3., 19.),
             _ => vec2(9., 12.),
         };
-        palette.insert(
-            rgb,
-            materials.add(StandardMaterial {
-                base_color_texture: Some(texture),
-                base_color: match rgb {
-                    0x2b2d2a => color(0xbcc0c5),
-                    0xc39f7c => color(0xe4b48c),
-                    0xbfa987 => color(0xe4ddcf),
-                    0x5e3523 => color(0xc9bab1),
-                    0x3f2c1e => color(0x825c48),
-                    0xcbb591 | 0xa99a7b | 0x8f7d5e => Color::linear_rgb(1.25, 1.18, 1.04),
-                    _ => Color::WHITE,
-                },
-                uv_transform: if map.3 == Level::Embassy {
-                    default()
-                } else {
-                    bevy::math::Affine2::from_scale(size / 5.)
-                },
-                perceptual_roughness: match rgb {
-                    0xffffff => 0.38,                                  // Embassy hall marble
-                    0x42484a => 0.54,                                  // Painted metal shutters
-                    0x2b2d2a => 0.78,                                  // Asphalt road sheen
-                    0x8f4a35 | 0x986451 | 0x5e3523 | 0xb06a4e => 0.88, // Masonry & brick
-                    _ => 0.92,
-                },
-                metallic: if rgb == 0x42484a { 0.35 } else { 0.0 },
-                ..default()
-            }),
-        );
+        let material = materials.add(StandardMaterial {
+            base_color_texture: Some(texture.clone()),
+            base_color: match rgb {
+                0x2b2d2a => color(0xbcc0c5),
+                0xc39f7c => color(0xe4b48c),
+                0xbfa987 => color(0xe4ddcf),
+                0x5e3523 => color(0xc9bab1),
+                0x3f2c1e => color(0x825c48),
+                0xcbb591 | 0xa99a7b | 0x8f7d5e => Color::linear_rgb(1.25, 1.18, 1.04),
+                _ => Color::WHITE,
+            },
+            uv_transform: if map.3 == Level::Embassy {
+                default()
+            } else {
+                bevy::math::Affine2::from_scale(size / 5.)
+            },
+            perceptual_roughness: match rgb {
+                0xffffff => 0.38,                                  // Embassy hall marble
+                0x42484a => 0.54,                                  // Painted metal shutters
+                0x2b2d2a => 0.78,                                  // Asphalt road sheen
+                0x8f4a35 | 0x986451 | 0x5e3523 | 0xb06a4e => 0.88, // Masonry & brick
+                _ => 0.92,
+            },
+            metallic: if rgb == 0x42484a { 0.35 } else { 0.0 },
+            ..default()
+        });
+        if rgb == crate::map_art::PALE_STONE {
+            commands
+                .commands_mut()
+                .insert_resource(super::pale_stone::PaleStone {
+                    source: texture,
+                    material: material.clone(),
+                });
+        }
+        palette.insert(rgb, material);
     }
     let textured: std::collections::HashSet<_> = palette.keys().copied().collect();
     let mut fallback_palette: std::collections::HashMap<
@@ -2444,6 +2450,8 @@ fn embassy_texture_period(color: u32, name: &str) -> f32 {
         // large_red_bricks.jpg has 12 courses, so about 8 cm per course: the
         // height of a real brick plus its mortar joint.
         0xb06a4e => 1.,
+        // old_sandstone_02.jpg has five courses of blocks about 1 m long.
+        crate::map_art::PALE_STONE => 2.,
         0x999890 => 2.4,
         0x909090 => 3.2,
         0x74734b => 5.,
@@ -2846,6 +2854,7 @@ fn trim_shared_faces(
             | 0xa99a7b
             | 0xcbb591
             | 0xb06a4e
+            | crate::map_art::PALE_STONE
     );
     let ground = matches!(s.color, 0x999890 | 0x74734b | 0xbfa987);
     if !ground && !masonry && planes.iter().all(Vec::is_empty) {
@@ -3058,7 +3067,7 @@ fn brick_courses_continue_across_openings_without_repeating_the_photo() {
 }
 
 #[test]
-fn embassy_main_building_walls_are_brick_at_real_course_size() {
+fn embassy_main_building_walls_are_pale_stone_blocks_at_real_course_size() {
     let map: crate::sim::maps::MapFile =
         serde_json::from_str(include_str!("../assets/maps/embassy.map.json")).unwrap();
     // Include the short walls above doors and below windows (#634, #735).
@@ -3081,10 +3090,12 @@ fn embassy_main_building_walls_are_brick_at_real_course_size() {
             .iter()
             .find(|&&(rgb, _)| rgb == s.color)
             .map(|&(_, file)| file);
-        assert_eq!(texture, Some("large_red_bricks.jpg"), "{s:?}");
-        // 12 courses per repeat; a real course is 7 to 9 cm.
-        let course = embassy_texture_period(s.color, &s.name) / 12.;
-        assert!((0.07..=0.09).contains(&course), "{course}");
+        // White old stone blocks, like other government buildings (#773).
+        assert_eq!(s.color, crate::map_art::PALE_STONE, "{s:?}");
+        assert_eq!(texture, Some("old_sandstone_02.jpg"), "{s:?}");
+        // Five courses per repeat; dressed ashlar courses are 30 to 50 cm.
+        let course = embassy_texture_period(s.color, &s.name) / 5.;
+        assert!((0.3..=0.5).contains(&course), "{course}");
     }
 }
 

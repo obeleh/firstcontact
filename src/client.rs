@@ -46,6 +46,8 @@ mod mural;
 mod muzzle_flash;
 #[path = "night_vision.rs"]
 mod night_vision;
+#[path = "pale_stone.rs"]
+mod pale_stone;
 mod rustle;
 #[path = "scope.rs"]
 mod scope;
@@ -1290,6 +1292,7 @@ fn launch(
             Update,
             (
                 foliage::enhance_foliage,
+                pale_stone::apply.before(foliage::enhance_foliage),
                 foliage::grass_coverage.after(foliage::enhance_foliage),
                 foliage::sway.after(display),
                 rustle::rustle.after(display),
