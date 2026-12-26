@@ -3599,8 +3599,10 @@ mod tests {
                         .map(|p| p.map(f32::to_bits))
                         .collect();
                     let indices: Vec<_> = reader.read_indices().unwrap().into_u32().collect();
-                    for tri in indices.chunks_exact(3) {
-                        let [a, b, c] = [tri[0], tri[1], tri[2]].map(|i| points[i as usize]);
+                    let (faces_of_part, remainder) = indices.as_chunks::<3>();
+                    assert!(remainder.is_empty());
+                    for tri in faces_of_part {
+                        let [a, b, c] = tri.map(|i| points[i as usize]);
                         let key = [a, b, c].min([b, c, a]).min([c, a, b]);
                         assert!(
                             faces.insert(key),
@@ -3668,8 +3670,10 @@ mod tests {
                     // covering this point under the ladder will flicker.
                     if model == Model::FireEngine && lo.y <= 2.091 && hi.y >= 2.089 {
                         let indices: Vec<_> = reader.read_indices().unwrap().into_u32().collect();
-                        for tri in indices.chunks_exact(3) {
-                            let [a, b, c] = [tri[0], tri[1], tri[2]].map(|i| points[i as usize]);
+                        let (faces_of_part, remainder) = indices.as_chunks::<3>();
+                        assert!(remainder.is_empty());
+                        for tri in faces_of_part {
+                            let [a, b, c] = tri.map(|i| points[i as usize]);
                             if [a, b, c].iter().all(|p| (p.y - 2.09).abs() < 0.0001)
                                 && [(a, b), (b, c), (c, a)].into_iter().all(|(p, q)| {
                                     (q - p).cross(Vec3::new(0.31, 2.09, -2.45) - p).y > 0.
