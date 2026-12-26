@@ -290,10 +290,15 @@ def boulder(u, v, s, seed):
     r = rand_stream(seed)
     y = ground(u, v)
     x, z = W(u, v)
+    # Each stone sits a little askew in the moss, its own proportions and
+    # shade of weathered grey, and wears a thick, draped cap of moss that
+    # spills over its shoulders rather than a pale dot on its crown.
     yaw = yaw_q(r() * 6.28)
-    deco("sphere", (x, y + 0.32 * s, z), (1.5 * s, 1.0 * s, 1.2 * s), STONE, 0.95, rot=yaw, texture="paving")
-    deco("sphere", (x + 0.15 * s, y + 0.62 * s, z - 0.1 * s), (1.05 * s, 0.45 * s, 0.85 * s), STONE_MOSS, 1.0,
-         rot=yaw, texture="soil")
+    sa, sb = 1.3 + 0.4 * r(), 1.0 + 0.35 * r()
+    tone = (0xA9AC9C, 0x9C9F8E, 0xB3B2A0, 0x8F9586)[seed % 4]
+    deco("sphere", (x, y + 0.32 * s, z), (sa * s, 1.0 * s, sb * s), tone, 0.97, rot=yaw, texture="paving")
+    deco("sphere", (x + 0.1 * s, y + 0.57 * s, z - 0.06 * s), ((sa - 0.1) * s, 0.6 * s, (sb - 0.05) * s),
+         (0x6F8A48, 0x7C9550, 0x647F42)[seed % 3], 1.0, rot=yaw, texture="soil", repeats=(0.4, 0.2, 0.4))
     solid("stone", (x, y + 0.36 * s - 0.2, z), (1.0 * s, 0.72 * s + 0.4, 0.8 * s), yaw, collision_only=True)
 
 
@@ -426,14 +431,10 @@ def cherry(u, v, seed, scale=1.0, weeping=False, collide=True, petals=True, far=
         blossom_puff(p, size, (p[1] - lo) / max(hi - lo, 0.1), r)
     if petals:
         # Petals drift down under the canopy (#758) and lie on the moss.
+        # (The five-centimetre petal specks once scattered on the moss here
+        # vanished beyond arm's length; the falling petals carry it.)
         falls.append({"pos": [r4(top[0]), r4(y), r4(top[2])], "radius": r4(2.6 * scale),
                       "height": r4(trunk_h + 0.6 * scale)})
-        for k in range(5):
-            a, rr = r() * 6.28, 0.8 + 3.4 * r()
-            pu, pv = u + math.cos(a) * rr, v + math.sin(a) * rr
-            px, pz = W(pu, pv)
-            deco("box", (px, ground(pu, pv) + 0.015, pz), (0.048 + 0.042 * r(), 0.009, 0.032 + 0.03 * r()),
-                 (BLOSSOM_LIGHT, BLOSSOM[2], BLOSSOM[0])[k % 3], 1.0, rot=yaw_q(a))
 
 
 def culm(p0, p1, d, color):
@@ -450,7 +451,7 @@ def leaf_sprays(tip, a, k):
     little so they also read from below (#767)."""
     for j, drop in enumerate((0.3, 1.2, 2.2)):
         side = a + j * 2.1 + k
-        size = 2.05 - 0.25 * j
+        size = 2.35 - 0.25 * j  # full sprays: the canopy that shades the paths
         tilt = (0.35 + 0.1 * ((k + j) % 3)) * (1 if (k + j) % 2 else -1)
         top = (tip[0] + 0.1 * math.cos(side), tip[1] - drop, tip[2] + 0.1 * math.sin(side))
         rot = q_mul(yaw_q(-side), axis_q((1, 0, 0), tilt))
@@ -476,9 +477,15 @@ def bamboo_grove(u, v, radius, count, seed, keep=lambda u, v: True):
             continue
         x, z = W(su, sv)
         y = ground(su, sv) - 0.1
-        h = 6.5 + 5.0 * r()
-        lean = 0.12 * (r() - 0.5)
-        tip = (x + math.cos(a) * h * lean, y + h, z + math.sin(a) * h * lean)
+        h = 7.0 + 5.5 * r()
+        # A clump splays like a vase: the outer culms lean out over the
+        # gaps and their sprays close overhead into a broken canopy, so the
+        # paths between groves lie in dappled shade. In world space the
+        # angle `a` turns the other way, so lean along W of the offset.
+        out = rr / max(radius, 0.1)
+        lean = 0.03 + (0.1 + 0.12 * r()) * out
+        ox, oz = W(math.cos(a), math.sin(a))
+        tip = (x + ox * h * lean, y + h, z + oz * h * lean)
         culm((x, y, z), tip, 0.07 + 0.05 * r(), BAMBOO[placed % 4])
         if placed % 2 == 0:
             leaf_sprays(tip, a, placed)
@@ -538,7 +545,7 @@ _rm = rand_stream(9311)
 for _side in range(4):
     for _k in range(7):
         _along = -BASE_HALF + 0.9 + (2 * BASE_HALF - 1.8) * (_k + 0.5 * _rm()) / 7
-        if abs(_along) < 3.4:
+        if abs(_along) < 4.6:  # thickest towards the corners
             continue
         # Each cushion straddles the outer lip of the coping: its top rounds
         # over the edge where rain keeps the stone damp and its belly drapes
@@ -585,7 +592,37 @@ for side in range(4):
             sz = 1 if side == 2 else -1
             pos, size = (0, top / 2 - 0.2, sz * out), (6.0, top + 0.4, depth)
         solid("stair", pos, size, collision_only=True)
-        deco("box", pos, size, 0x998F7D, 0.95, texture="cobblestone")
+_rs = rand_stream(5150)
+_STEP_STONE = (0xD6CEBA, 0xB6AF99, 0xCFC9B9, 0xADA794, 0xCABFA9, 0xDAD1B7)
+for side in range(4):
+    for i in range(4):
+        # Each tread is laid from two to four old blocks of uneven length,
+        # not one cast slab: the joints never line up from step to step,
+        # every block has settled or been lifted a little out of true, and
+        # the middle of the flight is worn hollow where centuries of feet
+        # climbed. The collision under them stays the plain stair.
+        top = 0.3 * (i + 1)
+        depth = 0.36 * (4 - i)
+        cuts = [-3.0]
+        while cuts[-1] < 3.0 - 1.1:
+            cuts.append(min(cuts[-1] + 1.0 + 1.7 * _rs(), 3.0))
+        if cuts[-1] < 3.0:
+            cuts[-1] = 3.0
+        for j in range(len(cuts) - 1):
+            a0, a1 = cuts[j] + 0.012, cuts[j + 1] - 0.012
+            mid = (a0 + a1) / 2
+            worn = 0.035 * (1 - min(1.0, abs(mid) / 2.2)) + 0.012 * _rs()
+            nose = 0.05 * (_rs() - 0.5)
+            yaw = 0.025 * (_rs() - 0.5)
+            hgt = top + 0.4 - worn
+            d = depth + nose
+            if side < 2:
+                sx = 1 if side == 0 else -1
+                pos, size = (sx * (BASE_HALF + d / 2), (top - worn) / 2 - 0.2, mid), (d, hgt, a1 - a0)
+            else:
+                sz = 1 if side == 2 else -1
+                pos, size = (mid, (top - worn) / 2 - 0.2, sz * (BASE_HALF + d / 2)), (a1 - a0, hgt, d)
+            deco("box", pos, size, _STEP_STONE[int(_rs() * 6) % 6], 0.96, rot=yaw_q(yaw), texture="cobblestone")
 # Thick cedar pillars: hard cover all round, and none of them walls.
 for a in PILLAR_GRID:
     for b in PILLAR_GRID:
@@ -655,17 +692,39 @@ for (a, b) in ((-4.7, -4.7), (4.7, -4.7), (-4.7, 4.7), (4.7, 4.7)):
     lights.append({"pos": [a, r4(PILLAR_TOP - 1.25), b], "color": [1.0, 0.8, 0.56], "intensity": 1250000.0,
                    "range": 11.0, "radius": 0.2})
 # Weathered stone coping round the base and moss creeping up its faces.
+_rc = rand_stream(6203)
+_COPING = (0xA9AE9C, 0x9EA190, 0xB3B4A2, 0x949886, 0xA4A28E)
 for sgn in (-1, 1):
-    deco("box", (sgn * BASE_HALF, BASE_H - 0.06, 0), (0.6, 0.14, 2 * BASE_HALF + 0.4), 0xA9AE9C, 0.95,
-         texture="paving")
-    deco("box", (0, BASE_H - 0.06, sgn * BASE_HALF), (2 * BASE_HALF + 0.4, 0.14, 0.6), 0xA9AE9C, 0.95,
-         texture="paving")
-    for side in (-1, 1):
-        mid = side * (3.0 + (BASE_HALF - 3.0) / 2)
-        deco("box", (sgn * (BASE_HALF + 0.02), 0.12, mid), (0.06, 0.7, BASE_HALF - 3.2), 0x7E9A5A, 1.0,
-             texture="soil")
-        deco("box", (mid, 0.12, sgn * (BASE_HALF + 0.02)), (BASE_HALF - 3.2, 0.7, 0.06), 0x7E9A5A, 1.0,
-             texture="soil")
+    for axis in (0, 1):
+        # The coping is a run of separate dressed stones of uneven length,
+        # some settled, some lifted by roots, a few greener than the rest,
+        # rather than one machined kerb.
+        t = -BASE_HALF - 0.2
+        while t < BASE_HALF + 0.2 - 0.05:
+            n = min(BASE_HALF + 0.2 - t, 1.6 + 1.9 * _rc())
+            m = t + n / 2
+            dy = 0.02 * (_rc() - 0.4)
+            jog = 0.04 * (_rc() - 0.5)
+            p = (sgn * BASE_HALF + jog, BASE_H - 0.06 + dy, m) if axis == 0 else (m, BASE_H - 0.06 + dy, sgn * BASE_HALF + jog)
+            sz = (0.6, 0.14, n - 0.02) if axis == 0 else (n - 0.02, 0.14, 0.6)
+            deco("box", p, sz, _COPING[int(_rc() * 5) % 5], 0.96, rot=yaw_q(0.012 * (_rc() - 0.5)), texture="paving")
+            t += n
+        # Damp moss climbing the foundation face from the ground: patches of
+        # differing reach, so its upper edge is ragged, thickest at the
+        # corners where the eaves drip, and none across the stair mouths.
+        for side in (-1, 1):
+            u = 3.3
+            while u < BASE_HALF - 0.1:
+                w = min(BASE_HALF - u, 0.9 + 1.3 * _rc())
+                corner = smoothstep(4.0, BASE_HALF, u + w / 2)
+                reach = 0.25 + 0.45 * _rc() + 0.35 * corner
+                m = side * (u + w / 2)
+                c = (0x6E8A4C, 0x7E9A5A, 0x657E46, 0x889E62)[int(_rc() * 4) % 4]
+                p = (sgn * (BASE_HALF + 0.02 + 0.01 * _rc()), -0.2 + reach / 2, m) if axis == 0 else \
+                    (m, -0.2 + reach / 2, sgn * (BASE_HALF + 0.02 + 0.01 * _rc()))
+                sz = (0.06, reach + 0.2, w) if axis == 0 else (w, reach + 0.2, 0.06)
+                deco("box", p, sz, c, 1.0, texture="soil", repeats=(max(w, 0.06) / 3, 0.2, max(w, 0.06) / 3))
+                u += w + 0.25 * _rc()  # gaps of bare stone, never overlaps that flicker
 # Moss on the worn step ends, and soft mounds at their feet.
 for side in range(4):
     for i in range(4):
@@ -777,11 +836,32 @@ for k, (u, v) in enumerate(((17.0, 6.0), (-16.0, -7.0), (6.5, -18.0), (-7.0, 17.
 WU0, WU1 = -64.0, -32.0
 x0, z0 = W(WU0, -HALF - 1)
 x1, z1 = W(WU1, HALF + 1)
-solid("water", ((x0 + x1) / 2, WATER_FLOOR - 0.3, (z0 + z1) / 2), (abs(x1 - x0), 0.6, abs(z1 - z0)), color=0x3A4A36)
+solid("water", ((x0 + x1) / 2, WATER_FLOOR - 0.3, (z0 + z1) / 2), (abs(x1 - x0), 0.6, abs(z1 - z0)), color=0x4C4A3B)
 x0, z0 = W(WU0, -EDGE)
 x1, z1 = W(WU1, EDGE)
-deco("box", ((x0 + x1) / 2, WATER_SURFACE, (z0 + z1) / 2), (abs(x1 - x0), 0.04, abs(z1 - z0)), 0x426D69, 0.25,
-     0.04, opacity=0.52, texture="pool", repeats=(36, 1, 3.3))
+# Clear, shallow, faintly green water over a gravel bed: thin enough that
+# the stones on the bottom read through it.
+deco("box", ((x0 + x1) / 2, WATER_SURFACE, (z0 + z1) / 2), (abs(x1 - x0), 0.04, abs(z1 - z0)), 0x3F6A60, 0.25,
+     0.04, opacity=0.46, texture="pool", repeats=(43, 1, 5.2))
+# River stones on the bed: rounded, flat-lying cobbles in greys, ochres and
+# algae greens, crowded on the inside of bends and in the shallows by the
+# banks, sparse down the current. Ankle-high at most, so they never pose
+# as cover; the wading floor is unchanged.
+_rb = rand_stream(8801)
+_BED = (0x8C8878, 0x7A7666, 0x9E957C, 0x6E7258, 0xA8A290, 0x5F6A4E, 0x8F8268)
+_bed = 0
+while _bed < 74:
+    v = -HALF + 2 * HALF * _rb()
+    if min(abs(v - 24), abs(v + 27)) < 2.5:
+        continue
+    side = 1 if _rb() < 0.5 else -1
+    off = STREAM_HALF * (0.15 + 0.8 * math.sqrt(_rb())) * side
+    u = stream_u(v) + off
+    x, z = W(u, v)
+    s = 0.22 + 0.5 * _rb() * (0.5 + 0.5 * abs(off) / STREAM_HALF)
+    deco("sphere", (x, WATER_FLOOR - 0.02, z), (s, min(0.2, 0.3 * s), s * (0.6 + 0.35 * _rb())),
+         _BED[int(_rb() * 7) % 7], 0.9, rot=yaw_q(_rb() * 6.28), texture="paving", repeats=(0.3, 0.3, 0.3))
+    _bed += 1
 # Broken shale shoals and ferns gather on alternate bends. Leave the
 # wading line and the two bridges clear. No new collision in the stream.
 bank_rng = rand_stream(799)
@@ -790,15 +870,15 @@ for n in range(38):
     if min(abs(v-24), abs(v+27)) < 3:
         continue
     side = (-1) ** (n // 3)
-    u = stream_u(v) + side * (STREAM_HALF + 0.7 + bank_rng() * 0.7)
+    u = stream_u(v) + side * (STREAM_HALF + 0.15 + bank_rng() * 0.44)
     x, z = W(u, v)
-    width = 0.6 + bank_rng() * 1.15
+    width = 0.9 + bank_rng() * 1.23
     deco("sphere", (x, WATER_SURFACE - 0.08, z), (width, 0.38 + width * 0.25, width * 0.75),
          (STONE_MOSS, STONE, 0x7F805D)[n % 3], 0.98, rot=yaw_q(n), texture="soil")
     for j in range(6):
         pv = v + 2.4 * (bank_rng() - 0.5)
-        pu = stream_u(pv) + side * (STREAM_HALF + 1.4 + bank_rng())
-        plant(("fern02", "shrub04", "grass")[j % 3], pu, pv, 0.6 + bank_rng(), n*6+j)
+        pu = stream_u(pv) + side * (STREAM_HALF + 0.95 + bank_rng())
+        plant(("fern02", "shrub04", "grass")[j % 3], pu, pv, 1.05 + bank_rng(), n*6+j)
 
 
 def footbridge(v, seed):
@@ -991,7 +1071,7 @@ for k in range(300):  # a thicker forest floor of ferns, grass and low cover
 # mounds round the clearing, under the cherries and against the boulders.
 r = rand_stream(7750)
 mounds = 0
-while mounds < 120:
+while mounds < 100:
     if mounds < 44:
         a, rr = r() * 6.28, 11.5 + 9.0 * r()
         u, v = rr * math.cos(a), rr * math.sin(a)
@@ -1011,24 +1091,74 @@ for k in range(40):
     u, v = -70 + 140 * r(), -70 + 140 * r()
     if math.hypot(u, v) < 14 or abs(u - stream_u(v)) < STREAM_HALF + 1:
         continue
+    if k % 3:
+        continue  # wildflowers belong to the stream banks; a few strays here
     flowers(u, v, 1000 + k, 2)
+
+
+def slope_rot(u, v, yaw):
+    """A rotation that lays a flat patch on the rolling ground at (u, v)."""
+    e = 0.6
+    du = (ground(u + e, v) - ground(u - e, v)) / (2 * e)
+    dv = (ground(u, v + e) - ground(u, v - e)) / (2 * e)
+    # World x = -v and z = -u, so dh/dx = -dv and dh/dz = -du.
+    nx, ny, nz = dv, 1.0, du
+    ln = math.sqrt(nx * nx + ny * ny + nz * nz)
+    nx, ny, nz = nx / ln, ny / ln, nz / ln
+    s = math.hypot(nz, nx)
+    tilt = IDENTITY if s < 1e-6 else axis_q((nz / s, 0.0, -nx / s), math.acos(ny))
+    return q_mul(tilt, yaw_q(yaw))
+
+
+# The moss is never one even lawn: deep, damp, blue-green sheets pool in
+# the groves' shade and along the hollows, sun-warmed yellow-green beds
+# lie in the gaps where light falls through, and olive, half-dry patches
+# show where roots lift the ground. Thin plates laid on the slope with
+# the ground's own texture, so only the tone changes, not the surface.
+GROVES_FOR_LITTER = [(24, 12, 5.5), (12, 25, 5.0), (-14, 24, 5.5), (-25, 10, 4.5), (-24, -14, 5.5),
+                     (-10, -26, 5.0), (14, -25, 5.5), (26, -10, 4.5), (40, 20, 5.0), (44, -18, 6.0),
+                     (36, 46, 6.0), (40, -54, 5.5), (-14, 44, 5.0), (-12, -48, 5.5), (1, -38, 4.5), (5, 38, 4.5)]
+MOSS_TONES = {"shade": (0x7C9C66, 0x72925E, 0x809E70), "sun": (0xB3CC7C, 0xBCCB80, 0xA9C774),
+              "dry": (0xA5A970, 0x9FA46C)}
+r = rand_stream(7790)
+patches = 0
+_placed_patches = []
+_tries = 0
+while patches < 72 and _tries < 6000:
+    _tries += 1
+    if patches % 2 == 0:
+        gu, gv, gr = GROVES_FOR_LITTER[(patches // 2) % len(GROVES_FOR_LITTER)]
+        a, rr = r() * 6.28, (gr + 1.5) * math.sqrt(r())
+        u, v, tone = gu + math.cos(a) * rr, gv + math.sin(a) * rr, "shade"
+    else:
+        u, v = -70 + 140 * r(), -70 + 140 * r()
+        tone = "dry" if patches % 7 == 1 else "sun"
+    if abs(u - stream_u(v)) < STREAM_HALF + 1.6 or max(abs(u), abs(v)) < BASE_HALF + 2.2:
+        continue
+    pw = 2.4 + 3.6 * r()
+    # Never two plates over one another: coplanar tones would flicker.
+    if any(math.hypot(u - pu, v - pv) < (pw + pq) / 2 + 0.2 for pu, pv, pq in _placed_patches):
+        continue
+    _placed_patches.append((u, v, pw))
+    x, z = W(u, v)
+    pal = MOSS_TONES[tone]
+    deco("cylinder", (x, ground(u, v) + 0.004, z), (pw, 0.032, pw * (0.45 + 0.4 * r())), pal[patches % len(pal)],
+         1.0, rot=slope_rot(u, v, r() * 6.28), texture="soil", repeats=(pw / 5.0, 0.05, pw / 5.0))
+    patches += 1
 # Fallen bamboo leaves: drifts of dry, straw-coloured leaf cards lying flat
 # on the moss, thickest under the groves, so the floor reads as an old
 # forest floor rather than a lawn. Each drift is two crossed cards.
 LITTER = (0xC9B27E, 0xB89E6A, 0xD6C493, 0xA89464, 0xBFAE7A)
 r = rand_stream(7760)
 litter = 0
-GROVES_FOR_LITTER = [(24, 12, 5.5), (12, 25, 5.0), (-14, 24, 5.5), (-25, 10, 4.5), (-24, -14, 5.5),
-                     (-10, -26, 5.0), (14, -25, 5.5), (26, -10, 4.5), (40, 20, 5.0), (44, -18, 6.0),
-                     (36, 46, 6.0), (40, -54, 5.5), (-14, 44, 5.0), (-12, -48, 5.5), (1, -38, 4.5), (5, 38, 4.5)]
-while litter < 160:
+while litter < 122:
     gu, gv, gr = GROVES_FOR_LITTER[litter % len(GROVES_FOR_LITTER)]
     a, rr = r() * 6.28, (gr + 2.5) * math.sqrt(r())
     u, v = gu + math.cos(a) * rr, gv + math.sin(a) * rr
     if abs(u - stream_u(v)) < STREAM_HALF + 1.0 or max(abs(u), abs(v)) < BASE_HALF + 1.6:
         continue
     x, z = W(u, v)
-    y = ground(u, v) + 0.02 + 0.004 * (litter % 3)
+    y = ground(u, v) + 0.03 + 0.004 * (litter % 3)  # over the moss plates
     s = 1.1 + 0.9 * r()
     deco("box", (x, y, z), (s, 0.01, s * (0.8 + 0.3 * r())), LITTER[litter % len(LITTER)], 1.0,
          rot=yaw_q(r() * 6.28), texture="bamboo_leaf", repeats=(1, 1, 1))
@@ -1063,6 +1193,21 @@ grove_sites = [(24, 12, 5.5), (12, 25, 5.0), (-14, 24, 5.5), (-25, 10, 4.5), (-2
 stalks = 0
 for k, (u, v, rad) in enumerate(grove_sites):
     stalks += bamboo_grove(u, v, rad, int(rad * rad * 1.6), 2000 + k, clear)
+# A shaded understory under each grove: ferns crowding the culms' feet and
+# low shrubs at the drip line, so the groves sit in the moss on dark,
+# layered greenery rather than standing up out of a lawn. Models only:
+# they neither stop rounds nor hide anyone beyond what they already did.
+r = rand_stream(3131)
+for k, (u, v, rad) in enumerate(grove_sites):
+    for j in range(8):
+        a, rr = r() * 6.28, (rad + 1.8) * math.sqrt(r())
+        fu, fv = u + math.cos(a) * rr, v + math.sin(a) * rr
+        if math.hypot(fu, fv) < 14 or abs(fu - stream_u(fv)) < STREAM_HALF + 1.2 or max(abs(fu), abs(fv)) > HALF:
+            continue
+        if any(math.hypot(fu - su, fv - sv) < 4 for su, sv in SPAWN_PLAN + POCKET_PLAN):
+            continue
+        name = ("fern02", "fern02", "shrub04", "fern02", "shrub02")[(j + k) % 5]
+        plant(name, fu, fv, 0.9 + 0.7 * r(), 900 + 8 * k + j)
 # The impassable thickets round the edge: a dense band of bamboo on the
 # embankment, with an invisible bank behind it.
 r = rand_stream(4242)
@@ -1108,7 +1253,7 @@ for (u, v, tiers, s) in ((-40, 150, 5, 1.4), (120, 110, 3, 1.2), (130, -120, 5, 
 r = rand_stream(1750)
 placed = 0
 tries = 0
-while placed < 15:
+while placed < 13:
     u, v = -EDGE + 10 + (2 * EDGE - 20) * r(), -EDGE + 10 + (2 * EDGE - 20) * r()
     e = max(abs(u), abs(v)) - HALF
     tries += 1
@@ -1148,6 +1293,10 @@ for side in range(4):
 for i, (u, v) in enumerate(((12, 8), (10, -13), (-11, -9), (-14, 11),
                             (19, -6), (-16, -16), (20, 13), (-21, 5),
                             (-38, 6), (-37, -10), (-42, -19), (-53, 4))):
+    # Keep the trunk and the whole root planting out of the stream.
+    bank = stream_u(v)
+    if abs(u - bank) < STREAM_HALF + 3.0:
+        u = bank + math.copysign(STREAM_HALF + 3.0, u - bank)
     grass("birch", u, v, 1.25 + 0.22 * (i % 3), 78 + i)
     for k in range(7):
         a = 2.4 * k + i
@@ -1191,8 +1340,11 @@ m = {
     # A hazy spring morning: low warm sun, pale green-white valley haze that
     # starts beyond combat range so silhouettes stay clear, and a lifted,
     # slightly green ambient for the bounce off the moss.
-    "environment": {"fog_color": 0xD8E2DA, "fog_start": 80.0, "fog_end": 402.0, "ambient_brightness": 9300.0,
-                    "sun_direction": [0.6, 0.33, 0.62], "sun_color": 0xFFE8CD, "ambient_tint": 0xE6F0DC},
+    # The sun sits lower and warmer so the culms throw long bars of shade
+    # across the moss; the shade itself is cooler and greener, and the far
+    # haze takes the blue-green of the valley rather than plain grey.
+    "environment": {"fog_color": 0xCCDAD2, "fog_start": 80.0, "fog_end": 402.0, "ambient_brightness": 10200.0,
+                    "sun_direction": [0.54, 0.39, 0.66], "sun_color": 0xFFE2C2, "ambient_tint": 0xDAE9D4},
 }
 assert len(falls) <= 64, len(falls)
 # Mirror the art budgets the map tests hold the garden to.

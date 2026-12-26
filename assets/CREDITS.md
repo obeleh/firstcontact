@@ -139,3 +139,4 @@ Original procedural artwork created for First Contact. Run the scripts from the 
 - `scripts/make-garden-textures.py` draws `cherry-spray.png`, `cherry-trail.png`, `geranium.png` and `reed-bed.png`.
 - `scripts/make-window-textures.py` paints `limewash.png`, `casement.png` and `shopfront.png`.
 - `scripts/make-ripple-normals.py` generates `dune-normal.png` and `pool-normal.png` as linear tangent-space normals.
+- `scripts/make-map-surfaces.py` generates `cedar-post.png`, `pantile.png` and `pantile-normal.png` with NumPy and Pillow.

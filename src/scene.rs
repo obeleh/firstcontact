@@ -2153,7 +2153,25 @@ pub(super) fn mesh_details(
 // Intersect the sprays through the branch, with a third sloping plane
 // visible from below. Unlike a textured box this has no stretched edge faces.
 fn plant_cluster(trailing: bool) -> Mesh {
-    let card = Mesh::from(Rectangle::new(1., 1.));
+    // Bow each spray out from its stem so it retains volume edge-on.
+    let mut card = Plane3d::default()
+        .mesh()
+        .size(1., 1.)
+        .subdivisions(3)
+        .build();
+    if let Some(bevy::mesh::VertexAttributeValues::Float32x3(positions)) =
+        card.attribute_mut(Mesh::ATTRIBUTE_POSITION)
+    {
+        for p in positions {
+            let [x, _, z] = *p;
+            let bend = if trailing {
+                0.35 * (z + 0.5).powi(2) - 0.55 * x * x
+            } else {
+                0.63 * (x * x + z * z) - 0.07
+            };
+            *p = [x, -z, bend];
+        }
+    }
     let mut mesh = card.clone();
     for rotation in [
         Quat::from_rotation_y(std::f32::consts::FRAC_PI_2),
@@ -2184,6 +2202,49 @@ fn plant_cluster(trailing: bool) -> Mesh {
     mesh
 }
 
+// Bake depth at load time. Vertex colours stay anchored to the bank while
+// Flowing moves the caustic texture and its normals over the surface.
+fn pool_surface(
+    prop: &crate::sim::maps::Decoration,
+    terrain: &crate::sim::maps::TerrainMesh,
+) -> Mesh {
+    let size = Vec3::from_array(prop.size);
+    let center = Vec3::from_array(prop.pos);
+    let rot = Quat::from_array(prop.rot);
+    let repeats = prop.texture_repeats.unwrap_or([1.; 3]);
+    let mut surface = Plane3d::default()
+        .mesh()
+        .size(1., 1.)
+        .subdivisions(95)
+        .build()
+        .translated_by(Vec3::Y * 0.5);
+    let mut colors = Vec::new();
+    let mut uv = Vec::new();
+    for &p in surface
+        .attribute(Mesh::ATTRIBUTE_POSITION)
+        .unwrap()
+        .as_float3()
+        .unwrap()
+    {
+        let world = center + rot * (size * Vec3::from_array(p));
+        let depth = terrain
+            .sample(world.x, world.z)
+            .map_or(1., |(h, _)| world.y - h);
+        let shallow = (1. - depth.max(0.) / 1.08).clamp(0., 1.);
+        let edge = (-depth.abs() * 32.).exp();
+        colors.push([
+            0.18 + 2.45 * shallow + edge,
+            0.36 + 2.45 * shallow + edge,
+            0.55 + 1.12 * shallow + edge,
+            1.,
+        ]);
+        uv.push([(p[0] + 0.5) * repeats[0], (p[2] + 0.5) * repeats[2]]);
+    }
+    surface.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
+    surface.insert_attribute(Mesh::ATTRIBUTE_UV_0, uv);
+    surface
+}
+
 fn spawn_map_visuals(
     commands: &mut ChildSpawnerCommands,
     meshes: &mut Assets<Mesh>,
@@ -2192,6 +2253,9 @@ fn spawn_map_visuals(
     map: &Range,
 ) {
     let visuals = &map.5;
+    // Limit dense meshes even when a downloaded map declares extra sheets.
+    let mut water_sheets = 0;
+    let mut roofs = std::collections::HashMap::new();
     let mut bloom = None;
     let mut trail = None;
     let mut planters = [None, None];
@@ -2218,6 +2282,31 @@ fn spawn_map_visuals(
     if let Some(terrain) = &visuals.terrain {
         let tex_path = texture_asset_path(&terrain.texture);
         let mut mesh = build_terrain_mesh(terrain);
+        if visuals.name == "temple" && terrain.texture == Texture::Soil {
+            // Patchy moss in the garden. Anchor colour variation in metres so
+            // the damp hollows stay in place across texture repeats.
+            let tint: Vec<_> = mesh
+                .attribute(Mesh::ATTRIBUTE_POSITION)
+                .unwrap()
+                .as_float3()
+                .unwrap()
+                .iter()
+                .map(|&[x, y, z]| {
+                    let fleck =
+                        (x * 0.79 + (z * 0.54).sin()).cos() * (z * 1.14 + (x * 0.4).cos()).sin();
+                    let patch = (x * 0.25 + z * 0.12 + fleck).sin() * (z * 0.42 - x * 0.09).cos();
+                    let damp = (-y * 1.7).clamp(0., 1.);
+                    let light = 1.0 + 0.37 * fleck + 0.43 * patch - 0.25 * damp;
+                    [
+                        light * (1. + 0.16 * patch),
+                        light,
+                        light * (0.89 - 0.18 * patch),
+                        1.,
+                    ]
+                })
+                .collect();
+            mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, tint);
+        }
         // Detail follows the terrain under changing moonlight, without
         // floating geometry or any extra collision on the dune slopes.
         let normal_map_texture = (terrain.texture == crate::sim::maps::Texture::Sand
@@ -2259,10 +2348,20 @@ fn spawn_map_visuals(
             continue;
         }
         let m = &prop.material;
+        let pantile = m.texture == Some(Texture::RoofTile) && visuals.name == "waldau";
         let material = if let Some((_, handle)) = palette.iter().find(|(key, _)| *key == m) {
             Handle::clone(handle)
         } else {
-            let texture = m.texture.as_ref().map(texture_asset_path);
+            let texture = if visuals.name == "temple"
+                && prop.shape == Shape::Cylinder
+                && m.texture == Some(Texture::Wood)
+            {
+                Some("cedar-post.png")
+            } else if pantile {
+                Some("pantile.png")
+            } else {
+                m.texture.as_ref().map(texture_asset_path)
+            };
             let handle = materials.add(StandardMaterial {
                 base_color: color(m.color).with_alpha(m.opacity.unwrap_or(1.)),
                 alpha_mode: if matches!(
@@ -2284,13 +2383,23 @@ fn spawn_map_visuals(
                     AlphaMode::Opaque
                 },
                 base_color_texture: texture.map(|path| load_repeating_texture(assets, path)),
-                normal_map_texture: (m.texture == Some(Texture::Pool))
-                    .then(|| load_tiled_image(assets, "pool-normal.png", false)),
+                normal_map_texture: if pantile {
+                    Some(load_tiled_image(assets, "pantile-normal.png", false))
+                } else {
+                    (m.texture == Some(Texture::Pool))
+                        .then(|| load_tiled_image(assets, "pool-normal.png", false))
+                },
                 uv_transform: match m.texture {
                     Some(Texture::Hills) => painting_uv(0.),
                     Some(Texture::Canal) => painting_uv(1.),
                     Some(Texture::Alps) => painting_uv(2.),
                     _ => default(),
+                },
+                // Keep grazing reflections from washing out the shallow bed.
+                reflectance: if visuals.name == "oasis" && m.texture == Some(Texture::Pool) {
+                    0.28
+                } else {
+                    0.5
                 },
                 perceptual_roughness: m.roughness,
                 metallic: m.metallic,
@@ -2305,6 +2414,7 @@ fn spawn_map_visuals(
         if cells.is_some() && prop.sway.is_none() && groups.surface(prop, &material) {
             continue;
         }
+        let mut reflection = false;
         let mesh = match prop.shape {
             Shape::Box if m.texture == Some(Texture::CherrySpray) => bloom
                 .get_or_insert_with(|| meshes.add(plant_cluster(false)))
@@ -2329,10 +2439,48 @@ fn spawn_map_visuals(
                     })
                     .clone()
             }
+            Shape::Box if pantile => {
+                let r = prop.texture_repeats.unwrap_or([1.; 3]);
+                let rot = Quat::from_array(prop.rot);
+                // Across a hip, courses still run perpendicular to drainage.
+                let (x, z) = ((rot * Vec3::X).y, (rot * Vec3::Z).y);
+                let across = x.abs() > z.abs();
+                let uphill = if across { x } else { z } > 0.;
+                roofs
+                    .entry((r.map(f32::to_bits), across, uphill))
+                    .or_insert_with(|| {
+                        let mut tile = tiled_box(Vec3::from_array(r));
+                        if let Some(bevy::mesh::VertexAttributeValues::Float32x2(uv)) =
+                            tile.attribute_mut(Mesh::ATTRIBUTE_UV_0)
+                        {
+                            for point in uv {
+                                if across {
+                                    point.swap(0, 1);
+                                }
+                                if uphill {
+                                    point[1] = -point[1];
+                                }
+                            }
+                        }
+                        tile.generate_tangents().expect("projected roof has UVs");
+                        meshes.add(tile)
+                    })
+                    .clone()
+            }
             Shape::Box if m.texture == Some(Texture::Pool) => {
                 // The normal map scrolls with the existing caustics.
-                let mut water =
-                    tiled_box(Vec3::from_array(prop.texture_repeats.unwrap_or([1.; 3])));
+                let mut water = match &visuals.terrain {
+                    Some(t)
+                        if matches!(visuals.name.as_str(), "oasis" | "temple")
+                            && prop.size[1] < 0.05
+                            && water_sheets < 2 =>
+                    {
+                        water_sheets += 1;
+                        reflection = water_sheets == 1;
+                        pool_surface(prop, t)
+                    }
+                    _ => tiled_box(Vec3::from_array(prop.texture_repeats.unwrap_or([1.; 3]))),
+                };
                 water.generate_tangents().expect("projected box has UVs");
                 meshes.add(water)
             }
@@ -2387,7 +2535,12 @@ fn spawn_map_visuals(
                 switch_distance: diameter * 100.,
             });
         }
-        if m.texture == Some(Texture::Pool) {
+        if reflection {
+            entity.insert(super::lagoon::Lagoon::new(
+                &visuals.lights,
+                Vec3::from_array(prop.pos),
+            ));
+        } else if m.texture == Some(Texture::Pool) {
             entity.insert(Flowing(0.06));
         }
         if let Some(sway) = prop.sway {

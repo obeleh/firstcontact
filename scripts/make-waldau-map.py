@@ -227,7 +227,9 @@ def window_deco(f, a, y, b, normal, w=0.95, h=1.3, shutter=None, sill=True, mull
                   texture=tex)
 
     put(0.1, 0, h + 0.18, w + 0.18, FRAME, 0.06)
-    put(0.135, 0, h - 0.06, w - 0.1, 0xFFFFFF, 0.03, 0.24, 0.12, tex="casement")
+    # Vary curtain tint and interior shade between neighbouring rooms.
+    glass = (0xC1DAEA, 0xFFF3CF, 0x889BAB, 0xDAE3EC, 0x998E89)[round(13*a + 3*b + 7*y) % 5]
+    put(0.135, 0, h - 0.06, w - 0.1, glass, 0.03, 0.49, 0.03, tex="casement")
     if mullion:
         put(0.16, 0, h - 0.06, 0.07, FRAME, 0.04)
     if head:
@@ -282,11 +284,9 @@ def shopfront(f, a, b, normal, w, awning, shutter=None, glow=True, named=False):
     put(0.18, 0.1, w + 0.3, STONE_DARK, 0.16, 0.8, 0.9, "sandstone")  # stall sill
     tilt = ROT_X(sign * 0.45) if axis == "b" else ROT_Z(-sign * 0.45)  # outer edge hangs lower
     put(0.55, 0.05, w + 0.4, awning, 0.95, 2.72, 0.95, "metal_shutter", local=tilt)
-    # Hem, piping and the two cast-iron supports below the canvas.
-    put(0.963, 0.16, w + 0.4, awning, 0.05, 2.46)
-    put(0.99, 0.032, w + 0.4, FRAME, 0.02, 2.41)
-    for side in (-1, 1):
-        put(0.55, 0.042, 0.045, 0x292621, 0.85, 2.47, along=side*(w/2 + 0.1))
+    # A scalloped hem hanging from the front edge of the canvas (the thin
+    # piping and iron struts were sub-pixel at play distance and are dropped).
+    put(0.963, 0.2, w + 0.4, awning, 0.04, 2.44, 0.95, "metal_shutter")
     if named and len(signs) < 38:
         text, paper, ink = SHOP_SIGNS[_shop[0] % len(SHOP_SIGNS)]
         _shop[0] += 1
@@ -321,7 +321,52 @@ def entrance(f, a, b, normal, color=0x5A3A22, glow=True):
 
 # --- Houses ----------------------------------------------------------------------------------
 
-def gable_roof(f, L, D, H, wall, roof, timbered, overhang=0.5, chimney=None, fascia=True):
+def shade(c, k):
+    return (min(255, int((c >> 16 & 255) * k)) << 16) | (min(255, int((c >> 8 & 255) * k)) << 8) | \
+        min(255, int((c & 255) * k))
+
+
+# Weathered clay in several firings, and one Mosel slate roof (the
+# Beilstein reference), all on the same roof_tile texture.
+ROOF_VARIANTS = (0xF08A6A, 0xD9735A, 0xE89A70, 0xC98A72, 0xD06850, 0xA9AEB8, 0xE2805E)
+
+
+def dormer(f, a, s, kind, D, H, wall, roof):
+    """A dormer on the 45 degree slope facing side s (+1 = +b): a gabled
+    'Gaube' or a wide shed dormer with a lower pitch. The body is buried in
+    the roof behind its window face; visual only (the roof solid is unchanged)."""
+    bf = D / 2 - 1.5  # the dormer face, 1.5 m up the slope from the wall line
+    y0 = H + 1.6
+    w, y1 = (1.6, H + 3.0) if kind == "gable" else (2.6, H + 2.7)
+    dep = 1.9
+    fdeco(f, "box", a, (y0 + y1) / 2, s * (bf - dep / 2), w, y1 - y0, dep, wall, 0.92, texture="limewash")
+    wy = (y0 + y1) / 2 + 0.1  # sill clear of the tiles in front
+    ww = w - 0.55 if kind == "gable" else w - 0.7
+    fdeco(f, "box", a, wy, s * (bf + 0.02), ww + 0.16, 1.0, 0.05, FRAME, 0.6)
+    fdeco(f, "box", a, wy, s * (bf + 0.045), ww, 0.86, 0.03, 0xFFFFFF, 0.24, 0.12, texture="casement")
+    if kind == "gable":
+        hs = w / 2 + 0.22
+        yr = y1 + hs - 0.05
+        back = D / 2 + 0.28 + H - yr
+        length = bf + 0.3 - back
+        bc = s * (bf + 0.3 + back) / 2
+        for k in (1, -1):
+            fdeco(f, "box", a + k * (hs / 2 + 0.04), yr - hs / 2 + 0.04, bc, hs * math.sqrt(2), 0.12, length,
+                  roof, 0.8, local=ROT_Z(-k * math.pi / 4), texture="roof_tile")
+        dsz = (w / 2) * math.sqrt(2)
+        fdeco(f, "box", a, y1, s * (bf - 0.51), dsz, dsz, 1.0, wall, 0.92, local=ROT_Z(math.pi / 4),
+              texture="limewash")
+    else:
+        th, ln = 0.3, 2.25
+        cb = bf + 0.3 - ln / 2 * math.cos(th)
+        cy = y1 + 0.12 + ln / 2 * math.sin(th)
+        fdeco(f, "box", a, cy, s * cb, w + 0.3, 0.12, ln, roof, 0.8, local=ROT_X(s * th), texture="roof_tile")
+        # The cheek under the shed slab, so no daylight shows between body and roof.
+        fdeco(f, "box", a, cy - 0.36, s * (cb - 0.12), w, 0.6, ln - 0.3, wall, 0.92, local=ROT_X(s * th),
+              texture="limewash")
+
+
+def gable_roof(f, L, D, H, wall, roof, timbered, overhang=0.5, chimney=None, fascia=True, dormers=()):
     """A 45 degree roof over an L x D body of height H: a diamond prism for
     the gables (half of it inside the body) and two tile slabs."""
     s = D / math.sqrt(2)
@@ -341,8 +386,10 @@ def gable_roof(f, L, D, H, wall, roof, timbered, overhang=0.5, chimney=None, fas
         if fascia:
             fdeco(f, "box", 0, H - overhang + 0.02, side * (D / 2 + overhang - 0.04), L + 2 * overhang * 0.8,
               0.16, 0.06, TIMBER, 0.8, texture="wood")
-    fdeco(f, "box", 0, H + D / 2 + 0.18, 0, L + 2 * overhang * 0.8 + 0.05, 0.2, 0.3, ROOF_DARK, 0.8,
+    fdeco(f, "box", 0, H + D / 2 + 0.18, 0, L + 2 * overhang * 0.8 + 0.05, 0.2, 0.3, shade(roof, 0.8), 0.8,
           texture="roof_tile")  # ridge tiles
+    for (da, ds, kind) in dormers:
+        dormer(f, da, ds, kind, D, H, wall, roof)
     if chimney is not None:
         ca, cb = chimney
         top = H + D / 2 + 0.9
@@ -424,11 +471,30 @@ def house(u, v, phi, L, D, H, wall, tier, roof=ROOF, timbered=True, shutter=None
     floors = max(1, round((H - g) / 2.8))
     if timbered:
         facade_timber(f, L + 2 * j, D + 2 * j, g, H, floors, bay, skip_faces, hero, jetty=bool(j))
+    seed = int(abs(u * 3 + v * 7))
+    if roof == ROOF:
+        roof = ROOF_VARIANTS[seed % len(ROOF_VARIANTS)]
+    # Dormers break the long roof lines as in the Bamberg and Rothenburg
+    # references: two on a street (hero) slope of a long house, one on some
+    # back slopes, gabled and shed types alternating. None on the backdrop.
+    drm = []
+    if detail and D + 2 * j >= 7.5:
+        for k, s in enumerate((1, -1)):
+            side = ("+" if s > 0 else "-") + "b"
+            if side in skip_faces:
+                continue
+            if side in hero:
+                spots = (-0.27 * L, 0.04 * L if s > 0 else 0.27 * L) if L >= 12 else (-0.12 * L,)
+            elif (seed + k) % 2 == 0:
+                spots = (-0.2 * L,) if s > 0 else (0.15 * L,)
+            else:
+                continue
+            for i, da in enumerate(spots):
+                drm.append((da, s, "gable" if (seed + i + k) % 2 == 0 else "shed"))
     gable_roof(f, L + 2 * j, D + 2 * j, H, wall, roof, timbered,
-               chimney=(L * 0.25, D * 0.18) if chimney else None, fascia=detail)
+               chimney=(L * 0.25, D * 0.18) if chimney else None, fascia=detail, dormers=drm)
     if not detail:
         return f
-    seed = int(abs(u * 3 + v * 7))
     awn = AWNINGS[seed % len(AWNINGS)] if awning is None else awning
     # Windows on the long faces, a door and a stone plinth.
     for side in (1, -1):
@@ -470,6 +536,10 @@ def house(u, v, phi, L, D, H, wall, tier, roof=ROOF, timbered=True, shutter=None
             window_deco(f, end * (L / 2 + j), y, b, normal, w=1.0, h=1.3, shutter=shutter)
     # A dressed stone plinth round the foot of the walls.
     fdeco(f, "box", 0, 0.2, 0, L + 0.12, 0.6, D + 0.12, STONE_DARK, 0.95, texture="paving")
+    # Weeds and moss tufts in the gutter where the plinth meets the setts.
+    for k, (ta, tb) in enumerate(((0.42, 0.5), (-0.31, -0.5), (0.5, -0.18), (-0.5, 0.27))):
+        x, z = f.at(ta * (L + 0.5), tb * (D + 0.5))
+        model(("fern02", "shrub02")[(k + seed) % 2], (x, f.y, z), 0.32 + 0.05 * ((k + seed) % 3), seed + k)
     return f
 
 
@@ -490,7 +560,9 @@ def hero_face(f, normal, ground_w, upper_w, ground_off, upper_off, g, H, floors,
             y = g + (H - g) * (k + 0.55) / floors
             a, b = at(t, upper_off)
             fl = FLOWERS[(seed + i + k) % 4] if (i + k + seed) % 2 == 0 else None
-            window_deco(f, a, y, b, normal, w=w, h=1.45, shutter=shutter, mullion=True, head=True, flowers=fl)
+            style = (seed + i * 7 + k * 3) % 5
+            window_deco(f, a, y, b, normal, w=w * (0.87 if style == 0 else 1), h=1.45,
+                        shutter=shutter if style != 3 else None, mullion=True, head=style != 1, flowers=fl)
     scale = ground_w / upper_w
     door = len(centres) // 2
     for i, t in enumerate(centres):
@@ -499,12 +571,29 @@ def hero_face(f, normal, ground_w, upper_w, ground_off, upper_off, g, H, floors,
             entrance(f, a, b, normal)
         else:
             shopfront(f, a, b, normal, min(1.6, step * scale - 0.8), awning, shutter,
-                      named=abs(i - door) == 1 and (i < door or len(centres) > 4))
+                      glow=(seed + i) % 3 != 1, named=abs(i - door) == 1 and (i < door or len(centres) > 4))
     # Ferns where the walls meet the cobbles.
-    for t in (-ground_w / 2 + 0.35, ground_w / 2 - 0.35):
-        a, b = at(t, ground_off + (0.35 if normal[0] == "+" else -0.35))
+    out = 1 if normal[0] == "+" else -1
+    for e, t in enumerate((-ground_w / 2 + 0.35, ground_w / 2 - 0.35)):
+        a, b = at(t, ground_off + out * 0.35)
         x, z = f.at(a, b)
         model("fern02", (x, f.y, z), 0.7, seed)
+        # Ivy and climbing roses creeping up one corner of each street front
+        # (the Beilstein alley): a tapering column of foliage hugging the wall.
+        if (seed + e) % 2 == 0:
+            for k, (name, y, s) in enumerate((("privet", 0.0, 0.62), ("shrub04", 1.1, 0.55), ("shrub04", 2.2, 0.5),
+                                              ("privet", 3.2, 0.42), ("shrub04", 4.1, 0.36))):
+                if y > H - 1.5:
+                    break
+                a, b = at(t + (0.15 if e else -0.15) * (k % 2), (upper_off if y > g else ground_off) + out * 0.22)
+                x, z = f.at(a, b)
+                model(name, (x, f.y + y, z), s, seed + k)
+    # Clipped box shrubs and potted geraniums against the shop piers.
+    for i in range(len(centres) - 1):
+        if (i + seed) % 3 == 0:
+            a, b = at((centres[i] + centres[i + 1]) / 2 * scale, ground_off + out * 0.3)
+            x, z = f.at(a, b)
+            model(("shrub03", "privet", "shrub02")[(i + seed) % 3], (x, f.y, z), 0.42, seed + i)
 
 
 def door_deco(f, a, b, normal, color=0x5A3A22):
@@ -619,7 +708,7 @@ def table(f, a, b, chairs=True):
 def barrel(f, a, y, b, lying=False):
     local = ROT_X(math.pi / 2) if lying else None
     fdeco(f, "cylinder", a, y, b, 0.8, 1.1, 0.8, 0x7A5232, 0.75, local=local)
-    for k in (-0.35, 0.0, 0.35):
+    for k in (-0.3, 0.3):
         if lying:
             fdeco(f, "cylinder", a, y, b + k, 0.84, 0.07, 0.84, IRON, 0.5, 0.6, local=local)
         else:
@@ -737,17 +826,31 @@ def stall(u, v, y, phi, canopy):
     for a in (-1.25, 1.25):
         for b in (-0.45, 1.2):
             fdeco(f, "box", a, 1.25, b, 0.08, 2.5, 0.08, TIMBER, 0.85)
-    for i in range(4):
-        fdeco(f, "box", -1.05 + i * 0.7, 2.45, 0.38, 0.7, 0.05, 2.0, canopy if i % 2 == 0 else 0xF4EFE3, 0.9,
-              local=ROT_X(-0.25))
-    # Produce heaped in two shallow plank crates, a striped cloth hung over
-    # the customer side of the counter and a chalk price board.
-    for a in (-0.6, 0.6):
-        fdeco(f, "box", a, 1.08, 0.1, 1.15, 0.16, 0.6, 0xC49A6A, 0.85, texture="planks")
-    for i, c in enumerate((0xC8402E, 0xE2B13C, 0x6E9A3C, 0xD86A2A)):
-        fdeco(f, "sphere", -0.9 + i * 0.6, 1.17, 0.1, 0.46, 0.2, 0.46, c, 0.7)
+    # A pitched, striped market canopy (two slopes of three cloth panels)
+    # with a pleated valance hanging over the customer side.
+    pitch, run, ridge = 0.35, 1.12, 2.78
+    for k in (1, -1):
+        cb = 0.38 + k * run / 2
+        cy = ridge - run / 2 * math.tan(pitch) + 0.03
+        for i in range(3):
+            fdeco(f, "box", -0.97 + i * 0.97, cy, cb, 0.97, 0.04, run / math.cos(pitch) + 0.06,
+                  canopy if i % 2 == 0 else 0xF4EFE3, 0.92, local=ROT_X(k * pitch), texture="metal_shutter",
+                  period=0.7)
+    fdeco(f, "box", 0, ridge - run * math.tan(pitch) - 0.1, 0.38 - run - 0.02, 2.95, 0.24, 0.03, canopy, 0.92,
+          texture="metal_shutter", period=0.5)
+    # Produce in three plank crates tipped towards the customer, a striped
+    # cloth over the counter front and a chalk price board.
+    for a, c in ((-0.82, 0xC8402E), (0.0, 0x7AA03A), (0.82, 0xE2A93C)):
+        fdeco(f, "box", a, 1.1, 0.05, 0.74, 0.18, 0.62, 0xC49A6A, 0.85, local=ROT_X(-0.22), texture="planks")
+        fdeco(f, "sphere", a, 1.2, 0.05, 0.64, 0.2, 0.52, c, 0.7, local=ROT_X(-0.22))
     fdeco(f, "box", 0, 0.78, -0.515, 2.5, 0.42, 0.02, canopy, 0.9)
-    fdeco(f, "box", 1.05, 1.16, -0.3, 0.42, 0.3, 0.03, 0x2E302C, 0.8, local=ROT_X(-0.3))
+    fdeco(f, "box", 1.05, 1.18, -0.38, 0.42, 0.3, 0.03, 0x2E302C, 0.8, local=ROT_X(-0.3))
+    # Woven baskets and a stack of spare crates behind the counter.
+    for a, c in ((-0.85, 0xB8302A), (0.85, 0xE0B040)):
+        fdeco(f, "cylinder", a, 0.24, 0.95, 0.6, 0.48, 0.6, 0xC8A468, 0.95, texture="wood", period=0.3)
+        fdeco(f, "sphere", a, 0.5, 0.95, 0.52, 0.2, 0.52, c, 0.7)
+    fdeco(f, "box", 0, 0.3, 1.05, 0.7, 0.6, 0.5, 0xD8B888, 0.85, texture="planks")
+    fdeco(f, "box", 0.05, 0.85, 1.05, 0.62, 0.5, 0.46, 0xC8A070, 0.85, local=yaw_q(0.2), texture="planks")
 
 
 # --- Ground tiers ----------------------------------------------------------------------------
@@ -1658,7 +1761,7 @@ m = {
     # fork facades as in the Ploenlein reference; cool sky fill in the shade
     # and a golden haze over the hills.
     "environment": {"fog_color": 0xE4CDB4, "fog_start": 110.0, "fog_end": 540.0,
-                    "sun_direction": [0.52, 0.61, 0.58], "sun_color": 0xFFDEB5,
+                    "sun_direction": [0.72, 0.43, 0.51], "sun_color": 0xFFD19D,
                     "ambient_tint": 0xEFF5FF, "sky_tint": 0xFFF7E9},
     "doors": doors,
     "windows": windows,
