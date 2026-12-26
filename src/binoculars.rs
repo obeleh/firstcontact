@@ -7,6 +7,7 @@
 //! the HUD, so readouts stay legible through the lenses.
 
 use super::*;
+use std::f32::consts::FRAC_PI_2;
 
 #[derive(Component)]
 pub struct BinocularMask;
@@ -22,6 +23,36 @@ pub struct InHand(pub rifle_models::Owner);
 /// The first-person pair: held below the view, raised to the eyes on aim.
 #[derive(Component)]
 pub struct ViewGlasses;
+
+/// A first-person glove round one barrel. Its sleeve, [`ViewSleeve`], runs
+/// back from it to the shoulder.
+#[derive(Component)]
+pub struct ViewHand;
+
+/// The sleeve from a [`ViewHand`] back to that shoulder, -1 left, 1 right.
+#[derive(Component)]
+pub struct ViewSleeve(f32);
+
+/// The closed firing glove, the same one that holds the rifle grip.
+const GLOVE: &str = "kit/hands-view.glb";
+
+/// Where each glove holds its barrel, in the binoculars' frame: wrapped
+/// round the barrel's middle from the outside, fingers over the top and
+/// thumb beneath (#795). The left glove is the right one mirrored.
+fn hand_pose(side: f32) -> Transform {
+    // The glove's grip runs along its local Y with the palm towards -X.
+    // Lay that grip along the barrel, index finger towards the objective,
+    // and roll the back of the hand out and down from the barrel.
+    let rotation = Quat::from_rotation_z(-15f32.to_radians()) * Quat::from_rotation_x(-FRAC_PI_2);
+    let right = Transform::from_xyz(0.005, -0.012, -0.095).with_rotation(rotation);
+    if side > 0. {
+        right
+    } else {
+        // Mirror across the binoculars' centre plane.
+        let mirror = Mat4::from_scale(vec3(-1., 1., 1.));
+        Transform::from_matrix(mirror * right.to_matrix() * mirror).with_scale(vec3(-1., 1., 1.))
+    }
+}
 
 /// The remote soldiers holding binoculars this frame, and whether each has
 /// them at the eyes, as their poses show.
@@ -155,6 +186,13 @@ pub fn model(parent: &mut ChildSpawnerCommands, assets: &AssetServer, view: bool
             part.insert(bevy::light::NotShadowCaster);
         }
     }
+    if view {
+        let glove = assets.load(GltfAssetLabel::Scene(1).from_asset(GLOVE));
+        for side in [-1., 1.] {
+            parent.spawn((SceneRoot(glove.clone()), ViewHand, hand_pose(side)));
+            parent.spawn((kit::model(assets, "sleeve-view"), ViewSleeve(side)));
+        }
+    }
 }
 
 /// Whether `owner` holds binoculars, and whether at the eyes.
@@ -210,6 +248,7 @@ pub fn view(
     watch: Res<super::watch::Watch>,
     killcam: Res<super::killcam::Killcam>,
     mut glasses: Single<(&mut Transform, &mut Visibility), With<ViewGlasses>>,
+    mut sleeves: Query<(&ViewSleeve, &mut Transform), Without<ViewGlasses>>,
 ) {
     let replaying = watch.open || killcam.replay.is_some();
     let ads = c.previous_ads.lerp(p.ads, fixed.overstep_fraction());
@@ -223,6 +262,20 @@ pub fn view(
     if shown {
         let equip = (p.equip / sim::EQUIP_SECONDS).clamp(0., 1.);
         *glasses.0 = view_pose(ads / sim::SCOPE_ADS, equip);
+        // Sleeves run from the shoulders, which stay put in the camera's
+        // frame, to the gloves, which move with the binoculars.
+        let to_glasses = glasses.0.to_matrix().inverse();
+        for (sleeve, mut pose) in &mut sleeves {
+            let hand =
+                Transform::from_matrix(glasses.0.to_matrix() * hand_pose(sleeve.0).to_matrix());
+            // The wrist point is on the unmirrored glove, so the left
+            // glove's mirror carries it to the left wrist.
+            let arm = kit::segment(
+                vec3(sleeve.0 * 0.215, -0.25, -0.1),
+                hand.transform_point(vec3(0.07, -0.04, 0.06)),
+            );
+            *pose = Transform::from_matrix(to_glasses * arm.to_matrix());
+        }
     }
 }
 
@@ -497,6 +550,38 @@ mod tests {
         assert!(
             in_arms(true).y > in_arms(false).y + 0.2,
             "raised to the eyes"
+        );
+    }
+
+    #[test]
+    fn each_glove_wraps_its_own_barrel_with_the_wrist_out_and_back() {
+        let right = hand_pose(1.).to_matrix();
+        let left = hand_pose(-1.).to_matrix();
+        for (side, glove) in [(1., right), (-1., left)] {
+            // The glove's grip runs along the barrel, through the barrel.
+            let grip = glove.transform_vector3(Vec3::Y).normalize();
+            assert!(grip.z.abs() > 0.95, "{side}: grip along the barrel {grip}");
+            let palm = glove.transform_point3(Vec3::ZERO);
+            let off_axis = vec2(palm.x - side * 0.034, palm.y).length();
+            assert!(off_axis < 0.035, "{side}: {palm} beside its barrel");
+            assert!(
+                (-0.13..-0.02).contains(&palm.z),
+                "{side}: over the body {palm}"
+            );
+            // The wrist leaves the barrel outboard and towards the eye, where
+            // the sleeve can run back to that shoulder.
+            let wrist = glove.transform_point3(vec3(0.07, -0.04, 0.06));
+            assert!(
+                side * wrist.x > 0.034 + 0.02,
+                "{side}: wrist outboard {wrist}"
+            );
+            assert!(wrist.z > palm.z, "{side}: wrist behind the palm {wrist}");
+        }
+        // The left glove is the right one mirrored, not a second right hand.
+        assert!(left.determinant() < 0. && right.determinant() > 0.);
+        let mirror = Mat4::from_scale(vec3(-1., 1., 1.));
+        assert!(
+            (mirror * right * mirror * Mat4::from_scale(vec3(-1., 1., 1.))).abs_diff_eq(left, 1e-5)
         );
     }
 

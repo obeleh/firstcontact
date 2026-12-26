@@ -36,7 +36,7 @@ pub enum ArmJoint {
 #[derive(Component)]
 pub(super) struct LocalGrip;
 
-fn segment(start: Vec3, end: Vec3) -> Transform {
+pub(super) fn segment(start: Vec3, end: Vec3) -> Transform {
     let axis = end - start;
     Transform::from_translation(start.lerp(end, 0.53))
         .with_rotation(Quat::from_rotation_arc(Vec3::Y, axis.normalize_or(Vec3::Y)))
@@ -299,12 +299,13 @@ pub fn shadow_only_plugin(app: &mut App) {
 /// - `LocalShadowBody` meshes, the soldier and the rifle they carry, get the
 ///   [`ShadowOnly`] material so the camera never sees them but the sun casts
 ///   their full-body and rifle shadow.
+#[allow(clippy::type_complexity)]
 pub fn shadow_casters(
     mut commands: Commands,
     shadow_only: Res<ShadowOnlyMaterial>,
     added: Query<Entity, Added<Mesh3d>>,
     parents: Query<&ChildOf>,
-    rifles: Query<(), With<scene::Rifle>>,
+    held: Query<(), Or<(With<scene::Rifle>, With<super::binoculars::ViewHand>)>>,
     looks: Query<&RifleLook>,
     shadow_bodies: Query<(), With<LocalShadowBody>>,
 ) {
@@ -318,7 +319,7 @@ pub fn shadow_casters(
                     break;
                 }
             }
-            if rifles.contains(p) {
+            if held.contains(p) {
                 commands
                     .entity(entity)
                     .insert((bevy::light::NotShadowCaster, surface));

@@ -5,7 +5,9 @@
 //! Angles are in degrees. `FC_SHOT_SETTLE` sets the frames each pose settles
 //! for (default 90). `FC_SHOT_RIFLE` names rifles, as in `m24,m82a1`, for the
 //! poses in turn, starting over after the last. Set `FC_SHOT_ADS=1` to hold
-//! the sights up for motion comparisons (#171). `FC_SHOT_CYCLE` holds each
+//! the sights up for motion comparisons (#171), and `FC_SHOT_BINOCULARS=1`
+//! to hold the binoculars instead of the rifle, lowered unless
+//! `FC_SHOT_ADS` raises them (#795). `FC_SHOT_CYCLE` holds each
 //! pose that far through the bolt cycle after a shot, as in `0.1,0.25,0.5`
 //! (#539). `FC_SHOT_NV` switches night vision on or off by pose, as in
 //! `0,1`, starting over after the last (#541). With `FC_SHOT_F5` set to a
@@ -65,6 +67,8 @@ pub(super) struct Shots {
     /// Whether night vision is on, by pose.
     goggles: Vec<bool>,
     ads: bool,
+    /// Hold the binoculars rather than the rifle.
+    binoculars: bool,
     dir: PathBuf,
     shot: usize,
     frame: u32,
@@ -97,6 +101,7 @@ impl Shots {
         Some(Self {
             poses,
             ads: std::env::var("FC_SHOT_ADS").is_ok_and(|v| v == "1"),
+            binoculars: std::env::var("FC_SHOT_BINOCULARS").is_ok_and(|v| v == "1"),
             rifles,
             cycle: std::env::var("FC_SHOT_CYCLE").map_or_else(
                 |_| vec![],
@@ -138,6 +143,10 @@ pub(super) fn pin(shots: Option<Res<Shots>>, mut p: ResMut<Player>) {
     };
     if let Some(&rifle) = shots.rifles.get(shots.shot % shots.rifles.len().max(1)) {
         p.rifle = rifle;
+    }
+    if shots.binoculars {
+        p.slot = crate::sim::WeaponSlot::Binoculars;
+        p.equip = 0.;
     }
     if let Some(pose) = shots.poses.get(shots.shot).copied() {
         if shots.ads {
@@ -303,6 +312,7 @@ mod tests {
             cycle: vec![],
             goggles: vec![],
             ads: false,
+            binoculars: false,
             dir: PathBuf::new(),
             shot: 0,
             frame: 0,
@@ -338,6 +348,7 @@ mod tests {
             cycle: vec![],
             goggles: vec![],
             ads: false,
+            binoculars: false,
             dir: PathBuf::new(),
             shot: 0,
             frame: 0,
