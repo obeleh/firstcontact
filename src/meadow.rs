@@ -6,6 +6,7 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use std::collections::HashMap;
 
 const TILE: f32 = 8.;
+const CLOSE_TILE: f32 = 5.;
 const TUFTS: usize = 3;
 /// How tall the blades of a mown lawn stand, in metres.
 const MOWN: f32 = 0.045;
@@ -36,15 +37,18 @@ pub(super) struct Meadow {
     pending: Vec<IVec2>,
     center: Option<IVec2>,
     ground: Ground,
+    close_center: Option<IVec2>,
+    close: HashMap<IVec2, Option<Entity>>,
+    blades: Option<Handle<foliage::Hedge>>,
 }
 
 pub(super) fn stream(
     mut commands: Commands,
-    map: Res<Range>,
+    (map, detail): (Res<Range>, Res<scene::Detail>),
     root: Single<Entity, With<scene::Scenery>>,
     camera: Single<&Transform, With<Camera3d>>,
     mut state: Local<Meadow>,
-    mut meshes: ResMut<Assets<Mesh>>,
+    (mut winds, mut meshes): (ResMut<Assets<foliage::Hedge>>, ResMut<Assets<Mesh>>),
     (mut materials, mut images): (ResMut<Assets<StandardMaterial>>, ResMut<Assets<Image>>),
 ) {
     if state.root != Some(*root) {
@@ -95,10 +99,58 @@ pub(super) fn stream(
             .pending
             .sort_by_key(|p| -(*p - center).length_squared());
     }
+    // Build at most one close patch per frame. The wind shader sinks the
+    // ribbons before the nearest missing patch (5 m), leaving filtered tufts.
+    let near = (*detail != scene::Detail::Performance)
+        .then(|| (camera.translation.xz() / CLOSE_TILE).floor().as_ivec2());
+    if state.close_center != near {
+        state.close_center = near;
+        state.close.retain(|p, e| {
+            if near.is_some_and(|c| (*p - c).abs().max_element() <= 1) {
+                return true;
+            }
+            if let Some(id) = e {
+                commands.entity(*id).despawn();
+            }
+            false
+        });
+    }
+    if let Some(center) = near
+        && state.close.len() < 9
+    {
+        let distance =
+            |p: IVec2| ((p.as_vec2() + 0.5) * CLOSE_TILE).distance_squared(camera.translation.xz());
+        let nearest = (-1..=1)
+            .flat_map(|x| (-1..=1).map(move |y| center + IVec2::new(x, y)))
+            .filter(|p| !state.close.contains_key(p))
+            .min_by(|a, b| distance(*a).total_cmp(&distance(*b)));
+        if let Some(p) = nearest {
+            let mesh = patch::<true>(&map, p, &state.ground);
+            let entity = mesh.map(|mesh| {
+                let mat = state.blades.get_or_insert_with(|| {
+                    let mut mat = foliage::hedge_material();
+                    mat.base.double_sided = false;
+                    mat.base.reflectance = scene::MATTE_REFLECTANCE;
+                    mat.base.perceptual_roughness = 1.;
+                    winds.add(mat)
+                });
+                commands
+                    .spawn((
+                        Mesh3d(meshes.add(mesh)),
+                        MeshMaterial3d(mat.clone()),
+                        Transform::IDENTITY,
+                        ChildOf(*root),
+                        bevy::light::NotShadowCaster,
+                    ))
+                    .id()
+            });
+            state.close.insert(p, entity);
+        }
+    }
     // Bound sampling per frame even on very large downloaded levels.
     for _ in 0..2 {
         let Some(p) = state.pending.pop() else { break };
-        let entity = patch(&map, p, &state.ground).map(|mesh| {
+        let entity = patch::<false>(&map, p, &state.ground).map(|mesh| {
             // The fade's dither measures to the mesh origin, so put it at the tile.
             let centre = tile_centre(p);
             commands
@@ -216,9 +268,89 @@ impl Ground {
     }
 }
 
-fn patch(map: &Range, tile: IVec2, ground: &Ground) -> Option<Mesh> {
-    let origin = tile.as_vec2() * TILE;
-    let centre = tile_centre(tile).xz();
+const BLADES: usize = 12;
+const NEAR: usize = 17;
+const _: () = assert!(NEAR * NEAR * BLADES * 7 <= u16::MAX as usize);
+
+#[derive(Default)]
+struct Patch {
+    positions: Vec<[f32; 3]>,
+    colors: Vec<[f32; 4]>,
+    uv: Vec<[f32; 2]>,
+    indices: Vec<u16>,
+}
+
+impl Patch {
+    fn crown(&mut self, rng: &mut Seed, point: Vec3, normal: Vec3, height: f32, lush: f32) {
+        // Share a terrain sample within a small crown, projecting each
+        // root onto its tangent plane. Two edges bend into a pointed tip.
+        let count =
+            (BLADES as f32 * (lush * 1.65 + rng.next() * 0.45 - 0.28).clamp(0., 1.)) as usize;
+        for _ in 0..count {
+            let dir = Vec2::from_angle(rng.next() * std::f32::consts::TAU);
+            let mut offset = vec3(dir.x, 0., dir.y) * rng.next() * 0.135;
+            offset.y = -offset.dot(normal) / normal.y;
+            let root = point + offset - Vec3::Y * 0.009;
+            let length = height * (0.55 + 0.65 * rng.next());
+            let lean =
+                (vec3(dir.x, 0., dir.y) * (0.22 + 0.94 * rng.next()) + Vec3::X * 0.18) * length;
+            let side = vec3(-dir.y, 0., dir.x) * (0.002 + 0.0038 * rng.next());
+            let mid = root + Vec3::Y * (length * 0.45) + lean * 0.09;
+            let shoulder = root + Vec3::Y * (length * 0.84) + lean * 0.44;
+            let tip = root + Vec3::Y * length + lean;
+            let shade = 0.62 + 0.62 * rng.next();
+            let dry = (1. - lush) * 0.44 + if rng.next() < 0.12 { 0.52 } else { 0. };
+            let tint = vec3(0.14, 0.24, 0.058).lerp(vec3(0.59, 0.48, 0.21), dry) * shade;
+            let k = self.positions.len() as u16;
+            let phase = rng.next() * 1.8;
+            for (v, t) in [
+                (root - side, 0.),
+                (root + side, 0.),
+                (mid - side * 0.87, 0.45),
+                (mid + side * 0.87, 0.45),
+                (shoulder - side * 0.48, 0.84),
+                (shoulder + side * 0.48, 0.84),
+                (tip, 1.),
+            ] {
+                self.positions.push(v.to_array());
+                self.colors
+                    .push((tint * (0.17 + t * 1.24)).extend(1.).to_array());
+                self.uv.push([phase, t * length]);
+            }
+            for j in 0..5 {
+                let i = k + j;
+                self.indices.extend([i + j % 2, i + 1 - j % 2, i + 2]);
+            }
+        }
+    }
+
+    fn finish(self) -> Option<Mesh> {
+        let Self {
+            positions,
+            colors,
+            uv,
+            indices,
+        } = self;
+        if positions.is_empty() {
+            return None;
+        }
+        let mut mesh = Mesh::new(
+            PrimitiveTopology::TriangleList,
+            bevy::asset::RenderAssetUsages::RENDER_WORLD,
+        );
+        mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0., 1., 0.]; positions.len()]);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uv);
+        mesh.insert_indices(Indices::U16(indices));
+        Some(mesh)
+    }
+}
+
+fn patch<const CLOSE: bool>(map: &Range, tile: IVec2, ground: &Ground) -> Option<Mesh> {
+    let width = if CLOSE { CLOSE_TILE } else { TILE };
+    let origin = tile.as_vec2() * width;
+    let centre = origin + width * 0.5;
     if ground.lawns.as_ref().is_some_and(|lawns| {
         !lawns
             .iter()
@@ -235,15 +367,12 @@ fn patch(map: &Range, tile: IVec2, ground: &Ground) -> Option<Mesh> {
         .collect();
     let mut rng =
         Seed((tile.x as u32).wrapping_mul(0x9e3779b9) ^ (tile.y as u32).wrapping_mul(0x85ebca6b));
-    let mut positions = Vec::new();
-    let mut colors = Vec::new();
-    let mut uv = Vec::new();
-    let mut indices = Vec::new();
-    const N: usize = 14;
-    const _: () = assert!(N * N * 8 <= u16::MAX as usize);
-    for i in 0..N * N {
+    let mut patch = Patch::default();
+    let n = if CLOSE { NEAR } else { 14 };
+
+    for i in 0..n * n {
         let p = origin
-            + vec2((i % N) as f32 + rng.next(), (i / N) as f32 + rng.next()) * (TILE / N as f32);
+            + vec2((i % n) as f32 + rng.next(), (i / n) as f32 + rng.next()) * (width / n as f32);
         let Some(h) = map.ray(
             vec3(p.x, crate::sim::maps::MAX_COORD, p.y),
             Vec3::NEG_Y,
@@ -271,14 +400,18 @@ fn patch(map: &Range, tile: IVec2, ground: &Ground) -> Option<Mesh> {
         }
         let angle = rng.next() * std::f32::consts::PI;
         let lush = growth(p * 0.37) * 0.65 + growth(p * 1.4) * 0.35;
-        let mut height = (0.055 + 0.26 * lush) * (0.68 + 0.55 * rng.next());
+        let mut height = (0.045 + 0.29 * lush) * (0.68 + 0.55 * rng.next());
         // A kept lawn is mown short and even (#466).
         if map.0.get(h.surface).is_some_and(|s| s.name == "lawn") {
             height = MOWN.lerp(height, 0.12);
         }
-        let tint = 0.68 + 0.31 * rng.next();
+        if CLOSE {
+            patch.crown(&mut rng, h.point, h.normal, height, lush);
+            continue;
+        }
+        let tint = 0.9 + 0.49 * rng.next();
         for a in [angle, angle + 0.94 + rng.next() * 1.25] {
-            let mut side = vec3(a.cos(), 0., a.sin()) * (0.18 + 0.18 * rng.next() + lush * 0.17);
+            let mut side = vec3(a.cos(), 0., a.sin()) * (0.21 + 0.23 * rng.next() + lush * 0.23);
             side.y = -side.dot(h.normal) / h.normal.y;
             let root = h.point - Vec3::Y * 0.018;
             // Gather the blades at the root and fan out at different heights.
@@ -286,39 +419,27 @@ fn patch(map: &Range, tile: IVec2, ground: &Ground) -> Option<Mesh> {
             let tip = h.point
                 + Vec3::Y * height * (1. - 0.55 * lean.abs())
                 + side.cross(Vec3::Y) * lean * height;
-            let spread = side * (0.53 + 0.24 * lean);
-            let k = positions.len() as u16;
+            let spread = side * (0.89 + 0.20 * lean);
+            let k = patch.positions.len() as u16;
             for v in [root - spread, root + spread, tip + side, tip - side] {
-                positions.push(v.to_array());
+                patch.positions.push(v.to_array());
             }
             // Use a complete tuft, never a rectangular slice through live blades.
             let u = (rng.next() * TUFTS as f32).floor() / TUFTS as f32;
             let end = u + 1. / TUFTS as f32;
-            uv.extend([[u, 1.], [end, 1.], [end, 0.], [u, 0.]]);
+            patch.uv.extend([[u, 1.], [end, 1.], [end, 0.], [u, 0.]]);
             let tip_color = [
                 tint * (1.22 - 0.42 * lush),
                 tint,
                 tint * (0.73 + lush * 0.3),
                 1.,
             ];
-            let base = [tint * 0.48, tint * 0.53, tint * 0.42, 1.];
-            colors.extend([base, base, tip_color, tip_color]);
-            indices.extend([k, k + 1, k + 2, k, k + 2, k + 3]);
+            let base = [tint * 0.65, tint * 0.68, tint * 0.55, 1.];
+            patch.colors.extend([base, base, tip_color, tip_color]);
+            patch.indices.extend([k, k + 1, k + 2, k, k + 2, k + 3]);
         }
     }
-    if positions.is_empty() {
-        return None;
-    }
-    let mut mesh = Mesh::new(
-        PrimitiveTopology::TriangleList,
-        bevy::asset::RenderAssetUsages::RENDER_WORLD,
-    );
-    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0., 1., 0.]; positions.len()]);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uv);
-    mesh.insert_indices(Indices::U16(indices));
-    Some(mesh)
+    patch.finish()
 }
 
 // One shared sheet of bent, tapered blades, scattered clover and pale seed heads.
@@ -329,28 +450,39 @@ fn blades() -> Image {
     let mut rng = Seed(256);
     for i in 0..245 {
         let base = rng.next() * W as f32;
-        let bend = (rng.next() - 0.5) * 146.;
+        let bend = (rng.next() - 0.5) * 192.;
         let height = if i % 17 == 0 {
             184
         } else {
             (63. + rng.next() * 110.) as usize
         };
-        let shade = 0.58 + 0.54 * rng.next();
+        let shade = 0.68 + 0.56 * rng.next();
         for y in 0..height {
             let t = y as f32 / height as f32;
-            let x = (base + bend * t * t) as i32;
-            let seed = i % 17 == 0 && t > 0.85;
-            let radius = if seed { 2 } else { (3.5 * (1. - t)) as i32 };
-            for dx in -radius..=radius {
-                let idx = ((H - 1 - y) * W + (x + dx).rem_euclid(W as i32) as usize) * 4;
-                let b = shade * (0.41 + t * 0.68) * if dx < 0 { 0.83 } else { 1. };
+            let x = base + bend * t * t;
+            let seed = i % 17 == 0 && t > 0.91;
+            // Cover subpixel tips and taper both ends of a seed head.
+            let radius = if seed {
+                1.65 * ((t - 0.91) * std::f32::consts::PI / 0.09).sin()
+            } else {
+                3.15 * (1. - t) + 0.36
+            };
+            let span = radius.ceil() as i32 + 1;
+            for dx in -span..=span {
+                let alpha = (radius + 0.5 - (dx as f32 - x.fract()).abs()).clamp(0., 1.);
+                let idx = ((H - 1 - y) * W + (x as i32 + dx).rem_euclid(W as i32) as usize) * 4;
+                let coverage = (alpha * 255.) as u8;
+                if coverage <= pixels[idx + 3] {
+                    continue;
+                }
+                let b = shade * (0.52 + t * 0.65) * if dx < 0 { 0.83 } else { 1. };
                 let rgb = if seed {
                     [205., 181., 104.]
                 } else {
-                    [131., 151., 62.]
+                    [153., 165., 82.]
                 };
                 pixels[idx..idx + 3].copy_from_slice(&rgb.map(|c| (c * b) as u8));
-                pixels[idx + 3] = 255;
+                pixels[idx + 3] = coverage;
             }
         }
     }
@@ -374,7 +506,7 @@ fn blades() -> Image {
         let x = i % width;
         let edge = x.min(width - 1 - x) as f32 / width as f32;
         let rise = 1. - (i / W) as f32 / H as f32;
-        let margin = 0.018 + 0.19 * rise * rise;
+        let margin = 0.015 + 0.115 * rise * rise;
         let fade = ((edge - margin) * 6.).clamp(0., 1.);
         let root = ((rise - 0.065 * rng.next()) * 9.).clamp(0., 1.);
         pixel[3] = (pixel[3] as f32 * fade * root) as u8;
@@ -397,7 +529,28 @@ mod tests {
     use super::*;
 
     fn patch(map: &Range, tile: IVec2) -> Option<Mesh> {
-        super::patch(map, tile, &Ground::new(map))
+        super::patch::<false>(map, tile, &Ground::new(map))
+    }
+
+    #[test]
+    fn wind_leaves_roots_pinned_and_weights_both_edges_equally() {
+        let mut patch = Patch::default();
+        patch.crown(&mut Seed(4), Vec3::Y * 18., Vec3::Y, 0.22, 1.);
+        assert_eq!(patch.uv.len(), BLADES * 7);
+        for (points, weights) in patch
+            .positions
+            .as_chunks::<7>()
+            .0
+            .iter()
+            .zip(patch.uv.as_chunks::<7>().0)
+        {
+            assert_eq!(weights[0][1], 0.);
+            assert!(weights[6][1] > 0.);
+            for (p, w) in points.iter().zip(weights) {
+                assert_eq!(w[0], weights[0][0]);
+                assert!((w[1] - (p[1] - points[0][1])).abs() < 0.00001);
+            }
+        }
     }
 
     #[test]
@@ -443,7 +596,7 @@ mod tests {
         for x in -7..=6 {
             for z in -9..=6 {
                 let tile = IVec2::new(x, z);
-                let count = |g| super::patch(&map, tile, g).map(|m| m.count_vertices());
+                let count = |g| super::patch::<false>(&map, tile, g).map(|m| m.count_vertices());
                 assert_eq!(count(&ground), count(&reference), "{tile:?}");
             }
         }

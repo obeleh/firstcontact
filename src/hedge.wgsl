@@ -1,4 +1,4 @@
-#import bevy_pbr::{mesh_functions, view_transformations::position_world_to_clip}
+#import bevy_pbr::{mesh_view_bindings::view, mesh_functions, view_transformations::position_world_to_clip}
 #ifdef PREPASS_PIPELINE
 #import bevy_pbr::prepass_io::{Vertex, VertexOutput}
 #import bevy_render::globals::Globals
@@ -21,8 +21,19 @@ fn vertex(v: Vertex) -> VertexOutput {
     var out: VertexOutput;
     let model = mesh_functions::get_world_from_local(v.instance_index);
     var world = mesh_functions::mesh_position_local_to_world(model, vec4(v.position, 1.0));
+#ifdef VERTEX_UVS_A
+    // Privet has no UVs. Meadow ribbons store phase variation and elevation above the root.
+    // Nearby blades share gusts but have different stiffness and flutter.
+    out.uv = v.uv;
+    let phase = dot(world.xz, vec2(1.35, 0.74)) + v.uv.x;
+    let height = v.uv.y * min(21.0, v.uv.y * 115.0);
+    let range = distance(world.xyz, view.world_position);
+    let visible = smoothstep(0.23, 0.55, range) * (1.0 - smoothstep(2.65, 4.5, range));
+    world.y -= (1.0 - visible) * (v.uv.y + 0.12);
+#else
     let phase = dot(model[3].xz, vec2(0.36, 0.21));
     let height = max(world.y - model[3].y, 0.0);
+#endif
 #ifdef PREPASS_PIPELINE
 #ifdef MOTION_VECTOR_PREPASS
     out.previous_world_position = world + bend(globals.time - globals.delta_time, phase, height);
