@@ -195,6 +195,11 @@ def smoothstep(e0, e1, x):
     return t * t * (3 - 2 * t)
 
 
+def shade(c, k):
+    """Scale a 0xRRGGBB colour's value by k, clamped."""
+    return sum(min(255, int(((c >> s) & 0xFF) * k)) << s for s in (16, 8, 0))
+
+
 def seg_dist(p, a, b):
     """Distance from p to segment ab, the position t along it, and the side."""
     (px, py), (ax, ay), (bx, by) = p, a, b
@@ -367,9 +372,20 @@ def wall(f, a0, b0, a1, b1, y0, y1, color, openings=(), name="wall", t=WALL_T, l
             width = s1 - s0
             fdeco(f, "box", a + oa * off, (lo + hi) / 2, b + ob * off,
                   (width, hi - lo, 0.013), 0xD4D4C4 if zinc else 0xD4B084,
-                  0.53 if zinc else 0.89, 0.28 if zinc else 0., local=yaw_q(-yaw),
+                  0.62 if zinc else 0.89, 0.06 if zinc else 0., local=yaw_q(-yaw),
                   texture="metal_shutter" if zinc else "planks",
                   repeats=(width / 1.65, (hi - lo) / 2.8, 0.01))
+            if zinc and hi > 0.4:
+                # Pressed corrugations: pale crowns standing proud of the
+                # sheet, so each tin wall carries vertical moonlit ribs and
+                # dark grooves at range; every fifth sheet edge rusted.
+                n = int(width / 0.26)
+                lo3 = max(lo, -0.1)
+                for k in range(n):
+                    s2 = s0 + (k + 0.5) * width / n
+                    ra, rb = a0 + ua * s2 + oa * (off + 0.03), b0 + ub * s2 + ob * (off + 0.03)
+                    fdeco(f, "box", ra, (lo3 + hi) / 2, rb, (0.06, hi - lo3, 0.035),
+                          0xC9CCC4 if k % 5 else 0xA88466, 0.55, 0.05, local=yaw_q(-yaw))
         if skin:
             lo2 = max(lo, -0.05)
             off = t / 2 + 0.006
@@ -596,7 +612,7 @@ def shack(u, v, lu, lv, yaw_deg, door_side=1):
     # Corrugation ribs on the exposed upper side, and a storm lamp under the eave.
     for rib in range(-10, 11):
         fdeco(f, "box", rib * sa / 10, (front + back) / 2 + 0.085, 0,
-              (0.065, 0.06, lu + 0.68), 0xCDC7B5, 0.47, 0.38, local=axis_q((1, 0, 0), tilt))
+              (0.065, 0.06, lu + 0.68), 0xD6D2C4, 0.5, 0.06, local=axis_q((1, 0, 0), tilt))
     x, z = f.at(-sa * 0.63, sb * door_side + 0.23 * door_side)
     deco("cylinder", (x, 2.03, z), (0.19, 0.23, 0.19), 0xFFC67F, emissive=[46., 23., 9.])
     deco("cylinder", (x, 2.17, z), (0.31, 0.06, 0.31), 0x453A2F)
@@ -655,18 +671,23 @@ def shack(u, v, lu, lv, yaw_deg, door_side=1):
     fdeco(f, "box", sa * 0.62, 1.55, ds * (sb + 0.08), (0.55, 0.36, 0.015), 0x6F7A6A, 0.7, 0.45,
           local=axis_q((0, 0, 1), 0.06))
     # Corrugated sheet skin on the tin walls, the back window framed in timber
-    # and hung with sacking, and a slatted vent under the high eave.
-    fdeco(f, "box", 0, back / 2 - 0.25, -ds * (sb + 0.055), (lv - 0.1, back - 0.55, 0.012), 0x55585A, 0.75,
-          0.45, texture="metal_shutter", repeats=(lv / 0.8, 1.6, 0.01))
-    fdeco(f, "box", sa + 0.065, back / 2 - 0.25, 0, (0.012, back - 0.55, lu - 0.1), 0x4C5254, 0.75, 0.45,
+    # with a slatted vent under the high eave.
+    # Weathered galvanised grey, pale enough to catch the moon from across
+    # the map instead of reading as a dark box.
+    # Stop the galvanised skirt at the sill, leaving the firing gap open.
+    fdeco(f, "box", 0, 0.55, -ds * (sb + 0.055), (lv - 0.1, 1.05, 0.012), 0xA9ADAA, 0.72,
+          0.06, texture="metal_shutter", repeats=(lv / 0.8, 1.1, 0.01))
+    fdeco(f, "box", sa + 0.065, back / 2 - 0.25, 0, (0.012, back - 0.55, lu - 0.1), 0x9DA3A2, 0.72, 0.06,
           texture="metal_shutter", repeats=(0.01, 1.6, lu / 0.8))
+    # The roof's own corrugated sheet, its ribs running down the fall.
+    pa, py, pb = on_roof(0, 0.04, 0)
+    fdeco(f, "box", pa, py, pb, (lv + 0.48, 0.012, lu + 0.66), 0xA3A6A2, 0.6, 0.08, local=roof_q,
+          texture="metal_shutter", repeats=((lv + 0.48) / 0.7, 0.01, 1.0))
     wa = sa - sa * 0.7
     for y, sz in ((1.1, (1.1, 0.08, 0.08)), (1.8, (1.1, 0.08, 0.08))):
         fdeco(f, "box", wa, y, -ds * (sb + 0.08), sz, TIMBER, 0.95)
     for da in (-0.5, 0.5):
         fdeco(f, "box", wa + da, 1.45, -ds * (sb + 0.08), (0.08, 0.78, 0.08), TIMBER, 0.95)
-    fdeco(f, "box", wa - 0.18, 1.5, -ds * (sb - 0.02), (0.5, 0.62, 0.02), 0x7E6A4C, 0.98,
-          local=axis_q((0, 0, 1), 0.08))
     gap_lo, gap_hi = back, on_roof(0, 0.0, -sb * ds)[1]
     if gap_hi - gap_lo > 0.12:
         for i in range(-7, 8):
@@ -784,16 +805,19 @@ def rubble(f, a, b, seed, n=7):
         # outcrop (a domed core, split shoulders and fallen spalls) sits over
         # it so the stone, not a tiled slab, is what the player sees and hits.
         fbox(f, "stone", a, 0.2, b, 2.0, 0.5, 1.6, SANDSTONE, collision_only=True)
-        stone_cover(f, a, b, seed, (0x9C8C74, 0x8A7C68, 0xB09E82))
-        # Exposed, tilted faces taper into the sand instead of forming a
-        # rectangular row of four identical dark rocks over the rubble.
+        stone_cover(f, a, b, seed, (0xB49B7C, 0xA08A70, 0xC4AC8C))
+        # Half sanded over: a rounded drift hump over the low cover, so in the
+        # open lane it reads as a wind-buried rock knoll, with only the
+        # stone's crown and a single scanned rock edge breaking the sand,
+        # instead of a dark slab lying on the dunes.
+        fdeco(f, "sphere", a, 0.03, b, (2.36, 0.84, 1.96), 0xD3BD9A, 0.98,
+              local=yaw_q(0.2), texture="sand", repeats=(0.6, 0.18, 0.5))
         rng = Rng(349 * seed)
-        for side in (-1, 1):
-            x, z = f.at(a + side * 0.47, b + rng(-0.2, 0.2))
-            yaw = rng(-0.33, 0.33)
-            slope = axis_q((0, 0, 1), -side * rng(0.12, 0.28))
-            scenery.append({"name": "rock", "pos": [r4(x), r4(f.y - 0.16), r4(z)],
-                            "rot": f.rot(q_mul(yaw_q(yaw), slope)), "scale": [7.6, rng(4.0, 5.3), 5.5]})
+        side = 1 if seed % 2 else -1
+        x, z = f.at(a + side * 0.4, b + rng(-0.2, 0.2))
+        slope = axis_q((0, 0, 1), -side * rng(0.18, 0.3))
+        scenery.append({"name": "rock", "pos": [r4(x), r4(f.y - 0.3), r4(z)],
+                        "rot": f.rot(q_mul(yaw_q(rng(-0.33, 0.33)), slope)), "scale": [6.4, 3.6, 5.0]})
         return
     rnd = seed
     for i in range(n):
@@ -863,9 +887,11 @@ def wreck(u, v, yaw_deg):
     RUST, CHAR = 0x5C3622, 0x2A2420
     fbox(f, "metal", 0, 0.42, 0, 1.75, 0.75, 4.3, RUST, collision_only=True)
     fbox(f, "metal", 0, 1.33, 0.25, 1.55, 0.08, 1.9, RUST, collision_only=True)
-    # Sun-bleached powder-blue paint, faded to chalk on the upper surfaces,
-    # rotted through to orange-brown rust along the sills and arches.
-    PAINT, PAINT_TOP, PAINT_D, RUST_L = 0xA3B4B5, 0xDDD8CD, 0x788589, 0x8A5232
+    # Round 37 read best: a sun-faded duck-egg blue body, darker than the
+    # moonlit sand on its flanks, chalky where the roof and shoulders catch
+    # the moon, with rust only at the sills, arches and dents.
+    PAINT, PAINT_TOP, PAINT_D, RUST_L = 0x4F6E7C, 0x9DB6C0, 0x3A505A, 0x8A4A2A
+    EDGE_HI = 0xC8D8DE  # chalky moonlit crown on roof and waist edges
     flat = axis_q((0, 0, 1), math.pi / 2)  # cylinder axis across the car
     along = axis_q((1, 0, 0), math.pi / 2)  # cylinder axis along the car
     fdeco(f, "box", 0, 0.36, 0, (1.68, 0.5, 3.86), PAINT_D, 0.78, 0.3)  # lower tub
@@ -884,13 +910,18 @@ def wreck(u, v, yaw_deg):
     # sloping down to the boot, and the caved roof skin with rain gutters.
     for side in (-1, 1):
         a = side * 0.72
-        fdeco(f, "box", a, 1.06, -0.9, (0.07, 0.6, 0.09), PAINT_D, 0.8, 0.35, local=axis_q((1, 0, 0), 0.62))
-        fdeco(f, "box", a, 1.06, 0.35, (0.06, 0.5, 0.08), PAINT_D, 0.8, 0.35)  # B pillar
+        # Pillars thick enough that the cabin outline survives at 60 m.
+        fdeco(f, "box", a, 1.06, -0.9, (0.1, 0.6, 0.12), PAINT_D, 0.8, 0.35, local=axis_q((1, 0, 0), 0.62))
+        fdeco(f, "box", a, 1.06, 0.35, (0.1, 0.5, 0.14), PAINT_D, 0.8, 0.35)  # B pillar
         fdeco(f, "box", a, 1.06, 1.42, (0.06, 0.62, 0.5), PAINT, 0.78, 0.3, local=axis_q((1, 0, 0), -0.66))
-        fdeco(f, "cylinder", a + side * 0.04, 1.32, 0.25, (0.06, 1.9, 0.06), PAINT_D, 0.8, 0.35, local=along)
-    fdeco(f, "box", 0, 1.3, -0.68, (1.5, 0.07, 0.08), RUST, 0.9, 0.4)  # screen header
+        fdeco(f, "cylinder", a + side * 0.04, 1.32, 0.25, (0.06, 1.9, 0.06), EDGE_HI, 0.6, 0.1, local=along)
+        # Chalky crown along the waist line: the moon's edge highlight that
+        # draws the body's long horizontal at range.
+        fdeco(f, "cylinder", side * 0.8, 0.78, 0.02, (0.05, 3.5, 0.05), EDGE_HI, 0.6, 0.1, local=along)
+    fdeco(f, "box", 0, 1.3, -0.68, (1.5, 0.07, 0.08), PAINT_D, 0.85, 0.3)  # screen header
     fdeco(f, "box", 0, 0.84, -1.12, (1.5, 0.06, 0.08), RUST, 0.9, 0.4)  # scuttle
-    fdeco(f, "box", 0, 1.35, 0.25, (1.5, 0.05, 1.86), PAINT_TOP, 0.74, 0.3)
+    fdeco(f, "box", 0, 1.35, 0.25, (1.5, 0.05, 1.86), 0xAFC4CC, 0.7, 0.1)  # moonlit roof skin
+    # Leave clear sightlines through the burnt-out cabin.
     fdeco(f, "sphere", 0.12, 1.37, 0.2, (0.95, 0.06, 0.85), 0x6A4A34, 0.9, 0.3)  # caved, rusted dent
     fdeco(f, "box", -0.35, 1.12, -0.88, (0.55, 0.3, 0.015), 0x8FA4A8, 0.15, 0.2, opacity=0.35,
           local=q_mul(axis_q((1, 0, 0), 0.62), axis_q((0, 0, 1), 0.2)))  # last shard of glass
@@ -909,7 +940,11 @@ def wreck(u, v, yaw_deg):
         for b in (-1.35, 1.35):
             fdeco(f, "cylinder", a, 0.22, b, (0.98, 0.04, 0.98), 0x14110E, 0.95, local=flat)  # wheel well
             fdeco(f, "cylinder", a * 1.01, 0.2, b, (0.5, 0.06, 0.5), CHAR, 0.85, 0.4, local=flat)  # bare rim
-            fdeco(f, "cylinder", a * 0.995, 0.26, b, (1.14, 0.02, 1.14), RUST_L, 0.92, 0.2, local=flat)
+            fdeco(f, "cylinder", a * 0.995, 0.26, b, (1.14, 0.02, 1.14), 0x7E949C, 0.8, 0.1, local=flat)  # arch lip
+            if side > 0 or b > 0:  # three perished tyres still on, sunk to the hub
+                fdeco(f, "cylinder", side * 0.855, 0.17, b, (0.72, 0.18, 0.72), 0x1A1816, 0.97, local=flat)
+                fdeco(f, "cylinder", side * 0.94, 0.17, b, (0.36, 0.03, 0.36), 0x4A4440, 0.6, 0.6,
+                      local=flat)
         for b, h, w in ((-0.55, 0.24, 0.7), (0.4, 0.18, 0.55), (0.95, 0.3, 0.42)):
             fdeco(f, "box", a * 1.012, 0.36 + 0.04 * math.sin(b * 5), b, (0.012, h, w), RUST_L, 0.92, 0.2,
                   local=axis_q((1, 0, 0), 0.25 * b))
@@ -922,7 +957,7 @@ def wreck(u, v, yaw_deg):
     # The front and back: grille slats, empty headlight sockets, bumpers
     # (one corner hanging), tail-light holes and an exhaust stub.
     for b, w in ((-2.17, 1.8), (2.17, 1.78)):
-        fdeco(f, "box", 0, 0.34, b, (w, 0.14, 0.12), 0x3A3634, 0.55, 0.7)
+        fdeco(f, "box", 0, 0.34, b, (w, 0.14, 0.12), 0x8E9598, 0.5, 0.3)  # dull chrome bumper
     for i in range(5):
         fdeco(f, "box", -0.4 + i * 0.2, 0.55, -2.15, (0.05, 0.2, 0.03), CHAR, 0.7, 0.6)
     for a in (-0.6, 0.6):
@@ -937,7 +972,7 @@ def wreck(u, v, yaw_deg):
     fdeco(f, "box", -1.92, 0.1, 0.55, (0.012, 0.3, 0.5), RUST_L, 0.92, 0.2,
           local=q_mul(axis_q((0, 0, 1), 1.45), yaw_q(0.4)))
     fdeco(f, "cylinder", 2.2, 0.05, -2.6, (0.7, 0.24, 0.7), 0x161412, 0.95, local=axis_q((1, 0, 0), 0.35))
-    fdeco(f, "sphere", 1.1, 0.0, 0.4, (1.6, 1.0, 4.6), 0x796351, 0.98)
+    fdeco(f, "sphere", 1.1, 0.0, 0.4, (1.6, 1.0, 4.6), 0xC8AC86, 0.98)
     fdeco(f, "sphere", -1.0, -0.15, -0.8, (1.2, 0.55, 2.6), 0xCDB08A, 0.98)
     fdeco(f, "sphere", 0.2, -0.1, 2.5, (2.2, 0.45, 1.3), 0xCDB08A, 0.98)
 
@@ -1025,18 +1060,44 @@ def boulder(u, v, scale, yaw_deg):
     x, z = world(u, v)
     y = height(u, v) - 0.15 * scale * 0.14
     rot = yaw_q(math.radians(yaw_deg))
-    scenery.append({"name": "rock", "pos": [r4(x), r4(y), r4(z)], "rot": rot,
-                    "scale": [scale, scale * 0.9, scale]})
+    # The scanned rock is kept only as a sunken, shadowed foot inside the
+    # cover box; what the player sees is a wind-carved sandstone boulder.
+    scenery.append({"name": "rock", "pos": [r4(x), r4(y - 0.035 * scale), r4(z)], "rot": rot,
+                    "scale": [scale * 0.9, scale * 0.55, scale * 0.92]})
     solid("stone", (x, y + 0.06 * scale, z), (0.14 * scale, 0.11 * scale, 0.27 * scale), SANDSTONE,
           rot, collision_only=True)
-    # Round off the broad, flat rock meshes with overlapping weathered
-    # sandstone crowns contained within the existing cover envelope.
-    for i, (offset, width, length, rise) in enumerate((
-        (-0.056, 0.132, 0.154, 0.095), (0.03, 0.124, 0.163, 0.11), (0.088, 0.115, 0.089, 0.084)
-    )):
-        dx, _, dz = q_rot(rot, (0, 0, offset * scale))
-        deco("sphere", (x+dx, y+rise*scale*0.49, z+dz), (width*scale,rise*scale,length*scale),
-             (0xC19B73,0xCEAF8F,0xB89B7C)[i], 0.98, 0., rot, texture="sandstone", repeats=(1,1,1))
+    # A rounded, wind-carved sandstone boulder that hugs the existing cover
+    # box (0.14 x 0.11 x 0.27 of scale, base at y): a domed core, a lower
+    # shoulder at each end, a lighter moon-caught cap, sheared facets on the
+    # flanks and a dark undercut skirt where the sand has scoured its foot,
+    # so it reads as one heavy rock with a clear silhouette, not a slab.
+    # No lobe stands more than a few centimetres proud of the collision.
+    s = scale
+    r = Rng(int(abs(x) * 37 + abs(z) * 11 + s))
+
+    def lobe(a, h, b, size, tone, tilt=(0.0, 0.0), shape="sphere", tex="sandstone"):
+        dx, _, dz = q_rot(rot, (a * s, 0, b * s))
+        q = q_mul(rot, q_mul(axis_q((1, 0, 0), tilt[0]), axis_q((0, 0, 1), tilt[1])))
+        sz = tuple(c * s for c in size)
+        deco(shape, (x + dx, y + h * s, z + dz), sz, tone, 0.97, 0.0, q, texture=tex,
+             repeats=(max(0.3, sz[0] * 0.35), max(0.3, sz[1] * 0.35), max(0.3, sz[2] * 0.35)))
+
+    LIT, MID, DEEP, FOOT = 0xD2B996, 0xBFA17E, 0xA4876A, 0x5E5246
+    lobe(0, 0.008, 0, (0.168, 0.034, 0.292), FOOT)  # scoured, shadowed undercut
+    lobe(0, 0.046, 0.012, (0.15, 0.12, 0.205), MID, (r(-0.06, 0.06), r(-0.05, 0.05)))  # domed core
+    lobe(0.006, 0.034, 0.086, (0.138, 0.096, 0.11), DEEP, (0.12, r(-0.08, 0.08)))  # back shoulder
+    lobe(-0.006, 0.03, -0.084, (0.142, 0.084, 0.112), MID, (-0.1, r(-0.08, 0.08)))  # front shoulder
+    lobe(0.012, 0.086, -0.012, (0.104, 0.052, 0.142), LIT, (r(-0.08, 0.08), 0.1))  # moon-caught cap
+    lobe(-0.02, 0.07, 0.06, (0.09, 0.05, 0.09), LIT, (0.15, -0.12))  # second crown, breaks the top
+    # Sheared bedding faces on both flanks and at one end: flat planes that
+    # catch the moon crisply against the rounded mass.
+    for side in (-1, 1):
+        lobe(side * 0.058, 0.05, r(-0.03, 0.03), (0.018, 0.068, 0.12), (LIT if side < 0 else DEEP),
+             (r(-0.1, 0.1), side * 0.28), "box")
+    lobe(0, 0.045, -0.121, (0.1, 0.06, 0.016), DEEP, (-0.35, r(-0.15, 0.15)), "box")
+    # Bedding lines: thin darker bands wrapped round the core.
+    for h, w in ((0.032, 0.153), (0.064, 0.146)):
+        lobe(0, h, 0.01, (w, 0.006, 0.236), 0x8A7058)
     outcrop(x, z, scale, yaw_deg)
 
 
@@ -1047,27 +1108,31 @@ def outcrop(x, z, scale, yaw_deg):
     r = Rng(int(abs(x) * 131 + abs(z) * 17 + scale))
     reach = 0.16 * scale
     f = Frame(x, z, math.radians(yaw_deg))
-    for i in range(26):
+    # Talus: a few rounded sandstone spalls hugging the foot, the larger ones
+    # on the lee side where they fell, then a thin trail of gravel. Rounded
+    # and warm so they read as broken boulder, not as dark tiles in the sand.
+    for i in range(16):
         ang = r(0, 2 * math.pi)
-        d = reach * r(0.95, 1.9) if i < 18 else reach * r(1.6, 3.0)
+        d = reach * r(0.95, 1.5) if i < 9 else reach * r(1.5, 2.6)
         a, b = d * math.cos(ang) * 0.6, d * math.sin(ang)
         px, pz = f.at(a, b)
-        s = r(0.15, 0.42) if i < 18 else r(0.06, 0.16)
-        tone = (0xA8957A, 0x948470, 0xB8A68A)[i % 3]
-        if i % 3 == 0:
-            deco("sphere", (px, hw(px, pz) - s * 0.15, pz), (s * 1.6, s * 0.7, s * 1.2), tone, 0.95, 0.0,
-                 ground_q(px, pz, r(0, 6.3)))
-        else:
-            deco("box", (px, hw(px, pz) + s * 0.12, pz), (s * 1.7, s * 0.45, s * 1.1), tone, 0.95, 0.0,
-                 ground_q(px, pz, r(0, 6.3), r(-0.35, 0.35), r(-0.3, 0.3)),
-                 texture="concrete", repeats=(s * 0.8, s * 0.25, s * 0.55))
+        s = r(0.16, 0.36) if i < 9 else r(0.06, 0.14)
+        tone = (0xB89C7C, 0xA48A6E, 0xC6AE8E)[i % 3]
+        deco("sphere", (px, hw(px, pz) - s * 0.12, pz), (s * 1.6, s * 0.75, s * 1.2), tone, 0.96, 0.0,
+             ground_q(px, pz, r(0, 6.3), r(-0.25, 0.25), r(-0.2, 0.2)), texture="sandstone",
+             repeats=(max(0.2, s * 0.6), 0.2, max(0.2, s * 0.45)))
+    # A drift trailing off one end, a soft sand tail that grounds the
+    # boulder (ankle high, no cover).
+    px, pz = f.at(0.0, reach * 1.6)
+    deco("sphere", (px, hw(px, pz) - 0.14, pz), (reach * 2.4, 0.5, reach * 1.05), 0xCDB492, 0.98, 0.0,
+         ground_q(px, pz, f.yaw - math.pi / 2), texture="sand", repeats=(2.0, 0.2, 1.0))
     for i in range(3):  # bedrock knuckles: low, wind-rounded humps
         ang = r(0, 2 * math.pi)
         a, b = reach * 1.25 * math.cos(ang) * 0.6, reach * 1.25 * math.sin(ang)
         px, pz = f.at(a, b)
         w = r(0.9, 1.6)
-        deco("sphere", (px, hw(px, pz) - 0.06, pz), (w, 0.36, w * 0.62), 0x9A8A70, 0.95, 0.0,
-             ground_q(px, pz, r(0, 6.3), r(-0.1, 0.1)), texture="concrete", repeats=(w * 0.4, 0.1, w * 0.25))
+        deco("sphere", (px, hw(px, pz) - 0.06, pz), (w, 0.36, w * 0.62), 0xA88E70, 0.96, 0.0,
+             ground_q(px, pz, r(0, 6.3), r(-0.1, 0.1)), texture="sandstone", repeats=(w * 0.4, 0.2, w * 0.25))
 # --- The north half (mirrored below) ---------------------------------------------------------
 
 # Village: adobe houses round the oasis.
@@ -1213,11 +1278,23 @@ solid("water", (0, -0.9, pz), (60, 0.6, pw), 0x3A3626)
 # headings, so the ripple light never lines up into a visible tile. The
 # shoreline is wherever the sand rises through the water: irregular, with no
 # flat disks or seams of our own.
-deco("box", (0, -0.15, pz), (60, 0.04, pw), 0x0C434E, 0.84, 0.0, opacity=0.84)
-deco("box", (0, -0.128, pz), (60, 0.008, pw), 0x217E98, 0.46, 0.0, opacity=0.92,
-     texture="pool", repeats=(60 / 4.5, 0.01, pw / 4.5))
-deco("box", (0, -0.138, pz), (74, 0.008, 78), 0x418592, 0.59, 0.0, yaw_q(0.61), opacity=0.22,
-     texture="pool", repeats=(74 / 11.0, 0.01, 78 / 11.0))
+# The surface sits 0.34 m over the wading floor (-0.6), low enough that the
+# waterline falls on the steeper part of the basin: a clean, narrow lip of
+# shallows instead of a broad pale shelf with a stepped outline.
+WATER = -0.258
+deco("box", (0, WATER - 0.022, pz), (60, 0.04, pw), 0x04161C, 0.84, 0.0, opacity=0.9)
+# At night the pool is a dark mirror, not a lit turquoise bed: the caustic
+# texture is tinted almost black so its bright veins no longer read as sand
+# ripples, the tile is broad so the normals stay soft at range, and the
+# surface is glossy so the moon path, lantern streaks and the blue sky
+# reflection carry the water instead. Both ripple sheets turn off the view
+# axes and cross at a wide angle, with unrelated tile sizes, so no grid
+# lines up along the pool. Any rotation of the 60 x 64 m sheet still covers
+# the 27 m pool.
+deco("box", (0, WATER, pz), (60, 0.008, pw), 0x0A2C38, 0.16, 0.0, yaw_q(0.37), opacity=0.95,
+     texture="pool", repeats=(60 / 21.0, 0.01, pw / 21.0))
+deco("box", (0, WATER - 0.01, pz), (74, 0.008, 78), 0x0E2E38, 0.3, 0.0, yaw_q(-0.52), opacity=0.12,
+     texture="pool", repeats=(74 / 23.7, 0.01, 78 / 23.7))
 # Wet sand: overlapping damp lobes where the water laps the shore.
 start = len(decorations)
 r = Rng(777)
@@ -1227,7 +1304,7 @@ for i in range(46):
     u, v = POOL[0] + rr * math.cos(theta), POOL[1] + rr * math.sin(theta)
     x, z = world(u, v)
     w = r(2.6, 4.0)
-    deco("sphere", (x, max(hw(x, z), -0.18) - 0.1, z), (w, 0.22, r(1.2, 1.9)), 0x897456, 0.89, 0.0,
+    deco("sphere", (x, max(hw(x, z), WATER - 0.06) - 0.1, z), (w, 0.22, r(1.2, 1.9)), 0x6C5A42, 0.62, 0.0,
          yaw_q(theta + r(-0.2, 0.2)))
 # Reed beds in the shallows: tapered reed tufts (cut-out cards, no bare
 # sticks) grouped in irregular stands, tall and dense in the middle of a
@@ -1260,7 +1337,7 @@ for i in range(16):
         reed_stand(cx, cz, int(r(3, 6.9)), r(0.8, 1.4), r(1.5, 2.2))
 
 
-def waterline(theta, level=-0.125):
+def waterline(theta, level=WATER + 0.003):
     """Radius factor where the sand rises through the water surface."""
     lo, hi = 0.85, 1.3
     for _ in range(22):
@@ -1289,11 +1366,11 @@ for i in range(64):
     k = waterline(theta)
     tang = theta + math.pi / 2
     x, z = shore(theta, k * r(1.0, 1.025))
-    deco("sphere", (x, max(hw(x, z), -0.14) - 0.065, z), (r(2.2, 3.4), 0.20, r(0.9, 1.4)), 0x443626, 0.91,
+    deco("sphere", (x, max(hw(x, z), WATER - 0.012) - 0.065, z), (r(2.2, 3.4), 0.20, r(0.9, 1.4)), 0x2B231B, 0.38,
          0.0, yaw_q(tang + math.pi / 2 + r(-0.15, 0.15)))
     if i % 2 == 0:
         x, z = shore(theta, k * r(1.1, 1.17))
-        deco("sphere", (x, hw(x, z) - 0.045, z), (r(1.4, 2.8), 0.1, r(0.3, 0.6)), 0xD4C9AE, 0.97, 0.0,
+        deco("sphere", (x, hw(x, z) - 0.045, z), (r(1.4, 2.8), 0.1, r(0.3, 0.6)), 0xB9AD92, 0.97, 0.0,
              yaw_q(tang + math.pi / 2 + r(-0.3, 0.3)))
 # Sandstone shelves break the hard perimeter at the feet of the palms.
 # Sink the edge cobbles into the local bed and keep them ankle high.
@@ -1379,6 +1456,7 @@ for i in range(68):
 # enough that their shadows end before the arena.
 start = len(decorations)
 r = Rng(2468)
+value = Rng(1357)
 for rank, (dist, count) in enumerate(((178.0, 15), (240.0, 11))):
     for i in range(count):
         theta = math.pi * (i + r(0.2, 0.8)) / count  # plan angle, north half
@@ -1397,6 +1475,11 @@ for rank, (dist, count) in enumerate(((178.0, 15), (240.0, 11))):
             # Moonward of the arena: low enough that the shadow ends outside it.
             top = max(5.0, min(top, 0.42 * (abs(u) - depth / 2 - 104.0)))
         tone = (0xC2A678, 0xC9B493)[rank] if moonward < 0.5 else (0xB8ABA0, 0xABA397)[rank]
+        # Each dune gets its own value, and its shoulder swell a shade
+        # deeper, so the overlapping ridgelines separate by tone like the
+        # issue's dune photographs instead of merging into one flat cut-out.
+        tone = shade(tone, value(0.86, 1.04))  # own stream: the dune layout is unchanged
+        swell = shade(tone, 0.8 if moonward < 0.5 else 0.86)
         yaw = math.atan2(-x, -z) + r(-0.25, 0.25)
         deco("sphere", (x, top - 2.6 * top / 2, z), (length, 2.6 * top, depth), tone, 0.98, 0.0,
              yaw_q(yaw), texture="sand", repeats=(length / 9.0, top / 9.0, depth / 9.0))
@@ -1405,7 +1488,7 @@ for rank, (dist, count) in enumerate(((178.0, 15), (240.0, 11))):
         sx, sz = x + math.cos(yaw) * off, z - math.sin(yaw) * off
         crest = top * r(0.55, 0.8)
         deco("sphere", (sx, crest - 2.4 * crest / 2 + top * 0.2, sz), (length * 0.6, 2.4 * crest, depth * 0.6),
-             tone, 0.98, 0.0, yaw_q(yaw + r(-0.3, 0.3)), texture="sand",
+             swell, 0.98, 0.0, yaw_q(yaw + r(-0.3, 0.3)), texture="sand",
              repeats=(length * 0.06, crest / 9.0, depth * 0.06))
 mirror_since(start)
 
@@ -1443,12 +1526,17 @@ m = {
     "environment": {
         # A bright, silver-blue moon low over the open desert (plan west), the
         # same for both teams: raking light models the dunes and casts long,
-        # clean shadows. A lifted blue fill keeps shadow dips readable and a
-        # pale horizon haze layers the far dunes, while the sky stays dark
-        # enough for the stars.
-        "fog_color": 0x344D72, "fog_start": 55.0, "fog_end": 380.0,
+        # clean shadows. Silver-white light against a deeper blue fill gives
+        # the hard moonlit contrast of the brief: lit slopes and walls read
+        # pale, shadow dips stay blue and readable but clearly darker (night
+        # vision earns its place there). The haze reaches further, so the far
+        # dune flanks keep their light and shadow. The fill sits well under
+        # the moon (about 1:3.5) so cast shadows from rocks, wrecks and walls
+        # land as crisp, clearly darker blue shapes on the pale sand, and
+        # dune lee faces and alleys between houses fall into cool shade.
+        "fog_color": 0x344D72, "fog_start": 70.0, "fog_end": 450.0,
         "sun_direction": [0.39, 0.36, 0.84], "sun_illuminance": 9900.0,
-        "ambient_brightness": 2120.0, "sun_color": 0xB4DBFF, "ambient_tint": 0xB7D5FF,
+        "ambient_brightness": 2850.0, "sun_color": 0xCCE4FF, "ambient_tint": 0x8FB2FF,
         "sky_tint": 0x14223A,
     },
     "ladders": ladders,
