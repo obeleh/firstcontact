@@ -41,7 +41,6 @@ STONE_MOSS = 0x9DAE86
 CEDAR = 0x9A5A3C  # weathered cedar (wood texture)
 CEDAR_DARK = 0x6A3E2C
 DECK = 0xB58A62  # plank deck
-ROOF = 0x7E8A88  # grey-green glazed tiles
 VERMILION = 0xC8452E  # torii lacquer
 BLOSSOM = (0xF7C6D4, 0xF2B0C4, 0xFBDDE6, 0xEFA3BB)
 BARK = 0x4E3A30
@@ -471,22 +470,10 @@ solid("roof", (0, PILLAR_TOP + 0.3, 0), (21.0, 0.6, 21.0), collision_only=True)
 solid("roof", (0, PILLAR_TOP + 1.6, 0), (12.0, 2.0, 12.0), collision_only=True)
 solid("roof", (0, PILLAR_TOP + 3.6, 0), (7.0, 2.0, 7.0), collision_only=True)
 deco("box", (0, PILLAR_TOP + 0.05, 0), (15.0, 0.1, 15.0), CEDAR_DARK, 0.9, texture="planks")  # ceiling
-hip_tier(0, 0, PILLAR_TOP + 0.05, 10.6, PILLAR_TOP + 1.7, 6.0, ROOF)
-deco("box", (0, PILLAR_TOP + 2.0, 0), (9.0, 0.9, 9.0), CEDAR_DARK, 0.9, texture="wood")  # upper clerestory
-hip_tier(0, 0, PILLAR_TOP + 2.35, 6.4, PILLAR_TOP + 4.6, 0.6, ROOF)
-# Upturned eave corners and the ridge finial.
-for sx in (-1, 1):
-    for sz in (-1, 1):
-        deco("box", (sx * 10.3, PILLAR_TOP + 0.35, sz * 10.3), (1.6, 0.25, 0.5), ROOF, 0.6,
-             rot=q_mul(yaw_q(math.atan2(sx, sz) + math.pi / 2), ROT_Z(0.45)), texture="roof_tile")
-        deco("box", (sx * 6.2, PILLAR_TOP + 2.6, sz * 6.2), (1.2, 0.2, 0.4), ROOF, 0.6,
-             rot=q_mul(yaw_q(math.atan2(sx, sz) + math.pi / 2), ROT_Z(0.45)), texture="roof_tile")
-deco("cylinder", (0, PILLAR_TOP + 5.3, 0), (0.35, 1.4, 0.35), 0x7A6A3A, 0.4, 0.7)
-deco("sphere", (0, PILLAR_TOP + 6.1, 0), (0.55, 0.55, 0.55), 0xA88C3E, 0.35, 0.8)
-# Moss on the roof.
-for k, (sx, sz) in enumerate(((1, 1), (-1, 1), (1, -1), (-1, -1), (1, 0), (0, -1))):
-    deco("sphere", (sx * 7.8, PILLAR_TOP + 0.9, sz * 7.8), (2.6, 0.35, 1.8), STONE_MOSS, 1.0,
-         rot=yaw_q(k * 0.8), texture="soil")
+# The two tile courses, their joined hips, the eaves and the finial all
+# share one roof model. Its origin is the centre of the pavilion ceiling.
+models.append({"name": "pavilion_roof", "pos": [0, PILLAR_TOP, 0],
+               "rot": IDENTITY, "scale": [1, 1, 1]})
 # The altar, an incense bowl and a bronze bell under the roof.
 solid("stone", (0, DECK_TOP + 0.5, 0), (1.8, 1.0, 1.1), collision_only=True)
 deco("box", (0, DECK_TOP + 0.5, 0), (1.8, 1.0, 1.1), STONE, 0.9, texture="paving")
