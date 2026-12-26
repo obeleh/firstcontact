@@ -5962,15 +5962,24 @@ mod temple_tests {
             "a swaying round blob"
         );
         assert!(hanging.len() >= 2000, "{} leaf sprays", hanging.len());
-        let tops: Vec<Vec3> = stalks
+        // Each stalk as its (top, base): they lean, so a card lower down
+        // hangs off to the side of the tip.
+        let tops: Vec<(Vec3, Vec3)> = stalks
             .iter()
             .map(|d| {
-                let rot = Quat::from_array(d.rot);
-                Vec3::from_array(d.pos) + rot * Vec3::Y * (d.size[1] / 2.)
+                let half = Quat::from_array(d.rot) * Vec3::Y * (d.size[1] / 2.);
+                (
+                    Vec3::from_array(d.pos) + half,
+                    Vec3::from_array(d.pos) - half,
+                )
             })
             .collect();
-        let holds = |t: &Vec3, top: &Vec3| {
-            vec2(t.x - top.x, t.z - top.z).length() < 0.4 && (0.1..3.).contains(&(t.y - top.y))
+        // A card hangs from a stalk when its top edge is 0.1-3 m below the
+        // tip and within 0.4 m of the stalk at that height.
+        let holds = |&(t, b): &(Vec3, Vec3), top: &Vec3| {
+            let drop = t.y - top.y;
+            let at = t + (b - t) * (drop / (t.y - b.y));
+            (0.1..3.).contains(&drop) && vec2(at.x - top.x, at.z - top.z).length() < 0.4
         };
         let mut card_tops = Vec::new();
         for d in &hanging {
