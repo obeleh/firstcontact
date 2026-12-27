@@ -48,6 +48,7 @@ pub struct Looks {
     smoke_model: Vec<Part>,
     shard: Handle<Mesh>,
     volume: Handle<Image>,
+    blast_cloud: Handle<Image>,
     smoke_card: Handle<Mesh>,
     smoke_texture: Handle<Image>,
     blast_texture: Handle<Image>,
@@ -427,6 +428,22 @@ fn detonate(
         Surface::Steel => (0xffb03d, 0x67696b),
         Surface::Other => (0x65594d, 0x998e81),
     };
+    commands.spawn((
+        BlastCloud {
+            origin: pos,
+            age: 0.,
+        },
+        Transform::from_translation(pos)
+            .with_rotation(Quat::from_rotation_y(pos.x * 3.1 + pos.z))
+            .with_scale(Vec3::splat(0.1)),
+        bevy::light::FogVolume {
+            density_texture: Some(looks.blast_cloud.clone()),
+            density_factor: 0.,
+            scattering_asymmetry: 0.,
+            light_intensity: 3.,
+            ..default()
+        },
+    ));
     let spark = kind == Surface::Steel;
     let fire = materials.add(StandardMaterial {
         base_color: Color::linear_rgba(5., 2.4, 0.6, 1.),
@@ -561,7 +578,7 @@ fn detonate(
                     burn,
                     width: width * (0.85 + k * 0.35),
                 },
-                2.45,
+                0.83,
                 &looks.smoke_card,
                 &plumes[phase],
                 Vec3::splat(0.36),
@@ -665,6 +682,7 @@ pub fn setup(
         }),
         shard: meshes.add(Cuboid::default()),
         volume: images.add(smoke_volume()),
+        blast_cloud: images.add(blast_density()),
         smoke_card: meshes.add(RegularPolygon::new(1.03, 12)),
         smoke_texture: images.add(smoke_texture()),
         blast_texture: images.add(blast_texture(false)),
@@ -744,6 +762,42 @@ fn smoke_texture() -> Image {
     )
 }
 
+// A single irregular density field shared by all detonations. The envelope
+// falls to zero before the box boundary, even as the cloud expands.
+fn blast_density() -> Image {
+    const SIDE: u32 = 48;
+    let mut pixels = Vec::with_capacity(SIDE.pow(3) as usize);
+    for z in 0..SIDE {
+        for y in 0..SIDE {
+            for x in 0..SIDE {
+                let p = (vec3(x as f32, y as f32, z as f32) + 0.5) * (2. / SIDE as f32) - Vec3::ONE;
+                let noise = super::sky::fbm_3d(p * 4.8 + Vec3::splat(1.7), 4);
+                let r = (p * vec3(1. - 0.3 * p.y, 1., 1. - 0.3 * p.y)).length();
+                let density = ((0.62 - r) * 2.1 + (noise - 0.5) * 4.2).clamp(0., 1.);
+                let edge = ((0.96 - p.abs().max_element()) * 5.).clamp(0., 1.);
+                pixels.push((255. * edge * density * density) as u8);
+            }
+        }
+    }
+    Image::new(
+        Extent3d {
+            width: SIDE,
+            height: SIDE,
+            depth_or_array_layers: SIDE,
+        },
+        TextureDimension::D3,
+        pixels,
+        TextureFormat::R8Unorm,
+        default(),
+    )
+}
+
+#[derive(Component)]
+pub(super) struct BlastCloud {
+    origin: Vec3,
+    age: f32,
+}
+
 /// Bake a mature Smokescreen cloud once. The shared simulation owns its
 /// world-space growth and fade, including when joining a match mid-cloud.
 /// Sample in free space because the server uses an ellipsoid on every map.
@@ -804,6 +858,16 @@ pub fn smoke(
     mut commands: Commands,
     looks: Res<Looks>,
     grenades: Res<Grenades>,
+    time: Res<Time>,
+    mut blasts: Query<
+        (
+            Entity,
+            &mut BlastCloud,
+            &mut Transform,
+            &mut bevy::light::FogVolume,
+        ),
+        Without<SmokeVolume>,
+    >,
     mut volumes: Query<(
         Entity,
         &SmokeVolume,
@@ -811,6 +875,20 @@ pub fn smoke(
         &mut bevy::light::FogVolume,
     )>,
 ) {
+    for (entity, mut cloud, mut pose, mut fog) in &mut blasts {
+        cloud.age += time.delta_secs();
+        let age = cloud.age;
+        let t = age / 2.45;
+        if t >= 1. {
+            commands.entity(entity).despawn();
+            continue;
+        }
+        let bloom = 1. - (-age * 7.).exp();
+        let width = 0.25 + 3.45 * bloom + 2.2 * t;
+        pose.scale = vec3(width, 0.2 + 2.8 * bloom + 3.1 * t, width * 0.86);
+        pose.translation = cloud.origin + vec3(t * t * 1.3, 0.72 * bloom + 1.65 * t, -0.48 * t);
+        fog.density_factor = 1.28 * bloom * (1. - t).powi(2);
+    }
     for (entity, source, mut pose, mut fog) in &mut volumes {
         if let Some(cloud) = grenades.smokes.iter().find(|s| s.pos == source.0) {
             *pose = cloud_pose(cloud);
@@ -1160,7 +1238,7 @@ pub fn update(
                 pose.translation = *origin + tip * (0.5 + 0.22 * t);
                 pose.scale = vec3(0.19 + 0.64 * t, tip.length() * (0.55 - 0.18 * t), 1.);
                 if let Some(mat) = materials.get_mut(&material.0) {
-                    mat.base_color.set_alpha(0.94 * (1. - t * t).powi(2));
+                    mat.base_color.set_alpha(0.80 * (1. - t * t).powi(2));
                 }
                 continue;
             }
@@ -1193,7 +1271,7 @@ pub fn update(
                         0.115 + 17. * heat,
                         0.098 + 5.2 * heat.powf(1.33),
                         0.082 + 0.55 * heat.powi(2),
-                        0.94 * (1. - t * t).powi(2),
+                        0.80 * (1. - t * t).powi(2),
                     );
                 }
                 *velocity *= (-5. * dt).exp();
@@ -1217,7 +1295,7 @@ pub fn update(
                 if let Some(material) = materials.get_mut(&material.0) {
                     material
                         .base_color
-                        .set_alpha(0.59 * (t * 18.).min(1.) * fade);
+                        .set_alpha(0.27 * (t * 18.).min(1.) * fade);
                 }
                 *velocity *= (-4. * dt).exp();
                 (*velocity + Vec3::Y * 0.46) * dt
