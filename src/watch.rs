@@ -1023,8 +1023,7 @@ pub fn effects(
                 c.marks.pop_front();
             }
             let plate = Range::plate_x(tick as f32 * DT);
-            c.marks
-                .push_back(super::Impact::new(hit, plate, false, now));
+            c.marks.push_back(super::Impact::new(hit, plate, now));
         }
     }
     let blasts = recorded_sounds(&mut watch, &mut c, &map, listener.eye(), paused);

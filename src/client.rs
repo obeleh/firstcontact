@@ -751,27 +751,22 @@ fn on_gravel(point: Vec3) -> bool {
         || ((point.x - 11.).abs() < 1.5 && (-16.5..2.5).contains(&point.z))
 }
 
-/// The impact cue and gain for a struck surface.
+#[path = "impacts.rs"]
+mod impacts;
+
 fn surface_cue(h: &Hit) -> (&'static str, f32) {
-    match h.name {
-        "metal" | "board" | "moving plate" | "rail" | "rail support" | "shutter" => {
-            ("metal.ogg", 0.8)
-        }
-        "stone" | "brick" | "wall" | "lintel" | "roof" | "facade" | "stucco" | "concrete"
-        | "cobble" | "parapet" | "column" | "balcony" | "arch" | "floor" | "ceiling"
-        | "partition" | "stair" | "platform" => ("stone.ogg", 0.68),
-        // A pane that holds rings out; one that breaks is heard shattering.
-        "glass" | sim::glass::NAME => ("glass.ogg", 0.3),
-        "siding" if h.point.x > 0. => ("stone.ogg", 0.68),
-        "wood" | "trunk" | "post" | "timber" | "beam" | "backstop" | "siding" | "gable"
-        | "ridge" | "threshold" | "step" | "crawlspace" | "counter" | "door" => ("wood.ogg", 0.64),
-        "water" => (SPLASH[0], 0.58),
-        "asphalt" | "gravel" => ("grit.ogg", 0.60),
-        "ground" if on_gravel(h.point) => ("grit.ogg", 0.60),
-        "grass" | "lawn" => ("dirt.ogg", 0.44),
-        // Unlisted names, such as `ground` and `bank`, are earth.
-        _ => ("dirt.ogg", 0.56),
-    }
+    use impacts::Surface::*;
+    let (surface, gain) = impacts::surface(h);
+    let path = match surface {
+        Metal => "metal.ogg",
+        Stone => "stone.ogg",
+        Wood => "wood.ogg",
+        Glass => "glass.ogg",
+        Water => SPLASH[0],
+        Gravel => "grit.ogg",
+        Earth => "dirt.ogg",
+    };
+    (path, gain)
 }
 
 /// Sample the surface under the walker, even over water. None silences
@@ -954,20 +949,18 @@ fn impact_sound(shot: &Shot, listener: Vec3, now: f32, index: usize) -> Option<S
 
 struct Impact {
     hit: Hit,
-    local: bool,
     confirmed: f32,
     /// The predicted shot this mark shows until the server confirms it (#207).
     provisional: Option<impact_prediction::Key>,
 }
 impl Impact {
-    fn new(mut hit: Hit, plate_x: f32, local: bool, confirmed: f32) -> Self {
+    fn new(mut hit: Hit, plate_x: f32, confirmed: f32) -> Self {
         // Preserve the server's original world-space point for shot inspection.
         if hit.name == "moving plate" {
             hit.point.x -= plate_x;
         }
         Self {
             hit,
-            local,
             confirmed,
             provisional: None,
         }
@@ -1351,6 +1344,7 @@ fn launch(
                     minimap::sensor_rings.after(minimap::update),
                     (
                         frag::update,
+                        impacts::draw.after(watch::effects),
                         grenade_audio::sync.after(watch::effects),
                         frag::smoke.after(display),
                         frag::zone_haze.after(display),
@@ -2632,7 +2626,7 @@ fn simulate(
             if c.marks.len() >= 100 {
                 c.marks.pop_front();
             }
-            let mut mark = Impact::new(h, plate_x, local, c.elapsed);
+            let mut mark = Impact::new(h, plate_x, c.elapsed);
             mark.provisional = provisional;
             c.marks.push_back(mark);
         }
@@ -3233,32 +3227,6 @@ fn display(
         if let Some((tail, head)) = tracer.span(c.elapsed) {
             let points = (0..=4).map(|i| tracer.point(tail + (head - tail) * i as f32 / 4.));
             gizmos.linestrip(points, tint);
-        }
-    }
-    for mark in &c.marks {
-        let h = mark.hit;
-        let point = mark.position(&map);
-        gizmos.sphere(
-            point + h.normal * 0.012,
-            0.023,
-            scene::color(if mark.local { 0xff4020 } else { 0x50caff }),
-        );
-        let age = c.elapsed - mark.confirmed;
-        if age > 0.09 {
-            continue;
-        }
-        let tint = match h.name {
-            "board" | "moving plate" => 0xffcc66,
-            "wall" | "brick" => 0xd8cdba,
-            _ => 0xa78764,
-        };
-        for i in 0..8 {
-            let angle = i as f32 * 2.4;
-            gizmos.line(
-                point,
-                point + (h.normal + vec3(angle.sin(), angle.cos(), 0.)) * age * 3.,
-                scene::color(tint),
-            );
         }
     }
     if !scene::show_diagnostics(&c, link.as_deref()) {
@@ -4364,7 +4332,7 @@ mod tests {
             .ray(original + vec3(0.18, 0., 1.), Vec3::NEG_Z, 2.)
             .unwrap();
         let now = map.move_plate(1.7);
-        let mark = Impact::new(hit, original.x, false, 1.7);
+        let mark = Impact::new(hit, original.x, 1.7);
         assert!(mark.position(&map).distance(now + vec3(0.18, 0., 0.05)) < 0.001);
         assert!((hit.point.x - original.x - 0.18).abs() < 0.001);
     }
