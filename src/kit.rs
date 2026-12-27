@@ -43,8 +43,14 @@ pub(super) fn segment(start: Vec3, end: Vec3) -> Transform {
         .with_scale(vec3(1., axis.length() / 0.34, 1.))
 }
 fn forearm(hand: Transform, side: f32, elbow_shift: Vec3) -> Transform {
+    // Keep the support elbow low and tucked as the wrist comes back.
+    let elbow = if side < 0. {
+        vec3(-0.19, -0.285, -0.08)
+    } else {
+        vec3(0.215, -0.25, -0.1)
+    };
     segment(
-        vec3(side * 0.215, -0.25, -0.1) + elbow_shift,
+        elbow + elbow_shift,
         hand.transform_point(vec3(side * 0.07, -0.04, 0.06)),
     )
 }
@@ -100,7 +106,7 @@ pub fn view(gun: &mut ChildSpawnerCommands, assets: &AssetServer) {
         owner: Owner::Local,
         stretch: false,
     });
-    let support = Transform::from_translation(SUPPORT);
+    let support = support_pose(Look::Charcoal, 0.).2;
     let grip = Transform::from_translation(GRIP);
     // Both glove poses share their fabric textures. Leave the lighter
     // third-person meshes on remote soldiers and the local shadow.
@@ -141,17 +147,18 @@ pub fn view(gun: &mut ChildSpawnerCommands, assets: &AssetServer) {
     ));
 }
 // Rest between the launcher saddles, clear of the receiver.
-const LAUNCHER_SUPPORT: Vec3 = Vec3::new(-0.005, -0.140, -0.548);
+const LAUNCHER_SUPPORT: Vec3 = Vec3::new(-0.005, -0.140, -0.505);
 
 /// Offset the thumb pad for narrow fore-ends. By the time the wrist has
 /// turned to grasp the magazine, all looks use the same reload pose.
 fn support_pose(look: Look, progress: f32) -> (Vec3, f32, Transform) {
     let (rest, pitch) = match look {
-        Look::Charcoal => (SUPPORT, 0.),
+        Look::Charcoal => (vec3(0., -0.086, -0.48), 0.),
         Look::Carbon => (LAUNCHER_SUPPORT, 0.),
-        Look::Coyote | Look::Midnight => (SUPPORT + vec3(0.003, 0.002, 0.), 0.),
-        Look::Bolt => (vec3(0.013, -0.099, -0.535), -0.34),
-        Look::Heavy => (vec3(0.012, -0.072, -0.535), -0.18),
+        Look::Coyote => (vec3(0.003, -0.084, -0.47), 0.),
+        Look::Midnight => (vec3(0.003, -0.084, -0.485), 0.),
+        Look::Bolt => (vec3(0.013, -0.099, -0.49), -0.34),
+        Look::Heavy => (vec3(0.012, -0.072, -0.50), -0.18),
     };
     let (mag, mag_tilt, hand, tilt) = injury::reload_pose_from(progress, rest);
     let rotation = Quat::from_rotation_x(tilt + pitch * (1. - tilt).max(0.));
