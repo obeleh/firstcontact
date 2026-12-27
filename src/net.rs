@@ -2954,6 +2954,36 @@ fn movement_sound(p: &mut Player, landed: bool) -> Option<f32> {
     })
 }
 
+// Reserve nearby fire support before committing to a partial magazine change.
+fn stagger_reloads(bots: &[Computer], peers: &[Peer], actions: &mut [Input]) {
+    for (i, b) in bots.iter().enumerate() {
+        let Some(team) = b.team else { continue };
+        if !actions[i].reload
+            || b.player.ammo < 5
+            || b.player.health.hp == 0
+            || b.player.reload > 0.
+        {
+            continue;
+        }
+        let close = |p: &Player| p.health.hp > 0 && p.feet.distance_squared(b.player.feet) < 64.;
+        // Fewer rounds goes first. Break ties by seat so both never wait.
+        let busy = bots.iter().enumerate().any(|(j, m)| {
+            j != i
+                && m.team == Some(team)
+                && close(&m.player)
+                && (m.player.reload > 0.
+                    || (actions[j].reload
+                        && m.player.ammo < m.player.rifle.specs().capacity
+                        && (m.player.ammo, j) < (b.player.ammo, i)))
+        }) || peers.iter().any(|m| {
+            m.team == Some(team) && !m.player.noclip && m.player.reload > 0. && close(&m.player)
+        });
+        if busy {
+            actions[i].reload = false;
+        }
+    }
+}
+
 struct Computer {
     site_ticks: u8,
     id: u64,
@@ -4832,6 +4862,7 @@ pub fn serve_with_art(
                     .map(|b| (b.player.feet, b.team)),
             );
             if ready && !frozen {
+                stagger_reloads(&bots, &peers, &mut actions);
                 combat.coordinate_frags(&map, tick, &bots, &mut actions, &occupied);
             }
             for (b, action) in bots.iter_mut().zip(actions) {
@@ -6501,6 +6532,36 @@ mod tests {
         assert_eq!(sounds.iter().filter(|&&s| s == 20.).count(), 1);
     }
 
+    #[test]
+    fn teammates_stagger_partial_reloads_but_never_delay_empty_magazines() {
+        let mut bots: Vec<_> = (0..3)
+            .map(|i| {
+                let mut bot = Computer::new(Level::Range, i, 3, 0);
+                bot.team = Some(Team::Blue);
+                bot.player = Player {
+                    ammo: [8, 6, 6][i],
+                    feet: Vec3::X * i as f32,
+                    ..default()
+                };
+                bot
+            })
+            .collect();
+        let reload = |bots: &[Computer]| {
+            let mut actions = [Input {
+                reload: true,
+                ..default()
+            }; 3];
+            stagger_reloads(bots, &[], &mut actions);
+            actions.map(|a| a.reload)
+        };
+        assert_eq!(reload(&bots), [false, true, false]);
+        bots[1].player.reload = 1.;
+        bots[2].player.ammo = 0;
+        assert_eq!(reload(&bots), [false, true, true]);
+        bots[1].team = Some(Team::Gold);
+        bots[2].player.feet = Vec3::X * 15.;
+        assert_eq!(reload(&bots), [true, true, true]);
+    }
     #[test]
     fn bot_frag_requires_sustained_contact_and_a_clear_team_radius() {
         let mut map = Range::default();
