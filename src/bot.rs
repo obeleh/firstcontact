@@ -160,6 +160,8 @@ struct Spotting {
 }
 
 pub struct Bot {
+    // A personal sighting, never a radio or footstep estimate.
+    frag_watch: Option<(u64, Vec3, u32)>,
     edge: Option<Vec3>,
     next_edge: u32,
     cover: Option<Cover>,
@@ -445,6 +447,7 @@ impl Bot {
             next_cover: 0,
             edge: None,
             next_edge: 0,
+            frag_watch: None,
             hits: 0,
             tick: 0,
             memories: Vec::new(),
@@ -891,6 +894,16 @@ impl Bot {
 
         self.update_memories(map, me, opponents);
         let target = self.pick_target(me).cloned();
+        if let Some(t) = target.as_ref().filter(|t| t.visible) {
+            if self
+                .frag_watch
+                .is_none_or(|(id, at, _)| id != t.id || at.distance_squared(t.feet) > 2.25)
+            {
+                self.frag_watch = Some((t.id, t.feet, self.tick));
+            }
+        } else {
+            self.frag_watch = None;
+        }
         // Switching to another soldier means finding them in the sights and
         // deciding again, even one already known (#238).
         let switched = target.as_ref().map(|t| t.id);
@@ -1218,6 +1231,12 @@ impl Bot {
             tracked: feet,
             aim_at: None,
         });
+    }
+
+    pub(crate) fn frag_target(&self) -> Option<Vec3> {
+        let (_, at, since) = self.frag_watch?;
+        (self.tick.wrapping_sub(since) >= 48 && self.reaction <= 0. && self.cover.is_none())
+            .then_some(at)
     }
 
     fn update_memories(&mut self, map: &Range, me: &Player, opponents: &[(u64, &Player)]) {

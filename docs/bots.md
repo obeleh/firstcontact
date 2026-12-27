@@ -48,6 +48,18 @@ For routing changes, measure first arrival without opponents separately from
 objective entries, survivors and team eliminations under fire. Report timeouts
 separately. A nearby wall does not necessarily block the enemy's shot.
 
+## Team grenades
+
+A bot considers a quick frag throw after personally watching an enemy stay
+within 1.5 m of one spot for at least 0.75 seconds. It previews a level throw
+along its current heading with the normal bounce physics. The predicted blast
+must be within 6 m of the sighting and more than 12 m from every friendly,
+including the thrower. A team can have one bot frag in flight at a time.
+
+Friendly bots pause steps toward the predicted blast inside the 12 m buffer.
+They can move away, and the restriction expires with the fuse. This prediction
+assumes the map stays still. A moving door can change the actual bounce.
+
 ## Hearing movement
 
 The server emits a cue for each enemy footfall or jump landing. Bots can hear
