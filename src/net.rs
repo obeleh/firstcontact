@@ -12159,11 +12159,21 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap().to_string();
         std::thread::spawn(move || {
-            let _ = serve(listener, Level::Range, &[2], GameMode::Deathmatch);
+            let _ = serve(listener, Level::Range, &[], GameMode::Deathmatch);
         });
         let mut client = Client::with_latency(&addr, 0).unwrap();
         let (mut map, mut player) = client.world();
         smoke_then_frag_in_flight(&mut client, &mut map, &mut player);
+        // A live opponent can kill the thrower during setup. Add it once
+        // both effects exist, then let the one-second command throttle expire.
+        client.say("/bot add 2".into());
+        for _ in 0..72 {
+            client
+                .update(Input::default(), &mut player, &mut map)
+                .unwrap();
+            std::thread::sleep(Duration::from_secs_f32(DT));
+        }
+        assert!(!client.smokes.is_empty() && !client.grenades.is_empty());
         let name = |c: &Client| {
             let mut rows: Vec<_> = c.scores().iter().map(|r| (r.id, r.name.clone())).collect();
             rows.sort();
@@ -12175,7 +12185,9 @@ mod tests {
         client.say("/mode team".into());
         let (mut teamed, mut left) = (0, vec![]);
         for _ in 0..320 {
+            // Observe without giving the bot a target for a new frag.
             let idle = Input {
+                noclip: true,
                 yaw: player.yaw,
                 ..default()
             };
