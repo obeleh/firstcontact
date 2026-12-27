@@ -46,6 +46,16 @@ For routing changes, measure first arrival without opponents separately from
 objective entries, survivors and team eliminations under fire. Report timeouts
 separately. A nearby wall does not necessarily block the enemy's shot.
 
+## Hearing movement
+
+The server emits a cue for each enemy footfall or jump landing. Bots can hear
+sprinting up to 25 m away, walking up to 12 m, crouch walking up to 4 m and
+jump landings up to 20 m. Solid obstructions halve those distances. Shuffling
+reduces footstep range to a tenth. Crawling and airborne movement are silent.
+
+Bots investigate an estimated bearing and distance. Hearing alone never grants
+a visual sighting or authorizes a shot.
+
 ## Cover
 
 A bot takes cover in three cases: it is hit, its magazine is empty, or it has finished a burst. It

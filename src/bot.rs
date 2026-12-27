@@ -1103,12 +1103,41 @@ impl Bot {
     /// it came from, never an exact target: bearing and range errors grow with
     /// distance and through solid cover, which also halves how far it carries.
     pub fn hear(&mut self, map: &Range, me: &Player, shooter: u64, source: Vec3) {
+        self.hear_sound(map, me, shooter, source, HEARING_RANGE);
+    }
+
+    pub(crate) fn hear_step(
+        &mut self,
+        map: &Range,
+        me: &Player,
+        id: u64,
+        source: Vec3,
+        radius: f32,
+    ) {
+        if me.eye().distance_squared(source) > radius * radius {
+            return;
+        }
+        // Don't redirect suppressive fire from a recent visual contact.
+        if self.memories.iter().any(|m| {
+            m.id == id
+                && m.last_visual
+                    .is_some_and(|seen| self.tick.wrapping_sub(seen) as f32 * DT <= SUPPRESS_SECS)
+        }) {
+            return;
+        }
+        self.hear_sound(map, me, id, source, radius);
+    }
+
+    fn hear_sound(&mut self, map: &Range, me: &Player, source_id: u64, source: Vec3, radius: f32) {
         let eye = me.eye();
         let to = source - eye;
         let distance = to.length();
+        if distance > radius {
+            return;
+        }
         let muffled = distance > 0.5 && map.ray(eye, to / distance, distance * 0.995).is_some();
-        let reach = if muffled { 0.5 } else { 1. } * HEARING_RANGE;
-        if distance > reach || self.memories.iter().any(|m| m.id == shooter && m.visible) {
+        let reach = if muffled { 0.5 } else { 1. } * radius;
+        if distance > reach || self.memories.iter().any(|m| m.id == source_id && m.visible) {
             return;
         }
         let ear = 1.25 - 0.125 * self.skill as f32;
@@ -1120,7 +1149,7 @@ impl Bot {
         let now = self.tick;
         let params = params_for(self.skill);
         let angle = yaw_offset(me.yaw, to);
-        // Delay starting the turn when a shot is heard from outside the vision cone (#124).
+        // Delay starting the turn when a sound is heard from outside the vision cone (#124).
         if forward_vec(me.yaw, me.pitch).dot(to.normalize_or_zero()) < 0.42
             && !self.memories.iter().any(|m| m.visible)
             && self.turn_delay <= 0.0
@@ -1128,8 +1157,8 @@ impl Bot {
             let frac = (angle / std::f32::consts::PI).clamp(0.0, 1.0);
             self.turn_delay = params.hear_delay * (0.4 + 0.6 * frac);
         }
-        // Repeated shots narrow down the estimate.
-        if let Some(m) = self.memories.iter_mut().find(|m| m.id == shooter) {
+        // Repeated sounds narrow down the estimate.
+        if let Some(m) = self.memories.iter_mut().find(|m| m.id == source_id) {
             m.feet = m.feet.lerp(feet, 0.35);
             m.last_tick = now;
             return;
@@ -1138,7 +1167,7 @@ impl Bot {
             return;
         }
         self.memories.push(Memory {
-            id: shooter,
+            id: source_id,
             feet,
             height: me.height,
             last_tick: now,
@@ -3319,6 +3348,46 @@ mod tests {
         let pi = std::f32::consts::PI;
         let off = ((me.yaw - pi + pi).rem_euclid(std::f32::consts::TAU) - pi).abs();
         assert!(off < 0.4, "{}", me.yaw);
+    }
+
+    #[test]
+    fn footsteps_behind_turn_a_bot_without_granting_a_target() {
+        let map = open_field();
+        let mut me = Player::default();
+        let mut bot = fresh(3);
+        bot.hear_step(&map, &me, 9, vec3(0., 0.2, 8.), 12.);
+        let mut nav = Nav::default();
+        for _ in 0..64 {
+            let cmd = bot.think(&map, &mut nav, &me, &[]);
+            assert!(!cmd.fire && !cmd.aim);
+            me.yaw = cmd.yaw;
+        }
+        assert!(forward_vec(me.yaw, 0.).z > 0.9);
+    }
+
+    #[test]
+    fn footsteps_give_a_bearing_but_never_a_shot_through_a_wall() {
+        let mut map = open_field();
+        let me = Player::default();
+        let mut bot = fresh(5);
+        let source = Vec3::Y * 0.2;
+        bot.hear_step(&map, &me, 1, source + Vec3::Z * 13., 12.);
+        assert!(bot.memories.is_empty());
+        map.block("wall", vec3(0., 2., -2.), vec3(12., 4., 0.3), 0);
+        bot.hear_step(&map, &me, 1, source - Vec3::Z * 8., 12.);
+        assert!(bot.memories.is_empty());
+        let enemy = Player {
+            feet: -Vec3::Z * 5.,
+            ..default()
+        };
+        bot.hear_step(&map, &me, 1, source + enemy.feet, 12.);
+        let heard = &bot.memories[0];
+        assert!(heard.feet.z < 0. && heard.feet != enemy.feet);
+        assert!(heard.last_visual.is_none() && heard.aim_at.is_none());
+        let mut nav = Nav::default();
+        for _ in 0..128 {
+            assert!(!bot.think(&map, &mut nav, &me, &[(1, &enemy)]).fire);
+        }
     }
 
     #[test]

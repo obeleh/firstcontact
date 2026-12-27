@@ -2845,6 +2845,40 @@ fn launcher_hits(
     }
     hits
 }
+
+// Server-side only. Consume the same distance counter as local footstep audio.
+fn movement_sound(p: &mut Player, landed: bool) -> Option<f32> {
+    if p.health.hp == 0 || p.noclip || p.climbing || p.jumped || p.velocity != 0. {
+        p.steps = 0.;
+        return None;
+    }
+    if landed {
+        p.steps = 0.;
+        return Some(20.);
+    }
+    if p.height < 1. || p.speed.xz().length_squared() < 0.01 {
+        p.steps = 0.;
+        return None;
+    }
+    let sprint = p.height >= 1.6 && p.speed.xz().length() > SPRINT_THRESHOLD;
+    let (stride, reach) = if p.height < 1.6 {
+        (0.95, 4.)
+    } else if sprint {
+        (1.84, 25.)
+    } else {
+        (1.6, 12.)
+    };
+    if p.steps < stride {
+        return None;
+    }
+    p.steps %= stride;
+    Some(if p.shuffle && !sprint {
+        reach * SHUFFLE_HUSH
+    } else {
+        reach
+    })
+}
+
 struct Computer {
     site_ticks: u8,
     id: u64,
@@ -3648,6 +3682,12 @@ pub fn serve_with_art(
         }
         map.move_plate(tick as f32 * DT);
         let mut events = vec![];
+        // A jump may finish in any of the peer's queued inputs this tick.
+        let mut airborne = Vec::new();
+        if !bots.is_empty() {
+            airborne.extend(peers.iter().filter(|p| p.player.jumped).map(|p| p.id));
+            airborne.extend(bots.iter().filter(|b| b.player.jumped).map(|b| b.id));
+        }
         // Deaths a player chose: a team switch or `/kill`.
         let mut chosen = vec![];
         if let Some(socket) = &udp {
@@ -4765,6 +4805,20 @@ pub fn serve_with_art(
             // Spinners turn the same way, and bounce off anyone in the way (#851).
             map.spin_spinners(&bodies);
         }
+        let mut footfalls = Vec::new();
+        if !bots.is_empty() {
+            for (id, p) in peers
+                .iter_mut()
+                .filter(|p| p.ack >= 128)
+                .map(|p| (p.id, &mut p.player))
+                .chain(bots.iter_mut().map(|b| (b.id, &mut b.player)))
+            {
+                let landed = p.recovery > 0. && airborne.contains(&id);
+                if let Some(radius) = movement_sound(p, landed) {
+                    footfalls.push((id, p.feet + Vec3::Y * 0.2, radius));
+                }
+            }
+        }
         // Bots hear this tick's gunfire before they next think. They ignore
         // their own team's shots.
         let sides: Vec<_> = peers
@@ -4775,6 +4829,11 @@ pub fn serve_with_art(
         for b in bots.iter_mut().filter(|b| b.player.health.hp > 0) {
             let side = b.team;
             let friend = |id| side.is_some() && sides.contains(&(id, side));
+            for &(id, source, radius) in &footfalls {
+                if id != b.id && !friend(id) {
+                    b.brain.hear_step(&map, &b.player, id, source, radius);
+                }
+            }
             for e in events
                 .iter()
                 .filter(|e| e.shooter != b.id && !friend(e.shooter))
@@ -6313,6 +6372,45 @@ mod prediction {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn movement_noise_follows_stride_and_jump_landing_once() {
+        let mut p = Player {
+            speed: Vec3::X * 3.,
+            steps: 1.59,
+            ..default()
+        };
+        assert_eq!(movement_sound(&mut p, false), None);
+        p.steps += 0.02;
+        assert_eq!(movement_sound(&mut p, false), Some(12.));
+        assert_eq!(movement_sound(&mut p, false), None);
+        p.steps = 1.85;
+        p.speed = Vec3::X * 5.;
+        assert_eq!(movement_sound(&mut p, false), Some(25.));
+        p.height = KNEEL_HEIGHT;
+        p.steps = 1.;
+        assert_eq!(movement_sound(&mut p, false), Some(4.));
+        p.shuffle = true;
+        p.steps = 1.;
+        assert_eq!(movement_sound(&mut p, false), Some(4. * SHUFFLE_HUSH));
+        p.noclip = true;
+        p.steps = 2.;
+        assert_eq!(movement_sound(&mut p, false), None);
+        let mut p = Player::default();
+        let map = Range::layout();
+        p.try_jump(&map, Vec2::ZERO);
+        let mut sounds = vec![];
+        for _ in 0..96 {
+            let airborne = p.jumped;
+            p.walk(&map, Vec2::NEG_Y, false, DT);
+            let landed = airborne && p.recovery > 0.;
+            if let Some(sound) = movement_sound(&mut p, landed) {
+                sounds.push(sound);
+            }
+        }
+        assert_eq!(sounds.first(), Some(&20.));
+        assert_eq!(sounds.iter().filter(|&&s| s == 20.).count(), 1);
+    }
+
     // Input::apply drives the shared simulation, so these live with Input (#131).
     fn sniper() -> Player {
         let mut p = Player::default();
