@@ -160,6 +160,8 @@ struct Spotting {
 }
 
 pub struct Bot {
+    edge: Option<Vec3>,
+    next_edge: u32,
     cover: Option<Cover>,
     next_cover: u32,
     hits: u8,
@@ -441,6 +443,8 @@ impl Bot {
             rng,
             cover: None,
             next_cover: 0,
+            edge: None,
+            next_edge: 0,
             hits: 0,
             tick: 0,
             memories: Vec::new(),
@@ -1746,6 +1750,27 @@ impl Bot {
         match route.steer(nav, map, me.feet) {
             Some(steer) => {
                 let dir = (steer.point - me.feet).with_y(0.).normalize_or_zero();
+                if !steer.careful
+                    && !stuck
+                    && let Some(corner) = route.heading()
+                    && (corner - me.feet).xz().length() > 3.5
+                {
+                    let forward = (corner - me.feet).with_y(0.).normalize_or_zero();
+                    if self.tick >= self.next_edge {
+                        self.next_edge = self.tick.saturating_add(16);
+                        self.edge = beside_cover(map, nav, me.feet, forward);
+                    }
+                    if let Some(at) = self.edge {
+                        let shift = (at - me.feet).with_y(0.);
+                        if shift.dot(forward) > 0.55
+                            && shift.normalize_or_zero().dot(forward) > 0.87
+                        {
+                            return Some((shift.normalize_or_zero(), false));
+                        }
+                    }
+                } else {
+                    self.edge = None;
+                }
                 Some((dir, steer.careful))
             }
             None => {
@@ -1874,6 +1899,28 @@ impl Bot {
     fn signed(&mut self) -> f32 {
         self.rand() * 2.0 - 1.0
     }
+}
+
+/// Bias a long straight leg toward a nearby obstacle. Require a clear
+/// way back to the original line so a detour cannot lead into a pocket.
+fn beside_cover(map: &Range, nav: &mut Nav, feet: Vec3, dir: Vec3) -> Option<Vec3> {
+    let side = dir.cross(Vec3::Y);
+    let base = feet + dir * 2.;
+    let mut nearest = 2.6;
+    let mut best = None;
+    for lateral in [side, -side] {
+        if let Some(hit) = map.ray(base + Vec3::Y * 1.1, lateral, nearest) {
+            let d = (hit.point - base).xz().length();
+            if d < 1.05 {
+                return None;
+            }
+            nearest = d;
+            best = Some(lateral);
+        }
+    }
+    let step = best? * (nearest - 0.85).min(0.65);
+    let at = base + step;
+    (nav.clear(map, feet, at) && nav.clear(map, at, base + dir * 1.4)).then_some(at)
 }
 
 /// The furthest a bot looks for cover, in metres.
@@ -2164,6 +2211,18 @@ mod tests {
 
     fn fresh(skill: u8) -> Bot {
         Bot::new(skill, 42)
+    }
+
+    #[test]
+    fn cover_bias_needs_a_nearby_wall_and_a_clear_return() {
+        let mut map = open_field();
+        let probe = |map: &Range| beside_cover(map, &mut Nav::default(), Vec3::ZERO, Vec3::NEG_Z);
+        assert!(probe(&map).is_none());
+        map.block("wall", vec3(2., 1., -2.), vec3(0.3, 2., 5.), 0);
+        let point = probe(&map).unwrap();
+        assert!((point.x - 0.65).abs() < 0.001 && point.z == -2.);
+        map.block("wall", vec3(0.32, 1., -2.7), vec3(0.6, 2., 0.2), 0);
+        assert!(probe(&map).is_none());
     }
 
     #[test]
