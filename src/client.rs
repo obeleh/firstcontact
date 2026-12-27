@@ -1132,7 +1132,7 @@ fn launch(
         })
         .insert_resource(GlobalAmbientLight {
             brightness: 5300.,
-            color: scene::color(0xc7dafa),
+            color: scene::color(night_vision::NORMAL_AMBIENT_COLOR),
             ..default()
         })
         .insert_resource(world)
