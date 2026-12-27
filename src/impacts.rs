@@ -67,7 +67,7 @@ impl Surface {
             let outer = match self {
                 Self::Wood => ray * vec2(0.7, 1. + chip * 1.35),
                 Self::Metal => ray * (0.89 + chip * 0.18),
-                Self::Glass if i % 4 == 0 => ray * (2. + chip * 2.7),
+                Self::Glass if i.is_multiple_of(4) => ray * (2. + chip * 2.7),
                 _ => ray * (0.65 + chip * 0.52),
             };
             let bore = if self == Self::Metal { 0.64 } else { 0.32 };
@@ -81,7 +81,7 @@ impl Surface {
             vertex(c, 0.05);
             if self == Self::Glass {
                 // Thin fracture lines with clear glass between them.
-                if i % 4 == 0 {
+                if i.is_multiple_of(4) {
                     vertex(a, 1.);
                     vertex(b, 0.55);
                     vertex(c, 1.);
@@ -114,8 +114,7 @@ pub(super) fn draw(
     mut commands: Commands,
     c: Res<Controls>,
     map: Res<Range>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    (mut meshes, mut materials): (ResMut<Assets<Mesh>>, ResMut<Assets<StandardMaterial>>),
     mut scars: Local<Scars>,
     mut existing: Query<(&mut Mesh3d, &mut Transform)>,
     mut gizmos: Gizmos,
