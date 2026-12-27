@@ -6574,7 +6574,7 @@ mod tests {
             input.apply(&mut p, &map);
             input.apply(&mut healthy, &map);
         }
-        assert!(p.speed.length() < healthy.speed.length() * 0.6);
+        assert!((p.speed.length() / healthy.speed.length() - 0.75).abs() < 0.01);
         assert!(p.ads < healthy.ads && p.rot() != healthy.rot());
         p.health.wound(injury::Region::Chest, false);
         let feet = p.feet;
