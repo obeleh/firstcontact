@@ -9,7 +9,9 @@ use super::*;
 
 pub const NORMAL_EV100: f32 = 13.25;
 pub const NORMAL_INDOOR_EV100: f32 = 12.55;
-pub const NORMAL_AMBIENT_COLOR: u32 = 0xc7dafa;
+// Ambient light also colours grazing reflections on paint and rubber.
+// Match the old daylight luminance without adding blue to every material.
+pub const NORMAL_AMBIENT_COLOR: u32 = 0xd9d9d9;
 
 const NVG_INDOOR_EV100: f32 = 11.40;
 const NVG_OUTDOOR_EV100: f32 = 12.95;
@@ -209,7 +211,7 @@ impl NightVision {
         // to retain contrast between a soldier and a wall behind them.
         let brightness = base_brightness * (1.0 + 0.28 * indoor);
         let out_c = scene::color(NORMAL_AMBIENT_COLOR).to_srgba();
-        let in_c = scene::color(0xdce2e8).to_srgba();
+        let in_c = scene::color(0xe1e1e1).to_srgba();
         let color = Color::srgb(
             out_c.red + (in_c.red - out_c.red) * indoor,
             out_c.green + (in_c.green - out_c.green) * indoor,
