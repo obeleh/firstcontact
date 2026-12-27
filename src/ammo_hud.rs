@@ -414,7 +414,7 @@ pub fn update(
         if killer.is_none() && c.reload_view.elapsed.is_some() {
             c.reload_view.progress(fixed.overstep_fraction())
         } else {
-            (1. - p.reload / RELOAD_SECONDS).clamp(0., 1.)
+            p.rifle_reload_progress()
         }
     } else {
         0.

@@ -476,6 +476,10 @@ pub fn cycle(p: &Player, fraction: f32) -> Option<f32> {
 #[cfg(test)]
 fn parts(look: Look) -> Vec<Part> {
     let mut parts = frame(look);
+    parts.extend(magazine(look).into_iter().map(|mut part| {
+        part.at += crate::injury::MAG;
+        part
+    }));
     parts.extend(bolt(look).into_iter().map(|part| Part {
         at: part.at + BOLT_PIVOT,
         ..part
@@ -492,7 +496,20 @@ fn muzzle_crown(outer: f32, bore: f32, length: f32, z: f32) -> Part {
     }
 }
 
-/// The solids that stay put when the bolt is worked.
+/// The removable box magazine in magazine-seat coordinates.
+fn magazine(look: Look) -> Vec<Part> {
+    if look == Look::Heavy {
+        // Relative to the same magazine seat as the animated glove.
+        vec![block(
+            [0.036, 0.095, 0.07],
+            [0., -0.054, 0.004],
+            Tone::Metal,
+        )]
+    } else {
+        Vec::new()
+    }
+}
+
 fn frame(look: Look) -> Vec<Part> {
     use Tone::*;
     match look {
@@ -541,13 +558,12 @@ fn frame(look: Look) -> Vec<Part> {
                 bronze_panel([0.046, 0.09, 0.14], [0., -0.085, -0.13]),
                 block([0.05, 0.105, 0.03], [0., -0.085, -0.045], Rubber),
                 block([0.04, 0.018, 0.1], [0., -0.032, -0.14], Rubber),
-                // Pistol grip, trigger guard and the straight box magazine.
+                // Pistol grip, trigger guard and magazine well.
                 Part {
                     turn: Quat::from_rotation_x(0.25),
                     ..block([0.03, 0.075, 0.038], [0., -0.165, -0.27], Rubber)
                 },
                 block([0.012, 0.03, 0.06], [0., -0.15, -0.32], Metal),
-                block([0.036, 0.095, 0.07], [0., -0.175, -0.4], Metal),
                 // Barrel and the wide two-port muzzle brake.
                 tube(0.013, 0.057, [0., -0.075, -0.718], Metal),
                 tube(0.016, 0.012, [0., -0.075, -0.740], Optic),
@@ -1038,8 +1054,8 @@ type Solids = Vec<(Tone, Handle<Mesh>, Handle<StandardMaterial>)>;
 /// The meshes and materials of every sniper look, made once.
 #[derive(Resource)]
 pub struct RifleModels {
-    /// Each look's rigid solids and its moving bolt.
-    looks: Vec<(Look, Solids, Solids)>,
+    /// Each look's rigid solids, moving bolt and removable magazine.
+    looks: Vec<(Look, Solids, Solids, Solids)>,
 }
 
 impl FromWorld for RifleModels {
@@ -1095,7 +1111,7 @@ impl FromWorld for RifleModels {
                 };
                 let rigid = solids(assembled(look));
                 let moving = solids(batch(bolt(look)));
-                looks.push((look, rigid, moving));
+                looks.push((look, rigid, moving, solids(batch(magazine(look)))));
             }
         });
         Self { looks }
@@ -1119,7 +1135,7 @@ pub fn attach(
 ) {
     for (slot, RifleSlot { owner, stretch }) in &slots {
         commands.entity(slot).with_children(|gun| {
-            for (look, parts, bolt) in &models.looks {
+            for (look, parts, bolt, mag) in &models.looks {
                 let length = if *stretch {
                     look.rifle().specs().barrel_scale
                 } else {
@@ -1143,6 +1159,20 @@ pub fn attach(
                     };
                     for part in parts {
                         model.spawn(solid(part));
+                    }
+                    if !mag.is_empty() {
+                        let mut seat = model.spawn((
+                            Transform::from_translation(crate::injury::MAG),
+                            Visibility::Inherited,
+                        ));
+                        if *owner == Owner::Local && !*stretch {
+                            seat.insert(kit::ViewPart::Magazine);
+                        }
+                        seat.with_children(|parent| {
+                            for part in mag {
+                                parent.spawn(solid(part));
+                            }
+                        });
                     }
                     if !bolt.is_empty() {
                         model
@@ -1488,7 +1518,10 @@ mod tests {
             let finishes: std::collections::HashSet<_> =
                 frame(rifle.look).iter().map(|part| part.tone).collect();
             let bolts = usize::from(!bolt(rifle.look).is_empty());
-            assert_eq!(children.len(), finishes.len() + bolts);
+            assert_eq!(
+                children.len(),
+                finishes.len() + bolts + usize::from(rifle.look == Look::Heavy)
+            );
             built += 1;
         }
         assert_eq!(built, 4, "two sniper looks in each of two slots");

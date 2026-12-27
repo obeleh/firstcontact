@@ -909,7 +909,7 @@ pub fn update(
             &mut rifle,
             &player,
             player.weapon_offset(),
-            crate::injury::reload_progress(player.reload),
+            player.rifle_reload_progress(),
             None,
         );
     }

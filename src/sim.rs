@@ -1561,6 +1561,10 @@ fn hip_spread(time: f32, ammo: u8, cone: f32) -> Quat {
     Quat::from_rotation_y(radius * angle.cos()) * Quat::from_rotation_x(radius * angle.sin())
 }
 impl Player {
+    pub fn rifle_reload_progress(&self) -> f32 {
+        (1. - self.reload / self.rifle.specs().reload_seconds).clamp(0., 1.)
+    }
+
     const PRONE_LIMIT: f32 = 65_f32.to_radians();
 
     /// Mouse deltas can cross half a turn in one frame. Preserve their

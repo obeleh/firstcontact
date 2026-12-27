@@ -450,7 +450,7 @@ pub fn camera(
             &mut rifle,
             killer,
             killer.weapon_offset(),
-            crate::injury::reload_progress(killer.reload),
+            killer.rifle_reload_progress(),
             None,
         );
     }

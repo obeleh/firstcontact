@@ -13,6 +13,7 @@ pub fn model(assets: &AssetServer, name: &str) -> SceneRoot {
 
 #[derive(Component)]
 pub enum ViewPart {
+    Arms,
     Magazine,
     Hand,
     Grip,
@@ -43,8 +44,14 @@ pub(super) fn segment(start: Vec3, end: Vec3) -> Transform {
         .with_scale(vec3(1., axis.length() / 0.34, 1.))
 }
 fn forearm(hand: Transform, side: f32, elbow_shift: Vec3) -> Transform {
+    // Keep the support elbow low and tucked as the wrist comes back.
+    let elbow = if side < 0. {
+        vec3(-0.19, -0.285, -0.08)
+    } else {
+        vec3(0.215, -0.25, -0.1)
+    };
     segment(
-        vec3(side * 0.215, -0.25, -0.1) + elbow_shift,
+        elbow + elbow_shift,
         hand.transform_point(vec3(side * 0.07, -0.04, 0.06)),
     )
 }
@@ -100,58 +107,63 @@ pub fn view(gun: &mut ChildSpawnerCommands, assets: &AssetServer) {
         owner: Owner::Local,
         stretch: false,
     });
-    let support = Transform::from_translation(SUPPORT);
-    let grip = Transform::from_translation(GRIP);
-    // Both glove poses share their fabric textures. Leave the lighter
-    // third-person meshes on remote soldiers and the local shadow.
-    // The thumb, pads and fingers each use their own material. Drive their
-    // morphs directly so only this hand closes around the magazine.
-    for index in 0..SUPPORT_SURFACES {
-        let surface = GltfAssetLabel::Primitive {
-            mesh: 0,
-            primitive: index,
-        };
-        let material = GltfAssetLabel::Material {
-            index,
-            is_scale_inverted: false,
-        };
-        gun.spawn((
-            Mesh3d(assets.load(surface.from_asset(GLOVES))),
-            MeshMaterial3d::<StandardMaterial>(assets.load(material.from_asset(GLOVES))),
-            MeshMorphWeights::new(finger_weights(Look::Charcoal, 0.).to_vec())
-                .expect("six support glove poses"),
-            ViewPart::Hand,
-            support,
-        ));
-    }
-    gun.spawn((
-        model(assets, "sleeve-view"),
-        ViewPart::Sleeve,
-        forearm(support, -1., Vec3::ZERO),
-    ));
-    gun.spawn((
-        SceneRoot(assets.load(GltfAssetLabel::Scene(1).from_asset(GLOVES))),
-        ViewPart::Grip,
-        grip,
-    ));
-    gun.spawn((
-        model(assets, "sleeve-view"),
-        ViewPart::GripSleeve,
-        forearm(grip, 1., Vec3::ZERO),
-    ));
+    // Cancel the rifle length scale before rotating either glove or sleeve.
+    gun.spawn((ViewPart::Arms, Transform::default(), Visibility::Inherited))
+        .with_children(|gun| {
+            let support = support_pose(Look::Charcoal, 0.).2;
+            let grip = Transform::from_translation(GRIP);
+            // Both glove poses share their fabric textures. Leave the lighter
+            // third-person meshes on remote soldiers and the local shadow.
+            // The thumb, pads and fingers each use their own material. Drive their
+            // morphs directly so only this hand closes around the magazine.
+            for index in 0..SUPPORT_SURFACES {
+                let surface = GltfAssetLabel::Primitive {
+                    mesh: 0,
+                    primitive: index,
+                };
+                let material = GltfAssetLabel::Material {
+                    index,
+                    is_scale_inverted: false,
+                };
+                gun.spawn((
+                    Mesh3d(assets.load(surface.from_asset(GLOVES))),
+                    MeshMaterial3d::<StandardMaterial>(assets.load(material.from_asset(GLOVES))),
+                    MeshMorphWeights::new(finger_weights(Look::Charcoal, 0.).to_vec())
+                        .expect("six support glove poses"),
+                    ViewPart::Hand,
+                    support,
+                ));
+            }
+            gun.spawn((
+                model(assets, "sleeve-view"),
+                ViewPart::Sleeve,
+                forearm(support, -1., Vec3::ZERO),
+            ));
+            gun.spawn((
+                SceneRoot(assets.load(GltfAssetLabel::Scene(1).from_asset(GLOVES))),
+                ViewPart::Grip,
+                grip,
+            ));
+            gun.spawn((
+                model(assets, "sleeve-view"),
+                ViewPart::GripSleeve,
+                forearm(grip, 1., Vec3::ZERO),
+            ));
+        });
 }
 // Rest between the launcher saddles, clear of the receiver.
-const LAUNCHER_SUPPORT: Vec3 = Vec3::new(-0.005, -0.140, -0.548);
+const LAUNCHER_SUPPORT: Vec3 = Vec3::new(-0.005, -0.140, -0.505);
 
 /// Offset the thumb pad for narrow fore-ends. By the time the wrist has
 /// turned to grasp the magazine, all looks use the same reload pose.
 fn support_pose(look: Look, progress: f32) -> (Vec3, f32, Transform) {
     let (rest, pitch) = match look {
-        Look::Charcoal => (SUPPORT, 0.),
+        Look::Charcoal => (vec3(0., -0.086, -0.48), 0.),
         Look::Carbon => (LAUNCHER_SUPPORT, 0.),
-        Look::Coyote | Look::Midnight => (SUPPORT + vec3(0.003, 0.002, 0.), 0.),
-        Look::Bolt => (vec3(0.013, -0.099, -0.535), -0.34),
-        Look::Heavy => (vec3(0.012, -0.072, -0.535), -0.18),
+        Look::Coyote => (vec3(0.003, -0.084, -0.47), 0.),
+        Look::Midnight => (vec3(0.003, -0.084, -0.485), 0.),
+        Look::Bolt => (vec3(0.013, -0.099, -0.455), -0.34),
+        Look::Heavy => (vec3(0.012, -0.072, -0.475), -0.18),
     };
     let (mag, mag_tilt, hand, tilt) = injury::reload_pose_from(progress, rest);
     let rotation = Quat::from_rotation_x(tilt + pitch * (1. - tilt).max(0.));
@@ -187,10 +199,10 @@ fn finger_weights(look: Look, progress: f32) -> [f32; 6] {
 
 /// Where the glove sits round the bolt knob: just behind and under it, so
 /// the closed fingers hold it as they hold the pistol grip.
-const KNOB_HOLD: Vec3 = Vec3::new(0.004, -0.006, 0.012);
+const KNOB_HOLD: Vec3 = Vec3::new(0.017, -0.007, 0.004);
 
 /// The trigger hand through the M24's bolt cycle `t` (#853). It leaves the
-/// grip as the cycle starts and reaches the knob as the handle lifts. It
+/// grip as the cycle starts and reaches the knob during the lift. It
 /// rides the knob up, back, home and down, then returns to the grip before
 /// the next shot can be fired.
 fn bolt_hand(grip: Transform, t: f32) -> Transform {
@@ -198,7 +210,7 @@ fn bolt_hand(grip: Transform, t: f32) -> Transform {
         let x = ((t - a) / (b - a)).clamp(0., 1.);
         x * x * (3. - 2. * x)
     };
-    let reach = ease(0., 0.06) * (1. - ease(0.7, 0.86));
+    let reach = ease(0., 0.1) * (1. - ease(0.7, 0.91));
     let knob = super::rifle_models::bolt_knob(t) + KNOB_HOLD;
     // Turn the wrist a little toward the knob on the right.
     let turned = grip.rotation * Quat::from_rotation_z(-0.35);
@@ -239,7 +251,7 @@ pub fn animate(
         _ => grip,
     };
     let progress = if replay.is_some() {
-        injury::reload_progress(p.reload)
+        p.rifle_reload_progress()
     } else {
         c.reload_view.progress(fixed.overstep_fraction())
     };
@@ -267,9 +279,18 @@ pub fn animate(
         // Subtle first-person forearm pull that never shifts the rifle or aim point.
         ads_tuck + (dir * (along * 0.22) + vec3(side * 0.006 * lift, 0.010 * lift, 0.)) * fp_crawl
     };
+    // Keep contact with the scaled receiver, but measure limb lengths in metres.
+    let length = p.rifle.specs().barrel_scale;
+    let reach = |mut pose: Transform| {
+        pose.translation.z *= length;
+        pose
+    };
+    let hand = reach(hand);
+    let grip = reach(grip);
     let weights = finger_weights(look, progress);
     for (part, mut pose, glove) in &mut parts {
         *pose = match part {
+            ViewPart::Arms => Transform::from_scale(vec3(1., 1., length.recip())),
             ViewPart::Magazine => {
                 Transform::from_translation(mag).with_rotation(Quat::from_rotation_x(mag_tilt))
             }
@@ -1576,6 +1597,10 @@ mod tests {
             .world_mut()
             .spawn((ViewPart::Grip, Transform::default()))
             .id();
+        let arms = app
+            .world_mut()
+            .spawn((ViewPart::Arms, Transform::default()))
+            .id();
         let at = |app: &mut App, t: Option<f32>| {
             let mut player = app.world_mut().resource_mut::<Player>();
             player.rifle = RifleVariant::SniperBolt;
@@ -1583,7 +1608,11 @@ mod tests {
             player.cooldown =
                 t.map_or(0., |t| (1. - t) * RifleVariant::SniperBolt.specs().cooldown);
             app.update();
-            app.world().get::<Transform>(hand).unwrap().translation
+            let root = app.world().get::<Transform>(arms).unwrap();
+            assert!(
+                (root.scale.z * RifleVariant::SniperBolt.specs().barrel_scale - 1.).abs() < 1e-6
+            );
+            root.transform_point(app.world().get::<Transform>(hand).unwrap().translation)
         };
         let rest = at(&mut app, None);
         // The hand holds the knob through the stroke, back and home again.
