@@ -1868,7 +1868,7 @@ mod tests {
         );
         assert!(!heard.contains(&"zing.ogg"), "no bullet zing on release");
         assert_eq!(blasts.len(), 1, "one blast, which flashes too");
-        assert!(heard.contains(&"shot.ogg"), "and booms: {heard:?}");
+        assert!(heard.contains(&"frag-blast.ogg"), "and booms: {heard:?}");
         // Paused, the soldiers stand and nothing more is heard.
         watch.playback.as_mut().unwrap().paused = true;
         for _ in 0..10 {

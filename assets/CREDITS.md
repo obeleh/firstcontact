@@ -163,3 +163,5 @@ The serif, sans and script faces on the Embassy shop fascias (`src/fonts/*.jhf`)
 The Hershey Fonts were originally created by Dr. A. V. Hershey while working at the U. S. National Bureau of Standards.
 
 The format of the Font data in this distribution was originally created by James Hurt, Cognition, Inc., 900 Technology Park Drive, Billerica, MA 01821.
+
+The frag detonation in `frag-blast.ogg` was generated with OpenAI Sound for First Contact, trimmed and mixed to mono for directional playback.

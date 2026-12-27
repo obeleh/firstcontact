@@ -495,6 +495,7 @@ fn preload_audio(mut commands: Commands, assets: Res<AssetServer>) {
         "reload-in.ogg",
         "reload-bolt.ogg",
         "shot.ogg",
+        "frag-blast.ogg",
         "shot-embassy.ogg",
         "shot-m24.ogg",
         "shot-m82.ogg",
@@ -2051,12 +2052,10 @@ fn launch_offline(map: &mut Range, blast: sim::GrenadeBlast, blasts: &mut Vec<Ve
     }
     hits.len() as u32
 }
-/// A grenade going off at `blast`, heard at `eye`. No explosion recording
-/// yet: a slowed rifle report stands in for the boom.
+/// A grenade going off at `blast`, heard at `eye`.
 fn blast_sound(blast: Vec3, eye: Vec3, now: f32) -> Sound {
-    let mut boom = Sound::distant("shot.ogg", now, eye.distance(blast), 2.4);
+    let mut boom = Sound::distant("frag-blast.ogg", now, eye.distance(blast), 1.35);
     boom.source = Some(blast);
-    boom.speed = 0.42;
     boom
 }
 

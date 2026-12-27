@@ -487,7 +487,7 @@ fn detonate(
                     velocity,
                     spin: cos * 2.7,
                 },
-                1.45,
+                2.45,
                 &looks.smoke_card,
                 &plume,
                 Vec3::splat(0.36),
@@ -513,7 +513,7 @@ fn detonate(
         } else {
             (
                 Motion::Dust(basis * vec3(cos, 0.05 + k * 0.15, sin) * (8. + k * 6.)),
-                1.12,
+                1.55,
                 &looks.smoke_card,
                 &cloud,
                 Vec3::splat(0.1),
@@ -1048,8 +1048,8 @@ pub fn update(
                 continue;
             }
             Motion::Plume { velocity, spin } => {
-                let heat = (1. - t * 1.95).max(0.).powi(2);
-                let radius = 0.36 + (1. - (-12. * t).exp()) * 1.25;
+                let heat = (1. - t * 1.78).max(0.).powi(2);
+                let radius = 0.36 + (1. - (-18. * t).exp()) * 1.25;
                 pose.scale = vec3(radius, radius * 1.44, 1.);
                 pose.rotation = camera.rotation() * Quat::from_rotation_z(*spin * (0.6 + t));
                 if let Some(mat) = materials.get_mut(&material.0) {
@@ -1061,7 +1061,7 @@ pub fn update(
                     );
                 }
                 *velocity *= (-5. * dt).exp();
-                (*velocity + Vec3::Y * 0.74) * dt
+                (*velocity + Vec3::Y * 0.54) * dt
             }
             Motion::Spark(velocity) => {
                 pose.scale.z *= (-10. * dt).exp();
