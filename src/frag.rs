@@ -48,8 +48,11 @@ pub struct Looks {
     smoke_model: Vec<Part>,
     shard: Handle<Mesh>,
     volume: Handle<Image>,
+    blast_cloud: Handle<Image>,
     smoke_card: Handle<Mesh>,
     smoke_texture: Handle<Image>,
+    blast_texture: Handle<Image>,
+    grit_texture: Handle<Image>,
     casing: Handle<Mesh>,
     led: Handle<Mesh>,
     glow: Handle<StandardMaterial>,
@@ -340,7 +343,23 @@ pub struct Burst {
 
 enum Motion {
     Flash,
-    Dust(Vec3),
+    Scorch,
+    Ejecta {
+        origin: Vec3,
+        extent: Vec3,
+    },
+    Dust {
+        velocity: Vec3,
+        variation: f32,
+    },
+    Plume {
+        velocity: Vec3,
+        angle: f32,
+        drift: Vec3,
+        burn: f32,
+        width: f32,
+    },
+    Spark(Vec3),
     Fragment(Vec3),
 }
 
@@ -409,10 +428,26 @@ fn detonate(
         Surface::Steel => (0xffb03d, 0x67696b),
         Surface::Other => (0x65594d, 0x998e81),
     };
+    commands.spawn((
+        BlastCloud {
+            origin: pos,
+            age: 0.,
+        },
+        Transform::from_translation(pos)
+            .with_rotation(Quat::from_rotation_y(pos.x * 3.1 + pos.z))
+            .with_scale(Vec3::splat(0.1)),
+        bevy::light::FogVolume {
+            density_texture: Some(looks.blast_cloud.clone()),
+            density_factor: 0.,
+            scattering_asymmetry: 0.,
+            light_intensity: 3.,
+            ..default()
+        },
+    ));
     let spark = kind == Surface::Steel;
     let fire = materials.add(StandardMaterial {
         base_color: Color::linear_rgba(5., 2.4, 0.6, 1.),
-        base_color_texture: Some(looks.smoke_texture.clone()),
+        base_color_texture: Some(looks.blast_texture.clone()),
         emissive: LinearRgba::rgb(40., 20., 6.),
         alpha_mode: AlphaMode::Add,
         unlit: true,
@@ -421,14 +456,14 @@ fn detonate(
     commands.spawn((
         Burst {
             age: 0.,
-            life: 0.14,
+            life: 0.19,
             motion: Motion::Flash,
         },
         Mesh3d(looks.smoke_card.clone()),
         MeshMaterial3d(fire),
         Transform::from_translation(pos)
             .with_rotation(camera.rotation())
-            .with_scale(Vec3::splat(0.54)),
+            .with_scale(Vec3::splat(0.95)),
         bevy::light::NotShadowCaster,
         PointLight {
             color: super::scene::color(0xffc780),
@@ -441,47 +476,156 @@ fn detonate(
     ));
     let shard = materials.add(StandardMaterial {
         base_color: super::scene::color(chips),
-        emissive: if spark {
-            LinearRgba::rgb(14., 5., 0.4)
-        } else {
-            LinearRgba::BLACK
-        },
-        unlit: spark,
         ..default()
     });
     let cloud = materials.add(StandardMaterial {
         base_color: super::scene::color(dust).with_alpha(0.),
-        base_color_texture: Some(looks.smoke_texture.clone()),
+        base_color_texture: Some(looks.blast_texture.clone()),
         alpha_mode: AlphaMode::Blend,
         cull_mode: None,
         unlit: true,
         ..default()
     });
+    let plume = StandardMaterial {
+        base_color: Color::linear_rgba(12., 4., 0.6, 0.75),
+        base_color_texture: Some(looks.blast_texture.clone()),
+        alpha_mode: AlphaMode::Blend,
+        unlit: true,
+        cull_mode: None,
+        ..default()
+    };
+    let embers = materials.add(StandardMaterial {
+        base_color: Color::linear_rgb(18., 4., 0.15),
+        unlit: true,
+        ..default()
+    });
+    let soil = materials.add(StandardMaterial {
+        base_color: super::scene::color(if kind == Surface::Stone {
+            0x665f57
+        } else {
+            0x392919
+        }),
+        base_color_texture: Some(looks.grit_texture.clone()),
+        alpha_mode: AlphaMode::Blend,
+        unlit: true,
+        cull_mode: None,
+        ..default()
+    });
     let (pieces, puffs) = counts(detail);
+    // Keep scorch cards off ledges, walls, airbursts and uneven ground.
+    if normal.y > 0.98
+        && matches!(kind, Surface::Earth | Surface::Stone)
+        && let Some(hit) = map.ray(pos + Vec3::Y * 0.05, Vec3::NEG_Y, 0.38)
+        && hit.normal.y > 0.9999
+        && [Vec3::X, Vec3::NEG_X, Vec3::Z, Vec3::NEG_Z]
+            .iter()
+            .all(|d| {
+                map.ray(hit.point + *d * 0.88 + Vec3::Y * 0.08, Vec3::NEG_Y, 0.1)
+                    .is_some_and(|edge| (edge.point.y - hit.point.y).abs() < 0.005)
+            })
+    {
+        let charred = materials.add(StandardMaterial {
+            base_color: Color::linear_rgba(0.018, 0.013, 0.008, 0.),
+            base_color_texture: Some(looks.blast_texture.clone()),
+            alpha_mode: AlphaMode::Blend,
+            unlit: true,
+            ..default()
+        });
+        commands.spawn((
+            Burst {
+                age: 0.,
+                life: 12.,
+                motion: Motion::Scorch,
+            },
+            Mesh3d(looks.smoke_card.clone()),
+            MeshMaterial3d(charred),
+            Transform::from_translation(hit.point + Vec3::Y * 0.008)
+                .with_rotation(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2))
+                .with_scale(vec3(0.95, 0.81, 1.)),
+            bevy::light::NotShadowCaster,
+        ));
+    }
+    // A compact hot core, a cooler skirt and fast jets of dirt and soot.
+    // Only plumes in the same cooling phase can share a material.
+    let phases = [(1.06, 0.53, 1.04), (0.10, 1.05, 1.04), (0.42, 0.89, 1.)];
+    let plumes: Vec<_> = phases
+        .iter()
+        .take(pieces / 5)
+        .map(|_| materials.add(plume.clone()))
+        .collect();
     // Spiral around the surface normal. Deterministic speeds keep replays consistent.
     let basis = Quat::from_rotation_arc(Vec3::Y, normal);
     for i in 0..pieces + puffs {
-        let (sin, cos) = (i as f32 * 2.399_963_1).sin_cos();
+        let (sin, cos) = (i as f32 * 2.399_963_1 + pos.x * 2. + pos.z).sin_cos();
         let k = (i * 13 % 29) as f32 / 29.;
         let dir = basis * vec3(cos, 0.12 + 1.4 * k * k, sin).normalize();
-        let (motion, life, mesh, material, scale) = if i < pieces {
-            let size = if spark {
-                vec3(0.016, 0.016, 0.28)
-            } else {
-                vec3(0.09, 0.047, 0.073)
-            };
-            let velocity = dir * (5. + (i * 7 % 13) as f32) * if spark { 1.35 } else { 1. };
+        let (motion, life, mesh, material, scale) = if i < pieces / 5 {
+            // Diverging jets start in the fireball and cool into rising soot.
+            let phase = i % phases.len();
+            let (burn, speed, width) = phases[phase];
+            let velocity = speed
+                * (basis
+                    * vec3(
+                        cos * (2. + k * 8.),
+                        3. + (1. - k) * 10.,
+                        sin * (2. + k * 8.),
+                    ));
+            (
+                Motion::Plume {
+                    velocity,
+                    angle: cos * 1.62,
+                    drift: basis * vec3(cos, 0., sin) * 0.43,
+                    burn,
+                    width: width * (0.85 + k * 0.35),
+                },
+                0.83,
+                &looks.smoke_card,
+                &plumes[phase],
+                Vec3::splat(0.36),
+            )
+        } else if i < pieces
+            && !spark
+            && i % 3 == 0
+            && matches!(kind, Surface::Earth | Surface::Stone)
+        {
+            // Trace each spray once. Its leading edge cannot travel through cover.
+            let origin = pos + normal * 0.025;
+            let axis = basis * vec3(cos, 0.38 + 2.6 * k * k, sin).normalize();
+            let extent = map
+                .ray(origin, axis, 2.4 + 1.6 * k)
+                .map_or(axis * (2.4 + 1.6 * k), |hit| hit.point - origin);
+            (
+                Motion::Ejecta { origin, extent },
+                0.58,
+                &looks.smoke_card,
+                &soil,
+                Vec3::splat(0.01),
+            )
+        } else if i < pieces && (spark || i % 7 == 0) {
+            (
+                Motion::Spark(dir * (12. + k * 15.)),
+                0.16 + 0.19 * k,
+                &looks.shard,
+                &embers,
+                vec3(0.012, 0.012, 0.26 + k * 0.35),
+            )
+        } else if i < pieces {
+            let size = vec3(0.061, 0.019, 0.039);
+            let velocity = dir * (5. + (i * 7 % 13) as f32);
             (
                 Motion::Fragment(velocity),
-                0.23 + 0.38 * k,
+                0.35 + 0.65 * k,
                 &looks.shard,
                 &shard,
                 size * (0.6 + k),
             )
         } else {
             (
-                Motion::Dust(dir * (3. + k * 5.)),
-                1.12,
+                Motion::Dust {
+                    velocity: basis * vec3(cos, 0.09 + k * k * 0.48, sin) * (5. + k * 6.),
+                    variation: k,
+                },
+                1.55,
                 &looks.smoke_card,
                 &cloud,
                 Vec3::splat(0.1),
@@ -497,7 +641,11 @@ fn detonate(
             MeshMaterial3d(material.clone()),
             Transform::from_translation(pos + normal * 0.025)
                 .with_scale(scale)
-                .looking_to(dir, Vec3::Y),
+                .with_rotation(if i < pieces / 5 || i >= pieces {
+                    camera.rotation()
+                } else {
+                    Transform::IDENTITY.looking_to(dir, Vec3::Y).rotation
+                }),
             bevy::light::NotShadowCaster,
         ));
     }
@@ -534,8 +682,11 @@ pub fn setup(
         }),
         shard: meshes.add(Cuboid::default()),
         volume: images.add(smoke_volume()),
+        blast_cloud: images.add(blast_density()),
         smoke_card: meshes.add(RegularPolygon::new(1.03, 12)),
         smoke_texture: images.add(smoke_texture()),
+        blast_texture: images.add(blast_texture(false)),
+        grit_texture: images.add(blast_texture(true)),
         casing: meshes.add(Cuboid::new(0.12, 2. * SENSOR_HEIGHT, 0.08)),
         led: meshes.add(Sphere::new(0.012)),
         glow: materials.add(StandardMaterial {
@@ -545,6 +696,42 @@ pub fn setup(
             ..default()
         }),
     });
+}
+
+/// Turbulent density and ragged edges, baked once for the blast billboards.
+fn blast_texture(grit: bool) -> Image {
+    const SIDE: u32 = 192;
+    let mut pixels = Vec::with_capacity((SIDE * SIDE * 4) as usize);
+    for y in 0..SIDE {
+        for x in 0..SIDE {
+            let at = vec2(x as f32 + 0.5, y as f32 + 0.5) * (2. / SIDE as f32) - Vec2::ONE;
+            let noise = super::sky::fbm_3d(at.extend(2.7) * 5.5, 6);
+            let density = ((0.82 - at.length()) * 3.5 + (noise - 0.5) * 4.).clamp(0., 1.);
+            let shade = (255. * (noise * 2.2 - 0.45).clamp(0.08, 1.)) as u8;
+            let edge = ((0.96 - at.length()) * 6.).clamp(0., 1.);
+            let alpha = if grit {
+                // Speckled fans, narrow at the origin and fraying at the tip.
+                let grain = super::sky::fbm_3d(vec3(at.x * 23., at.y * 68., 3.1), 2);
+                let fan = (1. - at.x.abs() / (0.58 + at.y * 0.4)).clamp(0., 1.);
+                let clumps = ((grain + noise * 0.36 - 0.64) * 7.).clamp(0., 1.);
+                edge * fan * (0.12 + 0.88 * clumps)
+            } else {
+                density * edge
+            };
+            pixels.extend_from_slice(&[shade, shade, shade, (alpha * 255.) as u8]);
+        }
+    }
+    Image::new(
+        Extent3d {
+            width: SIDE,
+            height: SIDE,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        pixels,
+        TextureFormat::Rgba8UnormSrgb,
+        default(),
+    )
 }
 
 /// Bake soft, irregular edges and low-contrast detail once for every cloud.
@@ -573,6 +760,42 @@ fn smoke_texture() -> Image {
         TextureFormat::Rgba8UnormSrgb,
         default(),
     )
+}
+
+// A single irregular density field shared by all detonations. The envelope
+// falls to zero before the box boundary, even as the cloud expands.
+fn blast_density() -> Image {
+    const SIDE: u32 = 48;
+    let mut pixels = Vec::with_capacity(SIDE.pow(3) as usize);
+    for z in 0..SIDE {
+        for y in 0..SIDE {
+            for x in 0..SIDE {
+                let p = (vec3(x as f32, y as f32, z as f32) + 0.5) * (2. / SIDE as f32) - Vec3::ONE;
+                let noise = super::sky::fbm_3d(p * 4.8 + Vec3::splat(1.7), 4);
+                let r = (p * vec3(1. - 0.3 * p.y, 1., 1. - 0.3 * p.y)).length();
+                let density = ((0.62 - r) * 2.1 + (noise - 0.5) * 4.2).clamp(0., 1.);
+                let edge = ((0.96 - p.abs().max_element()) * 5.).clamp(0., 1.);
+                pixels.push((255. * edge * density * density) as u8);
+            }
+        }
+    }
+    Image::new(
+        Extent3d {
+            width: SIDE,
+            height: SIDE,
+            depth_or_array_layers: SIDE,
+        },
+        TextureDimension::D3,
+        pixels,
+        TextureFormat::R8Unorm,
+        default(),
+    )
+}
+
+#[derive(Component)]
+pub(super) struct BlastCloud {
+    origin: Vec3,
+    age: f32,
 }
 
 /// Bake a mature Smokescreen cloud once. The shared simulation owns its
@@ -635,6 +858,16 @@ pub fn smoke(
     mut commands: Commands,
     looks: Res<Looks>,
     grenades: Res<Grenades>,
+    time: Res<Time>,
+    mut blasts: Query<
+        (
+            Entity,
+            &mut BlastCloud,
+            &mut Transform,
+            &mut bevy::light::FogVolume,
+        ),
+        Without<SmokeVolume>,
+    >,
     mut volumes: Query<(
         Entity,
         &SmokeVolume,
@@ -642,6 +875,20 @@ pub fn smoke(
         &mut bevy::light::FogVolume,
     )>,
 ) {
+    for (entity, mut cloud, mut pose, mut fog) in &mut blasts {
+        cloud.age += time.delta_secs();
+        let age = cloud.age;
+        let t = age / 2.45;
+        if t >= 1. {
+            commands.entity(entity).despawn();
+            continue;
+        }
+        let bloom = 1. - (-age * 7.).exp();
+        let width = 0.25 + 3.45 * bloom + 2.2 * t;
+        pose.scale = vec3(width, 0.2 + 2.8 * bloom + 3.1 * t, width * 0.86);
+        pose.translation = cloud.origin + vec3(t * t * 1.3, 0.72 * bloom + 1.65 * t, -0.48 * t);
+        fog.density_factor = 1.28 * bloom * (1. - t).powi(2);
+    }
     for (entity, source, mut pose, mut fog) in &mut volumes {
         if let Some(cloud) = grenades.smokes.iter().find(|s| s.pos == source.0) {
             *pose = cloud_pose(cloud);
@@ -964,16 +1211,40 @@ pub fn update(
     let dt = time.delta_secs();
     for (entity, mut burst, mut pose, material, light) in &mut bursts {
         burst.age += dt;
-        let t = burst.age / burst.life;
+        let age = burst.age;
+        let t = age / burst.life;
         if t >= 1. {
             commands.entity(entity).despawn();
             continue;
         }
         let fade = (1. - t).powi(2);
         let delta = match &mut burst.motion {
+            Motion::Scorch => {
+                if (age - dt < 0.14 || t > 0.7)
+                    && let Some(mat) = materials.get_mut(&material.0)
+                {
+                    mat.base_color
+                        .set_alpha(0.74 * (age / 0.14).min(1.) * ((1. - t) / 0.3).min(1.));
+                }
+                continue;
+            }
+            Motion::Ejecta { origin, extent } => {
+                let tip = *extent * (1. - (-age * 12.).exp());
+                let up = tip.normalize_or(Vec3::Y);
+                let right = up
+                    .cross(camera.back().as_vec3())
+                    .normalize_or(up.any_orthonormal_vector());
+                pose.rotation = Quat::from_mat3(&Mat3::from_cols(right, up, right.cross(up)));
+                pose.translation = *origin + tip * (0.5 + 0.22 * t);
+                pose.scale = vec3(0.19 + 0.64 * t, tip.length() * (0.55 - 0.18 * t), 1.);
+                if let Some(mat) = materials.get_mut(&material.0) {
+                    mat.base_color.set_alpha(0.80 * (1. - t * t).powi(2));
+                }
+                continue;
+            }
             Motion::Flash => {
                 pose.rotation = camera.rotation();
-                pose.scale = Vec3::splat(0.54 + 0.84 * (1. - fade));
+                pose.scale = Vec3::splat(0.95 + 1.15 * (1. - fade));
                 if let Some(material) = materials.get_mut(&material.0) {
                     material.base_color.set_alpha(fade);
                     material.emissive = LinearRgba::rgb(40., 20., 6.) * fade;
@@ -983,20 +1254,56 @@ pub fn update(
                 }
                 continue;
             }
-            Motion::Dust(velocity) => {
-                pose.scale = Vec3::splat(0.1 + 1.15 * (1. - fade));
-                pose.rotation = camera.rotation();
+            Motion::Plume {
+                velocity,
+                angle,
+                drift,
+                burn,
+                width,
+            } => {
+                let heat = (1. - age / *burn).max(0.).powi(3);
+                let expansion = 1. - (-age * 10.).exp();
+                let radius = *width * (0.24 + expansion * 0.85 + t * 0.58);
+                pose.scale = vec3(radius, radius * (1.65 - 0.58 * expansion), 1.);
+                pose.rotation = camera.rotation() * Quat::from_rotation_z(*angle);
+                if let Some(mat) = materials.get_mut(&material.0) {
+                    mat.base_color = Color::linear_rgba(
+                        0.115 + 17. * heat,
+                        0.098 + 5.2 * heat.powf(1.33),
+                        0.082 + 0.55 * heat.powi(2),
+                        0.80 * (1. - t * t).powi(2),
+                    );
+                }
+                *velocity *= (-5. * dt).exp();
+                (*velocity + *drift * expansion + vec3(0.35 * t, 0.64, -0.12 * t)) * dt
+            }
+            Motion::Spark(velocity) => {
+                pose.scale.z *= (-10. * dt).exp();
+                pose.look_to(*velocity, Vec3::Y);
+                *velocity *= (-5. * dt).exp();
+                velocity.y -= 9.81 * dt;
+                *velocity * dt
+            }
+            Motion::Dust {
+                velocity,
+                variation,
+            } => {
+                let k = *variation;
+                let radius = (0.56 + k * 0.49) * (1. - (-age * (5. + k * 5.)).exp()) + 0.12;
+                pose.scale = vec3(radius, radius * (0.78 + k * 0.32), 1.);
+                pose.rotation = camera.rotation() * Quat::from_rotation_z(k * 6.);
                 if let Some(material) = materials.get_mut(&material.0) {
                     material
                         .base_color
-                        .set_alpha(0.68 * (t * 12.).min(1.) * fade);
+                        .set_alpha(0.27 * (t * 18.).min(1.) * fade);
                 }
                 *velocity *= (-4. * dt).exp();
                 (*velocity + Vec3::Y * 0.46) * dt
             }
             Motion::Fragment(velocity) => {
                 velocity.y -= 9.81 * dt;
-                pose.look_to(*velocity, Vec3::Y);
+                pose.rotate_local_x(17. * dt);
+                pose.rotate_local_z(9. * dt);
                 *velocity * dt
             }
         };
