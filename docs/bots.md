@@ -62,7 +62,8 @@ a visual sighting or authorizes a shot.
 
 A bot takes cover in three cases: it is hit, its magazine is empty, or it has finished a burst. It
 looks for cover from its target's eye (#178). The search samples the ground around the bot in rings
-0.75 m apart, out to 9 m. A sample is cover when all of these hold:
+0.75 m apart, out to 9 m. At 50 HP or less, or when the team is outnumbered,
+the bot searches only the first three rings (2.25 m) to avoid a long exposed run. A sample is cover when all of these hold:
 
 - it has a walkable floor within 1 m of the bot's height and room to stand,
 - solid geometry hides a kneeling soldier there from the threat: both edges of the head and the

@@ -1028,7 +1028,13 @@ impl Bot {
                         .total_cmp(&b.feet.distance_squared(me.feet))
                 })
                 .map(|m| m.feet + Vec3::Y * (m.height - 0.12));
-            if let Some(site) = find_cover(map, nav, me.feet, eye, other) {
+            // Avoid long exposed runs when a bot has little health or support.
+            let reach = if me.health.hp <= 50 || self.squad.numbers.is_lt() {
+                3. * COVER_SPACING
+            } else {
+                COVER_REACH
+            };
+            if let Some(site) = find_cover(map, nav, me.feet, eye, other, reach) {
                 self.cover = Some(Cover {
                     hide: site.at,
                     low: site.low,
@@ -2053,9 +2059,10 @@ fn find_cover(
     start: Vec3,
     threat: Vec3,
     other: Option<Vec3>,
+    reach: f32,
 ) -> Option<CoverSite> {
     let mut best: Option<(f32, CoverSite)> = None;
-    let rings = (COVER_REACH / COVER_SPACING) as usize;
+    let rings = (reach / COVER_SPACING) as usize;
     for ring in 1..=rings {
         let radius = ring as f32 * COVER_SPACING;
         if best.is_some_and(|(score, _)| score <= radius) {
@@ -2430,6 +2437,36 @@ mod tests {
     }
 
     #[test]
+    fn vulnerable_bots_skip_exposed_runs_but_take_nearby_cover() {
+        let hides = |hp, numbers, x| {
+            let mut map = open_field();
+            map.block("wall", vec3(x, 1.5, -2.), vec3(2., 3., 0.4), 0);
+            let mut me = Player::default();
+            me.health.hp = hp;
+            me.health.hits = 1;
+            let enemy = Player {
+                feet: vec3(0., 0., -12.),
+                ..default()
+            };
+            let mut bot = fresh(3);
+            bot.squad.numbers = numbers;
+            let mut nav = Nav::default();
+            for _ in 0..64 {
+                bot.think(&map, &mut nav, &me, &[(1, &enemy)]);
+                if bot.cover.is_some() {
+                    return true;
+                }
+            }
+            false
+        };
+        use std::cmp::Ordering::{Equal, Less};
+        assert!(hides(51, Equal, 4.));
+        assert!(!hides(50, Equal, 4.));
+        assert!(!hides(100, Less, 4.));
+        assert!(hides(50, Less, 1.8));
+    }
+
+    #[test]
     fn wounded_bot_hides_then_leaves_cover() {
         let mut map = Range::layout();
         map.block("wall", vec3(2., 1., -2.), vec3(2., 2., 0.4), 0);
@@ -2477,7 +2514,7 @@ mod tests {
             map.block("wall", vec3(1., height / 2., -4.), vec3(4., height, 0.3), 0);
             map.solids_mut().last_mut().unwrap().pose.rotation = Quat::from_rotation_y(0.6);
             assert!(seen(&map, threat, start, KNEEL_HEIGHT), "starts exposed");
-            let site = find_cover(&map, &mut Nav::default(), start, threat, None)
+            let site = find_cover(&map, &mut Nav::default(), start, threat, None, COVER_REACH)
                 .unwrap_or_else(|| panic!("no cover behind the {height} m wall"));
             assert!(!seen(&map, threat, site.at, KNEEL_HEIGHT), "{site:?}");
             assert_eq!(site.low, !tall, "{site:?}");
@@ -2518,7 +2555,8 @@ mod tests {
         let threat = ground(0., -14.) + Vec3::Y * 1.63;
         let start = ground(5.5, 4.);
         assert!(seen(&map, threat, start, KNEEL_HEIGHT));
-        let site = find_cover(&map, &mut Nav::default(), start, threat, None).expect("cover");
+        let site =
+            find_cover(&map, &mut Nav::default(), start, threat, None, COVER_REACH).expect("cover");
         assert!(!seen(&map, threat, site.at, KNEEL_HEIGHT), "{site:?}");
         assert!(!site.low, "the hut is 4 m tall: {site:?}");
         // The hut's mesh, not the slope, is what hides it.
@@ -2890,8 +2928,8 @@ mod tests {
         let side = vec3(-9., 1.6, -12.);
         map.block("wall", vec3(1., 1.5, -2.), vec3(4., 3., 0.3), 0);
         let mut nav = Nav::default();
-        let near = find_cover(&map, &mut nav, start, front, None).unwrap();
-        let safer = find_cover(&map, &mut nav, start, front, Some(side)).unwrap();
+        let near = find_cover(&map, &mut nav, start, front, None, COVER_REACH).unwrap();
+        let safer = find_cover(&map, &mut nav, start, front, Some(side), COVER_REACH).unwrap();
         assert!(!hidden(&map, side, near.at, STAND_HEIGHT));
         assert!(hidden(&map, side, safer.at, STAND_HEIGHT));
         assert!(hidden(&map, front, safer.at, STAND_HEIGHT));
