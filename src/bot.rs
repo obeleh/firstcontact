@@ -1458,7 +1458,7 @@ impl Bot {
     /// runner holds, so two bots cannot wait on each other. Normal firing
     /// checks still decide whether the shot is safe.
     fn cover_advance(&self, feet: Vec3, site: SiteOrder, enemy: u64) -> bool {
-        if (self.tick / 48 + site.slot as u32) % 2 != 0 {
+        if !(self.tick / 48 + site.slot as u32).is_multiple_of(2) {
             return false;
         }
         let remaining = feet.xz().distance(site.center);
