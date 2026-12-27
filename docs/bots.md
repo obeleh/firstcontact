@@ -34,6 +34,18 @@ destinations. Bots still fight visible threats and take cover.
 A bot that can see its enemy fights as before: it advances, backs off and strafes without a route.
 Cover and grenades are also not routed.
 
+## Quick tactical comparisons
+
+Rotate through Embassy, Castle, Kestrel Pass, Waldau and The Country in that order.
+Start with one 3v3 matchup per map and replay it with the experimental behaviour
+on the opposite team. Keep spawn positions, random seeds, skill, aim and reaction
+settings fixed within each pair. These ten rounds screen for regressions.
+Repeat with fresh seeds across skills before treating a small win difference as a gain.
+
+For routing changes, measure first arrival without opponents separately from
+objective entries, survivors and team eliminations under fire. Report timeouts
+separately. A nearby wall does not necessarily block the enemy's shot.
+
 ## Cover
 
 A bot takes cover in three cases: it is hit, its magazine is empty, or it has finished a burst. It
