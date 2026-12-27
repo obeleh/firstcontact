@@ -20,7 +20,9 @@ destinations. Bots still fight visible threats and take cover.
   2 m less when ahead. These decisions use living counts, never hidden enemy locations.
 - For eight seconds the team remembers its latest casualty position. Bots prefer
   alternative patrol, flank and objective posts when choosing a new destination.
-  The memory resets each round.
+  Outside the objective, bots also reconsider their current post once when
+  a new casualty falls within 3 m of the straight line to it. They keep the
+  original post if all approaches pass that close. The memory resets each round.
 
 ## What a bot walks to
 

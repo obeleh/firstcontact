@@ -559,6 +559,21 @@ impl Bot {
             squad.site = None;
         }
         let changed = self.squad.site != squad.site;
+        // Cheap straight-line approach estimate. Only reconsider a post on
+        // new loss information, never every tick or when the warning expires.
+        let danger = |at: Vec3| {
+            squad.loss.is_some_and(|p| {
+                let delta = at - from;
+                let t = ((p - from).dot(delta) / delta.length_squared().max(0.001)).clamp(0., 1.);
+                p.distance_squared(from + delta * t) < 9.
+            })
+        };
+        let reroute = !changed
+            && self.squad.loss != squad.loss
+            && squad
+                .site
+                .is_some_and(|s| from.xz().distance(s.center) > s.radius)
+            && self.attack.is_some_and(|a| danger(a.at));
         self.squad = squad;
         if changed {
             self.attack = None;
@@ -570,7 +585,7 @@ impl Bot {
             self.attack_mark(map, from, rank, mark);
             return;
         };
-        if !changed {
+        if !changed && !reroute {
             return;
         }
         let center = Vec3::new(site.center.x, from.y, site.center.y);
@@ -581,7 +596,7 @@ impl Bot {
             site.radius * 0.55
         };
         let turns = [0., -1.25, 1.25, -2.5, 2.5];
-        self.attack = (0..turns.len())
+        let candidate = (0..turns.len())
             .filter_map(|i| {
                 let angle = turns[(site.slot + i) % turns.len()];
                 let p = center + Quat::from_rotation_y(angle) * back * radius;
@@ -590,8 +605,26 @@ impl Bot {
                 (map.in_bounds(at) && map.fits(at + Vec3::Y * 0.02, STAND_HEIGHT))
                     .then_some((i, at))
             })
-            .min_by_key(|(i, at)| (squad.loss.is_some_and(|p| at.distance_squared(p) < 16.), *i))
+            .min_by_key(|(i, at)| {
+                (
+                    reroute && danger(*at),
+                    squad.loss.is_some_and(|p| at.distance_squared(p) < 16.),
+                    *i,
+                )
+            })
             .map(|(_, at)| Attack { mark: center, at });
+        if reroute {
+            let Some(new) = candidate else {
+                return;
+            };
+            if danger(new.at) {
+                return;
+            }
+
+            self.trip = None;
+            self.edge = None;
+        }
+        self.attack = candidate;
     }
 
     /// Follow the newest live mark from our side (#714). Pick the approach
@@ -723,6 +756,8 @@ impl Bot {
                         .into_iter()
                         .filter(|&t| exposed(me.feet.lerp(post, t)))
                         .count();
+                    // Cheap straight-line approach estimate. Only reconsider a post on
+                    // new loss information, never every tick or when the warning expires.
                     let danger = self
                         .squad
                         .loss
@@ -2265,6 +2300,42 @@ mod tests {
 
     fn fresh(skill: u8) -> Bot {
         Bot::new(skill, 42)
+    }
+
+    #[test]
+    fn new_loss_redirects_an_exposed_approach_once_without_moving_the_objective() {
+        let map = open_field();
+        let mut bot = fresh(3);
+        let from = Vec3::Z * 16.;
+        let mut squad = Squad {
+            site: Some(SiteOrder {
+                center: Vec2::ZERO,
+                radius: 6.,
+                guard: false,
+                slot: 0,
+            }),
+            ..default()
+        };
+        bot.orders(&map, from, 0, None, squad);
+        let original = bot.attack.unwrap().at;
+        squad.loss = Some(Vec3::X * 12.);
+        bot.orders(&map, from, 0, None, squad);
+        assert_eq!(bot.attack.unwrap().at, original);
+        // Every approach passes within three metres of this spot.
+        squad.loss = Some(original);
+        bot.orders(&map, from, 0, None, squad);
+        assert_eq!(bot.attack.unwrap().at, original);
+        let casualty = Vec3::Z * 9. + Vec3::X * 2.;
+        squad.loss = Some(casualty);
+        bot.orders(&map, from, 0, None, squad);
+        let alternate = bot.attack.unwrap().at;
+        assert!(alternate.distance(original) >= 3. && alternate.xz().length() < 6.);
+        assert!(alternate.x < 0.);
+        for loss in [Some(casualty), None] {
+            squad.loss = loss;
+            bot.orders(&map, Vec3::X * 12., 0, None, squad);
+            assert_eq!(bot.attack.unwrap().at, alternate);
+        }
     }
 
     #[test]
