@@ -1365,6 +1365,23 @@ impl Bot {
         mem.feet
     }
 
+    /// Stagger 0.75 s covering windows by runner slot. Only the trailing
+    /// runner holds, so two bots cannot wait on each other. Normal firing
+    /// checks still decide whether the shot is safe.
+    fn cover_advance(&self, feet: Vec3, site: SiteOrder, enemy: u64) -> bool {
+        if (self.tick / 48 + site.slot as u32) % 2 != 0 {
+            return false;
+        }
+        let remaining = feet.xz().distance(site.center);
+        self.mates.iter().any(|mate| {
+            let ahead = mate.feet.xz().distance(site.center);
+            ahead > site.radius
+                && ahead + 1. < remaining
+                && mate.feet.distance_squared(feet) < 12. * 12.
+                && mate.engaging != Some(enemy)
+        })
+    }
+
     fn move_decision(
         &mut self,
         map: &Range,
@@ -1547,6 +1564,14 @@ impl Bot {
                     && dist > 7.
                 {
                     if me.feet.xz().distance(site.center) < site.radius - 0.25 {
+                        self.last_feet = me.feet;
+                        return (Vec2::ZERO, false);
+                    }
+                    if mem.aim_at.is_some()
+                        && me.ammo > 0
+                        && me.reload <= 0.
+                        && self.cover_advance(me.feet, site, mem.id)
+                    {
                         self.last_feet = me.feet;
                         return (Vec2::ZERO, false);
                     }
@@ -2211,6 +2236,36 @@ mod tests {
 
     fn fresh(skill: u8) -> Bot {
         Bot::new(skill, 42)
+    }
+
+    #[test]
+    fn only_a_trailing_runner_holds_and_releases_after_one_window() {
+        let mut bot = fresh(3);
+        let site = SiteOrder {
+            center: Vec2::ZERO,
+            radius: 4.,
+            guard: false,
+            slot: 0,
+        };
+        let feet = Vec3::Z * 10.;
+        bot.mates.push(Mate {
+            id: 2,
+            feet: Vec3::Z * 7.,
+            height: STAND_HEIGHT,
+            engaging: None,
+            flanking: None,
+            sight: None,
+        });
+        assert!(bot.cover_advance(feet, site, 9));
+        assert!(!bot.cover_advance(Vec3::Z * 6., site, 9));
+        bot.tick = 48;
+        assert!(!bot.cover_advance(feet, site, 9));
+        bot.tick = 96;
+        bot.mates[0].engaging = Some(9);
+        assert!(!bot.cover_advance(feet, site, 9));
+        bot.mates[0].engaging = None;
+        bot.mates[0].feet = Vec3::Z * 3.;
+        assert!(!bot.cover_advance(feet, site, 9));
     }
 
     #[test]
