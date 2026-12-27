@@ -1008,13 +1008,19 @@ pub fn effects(
             continue;
         }
         c.land_tracer(key, e.shot);
-        if eyes == Some(e.shooter)
-            && let Some(kind) = e.shot.strike.and_then(super::HitKind::of)
+        let confirmation = e
+            .shot
+            .strike
+            .filter(|_| eyes == Some(e.shooter))
+            .and_then(super::HitKind::of);
+        if let Some(kind) = confirmation
             && let Some(cue) = c.hitmarker.cue(kind, now)
         {
             c.sounds.push(cue);
         }
-        if let Some(sound) = super::impact_sound(&e.shot, listener.eye(), now, c.impact_index) {
+        if confirmation != Some(super::HitKind::Body)
+            && let Some(sound) = super::impact_sound(&e.shot, listener.eye(), now, c.impact_index)
+        {
             c.impact_index = c.impact_index.wrapping_add(1);
             c.sounds.push(sound);
         }
