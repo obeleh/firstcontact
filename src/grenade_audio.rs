@@ -17,12 +17,14 @@ pub(super) fn play(c: &mut Controls, eye: Vec3, cue: GrenadeCue) {
     let (source, path, volume, speed) = match cue {
         // Shorten the cloth movement to a sleeve swish at release.
         GrenadeCue::Throw(pos) => (pos, "stand.ogg", 0.19, 1.85),
-        GrenadeCue::Bounce(pos) => (pos, "metal.ogg", 0.32, 1.9),
+        GrenadeCue::Bounce(pos) => (pos, "metal.ogg", 0.32, 1.05),
         GrenadeCue::Ignite(pos) => (pos, "grit.ogg", 0.85, 1.45),
     };
     let distance = source.distance(eye);
     let mut sound = Sound::distant(path, c.elapsed, distance, volume / (1. + distance / 9.));
     sound.speed = speed;
+    // Keep the landing knock short as the lower pitch stretches the clip.
+    sound.damp_metal = matches!(cue, GrenadeCue::Bounce(_));
     sound.source = Some(source);
     c.sounds.push(sound);
 }
