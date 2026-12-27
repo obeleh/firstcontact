@@ -1905,6 +1905,7 @@ pub fn to_bytes(file: &MapFile) -> Vec<u8> {
 /// `revision()` and the server's map-push can never disagree with what
 /// `parsed()` turned into a `Range`.
 struct Cached {
+    save_path: Option<PathBuf>,
     bytes: Arc<[u8]>,
     map: MapFile,
     slug: String,
@@ -2034,26 +2035,10 @@ fn read_package(
     if let Some(scene) = &scene {
         super::map_repair::repair_legacy_collision(&mut map, scene);
     }
-    let world = map.to_range(level).map_err(|e| reject(e.to_string()))?;
-    for (i, spawn) in map.spawns.iter().enumerate() {
-        let [x, z] = spawn.pos;
-        let y = world.surface_height(x, z).unwrap_or(0.);
-        if let Some(blocker) = world.blocker(Vec3::new(x, y + 0.015, z), 1.75) {
-            let at = match blocker {
-                crate::sim::Blocker::Solid(index, _) => {
-                    let c = world.0[index].pose.translation;
-                    format!(" centred at ({:.1}, {:.1}, {:.1})", c.x, c.y, c.z)
-                }
-                _ => String::new(),
-            };
-            return Err(reject(format!(
-                "spawn {i} at ({x:.1}, {z:.1}) is blocked by {blocker}{at}. \
-                 Move the spawn to open ground with 1.75 m of headroom"
-            )));
-        }
-    }
+    check_spawns(&map, level).map_err(|e| reject(e.to_string()))?;
     Ok((
         Cached {
+            save_path: None,
             bytes: bytes.into(),
             map,
             slug: slug.to_owned(),
@@ -2178,6 +2163,91 @@ pub fn active_slug(level: Level) -> String {
 /// A loaded map: its level, content hash, map file bytes and optional scene.
 pub type LoadedMap = (Level, [u8; 32], Arc<[u8]>, Option<Vec<u8>>);
 
+// A snapshot is tied to the exact original package. A replacement upload wins.
+fn restore_edits(base: Cached, level: Level) -> io::Result<Cached> {
+    let Some(dir) = std::env::var_os("FC_EDIT_SAVES") else {
+        return Ok(base);
+    };
+    restore_from(base, level, Path::new(&dir))
+}
+
+fn restore_from(mut base: Cached, level: Level, dir: &Path) -> io::Result<Cached> {
+    if !valid_slug(&base.slug) {
+        return Err(invalid("Invalid save slug"));
+    }
+    let path = dir.join(format!(
+        "{}-{:x}.json",
+        base.slug,
+        Sha256::digest(&base.bytes)
+    ));
+    base.save_path = Some(path.clone());
+    match std::fs::read(path) {
+        Ok(bytes) => {
+            base.map = checked_snapshot(&bytes, level, &base.map)?;
+            base.bytes = bytes.into();
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    Ok(base)
+}
+
+fn checked_snapshot(bytes: &[u8], level: Level, source: &MapFile) -> io::Result<MapFile> {
+    if bytes.len() > MAX_LAYOUT_BYTES {
+        return Err(invalid("Save too large"));
+    }
+    let file: MapFile = serde_json::from_slice(bytes)?;
+    if file.id != source.id || file.visual_scene != source.visual_scene {
+        return Err(invalid("Wrong map for save"));
+    }
+    check_spawns(&file, level)?;
+    Ok(file)
+}
+
+fn check_spawns(map: &MapFile, level: Level) -> io::Result<()> {
+    let world = map.to_range(level)?;
+    for (i, spawn) in map.spawns.iter().enumerate() {
+        let [x, z] = spawn.pos;
+        let y = world.surface_height(x, z).unwrap_or(0.);
+        if let Some(blocker) = world.blocker(Vec3::new(x, y + 0.015, z), 1.75) {
+            let at = match blocker {
+                crate::sim::Blocker::Solid(index, _) => {
+                    let c = world.0[index].pose.translation;
+                    format!(" centred at ({:.1}, {:.1}, {:.1})", c.x, c.y, c.z)
+                }
+                _ => String::new(),
+            };
+            return Err(invalid(format!(
+                "spawn {i} at ({x:.1}, {z:.1}) is blocked by {blocker}{at}. \
+                 Move the spawn to open ground with 1.75 m of headroom"
+            )));
+        }
+    }
+    Ok(())
+}
+
+pub fn save_edits(level: Level, slug: &str, bytes: &[u8]) -> io::Result<()> {
+    let base = cached(level)?;
+    if base.slug != slug {
+        return Err(invalid("Map changed. Save again."));
+    }
+    persist(&base, level, bytes)
+}
+
+fn persist(base: &Cached, level: Level, bytes: &[u8]) -> io::Result<()> {
+    let path = base
+        .save_path
+        .as_ref()
+        .ok_or_else(|| invalid("Server saves unavailable"))?;
+    checked_snapshot(bytes, level, &base.map)?;
+    use std::io::Write;
+    let tmp = path.with_extension("tmp");
+    let mut file = std::fs::File::create(&tmp)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    std::fs::rename(tmp, path)
+}
+
 /// Load and validate a map by slug from `FC_PACKAGES` (hot-reloading any newly
 /// staged PVC revision) or bundled `assets/maps/<slug>.map.json`, updating the
 /// dynamic registry atomically (#129).
@@ -2197,6 +2267,7 @@ pub fn load_slug(
     if let Some(root) = packages_root() {
         match read_package(&root.join(&slug).join("current"), &slug, level, read_scene) {
             Ok((package, scene)) => {
+                let package = restore_edits(package, level)?;
                 let rev: [u8; 32] = Sha256::digest(&package.bytes).into();
                 let bytes = package.bytes.clone();
                 registry().write().unwrap().slots[slot_index(level)] = Some(Arc::new(package));
@@ -2214,11 +2285,12 @@ pub fn load_slug(
         }
     }
 
-    let cached = read_bundled(&slug, level)?;
+    let cached = restore_edits(read_bundled(&slug, level)?, level)?;
     let rev = Sha256::digest(&cached.bytes).into();
     let mut guard = registry().write().unwrap();
     if let Some(existing) = &guard.slots[slot_index(level)]
         && existing.slug == slug
+        && existing.save_path == cached.save_path
         && existing.bytes == cached.bytes
     {
         return Ok((level, rev, existing.bytes.clone(), None));
@@ -2255,6 +2327,7 @@ fn read_bundled(slug: &str, level: Level) -> io::Result<Cached> {
         .map_err(|e| invalid(format!("cannot parse {}: {e}", path.display())))?;
     map.validate(level)?;
     Ok(Cached {
+        save_path: None,
         bytes: bytes.into(),
         map,
         slug: slug.to_owned(),
@@ -5820,6 +5893,7 @@ mod tests {
         let got = match cached_with(cell, || {
             attempts.set(attempts.get() + 1);
             Ok(Cached {
+                save_path: None,
                 bytes: good_bytes.clone().into(),
                 map: fixture(Level::Range),
                 slug: "range".into(),
@@ -7116,6 +7190,31 @@ mod package_tests {
 
     fn rejection(check: PackageCheck) -> String {
         check.verdict.expect_err("package should be rejected")
+    }
+
+    #[test]
+    fn saved_edits_survive_reload_but_never_override_a_new_package() {
+        let level = Level::Embassy;
+        let original = || read_bundled("embassy", level).unwrap();
+        let dir = package("snapshot", "embassy", &original().map);
+        let load = || restore_from(original(), level, &dir).unwrap();
+        let base = load();
+        let mut edited = original().map;
+        edited.spawns.swap(0, 1);
+        let bytes = to_bytes(&edited);
+        assert_ne!(&*base.bytes, bytes.as_slice());
+        persist(&base, level, &bytes).unwrap();
+        assert!(persist(&base, level, b"broken").is_err());
+        assert_eq!(&*load().bytes, bytes.as_slice());
+        let mut newer = original();
+        let mut upload = newer.bytes.to_vec();
+        upload.push(b' ');
+        newer.bytes = upload.clone().into();
+        assert_eq!(
+            &*restore_from(newer, level, &dir).unwrap().bytes,
+            upload.as_slice()
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

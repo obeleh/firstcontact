@@ -173,6 +173,7 @@ pub(in super::super) struct Studio {
     poll: Instant,
     pending: Option<(Instant, Option<u64>)>,
     online: bool,
+    saving: Option<Instant>,
     detached: bool,
     offline: Live,
     preview: Option<(Patch, Option<Plan>)>,
@@ -210,6 +211,7 @@ impl Default for Studio {
             poll: Instant::now(),
             pending: None,
             online: false,
+            saving: None,
             detached: false,
             offline: default(),
             preview: None,
@@ -583,7 +585,7 @@ pub(in super::super) struct Label(u8);
 #[derive(Component)]
 pub(in super::super) struct AgentSpinner;
 #[derive(Component)]
-pub(in super::super) struct SaveMap;
+pub(in super::super) struct SaveMap(bool);
 
 // F7 reads the physical keyboard first. Other systems (including the kit menu,
 // lobby and remapped bindings) see no keys until the next input frame.
@@ -746,28 +748,27 @@ pub(in super::super) fn setup(mut commands: Commands) {
                     ));
                 }
             }
-            ui.spawn((
-                SaveMap,
-                Button,
-                Node {
-                    padding: UiRect::axes(px(12), px(7)),
-                    justify_content: JustifyContent::Center,
-                    ..default()
-                },
-                BackgroundColor(super::scene::color(0xffae53)),
-            ))
-            .with_child((
-                Text::new(if cfg!(target_os = "macos") {
-                    "Save map   Cmd+S"
-                } else {
-                    "Save map   Ctrl+S"
-                }),
-                TextFont {
-                    font_size: 14.,
-                    ..default()
-                },
-                TextColor(super::scene::color(0x10201a)),
-            ));
+            for server in [false, true] {
+                ui.spawn((
+                    SaveMap(server),
+                    Button,
+                    Node {
+                        padding: UiRect::axes(px(12), px(7)),
+                        justify_content: JustifyContent::Center,
+                        ..default()
+                    },
+                    BackgroundColor(super::scene::color(0xffae53)),
+                ))
+                .with_child((
+                    Label(if server { 7 } else { 6 }),
+                    Text::new(""),
+                    TextFont {
+                        font_size: 14.,
+                        ..default()
+                    },
+                    TextColor(super::scene::color(0x10201a)),
+                ));
+            }
         });
 }
 fn view(map: &Range, player: &Player, origin: Vec3, dir: Vec3, hit: Option<Hit>) -> Value {
@@ -775,7 +776,47 @@ fn view(map: &Range, player: &Player, origin: Vec3, dir: Vec3, hit: Option<Hit>)
                 "forward":dir.to_array(),"hit":hit.map(|h|json!({"point":h.point.to_array(),"normal":h.normal.to_array(),"surface":h.name,"distance_m":origin.distance(h.point)}))})
 }
 
-type SaveFilter = (With<SaveMap>, Without<Dock>, Without<AgentSpinner>);
+fn save_copy(session: &EditorSession) -> std::io::Result<PathBuf> {
+    use std::io::Error;
+    let slug = &session.file.id;
+    if !crate::sim::maps::valid_slug(slug) {
+        return Err(Error::other("Invalid map name"));
+    }
+    session.file.validate(session.level)?;
+    let parent = settings::game_root()
+        .ok_or_else(|| Error::other("Missing game folder"))?
+        .join("map-saves");
+    fs::create_dir_all(&parent)?;
+    let id = getrandom::u64().map_err(|_| Error::other("Cannot name save"))?;
+    let folder = parent.join(format!("{slug}-{id:016x}"));
+    fs::create_dir(&folder)?;
+    let assets = folder.join("assets");
+    fs::create_dir_all(assets.join("maps"))?;
+    if let Some(name) = &session.file.visual_scene {
+        if !crate::map_art::scene_name(name) {
+            return Err(Error::other("Invalid scene name"));
+        }
+        crate::map_art::with_scene(name, |data| fs::write(assets.join(name), data))
+            .ok_or_else(|| Error::other("Missing scene data"))??;
+    }
+    fs::write(
+        assets.join("maps").join(format!("{slug}.map.json")),
+        serde_json::to_vec(&session.file)?,
+    )?;
+    Ok(folder)
+}
+
+type SaveControls<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static SaveMap,
+        Ref<'static, Interaction>,
+        &'static mut Node,
+        &'static mut BackgroundColor,
+    ),
+    (Without<Dock>, Without<AgentSpinner>),
+>;
 type SpinnerFilter = (With<AgentSpinner>, Without<Dock>);
 
 #[allow(clippy::too_many_arguments)]
@@ -797,7 +838,7 @@ pub(in super::super) fn update(
     keys: Res<ButtonInput<KeyCode>>,
     mut typing: MessageReader<KeyboardInput>,
     mut dock: Single<&mut Node, With<Dock>>,
-    mut save: Single<(Ref<Interaction>, &mut Node, &mut BackgroundColor), SaveFilter>,
+    mut save: SaveControls,
     mut labels: Query<(&Label, &mut Text)>,
     mut spinner: Single<(&mut Node, &mut UiTransform), SpinnerFilter>,
     time: Res<Time<Real>>,
@@ -1070,22 +1111,43 @@ pub(in super::super) fn update(
         }
         reviewing |= studio.dialog.is_some();
     }
-    save.1.display = if studio.online {
-        Display::None
-    } else {
-        Display::Flex
-    };
-    let can_save =
-        !studio.online && studio.preview.is_none() && studio.brief.is_empty() && !reviewing;
-    save.2.0 = super::scene::color(if !can_save {
-        0x71847c
-    } else if *save.0 == Interaction::Hovered {
-        0xffcf88
-    } else {
-        0xffae53
-    });
-    let save_pressed = (shortcut && keys.just_pressed(KeyS))
-        || (save.0.is_changed() && *save.0 == Interaction::Pressed);
+    if let Some(start) = studio.saving {
+        if let Some(message) = link.as_deref_mut().and_then(Client::take_save_result) {
+            studio.status = message;
+            studio.saving = None;
+        } else if start.elapsed() > Duration::from_secs(12) {
+            studio.status = "No save confirmation. Check server before retrying.".into();
+            studio.saving = None;
+        }
+    }
+    let can_save = studio.pending.is_none()
+        && studio.preview.is_none()
+        && studio.brief.is_empty()
+        && !reviewing
+        && studio.saving.is_none();
+    let mut save_pressed = shortcut && keys.just_pressed(KeyS);
+    let mut server_pressed = false;
+    for (SaveMap(server), interaction, mut node, mut color) in &mut save {
+        node.display = if *server && !studio.online {
+            Display::None
+        } else {
+            Display::Flex
+        };
+        color.0 = super::scene::color(if !can_save {
+            0x71847c
+        } else if *interaction == Interaction::Hovered {
+            0xffcf88
+        } else {
+            0xffae53
+        });
+        if interaction.is_changed() && *interaction == Interaction::Pressed {
+            if *server {
+                server_pressed = studio.online;
+            } else {
+                save_pressed = true;
+            }
+        }
+    }
     if !visible || pin || reviewing || studio.pending.is_some() {
         typing.clear()
     } else {
@@ -1105,9 +1167,21 @@ pub(in super::super) fn update(
                 append_text(&mut studio.line, t);
             }
         }
-        if save_pressed && can_save {
-            studio.status = match s.save_to(&s.path) {
-                Ok(_) => format!("Saved {}", s.path.display()),
+        if server_pressed
+            && can_save
+            && let Some(client) = link.as_deref_mut()
+        {
+            client.save_live_map();
+            studio.saving = Some(Instant::now());
+            studio.status = "Saving on server...".into();
+        } else if save_pressed && can_save {
+            let saved = if studio.online {
+                save_copy(s)
+            } else {
+                s.save_to(&s.path).map(|_| s.path.clone())
+            };
+            studio.status = match saved {
+                Ok(path) => format!("Saved {}", path.display()),
                 Err(err) => format!("Save failed: {err}"),
             };
         } else if shortcut && keys.just_pressed(KeyP) && !studio.profiles.is_empty() {
@@ -1403,6 +1477,20 @@ pub(in super::super) fn update(
             2 if studio.hit.is_some_and(|h| h.name == "trunk") => "More leaves".into(),
             2 => "Describe a change here...".into(),
             3 => studio.status.clone(),
+            6 => format!(
+                "{}   {}",
+                if studio.online {
+                    "Save local copy"
+                } else {
+                    "Save map"
+                },
+                if cfg!(target_os = "macos") {
+                    "Cmd+S"
+                } else {
+                    "Ctrl+S"
+                }
+            ),
+            7 => "Save on server".into(),
             5 => history_text(&studio.log, studio.cursor),
             _ if !studio.profiles.is_empty() => {
                 "Ctrl/Cmd+P agent   /   F7 walk   /   F6 tools".into()

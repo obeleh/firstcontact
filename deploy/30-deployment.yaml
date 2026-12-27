@@ -70,6 +70,7 @@ spec:
             - {name: FC_METRICS_FILE, value: /run/game/metrics.prom}
             - {name: FC_MAP_STATE_FILE, value: /run/game/map}
             - {name: FC_PACKAGES, value: /packages}
+            - {name: FC_EDIT_SAVES, value: /map-saves}
             - {name: FIRST_CONTACT_SERVER_LOG, value: /tmp/net-trace}
             - name: FC_JOIN_KEY
               valueFrom:
@@ -97,6 +98,7 @@ spec:
               type: RuntimeDefault
           volumeMounts:
             - {name: packages, mountPath: /packages, readOnly: true}
+            - {name: packages, mountPath: /map-saves, subPath: saves}
             - {name: game-version, mountPath: /run/game}
             - name: tmp
               mountPath: /tmp
@@ -104,7 +106,7 @@ spec:
         - name: game-version
           emptyDir: {}
         - name: packages
-          persistentVolumeClaim: {claimName: map-packages, readOnly: true}
+          persistentVolumeClaim: {claimName: map-packages}
         - name: tmp
           emptyDir:
             medium: Memory

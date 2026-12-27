@@ -303,6 +303,7 @@ pub(super) struct Channel {
     pub editing: bool,
     pub edits: Vec<([u8; 32], Vec<u8>)>,
     pub edit_error: Option<String>,
+    pub save_result: Option<String>,
     pub password_verified: bool,
     pub iff: Option<super::Iff>,
     /// The glass panes' states the server last sent (#366).
@@ -453,6 +454,9 @@ impl Channel {
                     self.log.push(name, text);
                 }
                 (_, false, Reply::Notice(line)) => {
+                    if line.starts_with("Server save") {
+                        self.save_result = Some(line.clone());
+                    }
                     if let Some(rest) = line.strip_prefix("Switching map to ") {
                         let slug = rest.trim_end_matches('.').trim();
                         if !slug.is_empty() {
