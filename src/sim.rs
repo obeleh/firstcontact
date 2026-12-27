@@ -72,8 +72,8 @@ const INJURY_SWAY: f32 = 0.026;
 /// Share of the arm-injury wobble and extra scope drift left through a
 /// scope, which magnifies them (#312), and while holding breath there. An
 /// arm hit stays noticeable but the scope can be steadied.
-const SCOPED_INJURY_SWAY: f32 = 0.45;
-const STEADY_INJURY_SWAY: f32 = 0.25;
+const SCOPED_INJURY_SWAY: f32 = 0.3375;
+const STEADY_INJURY_SWAY: f32 = 0.1875;
 /// Widest angle, in radians, a bolt-action shot fired outside the scope
 /// leaves the sight line.
 pub const HIP_SPREAD: f32 = 0.05;
@@ -3107,7 +3107,12 @@ mod tests {
         assert!(hit > healthy, "still noticeable: {hit} vs {healthy}");
         // At time zero both vertical sway and scope drift peak.
         // Check the injury contribution independently of healthy scope drift.
-        for (ads, steady, share) in [(0., false, 1.), (1., false, 0.45), (1., true, 0.25)] {
+        // Reduce the previous scoped penalty by a quarter, including held breath.
+        for (ads, steady, share, retained) in [
+            (0., false, 1., 1.),
+            (1., false, 0.45, 0.75),
+            (1., true, 0.25, 0.75),
+        ] {
             let mut p = sniper();
             p.health.arms = 1;
             p.ads = ads;
@@ -3116,8 +3121,8 @@ mod tests {
             let pitch = (p.view_rotation(Vec2::ZERO) * Vec3::NEG_Z).y.asin();
             p.health.arms = 0;
             let healthy_pitch = p.scope_sway().y;
-            let previous = (0.026 + healthy_pitch) * (1. - 0.58) * share;
-            assert!((pitch - healthy_pitch - previous * 0.75).abs() < 1e-6);
+            let previous = (0.026 + healthy_pitch) * (1. - 0.58) * share * 0.75;
+            assert!((pitch - healthy_pitch - previous * retained).abs() < 1e-6);
         }
         let held = peak(1, 1., true);
         assert!(held < 0.0157 * 0.3, "holding breath {held}");
