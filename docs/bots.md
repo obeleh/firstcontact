@@ -20,7 +20,9 @@ destinations. Bots still fight visible threats and take cover.
   2 m less when ahead. These decisions use living counts, never hidden enemy locations.
 - For eight seconds the team remembers its latest casualty position. Bots prefer
   alternative patrol, flank and objective posts when choosing a new destination.
-  The memory resets each round.
+  Outside the objective, bots also reconsider their current post once when
+  a new casualty falls within 3 m of the straight line to it. They keep the
+  original post if all approaches pass that close. The memory resets each round.
 
 ## What a bot walks to
 
@@ -34,11 +36,46 @@ destinations. Bots still fight visible threats and take cover.
 A bot that can see its enemy fights as before: it advances, backs off and strafes without a route.
 Cover and grenades are also not routed.
 
+## Quick tactical comparisons
+
+Rotate through Embassy, Castle, Kestrel Pass, Waldau and The Country in that order.
+Start with one 3v3 matchup per map and replay it with the experimental behaviour
+on the opposite team. Keep spawn positions, random seeds, skill, aim and reaction
+settings fixed within each pair. These ten rounds screen for regressions.
+Repeat with fresh seeds across skills before treating a small win difference as a gain.
+
+For routing changes, measure first arrival without opponents separately from
+objective entries, survivors and team eliminations under fire. Report timeouts
+separately. A nearby wall does not necessarily block the enemy's shot.
+
+## Team grenades
+
+A bot considers a quick frag throw after personally watching an enemy stay
+within 1.5 m of one spot for at least 0.75 seconds. It previews a level throw
+along its current heading with the normal bounce physics. The predicted blast
+must be within 6 m of the sighting and more than 12 m from every friendly,
+including the thrower. A team can have one bot frag in flight at a time.
+
+Friendly bots pause steps toward the predicted blast inside the 12 m buffer.
+They can move away, and the restriction expires with the fuse. This prediction
+assumes the map stays still. A moving door can change the actual bounce.
+
+## Hearing movement
+
+The server emits a cue for each enemy footfall or jump landing. Bots can hear
+sprinting up to 25 m away, walking up to 12 m, crouch walking up to 4 m and
+jump landings up to 20 m. Solid obstructions halve those distances. Shuffling
+reduces footstep range to a tenth. Crawling and airborne movement are silent.
+
+Bots investigate an estimated bearing and distance. Hearing alone never grants
+a visual sighting or authorizes a shot.
+
 ## Cover
 
 A bot takes cover in three cases: it is hit, its magazine is empty, or it has finished a burst. It
 looks for cover from its target's eye (#178). The search samples the ground around the bot in rings
-0.75 m apart, out to 9 m. A sample is cover when all of these hold:
+0.75 m apart, out to 9 m. At 50 HP or less, or when the team is outnumbered,
+the bot searches only the first three rings (2.25 m) to avoid a long exposed run. A sample is cover when all of these hold:
 
 - it has a walkable floor within 1 m of the bot's height and room to stand,
 - solid geometry hides a kneeling soldier there from the threat: both edges of the head and the
@@ -56,7 +93,13 @@ Each site is also checked for a standing soldier:
 
 The bot prefers a short walk. Full cover is worth 1.5 m of extra walking and hiding from the
 nearest other visible enemy at the chosen stance is worth another 2 m. The bot holds the site for
-a second, reloads there if it needs to, and then returns to where it fired from.
+a second and reloads there if it needs to. Against a target more than 4 m away, a bot
+coming back around the side of standing cover leans toward its old firing lane. It edges
+out only until it has a clear shot. The original cover deadline still ends the peek.
+
+Outside the cover cycle, a bot facing a visible target beyond 7 m can kneel to reduce
+its silhouette. It first checks a lower line to the target’s chest so a low wall does
+not block the shot. Jogging bots and assigned objective runners skip this stance change.
 
 ## Team tactics
 

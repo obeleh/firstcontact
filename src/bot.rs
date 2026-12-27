@@ -160,6 +160,10 @@ struct Spotting {
 }
 
 pub struct Bot {
+    // A personal sighting, never a radio or footstep estimate.
+    frag_watch: Option<(u64, Vec3, u32)>,
+    edge: Option<Vec3>,
+    next_edge: u32,
     cover: Option<Cover>,
     next_cover: u32,
     hits: u8,
@@ -441,6 +445,9 @@ impl Bot {
             rng,
             cover: None,
             next_cover: 0,
+            edge: None,
+            next_edge: 0,
+            frag_watch: None,
             hits: 0,
             tick: 0,
             memories: Vec::new(),
@@ -555,6 +562,21 @@ impl Bot {
             squad.site = None;
         }
         let changed = self.squad.site != squad.site;
+        // Cheap straight-line approach estimate. Only reconsider a post on
+        // new loss information, never every tick or when the warning expires.
+        let danger = |at: Vec3| {
+            squad.loss.is_some_and(|p| {
+                let delta = at - from;
+                let t = ((p - from).dot(delta) / delta.length_squared().max(0.001)).clamp(0., 1.);
+                p.distance_squared(from + delta * t) < 9.
+            })
+        };
+        let reroute = !changed
+            && self.squad.loss != squad.loss
+            && squad
+                .site
+                .is_some_and(|s| from.xz().distance(s.center) > s.radius)
+            && self.attack.is_some_and(|a| danger(a.at));
         self.squad = squad;
         if changed {
             self.attack = None;
@@ -566,7 +588,7 @@ impl Bot {
             self.attack_mark(map, from, rank, mark);
             return;
         };
-        if !changed {
+        if !changed && !reroute {
             return;
         }
         let center = Vec3::new(site.center.x, from.y, site.center.y);
@@ -577,7 +599,7 @@ impl Bot {
             site.radius * 0.55
         };
         let turns = [0., -1.25, 1.25, -2.5, 2.5];
-        self.attack = (0..turns.len())
+        let candidate = (0..turns.len())
             .filter_map(|i| {
                 let angle = turns[(site.slot + i) % turns.len()];
                 let p = center + Quat::from_rotation_y(angle) * back * radius;
@@ -586,8 +608,26 @@ impl Bot {
                 (map.in_bounds(at) && map.fits(at + Vec3::Y * 0.02, STAND_HEIGHT))
                     .then_some((i, at))
             })
-            .min_by_key(|(i, at)| (squad.loss.is_some_and(|p| at.distance_squared(p) < 16.), *i))
+            .min_by_key(|(i, at)| {
+                (
+                    reroute && danger(*at),
+                    squad.loss.is_some_and(|p| at.distance_squared(p) < 16.),
+                    *i,
+                )
+            })
             .map(|(_, at)| Attack { mark: center, at });
+        if reroute {
+            let Some(new) = candidate else {
+                return;
+            };
+            if danger(new.at) {
+                return;
+            }
+
+            self.trip = None;
+            self.edge = None;
+        }
+        self.attack = candidate;
     }
 
     /// Follow the newest live mark from our side (#714). Pick the approach
@@ -719,6 +759,8 @@ impl Bot {
                         .into_iter()
                         .filter(|&t| exposed(me.feet.lerp(post, t)))
                         .count();
+                    // Cheap straight-line approach estimate. Only reconsider a post on
+                    // new loss information, never every tick or when the warning expires.
                     let danger = self
                         .squad
                         .loss
@@ -852,6 +894,16 @@ impl Bot {
 
         self.update_memories(map, me, opponents);
         let target = self.pick_target(me).cloned();
+        if let Some(t) = target.as_ref().filter(|t| t.visible) {
+            if self
+                .frag_watch
+                .is_none_or(|(id, at, _)| id != t.id || at.distance_squared(t.feet) > 2.25)
+            {
+                self.frag_watch = Some((t.id, t.feet, self.tick));
+            }
+        } else {
+            self.frag_watch = None;
+        }
         // Switching to another soldier means finding them in the sights and
         // deciding again, even one already known (#238).
         let switched = target.as_ref().map(|t| t.id);
@@ -989,7 +1041,13 @@ impl Bot {
                         .total_cmp(&b.feet.distance_squared(me.feet))
                 })
                 .map(|m| m.feet + Vec3::Y * (m.height - 0.12));
-            if let Some(site) = find_cover(map, nav, me.feet, eye, other) {
+            // Avoid long exposed runs when a bot has little health or support.
+            let reach = if me.health.hp <= 50 || self.squad.numbers.is_lt() {
+                3. * COVER_SPACING
+            } else {
+                COVER_REACH
+            };
+            if let Some(site) = find_cover(map, nav, me.feet, eye, other, reach) {
                 self.cover = Some(Cover {
                     hide: site.at,
                     low: site.low,
@@ -999,6 +1057,7 @@ impl Bot {
                 });
             }
         }
+        let mut peek = 0;
         let mut duck = false;
         let mut holding = false;
         let mut movement_override = None;
@@ -1018,7 +1077,21 @@ impl Bot {
                 holding = cover.hold_until.is_some() && !returning;
                 // Behind cover that hides it standing, the bot stays up.
                 duck = holding && cover.low;
-                let goal = if returning { to_open } else { to_hide };
+                let mut goal = if returning { to_open } else { to_hide };
+                // Approach the edge in a lean and stop the instant the muzzle
+                // clears it. The original deadline also bounds a blocked peek.
+                if returning && !cover.low && dist > 4. {
+                    let side =
+                        (cover.expose - cover.hide).dot(Quat::from_rotation_y(yaw) * Vec3::X);
+                    if side.abs() > 0.25 {
+                        peek = if side > 0. { 1 } else { -1 };
+                        if clear {
+                            goal = Vec3::ZERO;
+                        } else {
+                            goal = goal.clamp_length_max(0.55);
+                        }
+                    }
+                }
                 let local =
                     Quat::from_rotation_y(yaw).inverse() * (goal * 1.6).clamp_length_max(1.);
                 movement_override =
@@ -1033,6 +1106,19 @@ impl Bot {
         };
         let movement = self.yield_sightline(map, me, yaw, movement);
         let movement = self.keep_footing(map, me, yaw, movement);
+        // A lower silhouette is useful only if we can still shoot over
+        // the obstacle. Keep objective runners moving at their normal pace.
+        if clear
+            && !jog
+            && dist > 7.
+            && self.cover.is_none()
+            && self.squad.site.is_none_or(|s| s.guard)
+            && let Some(t) = target.as_ref()
+        {
+            let from = me.feet + Vec3::Y * (KNEEL_HEIGHT - 0.25);
+            let d = t.feet + Vec3::Y * t.height * 0.55 - from;
+            duck = map.ray(from, d.normalize(), d.length()).is_none();
+        }
         let aim = aim && !jog;
         let reload = reload || (holding && me.ammo < 12 && me.reload <= 0.);
         let fire = fire && !holding && !jog;
@@ -1048,7 +1134,7 @@ impl Bot {
             movement,
             yaw,
             pitch,
-            peek: 0,
+            peek,
             jump: false,
             duck,
             prone: false,
@@ -1071,12 +1157,41 @@ impl Bot {
     /// it came from, never an exact target: bearing and range errors grow with
     /// distance and through solid cover, which also halves how far it carries.
     pub fn hear(&mut self, map: &Range, me: &Player, shooter: u64, source: Vec3) {
+        self.hear_sound(map, me, shooter, source, HEARING_RANGE);
+    }
+
+    pub(crate) fn hear_step(
+        &mut self,
+        map: &Range,
+        me: &Player,
+        id: u64,
+        source: Vec3,
+        radius: f32,
+    ) {
+        if me.eye().distance_squared(source) > radius * radius {
+            return;
+        }
+        // Don't redirect suppressive fire from a recent visual contact.
+        if self.memories.iter().any(|m| {
+            m.id == id
+                && m.last_visual
+                    .is_some_and(|seen| self.tick.wrapping_sub(seen) as f32 * DT <= SUPPRESS_SECS)
+        }) {
+            return;
+        }
+        self.hear_sound(map, me, id, source, radius);
+    }
+
+    fn hear_sound(&mut self, map: &Range, me: &Player, source_id: u64, source: Vec3, radius: f32) {
         let eye = me.eye();
         let to = source - eye;
         let distance = to.length();
+        if distance > radius {
+            return;
+        }
         let muffled = distance > 0.5 && map.ray(eye, to / distance, distance * 0.995).is_some();
-        let reach = if muffled { 0.5 } else { 1. } * HEARING_RANGE;
-        if distance > reach || self.memories.iter().any(|m| m.id == shooter && m.visible) {
+        let reach = if muffled { 0.5 } else { 1. } * radius;
+        if distance > reach || self.memories.iter().any(|m| m.id == source_id && m.visible) {
             return;
         }
         let ear = 1.25 - 0.125 * self.skill as f32;
@@ -1088,7 +1203,7 @@ impl Bot {
         let now = self.tick;
         let params = params_for(self.skill);
         let angle = yaw_offset(me.yaw, to);
-        // Delay starting the turn when a shot is heard from outside the vision cone (#124).
+        // Delay starting the turn when a sound is heard from outside the vision cone (#124).
         if forward_vec(me.yaw, me.pitch).dot(to.normalize_or_zero()) < 0.42
             && !self.memories.iter().any(|m| m.visible)
             && self.turn_delay <= 0.0
@@ -1096,8 +1211,8 @@ impl Bot {
             let frac = (angle / std::f32::consts::PI).clamp(0.0, 1.0);
             self.turn_delay = params.hear_delay * (0.4 + 0.6 * frac);
         }
-        // Repeated shots narrow down the estimate.
-        if let Some(m) = self.memories.iter_mut().find(|m| m.id == shooter) {
+        // Repeated sounds narrow down the estimate.
+        if let Some(m) = self.memories.iter_mut().find(|m| m.id == source_id) {
             m.feet = m.feet.lerp(feet, 0.35);
             m.last_tick = now;
             return;
@@ -1106,7 +1221,7 @@ impl Bot {
             return;
         }
         self.memories.push(Memory {
-            id: shooter,
+            id: source_id,
             feet,
             height: me.height,
             last_tick: now,
@@ -1116,6 +1231,12 @@ impl Bot {
             tracked: feet,
             aim_at: None,
         });
+    }
+
+    pub(crate) fn frag_target(&self) -> Option<Vec3> {
+        let (_, at, since) = self.frag_watch?;
+        (self.tick.wrapping_sub(since) >= 48 && self.reaction <= 0. && self.cover.is_none())
+            .then_some(at)
     }
 
     fn update_memories(&mut self, map: &Range, me: &Player, opponents: &[(u64, &Player)]) {
@@ -1333,6 +1454,23 @@ impl Bot {
         mem.feet
     }
 
+    /// Stagger 0.75 s covering windows by runner slot. Only the trailing
+    /// runner holds, so two bots cannot wait on each other. Normal firing
+    /// checks still decide whether the shot is safe.
+    fn cover_advance(&self, feet: Vec3, site: SiteOrder, enemy: u64) -> bool {
+        if !(self.tick / 48 + site.slot as u32).is_multiple_of(2) {
+            return false;
+        }
+        let remaining = feet.xz().distance(site.center);
+        self.mates.iter().any(|mate| {
+            let ahead = mate.feet.xz().distance(site.center);
+            ahead > site.radius
+                && ahead + 1. < remaining
+                && mate.feet.distance_squared(feet) < 12. * 12.
+                && mate.engaging != Some(enemy)
+        })
+    }
+
     fn move_decision(
         &mut self,
         map: &Range,
@@ -1515,6 +1653,14 @@ impl Bot {
                     && dist > 7.
                 {
                     if me.feet.xz().distance(site.center) < site.radius - 0.25 {
+                        self.last_feet = me.feet;
+                        return (Vec2::ZERO, false);
+                    }
+                    if mem.aim_at.is_some()
+                        && me.ammo > 0
+                        && me.reload <= 0.
+                        && self.cover_advance(me.feet, site, mem.id)
+                    {
                         self.last_feet = me.feet;
                         return (Vec2::ZERO, false);
                     }
@@ -1718,6 +1864,27 @@ impl Bot {
         match route.steer(nav, map, me.feet) {
             Some(steer) => {
                 let dir = (steer.point - me.feet).with_y(0.).normalize_or_zero();
+                if !steer.careful
+                    && !stuck
+                    && let Some(corner) = route.heading()
+                    && (corner - me.feet).xz().length() > 3.5
+                {
+                    let forward = (corner - me.feet).with_y(0.).normalize_or_zero();
+                    if self.tick >= self.next_edge {
+                        self.next_edge = self.tick.saturating_add(16);
+                        self.edge = beside_cover(map, nav, me.feet, forward);
+                    }
+                    if let Some(at) = self.edge {
+                        let shift = (at - me.feet).with_y(0.);
+                        if shift.dot(forward) > 0.55
+                            && shift.normalize_or_zero().dot(forward) > 0.87
+                        {
+                            return Some((shift.normalize_or_zero(), false));
+                        }
+                    }
+                } else {
+                    self.edge = None;
+                }
                 Some((dir, steer.careful))
             }
             None => {
@@ -1848,6 +2015,28 @@ impl Bot {
     }
 }
 
+/// Bias a long straight leg toward a nearby obstacle. Require a clear
+/// way back to the original line so a detour cannot lead into a pocket.
+fn beside_cover(map: &Range, nav: &mut Nav, feet: Vec3, dir: Vec3) -> Option<Vec3> {
+    let side = dir.cross(Vec3::Y);
+    let base = feet + dir * 2.;
+    let mut nearest = 2.6;
+    let mut best = None;
+    for lateral in [side, -side] {
+        if let Some(hit) = map.ray(base + Vec3::Y * 1.1, lateral, nearest) {
+            let d = (hit.point - base).xz().length();
+            if d < 1.05 {
+                return None;
+            }
+            nearest = d;
+            best = Some(lateral);
+        }
+    }
+    let step = best? * (nearest - 0.85).min(0.65);
+    let at = base + step;
+    (nav.clear(map, feet, at) && nav.clear(map, at, base + dir * 1.4)).then_some(at)
+}
+
 /// The furthest a bot looks for cover, in metres.
 const COVER_REACH: f32 = 9.;
 /// Spacing of the places tried as cover, in metres.
@@ -1889,9 +2078,10 @@ fn find_cover(
     start: Vec3,
     threat: Vec3,
     other: Option<Vec3>,
+    reach: f32,
 ) -> Option<CoverSite> {
     let mut best: Option<(f32, CoverSite)> = None;
-    let rings = (COVER_REACH / COVER_SPACING) as usize;
+    let rings = (reach / COVER_SPACING) as usize;
     for ring in 1..=rings {
         let radius = ring as f32 * COVER_SPACING;
         if best.is_some_and(|(score, _)| score <= radius) {
@@ -2139,6 +2329,163 @@ mod tests {
     }
 
     #[test]
+    fn new_loss_redirects_an_exposed_approach_once_without_moving_the_objective() {
+        let map = open_field();
+        let mut bot = fresh(3);
+        let from = Vec3::Z * 16.;
+        let mut squad = Squad {
+            site: Some(SiteOrder {
+                center: Vec2::ZERO,
+                radius: 6.,
+                guard: false,
+                slot: 0,
+            }),
+            ..default()
+        };
+        bot.orders(&map, from, 0, None, squad);
+        let original = bot.attack.unwrap().at;
+        squad.loss = Some(Vec3::X * 12.);
+        bot.orders(&map, from, 0, None, squad);
+        assert_eq!(bot.attack.unwrap().at, original);
+        // Every approach passes within three metres of this spot.
+        squad.loss = Some(original);
+        bot.orders(&map, from, 0, None, squad);
+        assert_eq!(bot.attack.unwrap().at, original);
+        let casualty = Vec3::Z * 9. + Vec3::X * 2.;
+        squad.loss = Some(casualty);
+        bot.orders(&map, from, 0, None, squad);
+        let alternate = bot.attack.unwrap().at;
+        assert!(alternate.distance(original) >= 3. && alternate.xz().length() < 6.);
+        assert!(alternate.x < 0.);
+        for loss in [Some(casualty), None] {
+            squad.loss = loss;
+            bot.orders(&map, Vec3::X * 12., 0, None, squad);
+            assert_eq!(bot.attack.unwrap().at, alternate);
+        }
+    }
+
+    #[test]
+    fn only_a_trailing_runner_holds_and_releases_after_one_window() {
+        let mut bot = fresh(3);
+        let site = SiteOrder {
+            center: Vec2::ZERO,
+            radius: 4.,
+            guard: false,
+            slot: 0,
+        };
+        let feet = Vec3::Z * 10.;
+        bot.mates.push(Mate {
+            id: 2,
+            feet: Vec3::Z * 7.,
+            height: STAND_HEIGHT,
+            engaging: None,
+            flanking: None,
+            sight: None,
+        });
+        assert!(bot.cover_advance(feet, site, 9));
+        assert!(!bot.cover_advance(Vec3::Z * 6., site, 9));
+        bot.tick = 48;
+        assert!(!bot.cover_advance(feet, site, 9));
+        bot.tick = 96;
+        bot.mates[0].engaging = Some(9);
+        assert!(!bot.cover_advance(feet, site, 9));
+        bot.mates[0].engaging = None;
+        bot.mates[0].feet = Vec3::Z * 3.;
+        assert!(!bot.cover_advance(feet, site, 9));
+    }
+
+    #[test]
+    fn cover_bias_needs_a_nearby_wall_and_a_clear_return() {
+        let mut map = open_field();
+        let probe = |map: &Range| beside_cover(map, &mut Nav::default(), Vec3::ZERO, Vec3::NEG_Z);
+        assert!(probe(&map).is_none());
+        map.block("wall", vec3(2., 1., -2.), vec3(0.3, 2., 5.), 0);
+        let point = probe(&map).unwrap();
+        assert!((point.x - 0.65).abs() < 0.001 && point.z == -2.);
+        map.block("wall", vec3(0.32, 1., -2.7), vec3(0.6, 2., 0.2), 0);
+        assert!(probe(&map).is_none());
+    }
+
+    #[test]
+    fn peek_stops_at_a_clear_angle_on_either_side_then_expires() {
+        let map = open_field();
+        let enemy = Player {
+            feet: vec3(0., 0., -15.),
+            ..default()
+        };
+        let me = Player::default();
+        for sign in [-1, 1] {
+            let mut bot = fresh(3);
+            let mut nav = Nav::default();
+            let step = |bot: &mut Bot, nav: &mut Nav| bot.think(&map, nav, &me, &[(1, &enemy)]);
+            for _ in 0..40 {
+                step(&mut bot, &mut nav);
+            }
+            bot.cover = Some(Cover {
+                hide: me.feet,
+                expose: Vec3::X * sign as f32 * 2.,
+                low: false,
+                hold_until: Some(bot.tick),
+                deadline: bot.tick + 2,
+            });
+            let cmd = step(&mut bot, &mut nav);
+            assert_eq!(cmd.peek, sign);
+            assert_eq!(cmd.movement, Vec2::ZERO);
+            assert!(!cmd.duck);
+            assert_eq!(step(&mut bot, &mut nav).peek, 0);
+        }
+    }
+
+    #[test]
+    fn kneeling_requires_a_clear_lower_firing_lane() {
+        let mut map = open_field();
+        let enemy = Player {
+            feet: vec3(0., 0., -15.),
+            ..default()
+        };
+        let mut bot = fresh(3);
+        let mut nav = Nav::default();
+        let me = Player::default();
+        let mut step = |map: &Range| bot.think(map, &mut nav, &me, &[(1, &enemy)]);
+        for _ in 0..25 {
+            step(&map);
+        }
+        assert!(step(&map).duck);
+        map.block("wall", vec3(0., 0.6, -2.), vec3(6., 1.2, 0.2), 0);
+        assert!(!step(&map).duck);
+    }
+
+    #[test]
+    fn vulnerable_bots_skip_exposed_runs_but_take_nearby_cover() {
+        let hides = |hp, numbers, x| {
+            let mut map = open_field();
+            map.block("wall", vec3(x, 1.5, -2.), vec3(2., 3., 0.4), 0);
+            let mut me = Player::default();
+            me.health.hp = hp;
+            me.health.hits = 1;
+            let enemy = Player {
+                feet: vec3(0., 0., -12.),
+                ..default()
+            };
+            let mut bot = fresh(3);
+            bot.squad.numbers = numbers;
+            let mut nav = Nav::default();
+            for _ in 0..64 {
+                bot.think(&map, &mut nav, &me, &[(1, &enemy)]);
+                if bot.cover.is_some() {
+                    return true;
+                }
+            }
+            false
+        };
+        use std::cmp::Ordering::{Equal, Less};
+        assert!(hides(51, Equal, 4.));
+        assert!(!hides(50, Equal, 4.));
+        assert!(!hides(100, Less, 4.));
+        assert!(hides(50, Less, 1.8));
+    }
+
+    #[test]
     fn wounded_bot_hides_then_leaves_cover() {
         let mut map = Range::layout();
         map.block("wall", vec3(2., 1., -2.), vec3(2., 2., 0.4), 0);
@@ -2186,7 +2533,7 @@ mod tests {
             map.block("wall", vec3(1., height / 2., -4.), vec3(4., height, 0.3), 0);
             map.solids_mut().last_mut().unwrap().pose.rotation = Quat::from_rotation_y(0.6);
             assert!(seen(&map, threat, start, KNEEL_HEIGHT), "starts exposed");
-            let site = find_cover(&map, &mut Nav::default(), start, threat, None)
+            let site = find_cover(&map, &mut Nav::default(), start, threat, None, COVER_REACH)
                 .unwrap_or_else(|| panic!("no cover behind the {height} m wall"));
             assert!(!seen(&map, threat, site.at, KNEEL_HEIGHT), "{site:?}");
             assert_eq!(site.low, !tall, "{site:?}");
@@ -2227,7 +2574,8 @@ mod tests {
         let threat = ground(0., -14.) + Vec3::Y * 1.63;
         let start = ground(5.5, 4.);
         assert!(seen(&map, threat, start, KNEEL_HEIGHT));
-        let site = find_cover(&map, &mut Nav::default(), start, threat, None).expect("cover");
+        let site =
+            find_cover(&map, &mut Nav::default(), start, threat, None, COVER_REACH).expect("cover");
         assert!(!seen(&map, threat, site.at, KNEEL_HEIGHT), "{site:?}");
         assert!(!site.low, "the hut is 4 m tall: {site:?}");
         // The hut's mesh, not the slope, is what hides it.
@@ -2599,8 +2947,8 @@ mod tests {
         let side = vec3(-9., 1.6, -12.);
         map.block("wall", vec3(1., 1.5, -2.), vec3(4., 3., 0.3), 0);
         let mut nav = Nav::default();
-        let near = find_cover(&map, &mut nav, start, front, None).unwrap();
-        let safer = find_cover(&map, &mut nav, start, front, Some(side)).unwrap();
+        let near = find_cover(&map, &mut nav, start, front, None, COVER_REACH).unwrap();
+        let safer = find_cover(&map, &mut nav, start, front, Some(side), COVER_REACH).unwrap();
         assert!(!hidden(&map, side, near.at, STAND_HEIGHT));
         assert!(hidden(&map, side, safer.at, STAND_HEIGHT));
         assert!(hidden(&map, front, safer.at, STAND_HEIGHT));
@@ -2922,7 +3270,9 @@ mod tests {
         let mut sums: Vec<(f32, usize)> = Vec::new();
         let mut round = 0usize;
         for _ in 0..64 * secs {
-            let cmd = bot.think(&map, &mut Nav::default(), &me, &[(9, &enemy)]);
+            let mut cmd = bot.think(&map, &mut Nav::default(), &me, &[(9, &enemy)]);
+            // Hold the standing stance constant for this accuracy measurement.
+            cmd.duck = false;
             let shot = cmd.apply(&mut me, &map);
             me.feet = Vec3::ZERO;
             me.speed = Vec3::ZERO;
@@ -2959,7 +3309,9 @@ mod tests {
         let mut me = Player::default();
         let (mut hits, mut shots) = (0, 0);
         for _ in 0..64 * secs {
-            let cmd = bot.think(&map, &mut Nav::default(), &me, &[(9, &enemy)]);
+            let mut cmd = bot.think(&map, &mut Nav::default(), &me, &[(9, &enemy)]);
+            // Hold the standing stance constant for this accuracy measurement.
+            cmd.duck = false;
             let shot = cmd.apply(&mut me, &map);
             me.feet = Vec3::ZERO;
             me.speed = Quat::from_rotation_y(me.yaw) * gait;
@@ -3124,6 +3476,46 @@ mod tests {
         let pi = std::f32::consts::PI;
         let off = ((me.yaw - pi + pi).rem_euclid(std::f32::consts::TAU) - pi).abs();
         assert!(off < 0.4, "{}", me.yaw);
+    }
+
+    #[test]
+    fn footsteps_behind_turn_a_bot_without_granting_a_target() {
+        let map = open_field();
+        let mut me = Player::default();
+        let mut bot = fresh(3);
+        bot.hear_step(&map, &me, 9, vec3(0., 0.2, 8.), 12.);
+        let mut nav = Nav::default();
+        for _ in 0..64 {
+            let cmd = bot.think(&map, &mut nav, &me, &[]);
+            assert!(!cmd.fire && !cmd.aim);
+            me.yaw = cmd.yaw;
+        }
+        assert!(forward_vec(me.yaw, 0.).z > 0.9);
+    }
+
+    #[test]
+    fn footsteps_give_a_bearing_but_never_a_shot_through_a_wall() {
+        let mut map = open_field();
+        let me = Player::default();
+        let mut bot = fresh(5);
+        let source = Vec3::Y * 0.2;
+        bot.hear_step(&map, &me, 1, source + Vec3::Z * 13., 12.);
+        assert!(bot.memories.is_empty());
+        map.block("wall", vec3(0., 2., -2.), vec3(12., 4., 0.3), 0);
+        bot.hear_step(&map, &me, 1, source - Vec3::Z * 8., 12.);
+        assert!(bot.memories.is_empty());
+        let enemy = Player {
+            feet: -Vec3::Z * 5.,
+            ..default()
+        };
+        bot.hear_step(&map, &me, 1, source + enemy.feet, 12.);
+        let heard = &bot.memories[0];
+        assert!(heard.feet.z < 0. && heard.feet != enemy.feet);
+        assert!(heard.last_visual.is_none() && heard.aim_at.is_none());
+        let mut nav = Nav::default();
+        for _ in 0..128 {
+            assert!(!bot.think(&map, &mut nav, &me, &[(1, &enemy)]).fire);
+        }
     }
 
     #[test]

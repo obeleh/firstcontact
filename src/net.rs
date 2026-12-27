@@ -703,6 +703,8 @@ struct Combat {
     flights: Vec<(Event, injury::Flight)>,
     /// Frag and smoke grenades in flight or rolling, with their throwers.
     frags: Vec<(u64, Frag)>,
+    // Predicted landing and first safe tick, shared only with the throwing team.
+    bot_blast: [Option<(Vec3, u64)>; 2],
     /// Recent explosions: id, tick and position.
     blasts: Vec<(u64, u64, Vec3)>,
     smokes: Vec<Smoke>,
@@ -719,6 +721,7 @@ impl Combat {
         Self {
             flights: vec![],
             frags: vec![],
+            bot_blast: [None; 2],
             blasts: vec![],
             smokes: vec![],
             sensors: vec![],
@@ -728,10 +731,82 @@ impl Combat {
         }
     }
 
+    fn coordinate_frags(
+        &mut self,
+        map: &Range,
+        tick: u64,
+        bots: &[Computer],
+        actions: &mut [Input],
+        occupied: &[(Vec3, Option<Team>)],
+    ) {
+        // Stagger trajectory checks. At most one preview per server tick.
+        let i = tick as usize % bots.len().max(16);
+        if i < bots.len() {
+            let b = &bots[i];
+            let p = &b.player;
+            let a = &mut actions[i];
+            if let Some(team) = b.team
+                && self.bot_blast[team.index()].is_none_or(|(_, until)| tick >= until)
+                && p.health.hp > 0
+                && p.frags > 0
+                && p.frag_cooldown <= 0.
+                && p.ready()
+                && p.reload <= 0.
+                && !a.fire
+                && !a.reload
+                && !a.jog
+                && !p.jumped
+                && !p.climbing
+                && let Some(target) = b.brain.frag_target()
+                && (13.0..=32.).contains(&p.feet.distance(target))
+            {
+                let mut preview = p.clone();
+                let mut toss = *a;
+                toss.throw = true;
+                toss.movement = Vec2::ZERO;
+                toss.pitch = 0.;
+                toss.aim = false;
+                toss.apply(&mut preview, map);
+                if let Some(mut grenade) = preview.throw_frag(map) {
+                    let mut until = tick;
+                    loop {
+                        until += 1;
+                        if grenade.step(map, DT) {
+                            break;
+                        }
+                    }
+                    if grenade.pos.distance(target) < 6.
+                        && occupied.iter().all(|(at, side)| {
+                            *side != Some(team) || at.distance(grenade.pos) > FRAG_BLAST_RADIUS + 1.
+                        })
+                    {
+                        *a = toss;
+                        self.bot_blast[team.index()] = Some((grenade.pos, until));
+                    }
+                }
+            }
+        }
+        for (b, a) in bots.iter().zip(actions) {
+            if let Some(team) = b.team
+                && let Some((at, until)) = self.bot_blast[team.index()]
+                && tick < until
+            {
+                let delta = (at - b.player.feet).xz();
+                let step =
+                    (Quat::from_rotation_y(a.yaw) * Vec3::new(a.movement.x, 0., a.movement.y)).xz();
+                if delta.length() < FRAG_BLAST_RADIUS + 1. && step.dot(delta) > 0. {
+                    a.movement = Vec2::ZERO;
+                    a.jog = false;
+                }
+            }
+        }
+    }
+
     /// Forget every effect and pose from before a fresh start.
     fn reset(&mut self) {
         self.flights.clear();
         self.frags.clear();
+        self.bot_blast = [None; 2];
         self.blasts.clear();
         self.smokes.clear();
         self.sensors.clear();
@@ -2845,6 +2920,70 @@ fn launcher_hits(
     }
     hits
 }
+
+// Server-side only. Consume the same distance counter as local footstep audio.
+fn movement_sound(p: &mut Player, landed: bool) -> Option<f32> {
+    if p.health.hp == 0 || p.noclip || p.climbing || p.jumped || p.velocity != 0. {
+        p.steps = 0.;
+        return None;
+    }
+    if landed {
+        p.steps = 0.;
+        return Some(20.);
+    }
+    if p.height < 1. || p.speed.xz().length_squared() < 0.01 {
+        p.steps = 0.;
+        return None;
+    }
+    let sprint = p.height >= 1.6 && p.speed.xz().length() > SPRINT_THRESHOLD;
+    let (stride, reach) = if p.height < 1.6 {
+        (0.95, 4.)
+    } else if sprint {
+        (1.84, 25.)
+    } else {
+        (1.6, 12.)
+    };
+    if p.steps < stride {
+        return None;
+    }
+    p.steps %= stride;
+    Some(if p.shuffle && !sprint {
+        reach * SHUFFLE_HUSH
+    } else {
+        reach
+    })
+}
+
+// Reserve nearby fire support before committing to a partial magazine change.
+fn stagger_reloads(bots: &[Computer], peers: &[Peer], actions: &mut [Input]) {
+    for (i, b) in bots.iter().enumerate() {
+        let Some(team) = b.team else { continue };
+        if !actions[i].reload
+            || b.player.ammo < 5
+            || b.player.health.hp == 0
+            || b.player.reload > 0.
+        {
+            continue;
+        }
+        let close = |p: &Player| p.health.hp > 0 && p.feet.distance_squared(b.player.feet) < 64.;
+        // Fewer rounds goes first. Break ties by seat so both never wait.
+        let busy = bots.iter().enumerate().any(|(j, m)| {
+            j != i
+                && m.team == Some(team)
+                && close(&m.player)
+                && (m.player.reload > 0.
+                    || (actions[j].reload
+                        && m.player.ammo < m.player.rifle.specs().capacity
+                        && (m.player.ammo, j) < (b.player.ammo, i)))
+        }) || peers.iter().any(|m| {
+            m.team == Some(team) && !m.player.noclip && m.player.reload > 0. && close(&m.player)
+        });
+        if busy {
+            actions[i].reload = false;
+        }
+    }
+}
+
 struct Computer {
     site_ticks: u8,
     id: u64,
@@ -3648,6 +3787,12 @@ pub fn serve_with_art(
         }
         map.move_plate(tick as f32 * DT);
         let mut events = vec![];
+        // A jump may finish in any of the peer's queued inputs this tick.
+        let mut airborne = Vec::new();
+        if !bots.is_empty() {
+            airborne.extend(peers.iter().filter(|p| p.player.jumped).map(|p| p.id));
+            airborne.extend(bots.iter().filter(|b| b.player.jumped).map(|b| b.id));
+        }
         // Deaths a player chose: a team switch or `/kill`.
         let mut chosen = vec![];
         if let Some(socket) = &udp {
@@ -4607,6 +4752,7 @@ pub fn serve_with_art(
             scores.clear();
             announced = None;
         }
+        let mut cues = Vec::new();
         // Observe once, then apply everyone's input before resolving any shot.
         if !bots.is_empty() {
             let ready = peers.iter().any(|p| p.ack >= 128);
@@ -4715,6 +4861,10 @@ pub fn serve_with_art(
                     .filter(|b| b.player.health.hp > 0)
                     .map(|b| (b.player.feet, b.team)),
             );
+            if ready && !frozen {
+                stagger_reloads(&bots, &peers, &mut actions);
+                combat.coordinate_frags(&map, tick, &bots, &mut actions, &occupied);
+            }
             for (b, action) in bots.iter_mut().zip(actions) {
                 if b.player.health.hp == 0 {
                     if allow_respawn {
@@ -4734,7 +4884,14 @@ pub fn serve_with_art(
                 {
                     door_users.push(door);
                 }
-                if let Some(shot) = action.apply(&mut b.player, &map) {
+                let shot = action.apply(&mut b.player, &map);
+                if action.throw
+                    && let Some(frag) = b.player.throw_frag(&map)
+                {
+                    cues.push(GrenadeCue::Throw(frag.pos));
+                    combat.frags.push((b.id, frag));
+                }
+                if let Some(shot) = shot {
                     shot_id += 1;
                     events.push(Event {
                         victim: None,
@@ -4765,6 +4922,20 @@ pub fn serve_with_art(
             // Spinners turn the same way, and bounce off anyone in the way (#851).
             map.spin_spinners(&bodies);
         }
+        let mut footfalls = Vec::new();
+        if !bots.is_empty() {
+            for (id, p) in peers
+                .iter_mut()
+                .filter(|p| p.ack >= 128)
+                .map(|p| (p.id, &mut p.player))
+                .chain(bots.iter_mut().map(|b| (b.id, &mut b.player)))
+            {
+                let landed = p.recovery > 0. && airborne.contains(&id);
+                if let Some(radius) = movement_sound(p, landed) {
+                    footfalls.push((id, p.feet + Vec3::Y * 0.2, radius));
+                }
+            }
+        }
         // Bots hear this tick's gunfire before they next think. They ignore
         // their own team's shots.
         let sides: Vec<_> = peers
@@ -4775,6 +4946,11 @@ pub fn serve_with_art(
         for b in bots.iter_mut().filter(|b| b.player.health.hp > 0) {
             let side = b.team;
             let friend = |id| side.is_some() && sides.contains(&(id, side));
+            for &(id, source, radius) in &footfalls {
+                if id != b.id && !friend(id) {
+                    b.brain.hear_step(&map, &b.player, id, source, radius);
+                }
+            }
             for e in events
                 .iter()
                 .filter(|e| e.shooter != b.id && !friend(e.shooter))
@@ -4923,7 +5099,6 @@ pub fn serve_with_art(
         });
         // A one-shot sound must not crowd movement out of a full UDP
         // snapshot. Deliver these infrequent events once on the reliable wire.
-        let mut cues = Vec::new();
         for peer in &mut peers {
             if let Some(frag) = peer.frag.take() {
                 cues.push(GrenadeCue::Throw(frag.pos));
@@ -4989,7 +5164,9 @@ pub fn serve_with_art(
             let owner_eye = peers
                 .iter()
                 .find(|p| p.id == owner)
-                .map_or(blast, |p| p.player.eye());
+                .map(|p| p.player.eye())
+                .or_else(|| bots.iter().find(|b| b.id == owner).map(|b| b.player.eye()))
+                .unwrap_or(blast);
             let targets = peers
                 .iter_mut()
                 .map(|p| (p.id, &mut p.player, &mut p.killer))
@@ -5021,7 +5198,10 @@ pub fn serve_with_art(
                     *killer = Some((owner, owner_eye));
                 }
             }
-            let side = peers.iter().find(|p| p.id == owner).and_then(|p| p.team);
+            let side = sides
+                .iter()
+                .find(|(id, _)| *id == owner)
+                .and_then(|(_, team)| *team);
             for b in bots
                 .iter_mut()
                 .filter(|b| b.player.health.hp > 0 && (side.is_none() || b.team != side))
@@ -6313,6 +6493,159 @@ mod prediction {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn movement_noise_follows_stride_and_jump_landing_once() {
+        let mut p = Player {
+            speed: Vec3::X * 3.,
+            steps: 1.59,
+            ..default()
+        };
+        assert_eq!(movement_sound(&mut p, false), None);
+        p.steps += 0.02;
+        assert_eq!(movement_sound(&mut p, false), Some(12.));
+        assert_eq!(movement_sound(&mut p, false), None);
+        p.steps = 1.85;
+        p.speed = Vec3::X * 5.;
+        assert_eq!(movement_sound(&mut p, false), Some(25.));
+        p.height = KNEEL_HEIGHT;
+        p.steps = 1.;
+        assert_eq!(movement_sound(&mut p, false), Some(4.));
+        p.shuffle = true;
+        p.steps = 1.;
+        assert_eq!(movement_sound(&mut p, false), Some(4. * SHUFFLE_HUSH));
+        p.noclip = true;
+        p.steps = 2.;
+        assert_eq!(movement_sound(&mut p, false), None);
+        let mut p = Player::default();
+        let map = Range::layout();
+        p.try_jump(&map, Vec2::ZERO);
+        let mut sounds = vec![];
+        for _ in 0..96 {
+            let airborne = p.jumped;
+            p.walk(&map, Vec2::NEG_Y, false, DT);
+            let landed = airborne && p.recovery > 0.;
+            if let Some(sound) = movement_sound(&mut p, landed) {
+                sounds.push(sound);
+            }
+        }
+        assert_eq!(sounds.first(), Some(&20.));
+        assert_eq!(sounds.iter().filter(|&&s| s == 20.).count(), 1);
+    }
+
+    #[test]
+    fn teammates_stagger_partial_reloads_but_never_delay_empty_magazines() {
+        let mut bots: Vec<_> = (0..3)
+            .map(|i| {
+                let mut bot = Computer::new(Level::Range, i, 3, 0);
+                bot.team = Some(Team::Blue);
+                bot.player = Player {
+                    ammo: [8, 6, 6][i],
+                    feet: Vec3::X * i as f32,
+                    ..default()
+                };
+                bot
+            })
+            .collect();
+        let reload = |bots: &[Computer]| {
+            let mut actions = [Input {
+                reload: true,
+                ..default()
+            }; 3];
+            stagger_reloads(bots, &[], &mut actions);
+            actions.map(|a| a.reload)
+        };
+        assert_eq!(reload(&bots), [false, true, false]);
+        bots[1].player.reload = 1.;
+        bots[2].player.ammo = 0;
+        assert_eq!(reload(&bots), [false, true, true]);
+        bots[1].team = Some(Team::Gold);
+        bots[2].player.feet = Vec3::X * 15.;
+        assert_eq!(reload(&bots), [true, true, true]);
+    }
+    #[test]
+    fn bot_frag_requires_sustained_contact_and_a_clear_team_radius() {
+        let mut map = Range::default();
+        map.block("dirt", vec3(0., -0.5, 0.), vec3(90., 1., 90.), 0);
+        let mut bot = Computer::new(Level::Range, 0, 4, 0);
+        bot.team = Some(Team::Blue);
+        bot.player = Player::default();
+        let mut probe = bot.player.clone().throw_frag(&map).unwrap();
+        while !probe.step(&map, DT) {}
+        let target = Player {
+            feet: probe.pos.with_y(0.),
+            ..default()
+        };
+        let mut nav = crate::nav::Nav::default();
+        let mut combat = Combat::new(rewind::History::disabled());
+        let mut actions = [Input::default()];
+        for _ in 0..40 {
+            bot.brain
+                .think(&map, &mut nav, &bot.player, &[(7, &target)]);
+        }
+        assert!(bot.brain.frag_target().is_none());
+        for _ in 0..120 {
+            bot.brain
+                .think(&map, &mut nav, &bot.player, &[(7, &target)]);
+            if bot.brain.frag_target().is_some() {
+                break;
+            }
+        }
+        let bots = [bot];
+        combat.coordinate_frags(
+            &map,
+            160,
+            &bots,
+            &mut actions,
+            &[(target.feet, Some(Team::Blue))],
+        );
+        assert!(!actions[0].throw);
+        combat.coordinate_frags(
+            &map,
+            176,
+            &bots,
+            &mut actions,
+            &[(target.feet, Some(Team::Gold))],
+        );
+        assert!(
+            actions[0].throw,
+            "expected a throw toward {:?}",
+            target.feet
+        );
+        let mut player = bots[0].player.clone();
+        actions[0].apply(&mut player, &map);
+        let mut actual = player.throw_frag(&map).unwrap();
+        while !actual.step(&map, DT) {}
+        let (at, until) = combat.bot_blast[Team::Blue.index()].unwrap();
+        assert_eq!(at, actual.pos);
+        assert_eq!(until, 176 + 192);
+        actions[0] = Input::default();
+        combat.coordinate_frags(&map, 192, &bots, &mut actions, &[]);
+        assert!(!actions[0].throw);
+    }
+
+    #[test]
+    fn friendly_frag_pauses_approach_only_until_detonation() {
+        let map = Range::default();
+        let mut bot = Computer::new(Level::Range, 0, 3, 0);
+        bot.team = Some(Team::Gold);
+        let mut combat = Combat::new(rewind::History::disabled());
+        combat.bot_blast[Team::Gold.index()] = Some((bot.player.feet - Vec3::Z * 11.8, 100));
+        let bots = [bot];
+        let step = |combat: &mut Combat, tick, dir| {
+            let mut actions = [Input {
+                movement: dir,
+                jog: true,
+                ..default()
+            }];
+            combat.coordinate_frags(&map, tick, &bots, &mut actions, &[]);
+            actions[0].movement
+        };
+        assert_eq!(step(&mut combat, 99, Vec2::NEG_Y), Vec2::ZERO);
+        assert_eq!(step(&mut combat, 99, Vec2::Y), Vec2::Y);
+        assert_eq!(step(&mut combat, 100, Vec2::NEG_Y), Vec2::NEG_Y);
+        combat.reset();
+        assert_eq!(combat.bot_blast, [None; 2]);
+    }
     // Input::apply drives the shared simulation, so these live with Input (#131).
     fn sniper() -> Player {
         let mut p = Player::default();
@@ -11826,11 +12159,21 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap().to_string();
         std::thread::spawn(move || {
-            let _ = serve(listener, Level::Range, &[2], GameMode::Deathmatch);
+            let _ = serve(listener, Level::Range, &[], GameMode::Deathmatch);
         });
         let mut client = Client::with_latency(&addr, 0).unwrap();
         let (mut map, mut player) = client.world();
         smoke_then_frag_in_flight(&mut client, &mut map, &mut player);
+        // A live opponent can kill the thrower during setup. Add it once
+        // both effects exist, then let the one-second command throttle expire.
+        client.say("/bot add 2".into());
+        for _ in 0..72 {
+            client
+                .update(Input::default(), &mut player, &mut map)
+                .unwrap();
+            std::thread::sleep(Duration::from_secs_f32(DT));
+        }
+        assert!(!client.smokes.is_empty() && !client.grenades.is_empty());
         let name = |c: &Client| {
             let mut rows: Vec<_> = c.scores().iter().map(|r| (r.id, r.name.clone())).collect();
             rows.sort();
@@ -11842,7 +12185,9 @@ mod tests {
         client.say("/mode team".into());
         let (mut teamed, mut left) = (0, vec![]);
         for _ in 0..320 {
+            // Observe without giving the bot a target for a new frag.
             let idle = Input {
+                noclip: true,
                 yaw: player.yaw,
                 ..default()
             };
