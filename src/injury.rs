@@ -138,8 +138,8 @@ impl Health {
     pub fn pace(self) -> f32 {
         match self.legs {
             0 => 1.,
-            1 => 0.56,
-            _ => 0.32,
+            1 => 0.75,
+            _ => 0.55,
         }
     }
     pub fn steadiness(self) -> f32 {

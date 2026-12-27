@@ -4753,6 +4753,21 @@ mod tests {
     }
 
     #[test]
+    fn leg_wounds_reduce_walk_speed_even_with_sprint_held() {
+        let map = Range::layout();
+        for (legs, fraction) in [(1, 0.75), (2, 0.55), (3, 0.55)] {
+            for jog in [false, true] {
+                let mut p = Player { jog, ..default() };
+                p.health.legs = legs;
+                for _ in 0..24 {
+                    p.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
+                }
+                assert!((p.speed.xz().length() - WALK_PACE * fraction).abs() < 0.001);
+            }
+        }
+    }
+
+    #[test]
     fn sprint_needs_the_forward_key() {
         let map = Range::layout();
         let pace = |movement: Vec2| {
