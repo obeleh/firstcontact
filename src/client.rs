@@ -510,6 +510,9 @@ fn preload_audio(mut commands: Commands, assets: Res<AssetServer>) {
         "body.ogg",
         "zing.ogg",
         "wound.ogg",
+        "hit-body.ogg",
+        "hit-body-2.ogg",
+        "hit-body-3.ogg",
         "hit.ogg",
         "hit-kill.ogg",
         "amb-tree-creak.ogg",
@@ -691,11 +694,12 @@ impl HitKind {
 /// play once, so automatic fire never stacks cues into a volume spike.
 const HITMARKER_GAP: f32 = 0.05;
 
-/// Paces the attacker's hitmarker cue: a tick for a body hit, a brighter
+/// Paces the attacker's hitmarker cue: a thump for a body hit, a brighter
 /// tick for the head and a two-tone confirmation for a kill. The cue is
 /// non-spatial, so it is as loud at 300 m as at 3 m, under the master volume.
 #[derive(Default)]
 struct Hitmarker {
+    next_body: usize,
     last: Option<(f32, HitKind)>,
 }
 impl Hitmarker {
@@ -708,7 +712,16 @@ impl Hitmarker {
         }
         self.last = Some((now, kind));
         let (path, speed, volume) = match kind {
-            HitKind::Body => ("hit.ogg", 1., 0.42),
+            HitKind::Body => {
+                const TAKES: [(&str, f32, f32); 3] = [
+                    ("hit-body.ogg", 1., 0.49),
+                    ("hit-body-2.ogg", 0.97, 0.47),
+                    ("hit-body-3.ogg", 1.03, 0.51),
+                ];
+                let take = TAKES[self.next_body];
+                self.next_body = (self.next_body + 1) % TAKES.len();
+                take
+            }
             HitKind::Head => ("hit.ogg", 1.3, 0.5),
             HitKind::Kill => ("hit-kill.ogg", 1., 0.55),
         };
@@ -2578,15 +2591,16 @@ fn simulate(
         if local && shot.strike.is_some_and(|s| !s.immune()) {
             c.hits += 1;
         }
-        if local
-            && let Some(kind) = shot.strike.and_then(HitKind::of)
+        let confirmation = shot.strike.filter(|_| local).and_then(HitKind::of);
+        if let Some(kind) = confirmation
             && let Some(cue) = c.hitmarker.cue(kind, now)
         {
             c.sounds.push(cue);
         }
         // The victim hears the close impact from the authoritative hit count,
         // even if the corresponding shot event arrived late or was lost.
-        let close_strike = incoming;
+        // The shooter already hears the body thump. Avoid a delayed second hit.
+        let close_strike = incoming || confirmation == Some(HitKind::Body);
         if !local
             && !incoming
             && p.health.hp > 0
@@ -4135,7 +4149,7 @@ mod tests {
         let body = marker.cue(HitKind::Body, 1.).unwrap();
         let head = Hitmarker::default().cue(HitKind::Head, 1.).unwrap();
         let kill = Hitmarker::default().cue(HitKind::Kill, 1.).unwrap();
-        assert_eq!((body.path, kill.path), ("hit.ogg", "hit-kill.ogg"));
+        assert_eq!((body.path, kill.path), ("hit-body.ogg", "hit-kill.ogg"));
         assert!(head.speed > body.speed);
         for cue in [&body, &head, &kill] {
             assert!(cue.source.is_none(), "hitmarkers are not positional");
@@ -4156,7 +4170,28 @@ mod tests {
         assert_eq!(ticks, 10);
 
         // The cues ship as short clips, so back-to-back ticks never overlap long.
-        for clip in ["hit.ogg", "hit-kill.ogg"] {
+        let mut burst = Hitmarker::default();
+        for (i, expected) in [
+            "hit-body.ogg",
+            "hit-body-2.ogg",
+            "hit-body-3.ogg",
+            "hit-body.ogg",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(
+                burst.cue(HitKind::Body, i as f32 * 0.086).unwrap().path,
+                expected
+            );
+        }
+        for clip in [
+            "hit-body.ogg",
+            "hit-body-2.ogg",
+            "hit-body-3.ogg",
+            "hit.ogg",
+            "hit-kill.ogg",
+        ] {
             let path = format!("{}/../../assets/{clip}", env!("CARGO_MANIFEST_DIR"));
             let len = std::fs::metadata(&path)
                 .expect("hitmarker clip is shipped")

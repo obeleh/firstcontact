@@ -81,6 +81,8 @@ The `amb-*.ogg` environmental beds and cues were synthesized for First Contact f
 
 The dining-room music at Luigi's Pizza, `amb-restaurant.ogg`, is an original waltz written for First Contact. `scripts/make-restaurant-music.py` composes and synthesizes it: a Karplus-Strong mandolin, tremolo-picked, over a detuned additive accordion. It contains no third-party recordings or compositions.
 
+The three `hit-body*.ogg` confirmations combine a shortened, pitch-lowered and filtered `wound.ogg` with a soft layer from `stand.ogg` and short, accelerated excerpts of `crouch.ogg` from the clothing recordings credited above.
+
 The hitmarker cues `hit.ogg` and `hit-kill.ogg` were synthesized for First Contact from damped oscillators and a short noise burst by `scripts/make-hit-sounds.py`. They contain no third-party recordings.
 
 The window shatter `glass.ogg` was synthesized for First Contact from a noise burst and hundreds of damped, inharmonic pings by `scripts/make-glass-sound.py`. It contains no third-party recordings.
