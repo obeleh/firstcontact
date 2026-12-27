@@ -265,6 +265,7 @@ struct Controls {
     sink: bool,
     elapsed: f32,
     sounds: Vec<Sound>,
+    last_grenade_contact: Option<(f32, Vec3)>,
     /// Who hears positioned sounds instead of the player: the killer while
     /// the killcam replays (#252), or the teammate being watched (#267).
     listener: Option<Player>,
@@ -496,6 +497,8 @@ fn preload_audio(mut commands: Commands, assets: Res<AssetServer>) {
         "reload-bolt.ogg",
         "shot.ogg",
         "frag-blast.ogg",
+        "grenade-land.ogg",
+        "grenade-rebound.ogg",
         "shot-embassy.ogg",
         "shot-m24.ogg",
         "shot-m82.ogg",
@@ -938,8 +941,8 @@ fn impact_sound(shot: &Shot, listener: Vec3, now: f32, index: usize) -> Option<S
     // The bullet's flight already passed before the landing was reported.
     let mut sound = Sound::distant(path, now, listener.distance(h.point), gain);
     sound.source = Some(h.point);
-    // Slow the steel resonance without stretching its ring. Bounces,
-    // footsteps and spawn protection share this clip but keep their own tone.
+    // Slow the steel resonance without stretching its ring.
+    // Footsteps and spawn protection share this clip but keep their own tone.
     sound.damp_metal = path == "metal.ogg";
     sound.speed = if sound.damp_metal {
         0.57 * pitch

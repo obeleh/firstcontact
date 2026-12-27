@@ -17,14 +17,26 @@ pub(super) fn play(c: &mut Controls, eye: Vec3, cue: GrenadeCue) {
     let (source, path, volume, speed) = match cue {
         // Shorten the cloth movement to a sleeve swish at release.
         GrenadeCue::Throw(pos) => (pos, "stand.ogg", 0.19, 1.85),
-        GrenadeCue::Bounce(pos) => (pos, "metal.ogg", 0.32, 1.05),
+        GrenadeCue::Bounce(pos) => {
+            // Cues carry positions only. Match nearby contacts in flight time
+            // so the physics, rather than a recorded delay, drives the rebound.
+            let rebound = c.last_grenade_contact.is_some_and(|(at, previous)| {
+                let dt = c.elapsed - at;
+                (0.03..=0.65).contains(&dt) && previous.distance(pos) <= 0.3 + 9.0 * dt
+            });
+            c.last_grenade_contact = Some((c.elapsed, pos));
+            let clip = if rebound {
+                "grenade-rebound.ogg"
+            } else {
+                "grenade-land.ogg"
+            };
+            (pos, clip, 0.32, 1.0)
+        }
         GrenadeCue::Ignite(pos) => (pos, "grit.ogg", 0.85, 1.45),
     };
     let distance = source.distance(eye);
     let mut sound = Sound::distant(path, c.elapsed, distance, volume / (1. + distance / 9.));
     sound.speed = speed;
-    // Keep the landing knock short as the lower pitch stretches the clip.
-    sound.damp_metal = matches!(cue, GrenadeCue::Bounce(_));
     sound.source = Some(source);
     c.sounds.push(sound);
 }
@@ -128,4 +140,20 @@ fn thrower_and_nearby_listener_hear_one_sleeve_swish_from_the_hand() {
     let nearby = hear(hand + Vec3::X * 6.);
     assert!(nearby.at > local.at);
     assert!(nearby.volume > 0. && nearby.volume < local.volume);
+}
+
+#[test]
+fn separate_contacts_drive_the_rebound() {
+    let mut c = Controls::default();
+    for (time, x, expected) in [
+        (0., 0., "grenade-land.ogg"),
+        (0.22, 1., "grenade-rebound.ogg"),
+        (0.4, 8., "grenade-land.ogg"),
+        (1.5, 8., "grenade-land.ogg"),
+    ] {
+        c.elapsed = time;
+        play(&mut c, Vec3::ZERO, GrenadeCue::Bounce(Vec3::X * x));
+        assert_eq!(c.sounds.pop().unwrap().path, expected);
+        assert!(c.sounds.is_empty());
+    }
 }
