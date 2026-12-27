@@ -532,24 +532,46 @@ fn preload_audio(mut commands: Commands, assets: Res<AssetServer>) {
 // started, the hands, gun and audio run forward together on the client clock.
 #[derive(Default)]
 struct ReloadView {
+    // Capture once so a corrected cooldown cannot rewind the magazine.
+    bolt_until: f32,
+    duration: f32,
     paused: bool,
     elapsed: Option<f32>,
 }
 impl ReloadView {
-    fn step(&mut self, remaining: f32, cancel: bool) {
+    fn step(&mut self, remaining: f32, rifle: RifleVariant, cooldown: f32, cancel: bool) {
+        let specs = rifle.specs();
+        let duration = specs.reload_seconds;
+        if self.duration != duration {
+            self.elapsed = None;
+            self.duration = duration;
+        }
+        if self.elapsed.is_none() && remaining > 0. {
+            // Complete the M24 stroke before taking the support hand off the stock.
+            // Both phases share the original reload deadline.
+            self.bolt_until = if specs.bolt_action && cooldown > 0. {
+                (duration - remaining + cooldown).clamp(0., specs.cooldown)
+            } else {
+                0.
+            };
+        }
         self.elapsed = match self.elapsed {
             _ if cancel => None,
-            Some(t) if t < RELOAD_SECONDS => Some((t + net::DT).min(RELOAD_SECONDS)),
-            Some(_) if remaining > 0. => Some(RELOAD_SECONDS),
-            None if remaining > 0. => Some((RELOAD_SECONDS - remaining - net::DT).max(0.)),
+            Some(t) if t + net::DT < self.duration => Some(t + net::DT),
+            Some(_) if remaining > 0. => Some(self.duration),
+            None if remaining > 0. => Some((self.duration - remaining - net::DT).max(0.)),
             _ => None,
         };
+    }
+
+    fn magazine(&self, elapsed: f32) -> f32 {
+        ((elapsed - self.bolt_until) / (self.duration - self.bolt_until)).clamp(0., 1.)
     }
 
     fn progress(&self, fraction: f32) -> f32 {
         let fraction = if self.paused { 1. } else { fraction };
         self.elapsed
-            .map_or(1., |t| ((t + fraction * net::DT) / RELOAD_SECONDS).min(1.))
+            .map_or(1., |t| self.magazine(t + fraction * net::DT))
     }
 }
 
@@ -2475,6 +2497,8 @@ fn simulate(
     }
     c.reload_view.step(
         p.reload,
+        p.rifle,
+        p.cooldown,
         p.health.hp == 0 || (reports > 0 && p.reload <= 0.),
     );
     if p.reload > 0. {
@@ -2488,7 +2512,7 @@ fn simulate(
             (0.37, "reload-bolt.ogg"),
         ];
         while let Some(&(remaining, path)) = cues.get(c.reload_stage) {
-            if RELOAD_SECONDS - elapsed > remaining {
+            if 1. - c.reload_view.magazine(elapsed) > remaining / RELOAD_SECONDS {
                 break;
             }
             c.reload_stage += 1;
@@ -3102,7 +3126,8 @@ fn position_rifle(
     progress: f32,
     cycle: Option<f32>,
 ) {
-    let reload = (std::f32::consts::PI * progress).sin().max(0.);
+    // Ease into and out of the cant with zero speed at both ends.
+    let reload = (std::f32::consts::PI * progress).sin().powi(2);
     let work = bolt_cant(cycle);
     // The rifle rises from below the frame while it is brought up.
     let raise = (p.equip / EQUIP_SECONDS).clamp(0., 1.);
@@ -3114,7 +3139,8 @@ fn position_rifle(
         EulerRot::XYZ,
         0.16 * reload + 0.05 * work,
         -0.07 * reload - 0.1 * work,
-        0.72 * reload + 0.38 * work,
+        // Clockwise in first person brings the well towards the support hand.
+        -0.46 * reload + 0.38 * work,
     );
     rifle.scale = vec3(1.0, 1.0, p.rifle.specs().barrel_scale);
 }
@@ -3486,28 +3512,65 @@ mod tests {
         assert_eq!(throw_meter(2.), "[||||||||||]");
     }
     #[test]
-    fn reload_does_not_rewind_or_stutter_on_corrected_ticks() {
-        for fps in [60, 120, 144, 240] {
+    fn magazine_waits_for_the_bolt_without_delaying_the_next_shot() {
+        let rifle = RifleVariant::SniperBolt;
+        let specs = rifle.specs();
+        for delay in [net::DT, 0.5, 1.0] {
             let mut view = ReloadView::default();
-            let mut next = 0;
-            for frame in 0..=fps * 3 / 2 {
-                let t = frame as f32 / fps as f32;
-                while next <= (t / net::DT) as usize {
-                    let remaining = match next {
-                        23 => 0.,
-                        24 => 1.4,
-                        68 => 0.08,
-                        _ => RELOAD_SECONDS - (next + 1) as f32 * net::DT,
-                    };
-                    view.step(remaining, false);
-                    next += 1;
-                }
-                assert!(
-                    (view.progress((t / net::DT).fract()) - t / RELOAD_SECONDS).abs() < 0.00001
+            let mut last = 0.;
+            for tick in 1..=140 {
+                let elapsed = tick as f32 * net::DT;
+                let cooldown = (specs.cooldown - delay - elapsed).max(0.);
+                view.step(
+                    (specs.reload_seconds - elapsed).max(0.),
+                    rifle,
+                    cooldown,
+                    false,
                 );
+                let progress = view.progress(1.);
+                if cooldown > 0. {
+                    assert_eq!(progress, 0.);
+                }
+                assert!(progress >= last && progress - last < 0.018);
+                last = progress;
             }
-            view.step(0., false);
-            assert!(view.elapsed.is_none());
+            assert_eq!(last, 1.);
+        }
+    }
+
+    #[test]
+    fn reload_does_not_rewind_or_stutter_on_corrected_ticks() {
+        for rifle in [
+            RifleVariant::Service,
+            RifleVariant::Carbine,
+            RifleVariant::Marksman,
+            RifleVariant::SniperBolt,
+            RifleVariant::SniperHeavy,
+        ] {
+            let duration = rifle.specs().reload_seconds;
+            for fps in [60, 120, 144, 240] {
+                let mut view = ReloadView::default();
+                let mut next = 0;
+                for frame in 0..=(fps as f32 * duration).ceil() as usize {
+                    let t = frame as f32 / fps as f32;
+                    while next <= (t / net::DT) as usize {
+                        let remaining = match next {
+                            23 => 0.,
+                            24 => 1.4,
+                            68 => 0.08,
+                            _ => duration - (next + 1) as f32 * net::DT,
+                        };
+                        view.step(remaining, rifle, 0., false);
+                        next += 1;
+                    }
+                    assert!(
+                        (view.progress((t / net::DT).fract()) - (t / duration).min(1.)).abs()
+                            < 0.00001
+                    );
+                }
+                view.step(0., rifle, 0., false);
+                assert!(view.elapsed.is_none());
+            }
         }
     }
 
