@@ -23,6 +23,8 @@ pub mod editing;
 const INPUT_GRACE: u8 = 6;
 #[path = "game_log.rs"]
 pub mod game_log;
+#[path = "kill_view.rs"]
+pub(crate) mod kill_view;
 #[cfg(feature = "client")]
 #[path = "map_cache.rs"]
 pub mod map_cache;
@@ -36,6 +38,7 @@ mod scene_delta;
 mod server_metrics;
 #[path = "transport.rs"]
 mod transport;
+pub use kill_view::{AFTER as KILL_TAIL, BEFORE as KILL_LEAD};
 const LIMIT: usize = 256 * 1024;
 /// Seats per server, humans and bots together.
 pub const MAX_PLAYERS: usize = 20;
@@ -2367,6 +2370,8 @@ fn short_revision(bytes: &[u8; 32]) -> String {
 }
 
 struct Peer {
+    clips: Vec<kill_view::Clip>,
+    permit: Option<kill_view::Permit>,
     finish: RifleFinish,
     stats: Option<net_trace::ServerRow>,
     down_since: Option<Instant>,
@@ -2549,6 +2554,7 @@ impl Peer {
                 break;
             };
             match request {
+                transport::Request::Movement(clip) => self.clips.push(clip),
                 transport::Request::Inputs(batch) => {
                     if let Some(stats) = &mut self.stats {
                         stats.tcp_batches += 1;
@@ -5147,6 +5153,7 @@ pub fn serve_with_art(
         // Every shot changes someone's accuracy: send those changes a few
         // times a second, not every tick.
         let stats_due = restat && tick % 16 == 0;
+        kill_view::relay(&mut peers, tick);
         if changed || detailed || std::mem::take(&mut rescore) || stats_due {
             restat = false;
             let weapon = |id| {
@@ -5162,7 +5169,22 @@ pub fn serve_with_art(
                 .filter_map(|death| kill(&scores, death, &events, weapon, &chosen))
                 .map(transport::Reply::Kill)
                 .collect();
+            let mut requested = Vec::new();
             for row in &feed {
+                if let transport::Reply::Kill(k) = row
+                    && let Some(killer) = &k.killer
+                    && killer.id != k.victim.id
+                    && let Some(v) = peers.iter_mut().find(|p| p.id == k.victim.id)
+                {
+                    v.permit = Some(kill_view::Permit::new(killer.id, tick));
+                    if !requested.contains(&killer.id) {
+                        requested.push(killer.id);
+                        peers.retain_mut(|p| {
+                            p.id != killer.id
+                                || p.wire.send(&transport::Reply::Capture(tick)).is_ok()
+                        });
+                    }
+                }
                 if game_log::server()
                     && let transport::Reply::Kill(kill) = row
                 {
@@ -5431,6 +5453,8 @@ pub fn serve_with_art(
                 told_iff: None,
                 told_panes: None,
                 told_spins: None,
+                clips: vec![],
+                permit: None,
                 told_environment: None,
                 failed_logins: 0,
                 throttle: default(),
@@ -6187,6 +6211,16 @@ mod prediction {
             map.move_plate(self.tick as f32 * DT);
             let last = p.last;
             self.predicted_shot = cmd.apply(p, map).map(|shot| (cmd.seq, shot));
+            self.channel
+                .recorder
+                .record(self.tick, Pose::of(self.id, p));
+            for (id, clip) in self.channel.movements.drain(..) {
+                self.recording.track.append(id, clip);
+            }
+            if let Some(clip) = self.channel.recorder.next(self.authoritative_tick) {
+                self.channel
+                    .reliable(&mut self.wire, transport::Request::Movement(clip))?;
+            }
             self.predicted_fire = self.predicted_shot.is_some();
             if self.predicted_fire {
                 self.predicted_ids.push_back(cmd.seq);
@@ -8912,6 +8946,60 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "client")]
+    #[test]
+    fn movement_reaches_two_fallen_victims_and_stops_at_respawn() {
+        let (source, killer) = connected_peer();
+        let (left, mut a) = connected_peer();
+        let (right, mut b) = connected_peer();
+        a.id = 2;
+        b.id = 3;
+        for v in [&mut a, &mut b] {
+            v.player.health.hp = 0;
+            v.permit = Some(kill_view::Permit::new(1, 1000));
+        }
+        let mut peers = [killer, a, b];
+        let mut source = Wire::new(source).unwrap();
+        let mut clients = [Wire::new(left).unwrap(), Wire::new(right).unwrap()];
+        let mut recorder = kill_view::Recorder::default();
+        for t in 950..=1000 {
+            recorder.record(t, Pose::of(1, &peers[0].player));
+        }
+        recorder.request(1000);
+        let map = Range::layout();
+        for tick in 1000..=1001 {
+            source
+                .send(&transport::Request::Movement(recorder.next(tick).unwrap()))
+                .unwrap();
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while peers[0].clips.is_empty() {
+                assert!(Instant::now() < deadline);
+                peers[0].step(&map, &mut default(), &mut vec![], 0).unwrap();
+            }
+            kill_view::relay(&mut peers, tick);
+            for (i, c) in clients.iter_mut().enumerate() {
+                if tick == 1001 && i == 0 {
+                    continue;
+                }
+                loop {
+                    assert!(Instant::now() < deadline);
+                    if let Some(reply) = c.receive::<transport::Reply>(32768).unwrap() {
+                        assert!(matches!(reply, transport::Reply::Movement(1, _)));
+                        break;
+                    }
+                }
+            }
+            peers[1].player.health.hp = 100;
+        }
+        assert!(peers[1].permit.is_none());
+        assert!(
+            clients[0]
+                .receive::<transport::Reply>(32768)
+                .unwrap()
+                .is_none()
+        );
+    }
+
     fn connected_peer() -> (TcpStream, Peer) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let sender = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
@@ -8924,6 +9012,8 @@ mod tests {
             told_iff: None,
             told_panes: None,
             told_spins: None,
+            clips: vec![],
+            permit: None,
             told_environment: None,
             failed_logins: 0,
             stats: None,
@@ -9676,8 +9766,8 @@ mod tests {
         let encoded =
             transport::encode(&transport::Reply::Welcome(Level::Embassy, 3, revision)).unwrap();
         assert!(
-            encoded.starts_with(b"FC66"),
-            "expected FC66 tag, got {:?}",
+            encoded.starts_with(b"FC67"),
+            "expected FC67 tag, got {:?}",
             &encoded[..4.min(encoded.len())]
         );
         match transport::decode::<transport::Reply>(&encoded).unwrap() {

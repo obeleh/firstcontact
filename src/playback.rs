@@ -247,12 +247,13 @@ impl Playback {
 
 /// Server ticks of history the killcam keeps: its replay and the pause
 /// before it, with a margin (#252, #872).
-pub const RECORDED_TICKS: u64 = 768;
+pub const RECORDED_TICKS: u64 = crate::net::KILL_LEAD + 4 * 64;
 
-/// The last twelve seconds of every soldier's pose, the player's own included,
+/// The last sixteen seconds of every soldier's pose, the player's own included,
 /// and of every shot, for the killcam (#252).
 #[derive(Default)]
 pub struct Recording {
+    pub(crate) track: crate::net::kill_view::Track,
     pub fatal_launcher: Option<(u64, crate::sim::GrenadeBlast)>,
     frames: VecDeque<(u64, Vec<Pose>)>,
     events: VecDeque<crate::net::Event>,
@@ -293,6 +294,14 @@ impl Recording {
     }
     /// Everyone's poses at `tick`, blended between the snapshots either side.
     pub fn at(&self, tick: f64) -> Vec<Pose> {
+        let mut poses = self.server_at(tick);
+        self.track.apply(tick, &mut poses);
+        poses
+    }
+    pub fn oldest(&self) -> u64 {
+        self.frames.front().map_or(0, |f| f.0)
+    }
+    fn server_at(&self, tick: f64) -> Vec<Pose> {
         let Some(later) = self.frames.iter().position(|(t, _)| *t as f64 > tick) else {
             return self.frames.back().map_or(vec![], |(_, p)| p.clone());
         };

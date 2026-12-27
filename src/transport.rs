@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const VERSION: &[u8] = b"FC66";
+const VERSION: &[u8] = b"FC67";
 /// Most map slugs a client keeps from one map list.
 pub(super) const MAX_MAPS: usize = 256;
 /// Largest snapshot sent as one datagram; bigger ones go over TCP.
@@ -77,6 +77,7 @@ pub(super) enum Request {
     /// Ask for the server's map list again, as when the lobby opens (#204).
     Maps,
     Edit(super::editing::Request),
+    Movement(super::kill_view::Clip),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -121,6 +122,8 @@ pub(super) enum Reply {
     Editing(bool),
     EditDenied(String),
     Edited([u8; 32], Vec<u8>),
+    Capture(u64),
+    Movement(u64, super::kill_view::Clip),
 }
 
 pub(super) struct Route {
@@ -254,6 +257,8 @@ pub(super) fn bind(addr: SocketAddr) -> io::Result<UdpSocket> {
 #[cfg(feature = "client")]
 #[derive(Default)]
 pub(super) struct Channel {
+    pub recorder: super::kill_view::Recorder,
+    pub movements: Vec<(u64, super::kill_view::Clip)>,
     tick: u64,
     up: u64,
     down: u64,
@@ -511,6 +516,8 @@ impl Channel {
                         (deathmatch && state.seconds > 0).then_some(state.seconds);
                     self.game = (!deathmatch).then_some(state);
                 }
+                (_, false, Reply::Capture(tick)) => self.recorder.request(tick),
+                (_, false, Reply::Movement(id, clip)) => self.movements.push((id, clip)),
                 (_, false, Reply::Kill(kill)) => {
                     game_log::emit(Tag::Kill, &game_log::kill(&kill));
                     if self.kills.len() == 16 {
