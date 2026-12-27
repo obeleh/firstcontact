@@ -1485,7 +1485,7 @@ pub const RECOVERY_SECONDS: f32 = 0.4;
 const LANDING_CARRY: f32 = 0.55;
 /// Standing sprint pace in metres per second, before health and role scaling.
 const SPRINT_PACE: f32 = 4.5;
-const WALK_PACE: f32 = 3.23;
+pub const WALK_PACE: f32 = 3.23;
 /// Share of the usual pace left while wading on a `water` floor (#734).
 pub const WADE_PACE: f32 = 0.5;
 /// Noclip flight speed in metres per second, and with the sprint key (#616).

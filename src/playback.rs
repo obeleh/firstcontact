@@ -10,6 +10,8 @@ pub struct View {
     lead: Vec3,
 }
 
+const WALK_LEAD_SECONDS: f32 = 0.030;
+
 impl View {
     pub fn step(&mut self, before: Vec3, correction: Vec3, reset: bool) {
         let start = before + self.offset + self.lead;
@@ -32,19 +34,26 @@ impl View {
         }
     }
 
-    // Recover the one-tick interpolation delay in open
-    // space. Predict only horizontal travel, never a peek or collision.
+    // Lead horizontal travel by 30 ms in open space. At a wall try the
+    // old one-tick lead before dropping to zero, to avoid a backwards pop.
     pub fn predict_walk(&mut self, p: &crate::sim::Player, map: &crate::sim::Range) {
         if self.previous.is_none() || p.health.hp == 0 || p.lean.abs() > 0.001 || p.velocity != 0. {
             return;
         }
-        let lead = (p.speed.with_y(0.) * DT).clamp_length_max(6. * DT);
-        let target = p.feet + lead + Vec3::Y * 0.015;
-        if lead != Vec3::ZERO
-            && !map.overlaps(target, p.height)
-            && (self.offset == Vec3::ZERO || !map.overlaps(target + self.offset, p.height))
-        {
-            self.lead = lead;
+        let velocity = p.speed.with_y(0.).clamp_length_max(6.);
+        if velocity == Vec3::ZERO {
+            return;
+        }
+        for seconds in [WALK_LEAD_SECONDS, DT] {
+            let lead = velocity * seconds;
+            let target = p.feet + lead + Vec3::Y * 0.015;
+            if map.in_bounds(target)
+                && !map.overlaps(target, p.height)
+                && (self.offset == Vec3::ZERO || !map.overlaps(target + self.offset, p.height))
+            {
+                self.lead = lead;
+                break;
+            }
         }
     }
     pub fn smoothing(&self) -> (Vec3, f32, bool) {
@@ -346,7 +355,7 @@ mod tests {
     }
 
     #[test]
-    fn running_leads_one_tick_but_never_extends_a_peek_or_jump() {
+    fn running_leads_30_ms_but_never_extends_a_peek_or_jump() {
         let map = crate::sim::Range::default();
         let mut p = crate::sim::Player {
             speed: Vec3::X * 6.,
@@ -355,7 +364,7 @@ mod tests {
         let mut view = View::default();
         view.step(p.eye(), Vec3::ZERO, false);
         view.predict_walk(&p, &map);
-        assert_eq!(view.smoothing().1, 6. * DT);
+        assert!((view.smoothing().1 - 0.18).abs() < 0.0001);
         for (lean, velocity) in [(1., 0.), (0., 1.)] {
             p.lean = lean;
             p.velocity = velocity;
@@ -368,14 +377,26 @@ mod tests {
     #[test]
     fn walk_prediction_is_local_and_stops_before_walls() {
         let mut map = crate::sim::Range::default();
-        let p = crate::sim::Player {
+        let mut p = crate::sim::Player {
             speed: Vec3::X * 3.8,
             ..default()
         };
         let mut view = View::default();
         view.step(p.eye(), Vec3::ZERO, false);
         view.predict_walk(&p, &map);
-        assert!((view.eye(p.eye(), 1.).x - p.eye().x - 3.8 * DT).abs() < 0.0001);
+        assert!((view.eye(p.eye(), 1.).x - p.eye().x - 3.8 * 0.030).abs() < 0.0001);
+        for speed in [0., -3.8, 3.8] {
+            p.speed.x = speed;
+            let previous = view.eye(p.eye(), 1.);
+            view.step(p.eye(), Vec3::ZERO, false);
+            view.predict_walk(&p, &map);
+            assert_eq!(view.eye(p.eye(), 0.), previous);
+            assert!((view.eye(p.eye(), 1.).x - p.eye().x - speed * 0.030).abs() < 0.0001);
+        }
+        map.block("wall", p.feet + vec3(0.44, 1., 0.), vec3(0.2, 2., 2.), 0);
+        view.step(p.eye(), Vec3::ZERO, false);
+        view.predict_walk(&p, &map);
+        assert!((view.smoothing().1 - 3.8 * DT).abs() < 0.0001);
         map.block("wall", p.feet + vec3(0.37, 1., 0.), vec3(0.2, 2., 2.), 0);
         view.step(p.eye(), Vec3::ZERO, false);
         view.predict_walk(&p, &map);
@@ -709,7 +730,9 @@ fn measure_walk() {
             let eye = view.eye(player.eye(), f);
             if tick >= 128 && tick % 128 >= 32 {
                 errors.push(
-                    ((eye - last) - vec3(movement.x, 0., movement.y) * 3.8 * DT / 2.).length()
+                    ((eye - last)
+                        - vec3(movement.x, 0., movement.y) * crate::sim::WALK_PACE * DT / 2.)
+                        .length()
                         * 1000.,
                 );
                 corrections.push(link.correction * 1000.);
