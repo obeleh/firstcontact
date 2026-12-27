@@ -56,7 +56,13 @@ Each site is also checked for a standing soldier:
 
 The bot prefers a short walk. Full cover is worth 1.5 m of extra walking and hiding from the
 nearest other visible enemy at the chosen stance is worth another 2 m. The bot holds the site for
-a second, reloads there if it needs to, and then returns to where it fired from.
+a second and reloads there if it needs to. Against a target more than 4 m away, a bot
+coming back around the side of standing cover leans toward its old firing lane. It edges
+out only until it has a clear shot. The original cover deadline still ends the peek.
+
+Outside the cover cycle, a bot facing a visible target beyond 7 m can kneel to reduce
+its silhouette. It first checks a lower line to the target’s chest so a low wall does
+not block the shot. Jogging bots and assigned objective runners skip this stance change.
 
 ## Team tactics
 

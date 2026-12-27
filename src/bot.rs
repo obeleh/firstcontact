@@ -999,6 +999,7 @@ impl Bot {
                 });
             }
         }
+        let mut peek = 0;
         let mut duck = false;
         let mut holding = false;
         let mut movement_override = None;
@@ -1018,7 +1019,21 @@ impl Bot {
                 holding = cover.hold_until.is_some() && !returning;
                 // Behind cover that hides it standing, the bot stays up.
                 duck = holding && cover.low;
-                let goal = if returning { to_open } else { to_hide };
+                let mut goal = if returning { to_open } else { to_hide };
+                // Approach the edge in a lean and stop the instant the muzzle
+                // clears it. The original deadline also bounds a blocked peek.
+                if returning && !cover.low && dist > 4. {
+                    let side =
+                        (cover.expose - cover.hide).dot(Quat::from_rotation_y(yaw) * Vec3::X);
+                    if side.abs() > 0.25 {
+                        peek = if side > 0. { 1 } else { -1 };
+                        if clear {
+                            goal = Vec3::ZERO;
+                        } else {
+                            goal = goal.clamp_length_max(0.55);
+                        }
+                    }
+                }
                 let local =
                     Quat::from_rotation_y(yaw).inverse() * (goal * 1.6).clamp_length_max(1.);
                 movement_override =
@@ -1033,6 +1048,19 @@ impl Bot {
         };
         let movement = self.yield_sightline(map, me, yaw, movement);
         let movement = self.keep_footing(map, me, yaw, movement);
+        // A lower silhouette is useful only if we can still shoot over
+        // the obstacle. Keep objective runners moving at their normal pace.
+        if clear
+            && !jog
+            && dist > 7.
+            && self.cover.is_none()
+            && self.squad.site.is_none_or(|s| s.guard)
+            && let Some(t) = target.as_ref()
+        {
+            let from = me.feet + Vec3::Y * (KNEEL_HEIGHT - 0.25);
+            let d = t.feet + Vec3::Y * t.height * 0.55 - from;
+            duck = map.ray(from, d.normalize(), d.length()).is_none();
+        }
         let aim = aim && !jog;
         let reload = reload || (holding && me.ammo < 12 && me.reload <= 0.);
         let fire = fire && !holding && !jog;
@@ -1048,7 +1076,7 @@ impl Bot {
             movement,
             yaw,
             pitch,
-            peek: 0,
+            peek,
             jump: false,
             duck,
             prone: false,
@@ -2139,6 +2167,55 @@ mod tests {
     }
 
     #[test]
+    fn peek_stops_at_a_clear_angle_on_either_side_then_expires() {
+        let map = open_field();
+        let enemy = Player {
+            feet: vec3(0., 0., -15.),
+            ..default()
+        };
+        let me = Player::default();
+        for sign in [-1, 1] {
+            let mut bot = fresh(3);
+            let mut nav = Nav::default();
+            let step = |bot: &mut Bot, nav: &mut Nav| bot.think(&map, nav, &me, &[(1, &enemy)]);
+            for _ in 0..40 {
+                step(&mut bot, &mut nav);
+            }
+            bot.cover = Some(Cover {
+                hide: me.feet,
+                expose: Vec3::X * sign as f32 * 2.,
+                low: false,
+                hold_until: Some(bot.tick),
+                deadline: bot.tick + 2,
+            });
+            let cmd = step(&mut bot, &mut nav);
+            assert_eq!(cmd.peek, sign);
+            assert_eq!(cmd.movement, Vec2::ZERO);
+            assert!(!cmd.duck);
+            assert_eq!(step(&mut bot, &mut nav).peek, 0);
+        }
+    }
+
+    #[test]
+    fn kneeling_requires_a_clear_lower_firing_lane() {
+        let mut map = open_field();
+        let enemy = Player {
+            feet: vec3(0., 0., -15.),
+            ..default()
+        };
+        let mut bot = fresh(3);
+        let mut nav = Nav::default();
+        let me = Player::default();
+        let mut step = |map: &Range| bot.think(map, &mut nav, &me, &[(1, &enemy)]);
+        for _ in 0..25 {
+            step(&map);
+        }
+        assert!(step(&map).duck);
+        map.block("wall", vec3(0., 0.6, -2.), vec3(6., 1.2, 0.2), 0);
+        assert!(!step(&map).duck);
+    }
+
+    #[test]
     fn wounded_bot_hides_then_leaves_cover() {
         let mut map = Range::layout();
         map.block("wall", vec3(2., 1., -2.), vec3(2., 2., 0.4), 0);
@@ -2922,7 +2999,9 @@ mod tests {
         let mut sums: Vec<(f32, usize)> = Vec::new();
         let mut round = 0usize;
         for _ in 0..64 * secs {
-            let cmd = bot.think(&map, &mut Nav::default(), &me, &[(9, &enemy)]);
+            let mut cmd = bot.think(&map, &mut Nav::default(), &me, &[(9, &enemy)]);
+            // Hold the standing stance constant for this accuracy measurement.
+            cmd.duck = false;
             let shot = cmd.apply(&mut me, &map);
             me.feet = Vec3::ZERO;
             me.speed = Vec3::ZERO;
@@ -2959,7 +3038,9 @@ mod tests {
         let mut me = Player::default();
         let (mut hits, mut shots) = (0, 0);
         for _ in 0..64 * secs {
-            let cmd = bot.think(&map, &mut Nav::default(), &me, &[(9, &enemy)]);
+            let mut cmd = bot.think(&map, &mut Nav::default(), &me, &[(9, &enemy)]);
+            // Hold the standing stance constant for this accuracy measurement.
+            cmd.duck = false;
             let shot = cmd.apply(&mut me, &map);
             me.feet = Vec3::ZERO;
             me.speed = Quat::from_rotation_y(me.yaw) * gait;
