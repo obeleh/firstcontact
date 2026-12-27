@@ -45,6 +45,8 @@ game and a loopback bridge. Only one bridge should run per OS user.
 | Cancel | Ctrl+Esc or Cmd+Esc while waiting, Esc for a staged preview |
 | Undo across pins | Shift+Down |
 | Redo | Shift+Up |
+| Save local copy in multiplayer | Click **Save local copy** in F7 or press Ctrl+S or Cmd+S. Each copy gets a new folder under `map-saves/` beside the game with the layout and any companion scene. |
+| Save on server | Click **Save on server** in F7 as the active admin editor. Wait for the server to confirm the map name and revision. |
 | Save offline | Click **Save map** in F7 or press Ctrl+S or Cmd+S. This writes applied changes to the opened map file. |
 
 While F7 is open, typing takes priority over game shortcuts, including K for
@@ -266,8 +268,16 @@ collision, and sends the change to connected players. New arrivals download
 the current layout. A join in progress temporarily blocks edits. There is
 no public MCP listener on the game server. The server does not need your
 LLM key, dictation or prompt. Turning editing off leaves accepted changes in
-the match. Reloading or restarting the map discards them. Undo is limited
+the match. Reloading or restarting restores the last server save for this
+map, or the original layout if no save exists. Undo is limited
 to the current editing session. F6 disk saving is offline only.
+
+Set `FC_EDIT_SAVES` to a persistent writable directory on the dedicated
+server. Without it, the server declines save requests. The deployment uses
+the `saves` directory on the map package volume. The original packages stay
+read-only. Each save replaces the previous snapshot for the same map slug
+and original layout hash. Uploading a changed layout starts fresh. To reset
+a map, move its snapshot out of the directory and reload the map.
 
 ## Optional direct provider
 

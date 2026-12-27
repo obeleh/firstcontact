@@ -3710,6 +3710,7 @@ pub fn serve_with_art(
     let mut restat = false;
     let mut current_slug = maps::active_slug(level);
     let mut bytes = maps::bytes(level)?;
+    let mut saving: Option<(u64, std::thread::JoinHandle<String>)> = None;
     let mut live = editing::Live::default();
     if bytes.len() > map_join::MAX_BYTES {
         return Err(io::Error::other("multiplayer map exceeds 2 MiB"));
@@ -4038,6 +4039,13 @@ pub fn serve_with_art(
                 }
             }
         }
+        if saving.as_ref().is_some_and(|(_, job)| job.is_finished()) {
+            let (id, job) = saving.take().unwrap();
+            let message = job.join().unwrap_or_else(|_| "Server save failed".into());
+            if let Some(peer) = peers.iter_mut().find(|p| p.id == id) {
+                let _ = peer.wire.send(&transport::Reply::Notice(message));
+            }
+        }
         let orders: Vec<_> = peers
             .iter_mut()
             .filter_map(|p| {
@@ -4059,6 +4067,30 @@ pub fn serve_with_art(
                 && let Some(p) = peers.iter_mut().find(|p| p.id == sender)
             {
                 p.player.health.shield = 0;
+            }
+            if let Some(expected) = text.strip_prefix("/edit save ") {
+                let error = if !admin || live.owner != Some(sender) {
+                    "Server save requires active admin editing"
+                } else if saving.is_some() {
+                    "Server save already running"
+                } else if expected != short_revision(&revision) {
+                    "Server save rejected. Map changed."
+                } else {
+                    let layout = bytes.clone();
+                    let slug = current_slug.clone();
+                    saving = Some((
+                        sender,
+                        std::thread::spawn(move || match maps::save_edits(level, &slug, &layout) {
+                            Ok(()) => format!("Server saved {slug} {}", short_revision(&revision)),
+                            Err(e) => format!("Server save failed: {e}"),
+                        }),
+                    ));
+                    continue;
+                };
+                if let Some(peer) = peers.iter_mut().find(|p| p.id == sender) {
+                    let _ = peer.wire.send(&transport::Reply::Notice(error.into()));
+                }
+                continue;
             }
             let result = if first == Some("/edit") {
                 live.toggle(admin, sender, text.trim())
@@ -6018,6 +6050,13 @@ mod prediction {
         /// Whether the server lets this client use the admin controls.
         pub fn editing(&self) -> bool {
             self.admin() && self.channel.editing && self.error.is_none()
+        }
+        pub fn save_live_map(&mut self) {
+            self.channel.save_result = None;
+            self.say(format!("/edit save {}", short_revision(&self.revision)));
+        }
+        pub fn take_save_result(&mut self) -> Option<String> {
+            self.channel.save_result.take()
         }
         pub fn edit_error(&mut self) -> Option<String> {
             self.channel.edit_error.take()
