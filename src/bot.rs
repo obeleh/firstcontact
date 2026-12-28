@@ -1450,9 +1450,12 @@ impl Bot {
             let toward = opp.eye() - eye;
             let dist = toward.length();
             let view_dot = forward.dot(toward.normalize_or_zero());
-            if view_dot < 0.42 || !line_of_sight(map, &self.smoke, eye, opp) {
+            if view_dot < 0.42 {
                 continue;
             }
+            let Some(screen) = foliage_screen(map, &self.smoke, eye, opp) else {
+                continue;
+            };
             let known = self.memories.iter_mut().find(|m| m.id == *id);
             // Tolerate a few ticks of silhouette flicker. A real break in
             // sight requires spotting again, even if a friend kept calling.
@@ -1462,7 +1465,7 @@ impl Bot {
                 .is_none_or(|seen| now.wrapping_sub(seen) > 5);
             if fresh {
                 // Distant or low-profile opponents require continuous visual detection time (#125).
-                let spot_secs = spot_time_secs(&params, dist, view_dot, opp);
+                let spot_secs = spot_time_secs(&params, dist, view_dot, opp) + 0.45 * screen;
                 if spot_secs > 0.0 {
                     let step = DT / spot_secs;
                     let progress = if let Some(s) = self.spotting.iter_mut().find(|s| s.id == *id) {
@@ -2603,8 +2606,25 @@ fn clear_shot(map: &Range, muzzle: Vec3, opp: &Player) -> Option<f32> {
     })
 }
 
+/// None means no exposed body sample. Prefer the least screened visible
+/// point, but charge some spotting time when only the head sticks out.
+fn foliage_screen(map: &Range, smoke: &[Smoke], from: Vec3, opp: &Player) -> Option<f32> {
+    let mut best = 1_f32;
+    let mut torso = 0.;
+    crate::sim::body_visible_through(map, smoke, from, opp.feet, opp.height, opp.eye(), |to| {
+        let depth = map.5.foliage.depth(from, to);
+        if to == opp.feet + Vec3::Y * opp.height * 0.55 {
+            torso = depth;
+        }
+        best = best.min(depth);
+        depth == 0.
+    });
+    (best < 1.).then_some(best.max(torso * 0.5))
+}
+
+#[cfg(test)]
 fn line_of_sight(map: &Range, smoke: &[Smoke], from: Vec3, opp: &Player) -> bool {
-    crate::sim::body_visible(map, smoke, from, opp.feet, opp.height, opp.eye())
+    foliage_screen(map, smoke, from, opp).is_some()
 }
 
 #[cfg(test)]
@@ -4406,6 +4426,84 @@ mod tests {
         let mem = bot.memories.iter().find(|m| m.id == 7).unwrap();
         assert!(!mem.visible);
         assert_eq!(mem.feet, vec3(-2., 0., -15.));
+    }
+
+    #[test]
+    fn range_shrub_slows_spotting_but_does_not_hide_an_exposed_head() {
+        let map = Range::layout();
+        let (_, plant) = map
+            .1
+            .iter()
+            .filter(|(name, _)| *name == "shrub")
+            .max_by(|a, b| a.1.scale.y.total_cmp(&b.1.scale.y))
+            .unwrap();
+        let center = plant.translation + Vec3::Y * plant.scale.y * 0.195;
+        assert!(
+            map.5
+                .foliage
+                .depth(center - Vec3::Z * 4., center + Vec3::Z * 4.)
+                >= 1.
+        );
+        let mut field = open_field();
+        field.5.foliage = crate::sim::Foliage::new(&[(
+            "shrub",
+            bevy::prelude::Transform::from_xyz(0., 0., -11.).with_scale(plant.scale),
+        )]);
+        let me = Player::default();
+        let enemy = Player {
+            feet: Vec3::NEG_Z * 12.,
+            ..Default::default()
+        };
+        let mut bot = fresh(3);
+        bot.update_memories(&field, &me, &[(7, &enemy)]);
+        assert!(bot.memories.is_empty() && !bot.spotting.is_empty());
+        for _ in 0..64 {
+            bot.tick += 1;
+            bot.update_memories(&field, &me, &[(7, &enemy)]);
+        }
+        assert!(bot.memories.iter().any(|m| m.visible));
+    }
+
+    #[test]
+    fn foliage_filters_bot_vision_without_blocking_shots() {
+        use bevy::prelude::Transform;
+        let mut map = open_field();
+        let me = Player::default();
+        let mut enemy = Player {
+            feet: Vec3::NEG_Z * 12.,
+            ..Default::default()
+        };
+        let plant = |z, scale| Transform::from_xyz(0., 0., z).with_scale(Vec3::splat(scale));
+        map.1.push(("fir", plant(-6., 1.)));
+        map.5.foliage = crate::sim::Foliage::new(&map.1);
+        assert_eq!(foliage_screen(&map, &[], me.eye(), &enemy), Some(0.));
+        assert!(
+            map.5
+                .foliage
+                .depth(me.eye() + Vec3::Y * 10., enemy.eye() + Vec3::Y * 10.)
+                >= 1.
+        );
+        map.1.clear();
+        map.1.push(("tall_grass", plant(-11.8, 3.)));
+        map.5.foliage = crate::sim::Foliage::new(&map.1);
+        assert_eq!(foliage_screen(&map, &[], me.eye(), &enemy), Some(0.));
+        enemy.height = 0.68;
+        enemy.prone = true;
+        assert!(foliage_screen(&map, &[], me.eye(), &enemy).unwrap() > 0.);
+        map.1.push(("tall_grass", plant(-11.55, 3.)));
+        map.1.push(("tall_grass", plant(-11.3, 3.)));
+        map.5.foliage = crate::sim::Foliage::new(&map.1);
+        assert!(!line_of_sight(&map, &[], me.eye(), &enemy));
+        assert!(
+            map.ray(me.eye(), (enemy.eye() - me.eye()).normalize(), 12.)
+                .is_none()
+        );
+        let mut bot = fresh(5);
+        for _ in 0..128 {
+            bot.update_memories(&map, &me, &[(7, &enemy)]);
+            bot.tick += 1;
+        }
+        assert!(bot.memories.is_empty() && bot.spotting.is_empty());
     }
 
     #[test]

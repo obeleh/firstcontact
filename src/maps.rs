@@ -985,6 +985,7 @@ pub enum VisualChange {
 
 #[derive(Default)]
 pub struct MapDetails {
+    pub foliage: super::Foliage,
     /// Only a live delta against this exact scene can reuse its other layers.
     pub live_edit: Option<(Option<[u8; 32]>, VisualChange)>,
     pub surface_tiles: std::collections::BTreeMap<usize, String>,
@@ -1760,6 +1761,7 @@ impl MapFile {
             _ => (None, Vec::new()),
         };
         range.5 = MapDetails {
+            foliage: Default::default(),
             live_edit: None,
             name: self.id.clone(),
             decorations: self.decorations.clone(),
@@ -1887,6 +1889,7 @@ impl MapFile {
         for s in &self.spinners {
             range.add_spinner(s);
         }
+        range.5.foliage = super::Foliage::new(&range.1);
         Ok(range)
     }
 }
