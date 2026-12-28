@@ -181,6 +181,7 @@ pub struct Bot {
     noise_target_yaw: f32,
     noise_target_pitch: f32,
     noise_hold: u16,
+    map_cue: Option<Vec2>,
     patrol_yaw: f32,
     patrol_hold: u16,
     strafe_sign: f32,
@@ -461,6 +462,7 @@ impl Bot {
             noise_target_yaw: 0.0,
             noise_target_pitch: 0.0,
             noise_hold: 0,
+            map_cue: None,
             patrol_yaw: 0.0,
             patrol_hold: 0,
             strafe_sign: 1.0,
@@ -531,6 +533,20 @@ impl Bot {
                 });
             }
         }
+    }
+
+    /// Map awareness only steers attention. Never feed an indirect dot to
+    /// visual detection, suppressive fire, grenade targeting or callouts.
+    pub(crate) fn read_map(&mut self, feet: Vec3, dots: &[crate::net::radar::Blip]) {
+        self.map_cue = dots
+            .iter()
+            .filter_map(|b| {
+                let d = b.at - feet.xz();
+                let dist = d.length_squared();
+                (dist > 1. && b.alpha > 0.).then_some((dist / b.alpha, d))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, d)| d);
     }
 
     /// One escort per human, then pairs of bots. Only the second bot in
@@ -1431,7 +1447,7 @@ impl Bot {
                 (yaw, pitch, aim_point, false, to.length())
             }
             None => {
-                let yaw = self.patrol_yaw;
+                let yaw = self.map_cue.map_or(self.patrol_yaw, |d| (-d.x).atan2(-d.y));
                 (yaw, 0.0, me.eye() + forward_vec(yaw, 0.0), false, 0.0)
             }
         }
@@ -3143,6 +3159,32 @@ mod tests {
         let mut other = fresh(3);
         other.squad.team_patrol = true;
         assert_eq!(other.patrol_goal(&map, &me), Some(goal));
+    }
+
+    #[test]
+    fn map_blip_turns_attention_without_giving_a_target() {
+        let mut bot = fresh(5);
+        let map = open_field();
+        let mut nav = Nav::default();
+        let mut me = Player::default();
+        for _ in 0..64 {
+            nav.begin_tick();
+            bot.read_map(
+                me.feet,
+                &[crate::net::radar::Blip {
+                    at: Vec2::X * 18.,
+                    alpha: 0.35,
+                    exact: false,
+                }],
+            );
+            let cmd = bot.think(&map, &mut nav, &me, &[]);
+            assert!(!cmd.fire && !cmd.aim && !cmd.throw);
+            assert!(bot.engaging().is_none() && bot.callouts().next().is_none());
+            me.yaw = cmd.yaw;
+        }
+        assert!(forward_vec(me.yaw, 0.).x > 0.9);
+        bot.read_map(me.feet, &[]);
+        assert!(bot.map_cue.is_none());
     }
 
     #[test]
