@@ -6,8 +6,9 @@
 //! an untouched one stands for the shipped constant itself, so the normal
 //! game plays exactly as it did before.
 use super::{
-    FRAG_FUSE_SECONDS, FRAG_THROW_SPEED, SHUFFLE_PACE, SMOKE_FUSE_SECONDS, SMOKE_RADIUS,
-    SMOKE_SECONDS, SMOKE_THROW_SPEED, SPRINT_PACE, STAND_HEIGHT, WALK_PACE,
+    FRAG_BLAST_RADIUS, FRAG_FUSE_SECONDS, FRAG_LETHAL_RADIUS, FRAG_THROW_SPEED, SHUFFLE_PACE,
+    SMOKE_FUSE_SECONDS, SMOKE_RADIUS, SMOKE_SECONDS, SMOKE_THROW_SPEED, SPRINT_PACE, STAND_HEIGHT,
+    WALK_PACE,
 };
 use crate::injury::SAFE_FALL;
 
@@ -30,8 +31,14 @@ pub enum Knob {
     JumpHeight,
     /// The shortest drop that hurts.
     FallHeight,
-    /// The farthest a frag or smoke grenade carries over level ground.
-    ThrowDistance,
+    /// The farthest a frag grenade carries over level ground.
+    FragDistance,
+    /// The farthest a smoke grenade carries over level ground.
+    SmokeDistance,
+    /// How far from a frag's blast it still hurts.
+    FragRadius,
+    /// How far from a frag's blast it deals full damage.
+    FragKillzone,
     SmokeRadius,
     SmokeSeconds,
 }
@@ -47,7 +54,7 @@ struct Spec {
 }
 
 impl Knob {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 13] = [
         Self::SprintForward,
         Self::SprintStrafe,
         Self::SprintBackwards,
@@ -55,7 +62,10 @@ impl Knob {
         Self::Shuffle,
         Self::JumpHeight,
         Self::FallHeight,
-        Self::ThrowDistance,
+        Self::FragDistance,
+        Self::SmokeDistance,
+        Self::FragRadius,
+        Self::FragKillzone,
         Self::SmokeRadius,
         Self::SmokeSeconds,
     ];
@@ -69,7 +79,24 @@ impl Knob {
             Self::Shuffle => ("Shuffle", "shuffle", "km/h", 47, 10, 600),
             Self::JumpHeight => ("Jumping Height", "jump", "m", 6, 1, 50),
             Self::FallHeight => ("Fall Damage Height", "fall", "m", 30, 5, 500),
-            Self::ThrowDistance => ("Grenade Throwing Distance", "throw", "m", 427, 20, 1500),
+            Self::FragDistance => (
+                "Frag Grenade Throwing Distance",
+                "throw",
+                "m",
+                427,
+                20,
+                1500,
+            ),
+            Self::SmokeDistance => (
+                "Smoke Grenade Throwing Distance",
+                "smokethrow",
+                "m",
+                280,
+                20,
+                1500,
+            ),
+            Self::FragRadius => ("Frag Grenade Damage Radius", "blast", "m", 110, 20, 300),
+            Self::FragKillzone => ("Frag Grenade Killzone Radius", "kill", "m", 35, 0, 300),
             Self::SmokeRadius => ("Smoke Grenade Radius (Volume)", "smoke", "m", 50, 10, 300),
             Self::SmokeSeconds => ("Smoke Burn Time (Duration)", "burn", "s", 240, 10, 1200),
         };
@@ -92,8 +119,7 @@ impl Knob {
         self.spec().slug
     }
 
-    /// The shipped value in metres per second, metres or seconds. A throw
-    /// has one for each grenade; see [`Tuning::throw_speed`].
+    /// The shipped value in metres per second, metres or seconds.
     fn shipped(self) -> f32 {
         match self {
             Self::SprintForward => SPRINT_PACE,
@@ -103,7 +129,9 @@ impl Knob {
             Self::SmokeRadius => SMOKE_RADIUS,
             Self::SmokeSeconds => SMOKE_SECONDS,
             Self::JumpHeight => JUMP_SPEED * JUMP_SPEED / (2. * GRAVITY),
-            Self::ThrowDistance => f32::from(self.spec().normal) / 10.,
+            Self::FragDistance | Self::SmokeDistance => f32::from(self.spec().normal) / 10.,
+            Self::FragRadius => FRAG_BLAST_RADIUS,
+            Self::FragKillzone => FRAG_LETHAL_RADIUS,
         }
     }
 
@@ -123,7 +151,13 @@ impl Knob {
                 }
             }
             Self::JumpHeight => 1,
-            Self::FallHeight | Self::ThrowDistance | Self::SmokeRadius | Self::SmokeSeconds => 5,
+            Self::FallHeight
+            | Self::FragDistance
+            | Self::SmokeDistance
+            | Self::FragRadius
+            | Self::FragKillzone
+            | Self::SmokeRadius
+            | Self::SmokeSeconds => 5,
         }
     }
 }
@@ -240,18 +274,24 @@ impl Tuning {
         (2. * GRAVITY * self.get(Knob::JumpHeight)).sqrt()
     }
 
-    /// Launch speed of a full throw. Shipped, a smoke grenade falls shorter
-    /// than a frag. A changed distance is the farthest for both.
+    /// How far a frag kills outright and how far it hurts at all. The damage
+    /// radius is the outer limit, also for a wider kill zone.
+    pub(super) fn frag_zones(&self) -> (f32, f32) {
+        let radius = self.get(Knob::FragRadius);
+        (self.get(Knob::FragKillzone).min(radius), radius)
+    }
+
+    /// Launch speed of a full throw of either grenade.
     pub(super) fn throw_speed(&self, smoke: bool) -> f32 {
-        let (speed, fuse) = if smoke {
-            (SMOKE_THROW_SPEED, SMOKE_FUSE_SECONDS)
+        let (knob, speed, fuse) = if smoke {
+            (Knob::SmokeDistance, SMOKE_THROW_SPEED, SMOKE_FUSE_SECONDS)
         } else {
-            (FRAG_THROW_SPEED, FRAG_FUSE_SECONDS)
+            (Knob::FragDistance, FRAG_THROW_SPEED, FRAG_FUSE_SECONDS)
         };
-        if self.shipped(Knob::ThrowDistance) {
+        if self.shipped(knob) {
             return speed;
         }
-        let distance = self.get(Knob::ThrowDistance);
+        let distance = self.get(knob);
         let (mut slow, mut fast) = (0., 300.);
         for _ in 0..24 {
             let speed = (slow + fast) / 2.;
@@ -304,6 +344,9 @@ mod tests {
                 "0.6 m",
                 "3.0 m",
                 "42.7 m",
+                "28.0 m",
+                "11.0 m",
+                "3.5 m",
                 "5.0 m",
                 "24.0 s"
             ]
@@ -316,8 +359,13 @@ mod tests {
         assert_eq!(t.jump_speed(), JUMP_SPEED);
         assert_eq!(t.throw_speed(false), FRAG_THROW_SPEED);
         assert_eq!(t.throw_speed(true), SMOKE_THROW_SPEED);
-        let reach = throw_reach(FRAG_THROW_SPEED, FRAG_FUSE_SECONDS);
-        assert!((reach - t.get(Knob::ThrowDistance)).abs() < 0.05, "{reach}");
+        for (knob, speed, fuse) in [
+            (Knob::FragDistance, FRAG_THROW_SPEED, FRAG_FUSE_SECONDS),
+            (Knob::SmokeDistance, SMOKE_THROW_SPEED, SMOKE_FUSE_SECONDS),
+        ] {
+            let reach = throw_reach(speed, fuse);
+            assert!((reach - t.get(knob)).abs() < 0.05, "{knob:?}: {reach}");
+        }
     }
 
     #[test]
@@ -333,7 +381,10 @@ mod tests {
         assert_eq!(press(Knob::JumpHeight, "0.6", true), "0.7");
         for knob in [
             Knob::FallHeight,
-            Knob::ThrowDistance,
+            Knob::FragDistance,
+            Knob::SmokeDistance,
+            Knob::FragRadius,
+            Knob::FragKillzone,
             Knob::SmokeRadius,
             Knob::SmokeSeconds,
         ] {
@@ -419,14 +470,14 @@ mod tests {
     }
 
     #[test]
-    fn both_grenades_carry_as_far_as_set() {
-        for metres in [10_f32, 30., 60.] {
-            for smoke in [false, true] {
+    fn each_grenade_carries_as_far_as_its_own_distance() {
+        for (frag, canister) in [(10_f32, 30_f32), (30., 60.), (60., 10.)] {
+            for (smoke, metres) in [(false, frag), (true, canister)] {
                 let map = Range::layout();
                 let farthest = (0..70)
                     .map(|degrees| {
                         let mut p = map.3.spawn(0);
-                        p.tuning = tuned(&format!("throw={metres}"));
+                        p.tuning = tuned(&format!("throw={frag} smokethrow={canister}"));
                         p.pitch = (degrees as f32).to_radians();
                         let thrown = if smoke {
                             p.throw_smoke(&map)

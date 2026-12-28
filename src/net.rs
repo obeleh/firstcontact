@@ -1,7 +1,7 @@
 use crate::injury::{self, Health};
 use crate::rewind;
 use crate::shot_trace::{self, ShotTrace};
-use crate::sim::tuning::Tuning;
+use crate::sim::tuning::{Knob, Tuning};
 use crate::sim::*;
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -134,7 +134,31 @@ impl Wire {
         }
         Ok(())
     }
+    /// One step of closing without losing what was sent last. Closing a
+    /// socket that holds unread input resets the connection, and Windows then
+    /// throws away data the peer has not read yet. So send the rest, end this
+    /// side and discard input until the peer closes too. True once it has.
+    fn hang_up(&mut self) -> bool {
+        if self.flush().is_err() {
+            return true;
+        }
+        if self.output.is_empty() {
+            let _ = self.socket.shutdown(std::net::Shutdown::Write);
+        }
+        let mut buf = [0; 8192];
+        // Bounded, so a peer that never stops sending cannot hold up a tick.
+        for _ in 0..16 {
+            match self.socket.read(&mut buf) {
+                Ok(0) => return true,
+                Ok(_) => {}
+                Err(e) => return e.kind() != io::ErrorKind::WouldBlock,
+            }
+        }
+        false
+    }
 }
+/// How long a connection may take to close after a map switch.
+const HANG_UP: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
@@ -851,7 +875,8 @@ impl Combat {
                     }
                     if grenade.pos.distance(target) < 6.
                         && occupied.iter().all(|(at, side)| {
-                            *side != Some(team) || at.distance(grenade.pos) > FRAG_BLAST_RADIUS + 1.
+                            *side != Some(team)
+                                || at.distance(grenade.pos) > p.tuning.get(Knob::FragRadius) + 1.
                         })
                     {
                         *a = toss;
@@ -868,7 +893,9 @@ impl Combat {
                 let delta = (at - b.player.feet).xz();
                 let step =
                     (Quat::from_rotation_y(a.yaw) * Vec3::new(a.movement.x, 0., a.movement.y)).xz();
-                if delta.length() < FRAG_BLAST_RADIUS + 1. && step.dot(delta) > 0. {
+                if delta.length() < b.player.tuning.get(Knob::FragRadius) + 1.
+                    && step.dot(delta) > 0.
+                {
                     a.movement = Vec2::ZERO;
                     a.jog = false;
                 }
@@ -3882,6 +3909,8 @@ pub fn serve_with_art(
         return Err(io::Error::other("multiplayer map exceeds 2 MiB"));
     }
     let mut joining = Vec::<map_join::Joining>::new();
+    // Connections a map switch ended, until their last notice is through.
+    let mut closing = Vec::<(Wire, Instant)>::new();
     // Chunk digests of the scene, so a join only plans which chunks to send (#184).
     let index_scene = |art: &[Option<Vec<u8>>]| {
         art.get(crate::map_art::SCENE_ID)
@@ -4985,11 +5014,13 @@ pub fn serve_with_art(
                 }
                 let _ = p.wire.send(&note);
             }
-            peers.clear();
+            let now = Instant::now();
+            closing.extend(peers.drain(..).map(|p| (p.wire, now)));
             joining.clear();
             scores.clear();
             announced = None;
         }
+        closing.retain_mut(|(wire, since)| !wire.hang_up() && since.elapsed() < HANG_UP);
         let mut cues = Vec::new();
         // Observe once, then apply everyone's input before resolving any shot.
         if !bots.is_empty() {
@@ -5450,6 +5481,7 @@ pub fn serve_with_art(
                 .map(|p| p.player.eye())
                 .or_else(|| bots.iter().find(|b| b.id == owner).map(|b| b.player.eye()))
                 .unwrap_or(blast);
+            let radius = tuning.get(Knob::FragRadius);
             let targets = peers
                 .iter_mut()
                 .map(|p| (p.id, &mut p.player, &mut p.killer))
@@ -5461,11 +5493,11 @@ pub fn serve_with_art(
                 if player.health.hp == 0 {
                     continue;
                 }
-                let dmg = frag_damage(&map, blast, player.feet, player.height);
+                let dmg = frag_damage(&map, blast, &tuning, player.feet, player.height);
                 if dmg == 0 {
                     continue;
                 }
-                player.knock(frag_knockback(blast, player.feet, player.height));
+                player.knock(frag_knockback(blast, radius, player.feet, player.height));
                 let before = player.health.hp;
                 if !player.health.blast(dmg) {
                     continue;
@@ -7949,7 +7981,6 @@ mod tests {
     #[cfg(feature = "client")]
     #[test]
     fn admins_tune_the_game_for_everyone_and_test_kit_for_themselves() {
-        use crate::sim::tuning::Knob;
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap().to_string();
         std::thread::spawn(move || {
@@ -8008,6 +8039,28 @@ mod tests {
         step(true, "/heal", trigger, &|h, _, p| {
             p.reload == 0. && refused(h, "restored their own health")
         });
+    }
+
+    #[test]
+    fn hanging_up_delivers_the_last_notice_despite_unread_input() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let mut wire = Wire::new(listener.accept().unwrap().0).unwrap();
+        client.write_all(&[7; 20_000]).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        wire.send(&transport::Reply::Notice("Switching map".into()))
+            .unwrap();
+        assert!(!wire.hang_up(), "the client has not closed yet");
+        // Input that crosses the notice on the way must not reset it either.
+        client.write_all(&[7; 1000]).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(!wire.hang_up());
+        let mut heard = vec![];
+        client.read_to_end(&mut heard).unwrap();
+        assert!(heard.ends_with(b"Switching map"), "{heard:?}");
+        drop(client);
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(wire.hang_up());
     }
 
     #[cfg(feature = "client")]
@@ -10654,8 +10707,8 @@ mod tests {
         let encoded =
             transport::encode(&transport::Reply::Welcome(Level::Embassy, 3, revision)).unwrap();
         assert!(
-            encoded.starts_with(b"FC70"),
-            "expected FC70 tag, got {:?}",
+            encoded.starts_with(b"FC71"),
+            "expected FC71 tag, got {:?}",
             &encoded[..4.min(encoded.len())]
         );
         match transport::decode::<transport::Reply>(&encoded).unwrap() {

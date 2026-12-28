@@ -1381,6 +1381,7 @@ fn launch(
                         server_controls::clock,
                         server_controls::diagnostics,
                         server_controls::tab_bar,
+                        server_controls::killzone_tip,
                         server_controls::tools_view,
                         server_controls::round_controls_view,
                     )
@@ -2472,11 +2473,20 @@ fn simulate(
             }
             let blast = frag.pos;
             map.blast_panes(blast);
+            let radius = p.tuning.get(sim::tuning::Knob::FragRadius);
             let hits: Vec<(usize, u8)> = map
                 .5
                 .stations
                 .iter()
-                .map(|&station| frag_damage(&map, blast, vec3(station[0], 0., station[1]), 1.75))
+                .map(|&station| {
+                    frag_damage(
+                        &map,
+                        blast,
+                        &p.tuning,
+                        vec3(station[0], 0., station[1]),
+                        1.75,
+                    )
+                })
                 .enumerate()
                 .filter(|&(i, dmg)| dmg > 0 && map.2[i].hp > 0)
                 .collect();
@@ -2485,9 +2495,9 @@ fn simulate(
                 map.2[i].hits += 1;
                 c.hits += 1;
             }
-            let dmg = frag_damage(&map, blast, p.feet, p.height);
+            let dmg = frag_damage(&map, blast, &p.tuning, p.feet, p.height);
             if dmg > 0 {
-                let push = frag_knockback(blast, p.feet, p.height);
+                let push = frag_knockback(blast, radius, p.feet, p.height);
                 p.knock(push);
                 p.health.hp = p.health.hp.saturating_sub(dmg);
                 p.health.hits += 1;
