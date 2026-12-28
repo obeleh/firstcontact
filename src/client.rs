@@ -506,6 +506,7 @@ fn preload_audio(mut commands: Commands, assets: Res<AssetServer>) {
         "dirt.ogg",
         "wood.ogg",
         "stone.ogg",
+        MASONRY_IMPACT,
         "grit.ogg",
         "body.ogg",
         "zing.ogg",
@@ -950,6 +951,9 @@ fn near_miss_zing_sound(shot: &Shot, listener: Vec3, now: f32, index: usize) -> 
     })
 }
 
+// Dry stone transient and scattered grit chips, mixed from stone.ogg and grit.ogg.
+const MASONRY_IMPACT: &str = "impact-masonry.ogg";
+
 fn impact_sound(shot: &Shot, listener: Vec3, now: f32, index: usize) -> Option<Sound> {
     let pitch = [1., 0.95, 1.04, 0.98, 1.07, 0.93, 1.02][index % 7];
     if shot.strike.is_some_and(|s| s.immune()) {
@@ -974,6 +978,11 @@ fn impact_sound(shot: &Shot, listener: Vec3, now: f32, index: usize) -> Option<S
     }
     let h = shot.hit?;
     let (path, gain) = surface_cue(&h);
+    let path = if path == "stone.ogg" {
+        MASONRY_IMPACT
+    } else {
+        path
+    };
     // The bullet's flight already passed before the landing was reported.
     let mut sound = Sound::distant(path, now, listener.distance(h.point), gain);
     sound.source = Some(h.point);
@@ -2716,6 +2725,9 @@ fn play_sounds(
             let (mut voice, emitter) =
                 directional::Voice::new(data.clone(), source, &listener, occlusion);
             voice.damp_metal = sound.damp_metal;
+            if sound.path == MASONRY_IMPACT {
+                voice.masonry_distance = listener.eye().distance(source);
+            }
             commands.spawn((AudioPlayer(voices.add(voice)), settings, emitter));
         } else {
             commands.spawn((AudioPlayer::new(clip.clone()), settings));
@@ -3826,13 +3838,13 @@ mod tests {
             (sim::glass::NAME, 2., "glass.ogg"),
             ("metal", 2., "metal.ogg"),
             ("wood", 2., "wood.ogg"),
-            ("stone", 2., "stone.ogg"),
+            ("stone", 2., MASONRY_IMPACT),
             ("grass", 2., "dirt.ogg"),
             ("dirt", 2., "dirt.ogg"),
             ("board", 0., "metal.ogg"),
             ("rail", 4., "metal.ogg"),
             ("siding", -12., "wood.ogg"),
-            ("siding", 11., "stone.ogg"),
+            ("siding", 11., MASONRY_IMPACT),
             ("ground", 0., "grit.ogg"),
             ("ground", -12., "dirt.ogg"),
         ] {

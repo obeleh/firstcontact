@@ -18,6 +18,7 @@ use std::time::Duration;
 #[derive(Asset, TypePath)]
 pub struct Voice {
     pub(super) damp_metal: bool,
+    pub(super) masonry_distance: f32,
     clip: AudioSource,
     angle: Arc<AtomicU32>,
     occlusion: f32,
@@ -89,6 +90,7 @@ impl Voice {
             Self {
                 clip,
                 damp_metal: false,
+                masonry_distance: 0.,
                 angle: angle.clone(),
                 occlusion: occlusion.clamp(0., 1.),
             },
@@ -146,6 +148,7 @@ impl Steel {
 
 pub struct Stereo {
     steel: Option<Steel>,
+    air: f32,
     input: <AudioSource as Decodable>::Decoder,
     angle: Arc<AtomicU32>,
     history: Vec<f32>,
@@ -164,6 +167,10 @@ impl Decodable for Voice {
         let angle = f32::from_bits(self.angle.load(Ordering::Relaxed));
         let size = (input.sample_rate() as f32 * 0.00065).ceil() as usize + 2;
         Stereo {
+            // Reuse the ear filters for air absorption. Clear within 8 m,
+            // roughly 1 kHz cutoff straight ahead at 100 m.
+            air: ((self.masonry_distance - 8.) / 92.).clamp(0., 1.) * input.sample_rate() as f32
+                / 6900.,
             steel: self.damp_metal.then(|| Steel::new(input.sample_rate())),
             angle: self.angle.clone(),
             input,
@@ -206,7 +213,7 @@ impl Iterator for Stereo {
             let a = (self.cursor + n - delay as usize) % n;
             let x = self.history[a].lerp(self.history[(a + n - 1) % n], delay.fract());
             // Walls take the top off both ears alike, which keeps the pan.
-            let alpha = 1. / (1. + far * 1.6 + self.rear * 2.7 + self.occlusion * 6.);
+            let alpha = 1. / (1. + self.air + far * 1.6 + self.rear * 2.7 + self.occlusion * 6.);
             self.filtered[ear] += (x - self.filtered[ear]) * alpha;
             let gain = 1. - (1. - BLOCKED_GAIN) * self.occlusion;
             *out = self.filtered[ear] * (0.5 + 0.46 * pan).sqrt() * gain;
@@ -354,4 +361,27 @@ fn an_occluded_sound_is_quieter_and_darker_but_keeps_its_side() {
     for e in [clear, bent, blocked] {
         assert!(e[1] > 3. * e[0], "{e:?}");
     }
+}
+
+#[test]
+fn masonry_loses_treble_progressively_with_distance() {
+    let clip = AudioSource {
+        bytes: Arc::from(&include_bytes!("../assets/impact-masonry.ogg")[..]),
+    };
+    let p = crate::sim::Player::default();
+    let brightness = |meters| {
+        let (mut voice, _) = Voice::new(clip.clone(), p.eye() + Vec3::NEG_Z, &p, 0.);
+        voice.masonry_distance = meters;
+        let (mut last, mut energy, mut change) = (0., 0., 0.);
+        for x in voice.decoder().step_by(2) {
+            change += (x - last) * (x - last);
+            energy += x * x;
+            last = x;
+        }
+        change / energy
+    };
+    let near = brightness(5.);
+    let middle = brightness(45.);
+    let far = brightness(100.);
+    assert!(near > middle && middle > far && far > 0.);
 }
