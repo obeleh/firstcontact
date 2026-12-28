@@ -4892,8 +4892,8 @@ pub fn serve_with_art(
             let mut mates = Vec::new();
             let mut callouts = Vec::new();
             nav.begin_tick();
-            // Bots share the tick's route search budget. Start with a
-            // different bot each tick, so none waits on the others for long.
+            nav.prepare_workers(&map);
+            // Rotate first access to the bounded search queue.
             for k in 0..bots.len() {
                 let i = (k + tick as usize) % bots.len();
                 let (left, rest) = bots.split_at_mut(i);

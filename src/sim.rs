@@ -752,6 +752,7 @@ pub const MUZZLE: Vec3 = Vec3::new(0., -0.075, -0.78);
 pub const SHOT_LIFT: f32 = 0.05;
 #[cfg(any(test, feature = "test-support"))]
 pub const BOARDS: [(f32, f32); 4] = [(0., 10.), (-3., 25.), (5., 50.), (-7.5, 100.)];
+#[derive(Clone)]
 pub struct Solid {
     pub name: &'static str,
     pub pose: Transform,
