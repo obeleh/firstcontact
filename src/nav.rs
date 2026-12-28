@@ -10,10 +10,8 @@
 //!
 //! The grid is never built in full. A* asks for the cells it expands, and
 //! [`Nav`] keeps every answer for the rest of the map, so later routes over
-//! the same ground cost only the search. All bots on a server share one
-//! `Nav` and one per-tick budget of collision probes. A search that runs out
-//! of budget resumes on the next tick, so the cost per tick stays bounded
-//! however many bots there are.
+//! the same ground cost only the search. Live servers run searches on
+//! workers. Offline simulations retain deterministic per-tick budgeting.
 use crate::sim::{MAX_STEP_UP, Range, STAND_HEIGHT, WALKABLE_NORMAL_Y, slope_lift};
 use bevy::math::{Vec2, Vec3, Vec3Swizzles, vec3};
 use std::cmp::Ordering;
@@ -105,6 +103,7 @@ pub struct Cost {
 
 /// The navigation grid of one map, filled in as bots search it.
 pub struct Nav {
+    workers: Option<Workers>,
     /// Probes all searches may spend per tick.
     budget: usize,
     /// The neighbour each cell reaches in each direction, once checked.
@@ -121,6 +120,11 @@ pub struct Nav {
     pub total: Cost,
     pub tick: Cost,
 }
+
+#[path = "nav_workers.rs"]
+mod workers;
+pub(crate) use workers::Pending;
+use workers::Workers;
 
 /// A search in progress. Keep it and call [`Nav::advance`] each tick until
 /// it finishes.
@@ -145,6 +149,7 @@ impl Nav {
     /// tick.
     pub fn with_budget(budget: usize) -> Self {
         Self {
+            workers: None,
             budget,
             edges: HashMap::new(),
             room: HashMap::new(),
@@ -735,7 +740,7 @@ pub(crate) mod tests {
 
     /// Flat ground with a wall that has one 0.9 m doorway, and a flight of
     /// stairs up to a platform.
-    fn yard() -> Range {
+    pub(super) fn yard() -> Range {
         let mut map = Range::default();
         map.block("dirt", vec3(0., -0.5, 0.), vec3(40., 1., 40.), 0);
         map.block("wall", vec3(-10.45, 1.5, -6.), vec3(20., 3., 0.3), 0);

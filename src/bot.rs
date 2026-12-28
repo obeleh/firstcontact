@@ -9,7 +9,7 @@
 //! patrol from spawn to spawn. While a route is being planned, or when there
 //! is none, it falls back to walking straight and turning away from walls.
 
-use crate::nav::{Nav, Route, SAFE_DROP, Search};
+use crate::nav::{Nav, Pending, Route, SAFE_DROP};
 use crate::net::{DT, Input};
 use crate::sim::{
     KNEEL_HEIGHT, PLAYER_RADIUS, Player, Range, STAND_HEIGHT, Smoke, WALKABLE_NORMAL_Y,
@@ -203,7 +203,8 @@ struct Post {
 /// A walk to `to` by route: planned while `search` runs, then followed.
 struct Trip {
     to: Vec3,
-    search: Option<Search>,
+    search: Option<Pending>,
+    generation: u64,
     route: Option<Route>,
 }
 
@@ -2005,16 +2006,18 @@ impl Bot {
         if self.tick < self.nav_rest {
             return None;
         }
-        if self
-            .trip
-            .as_ref()
-            .is_none_or(|t| t.to.distance(to) > REPLAN)
-        {
-            match nav.plan(map, me.feet, to) {
+        if self.trip.as_ref().is_none_or(|t| {
+            t.generation != nav.generation()
+                || t.to.distance(to) > REPLAN
+                || t.search.as_ref().is_some_and(|s| Nav::obsolete(s, me.feet))
+        }) {
+            self.trip = None;
+            match nav.request(map, me.feet, to)? {
                 Ok(search) => {
                     self.trip = Some(Trip {
                         to,
                         search: Some(search),
+                        generation: nav.generation(),
                         route: None,
                     });
                 }
@@ -2026,7 +2029,7 @@ impl Bot {
         }
         let trip = self.trip.as_mut()?;
         if let Some(search) = &mut trip.search {
-            match nav.advance(map, search)? {
+            match nav.poll(map, search)? {
                 Ok(points) => {
                     trip.route = Some(Route::new(points));
                     trip.search = None;

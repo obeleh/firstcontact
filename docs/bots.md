@@ -183,10 +183,20 @@ end as unreachable or too far, and the bots wander there. Jump edges are possibl
 
 ## Search cost
 
-Every search on a server draws from one budget of 3000 collision probes per tick. A probe is a ray
-or a body test. Expanding a cell whose edges are already known counts as one probe. A search that
-uses up the budget continues on the next tick, and the bots take turns at being first. So the cost
-per tick is bounded however many bots there are.
+Live servers run route planning and A* on two worker threads. Bots keep steering locally
+while waiting. The queue holds at most one full server's worth of requests. A full queue
+defers submission until the next tick. Changing goals or moving two metres from the
+search start cancels pending work. Workers check cancellation between 3,000-probe chunks.
+
+The workers share the last 128 successful routes. Reuse requires the same destination
+and a start less than a metre away. For a different start, the worker also checks that
+the bot can walk to the first waypoint. Each worker keeps its own grid of collision
+results. A map switch, live map edit, settled door change or broken-pane change retires
+the old grid and routes. Movement still collides against the live world.
+
+The deterministic offline patrol test below uses a shared budget of 3,000 probes per
+tick. A probe is a ray or body test. Expanding a known cell costs one probe. These
+numbers measure search cost in isolation, not live server tick latency.
 
 To measure the cost, run:
 
