@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const VERSION: &[u8] = b"FC68";
+const VERSION: &[u8] = b"FC69";
 /// Most map slugs a client keeps from one map list.
 pub(super) const MAX_MAPS: usize = 256;
 /// Largest snapshot sent as one datagram; bigger ones go over TCP.
@@ -106,6 +106,8 @@ pub(super) enum Reply {
     /// Why one of this admin's shots hit or missed (#163).
     Trace(Box<super::shot_trace::ShotTrace>),
     Iff(super::Iff),
+    /// Which enemies the minimap shows.
+    EnemyMap(super::radar::EnemyMap),
     Grenade(super::GrenadeCue),
     FatalLauncher(u64, crate::sim::GrenadeBlast),
     Supplies(Vec<super::Supplies>),
@@ -306,6 +308,7 @@ pub(super) struct Channel {
     pub save_result: Option<String>,
     pub password_verified: bool,
     pub iff: Option<super::Iff>,
+    pub enemy_map: super::radar::EnemyMap,
     /// The glass panes' states the server last sent (#366).
     pub panes: Option<crate::sim::glass::PaneStates>,
     /// The spinners' states the server last sent and the client has not
@@ -469,6 +472,7 @@ impl Channel {
                 }
                 (_, false, Reply::Console(text)) => self.print(&text),
                 (_, false, Reply::Iff(mode)) => self.iff = Some(mode),
+                (_, false, Reply::EnemyMap(mode)) => self.enemy_map = mode,
                 (
                     _,
                     false,

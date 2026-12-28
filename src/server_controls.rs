@@ -14,6 +14,7 @@
 
 use super::{Controls, browser, hud_style, scene, settings};
 use crate::client::hud_style::Button;
+use crate::net::radar::EnemyMap;
 use crate::net::{self, Match, Phase, Score};
 use crate::sim::{Player, Range};
 use crate::weather::{Environment, TIME_STEP, TimeOfDay, Weather};
@@ -50,6 +51,8 @@ const TIME_SENDS: u8 = 3;
 pub enum AdminAction {
     MatchStart,
     Iff(net::Iff),
+    /// Which enemies the minimap shows.
+    EnemyMap(EnemyMap),
     TimeOfDay(TimeOfDay),
     /// Move the clock one step back or on through the day.
     Earlier,
@@ -216,6 +219,7 @@ impl AdminAction {
             Self::Clock => "Clock",
             Self::Weather(weather) => weather.label(),
             Self::Iff(mode) => mode.label(),
+            Self::EnemyMap(mode) => mode.label(),
             Self::Freeze(0) => "Off",
             Self::Freeze(5) => "5s",
             Self::Freeze(10) => "10s",
@@ -484,6 +488,7 @@ impl ServerControls {
             }
             AdminAction::Weather(weather) => format!("/weather {}", weather.slug()),
             AdminAction::Iff(mode) => format!("/iff {}", mode.label()),
+            AdminAction::EnemyMap(mode) => format!("/minimap {}", mode.slug()),
             AdminAction::Freeze(seconds) => format!("/freeze {seconds}"),
             AdminAction::TimeLimit(0) => "/timelimit off".into(),
             AdminAction::TimeLimit(minutes) => format!("/timelimit {minutes}"),
@@ -777,6 +782,7 @@ fn selected(
     action: AdminAction,
     game: Option<&Match>,
     iff: net::Iff,
+    enemy_map: EnemyMap,
     skill: u8,
     environment: Environment,
 ) -> bool {
@@ -786,6 +792,7 @@ fn selected(
         AdminAction::Weather(weather) => weather == environment.weather,
         AdminAction::Skill(level) => level == skill,
         AdminAction::Iff(mode) => mode == iff,
+        AdminAction::EnemyMap(mode) => mode == enemy_map,
         AdminAction::Freeze(seconds) => game.is_some_and(|g| g.freeze == seconds),
         AdminAction::TeamKills(kills) => {
             game.is_some_and(|g| g.mode == net::GameMode::Team && g.limit == i32::from(kills))
@@ -863,8 +870,15 @@ fn chip(action: AdminAction, accent: Color) -> impl Bundle {
 }
 
 fn named_chip(action: AdminAction, accent: Color, name: &str) -> impl Bundle {
-    // Keep the IFF choices, and the times of day, on one line with their label.
-    let inset = if matches!(action, AdminAction::Iff(_) | AdminAction::TimeOfDay(_)) {
+    // Keep these choices on as few lines as they fit, beside their label.
+    let inset = if matches!(
+        action,
+        AdminAction::Iff(_)
+            | AdminAction::EnemyMap(_)
+            | AdminAction::TimeOfDay(_)
+            | AdminAction::TeamKills(_)
+            | AdminAction::CustomKills
+    ) {
         5
     } else {
         9
@@ -946,7 +960,8 @@ fn setting(
 fn column() -> Node {
     Node {
         flex_direction: FlexDirection::Column,
-        row_gap: px(8),
+        // The tallest mode, Team Deathmatch, still fits 720 px.
+        row_gap: px(7),
         flex_grow: 1.,
         flex_basis: px(0),
         min_width: px(0),
@@ -1084,6 +1099,11 @@ pub(super) fn setup(mut commands: Commands) {
                             setting(left, "IFF", muted, |row| {
                                 for mode in net::Iff::ALL {
                                     row.spawn(chip(AdminAction::Iff(mode), calm));
+                                }
+                            });
+                            setting(left, "ENEMY MINIMAP APPEARANCE", muted, |row| {
+                                for mode in EnemyMap::ALL {
+                                    row.spawn(chip(AdminAction::EnemyMap(mode), calm));
                                 }
                             });
                             setting(left, "FREEZE TIME", muted, |row| {
@@ -1583,6 +1603,7 @@ pub(super) fn update(
             *action,
             game.as_ref(),
             link.iff(),
+            link.enemy_map(),
             skill,
             link.environment(),
         ) {
@@ -1796,7 +1817,16 @@ mod tests {
         );
 
         use AdminAction::*;
-        let lit = |action| selected(action, Some(&game), net::Iff::Names, 2, default());
+        let lit = |action| {
+            selected(
+                action,
+                Some(&game),
+                net::Iff::Names,
+                default(),
+                2,
+                default(),
+            )
+        };
         assert!(lit(Freeze(5)) && !lit(Freeze(10)));
         assert!(lit(Iff(net::Iff::Names)) && !lit(Iff(net::Iff::Off)));
         assert!(lit(TeamKills(30)) && !lit(TeamKills(50)));
@@ -1811,12 +1841,20 @@ mod tests {
                 TeamKills(30),
                 Some(&deathmatch),
                 net::Iff::Off,
+                default(),
                 3,
                 default()
             ),
             "a deathmatch limit is no team score"
         );
-        assert!(!selected(Freeze(0), None, net::Iff::Off, 3, default()));
+        assert!(!selected(
+            Freeze(0),
+            None,
+            net::Iff::Off,
+            default(),
+            3,
+            default()
+        ));
     }
 
     #[test]
@@ -2001,13 +2039,29 @@ mod tests {
     }
 
     #[test]
+    fn enemy_minimap_buttons_send_their_mode_and_light_the_live_one() {
+        let mut controls = ServerControls::default();
+        for live in EnemyMap::ALL {
+            let action = AdminAction::EnemyMap(live);
+            let command = controls.trigger(action).unwrap();
+            let word = command.strip_prefix("/minimap ").unwrap();
+            assert_eq!(EnemyMap::parse(word), Some(live));
+            for mode in EnemyMap::ALL {
+                let button = AdminAction::EnemyMap(mode);
+                let lit = selected(button, None, net::Iff::Off, live, 3, default());
+                assert_eq!(lit, mode == live);
+            }
+        }
+    }
+
+    #[test]
     fn environment_buttons_send_server_presets_and_light_the_live_values() {
         let mut controls = ServerControls::default();
         let live = Environment {
             time: TimeOfDay::Night,
             weather: Weather::DenseFog,
         };
-        let lit = |action| selected(action, None, net::Iff::Off, 3, live);
+        let lit = |action| selected(action, None, net::Iff::Off, default(), 3, live);
         for time in TimeOfDay::ALL {
             let action = AdminAction::TimeOfDay(time);
             let command = controls.trigger(action).unwrap();
@@ -2133,8 +2187,16 @@ mod tests {
             mode: net::GameMode::Team,
             ..default()
         };
-        let lit =
-            |game: Match, action| selected(action, Some(&game), net::Iff::Names, 2, default());
+        let lit = |game: Match, action| {
+            selected(
+                action,
+                Some(&game),
+                net::Iff::Names,
+                default(),
+                2,
+                default(),
+            )
+        };
         assert!(lit(team(42), AdminAction::CustomKills));
         assert!(!lit(team(42), AdminAction::TeamKills(30)));
         assert!(!lit(team(30), AdminAction::CustomKills));
