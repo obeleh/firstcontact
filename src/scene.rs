@@ -673,7 +673,12 @@ pub fn setup(
     // comparison and let Bevy fall back when a pass needs intermediate data.
     use bevy::core_pipeline::direct_output::DirectOutput;
     let direct = !std::env::var("FC_STOCK_RENDERER").is_ok_and(|v| v == "1");
-    let mut ui = commands.spawn((Camera2d, IsDefaultUiCamera, Msaa::Off));
+    let mut ui = commands.spawn((
+        Camera2d,
+        IsDefaultUiCamera,
+        bevy::ui::picking_backend::UiPickingCamera,
+        Msaa::Off,
+    ));
     if direct {
         ui.insert(DirectOutput);
     }

@@ -68,19 +68,17 @@ pub(super) fn update(
     (mut map, mut p, mut c): (ResMut<Range>, ResMut<Player>, ResMut<Controls>),
     mut flashes: ResMut<muzzle_flash::MuzzleFlashes>,
     mut panel: Single<&mut Node, With<EscapePanel>>,
-    mut buttons: Query<(&Choice, &mut Interaction, &mut BackgroundColor)>,
+    mut buttons: main_menu::Buttons<Choice>,
 ) {
     let busy = busy(&panels, &menu, &c);
     if keys.just_pressed(KeyCode::Escape) && !busy {
         state.open = !state.open;
     }
     let shown = state.open && !busy;
-    for (choice, interaction, mut color) in &mut buttons {
-        if !interaction.is_changed() {
-            continue;
-        }
-        color.0 = main_menu::shade(*interaction);
-        if !shown || *interaction != Interaction::Pressed {
+    for (_, choice, pointer, mut color) in &mut buttons {
+        let shade = main_menu::shade(pointer.pressed(), pointer.hovered());
+        color.set_if_neq(BackgroundColor(shade));
+        if !shown || !pointer.just_pressed() {
             continue;
         }
         state.open = false;
@@ -105,7 +103,7 @@ pub(super) fn update(
     };
     if panel.display != display {
         panel.display = display;
-        main_menu::unpress(&mut buttons);
+        main_menu::unpress(&mut commands, &mut buttons);
     }
 }
 
@@ -147,10 +145,16 @@ mod tests {
 
     fn press(app: &mut App, choice: Choice) {
         let world = app.world_mut();
-        for (c, mut interaction) in world.query::<(&Choice, &mut Interaction)>().iter_mut(world) {
-            if *c == choice {
-                *interaction = Interaction::Pressed;
-            }
+        let mut buttons = world.query::<(Entity, &Choice)>();
+        let pressed: Vec<_> = buttons
+            .iter(world)
+            .filter(|(_, c)| **c == choice)
+            .map(|(e, _)| e)
+            .collect();
+        for entity in pressed {
+            world
+                .entity_mut(entity)
+                .insert(crate::client::hud_style::Pressed);
         }
         app.update();
     }

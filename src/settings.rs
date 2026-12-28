@@ -19,7 +19,7 @@ use super::dynamic_res::Dynamic;
 use super::frame_cap;
 use super::net;
 use super::scene::{AntiAliasing, Detail};
-use crate::client::hud_style::Button;
+use crate::client::hud_style::{Button, PointerState, Pressed};
 use bevy::input::ButtonInput;
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -1822,18 +1822,16 @@ impl DynamicButton {
 /// Cycles the dynamic resolution draft and shows it; Apply saves it.
 pub(super) fn dynamic_controls(
     mut s: ResMut<Settings>,
-    buttons: Query<(&Interaction, &DynamicButton), Changed<Interaction>>,
+    buttons: Query<&DynamicButton, Added<Pressed>>,
     mut labels: Query<(&DynamicLabel, &mut Text)>,
 ) {
     if !s.open {
         return;
     }
-    for (interaction, button) in &buttons {
-        if *interaction == Interaction::Pressed {
-            match button {
-                DynamicButton::Target => s.draft_dynamic.next_target(),
-                DynamicButton::Floor => s.draft_dynamic.next_floor(),
-            }
+    for button in &buttons {
+        match button {
+            DynamicButton::Target => s.draft_dynamic.next_target(),
+            DynamicButton::Floor => s.draft_dynamic.next_floor(),
         }
     }
     for (DynamicLabel(kind), mut text) in &mut labels {
@@ -2224,13 +2222,13 @@ fn build_agent(panel: &mut ChildSpawnerCommands) {
 
 fn agent_controls(
     mut s: ResMut<Settings>,
-    mut buttons: Query<(&Interaction, &AgentChoice, &mut BackgroundColor)>,
+    mut buttons: Query<(PointerState, &AgentChoice, &mut BackgroundColor)>,
 ) {
     if !s.open || s.tab != Tab::Agent {
         return;
     }
     for (interaction, AgentChoice(option, value), _) in &buttons {
-        if *interaction == Interaction::Pressed {
+        if interaction.pressed() {
             *option.value(&mut s.draft_agent) = *value;
         }
     }
@@ -2238,7 +2236,7 @@ fn agent_controls(
     for (interaction, AgentChoice(option, value), mut bg) in &mut buttons {
         let color = if *option.value(&mut prefs) == *value {
             pal::ROW_SELECTED
-        } else if *interaction == Interaction::Hovered {
+        } else if interaction.hovered() {
             pal::ROW_HOVER
         } else {
             pal::ROW
@@ -2783,7 +2781,7 @@ fn build_slider<V: Component, F: Component, M: Component, P: Component>(
             slider
                 .spawn((
                     kind,
-                    Interaction::default(),
+                    Button,
                     bevy::ui::RelativeCursorPosition::default(),
                     Node {
                         flex_grow: 1.,
@@ -3028,8 +3026,8 @@ fn build_footer(panel: &mut ChildSpawnerCommands) {
 // while `settings.open` is true.
 // ---------------------------------------------------------------------------
 
-type InteractionTuple<'a> = (
-    &'a Interaction,
+type PointerTuple<'a> = (
+    PointerState,
     Option<&'a SlotButton>,
     Option<&'a RowButton>,
     Option<&'a CategoryTab>,
@@ -3104,13 +3102,13 @@ pub(super) fn install(app: &mut App) {
 /// Picks the frame rate cap in the draft and marks it; Apply saves it.
 fn max_fps_controls(
     mut s: ResMut<Settings>,
-    mut buttons: Query<(&Interaction, &MaxFpsButton, &mut BackgroundColor)>,
+    mut buttons: Query<(Has<Pressed>, &MaxFpsButton, &mut BackgroundColor)>,
 ) {
     if !s.open {
         return;
     }
-    for (interaction, MaxFpsButton(cap), _) in &buttons {
-        if *interaction == Interaction::Pressed {
+    for (pressed, MaxFpsButton(cap), _) in &buttons {
+        if pressed {
             s.draft_max_fps = *cap;
         }
     }
@@ -3129,13 +3127,13 @@ fn max_fps_controls(
 /// Toggles ambient occlusion in the draft and shows it; Apply saves it.
 fn occlusion_controls(
     mut s: ResMut<Settings>,
-    buttons: Query<&Interaction, (Changed<Interaction>, With<OcclusionButton>)>,
+    buttons: Query<(), (Added<Pressed>, With<OcclusionButton>)>,
     mut labels: Query<&mut Text, With<OcclusionLabel>>,
 ) {
     if !s.open {
         return;
     }
-    if buttons.iter().any(|i| *i == Interaction::Pressed) {
+    if !buttons.is_empty() {
         s.draft_ambient_occlusion = !s.draft_ambient_occlusion;
     }
     let label = if s.draft_ambient_occlusion {
@@ -3156,9 +3154,9 @@ fn menu(
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
     time: Res<Time<Real>>,
-    sliders: Query<(&Slider, &Interaction, &bevy::ui::RelativeCursorPosition)>,
+    sliders: Query<(&Slider, Has<Pressed>, &bevy::ui::RelativeCursorPosition)>,
     mut dragging: Local<Option<Slider>>,
-    interactions: Query<InteractionTuple>,
+    interactions: Query<PointerTuple>,
     mut texts: Query<TextTuple>,
     mut bgs: Query<BgTuple>,
     mut nodes: Query<NodeTuple>,
@@ -3198,7 +3196,7 @@ fn menu(
         if mouse.just_pressed(MouseButton::Left) {
             *dragging = sliders
                 .iter()
-                .find(|(_, interaction, _)| **interaction == Interaction::Pressed)
+                .find(|(_, pressed, _)| *pressed)
                 .map(|(kind, _, _)| *kind);
         }
         // Capture the original track until release, even over another control.
@@ -3302,11 +3300,9 @@ fn menu(
         preset,
     ) in interactions.iter()
     {
-        let pressed = !consumed_mouse
-            && *interaction == Interaction::Pressed
-            && mouse.just_pressed(MouseButton::Left);
-        let hovered_or_pressed =
-            *interaction == Interaction::Hovered || *interaction == Interaction::Pressed;
+        let pressed =
+            !consumed_mouse && interaction.pressed() && mouse.just_pressed(MouseButton::Left);
+        let hovered_or_pressed = interaction.engaged();
         if let Some(sb) = slot {
             if hovered_or_pressed && right_just_pressed {
                 right_click_target = Some((sb.target, sb.slot));
@@ -3507,22 +3503,19 @@ fn menu(
     // Marker-driven BackgroundColor updates.
     let capturing = s.capturing;
     let hovered_by = |ix: Target, sl: Slot| -> bool {
-        interactions.iter().any(|(i, s, ..)| {
-            s.is_some_and(|b| b.target == ix && b.slot == sl)
-                && (*i == Interaction::Hovered || *i == Interaction::Pressed)
-        })
+        interactions
+            .iter()
+            .any(|(i, s, ..)| s.is_some_and(|b| b.target == ix && b.slot == sl) && i.engaged())
     };
     let row_hovered = |ix: Target| -> bool {
-        interactions.iter().any(|(i, _, r, ..)| {
-            r.is_some_and(|RowButton(j)| *j == ix)
-                && (*i == Interaction::Hovered || *i == Interaction::Pressed)
-        })
+        interactions
+            .iter()
+            .any(|(i, _, r, ..)| r.is_some_and(|RowButton(j)| *j == ix) && i.engaged())
     };
     let tab_hovered = |cat: Category| -> bool {
-        interactions.iter().any(|(i, _, _, t, ..)| {
-            t.is_some_and(|CategoryTab(c)| *c == cat)
-                && (*i == Interaction::Hovered || *i == Interaction::Pressed)
-        })
+        interactions
+            .iter()
+            .any(|(i, _, _, t, ..)| t.is_some_and(|CategoryTab(c)| *c == cat) && i.engaged())
     };
     for (mut bg, slot, row, tab, apply, tab_button, preset) in bgs.iter_mut() {
         if let Some(SlotButton { target, slot: sl }) = slot {
@@ -3896,37 +3889,44 @@ mod tests {
         };
         let volume = track(Slider::Volume);
         let sensitivity = track(Slider::Sensitivity);
-        let point = |app: &mut App, id: Entity, x: f32, interaction: Interaction| {
-            app.world_mut().entity_mut(id).insert((
-                interaction,
+        // The pointer over a track, holding it down or not.
+        let point = |app: &mut App, id: Entity, x: f32, over: bool, pressed: bool| {
+            let mut track = app.world_mut().entity_mut(id);
+            track.insert((
+                crate::client::hud_style::Hovered(over),
                 bevy::ui::RelativeCursorPosition {
-                    cursor_over: interaction != Interaction::None,
+                    cursor_over: over,
                     normalized: Some(vec2(x, 0.)),
                 },
             ));
+            if pressed {
+                track.insert(Pressed);
+            } else {
+                track.remove::<Pressed>();
+            }
         };
         let left = MouseButton::Left;
         type Mouse = ButtonInput<MouseButton>;
         app.world_mut().resource_mut::<Mouse>().press(left);
-        point(&mut app, volume, -0.23, Interaction::Pressed);
+        point(&mut app, volume, -0.23, true, true);
         app.update();
         assert_eq!(app.world().resource::<Settings>().volume(), 0.27);
         app.world_mut().resource_mut::<Mouse>().clear();
-        point(&mut app, volume, 0.8, Interaction::None);
-        point(&mut app, sensitivity, 0.1, Interaction::Hovered);
+        point(&mut app, volume, 0.8, false, false);
+        point(&mut app, sensitivity, 0.1, true, false);
         app.update();
         let s = app.world().resource::<Settings>();
         assert_eq!((s.draft_volume, s.draft_sensitivity), (1., 1.));
         app.world_mut().resource_mut::<Mouse>().release(left);
-        point(&mut app, volume, -0.5, Interaction::Hovered);
+        point(&mut app, volume, -0.5, true, false);
         app.update();
         assert_eq!(app.world().resource::<Settings>().draft_volume, 1.);
         app.world_mut().resource_mut::<Mouse>().press(left);
-        point(&mut app, sensitivity, -0.5, Interaction::Pressed);
+        point(&mut app, sensitivity, -0.5, true, true);
         app.update();
         assert_eq!(app.world().resource::<Settings>().draft_sensitivity, 0.1);
         app.world_mut().resource_mut::<Mouse>().clear();
-        point(&mut app, sensitivity, 0.6, Interaction::None);
+        point(&mut app, sensitivity, 0.6, false, false);
         app.update();
         assert_eq!(app.world().resource::<Settings>().draft_sensitivity, 4.);
     }
@@ -3945,7 +3945,7 @@ mod tests {
             .collect();
         assert_eq!(ids.len(), 3);
         for id in ids {
-            app.world_mut().entity_mut(id).insert(Interaction::Pressed);
+            app.world_mut().entity_mut(id).insert(Pressed);
         }
         app.update();
         let mut s = app.world_mut().resource_mut::<Settings>();
@@ -3979,13 +3979,13 @@ mod tests {
             .0;
         let click = |app: &mut App, entity: Entity| {
             let world = app.world_mut();
-            world.entity_mut(entity).insert(Interaction::Pressed);
+            world.entity_mut(entity).insert(Pressed);
             world
                 .resource_mut::<ButtonInput<MouseButton>>()
                 .press(MouseButton::Left);
             app.update();
             let world = app.world_mut();
-            world.entity_mut(entity).insert(Interaction::None);
+            world.entity_mut(entity).remove::<Pressed>();
             let mut mouse = world.resource_mut::<ButtonInput<MouseButton>>();
             mouse.release(MouseButton::Left);
             mouse.clear();
@@ -4067,19 +4067,14 @@ mod tests {
         settings.open = true;
         app.insert_resource(settings)
             .add_systems(Update, occlusion_controls);
-        let button = app
-            .world_mut()
-            .spawn((OcclusionButton, Interaction::None))
-            .id();
+        let button = app.world_mut().spawn(OcclusionButton).id();
         let label = app.world_mut().spawn((OcclusionLabel, Text::new(""))).id();
         app.update();
         assert_eq!(
             app.world().get::<Text>(label).unwrap().0,
             "Ambient occlusion: Off"
         );
-        app.world_mut()
-            .entity_mut(button)
-            .insert(Interaction::Pressed);
+        app.world_mut().entity_mut(button).insert(Pressed);
         app.update();
         assert_eq!(
             app.world().get::<Text>(label).unwrap().0,
@@ -4124,11 +4119,7 @@ mod tests {
             .iter()
             .map(|cap| {
                 app.world_mut()
-                    .spawn((
-                        MaxFpsButton(*cap),
-                        Interaction::None,
-                        BackgroundColor(pal::ROW),
-                    ))
+                    .spawn((MaxFpsButton(*cap), BackgroundColor(pal::ROW)))
                     .id()
             })
             .collect();
@@ -4144,9 +4135,7 @@ mod tests {
             [true, false, false, false, false, false, false, false]
         );
         assert_eq!(&frame_cap::CAPS[2..5], &[Some(60), Some(100), Some(120)]);
-        app.world_mut()
-            .entity_mut(buttons[3])
-            .insert(Interaction::Pressed);
+        app.world_mut().entity_mut(buttons[3]).insert(Pressed);
         app.update();
         assert_eq!(
             selected(&app),
@@ -4400,12 +4389,12 @@ mod tests {
         };
         let click = |app: &mut App, entity: Entity, button: MouseButton| {
             let world = app.world_mut();
-            world.entity_mut(entity).insert(Interaction::Pressed);
+            world.entity_mut(entity).insert(Pressed);
             let mut mouse = world.resource_mut::<ButtonInput<MouseButton>>();
             mouse.press(button);
             app.update();
             let world = app.world_mut();
-            world.entity_mut(entity).insert(Interaction::None);
+            world.entity_mut(entity).remove::<Pressed>();
             let mut mouse = world.resource_mut::<ButtonInput<MouseButton>>();
             mouse.release(button);
             mouse.clear();

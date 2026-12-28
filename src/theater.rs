@@ -365,10 +365,10 @@ pub(super) fn update(
         Single<&mut Text, With<FooterText>>,
         Query<(&mut Text, &mut TextColor)>,
     )>,
-    hovered: Query<(&Interaction, &Slot), Changed<Interaction>>,
-    closers: Query<&Interaction, (Changed<Interaction>, With<Close>)>,
-    watchers: Query<&Interaction, (Changed<Interaction>, With<WatchButton>)>,
-    openers: Query<&Interaction, (Changed<Interaction>, With<OpenReplays>)>,
+    clicked: Query<&Slot, Added<hud_style::Pressed>>,
+    closers: Query<(), (Added<hud_style::Pressed>, With<Close>)>,
+    watchers: Query<(), (Added<hud_style::Pressed>, With<WatchButton>)>,
+    openers: Query<(), (Added<hud_style::Pressed>, With<OpenReplays>)>,
     mut slots: Query<(&Slot, &mut Node, &mut BackgroundColor, &Children)>,
 ) {
     let was_open = theater.open;
@@ -383,15 +383,12 @@ pub(super) fn update(
             theater.close();
         }
     } else if !theater.open {
-        if keys.just_pressed(KeyCode::F10) || openers.iter().any(|i| *i == Interaction::Pressed) {
+        if keys.just_pressed(KeyCode::F10) || !openers.is_empty() {
             theater.show(settings::replays_dir());
         }
-    } else if keys.any_just_pressed([KeyCode::Escape, KeyCode::F10])
-        || closers.iter().any(|i| *i == Interaction::Pressed)
-    {
+    } else if keys.any_just_pressed([KeyCode::Escape, KeyCode::F10]) || !closers.is_empty() {
         theater.close();
-    } else if keys.any_just_pressed([KeyCode::Enter, KeyCode::NumpadEnter])
-        || watchers.iter().any(|i| *i == Interaction::Pressed)
+    } else if keys.any_just_pressed([KeyCode::Enter, KeyCode::NumpadEnter]) || !watchers.is_empty()
     {
         if let Some(replay) = theater.watch(link.is_some()) {
             watch.request = Some(replay);
@@ -406,9 +403,8 @@ pub(super) fn update(
         } else if keys.just_pressed(KeyCode::PageDown) {
             theater.step(ROWS as isize);
         }
-        for (interaction, slot) in &hovered {
-            if *interaction == Interaction::Pressed && theater.top + slot.0 < theater.entries.len()
-            {
+        for slot in &clicked {
+            if theater.top + slot.0 < theater.entries.len() {
                 theater.highlight = theater.top + slot.0;
             }
         }

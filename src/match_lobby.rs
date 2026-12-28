@@ -592,7 +592,7 @@ pub(super) fn update(
             Without<BlueRoster>,
         ),
     >,
-    interactions: Query<(&Interaction, &LobbyButton), Changed<Interaction>>,
+    interactions: Query<&LobbyButton, Added<hud_style::Pressed>>,
 ) {
     let occluded = prefs.open || browser.open || controls.feedback || controls.draft.is_some();
     if !occluded && keys.just_pressed(KeyCode::F4) {
@@ -635,10 +635,7 @@ pub(super) fn update(
         return;
     };
 
-    for (interaction, action) in &interactions {
-        if *interaction != Interaction::Pressed {
-            continue;
-        }
+    for action in &interactions {
         match action {
             LobbyButton::JoinGold => link.say("/team gold".into()),
             LobbyButton::JoinBlue => link.say("/team blue".into()),
@@ -686,7 +683,10 @@ pub(super) fn map_combo(
     wheel: Res<bevy::input::mouse::AccumulatedMouseScroll>,
     mut was_open: Local<bool>,
     mut shown: Local<Vec<String>>,
-    interactions: Query<(&Interaction, &MapControl), Changed<Interaction>>,
+    interactions: Query<
+        (hud_style::PointerState, &MapControl),
+        Or<(Changed<hud_style::Hovered>, Added<hud_style::Pressed>)>,
+    >,
     mut list: Single<(Entity, &mut Node, &mut ScrollPosition), With<ComboList>>,
     mut controls: Query<
         (
@@ -761,23 +761,22 @@ pub(super) fn map_combo(
 
     let combo = &mut lobby.combo;
     combo.sync(&maps, &current);
-    for (interaction, control) in &interactions {
-        match (interaction, control) {
-            (Interaction::Pressed, MapControl::Toggle) => {
+    for (state, control) in &interactions {
+        let pressed = state.just_pressed();
+        match control {
+            MapControl::Toggle if pressed => {
                 combo.toggle(&maps, &current);
                 if combo.open {
                     scroll.0.y = scroll_to(scroll.0.y, combo.highlight);
                 }
             }
-            (Interaction::Pressed, MapControl::Row(i)) if !changed => {
-                combo.pick(*i, &maps, &current)
-            }
-            (Interaction::Pressed, MapControl::Switch) => {
+            MapControl::Row(i) if pressed && !changed => combo.pick(*i, &maps, &current),
+            MapControl::Switch if pressed => {
                 if let Some(command) = combo.confirm(link.admin()) {
                     link.say(command);
                 }
             }
-            (Interaction::Hovered, MapControl::Row(i)) if combo.open && !changed => {
+            MapControl::Row(i) if !pressed && state.hovered() && combo.open && !changed => {
                 combo.highlight = *i
             }
             _ => {}

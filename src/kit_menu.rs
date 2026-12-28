@@ -141,8 +141,8 @@ impl KitMenu {
 
     /// Answers the pointer on a row. Only a click picks it: passing over
     /// rows on the way to APPLY must not change the kit (#412).
-    pub fn pointer(&mut self, row: usize, interaction: Interaction) {
-        if interaction == Interaction::Pressed && row < options().len() {
+    pub fn pointer(&mut self, row: usize, pressed: bool) {
+        if pressed && row < options().len() {
             self.highlight = row;
         }
     }
@@ -336,9 +336,9 @@ pub(super) fn update(
         Single<&mut Text, With<CurrentText>>,
         Single<&mut Text, With<HintText>>,
     )>,
-    actions: Query<(&Interaction, &KitAction), Changed<Interaction>>,
-    openers: Query<&Interaction, (Changed<Interaction>, With<OpenKit>)>,
-    mut fills: Query<(&KitAction, &Interaction, &mut BackgroundColor)>,
+    actions: Query<&KitAction, Added<hud_style::Pressed>>,
+    openers: Query<(), (Added<hud_style::Pressed>, With<OpenKit>)>,
+    mut fills: Query<(&KitAction, &hud_style::Hovered, &mut BackgroundColor)>,
 ) {
     menu.just_closed = false;
     let link_ok = link
@@ -358,7 +358,7 @@ pub(super) fn update(
             menu.close();
         }
     } else if !menu.open {
-        let opener = openers.iter().any(|i| *i == Interaction::Pressed);
+        let opener = !openers.is_empty();
         if opener || prefs.just_pressed(&keys, KeyCode::KeyK) {
             menu.show(kit, finish);
         }
@@ -382,10 +382,10 @@ pub(super) fn update(
         if let Some(key) = key {
             chosen = menu.press(key);
         }
-        for (interaction, action) in &actions {
-            if menu.open && *interaction == Interaction::Pressed {
+        for action in &actions {
+            if menu.open {
                 match *action {
-                    KitAction::Kit(i) => menu.pointer(i, *interaction),
+                    KitAction::Kit(i) => menu.pointer(i, true),
                     KitAction::Finish(finish) => menu.pending = finish,
                     KitAction::Apply => chosen = menu.press(MenuKey::Confirm),
                     KitAction::Cancel => chosen = menu.press(MenuKey::Cancel),
@@ -423,7 +423,7 @@ pub(super) fn update(
             ""
         }
     );
-    for (action, interaction, mut fill) in &mut fills {
+    for (action, hovered, mut fill) in &mut fills {
         let picked = match *action {
             KitAction::Kit(row) => row == menu.highlight,
             KitAction::Finish(finish) => finish == menu.pending,
@@ -431,7 +431,7 @@ pub(super) fn update(
         };
         fill.0 = if picked {
             ROW_LIT
-        } else if *interaction == Interaction::Hovered {
+        } else if hovered.get() {
             ROW_HOVER
         } else {
             ROW_FILL
@@ -501,11 +501,9 @@ mod tests {
             (UnitRole::Rifleman, RifleVariant::Service),
             RifleFinish::Factory,
         );
-        menu.pointer(mk12, Interaction::Pressed);
-        menu.pointer(mk12, Interaction::Hovered);
-        menu.pointer(mk12, Interaction::None);
-        menu.pointer(medic, Interaction::Hovered);
-        menu.pointer(medic, Interaction::None);
+        menu.pointer(mk12, true);
+        menu.pointer(mk12, false);
+        menu.pointer(medic, false);
         assert_eq!(
             menu.press(MenuKey::Confirm),
             Some((UnitRole::Rifleman, RifleVariant::Marksman)),
@@ -515,8 +513,8 @@ mod tests {
             (UnitRole::Rifleman, RifleVariant::Service),
             RifleFinish::Factory,
         );
-        menu.pointer(mk12, Interaction::Pressed);
-        menu.pointer(medic, Interaction::Pressed);
+        menu.pointer(mk12, true);
+        menu.pointer(medic, true);
         assert_eq!(
             options()[menu.highlight],
             (UnitRole::Medic, RifleVariant::Carbine),

@@ -1190,7 +1190,7 @@ pub(super) fn update(
         Single<&mut Text, With<SkillText>>,
         Single<&mut Text, With<LoginHint>>,
     )>,
-    interactions: Query<(&Interaction, &ControlBtn), Changed<Interaction>>,
+    interactions: Query<&ControlBtn, Added<hud_style::Pressed>>,
     mut buttons: Query<(&ControlBtn, &mut BackgroundColor)>,
 ) {
     let online = link
@@ -1270,10 +1270,7 @@ pub(super) fn update(
         }
         _ => keyboard.clear(),
     }
-    for (interaction, ControlBtn(action)) in &interactions {
-        if *interaction != Interaction::Pressed {
-            continue;
-        }
+    for ControlBtn(action) in &interactions {
         // A click on a row rendered before an insertion must not pick its new occupant.
         if changed && matches!(action, AdminAction::Pick(_)) {
             continue;
