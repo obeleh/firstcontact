@@ -19,7 +19,9 @@ The client and Linux dedicated server share movement and shooting physics with 6
 
 ## Quick Start
 
-1. Download a [preview release](https://github.com/obeleh/firstcontact/releases) for **Windows x64**, **macOS Apple Silicon (arm64)**, or **macOS Intel (x64)** and extract the ZIP into its own folder (keep `assets/` next to the executable).
+1. Download a [preview release](https://github.com/obeleh/firstcontact/releases) for **Windows x64**, **macOS Apple Silicon (arm64)**, or **macOS Intel (x64)** and choose a download format.
+   - **Mac DMG** — open the disk image, drag the entire **First Contact** folder into **Applications**, then open **First Contact.app** inside the copied folder.
+   - **Windows or Mac ZIP** — extract the ZIP into its own folder and keep `assets/` next to the executable.
 2. **Play offline** by opening `first-contact.exe` (Windows) or `./first-contact` (macOS). Use `--map waldau`, `--map oasis`, `--map embassy` or `--map range` to go straight to a bundled map. Add `--bots 2,3 --mode team` for a local practice match. Other maps require a matching `assets/maps/<name>.map.json` in the game folder for offline play.
 3. **Play online**:
    - Press **F2** in-game (or launch with `--lobby`) to browse and join live servers.
