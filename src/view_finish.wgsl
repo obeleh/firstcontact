@@ -1,6 +1,6 @@
 #import bevy_pbr::{
     forward_io::{VertexOutput, FragmentOutput},
-    mesh_view_bindings::{view, lights},
+    mesh_view_bindings::view,
     mesh_functions::get_local_from_world,
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{alpha_discard, apply_pbr_lighting, calculate_F0, main_pass_post_lighting_processing},
@@ -11,6 +11,7 @@ struct Surroundings {
     faces: array<vec4<f32>, 6>,
     thumb: vec3<f32>,
     palm: vec3<f32>,
+    ambient: vec3<f32>,
 }
 
 @group(#{MATERIAL_BIND_GROUP}) @binding(100) var sky: texture_2d<f32>;
@@ -117,7 +118,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
     // the uniform ambient term with the view-dependent sky reflection.
     pbr.diffuse_occlusion = occlusion * (0.25 + 0.65 * surroundings(pbr.N).rgb);
     let lit = apply_pbr_lighting(pbr);
-    let radiance = reflection(reflected, roughness) * lights.ambient_color.rgb * view.exposure;
+    let radiance = reflection(reflected, roughness) * local_light.ambient * view.exposure;
     // Cool coating on polished lenses, strongest towards the rim.
     let lens = hand_shadow * (1.0 - smoothstep(0.2, 0.3, roughness)) * (1.0 - finish.metallic);
     let rim = pow(1.0 - saturate(dot(pbr.N, pbr.V)), 3.0);

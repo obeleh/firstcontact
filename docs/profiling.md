@@ -370,3 +370,28 @@ from 97.14 to 94.64 FPS at the 1% low. The longest frame in the eight-bot
 match rose from 26.51 to 33.75 ms, even as p99 fell from 11.09 to 10.22 ms.
 These results support reducing GPU work in dense woods. They do not
 establish a consistent improvement in frame pacing across maps.
+
+## Enhanced lighting on Embassy
+
+`lighting = enhanced` adds HDR with bloom, sky reflections and an irradiance
+volume baked in the background after the map loads. Set `FC_LIGHTING=enhanced`
+or `FC_LIGHTING=classic` to override the setting for one run.
+
+Apple M5 Pro, Metal, 2560×1440, stationary camera. One binary, run in
+the order classic, enhanced, enhanced, classic.
+
+| Lighting | Frame p50 ms | Frame p99 ms | Median FPS | 1% low FPS |
+|---|---:|---:|---:|---:|
+| Classic | 5.58 / 5.59 | about 7.3 | 179 | 119–131 |
+| Enhanced | 7.69 / 7.73 | about 9.5 | 130 | 99 |
+
+Enhanced costs about 2.1 ms a frame and misses the FPS-18 floor of
+110 FPS, so classic stays the default. The machine had other work running.
+Motion, multiplayer, other graphics cards and frame stalls while the bake
+runs have not been measured.
+
+Bakes took 1.4 to 1.9 seconds on Embassy, Waldau, Temple and Castle, and
+3.2 seconds on Oasis.
+
+The volume needs obeleh/bevy de98411f. Earlier revisions give clustered light
+probes the wrong GPU index, which shows up as black screen tiles.

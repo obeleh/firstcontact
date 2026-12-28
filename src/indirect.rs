@@ -1,0 +1,772 @@
+//! Enhanced lighting (`lighting = enhanced` in settings.cfg): HDR colour with
+//! restrained bloom, reflections of the sky, and indirect light baked from the
+//! map in place of one flat ambient level.
+//!
+//! The bake traces the map's own collision geometry on background threads. A
+//! grid of ambient cubes stores the sky, sunlight and lamplight that reach each
+//! point directly or off other surfaces. Until it is ready, and outside its
+//! bounds, the sky lights the scene. Values are relative to the ambient level,
+//! so lightning, night vision and eye adaptation still scale the result.
+use super::*;
+use crate::sim::{Range, solid_index::SolidIndex};
+use bevy::core_pipeline::direct_output::DirectOutput;
+use bevy::light::{
+    EnvironmentMapLight, GeneratedEnvironmentMapLight, IrradianceVolume, LightProbe,
+};
+use bevy::post_process::bloom::Bloom;
+use bevy::render::render_resource::{
+    Extent3d, TextureDimension, TextureFormat, TextureViewDescriptor, TextureViewDimension,
+};
+use bevy::render::view::Hdr;
+use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
+use std::sync::Arc;
+
+/// Finest spacing of the light grid in metres.
+const CELL: Vec3 = vec3(1.25, 1.1, 1.25);
+/// Large maps use a coarser grid to stay within this many cells.
+const MAX_CELLS: usize = 90_000;
+const RAYS: usize = 64;
+const REACH: f32 = 60.;
+/// Light passes after the first bounce.
+const BOUNCES: usize = 2;
+/// The share of the ambient level that Bevy's flat ambient light passes on as
+/// diffuse light: `F_AB` at full roughness. Light probes pass on everything.
+const AMBIENT_SHARE: f32 = 0.45;
+/// Light that remains everywhere, as a share of open ground's. It keeps
+/// enemies readable in closed rooms.
+const FLOOR: f32 = 0.30;
+/// Saturation kept from the painted sky. More tints shade blue (#885).
+const SKY_SATURATION: f32 = 0.3;
+const DAY_BLOOM: f32 = 0.012;
+const NIGHT_BLOOM: f32 = 0.02;
+const LUMA: Vec3 = vec3(0.2126, 0.7152, 0.0722);
+const AXES: [Vec3; 6] = [
+    Vec3::X,
+    Vec3::NEG_X,
+    Vec3::Y,
+    Vec3::NEG_Y,
+    Vec3::Z,
+    Vec3::NEG_Z,
+];
+
+/// Set once at start from the player's settings.
+#[derive(Resource, Clone, Copy)]
+pub(super) struct Enhanced(pub bool);
+
+pub(super) fn plugin(app: &mut App) {
+    app.add_systems(
+        Update,
+        (prepare_camera, relight, follow_ambient)
+            .chain()
+            .run_if(|on: Res<Enhanced>| on.0),
+    );
+}
+
+fn prepare_camera(mut commands: Commands, camera: Query<Entity, Added<Camera3d>>) {
+    for camera in &camera {
+        // The direct path writes tonemapped colour straight to an 8-bit image.
+        commands.entity(camera).remove::<DirectOutput>().insert((
+            Hdr,
+            Bloom {
+                intensity: DAY_BLOOM,
+                ..Bloom::NATURAL
+            },
+            AmbientLight {
+                brightness: 0.,
+                ..default()
+            },
+        ));
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Sun {
+    dir: Vec3,
+    /// Illuminance and ambient level, both in the renderer's units.
+    light: Vec3,
+    ambient: f32,
+    /// Colour of the ambient light, night vision aside.
+    ambient_tint: Vec3,
+}
+
+type Key = (crate::sim::Level, Option<[u8; 32]>, Sun);
+
+#[derive(Default)]
+struct Baking {
+    key: Option<Key>,
+    task: Option<Task<Baked>>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn relight(
+    mut commands: Commands,
+    map: Res<Range>,
+    sky: Res<atmosphere::Sky>,
+    ambient: Res<GlobalAmbientLight>,
+    camera: Single<Entity, With<Camera3d>>,
+    volumes: Query<Entity, With<IrradianceVolume>>,
+    mut images: ResMut<Assets<Image>>,
+    mut baking: Local<Baking>,
+) {
+    let linear = |c: [f32; 3]| Color::srgb(c[0], c[1], c[2]).to_linear().to_vec3();
+    let now = &sky.now;
+    let sun = Sun {
+        dir: Vec3::from_array(now.sun_direction).normalize_or(Vec3::Y),
+        light: linear(now.sun_color) * now.sun_illuminance,
+        ambient: now.ambient_brightness.max(1.),
+        ambient_tint: ambient_tint(now.ambient_tint),
+    };
+    let key = (map.3, map.4, sun);
+    if baking.key != Some(key) {
+        let new_map = baking.key.is_none_or(|k| k.0 != map.3);
+        baking.key = Some(key);
+        if new_map {
+            // Another map's light would be wrong. After an edit or a change
+            // of weather keep the old light until the new one arrives.
+            for volume in &volumes {
+                commands.entity(volume).despawn();
+            }
+        }
+        commands
+            .entity(*camera)
+            .insert(GeneratedEnvironmentMapLight {
+                environment_map: images.add(sky_cube(&sun)),
+                intensity: ambient.brightness,
+                ..default()
+            });
+        let scene = Scene::new(&map, sun);
+        // Dropping an unfinished task cancels it.
+        baking.task = (!map.0.is_empty())
+            .then(|| AsyncComputeTaskPool::get().spawn(async move { scene.bake().await }));
+    }
+    if let Some(task) = &mut baking.task
+        && let Some(baked) = block_on(poll_once(task))
+    {
+        baking.task = None;
+        for volume in &volumes {
+            commands.entity(volume).despawn();
+        }
+        info!(
+            "indirect light: {} cells in {:.1} s",
+            baked.grid.len(),
+            baked.seconds
+        );
+        let size = baked.grid.cell * baked.grid.count.as_vec3();
+        commands.spawn((
+            LightProbe,
+            Transform::from_translation(baked.grid.min + size * 0.5).with_scale(size),
+            IrradianceVolume {
+                voxels: images.add(volume_image(&baked)),
+                intensity: ambient.brightness,
+                ..default()
+            },
+        ));
+    }
+}
+
+/// The colour that night vision gives the ambient light while switched off.
+fn ambient_tint(weather: [f32; 3]) -> Vec3 {
+    let base = scene::color(night_vision::NORMAL_AMBIENT_COLOR).to_srgba();
+    let [r, g, b] = weather;
+    Color::srgb(base.red * r, base.green * g, base.blue * b)
+        .to_linear()
+        .to_vec3()
+}
+
+/// Lightning and eye adaptation change the ambient level. Night vision also
+/// changes its colour, which a light probe cannot follow, so the goggles keep
+/// the flat ambient light that they are tuned for.
+fn follow_ambient(
+    ambient: Res<GlobalAmbientLight>,
+    nvg: Res<night_vision::NightVision>,
+    mut volumes: Query<&mut IrradianceVolume>,
+    mut camera: Query<(
+        &mut GeneratedEnvironmentMapLight,
+        // The engine makes this from the one above and copies its intensity
+        // only once.
+        Option<&mut EnvironmentMapLight>,
+        &mut Bloom,
+        &mut AmbientLight,
+    )>,
+) {
+    let (level, flat) = if nvg.enabled {
+        (0., ambient.brightness)
+    } else {
+        (ambient.brightness, 0.)
+    };
+    for mut volume in &mut volumes {
+        if volume.intensity != level {
+            volume.intensity = level;
+        }
+    }
+    for (mut source, reflections, mut bloom, mut fill) in &mut camera {
+        if fill.brightness != flat || fill.color != ambient.color {
+            fill.brightness = flat;
+            fill.color = ambient.color;
+        }
+        // The sky cube still supplies reflections where the grid has the
+        // diffuse light. Rooms see little of the sky.
+        let shown = level * (1. - 0.8 * nvg.indoor_factor());
+        if source.intensity != shown {
+            source.intensity = shown;
+        }
+        if let Some(mut env) = reflections
+            && env.intensity != shown
+        {
+            env.intensity = shown;
+        }
+        // Lamps outshine the dark far more than they do a sunlit street.
+        let day = (ambient.brightness / 5300.).clamp(0., 1.);
+        let glow = NIGHT_BLOOM + (DAY_BLOOM - NIGHT_BLOOM) * day;
+        if bloom.intensity != glow {
+            bloom.intensity = glow;
+        }
+    }
+}
+
+/// Sky light from `dir`, before it is scaled to the ambient level.
+fn sky_colour(dir: Vec3, sun: &Sun) -> Vec3 {
+    let c = super::sky::sample_sky_rgb(vec3(dir.x, dir.y.max(0.), dir.z), sun.dir);
+    let c = Color::srgb(c.x, c.y, c.z).to_linear().to_vec3();
+    Vec3::splat(c.dot(LUMA)).lerp(c, SKY_SATURATION) * sun.ambient_tint
+}
+
+/// Directions spread evenly over the sphere.
+fn directions(count: usize) -> impl Iterator<Item = Vec3> {
+    (0..count).map(move |i| {
+        let y = 1. - (2. * i as f32 + 1.) / count as f32;
+        let r = (1. - y * y).sqrt();
+        let (s, c) = (i as f32 * 2.399_963).sin_cos();
+        vec3(c * r, y, s * r)
+    })
+}
+
+/// Scales the sky so that open ground gets the same light as from the flat
+/// ambient level.
+fn sky_scale(sun: &Sun) -> f32 {
+    let (mut sum, mut weight) = (0., 0.);
+    for d in directions(512).filter(|d| d.y > 0.) {
+        sum += sky_colour(d, sun).dot(LUMA) * d.y;
+        weight += d.y;
+    }
+    AMBIENT_SHARE * sun.ambient_tint.dot(LUMA) * weight / sum.max(1e-6)
+}
+
+fn push_half(data: &mut Vec<u8>, rgb: Vec3) {
+    for f in rgb.extend(1.).to_array() {
+        data.extend(half_bits(f).to_le_bytes());
+    }
+}
+
+/// Half-precision bits of a light value. Tiny and negative values become 0.
+fn half_bits(f: f32) -> u16 {
+    if f < 6.2e-5 {
+        return 0;
+    }
+    let bits = f.min(65_000.).to_bits();
+    ((((bits >> 23) - 112) << 10) | ((bits >> 13) & 0x3ff)) as u16
+}
+
+/// The sky above muted ground, as the source for reflections.
+fn sky_cube(sun: &Sun) -> Image {
+    const N: usize = 64;
+    let scale = sky_scale(sun);
+    let ground = vec3(0.24, 0.22, 0.18) * AMBIENT_SHARE * sun.ambient_tint;
+    let mut data = Vec::with_capacity(6 * N * N * 8);
+    for i in 0..6 * N * N {
+        let s = |k: usize| ((k % N) as f32 * 2. + 1.) / N as f32 - 1.;
+        let (u, v) = (s(i), s(i / N));
+        // Cubemaps are left-handed: z is flipped against the world.
+        let d = match i / (N * N) {
+            0 => vec3(1., -v, u),
+            1 => vec3(-1., -v, -u),
+            2 => vec3(u, 1., -v),
+            3 => vec3(u, -1., v),
+            4 => vec3(u, -v, -1.),
+            _ => vec3(-u, -v, 1.),
+        }
+        .normalize();
+        let sky = sky_colour(d, sun) * scale;
+        push_half(&mut data, sky.lerp(ground, (-d.y * 12.).clamp(0., 1.)));
+    }
+    let mut image = Image::default();
+    image.texture_descriptor.size = Extent3d {
+        width: N as u32,
+        height: N as u32,
+        depth_or_array_layers: 6,
+    };
+    image.texture_descriptor.format = TextureFormat::Rgba16Float;
+    image.texture_view_descriptor = Some(TextureViewDescriptor {
+        dimension: Some(TextureViewDimension::Cube),
+        ..default()
+    });
+    image.data = Some(data);
+    image
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Grid {
+    min: Vec3,
+    cell: Vec3,
+    count: UVec3,
+}
+
+impl Grid {
+    /// Covers the built-up part of the map. Ground slabs and distant
+    /// backdrops may reach much further.
+    fn around(map: &Range) -> Self {
+        let mut min = Vec3::INFINITY;
+        let mut max = Vec3::NEG_INFINITY;
+        for s in &map.0 {
+            if s.size.x.max(s.size.z) < 60. && s.size.y > 0.4 {
+                let half = s.size * 0.5;
+                min = min.min(s.pose.translation - half);
+                max = max.max(s.pose.translation + half);
+            }
+        }
+        if !min.is_finite() || !max.is_finite() {
+            (min, max) = (Vec3::splat(-20.), Vec3::splat(20.));
+        }
+        if let Some(terrain) = &map.5.terrain {
+            let low = terrain
+                .heights
+                .iter()
+                .copied()
+                .fold(f32::INFINITY, f32::min);
+            min.y = min.y.min(low);
+        }
+        let margin = vec3(3., 0., 3.);
+        let min = (min - margin).max(vec3(-160., -8., -160.));
+        let max = (max + margin)
+            .min(vec3(160., min.y + 24., 160.))
+            .max(min + 4.);
+        let mut cell = CELL;
+        loop {
+            let count = ((max - min) / cell).ceil().as_uvec3().max(UVec3::splat(2));
+            if count.element_product() as usize <= MAX_CELLS {
+                return Self { min, cell, count };
+            }
+            cell *= vec3(1.08, 1.04, 1.08);
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.count.element_product() as usize
+    }
+
+    fn at(&self, i: usize) -> UVec3 {
+        let (i, c) = (i as u32, self.count);
+        uvec3(i % c.x, i / c.x % c.y, i / (c.x * c.y))
+    }
+
+    fn index(&self, p: UVec3) -> usize {
+        (p.x + self.count.x * (p.y + self.count.y * p.z)) as usize
+    }
+
+    fn centre(&self, i: usize) -> Vec3 {
+        self.min + (self.at(i).as_vec3() + 0.5) * self.cell
+    }
+
+    fn containing(&self, p: Vec3) -> Option<usize> {
+        let q = ((p - self.min) / self.cell).floor();
+        (q.cmpge(Vec3::ZERO).all() && q.cmplt(self.count.as_vec3()).all())
+            .then(|| self.index(q.as_uvec3()))
+    }
+}
+
+/// Irradiance over pi for a surface facing each of [`AXES`].
+type Cube = [Vec3; 6];
+
+fn sample(cube: &Cube, n: Vec3) -> Vec3 {
+    let pick = |v: f32, i: usize| v * v * cube[if v < 0. { i + 1 } else { i }];
+    pick(n.x, 0) + pick(n.y, 2) + pick(n.z, 4)
+}
+
+/// Where a ray landed, for the later bounces.
+#[derive(Clone, Copy)]
+struct Seen {
+    ray: u16,
+    cell: u32,
+    albedo: Vec3,
+    normal: Vec3,
+}
+
+struct Scene {
+    map: Range,
+    sun: Sun,
+    grid: Grid,
+    scale: f32,
+}
+
+struct Baked {
+    grid: Grid,
+    cubes: Vec<Cube>,
+    seconds: f32,
+}
+
+impl Scene {
+    /// Copies the geometry the rays need. The game goes on changing its own.
+    fn new(map: &Range, sun: Sun) -> Self {
+        let details = crate::sim::maps::MapDetails {
+            terrain: map.5.terrain.clone(),
+            collision_trimesh: map.5.collision_trimesh.clone(),
+            collision_tri_materials: map.5.collision_tri_materials.clone(),
+            lights: map.5.lights.clone(),
+            ..default()
+        };
+        Self {
+            map: Range(
+                map.0.clone(),
+                Vec::new(),
+                default(),
+                map.3,
+                map.4,
+                details,
+                SolidIndex::default(),
+            ),
+            sun,
+            grid: Grid::around(map),
+            scale: sky_scale(&sun),
+        }
+    }
+
+    async fn bake(self) -> Baked {
+        let start = std::time::Instant::now();
+        let grid = self.grid;
+        let open = self.open_cells();
+        let scene = Arc::new(self);
+        let open = Arc::new(open);
+        const CHUNK: usize = 1024;
+        let tasks: Vec<_> = (0..grid.len())
+            .step_by(CHUNK)
+            .map(|from| {
+                let (scene, open) = (scene.clone(), open.clone());
+                AsyncComputeTaskPool::get().spawn(async move {
+                    (from..(from + CHUNK).min(scene.grid.len()))
+                        .map(|i| {
+                            if open[i] {
+                                scene.trace(scene.grid.centre(i))
+                            } else {
+                                default()
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        let mut first = Vec::with_capacity(grid.len());
+        for task in tasks {
+            first.extend(task.await);
+        }
+        let direct: Vec<Cube> = first.iter().map(|(cube, _)| *cube).collect();
+        let mut cubes = direct.clone();
+        fill_closed(&grid, &open, &mut cubes);
+        for _ in 0..BOUNCES {
+            let mut next: Vec<Cube> = first
+                .iter()
+                .zip(&direct)
+                .map(|((_, seen), direct)| {
+                    let mut cube = *direct;
+                    for hit in seen {
+                        let light = hit.albedo * sample(&cubes[hit.cell as usize], hit.normal);
+                        gather(&mut cube, scene_dir(hit.ray), light);
+                    }
+                    cube
+                })
+                .collect();
+            fill_closed(&grid, &open, &mut next);
+            cubes = next;
+        }
+        let tint = scene.sun.ambient_tint;
+        let open_ground = AMBIENT_SHARE * tint.dot(LUMA);
+        for side in cubes.iter_mut().flatten() {
+            let missing = 1. - side.dot(LUMA) / open_ground;
+            *side += FLOOR * AMBIENT_SHARE * tint * missing.max(0.);
+        }
+        Baked {
+            grid,
+            cubes,
+            seconds: start.elapsed().as_secs_f32(),
+        }
+    }
+
+    /// Cells whose centre is in the air rather than in a wall or the ground.
+    fn open_cells(&self) -> Vec<bool> {
+        let grid = &self.grid;
+        let mut open = vec![true; grid.len()];
+        for s in &self.map.0 {
+            let reach = Vec3::splat(s.size.length() * 0.5);
+            let low = ((s.pose.translation - reach - grid.min) / grid.cell).floor();
+            let high = ((s.pose.translation + reach - grid.min) / grid.cell).ceil();
+            let low = low.max(Vec3::ZERO).as_uvec3();
+            let high = high.max(Vec3::ZERO).as_uvec3().min(grid.count);
+            let turn = s.pose.rotation.inverse();
+            for z in low.z..high.z {
+                for y in low.y..high.y {
+                    for x in low.x..high.x {
+                        let i = grid.index(uvec3(x, y, z));
+                        let p = turn * (grid.centre(i) - s.pose.translation);
+                        if p.abs().cmple(s.size * 0.5).all() {
+                            open[i] = false;
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(terrain) = &self.map.5.terrain {
+            for (i, open) in open.iter_mut().enumerate() {
+                let p = grid.centre(i);
+                *open &= terrain.sample(p.x, p.z).is_none_or(|(y, _)| p.y > y);
+            }
+        }
+        open
+    }
+
+    fn trace(&self, from: Vec3) -> (Cube, Vec<Seen>) {
+        let mut cube = Cube::default();
+        let mut seen = Vec::new();
+        for ray in 0..RAYS as u16 {
+            let dir = scene_dir(ray);
+            let Some(hit) = self.map.ray(from, dir, REACH) else {
+                let sky = sky_colour(dir, &self.sun) * self.scale;
+                let light = if dir.y > 0. { sky } else { sky * 0.25 };
+                gather(&mut cube, dir, light);
+                continue;
+            };
+            let albedo = match self.map.0.get(hit.surface) {
+                // Textured surfaces carry a white tint, hidden ones no colour.
+                Some(s) if !s.collision_only && s.color != 0xffffff => scene::color(s.color)
+                    .to_linear()
+                    .to_vec3()
+                    .clamp(Vec3::splat(0.03), Vec3::splat(0.6)),
+                _ => vec3(0.30, 0.28, 0.24),
+            };
+            let normal = hit.normal.normalize_or(-dir);
+            let point = hit.point + normal * 0.03;
+            gather(&mut cube, dir, albedo * self.direct(point, normal));
+            if let Some(cell) = self
+                .grid
+                .containing(hit.point + normal * self.grid.cell * 0.5)
+            {
+                seen.push(Seen {
+                    ray,
+                    cell: cell as u32,
+                    albedo,
+                    normal,
+                });
+            }
+        }
+        (cube, seen)
+    }
+
+    /// Sunlight and lamplight on a surface over pi, relative to the ambient.
+    fn direct(&self, point: Vec3, normal: Vec3) -> Vec3 {
+        let mut light = Vec3::ZERO;
+        let facing = normal.dot(self.sun.dir);
+        if facing > 0. && self.map.ray(point, self.sun.dir, 200.).is_none() {
+            light += self.sun.light * facing;
+        }
+        for lamp in &self.map.5.lights {
+            let to = Vec3::from_array(lamp.pos) - point;
+            let r2 = to.length_squared().max(0.04);
+            let r = r2.sqrt();
+            let facing = normal.dot(to / r);
+            if r >= lamp.range || facing <= 0. {
+                continue;
+            }
+            // The renderer's falloff for a point light.
+            let fade = (1. - (r2 / (lamp.range * lamp.range)).powi(2)).powi(2) / r2;
+            let strength = lamp.intensity / (4. * std::f32::consts::PI) * fade * facing;
+            // Stop short of the lamp: its own housing is often solid.
+            if strength > self.sun.ambient * 0.01
+                && self.map.ray(point, to / r, (r - 0.35).max(0.)).is_none()
+            {
+                let [r, g, b] = lamp.color;
+                light += Color::srgb(r, g, b).to_linear().to_vec3() * strength;
+            }
+        }
+        light / (std::f32::consts::PI * self.sun.ambient)
+    }
+}
+
+fn scene_dir(ray: u16) -> Vec3 {
+    static DIRECTIONS: std::sync::LazyLock<Vec<Vec3>> =
+        std::sync::LazyLock::new(|| directions(RAYS).collect());
+    DIRECTIONS[ray as usize]
+}
+
+/// Adds light from `dir`. The cosine lobe over the sphere sums to `RAYS / 4`.
+fn gather(cube: &mut Cube, dir: Vec3, light: Vec3) {
+    for (side, axis) in cube.iter_mut().zip(AXES) {
+        *side += light * (dir.dot(axis).max(0.) * 4. / RAYS as f32);
+    }
+}
+
+/// Gives cells inside walls their neighbours' light. The renderer blends
+/// between cells and would otherwise darken the surfaces next to them.
+fn fill_closed(grid: &Grid, open: &[bool], cubes: &mut [Cube]) {
+    let mut known = open.to_vec();
+    for _ in 0..2 {
+        let mut filled = Vec::new();
+        for i in (0..grid.len()).filter(|&i| !known[i]) {
+            let at = grid.at(i).as_ivec3();
+            let mut sum = Cube::default();
+            let mut count = 0.;
+            for step in AXES {
+                let p = at + step.as_ivec3();
+                if p.cmpge(IVec3::ZERO).all() && p.cmplt(grid.count.as_ivec3()).all() {
+                    let j = grid.index(p.as_uvec3());
+                    if known[j] {
+                        for (a, b) in sum.iter_mut().zip(cubes[j]) {
+                            *a += b;
+                        }
+                        count += 1.;
+                    }
+                }
+            }
+            if count > 0. {
+                filled.push((i, sum.map(|c| c / count)));
+            }
+        }
+        for (i, cube) in filled {
+            cubes[i] = cube;
+            known[i] = true;
+        }
+    }
+}
+
+/// Packs the cubes as `bevy_pbr::irradiance_volume` reads them: the x, y and
+/// z sides stacked along depth, positive sides first along height.
+fn volume_image(baked: &Baked) -> Image {
+    let c = baked.grid.count;
+    let mut data = Vec::with_capacity(baked.grid.len() * 48);
+    for axis in 0..3 {
+        for z in 0..c.z {
+            for negative in 0..2 {
+                for y in 0..c.y {
+                    for x in 0..c.x {
+                        let cube = &baked.cubes[baked.grid.index(uvec3(x, y, z))];
+                        push_half(&mut data, cube[axis * 2 + negative]);
+                    }
+                }
+            }
+        }
+    }
+    let mut image = Image::new(
+        Extent3d {
+            width: c.x,
+            height: c.y * 2,
+            depth_or_array_layers: c.z * 3,
+        },
+        TextureDimension::D3,
+        data,
+        TextureFormat::Rgba16Float,
+        bevy::asset::RenderAssetUsages::RENDER_WORLD,
+    );
+    image.sampler = bevy::image::ImageSampler::linear();
+    image
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn noon() -> Sun {
+        Sun {
+            dir: Vec3::Y,
+            light: Vec3::splat(76_500.),
+            ambient: 8000.,
+            ambient_tint: Vec3::ONE,
+        }
+    }
+
+    #[test]
+    fn half_floats_match_known_values() {
+        assert_eq!(half_bits(0.), 0);
+        assert_eq!(half_bits(-1.), 0);
+        assert_eq!(half_bits(1.), 0x3c00);
+        assert_eq!(half_bits(0.5), 0x3800);
+        assert_eq!(half_bits(1.5), 0x3e00);
+    }
+
+    #[test]
+    fn gathering_uniform_light_returns_it_on_every_side() {
+        let mut cube = Cube::default();
+        for ray in 0..RAYS as u16 {
+            gather(&mut cube, scene_dir(ray), Vec3::ONE);
+        }
+        for side in cube {
+            assert!((side.x - 1.).abs() < 0.06, "{side}");
+        }
+    }
+
+    /// Open ground keeps the light it had from the flat ambient level.
+    #[test]
+    fn open_ground_matches_the_flat_ambient_light() {
+        for (dir, tint) in [
+            (Vec3::Y, Vec3::ONE),
+            (vec3(0.7, 0.3, 0.2), vec3(0.4, 0.5, 0.8)),
+        ] {
+            let sun = Sun {
+                dir: dir.normalize(),
+                ambient_tint: tint,
+                ..noon()
+            };
+            let mut cube = Cube::default();
+            let scale = sky_scale(&sun);
+            for ray in (0..RAYS as u16).filter(|r| scene_dir(*r).y > 0.) {
+                gather(
+                    &mut cube,
+                    scene_dir(ray),
+                    sky_colour(scene_dir(ray), &sun) * scale,
+                );
+            }
+            let ratio = cube[2].dot(LUMA) / (AMBIENT_SHARE * tint.dot(LUMA));
+            assert!((ratio - 1.).abs() < 0.1, "{dir}: {ratio}");
+        }
+    }
+
+    /// The Embassy hall is roofed. The street outside sees the sky.
+    #[test]
+    fn a_street_gets_more_sky_than_a_hall() {
+        let map = crate::sim::Level::Embassy.build();
+        let mut scene = Scene::new(&map, noon());
+        scene.map.5.lights.clear();
+        let hall = scene.trace(vec3(0., 1.6, -24.)).0[2];
+        let street = scene.trace(vec3(6., 1.6, 7.)).0[2];
+        assert!(street.dot(LUMA) > 0.6 * AMBIENT_SHARE, "street {street}");
+        assert!(hall.dot(LUMA) < street.dot(LUMA) * 0.3, "hall {hall}");
+    }
+
+    #[test]
+    fn every_bundled_map_fits_the_cell_budget_around_its_spawns() {
+        use crate::sim::Level;
+        for level in [Level::Range, Level::Embassy, Level::Castle] {
+            let map = level.build();
+            let grid = Grid::around(&map);
+            assert!(grid.len() <= MAX_CELLS && grid.cell.is_finite());
+            for i in [0, grid.len() / 2, grid.len() - 1] {
+                assert_eq!(grid.containing(grid.centre(i)), Some(i));
+            }
+            for &[x, z] in &map.5.spawns {
+                let y = grid.min.y + 1.;
+                assert!(
+                    grid.containing(vec3(x, y, z)).is_some(),
+                    "{level:?} {x} {z}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn walls_borrow_light_from_open_neighbours() {
+        let grid = Grid {
+            min: Vec3::ZERO,
+            cell: Vec3::ONE,
+            count: uvec3(3, 1, 1),
+        };
+        let mut cubes = vec![[Vec3::ONE; 6], Cube::default(), [Vec3::splat(3.); 6]];
+        fill_closed(&grid, &[true, false, true], &mut cubes);
+        assert_eq!(cubes[1], [Vec3::splat(2.); 6]);
+    }
+}

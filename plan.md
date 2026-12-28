@@ -497,7 +497,7 @@ Live multiplayer and other hardware remain unverified.
 
 ## FPS-18 · Raise the frame rate floor to 110 FPS
 
-IN PROGRESS. First Contact pins obeleh/bevy 3365813. A steady 110 FPS
+IN PROGRESS. First Contact pins obeleh/bevy de98411. A steady 110 FPS
 floor remains unverified. A slow interval exceeds 1000/110 ms. Track counts and
 streaks alongside 1% lows, p99, max and the 5 ms goal. On the prior
 six-bot run 30 of 41 misses were in West Alley. Target p99 at or

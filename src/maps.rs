@@ -855,6 +855,19 @@ impl TerrainMesh {
         let mut best = limit;
         let mut hit = None;
         for r in r0..=r1 {
+            // Only the columns that the ray crosses within this row, plus one
+            // to each side for rounding.
+            let (mut c0, mut c1) = (c0, c1);
+            if dir.z.abs() > 1e-6 {
+                let x = |r: usize| {
+                    let z = min_z + r as f32 * self.cell_size;
+                    let t = ((z - origin.z) / dir.z).clamp(0., limit);
+                    (origin.x + dir.x * t - min_x) / self.cell_size
+                };
+                let (x0, x1) = (x(r), x(r + 1));
+                c0 = c0.max((x0.min(x1).floor() - 1.).max(0.) as usize);
+                c1 = c1.min((x0.max(x1).floor() + 1.).max(0.) as usize);
+            }
             for c in c0..=c1 {
                 for (a, b, d) in self.cell_triangles(c, r) {
                     if let Some((t, n)) = ray_triangle(origin, dir, a, b, d, best) {
@@ -4172,6 +4185,51 @@ mod tests {
             uv_scale: 6.0,
         });
         assert!(map.to_range(Level::Range).is_err());
+    }
+
+    /// `cast_ray` skips the columns a ray does not cross. It must still find
+    /// what a test of every triangle finds.
+    #[test]
+    fn terrain_rays_match_a_test_of_every_triangle() {
+        let (cols, rows) = (23, 17);
+        let terrain = TerrainMesh {
+            origin: [-20., -15.],
+            cell_size: 1.7,
+            cols,
+            rows,
+            heights: (0..cols * rows)
+                .map(|i| 2.5 * (i as f32 * 12.9898).sin())
+                .collect(),
+            texture: Texture::Soil,
+            color: 0xffffff,
+            uv_scale: 1.,
+        };
+        let mut hits = 0;
+        for i in 0..4000 {
+            let r = |k: f32| ((i as f32 + 1.) * k).sin();
+            let origin = Vec3::new(24. * r(1.37), 3. + 3. * r(2.11), 20. * r(3.73));
+            // Include rays along the grid axes.
+            let dir = match i % 8 {
+                0 => Vec3::new(1., -0.1, 0.),
+                1 => Vec3::new(0., -0.1, -1.),
+                _ => Vec3::new(r(5.19), 0.5 * r(7.77), r(9.31)),
+            }
+            .normalize();
+            let mut best = 45.;
+            let mut expected = None;
+            for (r, c) in (0..rows - 1).flat_map(|r| (0..cols - 1).map(move |c| (r, c))) {
+                for (a, b, d) in terrain.cell_triangles(c, r) {
+                    if let Some((t, _)) = ray_triangle(origin, dir, a, b, d, best) {
+                        best = t;
+                        expected = Some(t);
+                    }
+                }
+            }
+            hits += expected.is_some() as usize;
+            let found = terrain.cast_ray(origin, dir, 45.).map(|(t, _)| t);
+            assert_eq!(found, expected, "{origin} {dir}");
+        }
+        assert!(hits > 500, "{hits}");
     }
 
     #[test]

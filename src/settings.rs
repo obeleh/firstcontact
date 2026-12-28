@@ -620,6 +620,9 @@ struct SavedConfig {
     /// GPU occlusion culling on the world camera (#169); set only in settings.cfg.
     #[serde(skip)]
     occlusion_culling: bool,
+    /// HDR colour, bloom and baked indirect light; set only in settings.cfg.
+    #[serde(skip)]
+    enhanced_lighting: bool,
     /// Screen-space ambient occlusion on the world camera (#172).
     #[serde(default)]
     ambient_occlusion: bool,
@@ -793,6 +796,14 @@ fn to_text(cfg: &SavedConfig) -> String {
         cfg.occlusion_culling
     );
     out += &format!(
+        "# classic (default) or enhanced: HDR, bloom and light bounced off the map (experimental)\nlighting = {}\n",
+        if cfg.enhanced_lighting {
+            "enhanced"
+        } else {
+            "classic"
+        }
+    );
+    out += &format!(
         "design_agent = {}\ndesign_preload = {}\ndesign_auto_apply = {}\n",
         if cfg.agent.claude { "Claude" } else { "Codex" },
         !cfg.agent.skip_preload,
@@ -846,6 +857,7 @@ fn from_text(text: &str) -> SavedConfig {
         anti_aliasing: AntiAliasing::Msaa,
         dynamic: Dynamic::default(),
         occlusion_culling: false,
+        enhanced_lighting: false,
         ambient_occlusion: false,
         max_fps: None,
         raw_mouse: default_raw_mouse(),
@@ -901,6 +913,7 @@ fn from_text(text: &str) -> SavedConfig {
                     cfg.dynamic = cfg.dynamic.validated();
                 }
                 "occlusion_culling" => cfg.occlusion_culling = value.parse().unwrap_or(false),
+                "lighting" => cfg.enhanced_lighting = value.eq_ignore_ascii_case("enhanced"),
                 "raw_mouse" => cfg.raw_mouse = value.parse().unwrap_or(cfg.raw_mouse),
                 "design_agent"
                     if value.eq_ignore_ascii_case("Claude")
@@ -987,6 +1000,7 @@ fn load_saved() -> SavedConfig {
             anti_aliasing: AntiAliasing::Msaa,
             dynamic: Dynamic::default(),
             occlusion_culling: false,
+            enhanced_lighting: false,
             ambient_occlusion: false,
             max_fps: None,
             raw_mouse: default_raw_mouse(),
@@ -1011,6 +1025,7 @@ fn load_saved() -> SavedConfig {
                 anti_aliasing: AntiAliasing::Msaa,
                 dynamic: Dynamic::default(),
                 occlusion_culling: false,
+                enhanced_lighting: false,
                 ambient_occlusion: false,
                 max_fps: None,
                 raw_mouse: default_raw_mouse(),
@@ -1031,6 +1046,7 @@ fn load_saved() -> SavedConfig {
             anti_aliasing: AntiAliasing::Msaa,
             dynamic: Dynamic::default(),
             occlusion_culling: false,
+            enhanced_lighting: false,
             ambient_occlusion: false,
             max_fps: None,
             raw_mouse: default_raw_mouse(),
@@ -1153,6 +1169,7 @@ fn saved_from(
         anti_aliasing: AntiAliasing::Msaa,
         dynamic: Dynamic::default(),
         occlusion_culling: false,
+        enhanced_lighting: false,
         ambient_occlusion: false,
         max_fps: None,
         raw_mouse: default_raw_mouse(),
@@ -1205,6 +1222,8 @@ pub(super) struct Settings {
     anti_aliasing: AntiAliasing,
     /// Set only in settings.cfg; see [`Settings::occlusion_culling`].
     occlusion_culling: bool,
+    /// Set only in settings.cfg; see [`Settings::enhanced_lighting`].
+    enhanced_lighting: bool,
     // UI state.
     tab: Tab,
     category: Category,
@@ -1252,6 +1271,7 @@ impl Default for Settings {
             fullscreen: saved.fullscreen,
             anti_aliasing: saved.anti_aliasing,
             occlusion_culling: saved.occlusion_culling,
+            enhanced_lighting: saved.enhanced_lighting,
             tab: Tab::Controls,
             category: Category::Movement,
             selected: Target::Key(0),
@@ -1396,6 +1416,15 @@ impl Settings {
         self.anti_aliasing
     }
 
+    /// Whether to light the world with HDR colour, bloom and baked bounce
+    /// light, read at start.
+    pub(super) fn enhanced_lighting(&self) -> bool {
+        // Lets a scripted capture compare both without a second settings.cfg.
+        std::env::var("FC_LIGHTING").map_or(self.enhanced_lighting, |v| {
+            v.eq_ignore_ascii_case("enhanced")
+        })
+    }
+
     /// Whether the world camera skips hidden scenery, read at start (#169).
     pub(super) fn occlusion_culling(&self) -> bool {
         self.occlusion_culling
@@ -1478,6 +1507,7 @@ impl Settings {
         saved.anti_aliasing = self.anti_aliasing;
         saved.dynamic = self.dynamic;
         saved.occlusion_culling = self.occlusion_culling;
+        saved.enhanced_lighting = self.enhanced_lighting;
         saved.ambient_occlusion = self.ambient_occlusion;
         saved.max_fps = self.max_fps;
         saved.raw_mouse = self.raw_mouse;
@@ -3650,6 +3680,7 @@ impl Settings {
             anti_aliasing: AntiAliasing::Msaa,
             dynamic: Dynamic::default(),
             occlusion_culling: false,
+            enhanced_lighting: false,
             ambient_occlusion: false,
             max_fps: None,
             raw_mouse: default_raw_mouse(),
@@ -3689,6 +3720,7 @@ impl Settings {
             fullscreen: true,
             anti_aliasing: AntiAliasing::Msaa,
             occlusion_culling: false,
+            enhanced_lighting: false,
             tab: Tab::Controls,
             category: Category::Movement,
             selected: Target::Key(0),
@@ -3728,6 +3760,17 @@ mod tests {
         let text = to_text(&on);
         assert!(text.contains("\nocclusion_culling = true\n"), "{text}");
         assert!(from_text(&text).occlusion_culling);
+    }
+
+    #[test]
+    fn enhanced_lighting_defaults_off_and_round_trips() {
+        assert!(!from_text("").enhanced_lighting);
+        assert!(!from_text("lighting = maybe\n").enhanced_lighting);
+        let on = from_text("lighting = Enhanced\n");
+        assert!(on.enhanced_lighting);
+        let text = to_text(&on);
+        assert!(text.contains("\nlighting = enhanced\n"), "{text}");
+        assert!(from_text(&text).enhanced_lighting);
     }
 
     #[test]
