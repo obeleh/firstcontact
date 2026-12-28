@@ -11,6 +11,15 @@ Read plan.md before changing the project. Start with the first unblocked task. S
 - Close each GitHub issue you implement once its requirements are met. Include the commit and verification result, then confirm the issue is closed. Leave partial work open and report remaining work or permission blockers.
 - When asked to work through the GitHub issues one by one, follow [the issue loop guide](docs/issue-loop.md). It covers claiming issues alongside other sessions, verifying changes, landing them on main and closing the issues.
 
+## Visual quality
+
+Aim for high-quality, grounded realism in every new or updated map, building, prop, weapon and character. Simple geometry is useful for blocking out scale and testing collision. Replace visible placeholders before calling the art finished.
+
+1. Follow the [art review guide](.agents/skills/first-contact-art/SKILL.md). Start with the approved concept or generate a target before changing the art. Preserve the map layout and the subject’s identity unless the brief calls for a redesign.
+2. On maps, check scale, material transitions, lighting and how objects meet the ground. On models, check silhouettes, joints, grip and surface detail at gameplay distances. Keep sightlines, collision and frame times playable.
+3. Compare matched in-game views against the target at normal playing distance, up close and from a difficult angle. Check motion. Fix the largest visible gap and render again until **every view scores at least 8/10** using the guide. Respect higher targets in the brief.
+4. Include the target, before and after captures, scores and remaining gaps in the PR. If you cannot run the visual review, mark it pending and say what blocked it.
+
 ## Commits
 
 Conventional Commits are required. Leave the game package version unchanged. Release CI assigns versions after merge. Follow [the local commit workflow](CLAUDE.md) and use `git fc-commit` after staging.
