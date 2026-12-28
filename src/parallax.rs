@@ -1,10 +1,10 @@
-//! Parallax occlusion mapping on masonry and paving: mortar joints and the
-//! gaps between cobbles hide parts of the stones next to them as the view
-//! angle changes. High and Native only; the Performance preset keeps flat
+//! Parallax occlusion mapping on masonry, paving, timber, metal, roof
+//! ballast and soil: mortar joints, plank seams and the gaps between stones
+//! hide parts of the surface next to them as the view angle changes. High and Native only; the Performance preset keeps flat
 //! texture lookups. `FC_PARALLAX=0` turns it off on every preset, for
 //! matched benchmark runs.
 //!
-//! The depth maps are Poly Haven CC0 displacement maps (assets/CREDITS.md),
+//! Most depth maps are Poly Haven CC0 displacement maps (assets/CREDITS.md),
 //! inverted because Bevy reads white as deepest. The fork fades the effect
 //! out with distance, so only nearby surfaces pay for the ray march.
 use super::scene::Detail;
@@ -14,10 +14,33 @@ use bevy::prelude::*;
 use bevy::render::render_resource::TextureFormat;
 use std::collections::HashMap;
 
-/// Parallax materials from the current map: material, base colour texture
-/// and the world-space metres one repeat of that texture covers.
+/// Parallax materials of the spawned map: base colour texture and the
+/// world-space metres one repeat of that texture covers. Spawners add to
+/// it with [`register`]; entries of freed materials are dropped.
 #[derive(Resource, Default)]
-pub struct Surfaces(pub Vec<(AssetId<StandardMaterial>, &'static str, f32)>);
+pub struct Surfaces(pub HashMap<AssetId<StandardMaterial>, (&'static str, f32)>);
+
+/// Hands a material to the parallax pass if its texture has a depth map.
+/// A material shared by surfaces with different repeats keeps the longest
+/// period, so its relief is never deeper than intended.
+pub fn register(
+    commands: &mut Commands,
+    material: AssetId<StandardMaterial>,
+    texture: &'static str,
+    period: f32,
+) {
+    if relief(texture).is_none() {
+        return;
+    }
+    commands.queue(move |world: &mut World| {
+        world
+            .get_resource_or_init::<Surfaces>()
+            .0
+            .entry(material)
+            .and_modify(|e| e.1 = e.1.max(period))
+            .or_insert((texture, period));
+    });
+}
 
 /// Whether parallax mapping may run at all (`FC_PARALLAX`).
 #[derive(Resource)]
@@ -26,19 +49,72 @@ pub struct Enabled(pub bool);
 /// Ray-march layers at the most grazing view. Steeper views use fewer.
 const LAYERS: f32 = 12.;
 
-/// The depth map for a base colour texture and the real depth of its
-/// deepest joint, in metres. Kept small: silhouettes stay flat, so deeper
-/// relief would show at kerb edges and wall corners.
+/// Base colour texture, its depth map and the real depth of its deepest
+/// joint, in metres. Kept small: silhouettes stay flat, so deeper relief
+/// would show at kerb edges and wall corners.
+const RELIEF: &[(&str, &str, f32)] = &[
+    (
+        "cobblestone_square.jpg",
+        "cobblestone_square-depth.png",
+        0.02,
+    ),
+    ("red_brick_03.jpg", "red_brick_03-depth.png", 0.012),
+    ("large_red_bricks.jpg", "large_red_bricks-depth.png", 0.012),
+    ("old_sandstone_02.jpg", "old_sandstone_02-depth.png", 0.015),
+    (
+        "concrete_pavement_02.jpg",
+        "concrete_pavement_02-depth.png",
+        0.006,
+    ),
+    ("grey_roof_tiles.jpg", "grey_roof_tiles-depth.png", 0.02),
+    ("wood_plank_wall.jpg", "wood_plank_wall-depth.png", 0.01),
+    ("wood.jpg", "wood-depth.png", 0.008),
+    (
+        "painted_metal_shutter.jpg",
+        "painted_metal_shutter-depth.png",
+        0.012,
+    ),
+    (
+        "cracked_concrete_wall.jpg",
+        "cracked_concrete_wall-depth.png",
+        0.008,
+    ),
+    // The 1K diffuse of Red Brick 03 (assets/CREDITS.md).
+    ("brick.jpg", "red_brick_03-depth.png", 0.012),
+    ("gravel.png", "gravel-depth.png", 0.015),
+    ("fc-track.jpg", "fc-track-depth.png", 0.02),
+    ("fc-ground.jpg", "fc-ground-depth.png", 0.015),
+];
+
+/// Tiled surface textures that stay flat. Their relief would shift less
+/// than one texel at a grazing view, or a normal map already carries it.
+#[cfg(test)]
+const FLAT: &[&str] = &[
+    "asphalt_02.jpg",   // Fine grit over a six-metre repeat.
+    "marble_tiles.jpg", // Polished.
+    "clay_plaster.jpg", // Smooth render; derived normal map.
+    "embassy-lime.jpg", // Smooth limewash; derived normal map.
+    "sand.jpg",         // Dune terrain; dune-normal.png.
+    "cedar-post.png",   // Fine bark grain on round temple posts.
+];
+
+/// Whether a base colour texture gets a depth map.
+pub fn has_relief(texture: &str) -> bool {
+    relief(texture).is_some()
+}
+
+/// Whether a base colour texture has either a depth map or a reason to
+/// stay flat.
+#[cfg(test)]
+pub fn covered(texture: &str) -> bool {
+    has_relief(texture) || FLAT.contains(&texture)
+}
+
 fn relief(texture: &str) -> Option<(&'static str, f32)> {
-    Some(match texture {
-        "cobblestone_square.jpg" => ("cobblestone_square-depth.png", 0.02),
-        "red_brick_03.jpg" => ("red_brick_03-depth.png", 0.012),
-        "large_red_bricks.jpg" => ("large_red_bricks-depth.png", 0.012),
-        "old_sandstone_02.jpg" => ("old_sandstone_02-depth.png", 0.015),
-        "concrete_pavement_02.jpg" => ("concrete_pavement_02-depth.png", 0.006),
-        "grey_roof_tiles.jpg" => ("grey_roof_tiles-depth.png", 0.02),
-        _ => return None,
-    })
+    RELIEF
+        .iter()
+        .find(|r| r.0 == texture)
+        .map(|&(_, file, depth)| (file, depth))
 }
 
 /// Bevy's depth scale is relative to one texture repeat.
@@ -58,7 +134,7 @@ pub fn plugin(app: &mut App) {
 struct Loaded(HashMap<&'static str, Handle<Image>>);
 
 fn apply(
-    surfaces: Res<Surfaces>,
+    mut surfaces: ResMut<Surfaces>,
     detail: Res<Detail>,
     enabled: Res<Enabled>,
     assets: Res<AssetServer>,
@@ -68,8 +144,13 @@ fn apply(
     if !(surfaces.is_changed() || detail.is_changed() || enabled.is_changed()) {
         return;
     }
+    // The previous map's materials are gone once its meshes despawn.
+    surfaces
+        .bypass_change_detection()
+        .0
+        .retain(|id, _| materials.get(*id).is_some());
     let on = enabled.0 && *detail != Detail::Performance;
-    for &(id, texture, period) in &surfaces.0 {
+    for (&id, &(texture, period)) in &surfaces.0 {
         let Some((file, depth)) = relief(texture) else {
             continue;
         };
@@ -114,8 +195,8 @@ fn mip_depth_maps(
 ) {
     let pending: std::collections::HashSet<_> = surfaces
         .0
-        .iter()
-        .filter_map(|(id, _, _)| materials.get(*id)?.depth_map.as_ref().map(Handle::id))
+        .keys()
+        .filter_map(|id| materials.get(*id)?.depth_map.as_ref().map(Handle::id))
         .filter(|id| !done.contains(id))
         .collect();
     for id in pending {
@@ -200,10 +281,8 @@ mod tests {
     fn every_depth_map_ships_with_its_credit() {
         let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
         let credits = std::fs::read_to_string(assets.join("CREDITS.md")).unwrap();
-        for texture in crate::map_art::FILES.iter().map(|f| f.0) {
-            let Some((file, depth)) = relief(texture) else {
-                continue;
-            };
+        for &(texture, file, depth) in RELIEF {
+            assert!(assets.join(texture).exists(), "{texture}");
             let png = std::fs::read(assets.join(file)).unwrap_or_else(|_| panic!("{file}"));
             // IHDR colour type 0: greyscale, bit depth 8.
             assert_eq!((png[24], png[25]), (8, 0), "{file}");
@@ -211,6 +290,23 @@ mod tests {
             // Silhouettes stay flat, so deeper joints would show at edges.
             assert!(depth <= 0.02, "{file}");
         }
+    }
+
+    /// A material shared by props of different repeats keeps the longest
+    /// period; textures without a depth map are not tracked at all.
+    #[test]
+    fn register_keeps_the_shallowest_relief() {
+        let mut world = World::new();
+        let (planks, plaster) = (AssetId::default(), AssetId::invalid());
+        let mut commands = world.commands();
+        register(&mut commands, planks, "wood_plank_wall.jpg", 2.4);
+        register(&mut commands, planks, "wood_plank_wall.jpg", 4.0);
+        register(&mut commands, planks, "wood_plank_wall.jpg", 1.0);
+        register(&mut commands, plaster, "clay_plaster.jpg", 3.0);
+        world.flush();
+        let surfaces = &world.resource::<Surfaces>().0;
+        assert_eq!(surfaces.len(), 1);
+        assert_eq!(surfaces[&planks], ("wood_plank_wall.jpg", 4.0));
     }
 
     /// Performance pays nothing; High and Native get the depth maps, also
@@ -229,10 +325,10 @@ mod tests {
         let mut materials = app.world_mut().resource_mut::<Assets<StandardMaterial>>();
         let handles = [(); 2].map(|_| materials.add(StandardMaterial::default()));
         let [cobbles, plaster] = handles.each_ref().map(Handle::id);
-        app.insert_resource(Surfaces(vec![
-            (cobbles, "cobblestone_square.jpg", 2.4),
-            (plaster, "clay_plaster.jpg", 3.0),
-        ]));
+        app.insert_resource(Surfaces(HashMap::from([
+            (cobbles, ("cobblestone_square.jpg", 2.4)),
+            (plaster, ("clay_plaster.jpg", 3.0)),
+        ])));
         let depth = |app: &App, id| {
             let material = app
                 .world()

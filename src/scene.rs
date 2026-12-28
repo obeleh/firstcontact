@@ -1839,8 +1839,6 @@ fn spawn_solids(
     let cube = meshes.add(Cuboid::default());
     let disc = meshes.add(Cylinder::new(0.5, 1.));
     let mut palette = std::collections::HashMap::new();
-    // Materials that may get parallax mapping: texture and world period.
-    let mut relief = Vec::new();
     use bevy::image::{
         ImageAddressMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor,
     };
@@ -1861,6 +1859,7 @@ fn spawn_solids(
         {
             path = "embassy-lime.jpg".into();
         }
+        let bundled = path == file;
         let texture = assets
             .load_builder()
             .with_settings(|settings: &mut ImageLoaderSettings| {
@@ -1926,10 +1925,16 @@ fn spawn_solids(
                 });
         }
         // Other maps stretch palette textures per colour, so only Embassy
-        // has one world period per material.
-        if map.3 == Level::Embassy {
+        // has one world period per material. Installed art and the lime
+        // finish have no depth map of their own.
+        if map.3 == Level::Embassy && bundled {
             let name = map.0.iter().find(|s| s.color == rgb).map_or("", |s| s.name);
-            relief.push((material.id(), file, embassy_texture_period(rgb, name)));
+            super::parallax::register(
+                commands.commands_mut(),
+                material.id(),
+                file,
+                embassy_texture_period(rgb, name),
+            );
         }
         palette.insert(rgb, material);
     }
@@ -1969,15 +1974,17 @@ fn spawn_solids(
                     });
                     if map.3 == Level::Embassy {
                         let period = embassy_texture_period(s.color, s.name);
-                        relief.push((material.id(), tex_path, period));
+                        super::parallax::register(
+                            commands.commands_mut(),
+                            material.id(),
+                            tex_path,
+                            period,
+                        );
                     }
                     material
                 });
         }
     }
-    commands
-        .commands_mut()
-        .insert_resource(super::parallax::Surfaces(std::mem::take(&mut relief)));
     let wheel_mesh = map
         .1
         .iter()
@@ -2131,12 +2138,9 @@ fn spawn_solids(
                 },
                 ..default()
             });
-            relief.push((mat.id(), tex_path, period));
+            super::parallax::register(commands.commands_mut(), mat.id(), tex_path, period);
             commands.spawn((Mesh3d(mesh), MeshMaterial3d(mat), Transform::default()));
         }
-        commands
-            .commands_mut()
-            .insert_resource(super::parallax::Surfaces(relief));
 
         return;
     }
@@ -2380,6 +2384,9 @@ fn spawn_doors(
             })
         };
         let slab = finish(super::door_art::Finish::Paint(1.));
+        if !door.painted {
+            super::parallax::register(commands.commands_mut(), slab.id(), path, period);
+        }
         let parts: Vec<_> = door
             .style
             .map(|style| super::door_art::parts(style, leaf.size))
@@ -2831,9 +2838,10 @@ fn spawn_map_visuals(
         }
         // Detail follows the terrain under changing moonlight, without
         // floating geometry or any extra collision on the dune slopes.
-        let normal_map_texture = (terrain.texture == crate::sim::maps::Texture::Sand
-            && mesh.generate_tangents().is_ok())
-        .then(|| load_tiled_image(assets, "dune-normal.png", false));
+        // Tangents also carry the parallax depth map of soil and track.
+        let tangents = mesh.generate_tangents().is_ok();
+        let normal_map_texture = (terrain.texture == crate::sim::maps::Texture::Sand && tangents)
+            .then(|| load_tiled_image(assets, "dune-normal.png", false));
         let mat = materials.add(StandardMaterial {
             normal_map_texture,
             base_color: color(terrain.color),
@@ -2842,6 +2850,15 @@ fn spawn_map_visuals(
             reflectance: MATTE_REFLECTANCE,
             ..default()
         });
+        // The terrain UVs repeat once per `uv_scale` metres.
+        if tangents {
+            super::parallax::register(
+                commands.commands_mut(),
+                mat.id(),
+                tex_path,
+                terrain.uv_scale,
+            );
+        }
         commands.spawn((
             Mesh3d(meshes.add(mesh)),
             MeshMaterial3d(mat),
@@ -3023,6 +3040,9 @@ fn spawn_details(
         }
         let m = &prop.material;
         let pantile = m.texture == Some(Texture::RoofTile) && visuals.name == "waldau";
+        let cedar = visuals.name == "temple"
+            && prop.shape == Shape::Cylinder
+            && m.texture == Some(Texture::Wood);
         // Match only the original floor finish. A designer's recolour,
         // custom UV scale or uploaded replacement must take precedence.
         let hall = !hall_done
@@ -3053,10 +3073,7 @@ fn spawn_details(
         } else if let Some((_, handle)) = palette.iter().find(|(key, _)| *key == m) {
             Handle::clone(handle)
         } else {
-            let texture = if visuals.name == "temple"
-                && prop.shape == Shape::Cylinder
-                && m.texture == Some(Texture::Wood)
-            {
+            let texture = if cedar {
                 Some("cedar-post.png")
             } else if pantile {
                 Some("pantile.png")
@@ -3115,6 +3132,19 @@ fn spawn_details(
             palette.push((m, handle.clone()));
             handle
         };
+        let relief_texture = m
+            .texture
+            .as_ref()
+            .map(texture_asset_path)
+            .filter(|&t| super::parallax::has_relief(t) && !hall && !pantile && !cedar);
+        if let Some(texture) = relief_texture {
+            super::parallax::register(
+                commands.commands_mut(),
+                material.id(),
+                texture,
+                prop_texture_period(prop),
+            );
+        }
         if cells.is_some() && prop.sway.is_none() && groups.surface(prop, &material) {
             continue;
         }
@@ -3254,6 +3284,14 @@ fn spawn_details(
             Shape::Sphere => sphere.clone(),
             Shape::Culm => culm.as_ref().expect("culm meshes").0.clone(),
         };
+        // Shared shapes gain tangents once, the first time a relief
+        // texture lands on them.
+        if relief_texture.is_some()
+            && let Some(mut shape) = meshes.get_mut(&mesh)
+            && !shape.contains_attribute(Mesh::ATTRIBUTE_TANGENT)
+        {
+            let _ = shape.generate_tangents();
+        }
         let mut entity = commands.spawn((
             Mesh3d(mesh),
             MeshMaterial3d(material),
@@ -3352,6 +3390,16 @@ fn load_tiled_image(assets: &AssetServer, path: &'static str, srgb: bool) -> Han
 }
 
 /// World-space metres covered by one repeat of an Embassy solid's texture.
+/// World metres per texture repeat on a decoration: its size over its
+/// repeats, on the axis with the longest repeat, so relief errs shallow.
+fn prop_texture_period(prop: &crate::sim::maps::Decoration) -> f32 {
+    let repeats = prop.texture_repeats.unwrap_or([1.; 3]);
+    (0..3)
+        .filter(|&i| repeats[i] > 0.05)
+        .map(|i| prop.size[i].abs() / repeats[i])
+        .fold(0., f32::max)
+}
+
 fn embassy_texture_period(color: u32, name: &str) -> f32 {
     match color {
         0x8f4a35 | 0x5e3523 | 0x986451 | 0x958c76 => 1.8,
@@ -5534,6 +5582,25 @@ mod tests {
 
     /// Every material a map draws, after spawning it the way the client does.
     fn drawn_materials(map: &Range) -> Vec<StandardMaterial> {
+        let mut world = spawned(map);
+        let handles = drawn_handles(&mut world);
+        let materials = world.resource::<Assets<StandardMaterial>>();
+        handles
+            .iter()
+            .filter_map(|h| materials.get(h).cloned())
+            .collect()
+    }
+
+    fn drawn_handles(world: &mut World) -> Vec<Handle<StandardMaterial>> {
+        world
+            .query::<&MeshMaterial3d<StandardMaterial>>()
+            .iter(world)
+            .map(|m| m.0.clone())
+            .collect()
+    }
+
+    /// A world with the map spawned the way the client does.
+    fn spawned(map: &Range) -> World {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, AssetPlugin::default()))
             .init_asset::<Mesh>()
@@ -5566,21 +5633,95 @@ mod tests {
             });
         });
         world.flush();
-        let handles: Vec<_> = world
-            .query::<&MeshMaterial3d<StandardMaterial>>()
-            .iter(world)
-            .map(|m| m.0.clone())
-            .collect();
-        let materials = world.resource::<Assets<StandardMaterial>>();
-        handles
-            .iter()
-            .filter_map(|h| materials.get(h).cloned())
-            .collect()
+        std::mem::take(world)
     }
 
     fn colour_file(material: &StandardMaterial) -> Option<String> {
         let path = material.base_color_texture.as_ref()?.path()?;
         Some(path.path().file_name()?.to_str()?.to_owned())
+    }
+
+    fn bundled_maps() -> Vec<(String, Range)> {
+        let mut maps: Vec<(String, Range)> = [Level::Range, Level::Embassy]
+            .into_iter()
+            .map(|level| (format!("{level:?}"), level.build()))
+            .collect();
+        for slug in ["waldau", "oasis", "temple"] {
+            let bytes = std::fs::read(format!("assets/maps/{slug}.map.json")).unwrap();
+            let file: crate::sim::maps::MapFile = serde_json::from_slice(&bytes).unwrap();
+            maps.push((slug.into(), file.to_range(Level::Castle).unwrap()));
+        }
+        maps
+    }
+
+    /// Every tiled surface a bundled map draws either has a depth map or
+    /// is listed as flat, and each material with a depth map is handed to
+    /// the parallax pass with the world period of its texture.
+    #[test]
+    fn every_relief_surface_on_the_bundled_maps_gets_its_depth_map() {
+        use super::super::parallax::{Surfaces, covered, has_relief};
+        // Cut-outs, decals, sky and water are not tiled relief surfaces.
+        let decor = [
+            "sky.jpg",
+            "caustics.jpg",
+            "damask.jpg",
+            "gallery.jpg",
+            "bamboo.png",
+            "bamboo-leaf.png",
+            "cherry-spray.png",
+            "cherry-trail.png",
+            "geranium.png",
+            "reed-bed.png",
+            "date-leaf.png",
+            "limewash.png",
+            "casement.png",
+            "shopfront.png",
+            "pantile.png",
+        ];
+        let mut missing = std::collections::BTreeSet::new();
+        for (name, map) in &bundled_maps() {
+            let mut world = spawned(map);
+            let drawn: Vec<_> = world
+                .query::<(&Mesh3d, &MeshMaterial3d<StandardMaterial>)>()
+                .iter(&world)
+                .map(|(mesh, mat)| (mesh.0.clone(), mat.0.clone()))
+                .collect();
+            let registered = &world.resource::<Surfaces>().0;
+            let materials = world.resource::<Assets<StandardMaterial>>();
+            let meshes = world.resource::<Assets<Mesh>>();
+            for (mesh, handle) in drawn {
+                let Some(file) = materials.get(&handle).and_then(colour_file) else {
+                    continue;
+                };
+                if !(covered(&file) || decor.contains(&file.as_str())) {
+                    missing.insert(format!("{name}: {file} is neither relief nor flat"));
+                }
+                // Range stretches its few textures per solid, and installed
+                // map art has no world period.
+                if map.3 == Level::Range || !has_relief(&file) {
+                    continue;
+                }
+                let tangents = meshes
+                    .get(&mesh)
+                    .is_some_and(|m| m.contains_attribute(Mesh::ATTRIBUTE_TANGENT));
+                match registered.get(&handle.id()) {
+                    None if tangents => {
+                        missing.insert(format!("{name}: {file} has no parallax entry"));
+                    }
+                    None => {
+                        missing.insert(format!("{name}: {file} mesh has no tangents"));
+                    }
+                    Some(&(texture, period)) => {
+                        assert_eq!(texture, file, "{name}");
+                        assert!(period > 0., "{name}: {file} {period}");
+                        if !tangents {
+                            missing.insert(format!("{name}: {file} registered without tangents"));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(missing.is_empty(), "{missing:#?}");
     }
 
     /// Bevy's default reflectance gives rough ground a full white grazing
@@ -5600,16 +5741,7 @@ mod tests {
             texture_asset_path(&Texture::Soil),
             texture_asset_path(&Texture::Sand),
         ];
-        let mut maps: Vec<(String, Range)> = [Level::Range, Level::Embassy]
-            .into_iter()
-            .map(|level| (format!("{level:?}"), level.build()))
-            .collect();
-        for slug in ["waldau", "oasis", "temple"] {
-            let bytes = std::fs::read(format!("assets/maps/{slug}.map.json")).unwrap();
-            let file: crate::sim::maps::MapFile = serde_json::from_slice(&bytes).unwrap();
-            maps.push((slug.into(), file.to_range(Level::Castle).unwrap()));
-        }
-        for (name, map) in &maps {
+        for (name, map) in &bundled_maps() {
             let drawn = drawn_materials(map);
             let on_ground: Vec<_> = drawn
                 .iter()
