@@ -145,6 +145,57 @@ pub fn moon_image(images: &mut Assets<Image>) -> Handle<Image> {
     })
 }
 
+#[derive(Component)]
+pub struct LowSun;
+
+pub fn sunlight_image(images: &mut Assets<Image>) -> Handle<Image> {
+    radial_image::<512>(images, |d| {
+        let r = (d - 0.012).max(0.);
+        (0.39 * (-90. * r).exp() + 0.39 * (-8. * r).exp() + 0.59 * (-1.2 * r).exp())
+            * (1. - d).max(0.)
+    })
+}
+
+// Keep the aureole at optical infinity as the player crosses the map.
+// Ordinary depth testing lets walls and leaves break the silhouette.
+fn low_sun(
+    sky: Res<Sky>,
+    camera: Query<&Transform, (With<Camera3d>, Without<LowSun>)>,
+    mut suns: Query<
+        (
+            &MeshMaterial3d<StandardMaterial>,
+            &mut Transform,
+            &mut Visibility,
+        ),
+        With<LowSun>,
+    >,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let Ok(eye) = camera.single() else { return };
+    let a = sky.now;
+    let light = Vec3::from_array(a.sun_direction).normalize_or(Vec3::Y);
+    let strength = ((0.32 - light.y) * 5.).clamp(0., 1.)
+        * ((a.sun_illuminance - 20000.) / 24000.).clamp(0., 4.);
+    for (handle, mut pose, mut visible) in &mut suns {
+        if a.overcast || light.y <= 0. || strength <= 0. {
+            visible.set_if_neq(Visibility::Hidden);
+            continue;
+        }
+        visible.set_if_neq(Visibility::Inherited);
+        let at = eye.translation + light * 410.;
+        pose.set_if_neq(Transform::from_translation(at).looking_to(light, Vec3::Y));
+        let [r, g, b] = a.sun_color;
+        let tint = Color::linear_rgb(r * strength, g * g * strength, b * b * strength);
+        if materials
+            .get(&handle.0)
+            .is_some_and(|m| m.base_color != tint)
+            && let Some(mat) = materials.get_mut(&handle.0)
+        {
+            mat.base_color = tint;
+        }
+    }
+}
+
 fn radial_image<const SIZE: u32>(
     images: &mut Assets<Image>,
     brightness: impl Fn(f32) -> f32,
@@ -205,6 +256,7 @@ pub(super) fn install(app: &mut App) {
         (
             apply.after(scene::scenery),
             tint_sky,
+            low_sun.after(apply),
             tint_painted_art.after(apply),
             lightning,
             precipitation.after(apply),

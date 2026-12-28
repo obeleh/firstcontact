@@ -1561,6 +1561,15 @@ fn spawn_map(
         bevy::light::NotShadowReceiver,
         super::atmosphere::Moon,
     ));
+    commands.spawn((
+        Mesh3d(meshes.add(Rectangle::new(490., 490.))),
+        MeshMaterial3d(materials.add(night(Some(super::atmosphere::sunlight_image(images))))),
+        Transform::default(),
+        Visibility::Hidden,
+        bevy::light::NotShadowCaster,
+        bevy::light::NotShadowReceiver,
+        super::atmosphere::LowSun,
+    ));
     spawn_doors(commands, map, meshes, materials, assets);
     spawn_panes(commands, map, meshes, materials);
     spawn_growth(commands, map, meshes, materials, images, assets, None);
