@@ -269,7 +269,7 @@ def beam(f, a0, y0, b0, a1, y1, b1, t=0.18, color=None, depth=0.22):
     if not big or length < 1.2 or _far[0]:
         n = 1
     else:
-        n = 2 if length < 3.3 else 3
+        n = 2 if length < 4.5 else 3
     # Hewn timber bows smoothly; a little unevenness, never a broken stick.
     pts = []
     for i in range(n + 1):
@@ -1067,7 +1067,15 @@ def enterable(u, v, phi, L, D, wall, tier, openings, H=7.0, room=3.6, roof=ROOF,
             for k in range(floors):
                 window_deco(f, a, room + (H - room) * (k + 0.5) / floors, side * (D / 2 + 0.15), normal,
                             shutter=shutter)
+    n0 = len(solids)
     gable_roof(f, L + 0.3, D + 0.3, H, wall, roof, timbered, chimney=(-L * 0.3, D * 0.15), dormers=dormers)
+    # The roof's collision diamond reaches D/2 below the eaves, down into
+    # the room. Keep only its gable above the eaves, in stepped slabs.
+    assert solids[n0]["name"] == "roof"
+    del solids[n0]
+    Dr = D + 0.3
+    for j in range(5):
+        fsolid(f, "roof", 0, H + (j + 0.5) * Dr / 10, 0, L + 0.3, Dr / 10, Dr * (1 - (j + 0.5) / 5))
     # Ceiling beams.
     for i in range(1, int(L / 1.6)):
         a = -L / 2 + i * 1.6
@@ -1336,7 +1344,11 @@ def retaining_dress(u0, u1, v0, v1, y0, y1):
 pbox("cobble", -HALF - 6, 30, -40, 44, LOW - 0.5, MID)
 # High tier: the upper courtyard across the north, and the winery terrace.
 pbox("cobble", -HALF - 6, 30, 44, HALF + 6, LOW - 0.5, HIGH)
-pbox("cobble", 30, 66, 4, HALF + 6, LOW - 0.5, HIGH)
+# The terrace is cut by the winery cellar passage (CU0..CU1); see the
+# routes section for its floor, stepped ceiling and stair.
+CU0, CU1 = 55.0, 57.8
+pbox("cobble", 30, CU0, 4, HALF + 6, LOW - 0.5, HIGH)
+pbox("cobble", CU1, 66, 4, HALF + 6, LOW - 0.5, HIGH)
 pbox("cobble", 66, 72, 12.0 + 0.0, HALF + 6, LOW - 0.5, HIGH)
 pbox("cobble", 72, HALF + 6, 4, HALF + 6, LOW - 0.5, HIGH)
 # Low tier: the lake promenade and the river lane.
@@ -1348,7 +1360,9 @@ for (u0, u1, v0, v1, y0, y1) in [
     (30.0, 30.03, -40, 4, LOW, MID),  # mid over the river lane
     (-HALF, 30, 43.97, 44.0, MID, HIGH),  # high over the mid tier
     (29.97, 30.0, 4, 44, MID, HIGH),  # winery terrace over the fork
-    (30, 66, 3.97, 4.0, LOW, HIGH),  # winery terrace over the river lane
+    (30, CU0, 3.97, 4.0, LOW, HIGH),  # winery terrace over the river lane,
+    (CU1, 66, 3.97, 4.0, LOW, HIGH),  # either side of the cellar mouth
+    (CU0, CU1, 3.97, 4.0, LOW + 2.6, HIGH),
     (72, HALF, 3.97, 4.0, LOW, HIGH),
 ]:
     (x0, z0), (x1, z1) = W(u0, v0), W(u1, v1)
@@ -1396,15 +1410,8 @@ ramp(-60, -40.2, MID, -60, -56, LOW, 8)
 ramp(29.8, -2, MID, 48, -2, LOW, 7)
 ramp(0, 20, MID, 0, 44.2, HIGH, 7)
 
-# Ferns in the joints of S1 and vine boxes along the riverbank parapet.
-for side in (-1, 1):
-    for k in range(12):
-        v = -40 - TREAD * (k * 0.8)
-        u = -27.5 + side * 2.54
-        x, z = W(u, v)
-        model(("fern02", "shrub04", "shrub02")[k % 3], (x, -k*0.24 - 0.28, z), 0.64, k)
-# Stone staircases.
-steps(-30, -25, -40 - 10 * TREAD, -40.0, LOW, "n", 10)  # S1: promenade up to the town hall
+# Stone staircases. (S1, the old stair from the promenade straight up to
+# the town hall, is now the risky L2 ladder in the routes section.)
 steps(-58, -53, 44 - 15 * TREAD, 44, MID, "n", 15)  # S2: market up to the upper courtyard
 steps(30 - 15 * TREAD, 30, 16, 20, MID, "e", 15)  # S3: fork up to the winery terrace
 steps(66, 72, 4, 12, LOW, "n", 25)  # S4: the steep Winery Stairs from the river lane
@@ -1484,10 +1491,9 @@ lights.append({"pos": [r4(lx_ + 0.4), LOW + 2.9, r4(lz_)], "color": [1.0, 0.72, 
 
 # Parapets and railings along every drop, open at each ramp and stair.
 parapet(-HALF, -40.3, -64, -40.3, MID)
-parapet(-56, -40.3, -30, -40.3, MID)
-parapet(-25, -40.3, 0, -40.3, MID)
-parapet(10, -40.3, 17.2, -40.3, MID)
-parapet(18.8, -40.3, 29.7, -40.3, MID)
+parapet(-56, -40.3, -28.3, -40.3, MID)
+parapet(-26.7, -40.3, 0, -40.3, MID)
+parapet(10, -40.3, 29.7, -40.3, MID)
 parapet(29.7, -40.3, 29.7, -5.5, MID)
 parapet(29.7, 1.5, 29.7, 4, MID)
 parapet(-HALF, 44.3, -58, 44.3, HIGH)
@@ -1513,8 +1519,6 @@ for u0, u1 in ((-58.3, -58.3), (-52.7, -52.7)):
     parapet(u0, 44 - 15 * TREAD, u1, 44, MID, h=1.0 + 0.0)
 for v0 in (15.7, 20.3):
     parapet(30 - 15 * TREAD, v0, 30, v0, MID)
-for u0 in (-30.3, -24.7):
-    parapet(u0, -40 - 10 * TREAD, u0, -40.3, LOW, h=0.9)
 # The ramps' own side walls over the drop, their coping climbing with each
 # ramp to meet the parapet at its head (#849).
 def on_ramp(a, a_top, a_foot):
@@ -1732,7 +1736,7 @@ CTL, CTH = 7.0, 15.0
 hollow(CT, CTL, CTL, 7.75, CHALK, {
     "+a": [(0.0, 1.3, 0.0, 2.3, "door"), (-2.0, 0.9, 5.4, 6.8, "open"), (2.0, 0.9, 5.4, 6.8, "open")],
     "+b": [(-1.2, 1.2, 5.4, 6.8, "open"), (1.2, 1.2, 5.4, 6.8, "open")],
-    "-b": [(0.0, 1.2, 5.4, 6.8, "open")],
+    "-b": [(0.0, 1.2, HIGH, 6.8, "open")],  # the lookout door onto the plank bridge
     "-a": [(1.4, 1.1, 5.4, 6.8, "open")],
 })
 # hollow() centres the masonry on the perimeter. Meet its interior
@@ -2373,9 +2377,10 @@ for u0 in (-36.3, -31.7):
 # fork, but it lands behind the winery, flanking everyone holding S3 and S4.
 wall_ladder(40.0, 4.0 - 0.12, LOW, HIGH - LOW, (0, -1))
 
-# Risky shortcut L2: a 3 m ladder from the promenade onto the mid tier east
-# of R1, bypassing the ramp's choke but exposed to the whole promenade.
-wall_ladder(18.0, -40.0 - 0.06, LOW, MID - LOW, (0, -1))
+# Risky shortcut L2: a 3 m ladder from the promenade straight up to the
+# town hall (site A). It is the attackers' only short way onto A: one
+# climber at a time, its head 9 m from the cafe's south door and windows.
+wall_ladder(-27.5, -40.0 - 0.06, LOW, MID - LOW, (0, -1))
 
 # Cover rhythm on the main lanes: carts and stacks every 10-15 m.
 cart(6.5, -27.0, MID, 18, "barrels")      # head of R1
@@ -2386,8 +2391,249 @@ crate_stack(-14.0, 50.0, HIGH, 31)
 cart(44.0, -30.0, LOW, 80, "barrels")     # river lane
 crate_stack(52.0, -2.0, LOW, 33)
 crate_stack(62.0, -24.0, LOW, 35)
-cart(-46.0, -56.0, LOW, 5, "hay")         # promenade west
 crate_stack(12.0, -58.0, LOW, 37)
+
+# ---- Gameplay pass 2: walls, sheds and the risky routes ----
+
+
+def wall_box(u0, u1, v0, v1, y, h, color=0xEDE3CF, texture="limewash", cap=True):
+    """A free-standing plan-aligned wall with a rubble socle and a tiled coping."""
+    pbox("wall", u0, u1, v0, v1, y, y + h, texture, color)
+    pdeco("box", (u0 + u1) / 2, (v0 + v1) / 2, y + 0.35, u1 - u0 + 0.04, 0.7, v1 - v0 + 0.04, WALLSTONE, 0.96,
+          texture=WALLTEX, period=2.0)
+    if cap:
+        pdeco("box", (u0 + u1) / 2, (v0 + v1) / 2, y + h + 0.07, u1 - u0 + 0.16, 0.14, v1 - v0 + 0.16, ROOF_OLD,
+              0.85, texture="roof_tile", period=1.2)
+
+
+def shed(u, v, phi, L, D, H, color, roof=ROOF_OLD, sign=None, front_open=False):
+    """A full-height kiosk, boathouse or shed: a solid plank body under a
+    tiled roof, with a shuttered counter (or barn doors) on its +b face."""
+    f = Frame(u, v, phi, LOW if v < -40 or (u > 30 and v < 4) else MID)
+    fbox(f, "wood", 0, H / 2, 0, L, H, D, color, "planks")
+    fdeco(f, "box", 0, 0.25, 0, L + 0.06, 0.5, D + 0.06, STONE_DARK, 0.95, texture="paving")
+    gable_roof(f, L + 0.2, D + 0.2, H, color, roof, False, overhang=0.35, fascia=False, solid_body=True)
+    for side in (-1, 1):  # corner posts
+        for sb in (-1, 1):
+            fdeco(f, "box", side * (L / 2 + 0.02), H / 2, sb * (D / 2 + 0.02), 0.16, H, 0.16, TIMBER, 0.85,
+                  texture="wood")
+    if front_open:
+        for side in (-1, 1):  # barn doors, ajar
+            fdeco(f, "box", side * L * 0.22, H * 0.42, D / 2 + 0.05, L * 0.42, H * 0.8, 0.07, shade(color, 0.8),
+                  0.85, texture="planks")
+    else:
+        fdeco(f, "box", 0, 1.55, D / 2 + 0.04, L * 0.6, 1.0, 0.05, 0x2E2A26, 0.8)
+        fdeco(f, "box", 0, 2.15, D / 2 + 0.3, L * 0.66, 0.06, 0.62, shade(color, 0.85), 0.85, texture="planks",
+              local=ROT_X(0.35))
+        fdeco(f, "box", 0, 1.02, D / 2 + 0.18, L * 0.64, 0.08, 0.4, 0x8A6440, 0.85, texture="planks")
+    if sign:
+        signs.append({"pos": [r4(c) for c in f.vec(0, H - 0.35, D / 2 + 0.06)], "yaw": r4(f.yaw + math.pi),
+                      "size": [r4(min(L * 0.8, 0.2 * len(sign) + 0.4)), 0.38], "text": sign,
+                      "paper": 0xF2E6C8, "ink": 0x2A3A2A})
+    return f
+
+
+def woodpile(u, v, y, phi, L, h=2.2):
+    """A head-high stack of split logs under a little pent roof."""
+    f = Frame(u, v, phi, y)
+    fsolid(f, "wood", 0, h / 2, 0, L, h, 1.3)
+    for k in range(int(h / 0.32)):
+        fdeco(f, "box", 0, 0.16 + k * 0.32, 0, L, 0.3, 1.28, (0x9A6E48, 0x8C6240, 0xA47A52)[k % 3], 0.9,
+              texture="wood", period=0.5)
+    fdeco(f, "box", 0, h + 0.12, -0.1, L + 0.4, 0.08, 1.7, ROOF_OLD, 0.85, local=ROT_X(-0.18), texture="roof_tile")
+    for a in (-L / 2 - 0.05, L / 2 + 0.05):
+        fdeco(f, "box", a, h / 2 + 0.1, 0, 0.12, h + 0.2, 1.3, TIMBER, 0.85, texture="wood")
+
+
+def barrel_rack(u, v, y, phi, n=3):
+    """Wine barrels lying two high on a plank rack: chest-high cover."""
+    f = Frame(u, v, phi, y)
+    fdeco(f, "box", 0, 0.06, 0, n * 0.85 + 0.2, 0.12, 1.2, 0x6A5034, 0.85, texture="planks")
+    for k in range(n):
+        barrel(f, (k - (n - 1) / 2) * 0.85, 0.52, 0, lying=True)
+    for k in range(n - 1):
+        barrel(f, (k - (n - 2) / 2) * 0.85, 1.22, 0, lying=True)
+
+
+def booth(u, v, phi, canopy):
+    """A closed wooden market booth (head-high cover) with a striped awning."""
+    f = Frame(u, v, phi, MID)
+    fbox(f, "wood", 0, 1.25, 0, 3.0, 2.5, 2.2, 0xB08458, "planks")
+    fdeco(f, "box", 0, 2.62, 0.1, 3.3, 0.12, 2.6, ROOF_DARK, 0.85, local=ROT_X(-0.12), texture="roof_tile")
+    fdeco(f, "box", 0, 1.45, 1.12, 2.4, 0.9, 0.04, 0x3A3026, 0.8)
+    fdeco(f, "box", 0, 2.1, 1.45, 2.8, 0.04, 0.8, canopy, 0.9, local=ROT_X(0.3), texture="metal_shutter",
+          period=0.6)
+    fdeco(f, "box", 0, 0.95, 1.25, 2.6, 0.08, 0.32, 0x8A6440, 0.85, texture="planks")
+    for a, c in ((-0.8, 0xC8402E), (0.0, 0xE2A93C), (0.8, 0x7AA03A)):
+        fdeco(f, "sphere", a, 1.06, 1.25, 0.5, 0.16, 0.26, c, 0.7)
+
+
+# Priority 1: the defenders no longer walk onto the winery terrace from
+# their courtyard. A 3 m vineyard wall closes the terrace off at v = 47.6
+# with one gate at the head of a vine aisle, so every defender rotation to
+# the winery funnels through one 3 m gap the attackers can watch.
+TV0, TV1 = 47.25, 47.95
+wall_box(30.05, 49.4, TV0, TV1, HIGH, 3.0)
+wall_box(53.2, HALF, TV0, TV1, HIGH, 3.0)
+wall_box(30.05, 30.65, 44.05, TV0, HIGH, 3.0)  # return over the terrace corner
+for u0 in (49.2, 52.8):  # gate piers, a lintel and a carved board
+    pbox("wall", u0, u0 + 0.6, TV0 - 0.15, TV1 + 0.15, HIGH, HIGH + 3.7, "sandstone", 0xE6D2B4)
+    pdeco("sphere", u0 + 0.3, (TV0 + TV1) / 2, HIGH + 3.95, 0.5, 0.5, 0.5, 0xE6D2B4, texture="sandstone")
+pbox("wall", 49.8, 52.8, TV0 - 0.05, TV1 + 0.05, HIGH + 3.05, HIGH + 3.6, "sandstone", 0xE6D2B4)
+signs.append({"pos": [r4(c) for c in (*W(51.3, TV1 + 0.1)[:1], HIGH + 3.32, W(51.3, TV1 + 0.1)[1])],
+              "yaw": r4(-math.pi / 2), "size": [2.4, 0.4], "text": "WEINBERG", "paper": 0xF2E6C8,
+              "ink": 0x5A1A2A})
+for k, u in enumerate((33.0, 38.5, 44.0, 57.0, 62.5, 68.0, 73.0)):  # ivy over the coping
+    for j in range(3):
+        x, z = W(u + 0.4 * j, TV0 - 0.05)
+        model(("shrub04", "privet", "fern02")[j], (x, HIGH + 2.9 - 1.1 * j, z), 0.7 - 0.12 * j, 70 + k * 3 + j)
+# Chest-high wine barrels and a head-high woodpile along the terrace edge,
+# so attackers climbing S4 or L1 have something to fight from.
+barrel_rack(35.0, 9.0, HIGH, 90, 3)
+barrel_rack(46.0, 7.5, HIGH, 0, 3)
+woodpile(63.0, 9.0, HIGH, 90, 3.0)
+crate_stack(61.0, 31.0, HIGH, 41)
+# Full-height cover in the river lane: a woodshed and a log pile.
+shed(61.5, -2.5, 0, 4.0, 3.0, 2.6, 0x8C6A4A, front_open=True)
+woodpile(45.0, -13.5, LOW, 90, 4.6)
+
+# Priority 2: the defenders spawn in a walled forecourt open only to the
+# north, so no line from the gate arch or the west stairs reaches them.
+wall_box(-5.6, 19.6, 51.2, 51.8, HIGH, 2.6)
+wall_box(-5.6, -5.0, 51.8, 57.0, HIGH, 2.6)
+wall_box(19.0, 19.6, 51.8, 57.0, HIGH, 2.6)
+for u in (-1.0, 4.0, 9.0, 14.0):
+    x, z = W(u, 51.15)
+    model("privet", (x, HIGH + 2.2, z), 0.8, int(u) + 90)
+# The promenade is broken into short fights: kiosks, shelters and
+# boathouses staggered across its three bands, two of them screening the
+# attackers' spawns from the R1 head.
+for (u, v, phi, L, D, sign) in ((-2.0, -61.5, 0, 5.0, 4.0, "KIOSK"), (16.0, -61.5, 0, 5.0, 4.0, "FAHRKARTEN"),
+                                (-44.0, -59.25, 90, 8.5, 4.0, "EIS"), (-17.0, -59.25, 90, 8.5, 4.0, "ZEITUNGEN"),
+                                (37.5, -59.25, 90, 8.5, 4.0, "KIOSK"), (-38.0, -66.8, 90, 6.4, 3.0, None),
+                                (10.5, -66.8, 90, 6.4, 3.0, None), (41.0, -66.8, 90, 6.4, 3.0, None)):
+    shed(u, v, phi, L, D, 3.1, (0x4F7A5A, 0x6A8EA0, 0xB8645A)[int(abs(u)) % 3], ROOF, sign)
+for u in (-64.0, -22.0, 20.0, 58.0):
+    shed(u, -72.3, 0, 6.0, 5.4, 3.4, 0x7E6448, ROOF_OLD, "BOOTSVERLEIH" if u == 20.0 else None,
+         front_open=True)
+
+# Priority 3: S1 is gone (see L2), so the attackers' quick way onto A is a
+# ladder; the walking routes are R1 through the fork and R2 via the market.
+# Priority 4: the market square gets a covered hall, closed booths and
+# wagon walls, so it is a set of 10-15 m fights instead of a field.
+MH = Frame(-28.0, -1.0, 0, MID)
+for a in (-5.7, 0.0, 5.7):
+    for b in (-3.2, 3.2):
+        fbox(MH, "stone", a, 1.75, b, 0.6, 3.5, 0.6, 0xC9967A, "sandstone")
+fbox(MH, "wood", 0, 3.75, 0, 12.2, 0.5, 7.2, TIMBER, "wood")
+pitch = 0.5
+for side in (-1, 1):
+    run = 3.9 / math.cos(pitch)
+    fbox(MH, "roof", 0, 4.0 + 1.95 * math.tan(pitch), side * 1.95, 12.8, 0.25, run, ROOF_OLD, "roof_tile",
+         local=ROT_X(-side * pitch))
+fdeco(MH, "box", 0, 4.0 + 3.9 * math.tan(pitch) + 0.1, 0, 12.9, 0.18, 0.3, ROOF_DARK, 0.85, texture="roof_tile")
+for a in (-3.0, 3.0):  # stone sale tables: waist cover under the roof
+    fbox(MH, "stone", a, 0.5, 0, 3.4, 1.0, 1.1, 0xB8A898, "paving")
+fbox(MH, "stone", -5.7, 0.55, 0, 0.5, 1.1, 5.8, 0xB58A70, "sandstone")  # half wall, west end
+signs.append({"pos": [r4(c) for c in MH.vec(0, 3.75, 3.62)], "yaw": r4(MH.yaw + math.pi), "size": [3.4, 0.4],
+              "text": "SCHRANNE", "paper": 0xF2E6C8, "ink": 0x3A2A1A})
+for (u, v, phi, c) in ((-41.0, 15.0, 0, 0xC8402E), (-31.0, 14.5, 0, 0x2F5A44), (-52.0, -14.0, 180, 0xE2A93C),
+                       (-40.0, -12.8, 180, 0x5A7EA8)):
+    booth(u, v, phi, c)
+cart(-57.0, 15.0, MID, 100, "barrels")
+cart(-23.0, 8.0, MID, 75, "hay")
+# An advertising column screens the east spawn from the river lane mouth.
+lx_, lz_ = W(21.0, -61.7)
+solid("wood", (lx_, LOW + 1.6, lz_), (1.25, 3.2, 1.25), collision_only=True)
+deco("cylinder", (lx_, LOW + 1.5, lz_), (1.3, 3.0, 1.3), 0xE8DCC0, 0.9, texture="concrete")
+for k, c in enumerate((0xC8402E, 0x2F5A44, 0xE2A93C)):
+    deco("cylinder", (lx_, LOW + 0.9 + 0.75 * k, lz_), (1.33, 0.6, 1.33), c, 0.85, rot=yaw_q(k * 1.3))
+deco("cylinder", (lx_, LOW + 3.1, lz_), (1.5, 0.2, 1.5), 0x33463C, 0.6, 0.3)
+deco("sphere", (lx_, LOW + 3.3, lz_), (1.3, 0.5, 1.3), 0x33463C, 0.6, 0.3)
+
+# Risky route (a): the winery cellar passage. A 2.8 m vault opens in the
+# terrace wall on the river lane, runs 6.5 m in, then 25 steps climb
+# inside it to a stairwell in the winery floor (site B). Fast and hidden,
+# but one way, dark and a perfect grenade trap.
+CV0, CV1 = 10.5, 10.5 + 25 * TREAD
+pbox("cobble", CU0, CU1, 4.0, CV0, LOW - 0.5, LOW)
+pbox("stone", CU0, CU1, 4.0, CV0, LOW + 2.6, HIGH, "paving", 0xB8B2A8)
+steps(CU0, CU1, CV0, CV1, LOW, "n", 25)
+for i in range(25):
+    v0, v1 = CV0 + TREAD * i, min(13.8, CV0 + TREAD * (i + 1))
+    ceil = max(LOW + 2.6, LOW + RISE * (i + 1) + 2.45)
+    if v0 < 13.8 and ceil < HIGH:
+        pbox("stone", CU0, CU1, v0, v1, ceil, HIGH, "paving", 0xB8B2A8)
+pbox("stone", CU0, CU1, 13.8, 14.0, 3.9, HIGH, "paving", 0xB8B2A8)
+pbox("cobble", CU0, CU1, CV1, HALF + 6, LOW - 0.5, HIGH)
+# Cut the stairwell out of the winery floor and rail its open side.
+floor = [s_ for s_ in solids if s_["name"] == "wood" and s_["size"][0] == 15.95 and s_["size"][2] == 13.95]
+assert len(floor) == 1
+solids.remove(floor[0])
+pbox("wood", 42.025, CU0, 14.025, 27.975, HIGH - 0.2, HIGH + 0.03)
+pbox("wood", CU0, 57.975, CV1, 27.975, HIGH - 0.2, HIGH + 0.03)
+pbox("rail", CU0 - 0.16, CU0, 14.2, CV1, HIGH, HIGH + 1.0, visible=False)
+pdeco("box", CU0 - 0.08, (14.2 + CV1) / 2, HIGH + 0.98, 0.12, 0.08, CV1 - 14.2, 0x6A4426, 0.85, texture="wood")
+for v in (14.4, 15.8, 17.2, CV1 - 0.1):
+    pdeco("box", CU0 - 0.08, v, HIGH + 0.5, 0.09, 1.0, 0.09, 0x6A4426, 0.85, texture="wood")
+# The vault: dressed jambs and a lintel at the mouth, an iron grille swung
+# open against the wall, rubble linings and a dim lantern half way in.
+for u in (CU0 - 0.22, CU1 + 0.22):
+    pdeco("box", u, 3.9, LOW + 1.35, 0.44, 2.7, 0.3, 0xCFC6B6, texture="sandstone")
+pdeco("box", (CU0 + CU1) / 2, 3.9, LOW + 2.85, CU1 - CU0 + 0.9, 0.5, 0.32, 0xCFC6B6, texture="sandstone")
+for k in range(5):
+    pdeco("box", CU1 + 0.25 + 0.3 * k, 3.8, LOW + 1.2, 0.04, 2.3, 0.04, IRON, 0.5, 0.6)
+for h in (0.2, 2.2):
+    pdeco("box", CU1 + 0.85, 3.8, LOW + h, 1.3, 0.06, 0.04, IRON, 0.5, 0.6)
+for u in (CU0 + 0.02, CU1 - 0.02):
+    pdeco("box", u, (4.0 + 13.8) / 2, LOW + 1.4, 0.04, 2.8, 9.8, 0xA49A8C, 0.97, texture=WALLTEX, period=1.6)
+pdeco("box", (CU0 + CU1) / 2, 7.25, LOW + 2.58, CU1 - CU0, 0.04, 6.5, 0x8E8678, 0.97, texture="paving")
+pdeco("box", CU0 + 0.14, 9.0, LOW + 1.95, 0.14, 0.22, 0.14, 0xFFD692, 0.4, emissive=[1.6, 0.9, 0.25])
+for dy in (-0.14, 0.14):
+    pdeco("box", CU0 + 0.14, 9.0, LOW + 1.95 + dy, 0.2, 0.05, 0.2, IRON, 0.5, 0.6)
+pdeco("box", CU0 + 0.07, 9.0, LOW + 2.12, 0.14, 0.04, 0.04, IRON, 0.5, 0.6)
+signs.append({"pos": [r4(c) for c in (*W((CU0 + CU1) / 2, 3.6)[:1], LOW + 2.85, W((CU0 + CU1) / 2, 3.6)[1])],
+              "yaw": r4(math.pi / 2), "size": [1.6, 0.36], "text": "KELLER", "paper": 0xF2E6C8, "ink": 0x5A1A2A})
+
+# Risky routes (b) and (c): the Wehrgang. A timber gallery hangs across
+# the gate tower's south face at courtyard height, over the R4 arch. A
+# plank bridge joins it to the clocktower lookout's north door, and a
+# 4.5 m ladder climbs to its east end from the fork. It commands the
+# fork, the R4 ramp and the clocktower, behind a chest-high breastwork,
+# and it is in plain view of the R1 head and every window in the fork.
+GW0, GW1, GB0, GB1 = -10.8, 8.9, 27.9, 29.5
+OAK = 0x7A5A3C
+pbox("board", GW0, GW1, GB0, GB1, HIGH - 0.22, HIGH, "planks", 0x9A7450)
+for (a0, a1) in ((GW0, -10.6), (-9.4, 6.9), (8.1, GW1)):
+    pbox("wood", a0, a1, GB0, GB0 + 0.16, HIGH, HIGH + 1.1, "planks", OAK)
+for a0 in (GW0, GW1 - 0.16):
+    pbox("wood", a0, a0 + 0.16, GB0, GB1, HIGH, HIGH + 1.1, "planks", OAK)
+for (a0, a1) in ((GW0, -6.0), (6.0, GW1)):  # the back rail past the tower's corners
+    pbox("wood", a0, a1, GB1 - 0.16, GB1, HIGH, HIGH + 1.1, "planks", OAK)
+pdeco("box", (GW0 + GW1) / 2, GB0 + 0.08, HIGH + 1.14, GW1 - GW0, 0.08, 0.26, 0x5A4430, 0.85, texture="wood")
+pdeco("box", (GW0 + GW1) / 2, GB0 - 0.03, HIGH - 0.14, GW1 - GW0, 0.28, 0.05, 0xB08A5E, 0.85, texture="wood")
+for k in range(int((GW1 - GW0) / 1.6) + 1):  # studs on the breastwork, a little out of true
+    u = GW0 + 0.1 + k * 1.6
+    if -10.6 < u < -9.4 or 6.9 < u < 8.1:
+        continue
+    x, z = W(u, GB0 - 0.03)
+    deco("box", (x, HIGH + 0.55, z), (0.06, 1.12, 0.13), 0x5A4430, 0.85,
+         rot=q_mul(yaw_q(math.pi / 2), ROT_Z(0.04 * math.sin(k * 2.3))), texture="wood")
+for u in (-10.65, -6.3, 4.0, 8.75):  # posts where the ground is not the ramp
+    pbox("wood", u - 0.11, u + 0.11, GB0 + 0.05, GB0 + 0.27, MID, HIGH - 0.22, "wood", TIMBER)
+for u in (-5.0, -3.0, 3.0, 5.0):  # brackets into the tower
+    x, z = W(u, GB1 - 0.75)
+    deco("box", (x, HIGH - 0.95, z), (1.6, 0.16, 0.16), TIMBER, 0.85, rot=q_mul(yaw_q(-math.pi / 2), ROT_Z(0.75)),
+         texture="wood")
+pbox("board", -10.6, -9.4, 25.7, GB0, HIGH - 0.15, HIGH, "planks", 0x9A7450)
+for u in (-10.55, -9.45):  # rope hand lines on the bridge
+    pdeco("box", u, (25.7 + GB0) / 2, HIGH + 0.95, 0.04, 0.04, GB0 - 25.7, 0xB8A27A, 0.9)
+wall_ladder(7.5, GB0 - 0.06, MID, HIGH - MID, (0, -1))
+
+# Risky route (d) is L2 above. The well-house east bypass: a tall tool
+# shed in the road before the yellow house closes the diagonal from the
+# R1 head through the fork up to the gate arch.
+shed(4.0, 9.0, 90, 3.6, 2.1, 3.4, 0x8C6A4A, front_open=True)
 
 # --- Bounds ----------------------------------------------------------------------------------
 

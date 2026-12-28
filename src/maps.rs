@@ -6508,7 +6508,7 @@ mod waldau_tests {
         // Every route climbs or descends to the next tier on foot.
         for (u, v, heading, seconds, tier) in [
             (5., -62., (0., 1.), 8., MID),    // promenade ramp up to the fork
-            (-27.5, -47., (0., 1.), 6., MID), // stone steps up to the town hall
+            (-27.5, -47., (0., 1.), 6., MID), // the L2 ladder up to the town hall
             (0., 14., (0., 1.), 12., HIGH),   // the north road through the gate
             (-55.5, 34., (0., 1.), 4., HIGH), // market steps up to the courtyard
             (22., 18., (1., 0.), 4., HIGH),   // fork steps up to the winery
@@ -6594,6 +6594,46 @@ mod waldau_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_cellar_passage_climbs_from_the_river_lane_into_the_winery() {
+        let (_, map) = waldau();
+        let up = walk(&map, 56.4, 1., (0., 1.), 6.);
+        assert!((up.y - HIGH).abs() < 0.1 && -up.x > 18.5, "ended at {up}");
+        // And back down from the winery floor (the roof is the top surface there).
+        let (x, z) = plan(56.4, 22.);
+        let mut p = Player {
+            feet: vec3(x, HIGH + 0.03, z),
+            yaw: (-1f32).atan2(0.),
+            ..Default::default()
+        };
+        for _ in 0..(7. / crate::net::DT) as usize {
+            p.walk(&map, vec2(0., -1.), false, crate::net::DT);
+        }
+        assert!((p.feet.y - LOW).abs() < 0.1 && -p.feet.x < 4., "ended at {}", p.feet);
+    }
+
+    #[test]
+    fn the_wehrgang_joins_a_ladder_and_the_clocktower_lookout() {
+        let (_, map) = waldau();
+        // Up the ladder from the fork onto the gallery over the gate arch.
+        let top = walk(&map, 7.5, 26., (0., 1.), 4.);
+        assert!((top.y - HIGH).abs() < 0.1, "ended at {top}");
+        // Across the plank bridge into the clocktower lookout.
+        let lookout = walk(&map, -10., 28.7, (0., -1.), 3.);
+        assert!((lookout.y - HIGH).abs() < 0.1 && -lookout.x < 25., "ended at {lookout}");
+    }
+
+    #[test]
+    fn the_vineyard_wall_has_one_gate_from_the_courtyard() {
+        let (_, map) = waldau();
+        for u in [33., 40., 46., 56., 64., 72.] {
+            let end = walk(&map, u, 52., (0., -1.), 3.);
+            assert!(-end.x > 47.9, "walked through the wall at u {u}: {end}");
+        }
+        let gate = walk(&map, 51.3, 52., (0., -1.), 3.);
+        assert!(-gate.x < 46., "the gate is closed: {gate}");
     }
 
     #[test]
