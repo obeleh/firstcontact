@@ -73,6 +73,8 @@ Poly Haven CC0, 1K diffuse maps
 - [Cobblestone Square](https://polyhaven.com/a/cobblestone_square) by Rob Tuytel (1K)
 - [Painted Metal Shutter](https://polyhaven.com/a/painted_metal_shutter) by Dario Barresi, Rico Cilliers, Charlotte Baglioni (1K)
 
+The parallax depth maps come from the 1K displacement maps of the same Poly Haven CC0 sets ([licence](https://polyhaven.com/license): use, modification and redistribution permitted, attribution optional). Each was converted to 8-bit greyscale, inverted so that white is deepest, and stretched to the full range: `cobblestone_square-depth.png`, `red_brick_03-depth.png`, `large_red_bricks-depth.png`, `old_sandstone_02-depth.png`, `concrete_pavement_02-depth.png` and `grey_roof_tiles-depth.png`.
+
 The Embassy mix in shot-embassy.ogg uses the same credited rifle recording as shot.ogg, with the reverberant tail attenuated and faded earlier.
 
 The sniper reports shot-m24.ogg and shot-m82.ogg are made from shot.ogg, the same credited CC BY 3.0 rifle recording, by `scripts/make-sniper-sounds.py`: slowed, given more low end and a longer echo tail. The M82A1's goes deepest. The M24's bolt is worked with the credited reload bolt cue.
