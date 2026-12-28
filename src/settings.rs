@@ -1518,17 +1518,6 @@ impl Settings {
         self.max_fps
     }
 
-    /// Keep the active macOS render path when a preset change crosses the
-    /// Performance boundary. The saved preset is picked up at startup.
-    pub(super) fn live_graphics(&self, active: Detail) -> Detail {
-        if cfg!(target_os = "macos")
-            && (active == Detail::Performance) != (self.graphics == Detail::Performance)
-        {
-            return active;
-        }
-        self.graphics
-    }
-
     pub fn cycle_graphics(&mut self) -> Detail {
         self.graphics.cycle();
         self.draft_graphics = self.graphics;
@@ -2210,11 +2199,7 @@ fn build_graphics(panel: &mut ChildSpawnerCommands) {
         .with_children(|body| {
             body.spawn(text_small("Graphics preset", pal::AMBER, 20.));
             body.spawn(text_small(
-                if cfg!(target_os = "macos") {
-                    "Restart First Contact after switching to or from Performance."
-                } else {
-                    "Choose the 3D rendering quality. UI and menus keep their full resolution."
-                },
+                "Choose the 3D rendering quality. UI and menus keep their full resolution.",
                 pal::TEXT_MUTED,
                 13.,
             ));
@@ -3621,9 +3606,8 @@ fn menu(
 
     // Apply pending action after loop (only one per frame wins, latest).
     static_dispatch(&mut s, action);
-    let graphics = s.live_graphics(*detail);
-    if *detail != graphics {
-        *detail = graphics;
+    if *detail != s.graphics {
+        *detail = s.graphics;
     }
 
     // Clear transient status after a few seconds.
@@ -4242,21 +4226,6 @@ mod tests {
         assert_eq!(detail, Detail::Native);
         detail.cycle();
         assert_eq!(detail, Detail::Performance);
-    }
-
-    #[test]
-    #[cfg(target_os = "macos")]
-    fn macos_defers_switching_the_live_performance_render_path() {
-        let mut settings = Settings::fresh();
-        settings.graphics = Detail::Performance;
-        assert_eq!(settings.live_graphics(Detail::High), Detail::High);
-        assert_eq!(settings.graphics(), Detail::Performance);
-        settings.graphics = Detail::Native;
-        assert_eq!(
-            settings.live_graphics(Detail::Performance),
-            Detail::Performance
-        );
-        assert_eq!(settings.live_graphics(Detail::High), Detail::Native);
     }
 
     #[test]
