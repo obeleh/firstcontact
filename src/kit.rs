@@ -468,13 +468,13 @@ pub fn local_shadow(
         root.rotation = Quat::from_rotation_y(p.yaw);
         actor.rest_feet = p.feet;
         actor.rest_yaw = p.yaw;
-        let mut figure = Figure::new(
+        let mut figure = Figure::with_aim(
             &Rig::new(p.height, p.lean, 0.),
             p.stride,
             root.rotation.inverse() * injury::gait_velocity(p.speed, p.yaw, p.jumped),
             p.reload.max(0.),
-        )
-        .aimed(p.ads);
+            p.ads,
+        );
         if p.slot == WeaponSlot::Binoculars {
             hold_glasses(&mut figure, p.ads >= 0.5);
         } else if !rifle_in_hand(p.slot) {
@@ -893,13 +893,13 @@ pub fn remotes(
             );
             // The same figure the server builds this soldier's damage
             // volumes from (#164).
-            let mut figure = Figure::new(
+            let mut figure = Figure::with_aim(
                 &Rig::new(actor.height, pose.lean, 0.),
                 pose.stride,
                 root.rotation.inverse() * injury::gait_velocity(pose.speed, pose.yaw, pose.jumped),
                 pose.reload,
-            )
-            .aimed(actor.ads);
+                actor.ads,
+            );
             if pose.glasses {
                 hold_glasses(&mut figure, pose.aiming);
             }
