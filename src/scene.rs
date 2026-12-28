@@ -1839,6 +1839,8 @@ fn spawn_solids(
     let cube = meshes.add(Cuboid::default());
     let disc = meshes.add(Cylinder::new(0.5, 1.));
     let mut palette = std::collections::HashMap::new();
+    // Materials that may get parallax mapping: texture and world period.
+    let mut relief = Vec::new();
     use bevy::image::{
         ImageAddressMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor,
     };
@@ -1923,6 +1925,12 @@ fn spawn_solids(
                     material: material.clone(),
                 });
         }
+        // Other maps stretch palette textures per colour, so only Embassy
+        // has one world period per material.
+        if map.3 == Level::Embassy {
+            let name = map.0.iter().find(|s| s.color == rgb).map_or("", |s| s.name);
+            relief.push((material.id(), file, embassy_texture_period(rgb, name)));
+        }
         palette.insert(rgb, material);
     }
     let textured: std::collections::HashSet<_> = palette.keys().copied().collect();
@@ -1940,7 +1948,7 @@ fn spawn_solids(
                 .or_insert_with(|| {
                     let (tex_path, _period, roughness) = fallback_surface(s.name);
                     let texture = load_repeating_texture(assets, tex_path);
-                    materials.add(StandardMaterial {
+                    let material = materials.add(StandardMaterial {
                         base_color_texture: Some(texture),
                         base_color: soft_surface_tint(s.color),
                         perceptual_roughness: roughness,
@@ -1958,10 +1966,18 @@ fn spawn_solids(
                             0.5
                         },
                         ..default()
-                    })
+                    });
+                    if map.3 == Level::Embassy {
+                        let period = embassy_texture_period(s.color, s.name);
+                        relief.push((material.id(), tex_path, period));
+                    }
+                    material
                 });
         }
     }
+    commands
+        .commands_mut()
+        .insert_resource(super::parallax::Surfaces(std::mem::take(&mut relief)));
     let wheel_mesh = map
         .1
         .iter()
@@ -2115,8 +2131,12 @@ fn spawn_solids(
                 },
                 ..default()
             });
+            relief.push((mat.id(), tex_path, period));
             commands.spawn((Mesh3d(mesh), MeshMaterial3d(mat), Transform::default()));
         }
+        commands
+            .commands_mut()
+            .insert_resource(super::parallax::Surfaces(relief));
 
         return;
     }
@@ -3549,6 +3569,8 @@ fn build_batched_surface_mesh(solids: &[&crate::sim::Solid], period: f32, map: &
     mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
     mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
     mesh.insert_indices(Indices::U32(indices));
+    mesh.generate_tangents()
+        .expect("batched faces have positions, normals and UVs");
     mesh
 }
 
@@ -3892,6 +3914,9 @@ fn project_uv(mut mesh: Mesh, repeats: Vec3, origin: Vec3) -> Mesh {
         })
         .collect();
     mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uv);
+    // Normal and parallax maps need tangents; without them Bevy skips both.
+    mesh.generate_tangents()
+        .expect("a projected triangle list has positions, normals and UVs");
     mesh
 }
 
@@ -4115,6 +4140,8 @@ fn trim_shared_faces(
     mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
     if brick {
         mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, brick_uvs);
+        mesh.generate_tangents()
+            .expect("brick faces have positions, normals and UVs");
         Some(mesh)
     } else {
         Some(project_uv(mesh, s.size / period, min / period))

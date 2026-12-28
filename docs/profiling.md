@@ -90,6 +90,12 @@ These measure image data submitted to the renderer, excluding temporary upload
 copies, driver allocations, normals, roughness, embedded GLB art and other textures.
 They do not measure total GPU or process memory.
 
+Parallax depth maps sit outside this budget. On High and Native each relief
+texture on the map adds one 1024 px single-channel chain, 1.33 MiB; Embassy
+uses all six, 8 MiB. `FC_TEXTURE_LOG=1` logs each one as it is prepared.
+Set `FC_PARALLAX=0` to turn parallax mapping off on every preset for a
+matched comparison.
+
 Replay the same route with each budget in a fresh process. The first 40 frames
 include startup. The final two poses repeat the close wall and oblique views
 after a rapid reversal. Omit FC_SHOT_TIMING_ONLY for a separate visual pass

@@ -110,6 +110,8 @@ mod match_hud;
 mod match_lobby;
 #[path = "meadow.rs"]
 mod meadow;
+#[path = "parallax.rs"]
+mod parallax;
 #[cfg(target_os = "macos")]
 #[path = "raw_mouse.rs"]
 mod raw_mouse;
@@ -1159,6 +1161,7 @@ fn launch(
         .insert_resource(enhanced)
         .insert_resource(sky_light)
         .add_plugins(indirect::plugin)
+        .add_plugins(parallax::plugin)
         .insert_resource(hidden_scenery)
         .insert_resource(ClearColor(scene::color(0xc3ced0)))
         .insert_resource(bevy::light::DirectionalLightShadowMap {
