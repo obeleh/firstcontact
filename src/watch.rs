@@ -1013,12 +1013,10 @@ pub fn effects(
             .strike
             .filter(|_| eyes == Some(e.shooter))
             .and_then(super::HitKind::of);
-        if let Some(kind) = confirmation
-            && let Some(cue) = c.hitmarker.cue(kind, now)
-        {
-            c.sounds.push(cue);
+        if let Some(kind) = confirmation {
+            c.queue_hit(kind, now);
         }
-        if confirmation != Some(super::HitKind::Body)
+        if !super::Hitmarker::replaces_world_hit(confirmation)
             && let Some(sound) = super::impact_sound(&e.shot, listener.eye(), now, c.impact_index)
         {
             c.impact_index = c.impact_index.wrapping_add(1);

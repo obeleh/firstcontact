@@ -506,6 +506,7 @@ fn preload_audio(mut commands: Commands, assets: Res<AssetServer>) {
         "dirt.ogg",
         "wood.ogg",
         "stone.ogg",
+        MASONRY_IMPACT,
         "grit.ogg",
         "body.ogg",
         "zing.ogg",
@@ -514,7 +515,7 @@ fn preload_audio(mut commands: Commands, assets: Res<AssetServer>) {
         "hit-body-2.ogg",
         "hit-body-3.ogg",
         "hit.ogg",
-        "hit-kill.ogg",
+        "hit-kill.ogg", // Round-start signal in freeze::sounds.
         "amb-tree-creak.ogg",
         "amb-range-wind.ogg",
         "glass.ogg",
@@ -702,7 +703,19 @@ struct Hitmarker {
     next_body: usize,
     last: Option<(f32, HitKind)>,
 }
+impl Controls {
+    /// A fatal hit uses the same body impact at +3 dB without a separate chime.
+    fn queue_hit(&mut self, kind: HitKind, now: f32) {
+        if let Some(cue) = self.hitmarker.cue(kind, now) {
+            self.sounds.push(cue);
+        }
+    }
+}
 impl Hitmarker {
+    fn replaces_world_hit(kind: Option<HitKind>) -> bool {
+        matches!(kind, Some(HitKind::Body | HitKind::Kill))
+    }
+
     fn cue(&mut self, kind: HitKind, now: f32) -> Option<Sound> {
         if let Some((at, last)) = self.last
             && now - at < HITMARKER_GAP
@@ -712,18 +725,22 @@ impl Hitmarker {
         }
         self.last = Some((now, kind));
         let (path, speed, volume) = match kind {
-            HitKind::Body => {
+            HitKind::Body | HitKind::Kill => {
                 const TAKES: [(&str, f32, f32); 3] = [
                     ("hit-body.ogg", 1., 0.49),
                     ("hit-body-2.ogg", 0.97, 0.47),
                     ("hit-body-3.ogg", 1.03, 0.51),
                 ];
-                let take = TAKES[self.next_body];
+                let (path, speed, volume) = TAKES[self.next_body];
                 self.next_body = (self.next_body + 1) % TAKES.len();
-                take
+                let gain = if kind == HitKind::Kill {
+                    std::f32::consts::SQRT_2
+                } else {
+                    1.
+                };
+                (path, speed, volume * gain)
             }
             HitKind::Head => ("hit.ogg", 1.3, 0.5),
-            HitKind::Kill => ("hit-kill.ogg", 1., 0.55),
         };
         Some(Sound {
             damp_metal: false,
@@ -922,6 +939,9 @@ fn near_miss_zing_sound(shot: &Shot, listener: Vec3, now: f32, index: usize) -> 
     })
 }
 
+// Layered fragments of grit.ogg with a soft, short debris tail.
+const MASONRY_IMPACT: &str = "impact-masonry.ogg";
+
 fn impact_sound(shot: &Shot, listener: Vec3, now: f32, index: usize) -> Option<Sound> {
     let pitch = [1., 0.95, 1.04, 0.98, 1.07, 0.93, 1.02][index % 7];
     if shot.strike.is_some_and(|s| s.immune()) {
@@ -946,6 +966,11 @@ fn impact_sound(shot: &Shot, listener: Vec3, now: f32, index: usize) -> Option<S
     }
     let h = shot.hit?;
     let (path, gain) = surface_cue(&h);
+    let path = if path == "stone.ogg" {
+        MASONRY_IMPACT
+    } else {
+        path
+    };
     // The bullet's flight already passed before the landing was reported.
     let mut sound = Sound::distant(path, now, listener.distance(h.point), gain);
     sound.source = Some(h.point);
@@ -2592,15 +2617,13 @@ fn simulate(
             c.hits += 1;
         }
         let confirmation = shot.strike.filter(|_| local).and_then(HitKind::of);
-        if let Some(kind) = confirmation
-            && let Some(cue) = c.hitmarker.cue(kind, now)
-        {
-            c.sounds.push(cue);
+        if let Some(kind) = confirmation {
+            c.queue_hit(kind, now);
         }
         // The victim hears the close impact from the authoritative hit count,
         // even if the corresponding shot event arrived late or was lost.
         // The shooter already hears the body thump. Avoid a delayed second hit.
-        let close_strike = incoming || confirmation == Some(HitKind::Body);
+        let close_strike = incoming || Hitmarker::replaces_world_hit(confirmation);
         if !local
             && !incoming
             && p.health.hp > 0
@@ -2690,6 +2713,9 @@ fn play_sounds(
             let (mut voice, emitter) =
                 directional::Voice::new(data.clone(), source, &listener, occlusion);
             voice.damp_metal = sound.damp_metal;
+            if sound.path == MASONRY_IMPACT {
+                voice.masonry_distance = listener.eye().distance(source);
+            }
             commands.spawn((AudioPlayer(voices.add(voice)), settings, emitter));
         } else {
             commands.spawn((AudioPlayer::new(clip.clone()), settings));
@@ -3800,13 +3826,13 @@ mod tests {
             (sim::glass::NAME, 2., "glass.ogg"),
             ("metal", 2., "metal.ogg"),
             ("wood", 2., "wood.ogg"),
-            ("stone", 2., "stone.ogg"),
+            ("stone", 2., MASONRY_IMPACT),
             ("grass", 2., "dirt.ogg"),
             ("dirt", 2., "dirt.ogg"),
             ("board", 0., "metal.ogg"),
             ("rail", 4., "metal.ogg"),
             ("siding", -12., "wood.ogg"),
-            ("siding", 11., "stone.ogg"),
+            ("siding", 11., MASONRY_IMPACT),
             ("ground", 0., "grit.ogg"),
             ("ground", -12., "dirt.ogg"),
         ] {
@@ -4148,13 +4174,19 @@ mod tests {
         let mut marker = Hitmarker::default();
         let body = marker.cue(HitKind::Body, 1.).unwrap();
         let head = Hitmarker::default().cue(HitKind::Head, 1.).unwrap();
-        let kill = Hitmarker::default().cue(HitKind::Kill, 1.).unwrap();
-        assert_eq!((body.path, kill.path), ("hit-body.ogg", "hit-kill.ogg"));
+        let mut fatal = Controls::default();
+        fatal.queue_hit(HitKind::Kill, 1.);
+        fatal.queue_hit(HitKind::Kill, 1.01);
+        assert_eq!(fatal.sounds.len(), 1);
+        let kill = &fatal.sounds[0];
+        assert!(Hitmarker::replaces_world_hit(Some(HitKind::Kill)));
+        assert!((1.40..1.43).contains(&(kill.volume / body.volume)));
+        assert_eq!((body.path, kill.path), ("hit-body.ogg", "hit-body.ogg"));
         assert!(head.speed > body.speed);
-        for cue in [&body, &head, &kill] {
+        for cue in [&body, &head, kill] {
             assert!(cue.source.is_none(), "hitmarkers are not positional");
             assert_eq!(cue.at, 1.);
-            assert!(cue.volume > 0.3 && cue.volume <= 0.55);
+            assert!(cue.volume > 0.3 && cue.volume <= 0.73);
         }
 
         // Hits closer than the gap play once unless they outrank the last cue;
@@ -4190,7 +4222,6 @@ mod tests {
             "hit-body-2.ogg",
             "hit-body-3.ogg",
             "hit.ogg",
-            "hit-kill.ogg",
         ] {
             let path = format!("{}/../../assets/{clip}", env!("CARGO_MANIFEST_DIR"));
             let len = std::fs::metadata(&path)
