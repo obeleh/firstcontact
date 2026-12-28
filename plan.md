@@ -1228,12 +1228,12 @@ West Alley stalls and the first frames of Taxi in #574.
 ### Bevy 0.20
 
 The game now uses Bevy 0.20.1 and Avian 0.8.0 from obeleh/bevy
-first-contact-0.20 fa2b8fbf35b5282439ff674be72548251b492a28. That
+first-contact-0.20 ef4382fb2710e9bc798b90c2eb1b4e8cd505f1ac. That
 branch carries the 0.18 fork's culling, light probe, directional shadow
 scissor and direct output changes. Upstream now covers hidden light
-shadow views. The macOS shadow batching from 92d094360 was not ported,
-because 0.20 records each shadow face in its own command encoder.
-Measure the six-bot route before porting it. The game shaders are WESL,
+shadow views. On macOS a point light's six cube faces share one command
+buffer again. Each face still queues its own preprocessing first, so
+this saves five of about 30 buffers per shadowed point light. The game shaders are WESL,
 menus keep a local Button marker over the deprecated Interaction, and
 the world camera sets ShadowLodOrigin. All six maps rendered offline
 without shader or asset errors. Repeat the frame time comparison
