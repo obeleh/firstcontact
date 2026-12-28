@@ -651,6 +651,7 @@ pub enum Model {
     /// The Temple backdrop's five- and three-storey pagodas (#842).
     Pagoda5,
     Pagoda3,
+    Portico,
 }
 
 impl Model {
@@ -683,6 +684,7 @@ impl Model {
             Self::CherryWood => "temple-cherry-wood.glb",
             Self::Pagoda5 => "temple-pagoda-5.glb",
             Self::Pagoda3 => "temple-pagoda-3.glb",
+            Self::Portico => "embassy-portico.glb",
         }
     }
 }
