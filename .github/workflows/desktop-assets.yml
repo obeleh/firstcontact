@@ -42,6 +42,13 @@ jobs:
             if [[ "$ARTIFACT" == windows-x64 ]]; then binary+=.exe; fi
             grep -Fx "$binary" entries
           done
+          if [[ "$ARTIFACT" == macos-both ]]; then
+            for dmg in dist/first-contact-macos-{arm64,x64}.dmg; do
+              # hdiutil verified the image on macOS. Check the UDIF trailer after transfer.
+              test "$(tail -c 512 "$dmg" | head -c 4)" = koly
+              files+=("$dmg")
+            done
+          fi
           version=$(python3 scripts/release_version.py)
           [[ "$version" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]
           ref="tags/v$version"
@@ -51,11 +58,11 @@ jobs:
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/$ref" --jq .object.sha)" = "$GITHUB_SHA"
           tag="preview-$GITHUB_SHA"
           if gh release view "$tag" --json assets --jq '.assets[] | select(.state=="uploaded") | .name' > existing; then
-            for zip in "${files[@]}"; do
-              if ! grep -Fxq "${zip##*/}" existing; then gh release upload "$tag" "$zip"; fi
+            for file in "${files[@]}"; do
+              if ! grep -Fxq "${file##*/}" existing; then gh release upload "$tag" "$file"; fi
             done
           else
             gh release create "$tag" "${files[@]}" --target "$GITHUB_SHA" --prerelease \
               --title "First Contact v$version (${GITHUB_SHA:0:8})" \
-              --notes "Windows and macOS downloads appear as their builds finish. Extract the full archive before starting the game. Linux server image: ghcr.io/obeleh/firstcontact:$GITHUB_SHA"
+              --notes "Windows and macOS downloads appear as their builds finish. On Mac, open the DMG and drag the entire First Contact folder into Applications. For ZIP downloads, extract the full archive before playing. Linux server image: ghcr.io/obeleh/firstcontact:$GITHUB_SHA"
           fi
