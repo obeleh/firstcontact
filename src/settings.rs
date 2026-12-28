@@ -627,6 +627,9 @@ struct SavedConfig {
     /// Screen-space ambient occlusion on the world camera (#172).
     #[serde(default, deserialize_with = "read_occlusion")]
     ambient_occlusion: Occlusion,
+    /// Light shafts through a thin haze around the camera.
+    #[serde(default, deserialize_with = "read_shafts")]
+    light_shafts: Shafts,
     /// The frame rate cap, or `None` for Unlimited (#615).
     #[serde(default)]
     max_fps: Option<u16>,
@@ -721,6 +724,62 @@ fn read_occlusion<'de, D: serde::Deserializer<'de>>(
         serde_json::Value::String(value) => Occlusion::parse(&value).unwrap_or_default(),
         _ => Occlusion::Auto,
     })
+}
+
+/// The light shaft choice: how finely the haze around the camera is
+/// raymarched. `Auto` follows the graphics preset: High in High and Native,
+/// off in Performance. The haze is thin enough never to hide a player, so
+/// a player without it sees no further.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum Shafts {
+    #[default]
+    Auto,
+    High,
+    Low,
+    Off,
+}
+
+impl Shafts {
+    /// Raymarch steps with `detail`, or `None` while off.
+    pub fn steps(self, detail: Detail) -> Option<u32> {
+        match self {
+            Self::Auto if detail == Detail::Performance => None,
+            Self::Auto | Self::High => Some(32),
+            Self::Low => Some(16),
+            Self::Off => None,
+        }
+    }
+
+    pub(super) fn token(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::High => "high",
+            Self::Low => "low",
+            Self::Off => "off",
+        }
+    }
+
+    pub(super) fn parse(value: &str) -> Option<Self> {
+        [Self::Auto, Self::High, Self::Low, Self::Off]
+            .into_iter()
+            .find(|choice| value.eq_ignore_ascii_case(choice.token()))
+    }
+
+    fn next(self) -> Self {
+        match self {
+            Self::Auto => Self::High,
+            Self::High => Self::Low,
+            Self::Low => Self::Off,
+            Self::Off => Self::Auto,
+        }
+    }
+}
+
+/// Reads the saved choice; anything unknown is `Auto`.
+fn read_shafts<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Shafts, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value.as_str().and_then(Shafts::parse).unwrap_or_default())
 }
 
 fn read_graphics<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Detail, D::Error> {
@@ -829,6 +888,10 @@ fn to_text(cfg: &SavedConfig) -> String {
         cfg.ambient_occlusion.token()
     );
     out += &format!(
+        "# light shafts: auto (high in High and Native), high, low or off\nlight_shafts = {}\n",
+        cfg.light_shafts.token()
+    );
+    out += &format!(
         "# unlimited, 30, 60, 100, 120, 144, 165 or 240\nmax_fps = {}\n",
         frame_cap::token(cfg.max_fps)
     );
@@ -916,6 +979,7 @@ fn from_text(text: &str) -> SavedConfig {
         occlusion_culling: false,
         enhanced_lighting: false,
         ambient_occlusion: Occlusion::Auto,
+        light_shafts: Shafts::Auto,
         max_fps: None,
         raw_mouse: default_raw_mouse(),
         scroll_weapons: true,
@@ -944,6 +1008,7 @@ fn from_text(text: &str) -> SavedConfig {
                     }
                 }
                 "ssao" => ssao = Occlusion::parse(value).or(ssao),
+                "light_shafts" => cfg.light_shafts = Shafts::parse(value).unwrap_or_default(),
                 // Before `ssao`, every file was written with the old default
                 // `off`, so only an explicit `on` is still honoured.
                 "ambient_occlusion"
@@ -1066,6 +1131,7 @@ fn load_saved() -> SavedConfig {
             occlusion_culling: false,
             enhanced_lighting: false,
             ambient_occlusion: Occlusion::Auto,
+            light_shafts: Shafts::Auto,
             max_fps: None,
             raw_mouse: default_raw_mouse(),
             scroll_weapons: true,
@@ -1091,6 +1157,7 @@ fn load_saved() -> SavedConfig {
                 occlusion_culling: false,
                 enhanced_lighting: false,
                 ambient_occlusion: Occlusion::Auto,
+                light_shafts: Shafts::Auto,
                 max_fps: None,
                 raw_mouse: default_raw_mouse(),
                 scroll_weapons: true,
@@ -1112,6 +1179,7 @@ fn load_saved() -> SavedConfig {
             occlusion_culling: false,
             enhanced_lighting: false,
             ambient_occlusion: Occlusion::Auto,
+            light_shafts: Shafts::Auto,
             max_fps: None,
             raw_mouse: default_raw_mouse(),
             scroll_weapons: true,
@@ -1235,6 +1303,7 @@ fn saved_from(
         occlusion_culling: false,
         enhanced_lighting: false,
         ambient_occlusion: Occlusion::Auto,
+        light_shafts: Shafts::Auto,
         max_fps: None,
         raw_mouse: default_raw_mouse(),
         scroll_weapons: true,
@@ -1262,6 +1331,7 @@ pub(super) struct Settings {
     graphics: Detail,
     dynamic: Dynamic,
     ambient_occlusion: Occlusion,
+    light_shafts: Shafts,
     max_fps: Option<u16>,
     // Draft (uncommitted) state — mirrors active until the user edits.
     draft_sensitivity: f32,
@@ -1274,6 +1344,7 @@ pub(super) struct Settings {
     draft_graphics: Detail,
     draft_dynamic: Dynamic,
     draft_ambient_occlusion: Occlusion,
+    draft_light_shafts: Shafts,
     draft_max_fps: Option<u16>,
     /// Applied as soon as it is chosen; see [`Settings::use_map_cache`].
     map_cache: Option<PathBuf>,
@@ -1327,6 +1398,8 @@ impl Default for Settings {
             draft_dynamic: saved.dynamic.validated(),
             ambient_occlusion: saved.ambient_occlusion,
             draft_ambient_occlusion: saved.ambient_occlusion,
+            light_shafts: saved.light_shafts,
+            draft_light_shafts: saved.light_shafts,
             max_fps: frame_cap::validated(saved.max_fps),
             draft_max_fps: frame_cap::validated(saved.max_fps),
             map_cache: saved.map_cache,
@@ -1433,6 +1506,11 @@ impl Settings {
     /// The applied ambient occlusion choice (#172).
     pub fn ambient_occlusion(&self) -> Occlusion {
         self.ambient_occlusion
+    }
+
+    /// The applied light shaft choice.
+    pub fn light_shafts(&self) -> Shafts {
+        self.light_shafts
     }
 
     /// The applied frame rate cap, or `None` for Unlimited (#615).
@@ -1543,6 +1621,7 @@ impl Settings {
         self.graphics = self.draft_graphics;
         self.dynamic = self.draft_dynamic;
         self.ambient_occlusion = self.draft_ambient_occlusion;
+        self.light_shafts = self.draft_light_shafts;
         self.max_fps = self.draft_max_fps;
         self.save_active();
     }
@@ -1573,6 +1652,7 @@ impl Settings {
         saved.occlusion_culling = self.occlusion_culling;
         saved.enhanced_lighting = self.enhanced_lighting;
         saved.ambient_occlusion = self.ambient_occlusion;
+        saved.light_shafts = self.light_shafts;
         saved.max_fps = self.max_fps;
         saved.raw_mouse = self.raw_mouse;
         saved.scroll_weapons = self.scroll_weapons;
@@ -1612,6 +1692,7 @@ impl Settings {
         self.draft_graphics = self.graphics;
         self.draft_dynamic = self.dynamic;
         self.draft_ambient_occlusion = self.ambient_occlusion;
+        self.draft_light_shafts = self.light_shafts;
         self.draft_max_fps = self.max_fps;
         self.capturing = None;
         self.status.clear();
@@ -1623,6 +1704,7 @@ impl Settings {
         self.draft_graphics = Detail::High;
         self.draft_dynamic = Dynamic::default();
         self.draft_ambient_occlusion = Occlusion::Auto;
+        self.draft_light_shafts = Shafts::Auto;
         self.draft_max_fps = None;
         self.draft_sensitivity = 1.0;
         self.draft_invert = false;
@@ -1646,6 +1728,7 @@ impl Settings {
             || self.draft_graphics != self.graphics
             || self.draft_dynamic != self.dynamic
             || self.draft_ambient_occlusion != self.ambient_occlusion
+            || self.draft_light_shafts != self.light_shafts
             || self.draft_max_fps != self.max_fps
     }
 
@@ -1838,6 +1921,11 @@ struct PresetButton(Detail);
 pub(super) struct OcclusionButton;
 #[derive(Component)]
 pub(super) struct OcclusionLabel;
+/// Cycles the light shaft quality in the draft.
+#[derive(Component)]
+pub(super) struct ShaftsButton;
+#[derive(Component)]
+pub(super) struct ShaftsLabel;
 /// Picks a frame rate cap in the draft (#615).
 #[derive(Component, Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) struct MaxFpsButton(Option<u16>);
@@ -2197,6 +2285,27 @@ fn build_graphics(panel: &mut ChildSpawnerCommands) {
             ))
             .with_children(|button| {
                 button.spawn((OcclusionLabel, text_small("", pal::TEXT, 14.)));
+            });
+            body.spawn(text_small("Light shafts", pal::AMBER, 17.));
+            body.spawn(text_small(
+                "Sunlight shows as shafts through trees, windows and archways, strongest \
+                 at dawn and sunset. The haze never hides a player. Auto uses High in High \
+                 and Native and turns it off in Performance. Costs GPU time.",
+                pal::TEXT_MUTED,
+                13.,
+            ));
+            body.spawn((
+                ShaftsButton,
+                Button,
+                Node {
+                    padding: UiRect::axes(px(16), px(6)),
+                    align_self: AlignSelf::FlexStart,
+                    ..default()
+                },
+                BackgroundColor(pal::ROW),
+            ))
+            .with_children(|button| {
+                button.spawn((ShaftsLabel, text_small("", pal::TEXT, 14.)));
             });
             body.spawn(text_small("Max FPS", pal::AMBER, 17.));
             body.spawn(text_small(
@@ -3157,6 +3266,7 @@ pub(super) fn install(app: &mut App) {
             super::cache_settings::update.after(menu),
             dynamic_controls.after(menu),
             occlusion_controls.after(menu),
+            shafts_controls.after(menu),
             max_fps_controls.after(menu),
             agent_controls.after(menu),
         ),
@@ -3184,6 +3294,35 @@ fn max_fps_controls(
         };
         if bg.0 != col {
             bg.0 = col;
+        }
+    }
+}
+
+/// Cycles light shafts through Auto, High, Low and Off in the draft and
+/// shows what Auto means for the drafted preset; Apply saves it.
+fn shafts_controls(
+    mut s: ResMut<Settings>,
+    buttons: Query<(), (Added<Pressed>, With<ShaftsButton>)>,
+    mut labels: Query<&mut Text, With<ShaftsLabel>>,
+) {
+    if !s.open {
+        return;
+    }
+    if !buttons.is_empty() {
+        s.draft_light_shafts = s.draft_light_shafts.next();
+    }
+    let label = match s.draft_light_shafts {
+        Shafts::Auto if Shafts::Auto.steps(s.draft_graphics).is_some() => {
+            "Light shafts: Auto (high)"
+        }
+        Shafts::Auto => "Light shafts: Auto (off)",
+        Shafts::High => "Light shafts: High",
+        Shafts::Low => "Light shafts: Low",
+        Shafts::Off => "Light shafts: Off",
+    };
+    for mut text in &mut labels {
+        if text.0 != label {
+            text.0 = label.into();
         }
     }
 }
@@ -3744,6 +3883,7 @@ impl Settings {
             occlusion_culling: false,
             enhanced_lighting: false,
             ambient_occlusion: Occlusion::Auto,
+            light_shafts: Shafts::Auto,
             max_fps: None,
             raw_mouse: default_raw_mouse(),
             scroll_weapons: true,
@@ -3774,6 +3914,8 @@ impl Settings {
             draft_dynamic: saved.dynamic,
             ambient_occlusion: saved.ambient_occlusion,
             draft_ambient_occlusion: saved.ambient_occlusion,
+            light_shafts: saved.light_shafts,
+            draft_light_shafts: saved.light_shafts,
             max_fps: frame_cap::validated(saved.max_fps),
             draft_max_fps: frame_cap::validated(saved.max_fps),
             map_cache: None,
@@ -4111,6 +4253,33 @@ mod tests {
         s.draft_dynamic.next_floor();
         s.restore_defaults();
         assert_eq!(s.draft_dynamic, Dynamic::default());
+    }
+
+    #[test]
+    fn light_shafts_round_trip_settings_cfg_and_json() {
+        assert_eq!(from_text("volume = 0.5").light_shafts, Shafts::Auto);
+        for choice in [Shafts::Auto, Shafts::High, Shafts::Low, Shafts::Off] {
+            let mut cfg = from_text("");
+            cfg.light_shafts = choice;
+            let text = to_text(&cfg);
+            assert!(
+                text.contains(&format!("\nlight_shafts = {}\n", choice.token())),
+                "{text}"
+            );
+            assert_eq!(from_text(&text).light_shafts, choice);
+            let saved = serde_json::to_string(&cfg).unwrap();
+            let read: SavedConfig = serde_json::from_str(&saved).unwrap();
+            assert_eq!(read.light_shafts, choice, "{saved}");
+        }
+        assert_eq!(from_text("light_shafts = LOW").light_shafts, Shafts::Low);
+        assert_eq!(from_text("light_shafts = ultra").light_shafts, Shafts::Auto);
+        let json = |text: &str| {
+            serde_json::from_str::<SavedConfig>(text)
+                .unwrap()
+                .light_shafts
+        };
+        assert_eq!(json(r#"{"volume":0.4}"#), Shafts::Auto);
+        assert_eq!(json(r#"{"light_shafts":"ultra"}"#), Shafts::Auto);
     }
 
     #[test]

@@ -489,9 +489,16 @@ fn receiver_floor(
 pub(super) fn shadow_detail(
     mut planes: Local<Vec<HalfSpace>>,
     cameras: Query<(&GlobalTransform, &Projection, &Frustum, &VisibleEntities), With<Camera3d>>,
-    (non_receivers, fog): (
+    (non_receivers, fog, haze): (
         Query<(), With<bevy::light::NotShadowReceiver>>,
-        Query<(), With<bevy::light::FogVolume>>,
+        Query<
+            (),
+            (
+                With<bevy::light::FogVolume>,
+                Without<super::shafts::WorldHaze>,
+            ),
+        >,
+        Query<(), With<super::shafts::WorldHaze>>,
     ),
     bounds: Query<(&Aabb, &GlobalTransform), Without<NoFrustumCulling>>,
     mut maps: Query<&mut Cells>,
@@ -513,10 +520,18 @@ pub(super) fn shadow_detail(
                 continue;
             };
             let receiver = cameras.get(*camera).ok();
-            // Smoke also receives shadows between mesh surfaces.
+            // Smoke also receives shadows between mesh surfaces. The world
+            // haze only does so along view rays, which never dip below both
+            // the eye and the surface they end on.
             let bottom = match receiver {
-                Some((_, Projection::Perspective(_), _, visible)) if fog.is_empty() => {
-                    receiver_floor(visible, &bounds, &non_receivers)
+                Some((eye, Projection::Perspective(_), _, visible)) if fog.is_empty() => {
+                    receiver_floor(visible, &bounds, &non_receivers).map(|y| {
+                        if haze.is_empty() {
+                            y
+                        } else {
+                            y.min(eye.translation().y)
+                        }
+                    })
                 }
                 _ => None,
             };
