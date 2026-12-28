@@ -266,24 +266,18 @@ impl Frag {
     }
 }
 
-/// Frag damage at `target_feet`, falling linearly to zero at `radius`. It is
-/// full within [`FRAG_LETHAL_RADIUS`] at the shipped [`FRAG_BLAST_RADIUS`],
-/// and within the same share of any other radius.
+/// Frag damage at `target_feet`: full within the tuned kill zone, normally
+/// [`FRAG_LETHAL_RADIUS`], then falling linearly to zero at the damage
+/// radius, normally [`FRAG_BLAST_RADIUS`].
 pub fn frag_damage(
     map: &Range,
     blast: Vec3,
-    radius: f32,
+    tuning: &Tuning,
     target_feet: Vec3,
     target_height: f32,
 ) -> u8 {
-    blast_damage(
-        map,
-        blast,
-        target_feet,
-        target_height,
-        FRAG_LETHAL_RADIUS * radius / FRAG_BLAST_RADIUS,
-        radius,
-    )
+    let (core, radius) = tuning.frag_zones();
+    blast_damage(map, blast, target_feet, target_height, core, radius)
 }
 
 /// The push a frag blast gives a target it can damage.
@@ -684,7 +678,7 @@ fn blast_damage(
     if len > 0.1 && map.ray(origin, delta / len, len - 0.08).is_some() {
         return 0;
     }
-    let falloff = (dist - core).max(0.) / (radius - core);
+    let falloff = (dist - core).max(0.) / (radius - core).max(f32::EPSILON);
     (100.0 * (1.0 - falloff)).round().clamp(1., 100.) as u8
 }
 
@@ -3802,8 +3796,11 @@ mod tests {
     fn frag_kills_within_three_metres_and_wounds_out_to_eleven() {
         let map = Range::layout();
         let blast = vec3(0., 0.05, -10.);
-        let hurt = |radius, x: f32| frag_damage(&map, blast, radius, vec3(x, 0., -10.), 1.75);
-        let at = |x| hurt(FRAG_BLAST_RADIUS, x);
+        let hurt = |order: &str, x: f32| {
+            let tuning = Tuning::default().order(order).unwrap();
+            frag_damage(&map, blast, &tuning, vec3(x, 0., -10.), 1.75)
+        };
+        let at = |x| hurt("reset", x);
         assert_eq!(at(1.), 100);
         assert_eq!(at(3.), 100, "a standing player three metres away dies");
         let (mid, edge, out) = (at(7.), at(10.5), at(11.));
@@ -3812,10 +3809,27 @@ mod tests {
             (40..=60).contains(&mid),
             "half damage around seven metres: {mid}"
         );
-        // A changed radius scales the deadly core along with the edge.
-        assert_eq!((hurt(22., 6.), hurt(22., 22.)), (100, 0));
-        assert!(hurt(22., 12.) > 0 && hurt(5.5, 3.) < 100);
-        assert_eq!(hurt(5.5, 5.5), 0);
+        // The kill zone and the damage radius move apart from each other.
+        assert_eq!(hurt("blast=22", 3.), 100);
+        assert!((1..100).contains(&hurt("blast=22", 5.)));
+        assert_eq!((hurt("kill=6", 5.), hurt("kill=6", 11.)), (100, 0));
+        // The damage radius limits a kill zone as wide or wider.
+        for order in ["blast=5 kill=5", "blast=5 kill=9"] {
+            assert_eq!((hurt(order, 4.8), hurt(order, 5.)), (100, 0), "{order}");
+        }
+        // The example the menu gives admins.
+        for (metres, want) in [(5, 100), (6, 80), (7, 60), (8, 40), (9, 20), (10, 0)] {
+            let target = blast + Vec3::X * metres as f32 - Vec3::Y * (1.75 * 0.55);
+            let tuning = Tuning::default().order("blast=10 kill=5").unwrap();
+            let damage = frag_damage(
+                &map,
+                blast + Vec3::Y * 2.,
+                &tuning,
+                target + Vec3::Y * 2.,
+                1.75,
+            );
+            assert_eq!(damage, want, "{metres} m");
+        }
         let push = frag_knockback(blast, FRAG_BLAST_RADIUS, vec3(2., 0., -10.), 1.75);
         assert!(push.x > 0. && push.y > 0. && push.z.abs() < 1e-4, "{push}");
         let mut p = Player {

@@ -1381,6 +1381,7 @@ fn launch(
                         server_controls::clock,
                         server_controls::diagnostics,
                         server_controls::tab_bar,
+                        server_controls::killzone_tip,
                         server_controls::tools_view,
                         server_controls::round_controls_view,
                     )
@@ -2478,7 +2479,13 @@ fn simulate(
                 .stations
                 .iter()
                 .map(|&station| {
-                    frag_damage(&map, blast, radius, vec3(station[0], 0., station[1]), 1.75)
+                    frag_damage(
+                        &map,
+                        blast,
+                        &p.tuning,
+                        vec3(station[0], 0., station[1]),
+                        1.75,
+                    )
                 })
                 .enumerate()
                 .filter(|&(i, dmg)| dmg > 0 && map.2[i].hp > 0)
@@ -2488,7 +2495,7 @@ fn simulate(
                 map.2[i].hits += 1;
                 c.hits += 1;
             }
-            let dmg = frag_damage(&map, blast, radius, p.feet, p.height);
+            let dmg = frag_damage(&map, blast, &p.tuning, p.feet, p.height);
             if dmg > 0 {
                 let push = frag_knockback(blast, radius, p.feet, p.height);
                 p.knock(push);

@@ -1149,9 +1149,78 @@ fn clock_field(accent: Color) -> impl Bundle {
     )
 }
 
+/// The kill zone's row, which explains itself under the pointer.
+#[derive(Component)]
+pub(super) struct KillzoneRow;
+#[derive(Component)]
+pub(super) struct KillzoneTip;
+
+const KILLZONE_TIP: &str = "\
+Inside the killzone a frag deals full damage: 100, which kills. \
+From its edge the damage falls in a straight line to 0 at the \
+Frag Grenade Damage Radius.
+
+Example: Damage Radius 10 m, Killzone Radius 5 m
+  0 to 5 m   100 damage (dead)
+  6 m         80 damage
+  7 m         60 damage
+  8 m         40 damage
+  9 m         20 damage
+  10 m         0 damage
+
+Distance runs from the blast to the torso. Solid cover in between \
+stops all damage. A killzone wider than the damage radius ends at \
+the damage radius.";
+
+/// Opens beside the row, over the other column, so no grenade value hides
+/// behind it. The pointer passes through.
+fn killzone_tip_box(row: &mut ChildSpawnerCommands, accent: Color) {
+    row.spawn((label("?", 12., accent), bevy::picking::Pickable::IGNORE));
+    row.spawn((
+        KillzoneTip,
+        GlobalZIndex(46),
+        bevy::picking::Pickable::IGNORE,
+        Node {
+            position_type: PositionType::Absolute,
+            right: percent(100.),
+            top: px(-60),
+            width: px(420),
+            margin: UiRect::right(px(12)),
+            padding: UiRect::all(px(12)),
+            display: Display::None,
+            ..default()
+        },
+        BackgroundColor(hud_style::MENU_PANEL.with_alpha(1.)),
+        hud_style::panel_outline(accent),
+        children![(
+            label(KILLZONE_TIP, 12., hud_style::MENU_TEXT),
+            bevy::picking::Pickable::IGNORE,
+        )],
+    ));
+}
+
+/// Explains the kill zone while the pointer is on its row.
+pub(super) fn killzone_tip(
+    row: Single<&hud_style::Hovered, With<KillzoneRow>>,
+    mut tip: Single<&mut Node, With<KillzoneTip>>,
+) {
+    let display = if row.get() {
+        Display::Flex
+    } else {
+        Display::None
+    };
+    if tip.display != display {
+        tip.display = display;
+    }
+}
+
 /// A tuned value between its arrows. A press on the value opens it for typing.
 fn knob_row(parent: &mut ChildSpawnerCommands, knob: Knob, muted: Color, accent: Color) {
-    parent.spawn(row()).with_children(|row| {
+    let mut line = parent.spawn(row());
+    if knob == Knob::FragKillzone {
+        line.insert((KillzoneRow, hud_style::Hovered::default()));
+    }
+    line.with_children(|row| {
         row.spawn((
             label(knob.label(), 12., muted),
             Node {
@@ -1175,6 +1244,9 @@ fn knob_row(parent: &mut ChildSpawnerCommands, knob: Knob, muted: Color, accent:
             children![(KnobText(knob), label("", 12., hud_style::MENU_TEXT))],
         ));
         row.spawn(chip(AdminAction::More(knob), accent));
+        if knob == Knob::FragKillzone {
+            killzone_tip_box(row, hud_style::MENU_TITLE);
+        }
     });
 }
 
@@ -2567,6 +2639,28 @@ mod tests {
             }
         }
         assert_eq!(live, asked);
+    }
+
+    #[test]
+    fn the_killzone_explains_itself_under_the_pointer() {
+        let mut app = App::new();
+        app.add_systems(Startup, setup)
+            .add_systems(Update, killzone_tip);
+        app.update();
+        let row = app
+            .world_mut()
+            .query_filtered::<Entity, With<KillzoneRow>>()
+            .single(app.world())
+            .unwrap();
+        for over in [true, false] {
+            app.world_mut()
+                .entity_mut(row)
+                .insert(hud_style::Hovered(over));
+            app.update();
+            let mut tips = app.world_mut().query_filtered::<&Node, With<KillzoneTip>>();
+            let shown = tips.single(app.world()).unwrap().display == Display::Flex;
+            assert_eq!(shown, over);
+        }
     }
 
     #[test]

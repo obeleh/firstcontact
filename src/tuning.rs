@@ -6,8 +6,9 @@
 //! an untouched one stands for the shipped constant itself, so the normal
 //! game plays exactly as it did before.
 use super::{
-    FRAG_BLAST_RADIUS, FRAG_FUSE_SECONDS, FRAG_THROW_SPEED, SHUFFLE_PACE, SMOKE_FUSE_SECONDS,
-    SMOKE_RADIUS, SMOKE_SECONDS, SMOKE_THROW_SPEED, SPRINT_PACE, STAND_HEIGHT, WALK_PACE,
+    FRAG_BLAST_RADIUS, FRAG_FUSE_SECONDS, FRAG_LETHAL_RADIUS, FRAG_THROW_SPEED, SHUFFLE_PACE,
+    SMOKE_FUSE_SECONDS, SMOKE_RADIUS, SMOKE_SECONDS, SMOKE_THROW_SPEED, SPRINT_PACE, STAND_HEIGHT,
+    WALK_PACE,
 };
 use crate::injury::SAFE_FALL;
 
@@ -36,6 +37,8 @@ pub enum Knob {
     SmokeDistance,
     /// How far from a frag's blast it still hurts.
     FragRadius,
+    /// How far from a frag's blast it deals full damage.
+    FragKillzone,
     SmokeRadius,
     SmokeSeconds,
 }
@@ -51,7 +54,7 @@ struct Spec {
 }
 
 impl Knob {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::SprintForward,
         Self::SprintStrafe,
         Self::SprintBackwards,
@@ -62,6 +65,7 @@ impl Knob {
         Self::FragDistance,
         Self::SmokeDistance,
         Self::FragRadius,
+        Self::FragKillzone,
         Self::SmokeRadius,
         Self::SmokeSeconds,
     ];
@@ -92,6 +96,7 @@ impl Knob {
                 1500,
             ),
             Self::FragRadius => ("Frag Grenade Damage Radius", "blast", "m", 110, 20, 300),
+            Self::FragKillzone => ("Frag Grenade Killzone Radius", "kill", "m", 35, 0, 300),
             Self::SmokeRadius => ("Smoke Grenade Radius (Volume)", "smoke", "m", 50, 10, 300),
             Self::SmokeSeconds => ("Smoke Burn Time (Duration)", "burn", "s", 240, 10, 1200),
         };
@@ -126,6 +131,7 @@ impl Knob {
             Self::JumpHeight => JUMP_SPEED * JUMP_SPEED / (2. * GRAVITY),
             Self::FragDistance | Self::SmokeDistance => f32::from(self.spec().normal) / 10.,
             Self::FragRadius => FRAG_BLAST_RADIUS,
+            Self::FragKillzone => FRAG_LETHAL_RADIUS,
         }
     }
 
@@ -149,6 +155,7 @@ impl Knob {
             | Self::FragDistance
             | Self::SmokeDistance
             | Self::FragRadius
+            | Self::FragKillzone
             | Self::SmokeRadius
             | Self::SmokeSeconds => 5,
         }
@@ -267,6 +274,13 @@ impl Tuning {
         (2. * GRAVITY * self.get(Knob::JumpHeight)).sqrt()
     }
 
+    /// How far a frag kills outright and how far it hurts at all. The damage
+    /// radius is the outer limit, also for a wider kill zone.
+    pub(super) fn frag_zones(&self) -> (f32, f32) {
+        let radius = self.get(Knob::FragRadius);
+        (self.get(Knob::FragKillzone).min(radius), radius)
+    }
+
     /// Launch speed of a full throw of either grenade.
     pub(super) fn throw_speed(&self, smoke: bool) -> f32 {
         let (knob, speed, fuse) = if smoke {
@@ -332,6 +346,7 @@ mod tests {
                 "42.7 m",
                 "28.0 m",
                 "11.0 m",
+                "3.5 m",
                 "5.0 m",
                 "24.0 s"
             ]
@@ -369,6 +384,7 @@ mod tests {
             Knob::FragDistance,
             Knob::SmokeDistance,
             Knob::FragRadius,
+            Knob::FragKillzone,
             Knob::SmokeRadius,
             Knob::SmokeSeconds,
         ] {

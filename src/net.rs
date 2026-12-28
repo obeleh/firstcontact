@@ -5493,7 +5493,7 @@ pub fn serve_with_art(
                 if player.health.hp == 0 {
                     continue;
                 }
-                let dmg = frag_damage(&map, blast, radius, player.feet, player.height);
+                let dmg = frag_damage(&map, blast, &tuning, player.feet, player.height);
                 if dmg == 0 {
                     continue;
                 }
