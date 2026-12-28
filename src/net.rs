@@ -724,6 +724,7 @@ struct Combat {
 struct TeamMap {
     tracks: std::collections::HashMap<u64, radar::Track>,
     blips: Vec<radar::Blip>,
+    mode: radar::EnemyMap,
 }
 
 impl TeamMap {
@@ -765,7 +766,7 @@ impl TeamMap {
         let ours: Vec<_> = sensors
             .iter()
             .copied()
-            .filter(|s| s.team == Some(team))
+            .filter(|s| self.mode.sensors() && s.team == Some(team))
             .collect();
         for c in sensor_contacts(&ours, 0, Some(team), soldiers.iter().copied()) {
             let exact = c.reading == Reading::Clear;
@@ -775,7 +776,8 @@ impl TeamMap {
                 exact,
             });
         }
-        self.blips.extend(radar::marks(&self.tracks, now));
+        self.blips
+            .extend(radar::marks(&self.tracks, now, self.mode));
         self.blips
             .truncate(radar::BLIPS.saturating_sub(listeners.len().saturating_sub(1)));
     }
@@ -2248,6 +2250,7 @@ Admins only:
   /map <name>         switch map
   /map next           switch to the next map in the server's rotation
   /iff names|los|reticle|off   set teammate name visibility
+  /minimap default|los+noise|los|sensors|off   set which enemies the minimap shows
   /time default|dawn|day|sunset|night|<hh:mm>   set the time of day at once
   /weather default|clear|clouded|drizzle|rain|lightfog|densefog|storm|snow
   /mode <mode>        switch mode (deathmatch|team|elimination|capture|snd)
@@ -2529,6 +2532,7 @@ struct Peer {
     /// Owes this client the map list: on join, and when it asks (#204).
     owe_maps: bool,
     told_iff: Option<Iff>,
+    told_enemy_map: Option<radar::EnemyMap>,
     /// The glass panes' states this client was last told (#366).
     told_panes: Option<crate::sim::glass::PaneStates>,
     /// The spinner epoch and count this client was last told (#851).
@@ -3682,6 +3686,7 @@ pub fn serve_with_art(
 ) -> io::Result<()> {
     // The admin's time of day and weather; each map starts at its own (#491).
     let mut environment = crate::weather::Environment::default();
+    let mut enemy_map = radar::EnemyMap::default();
     let mut iff = match std::env::var("FC_IFF") {
         Ok(value) => Iff::parse(&value).ok_or_else(|| {
             io::Error::new(
@@ -4023,6 +4028,14 @@ pub fn serve_with_art(
                 p.told_iff = Some(iff);
             }
         }
+        for p in peers
+            .iter_mut()
+            .filter(|p| p.told_enemy_map != Some(enemy_map))
+        {
+            if p.wire.send(&transport::Reply::EnemyMap(enemy_map)).is_ok() {
+                p.told_enemy_map = Some(enemy_map);
+            }
+        }
         // Glass breaks seldom and must not be missed, so the reliable
         // stream carries it rather than every snapshot (#366). A joining
         // client is told at once.
@@ -4323,6 +4336,23 @@ pub fn serve_with_art(
                         Ok(format!("set IFF to {}", mode.label()))
                     }
                     _ => Err("Usage: /iff names | line of sight | reticle | off".into()),
+                }
+            } else if first == Some("/minimap") {
+                let name = text
+                    .split_whitespace()
+                    .skip(1)
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                match radar::EnemyMap::parse(&name) {
+                    _ if !admin => Err("Only server admins can change the minimap.".into()),
+                    Some(mode) => {
+                        enemy_map = mode;
+                        Ok(format!("set enemies on the minimap to {}", mode.label()))
+                    }
+                    _ => Err(format!(
+                        "Usage: /minimap {}",
+                        radar::EnemyMap::ALL.map(radar::EnemyMap::slug).join(" | ")
+                    )),
                 }
             } else if first == Some("/kick") {
                 let target = text
@@ -4875,6 +4905,7 @@ pub fn serve_with_art(
                         .iter()
                         .any(|b| b.team == Some(team) && b.player.health.hp > 0)
                     {
+                        combat.team_maps[team.index()].mode = enemy_map;
                         combat.team_maps[team.index()].scan(
                             &map,
                             tick as f32 * DT,
@@ -5639,8 +5670,12 @@ pub fn serve_with_art(
         let shown: Vec<_> = peers
             .iter()
             .map(|p| {
-                let contacts =
-                    sensor_contacts(&combat.sensors, p.id, p.team, soldiers.iter().copied());
+                // Withheld here, so no client can show what the mode hides.
+                let contacts = if enemy_map.sensors() {
+                    sensor_contacts(&combat.sensors, p.id, p.team, soldiers.iter().copied())
+                } else {
+                    vec![]
+                };
                 let (near, ours) = sent_sensors(&combat.sensors, p.id, p.team, p.player.feet);
                 (near, ours, contacts)
             })
@@ -5772,6 +5807,7 @@ pub fn serve_with_art(
                 password_verified: false,
                 owe_maps: true,
                 told_iff: None,
+                told_enemy_map: None,
                 told_panes: None,
                 told_spins: None,
                 clips: vec![],
@@ -6151,6 +6187,10 @@ mod prediction {
         /// Hide labels until the server supplies its policy.
         pub fn iff(&self) -> Iff {
             self.channel.iff.unwrap_or(Iff::Off)
+        }
+        /// Which enemies the server lets the minimap show.
+        pub fn enemy_map(&self) -> radar::EnemyMap {
+            self.channel.enemy_map
         }
         /// The time of day and weather the server set (#491).
         pub fn environment(&self) -> crate::weather::Environment {
@@ -7760,6 +7800,77 @@ mod tests {
         assert_ne!(intel.blips[0].at, foe.feet.xz());
         intel.scan(&map, 12., Team::Gold, &pair, &shots, &[]);
         assert!(intel.blips.is_empty());
+
+        // Bots read the same map, so the admin's mode limits it too. Here a
+        // sensor picks up an enemy who is heard but not seen.
+        let ours = Deployed {
+            team: gold,
+            owner: 1,
+            ..sensor
+        };
+        shots.insert(3, 2);
+        let mut blips = |mode| {
+            intel.mode = mode;
+            intel.scan(&map, 13., Team::Gold, &pair, &shots, &[ours]);
+            intel.blips.len()
+        };
+        assert_eq!(blips(radar::EnemyMap::Default), 2);
+        assert_eq!(blips(radar::EnemyMap::SightAndNoise), 1);
+        assert_eq!(blips(radar::EnemyMap::Sight), 0);
+        assert_eq!(blips(radar::EnemyMap::Sensors), 1);
+        assert_eq!(blips(radar::EnemyMap::Off), 0);
+    }
+
+    #[cfg(feature = "client")]
+    #[test]
+    fn admins_set_the_enemy_minimap_for_current_and_joining_players() {
+        use radar::EnemyMap;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            let _ = serve(listener, Level::Range, &[], GameMode::Team);
+        });
+        let mut host = Client::with_latency(&addr, 0).unwrap();
+        let (mut map, mut player) = host.world();
+        let mut guest = Client::with_latency(&addr, 0).unwrap();
+        let (mut other, mut soldier) = guest.world();
+        guest.say("/logout".into());
+        // Each step waits out the one-second command throttle first.
+        let mut step = |by_host: bool, command: &str, done: &dyn Fn(&Client, &Client) -> bool| {
+            for tick in 0..64 * 4 {
+                if tick == 70 {
+                    let sender = if by_host { &mut host } else { &mut guest };
+                    sender.say(command.into());
+                }
+                host.update(default(), &mut player, &mut map).unwrap();
+                guest.update(default(), &mut soldier, &mut other).unwrap();
+                if tick > 70 && done(&host, &guest) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_secs_f32(DT));
+            }
+            panic!("{command}: {:?}, {:?}", host.enemy_map(), guest.enemy_map());
+        };
+        let both =
+            |mode| move |h: &Client, g: &Client| h.enemy_map() == mode && g.enemy_map() == mode;
+        step(true, "/minimap los+noise", &both(EnemyMap::SightAndNoise));
+        step(true, "/minimap Sensors only", &both(EnemyMap::Sensors));
+        step(false, "/minimap default", &|h, g| {
+            both(EnemyMap::Sensors)(h, g)
+                && g.console()
+                    .iter()
+                    .any(|s| s.contains("Only server admins can change the minimap"))
+        });
+        let mut late = Client::with_latency(&addr, 0).unwrap();
+        let (mut third, mut newcomer) = late.world();
+        for _ in 0..160 {
+            late.update(default(), &mut newcomer, &mut third).unwrap();
+            if late.enemy_map() == EnemyMap::Sensors {
+                return;
+            }
+            std::thread::sleep(Duration::from_secs_f32(DT));
+        }
+        panic!("the late joiner was not told: {:?}", late.enemy_map());
     }
 
     #[test]
@@ -9548,6 +9659,7 @@ mod tests {
             password_verified: false,
             owe_maps: true,
             told_iff: None,
+            told_enemy_map: None,
             told_panes: None,
             told_spins: None,
             clips: vec![],
@@ -10304,8 +10416,8 @@ mod tests {
         let encoded =
             transport::encode(&transport::Reply::Welcome(Level::Embassy, 3, revision)).unwrap();
         assert!(
-            encoded.starts_with(b"FC68"),
-            "expected FC68 tag, got {:?}",
+            encoded.starts_with(b"FC69"),
+            "expected FC69 tag, got {:?}",
             &encoded[..4.min(encoded.len())]
         );
         match transport::decode::<transport::Reply>(&encoded).unwrap() {

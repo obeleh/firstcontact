@@ -1,6 +1,7 @@
 //! Shared minimap observations. A blip carries no target identity or height.
 use crate::sim::Range;
 use bevy::prelude::*;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 pub const BLIPS: usize = 16;
 #[derive(Clone, Copy, Debug)]
@@ -9,6 +10,73 @@ pub struct Blip {
     pub alpha: f32,
     pub exact: bool,
 }
+/// Which enemies the minimap shows. An admin sets it for everyone.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EnemyMap {
+    /// Enemies seen, heard or picked up by a motion sensor.
+    #[default]
+    Default,
+    /// Enemies seen or heard.
+    SightAndNoise,
+    /// Only enemies you or a teammate see.
+    Sight,
+    /// Only enemies your side's motion sensors pick up.
+    Sensors,
+    /// No enemies at all.
+    Off,
+}
+
+impl EnemyMap {
+    pub const ALL: [Self; 5] = [
+        Self::Default,
+        Self::SightAndNoise,
+        Self::Sight,
+        Self::Sensors,
+        Self::Off,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Default => "Default",
+            Self::SightAndNoise => "Line of Sight + Noise",
+            Self::Sight => "Line of Sight",
+            Self::Sensors => "Sensors only",
+            Self::Off => "Off",
+        }
+    }
+
+    /// The command word for this mode.
+    pub fn slug(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::SightAndNoise => "los+noise",
+            Self::Sight => "los",
+            Self::Sensors => "sensors",
+            Self::Off => "off",
+        }
+    }
+
+    /// Accepts the command word or the label, in any case.
+    pub fn parse(word: &str) -> Option<Self> {
+        let word = word.trim();
+        Self::ALL.into_iter().find(|mode| {
+            mode.slug().eq_ignore_ascii_case(word) || mode.label().eq_ignore_ascii_case(word)
+        })
+    }
+
+    pub fn sight(self) -> bool {
+        matches!(self, Self::Default | Self::SightAndNoise | Self::Sight)
+    }
+
+    pub fn noise(self) -> bool {
+        matches!(self, Self::Default | Self::SightAndNoise)
+    }
+
+    pub fn sensors(self) -> bool {
+        matches!(self, Self::Default | Self::Sensors)
+    }
+}
+
 /// A spotted enemy stays marked where they were last seen for `HOLD`
 /// seconds after sight breaks, then fades out over `FADE`.
 const HOLD: f32 = 5.;
@@ -91,11 +159,16 @@ pub fn observe(
     }
 }
 
-pub fn marks(tracks: &HashMap<u64, Track>, now: f32) -> Vec<Blip> {
+/// The blips `mode` allows from what was seen and heard. Sensor contacts
+/// are kept apart from the tracks.
+pub fn marks(tracks: &HashMap<u64, Track>, now: f32, mode: EnemyMap) -> Vec<Blip> {
     let mut marks: Vec<Blip> = tracks
         .values()
         .filter_map(|track| {
-            if let Some((at, spot)) = track.seen.filter(|(at, _)| now - at < HOLD + FADE) {
+            if let Some((at, spot)) = track
+                .seen
+                .filter(|(at, _)| mode.sight() && now - at < HOLD + FADE)
+            {
                 let alpha = 1. - ((now - at - HOLD) / FADE).clamp(0., 1.);
                 return Some(Blip {
                     at: spot,
@@ -103,7 +176,9 @@ pub fn marks(tracks: &HashMap<u64, Track>, now: f32) -> Vec<Blip> {
                     exact: true,
                 });
             }
-            let (at, spot) = track.heard.filter(|(at, _)| now - at < ECHO)?;
+            let (at, spot) = track
+                .heard
+                .filter(|(at, _)| mode.noise() && now - at < ECHO)?;
             Some(Blip {
                 at: spot,
                 alpha: 0.6 * (1. - (now - at) / ECHO),

@@ -13,7 +13,8 @@
 //! current position, pointing where they face (#522).
 //! Enemies show as red blips (#105-#108): an exact dot where you or a
 //! teammate last saw them, and a fainter, offset blip where they were
-//! heard walking, sprinting or firing nearby.
+//! heard walking, sprinting or firing nearby. An admin can limit which of
+//! these show ([`radar::EnemyMap`]).
 //!
 //! Objective modes ring their zone under the blips (#268): the smoke
 //! capture zone in Capture and the bomb site in Search & Destroy. A dotted
@@ -67,7 +68,7 @@ const CONE_RES: u32 = 128;
 
 #[cfg(test)]
 use net::radar::VAGUE;
-use net::radar::{self, BLIPS, Enemy, SCAN, Track, spotted};
+use net::radar::{self, BLIPS, Enemy, EnemyMap, SCAN, Track, spotted};
 
 #[derive(Component)]
 pub(super) struct Minimap;
@@ -697,7 +698,14 @@ pub(super) fn follow_killer(
         .zip(link.as_deref())
         .and_then(|(replay, link)| {
             let poses = link.recording.at(replay.tick(fixed.overstep_fraction()));
-            killer_view(&poses, replay.killer, |id| link.team(id), sees)
+            // The killer's own map showed no one they saw if the mode hides sight.
+            let shown = link.enemy_map().sight();
+            killer_view(
+                &poses,
+                replay.killer,
+                |id| link.team(id),
+                |eyes, p| shown && sees(eyes, p),
+            )
         });
 }
 
@@ -763,6 +771,8 @@ pub(super) struct Contacts {
     tracks: HashMap<u64, Track>,
     scanned: f32,
     team: Option<net::Team>,
+    /// Which enemies the server lets the map show.
+    mode: EnemyMap,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -836,7 +846,7 @@ impl Contacts {
         radar::observe(&mut self.tracks, now, listeners, enemies, sees);
     }
     fn marks(&self, now: f32) -> Vec<Mark> {
-        radar::marks(&self.tracks, now)
+        radar::marks(&self.tracks, now, self.mode)
             .into_iter()
             .map(|b| Mark {
                 at: b.at,
@@ -930,6 +940,7 @@ pub(super) fn contacts(
     {
         let mine = link.game().and_then(|_| link.team(link.id));
         let friend = |id| mine.is_some() && link.team(id) == mine;
+        contacts.mode = link.enemy_map();
         if contacts.team != mine {
             contacts.tracks.clear();
             contacts.team = mine;
@@ -947,7 +958,9 @@ pub(super) fn contacts(
                 .iter()
                 .filter_map(|pose| friendly_mark(pose, mine, link.team(pose.id))),
         );
-        marks.extend(link.contacts.iter().map(sensor_mark));
+        if contacts.mode.sensors() {
+            marks.extend(link.contacts.iter().map(sensor_mark));
+        }
         if now - contacts.scanned >= SCAN {
             contacts.scanned = now;
             let mut eyes = vec![];
@@ -1314,6 +1327,31 @@ mod tests {
         assert_eq!(heard(22., 6., false), None);
         assert!(heard(49., 0., true).is_some(), "firing within 50 m");
         assert_eq!(heard(52., 0., true), None);
+    }
+
+    #[test]
+    fn the_admins_mode_limits_seen_and_heard_blips() {
+        let feet = vec3(5., 0., 0.);
+        let shown = |seen: bool| {
+            let mut intel = Contacts::default();
+            intel.observe(0., &[Vec3::ZERO], &[enemy(feet, 3., 0)], |_| seen);
+            EnemyMap::ALL.map(|mode| {
+                intel.mode = mode;
+                intel.marks(0.1).len()
+            })
+        };
+        // Default, line of sight + noise, line of sight, sensors only, off.
+        assert_eq!(shown(true), [1, 1, 1, 0, 0], "walking in plain view");
+        assert_eq!(shown(false), [1, 1, 0, 0, 0], "heard behind a wall");
+        assert_eq!(
+            EnemyMap::ALL.map(EnemyMap::sensors),
+            [true, false, false, true, false]
+        );
+        for mode in EnemyMap::ALL {
+            assert_eq!(EnemyMap::parse(mode.slug()), Some(mode));
+            assert_eq!(EnemyMap::parse(mode.label()), Some(mode));
+        }
+        assert_eq!(EnemyMap::parse("radar"), None);
     }
 
     #[test]
