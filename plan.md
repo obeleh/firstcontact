@@ -72,7 +72,7 @@ Use the references to assess controller and collision code reuse. Start with a c
 
 ### Phase 2 — Build the first test map
 
-Start with simple geometry at one metre per world unit. Keep a flat calibration lane beside a rough woodland lane. Mark distances from the firing line. Put contrasting target boards in front of a solid backstop so a miss leaves a visible mark. Keep target positions and lighting repeatable between runs.
+Block out the test map with simple geometry at one metre per world unit. Keep a flat calibration lane beside a rough woodland lane. Mark distances from the firing line. Put contrasting target boards in front of a solid backstop so a miss leaves a visible mark. Keep target positions and lighting repeatable between runs.
 
 | Task | Work | Pass condition | Needs | State |
 | --- | --- | --- | --- | --- |
@@ -105,14 +105,14 @@ Use a select-fire rifle with instantaneous hitscan. Both modes share a six-tick 
 
 ## How the scene should look and sound
 
-Aim for **grounded, moderately detailed realism**. Avoid a faceted low-poly look. High polygon counts carry no extra value on their own. Spend detail where the player sees it most often, especially hands, equipment, doorways, tree trunks and the silhouette of a target. Use smooth contours, natural proportions and believable material response. Avoid retro pixel effects and exaggerated wear.
+Aim for **high-quality, grounded realism**. Apply the [visual quality requirements](AGENTS.md#visual-quality) to finished maps and models. Avoid a faceted low-poly look. High polygon counts carry no extra value on their own. Spend detail where the player sees it most often, especially hands, equipment, doorways, tree trunks and the silhouette of a target. Use smooth contours, natural proportions and believable material response. Avoid retro pixel effects and exaggerated wear.
 
 Build one short section of the test range first. A damp track crosses a stand of pines, passes a broken plaster wall and ends at a brick relay building. Use overcast daylight, muted greens, cool grey stone and weathered red tile. A rusty antenna gives players a landmark from the ridge. Keep the same sky, exposure and scale while comparing assets.
 
 | Layer | First combination to try | Acceptance check |
 | --- | --- | --- |
 | Ground and forest | Sample [Poly Haven](https://polyhaven.com/) soil, rock and bark with one consistent family of pine, birch, fern and grass models. Blend leaf litter into the track. | Roots meet the ground, foliage holds up in motion and distant tree changes preserve the skyline. |
-| Range building | Build simple original modular walls, roofs and openings in Blender. Try [PanelkaPack](https://kureca.itch.io/panelka-pack) surfaces on concrete outbuildings and selected [FPS Buildings](https://github.com/petroulacl/fps-buildings-env-kit) props where they match. | The doorway fits the player and its visible edges match the collider. |
+| Range building | Build original modular walls, roofs and openings in Blender. Try [PanelkaPack](https://kureca.itch.io/panelka-pack) surfaces on concrete outbuildings and selected [FPS Buildings](https://github.com/petroulacl/fps-buildings-env-kit) props where they match. | The doorway fits the player and its visible edges match the collider. |
 | Hands and rifle | Fit one pair of first-person hands to the rifle. Defer the full character rig to multiplayer. | Hands follow the weapon during reload and sights stay aligned while crouching. |
 | Sound | Combine a quiet wind bed, local tree movement, gravel and leaf footsteps, and a distinct indoor room tone. | Footsteps change with the surface and shots sound distinct from distant impacts. |
 
