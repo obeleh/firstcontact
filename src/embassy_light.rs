@@ -251,8 +251,8 @@ mod tests {
             let image = images.get(handle).unwrap();
             let bytes = image.data.as_ref().unwrap();
             assert_eq!(bytes.len(), 6 * texels * 4);
-            for face in bytes[..6 * 64 * 4].chunks_exact(64 * 4) {
-                assert!(face.chunks_exact(4).any(|pixel| pixel[0] > 0));
+            for face in bytes[..6 * 64 * 4].as_chunks::<{ 64 * 4 }>().0 {
+                assert!(face.as_chunks::<4>().0.iter().any(|pixel| pixel[0] > 0));
             }
         }
     }
