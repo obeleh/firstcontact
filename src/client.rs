@@ -515,7 +515,6 @@ fn preload_audio(mut commands: Commands, assets: Res<AssetServer>) {
         "hit-body-2.ogg",
         "hit-body-3.ogg",
         "hit.ogg",
-        "hit-kill.ogg",
         "amb-tree-creak.ogg",
         "amb-range-wind.ogg",
         "glass.ogg",
@@ -704,22 +703,10 @@ struct Hitmarker {
     last: Option<(f32, HitKind)>,
 }
 impl Controls {
-    /// Gate both layers together. A lethal hit replaces the delayed world
-    /// thud with the same close impact, 3 dB louder, under a softer chime.
+    /// A fatal hit uses the same body impact at +3 dB without a separate chime.
     fn queue_hit(&mut self, kind: HitKind, now: f32) {
-        let Some(cue) = self.hitmarker.cue(kind, now) else {
-            return;
-        };
-        self.sounds.push(cue);
-        if kind == HitKind::Kill {
-            self.sounds.push(Sound {
-                damp_metal: false,
-                source: None,
-                path: "hit-kill.ogg",
-                at: now,
-                volume: 0.30,
-                speed: 1.,
-            });
+        if let Some(cue) = self.hitmarker.cue(kind, now) {
+            self.sounds.push(cue);
         }
     }
 }
@@ -951,7 +938,7 @@ fn near_miss_zing_sound(shot: &Shot, listener: Vec3, now: f32, index: usize) -> 
     })
 }
 
-// Dry stone transient and scattered grit chips, mixed from stone.ogg and grit.ogg.
+// Layered fragments of grit.ogg with a soft, short debris tail.
 const MASONRY_IMPACT: &str = "impact-masonry.ogg";
 
 fn impact_sound(shot: &Shot, listener: Vec3, now: f32, index: usize) -> Option<Sound> {
@@ -4189,12 +4176,8 @@ mod tests {
         let mut fatal = Controls::default();
         fatal.queue_hit(HitKind::Kill, 1.);
         fatal.queue_hit(HitKind::Kill, 1.01);
-        let layers = fatal.sounds;
-        assert_eq!(layers.len(), 2);
-        let kill = &layers[0];
-        assert_eq!(layers[1].path, "hit-kill.ogg");
-        assert_eq!(layers[1].at, kill.at);
-        assert!(layers[1].volume < kill.volume);
+        assert_eq!(fatal.sounds.len(), 1);
+        let kill = &fatal.sounds[0];
         assert!(Hitmarker::replaces_world_hit(Some(HitKind::Kill)));
         assert!((1.40..1.43).contains(&(kill.volume / body.volume)));
         assert_eq!((body.path, kill.path), ("hit-body.ogg", "hit-body.ogg"));
@@ -4238,7 +4221,6 @@ mod tests {
             "hit-body-2.ogg",
             "hit-body-3.ogg",
             "hit.ogg",
-            "hit-kill.ogg",
         ] {
             let path = format!("{}/../../assets/{clip}", env!("CARGO_MANIFEST_DIR"));
             let len = std::fs::metadata(&path)
