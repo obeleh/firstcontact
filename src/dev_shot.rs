@@ -16,6 +16,10 @@
 //! for screenshots of the admin menu (#330). `FC_SHOT_RUSTLE` passes a
 //! round along the view that many frames before each picture, so swaying
 //! growth can be seen (#758). Without `FC_SHOT` nothing changes.
+//! `FC_SHOT_GAIT`, as in `4.5`, `1.7,1.25` or `3.23,1.75,90`, lines up eight
+//! soldiers offline across the view, each an eighth of a gait cycle further
+//! on. It takes their speed, then their height and the direction they move in
+//! degrees left of where they face, so a change to the walk can be compared.
 //! In local --bots practice, FC_SHOT_FIXED_VIEW=1 keeps a standing,
 //! unzoomed camera at each pose even through a death.
 use crate::sim::{Player, RifleVariant};
@@ -78,6 +82,8 @@ pub(super) struct Shots {
     signed_in: bool,
     /// Frames before each picture to pass a round along the view.
     rustle: Option<u32>,
+    /// Speed, height and heading of the soldiers lined up to show the gait.
+    gait: Option<[f32; 3]>,
 }
 
 impl Shots {
@@ -132,7 +138,44 @@ impl Shots {
                 n.parse()
                     .expect("FC_SHOT_RUSTLE: frames before the picture")
             }),
+            gait: std::env::var("FC_SHOT_GAIT").ok().map(|spec| {
+                let mut gait = [0., crate::sim::STAND_HEIGHT, 0.];
+                for (value, given) in gait.iter_mut().zip(spec.split(',')) {
+                    *value = given
+                        .trim()
+                        .parse()
+                        .unwrap_or_else(|_| panic!("FC_SHOT_GAIT: not a number {given:?}"));
+                }
+                gait
+            }),
         })
+    }
+}
+
+impl Shots {
+    /// Eight soldiers seen from the side, for `FC_SHOT_GAIT`.
+    pub fn parade(&self) -> Option<Vec<crate::net::Pose>> {
+        let [speed, height, heading] = self.gait?;
+        let view = self.poses.get(self.shot).or(self.poses.last())?;
+        let look = Quat::from_rotation_y(view.yaw);
+        let yaw = view.yaw + std::f32::consts::FRAC_PI_2;
+        let moving = Quat::from_rotation_y(yaw + heading.to_radians()) * Vec3::NEG_Z;
+        Some(
+            (0..8)
+                .map(|i| {
+                    let mut soldier = Player {
+                        feet: view.feet + look * vec3((3.5 - i as f32) * 1.3, 0., -7.),
+                        yaw,
+                        height,
+                        speed: moving * speed,
+                        stride: i as f32 * std::f32::consts::FRAC_PI_4,
+                        ..default()
+                    };
+                    soldier.health.hp = 100;
+                    crate::net::Pose::of(1 + 3 * i, &soldier)
+                })
+                .collect(),
+        )
     }
 }
 
@@ -320,6 +363,7 @@ mod tests {
             f5: None,
             signed_in: false,
             rustle: None,
+            gait: None,
         });
         world.run_system_once(pin).unwrap();
         assert_eq!(world.resource::<Player>().ads, 0.4);
@@ -356,6 +400,7 @@ mod tests {
             f5: None,
             signed_in: false,
             rustle: None,
+            gait: None,
         });
         world.run_system_once(fixed_view).unwrap();
         let view = world.get::<Transform>(camera).unwrap();

@@ -2166,7 +2166,8 @@ impl Player {
         let pace = (self.speed.xz().length() / SPRINT_PACE).min(1.);
         let amplitude =
             0.0055 * pace * pace * (1. - 0.65 * self.ads) * self.role.specs().sway_scale;
-        vec2((self.stride * 0.5).sin(), 0.72 * self.stride.sin()) * amplitude
+        // Side to side once a cycle, up and down with each of its two steps.
+        vec2(self.stride.sin(), 0.72 * (self.stride * 2.).sin()) * amplitude
     }
     pub fn rot(&self) -> Quat {
         self.view_rotation(self.gait_sway())
@@ -2751,7 +2752,8 @@ impl Player {
         // Keep the takeoff phase in snapshots. Ground motion advances it
         // again from the same point, including the landing recovery.
         if !self.jumped {
-            self.stride += distance * 4.8;
+            let local = Quat::from_rotation_y(self.yaw).inverse() * self.speed;
+            self.stride += distance * crate::injury::gait_rate(local, self.height);
         }
     }
     pub fn tick(&mut self, map: &Range, fire: bool, reload: bool, dt: f32) -> Option<Shot> {

@@ -242,30 +242,116 @@ pub fn crawl_elbow(side: f32, prone: f32, stride: f32, movement: Vec3) -> Vec3 {
     rest + (dir * along + vec3(side * 0.015 * lift, 0.025 * lift, 0.)) * blend
 }
 
-/// The planted ankle cancels ground travel. Only the swinging foot
-/// advances to the next footprint, easing into and out of contact.
-fn walking_step(stride: f32, side: f32, movement: Vec3) -> Vec3 {
-    use std::f32::consts::{PI, TAU};
-    let ground = vec3(movement.x, 0., movement.z);
+/// Phase per metre while crawling and side-stepping.
+const SHORT_STEP_RATE: f32 = 4.8;
+
+/// How far a soldier travels in one gait cycle, two steps, in metres. People
+/// speed up mostly by lengthening the stride: about 1.8 steps a second at a
+/// slow walk and 2.8 at a sprint. Side steps stay short so the boots never
+/// cross, and backward steps are a little shorter than forward ones.
+/// `speed` is the velocity in the soldier's frame.
+fn gait_cycle(speed: Vec3, prone: f32) -> f32 {
+    let ground = vec3(speed.x, 0., speed.z);
     let direction = ground.normalize_or_zero();
-    const RATE: f32 = 4.8;
+    let forward = (0.7 + 0.55 * ground.length().min(5.)) * (1. - 0.15 * direction.z.max(0.));
+    let short = std::f32::consts::TAU / SHORT_STEP_RATE;
+    forward.lerp(short, (direction.x * direction.x).max(prone))
+}
+
+/// Gait phase in radians per metre of ground travel. The simulation advances
+/// `Player::stride` by this, and [`walking_step`] plants the boots by it.
+pub fn gait_rate(speed: Vec3, height: f32) -> f32 {
+    std::f32::consts::TAU / gait_cycle(speed, prone_share(height))
+}
+
+/// Ankle to the ball of the foot and to the back of the heel, along the sole.
+const BALL: f32 = 0.13;
+const HEEL: f32 = 0.06;
+const ANKLE: f32 = 0.066;
+
+/// Where the ankle moves, `(forward, up)`, as the boot tips by `pitch` over
+/// whichever end of the sole is on the ground: the ball for a raised heel
+/// (positive) and the heel for raised toes (negative).
+fn foot_roll(pitch: f32) -> (f32, f32) {
+    let (sin, cos) = pitch.sin_cos();
+    let pivot = if pitch > 0. { BALL } else { -HEEL };
+    (
+        pivot - pivot * cos + ANKLE * sin,
+        pivot * sin + ANKLE * cos - ANKLE,
+    )
+}
+
+/// The ankle's offset from rest and the boot's pitch, toes down positive.
+/// The planted sole cancels ground travel: it lands on the heel, flattens,
+/// then peels off over the ball. The swinging foot folds up behind the body
+/// and reaches for the next footprint. `hips` is how far back the hips sit.
+/// A crouched soldier steps out in front, which keeps the low knees off the
+/// floor.
+fn walking_step(stride: f32, side: f32, speed: Vec3, hips: f32, crouch: f32) -> (Vec3, f32) {
+    use std::f32::consts::{PI, TAU};
+    let ground = vec3(speed.x, 0., speed.z);
+    let direction = ground.normalize_or_zero();
+    let pace = ground.length().min(5.);
     let lateral = direction.x.abs();
+    // Only a forward step rolls from heel to toe.
+    let forward = (-direction.z).max(0.);
+    let cycle = gait_cycle(speed, 0.);
     let phase = (stride + if side < 0. { PI } else { 0. }).rem_euclid(TAU);
     let u = phase / TAU;
-    // Release the foot before a sidestep would bring the boots together.
-    let duty = 0.42_f32.min(0.18 / lateral.max(0.01));
+    // Ground covered while planted. Release the foot before a sidestep would
+    // bring the boots together, or a backward one would overreach the leg.
+    let reach = 0.46 + (0.04 + 0.05 * pace) * forward;
+    let planted = reach.min(0.2356 / lateral.max(0.01)).min(0.58 * cycle);
+    let duty = planted / cycle;
     let t = (u - 0.5 + duty * 0.5).rem_euclid(1.);
-    let swing = ((t - duty) / (1. - duty)).max(0.);
-    let along = (0.5 * duty - t + smoothstep(swing)) * TAU / RATE;
-    let arc = (PI * swing).sin().powi(2);
-    let lift = arc * (1. - 0.67 * lateral) * (0.075 + 0.055 * ground.length());
+    // The boot lands closer to the hips than it leaves them.
+    let trail = (0.10 * planted + hips).lerp(-0.09, crouch) * forward;
+    let front = planted * 0.5 - trail;
+    let back = front - planted;
+    let push = (0.35 + 0.12 * pace) * (1. - 0.6 * crouch) * forward;
+    let strike = -0.2 * forward;
+
+    let (along, lift, pitch) = if t < duty {
+        let s = t / duty;
+        let pitch = strike * (1. - smoothstep(s / 0.2)) + push * smoothstep((s - 0.5) / 0.5);
+        let (ahead, up) = foot_roll(pitch);
+        (front - t * cycle + ahead * forward, up, pitch)
+    } else {
+        let s = (t - duty) / (1. - duty);
+        let (off, on) = (foot_roll(push), foot_roll(strike));
+        let ease = smoothstep(s);
+        let from = back + off.0 * forward;
+        let to = front + on.0 * forward;
+        // Carry some of the ground speed through lift-off and landing.
+        let carry = -0.3 * forward * (cycle - planted);
+        let follow = carry * s * (1. - s) * (1. - 2. * s);
+        // Heels rise early in the swing, and higher the faster the run.
+        let high = 0.075
+            + 0.055 * (pace / 3.).min(1.)
+            + 0.075 * (pace - 1.3).max(0.) * (1. - crouch) * forward;
+        let arc = (PI * s.powf(1. - 0.25 * forward)).sin().powi(2);
+        (
+            from.lerp(to, ease) + follow,
+            off.1.lerp(on.1, ease) + arc * (1. - 0.67 * lateral) * high,
+            push.lerp(strike, smoothstep(s / 0.85)) + arc * 0.13 * pace * forward,
+        )
+    };
     // Limit only the airborne sweep, after the boot has lifted.
     let width = side * (lateral * 0.25).min(0.115);
     let x = direction.x * along;
     let edge = (x.abs() - 0.12).max(0.);
     let roll = edge / (0.06 + edge);
     let sweep = x.signum() * (x.abs().min(0.12) + 0.06 * roll);
-    vec3(sweep + width, lift, direction.z * along) * smoothstep(ground.length() / 0.12)
+    let moving = smoothstep(ground.length() / 0.36);
+    (
+        vec3(sweep + width, lift, direction.z * along) * moving,
+        pitch * moving,
+    )
+}
+
+/// How far a soldier of this height has gone from a crouch to lying down.
+fn prone_share(height: f32) -> f32 {
+    smoothstep((1.25 - height) / 0.57)
 }
 
 // Local joint transforms are shared by the rendered figure and the hit volumes.
@@ -274,12 +360,15 @@ pub struct Rig {
     pub chest: Transform,
     pub arms: Transform,
     pub prone: f32,
+    /// 0 standing, 1 crouched.
+    crouch: f32,
+    /// How far back the hips sit from the feet.
+    hips: f32,
 }
 impl Rig {
     pub fn new(height: f32, lean: f32, drop: f32) -> Self {
         let crouch = ((1.75 - height) / 0.5).clamp(0., 1.);
-        let t = ((1.25 - height) / 0.57).clamp(0., 1.);
-        let prone = t * t * (3. - 2. * t);
+        let prone = prone_share(height);
         let pelvis = vec3(lean * 0.24, 0.855 - 0.33 * crouch - 0.335 * prone, 0.);
         let roll = Quat::from_rotation_z(-1.16 * lean);
         let torso = roll * Quat::from_rotation_x(-0.08 - 0.38 * crouch - 0.98 * prone);
@@ -290,6 +379,8 @@ impl Rig {
             arms: Transform::from_translation(pelvis + torso * pivot - rotation * pivot)
                 .with_rotation(rotation),
             prone,
+            crouch,
+            hips: 0.,
         }
     }
     pub fn dummy(h: Health) -> Self {
@@ -299,16 +390,28 @@ impl Rig {
             0.42 * h.arms.min(2) as f32,
         )
     }
-    pub fn leg(&self, side: f32, stride: f32, movement: Vec3) -> [Vec3; 3] {
+    /// Hip, knee and ankle, and the boot's pitch, toes down positive.
+    /// `speed` is the velocity in the soldier's frame.
+    pub fn leg(&self, side: f32, stride: f32, speed: Vec3) -> ([Vec3; 3], f32) {
+        let movement = speed.clamp_length_max(3.) / 3.;
+        let mut pitch = 0.;
         let start = self.chest.translation + Vec3::X * side * 0.103;
         let rest = vec3(side * (0.14 + 0.08 * self.prone), 0.066, 0.72 * self.prone);
-        let foot_stand = if self.prone > 0. || movement.y.abs() > 0.35 / 3. {
+        let mut foot_stand = if self.prone > 0. || movement.y.abs() > 0.35 / 3. {
             let lift = (stride.cos() * side).max(0.) * movement.length();
             let step = vec3(movement.x * 0.065, movement.y * 0.205, movement.z * 0.205);
             rest + step * stride.sin() * side + Vec3::Y * lift * 0.11
         } else {
-            rest + walking_step(stride, side, movement)
+            let (step, tip) = walking_step(stride, side, speed, self.hips, self.crouch);
+            pitch = tip;
+            rest + step
         };
+        // Keep a trace of bend in the knee. Only a wide side step may draw
+        // the leg out a little, which the trousers cover, so that the torso
+        // keeps its height.
+        let sideways = speed.x.abs() / speed.xz().length().max(0.01);
+        let longest = 0.798 + 0.032 * sideways;
+        foot_stand = start + (foot_stand - start).clamp_length_max(longest);
         let line = foot_stand - start;
         let bend = Vec3::NEG_Z
             .lerp(Vec3::NEG_Y, self.prone)
@@ -320,7 +423,7 @@ impl Rig {
                     .max(0.)
                     .sqrt();
         if self.prone <= 0. {
-            return [start, knee_stand, foot_stand];
+            return ([start, knee_stand, foot_stand], pitch);
         }
         let blend = crawl_blend(self.prone, movement);
         let dir = vec3(movement.x, 0., movement.z).normalize_or_zero();
@@ -336,11 +439,14 @@ impl Rig {
         knee_prone.y = knee_prone.y.max(0.08);
         let mut foot_prone = knee_prone + vec3(-side * 0.02, -0.044 + crawl_lift * 0.035, 0.37);
         foot_prone.y = foot_prone.y.max(0.05);
-        [
-            start,
-            knee_stand.lerp(knee_prone, self.prone),
-            foot_stand.lerp(foot_prone, self.prone),
-        ]
+        (
+            [
+                start,
+                knee_stand.lerp(knee_prone, self.prone),
+                foot_stand.lerp(foot_prone, self.prone),
+            ],
+            pitch,
+        )
     }
 }
 
@@ -426,6 +532,10 @@ pub struct Figure {
     /// Left then right.
     pub thighs: [Limb; 2],
     pub shins: [Limb; 2],
+    /// Left then right boot, how far the toes point down.
+    pub boots: [f32; 2],
+    /// On a ladder.
+    pub climbing: bool,
     /// Left then right elbow, in the arms frame.
     pub elbows: [Vec3; 2],
     /// Left (support) then right (grip) hand, in the arms frame.
@@ -460,11 +570,19 @@ impl Figure {
             let shoulder = rig.chest.rotation * pivot;
             rig.chest.rotation *= Quat::from_rotation_x(-0.185 * drive);
             rig.arms.translation += rig.chest.rotation * pivot - shoulder;
+            // A walk vaults over the planted leg. A run sinks onto it and
+            // rises between steps. Both stay in the same few centimetres, so
+            // the chest and head remain where players aim.
+            let pace = speed.xz().length();
+            let run = smoothstep((pace - 1.5) / 1.2) * drive;
+            let vault = 0.032 * phase * phase;
+            let spring = 0.004 + 0.028 * stride.cos().powi(2);
             let shift = vec3(
-                -0.031 * stride.cos(),
-                -0.032 * phase * phase - 0.035 * drive,
+                -0.031 * stride.cos() * (1. - 0.4 * run),
+                -vault.lerp(spring, run) - 0.035 * drive,
                 0.085 * drive,
             ) * weight;
+            rig.hips = shift.z;
             rig.chest.translation += shift;
             rig.arms.translation += shift;
         }
@@ -481,14 +599,14 @@ impl Figure {
         let reload = reload_progress(reload);
         let support = reload_pose(reload).2;
         let limbs = [-1., 1.].map(|side| {
-            let [hip, knee, foot] = rig.leg(side, stride, movement);
+            let ([hip, knee, foot], pitch) = rig.leg(side, stride, speed);
             let (mut thigh, mut shin) = (Limb::between(hip, knee), Limb::between(knee, foot));
             if climbing {
                 let lift = (phase * side).max(0.);
                 thigh.at.rotation *= Quat::from_rotation_x(-0.65 * lift);
                 shin.at.rotation *= Quat::from_rotation_x(0.85 * lift);
             }
-            (thigh, shin)
+            (thigh, shin, pitch)
         });
         Self {
             prone: rig.prone,
@@ -496,6 +614,8 @@ impl Figure {
             arms,
             thighs: limbs.map(|l| l.0),
             shins: limbs.map(|l| l.1),
+            boots: limbs.map(|l| l.2),
+            climbing,
             elbows: [-1., 1.].map(|side| crawl_elbow(side, rig.prone, stride, movement)),
             hands: [RIFLE + support, RIFLE + GRIP],
             reload,
@@ -1971,7 +2091,7 @@ mod tests {
             for speed in [1.2_f32, 3.23, 4.5] {
                 for side in [-1., 1.] {
                     let center = if side > 0. { std::f32::consts::PI } else { 0. };
-                    let rate = 4.8;
+                    let rate = gait_rate(dir * speed, 1.75);
                     let world = |offset: f32| {
                         let pose =
                             Figure::new(&Rig::new(1.75, 0., 0.), center + offset, dir * speed, 0.);
@@ -1988,7 +2108,91 @@ mod tests {
                             );
                         }
                     }
-                    assert!(contacts >= if dir.x == 0. { 150 } else { 64 });
+                    // The sole is flat between heel strike and heel lift.
+                    assert!(contacts >= 12, "{dir:?} {speed} {contacts}");
+                }
+            }
+        }
+    }
+
+    /// The thin seam between the chest and head volumes must not sink to
+    /// where players aim at a moving soldier's chest.
+    #[test]
+    fn the_torso_keeps_its_height_at_every_gait() {
+        let rest = Rig::new(1.75, 0., 0.).chest.translation.y;
+        for dir in [Vec3::NEG_Z, Vec3::Z, Vec3::X, vec3(0.6, 0., -0.8)] {
+            for speed in [1.3, 3.23, 4.5] {
+                for i in 0..32 {
+                    let stride = i as f32 * std::f32::consts::TAU / 32.;
+                    let rig = Rig::new(1.75, 0., 0.);
+                    let figure = Figure::new(&rig, stride, dir * speed, 0.);
+                    let drop = rest - figure.chest.translation.y;
+                    let most = if dir.z < 0. { 0.068 } else { 0.033 };
+                    assert!(
+                        (0. ..most).contains(&drop),
+                        "{dir} {speed} {stride}: {drop}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn steps_lengthen_with_speed_at_a_human_cadence() {
+        // Speed in m/s, then the steps a second a person takes at it.
+        for (speed, slow, fast) in [(1.3, 1.6, 2.1), (3.23, 2.3, 2.9), (4.5, 2.6, 3.1)] {
+            let forward = Vec3::NEG_Z * speed;
+            let steps = speed * gait_rate(forward, 1.75) / std::f32::consts::PI;
+            assert!(
+                (slow..fast).contains(&steps),
+                "{speed} m/s: {steps} steps/s"
+            );
+        }
+    }
+
+    #[test]
+    fn walking_legs_never_stretch_and_boots_roll_without_sliding_or_sinking() {
+        use std::f32::consts::{PI, TAU};
+        for height in [1.75, 1.25] {
+            let rig = Rig::new(height, 0., 0.);
+            for (dir, speed) in [
+                (Vec3::NEG_Z, 0.7),
+                (Vec3::NEG_Z, 1.3),
+                (Vec3::NEG_Z, 1.7),
+                (Vec3::NEG_Z, 3.23),
+                (Vec3::NEG_Z, 4.5),
+                (Vec3::Z, 1.7),
+                (Vec3::Z, 3.23),
+            ] {
+                let velocity = dir * speed;
+                let rate = gait_rate(velocity, height);
+                let mut last: Option<(Vec3, f32)> = None;
+                let mut footprint: Option<f32> = None;
+                for i in 0..=720 {
+                    // The right boot, from the middle of its swing.
+                    let phase = i as f32 * TAU / 720.;
+                    let figure = Figure::new(&rig, phase, velocity, 0.);
+                    let (thigh, shin) = (figure.thighs[1], figure.shins[1]);
+                    let (ankle, pitch) = (shin.end(), figure.boots[1]);
+                    let what = format!("{height} {velocity} {phase}: {ankle} {pitch}");
+                    assert!((thigh.length - 0.4).abs() < 1e-3, "thigh {what}");
+                    assert!((shin.length - 0.4).abs() < 1e-3, "shin {what}");
+                    assert!(thigh.end().y > 0.11, "knee drags {what}: {}", thigh.end());
+                    let tip = Quat::from_rotation_x(-pitch);
+                    let ball = ankle + tip * vec3(0., -ANKLE, -BALL);
+                    let heel = ankle + tip * vec3(0., -ANKLE, HEEL);
+                    assert!(ball.y.min(heel.y) > -0.002, "sinks {what}");
+                    if let Some((at, tipped)) = last {
+                        assert!(at.distance(ankle) < 0.03, "jumps {what}");
+                        assert!((tipped - pitch).abs() < 0.06, "snaps {what}");
+                    }
+                    last = Some((ankle, pitch));
+                    // From mid-stance to toe-off the ball holds its footprint.
+                    if phase >= PI && ball.y < 0.000002 {
+                        let world = ball.z + dir.z * phase / rate;
+                        let print = *footprint.get_or_insert(world);
+                        assert!((world - print).abs() < 0.002, "slides {what}");
+                    }
                 }
             }
         }
@@ -2024,8 +2228,8 @@ mod tests {
             let d1 = 0.11;
             let s0 = d0 * 4.8;
             let s1 = d1 * 4.8;
-            let world_knee_0 = dir * d0 + rig.leg(-1., s0, movement)[1];
-            let world_knee_1 = dir * d1 + rig.leg(-1., s1, movement)[1];
+            let world_knee_0 = dir * d0 + rig.leg(-1., s0, movement * 3.).0[1];
+            let world_knee_1 = dir * d1 + rig.leg(-1., s1, movement * 3.).0[1];
             assert!(
                 (world_knee_1 - world_knee_0).dot(dir).abs() < 1e-4,
                 "planted knee slid along {dir}: {world_knee_0} -> {world_knee_1}"
@@ -2044,10 +2248,10 @@ mod tests {
     fn prone_crawl_alternates_limbs_clears_ground_and_settles_at_rest() {
         let rig = Rig::new(0.68, 0., 0.);
         let movement = Vec3::NEG_Z * (0.85 / 3.0);
-        let rest_left = rig.leg(-1., 1.2, Vec3::ZERO);
+        let rest_left = rig.leg(-1., 1.2, Vec3::ZERO).0;
         let rest_elbow = crawl_elbow(-1., rig.prone, 1.2, Vec3::ZERO);
         // Resting pose is independent of stride and keeps knees/feet above ground.
-        assert_eq!(rest_left, rig.leg(-1., 3.7, Vec3::ZERO));
+        assert_eq!(rest_left, rig.leg(-1., 3.7, Vec3::ZERO).0);
         assert_eq!(rest_elbow, crawl_elbow(-1., rig.prone, 3.7, Vec3::ZERO));
         assert!(rest_left[1].y >= 0.08 && rest_left[2].y >= 0.05);
 
@@ -2056,8 +2260,8 @@ mod tests {
         let mut min_left_z = f32::INFINITY;
         for step in 0..40 {
             let stride = step as f32 * 0.15;
-            let [_, lk, lf] = rig.leg(-1., stride, movement);
-            let [_, rk, rf] = rig.leg(1., stride, movement);
+            let [_, lk, lf] = rig.leg(-1., stride, movement * 3.).0;
+            let [_, rk, rf] = rig.leg(1., stride, movement * 3.).0;
             assert!(lk.y >= 0.08 && lf.y >= 0.05);
             assert!(rk.y >= 0.08 && rf.y >= 0.05);
             max_left_z = max_left_z.max(lk.z);
