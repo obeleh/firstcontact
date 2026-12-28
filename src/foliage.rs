@@ -191,6 +191,11 @@ pub fn tune_foliage_material(mat: &mut StandardMaterial) -> Option<(Handle<Image
     // Render both sides of leaf/twig cards (never backface-cull from underneath),
     // and keep the upward-facing normal so looking straight up through a sunlit
     // canopy reads as lit foliage instead of black silhouettes against the sky.
+    // Undersides already get the full sunlight, so Bevy's `diffuse_transmission`
+    // only darkens them: it moves a share of the front light to a back lobe.
+    // With transmitted shadows the crown blocks that lobe, and without them
+    // light leaks through whole trees. Measured on the Range and Waldau in
+    // December 2026: every view stayed the same or got darker.
     mat.cull_mode = None;
     mat.double_sided = false;
     mat.base_color_texture.clone().map(|h| (h, tuned_cutoff))
