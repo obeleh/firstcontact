@@ -29,8 +29,9 @@ from pathlib import Path
 
 OUT = Path("assets/maps/waldau.map.json")
 HALF = 75.0  # playable half-width
-EDGE = 176.0  # terrain half-width: a 100 m scenic backdrop beyond the bounds
+EDGE = 236.0  # terrain half-width: a 160 m scenic backdrop beyond the bounds
 LOW, MID, HIGH = -3.0, 0.0, 4.5
+WATER_Y = LOW - 1.6  # the lake and the river
 RISE, TREAD = 0.3, 0.32  # stone steps
 
 # Colours. Decorations multiply their texture by the colour.
@@ -58,6 +59,7 @@ LEAF = 0x4F7A3A
 
 solids, decorations, scenery, models, lights = [], [], [], [], []
 doors, windows, fountains, signs, flags = [], [], [], [], []
+ladders = []
 
 # --- Geometry helpers -------------------------------------------------------------------------
 
@@ -188,23 +190,83 @@ ROT_X = lambda t: axis_q((1, 0, 0), t)  # noqa: E731
 ROT_Z = lambda t: axis_q((0, 0, 1), t)  # noqa: E731
 
 
-def beam(f, a0, y0, b0, a1, y1, b1, t=0.18, color=None, depth=0.22):
-    """A timber strip on a facade between two local points in a plane of
-    constant a or b (the strip's thickness points out of the wall). The oak
-    stands 11 cm proud of the render, as at the Ploenlein, so each member
-    throws a shadow line across the infill in the raking sun."""
-    color = _timber[0] if color is None else color
+def hash1(*xs):
+    """A repeatable pseudo-random value in [-1, 1] from a few numbers."""
+    h = math.sin(sum(x * k for x, k in zip(xs, (12.9898, 78.233, 37.719, 4.581, 91.17, 23.3))) + 0.5) * 43758.5453
+    return (h - math.floor(h)) * 2.0 - 1.0
+
+
+def _beam_seg(f, p0, p1, t, color, depth, wobble):
+    a0, y0, b0 = p0
+    a1, y1, b1 = p1
     da, dy, db = a1 - a0, y1 - y0, b1 - b0
     length = math.sqrt(da * da + dy * dy + db * db)
     mid = ((a0 + a1) / 2, (y0 + y1) / 2, (b0 + b1) / 2)
+    # Hand-hewn oak: each length a little thicker or thinner, a little
+    # twisted out of true, never a sawn strip.
+    tt = t * (1.0 + 0.12 * wobble)
+    twist = 0.025 * wobble
     if abs(db) < 1e-6:  # in a plane of constant b: strip along a/y
-        local = ROT_Z(math.atan2(dy, da))
-        fdeco(f, "box", mid[0], mid[1], mid[2], length + t * 0.3, t, depth, color, 0.85, local=local,
+        local = q_mul(ROT_Z(math.atan2(dy, da)), ROT_X(twist))
+        fdeco(f, "box", mid[0], mid[1], mid[2], length + t * 0.35, tt, depth, color, 0.85, local=local,
               texture="wood")
     else:  # constant a: strip along b/y
-        local = ROT_X(-math.atan2(dy, db))
-        fdeco(f, "box", mid[0], mid[1], mid[2], depth, t, length + t * 0.3, color, 0.85, local=local,
+        local = q_mul(ROT_X(-math.atan2(dy, db)), ROT_Z(twist))
+        fdeco(f, "box", mid[0], mid[1], mid[2], depth, tt, length + t * 0.35, color, 0.85, local=local,
               texture="wood")
+
+
+def beam(f, a0, y0, b0, a1, y1, b1, t=0.18, color=None, depth=0.22):
+    """A timber on a facade between two local points in a plane of constant
+    a or b (its thickness points out of the wall). The oak stands 11 cm
+    proud of the render, as at the Ploenlein, so each member throws a shadow
+    line across the infill in the raking sun.
+
+    Old Franconian frames are never true: posts lean, rails sag under the
+    storey above and every hewn member bows. Each timber is drawn as up to
+    three slightly kinked lengths, its ends nudged within the wall plane, so
+    no facade shows a ruler-straight line. The wall itself is unchanged."""
+    color = _timber[0] if color is None else color
+    key = (f.x, f.z, a0 + 2 * a1, y0 + 3 * y1, b0 + 5 * b1)
+    in_b = abs(b1 - b0) < 1e-6
+    # The two in-plane axes: (along, up) as (a, y) or (b, y).
+    s0 = a0 if in_b else b0
+    s1 = a1 if in_b else b1
+    ds, dy = s1 - s0, y1 - y0
+    length = math.hypot(ds, dy)
+    if length < 1e-6:
+        return
+    # Nudge the ends a few centimetres within the wall plane.
+    j = 0.05
+    s0 += j * hash1(*key, 1.0)
+    s1 += j * hash1(*key, 2.0)
+    y0 += 0.6 * j * hash1(*key, 3.0)
+    y1 += 0.6 * j * hash1(*key, 4.0)
+    ds, dy = s1 - s0, y1 - y0
+    length = math.hypot(ds, dy)
+    nx, ny = -dy / length, ds / length  # in-plane normal
+    horizontal = abs(dy) < 0.25 * abs(ds)
+    if horizontal and ny < 0:
+        nx, ny = -nx, -ny
+    # Rails sag (bow downwards); posts and braces bow either way.
+    bow = (0.022 + 0.026 * abs(hash1(*key, 5.0))) * min(length, 4.0)
+    bow = -bow if horizontal else bow * (1 if hash1(*key, 6.0) > 0 else -1)
+    n = 1 if length < 1.1 else (2 if length < 3.2 else 3)
+    pts = []
+    for i in range(n + 1):
+        u = i / n
+        k = math.sin(math.pi * u)  # zero at the ends
+        kink = 0.0 if i in (0, n) else 0.45 * bow * hash1(*key, 7.0 + i)
+        ss = s0 + ds * u + nx * (bow * k + kink)
+        yy = y0 + dy * u + ny * (bow * k + kink)
+        pts.append((ss, yy, a0 if not in_b else b0))
+    for i in range(n):
+        (sa, ya, c), (sb, yb, _c) = pts[i], pts[i + 1]
+        if in_b:
+            p0, p1 = (sa, ya, c), (sb, yb, c)
+        else:
+            p0, p1 = (c, ya, sa), (c, yb, sb)
+        _beam_seg(f, p0, p1, t, color, depth, hash1(*key, 11.0 + i))
 
 
 FLOWERS = (0xC8323A, 0xD8577A, 0xE8A23A, 0xB8304A)
@@ -440,14 +502,24 @@ def gable_roof(f, L, D, H, wall, roof, timbered, overhang=0.5, chimney=None, fas
               local=ROT_X(math.pi / 4), texture="limewash")
     slope = (D / 2 + overhang) * math.sqrt(2)
     thick = 0.24
+    # An old roof sags between its gables as the rafters creep: the ridge
+    # and both slopes dip a few centimetres mid-span, never a ruled line.
+    Ltot = L + 2 * overhang * 0.8
+    sag = (0.05 + 0.06 * abs(hash1(f.x, f.z, L, 9.0))) * min(1.0, Ltot / 10.0)
+    third = Ltot / 3
+    tilt = math.atan2(sag, third)
+    sag_parts = ((-third, -sag / 2, -tilt, third + 0.05), (0.0, -sag, 0.0, third + 0.05),
+                 (third, -sag / 2, tilt, third + 0.05))
     for side in (1, -1):
         theta = side * math.pi / 4
         d = (0.0, -math.sin(math.pi / 4), side * math.cos(math.pi / 4))  # from ridge towards the eave
         n = (0.0, math.cos(math.pi / 4), side * math.sin(math.pi / 4))
         cy = H + D / 2 + d[1] * slope / 2 + n[1] * thick / 2
         cb = d[2] * slope / 2 + n[2] * thick / 2
-        fdeco(f, "box", 0, cy, cb, L + 2 * overhang * 0.8, thick, slope, roof, 0.8, local=ROT_X(theta),
-              texture="roof_tile", period=1.95 + 0.13 * (int(L + D) % 4))
+        for (sa_, dy_, tilt_, ln_) in sag_parts:
+            fdeco(f, "box", sa_, cy + dy_, cb, ln_, thick, slope, roof, 0.8,
+                  local=q_mul(ROT_Z(tilt_), ROT_X(theta)), texture="roof_tile",
+                  period=1.95 + 0.13 * (int(L + D) % 4))
         if eave_course:
             # A doubled, weathered course of tiles along the eave: its
             # thickness throws a shadow line and the lower edge darkens
@@ -459,10 +531,12 @@ def gable_roof(f, L, D, H, wall, roof, timbered, overhang=0.5, chimney=None, fas
                   period=1.95 + 0.13 * (int(L + D) % 4))
         # Fascia boards along the eaves (left off the distant backdrop houses).
         if fascia:
-            fdeco(f, "box", 0, H - overhang - 0.055, side * (D / 2 + overhang + 0.025), L + 2 * overhang * 0.8,
-              0.23, 0.16, _timber[0], 0.8, texture="wood")
-    fdeco(f, "box", 0, H + D / 2 + 0.235, 0, L + 2 * overhang * 0.8 + 0.1, 0.31, 0.42, shade(roof, 1.13), 0.8,
-          texture="roof_tile", period=1.2)  # raised cap course
+            for (sa_, dy_, tilt_, ln_) in sag_parts:
+                fdeco(f, "box", sa_, H - overhang - 0.055 + dy_, side * (D / 2 + overhang + 0.025), ln_,
+                      0.23, 0.16, _timber[0], 0.8, local=ROT_Z(tilt_), texture="wood")
+    for (sa_, dy_, tilt_, ln_) in sag_parts:  # raised cap course, sagging with the ridge
+        fdeco(f, "box", sa_, H + D / 2 + 0.235 + dy_, 0, ln_ + 0.1, 0.31, 0.42, shade(roof, 1.13), 0.8,
+              local=ROT_Z(tilt_), texture="roof_tile", period=1.2)
     for (da, ds, kind) in dormers:
         dormer(f, da, ds, kind, D, H, wall, roof)
     if chimney is not None:
@@ -496,8 +570,11 @@ def facade_timber(f, L, D, y0, y1, floors, bay=2.4, skip_faces=(), hero_faces=()
     # a post on the gable with a second one on the long wall.
     for a in (-L / 2, L / 2):
         for b in (-D / 2, D / 2):
-            fdeco(f, "box", a, (y0 + y1) / 2, b, 0.31, y1 - y0, 0.31, _timber[0], 0.84,
-                  texture="wood", period=1.65)
+            # The corner post kinks a few centimetres at mid-height, like
+            # the rest of the frame, but its foot and head stay on the corner.
+            mid = (a + 0.035 * hash1(a, b, f.x, f.z), (y0 + y1) / 2, b)
+            _beam_seg(f, (a, y0, b), mid, 0.31, _timber[0], 0.31, hash1(a, b, f.z, 1.0))
+            _beam_seg(f, mid, (a, y1, b), 0.31, _timber[0], 0.31, hash1(a, b, f.z, 2.0))
     for face, half, other in (("b", D / 2, L), ("a", L / 2, D)):
         n = max(2, round(other / bay))
         for sign in (1, -1):
@@ -1276,7 +1353,8 @@ lights.append({"pos": [r4(lx_ + 0.4), LOW + 2.9, r4(lz_)], "color": [1.0, 0.72, 
 parapet(-HALF, -40.3, -64, -40.3, MID)
 parapet(-56, -40.3, -30, -40.3, MID)
 parapet(-25, -40.3, 0, -40.3, MID)
-parapet(10, -40.3, 29.7, -40.3, MID)
+parapet(10, -40.3, 17.2, -40.3, MID)
+parapet(18.8, -40.3, 29.7, -40.3, MID)
 parapet(29.7, -40.3, 29.7, -5.5, MID)
 parapet(29.7, 1.5, 29.7, 4, MID)
 parapet(-HALF, 44.3, -58, 44.3, HIGH)
@@ -1290,11 +1368,13 @@ for v in (44.3, 51, 58, 65, 72):
     pdeco("box", -HALF - 0.27, v, HIGH + 1.26, 0.76, 0.16, 0.8, STONE_DARK, texture="paving")
     x, z = W(-HALF + 0.06, v + 0.52)
     model("fern02", (x, HIGH, z), 0.55, int(v))
-parapet(-53, 44.3, -3.5, 44.3, HIGH)
+parapet(-53, 44.3, -36.3, 44.3, HIGH)
+parapet(-31.7, 44.3, -3.5, 44.3, HIGH)
 parapet(3.5, 44.3, 30.3, 44.3, HIGH)
 parapet(30.3, 44, 30.3, 20, HIGH)
 parapet(30.3, 16, 30.3, 4.3, HIGH)
-parapet(30.3, 4.3, 66, 4.3, HIGH)
+parapet(30.3, 4.3, 39.2, 4.3, HIGH)
+parapet(40.8, 4.3, 66, 4.3, HIGH)
 parapet(72, 4.3, HALF, 4.3, HIGH)
 for u0, u1 in ((-58.3, -58.3), (-52.7, -52.7)):
     parapet(u0, 44 - 15 * TREAD, u1, 44, MID, h=1.0 + 0.0)
@@ -1782,8 +1862,25 @@ for side in (-1, 1):
     fdeco(g, "box", la_, gate_y + 3.62, lb_ + 0.28, 0.07, 0.07, 0.56, IRON, 0.5, 0.5)
     fdeco(g, "box", la_, gate_y + 3.3, lb_ + 0.5, 0.26, 0.4, 0.26, 0xFFD890, 0.4, emissive=[2.6, 1.3, 0.32])
     fdeco(g, "box", la_, gate_y + 3.55, lb_ + 0.5, 0.36, 0.1, 0.36, IRON, 0.5, 0.5)
-for (gu, gv0, gv1) in ((5.0, -39.6, -1.0), (-60.0, -39.6, -27.0)):
-    pdeco("box", gu, (gv0 + gv1) / 2, 0.012, 0.5, 0.024, gv1 - gv0, 0x8A8478, 0.95, texture="paving")
+# Sett gutters down the R1 lane (draining to the well-house) and the west
+# lane: a dark, damp channel of small setts between pale foot-worn kerb
+# setts, laid by hand in short runs that wander a hand's width off true.
+for (gu, gv0, gv1) in ((5.0, -39.6, -9.0), (-60.0, -39.6, -27.0)):
+    n = max(3, int((gv1 - gv0) / 3.2))
+    for k in range(n):
+        va, vb = gv0 + (gv1 - gv0) * k / n, gv0 + (gv1 - gv0) * (k + 1) / n
+        ua = gu + 0.09 * hash1(gu, va, 3.0)
+        ub = gu + 0.09 * hash1(gu, vb, 3.0)
+        ang = math.atan2(ub - ua, vb - va)
+        (xa, za), (xb, zb) = W(ua, va), W(ub, vb)
+        rot = yaw_q(math.pi / 2 - ang + math.pi / 2)
+        length = math.hypot(ub - ua, vb - va) + 0.04
+        deco("box", ((xa + xb) / 2, 0.006, (za + zb) / 2), (length, 0.022, 0.44), 0x5E5850, 0.97, rot=rot,
+             texture="cobblestone", period=0.55)
+        for side in (-1, 1):
+            ox, oz = W(side * 0.28 * math.cos(ang), -side * 0.28 * math.sin(ang))
+            deco("box", ((xa + xb) / 2 + ox, 0.008, (za + zb) / 2 + oz), (length, 0.024, 0.13), 0xD6CAB2, 0.9,
+                 rot=rot, texture="paving", period=0.7)
 tree(-62, -10, MID, "birch", 1.1, 3)
 tree(-32, 14, MID, "birch", 1.0, 5)
 mx, mz = W(-61.93, 2.0)
@@ -2037,6 +2134,90 @@ for gv in (12.0, -8.0):
     for k in range(6):
         fdeco(gf, "sphere", -2.0 + 0.8 * k, 0.3, 2.5, 0.9, 0.45, 0.6, 0xA89A78, 0.95)
 
+# --- Routes, cover and risky shortcuts (gameplay pass) ----------------------------------------
+
+
+def cart(u, v, y, phi, load="hay"):
+    """A farm cart: a chest-high plank bed on two spoked wheels with its
+    shafts on the ground. Its bed and load are cover; the wheels are dressing."""
+    f = Frame(u, v, phi, y)
+    oak = 0x7A5A3C
+    fsolid(f, "wood", 0, 0.75, 0, 3.2, 1.5, 1.5)
+    fdeco(f, "box", 0, 0.78, 0, 3.2, 0.1, 1.5, oak, 0.85, texture="planks")
+    for side in (-1, 1):
+        fdeco(f, "box", 0, 1.05, side * 0.72, 3.2, 0.5, 0.07, oak, 0.85, texture="planks")
+        fdeco(f, "box", side * 1.57, 1.05, 0, 0.07, 0.5, 1.5, oak, 0.85, texture="planks")
+        fdeco(f, "cylinder", 0.2, 0.62, side * 0.86, 1.24, 0.09, 1.24, 0x5A4430, 0.8, texture="wood",
+              local=ROT_X(math.pi / 2))
+        fdeco(f, "cylinder", 0.2, 0.62, side * 0.86, 1.3, 0.06, 1.3, IRON, 0.55, 0.6, local=ROT_X(math.pi / 2))
+        fdeco(f, "box", 2.55, 0.32, side * 0.5, 2.0, 0.09, 0.09, oak, 0.85, local=ROT_Z(-0.28), texture="wood")
+    fdeco(f, "cylinder", 0.2, 0.62, 0, 0.12, 1.85, 0.12, 0x3A2E24, 0.7, local=ROT_X(math.pi / 2))
+    if load == "hay":
+        fsolid(f, "wood", -0.1, 1.75, 0, 2.6, 0.7, 1.3)
+        fdeco(f, "sphere", -0.1, 1.45, 0, 3.1, 1.3, 1.55, 0xC9A65A, 0.98, texture="soil", period=1.2)
+        fdeco(f, "sphere", 0.5, 1.75, 0.1, 1.6, 0.8, 1.2, 0xD6B468, 0.98, texture="soil", period=1.0)
+    else:
+        for k, (a, b) in enumerate(((-0.9, -0.35), (-0.9, 0.35), (0.0, -0.35), (0.0, 0.35), (0.9, 0.0))):
+            fdeco(f, "cylinder", a, 1.27, b, 0.62, 0.84, 0.62, 0x7A5232, 0.75)
+            for h in (0.95, 1.6):
+                fdeco(f, "cylinder", a, h, b, 0.65, 0.06, 0.65, IRON, 0.5, 0.6)
+        fsolid(f, "wood", 0, 1.27, 0, 2.6, 0.84, 1.3)
+
+
+def wall_ladder(u, v, y, height, normal_plan):
+    """A climbable ladder on a wall face; normal_plan points from the wall to
+    the climber in plan (du, dv). The client draws the rails and rungs."""
+    x, z = W(u, v)
+    nu, nv = normal_plan
+    nx, nz = W(nu, nv)
+    ladders.append({"pos": [r4(x), r4(y), r4(z)], "height": r4(height), "normal": [r4(nx), r4(nz)]})
+
+
+# The fork well-house. A Brunnenhaus of red sandstone under a tile roof
+# stands in the fork, so neither spawn can hold the 120 m line up R1 and
+# through the gate arch. It leaves a 4 m lane west of it and 6 m east.
+bh = Frame(1.8, -6.0, 0, MID)
+fbox(bh, "stone", 0, 1.35, 0, 6.6, 2.7, 3.6, 0xC9967A, "sandstone")
+fdeco(bh, "box", 0, 0.2, 0, 6.8, 0.4, 3.8, 0x8E7460, 0.95, texture="sandstone")
+for side in (-1, 1):
+    # Arched niches with the spouts, and a stone trough at waist height.
+    fdeco(bh, "box", 0, 1.3, side * 1.81, 1.4, 1.7, 0.06, 0x3A3430, 0.9)
+    fdeco(bh, "cylinder", 0, 2.15, side * 1.81, 1.4, 0.06, 1.4, 0x3A3430, 0.9, local=ROT_X(math.pi / 2))
+    fdeco(bh, "cylinder", 0, 1.4, side * 1.95, 0.08, 0.35, 0.08, 0x8C6A3A, 0.4, 0.8,
+          local=ROT_X(math.pi / 2))
+    fbox(bh, "stone", 0, 0.45, side * 2.45, 3.0, 0.9, 1.0, 0xB58A70, "sandstone")
+    fdeco(bh, "box", 0, 0.86, side * 2.45, 2.7, 0.04, 0.7, 0x3E5A58, 0.15, 0.1, opacity=0.85)
+    for a in (-3.1, 3.1):  # quoins
+        fdeco(bh, "box", a, 1.35, side * 1.6, 0.5, 2.7, 0.5, 0xDCC0A8, 0.9, texture="sandstone")
+gable_roof(bh, 7.0, 4.0, 2.7, 0xC9967A, ROOF_OLD, False, overhang=0.45, fascia=True, solid_body=True)
+
+# Defenders' second stair (S5) from the courtyard down past the rose house
+# towards the town hall, so the west site is contested from both sides.
+steps(-36, -32, 44 - 15 * TREAD, 44, MID, "n", 15)
+for u0 in (-36.3, -31.7):
+    parapet(u0, 44 - 15 * TREAD, u0, 44, MID)
+
+# Risky shortcut L1: a 7.5 m ladder up the winery terrace wall from the
+# river lane. Climbing it is slow and in full view of the lane and the
+# fork, but it lands behind the winery, flanking everyone holding S3 and S4.
+wall_ladder(40.0, 4.0 - 0.12, LOW, HIGH - LOW, (0, -1))
+
+# Risky shortcut L2: a 3 m ladder from the promenade onto the mid tier east
+# of R1, bypassing the ramp's choke but exposed to the whole promenade.
+wall_ladder(18.0, -40.0 - 0.06, LOW, MID - LOW, (0, -1))
+
+# Cover rhythm on the main lanes: carts and stacks every 10-15 m.
+cart(6.5, -27.0, MID, 18, "barrels")      # head of R1
+cart(-2.0, 5.0, MID, -70, "hay")          # north of the well-house
+cart(1.0, 49.5, HIGH, 8, "hay")           # courtyard: no clear line from the gate into spawn
+cart(18.0, 50.0, HIGH, -12, "barrels")
+crate_stack(-14.0, 50.0, HIGH, 31)
+cart(44.0, -30.0, LOW, 80, "barrels")     # river lane
+crate_stack(52.0, -2.0, LOW, 33)
+crate_stack(62.0, -24.0, LOW, 35)
+cart(-46.0, -56.0, LOW, 5, "hay")         # promenade west
+crate_stack(12.0, -58.0, LOW, 37)
+
 # --- Bounds ----------------------------------------------------------------------------------
 
 for (x, z, sx, sz) in [(-HALF - 0.5, 0, 1, 2 * HALF + 2), (HALF + 0.5, 0, 1, 2 * HALF + 2),
@@ -2079,23 +2260,66 @@ def height(u, v):
         if v > HALF:
             h_e = max(h_e, HIGH - 1 + 30.0 * smoothstep(HALF + 2, HALF + 40, v) * smoothstep(5, 30, abs(d)))
         h = h_e
-    # South: the lake, with a far shore of hills.
+    # South: the lake, closed by a wooded far shore about 90 m out. A quay
+    # wall drops straight into deep water under the promenade, the far
+    # side shelves up through reeds, and the ridge crests well inside the
+    # terrain so the skyline is the hill and never the heightfield's edge.
     if v < -HALF:
         lake = LOW - 7.0
-        far = LOW + 4 + smoothstep(-HALF - 105, -HALF - 150, v) * (28.0 + 1.5 * h)
-        h_s = lake + (far - lake) * smoothstep(-HALF - 90, -HALF - 120, v)
-        h_s = min(h_s, LOW - 0.6 + (lake - LOW + 0.6) * smoothstep(-HALF, -HALF - 4, v)) \
-            if v > -HALF - 20 else h_s
-        h = min(h, h_s) if u > HALF else h_s
+        d = shore_v(u) - v  # metres past the far waterline
+        if d < 0:
+            near = WATER_Y - 4.5  # deep straight off the quay wall
+            h_s = min(near, lake + (WATER_Y - 0.35 - lake) * smoothstep(-22.0, 0.0, d))
+        else:
+            crest = 24.0 + 9.0 * math.sin(u / 41.0 + 0.7) + 5.0 * math.sin(u / 13.0) + 0.8 * h
+            h_s = (WATER_Y - 0.35 + 0.9 * smoothstep(0.0, 9.0, d)
+                   + crest * smoothstep(12.0, 52.0, d) - 0.2 * crest * smoothstep(58.0, 78.0, d))
+            for (pu, pv, pr, py) in HAMLET_PADS:
+                k = smoothstep(pr + 7.0, pr, math.hypot(u - pu, v - pv))
+                h_s += (py - h_s) * k
+        if u < -HALF:
+            # The west bank shelves down to the water instead of ending in a cliff.
+            h = h + (h_s - h) * smoothstep(-HALF + 1, -HALF - 18, v)
+        elif u > HALF:
+            h = min(h, h_s)
+        else:
+            h = h_s
     return h
 
 
-WATER_Y = LOW - 1.6
+def shore_v(u):
+    """Plan v of the lake's far waterline."""
+    return -HALF - 90.0 + 9.0 * math.sin(u / 37.0 + 1.1) + 4.0 * math.sin(u / 13.0)
+
+
+# Terraces for the far-shore hamlet: plan centre, radius and level.
+HAMLET = [(-22, 14, 0, 11, 8, 7.5, CREAM, 1.2), (-7, 13, 90, 10, 8, 8.0, ROSE, 1.2),
+          (9, 15, 0, 12, 8, 7.5, OCHRE, 1.4), (24, 17, 90, 9, 7, 7.0, SKY, 1.8),
+          (-15, 27, 0, 10, 8, 8.0, APRICOT, 3.2), (5, 29, 90, 11, 8, 8.0, SAGE, 3.8)]
+HAMLET_CHURCH = (-4.0, 41.0, 6.4)
+HAMLET_PADS = [(u, shore_v(u) - off, max(L, D) * 0.62, WATER_Y + lvl) for (u, off, _p, L, D, _h, _c, lvl) in HAMLET]
+HAMLET_PADS.append((HAMLET_CHURCH[0], shore_v(HAMLET_CHURCH[0]) - HAMLET_CHURCH[1], 6.5, WATER_Y + HAMLET_CHURCH[2]))
+
+
 # One continuous surface across the river mouth and lake. The ground
 # outside those two channels is above the waterline and hides the sheet.
 pdeco("box", 0, 0, WATER_Y, 2 * EDGE, 0.04, 2 * EDGE,
       0x487B80, 0.21, 0.13, opacity=0.9, texture="pool", period=5.3)
 
+# The lake quay: a dressed-stone face from the promenade down into deep
+# water, a darker wet band and weed at the waterline, a projecting coping
+# and mooring rings, so the cobbles no longer end as a slab over the lake.
+qv = -HALF - 1.0
+for (u0, u1) in ((-HALF - 6, HALF + 6),):
+    pdeco("box", (u0 + u1) / 2, qv - 0.3, (LOW + WATER_Y - 2.5) / 2, u1 - u0, LOW - WATER_Y + 2.5, 0.6,
+          WALLSTONE, 0.95, texture="sandstone", period=2.2)
+    pdeco("box", (u0 + u1) / 2, qv - 0.62, WATER_Y + 0.2, u1 - u0, 0.55, 0.05, 0x4F5A44, 0.85,
+          texture="sandstone", period=2.4)
+    pdeco("box", (u0 + u1) / 2, qv - 0.35, LOW - 0.08, u1 - u0, 0.18, 0.8, STONE_DARK, 0.9, texture="paving")
+for k in range(9):
+    u = -60 + k * 15
+    pdeco("cylinder", u, qv - 0.68, LOW - 0.8, 0.32, 0.05, 0.32, IRON, 0.5, 0.7,
+          rot=axis_q((1, 0, 0), math.pi / 2))
 # A narrow riverside garden beyond the quay rail breaks up the exposed
 # edge of the cobbled platform. Leave the broken bridge approach open.
 for u in (75.35, 80.4):
@@ -2149,6 +2373,38 @@ for (u, v, phi, L, D, H, c) in [(140, -30, 90, 12, 9, 8, CREAM), (146, 10, 0, 14
         tu = u - L / 2 - 4.0 - 2.2 * (k % 2)
         tv = v + (k - 2) * 3.4
         tree(tu, tv, height(tu, tv) - 0.3, "birch" if k % 2 else "pine", 0.8 + 0.07 * k, k + int(v))
+# A fishing hamlet on the far shore of the lake: a church tower for the
+# skyline, roofs stepping up from the water on their own terraces and a
+# jetty, so the view south ends in a place rather than a wall of trees.
+for (u, off, phi, L, D, H, c, lvl) in HAMLET:
+    v = shore_v(u) - off
+    house(u, v, phi, L, D, H, c, WATER_Y + lvl, timbered=(c in (CREAM, OCHRE, SAGE)), chimney=True,
+          shutter=SHUTTERS[int(abs(u)) % 4])
+ch_u, ch_v = HAMLET_CHURCH[0], shore_v(HAMLET_CHURCH[0]) - HAMLET_CHURCH[1]
+ch_y = WATER_Y + HAMLET_CHURCH[2]
+house(ch_u + 8.5, ch_v, 0, 13, 8, 8.5, 0xEDE3D0, ch_y, roof=ROOF_OLD, timbered=False, chimney=False, jetty=False)
+ch = Frame(ch_u, ch_v, 0, ch_y)
+fdeco(ch, "box", 0, 7.5, 0, 5.2, 15.0, 5.2, 0xEDE3D0, texture="limewash")
+fdeco(ch, "box", 0, 0.6, 0, 5.5, 1.2, 5.5, STONE_DARK, texture="sandstone")
+for y in (5.2, 10.4):
+    fdeco(ch, "box", 0, y, 0, 5.36, 0.22, 5.36, STONE, texture="sandstone")
+for (a, b, sa, sb) in ((0, -2.62, 0.9, 0.06), (2.62, 0, 0.06, 0.9), (0, 2.62, 0.9, 0.06), (-2.62, 0, 0.06, 0.9)):
+    fdeco(ch, "box", a, 12.8, b, sa, 1.8, sb, 0x2B2620)
+fdeco(ch, "box", 0, 15.3, 0, 5.7, 0.6, 5.7, STONE_DARK, texture="sandstone")
+fdeco(ch, "sphere", 0, 17.4, 0, 4.4, 3.6, 4.4, 0x4D5B57, 0.55, 0.35)  # copper onion
+fdeco(ch, "cylinder", 0, 19.6, 0, 1.1, 1.4, 1.1, 0x4D5B57, 0.55, 0.35)
+fdeco(ch, "cone", 0, 22.5, 0, 1.6, 4.6, 1.6, 0x4D5B57, 0.55, 0.35)
+fdeco(ch, "sphere", 0, 24.95, 0, 0.32, 0.32, 0.32, 0xC9A55A, 0.35, 0.8)
+for k in range(6):
+    v = shore_v(9) + 1.2 - k * 2.4
+    pdeco("box", 9, v, WATER_Y + 0.55, 2.2, 0.12, 2.3, 0x8A6E52, texture="planks")
+    for side in (-1, 1):
+        pdeco("cylinder", 9 + side * 1.0, v, WATER_Y - 0.3, 0.18, 1.8, 0.18, 0x5E4A38, texture="wood")
+# Two rowing boats drawn up at the jetty.
+for (bu, dv, yaw) in ((11.6, -3.0, 0.15), (6.6, -6.0, -0.2)):
+    bx, bz = W(bu, shore_v(9) + dv)
+    deco("sphere", (bx, WATER_Y + 0.12, bz), (1.3, 0.55, 4.2), 0x6E5038, 0.8, rot=yaw_q(math.pi / 2 + yaw),
+         texture="planks")
 # The castle on the hill above the cliffs.
 for (u, v, s, h) in [(-30, 118, 9, 22), (10, 122, 12, 28), (46, 116, 9, 20)]:
     cf = Frame(u, v, 0, height(u, v) - 1)
@@ -2174,20 +2430,54 @@ for row in (0,):
 # Forests: firs on the cliffs and the far banks.
 rnd = 748
 placed = 0
-while placed < 430:
+while placed < 560:
     rnd = (rnd * 1103515245 + 12345) % 2 ** 31
     u = -EDGE + 8 + ((rnd >> 8) % 10000) / 10000 * (2 * EDGE - 16)
     rnd = (rnd * 1103515245 + 12345) % 2 ** 31
     v = -EDGE + 8 + ((rnd >> 8) % 10000) / 10000 * (2 * EDGE - 16)
     north = v > HALF + 4 and not (-40 < u < 56 and v > 108)
     east = u > river_u(v) + 10
-    south = v < -HALF - 112
+    south = v < -HALF - 10 and shore_v(u) - v > 5
     west = u < -HALF - 62  # wooded hills behind the old town
     if not (north or east or south or west):
+        continue
+    if height(u, v) < WATER_Y + 0.9:
+        continue  # never in the lake, the river or its shallows
+    if any(math.hypot(u - pu, v - pv) < pr + 3.0 for (pu, pv, pr, _y) in HAMLET_PADS):
         continue
     s = 0.9 + ((rnd >> 3) % 100) / 160
     tree(u, v, height(u, v) - 0.2, "fir" if (rnd >> 5) % 3 else "pine", s, rnd % 9)
     placed += 1
+# A close-set mixed wood on the far shore of the lake, thinning towards
+# the reeds and parting round the hamlet, so the hills read as forest.
+rnd = 1748
+placed = 0
+while placed < 420:
+    rnd = (rnd * 1103515245 + 12345) % 2 ** 31
+    u = -EDGE + 4 + ((rnd >> 8) % 10000) / 10000 * (2 * EDGE - 8)
+    rnd = (rnd * 1103515245 + 12345) % 2 ** 31
+    d = 7.0 + ((rnd >> 8) % 10000) / 10000 * 70.0
+    v = shore_v(u) - d
+    if v < -EDGE + 4 or height(u, v) < WATER_Y + 0.9:
+        continue
+    if any(math.hypot(u - pu, v - pv) < pr + 4.0 for (pu, pv, pr, _y) in HAMLET_PADS):
+        continue
+    if d < 14 and (rnd >> 4) % 3:
+        continue  # a ragged edge at the shore
+    s = 0.85 + ((rnd >> 3) % 100) / 140
+    kind = ("fir", "pine", "fir", "birch")[(rnd >> 6) % 4] if d > 14 else "birch"
+    tree(u, v, height(u, v) - 0.25, kind, s, rnd % 9)
+    placed += 1
+# Reeds along the far waterline.
+for k in range(150):
+    u = -EDGE + 10 + k * (2 * EDGE - 20) / 150 + 1.3 * math.sin(k * 7.1)
+    if abs(u - 9) < 4:
+        continue  # the jetty
+    v = shore_v(u) + 0.6 + 0.9 * math.sin(k * 3.3)
+    x, z = W(u, v)
+    scenery.append({"name": "tall_grass", "pos": [r4(x), WATER_Y - 0.05, r4(z)], "rot": yaw_q(k * 0.9),
+                    "scale": [1.3, 1.5, 1.3]})
+
 # Locate the actual waterline rather than placing trunks in the river.
 # The two banks have different slopes, and the river bends at the quay.
 for side in (-1, 1):
@@ -2271,6 +2561,7 @@ m = {
     "windows": windows,
     "fountains": fountains,
     "signs": signs,
+    "ladders": ladders,
 }
 assert len(decorations) <= 13312, len(decorations)
 assert len(lights) <= 24, len(lights)
