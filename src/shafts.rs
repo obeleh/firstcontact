@@ -107,13 +107,16 @@ struct Forced(Option<Shafts>);
 
 /// Keeps the haze around the camera in step with the setting, the preset
 /// and the atmosphere.
+/// The world camera, never the haze volume it carries.
+type WorldCamera = (With<Camera3d>, Without<WorldHaze>);
+
 fn apply(
     mut commands: Commands,
     settings: Res<Settings>,
     forced: Res<Forced>,
     detail: Res<Detail>,
     sky: Option<Res<Sky>>,
-    mut camera: Query<(&Transform, &mut VolumetricFog), (With<Camera3d>, Without<WorldHaze>)>,
+    mut camera: Query<(&Transform, &mut VolumetricFog), WorldCamera>,
     mut volume: Query<(Entity, &mut Transform, &mut FogVolume), With<WorldHaze>>,
 ) {
     let Ok((eye, mut fog)) = camera.single_mut() else {

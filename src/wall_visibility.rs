@@ -484,22 +484,25 @@ fn receiver_floor(
     low.is_finite().then_some(low)
 }
 
+/// Fog volumes other than the world haze: smoke and blast clouds.
+type SmokeFog = (
+    With<bevy::light::FogVolume>,
+    Without<super::shafts::WorldHaze>,
+);
+
+/// Meshes that take no shadow, smoke, and the world haze.
+type Lookups<'w, 's> = (
+    Query<'w, 's, (), With<bevy::light::NotShadowReceiver>>,
+    Query<'w, 's, (), SmokeFog>,
+    Query<'w, 's, (), With<super::shafts::WorldHaze>>,
+);
+
 // Filter Bevy's per-camera shadow lists. The near cascades retain
 // their original detail policy, including moving actors.
 pub(super) fn shadow_detail(
     mut planes: Local<Vec<HalfSpace>>,
     cameras: Query<(&GlobalTransform, &Projection, &Frustum, &VisibleEntities), With<Camera3d>>,
-    (non_receivers, fog, haze): (
-        Query<(), With<bevy::light::NotShadowReceiver>>,
-        Query<
-            (),
-            (
-                With<bevy::light::FogVolume>,
-                Without<super::shafts::WorldHaze>,
-            ),
-        >,
-        Query<(), With<super::shafts::WorldHaze>>,
-    ),
+    (non_receivers, fog, haze): Lookups,
     bounds: Query<(&Aabb, &GlobalTransform), Without<NoFrustumCulling>>,
     mut maps: Query<&mut Cells>,
     mut lights: Query<(
