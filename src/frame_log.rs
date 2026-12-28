@@ -145,7 +145,13 @@ fn combat(
     (player, killcam): (Res<super::Player>, Res<super::killcam::Killcam>),
     local: Query<&PointLight, With<super::muzzle_flash::LocalFlashLight>>,
     remote: Query<&PointLight, With<super::muzzle_flash::RemoteFlashLight>>,
-    smoke: Query<(), With<bevy::light::FogVolume>>,
+    smoke: Query<
+        (),
+        (
+            With<bevy::light::FogVolume>,
+            Without<super::shafts::WorldHaze>,
+        ),
+    >,
     mut previous: Local<Option<Combat>>,
 ) {
     if log.done {

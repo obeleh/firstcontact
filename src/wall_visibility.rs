@@ -484,15 +484,25 @@ fn receiver_floor(
     low.is_finite().then_some(low)
 }
 
+/// Fog volumes other than the world haze: smoke and blast clouds.
+type SmokeFog = (
+    With<bevy::light::FogVolume>,
+    Without<super::shafts::WorldHaze>,
+);
+
+/// Meshes that take no shadow, smoke, and the world haze.
+type Lookups<'w, 's> = (
+    Query<'w, 's, (), With<bevy::light::NotShadowReceiver>>,
+    Query<'w, 's, (), SmokeFog>,
+    Query<'w, 's, (), With<super::shafts::WorldHaze>>,
+);
+
 // Filter Bevy's per-camera shadow lists. The near cascades retain
 // their original detail policy, including moving actors.
 pub(super) fn shadow_detail(
     mut planes: Local<Vec<HalfSpace>>,
     cameras: Query<(&GlobalTransform, &Projection, &Frustum, &VisibleEntities), With<Camera3d>>,
-    (non_receivers, fog): (
-        Query<(), With<bevy::light::NotShadowReceiver>>,
-        Query<(), With<bevy::light::FogVolume>>,
-    ),
+    (non_receivers, fog, haze): Lookups,
     bounds: Query<(&Aabb, &GlobalTransform), Without<NoFrustumCulling>>,
     mut maps: Query<&mut Cells>,
     mut lights: Query<(
@@ -513,10 +523,18 @@ pub(super) fn shadow_detail(
                 continue;
             };
             let receiver = cameras.get(*camera).ok();
-            // Smoke also receives shadows between mesh surfaces.
+            // Smoke also receives shadows between mesh surfaces. The world
+            // haze only does so along view rays, which never dip below both
+            // the eye and the surface they end on.
             let bottom = match receiver {
-                Some((_, Projection::Perspective(_), _, visible)) if fog.is_empty() => {
-                    receiver_floor(visible, &bounds, &non_receivers)
+                Some((eye, Projection::Perspective(_), _, visible)) if fog.is_empty() => {
+                    receiver_floor(visible, &bounds, &non_receivers).map(|y| {
+                        if haze.is_empty() {
+                            y
+                        } else {
+                            y.min(eye.translation().y)
+                        }
+                    })
                 }
                 _ => None,
             };

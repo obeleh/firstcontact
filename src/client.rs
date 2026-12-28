@@ -123,6 +123,8 @@ mod scoreboard;
 mod server_controls;
 #[path = "settings.rs"]
 mod settings;
+#[path = "shafts.rs"]
+mod shafts;
 #[path = "sky.rs"]
 mod sky;
 #[path = "surfaces.rs"]
@@ -1092,6 +1094,7 @@ fn launch(
     volume::install(&mut app);
     ambience::install(&mut app);
     atmosphere::install(&mut app);
+    shafts::install(&mut app);
     app.add_systems(
         PreUpdate,
         |link: Option<Res<net::Client>>, time: Res<Time<Real>>| {
@@ -1304,6 +1307,7 @@ fn launch(
             (
                 simulate,
                 dev_shot::pin,
+                dev_shot::smoke,
                 freeze::sounds,
                 killcam::update.run_if(move || !fixed_view),
             )

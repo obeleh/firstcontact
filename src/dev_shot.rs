@@ -20,6 +20,10 @@
 //! soldiers offline across the view, each an eighth of a gait cycle further
 //! on. It takes their speed, then their height and the direction they move in
 //! degrees left of where they face, so a change to the walk can be compared.
+//! A fourth value, as in `0,1.75,0,50`, stands them that many metres away
+//! instead of 7, so haze and fog can be judged at a fighting distance.
+//! `FC_SHOT_SMOKE`, as in `0,0,-20`, holds a full smoke cloud at that point
+//! offline, so a change to fog or light can be checked against smoke.
 //! In local --bots practice, FC_SHOT_FIXED_VIEW=1 keeps a standing,
 //! unzoomed camera at each pose even through a death.
 use crate::sim::{Player, RifleVariant};
@@ -83,7 +87,9 @@ pub(super) struct Shots {
     /// Frames before each picture to pass a round along the view.
     rustle: Option<u32>,
     /// Speed, height and heading of the soldiers lined up to show the gait.
-    gait: Option<[f32; 3]>,
+    gait: Option<[f32; 4]>,
+    /// Where a smoke cloud hangs, fully poured.
+    smoke: Option<Vec3>,
 }
 
 impl Shots {
@@ -139,7 +145,7 @@ impl Shots {
                     .expect("FC_SHOT_RUSTLE: frames before the picture")
             }),
             gait: std::env::var("FC_SHOT_GAIT").ok().map(|spec| {
-                let mut gait = [0., crate::sim::STAND_HEIGHT, 0.];
+                let mut gait = [0., crate::sim::STAND_HEIGHT, 0., 7.];
                 for (value, given) in gait.iter_mut().zip(spec.split(',')) {
                     *value = given
                         .trim()
@@ -148,6 +154,16 @@ impl Shots {
                 }
                 gait
             }),
+            smoke: std::env::var("FC_SHOT_SMOKE").ok().map(|spec| {
+                let v: Vec<f32> = spec
+                    .split(',')
+                    .map(|n| n.trim().parse().expect("FC_SHOT_SMOKE: x,y,z"))
+                    .collect();
+                let [x, y, z] = v[..] else {
+                    panic!("FC_SHOT_SMOKE must be x,y,z, got {spec:?}")
+                };
+                vec3(x, y, z)
+            }),
         })
     }
 }
@@ -155,7 +171,7 @@ impl Shots {
 impl Shots {
     /// Eight soldiers seen from the side, for `FC_SHOT_GAIT`.
     pub fn parade(&self) -> Option<Vec<crate::net::Pose>> {
-        let [speed, height, heading] = self.gait?;
+        let [speed, height, heading, distance] = self.gait?;
         let view = self.poses.get(self.shot).or(self.poses.last())?;
         let look = Quat::from_rotation_y(view.yaw);
         let yaw = view.yaw + std::f32::consts::FRAC_PI_2;
@@ -164,7 +180,7 @@ impl Shots {
             (0..8)
                 .map(|i| {
                     let mut soldier = Player {
-                        feet: view.feet + look * vec3((3.5 - i as f32) * 1.3, 0., -7.),
+                        feet: view.feet + look * vec3((3.5 - i as f32) * 1.3, 0., -distance),
                         yaw,
                         height,
                         speed: moving * speed,
@@ -201,6 +217,15 @@ pub(super) fn pin(shots: Option<Res<Shots>>, mut p: ResMut<Player>) {
         p.feet = pose.feet;
         p.yaw = pose.yaw;
         p.pitch = pose.pitch;
+    }
+}
+
+/// Holds a smoke cloud where `FC_SHOT_SMOKE` puts it, after each step.
+pub(super) fn smoke(shots: Option<Res<Shots>>, mut grenades: ResMut<super::frag::Grenades>) {
+    if let Some(pos) = shots.and_then(|s| s.smoke) {
+        let mut cloud = crate::sim::Smoke::new(pos);
+        cloud.age = 8.;
+        grenades.smokes = vec![cloud];
     }
 }
 
@@ -368,6 +393,7 @@ mod tests {
             signed_in: false,
             rustle: None,
             gait: None,
+            smoke: None,
         });
         world.run_system_once(pin).unwrap();
         assert_eq!(world.resource::<Player>().ads, 0.4);
@@ -405,6 +431,7 @@ mod tests {
             signed_in: false,
             rustle: None,
             gait: None,
+            smoke: None,
         });
         world.run_system_once(fixed_view).unwrap();
         let view = world.get::<Transform>(camera).unwrap();
