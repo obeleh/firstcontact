@@ -1708,7 +1708,14 @@ fn input(
         && window.focused
         && keys.just_pressed(F3)
     {
-        *detail = prefs.cycle_graphics();
+        let selected = prefs.cycle_graphics();
+        let graphics = prefs.live_graphics(*detail);
+        if graphics != selected {
+            prefs.open = true;
+        }
+        if *detail != graphics {
+            *detail = graphics;
+        }
     }
     if !browser.open
         && c.draft.is_none()
