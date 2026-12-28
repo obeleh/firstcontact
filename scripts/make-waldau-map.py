@@ -1348,7 +1348,13 @@ pbox("cobble", -HALF - 6, 30, 44, HALF + 6, LOW - 0.5, HIGH)
 # routes section for its floor, stepped ceiling and stair.
 CU0, CU1 = 55.0, 57.8
 pbox("cobble", 30, CU0, 4, HALF + 6, LOW - 0.5, HIGH)
-pbox("cobble", CU1, 66, 4, HALF + 6, LOW - 0.5, HIGH)
+# A side niche (NI0..NI1) opens east off the passage at the stair foot.
+NI0, NI1 = 7.4, 9.6
+pbox("cobble", CU1, 66, 4, NI0, LOW - 0.5, HIGH)
+pbox("cobble", CU1, 66, NI1, HALF + 6, LOW - 0.5, HIGH)
+pbox("cobble", CU1 + 1.4, 66, NI0, NI1, LOW - 0.5, HIGH)
+pbox("cobble", CU1, CU1 + 1.4, NI0, NI1, LOW - 0.5, LOW)
+pbox("stone", CU1, CU1 + 1.4, NI0, NI1, LOW + 2.4, HIGH, "paving", 0xB8B2A8)
 pbox("cobble", 66, 72, 12.0 + 0.0, HALF + 6, LOW - 0.5, HIGH)
 pbox("cobble", 72, HALF + 6, 4, HALF + 6, LOW - 0.5, HIGH)
 # Low tier: the lake promenade and the river lane.
@@ -1526,8 +1532,11 @@ def on_ramp(a, a_top, a_foot):
     return MID + (LOW - MID) * (a - a_top) / (a_foot - a_top)
 
 
-for v0 in (-5.8, 1.8):  # R3, from u = 29.8 (MID) to 48 (LOW)
-    ramp_wall(29.7, v0, on_ramp(29.7, 29.8, 48), 48, v0, LOW)
+# R3, from u = 29.8 (MID) to 48 (LOW). The north wall is cut over the L1
+# ladder foot so the slot below reads from the ramp (a 1.1 m drop in).
+ramp_wall(29.7, -5.8, on_ramp(29.7, 29.8, 48), 48, -5.8, LOW)
+ramp_wall(29.7, 1.8, on_ramp(29.7, 29.8, 48), 39.6, 1.8, on_ramp(39.6, 29.8, 48))
+ramp_wall(43.4, 1.8, on_ramp(43.4, 29.8, 48), 48, 1.8, LOW, head=0.0)
 for u0 in (-0.3, 10.3):  # R1, from v = -40.2 (MID) to -58 (LOW)
     ramp_wall(u0, -40.3, on_ramp(-40.3, -40.2, -58), u0, -58, LOW)
 for u0 in (-64.3, -55.7):  # R2, from v = -40.2 (MID) to -56 (LOW)
@@ -2171,7 +2180,7 @@ fdeco(wf, "cylinder", 0, 1.24, 0.14, 0.38, 0.36, 0.38, 0xB08C61, texture="planks
 fdeco(wf, "cylinder", 0, 1.423, 0.14, 0.32, 0.01, 0.32, 0x392F29)
 for u, v in ((-12, 48), (24, 50), (-14, 66), (30, 66)):
     lamp(u, v, HIGH, light=True)
-for i, (u, v) in enumerate([(-8, 64), (22, 62), (-18, 50), (14, 48)]):
+for i, (u, v) in ((0, (-8, 64)), (1, (22, 62)), (3, (14, 48))):  # the spawn Zwinger stands at (-18, 50)
     crate_stack(u, v, HIGH, i + 11)
 
 # Winery cellar (enterable, bombsite B).
@@ -2246,7 +2255,8 @@ for k, tilt in enumerate((0.25, -0.2, 0.1)):
 fsolid(bf, "wood", 0, 0.8, 0, 5.8, 1.6, 0.8)
 crate_stack(71.0, -2.0, LOW, 4)
 # Promenade: planters with birches, benches, lamps and the lake railing.
-for i, u in enumerate((-66, -50, -30, -12, 32, 50, 64)):
+# (Pass 3 moved the u = 32 and 50 planters clear of the attacker spawns.)
+for i, u in enumerate((-66, -50, -30, -12, 24, 57, 64)):
     v = -64.0
     pbox("stone", u - 2.2, u + 2.2, v - 1.0, v + 1.0, LOW, LOW + 0.6, "paving", STONE)
     pbox("lawn", u - 1.9, u + 1.9, v - 0.7, v + 0.7, LOW + 0.6, LOW + 0.65)
@@ -2385,9 +2395,7 @@ wall_ladder(-27.5, -40.0 - 0.06, LOW, MID - LOW, (0, -1))
 # Cover rhythm on the main lanes: carts and stacks every 10-15 m.
 cart(6.5, -27.0, MID, 18, "barrels")      # head of R1
 cart(-2.0, 5.0, MID, -70, "hay")          # north of the well-house
-cart(1.0, 49.5, HIGH, 8, "hay")           # courtyard: no clear line from the gate into spawn
 cart(18.0, 50.0, HIGH, -12, "barrels")
-crate_stack(-14.0, 50.0, HIGH, 31)
 cart(44.0, -30.0, LOW, 80, "barrels")     # river lane
 crate_stack(52.0, -2.0, LOW, 33)
 crate_stack(62.0, -24.0, LOW, 35)
@@ -2472,18 +2480,21 @@ def booth(u, v, phi, canopy):
 # their courtyard. A 3 m vineyard wall closes the terrace off at v = 47.6
 # with one gate at the head of a vine aisle, so every defender rotation to
 # the winery funnels through one 3 m gap the attackers can watch.
+# (Pass 3 moved the gate west to the first vine aisle, u = 37.7, so the
+# defenders' rotation to the winery is a little shorter than the attackers'.)
 TV0, TV1 = 47.25, 47.95
-wall_box(30.05, 49.4, TV0, TV1, HIGH, 3.0)
-wall_box(53.2, HALF, TV0, TV1, HIGH, 3.0)
+VG = 37.7  # the gate's centre
+wall_box(30.05, VG - 1.9, TV0, TV1, HIGH, 3.0)
+wall_box(VG + 1.9, HALF, TV0, TV1, HIGH, 3.0)
 wall_box(30.05, 30.65, 44.05, TV0, HIGH, 3.0)  # return over the terrace corner
-for u0 in (49.2, 52.8):  # gate piers, a lintel and a carved board
+for u0 in (VG - 2.1, VG + 1.5):  # gate piers, a lintel and a carved board
     pbox("wall", u0, u0 + 0.6, TV0 - 0.15, TV1 + 0.15, HIGH, HIGH + 3.7, "sandstone", 0xE6D2B4)
     pdeco("sphere", u0 + 0.3, (TV0 + TV1) / 2, HIGH + 3.95, 0.5, 0.5, 0.5, 0xE6D2B4, texture="sandstone")
-pbox("wall", 49.8, 52.8, TV0 - 0.05, TV1 + 0.05, HIGH + 3.05, HIGH + 3.6, "sandstone", 0xE6D2B4)
-signs.append({"pos": [r4(c) for c in (*W(51.3, TV1 + 0.1)[:1], HIGH + 3.32, W(51.3, TV1 + 0.1)[1])],
+pbox("wall", VG - 1.5, VG + 1.5, TV0 - 0.05, TV1 + 0.05, HIGH + 3.05, HIGH + 3.6, "sandstone", 0xE6D2B4)
+signs.append({"pos": [r4(c) for c in (*W(VG, TV1 + 0.1)[:1], HIGH + 3.32, W(VG, TV1 + 0.1)[1])],
               "yaw": r4(-math.pi / 2), "size": [2.4, 0.4], "text": "WEINBERG", "paper": 0xF2E6C8,
               "ink": 0x5A1A2A})
-for k, u in enumerate((33.0, 38.5, 44.0, 57.0, 62.5, 68.0, 73.0)):  # ivy over the coping
+for k, u in enumerate((33.0, 42.5, 47.5, 53.0, 62.5, 68.0, 73.0)):  # ivy over the coping
     for j in range(3):
         x, z = W(u + 0.4 * j, TV0 - 0.05)
         model(("shrub04", "privet", "fern02")[j], (x, HIGH + 2.9 - 1.1 * j, z), 0.7 - 0.12 * j, 70 + k * 3 + j)
@@ -2497,21 +2508,16 @@ crate_stack(61.0, 31.0, HIGH, 41)
 shed(61.5, -2.5, 0, 4.0, 3.0, 2.6, 0x8C6A4A, front_open=True)
 woodpile(45.0, -13.5, LOW, 90, 4.6)
 
-# Priority 2: the defenders spawn in a walled forecourt open only to the
-# north, so no line from the gate arch or the west stairs reaches them.
-wall_box(-5.6, 19.6, 51.2, 51.8, HIGH, 2.6)
-wall_box(-5.6, -5.0, 51.8, 57.0, HIGH, 2.6)
-wall_box(19.0, 19.6, 51.8, 57.0, HIGH, 2.6)
-for u in (-1.0, 4.0, 9.0, 14.0):
-    x, z = W(u, 51.15)
-    model("privet", (x, HIGH + 2.2, z), 0.8, int(u) + 90)
+# Priority 2: the defenders' spawn Zwinger is built in gameplay pass 3.
 # The promenade is broken into short fights: kiosks, shelters and
 # boathouses staggered across its three bands, two of them screening the
 # attackers' spawns from the R1 head.
-for (u, v, phi, L, D, sign) in ((-2.0, -61.5, 0, 5.0, 4.0, "KIOSK"), (16.0, -61.5, 0, 5.0, 4.0, "FAHRKARTEN"),
+# (Pass 3 moved two kiosks and a shelter east, in front of the moved
+# attacker spawns, to close the river lane's lines into them.)
+for (u, v, phi, L, D, sign) in ((33.0, -56.5, 0, 5.0, 4.0, "KIOSK"), (44.5, -58.0, 0, 5.0, 4.0, "FAHRKARTEN"),
                                 (-44.0, -59.25, 90, 8.5, 4.0, "EIS"), (-17.0, -59.25, 90, 8.5, 4.0, "ZEITUNGEN"),
                                 (37.5, -59.25, 90, 8.5, 4.0, "KIOSK"), (-38.0, -66.8, 90, 6.4, 3.0, None),
-                                (10.5, -66.8, 90, 6.4, 3.0, None), (41.0, -66.8, 90, 6.4, 3.0, None)):
+                                (10.5, -66.8, 90, 6.4, 3.0, None), (56.0, -58.5, 90, 6.4, 3.0, None)):
     shed(u, v, phi, L, D, 3.1, (0x4F7A5A, 0x6A8EA0, 0xB8645A)[int(abs(u)) % 3], ROOF, sign)
 for u in (-64.0, -22.0, 20.0, 58.0):
     shed(u, -72.3, 0, 6.0, 5.4, 3.4, 0x7E6448, ROOF_OLD, "BOOTSVERLEIH" if u == 20.0 else None,
@@ -2585,8 +2591,12 @@ for k in range(5):
     pdeco("box", CU1 + 0.25 + 0.3 * k, 3.8, LOW + 1.2, 0.04, 2.3, 0.04, IRON, 0.5, 0.6)
 for h in (0.2, 2.2):
     pdeco("box", CU1 + 0.85, 3.8, LOW + h, 1.3, 0.06, 0.04, IRON, 0.5, 0.6)
-for u in (CU0 + 0.02, CU1 - 0.02):
-    pdeco("box", u, (4.0 + 13.8) / 2, LOW + 1.4, 0.04, 2.8, 9.8, 0xA49A8C, 0.97, texture=WALLTEX, period=1.6)
+pdeco("box", CU0 + 0.02, (4.0 + 13.8) / 2, LOW + 1.4, 0.04, 2.8, 9.8, 0xA49A8C, 0.97, texture=WALLTEX, period=1.6)
+for (v0, v1) in ((4.0, NI0), (NI1, 13.8)):  # the east lining, open at the niche
+    pdeco("box", CU1 - 0.02, (v0 + v1) / 2, LOW + 1.4, 0.04, 2.8, v1 - v0, 0xA49A8C, 0.97, texture=WALLTEX,
+          period=1.6)
+pdeco("box", CU1 + 1.38, (NI0 + NI1) / 2, LOW + 1.2, 0.04, 2.4, NI1 - NI0, 0x9A9082, 0.97, texture=WALLTEX,
+      period=1.6)
 pdeco("box", (CU0 + CU1) / 2, 7.25, LOW + 2.58, CU1 - CU0, 0.04, 6.5, 0x8E8678, 0.97, texture="paving")
 pdeco("box", CU0 + 0.14, 9.0, LOW + 1.95, 0.14, 0.22, 0.14, 0xFFD692, 0.4, emissive=[1.6, 0.9, 0.25])
 for dy in (-0.14, 0.14):
@@ -2604,7 +2614,7 @@ signs.append({"pos": [r4(c) for c in (*W((CU0 + CU1) / 2, 3.6)[:1], LOW + 2.85, 
 GW0, GW1, GB0, GB1 = -10.8, 8.9, 27.9, 29.5
 OAK = 0x7A5A3C
 pbox("board", GW0, GW1, GB0, GB1, HIGH - 0.22, HIGH, "planks", 0x9A7450)
-for (a0, a1) in ((GW0, -10.6), (-9.4, 6.9), (8.1, GW1)):
+for (a0, a1) in ((GW0, -10.6), (-9.4, -8.6), (-7.4, 6.9), (8.1, GW1)):
     pbox("wood", a0, a1, GB0, GB0 + 0.16, HIGH, HIGH + 1.1, "planks", OAK)
 for a0 in (GW0, GW1 - 0.16):
     pbox("wood", a0, a0 + 0.16, GB0, GB1, HIGH, HIGH + 1.1, "planks", OAK)
@@ -2614,7 +2624,7 @@ pdeco("box", (GW0 + GW1) / 2, GB0 + 0.08, HIGH + 1.14, GW1 - GW0, 0.08, 0.26, 0x
 pdeco("box", (GW0 + GW1) / 2, GB0 - 0.03, HIGH - 0.14, GW1 - GW0, 0.28, 0.05, 0xB08A5E, 0.85, texture="wood")
 for k in range(int((GW1 - GW0) / 1.6) + 1):  # studs on the breastwork, a little out of true
     u = GW0 + 0.1 + k * 1.6
-    if -10.6 < u < -9.4 or 6.9 < u < 8.1:
+    if -10.6 < u < -7.4 or 6.9 < u < 8.1:
         continue
     x, z = W(u, GB0 - 0.03)
     deco("box", (x, HIGH + 0.55, z), (0.06, 1.12, 0.13), 0x5A4430, 0.85,
@@ -2634,6 +2644,68 @@ wall_ladder(7.5, GB0 - 0.06, MID, HIGH - MID, (0, -1))
 # shed in the road before the yellow house closes the diagonal from the
 # R1 head through the fork up to the gate arch.
 shed(4.0, 9.0, 90, 3.6, 2.1, 3.4, 0x8C6A4A, front_open=True)
+
+# ---- Gameplay pass 3: spawns, timings and counterplay ----
+# Walking times on the collision (tmp/waldau/walker.py) set the spawns.
+# The defenders spawn west of centre, by the rose house, and the attackers
+# on the east promenade, so each team is about as far from the town hall
+# (A) as from the winery (B), the defenders arrive a few seconds first at
+# both and the two teams reach the fork together.
+DEF_SPAWNS = [(-27.0, 52.0, -1.0, -0.12), (-15.0, 52.0, -1.0, -0.08)]  # (u, v, facing du, dv)
+ATT_SPAWNS = [(32.0, -67.0, -0.35, 1.0), (48.0, -67.0, 0.05, 1.0)]
+
+# The spawn Zwinger: a walled yard against the rose house. Its south wall
+# hides both spawns from the gate arch and the S5 head; the defenders
+# leave west through a timber gate towards S5 (the A route) or north round
+# the well towards R4 and the winery.
+wall_box(-31.6, -10.0, 47.0, 47.6, HIGH, 2.6)
+wall_box(-31.6, -31.0, 47.6, 51.0, HIGH, 2.6)
+wall_box(-10.6, -10.0, 47.6, 55.5, HIGH, 2.6)
+zg = Frame(-31.3, 53.0, 0, HIGH)
+for b in (-1.95, 1.95):
+    beam(zg, 0, 0.0, b, 0, 3.05, b, 0.22, 0x6A4A30, 0.24)
+beam(zg, 0, 3.05, -2.25, 0, 2.98, 2.25, 0.24, 0x6A4A30, 0.26)
+for side in (-1, 1):  # knee braces
+    beam(zg, 0, 2.35, side * 1.95, 0, 2.98, side * 1.3, 0.12, 0x6A4A30, 0.16)
+# Hard cover where R4 tops out under the gate arch, so the arch does not
+# look straight up the courtyard.
+woodpile(0.0, 46.6, HIGH, 0, 3.6)
+
+
+def hay_rick(u, v, phi, L=3.2, D=2.0, h=2.4):
+    """A head-high straw rick under a thatched cap: soft-looking, but solid cover."""
+    f = Frame(u, v, phi, HIGH if v > 44 else MID)
+    fsolid(f, "wood", 0, h / 2, 0, L, h, D)
+    fdeco(f, "box", 0, h / 2, 0, L + 0.06, h, D + 0.06, 0xD8B866, 0.98, texture="reed_bed", period=0.7)
+    fdeco(f, "sphere", 0, h, 0, L + 0.4, 0.9, D + 0.4, 0xC8A85C, 0.98, texture="reed_bed", period=0.6)
+
+
+# The west courtyard is broken up: ricks in the alley between the cream
+# and rose houses, west of the cream house and behind the rose house.
+hay_rick(-37.5, 56.5, 85)
+hay_rick(-67.5, 52.0, 10)
+hay_rick(-27.0, 69.0, 0)
+hay_rick(-47.0, 48.7, 0, L=3.0, D=1.8)  # also closes the S2 head's line into the west spawn
+# A group of market lindens west of the fountain: trunks to fight from,
+# crowns that break the long lines across the west market.
+for k, (u, v, sc) in enumerate(((-57.0, 5.0, 1.7), (-59.5, -1.5, 1.9), (-55.0, -6.5, 1.6), (-53.5, 1.0, 1.5))):
+    tree(u, v, MID, "birch", sc, 40 + k)
+
+# The Winery Stairs: two staggered sandstone buttresses narrow the flight
+# to a 4.4 m slalom and give a climber chest-high cover half way up.
+for (u0, u1, v0, v1) in ((70.3, 72.0, 6.4, 7.1), (66.0, 67.7, 9.3, 10.0)):
+    pbox("stone", u0, u1, v0, v1, LOW, stair_y(v1) + 1.15, WALLTEX, WALLSTONE)
+    pdeco("box", (u0 + u1) / 2, (v0 + v1) / 2, stair_y(v1) + 1.2, u1 - u0 + 0.12, 0.1, v1 - v0 + 0.12,
+          STONE_DARK, 0.9, texture="paving")
+
+# The Wehrgang's west ladder, beside the clocktower bridge: a second way
+# up for attackers, in view of the lookout.
+wall_ladder(-8.0, GB0 - 0.06, MID, HIGH - MID, (0, -1))
+
+# The mouth of the L1 slot reads from the river lane and the R3 ramp: a
+# lantern on an iron bracket over the ladder foot.
+pdeco("box", 40.0, 3.62, LOW + 3.3, 0.22, 0.3, 0.22, 0xFFD692, 0.4, emissive=[2.2, 1.25, 0.32])
+pdeco("box", 40.0, 3.78, LOW + 3.5, 0.06, 0.06, 0.4, IRON, 0.5, 0.6)
 
 # --- Bounds ----------------------------------------------------------------------------------
 
@@ -3020,13 +3092,11 @@ for f_, a, b in ((th, 0.0, 0.0), (bk, -2.0, 0.0), (inn, 0.0, 0.0), (wc, 0.0, -1.
 
 # --- Spawns and the day ---------------------------------------------------------------------
 
+# Each spawn faces its way out: plan (du, dv) is yaw atan2(dv, du).
 spawns = []
-for (u, v) in ((-2, 56), (16, 56)):  # defenders, north (Gold, -X), facing south
+for (u, v, du, dv) in DEF_SPAWNS + ATT_SPAWNS:  # defenders north (Gold, -X), attackers south (Blue, +X)
     x, z = W(u, v)
-    spawns.append({"pos": [r4(x), r4(z)], "yaw": r4(-math.pi / 2)})
-for (u, v) in ((-2, -66), (16, -66)):  # attackers, south (Blue, +X), facing north
-    x, z = W(u, v)
-    spawns.append({"pos": [r4(x), r4(z)], "yaw": r4(math.pi / 2)})
+    spawns.append({"pos": [r4(x), r4(z)], "yaw": r4(math.atan2(dv, du))})
 
 for sg in signs:
     sg["pos"] = [r4(c) for c in sg["pos"]]

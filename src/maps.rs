@@ -6428,9 +6428,43 @@ mod waldau_tests {
             let tier = if x < 0. { HIGH } else { LOW };
             assert!((y - tier).abs() < 0.05, "spawn {s:?} at {y}");
             assert!(map.fits(vec3(x, y, z), STAND_HEIGHT));
+            // Each spawn faces its way out, never back into its own end,
+            // with a clear view of at least 10 m at eye height.
             let facing = vec3(-s.yaw.sin(), 0., -s.yaw.cos());
-            assert!(facing.x * -x.signum() > 0.99, "{s:?}");
+            assert!(facing.x * -x.signum() > -0.2, "{s:?}");
+            let eye = vec3(x, y + 1.6, z);
+            let view = map.ray(eye, facing, 10.).map(|h| h.name);
+            assert!(view.is_none(), "{s:?} looks into {view:?}");
         }
+    }
+
+    #[test]
+    fn the_defenders_leave_their_zwinger_west_to_s5_and_north_round_the_well() {
+        let (_, map) = waldau();
+        // West through the timber gate and down S5 towards the town hall.
+        let out = walk(&map, -27., 53., (-1., 0.), 2.);
+        assert!(-out.z < -32. && (out.y - HIGH).abs() < 0.1, "west gate: {out}");
+        let s5 = walk(&map, -34., 46., (0., -1.), 4.);
+        assert!((s5.y - MID).abs() < 0.1, "S5: {s5}");
+        // North past the well, then east towards the gate arch.
+        let north = walk(&map, -15., 52., (0., 1.), 2.);
+        assert!(-north.x > 55.5, "north exit: {north}");
+        // The south wall stops a walker heading for the gate arch.
+        let south = walk(&map, -20., 52., (0., -1.), 3.);
+        assert!(-south.x > 47.5, "walked through the south wall: {south}");
+    }
+
+    #[test]
+    fn the_wehrgang_west_ladder_and_the_l1_slot_open_from_the_fork_and_r3() {
+        let (_, map) = waldau();
+        let top = walk(&map, -8., 26.8, (0., 1.), 4.);
+        assert!((top.y - HIGH).abs() < 0.1, "west ladder ended at {top}");
+        // Off the R3 ramp's cut north wall, down into the L1 slot.
+        let slot = walk(&map, 41.5, -1., (0., 1.), 2.);
+        assert!((slot.y - LOW).abs() < 0.1 && -slot.x > 2., "ended at {slot}");
+        // The cellar passage has a side niche east of the stair foot.
+        let (x, z) = plan(58.6, 8.5);
+        assert!(map.fits(vec3(x, LOW, z), STAND_HEIGHT));
     }
 
     #[test]
@@ -6632,7 +6666,7 @@ mod waldau_tests {
             let end = walk(&map, u, 52., (0., -1.), 3.);
             assert!(-end.x > 47.9, "walked through the wall at u {u}: {end}");
         }
-        let gate = walk(&map, 51.3, 52., (0., -1.), 3.);
+        let gate = walk(&map, 37.7, 52., (0., -1.), 3.);
         assert!(-gate.x < 46., "the gate is closed: {gate}");
     }
 
