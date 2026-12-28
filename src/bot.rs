@@ -229,7 +229,17 @@ struct DoorPost {
     watch: Vec3,
 }
 
+#[derive(Default)]
+struct Bound {
+    sample: Option<Vec3>,
+    heading: Vec3,
+    distance: f32,
+    stopped: u32,
+    goal: Option<(Vec3, u32)>,
+}
+
 pub struct Bot {
+    bound: Bound,
     doorway: Option<DoorPost>,
     next_door_scan: u32,
     // A personal sighting, never a radio or footstep estimate.
@@ -531,6 +541,7 @@ impl Bot {
             noise_target_yaw: 0.0,
             noise_target_pitch: 0.0,
             noise_hold: 0,
+            bound: Bound::default(),
             doorway: None,
             next_door_scan: 0,
             map_cue: None,
@@ -634,6 +645,7 @@ impl Bot {
         .map(|m| m.id);
         self.escorting = next.is_some() && rank < humans;
         if next != self.partner {
+            self.bound = Bound::default();
             self.doorway = None;
             self.next_door_scan = 0;
             self.partner = next;
@@ -760,6 +772,65 @@ impl Bot {
     fn partner(&self) -> Option<&Mate> {
         let id = self.partner?;
         self.mates.iter().find(|m| m.id == id)
+    }
+
+    // Watch a partner's advance. Once they pause after moving several
+    // metres, pass on our side of their lane and cover the next stretch.
+    fn bound_step(&mut self, map: &Range, nav: &mut Nav, me: &Player) -> Option<Vec3> {
+        let mate = *self.partner()?;
+        let b = &mut self.bound;
+        if self.tick.is_multiple_of(16) {
+            let at = mate.feet;
+            let step = (at - b.sample.replace(at).unwrap_or(at)).with_y(0.);
+            let len = step.length();
+            if len > 3. {
+                *b = Bound::default();
+            } else if len > 0.22 {
+                let dir = step / len;
+                if dir.dot(b.heading) < 0.7 {
+                    b.distance = 0.;
+                }
+                b.heading = dir;
+                b.distance += len;
+                b.stopped = 0;
+                b.goal = None;
+            } else {
+                b.stopped = b.stopped.saturating_add(1);
+            }
+        }
+        if let Some((goal, until)) = b.goal {
+            if self.tick < until && me.feet.distance_squared(goal) > 0.64 {
+                return Some(goal);
+            }
+            b.goal = None;
+        }
+        if b.stopped != 2 || b.distance < 2.5 || !self.tick.is_multiple_of(16) {
+            return None;
+        }
+        b.distance = 0.;
+        let dir = b.heading;
+        let delta = me.feet - mate.feet;
+        if delta.dot(dir) > 1. || delta.length_squared() > 64. {
+            return None;
+        }
+        let side = dir.cross(Vec3::Y);
+        let side = if delta.dot(side) < 0. { -side } else { side };
+        let goal = mate.feet + dir * 3.5 + side * 2.5;
+        // A player can look sideways while walking. Both ends of the
+        // bound must stay on the same side of their actual firing lane.
+        if let Some((eye, look)) = mate.sight {
+            let right = look.cross(Vec3::Y).normalize_or_zero();
+            let offset = (me.feet - eye).dot(right);
+            if offset.abs() < 1.25 || (goal - eye).dot(right) * offset.signum() < 1.65 {
+                return None;
+            }
+        }
+        let path = (goal - me.feet).with_y(0.).normalize_or_zero();
+        if path.cross(delta).y.abs() < 1.05 || !nav.clear(map, me.feet, goal) {
+            return None;
+        }
+        b.goal = Some((goal, self.tick + 160));
+        Some(goal)
     }
 
     fn regroup(&mut self, map: &Range, me: &Player) -> Option<Vec3> {
@@ -1656,6 +1727,20 @@ impl Bot {
         } else {
             None
         };
+        let bound = if self.squad.team_patrol
+            && self.partner().is_some()
+            && target.is_none()
+            && self.attack.is_none()
+            && door.is_none()
+            && rally.is_none()
+            && me.reload <= 0.
+            && self.skill >= 2
+        {
+            self.bound_step(map, nav, me)
+        } else {
+            self.bound = Bound::default();
+            None
+        };
         let destination = match target {
             Some(mem) if mem.visible => None,
             _ if let Some(post) = door => {
@@ -1704,6 +1789,8 @@ impl Bot {
                         return (Vec2::ZERO, false);
                     }
                     Some(attack.at)
+                } else if bound.is_some() {
+                    bound
                 } else if let Some(at) = self.regroup(map, me) {
                     Some(at)
                 } else if self
@@ -1713,7 +1800,15 @@ impl Bot {
                     // In support range: scan instead of repeatedly running
                     // away to a patrol spawn and doubling back.
                     self.trip = None;
-                    self.patrol_dir();
+                    if self.bound.distance > 0.
+                        && self.bound.stopped < 2
+                        && let Some(partner) = self.partner()
+                    {
+                        let watch = partner.feet + self.bound.heading * 10. - me.feet;
+                        self.patrol_yaw = (-watch.x).atan2(-watch.z);
+                    } else {
+                        self.patrol_dir();
+                    }
                     self.last_feet = me.feet;
                     return (Vec2::ZERO, false);
                 } else {
@@ -1863,7 +1958,10 @@ impl Bot {
                     Vec3::new(f.x, 0.0, f.y)
                 }
             }
-            None if (self.regrouping || self.attack.is_some() || rally.is_some())
+            None if (bound.is_some()
+                || self.regrouping
+                || self.attack.is_some()
+                || rally.is_some())
                 && let Some(at) = destination =>
             {
                 let dir = (at - me.feet).with_y(0.);
@@ -2821,6 +2919,36 @@ mod tests {
         let mut map = Range::default();
         map.block("dirt", vec3(0., -0.5, 0.), vec3(80., 1., 80.), 0);
         map
+    }
+
+    #[test]
+    fn escort_bounds_only_after_a_pause_and_stays_out_of_the_firing_lane() {
+        let map = open_field();
+        for (look, should_pass) in [(Vec3::NEG_Z, true), (Vec3::X, false)] {
+            let mut bot = Bot::new(3, 50);
+            let mut nav = Nav::default();
+            let mut me = Player {
+                feet: Vec3::X * 3.,
+                ..default()
+            };
+            for tick in 1..=320 {
+                let feet = Vec3::NEG_Z * ((tick as f32 - 16.).clamp(0., 80.) * 0.05);
+                let mut mate = human_at(feet);
+                mate.sight = Some((feet + Vec3::Y * 1.6, look));
+                bot.see_team(&[mate], &[]);
+                bot.assign_partner(1, 0);
+                bot.squad.team_patrol = true;
+                nav.begin_tick();
+                bot.think(&map, &mut nav, &me, &[]).apply(&mut me, &map);
+                if tick <= 96 {
+                    assert!(bot.bound.goal.is_none());
+                }
+                if should_pass {
+                    assert!(me.feet.x > 1.5);
+                }
+            }
+            assert_eq!(me.feet.z < -5., should_pass, "{:?}", me.feet);
+        }
     }
 
     #[test]
