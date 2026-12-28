@@ -1377,6 +1377,7 @@ fn launch(
                         server_controls::update,
                         server_controls::clock,
                         server_controls::diagnostics,
+                        server_controls::tab_bar,
                         server_controls::tools_view,
                         server_controls::round_controls_view,
                     )

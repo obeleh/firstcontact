@@ -1933,16 +1933,16 @@ pub(super) fn update(
     for (ControlBtn(action), mut colour) in &mut buttons {
         let shade = if state.pending_confirm == Some(*action) {
             ARMED
-        } else if *action == AdminAction::Tab(state.tab) {
-            LIT
-        } else if selected(
-            *action,
-            game.as_ref(),
-            link.iff(),
-            link.enemy_map(),
-            skill,
-            link.environment(),
-        ) {
+        } else if *action == AdminAction::Tab(state.tab)
+            || selected(
+                *action,
+                game.as_ref(),
+                link.iff(),
+                link.enemy_map(),
+                skill,
+                link.environment(),
+            )
+        {
             LIT
         } else if *action == AdminAction::Switch
             && state.mode_choice.is_none()
@@ -2037,6 +2037,16 @@ pub(super) fn diagnostics(
     }
 }
 
+/// Offers the pages to a signed-in admin. Offline there is no match to run,
+/// so the tools are the only page.
+pub(super) fn tab_bar(link: Option<Res<net::Client>>, mut bar: Single<&mut Node, With<TabBar>>) {
+    bar.display = if link.is_some_and(|l| l.admin()) {
+        Display::Flex
+    } else {
+        Display::None
+    };
+}
+
 /// Shows the range tools this session may use, lit while on (#288).
 pub(super) fn tools_view(
     link: Option<Res<net::Client>>,
@@ -2044,7 +2054,6 @@ pub(super) fn tools_view(
     controls: Res<Controls>,
     player: Res<Player>,
     mut view: Single<&mut Node, With<ToolsView>>,
-    mut tabs: Single<&mut Node, (With<TabBar>, Without<ToolsView>, Without<ControlBtn>)>,
     mut title: Single<&mut Text, With<Title>>,
     mut buttons: Query<(&ControlBtn, &mut Node, &mut BackgroundColor), Without<ToolsView>>,
 ) {
@@ -2053,10 +2062,11 @@ pub(super) fn tools_view(
     }
     let offline = link.is_none();
     let allowed = tools(offline, link.as_deref().is_some_and(net::Client::admin));
-    let shown = |on: bool| if on { Display::Flex } else { Display::None };
-    // Offline there is no match to run, so the tools are the only page.
-    tabs.display = shown(!offline && !allowed.is_empty());
-    view.display = shown(offline || !allowed.is_empty() && state.tab == Tab::Diagnostics);
+    view.display = if offline || !allowed.is_empty() && state.tab == Tab::Diagnostics {
+        Display::Flex
+    } else {
+        Display::None
+    };
     let heading = if offline {
         "RANGE TOOLS (OFFLINE)"
     } else {
