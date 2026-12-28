@@ -1371,6 +1371,7 @@ fn launch(
                     (match_lobby::update, match_lobby::map_combo),
                     (
                         server_controls::update,
+                        server_controls::clock,
                         server_controls::tools_view,
                         server_controls::round_controls_view,
                     )

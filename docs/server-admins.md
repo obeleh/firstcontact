@@ -5,7 +5,9 @@ A player gets admin rights on a game server in one of two ways:
 - **Lobby account.** The server's private admin list contains the player's email address. The player signs in on the website and joins from there.
 - **Admin password.** The player presses **F5** and enters the password, or runs `/login <password>`.
 
-Admin rights unlock **Server Controls** (F5), where an admin can control the match, add and remove bots, switch maps, kick players and change the password.
+Admin rights unlock **Server Controls** (F5), where an admin can control the match, add and remove bots, switch maps, set the time of day and weather, kick players and change the password.
+
+The **Clock** under **Time of Day** moves the sun in 30-minute steps: `<<` goes earlier and `>>` later, on past midnight. Click the time between them to type one, or run `/time 14:30`. The change reaches every player, with matching light, shadows and sky. Quick clicks add up and are sent about once a second. **Default** returns to the map's own light, as does switching maps.
 
 Either way, the server keeps the grant for that connection only. Respawns, new rounds and map switches keep it. It ends when the player disconnects, joins another server or presses **Sign Out** (`/logout`). A new connection starts without it.
 
