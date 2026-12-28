@@ -515,6 +515,7 @@ fn preload_audio(mut commands: Commands, assets: Res<AssetServer>) {
         "hit-body-2.ogg",
         "hit-body-3.ogg",
         "hit.ogg",
+        "hit-kill.ogg", // Round-start signal in freeze::sounds.
         "amb-tree-creak.ogg",
         "amb-range-wind.ogg",
         "glass.ogg",
