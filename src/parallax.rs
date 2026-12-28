@@ -297,7 +297,9 @@ mod tests {
     #[test]
     fn register_keeps_the_shallowest_relief() {
         let mut world = World::new();
-        let (planks, plaster) = (AssetId::default(), AssetId::invalid());
+        let [planks, plaster] = [1, 2].map(|n| AssetId::Uuid {
+            uuid: bevy::asset::uuid::Uuid::from_u128(n),
+        });
         let mut commands = world.commands();
         register(&mut commands, planks, "wood_plank_wall.jpg", 2.4);
         register(&mut commands, planks, "wood_plank_wall.jpg", 4.0);
