@@ -85,11 +85,10 @@ jobs:
             archive="$PWD/dist/first-contact-macos-$suffix.zip"
             (cd "$stage" && zip -qr "$archive" first-contact "First Contact.app")
             zip -qr "$archive" assets README.md -x "assets/maps/castle.map.json"
-            bash packaging/mac-dmg.sh "$archive"
           done
       - uses: actions/upload-artifact@v7
         with:
-          name: macos-both
+          name: macos-zips
           overwrite: true
           path: dist/
           compression-level: 0
@@ -104,6 +103,33 @@ jobs:
       (needs.mac-route.outputs.builder == 'fc-native-mac' && needs.mac.result == 'failure'))
     runs-on: macos-15
     steps: *mac_steps
+
+  # The native Mac runner's sandbox cannot attach disk images.
+  mac-dmg:
+    needs: [mac, mac-hosted]
+    if: >-
+      !cancelled() &&
+      (needs.mac.result == 'success' || needs.mac-hosted.result == 'success')
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: packaging
+      - uses: actions/download-artifact@v8
+        with:
+          name: macos-zips
+          path: dist
+      - run: |
+          for archive in dist/first-contact-macos-{arm64,x64}.zip; do
+            bash packaging/mac-dmg.sh "$archive"
+          done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos-both
+          path: dist/
+          compression-level: 0
+          if-no-files-found: error
 
   select:
     if: github.ref == 'refs/heads/main' && !inputs.mac_test && (github.event_name == 'push' || inputs.cross_windows)
@@ -203,10 +229,9 @@ jobs:
       artifact: windows-x64
 
   publish-mac:
-    needs: [mac, mac-hosted]
+    needs: mac-dmg
     if: >-
-      !cancelled() && !inputs.mac_test &&
-      (needs.mac.result == 'success' || needs.mac-hosted.result == 'success')
+      !cancelled() && !inputs.mac_test && needs.mac-dmg.result == 'success'
     permissions:
       contents: write
     uses: ./.github/workflows/desktop-assets.yml
