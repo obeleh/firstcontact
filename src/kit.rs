@@ -815,8 +815,12 @@ pub fn remotes(
     mut held: ResMut<super::binoculars::Held>,
     killcam: Res<super::killcam::Killcam>,
     spectate: Res<super::spectate::Spectate>,
-    watch: Res<super::watch::Watch>,
+    (watch, shots): (
+        Res<super::watch::Watch>,
+        Option<Res<super::dev_shot::Shots>>,
+    ),
 ) {
+    let parade = shots.and_then(|shots| shots.parade());
     // A recording being watched shows everyone as recorded, except the
     // player whose eyes the camera looks through (#255).
     let (poses, hidden) = if let Some((poses, eyes)) = watch.shown() {
@@ -834,6 +838,8 @@ pub fn remotes(
         // Nor the teammate being watched (#267).
         let hidden = hidden.or_else(|| spectate.eyes(&poses));
         (poses, hidden)
+    } else if let Some(parade) = parade {
+        (parade, None)
     } else {
         for (entity, actor, _, _, _) in &existing {
             flashes.clear_remote(actor.id);
@@ -1056,19 +1062,18 @@ impl Joint {
                 let mut chest = figure.chest;
                 let stride = figure.shins[0].end().z - figure.shins[1].end().z;
                 let upright = ((chest.translation.y - 0.28) / 0.38).clamp(0., 1.);
-                chest.rotation *=
-                    Quat::from_rotation_y((stride * 0.16).clamp(-0.07, 0.07) * upright);
+                chest.rotation *= Quat::from_rotation_y((stride * 0.11).clamp(-0.1, 0.1) * upright);
                 chest
             }
             Self::Boot(side) => {
                 let shin = figure.shins[usize::from(side > 0.)];
                 let ankle = shin.end();
-                // A planted foot stays level. Let it follow the shin as the
-                // foot comes up, and throughout crawling and ladder poses.
-                // Keep the sole flat through the last millimetre of contact.
+                // The gait rolls the boot from heel to toe. It follows the
+                // shin only while crawling and on ladders.
                 let lift = ((ankle.y - 0.067) / 0.149).clamp(0., 1.);
-                let follow = lift.max(figure.prone);
-                let rest = Quat::from_rotation_y(-side * 0.08);
+                let follow = if figure.climbing { lift } else { figure.prone };
+                let pitch = figure.boots[usize::from(side > 0.)];
+                let rest = Quat::from_rotation_y(-side * 0.08) * Quat::from_rotation_x(-pitch);
                 Transform::from_translation(ankle).with_rotation(
                     rest.slerp(shin.at.rotation, follow * follow * (3. - 2. * follow)),
                 )
@@ -1179,7 +1184,7 @@ mod tests {
     }
 
     #[test]
-    fn planted_boot_stays_level_through_stride_and_crouch() {
+    fn boots_follow_the_ankle_and_roll_on_the_floor() {
         for height in [1.75, 1.25] {
             for i in 0..24 {
                 let figure = Figure::new(
@@ -1192,8 +1197,12 @@ mod tests {
                     let foot = Joint::Boot(side).pose(&figure);
                     let ankle = figure.shins[usize::from(side > 0.)].end();
                     assert!(foot.translation.abs_diff_eq(ankle, 1e-5));
-                    if ankle.y < 0.067 {
+                    if figure.boots[usize::from(side > 0.)] == 0. {
                         assert!((foot.rotation * Vec3::Y).abs_diff_eq(Vec3::Y, 1e-4));
+                    }
+                    // Neither end of the sole goes through the floor.
+                    for z in [-0.13, 0.06] {
+                        assert!(foot.transform_point(vec3(0., -0.066, z)).y > -0.002);
                     }
                 }
             }

@@ -301,7 +301,7 @@ mod tests {
         let root = root_adjust(&c, base);
         let rig = collapsed_rig(h, &c);
         for side in [-1., 1.] {
-            let [hip, knee, foot] = rig.leg(side, 0., Vec3::ZERO);
+            let [hip, knee, foot] = rig.leg(side, 0., Vec3::ZERO).0;
             for local in [hip, knee, foot, rig.chest.translation] {
                 let world = root.transform_point(local);
                 assert!(world.y >= -0.005, "joint underground: {world:?}");
