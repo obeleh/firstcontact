@@ -662,6 +662,8 @@ pub enum Model {
     Pagoda5,
     Pagoda3,
     Portico,
+    /// The Temple's boulders: the Rock 07 scan in lichened grey-green granite.
+    TempleRock,
 }
 
 impl Model {
@@ -699,6 +701,7 @@ impl Model {
             Self::Pagoda5 => "temple-pagoda-5.glb",
             Self::Pagoda3 => "temple-pagoda-3.glb",
             Self::Portico => "embassy-portico.glb",
+            Self::TempleRock => "temple-rock.glb",
         }
     }
 }
@@ -7020,8 +7023,8 @@ mod temple_tests {
     fn bamboo_hides_while_boulders_logs_and_pillars_stop_rounds() {
         let (file, map) = temple();
         // Bamboo is all decoration: rounds and sight pass through a grove.
-        let y = ground(&map, 33., 20., 5.).max(ground(&map, 47., 20., 5.)) + 1.2;
-        assert_eq!(shot(&map, 33., 20., y, (1., 0.), 14.), None);
+        let y = ground(&map, 29., 46., 5.).max(ground(&map, 43., 46., 5.)) + 1.2;
+        assert_eq!(shot(&map, 29., 46., y, (1., 0.), 14.), None);
         let stalks = file
             .decorations
             .iter()
@@ -7086,8 +7089,8 @@ mod temple_tests {
         assert!(swaying >= 1800, "{swaying} swaying growths");
         // Swaying is only visual: the same round still crosses the grove,
         // and the hard cover is untouched.
-        let y = ground(&map, 33., 20., 5.).max(ground(&map, 47., 20., 5.)) + 1.2;
-        assert_eq!(shot(&map, 33., 20., y, (1., 0.), 14.), None);
+        let y = ground(&map, 29., 46., 5.).max(ground(&map, 43., 46., 5.)) + 1.2;
+        assert_eq!(shot(&map, 29., 46., y, (1., 0.), 14.), None);
         // Petals fall under the cherries in play, each over a solid trunk.
         assert!((10..=MAX_PETAL_FALLS).contains(&file.petals.len()));
         for fall in &file.petals {
@@ -7210,7 +7213,7 @@ mod temple_tests {
         let torii = file
             .decorations
             .iter()
-            .filter(|d| d.material.color == 0xC8452E && (d.pos[0] - 58.).abs() < 2.)
+            .filter(|d| d.material.color == 0xF0684A && (d.pos[0] - 58.).abs() < 2.)
             .count();
         assert!(torii >= 4, "{torii} torii parts");
         // Two reserve pockets per side, east and west, clear of the spawns.
