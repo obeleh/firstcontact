@@ -255,46 +255,121 @@ pub(super) fn flow_water(
 }
 
 /// Camera distances where a fir or pine switches to the distant model, and
-/// where that model stops casting a shadow (#139).
+/// where a shadowless impostor replaces that model (#139).
 pub const NEAR_TREE: f32 = 32.;
 pub const SHADOWED_TREE: f32 = 50.;
 const TREE_HYSTERESIS: f32 = 2.;
 
-/// A tree's three models (full, distant, distant without shadow); only
-/// `shown` is visible.
+/// The two mesh tiers and a shadowless octahedral impostor. Backdrop
+/// trees have only the second mesh tier, even when approached in the editor.
 #[derive(Component)]
 pub struct TreeLod {
-    levels: [Entity; 3],
+    levels: [Option<Entity>; 3],
     shown: usize,
+    frame: Option<usize>,
 }
 
 fn spawn_tree_lods<'a>(
     commands: &'a mut ChildSpawnerCommands,
     pose: Transform,
-    near: &Handle<WorldAsset>,
+    near: Option<&Handle<WorldAsset>>,
     distant: &Handle<WorldAsset>,
 ) -> EntityCommands<'a> {
     let mut tree = commands.spawn((pose, Visibility::default()));
-    let mut levels = [Entity::PLACEHOLDER; 3];
+    let mut levels = [None; 3];
     tree.with_children(|models| {
-        levels = [
-            models
-                .spawn((WorldAssetRoot(near.clone()), Visibility::Inherited))
-                .id(),
-            models
-                .spawn((WorldAssetRoot(distant.clone()), Visibility::Hidden))
-                .id(),
+        levels[0] = near.map(|asset| models.spawn(WorldAssetRoot(asset.clone())).id());
+        let mut mid = models.spawn(WorldAssetRoot(distant.clone()));
+        if near.is_some() {
+            mid.insert(Visibility::Hidden);
+        } else {
+            mid.insert(CastsNoShadow);
+        }
+        levels[1] = Some(mid.id());
+        levels[2] = Some(
             models
                 .spawn((
-                    WorldAssetRoot(distant.clone()),
+                    Transform::default(),
                     Visibility::Hidden,
-                    CastsNoShadow,
+                    bevy::light::NotShadowCaster,
                 ))
                 .id(),
-        ];
+        );
     });
-    tree.insert(TreeLod { levels, shown: 0 });
+    tree.insert(TreeLod {
+        levels,
+        shown: usize::from(near.is_none()),
+        frame: None,
+    });
     tree
+}
+
+// Full sphere, Y up. The lower hemisphere folds over the four edges
+// of the equatorial diamond. Quantize to the nearest texel centre.
+const GRID: usize = 16;
+fn fir_frame(direction: Vec3) -> usize {
+    let p = direction / direction.abs().element_sum().max(f32::EPSILON);
+    let mut uv = vec2(p.x, p.z);
+    if p.y < 0. {
+        uv = (Vec2::ONE - vec2(p.z.abs(), p.x.abs())) * uv.signum();
+    }
+    let tile = ((uv + Vec2::ONE) * (GRID as f32 * 0.5))
+        .as_uvec2()
+        .min(UVec2::splat(GRID as u32 - 1));
+    tile.y as usize * GRID + tile.x as usize
+}
+
+fn fir_view(frame: usize) -> Vec3 {
+    let uv = (vec2((frame % GRID) as f32, (frame / GRID) as f32) + 0.5) * (2. / GRID as f32) - 1.;
+    let y = 1. - uv.abs().element_sum();
+    let xz = if y < 0. {
+        (Vec2::ONE - vec2(uv.y.abs(), uv.x.abs())) * uv.signum()
+    } else {
+        uv
+    };
+    vec3(xz.x, y, xz.y).normalize()
+}
+
+pub(super) struct FirAtlas {
+    material: Handle<StandardMaterial>,
+    cards: Vec<Handle<Mesh>>,
+}
+
+impl FirAtlas {
+    fn new(
+        meshes: &mut Assets<Mesh>,
+        materials: &mut Assets<StandardMaterial>,
+        images: &mut Assets<Image>,
+    ) -> Self {
+        let atlas = image::load_from_memory(include_bytes!("../assets/kit/fir-octa.png"))
+            .expect("bundled fir atlas");
+        let texture = images.add(Image::from_dynamic(atlas, true, default()));
+        let material = materials.add(StandardMaterial {
+            base_color_texture: Some(texture),
+            alpha_mode: AlphaMode::Mask(0.18),
+            perceptual_roughness: 0.95,
+            ..default()
+        });
+        let cards = (0..GRID * GRID)
+            .map(|frame| {
+                let mut card = Mesh::from(Rectangle::new(10., 20.));
+                let offset = vec2((frame % GRID) as f32, (frame / GRID) as f32);
+                if let Some(bevy::mesh::VertexAttributeValues::Float32x2(uvs)) =
+                    card.attribute_mut(Mesh::ATTRIBUTE_UV_0)
+                {
+                    for uv in uvs {
+                        *uv = ((Vec2::from(*uv) + offset) / GRID as f32).to_array();
+                    }
+                }
+                // Keep the canopy lit from above regardless of viewing azimuth.
+                let view = fir_view(frame);
+                let normal = [0., view.xz().length(), view.y];
+                card.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![normal; 4]);
+                meshes.add(card)
+            })
+            .collect();
+        Self { material, cards }
+    }
 }
 
 fn tree_level(distance: f32, shown: usize) -> usize {
@@ -309,19 +384,43 @@ fn tree_level(distance: f32, shown: usize) -> usize {
     level
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn tree_lods(
-    player: Res<Player>,
+    camera: Single<&Transform, With<Camera3d>>,
     mut trees: Query<(&Transform, &mut TreeLod)>,
     mut visibility: Query<&mut Visibility>,
+    mut commands: Commands,
+    mut atlas: Local<Option<FirAtlas>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut images: ResMut<Assets<Image>>,
 ) {
-    let eye = player.eye();
+    let eye = camera.translation;
     for (pose, mut tree) in &mut trees {
-        let level = tree_level(eye.distance(pose.translation), tree.shown);
+        let level = tree_level(eye.distance(pose.translation), tree.shown)
+            .max(usize::from(tree.levels[0].is_none()));
+        if level == 2 {
+            let center = Vec3::Y * 9.5;
+            let local_eye = (pose.rotation.inverse() * (eye - pose.translation)) / pose.scale;
+            let frame = fir_frame(local_eye - center);
+            if tree.frame != Some(frame) {
+                let atlas = atlas
+                    .get_or_insert_with(|| FirAtlas::new(&mut meshes, &mut materials, &mut images));
+                commands.entity(tree.levels[2].unwrap()).insert((
+                    Mesh3d(atlas.cards[frame].clone()),
+                    MeshMaterial3d(atlas.material.clone()),
+                    Transform::from_translation(center).looking_to(-fir_view(frame), Vec3::Y),
+                ));
+                tree.frame = Some(frame);
+            }
+        }
         if level == tree.shown {
             continue;
         }
         for (index, &model) in tree.levels.iter().enumerate() {
-            if let Ok(mut shown) = visibility.get_mut(model) {
+            if let Some(model) = model
+                && let Ok(mut shown) = visibility.get_mut(model)
+            {
                 shown.set_if_neq(if index == level {
                     Visibility::Inherited
                 } else {
@@ -1789,15 +1888,18 @@ fn spawn_growth(
         };
         let mut adjusted = *pose;
         adjusted.scale *= scale_mul;
-        let mut plant = if matches!(*name, "fir" | "pine") && asset == &fir {
-            spawn_tree_lods(commands, adjusted, &fir, &distant)
+        let mut plant = if matches!(*name, "fir" | "pine") {
+            spawn_tree_lods(
+                commands,
+                adjusted,
+                (asset == &fir).then_some(&fir),
+                &distant,
+            )
         } else {
             commands.spawn((WorldAssetRoot(asset.clone()), adjusted))
         };
         plant.insert(Growth(i));
-        if matches!(*name, "grass" | "tall_grass" | "fern" | "ground_cover")
-            || (*name == "fir" && pose.translation.z < -108.)
-        {
+        if matches!(*name, "grass" | "tall_grass" | "fern" | "ground_cover") {
             plant.insert(CastsNoShadow);
         }
         let motion = match *name {
@@ -4753,6 +4855,83 @@ fn river_and_waterfall_textures_flow_but_banks_and_spray_stay_still() {
     ] {
         assert_eq!(flow_speed(still), None, "{still}");
     }
+}
+
+#[test]
+fn octahedral_fir_views_round_trip_across_both_hemispheres() {
+    for frame in 0..GRID * GRID {
+        let view = fir_view(frame);
+        assert_eq!(fir_frame(view * 70.), frame);
+    }
+    for axis in [
+        Vec3::X,
+        Vec3::Y,
+        Vec3::Z,
+        Vec3::NEG_X,
+        Vec3::NEG_Y,
+        Vec3::NEG_Z,
+    ] {
+        assert!(fir_view(fir_frame(axis)).dot(axis) > 0.99);
+    }
+}
+
+#[test]
+fn trees_switch_impostor_views_without_changing_distance_tier() {
+    let mut app = App::new();
+    app.init_resource::<Assets<Mesh>>()
+        .init_resource::<Assets<StandardMaterial>>()
+        .init_resource::<Assets<Image>>()
+        .add_systems(Update, tree_lods);
+    let world = app.world_mut();
+    let camera = world
+        .spawn((Camera3d::default(), Transform::from_xyz(0., 10., 80.)))
+        .id();
+    let mut tree = Entity::PLACEHOLDER;
+    world.commands().spawn_empty().with_children(|children| {
+        tree = spawn_tree_lods(
+            children,
+            Transform::from_rotation(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2)),
+            Some(&default()),
+            &default(),
+        )
+        .id();
+    });
+    world.flush();
+    app.update();
+    let lod = app.world().get::<TreeLod>(tree).unwrap();
+    let far = lod.levels[2].unwrap();
+    assert_eq!(lod.shown, 2);
+    assert!(fir_view(lod.frame.unwrap()).dot(Vec3::NEG_X) > 0.98);
+    let card = app.world().get::<Mesh3d>(far).unwrap().clone();
+    assert_eq!(
+        app.world()
+            .resource::<Assets<Mesh>>()
+            .get(&card.0)
+            .unwrap()
+            .count_vertices(),
+        4
+    );
+    assert!(
+        app.world()
+            .get::<bevy::light::NotShadowCaster>(far)
+            .is_some()
+    );
+    app.world_mut()
+        .get_mut::<Transform>(camera)
+        .unwrap()
+        .translation = vec3(0., 80., 5.);
+    app.update();
+    assert_ne!(app.world().get::<Mesh3d>(far).unwrap().0, card.0);
+    app.world_mut()
+        .get_mut::<Transform>(camera)
+        .unwrap()
+        .translation = Vec3::Z * 20.;
+    app.update();
+    assert_eq!(
+        app.world().get::<Visibility>(far),
+        Some(&Visibility::Hidden)
+    );
+    assert_eq!(app.world().get::<TreeLod>(tree).unwrap().shown, 0);
 }
 
 #[test]

@@ -54,6 +54,8 @@ The head is independently posed in the second scene of `kit/torso.glb` with vert
 
 The second scene in `fir.glb` uses a further simplified version of the same CC0 Fir Tree 01 model for distant woods. Both scenes share the original material textures.
 
+`kit/fir-octa.png` is an orthographic bake of that CC0 second scene, including the trunk and alpha-tested branches. Each 128 × 256 tile covers 10 × 20 model units around (0, 9.5, 0). The 16 × 16 full-sphere octahedral grid uses X across and Z down, with Y up, as decoded by `fir_view` in `src/scene.rs`. The bake uses the original base colours at 2× resolution, then box filtering and a 128-colour RGBA palette.
+
 The close fir uses the original CC0 Poly Haven Fir Tree 01 branch geometry. Trimming the transparent corners of the needle planes reduces the area shaded in the close model’s shadow passes. Both detail levels use its diffuse texture with the twig opacity mask. Distant trees omit the branch mesh. The local wound sound layers the original synthesized body impact with a decaying bass pulse and filtered noise.
 
 ### Embassy architectural finishes
