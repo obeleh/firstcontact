@@ -1,5 +1,5 @@
-//! Optional screen-space ambient occlusion (#172). With the Graphics setting
-//! on, the world camera darkens the ambient light where surfaces meet: under
+//! Screen-space ambient occlusion (#172). With the Graphics setting on, or on
+//! Auto in the High and Native presets, the world camera darkens the ambient light where surfaces meet: under
 //! boots, round planter bases and vehicles, and in wall junctions. Direct
 //! sunlight and its shadow maps are unchanged.
 //!
@@ -10,6 +10,8 @@
 //! removes what it added and leaves what TAA needs, so the default renderer
 //! costs nothing extra.
 use super::scene::{AntiAliasing, Detail, HiddenScenery, WORLD_MSAA};
+#[cfg(test)]
+use super::settings::Occlusion;
 use bevy::anti_alias::smaa::{Smaa, SmaaPreset};
 use bevy::core_pipeline::prepass::{DepthPrepass, NormalPrepass};
 use bevy::pbr::{ScreenSpaceAmbientOcclusion, ScreenSpaceAmbientOcclusionQualityLevel};
@@ -68,7 +70,7 @@ pub(super) fn apply(
 ) {
     let (entity, mut msaa, current, current_smaa, depth, normal) = camera.into_inner();
     let taa = *aa == AntiAliasing::Taa;
-    match occlusion(settings.ambient_occlusion(), *detail) {
+    match occlusion(settings.ambient_occlusion().enabled(*detail), *detail) {
         Some(wanted) => {
             let mut camera = commands.entity(entity);
             if current != Some(&wanted) {
@@ -124,7 +126,9 @@ mod tests {
         );
 
         let mut app = App::new();
-        app.insert_resource(super::super::settings::Settings::fresh())
+        let mut settings = super::super::settings::Settings::fresh();
+        settings.set_ambient_occlusion(Occlusion::Off);
+        app.insert_resource(settings)
             .insert_resource(Detail::High)
             .insert_resource(AntiAliasing::Msaa)
             .insert_resource(HiddenScenery::default())
@@ -143,7 +147,7 @@ mod tests {
 
         app.world_mut()
             .resource_mut::<super::super::settings::Settings>()
-            .set_ambient_occlusion(true);
+            .set_ambient_occlusion(Occlusion::On);
         app.update();
         let world = app.world();
         assert_eq!(*world.get::<Msaa>(camera).unwrap(), Msaa::Off);
@@ -166,7 +170,7 @@ mod tests {
 
         app.world_mut()
             .resource_mut::<super::super::settings::Settings>()
-            .set_ambient_occlusion(false);
+            .set_ambient_occlusion(Occlusion::Off);
         app.update();
         let world = app.world();
         assert_eq!(*world.get::<Msaa>(camera).unwrap(), Msaa::Sample4);
@@ -177,10 +181,44 @@ mod tests {
     }
 
     #[test]
+    fn auto_occlusion_is_on_in_high_and_native_and_off_in_performance() {
+        let mut app = App::new();
+        app.insert_resource(super::super::settings::Settings::fresh())
+            .insert_resource(Detail::High)
+            .insert_resource(AntiAliasing::Msaa)
+            .insert_resource(HiddenScenery::default())
+            .add_systems(Update, apply);
+        let camera = app
+            .world_mut()
+            .spawn((Camera3d::default(), WORLD_MSAA))
+            .id();
+        app.update();
+        let world = app.world();
+        assert!(world.get::<ScreenSpaceAmbientOcclusion>(camera).is_some());
+        assert!(world.get::<Smaa>(camera).unwrap().preset == SmaaPreset::High);
+        assert_eq!(*world.get::<Msaa>(camera).unwrap(), Msaa::Off);
+
+        *app.world_mut().resource_mut::<Detail>() = Detail::Performance;
+        app.update();
+        let world = app.world();
+        assert!(world.get::<ScreenSpaceAmbientOcclusion>(camera).is_none());
+        assert!(world.get::<Smaa>(camera).is_none());
+        assert_eq!(*world.get::<Msaa>(camera).unwrap(), WORLD_MSAA);
+
+        *app.world_mut().resource_mut::<Detail>() = Detail::Native;
+        app.update();
+        assert!(
+            app.world()
+                .get::<ScreenSpaceAmbientOcclusion>(camera)
+                .is_some()
+        );
+    }
+
+    #[test]
     fn with_taa_occlusion_adds_no_smaa_and_off_keeps_what_taa_needs() {
         let mut app = App::new();
         let mut settings = super::super::settings::Settings::fresh();
-        settings.set_ambient_occlusion(true);
+        settings.set_ambient_occlusion(Occlusion::On);
         app.insert_resource(settings)
             .insert_resource(Detail::High)
             .insert_resource(AntiAliasing::Taa)
@@ -199,7 +237,7 @@ mod tests {
 
         app.world_mut()
             .resource_mut::<super::super::settings::Settings>()
-            .set_ambient_occlusion(false);
+            .set_ambient_occlusion(Occlusion::Off);
         app.update();
         let world = app.world();
         assert!(world.get::<ScreenSpaceAmbientOcclusion>(camera).is_none());
@@ -211,7 +249,7 @@ mod tests {
         // depth prepass that `apply_anti_aliasing` removes.
         app.world_mut()
             .resource_mut::<super::super::settings::Settings>()
-            .set_ambient_occlusion(true);
+            .set_ambient_occlusion(Occlusion::On);
         *app.world_mut().resource_mut::<AntiAliasing>() = AntiAliasing::Msaa;
         app.world_mut().entity_mut(camera).remove::<DepthPrepass>();
         app.update();
@@ -225,7 +263,7 @@ mod tests {
     fn turning_occlusion_off_keeps_the_depth_prepass_occlusion_culling_needs() {
         let mut app = App::new();
         let mut settings = super::super::settings::Settings::fresh();
-        settings.set_ambient_occlusion(true);
+        settings.set_ambient_occlusion(Occlusion::On);
         app.insert_resource(settings)
             .insert_resource(Detail::High)
             .insert_resource(AntiAliasing::Msaa)
@@ -238,7 +276,7 @@ mod tests {
         app.update();
         app.world_mut()
             .resource_mut::<super::super::settings::Settings>()
-            .set_ambient_occlusion(false);
+            .set_ambient_occlusion(Occlusion::Off);
         app.update();
         let world = app.world();
         assert!(world.get::<ScreenSpaceAmbientOcclusion>(camera).is_none());

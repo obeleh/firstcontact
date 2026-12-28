@@ -625,8 +625,8 @@ struct SavedConfig {
     #[serde(skip)]
     enhanced_lighting: bool,
     /// Screen-space ambient occlusion on the world camera (#172).
-    #[serde(default)]
-    ambient_occlusion: bool,
+    #[serde(default, deserialize_with = "read_occlusion")]
+    ambient_occlusion: Occlusion,
     /// The frame rate cap, or `None` for Unlimited (#615).
     #[serde(default)]
     max_fps: Option<u16>,
@@ -665,6 +665,62 @@ pub(super) const RAW_MOUSE: bool = cfg!(target_os = "macos");
 
 fn default_raw_mouse() -> bool {
     RAW_MOUSE
+}
+
+/// The ambient occlusion choice (#172). `Auto` follows the graphics preset:
+/// on in High and Native, off in Performance.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum Occlusion {
+    #[default]
+    Auto,
+    On,
+    Off,
+}
+
+impl Occlusion {
+    /// Whether the world camera gets ambient occlusion with `detail`.
+    pub fn enabled(self, detail: Detail) -> bool {
+        match self {
+            Self::Auto => !matches!(detail, Detail::Performance),
+            Self::On => true,
+            Self::Off => false,
+        }
+    }
+
+    fn token(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::On => "on",
+            Self::Off => "off",
+        }
+    }
+
+    fn parse(value: &str) -> Option<Self> {
+        [Self::Auto, Self::On, Self::Off]
+            .into_iter()
+            .find(|choice| value.eq_ignore_ascii_case(choice.token()))
+    }
+
+    fn next(self) -> Self {
+        match self {
+            Self::Auto => Self::On,
+            Self::On => Self::Off,
+            Self::Off => Self::Auto,
+        }
+    }
+}
+
+/// Reads the saved choice. Saves from before `Auto` stored a bool and wrote
+/// the old default `false` for every player, so `false` means `Auto`.
+fn read_occlusion<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Occlusion, D::Error> {
+    Ok(match serde_json::Value::deserialize(deserializer)? {
+        serde_json::Value::Bool(true) => Occlusion::On,
+        serde_json::Value::String(value) => Occlusion::parse(&value).unwrap_or_default(),
+        _ => Occlusion::Auto,
+    })
 }
 
 fn read_graphics<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Detail, D::Error> {
@@ -769,8 +825,8 @@ fn to_text(cfg: &SavedConfig) -> String {
     out += &format!("volume = {:.2}\n", cfg.volume);
     out += &format!("graphics = {}\n", cfg.graphics.label());
     out += &format!(
-        "ambient_occlusion = {}\n",
-        if cfg.ambient_occlusion { "on" } else { "off" }
+        "# ambient occlusion: auto (on in High and Native), on or off\nssao = {}\n",
+        cfg.ambient_occlusion.token()
     );
     out += &format!(
         "# unlimited, 30, 60, 100, 120, 144, 165 or 240\nmax_fps = {}\n",
@@ -859,13 +915,14 @@ fn from_text(text: &str) -> SavedConfig {
         dynamic: Dynamic::default(),
         occlusion_culling: false,
         enhanced_lighting: false,
-        ambient_occlusion: false,
+        ambient_occlusion: Occlusion::Auto,
         max_fps: None,
         raw_mouse: default_raw_mouse(),
         scroll_weapons: true,
         agent: AgentSettings::default(),
     };
     let mut keys = false;
+    let (mut ssao, mut legacy_on) = (None, false);
     for line in text.lines().map(str::trim) {
         if line.starts_with('[') {
             keys = line.eq_ignore_ascii_case("[keys]");
@@ -886,12 +943,13 @@ fn from_text(text: &str) -> SavedConfig {
                         cfg.max_fps = cap;
                     }
                 }
-                "ambient_occlusion" => {
-                    cfg.ambient_occlusion = match value.to_ascii_lowercase().as_str() {
-                        "on" | "true" => true,
-                        "off" | "false" => false,
-                        _ => cfg.ambient_occlusion,
-                    }
+                "ssao" => ssao = Occlusion::parse(value).or(ssao),
+                // Before `ssao`, every file was written with the old default
+                // `off`, so only an explicit `on` is still honoured.
+                "ambient_occlusion"
+                    if value.eq_ignore_ascii_case("on") || value.eq_ignore_ascii_case("true") =>
+                {
+                    legacy_on = true
                 }
                 "map_cache" if !value.is_empty() => cfg.map_cache = Some(PathBuf::from(value)),
                 "record_matches" => {
@@ -971,6 +1029,11 @@ fn from_text(text: &str) -> SavedConfig {
             },
         );
     }
+    cfg.ambient_occlusion = ssao.unwrap_or(if legacy_on {
+        Occlusion::On
+    } else {
+        Occlusion::Auto
+    });
     migrate_fire_mode(cfg)
 }
 
@@ -1002,7 +1065,7 @@ fn load_saved() -> SavedConfig {
             dynamic: Dynamic::default(),
             occlusion_culling: false,
             enhanced_lighting: false,
-            ambient_occlusion: false,
+            ambient_occlusion: Occlusion::Auto,
             max_fps: None,
             raw_mouse: default_raw_mouse(),
             scroll_weapons: true,
@@ -1027,7 +1090,7 @@ fn load_saved() -> SavedConfig {
                 dynamic: Dynamic::default(),
                 occlusion_culling: false,
                 enhanced_lighting: false,
-                ambient_occlusion: false,
+                ambient_occlusion: Occlusion::Auto,
                 max_fps: None,
                 raw_mouse: default_raw_mouse(),
                 scroll_weapons: true,
@@ -1048,7 +1111,7 @@ fn load_saved() -> SavedConfig {
             dynamic: Dynamic::default(),
             occlusion_culling: false,
             enhanced_lighting: false,
-            ambient_occlusion: false,
+            ambient_occlusion: Occlusion::Auto,
             max_fps: None,
             raw_mouse: default_raw_mouse(),
             scroll_weapons: true,
@@ -1171,7 +1234,7 @@ fn saved_from(
         dynamic: Dynamic::default(),
         occlusion_culling: false,
         enhanced_lighting: false,
-        ambient_occlusion: false,
+        ambient_occlusion: Occlusion::Auto,
         max_fps: None,
         raw_mouse: default_raw_mouse(),
         scroll_weapons: true,
@@ -1198,7 +1261,7 @@ pub(super) struct Settings {
     aim: AimBinding,
     graphics: Detail,
     dynamic: Dynamic,
-    ambient_occlusion: bool,
+    ambient_occlusion: Occlusion,
     max_fps: Option<u16>,
     // Draft (uncommitted) state — mirrors active until the user edits.
     draft_sensitivity: f32,
@@ -1210,7 +1273,7 @@ pub(super) struct Settings {
     draft_aim: AimBinding,
     draft_graphics: Detail,
     draft_dynamic: Dynamic,
-    draft_ambient_occlusion: bool,
+    draft_ambient_occlusion: Occlusion,
     draft_max_fps: Option<u16>,
     /// Applied as soon as it is chosen; see [`Settings::use_map_cache`].
     map_cache: Option<PathBuf>,
@@ -1367,8 +1430,8 @@ impl Settings {
         self.graphics
     }
 
-    /// Whether the applied settings turn on ambient occlusion (#172).
-    pub fn ambient_occlusion(&self) -> bool {
+    /// The applied ambient occlusion choice (#172).
+    pub fn ambient_occlusion(&self) -> Occlusion {
         self.ambient_occlusion
     }
 
@@ -1559,7 +1622,7 @@ impl Settings {
         self.draft_aim = AimBinding::default();
         self.draft_graphics = Detail::High;
         self.draft_dynamic = Dynamic::default();
-        self.draft_ambient_occlusion = false;
+        self.draft_ambient_occlusion = Occlusion::Auto;
         self.draft_max_fps = None;
         self.draft_sensitivity = 1.0;
         self.draft_invert = false;
@@ -2117,7 +2180,8 @@ fn build_graphics(panel: &mut ChildSpawnerCommands) {
             body.spawn(text_small("Ambient occlusion", pal::AMBER, 17.));
             body.spawn(text_small(
                 "Darkens shade where surfaces meet: under boots, round props and in wall \
-                 corners. Replaces 4x MSAA with SMAA and costs GPU time.",
+                 corners. Auto turns it on in High and Native. Replaces 4x MSAA with SMAA \
+                 and costs GPU time.",
                 pal::TEXT_MUTED,
                 13.,
             ));
@@ -3124,7 +3188,8 @@ fn max_fps_controls(
     }
 }
 
-/// Toggles ambient occlusion in the draft and shows it; Apply saves it.
+/// Cycles ambient occlusion through Auto, On and Off in the draft and shows
+/// what Auto means for the drafted preset; Apply saves it.
 fn occlusion_controls(
     mut s: ResMut<Settings>,
     buttons: Query<(), (Added<Pressed>, With<OcclusionButton>)>,
@@ -3134,12 +3199,15 @@ fn occlusion_controls(
         return;
     }
     if !buttons.is_empty() {
-        s.draft_ambient_occlusion = !s.draft_ambient_occlusion;
+        s.draft_ambient_occlusion = s.draft_ambient_occlusion.next();
     }
-    let label = if s.draft_ambient_occlusion {
-        "Ambient occlusion: On"
-    } else {
-        "Ambient occlusion: Off"
+    let label = match s.draft_ambient_occlusion {
+        Occlusion::Auto if Occlusion::Auto.enabled(s.draft_graphics) => {
+            "Ambient occlusion: Auto (on)"
+        }
+        Occlusion::Auto => "Ambient occlusion: Auto (off)",
+        Occlusion::On => "Ambient occlusion: On",
+        Occlusion::Off => "Ambient occlusion: Off",
     };
     for mut text in &mut labels {
         if text.0 != label {
@@ -3675,7 +3743,7 @@ impl Settings {
             dynamic: Dynamic::default(),
             occlusion_culling: false,
             enhanced_lighting: false,
-            ambient_occlusion: false,
+            ambient_occlusion: Occlusion::Auto,
             max_fps: None,
             raw_mouse: default_raw_mouse(),
             scroll_weapons: true,
@@ -3726,9 +3794,9 @@ impl Settings {
     }
 
     /// Applies an ambient occlusion choice without saving it.
-    pub(super) fn set_ambient_occlusion(&mut self, on: bool) {
-        self.ambient_occlusion = on;
-        self.draft_ambient_occlusion = on;
+    pub(super) fn set_ambient_occlusion(&mut self, choice: Occlusion) {
+        self.ambient_occlusion = choice;
+        self.draft_ambient_occlusion = choice;
     }
 
     pub(super) fn set_max_fps(&mut self, cap: Option<u16>) {
@@ -4047,20 +4115,38 @@ mod tests {
 
     #[test]
     fn ambient_occlusion_round_trips_settings_cfg_and_follows_the_draft() {
-        assert!(
-            !from_text("volume = 0.5").ambient_occlusion,
-            "off by default"
-        );
-        let mut cfg = from_text("ambient_occlusion = On");
-        assert!(cfg.ambient_occlusion);
-        let text = to_text(&cfg);
-        assert!(text.contains("\nambient_occlusion = on\n"), "{text}");
-        assert!(from_text(&text).ambient_occlusion);
-        cfg.ambient_occlusion = false;
-        assert!(to_text(&cfg).contains("\nambient_occlusion = off\n"));
-        assert!(!from_text("ambient_occlusion = maybe").ambient_occlusion);
-        let json: SavedConfig = serde_json::from_str(r#"{"volume":0.4}"#).unwrap();
-        assert!(!json.ambient_occlusion, "older saves stay off");
+        assert_eq!(from_text("volume = 0.5").ambient_occlusion, Occlusion::Auto);
+        for choice in [Occlusion::Auto, Occlusion::On, Occlusion::Off] {
+            let mut cfg = from_text("");
+            cfg.ambient_occlusion = choice;
+            let text = to_text(&cfg);
+            assert!(
+                text.contains(&format!("\nssao = {}\n", choice.token())),
+                "{text}"
+            );
+            assert_eq!(from_text(&text).ambient_occlusion, choice);
+        }
+        assert_eq!(from_text("ssao = OFF").ambient_occlusion, Occlusion::Off);
+        assert_eq!(from_text("ssao = maybe").ambient_occlusion, Occlusion::Auto);
+        // Older files carry the old default `off` for everyone: it becomes
+        // Auto, while an explicit `on` stays on and `ssao` wins over both.
+        let legacy = |line: &str| from_text(line).ambient_occlusion;
+        assert_eq!(legacy("ambient_occlusion = off"), Occlusion::Auto);
+        assert_eq!(legacy("ambient_occlusion = on"), Occlusion::On);
+        assert_eq!(legacy("ambient_occlusion = on\nssao = off"), Occlusion::Off);
+        assert!(!to_text(&from_text("ambient_occlusion = on")).contains("ambient_occlusion ="));
+        let json = |text: &str| {
+            serde_json::from_str::<SavedConfig>(text)
+                .unwrap()
+                .ambient_occlusion
+        };
+        assert_eq!(json(r#"{"volume":0.4}"#), Occlusion::Auto);
+        assert_eq!(json(r#"{"ambient_occlusion":false}"#), Occlusion::Auto);
+        assert_eq!(json(r#"{"ambient_occlusion":true}"#), Occlusion::On);
+        let mut cfg = from_text("");
+        cfg.ambient_occlusion = Occlusion::Off;
+        let saved = serde_json::to_string(&cfg).unwrap();
+        assert_eq!(json(&saved), Occlusion::Off, "{saved}");
 
         let mut app = App::new();
         let mut settings = Settings::fresh();
@@ -4069,25 +4155,40 @@ mod tests {
             .add_systems(Update, occlusion_controls);
         let button = app.world_mut().spawn(OcclusionButton).id();
         let label = app.world_mut().spawn((OcclusionLabel, Text::new(""))).id();
+        let text = |app: &App| app.world().get::<Text>(label).unwrap().0.clone();
         app.update();
-        assert_eq!(
-            app.world().get::<Text>(label).unwrap().0,
-            "Ambient occlusion: Off"
-        );
+        assert_eq!(text(&app), "Ambient occlusion: Auto (on)");
+        app.world_mut().resource_mut::<Settings>().draft_graphics = Detail::Performance;
+        app.update();
+        assert_eq!(text(&app), "Ambient occlusion: Auto (off)");
+        for want in [
+            "Ambient occlusion: On",
+            "Ambient occlusion: Off",
+            "Ambient occlusion: Auto (off)",
+        ] {
+            app.world_mut().entity_mut(button).remove::<Pressed>();
+            app.update();
+            app.world_mut().entity_mut(button).insert(Pressed);
+            app.update();
+            assert_eq!(text(&app), want);
+        }
+        app.world_mut().entity_mut(button).remove::<Pressed>();
+        app.update();
         app.world_mut().entity_mut(button).insert(Pressed);
         app.update();
-        assert_eq!(
-            app.world().get::<Text>(label).unwrap().0,
-            "Ambient occlusion: On"
-        );
         let mut s = app.world_mut().resource_mut::<Settings>();
+        assert_eq!(s.draft_ambient_occlusion, Occlusion::On);
         assert!(s.draft_changed());
-        assert!(!s.ambient_occlusion(), "the draft is not applied");
+        assert_eq!(
+            s.ambient_occlusion(),
+            Occlusion::Auto,
+            "the draft is not applied"
+        );
         s.cancel();
-        assert!(!s.draft_ambient_occlusion);
-        s.draft_ambient_occlusion = true;
+        assert_eq!(s.draft_ambient_occlusion, Occlusion::Auto);
+        s.draft_ambient_occlusion = Occlusion::Off;
         s.restore_defaults();
-        assert!(!s.draft_ambient_occlusion);
+        assert_eq!(s.draft_ambient_occlusion, Occlusion::Auto);
     }
 
     #[test]
