@@ -59,6 +59,66 @@ const CROSSFIRE_FAR: f32 = 30.;
 const CROSSFIRE_CLEAR: f32 = 2.;
 /// How close to the human a post may be, in metres.
 const CROSSFIRE_SPACE: f32 = 3.;
+/// Find the two jambs from collision geometry, including untagged arches.
+/// Only accept an opening the human is looking through from one side.
+fn door_post(map: &Range, human: Mate) -> Option<DoorPost> {
+    let (eye, look) = human.sight?;
+    if look.y.abs() > 0.5 {
+        return None;
+    }
+    let forward = look.with_y(0.).try_normalize()?;
+    let right = forward.cross(Vec3::Y);
+    let jamb = |sign: f32| {
+        (1..=12).find_map(|i| {
+            let origin = eye + right * (sign * i as f32 * 0.25);
+            let hit = map.ray(origin, forward, 6.)?;
+            (hit.normal.dot(forward) < -0.65 && hit.normal.y.abs() < 0.2).then_some(hit)
+        })
+    };
+    let left = jamb(-1.)?;
+    let right = jamb(1.)?;
+    let out = left.normal.with_y(0.).normalize();
+    let across = Vec3::Y.cross(out);
+    let gap = right.point - left.point;
+    if right.normal.dot(out) < 0.94
+        || gap.dot(out).abs() > 0.35
+        || !(0.9..=4.5).contains(&gap.dot(across))
+    {
+        return None;
+    }
+    let middle = (left.point + right.point) * 0.5;
+    let offset = (human.feet - middle).dot(across);
+    let depth = (eye - middle).dot(out);
+    if offset.abs() < 0.35
+        || depth < 0.6
+        || map
+            .ray(eye, forward, depth / -forward.dot(out) + 1.)
+            .is_some()
+    {
+        return None;
+    }
+    // Reject windows, closed doors and low barriers.
+    for h in [0.35, 1.3] {
+        let from = middle.with_y(human.feet.y + h) + out * 0.45;
+        if map.ray(from, -out, 1.35).is_some() {
+            return None;
+        }
+    }
+    let edge = if offset < 0. { right.point } else { left.point };
+    let p = (edge + out * 1.35).with_y(human.feet.y);
+    let y = landing(map, p + Vec3::Y)?;
+    let at = p.with_y(y);
+    let watch = middle - out * 2.;
+    let view = watch - (at + Vec3::Y * 1.5);
+    ((y - human.feet.y).abs() < 0.6
+        && map.in_bounds(at)
+        && map.fits(at + Vec3::Y * 0.02, STAND_HEIGHT)
+        && map
+            .ray(at + Vec3::Y * 1.5, view.normalize(), view.length())
+            .is_none())
+    .then_some(DoorPost { at, watch })
+}
+
 /// With no second angle, how far behind the human an escort waits, in
 /// metres, rather than stacking in the same doorway.
 const CROSSFIRE_BEHIND: f32 = 4.;
@@ -70,6 +130,7 @@ const POST_REACHED: f32 = 1.5;
 pub(crate) struct Squad {
     pub site: Option<SiteOrder>,
     pub loss: Option<Vec3>,
+    pub team_patrol: bool,
     pub numbers: std::cmp::Ordering,
 }
 
@@ -78,6 +139,7 @@ pub(crate) struct SiteOrder {
     pub center: Vec2,
     pub radius: f32,
     pub guard: bool,
+    pub capture: bool,
     pub slot: usize,
 }
 
@@ -86,6 +148,7 @@ impl Default for Squad {
         Self {
             site: None,
             loss: None,
+            team_patrol: false,
             numbers: std::cmp::Ordering::Equal,
         }
     }
@@ -159,7 +222,15 @@ struct Spotting {
     last_seen: u32,
 }
 
+#[derive(Clone, Copy)]
+struct DoorPost {
+    at: Vec3,
+    watch: Vec3,
+}
+
 pub struct Bot {
+    doorway: Option<DoorPost>,
+    next_door_scan: u32,
     // A personal sighting, never a radio or footstep estimate.
     frag_watch: Option<(u64, Vec3, u32)>,
     edge: Option<Vec3>,
@@ -178,6 +249,7 @@ pub struct Bot {
     noise_target_yaw: f32,
     noise_target_pitch: f32,
     noise_hold: u16,
+    map_cue: Option<Vec2>,
     patrol_yaw: f32,
     patrol_hold: u16,
     strafe_sign: f32,
@@ -216,6 +288,7 @@ pub struct Bot {
     /// The partner is a human, whom the bot escorts.
     escorting: bool,
     regrouping: bool,
+    returning_to_team: bool,
     attack: Option<Attack>,
     squad: Squad,
     /// The crossfire post held while escorting a human.
@@ -457,6 +530,9 @@ impl Bot {
             noise_target_yaw: 0.0,
             noise_target_pitch: 0.0,
             noise_hold: 0,
+            doorway: None,
+            next_door_scan: 0,
+            map_cue: None,
             patrol_yaw: 0.0,
             patrol_hold: 0,
             strafe_sign: 1.0,
@@ -482,6 +558,7 @@ impl Bot {
             partner: None,
             escorting: false,
             regrouping: false,
+            returning_to_team: false,
             attack: None,
             squad: Squad::default(),
             post: None,
@@ -528,6 +605,20 @@ impl Bot {
         }
     }
 
+    /// Map awareness only steers attention. Never feed an indirect dot to
+    /// visual detection, suppressive fire, grenade targeting or callouts.
+    pub(crate) fn read_map(&mut self, feet: Vec3, dots: &[crate::net::radar::Blip]) {
+        self.map_cue = dots
+            .iter()
+            .filter_map(|b| {
+                let d = b.at - feet.xz();
+                let dist = d.length_squared();
+                (dist > 1. && b.alpha > 0.).then_some((dist / b.alpha, d))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, d)| d);
+    }
+
     /// One escort per human, then pairs of bots. Only the second bot in
     /// each pair follows, so the first can keep leading a patrol. The bot
     /// itself is absent from mates, so its predecessor is at rank - 1.
@@ -542,6 +633,8 @@ impl Bot {
         .map(|m| m.id);
         self.escorting = next.is_some() && rank < humans;
         if next != self.partner {
+            self.doorway = None;
+            self.next_door_scan = 0;
             self.partner = next;
             self.regrouping = false;
             self.post = None;
@@ -595,6 +688,9 @@ impl Bot {
         let back = (from - center).normalize_or(Vec3::Z);
         let radius = if site.guard {
             site.radius + 1.5 + 2.5 * (site.slot / 5) as f32
+        } else if site.capture && site.slot == 0 && !reroute {
+            // Send only the lead runner deeper. Keep the wings spread around the ring.
+            site.radius * 0.32
         } else {
             site.radius * 0.55
         };
@@ -788,6 +884,26 @@ impl Bot {
         self.partner().filter(|_| self.escorting)
     }
 
+    fn check_doorway(&mut self, map: &Range, me: &Player) {
+        let Some(human) = self
+            .escorted()
+            .copied()
+            .filter(|h| self.attack.is_none() && h.feet.distance_squared(me.feet) < 12. * 12.)
+        else {
+            self.doorway = None;
+            return;
+        };
+        if self.tick < self.next_door_scan {
+            return;
+        }
+        self.next_door_scan = self.tick + 16;
+        self.doorway = door_post(map, human).filter(|post| {
+            self.mates
+                .iter()
+                .all(|m| m.feet.distance_squared(post.at) > 1.)
+        });
+    }
+
     /// Where an escort covers `threat` from a second angle beside its human
     /// (#696). A post is kept while the human moves, until the threat moves
     /// on, or the human's move leaves too narrow an angle or puts the post
@@ -893,6 +1009,7 @@ impl Bot {
         let params = params_for(self.skill);
 
         self.update_memories(map, me, opponents);
+        self.check_doorway(map, me);
         let target = self.pick_target(me).cloned();
         if let Some(t) = target.as_ref().filter(|t| t.visible) {
             if self
@@ -1423,7 +1540,11 @@ impl Bot {
                 (yaw, pitch, aim_point, false, to.length())
             }
             None => {
-                let yaw = self.patrol_yaw;
+                let yaw = self
+                    .doorway
+                    .map(|p| (p.watch - me.feet).xz())
+                    .or(self.map_cue)
+                    .map_or(self.patrol_yaw, |d| (-d.x).atan2(-d.y));
                 (yaw, 0.0, me.eye() + forward_vec(yaw, 0.0), false, 0.0)
             }
         }
@@ -1471,6 +1592,22 @@ impl Bot {
         })
     }
 
+    // A bot pair can be together yet far from every human. Rejoin the
+    // nearest living human, leaving room to patrol rather than stacking up.
+    fn patrol_anchor(&self, feet: Vec3) -> Option<Vec3> {
+        if !self.squad.team_patrol || self.attack.is_some() || self.escorting {
+            return None;
+        }
+        self.mates
+            .iter()
+            .filter(|m| m.sight.is_some())
+            .map(|m| m.feet)
+            .min_by(|a, b| {
+                a.distance_squared(feet)
+                    .total_cmp(&b.distance_squared(feet))
+            })
+    }
+
     fn move_decision(
         &mut self,
         map: &Range,
@@ -1482,15 +1619,26 @@ impl Bot {
         let stuck = (me.feet - self.last_feet).length_squared() < 0.0004;
         // Fight a visible opponent as usual. While the mark is live,
         // advance on it instead of chasing old contacts or regrouping.
-        let target = target.filter(|m| m.visible || self.attack.is_none());
-        let post = target.and_then(|mem| self.crossfire(map, nav, me, mem));
+        let anchor = self.patrol_anchor(me.feet);
+        let radius: f32 = if self.returning_to_team { 14. } else { 24. };
+        self.returning_to_team =
+            anchor.is_some_and(|at| at.distance_squared(me.feet) > radius * radius);
+        let target =
+            target.filter(|m| m.visible || (self.attack.is_none() && !self.returning_to_team));
+        let door = self.doorway.filter(|_| !target.is_some_and(|m| m.visible));
+        let post = target
+            .filter(|_| door.is_none())
+            .and_then(|mem| self.crossfire(map, nav, me, mem));
         if target.is_none() {
             self.post = None;
         }
         let human = self.escorted().map(|m| m.feet);
         // Stay together when down a player instead of sending a lone
         // pursuer after a stale sighting. Never override an explicit order.
-        let rally = if self.squad.numbers.is_lt()
+        let rally = if self.returning_to_team {
+            self.patrol_to = None;
+            anchor
+        } else if self.squad.numbers.is_lt()
             && self.attack.is_none()
             && !self.escorting
             && !target.is_some_and(|m| m.visible)
@@ -1509,6 +1657,15 @@ impl Bot {
         };
         let destination = match target {
             Some(mem) if mem.visible => None,
+            _ if let Some(post) = door => {
+                self.flank = None;
+                if me.feet.distance_squared(post.at) < 0.45 * 0.45 {
+                    self.trip = None;
+                    self.last_feet = me.feet;
+                    return (Vec2::ZERO, false);
+                }
+                Some(post.at)
+            }
             _ if rally.is_some() => {
                 self.flank = None;
                 rally
@@ -1580,6 +1737,13 @@ impl Bot {
             let pace = if careful { 0.5 } else { 1. };
             let movement = Vec2::new(local.x, local.z).clamp_length_max(1.) * pace;
             return (movement, !careful);
+        }
+        if let Some(post) = door {
+            // Do not chase an old contact through the doorway while routing.
+            let step =
+                self.avoid_obstacles(map, me, (post.at - me.feet).with_y(0.).normalize_or_zero());
+            self.last_feet = me.feet;
+            return ((Quat::from_rotation_y(me.yaw).inverse() * step).xz(), false);
         }
         let world_dir = match target {
             // Fight from the post rather than drifting off it.
@@ -1777,13 +1941,38 @@ impl Bot {
         Vec3::ZERO
     }
 
-    /// The spawn to patrol to: a random one at least [`PATROL_MIN`] away,
-    /// kept until the bot gets there. None on a map without spawns.
+    /// Team Deathmatch uses local ground, never the map's spawn list.
+    /// Keep a goal until reached unless the human squad moves away.
     fn patrol_goal(&mut self, map: &Range, me: &Player) -> Option<Vec3> {
+        let anchor = self.patrol_anchor(me.feet);
+        let nearby = |to: Vec3| anchor.is_none_or(|at| at.distance_squared(to) <= 20. * 20.);
         if let Some(to) = self.patrol_to
+            && nearby(to)
             && (to - me.feet).with_y(0.).length() > crate::nav::REACHED + 0.2
         {
             return Some(to);
+        }
+        if self.squad.team_patrol {
+            // Bound the work on dense maps. If the terrain is unsuitable,
+            // normal short-range steering still checks obstacles and drops.
+            let start = self.rand() * std::f32::consts::TAU;
+            self.patrol_to = (0..6).find_map(|i| {
+                let yaw = start + i as f32 * std::f32::consts::FRAC_PI_3;
+                let p = me.feet + forward_vec(yaw, 0.) * PATROL_MIN;
+                if !nearby(p)
+                    || !map.in_bounds(p)
+                    || self
+                        .squad
+                        .loss
+                        .is_some_and(|at| at.distance_squared(p) < 64.)
+                {
+                    return None;
+                }
+                let y = landing(map, p + Vec3::Y)?;
+                ((y - me.feet.y).abs() <= 1.5 && map.fits(p.with_y(y + 0.02), STAND_HEIGHT))
+                    .then_some(p.with_y(y))
+            });
+            return self.patrol_to;
         }
         let mut far: Vec<Vec3> = map
             .5
@@ -2329,6 +2518,32 @@ mod tests {
     }
 
     #[test]
+    fn only_the_capture_lead_takes_the_inner_post() {
+        let map = open_field();
+        for (capture, slot, expected) in [(true, 0, 1.44), (true, 1, 2.475), (false, 0, 2.475)] {
+            let mut bot = fresh(3);
+            let site = SiteOrder {
+                center: Vec2::ZERO,
+                radius: 4.5,
+                guard: false,
+                slot,
+                capture,
+            };
+            bot.orders(
+                &map,
+                Vec3::Z * 16.,
+                slot,
+                None,
+                Squad {
+                    site: Some(site),
+                    ..default()
+                },
+            );
+            assert!((bot.attack.unwrap().at.xz().length() - expected).abs() < 0.001);
+        }
+    }
+
+    #[test]
     fn new_loss_redirects_an_exposed_approach_once_without_moving_the_objective() {
         let map = open_field();
         let mut bot = fresh(3);
@@ -2338,6 +2553,7 @@ mod tests {
                 center: Vec2::ZERO,
                 radius: 6.,
                 guard: false,
+                capture: true,
                 slot: 0,
             }),
             ..default()
@@ -2371,6 +2587,7 @@ mod tests {
             center: Vec2::ZERO,
             radius: 4.,
             guard: false,
+            capture: true,
             slot: 0,
         };
         let feet = Vec3::Z * 10.;
@@ -3038,6 +3255,149 @@ mod tests {
         for x in [-0.5, 0.5] {
             lead.feet = vec3(x, 0., 3.);
             assert!(step(lead, 1, -20.).x * x < 0.);
+        }
+    }
+
+    #[test]
+    fn team_patrol_ignores_empty_spawns_even_without_a_human() {
+        let mut map = open_field();
+        let me = Player {
+            feet: Vec3::NEG_Z * 14.,
+            ..default()
+        };
+        let mut bot = fresh(3);
+        bot.squad.team_patrol = true;
+        map.5.spawns = vec![[16., -14.]];
+        let goal = bot.patrol_goal(&map, &me).unwrap();
+        assert!((goal.distance(me.feet) - PATROL_MIN).abs() < 0.01);
+        assert!(goal.distance(Vec3::new(16., 0., -14.)) > 5.);
+        map.5.spawns.clear();
+        let mut other = fresh(3);
+        other.squad.team_patrol = true;
+        assert_eq!(other.patrol_goal(&map, &me), Some(goal));
+    }
+
+    #[test]
+    fn map_blip_turns_attention_without_giving_a_target() {
+        let mut bot = fresh(5);
+        let map = open_field();
+        let mut nav = Nav::default();
+        let mut me = Player::default();
+        for _ in 0..64 {
+            nav.begin_tick();
+            bot.read_map(
+                me.feet,
+                &[crate::net::radar::Blip {
+                    at: Vec2::X * 18.,
+                    alpha: 0.35,
+                    exact: false,
+                }],
+            );
+            let cmd = bot.think(&map, &mut nav, &me, &[]);
+            assert!(!cmd.fire && !cmd.aim && !cmd.throw);
+            assert!(bot.engaging().is_none() && bot.callouts().next().is_none());
+            me.yaw = cmd.yaw;
+        }
+        assert!(forward_vec(me.yaw, 0.).x > 0.9);
+        bot.read_map(me.feet, &[]);
+        assert!(bot.map_cue.is_none());
+    }
+
+    #[test]
+    fn escort_finds_the_other_side_of_a_mesh_door_on_sloping_ground() {
+        let map = crate::nav::tests::hillside();
+        for x in [-1.2, 1.2] {
+            let mut human = human_at(vec3(x, map.surface_height(x, 6.).unwrap(), 6.));
+            human.sight = Some((human.feet + Vec3::Y * 1.55, vec3(-x, 0., -3.).normalize()));
+            let post = door_post(&map, human).unwrap();
+            assert!(post.at.x * x < 0. && post.at.z > 3. && post.watch.z < 3.);
+        }
+    }
+
+    #[test]
+    fn escort_covers_opposite_jamb_of_untagged_opening() {
+        let mut map = open_field();
+        for sign in [-1., 1.] {
+            map.block("wall", vec3(sign * 3.6, 1.5, -3.), vec3(5., 3., 0.3), 0);
+        }
+        for sign in [-1., 1.] {
+            let mut human = human_at(Vec3::X * sign * 1.2);
+            let dir = (Vec3::NEG_Z * 3. - human.feet).normalize();
+            human.sight = Some((human.feet + Vec3::Y * 1.55, dir));
+            let post = door_post(&map, human).unwrap();
+            assert!(post.at.x * sign < -1. && post.at.z > -3.);
+            let mut nav = Nav::default();
+            let mut bot = fresh(3);
+            let mut me = Player {
+                feet: human.feet + Vec3::Z * 3.,
+                ..default()
+            };
+            for _ in 0..64 * 6 {
+                nav.begin_tick();
+                bot.see_team(&[human], &[]);
+                bot.assign_partner(1, 0);
+                let cmd = bot.think(&map, &mut nav, &me, &[]);
+                assert!(!cmd.fire);
+                cmd.apply(&mut me, &map);
+                assert!(me.feet.z > -2.6);
+            }
+            assert!(
+                me.feet.distance(post.at) < 0.6,
+                "{:?} wanted {:?}",
+                me.feet,
+                post.at
+            );
+            assert!(
+                forward_vec(me.yaw, 0.).dot((post.watch - me.feet).with_y(0.).normalize()) > 0.95
+            );
+            bot.assign_partner(0, 0);
+            assert!(bot.doorway.is_none());
+        }
+        map.block("wall", vec3(0., 0.45, -3.), vec3(2.2, 0.9, 0.3), 0);
+        let mut human = human_at(Vec3::X);
+        human.sight = Some((Vec3::X + Vec3::Y * 1.55, vec3(-1., 0., -3.).normalize()));
+        assert!(door_post(&map, human).is_none());
+    }
+
+    #[test]
+    fn distant_pair_returns_to_human_in_team_deathmatch() {
+        let map = open_field();
+        let mut nav = Nav::default();
+        for rank in [1, 2] {
+            let mut bot = Bot::new(3, 80);
+            let mut me = Player {
+                feet: Vec3::NEG_Z * 34.,
+                ..default()
+            };
+            let mut human = human_at(Vec3::ZERO);
+            human.sight = Some((Vec3::Y * 1.6, Vec3::NEG_Z));
+            let mate = Mate {
+                id: 3,
+                feet: me.feet + Vec3::X * 3.,
+                ..human_at(Vec3::ZERO)
+            };
+            bot.see_team(&[human, Mate { id: 2, ..mate }, mate], &[]);
+            bot.assign_partner(1, rank);
+            assert!(bot.patrol_anchor(me.feet).is_none());
+            let squad = Squad {
+                team_patrol: true,
+                ..default()
+            };
+            bot.orders(&map, me.feet, rank, None, squad);
+            bot.patrol_to = Some(-Vec3::X * 34.);
+            for _ in 0..64 * 12 {
+                nav.begin_tick();
+                bot.think(&map, &mut nav, &me, &[]).apply(&mut me, &map);
+                if me.feet.length() < 14. {
+                    break;
+                }
+            }
+            assert!(me.feet.length() < 14., "rank {rank} at {:?}", me.feet);
+            bot.orders(&map, me.feet, rank, Some(Vec3::X * 30.), squad);
+            assert!(bot.patrol_anchor(me.feet).is_none());
+            bot.orders(&map, me.feet, rank, None, squad);
+            bot.see_team(&[mate], &[]);
+            assert!(bot.patrol_anchor(me.feet).is_none());
         }
     }
 

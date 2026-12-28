@@ -19,6 +19,8 @@ const MAX_RECOVERY: u8 = 16;
 mod delta;
 #[path = "editing.rs"]
 pub mod editing;
+#[path = "radar.rs"]
+pub mod radar;
 // At 64 Hz, allow up to 94 ms for a split input batch to arrive.
 const INPUT_GRACE: u8 = 6;
 #[path = "game_log.rs"]
@@ -699,6 +701,8 @@ struct Deployed {
 /// What survives lives elsewhere: team scores and rounds in [`Game`], the
 /// scoreboard rows, bot skills, rejoin grants and each peer's session.
 struct Combat {
+    team_maps: [TeamMap; 2],
+    map_shots: std::collections::HashMap<u64, u32>,
     /// Bullets still in flight, each with the shot that fired it.
     flights: Vec<(Event, injury::Flight)>,
     /// Frag and smoke grenades in flight or rolling, with their throwers.
@@ -716,9 +720,72 @@ struct Combat {
     history: rewind::History,
 }
 
+#[derive(Default)]
+struct TeamMap {
+    tracks: std::collections::HashMap<u64, radar::Track>,
+    blips: Vec<radar::Blip>,
+}
+
+impl TeamMap {
+    fn scan(
+        &mut self,
+        map: &Range,
+        now: f32,
+        team: Team,
+        soldiers: &[(u64, Option<Team>, &Player)],
+        shots: &std::collections::HashMap<u64, u32>,
+        sensors: &[Deployed],
+    ) {
+        let mut eyes = vec![];
+        let mut listeners = vec![];
+        let mut enemies = vec![];
+        let mut heights = std::collections::HashMap::new();
+        for &(id, side, p) in soldiers {
+            if side == Some(team) {
+                if p.health.hp > 0 {
+                    eyes.push(p.feet + Vec3::Y * p.height * 0.92);
+                    listeners.push(p.feet);
+                }
+            } else if side.is_some() {
+                heights.insert(id, p.height);
+                enemies.push(radar::Enemy {
+                    id,
+                    feet: p.feet,
+                    speed: p.speed.xz().length(),
+                    alive: p.health.hp > 0,
+                    shots: Some(shots.get(&id).copied().unwrap_or(0)),
+                });
+            }
+        }
+        radar::observe(&mut self.tracks, now, &listeners, &enemies, |e| {
+            radar::spotted(map, &eyes, e, heights[&e.id])
+        });
+        self.blips.clear();
+        // Only team-owned sensor readings. Never expose a faint return's exact position.
+        let ours: Vec<_> = sensors
+            .iter()
+            .copied()
+            .filter(|s| s.team == Some(team))
+            .collect();
+        for c in sensor_contacts(&ours, 0, Some(team), soldiers.iter().copied()) {
+            let exact = c.reading == Reading::Clear;
+            self.blips.push(radar::Blip {
+                at: c.pos.xz(),
+                alpha: if exact { 1. } else { 0.35 },
+                exact,
+            });
+        }
+        self.blips.extend(radar::marks(&self.tracks, now));
+        self.blips
+            .truncate(radar::BLIPS.saturating_sub(listeners.len().saturating_sub(1)));
+    }
+}
+
 impl Combat {
     fn new(history: rewind::History) -> Self {
         Self {
+            team_maps: default(),
+            map_shots: default(),
             flights: vec![],
             frags: vec![],
             bot_blast: [None; 2],
@@ -804,6 +871,8 @@ impl Combat {
 
     /// Forget every effect and pose from before a fresh start.
     fn reset(&mut self) {
+        self.team_maps = default();
+        self.map_shots.clear();
         self.flights.clear();
         self.frags.clear();
         self.bot_blast = [None; 2];
@@ -1373,6 +1442,7 @@ impl Game {
                 center: zone.center,
                 radius: zone.radius,
                 guard: rank >= entrants,
+                capture: self.capture,
                 slot: rank,
             }
         });
@@ -1380,6 +1450,7 @@ impl Game {
             site,
             loss,
             numbers: allies.cmp(&foes),
+            team_patrol: !self.elimination && !self.capture && !self.snd,
         }
     }
 
@@ -4788,6 +4859,35 @@ pub fn serve_with_art(
         // Observe once, then apply everyone's input before resolving any shot.
         if !bots.is_empty() {
             let ready = peers.iter().any(|p| p.ack >= 128);
+            // Share one scan per side instead of repeating team visibility for each bot.
+            if ready && game.is_some() && tick.is_multiple_of((radar::SCAN / DT).ceil() as u64) {
+                let soldiers: Vec<_> = peers
+                    .iter()
+                    .filter(|p| p.ack >= 128 && !p.player.noclip)
+                    .map(|p| (p.id, p.team, &p.player))
+                    .chain(bots.iter().map(|b| (b.id, b.team, &b.player)))
+                    .collect();
+                combat
+                    .map_shots
+                    .retain(|id, _| soldiers.iter().any(|(i, _, _)| i == id));
+                for team in [Team::Gold, Team::Blue] {
+                    if bots
+                        .iter()
+                        .any(|b| b.team == Some(team) && b.player.health.hp > 0)
+                    {
+                        combat.team_maps[team.index()].scan(
+                            &map,
+                            tick as f32 * DT,
+                            team,
+                            &soldiers,
+                            &combat.map_shots,
+                            &combat.sensors,
+                        );
+                    } else {
+                        combat.team_maps[team.index()] = default();
+                    }
+                }
+            }
             let mut actions = vec![Input::default(); bots.len()];
             let mut mates = Vec::new();
             let mut callouts = Vec::new();
@@ -4860,6 +4960,10 @@ pub fn serve_with_art(
                 // when the server rotates who thinks first each tick.
                 mates[humans..].sort_unstable_by_key(|m| std::cmp::Reverse(m.id));
                 bot.brain.see_team(&mates, &callouts);
+                bot.brain.read_map(
+                    bot.player.feet,
+                    side.map_or(&[][..], |t| combat.team_maps[t.index()].blips.as_slice()),
+                );
                 bot.brain.assign_partner(humans, rank);
                 let squad = game
                     .as_ref()
@@ -4975,6 +5079,11 @@ pub fn serve_with_art(
             .map(|p| (p.id, p.team))
             .chain(bots.iter().map(|b| (b.id, b.team)))
             .collect();
+        if game.is_some() && !bots.is_empty() {
+            for event in &events {
+                combat.map_shots.insert(event.shooter, event.id as u32);
+            }
+        }
         for b in bots.iter_mut().filter(|b| b.player.health.hp > 0) {
             let side = b.team;
             let friend = |id| side.is_some() && sides.contains(&(id, side));
@@ -7594,6 +7703,63 @@ mod tests {
         );
         assert_eq!(game.score, [ELIMINATION_WIN_ROUNDS, 1]);
         assert_eq!(game.announcement(), "GOLD wins 5 to 1.");
+    }
+
+    #[test]
+    fn team_map_uses_shared_sight_sound_and_only_its_own_sensor_cells() {
+        let mut map = Range::default();
+        map.block("wall", vec3(0., 2., -12.), vec3(30., 4., 0.4), 0);
+        let mut intel = TeamMap::default();
+        let ally = Player {
+            feet: vec3(0., 0., -16.),
+            ..default()
+        };
+        let observer = Player::default();
+        let mut foe = Player {
+            feet: vec3(3., 0., -19.),
+            ..default()
+        };
+        let gold = Some(Team::Gold);
+        let blue = Some(Team::Blue);
+        let mut shots = std::collections::HashMap::new();
+        let soldiers = [(1, gold, &observer), (2, gold, &ally), (3, blue, &foe)];
+        intel.scan(&map, 0., Team::Gold, &soldiers, &shots, &[]);
+        assert_eq!(intel.blips[0].at, foe.feet.xz());
+        let last = foe.feet;
+        foe.feet.x += 2.;
+        foe.speed.x = 3.;
+        let pair = [(1, gold, &observer), (3, blue, &foe)];
+        intel.scan(&map, 6., Team::Gold, &pair, &shots, &[]);
+        assert_eq!(intel.blips[0].at, last.xz());
+        assert!(intel.blips[0].alpha < 1.);
+        let sensor = Deployed {
+            team: blue,
+            owner: 3,
+            pos: foe.feet,
+            age: 0.,
+        };
+        intel.scan(&map, 8., Team::Gold, &pair, &shots, &[sensor]);
+        assert!(intel.blips.is_empty());
+        intel.scan(
+            &map,
+            9.,
+            Team::Gold,
+            &pair,
+            &shots,
+            &[Deployed {
+                team: gold,
+                owner: 1,
+                ..sensor
+            }],
+        );
+        assert_eq!(intel.blips[0].at, faint_position(foe.feet).xz());
+        assert!(!intel.blips[0].exact);
+        shots.insert(3, 1);
+        intel.scan(&map, 10., Team::Gold, &pair, &shots, &[]);
+        assert!(!intel.blips[0].exact);
+        assert_ne!(intel.blips[0].at, foe.feet.xz());
+        intel.scan(&map, 12., Team::Gold, &pair, &shots, &[]);
+        assert!(intel.blips.is_empty());
     }
 
     #[test]
