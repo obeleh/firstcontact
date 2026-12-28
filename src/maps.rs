@@ -739,6 +739,10 @@ pub struct TerrainMesh {
     /// World metres per texture repeat.
     #[serde(default = "default_terrain_uv_scale")]
     pub uv_scale: f32,
+    /// Optional row-major foot wear per sample, 0 (untrodden) to 255 (bare
+    /// earth), that maps may use to tint worn paths into the ground.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wear: Vec<u8>,
 }
 
 fn default_terrain_texture() -> Texture {
@@ -4214,6 +4218,7 @@ mod tests {
             texture: Texture::Soil,
             color: 0xffffff,
             uv_scale: 6.0,
+            wear: Vec::new(),
         });
         assert!(map.to_range(Level::Range).is_err());
     }
@@ -4234,6 +4239,7 @@ mod tests {
             texture: Texture::Soil,
             color: 0xffffff,
             uv_scale: 1.,
+            wear: Vec::new(),
         };
         let mut hits = 0;
         for i in 0..4000 {
@@ -4274,6 +4280,7 @@ mod tests {
             texture: Texture::Soil,
             color: 0xffffff,
             uv_scale: 1.,
+            wear: Vec::new(),
         };
         // One edge of the foot reaches the downhill triangle, but the
         // capsule still rests on the horizontal face.
@@ -4335,6 +4342,7 @@ mod tests {
                 texture: Texture::Soil,
                 color: 0xffffff,
                 uv_scale: 6.0,
+                wear: Vec::new(),
             }),
             ..Default::default()
         };
@@ -6724,7 +6732,7 @@ mod temple_tests {
 
     /// The stream's centre line, as the generator draws it.
     fn stream_u(v: f32) -> f32 {
-        -48. + 7. * (v / 16. + 0.5).sin() + 3.5 * (v / 6.5).sin()
+        -50. + 5. * (v / 16.).cos() + 2.5 * (v / 6.5).cos()
     }
 
     /// The ground under plan `(u, v)`, below anything higher than `below`.
@@ -6906,8 +6914,9 @@ mod temple_tests {
         let trunks = file.solids.iter().filter(|s| s.name == "trunk").count();
         assert!(trunks >= 16, "{trunks} trunks");
         // The budget it frees leaves room under the decoration cap, which
-        // also carries the coursed ruins and the lane cover.
-        assert!(file.decorations.len() <= 7200, "{}", file.decorations.len());
+        // also carries the coursed ruins, the lane cover and the vision
+        // blockers.
+        assert!(file.decorations.len() <= 8000, "{}", file.decorations.len());
     }
 
     #[test]
@@ -6972,7 +6981,7 @@ mod temple_tests {
         let (file, map) = temple();
         // The bed is shallow water from the north edge to the south edge.
         for v in (-72..=72).step_by(4).map(|v| v as f32) {
-            if (v - 24.).abs() < 2. || (v + 27.).abs() < 2. {
+            if (v.abs() - 25.).abs() < 2. {
                 continue;
             }
             let (x, z) = plan(stream_u(v), v);
@@ -7008,7 +7017,7 @@ mod temple_tests {
             assert!((-end.z - centre) * direction > 5., "bank at {end}");
         }
         // Two footbridges cross dry and soft-footed, one in each half.
-        for v in [24., -27.] {
+        for v in [25., -25.] {
             let uc = stream_u(v);
             let (x, z) = plan(uc, v);
             let deck = map.surface_height(x, z).unwrap();
@@ -7024,8 +7033,8 @@ mod temple_tests {
     fn bamboo_hides_while_boulders_logs_and_pillars_stop_rounds() {
         let (file, map) = temple();
         // Bamboo is all decoration: rounds and sight pass through a grove.
-        let y = ground(&map, 29., 46., 5.).max(ground(&map, 43., 46., 5.)) + 1.2;
-        assert_eq!(shot(&map, 29., 46., y, (1., 0.), 14.), None);
+        let y = ground(&map, 5., 25., 5.).max(ground(&map, 19., 25., 5.)) + 1.2;
+        assert_eq!(shot(&map, 5., 25., y, (1., 0.), 14.), None);
         let stalks = file
             .decorations
             .iter()
@@ -7090,8 +7099,8 @@ mod temple_tests {
         assert!(swaying >= 1800, "{swaying} swaying growths");
         // Swaying is only visual: the same round still crosses the grove,
         // and the hard cover is untouched.
-        let y = ground(&map, 29., 46., 5.).max(ground(&map, 43., 46., 5.)) + 1.2;
-        assert_eq!(shot(&map, 29., 46., y, (1., 0.), 14.), None);
+        let y = ground(&map, 5., 25., 5.).max(ground(&map, 19., 25., 5.)) + 1.2;
+        assert_eq!(shot(&map, 5., 25., y, (1., 0.), 14.), None);
         // Petals fall under the cherries in play, each over a solid trunk.
         assert!((10..=MAX_PETAL_FALLS).contains(&file.petals.len()));
         for fall in &file.petals {

@@ -2988,9 +2988,16 @@ fn spawn_map_visuals(
                     let outside = ((x.abs().max(z.abs()) - 80.) / 25.).clamp(0., 1.);
                     let forest = outside * ((y - 6.) / 14.).clamp(0., 1.);
                     let steep = ((0.93 - n[1]) / 0.2).clamp(0., 1.) * outside;
-                    for (c, (f, r)) in rgb.iter_mut().zip([(0.42, 0.96), (0.5, 0.72), (0.46, 1.35)]) {
+                    // Trodden earth along the old paths, its edges frayed.
+                    let worn = terrain_wear(terrain, x, z) * (0.8 + 0.2 * fleck);
+                    for (c, (f, r, e)) in rgb.iter_mut().zip([
+                        (0.42, 0.96, 1.0),
+                        (0.5, 0.72, 0.6),
+                        (0.46, 1.35, 0.55),
+                    ]) {
                         *c *= 1. + forest * (f - 1.);
                         *c = *c * (1. - steep) + r * (0.75 + 0.25 * fleck) * steep;
+                        *c *= 1. + worn * (e - 1.);
                     }
                     [rgb[0], rgb[1], rgb[2], 1.]
                 })
@@ -3574,6 +3581,18 @@ fn spawn_details(
         commands.spawn(cells);
     }
 }
+/// The terrain's foot wear (0 to 1) at the sample nearest world `(x, z)`.
+fn terrain_wear(terrain: &crate::sim::maps::TerrainMesh, x: f32, z: f32) -> f32 {
+    if terrain.wear.len() != terrain.cols * terrain.rows {
+        return 0.;
+    }
+    let c = ((x - terrain.origin[0]) / terrain.cell_size).round();
+    let r = ((z - terrain.origin[1]) / terrain.cell_size).round();
+    let c = (c.max(0.) as usize).min(terrain.cols - 1);
+    let r = (r.max(0.) as usize).min(terrain.rows - 1);
+    f32::from(terrain.wear[r * terrain.cols + c]) / 255.
+}
+
 fn load_repeating_texture(assets: &AssetServer, path: &'static str) -> Handle<Image> {
     load_tiled_image(assets, path, true)
 }
@@ -3774,6 +3793,7 @@ fn build_batched_surface_mesh(solids: &[&crate::sim::Solid], period: f32, map: &
                     texture: crate::sim::maps::Texture::Cobblestone,
                     color: s.color,
                     uv_scale: period,
+                    wear: Vec::new(),
                 };
                 for (idx, contact) in ground_contacts(&street, map).into_iter().enumerate() {
                     let c = idx % cols;
@@ -3865,6 +3885,7 @@ fn dune_crest() -> Mesh {
         texture: Texture::Sand,
         color: 0xffffff,
         uv_scale: 0.09,
+        wear: Vec::new(),
     });
     mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, tint);
     mesh
@@ -4557,6 +4578,7 @@ fn fallback_surfaces_use_bundled_tiling_textures_and_terrain_mesh_is_smooth() {
         texture: crate::sim::maps::Texture::Soil,
         color: 0xffffff,
         uv_scale: 4.0,
+        wear: Vec::new(),
     };
     let mesh = build_terrain_mesh(&terrain);
     assert_eq!(mesh.count_vertices(), 16);
