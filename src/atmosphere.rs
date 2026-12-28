@@ -371,7 +371,10 @@ pub fn fog_glow(a: &Atmosphere) -> Option<Glow> {
             let turn = std::f32::consts::PI * i as f32 / STEPS as f32;
             let view = Quat::from_rotation_y(turn) * level;
             let sky = linear(super::sky::sample_sky_rgb(view, sun));
-            ((reach * turn.cos()).max(0.), (sky - haze).max(Vec3::ZERO) * tint)
+            (
+                (reach * turn.cos()).max(0.),
+                (sky - haze).max(Vec3::ZERO) * tint,
+            )
         })
         .collect();
     // The least-squares colour for each exponent; keep the closest fit.
@@ -420,7 +423,9 @@ fn glow_fog(
     let Ok(sun) = sun.single() else { return };
     for (mut fog, exposure) in &mut camera {
         let light = glow_light(sky.glow, sun, exposure.exposure());
-        let exponent = sky.glow.map_or(fog.directional_light_exponent, |g| g.exponent);
+        let exponent = sky
+            .glow
+            .map_or(fog.directional_light_exponent, |g| g.exponent);
         if fog.directional_light_color != light || fog.directional_light_exponent != exponent {
             fog.directional_light_color = light;
             fog.directional_light_exponent = exponent;
