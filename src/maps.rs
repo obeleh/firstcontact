@@ -6915,8 +6915,8 @@ mod temple_tests {
         assert!(trunks >= 16, "{trunks} trunks");
         // The budget it frees leaves room under the decoration cap, which
         // also carries the coursed ruins, the lane cover and the vision
-        // blockers.
-        assert!(file.decorations.len() <= 8000, "{}", file.decorations.len());
+        // blockers, the deck screens and the two perches.
+        assert!(file.decorations.len() <= 9000, "{}", file.decorations.len());
     }
 
     #[test]
