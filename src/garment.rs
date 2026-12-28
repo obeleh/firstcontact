@@ -81,16 +81,18 @@ impl FromWorld for Wardrobe {
         let legs = cut("kit/trouser-near.glb", "kit/trouser-far.glb", LEG_BIND);
         let cloth = StandardMaterial {
             base_color: Color::srgb(0.86, 0.86, 0.84),
-            base_color_texture: Some(assets.load_with_settings(
-                "kit/field-ripstop.png",
-                |s: &mut ImageLoaderSettings| {
-                    s.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
-                        address_mode_u: Repeat,
-                        address_mode_v: Repeat,
-                        ..default()
-                    });
-                },
-            )),
+            base_color_texture: Some(
+                assets
+                    .load_builder()
+                    .with_settings(|s: &mut ImageLoaderSettings| {
+                        s.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+                            address_mode_u: Repeat,
+                            address_mode_v: Repeat,
+                            ..default()
+                        });
+                    })
+                    .load("kit/field-ripstop.png"),
+            ),
             normal_map_texture: Some(normal),
             occlusion_texture: Some(orm.clone()),
             metallic_roughness_texture: Some(orm),
@@ -442,7 +444,7 @@ fn skin(
         }
         for e in children {
             if let Ok(handle) = handles.get(*e)
-                && let Some(mat) = materials.get_mut(&handle.0)
+                && let Some(mut mat) = materials.get_mut(&handle.0)
             {
                 // Approximate thin-tissue backlighting without a screen-space blur.
                 mat.diffuse_transmission = 0.12;

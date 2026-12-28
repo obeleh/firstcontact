@@ -189,7 +189,7 @@ fn low_sun(
         if materials
             .get(&handle.0)
             .is_some_and(|m| m.base_color != tint)
-            && let Some(mat) = materials.get_mut(&handle.0)
+            && let Some(mut mat) = materials.get_mut(&handle.0)
         {
             mat.base_color = tint;
         }
@@ -376,7 +376,7 @@ fn tint_sky(
     let glow = Color::linear_rgb(shown, shown, shown);
     let mut set = |handle: &Handle<StandardMaterial>, color: Color| {
         if materials.get(handle).is_some_and(|m| m.base_color != color)
-            && let Some(material) = materials.get_mut(handle)
+            && let Some(mut material) = materials.get_mut(handle)
         {
             material.base_color = color;
         }
@@ -406,7 +406,7 @@ fn tint_sky(
         if materials
             .get(&handle.0)
             .is_some_and(|m| m.base_color != tint || m.base_color_texture != texture)
-            && let Some(material) = materials.get_mut(&handle.0)
+            && let Some(mut material) = materials.get_mut(&handle.0)
         {
             material.base_color = tint;
             material.base_color_texture = texture;
@@ -483,7 +483,7 @@ fn tint_painted_art(
         Added<MeshMaterial3d<StandardMaterial>>,
     >,
     parents: Query<&ChildOf>,
-    scenes: Query<(), With<SceneRoot>>,
+    scenes: Query<(), With<WorldAssetRoot>>,
     maps: Query<(), With<scene::Scenery>>,
     mut art: ResMut<PaintedArt>,
     mut materials: ResMut<Assets<StandardMaterial>>,
@@ -518,7 +518,7 @@ fn tint_painted_art(
         let (base, glow) = own.under(tint);
         // Look before writing: a write marks the material for upload.
         if material.base_color != base || material.emissive != glow {
-            let material = materials.get_mut(id).expect("checked above");
+            let mut material = materials.get_mut(id).expect("checked above");
             material.base_color = base;
             material.emissive = glow;
         }
@@ -830,7 +830,7 @@ mod painted_art_tests {
             ..default()
         });
         let map = world.spawn(scene::Scenery(Level::Castle, None)).id();
-        let glb = world.spawn((ChildOf(map), SceneRoot::default())).id();
+        let glb = world.spawn((ChildOf(map), WorldAssetRoot::default())).id();
         let node = world.spawn(ChildOf(glb)).id();
         for material in [&backdrop, &glowing, &display, &lit] {
             world.spawn((ChildOf(node), MeshMaterial3d(material.clone())));
@@ -838,7 +838,7 @@ mod painted_art_tests {
         // A muzzle flash built in code under the map, and a rifle's GLB
         // outside it.
         world.spawn((ChildOf(map), MeshMaterial3d(flash.clone())));
-        let rifle = world.spawn(SceneRoot::default()).id();
+        let rifle = world.spawn(WorldAssetRoot::default()).id();
         world.spawn((ChildOf(rifle), MeshMaterial3d(sight.clone())));
 
         world.run_system_once(tint_painted_art).unwrap();

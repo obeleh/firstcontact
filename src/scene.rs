@@ -1,7 +1,7 @@
 use super::*;
 use bevy::anti_alias::taa::TemporalAntiAliasing;
 use bevy::core_pipeline::prepass::DepthPrepass;
-use bevy::render::experimental::occlusion_culling::OcclusionCulling;
+use bevy::render::occlusion_culling::OcclusionCulling;
 pub fn color(rgb: u32) -> Color {
     Color::srgb_u8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
 }
@@ -248,7 +248,7 @@ pub(super) fn flow_water(
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     for (flow, material) in &water {
-        if let Some(material) = materials.get_mut(&material.0) {
+        if let Some(mut material) = materials.get_mut(&material.0) {
             material.uv_transform.translation.x = (time.elapsed_secs() * flow.0).fract();
         }
     }
@@ -271,22 +271,22 @@ pub struct TreeLod {
 fn spawn_tree_lods<'a>(
     commands: &'a mut ChildSpawnerCommands,
     pose: Transform,
-    near: &Handle<Scene>,
-    distant: &Handle<Scene>,
+    near: &Handle<WorldAsset>,
+    distant: &Handle<WorldAsset>,
 ) -> EntityCommands<'a> {
     let mut tree = commands.spawn((pose, Visibility::default()));
     let mut levels = [Entity::PLACEHOLDER; 3];
     tree.with_children(|models| {
         levels = [
             models
-                .spawn((SceneRoot(near.clone()), Visibility::Inherited))
+                .spawn((WorldAssetRoot(near.clone()), Visibility::Inherited))
                 .id(),
             models
-                .spawn((SceneRoot(distant.clone()), Visibility::Hidden))
+                .spawn((WorldAssetRoot(distant.clone()), Visibility::Hidden))
                 .id(),
             models
                 .spawn((
-                    SceneRoot(distant.clone()),
+                    WorldAssetRoot(distant.clone()),
                     Visibility::Hidden,
                     CastsNoShadow,
                 ))
@@ -409,8 +409,8 @@ pub(super) fn matte_converted_scenery(
             continue;
         }
         if materials.get(&material.0).is_some_and(needs_matte) {
-            let material = materials.get_mut(&material.0).expect("checked above");
-            make_matte(material);
+            let mut material = materials.get_mut(&material.0).expect("checked above");
+            make_matte(&mut material);
         }
     }
 }
@@ -615,7 +615,7 @@ pub fn setup(
             Fps,
             Text::new("— FPS"),
             TextFont {
-                font_size: 13.,
+                font_size: FontSize::Px(13.),
                 ..default()
             },
             TextColor(color(hud_style::TEXT_SECONDARY)),
@@ -708,6 +708,9 @@ pub fn setup(
             ..default()
         },
         bevy::camera::RenderTarget::Image(target.into()),
+        // The world renders to an image, so Bevy would otherwise pick the
+        // HUD's window camera as the origin for point and spot shadow LODs.
+        bevy::camera::ShadowLodOrigin,
         WORLD_MSAA,
         bevy::camera::Exposure { ev100: 13.25 },
         Transform::default(),
@@ -743,7 +746,7 @@ pub fn setup(
         DirectionalLight {
             illuminance: 76500.,
             color: color(0xffefd9),
-            shadows_enabled: true,
+            shadow_maps_enabled: true,
             shadow_depth_bias: SHADOW_DEPTH_BIAS,
             shadow_normal_bias: SHADOW_NORMAL_BIAS,
             ..default()
@@ -806,7 +809,7 @@ pub fn setup(
                 DiagnosticTitle,
                 Text::default(),
                 TextFont {
-                    font_size: 18.,
+                    font_size: FontSize::Px(18.),
                     ..default()
                 },
                 TextColor(color(hud_style::TEXT_PRIMARY)),
@@ -816,7 +819,7 @@ pub fn setup(
                 Hud,
                 Text::new(""),
                 TextFont {
-                    font_size: 12.,
+                    font_size: FontSize::Px(12.),
                     ..default()
                 },
                 TextColor(color(hud_style::TEXT_SECONDARY)),
@@ -848,22 +851,22 @@ pub fn setup(
                 DownPrompt,
                 Text::new(""),
                 TextFont {
-                    font_size: 20.,
+                    font_size: FontSize::Px(20.),
                     ..default()
                 },
                 TextColor(color(hud_style::TEXT_PRIMARY)),
-                TextLayout::new_with_justify(Justify::Center),
+                TextLayout::justify(Justify::Center),
             ));
         });
     commands.spawn((
         DoorPrompt,
         Text::new(""),
         TextFont {
-            font_size: 15.,
+            font_size: FontSize::Px(15.),
             ..default()
         },
         TextColor(color(hud_style::TEXT_PRIMARY)),
-        TextLayout::new_with_justify(Justify::Center),
+        TextLayout::justify(Justify::Center),
         Node {
             position_type: PositionType::Absolute,
             display: Display::None,
@@ -1703,13 +1706,7 @@ fn spawn_growth(
                         GltfAssetLabel::Primitive { mesh: 0, primitive }.from_asset(path.clone()),
                     )),
                     MeshMaterial3d::<StandardMaterial>(
-                        assets.load(
-                            GltfAssetLabel::Material {
-                                index,
-                                is_scale_inverted: false,
-                            }
-                            .from_asset(path.clone()),
-                        ),
+                        assets.load(gltf_standard_material(path.clone(), index)),
                     ),
                     *pose,
                     Growth(i),
@@ -1790,7 +1787,7 @@ fn spawn_growth(
         let mut plant = if matches!(*name, "fir" | "pine") && asset == &fir {
             spawn_tree_lods(commands, adjusted, &fir, &distant)
         } else {
-            commands.spawn((SceneRoot(asset.clone()), adjusted))
+            commands.spawn((WorldAssetRoot(asset.clone()), adjusted))
         };
         plant.insert(Growth(i));
         if matches!(*name, "grass" | "tall_grass" | "fern" | "ground_cover")
@@ -1857,14 +1854,17 @@ fn spawn_solids(
         {
             path = "embassy-lime.jpg".into();
         }
-        let texture = assets.load_with_settings(path, |settings: &mut ImageLoaderSettings| {
-            settings.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
-                address_mode_u: ImageAddressMode::Repeat,
-                address_mode_v: ImageAddressMode::Repeat,
-                anisotropy_clamp: TEXTURE_ANISOTROPY,
-                ..ImageSamplerDescriptor::linear()
-            });
-        });
+        let texture = assets
+            .load_builder()
+            .with_settings(|settings: &mut ImageLoaderSettings| {
+                settings.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+                    address_mode_u: ImageAddressMode::Repeat,
+                    address_mode_v: ImageAddressMode::Repeat,
+                    anisotropy_clamp: TEXTURE_ANISOTROPY,
+                    ..ImageSamplerDescriptor::linear()
+                });
+            })
+            .load(path);
         let size = match rgb {
             0x8f4a35 => vec2(28., 10.),
             0x2b2d2a => vec2(90., 16.),
@@ -2711,7 +2711,7 @@ fn spawn_map_visuals(
     let mut cells = (map.3 == Level::Embassy).then(|| super::wall_visibility::Cells::new(&map.0));
     if let Some(scene_path) = &visuals.visual_scene {
         commands.spawn((
-            SceneRoot(
+            WorldAssetRoot(
                 assets.load(GltfAssetLabel::Scene(0).from_asset(crate::map_art::path(scene_path))),
             ),
             Transform::default(),
@@ -2897,7 +2897,7 @@ fn spawn_map_visuals(
             if let Some(strength) = wind {
                 entity.insert(super::foliage::WindSway::new(pose, strength));
             }
-            entity.insert(SceneRoot(assets.load(
+            entity.insert(WorldAssetRoot(assets.load(
                 GltfAssetLabel::Scene(scene).from_asset(crate::map_art::path(asset)),
             )));
         }
@@ -3312,9 +3312,9 @@ fn load_tiled_image(assets: &AssetServer, path: &'static str, srgb: bool) -> Han
     use bevy::image::{
         ImageAddressMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor,
     };
-    assets.load_with_settings(
-        crate::map_art::path(path),
-        move |settings: &mut ImageLoaderSettings| {
+    assets
+        .load_builder()
+        .with_settings(move |settings: &mut ImageLoaderSettings| {
             settings.is_srgb = srgb;
             settings.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
                 address_mode_u: ImageAddressMode::Repeat,
@@ -3322,8 +3322,8 @@ fn load_tiled_image(assets: &AssetServer, path: &'static str, srgb: bool) -> Han
                 anisotropy_clamp: TEXTURE_ANISOTROPY,
                 ..ImageSamplerDescriptor::linear()
             });
-        },
-    )
+        })
+        .load(crate::map_art::path(path))
 }
 
 /// World-space metres covered by one repeat of an Embassy solid's texture.
@@ -4722,6 +4722,19 @@ fn shadow_cascades_and_contact_bias_ground_near_boots_and_reduce_distant_popping
     const { assert!(TEXTURE_ANISOTROPY >= 8) };
 }
 
+/// The `StandardMaterial` Bevy builds for a glTF material. A bare material
+/// label loads the format-neutral `GltfMaterial` instead.
+pub(crate) fn gltf_standard_material(
+    path: impl Into<bevy::asset::AssetPath<'static>>,
+    index: usize,
+) -> bevy::asset::AssetPath<'static> {
+    let label = GltfAssetLabel::Material {
+        index,
+        is_scale_inverted: false,
+    };
+    path.into().with_label(format!("{label}/std"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5410,7 +5423,7 @@ mod tests {
             .init_asset::<StandardMaterial>()
             .init_asset::<super::super::foliage::Hedge>()
             .init_asset::<Image>()
-            .init_asset::<Scene>()
+            .init_asset::<WorldAsset>()
             .init_asset::<bevy::gltf::Gltf>();
         let world = app.world_mut();
         world.resource_scope(|world, mut meshes: Mut<Assets<Mesh>>| {
@@ -5495,7 +5508,7 @@ mod tests {
             .init_asset::<StandardMaterial>()
             .init_asset::<super::super::foliage::Hedge>()
             .init_asset::<Image>()
-            .init_asset::<Scene>()
+            .init_asset::<WorldAsset>()
             .init_asset::<bevy::gltf::Gltf>();
         let world = app.world_mut();
         world.resource_scope(|world, mut meshes: Mut<Assets<Mesh>>| {

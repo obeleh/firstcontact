@@ -190,7 +190,7 @@ pub fn model(parent: &mut ChildSpawnerCommands, assets: &AssetServer, view: bool
     if view {
         let glove = assets.load(GltfAssetLabel::Scene(1).from_asset(GLOVE));
         for side in [-1., 1.] {
-            parent.spawn((SceneRoot(glove.clone()), ViewHand, hand_pose(side)));
+            parent.spawn((WorldAssetRoot(glove.clone()), ViewHand, hand_pose(side)));
             parent.spawn((kit::model(assets, "sleeve-view"), ViewSleeve(side)));
         }
     }
@@ -414,7 +414,7 @@ pub fn spawn(commands: &mut Commands) {
             justify_content: JustifyContent::Center,
             ..default()
         },
-        TextLayout::new_with_justify(Justify::Center),
+        TextLayout::justify(Justify::Center),
     ));
 }
 

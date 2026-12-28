@@ -1,11 +1,11 @@
-#import bevy_pbr::{
+import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
     mesh_view_bindings::view,
     mesh_functions::get_local_from_world,
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{alpha_discard, apply_pbr_lighting, calculate_F0, main_pass_post_lighting_processing},
-    lighting::{EnvBRDFApprox, F_AB},
-}
+    pbr_lighting::{EnvBRDFApprox, F_AB},
+};
 
 struct Surroundings {
     faces: array<vec4<f32>, 6>,
@@ -14,16 +14,16 @@ struct Surroundings {
     ambient: vec3<f32>,
 }
 
-@group(#{MATERIAL_BIND_GROUP}) @binding(100) var sky: texture_2d<f32>;
-@group(#{MATERIAL_BIND_GROUP}) @binding(101) var sky_sampler: sampler;
-@group(#{MATERIAL_BIND_GROUP}) @binding(102) var<storage, read> local_light: Surroundings;
+@group(constants::MATERIAL_BIND_GROUP) @binding(100) var sky: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(101) var sky_sampler: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(102) var<storage, read> local_light: Surroundings;
 struct Treatment {
     local: u32,
     hand_shadow: f32,
     wear: f32,
     paint: f32,
 }
-@group(#{MATERIAL_BIND_GROUP}) @binding(103) var<uniform> treatment: Treatment;
+@group(constants::MATERIAL_BIND_GROUP) @binding(103) var<uniform> treatment: Treatment;
 
 // Smooth value noise. Evaluate all four lattice corners together.
 fn mottle(uv: vec2<f32>) -> f32 {
@@ -58,7 +58,7 @@ fn reflection(dir: vec3<f32>, roughness: f32) -> vec3<f32> {
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOutput {
     var pbr = pbr_input_from_standard_material(in, front);
-    pbr.material.base_color = alpha_discard(pbr.material, pbr.material.base_color);
+    pbr.material.base_color = alpha_discard(pbr.material.flags, pbr.material.alpha_cutoff, pbr.material.base_color);
     if treatment.paint > 0.0 || treatment.wear > 0.0 {
         // Paint in part space, so it remains registered when the magazine
         // moves or a soldier turns. Keep the underlying fine PBR textures.
@@ -79,9 +79,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
         } else {
             // Polished high points catch light. Leave the deep cuts dark.
             var exposed = 1.0;
-#ifdef VERTEX_COLORS
+            @if(VERTEX_COLORS)
             exposed = smoothstep(0.78, 1.0, in.color.r);
-#endif
             // Thin lengthwise scuffs break through the coating on rubbed
             // areas. Fade subpixel marks out at third-person distances.
             let scratches = mottle(vec2<f32>(uv.x * 72.0, (uv.y + 0.09 * uv.x) * 1420.0));

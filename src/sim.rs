@@ -1038,12 +1038,11 @@ impl Range {
             }
         }
         if let Some(trimesh) = &self.5.collision_trimesh {
-            use avian3d::parry::math::Isometry;
+            use avian3d::parry::math::Pose;
             use avian3d::parry::query::Ray;
-            use avian3d::parry::shape::FeatureId;
             let max_dist = hit.map_or(limit, |h| origin.distance(h.point));
             if let Some(inter) = trimesh.shape_scaled().cast_ray_and_get_normal(
-                &Isometry::identity(),
+                &Pose::IDENTITY,
                 &Ray::new(origin.into(), dir.into()),
                 max_dist,
                 true,
@@ -1057,9 +1056,10 @@ impl Range {
                     raw_normal
                 };
                 let tri_mats = &self.5.collision_tri_materials;
-                let mat_name = match (inter.feature, tri_mats.len()) {
-                    (FeatureId::Face(f), n) if n > 0 => tri_mats[(f as usize) % n],
-                    _ => "stone",
+                // Parry reports the triangle hit as the sub-shape.
+                let mat_name = match tri_mats.len() {
+                    0 => "stone",
+                    n => tri_mats[inter.subshape as usize % n],
                 };
                 let mat_offset = maps::PHYSICAL_SURFACES
                     .iter()
@@ -1080,14 +1080,14 @@ impl Range {
     /// entering the mesh at `entry`: the far side of the cover it entered.
     /// None when no face lies within `depth`, as inside thick cover.
     pub fn collision_mesh_exit(&self, entry: Vec3, dir: Vec3, depth: f32) -> Option<Vec3> {
-        use avian3d::parry::math::Isometry;
+        use avian3d::parry::math::Pose;
         use avian3d::parry::query::Ray;
         // Start just past the entry face so the ray does not find it again.
         const SKIN: f32 = 0.0005;
         let trimesh = self.5.collision_trimesh.as_ref()?;
         let start = entry + dir * SKIN;
         let distance = trimesh.shape_scaled().cast_ray(
-            &Isometry::identity(),
+            &Pose::IDENTITY,
             &Ray::new(start.into(), dir.into()),
             depth - SKIN,
             false,
@@ -2463,15 +2463,19 @@ impl Player {
                     // A converted map can leave a wall edge a few centimetres
                     // above the floor beside it (#141). It has no top to step
                     // onto, so lift over it when the way ahead is clear and
-                    // walkable floor lies below. A wall that continues upward
-                    // blocks the way ahead, so it never lifts the player.
+                    // walkable floor lies below or just ahead. The end face of
+                    // a tilted ramp can sit under the feet at its crest. A wall
+                    // that continues upward blocks the way ahead, so it never
+                    // lifts the player.
                     for lift in [0.025, 0.05, 0.1] {
                         let lifted = Vec3::new(next.x, self.feet.y + lift, next.z);
+                        let ahead = lifted + forward * PLAYER_RADIUS;
                         if map.fits(lifted, self.height)
-                            && map.fits(lifted + forward * PLAYER_RADIUS, self.height)
-                            && map
-                                .ray(lifted, Vec3::NEG_Y, lift + MAX_STEP_UP)
-                                .is_some_and(|h| h.normal.y > WALKABLE_NORMAL_Y)
+                            && map.fits(ahead, self.height)
+                            && [lifted, ahead].into_iter().any(|at| {
+                                map.ray(at, Vec3::NEG_Y, lift + MAX_STEP_UP)
+                                    .is_some_and(|h| h.normal.y > WALKABLE_NORMAL_Y)
+                            })
                         {
                             candidate.y = lifted.y;
                             break;

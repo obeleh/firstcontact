@@ -214,7 +214,7 @@ pub(super) fn grass_coverage(
 ) {
     for (handle, name, meadow) in &added {
         if (meadow || name.is_some_and(|n| n.eq_ignore_ascii_case("Oat grass")))
-            && let Some(mat) = materials.get_mut(&handle.0)
+            && let Some(mut mat) = materials.get_mut(&handle.0)
             && matches!(mat.alpha_mode, AlphaMode::Mask(_))
         {
             mat.alpha_mode = AlphaMode::Blend;
@@ -293,8 +293,8 @@ pub fn enhance_foliage(
         .collect();
 
     for id in mat_ids {
-        if let Some(mat) = materials.get_mut(id) {
-            if let Some((tex, cutoff)) = tune_foliage_material(mat) {
+        if let Some(mut mat) = materials.get_mut(id) {
+            if let Some((tex, cutoff)) = tune_foliage_material(&mut mat) {
                 if images.contains(&tex) {
                     processed.materials.insert(id);
                     pending_images.push((tex, Some(cutoff)));
@@ -324,7 +324,7 @@ pub fn enhance_foliage(
         if !processed.images.insert(img_id) {
             continue;
         }
-        let Some(img) = images.get_mut(&tex) else {
+        let Some(mut img) = images.get_mut(&tex) else {
             continue;
         };
         if img.texture_descriptor.mip_level_count > 1 {
@@ -358,7 +358,7 @@ pub fn enhance_foliage(
             anisotropy_clamp: existing.anisotropy_clamp.max(scene::TEXTURE_ANISOTROPY),
             ..existing
         });
-        if cutoff.is_none() && stream.start(bc, &tex, img) {
+        if cutoff.is_none() && stream.start(bc, &tex, &mut img) {
             continue;
         }
         let data = img.data.as_ref().unwrap();
@@ -488,7 +488,7 @@ pub(super) fn wind_plugin(app: &mut App) {
         .resource_mut::<Assets<Shader>>()
         .insert(
             WIND.id(),
-            Shader::from_wgsl(include_str!("hedge.wgsl"), "hedge.wgsl"),
+            Shader::from_wesl(include_str!("hedge.wesl"), "hedge.wesl"),
         )
         .expect("static shader UUID");
 }

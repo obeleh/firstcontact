@@ -25,8 +25,8 @@ fc-sim = { path = "crates/fc-sim" }
 fc-server = { path = "crates/fc-server" }
 fc-map-convert = { path = "crates/fc-map-convert" }
 fc-client = { path = "crates/fc-client", optional = true }
-bevy = { version = "=0.18.0", default-features = false, features = ["std", "serialize"] }
-avian3d = { version = "=0.5.0", default-features = false, features = ["3d","parry-f32"] }
+bevy = { version = "=0.20.1", default-features = false, features = ["std", "serialize"] }
+avian3d = { version = "=0.8.0", default-features = false, features = ["3d","parry-f32"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 postcard = { version = "1", default-features = false, features = ["use-std"] }
@@ -38,9 +38,11 @@ sha2 = "0.10.9"
 fc-sim = { path = "crates/fc-sim", features = ["test-support"] }
 fc-server = { path = "crates/fc-server", features = ["test-support"] }
 
-# Bevy 0.18.1 with direct output for dedicated cameras. Avian and its helpers
-# also import math and reflect directly and must share the same types.
+# Bevy 0.20.1 with First Contact fixes (obeleh/bevy first-contact-0.20). Avian and
+# its helpers also import Bevy crates directly and must share the same types.
 [patch.crates-io]
-bevy_internal = { git = "https://github.com/obeleh/bevy", rev = "de98411f8ef83fc698a56fb0443988f7aa9320a2" }
-bevy_math = { git = "https://github.com/obeleh/bevy", rev = "de98411f8ef83fc698a56fb0443988f7aa9320a2" }
-bevy_reflect = { git = "https://github.com/obeleh/bevy", rev = "de98411f8ef83fc698a56fb0443988f7aa9320a2" }
+bevy_internal = { git = "https://github.com/obeleh/bevy", rev = "ef4382fb2710e9bc798b90c2eb1b4e8cd505f1ac" }
+bevy_math = { git = "https://github.com/obeleh/bevy", rev = "ef4382fb2710e9bc798b90c2eb1b4e8cd505f1ac" }
+bevy_reflect = { git = "https://github.com/obeleh/bevy", rev = "ef4382fb2710e9bc798b90c2eb1b4e8cd505f1ac" }
+bevy_shape = { git = "https://github.com/obeleh/bevy", rev = "ef4382fb2710e9bc798b90c2eb1b4e8cd505f1ac" }
+bevy_curve = { git = "https://github.com/obeleh/bevy", rev = "ef4382fb2710e9bc798b90c2eb1b4e8cd505f1ac" }

@@ -176,7 +176,7 @@ pub fn spawn(commands: &mut Commands, images: &mut Assets<Image>) {
                         Readout,
                         Text::new("100 HP"),
                         TextFont {
-                            font_size: 20.,
+                            font_size: FontSize::Px(20.),
                             ..default()
                         },
                         TextColor(scene::color(hud_style::TEXT_PRIMARY)),
@@ -188,7 +188,7 @@ pub fn spawn(commands: &mut Commands, images: &mut Assets<Image>) {
                         InjuryNote,
                         Text::new("HEALTHY"),
                         TextFont {
-                            font_size: 12.,
+                            font_size: FontSize::Px(12.),
                             ..default()
                         },
                         TextColor(scene::color(hud_style::TEXT_SECONDARY)),
@@ -245,7 +245,7 @@ pub fn update(
     if *last == key {
         return;
     }
-    let Some(image) = images.get_mut(&body.image) else {
+    let Some(mut image) = images.get_mut(&body.image) else {
         return;
     };
     *last = key;

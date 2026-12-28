@@ -366,7 +366,7 @@ fn spawn_row(
         )));
     }
     let font = |size: f32| TextFont {
-        font_size: size,
+        font_size: FontSize::Px(size),
         ..default()
     };
     let (primary_icon, fallback_text, mod_icons) = row_icons(&kill.cause);

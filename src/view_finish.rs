@@ -81,7 +81,7 @@ pub(super) fn plugin(app: &mut App) {
         .resource_mut::<Assets<Shader>>()
         .insert(
             SHADER.id(),
-            Shader::from_wgsl(include_str!("view_finish.wgsl"), "view_finish.wgsl"),
+            Shader::from_wesl(include_str!("view_finish.wesl"), "view_finish.wesl"),
         )
         .expect("static shader UUID");
     if let Some(render) = app.get_sub_app_mut(RenderApp) {

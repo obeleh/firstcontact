@@ -19,6 +19,7 @@ use super::dynamic_res::Dynamic;
 use super::frame_cap;
 use super::net;
 use super::scene::{AntiAliasing, Detail};
+use crate::client::hud_style::Button;
 use bevy::input::ButtonInput;
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -1905,7 +1906,7 @@ pub(super) fn text_small(s: &str, color: Color, size: f32) -> impl Bundle {
     (
         Text::new(s),
         TextFont {
-            font_size: size,
+            font_size: FontSize::Px(size),
             ..default()
         },
         TextColor(color),
@@ -2168,7 +2169,7 @@ fn build_graphics(panel: &mut ChildSpawnerCommands) {
                 StatusLabel,
                 Text::new(""),
                 TextFont {
-                    font_size: 12.,
+                    font_size: FontSize::Px(12.),
                     ..default()
                 },
                 TextColor(pal::AMBER_SOFT),
@@ -2313,7 +2314,7 @@ fn build_sidebar(body: &mut ChildSpawnerCommands) {
                     CategoryTabLabel,
                     Text::new(cat.label()),
                     TextFont {
-                        font_size: 14.,
+                        font_size: FontSize::Px(14.),
                         ..default()
                     },
                     TextColor(pal::TEXT_MUTED),
@@ -2400,7 +2401,7 @@ fn build_middle(body: &mut ChildSpawnerCommands) {
             StatusLabel,
             Text::new(""),
             TextFont {
-                font_size: 12.,
+                font_size: FontSize::Px(12.),
                 ..default()
             },
             TextColor(pal::AMBER_SOFT),
@@ -2448,7 +2449,7 @@ fn build_action_row(group: &mut ChildSpawnerCommands, target: Target, row_pos: u
                 RowLabel(target),
                 Text::new(target.name()),
                 TextFont {
-                    font_size: 13.,
+                    font_size: FontSize::Px(13.),
                     ..default()
                 },
                 TextColor(pal::TEXT),
@@ -2508,7 +2509,7 @@ fn spawn_slot(row: &mut ChildSpawnerCommands, target: Target, slot: Slot) {
                     SlotLabel { target, slot },
                     Text::new(""),
                     TextFont {
-                        font_size: 13.,
+                        font_size: FontSize::Px(13.),
                         ..default()
                     },
                     TextColor(pal::TEXT),
@@ -2535,7 +2536,7 @@ fn build_details(body: &mut ChildSpawnerCommands) {
             DetailTitle,
             Text::new(""),
             TextFont {
-                font_size: 17.,
+                font_size: FontSize::Px(17.),
                 ..default()
             },
             TextColor(pal::AMBER),
@@ -2544,7 +2545,7 @@ fn build_details(body: &mut ChildSpawnerCommands) {
             DetailDescription,
             Text::new(""),
             TextFont {
-                font_size: 12.,
+                font_size: FontSize::Px(12.),
                 ..default()
             },
             TextColor(pal::TEXT_MUTED),
@@ -2678,7 +2679,7 @@ fn build_diagram(side: &mut ChildSpawnerCommands) {
                             DetailKeyChip,
                             Text::new(""),
                             TextFont {
-                                font_size: 18.,
+                                font_size: FontSize::Px(18.),
                                 ..default()
                             },
                             TextColor(pal::AMBER),
@@ -2749,7 +2750,7 @@ fn build_slider<V: Component, F: Component, M: Component, P: Component>(
                 value,
                 Text::new(initial),
                 TextFont {
-                    font_size: 13.,
+                    font_size: FontSize::Px(13.),
                     ..default()
                 },
                 TextColor(pal::AMBER),
@@ -2876,7 +2877,7 @@ fn build_invert(side: &mut ChildSpawnerCommands) {
                 InvertLabel,
                 Text::new("Off"),
                 TextFont {
-                    font_size: 12.,
+                    font_size: FontSize::Px(12.),
                     ..default()
                 },
                 TextColor(pal::TEXT),
@@ -2914,7 +2915,7 @@ fn build_mouse_toggle(side: &mut ChildSpawnerCommands, label: &'static str, togg
                 MouseToggleLabel(toggle),
                 Text::new("On"),
                 TextFont {
-                    font_size: 12.,
+                    font_size: FontSize::Px(12.),
                     ..default()
                 },
                 TextColor(pal::TEXT),
@@ -2927,7 +2928,7 @@ fn build_raw_note(side: &mut ChildSpawnerCommands) {
         RawMouseNote,
         Text::new(""),
         TextFont {
-            font_size: 11.,
+            font_size: FontSize::Px(11.),
             ..default()
         },
         TextColor(pal::TEXT_MUTED),

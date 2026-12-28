@@ -92,7 +92,7 @@ pub fn apply(
         ..ImageSamplerDescriptor::linear()
     });
     let stone = images.add(image);
-    if let Some(material) = materials.get_mut(&state.material) {
+    if let Some(mut material) = materials.get_mut(&state.material) {
         material.base_color_texture = Some(stone);
     }
     commands.remove_resource::<PaleStone>();

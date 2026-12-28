@@ -1,10 +1,11 @@
 //! Cull directional shadows against their receiving camera slices on every map.
 //! Embassy also caches static scenery visibility by eye cell and sun direction.
 use bevy::camera::{
-    primitives::{Aabb, Frustum, HalfSpace},
+    primitives::{Aabb, Frustum},
     visibility::NoFrustumCulling,
 };
 use bevy::ecs::system::EntityCommands;
+use bevy::shape::{HalfSpace, ViewFrustum};
 use bevy::{camera::CameraProjection, math::Vec3A};
 use bevy::{camera::visibility::VisibleEntities, prelude::*};
 use std::{
@@ -342,7 +343,7 @@ fn caster_padding(texel_size: f32) -> f32 {
 // parallel to sun rays, so off-screen objects can still cast into view.
 // Never move the near plane or change the light's actual projection.
 fn fit_receivers(frustum: &mut Frustum, corners: [Vec3A; 8], padding: f32) {
-    for plane in &mut frustum.half_spaces[..Frustum::NEAR_PLANE_IDX] {
+    for plane in &mut frustum.half_spaces[..ViewFrustum::NEAR_PLANE_IDX] {
         let normal = plane.normal();
         let limit = minimum_projection(&corners, normal);
         let d = padding - limit;
@@ -598,7 +599,7 @@ mod tests {
         use bevy::camera::primitives::{Frustum, Sphere};
         let light = Mat4::look_at_rh(vec3(16., 21., 14.), Vec3::ZERO, Vec3::Y);
         let clip = Mat4::orthographic_rh(-64., 64., -64., 64., 100., 0.1) * light;
-        let mut frustum = Frustum::from_clip_from_world(&clip);
+        let mut frustum = Frustum(ViewFrustum::from_clip_from_world(&clip));
         let lens = PerspectiveProjection::default();
         let corners = lens.get_frustum_corners(-6., -20.);
         let toward_light = Vec3A::from(vec3(16., 21., 14.).normalize());

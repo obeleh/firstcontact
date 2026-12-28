@@ -212,7 +212,7 @@ fn rebuild_canvas(editor: &Editor, images: &mut Assets<Image>) {
     let Some(orig_data) = images.get(orig_h).and_then(|i| i.data.clone()) else {
         return;
     };
-    let Some(canvas) = images.get_mut(canvas_h) else {
+    let Some(mut canvas) = images.get_mut(canvas_h) else {
         return;
     };
     canvas.data = Some(orig_data);
@@ -224,11 +224,11 @@ fn rebuild_canvas(editor: &Editor, images: &mut Assets<Image>) {
         }
         if stroke.len() == 1 {
             let p = stroke[0] * size;
-            paint_segment_rgba(canvas, p, p, radius);
+            paint_segment_rgba(&mut canvas, p, p, radius);
             continue;
         }
         for pair in stroke.windows(2) {
-            paint_segment_rgba(canvas, pair[0] * size, pair[1] * size, radius);
+            paint_segment_rgba(&mut canvas, pair[0] * size, pair[1] * size, radius);
         }
     }
 }
@@ -658,11 +658,11 @@ pub(super) fn edit(
                     editor.drawing = true;
                     editor.strokes.push(vec![uv]);
                     if let Some(canvas_h) = &editor.canvas
-                        && let Some(canvas) = images.get_mut(canvas_h)
+                        && let Some(mut canvas) = images.get_mut(canvas_h)
                     {
                         let p = uv * orig_size;
                         let r = stroke_radius(canvas.width(), canvas.height());
-                        paint_segment_rgba(canvas, p, p, r);
+                        paint_segment_rgba(&mut canvas, p, p, r);
                     }
                 } else if editor.drawing && mouse.pressed(MouseButton::Left) {
                     let prev = editor.strokes.last().and_then(|s| s.last().copied());
@@ -673,10 +673,10 @@ pub(super) fn edit(
                             stroke.push(uv);
                         }
                         if let Some(canvas_h) = &editor.canvas
-                            && let Some(canvas) = images.get_mut(canvas_h)
+                            && let Some(mut canvas) = images.get_mut(canvas_h)
                         {
                             let r = stroke_radius(canvas.width(), canvas.height());
-                            paint_segment_rgba(canvas, prev_uv * orig_size, uv * orig_size, r);
+                            paint_segment_rgba(&mut canvas, prev_uv * orig_size, uv * orig_size, r);
                         }
                     }
                 }
@@ -754,7 +754,7 @@ pub(super) fn draw(
         (
             Text::new(value),
             TextFont {
-                font_size: size,
+                font_size: FontSize::Px(size),
                 ..default()
             },
             TextColor(color),
@@ -803,7 +803,7 @@ pub(super) fn draw(
                 .with_child((
                     Text::new(label),
                     TextFont {
-                        font_size: 15.,
+                        font_size: FontSize::Px(15.),
                         ..default()
                     },
                     TextColor(if active { Color::WHITE } else { muted }),

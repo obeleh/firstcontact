@@ -292,7 +292,7 @@ pub fn lift_people(
         if finishes.originals.contains_key(&id) || !person || rifle {
             continue;
         }
-        let Some(finish) = materials.get_mut(id) else {
+        let Some(mut finish) = materials.get_mut(id) else {
             continue;
         };
         if finish.unlit {
@@ -306,14 +306,14 @@ pub fn lift_people(
                 finish.emissive_exposure_weight,
             ),
         );
-        finishes.light(id, finish);
+        finishes.light(id, &mut finish);
     }
     if finishes.lit != nvg.enabled {
         finishes.lit = nvg.enabled;
         let ids: Vec<_> = finishes.originals.keys().copied().collect();
         for id in ids {
-            if let Some(finish) = materials.get_mut(id) {
-                finishes.light(id, finish);
+            if let Some(mut finish) = materials.get_mut(id) {
+                finishes.light(id, &mut finish);
             }
         }
     }
@@ -371,7 +371,7 @@ pub fn spawn(commands: &mut Commands) {
         NvgBadge,
         Text::new("NVG"),
         TextFont {
-            font_size: 12.,
+            font_size: FontSize::Px(12.),
             ..default()
         },
         TextColor(scene::color(0x88ff9e)),

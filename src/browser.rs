@@ -1,6 +1,7 @@
 //! Discovery runs off the render thread. A successful selection hands the live
 //! connection to the same prediction code as a direct --connect launch.
 use super::{Controls, Player, Range, hud_style, muzzle_flash, net};
+use crate::client::hud_style::Button;
 use bevy::{prelude::*, window::CursorOptions};
 use serde::Deserialize;
 use std::{
@@ -157,7 +158,7 @@ pub(super) fn setup(mut commands: Commands) {
                 panel.spawn((
                     Text::new("///  SERVER BROWSER"),
                     TextFont {
-                        font_size: 18.,
+                        font_size: FontSize::Px(18.),
                         ..default()
                     },
                     TextColor(hud_style::MENU_TITLE),
@@ -166,7 +167,7 @@ pub(super) fn setup(mut commands: Commands) {
                     List,
                     Text::new(""),
                     TextFont {
-                        font_size: 20.,
+                        font_size: FontSize::Px(20.),
                         ..default()
                     },
                 ));
@@ -184,7 +185,7 @@ pub(super) fn setup(mut commands: Commands) {
                         button.spawn((
                             Text::new("JOIN AS GUEST    /    ENTER"),
                             TextFont {
-                                font_size: 16.,
+                                font_size: FontSize::Px(16.),
                                 ..default()
                             },
                             TextColor(Color::BLACK),
@@ -206,7 +207,7 @@ pub(super) fn setup(mut commands: Commands) {
                         button.spawn((
                             Text::new("DISCONNECT TO LOBBY    /    D"),
                             TextFont {
-                                font_size: 15.,
+                                font_size: FontSize::Px(15.),
                                 ..default()
                             },
                             TextColor(Color::srgb(0.98, 0.90, 0.88)),
@@ -216,7 +217,7 @@ pub(super) fn setup(mut commands: Commands) {
                     FooterHint,
                     Text::new("Up / Down   Select       R   Refresh       Esc   Close"),
                     TextFont {
-                        font_size: 15.,
+                        font_size: FontSize::Px(15.),
                         ..default()
                     },
                     TextColor(hud_style::MENU_TEXT),
@@ -314,7 +315,7 @@ pub(super) fn browse(
             node.row_gap = px(gap);
         }
     }
-    text.1.font_size = list_font;
+    text.1.font_size = FontSize::Px(list_font);
     if b.joining.is_some() {
         let progress = *b.progress.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(progress) = progress {

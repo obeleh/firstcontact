@@ -130,7 +130,7 @@ pub(super) fn setup(mut commands: Commands) {
             ConsoleText,
             Text::new(""),
             TextFont {
-                font_size: 14.,
+                font_size: FontSize::Px(14.),
                 ..default()
             },
             TextColor(scene::color(hud_style::TEXT_PRIMARY)),

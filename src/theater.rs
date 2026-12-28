@@ -5,6 +5,7 @@
 //! Up/Down or the mouse pick a row, whose scoreboard shows below the list;
 //! Enter or WATCH plays it in the game world, and Esc or F10 close it.
 use super::{Controls, browser, hud_style, scene, settings, watch};
+use crate::client::hud_style::Button;
 use crate::net;
 use crate::net::Score;
 use crate::replay::{self, Replay, ReplayError, Summary};
@@ -245,7 +246,7 @@ fn label(text: &str, size: f32, color: Color) -> impl Bundle {
     (
         Text::new(text),
         TextFont {
-            font_size: size,
+            font_size: FontSize::Px(size),
             ..default()
         },
         TextColor(color),

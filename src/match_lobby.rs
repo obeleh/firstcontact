@@ -6,6 +6,7 @@
 //! and returns between rounds without disconnecting.
 
 use super::{Controls, browser, hud_style, match_hud, scene, scoreboard, settings};
+use crate::client::hud_style::Button;
 use crate::net::{self, Match, Phase, Score, Team};
 use crate::sim::Range;
 use bevy::prelude::*;
@@ -282,7 +283,7 @@ pub(super) fn setup(mut commands: Commands) {
             children![(
                 Text::new(label),
                 TextFont {
-                    font_size: 13.,
+                    font_size: FontSize::Px(13.),
                     ..default()
                 },
                 TextColor(hud_style::MENU_TEXT),
@@ -315,7 +316,7 @@ pub(super) fn setup(mut commands: Commands) {
                 HeaderText,
                 Text::new("MATCH LOBBY"),
                 TextFont {
-                    font_size: 16.,
+                    font_size: FontSize::Px(16.),
                     ..default()
                 },
                 TextColor(hud_style::MENU_TITLE),
@@ -345,7 +346,7 @@ pub(super) fn setup(mut commands: Commands) {
                     col.spawn((
                         Text::new("GOLD TEAM"),
                         TextFont {
-                            font_size: 13.,
+                            font_size: FontSize::Px(13.),
                             ..default()
                         },
                         TextColor(match_hud::team_color(Team::Gold)),
@@ -354,7 +355,7 @@ pub(super) fn setup(mut commands: Commands) {
                         GoldRoster,
                         Text::new(""),
                         TextFont {
-                            font_size: 13.,
+                            font_size: FontSize::Px(13.),
                             ..default()
                         },
                         TextColor(hud_style::MENU_TEXT),
@@ -378,7 +379,7 @@ pub(super) fn setup(mut commands: Commands) {
                     col.spawn((
                         Text::new("BLUE TEAM"),
                         TextFont {
-                            font_size: 13.,
+                            font_size: FontSize::Px(13.),
                             ..default()
                         },
                         TextColor(match_hud::team_color(Team::Blue)),
@@ -387,7 +388,7 @@ pub(super) fn setup(mut commands: Commands) {
                         BlueRoster,
                         Text::new(""),
                         TextFont {
-                            font_size: 13.,
+                            font_size: FontSize::Px(13.),
                             ..default()
                         },
                         TextColor(hud_style::MENU_TEXT),
@@ -430,7 +431,7 @@ pub(super) fn setup(mut commands: Commands) {
                         ReadyBtnLabel,
                         Text::new("Ready"),
                         TextFont {
-                            font_size: 13.,
+                            font_size: FontSize::Px(13.),
                             ..default()
                         },
                         TextColor(hud_style::MENU_TEXT),
@@ -453,7 +454,7 @@ pub(super) fn setup(mut commands: Commands) {
                 maps_row.spawn((
                     Text::new("Map:"),
                     TextFont {
-                        font_size: 12.,
+                        font_size: FontSize::Px(12.),
                         ..default()
                     },
                     TextColor(scene::color(hud_style::TEXT_MUTED)),
@@ -475,7 +476,7 @@ pub(super) fn setup(mut commands: Commands) {
                             ComboLabel,
                             Text::new(""),
                             TextFont {
-                                font_size: 13.,
+                                font_size: FontSize::Px(13.),
                                 ..default()
                             },
                             TextColor(hud_style::MENU_TEXT),
@@ -483,7 +484,7 @@ pub(super) fn setup(mut commands: Commands) {
                         (
                             Text::new("[v]"),
                             TextFont {
-                                font_size: 13.,
+                                font_size: FontSize::Px(13.),
                                 ..default()
                             },
                             TextColor(scene::color(hud_style::TEXT_MUTED)),
@@ -503,7 +504,7 @@ pub(super) fn setup(mut commands: Commands) {
                     children![(
                         Text::new("Switch (Admin)"),
                         TextFont {
-                            font_size: 13.,
+                            font_size: FontSize::Px(13.),
                             ..default()
                         },
                         TextColor(hud_style::MENU_TEXT),
@@ -513,7 +514,7 @@ pub(super) fn setup(mut commands: Commands) {
                     ComboNote,
                     Text::new(""),
                     TextFont {
-                        font_size: 11.,
+                        font_size: FontSize::Px(11.),
                         ..default()
                     },
                     TextColor(scene::color(hud_style::TEXT_MUTED)),
@@ -537,7 +538,7 @@ pub(super) fn setup(mut commands: Commands) {
             root.spawn((
                 Text::new("F4 toggle lobby   |   Chat commands /team gold, /team blue, /ready, /match start also work"),
                 TextFont {
-                    font_size: 11.,
+                    font_size: FontSize::Px(11.),
                     ..default()
                 },
                 TextColor(scene::color(hud_style::TEXT_MUTED)),
@@ -746,7 +747,7 @@ pub(super) fn map_combo(
                     children![(
                         Text::new(hud_style::truncate_name(&map_label(slug), 30)),
                         TextFont {
-                            font_size: 13.,
+                            font_size: FontSize::Px(13.),
                             ..default()
                         },
                         TextColor(hud_style::MENU_TEXT),

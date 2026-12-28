@@ -6,6 +6,7 @@
 //! current kit. Left and right change the pending finish. Online the server
 //! validates the order and announces when it applies.
 use super::{Controls, browser, hud_style, scene, settings};
+use crate::client::hud_style::Button;
 use crate::net::{self, RifleFinish};
 use crate::sim::{Player, RifleVariant, UnitRole};
 use bevy::prelude::*;
@@ -173,7 +174,7 @@ fn label(text: &str, size: f32, color: Color) -> impl Bundle {
     (
         Text::new(text),
         TextFont {
-            font_size: size,
+            font_size: FontSize::Px(size),
             ..default()
         },
         TextColor(color),

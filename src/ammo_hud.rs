@@ -266,7 +266,7 @@ pub fn spawn(commands: &mut Commands) {
                         AmmoCount,
                         Text::new(format!("{:02}", MAGAZINE_CAPACITY)),
                         TextFont {
-                            font_size: layout.count_size,
+                            font_size: FontSize::Px(layout.count_size),
                             ..default()
                         },
                         TextColor(count_col),
@@ -275,7 +275,7 @@ pub fn spawn(commands: &mut Commands) {
                         AmmoCapacity,
                         Text::new(format!("/ {}", MAGAZINE_CAPACITY)),
                         TextFont {
-                            font_size: layout.cap_size,
+                            font_size: FontSize::Px(layout.cap_size),
                             ..default()
                         },
                         TextColor(cap_col),
@@ -312,7 +312,7 @@ pub fn spawn(commands: &mut Commands) {
                         AmmoStatus,
                         Text::new(""),
                         TextFont {
-                            font_size: layout.status_size,
+                            font_size: FontSize::Px(layout.status_size),
                             ..default()
                         },
                         TextColor(status_col),
@@ -331,7 +331,7 @@ pub fn spawn(commands: &mut Commands) {
                         FireModeText,
                         Text::new(FireMode::Auto.label()),
                         TextFont {
-                            font_size: layout.status_size,
+                            font_size: FontSize::Px(layout.status_size),
                             ..default()
                         },
                         TextColor(scene::color(FireMode::Auto.color())),
@@ -448,15 +448,15 @@ pub fn update(
     panel.1.color = border_col;
 
     count.0.0 = view.count_text;
-    count.1.font_size = layout.count_size;
+    count.1.font_size = FontSize::Px(layout.count_size);
     count.2.0 = count_col;
 
     capacity.0.0 = view.capacity_text;
-    capacity.1.font_size = layout.cap_size;
+    capacity.1.font_size = FontSize::Px(layout.cap_size);
     capacity.2.0 = cap_col;
 
     status.0.0 = view.status_text;
-    status.1.font_size = layout.status_size;
+    status.1.font_size = FontSize::Px(layout.status_size);
     status.2.0 = status_col;
 
     bar.0.width = percent(view.bar_fraction * 100.);
@@ -476,7 +476,7 @@ pub fn update(
         let tint = scene::color(mode.color());
         *badge.2 = BorderColor::all(tint);
         badge_text.0.0 = mode.label().to_owned();
-        badge_text.1.font_size = layout.status_size;
+        badge_text.1.font_size = FontSize::Px(layout.status_size);
         badge_text.2.0 = tint;
     }
 }
@@ -634,7 +634,9 @@ mod tests {
                 .single(world)
                 .unwrap();
             let count_text = count.0.0.clone();
-            let count_size = count.1.font_size;
+            let FontSize::Px(count_size) = count.1.font_size else {
+                panic!("the ammo count uses a pixel size");
+            };
             let status = world
                 .query_filtered::<&Text, With<AmmoStatus>>()
                 .single(world)

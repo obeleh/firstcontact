@@ -401,7 +401,7 @@ fn spawn_chart(view: &mut ChildSpawnerCommands, art: Art) {
                     ring.spawn((
                         Text::new(letter),
                         TextFont {
-                            font_size: 11.,
+                            font_size: FontSize::Px(11.),
                             ..default()
                         },
                         TextColor(color),
@@ -548,7 +548,7 @@ pub(super) fn update(
             return;
         };
         (drawn.min, drawn.span) = (min, span);
-        if let Some(target) = images.get_mut(&image.image) {
+        if let Some(mut target) = images.get_mut(&image.image) {
             *target = Image::new(
                 Extent3d {
                     width: size.x,

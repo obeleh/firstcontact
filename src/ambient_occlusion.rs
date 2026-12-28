@@ -27,6 +27,7 @@ pub fn occlusion(on: bool, detail: Detail) -> Option<ScreenSpaceAmbientOcclusion
             Detail::High | Detail::Native => ScreenSpaceAmbientOcclusionQualityLevel::Medium,
         },
         constant_object_thickness: THICKNESS,
+        ..default()
     })
 }
 

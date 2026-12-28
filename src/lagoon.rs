@@ -41,7 +41,7 @@ pub(super) fn plugin(app: &mut App) {
         .resource_mut::<Assets<Shader>>()
         .insert(
             SHADER.id(),
-            Shader::from_wgsl(include_str!("lagoon.wgsl"), "lagoon.wgsl"),
+            Shader::from_wesl(include_str!("lagoon.wesl"), "lagoon.wesl"),
         )
         .expect("static shader UUID");
 }

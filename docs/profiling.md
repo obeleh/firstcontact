@@ -30,7 +30,7 @@ only runs using the same queue policy and allow several frames after a cut.
 
 ## Compare direct output on Embassy
 
-The client opts its two dedicated cameras into the pinned [Bevy fork](https://github.com/obeleh/bevy/tree/first-contact-0.18).
+The client opts its two dedicated cameras into the pinned [Bevy fork](https://github.com/obeleh/bevy/tree/first-contact-0.20).
 On compatible views, opaque geometry, the sky and transparent objects share
 one render pass. It resolves four samples directly into the world image.
 The HUD can also draw straight to a compatible output. The stock path still

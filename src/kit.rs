@@ -7,8 +7,8 @@ use bevy::mesh::morph::MeshMorphWeights;
 pub(super) mod collapse;
 use collapse::Collapse;
 
-pub fn model(assets: &AssetServer, name: &str) -> SceneRoot {
-    SceneRoot(assets.load(GltfAssetLabel::Scene(0).from_asset(format!("kit/{name}.glb"))))
+pub fn model(assets: &AssetServer, name: &str) -> WorldAssetRoot {
+    WorldAssetRoot(assets.load(GltfAssetLabel::Scene(0).from_asset(format!("kit/{name}.glb"))))
 }
 
 #[derive(Component)]
@@ -121,15 +121,13 @@ pub fn view(gun: &mut ChildSpawnerCommands, assets: &AssetServer) {
                     mesh: 0,
                     primitive: index,
                 };
-                let material = GltfAssetLabel::Material {
-                    index,
-                    is_scale_inverted: false,
-                };
+                let material = super::scene::gltf_standard_material(GLOVES, index);
                 gun.spawn((
                     Mesh3d(assets.load(surface.from_asset(GLOVES))),
-                    MeshMaterial3d::<StandardMaterial>(assets.load(material.from_asset(GLOVES))),
-                    MeshMorphWeights::new(finger_weights(Look::Charcoal, 0.).to_vec())
-                        .expect("six support glove poses"),
+                    MeshMaterial3d::<StandardMaterial>(assets.load(material)),
+                    MeshMorphWeights::Value {
+                        weights: finger_weights(Look::Charcoal, 0.).to_vec(),
+                    },
                     ViewPart::Hand,
                     support,
                 ));
@@ -140,7 +138,7 @@ pub fn view(gun: &mut ChildSpawnerCommands, assets: &AssetServer) {
                 forearm(support, -1., Vec3::ZERO),
             ));
             gun.spawn((
-                SceneRoot(assets.load(GltfAssetLabel::Scene(1).from_asset(GLOVES))),
+                WorldAssetRoot(assets.load(GltfAssetLabel::Scene(1).from_asset(GLOVES))),
                 ViewPart::Grip,
                 grip,
             ));
@@ -296,9 +294,11 @@ pub fn animate(
             }
             ViewPart::Hand => {
                 if let Some(mut glove) = glove
-                    && glove.weights() != weights
+                    && let MeshMorphWeights::Value { weights: current } = &*glove
+                    && current[..] != weights[..]
+                    && let MeshMorphWeights::Value { weights: current } = &mut *glove
                 {
-                    glove.weights_mut().copy_from_slice(&weights);
+                    current.copy_from_slice(&weights);
                 }
                 hand
             }
@@ -652,7 +652,7 @@ pub fn soldier(
             .id();
         body.spawn((
             Joint::Boot(sign),
-            SceneRoot(assets.load(GltfAssetLabel::Scene(1).from_asset("kit/shin.glb"))),
+            WorldAssetRoot(assets.load(GltfAssetLabel::Scene(1).from_asset("kit/shin.glb"))),
             Transform::from_xyz(sign * 0.14, 0.066, 0.),
         ));
         body.spawn((
@@ -668,8 +668,9 @@ pub fn soldier(
     // Paired glTF scenes share the same chest and neck pivots. Choose once at
     // spawn so equipment changes and interpolation cannot change a silhouette.
     let chest = variant * 2;
-    let part =
-        |index| SceneRoot(assets.load(GltfAssetLabel::Scene(index).from_asset("kit/torso.glb")));
+    let part = |index| {
+        WorldAssetRoot(assets.load(GltfAssetLabel::Scene(index).from_asset("kit/torso.glb")))
+    };
     let mut head = body.spawn((
         Joint::Head,
         part(chest + 1),
@@ -1423,7 +1424,7 @@ mod tests {
             .init_asset::<Mesh>()
             .init_asset::<Image>()
             .init_asset::<StandardMaterial>()
-            .init_asset::<Scene>()
+            .init_asset::<WorldAsset>()
             .init_asset::<bevy::gltf::Gltf>()
             .insert_resource(ShadowOnlyMaterial(Handle::default()))
             .add_systems(Startup, frag::setup)

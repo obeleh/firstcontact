@@ -1,11 +1,11 @@
-#import bevy_pbr::{
+import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
     mesh_view_bindings::{lights, globals},
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
-}
+};
 
-@group(#{MATERIAL_BIND_GROUP}) @binding(100) var<uniform> lamps: array<vec4<f32>, 8>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> lamps: array<vec4<f32>, 8>;
 
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOutput {

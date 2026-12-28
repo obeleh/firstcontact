@@ -1438,7 +1438,7 @@ struct ChatSpan;
 
 fn chat_label(mut commands: Commands) {
     let font = TextFont {
-        font_size: 13.,
+        font_size: FontSize::Px(13.),
         ..default()
     };
     // A page of lines plus the prompt, each a name and a body.
@@ -2821,7 +2821,7 @@ fn show_architecture_warning(app: &mut App) {
             hud_style::panel_outline(hud_style::BORDER_WARN),
             Text::new(MESSAGE),
             TextFont {
-                font_size: 17.,
+                font_size: FontSize::Px(17.),
                 ..default()
             },
             TextColor(scene::color(hud_style::WARN_AMBER)),
@@ -2874,7 +2874,7 @@ fn setup_recording_indicator(mut commands: Commands) {
         bevy::ui::FocusPolicy::Pass,
         Text::new("Recording replay"),
         TextFont {
-            font_size: 14.,
+            font_size: FontSize::Px(14.),
             ..default()
         },
         TextColor(scene::color(hud_style::TEXT_PRIMARY).with_alpha(0.65)),
@@ -3090,7 +3090,7 @@ fn panes(
             } else {
                 Visibility::Inherited
             };
-            if let Some(m) = materials.get_mut(&material.0) {
+            if let Some(mut m) = materials.get_mut(&material.0) {
                 *m = scene::glass_material(now.color, now.state == State::Cracked);
             }
         }
@@ -4000,8 +4000,11 @@ mod tests {
             bytes: std::sync::Arc::from(std::fs::read(&file).unwrap()),
         };
         let decoder = clip.decoder();
-        let (rate, channels) = (decoder.sample_rate() as f32, decoder.channels() as usize);
-        let raw: Vec<f32> = decoder.map(f32::from).collect();
+        let (rate, channels) = (
+            decoder.sample_rate().get() as f32,
+            decoder.channels().get() as usize,
+        );
+        let raw: Vec<f32> = decoder.collect();
         let mono: Vec<f32> = raw
             .chunks(channels)
             .map(|frame| frame.iter().sum::<f32>() / channels as f32)
@@ -4124,8 +4127,9 @@ mod tests {
                 bytes: std::sync::Arc::from(std::fs::read(&file).unwrap()),
             };
             let decoder = clip.decoder();
-            let window = decoder.sample_rate() as usize * decoder.channels() as usize / 20;
-            let samples: Vec<f32> = decoder.map(|x| f32::from(x) / 32768.).collect();
+            let window =
+                decoder.sample_rate().get() as usize * decoder.channels().get() as usize / 20;
+            let samples: Vec<f32> = decoder.collect();
             let levels: Vec<f32> = samples
                 .chunks(window)
                 .map(|w| (w.iter().map(|x| x * x).sum::<f32>() / w.len() as f32).sqrt())

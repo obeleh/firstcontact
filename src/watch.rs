@@ -17,6 +17,7 @@
 //! Right skip five seconds and a click on the timeline jumps there. Esc
 //! leaves.
 use super::{Controls, hud_style, killcam, scene, spectate, theater};
+use crate::client::hud_style::Button;
 use crate::net::{self, Event, GrenadeCue, Kill, Pose, Score, Team};
 use crate::replay::{MarkerKind, Playback, Replay, ReplayError};
 use crate::sim::{DT, Level, Player, Range, RifleVariant, Smoke};
@@ -623,7 +624,7 @@ fn text(size: f32, color: u32) -> impl Bundle {
     (
         Text::new(""),
         TextFont {
-            font_size: size,
+            font_size: FontSize::Px(size),
             ..default()
         },
         TextColor(scene::color(color)),
@@ -732,7 +733,7 @@ pub fn setup(mut commands: Commands) {
                         label.spawn((
                             LabelText(n),
                             text(12., hud_style::TEXT_PRIMARY),
-                            TextLayout::new_with_justify(Justify::Center),
+                            TextLayout::justify(Justify::Center),
                             TextShadow::default(),
                         ));
                         label

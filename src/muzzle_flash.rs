@@ -352,7 +352,7 @@ pub fn spawn_local(gun: &mut ChildSpawnerCommands, assets: &FlashAssets) {
                 color: scene::color(0xffc67a),
                 intensity: 0.,
                 range: FLASH_LIGHT_RANGE,
-                shadows_enabled: true,
+                shadow_maps_enabled: true,
                 ..default()
             },
             Transform::from_translation(Vec3::new(0., 0., -0.05)),
@@ -383,7 +383,7 @@ pub fn spawn_remote(upper: &mut ChildSpawnerCommands, id: u64, assets: &FlashAss
                     color: scene::color(0xffc67a),
                     intensity: 0.,
                     range: FLASH_LIGHT_RANGE,
-                    shadows_enabled: true,
+                    shadow_maps_enabled: true,
                     ..default()
                 },
                 Transform::from_translation(Vec3::new(0., 0., -0.05)),
