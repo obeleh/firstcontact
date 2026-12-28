@@ -909,7 +909,7 @@ impl TerrainMesh {
                         continue;
                     }
                     let face = Triangle::new(a.into(), b.into(), d.into());
-                    let nearest = face.project_local_point(&center.into(), false).point;
+                    let nearest = face.project_local_point(center, false).point;
                     if center.distance_squared(nearest.into()) < (radius - SKIN).powi(2) {
                         return true;
                     }
@@ -6520,6 +6520,28 @@ mod waldau_tests {
             assert!(
                 (end.y - tier).abs() < 0.1,
                 "from ({u}, {v}) towards {heading:?} ended at {end}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_west_lane_crest_never_traps_a_walker() {
+        // The tilted ramp's end face rises a few centimetres above the lane
+        // at its crest. These starts once stopped a walker there.
+        let (_, map) = waldau();
+        for x in [36.0518, 36.1517, 36.2035, 36.3034, 36.3552] {
+            let mut p = Player {
+                feet: vec3(x, map.surface_height(x, 60.).unwrap(), 60.),
+                yaw: (-1f32).atan2(0.),
+                ..Default::default()
+            };
+            for _ in 0..(9. / crate::net::DT) as usize {
+                p.walk(&map, vec2(0., -1.), false, crate::net::DT);
+            }
+            assert!(
+                (p.feet.y - LOW).abs() < 0.1,
+                "from x {x} ended at {}",
+                p.feet
             );
         }
     }

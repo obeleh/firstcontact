@@ -296,7 +296,7 @@ fn chip(s: &str, color: Color, size: f32) -> impl Bundle {
     (
         Text::new(s),
         TextFont {
-            font_size: size,
+            font_size: FontSize::Px(size),
             ..default()
         },
         TextColor(color),
@@ -554,7 +554,7 @@ fn draw(
                                 if *flame != Flame::None {
                                     glyph(c, Icon::Flame, AMBER, *flame == Flame::Pulsing, image);
                                 }
-                                c.spawn((chip(&text, color, size), TextLayout::new_with_no_wrap()));
+                                c.spawn((chip(&text, color, size), TextLayout::no_wrap()));
                             } else {
                                 c.spawn(chip(&text, color, size));
                             }

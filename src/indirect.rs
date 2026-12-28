@@ -9,6 +9,7 @@
 //! so lightning, night vision and eye adaptation still scale the result.
 use super::*;
 use crate::sim::{Range, solid_index::SolidIndex};
+use bevy::camera::Hdr;
 use bevy::core_pipeline::direct_output::DirectOutput;
 use bevy::light::{
     EnvironmentMapLight, GeneratedEnvironmentMapLight, IrradianceVolume, LightProbe,
@@ -17,7 +18,6 @@ use bevy::post_process::bloom::Bloom;
 use bevy::render::render_resource::{
     Extent3d, TextureDimension, TextureFormat, TextureViewDescriptor, TextureViewDimension,
 };
-use bevy::render::view::Hdr;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
 use std::sync::Arc;
 
@@ -153,7 +153,7 @@ fn relight(
         );
         let size = baked.grid.cell * baked.grid.count.as_vec3();
         commands.spawn((
-            LightProbe,
+            LightProbe::new(),
             Transform::from_translation(baked.grid.min + size * 0.5).with_scale(size),
             IrradianceVolume {
                 voxels: images.add(volume_image(&baked)),

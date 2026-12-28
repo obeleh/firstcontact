@@ -153,7 +153,7 @@ pub fn setup(mut commands: Commands) {
             card.spawn((
                 Text::new("SPECTATING"),
                 TextFont {
-                    font_size: 14.,
+                    font_size: FontSize::Px(14.),
                     ..default()
                 },
                 TextColor(color(hud_style::TEXT_SECONDARY)),
@@ -162,16 +162,16 @@ pub fn setup(mut commands: Commands) {
                 Caption,
                 Text::new(""),
                 TextFont {
-                    font_size: 20.,
+                    font_size: FontSize::Px(20.),
                     ..default()
                 },
                 TextColor(color(hud_style::TEXT_PRIMARY)),
-                TextLayout::new_with_justify(Justify::Center),
+                TextLayout::justify(Justify::Center),
             ));
             card.spawn((
                 Text::new("LEFT / RIGHT CLICK to switch teammate"),
                 TextFont {
-                    font_size: 13.,
+                    font_size: FontSize::Px(13.),
                     ..default()
                 },
                 TextColor(color(hud_style::TEXT_MUTED)),

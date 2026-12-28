@@ -70,7 +70,7 @@ pub(super) fn wave(
         if eye.distance(at.translation()) > STILL_BEYOND {
             continue;
         }
-        let Some(mesh) = meshes.get_mut(&cloth.mesh) else {
+        let Some(mut mesh) = meshes.get_mut(&cloth.mesh) else {
             continue;
         };
         let (positions, normals) = cloth_vertices(cloth.size, t, cloth.phase);

@@ -193,7 +193,7 @@ pub(super) fn animate(
         if eye.distance(at.translation()) > STILL_BEYOND {
             continue;
         }
-        let Some(mesh) = meshes.get_mut(&surface.mesh) else {
+        let Some(mut mesh) = meshes.get_mut(&surface.mesh) else {
             continue;
         };
         let (positions, normals) = surface_vertices(surface.size, surface.rim, &surface.rings, t);

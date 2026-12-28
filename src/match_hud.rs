@@ -25,7 +25,7 @@ pub(super) struct Part(usize);
 
 pub(super) fn setup(mut commands: Commands) {
     let font = |size: f32| TextFont {
-        font_size: size,
+        font_size: FontSize::Px(size),
         ..default()
     };
     commands
@@ -52,7 +52,7 @@ pub(super) fn setup(mut commands: Commands) {
                     .spawn((
                         Text::default(),
                         font(13.),
-                        TextLayout::new_with_justify(Justify::Center),
+                        TextLayout::justify(Justify::Center),
                     ))
                     .with_children(|text| {
                         let parts = [

@@ -6,6 +6,7 @@
 pub(super) mod design;
 
 use super::{Controls, browser, hud_style, scene, settings};
+use crate::client::hud_style::Button;
 use crate::net;
 #[cfg(test)]
 use crate::sim::Level;
@@ -95,7 +96,7 @@ pub(super) fn setup(mut commands: Commands) {
             children![(
                 Text::new(action.label()),
                 TextFont {
-                    font_size: 12.,
+                    font_size: FontSize::Px(12.),
                     ..default()
                 },
                 TextColor(Color::WHITE),
@@ -132,7 +133,7 @@ pub(super) fn setup(mut commands: Commands) {
                     "LEVEL EDITOR (OFFLINE) — Place geometry, assets & spawns, then F6 to Playtest",
                 ),
                 TextFont {
-                    font_size: 14.,
+                    font_size: FontSize::Px(14.),
                     ..default()
                 },
                 TextColor(amber),
@@ -141,7 +142,7 @@ pub(super) fn setup(mut commands: Commands) {
                 StatusText,
                 Text::new(""),
                 TextFont {
-                    font_size: 12.,
+                    font_size: FontSize::Px(12.),
                     ..default()
                 },
                 TextColor(Color::WHITE),
@@ -193,7 +194,7 @@ pub(super) fn setup(mut commands: Commands) {
                     "Places 4 m ahead of your aim on the ground. Save writes schema v2 .map.json.",
                 ),
                 TextFont {
-                    font_size: 12.,
+                    font_size: FontSize::Px(12.),
                     ..default()
                 },
                 TextColor(amber),

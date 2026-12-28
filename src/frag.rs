@@ -468,7 +468,7 @@ fn detonate(
         PointLight {
             color: super::scene::color(0xffc780),
             intensity: FIRE_LUMENS,
-            shadows_enabled: true,
+            shadow_maps_enabled: true,
             range: 10.,
             shadow_map_near_z: 0.025,
             ..default()
@@ -1067,7 +1067,7 @@ pub fn zone_haze(
     let mut tinted = false;
     for (haze, mut pose, mut shown, material) in &mut billows {
         shown.set_if_neq(visible);
-        if !tinted && let Some(material) = materials.get_mut(&material.0) {
+        if !tinted && let Some(mut material) = materials.get_mut(&material.0) {
             material.base_color = tint.with_alpha(HAZE_ALPHA * *strength);
             tinted = true;
         }
@@ -1221,7 +1221,7 @@ pub fn update(
         let delta = match &mut burst.motion {
             Motion::Scorch => {
                 if (age - dt < 0.14 || t > 0.7)
-                    && let Some(mat) = materials.get_mut(&material.0)
+                    && let Some(mut mat) = materials.get_mut(&material.0)
                 {
                     mat.base_color
                         .set_alpha(0.74 * (age / 0.14).min(1.) * ((1. - t) / 0.3).min(1.));
@@ -1237,7 +1237,7 @@ pub fn update(
                 pose.rotation = Quat::from_mat3(&Mat3::from_cols(right, up, right.cross(up)));
                 pose.translation = *origin + tip * (0.5 + 0.22 * t);
                 pose.scale = vec3(0.19 + 0.64 * t, tip.length() * (0.55 - 0.18 * t), 1.);
-                if let Some(mat) = materials.get_mut(&material.0) {
+                if let Some(mut mat) = materials.get_mut(&material.0) {
                     mat.base_color.set_alpha(0.80 * (1. - t * t).powi(2));
                 }
                 continue;
@@ -1245,7 +1245,7 @@ pub fn update(
             Motion::Flash => {
                 pose.rotation = camera.rotation();
                 pose.scale = Vec3::splat(0.95 + 1.15 * (1. - fade));
-                if let Some(material) = materials.get_mut(&material.0) {
+                if let Some(mut material) = materials.get_mut(&material.0) {
                     material.base_color.set_alpha(fade);
                     material.emissive = LinearRgba::rgb(40., 20., 6.) * fade;
                 }
@@ -1266,7 +1266,7 @@ pub fn update(
                 let radius = *width * (0.24 + expansion * 0.85 + t * 0.58);
                 pose.scale = vec3(radius, radius * (1.65 - 0.58 * expansion), 1.);
                 pose.rotation = camera.rotation() * Quat::from_rotation_z(*angle);
-                if let Some(mat) = materials.get_mut(&material.0) {
+                if let Some(mut mat) = materials.get_mut(&material.0) {
                     mat.base_color = Color::linear_rgba(
                         0.115 + 17. * heat,
                         0.098 + 5.2 * heat.powf(1.33),
@@ -1292,7 +1292,7 @@ pub fn update(
                 let radius = (0.56 + k * 0.49) * (1. - (-age * (5. + k * 5.)).exp()) + 0.12;
                 pose.scale = vec3(radius, radius * (0.78 + k * 0.32), 1.);
                 pose.rotation = camera.rotation() * Quat::from_rotation_z(k * 6.);
-                if let Some(material) = materials.get_mut(&material.0) {
+                if let Some(mut material) = materials.get_mut(&material.0) {
                     material
                         .base_color
                         .set_alpha(0.27 * (t * 18.).min(1.) * fade);

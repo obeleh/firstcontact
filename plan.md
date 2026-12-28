@@ -49,7 +49,7 @@ An arm injury introduces aim sway and reduces sight transition speed to 58%, the
 
 Run `cargo run --locked --offline` from the project root on this Mac. Click once to capture the mouse. WASD moves, hold Shift to jog, hold Q/E to peek left/right, tap Z to lower one stance and Space to raise one stance or jump when fully standing, right mouse aims, hold left mouse for automatic fire, B toggles semi-auto, R reloads, C toggles between default recoil and calibration, F inspects collisions and shot data, T resets and Escape releases the mouse. Walk right to reach the wall and doorway.
 
-Build c57fd9c uses Bevy 0.18.0 and Avian 0.5.0. Shots follow a straight ray from the rifle muzzle with a close-cover check. The moving plate travels at 18 m. The 100 m board sits farther left to give hip fire a clear path past the 10 m board. See [asset credits](assets/CREDITS.md) for the woodland models and surface materials.
+Build c57fd9c used Bevy 0.18.0 and Avian 0.5.0; the game now uses Bevy 0.20.1 and Avian 0.8.0 (see FPS-22). Shots follow a straight ray from the rifle muzzle with a close-cover check. The moving plate travels at 18 m. The 100 m board sits farther left to give hip fire a clear path past the 10 m board. See [asset credits](assets/CREDITS.md) for the woodland models and surface materials.
 
 Seven tests passed with `cargo test --locked --offline`. On Apple M5 Pro with Metal, a temporary scripted run fired from the hip and through the sights, recorded 18 rounds remaining and a centre hit at 10 m, then walked through the range house. Reviewed three in-engine views. Across frames 240–600 after the screenshot captures, 361 debug frame samples measured 16.61 ms median, 21.17 ms p99 and 22.00 ms maximum. Earlier screenshot capture frames included stalls. The script was removed before rebuilding.
 
@@ -1224,3 +1224,17 @@ Pin the published obeleh/bevy first-contact-0.18 revision
 and lockfile. Repeat the six-bot route on the latest Embassy with
 FC_FRAME_QUEUE=3 and no local source override. Track the remaining
 West Alley stalls and the first frames of Taxi in #574.
+
+### Bevy 0.20
+
+The game now uses Bevy 0.20.1 and Avian 0.8.0 from obeleh/bevy
+first-contact-0.20 fa2b8fbf35b5282439ff674be72548251b492a28. That
+branch carries the 0.18 fork's culling, light probe, directional shadow
+scissor and direct output changes. Upstream now covers hidden light
+shadow views. The macOS shadow batching from 92d094360 was not ported,
+because 0.20 records each shadow face in its own command encoder.
+Measure the six-bot route before porting it. The game shaders are WESL,
+menus keep a local Button marker over the deprecated Interaction, and
+the world camera sets ShadowLodOrigin. All six maps rendered offline
+without shader or asset errors. Repeat the frame time comparison
+against the 0.18 build before relying on the earlier figures.

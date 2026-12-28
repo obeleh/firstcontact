@@ -160,18 +160,20 @@ pub struct Stereo {
     right: Option<f32>,
 }
 impl Decodable for Voice {
-    type DecoderItem = f32;
     type Decoder = Stereo;
     fn decoder(&self) -> Stereo {
         let input = self.clip.decoder();
         let angle = f32::from_bits(self.angle.load(Ordering::Relaxed));
-        let size = (input.sample_rate() as f32 * 0.00065).ceil() as usize + 2;
+        let size = (input.sample_rate().get() as f32 * 0.00065).ceil() as usize + 2;
         Stereo {
             // Reuse the ear filters for air absorption. Clear within 8 m,
             // roughly 1 kHz cutoff straight ahead at 100 m.
-            air: ((self.masonry_distance - 8.) / 92.).clamp(0., 1.) * input.sample_rate() as f32
+            air: ((self.masonry_distance - 8.) / 92.).clamp(0., 1.)
+                * input.sample_rate().get() as f32
                 / 6900.,
-            steel: self.damp_metal.then(|| Steel::new(input.sample_rate())),
+            steel: self
+                .damp_metal
+                .then(|| Steel::new(input.sample_rate().get())),
             angle: self.angle.clone(),
             input,
             history: vec![0.; size],
@@ -190,12 +192,12 @@ impl Iterator for Stereo {
         if let Some(r) = self.right.take() {
             return Some(r);
         }
-        let channels = self.input.channels();
+        let channels = self.input.channels().get();
         let mut sample = 0.;
         for _ in 0..channels {
-            sample += self.input.next()? as f32;
+            sample += self.input.next()?;
         }
-        sample /= 32768. * channels as f32;
+        sample /= channels as f32;
         if let Some(steel) = &mut self.steel {
             sample = steel.filter(sample);
         }
@@ -208,7 +210,7 @@ impl Iterator for Stereo {
             // The far ear hears a delayed, attenuated, darker transient.
             let pan = if ear == 0 { -self.side } else { self.side };
             let far = (-pan).max(0.);
-            let delay = far * 0.00065 * self.input.sample_rate() as f32;
+            let delay = far * 0.00065 * self.input.sample_rate().get() as f32;
             let n = self.history.len();
             let a = (self.cursor + n - delay as usize) % n;
             let x = self.history[a].lerp(self.history[(a + n - 1) % n], delay.fract());
@@ -224,13 +226,13 @@ impl Iterator for Stereo {
     }
 }
 impl Source for Stereo {
-    fn current_frame_len(&self) -> Option<usize> {
+    fn current_span_len(&self) -> Option<usize> {
         None
     }
-    fn channels(&self) -> u16 {
-        2
+    fn channels(&self) -> std::num::NonZero<u16> {
+        std::num::NonZero::<u16>::new(2).unwrap()
     }
-    fn sample_rate(&self) -> u32 {
+    fn sample_rate(&self) -> std::num::NonZero<u32> {
         self.input.sample_rate()
     }
     fn total_duration(&self) -> Option<Duration> {
@@ -248,7 +250,7 @@ fn steel_keeps_the_crack_and_damps_the_ring() {
     let original = voice.decoder();
     voice.damp_metal = true;
     let damped = voice.decoder();
-    let rate = original.sample_rate() as usize * 2;
+    let rate = original.sample_rate().get() as usize * 2;
     let mut attack = [0.; 2];
     let mut knock = [0.; 2];
     let mut tail = [0.; 2];

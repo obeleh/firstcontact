@@ -2,6 +2,7 @@
 //! The optional stdio MCP companion owns the private mailbox and launches the game.
 use super::super::{Controls, browser, main_menu, settings};
 use super::{EditorSession, LevelEditor, Player, Range};
+use crate::client::hud_style::Button;
 use crate::net::{
     Client,
     editing::{Action, DELETE_STEP, Live, Patch, Plan, editable, movable},
@@ -705,7 +706,7 @@ pub(in super::super) fn setup(mut commands: Commands) {
                     Label(i),
                     Text::new(""),
                     TextFont {
-                        font_size: size,
+                        font_size: FontSize::Px(size),
                         ..default()
                     },
                     TextColor(super::scene::color(color)),
@@ -763,7 +764,7 @@ pub(in super::super) fn setup(mut commands: Commands) {
                     Label(if server { 7 } else { 6 }),
                     Text::new(""),
                     TextFont {
-                        font_size: 14.,
+                        font_size: FontSize::Px(14.),
                         ..default()
                     },
                     TextColor(super::scene::color(0x10201a)),

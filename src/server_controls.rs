@@ -13,6 +13,7 @@
 //! offers reveal, calibration and range reset.
 
 use super::{Controls, browser, hud_style, scene, settings};
+use crate::client::hud_style::Button;
 use crate::net::{self, Match, Phase, Score};
 use crate::sim::{Player, Range};
 use crate::weather::{Environment, TimeOfDay, Weather};
@@ -689,7 +690,7 @@ fn label(text: &str, size: f32, color: Color) -> impl Bundle {
     (
         Text::new(text),
         TextFont {
-            font_size: size,
+            font_size: FontSize::Px(size),
             ..default()
         },
         TextColor(color),

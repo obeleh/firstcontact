@@ -97,7 +97,7 @@ pub(super) fn setup(mut commands: Commands) {
                     Label,
                     Text::new(""),
                     TextFont {
-                        font_size: 13.,
+                        font_size: FontSize::Px(13.),
                         ..default()
                     },
                     TextShadow::default(),

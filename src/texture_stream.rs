@@ -276,13 +276,15 @@ pub(super) fn update(
             if let Some(data) = block_on(poll_once(e.task.as_mut().unwrap())) {
                 e.task = None;
                 e.full = wanted.contains(&id);
-                let image = images.get_mut(id).unwrap();
-                if e.full {
-                    e.alternate = data.base;
-                    install(image, e.size, data.full);
-                } else {
-                    e.alternate = data.full;
-                    install(image, FLOOR, data.base);
+                {
+                    let mut image = images.get_mut(id).unwrap();
+                    if e.full {
+                        e.alternate = data.base;
+                        install(&mut image, e.size, data.full);
+                    } else {
+                        e.alternate = data.full;
+                        install(&mut image, FLOOR, data.base);
+                    }
                 }
                 maps.derived_maps
                     .insert(id, (images.add(data.normal), images.add(data.rough)));
@@ -302,11 +304,11 @@ pub(super) fn update(
         });
         if let Some(id) = next {
             let e = stream.entries.get_mut(&id).unwrap();
-            let image = images.get_mut(id).unwrap();
+            let mut image = images.get_mut(id).unwrap();
             if let Some(data) = image.data.take() {
                 e.full = !e.full;
                 install(
-                    image,
+                    &mut image,
                     if e.full { e.size } else { FLOOR },
                     std::mem::replace(&mut e.alternate, data),
                 );

@@ -568,7 +568,7 @@ pub fn setup(mut commands: Commands) {
             card.spawn((
                 Text::new("KILLCAM"),
                 TextFont {
-                    font_size: 24.,
+                    font_size: FontSize::Px(24.),
                     ..default()
                 },
                 TextColor(color(hud_style::ALERT_RED)),
@@ -577,17 +577,17 @@ pub fn setup(mut commands: Commands) {
                 Caption,
                 Text::new(""),
                 TextFont {
-                    font_size: 16.,
+                    font_size: FontSize::Px(16.),
                     ..default()
                 },
                 TextColor(color(hud_style::TEXT_PRIMARY)),
-                TextLayout::new_with_justify(Justify::Center),
+                TextLayout::justify(Justify::Center),
             ));
             card.spawn((
                 Status,
                 Text::new(""),
                 TextFont {
-                    font_size: 14.,
+                    font_size: FontSize::Px(14.),
                     ..default()
                 },
                 TextColor(color(hud_style::ACCENT_NORMAL)),
@@ -612,7 +612,7 @@ pub fn setup(mut commands: Commands) {
             card.spawn((
                 Text::new("SPACE or ESC to skip"),
                 TextFont {
-                    font_size: 13.,
+                    font_size: FontSize::Px(13.),
                     ..default()
                 },
                 TextColor(color(hud_style::TEXT_MUTED)),

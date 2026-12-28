@@ -60,7 +60,7 @@ pub fn setup(mut commands: Commands) {
                 Caption,
                 Text::default(),
                 TextFont {
-                    font_size: 30.,
+                    font_size: FontSize::Px(30.),
                     ..default()
                 },
                 TextColor(scene::color(hud_style::WARN_AMBER)),

@@ -112,3 +112,17 @@ mod tests {
         );
     }
 }
+
+pub(crate) use button::Button;
+
+#[allow(deprecated)]
+mod button {
+    use bevy::prelude::*;
+
+    /// Marks a clickable menu node. Bevy 0.20 deprecates its own `Button`
+    /// marker and makes it impossible to spawn, so menus keep the same
+    /// requirements here: a blocking node that tracks `Interaction`.
+    #[derive(Component, Debug, Default, Clone, Copy, PartialEq, Eq)]
+    #[require(Node, bevy::ui::FocusPolicy::Block, Interaction)]
+    pub(crate) struct Button;
+}

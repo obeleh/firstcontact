@@ -8,6 +8,7 @@
 //! to; files in the previous folder are kept.
 use super::net::map_cache::{self, Source};
 use super::settings::{Settings, pal, text_small};
+use crate::client::hud_style::Button;
 use bevy::{
     input::keyboard::{Key, KeyboardInput},
     prelude::*,

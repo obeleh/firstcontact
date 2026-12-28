@@ -5,6 +5,7 @@
 //! returns here until a match, the range or a recording starts.
 
 use super::*;
+use crate::client::hud_style::Button;
 use bevy::app::AppExit;
 use bevy::render::view::ColorGrading;
 
@@ -215,7 +216,7 @@ pub(super) fn card<C: Component + Copy>(
                 card.spawn((
                     Text::new("///  FIRST CONTACT"),
                     TextFont {
-                        font_size: 24.,
+                        font_size: FontSize::Px(24.),
                         ..default()
                     },
                     TextColor(ACCENT),
@@ -229,7 +230,7 @@ pub(super) fn card<C: Component + Copy>(
                             format!("v{}", crate::version())
                         }),
                         TextFont {
-                            font_size: 13.,
+                            font_size: FontSize::Px(13.),
                             ..default()
                         },
                         TextColor(scene::color(hud_style::TEXT_SECONDARY)),
@@ -257,7 +258,7 @@ pub(super) fn card<C: Component + Copy>(
                         button.spawn((
                             Text::new(label),
                             TextFont {
-                                font_size: 17.,
+                                font_size: FontSize::Px(17.),
                                 ..default()
                             },
                             TextColor(scene::color(hud_style::TEXT_PRIMARY)),
