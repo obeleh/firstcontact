@@ -5,7 +5,7 @@
 //! returns here until a match, the range or a recording starts.
 
 use super::*;
-use crate::client::hud_style::Button;
+use crate::client::hud_style::{Button, PointerState, Pressed};
 use bevy::app::AppExit;
 use bevy::render::view::ColorGrading;
 
@@ -269,24 +269,40 @@ pub(super) fn card<C: Component + Copy>(
         });
 }
 
+/// A menu button query: the choice, its pointer state and its fill.
+pub(super) type Buttons<'w, 's, C> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static C,
+        PointerState,
+        &'static mut BackgroundColor,
+    ),
+    (),
+>;
+
 /// Puts a panel's buttons back to rest when it is shown or hidden. A
 /// hidden button keeps its last state, such as Pressed for the choice that
-/// closed the panel, and would show it again when the panel returns.
-pub(super) fn unpress<C: Component>(
-    buttons: &mut Query<(&C, &mut Interaction, &mut BackgroundColor)>,
-) {
-    for (_, mut interaction, mut color) in buttons {
-        interaction.set_if_neq(Interaction::None);
+/// closed the panel: the release lands on whatever the pointer is over by
+/// then, so the button would show it again when the panel returns.
+pub(super) fn unpress<C: Component>(commands: &mut Commands, buttons: &mut Buttons<C>) {
+    for (entity, _, state, mut color) in buttons {
+        if state.pressed() {
+            commands.entity(entity).remove::<Pressed>();
+        }
         color.0 = BUTTON;
     }
 }
 
 /// The button colour for its pointer state.
-pub(super) fn shade(interaction: Interaction) -> Color {
-    match interaction {
-        Interaction::Pressed => PRESSED,
-        Interaction::Hovered => HOVERED,
-        Interaction::None => BUTTON,
+pub(super) fn shade(pressed: bool, hovered: bool) -> Color {
+    if pressed {
+        PRESSED
+    } else if hovered {
+        HOVERED
+    } else {
+        BUTTON
     }
 }
 
@@ -301,9 +317,9 @@ pub(super) fn update(
     mut panel: Single<&mut Node, With<MenuPanel>>,
     mut notes_panel: Single<&mut Node, (With<NotesPanel>, Without<MenuPanel>)>,
     mut notes_line: Single<(&mut Notes, &mut Text)>,
-    mut pages: Query<(&Page, &mut Interaction, &mut BackgroundColor), Without<Choice>>,
+    mut pages: Query<(Entity, &Page, PointerState, &mut BackgroundColor), Without<Choice>>,
     keys: Option<Res<ButtonInput<KeyCode>>>,
-    mut buttons: Query<(&Choice, &mut Interaction, &mut BackgroundColor)>,
+    mut buttons: Buttons<Choice>,
     mut c: ResMut<Controls>,
     mut cursor: Single<&mut CursorOptions>,
     mut exit: MessageWriter<AppExit>,
@@ -319,12 +335,9 @@ pub(super) fn update(
     }
 
     if let Some(page) = notes.current {
-        for (action, interaction, mut color) in &mut pages {
-            if !interaction.is_changed() {
-                continue;
-            }
-            color.0 = shade(*interaction);
-            if *interaction == Interaction::Pressed {
+        for (_, action, state, mut color) in &mut pages {
+            color.set_if_neq(BackgroundColor(shade(state.pressed(), state.hovered())));
+            if state.just_pressed() {
                 notes.current = match action {
                     Page::Older => Some((page + 1).min(notes.pages.len() - 1)),
                     Page::Newer => Some(page.saturating_sub(1)),
@@ -348,17 +361,20 @@ pub(super) fn update(
     };
     if notes_panel.display != display {
         notes_panel.display = display;
-        for (_, mut interaction, mut color) in &mut pages {
-            interaction.set_if_neq(Interaction::None);
+        for (entity, _, state, mut color) in &mut pages {
+            if state.pressed() {
+                commands.entity(entity).remove::<Pressed>();
+            }
             color.0 = BUTTON;
         }
     }
 
     let root = available && notes.current.is_none();
     let display = if root { Display::Flex } else { Display::None };
-    if panel.display != display {
+    let reset = panel.display != display;
+    if reset {
         panel.display = display;
-        unpress(&mut buttons);
+        unpress(&mut commands, &mut buttons);
     }
     if !menu.open {
         return;
@@ -368,12 +384,13 @@ pub(super) fn update(
     c.held = false;
     c.aim.block();
     super::release_cursor(&mut cursor);
-    for (choice, interaction, mut color) in &mut buttons {
-        if !interaction.is_changed() {
+    for (_, choice, state, mut color) in &mut buttons {
+        // A reset button still holds Pressed until the commands apply.
+        if reset {
             continue;
         }
-        color.0 = shade(*interaction);
-        if !root || *interaction != Interaction::Pressed {
+        color.set_if_neq(BackgroundColor(shade(state.pressed(), state.hovered())));
+        if !root || !state.just_pressed() {
             continue;
         }
         match choice {
@@ -553,18 +570,18 @@ mod tests {
 
     fn press(app: &mut App, choice: Choice) {
         let world = app.world_mut();
-        let mut buttons = world.query::<(&Choice, &mut Interaction)>();
-        for (c, mut interaction) in buttons.iter_mut(world) {
-            *interaction = if *c == choice {
-                Interaction::Pressed
-            } else {
-                Interaction::None
-            };
+        let mut buttons = world.query::<(Entity, &Choice)>();
+        let pressed: Vec<_> = buttons
+            .iter(world)
+            .filter(|(_, c)| **c == choice)
+            .map(|(e, _)| e)
+            .collect();
+        for &entity in &pressed {
+            world.entity_mut(entity).insert(Pressed);
         }
         app.update();
-        let world = app.world_mut();
-        for (_, mut interaction) in world.query::<(&Choice, &mut Interaction)>().iter_mut(world) {
-            *interaction = Interaction::None;
+        for entity in pressed {
+            app.world_mut().entity_mut(entity).remove::<Pressed>();
         }
     }
 
@@ -582,11 +599,13 @@ mod tests {
     fn a_reopened_menu_shows_no_button_still_pressed() {
         let mut app = app();
         let world = app.world_mut();
-        for (c, mut interaction) in world.query::<(&Choice, &mut Interaction)>().iter_mut(world) {
-            if *c == Choice::Range {
-                *interaction = Interaction::Pressed;
-            }
-        }
+        let range = world
+            .query::<(Entity, &Choice)>()
+            .iter(world)
+            .find(|(_, c)| **c == Choice::Range)
+            .unwrap()
+            .0;
+        world.entity_mut(range).insert(Pressed);
         app.update();
         app.update();
         assert!(!shown(&mut app), "the range closed the menu");
@@ -595,11 +614,11 @@ mod tests {
         app.update();
         assert!(shown(&mut app));
         let world = app.world_mut();
-        for (c, interaction, color) in world
-            .query::<(&Choice, &Interaction, &BackgroundColor)>()
+        for (c, pressed, color) in world
+            .query::<(&Choice, Has<Pressed>, &BackgroundColor)>()
             .iter(world)
         {
-            assert_eq!(*interaction, Interaction::None, "{c:?}");
+            assert!(!pressed, "{c:?}");
             assert_eq!(color.0, BUTTON, "{c:?}");
         }
     }
@@ -689,7 +708,7 @@ mod tests {
 
     #[test]
     fn hover_and_press_change_the_button() {
-        assert_ne!(shade(Interaction::Hovered), shade(Interaction::None));
-        assert_ne!(shade(Interaction::Pressed), shade(Interaction::Hovered));
+        assert_ne!(shade(false, true), shade(false, false));
+        assert_ne!(shade(true, true), shade(false, true));
     }
 }

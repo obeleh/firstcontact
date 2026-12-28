@@ -215,7 +215,7 @@ pub(super) fn update(
     mut root_q: Query<&mut Node, With<Root>>,
     mut status_q: Query<&mut Text, (With<StatusText>, Without<FeedbackText>)>,
     mut feedback_q: Query<&mut Text, (With<FeedbackText>, Without<StatusText>)>,
-    interactions: Query<(&Interaction, &EditorBtn), Changed<Interaction>>,
+    interactions: Query<&EditorBtn, Added<hud_style::Pressed>>,
 ) {
     if state.designing || keys.just_pressed(KeyCode::F7) {
         if let Ok(mut node) = root_q.single_mut() {
@@ -273,10 +273,7 @@ pub(super) fn update(
             Vec3::new(ahead.x, gy, ahead.z)
         });
 
-    for (interaction, EditorBtn(action)) in &interactions {
-        if *interaction != Interaction::Pressed {
-            continue;
-        }
+    for EditorBtn(action) in &interactions {
         if *action == EditorAction::Playtest {
             state.open = false;
             continue;

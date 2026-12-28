@@ -181,8 +181,8 @@ pub(super) fn update(
     mut settings: ResMut<Settings>,
     keys: Res<ButtonInput<KeyCode>>,
     mut keyboard: MessageReader<KeyboardInput>,
-    field: Query<&Interaction, (Changed<Interaction>, With<Field>)>,
-    actions: Query<(&Interaction, &Action), Changed<Interaction>>,
+    field: Query<(), (Added<crate::client::hud_style::Pressed>, With<Field>)>,
+    actions: Query<&Action, Added<crate::client::hud_style::Pressed>>,
     mut texts: ParamSet<(
         Single<&mut Text, With<InUse>>,
         Single<&mut Text, With<Origin>>,
@@ -207,13 +207,10 @@ pub(super) fn update(
             .map(|(dir, _)| dir.display().to_string())
             .unwrap_or_default();
     }
-    if field.iter().any(|i| *i == Interaction::Pressed) {
+    if !field.is_empty() {
         form.focused = true;
     }
-    let mut action = actions
-        .iter()
-        .find(|(i, _)| **i == Interaction::Pressed)
-        .map(|(_, a)| *a);
+    let mut action = actions.iter().next().copied();
     if action.is_some() {
         form.focused = false;
     }

@@ -113,16 +113,48 @@ mod tests {
     }
 }
 
-pub(crate) use button::Button;
+pub(crate) use bevy::picking::hover::Hovered;
+pub(crate) use bevy::ui::Pressed;
 
-#[allow(deprecated)]
-mod button {
-    use bevy::prelude::*;
+/// Marks a clickable menu node. Bevy's headless button inserts [`Pressed`]
+/// while the pointer holds the node down, and picking keeps [`Hovered`] up to
+/// date. Only nodes with [`Pickable`](bevy::picking::Pickable) take part in UI picking (see
+/// [`picking_settings`]), so overlays never take a click from a button.
+#[derive(Component, Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[require(Node, bevy::ui_widgets::Button, Hovered, bevy::picking::Pickable)]
+pub(crate) struct Button;
 
-    /// Marks a clickable menu node. Bevy 0.20 deprecates its own `Button`
-    /// marker and makes it impossible to spawn, so menus keep the same
-    /// requirements here: a blocking node that tracks `Interaction`.
-    #[derive(Component, Debug, Default, Clone, Copy, PartialEq, Eq)]
-    #[require(Node, bevy::ui::FocusPolicy::Block, Interaction)]
-    pub(crate) struct Button;
+/// UI picking considers only [`Button`] nodes and their text, the way
+/// `FocusPolicy` let overlays pass the pointer through before Bevy 0.20.
+pub(crate) fn picking_settings() -> bevy::ui::picking_backend::UiPickingSettings {
+    bevy::ui::picking_backend::UiPickingSettings {
+        require_markers: true,
+    }
+}
+
+/// A [`Button`]'s pointer state.
+#[derive(bevy::ecs::query::QueryData)]
+pub(crate) struct PointerState {
+    hovered: &'static Hovered,
+    pressed: Option<Ref<'static, Pressed>>,
+}
+
+impl PointerStateItem<'_, '_> {
+    pub(crate) fn hovered(&self) -> bool {
+        self.hovered.get()
+    }
+
+    pub(crate) fn pressed(&self) -> bool {
+        self.pressed.is_some()
+    }
+
+    /// True in the frame the pointer pressed the button.
+    pub(crate) fn just_pressed(&self) -> bool {
+        self.pressed.as_ref().is_some_and(Ref::is_added)
+    }
+
+    /// True while the pointer is over the button or holds it down.
+    pub(crate) fn engaged(&self) -> bool {
+        self.hovered() || self.pressed()
+    }
 }

@@ -239,9 +239,12 @@ pub(super) fn browse(
     >,
     mut text: Single<(&mut Text, &mut TextFont), (With<List>, Without<FooterHint>)>,
     mut hint: Single<&mut Text, (With<FooterHint>, Without<List>)>,
-    mut join: Single<(&Interaction, &mut BackgroundColor), (With<Join>, Without<Disconnect>)>,
+    mut join: Single<
+        (hud_style::PointerState, &mut BackgroundColor),
+        (With<Join>, Without<Disconnect>),
+    >,
     mut disconnect: Single<
-        (&Interaction, &mut Node, &mut BackgroundColor),
+        (hud_style::PointerState, &mut Node, &mut BackgroundColor),
         (
             With<Disconnect>,
             Without<Join>,
@@ -367,7 +370,7 @@ pub(super) fn browse(
     };
     disconnect.2.0 = if b.joining.is_some() {
         Color::srgb(0.28, 0.22, 0.22)
-    } else if *disconnect.0 == Interaction::Hovered {
+    } else if disconnect.0.hovered() {
         Color::srgb(0.68, 0.22, 0.20)
     } else {
         Color::srgb(0.45, 0.16, 0.15)
@@ -377,10 +380,7 @@ pub(super) fn browse(
     } else {
         "Up/Down Select   R Refresh   Esc Close".into()
     };
-    if connected
-        && b.joining.is_none()
-        && (keys.just_pressed(KeyD) || *disconnect.0 == Interaction::Pressed)
-    {
+    if connected && b.joining.is_none() && (keys.just_pressed(KeyD) || disconnect.0.pressed()) {
         // Disconnect directly to the in-game lobby (#67): release cursor, clear
         // match controls/HUD, and refresh the server list without spawning into
         // the offline range.
@@ -415,12 +415,12 @@ pub(super) fn browse(
             .is_some_and(|s| s.players < s.capacity);
     join.1.0 = if !available {
         Color::srgb(0.32, 0.36, 0.32)
-    } else if *join.0 == Interaction::Hovered {
+    } else if join.0.hovered() {
         Color::srgb(1., 0.79, 0.53)
     } else {
         hud_style::MENU_TITLE
     };
-    if available && (keys.just_pressed(Enter) || *join.0 == Interaction::Pressed) {
+    if available && (keys.just_pressed(Enter) || join.0.pressed()) {
         let addr = b.servers[b.selected].address.clone();
         if link.as_ref().is_some_and(|l| l.connected_to(&addr)) {
             b.open = false;

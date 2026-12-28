@@ -768,7 +768,7 @@ pub fn update(
     mut map: ResMut<Range>,
     mut c: ResMut<Controls>,
     overlays: (Res<theater::Theater>, ResMut<super::settings::Settings>),
-    iff: Single<(&Interaction, &mut Text, &mut BackgroundColor), With<IffButton>>,
+    iff: Single<(hud_style::PointerState, &mut Text, &mut BackgroundColor), With<IffButton>>,
     input: (
         Res<ButtonInput<KeyCode>>,
         Res<ButtonInput<MouseButton>>,
@@ -777,7 +777,7 @@ pub fn update(
     ),
     time: Res<Time>,
     panel: Single<&RelativeCursorPosition, With<Panel>>,
-    timeline: Single<(&Interaction, &RelativeCursorPosition), With<Timeline>>,
+    timeline: Single<(Has<hud_style::Pressed>, &RelativeCursorPosition), With<Timeline>>,
     mut camera: Single<(&mut Transform, &mut Projection), With<Camera3d>>,
     mut rifle: Single<&mut Transform, (With<scene::Rifle>, Without<Camera3d>)>,
     mut rig: Query<&mut Visibility, Or<(With<scene::Rifle>, With<scene::Reticle>)>>,
@@ -829,7 +829,9 @@ pub fn update(
             if keys.just_pressed(KeyCode::ArrowRight) {
                 playback.seek(now + SKIP);
             }
-            if let (Interaction::Pressed, Some(at)) = (timeline.0, timeline.1.normalized) {
+            if timeline.0
+                && let Some(at) = timeline.1.normalized
+            {
                 playback.seek((at.x + 0.5) * playback.duration());
             }
         }
@@ -840,16 +842,14 @@ pub fn update(
             watch.clean = !watch.clean;
         }
         if keys.just_pressed(KeyCode::KeyI)
-            || (!watch.clean
-                && *interaction == Interaction::Pressed
-                && mouse.just_pressed(MouseButton::Left))
+            || (!watch.clean && interaction.just_pressed() && mouse.just_pressed(MouseButton::Left))
         {
             prefs.cycle_replay_iff();
         }
         if keys.just_pressed(KeyCode::KeyO) {
             watch.overlay = !watch.overlay;
         }
-        let over_panel = (panel.cursor_over() || *interaction != Interaction::None) && !watch.clean;
+        let over_panel = (panel.cursor_over() || interaction.engaged()) && !watch.clean;
         let drag = if mouse.pressed(MouseButton::Right) && !over_panel {
             -motion.delta * LOOK
         } else {
@@ -896,10 +896,10 @@ pub fn update(
     if !iff_text.0.ends_with(label) {
         iff_text.0 = format!("[I]  IFF   {label}");
     }
-    iff_color.set_if_neq(BackgroundColor(if *interaction == Interaction::None {
-        hud_style::PANEL_BG_SUBTLE
-    } else {
+    iff_color.set_if_neq(BackgroundColor(if interaction.engaged() {
         hud_style::BORDER_NORMAL
+    } else {
+        hud_style::PANEL_BG_SUBTLE
     }));
     watch.advance(dt);
     let crosshair = watch.crosshair();

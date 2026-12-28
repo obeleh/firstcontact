@@ -1199,6 +1199,7 @@ fn launch(
         .init_resource::<theater::Theater>()
         .init_resource::<watch::Watch>()
         .init_resource::<level_editor::LevelEditor>()
+        .insert_resource(hud_style::picking_settings())
         .add_plugins(
             DefaultPlugins
                 .set(bevy::audio::AudioPlugin {
@@ -1286,7 +1287,10 @@ fn launch(
             )
                 .chain()
                 .after(bevy::input::InputSystems)
-                .after(bevy::ui::UiSystems::Focus),
+                .after(bevy::ui::UiSystems::Focus)
+                // Picking inserts `Pressed` and updates `Hovered` for the
+                // buttons these systems read.
+                .after(bevy::picking::PickingSystems::Last),
         )
         .add_systems(
             FixedUpdate,

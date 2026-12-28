@@ -812,7 +812,7 @@ type SaveControls<'w, 's> = Query<
     's,
     (
         &'static SaveMap,
-        Ref<'static, Interaction>,
+        crate::client::hud_style::PointerState,
         &'static mut Node,
         &'static mut BackgroundColor,
     ),
@@ -1136,12 +1136,12 @@ pub(in super::super) fn update(
         };
         color.0 = super::scene::color(if !can_save {
             0x71847c
-        } else if *interaction == Interaction::Hovered {
+        } else if interaction.hovered() {
             0xffcf88
         } else {
             0xffae53
         });
-        if interaction.is_changed() && *interaction == Interaction::Pressed {
+        if interaction.just_pressed() {
             if *server {
                 server_pressed = studio.online;
             } else {
