@@ -1398,6 +1398,7 @@ fn launch(
                 foliage::enhance_foliage,
                 pale_stone::apply.before(foliage::enhance_foliage),
                 foliage::grass_coverage.after(foliage::enhance_foliage),
+                foliage::find_oats,
                 foliage::sway.after(display),
                 rustle::rustle.after(display),
                 rustle::drift.after(display),

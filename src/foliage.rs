@@ -409,6 +409,25 @@ fn wind_weight(distance_squared: f32) -> f32 {
     1. - t * t * (3. - 2. * t)
 }
 
+// The GLB primitive is a child of the planted node. Its parent owns the
+// ground pivot and world-space offset used to phase neighbouring clusters.
+// The oats and wall moss share a material, so identify the mesh instead.
+pub(super) fn find_oats(
+    mut commands: Commands,
+    meshes: Query<(&bevy::gltf::GltfMeshName, &ChildOf), Added<bevy::gltf::GltfMeshName>>,
+    roots: Query<&Transform, Without<WindSway>>,
+) {
+    for (mesh, node) in &meshes {
+        if mesh.starts_with("Wild oats ")
+            && let Ok(pose) = roots.get(node.parent())
+        {
+            commands
+                .entity(node.parent())
+                .insert(WindSway::new(*pose, 0.065));
+        }
+    }
+}
+
 pub(super) fn sway(
     time: Res<Time>,
     player: Res<Player>,

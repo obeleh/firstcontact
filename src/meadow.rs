@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 const TILE: f32 = 8.;
 const CLOSE_TILE: f32 = 5.;
-const TUFTS: usize = 3;
+const TUFTS: usize = 6;
 // Suppress white grazing highlights on the broad faces of distant tufts.
 const GRASS_REFLECTANCE: f32 = 0.105;
 /// How tall the blades of a mown lawn stand, in metres.
@@ -413,13 +413,16 @@ fn patch<const CLOSE: bool>(map: &Range, tile: IVec2, ground: &Ground) -> Option
             patch.crown(&mut rng, h.point, h.normal, height, lush);
             continue;
         }
-        let tint = 0.68 + 0.38 * rng.next();
+        // Group colour and lean across neighbouring roots without repeating
+        // a whole texture at each tile boundary.
+        let drift = growth(p * 0.56 + vec2(3.2, 9.7));
+        let tint = 0.48 + 0.24 * rng.next() + 0.32 * drift;
         let mut side =
             vec3(angle.cos(), 0., angle.sin()) * (0.14 + 0.17 * rng.next() + lush * 0.19);
         side.y = -side.dot(h.normal) / h.normal.y;
         let root = h.point - Vec3::Y * 0.018;
         // Gather the blades at the root and fan out at different heights.
-        let lean = rng.next() - 0.5;
+        let lean = (rng.next() - 0.5) * 0.72 + (drift - 0.5) * 0.64;
         let tip = h.point
             + Vec3::Y * height * (1. - 0.55 * lean.abs())
             + side.cross(Vec3::Y).normalize() * lean * height;
@@ -431,6 +434,7 @@ fn patch<const CLOSE: bool>(map: &Range, tile: IVec2, ground: &Ground) -> Option
         // Use a complete tuft, never a rectangular slice through live blades.
         let u = (rng.next() * TUFTS as f32).floor() / TUFTS as f32;
         let end = u + 1. / TUFTS as f32;
+        let (u, end) = if lean < 0. { (end, u) } else { (u, end) };
         patch.uv.extend([[u, 1.], [end, 1.], [end, 0.], [u, 0.]]);
         let tip_color = [
             tint * (1.22 - 0.42 * lush),
@@ -447,13 +451,16 @@ fn patch<const CLOSE: bool>(map: &Range, tile: IVec2, ground: &Ground) -> Option
 
 // One shared sheet of bent, tapered blades, scattered clover and pale seed heads.
 fn blades() -> Image {
-    const W: usize = 768;
+    const W: usize = 256 * TUFTS;
     const H: usize = 192;
     let mut pixels = [103u8, 126, 54, 0].repeat(W * H);
     let mut rng = Seed(256);
-    for i in 0..245 {
+    for i in 0..(82 * TUFTS) {
         let base = rng.next() * W as f32;
-        let bend = (rng.next() - 0.5) * 192.;
+        // Vary the silhouette between upright clumps and swept, thinner sprays.
+        let tuft = base as usize / (W / TUFTS);
+        let sweep = [-48., 0., 44., -21., 24., 0.][tuft];
+        let bend = sweep + (rng.next() - 0.5) * (112. + 13. * tuft as f32);
         let height = if i % 17 == 0 {
             184
         } else {
@@ -468,7 +475,7 @@ fn blades() -> Image {
             let radius = if seed {
                 1.65 * ((t - 0.91) * std::f32::consts::PI / 0.09).sin()
             } else {
-                3.15 * (1. - t) + 0.36
+                (2.1 + 0.18 * tuft as f32) * (1. - t) + 0.36
             };
             let span = radius.ceil() as i32 + 1;
             for dx in -span..=span {
@@ -489,8 +496,8 @@ fn blades() -> Image {
             }
         }
     }
-    for _ in 0..14 {
-        let x = 12 + (rng.next() * 740.) as i32;
+    for _ in 0..(5 * TUFTS) {
+        let x = 12 + (rng.next() * (W - 24) as f32) as i32;
         let y = 110 + (rng.next() * 55.) as i32;
         for (u, v) in [(0, -6), (-6, 3), (6, 3)] {
             for dx in -5..=5 {
