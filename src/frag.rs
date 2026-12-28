@@ -892,7 +892,7 @@ pub fn smoke(
     for (entity, source, mut pose, mut fog) in &mut volumes {
         if let Some(cloud) = grenades.smokes.iter().find(|s| s.pos == source.0) {
             *pose = cloud_pose(cloud);
-            fog.density_factor = SMOKE_DENSITY * cloud.density();
+            fog.density_factor = SMOKE_DENSITY * cloud.haze();
         } else {
             commands.entity(entity).despawn();
         }
@@ -909,7 +909,7 @@ pub fn smoke(
             cloud_pose(cloud),
             bevy::light::FogVolume {
                 density_texture: Some(looks.volume.clone()),
-                density_factor: SMOKE_DENSITY * cloud.density(),
+                density_factor: SMOKE_DENSITY * cloud.haze(),
                 scattering_asymmetry: 0.,
                 light_intensity: 12.,
                 ..default()

@@ -241,7 +241,8 @@ pub(super) fn goggles(
     }
 }
 
-/// Signs in and holds the F5 server controls open, for `FC_SHOT_F5`. A
+/// Signs in and holds the F5 server controls open, for `FC_SHOT_F5`, on the
+/// tab `FC_SHOT_F5_TAB=diagnostics` names. A
 /// software renderer can stall long enough to drop the connection while it
 /// starts, so a dropped session reconnects and signs in again.
 pub(super) fn open_f5(
@@ -269,6 +270,9 @@ pub(super) fn open_f5(
         return;
     }
     browser.open = false;
+    if std::env::var("FC_SHOT_F5_TAB").is_ok_and(|tab| tab == "diagnostics") {
+        state.tab = super::server_controls::Tab::Diagnostics;
+    }
     if !shots.signed_in {
         link.say(format!("/login {password}"));
         shots.signed_in = true;

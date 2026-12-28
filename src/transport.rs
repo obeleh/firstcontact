@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const VERSION: &[u8] = b"FC69";
+const VERSION: &[u8] = b"FC70";
 /// Most map slugs a client keeps from one map list.
 pub(super) const MAX_MAPS: usize = 256;
 /// Largest snapshot sent as one datagram; bigger ones go over TCP.
@@ -108,6 +108,8 @@ pub(super) enum Reply {
     Iff(super::Iff),
     /// Which enemies the minimap shows.
     EnemyMap(super::radar::EnemyMap),
+    /// The tuning in force, and whether this player's ammunition is endless.
+    Tuning(crate::sim::tuning::Tuning, bool),
     Grenade(super::GrenadeCue),
     FatalLauncher(u64, crate::sim::GrenadeBlast),
     Supplies(Vec<super::Supplies>),
@@ -309,6 +311,8 @@ pub(super) struct Channel {
     pub password_verified: bool,
     pub iff: Option<super::Iff>,
     pub enemy_map: super::radar::EnemyMap,
+    pub tuning: crate::sim::tuning::Tuning,
+    pub endless: bool,
     /// The glass panes' states the server last sent (#366).
     pub panes: Option<crate::sim::glass::PaneStates>,
     /// The spinners' states the server last sent and the client has not
@@ -473,6 +477,9 @@ impl Channel {
                 (_, false, Reply::Console(text)) => self.print(&text),
                 (_, false, Reply::Iff(mode)) => self.iff = Some(mode),
                 (_, false, Reply::EnemyMap(mode)) => self.enemy_map = mode,
+                (_, false, Reply::Tuning(tuning, endless)) => {
+                    (self.tuning, self.endless) = (tuning, endless);
+                }
                 (
                     _,
                     false,

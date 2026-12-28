@@ -255,7 +255,7 @@ the stdio companion can instead own a game using `start_design`.
 
 ## Multiplayer
 
-Use matching FC69 builds for the server and every player. Set
+Use matching FC70 builds for the server and every player. Set
 `FC_DESIGN_SERVER=host:port` when starting the bridge to join through the
 normal client connection. Sign in as an admin. Use **F5 → Toggle Edit (F7)**
 or `/edit on`, then close the menu. Only the admin holding the editing session

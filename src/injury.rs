@@ -107,17 +107,18 @@ impl Health {
             .clamp(1., 255.);
         self.damage(region, right, amount as u8);
     }
-    /// A drop under [`SAFE_FALL`] does no harm (#518); from there the
-    /// injury grows until a drop of [`LETHAL_FALL`] kills.
-    pub fn land(&mut self, drop_m: f32, right: bool) {
-        if drop_m < SAFE_FALL {
+    /// A drop under `safe` metres, normally [`SAFE_FALL`], does no harm
+    /// (#518); from there the injury grows over [`HARMFUL_FALL`] more
+    /// metres until the drop kills.
+    pub fn land(&mut self, drop_m: f32, safe: f32, right: bool) {
+        if drop_m < safe {
             return;
         }
-        let damage = if drop_m >= LETHAL_FALL {
+        let damage = if drop_m >= safe + HARMFUL_FALL {
             100
         } else {
-            let per_m = (99. - 12.) / (LETHAL_FALL - SAFE_FALL);
-            (12. + (drop_m - SAFE_FALL) * per_m).round().min(99.) as u8
+            let per_m = (99. - 12.) / HARMFUL_FALL;
+            (12. + (drop_m - safe) * per_m).round().min(99.) as u8
         };
         self.damage(Region::Shin, right, damage);
     }
@@ -148,6 +149,18 @@ impl Health {
             1 => 0.58,
             _ => 0.36,
         }
+    }
+    /// Back to full health, as an admin's `/heal` does. Never revives.
+    pub fn restore(&mut self) -> bool {
+        if self.hp == 0 {
+            return false;
+        }
+        *self = Self {
+            shield: self.shield,
+            hits: self.hits,
+            ..Self::default()
+        };
+        true
     }
     pub fn needs_treatment(self) -> bool {
         self.hp > 0 && (self.hp < 100 || self.arms > 0 || self.legs > 0)
@@ -189,8 +202,8 @@ impl Strike {
 
 /// Drops shorter than this, in metres, do no harm (#518).
 pub const SAFE_FALL: f32 = 3.;
-/// A drop this long kills.
-pub const LETHAL_FALL: f32 = 8.;
+/// Metres past the first harmful drop at which a fall kills.
+pub const HARMFUL_FALL: f32 = 5.;
 pub const CRAWL_STRIDE_MULT: f32 = 3.0;
 const CRAWL_CYCLE_DIST: f32 = std::f32::consts::TAU / (4.8 * CRAWL_STRIDE_MULT);
 
@@ -1559,7 +1572,7 @@ mod tests {
             ..default()
         };
         health.wound_with(Region::Head, false, 1.);
-        health.land(9., false);
+        health.land(9., SAFE_FALL, false);
         assert!(!health.blast(80));
         assert_eq!((health.hp, health.hits, health.wounds), (100, 0, 0));
         // A protected target still stops the round; the strike does no harm.

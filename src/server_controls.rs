@@ -16,6 +16,7 @@ use super::{Controls, browser, hud_style, scene, settings};
 use crate::client::hud_style::Button;
 use crate::net::radar::EnemyMap;
 use crate::net::{self, Match, Phase, Score};
+use crate::sim::tuning::{Knob, Tuning};
 use crate::sim::{Player, Range};
 use crate::weather::{Environment, TIME_STEP, TimeOfDay, Weather};
 use bevy::input::keyboard::{Key, KeyboardInput};
@@ -44,11 +45,31 @@ const TEAM_KILL_CHOICES: [u8; 3] = [15, 30, 50];
 /// The server drops a command within a second of the last one. Quick presses
 /// of the clock's arrows add up and go out as one command this far apart.
 const ORDER_GAP: Duration = Duration::from_millis(1100);
-/// Times a time of day is sent before the menu gives up on it.
+/// Times a time of day or a tuning is sent before the menu gives up on it.
 const TIME_SENDS: u8 = 3;
+
+/// The menu's pages: running the match, and testing the game.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tab {
+    #[default]
+    Match,
+    Diagnostics,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AdminAction {
+    Tab(Tab),
+    /// Move a tuned value one step down or up.
+    Less(Knob),
+    More(Knob),
+    /// Open or close a tuned value for typing.
+    Type(Knob),
+    ResetTuning,
+    /// Draw bullet impacts in red.
+    RedImpacts,
+    /// This admin's own ammunition and utility never run out.
+    Endless,
+    Heal,
     MatchStart,
     Iff(net::Iff),
     /// Which enemies the minimap shows.
@@ -78,13 +99,13 @@ pub enum AdminAction {
     /// Open or close the mode dropdown.
     Modes,
     PickMode(&'static str),
-    SwitchMode,
     /// Open or close the map dropdown.
     Maps,
     Pick(usize),
     PreviousMaps,
     NextMaps,
-    SwitchMap,
+    /// Go to the picked map, mode or both, in one restart.
+    Switch,
     EditMap,
     Kick(usize),
     Login,
@@ -105,18 +126,26 @@ pub enum AdminAction {
 }
 
 // Offline and online tools overlap at noclip and calibration.
-const TOOLS: [AdminAction; 6] = [
+const TOOLS: [AdminAction; 7] = [
     AdminAction::Reveal,
     AdminAction::ResetRange,
     AdminAction::Noclip,
     AdminAction::Calibration,
+    AdminAction::RedImpacts,
     AdminAction::Diagnostics,
     AdminAction::Inspect,
 ];
 
+/// Diagnostic options shown with a box to tick.
+const CHECKS: [AdminAction; 3] = [
+    AdminAction::RedImpacts,
+    AdminAction::Endless,
+    AdminAction::Heal,
+];
+
 pub fn tools(offline: bool, admin: bool) -> &'static [AdminAction] {
     match (offline, admin) {
-        (true, _) => &TOOLS[..4],
+        (true, _) => &TOOLS[..5],
         (false, true) => &TOOLS[2..],
         (false, false) => &[],
     }
@@ -144,6 +173,10 @@ pub(super) fn use_tool(
         AdminAction::Diagnostics => {
             c.diagnostics = !c.diagnostics;
             format!("Diagnostics information {}.", on(c.diagnostics))
+        }
+        AdminAction::RedImpacts => {
+            c.red_impacts = !c.red_impacts;
+            format!("Red bullet impacts {}.", on(c.red_impacts))
         }
         AdminAction::Inspect if !can_inspect => {
             "Enter /login <password> in the console to unlock shot inspection.".into()
@@ -194,6 +227,7 @@ pub(super) fn revoke(offline: bool, admin: bool, p: &mut Player, c: &mut Control
     c.reveal &= allowed.contains(&AdminAction::Reveal);
     c.diagnostics &= allowed.contains(&AdminAction::Diagnostics);
     c.debug &= allowed.contains(&AdminAction::Inspect);
+    c.red_impacts &= allowed.contains(&AdminAction::RedImpacts);
     p.calibration &= allowed.contains(&AdminAction::Calibration);
     c.noclip &= allowed.contains(&AdminAction::Noclip);
 }
@@ -202,20 +236,22 @@ impl AdminAction {
     pub fn is_disruptive(self) -> bool {
         matches!(
             self,
-            Self::MatchRestart
-                | Self::MatchEnd
-                | Self::SwitchMode
-                | Self::SwitchMap
-                | Self::Kick(_)
-                | Self::Logout
+            Self::MatchRestart | Self::MatchEnd | Self::Switch | Self::Kick(_) | Self::Logout
         )
     }
 
     pub fn label(self) -> &'static str {
         match self {
+            Self::Tab(Tab::Match) => "Match",
+            Self::Tab(Tab::Diagnostics) => "Diagnostics",
+            Self::Type(knob) => knob.label(),
+            Self::ResetTuning => "Reset to Defaults",
+            Self::RedImpacts => "Red Bullet Impacts",
+            Self::Endless => "Infinite Ammo",
+            Self::Heal => "Heal Player",
             Self::TimeOfDay(time) => time.label(),
-            Self::Earlier => "<<",
-            Self::Later => ">>",
+            Self::Earlier | Self::Less(_) => "<<",
+            Self::Later | Self::More(_) => ">>",
             Self::Clock => "Clock",
             Self::Weather(weather) => weather.label(),
             Self::Iff(mode) => mode.label(),
@@ -251,12 +287,11 @@ impl AdminAction {
                 .iter()
                 .find(|(s, _)| *s == slug)
                 .map_or(slug, |(_, label)| *label),
-            Self::SwitchMode => "Switch Mode",
             Self::Maps => "Map",
             Self::Pick(_) => "Pick map",
             Self::NextMaps => "Next",
             Self::PreviousMaps => "Prev",
-            Self::SwitchMap => "Switch Map",
+            Self::Switch => "Apply Map & Mode",
             Self::EditMap => "Toggle Edit (F7)",
             Self::Kick(_) => "Kick",
             Self::Login => "Log In",
@@ -282,6 +317,8 @@ pub(super) enum Field {
     WinningScore,
     /// A time of day, as `14:30`.
     Time,
+    /// A tuned value, as `16.5`.
+    Knob(Knob),
 }
 
 impl Field {
@@ -290,6 +327,7 @@ impl Field {
         match self {
             Self::WinningScore => c.is_ascii_digit(),
             Self::Time => c.is_ascii_digit() || c == ':',
+            Self::Knob(_) => c.is_ascii_digit() || c == '.',
             Self::Login | Self::NewPassword => c.is_ascii_graphic(),
         }
     }
@@ -298,10 +336,23 @@ impl Field {
     fn limit(self) -> usize {
         match self {
             Self::WinningScore => net::TEAM_KILLS_MAX.to_string().len(),
-            Self::Time => "00:00".len(),
+            Self::Time | Self::Knob(_) => "00:00".len(),
             Self::Login | Self::NewPassword => PASSWORD_LIMIT,
         }
     }
+}
+
+/// Tuned values on their way to the server.
+struct PendingTuning {
+    tuning: Tuning,
+    sends: u8,
+}
+
+/// A one-off test order, waiting for the server to take another command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TestOrder {
+    Endless(bool),
+    Heal,
 }
 
 /// A time of day on its way to the server.
@@ -313,6 +364,7 @@ struct PendingTime {
 #[derive(Resource, Default)]
 pub(super) struct ServerControls {
     pub open: bool,
+    pub tab: Tab,
     pub pending_confirm: Option<AdminAction>,
     pub feedback: String,
     /// The mode picked in the dropdown, if it differs from the current one.
@@ -334,6 +386,13 @@ pub(super) struct ServerControls {
     /// The server's time of day, and the one asked of it.
     live_time: TimeOfDay,
     pending_time: Option<PendingTime>,
+    /// The tuned value being typed.
+    tuned: Option<Knob>,
+    /// The tuning and endless ammunition in force, and what was asked.
+    live_tuning: Tuning,
+    live_endless: bool,
+    pending_tuning: Option<PendingTuning>,
+    tests: std::collections::VecDeque<TestOrder>,
     /// When the last command went out.
     last_order: Option<Instant>,
     pub typed: String,
@@ -356,7 +415,7 @@ impl ServerControls {
             .is_some_and(|s| s == current || !maps.contains(s))
         {
             self.choice = None;
-            if self.pending_confirm == Some(AdminAction::SwitchMap) {
+            if self.pending_confirm == Some(AdminAction::Switch) {
                 self.pending_confirm = None;
                 self.feedback.clear();
             }
@@ -367,6 +426,32 @@ impl ServerControls {
         self.maps = maps.to_vec();
         self.map_start = 0;
         true
+    }
+
+    /// Close every open text field.
+    fn stop_typing(&mut self) {
+        self.changing = false;
+        self.scoring = false;
+        self.timing = false;
+        self.tuned = None;
+        self.typed.clear();
+    }
+
+    /// Say what `Apply Map & Mode` would now do.
+    fn describe_switch(&mut self) {
+        let mode = self
+            .mode_choice
+            .map(|slug| AdminAction::PickMode(slug).label().to_owned());
+        let map = self
+            .choice
+            .as_deref()
+            .map(|slug| super::match_lobby::map_label(slug).to_string());
+        let picked: Vec<_> = [map, mode].into_iter().flatten().collect();
+        self.feedback = format!(
+            "Picked {}. '{}' changes to it in one restart.",
+            picked.join(" with "),
+            AdminAction::Switch.label()
+        );
     }
 
     /// Handle a button. Disruptive actions need a second click; returns the
@@ -393,15 +478,63 @@ impl ServerControls {
             AdminAction::PickMode(slug) => {
                 self.mode_choice = Some(slug);
                 self.modes_open = false;
+                self.describe_switch();
                 return None;
             }
-            AdminAction::SwitchMode => match self.mode_choice {
-                Some(slug) => format!("/mode {slug}"),
-                None => {
-                    self.feedback = "Pick another mode in the dropdown first.".into();
-                    return None;
+            AdminAction::Tab(tab) => {
+                self.tab = tab;
+                self.modes_open = false;
+                self.maps_open = false;
+                self.stop_typing();
+                return None;
+            }
+            AdminAction::Less(knob) | AdminAction::More(knob) => {
+                self.stop_typing();
+                let more = action == AdminAction::More(knob);
+                self.ask_tuning(self.shown_tuning().stepped(knob, more), knob);
+                return None;
+            }
+            AdminAction::Type(knob) => {
+                let open = self.tuned != Some(knob);
+                self.stop_typing();
+                if open {
+                    self.tuned = Some(knob);
+                    self.feedback = format!("Type a value for {} and press Enter.", knob.label());
                 }
-            },
+                return None;
+            }
+            AdminAction::ResetTuning => {
+                self.stop_typing();
+                self.feedback = "Back to the normal values.".into();
+                self.pending_tuning = Some(PendingTuning {
+                    tuning: Tuning::default(),
+                    sends: 0,
+                });
+                return None;
+            }
+            AdminAction::Endless => {
+                // The newest order counts, so quick clicks still toggle.
+                let on = self
+                    .tests
+                    .iter()
+                    .rev()
+                    .find_map(|order| match order {
+                        TestOrder::Endless(on) => Some(*on),
+                        TestOrder::Heal => None,
+                    })
+                    .unwrap_or(self.live_endless);
+                self.tests.retain(|order| *order == TestOrder::Heal);
+                self.tests.push_back(TestOrder::Endless(!on));
+                self.feedback = format!("Infinite ammo {}.", if on { "off" } else { "on" });
+                return None;
+            }
+            AdminAction::Heal => {
+                if !self.tests.contains(&TestOrder::Heal) {
+                    self.tests.push_back(TestOrder::Heal);
+                }
+                self.feedback = "Restoring your health.".into();
+                return None;
+            }
             AdminAction::Maps => {
                 self.maps_open = !self.maps_open;
                 if self.maps_open {
@@ -422,20 +555,19 @@ impl ServerControls {
             AdminAction::Pick(index) => {
                 self.choice = Some(self.maps.get(index)?.clone());
                 self.maps_open = false;
+                self.describe_switch();
                 return None;
             }
             AdminAction::Password => {
-                self.changing = !self.changing;
-                self.scoring = false;
-                self.timing = false;
-                self.typed.clear();
+                let open = !self.changing;
+                self.stop_typing();
+                self.changing = open;
                 return None;
             }
             AdminAction::CustomKills => {
-                self.scoring = !self.scoring;
-                self.changing = false;
-                self.timing = false;
-                self.typed.clear();
+                let open = !self.scoring;
+                self.stop_typing();
+                self.scoring = open;
                 if self.scoring {
                     self.feedback = format!(
                         "Type a winning score from 1 to {} and press Enter.",
@@ -446,10 +578,12 @@ impl ServerControls {
             }
             AdminAction::Login => return self.submit(Field::Login),
             AdminAction::EditMap => "/edit".into(),
-            AdminAction::SwitchMap => match &self.choice {
-                Some(slug) => format!("/map {slug}"),
-                None => {
-                    self.feedback = "Pick another map in the dropdown first.".into();
+            AdminAction::Switch => match (&self.choice, self.mode_choice) {
+                (Some(map), Some(mode)) => format!("/map {map} {mode}"),
+                (Some(map), None) => format!("/map {map}"),
+                (None, Some(mode)) => format!("/mode {mode}"),
+                (None, None) => {
+                    self.feedback = "Pick another map or mode in the dropdowns first.".into();
                     return None;
                 }
             },
@@ -477,10 +611,9 @@ impl ServerControls {
                 return None;
             }
             AdminAction::Clock => {
-                self.timing = !self.timing;
-                self.changing = false;
-                self.scoring = false;
-                self.typed.clear();
+                let open = !self.timing;
+                self.stop_typing();
+                self.timing = open;
                 if self.timing {
                     self.feedback = "Type a time such as 14:30 and press Enter.".into();
                 }
@@ -507,6 +640,7 @@ impl ServerControls {
             AdminAction::RemoveAllBots => "/bots remove all".into(),
             // Range tools act on this client; see [`use_tool`].
             AdminAction::Reveal
+            | AdminAction::RedImpacts
             | AdminAction::Inspect
             | AdminAction::Diagnostics
             | AdminAction::Calibration
@@ -559,6 +693,88 @@ impl ServerControls {
         ))
     }
 
+    /// The tuned values the menu shows: those asked for, else the server's.
+    fn shown_tuning(&self) -> Tuning {
+        self.pending_tuning
+            .as_ref()
+            .map_or(self.live_tuning, |pending| pending.tuning)
+    }
+
+    fn ask_tuning(&mut self, tuning: Tuning, knob: Knob) {
+        self.feedback = format!("{}: {}", knob.label(), tuning.text(knob));
+        self.pending_tuning = Some(PendingTuning { tuning, sends: 0 });
+    }
+
+    /// Follow the values in force. Returns the next command that brings the
+    /// server to the ones asked for, or a waiting test order, once the server
+    /// will take another command.
+    fn due_test(&mut self, tuning: Tuning, endless: bool, now: Instant) -> Option<String> {
+        (self.live_tuning, self.live_endless) = (tuning, endless);
+        if self
+            .last_order
+            .is_some_and(|last| now.duration_since(last) < ORDER_GAP)
+        {
+            return None;
+        }
+        // A test order goes first: it is one press, the values may be many.
+        if let Some(order) = self.tests.pop_front() {
+            self.last_order = Some(now);
+            return Some(match order {
+                TestOrder::Endless(true) => "/ammo on".into(),
+                TestOrder::Endless(false) => "/ammo off".into(),
+                TestOrder::Heal => "/heal".into(),
+            });
+        }
+        let pending = self.pending_tuning.as_mut()?;
+        if pending.tuning == tuning {
+            self.pending_tuning = None;
+            return None;
+        }
+        if pending.sends == TIME_SENDS {
+            self.pending_tuning = None;
+            self.feedback = "The server did not change the value.".into();
+            return None;
+        }
+        pending.sends += 1;
+        self.last_order = Some(now);
+        if pending.tuning == Tuning::default() {
+            return Some("/tune reset".into());
+        }
+        let mut command = String::from("/tune");
+        for knob in pending.tuning.changes(tuning) {
+            let change = format!(" {}={}", knob.slug(), pending.tuning.number(knob));
+            // What does not fit goes out with the next command.
+            if command.len() + change.len() <= net::chat::LIMIT {
+                command += &change;
+            }
+        }
+        Some(command)
+    }
+
+    /// Offline there is no server to ask: change the player at once.
+    fn test_offline(&mut self, p: &mut Player) {
+        if let Some(pending) = self.pending_tuning.take() {
+            p.tuning = pending.tuning;
+        }
+        for order in self.tests.drain(..) {
+            match order {
+                TestOrder::Endless(on) => p.endless = on,
+                TestOrder::Heal => {
+                    p.health.restore();
+                }
+            }
+        }
+        (self.live_tuning, self.live_endless) = (p.tuning, p.endless);
+    }
+
+    /// What a tuned value between its arrows reads.
+    fn knob_text(&self, knob: Knob) -> String {
+        if self.tuned == Some(knob) {
+            return format!("{}_", self.typed);
+        }
+        self.shown_tuning().text(knob)
+    }
+
     /// What the clock between the arrows reads.
     fn clock_text(&self) -> String {
         if self.timing {
@@ -594,6 +810,16 @@ impl ServerControls {
                     None => {
                         self.feedback = "A time runs from 00:00 to 23:59, such as 14:30.".into();
                     }
+                }
+                return None;
+            }
+            Field::Knob(knob) => {
+                match self.shown_tuning().with(knob, &typed) {
+                    Ok(tuning) => {
+                        self.tuned = None;
+                        self.ask_tuning(tuning, knob);
+                    }
+                    Err(why) => self.feedback = why,
                 }
                 return None;
             }
@@ -652,7 +878,8 @@ impl ServerControls {
             (false, _, _) => Some(Field::Login),
             (true, true, _) => Some(Field::NewPassword),
             (true, false, true) => Some(Field::WinningScore),
-            (true, false, false) => self.timing.then_some(Field::Time),
+            (true, false, false) if self.timing => Some(Field::Time),
+            (true, false, false) => self.tuned.map(Field::Knob),
         }
     }
 }
@@ -709,6 +936,13 @@ pub(super) fn round_controls_view(
 
 #[derive(Component)]
 pub(super) struct ToolsView;
+#[derive(Component)]
+pub(super) struct TabBar;
+#[derive(Component)]
+pub(super) struct KnobText(Knob);
+/// The box before a diagnostic option, ticked while it is on.
+#[derive(Component)]
+pub(super) struct CheckText(AdminAction);
 #[derive(Component)]
 pub(super) struct Title;
 #[derive(Component)]
@@ -915,6 +1149,52 @@ fn clock_field(accent: Color) -> impl Bundle {
     )
 }
 
+/// A tuned value between its arrows. A press on the value opens it for typing.
+fn knob_row(parent: &mut ChildSpawnerCommands, knob: Knob, muted: Color, accent: Color) {
+    parent.spawn(row()).with_children(|row| {
+        row.spawn((
+            label(knob.label(), 12., muted),
+            Node {
+                width: px(214),
+                ..default()
+            },
+        ));
+        row.spawn(chip(AdminAction::Less(knob), accent));
+        row.spawn((
+            Button,
+            ControlBtn(AdminAction::Type(knob)),
+            Node {
+                width: px(92),
+                justify_content: JustifyContent::Center,
+                padding: UiRect::axes(px(6), px(4)),
+                border: UiRect::all(px(1.)),
+                ..default()
+            },
+            BackgroundColor(BUTTON_BACKGROUND),
+            BorderColor::all(accent),
+            children![(KnobText(knob), label("", 12., hud_style::MENU_TEXT))],
+        ));
+        row.spawn(chip(AdminAction::More(knob), accent));
+    });
+}
+
+/// An option with a box to tick.
+fn check(action: AdminAction, accent: Color) -> impl Bundle {
+    (
+        Button,
+        ControlBtn(action),
+        Node {
+            padding: UiRect::axes(px(10), px(6)),
+            border: UiRect::all(px(1.)),
+            flex_shrink: 0.,
+            ..default()
+        },
+        BackgroundColor(BUTTON_BACKGROUND),
+        BorderColor::all(accent),
+        children![(CheckText(action), label("", 13., hud_style::MENU_TEXT))],
+    )
+}
+
 /// A section title with a rule under it.
 fn heading(text: &str, color: Color) -> impl Bundle {
     (
@@ -1026,6 +1306,11 @@ pub(super) fn setup(mut commands: Commands) {
             .with_children(|row| {
                 row.spawn((Title, label("SERVER CONTROLS (ADMIN)", 16., amber)));
                 row.spawn(chip(AdminAction::Close, calm));
+            });
+            root.spawn((TabBar, row())).with_children(|row| {
+                for tab in [Tab::Match, Tab::Diagnostics] {
+                    row.spawn(btn(AdminAction::Tab(tab), amber));
+                }
             });
             root.spawn((
                 LoginView,
@@ -1186,11 +1471,10 @@ pub(super) fn setup(mut commands: Commands) {
                         });
                         columns.spawn(column()).with_children(|right| {
                             right.spawn(heading("MAPS & MODE", amber));
-                            // Mode dropdown (live /mode switch)
+                            // Mode and map dropdowns, applied together
                             right.spawn(row()).with_children(|row| {
                                 row.spawn(btn(AdminAction::Modes, calm))
                                     .with_child((DropdownLabel::Mode, label("", 13., amber)));
-                                row.spawn(btn(AdminAction::SwitchMode, warn));
                             });
                             right.spawn((ModeList, dropdown())).with_children(|list| {
                                 for (slug, _) in MODES {
@@ -1201,10 +1485,12 @@ pub(super) fn setup(mut commands: Commands) {
                             right.spawn(row()).with_children(|row| {
                                 row.spawn(btn(AdminAction::Maps, calm))
                                     .with_child((DropdownLabel::Map, label("", 13., amber)));
-                                row.spawn(btn(AdminAction::SwitchMap, warn));
                                 row.spawn(btn(AdminAction::EditMap, calm));
                             });
                             right.spawn((MapList, dropdown()));
+                            right.spawn(row()).with_children(|row| {
+                                row.spawn(btn(AdminAction::Switch, warn));
+                            });
                             setting(right, "TIME OF DAY", muted, |row| {
                                 for time in TimeOfDay::ALL {
                                     row.spawn(chip(AdminAction::TimeOfDay(time), calm));
@@ -1256,19 +1542,61 @@ pub(super) fn setup(mut commands: Commands) {
                         });
                     });
             });
-            // Occasional tools sit apart, below the match controls (#330).
+            // Testing the game sits on its own page, apart from the match.
             root.spawn((
                 ToolsView,
                 Node {
-                    padding: UiRect::top(px(8)),
-                    border: UiRect::top(px(1)),
+                    flex_direction: FlexDirection::Column,
+                    row_gap: px(8),
                     ..default()
                 },
-                BorderColor::all(hud_style::BORDER_NORMAL),
             ))
             .with_children(|tools| {
-                setting(tools, "DIAGNOSTICS", muted, |row| {
-                    for action in TOOLS {
+                tools
+                    .spawn(Node {
+                        column_gap: px(24),
+                        align_items: AlignItems::FlexStart,
+                        ..default()
+                    })
+                    .with_children(|columns| {
+                        columns.spawn(column()).with_children(|left| {
+                            left.spawn(heading("MOVEMENT", amber));
+                            for knob in &Knob::ALL[..7] {
+                                knob_row(left, *knob, muted, calm);
+                            }
+                        });
+                        columns.spawn(column()).with_children(|right| {
+                            right.spawn(heading("GRENADES", amber));
+                            for knob in &Knob::ALL[7..] {
+                                knob_row(right, *knob, muted, calm);
+                                if *knob == Knob::ThrowDistance {
+                                    right.spawn(label(
+                                        "Normally frag 42.7 m, smoke 28.0 m. A change sets both.",
+                                        11.,
+                                        muted,
+                                    ));
+                                }
+                            }
+                            right.spawn(row()).with_children(|row| {
+                                row.spawn(btn(AdminAction::ResetTuning, warn));
+                            });
+                            right.spawn(heading("TESTING", amber));
+                            right
+                                .spawn(Node {
+                                    flex_wrap: FlexWrap::Wrap,
+                                    row_gap: px(6),
+                                    ..row()
+                                })
+                                .with_children(|row| {
+                                    for action in CHECKS {
+                                        row.spawn(check(action, calm));
+                                    }
+                                });
+                        });
+                    });
+                tools.spawn(heading("TOOLS", amber));
+                tools.spawn(row()).with_children(|row| {
+                    for action in TOOLS.into_iter().filter(|a| !CHECKS.contains(a)) {
                         let accent = if action == AdminAction::ResetRange {
                             warn
                         } else {
@@ -1401,10 +1729,7 @@ pub(super) fn update(
         state.pending_confirm = None;
         state.modes_open = false;
         state.maps_open = false;
-        state.changing = false;
-        state.scoring = false;
-        state.timing = false;
-        state.typed.clear();
+        state.stop_typing();
     }
 
     nodes.p0().display = if state.open {
@@ -1435,7 +1760,12 @@ pub(super) fn update(
     let changed = state.sync_maps(maps, current_slug);
     let start = state.map_start;
     let mut orders = vec![];
-    match state.field(admin).filter(|_| !offline) {
+    let field = if offline {
+        state.tuned.map(Field::Knob)
+    } else {
+        state.field(admin)
+    };
+    match field {
         Some(field) if type_into(&mut state.typed, field, &mut keyboard) => {
             orders.extend(state.submit(field));
         }
@@ -1482,7 +1812,11 @@ pub(super) fn update(
     } else {
         Display::Flex
     };
-    nodes.p2().display = if admin { Display::Flex } else { Display::None };
+    nodes.p2().display = if admin && state.tab == Tab::Match {
+        Display::Flex
+    } else {
+        Display::None
+    };
     let Some(link) = link.as_deref_mut() else {
         nodes.p0().display = if state.open {
             Display::Flex
@@ -1584,7 +1918,7 @@ pub(super) fn update(
         match kind {
             Field::NewPassword => boxes.push((parent.parent(), state.changing)),
             Field::WinningScore => boxes.push((parent.parent(), state.scoring)),
-            Field::Login | Field::Time => {}
+            Field::Login | Field::Time | Field::Knob(_) => {}
         }
     }
     for (entity, shown) in boxes {
@@ -1599,6 +1933,8 @@ pub(super) fn update(
     for (ControlBtn(action), mut colour) in &mut buttons {
         let shade = if state.pending_confirm == Some(*action) {
             ARMED
+        } else if *action == AdminAction::Tab(state.tab) {
+            LIT
         } else if selected(
             *action,
             game.as_ref(),
@@ -1608,10 +1944,10 @@ pub(super) fn update(
             link.environment(),
         ) {
             LIT
-        } else if matches!(
-            (action, state.mode_choice, state.choice.as_ref()),
-            (AdminAction::SwitchMode, None, _) | (AdminAction::SwitchMap, _, None)
-        ) {
+        } else if *action == AdminAction::Switch
+            && state.mode_choice.is_none()
+            && state.choice.is_none()
+        {
             DISABLED
         } else if TOOLS.contains(action) {
             continue; // lit by `tools_view`
@@ -1655,6 +1991,52 @@ pub(super) fn clock(
     }
 }
 
+/// Sends the values and test orders of the Diagnostics page, or applies them
+/// at once offline, and shows what is in force.
+pub(super) fn diagnostics(
+    mut link: Option<ResMut<net::Client>>,
+    mut state: ResMut<ServerControls>,
+    mut player: ResMut<Player>,
+    controls: Res<Controls>,
+    mut knobs: Query<(&KnobText, &mut Text)>,
+    mut checks: Query<(&CheckText, &mut Text), Without<KnobText>>,
+) {
+    match link.as_mut() {
+        None => state.test_offline(&mut player),
+        Some(link) if link.error.is_none() && !link.retrying() && link.admin() => {
+            let (tuning, endless) = (link.tuning(), link.endless());
+            if let Some(order) = state.due_test(tuning, endless, Instant::now()) {
+                link.say(order);
+            }
+        }
+        Some(_) => {
+            state.pending_tuning = None;
+            state.tests.clear();
+        }
+    }
+    if !state.open {
+        return;
+    }
+    for (KnobText(knob), mut text) in &mut knobs {
+        let shown = state.knob_text(*knob);
+        if text.0 != shown {
+            text.0 = shown;
+        }
+    }
+    for (CheckText(action), mut text) in &mut checks {
+        let on = match action {
+            AdminAction::RedImpacts => controls.red_impacts,
+            AdminAction::Endless => state.live_endless,
+            // Ticked at full health; a wound clears it, a click heals again.
+            _ => player.health.hp > 0 && !player.health.needs_treatment(),
+        };
+        let shown = format!("[{}] {}", if on { "x" } else { " " }, action.label());
+        if text.0 != shown {
+            text.0 = shown;
+        }
+    }
+}
+
 /// Shows the range tools this session may use, lit while on (#288).
 pub(super) fn tools_view(
     link: Option<Res<net::Client>>,
@@ -1662,6 +2044,7 @@ pub(super) fn tools_view(
     controls: Res<Controls>,
     player: Res<Player>,
     mut view: Single<&mut Node, With<ToolsView>>,
+    mut tabs: Single<&mut Node, (With<TabBar>, Without<ToolsView>, Without<ControlBtn>)>,
     mut title: Single<&mut Text, With<Title>>,
     mut buttons: Query<(&ControlBtn, &mut Node, &mut BackgroundColor), Without<ToolsView>>,
 ) {
@@ -1670,11 +2053,10 @@ pub(super) fn tools_view(
     }
     let offline = link.is_none();
     let allowed = tools(offline, link.as_deref().is_some_and(net::Client::admin));
-    view.display = if allowed.is_empty() {
-        Display::None
-    } else {
-        Display::Flex
-    };
+    let shown = |on: bool| if on { Display::Flex } else { Display::None };
+    // Offline there is no match to run, so the tools are the only page.
+    tabs.display = shown(!offline && !allowed.is_empty());
+    view.display = shown(offline || !allowed.is_empty() && state.tab == Tab::Diagnostics);
     let heading = if offline {
         "RANGE TOOLS (OFFLINE)"
     } else {
@@ -1688,6 +2070,7 @@ pub(super) fn tools_view(
             AdminAction::Reveal => controls.reveal,
             AdminAction::Inspect => controls.debug,
             AdminAction::Diagnostics => controls.diagnostics,
+            AdminAction::RedImpacts => controls.red_impacts,
             AdminAction::Calibration => player.calibration,
             AdminAction::Noclip => controls.noclip,
             AdminAction::ResetRange => false,
@@ -1720,14 +2103,14 @@ mod tests {
         assert!(ctrl.sync_maps(&maps, "range"));
         assert!(ctrl.maps_open);
         ctrl.trigger(AdminAction::Pick(0));
-        assert_eq!(ctrl.trigger(AdminAction::SwitchMap), None);
+        assert_eq!(ctrl.trigger(AdminAction::Switch), None);
         maps.insert(0, "abbey".into());
         ctrl.sync_maps(&maps, "range");
         assert_eq!(
-            ctrl.trigger(AdminAction::SwitchMap).as_deref(),
+            ctrl.trigger(AdminAction::Switch).as_deref(),
             Some("/map alley")
         );
-        ctrl.trigger(AdminAction::SwitchMap);
+        ctrl.trigger(AdminAction::Switch);
         maps.remove(1);
         ctrl.sync_maps(&maps, "range");
         assert_eq!(ctrl.choice, None);
@@ -1750,24 +2133,30 @@ mod tests {
         assert!(ctrl.modes_open);
         ctrl.trigger(AdminAction::PickMode("team"));
         assert!(!ctrl.modes_open);
-        assert_eq!(ctrl.trigger(AdminAction::SwitchMode), None);
-        assert_eq!(ctrl.pending_confirm, Some(AdminAction::SwitchMode));
+        assert_eq!(ctrl.trigger(AdminAction::Switch), None);
+        assert_eq!(ctrl.pending_confirm, Some(AdminAction::Switch));
         assert_eq!(
-            ctrl.trigger(AdminAction::SwitchMode).as_deref(),
+            ctrl.trigger(AdminAction::Switch).as_deref(),
             Some("/mode team")
         );
         assert_eq!(ctrl.pending_confirm, None);
 
-        // Switching map needs a pick from the dropdown, then two clicks.
+        // With a map picked as well, one restart changes both.
         ctrl.trigger(AdminAction::Maps);
         assert!(ctrl.maps_open);
         ctrl.sync_maps(&["castle".into()], "range");
         ctrl.trigger(AdminAction::Pick(0));
         assert!(!ctrl.maps_open);
-        assert_eq!(ctrl.trigger(AdminAction::SwitchMap), None);
-        assert_eq!(ctrl.pending_confirm, Some(AdminAction::SwitchMap));
+        assert_eq!(ctrl.trigger(AdminAction::Switch), None);
+        assert_eq!(ctrl.pending_confirm, Some(AdminAction::Switch));
         assert_eq!(
-            ctrl.trigger(AdminAction::SwitchMap).as_deref(),
+            ctrl.trigger(AdminAction::Switch).as_deref(),
+            Some("/map castle team")
+        );
+        ctrl.mode_choice = None;
+        ctrl.trigger(AdminAction::Switch);
+        assert_eq!(
+            ctrl.trigger(AdminAction::Switch).as_deref(),
             Some("/map castle")
         );
         assert_eq!(ctrl.pending_confirm, None);
@@ -1961,11 +2350,11 @@ mod tests {
         );
         assert_eq!(
             tools(false, true),
-            &[Noclip, Calibration, Diagnostics, Inspect]
+            &[Noclip, Calibration, RedImpacts, Diagnostics, Inspect]
         );
         assert_eq!(
             tools(true, false),
-            &[Reveal, ResetRange, Noclip, Calibration]
+            &[Reveal, ResetRange, Noclip, Calibration, RedImpacts]
         );
         for action in TOOLS {
             assert!(
@@ -2116,6 +2505,85 @@ mod tests {
         let sent = (4..20).filter(|&s| ctrl.due_time(at(7, 0), ms(s * 1200)).is_some());
         assert_eq!(sent.count(), usize::from(TIME_SENDS));
         assert_eq!(ctrl.clock_text(), "07:00");
+    }
+
+    #[test]
+    fn tuning_presses_add_up_and_test_orders_wait_their_turn() {
+        let start = Instant::now();
+        let ms = |n| start + Duration::from_millis(n);
+        let mut ctrl = ServerControls::default();
+        let mut live = Tuning::default();
+        assert_eq!(ctrl.knob_text(Knob::SprintForward), "16.2 km/h");
+        // Quick presses on two values show at once and go out as one command.
+        for action in [
+            AdminAction::More(Knob::SprintForward),
+            AdminAction::More(Knob::SprintForward),
+            AdminAction::Less(Knob::Shuffle),
+        ] {
+            assert_eq!(ctrl.trigger(action), None);
+        }
+        assert_eq!(ctrl.knob_text(Knob::SprintForward), "17.2 km/h");
+        let sent = ctrl.due_test(live, false, ms(0)).unwrap();
+        assert_eq!(sent, "/tune sprint=17.2 shuffle=4.6");
+        live = live.order(sent.trim_start_matches("/tune")).unwrap();
+        // A heal and the ammunition wait out the server's throttle.
+        ctrl.trigger(AdminAction::Heal);
+        ctrl.trigger(AdminAction::Endless);
+        assert_eq!(ctrl.due_test(live, false, ms(500)), None);
+        let mut next = |at| ctrl.due_test(live, false, ms(at));
+        assert_eq!(next(1100).as_deref(), Some("/heal"));
+        assert_eq!(next(2200).as_deref(), Some("/ammo on"));
+        assert_eq!(next(3300), None);
+        // Two quick clicks end where they began.
+        assert_eq!(ctrl.due_test(live, true, ms(3400)), None);
+        ctrl.trigger(AdminAction::Endless);
+        ctrl.trigger(AdminAction::Endless);
+        assert_eq!(
+            ctrl.due_test(live, true, ms(4400)).as_deref(),
+            Some("/ammo on")
+        );
+        ctrl.trigger(AdminAction::ResetTuning);
+        let sent = ctrl.due_test(live, true, ms(5500));
+        assert_eq!(sent.as_deref(), Some("/tune reset"));
+        // Every value at its longest still fits the server's line limit.
+        for knob in Knob::ALL {
+            ctrl.tuned = Some(knob);
+            let limit = if knob == Knob::JumpHeight {
+                "4.9"
+            } else {
+                "29.9"
+            };
+            ctrl.typed = limit.into();
+            assert_eq!(ctrl.submit(Field::Knob(knob)), None);
+        }
+        let asked = ctrl.shown_tuning();
+        for at in [6600, 7700] {
+            if let Some(sent) = ctrl.due_test(live, true, ms(at)) {
+                assert!(sent.len() <= net::chat::LIMIT, "{sent}");
+                live = live.order(sent.trim_start_matches("/tune")).unwrap();
+            }
+        }
+        assert_eq!(live, asked);
+    }
+
+    #[test]
+    fn typed_values_are_checked_and_work_offline_at_once() {
+        let mut ctrl = ServerControls::default();
+        let mut p = Player::default();
+        ctrl.trigger(AdminAction::Type(Knob::JumpHeight));
+        assert_eq!(ctrl.field(true), Some(Field::Knob(Knob::JumpHeight)));
+        ctrl.typed = "99".into();
+        assert_eq!(ctrl.submit(Field::Knob(Knob::JumpHeight)), None);
+        assert!(ctrl.feedback.contains("0.1 to 5.0 m"), "{}", ctrl.feedback);
+        ctrl.typed = "1.5".into();
+        ctrl.submit(Field::Knob(Knob::JumpHeight));
+        p.health.hp = 20;
+        ctrl.trigger(AdminAction::Endless);
+        ctrl.trigger(AdminAction::Heal);
+        ctrl.test_offline(&mut p);
+        assert_eq!(p.tuning.text(Knob::JumpHeight), "1.5 m");
+        assert!(p.endless && p.health.hp == 100);
+        assert_eq!(ctrl.knob_text(Knob::JumpHeight), "1.5 m");
     }
 
     #[test]
