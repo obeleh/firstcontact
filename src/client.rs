@@ -96,6 +96,8 @@ mod bamboo;
 mod cache_settings;
 #[path = "facade_batches.rs"]
 mod facade_batches;
+#[path = "indirect.rs"]
+mod indirect;
 #[path = "lagoon.rs"]
 mod lagoon;
 #[path = "level_editor.rs"]
@@ -1136,6 +1138,7 @@ fn launch(
     let volume = prefs.volume();
     let detail = prefs.graphics();
     let anti_aliasing = prefs.anti_aliasing();
+    let enhanced = indirect::Enhanced(prefs.enhanced_lighting());
     let hidden_scenery = scene::HiddenScenery {
         cull: prefs.occlusion_culling(),
     };
@@ -1150,6 +1153,8 @@ fn launch(
         .insert_resource(volume::MasterVolume::at(volume))
         .insert_resource(detail)
         .insert_resource(anti_aliasing)
+        .insert_resource(enhanced)
+        .add_plugins(indirect::plugin)
         .insert_resource(hidden_scenery)
         .insert_resource(ClearColor(scene::color(0xc3ced0)))
         .insert_resource(bevy::light::DirectionalLightShadowMap {

@@ -57,6 +57,8 @@ struct Surroundings {
     faces: [Vec4; 6],
     thumb: Vec3,
     palm: Vec3,
+    /// The flat ambient light, which enhanced lighting clears for the camera.
+    ambient: Vec3,
 }
 
 #[derive(Resource, Default)]
@@ -150,8 +152,10 @@ fn surroundings(map: &Range, eye: Vec3) -> [Vec4; 6] {
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn sample_light(
     map: Res<Range>,
+    ambient: Res<GlobalAmbientLight>,
     time: Res<Time>,
     camera: Single<&GlobalTransform, With<Camera3d>>,
     parts: Query<(&kit::ViewPart, &GlobalTransform)>,
@@ -172,6 +176,7 @@ fn sample_light(
         1. - (-time.delta_secs() * 10.).exp()
     };
     let light = probe.buffer.get_mut();
+    light.ambient = ambient.color.to_linear().to_vec3() * ambient.brightness;
     for (face, target) in light.faces.iter_mut().zip(probe.target) {
         *face = face.lerp(target, blend);
     }
