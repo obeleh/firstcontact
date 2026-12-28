@@ -550,6 +550,11 @@ impl Figure {
     /// `speed` is the soldier's velocity with their yaw taken out, and
     /// `reload` the seconds left on their reload timer.
     pub fn new(rig: &Rig, stride: f32, speed: Vec3, reload: f32) -> Self {
+        Self::with_aim(rig, stride, speed, reload, 0.)
+    }
+
+    /// Build the same moving pose for the visible soldier and hit volumes.
+    pub fn with_aim(rig: &Rig, stride: f32, speed: Vec3, reload: f32, aim: f32) -> Self {
         let movement = speed.clamp_length_max(3.) / 3.;
         // On a ladder the arms reach for the rungs and the knees lift in
         // turn (#113).
@@ -608,7 +613,7 @@ impl Figure {
             }
             (thigh, shin, pitch)
         });
-        Self {
+        let mut figure = Self {
             prone: rig.prone,
             chest: rig.chest,
             arms,
@@ -620,6 +625,40 @@ impl Figure {
             hands: [RIFLE + support, RIFLE + GRIP],
             reload,
             raise: Vec3::ZERO,
+        };
+        figure.carry(stride, speed, aim, rig.crouch);
+        figure.aimed(aim)
+    }
+
+    // Keep both hands on the weapon. Pitch about the shoulder line so
+    // neither upper arm detaches when the muzzle dips. The stock settles
+    // after each footfall, while the elbows alternate with the opposite leg.
+    fn carry(&mut self, stride: f32, speed: Vec3, aim: f32, crouch: f32) {
+        let pace = speed.xz().length();
+        let weight = smoothstep(pace / 1.6)
+            * (1. - smoothstep(aim))
+            * (1. - self.prone)
+            * (1. - smoothstep((speed.y.abs() - 0.1) / 0.25))
+            * (1. - smoothstep(self.reload.min(1. - self.reload) * 8.));
+        if weight <= 0. {
+            return;
+        }
+        let run = smoothstep((-speed.z - 1.6) / 2.8) * (1. - crouch);
+        let swing = (stride - 0.28).sin();
+        let impact = (2. * stride - 0.65).cos();
+        let pitch = (0.045 + 0.19 * run + (0.018 + 0.038 * run) * impact) * weight;
+        let pivot = shoulder(1.).midpoint(shoulder(-1.));
+        let shoulder_offset = self.arms.rotation * pivot;
+        self.arms.rotation *= Quat::from_rotation_x(-pitch);
+        self.arms.translation += shoulder_offset - self.arms.rotation * pivot;
+
+        // Swivel around each shoulder-to-hand axis. Both limb lengths and
+        // the grip stay fixed, even with the support hand farther forward.
+        for (i, side) in [-1., 1.].into_iter().enumerate() {
+            let from = shoulder(side);
+            let axis = (self.hands[i] - from).normalize();
+            let turn = weight * (0.11 + 0.14 * run) * swing;
+            self.elbows[i] = from + Quat::from_axis_angle(axis, turn) * (self.elbows[i] - from);
         }
     }
 
@@ -627,7 +666,7 @@ impl Figure {
     /// the sights). The hands go with it and the elbows lift, the firing
     /// elbow out to the side. A prone soldier already aims from the ground,
     /// and a reload keeps the rifle down (#717).
-    pub fn aimed(mut self, aim: f32) -> Self {
+    fn aimed(mut self, aim: f32) -> Self {
         let aim = smoothstep(aim) * (1. - self.prone) * smoothstep((self.reload - 0.9) / 0.1);
         if aim <= 0. {
             return self;
@@ -749,7 +788,7 @@ impl Body {
         let rig = Rig::new(height, lean, 0.);
         Self {
             root: Transform::from_translation(feet).with_rotation(yaw),
-            figure: Figure::new(&rig, stride, yaw.inverse() * speed, reload).aimed(aim),
+            figure: Figure::with_aim(&rig, stride, yaw.inverse() * speed, reload, aim),
         }
     }
 
@@ -2349,6 +2388,35 @@ mod tests {
             struck_at(&aiming, hand, Vec3::X),
             Some((Region::Forearm, false))
         );
+    }
+
+    #[test]
+    fn running_carry_keeps_shoulders_and_grip_attached_and_settles_on_aim() {
+        let rig = Rig::new(1.75, 0., 0.);
+        let speed = Vec3::NEG_Z * 4.5;
+        let rest = Figure::new(&rig, 0., Vec3::ZERO, 0.);
+        let mut dips = Vec::new();
+        for i in 0..32 {
+            let phase = i as f32 * std::f32::consts::TAU / 32.;
+            let run = Figure::new(&rig, phase, speed, 0.);
+            let aimed = Figure::with_aim(&rig, phase, speed, 0., 1.);
+            assert!(aimed.arms.rotation.abs_diff_eq(Quat::IDENTITY, 1e-5));
+            dips.push((run.arms.rotation * Vec3::NEG_Z).y);
+            for (j, side) in [-1., 1.].into_iter().enumerate() {
+                let pivot = shoulder(side);
+                assert!(on_arms(&run, pivot).abs_diff_eq(on_arms(&aimed, pivot), 1e-5));
+                let lengths = |f: &Figure| {
+                    vec2(
+                        pivot.distance(f.elbows[j]),
+                        f.elbows[j].distance(f.hands[j]),
+                    )
+                };
+                assert!(lengths(&run).abs_diff_eq(lengths(&rest), 1e-5));
+                assert_eq!(run.hands[j], rest.hands[j]);
+            }
+        }
+        assert!(dips.iter().all(|&y| y < -0.10));
+        assert!(dips[8] - dips[0] > 0.05);
     }
 
     #[test]
