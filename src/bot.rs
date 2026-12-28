@@ -78,6 +78,7 @@ pub(crate) struct SiteOrder {
     pub center: Vec2,
     pub radius: f32,
     pub guard: bool,
+    pub capture: bool,
     pub slot: usize,
 }
 
@@ -595,6 +596,9 @@ impl Bot {
         let back = (from - center).normalize_or(Vec3::Z);
         let radius = if site.guard {
             site.radius + 1.5 + 2.5 * (site.slot / 5) as f32
+        } else if site.capture && site.slot == 0 && !reroute {
+            // Send only the lead runner deeper. Keep the wings spread around the ring.
+            site.radius * 0.32
         } else {
             site.radius * 0.55
         };
@@ -2329,6 +2333,32 @@ mod tests {
     }
 
     #[test]
+    fn only_the_capture_lead_takes_the_inner_post() {
+        let map = open_field();
+        for (capture, slot, expected) in [(true, 0, 1.44), (true, 1, 2.475), (false, 0, 2.475)] {
+            let mut bot = fresh(3);
+            let site = SiteOrder {
+                center: Vec2::ZERO,
+                radius: 4.5,
+                guard: false,
+                slot,
+                capture,
+            };
+            bot.orders(
+                &map,
+                Vec3::Z * 16.,
+                slot,
+                None,
+                Squad {
+                    site: Some(site),
+                    ..default()
+                },
+            );
+            assert!((bot.attack.unwrap().at.xz().length() - expected).abs() < 0.001);
+        }
+    }
+
+    #[test]
     fn new_loss_redirects_an_exposed_approach_once_without_moving_the_objective() {
         let map = open_field();
         let mut bot = fresh(3);
@@ -2338,6 +2368,7 @@ mod tests {
                 center: Vec2::ZERO,
                 radius: 6.,
                 guard: false,
+                capture: true,
                 slot: 0,
             }),
             ..default()
@@ -2371,6 +2402,7 @@ mod tests {
             center: Vec2::ZERO,
             radius: 4.,
             guard: false,
+            capture: true,
             slot: 0,
         };
         let feet = Vec3::Z * 10.;

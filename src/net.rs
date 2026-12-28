@@ -1373,6 +1373,7 @@ impl Game {
                 center: zone.center,
                 radius: zone.radius,
                 guard: rank >= entrants,
+                capture: self.capture,
                 slot: rank,
             }
         });
