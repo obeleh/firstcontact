@@ -55,7 +55,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - run: rustup default stable
+      - run: rustup default 1.97.1
       - uses: Swatinem/rust-cache@v2.9.3
         if: runner.environment == 'github-hosted'
         with:
@@ -172,7 +172,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends g++-mingw-w64-x86-64-posix
           sudo update-alternatives --set x86_64-w64-mingw32-gcc /usr/bin/x86_64-w64-mingw32-gcc-posix
-          rustup default 1.96.0
+          rustup default 1.97.1
           rustup target add x86_64-pc-windows-gnu
       - uses: Swatinem/rust-cache@v2.9.3
         if: runner.environment == 'github-hosted'
@@ -197,7 +197,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - run: rustup default stable
+      - run: rustup default 1.97.1
       - uses: Swatinem/rust-cache@v2.9.3
         with:
           key: windows-x64
