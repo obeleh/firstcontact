@@ -1381,6 +1381,7 @@ impl Game {
             site,
             loss,
             numbers: allies.cmp(&foes),
+            team_patrol: !self.elimination && !self.capture && !self.snd,
         }
     }
 
