@@ -6,6 +6,18 @@ Read AGENTS.md and plan.md before changing the project.
 
 First Contact aims for high-quality, grounded realism. For new maps and models and changes to existing ones, follow the [visual quality requirements](AGENTS.md#visual-quality) and the [art review guide](.agents/skills/first-contact-art/SKILL.md). Review actual gameplay footage and iterate until every required view scores at least 8/10.
 
+## New surface textures
+
+Every tiled surface texture needs a parallax decision in `src/parallax.rs`. The test `every_relief_surface_on_the_bundled_maps_gets_its_depth_map` in `src/scene.rs` fails until it has one.
+
+- Add a depth map to `RELIEF` when its relief would move at least two texels at a grazing view: depth in metres ÷ world period in metres × texture width ≥ 2. Joints, seams, gaps between stones and loose ballast usually qualify.
+- For Poly Haven textures, convert the 1K displacement map of the same set to `assets/<name>-depth.png`: 8-bit greyscale, inverted so that white is deepest, stretched to the full range (`ffmpeg -i disp.png -vf "format=gray16le,negate,normalize=smoothing=0:independence=0,format=gray" -pix_fmt gray out.png`). Check the diffuse is byte-identical to the Poly Haven file so the two align. A generated texture writes its depth map from the same script and the same random draws.
+- Keep the depth at 2 cm or less: silhouettes stay flat, so deeper relief shows at edges.
+- Add the texture to `FLAT` with a reason when it is smooth, polished, fine grit over a long repeat, or already carries its relief in a normal map. Add cut-outs, decals, sky and water to the test's decor list.
+- Credit every depth map in `assets/CREDITS.md`.
+- Spawners must hand textured materials to `parallax::register` with the texture's world period, and the mesh needs UVs and tangents (`Mesh::generate_tangents`). Without tangents Bevy draws neither normal nor depth maps.
+- Compare matched screenshots with `FC_PARALLAX=0` and without, up close and at a grazing angle.
+
 ## Required commit workflow
 
 Use Conventional Commits. Install once per clone and repeat after hook changes with `python3 scripts/fc_version.py install` (Python 3.9+). Stage your changes and use `git fc-commit "fix(net): preserve queued movement"`. Never skip the hooks.

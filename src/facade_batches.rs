@@ -184,13 +184,23 @@ impl<'a> Batches<'a> {
                             })
                             .collect::<Vec<_>>();
                         mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
+                        // Tiled parts carry tangents and plain ones do not;
+                        // the batch gets its own below.
+                        mesh.remove_attribute(Mesh::ATTRIBUTE_TANGENT);
                         if let Some(batch) = &mut merged {
                             batch.merge(&mesh).expect("position, normal, UV and color");
                         } else {
                             merged = Some(mesh);
                         }
                     }
-                    merged.unwrap()
+                    let mut batch = merged.unwrap();
+                    // Normal and parallax maps on textured surfaces need them.
+                    if matches!(finish, Finish::Surface(_)) {
+                        batch
+                            .generate_tangents()
+                            .expect("batched boxes have positions, normals and UVs");
+                    }
+                    batch
                 };
                 let near = meshes.add(build(0));
                 let mut entity = commands.spawn((

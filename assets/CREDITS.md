@@ -73,7 +73,7 @@ Poly Haven CC0, 1K diffuse maps
 - [Cobblestone Square](https://polyhaven.com/a/cobblestone_square) by Rob Tuytel (1K)
 - [Painted Metal Shutter](https://polyhaven.com/a/painted_metal_shutter) by Dario Barresi, Rico Cilliers, Charlotte Baglioni (1K)
 
-The parallax depth maps come from the 1K displacement maps of the same Poly Haven CC0 sets ([licence](https://polyhaven.com/license): use, modification and redistribution permitted, attribution optional). Each was converted to 8-bit greyscale, inverted so that white is deepest, and stretched to the full range: `cobblestone_square-depth.png`, `red_brick_03-depth.png`, `large_red_bricks-depth.png`, `old_sandstone_02-depth.png`, `concrete_pavement_02-depth.png` and `grey_roof_tiles-depth.png`.
+The parallax depth maps come from the 1K displacement maps of the same Poly Haven CC0 sets ([licence](https://polyhaven.com/license): use, modification and redistribution permitted, attribution optional). Each was converted to 8-bit greyscale, inverted so that white is deepest, and stretched to the full range: `cobblestone_square-depth.png`, `red_brick_03-depth.png`, `large_red_bricks-depth.png`, `old_sandstone_02-depth.png`, `concrete_pavement_02-depth.png`, `grey_roof_tiles-depth.png`, `wood_plank_wall-depth.png`, `cracked_concrete_wall-depth.png` and `painted_metal_shutter-depth.png`. The same conversion of [Weathered Brown Planks](https://polyhaven.com/a/weathered_brown_planks) gives `wood-depth.png`, of [Grass Path 2](https://polyhaven.com/a/grass_path_2) `fc-ground-depth.png` and of [Rocky Terrain 02](https://polyhaven.com/a/rocky_terrain_02) `fc-track-depth.png`. `brick.jpg` is the 1K diffuse of Red Brick 03 and shares `red_brick_03-depth.png`.
 
 The Embassy mix in shot-embassy.ogg uses the same credited rifle recording as shot.ogg, with the reverberant tail attenuated and faded earlier.
 
@@ -157,7 +157,7 @@ Original procedural artwork created for First Contact. Run the scripts from the 
 - `scripts/make-window-textures.py` paints `limewash.png`, `casement.png` and `shopfront.png`.
 - `scripts/make-ripple-normals.py` generates `dune-normal.png` and `pool-normal.png` as linear tangent-space normals.
 - `scripts/make-map-surfaces.py` generates `cedar-post.png`, `pantile.png` and `pantile-normal.png` with NumPy and Pillow.
-- `scripts/make-gravel-texture.py` draws the Embassy warehouse's roof ballast, `gravel.png`, in pure Python.
+- `scripts/make-gravel-texture.py` draws the Embassy warehouse's roof ballast, `gravel.png`, and its parallax depth map `gravel-depth.png` in pure Python.
 - `scripts/make-date-leaf.py` draws the individual leaflets and midrib in `date-leaf.png` with Pillow.
 
 ## Shop lettering

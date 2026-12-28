@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Draws assets/gravel.png: tileable, rounded roof-ballast stones (#814, #838).
+"""Draws assets/gravel.png: tileable, rounded roof-ballast stones (#814, #838),
+and its parallax depth map assets/gravel-depth.png (white is deepest).
 
 Pure Python (no Pillow) so it runs anywhere: run from the repository root.
 Irregular stones, lit from the upper left, each casting a soft shadow into
@@ -21,6 +22,9 @@ SHADOW = (0.32, 0.38)
 
 # Dark, slightly mottled gaps of grit and dirt.
 img = [[[66 + rng.uniform(-8, 8)] * 3 for _ in range(SIZE)] for _ in range(SIZE)]
+# Height above the bed in pixels. Kept apart from the random draws, so the
+# colour texture stays the same.
+height = [[0.0] * SIZE for _ in range(SIZE)]
 
 
 def tone():
@@ -78,6 +82,8 @@ def stone(cx, cy, a):
                 continue
             rr = min(r * r, 0.999)
             h = math.sqrt(1 - rr) * flat
+            top = height[(cy + dy) % SIZE]
+            top[(cx + dx) % SIZE] += (h * b - top[(cx + dx) % SIZE]) * cover
             nx, ny = u * c - v * s, u * s + v * c
             nl = math.sqrt(nx * nx + ny * ny + h * h) or 1
             lam = max(0.0, (nx * light[0] + ny * light[1] + h * light[2]) / nl)
@@ -121,3 +127,17 @@ png = (
 with open("assets/gravel.png", "wb") as f:
     f.write(png)
 print("assets/gravel.png", len(png), "bytes")
+
+peak = max(max(row) for row in height)
+raw = b"".join(
+    b"\0" + bytes(round(255 * (1 - v / peak)) for v in row) for row in height
+)
+png = (
+    b"\x89PNG\r\n\x1a\n"
+    + chunk(b"IHDR", struct.pack(">IIBBBBB", SIZE, SIZE, 8, 0, 0, 0, 0))
+    + chunk(b"IDAT", zlib.compress(raw, 9))
+    + chunk(b"IEND", b"")
+)
+with open("assets/gravel-depth.png", "wb") as f:
+    f.write(png)
+print("assets/gravel-depth.png", len(png), "bytes")

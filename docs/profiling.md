@@ -91,8 +91,8 @@ copies, driver allocations, normals, roughness, embedded GLB art and other textu
 They do not measure total GPU or process memory.
 
 Parallax depth maps sit outside this budget. On High and Native each relief
-texture on the map adds one 1024 px single-channel chain, 1.33 MiB; Embassy
-uses all six, 8 MiB. `FC_TEXTURE_LOG=1` logs each one as it is prepared.
+texture on the map adds one 1024 px single-channel chain, 1.33 MiB; a map
+with every one of the 13 depth maps would hold about 17 MiB. `FC_TEXTURE_LOG=1` logs each one as it is prepared.
 Set `FC_PARALLAX=0` to turn parallax mapping off on every preset for a
 matched comparison.
 
