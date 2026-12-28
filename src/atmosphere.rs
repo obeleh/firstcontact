@@ -15,6 +15,8 @@ use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
 pub struct Sky {
     key: Option<(Level, Option<[u8; 32]>, Environment)>,
     pub now: Atmosphere,
+    /// The fog's glow toward the sun, for [`Sky::now`].
+    pub glow: Option<Glow>,
     /// Brightness of a lightning flash now, 0 to 1.
     pub flash: f32,
     flash_age: f32,
@@ -29,6 +31,7 @@ impl Default for Sky {
         Self {
             key: None,
             now: Atmosphere::of_map(None),
+            glow: None,
             flash: 0.,
             flash_age: 1.,
             next_flash: 6.,
@@ -298,6 +301,7 @@ pub(super) fn install(app: &mut App) {
             precipitation.after(apply),
         ),
     );
+    app.add_systems(PostUpdate, glow_fog);
 }
 
 fn setup(
@@ -333,6 +337,97 @@ fn srgb(c: [f32; 3]) -> Color {
     Color::srgb(c[0], c[1], c[2])
 }
 
+/// How the fog brightens toward the sun: the colour it gains looking
+/// straight at the sun, in the fog colour's own linear units, and how
+/// tightly that glow gathers round the sun.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Glow {
+    pub color: Vec3,
+    pub exponent: f32,
+}
+
+/// The sun glow that matches the sky dome's halo along the horizon, so fog
+/// at full strength meets the sky without a seam in any direction. An
+/// overcast dome shows no sun, and neither does its fog.
+pub fn fog_glow(a: &Atmosphere) -> Option<Glow> {
+    if a.overcast {
+        return None;
+    }
+    let sun = Vec3::from_array(a.sun_direction).normalize_or(Vec3::Y);
+    let level = vec3(sun.x, 0., sun.z);
+    let reach = level.length();
+    if reach < 1e-3 {
+        return None;
+    }
+    let level = level / reach;
+    let linear = |c: Vec3| Color::srgb(c.x, c.y, c.z).to_linear().to_vec3();
+    let tint = linear(Vec3::from_array(a.sky_tint));
+    let haze = linear(super::sky::sample_sky_rgb(-level, sun));
+    // The halo on the horizon, from under the sun round to behind the
+    // player, against the sun term `max(dot(view, sun), 0)^exponent`.
+    const STEPS: usize = 90;
+    let halo: Vec<(f32, Vec3)> = (0..=STEPS)
+        .map(|i| {
+            let turn = std::f32::consts::PI * i as f32 / STEPS as f32;
+            let view = Quat::from_rotation_y(turn) * level;
+            let sky = linear(super::sky::sample_sky_rgb(view, sun));
+            ((reach * turn.cos()).max(0.), (sky - haze).max(Vec3::ZERO) * tint)
+        })
+        .collect();
+    // The least-squares colour for each exponent; keep the closest fit.
+    (2..=128)
+        .map(|half| {
+            let exponent = half as f32 * 0.5;
+            let (mut dot, mut norm) = (Vec3::ZERO, 0.);
+            for &(cos, sky) in &halo {
+                let w = cos.powf(exponent);
+                dot += sky * w;
+                norm += w * w;
+            }
+            let color = dot / norm.max(1e-12);
+            let error: f32 = halo
+                .iter()
+                .map(|&(cos, sky)| (color * cos.powf(exponent) - sky).length_squared())
+                .sum();
+            (Glow { color, exponent }, error)
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(glow, _)| glow)
+        .filter(|glow| glow.color.max_element() > 1e-4)
+}
+
+/// The renderer multiplies the fog's sun term by the sun's light and the
+/// camera's exposure. Divide both out so the glow keeps the fog's units:
+/// eyes adapting indoors or night vision must not make it a bright wall.
+fn glow_light(glow: Option<Glow>, sun: &DirectionalLight, exposure: f32) -> Color {
+    let light = sun.color.to_linear().to_vec3() * sun.illuminance * exposure;
+    match glow {
+        Some(glow) if light.min_element() > 1e-6 => {
+            let c = glow.color / light;
+            Color::linear_rgb(c.x, c.y, c.z)
+        }
+        _ => Color::NONE,
+    }
+}
+
+/// Keeps the fog's sun glow matched to the sky as the light and exposure
+/// change. Runs after night vision and eye adaptation set the exposure.
+fn glow_fog(
+    sky: Res<Sky>,
+    sun: Query<&DirectionalLight>,
+    mut camera: Query<(&mut DistanceFog, &bevy::camera::Exposure), With<Camera3d>>,
+) {
+    let Ok(sun) = sun.single() else { return };
+    for (mut fog, exposure) in &mut camera {
+        let light = glow_light(sky.glow, sun, exposure.exposure());
+        let exponent = sky.glow.map_or(fog.directional_light_exponent, |g| g.exponent);
+        if fog.directional_light_color != light || fog.directional_light_exponent != exponent {
+            fog.directional_light_color = light;
+            fog.directional_light_exponent = exponent;
+        }
+    }
+}
+
 /// Applies the atmosphere when the map or the admin's presets change.
 fn apply(
     watch: Res<super::watch::Watch>,
@@ -357,12 +452,23 @@ fn apply(
     }
     sky.key = Some(key);
     sky.now = Atmosphere::new(map.5.environment.as_ref(), env);
+    sky.glow = fog_glow(&sky.now);
     let a = sky.now;
     for mut f in &mut fog {
         f.color = srgb(a.fog_color);
-        f.falloff = FogFalloff::Linear {
-            start: a.fog_start,
-            end: a.fog_end,
+        // The same density for light lost and light scattered in, so the
+        // haze is exactly how far each channel moves to the fog colour.
+        f.falloff = match a.fog_curve() {
+            Some(curve) => FogFalloff::AtmosphericFrom {
+                start: curve.start,
+                growth: curve.growth,
+                extinction: Vec3::from_array(curve.density),
+                inscattering: Vec3::from_array(curve.density),
+            },
+            None => FogFalloff::Linear {
+                start: a.fog_start,
+                end: a.fog_end,
+            },
         };
     }
     for (mut light, mut pose) in &mut sun {
@@ -909,5 +1015,116 @@ mod painted_art_tests {
             );
         }
         assert_eq!(materials.get(&glowing).unwrap().emissive, LinearRgba::WHITE);
+    }
+}
+
+#[cfg(test)]
+mod glow_tests {
+    use super::*;
+    use crate::weather::{Environment, TimeOfDay, Weather};
+
+    fn at(time: TimeOfDay, weather: Weather) -> Atmosphere {
+        Atmosphere::new(None, Environment { time, weather })
+    }
+
+    fn linear(c: Vec3) -> Vec3 {
+        Color::srgb(c.x, c.y, c.z).to_linear().to_vec3()
+    }
+
+    fn encode(c: Vec3) -> Vec3 {
+        let c = Color::linear_rgb(c.x, c.y, c.z).to_srgba();
+        vec3(c.red, c.green, c.blue)
+    }
+
+    /// The worst gap, in sRGB, between fog at full strength and the dome
+    /// just above the horizon, going once round the player.
+    fn horizon_seam(a: &Atmosphere) -> f32 {
+        let sun = Vec3::from_array(a.sun_direction).normalize_or(Vec3::Y);
+        let tint = linear(Vec3::from_array(a.sky_tint));
+        let level = vec3(sun.x, 0., sun.z).normalize();
+        let haze = linear(super::super::sky::sample_sky_rgb(-level, sun)) * tint;
+        let glow = fog_glow(a);
+        (0..360)
+            .map(|deg| {
+                let view = Quat::from_rotation_y((deg as f32).to_radians()) * level;
+                let sky = linear(super::super::sky::sample_sky_rgb(view, sun)) * tint;
+                let fog = haze
+                    + glow.map_or(Vec3::ZERO, |g| {
+                        g.color * view.dot(sun).max(0.).powf(g.exponent)
+                    });
+                (encode(sky) - encode(fog)).abs().max_element()
+            })
+            .fold(0., f32::max)
+    }
+
+    #[test]
+    fn far_fog_meets_the_sky_without_a_seam_round_the_horizon() {
+        let mut times = TimeOfDay::ALL.to_vec();
+        times.extend((0..48).map(|half_hour| TimeOfDay::At(half_hour * 30)));
+        for time in times {
+            for weather in [Weather::Default, Weather::Clear] {
+                let a = at(time, weather);
+                let seam = horizon_seam(&a);
+                // One power of the sun angle cannot draw the dome's tight
+                // ring round a low sun exactly; the sun's aureole covers that.
+                assert!(seam < 7. / 255., "{time:?} {weather:?}: {seam}");
+            }
+        }
+        // Plain grey fog left a bright gap under a low sun.
+        let bare = Atmosphere {
+            overcast: true,
+            ..at(TimeOfDay::Sunset, Weather::Clear)
+        };
+        assert!(horizon_seam(&bare) > 40. / 255.);
+    }
+
+    #[test]
+    fn the_haze_glows_warm_toward_a_low_sun_and_not_under_cloud() {
+        for weather in Weather::ALL {
+            let glow = fog_glow(&at(TimeOfDay::Sunset, weather));
+            let open = matches!(weather, Weather::Default | Weather::Clear);
+            assert_eq!(glow.is_some(), open, "{weather:?}");
+        }
+        let low = fog_glow(&at(TimeOfDay::Sunset, Weather::Clear)).unwrap();
+        let high = fog_glow(&at(TimeOfDay::Day, Weather::Clear)).unwrap();
+        assert!(low.color.x > low.color.z, "sunset glow is warm: {low:?}");
+        // At noon the sun stands high, so the horizon below it hardly glows.
+        let horizon = |a: Atmosphere, g: Glow| {
+            let sun = Vec3::from_array(a.sun_direction).normalize();
+            g.color.x * vec3(sun.x, 0., sun.z).length().powf(g.exponent)
+        };
+        assert!(
+            horizon(at(TimeOfDay::Sunset, Weather::Clear), low)
+                > 4. * horizon(at(TimeOfDay::Day, Weather::Clear), high)
+        );
+        // Moonlit haze stays dim, so night vision has no bright wall to amplify.
+        let night = fog_glow(&at(TimeOfDay::Night, Weather::Clear)).unwrap();
+        assert!(night.color.max_element() < 0.01, "{night:?}");
+    }
+
+    #[test]
+    fn eye_adaptation_and_night_vision_leave_the_glow_unchanged() {
+        let glow = fog_glow(&at(TimeOfDay::Dawn, Weather::Clear));
+        let sun = DirectionalLight {
+            illuminance: 21000.,
+            color: Color::srgb(1., 0.7, 0.49),
+            ..default()
+        };
+        let shown = |ev100: f32| {
+            let exposure = bevy::camera::Exposure { ev100 }.exposure();
+            let light = sun.color.to_linear().to_vec3() * sun.illuminance * exposure;
+            let c = glow_light(glow, &sun, exposure).to_linear();
+            vec3(c.red, c.green, c.blue) * light
+        };
+        let normal = shown(super::super::night_vision::NORMAL_EV100);
+        assert!((normal - glow.unwrap().color).abs().max_element() < 1e-5);
+        assert!((shown(11.4) - normal).abs().max_element() < 1e-5);
+        // In the dark before dawn there is no sun to glow.
+        let dark = DirectionalLight {
+            illuminance: 0.,
+            ..sun
+        };
+        assert_eq!(glow_light(glow, &dark, 1e-4), Color::NONE);
+        assert_eq!(glow_light(None, &sun, 1e-4), Color::NONE);
     }
 }

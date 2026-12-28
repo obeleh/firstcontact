@@ -172,6 +172,36 @@ pub const SUN_ILLUMINANCE: f32 = 76500.;
 pub const SUN_COLOR: u32 = 0xffefd9;
 pub const AMBIENT_BRIGHTNESS: f32 = 5300.;
 
+/// How fast each colour channel fades into the fog, against green. Blue
+/// light scatters most, so distant scenery takes on the air's colour blue
+/// first and red last: aerial perspective.
+pub const FOG_CHANNELS: [f32; 3] = [0.85, 1., 1.2];
+/// The fog's optical depth at `fog_end` in green: 3% of a far object's
+/// colour still shows there, and almost none a little beyond.
+const FOG_DEPTH_AT_END: f32 = 3.5;
+/// How much faster the fog thickens than plain exponential fog. The fog's
+/// density doubles every `(fog_end - fog_start) / FOG_THICKENING` metres.
+const FOG_THICKENING: f32 = 3.4;
+
+/// The fog beyond its clear zone: nothing within `start`, then per-channel
+/// optical depth `density * u * (1 + u / growth)` at `u` metres beyond it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FogCurve {
+    pub start: f32,
+    pub growth: f32,
+    pub density: [f32; 3],
+}
+
+impl FogCurve {
+    /// How much of the fog covers an object `distance` metres away, per
+    /// channel: 0 shows it as it is and 1 hides it in the fog colour.
+    pub fn haze(&self, distance: f32) -> [f32; 3] {
+        let beyond = (distance - self.start).max(0.);
+        let depth = beyond * (1. + beyond / self.growth);
+        self.density.map(|d| 1. - (-d * depth).exp())
+    }
+}
+
 /// Concrete lighting, fog, sky, rain and sound for one map and environment.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Atmosphere {
@@ -189,7 +219,8 @@ pub struct Atmosphere {
     pub sky_tint: [f32; 3],
     /// Cloud hides the blue sky texture: the dome shows only `sky_tint`.
     pub overcast: bool,
-    /// Where the sky texture shows its sun. `None` keeps the usual painted sky.
+    /// Where the sky texture shows its sun: where the light is. `None` keeps
+    /// the usual painted sky, whose sun is at [`SUN_DIRECTION`].
     pub sky_sun: Option<[f32; 3]>,
     /// Precipitation, 0 for none to 1 for a storm's downpour.
     pub rain: f32,
@@ -324,6 +355,31 @@ impl Atmosphere {
             rain_bed: 0.,
             downpour: 0.,
         }
+        .painted_at_the_light()
+    }
+
+    /// The sky's halo, the fog's sun glow and the sky light all follow the
+    /// light, so the dome is painted with its sun wherever the light is.
+    fn painted_at_the_light(mut self) -> Self {
+        self.sky_sun = (self.sun_direction != SUN_DIRECTION).then_some(self.sun_direction);
+        self
+    }
+
+    /// The clear air's curve: clear to `fog_start`, thickening to all but
+    /// hide what stands at `fog_end`. Under cloud the fog is water droplets,
+    /// which grey every colour alike: those weathers keep their linear fog
+    /// between the two distances, and this is `None`.
+    pub fn fog_curve(&self) -> Option<FogCurve> {
+        if self.overcast {
+            return None;
+        }
+        let range = (self.fog_end - self.fog_start).max(1.);
+        let density = FOG_DEPTH_AT_END / (range * (1. + FOG_THICKENING));
+        Some(FogCurve {
+            start: self.fog_start,
+            growth: range / FOG_THICKENING,
+            density: FOG_CHANNELS.map(|c| c * density),
+        })
     }
 
     /// The map's lighting with the admin's presets applied.
@@ -367,11 +423,7 @@ impl Atmosphere {
                 0x8ea6ff,
                 0x141c33,
             )),
-            TimeOfDay::At(minutes) => {
-                let light = Light::at(minutes);
-                a.sky_sun = Some(light.direction);
-                Some(light)
-            }
+            TimeOfDay::At(minutes) => Some(Light::at(minutes)),
         };
         if let Some(light) = light {
             a.sun_direction = light.direction;
@@ -433,7 +485,7 @@ impl Atmosphere {
             a.rain_bed = bed;
             a.downpour = downpour;
         }
-        a
+        a.painted_at_the_light()
     }
 }
 
@@ -506,13 +558,62 @@ mod tests {
                 ..Default::default()
             },
         );
-        // The camera uses linear fog between the two distances.
-        let haze = |distance: f32| {
-            ((distance - clear.fog_start) / (clear.fog_end - clear.fog_start)).clamp(0., 1.)
+        // Every colour channel: blue fades first, red last.
+        let curve = clear.fog_curve().expect("clear air");
+        let haze = |distance: f32| curve.haze(distance);
+        assert_eq!(haze(30.), [0.; 3]);
+        for h in haze(50.) {
+            assert!((0.01..0.05).contains(&h), "{h} at 50 m");
+        }
+        for h in haze(100.) {
+            assert!((0.07..0.12).contains(&h), "{h} at 100 m");
+        }
+        let [r, g, b] = haze(250.);
+        assert!(r < g && g < b, "distant scenery turns blue");
+        // Further out the air thickens faster than the old linear fog, and
+        // scenery at the fog's end is all but hidden.
+        assert!(g > 0.36, "{g} at 250 m");
+        for h in haze(clear.fog_end) {
+            assert!(h > 0.94, "{h} at the fog's end");
+        }
+    }
+
+    #[test]
+    fn clear_air_keeps_its_clear_zone_and_hides_its_far_end() {
+        let weather = |weather| {
+            Atmosphere::new(
+                None,
+                Environment {
+                    weather,
+                    ..Default::default()
+                },
+            )
         };
-        assert_eq!(haze(30.), 0.);
-        assert!((0.01..0.05).contains(&haze(50.)));
-        assert!((0.07..0.12).contains(&haze(100.)));
+        // Cloud, rain, snow and fog keep the linear fog their visibility is
+        // tuned for.
+        for w in Weather::ALL {
+            let clear_air = matches!(w, Weather::Default | Weather::Clear);
+            assert_eq!(weather(w).fog_curve().is_some(), clear_air, "{w:?}");
+        }
+        let mut fogs = vec![weather(Weather::Default), weather(Weather::Clear)];
+        // A map's own fog distances keep their meaning.
+        let map = MapEnvironment {
+            fog_start: Some(110.),
+            fog_end: Some(540.),
+            ..Default::default()
+        };
+        fogs.push(Atmosphere::of_map(Some(&map)));
+        for a in fogs {
+            let curve = a.fog_curve().expect("clear air");
+            assert_eq!(curve.haze(a.fog_start), [0.; 3]);
+            let middle = curve.haze((a.fog_start + a.fog_end) / 2.);
+            let end = curve.haze(a.fog_end);
+            let beyond = curve.haze(a.fog_end * 1.5);
+            for i in 0..3 {
+                assert!((0.35..0.9).contains(&middle[i]), "{a:?}: {middle:?}");
+                assert!(end[i] > 0.94 && beyond[i] > 0.99, "{a:?}: {end:?}");
+            }
+        }
     }
 
     #[test]
@@ -658,7 +759,7 @@ mod tests {
                 },
             );
             let clock = at(time.minutes().unwrap());
-            assert_eq!(preset.sky_sun, None);
+            assert_eq!(preset.sky_sun, Some(preset.sun_direction));
             assert_eq!(clock.sun_illuminance, preset.sun_illuminance, "{time:?}");
             assert_eq!(clock.sun_color, preset.sun_color, "{time:?}");
             assert_eq!(clock.sky_tint, preset.sky_tint, "{time:?}");
