@@ -368,7 +368,9 @@ fn patch<const CLOSE: bool>(map: &Range, tile: IVec2, ground: &Ground) -> Option
     let mut rng =
         Seed((tile.x as u32).wrapping_mul(0x9e3779b9) ^ (tile.y as u32).wrapping_mul(0x85ebca6b));
     let mut patch = Patch::default();
-    let n = if CLOSE { NEAR } else { 14 };
+    // Give each tuft its own ground sample. Pairs sharing a root made
+    // conspicuous X shapes on short grass. Keep the mesh below 392 quads.
+    let n = if CLOSE { NEAR } else { 19 };
 
     for i in 0..n * n {
         let p = origin
@@ -409,35 +411,34 @@ fn patch<const CLOSE: bool>(map: &Range, tile: IVec2, ground: &Ground) -> Option
             patch.crown(&mut rng, h.point, h.normal, height, lush);
             continue;
         }
-        let tint = 0.9 + 0.49 * rng.next();
-        for a in [angle, angle + 0.94 + rng.next() * 1.25] {
-            let mut side = vec3(a.cos(), 0., a.sin()) * (0.21 + 0.23 * rng.next() + lush * 0.23);
-            side.y = -side.dot(h.normal) / h.normal.y;
-            let root = h.point - Vec3::Y * 0.018;
-            // Gather the blades at the root and fan out at different heights.
-            let lean = rng.next() - 0.5;
-            let tip = h.point
-                + Vec3::Y * height * (1. - 0.55 * lean.abs())
-                + side.cross(Vec3::Y) * lean * height;
-            let spread = side * (0.89 + 0.20 * lean);
-            let k = patch.positions.len() as u16;
-            for v in [root - spread, root + spread, tip + side, tip - side] {
-                patch.positions.push(v.to_array());
-            }
-            // Use a complete tuft, never a rectangular slice through live blades.
-            let u = (rng.next() * TUFTS as f32).floor() / TUFTS as f32;
-            let end = u + 1. / TUFTS as f32;
-            patch.uv.extend([[u, 1.], [end, 1.], [end, 0.], [u, 0.]]);
-            let tip_color = [
-                tint * (1.22 - 0.42 * lush),
-                tint,
-                tint * (0.73 + lush * 0.3),
-                1.,
-            ];
-            let base = [tint * 0.65, tint * 0.68, tint * 0.55, 1.];
-            patch.colors.extend([base, base, tip_color, tip_color]);
-            patch.indices.extend([k, k + 1, k + 2, k, k + 2, k + 3]);
+        let tint = 0.68 + 0.38 * rng.next();
+        let mut side =
+            vec3(angle.cos(), 0., angle.sin()) * (0.14 + 0.17 * rng.next() + lush * 0.19);
+        side.y = -side.dot(h.normal) / h.normal.y;
+        let root = h.point - Vec3::Y * 0.018;
+        // Gather the blades at the root and fan out at different heights.
+        let lean = rng.next() - 0.5;
+        let tip = h.point
+            + Vec3::Y * height * (1. - 0.55 * lean.abs())
+            + side.cross(Vec3::Y).normalize() * lean * height;
+        let spread = side * (0.62 + 0.26 * lean);
+        let k = patch.positions.len() as u16;
+        for v in [root - spread, root + spread, tip + side, tip - side] {
+            patch.positions.push(v.to_array());
         }
+        // Use a complete tuft, never a rectangular slice through live blades.
+        let u = (rng.next() * TUFTS as f32).floor() / TUFTS as f32;
+        let end = u + 1. / TUFTS as f32;
+        patch.uv.extend([[u, 1.], [end, 1.], [end, 0.], [u, 0.]]);
+        let tip_color = [
+            tint * (1.22 - 0.42 * lush),
+            tint,
+            tint * (0.73 + lush * 0.3),
+            1.,
+        ];
+        let base = [tint * 0.65, tint * 0.68, tint * 0.55, 1.];
+        patch.colors.extend([base, base, tip_color, tip_color]);
+        patch.indices.extend([k, k + 1, k + 2, k, k + 2, k + 3]);
     }
     patch.finish()
 }
@@ -619,8 +620,14 @@ mod tests {
             .unwrap()
             .as_float3()
             .unwrap();
+        let mut roots = std::collections::HashSet::new();
         for card in points.as_chunks::<4>().0 {
             let root = (Vec3::from_array(card[0]) + Vec3::from_array(card[1])) * 0.5;
+            // Millimetre precision ignores rounding when averaging the two edges.
+            assert!(
+                roots.insert((root.xz() * 1000.).round().as_ivec2()),
+                "overlapping grass tufts form a visible cross at {root}"
+            );
             assert!(root.x + root.z <= 8.001);
             assert!((root.y + 0.018 - 10. - root.x * 0.25).abs() < 0.001);
         }
