@@ -53,13 +53,113 @@ const AXES: [Vec3; 6] = [
 #[derive(Resource, Clone, Copy)]
 pub(super) struct Enhanced(pub bool);
 
+/// Classic lighting takes its outdoor fill light from the sky cube. Set once
+/// at start; `FC_SKY_LIGHT=0` keeps the flat ambient light for comparison.
+#[derive(Resource, Clone, Copy)]
+pub(super) struct SkyLight(pub bool);
+
 pub(super) fn plugin(app: &mut App) {
     app.add_systems(
         Update,
         (prepare_camera, relight, follow_ambient)
             .chain()
             .run_if(|on: Res<Enhanced>| on.0),
+    )
+    .add_systems(
+        Update,
+        (sky_light, follow_sky)
+            .chain()
+            .run_if(|on: Res<Enhanced>, sky: Res<SkyLight>| !on.0 && sky.0),
     );
+}
+
+#[derive(Default)]
+struct SkyMapping {
+    /// The camera and sky that the maps in use or in progress are for.
+    key: Option<(Entity, Sun)>,
+    task: Option<Task<(Image, Image)>>,
+}
+
+/// Classic lighting: the sky lights each surface from the directions it
+/// faces, in place of one flat ambient level. The maps are filtered on a
+/// background thread whenever the sun, the map's ambient level or the weather
+/// tint changes, so the GPU only samples them. Until they are ready the flat
+/// light stays. The Performance preset keeps the flat light.
+fn sky_light(
+    mut commands: Commands,
+    sky: Res<atmosphere::Sky>,
+    ambient: Res<GlobalAmbientLight>,
+    detail: Res<scene::Detail>,
+    camera: Single<Entity, With<Camera3d>>,
+    mut images: ResMut<Assets<Image>>,
+    mut mapping: Local<SkyMapping>,
+) {
+    if *detail == scene::Detail::Performance {
+        // Dropping an unfinished task cancels it.
+        mapping.task = None;
+        if let Some((lit_camera, _)) = mapping.key.take() {
+            commands
+                .entity(lit_camera)
+                .try_remove::<(EnvironmentMapLight, AmbientLight)>();
+        }
+        return;
+    }
+    let sun = sun_now(&sky.now);
+    if mapping.key != Some((*camera, sun)) {
+        mapping.key = Some((*camera, sun));
+        mapping.task =
+            Some(AsyncComputeTaskPool::get().spawn(async move { sky_maps(&sun).images() }));
+    }
+    if let Some(task) = &mut mapping.task
+        && let Some((diffuse, specular)) = block_on(poll_once(task))
+    {
+        mapping.task = None;
+        let diffuse = images.add(diffuse);
+        let specular = images.add(specular);
+        commands.entity(*camera).insert((
+            EnvironmentMapLight {
+                diffuse_map: diffuse,
+                specular_map: specular,
+                intensity: ambient.brightness,
+                ..default()
+            },
+            AmbientLight {
+                brightness: 0.,
+                ..default()
+            },
+        ));
+    }
+}
+
+/// The share of the ambient level that comes from the sky cube. Without a
+/// baked grid a room would see the open sky, so indoors the flat ambient
+/// light takes over as the player's eyes adapt. Night vision keeps the flat
+/// light it is tuned for.
+fn sky_share(nvg: &night_vision::NightVision) -> f32 {
+    if nvg.enabled {
+        0.
+    } else {
+        1. - nvg.indoor_factor()
+    }
+}
+
+fn follow_sky(
+    ambient: Res<GlobalAmbientLight>,
+    nvg: Res<night_vision::NightVision>,
+    mut camera: Query<(&mut EnvironmentMapLight, &mut AmbientLight)>,
+) {
+    let share = sky_share(&nvg);
+    let shown = ambient.brightness * share;
+    let flat = ambient.brightness * (1. - share);
+    for (mut env, mut fill) in &mut camera {
+        if env.intensity != shown {
+            env.intensity = shown;
+        }
+        if fill.brightness != flat || fill.color != ambient.color {
+            fill.brightness = flat;
+            fill.color = ambient.color;
+        }
+    }
 }
 
 fn prepare_camera(mut commands: Commands, camera: Query<Entity, Added<Camera3d>>) {
@@ -108,14 +208,7 @@ fn relight(
     mut images: ResMut<Assets<Image>>,
     mut baking: Local<Baking>,
 ) {
-    let linear = |c: [f32; 3]| Color::srgb(c[0], c[1], c[2]).to_linear().to_vec3();
-    let now = &sky.now;
-    let sun = Sun {
-        dir: Vec3::from_array(now.sun_direction).normalize_or(Vec3::Y),
-        light: linear(now.sun_color) * now.sun_illuminance,
-        ambient: now.ambient_brightness.max(1.),
-        ambient_tint: ambient_tint(now.ambient_tint),
-    };
+    let sun = sun_now(&sky.now);
     let key = (map.3, map.4, sun);
     if baking.key != Some(key) {
         let new_map = baking.key.is_none_or(|k| k.0 != map.3);
@@ -161,6 +254,16 @@ fn relight(
                 ..default()
             },
         ));
+    }
+}
+
+fn sun_now(now: &crate::weather::Atmosphere) -> Sun {
+    let linear = |c: [f32; 3]| Color::srgb(c[0], c[1], c[2]).to_linear().to_vec3();
+    Sun {
+        dir: Vec3::from_array(now.sun_direction).normalize_or(Vec3::Y),
+        light: linear(now.sun_color) * now.sun_illuminance,
+        ambient: now.ambient_brightness.max(1.),
+        ambient_tint: ambient_tint(now.ambient_tint),
     }
 }
 
@@ -267,34 +370,51 @@ fn half_bits(f: f32) -> u16 {
     ((((bits >> 23) - 112) << 10) | ((bits >> 13) & 0x3ff)) as u16
 }
 
-/// The sky above muted ground, as the source for reflections.
-fn sky_cube(sun: &Sun) -> Image {
-    const N: usize = 64;
+/// Width of a face of the sky cube.
+const SKY: usize = 64;
+/// Width of a face of the diffuse sky light. It varies slowly.
+const SKY_DIFFUSE: usize = 16;
+/// Mip levels of the reflections, from mirror to fully rough.
+const SKY_MIPS: usize = 7;
+
+/// The world direction through texel (`x`, `y`) of `face` in a cube `size`
+/// texels wide, and the texel's solid angle relative to a face centre's.
+fn texel(face: usize, size: usize, x: usize, y: usize) -> (Vec3, f32) {
+    let s = |k: usize| (k as f32 * 2. + 1.) / size as f32 - 1.;
+    let (u, v) = (s(x), s(y));
+    // Cubemaps are left-handed: z is flipped against the world.
+    let d = match face {
+        0 => vec3(1., -v, u),
+        1 => vec3(-1., -v, -u),
+        2 => vec3(u, 1., -v),
+        3 => vec3(u, -1., v),
+        4 => vec3(u, -v, -1.),
+        _ => vec3(-u, -v, 1.),
+    };
+    (d.normalize(), (1. + u * u + v * v).powf(-1.5))
+}
+
+/// Light from every direction of the sky cube, face by face, row by row.
+fn sky_radiance(sun: &Sun) -> Vec<Vec3> {
     let scale = sky_scale(sun);
     let ground = vec3(0.24, 0.22, 0.18) * AMBIENT_SHARE * sun.ambient_tint;
-    let mut data = Vec::with_capacity(6 * N * N * 8);
-    for i in 0..6 * N * N {
-        let s = |k: usize| ((k % N) as f32 * 2. + 1.) / N as f32 - 1.;
-        let (u, v) = (s(i), s(i / N));
-        // Cubemaps are left-handed: z is flipped against the world.
-        let d = match i / (N * N) {
-            0 => vec3(1., -v, u),
-            1 => vec3(-1., -v, -u),
-            2 => vec3(u, 1., -v),
-            3 => vec3(u, -1., v),
-            4 => vec3(u, -v, -1.),
-            _ => vec3(-u, -v, 1.),
-        }
-        .normalize();
-        let sky = sky_colour(d, sun) * scale;
-        push_half(&mut data, sky.lerp(ground, (-d.y * 12.).clamp(0., 1.)));
-    }
+    (0..6 * SKY * SKY)
+        .map(|i| {
+            let (d, _) = texel(i / (SKY * SKY), SKY, i % SKY, i / SKY % SKY);
+            let sky = sky_colour(d, sun) * scale;
+            sky.lerp(ground, (-d.y * 12.).clamp(0., 1.))
+        })
+        .collect()
+}
+
+fn cube_image(size: usize, mips: usize, data: Vec<u8>) -> Image {
     let mut image = Image::default();
     image.texture_descriptor.size = Extent3d {
-        width: N as u32,
-        height: N as u32,
+        width: size as u32,
+        height: size as u32,
         depth_or_array_layers: 6,
     };
+    image.texture_descriptor.mip_level_count = mips as u32;
     image.texture_descriptor.format = TextureFormat::Rgba16Float;
     image.texture_view_descriptor = Some(TextureViewDescriptor {
         dimension: Some(TextureViewDimension::Cube),
@@ -302,6 +422,123 @@ fn sky_cube(sun: &Sun) -> Image {
     });
     image.data = Some(data);
     image
+}
+
+/// The sky above muted ground, as the source for reflections.
+fn sky_cube(sun: &Sun) -> Image {
+    let mut data = Vec::with_capacity(6 * SKY * SKY * 8);
+    for rgb in sky_radiance(sun) {
+        push_half(&mut data, rgb);
+    }
+    cube_image(SKY, 1, data)
+}
+
+/// Halves each face of a cube.
+fn downsample(level: &[Vec3], size: usize) -> Vec<Vec3> {
+    let half = size / 2;
+    let mut out = Vec::with_capacity(6 * half * half);
+    for face in 0..6 {
+        for y in 0..half {
+            for x in 0..half {
+                let at = |dx: usize, dy: usize| {
+                    level[face * size * size + (2 * y + dy) * size + 2 * x + dx]
+                };
+                out.push((at(0, 0) + at(1, 0) + at(0, 1) + at(1, 1)) * 0.25);
+            }
+        }
+    }
+    out
+}
+
+/// Average of `source` (a cube `from` texels wide) around each texel of a
+/// cube `size` texels wide, weighting each direction `l` around the texel's
+/// direction `n` by `weight(n, l)` and its solid angle.
+fn convolve(
+    source: &[Vec3],
+    from: usize,
+    size: usize,
+    weight: impl Fn(Vec3, Vec3) -> f32,
+) -> Vec<Vec3> {
+    let texels: Vec<(Vec3, f32)> = (0..6 * from * from)
+        .map(|i| texel(i / (from * from), from, i % from, i / from % from))
+        .collect();
+    (0..6 * size * size)
+        .map(|i| {
+            let (n, _) = texel(i / (size * size), size, i % size, i / size % size);
+            let (mut sum, mut total) = (Vec3::ZERO, 0.);
+            for (&(l, area), &rgb) in texels.iter().zip(source) {
+                let w = weight(n, l) * area;
+                if w > 0. {
+                    sum += rgb * w;
+                    total += w;
+                }
+            }
+            sum / total.max(1e-12)
+        })
+        .collect()
+}
+
+/// The sky light for classic lighting, filtered as Bevy's environment maps
+/// expect: a cosine-weighted average for diffuse light, and reflections whose
+/// mip level `m` holds the GGX lobe of perceptual roughness `m / 6`.
+struct SkyMaps {
+    diffuse: Vec<Vec3>,
+    /// From the mirror image, `SKY` texels wide, to 1 texel.
+    specular: Vec<Vec<Vec3>>,
+}
+
+fn sky_maps(sun: &Sun) -> SkyMaps {
+    let mut levels = vec![sky_radiance(sun)];
+    for m in 1..SKY_MIPS {
+        let next = downsample(&levels[m - 1], SKY >> (m - 1));
+        levels.push(next);
+    }
+    let diffuse = convolve(&levels[2], SKY >> 2, SKY_DIFFUSE, |n, l| n.dot(l).max(0.));
+    let mut specular = vec![levels[0].clone()];
+    for m in 1..SKY_MIPS {
+        let perceptual = m as f32 / (SKY_MIPS - 1) as f32;
+        let a2 = perceptual.powi(4);
+        // Beyond this the lobe falls below 1e-4 of its peak.
+        let reach = (2. * (10. * perceptual * perceptual).atan()).min(std::f32::consts::FRAC_PI_2);
+        let min_cos = reach.cos();
+        // Sample a level a little finer than the lobe, but never coarser
+        // than 8 texels a face.
+        let from = m.clamp(2, 3);
+        specular.push(convolve(&levels[from], SKY >> from, SKY >> m, |n, l| {
+            let nl = n.dot(l);
+            if nl <= min_cos.max(0.) {
+                return 0.;
+            }
+            let nh = (n + l).normalize().dot(n);
+            let d = nh * nh * (a2 - 1.) + 1.;
+            nl * a2 / (d * d)
+        }));
+    }
+    SkyMaps { diffuse, specular }
+}
+
+impl SkyMaps {
+    /// The diffuse and specular cubemaps.
+    fn images(&self) -> (Image, Image) {
+        let mut diffuse = Vec::with_capacity(self.diffuse.len() * 8);
+        for &rgb in &self.diffuse {
+            push_half(&mut diffuse, rgb);
+        }
+        // Face by face, each with all of its mips.
+        let mut specular = Vec::new();
+        for face in 0..6 {
+            for (m, level) in self.specular.iter().enumerate() {
+                let n = (SKY >> m) * (SKY >> m);
+                for &rgb in &level[face * n..(face + 1) * n] {
+                    push_half(&mut specular, rgb);
+                }
+            }
+        }
+        (
+            cube_image(SKY_DIFFUSE, 1, diffuse),
+            cube_image(SKY, SKY_MIPS, specular),
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -678,6 +915,146 @@ mod tests {
             ambient: 8000.,
             ambient_tint: Vec3::ONE,
         }
+    }
+
+    /// Outdoors the sky cube gives all of the ambient level. Indoors and
+    /// through night vision the flat light takes it back, so a room never
+    /// shows the open sky and the goggles keep their tuning.
+    #[test]
+    fn classic_sky_light_hands_over_to_the_flat_light_indoors_and_in_night_vision() {
+        let mut app = App::new();
+        app.insert_resource(GlobalAmbientLight {
+            brightness: 5000.,
+            ..default()
+        })
+        .insert_resource(night_vision::NightVision::default())
+        .add_systems(Update, follow_sky);
+        let camera = app
+            .world_mut()
+            .spawn((EnvironmentMapLight::default(), AmbientLight::default()))
+            .id();
+        let split = |app: &mut App| {
+            app.update();
+            let world = app.world();
+            (
+                world.get::<EnvironmentMapLight>(camera).unwrap().intensity,
+                world.get::<AmbientLight>(camera).unwrap().brightness,
+            )
+        };
+
+        assert_eq!(split(&mut app), (5000., 0.));
+
+        let adapt = |app: &mut App, light: f32| {
+            let mut nvg = app.world_mut().resource_mut::<night_vision::NightVision>();
+            for _ in 0..600 {
+                nvg.step(1. / 60., light, 0.);
+            }
+        };
+        adapt(&mut app, 0.18);
+        let (sky, flat) = split(&mut app);
+        assert!(
+            sky < 100. && flat > 4900.,
+            "indoors: sky {sky}, flat {flat}"
+        );
+        assert!((sky + flat - 5000.).abs() < 0.5, "{sky} + {flat}");
+
+        adapt(&mut app, 1.);
+        app.world_mut()
+            .resource_mut::<night_vision::NightVision>()
+            .toggle(1.);
+        assert_eq!(split(&mut app), (0., 5000.));
+    }
+
+    /// The Performance preset keeps the flat ambient light, also after a
+    /// switch in the settings during a match.
+    #[test]
+    fn sky_light_follows_the_graphics_preset() {
+        AsyncComputeTaskPool::get_or_init(bevy::tasks::TaskPool::new);
+        let mut app = App::new();
+        app.insert_resource(GlobalAmbientLight::default())
+            .insert_resource(atmosphere::Sky::default())
+            .insert_resource(scene::Detail::High)
+            .init_resource::<Assets<Image>>()
+            .add_systems(Update, sky_light);
+        let camera = app.world_mut().spawn(Camera3d::default()).id();
+        let lit = |app: &mut App| {
+            let world = app.world();
+            (
+                world.get::<EnvironmentMapLight>(camera).is_some(),
+                world.get::<AmbientLight>(camera).is_some(),
+            )
+        };
+        // The flat light stays until the maps are filtered.
+        let settle = |app: &mut App| {
+            for _ in 0..2000 {
+                app.update();
+                if lit(app).0 {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        settle(&mut app);
+        assert_eq!(lit(&mut app), (true, true));
+
+        *app.world_mut().resource_mut::<scene::Detail>() = scene::Detail::Performance;
+        app.update();
+        app.update();
+        assert_eq!(lit(&mut app), (false, false), "Performance pays nothing");
+
+        *app.world_mut().resource_mut::<scene::Detail>() = scene::Detail::Native;
+        settle(&mut app);
+        assert_eq!(lit(&mut app), (true, true));
+    }
+
+    /// Open ground keeps the light it had from the flat ambient level, and
+    /// the underside of a ledge gets the darker, warmer ground.
+    #[test]
+    fn diffuse_sky_light_matches_the_flat_light_on_open_ground() {
+        let sun = Sun {
+            dir: vec3(0.7, 0.5, 0.2).normalize(),
+            ..noon()
+        };
+        let maps = sky_maps(&sun);
+        let n = SKY_DIFFUSE;
+        let centre = |face: usize| maps.diffuse[face * n * n + (n / 2) * n + n / 2];
+        // Face 2 looks up, face 3 down.
+        let up = centre(2).dot(LUMA) / AMBIENT_SHARE;
+        assert!((up - 1.).abs() < 0.1, "open ground: {up}");
+        let down = centre(3);
+        assert!(down.dot(LUMA) < 0.5 * centre(2).dot(LUMA), "{down}");
+        assert!(down.x > down.z, "ground light is warm: {down}");
+    }
+
+    /// Rough reflections spread the sun's glow without adding light, and
+    /// the images hold every mip of every face in the order Bevy reads.
+    #[test]
+    fn reflections_blur_with_roughness_and_fill_the_whole_mip_chain() {
+        let maps = sky_maps(&Sun {
+            dir: vec3(0.3, 0.6, -0.4).normalize(),
+            ..noon()
+        });
+        let peak = |level: &[Vec3]| level.iter().map(|c| c.dot(LUMA)).fold(0., f32::max);
+        let mean =
+            |level: &[Vec3]| level.iter().map(|c| c.dot(LUMA)).sum::<f32>() / level.len() as f32;
+        let mirror = &maps.specular[0];
+        let rough = &maps.specular[SKY_MIPS - 2];
+        assert!(peak(rough) < peak(mirror), "the glow spreads");
+        assert!(
+            (mean(rough) / mean(mirror) - 1.).abs() < 0.15,
+            "no light gained or lost: {} vs {}",
+            mean(rough),
+            mean(mirror)
+        );
+
+        let (diffuse, specular) = maps.images();
+        assert_eq!(specular.texture_descriptor.mip_level_count, SKY_MIPS as u32);
+        let texels: usize = (0..SKY_MIPS).map(|m| (SKY >> m) * (SKY >> m)).sum();
+        assert_eq!(specular.data.as_ref().unwrap().len(), 6 * texels * 8);
+        assert_eq!(
+            diffuse.data.as_ref().unwrap().len(),
+            6 * SKY_DIFFUSE * SKY_DIFFUSE * 8
+        );
     }
 
     #[test]

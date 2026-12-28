@@ -387,6 +387,25 @@ fn report(
     out
 }
 
+/// With `FC_HEARTBEAT` set to a file path, the game rewrites that file with
+/// its frame number about twice a second. A watchdog outside the game can
+/// then tell a hung renderer from a slow one and stop it.
+pub fn heartbeat(app: &mut App) {
+    let Some(path) = std::env::var_os("FC_HEARTBEAT") else {
+        return;
+    };
+    let path = PathBuf::from(path);
+    let mut last: Option<Instant> = None;
+    let mut frame = 0u64;
+    app.add_systems(Last, move || {
+        frame += 1;
+        if last.is_none_or(|at| at.elapsed().as_millis() >= 500) {
+            last = Some(Instant::now());
+            let _ = std::fs::write(&path, frame.to_string());
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
