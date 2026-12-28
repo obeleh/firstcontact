@@ -71,6 +71,10 @@ visual pass. Omit `FC_SHOT_OFFSCREEN` to check window presentation.
 Offscreen capture requires scripted 1440p offline or practice mode.
 The fixed standing viewpoint applies only to local bot practice.
 
+Set `FC_HEARTBEAT` to a file path for unattended runs. The client writes its
+frame number there about twice a second. A watchdog can kill the process when
+the number stops changing, before a GPU hang locks up the machine.
+
 ## Map texture budget
 
 The client targets 96 MiB of RGBA8 colour mip data for large square power-of-two

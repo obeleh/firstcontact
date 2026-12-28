@@ -1141,6 +1141,7 @@ fn launch(
     let detail = prefs.graphics();
     let anti_aliasing = prefs.anti_aliasing();
     let enhanced = indirect::Enhanced(prefs.enhanced_lighting());
+    let sky_light = indirect::SkyLight(std::env::var("FC_SKY_LIGHT").map_or(true, |v| v != "0"));
     let hidden_scenery = scene::HiddenScenery {
         cull: prefs.occlusion_culling(),
     };
@@ -1156,6 +1157,7 @@ fn launch(
         .insert_resource(detail)
         .insert_resource(anti_aliasing)
         .insert_resource(enhanced)
+        .insert_resource(sky_light)
         .add_plugins(indirect::plugin)
         .insert_resource(hidden_scenery)
         .insert_resource(ClearColor(scene::color(0xc3ced0)))
@@ -1431,6 +1433,7 @@ fn launch(
     debug_geometry::configure(&mut app);
     watch::configure(&mut app);
     frame_log::install(&mut app, offscreen);
+    frame_log::heartbeat(&mut app);
     warn_if_translated(&mut app);
     app.run();
 }
