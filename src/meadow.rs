@@ -8,6 +8,8 @@ use std::collections::HashMap;
 const TILE: f32 = 8.;
 const CLOSE_TILE: f32 = 5.;
 const TUFTS: usize = 3;
+// Suppress white grazing highlights on the broad faces of distant tufts.
+const GRASS_REFLECTANCE: f32 = 0.105;
 /// How tall the blades of a mown lawn stand, in metres.
 const MOWN: f32 = 0.045;
 const RADIUS: i32 = 7;
@@ -130,7 +132,7 @@ pub(super) fn stream(
                 let mat = state.blades.get_or_insert_with(|| {
                     let mut mat = foliage::hedge_material();
                     mat.base.double_sided = false;
-                    mat.base.reflectance = scene::MATTE_REFLECTANCE;
+                    mat.base.reflectance = GRASS_REFLECTANCE;
                     mat.base.perceptual_roughness = 1.;
                     winds.add(mat)
                 });
@@ -177,7 +179,7 @@ pub(super) fn blade_material(texture: Handle<Image>) -> StandardMaterial {
         alpha_mode: AlphaMode::Mask(0.48),
         cull_mode: None,
         perceptual_roughness: 1.,
-        reflectance: scene::MATTE_REFLECTANCE,
+        reflectance: GRASS_REFLECTANCE,
         ..default()
     }
 }
@@ -269,7 +271,7 @@ impl Ground {
 }
 
 const BLADES: usize = 12;
-const NEAR: usize = 17;
+const NEAR: usize = 21;
 const _: () = assert!(NEAR * NEAR * BLADES * 7 <= u16::MAX as usize);
 
 #[derive(Default)]

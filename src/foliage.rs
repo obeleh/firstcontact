@@ -480,7 +480,8 @@ pub(super) fn hedge_material() -> Hedge {
         base: StandardMaterial {
             double_sided: true,
             cull_mode: None,
-            perceptual_roughness: 0.85,
+            perceptual_roughness: 0.96,
+            reflectance: 0.145,
             ..default()
         },
         extension: HedgeWind {},
