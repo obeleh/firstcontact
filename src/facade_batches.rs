@@ -80,6 +80,7 @@ impl<'a> Batches<'a> {
         meshes: &mut Assets<Mesh>,
         materials: &mut Assets<StandardMaterial>,
         cells: &mut Cells,
+        embassy: bool,
     ) {
         let mut palette = BTreeMap::new();
         let cube = Mesh::from(Cuboid::default());
@@ -154,16 +155,31 @@ impl<'a> Batches<'a> {
                             Finish::Paint(_) => scene::color(p.material.color).to_linear(),
                             Finish::Surface(_) => LinearRgba::WHITE,
                         };
+                        let vertices = mesh
+                            .attribute(Mesh::ATTRIBUTE_POSITION)
+                            .unwrap()
+                            .as_float3()
+                            .unwrap();
                         let colors = mesh
                             .attribute(Mesh::ATTRIBUTE_NORMAL)
                             .unwrap()
                             .as_float3()
                             .unwrap()
                             .iter()
-                            .map(|n| {
+                            .zip(vertices)
+                            .map(|(n, v)| {
                                 // Static hemispheric ambient occlusion on undersides.
                                 // Sunlight and actual shadow projection remain dynamic.
-                                let light = 1. + 0.08 * n[1].min(0.);
+                                let light = if embassy {
+                                    // Ground the plinths and shade the lower returns of
+                                    // projecting trim. Keep the pattern fixed in world space.
+                                    let point = center + Vec3::from_array(*v);
+                                    let occlusion = 0.36 * (-point.y.max(0.) * 4.).exp();
+                                    let grain = super::sky::fbm_3d(point * 2.7, 2) - 0.5;
+                                    (0.91 + 0.27 * n[1].min(0.) + grain * 0.15) * (1. - occlusion)
+                                } else {
+                                    1. + 0.08 * n[1].min(0.)
+                                };
                                 [rgb.red * light, rgb.green * light, rgb.blue * light, 1.]
                             })
                             .collect::<Vec<_>>();

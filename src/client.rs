@@ -94,6 +94,8 @@ use crate::{net, sim};
 mod bamboo;
 #[path = "cache_settings.rs"]
 mod cache_settings;
+#[path = "embassy_light.rs"]
+mod embassy_light;
 #[path = "facade_batches.rs"]
 mod facade_batches;
 #[path = "lagoon.rs"]

@@ -1426,6 +1426,7 @@ pub fn scenery(
                                 children,
                                 &mut meshes,
                                 &mut materials,
+                                &mut images,
                                 &assets,
                                 &map,
                                 base.0.clone(),
@@ -1477,6 +1478,16 @@ pub fn scenery(
             return;
         }
         commands.entity(entity).despawn();
+    }
+    if let Ok(view) = camera.single() {
+        let mut grade = bevy::render::view::ColorGrading::default();
+        if map.5.name == "embassy" {
+            grade.global.temperature = 0.006;
+            grade.midtones.contrast = 1.18;
+            grade.midtones.saturation = 0.92;
+            grade.highlights.saturation = 0.87;
+        }
+        commands.entity(view).insert(grade);
     }
     if cfg!(target_os = "macos")
         && map.3 == Level::Embassy
@@ -1569,7 +1580,7 @@ fn spawn_map(
         .with_children(|children| {
             spawn_solids(children, map, meshes, materials, images, assets);
         });
-    spawn_map_visuals(commands, meshes, materials, assets, map);
+    spawn_map_visuals(commands, meshes, materials, images, assets, map);
 }
 
 #[derive(Component)]
@@ -1829,17 +1840,22 @@ fn spawn_solids(
         {
             continue;
         }
-        let texture = assets.load_with_settings(
-            crate::map_art::path(file),
-            |settings: &mut ImageLoaderSettings| {
-                settings.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
-                    address_mode_u: ImageAddressMode::Repeat,
-                    address_mode_v: ImageAddressMode::Repeat,
-                    anisotropy_clamp: TEXTURE_ANISOTROPY,
-                    ..ImageSamplerDescriptor::linear()
-                });
-            },
-        );
+        // Preserve installed map art and the finish on other maps.
+        let mut path = crate::map_art::path(file);
+        if map.5.name == "embassy"
+            && path == "clay_plaster.jpg"
+            && matches!(rgb, 0xcbb591 | 0x8f7d5e)
+        {
+            path = "embassy-lime.jpg".into();
+        }
+        let texture = assets.load_with_settings(path, |settings: &mut ImageLoaderSettings| {
+            settings.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+                address_mode_u: ImageAddressMode::Repeat,
+                address_mode_v: ImageAddressMode::Repeat,
+                anisotropy_clamp: TEXTURE_ANISOTROPY,
+                ..ImageSamplerDescriptor::linear()
+            });
+        });
         let size = match rgb {
             0x8f4a35 => vec2(28., 10.),
             0x2b2d2a => vec2(90., 16.),
@@ -1860,6 +1876,8 @@ fn spawn_solids(
                 0xbfa987 => color(0xe4ddcf),
                 0x5e3523 => color(0xc9bab1),
                 0x3f2c1e => color(0x825c48),
+                0x8f7d5e if map.5.name == "embassy" => color(0xbfc4b4),
+                0xcbb591 if map.5.name == "embassy" => color(0xdee6df),
                 0xcbb591 | 0xa99a7b | 0x8f7d5e => Color::linear_rgb(1.25, 1.18, 1.04),
                 _ => Color::WHITE,
             },
@@ -2095,7 +2113,20 @@ fn spawn_solids(
             continue;
         }
         let clipped;
-        let shape = if map.3 == Level::Embassy {
+        let shape = if mesh_budget > 0
+            && map.5.name == "embassy"
+            && s.name == "lawn"
+            && s.size.x > 0.1
+            && s.size.z > 0.1
+            && s.size.y < 0.015
+            && s.pose.rotation == Quat::IDENTITY
+        {
+            let lawn =
+                super::embassy_light::floor(s.size, s.size / 3.5, s.pose.translation, map, true);
+            mesh_budget -= lawn.count_vertices() as i64;
+            clipped = meshes.add(lawn);
+            &clipped
+        } else if map.3 == Level::Embassy {
             let period = embassy_texture_period(s.color, s.name);
             if mesh_budget > 0
                 && let Some(mesh) = trim_shared_faces(s, &map.0[..index], period)
@@ -2661,6 +2692,7 @@ fn spawn_map_visuals(
     commands: &mut ChildSpawnerCommands,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
+    images: &mut Assets<Image>,
     assets: &AssetServer,
     map: &Range,
 ) {
@@ -2878,7 +2910,7 @@ fn spawn_map_visuals(
             Visibility::default(),
         ))
         .with_children(|layer| {
-            spawn_details(layer, meshes, materials, assets, map, cells);
+            spawn_details(layer, meshes, materials, images, assets, map, cells);
         });
     super::rustle::spawn_petals(commands, &cube, materials, &visuals.petals);
     for flag in &visuals.flags {
@@ -2915,6 +2947,7 @@ fn spawn_details(
     commands: &mut ChildSpawnerCommands,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
+    images: &mut Assets<Image>,
     assets: &AssetServer,
     map: &Range,
     mut cells: Option<super::wall_visibility::Cells>,
@@ -2947,6 +2980,7 @@ fn spawn_details(
     let mut tiled_cylinders = std::collections::HashMap::new();
     let mut palette = Vec::new();
     use crate::sim::maps::Texture;
+    let mut hall_done = false;
     let mut groups = super::facade_batches::Batches::default();
     for prop in &visuals.decorations {
         // Swaying growth needs an entity of its own (#758).
@@ -2955,7 +2989,34 @@ fn spawn_details(
         }
         let m = &prop.material;
         let pantile = m.texture == Some(Texture::RoofTile) && visuals.name == "waldau";
-        let material = if let Some((_, handle)) = palette.iter().find(|(key, _)| *key == m) {
+        // Match only the original floor finish. A designer's recolour,
+        // custom UV scale or uploaded replacement must take precedence.
+        let hall = !hall_done
+            && prop.shape == Shape::Box
+            && visuals.name == "embassy"
+            && m.texture == Some(Texture::Marble)
+            && prop.size[1] < 0.015
+            && prop.size[0] > 10.
+            && prop.size[2] > 10.
+            && m.color == 0xf5dfc3
+            && prop.texture_repeats == Some([6.4, 0.01, 5.4])
+            && m.roughness == 0.235
+            && m.metallic == 0.
+            && m.emissive.is_none()
+            && crate::map_art::path("marble_tiles.jpg") == "marble_tiles.jpg"
+            && prop.rot == [0., 0., 0., 1.]
+            && m.opacity.is_none()
+            && prop.sway.is_none();
+        let material = if hall {
+            hall_done = true;
+            commands.spawn(super::embassy_light::probe(
+                map,
+                Vec3::from_array(prop.pos),
+                Vec3::from_array(prop.size),
+                images,
+            ));
+            materials.add(super::embassy_light::stone(images))
+        } else if let Some((_, handle)) = palette.iter().find(|(key, _)| *key == m) {
             Handle::clone(handle)
         } else {
             let texture = if visuals.name == "temple"
@@ -3031,6 +3092,16 @@ fn spawn_details(
         let culm = (prop.shape == Shape::Culm)
             .then(|| culms.meshes(&super::bamboo::Culm::new(prop), meshes));
         let mesh = match prop.shape {
+            Shape::Box if hall => {
+                let size = Vec3::from_array(prop.size);
+                meshes.add(super::embassy_light::floor(
+                    size,
+                    size / 4.8,
+                    Vec3::from_array(prop.pos),
+                    map,
+                    false,
+                ))
+            }
             Shape::Box if m.texture == Some(Texture::BambooLeaf) => bamboo
                 .get_or_insert_with(|| meshes.add(bamboo_spray()))
                 .clone(),
@@ -3211,7 +3282,13 @@ fn spawn_details(
         }
     }
     if let Some(cells) = &mut cells {
-        groups.spawn(commands, meshes, materials, cells);
+        groups.spawn(
+            commands,
+            meshes,
+            materials,
+            cells,
+            visuals.name == "embassy",
+        );
     }
     if let Some(mut cells) = cells {
         cells.index_rooms();
