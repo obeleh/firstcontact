@@ -192,8 +192,17 @@ pub fn generate_sky_pixels(width: u32, height: u32, sun_dir: Vec3) -> Vec<u8> {
     data
 }
 
+/// The dome's pixels with the sun at `sun_dir`.
+pub fn paint(sun_dir: Vec3) -> Vec<u8> {
+    generate_sky_pixels(SKY_WIDTH, SKY_HEIGHT, sun_dir)
+}
+
 pub fn build_sky_image(images: &mut Assets<Image>) -> Handle<Image> {
-    let pixels = generate_sky_pixels(SKY_WIDTH, SKY_HEIGHT, default_sun_dir());
+    images.add(sky_image(paint(default_sun_dir())))
+}
+
+/// The dome's texture from [`paint`]'s pixels.
+pub fn sky_image(pixels: Vec<u8>) -> Image {
     let mut image = Image::new(
         Extent3d {
             width: SKY_WIDTH,
@@ -212,7 +221,7 @@ pub fn build_sky_image(images: &mut Assets<Image>) -> Handle<Image> {
         min_filter: bevy::image::ImageFilterMode::Linear,
         ..default()
     });
-    images.add(image)
+    image
 }
 
 #[cfg(test)]

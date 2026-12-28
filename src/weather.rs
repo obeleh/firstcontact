@@ -16,6 +16,8 @@ pub enum TimeOfDay {
     Day,
     Night,
     Sunset,
+    /// A clock time, in minutes after midnight, that an admin stepped or typed.
+    At(u16),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,7 +41,18 @@ pub struct Environment {
     pub weather: Weather,
 }
 
+/// Minutes in a day.
+const DAY: u16 = 24 * 60;
+/// How far one press of the F5 clock's `<<` or `>>` moves the time, in minutes.
+pub const TIME_STEP: i16 = 30;
+/// Where stepping starts on a map's own light, which names no clock time.
+const NOON: u16 = 12 * 60;
+/// The sun is up between these minutes and the moon for the rest of the day.
+const SUNRISE: u16 = 6 * 60;
+const SUNSET: u16 = 18 * 60;
+
 impl TimeOfDay {
+    /// The presets, one button each in F5. Clock times are not among them.
     pub const ALL: [Self; 5] = [
         Self::Default,
         Self::Dawn,
@@ -55,10 +68,51 @@ impl TimeOfDay {
             Self::Day => "Day",
             Self::Night => "Night",
             Self::Sunset => "Sunset",
+            Self::At(_) => "Clock",
         }
     }
 
+    /// What `/time` takes for this: a preset's label or a time as `14:30`.
+    pub fn name(self) -> String {
+        match self {
+            Self::At(minutes) => format!("{:02}:{:02}", minutes / 60, minutes % 60),
+            preset => preset.label().into(),
+        }
+    }
+
+    /// Minutes after midnight whose light is closest to this. `None` for the
+    /// map's own light.
+    pub fn minutes(self) -> Option<u16> {
+        match self {
+            Self::Default => None,
+            Self::Dawn => Some(6 * 60 + 30),
+            Self::Day => Some(13 * 60 + 30),
+            Self::Sunset => Some(17 * 60 + 30),
+            Self::Night => Some(0),
+            Self::At(minutes) => Some(minutes % DAY),
+        }
+    }
+
+    /// The clock time `change` minutes later, or earlier when negative,
+    /// running on past midnight.
+    pub fn stepped(self, change: i16) -> Self {
+        let from = i32::from(self.minutes().unwrap_or(NOON));
+        Self::At((from + i32::from(change)).rem_euclid(i32::from(DAY)) as u16)
+    }
+
+    /// A preset's label in any case, or a 24-hour time as `14:30` or `7:05`.
     pub fn parse(word: &str) -> Option<Self> {
+        if let Some((hours, minutes)) = word.split_once(':') {
+            let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+            if !(1..=2).contains(&hours.len()) || minutes.len() != 2 {
+                return None;
+            }
+            if !digits(hours) || !digits(minutes) {
+                return None;
+            }
+            let (hours, minutes): (u16, u16) = (hours.parse().ok()?, minutes.parse().ok()?);
+            return (hours < 24 && minutes < 60).then_some(Self::At(hours * 60 + minutes));
+        }
         Self::ALL
             .into_iter()
             .find(|t| t.label().eq_ignore_ascii_case(word))
@@ -135,6 +189,8 @@ pub struct Atmosphere {
     pub sky_tint: [f32; 3],
     /// Cloud hides the blue sky texture: the dome shows only `sky_tint`.
     pub overcast: bool,
+    /// Where the sky texture shows its sun. `None` keeps the usual painted sky.
+    pub sky_sun: Option<[f32; 3]>,
     /// Precipitation, 0 for none to 1 for a storm's downpour.
     pub rain: f32,
     /// Whether lightning flashes now and then.
@@ -157,6 +213,92 @@ fn mul(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     [a[0] * b[0], a[1] * b[1], a[2] * b[2]]
 }
 
+fn mix(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
+    std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
+}
+
+/// The light a time of day sets.
+struct Light {
+    direction: [f32; 3],
+    illuminance: f32,
+    color: [f32; 3],
+    /// A share of [`AMBIENT_BRIGHTNESS`].
+    ambient: f32,
+    ambient_tint: [f32; 3],
+    sky_tint: [f32; 3],
+}
+
+impl Light {
+    fn new(
+        direction: [f32; 3],
+        illuminance: f32,
+        color: u32,
+        ambient: f32,
+        ambient_tint: u32,
+        sky_tint: u32,
+    ) -> Self {
+        Self {
+            direction,
+            illuminance,
+            color: rgb(color),
+            ambient,
+            ambient_tint: rgb(ambient_tint),
+            sky_tint: rgb(sky_tint),
+        }
+    }
+
+    /// The light at `minutes` after midnight. The sun crosses the sky from
+    /// east (-X) to west (+X) by day and the moon follows by night. Each
+    /// fades out at the horizon, so the change from one to the other does
+    /// not show. Between the hours below the light blends evenly.
+    fn at(minutes: u16) -> Self {
+        // Hour, lux, light colour, ambient share, ambient tint and sky tint.
+        // 0:00, 6:30, 13:30 and 17:30 match Night, Dawn, Day and Sunset.
+        const HOURS: [(f32, f32, u32, f32, u32, u32); 14] = [
+            (0., 900., 0x9db4ff, 0.06, 0x8ea6ff, 0x141c33),
+            (4.5, 900., 0x9db4ff, 0.06, 0x8ea6ff, 0x141c33),
+            (5.5, 300., 0x9db4ff, 0.14, 0x9fb0f0, 0x434664),
+            (6., 0., 0xff9a62, 0.28, 0xc8bfe0, 0xa5828c),
+            (6.5, 21000., 0xffb37c, 0.5, 0xffd9c4, 0xf2b896),
+            (8., 55000., 0xffe0b8, 0.85, 0xfff0e6, 0xfcebe0),
+            (10., 80000., 0xfff2de, 1., 0xffffff, 0xffffff),
+            (13.5, 88000., 0xfff6ea, 1.05, 0xffffff, 0xffffff),
+            (16., 60000., 0xffe4be, 0.85, 0xf2f4fc, 0xfceee4),
+            (17.5, 16500., 0xff9752, 0.44, 0xb9c9ed, 0xffac89),
+            (18., 0., 0xff8448, 0.28, 0xa8b8ee, 0xa5788a),
+            (18.5, 300., 0x9db4ff, 0.14, 0x9aaef4, 0x434664),
+            (19.5, 900., 0x9db4ff, 0.06, 0x8ea6ff, 0x141c33),
+            (24., 900., 0x9db4ff, 0.06, 0x8ea6ff, 0x141c33),
+        ];
+        let minutes = minutes % DAY;
+        let hour = f32::from(minutes) / 60.;
+        let next = HOURS.iter().position(|h| h.0 > hour).unwrap_or(1);
+        let (a, b) = (HOURS[next - 1], HOURS[next]);
+        let t = (hour - a.0) / (b.0 - a.0);
+        let blend = |a: f32, b: f32| a + (b - a) * t;
+        let tint = |a: u32, b: u32| mix(rgb(a), rgb(b), t);
+
+        let sun = (SUNRISE..SUNSET).contains(&minutes);
+        // The sun leans the way Dawn and Sunset do at either end of its path.
+        let (rises, height, side, lean) = if sun {
+            (SUNRISE, 0.96, 0.28, 0.3)
+        } else {
+            (SUNSET, 0.81, -0.58, 0.)
+        };
+        let up = f32::from((minutes + DAY - rises) % DAY) / f32::from(DAY / 2);
+        let (sin, cos) = (up * std::f32::consts::PI).sin_cos();
+        Self {
+            // Shadows need a light at least a little above the ground.
+            direction: [-cos, (height * sin).max(0.05), side * sin + lean * cos],
+            illuminance: blend(a.1, b.1),
+            color: tint(a.2, b.2),
+            ambient: blend(a.3, b.3),
+            ambient_tint: tint(a.4, b.4),
+            sky_tint: tint(a.5, b.5),
+        }
+    }
+}
+
 impl Atmosphere {
     /// The map's own lighting, as the game draws it without a preset.
     pub fn of_map(map: Option<&MapEnvironment>) -> Self {
@@ -175,6 +317,7 @@ impl Atmosphere {
             ambient_tint: map.and_then(|e| e.ambient_tint).map_or([1.; 3], rgb),
             sky_tint: map.and_then(|e| e.sky_tint).map_or([1.; 3], rgb),
             overcast: false,
+            sky_sun: None,
             rain: 0.,
             lightning: false,
             wind: 0.,
@@ -189,24 +332,55 @@ impl Atmosphere {
         // Time of day sets where the light comes from and its colour.
         let light = match env.time {
             TimeOfDay::Default => None,
-            TimeOfDay::Day => Some(([4., 9., 2.], 88000., 0xfff6ea, 1.05, 0xffffff, 0xffffff)),
+            TimeOfDay::Day => Some(Light::new(
+                [4., 9., 2.],
+                88000.,
+                0xfff6ea,
+                1.05,
+                0xffffff,
+                0xffffff,
+            )),
             // A low sun in the east, warm light and a pink sky.
-            TimeOfDay::Dawn => Some(([-9., 1.7, 3.], 21000., 0xffb37c, 0.5, 0xffd9c4, 0xf2b896)),
+            TimeOfDay::Dawn => Some(Light::new(
+                [-9., 1.7, 3.],
+                21000.,
+                0xffb37c,
+                0.5,
+                0xffd9c4,
+                0xf2b896,
+            )),
             // Western sun casts long shadows. Cool skylight keeps doorways readable.
-            TimeOfDay::Sunset => {
-                Some(([9., 1.45, -2.], 16500., 0xff9752, 0.44, 0xb9c9ed, 0xffac89))
-            }
+            TimeOfDay::Sunset => Some(Light::new(
+                [9., 1.45, -2.],
+                16500.,
+                0xff9752,
+                0.44,
+                0xb9c9ed,
+                0xffac89,
+            )),
             // Moonlight: faint and blue. Night vision is the answer.
-            TimeOfDay::Night => Some(([3., 7., -5.], 900., 0x9db4ff, 0.06, 0x8ea6ff, 0x141c33)),
+            TimeOfDay::Night => Some(Light::new(
+                [3., 7., -5.],
+                900.,
+                0x9db4ff,
+                0.06,
+                0x8ea6ff,
+                0x141c33,
+            )),
+            TimeOfDay::At(minutes) => {
+                let light = Light::at(minutes);
+                a.sky_sun = Some(light.direction);
+                Some(light)
+            }
         };
-        if let Some((dir, lux, sun, ambient, ambient_tint, sky)) = light {
-            a.sun_direction = dir;
-            a.sun_illuminance = lux;
-            a.sun_color = rgb(sun);
-            a.ambient_brightness = AMBIENT_BRIGHTNESS * ambient;
-            a.ambient_tint = rgb(ambient_tint);
-            a.sky_tint = rgb(sky);
-            a.fog_color = mul(rgb(FOG_COLOR), rgb(sky));
+        if let Some(light) = light {
+            a.sun_direction = light.direction;
+            a.sun_illuminance = light.illuminance;
+            a.sun_color = light.color;
+            a.ambient_brightness = AMBIENT_BRIGHTNESS * light.ambient;
+            a.ambient_tint = light.ambient_tint;
+            a.sky_tint = light.sky_tint;
+            a.fog_color = mul(rgb(FOG_COLOR), light.sky_tint);
         }
         // Weather dims the sun, closes in the fog and brings rain.
         let w = match env.weather {
@@ -420,10 +594,99 @@ mod tests {
     }
 
     #[test]
+    fn clock_steps_run_through_the_day_and_past_midnight() {
+        let at = |h: u16, m: u16| TimeOfDay::At(h * 60 + m);
+        assert_eq!(TimeOfDay::Default.stepped(TIME_STEP), at(12, 30));
+        assert_eq!(TimeOfDay::Dawn.stepped(TIME_STEP), at(7, 0));
+        assert_eq!(TimeOfDay::Sunset.stepped(-TIME_STEP), at(17, 0));
+        assert_eq!(TimeOfDay::Night.stepped(-TIME_STEP), at(23, 30));
+        assert_eq!(at(23, 30).stepped(TIME_STEP), at(0, 0));
+        assert_eq!(at(14, 37).stepped(-TIME_STEP), at(14, 7));
+    }
+
+    #[test]
+    fn the_sun_crosses_the_sky_with_the_clock_and_the_light_never_jumps() {
+        let at = |minutes| {
+            Atmosphere::new(
+                None,
+                Environment {
+                    time: TimeOfDay::At(minutes),
+                    ..Default::default()
+                },
+            )
+        };
+        let hour = |h: u16| at(h * 60);
+        // East in the morning, high at noon and west in the evening.
+        for h in 7..17 {
+            assert!(hour(h).sun_direction[0] < hour(h + 1).sun_direction[0]);
+        }
+        assert!(hour(8).sun_direction[0] < -0.5 && hour(16).sun_direction[0] > 0.5);
+        for h in 6..12 {
+            assert!(hour(h).sun_direction[1] < hour(h + 1).sun_direction[1]);
+            assert!(hour(h).sun_illuminance < hour(h + 1).sun_illuminance);
+        }
+        assert!(hour(2).sun_color[2] > hour(2).sun_color[0], "moonlight");
+        for minutes in 0..DAY {
+            let (a, b) = (at(minutes), at((minutes + 1) % DAY));
+            assert!(a.sun_direction[1] > 0.);
+            assert_eq!(a.sky_sun, Some(a.sun_direction));
+            assert!((a.sun_illuminance - b.sun_illuminance).abs() < 1000.);
+            assert!((a.ambient_brightness - b.ambient_brightness).abs() < 60.);
+            for i in 0..3 {
+                assert!((a.sky_tint[i] - b.sky_tint[i]).abs() < 0.02, "{minutes}");
+            }
+            // The light only changes sides while it is almost out.
+            if (a.sun_direction[0] - b.sun_direction[0]).abs() > 0.1 {
+                assert!(
+                    a.sun_illuminance.max(b.sun_illuminance) < 1000.,
+                    "{minutes}"
+                );
+            }
+        }
+        // A preset and its clock time give the same brightness and colours.
+        for time in [
+            TimeOfDay::Dawn,
+            TimeOfDay::Day,
+            TimeOfDay::Sunset,
+            TimeOfDay::Night,
+        ] {
+            let preset = Atmosphere::new(
+                None,
+                Environment {
+                    time,
+                    ..Default::default()
+                },
+            );
+            let clock = at(time.minutes().unwrap());
+            assert_eq!(preset.sky_sun, None);
+            assert_eq!(clock.sun_illuminance, preset.sun_illuminance, "{time:?}");
+            assert_eq!(clock.sun_color, preset.sun_color, "{time:?}");
+            assert_eq!(clock.sky_tint, preset.sky_tint, "{time:?}");
+            assert_eq!(clock.ambient_brightness, preset.ambient_brightness);
+            // The sun also stands within ten degrees of where the preset has it.
+            let [a, b] = [clock, preset].map(|a| bevy::math::Vec3::from(a.sun_direction));
+            assert!(
+                time == TimeOfDay::Night || a.angle_between(b) < 0.17,
+                "{time:?}"
+            );
+        }
+    }
+
+    #[test]
     fn preset_words_parse_in_any_case_and_spacing() {
         assert_eq!(TimeOfDay::parse("night"), Some(TimeOfDay::Night));
         assert_eq!(TimeOfDay::parse("DAWN"), Some(TimeOfDay::Dawn));
         assert_eq!(TimeOfDay::parse("noon"), None);
+        assert_eq!(TimeOfDay::parse("14:30"), Some(TimeOfDay::At(870)));
+        assert_eq!(TimeOfDay::parse("7:05"), Some(TimeOfDay::At(425)));
+        for bad in [
+            "24:00", "12:60", "12:5", ":30", "12:", "+1:30", "1:+3", "1:2:3", "é:30",
+        ] {
+            assert_eq!(TimeOfDay::parse(bad), None, "{bad}");
+        }
+        for time in TimeOfDay::ALL.into_iter().chain([TimeOfDay::At(5)]) {
+            assert_eq!(TimeOfDay::parse(&time.name()), Some(time));
+        }
         for weather in Weather::ALL {
             assert_eq!(Weather::parse(&weather.slug()), Some(weather));
             assert_eq!(Weather::parse(weather.label()), Some(weather));

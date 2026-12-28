@@ -8,6 +8,7 @@ use crate::sim::{Level, Player, Range};
 use crate::weather::{Atmosphere, Environment};
 use bevy::audio::Volume;
 use bevy::prelude::*;
+use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
 
 /// The atmosphere in force and the storm's lightning state.
 #[derive(Resource)]
@@ -49,6 +50,39 @@ impl Sky {
 /// sky texture. An overcast sky hides the texture for a flat grey.
 #[derive(Component)]
 pub struct SkyDome(pub Handle<Image>);
+
+/// The sky painted with its sun where the F5 clock puts it. A background
+/// thread paints it, and the last sky stays up until the new one is ready.
+#[derive(Resource, Default)]
+struct ClockSky {
+    sun: Option<[f32; 3]>,
+    task: Option<Task<Vec<u8>>>,
+    image: Option<Handle<Image>>,
+}
+
+fn paint_clock_sky(
+    sky: Res<Sky>,
+    mut painted: ResMut<ClockSky>,
+    mut images: ResMut<Assets<Image>>,
+) {
+    if painted.sun != sky.now.sky_sun {
+        painted.sun = sky.now.sky_sun;
+        painted.task = painted.sun.map(|sun| {
+            let sun = Vec3::from_array(sun).normalize_or(Vec3::Y);
+            AsyncComputeTaskPool::get().spawn(async move { super::sky::paint(sun) })
+        });
+        if painted.sun.is_none() {
+            painted.image = None;
+        }
+    }
+    // Look before writing: a write makes `tint_sky` run.
+    if painted.task.as_ref().is_some_and(Task::is_finished)
+        && let Some(mut task) = painted.task.take()
+        && let Some(pixels) = block_on(poll_once(&mut task))
+    {
+        painted.image = Some(images.add(super::sky::sky_image(pixels)));
+    }
+}
 
 /// The night sky's stars (#734): soft dots on a dome inside the sky, shown
 /// as the sky darkens and hidden by cloud.
@@ -251,11 +285,13 @@ const FLASH_LUX: f32 = 55000.;
 
 pub(super) fn install(app: &mut App) {
     app.init_resource::<PaintedArt>();
+    app.init_resource::<ClockSky>();
     app.add_systems(Startup, setup).add_systems(
         Update,
         (
             apply.after(scene::scenery),
-            tint_sky,
+            paint_clock_sky.after(apply),
+            tint_sky.after(paint_clock_sky),
             low_sun.after(apply),
             tint_painted_art.after(apply),
             lightning,
@@ -359,6 +395,7 @@ fn offline_environment() -> Environment {
 #[allow(clippy::type_complexity)]
 fn tint_sky(
     sky: Res<Sky>,
+    painted: Res<ClockSky>,
     domes: Query<(&MeshMaterial3d<StandardMaterial>, &SkyDome)>,
     added: Query<(), Added<SkyDome>>,
     stars: Query<&MeshMaterial3d<StandardMaterial>, (With<Stars>, Without<SkyDome>)>,
@@ -368,7 +405,7 @@ fn tint_sky(
     >,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
-    if !sky.is_changed() && added.is_empty() {
+    if !sky.is_changed() && !painted.is_changed() && added.is_empty() {
         return;
     }
     // Stars and the moon come out as the sky darkens.
@@ -401,7 +438,8 @@ fn tint_sky(
     }
     let tint = dome_tint(&sky);
     for (handle, dome) in &domes {
-        let texture = (!sky.now.overcast).then(|| dome.0.clone());
+        let texture =
+            (!sky.now.overcast).then(|| painted.image.as_ref().unwrap_or(&dome.0).clone());
         // Look before writing: a write marks the material for upload.
         if materials
             .get(&handle.0)

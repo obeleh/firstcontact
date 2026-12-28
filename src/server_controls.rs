@@ -16,9 +16,10 @@ use super::{Controls, browser, hud_style, scene, settings};
 use crate::client::hud_style::Button;
 use crate::net::{self, Match, Phase, Score};
 use crate::sim::{Player, Range};
-use crate::weather::{Environment, TimeOfDay, Weather};
+use crate::weather::{Environment, TIME_STEP, TimeOfDay, Weather};
 use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::prelude::*;
+use std::time::{Duration, Instant};
 
 const MAP_PAGE: usize = 4;
 const MODES: [(&str, &str); 5] = [
@@ -39,12 +40,22 @@ const FREEZE_CHOICES: [u8; 5] = [0, 5, 10, 15, 20];
 const TIME_LIMIT_CHOICES: [u8; 4] = [5, 10, 15, 0];
 const TEAM_TIME_CHOICES: [u8; 3] = [5, 10, 15];
 const TEAM_KILL_CHOICES: [u8; 3] = [15, 30, 50];
+/// The server drops a command within a second of the last one. Quick presses
+/// of the clock's arrows add up and go out as one command this far apart.
+const ORDER_GAP: Duration = Duration::from_millis(1100);
+/// Times a time of day is sent before the menu gives up on it.
+const TIME_SENDS: u8 = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AdminAction {
     MatchStart,
     Iff(net::Iff),
     TimeOfDay(TimeOfDay),
+    /// Move the clock one step back or on through the day.
+    Earlier,
+    Later,
+    /// Open or close the clock for typing a time.
+    Clock,
     Weather(Weather),
     /// Seconds of freeze time at the start of each round (#257).
     Freeze(u8),
@@ -200,6 +211,9 @@ impl AdminAction {
     pub fn label(self) -> &'static str {
         match self {
             Self::TimeOfDay(time) => time.label(),
+            Self::Earlier => "<<",
+            Self::Later => ">>",
+            Self::Clock => "Clock",
             Self::Weather(weather) => weather.label(),
             Self::Iff(mode) => mode.label(),
             Self::Freeze(0) => "Off",
@@ -262,6 +276,8 @@ pub(super) enum Field {
     NewPassword,
     /// A team deathmatch winning score, in digits (#641).
     WinningScore,
+    /// A time of day, as `14:30`.
+    Time,
 }
 
 impl Field {
@@ -269,6 +285,7 @@ impl Field {
     fn takes(self, c: char) -> bool {
         match self {
             Self::WinningScore => c.is_ascii_digit(),
+            Self::Time => c.is_ascii_digit() || c == ':',
             Self::Login | Self::NewPassword => c.is_ascii_graphic(),
         }
     }
@@ -277,9 +294,16 @@ impl Field {
     fn limit(self) -> usize {
         match self {
             Self::WinningScore => net::TEAM_KILLS_MAX.to_string().len(),
+            Self::Time => "00:00".len(),
             Self::Login | Self::NewPassword => PASSWORD_LIMIT,
         }
     }
+}
+
+/// A time of day on its way to the server.
+struct PendingTime {
+    time: TimeOfDay,
+    sends: u8,
 }
 
 #[derive(Resource, Default)]
@@ -301,6 +325,13 @@ pub(super) struct ServerControls {
     pub changing: bool,
     /// Whether the custom winning score field is showing (#641).
     pub scoring: bool,
+    /// Whether the clock takes a typed time.
+    timing: bool,
+    /// The server's time of day, and the one asked of it.
+    live_time: TimeOfDay,
+    pending_time: Option<PendingTime>,
+    /// When the last command went out.
+    last_order: Option<Instant>,
     pub typed: String,
     /// Skill picked for the next added bot, if not the default.
     pub bot_skill: Option<u8>,
@@ -392,12 +423,14 @@ impl ServerControls {
             AdminAction::Password => {
                 self.changing = !self.changing;
                 self.scoring = false;
+                self.timing = false;
                 self.typed.clear();
                 return None;
             }
             AdminAction::CustomKills => {
                 self.scoring = !self.scoring;
                 self.changing = false;
+                self.timing = false;
                 self.typed.clear();
                 if self.scoring {
                     self.feedback = format!(
@@ -421,7 +454,34 @@ impl ServerControls {
                 format!("/kick {id}")
             }
             AdminAction::Logout => "/logout".into(),
-            AdminAction::TimeOfDay(time) => format!("/time {}", time.label().to_ascii_lowercase()),
+            AdminAction::TimeOfDay(time) => {
+                // Sent at once here, and again by the clock if it is dropped.
+                self.pending_time = Some(PendingTime { time, sends: 1 });
+                format!("/time {}", time.name().to_ascii_lowercase())
+            }
+            AdminAction::Earlier | AdminAction::Later => {
+                let change = if action == AdminAction::Later {
+                    TIME_STEP
+                } else {
+                    -TIME_STEP
+                };
+                if self.timing {
+                    self.timing = false;
+                    self.typed.clear();
+                }
+                self.ask_time(self.shown_time().stepped(change));
+                return None;
+            }
+            AdminAction::Clock => {
+                self.timing = !self.timing;
+                self.changing = false;
+                self.scoring = false;
+                self.typed.clear();
+                if self.timing {
+                    self.feedback = "Type a time such as 14:30 and press Enter.".into();
+                }
+                return None;
+            }
             AdminAction::Weather(weather) => format!("/weather {}", weather.slug()),
             AdminAction::Iff(mode) => format!("/iff {}", mode.label()),
             AdminAction::Freeze(seconds) => format!("/freeze {seconds}"),
@@ -452,6 +512,58 @@ impl ServerControls {
         Some(command)
     }
 
+    /// The time of day the clock shows: the one asked for, else the server's.
+    fn shown_time(&self) -> TimeOfDay {
+        self.pending_time
+            .as_ref()
+            .map_or(self.live_time, |pending| pending.time)
+    }
+
+    fn ask_time(&mut self, time: TimeOfDay) {
+        self.feedback = format!("Setting the time to {}", time.name());
+        self.pending_time = Some(PendingTime { time, sends: 0 });
+    }
+
+    /// Follow the server's time of day. Returns the command that asks for the
+    /// pending one, once the server will take another command.
+    fn due_time(&mut self, live: TimeOfDay, now: Instant) -> Option<String> {
+        self.live_time = live;
+        let pending = self.pending_time.as_mut()?;
+        // Wait before looking at the live time too: the last order may still
+        // be on its way to change it.
+        if self
+            .last_order
+            .is_some_and(|last| now.duration_since(last) < ORDER_GAP)
+        {
+            return None;
+        }
+        if pending.time == live {
+            self.pending_time = None;
+            return None;
+        }
+        if pending.sends == TIME_SENDS {
+            self.pending_time = None;
+            self.feedback = "The server did not change the time.".into();
+            return None;
+        }
+        pending.sends += 1;
+        self.last_order = Some(now);
+        Some(format!(
+            "/time {}",
+            pending.time.name().to_ascii_lowercase()
+        ))
+    }
+
+    /// What the clock between the arrows reads.
+    fn clock_text(&self) -> String {
+        if self.timing {
+            return format!("{}_", self.typed);
+        }
+        self.shown_time()
+            .minutes()
+            .map_or("--:--".into(), |m| TimeOfDay::At(m).name())
+    }
+
     /// Send what was typed into `field`.
     fn submit(&mut self, field: Field) -> Option<String> {
         let typed = std::mem::take(&mut self.typed);
@@ -467,6 +579,18 @@ impl ServerControls {
                 self.changing = false;
                 self.feedback = "Saving new password...".into();
                 format!("/password {typed}")
+            }
+            Field::Time => {
+                match TimeOfDay::parse(&typed) {
+                    Some(time) => {
+                        self.timing = false;
+                        self.ask_time(time);
+                    }
+                    None => {
+                        self.feedback = "A time runs from 00:00 to 23:59, such as 14:30.".into();
+                    }
+                }
+                return None;
             }
             Field::WinningScore => match typed.parse::<u32>() {
                 Ok(kills @ 1..) if kills <= net::TEAM_KILLS_MAX => {
@@ -523,7 +647,7 @@ impl ServerControls {
             (false, _, _) => Some(Field::Login),
             (true, true, _) => Some(Field::NewPassword),
             (true, false, true) => Some(Field::WinningScore),
-            (true, false, false) => None,
+            (true, false, false) => self.timing.then_some(Field::Time),
         }
     }
 }
@@ -604,6 +728,8 @@ pub(super) struct PlayersLabel;
 #[derive(Component)]
 pub(super) struct SkillText;
 #[derive(Component)]
+pub(super) struct ClockText;
+#[derive(Component)]
 pub(super) struct LoginHint;
 #[derive(Component)]
 pub(super) struct PlayerRow(usize);
@@ -656,6 +782,7 @@ fn selected(
 ) -> bool {
     match action {
         AdminAction::TimeOfDay(time) => time == environment.time,
+        AdminAction::Clock => matches!(environment.time, TimeOfDay::At(_)),
         AdminAction::Weather(weather) => weather == environment.weather,
         AdminAction::Skill(level) => level == skill,
         AdminAction::Iff(mode) => mode == iff,
@@ -736,8 +863,8 @@ fn chip(action: AdminAction, accent: Color) -> impl Bundle {
 }
 
 fn named_chip(action: AdminAction, accent: Color, name: &str) -> impl Bundle {
-    // Keep all four IFF choices together alongside the setting label.
-    let inset = if matches!(action, AdminAction::Iff(_)) {
+    // Keep the IFF choices, and the times of day, on one line with their label.
+    let inset = if matches!(action, AdminAction::Iff(_) | AdminAction::TimeOfDay(_)) {
         5
     } else {
         9
@@ -753,6 +880,24 @@ fn named_chip(action: AdminAction, accent: Color, name: &str) -> impl Bundle {
         BackgroundColor(BUTTON_BACKGROUND),
         BorderColor::all(accent),
         children![label(name, 12., hud_style::MENU_TEXT)],
+    )
+}
+
+/// The time between the clock's arrows. A press opens it for typing.
+fn clock_field(accent: Color) -> impl Bundle {
+    (
+        Button,
+        ControlBtn(AdminAction::Clock),
+        Node {
+            width: px(64),
+            justify_content: JustifyContent::Center,
+            padding: UiRect::axes(px(9), px(4)),
+            border: UiRect::all(px(1.)),
+            ..default()
+        },
+        BackgroundColor(BUTTON_BACKGROUND),
+        BorderColor::all(accent),
+        children![(ClockText, label("--:--", 12., hud_style::MENU_TEXT))],
     )
 }
 
@@ -1045,6 +1190,11 @@ pub(super) fn setup(mut commands: Commands) {
                                     row.spawn(chip(AdminAction::TimeOfDay(time), calm));
                                 }
                             });
+                            setting(right, "CLOCK", muted, |row| {
+                                row.spawn(chip(AdminAction::Earlier, calm));
+                                row.spawn(clock_field(calm));
+                                row.spawn(chip(AdminAction::Later, calm));
+                            });
                             setting(right, "WEATHER", muted, |row| {
                                 for weather in Weather::ALL {
                                     row.spawn(chip(AdminAction::Weather(weather), calm));
@@ -1233,6 +1383,7 @@ pub(super) fn update(
         state.maps_open = false;
         state.changing = false;
         state.scoring = false;
+        state.timing = false;
         state.typed.clear();
     }
 
@@ -1326,6 +1477,7 @@ pub(super) fn update(
             state.password_sent = true;
         }
         link.say(order);
+        state.last_order = Some(Instant::now());
     }
 
     state.roster = link
@@ -1412,7 +1564,7 @@ pub(super) fn update(
         match kind {
             Field::NewPassword => boxes.push((parent.parent(), state.changing)),
             Field::WinningScore => boxes.push((parent.parent(), state.scoring)),
-            Field::Login => {}
+            Field::Login | Field::Time => {}
         }
     }
     for (entity, shown) in boxes {
@@ -1458,6 +1610,27 @@ pub(super) fn update(
         if let Some((id, name)) = state.roster.get(*i) {
             text.0 = roster_name(name, *id);
         }
+    }
+}
+
+/// Sends the time the admin stepped or typed, also just after the menu closes,
+/// and shows it on the clock.
+pub(super) fn clock(
+    mut link: Option<ResMut<net::Client>>,
+    mut state: ResMut<ServerControls>,
+    mut text: Single<&mut Text, With<ClockText>>,
+) {
+    let admin = |l: &&mut ResMut<net::Client>| l.error.is_none() && !l.retrying() && l.admin();
+    let Some(link) = link.as_mut().filter(admin) else {
+        state.pending_time = None;
+        return;
+    };
+    if let Some(order) = state.due_time(link.environment().time, Instant::now()) {
+        link.say(order);
+    }
+    let shown = state.clock_text();
+    if text.0 != shown {
+        text.0 = shown;
     }
 }
 
@@ -1853,6 +2026,60 @@ mod tests {
             );
             assert_eq!(lit(action), weather == live.weather);
         }
+    }
+
+    #[test]
+    fn clock_presses_add_up_and_go_out_no_faster_than_the_server_takes_them() {
+        let at = |h: u16, m: u16| TimeOfDay::At(h * 60 + m);
+        let start = Instant::now();
+        let ms = |n| start + Duration::from_millis(n);
+        let mut ctrl = ServerControls::default();
+        assert_eq!(ctrl.due_time(TimeOfDay::Dawn, ms(0)), None);
+        assert_eq!(ctrl.clock_text(), "06:30");
+        assert_eq!(ctrl.trigger(AdminAction::Later), None);
+        let sent = ctrl.due_time(TimeOfDay::Dawn, ms(0));
+        assert_eq!(sent.as_deref(), Some("/time 07:00"));
+        // Three more presses within the second show at once and go as one.
+        for _ in 0..3 {
+            ctrl.trigger(AdminAction::Later);
+        }
+        assert_eq!(ctrl.clock_text(), "08:30");
+        assert_eq!(ctrl.due_time(at(7, 0), ms(500)), None);
+        let sent = ctrl.due_time(at(7, 0), ms(1100));
+        assert_eq!(sent.as_deref(), Some("/time 08:30"));
+        // Stepping back to the time an order is still changing waits for it.
+        for _ in 0..3 {
+            ctrl.trigger(AdminAction::Earlier);
+        }
+        assert_eq!(ctrl.due_time(at(7, 0), ms(1200)), None);
+        let sent = ctrl.due_time(at(8, 30), ms(2200));
+        assert_eq!(sent.as_deref(), Some("/time 07:00"));
+        // Once the server agrees there is nothing left to send.
+        assert_eq!(ctrl.due_time(at(7, 0), ms(3300)), None);
+        assert!(ctrl.pending_time.is_none());
+        // A server that never agrees is asked a few times, not for ever.
+        ctrl.trigger(AdminAction::Earlier);
+        let sent = (4..20).filter(|&s| ctrl.due_time(at(7, 0), ms(s * 1200)).is_some());
+        assert_eq!(sent.count(), usize::from(TIME_SENDS));
+        assert_eq!(ctrl.clock_text(), "07:00");
+    }
+
+    #[test]
+    fn a_typed_time_is_checked_before_it_is_sent() {
+        let mut ctrl = ServerControls::default();
+        assert_eq!(ctrl.clock_text(), "--:--", "a map's own light has no time");
+        ctrl.trigger(AdminAction::Clock);
+        assert_eq!(ctrl.field(true), Some(Field::Time));
+        assert!(Field::Time.takes(':') && !Field::Time.takes('a'));
+        ctrl.typed = "25:00".into();
+        assert_eq!(ctrl.clock_text(), "25:00_");
+        assert_eq!(ctrl.submit(Field::Time), None);
+        assert!(ctrl.timing && ctrl.pending_time.is_none());
+        ctrl.typed = "5:45".into();
+        assert_eq!(ctrl.submit(Field::Time), None);
+        assert!(!ctrl.timing);
+        let sent = ctrl.due_time(TimeOfDay::Default, Instant::now());
+        assert_eq!(sent.as_deref(), Some("/time 05:45"));
     }
 
     #[test]

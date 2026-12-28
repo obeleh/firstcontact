@@ -2248,7 +2248,7 @@ Admins only:
   /map <name>         switch map
   /map next           switch to the next map in the server's rotation
   /iff names|los|reticle|off   set teammate name visibility
-  /time default|dawn|day|sunset|night   set the time of day at once
+  /time default|dawn|day|sunset|night|<hh:mm>   set the time of day at once
   /weather default|clear|clouded|drizzle|rain|lightfog|densefog|storm|snow
   /mode <mode>        switch mode (deathmatch|team|elimination|capture|snd)
   /match start|restart|end
@@ -4298,9 +4298,9 @@ pub fn serve_with_art(
                     "/time" => match TimeOfDay::parse(&word) {
                         Some(time) => {
                             environment.time = time;
-                            Ok(format!("set the time of day to {}", time.label()))
+                            Ok(format!("set the time of day to {}", time.name()))
                         }
-                        None => Err(format!("Usage: /time {}", times.join(" | "))),
+                        None => Err(format!("Usage: /time {} | hh:mm", times.join(" | "))),
                     },
                     _ => match Weather::parse(&word) {
                         Some(weather) => {
@@ -10304,8 +10304,8 @@ mod tests {
         let encoded =
             transport::encode(&transport::Reply::Welcome(Level::Embassy, 3, revision)).unwrap();
         assert!(
-            encoded.starts_with(b"FC67"),
-            "expected FC67 tag, got {:?}",
+            encoded.starts_with(b"FC68"),
+            "expected FC68 tag, got {:?}",
             &encoded[..4.min(encoded.len())]
         );
         match transport::decode::<transport::Reply>(&encoded).unwrap() {
@@ -11116,6 +11116,9 @@ mod tests {
         };
         step(true, "/time sunset", &|h, g| {
             h.environment().time == TimeOfDay::Sunset && g.environment().time == TimeOfDay::Sunset
+        });
+        step(true, "/time 14:30", &|h, g| {
+            h.environment().time == TimeOfDay::At(870) && g.environment().time == TimeOfDay::At(870)
         });
         let night = Environment {
             time: TimeOfDay::Night,
