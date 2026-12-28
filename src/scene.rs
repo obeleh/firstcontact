@@ -1860,6 +1860,7 @@ fn spawn_solids(
             path = "embassy-lime.jpg".into();
         }
         let bundled = path == file;
+        let stochastic_tiling = anti_tile(&path);
         let texture = assets
             .load_builder()
             .with_settings(|settings: &mut ImageLoaderSettings| {
@@ -1884,6 +1885,7 @@ fn spawn_solids(
             _ => vec2(9., 12.),
         };
         let material = materials.add(StandardMaterial {
+            stochastic_tiling,
             base_color_texture: Some(texture.clone()),
             base_color: match rgb {
                 0x2b2d2a => color(0xbcc0c5),
@@ -1955,6 +1957,7 @@ fn spawn_solids(
                     let texture = load_repeating_texture(assets, tex_path);
                     let material = materials.add(StandardMaterial {
                         base_color_texture: Some(texture),
+                        stochastic_tiling: anti_tile(tex_path),
                         base_color: soft_surface_tint(s.color),
                         perceptual_roughness: roughness,
                         metallic: if matches!(
@@ -2124,6 +2127,7 @@ fn spawn_solids(
             let mesh = meshes.add(build_batched_surface_mesh(&group, period, map));
             let mat = materials.add(StandardMaterial {
                 base_color: Color::WHITE,
+                stochastic_tiling: anti_tile(tex_path),
                 base_color_texture: Some(load_repeating_texture(assets, tex_path)),
                 perceptual_roughness: roughness,
                 metallic: if matches!(name, "metal" | "rail" | "rail support" | "moving plate") {
@@ -2845,6 +2849,7 @@ fn spawn_map_visuals(
         let mat = materials.add(StandardMaterial {
             normal_map_texture,
             base_color: color(terrain.color),
+            stochastic_tiling: anti_tile(tex_path),
             base_color_texture: Some(load_repeating_texture(assets, tex_path)),
             perceptual_roughness: 0.94,
             reflectance: MATTE_REFLECTANCE,
@@ -3101,6 +3106,7 @@ fn spawn_details(
                 } else {
                     AlphaMode::Opaque
                 },
+                stochastic_tiling: m.opacity.is_none() && texture.is_some_and(anti_tile),
                 base_color_texture: texture.map(|path| load_repeating_texture(assets, path)),
                 normal_map_texture: if pantile {
                     Some(load_tiled_image(assets, "pantile-normal.png", false))
@@ -3367,6 +3373,21 @@ fn spawn_details(
         commands.spawn(cells);
     }
 }
+
+// Random translations would break mortar courses, planks and authored UVs.
+fn anti_tile(path: &str) -> bool {
+    matches!(
+        path,
+        "fc-ground.jpg"
+            | "fc-track.jpg"
+            | "gravel.png"
+            | "asphalt_02.jpg"
+            | "sand.jpg"
+            | "clay_plaster.jpg"
+            | "embassy-lime.jpg"
+    ) && std::env::var("FC_ANTI_TILING").as_deref() != Ok("0")
+}
+
 fn load_repeating_texture(assets: &AssetServer, path: &'static str) -> Handle<Image> {
     load_tiled_image(assets, path, true)
 }
