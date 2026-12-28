@@ -1,7 +1,7 @@
 use crate::injury::{self, Health};
 use crate::rewind;
 use crate::shot_trace::{self, ShotTrace};
-use crate::sim::tuning::Tuning;
+use crate::sim::tuning::{Knob, Tuning};
 use crate::sim::*;
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -875,7 +875,8 @@ impl Combat {
                     }
                     if grenade.pos.distance(target) < 6.
                         && occupied.iter().all(|(at, side)| {
-                            *side != Some(team) || at.distance(grenade.pos) > FRAG_BLAST_RADIUS + 1.
+                            *side != Some(team)
+                                || at.distance(grenade.pos) > p.tuning.get(Knob::FragRadius) + 1.
                         })
                     {
                         *a = toss;
@@ -892,7 +893,9 @@ impl Combat {
                 let delta = (at - b.player.feet).xz();
                 let step =
                     (Quat::from_rotation_y(a.yaw) * Vec3::new(a.movement.x, 0., a.movement.y)).xz();
-                if delta.length() < FRAG_BLAST_RADIUS + 1. && step.dot(delta) > 0. {
+                if delta.length() < b.player.tuning.get(Knob::FragRadius) + 1.
+                    && step.dot(delta) > 0.
+                {
                     a.movement = Vec2::ZERO;
                     a.jog = false;
                 }
@@ -5478,6 +5481,7 @@ pub fn serve_with_art(
                 .map(|p| p.player.eye())
                 .or_else(|| bots.iter().find(|b| b.id == owner).map(|b| b.player.eye()))
                 .unwrap_or(blast);
+            let radius = tuning.get(Knob::FragRadius);
             let targets = peers
                 .iter_mut()
                 .map(|p| (p.id, &mut p.player, &mut p.killer))
@@ -5489,11 +5493,11 @@ pub fn serve_with_art(
                 if player.health.hp == 0 {
                     continue;
                 }
-                let dmg = frag_damage(&map, blast, player.feet, player.height);
+                let dmg = frag_damage(&map, blast, radius, player.feet, player.height);
                 if dmg == 0 {
                     continue;
                 }
-                player.knock(frag_knockback(blast, player.feet, player.height));
+                player.knock(frag_knockback(blast, radius, player.feet, player.height));
                 let before = player.health.hp;
                 if !player.health.blast(dmg) {
                     continue;
@@ -7977,7 +7981,6 @@ mod tests {
     #[cfg(feature = "client")]
     #[test]
     fn admins_tune_the_game_for_everyone_and_test_kit_for_themselves() {
-        use crate::sim::tuning::Knob;
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap().to_string();
         std::thread::spawn(move || {
@@ -10704,8 +10707,8 @@ mod tests {
         let encoded =
             transport::encode(&transport::Reply::Welcome(Level::Embassy, 3, revision)).unwrap();
         assert!(
-            encoded.starts_with(b"FC70"),
-            "expected FC70 tag, got {:?}",
+            encoded.starts_with(b"FC71"),
+            "expected FC71 tag, got {:?}",
             &encoded[..4.min(encoded.len())]
         );
         match transport::decode::<transport::Reply>(&encoded).unwrap() {

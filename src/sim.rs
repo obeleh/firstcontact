@@ -266,24 +266,31 @@ impl Frag {
     }
 }
 
-/// Frag damage at `target_feet`: full within [`FRAG_LETHAL_RADIUS`], then
-/// falling linearly to zero at [`FRAG_BLAST_RADIUS`].
-pub fn frag_damage(map: &Range, blast: Vec3, target_feet: Vec3, target_height: f32) -> u8 {
+/// Frag damage at `target_feet`, falling linearly to zero at `radius`. It is
+/// full within [`FRAG_LETHAL_RADIUS`] at the shipped [`FRAG_BLAST_RADIUS`],
+/// and within the same share of any other radius.
+pub fn frag_damage(
+    map: &Range,
+    blast: Vec3,
+    radius: f32,
+    target_feet: Vec3,
+    target_height: f32,
+) -> u8 {
     blast_damage(
         map,
         blast,
         target_feet,
         target_height,
-        FRAG_LETHAL_RADIUS,
-        FRAG_BLAST_RADIUS,
+        FRAG_LETHAL_RADIUS * radius / FRAG_BLAST_RADIUS,
+        radius,
     )
 }
 
 /// The push a frag blast gives a target it can damage.
-pub fn frag_knockback(blast: Vec3, target_feet: Vec3, target_height: f32) -> Vec3 {
+pub fn frag_knockback(blast: Vec3, radius: f32, target_feet: Vec3, target_height: f32) -> Vec3 {
     let torso = target_feet + Vec3::Y * (target_height * 0.55);
     let away = (torso - blast).with_y(0.).normalize_or_zero();
-    let strength = FRAG_KNOCKBACK * (1. - blast.distance(torso) / FRAG_BLAST_RADIUS).max(0.);
+    let strength = FRAG_KNOCKBACK * (1. - blast.distance(torso) / radius).max(0.);
     away * strength + Vec3::Y * (0.3 * strength)
 }
 
@@ -3795,7 +3802,8 @@ mod tests {
     fn frag_kills_within_three_metres_and_wounds_out_to_eleven() {
         let map = Range::layout();
         let blast = vec3(0., 0.05, -10.);
-        let at = |x: f32| frag_damage(&map, blast, vec3(x, 0., -10.), 1.75);
+        let hurt = |radius, x: f32| frag_damage(&map, blast, radius, vec3(x, 0., -10.), 1.75);
+        let at = |x| hurt(FRAG_BLAST_RADIUS, x);
         assert_eq!(at(1.), 100);
         assert_eq!(at(3.), 100, "a standing player three metres away dies");
         let (mid, edge, out) = (at(7.), at(10.5), at(11.));
@@ -3804,7 +3812,11 @@ mod tests {
             (40..=60).contains(&mid),
             "half damage around seven metres: {mid}"
         );
-        let push = frag_knockback(blast, vec3(2., 0., -10.), 1.75);
+        // A changed radius scales the deadly core along with the edge.
+        assert_eq!((hurt(22., 6.), hurt(22., 22.)), (100, 0));
+        assert!(hurt(22., 12.) > 0 && hurt(5.5, 3.) < 100);
+        assert_eq!(hurt(5.5, 5.5), 0);
+        let push = frag_knockback(blast, FRAG_BLAST_RADIUS, vec3(2., 0., -10.), 1.75);
         assert!(push.x > 0. && push.y > 0. && push.z.abs() < 1e-4, "{push}");
         let mut p = Player {
             feet: vec3(2., 0., -10.),

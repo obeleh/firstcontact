@@ -1569,13 +1569,6 @@ pub(super) fn setup(mut commands: Commands) {
                             right.spawn(heading("GRENADES", amber));
                             for knob in &Knob::ALL[7..] {
                                 knob_row(right, *knob, muted, calm);
-                                if *knob == Knob::ThrowDistance {
-                                    right.spawn(label(
-                                        "Normally frag 42.7 m, smoke 28.0 m. A change sets both.",
-                                        11.,
-                                        muted,
-                                    ));
-                                }
                             }
                             right.spawn(row()).with_children(|row| {
                                 row.spawn(btn(AdminAction::ResetTuning, warn));
