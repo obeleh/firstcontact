@@ -2952,24 +2952,47 @@ fn spawn_map_visuals(
         if visuals.name == "temple" && terrain.texture == Texture::Soil {
             // Patchy moss in the garden. Anchor colour variation in metres so
             // the damp hollows stay in place across texture repeats.
+            let normals: Vec<[f32; 3]> = mesh
+                .attribute(Mesh::ATTRIBUTE_NORMAL)
+                .unwrap()
+                .as_float3()
+                .unwrap()
+                .to_vec();
             let tint: Vec<_> = mesh
                 .attribute(Mesh::ATTRIBUTE_POSITION)
                 .unwrap()
                 .as_float3()
                 .unwrap()
                 .iter()
-                .map(|&[x, y, z]| {
+                .zip(normals)
+                .map(|(&[x, y, z], n)| {
                     let fleck =
                         (x * 0.79 + (z * 0.54).sin()).cos() * (z * 1.14 + (x * 0.4).cos()).sin();
                     let patch = (x * 0.25 + z * 0.12 + fleck).sin() * (z * 0.42 - x * 0.09).cos();
-                    let damp = (-y * 1.7).clamp(0., 1.);
-                    let light = 1.0 + 0.37 * fleck + 0.43 * patch - 0.25 * damp;
-                    [
-                        light * (1. + 0.16 * patch),
-                        light,
-                        light * (0.89 - 0.18 * patch),
-                        1.,
-                    ]
+                    // Wet, darker banks where the ground drops to the stream.
+                    let damp = ((0.3 - y) * 1.6).clamp(0., 1.);
+                    // Broad drifts of drier, browner turf and darker damp
+                    // moss over tens of metres break the carpet at range.
+                    let drift = (x * 0.047 + (z * 0.031).sin() * 2.1).sin()
+                        * (z * 0.053 - (x * 0.029).cos() * 1.7).cos();
+                    let dry = drift.max(0.);
+                    let lush = (-drift).max(0.);
+                    let light = (1.0 + 0.37 * fleck + 0.43 * patch - 0.38 * damp) * (1. - 0.16 * lush);
+                    let mut rgb = [
+                        light * (1. + 0.16 * patch + 0.2 * dry),
+                        light * (1. - 0.04 * dry),
+                        light * (0.89 - 0.18 * patch - 0.1 * dry),
+                    ];
+                    // Beyond the garden the slopes climb into dark conifer
+                    // forest, with grey rock on the steep faces and spurs.
+                    let outside = ((x.abs().max(z.abs()) - 80.) / 25.).clamp(0., 1.);
+                    let forest = outside * ((y - 6.) / 14.).clamp(0., 1.);
+                    let steep = ((0.93 - n[1]) / 0.2).clamp(0., 1.) * outside;
+                    for (c, (f, r)) in rgb.iter_mut().zip([(0.42, 0.96), (0.5, 0.72), (0.46, 1.35)]) {
+                        *c *= 1. + forest * (f - 1.);
+                        *c = *c * (1. - steep) + r * (0.75 + 0.25 * fleck) * steep;
+                    }
+                    [rgb[0], rgb[1], rgb[2], 1.]
                 })
                 .collect();
             mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, tint);

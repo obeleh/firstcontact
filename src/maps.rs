@@ -6905,8 +6905,9 @@ mod temple_tests {
         // The trunks still stop bullets where they stand.
         let trunks = file.solids.iter().filter(|s| s.name == "trunk").count();
         assert!(trunks >= 16, "{trunks} trunks");
-        // The budget it frees leaves room under the decoration cap.
-        assert!(file.decorations.len() <= 6400, "{}", file.decorations.len());
+        // The budget it frees leaves room under the decoration cap, which
+        // also carries the coursed ruins and the lane cover.
+        assert!(file.decorations.len() <= 7200, "{}", file.decorations.len());
     }
 
     #[test]

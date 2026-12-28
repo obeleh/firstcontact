@@ -30,7 +30,7 @@ diff_img = next(im for im in gltf["images"] if im["name"].endswith("_diff"))
 src = Image.open(io.BytesIO(view(diff_img["bufferView"]))).convert("RGB")
 # Keep the scan's light and shade, drop its hue: luminance, slightly
 # flattened so the stone stays matte, then a cool grey-green granite tint.
-lum = src.convert("L").point(lambda p: int(40 + p * 0.78))
+lum = src.convert("L").point(lambda p: int(58 + p * 0.78))
 grey = Image.merge("RGB", [lum.point(lambda p, k=k: min(255, int(p * k))) for k in (0.84, 0.95, 0.92)])
 # Lichen and moss in the scan's crevices: a blurred cavity mask (dark
 # areas of the scan) tinted olive and laid in softly.
