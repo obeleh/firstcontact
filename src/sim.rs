@@ -1,5 +1,6 @@
 use crate::injury::{Health, Strike};
 use avian3d::prelude::Collider;
+use bevy::math::Affine3A;
 use bevy::prelude::*;
 
 #[path = "map_chart.rs"]
@@ -347,6 +348,20 @@ pub fn body_visible(
     height: f32,
     eye: Vec3,
 ) -> bool {
+    body_visible_through(map, smoke, from, feet, height, eye, |_| true)
+}
+
+/// Let a viewer filter individual exposed samples. A head behind a wall
+/// cannot compensate for a torso hidden in leaves.
+pub fn body_visible_through(
+    map: &Range,
+    smoke: &[Smoke],
+    from: Vec3,
+    feet: Vec3,
+    height: f32,
+    eye: Vec3,
+    mut exposed: impl FnMut(Vec3) -> bool,
+) -> bool {
     // A dense shrub can break visual contact without stopping a shot.
     if map.3 == Level::Range && from.distance(eye) > 4. {
         let delta = eye - from;
@@ -368,10 +383,11 @@ pub fn body_visible(
     candidates.into_iter().any(|to| {
         let d = to - from;
         let dist = d.length();
-        dist < 1e-3
+        (dist < 1e-3
             || map.sight_ray(from, d / dist, dist * 0.995).is_none()
                 && !map.sight_blocked_by_camo_net(from, to)
-                && !smoke_hides(smoke, from, to)
+                && !smoke_hides(smoke, from, to))
+            && exposed(to)
     })
 }
 
@@ -482,6 +498,98 @@ impl UnitRole {
             "grenadier" => Some(Self::Grenadier),
             _ => None,
         }
+    }
+}
+
+/// Optical cover only. Never used for movement, ballistics or human IFF.
+/// Group plants by height and location so most rays skip whole patches.
+#[derive(Default)]
+pub struct Foliage(Vec<LeafPatch>);
+
+struct LeafPatch {
+    min: Vec3,
+    max: Vec3,
+    plants: Vec<(Affine3A, f32)>,
+}
+
+impl Foliage {
+    pub fn new(scenery: &[(&str, Transform)]) -> Self {
+        let mut leaves = Vec::new();
+        for &(name, pose) in scenery {
+            // Bottom, top, radius and density at unit scale. A single tuft
+            // softens a silhouette; several overlapping tufts can hide it.
+            let (low, high, radius, density) = match name {
+                "fir" => (6.2, 17.9, 2.45, 1.15),
+                "pine" => (7.75, 22.4, 2.8, 1.15),
+                "birch" | "birch_leaves" => (2.5, 7.5, 2., 1.1),
+                "bush" => (0., 0.82, 0.7, 1.3),
+                "hedge" => (0., 0.46, 0.48, 1.25),
+                "shrub" => (0., 0.39, 0.34, 1.1),
+                "fern" => (0., 0.4, 0.46, 0.65),
+                "ground_cover" => (0., 0.10, 0.2, 0.35),
+                "grass" => (0., 0.175, 0.10, 0.36),
+                "tall_grass" => (0., 0.29, 0.12, 0.58),
+                _ => continue,
+            };
+
+            let radii = Vec3::new(radius, (high - low) * 0.5, radius) * pose.scale;
+            let center = pose.transform_point(Vec3::Y * (high + low) * 0.5);
+            let shape = Affine3A::from_scale_rotation_translation(radii, pose.rotation, center);
+            let extent = Mat3::from_quat(pose.rotation).abs() * radii;
+            leaves.push((center, extent, shape.inverse(), density));
+        }
+        leaves.sort_unstable_by_key(|(c, _, _, _)| {
+            (
+                (c.y / 2.).floor() as i32,
+                (c.x / 8.).floor() as i32,
+                c.z.floor() as i32,
+            )
+        });
+        Self(
+            leaves
+                .chunks(16)
+                .map(|group| {
+                    let mut min = Vec3::splat(f32::INFINITY);
+                    let mut max = Vec3::splat(f32::NEG_INFINITY);
+                    let mut plants = Vec::with_capacity(group.len());
+                    for &(center, extent, inverse, density) in group {
+                        min = min.min(center - extent);
+                        max = max.max(center + extent);
+                        plants.push((inverse, density));
+                    }
+                    LeafPatch { min, max, plants }
+                })
+                .collect(),
+        )
+    }
+
+    pub fn depth(&self, from: Vec3, to: Vec3) -> f32 {
+        let delta = to - from;
+        if delta.length_squared() < 4. {
+            return 0.;
+        }
+        let mut depth = 0.;
+        let min = from.min(to);
+        let max = from.max(to);
+        for patch in &self.0 {
+            if patch.min.cmpgt(max).any() || patch.max.cmplt(min).any() {
+                continue;
+            }
+            for &(inverse, density) in &patch.plants {
+                // Closest point on the finite sight segment in unit foliage space.
+                let start = inverse.transform_point3(from);
+                let ray = inverse.transform_vector3(delta);
+                let t = (-start.dot(ray) / ray.length_squared()).clamp(0., 1.);
+                let overlap = 1. - (start + ray * t).length_squared();
+                if overlap > 0. {
+                    depth += density * overlap.sqrt();
+                    if depth >= 1. {
+                        return 1.;
+                    }
+                }
+            }
+        }
+        depth
     }
 }
 
