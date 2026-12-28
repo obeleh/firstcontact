@@ -19,6 +19,10 @@ pub mod solid_index;
 pub mod spinners;
 #[path = "surface_class.rs"]
 pub mod surface_class;
+#[path = "tuning.rs"]
+pub mod tuning;
+
+use tuning::{Knob, Tuning};
 
 /// One simulation step: the server and every client tick 64 times a second.
 pub const DT: f32 = 1. / 64.;
@@ -289,28 +293,61 @@ pub fn frag_knockback(blast: Vec3, target_feet: Vec3, target_height: f32) -> Vec
 pub struct Smoke {
     pub pos: Vec3,
     pub age: f32,
+    /// Its nominal radius and lifetime. They stay off the wire: each side
+    /// fills them in from the server's [`Tuning`], see [`Smoke::tune`].
+    #[serde(skip, default = "smoke_radius")]
+    size: f32,
+    #[serde(skip, default = "smoke_seconds")]
+    life: f32,
+}
+fn smoke_radius() -> f32 {
+    SMOKE_RADIUS
+}
+fn smoke_seconds() -> f32 {
+    SMOKE_SECONDS
 }
 impl Smoke {
     pub fn new(pos: Vec3) -> Self {
-        Self { pos, age: 0. }
+        Self {
+            pos,
+            age: 0.,
+            size: SMOKE_RADIUS,
+            life: SMOKE_SECONDS,
+        }
+    }
+    /// Takes the size and burn time in force, also for a cloud in the air.
+    pub fn tune(&mut self, tuning: &Tuning) {
+        self.size = tuning.get(Knob::SmokeRadius);
+        self.life = tuning.get(Knob::SmokeSeconds);
+    }
+    /// Seconds the cloud takes to pour out. A short burn pours and thins
+    /// faster, so it still thickens.
+    fn pour_seconds(&self) -> f32 {
+        SMOKE_POUR_SECONDS.min(self.life / 8.)
     }
     /// Ages the cloud and returns true once it has gone.
     pub fn step(&mut self, dt: f32) -> bool {
         self.age += dt;
-        self.age >= SMOKE_SECONDS
+        self.age >= self.life
     }
     /// How thick the cloud is, from 0 to 1: it thickens as it pours out and
     /// thins over its last seconds.
     pub fn density(&self) -> f32 {
-        let pour = (self.age / SMOKE_POUR_SECONDS).clamp(0., 1.);
-        let thin = ((SMOKE_SECONDS - self.age) / SMOKE_THIN_SECONDS).clamp(0., 1.);
+        let pour = (self.age / self.pour_seconds()).clamp(0., 1.);
+        let thin_seconds = SMOKE_THIN_SECONDS.min(self.life / 4.);
+        let thin = ((self.life - self.age) / thin_seconds).clamp(0., 1.);
         pour.min(thin)
+    }
+    /// How dense to draw the cloud per metre. A wider one is thinner, so a
+    /// look through its middle meets as much smoke at any size.
+    pub fn haze(&self) -> f32 {
+        self.density() * SMOKE_RADIUS / self.size
     }
     /// Horizontal radius: the cloud spreads as it pours and keeps drifting
     /// wider while it thins.
     pub fn radius(&self) -> f32 {
-        let pour = (self.age / SMOKE_POUR_SECONDS).clamp(0., 1.);
-        SMOKE_RADIUS * (0.4 + 0.6 * pour.sqrt() + 0.01 * self.age)
+        let pour = (self.age / self.pour_seconds()).clamp(0., 1.);
+        self.size * (0.4 + 0.6 * pour.sqrt() + 0.01 * self.age)
     }
     /// The cloud's middle. It sits low around the canister.
     pub fn center(&self) -> Vec3 {
@@ -1490,6 +1527,13 @@ pub struct Player {
     /// it stays off the wire: the client follows its acknowledged inputs.
     #[serde(skip)]
     pub noclip: bool,
+    /// The speeds and distances in force. The server tells each client once,
+    /// outside the snapshot.
+    #[serde(skip)]
+    pub tuning: Tuning,
+    /// An admin testing with ammunition and utility that never run out.
+    #[serde(skip)]
+    pub endless: bool,
     #[serde(skip)]
     pub last: Option<Shot>,
     /// On a ladder this tick (#517). Movement sets it on the server and in
@@ -1563,6 +1607,8 @@ impl Default for Player {
             burst: 0.,
             calibration: false,
             noclip: false,
+            tuning: Tuning::default(),
+            endless: false,
             last: None,
             steps: 0.,
             flash: 0.,
@@ -1772,6 +1818,27 @@ impl Player {
             .find(|&s| self.carries(s))
             .unwrap_or(self.slot)
     }
+    /// Tops up an admin's endless ammunition. The magazine counts down as
+    /// usual, so recoil keeps its pattern, and refills itself when empty.
+    pub fn restock(&mut self) {
+        if !self.endless {
+            return;
+        }
+        let kit = self.role.specs();
+        self.reload = 0.;
+        if self.ammo == 0 {
+            self.ammo = self.rifle.specs().capacity;
+        }
+        self.frags = FRAG_COUNT;
+        self.smokes = SMOKE_COUNT;
+        self.sensors = SENSOR_COUNT;
+        self.grenades = kit.grenades;
+        self.medkits = kit.medkits;
+    }
+    /// What using one item takes from the kit.
+    fn spent(&self) -> u8 {
+        u8::from(!self.endless)
+    }
     /// The weapon in hand is up and may fire.
     pub fn ready(&self) -> bool {
         self.equip <= 0.
@@ -1900,7 +1967,7 @@ impl Player {
         {
             return None;
         }
-        self.grenades -= 1;
+        self.grenades -= self.spent();
         self.grenade_reload = GRENADE_RELOAD_SECONDS;
         if self.slot == WeaponSlot::Launcher {
             self.drop_empty_slot();
@@ -1988,20 +2055,18 @@ impl Player {
     fn throw_grenade(&mut self, map: &Range, smoke: bool) -> Option<Frag> {
         // A built throw sets the launch speed; the quick-throw key, which
         // builds nothing, throws at full strength.
-        let full = if smoke {
-            SMOKE_THROW_SPEED
-        } else {
-            FRAG_THROW_SPEED
-        };
+        let full = self.tuning.throw_speed(smoke);
+        let toss = FRAG_TOSS_SPEED.min(full);
         let speed = if self.charge > 0. {
             // Smoothstep, so strength builds gently from a toss and settles
             // into the full throw.
             let t = self.throw_strength();
-            FRAG_TOSS_SPEED + (full - FRAG_TOSS_SPEED) * t * t * (3. - 2. * t)
+            toss + (full - toss) * t * t * (3. - 2. * t)
         } else {
             full
         };
         self.charge = 0.;
+        let spent = self.spent();
         let (left, slot) = if smoke {
             (&mut self.smokes, WeaponSlot::Smoke)
         } else {
@@ -2010,22 +2075,28 @@ impl Player {
         if self.health.hp == 0 || self.equip > 0. || *left == 0 || self.frag_cooldown > 0. {
             return None;
         }
-        *left -= 1;
+        *left -= spent;
         self.frag_cooldown = FRAG_COOLDOWN_SECONDS;
         if self.slot == slot {
             self.drop_empty_slot();
         }
         let forward = self.rot() * Vec3::NEG_Z;
         let eye = self.eye();
-        let hand = eye + forward * 0.4;
+        let hand = eye + forward * tuning::THROW_HAND;
         Some(Frag {
             // Facing a wall the grenade starts at the eye and bounces back.
-            pos: if map.ray(eye, forward, 0.4 + FRAG_RADIUS).is_some() {
+            pos: if map
+                .ray(eye, forward, tuning::THROW_HAND + FRAG_RADIUS)
+                .is_some()
+            {
                 eye
             } else {
                 hand
             },
-            vel: forward * speed + Vec3::Y * 3. + self.speed + Vec3::Y * self.velocity,
+            vel: forward * speed
+                + Vec3::Y * tuning::THROW_LIFT
+                + self.speed
+                + Vec3::Y * self.velocity,
             fuse: if smoke {
                 SMOKE_FUSE_SECONDS
             } else {
@@ -2055,8 +2126,12 @@ impl Player {
         let ground = map
             .ray(spot, Vec3::NEG_Y, 3.)
             .map_or(self.feet, |h| h.point);
-        self.sensors -= 1;
+        self.sensors -= self.spent();
         self.drop_empty_slot();
+        if self.endless {
+            // A held trigger must not set one down every tick.
+            self.equip = EQUIP_SECONDS;
+        }
         Some(ground + Vec3::Y * SENSOR_HEIGHT)
     }
     /// Pushes the player away from a blast.
@@ -2072,7 +2147,7 @@ impl Player {
             return false;
         }
         if target.treat() {
-            self.medkits -= 1;
+            self.medkits -= self.spent();
             true
         } else {
             false
@@ -2293,7 +2368,7 @@ impl Player {
                     * vec3(movement.x, 0., movement.y).clamp_length_max(1.)
                     * 2.2;
             }
-            self.velocity = 3.4;
+            self.velocity = self.tuning.jump_speed();
             // A directed jump can clear a waist-high ledge. Sample the
             // obstacle face, then check for a solid landing and headroom.
             let dir = self.speed.with_y(0.).normalize_or_zero();
@@ -2309,7 +2384,9 @@ impl Player {
                 && top.point.y - self.feet.y <= 1.0
                 && !map.overlaps(top.point + Vec3::Y * 0.06, self.height)
             {
-                self.velocity = ((top.point.y - self.feet.y + 0.085) * 2. * 9.81).sqrt();
+                self.velocity = self
+                    .velocity
+                    .max(((top.point.y - self.feet.y + 0.085) * 2. * 9.81).sqrt());
             }
         }
     }
@@ -2367,7 +2444,9 @@ impl Player {
         if !self.jumped || self.velocity == 0. || movement.x == 0. || dt <= 0. {
             return;
         }
-        let pace = SPRINT_PACE * self.health.pace() * self.role.specs().pace_scale;
+        let pace = self.tuning.get(Knob::SprintForward)
+            * self.health.pace()
+            * self.role.specs().pace_scale;
         let horizontal = self.speed.with_y(0.);
         let speed = horizontal.length();
         // Only a jump from a sprint, not from a run or a standstill.
@@ -2612,32 +2691,37 @@ impl Player {
         // Preserve world-space momentum while airborne, even when looking around.
         let was_grounded = self.grounded(map);
         if was_grounded {
-            let sprinting = self.health.legs == 0
-                && self.jog
-                && movement.y < 0.
-                && self.ads < 0.1
-                && self.lean == 0.;
-            let pace = if self.height < 1. {
-                0.85
-            } else if self.height < 1.6 {
-                1.7
-            } else if sprinting {
-                // Sprint only drives forward; backwards and sideways stay at run pace.
-                SPRINT_PACE
-            } else {
-                WALK_PACE
-            };
+            let running = self.health.legs == 0 && self.jog && self.ads < 0.1 && self.lean == 0.;
+            let sprinting = running && movement.y < 0.;
             // A shuffle slows a standing or crouched step; sprinting overrides it.
-            let pace = if self.shuffle && !sprinting && self.height >= 1. {
-                pace * SHUFFLE_PACE
+            let shuffling = self.shuffle && !sprinting;
+            let set = |knob| self.tuning.get(knob);
+            // Pace sideways and along the view.
+            let (across, along) = if self.height < 1. {
+                (0.85, 0.85)
+            } else if self.height < 1.6 {
+                let slow = if shuffling {
+                    (set(Knob::Shuffle) / WALK_PACE).min(1.)
+                } else {
+                    1.
+                };
+                (1.7 * slow, 1.7 * slow)
+            } else if shuffling {
+                (set(Knob::Shuffle), set(Knob::Shuffle))
+            } else if sprinting {
+                // The side step of a diagonal sprint follows both speeds.
+                let forward = set(Knob::SprintForward);
+                (forward * (set(Knob::SprintStrafe) / WALK_PACE), forward)
+            } else if running {
+                (set(Knob::SprintStrafe), set(Knob::SprintBackwards))
             } else {
-                pace
+                (set(Knob::Walk), set(Knob::Walk))
             };
             // Shallow water drags at the legs: wading is slow and exposed.
-            let pace = if map.ground_surface(self.feet) == Some("water") {
-                pace * WADE_PACE
+            let wade = if map.ground_surface(self.feet) == Some("water") {
+                WADE_PACE
             } else {
-                pace
+                1.
             };
             // A strafe changes lateral velocity independently of forward drive.
             // Reduce lateral travel while advancing to limit the diagonal bonus.
@@ -2653,15 +2737,15 @@ impl Player {
             } else {
                 1.
             };
-            let pace = pace * self.health.pace() * balance * self.role.specs().pace_scale;
+            let fitness = wade * self.health.pace() * balance * self.role.specs().pace_scale;
             let approach = |current: f32, target: f32| {
-                current + (target * pace - current).clamp(-24. * dt, 24. * dt)
+                current + (target * fitness - current).clamp(-24. * dt, 24. * dt)
             };
             self.speed = facing
                 * vec3(
-                    approach(local.x, lateral),
+                    approach(local.x, lateral * across),
                     0.,
-                    approach(local.z, movement.y),
+                    approach(local.z, movement.y * along),
                 );
         }
         // Sweep the move (#165). Overlaps are only checked where a step
@@ -2737,7 +2821,11 @@ impl Player {
         if self.velocity == 0. && impact > 0. {
             // Sum semi-implicit gravity steps from the apex, excluding travel below the floor.
             let drop_m = impact * (impact + 9.81 * dt) / (2. * 9.81) - (self.feet.y - predicted_y);
-            self.health.land(drop_m + 0.0001, self.stride.sin() >= 0.);
+            self.health.land(
+                drop_m + 0.0001,
+                self.tuning.get(Knob::FallHeight),
+                self.stride.sin() >= 0.,
+            );
             if self.jumped {
                 self.jumped = false;
                 self.recovery = RECOVERY_SECONDS;
@@ -2780,7 +2868,7 @@ impl Player {
         self.equip = (self.equip - dt).max(0.);
         let specs = self.rifle.specs();
         let rifle = self.slot == WeaponSlot::Rifle;
-        if rifle && reload && self.ammo < specs.capacity && self.reload <= 0. {
+        if rifle && reload && !self.endless && self.ammo < specs.capacity && self.reload <= 0. {
             self.reload = specs.reload_seconds;
         }
         if self.reload > 0. {

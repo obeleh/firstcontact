@@ -23,15 +23,17 @@ ROOT = os.getcwd()
 
 
 def run(*cmd, check=True):
-    out = subprocess.run(cmd, capture_output=True, text=True)
+    out = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace")
     if check and out.returncode not in (0, 1):
         sys.exit(f"{' '.join(cmd)} failed:\n{out.stderr}")
     return out
 
 
 def relative(path):
+    """The path from the root as git writes it, also on Windows."""
+    path = path.removeprefix("\\\\?\\")  # rustfmt's long form of a Windows path
     path = os.path.normpath(os.path.join(ROOT, path))
-    return os.path.relpath(path, ROOT)
+    return os.path.relpath(path, ROOT).replace(os.sep, "/")
 
 
 def changed_lines(base):
@@ -101,6 +103,7 @@ def clippy_warnings(extra):
 
 
 def main():
+    sys.stdout.reconfigure(errors="replace")  # A Windows console may lack a character.
     args = sys.argv[1:]
     base = args.pop(0) if args and not args[0].startswith("-") else "origin/main"
     base = run("git", "merge-base", base, "HEAD").stdout.strip() or base

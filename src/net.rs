@@ -1,6 +1,7 @@
 use crate::injury::{self, Health};
 use crate::rewind;
 use crate::shot_trace::{self, ShotTrace};
+use crate::sim::tuning::Tuning;
 use crate::sim::*;
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -214,6 +215,7 @@ impl Input {
             p.charge = 0.;
             return None;
         }
+        p.restock();
         p.set_prone(self.prone);
         let yaw = p.limited_yaw(self.yaw);
         let turn = (yaw - p.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
@@ -624,6 +626,9 @@ struct Snapshot {
     doors: crate::sim::doors::DoorStates,
 }
 
+/// Smoke clouds in the air at most; the oldest makes room. Only endless
+/// smoke grenades or a long burn time get near it.
+const MAX_SMOKES: usize = 32;
 /// Deployed sensors sent in a snapshot, nearest the player first.
 const SENT_SENSORS: usize = 4;
 const _: () = assert!(SENT_SENSORS <= u8::BITS as usize, "Snapshot::ours");
@@ -1923,7 +1928,8 @@ fn smaller_team(members: impl Iterator<Item = (Team, bool)>, human: bool) -> Tea
 const MATCH_USAGE: &str = "Use /match start, /match restart or /match end.";
 /// The answer to `/match` on a deathmatch server, which has no rounds (#468).
 /// F5 shows the same text in place of the round buttons.
-pub const NO_ROUNDS: &str = "Deathmatch has no rounds to start, restart or end. Switch Mode to Team Deathmatch, Elimination, Capture or Search & Destroy to use the round controls.";
+const UNKNOWN_MODE: &str = "Unknown mode. Use: deathmatch|team|elimination|capture|snd";
+pub const NO_ROUNDS: &str = "Deathmatch has no rounds to start, restart or end. Change the mode to Team Deathmatch, Elimination, Capture or Search & Destroy to use the round controls.";
 const TEAM_USAGE: &str = "Use /team gold, /team blue or /team auto.";
 
 /// Pick a side for a player. `humans` counts the players, bots excluded, on
@@ -2247,12 +2253,15 @@ Commands (type them here or in chat with a leading /):
   /logout             give up admin rights on this connection
 Admins only:
   /edit on|off        toggle session map editing (F7)
-  /map <name>         switch map
+  /map <name> [mode]  switch map, and mode in the same restart
   /map next           switch to the next map in the server's rotation
   /iff names|los|reticle|off   set teammate name visibility
   /minimap default|los+noise|los|sensors|off   set which enemies the minimap shows
   /time default|dawn|day|sunset|night|<hh:mm>   set the time of day at once
   /weather default|clear|clouded|drizzle|rain|lightfog|densefog|storm|snow
+  /tune <knob>=<value>  try another speed, height, throw or smoke; /tune reset
+  /ammo on|off        your own ammunition and utility never run out
+  /heal               restore your own health
   /mode <mode>        switch mode (deathmatch|team|elimination|capture|snd)
   /match start|restart|end
   /teamtime 5|10|15   set the team-deathmatch clock
@@ -2533,6 +2542,8 @@ struct Peer {
     owe_maps: bool,
     told_iff: Option<Iff>,
     told_enemy_map: Option<radar::EnemyMap>,
+    /// The tuning and endless ammunition this client last heard of.
+    told_tuning: Option<(Tuning, bool)>,
     /// The glass panes' states this client was last told (#366).
     told_panes: Option<crate::sim::glass::PaneStates>,
     /// The spinner epoch and count this client was last told (#851).
@@ -2641,6 +2652,8 @@ impl Peer {
             ammo: rifle.specs().capacity,
             rifle,
             role,
+            tuning: self.player.tuning,
+            endless: self.player.endless,
             medkits: role.specs().medkits,
             grenades: role.specs().grenades,
             health: Health {
@@ -3544,6 +3557,81 @@ fn start_match(
     }
 }
 
+/// Puts `target` in force and seats everyone on the sides it needs. The
+/// caller restarts the match or switches the map.
+fn set_mode(
+    target: GameMode,
+    team_limits: TeamLimits,
+    game: &mut Option<Game>,
+    peers: &mut [Peer],
+    bots: &mut [Computer],
+    scores: &mut [Score],
+) {
+    *game = match target {
+        GameMode::Deathmatch => None,
+        GameMode::Team => Some(Game {
+            team_limits,
+            ..Game::new(false)
+        }),
+        GameMode::Elimination => Some(Game::new(true)),
+        GameMode::Capture => Some(Game::new_capture()),
+        GameMode::SearchAndDestroy => Some(Game::new_snd()),
+    };
+    if target == GameMode::Deathmatch {
+        for p in peers.iter_mut() {
+            p.team = None;
+            p.allow_respawn = true;
+            p.ready = false;
+        }
+        for b in bots.iter_mut() {
+            b.team = None;
+        }
+    } else {
+        // Preserve existing teams where set, and balance unassigned
+        // humans and bots across both sides.
+        let mut counts = [0usize; 2];
+        for t in peers
+            .iter()
+            .filter_map(|p| p.team)
+            .chain(bots.iter().filter_map(|b| b.team))
+        {
+            counts[t.index()] += 1;
+        }
+        for p in peers.iter_mut() {
+            p.allow_respawn = true;
+            p.ready = false;
+            if p.team.is_none() {
+                let pick = if counts[0] <= counts[1] {
+                    Team::Gold
+                } else {
+                    Team::Blue
+                };
+                counts[pick.index()] += 1;
+                p.team = Some(pick);
+            }
+        }
+        for b in bots.iter_mut() {
+            if b.team.is_none() {
+                let pick = if counts[0] <= counts[1] {
+                    Team::Gold
+                } else {
+                    Team::Blue
+                };
+                counts[pick.index()] += 1;
+                b.team = Some(pick);
+            }
+        }
+    }
+    for row in scores.iter_mut() {
+        row.assists = 0;
+        row.team = peers
+            .iter()
+            .find(|p| p.id == row.id)
+            .and_then(|p| p.team)
+            .or_else(|| bots.iter().find(|b| b.id == row.id).and_then(|b| b.team));
+    }
+}
+
 pub fn parse_level(name: &str) -> Option<Level> {
     match name.trim().to_ascii_lowercase().as_str() {
         "range" => Some(Level::Range),
@@ -3687,6 +3775,8 @@ pub fn serve_with_art(
     // The admin's time of day and weather; each map starts at its own (#491).
     let mut environment = crate::weather::Environment::default();
     let mut enemy_map = radar::EnemyMap::default();
+    // Values an admin is trying out; they outlast a map switch.
+    let mut tuning = Tuning::default();
     let mut iff = match std::env::var("FC_IFF") {
         Ok(value) => Iff::parse(&value).ok_or_else(|| {
             io::Error::new(
@@ -4036,6 +4126,18 @@ pub fn serve_with_art(
                 p.told_enemy_map = Some(enemy_map);
             }
         }
+        for b in &mut bots {
+            b.player.tuning = tuning;
+        }
+        for p in &mut peers {
+            p.player.tuning = tuning;
+            let due = (tuning, p.player.endless);
+            if p.told_tuning != Some(due)
+                && p.wire.send(&transport::Reply::Tuning(due.0, due.1)).is_ok()
+            {
+                p.told_tuning = Some(due);
+            }
+        }
         // Glass breaks seldom and must not be missed, so the reliable
         // stream carries it rather than every snapshot (#366). A joining
         // client is told at once.
@@ -4207,6 +4309,7 @@ pub fn serve_with_art(
                     Some(p) if p.admin => {
                         p.admin = false;
                         p.password_verified = false;
+                        p.player.endless = false;
                         Ok("is no longer a server admin".into())
                     }
                     _ => Err("You are not an admin.".into()),
@@ -4353,6 +4456,55 @@ pub fn serve_with_art(
                         "Usage: /minimap {}",
                         radar::EnemyMap::ALL.map(radar::EnemyMap::slug).join(" | ")
                     )),
+                }
+            } else if first == Some("/tune") {
+                let wanted = text.trim().trim_start_matches("/tune");
+                if !admin {
+                    Err("Only server admins can tune the game.".into())
+                } else {
+                    tuning.order(wanted).map(|new| {
+                        let changed: Vec<_> = new
+                            .changes(tuning)
+                            .map(|k| format!("{} to {}", k.label(), new.text(k)))
+                            .collect();
+                        tuning = new;
+                        if new == Tuning::default() {
+                            "reset the tuning".into()
+                        } else if changed.is_empty() {
+                            "left the tuning as it was".into()
+                        } else {
+                            format!("set {}", changed.join(", "))
+                        }
+                    })
+                }
+            } else if first == Some("/ammo") {
+                let endless = match text.split_whitespace().nth(1) {
+                    Some("on") => Some(true),
+                    Some("off") => Some(false),
+                    _ => None,
+                };
+                match (endless, peers.iter_mut().find(|p| p.id == sender)) {
+                    _ if !admin => Err("Only server admins can have infinite ammo.".into()),
+                    (Some(on), Some(p)) => {
+                        p.player.endless = on;
+                        Ok(format!(
+                            "turned infinite ammo {} for themselves",
+                            if on { "on" } else { "off" }
+                        ))
+                    }
+                    _ => Err("Usage: /ammo on | off".into()),
+                }
+            } else if first == Some("/heal") {
+                match peers.iter_mut().find(|p| p.id == sender) {
+                    _ if !admin => Err("Only server admins can heal themselves.".into()),
+                    Some(p) => {
+                        if p.player.health.restore() {
+                            Ok("restored their own health".into())
+                        } else {
+                            Err("You can heal once you respawn.".into())
+                        }
+                    }
+                    None => Err("Player not found.".into()),
                 }
             } else if first == Some("/kick") {
                 let target = text
@@ -4649,18 +4801,33 @@ pub fn serve_with_art(
                 let list = available.join(", ");
                 Ok(format!("available maps: {list} (current: {current_slug})"))
             } else if text.split_whitespace().next() == Some("/map") {
-                let next = text.split_whitespace().nth(1) == Some("next");
+                // `/map <name> <mode>` changes both in one restart.
+                let mut words: Vec<_> = text.split_whitespace().collect();
+                let wanted = (words.len() == 3).then(|| words.pop().unwrap_or_default());
+                let next = words.get(1) == Some(&"next");
                 let chosen = if next && admin {
                     next_in_rotation(rotation, &current_slug)
                         .ok_or_else(|| "The server has no map rotation.".to_owned())
                         .and_then(|slug| load_map_switch(slug.to_owned()))
                 } else {
-                    validate_map_switch(&current_slug, &text, admin, &available)
+                    validate_map_switch(&current_slug, &words.join(" "), admin, &available)
                 };
-                chosen.map(|switch| {
-                    let done = format!("switched map to {}", switch.0);
+                chosen.and_then(|switch| {
+                    let mut done = format!("switched map to {}", switch.0);
+                    if let Some(raw) = wanted {
+                        let target = parse_mode(raw).ok_or(UNKNOWN_MODE)?;
+                        set_mode(
+                            target,
+                            team_limits,
+                            &mut game,
+                            &mut peers,
+                            &mut bots,
+                            &mut scores,
+                        );
+                        done += &format!(" and mode to {}", target.label());
+                    }
                     switch_to = Some(switch);
-                    done
+                    Ok(done)
                 })
             } else if text.split_whitespace().next() == Some("/mode") {
                 if !admin {
@@ -4670,73 +4837,14 @@ pub fn serve_with_art(
                     match (words.next(), words.next()) {
                         (Some(raw), None) => match parse_mode(raw) {
                             Some(target) => {
-                                game = match target {
-                                    GameMode::Deathmatch => None,
-                                    GameMode::Team => Some(Game {
-                                        team_limits,
-                                        ..Game::new(false)
-                                    }),
-                                    GameMode::Elimination => Some(Game::new(true)),
-                                    GameMode::Capture => Some(Game::new_capture()),
-                                    GameMode::SearchAndDestroy => Some(Game::new_snd()),
-                                };
-                                if target == GameMode::Deathmatch {
-                                    for p in &mut peers {
-                                        p.team = None;
-                                        p.allow_respawn = true;
-                                        p.ready = false;
-                                    }
-                                    for b in &mut bots {
-                                        b.team = None;
-                                    }
-                                } else {
-                                    // Preserve existing teams where set, and balance unassigned
-                                    // humans and bots across both sides.
-                                    let mut counts = [0usize; 2];
-                                    for t in peers
-                                        .iter()
-                                        .filter_map(|p| p.team)
-                                        .chain(bots.iter().filter_map(|b| b.team))
-                                    {
-                                        counts[t.index()] += 1;
-                                    }
-                                    for p in &mut peers {
-                                        p.allow_respawn = true;
-                                        p.ready = false;
-                                        if p.team.is_none() {
-                                            let pick = if counts[0] <= counts[1] {
-                                                Team::Gold
-                                            } else {
-                                                Team::Blue
-                                            };
-                                            counts[pick.index()] += 1;
-                                            p.team = Some(pick);
-                                        }
-                                    }
-                                    for b in &mut bots {
-                                        if b.team.is_none() {
-                                            let pick = if counts[0] <= counts[1] {
-                                                Team::Gold
-                                            } else {
-                                                Team::Blue
-                                            };
-                                            counts[pick.index()] += 1;
-                                            b.team = Some(pick);
-                                        }
-                                    }
-                                }
-                                for row in &mut scores {
-                                    row.assists = 0;
-                                    row.team = peers
-                                        .iter()
-                                        .find(|p| p.id == row.id)
-                                        .and_then(|p| p.team)
-                                        .or_else(|| {
-                                            bots.iter()
-                                                .find(|b| b.id == row.id)
-                                                .and_then(|b| b.team)
-                                        });
-                                }
+                                set_mode(
+                                    target,
+                                    team_limits,
+                                    &mut game,
+                                    &mut peers,
+                                    &mut bots,
+                                    &mut scores,
+                                );
                                 start_match(
                                     &mut peers,
                                     &mut bots,
@@ -4763,10 +4871,7 @@ pub fn serve_with_art(
                                 println!("switched mode to {}", target.label());
                                 Ok(format!("switched mode to {}", target.label()))
                             }
-                            None => Err(
-                                "Unknown mode. Use: /mode deathmatch|team|elimination|capture|snd"
-                                    .into(),
-                            ),
+                            None => Err(UNKNOWN_MODE.into()),
                         },
                         _ => Err("Usage: /mode <deathmatch|team|elimination|capture|snd>".into()),
                     }
@@ -5302,7 +5407,10 @@ pub fn serve_with_art(
             );
         }
         combat.blasts.retain(|&(_, at, _)| tick - at < 32);
-        combat.smokes.retain_mut(|cloud| !cloud.step(DT));
+        combat.smokes.retain_mut(|cloud| {
+            cloud.tune(&tuning);
+            !cloud.step(DT)
+        });
         for p in &mut peers {
             if let Some(pos) = p.deploy.take() {
                 println!("sensor {} deployed at {pos}", p.id);
@@ -5324,6 +5432,9 @@ pub fn serve_with_art(
             let owner = *owner;
             if frag.smoke {
                 cues.push(GrenadeCue::Ignite(frag.pos));
+                if combat.smokes.len() >= MAX_SMOKES {
+                    combat.smokes.remove(0);
+                }
                 combat.smokes.push(Smoke::new(frag.pos));
                 println!("smoke {owner} deployed at {}", frag.pos);
                 return false;
@@ -5808,6 +5919,7 @@ pub fn serve_with_art(
                 owe_maps: true,
                 told_iff: None,
                 told_enemy_map: None,
+                told_tuning: None,
                 told_panes: None,
                 told_spins: None,
                 clips: vec![],
@@ -6192,6 +6304,14 @@ mod prediction {
         pub fn enemy_map(&self) -> radar::EnemyMap {
             self.channel.enemy_map
         }
+        /// The speeds and distances the server has in force.
+        pub fn tuning(&self) -> Tuning {
+            self.channel.tuning
+        }
+        /// Whether this player's ammunition and utility never run out.
+        pub fn endless(&self) -> bool {
+            self.channel.endless
+        }
         /// The time of day and weather the server set (#491).
         pub fn environment(&self) -> crate::weather::Environment {
             self.channel.environment
@@ -6488,6 +6608,9 @@ mod prediction {
                 self.others = state.others;
                 (self.grenades, self.smoking) = state.grenades.into_iter().unzip();
                 self.smokes = state.smokes;
+                for cloud in &mut self.smokes {
+                    cloud.tune(&self.channel.tuning);
+                }
                 self.own_sensors = (state.sensors.iter().enumerate())
                     .filter(|(i, _)| state.ours & 1 << i != 0)
                     .map(|(_, &pos)| pos)
@@ -6533,6 +6656,8 @@ mod prediction {
                 let last = p.last;
                 *p = state.player;
                 p.noclip = self.acked_noclip && self.channel.admin;
+                p.tuning = self.channel.tuning;
+                p.endless = self.channel.endless;
                 self.tick = state.tick;
                 // Inputs sent before the client learned of a freeze still
                 // carry movement; the server holds them, so replay them held.
@@ -7819,6 +7944,118 @@ mod tests {
         assert_eq!(blips(radar::EnemyMap::Sight), 0);
         assert_eq!(blips(radar::EnemyMap::Sensors), 1);
         assert_eq!(blips(radar::EnemyMap::Off), 0);
+    }
+
+    #[cfg(feature = "client")]
+    #[test]
+    fn admins_tune_the_game_for_everyone_and_test_kit_for_themselves() {
+        use crate::sim::tuning::Knob;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            let _ = serve(listener, Level::Range, &[], GameMode::Deathmatch);
+        });
+        let mut host = Client::with_latency(&addr, 0).unwrap();
+        let (mut map, mut player) = host.world();
+        let mut guest = Client::with_latency(&addr, 0).unwrap();
+        let (mut other, mut soldier) = guest.world();
+        guest.say("/logout".into());
+        // Each step waits out the one-second command throttle first.
+        type Done<'a> = &'a dyn Fn(&Client, &Client, &Player) -> bool;
+        let mut step = |by_host: bool, command: &str, keys: Input, done: Done| {
+            for tick in 0..64 * 5 {
+                if tick == 70 {
+                    let sender = if by_host { &mut host } else { &mut guest };
+                    sender.say(command.into());
+                }
+                host.update(keys, &mut player, &mut map).unwrap();
+                guest.update(default(), &mut soldier, &mut other).unwrap();
+                if tick > 70 && done(&host, &guest, &player) {
+                    return host.correction;
+                }
+                std::thread::sleep(Duration::from_secs_f32(DT));
+            }
+            panic!("{command}: {:?}, {:?}", host.tuning(), guest.tuning());
+        };
+        let refused = |g: &Client, why: &str| g.console().iter().any(|s| s.contains(why));
+        for command in ["/tune sprint=30", "/ammo on", "/heal"] {
+            step(false, command, default(), &|h, g, _| {
+                refused(g, "Only server admins can")
+                    && h.tuning() == Tuning::default()
+                    && !g.endless()
+            });
+        }
+        step(true, "/tune sprint=25 fall=6", default(), &|h, g, p| {
+            [h.tuning(), g.tuning(), p.tuning].iter().all(|t| {
+                t.text(Knob::SprintForward) == "25.0 km/h" && t.get(Knob::FallHeight) == 6.
+            })
+        });
+        // The client predicts the new pace as the server runs it.
+        let run = Input {
+            movement: Vec2::NEG_Y,
+            jog: true,
+            ..default()
+        };
+        let drift = step(true, "/ammo on", run, &|h, g, p| {
+            h.endless() && !g.endless() && p.speed.xz().length() * 3.6 > 24.9
+        });
+        assert!(drift < 0.01, "prediction drifts {drift} m");
+        // Endless ammunition outlasts far more than a magazine.
+        let trigger = Input {
+            fire: true,
+            ..default()
+        };
+        step(true, "/heal", trigger, &|h, _, p| {
+            p.reload == 0. && refused(h, "restored their own health")
+        });
+    }
+
+    #[cfg(feature = "client")]
+    #[test]
+    fn a_map_and_mode_change_together_in_one_restart() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            let _ = serve(listener, Level::Range, &[2], GameMode::Deathmatch);
+        });
+        let mut host = Client::with_latency(&addr, 0).unwrap();
+        let (mut map, mut player) = host.world();
+        for (command, answer) in [
+            ("/map embassy pinball", "Unknown mode"),
+            (
+                "/map embassy capture",
+                "switched map to embassy and mode to Capture",
+            ),
+        ] {
+            let mut heard = false;
+            for tick in 0..64 * 5 {
+                if tick == 70 {
+                    host.say(command.into());
+                }
+                let alive = host.update(default(), &mut player, &mut map).is_ok();
+                heard = host.console().iter().any(|s| s.contains(answer));
+                if heard || !alive {
+                    break;
+                }
+                std::thread::sleep(Duration::from_secs_f32(DT));
+            }
+            assert!(heard, "{command}: {:?}", host.console());
+        }
+        // Whoever joins next lands in both at once.
+        let mut next = Client::with_latency(&addr, 0).unwrap();
+        let (mut map, mut player) = next.world();
+        assert_eq!(map.3, Level::Embassy);
+        for _ in 0..200 {
+            next.update(default(), &mut player, &mut map).unwrap();
+            if next.game().is_some_and(|g| g.mode == GameMode::Capture)
+                && next.scores().iter().any(|s| s.bot)
+                && next.scores().iter().all(|s| s.team.is_some())
+            {
+                return;
+            }
+            std::thread::sleep(Duration::from_secs_f32(DT));
+        }
+        panic!("{:?} {:?}", next.game(), next.scores());
     }
 
     #[cfg(feature = "client")]
@@ -9660,6 +9897,7 @@ mod tests {
             owe_maps: true,
             told_iff: None,
             told_enemy_map: None,
+            told_tuning: None,
             told_panes: None,
             told_spins: None,
             clips: vec![],
@@ -10416,8 +10654,8 @@ mod tests {
         let encoded =
             transport::encode(&transport::Reply::Welcome(Level::Embassy, 3, revision)).unwrap();
         assert!(
-            encoded.starts_with(b"FC69"),
-            "expected FC69 tag, got {:?}",
+            encoded.starts_with(b"FC70"),
+            "expected FC70 tag, got {:?}",
             &encoded[..4.min(encoded.len())]
         );
         match transport::decode::<transport::Reply>(&encoded).unwrap() {

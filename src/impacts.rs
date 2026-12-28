@@ -103,9 +103,15 @@ impl Surface {
     }
 }
 
+/// The diagnostic mark, wide enough to find across a room.
+const RED: Color = Color::srgb(1., 0.05, 0.03);
+const RED_RADIUS: f32 = 0.05;
+
 #[derive(Default)]
 pub(super) struct Scars {
     material: Option<Handle<StandardMaterial>>,
+    /// The diagnostic look, lit the same in shade and at night.
+    red: Option<(Handle<Mesh>, Handle<StandardMaterial>)>,
     meshes: std::collections::HashMap<Surface, Handle<Mesh>>,
     slots: Vec<Entity>,
 }
@@ -116,7 +122,11 @@ pub(super) fn draw(
     map: Res<Range>,
     (mut meshes, mut materials): (ResMut<Assets<Mesh>>, ResMut<Assets<StandardMaterial>>),
     mut scars: Local<Scars>,
-    mut existing: Query<(&mut Mesh3d, &mut Transform)>,
+    mut existing: Query<(
+        &mut Mesh3d,
+        &mut MeshMaterial3d<StandardMaterial>,
+        &mut Transform,
+    )>,
     mut gizmos: Gizmos,
 ) {
     let mut used = 0;
@@ -135,11 +145,39 @@ pub(super) fn draw(
         if kind == Surface::Water {
             continue;
         }
-        let mesh = scars
-            .meshes
-            .entry(kind)
-            .or_insert_with(|| meshes.add(kind.scar()))
-            .clone();
+        let (mesh, material) = if c.red_impacts {
+            scars
+                .red
+                .get_or_insert_with(|| {
+                    (
+                        meshes.add(Circle::new(RED_RADIUS)),
+                        materials.add(StandardMaterial {
+                            base_color: RED,
+                            unlit: true,
+                            depth_bias: 1.,
+                            ..default()
+                        }),
+                    )
+                })
+                .clone()
+        } else {
+            let mesh = scars
+                .meshes
+                .entry(kind)
+                .or_insert_with(|| meshes.add(kind.scar()))
+                .clone();
+            let material = scars
+                .material
+                .get_or_insert_with(|| {
+                    materials.add(StandardMaterial {
+                        perceptual_roughness: 1.,
+                        depth_bias: 1.,
+                        ..default()
+                    })
+                })
+                .clone();
+            (mesh, material)
+        };
         // The Range track is a 4 mm visual layer over the collision plane.
         let lift = if map.3 == crate::sim::Level::Range
             && normal.y > 0.99
@@ -154,21 +192,12 @@ pub(super) fn draw(
             .with_rotation(rotation)
             .with_scale(Vec3::splat(1. + 0.16 * seed.sin()));
         if let Some(&id) = scars.slots.get(used)
-            && let Ok((mut geometry, mut transform)) = existing.get_mut(id)
+            && let Ok((mut geometry, mut finish, mut transform)) = existing.get_mut(id)
         {
+            finish.set_if_neq(MeshMaterial3d(material));
             transform.set_if_neq(pose);
             geometry.set_if_neq(Mesh3d(mesh));
         } else {
-            let material = scars
-                .material
-                .get_or_insert_with(|| {
-                    materials.add(StandardMaterial {
-                        perceptual_roughness: 1.,
-                        depth_bias: 1.,
-                        ..default()
-                    })
-                })
-                .clone();
             let id = commands
                 .spawn((
                     Mesh3d(mesh),

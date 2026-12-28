@@ -261,6 +261,8 @@ struct Controls {
     reload: bool,
     debug: bool,
     diagnostics: bool,
+    /// Draw every bullet impact in red.
+    red_impacts: bool,
     reveal: bool,
     /// Asked for noclip flight from the admin menu (#616). The player's own
     /// `noclip` follows it once the input is applied.
@@ -1374,6 +1376,8 @@ fn launch(
                     (
                         server_controls::update,
                         server_controls::clock,
+                        server_controls::diagnostics,
+                        server_controls::tab_bar,
                         server_controls::tools_view,
                         server_controls::round_controls_view,
                     )
@@ -1900,7 +1904,11 @@ fn input(
             && !c.spectating
         {
             if offline {
-                *p = map.3.spawn(0);
+                *p = Player {
+                    tuning: p.tuning,
+                    endless: p.endless,
+                    ..map.3.spawn(0)
+                };
                 *c = Controls {
                     active: true,
                     ..default()
@@ -2443,7 +2451,10 @@ fn simulate(
         let elapsed = c.elapsed;
         c.sensors
             .retain(|&(_, set)| elapsed - set < sim::SENSOR_SECONDS);
-        c.smokes.retain_mut(|cloud| !cloud.step(net::DT));
+        c.smokes.retain_mut(|cloud| {
+            cloud.tune(&p.tuning);
+            !cloud.step(net::DT)
+        });
         let mut frags = std::mem::take(&mut c.frags);
         frags.retain_mut(|frag| {
             if !frag.step_with_bounce(&map, net::DT, |pos| {
