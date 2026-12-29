@@ -3287,6 +3287,7 @@ fn spawn_map_visuals(
             );
         }
         commands.spawn((
+            super::scenery_tiles::Ground,
             Mesh3d(meshes.add(mesh)),
             MeshMaterial3d(mat),
             Transform::default(),

@@ -13,11 +13,47 @@ use std::collections::{BTreeMap, HashMap};
 const TILE: f32 = 16.;
 const MIN_TRIANGLES: usize = 1_700;
 
+/// Draw the generated ground until a scene supplies its own complete skin.
+#[derive(Component)]
+pub(super) struct Ground;
+
+// Some converted scenes lay a painted copy of the heightfield over the
+// generated one. Require identical horizontal coordinates, diagonals and
+// winding, with every vertex slightly higher. Extra faces after the grid
+// are fine. Missing data, gaps or a different surface keep the fallback.
+fn covers_ground(skin: &Mesh, ground: &Mesh) -> bool {
+    fn positions(mesh: &Mesh) -> Option<&[[f32; 3]]> {
+        mesh.try_attribute(Mesh::ATTRIBUTE_POSITION)
+            .ok()?
+            .as_float3()
+    }
+    let (Some(top), Some(base), Ok(a), Ok(b)) = (
+        positions(skin),
+        positions(ground),
+        skin.try_indices(),
+        ground.try_indices(),
+    ) else {
+        return false;
+    };
+    skin.primitive_topology() == PrimitiveTopology::TriangleList
+        && !skin.has_morph_targets()
+        && !skin.contains_attribute(Mesh::ATTRIBUTE_JOINT_INDEX)
+        && top.len() >= base.len()
+        && a.len() >= b.len()
+        && top
+            .iter()
+            .zip(base)
+            .all(|(p, q)| p[0] == q[0] && p[2] == q[2] && p[1] > q[1] && p[1] - q[1] < 0.05)
+        && a.iter().take(b.len()).eq(b.iter())
+}
+
 /// Run once per imported map scene. Share the resulting meshes between
 /// instances and retain each instance's transform, visibility and material.
 pub(super) fn partition(
     ready: On<WorldInstanceReady>,
     children: Query<&Children>,
+    nodes: Query<(&Transform, &ChildOf, Option<&Visibility>)>,
+    ground: Query<(Entity, &Mesh3d, &ChildOf), With<Ground>>,
     parts: Query<(&Mesh3d, &MeshMaterial3d<StandardMaterial>)>,
     materials: Res<Assets<StandardMaterial>>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -29,11 +65,30 @@ pub(super) fn partition(
             continue;
         };
         // Changing the draw order of transparent surfaces changes the image.
-        if !materials
-            .get(&material.0)
-            .is_some_and(|m| matches!(m.alpha_mode, AlphaMode::Opaque | AlphaMode::Mask(_)))
-        {
+        let Some(finish) = materials.get(&material.0) else {
             continue;
+        };
+        if !matches!(finish.alpha_mode, AlphaMode::Opaque | AlphaMode::Mask(_)) {
+            continue;
+        }
+        if finish.alpha_mode == AlphaMode::Opaque
+            && let Ok((floor, base, parent)) = ground.single()
+            && let (Some(top), Some(bottom)) = (meshes.get(&source.0), meshes.get(&base.0))
+            && covers_ground(top, bottom)
+        {
+            // Both meshes must use the same local coordinates. The scene
+            // may have several nested nodes and propagation runs later.
+            let mut at = entity;
+            while let Ok((pose, next, visibility)) = nodes.get(at) {
+                if *pose != Transform::IDENTITY || visibility == Some(&Visibility::Hidden) {
+                    break;
+                }
+                at = next.parent();
+                if at == parent.parent() {
+                    commands.entity(floor).insert(Visibility::Hidden);
+                    break;
+                }
+            }
         }
         let pieces = cache.entry(source.id()).or_insert_with(|| {
             meshes
@@ -121,6 +176,36 @@ fn split(source: &Mesh) -> Option<Vec<(Mesh, Aabb)>> {
         }
     }
     Some(pieces)
+}
+
+#[test]
+fn ground_needs_an_opaque_copy_of_every_triangle_above_it() {
+    let panel = |height, indices: Vec<u16>| {
+        Mesh::new(PrimitiveTopology::TriangleList, default())
+            .with_inserted_attribute(
+                Mesh::ATTRIBUTE_POSITION,
+                vec![
+                    [0., height, 0.],
+                    [1., height, 0.],
+                    [0., height, 1.],
+                    [1., height, 1.],
+                ],
+            )
+            .with_inserted_indices(Indices::U16(indices))
+    };
+    let faces = vec![0, 2, 1, 1, 2, 3];
+    let base = panel(0., faces.clone());
+    assert!(covers_ground(&panel(0.016, faces.clone()), &base));
+    assert!(!covers_ground(&panel(-0.02, faces.clone()), &base));
+    assert!(!covers_ground(&panel(0.016, vec![0, 2, 1]), &base));
+    assert!(!covers_ground(&panel(0.016, vec![0, 2, 3, 0, 3, 1]), &base));
+    let mut dipped = panel(0.016, faces);
+    if let Some(VertexAttributeValues::Float32x3(p)) =
+        dipped.attribute_mut(Mesh::ATTRIBUTE_POSITION)
+    {
+        p[3][1] = -0.02;
+    }
+    assert!(!covers_ground(&dipped, &base));
 }
 
 #[test]
