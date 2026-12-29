@@ -51,13 +51,13 @@ ROOF, ROOF_DARK, ROOF_OLD = 0xE07A58, 0xC8644A, 0xB87C66
 STONE = 0xF2EEE6  # grey dressed stone (the paving texture)
 STONE_DARK = 0xC4BEB4
 WALLSTONE = 0xC4C2B6  # weathered grey-green Franconian sandstone of the retaining walls and parapets
-# Walls are laid in rubble at true stone size: head-sized fieldstones
-# (the sett texture at more than twice the street's scale, so a wall never
-# reads as paving turned on end), and dressed in sandstone ashlar: piers,
-# quoins, cheek walls and risers (squared blocks, six to a DRESSED_P).
-WALLTEX = RUBBLE = "cobblestone"
+# Walls are laid in coursed rubble (rubble.png, its own normals: roughly
+# squared stones of mixed size and tint in recessed lime mortar) and
+# dressed in sandstone ashlar: piers, quoins, cheek walls and risers.
+WALLTEX = RUBBLE = "rubble"
 ASHLAR = 4.1
-DRESSED, DRESSED_P = "paving", 2.2
+DRESSED, DRESSED_P = "sandstone", 2.4
+BRICK_VAULT = (0x7E6A60, 0x86726A, 0x7A665C, 0x82706A, 0x7E6A60)  # sooty cellar brick
 FRAME = 0xF6F4EE
 SHUTTERS = (0x5A8E62, 0xB04A3C, 0x5A7EA8, 0x9A6A3E)  # multiplied by the plank texture
 IRON = 0x2B2D2F
@@ -126,7 +126,7 @@ IDENTITY = [0.0, 0.0, 0.0, 1.0]
 # Limewashed walls use the cracked render at a broad scale, so it reads as
 # soft weathering rather than blotches at arm's length.
 PERIOD = {"concrete": 8.5, "pool": 7.3, "limewash": 3.9, "roof_tile": 2.1, "wood": 1.05, "planks": 1.6, "sandstone": 2.4,
-          "cobblestone": 1.8, "soil": 6.0, "reed_bed": 1.0, "sand": 3.0, "paving": 2.6, "marble": 2.0, "metal_shutter": 0.9,
+          "cobblestone": 1.8, "log_ends": 1.2, "rubble": 2.0, "soil": 6.0, "reed_bed": 1.0, "sand": 3.0, "paving": 2.6, "marble": 2.0, "metal_shutter": 0.9,
           "red_brick": 1.4, "brick": 1.4, "plaster": 4.0}
 
 
@@ -145,14 +145,26 @@ def deco(shape, pos, size, color, rough=0.9, metal=0.0, rot=None, texture=None, 
             mat[k] = extra[k]
     d = {"shape": shape, "material": mat, "pos": [r4(p) for p in pos],
          "size": [r4(v) for v in size], "rot": rot or IDENTITY}
+    if texture == "paving" and size[1] >= 0.5 and shape == "box":
+        # Upright masonry is coursed rubble in walls, towers and plinths, and
+        # dressed sandstone in piers and voussoirs: the paving flags would
+        # read as a flat checker on a wall.
+        texture = "rubble" if max(size[0], size[2]) >= 1.5 else "sandstone"
     if texture:
         mat["texture"] = texture
-        if texture in ("geranium", "casement", "shopfront"):
+        if texture == "casement":
+            # Two casements share the tile, one on each face of the pane;
+            # half the panes are turned round, so neighbours rarely match.
+            d["texture_repeats"] = [0.5, 1, 0.5]
+            if hash1(pos[0], pos[1], pos[2], 31.0) > 0:
+                d["rot"] = q_mul(d["rot"], yaw_q(math.pi))
+        elif texture in ("geranium", "shopfront"):
             d["texture_repeats"] = [1, 1, 1]
         elif "repeats" in extra:  # set per axis: a stretched grain (straw, thatch)
             d["texture_repeats"] = [r4(max(v, 0.05)) for v in extra["repeats"]]
         else:
-            per = extra.get("period", PERIOD[texture])
+            # Rubble is drawn at true stone size wherever it is laid.
+            per = PERIOD[texture] if texture == "rubble" else extra.get("period", PERIOD[texture])
             d["texture_repeats"] = [r4(max(v / per, 0.05)) for v in size]
     decorations.append(d)
 
@@ -1337,20 +1349,27 @@ def hollow(f, L, D, h, wall, openings, floor_y=0.0):
                           period=1.1)
                 fdeco(f, "box", a, floor_y + lo - 0.035, b, width + 0.36, 0.09, thru + 0.12, 0xC8B79A, 0.9,
                       local=yaw_q(local_yaw), texture="sandstone", period=0.9)
+                if lo >= 0.3:
+                    # The loft behind lies in shade: a thin veil of shadow
+                    # set back at the inner face, so the light reads deep.
+                    na, nb = -ub, ua
+                    fdeco(f, "box", a - na * (WALL_T / 2 - 0.03), floor_y + (lo + hi) / 2, b - nb * (WALL_T / 2 - 0.03),
+                          width - 0.02, hi - lo - 0.02, 0.02, 0x1E1812, 0.95, local=yaw_q(local_yaw), opacity=0.5)
                 if lo < 0.3:
                     # A street doorway stands open: its two ledged oak leaves
                     # are folded back flat against the wall either side, and
                     # the hall behind lies in shadow.
                     fdeco(f, "box", a, floor_y + (lo + hi) / 2, b, width - 0.02, hi - lo - 0.02, thru - 0.04,
-                          0x0C0A08, 0.95, local=yaw_q(local_yaw), opacity=0.9)
+                          0x1C150F, 0.95, local=yaw_q(local_yaw), opacity=0.62)
                     na, nb = -ub, ua  # the face's outward normal
                     lw = width / 2
                     for e in (-1, 1):
                         off = e * (width / 2 + 0.14 + lw / 2)
                         fdeco(f, "box", a + ua * off + na * (WALL_T / 2 + 0.06), floor_y + (hi - 0.04) / 2,
-                              b + ub * off + nb * (WALL_T / 2 + 0.06), lw, hi - 0.06, 0.06,
-                              shade(0x5E4430, 1.0 + 0.1 * e * hash1(a, b)), 0.85,
-                              local=q_mul(yaw_q(local_yaw), ROT_Z(0.008 * e)), texture="planks", period=1.3)
+                              b + ub * off + nb * (WALL_T / 2 + 0.06), hi - 0.06, lw, 0.06,
+                              shade(0xB08E6C, 1.0 + 0.1 * e * hash1(a, b)), 0.85,
+                              local=q_mul(yaw_q(local_yaw), ROT_Z(math.pi / 2 + 0.008 * e)), texture="wood",
+                              period=1.3)
             else:
                 fdeco(f, "box", a, floor_y + hi + 0.1 - reveal, b, width + 0.4, 0.2, thru, STONE_DARK, 0.9,
                       local=yaw_q(local_yaw), texture="paving")
@@ -1930,9 +1949,14 @@ for (u0_, u1_, v0_, v1_) in ((CU1, SHU0, GV0, GV1), (SHU1, GU1, GV0, GV1), (SHU0
 for (v0_, v1_) in ((GV0, DV0), (DV1, NI0), (NI1, GV1)):  # the pier wall between passage and gallery
     pbox("stone", CU1, GU0, v0_, v1_, LOW, LOW + 2.6)
 pbox("stone", XS, CU1, XV0, XV1, LOW, LOW + 2.6)  # the cross wall
-for vf_ in (XV0 - 0.006, XV1 + 0.006):  # lined in sandstone like the gallery
-    pdeco("box", (XS + CU1) / 2, vf_, LOW + 1.3, CU1 - XS, 2.6, 0.012, 0x9C968A, 0.95, texture=DRESSED,
-          period=1.1)
+for vf_ in (XV0 - 0.006, XV1 + 0.006):
+    # Lined in coursed rubble to the vault's springing, under a dressed
+    # string course; above it the brick of the vault fills the head.
+    pdeco("box", (XS + CU1) / 2, vf_, LOW + 0.95, CU1 - XS, 1.9, 0.012, 0x9C968A, 0.95, texture=RUBBLE)
+    pdeco("box", (XS + CU1) / 2, vf_, LOW + 2.25, CU1 - XS, 0.7, 0.012, BRICK_VAULT[1], 0.97, texture="red_brick",
+          period=1.4)
+    pdeco("box", (XS + CU1) / 2, vf_ + (0.05 if vf_ > XV0 else -0.05), LOW + 1.93, CU1 - XS + 0.02, 0.12, 0.1,
+          0xB8AE9C, 0.92, texture="sandstone", period=1.2)
     pdeco("box", (XS + CU1) / 2, vf_ + (0.004 if vf_ > XV0 else -0.004), LOW + 0.3, CU1 - XS, 0.6, 0.012,
           0x5A5446, 0.97, opacity=0.4)
 pbox("stone", GU0, GT, XV0, XV1, LOW, LOW + 2.6)
@@ -3185,13 +3209,14 @@ def cart(u, v, y, phi, load="hay"):
         fdeco(f, "box", side * 1.57, 1.05, 0, 0.07, 0.5, 1.5, shade(oak, 0.92), 0.85, texture="planks", period=0.9)
         for a in (-1.45, 1.45):
             fdeco(f, "box", a, 1.05, side * 0.765, 0.07, 0.56, 0.03, 0x3A332C, 0.55, 0.5)
-        # A spoked wheel: an iron-shod rim of six felloes, six spokes
-        # through a turned hub, so the ground shows between the spokes.
+        # A spoked wheel: an iron-shod rim of ten short felloes (round at
+        # play distance), six spokes through a turned hub, so the ground
+        # shows between the spokes.
         wa, wy, wb = 0.2, 0.62, side * 0.86
-        for k in range(6):
-            ang = k * math.pi / 3 + math.pi / 6
-            ca, cy = math.cos(ang) * 0.555, math.sin(ang) * 0.555
-            fdeco(f, "box", wa + ca, wy + cy, wb, 0.62, 0.1, 0.1, 0x5C4A38, 0.8,
+        for k in range(10):
+            ang = k * math.pi / 5 + math.pi / 10
+            ca, cy = math.cos(ang) * 0.56, math.sin(ang) * 0.56
+            fdeco(f, "box", wa + ca, wy + cy, wb, 0.39, 0.09, 0.1, 0x4E4034, 0.7, 0.2,
                   local=ROT_Z(ang + math.pi / 2), texture="wood")
         for k in range(3):
             fdeco(f, "box", wa, wy, wb, 1.1, 0.055, 0.06, 0x6E5A44, 0.8, local=ROT_Z(k * math.pi / 3),
@@ -3206,9 +3231,13 @@ def cart(u, v, y, phi, load="hay"):
         # forkfuls of stalk-grained straw, ragged tufts standing out of the
         # top and wisps hanging over the side boards.
         straw = (0xF2E2A0, 0xE6D088, 0xF6EAB4, 0xDCC47A)
-        fdeco(f, "sphere", -0.1, 1.5, 0, 3.0, 1.15, 1.45, 0xB4C88C, 0.98, texture="sand", period=0.45)
-        fdeco(f, "sphere", 0.45, 1.85, 0.12, 1.5, 0.7, 1.05, 0xBCCC94, 0.98, texture="sand", period=0.4)
-        fdeco(f, "sphere", -0.8, 1.8, -0.15, 1.2, 0.6, 0.95, 0xACC084, 0.98, texture="sand", period=0.4)
+        # The load: forkfuls of streaky straw heaped into the bed, each
+        # lying a little askew (the cracked render stretched into stalks).
+        for k, (a_, y_, b_, la, ha, da, tw) in enumerate(((-0.1, 1.42, 0, 3.0, 0.75, 1.42, 0.0),
+                                                          (0.5, 1.85, 0.1, 1.5, 0.5, 1.1, 0.12),
+                                                          (-0.75, 1.82, -0.12, 1.3, 0.45, 1.0, -0.15))):
+            fdeco(f, "box", a_, y_, b_, la, ha, da, straw[k], 0.98, texture="concrete",
+                  repeats=(la / 0.25, 1.0, da / 1.5), local=q_mul(ROT_Y(tw), ROT_X(0.08 * (k - 1))))
         for k, (a_, b_) in enumerate(((-0.9, -0.3), (-0.5, 0.35), (0.6, 0.3), (1.0, -0.25), (-0.2, 0.05))):
             fdeco(f, "box", a_, 2.1 + 0.08 * (k % 2), b_, 0.55, 0.26, 0.4, 0xF0CC78, 0.95, texture="reed_bed",
                   period=0.22)
@@ -3452,15 +3481,30 @@ def woodpile(u, v, y, phi, L, h=2.2):
     """A head-high stack of split logs under a little pent roof."""
     f = Frame(u, v, phi, y)
     fsolid(f, "wood", 0, h / 2, 0, L, h, 1.3)
-    # Courses of split billets: their ends a rough, rounded cobble of pale
-    # and grey wood with dark gaps, each course a little out of line.
-    for k in range(int(h / 0.32)):
-        fdeco(f, "box", 0.03 * hash1(u, v, k), 0.16 + k * 0.32, 0.02 * hash1(v, u, k), L, 0.3, 1.28,
-              (0xB08A60, 0x9C7C58, 0xB89670)[k % 3], 0.95, texture="cobblestone", period=0.19,
-              local=ROT_X(0.012 * hash1(u, k)))
-    fdeco(f, "box", 0, h + 0.12, -0.1, L + 0.4, 0.08, 1.7, ROOF_OLD, 0.85, local=ROT_X(-0.18), texture="roof_tile")
-    for a in (-L / 2 - 0.05, L / 2 + 0.05):
-        fdeco(f, "box", a, h / 2 + 0.1, 0, 0.12, h + 0.2, 1.3, TIMBER, 0.85, texture="wood")
+    # The stack face is painted billet by billet (log_ends texture, with
+    # its own normals): a settled lower block and, above it, two runs of
+    # different heights, each a little out of line, so the top is ragged.
+    s = [hash1(u, v, k, 5.0) for k in range(12)]
+    h0 = h * (0.5 + 0.06 * s[0])
+    fdeco(f, "box", 0.02 * s[1], h0 / 2, 0.015 * s[2], L - 0.03, h0, 1.26, 0xF4EEE6, 0.95,
+          texture="log_ends", period=1.2, local=ROT_Y(0.006 * s[3]))
+    split = L * (0.45 + 0.12 * s[4])
+    for k, (a0, a1) in enumerate(((-L / 2 + 0.04, -L / 2 + split), (-L / 2 + split + 0.03, L / 2 - 0.05))):
+        top = h - 0.06 - (0.05 + 0.08 * abs(s[5 + k])) * (k == (s[5] > 0))
+        fdeco(f, "box", (a0 + a1) / 2, (h0 + top) / 2, 0.03 * s[7 + k], a1 - a0, top - h0, 1.22, 0xF0E8DE, 0.95,
+              texture="log_ends", period=1.2, local=q_mul(ROT_Y(0.012 * s[8 - k]), ROT_Z(0.012 * s[9])))
+    # A few billets stand proud of the face, and one has rolled off.
+    for k, (fa, fy, side) in enumerate(((0.3, 0.35, 1), (-0.25, 0.7, -1))):
+        dia = 0.17 + 0.05 * abs(s[10 - k])
+        fdeco(f, "cylinder", fa * L + 0.2 * s[k], fy * h, side * (0.66 + 0.04 * abs(s[k + 2])), dia, 0.3, dia,
+              (0xE2C08E, 0xD0AE7C, 0xC4B49C)[k], 0.95, local=ROT_X(math.pi / 2))
+    fdeco(f, "cylinder", 0.25 * L * s[11], 0.09, 0.95, 0.17, 0.62, 0.17, 0x6A5440, 0.95,
+          local=q_mul(ROT_Y(0.8 * s[6]), ROT_Z(math.pi / 2)), texture="wood", period=0.6)
+    fdeco(f, "box", 0, h + 0.12, -0.1, L + 0.4, 0.08, 1.7, ROOF_OLD, 0.85,
+          local=q_mul(ROT_Z(0.01 * s[3]), ROT_X(-0.18)), texture="roof_tile")
+    for k, a in enumerate((-L / 2 - 0.05, L / 2 + 0.05)):
+        fdeco(f, "box", a, h / 2 + 0.1, 0, 0.12, h + 0.2, 1.3, TIMBER, 0.85, texture="wood",
+              local=ROT_Z(0.025 * s[k + 4]))
 
 
 def barrel_rack(u, v, y, phi, n=3):
@@ -3622,7 +3666,9 @@ for a in (-3.0, 3.0):  # stone troughs: waist cover under the roof
         fdeco(MH, "box", a - 0.6 * e, 0.22, e * 0.566, 1.6, 0.3, 0.012, 0x4E6A34, 0.97, texture="soil", period=0.6,
               opacity=0.55)
         fdeco(MH, "box", a + 0.9 * e, 0.62, e * 0.568, 0.22, 0.56, 0.01, 0x3A3A30, 0.97, opacity=0.3)
-fbox(MH, "stone", -5.7, 0.55, 0, 0.5, 1.1, 5.8, 0xB58A70, "sandstone")  # half wall, west end
+fbox(MH, "stone", -5.7, 0.55, 0, 0.5, 1.1, 5.8, 0xCCC0AC, RUBBLE)  # half wall, west end, in rubble
+fdeco(MH, "box", -5.7, 1.12, 0, 0.62, 0.1, 5.92, 0xC8BCA6, 0.9, texture="sandstone", period=1.2,
+      local=ROT_X(0.006))  # under a worn sandstone coping
 signs.append({"pos": [r4(c) for c in MH.vec(0, 3.75, 3.62)], "yaw": r4(MH.yaw + math.pi), "size": [3.4, 0.4],
               "text": "SCHRANNE", "paper": 0xF2E6C8, "ink": 0x3A2A1A})
 # (Gameplay pass 5: the four closed booths are folded into the two rows.)
@@ -3663,6 +3709,24 @@ pbox("rail", CU0 - 0.16, CU0, 14.2, CV1, HIGH, HIGH + 1.0, visible=False)
 pdeco("box", CU0 - 0.08, (14.2 + CV1) / 2, HIGH + 0.98, 0.12, 0.08, CV1 - 14.2, 0x6A4426, 0.85, texture="wood")
 for v in (14.4, 15.8, 17.2, CV1 - 0.1):
     pdeco("box", CU0 - 0.08, v, HIGH + 0.5, 0.09, 1.0, 0.09, 0x6A4426, 0.85, texture="wood")
+# A knee rail between the posts, a newel cap at the stair head, and an oak
+# handrail on iron brackets down the east lining, following the flight.
+pdeco("box", CU0 - 0.08, (14.2 + CV1) / 2, HIGH + 0.48, 0.06, 0.07, CV1 - 14.3, 0x5E3C22, 0.85, texture="wood",
+      rot=ROT_X(0.004))
+pdeco("box", CU0 - 0.08, CV1 - 0.1, HIGH + 1.05, 0.15, 0.06, 0.15, 0x5A3A20, 0.85, texture="wood")
+_hr = Frame(0, 0, 0, 0)
+_hv = (CV0 + 0.6, (CV0 + CV1) / 2 + 0.4, CV1 - 0.05)
+
+
+def _hy(v):
+    return LOW + RISE * (v - CV0) / TREAD + 0.92
+
+
+for (v0, v1), sag in zip(zip(_hv, _hv[1:]), (0.015, -0.01)):
+    strut(_hr, (CU1 - 0.1, _hy(v0) + (0 if v0 == _hv[0] else sag), -v0), (CU1 - 0.1, _hy(v1) + sag, -v1), 0.06, 0.05,
+          0x6A4426, 0.8)
+for v in (CV0 + 1.0, (CV0 + CV1) / 2, CV1 - 0.6):
+    pdeco("box", CU1 - 0.06, v, _hy(v) - 0.05, 0.1, 0.03, 0.03, IRON, 0.5, 0.6)
 # The vault: a sooty brick barrel vault springing from rubble side walls,
 # one continuous raking vault over the stair, dressed sandstone jambs,
 # voussoirs and transverse ribs, a floor of worn flags and treads with
@@ -3689,7 +3753,6 @@ for k in range(6):
     fdeco(gr, "box", 0.06 + 0.25 * k, 1.17, 0, 0.035, 2.3, 0.035, IRON, 0.5, 0.6)
 for h in (0.15, 1.2, 2.25):
     fdeco(gr, "box", 0.68, h, 0, 1.36, 0.06, 0.03, IRON, 0.5, 0.6)
-fdeco(gr, "box", 0.68, 1.2, 0, 1.5, 0.04, 0.025, IRON, 0.5, 0.6, local=ROT_Z(0.66))
 # Rubble linings, darker and damp towards the floor, carried on up the
 # stair to the winery floor.
 for u in (CU0 + 0.02, CU1 - 0.02):
@@ -3700,6 +3763,15 @@ for u in (CU0 + 0.02, CU1 - 0.02):
               0.98, texture=RUBBLE, period=2.6, opacity=0.75)
     pdeco("box", u, (CV0 + CV1) / 2, (LOW + 2.8 + HIGH) / 2, 0.04, HIGH - LOW - 2.8, CV1 - CV0, 0x7A7468, 0.97,
           texture=RUBBLE, period=3.1)
+# Moulded springer ledges where the vaults rise off the walls, so no
+# vault simply runs into a wall face.
+for u_, spans_ in ((CU0 + 0.06, ((4.0, CV0),)), (CU1 - 0.06, ((4.0, DV0 - 0.13), (DV1 + 0.13, NI0), (NI1, CV0)))):
+    for v0_, v1_ in spans_:
+        pdeco("box", u_, (v0_ + v1_) / 2, LOW + 1.88, 0.12, 0.11, v1_ - v0_, 0x857D70, 0.93, texture="sandstone",
+              period=1.2)
+for u0_, u1_, v_ in ((GU0, GU1, GV0 + 0.07), (GU0, GT, XV0 - 0.07), (GU0, GT, XV1 + 0.07), (GU0, GU1, GV1 - 0.07)):
+    pdeco("box", (u0_ + u1_) / 2, v_, LOW + 2.2, u1_ - u0_, 0.1, 0.12, 0x857D70, 0.93, texture="sandstone",
+          period=1.2)
 # The gallery door: a ledged oak door hung in the south opening of the pier.
 dx_, dz_ = W(CU1 + 0.3, DV1)
 doors.append({"hinge": [r4(dx_), LOW, r4(dz_)], "yaw": 0.0, "size": [r4(DV1 - DV0 - 0.04), 2.36, 0.08],
@@ -3772,8 +3844,8 @@ for k, (u0_, u1_, v0_, v1_, side) in enumerate(((SHU0, SHU1, SHV0 + 0.02, SHV0 +
               0.02 if along_u else n_, col, 0.95, texture=tex, period=per, **ex)
 
     sh(0.0, LOW + 2.45, 1.0, 0x6E5A50, "red_brick", 1.2)
-    sh(0.0, 1.0, 3.0, 0x8E867A, RUBBLE, 1.1, emissive=[0.3, 0.29, 0.26])
-    sh(0.0, 3.0, HIGH + 0.86, 0xB4AC9C, RUBBLE, 1.1, emissive=[0.3, 0.29, 0.25])  # sunlit towards the top
+    sh(0.0, 1.0, 3.0, 0x7A7266, RUBBLE, 1.1, emissive=[0.03, 0.03, 0.026])
+    sh(0.0, 3.0, HIGH + 0.86, 0x7A7266, RUBBLE, 1.1, emissive=[0.06, 0.058, 0.05])  # sunlit towards the top
     sh(0.006, LOW + 2.45, 2.2 + 0.4 * hash1(k, 3.0), 0x1E1A16, None, None, opacity=0.5)  # soot and damp
     sh(0.008, HIGH - 0.6 + 0.2 * hash1(k, 4.0), HIGH + 0.8, 0x4A6A30, "soil", 0.5, opacity=0.5)  # moss
     sh(0.01, 0.8, HIGH, 0x2E2A24, None, None, opacity=0.22)  # rain streaks
@@ -3798,7 +3870,6 @@ for i in range(25):
 # transverse ribs at the mouth, at the foot of the stair and at its head.
 VR, VC = 1.78, LOW + 0.8
 half = math.asin(1.4 / VR)
-BRICK_VAULT = (0x7E6A60, 0x86726A, 0x7A665C, 0x82706A, 0x7E6A60)
 SLOPE = math.atan2(RISE, TREAD)
 q_rake = axis_q((0, 0, 1), -SLOPE)  # the vault's axis climbs north (world -x)
 up = q_rot(q_rake, (0.0, 1.0, 0.0))
@@ -3823,7 +3894,8 @@ for i in range(5):
          rot=q_mul(q_rake, roll), texture="red_brick", period=1.4)
 # The head of the raking vault: a dressed lintel course under the winery
 # floor, where the stair comes up into the light.
-pdeco("box", CUM, 13.9, (2.7 + HIGH) / 2, CU1 - CU0, HIGH - 2.7, 0.22, 0xB0A898, 0.93, texture="paving", period=2.0)
+pdeco("box", CUM, 13.9, (2.7 + HIGH) / 2, CU1 - CU0, HIGH - 2.7, 0.22, 0x8A8274, 0.95, texture=RUBBLE)
+pdeco("box", CUM, 13.78, 2.78, CU1 - CU0, 0.18, 0.06, 0x9E9484, 0.92, texture="sandstone", period=1.2)
 # Soot over the lantern, and damp bleeding down from the vault.
 pdeco("sphere", CU0 + 0.25, 9.0, LOW + 2.25, 0.12, 0.9, 1.1, 0x1A1612, 0.95, opacity=0.55)
 # The lantern: an iron arm from the west wall, a hooded cage of four posts,
@@ -3842,7 +3914,7 @@ pdeco("cylinder", la_u, la_v, la_y - 0.07, 0.05, 0.12, 0.05, 0xF4EEDC, 0.7)
 pdeco("sphere", la_u, la_v, la_y + 0.02, 0.035, 0.07, 0.035, 0xFFD27A, 0.3, emissive=[6.0, 3.4, 0.9])
 # Daylight down the shaft fills the gallery (the promenade's third lamp light).
 gx_, gz_ = W((SHU0 + SHU1) / 2, (SHV0 + SHV1) / 2)
-lights.append({"pos": [r4(gx_), LOW + 2.2, r4(gz_)], "color": [1.0, 0.95, 0.86], "intensity": 140000.0,
+lights.append({"pos": [r4(gx_), LOW + 2.2, r4(gz_)], "color": [1.0, 0.95, 0.86], "intensity": 110000.0,
                "range": 9.0, "radius": 0.6})
 lx_, lz_ = W(la_u, la_v)
 lights.append({"pos": [r4(lx_), r4(la_y + 0.05), r4(lz_)], "color": [1.0, 0.6, 0.28], "intensity": 85000.0,
@@ -3876,8 +3948,10 @@ for (a0, a1) in ((GW0, -10.6), (-9.4, -8.6), (-7.4, 6.9), (8.1, GW1)):
                 c0, c1 = a0 + span * i / nb, a0 + span * (i + 1) / nb
                 h = hash1(a0, r, i, fv)
                 x, z = W((c0 + c1) / 2, fv)
-                deco("box", (x, HIGH + 0.19 + r * 0.25 + 0.012 * h, z), (0.03, 0.215, c1 - c0 - 0.025),
-                     shade(WB, 0.86 + 0.14 * hash1(r, i, fv)), 0.9, rot=ROT_X(0.006 * hash1(i, r, a0)),
+                # The whole gallery has settled 6 cm towards its middle.
+                sg_ = -0.06 * math.sin(math.pi * ((c0 + c1) / 2 - GW0) / (GW1 - GW0))
+                deco("box", (x, HIGH + 0.19 + r * 0.25 + 0.03 * h + sg_, z), (0.03, 0.215, c1 - c0 - 0.025),
+                     shade(WB, 0.86 + 0.14 * hash1(r, i, fv)), 0.9, rot=ROT_X(0.016 * hash1(i, r, a0)),
                      texture="wood", period=1.4)
 for a0 in (GW0, GW1 - 0.16):
     pbox("wood", a0, a0 + 0.16, GB0, GB1, HIGH, HIGH + 1.1, "planks", GAP)
@@ -3890,7 +3964,7 @@ for (a0, a1) in ((GW0, -6.0), (6.0, GW1)):  # the back rail past the tower's cor
 # The cap rail sags between the posts, in lengths scarfed over each stud.
 for k in range(5):
     c0, c1 = GW0 + (GW1 - GW0) * k / 5, GW0 + (GW1 - GW0) * (k + 1) / 5
-    y0_, y1_ = (HIGH + 1.15 - 0.05 * math.sin(math.pi * ((c - GW0) / (GW1 - GW0))) - 0.02 * hash1(c) for c in (c0, c1))
+    y0_, y1_ = (HIGH + 1.15 - 0.09 * math.sin(math.pi * ((c - GW0) / (GW1 - GW0))) - 0.035 * hash1(c) for c in (c0, c1))
     x, z = W((c0 + c1) / 2, GB0 + 0.08)
     deco("box", (x, (y0_ + y1_) / 2, z), (0.3, 0.09, c1 - c0 + 0.04), 0xC6A47A, 0.85,
          rot=ROT_X(math.atan2(y0_ - y1_, c1 - c0)), texture="wood", period=1.2)
@@ -3945,6 +4019,11 @@ for b in (-1.95, 1.95):
 beam(zg, 0, 3.05, -2.25, 0, 2.98, 2.25, 0.24, 0x6A4A30, 0.26)
 for side in (-1, 1):  # knee braces
     beam(zg, 0, 2.35, side * 1.95, 0, 2.98, side * 1.3, 0.12, 0x6A4A30, 0.16)
+# A little saddle of old tiles over the lintel, so the gate reads as a
+# gateway from outside the wall rather than a loose timber.
+for side in (-1, 1):
+    fdeco(zg, "box", side * 0.3, 3.32, 0, 0.72, 0.07, 5.0, ROOF_OLD, 0.85, local=q_mul(ROT_Z(-side * 0.55), ROT_X(0.012)),
+          texture="roof_tile")
 # Hard cover where R4 tops out under the gate arch, so the arch does not
 # look straight up the courtyard.
 woodpile(0.0, 46.6, HIGH, 0, 3.6)
@@ -3976,27 +4055,39 @@ def hay_rick(u, v, phi, L=3.2, D=2.0, h=2.4):
     for s in (-1, 1):  # the rounded ends
         fdeco(f, "cylinder", s * (L / 2 - e), h / 2, 0, 1.04, h, 2 * rb, shade(straw, 0.97), 0.98, local=lean,
               texture="concrete", repeats=(16.0, h / 3.4, 1.0))
-    # The thatched cap: weathered grey straw laid in bundles that run down
-    # the slope from the ridge (the ribbed texture turned round the cap's
-    # long axis), bellying out over the shoulders.
-    ax, bz, cy, yc = L / 2 + 0.5, D / 2 + 0.42, 0.7, h - 0.1
-    cap = shade(0xFFE6A8, 0.95 + 0.08 * hash1(u, v, 4.0))
-    fdeco(f, "sphere", 0, yc, 0, 2 * bz, 2 * cy, 2 * ax, cap, 0.98, local=ROT_Y(math.pi / 2), texture="metal_shutter")
-    # The ridge roll: a darker twist of old straw along the top.
-    fdeco(f, "sphere", 0, yc + cy - 0.1, 0, 0.62, 0.34, L + 0.3, shade(cap, 0.7), 0.98, local=ROT_Y(math.pi / 2),
+    # The thatched top: a short skirt flaring over the shoulders, its
+    # ragged eave hung with loose stalks, and above it a steep beehive
+    # cone drawn up to a twisted top-knot. Each rick is a little
+    # different: taller or squatter, more or less overhang.
+    tall = 1.0 + 0.35 * hash1(u, v, 7.0)
+    over = 0.22 + 0.1 * hash1(u, v, 8.0)
+    cap = shade(0xFFE6A8, 0.9 + 0.08 * hash1(u, v, 4.0))
+    ax, bz = L / 2 + 0.2 + over, D / 2 + 0.24 + over
+    fdeco(f, "cone", 0, h - 0.1, 0, 2 * ax, 0.5, 2 * bz, shade(cap, 0.92), 0.98, local=lean,
           texture="metal_shutter")
-    # A fieldstone hung on a rope under the cap weights it down where the
-    # shoulder tucks in.
-    ar = 0.12 * L * (1 if k > 0 else -1)
-    sc = math.sqrt(1 - (ar / ax) ** 2)
-    yb = yc - cy * sc * math.sqrt(max(0.0, 1 - (rb / (bz * sc)) ** 2))  # where the shoulder meets the body
+    fdeco(f, "cone", 0.04 * k, h + 0.05 + 0.75 * tall, 0, 2 * ax - 0.5, 1.5 * tall + 0.2, 2 * bz - 0.45, cap, 0.98,
+          local=q_mul(lean, ROT_X(0.03 * k)), texture="metal_shutter")
+    fdeco(f, "sphere", 0.04 * k, h + 0.12 + 1.5 * tall, 0, 0.34, 0.42, 0.34, shade(cap, 0.66), 0.98,
+          texture="metal_shutter")
+    # The ragged eave: loose stalks hang under the skirt's long edges.
+    for side in (-1, 1):
+        fdeco(f, "box", 0.1 * k * side, h - 0.38, side * (bz - 0.12), 2 * ax - 0.6, 0.36, 0.06, shade(straw, 0.9),
+              0.98, local=lean, texture="reed_bed", repeats=((2 * ax - 0.6) / 0.5, 1.0, 1.0))
+    # A fieldstone hung on a rope weights the skirt down.
     s = 1 if hash1(u, v, 6.0) > 0 else -1
-    fdeco(f, "sphere", ar + 0.03 * s, yb - 0.07, s * (rb + 0.1), 0.3, 0.24, 0.27,
+    ar = 0.15 * L * (1 if k > 0 else -1)
+    fdeco(f, "box", ar, h - 0.42, s * (bz - 0.1), 0.02, 0.5, 0.02, 0x6A5A40, 0.9)
+    fdeco(f, "sphere", ar, h - 0.75, s * (bz - 0.1), 0.3, 0.24, 0.27,
           shade(0xB4AA98, 1.0 + 0.08 * hash1(u, v, s)), 0.92, texture="sandstone", period=0.6)
-    # A tuft of loose straw at the foot, where the stack was pulled from.
+    # Loose straw at the foot, where the stack was pulled from, and a mat
+    # of trodden stalks on the ground round it.
     sk = 1 if hash1(u, v, 5.0) > 0 else -1
     fdeco(f, "box", sk * (L / 2 - 0.35), 0.2, -sk * (rb + 0.12), 0.9, 0.42, 0.55, straw, 0.95, texture="reed_bed",
           period=0.6)
+    fdeco(f, "box", -sk * (L / 2 + 0.25), 0.16, 0.3 * sk, 0.5, 0.32, 0.8, shade(straw, 0.92), 0.95,
+          texture="reed_bed", period=0.6, local=ROT_Y(0.4))
+    fdeco(f, "box", 0, 0.012, 0, L + 0.9, 0.02, D + 0.8, shade(straw, 0.78), 0.98, texture="concrete",
+          repeats=((L + 0.9) / 0.25, 1.0, (D + 0.8) / 2.0), local=ROT_Y(0.05 * k))
 
 
 # The west courtyard is broken up: ricks in the alley between the cream
@@ -4111,8 +4202,9 @@ def stand(u, v, phi, canopy, y=MID, L=3.0, D=2.2, H=2.5, goods=None):
     k = hash1(u, v, 21.0)
     ki = int(abs(k) * 997)
     fsolid(f, "wood", 0, H / 2, 0, L, H, D)
-    # Painted stands fade to a chalky tint; most are bare oak gone silver.
-    if ki % 3 == 0:
+    # Painted stands fade to a chalky tint of their canopy; the rest are
+    # bare oak gone silver.
+    if ki % 3 != 1:
         r_, g_, b_ = canopy >> 16 & 255, canopy >> 8 & 255, canopy & 255
         m_ = (r_ + g_ + b_) / 3
         body = (int(min(255, (r_ * 0.45 + m_ * 0.25 + 190 * 0.3) * 1.15)) << 16) | \
@@ -4307,54 +4399,49 @@ def lean_to(u, v, phi, L, D, H, y=MID):
 
 
 def boat(f, a0, y0, L, beam_, depth, paint, full=True):
-    """One clinker rowing boat laid keel-up with its gunwale at y0 (local
-    frame): overlapping strakes round a bellied section, tarred on the
-    bottom and painted on the topsides, drawn in to a raked stem at the bow
-    (a0 + L/2) and cut square at a planked transom (a0 - L/2); a keel and
-    stem post along the top and a pale rubbing strake at each gunwale."""
-    lb = 0.4 * L  # the bow run, where the strakes close in on the stem
-    aj = a0 + L / 2 - lb
-    st = a0 - L / 2
+    """One clinker rowing boat, a double-ended lake Kahn, laid keel-up with
+    its gunwale at about y0 (local frame), centred at a0. Overlapping
+    strakes follow the bellied hull fore and aft, drawn in to a stem post
+    at each end; the sheer sweeps up to the ends (down, keel-up), so no
+    line of the hull is straight. Tarred below, painted on the topsides,
+    with a keel along the top and a pale rubbing strake at each gunwale."""
+    xs = (-0.97, -0.62, 0.0, 0.62, 0.97)
 
-    def stem_a(yy):  # the curved stem: the tip at the gunwale, the keel at aj
-        t_ = max(0.0, min(1.0, (yy - y0) / depth))
-        return aj + lb * math.sqrt(max(0.0, 1.0 - t_ * t_))
+    def hull(x, th, out=0.0):
+        r = math.sqrt(max(0.0, 1.0 - abs(x) ** 2.2))
+        sheer = -0.11 * x * x
+        return (a0 + x * L / 2, y0 + sheer + (depth + out) * math.sin(th) * r,
+                (beam_ / 2 + out) * math.cos(th) * (0.06 + 0.94 * r))
 
-    width = 0.29 * (beam_ / 2 + depth)
-    for i, th in enumerate((0.16, 0.56, 0.98, 1.38)):  # strake centres round the section
-        tar = i >= 3
-        col = shade(0x5C5048, 1.0 + 0.08 * (i % 2)) if tar else shade(paint, 1.0 - 0.07 * (i % 2))
+    width = 0.36 * (beam_ / 2 + depth)
+    for i, th in enumerate((0.2, 0.68, 1.12)):  # strake centres round the section
+        tar = i == 2
+        col = shade(0x4C4440, 1.0) if tar else shade(paint, 1.0 - 0.08 * i)
         for sb in (-1, 1):
-            bb = sb * beam_ / 2 * math.cos(th)
-            yy = y0 + depth * math.sin(th)
-            nrm = (0.0, math.sin(th) / depth, sb * math.cos(th) / (beam_ / 2))
-            # Midbody: from the transom (pinched in a little) to the bow run.
-            strut(f, (st + 0.02, y0 + (yy - y0) * 0.96, bb * 0.88), (aj + 0.04, yy, bb), width, 0.035, col, 0.8,
-                  up=nrm)
-            # The bow run, sweeping down and in to the stem.
-            ys = y0 + depth * math.sin(th) * 0.82
-            strut(f, (aj - 0.02, yy, bb), (stem_a(ys) - 0.04, ys, sb * 0.035), width * 0.85, 0.035, col, 0.8, up=nrm)
-    # Fill behind the strakes so no daylight shows through the laps.
-    fdeco(f, HALF_CYL, (st + aj) / 2, y0, 0, 2 * depth * 0.96, aj - st, beam_ * 0.94, 0x2E2824, 0.9,
-          local=ROT_Z(math.pi / 2))
-    fdeco(f, HALF_EGG, aj, y0, 0, 2 * lb * 0.9, 2 * depth * 0.94, beam_ * 0.92, 0x2E2824, 0.9)
-    # Transom, keel and stem.
-    fdeco(f, "box", st - 0.015, y0 + depth * 0.48, 0, 0.05, depth * 0.98, beam_ * 0.9, shade(paint, 0.8), 0.8,
-          texture="wood", period=0.6)
-    strut(f, (st - 0.04, y0 + depth + 0.04, 0), (aj + 0.1, y0 + depth + 0.04, 0), 0.08, 0.09, 0x2E2A26, 0.75)
-    pts = [(stem_a(y0 + depth * t_) + 0.03, y0 + depth * t_ + 0.03, 0) for t_ in (1.0, 0.72, 0.0)]
-    for p0, p1 in zip(pts, pts[1:]):
+            for x0, x1 in zip(xs, xs[1:]):
+                p0, p1 = hull(x0, th, 0.02), hull(x1, th, 0.02)
+                p0, p1 = (p0[0], p0[1], sb * p0[2]), (p1[0], p1[1], sb * p1[2])
+                xm = (x0 + x1) / 2
+                nrm = (0.0, math.sin(th) / depth, sb * math.cos(th) / (beam_ / 2))
+                strut(f, p0, p1, width * (0.75 + 0.25 * math.sqrt(1 - xm * xm)), 0.035, col, 0.8,
+                      tex="wood" if tar else "limewash", up=nrm)
+    # The hull behind the laps, so no daylight shows through.
+    fdeco(f, HALF_EGG, a0, y0 - 0.06, 0, L * 0.93, 2 * depth * 0.9, beam_ * 0.9, 0x2E2824, 0.9)
+    # Keel and stem posts, bending down to the gunwale at both ends.
+    kp = [hull(x, math.pi / 2, 0.06) for x in (-1.0, -0.78, 0.0, 0.78, 1.0)]
+    kp[0] = (kp[0][0] - 0.04, y0 - 0.1, 0.0)
+    kp[-1] = (kp[-1][0] + 0.04, y0 - 0.1, 0.0)
+    for p0, p1 in zip(kp, kp[1:]):
         strut(f, p0, p1, 0.08, 0.09, 0x2E2A26, 0.75, up=(0.0, 0.0, 1.0))
     if not full:
         return
     for sb in (-1, 1):  # the rubbing strakes
-        strut(f, (st, y0 + 0.03, sb * (beam_ / 2 * 0.9 + 0.03)), (aj, y0 + 0.03, sb * (beam_ / 2 + 0.03)), 0.06,
-              0.07, 0xCDB894, 0.8)
-        strut(f, (aj, y0 + 0.03, sb * (beam_ / 2 + 0.03)), (a0 + L / 2 - 0.1, y0 + 0.06, sb * 0.05), 0.06, 0.07,
-              0xCDB894, 0.8)
-    # The painted name band on the transom and a tow ring at the stem.
-    fdeco(f, "box", st - 0.045, y0 + depth * 0.55, 0, 0.012, 0.09, beam_ * 0.5, 0xE8DCC0, 0.8)
-    fdeco(f, "cylinder", a0 + L / 2 - 0.05, y0 + 0.22, 0, 0.1, 0.02, 0.1, IRON, 0.5, 0.6, local=ROT_Z(math.pi / 2))
+        g = [hull(x, 0.0, 0.035) for x in (-0.9, 0.0, 0.9)]
+        for p0, p1 in zip(g, g[1:]):
+            strut(f, (p0[0], p0[1] + 0.03, sb * p0[2]), (p1[0], p1[1] + 0.03, sb * p1[2]), 0.06, 0.07,
+                  0xCDB894, 0.8)
+    # A tow ring at the stem.
+    fdeco(f, "cylinder", a0 + L / 2 - 0.02, y0 + 0.02, 0, 0.1, 0.02, 0.1, IRON, 0.5, 0.6, local=ROT_Z(math.pi / 2))
 
 
 BOATS = (0x8FA6A8, 0xB07A62, 0xA8B28E, 0xC9BFA8)
@@ -4512,36 +4599,35 @@ pbox("stone", SHU0 + 0.3, SHU1 - 0.3, SHV1, XV0, LOW, LOW + 2.6, texture=RUBBLE,
 pbox("stone", SHU0 + 0.35, SHU1 - 0.35, SHV1 - 0.5, SHV1, LOW, LOW + 0.33, texture="sandstone", color=0xB8A890)
 wall_ladder((SHU0 + SHU1) / 2, SHV1, LOW + 0.33, HIGH - LOW - 0.33, (0, -1))
 hf = Frame((SHU0 + SHU1) / 2, SHV1 + 0.15, 0, HIGH)
-# The hatch lid thrown back over the sill onto its prop: oak planks
-# (upright, the grain along the lid) on two ledges, three iron bands
-# across it, two strap hinges round the pintles in the coping and a ring
-# to haul it by.
-lid_t = -0.25  # the lid's lean back from upright
+# The shaft's iron grate thrown back over the sill: a forged frame of
+# flat bar with round bars through it, a cross bar to stiffen it, two
+# hinge knuckles round the pintles and a ring to haul it by. Through it the
+# ladder's stiles rise as grab-hoops over the sill.
+lid_t = -0.25  # the grate's lean back from upright
 lw_ = SHU1 - SHU0 - 0.1
 
 
-def lid(off, y_, sx, sy, sz, col, rough, metal=0.0, tex=None, per=None):
-    """A part of the lid, `off` out from its face and `y_` up it from its foot."""
+def lid(off, y_, sx, sy, sz, col, rough, metal=0.0, a_=0.0, shape="box"):
+    """A part of the grate, `off` out from its face and `y_` up it from its foot."""
     c, s_ = math.cos(lid_t), math.sin(lid_t)
     b_ = -0.42 + (y_ - 0.6) * s_ + off * c
     yy = 0.75 + (y_ - 0.6) * c - off * s_
-    ex = {"period": per} if per else {}
-    fdeco(hf, "box", 0 if sx > 0.5 else _lid_a[0], yy, b_, sx, sy, sz, col, rough, metal, local=ROT_X(lid_t),
-          texture=tex, **ex)
+    fdeco(hf, shape, a_, yy, b_, sx, sy, sz, col, rough, metal, local=ROT_X(lid_t))
 
 
-_lid_a = [0.0]
-lid(0.0, 0.6, lw_, 1.2, 0.07, 0xD2C6B0, 0.88, tex="wood", per=0.7)
-for y_ in (0.16, 0.6, 1.04):  # broad forged bands, rust-brown and studded
-    lid(-0.045, y_, lw_ + 0.03, 0.11, 0.025, 0x221E1A, 0.45, 0.7)
-    lid(-0.06, y_, lw_ - 0.1, 0.03, 0.012, 0x9A8A78, 0.35, 0.8)  # the bright row of worn nail heads
+for y_ in (0.03, 1.17):
+    lid(0.0, y_, lw_, 0.06, 0.03, 0x2A2622, 0.5, 0.7)
+for a_ in (-lw_ / 2 + 0.03, lw_ / 2 - 0.03):
+    lid(0.0, 0.6, 0.06, 1.2, 0.03, 0x2A2622, 0.5, 0.7, a_)
+for k in range(5):
+    lid(0.0, 0.6, 0.025, 1.14, 0.025, (0x3A302A, 0x4A3A2E)[k % 2], 0.55, 0.6, (k - 2) * lw_ / 6, "cylinder")
+lid(-0.02, 0.62, lw_ - 0.04, 0.04, 0.02, 0x2A2622, 0.5, 0.7)
+lid(-0.03, 0.95, 0.12, 0.12, 0.02, 0x3A3530, 0.5, 0.6, 0.0, "cylinder")  # the ring
 for a_ in (-0.5, 0.5):
-    _lid_a[0] = a_
-    lid(0.045, 0.6, 0.12, 1.0, 0.025, 0x8A7254, 0.88, tex="wood", per=0.6)  # the ledges behind
-    lid(-0.05, 0.25, 0.07, 0.5, 0.02, 0x332E2A, 0.5, 0.6)  # strap hinges from the foot
     fdeco(hf, "cylinder", a_, 0.19, -0.27, 0.06, 0.12, 0.06, 0x332E2A, 0.5, 0.6, local=ROT_Z(math.pi / 2))
-_lid_a[0] = 0.0
-lid(-0.06, 0.95, 0.16, 0.16, 0.015, 0x3A3530, 0.5, 0.6)  # the ring plate
+for a_ in (-0.24, 0.24):  # the ladder's grab-hoops
+    fdeco(hf, "box", a_, 0.62, -0.2, 0.05, 0.84, 0.03, 0x4A4038, 0.55, 0.6, local=ROT_X(0.08))
+fdeco(hf, "box", 0, 1.03, -0.235, 0.53, 0.05, 0.03, 0x4A4038, 0.55, 0.6)
 fdeco(hf, "box", 0, 0.24, 0.02, SHU1 - SHU0 + 0.1, 0.03, 0.06, 0x2E2A26, 0.6, 0.4)  # the iron rebate on the sill
 
 # ---- Gameplay pass 6: spawn screens, the R4 kink and the long diagonals ----
@@ -4710,14 +4796,13 @@ while _qu < HALF + 6.0 - 0.1:
     if HALF + 6.0 - _qu - _ql < 3.0:
         _ql = HALF + 6.0 - _qu
     um = _qu + _ql / 2
-    out = 0.1 * abs(hash1(_qk, 62.0))
-    yw = 0.004 * hash1(_qk, 63.0)
-    sag = 0.035 * hash1(_qk, 64.0)
+    out = 0.28 * abs(hash1(_qk, 62.0))
+    yw = 0.012 * hash1(_qk, 63.0)
+    sag = 0.05 * hash1(_qk, 64.0)
     # Weathered, darker stone than the town's walls: a lake wall is never
     # bright, and its reflection must not lay a pale band along the water.
     pdeco("box", um, qv - 0.3 - out / 2, (LOW + WATER_Y - 2.5) / 2, _ql + 0.02, LOW - WATER_Y + 2.5, 0.6 + out,
-          shade(0x958C7C, 0.9 + 0.12 * abs(hash1(_qk, 65.0))), 0.95, texture="sandstone", period=2.2,
-          rot=yaw_q(yw))
+          shade(0x9A9282, 0.86 + 0.16 * abs(hash1(_qk, 65.0))), 0.95, texture=RUBBLE, rot=yaw_q(yw))
     pdeco("box", um, qv - 0.62 - out, WATER_Y + 0.42 + 0.08 * hash1(_qk, 66.0), _ql + 0.03,
           1.0 + 0.2 * abs(hash1(_qk, 67.0)), 0.05, 0x4A5240, 0.85, texture="sandstone", period=2.4, rot=yaw_q(yw))
     pdeco("box", um, qv - 0.63 - out, WATER_Y + 1.15, _ql + 0.03, 0.4, 0.04, 0x6A6656, 0.9,
@@ -4928,7 +5013,8 @@ for k in range(42):
     if height(u, v) < WATER_Y - 0.2:
         continue
     x, z = W(u, v)
-    scenery.append({"name": ("tall_grass", "tall_grass", "fern", "grass")[k % 4],
+    # Reed and sedge only: broad fern leaves would float over the water.
+    scenery.append({"name": "tall_grass",
                     "pos": [r4(x), r4(max(WATER_Y, height(u, v)) - 0.05), r4(z)], "rot": yaw_q(k * 2.1),
                     "scale": [r4(1.0 + 0.6 * abs(hash1(k, 303.0)))] * 3})
 for k, (u, v) in enumerate(_shore[:70]):
@@ -5241,6 +5327,52 @@ def _buried():
 _gone = _buried()
 decorations[:] = [d for i, d in enumerate(decorations) if i not in _gone]
 
+
+
+def _notch_at_ladders():
+    """A ladder's rails pass a coping or string course through a notch cut
+    for them: split any thin axis-aligned course the rails would run through."""
+    for lad in ladders:
+        lx, ly, lz = lad["pos"]
+        nx, nz = lad["normal"]
+        rx, rz = -nz, nx  # along the wall
+        top = ly + lad["height"] + 0.85
+        for d in list(decorations):
+            if d["shape"] != "box" or d["rot"] != IDENTITY or d["size"][1] > 0.45:
+                continue
+            (px, py, pz), (sx, sy, sz) = d["pos"], d["size"]
+            if py + sy / 2 < ly or py - sy / 2 > top:
+                continue
+            along_x = abs(rx) > 0.5
+            if (sx if along_x else sz) < 1.2:
+                continue
+            # The rails' outward extent overlaps the course's depth?
+            o, ho = (pz, sz / 2) if along_x else (px, sx / 2)
+            lo_ = lz if along_x else lx
+            if abs(o - lo_) > ho + 0.03:
+                continue
+            c, hl = (px, sx / 2) if along_x else (pz, sz / 2)
+            lc = lx if along_x else lz
+            g0, g1 = lc - 0.33, lc + 0.33
+            if not (c - hl < g0 and g1 < c + hl):
+                continue
+            decorations.remove(d)
+            for a0, a1 in ((c - hl, g0), (g1, c + hl)):
+                if a1 - a0 < 0.05:
+                    continue
+                e = json.loads(json.dumps(d))
+                m_ = (a0 + a1) / 2
+                if along_x:
+                    e["pos"][0], e["size"][0] = r4(m_), r4(a1 - a0)
+                else:
+                    e["pos"][2], e["size"][2] = r4(m_), r4(a1 - a0)
+                if "texture_repeats" in e:
+                    i_ = 0 if along_x else 2
+                    e["texture_repeats"][i_] = r4(max(0.05, d["texture_repeats"][i_] * (a1 - a0) / (2 * hl)))
+                decorations.append(e)
+
+
+_notch_at_ladders()
 
 def _okey(d):
     shape = d["shape"] if isinstance(d["shape"], str) else "x"

@@ -45,7 +45,8 @@ for shop in (False, True):
             brush.rectangle((0,y-5,511,y+3),"#e6decb")
     for inset,color in ((0,"#292522"), (8,"#9c8872"), (15,"#51473f")):
         brush.rectangle((inset,inset,511-inset,511-inset),outline=color,width=8)
-    window.save("assets/shopfront.png" if shop else "assets/casement.png")
+    if shop:  # the casements are painted by make-log-textures.py
+        window.save("assets/shopfront.png")
 
 # Mineral plaster. Coarse grain and fine sand catch light
 # without the stark cracks of the concrete used in the original village.
