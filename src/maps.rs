@@ -37,7 +37,7 @@ pub const MAX_PETAL_FALLS: usize = 64;
 // will accept for positions, sizes, rotations and scales. The two
 // shipped maps (`range` and `embassy`) both fit comfortably within these
 // limits; the shipped-map test checks that they load.
-pub const MAX_DECORATIONS: usize = 13_312;
+pub const MAX_DECORATIONS: usize = 14_336;
 pub const MAX_SOLIDS: usize = 8_192;
 pub const MAX_SCENERY: usize = 8_192;
 /// Maximum absolute value of any position component. Embassy is
@@ -213,7 +213,7 @@ pub struct JetData {
 }
 
 /// Most signs a map may have.
-pub const MAX_SIGNS: usize = 40;
+pub const MAX_SIGNS: usize = 64;
 /// Most characters on one sign.
 pub const MAX_SIGN_TEXT: usize = 24;
 
@@ -630,7 +630,17 @@ pub enum Model {
     Shrub,
     Grass,
     DistantFir,
+    /// The full-detail fir, visual only, for trees players walk under.
+    Fir,
     GarageCar,
+    /// The garage saloon repainted for Main Street, and as a cab with a
+    /// roof sign (scripts/make-street-cars.py).
+    Sedan,
+    Taxi,
+    /// The Main Street transit bus (scripts/make-embassy-bus.py).
+    Bus,
+    /// The parcel van in white for Main Street (scripts/make-street-cars.py).
+    Van,
     BistroTable,
     Trattoria,
     BreadDisplay,
@@ -666,8 +676,12 @@ impl Model {
             Self::Fern02 => "fern_02.glb",
             Self::Shrub => "shrub.glb",
             Self::Grass => "grass.glb",
-            Self::DistantFir => "fir.glb",
+            Self::DistantFir | Self::Fir => "fir.glb",
             Self::GarageCar => "garage-car.glb",
+            Self::Sedan => "embassy-sedan.glb",
+            Self::Taxi => "embassy-taxi.glb",
+            Self::Bus => "embassy-bus.glb",
+            Self::Van => "embassy-van.glb",
             Self::BistroTable => "embassy-bistro.glb",
             Self::Trattoria => "embassy-trattoria.glb",
             Self::BreadDisplay => "embassy-bread.glb",
@@ -2538,7 +2552,7 @@ mod tests {
             for front in map.solids.iter().filter(|s| {
                 near(s, face, out)
                     && s.size[1] >= 5.
-                    && ["facade", "brick", "concrete"].contains(&s.name.as_str())
+                    && ["facade", "brick", "concrete", "stucco"].contains(&s.name.as_str())
             }) {
                 fronts += 1;
                 covered[i] += front.size[2];
@@ -2986,12 +3000,18 @@ mod tests {
             }
         }
         // The cladding goes round the upstairs windows, never over them.
+        // Luigi's sashes are see-through glass in front of a lit room.
         let panes: Vec<_> = map
             .decorations
             .iter()
-            .filter(|d| d.material.color == 0x7a97a0 && (d.pos[2] - 11.82).abs() < 0.01)
+            .filter(|d| {
+                (d.material.color == 0x7a97a0 && (d.pos[2] - 11.82).abs() < 0.01)
+                    || (d.material.color == 0x7d97a0
+                        && d.material.opacity.is_some()
+                        && (d.pos[1] - 4.1).abs() < 0.01)
+            })
             .collect();
-        assert!(panes.len() >= 6, "{} panes", panes.len());
+        assert!(panes.len() >= 8, "{} panes", panes.len());
         for pane in panes {
             let covered = map.decorations.iter().any(|d| {
                 (d.pos[2] - 11.788).abs() < 0.005
@@ -3251,8 +3271,8 @@ mod tests {
                 })
                 .expect("restaurant terrace furnishing")
         };
-        let pane = terrace_piece([1.5, 1.5, 0.04]);
-        let back = terrace_piece([2.24, 0.42, 0.06]);
+        let pane = terrace_piece([1.5, 1.5, 0.01]);
+        let back = terrace_piece([1.9, 0.09, 0.035]);
         assert!(back.pos[2] + back.size[2] / 2. < pane.pos[2] - pane.size[2] / 2.);
         // The fascia's name board, in cream on Italian green.
         let name = map
@@ -3260,7 +3280,7 @@ mod tests {
             .iter()
             .find(|s| s.text == "LUIGI'S PIZZA")
             .unwrap();
-        assert_eq!(name.paper, Some(0x1e4d2b));
+        assert_eq!(name.paper, Some(0x10301b));
         assert!(name.pos[2] < 12. && (name.pos[0] + 14.).abs() < 0.01);
         // Every terrace table has a bud vase with a red flower in it.
         for x in [-18., -14., -10.] {
@@ -3620,7 +3640,7 @@ mod tests {
     }
 
     #[test]
-    fn embassy_garage_wall_carries_a_mural_over_its_whole_face() {
+    fn embassy_garage_wall_carries_a_mural_inside_a_brick_margin() {
         let map: MapFile =
             serde_json::from_str(include_str!("../assets/maps/embassy.map.json")).unwrap();
         map.validate(Level::Embassy).unwrap();
@@ -3643,10 +3663,16 @@ mod tests {
         assert!(out.abs_diff_eq(Vec3::NEG_X, 1e-4), "{out}");
         let gap = face_x - mural.pos[0];
         assert!(gap > 0.002 && gap < 0.03, "{gap}");
-        // It covers the face, and no more.
-        assert!((mural.size[0] - block.size[2]).abs() < 1e-3);
-        assert!((mural.size[1] - block.size[1]).abs() < 1e-3);
-        assert_eq!([mural.pos[1], mural.pos[2]], [block.pos[1], block.pos[2]]);
+        // It stands on the ground, centred on the face, with brick left
+        // showing at the sides and top so it reads as paint on the wall.
+        for (margin, at) in [
+            (block.size[2] - mural.size[0], "sides"),
+            (block.size[1] - mural.size[1], "top"),
+        ] {
+            assert!((0.4..=1.5).contains(&margin), "{at} margin {margin}");
+        }
+        assert!((mural.pos[1] - mural.size[1] / 2.).abs() < 1e-3);
+        assert_eq!(mural.pos[2], block.pos[2]);
         let mut bad = map;
         bad.murals[0].size = [40., 5.];
         assert!(bad.validate(Level::Embassy).is_err());
@@ -4346,10 +4372,20 @@ mod tests {
             })
             .collect();
         assert!(bodies.len() >= 7, "{} vehicle bodies", bodies.len());
+        // Bodies and glass under a vehicle model are drawn by its mesh. The
+        // client tests check those meshes' wheels and bounds.
+        let meshed = |s: &SolidData| {
+            map.models.iter().any(|m| {
+                matches!(
+                    m.name,
+                    Model::Sedan | Model::Taxi | Model::Bus | Model::Van | Model::ParcelVan
+                ) && Vec2::new(m.pos[0] - s.pos[0], m.pos[2] - s.pos[2]).length() < 5.5
+            })
+        };
         for body in bodies {
-            // These vehicles use meshes now. The client tests check their
-            // wheel geometry and bounds, and the rays above check each cab.
-            if matches!(body.color, 0xb3241c | 0x644117) {
+            // The fire engine uses a mesh too, and the substation kiosk is
+            // not a vehicle.
+            if matches!(body.color, 0xb3241c | 0x3a4a30) || meshed(body) {
                 continue;
             }
             let (lo, hi) = (
@@ -4391,11 +4427,12 @@ mod tests {
             .iter()
             .filter(|s| s.name == "glass" && s.collision_only)
             .collect();
-        // Seven street panes plus the engine's windscreen and side glass.
-        assert!(windows.len() >= 10, "{} vehicle windows", windows.len());
+        // The sedan's, taxi's and bus's glass plus the engine's windscreen
+        // and side glass.
+        assert!(windows.len() >= 6, "{} vehicle windows", windows.len());
         for w in windows {
-            if w.color == 0xb3241c {
-                continue; // Part of the cab mesh.
+            if w.color == 0xb3241c || meshed(w) {
+                continue; // Part of a vehicle mesh.
             }
             assert!(
                 map.decorations.iter().any(|d| d.shape == Shape::Box
@@ -4408,61 +4445,29 @@ mod tests {
         }
     }
 
-    /// A car's side windows meet its slanted A and C pillars (#720): the
-    /// triangle between a rectangular side window and a slanted end pane is
-    /// glazed, so no gap shows the end pane's edge or the empty cabin.
+    /// Embassy's street cars are meshes with real glass, panel seams and
+    /// wheels, not boxes of tinted primitives: each car model stands on its
+    /// collision body, and no primitive cabin glass is left behind.
     #[test]
-    fn embassy_car_side_windows_reach_their_slanted_pillars() {
+    fn embassy_street_cars_are_meshes_on_their_collision() {
         let map = fixture(Level::Embassy);
-        let tint = 0x1c2830;
-        let glass: Vec<_> = map
-            .decorations
-            .iter()
-            .filter(|d| d.material.color == tint && d.shape == Shape::Box)
-            .collect();
-        let glazed = |p: Vec3| {
-            glass.iter().any(|d| {
-                let local = Quat::from_array(d.rot).inverse() * (p - Vec3::from_array(d.pos));
-                (local.abs() - Vec3::from_array(d.size) / 2.).max_element() < 0.004
-            })
-        };
-        let cabins: Vec<_> = glass
-            .iter()
-            .filter(|d| d.rot == [0., 0., 0., 1.] && (d.size[1] - 0.54).abs() < 1e-4)
-            .collect();
-        assert_eq!(cabins.len(), 2, "the taxi and the sedan");
-        for cabin in cabins {
-            let [cx, cy, cz] = cabin.pos;
-            let [sx, sy, sz] = cabin.size;
-            let ends: Vec<_> = glass
-                .iter()
-                .filter(|d| d.pos[2] == cz && d.rot[2] != 0. && d.size[2] > 1.)
-                .filter(|d| (d.pos[0] - cx).abs() < sx / 2. + 0.4)
-                .collect();
-            assert_eq!(ends.len(), 2, "cabin at {:?}", cabin.pos);
-            for end in ends {
-                let toward = (end.pos[0] - cx).signum();
-                let edge = cx + toward * sx / 2.;
-                let turn = Quat::from_array(end.rot);
-                let up = turn * Vec3::Y;
-                let centre = Vec3::from_array(end.pos);
-                for i in 1..10 {
-                    let y = cy - sy / 2. + sy * i as f32 / 10.;
-                    // Where the end pane's centre line crosses this height.
-                    let line = centre.x + up.x * (y - centre.y) / up.y;
-                    for f in [0.1, 0.5, 0.9] {
-                        let x = edge + (line - edge) * f;
-                        if (x - edge) * toward <= 0. {
-                            continue;
-                        }
-                        for side in [-1., 1.] {
-                            let p = Vec3::new(x, y, cz + side * (sz / 2. - 0.003));
-                            assert!(glazed(p), "a gap in the side window at {p}");
-                        }
-                    }
-                }
-            }
+        for car in [Model::Sedan, Model::Taxi, Model::Bus, Model::Van] {
+            let placed: Vec<_> = map.models.iter().filter(|m| m.name == car).collect();
+            let [model] = placed[..] else {
+                panic!("{car:?} placed {} times", placed.len());
+            };
+            assert!(
+                map.solids.iter().any(|s| s.name == "metal"
+                    && s.collision_only
+                    && (s.pos[0] - model.pos[0]).abs() < 0.5
+                    && (s.pos[2] - model.pos[2]).abs() < 0.5),
+                "{car:?} has no collision body"
+            );
         }
+        assert!(
+            !map.decorations.iter().any(|d| d.material.color == 0x1c2830),
+            "primitive cabin glass left behind"
+        );
     }
 
     /// Embassy flies a cloth US flag from its pole (#354), not the three
@@ -5053,7 +5058,7 @@ mod tests {
             .solids
             .iter()
             .filter(|s| {
-                ["brick", "concrete", "facade"].contains(&s.name.as_str())
+                ["brick", "concrete", "stucco", "facade"].contains(&s.name.as_str())
                     && s.size[0] < 0.1
                     && (s.pos[0].abs() - 50.7).abs() < 0.9
             })
@@ -5322,7 +5327,7 @@ mod tests {
     #[test]
     fn embassy_glass_opens_into_the_building() {
         let file = fixture(Level::Embassy);
-        assert_eq!(file.windows.len(), 27);
+        assert_eq!(file.windows.len(), 28);
         let mut map = file.to_range(Level::Embassy).unwrap();
         for i in 0..map.panes().len() {
             let pane = map.panes()[i].clone();

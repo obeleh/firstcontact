@@ -242,6 +242,21 @@ pub(super) fn find_flowing_water(
     }
 }
 
+/// The fir's dead-branch cards hang loose beside its bare lower trunk, so they
+/// read as slivers floating in the air; the tree is drawn without them.
+const LOOSE_TREE_PARTS: [&str; 1] = ["fir_tree_01_dead_branches"];
+
+pub(super) fn hide_loose_tree_parts(
+    mut commands: Commands,
+    added: Query<(Entity, &bevy::gltf::GltfMaterialName), Added<bevy::gltf::GltfMaterialName>>,
+) {
+    for (entity, name) in &added {
+        if LOOSE_TREE_PARTS.contains(&name.0.as_str()) {
+            commands.entity(entity).insert(Visibility::Hidden);
+        }
+    }
+}
+
 pub(super) fn flow_water(
     time: Res<Time>,
     water: Query<(&Flowing, &MeshMaterial3d<StandardMaterial>)>,
@@ -1859,7 +1874,13 @@ fn spawn_solids(
         {
             path = "embassy-lime.jpg".into();
         }
-        let bundled = path == file;
+        // Trowelled render with visible marks for the plastered shops and
+        // warehouses (scripts/make-stucco-texture.py).
+        let stucco = map.5.name == "embassy" && matches!(rgb, 0xd6b997 | 0xc39f7c);
+        if stucco {
+            path = "embassy-stucco.png".into();
+        }
+        let bundled = path == file || stucco;
         let stochastic_tiling = anti_tile(&path);
         let texture = assets
             .load_builder()
@@ -1889,6 +1910,8 @@ fn spawn_solids(
             base_color_texture: Some(texture.clone()),
             base_color: match rgb {
                 0x2b2d2a => color(0xbcc0c5),
+                0xd6b997 if stucco => color(0xd2b08c),
+                0xc39f7c if stucco => color(0xc98c68),
                 0xc39f7c => color(0xe4b48c),
                 0xbfa987 => color(0xe4ddcf),
                 0x5e3523 => color(0xc9bab1),
@@ -1934,7 +1957,7 @@ fn spawn_solids(
             super::parallax::register(
                 commands.commands_mut(),
                 material.id(),
-                file,
+                if stucco { "embassy-stucco.png" } else { file },
                 embassy_texture_period(rgb, name),
             );
         }
@@ -1953,6 +1976,17 @@ fn spawn_solids(
             fallback_palette
                 .entry((s.name, s.color))
                 .or_insert_with(|| {
+                    // Embassy's upper panes are painted on the wall. A glossy
+                    // untextured pane reflects the sky like glass, where the
+                    // tiled fallback reads as stone.
+                    if map.3 == Level::Embassy && s.name == "glass" {
+                        return materials.add(StandardMaterial {
+                            base_color: color(s.color).darker(0.08),
+                            perceptual_roughness: 0.08,
+                            reflectance: 0.6,
+                            ..default()
+                        });
+                    }
                     let (tex_path, _period, roughness) = fallback_surface(s.name);
                     let texture = load_repeating_texture(assets, tex_path);
                     let material = materials.add(StandardMaterial {
@@ -2294,6 +2328,13 @@ fn spawn_solids(
     }
 }
 
+/// Spheres at least this wide (m) get the fine mesh: a hand-span lamp globe
+/// seen from below already shows the coarse mesh's facets.
+const SMOOTH_SPHERE: f32 = 0.15;
+
+/// Smaller spheres keep their near mesh out to this many of their own widths.
+const SMALL_SPHERE_DETAIL_WIDTHS: f32 = 300.;
+
 // Crop the three stacked gallery prints inside their borders to avoid bleed.
 fn painting_uv(row: f32) -> bevy::math::Affine2 {
     bevy::math::Affine2::from_scale_angle_translation(
@@ -2400,7 +2441,16 @@ fn spawn_doors(
                 let pose = Transform::from_translation(p.centre)
                     .with_rotation(Quat::from_rotation_z(p.tilt))
                     .with_scale(p.size);
-                (finish(p.finish), pose)
+                let wooden = !door.painted && matches!(p.finish, super::door_art::Finish::Paint(_));
+                let material = finish(p.finish);
+                // Bare wood carries the grain's relief, which needs tangents.
+                let mesh = if wooden {
+                    super::parallax::register(commands.commands_mut(), material.id(), path, period);
+                    meshes.add(tiled_box(p.size / period))
+                } else {
+                    cube.clone()
+                };
+                (mesh, material, pose)
             })
             .collect();
         // The leaf stands unscaled so the parts keep their shape; the slab
@@ -2413,8 +2463,8 @@ fn spawn_doors(
                     MeshMaterial3d(slab),
                     Transform::from_scale(leaf.size),
                 ));
-                for (material, pose) in parts {
-                    leaf_parts.spawn((Mesh3d(cube.clone()), MeshMaterial3d(material), pose));
+                for (mesh, material, pose) in parts {
+                    leaf_parts.spawn((Mesh3d(mesh), MeshMaterial3d(material), pose));
                 }
             });
     }
@@ -2481,6 +2531,21 @@ fn ladder_parts(ladder: &crate::sim::maps::Ladder) -> Vec<(Transform, u32)> {
                     0x848786,
                 ));
             }
+        }
+        if !ladder.vehicle {
+            // Above the roof the rail bends over the edge and down onto the
+            // deck, so it does not stand free past the eaves.
+            let over = 0.55;
+            parts.push(part(
+                foot + Vec3::Y * top - out * (over * 0.5),
+                vec3(gauge, gauge, over),
+                rail_color,
+            ));
+            parts.push(part(
+                foot - out * over + Vec3::Y * ((ladder.height + top) * 0.5),
+                vec3(gauge, top - ladder.height, gauge),
+                rail_color,
+            ));
         }
     }
     let spacing = if ladder.vehicle { 0.26 } else { 0.32 };
@@ -2891,7 +2956,7 @@ fn spawn_map_visuals(
         let wind = match model.name {
             Model::Shrub02 | Model::Shrub03 | Model::Shrub04 | Model::Shrub => Some(0.010),
             Model::Fern02 | Model::Grass => Some(0.045),
-            Model::DistantFir => Some(0.006),
+            Model::DistantFir | Model::Fir => Some(0.006),
             _ => None,
         };
         let pose = Transform::from_translation(Vec3::from_array(model.pos))
@@ -2902,7 +2967,14 @@ fn spawn_map_visuals(
         // individual meshes rather than hiding them by their pivot.
         if matches!(
             model.name,
-            Model::Privet | Model::GarageCar | Model::BistroTable | Model::Bookcase
+            Model::Privet
+                | Model::GarageCar
+                | Model::Sedan
+                | Model::Taxi
+                | Model::Bus
+                | Model::Van
+                | Model::BistroTable
+                | Model::Bookcase
         ) && let Some(cells) = &mut cells
         {
             cells.add(
@@ -2950,7 +3022,7 @@ fn spawn_map_visuals(
         }
         if matches!(
             model.name,
-            Model::DistantFir | Model::Fern02 | Model::Grass | Model::Shrub04
+            Model::DistantFir | Model::Fir | Model::Fern02 | Model::Grass | Model::Shrub04
         ) {
             entity.insert(CastsNoShadow);
         }
@@ -3286,7 +3358,9 @@ fn spawn_details(
             Shape::Sphere if dune => ridge
                 .get_or_insert_with(|| meshes.add(dune_crest()))
                 .clone(),
-            Shape::Sphere if Vec3::from_array(prop.size).max_element() >= 0.25 => smooth.clone(),
+            Shape::Sphere if Vec3::from_array(prop.size).max_element() >= SMOOTH_SPHERE => {
+                smooth.clone()
+            }
             Shape::Sphere => sphere.clone(),
             Shape::Culm => culm.as_ref().expect("culm meshes").0.clone(),
         };
@@ -3324,13 +3398,21 @@ fn spawn_details(
                     &mut tiled_cylinders,
                     meshes,
                 );
-                Some((near, far, size.x.max(size.z)))
+                Some((near, far, size.x.max(size.z) * 100.))
             }
             Shape::Sphere if dune => None,
-            Shape::Sphere if size.max_element() >= 0.25 => {
-                Some((smooth.clone(), far_sphere.clone(), size.max_element()))
-            }
-            Shape::Sphere => Some((sphere.clone(), far_sphere.clone(), size.max_element())),
+            Shape::Sphere if size.max_element() >= SMOOTH_SPHERE => Some((
+                smooth.clone(),
+                far_sphere.clone(),
+                size.max_element() * 100.,
+            )),
+            // Florets and berries hold their mesh longer: at 100 widths a
+            // flower head is still close enough to show the coarse facets.
+            Shape::Sphere => Some((
+                sphere.clone(),
+                far_sphere.clone(),
+                size.max_element() * SMALL_SPHERE_DETAIL_WIDTHS,
+            )),
             Shape::Box
             | Shape::Cone
             | Shape::Wedge
@@ -3338,13 +3420,13 @@ fn spawn_details(
             | Shape::Half { .. } => None,
             Shape::Culm => culm
                 .as_ref()
-                .map(|(near, far, _)| (near.clone(), far.clone(), size.x)),
+                .map(|(near, far, _)| (near.clone(), far.clone(), size.x * 100.)),
         };
-        if let Some((near, far, diameter)) = levels {
+        if let Some((near, far, switch_distance)) = levels {
             entity.insert(MeshDetail {
                 near,
                 far,
-                switch_distance: diameter * 100.,
+                switch_distance,
             });
         }
         if reflection {
@@ -3385,6 +3467,7 @@ fn anti_tile(path: &str) -> bool {
             | "sand.jpg"
             | "clay_plaster.jpg"
             | "embassy-lime.jpg"
+            | "embassy-stucco.png"
     ) && std::env::var("FC_ANTI_TILING").as_deref() != Ok("0")
 }
 
@@ -3429,11 +3512,18 @@ fn embassy_texture_period(color: u32, name: &str) -> f32 {
         0xb06a4e => 1.,
         // old_sandstone_02.jpg has five courses of blocks about 1 m long.
         crate::map_art::PALE_STONE => 2.,
+        // The terrace parapets are seen from arm's length: smaller blocks.
+        0xa99a7b => 1.6,
         0x999890 => 2.4,
         0x909090 => 3.2,
         0x74734b => 5.,
         0x2b2d2a => 6.,
-        0xbfa987 | 0xa99a7b => 3.,
+        0xbfa987 => 3.,
+        // embassy-stucco.png: trowel sweeps about half a metre across.
+        0xd6b997 | 0xc39f7c => 3.,
+        // The terrace fronts tint large_red_bricks.jpg too; at its generic
+        // period the courses come out twice the height of the brick beside.
+        _ if name == "facade" => 1.,
         _ => fallback_surface(name).1,
     }
 }
@@ -5272,6 +5362,7 @@ mod tests {
         for (model, axles) in [
             (Model::FireEngine, &[-2.59, -1.33, 2.91][..]),
             (Model::ParcelVan, &[-1.4, 1.456][..]),
+            (Model::Van, &[-1.4, 1.456][..]),
         ] {
             let truck = gltf::Gltf::open(format!("assets/{}", model.file())).unwrap();
             let mut wheels = vec![[0, 0]; axles.len()];
@@ -5288,7 +5379,8 @@ mod tests {
                     lights |= mat.emissive_factor()[0] > 0.1;
                     glass |= mat.alpha_mode() == gltf::material::AlphaMode::Blend
                         && pbr.roughness_factor() <= 0.05
-                        && pbr.metallic_factor() >= 0.5;
+                        // From 0.35 up, surfaces.rs gives it the brushed kit finish.
+                        && pbr.metallic_factor() < 0.35;
                     let reader = part.reader(|_| truck.blob.as_deref());
                     let mut lo = Vec3::MAX;
                     let mut hi = Vec3::MIN;
@@ -5568,12 +5660,15 @@ mod tests {
             .expect("Embassy rooftop ladder");
         let parts = ladder_parts(ladder);
         let rungs = (ladder.height / 0.32).floor() as usize;
-        assert_eq!(parts.len(), 2 + rungs + 6);
+        assert_eq!(parts.len(), 2 + rungs + 6 + 4);
         let out = Vec3::new(ladder.normal.x, 0., ladder.normal.y);
         let right = Vec3::Y.cross(out);
 
         // The rails run from the ground past the top step-off.
-        let rails: Vec<_> = parts.iter().filter(|(_, rgb)| *rgb == 0x30342f).collect();
+        let rails: Vec<_> = parts
+            .iter()
+            .filter(|(pose, rgb)| *rgb == 0x30342f && pose.scale.y > ladder.height)
+            .collect();
         assert_eq!(rails.len(), 2);
         for (pose, _) in &rails {
             assert!(pose.translation.y - pose.scale.y * 0.5 <= ladder.base.y + 0.01);
@@ -5592,6 +5687,9 @@ mod tests {
         for (pose, rgb) in &parts {
             if *rgb == 0x252928 {
                 continue; // Brackets reach back to the wall.
+            }
+            if pose.translation.y - pose.scale.y * 0.5 >= ladder.base.y + ladder.height - 0.01 {
+                continue; // The rail returns over the roof edge.
             }
             let gap = map
                 .ray(pose.translation, -out, 2.)
