@@ -2196,7 +2196,11 @@ fn build_graphics(panel: &mut ChildSpawnerCommands) {
             for (detail, description) in [
                 (
                     Detail::High,
-                    "3D resolution capped at 4.6 megapixels; full 4096 px shadows.",
+                    if Detail::High.apple_high() {
+                        "Up to 4.6 megapixels with 2048 px shadows at full range."
+                    } else {
+                        "Up to 4.6 megapixels with 4096 px shadows."
+                    },
                 ),
                 (
                     Detail::Native,

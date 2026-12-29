@@ -103,11 +103,12 @@ pub(super) fn apply_occlusion_culling(
     }
 }
 
-/// Shadow map size for a detail preset; Performance halves it.
+/// Apple silicon High keeps the normal shadow range with a smaller atlas.
 pub(super) fn shadow_map_size(detail: Detail) -> usize {
-    match detail {
-        Detail::Performance => SHADOW_MAP_SIZE / 2,
-        Detail::High | Detail::Native => SHADOW_MAP_SIZE,
+    if detail == Detail::Performance || detail.apple_high() {
+        SHADOW_MAP_SIZE / 2
+    } else {
+        SHADOW_MAP_SIZE
     }
 }
 
@@ -122,7 +123,7 @@ impl ShadowBudget {
     // A wider search produces visible grain on sunlit walls with MSAA.
     // Keep the cheaper fixed filter whenever we reduce shadow resolution.
     fn sun_soft_shadow_size(&self, detail: Detail) -> Option<f32> {
-        (!self.reduced && detail != Detail::Performance).then_some(3.0)
+        (!self.reduced && shadow_map_size(detail) == SHADOW_MAP_SIZE).then_some(3.0)
     }
 
     fn update(&mut self, target: Option<u16>, dt: f32) {
@@ -163,11 +164,14 @@ pub(super) fn shadow_quality(
     } else {
         settings.dynamic().fps
     };
+    let was_reduced = budget.reduced;
     budget.update(
         target,
         (time.delta_secs() - cap.waited.as_secs_f32()).max(0.),
     );
-    let size = shadow_map_size(*detail) >> usize::from(budget.reduced);
+    // On Apple High the dynamic budget shortens the range without
+    // reducing the contact shadows to a 1024 px map.
+    let size = shadow_map_size(*detail) >> usize::from(budget.reduced && !detail.apple_high());
     if map.size != size {
         map.size = size;
     }
@@ -176,8 +180,8 @@ pub(super) fn shadow_quality(
         if sun.soft_shadow_size != soft_shadow_size {
             sun.soft_shadow_size = soft_shadow_size;
         }
-        if config.bounds.len() != if budget.reduced { 3 } else { 4 } {
-            *config = cascade_config(budget.reduced);
+        if detail.is_changed() || budget.reduced != was_reduced || config.is_added() {
+            *config = cascade_config(*detail, budget.reduced);
         }
     }
 }
@@ -202,10 +206,13 @@ fn shadow_budget_ignores_hitches_and_requires_sustained_headroom() {
         budget.update(Some(60), 0.01);
     }
     assert!(!budget.reduced);
-    assert!(budget.sun_soft_shadow_size(Detail::High).is_some());
     assert_eq!(
-        cascade_config(true).bounds[0],
-        shadow_cascade_config().bounds[0]
+        budget.sun_soft_shadow_size(Detail::High).is_some(),
+        !Detail::High.apple_high()
+    );
+    assert_eq!(
+        cascade_config(Detail::High, true).bounds[0],
+        cascade_config(Detail::High, false).bounds[0]
     );
 }
 /// Meshes under this entity cast no shadow: low ground foliage, whose
@@ -478,13 +485,9 @@ pub(super) fn tree_lods(
     }
 }
 
-pub fn shadow_cascade_config() -> bevy::light::CascadeShadowConfig {
-    cascade_config(false)
-}
-
-fn cascade_config(reduced: bool) -> bevy::light::CascadeShadowConfig {
+fn cascade_config(detail: Detail, reduced: bool) -> bevy::light::CascadeShadowConfig {
     bevy::light::CascadeShadowConfigBuilder {
-        num_cascades: if reduced { 3 } else { 4 },
+        num_cascades: if reduced || detail.apple_high() { 3 } else { 4 },
         minimum_distance: 0.1,
         first_cascade_far_bound: 8.5,
         maximum_distance: if reduced { 90. } else { 140. },
@@ -920,7 +923,7 @@ pub fn setup(
         .with_children(|pair| binoculars::model(pair, &assets, true));
     });
     commands.spawn((
-        shadow_cascade_config(),
+        cascade_config(*detail, false),
         bevy::light::VolumetricLight,
         DirectionalLight {
             illuminance: 76500.,
@@ -5658,15 +5661,23 @@ fn trees_switch_models_by_distance_without_flickering_at_a_boundary() {
 }
 
 #[test]
-fn the_performance_preset_halves_the_shadow_map() {
-    assert_eq!(shadow_map_size(Detail::High), SHADOW_MAP_SIZE);
+fn high_keeps_full_shadow_range_even_with_a_smaller_atlas() {
+    let high = cascade_config(Detail::High, false);
+    let apple = cfg!(all(target_os = "macos", target_arch = "aarch64"));
+    assert_eq!(high.bounds.len(), if apple { 3 } else { 4 });
+    assert!((high.bounds.last().unwrap() - 140.).abs() < 0.01);
+    assert!((cascade_config(Detail::High, true).bounds.last().unwrap() - 90.).abs() < 0.01);
+    assert_eq!(
+        shadow_map_size(Detail::High),
+        if apple { 2048 } else { 4096 }
+    );
     assert_eq!(shadow_map_size(Detail::Native), SHADOW_MAP_SIZE);
     assert_eq!(shadow_map_size(Detail::Performance), SHADOW_MAP_SIZE / 2);
 }
 
 #[test]
 fn shadow_cascades_and_contact_bias_ground_near_boots_and_reduce_distant_popping() {
-    let cfg = shadow_cascade_config();
+    let cfg = cascade_config(Detail::Native, false);
     assert_eq!(cfg.bounds.len(), 4);
     assert!(
         cfg.bounds[0] <= 9.0,
