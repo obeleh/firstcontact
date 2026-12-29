@@ -4982,6 +4982,19 @@ mod temple_tests {
     }
 
     #[test]
+    fn temple_paths_cross_the_old_stone_lines_without_a_jump() {
+        let (_, map) = temple();
+        // Leave the east stair straight ahead and cross the stream bank
+        // on either side of the old narrow gap.
+        let east = walk(&map, 13.4, 1.4, (1., 0.), 0.92);
+        assert!(-east.z > 15.2, "east stair blocked at {east}");
+        for v in [-2.3, 2.3] {
+            let bank = walk(&map, -37.1, v, (1., 0.), 0.92);
+            assert!(-bank.z > -35.3, "bank blocked at {bank}");
+        }
+    }
+
+    #[test]
     fn bamboo_hides_while_boulders_logs_and_pillars_stop_rounds() {
         let (file, map) = temple();
         // Bamboo is all decoration: rounds and sight pass through a grove.

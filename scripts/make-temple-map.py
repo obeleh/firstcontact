@@ -34,7 +34,7 @@ from pathlib import Path
 OUT = Path("assets/maps/temple.map.json")
 solids, decorations, scenery, models, lights = [], [], [], [], []
 falls = []  # canopies dropping petals (#758)
-HARD = []  # plan (u, v, radius) of hard cover: bamboo keeps clear of it
+HARD = []  # plan (u, v, radius) to keep clear of bamboo and new obstacles
 FOOT = []  # plan points at wall feet: scuffed, bare earth for the terrain tint
 
 HALF = 75.0  # playable half-width
@@ -1737,6 +1737,17 @@ while v < 74.0:
 RUIN_LOG = []
 
 
+def open_lane(u0, v0, u1, v1):
+    """Leave a worn path where the wall stood, clear of bamboo and boulders."""
+    length = math.hypot(u1 - u0, v1 - v0)
+    n = max(1, int(length / 1.6))
+    for k in range(n):
+        t = (k + 0.5) / n
+        u, v = u0 + (u1 - u0) * t, v0 + (v1 - v0) * t
+        HARD.append((u, v, (length / n + 0.05) / 2 + 0.4))
+        FOOT.append((u, v))
+
+
 def ruin_wall(u0, v0, u1, v1, h, seed, min_frac=0.55, thin=True):
     """A broken stone wall: hard cover, its top ragged."""
     r = rand_stream(seed)
@@ -1744,12 +1755,17 @@ def ruin_wall(u0, v0, u1, v1, h, seed, min_frac=0.55, thin=True):
     # Thin the mid-ring maze into readable lanes: the centre lane keeps only
     # waist-high stone, and two in five short stubs around it are gone.
     um_, vm_ = (u0 + u1) / 2, abs(v0 + v1) / 2
-    RUIN_LOG.append((u0, v0, u1, v1, h, seed))
     if thin and 12 <= vm_ <= 45 and abs(um_) <= 35:
         if abs(um_) <= 6:
             h, min_frac = min(h, 1.1), 1.0
         elif math.hypot(u1 - u0, v1 - v0) <= 6 and (round(um_ * 3.7) * 7 + round(vm_ * 5.3) * 13) % 5 < (3 if abs(um_) < 18 and vm_ > 15 else 2):
             return
+    # Open the short cross walls on both approaches. Keep the spawn
+    # screens, the stream weirs, the central gate and the long lane walls.
+    if 8 <= vm_ < 45 and stream_u(vm_) + STREAM_HALF < um_ < 47 and math.hypot(u1 - u0, v1 - v0) <= 7:
+        open_lane(u0, v0, u1, v1)
+        return
+    RUIN_LOG.append((u0, v0, u1, v1, h, seed))
     # The ragged heights are drawn first, so the stonework's own draws never
     # move the cover. Two clear heights: a wall you crouch behind (1.1 m, past the 1.0 m ledge climb) or one
     # you cannot see over (≥2.2 m), nothing that only looks climbable.
@@ -2325,9 +2341,9 @@ for sv in (1, -1):
             (38, 38, 47.4, 38), (50.6, 38, 58, 38), (60, 12, 75.3, 12), (59.9, 52, 75.3, 52),
             (-20, 9.0, -20, 28), (28, 17, 28, 27), (48, 4, 48, 17.5))):
         tsuiji(a0, b0 * sv, a1, b1 * sv, 400 + 2 * k + (sv < 0))
-# The far-west strip beyond the stream: a fourth route of low ruins.
-ruin_wall(-68, -9, -61, -7, 1.6, 341, 0.9)
-ruin_wall(-61, 7, -68, 9, 1.6, 342, 0.9)
+# Keep the far-west trail beyond the stream open in both directions.
+open_lane(-68, -9, -61, -7)
+open_lane(-61, 7, -68, 9)
 for k, (a, b) in enumerate(((-70, 17), (-58, 50))):
     if not any(math.hypot(a - hu, b - abs(hv)) < hr + 1.2 for hu, hv, hr in HARD):
         for sb in (1, -1):
@@ -2405,12 +2421,9 @@ for sv in (1, -1):
     for k in range(3):
         t = (k + 0.5) / 3
         boulder(-25 + (-44 + 25) * t, (41 + (27 - 41) * t) * sv, 1.8, 1610 + k)
-# A stone bank on the stream's east lip, so the wading line no longer
-# overlooks the deck.
-report_overlap("bank", -36, -3.8, -36, 3.8)
-# Broken in the middle: the room behind it has a second way out.
-ruin_wall(-36, -3.8, -36, -0.8, 1.6, 621, 1.0)
-ruin_wall(-36, 0.8, -36, 3.8, 1.6, 623, 1.0)
+# Widen the passage on the east lip of the stream.
+open_lane(-36, -3.8, -36, -0.8)
+open_lane(-36, 0.8, -36, 3.8)
 # Low garden walls give the inner groves a hard edge rounds cannot pass.
 for (a, b) in ((24, 12), (12, 24)):
     for su in (1, -1):  # the west groves already have the compound walls
@@ -2534,10 +2547,9 @@ ruin_wall(-14.8, 0.0, -11.5, 0.0, 3.4, 748, 0.97, thin=False)
 for sv in (1, -1):
     report_overlap("west stair cheek", -11.8, 3.75 * sv, -8.9, 3.75 * sv, pad=0.3)
     ruin_wall(-11.8, 3.75 * sv, -8.9, 3.75 * sv, 3.0, 750, 0.97, thin=False)
-# A broken wall runs out from the east stair foot to the stub, a T on the
-# axis: it cuts the spawn-exit-to-spawn-exit lines that cross v 0 there.
-report_overlap("east T", 11.4, 0, 14.2, 0)
-ruin_wall(11.4, 0.0, 14.2, 0.0, 2.4, 382, 0.95)
+# Walk straight off the east stair and turn either way at its foot.
+open_lane(11.4, 0.0, 14.2, 0.0)
+open_lane(14.5, -2.2, 14.5, 2.2)
 # A weathered hokora on the roof's centre: something to fight round up there.
 _hx, _hz = W(-25.0, 0.0)
 solid("stone", (_hx, _roof + 0.55, _hz), (1.2, 1.1, 1.0), collision_only=True)
@@ -2711,11 +2723,7 @@ for sv in (1, -1):
     boulder(42.5, 27.5 * sv, 1.9, 1704)
     boulder(20.0, 37.0 * sv, 1.9, 1705)
 boulder(73.0, 0.0, 2.0, 1703)
-# A broken stub east of the pavilion's stair cuts the spawn-exit diagonal
-# that ran past the deck's east face, and an offset wall closes the u 49
-# rifle lane at the midline so one rifle cannot hold both reserve pockets.
-report_overlap("east diag", 14.5, -2.2, 14.5, 2.2)
-ruin_wall(14.5, -2.2, 14.5, 2.2, 2.4, 380, 0.95)
+# An offset wall closes the u 49 rifle lane at the midline.
 report_overlap("u49 break", 46.5, 0, 50.0, 0)
 ruin_wall(46.5, 0.0, 50.0, 0.0, 2.6, 381, 0.95)
 # A ruined yagura base on each team's east quarter: the one real height on
