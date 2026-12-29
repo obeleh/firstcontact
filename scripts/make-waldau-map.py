@@ -195,6 +195,7 @@ class Frame:
         self.x, self.z = W(u, v)
         self.yaw = math.radians(90.0 + phi)
         self.y = y
+        self.rails = {}
 
     def at(self, a, b):
         c, s = math.cos(self.yaw), math.sin(self.yaw)
@@ -245,6 +246,12 @@ def _beam_seg(f, p0, p1, t, color, depth, wobble, const_b=None):
     # Hand-hewn oak: each length a little thicker or thinner, a little
     # twisted out of true, never a sawn strip.
     tt = t * (1.0 + 0.12 * wobble)
+    # Record the full vertical envelope of each sagging rail, including
+    # the jetty. A row of windows needs clearance across the whole face.
+    if _warp[0] is not None and abs(dy) < 0.3 * math.hypot(da, db):
+        wall = mid[2] if const_b else mid[0]
+        face = ("+" if wall > 0 else "-") + ("b" if const_b else "a")
+        f.rails.setdefault(face, []).append((min(y0, y1) - tt / 2, max(y0, y1) + tt / 2))
     twist = 0.025 * wobble
     if const_b:  # in a plane of constant b: strip along a/y
         local = q_mul(ROT_Z(math.atan2(dy, da)), ROT_X(twist))
@@ -293,7 +300,7 @@ def beam(f, a0, y0, b0, a1, y1, b1, t=0.18, color=None, depth=0.22, n=None, plan
     jy = 0.6 * j if not (big and n == 1 and abs(dy) < 0.25 * abs(ds)) else 0.085
     y0 += jy * hash1(*key, 3.0)
     y1 += jy * hash1(*key, 4.0)
-    if big and abs(ds) < 0.25 * abs(dy):
+    if big and _warp[0] is None and abs(ds) < 0.25 * abs(dy):
         # A post leans out of plumb by one to three degrees, its head
         # carried sideways while its foot stays in the sill.
         lean = math.tan(math.radians(1.5 + 2.5 * abs(hash1(*key, 8.0)))) * abs(dy)
@@ -315,6 +322,10 @@ def beam(f, a0, y0, b0, a1, y1, b1, t=0.18, color=None, depth=0.22, n=None, plan
         bow = -(0.05 + 0.05 * abs(hash1(*key, 5.0))) * span
     else:
         bow = (0.035 + 0.04 * abs(hash1(*key, 5.0))) * span * (1 if hash1(*key, 6.0) > 0 else -1)
+    # Settled facades already lean with the building. A second full
+    # lean or bow can carry a post or rail into the adjoining casement.
+    if _warp[0] is not None:
+        bow *= 0.2
     if not big or length < 1.2 or _far[0]:
         n = 1
     elif n is None:
@@ -526,37 +537,42 @@ def window_deco(f, a, y, b, normal, w=0.95, h=1.3, shutter=None, sill=True, mull
     that shades it and, optionally, a geranium box on the sill.
     `normal` is the facade's outward axis: '+b', '-b', '+a' or '-a'."""
     axis, sign = normal[1], 1 if normal[0] == "+" else -1
-    # No two rooms were glazed alike: each opening a little wider or taller,
-    # some shutters long gone, some sills bare.
+    # Keep casements plumb and level. Follow the sideways movement of
+    # the posts, but use one height between rails for the entire row.
     hv = (hash1(a, b, y, f.x, f.z, 31.0), hash1(a, b, y, f.x, f.z, 32.0), hash1(a, b, y, f.z, 33.0))
-    if not head:
-        w *= 1.0 + 0.12 * hv[0]
-        h *= 1.0 + 0.11 * hv[1]
-        if shutter is not None and hv[2] > 0.45:
-            shutter = None
+    if not head and hv[2] > 0.45:
+        shutter = None
     if flowers is not None and hv[2] < -0.55:
         flowers = None
-    if _far[0]:  # across the lake shutters and boxes are a pixel wide
+    if _far[0]:
         shutter = flowers = None
-    if _warp[0] is not None:
-        if axis == "b":
-            a, y = _warp[0](True, b, a, y)
+    warp = _warp[0]
+    if warp is not None:
+        in_b = axis == "b"
+        wall = b if in_b else a
+        shift, y = warp(in_b, wall, 0, y)
+        rails = f.rails.get(normal, [])
+        below = max((hi for lo, hi in rails if hi < y), default=None)
+        above = min((lo for lo, hi in rails if lo > y), default=None)
+        if below is not None and above is not None:
+            # Leave space for the stone sill and moulded head, including
+            # on bays without that trim so the whole row stays level.
+            h = min(h, above - below - 0.46)
+            y = (below + above) / 2 - 0.04
+        elif below is not None:
+            y = max(y, below + h / 2 + 0.18)
+        if in_b:
+            a += shift
         else:
-            b, y = _warp[0](False, a, b, y)
-    # Hand-set in a settling frame: each storey's windows sit at their own
-    # height, and every frame, sill and box is a degree or two out of level.
-    y += 0.08 * hash1(round(y * 2), f.x, f.z, 5.0) + 0.035 * hash1(a, b, y, 6.0)
-    ang = math.radians(0.6 + 1.2 * abs(hash1(a, y, b, 7.0))) * (1 if hash1(a, b, 8.0) > 0 else -1)
+            b += shift
 
-    def put(off, along, sy, sz_along, color, depth, rough=0.6, metal=0.0, dy=0.0, tex=None, shape="box",
-            tilt=1.0):
-        q = ROT_Z(ang * tilt) if axis == "b" else ROT_X(ang * tilt)
+    def put(off, along, sy, sz_along, color, depth, rough=0.6, metal=0.0, dy=0.0, tex=None, shape="box"):
         if axis == "b":
-            fdeco(f, shape, a + along - dy * ang, y + dy, b + sign * off, sz_along, sy, depth, color, rough, metal,
-                  texture=tex, local=q)
+            fdeco(f, shape, a + along, y + dy, b + sign * off, sz_along, sy, depth, color, rough, metal,
+                  texture=tex)
         else:
-            fdeco(f, shape, a + sign * off, y + dy, b + along + dy * ang, depth, sy, sz_along, color, rough, metal,
-                  texture=tex, local=q)
+            fdeco(f, shape, a + sign * off, y + dy, b + along, depth, sy, sz_along, color, rough, metal,
+                  texture=tex)
 
     # Joiners and owners differ: most frames are white lead paint gone
     # chalky or creamy, some bare oak, a few a faded grey-green. The
@@ -569,13 +585,13 @@ def window_deco(f, a, y, b, normal, w=0.95, h=1.3, shutter=None, sill=True, mull
         # A moulded head proud of the frame: it casts a shadow line on the glass.
         put(0.17, 0, 0.13, w + 0.42, STONE_DARK, 0.2, 0.9, dy=h / 2 + 0.16, tex="paving")
     if sill and (head or mullion):
-        put(0.16, 0, 0.08, w + 0.3, STONE_DARK, 0.2, 0.9, dy=-h / 2 - 0.1, tilt=1.6)
+        put(0.16, 0, 0.08, w + 0.3, STONE_DARK, 0.2, 0.9, dy=-h / 2 - 0.1)
     if shutter is not None:
         # One planked board behind the frame shows as a folded-back,
         # board-and-batten shutter leaf on either side.
         # Sun-faded unevenly: each leaf is repainted on its own schedule.
         fade = (1.0, 0.9, 1.07, 0.95)[round(5 * a + 11 * y) % 4]
-        put(0.06, 0, h, w + 0.95, shade(shutter, fade), 0.13, 0.8, tex="planks")
+        put(0.06, 0, h, w + 0.65, shade(shutter, fade), 0.13, 0.8, tex="planks")
     if flowers is not None:
         # A window box with geraniums, petunias or marguerites spilling over
         # it, each owner's box painted differently (no stamped repeat).
@@ -934,7 +950,7 @@ def facade_timber(f, L, D, y0, y1, floors, bay=2.4, skip_faces=(), hero_faces=()
                 ya, yb = y0 + (y1 - y0) * k / floors, y0 + (y1 - y0) * (k + 1) / floors
                 step = other / n
                 if low:
-                    yb = ya + min(0.72, (yb - ya) / 2 - 0.86)
+                    yb = ya + min(0.55, (yb - ya) / 2 - 0.95)
                 for corner in (-1, 1):
                     t0 = corner * other / 2
                     t1 = corner * (other / 2 - step * (0.34 if low else 1.0))
@@ -1218,13 +1234,9 @@ def hero_face(f, normal, ground_w, upper_w, ground_off, upper_off, g, H, floors,
             # Boxes where owners keep them, not on a checkerboard.
             fl = FLOWERS[(seed + i + k) % 4] if (seed * 5 + i * 3 + k * 7) % 7 in (0, 2, 3, 5) else None
             style = (seed + i * 7 + k * 3) % 5
-            # Rooms differ: the top storey has lower windows, and a few
-            # lights were widened or narrowed and set a little higher or lower when the
-            # house was refitted, so no two bays stamp the same module.
+            # Vary width, keeping the heads and sills on a common line.
             wk = (0.84, 1.0, 0.93, 1.0, 0.9)[style]
-            hk = (1.0, 1.07, 0.9, 0.96, 1.04)[(style + i) % 5] * (0.9 if k == floors - 1 and floors > 1 else 1.0)
-            dy = (0.0, 0.07, -0.06, 0.03, -0.03)[(seed + i * 3 + k) % 5]
-            window_deco(f, a, y + dy, b, normal, w=w * wk, h=1.45 * hk,
+            window_deco(f, a, y, b, normal, w=w * wk, h=1.45,
                         shutter=shutter if style != 3 else None, mullion=True, head=style != 1, flowers=fl)
     # Joist ends under the jetty at every bay post, each pair of bays
     # carried on a carved knee brace (the Ploenlein's corbelled overhang):
@@ -1434,7 +1446,7 @@ def ground_dress(f, L, D, ops, shutter):
         for i in range(nwin):
             s_ = p0 + run * (i + 1) / (nwin + 1)
             a_, b_ = at(s_, 0.0)
-            window_deco(f, a_, 1.75 + 0.06 * hash1(f.x, s_), b_, normal, w=0.9, h=1.15, shutter=shutter)
+            window_deco(f, a_, 1.75, b_, normal, w=0.9, h=1.15, shutter=shutter)
         # A barred cellar light at the foot of the wall, in its stone frame.
         s_ = p0 + run * (0.5 if nwin == 2 else 0.22)
         for off, w_, h_, c_, rough in ((0.045, 0.78, 0.5, 0xB0D4F4, 0.92), (0.06, 0.56, 0.3, 0x1C1814, 0.97)):
@@ -4278,7 +4290,7 @@ def overbau(u0, u1, v0, v1, y0, y1, wall, seed=0, light=False):
             beam(f, corner * (L / 2 - 0.15), y0 + 0.3, off, corner * L / 6, y1 - 0.3, off, t=0.13)
         # The room is lived in: a small shuttered window in the middle panel.
         yw = (y0 + y1) / 2 + 0.15
-        window_deco(f, 0.08 * side, yw, side * D / 2, ("+" if side > 0 else "-") + "b", w=0.7, h=0.85,
+        window_deco(f, 0, yw, side * D / 2, ("+" if side > 0 else "-") + "b", w=0.7, h=0.85,
                     shutter=0x5E6E5A if seed % 2 else 0x7A4A36)
     _timber[0] = TIMBERS[seed % len(TIMBERS)]
     gable_roof(f, L + 0.2, D + 0.3, y1, wall, ROOF_OLD, False, overhang=0.3, fascia=False, solid_body=True,
