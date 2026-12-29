@@ -1132,6 +1132,12 @@ fn launch(
     app.add_systems(Update, scene::finish_warmup);
     app.init_resource::<escape_menu::EscapeMenu>()
         .init_resource::<level_editor::design::CapturedKeys>()
+        .init_resource::<level_editor::design::Capture>()
+        .add_systems(First, level_editor::design::release_capture)
+        .add_systems(
+            PostUpdate,
+            level_editor::design::hold_capture.before(bevy::transform::TransformSystems::Propagate),
+        )
         .add_systems(Last, level_editor::design::restore_keyboard);
     if let Some(link) = link {
         app.insert_resource(link);

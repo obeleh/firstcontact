@@ -256,6 +256,61 @@ pub struct Appearance {
     pub size: Option<[f32; 3]>,
 }
 
+/// A static detail that `modify` may change. Swaying growth and culms are
+/// rebuilt from their plants instead.
+pub fn static_detail(d: &Decoration) -> bool {
+    d.sway.is_none() && d.shape != Shape::Culm
+}
+
+/// The nearest static detail the view ray passes through within `limit`
+/// metres, and its distance. Details never stop the collision ray, so
+/// without this a pin on a new prop lands on whatever stands behind it.
+pub fn aimed_detail(file: &MapFile, eye: Vec3, forward: Vec3, limit: f32) -> Option<(usize, f32)> {
+    let mut best: Option<(usize, f32)> = None;
+    for (i, d) in file.decorations.iter().enumerate() {
+        if !static_detail(d) {
+            continue;
+        }
+        let rot = Quat::from_array(d.rot);
+        if !rot.is_finite() || rot.length_squared() < 1e-6 {
+            continue;
+        }
+        let inv = rot.normalize().inverse();
+        let origin = inv * (eye - Vec3::from_array(d.pos));
+        let dir = inv * forward;
+        let half = Vec3::from_array(d.size) * 0.5;
+        let (mut near, mut far) = (0f32, best.map_or(limit, |b| b.1));
+        let mut hit = true;
+        for axis in 0..3 {
+            let (o, v, h) = (origin[axis], dir[axis], half[axis]);
+            if v.abs() < 1e-8 {
+                if o.abs() > h {
+                    hit = false;
+                    break;
+                }
+                continue;
+            }
+            let (a, b) = ((-h - o) / v, (h - o) / v);
+            near = near.max(a.min(b));
+            far = far.min(a.max(b));
+            if near > far {
+                hit = false;
+                break;
+            }
+        }
+        if hit {
+            best = Some((i, near));
+        }
+    }
+    best
+}
+
+/// Where detail edits are measured from: the aimed detail in front of the
+/// hit, or the hit itself.
+pub fn detail_anchor(file: &MapFile, eye: Vec3, forward: Vec3, hit: Vec3) -> Vec3 {
+    aimed_detail(file, eye, forward, eye.distance(hit)).map_or(hit, |(_, t)| eye + forward * t)
+}
+
 pub fn revised_details(
     file: &MapFile,
     point: Vec3,
@@ -269,8 +324,7 @@ pub fn revised_details(
         let i = edit.index;
         let old = file.decorations.get(i).ok_or("Unknown decoration")?;
         if Vec3::from_array(old.pos).distance(point) > 6.
-            || old.sway.is_some()
-            || old.shape == Shape::Culm
+            || !static_detail(old)
             || changes.iter().any(|(j, _)| *j == i)
         {
             return Err("Select distinct static details within 6 m of the pin".into());
@@ -341,6 +395,41 @@ pub struct Detail {
     pitch_deg: f32,
     #[serde(default)]
     roll_deg: f32,
+}
+
+impl Detail {
+    /// Where this part lands when pinned at `point` on a surface facing
+    /// `normal`, as its centre, size and rotation.
+    pub fn pose(&self, point: Vec3, normal: Vec3) -> Result<(Vec3, Quat), String> {
+        let offset = Vec3::from_array(self.offset);
+        if offset.length() > 8. || self.size.iter().any(|v| *v > 8.) {
+            return Err("Keep details within 8 m of the pin".into());
+        }
+        if !self.align_surface {
+            let rotation = Quat::from_euler(
+                EulerRot::YXZ,
+                self.yaw_deg.to_radians(),
+                self.pitch_deg.to_radians(),
+                self.roll_deg.to_radians(),
+            );
+            return Ok((point + offset, rotation));
+        }
+        if self.pitch_deg != 0. || self.roll_deg != 0. {
+            return Err("Use yaw only on a surface-aligned part".into());
+        }
+        let normal = normal
+            .try_normalize()
+            .ok_or("Pin a surface with a normal")?;
+        Ok((
+            point + offset + normal * (self.size[2] * 0.5 + 0.002),
+            Quat::from_rotation_arc(Vec3::Z, normal)
+                * Quat::from_rotation_z(self.yaw_deg.to_radians()),
+        ))
+    }
+
+    pub fn size(&self) -> Vec3 {
+        Vec3::from_array(self.size)
+    }
 }
 
 fn detail(
@@ -494,29 +583,7 @@ impl EditorSession {
                 return Err(format!("Only {remaining} decoration slots available."));
             }
             for d in edit.parts {
-                let offset = Vec3::from_array(d.offset);
-                if offset.length() > 8. || d.size.iter().any(|v| *v > 8.) {
-                    return Err("Keep details within 8 m of the pin".into());
-                }
-                let mut center = hit.point + offset;
-                let mut rotation = Quat::from_euler(
-                    EulerRot::YXZ,
-                    d.yaw_deg.to_radians(),
-                    d.pitch_deg.to_radians(),
-                    d.roll_deg.to_radians(),
-                );
-                if d.align_surface {
-                    if d.pitch_deg != 0. || d.roll_deg != 0. {
-                        return Err("Use yaw only on a surface-aligned part".into());
-                    }
-                    let normal = hit
-                        .normal
-                        .try_normalize()
-                        .ok_or("Pin a surface with a normal")?;
-                    center += normal * (d.size[2] * 0.5 + 0.002);
-                    rotation = Quat::from_rotation_arc(Vec3::Z, normal)
-                        * Quat::from_rotation_z(d.yaw_deg.to_radians());
-                }
+                let (center, rotation) = d.pose(hit.point, hit.normal)?;
                 let mut prop = detail(d.shape, center, d.size, d.color, d.texture, rotation);
                 prop.material.opacity = d.opacity;
                 details.push(prop);
@@ -925,7 +992,8 @@ impl Timeline {
                 .filter(|h| h.surface == req.surface)
                 .ok_or("Surface changed. Pin again.")?;
             if !patch.decorations.is_empty() {
-                let changes = revised_details(&s.file, hit.point, &patch.decorations)?;
+                let anchor = detail_anchor(&s.file, req.eye, req.forward, hit.point);
+                let changes = revised_details(&s.file, anchor, &patch.decorations)?;
                 let old = changes
                     .into_iter()
                     .map(|(i, v)| (i, std::mem::replace(&mut s.file.decorations[i], v)))
@@ -1057,61 +1125,127 @@ impl Timeline {
     }
 }
 
+/// How an accepted edit moved the shared timeline, as sent to every client.
+pub const NEW_STEP: i8 = 0;
+
+/// Revisions an edit may still be based on: older ones are kept only while
+/// every later change left existing solid, detail and plant IDs in place.
+const STABLE_BASES: usize = 32;
+
+/// Several admins can edit one live map together. They share one timeline,
+/// so undo and redo step through everyone's changes in order.
 #[derive(Default)]
 pub struct Live {
-    pub owner: Option<u64>,
+    editors: std::collections::BTreeSet<u64>,
     timeline: Timeline,
-    last: Option<std::time::Instant>,
+    last: std::collections::HashMap<u64, std::time::Instant>,
+    stable: std::collections::VecDeque<[u8; 32]>,
 }
 impl Live {
+    pub fn editing(&self, id: u64) -> bool {
+        self.editors.contains(&id)
+    }
+
+    pub fn active(&self) -> bool {
+        !self.editors.is_empty()
+    }
+
+    /// Drop editors who left or lost admin. The session ends with the last one.
+    pub fn retain(&mut self, keep: impl Fn(u64) -> bool) {
+        self.editors.retain(|id| keep(*id));
+        self.last.retain(|id, _| self.editors.contains(id));
+        if self.editors.is_empty() {
+            *self = Self::default();
+        }
+    }
+
     pub fn toggle(&mut self, admin: bool, id: u64, command: &str) -> Result<String, String> {
         if !admin {
             return Err("Only server admins can enable map editing.".into());
         }
+        let others = self.editors.iter().filter(|e| **e != id).count();
         match command {
-            "/edit on" | "/edit" if self.owner.is_none() => {
-                self.owner = Some(id);
-                Ok("enabled live editing (F7). Changes last until the map reloads".into())
-            }
-            "/edit off" | "/edit" if self.owner == Some(id) || command == "/edit off" => {
+            "/edit off all" if self.active() => {
                 *self = Self::default();
-                Ok("disabled live editing".into())
+                Ok("ended live editing for every admin".into())
             }
-            "/edit on" | "/edit" => Err("An admin is already editing.".into()),
-            _ => Err("Use /edit on or /edit off.".into()),
+            "/edit off all" => Err("Nobody is editing.".into()),
+            "/edit on" | "/edit" if !self.editing(id) => {
+                self.editors.insert(id);
+                Ok(match others {
+                    0 => "enabled live editing (F7). Changes last until the map reloads".into(),
+                    1 => "joined live editing (F7) with 1 other admin".into(),
+                    n => format!("joined live editing (F7) with {n} other admins"),
+                })
+            }
+            "/edit off" | "/edit" if self.editing(id) => {
+                self.retain(|e| e != id);
+                Ok(if others == 0 {
+                    "disabled live editing".into()
+                } else {
+                    "left live editing".into()
+                })
+            }
+            "/edit on" => Err("You are already editing.".into()),
+            "/edit off" => {
+                Err("You are not editing. Use /edit off all to end it for everyone.".into())
+            }
+            _ => Err("Use /edit on, /edit off or /edit off all.".into()),
         }
     }
 
+    /// Apply one editor's request. Returns the change for every client and
+    /// how it moved the shared timeline (`NEW_STEP`, 1, -1 or `DELETE_STEP`).
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn apply(
         &mut self,
+        editor: u64,
         req: Request,
         world: &mut Range,
         revision: &mut [u8; 32],
         bytes: &mut std::sync::Arc<[u8]>,
         player: &Player,
         occupants: impl Iterator<Item = Vec3>,
-    ) -> Result<Vec<u8>, String> {
+    ) -> Result<(Vec<u8>, i8), String> {
+        let stepping = req
+            .patch
+            .as_deref()
+            .is_none_or(|p| serde_json::from_str::<Patch>(p).is_ok_and(|p| p.step.is_some()));
         if req.base != *revision {
-            return Err("Stale pin. Select again.".into());
+            // Undo and redo act on the newest shared step, so they must see it.
+            if stepping {
+                return Err("Another admin changed the map. Check the history and retry.".into());
+            }
+            if !self.stable.contains(&req.base) {
+                return Err("Stale pin. Select again.".into());
+            }
         }
         if self
             .last
+            .get(&editor)
             .is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(300))
         {
             return Err("Please wait a moment between edits.".into());
         }
-        self.last = Some(std::time::Instant::now());
+        self.last.insert(editor, std::time::Instant::now());
         if !req.eye.is_finite()
             || !req.forward.is_normalized()
-            || (self.owner.is_some() && req.eye.distance(player.feet) > 4.)
+            || (self.active() && req.eye.distance(player.feet) > 4.)
         {
             return Err("Stand near the pin's original viewpoint.".into());
         }
 
-        let file = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+        let file: MapFile = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+        let before = counts(&file);
         let mut s = EditorSession::from_map_file(world.3, PathBuf::new(), file)
             .map_err(|e| e.to_string())?;
         let (mut built, step, transition) = self.timeline.stage(&mut s, world, player, &req)?;
+        let moved = match transition {
+            Transition::New => NEW_STEP,
+            Transition::Forward => 1,
+            Transition::Back => -1,
+            Transition::Delete(_) => DELETE_STEP,
+        };
         let change = if matches!(transition, Transition::Back | Transition::Delete(_)) {
             Change::capture(&s.file, &step.entry, true)?
         } else {
@@ -1129,8 +1263,7 @@ impl Live {
         ){return Err("That would block a player.".into())}
         let data = serde_json::to_vec(&change).map_err(|e| e.to_string())?;
         let layout = serde_json::to_vec(&s.file).map_err(|e| e.to_string())?;
-        if (self.owner.is_some() && data.len() > 30000) || layout.len() > super::map_join::MAX_BYTES
-        {
+        if (self.active() && data.len() > 30000) || layout.len() > super::map_join::MAX_BYTES {
             return Err("Edit exceeds map transfer limit".into());
         }
         use sha2::Digest;
@@ -1138,14 +1271,36 @@ impl Live {
         if next == *revision {
             return Err("No change".into());
         }
+        if keeps_ids(before, counts(&s.file)) {
+            if self.stable.len() == STABLE_BASES {
+                self.stable.pop_front();
+            }
+            self.stable.push_back(*revision);
+        } else {
+            self.stable.clear();
+        }
         self.timeline.commit(step, transition);
         *revision = next;
         *bytes = layout.into();
         built.4 = Some(*revision);
         preserve(world, &mut built);
         *world = built;
-        Ok(data)
+        Ok((data, moved))
     }
+}
+
+/// Solid, detail and plant counts. Edits only append to or change these
+/// lists in place, so a shorter list is the only way an ID can change meaning.
+pub fn counts(file: &MapFile) -> [usize; 3] {
+    [
+        file.solids.len(),
+        file.decorations.len(),
+        file.scenery.len(),
+    ]
+}
+
+pub fn keeps_ids(before: [usize; 3], after: [usize; 3]) -> bool {
+    before.iter().zip(after).all(|(b, a)| a >= *b)
 }
 
 impl Live {
@@ -1174,8 +1329,9 @@ impl Live {
                 .transpose()
                 .map_err(|e| e.to_string())?,
         };
-        self.last = None;
+        self.last.clear();
         self.apply(
+            0,
             request,
             world,
             &mut revision,
@@ -1187,5 +1343,69 @@ impl Live {
         session.history.clear();
         session.file = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn prop(pos: Vec3, size: [f32; 3], rot: Quat) -> Decoration {
+        detail(Shape::Box, pos, size, 0x808080, None, rot)
+    }
+
+    #[test]
+    fn a_pin_through_a_new_prop_measures_detail_edits_from_the_prop() {
+        let mut file = MapFile::default();
+        // A thin turned panel 5 m ahead and a statue 3 m ahead, both in the ray.
+        file.decorations.push(prop(
+            vec3(0., 1., -5.),
+            [1., 1., 0.05],
+            Quat::from_rotation_y(0.6),
+        ));
+        file.decorations
+            .push(prop(vec3(0., 1., -3.), [0.6, 2., 0.6], Quat::IDENTITY));
+        let mut grass = prop(vec3(0., 1., -2.), [1.; 3], Quat::IDENTITY);
+        grass.sway = Some(crate::sim::maps::Sway::Stem);
+        file.decorations.push(grass);
+        let eye = vec3(0., 1., 0.);
+        let (i, t) = aimed_detail(&file, eye, Vec3::NEG_Z, 40.).unwrap();
+        assert_eq!(
+            i, 1,
+            "the nearest static detail wins and foliage is skipped"
+        );
+        assert!((t - 2.7).abs() < 1e-4);
+        // The wall behind is 12 m away: the prop is out of reach from there.
+        let wall = vec3(0., 1., -12.);
+        let anchor = detail_anchor(&file, eye, Vec3::NEG_Z, wall);
+        assert!(anchor.distance(vec3(0., 1., -2.7)) < 1e-4);
+        assert!(revised_details(&file, wall, &[appearance(1)]).is_err());
+        assert!(revised_details(&file, anchor, &[appearance(1)]).is_ok());
+        // A hit in front of every prop keeps the hit.
+        assert_eq!(
+            detail_anchor(&file, eye, Vec3::NEG_Z, vec3(0., 1., -1.)),
+            vec3(0., 1., -1.)
+        );
+        assert_eq!(aimed_detail(&file, eye, Vec3::X, 40.), None);
+    }
+
+    fn appearance(index: usize) -> Appearance {
+        Appearance {
+            index,
+            color: Some(0xff0000),
+            shape: None,
+            texture: None,
+            opacity: None,
+            flat_face: None,
+            size: None,
+        }
+    }
+
+    #[test]
+    fn only_a_shorter_list_breaks_older_ids() {
+        assert!(keeps_ids([3, 4, 5], [3, 4, 5]));
+        assert!(keeps_ids([3, 4, 5], [9, 4, 6]));
+        assert!(!keeps_ids([3, 4, 5], [2, 9, 9]));
+        assert!(!keeps_ids([3, 4, 5], [3, 4, 4]));
     }
 }

@@ -598,7 +598,7 @@ pub fn concealment(controls: Res<Controls>, mut query: Query<(&Concealment, &mut
 // Keep UI, crosshair and menus at window resolution. Limit only the
 // 3D framebuffer, whose shading cost otherwise scales with Retina pixels.
 #[derive(Resource)]
-pub(super) struct WorldImage(Handle<Image>);
+pub(super) struct WorldImage(pub(super) Handle<Image>);
 
 #[derive(Resource, Default, Clone, Copy, PartialEq, Eq, Debug, serde::Serialize)]
 #[serde(rename_all = "lowercase")]

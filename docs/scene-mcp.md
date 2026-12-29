@@ -4,7 +4,9 @@ Walk the route, aim at a surface, press **F7** and describe the change.
 The pin records your feet, eye, forward vector, nearest collision point, surface
 normal and distance in metres. Y points up. A wall gets an amber outline.
 A point on the ground or a tree trunk gets a small marker. Visual-only
-decorations do not stop the ray.
+decorations do not stop the ray. The pin records the static decoration
+the ray passes through first as `aimed_detail`. Detail edits measure from
+that decoration, so a prop you added can be pinned and changed.
 
 ## F1 agent preferences
 
@@ -108,9 +110,13 @@ The edit stack tracks applied changes separately.
 1. Call `current_view` for the live map, revision, feet, camera, direction and
    nearest hit. Use `select_target` to capture a stable selection.
 2. Call `inspect_selection(include_nearby=true)` for the closest 24 eligible
-   solids and 24 model anchors within 18 m. Match the user's description to
-   the hit, positions, dimensions and materials. Check each object's
-   `movable` flag. GLB anchors are read-only and can be far from the mesh.
+   solids, 24 model anchors and 24 plants within 18 m. Match the user's
+   description to the hit, positions, dimensions and materials. Check each
+   object's `movable` flag. GLB anchors are read-only and can be far from the
+   mesh. `other_details` lists foliage and decorations that `modify` cannot
+   reach from this pin. Each entry has `added: true` when it was created in
+   this editing session. `added_this_session` counts the additions and gives
+   the first new ID of each kind.
 3. Call `preview_edit` with the selection number and one edit. Use `create`
    for colliding boxes, `transform` for one or more movable solids, `surface`
    for the pinned wall, `planting` for vegetation or `details` for decorative
@@ -156,7 +162,8 @@ This example creates a low timber beam.
 ## Modify existing visible parts
 
 A pin may hit an invisible collision box. Inspect the nearest 128 static
-decorations within 6 m of the hit using `inspect_selection(include_nearby=true)`.
+decorations within 6 m of the aimed decoration, or of the hit if no
+decoration is in front of it, using `inspect_selection(include_nearby=true)`.
 Use `vicinity.decorations` indices only. They are separate from solid indices.
 Check position, color, size and rotation to distinguish body panels, glass,
 rubber and trim. Stage up to 48 changes in one `preview_edit` call.
@@ -183,7 +190,28 @@ along local +Y. A wedge has a right triangular face in XY and depth along Z.
 Use `yaw_deg`, `pitch_deg` and `roll_deg` for local YXZ rotations. Surface-aligned
 parts use yaw alone. Ask for the subject, scale, pose and defining features.
 The design guide asks agents to check the silhouette and connections from two
-directions. The bridge sends geometry, without a rendered screenshot.
+directions with `capture_view`.
+
+## Look at the result
+
+`capture_view` returns a screenshot of the rendered world. The HUD and the F7
+panel are left out. The pin marker and the outline of a staged preview are
+drawn, so the agent can review a proposal before `commit_preview`. Without
+arguments it shows the player's view. To orbit the pin, pass `orbit_yaw_deg`,
+`orbit_pitch_deg` and `distance_m`. Yaw turns around world Y from the player's
+side, positive is counterclockwise seen from above. Pass `look_at` to orbit
+another point. Alternatively, give an `eye` position with an optional
+`look_at`. Use world metres within 40 m of the player.
+
+```json
+{"orbit_yaw_deg": 90, "orbit_pitch_deg": 25, "distance_m": 6}
+```
+
+The camera holds the requested view for about ten frames and then returns to
+the player. Movement, aim and the server are not affected. Online, a moved
+camera requires `/edit on`. The image is sent at up to 1280 pixels on the long
+side. Set `max_size` for more or less detail. Keep the game window visible,
+because a hidden window may stop rendering.
 
 For a cosmetic treatment on a pinned hit plane use `details` with thin parts,
 `align_surface: true`, world offsets and local Z thickness. The editor aligns
@@ -255,12 +283,23 @@ the stdio companion can instead own a game using `start_design`.
 
 ## Multiplayer
 
-Use matching FC72 builds for the server and every player. Set
+Use matching FC73 builds for the server and every player. Set
 `FC_DESIGN_SERVER=host:port` when starting the bridge to join through the
 normal client connection. Sign in as an admin. Use **F5 → Toggle Edit (F7)**
-or `/edit on`, then close the menu. Only the admin holding the editing session
-can change the map. Any admin can end it with `/edit off`. Access ends on logout,
-disconnect or map switch.
+or `/edit on`, then close the menu. Several admins can edit at the same time.
+Each admin turns editing on and leaves with `/edit off`. Any admin can end
+editing for everyone with `/edit off all`. Access ends on logout, disconnect
+or map switch.
+
+Admins who edit together share one history. Undo and redo step through
+everyone's changes in order. The F7 list names other admins' steps from the
+moment you joined. Another admin's edit keeps your pin, your draft and your
+agent's selection, because most edits add objects or change them in place. If
+an edit removed solids, decorations or plants, for example by an undo, IDs
+can change meaning. Your selection is then replaced. Inspect again. The server
+accepts an edit from a pin made just before another admin's change as long as
+nothing was removed in between. Undo and redo must see the newest step. If
+another admin's edit arrives first, check the history and retry.
 
 **Accepted edits immediately affect everyone.** The server receives a
 structured operation and a ray, checks the revision and the surface, updates

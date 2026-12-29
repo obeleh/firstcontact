@@ -2281,7 +2281,8 @@ Commands (type them here or in chat with a leading /):
   /admin <password>   the same as /login
   /logout             give up admin rights on this connection
 Admins only:
-  /edit on|off        toggle session map editing (F7)
+  /edit on|off        join or leave session map editing (F7)
+  /edit off all       end map editing for every admin
   /map <name> [mode]  switch map, and mode in the same restart
   /map next           switch to the next map in the server's rotation
   /iff names|los|reticle|off   set teammate name visibility
@@ -4255,14 +4256,9 @@ fn serve_hosted(
                 p.owe_maps = p.wire.send(&list).is_err();
             }
         }
-        if live
-            .owner
-            .is_some_and(|id| !peers.iter().any(|p| p.id == id && p.admin))
-        {
-            live = editing::Live::default();
-        }
+        live.retain(|id| peers.iter().any(|p| p.id == id && p.admin));
         for peer in &mut peers {
-            let enabled = peer.admin && live.owner == Some(peer.id);
+            let enabled = peer.admin && live.editing(peer.id);
             if enabled != peer.editing
                 && peer.wire.send(&transport::Reply::Editing(enabled)).is_ok()
             {
@@ -4272,12 +4268,21 @@ fn serve_hosted(
                 peer.edit = None;
             }
         }
-        if let Some(editor) = peers
-            .iter_mut()
-            .find(|p| Some(p.id) == live.owner && p.admin)
-            && let Some(request) = editor.edit.take()
-        {
-            let id = editor.id;
+        // Apply every editor's request in arrival order of the peer list. A
+        // later one in the same tick is checked against the earlier result.
+        let proposing: Vec<u64> = peers
+            .iter()
+            .filter(|p| p.edit.is_some() && p.admin && live.editing(p.id))
+            .map(|p| p.id)
+            .collect();
+        for id in proposing {
+            let Some(request) = peers
+                .iter_mut()
+                .find(|p| p.id == id)
+                .and_then(|p| p.edit.take())
+            else {
+                continue;
+            };
             let player = &peers.iter().find(|p| p.id == id).unwrap().player;
             let occupants = peers
                 .iter()
@@ -4287,6 +4292,7 @@ fn serve_hosted(
                 Err("A player is downloading the map. Retry after they join.".to_owned())
             } else {
                 live.apply(
+                    id,
                     request,
                     &mut map,
                     &mut revision,
@@ -4296,9 +4302,9 @@ fn serve_hosted(
                 )
             };
             match result {
-                Ok(change) => {
+                Ok((change, step)) => {
                     nav = crate::nav::Nav::default();
-                    let update = transport::Reply::Edited(revision, change);
+                    let update = transport::Reply::Edited(revision, change, id, step);
                     peers.retain_mut(|peer| peer.wire.send(&update).is_ok());
                 }
                 Err(reason) => {
@@ -4338,7 +4344,7 @@ fn serve_hosted(
                 p.player.health.shield = 0;
             }
             if let Some(expected) = text.strip_prefix("/edit save ") {
-                let error = if !admin || live.owner != Some(sender) {
+                let error = if !admin || !live.editing(sender) {
                     "Server save requires active admin editing"
                 } else if saving.is_some() {
                     "Server save already running"
@@ -6447,6 +6453,17 @@ mod prediction {
         pub fn edit_error(&mut self) -> Option<String> {
             self.channel.edit_error.take()
         }
+        /// Edits applied since the last call: their editor and timeline step.
+        pub fn take_edits(&mut self) -> Vec<(u64, i8)> {
+            std::mem::take(&mut self.channel.landed)
+        }
+        pub fn player_name(&self, id: u64) -> String {
+            self.channel
+                .scores
+                .iter()
+                .find(|s| s.id == id)
+                .map_or_else(|| format!("P{id}"), |s| s.name.clone())
+        }
         pub fn editor_session(&self) -> io::Result<editing::EditorSession> {
             editing::EditorSession::from_map_file(
                 self.level,
@@ -6462,7 +6479,9 @@ mod prediction {
             surface: usize,
             patch: Option<editing::Patch>,
         ) -> Result<(), String> {
-            if !self.editing() || base != self.revision {
+            // The server decides whether an older base still holds after
+            // another admin's edit.
+            if !self.editing() {
                 return Err("Pin a surface in admin edit mode.".into());
             }
             let patch = patch
@@ -6646,11 +6665,14 @@ mod prediction {
             let previous_tick = self.authoritative_tick;
             let udp_before = self.channel.received;
             let frames = self.channel.frames(&mut self.wire)?;
-            for (rev, change) in self.channel.edits.drain(..) {
+            for (rev, change, editor, step) in std::mem::take(&mut self.channel.edits) {
                 let mut next = editing::receive(&mut self.file, self.level, rev, &change)?;
                 editing::preserve(map, &mut next);
                 self.revision = rev;
                 *map = next;
+                if self.channel.landed.len() < 64 {
+                    self.channel.landed.push((editor, step));
+                }
             }
             if let Some(launch) = self.channel.fatal_launcher.take() {
                 self.recording.fatal_launcher = Some(launch);
@@ -9160,7 +9182,13 @@ mod tests {
         assert_eq!(mb.4, ma.4);
         assert_eq!(mb.0[wall.surface].size.y, 2.5);
         assert_eq!(mb.0[wall.surface].name, "wood");
-        assert!(a.propose(old, eye, aim, wall.surface, patch()).is_err());
+        // The server, not the client, judges an older base. Repeating the
+        // applied edit on it changes nothing.
+        let applied = ma.4;
+        a.propose(old, eye, aim, wall.surface, patch()).unwrap();
+        pump(&mut a, &mut b, &mut ma, &mut mb, &mut pa, &mut pb, 25);
+        assert!(a.edit_error().unwrap().contains("No change"));
+        assert_eq!(ma.4, applied);
         // A tile larger than the normal input frame must reach current peers
         // and be included in the exact bytes downloaded by a new arrival.
         use base64::Engine;
@@ -9255,6 +9283,111 @@ mod tests {
         );
         a.say("/edit off".into());
         b.say("/edit on".into());
+        pump(&mut a, &mut b, &mut ma, &mut mb, &mut pa, &mut pb, 24);
+        assert!(!a.editing() && !b.editing());
+    }
+
+    #[cfg(feature = "client")]
+    #[test]
+    fn several_admins_edit_together_on_one_shared_timeline() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            let _ = serve(listener, Level::Range, &[], GameMode::Deathmatch);
+        });
+        let mut a = Client::with_latency(&addr, 0).unwrap();
+        let mut b = Client::with_latency(&addr, 0).unwrap();
+        let (mut ma, mut pa) = a.world();
+        let (mut mb, mut pb) = b.world();
+        let pump = |a: &mut Client,
+                    b: &mut Client,
+                    ma: &mut Range,
+                    mb: &mut Range,
+                    pa: &mut Player,
+                    pb: &mut Player,
+                    ticks: usize| {
+            for _ in 0..ticks {
+                a.update(Input::default(), pa, ma).unwrap();
+                b.update(Input::default(), pb, mb).unwrap();
+                std::thread::sleep(Duration::from_millis(16));
+            }
+        };
+        a.say("/edit on".into());
+        b.say("/edit on".into());
+        pump(&mut a, &mut b, &mut ma, &mut mb, &mut pa, &mut pb, 40);
+        assert!(
+            a.editing() && b.editing(),
+            "both admins hold the editing session"
+        );
+        // A pins a wall near the shared spawn, B the ground at its own feet.
+        let ea = vec3(0., 1.55, 0.);
+        let fa = (vec3(8., 1., -4.) - ea).normalize();
+        let wa = ma.ray(ea, fa, 30.).unwrap();
+        assert_eq!(wa.name, "wall");
+        let wa = wa.surface;
+        let eb = pb.feet + Vec3::Y * 1.55;
+        let fb = Vec3::NEG_Y;
+        let gb = mb.ray(eb, fb, 3.).unwrap().surface;
+        let plants = |c: &Client| c.editor_session().unwrap().file.scenery.len();
+        let before = plants(&b);
+        let base = ma.4.unwrap();
+        let wood = editing::Patch {
+            material: Some("wood".into()),
+            ..default()
+        };
+        a.propose(base, ea, fa, wa, Some(wood)).unwrap();
+        pump(&mut a, &mut b, &mut ma, &mut mb, &mut pa, &mut pb, 30);
+        assert_ne!(mb.4, Some(base), "{:?}", a.edit_error());
+        assert_eq!(mb.0[wa].name, "wood");
+        // B pinned before A's edit landed. A's change kept every ID, so the
+        // server still accepts B's edit on the older revision.
+        let grass = || editing::Patch {
+            plant: Some("grass".into()),
+            ..default()
+        };
+        b.propose(base, eb, fb, gb, Some(grass())).unwrap();
+        pump(&mut a, &mut b, &mut ma, &mut mb, &mut pa, &mut pb, 30);
+        assert_eq!(b.edit_error(), None);
+        assert_eq!(ma.4, mb.4);
+        let grown = plants(&a);
+        assert!(grown > before);
+        assert_eq!(ma.0[wa].name, "wood", "B's edit keeps A's");
+        let step = |n| editing::Patch {
+            step: Some(n),
+            ..default()
+        };
+        // Undo acts on the newest shared step, so it must see that step.
+        b.propose(base, eb, fb, gb, Some(step(-1))).unwrap();
+        pump(&mut a, &mut b, &mut ma, &mut mb, &mut pa, &mut pb, 30);
+        assert!(b.edit_error().unwrap().contains("Another admin"));
+        // Shared history: A undoes B's newer edit, then redoes it.
+        for (n, count) in [(-1, before), (1, grown)] {
+            a.propose(ma.4.unwrap(), ea, fa, wa, Some(step(n))).unwrap();
+            pump(&mut a, &mut b, &mut ma, &mut mb, &mut pa, &mut pb, 30);
+            assert_eq!(a.edit_error(), None);
+            assert_eq!(plants(&b), count);
+        }
+        assert_eq!(
+            b.take_edits(),
+            vec![(a.id, 0), (b.id, 0), (a.id, -1), (a.id, 1)],
+            "every client hears each step and who made it"
+        );
+        // Removing plants changes what later IDs mean. A pin from before
+        // that must be made again.
+        let before_undo = mb.4.unwrap();
+        a.propose(before_undo, ea, fa, wa, Some(step(-1))).unwrap();
+        pump(&mut a, &mut b, &mut ma, &mut mb, &mut pa, &mut pb, 30);
+        assert_eq!(plants(&b), before);
+        b.propose(before_undo, eb, fb, gb, Some(grass())).unwrap();
+        pump(&mut a, &mut b, &mut ma, &mut mb, &mut pa, &mut pb, 30);
+        assert!(b.edit_error().unwrap().contains("Stale pin"));
+        // Leaving keeps the other editor in. Any admin can end it for all.
+        a.say("/edit off".into());
+        pump(&mut a, &mut b, &mut ma, &mut mb, &mut pa, &mut pb, 24);
+        assert!(!a.editing() && b.editing());
+        // Wait out the one-second command throttle.
+        pump(&mut a, &mut b, &mut ma, &mut mb, &mut pa, &mut pb, 40);
+        a.say("/edit off all".into());
         pump(&mut a, &mut b, &mut ma, &mut mb, &mut pa, &mut pb, 24);
         assert!(!a.editing() && !b.editing());
     }
@@ -10796,8 +10929,8 @@ mod tests {
         let encoded =
             transport::encode(&transport::Reply::Welcome(Level::Embassy, 3, revision)).unwrap();
         assert!(
-            encoded.starts_with(b"FC72"),
-            "expected FC72 tag, got {:?}",
+            encoded.starts_with(b"FC73"),
+            "expected FC73 tag, got {:?}",
             &encoded[..4.min(encoded.len())]
         );
         match transport::decode::<transport::Reply>(&encoded).unwrap() {

@@ -5,7 +5,7 @@ use super::{EditorSession, LevelEditor, Player, Range};
 use crate::client::hud_style::Button;
 use crate::net::{
     Client,
-    editing::{Action, DELETE_STEP, Live, Patch, Plan, editable, movable},
+    editing::{Action, DELETE_STEP, Live, Patch, Plan, counts, editable, keeps_ids, movable},
 };
 use crate::sim::Hit;
 use bevy::{input::keyboard::KeyboardInput, prelude::*};
@@ -120,6 +120,265 @@ struct Request {
     selection: Option<u64>,
     patch: Option<Patch>,
     message: Option<String>,
+    view: Option<CaptureView>,
+}
+
+/// A camera for one screenshot. Without `eye` or orbit fields the capture
+/// shows the player's own view. Angles in degrees, distances in metres.
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct CaptureView {
+    eye: Option<Vec3>,
+    look_at: Option<Vec3>,
+    orbit_yaw_deg: Option<f32>,
+    orbit_pitch_deg: Option<f32>,
+    distance_m: Option<f32>,
+    fov_deg: Option<f32>,
+    #[serde(default)]
+    show_weapon: bool,
+}
+
+/// Furthest a screenshot camera may stand from the player's eye.
+const CAPTURE_REACH: f32 = 40.;
+/// Frames a moved camera holds before the picture, so shadows, temporal
+/// anti-aliasing and culling catch up with the cut.
+const CAPTURE_SETTLE: u32 = 10;
+
+struct CaptureJob {
+    id: u64,
+    dir: PathBuf,
+    pose: Option<(Transform, f32)>,
+    show_weapon: bool,
+    frames: u32,
+    shot: Option<Entity>,
+    started: Instant,
+    info: Value,
+}
+
+/// A screenshot in progress. The camera override lasts from PostUpdate to the
+/// start of the next frame, so movement, aim and the server never see it.
+#[derive(Resource, Default)]
+pub(in super::super) struct Capture {
+    job: Option<CaptureJob>,
+    stash: Option<Stash>,
+}
+
+/// The player's camera, lens and weapon visibility while a capture holds.
+struct Stash {
+    camera: Transform,
+    lens: Projection,
+    rig: Vec<(Entity, Visibility)>,
+}
+
+fn write_reply(dir: &std::path::Path, id: u64, result: Value) -> std::io::Result<()> {
+    let tmp = dir.join("reply.tmp");
+    fs::write(&tmp, json!({"id":id,"result":result}).to_string())?;
+    fs::rename(tmp, dir.join("reply"))
+}
+
+/// Resolve a requested view against the current camera and pin.
+fn capture_pose(
+    view: &CaptureView,
+    camera: &Transform,
+    fov: f32,
+    pin: Option<Vec3>,
+    aim: Option<Vec3>,
+) -> Result<Option<(Transform, f32)>, String> {
+    let fov_deg = view.fov_deg.unwrap_or(fov.to_degrees());
+    if !(20.0..=110.).contains(&fov_deg) {
+        return Err("Use fov_deg from 20 to 110".into());
+    }
+    let orbit =
+        view.orbit_yaw_deg.is_some() || view.orbit_pitch_deg.is_some() || view.distance_m.is_some();
+    if view.eye.is_some() && orbit {
+        return Err("Give either eye or orbit fields, not both".into());
+    }
+    if view.eye.is_none() && !orbit && view.look_at.is_none() && view.fov_deg.is_none() {
+        return Ok(None);
+    }
+    let here = camera.translation;
+    let target = view
+        .look_at
+        .or(pin)
+        .or(aim)
+        .unwrap_or(here + *camera.forward() * 10.);
+    let eye = if let Some(eye) = view.eye {
+        eye
+    } else if orbit {
+        let away = here - target;
+        let flat = Vec3::new(away.x, 0., away.z);
+        let start = if flat.length() > 0.01 {
+            flat.normalize()
+        } else {
+            -camera.forward().with_y(0.).normalize_or(Vec3::Z)
+        };
+        let current_pitch = away
+            .normalize_or(Vec3::Y)
+            .y
+            .clamp(-1., 1.)
+            .asin()
+            .to_degrees();
+        let pitch = view.orbit_pitch_deg.unwrap_or(current_pitch);
+        if !(-80.0..=89.).contains(&pitch) {
+            return Err("Use orbit_pitch_deg from -80 to 89".into());
+        }
+        let distance = view.distance_m.unwrap_or(away.length().clamp(1., 30.));
+        if !(0.3..=CAPTURE_REACH).contains(&distance) {
+            return Err(format!("Use distance_m from 0.3 to {CAPTURE_REACH}"));
+        }
+        let yaw = Quat::from_rotation_y(view.orbit_yaw_deg.unwrap_or(0.).to_radians());
+        let horizontal = yaw * start;
+        let p = pitch.to_radians();
+        target + (horizontal * p.cos() + Vec3::Y * p.sin()) * distance
+    } else {
+        here
+    };
+    if !eye.is_finite() || !target.is_finite() {
+        return Err("Use finite coordinates".into());
+    }
+    if eye.distance(here) > CAPTURE_REACH {
+        return Err(format!(
+            "Keep the camera within {CAPTURE_REACH} m of the player"
+        ));
+    }
+    let mut pose = Transform::from_translation(eye);
+    if view.look_at.is_some() || orbit || view.eye.is_some() {
+        if eye.distance(target) < 0.05 {
+            return Err("Place the camera away from the target".into());
+        }
+        let up = if (target - eye).normalize().y.abs() > 0.999 {
+            Vec3::Z
+        } else {
+            Vec3::Y
+        };
+        pose.look_at(target, up);
+    } else {
+        pose.rotation = camera.rotation;
+    }
+    Ok(Some((pose, fov_deg.to_radians())))
+}
+
+/// Hold the requested camera and take the picture of the world image, which
+/// has no HUD or F7 panel. Gizmos for the pin and a staged preview show.
+#[allow(clippy::type_complexity)]
+pub(in super::super) fn hold_capture(
+    mut commands: Commands,
+    mut capture: ResMut<Capture>,
+    mut camera: Single<(&mut Transform, &mut Projection), With<Camera3d>>,
+    mut rig: Query<
+        (Entity, &mut Visibility),
+        Or<(
+            With<super::scene::Rifle>,
+            With<super::super::binoculars::ViewGlasses>,
+        )>,
+    >,
+    world: Res<super::scene::WorldImage>,
+) {
+    let Capture { job, stash } = &mut *capture;
+    let Some(active) = job.as_mut() else {
+        return;
+    };
+    if active.started.elapsed() > Duration::from_secs(10) {
+        let _ = write_reply(
+            &active.dir,
+            active.id,
+            json!({"error":"Screenshot timed out. Bring the game window forward and retry."}),
+        );
+        *job = None;
+        return;
+    }
+    if active.pose.is_some() || !active.show_weapon {
+        *stash = Some(Stash {
+            camera: *camera.0,
+            lens: camera.1.clone(),
+            rig: rig.iter().map(|(e, v)| (e, *v)).collect(),
+        });
+        if let Some((pose, fov)) = active.pose {
+            *camera.0 = pose;
+            if let Projection::Perspective(lens) = &mut *camera.1 {
+                lens.fov = fov;
+            }
+        }
+        if !active.show_weapon {
+            for (_, mut v) in &mut rig {
+                *v = Visibility::Hidden;
+            }
+        }
+    }
+    active.frames += 1;
+    let settle = if active.pose.is_some() || !active.show_weapon {
+        CAPTURE_SETTLE
+    } else {
+        1
+    };
+    if active.shot.is_none() && active.frames >= settle {
+        active.shot = Some(
+            commands
+                .spawn(bevy::render::view::screenshot::Screenshot::image(
+                    world.0.clone(),
+                ))
+                .observe(captured)
+                .id(),
+        );
+    }
+}
+
+/// Put the player's camera and weapon back before anything reads them.
+pub(in super::super) fn release_capture(
+    mut capture: ResMut<Capture>,
+    mut camera: Single<(&mut Transform, &mut Projection), With<Camera3d>>,
+    mut rig: Query<&mut Visibility>,
+) {
+    if let Some(Stash {
+        camera: pose,
+        lens,
+        rig: shown,
+    }) = capture.stash.take()
+    {
+        *camera.0 = pose;
+        *camera.1 = lens;
+        for (e, v) in shown {
+            if let Ok(mut current) = rig.get_mut(e) {
+                *current = v;
+            }
+        }
+    }
+}
+
+fn captured(
+    event: On<bevy::render::view::screenshot::ScreenshotCaptured>,
+    mut capture: ResMut<Capture>,
+) {
+    if capture.job.as_ref().and_then(|j| j.shot) != Some(event.entity) {
+        return;
+    }
+    let job = capture.job.take().unwrap();
+    let image = event.image.clone().try_into_dynamic();
+    // Encode off the main thread so the game keeps its frame rate.
+    std::thread::spawn(move || {
+        let result = (|| {
+            let rgb = image.map_err(|e| e.to_string())?.to_rgb8();
+            let path = job.dir.join(format!("capture-{}.jpg", job.id));
+            let tmp = job.dir.join("capture.tmp");
+            let mut file =
+                std::io::BufWriter::new(fs::File::create(&tmp).map_err(|e| e.to_string())?);
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut file, 92)
+                .encode_image(&rgb)
+                .map_err(|e| e.to_string())?;
+            drop(file);
+            fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
+            let mut info = job.info.clone();
+            info["image"] = json!(path);
+            info["width"] = json!(rgb.width());
+            info["height"] = json!(rgb.height());
+            Ok::<_, String>(info)
+        })();
+        let _ = write_reply(
+            &job.dir,
+            job.id,
+            result.unwrap_or_else(|e| json!({"error":format!("Screenshot failed: {e}")})),
+        );
+    });
 }
 
 #[cfg(target_os = "macos")]
@@ -185,6 +444,12 @@ pub(in super::super) struct Studio {
     target: Option<usize>,
     revision: Option<[u8; 32]>,
     hit: Option<Hit>,
+    /// The static detail under the crosshair at pin time, and the point
+    /// detail edits measure from.
+    aimed: Option<usize>,
+    anchor: Option<Vec3>,
+    /// Solid, detail and plant counts when this editing session began.
+    baseline: Option<[usize; 3]>,
     pose: Value,
     line: String,
     conversation: Vec<Value>,
@@ -225,6 +490,9 @@ impl Default for Studio {
             target: None,
             revision: None,
             hit: None,
+            aimed: None,
+            anchor: None,
+            baseline: None,
             pose: Value::Null,
             line: String::new(),
             conversation: vec![],
@@ -410,7 +678,7 @@ impl Studio {
         } else {
             self.offline
                 .offline(s, map, player, eye, dir, surface, edit)?;
-            self.recording = Some((step, label));
+            self.record(step, label);
             self.finish(map, s);
             self.status = "Unsaved changes".into();
         }
@@ -418,28 +686,46 @@ impl Studio {
         self.brief.clear();
         Ok(())
     }
-    fn finish(&mut self, map: &Range, s: &EditorSession) {
-        self.revision = map.4;
-        if let Some((step, label)) = self.recording.take() {
-            match step {
-                DELETE_STEP => {
-                    if self.cursor > 0 {
-                        self.cursor -= 1;
-                        self.log.remove(self.cursor);
-                    }
-                }
-                -1 => self.cursor = self.cursor.saturating_sub(1),
-                1 => self.cursor = (self.cursor + 1).min(self.log.len()),
-                _ => {
-                    self.log.truncate(self.cursor);
-                    self.log.push(label);
-                    if self.log.len() > 64 {
-                        self.log.remove(0);
-                    }
-                    self.cursor = self.log.len();
+    /// Move the history like the shared timeline: a new step, undo, redo or delete.
+    fn record(&mut self, step: i8, label: String) {
+        match step {
+            DELETE_STEP => {
+                if self.cursor > 0 {
+                    self.cursor -= 1;
+                    self.log.remove(self.cursor);
                 }
             }
+            -1 => self.cursor = self.cursor.saturating_sub(1),
+            1 => self.cursor = (self.cursor + 1).min(self.log.len()),
+            _ => {
+                self.log.truncate(self.cursor);
+                self.log.push(label);
+                if self.log.len() > 64 {
+                    self.log.remove(0);
+                }
+                self.cursor = self.log.len();
+            }
         }
+    }
+    /// Reload the live layout after an applied edit and keep the pin.
+    /// Returns false when existing IDs may now name different objects.
+    fn refresh(&mut self, editor: &mut LevelEditor, client: Option<&Client>, map: &Range) -> bool {
+        let before = editor.session.as_ref().map(|s| counts(&s.file));
+        editor.session = client.and_then(|c| c.editor_session().ok());
+        let Some(s) = editor.session.as_ref() else {
+            self.revision = map.4;
+            self.detached = false;
+            self.target = None;
+            self.hit = None;
+            editor.designing = false;
+            editor.open = false;
+            return false;
+        };
+        self.finish(map, s);
+        before.is_none_or(|b| keeps_ids(b, counts(&s.file)))
+    }
+    fn finish(&mut self, map: &Range, s: &EditorSession) {
+        self.revision = map.4;
         self.pose["revision"] = json!(map.4);
         self.target = self
             .target
@@ -474,6 +760,7 @@ impl Studio {
         self.cursor = 0;
         self.recording = None;
         self.preview = None;
+        self.baseline = None;
         self.offline = default();
     }
 }
@@ -542,23 +829,55 @@ fn relative_move(line: &str, s: &EditorSession, eye: Vec3, hit: Option<usize>) -
     })
 }
 
-fn nearby(file: &crate::sim::maps::MapFile, eye: Vec3, pin: Option<Vec3>) -> Value {
+/// Everything the agent can see near the pin. `anchor` is the aimed detail or
+/// the hit, the point `modify` measures its 6 m from. `baseline` holds the
+/// solid, detail and plant counts when this editing session began, so
+/// additions made since can be told apart.
+fn nearby(
+    file: &crate::sim::maps::MapFile,
+    eye: Vec3,
+    anchor: Option<Vec3>,
+    baseline: [usize; 3],
+) -> Value {
+    use crate::net::editing::static_detail;
     let mut props = Vec::new();
-    if let Some(point) = pin {
-        for (i, p) in file.decorations.iter().enumerate() {
-            let distance = point.distance(Vec3::from_array(p.pos));
-            if distance <= 6. && p.sway.is_none() && p.shape != crate::sim::maps::Shape::Culm {
-                props.push((distance, i, p));
-            }
+    let mut others = Vec::new();
+    for (i, p) in file.decorations.iter().enumerate() {
+        let pos = Vec3::from_array(p.pos);
+        let from_anchor = anchor.map_or(f32::INFINITY, |a| a.distance(pos));
+        let added = i >= baseline[1];
+        if from_anchor <= 6. && static_detail(p) {
+            props.push((from_anchor, i, p, added));
+        } else if eye.distance(pos) <= 18. {
+            others.push((eye.distance(pos), i, p, added));
         }
     }
     props.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let decorations:Vec<_>=props.into_iter().take(128).map(|(_,i,p)|json!({"index":i,"shape":p.shape,"pos":p.pos,"size":p.size,"rot":p.rot,"color":p.material.color,"texture":p.material.texture})).collect();
+    others.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let decorations:Vec<_>=props.into_iter().take(128).map(|(_,i,p,added)|json!({"index":i,"shape":p.shape,"pos":p.pos,"size":p.size,"rot":p.rot,"color":p.material.color,"texture":p.material.texture,"opacity":p.material.opacity,"added":added})).collect();
+    // Read-only context: foliage and details out of modify's reach.
+    let other_details:Vec<_>=others.into_iter().take(64).map(|(d,i,p,added)|json!({"index":i,"shape":p.shape,"pos":p.pos,"size":p.size,"color":p.material.color,"foliage":p.sway.is_some(),"distance_m":d,"added":added})).collect();
+    let mut plants: Vec<_> = file
+        .scenery
+        .iter()
+        .enumerate()
+        .map(|(i, p)| (eye.distance(Vec3::from_array(p.pos)), i, p))
+        .filter(|(d, ..)| *d <= 18.)
+        .collect();
+    plants.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let plants:Vec<_>=plants.into_iter().take(24).map(|(d,i,p)|json!({"index":i,"name":p.name,"pos":p.pos,"scale":p.scale,"distance_m":d,"added":i>=baseline[2]})).collect();
+    let [solids, details, scenery] = counts(file);
+    let added = json!({
+        "solids": solids.saturating_sub(baseline[0]),
+        "details": details.saturating_sub(baseline[1]),
+        "plants": scenery.saturating_sub(baseline[2]),
+        "first_ids": {"solid": baseline[0], "detail": baseline[1], "plant": baseline[2]},
+    });
     let mut objects = Vec::new();
     for (i, s) in file.solids.iter().enumerate() {
         let d = eye.distance(Vec3::from_array(s.pos));
         if s.distance_to(eye) <= 18. && !s.collision_only {
-            objects.push((s.distance_to(eye),json!({"index":i,"indices":object_ids(file,i),"name":s.name,"pos":s.pos,"size":s.size,"rot":s.rot,"movable":d<=18. && movable(s),"texturable":s.texturable(),"wall":editable(s)})));
+            objects.push((s.distance_to(eye),json!({"index":i,"indices":object_ids(file,i),"name":s.name,"pos":s.pos,"size":s.size,"rot":s.rot,"movable":d<=18. && movable(s),"texturable":s.texturable(),"wall":editable(s),"added":i>=baseline[0]})));
         }
     }
     let mut models = Vec::new();
@@ -576,7 +895,7 @@ fn nearby(file: &crate::sim::maps::MapFile, eye: Vec3, pin: Option<Vec3>) -> Val
             .map(|(_, v)| v)
             .collect::<Vec<_>>()
     };
-    json!({"remaining_solids":crate::sim::maps::MAX_SOLIDS.saturating_sub(file.solids.len()),"remaining_decorations":crate::sim::maps::MAX_DECORATIONS.saturating_sub(file.decorations.len()),"decorations":decorations,"radius_m":18,"objects":nearest(objects),"models":nearest(models),"visual_scene":file.visual_scene})
+    json!({"remaining_solids":crate::sim::maps::MAX_SOLIDS.saturating_sub(file.solids.len()),"remaining_decorations":crate::sim::maps::MAX_DECORATIONS.saturating_sub(file.decorations.len()),"decorations":decorations,"other_details":other_details,"plants":plants,"added_this_session":added,"radius_m":18,"objects":nearest(objects),"models":nearest(models),"visual_scene":file.visual_scene})
 }
 
 #[derive(Component)]
@@ -820,7 +1139,7 @@ type SaveControls<'w, 's> = Query<
 >;
 type SpinnerFilter = (With<AgentSpinner>, Without<Dock>);
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(in super::super) fn update(
     mut studio: Local<Studio>,
     mut gizmos: Gizmos,
@@ -842,7 +1161,11 @@ pub(in super::super) fn update(
     mut save: SaveControls,
     mut labels: Query<(&Label, &mut Text)>,
     mut spinner: Single<(&mut Node, &mut UiTransform), SpinnerFilter>,
-    time: Res<Time<Real>>,
+    (time, mut capture, lens): (
+        Res<Time<Real>>,
+        ResMut<Capture>,
+        Query<&Projection, With<Camera3d>>,
+    ),
 ) {
     use KeyCode::*;
     let agent = menus.0.agent;
@@ -874,32 +1197,42 @@ pub(in super::super) fn update(
         studio.reset_history();
     }
     let mut request = None;
+    // Several admins share one timeline. Mirror every applied step in the
+    // history and tell this admin's own confirmation apart from the others.
+    let mut own = false;
+    if let Some(client) = link.as_deref_mut() {
+        let me = client.id;
+        for (author, step) in client.take_edits() {
+            let label = if author == me && studio.pending.is_some() && !own {
+                own = true;
+                studio
+                    .recording
+                    .take()
+                    .map_or_else(|| "Edit".into(), |(_, label)| label)
+            } else {
+                format!("{}: edit", client.player_name(author))
+            };
+            studio.record(step, label);
+        }
+    }
     if let Some((since, id)) = studio.pending {
         let failure = link
             .as_deref_mut()
             .and_then(Client::edit_error)
             .or_else(|| {
-                (!allowed || link.is_none() || since.elapsed() > Duration::from_secs(3))
+                (!own && (!allowed || link.is_none() || since.elapsed() > Duration::from_secs(3)))
                     .then(|| "Editing stopped or timed out. Inspect before retrying.".into())
             });
-        if let Some(reason) = failure {
+        if let Some(reason) = failure.filter(|_| !own) {
             if let Some(id) = id {
                 let _ = studio.reply(id, json!({"error":reason}));
             }
             studio.recording = None;
             studio.status = reason;
             studio.pending = None;
-        } else if map.4 != studio.revision {
+        } else if own {
             studio.pending = None;
-            studio.revision = map.4;
-            editor.session = link.as_deref().and_then(|c| c.editor_session().ok());
-            if editor.session.is_none() {
-                editor.designing = false;
-                editor.open = false;
-            }
-            if let Some(s) = editor.session.as_ref() {
-                studio.finish(&map, s);
-            }
+            studio.refresh(&mut editor, link.as_deref(), &map);
             studio.status = "Live / Edit applied".into();
             request = id.map(|id| Request {
                 id,
@@ -907,21 +1240,22 @@ pub(in super::super) fn update(
                 selection: None,
                 patch: None,
                 message: None,
+                view: None,
             });
         }
     }
     if studio.online
         && studio.pending.is_none()
-        && (editor.designing || studio.detached)
+        && editor.session.is_some()
         && map.4 != studio.revision
     {
-        studio.detached = false;
-        // A late server update invalidates a timed-out selection, including its draft.
-        editor.session = None;
-        editor.designing = false;
-        editor.open = false;
-        studio.target = None;
-        studio.hit = None;
+        // Another admin's edit. Keep this pin. Only a change that removed
+        // solids, details or plants can make the agent's IDs mean something else.
+        if !studio.refresh(&mut editor, link.as_deref(), &map) {
+            studio.ticket += 1;
+            studio.preview = None;
+            studio.status = "Another admin removed geometry. Inspect again.".into();
+        }
     }
     if studio.pending.is_none() && request.is_none() {
         request = studio.receive();
@@ -936,6 +1270,51 @@ pub(in super::super) fn update(
         || controls.feedback
         || controls.draft.is_some()
         || controls.console.is_some();
+    if op == "capture" {
+        let r = request.take().unwrap();
+        let started = (|| {
+            if capture.job.is_some() {
+                return Err("A screenshot is already in progress".to_owned());
+            }
+            let cam = camera.single().map_err(|e| e.to_string())?;
+            let view = r.view.unwrap_or_default();
+            let fov = match lens.single() {
+                Ok(Projection::Perspective(p)) => p.fov,
+                _ => 1.05,
+            };
+            let aim = map
+                .ray(cam.translation, *cam.forward(), 250.)
+                .map(|h| h.point);
+            let pin = studio.anchor.filter(|_| editor.session.is_some());
+            let pose = capture_pose(&view, cam, fov, pin, aim)?;
+            if pose.is_some() && !allowed {
+                return Err("Moving the screenshot camera online needs /edit on".to_owned());
+            }
+            let (eye, forward, fov) = pose
+                .map_or((cam.translation, *cam.forward(), fov), |(t, fov)| {
+                    (t.translation, *t.forward(), fov)
+                });
+            Ok(CaptureJob {
+                id: r.id,
+                dir: studio.dir.clone().ok_or("Editor stopped")?,
+                pose,
+                show_weapon: view.show_weapon,
+                frames: 0,
+                shot: None,
+                started: Instant::now(),
+                info: json!({"map":map.5.name,"revision":map.4,"eye":eye.to_array(),"forward":forward.to_array(),
+                    "fov_deg":fov.to_degrees(),"pin":pin.map(|p|p.to_array()),"player_view":pose.is_none(),
+                    "staged_preview":studio.preview.is_some(),"selection":studio.ticket}),
+            })
+        })();
+        match started {
+            Ok(job) => capture.job = Some(job),
+            Err(e) => {
+                let _ = studio.reply(r.id, json!({"error":e}));
+            }
+        }
+        return;
+    }
     if op == "look"
         && !busy
         && let Ok(cam) = camera.single()
@@ -1016,6 +1395,21 @@ pub(in super::super) fn update(
             studio.detached = false;
             studio.conversation.clear();
             studio.pose = view(&map, &player, origin, dir, hit);
+            let aimed = crate::net::editing::aimed_detail(
+                &s.file,
+                origin,
+                dir,
+                hit.map_or(250., |h| origin.distance(h.point)),
+            );
+            studio.aimed = aimed.map(|(i, _)| i);
+            studio.anchor = aimed
+                .map(|(_, t)| origin + dir * t)
+                .or(hit.map(|h| h.point));
+            studio.baseline.get_or_insert(counts(&s.file));
+            if let Some((i, t)) = aimed {
+                let d = &s.file.decorations[i];
+                studio.pose["aimed_detail"] = json!({"index":i,"distance_m":t,"shape":d.shape,"pos":d.pos,"size":d.size,"color":d.material.color});
+            }
             studio.target = hit.and_then(|h| {
                 let i = h.surface;
                 let solid = s.file.solids.get(i)?;
@@ -1314,7 +1708,8 @@ pub(in super::super) fn update(
             }
             "stage" if r.patch.as_ref().is_some_and(|p| !p.decorations.is_empty()) => (|| {
                 let patch = r.patch.unwrap();
-                let point = studio.hit.ok_or("Pin a surface first")?.point;
+                studio.hit.ok_or("Pin a surface first")?;
+                let point = studio.anchor.ok_or("Pin a surface first")?;
                 let changes =
                     crate::net::editing::revised_details(&s.file, point, &patch.decorations)?;
                 studio.status = format!(
@@ -1373,12 +1768,14 @@ pub(in super::super) fn update(
                 let mut result = json!({
                    "selection":studio.ticket, "conversation":studio.conversation, "timeline":{"steps":studio.log,"cursor":studio.cursor},
                    "preview":preview, "pose":studio.pose, "profile":studio.profile,"auto_apply":!agent.review,
-                   "index":studio.target, "solid":studio.target.and_then(|i|s.file.solids.get(i)), "brief":studio.brief
+                   "index":studio.target, "solid":studio.target.and_then(|i|s.file.solids.get(i)), "brief":studio.brief,
+                   "aimed_detail":studio.aimed
                 });
                 if r.op == "nearby"
                     && let Ok(eye) = serde_json::from_value(studio.pose["eye"].clone())
                 {
-                    result["vicinity"] = nearby(&s.file, eye, studio.hit.map(|h| h.point));
+                    let baseline = studio.baseline.unwrap_or_else(|| counts(&s.file));
+                    result["vicinity"] = nearby(&s.file, eye, studio.anchor, baseline);
                 }
                 result
             }
@@ -1389,7 +1786,7 @@ pub(in super::super) fn update(
             studio.status = e.to_string();
         }
     }
-    if !visible {
+    if !visible && capture.job.is_none() {
         return;
     }
     if let Some((_, Some(plan))) = &studio.preview {
@@ -1402,6 +1799,35 @@ pub(in super::super) fn update(
                 },
                 Color::srgb(0.35, 1., 0.65),
             );
+        }
+    }
+    if let Some((patch, None)) = &studio.preview {
+        let green = Color::srgb(0.35, 1., 0.65);
+        if let Some(hit) = studio.hit {
+            for part in &patch.parts {
+                if let Ok((center, rotation)) = part.pose(hit.point, hit.normal) {
+                    gizmos.cube(
+                        Transform {
+                            translation: center,
+                            rotation,
+                            scale: part.size(),
+                        },
+                        green,
+                    );
+                }
+            }
+        }
+        for change in &patch.decorations {
+            if let Some(d) = s.file.decorations.get(change.index) {
+                gizmos.cube(
+                    Transform {
+                        translation: Vec3::from_array(d.pos),
+                        rotation: Quat::from_array(d.rot),
+                        scale: Vec3::from_array(change.size.unwrap_or(d.size)) + 0.012,
+                    },
+                    green,
+                );
+            }
         }
     }
     let highlighted = studio
@@ -1428,6 +1854,9 @@ pub(in super::super) fn update(
             0.065,
             Color::srgb(1., 0.65, 0.3),
         );
+    }
+    if !visible {
+        return;
     }
     let waiting = !studio.brief.is_empty() && studio.status == WAITING;
     if waiting {
@@ -1509,6 +1938,57 @@ pub(in super::super) fn update(
 mod tests {
     use super::*;
     use crate::sim::Level;
+
+    #[test]
+    fn screenshots_keep_the_player_view_or_orbit_the_pin_within_reach() {
+        let cam = Transform::from_xyz(0., 1., 5.).looking_at(Vec3::Y, Vec3::Y);
+        let pin = Some(Vec3::Y);
+        let none = CaptureView::default();
+        assert!(
+            capture_pose(&none, &cam, 1.05, pin, None)
+                .unwrap()
+                .is_none()
+        );
+        // The player stands on +Z. A quarter turn counterclockwise seen from
+        // above puts the camera on +X, looking back at the pin.
+        let side = CaptureView {
+            orbit_yaw_deg: Some(90.),
+            orbit_pitch_deg: Some(0.),
+            distance_m: Some(4.),
+            ..default()
+        };
+        let (pose, fov) = capture_pose(&side, &cam, 1.05, pin, None).unwrap().unwrap();
+        assert!(
+            pose.translation.distance(vec3(4., 1., 0.)) < 1e-4,
+            "{pose:?}"
+        );
+        assert!(pose.forward().dot(Vec3::NEG_X) > 0.999);
+        assert!((fov - 1.05).abs() < 1e-5);
+        // Straight down still has a usable up vector.
+        let top = CaptureView {
+            orbit_pitch_deg: Some(89.),
+            ..default()
+        };
+        let (pose, _) = capture_pose(&top, &cam, 1.05, pin, None).unwrap().unwrap();
+        assert!(pose.rotation.is_finite() && pose.forward().y < -0.99);
+        for bad in [
+            CaptureView {
+                eye: Some(vec3(0., 1., 60.)),
+                ..default()
+            },
+            CaptureView {
+                eye: Some(vec3(1., 1., 1.)),
+                distance_m: Some(3.),
+                ..default()
+            },
+            CaptureView {
+                fov_deg: Some(5.),
+                ..default()
+            },
+        ] {
+            assert!(capture_pose(&bad, &cam, 1.05, pin, None).is_err());
+        }
+    }
 
     #[test]
     fn walking_keeps_the_ticket_through_staging_and_cancel_invalidates_it() {
@@ -1656,7 +2136,8 @@ mod tests {
         };
         let hit = map.ray(eye, dir, 10.).unwrap();
         assert!(s.file.solids[hit.surface].collision_only);
-        let context = nearby(&s.file, eye, Some(hit.point));
+        let anchor = crate::net::editing::detail_anchor(&s.file, eye, dir, hit.point);
+        let context = nearby(&s.file, eye, Some(anchor), counts(&s.file));
         let post = context["decorations"]
             .as_array()
             .unwrap()
