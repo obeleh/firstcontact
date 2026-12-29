@@ -1647,7 +1647,7 @@ mod tests {
         let level = Level::Embassy;
         let mut s = EditorSession::open(level, crate::sim::maps::path(level)).unwrap();
         let mut map = s.file.to_range(level).unwrap();
-        let eye = vec3(-19.94136, 1.557, 0.9561);
+        let eye = vec3(0.05864, 1.557, 0.7561);
         let dir = vec3(0.9191336, -0.2061576, 0.3356969).normalize();
         let player = Player {
             feet: eye - Vec3::Y * 1.55,
@@ -1671,8 +1671,8 @@ mod tests {
         let mut painted = before.clone();
         let mut edits = Vec::new();
         for (id, prop) in painted.iter_mut().enumerate() {
-            if prop.material.color == 0x24282a
-                && Vec3::from_array(prop.pos).distance(vec3(-14., 0.6, 3.4)) < 2.4
+            if prop.material.color == 0xcf9d34
+                && Vec3::from_array(prop.pos).distance(vec3(6., 0.6, 3.2)) < 2.4
             {
                 assert!(
                     context["decorations"]
@@ -1685,7 +1685,7 @@ mod tests {
                 edits.push(json!({"index":id,"color":0xff0000}));
             }
         }
-        assert_eq!(edits.len(), 25);
+        assert_eq!(edits.len(), 28);
         for (patch, expected) in [
             (json!({"decorations":edits}), &painted),
             (json!({"step":-1}), &before),

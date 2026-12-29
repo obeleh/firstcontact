@@ -5251,7 +5251,12 @@ mod tests {
         for (model, axles) in [
             (Model::FireEngine, &[-2.59, -1.33, 2.91][..]),
             (Model::ParcelVan, &[-1.4, 1.456][..]),
+            (Model::RecoveryTruck, &[-2.0, 2.0][..]),
+            (Model::EscortSuv, &[-1.5, 1.56][..]),
+            (Model::DistilleryTruck, &[-0.88, 1.39][..]),
         ] {
+            // The wrecker's rear axle has two tyres a side.
+            let duals = |axle: usize| i32::from(model == Model::RecoveryTruck && axle == 0);
             let truck = gltf::Gltf::open(format!("assets/{}", model.file())).unwrap();
             let mut wheels = vec![[0, 0]; axles.len()];
             let mut deck = 0;
@@ -5302,26 +5307,38 @@ mod tests {
                         let size = hi - lo;
                         let center = (hi + lo) * 0.5;
                         assert!(lo.y > -0.01 && size.x < 0.32);
-                        assert!((size.y - size.z).abs() < 0.012 && center.x.abs() > 0.85);
+                        let inner = match model {
+                            Model::RecoveryTruck | Model::DistilleryTruck => 0.69,
+                            _ => 0.85,
+                        };
+                        assert!((size.y - size.z).abs() < 0.012 && center.x.abs() > inner);
                         let axle = axles
                             .iter()
                             .position(|z| (center.z - z).abs() < 0.01)
                             .unwrap();
-                        let radius = if model == Model::FireEngine {
-                            0.462
-                        } else {
-                            0.37
+                        let radius = match model {
+                            Model::FireEngine => 0.462,
+                            Model::RecoveryTruck => 0.53,
+                            Model::EscortSuv => 0.405,
+                            Model::DistilleryTruck => 0.31,
+                            _ => 0.37,
                         };
                         assert!((size.y - 2. * radius).abs() < 0.01);
                         wheels[axle][usize::from(center.x > 0.)] += 1;
                     }
                 }
             }
-            assert!(wheels.iter().all(|w| w == &[1, 1]), "{wheels:?}");
+            for (axle, wheel) in wheels.iter().enumerate() {
+                assert_eq!(wheel, &[1 + duals(axle); 2], "{model:?}: {wheels:?}");
+            }
             assert!(lights && chrome);
             if model == Model::FireEngine {
-                assert!(glass);
+                // The cab's breakable panes are on the map (#814).
+                assert!(!glass);
                 assert_eq!(deck, 1);
+            } else if model != Model::ParcelVan {
+                // The SUV's armoured glass is opaque.
+                assert!(glass || model == Model::EscortSuv);
             } else {
                 // The windscreen is a real pane in the map. Leaving glass
                 // in the mesh would still show it after a shot breaks it.
