@@ -61,4 +61,28 @@ for scale, spread in ((8, 4), (32, 4), (128, 6), (512, 9)):
             tiled.paste(grain, (col * scale, row * scale))
     detail = tiled.resize(plaster.size, Image.Resampling.BICUBIC, box=(scale, scale, 2 * scale, 2 * scale))
     plaster = ImageChops.add(plaster, detail, offset=-128)
+# Weather on the lime: soft mottling where the wash went on thinner, and
+# grey rain streaks run down from ledges and nail holes, fading as they go.
+# (The tile repeats every 3-6 m up a wall, so streaks start at many heights.)
+stain = Image.new("L", (64, 64))
+stain.putdata([round(rng.gauss(128, 10)) for _ in range(64 * 64)])
+tiled = Image.new("L", (192, 192))
+for row in range(3):
+    for col in range(3):
+        tiled.paste(stain, (col * 64, row * 64))
+mottle = tiled.resize(plaster.size, Image.Resampling.BICUBIC, box=(64, 64, 128, 128))
+plaster = ImageChops.add(plaster, mottle, offset=-128)
+streaks = Image.new("L", plaster.size, 255)
+brush = ImageDraw.Draw(streaks)
+for _ in range(70):
+    x, y0 = rng.randrange(512), rng.randrange(512)
+    length, width, dark = rng.randrange(60, 320), rng.choice((1, 2, 2, 3, 5)), rng.randrange(8, 26)
+    for k in range(length):
+        yk = (y0 + k) % 512
+        wob = round(2 * sin((y0 + k) * 0.03 + x))
+        v = 255 - round(dark * (1 - k / length) ** 0.7)
+        for dx in range(width):
+            brush.point(((x + wob + dx) % 512, yk), v)
+streaks = streaks.filter(ImageFilter.GaussianBlur(1.2))
+plaster = ImageChops.multiply(plaster, streaks)
 plaster.convert("RGB").save("assets/limewash.png")
