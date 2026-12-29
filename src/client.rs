@@ -94,14 +94,14 @@ use crate::{net, sim};
 mod bamboo;
 #[path = "cache_settings.rs"]
 mod cache_settings;
+#[path = "creek.rs"]
+mod creek;
 #[path = "embassy_light.rs"]
 mod embassy_light;
 #[path = "facade_batches.rs"]
 mod facade_batches;
 #[path = "indirect.rs"]
 mod indirect;
-#[path = "creek.rs"]
-mod creek;
 #[path = "lagoon.rs"]
 mod lagoon;
 #[path = "level_editor.rs"]
