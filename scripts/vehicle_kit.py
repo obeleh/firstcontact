@@ -628,7 +628,9 @@ def shade(obj):
 def export(path, name, separate=()):
     """Writes a glb with one part per material and baked contact shading.
 
-    Objects named in `separate` stay their own nodes, such as the tyres.
+    Objects named in `separate` stay their own nodes, such as the tyres. An
+    object's "tint" is a material to take the colour from, so shades of one
+    finish share a part.
     """
     import json
     import struct
@@ -649,10 +651,11 @@ def export(path, name, separate=()):
         normals = normals.reshape(-1, 3)
         for tri in mesh.loop_triangles:
             mat = mesh.materials[tri.material_index]
+            tint = bpy.data.materials[obj["tint"]] if "tint" in obj else mat
             key = (obj.name if obj.name.split(".")[0] in separate else "", mat.name)
             g = groups.setdefault(key, [])
             for v, l in zip(tri.vertices, tri.loops):
-                g.append((*pos[v], *normals[l]))
+                g.append((*pos[v], *normals[l], tint.name))
     # Contact shading: how much of the sky each vertex sees past the vehicle.
     verts, faces = [], []
     for obj in objs:
@@ -721,14 +724,15 @@ def export(path, name, separate=()):
             doc["materials"].append(m)
         unique, order = {}, []
         for c in corners:
-            key = tuple(round(x, 4) for x in c[:3]) + tuple(round(x, 2) for x in c[3:])
+            key = tuple(round(x, 4) for x in c[:3]) + tuple(round(x, 2) for x in c[3:6]) + c[6:]
             order.append(unique.setdefault(key, len(unique)))
-        pts = np.array([k for k in unique], dtype=np.float32)
+        pts = np.array([k[:6] for k in unique], dtype=np.float32)
+        linear = np.array([list(bpy.data.materials[k[6]]["linear"]) for k in unique])
         nor = pts[:, 3:]
         nor /= np.maximum(np.linalg.norm(nor, axis=1, keepdims=True), 1e-6)
         shade_of = np.array([seen(p[:3], p[3:]) if mat["alpha"] == 1 else 1.0 for p in pts])
         col = np.ones((len(pts), 4), dtype=np.float32)
-        col[:, :3] = np.outer(shade_of, list(mat["linear"]))
+        col[:, :3] = shade_of[:, None] * linear
         tri = np.array(order, dtype=np.uint32).reshape(-1, 3)
         good = (tri[:, 0] != tri[:, 1]) & (tri[:, 1] != tri[:, 2]) & (tri[:, 0] != tri[:, 2])
         tri = tri[good]

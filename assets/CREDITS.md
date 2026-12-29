@@ -81,8 +81,6 @@ The sniper reports shot-m24.ogg and shot-m82.ogg are made from shot.ogg, the sam
 
 The `amb-*.ogg` environmental beds and cues were synthesized for First Contact from noise, filters, and oscillators. They contain no third-party recordings.
 
-The dining-room music at Luigi's Pizza, `amb-restaurant.ogg`, is an original waltz written for First Contact. `scripts/make-restaurant-music.py` composes and synthesizes it: a Karplus-Strong mandolin, tremolo-picked, over a detuned additive accordion. It contains no third-party recordings or compositions.
-
 The three `hit-body*.ogg` confirmations combine a shortened, pitch-lowered and filtered `wound.ogg` with a soft layer from `stand.ogg` and short, accelerated excerpts of `crouch.ogg` from the clothing recordings credited above.
 
 The hitmarker cues `hit.ogg` and `hit-kill.ogg` were synthesized for First Contact from damped oscillators and a short noise burst by `scripts/make-hit-sounds.py`. They contain no third-party recordings.
@@ -137,11 +135,11 @@ names or badges.
 
 Their lettering is outlines from these SIL Open Font License 1.1 fonts:
 [Lobster](https://fonts.google.com/specimen/Lobster) by Impallari Type (the
-vehicles' brush lettering and Luigi's),
+vehicles' brush lettering, Luigi's and Joe's Garage),
 [Playfair Display SC](https://fonts.google.com/specimen/Playfair+Display+SC) by
 Claus Eggers Sørensen (the delivery truck, Sue Yoo & Associates and Folio),
 [Alfa Slab One](https://fonts.google.com/specimen/Alfa+Slab+One) by JM Solé
-(Ghillie & Grill and the bakery's fascia) and
+(Ghillie & Grill, Joe's Garage and the bakery's fascia) and
 [Pacifico](https://fonts.google.com/specimen/Pacifico) by Vernon Adams (Loaf at
 First Sight). The block lettering is Bfont, which ships with Blender.
 

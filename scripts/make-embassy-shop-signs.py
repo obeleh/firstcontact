@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Makes the signs of four Main Street shops at the Embassy (#814).
+"""Makes the signs of five Main Street businesses at the Embassy (#814).
 
     pip install bpy numpy
-    python3 scripts/make-embassy-shop-signs.py SLAB.ttf SERIF.ttf SCRIPT.ttf
+    python3 scripts/make-embassy-shop-signs.py SLAB.ttf SERIF.ttf SCRIPT.ttf BRUSH.ttf
 
 Run it from the repository root. The bundled signs used Alfa Slab One, Playfair
-Display SC Bold and Pacifico (all SIL Open Font License). Like the sign over
+Display SC Bold, Pacifico and Lobster (all SIL Open Font License). Like the sign over
 Luigi's, they face the street along -z. The origin is on the wall face at
 pavement level, at x 0 of the map.
 """
@@ -27,7 +27,7 @@ luigi = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(luigi)
 at, raised, ribbon, lamp, star = luigi.at, luigi.raised, luigi.ribbon, luigi.lamp, luigi.star
 
-GRILL, LAW, LOAF, BOOKS = -27.0, -0.76, 4.667, 21.0  # sign centres along the street
+GRILL, LAW, LOAF, BOOKS, GARAGE = -27.0, -0.76, 4.667, 21.0, -37.0  # sign centres along the street
 
 
 def paints():
@@ -44,6 +44,11 @@ def paints():
         "bottle": m("Bottle green", 0x18352A, 0.12, 0.34),
         "pine": m("Pine green", 0x20402D, 0.08, 0.45),
         "night": m("Dark green line", 0x0E2018, 0.08, 0.5),
+        "blue": m("Wrecker blue", 0x1C4F8C, 0.2, 0.3),
+        "navy": m("Deep blue line", 0x0C2342, 0.1, 0.45),
+        "blood": m("Deep red", 0x5E140E, 0.08, 0.45),
+        "white": m("White enamel", 0xE9E8E2, 0.12, 0.3),
+        "rubber": m("Tyre rubber", 0x17181A, 0.0, 0.85),
         "teal": m("Library green", 0x1F4A45, 0.12, 0.34),
         "ink": m("Deep teal", 0x0E2725, 0.08, 0.45),
         "planks": [m(f"Stained plank {i}", c, 0.0, 0.74) for i, c in enumerate((0x7A5230, 0x6C4728, 0x845A36, 0x734B2B))],
@@ -391,16 +396,67 @@ def folio_sign(p, serif):
         lamp(tinted(p, shade="teal"), BOOKS + x, 4.44)
 
 
+def wrench(angle, r):
+    """An open-ended spanner's outline, jaw up, through the origin."""
+    half = [(0.055, -0.40), (0.055, 0.38), (0.15, 0.47), (0.17, 0.60), (0.13, 0.74), (0.075, 0.78), (0.075, 0.58), (0.0, 0.53)]
+    top = half + [(-x, y) for x, y in reversed(half[:-1])]
+    ring = [(0.135 * math.cos(t), -0.52 + 0.135 * math.sin(t)) for t in [math.radians(114 + 312 * i / 20) for i in range(21)]]
+    return [(x * r, y * r) for x, y in turned(top + ring, angle, 0, 0)]
+
+
+def tyre(p, x, y, r, lift):
+    """The house emblem: crossed wrenches in a whitewall tyre."""
+    put = at(x, y)
+    lathe([(r * 0.70, 0.0), (r * 0.98, 0.0), (r * 1.02, 0.03), (r * 1.02, 0.07), (r * 0.97, 0.10), (r * 0.84, 0.112), (r * 0.72, 0.095)],
+          put(0, 0, lift), (0, 0, -1), p["rubber"], 72, closed=True)
+    n = 40
+    for k in range(n):  # tread blocks round the shoulder
+        t = math.tau * k / n
+        block = [(-0.05, 0.985), (0.05, 0.985), (0.045, 1.06), (-0.045, 1.06)]
+        prism([(a * r, b * r) for a, b in turned(block, t, 0, 0)], put, (lift, lift + 0.074), p["rubber"], 0.003)
+    lathe([(r * 0.735, 0.09), (r * 0.745, 0.114), (r * 0.85, 0.119), (r * 0.86, 0.10)], put(0, 0, lift), (0, 0, -1), p["white"], 72,
+          closed=True)
+    lathe([(0.0, 0.0), (r * 0.72, 0.0), (r * 0.72, 0.04), (0.0, 0.04)], put(0, 0, lift), (0, 0, -1), p["red"], 64)
+    lathe([(r * 0.67, 0.035), (r * 0.67, 0.10), (r * 0.73, 0.10), (r * 0.73, 0.035)], put(0, 0, lift), (0, 0, -1), p["steel"], 64,
+          closed=True)
+    for s in (1, -1):
+        d = lift + (0.050 if s > 0 else 0.076)
+        prism(wrench(s * 0.76, r * 0.80), put, (d, d + 0.024), p["steel"], 0.004)
+    ball(put(0, 0, lift + 0.102), 0.05 * r, p["gold"], (1, 1, 0.5), 16)
+
+
+def garage_sign(p, brush, slab):
+    known = set(kit.bpy.context.scene.objects)
+    y = 5.32
+    put = at(GARAGE, y)
+    board(arched(1.86, 0.80, 0.20), put, p["blue"], p["white"])
+    tyre(p, GARAGE + 1.13, y + 0.06, 0.56, 0.060)
+    word = at(GARAGE - 0.55, y + 0.24)
+    lettering("Joe's", 1.25, lambda u, v, d: word(u + 0.030, v - 0.032, 0.0635 + d), p["navy"], brush, fit=1.95)
+    raised("Joe's", 1.25, word, p["white"], p["red"], brush, 0.063, 0.040, fit=1.95)
+    band = ribbon(tinted(p, deep="blood", gold="white"), GARAGE - 0.55, y - 0.50, 0.88, 0.29, 0.064)
+    lettering("GARAGE", 0.20, band, p["white"], slab, spacing=1.35, fit=1.15, depth=0.006)
+    fascia(GARAGE, 3.76, 4.06, 0.42, ((-1.36, "REPAIRS", 0.95), (0.0, "TYRES", 0.75), (1.36, "TOWING", 0.95)), p["blue"], p["white"],
+           p["white"], 0.21, slab, 0.055, (-0.63, 0.63))
+    for x in (-0.95, 0.95):
+        lamp(tinted(p, shade="blue"), GARAGE + x, 6.60)
+    # The garage stands 22 cm behind the row of shops.
+    for obj in set(kit.bpy.context.scene.objects) - known:
+        for v in obj.data.vertices:
+            v.co.z += 0.22
+
+
 def main():
     kit.reset()
-    slab, serif, script = (Path(a).resolve() for a in sys.argv[1:4])
+    slab, serif, script, brush = (Path(a).resolve() for a in sys.argv[1:5])
     p = paints()
     grill_sign(p, slab)
     law_sign(p, serif)
     loaf_sign(p, script, slab)
     folio_sign(p, serif)
+    garage_sign(p, brush, slab)
     if "--preview" in sys.argv:
-        spots = [(GRILL, 4.0), (LAW, 3.8), (LOAF, 3.8), (BOOKS, 3.7)]
+        spots = [(GRILL, 4.0), (LAW, 3.8), (LOAF, 3.8), (BOOKS, 3.7), (GARAGE, 5.0)]
         kit.preview(Path(sys.argv[sys.argv.index("--preview") + 1]).resolve(), [(x + 0.6, 3.0, -4.6) for x, _ in spots],
                     [(x, y, 0) for x, y in spots])
     else:

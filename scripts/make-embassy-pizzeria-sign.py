@@ -182,11 +182,11 @@ def sign(font):
     tube([put(2.375, 0.30, 0.076), put(2.375, -0.33, 0.076)], 0.011, p["gold"], 10)
     kit.ball(put(2.375, 0.315, 0.076), 0.022, p["gold"])
 
-    # The fascia below: a moulded board with the menu in gold.
-    box((-5.0, 2.76, -0.055), (5.0, 3.24, 0.0), p["green"], 0.006)
+    # The fascia below fits between the flower boxes of the outer windows.
+    box((-4.62, 2.76, -0.055), (4.62, 3.24, 0.0), p["green"], 0.006)
     for y in (2.79, 3.21):
-        box((-5.0, y - 0.018, -0.075), (5.0, y + 0.018, -0.05), p["gold"], 0.007)
-    for x in (-5.0, 5.0):
+        box((-4.62, y - 0.018, -0.075), (4.62, y + 0.018, -0.05), p["gold"], 0.007)
+    for x in (-4.62, 4.62):
         box((x - 0.03, 2.745, -0.085), (x + 0.03, 3.255, 0.0), p["gold"], 0.01)
     words = ("WOOD-FIRED OVEN", "FRESH PASTA", "ESPRESSO BAR")
     for x, text, wide in zip((3.05, -0.18, -3.2), words, (2.55, 1.95, 2.1)):

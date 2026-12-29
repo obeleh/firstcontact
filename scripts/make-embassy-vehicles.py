@@ -848,6 +848,78 @@ def suv():
     suv_rear(p, skin)
     suv_sides(p, skin)
     suv_wheels(p)
+    suv_flags(p, skin)
+
+
+def suv_flags(p, skins):
+    """Motorcade flags on the front wings: the Stars and Stripes to the car's
+    right and an embassy standard to its left, streaming back off chrome staffs."""
+    m = kit.material
+    red, white = m("Flag red", 0xA81C2B, 0.0, 0.62), m("Flag white", 0xEFEDE6, 0.0, 0.62)
+    navy, gold = m("Flag blue", 0x1B2A5C, 0.0, 0.62), m("Gold fringe", 0xD0A03A, 0.35, 0.42)
+    long, high = 0.44, 0.285
+    for s in (1, -1):  # +x is the car's left
+        foot = skins[0].hit(Vector((s * 0.83, 3, 2.16)), (0, -1, 0))
+        up = Vector((s * 0.07, 1, 0.05)).normalized()
+        lathe([(0.0, 0.0), (0.034, 0.0), (0.034, 0.008), (0.020, 0.018), (0.013, 0.05), (0.0, 0.05)], foot - up * 0.004, up, p["chrome"], 24)
+        top = foot + up * 0.56
+        rod(foot, top, 0.0065, p["chrome"], 12)
+        lathe([(0.0, 0.0), (0.012, 0.0), (0.014, 0.008), (0.006, 0.014), (0.013, 0.028), (0.009, 0.045), (0.0, 0.066)], top, up, gold, 16)
+
+        def cloth(u, v, lift=0.0, s=s, top=top, up=up):
+            """`u` runs back from the staff and `v` down from its top."""
+            t = u / long
+            sway = 0.030 * max(t, 0.0) ** 0.7 * math.sin(t * 8.2 + v * 3.5 + s) + 0.012 * t
+            sag = 0.050 * t * t + 0.008 * math.sin(t * 7 + 1)
+            return top - up * (0.022 + v) + Vector((s * sway + lift, -sag, -0.007 - u))
+
+        def field(u0, u1, v0, v1, mat, lift, cloth=cloth):
+            n, rows = max(2, round((u1 - u0) / long * 26)), max(1, round((v1 - v0) / 0.022))
+            for face in (1, -1):
+                verts = [cloth(u0 + (u1 - u0) * i / n, v0 + (v1 - v0) * j / rows, face * lift) for j in range(rows + 1)
+                         for i in range(n + 1)]
+                faces = [(o + i, o + i + 1, o + i + n + 2, o + i + n + 1) for o in range(0, rows * (n + 1), n + 1) for i in range(n)]
+                obj = kit.add("flag", verts, faces, mat, 80)
+                face_out(obj, Vector((face, 0, 0)))
+
+        def badge(u, v, size, mat, lift, points=5, cloth=cloth):
+            # Rings of small faces, so an emblem follows the folds.
+            n, rings = points * 2, max(1, round(size / 0.008))
+            for face in (1, -1):
+                verts = [cloth(u, v, face * lift)]
+                for ring in range(1, rings + 1):
+                    for k in range(n):
+                        q = size * (1 if k % 2 == 0 else 0.40) * ring / rings
+                        a = math.tau * k / n
+                        verts.append(cloth(u + math.sin(a) * q, v - math.cos(a) * q, face * lift))
+                faces = [(0, k + 1, (k + 1) % n + 1) for k in range(n)]
+                for ring in range(rings - 1):
+                    o = 1 + ring * n
+                    faces += [(o + k, o + k + n, o + (k + 1) % n + n, o + (k + 1) % n) for k in range(n)]
+                face_out(kit.add("star", verts, faces, mat, 80), Vector((face, 0, 0)))
+
+        if s < 0:
+            for k in range(13):
+                field(0.0, long, high * k / 13, high * (k + 1) / 13, white if k % 2 else red, 0.0008)
+            w, h = long * 0.40, high * 7 / 13
+            field(0.0, w, 0.0, h, navy, 0.0018)
+            for row in range(9):
+                for col in range(6 if row % 2 == 0 else 5):
+                    badge(w * (2 * col + (1 if row % 2 == 0 else 2)) / 12, h * (row + 1) / 10, 0.0068, white, 0.0036)
+        else:
+            field(0.0, long, 0.0, high, navy, 0.0008)
+            c = (long * 0.5, high * 0.5)
+            badge(*c, 0.062, gold, 0.0030, 8)
+            for k in range(12):
+                a = math.tau * k / 12
+                badge(c[0] + math.sin(a) * 0.096, c[1] - math.cos(a) * 0.096, 0.0115, white, 0.0030)
+        # Bullion fringe on the three free edges.
+        rim = [(long * i / 20, -0.002) for i in range(21)] + [(long + 0.003, high * i / 10) for i in range(11)]
+        rim += [(long * (1 - i / 20), high + 0.002) for i in range(21)]
+        tube([cloth(u, v) for u, v in rim], 0.0055, gold, 6)
+        for v in (0.012, high - 0.012):
+            tube([cloth(-0.007 + 0.011 * math.cos(a), v) + Vector((0.011 * math.sin(a), 0, 0)) for a in
+                  [math.tau * k / 10 for k in range(10)]], 0.0022, gold, 5, closed=True)
 
 
 def suv_section(z, low, belt, top, wide, tuck, crown):

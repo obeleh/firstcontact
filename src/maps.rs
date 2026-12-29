@@ -669,7 +669,7 @@ pub enum Model {
     /// The signboard and fascia over Luigi's Pizza (#814).
     PizzeriaSign,
     /// The signs over Ghillie & Grill, Sue Yoo & Associates, Loaf at First
-    /// Sight and Folio on Main Street (#814).
+    /// Sight, Folio and Joe's Garage on Main Street (#814).
     ShopSigns,
 }
 
@@ -2883,13 +2883,24 @@ mod tests {
             |s: &SolidData, p: [f32; 3]| (0..3).all(|i| (p[i] - s.pos[i]).abs() < s.size[i] / 2.);
         // The manhole is open: no road, ground or box over the shaft (#836),
         // and a floor at its foot so nobody drops out of the world.
-        for y in [0.001, -0.3, -0.8] {
+        for y in [0.001, -0.3, -0.8, -2., -4., -4.8] {
             assert!(
                 !map.solids.iter().any(|s| inside(s, [cx, y, cz])),
                 "something fills the shaft at y = {y}"
             );
         }
-        assert!(map.solids.iter().any(|s| inside(s, [cx, -0.92, cz])));
+        assert!(map.solids.iter().any(|s| inside(s, [cx, -4.95, cz])));
+        // It is round, like its cover: the road fills the corners of the
+        // square, and nothing reaches inside the iron frame.
+        for step in 0..32 {
+            let (dz, dx) = (step as f32 * std::f32::consts::TAU / 32.).sin_cos();
+            let road = |r: f32| {
+                let p = [cx + dx * r, 0.001, cz + dz * r];
+                map.solids.iter().any(|s| inside(s, p))
+            };
+            assert!(!road(0.4), "the road covers the hole at step {step}");
+            assert!(road(0.48), "a gap beside the frame at step {step}");
+        }
         // The road and the ground round it are whole.
         for (dx, dz) in [(0.6, 0.), (-0.6, 0.), (0., 0.6), (0., -0.6)] {
             let p = [cx + dx, -0.001, cz + dz];
@@ -2907,20 +2918,14 @@ mod tests {
                 "{p:?}"
             );
         }
-        // The ladder climbs out of the shaft, not out of the road.
-        let stiles = map
-            .decorations
+        // A ladder that can be climbed runs from the foot to the road.
+        let ladder = map
+            .ladders
             .iter()
-            .filter(|d| {
-                d.shape == Shape::Cylinder
-                    && (d.pos[0] - cx).abs() < 0.3
-                    && (d.pos[2] - cz).abs() < 0.45
-                    && d.size[1] > 1.5
-                    && d.size[0] > 0.03
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(stiles.len(), 2);
-        assert!(stiles.iter().all(|d| d.pos[1] - d.size[1] / 2. < -0.8));
+            .find(|l| (l.pos[0] - cx).abs() < 0.3 && (l.pos[2] - cz).abs() < 0.3)
+            .expect("a ladder in the manhole");
+        assert!((ladder.pos[1] + 4.9).abs() < 1e-3);
+        assert!((ladder.pos[1] + ladder.height).abs() < 1e-3);
         // No cones or warning triangles on the street any more.
         assert!(!map.decorations.iter().any(|d| d.material.color == 0xe8561a));
         assert!(
@@ -3341,7 +3346,6 @@ mod tests {
             ("FRESH", Script),
             ("ATTORNEYS", Serif),
             ("FIRE STATION", Serif),
-            ("JOE'S GARAGE", Sans),
         ] {
             assert_eq!(style(text), Some(want), "{text}");
         }
@@ -3452,7 +3456,9 @@ mod tests {
     fn embassy_west_garage_is_joes_workshop_with_a_port_a_side_door_and_a_lift() {
         use super::super::{DT, doors};
         let map = fixture(Level::Embassy);
-        assert!(map.signs.iter().any(|s| s.text == "JOE'S GARAGE"));
+        // Its signboard is part of the modelled shop signs.
+        assert!(map.models.iter().any(|m| m.name == Model::ShopSigns));
+        assert!(!map.signs.iter().any(|s| s.text == "JOE'S GARAGE"));
         let joes: Vec<_> = map
             .doors
             .iter()

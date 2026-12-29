@@ -4219,6 +4219,54 @@ mod tests {
         );
     }
 
+    /// The Embassy's open manhole is 4.9 m deep. Its ladder catches a
+    /// player who steps in, and leads down and back up to the road.
+    #[test]
+    fn a_player_climbs_down_the_embassy_manhole_and_out_again() {
+        let map = Level::Embassy.build();
+        let mut p = Player {
+            feet: vec3(-21., 0.01, 6.4),
+            yaw: std::f32::consts::FRAC_PI_2,
+            ..default()
+        };
+        let go = |p: &mut Player, movement: Vec2, done: &dyn Fn(Vec3) -> bool| {
+            for _ in 0..900 {
+                p.walk(&map, movement, false, crate::net::DT);
+                if done(p.feet) {
+                    return;
+                }
+            }
+            panic!("stuck at {:?}", p.feet);
+        };
+        for _ in 0..60 {
+            p.walk(&map, Vec2::ZERO, false, crate::net::DT);
+        }
+        assert!(p.feet.y > -0.3, "the ladder holds: {:?}", p.feet);
+        go(&mut p, Vec2::Y, &|feet| feet.y < -4.85);
+        assert!(p.feet.y > -4.95, "the foot is solid: {:?}", p.feet);
+        go(&mut p, Vec2::NEG_Y, &|feet| {
+            feet.y > -0.02 && feet.x < -21.55
+        });
+        assert_eq!(p.health.hp, 100, "the ladder does no harm");
+        assert!(
+            map.fits(p.feet, p.height),
+            "steps off clear of the barrier: {:?}",
+            p.feet
+        );
+
+        // Letting go inside the shaft never leaves a player stuck.
+        p.feet = vec3(-21., -1., 6.4);
+        p.walk(&map, Vec2::ZERO, false, crate::net::DT);
+        p.try_jump(&map, Vec2::ZERO);
+        for _ in 0..180 {
+            p.walk(&map, Vec2::ZERO, false, crate::net::DT);
+        }
+        assert!(p.feet.y > -4.95 && p.health.hp > 0, "{:?}", p.feet);
+        go(&mut p, Vec2::NEG_Y, &|feet| {
+            feet.y > -0.02 && feet.x < -21.55
+        });
+    }
+
     /// Jump lets go of a ladder whether the player is climbing, descending
     /// or holding still (#558). Keys held after the jump do not grab the
     /// same rungs again on the way down; the player lands clear of the
