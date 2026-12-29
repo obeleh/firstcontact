@@ -1713,7 +1713,7 @@ def ruin_wall(u0, v0, u1, v1, h, seed, min_frac=0.55):
         seg_len, cx, cz = size[0], pos[0], pos[2]
         ex, ez = math.cos(psi), -math.sin(psi)  # along the wall
         nx, nz = math.sin(psi), math.cos(psi)  # across it
-        courses = max(1, round((hh + 0.3) / 0.62))
+        courses = max(1, round((hh + 0.3) / 0.8))
         # Courses of uneven height, as stone came from the quarry: a deep
         # footing course, thinner ones above.
         wts = [1.25 if c == 0 else 0.7 + 0.6 * r() for c in range(courses)]
@@ -1739,12 +1739,12 @@ def ruin_wall(u0, v0, u1, v1, h, seed, min_frac=0.55):
                              q_mul(ROT_Z((r() - 0.5) * 0.05), ROT_X((r() - 0.5) * 0.06)))
                 deco("box", (cx + ex * mid + nx * face, y - 0.3 + cys[c] + bh / 2 + 0.015, cz + ez * mid + nz * face),
                      (t1 - t0 - 0.03, bh, 0.68 + 0.04 * r()), tone, 0.96, rot=tilt, texture="concrete",
-                     repeats=((t1 - t0) / 1.4, bh / 1.4, 0.5))
+                     repeats=((t1 - t0) / 0.7, bh / 0.7, 0.5))
         # Mortar-dark core behind the joints, so gaps read as depth, not sky.
         core_top = y - 0.3 + cys[-1] - 0.16
 
         deco("box", (cx, (y - 0.3 + core_top) / 2, cz), (seg_len - 0.04, core_top - y + 0.3, 0.6), 0x56554C, 1.0,
-             rot=yaw_q(psi), texture="concrete", repeats=(seg_len / 3.4, 0.6, 0.2))
+             rot=yaw_q(psi), texture="concrete", repeats=(seg_len / 0.7, 1.5, 0.2))
         # Moss along the broken top and a damp, mossy grime band at the foot.
         # Earth and moss washed against the foot, burying the lowest joint.
         deco("sphere", (cx, y - 0.08, cz), (seg_len + 0.5, 0.3, 1.2), 0x5C6E3E, 1.0, rot=yaw_q(psi),
@@ -2042,8 +2042,8 @@ def masonry(cx, y0, cz, psi, length, height, depth, seed, tone=None):
             deco("box", (cx + ex * mid - ez * out, y0 + c * ch + bh / 2 + 0.015, cz + ez * mid + ex * out),
                  (t1 - t0 - 0.03, bh, depth + 0.03 * r()), col, 0.96,
                  rot=q_mul(yaw_q(psi + (r() - 0.5) * 0.05), ROT_X((r() - 0.5) * 0.05)),
-                 # At 1.3 m a tile the scan's pits shrink to granite grain.
-                 texture="concrete", repeats=((t1 - t0) / 1.3, bh / 1.3, 0.5))
+                 # At 0.7 m a tile the scan's pits read as granite grain, not blotches.
+                 texture="concrete", repeats=((t1 - t0) / 0.7, bh / 0.7, 0.5))
 
 
 def plinth(u0, u1, v0, v1, top, seed, name="stone"):
@@ -2054,7 +2054,8 @@ def plinth(u0, u1, v0, v1, top, seed, name="stone"):
     cx, cz = (x0 + x1) / 2, (z0 + z1) / 2
     su, sv = u1 - u0, v1 - v0
     solid(name, (cx, (yb + yt) / 2, cz), (sv, yt - yb, su), collision_only=True)
-    deco("box", (cx, (yb + yt) / 2, cz), (sv - 0.1, yt - yb - 0.02, su - 0.1), 0x6A6C60, 1.0)
+    deco("box", (cx, (yb + yt) / 2, cz), (sv - 0.08, yt - yb - 0.02, su - 0.08), 0x56554C, 1.0,
+         texture="concrete", repeats=(sv / 0.7, (yt - yb) / 0.7, su / 0.7))
     # Faces: along plan u (heading east, psi=pi/2 in world) and along plan v.
     for vv in (v0, v1):
         fx, fz = W((u0 + u1) / 2, vv)
@@ -2115,7 +2116,8 @@ def parapet(u0, v0, u1, v1, y, h, seed):
     solid("stone", (cx, y + h / 2, cz), (L, h, 0.45), yaw_q(psi), collision_only=True)
     # The core only fills the joints: kept under the top course, so no flat
     # grey strip shows along the coping.
-    deco("box", (cx, y + (h - 0.2) / 2, cz), (L - 0.06, h - 0.2, 0.36), 0x56554C, 1.0, rot=yaw_q(psi))
+    deco("box", (cx, y + (h - 0.2) / 2, cz), (L - 0.06, h - 0.2, 0.41), 0x56554C, 1.0, rot=yaw_q(psi),
+         texture="concrete", repeats=(L / 0.7, (h - 0.2) / 0.7, 0.5))
     masonry(cx, y, cz, psi, L, h, 0.45, seed)
 
 
@@ -2319,7 +2321,7 @@ for (a, b) in ((24, 12), (12, 24)):
             ruin_wall(u - 2.5 * tu, v - 2.5 * tv, u + 2.5 * tu, v + 2.5 * tv, 1.2, 630 + int(a), 1.0)
 
 
-def perch(u0, u1, v0, v1, h, seed, inner):
+def perch(u0, u1, v0, v1, h, seed, inner, window=1.0):
     """A broken gatehouse: stairs from both halves, a crouch-high parapet
     towards the deck and a standing wall at its back, so it overlooks its
     flank and one face of the deck but not the far side of the map."""
@@ -2331,14 +2333,14 @@ def perch(u0, u1, v0, v1, h, seed, inner):
     # Standing height towards the deck too, but for a 2 m crouch window on
     # the midline: it watches one deck face, not the whole far map.
     vm = (v0 + v1) / 2
-    parapet(near, v0, near, vm - 1.0, top, 1.8, seed + 1)
-    parapet(near, vm + 1.0, near, v1, top, 1.8, seed + 5)
+    parapet(near, v0, near, vm - window, top, 1.8, seed + 1)
+    parapet(near, vm + window, near, v1, top, 1.8, seed + 5)
     # Returns along the stair-head edges at the front corners, so the roof's
     # corners do not look out diagonally into either backfield.
     ret = near + (1.4 if far > near else -1.4)
     for vv in (v0 + 0.2, v1 - 0.2):
         parapet(near, vv, ret, vv, top, 1.8, seed + 7 + int(vv))
-    parapet(near, vm - 1.0, near, vm + 1.0, top, 1.0, seed + 6)
+    parapet(near, vm - window, near, vm + window, top, 1.0, seed + 6)
     parapet(far, v0 + 0.3, far, v1 - 0.3, top, 1.8, seed + 2)
     # Broken standing jambs at the stair heads: cover from the enemy half's
     # long lines, with the stair gap between them.
@@ -2356,7 +2358,7 @@ def perch(u0, u1, v0, v1, h, seed, inner):
 report_overlap("gatehouse", 53, -3, 53, 3, pad=3.0)
 report_overlap("weir", -64, -2, -64, 2, pad=2.0)
 perch(50.0, 56.0, -3.0, 3.0, 3.0, 640, inner=0.0)
-perch(-66.5, -61.5, -2.5, 2.5, 2.5, 641, inner=0.0)
+perch(-66.5, -61.5, -2.5, 2.5, 2.5, 641, inner=0.0, window=0.25)
 # A raised shrine on the west midline, the counter-height to the gatehouse:
 # it overlooks the deck's west stair and the inner stream bank.
 report_overlap("shrine", -25, -3, -25, 3, pad=3.0)
@@ -2404,9 +2406,10 @@ def shrine_room(u0, u1, v0, v1, seed):
             for vv in (vm - 0.95, vm + 0.95):
                 parapet(a, vv, b, vv, yb_, tread + 1.8 - yb_, seed + 20 + k)
     for vv in (v0 + 0.25, v1 - 0.25):
-        # Full height on the faces towards each half: the roof watches the
-        # lanes either side through its stair heads, not either spawn.
-        parapet(u0 + 0.2, vv, u1 - 0.2, vv, top, 1.8, seed + 8 + int(vv))
+        # Crouch height on the faces towards each half: the roof covers the
+        # inner west alleys; the standing stair-head jambs keep the spawns
+        # out of sight.
+        parapet(u0 + 0.2, vv, u1 - 0.2, vv, top, 1.0, seed + 8 + int(vv))
     for uu in (u0 + 0.25, u1 - 0.25):
         parapet(uu, v0 + 0.5, uu, vm - 0.9, top, 1.8, seed + 10)
         parapet(uu, vm + 0.9, uu, v1 - 0.5, top, 1.8, seed + 10)
@@ -2460,7 +2463,20 @@ for sv in (1, -1):
     # Standing stones on the hill's final approaches.
     for k, (a, b) in enumerate(((15.5, 21.8), (-8.5, 20.5), (9.5, 14.0))):
         report_overlap("approach", a - 0.9, b * sv, a + 0.9, b * sv)
-        ruin_wall(a - 0.9, b * sv, a + 0.9, b * sv, 1.25, 393 + k, 0.95)
+        ruin_wall(a - 0.9, b * sv, a + 0.9, b * sv, 2.2, 393 + k, 0.95)
+    # Standing walls every 10-15 m on the runs into the hill: they stand
+    # across the north-south lines from the deck, end-on to the court's
+    # east-west lines.
+    for k, (a0, a1, b) in enumerate(((3, 7, 30), (19, 22.6, 34), (-18, -14, 37), (-4.2, -0.8, 17.2), (13.4, 16.1, 26.3))):
+        report_overlap("hill run", a0, b * sv, a1, b * sv)
+        ruin_wall(a0, b * sv, a1, b * sv, 2.3, 396 + k, 0.95)
+    # Long-line breaks: an L-return on the west field ruin closes the
+    # gatehouse's cross-map lines, and a ruin covers the far-west strip's
+    # last leg into the stream.
+    report_overlap("L-return", -43, 21 * sv, -43, 25 * sv)
+    ruin_wall(-43.0, 21.3 * sv, -43.0, 25.0 * sv, 3.0, 401, 0.95)
+    report_overlap("strip leg", -60, 10 * sv, -56, 10 * sv)
+    ruin_wall(-60.0, 10.0 * sv, -56.0, 10.0 * sv, 2.3, 402, 0.95)
     # The pocket's L-wall returns east, closing the deck's line to it.
     report_overlap("pocket return", -61, 52.5 * sv, -58, 52.5 * sv)
     ruin_wall(-61.0, 52.5 * sv, -58.0, 52.5 * sv, 2.4, 392, 0.95)
@@ -2485,6 +2501,9 @@ for sv in (1, -1):
     ruin_wall(-10.5, 48.5 * sv, -5.0, 48.5 * sv, 2.3, 386, 0.95)
     # A coursed pier carries the screen east, off the weir walk's window line.
     parapet(-5.0, 48.5 * sv, -3.4, 48.5 * sv, ground(-4.2, 48.5 * sv) - 0.3, 2.6, 395)
+    # And another across the shrine roof's line up the west alley.
+    report_overlap("shrine pier", -22.0, 49.0 * sv, -19.0, 49.0 * sv)
+    parapet(-22.0, 49.0 * sv, -19.0, 49.0 * sv, ground(-20.5, 49.0 * sv) - 0.3, 3.3, 403)
     report_overlap("ring screen E", 19.5, 49.5 * sv, 24.5, 49.5 * sv)
     ruin_wall(19.5, 49.5 * sv, 24.5, 49.5 * sv, 2.3, 387, 0.95)
     # Court-exit screens: the deck and the shrine roof no longer see a team
