@@ -34,11 +34,12 @@ OUT = Path("assets/maps/temple.map.json")
 solids, decorations, scenery, models, lights = [], [], [], [], []
 falls = []  # canopies dropping petals (#758)
 HARD = []  # plan (u, v, radius) of hard cover: bamboo keeps clear of it
+FOOT = []  # plan points at wall feet: scuffed, bare earth for the terrain tint
 
 HALF = 75.0  # playable half-width
 EDGE = 175.0  # terrain half-width: a 100 m backdrop beyond the bounds
 
-MOSS = 0x8EC060  # mossy ground (soil texture): saturated spring moss, yellow-green in the sun (ref01)
+MOSS = 0x8AB462  # mossy ground (soil texture): saturated spring moss, yellow-green in the sun (ref01)
 STONE = 0xADB39C  # grey-green weathered stone (paving texture): damp and lichened, never pale grey
 STONE_MOSS = 0x86A45C
 CEDAR = 0x86735F  # dark, rain-weathered cedar (wood texture): brown-grey, no fresh lacquer
@@ -345,6 +346,11 @@ def boulder(u, v, s, seed, heading=None):
     theta = r() * 6.28
     if heading is not None:  # long side along plan heading (degrees from east), a little askew
         theta = math.radians(90.0 + heading) + (r() - 0.5) * 0.3
+    # South-half stones are the north half's mirror images (same seed), so
+    # both teams fight round the same collision.
+    mirror = v < 0
+    if mirror:
+        theta = -theta
     yaw = yaw_q(theta)
     # A scanned rock (rock.glb: 0.17 x 0.14 x 0.32 m, long along z) turned
     # so its long side runs along the cover box, sunk a fifth of its height
@@ -354,12 +360,17 @@ def boulder(u, v, s, seed, heading=None):
     models.append({"name": "temple_rock", "pos": [r4(x), r4(y - 0.2 * s), r4(z)], "rot": long_x,
                     "scale": [r4(4.9 * s * k), r4(6.6 * s), r4(3.4 * s / k)]})
     # A smaller rock leaning on its flank breaks the outline into a cluster.
-    side = 1 if r() < 0.5 else -1
+    side = (1 if r() < 0.5 else -1) * (-1 if mirror else 1)
     ox, oz = q_rot(yaw, (0.45 * s * side, 0, 0.32 * s))[0], q_rot(yaw, (0.45 * s * side, 0, 0.32 * s))[2]
     models.append({"name": "temple_rock", "pos": [r4(x + ox), r4(y - 0.12 * s), r4(z + oz)],
                     "rot": q_mul(yaw, yaw_q(r() * 6.28)),
                     # Low enough to step onto at a run: its crown stays under the step-up.
                     "scale": [r4(2.6 * s), r4(min(2.8 * s, (0.34 + 0.12 * s) / 0.14)), r4(2.1 * s)]})
+    side2 = -side
+    o2 = q_rot(yaw, (0.5 * s * side2, 0, -0.3 * s))
+    models.append({"name": "temple_rock", "pos": [r4(x + o2[0]), r4(y - 0.1 * s), r4(z + o2[2])],
+                    "rot": q_mul(q_mul(yaw, yaw_q(r() * 6.28)), ROT_X(0.3 + 0.3 * r())),
+                    "scale": [r4(2.2 * s), r4(min(2.4 * s, (0.34 + 0.1 * s) / 0.14)), r4(2.4 * s)]})
     # Dark, damp soil where the stone meets the moss: a contact shadow the
     # sun cannot reach, wider than the foot.
     deco("sphere", (x, y - 0.03, z), (1.2 * s, 0.09, 1.0 * s), 0x5A6236, 1.0, rot=yaw, texture="soil",
@@ -393,9 +404,16 @@ def fallen_log(u, v, phi, length, d=1.05):
         deco("cylinder", along((t0 + t1) / 2 * length, -(d - dk) / 2 - 0.03), (dk, seg, dk), BARK, 0.95, rot=rot,
              texture="wood", repeats=(dk * 3.14 / 1.4, seg / 2.2, dk * 3.14 / 1.4))
     # A root plate at the base and a splintered, paler break at the crown.
-    deco("cylinder", along(-length / 2 - 0.01, 0.0), (d * 1.02, 0.04, d * 1.02), 0x6E5A44, 1.0, rot=rot,
-         texture="wood", repeats=(0.4, 0.05, 0.4))
-    deco("cone", along(length / 2 + 0.12, -d * 0.14), (d * 0.62, 0.3, d * 0.62), 0x9C8A70, 0.95,
+    # The torn root end: a dark, earth-caked stump of broken roots, not a
+    # sawn face.
+    deco("cone", along(-length / 2 - 0.14, 0.0), (d * 1.08, 0.34, d * 1.08), 0x4A3E30, 1.0,
+         rot=q_mul(yaw_q(psi), ROT_Z(math.pi / 2)), texture="soil", repeats=(0.3, 0.2, 0.3))
+    for k in range(4):
+        ang = k * 1.57 + r()
+        deco("cone", along(-length / 2 - 0.05, d * 0.3 * math.sin(ang)), (0.18, 0.7 + 0.3 * r(), 0.18), 0x54463A, 1.0,
+             rot=q_mul(yaw_q(psi + 0.6 * math.cos(ang)), ROT_Z(math.pi / 2 + 0.5 * math.sin(ang))), texture="wood",
+             repeats=(0.2, 0.3, 0.2))
+    deco("cone", along(length / 2 + 0.2, -(d - d * 0.78) / 2 - 0.03), (d * 0.8, 0.45, d * 0.8), 0x9C8A70, 0.95,
          rot=q_mul(yaw_q(psi), ROT_Z(-math.pi / 2)), texture="wood", repeats=(0.3, 0.3, 0.3))
     # Irregular moss patches on the upper side, and damp litter where it
     # presses into the ground.
@@ -1220,14 +1238,12 @@ for k in (-1, 0, 1):
 # dragon loop, domed crown, cast bands, a lip and a striking boss, and the
 # roped log that rings it.
 BX, BZ, BY = -4.7, 4.7, PILLAR_TOP - 1.6  # bell centre: its lip clears a standing head
-BRONZE, BRONZE_DARK = 0x5E5A44, 0x34352A
+BRONZE, BRONZE_DARK = 0x3E4434, 0x262A20  # dark bronze under a green patina
 deco("box", (BX, PILLAR_TOP - 0.42, BZ), (0.34, 0.4, 4.6), CEDAR_DARK, 0.88, texture="wood")
 deco("box", (BX, BY + 0.98, BZ), (0.12, 0.42, 0.34), BRONZE_DARK, 0.5, 0.6)
 deco("cylinder", (BX, PILLAR_TOP - 0.85, BZ), (0.07, 0.5, 0.07), 0x2E2A26, 0.6, 0.5)
-deco("sphere", (BX, BY + 0.6, BZ), (0.9, 0.42, 0.9), BRONZE, 0.6, 0.55, texture="concrete",
-     repeats=(0.6, 0.3, 0.6))
-deco("cylinder", (BX, BY, BZ), (0.86, 1.2, 0.86), BRONZE, 0.6, 0.55, texture="concrete",
-     repeats=(0.8, 0.6, 0.8))
+deco("sphere", (BX, BY + 0.58, BZ), (0.86, 0.62, 0.86), BRONZE, 0.5, 0.65)
+deco("cylinder", (BX, BY, BZ), (0.86, 1.2, 0.86), BRONZE, 0.5, 0.65)
 for (dy, d, h) in ((0.5, 0.9, 0.06), (0.05, 0.9, 0.05), (-0.25, 0.9, 0.05), (-0.58, 0.96, 0.14)):
     deco("cylinder", (BX, BY + dy, BZ), (d, h, d), BRONZE_DARK, 0.5, 0.6)
 for yaw in (0.0, math.pi / 2):
@@ -1276,13 +1292,13 @@ x1, z1 = W(WU1, EDGE)
 # The sky sheen is blended at the sheet's opacity, so a thinner sheet
 # reads as clear water over its stones (ref03) rather than a pale
 # grey-blue plane with stones floating on it (#750 r39).
-deco("box", ((x0 + x1) / 2, WATER_SURFACE, (z0 + z1) / 2), (abs(x1 - x0), 0.04, abs(z1 - z0)), 0x1E2A22, 0.1,
-     0.02, opacity=0.17, texture="pool", repeats=(67, 1, 4.3))
+deco("box", ((x0 + x1) / 2, WATER_SURFACE, (z0 + z1) / 2), (abs(x1 - x0), 0.04, abs(z1 - z0)), 0x141C16, 0.32,
+     0.0, opacity=0.62, texture="pool", repeats=(67, 1, 4.3))
 # Wet shingle just above the wading floor: a warm grey-brown gravel that
 # shows through the clear water. The terrain masks both sides.
 for reach in range(5):
     deco("box", (-140 + reach * 70, WATER_FLOOR + 0.005, (z0 + z1) / 2),
-         (70, 0.02, abs(z1 - z0)), 0x5A5342, 0.98, texture="soil", repeats=(24, 1, 11))
+         (70, 0.02, abs(z1 - z0)), 0x3E3A2E, 0.98, texture="soil", repeats=(24, 1, 11))
 # Pale, rounded river stones scattered over the bed (ref03): flattened
 # pebbles a hand to a forearm across, sunk to the waterline so they break
 # the surface here and there. Decoration only; the wading floor is flat.
@@ -1405,7 +1421,7 @@ def footbridge(v, seed):
             deco("box", (px, rail_y - 0.2, pz), (0.16, 2.0, 0.16), 0x86735A, 0.9, texture="wood")
             solid("timber", (px, rail_y - 0.2, pz), (0.16, 2.0, 0.16), collision_only=True)
     for k in range(3):
-        boulder(uc + (-1) ** k * (STREAM_HALF + 5.0), v + 3.5 - 3.5 * k, 1.1, seed + k)
+        boulder(uc + (-1) ** k * (STREAM_HALF + 5.0), v + math.copysign(3.5 - 3.5 * k, v), 1.1, seed + k)
 
 
 footbridge(BRIDGE_V, 31)
@@ -1422,7 +1438,7 @@ for k in range(8):
     if abs(v - BRIDGE_V) < 6:
         continue
     for sv in (1, -1):
-        boulder(u, v * sv, sc, 100 + 2 * k + (sv < 0))
+        boulder(u, v * sv, sc, 100 + 2 * k)
 for k in range(58):
     v = -72 + k * 2.5 + r()
     side = (-1) ** k
@@ -1474,6 +1490,7 @@ def ruin_wall(u0, v0, u1, v1, h, seed, min_frac=0.55):
         size = (math.hypot(xb - xa, zb - za) + 0.05, hh + 0.6, 0.7)
         solid("stone", pos, size, yaw_q(psi), collision_only=True)
         HARD.append((um, vm, size[0] / 2 + 0.4))
+        FOOT.append((um, vm))
         # Dry-laid courses of dressed blocks, each a little proud or shy of
         # the face and its own shade, the top course broken and slumped.
         seg_len, cx, cz = size[0], pos[0], pos[2]
@@ -1508,11 +1525,7 @@ def ruin_wall(u0, v0, u1, v1, h, seed, min_frac=0.55):
                      repeats=((t1 - t0) / 3.4, bh / 3.4, 0.2))
         # Mortar-dark core behind the joints, so gaps read as depth, not sky.
         core_top = y - 0.3 + cys[-1] - 0.16
-        # Moss and small ferns rooted in the broken top course.
-        for _ in range(int(r() * 1.6)):
-            o = (r() - 0.5) * (seg_len - 0.6)
-            deco("sphere", (cx + ex * o, core_top + 0.12, cz + ez * o), (0.5 + 0.6 * r(), 0.16, 0.6), 0x55693A, 1.0,
-                 rot=yaw_q(psi), texture="soil", repeats=(0.3, 0.1, 0.3))
+
         deco("box", (cx, (y - 0.3 + core_top) / 2, cz), (seg_len - 0.04, core_top - y + 0.3, 0.62), 0x66747A, 1.0,
              rot=yaw_q(psi), texture="concrete", repeats=(seg_len / 3.4, 0.6, 0.2))
         # Moss along the broken top and a damp, mossy grime band at the foot.
@@ -1553,6 +1566,7 @@ def tsuiji(u0, v0, u1, v1, seed, h=2.4):
         solid("stone", (cx, (y - 0.6 + top + 0.2) / 2, cz), (seg, top + 0.2 - y + 0.6, 0.8), yaw,
               collision_only=True)
         HARD.append((um, vm, seg / 2 + 0.4))
+        FOOT.append((um, vm))
         # Footing of dressed stone, buried at the foot.
         deco("box", (cx, y - 0.1, cz), (seg + 0.02, 1.0, 0.96), (0x8E8C7E, 0x85857A, 0x96927F)[k % 3], 0.95,
              rot=yaw, texture="concrete", repeats=(seg / 1.6, 0.5, 0.4))
@@ -1608,7 +1622,7 @@ for (u, v) in ((TU - 3.0, -TV), (TU + 3.0, -TV)):  # the broken gate posts, wher
     deco("box", (x, y + 3.25, z), (0.75, 0.2, 0.75), STONE_MOSS, 1.0, texture="soil")
 for sv in (1, -1):
     fallen_pillar(16, 54 * sv, 20 * sv, 4.5)
-    fallen_pillar(-16, 53 * sv, -35 * sv, 3.8)
+    fallen_pillar(-20, 49 * sv, -35 * sv, 3.8)
     lantern(-12, 64 * sv)
     lantern(22, 64 * sv)
 lantern(TU - 5.5, -TV - 1.0, light=True)
@@ -1686,7 +1700,7 @@ for k, (u, v, s) in enumerate(north_half(((28, 30, 1.6), (31, 27, 1.2), (-22, 34
                                (36, 12, 1.1), (62, 4, 1.5), (60, -32, 1.2), (34, 52, 1.2), (-34, -50, 1.3),
                                (-34, 48, 1.2), (69, 21, 1.4), (66, -50, 1.3)))):
     for sv in (1, -1):
-        boulder(u, v * sv, s, 500 + 2 * k + (sv < 0))
+        boulder(u, v * sv, s, 500 + 2 * k)
 for (u, v, phi, L) in north_half(((20, 22, 30, 7.0), (-14, 26, -20, 6.0), (30, -20, 70, 7.5), (-12, -24, 15, 6.5),
                        (46, 26, -40, 6.0), (44, -30, 25, 7.0), (-26, -44, 80, 6.0), (2, 44, 5, 6.5),
                        (4, -44, -10, 7.0), (56, 54, 60, 5.5), (-30, 58, 0, 6.0)), gap=7.0):
@@ -1858,7 +1872,7 @@ for (a0, a1, seed) in ((-17, -3, 61), (9, 20, 62)):
 # A baffle behind each screen's gate, so no line runs through the gap
 # into the court: the path forks round it.
 for sv in (1, -1):
-    ruin_wall(0, 47.5 * sv, 6, 47.5 * sv, 2.5, 65, 0.95)
+    ruin_wall(-4, 47.5 * sv, 10, 47.5 * sv, 2.5, 65, 0.95)
 # Each reserve pocket gets an L of wall on the side facing its twin.
 for (pu, pv) in POCKET_PLAN:
     sv = 1 if pv > 0 else -1
@@ -1872,9 +1886,9 @@ for (pu, pv) in POCKET_PLAN:
 for k, (a, b, along_u) in enumerate(((5, 15, True), (-5, 15, True), (5, -15, True), (-5, -15, True),
                                      (15, 5, False), (15, -5, False), (-15, 5, False), (-15, -5, False))):
     # An ishigumi: a long standing stone set across the approach.
-    boulder(a, b, 2.1, 90 + k, heading=0.0 if along_u else 90.0)
+    boulder(a, b, 2.1, 90 + k - 2 * (b < 0 and along_u) - (b < 0 and not along_u), heading=0.0 if along_u else 90.0)
 for k, (a, b) in enumerate(((11, 18), (-11, 18), (11, -18), (-11, -18), (18, 11), (18, -11), (-18, 11), (-18, -11))):
-    boulder(a, b, 1.75, 1100 + k)
+    boulder(a, b, 1.75, 1100 + int(a * 3 + abs(b)))
 # Offering chests on the deck: half-cover between the corner pillars.
 for sa in (-1, 1):
     for sb in (-1, 1):
@@ -1912,21 +1926,21 @@ for (p0, p1, seed) in LANES:
         if any(math.hypot(u - hu, abs(v) - abs(hv)) < hr + 1.6 for hu, hv, hr in HARD):
             continue
         for sv in (1, -1):
-            boulder(u, v * sv, 1.8, 1200 + seed * 20 + k + (sv < 0) * 10)
+            boulder(u, v * sv, 1.8, 1200 + seed * 20 + k)
 # Mirrored pairs fill the outer lanes, the mid and both halves of the
 # east field; a half-wall breaks the west stair's long axis.
 extra = ((47, 22), (32, 14), (27, 40), (43, 41), (-18, 42), (-31, 13), (1.5, 34), (40, 55), (55, 60))
 for k, (a, b) in enumerate(extra):
     if not any(math.hypot(a - hu, b - abs(hv)) < hr + 1.2 for hu, hv, hr in HARD):
         for sb in (1, -1):
-            boulder(a, b * sb, 1.8, 1300 + 2 * k + (sb > 0))
-ruin_wall(-23, -2, -23, 2, 2.2, 340, 1.0)
+            boulder(a, b * sb, 1.8, 1300 + 2 * k)
+ruin_wall(-23, -6, -23, 6, 2.6, 340, 1.0)
 ruin_wall(25, -6, 25, 6, 2.2, 340, 1.0)
 # Standing-height cover where the review found the longest open runs.
 for k, (a, b) in enumerate(((30, 42), (-28, 42), (36, 34), (22, 5), (0, 21), (17, 28), (-16, 29), (12, 40))):
     if not any(math.hypot(a - hu, b - abs(hv)) < hr + 1.0 for hu, hv, hr in HARD):
         for sb in (1, -1):
-            boulder(a, b * sb, 2.0, 1500 + 2 * k + (sb > 0))
+            boulder(a, b * sb, 2.0, 1500 + 2 * k)
 # Compound walls that cut the long lines down the stream valley, the east
 # field and across the garden into 30-50 m pieces. In the valley they run
 # out into the shallows as old weirs, leaving a wading gap.
@@ -1934,7 +1948,7 @@ for sv in (1, -1):
     for k, (a0, b0, a1, b1) in enumerate((
             (-61, 3.5, -46.5, 3.5), (-62, 16, -50.5, 16), (-51.2, 44, -33, 44), (-69, 62, -59.3, 62),
             (38, 38, 58, 38), (60, 12, 74.5, 12), (56, 52, 74.5, 52),
-            (-20, 12.5, -20, 28), (28, 17, 28, 27), (-30, 5, -30, 13), (48, 4, 48, 14))):
+            (-20, 12.5, -20, 28), (28, 17, 28, 27), (-30, 5, -30, 13), (48, 4, 48, 17.5))):
         tsuiji(a0, b0 * sv, a1, b1 * sv, 400 + 2 * k + (sv < 0))
 # The far-west strip beyond the stream: a fourth route of low ruins.
 ruin_wall(-68, -9, -61, -7, 1.6, 341, 0.9)
@@ -1942,7 +1956,7 @@ ruin_wall(-61, 7, -68, 9, 1.6, 342, 0.9)
 for k, (a, b) in enumerate(((-70, 17), (-58, 50))):
     if not any(math.hypot(a - hu, b - abs(hv)) < hr + 1.2 for hu, hv, hr in HARD):
         for sb in (1, -1):
-            boulder(a, b * sb, 1.5, 1400 + 2 * k + (sb > 0))
+            boulder(a, b * sb, 1.5, 1400 + 2 * k)
 # --- Round 4: hard lanes, closed alleys and contested height -------------------------------
 
 
@@ -1977,14 +1991,25 @@ for sv in (1, -1):
     # Cross walls either side of the centre lane cut the north-south runs
     # past the pavilion; others break the east-west runs across the field.
     for (a0, b0, a1, b1, seed) in ((-17, 31, -2.5, 31, 650), (8.5, 31, 22, 31, 651),
-                                   (50, 26, 50, 33, 652), (48, 41.5, 48, 48.5, 653),
+                                   (50, 26, 50, 37.5, 652), (48, 41.5, 48, 48.5, 653),
                                    (-75, 24, -66, 24, 654), (-46, 21, -37, 21, 655), (27, 7, 33, 7, 656),
-                                   (-22, 27, -22, 34, 657), (-31, 27, -31, 34, 658)):
+                                   (-22, 27, -22, 34, 657), (-35, 30, -31.5, 30, 658), (-32.5, 33, -28, 33, 659),
+                                   (-35, 58, -30.4, 58, 660), (65, 33, 65, 45, 662), (-60.5, 62.4, -60.5, 74.5, 663), (-62, 16.4, -62, 23, 664)):
         report_overlap("cross", a0, b0 * sv, a1, b1 * sv)
         ruin_wall(a0, b0 * sv, a1, b1 * sv, 2.3, seed, 0.95)
     # Seal the dead-end NE/SE corner fields behind the compound walls.
     report_overlap("corner", 36.4, 52 * sv, 56, 52 * sv)
     tsuiji(36.4, 52 * sv, 56, 52 * sv, 620)
+# Cover on the centre approach: a standing stone off the stair axis and a
+# low ruin stub, so a runner breaks from the line the deck watches.
+for sv in (1, -1):
+    boulder(-3.5, 42 * sv, 2.0, 1600)
+    boulder(-32.0, 41.5 * sv, 2.0, 1601)
+    ruin_wall(2.0, 26 * sv, 5.5, 26 * sv, 1.2, 661, 1.0)
+    # The stream flank's alley gets hard cover every ~8 m.
+    for k in range(3):
+        t = (k + 0.5) / 3
+        boulder(-25 + (-44 + 25) * t, (41 + (27 - 41) * t) * sv, 1.8, 1610 + k)
 # A stone bank on the stream's east lip, so the wading line no longer
 # overlooks the deck.
 report_overlap("bank", -36, -3.8, -36, 3.8)
@@ -2001,14 +2026,22 @@ for (a, b) in ((24, 12), (12, 24)):
             ruin_wall(u - 2.5 * tu, v - 2.5 * tv, u + 2.5 * tu, v + 2.5 * tv, 1.2, 630 + int(a), 1.0)
 
 
-def perch(u0, u1, v0, v1, h, seed):
-    """A broken gatehouse: open on top, stairs from both halves."""
+def perch(u0, u1, v0, v1, h, seed, inner):
+    """A broken gatehouse: stairs from both halves, a crouch-high parapet
+    towards the deck and a standing wall at its back, so it overlooks its
+    flank and one face of the deck but not the far side of the map."""
     top = plinth(u0, u1, v0, v1, h, seed)
     um = (u0 + u1) / 2
     steps(um, v1, 0, 1, 2.0, top)
     steps(um, v0, 0, -1, 2.0, top)
-    for uu in (u0 + 0.2, u1 - 0.2):  # knee-high broken parapets on the long sides
-        parapet(uu, v0 + 0.3, uu, v1 - 0.3, top, 0.55, seed + int(uu))
+    near, far = (u0 + 0.2, u1 - 0.2) if inner < um else (u1 - 0.2, u0 + 0.2)
+    parapet(near, v0 + 0.3, near, v1 - 0.3, top, 1.0, seed + 1)
+    parapet(far, v0 + 0.3, far, v1 - 0.3, top, 1.8, seed + 2)
+    # Broken standing jambs at the stair heads: cover from the enemy half's
+    # long lines, with the stair gap between them.
+    for vv in (v0 + 0.25, v1 - 0.25):
+        for (a0, a1) in ((u0 + 0.2, um - 1.1), (um + 1.1, u1 - 0.2)):
+            parapet(a0, vv, a1, vv, top, 1.8, seed + 3 + int(a0))
     return top
 
 
@@ -2016,8 +2049,8 @@ def perch(u0, u1, v0, v1, h, seed):
 # east face and both east fields, and a raised weir walk on the far west.
 report_overlap("gatehouse", 53, -3, 53, 3, pad=3.0)
 report_overlap("weir", -64, -2, -64, 2, pad=2.0)
-perch(50.0, 56.0, -3.0, 3.0, 3.5, 640)
-perch(-66.5, -61.5, -2.5, 2.5, 2.4, 641)
+perch(50.0, 56.0, -3.0, 3.0, 2.2, 640, inner=0.0)
+perch(-66.5, -61.5, -2.5, 2.5, 1.3, 641, inner=0.0)
 
 
 def deck_screen(x0, x1, z):
@@ -2518,6 +2551,18 @@ for (pu, pv) in WORN:
                 w *= 0.45
             i = row * N + col
             wear[i] = max(wear[i], int(175 * w))
+
+# Bare, scuffed earth along every wall foot, fainter than the paths.
+for (pu, pv) in FOOT:
+    px, pz = W(pu, pv)
+    c0, r0 = round((px + EDGE) / CELL), round((pz + EDGE) / CELL)
+    for row in range(max(0, r0 - 2), min(N, r0 + 3)):
+        for col in range(max(0, c0 - 2), min(N, c0 + 3)):
+            xx, zz = -EDGE + col * CELL, -EDGE + row * CELL
+            fray = 0.4 * math.sin(xx * 1.3 + zz * 1.1) * math.cos(zz * 0.9 - xx * 1.4)
+            w = 1 - smoothstep(0.6 + fray, 2.4 + fray, math.hypot(xx - px, zz - pz))
+            i = row * N + col
+            wear[i] = max(wear[i], int(115 * w))
 
 # Every near cherry's wood is one bundled model placed at the origin (#841).
 models.append({"name": "cherry_wood", "pos": [0, 0, 0], "rot": IDENTITY, "scale": [1, 1, 1]})
