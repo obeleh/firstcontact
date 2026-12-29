@@ -2398,7 +2398,17 @@ fn spawn_doors(
                 let pose = Transform::from_translation(p.centre)
                     .with_rotation(Quat::from_rotation_z(p.tilt))
                     .with_scale(p.size);
-                (finish(p.finish), pose)
+                // Grained joinery tiles the plank texture at its world
+                // period and carries tangents for the depth map.
+                let grained = matches!(p.finish, super::door_art::Finish::Paint(_)) && !door.painted;
+                let material = finish(p.finish);
+                let mesh = if grained {
+                    super::parallax::register(commands.commands_mut(), material.id(), path, period);
+                    meshes.add(tiled_box(p.size / period))
+                } else {
+                    cube.clone()
+                };
+                (material, mesh, pose)
             })
             .collect();
         // The leaf stands unscaled so the parts keep their shape; the slab
@@ -2411,8 +2421,8 @@ fn spawn_doors(
                     MeshMaterial3d(slab),
                     Transform::from_scale(leaf.size),
                 ));
-                for (material, pose) in parts {
-                    leaf_parts.spawn((Mesh3d(cube.clone()), MeshMaterial3d(material), pose));
+                for (material, mesh, pose) in parts {
+                    leaf_parts.spawn((Mesh3d(mesh), MeshMaterial3d(material), pose));
                 }
             });
     }
@@ -3025,6 +3035,7 @@ fn spawn_details(
     let mut cone = None;
     let mut wedge = None;
     let mut rounded = None;
+    let mut staved = None;
     let far_cylinder = meshes.add(Cylinder::new(0.5, 1.).mesh().resolution(10));
     let far_sphere = meshes.add(Sphere::new(0.5).mesh().uv(8, 6));
     let mut tiled = std::collections::HashMap::new();
@@ -3271,6 +3282,21 @@ fn spawn_details(
                 })
                 .clone(),
             Shape::Half { source, face } => meshes.add(half_mesh(source, face)),
+            // A planked rounded cylinder is a cask: its boards run along
+            // the axis as staves instead of round it as hoops.
+            Shape::RoundedCylinder if m.texture == Some(Texture::Planks) => staved
+                .get_or_insert_with(|| {
+                    let mut cask = rounded_cylinder();
+                    if let Some(bevy::mesh::VertexAttributeValues::Float32x2(uv)) =
+                        cask.attribute_mut(Mesh::ATTRIBUTE_UV_0)
+                    {
+                        for point in uv.iter_mut() {
+                            *point = [point[1], point[0] * 1.4];
+                        }
+                    }
+                    meshes.add(cask)
+                })
+                .clone(),
             Shape::RoundedCylinder => rounded
                 .get_or_insert_with(|| meshes.add(rounded_cylinder()))
                 .clone(),
