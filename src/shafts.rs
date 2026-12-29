@@ -16,7 +16,9 @@ use super::atmosphere::Sky;
 use super::scene::Detail;
 use super::settings::{Settings, Shafts};
 use crate::weather::Atmosphere;
+use bevy::camera::primitives::{Aabb, Frustum};
 use bevy::light::{FogVolume, VolumetricFog};
+use bevy::math::Vec3A;
 use bevy::prelude::*;
 
 /// The world-wide haze volume, unlike a grenade's smoke or blast cloud.
@@ -109,6 +111,18 @@ struct Forced(Option<Shafts>);
 
 /// The world camera, never the haze volume it carries.
 type WorldCamera = (With<Camera3d>, Without<WorldHaze>);
+type SmokeCloud = (With<FogVolume>, Without<WorldHaze>);
+
+// Each volume fills a transformed unit cube. Keep the full step count
+// even if only a corner is visible. A cloud behind or outside the view
+// cannot affect the image and needn't raise the cost of the entire sky.
+fn reaches_view(frustum: &Frustum, pose: &Transform) -> bool {
+    let bounds = Aabb {
+        center: Vec3A::ZERO,
+        half_extents: Vec3A::splat(0.5),
+    };
+    frustum.intersects_obb(&bounds, &pose.compute_affine(), true, false)
+}
 
 // March fewer samples through faint, uniform air. Keep the fine spacing
 // for bright shafts (default daylight is 71% of a clear sunset) and for
@@ -133,18 +147,26 @@ fn apply(
     forced: Res<Forced>,
     detail: Res<Detail>,
     sky: Option<Res<Sky>>,
-    mut camera: Query<(&Transform, &mut VolumetricFog), WorldCamera>,
-    smoke: Query<(), (With<FogVolume>, Without<WorldHaze>)>,
+    mut camera: Query<(&Transform, &Projection, &mut VolumetricFog), WorldCamera>,
+    smoke: Query<(&Transform, Has<ChildOf>), SmokeCloud>,
     mut volume: Query<(Entity, &mut Transform, &mut FogVolume), With<WorldHaze>>,
 ) {
-    let Ok((eye, mut fog)) = camera.single_mut() else {
+    let Ok((eye, lens, mut fog)) = camera.single_mut() else {
         return;
     };
     let choice = forced.0.unwrap_or(settings.light_shafts());
     let wanted = sky.as_deref().and_then(|sky| {
         let haze = haze(&sky.now)?;
         let glow = sky.now.sun_illuminance * haze.light * haze.density;
-        Some((steps(choice, *detail, glow, !smoke.is_empty())?, haze))
+        let visible = !smoke.is_empty() && {
+            // This runs before transform propagation. Read this frame's
+            // camera pose and conservatively keep any parented volumes.
+            let frustum = lens.compute_frustum(&GlobalTransform::from(*eye));
+            smoke
+                .iter()
+                .any(|(pose, parented)| parented || reaches_view(&frustum, pose))
+        };
+        Some((steps(choice, *detail, glow, visible)?, haze))
     });
     let Some((steps, haze)) = wanted else {
         for (entity, ..) in &volume {
@@ -246,6 +268,25 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn smoke_at_the_edge_or_around_the_eye_keeps_the_fine_raymarch() {
+        let frustum = Projection::Perspective(PerspectiveProjection {
+            aspect_ratio: 1.,
+            fov: std::f32::consts::FRAC_PI_2,
+            ..default()
+        })
+        .compute_frustum(&GlobalTransform::IDENTITY);
+        let cloud = |x, z| Transform::from_xyz(x, 0., z).with_scale(Vec3::splat(4.));
+        assert!(reaches_view(&frustum, &cloud(0., 0.)));
+        assert!(reaches_view(&frustum, &cloud(0., -10.)));
+        assert!(reaches_view(&frustum, &cloud(13., -10.)));
+        assert!(!reaches_view(&frustum, &cloud(16., -10.)));
+        assert!(!reaches_view(&frustum, &cloud(0., 10.)));
+        // A wide box can overlap every side plane behind the eye.
+        let behind = Transform::from_xyz(0., 0., 4.).with_scale(vec3(16., 16., 2.));
+        assert!(!reaches_view(&frustum, &behind));
     }
 
     #[test]
