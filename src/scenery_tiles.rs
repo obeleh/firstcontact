@@ -55,8 +55,7 @@ pub(super) fn partition(
     nodes: Query<(&Transform, &ChildOf, Option<&Visibility>)>,
     ground: Query<(Entity, &Mesh3d, &ChildOf), With<Ground>>,
     parts: Query<(&Mesh3d, &MeshMaterial3d<StandardMaterial>)>,
-    materials: Res<Assets<StandardMaterial>>,
-    mut meshes: ResMut<Assets<Mesh>>,
+    (materials, mut meshes): (Res<Assets<StandardMaterial>>, ResMut<Assets<Mesh>>),
     mut commands: Commands,
 ) {
     let mut cache = HashMap::new();

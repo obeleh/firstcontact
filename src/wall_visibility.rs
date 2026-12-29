@@ -342,15 +342,14 @@ pub(super) fn cull(
     });
 }
 
+type CullablePlant = (With<super::scene::TerrainPlant>, Without<NoFrustumCulling>);
+
 /// Only trim the camera list. A plant behind a hill can still cast a visible
 /// shadow, and the simulation must keep all cover and collision data.
 pub(super) fn cull_ground_plants(
     map: Res<crate::sim::Range>,
     mut camera: Single<(&GlobalTransform, &mut VisibleEntities), With<Camera3d>>,
-    plants: Query<
-        (&Aabb, &GlobalTransform),
-        (With<super::scene::TerrainPlant>, Without<NoFrustumCulling>),
-    >,
+    plants: Query<(&Aabb, &GlobalTransform), CullablePlant>,
 ) {
     let Some(terrain) = &map.5.terrain else {
         return;
