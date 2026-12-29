@@ -317,6 +317,8 @@ mod client {
             Texture::Limewash => "limewash.png",
             Texture::Casement => "casement.png",
             Texture::Shopfront => "shopfront.png",
+            Texture::LogEnds => "log-ends.png",
+            Texture::Rubble => "rubble.png",
             Texture::Hills | Texture::Canal | Texture::Alps => "gallery.jpg",
         };
         // Models outside FILES ship with the game, leaving the wire catalog intact.

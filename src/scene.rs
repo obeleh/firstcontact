@@ -661,7 +661,24 @@ pub(super) fn resize_world(
     detail: Res<Detail>,
     dynamic: Res<dynamic_res::DynamicRes>,
     mut images: ResMut<Assets<Image>>,
+    #[cfg(target_os = "macos")] camera: Single<Entity, With<Camera3d>>,
+    #[cfg(target_os = "macos")] mut commands: Commands,
+    #[cfg(target_os = "macos")] mut was_performance: Local<Option<bool>>,
 ) {
+    #[cfg(target_os = "macos")]
+    {
+        let performance = *detail == Detail::Performance;
+        if was_performance
+            .replace(performance)
+            .is_some_and(|was| was != performance)
+        {
+            // The direct MSAA resolve can corrupt geometry on Metal when a
+            // live preset switch changes the world's render path.
+            commands
+                .entity(*camera)
+                .remove::<bevy::core_pipeline::direct_output::DirectOutput>();
+        }
+    }
     let size = world_size(window.physical_size(), *detail, dynamic.scale);
     if images.get(&target.0).is_some_and(|im| im.size() != size) {
         *images.get_mut(&target.0).unwrap() = world_texture(size);
@@ -2495,6 +2512,8 @@ fn texture_asset_path(tex: &crate::sim::maps::Texture) -> &'static str {
         Texture::Limewash => "limewash.png",
         Texture::Casement => "casement.png",
         Texture::Shopfront => "shopfront.png",
+        Texture::LogEnds => "log-ends.png",
+        Texture::Rubble => "rubble.png",
         Texture::Hills | Texture::Canal | Texture::Alps => "gallery.jpg",
     }
 }
@@ -3293,6 +3312,7 @@ fn spawn_details(
     let mut cone = None;
     let mut wedge = None;
     let mut rounded = None;
+    let mut staved = None;
     let far_cylinder = meshes.add(Cylinder::new(0.5, 1.).mesh().resolution(10));
     let far_sphere = meshes.add(Sphere::new(0.5).mesh().uv(8, 6));
     let mut tiled = std::collections::HashMap::new();
@@ -3380,6 +3400,10 @@ fn spawn_details(
                 base_color_texture: texture.map(|path| load_repeating_texture(assets, path)),
                 normal_map_texture: if pantile {
                     Some(load_tiled_image(assets, "pantile-normal.png", false))
+                } else if m.texture == Some(Texture::LogEnds) {
+                    Some(load_tiled_image(assets, "log-ends-normal.png", false))
+                } else if m.texture == Some(Texture::Rubble) {
+                    Some(load_tiled_image(assets, "rubble-normal.png", false))
                 } else {
                     (m.texture == Some(Texture::Pool))
                         .then(|| load_tiled_image(assets, "pool-normal.png", false))
@@ -3573,6 +3597,21 @@ fn spawn_details(
                 })
                 .clone(),
             Shape::Half { source, face } => meshes.add(half_mesh(source, face)),
+            // A planked rounded cylinder is a cask: its boards run along
+            // the axis as staves instead of round it as hoops.
+            Shape::RoundedCylinder if m.texture == Some(Texture::Planks) => staved
+                .get_or_insert_with(|| {
+                    let mut cask = rounded_cylinder();
+                    if let Some(bevy::mesh::VertexAttributeValues::Float32x2(uv)) =
+                        cask.attribute_mut(Mesh::ATTRIBUTE_UV_0)
+                    {
+                        for point in uv.iter_mut() {
+                            *point = [point[1], point[0] * 1.4];
+                        }
+                    }
+                    meshes.add(cask)
+                })
+                .clone(),
             Shape::RoundedCylinder => rounded
                 .get_or_insert_with(|| meshes.add(rounded_cylinder()))
                 .clone(),
@@ -3868,7 +3907,7 @@ fn build_batched_surface_mesh(solids: &[&crate::sim::Solid], period: f32, map: &
     let mut indices = Vec::with_capacity(icap);
 
     // Bound the extra vertices and footprint passes even on custom maps.
-    let mut streets = 7;
+    let mut streets = 10;
     for s in solids {
         let tint = soft_surface_tint(s.color).to_linear();
         let inv_period = 1. / period.max(0.25);
@@ -3921,11 +3960,24 @@ fn build_batched_surface_mesh(solids: &[&crate::sim::Solid], period: f32, map: &
                     let point = origin + vec3(c as f32, 0., r as f32);
                     let patina = (point.x * 0.49 + (point.z * 0.73).sin()).cos()
                         * (point.z * 0.83 + point.x * 0.21).sin();
-                    let shade = contact * (0.87 + patina * 0.21);
+                    // Broad patches tens of metres across where the setts
+                    // were relaid from another quarry or worn by traffic:
+                    // warmer and lighter, or cooler and darker.
+                    let relaid = (point.x * 0.071 + 1.3).sin() * (point.z * 0.053).cos()
+                        + 0.6 * ((point.x + point.z) * 0.031 + 0.4).sin();
+                    let shade = contact * (0.86 + patina * 0.15 + relaid * 0.07);
+                    let warm = 0.035 * relaid;
+                    // Moss and silt in the joints along the walls' feet.
+                    let moss = ((1. - contact) / 0.3).clamp(0., 1.);
                     positions.push(point.to_array());
                     normals.push(Vec3::Y.to_array());
                     uvs.push((point.xz() * inv_period).to_array());
-                    colors.push([shade * tint.red, shade * tint.green, shade * tint.blue, 1.]);
+                    colors.push([
+                        shade * tint.red * (1. + warm) * (1. - 0.1 * moss),
+                        shade * tint.green * (1. + 0.04 * moss),
+                        shade * tint.blue * (1. - warm) * (1. - 0.14 * moss),
+                        1.,
+                    ]);
                     if c + 1 < cols && r + 1 < rows {
                         let a = base + idx as u32;
                         let b = a + cols as u32;
@@ -6483,6 +6535,8 @@ mod tests {
             "limewash.png",
             "casement.png",
             "shopfront.png",
+            "log-ends.png",
+            "rubble.png",
             "pantile.png",
         ];
         let mut missing = std::collections::BTreeSet::new();
