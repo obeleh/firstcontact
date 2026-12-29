@@ -2424,6 +2424,11 @@ pub fn bytes(level: Level) -> io::Result<Arc<[u8]>> {
     cached(level).map(|c| c.bytes.clone())
 }
 
+/// Get the selected layout's scene without building another simulation world.
+pub fn visual_scene(level: Level) -> io::Result<Option<String>> {
+    Ok(cached(level)?.map.visual_scene.clone())
+}
+
 /// Build a `Range` from the cached parsed data.
 pub fn load(level: Level) -> io::Result<Range> {
     cached(level)?.map.to_range(level)

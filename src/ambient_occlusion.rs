@@ -10,7 +10,6 @@
 //! removes what it added and leaves what TAA needs, so the default renderer
 //! costs nothing extra.
 use super::scene::{AntiAliasing, Detail, HiddenScenery, WORLD_MSAA};
-#[cfg(test)]
 use super::settings::Occlusion;
 use bevy::anti_alias::smaa::{Smaa, SmaaPreset};
 use bevy::core_pipeline::prepass::{DepthPrepass, NormalPrepass};
@@ -22,15 +21,20 @@ use bevy::prelude::*;
 const THICKNESS: f32 = 0.2;
 
 /// The occlusion for a preset; `None` while the setting is off.
-pub fn occlusion(on: bool, detail: Detail) -> Option<ScreenSpaceAmbientOcclusion> {
-    on.then_some(ScreenSpaceAmbientOcclusion {
-        quality_level: match detail {
-            Detail::Performance => ScreenSpaceAmbientOcclusionQualityLevel::Low,
-            Detail::High | Detail::Native => ScreenSpaceAmbientOcclusionQualityLevel::Medium,
-        },
-        constant_object_thickness: THICKNESS,
-        ..default()
-    })
+fn occlusion(choice: Occlusion, detail: Detail) -> Option<ScreenSpaceAmbientOcclusion> {
+    let lighter =
+        detail == Detail::Performance || (choice == Occlusion::Auto && detail.apple_high());
+    choice
+        .enabled(detail)
+        .then_some(ScreenSpaceAmbientOcclusion {
+            quality_level: if lighter {
+                ScreenSpaceAmbientOcclusionQualityLevel::Low
+            } else {
+                ScreenSpaceAmbientOcclusionQualityLevel::Medium
+            },
+            constant_object_thickness: THICKNESS,
+            ..default()
+        })
 }
 
 /// Edge anti-aliasing that replaces MSAA while occlusion is on; none when
@@ -70,7 +74,7 @@ pub(super) fn apply(
 ) {
     let (entity, mut msaa, current, current_smaa, depth, normal) = camera.into_inner();
     let taa = *aa == AntiAliasing::Taa;
-    match occlusion(settings.ambient_occlusion().enabled(*detail), *detail) {
+    match occlusion(settings.ambient_occlusion(), *detail) {
         Some(wanted) => {
             let mut camera = commands.entity(entity);
             if current != Some(&wanted) {
@@ -113,9 +117,18 @@ mod tests {
 
     #[test]
     fn occlusion_follows_the_setting_and_preset_and_off_restores_msaa() {
-        assert!(occlusion(false, Detail::High).is_none());
-        let high = occlusion(true, Detail::High).unwrap();
-        let low = occlusion(true, Detail::Performance).unwrap();
+        assert!(occlusion(Occlusion::Off, Detail::High).is_none());
+        let high = occlusion(Occlusion::On, Detail::High).unwrap();
+        let low = occlusion(Occlusion::On, Detail::Performance).unwrap();
+        let auto = occlusion(Occlusion::Auto, Detail::High).unwrap();
+        assert_eq!(
+            auto.quality_level,
+            if Detail::High.apple_high() {
+                low.quality_level
+            } else {
+                high.quality_level
+            }
+        );
         assert_eq!(
             high.quality_level,
             ScreenSpaceAmbientOcclusionQualityLevel::Medium

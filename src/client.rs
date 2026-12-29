@@ -119,6 +119,8 @@ mod parallax;
 mod raw_mouse;
 #[path = "scene.rs"]
 mod scene;
+#[path = "scenery_tiles.rs"]
+mod scenery_tiles;
 #[path = "scoreboard.rs"]
 mod scoreboard;
 #[path = "server_controls.rs"]
@@ -1119,13 +1121,14 @@ fn launch(
     app.add_systems(
         PostUpdate,
         (
-            wall_visibility::cull
+            (wall_visibility::cull, wall_visibility::cull_ground_plants)
+                .chain()
                 .after(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
             wall_visibility::fit_shadows
                 .after(bevy::light::SimulationLightSystems::UpdateLightFrusta)
                 .before(bevy::light::SimulationLightSystems::CheckLightVisibility),
             wall_visibility::shadow_detail
-                .after(wall_visibility::cull)
+                .after(wall_visibility::cull_ground_plants)
                 .after(bevy::light::SimulationLightSystems::CheckLightVisibility),
         ),
     );
@@ -1454,7 +1457,7 @@ fn launch(
                 scene::tree_lods.after(display),
                 scene::mesh_details.after(display),
                 meadow::stream.after(scene::scenery).after(display),
-                scene::shadowless_meshes,
+                scene::plant_shadow_meshes,
                 scene::shadow_quality,
                 ambient_occlusion::apply.after(scene::apply_occlusion_culling),
                 (
@@ -1469,6 +1472,8 @@ fn launch(
         );
     debug_geometry::configure(&mut app);
     watch::configure(&mut app);
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    scene::configure_draws(&mut app, hidden_scenery);
     frame_log::install(&mut app, offscreen);
     frame_log::heartbeat(&mut app);
     warn_if_translated(&mut app);

@@ -79,6 +79,33 @@ pub(super) struct HiddenScenery {
     pub cull: bool,
 }
 
+fn direct_output() -> bool {
+    !std::env::var("FC_STOCK_RENDERER").is_ok_and(|v| v == "1")
+}
+
+/// Keep GPU instancing but issue the draws directly on Apple silicon.
+/// A camera-only override misses the six independent views of each point
+/// light shadow. Limit the mode after Bevy has detected GPU capabilities.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub(super) fn configure_draws(app: &mut App, hidden: HiddenScenery) {
+    use bevy::render::{
+        RenderApp, RenderStartup,
+        batching::gpu_preprocessing::{GpuPreprocessingMode, GpuPreprocessingSupport},
+        init_gpu_resource,
+    };
+    // Occlusion culling uses the GPU-generated indirect draw counts.
+    if hidden.cull || !direct_output() {
+        return;
+    }
+    app.sub_app_mut(RenderApp).add_systems(
+        RenderStartup,
+        (|mut support: ResMut<GpuPreprocessingSupport>| {
+            support.max_supported_mode = support.min(GpuPreprocessingMode::PreprocessingOnly);
+        })
+        .after(init_gpu_resource::<GpuPreprocessingSupport>),
+    );
+}
+
 /// Puts Bevy's GPU occlusion culling on the world camera when
 /// [`HiddenScenery`] asks for it. Meshes that last frame's depth proves
 /// hidden are skipped, and any that turn out visible are still drawn in the
@@ -103,11 +130,12 @@ pub(super) fn apply_occlusion_culling(
     }
 }
 
-/// Shadow map size for a detail preset; Performance halves it.
+/// Apple silicon High keeps the normal shadow range with a smaller atlas.
 pub(super) fn shadow_map_size(detail: Detail) -> usize {
-    match detail {
-        Detail::Performance => SHADOW_MAP_SIZE / 2,
-        Detail::High | Detail::Native => SHADOW_MAP_SIZE,
+    if detail == Detail::Performance || detail.apple_high() {
+        SHADOW_MAP_SIZE / 2
+    } else {
+        SHADOW_MAP_SIZE
     }
 }
 
@@ -122,7 +150,7 @@ impl ShadowBudget {
     // A wider search produces visible grain on sunlit walls with MSAA.
     // Keep the cheaper fixed filter whenever we reduce shadow resolution.
     fn sun_soft_shadow_size(&self, detail: Detail) -> Option<f32> {
-        (!self.reduced && detail != Detail::Performance).then_some(3.0)
+        (!self.reduced && shadow_map_size(detail) == SHADOW_MAP_SIZE).then_some(3.0)
     }
 
     fn update(&mut self, target: Option<u16>, dt: f32) {
@@ -149,25 +177,41 @@ impl ShadowBudget {
     }
 }
 
+fn shadow_filter(detail: Detail) -> bevy::light::ShadowFilteringMethod {
+    if detail.apple_high() {
+        bevy::light::ShadowFilteringMethod::Gaussian3x3
+    } else {
+        default()
+    }
+}
+
 pub(super) fn shadow_quality(
     detail: Res<Detail>,
     settings: Res<super::settings::Settings>,
-    time: Res<Time<Real>>,
-    cap: Res<super::frame_cap::FrameCap>,
+    (time, cap): (Res<Time<Real>>, Res<super::frame_cap::FrameCap>),
     mut budget: Local<ShadowBudget>,
     mut lights: Query<(&mut bevy::light::CascadeShadowConfig, &mut DirectionalLight)>,
     mut map: ResMut<bevy::light::DirectionalLightShadowMap>,
+    mut filters: Query<&mut bevy::light::ShadowFilteringMethod, With<Camera3d>>,
 ) {
+    if detail.is_changed() {
+        for mut filter in &mut filters {
+            filter.set_if_neq(shadow_filter(*detail));
+        }
+    }
     let target = if matches!(*detail, Detail::Native) {
         None
     } else {
         settings.dynamic().fps
     };
+    let was_reduced = budget.reduced;
     budget.update(
         target,
         (time.delta_secs() - cap.waited.as_secs_f32()).max(0.),
     );
-    let size = shadow_map_size(*detail) >> usize::from(budget.reduced);
+    // On Apple High the dynamic budget shortens the range without
+    // reducing the contact shadows to a 1024 px map.
+    let size = shadow_map_size(*detail) >> usize::from(budget.reduced && !detail.apple_high());
     if map.size != size {
         map.size = size;
     }
@@ -176,8 +220,8 @@ pub(super) fn shadow_quality(
         if sun.soft_shadow_size != soft_shadow_size {
             sun.soft_shadow_size = soft_shadow_size;
         }
-        if config.bounds.len() != if budget.reduced { 3 } else { 4 } {
-            *config = cascade_config(budget.reduced);
+        if detail.is_changed() || budget.reduced != was_reduced || config.is_added() {
+            *config = cascade_config(*detail, budget.reduced);
         }
     }
 }
@@ -202,10 +246,13 @@ fn shadow_budget_ignores_hitches_and_requires_sustained_headroom() {
         budget.update(Some(60), 0.01);
     }
     assert!(!budget.reduced);
-    assert!(budget.sun_soft_shadow_size(Detail::High).is_some());
     assert_eq!(
-        cascade_config(true).bounds[0],
-        shadow_cascade_config().bounds[0]
+        budget.sun_soft_shadow_size(Detail::High).is_some(),
+        !Detail::High.apple_high()
+    );
+    assert_eq!(
+        cascade_config(Detail::High, true).bounds[0],
+        cascade_config(Detail::High, false).bounds[0]
     );
 }
 /// Meshes under this entity cast no shadow: low ground foliage, whose
@@ -213,18 +260,34 @@ fn shadow_budget_ignores_hitches_and_requires_sustained_headroom() {
 #[derive(Component)]
 pub struct CastsNoShadow;
 
-pub(super) fn shadowless_meshes(
+/// Static planting with bounded wind motion, suitable for terrain occlusion.
+#[derive(Component)]
+pub(super) struct TerrainPlant;
+
+/// All the meshes of a tree share one shadow decision, including its
+/// trunk and wind-blown branches and either of its two model tiers.
+#[derive(Component)]
+pub(super) struct TreeCaster(pub Entity);
+
+pub(super) fn plant_shadow_meshes(
     mut commands: Commands,
     added: Query<Entity, Added<Mesh3d>>,
     parents: Query<&ChildOf>,
     shadowless: Query<(), With<CastsNoShadow>>,
+    trees: Query<(), With<TreeLod>>,
 ) {
     for entity in &added {
-        if parents
-            .iter_ancestors(entity)
-            .any(|ancestor| shadowless.contains(ancestor))
-        {
-            commands.entity(entity).insert(bevy::light::NotShadowCaster);
+        for ancestor in parents.iter_ancestors(entity) {
+            if shadowless.contains(ancestor) {
+                commands
+                    .entity(entity)
+                    .insert((bevy::light::NotShadowCaster, TerrainPlant));
+                break;
+            }
+            if trees.contains(ancestor) {
+                commands.entity(entity).insert(TreeCaster(ancestor));
+                break;
+            }
         }
     }
 }
@@ -462,13 +525,9 @@ pub(super) fn tree_lods(
     }
 }
 
-pub fn shadow_cascade_config() -> bevy::light::CascadeShadowConfig {
-    cascade_config(false)
-}
-
-fn cascade_config(reduced: bool) -> bevy::light::CascadeShadowConfig {
+fn cascade_config(detail: Detail, reduced: bool) -> bevy::light::CascadeShadowConfig {
     bevy::light::CascadeShadowConfigBuilder {
-        num_cascades: if reduced { 3 } else { 4 },
+        num_cascades: if reduced || detail.apple_high() { 3 } else { 4 },
         minimum_distance: 0.1,
         first_cascade_far_bound: 8.5,
         maximum_distance: if reduced { 90. } else { 140. },
@@ -611,6 +670,10 @@ pub(super) enum Detail {
 impl Detail {
     pub const ALL: [Self; 3] = [Self::High, Self::Native, Self::Performance];
 
+    pub(super) fn apple_high(self) -> bool {
+        cfg!(all(target_os = "macos", target_arch = "aarch64")) && self == Self::High
+    }
+
     pub fn parse(name: &str) -> Option<Self> {
         Self::ALL
             .into_iter()
@@ -738,11 +801,11 @@ fn hit_direction_tracks_view_rotation() {
 pub fn setup(
     window: Single<&Window>,
     detail: Res<Detail>,
+    (wardrobe, assets): (Res<garment::Wardrobe>, Res<AssetServer>),
     mut images: ResMut<Assets<Image>>,
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
-    assets: Res<AssetServer>,
 ) {
     // Diagnostics sit centred along the bottom edge.
     commands
@@ -818,7 +881,7 @@ pub fn setup(
     // These cameras own separate targets. Keep the stock path available for
     // comparison and let Bevy fall back when a pass needs intermediate data.
     use bevy::core_pipeline::direct_output::DirectOutput;
-    let direct = !std::env::var("FC_STOCK_RENDERER").is_ok_and(|v| v == "1");
+    let direct = direct_output();
     let mut ui = commands.spawn((
         Camera2d,
         IsDefaultUiCamera,
@@ -842,11 +905,7 @@ pub fn setup(
     ));
     let flash_assets = muzzle_flash::init_assets(&mut meshes, &mut materials, &mut images);
     commands.insert_resource(flash_assets.clone());
-    commands.insert_resource(wounds::init_assets(
-        &mut meshes,
-        &mut materials,
-        &mut images,
-    ));
+    let wounds = wounds::init_assets(&mut meshes, &mut materials, &mut images);
     let mut camera = commands.spawn((
         Camera3d::default(),
         bevy::light::VolumetricFog {
@@ -862,6 +921,7 @@ pub fn setup(
         // The world renders to an image, so Bevy would otherwise pick the
         // HUD's window camera as the origin for point and spot shadow LODs.
         bevy::camera::ShadowLodOrigin,
+        shadow_filter(*detail),
         WORLD_MSAA,
         bevy::camera::Exposure { ev100: 13.25 },
         Transform::default(),
@@ -879,6 +939,20 @@ pub fn setup(
     }
     camera.with_children(|cam| {
         muzzle_flash::prewarm(cam, &flash_assets);
+        if cfg!(target_os = "macos") {
+            // Both depth biases of the wound decals need a Metal pipeline.
+            cam.spawn(warmup(
+                wounds.quad.clone(),
+                wounds.fabric_materials[0].clone(),
+            ));
+            cam.spawn(warmup(
+                wounds.soak_quad.clone(),
+                wounds.soak_materials[0].clone(),
+            ));
+            impacts::prewarm(cam, &mut meshes, &mut materials);
+            wardrobe.prewarm(cam);
+            cam.spawn(warm_flash_shadows());
+        }
         cam.spawn((Rifle, Transform::default(), Visibility::default()))
             .with_children(|gun| {
                 kit::view(gun, &assets);
@@ -891,8 +965,9 @@ pub fn setup(
         ))
         .with_children(|pair| binoculars::model(pair, &assets, true));
     });
+    commands.insert_resource(wounds);
     commands.spawn((
-        shadow_cascade_config(),
+        cascade_config(*detail, false),
         bevy::light::VolumetricLight,
         DirectionalLight {
             illuminance: 76500.,
@@ -1512,9 +1587,28 @@ fn warm_embassy(
 #[derive(Component)]
 pub(super) struct Warmup(u8);
 
+/// A point light requires six shadow views. Let Metal compile their mesh
+/// variants while loading. Reach beyond the muzzle so nearby scenery and
+/// players contribute, but emit no light and retire it with the samples.
+fn warm_flash_shadows() -> impl Bundle {
+    (
+        Warmup(8),
+        PointLight {
+            intensity: 0.,
+            range: 28.,
+            shadow_maps_enabled: true,
+            ..default()
+        },
+        Transform::from_xyz(0., 0., -1.),
+    )
+}
+
 /// The sample stays behind the camera. It must reach the render queue
 /// without casting a shadow or putting a pixel on screen.
-pub(super) fn warmup(mesh: Handle<Mesh>, material: Handle<StandardMaterial>) -> impl Bundle {
+pub(super) fn warmup<M: bevy::pbr::Material>(
+    mesh: Handle<Mesh>,
+    material: Handle<M>,
+) -> impl Bundle {
     (
         Warmup(8),
         Mesh3d(mesh),
@@ -2722,25 +2816,87 @@ impl MeshDetail {
         let threshold = if was_far { 0.8 } else { 1. };
         distance_squared > (threshold * self.switch_distance).powi(2)
     }
+
+    fn at_distance<'a>(
+        &'a self,
+        d2: f32,
+        current: &Handle<Mesh>,
+        privet: Option<&'a DistantPrivet>,
+    ) -> &'a Handle<Mesh> {
+        if let Some(plant) = privet {
+            // At 1440p a 1.65 m shrub is around 90 px tall at the first
+            // transition and 50 px at the second. Hold each tier on approach.
+            let near = 22. * if current == &self.near { 1. } else { 0.8 };
+            let far = 40. * if current == &plant.mesh { 0.86 } else { 1. };
+            if d2 > (plant.scale * far).powi(2) {
+                &plant.mesh
+            } else if d2 > (plant.scale * near).powi(2) {
+                &self.far
+            } else {
+                &self.near
+            }
+        } else if self.distant(d2, current != &self.near) {
+            &self.far
+        } else {
+            &self.near
+        }
+    }
 }
+
+#[derive(Component)]
+pub(super) struct DistantPrivet {
+    mesh: Handle<Mesh>,
+    scale: f32,
+    full: Handle<foliage::Hedge>,
+    single_pass: Handle<foliage::FarHedge>,
+}
+
+type DetailMesh = (
+    Entity,
+    &'static Transform,
+    &'static MeshDetail,
+    &'static mut Mesh3d,
+    Option<&'static DistantPrivet>,
+    Has<MeshMaterial3d<foliage::FarHedge>>,
+);
 
 pub(super) fn mesh_details(
     meshes: Res<Assets<Mesh>>,
+    preset: Res<Detail>,
+    (aa, hidden, settings): (
+        Res<AntiAliasing>,
+        Res<HiddenScenery>,
+        Res<settings::Settings>,
+    ),
     camera: Single<(&Transform, &Projection), With<Camera3d>>,
-    mut parts: Query<(&Transform, &MeshDetail, &mut Mesh3d)>,
+    mut parts: Query<DetailMesh>,
+    mut commands: Commands,
 ) {
     let scale = distance_scale(camera.1).powi(2);
-    for (pose, detail, mut mesh) in &mut parts {
+    // Temporal AA and GPU occlusion need the complete depth prepass.
+    let single_pass = preset.apple_high()
+        && *aa == AntiAliasing::Msaa
+        && !hidden.cull
+        && settings.ambient_occlusion() == settings::Occlusion::Auto;
+    for (entity, pose, detail, mut mesh, plant, single) in &mut parts {
         let d2 = pose.translation.distance_squared(camera.0.translation) * scale;
-        let far = mesh.0 == detail.far;
-        if detail.distant(d2, far) != far
-            && meshes.contains(if far { &detail.near } else { &detail.far })
-        {
-            mesh.0 = if far {
-                detail.near.clone()
-            } else {
-                detail.far.clone()
-            };
+        let wanted = detail.at_distance(d2, &mesh.0, plant.filter(|_| preset.apple_high()));
+        if &mesh.0 != wanted && meshes.contains(wanted) {
+            mesh.0 = wanted.clone();
+        }
+        if let Some(plant) = plant {
+            let use_single = single_pass && mesh.0 != detail.near;
+            if use_single && !single {
+                commands
+                    .entity(entity)
+                    .remove::<MeshMaterial3d<foliage::Hedge>>()
+                    .insert(MeshMaterial3d(plant.single_pass.clone()));
+            } else if !use_single && single {
+                commands
+                    .entity(entity)
+                    .remove::<MeshMaterial3d<foliage::FarHedge>>()
+                    .insert(MeshMaterial3d(plant.full.clone()));
+            }
         }
     }
 }
@@ -2949,13 +3105,16 @@ fn spawn_map_visuals(
     let cube = meshes.add(Cuboid::default());
     let mut cells = (map.3 == Level::Embassy).then(|| super::wall_visibility::Cells::new(&map.0));
     if let Some(scene_path) = &visuals.visual_scene {
-        commands.spawn((
+        let mut scene = commands.spawn((
             WorldAssetRoot(
                 assets.load(GltfAssetLabel::Scene(0).from_asset(crate::map_art::path(scene_path))),
             ),
             Transform::default(),
             ConvertedScenery,
         ));
+        if cfg!(all(target_os = "macos", target_arch = "aarch64")) && visuals.terrain.is_some() {
+            scene.observe(super::scenery_tiles::partition);
+        }
     }
     if let Some(terrain) = &visuals.terrain {
         let tex_path = texture_asset_path(&terrain.texture);
@@ -3142,6 +3301,7 @@ fn spawn_map_visuals(
             );
         }
         commands.spawn((
+            super::scenery_tiles::Ground,
             Mesh3d(meshes.add(mesh)),
             MeshMaterial3d(mat),
             Transform::default(),
@@ -3197,8 +3357,8 @@ fn spawn_map_visuals(
         }
         if model.name == Model::Privet {
             // The bundled privet is a single vertex-coloured primitive. Share
-            // both meshes and the original material across all hedge plants.
-            let (near, far, material) = privet.get_or_insert_with(|| {
+            // the meshes and the original material across all hedge plants.
+            let (near, far, distant, material) = privet.get_or_insert_with(|| {
                 let mesh = |path| {
                     assets.load::<Mesh>(
                         GltfAssetLabel::Primitive {
@@ -3211,17 +3371,33 @@ fn spawn_map_visuals(
                 (
                     mesh(asset),
                     mesh("privet-far.glb"),
+                    Detail::High.apple_high().then(|| {
+                        (
+                            mesh("privet-distant.glb"),
+                            assets.add(foliage::far_hedge_material()),
+                        )
+                    }),
                     assets.add(super::foliage::hedge_material()),
                 )
             });
+            let scale = pose.scale.abs().max_element();
+            if let Some((mesh, single_pass)) = distant {
+                entity.insert(DistantPrivet {
+                    mesh: mesh.clone(),
+                    scale,
+                    full: material.clone(),
+                    single_pass: single_pass.clone(),
+                });
+            }
             entity.insert((
                 Mesh3d(near.clone()),
                 MeshMaterial3d(material.clone()),
+                TerrainPlant,
                 MeshDetail {
                     near: near.clone(),
                     far: far.clone(),
                     // Switch when a 1.65 m plant spans about 60 px at 1440p.
-                    switch_distance: pose.scale.abs().max_element() * 35.,
+                    switch_distance: scale * 35.,
                 },
             ));
         } else {
@@ -5593,15 +5769,23 @@ fn trees_switch_models_by_distance_without_flickering_at_a_boundary() {
 }
 
 #[test]
-fn the_performance_preset_halves_the_shadow_map() {
-    assert_eq!(shadow_map_size(Detail::High), SHADOW_MAP_SIZE);
+fn high_keeps_full_shadow_range_even_with_a_smaller_atlas() {
+    let high = cascade_config(Detail::High, false);
+    let apple = cfg!(all(target_os = "macos", target_arch = "aarch64"));
+    assert_eq!(high.bounds.len(), if apple { 3 } else { 4 });
+    assert!((high.bounds.last().unwrap() - 140.).abs() < 0.01);
+    assert!((cascade_config(Detail::High, true).bounds.last().unwrap() - 90.).abs() < 0.01);
+    assert_eq!(
+        shadow_map_size(Detail::High),
+        if apple { 2048 } else { 4096 }
+    );
     assert_eq!(shadow_map_size(Detail::Native), SHADOW_MAP_SIZE);
     assert_eq!(shadow_map_size(Detail::Performance), SHADOW_MAP_SIZE / 2);
 }
 
 #[test]
 fn shadow_cascades_and_contact_bias_ground_near_boots_and_reduce_distant_popping() {
-    let cfg = shadow_cascade_config();
+    let cfg = cascade_config(Detail::Native, false);
     assert_eq!(cfg.bounds.len(), 4);
     assert!(
         cfg.bounds[0] <= 9.0,
@@ -6088,7 +6272,106 @@ mod tests {
     }
 
     #[test]
-    fn embassy_warmup_stays_behind_the_camera_and_leaves_no_draws() {
+    fn distant_privet_restores_fine_leaves_in_a_scope_and_on_preset_change() {
+        let meshes = Assets::<Mesh>::default();
+        let detail = MeshDetail {
+            near: meshes.reserve_handle(),
+            far: meshes.reserve_handle(),
+            switch_distance: 35.,
+        };
+        let plant = DistantPrivet {
+            mesh: meshes.reserve_handle(),
+            scale: 1.,
+            full: default(),
+            single_pass: default(),
+        };
+        let level = |distance: f32, current: &Handle<Mesh>| {
+            detail.at_distance(distance.powi(2), current, Some(&plant))
+        };
+        assert_eq!(level(25., &detail.near), &detail.far);
+        assert_eq!(level(45., &detail.far), &plant.mesh);
+        assert_eq!(level(39., &plant.mesh), &plant.mesh);
+        assert_eq!(level(32., &plant.mesh), &detail.far);
+        let scope = Projection::Perspective(PerspectiveProjection {
+            fov: 0.3,
+            ..default()
+        });
+        assert_eq!(
+            level(45. * distance_scale(&scope), &plant.mesh),
+            &detail.near
+        );
+        assert_eq!(
+            detail.at_distance(45. * 45., &plant.mesh, None),
+            &detail.far
+        );
+    }
+
+    #[test]
+    fn distant_privet_restores_the_prepass_for_zoom_taa_and_occlusion() {
+        let mut app = App::new();
+        let mut meshes = Assets::<Mesh>::default();
+        let detail = MeshDetail {
+            near: meshes.add(Cuboid::default()),
+            far: meshes.add(Cuboid::default()),
+            switch_distance: 35.,
+        };
+        let plant = DistantPrivet {
+            mesh: meshes.add(Cuboid::default()),
+            scale: 1.,
+            full: default(),
+            single_pass: default(),
+        };
+        app.insert_resource(meshes)
+            .insert_resource(Detail::High)
+            .insert_resource(settings::Settings::fresh())
+            .init_resource::<AntiAliasing>()
+            .init_resource::<HiddenScenery>()
+            .add_systems(Update, mesh_details);
+        let camera = app.world_mut().spawn(Camera3d::default()).id();
+        let shrub = app
+            .world_mut()
+            .spawn((
+                Mesh3d(detail.near.clone()),
+                MeshMaterial3d(plant.full.clone()),
+                Transform::from_xyz(0., 0., -45.),
+                plant,
+                detail,
+            ))
+            .id();
+        let check = |app: &mut App, single_pass| {
+            app.update();
+            let entity = app.world().entity(shrub);
+            assert_eq!(
+                entity.contains::<MeshMaterial3d<foliage::FarHedge>>(),
+                single_pass
+            );
+            assert_ne!(
+                entity.contains::<MeshMaterial3d<foliage::Hedge>>(),
+                single_pass
+            );
+        };
+        check(&mut app, Detail::High.apple_high());
+        app.world_mut()
+            .entity_mut(camera)
+            .insert(Projection::Perspective(PerspectiveProjection {
+                fov: 0.3,
+                ..default()
+            }));
+        check(&mut app, false);
+        app.world_mut()
+            .entity_mut(camera)
+            .insert(Projection::default());
+        check(&mut app, Detail::High.apple_high());
+        app.insert_resource(AntiAliasing::Taa);
+        check(&mut app, false);
+        app.insert_resource(AntiAliasing::Msaa);
+        check(&mut app, Detail::High.apple_high());
+        app.insert_resource(HiddenScenery { cull: true });
+        check(&mut app, false);
+    }
+
+    #[test]
+    fn warmup_meshes_stay_behind_the_camera_and_no_light_or_draws_remain() {
         use bevy::camera::visibility::{NoFrustumCulling, VisibilityRange};
         use bevy::ecs::system::RunSystemOnce;
         use bevy::light::NotShadowCaster;
@@ -6101,13 +6384,21 @@ mod tests {
             .spawn(Camera3d::default())
             .with_children(|cam| {
                 warm_embassy(cam, &mut meshes, &mut materials);
+                cam.spawn(warm_flash_shadows());
             })
             .id();
         world.flush();
         let samples = world.get::<Children>(camera).unwrap();
-        assert_eq!(samples.len(), 3);
+        assert_eq!(samples.len(), 4);
+        let mut lights = 0;
         for id in samples.iter() {
             let sample = world.entity(id);
+            if let Some(light) = sample.get::<PointLight>() {
+                assert_eq!(light.intensity, 0.);
+                assert!(light.shadow_maps_enabled);
+                lights += 1;
+                continue;
+            }
             assert!(sample.contains::<NoFrustumCulling>());
             assert!(sample.contains::<NotShadowCaster>());
             assert!(sample.get::<Transform>().unwrap().translation.z > 0.);
@@ -6126,6 +6417,7 @@ mod tests {
                 );
             }
         }
+        assert_eq!(lights, 1);
         for _ in 0..8 {
             world.run_system_once(finish_warmup).unwrap();
         }
@@ -6263,6 +6555,7 @@ mod tests {
             .init_asset::<Mesh>()
             .init_asset::<StandardMaterial>()
             .init_asset::<super::super::foliage::Hedge>()
+            .init_asset::<super::super::foliage::FarHedge>()
             .init_asset::<Image>()
             .init_asset::<WorldAsset>()
             .init_asset::<bevy::gltf::Gltf>();
