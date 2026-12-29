@@ -523,6 +523,9 @@ pub enum Texture {
     RedBrick,
     Sandstone,
     Concrete,
+    /// Fine-grained weathered grey stone with no joints, for single
+    /// dressed blocks.
+    Granite,
     Plaster,
     Wood,
     Planks,
@@ -6918,7 +6921,7 @@ mod temple_tests {
         // blockers, the deck screens, the perches, the shrine room, the lane
         // walls, the stream weirs (including the compound walls' weir ends)
         // and the respawn screens.
-        assert!(file.decorations.len() <= 10600, "{}", file.decorations.len());
+        assert!(file.decorations.len() <= 10700, "{}", file.decorations.len());
     }
 
     #[test]

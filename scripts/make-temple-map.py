@@ -106,8 +106,11 @@ def W(u, v):
 
 
 IDENTITY = [0.0, 0.0, 0.0, 1.0]
+# Weathered granite blocks (granite texture, regraded to pale grey): each
+# block its own shade of lichened grey.
+GRANITE_TONES = (0x9CA2A0, 0x86917E, 0xA8A498, 0x8A908C, 0x9AA29C)
 PERIOD = {"concrete": 3.0, "plaster": 2.6, "roof_tile": 1.6, "wood": 1.4, "planks": 2.0, "sandstone": 2.6,
-          "cobblestone": 2.4, "soil": 6.0, "paving": 2.6, "marble": 2.0}
+          "cobblestone": 2.4, "soil": 6.0, "paving": 2.6, "marble": 2.0, "granite": 1.5}
 
 
 def solid(name, pos, size, rot=None, collision_only=False, color=0xFFFFFF):
@@ -343,6 +346,7 @@ def cylinder_between(p0, p1, d, color, rough=0.85, texture=None, **extra):
 
 
 LOGS = []  # (u, v, unit direction in plan, half length) of each fallen trunk
+BOULDERS = []  # (x, z, top, half diagonal) of each boulder's cover box
 
 
 def boulder(u, v, s, seed, heading=None):
@@ -400,6 +404,7 @@ def boulder(u, v, s, seed, heading=None):
         fx, fz = x + math.cos(ang) * 0.55 * s, z + math.sin(ang) * 0.48 * s
         cushion(fx, y - 0.05, fz, 0.9 + 0.5 * r(), 0.55 + 0.3 * r(), seed * 7 + k)
     solid("stone", (x, y + 0.37 * s - 0.2, z), (1.06 * s, 0.74 * s + 0.4, 0.84 * s), yaw, collision_only=True)
+    BOULDERS.append((x, z, y + 0.74 * s, 0.68 * s))
     # The flank rock's box is a step: beside a boulder too tall to climb
     # from the ground it would make a perch, so only small stones keep it.
     if 0.74 * s <= 1.0:
@@ -1051,8 +1056,9 @@ def stepping_stone(u, v, seed):
     r = rand_stream(seed)
     x, z = W(u, v)
     s = 0.91 + 0.41 * r()
-    tint = (0xBBAF97, 0xB1AF9F, 0x838876)[seed % 3]
-    deco("sphere", (x, ground(u, v) - 0.09, z), (s, 0.35, s * (0.72 + 0.22 * r())), tint,
+    # Weathered grey-green, sunk almost flush: pale tints read as pancakes.
+    tint = (0x8A8C7E, 0x7E8276, 0x6E7468)[seed % 3]
+    deco("sphere", (x, ground(u, v) - 0.13, z), (s, 0.35, s * (0.72 + 0.22 * r())), tint,
          0.87, rot=yaw_q(r() * 6.28), texture="concrete", repeats=(0.72, 0.23, 0.61))
 
 
@@ -1546,6 +1552,8 @@ for n in range(22):
             h = (1.36, 0.86, 0.48)[j] + bank_rng() * 0.24
             y = max(WATER_SURFACE - 0.12, ground(pu, pv) - 0.15)
             rock = (0x485253, 0x89908C, 0x465059, 0x6B7370)[(n+j) % 4]
+            if abs(pv) <= 2.0:  # the ford: knee-high at most, so nothing there looks like cover
+                h = min(h, max(0.3, 2 * (WATER_FLOOR + 0.5 - y)))
             deco("sphere", (x, y, z), (w, h, w * 0.58), rock, 0.58, texture="concrete",
                  rot=q_mul(yaw_q(sv * (2.4 * n + j)), ROT_X(side * (0.22 + 0.14*j))), repeats=(0.8, 0.6, 0.8))
             if y + h / 2 - WATER_FLOOR > 0.55 and abs(pv) > 2.0:  # cover that looks like cover is; v=0 stays a ford
@@ -1740,19 +1748,20 @@ def ruin_wall(u0, v0, u1, v1, h, seed, min_frac=0.55):
                     continue
                 mid = (t0 + t1) / 2
                 face = (r() - 0.5) * 0.1
-                tone = (0x8A9090, 0x808786, 0x969A98, 0x777E7C, 0x8B9492)[int(r() * 5)]
+                tone = GRANITE_TONES[int(r() * 5)]
                 bh = ch - 0.008 - (0.14 * r() if c == courses - 1 else 0)
                 # Each stone settled its own way: a slight roll and pitch,
                 # and turned end for end so the grain never repeats.
                 tilt = q_mul(yaw_q(psi + (r() - 0.5) * 0.08 + math.pi * (r() < 0.5)),
                              q_mul(ROT_Z((r() - 0.5) * 0.05), ROT_X((r() - 0.5) * 0.06)))
                 deco("box", (cx + ex * mid + nx * face, y - 0.3 + cys[c] + bh / 2 + 0.004, cz + ez * mid + nz * face),
-                     (t1 - t0 - 0.03, bh, 0.68 + 0.04 * r()), tone, 0.96, rot=tilt, texture="concrete",
-                     repeats=((t1 - t0) / 0.7, bh / 0.7, 0.5))
+                     (t1 - t0 - 0.03, bh, 0.68 + 0.04 * r()), tone, 0.96, rot=tilt, texture="granite",
+                     repeats=((t1 - t0) / 1.5, bh / 1.5, 0.5))
         # Mortar-dark core behind the joints, so gaps read as depth, not sky.
         core_top = y - 0.3 + cys[-1] - 0.16
 
-        deco("box", (cx, (y - 0.3 + core_top) / 2, cz), (seg_len - 0.04, core_top - y + 0.3, 0.6), 0x56554C, 1.0,
+        # Thin enough that no block's face, slumped and turned, dips behind it.
+        deco("box", (cx, (y - 0.3 + core_top) / 2, cz), (seg_len - 0.04, core_top - y + 0.3, 0.42), 0x56554C, 1.0,
              rot=yaw_q(psi), texture="concrete", repeats=(seg_len / 0.7, 1.5, 0.2))
         # Moss along the broken top and a damp, mossy grime band at the foot.
         # Earth and moss washed against the foot, burying the lowest joint.
@@ -1764,7 +1773,7 @@ def ruin_wall(u0, v0, u1, v1, h, seed, min_frac=0.55):
                  repeats=(seg_len / 2.5, 0.05, 0.3))
         # Fallen spalls and weathered stones half sunk at the foot, so the
         # wall stands in its own rubble rather than on clean turf.
-        for _ in range(1 if r() < 0.6 else 0):
+        for _ in range(1 if r() < 0.5 else 0):
             o, sd = (r() - 0.5) * seg_len, (0.62 + 0.25 * r()) * (1 if r() < 0.5 else -1)
             k_ = 0.7 + 0.8 * r()
             models.append({"name": "temple_rock",
@@ -2051,7 +2060,7 @@ def masonry(cx, y0, cz, psi, length, height, depth, seed, tone=None):
             mid = (t0 + t1) / 2
             # Weathered granite, cool enough to cancel the warm concrete
             # scan: the paler set burnt to sandstone in the morning sun.
-            col = tone or (0x8A9090, 0x808786, 0x969A98, 0x777E7C, 0x8B9492)[int(r() * 5)]
+            col = tone or GRANITE_TONES[int(r() * 5)]
             # Hairline joints: a wide open bed joint reads as a black slit,
             # and seen from above as a dark strip lying on the course below.
             bh = ch - 0.008
@@ -2062,7 +2071,8 @@ def masonry(cx, y0, cz, psi, length, height, depth, seed, tone=None):
                  (t1 - t0 - 0.03, bh, depth + 0.03 * r()), col, 0.96,
                  rot=q_mul(yaw_q(psi + (r() - 0.5) * 0.05), ROT_X((r() - 0.5) * 0.05)),
                  # At 0.7 m a tile the scan's pits read as granite grain, not blotches.
-                 texture="concrete", repeats=((t1 - t0) / 0.7, bh / 0.7, 0.5))
+                 texture="concrete" if tone else "granite",
+                 repeats=((t1 - t0) / (0.7 if tone else 1.5), bh / (0.7 if tone else 1.5), 0.5))
 
 
 def plinth(u0, u1, v0, v1, top, seed, name="stone"):
@@ -2135,7 +2145,7 @@ def parapet(u0, v0, u1, v1, y, h, seed):
     solid("stone", (cx, y + h / 2, cz), (L, h, 0.45), yaw_q(psi), collision_only=True)
     # The core only fills the joints: kept under the top course, so no flat
     # grey strip shows along the coping.
-    deco("box", (cx, y + (h - 0.2) / 2, cz), (L - 0.06, h - 0.2, 0.41), 0x56554C, 1.0, rot=yaw_q(psi),
+    deco("box", (cx, y + (h - 0.2) / 2, cz), (L - 0.06, h - 0.2, 0.3), 0x56554C, 1.0, rot=yaw_q(psi),
          texture="concrete", repeats=(L / 0.7, (h - 0.2) / 0.7, 0.5))
     masonry(cx, y, cz, psi, L, h, 0.45, seed)
 
@@ -2162,13 +2172,20 @@ def offering_chest(a, b, along_u, ch=1.25):
 
 # Spawn screens: standing-height ruin walls that break the spawn-to-spawn
 # and deck-to-spawn lines, the gaps offset from both spawn points.
-for (a0, a1, seed) in ((-17, -3, 61), (9, 20, 62)):
+for (a0, a1, seed) in ((-19.5, -3, 61), (9, 21.8, 62)):
     for sv in (1, -1):
         ruin_wall(a0, 52 * sv, a1, 52 * sv, 2.5, seed, 0.92)
+# Hide the court's east flank from the pavilion deck, and break the
+# mid-east lane into short sightlines.
+for sv in (1, -1):
+    ruin_wall(25.0, 52.5 * sv, 30.8, 52.5 * sv, 2.6, 66 + (sv < 0), 0.93)
+    ruin_wall(20.0, 17.0 * sv, 23.5, 17.0 * sv, 2.3, 68 + (sv < 0), 0.93)
+    ruin_wall(20.5, 27.5 * sv, 24.0, 27.5 * sv, 2.3, 70 + (sv < 0), 0.93)
 # A baffle behind each screen's gate, so no line runs through the gap
 # into the court: the path forks round it.
 for sv in (1, -1):
-    ruin_wall(-4, 47.5 * sv, 10, 47.5 * sv, 2.5, 65, 0.95)
+    ruin_wall(-4, 47.5 * sv, 11.5, 47.5 * sv, 2.5, 65, 0.95)
+    ruin_wall(21.3, 55.5 * sv, 26.0, 55.5 * sv, 2.5, 72 + (sv < 0), 0.95)
 # Each reserve pocket gets an L of wall on the side facing its twin.
 for (pu, pv) in POCKET_PLAN:
     sv = 1 if pv > 0 else -1
@@ -2609,7 +2626,7 @@ for sv in (1, -1):
     boulder(-42.0, 12.0 * sv, 1.9, 1700)
     boulder(17.0, 18.0 * sv, 1.9, 1701)
     boulder(55.0, 10.0 * sv, 1.9, 1702)
-    boulder(41.0, 26.0 * sv, 1.9, 1704)
+    boulder(42.5, 27.5 * sv, 1.9, 1704)
     boulder(20.0, 37.0 * sv, 1.9, 1705)
 boulder(73.0, 0.0, 2.0, 1703)
 # A broken stub east of the pavilion's stair cuts the spawn-exit diagonal
@@ -2676,11 +2693,17 @@ _py = ground(_pu, _pv) - 0.3
 deco("box", (_px, _py + 0.7, _pz), (7.0, 1.4, 7.0), 0x8E8C7E, 0.95, texture="concrete", repeats=(10, 2, 10))
 _y = _py + 1.4
 for _k, (_half, _h) in enumerate(((2.6, 3.0), (2.2, 2.6), (1.8, 2.3))):
-    deco("box", (_px, _y + _h / 2, _pz), (2 * _half, _h, 2 * _half), (0xCFC6B0, 0xC8BEA6, 0xCFC6B0)[_k], 0.95,
-         texture="limewash", repeats=(2 * _half / 1.3, _h / 1.3, 2 * _half / 1.3))
+    # Aged vermilion timber walls, the lacquer gone brown, under deep eaves.
+    deco("box", (_px, _y + _h / 2, _pz), (2 * _half, _h, 2 * _half), (0x7A4232, 0x74402F, 0x7A4232)[_k], 0.9,
+         texture="wood", repeats=(2 * _half / 1.4, _h / 1.4, 2 * _half / 1.4))
     _y += _h
-    hip_tier(_px, _pz, _y - 0.1, _half + 1.5, _y + 0.9, _half - 0.4, 0x4A4F52, thick=0.25)
-    _y += 0.6
+    # Each roof a stepped stack of tiled slabs: a wide, thin eave and a
+    # narrower, heavier hip above it.
+    deco("box", (_px, _y + 0.1, _pz), (2 * _half + 2.8, 0.2, 2 * _half + 2.8), 0x3E4245, 0.8, texture="roof_tile",
+         repeats=((2 * _half + 2.8) / 1.6, 0.1, (2 * _half + 2.8) / 1.6))
+    deco("box", (_px, _y + 0.38, _pz), (2 * _half + 1.2, 0.36, 2 * _half + 1.2), 0x4A4F52, 0.8, texture="roof_tile",
+         repeats=((2 * _half + 1.2) / 1.6, 0.2, (2 * _half + 1.2) / 1.6))
+    _y += 0.56
 deco("cylinder", (_px, _y + 2.0, _pz), (0.22, 4.0, 0.22), 0x6B5A3A, 0.5, 0.6)  # the sorin spire, bronze gone brown
 
 print("overlaps:", OVERLAPS)
@@ -3284,6 +3307,11 @@ for i, hi in enumerate(_rocks):
         reach = (math.hypot(hi[4], hi[5]) + math.hypot(lo[4], lo[5])) / 2 + 1.0
         if math.hypot(hi[0] - lo[0], hi[1] - lo[1]) < reach and lo[3] > hi[3] - 1.05:
             lo[3] = hi[3] - 1.05
+# The same against each boulder's own cover box: a rock beside it is no step.
+for lo in _rocks:
+    for (bx, bz, btop, bhalf) in BOULDERS:
+        if math.hypot(bx - lo[0], bz - lo[1]) < bhalf + math.hypot(lo[4], lo[5]) / 2 + 1.0 and lo[3] > btop - 1.05:
+            lo[3] = btop - 1.05
 for cx, cz, gy, yt, sx_, sz_, psi in _rocks:
     if yt < gy + 0.3:
         continue

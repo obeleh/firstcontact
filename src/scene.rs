@@ -2455,6 +2455,7 @@ fn texture_asset_path(tex: &crate::sim::maps::Texture) -> &'static str {
         Texture::RedBrick => "red_brick_03.jpg",
         Texture::Sandstone => "old_sandstone_02.jpg",
         Texture::Concrete => "cracked_concrete_wall.jpg",
+        Texture::Granite => "rock_01.jpg",
         Texture::Plaster => "clay_plaster.jpg",
         Texture::Wood => "wood.jpg",
         Texture::Planks => "wood_plank_wall.jpg",
@@ -3499,7 +3500,7 @@ fn spawn_details(
             }
             Shape::Box
                 if visuals.name == "temple"
-                    && matches!(m.texture, Some(Texture::Concrete | Texture::Limewash)) =>
+                    && matches!(m.texture, Some(Texture::Concrete | Texture::Granite | Texture::Limewash)) =>
             {
                 let plaster = m.texture == Some(Texture::Limewash);
                 let r = prop.texture_repeats.unwrap_or([1.; 3]);
