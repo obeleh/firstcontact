@@ -17,7 +17,7 @@ Footsteps were excerpted, filtered, faded and level adjusted from these [CC0](ht
 Additional Poly Haven assets under the same CC0 terms (use, modification and redistribution permitted, attribution optional). Selected model variants are simplified with gltfpack and repositioned for instancing.
 
 - [Fir Tree 01](https://polyhaven.com/a/fir_tree_01) and [Grass Medium 01](https://polyhaven.com/a/grass_medium_01) — Rob Tuytel and Rico Cilliers
-- [Rock 07](https://polyhaven.com/a/rock_07) — Jenelle van Heerden
+- [Rock 07](https://polyhaven.com/a/rock_07) — Jenelle van Heerden. `temple-rock.glb` is the same scan with its albedo regraded to lichened grey-green granite by `scripts/make-temple-rock.py`.
 - [Red Brick 03](https://polyhaven.com/a/red_brick_03) — Rob Tuytel
 - [Weathered Brown Planks](https://polyhaven.com/a/weathered_brown_planks) — Dimitrios Savva and Rico Cilliers
 - [Shrub 01](https://polyhaven.com/a/shrub_01) — Rico Cilliers

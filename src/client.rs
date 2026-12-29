@@ -3696,7 +3696,7 @@ mod tests {
             serde_json::from_slice(&std::fs::read("assets/maps/temple.map.json").unwrap()).unwrap();
         let map = file.to_range(Level::Castle).unwrap();
         // Where #844 was reported, wading in the stream.
-        let feet = vec3(-17.04, map.surface_height(-17.04, 37.84).unwrap(), 37.84);
+        let feet = vec3(-17.04, map.surface_height(-17.04, 49.73).unwrap(), 49.73);
         assert_eq!(footstep_bank(&map, feet), Some(SPLASH));
         for index in 0..4 {
             for distance in [0., 6.] {
@@ -3777,7 +3777,7 @@ mod tests {
             serde_json::from_slice(&std::fs::read("assets/maps/temple.map.json").unwrap()).unwrap();
         let map = file.to_range(Level::Castle).unwrap();
         let feet = |x, z| vec3(x, map.surface_height(x, z).unwrap(), z);
-        for deck in [feet(-24., 43.5), feet(27., 51.5)] {
+        for deck in [feet(-25., 51.86), feet(25., 51.86)] {
             assert_eq!(map.ground_surface(deck), Some("bank"));
             // Walking and running over the deck creak like boards (#843).
             assert_eq!(footstep_bank(&map, deck), Some(BOARDS));
@@ -3797,7 +3797,7 @@ mod tests {
         assert_eq!(footstep_bank(&map, feet(15., 0.)), Some(LEAVES));
         assert_eq!(footstep_bank(&map, feet(0., 44.6)), Some(SPLASH));
         // Walk next to the stone altar at the centre of the deck.
-        assert_eq!(footstep_bank(&map, vec3(4., 1.23, 1.)), Some(BOARDS));
+        assert_eq!(footstep_bank(&map, vec3(4., 2.03, 1.)), Some(BOARDS));
     }
 
     #[test]

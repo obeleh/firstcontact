@@ -2492,6 +2492,7 @@ fn texture_asset_path(tex: &crate::sim::maps::Texture) -> &'static str {
         Texture::RedBrick => "red_brick_03.jpg",
         Texture::Sandstone => "old_sandstone_02.jpg",
         Texture::Concrete => "cracked_concrete_wall.jpg",
+        Texture::Granite => "temple-granite.jpg",
         Texture::Plaster => "clay_plaster.jpg",
         Texture::Wood => "wood.jpg",
         Texture::Planks => "wood_plank_wall.jpg",
@@ -2991,27 +2992,101 @@ fn spawn_map_visuals(
         if visuals.name == "temple" && terrain.texture == Texture::Soil {
             // Patchy moss in the garden. Anchor colour variation in metres so
             // the damp hollows stay in place across texture repeats.
+            let normals: Vec<[f32; 3]> = mesh
+                .attribute(Mesh::ATTRIBUTE_NORMAL)
+                .unwrap()
+                .as_float3()
+                .unwrap()
+                .to_vec();
             let tint: Vec<_> = mesh
                 .attribute(Mesh::ATTRIBUTE_POSITION)
                 .unwrap()
                 .as_float3()
                 .unwrap()
                 .iter()
-                .map(|&[x, y, z]| {
+                .zip(normals)
+                .map(|(&[x, y, z], n)| {
                     let fleck =
                         (x * 0.79 + (z * 0.54).sin()).cos() * (z * 1.14 + (x * 0.4).cos()).sin();
                     let patch = (x * 0.25 + z * 0.12 + fleck).sin() * (z * 0.42 - x * 0.09).cos();
-                    let damp = (-y * 1.7).clamp(0., 1.);
-                    let light = 1.0 + 0.37 * fleck + 0.43 * patch - 0.25 * damp;
-                    [
-                        light * (1. + 0.16 * patch),
-                        light,
-                        light * (0.89 - 0.18 * patch),
-                        1.,
-                    ]
+                    // Wet, darker banks where the ground drops to the stream.
+                    let damp = ((0.3 - y) * 1.6).clamp(0., 1.);
+                    // Broad drifts of drier, browner turf and darker damp
+                    // moss over tens of metres break the carpet at range.
+                    let drift = (x * 0.047 + (z * 0.031).sin() * 2.1).sin()
+                        * (z * 0.053 - (x * 0.029).cos() * 1.7).cos();
+                    let dry = drift.max(0.);
+                    let lush = (-drift).max(0.);
+                    let light =
+                        (1.0 + 0.37 * fleck + 0.43 * patch - 0.38 * damp) * (1. - 0.16 * lush);
+                    // Cool the moss away from the ochre carpet it read as:
+                    // living moss is green, browning only in the dry drifts.
+                    let mut rgb = [
+                        light * (0.86 + 0.14 * patch + 0.2 * dry),
+                        light * (1.02 - 0.04 * dry),
+                        light * (0.84 - 0.16 * patch - 0.1 * dry),
+                    ];
+                    // Beyond the garden the slopes climb into dark conifer
+                    // forest, with grey rock on the steep faces and spurs.
+                    let outside = ((x.abs().max(z.abs()) - 80.) / 25.).clamp(0., 1.);
+                    let forest = outside * ((y - 6.) / 14.).clamp(0., 1.);
+                    let steep = 0.8 * ((0.93 - n[1]) / 0.2).clamp(0., 1.) * outside;
+                    // Bedding planes and lichen streaks break the faces.
+                    let strata = 0.7
+                        + 0.26 * (y * 0.9 + (x * 0.07).sin() * 2.3 + (z * 0.06).cos() * 1.9).sin()
+                        + 0.12 * fleck;
+                    // Trodden earth along the old paths, its edges frayed.
+                    let worn = terrain_wear(terrain, x, z) * (0.8 + 0.2 * fleck);
+                    // Fallen petals drift under each cherry, thickest on the
+                    // lee side and broken into clumps by the fleck.
+                    let petal = visuals
+                        .petals
+                        .iter()
+                        .map(|f| {
+                            let d = Vec2::new(x - f.pos[0], z - f.pos[2] + 0.6).length()
+                                / (f.radius * 1.35);
+                            (1. - d * d).max(0.)
+                        })
+                        .fold(0f32, f32::max)
+                        * (0.55 + 0.45 * fleck).clamp(0., 1.)
+                        * (1. - worn);
+                    // Trodden paths are grey-brown earth: the moss texture is
+                    // yellow-green, so the path keeps its blue and loses
+                    // green (an orange tint over the grain read as planks).
+                    for (c, (f, r, e)) in rgb.iter_mut().zip([
+                        (0.42, 0.46, 0.9),
+                        (0.5, 0.43, 0.66),
+                        (0.46, 0.5, 0.95),
+                    ]) {
+                        *c *= 1. + forest * (f - 1.);
+                        *c = *c * (1. - steep) + r * strata * steep;
+                        *c *= 1. + worn * (e - 1.);
+                    }
+                    for (c, p) in rgb.iter_mut().zip([1.55, 1.1, 1.3]) {
+                        *c *= 1. + 0.5 * petal * (p - 1.);
+                    }
+                    [rgb[0], rgb[1], rgb[2], 1.]
                 })
                 .collect();
             mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, tint);
+            // Warp the moss repeat at two incommensurate scales, so the
+            // same clumps do not line up in rows across the open garden.
+            let uv: Vec<_> = mesh
+                .attribute(Mesh::ATTRIBUTE_POSITION)
+                .unwrap()
+                .as_float3()
+                .unwrap()
+                .iter()
+                .map(|&[x, _, z]| {
+                    let a = (x * 0.173 + z * 0.12 + (z * 0.41).sin()).sin();
+                    let b = (z * 0.23 - x * 0.13 + (x * 0.33).cos()).cos();
+                    [
+                        (x + b * 0.9) / terrain.uv_scale,
+                        (z + a * 1.1) / terrain.uv_scale,
+                    ]
+                })
+                .collect();
+            mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uv);
         }
         if visuals.name == "oasis" && terrain.texture == Texture::Sand {
             // Wind sorts bright quartz onto exposed ridges. Darken damp
@@ -3288,8 +3363,13 @@ fn spawn_details(
         } else if let Some((_, handle)) = palette.iter().find(|(key, _)| *key == m) {
             Handle::clone(handle)
         } else {
+            // The temple brook keeps only the ripple normals: its albedo
+            // speckle read as grey gravel noise on the surface.
+            let brook = visuals.name == "temple" && m.texture == Some(Texture::Pool);
             let texture = if cedar {
                 Some("cedar-post.png")
+            } else if brook {
+                None
             } else if pantile {
                 Some("pantile.png")
             } else {
@@ -3334,8 +3414,11 @@ fn spawn_details(
                     Some(Texture::Alps) => painting_uv(2.),
                     _ => default(),
                 },
-                // Keep grazing reflections from washing out the shallow bed.
-                reflectance: if visuals.name == "oasis" && m.texture == Some(Texture::Pool) {
+                // The brook's shader draws its own reflections; the sun's
+                // specular lobe on its ripples read as grey static.
+                reflectance: if brook {
+                    0.0
+                } else if visuals.name == "oasis" && m.texture == Some(Texture::Pool) {
                     0.28
                 } else if matches!(m.texture, Some(Texture::Soil | Texture::Sand)) {
                     MATTE_REFLECTANCE
@@ -3362,7 +3445,13 @@ fn spawn_details(
                 commands.commands_mut(),
                 material.id(),
                 texture,
-                prop_texture_period(prop),
+                // The temple's dressed stone carries its own shape; the
+                // concrete scan's full pitting read as orange peel on it.
+                if visuals.name == "temple" && m.texture == Some(Texture::Concrete) {
+                    prop_texture_period(prop) * 6.
+                } else {
+                    prop_texture_period(prop)
+                },
             );
         }
         if cells.is_some() && prop.sway.is_none() && groups.surface(prop, &material) {
@@ -3459,6 +3548,29 @@ fn spawn_details(
                 };
                 water.generate_tangents().expect("projected box has UVs");
                 meshes.add(water)
+            }
+            Shape::Box
+                if visuals.name == "temple"
+                    && matches!(
+                        m.texture,
+                        Some(Texture::Concrete | Texture::Granite | Texture::Limewash)
+                    ) =>
+            {
+                let plaster = m.texture == Some(Texture::Limewash);
+                let r = prop.texture_repeats.unwrap_or([1.; 3]);
+                let size = Vec3::from_array(prop.size).abs();
+                tiled
+                    .entry([
+                        r[0].to_bits(),
+                        r[1].to_bits() ^ size.x.to_bits().rotate_left(7),
+                        r[2].to_bits()
+                            ^ size.y.to_bits().rotate_left(13)
+                            ^ size.z.to_bits().rotate_left(19),
+                    ])
+                    .or_insert_with(|| {
+                        meshes.add(dressed_stone(size, Vec3::from_array(r), plaster))
+                    })
+                    .clone()
             }
             Shape::Box => prop.texture_repeats.map_or_else(
                 || cube.clone(),
@@ -3590,6 +3702,7 @@ fn spawn_details(
             entity.insert(super::lagoon::Lagoon::new(
                 &visuals.lights,
                 Vec3::from_array(prop.pos),
+                visuals.name == "temple",
             ));
         } else if m.texture == Some(Texture::Pool) {
             entity.insert(Flowing(0.06));
@@ -3611,6 +3724,17 @@ fn spawn_details(
         cells.index_rooms();
         commands.spawn(cells);
     }
+}
+/// The terrain's foot wear (0 to 1) at the sample nearest world `(x, z)`.
+fn terrain_wear(terrain: &crate::sim::maps::TerrainMesh, x: f32, z: f32) -> f32 {
+    if terrain.wear.len() != terrain.cols * terrain.rows {
+        return 0.;
+    }
+    let c = ((x - terrain.origin[0]) / terrain.cell_size).round();
+    let r = ((z - terrain.origin[1]) / terrain.cell_size).round();
+    let c = (c.max(0.) as usize).min(terrain.cols - 1);
+    let r = (r.max(0.) as usize).min(terrain.rows - 1);
+    f32::from(terrain.wear[r * terrain.cols + c]) / 255.
 }
 
 // Random translations would break mortar courses, planks and authored UVs.
@@ -3828,6 +3952,7 @@ fn build_batched_surface_mesh(solids: &[&crate::sim::Solid], period: f32, map: &
                     texture: crate::sim::maps::Texture::Cobblestone,
                     color: s.color,
                     uv_scale: period,
+                    wear: Vec::new(),
                 };
                 for (idx, contact) in ground_contacts(&street, map).into_iter().enumerate() {
                     let c = idx % cols;
@@ -3932,6 +4057,7 @@ fn dune_crest() -> Mesh {
         texture: Texture::Sand,
         color: 0xffffff,
         uv_scale: 0.09,
+        wear: Vec::new(),
     });
     mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, tint);
     mesh
@@ -4211,6 +4337,346 @@ pub(super) fn tiled_cylinder(mut mesh: Mesh, repeats: Vec2) -> Mesh {
             *v *= repeats.y;
         }
     }
+    mesh
+}
+
+/// A dressed stone block of `size` metres for a unit-cube transform: worn,
+/// rounded arrises, chipped edges and a slightly uneven face, with darker
+/// grime in the arrises and on the lower edge. Faces are mapped like
+/// [`tiled_box`] so the texture scale is unchanged.
+///
+/// A `plaster` wall instead keeps crisp arrises and a fine grid, so rain
+/// stains can run down from its coping and damp can rise at its foot.
+fn dressed_stone(size: Vec3, repeats: Vec3, plaster: bool) -> Mesh {
+    use bevy::mesh::{Indices, PrimitiveTopology};
+    let h = size * 0.5;
+    let r = (if plaster { 0.015f32 } else { 0.022 }).min(h.min_element() * 0.45);
+    let step = if plaster { 0.1 } else { 0.3 };
+    let hash = |p: Vec3| {
+        let q = (p * 37.).floor();
+        let n = (q.x * 127.1 + q.y * 311.7 + q.z * 74.7).sin() * 43758.547;
+        n - n.floor()
+    };
+    // Lines along one face axis: the rounding at each end, then about
+    // every 0.3 m for the uneven face.
+    let offset = Vec3::new(
+        hash(size * 1.7),
+        hash(size * 2.3 + 1.),
+        hash(size * 3.1 + 2.),
+    ) * 7.;
+    // A block reads as coursed rubble of smaller stones: a false bed joint
+    // splits a deep block into two rows, and false joints across the long
+    // axis, staggered between the rows, split each row into stones about
+    // 0.8 m long. Each stone sits a little proud or shy and pillows out.
+    let long = if size.x >= size.z { 0 } else { 2 };
+    const GROOVE: f32 = 0.035;
+    let rough = !plaster && size.y >= 0.25;
+    let bed: Option<f32> = (rough && size.y >= 0.42)
+        .then(|| -h.y + size.y * (0.4 + 0.2 * hash(offset * 0.9 + Vec3::splat(4.1))));
+    let row_cuts = |row: usize| -> Vec<f32> {
+        if !rough {
+            return Vec::new();
+        }
+        let n = (size[long] / 0.55).round().max(1.) as usize;
+        let shift = if row == 1 { 0.5 } else { 0. };
+        (0..=n)
+            .filter_map(|k| {
+                let f = (k as f32 + shift) / n as f32;
+                let jitter =
+                    (hash(offset + Vec3::new(k as f32 * 0.37, row as f32 * 0.91, 0.)) - 0.5) * 0.35
+                        / n as f32;
+                let t = -h[long] + size[long] * (f + jitter);
+                (t > -h[long] + 0.18 && t < h[long] - 0.18).then_some(t)
+            })
+            .collect()
+    };
+    let cuts = [
+        row_cuts(0),
+        if bed.is_some() {
+            row_cuts(1)
+        } else {
+            Vec::new()
+        },
+    ];
+    let lines = |half: f32, ax: usize| {
+        let inner = half - r;
+        let n = ((2. * inner) / step).ceil().max(1.) as usize;
+        let mut v = vec![-half];
+        v.extend((0..=n).map(|k| -inner + 2. * inner * k as f32 / n as f32));
+        let mut add = |c: f32| {
+            v.extend(
+                [c - GROOVE, c, c + GROOVE]
+                    .into_iter()
+                    .filter(|t| t.abs() < inner),
+            )
+        };
+        if ax == long {
+            cuts.iter().flatten().for_each(|&c| add(c));
+        }
+        if ax == 1
+            && let Some(c) = bed
+        {
+            add(c);
+        }
+        v.push(half);
+        v.sort_by(f32::total_cmp);
+        v.dedup_by(|x, y| (*x - *y).abs() < 0.004);
+        v
+    };
+    // The false stone a point lies in: its id, its local -1..1 coordinates
+    // along the block and up the row, their half extents, and the depth
+    // and slope (along, up) of any joint the point sits in.
+    let stone = |t: f32, y: f32| {
+        let row = bed.map_or(0, |c| (y >= c) as usize);
+        let (ylo, yhi) = match (bed, row) {
+            (Some(c), 0) => (-h.y, c),
+            (Some(c), _) => (c, h.y),
+            _ => (-h.y, h.y),
+        };
+        let cs = &cuts[row];
+        let k = cs.iter().filter(|&&c| t >= c).count();
+        let lo = if k == 0 { -h[long] } else { cs[k - 1] };
+        let hi = cs.get(k).copied().unwrap_or(h[long]);
+        let local = 2. * (t - lo) / (hi - lo).max(1e-3) - 1.;
+        let ty = 2. * (y - ylo) / (yhi - ylo).max(1e-3) - 1.;
+        let near = cs
+            .iter()
+            .map(|c| t - c)
+            .fold(f32::MAX, |a, x| if x.abs() < a.abs() { x } else { a });
+        let gl = (1. - near.abs() / GROOVE).max(0.);
+        let ny = bed.map_or(f32::MAX, |c| y - c);
+        let gy = (1. - ny.abs() / GROOVE).max(0.);
+        let id = k + 31 * row;
+        (
+            id,
+            local,
+            ty,
+            (hi - lo) * 0.5,
+            (yhi - ylo) * 0.5,
+            gl,
+            near.signum(),
+            gy,
+            ny.signum(),
+        )
+    };
+    let (mut pos, mut nor, mut uv, mut col, mut idx) = (
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        Vec::<u32>::new(),
+    );
+    for axis in 0..3 {
+        for sign in [-1f32, 1.] {
+            let (a, b) = ((axis + 1) % 3, (axis + 2) % 3);
+            let (la, lb) = (lines(h[a], a), lines(h[b], b));
+            let base = pos.len() as u32;
+            for &tb in &lb {
+                for &ta in &la {
+                    let mut p = Vec3::ZERO;
+                    p[axis] = sign * h[axis];
+                    p[a] = ta;
+                    p[b] = tb;
+                    // The bed stays square, so a block sits flat on the
+                    // ground or the course below instead of on a rounded lip.
+                    let mut face = Vec3::ZERO;
+                    face[axis] = sign;
+                    let c = p.clamp(Vec3::new(-h.x + r, -h.y, -h.z + r), h - r);
+                    let n = (p - c).try_normalize().unwrap_or(face);
+                    let edge = 1. - n[axis].abs();
+                    // Chips bite into the arrises; the face itself only
+                    // undulates by millimetres.
+                    // Where two arrises meet the corner has broken away.
+                    let corner = if !plaster && (p - c).length() > 0. {
+                        let off = (p.abs() - (h - r)).max(Vec3::ZERO);
+                        (off.x > 0.) as u8 + (off.y > 0.) as u8 + (off.z > 0.) as u8
+                    } else {
+                        0
+                    };
+                    let bite = if edge > 0.01 && !plaster {
+                        0.035 * hash(p).powi(2)
+                            + if corner >= 2 {
+                                0.05 * hash(p * 0.7 + 3.)
+                            } else {
+                                0.
+                            }
+                    } else {
+                        0.
+                    };
+                    let rise = if plaster {
+                        0.006 * (hash(p * 0.31 + 5.) - 0.5)
+                    } else {
+                        // A broad undulation of the dressed face over the
+                        // tooling's millimetre grain.
+                        // Smooth, so no facet tilts into its own shadow.
+                        let w = p + offset;
+                        0.012 * (w.x * 3.7 + w.z * 2.3).sin() * (w.y * 3.1 - w.x * 1.9).sin()
+                    };
+                    // Pillow each false stone and sink its joints; tilt the
+                    // normal by the same slopes so the light finds them.
+                    let (k, tl, ty, half_l, half_y, gl, sl, gy, sy) = stone(p[long], p.y);
+                    let groove = gl.max(gy);
+                    let mut push = Vec3::ZERO;
+                    let mut tilt = Vec3::ZERO;
+                    if rough && !(axis == 1 && sign < 0.) && edge < 0.5 {
+                        let id = offset + Vec3::splat(k as f32 + 0.5);
+                        let amp =
+                            0.01 * half_l.min(half_y * 1.5).min(0.5) / 0.5 * (0.6 + 0.8 * hash(id));
+                        let proud = 0.025 * (hash(id * 1.9 + 0.3) - 0.5);
+                        // Along the block and across the face: up the row on
+                        // the sides, across the block on the top.
+                        let (o, to, half_o) = if axis == 1 {
+                            let o = if long == 0 { 2 } else { 0 };
+                            (o, (p[o] / h[o]).clamp(-1., 1.), h[o])
+                        } else {
+                            (1, ty.clamp(-1., 1.), half_y)
+                        };
+                        let (tl, ta) = if axis == long {
+                            (0., to)
+                        } else {
+                            (tl.clamp(-1., 1.), to)
+                        };
+                        let pil = amp * (1. - tl * tl) * (1. - ta * ta);
+                        let mut dl = if axis == long {
+                            0.
+                        } else {
+                            -2. * tl * amp * (1. - ta * ta) / half_l
+                        };
+                        let mut dn = -2. * ta * amp * (1. - tl * tl) / half_o;
+                        if axis != long {
+                            dl += sl * 0.03 / GROOVE * (gl > 0.) as u8 as f32;
+                        }
+                        if o == 1 {
+                            dn += sy * 0.03 / GROOVE * (gy > 0.) as u8 as f32;
+                        }
+                        push[axis] = sign * (pil + proud * (1. - groove) - 0.03 * groove);
+                        if axis != long {
+                            tilt[long] = dl;
+                        }
+                        tilt[o] = dn;
+                    }
+                    let n = if tilt == Vec3::ZERO {
+                        n
+                    } else {
+                        (n - tilt * (1. - edge)).normalize()
+                    };
+                    let q = c + n * (r - bite + rise) + push;
+                    pos.push((q / size).to_array());
+                    nor.push((n * size).normalize().to_array());
+                    // Each block cut from its own part of the quarry face: an
+                    // offset from its size, so neighbours do not repeat a blotch.
+                    let v = (p / size + Vec3::splat(0.5)) * repeats + offset;
+                    let n0 = {
+                        let mut f = Vec3::ZERO;
+                        f[axis] = sign;
+                        f
+                    };
+                    uv.push(if n0.y != 0. {
+                        [v.x, v.z]
+                    } else if n0.x != 0. {
+                        [-n0.x * v.z, -v.y]
+                    } else {
+                        [n0.z * v.x, -v.y]
+                    });
+                    let low = 1. - ((p.y + h.y) / 0.18).clamp(0., 1.);
+                    // A smooth drift of tone across the face: a per-vertex
+                    // random value, blended over the triangles, printed
+                    // hard-edged polygons on the stone.
+                    let w = p + offset;
+                    let drift = (w.x * 2.1 + w.y * 1.3).sin() * (w.z * 1.7 - w.y * 0.9).sin();
+                    let mut shade = (1. - 0.22 * edge - 0.18 * low) * (1.0 + 0.06 * drift);
+                    if rough {
+                        // Each false stone its own shade; dirt packed in the joints.
+                        shade *= (0.78
+                            + 0.4 * hash(offset * 1.3 + Vec3::splat(k as f32 * 0.71 + 0.2)))
+                            * (1. - 0.6 * groove);
+                    }
+                    if plaster {
+                        // Rain stains from the coping, one per 10 cm strip,
+                        // each running its own way down; damp at the foot;
+                        // broad patches where the render was renewed.
+                        let across = if axis == 0 { p.z } else { p.x };
+                        let strip = hash(Vec3::new((across / 0.1).floor() * 0.027, 3.1, sign));
+                        let run = 0.25 + 1.6 * strip * strip;
+                        let below = (h.y - p.y) / run;
+                        let stain = if axis == 1 {
+                            0.
+                        } else {
+                            strip.powf(1.5) * (1. - below).clamp(0., 1.)
+                        };
+                        let damp = 1. - ((p.y + h.y) / 0.6).clamp(0., 1.);
+                        let patch = hash(Vec3::new(
+                            (across / 0.9).floor() * 0.05,
+                            (p.y / 0.7).floor() * 0.05,
+                            sign,
+                        ));
+                        shade = (1. - 0.68 * stain)
+                            * (1. - 0.5 * damp * damp)
+                            * (0.8 + 0.32 * patch)
+                            * (1. - 0.12 * edge);
+                        // Runs and damp carry dirt and algae: browner and
+                        // greener than the bare render.
+                        let dirt = (stain + damp).min(1.);
+                        col.push([
+                            shade * (1. - 0.04 * dirt),
+                            shade,
+                            shade * (1. - 0.16 * dirt),
+                            1.,
+                        ]);
+                        continue;
+                    }
+                    if rough {
+                        // Moss and lichen where rain sits: patchy on the
+                        // upward faces and in the joints, and greening the
+                        // damp foot.
+                        let up = n.y.max(0.);
+                        let patch = ((w.x * 1.3 + (w.z * 0.9).sin() * 1.7).sin()
+                            * (w.z * 1.1 - (w.x * 0.7).cos()).cos()
+                            * 0.5
+                            + 0.5)
+                            .powf(1.5);
+                        let moss =
+                            (up * up * (0.35 + 0.65 * patch) + 0.5 * groove * patch + 0.6 * low)
+                                .min(0.9);
+                        let tint = [0.74, 0.9, 0.52];
+                        col.push([
+                            shade * (1. - moss * (1. - tint[0])),
+                            shade * (1. - moss * (1. - tint[1])),
+                            shade * (1. - moss * (1. - tint[2])),
+                            1.,
+                        ]);
+                        continue;
+                    }
+                    col.push([shade, shade, shade, 1.]);
+                }
+            }
+            let w = la.len() as u32;
+            for j in 0..lb.len() as u32 - 1 {
+                for i in 0..w - 1 {
+                    let (p0, p1, p2, p3) = (
+                        base + j * w + i,
+                        base + j * w + i + 1,
+                        base + (j + 1) * w + i,
+                        base + (j + 1) * w + i + 1,
+                    );
+                    // Wind each face outward.
+                    if sign > 0. {
+                        idx.extend([p0, p1, p3, p0, p3, p2]);
+                    } else {
+                        idx.extend([p0, p3, p1, p0, p2, p3]);
+                    }
+                }
+            }
+        }
+    }
+    let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, default())
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, pos)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, nor)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uv)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, col)
+        .with_inserted_indices(Indices::U32(idx));
+    mesh.generate_tangents()
+        .expect("a dressed stone has positions, normals and UVs");
     mesh
 }
 
@@ -4624,6 +5090,7 @@ fn fallback_surfaces_use_bundled_tiling_textures_and_terrain_mesh_is_smooth() {
         texture: crate::sim::maps::Texture::Soil,
         color: 0xffffff,
         uv_scale: 4.0,
+        wear: Vec::new(),
     };
     let mesh = build_terrain_mesh(&terrain);
     assert_eq!(mesh.count_vertices(), 16);
@@ -5399,9 +5866,15 @@ mod tests {
         let bytes = std::fs::read("assets/maps/temple.map.json").unwrap();
         let map: MapFile = serde_json::from_slice(&bytes).unwrap();
         let glb = gltf::Gltf::open(format!("assets/{}", Model::CherryWood.file())).unwrap();
-        let mut trees = 0;
+        let (mut trees, mut logs) = (0, 0);
         for node in glb.scenes().next().unwrap().nodes() {
-            trees += 1;
+            // Fallen logs share the bark: one tapered tube lying on the moss.
+            let log = node.name().is_some_and(|n| n.starts_with("Log"));
+            if log {
+                logs += 1;
+            } else {
+                trees += 1;
+            }
             let (t, _, _) = node.transform().decomposed();
             let foot = Vec3::from_array(t);
             // Every rooted tree still has its bullet-stopping trunk box.
@@ -5415,12 +5888,16 @@ mod tests {
             let mut vertices = 0;
             let (mut outwards, mut inwards) = (0., 0.);
             for part in node.mesh().unwrap().primitives() {
-                assert!(
-                    part.material()
-                        .pbr_metallic_roughness()
-                        .base_color_texture()
-                        .is_none()
-                );
+                // The bark's detail map ships inside the model.
+                let bark = part
+                    .material()
+                    .pbr_metallic_roughness()
+                    .base_color_texture()
+                    .expect("bark detail map");
+                assert!(matches!(
+                    bark.texture().source().source(),
+                    gltf::image::Source::View { .. }
+                ));
                 assert!(!part.material().double_sided());
                 let reader = part.reader(|_| glb.blob.as_deref());
                 assert!(reader.read_colors(0).is_some(), "vertex-coloured bark");
@@ -5455,6 +5932,21 @@ mod tests {
                 }
             }
             assert!(inwards < 0.05 * outwards, "{foot}: the bark winds inwards");
+            if log {
+                // Low enough to vault, and a smooth tube along its length.
+                assert!(
+                    hi.y < 0.9 && lo.y > -0.3,
+                    "{foot}: log from {} to {}",
+                    lo.y,
+                    hi.y
+                );
+                assert!(
+                    hi.x - lo.x > 3. || hi.z - lo.z > 3.,
+                    "{foot}: a log, not a stump"
+                );
+                assert!(vertices > 150, "{foot}: {vertices} vertices");
+                continue;
+            }
             // Rooted below the moss, so no seam shows at the foot, and as tall
             // as the trunk and its spreading limbs.
             assert!(lo.y < -0.2, "{foot}: foot at {}", lo.y);
@@ -5463,6 +5955,7 @@ mod tests {
             assert!(vertices > 800, "{foot}: {vertices} vertices");
         }
         assert_eq!(trees, 16);
+        assert!(logs >= 10, "{logs} logs");
     }
 
     #[test]

@@ -524,6 +524,9 @@ pub enum Texture {
     RedBrick,
     Sandstone,
     Concrete,
+    /// Fine-grained weathered grey stone with no joints, for single
+    /// dressed blocks.
+    Granite,
     Plaster,
     Wood,
     Planks,
@@ -686,6 +689,8 @@ pub enum Model {
     /// The signs over Ghillie & Grill, Sue Yoo & Associates, Loaf at First
     /// Sight, Folio and Joe's Garage on Main Street (#814).
     ShopSigns,
+    /// The Temple's boulders: the Rock 07 scan in lichened grey-green granite.
+    TempleRock,
 }
 
 impl Model {
@@ -731,6 +736,7 @@ impl Model {
             Self::Park => "embassy-park.glb",
             Self::PizzeriaSign => "embassy-pizzeria-sign.glb",
             Self::ShopSigns => "embassy-shop-signs.glb",
+            Self::TempleRock => "temple-rock.glb",
         }
     }
 }
@@ -768,6 +774,10 @@ pub struct TerrainMesh {
     /// World metres per texture repeat.
     #[serde(default = "default_terrain_uv_scale")]
     pub uv_scale: f32,
+    /// Optional row-major foot wear per sample, 0 (untrodden) to 255 (bare
+    /// earth), that maps may use to tint worn paths into the ground.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wear: Vec<u8>,
 }
 
 fn default_terrain_texture() -> Texture {
@@ -4423,6 +4433,7 @@ mod tests {
             texture: Texture::Soil,
             color: 0xffffff,
             uv_scale: 6.0,
+            wear: Vec::new(),
         });
         assert!(map.to_range(Level::Range).is_err());
     }
@@ -4443,6 +4454,7 @@ mod tests {
             texture: Texture::Soil,
             color: 0xffffff,
             uv_scale: 1.,
+            wear: Vec::new(),
         };
         let mut hits = 0;
         for i in 0..4000 {
@@ -4483,6 +4495,7 @@ mod tests {
             texture: Texture::Soil,
             color: 0xffffff,
             uv_scale: 1.,
+            wear: Vec::new(),
         };
         // One edge of the foot reaches the downhill triangle, but the
         // capsule still rests on the horizontal face.
@@ -4544,6 +4557,7 @@ mod tests {
                 texture: Texture::Soil,
                 color: 0xffffff,
                 uv_scale: 6.0,
+                wear: Vec::new(),
             }),
             ..Default::default()
         };
@@ -7521,7 +7535,7 @@ mod temple_tests {
     use crate::sim::{Player, STAND_HEIGHT};
     use bevy::math::{Quat, Vec3, vec2, vec3};
 
-    const DECK_TOP: f32 = 1.23;
+    const DECK_TOP: f32 = 2.03;
 
     fn temple() -> (MapFile, Range) {
         let bytes = std::fs::read(bundled("assets/maps/temple.map.json")).expect("temple map");
@@ -7541,7 +7555,7 @@ mod temple_tests {
 
     /// The stream's centre line, as the generator draws it.
     fn stream_u(v: f32) -> f32 {
-        -48. + 7. * (v / 16. + 0.5).sin() + 3.5 * (v / 6.5).sin()
+        -50. + 5. * (v / 16.).cos() + 2.5 * (v / 6.5).cos()
     }
 
     /// The ground under plan `(u, v)`, below anything higher than `below`.
@@ -7645,6 +7659,9 @@ mod temple_tests {
             .models
             .iter()
             .filter(|m| matches!(m.name, Model::Pagoda5 | Model::Pagoda3))
+            // The defenders' landmark behind the north court sits on the
+            // hillside, not on a ridge terrace.
+            .filter(|m| m.pos[0].abs().max(m.pos[2].abs()) > 100.)
             .collect();
         assert_eq!(pagodas.len(), 6);
         for name in [Model::Pagoda5, Model::Pagoda3] {
@@ -7722,8 +7739,16 @@ mod temple_tests {
         // The trunks still stop bullets where they stand.
         let trunks = file.solids.iter().filter(|s| s.name == "trunk").count();
         assert!(trunks >= 16, "{trunks} trunks");
-        // The budget it frees leaves room under the decoration cap.
-        assert!(file.decorations.len() <= 6400, "{}", file.decorations.len());
+        // The budget it frees leaves room under the decoration cap, which
+        // also carries the coursed ruins, the lane cover and the vision
+        // blockers, the deck screens, the perches, the shrine room, the lane
+        // walls, the stream weirs (including the compound walls' weir ends)
+        // and the respawn screens.
+        assert!(
+            file.decorations.len() <= 11300,
+            "{}",
+            file.decorations.len()
+        );
     }
 
     #[test]
@@ -7748,15 +7773,19 @@ mod temple_tests {
             assert!((end.y - DECK_TOP).abs() < 0.05, "from {start:?}: {end}");
             assert_eq!(map.ground_surface(end), Some("wood"), "{end}");
         }
-        // No walls: level shots across the deck leave through every side.
+        // No outer walls: level shots across the deck leave through every
+        // side. Only the sanctum screens north and south of the altar, and
+        // the altar's backboard to the east, stop a shot down a centre line,
+        // so no line runs the map's length or perch to perch.
         for along in [-4.675, 0., 4.675] {
             for heading in [(1., 0.), (-1., 0.), (0., 1.), (0., -1.)] {
                 let (u, v): (f32, f32) = (along * f32::abs(heading.1), along * f32::abs(heading.0));
-                assert_eq!(
-                    shot(&map, u, v, DECK_TOP + 1.4, heading, 13.),
-                    None,
-                    "({u}, {v}) {heading:?}"
-                );
+                let hit = shot(&map, u, v, DECK_TOP + 1.4, heading, 13.);
+                if along == 0. && heading != (-1., 0.) {
+                    assert!(hit.is_some(), "the sanctum stops ({u}, {v}) {heading:?}");
+                } else {
+                    assert_eq!(hit, None, "({u}, {v}) {heading:?}");
+                }
             }
         }
         // Cedar pillars and the base are hard cover; the tiled roof stops
@@ -7788,7 +7817,8 @@ mod temple_tests {
         let (file, map) = temple();
         // The bed is shallow water from the north edge to the south edge.
         for v in (-72..=72).step_by(4).map(|v| v as f32) {
-            if (v - 24.).abs() < 2. || (v + 27.).abs() < 2. {
+            // The bridges, and the stone weirs that break the bed into reaches.
+            if (v.abs() - 25.).abs() < 2. || [10., 40.].contains(&v.abs()) {
                 continue;
             }
             let (x, z) = plan(stream_u(v), v);
@@ -7824,7 +7854,7 @@ mod temple_tests {
             assert!((-end.z - centre) * direction > 5., "bank at {end}");
         }
         // Two footbridges cross dry and soft-footed, one in each half.
-        for v in [24., -27.] {
+        for v in [25., -25.] {
             let uc = stream_u(v);
             let (x, z) = plan(uc, v);
             let deck = map.surface_height(x, z).unwrap();
@@ -7840,8 +7870,8 @@ mod temple_tests {
     fn bamboo_hides_while_boulders_logs_and_pillars_stop_rounds() {
         let (file, map) = temple();
         // Bamboo is all decoration: rounds and sight pass through a grove.
-        let y = ground(&map, 33., 20., 5.).max(ground(&map, 47., 20., 5.)) + 1.2;
-        assert_eq!(shot(&map, 33., 20., y, (1., 0.), 14.), None);
+        let y = ground(&map, 5., 25., 5.).max(ground(&map, 19., 25., 5.)) + 1.2;
+        assert_eq!(shot(&map, 5., 25., y, (1., 0.), 14.), None);
         let stalks = file
             .decorations
             .iter()
@@ -7906,8 +7936,8 @@ mod temple_tests {
         assert!(swaying >= 1800, "{swaying} swaying growths");
         // Swaying is only visual: the same round still crosses the grove,
         // and the hard cover is untouched.
-        let y = ground(&map, 33., 20., 5.).max(ground(&map, 47., 20., 5.)) + 1.2;
-        assert_eq!(shot(&map, 33., 20., y, (1., 0.), 14.), None);
+        let y = ground(&map, 5., 25., 5.).max(ground(&map, 19., 25., 5.)) + 1.2;
+        assert_eq!(shot(&map, 5., 25., y, (1., 0.), 14.), None);
         // Petals fall under the cherries in play, each over a solid trunk.
         assert!((10..=MAX_PETAL_FALLS).contains(&file.petals.len()));
         for fall in &file.petals {
@@ -8030,7 +8060,7 @@ mod temple_tests {
         let torii = file
             .decorations
             .iter()
-            .filter(|d| d.material.color == 0xC8452E && (d.pos[0] - 58.).abs() < 2.)
+            .filter(|d| d.material.color == 0xF0684A && (d.pos[0] - 58.).abs() < 2.)
             .count();
         assert!(torii >= 4, "{torii} torii parts");
         // Two reserve pockets per side, east and west, clear of the spawns.

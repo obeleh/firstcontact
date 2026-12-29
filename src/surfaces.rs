@@ -351,6 +351,9 @@ pub fn enhance_surfaces(
                 .and_then(|n| n.to_str())
             {
                 Some("fc-ground.jpg" | "fc-track.jpg") => 0.86,
+                // Granite's crystal grain is colour, not relief: at full
+                // strength every fleck became a pit and the stone read as foam.
+                Some("temple-granite.jpg") => 0.25,
                 Some("cracked_concrete_wall.jpg" | "concrete_pavement_02.jpg") => 1.16,
                 Some(
                     "brick.jpg"

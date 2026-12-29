@@ -5536,6 +5536,7 @@ mod tests {
             texture: maps::Texture::Soil,
             color: 0xffffff,
             uv_scale: 6.0,
+            wear: Vec::new(),
         };
         let mut map = Range {
             3: Level::Embassy,

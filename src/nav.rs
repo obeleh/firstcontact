@@ -850,6 +850,7 @@ pub(crate) mod tests {
             texture: Texture::Soil,
             color: 0xffffff,
             uv_scale: 6.,
+            wear: Vec::new(),
         });
         // Walls of a 6 m hut centred on the origin, 4 m tall, sunk into the
         // slope; the south wall (z = 3) has a 1 m door at x in [-0.5, 0.5].

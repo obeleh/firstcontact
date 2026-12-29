@@ -92,12 +92,13 @@ const RELIEF: &[(&str, &str, f32)] = &[
 /// than one texel at a grazing view, or a normal map already carries it.
 #[cfg(test)]
 const FLAT: &[&str] = &[
-    "asphalt_02.jpg",   // Fine grit over a six-metre repeat.
-    "marble_tiles.jpg", // Polished.
-    "clay_plaster.jpg", // Smooth render; derived normal map.
-    "embassy-lime.jpg", // Smooth limewash; derived normal map.
-    "sand.jpg",         // Dune terrain; dune-normal.png.
-    "cedar-post.png",   // Fine bark grain on round temple posts.
+    "asphalt_02.jpg",     // Fine grit over a six-metre repeat.
+    "marble_tiles.jpg",   // Polished.
+    "clay_plaster.jpg",   // Smooth render; derived normal map.
+    "embassy-lime.jpg",   // Smooth limewash; derived normal map.
+    "sand.jpg",           // Dune terrain; dune-normal.png.
+    "cedar-post.png",     // Fine bark grain on round temple posts.
+    "temple-granite.jpg", // Temple stone: a fine crystal grain, no relief worth a depth map.
 ];
 
 /// Whether a base colour texture gets a depth map.
