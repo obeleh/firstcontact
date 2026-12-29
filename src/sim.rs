@@ -114,6 +114,9 @@ const RUN_RECOIL: f32 = 1.5;
 /// cone, in radians, sights or not, recoil kicks this much harder, and the
 /// view rocks this far with each rung.
 const CLIMB_SPREAD: f32 = 0.05;
+/// Extra half-angle in radians of a grounded run at sprint pace; slower
+/// steps in any direction open the cone by the square of their pace.
+const RUN_SPREAD: f32 = 0.035;
 const CLIMB_RECOIL: f32 = 2.;
 const CLIMB_SWAY: f32 = 0.012;
 /// Jumping off a ladder (#558): the push away from the rungs and the lift,
@@ -1886,14 +1889,19 @@ impl Player {
         if self.climbing {
             return CLIMB_SPREAD;
         }
-        let sprint = (self.jog || self.jumped)
-            && self.speed.xz().length_squared() > SPRINT_THRESHOLD * SPRINT_THRESHOLD;
-        match (sprint, self.jumped) {
-            (true, true) => 0.075,
-            (false, true) => 0.05,
-            (true, false) => 0.035,
-            (false, false) => 0.,
+        let pace = self.speed.xz().length();
+        if self.jumped {
+            return if pace > SPRINT_THRESHOLD { 0.075 } else { 0.05 };
         }
+        // On the ground the cone opens with pace in any direction, so a
+        // strafe spreads as much as a walk at the same speed (#871). It
+        // grows with the square of pace, like the gait sway, to the full
+        // run spread at sprint pace. Like the hip cone it closes as the
+        // sights come up; settled sights shoot where the visible gait sway
+        // points them (#196).
+        let share = (pace / SPRINT_PACE).min(1.);
+        let open = 1. - self.ads.clamp(0., 1.);
+        RUN_SPREAD * share * share * open * open
     }
 
     /// How far, in radians, the next round may leave the sight line: the
@@ -5008,10 +5016,11 @@ mod tests {
         };
         let still = p.hip_cone();
         p.speed = Vec3::NEG_Z * WALK_PACE;
-        assert_eq!(p.hip_cone(), still);
+        let walking = p.hip_cone();
+        assert!(walking > still);
         p.speed = Vec3::NEG_Z * SPRINT_PACE;
         let running = p.hip_cone();
-        assert!(running > 2. * still);
+        assert!(running > 2. * still && running > walking);
         p.try_jump(&map, Vec2::NEG_Y);
         p.jog = false;
         assert!(p.hip_cone() > running);
@@ -5042,6 +5051,35 @@ mod tests {
                 assert!((p.speed.xz().length() - WALK_PACE * fraction).abs() < 0.001);
             }
         }
+    }
+
+    #[test]
+    fn a_strafe_spreads_shots_as_much_as_a_walk_at_the_same_pace() {
+        let map = Range::layout();
+        let cone = |movement: Vec2, jog: bool| {
+            let mut p = Player { jog, ..default() };
+            for _ in 0..24 {
+                p.walk(&map, movement, false, crate::net::DT);
+            }
+            (p.hip_cone(), p.movement_spread())
+        };
+        let (still, _) = cone(Vec2::ZERO, false);
+        for jog in [false, true] {
+            let (walk, _) = cone(vec2(0., 1.), jog);
+            for side in [vec2(1., 0.), vec2(-1., 0.)] {
+                let (strafe, spread) = cone(side, jog);
+                assert!(spread > 0.01, "jog={jog} {side}: {spread}");
+                assert!(strafe > still, "jog={jog} {side}: {strafe} vs {still}");
+                assert!(
+                    (strafe - walk).abs() < 1e-5,
+                    "jog={jog} {side}: {strafe} vs {walk}"
+                );
+            }
+        }
+        // A sprint, forward only, still opens the cone furthest.
+        let (sprint, _) = cone(vec2(0., -1.), true);
+        let (strafe, _) = cone(vec2(1., 0.), true);
+        assert!(sprint > strafe);
     }
 
     #[test]
