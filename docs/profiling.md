@@ -62,9 +62,10 @@ done
 Discard the first lap as warm-up. Check that the log reports 2,016 measured
 frames at 2560×1440 for both the window and world. Pool the raw intervals
 by path and compare median FPS, p99 and max. The fork cleared the original 10% adoption
-threshold. Look for individual gains over 1% and compare misses and
-streaks below 110 FPS across complete runs. Steady 200 FPS requires a
-5 ms frame budget.
+threshold. Look for individual gains over 1%. Compare how often frames
+exceed the 120 FPS budget (8.33 ms) and the longest streak in each run.
+Use the 110 and 100 FPS counts to distinguish narrow misses from deeper
+drops. Steady 200 FPS requires a 5 ms frame budget.
 
 Omit `FC_SHOT_TIMING_ONLY` and set `FC_SHOT_DIR` to capture a separate
 visual pass. Omit `FC_SHOT_OFFSCREEN` to check window presentation.
