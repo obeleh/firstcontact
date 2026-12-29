@@ -727,8 +727,8 @@ fn read_occlusion<'de, D: serde::Deserializer<'de>>(
 }
 
 /// The light shaft choice: how finely the haze around the camera is
-/// raymarched. `Auto` follows the graphics preset: High in High and Native,
-/// off in Performance. The haze is thin enough never to hide a player, so
+/// raymarched. `Auto` adapts to the light in High, uses full quality in
+/// Native and turns off in Performance. The haze never hides a player, so
 /// a player without it sees no further.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -741,16 +741,6 @@ pub(super) enum Shafts {
 }
 
 impl Shafts {
-    /// Raymarch steps with `detail`, or `None` while off.
-    pub fn steps(self, detail: Detail) -> Option<u32> {
-        match self {
-            Self::Auto if detail == Detail::Performance => None,
-            Self::Auto | Self::High => Some(32),
-            Self::Low => Some(16),
-            Self::Off => None,
-        }
-    }
-
     pub(super) fn token(self) -> &'static str {
         match self {
             Self::Auto => "auto",
@@ -888,7 +878,7 @@ fn to_text(cfg: &SavedConfig) -> String {
         cfg.ambient_occlusion.token()
     );
     out += &format!(
-        "# light shafts: auto (high in High and Native), high, low or off\nlight_shafts = {}\n",
+        "# light shafts: auto (adaptive in High, high in Native, off in Performance), high, low or off\nlight_shafts = {}\n",
         cfg.light_shafts.token()
     );
     out += &format!(
@@ -2288,9 +2278,9 @@ fn build_graphics(panel: &mut ChildSpawnerCommands) {
             });
             body.spawn(text_small("Light shafts", pal::AMBER, 17.));
             body.spawn(text_small(
-                "Sunlight shows as shafts through trees, windows and archways, strongest \
-                 at dawn and sunset. The haze never hides a player. Auto uses High in High \
-                 and Native and turns it off in Performance. Costs GPU time.",
+                "Sunlight shines through trees, windows and archways, strongest at dawn \
+                 and sunset. The haze never hides a player. Auto adapts to the light in High, \
+                 uses full quality in Native and turns shafts off in Performance.",
                 pal::TEXT_MUTED,
                 13.,
             ));
@@ -3311,10 +3301,11 @@ fn shafts_controls(
         s.draft_light_shafts = s.draft_light_shafts.next();
     }
     let label = match s.draft_light_shafts {
-        Shafts::Auto if Shafts::Auto.steps(s.draft_graphics).is_some() => {
-            "Light shafts: Auto (high)"
-        }
-        Shafts::Auto => "Light shafts: Auto (off)",
+        Shafts::Auto => match s.draft_graphics {
+            Detail::High => "Light shafts: Auto (adaptive)",
+            Detail::Native => "Light shafts: Auto (high)",
+            Detail::Performance => "Light shafts: Auto (off)",
+        },
         Shafts::High => "Light shafts: High",
         Shafts::Low => "Light shafts: Low",
         Shafts::Off => "Light shafts: Off",

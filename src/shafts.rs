@@ -107,11 +107,26 @@ pub(super) fn install(app: &mut App) {
 #[derive(Resource)]
 struct Forced(Option<Shafts>);
 
-/// Keeps the haze around the camera in step with the setting, the preset
-/// and the atmosphere.
 /// The world camera, never the haze volume it carries.
 type WorldCamera = (With<Camera3d>, Without<WorldHaze>);
 
+// March fewer samples through faint, uniform air. Keep the fine spacing
+// for bright shafts (default daylight is 71% of a clear sunset) and for
+// textured smoke and blast volumes, which use the same camera setting.
+fn steps(choice: Shafts, detail: Detail, glow: f32, smoke: bool) -> Option<u32> {
+    match choice {
+        Shafts::Off => None,
+        Shafts::Low => Some(16),
+        Shafts::Auto if detail == Detail::Performance => None,
+        Shafts::Auto if detail == Detail::High && !smoke && glow < 0.8 * LOW_SUN_GLOW * DENSITY => {
+            Some(12)
+        }
+        Shafts::High | Shafts::Auto => Some(SMOKE_STEPS),
+    }
+}
+
+/// Keep the camera's haze in step with the settings and atmosphere.
+#[allow(clippy::too_many_arguments)]
 fn apply(
     mut commands: Commands,
     settings: Res<Settings>,
@@ -119,13 +134,18 @@ fn apply(
     detail: Res<Detail>,
     sky: Option<Res<Sky>>,
     mut camera: Query<(&Transform, &mut VolumetricFog), WorldCamera>,
+    smoke: Query<(), (With<FogVolume>, Without<WorldHaze>)>,
     mut volume: Query<(Entity, &mut Transform, &mut FogVolume), With<WorldHaze>>,
 ) {
     let Ok((eye, mut fog)) = camera.single_mut() else {
         return;
     };
-    let steps = forced.0.unwrap_or(settings.light_shafts()).steps(*detail);
-    let wanted = steps.zip(sky.as_deref().and_then(|s| haze(&s.now)));
+    let choice = forced.0.unwrap_or(settings.light_shafts());
+    let wanted = sky.as_deref().and_then(|sky| {
+        let haze = haze(&sky.now)?;
+        let glow = sky.now.sun_illuminance * haze.light * haze.density;
+        Some((steps(choice, *detail, glow, !smoke.is_empty())?, haze))
+    });
     let Some((steps, haze)) = wanted else {
         for (entity, ..) in &volume {
             commands.entity(entity).despawn();
@@ -229,11 +249,34 @@ mod tests {
     }
 
     #[test]
-    fn auto_turns_shafts_off_in_performance_only() {
-        assert_eq!(Shafts::Auto.steps(Detail::High), Some(32));
-        assert_eq!(Shafts::Auto.steps(Detail::Native), Some(32));
-        assert_eq!(Shafts::Auto.steps(Detail::Performance), None);
-        assert_eq!(Shafts::Low.steps(Detail::Performance), Some(16));
-        assert_eq!(Shafts::Off.steps(Detail::High), None);
+    fn auto_keeps_bright_shafts_and_grenade_smoke_at_full_quality() {
+        let glow = |time| {
+            let a = Atmosphere::new(
+                None,
+                Environment {
+                    time,
+                    weather: Weather::Default,
+                },
+            );
+            let h = haze(&a).unwrap();
+            a.sun_illuminance * h.light * h.density
+        };
+        let day = glow(TimeOfDay::Default);
+        assert_eq!(steps(Shafts::Auto, Detail::High, day, false), Some(12));
+        assert_eq!(steps(Shafts::Auto, Detail::High, day, true), Some(32));
+        for time in [TimeOfDay::Dawn, TimeOfDay::Sunset] {
+            assert_eq!(
+                steps(Shafts::Auto, Detail::High, glow(time), false),
+                Some(32)
+            );
+        }
+        assert_eq!(steps(Shafts::Auto, Detail::Native, day, false), Some(32));
+        assert_eq!(steps(Shafts::Auto, Detail::Performance, day, false), None);
+        assert_eq!(steps(Shafts::High, Detail::High, day, false), Some(32));
+        assert_eq!(
+            steps(Shafts::Low, Detail::Performance, day, false),
+            Some(16)
+        );
+        assert_eq!(steps(Shafts::Off, Detail::High, day, false), None);
     }
 }
