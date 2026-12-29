@@ -258,39 +258,6 @@ meshes.append(
 )
 for x in [-6, -3, 0, 3, 6]:
     nodes.append({"name": f"Lantern {x}", "mesh": 1, "translation": [x, 0, 1.08]})
-# Infill the existing half-metre bays without duplicating their square posts.
-rail = Part()
-for j in range(-24, 25):
-    if j % 4 and abs(abs(j) - 12) > 3:
-        turn(
-            rail,
-            [
-                (3.365, 0.014),
-                (3.48, 0.014),
-                (3.50, 0.027),
-                (3.518, 0.027),
-                (3.54, 0.013),
-                (3.92, 0.013),
-                (3.942, 0.027),
-                (3.96, 0.027),
-                (3.98, 0.014),
-                (4.13, 0.014),
-            ],
-            8,
-            j / 8,
-            -0.1,
-        )
-for height, radius in [(3.366, 0.026), (3.50, 0.012), (3.95, 0.012)]:
-    bar = Part()
-    turn(bar, [(-3.02, radius), (3.02, radius)], 8)
-    for i in range(0, len(bar.pos), 4):
-        rail.quad(
-            [(y, height - x, z - 0.1) for x, y, z in bar.pos[i : i + 4]],
-            bar.uv[i : i + 4],
-            [1] * 4,
-        )
-meshes.append({"name": "Balcony ironwork", "primitives": [rail.primitive(1)]})
-nodes.append({"name": "Balcony", "mesh": 2})
 materials = [
     {
         "pbrMetallicRoughness": {

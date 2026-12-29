@@ -36,6 +36,8 @@ pub struct Door {
     pub painted: bool,
     /// The joinery the client draws on the leaf (#814).
     pub style: Option<super::maps::DoorStyle>,
+    /// Whether the door never opens: nobody can use it.
+    pub locked: bool,
     /// The leaf's index in [`Range::0`].
     pub solid: usize,
     /// How far open the leaf stands: 0 shut, 1 fully open.
@@ -81,6 +83,7 @@ impl Range {
             starts_open: d.open,
             painted: d.painted,
             style: d.style,
+            locked: d.locked,
             solid: self.0.len(),
             open: if d.open { 1. } else { 0. },
             opening: d.open,
@@ -106,7 +109,10 @@ impl Range {
     /// and with nothing in between.
     pub fn door_at(&self, eye: Vec3, look: Vec3) -> Option<usize> {
         let hit = self.ray(eye, look.normalize_or_zero(), REACH)?;
-        self.5.doors.iter().position(|d| d.solid == hit.surface)
+        self.5
+            .doors
+            .iter()
+            .position(|d| d.solid == hit.surface && !d.locked)
     }
 
     /// The door `p` would use: the one they look at, in reach. None while
@@ -121,7 +127,7 @@ impl Range {
 
     /// Opens a shut or closing door, or closes an open or opening one.
     pub fn use_door(&mut self, door: usize) {
-        if let Some(d) = self.5.doors.get_mut(door) {
+        if let Some(d) = self.5.doors.get_mut(door).filter(|d| !d.locked) {
             d.opening = !d.opening;
         }
     }
@@ -236,8 +242,20 @@ mod tests {
             color: 0x6b4a2b,
             painted: false,
             style: None,
+            locked: false,
         });
         map
+    }
+
+    #[test]
+    fn a_locked_door_stays_shut_and_is_not_offered() {
+        let mut map = hall();
+        map.5.doors[0].locked = true;
+        assert_eq!(map.door_at(vec3(0.5, 1.6, -1.5), Vec3::NEG_Z), None);
+        map.use_door(0);
+        swing(&mut map, &[], FULL);
+        assert_eq!(map.doors()[0].open, 0.);
+        assert!(!map.fits(vec3(0.5, 0., -3.), STAND_HEIGHT));
     }
 
     fn swing(map: &mut Range, bodies: &[(Vec3, f32)], ticks: usize) {

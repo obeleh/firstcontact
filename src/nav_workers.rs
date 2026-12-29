@@ -263,6 +263,7 @@ mod tests {
             color: 0,
             painted: false,
             style: None,
+            locked: false,
         });
         let mut nav = Nav::default();
         nav.prepare_workers(&map);

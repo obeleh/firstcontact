@@ -1612,6 +1612,11 @@ mod tests {
                 p.x.abs() <= 20.01 && (-45.01..=-9.99).contains(&p.z) && p.y > 1.5 && p.y < 2.
             })
             .filter(|&i| map.0[i].size.min_element() < 0.1)
+            // Nor are the handrails of the stairs indoors.
+            .filter(|&i| {
+                let p = map.0[i].pose.translation;
+                p.x.abs() > 19.9 || !(-44.9..=-10.1).contains(&p.z)
+            })
             // The embassy's glass is no part of the wall's frame (#366).
             .filter(|&i| map.0[i].name != crate::sim::glass::NAME)
             .collect();

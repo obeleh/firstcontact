@@ -2661,6 +2661,16 @@ fn spawn_doors(
     let mut finishes = Vec::new();
     for (i, door) in map.doors().iter().enumerate() {
         let leaf = &map.0[door.solid];
+        if let Some(path) = door.style.and_then(super::door_art::model) {
+            let scene = GltfAssetLabel::Scene(0).from_asset(crate::map_art::path(path));
+            commands.spawn((
+                DoorLeaf(i),
+                leaf.pose,
+                Visibility::default(),
+                WorldAssetRoot(assets.load(scene)),
+            ));
+            continue;
+        }
         let mut finish = |f: super::door_art::Finish| {
             use super::door_art::Finish;
             let paint = matches!(f, Finish::Paint(_)).then_some((leaf.color, door.painted));
@@ -4973,6 +4983,11 @@ fn project_uv(mut mesh: Mesh, repeats: Vec3, origin: Vec3) -> Mesh {
     mesh
 }
 
+/// The Embassy's school. Its walls are many boxes round the windows, so a
+/// plain projection restarted the photo at each one and showed its bright
+/// and dark courses again every metre.
+const SCHOOL_BRICK: u32 = 0xb8452c;
+
 /// Lay the existing Flemish bond in short runs, cutting through mortar
 /// instead of through the faces of the bricks. Keep the grid in world
 /// space so a wall split by a window still has continuous courses.
@@ -5076,6 +5091,7 @@ fn trim_shared_faces(
             | 0xa99a7b
             | 0xcbb591
             | 0xb06a4e
+            | SCHOOL_BRICK
             | crate::map_art::PALE_STONE
     );
     let ground = matches!(s.color, 0x999890 | 0x74734b | 0xbfa987);
@@ -5084,7 +5100,7 @@ fn trim_shared_faces(
     }
     let mut vertices = Vec::new();
     let mut normals = Vec::new();
-    let brick = s.color == 0xb06a4e;
+    let brick = matches!(s.color, 0xb06a4e | SCHOOL_BRICK);
     let mut brick_uvs = Vec::new();
     for (face, cuts) in planes.into_iter().enumerate() {
         let axis = face / 2;
@@ -6080,13 +6096,13 @@ mod tests {
                 }
             }
             if model.name == Model::BreadDisplay {
-                // Seventeen loaves in the window, the rest on the counter
-                // and rear shelves. The scores are now part of each mesh.
+                // Seventeen loaves in the window; the bakery model stocks the
+                // shop. The scores are part of each mesh.
                 let mut trays = [0; 3];
                 for node in nodes {
                     let [x, y, z] = node.transform().decomposed().0;
                     let pos = Vec3::from_array(model.pos) + Vec3::new(x, y, z);
-                    if (11.5..11.8).contains(&pos.z) {
+                    if (8.5..8.8).contains(&pos.z) {
                         let row = ((pos.y - 1.) / 0.365).round() as usize;
                         trays[row] += 1;
                     }
@@ -6246,7 +6262,7 @@ mod tests {
             assert!(hi.cmple(half + slack).all() && lo.cmpge(-half - slack).all());
             assert!((hi - lo - 2. * half).abs().max_element() < 0.02 + 0.02);
         }
-        assert_eq!(blocks, 18, "nine blocks on each board");
+        assert_eq!(blocks, 9, "nine blocks on the board");
     }
 
     /// The still room's equipment is drawn wherever it collides (#837):

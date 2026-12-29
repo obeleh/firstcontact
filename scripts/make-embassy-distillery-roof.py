@@ -21,10 +21,10 @@ from mathutils import Matrix, Quaternion, Vector  # noqa: E402
 from vehicle_kit import add, ball, beam, box, prism, rod, side  # noqa: E402
 
 X0, X1 = -40.0, -30.0  # outer faces of the long walls
-START, PITCH, TEETH = -27.0, 4.2, 5
+START, PITCH, TEETH = -27.0, 5.25, 4
 WALL = 8.0
 # A tooth's profile, as (distance north of its front, height).
-FOOT, HEAD, RIDGE, VALLEY = (0.10, 8.38), (0.50, 9.93), (0.56, 10.04), (4.20, 8.14)
+FOOT, HEAD, RIDGE, VALLEY = (0.10, 8.38), (0.50, 9.93), (0.56, 10.04), (5.25, 8.14)
 BAYS = 5
 rng = random.Random(1868)
 SOLIDS, PANES = [], []

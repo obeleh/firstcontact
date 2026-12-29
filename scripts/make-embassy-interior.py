@@ -393,7 +393,7 @@ for plane, facing in ((-SIDE, 1), (SIDE, -1)):
     storey(side, BACK, LOBBY, 0.0, 3.2, DADO, holes=[(*SPLIT, 0.0, 2.6)])
     storey(side, BACK, LOBBY, 3.4, 6.2, DADO_UP)
 front = Wall("z", FRONT, -1)
-storey(front, -SIDE, SIDE, 0.0, 6.2, DADO, holes=[(-1.6, 1.6, 3.2, 3.4)])
+storey(front, -SIDE, SIDE, 0.0, 6.2, DADO)
 back = Wall("z", BACK, 1)
 storey(back, -SIDE, SIDE, 0.0, 3.2, DADO)
 storey(back, -SIDE, SIDE, 3.4, 6.2, DADO_UP)

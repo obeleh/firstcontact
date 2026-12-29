@@ -13,7 +13,7 @@
 //!
 //! No lettering: the piece carries no game name (#643). A normal map built
 //! from the same plaster and paint relief keeps the surface from looking
-//! smooth. A mural themed `birds` is painted by `mural_birds.rs` instead
+//! smooth. A mural themed `birds` shows the picture in `mural_birds.rs`
 //! (#552).
 
 #[path = "mural_birds.rs"]
@@ -63,8 +63,14 @@ pub(super) fn spawn(
     assets: &AssetServer,
     mural: &MuralData,
 ) {
-    let art = art(mural);
-    let (colour, normal) = art.images();
+    let size = Vec2::from_array(mural.size);
+    let ((colour, normal), channel) = match mural.theme {
+        MuralTheme::Flag => (
+            paint(size, mural.wall, mural.seed).images(),
+            bevy::mesh::UvChannel::Uv0,
+        ),
+        MuralTheme::Birds => (birds::images(), bevy::mesh::UvChannel::Uv1),
+    };
     let mesh = panel(Vec2::from_array(mural.size), mural.cutout)
         .with_generated_tangents()
         .expect("a rectangle has indexed triangles and UVs");
@@ -73,6 +79,7 @@ pub(super) fn spawn(
         MeshMaterial3d(materials.add(StandardMaterial {
             base_color_texture: Some(assets.add(colour)),
             normal_map_texture: Some(assets.add(normal)),
+            normal_map_channel: channel,
             perceptual_roughness: 0.88,
             ..default()
         })),
@@ -88,6 +95,8 @@ fn panel(size: Vec2, cutout: Option<[f32; 4]>) -> Mesh {
     let [l, b, r, t] = cutout.unwrap_or([-half.x, -half.y, -half.x, -half.y]);
     let (xs, ys) = ([-half.x, l, r, half.x], [-half.y, b, t, half.y]);
     let (mut positions, mut uvs, mut indices) = (vec![], vec![], vec![]);
+    // Metres from the top left corner, for relief that repeats.
+    let mut metres = vec![];
     for i in 0..3 {
         for j in 0..3 {
             let (x0, x1, y0, y1) = (xs[i], xs[i + 1], ys[j], ys[j + 1]);
@@ -98,6 +107,7 @@ fn panel(size: Vec2, cutout: Option<[f32; 4]>) -> Mesh {
             for (x, y) in [(x0, y0), (x1, y0), (x1, y1), (x0, y1)] {
                 positions.push([x, y, 0.]);
                 uvs.push([x / size.x + 0.5, 0.5 - y / size.y]);
+                metres.push([x + half.x, half.y - y]);
             }
             indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
         }
@@ -110,16 +120,8 @@ fn panel(size: Vec2, cutout: Option<[f32; 4]>) -> Mesh {
     .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
     .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
     .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, metres)
     .with_inserted_indices(Indices::U32(indices))
-}
-
-/// Paints `mural`'s picture.
-fn art(mural: &MuralData) -> Art {
-    let size = Vec2::from_array(mural.size);
-    match mural.theme {
-        MuralTheme::Flag => paint(size, mural.wall, mural.seed),
-        MuralTheme::Birds => birds::paint(size, mural.wall, mural.seed),
-    }
 }
 
 /// A painted mural: linear colour and relief per texel, row by row from the

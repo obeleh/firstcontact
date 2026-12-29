@@ -1,9 +1,10 @@
 //! Cloth flags that ripple in the breeze (#354).
 //!
-//! A map flag is a subdivided sheet hung from its hoist edge. Each frame a
-//! travelling wave moves the sheet's vertices: the hoist edge stays on the
-//! pole, the swing grows towards the fly end, and the fly end droops a
-//! little. The texture is drawn in code, so a flag needs no image asset.
+//! A map flag is a subdivided sheet hung from its hoist edge. Each frame every
+//! row of cloth is followed from the pole outwards: it bends to and fro in
+//! soft folds that travel to the fly end, and sags under its own weight when
+//! the breeze drops. Rows keep their length, so the cloth never stretches
+//! along them. The texture is drawn in code, so a flag needs no image asset.
 
 use crate::sim::Player;
 use crate::sim::maps::{FlagData, FlagDesign};
@@ -14,8 +15,8 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
 /// Columns and rows of quads across a flag.
-const COLS: usize = 24;
-const ROWS: usize = 12;
+const COLS: usize = 48;
+const ROWS: usize = 20;
 /// Past this distance the cloth stops moving; it is a few pixels tall.
 const STILL_BEYOND: f32 = 90.;
 
@@ -87,30 +88,47 @@ pub(super) fn wave(
     }
 }
 
-/// How far the cloth at fraction `u` (0 at the hoist, 1 at the fly end)
-/// and `v` (0 at the top, 1 at the bottom) of `size` stands out of its
-/// plane at time `t`.
-fn ripple(size: Vec2, u: f32, v: f32, t: f32, phase: f32) -> f32 {
-    // The pole holds the hoist edge; the free end swings most.
-    let reach = u.powf(1.2);
-    let gust = 0.75 + 0.25 * (t * 0.41 + phase).sin();
-    let main = (u * 2.4 * std::f32::consts::TAU - t * 3.1 + v * 0.9 + phase).sin();
-    let flutter = (u * 5.3 * std::f32::consts::TAU - t * 6.7 + v * 2.3 + phase * 1.7).sin();
-    size.x * reach * gust * (0.055 * main + 0.012 * flutter)
+/// How hard the breeze blows at time `t`, from 0 (a lull) to 1 (a gust).
+fn breeze(t: f32, phase: f32) -> f32 {
+    let slow = (t * 0.37 + phase).sin() + 0.6 * (t * 0.83 + phase * 2.1).sin();
+    0.5 + 0.5 * slow / 1.6
+}
+
+/// The direction the cloth runs in at fraction `u` (0 at the hoist, 1 at the
+/// fly end) and `v` (0 at the top, 1 at the bottom) at time `t`.
+fn heading(u: f32, v: f32, t: f32, phase: f32) -> Vec3 {
+    use std::f32::consts::TAU;
+    let wind = breeze(t, phase);
+    // The pole holds the hoist flat; folds deepen over the first third.
+    let free = (u * 3.).min(1.);
+    let free = free * free * (3. - 2. * free);
+    // Folds hang slanted, from the top of the hoist to the bottom of the fly.
+    let main = (TAU * (1.75 * u - 0.42 * v) - t * 3.3 + phase).sin();
+    let cross = (TAU * (0.9 * u + 0.55 * v) - t * 1.9 + phase * 1.7).sin();
+    let flutter = (TAU * (4.1 * u - 0.8 * v) - t * 8.3 + phase * 0.6).sin();
+    let sway = 0.16 * (t * 0.29 + phase).sin();
+    let side =
+        sway * u + free * ((0.92 - 0.22 * wind) * main + 0.26 * cross + 0.16 * wind * u * flutter);
+    // Weight pulls the free end down, most of all in a lull.
+    let sag = (0.62 - 0.34 * wind) * (0.35 + 0.65 * free) + 0.10 * free * cross;
+    Vec3::new(side.cos() * sag.cos(), -sag.sin(), side.sin() * sag.cos())
 }
 
 /// The sheet's vertex positions and normals at time `t`, in the flag's
 /// local space: +X runs from the hoist to the fly end, -Y down the hoist.
 fn cloth_vertices(size: Vec2, t: f32, phase: f32) -> (Vec<[f32; 3]>, Vec<[f32; 3]>) {
-    let at = |ix: usize, iy: usize| {
-        let (u, v) = (ix as f32 / COLS as f32, iy as f32 / ROWS as f32);
-        let z = ripple(size, u, v, t, phase);
-        // Waving takes up length, so the fly end comes in a little, and
-        // its weight pulls it down.
-        let x = u * size.x * (1. - 0.03 * u);
-        let y = -v * size.y - 0.05 * size.y * u * u;
-        Vec3::new(x, y, z)
-    };
+    let mut points = Vec::with_capacity((COLS + 1) * (ROWS + 1));
+    let step = size.x / COLS as f32;
+    for iy in 0..=ROWS {
+        let v = iy as f32 / ROWS as f32;
+        let mut p = Vec3::new(0., -v * size.y, 0.);
+        points.push(p);
+        for ix in 0..COLS {
+            p += step * heading((ix as f32 + 0.5) / COLS as f32, v, t, phase);
+            points.push(p);
+        }
+    }
+    let at = |ix: usize, iy: usize| points[iy * (COLS + 1) + ix];
     let mut positions = Vec::with_capacity((COLS + 1) * (ROWS + 1));
     let mut normals = Vec::with_capacity((COLS + 1) * (ROWS + 1));
     for iy in 0..=ROWS {
@@ -252,9 +270,19 @@ mod tests {
             moved += (fly(&a, iy)[2] - fly(&b, iy)[2]).abs();
         }
         assert!(moved / (ROWS + 1) as f32 > 0.02, "the fly end barely moves");
-        // The sheet never stretches beyond its width or bulges far out.
-        for p in &b {
-            assert!(p[0] <= size.x + 1e-4 && p[2].abs() < 0.15 * size.x);
+        // Over a minute the sheet stays close to its plane, sags but never
+        // hangs straight down, and its rows keep their length.
+        for i in 0..240 {
+            let (cloth, _) = cloth_vertices(size, i as f32 * 0.25, 0.4);
+            for p in &cloth {
+                assert!(p[0] >= 0. && p[0] <= size.x && p[2].abs() < 0.35 * size.x);
+                assert!(p[1] <= 0. && p[1] > -size.y - 0.65 * size.x);
+            }
+            let row: f32 = cloth[..=COLS]
+                .windows(2)
+                .map(|w| Vec3::from_array(w[0]).distance(Vec3::from_array(w[1])))
+                .sum();
+            assert!((row - size.x).abs() < 1e-3);
         }
         assert!(normals.iter().all(|n| Vec3::from_array(*n).is_normalized()));
     }
