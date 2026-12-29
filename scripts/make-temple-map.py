@@ -58,7 +58,7 @@ BARK = 0x4E3A30
 # Bamboo carries its colour in its textures (#767): the culm's nodes and
 # fibres, the leaf cards' lance-shaped leaves. These tints only vary it.
 BAMBOO = (0xBFCB98, 0x95AE84, 0xF8D874, 0x849F88, 0xD8BD70, 0x719579)  # older culms yellow or dusky (#791)
-BAMBOO_LEAF = (0xDBE9BE, 0xB9D2AD, 0xF4E8B4)
+BAMBOO_LEAF = (0xA9BC8A, 0x8FA882, 0xB8B888)  # backlit near-white tints blew out to white shrubs
 INTERNODE = 0.38  # metres between bamboo nodes
 # Spring wildflowers: white, pale primrose, violet, soft pink and cream.
 FLOWERS = (0xF4F2EA, 0xF2E08A, 0xA88AD0, 0xF0B4CC, 0xEFE2C2)
@@ -108,7 +108,7 @@ def W(u, v):
 IDENTITY = [0.0, 0.0, 0.0, 1.0]
 # Weathered granite blocks (granite texture, regraded to pale grey): each
 # block its own shade of lichened grey.
-GRANITE_TONES = (0x9CA2A0, 0x86917E, 0xA8A498, 0x8A908C, 0x9AA29C)
+GRANITE_TONES = (0x98A0A2, 0x86907F, 0x9EA09C, 0x8A908E, 0x949DA0)
 PERIOD = {"concrete": 3.0, "plaster": 2.6, "roof_tile": 1.6, "wood": 1.4, "planks": 2.0, "sandstone": 2.6,
           "cobblestone": 2.4, "soil": 6.0, "paving": 2.6, "marble": 2.0, "granite": 1.5}
 
@@ -1704,13 +1704,27 @@ while v < 74.0:
 # --- Spawns: ruins in the north, a torii in the south -----------------------------------------
 
 
-def ruin_wall(u0, v0, u1, v1, h, seed, min_frac=0.55):
+RUIN_LOG = []
+
+
+def ruin_wall(u0, v0, u1, v1, h, seed, min_frac=0.55, thin=True):
     """A broken stone wall: hard cover, its top ragged."""
     r = rand_stream(seed)
     n = max(1, int(math.hypot(u1 - u0, v1 - v0) / 1.6))
+    # Thin the mid-ring maze into readable lanes: the centre lane keeps only
+    # waist-high stone, and two in five short stubs around it are gone.
+    um_, vm_ = (u0 + u1) / 2, abs(v0 + v1) / 2
+    RUIN_LOG.append((u0, v0, u1, v1, h, seed))
+    if thin and 12 <= vm_ <= 45 and abs(um_) <= 35:
+        if abs(um_) <= 6:
+            h, min_frac = min(h, 1.0), max(min_frac, 0.9)
+        elif math.hypot(u1 - u0, v1 - v0) <= 6 and (round(um_ * 3.7) * 7 + round(vm_ * 5.3) * 13) % 5 < 2:
+            return
     # The ragged heights are drawn first, so the stonework's own draws never
-    # move the cover.
+    # move the cover. Two clear heights: a wall you vault (≤1.0 m, still crouch cover) or one
+    # you cannot see over (≥2.2 m), nothing that only looks climbable.
     heights_ = [h * (min_frac + (1 - min_frac) * r()) for _ in range(n)]
+    heights_ = [x if x <= 1.0 or x >= 2.2 else (1.0 if x < 1.4 else 2.2) for x in heights_]
     for k in range(n):
         t0, t1 = k / n, (k + 1) / n
         a = (u0 + (u1 - u0) * t0, v0 + (v1 - v0) * t0)
@@ -1756,7 +1770,7 @@ def ruin_wall(u0, v0, u1, v1, h, seed, min_frac=0.55):
                              q_mul(ROT_Z((r() - 0.5) * 0.05), ROT_X((r() - 0.5) * 0.06)))
                 deco("box", (cx + ex * mid + nx * face, y - 0.3 + cys[c] + bh / 2 + 0.004, cz + ez * mid + nz * face),
                      (t1 - t0 - 0.03, bh, 0.68 + 0.04 * r()), tone, 0.96, rot=tilt, texture="granite",
-                     repeats=((t1 - t0) / 1.5, bh / 1.5, 0.5))
+                     repeats=((t1 - t0) / 1.0, bh / 1.0, 0.5))
         # Mortar-dark core behind the joints, so gaps read as depth, not sky.
         core_top = y - 0.3 + cys[-1] - 0.16
 
@@ -1773,7 +1787,7 @@ def ruin_wall(u0, v0, u1, v1, h, seed, min_frac=0.55):
                  repeats=(seg_len / 2.5, 0.05, 0.3))
         # Fallen spalls and weathered stones half sunk at the foot, so the
         # wall stands in its own rubble rather than on clean turf.
-        for _ in range(1 if r() < 0.5 else 0):
+        for _ in range(1 if r() < 0.42 else 0):
             o, sd = (r() - 0.5) * seg_len, (0.62 + 0.25 * r()) * (1 if r() < 0.5 else -1)
             k_ = 0.7 + 0.8 * r()
             models.append({"name": "temple_rock",
@@ -2072,7 +2086,7 @@ def masonry(cx, y0, cz, psi, length, height, depth, seed, tone=None):
                  rot=q_mul(yaw_q(psi + (r() - 0.5) * 0.05), ROT_X((r() - 0.5) * 0.05)),
                  # At 0.7 m a tile the scan's pits read as granite grain, not blotches.
                  texture="concrete" if tone else "granite",
-                 repeats=((t1 - t0) / (0.7 if tone else 1.5), bh / (0.7 if tone else 1.5), 0.5))
+                 repeats=((t1 - t0) / (0.7 if tone else 1.0), bh / (0.7 if tone else 1.0), 0.5))
 
 
 def plinth(u0, u1, v0, v1, top, seed, name="stone"):
@@ -2179,8 +2193,8 @@ for (a0, a1, seed) in ((-19.5, -3, 61), (9, 21.8, 62)):
 # mid-east lane into short sightlines.
 for sv in (1, -1):
     ruin_wall(25.0, 52.5 * sv, 30.8, 52.5 * sv, 2.6, 66 + (sv < 0), 0.93)
-    ruin_wall(20.0, 17.0 * sv, 23.5, 17.0 * sv, 2.3, 68 + (sv < 0), 0.93)
-    ruin_wall(20.5, 27.5 * sv, 24.0, 27.5 * sv, 2.3, 70 + (sv < 0), 0.93)
+    ruin_wall(20.0, 17.0 * sv, 23.5, 17.0 * sv, 2.3, 68 + (sv < 0), 0.93, thin=False)
+    ruin_wall(20.5, 27.5 * sv, 24.0, 27.5 * sv, 2.3, 70 + (sv < 0), 0.93, thin=False)
 # A baffle behind each screen's gate, so no line runs through the gap
 # into the court: the path forks round it.
 for sv in (1, -1):
@@ -2618,10 +2632,18 @@ for sv in (1, -1):
 # east field. In the west gate a short baffle splits the gap in two.
 for sv in (1, -1):
     for k, (a0, b0, a1, b1) in enumerate(((-30, 13, -30, 18), (-30, 21, -30, 30.5), (-30, 35.5, -30, 44),
-                                          (28, 27, 28, 34), (28, 37, 28, 42), (28, 45, 28, 48.5),
-                                          (25.5, 33, 25.5, 38))):
+                                          (28, 27, 28, 34), (28, 45, 28, 48.5))):
         report_overlap("lane wall", a0, b0 * sv, a1, b1 * sv, pad=0.5)
         tsuiji(a0, b0 * sv, a1, b1 * sv, 700 + 2 * k + (sv < 0))
+    # The yagura's firing slot to the north-west: waist-high stone only.
+    ruin_wall(28, 37 * sv, 28, 42 * sv, 0.9, 706 + (sv < 0), 0.95, thin=False)
+    ruin_wall(25.5, 33 * sv, 25.5, 38 * sv, 0.9, 712 + (sv < 0), 0.95, thin=False)
+    # The weir walk looked straight down the stream bed into the west exit court.
+    ruin_wall(-63.0, 10.0 * sv, -57.0, 10.0 * sv, 3.0, 730 + (sv < 0), 0.95)
+    # Standing cover on the open east lane and the far-west route.
+    ruin_wall(43.2, 14.0 * sv, 45.8, 14.0 * sv, 2.3, 732 + (sv < 0), 0.95, thin=False)
+    ruin_wall(44.2, 7.0 * sv, 46.8, 7.0 * sv, 2.3, 734 + (sv < 0), 0.95, thin=False)
+    boulder(-40.0, 35.0 * sv, 1.7, 1706)
     # Standing cover on the open stretches the review measured.
     boulder(-42.0, 12.0 * sv, 1.9, 1700)
     boulder(17.0, 18.0 * sv, 1.9, 1701)
@@ -3333,7 +3355,7 @@ m = {
     "lights": lights,
     "models": models,
     "terrain": {"origin": [-EDGE, -EDGE], "cell_size": CELL, "cols": N, "rows": N, "heights": heights,
-                "wear": wear, "texture": "soil", "color": MOSS, "uv_scale": 5.0},
+                "wear": wear, "texture": "soil", "color": MOSS, "uv_scale": 3.0},
     # A hazy spring morning: low warm sun, pale green-white valley haze that
     # starts beyond combat range so silhouettes stay clear, and a lifted,
     # slightly green ambient for the bounce off the moss.

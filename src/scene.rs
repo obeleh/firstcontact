@@ -4258,21 +4258,61 @@ fn dressed_stone(size: Vec3, repeats: Vec3, plaster: bool) -> Mesh {
     };
     // Lines along one face axis: the rounding at each end, then about
     // every 0.3 m for the uneven face.
-    let lines = |half: f32| {
+    let offset = Vec3::new(hash(size * 1.7), hash(size * 2.3 + 1.), hash(size * 3.1 + 2.)) * 7.;
+    // A long block reads as a run of smaller stones: false joints across
+    // its long axis, each stone pillowed proud between them.
+    let long = if size.x >= size.z { 0 } else { 2 };
+    const GROOVE: f32 = 0.035;
+    let cuts: Vec<f32> = if plaster || size.y < 0.25 {
+        Vec::new()
+    } else {
+        let n = (size[long] / 0.95).round().max(1.) as usize;
+        (1..n)
+            .map(|k| {
+                let jitter = (hash(offset + Vec3::splat(k as f32 * 0.37)) - 0.5) * 0.3 * size[long] / n as f32;
+                -h[long] + size[long] * k as f32 / n as f32 + jitter
+            })
+            .collect()
+    };
+    let lines = |half: f32, along: bool| {
         let inner = half - r;
         let n = ((2. * inner) / step).ceil().max(1.) as usize;
         let mut v = vec![-half];
         v.extend((0..=n).map(|k| -inner + 2. * inner * k as f32 / n as f32));
+        if along {
+            for &c in &cuts {
+                v.extend([c - GROOVE, c, c + GROOVE].into_iter().filter(|t| t.abs() < inner));
+            }
+        }
         v.push(half);
+        v.sort_by(f32::total_cmp);
+        v.dedup_by(|x, y| (*x - *y).abs() < 0.004);
         v
+    };
+    // Which false stone a point along the long axis lies in, the stone's
+    // local -1..1 coordinate, and the depth of any joint it sits in.
+    let stone = |t: f32| {
+        let mut lo = -h[long];
+        let mut k = 0usize;
+        for &c in &cuts {
+            if t >= c {
+                lo = c;
+                k += 1;
+            }
+        }
+        let hi = cuts.get(k).copied().unwrap_or(h[long]);
+        let local = 2. * (t - lo) / (hi - lo).max(1e-3) - 1.;
+        let d = cuts.iter().map(|c| (t - c).abs()).fold(f32::MAX, f32::min);
+        let groove = (1. - d / GROOVE).max(0.);
+        let slope = if groove > 0. { cuts.iter().map(|c| t - c).fold(0., |a: f32, x| if x.abs() < a.abs() || a == 0. { x } else { a }).signum() } else { 0. };
+        (k, local, (hi - lo) * 0.5, groove, slope)
     };
     let (mut pos, mut nor, mut uv, mut col, mut idx) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::<u32>::new());
-    let offset = Vec3::new(hash(size * 1.7), hash(size * 2.3 + 1.), hash(size * 3.1 + 2.)) * 7.;
     for axis in 0..3 {
         for sign in [-1f32, 1.] {
             let (a, b) = ((axis + 1) % 3, (axis + 2) % 3);
-            let (la, lb) = (lines(h[a]), lines(h[b]));
+            let (la, lb) = (lines(h[a], a == long), lines(h[b], b == long));
             let base = pos.len() as u32;
             for &tb in &lb {
                 for &ta in &la {
@@ -4310,7 +4350,27 @@ fn dressed_stone(size: Vec3, repeats: Vec3, plaster: bool) -> Mesh {
                         let w = p + offset;
                         0.012 * (w.x * 3.7 + w.z * 2.3).sin() * (w.y * 3.1 - w.x * 1.9).sin()
                     };
-                    let q = c + n * (r - bite + rise);
+                    // Pillow each false stone and sink its joints; tilt the
+                    // normal by the same slopes so the light finds them.
+                    let (k, local, half_l, groove, gslope) = stone(p[long]);
+                    let mut push = Vec3::ZERO;
+                    let mut tilt = Vec3::ZERO;
+                    if !plaster && axis != long && !(axis == 1 && sign < 0.) && edge < 0.5 {
+                        let amp = 0.045 * half_l.min(0.6) / 0.6 * (0.7 + 0.6 * hash(offset + Vec3::splat(k as f32 + 0.5)));
+                        let o = if a == long { b } else { a };
+                        let to = (p[o] / h[o]).clamp(-1., 1.);
+                        let tl = local.clamp(-1., 1.);
+                        let pil = amp * (1. - tl * tl) * (1. - to * to);
+                        let mut dl = -2. * tl * amp * (1. - to * to) / half_l;
+                        let dn = -2. * to * amp * (1. - tl * tl) / h[o];
+                        let sink = 0.03 * groove;
+                        dl += gslope * 0.03 / GROOVE * (groove > 0.) as u8 as f32;
+                        push[axis] = sign * (pil - sink);
+                        tilt[long] = dl;
+                        tilt[o] = dn;
+                    }
+                    let n = if tilt == Vec3::ZERO { n } else { (n - tilt * (1. - edge)).normalize() };
+                    let q = c + n * (r - bite + rise) + push;
                     pos.push((q / size).to_array());
                     nor.push((n * size).normalize().to_array());
                     // Each block cut from its own part of the quarry face: an
@@ -4335,6 +4395,10 @@ fn dressed_stone(size: Vec3, repeats: Vec3, plaster: bool) -> Mesh {
                     let w = p + offset;
                     let drift = (w.x * 2.1 + w.y * 1.3).sin() * (w.z * 1.7 - w.y * 0.9).sin();
                     let mut shade = (1. - 0.22 * edge - 0.18 * low) * (1.0 + 0.06 * drift);
+                    if !plaster {
+                        // Each false stone its own shade; dirt packed in the joints.
+                        shade *= (0.9 + 0.2 * hash(offset * 1.3 + Vec3::splat(k as f32 * 0.71 + 0.2))) * (1. - 0.45 * groove);
+                    }
                     if plaster {
                         // Rain stains from the coping, one per 10 cm strip,
                         // each running its own way down; damp at the foot;

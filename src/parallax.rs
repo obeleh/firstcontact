@@ -61,7 +61,7 @@ const RELIEF: &[(&str, &str, f32)] = &[
     ("red_brick_03.jpg", "red_brick_03-depth.png", 0.012),
     ("large_red_bricks.jpg", "large_red_bricks-depth.png", 0.012),
     ("old_sandstone_02.jpg", "old_sandstone_02-depth.png", 0.015),
-    ("rock_01.jpg", "rock_01-depth.png", 0.01),
+    ("rock_01.jpg", "rock_01-depth.png", 0.006),
     (
         "concrete_pavement_02.jpg",
         "concrete_pavement_02-depth.png",
