@@ -16,10 +16,10 @@ use super::atmosphere::Sky;
 use super::scene::Detail;
 use super::settings::{Settings, Shafts};
 use crate::weather::Atmosphere;
-use bevy::camera::primitives::{Aabb, Frustum};
 use bevy::light::{FogVolume, VolumetricFog};
-use bevy::math::Vec3A;
+use bevy::pbr::FogVolumeSteps;
 use bevy::prelude::*;
+use std::num::NonZeroU32;
 
 /// The world-wide haze volume, unlike a grenade's smoke or blast cloud.
 #[derive(Component)]
@@ -111,31 +111,19 @@ struct Forced(Option<Shafts>);
 
 /// The world camera, never the haze volume it carries.
 type WorldCamera = (With<Camera3d>, Without<WorldHaze>);
-type SmokeCloud = (With<FogVolume>, Without<WorldHaze>);
-
-// Each volume fills a transformed unit cube. Keep the full step count
-// even if only a corner is visible. A cloud behind or outside the view
-// cannot affect the image and needn't raise the cost of the entire sky.
-fn reaches_view(frustum: &Frustum, pose: &Transform) -> bool {
-    let bounds = Aabb {
-        center: Vec3A::ZERO,
-        half_extents: Vec3A::splat(0.5),
-    };
-    frustum.intersects_obb(&bounds, &pose.compute_affine(), true, false)
-}
 
 // March fewer samples through faint, uniform air. Keep the fine spacing
-// for bright shafts (default daylight is 71% of a clear sunset) and for
-// textured smoke and blast volumes, which use the same camera setting.
-fn steps(choice: Shafts, detail: Detail, glow: f32, smoke: bool) -> Option<u32> {
+// for bright shafts (default daylight is 71% of a clear sunset). Textured
+// clouds have a separate budget, even in otherwise clear air.
+fn steps(choice: Shafts, detail: Detail, glow: f32) -> Option<u32> {
     match choice {
         Shafts::Off => None,
         Shafts::Low => Some(16),
         Shafts::Auto if detail == Detail::Performance => None,
-        Shafts::Auto if detail == Detail::High && !smoke && glow < 0.8 * LOW_SUN_GLOW * DENSITY => {
+        Shafts::Auto if detail == Detail::High && glow < 0.8 * LOW_SUN_GLOW * DENSITY => {
             Some(if detail.apple_high() { 4 } else { 12 })
         }
-        Shafts::High | Shafts::Auto => Some(SMOKE_STEPS),
+        Shafts::High | Shafts::Auto => Some(32),
     }
 }
 
@@ -147,47 +135,57 @@ fn apply(
     forced: Res<Forced>,
     detail: Res<Detail>,
     sky: Option<Res<Sky>>,
-    mut camera: Query<(&Transform, &Projection, &mut VolumetricFog), WorldCamera>,
-    smoke: Query<(&Transform, Has<ChildOf>), SmokeCloud>,
-    mut volume: Query<(Entity, &mut Transform, &mut FogVolume), With<WorldHaze>>,
+    mut camera: Query<(&Transform, &mut VolumetricFog), WorldCamera>,
+    smoke: Query<(Entity, Has<FogVolumeSteps>), With<super::frag::SmokeVolume>>,
+    mut volume: Query<
+        (Entity, &mut Transform, &mut FogVolume, &mut FogVolumeSteps),
+        With<WorldHaze>,
+    >,
 ) {
-    let Ok((eye, lens, mut fog)) = camera.single_mut() else {
+    let Ok((eye, mut fog)) = camera.single_mut() else {
         return;
     };
     let choice = forced.0.unwrap_or(settings.light_shafts());
+    // Sample a grenade at fixed positions along the ray. Re-spacing the
+    // samples at every depth change can outline players inside the cloud.
+    let fixed_smoke = detail.apple_high() && choice == Shafts::Auto;
+    for (entity, fixed) in &smoke {
+        if fixed_smoke && !fixed {
+            commands
+                .entity(entity)
+                .insert(FogVolumeSteps::Fixed(NonZeroU32::new(16).unwrap()));
+        } else if !fixed_smoke && fixed {
+            commands.entity(entity).remove::<FogVolumeSteps>();
+        }
+    }
     let wanted = sky.as_deref().and_then(|sky| {
         let haze = haze(&sky.now)?;
         let glow = sky.now.sun_illuminance * haze.light * haze.density;
-        let visible = !smoke.is_empty() && {
-            // This runs before transform propagation. Read this frame's
-            // camera pose and conservatively keep any parented volumes.
-            let frustum = lens.compute_frustum(&GlobalTransform::from(*eye));
-            smoke
-                .iter()
-                .any(|(pose, parented)| parented || reaches_view(&frustum, pose))
-        };
-        Some((steps(choice, *detail, glow, visible)?, haze))
+        let samples = NonZeroU32::new(steps(choice, *detail, glow)?)?;
+        Some((FogVolumeSteps::Uniform(samples), haze))
     });
+    let camera_steps = if choice == Shafts::Low && wanted.is_some() {
+        16
+    } else {
+        SMOKE_STEPS
+    };
+    if fog.step_count != camera_steps {
+        fog.step_count = camera_steps;
+    }
     let Some((steps, haze)) = wanted else {
         for (entity, ..) in &volume {
             commands.entity(entity).despawn();
         }
-        // Smoke grenades march with the camera's steps too.
-        if fog.step_count != SMOKE_STEPS {
-            fog.step_count = SMOKE_STEPS;
-        }
         return;
     };
-    if fog.step_count != steps {
-        fog.step_count = steps;
-    }
     let pose = Transform::from_translation(eye.translation).with_scale(Vec3::new(
         2. * RADIUS,
         2. * HALF_HEIGHT,
         2. * RADIUS,
     ));
     match volume.single_mut() {
-        Ok((_, mut at, mut fog)) => {
+        Ok((_, mut at, mut fog, mut current)) => {
+            current.set_if_neq(steps);
             *at = pose;
             if fog.density_factor != haze.density || fog.light_intensity != haze.light {
                 fog.density_factor = haze.density;
@@ -197,6 +195,7 @@ fn apply(
         Err(_) => {
             commands.spawn((
                 WorldHaze,
+                steps,
                 pose,
                 FogVolume {
                     density_factor: haze.density,
@@ -271,26 +270,57 @@ mod tests {
     }
 
     #[test]
-    fn smoke_at_the_edge_or_around_the_eye_keeps_the_fine_raymarch() {
-        let frustum = Projection::Perspective(PerspectiveProjection {
-            aspect_ratio: 1.,
-            fov: std::f32::consts::FRAC_PI_2,
-            ..default()
-        })
-        .compute_frustum(&GlobalTransform::IDENTITY);
-        let cloud = |x, z| Transform::from_xyz(x, 0., z).with_scale(Vec3::splat(4.));
-        assert!(reaches_view(&frustum, &cloud(0., 0.)));
-        assert!(reaches_view(&frustum, &cloud(0., -10.)));
-        assert!(reaches_view(&frustum, &cloud(13., -10.)));
-        assert!(!reaches_view(&frustum, &cloud(16., -10.)));
-        assert!(!reaches_view(&frustum, &cloud(0., 10.)));
-        // A wide box can overlap every side plane behind the eye.
-        let behind = Transform::from_xyz(0., 0., 4.).with_scale(vec3(16., 16., 2.));
-        assert!(!reaches_view(&frustum, &behind));
+    fn switching_presets_separates_smoke_from_the_air_around_it() {
+        use super::super::frag::SmokeVolume;
+
+        let mut app = App::new();
+        app.insert_resource(Settings::fresh())
+            .insert_resource(Detail::High)
+            .init_resource::<Sky>()
+            .insert_resource(Forced(None))
+            .add_systems(PostUpdate, apply);
+        let eye = app
+            .world_mut()
+            .spawn((Camera3d::default(), VolumetricFog::default()))
+            .id();
+        let cloud = app
+            .world_mut()
+            .spawn((SmokeVolume::default(), FogVolume::default()))
+            .id();
+        let mut haze = app
+            .world_mut()
+            .query_filtered::<&FogVolumeSteps, With<WorldHaze>>();
+        for preset in [
+            Detail::High,
+            Detail::Native,
+            Detail::Performance,
+            Detail::High,
+        ] {
+            app.insert_resource(preset);
+            app.update();
+            let world = app.world();
+            assert_eq!(world.get::<VolumetricFog>(eye).unwrap().step_count, 32);
+            assert_eq!(
+                world.get::<FogVolumeSteps>(cloud).copied(),
+                preset
+                    .apple_high()
+                    .then(|| FogVolumeSteps::Fixed(NonZeroU32::new(16).unwrap()))
+            );
+            let count = match preset {
+                Detail::High if preset.apple_high() => Some(4),
+                Detail::High => Some(12),
+                Detail::Native => Some(32),
+                Detail::Performance => None,
+            };
+            assert_eq!(
+                haze.single(world).ok().copied(),
+                count.map(|n| FogVolumeSteps::Uniform(NonZeroU32::new(n).unwrap()))
+            );
+        }
     }
 
     #[test]
-    fn auto_keeps_bright_shafts_and_grenade_smoke_at_full_quality() {
+    fn auto_keeps_bright_shafts_at_full_quality() {
         let glow = |time| {
             let a = Atmosphere::new(
                 None,
@@ -304,23 +334,16 @@ mod tests {
         };
         let day = glow(TimeOfDay::Default);
         assert_eq!(
-            steps(Shafts::Auto, Detail::High, day, false),
+            steps(Shafts::Auto, Detail::High, day),
             Some(if Detail::High.apple_high() { 4 } else { 12 })
         );
-        assert_eq!(steps(Shafts::Auto, Detail::High, day, true), Some(32));
         for time in [TimeOfDay::Dawn, TimeOfDay::Sunset] {
-            assert_eq!(
-                steps(Shafts::Auto, Detail::High, glow(time), false),
-                Some(32)
-            );
+            assert_eq!(steps(Shafts::Auto, Detail::High, glow(time)), Some(32));
         }
-        assert_eq!(steps(Shafts::Auto, Detail::Native, day, false), Some(32));
-        assert_eq!(steps(Shafts::Auto, Detail::Performance, day, false), None);
-        assert_eq!(steps(Shafts::High, Detail::High, day, false), Some(32));
-        assert_eq!(
-            steps(Shafts::Low, Detail::Performance, day, false),
-            Some(16)
-        );
-        assert_eq!(steps(Shafts::Off, Detail::High, day, false), None);
+        assert_eq!(steps(Shafts::Auto, Detail::Native, day), Some(32));
+        assert_eq!(steps(Shafts::Auto, Detail::Performance, day), None);
+        assert_eq!(steps(Shafts::High, Detail::High, day), Some(32));
+        assert_eq!(steps(Shafts::Low, Detail::Performance, day), Some(16));
+        assert_eq!(steps(Shafts::Off, Detail::High, day), None);
     }
 }

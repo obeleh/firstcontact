@@ -177,15 +177,28 @@ impl ShadowBudget {
     }
 }
 
+fn shadow_filter(detail: Detail) -> bevy::light::ShadowFilteringMethod {
+    if detail.apple_high() {
+        bevy::light::ShadowFilteringMethod::Gaussian3x3
+    } else {
+        default()
+    }
+}
+
 pub(super) fn shadow_quality(
     detail: Res<Detail>,
     settings: Res<super::settings::Settings>,
-    time: Res<Time<Real>>,
-    cap: Res<super::frame_cap::FrameCap>,
+    (time, cap): (Res<Time<Real>>, Res<super::frame_cap::FrameCap>),
     mut budget: Local<ShadowBudget>,
     mut lights: Query<(&mut bevy::light::CascadeShadowConfig, &mut DirectionalLight)>,
     mut map: ResMut<bevy::light::DirectionalLightShadowMap>,
+    mut filters: Query<&mut bevy::light::ShadowFilteringMethod, With<Camera3d>>,
 ) {
+    if detail.is_changed() {
+        for mut filter in &mut filters {
+            filter.set_if_neq(shadow_filter(*detail));
+        }
+    }
     let target = if matches!(*detail, Detail::Native) {
         None
     } else {
@@ -908,6 +921,7 @@ pub fn setup(
         // The world renders to an image, so Bevy would otherwise pick the
         // HUD's window camera as the origin for point and spot shadow LODs.
         bevy::camera::ShadowLodOrigin,
+        shadow_filter(*detail),
         WORLD_MSAA,
         bevy::camera::Exposure { ev100: 13.25 },
         Transform::default(),
