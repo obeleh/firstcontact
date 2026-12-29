@@ -4,10 +4,13 @@ Run `python3 scripts/country.py /path/to/fc-map-convert` from the map library.
 The converter adds the minimap. Upload only the generated the-country.zip through
 the lobby. Its two members are the map JSON and the content-addressed GLB.
 
-The source textures are original OpenAI image generations for First Contact.
+The original landscape textures were generated for First Contact with OpenAI.
+The hand-authored bottle label atlas and leaf vein pattern are original procedural
+art. The four shrub meshes are built in country_shrubs.py and instanced in the GLB.
+No reference photographs are shipped.
 Near pines use fluted trunks, woody lower limbs and curved needle sprays. Distant spruces have tapered trunks and twisted, lobed crowns.
-Tuft and fern images go on foliage cards. Bushes use the bundled three-dimensional
-privet meshes at both distances. Never use flat or crossed panels for shrubs. The alpine skyline
+Ground plants use meshes instead of crossed tuft and fern cards. The new shrubs mix with the bundled three-dimensional
+privet meshes. Never use flat or crossed panels for shrubs. The alpine skyline
 sits beyond the foreground ridges. Foam ribbons follow exposed stones above
 a gravel creek bed with undercut banks.
 Granite, moss, meadow, stream, siding, rings and roof supply the surface colours.

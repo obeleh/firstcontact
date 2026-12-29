@@ -1468,7 +1468,7 @@ fn launch(
                     scene::hide_loose_tree_parts,
                     scene::matte_converted_scenery,
                 ),
-                scene::flow_water,
+                (scene::flow_water, scene::turn_waterwheels),
                 texture_stream::update.after(foliage::enhance_foliage),
                 surfaces::enhance_surfaces.after(texture_stream::update),
             ),

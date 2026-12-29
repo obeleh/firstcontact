@@ -631,6 +631,96 @@ fn bind_scene_objects(
     }
 }
 
+/// The primary Country creek ripple in creek.wesl has k = 2.3 and
+/// angular frequency 1.6 * sqrt(k). Its phase moves downstream along +Z.
+const COUNTRY_CURRENT: f32 = 1.6 / 1.5165751;
+const WATERWHEEL_BUCKETS: f64 = 20.;
+
+#[derive(Component)]
+pub(super) struct Waterwheel {
+    pub(super) pivot: Vec3,
+    pub(super) radius: f32,
+}
+
+impl Waterwheel {
+    fn turns(&self, seconds: f64) -> f64 {
+        // A loaded wheel moves more slowly at the rim than the water feeding it.
+        seconds * f64::from(COUNTRY_CURRENT * 0.75 / self.radius) / std::f64::consts::TAU
+    }
+
+    pub(super) fn bucket(&self, seconds: f64) -> u64 {
+        (self.turns(seconds) * WATERWHEEL_BUCKETS + 0.5).floor() as u64
+    }
+
+    fn pose(&self, seconds: f64) -> Transform {
+        let angle = (self.turns(seconds).fract() * std::f64::consts::TAU) as f32;
+        // The creek pushes the bottom blades downstream along +Z.
+        let rotation = Quat::from_rotation_x(-angle);
+        // The GLB batches use world coordinates. Rotate the node around the
+        // centre of both rims without translating the installed shaft.
+        Transform::from_translation(self.pivot - rotation * self.pivot).with_rotation(rotation)
+    }
+}
+
+fn bind_waterwheel(
+    ready: On<bevy::world_serialization::WorldInstanceReady>,
+    children: Query<&Children>,
+    names: Query<&Name>,
+    materials: Query<&bevy::gltf::GltfMaterialName>,
+    bounds: Query<&bevy::camera::primitives::Aabb>,
+    mut commands: Commands,
+) {
+    // Only animate the grouped wheel in scenes with a river.
+    if !children.iter_descendants(ready.entity).any(|entity| {
+        materials
+            .get(entity)
+            .is_ok_and(|mat| mat.0 == "Country River")
+    }) {
+        return;
+    }
+    let Some(wheel) = children.iter_descendants(ready.entity).find(|&entity| {
+        names
+            .get(entity)
+            .is_ok_and(|name| name.as_str() == "waterwheel")
+    }) else {
+        return;
+    };
+    let (min, max) = children
+        .iter_descendants(wheel)
+        .filter_map(|entity| bounds.get(entity).ok())
+        .fold(
+            (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
+            |(min, max), part| (min.min(part.min().into()), max.max(part.max().into())),
+        );
+    let radius = (max.y - min.y) * 0.5;
+    if radius.is_finite() && radius > 0.25 {
+        commands.entity(wheel).insert(Waterwheel {
+            pivot: (min + max) * 0.5,
+            radius,
+        });
+    }
+}
+
+pub(super) fn turn_waterwheels(time: Res<Time>, mut wheels: Query<(&Waterwheel, &mut Transform)>) {
+    for (wheel, mut pose) in &mut wheels {
+        *pose = wheel.pose(time.elapsed_secs_f64());
+    }
+}
+
+#[test]
+fn undershot_wheel_follows_the_country_current_around_its_axle() {
+    let wheel = Waterwheel {
+        pivot: vec3(1.9, 1.9, 54.),
+        radius: 1.84,
+    };
+    let pose = wheel.pose(1.);
+    assert!(pose.transform_point(wheel.pivot).distance(wheel.pivot) < 1e-4);
+    let rim_bottom = wheel.pivot - Vec3::Y * wheel.radius;
+    assert!(pose.transform_point(rim_bottom).z > rim_bottom.z);
+    assert_eq!(wheel.bucket(0.), 0);
+    assert!(wheel.bucket(1.) >= 1);
+}
+
 /// Makes the materials of converted map scenery matte as their meshes
 /// appear. Drops any roughness map that was derived from the colour texture:
 /// the converter writes none, and a derived map would make the flat
@@ -3210,6 +3300,9 @@ fn spawn_map_visuals(
         ));
         if !visuals.scene_objects.is_empty() {
             scene.observe(bind_scene_objects);
+        }
+        if visuals.name == "the-country" {
+            scene.observe(bind_waterwheel);
         }
         if cfg!(all(target_os = "macos", target_arch = "aarch64")) && visuals.terrain.is_some() {
             scene.observe(super::scenery_tiles::partition);
@@ -7012,6 +7105,74 @@ mod tests {
             drawn.iter().any(|m| m.reflectance == 0.5),
             "{name}: built surfaces lost their default reflectance"
         );
+    }
+
+    #[test]
+    fn country_waterwheel_binds_to_the_imported_rims_and_river() {
+        use bevy::camera::primitives::Aabb;
+        use bevy::gltf::GltfMaterialName;
+        use bevy::world_serialization::WorldSerializationPlugin;
+        let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../server-maps/the-country/assets");
+        let file: crate::sim::maps::MapFile = serde_json::from_slice(
+            &std::fs::read(assets.join("maps/the-country.map.json")).unwrap(),
+        )
+        .unwrap();
+        let glb = gltf::Gltf::open(assets.join(file.visual_scene.as_ref().unwrap())).unwrap();
+        let scene = glb.scenes().next().unwrap();
+        let wheel = scene
+            .nodes()
+            .find(|node| node.name() == Some("waterwheel"))
+            .unwrap();
+        let river = scene
+            .nodes()
+            .filter_map(|node| node.mesh())
+            .flat_map(|mesh| mesh.primitives())
+            .find_map(|primitive| {
+                primitive
+                    .material()
+                    .name()
+                    .filter(|name| *name == "Country River")
+            })
+            .unwrap();
+        let mut source = World::new();
+        source.spawn(GltfMaterialName(river.into()));
+        let wheel_entity = source.spawn(Name::new("waterwheel")).id();
+        for primitive in wheel.mesh().unwrap().primitives() {
+            let b = primitive.bounding_box();
+            source.spawn((
+                Aabb::from_min_max(Vec3::from_array(b.min), Vec3::from_array(b.max)),
+                ChildOf(wheel_entity),
+            ));
+        }
+
+        // Instantiate the exact authored bounds in the same scene spawner
+        // used by imported maps. The observer sees the cloned components.
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            AssetPlugin::default(),
+            WorldSerializationPlugin,
+        ))
+        .register_type::<Name>()
+        .register_type::<Aabb>()
+        .register_type::<GltfMaterialName>()
+        .register_type::<ChildOf>()
+        .register_type::<Children>();
+        let world = app.world_mut();
+        let asset = world
+            .resource_mut::<Assets<WorldAsset>>()
+            .add(WorldAsset::new(source));
+        world.spawn(WorldAssetRoot(asset)).observe(bind_waterwheel);
+        app.update();
+        let world = app.world_mut();
+        let wheel = world.query::<&Waterwheel>().single(world).unwrap();
+        assert!((wheel.radius - 1.84).abs() < 0.02);
+        assert!(file.solids.iter().any(|solid| {
+            solid.collision_only
+                && solid.name == "wood"
+                && Vec3::from_array(solid.pos).distance(wheel.pivot) < 0.02
+        }));
     }
 
     #[test]

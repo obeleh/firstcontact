@@ -171,7 +171,7 @@ The nearby list helps distinguish piles. Aim and pin at the intended one
 before staging.
 
 ```json
-{"selection": 123, "edit": {"kind": "remove", "object_id": "woodpile-100"}}
+{"selection": 123, "edit": {"kind": "remove", "object_id": "woodpile-121"}}
 ```
 
 The server checks the pin again on confirmation. Applying the change removes
