@@ -9844,8 +9844,8 @@ mod tests {
         let map = file.to_range(Level::Castle).unwrap();
         // The roof is walkable, so a spawn used to land on it.
         assert!(map.surface_height(-30., 0.).unwrap() > 55.);
-        for slot in 0..4 {
-            let [x, z] = file.spawns[slot].pos;
+        for (slot, spawn) in file.spawns.iter().take(4).enumerate() {
+            let [x, z] = spawn.pos;
             let floor = map.spawn_height(x, z).unwrap();
             assert!((floor - 50.).abs() < 0.01, "spawn {slot} at y = {floor}");
         }
