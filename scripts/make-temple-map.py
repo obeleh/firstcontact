@@ -420,7 +420,7 @@ def fallen_log(u, v, phi, length, d=0.62):
         side = bow * math.sin(math.pi * f)
         pts.append((cx + math.sin(psi) * side, cy, cz + math.cos(psi) * side))
         radii.append(rk)
-    bark_tube(wood, pts, radii, 12, furrows=0.06)
+    bark_tube(wood, pts, radii, 12, furrows=0.06, cut=True)
     # A root plate at the base and a splintered, paler break at the crown.
     # The torn root end: a dark, earth-caked stump of broken roots, not a
     # sawn face.
@@ -576,7 +576,7 @@ def _cross(a, b):
     return (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
 
 
-def bark_tube(mesh, points, radii, sides, ground_y=None, furrows=0.0):
+def bark_tube(mesh, points, radii, sides, ground_y=None, furrows=0.0, cut=False):
     """Sweep a ring of `sides` along the smoothed path through `points`,
     its radius eased through `radii` (one per point), closed at the tip.
     Near `ground_y` the foot flares into roots."""
@@ -629,6 +629,40 @@ def bark_tube(mesh, points, radii, sides, ground_y=None, furrows=0.0):
             a, b = first + i * sides + k, first + i * sides + (k + 1) % sides
             c, d = a + sides, b + sides
             idx.extend((a, b, c, b, d, c))
+    if cut:
+        # A fallen trunk ends in weathered cross-sections: grey sapwood
+        # round pale, cracked heartwood rings, slightly sunk and uneven.
+        start_t = _norm(tuple(path[0][j] - path[1][j] for j in range(3)))
+        for ring0, centre, out in ((first, path[0], start_t), (first + (rings - 1) * sides, path[-1], tangent)):
+            prev = list(range(ring0, ring0 + sides))
+            rim = [pos[i] for i in prev]
+            for step, f in enumerate((0.86, 0.66, 0.45, 0.24)):
+                tone = (0xB4AC98, 0xF0D2A2, 0xC8A880, 0xF8DCAC)[step]
+                ring = []
+                for k in range(sides):
+                    q = tuple(centre[j] + (rim[k][j] - centre[j]) * f * (1 + 0.06 * math.sin(5.3 * k + step))
+                              - out[j] * 0.015 * (step + 1) for j in range(3))
+                    pos.append(q)
+                    nor.append(out)
+                    uv.append((0.5, 0.5))
+                    col.append(tuple(_lin(min(255, int(c * (0.92 + 0.08 * math.sin(3.1 * k))))) for c in
+                                     ((tone >> 16) & 255, (tone >> 8) & 255, tone & 255)) + (255,))
+                    ring.append(len(pos) - 1)
+                for k in range(sides):
+                    a, b2 = prev[k], prev[(k + 1) % sides]
+                    c, d = ring[k], ring[(k + 1) % sides]
+                    tri = (a, b2, c, b2, d, c) if out is tangent else (a, c, b2, b2, c, d)
+                    idx.extend(tri)
+                prev = ring
+            pos.append(tuple(centre[j] - out[j] * 0.07 for j in range(3)))
+            nor.append(out)
+            uv.append((0.5, 0.5))
+            col.append(tuple(_lin(c) for c in (0x6A, 0x58, 0x44)) + (255,))
+            apex = len(pos) - 1
+            for k in range(sides):
+                tri = (prev[k], prev[(k + 1) % sides], apex)
+                idx.extend(tri if out is tangent else (tri[0], tri[2], tri[1]))
+        return
     # A short rounded cap closes the tip.
     end = path[-1]
     tip_dir = tangent
@@ -1052,6 +1086,10 @@ for _i in range(int(2 * DECK_HALF / _BW)):
             _c = (0xD2B898, 0xC6AE90, 0xBBA284)[_i % 3]
         elif abs(_z) > 7.3:
             _c = (0x8C9160, 0x9C9468)[_i % 2]  # moss-stained where the eaves drip
+        # Deep under the roof the sky never reaches the boards: they darken
+        # towards the middle, so the hall reads as an interior.
+        _shade = 0.72 + 0.28 * max(0.0, min(1.0, (max(abs(_x + _len / 2), abs(_z)) - 2.0) / 5.0))
+        _c = sum(int(((_c >> s) & 255) * _shade) << s for s in (16, 8, 0))
         # Every board is matte: no sheen that could read as grey strips.
         deco("box", (_x + _len / 2, DECK_TOP - 0.012 + _ry, _z), (_len - 0.018, 0.03, _BW - 0.019), _c,
              0.94 + 0.05 * _rd(), texture="wood", rot=yaw_q(math.pi * (_i % 2)),
@@ -1291,7 +1329,7 @@ for sx, sz in ((1, 0), (-1, 0), (0, 1), (0, -1)):
 lights.append({"pos": [-2.9, 3.8, 6.1], "color": [1.0, 0.84, 0.59],
                "intensity": 600000.0, "range": 7.0, "radius": 0.65})
 # The altar, an incense bowl and a bronze bell under the roof.
-solid("stone", (0, DECK_TOP + 0.5, 0), (1.8, 1.0, 1.1), collision_only=True)
+solid("stone", (0, DECK_TOP + 0.56, 0), (1.8, 1.12, 1.1), collision_only=True)  # above the ledge climb
 # The altar sits inside the original waist-high block. Cut stone feet,
 # a shadow line under the cap, bronze fittings and a pair of votives.
 for h, w, depth, t, tint in ((0.09, 1.94, 1.22, 0.18, 0x746F5C),
@@ -1689,9 +1727,9 @@ def ruin_wall(u0, v0, u1, v1, h, seed, min_frac=0.55):
              rot=yaw_q(psi), texture="concrete", repeats=(seg_len / 3.4, 0.6, 0.2))
         # Moss along the broken top and a damp, mossy grime band at the foot.
         # Earth and moss washed against the foot, burying the lowest joint.
-        deco("sphere", (cx, y - 0.12, cz), (seg_len + 0.5, 0.55, 1.35), 0x5C6E3E, 1.0, rot=yaw_q(psi),
+        deco("sphere", (cx, y - 0.08, cz), (seg_len + 0.5, 0.3, 1.2), 0x5C6E3E, 1.0, rot=yaw_q(psi),
              texture="soil", repeats=(seg_len / 2.5, 0.2, 0.4))
-        if k % 3 == seed % 3:  # moss and lichen holding the damp on the broken top
+        if False:  # (moss caps on the broken tops read as pancakes)
             deco("sphere", (cx, y - 0.3 + cys[-1] - 0.01, cz), (seg_len * (0.5 + 0.4 * r()), 0.11, 0.6),
                  STONE_MOSS, 1.0, rot=yaw_q(psi + (r() - 0.5) * 0.05), texture="soil",
                  repeats=(seg_len / 2.5, 0.05, 0.3))
@@ -1749,6 +1787,14 @@ def tsuiji(u0, v0, u1, v1, seed, h=2.4):
                  repeats=(seg / 1.6, 0.1, 0.5))
         deco("box", (cx, top + 0.3, cz), (seg + 0.08, 0.16, 0.24), 0x41464A, 0.75, rot=yaw, texture="roof_tile",
              repeats=(seg / 1.6, 0.1, 0.15))
+        # A cedar post closes each end of the run, so the plaster never
+        # ends in a bare cut face.
+        for end, t in ((k == 0, -1), (k == n - 1, 1)):
+            if not end:
+                continue
+            ex, ez = cx + t * (seg / 2 - 0.08) * math.cos(psi), cz - t * (seg / 2 - 0.08) * math.sin(psi)
+            deco("box", (ex, y + 0.4 + body_h / 2 + 0.05, ez), (0.24, body_h + 0.1, 0.84), CEDAR_DARK, 0.9,
+                 rot=yaw, texture="wood", repeats=(0.2, body_h / 1.5, 0.4))
         if r() < 0.0:  # moss where the coping holds the damp
             side = 1 if r() < 0.5 else -1
             deco("box", (cx + nx * side * 0.36, top + 0.175, cz + nz * side * 0.36), (seg * (0.4 + 0.4 * r()), 0.02, 0.5),
@@ -2017,7 +2063,11 @@ def steps(u, v, du, dv, width, top, rise=0.3, run=0.42):
 
 
 def parapet(u0, v0, u1, v1, y, h, seed):
-    """A low coursed parapet on a platform edge: solid and visual."""
+    """A low coursed parapet on a platform edge: solid and visual. A
+    crouch parapet stands clear of the 1.0 m ledge climb, so no one jumps
+    onto its coping."""
+    if 0.5 < h < 1.12:
+        h = 1.12
     (xa, za), (xb, zb) = W(u0, v0), W(u1, v1)
     psi = math.atan2(-(zb - za), xb - xa)
     L = math.hypot(xb - xa, zb - za)
@@ -2294,8 +2344,9 @@ def shrine_room(u0, u1, v0, v1, seed):
     steps(u1, vm, 1, 0, 1.6, top)
     steps(u0, vm, -1, 0, 1.6, top)
     for vv in (v0 + 0.25, v1 - 0.25):
-        parapet(u0 + 0.2, vv, u1 - 1.6, vv, top, 1.8, seed + 8 + int(vv))
-        parapet(u1 - 1.6, vv, u1 - 0.2, vv, top, 1.0, seed + 12 + int(vv))
+        # Full height on the faces towards each half: the roof watches the
+        # lanes either side through its stair heads, not either spawn.
+        parapet(u0 + 0.2, vv, u1 - 0.2, vv, top, 1.8, seed + 8 + int(vv))
     for uu in (u0 + 0.25, u1 - 0.25):
         parapet(uu, v0 + 0.5, uu, vm - 0.9, top, 1.8, seed + 10)
         parapet(uu, vm + 0.9, uu, v1 - 0.5, top, 1.8, seed + 10)
@@ -2303,6 +2354,10 @@ def shrine_room(u0, u1, v0, v1, seed):
 
 
 _roof = shrine_room(-28.0, -22.0, -3.0, 3.0, 642)
+# A broken wall runs out from the east stair foot to the stub, a T on the
+# axis: it cuts the spawn-exit-to-spawn-exit lines that cross v 0 there.
+report_overlap("east T", 11.4, 0, 14.2, 0)
+ruin_wall(11.4, 0.0, 14.2, 0.0, 2.4, 382, 0.95)
 # A weathered hokora on the roof's centre: something to fight round up there.
 _hx, _hz = W(-25.0, 0.0)
 solid("stone", (_hx, _roof + 0.55, _hz), (1.2, 1.1, 1.0), collision_only=True)
@@ -2332,6 +2387,10 @@ for sv in (1, -1):
                                              (-20.5, 4, -18, 4, 2.2, 351, "west axis")):
         report_overlap(tag, a0, b0 * sv, a1, b1 * sv)
         ruin_wall(a0, b0 * sv, a1, b1 * sv, hh, seed, 0.9)
+    # A rain-shelter wall shields each reserve pocket's ring from the far
+    # half's boulder tops across the west field.
+    report_overlap("pocket wall", -66, 37 * sv, -50, 37 * sv)
+    tsuiji(-66, 37.0 * sv, -50, 37.0 * sv, 24 + (sv < 0), h=3.0)
     # Court-exit screens: the deck and the shrine roof no longer see a team
     # leaving its spawn court to the east.
     report_overlap("court", 26.6, 57 * sv, 31, 57 * sv)
@@ -2394,9 +2453,12 @@ for sv in (1, -1):
     top = plinth(38.0, 42.5, min(t0, t1), max(t0, t1), 3.0, 370 + (sv < 0))
     steps(38.0, 31.75 * sv, -1, 0, 1.8, top)
     vm = 31.75 * sv
-    parapet(38.2, t0, 38.2, vm - 1.0 * sv, top, 1.3, 372)
+    # The full-height enemy face wraps round both front corners, so the
+    # tower sees the mid field but not down the flanks to the far spawn.
+    parapet(38.2, t0, 38.2, vm - 1.0 * sv, top, 1.9, 372)
     parapet(38.2, vm + 1.0 * sv, 38.2, t1, top, 1.3, 373)
-    parapet(42.3, t0, 42.3, t1, top, 1.3, 374)
+    parapet(42.3, t0, 42.3, t0 + 1.8 * sv, top, 1.9, 374)
+    parapet(42.3, t0 + 1.8 * sv, 42.3, t1, top, 1.3, 377)
     parapet(38.6, t0 + 0.2 * sv, 41.9, t0 + 0.2 * sv, top, 1.9, 375)
     parapet(38.6, t1 - 0.2 * sv, 41.9, t1 - 0.2 * sv, top, 1.3, 376)
 
@@ -2525,7 +2587,7 @@ r = rand_stream(7790)
 patches = 0
 _placed_patches = []
 _tries = 0
-while patches < 60 and _tries < 9000:
+while patches < 36 and _tries < 9000:
     _tries += 1
     if patches % 2 == 0:
         gu, gv, gr = GROVES_FOR_LITTER[(patches // 2) % len(GROVES_FOR_LITTER)]
@@ -2858,13 +2920,13 @@ for side in range(4):
 # High, fine branches filter the morning sun in the gaps between groves.
 # Keep the approach clear on all four sides.
 # Mirrored pairs, so both teams fight round the same trunks.
-for i, (u, v) in enumerate((u, v * sv) for (u, v) in ((12, 8), (-14, 11), (20, 13), (-21, 5), (-38, 6), (-53, 4))
+for i, (u, v) in enumerate((u, v * sv) for (u, v) in ((12, 8), (-14, 11), (20, 13), (-21, 5), (-41, 9), (-53, 4))
                            for sv in (1, -1)):
     # Keep the trunk and the whole root planting out of the stream.
     bank = stream_u(v)
     if abs(u - bank) < STREAM_HALF + 3.0:
         u = bank + math.copysign(STREAM_HALF + 3.0, u - bank)
-    s = 1.25 + 0.22 * (i % 3)
+    s = 1.25 + 0.22 * ((i // 2) % 3)  # twins share a scale
     grass("fir", u, v, s, 78 + i)
     # The stock birch is a clean white pole that reads as a post (or, beside
     # a dark cherry, as a figure). Sheathe the lower trunk in lichen-grey,

@@ -2994,6 +2994,18 @@ fn spawn_map_visuals(
                         + 0.12 * fleck;
                     // Trodden earth along the old paths, its edges frayed.
                     let worn = terrain_wear(terrain, x, z) * (0.8 + 0.2 * fleck);
+                    // Fallen petals drift under each cherry, thickest on the
+                    // lee side and broken into clumps by the fleck.
+                    let petal = visuals
+                        .petals
+                        .iter()
+                        .map(|f| {
+                            let d = Vec2::new(x - f.pos[0], z - f.pos[2] + 0.6).length() / (f.radius * 1.35);
+                            (1. - d * d).max(0.)
+                        })
+                        .fold(0f32, f32::max)
+                        * (0.55 + 0.45 * fleck).clamp(0., 1.)
+                        * (1. - worn);
                     // Trodden paths are grey-brown earth: the moss texture is
                     // yellow-green, so the path keeps its blue and loses
                     // green (an orange tint over the grain read as planks).
@@ -3006,10 +3018,28 @@ fn spawn_map_visuals(
                         *c = *c * (1. - steep) + r * strata * steep;
                         *c *= 1. + worn * (e - 1.);
                     }
+                    for (c, p) in rgb.iter_mut().zip([1.55, 1.1, 1.3]) {
+                        *c *= 1. + 0.5 * petal * (p - 1.);
+                    }
                     [rgb[0], rgb[1], rgb[2], 1.]
                 })
                 .collect();
             mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, tint);
+            // Warp the moss repeat at two incommensurate scales, so the
+            // same clumps do not line up in rows across the open garden.
+            let uv: Vec<_> = mesh
+                .attribute(Mesh::ATTRIBUTE_POSITION)
+                .unwrap()
+                .as_float3()
+                .unwrap()
+                .iter()
+                .map(|&[x, _, z]| {
+                    let a = (x * 0.173 + z * 0.12 + (z * 0.41).sin()).sin();
+                    let b = (z * 0.23 - x * 0.13 + (x * 0.33).cos()).cos();
+                    [(x + b * 0.9) / terrain.uv_scale, (z + a * 1.1) / terrain.uv_scale]
+                })
+                .collect();
+            mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uv);
         }
         if visuals.name == "oasis" && terrain.texture == Texture::Sand {
             // Wind sorts bright quartz onto exposed ridges. Darken damp
@@ -4216,7 +4246,7 @@ pub(super) fn tiled_cylinder(mut mesh: Mesh, repeats: Vec2) -> Mesh {
 fn dressed_stone(size: Vec3, repeats: Vec3, plaster: bool) -> Mesh {
     use bevy::mesh::{Indices, PrimitiveTopology};
     let h = size * 0.5;
-    let r = (if plaster { 0.015f32 } else { 0.08 }).min(h.min_element() * 0.45);
+    let r = (if plaster { 0.015f32 } else { 0.05 }).min(h.min_element() * 0.45);
     let step = if plaster { 0.1 } else { 0.3 };
     let hash = |p: Vec3| {
         let q = (p * 37.).floor();
@@ -4246,8 +4276,12 @@ fn dressed_stone(size: Vec3, repeats: Vec3, plaster: bool) -> Mesh {
                     p[axis] = sign * h[axis];
                     p[a] = ta;
                     p[b] = tb;
-                    let c = p.clamp(-h + r, h - r);
-                    let n = (p - c).normalize();
+                    // The bed stays square, so a block sits flat on the
+                    // ground or the course below instead of on a rounded lip.
+                    let mut face = Vec3::ZERO;
+                    face[axis] = sign;
+                    let c = p.clamp(Vec3::new(-h.x + r, -h.y, -h.z + r), h - r);
+                    let n = (p - c).try_normalize().unwrap_or(face);
                     let edge = 1. - n[axis].abs();
                     // Chips bite into the arrises; the face itself only
                     // undulates by millimetres.
