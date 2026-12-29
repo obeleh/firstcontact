@@ -1022,6 +1022,9 @@ def flowers(u, v, seed, n=5):
              rot=yaw_q(r() * 6.28), sway="stem")
 
 
+bank_plants = []
+
+
 def plant(name, u, v, s, seed):
     x, z = W(u, v)
     if name in ("grass", "shrub02"):
@@ -1030,6 +1033,8 @@ def plant(name, u, v, s, seed):
         s = min(s, 1.0 if name == "shrub02" else 1.3)
     models.append({"name": name, "pos": [r4(x), r4(ground(u, v)), r4(z)], "rot": yaw_q(seed * 0.73),
                    "scale": [r4(s)] * 3})
+    if name == "fern02" and abs(u - stream_u(v)) <= STREAM_HALF + 2.4:
+        bank_plants.append(models[-1])
 
 
 def moss_clump(x, y, z, sx, sy, sz, seed, tones, n=3):
@@ -1603,6 +1608,7 @@ for k in range(110):
         plant("grass", pu, pv, 1.2 + 0.8 * lip(), 4000 + k)
     else:
         cushion(x, y, z, 1.1 + 0.9 * lip(), 0.5 + 0.35 * lip(), 4000 + k)
+        bank_plants.append(models[-1])
 
 
 def footbridge(v, seed):
@@ -3277,6 +3283,36 @@ for row in range(N):
     for col in range(N):
         xx = -EDGE + col * CELL
         heights.append(round(height(-zz, -xx), 2))
+
+
+def bank_height(x, z):
+    """Match the i10-to-i01 diagonal in build_terrain_mesh."""
+    col, dx = divmod((x + EDGE) / CELL, 1)
+    row, dz = divmod((z + EDGE) / CELL, 1)
+    i = int(row) * N + int(col)
+    east, south = heights[i + 1], heights[i + N]
+    if dx + dz <= 1:
+        return heights[i] * (1 - dx - dz) + east * dx + south * dz
+    return heights[i + N + 1] * (dx + dz - 1) + east * (1 - dz) + south * (1 - dx)
+
+
+# fern_02.glb has four roots on a metre square. Turn exposed clumps
+# toward the bank before lowering them to the lowest support point.
+for fern in bank_plants:
+    x, y, z = fern["pos"]
+    sx, _, sz = fern["scale"]
+    best = -math.inf
+    for turn in range(4):
+        rot = q_mul(fern["rot"], yaw_q(turn * math.pi / 2))
+        roots = [q_rot(rot, (a, 0, b)) for a in (0, sx) for b in (0, sz)]
+        support = min(bank_height(x + dx, z + dz) for dx, _, dz in roots)
+        if support > best:
+            best, best_rot = support, rot
+        if best >= y:
+            break
+    fern["rot"] = best_rot
+    fern["pos"][1] = min(y, r4(best - 0.03))
+
 # Foot wear for the terrain tint: bare earth on the path line, frayed into
 # the moss over a metre or two, never on the levelled clearing.
 wear = [0] * (N * N)
