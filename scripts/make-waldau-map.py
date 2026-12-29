@@ -1399,7 +1399,7 @@ def stall(u, v, y, phi, canopy):
 # Openings in the retaining walls (stairs, ramps, ladders): plan intervals
 # along each wall left free of pilasters and weep-hole streaks.
 WALL_GAPS = [(-31, -24), (-59, -52), (0, 10.5), (-64.5, -55.5), (14, 22), (-4, 4), (14, 21), (-6, 2),
-             (36, 44), (64, 74)]
+             (50.4, 54.4), (64, 74)]
 
 
 def retaining_dress(u0, u1, v0, v1, y0, y1):
@@ -1486,11 +1486,29 @@ CU0, CU1 = 55.0, 57.8
 pbox("cobble", 30, CU0, 4, HALF + 6, LOW - 0.5, HIGH)
 # A side niche (NI0..NI1) opens east off the passage at the stair foot.
 NI0, NI1 = 7.4, 9.6
-pbox("cobble", CU1, 66, 4, NI0, LOW - 0.5, HIGH)
-pbox("cobble", CU1, 66, NI1, HALF + 6, LOW - 0.5, HIGH)
-pbox("cobble", CU1 + 1.4, 66, NI0, NI1, LOW - 0.5, HIGH)
-pbox("cobble", CU1, CU1 + 1.4, NI0, NI1, LOW - 0.5, LOW)
-pbox("stone", CU1, CU1 + 1.4, NI0, NI1, LOW + 2.4, HIGH, "paving", 0xB8B2A8)
+# Gameplay pass 4: the niche is now the far end of a loop. A stone cross
+# wall (XV0..XV1) closes the straight run, so the way to the stair turns
+# east through a door (DV0..DV1) into a vaulted side gallery (GU0..GU1,
+# GV0..GV1), round the end of the cross wall at GT and back west through
+# the niche: about 16 m and a door more than the old straight passage. A
+# light shaft (SH*) in the terrace looks down into the gallery's south run.
+GU0, GU1, GV0, GV1, GT = CU1 + 0.6, 65.4, 4.6, 10.2, 63.6
+XV0, XV1, DV0, DV1 = 7.0, 7.5, 5.0, 6.8
+SHU0, SHU1, SHV0, SHV1 = 60.2, 61.8, 4.95, 6.65
+pbox("cobble", CU1, 66, 4, GV0, LOW - 0.5, HIGH)
+pbox("cobble", CU1, 66, GV1, HALF + 6, LOW - 0.5, HIGH)
+pbox("cobble", GU1, 66, GV0, GV1, LOW - 0.5, HIGH)
+pbox("cobble", CU1, GU1, GV0, GV1, LOW - 0.5, LOW)
+for (u0_, u1_, v0_, v1_) in ((CU1, SHU0, GV0, GV1), (SHU1, GU1, GV0, GV1), (SHU0, SHU1, GV0, SHV0),
+                             (SHU0, SHU1, SHV1, GV1)):
+    pbox("cobble", u0_, u1_, v0_, v1_, LOW + 2.6, HIGH)  # the gallery's rubble ceiling
+for (v0_, v1_) in ((GV0, DV0), (DV1, NI0), (NI1, GV1)):  # the pier wall between passage and gallery
+    pbox("stone", CU1, GU0, v0_, v1_, LOW, LOW + 2.6)
+pbox("stone", CU0, CU1, XV0, XV1, LOW, LOW + 2.6)  # the cross wall
+pbox("stone", GU0, GT, XV0, XV1, LOW, LOW + 2.6)
+for (u0_, u1_, v0_, v1_) in ((SHU0 - 0.3, SHU1 + 0.3, SHV0 - 0.3, SHV0), (SHU0 - 0.3, SHU1 + 0.3, SHV1, SHV1 + 0.3),
+                             (SHU0 - 0.3, SHU0, SHV0, SHV1), (SHU1, SHU1 + 0.3, SHV0, SHV1)):
+    pbox("stone", u0_, u1_, v0_, v1_, HIGH, HIGH + 0.85)  # the shaft's kerb on the terrace
 pbox("cobble", 66, 72, 12.0 + 0.0, HALF + 6, LOW - 0.5, HIGH)
 pbox("cobble", 72, HALF + 6, 4, HALF + 6, LOW - 0.5, HIGH)
 # Low tier: the lake promenade and the river lane.
@@ -1653,8 +1671,8 @@ parapet(-31.7, 44.3, -3.5, 44.3, HIGH)
 parapet(3.5, 44.3, 30.3, 44.3, HIGH)
 parapet(30.3, 44, 30.3, 20, HIGH)
 parapet(30.3, 16, 30.3, 4.3, HIGH)
-parapet(30.3, 4.3, 39.2, 4.3, HIGH)
-parapet(40.8, 4.3, 66, 4.3, HIGH)
+parapet(30.3, 4.3, 51.6, 4.3, HIGH)  # open over the L1 ladder (gameplay pass 4)
+parapet(53.2, 4.3, 66, 4.3, HIGH)
 parapet(72, 4.3, HALF, 4.3, HIGH)
 for u0, u1 in ((-58.3, -58.3), (-52.7, -52.7)):
     parapet(u0, 44 - 15 * TREAD, u1, 44, MID, h=1.0 + 0.0)
@@ -1667,11 +1685,10 @@ def on_ramp(a, a_top, a_foot):
     return MID + (LOW - MID) * (a - a_top) / (a_foot - a_top)
 
 
-# R3, from u = 29.8 (MID) to 48 (LOW). The north wall is cut over the L1
-# ladder foot so the slot below reads from the ramp (a 1.1 m drop in).
+# R3, from u = 29.8 (MID) to 48 (LOW). (Its north wall was cut over the
+# old L1 slot; L1 now climbs from the lane, east of the ramp foot.)
 ramp_wall(29.7, -5.8, on_ramp(29.7, 29.8, 48), 48, -5.8, LOW)
-ramp_wall(29.7, 1.8, on_ramp(29.7, 29.8, 48), 39.6, 1.8, on_ramp(39.6, 29.8, 48))
-ramp_wall(43.4, 1.8, on_ramp(43.4, 29.8, 48), 48, 1.8, LOW, head=0.0)
+ramp_wall(29.7, 1.8, on_ramp(29.7, 29.8, 48), 48, 1.8, LOW)
 for u0 in (-0.3, 10.3):  # R1, from v = -40.2 (MID) to -58 (LOW)
     ramp_wall(u0, -40.3, on_ramp(-40.3, -40.2, -58), u0, -58, LOW)
 for u0 in (-64.3, -55.7):  # R2, from v = -40.2 (MID) to -56 (LOW)
@@ -2400,17 +2417,25 @@ fdeco(wc, "cylinder", 0, 2.1, 1.5, 0.3, 1.4, 0.3, IRON, 0.5, 0.6)
 signs.append({"pos": [r4(c) for c in wc.vec(-8.2, 3.0, 0)], "yaw": r4(wc.yaw + math.pi / 2 + math.pi),
               "size": [2.6, 0.5], "text": "WEINKELLER", "paper": 0xF2E6C8, "ink": 0x5A1A2A})
 # Vineyard rows on the terrace: posts, wires and vines.
+# (Gameplay pass 4: a headland (XA0..XA1) crosses the rows half way, so
+# the defenders can cut from the second gate across to the Winery Stairs.)
+XA0, XA1 = 38.0, 40.4
 for r in range(8):
     u = 36.0 + r * 3.4
     v0, v1 = 31.0, 47.0
-    pbox("post", u - 0.1, u + 0.1, v0, v1, HIGH, HIGH + 1.15, visible=False)
+    for (p0, p1) in ((v0, XA0), (XA1, v1)):
+        pbox("post", u - 0.1, u + 0.1, p0, p1, HIGH, HIGH + 1.15, visible=False)
+        pdeco("box", u, (p0 + p1) / 2, HIGH + 1.2, 0.03, 0.03, p1 - p0, IRON, 0.5, 0.6)
     n = 7
     for k in range(0, n + 1, 3 if r % 2 else 2):
         v = v0 + (v1 - v0) * k / n
+        if XA0 - 0.2 < v < XA1 + 0.2:
+            v = XA0 if v < (XA0 + XA1) / 2 else XA1
         pdeco("box", u, v, HIGH + 0.75, 0.1, 1.5, 0.1, 0x6A5034, texture="wood")
-    pdeco("box", u, (v0 + v1) / 2, HIGH + 1.2, 0.03, 0.03, v1 - v0, IRON, 0.5, 0.6)
     for k in range(14):
         v = v0 + 0.6 + (v1 - v0 - 1.2) * k / 13
+        if XA0 - 0.3 < v < XA1 + 0.3:
+            continue
         x, z = W(u, v)
         s = 0.9 + 0.15 * ((r * 7 + k * 3) % 5) / 4
         models.append({"name": ("shrub02", "shrub03", "shrub04")[(r + k) % 3],
@@ -2599,8 +2624,10 @@ for u0 in (-36.3, -31.7):
 
 # Risky shortcut L1: a 7.5 m ladder up the winery terrace wall from the
 # river lane. Climbing it is slow and in full view of the lane and the
-# fork, but it lands behind the winery, flanking everyone holding S3 and S4.
-wall_ladder(40.0, 4.0 - 0.12, LOW, HIGH - LOW, (0, -1))
+# terrace, but it lands 9 m behind the winery's south door, looking
+# straight through it into site B and flanking everyone holding S3 and S4.
+L1U = 52.4  # gameplay pass 4: in line with the winery's south door, 9 m behind its threshold
+wall_ladder(L1U, 4.0 - 0.12, LOW, HIGH - LOW, (0, -1))
 
 # Risky shortcut L2: a 3 m ladder from the promenade straight up to the
 # town hall (site A). It is the attackers' only short way onto A: one
@@ -2609,7 +2636,6 @@ wall_ladder(-27.5, -40.0 - 0.06, LOW, MID - LOW, (0, -1))
 
 # Cover rhythm on the main lanes: carts and stacks every 10-15 m.
 cart(6.5, -27.0, MID, 18, "barrels")      # head of R1
-cart(-2.0, 5.0, MID, -70, "hay")          # north of the well-house
 cart(18.0, 50.0, HIGH, -12, "barrels")
 cart(44.0, -30.0, LOW, 80, "barrels")     # river lane
 crate_stack(52.0, -2.0, LOW, 33)
@@ -2771,12 +2797,18 @@ def booth(u, v, phi, canopy):
 TV0, TV1 = 47.25, 47.95
 VG = 37.7  # the gate's centre
 wall_box(30.05, VG - 1.9, TV0, TV1, HIGH, 3.0)
-wall_box(VG + 1.9, HALF, TV0, TV1, HIGH, 3.0)
+# Gameplay pass 4: a second gate (VG2) at the head of the vine aisle in
+# line with the winery, so the defenders reach the Winery Stairs' head
+# and the winery's north door before the attackers climb from the lane.
+VG2 = 44.5
+wall_box(VG + 1.9, VG2 - 1.9, TV0, TV1, HIGH, 3.0)
+wall_box(VG2 + 1.9, HALF, TV0, TV1, HIGH, 3.0)
 wall_box(30.05, 30.65, 44.05, TV0, HIGH, 3.0)  # return over the terrace corner
-for u0 in (VG - 2.1, VG + 1.5):  # gate piers, a lintel and a carved board
-    pbox("wall", u0, u0 + 0.6, TV0 - 0.15, TV1 + 0.15, HIGH, HIGH + 3.7, "sandstone", 0xE6D2B4)
-    pdeco("sphere", u0 + 0.3, (TV0 + TV1) / 2, HIGH + 3.95, 0.5, 0.5, 0.5, 0xE6D2B4, texture="sandstone")
-pbox("wall", VG - 1.5, VG + 1.5, TV0 - 0.05, TV1 + 0.05, HIGH + 3.05, HIGH + 3.6, "sandstone", 0xE6D2B4)
+for g_ in (VG, VG2):
+    for u0 in (g_ - 2.1, g_ + 1.5):  # gate piers, a lintel and a carved board
+        pbox("wall", u0, u0 + 0.6, TV0 - 0.15, TV1 + 0.15, HIGH, HIGH + 3.7, "sandstone", 0xE6D2B4)
+        pdeco("sphere", u0 + 0.3, (TV0 + TV1) / 2, HIGH + 3.95, 0.5, 0.5, 0.5, 0xE6D2B4, texture="sandstone")
+    pbox("wall", g_ - 1.5, g_ + 1.5, TV0 - 0.05, TV1 + 0.05, HIGH + 3.05, HIGH + 3.6, "sandstone", 0xE6D2B4)
 signs.append({"pos": [r4(c) for c in (*W(VG, TV1 + 0.1)[:1], HIGH + 3.32, W(VG, TV1 + 0.1)[1])],
               "yaw": r4(-math.pi / 2), "size": [2.4, 0.4], "text": "WEINBERG", "paper": 0xF2E6C8,
               "ink": 0x5A1A2A})
@@ -2803,10 +2835,12 @@ woodpile(45.0, -13.5, LOW, 90, 4.6)
 for (u, v, phi, L, D, sign) in ((33.0, -56.5, 0, 5.0, 4.0, "KIOSK"), (44.5, -58.0, 0, 5.0, 4.0, "FAHRKARTEN"),
                                 (-44.0, -59.25, 90, 8.5, 4.0, "EIS"), (-17.0, -59.25, 90, 8.5, 4.0, "ZEITUNGEN"),
                                 (37.5, -59.25, 90, 8.5, 4.0, "KIOSK"), (-38.0, -66.8, 90, 6.4, 3.0, None),
-                                (10.5, -66.8, 90, 6.4, 3.0, None), (56.0, -58.5, 90, 6.4, 3.0, None)):
+                                (10.5, -67.6, 90, 6.4, 3.0, None), (56.0, -58.5, 90, 6.4, 3.0, None)):
     shed(u, v, phi, L, D, 3.1, (0x4F7A5A, 0x6A8EA0, 0xB8645A)[int(abs(u)) % 3], ROOF, sign)
-for u in (-64.0, -22.0, 20.0, 58.0):
-    shed(u, -72.3, 0, 6.0, 5.4, 3.4, 0x7E6448, ROOF_OLD, "BOOTSVERLEIH" if u == 20.0 else None,
+# (Pass 4 drew the boat-hire shed up onto the promenade between the R1
+# foot and the west attacker spawn, which it now hides from the R1 head.)
+for (u, v) in ((-64.0, -72.3), (-22.0, -72.3), (23.0, -62.6), (58.0, -72.3)):
+    shed(u, v, 0, 6.0, 5.4, 3.4, 0x7E6448, ROOF_OLD, "BOOTSVERLEIH" if u == 23.0 else None,
          front_open=True)
 
 # Priority 3: S1 is gone (see L2), so the attackers' quick way onto A is a
@@ -2832,10 +2866,9 @@ signs.append({"pos": [r4(c) for c in MH.vec(0, 3.75, 3.62)], "yaw": r4(MH.yaw + 
 for (u, v, phi, c) in ((-41.0, 15.0, 0, 0xC8402E), (-31.0, 14.5, 0, 0x2F5A44), (-52.0, -14.0, 180, 0xE2A93C),
                        (-40.0, -12.8, 180, 0x5A7EA8)):
     booth(u, v, phi, c)
-cart(-57.0, 15.0, MID, 100, "barrels")
 cart(-23.0, 8.0, MID, 75, "hay")
-# An advertising column screens the east spawn from the river lane mouth.
-lx_, lz_ = W(21.0, -61.7)
+# An advertising column breaks the promenade west of the boat-hire shed.
+lx_, lz_ = W(14.5, -61.4)
 solid("wood", (lx_, LOW + 1.6, lz_), (1.25, 3.2, 1.25), collision_only=True)
 deco("cylinder", (lx_, LOW + 1.5, lz_), (1.3, 3.0, 1.3), 0xE8DCC0, 0.9, texture="concrete")
 for k, c in enumerate((0xC8402E, 0x2F5A44, 0xE2A93C)):
@@ -2896,12 +2929,14 @@ fdeco(gr, "box", 0.68, 1.2, 0, 1.5, 0.04, 0.025, IRON, 0.5, 0.6, local=ROT_Z(0.6
 # Rubble linings, darker and damp towards the floor.
 for u in (CU0 + 0.02, CU1 - 0.02):
     # The east lining stays open at the side niche.
-    for (v0, v1) in (((4.0, 13.8),) if u < CUM else ((4.0, NI0), (NI1, 13.8))):
+    for (v0, v1) in (((4.0, XV0), (XV1, 13.8)) if u < CUM else ((4.0, DV0), (DV1, NI0), (NI1, 13.8))):
         pdeco("box", u, (v0 + v1) / 2, LOW + 1.4, 0.04, 2.8, v1 - v0, 0x8A8276, 0.97, texture=WALLTEX, period=1.4)
         pdeco("box", u + (0.012 if u < CUM else -0.012), (v0 + v1) / 2, LOW + 0.3, 0.02, 0.6, v1 - v0, 0x4E4840,
               0.98, texture=WALLTEX, period=1.1, opacity=0.75)
-pdeco("box", CU1 + 1.38, (NI0 + NI1) / 2, LOW + 1.2, 0.04, 2.4, NI1 - NI0, 0x6E675E, 0.97, texture=WALLTEX,
-      period=1.4)
+# The gallery door: a ledged oak door hung in the south opening of the pier.
+dx_, dz_ = W(CU1 + 0.3, DV1)
+doors.append({"hinge": [r4(dx_), LOW, r4(dz_)], "yaw": 0.0, "size": [r4(DV1 - DV0 - 0.04), 2.36, 0.08],
+              "swing": -1.55, "color": 0x5A3A22})
 # The barrel vault, five rings of rubble slabs on a 1.78 m radius from
 # springers at 1.9 m, and two dressed transverse ribs.
 VR, VC = 1.78, LOW + 0.8
@@ -3064,10 +3099,120 @@ for (u0, u1, v0, v1) in ((70.3, 72.0, 6.4, 7.1), (66.0, 67.7, 9.3, 10.0)):
 # up for attackers, in view of the lookout.
 wall_ladder(-8.0, GB0 - 0.06, MID, HIGH - MID, (0, -1))
 
-# The mouth of the L1 slot reads from the river lane and the R3 ramp: a
-# lantern on an iron bracket over the ladder foot.
-pdeco("box", 40.0, 3.62, LOW + 3.3, 0.22, 0.3, 0.22, 0xFFD692, 0.4, emissive=[2.2, 1.25, 0.32])
-pdeco("box", 40.0, 3.78, LOW + 3.5, 0.06, 0.06, 0.4, IRON, 0.5, 0.6)
+# A lantern on an iron bracket beside the L1 ladder foot.
+pdeco("box", L1U + 0.9, 3.62, LOW + 3.3, 0.22, 0.3, 0.22, 0xFFD692, 0.4, emissive=[2.2, 1.25, 0.32])
+pdeco("box", L1U + 0.9, 3.78, LOW + 3.5, 0.06, 0.06, 0.4, IRON, 0.5, 0.6)
+
+# ---- Gameplay pass 4: sightlines, spawn screens and the risky routes ----
+# Closed stands, log stores, ricks and laid-up boats break the long lines:
+# the market now tops out at ~60 m (was 78), the mid tier at ~72 m (was
+# 102), the promenade at ~62 m (was 89) and the river lane at ~63 m (was
+# 72). The S5 head no longer covers the market, the R1 head no longer sees
+# the attacker spawns, and the risky routes each buy a position (L1, L2)
+# or cost time (the cellar loop).
+
+
+def overbau(u0, u1, v0, v1, y0, y1, wall, seed=0):
+    """A timber-framed room bridging an alley between two houses (a
+    Schwibbogen), its plastered underside clear of the street: a solid
+    body from y0 to y1 under a small tiled saddle roof running across the
+    alley. Its long faces are framed in hewn oak."""
+    f = Frame((u0 + u1) / 2, (v0 + v1) / 2, 0, MID)
+    L, D = u1 - u0, v1 - v0
+    fbox(f, "wall", 0, (y0 + y1) / 2, 0, L, y1 - y0, D, wall)
+    fdeco(f, "box", 0, y0 - 0.06, 0, L - 0.05, 0.12, D + 0.1, TIMBER, 0.85, texture="planks")  # the soffit boards
+    for side in (-1, 1):
+        off = side * (D / 2 + 0.035)
+        beam(f, -L / 2 + 0.1, y0 + 0.12, off, L / 2 - 0.1, y0 + 0.12, off, t=0.26)  # the bridging sill
+        beam(f, -L / 2 + 0.1, y1 - 0.1, off, L / 2 - 0.1, y1 - 0.1, off, t=0.2)
+        for a in (-L / 6, L / 6):
+            beam(f, a, y0 + 0.2, off, a, y1 - 0.2, off)
+        for corner in (-1, 1):  # the "Mann" braces in the end panels
+            beam(f, corner * (L / 2 - 0.15), y0 + 0.3, off, corner * L / 6, y1 - 0.3, off, t=0.13)
+    _timber[0] = TIMBERS[seed % len(TIMBERS)]
+    gable_roof(f, L + 0.2, D + 0.3, y1, wall, ROOF_OLD, False, overhang=0.3, fascia=False, solid_body=True,
+               sag_scale=0.6, gable_at=L)
+    return f
+
+
+# The S5 head no longer looks 60 m down the alley into the market: a
+# Schwibbogen room bridges the alley between the two houses below it, its
+# soffit 2.7 m over the setts, so the head covers only the alley itself.
+overbau(-36.2, -31.3, 33.0, 36.6, 2.7, 6.3, CREAM, 5)
+
+# The market becomes a set of short fights: closed stands round the
+# fountain, under the Schranne, in the west lane and on the streets to the
+# fork, so the longest line across the square drops from 78 m to ~60 m.
+MARKET_BOOTHS = ((-44.0, -6.0, 30, 0xC8402E), (-40.5, 3.0, -30, 0x2F5A44), (-28.0, -1.0, 90, 0xE2A93C),
+                 (-58.5, -8.5, 0, 0xC8402E), (-46.5, -21.0, 90, 0x2F5A44), (-17.0, -2.5, 90, 0x5A7EA8),
+                 (-44.0, -10.0, 0, 0xE2A93C), (-52.5, 7.0, 0, 0x2F5A44), (-39.5, -7.0, 0, 0x5A7EA8),
+                 (-34.5, -13.2, 0, 0x2F5A44), (-48.0, -9.0, 70, 0x5A7EA8), (-55.0, -1.0, 90, 0xC8402E),
+                 (-35.5, 8.5, 30, 0xE2A93C), (-42.5, 11.0, 90, 0x2F5A44), (-40.0, -3.8, 30, 0xC8402E),
+                 (0.0, -31.0, 0, 0xE2A93C), (4.8, -32.5, 0, 0x5A7EA8), (-21.5, -6.6, 90, 0xC8402E),
+                 (-55.2, -21.0, 90, 0xE2A93C), (-18.0, -5.2, 0, 0x2F5A44))
+
+
+def stand(u, v, phi, canopy, y=MID):
+    """A shut market stand: a plank body (drawn by its solid), a tiled
+    pent roof and a striped awning over the closed counter hatch."""
+    f = Frame(u, v, phi, y)
+    fsolid(f, "wood", 0, 1.25, 0, 3.0, 2.5, 2.2, collision_only=False)
+    fdeco(f, "box", 0, 2.62, 0.1, 3.3, 0.12, 2.6, ROOF_DARK, 0.85, local=ROT_X(-0.12), texture="roof_tile")
+    fdeco(f, "box", 0, 2.1, 1.45, 2.8, 0.04, 0.8, canopy, 0.9, local=ROT_X(0.3), texture="metal_shutter",
+          period=0.6)
+
+
+def lean_to(u, v, phi, L, D, H):
+    """A plank log store under a tiled pent roof falling to the street,
+    split logs stacked to the eaves on its open +b face."""
+    f = Frame(u, v, phi, MID)
+    fsolid(f, "wood", 0, H / 2, 0, L, H, D, collision_only=False)
+    fdeco(f, "box", 0, H + 0.2, 0.15, L + 0.4, 0.12, D + 0.6, ROOF_OLD, 0.85, local=ROT_X(-0.16),
+          texture="roof_tile")
+    fdeco(f, "box", 0, H / 2 - 0.1, D / 2 + 0.02, L - 0.3, H - 0.3, 0.06, 0x9A6E48, 0.9, texture="wood",
+          period=0.5)
+    for a in (-L / 2, L / 2):
+        fdeco(f, "box", a, H / 2 + 0.05, D / 2, 0.16, H + 0.1, 0.16, TIMBER, 0.85, texture="wood")
+
+
+for (u, v, phi, c) in MARKET_BOOTHS:
+    stand(u, v, phi, c)
+# Hard cover at the R2 head, and a rick off the west lane below it.
+woodpile(-60.0, -35.5, MID, 0, 3.2)
+hay_rick(-68.0, -31.5, 20)
+# A log store against the house on the fork-market street breaks the
+# 100 m mid-tier line from the R3 head across the fork to the west gate.
+lean_to(-11.5, 0.6, 0, 5.0, 5.2, 2.9)
+# A second log store fills the back alley behind the house east of the
+# town hall: R1 now reaches A round the house to the north door, and the
+# L2 ladder is the attackers' only way in at the hall's back.
+lean_to(-19.5, -38.75, 0, 5.0, 2.6, 2.6)
+# A rick in the narrow street north of the fork cuts the R3 head's line
+# west along it to the market.
+hay_rick(-6.0, 16.0, 90, L=4.6)
+# Promenade stalls: shut fish and ferry stands staggered between the
+# kiosks and the boat-hire shed, so lines along the promenade stop at
+# about 60 m instead of running its whole length.
+for (u, v, phi, c) in ((-28.0, -61.6, 0, 0xC8402E), (19.0, -70.4, 0, 0x6A8EA0), (27.0, -73.0, 0, 0xB8645A),
+                       (-3.0, -66.3, 90, 0xE2A93C), (5.0, -61.7, 90, 0x5A7EA8), (64.0, -66.3, 90, 0x2F5A44)):
+    stand(u, v, phi, c, LOW)
+
+
+def boat_stack(u, v, phi, L=4.6):
+    """Two rowing boats laid up keel-up on a trestle, one over the other:
+    head-high cover on the quay."""
+    f = Frame(u, v, phi, LOW)
+    fsolid(f, "wood", 0, 0.95, 0, L, 1.9, 1.5)
+    fdeco(f, "box", 0, 0.28, 0, L - 0.8, 0.56, 1.1, TIMBER, 0.85, texture="wood")
+    fdeco(f, "sphere", 0, 0.72, 0, L, 0.8, 1.5, 0x6E5038, 0.8, texture="planks")
+    fdeco(f, "sphere", 0.2, 1.38, 0.05, L - 0.5, 0.7, 1.3, 0x4F6A5A, 0.8, texture="planks")
+
+
+# The river lane loses its 72 m diagonal from the spawn quay to the R3
+# foot: boats laid up across it and at the east quay edge.
+boat_stack(48.0, -26.0, 20)
+boat_stack(55.5, -27.5, 0)
+boat_stack(72.0, -41.0, 40)
 
 # --- Bounds ----------------------------------------------------------------------------------
 
