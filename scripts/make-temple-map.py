@@ -304,7 +304,7 @@ def slope_height(u, v):
 
 SPAWN_PLAN = [(-8.0, 67.0), (14.0, 67.0), (-8.0, -67.0), (14.0, -67.0)]
 # Reserve pockets: Gold's in the north half, Blue's in the south half.
-POCKET_PLAN = [(60.0, 46.0), (-67.0, 46.0), (60.0, -46.0), (-67.0, -46.0)]
+POCKET_PLAN = [(60.0, 54.0), (-67.0, 54.0), (60.0, -54.0), (-67.0, -54.0)]
 
 
 def ground(u, v):
@@ -990,6 +990,10 @@ def flowers(u, v, seed, n=5):
 
 def plant(name, u, v, s, seed):
     x, z = W(u, v)
+    if name in ("grass", "shrub02"):
+        # Scaled up, their long blades and leaves sweep past the eye as flat
+        # green ribbons.
+        s = min(s, 1.0 if name == "shrub02" else 1.3)
     models.append({"name": name, "pos": [r4(x), r4(ground(u, v)), r4(z)], "rot": yaw_q(seed * 0.73),
                    "scale": [r4(s)] * 3})
 
@@ -1015,6 +1019,9 @@ def cushion(x, y, z, width, height, seed):
 
 def grass(name, u, v, s, seed):
     x, z = W(u, v)
+    if name in ("fern", "tall_grass", "grass"):
+        # Kept under eye height: a frond at the lens reads as a flat card.
+        s = min(s, 1.05)
     scenery.append({"name": name, "pos": [r4(x), r4(ground(u, v)), r4(z)], "rot": yaw_q(seed * 0.91),
                     "scale": [r4(s), r4(s * 1.2), r4(s)]})
 
@@ -1981,12 +1988,12 @@ def masonry(cx, y0, cz, psi, length, height, depth, seed, tone=None):
     ex, ez = math.cos(psi), -math.sin(psi)
     # Tall faces are laid in heavier blocks, like a castle base's ishigaki.
     big = 1.0 if height < 3.0 else 1.45
-    courses = max(1, round(height / (0.55 * big)))
+    courses = max(1, round(height / (0.62 * big)))
     ch = height / courses
     for c in range(courses):
         t = -length / 2 - (0.0 if c % 2 == 0 else 0.35 * big)
         while t < length / 2:
-            bl = (1.4 + 0.8 * r()) * big
+            bl = (1.55 + 0.8 * r()) * big
             t0, t1 = max(t, -length / 2), min(t + bl, length / 2)
             t += bl
             if t1 - t0 < 0.12:
@@ -2073,7 +2080,9 @@ def parapet(u0, v0, u1, v1, y, h, seed):
     L = math.hypot(xb - xa, zb - za)
     cx, cz = (xa + xb) / 2, (za + zb) / 2
     solid("stone", (cx, y + h / 2, cz), (L, h, 0.45), yaw_q(psi), collision_only=True)
-    deco("box", (cx, y + h / 2, cz), (L - 0.06, h - 0.04, 0.36), 0x6A6C60, 1.0, rot=yaw_q(psi))
+    # The core only fills the joints: kept under the top course, so no flat
+    # grey strip shows along the coping.
+    deco("box", (cx, y + (h - 0.2) / 2, cz), (L - 0.06, h - 0.2, 0.36), 0x6A6C60, 1.0, rot=yaw_q(psi))
     masonry(cx, y, cz, psi, L, h, 0.45, seed)
 
 
@@ -2287,9 +2296,9 @@ def perch(u0, u1, v0, v1, h, seed, inner):
     # Standing height towards the deck too, but for a 2 m crouch window on
     # the midline: it watches one deck face, not the whole far map.
     vm = (v0 + v1) / 2
-    parapet(near, v0 + 0.3, near, vm - 1.0, top, 1.8, seed + 1)
-    parapet(near, vm + 1.0, near, v1 - 0.3, top, 1.8, seed + 5)
-    parapet(near, vm - 1.0, near, vm + 1.0, top, 1.0, seed + 6)
+    parapet(near, v0 + 0.3, near, vm - 2.0, top, 1.8, seed + 1)
+    parapet(near, vm + 2.0, near, v1 - 0.3, top, 1.8, seed + 5)
+    parapet(near, vm - 2.0, near, vm + 2.0, top, 1.0, seed + 6)
     parapet(far, v0 + 0.3, far, v1 - 0.3, top, 1.8, seed + 2)
     # Broken standing jambs at the stair heads: cover from the enemy half's
     # long lines, with the stair gap between them.
@@ -2376,8 +2385,9 @@ for sv in (1, -1):
     ruin_wall(45.0, 6.0 * sv, 45.0, 10.0 * sv, 1.2, 345, 1.0)
     # An offset ruin west of the pavilion cuts the rear-court-to-rear-court
     # line down u -18.5, and a stele breaks the long rear diagonal.
-    report_overlap("u18", -19.4, 26 * sv, -14, 26 * sv)
-    ruin_wall(-19.4, 26.0 * sv, -14.0, 26.0 * sv, 2.2, 346, 0.9)
+    # It butts into the u -20 wall, closing the slit a spawn-to-spawn
+    # line once ran through down u -19.5.
+    ruin_wall(-20.3, 26.0 * sv, -14.0, 26.0 * sv, 2.2, 346, 0.9)
     report_overlap("stele", 10, 44 * sv, 10, 46 * sv)
     boulder(10.0, 45.0 * sv, 2.5, 1711)
     # Standing cover on the rear diagonals, the east lane and the centre's
@@ -2391,6 +2401,23 @@ for sv in (1, -1):
     # half's boulder tops across the west field.
     report_overlap("pocket wall", -66, 37 * sv, -50, 37 * sv)
     tsuiji(-66, 37.0 * sv, -50, 37.0 * sv, 24 + (sv < 0), h=3.0)
+    # Stone weirs across the stream bed, each open at one bank, so the
+    # brook is a run of short reaches rather than one 130 m lane.
+    for wv, gap in ((40.0, 1), (10.0, -1)):
+        c = stream_u(wv * sv)
+        a0, a1 = c - STREAM_HALF - 0.6, c + STREAM_HALF + 0.6
+        a0, a1 = (a0, a1 - 1.6) if gap > 0 else (a0 + 1.6, a1)
+        report_overlap("weir", a0, wv * sv, a1, wv * sv)
+        ruin_wall(a0, wv * sv, a1, wv * sv, 2.4, 383 + int(wv), 0.95)
+    # A broken stub across the far-east edge lane.
+    report_overlap("edge stub", 67.5, 30 * sv, 74.5, 30 * sv)
+    ruin_wall(67.5, 30.0 * sv, 74.5, 30.0 * sv, 2.4, 385, 0.95)
+    # Screens in front of the court walls, so the outer respawn ring
+    # sites are not seen from mid-map.
+    report_overlap("ring screen W", -10.5, 48.5 * sv, -5, 48.5 * sv)
+    ruin_wall(-10.5, 48.5 * sv, -5.0, 48.5 * sv, 2.3, 386, 0.95)
+    report_overlap("ring screen E", 19.5, 49.5 * sv, 24.5, 49.5 * sv)
+    ruin_wall(19.5, 49.5 * sv, 24.5, 49.5 * sv, 2.3, 387, 0.95)
     # Court-exit screens: the deck and the shrine roof no longer see a team
     # leaving its spawn court to the east.
     report_overlap("court", 26.6, 57 * sv, 31, 57 * sv)
@@ -2456,7 +2483,8 @@ for sv in (1, -1):
     # The full-height enemy face wraps round both front corners, so the
     # tower sees the mid field but not down the flanks to the far spawn.
     parapet(38.2, t0, 38.2, vm - 1.0 * sv, top, 1.9, 372)
-    parapet(38.2, vm + 1.0 * sv, 38.2, t1, top, 1.3, 373)
+    # The deck shows only through the stair head, a narrow angle to hold.
+    parapet(38.2, vm + 1.0 * sv, 38.2, t1, top, 1.9, 373)
     parapet(42.3, t0, 42.3, t0 + 1.8 * sv, top, 1.9, 374)
     parapet(42.3, t0 + 1.8 * sv, 42.3, t1, top, 1.3, 377)
     parapet(38.6, t0 + 0.2 * sv, 41.9, t0 + 0.2 * sv, top, 1.9, 375)

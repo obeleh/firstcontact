@@ -4265,6 +4265,7 @@ fn dressed_stone(size: Vec3, repeats: Vec3, plaster: bool) -> Mesh {
     };
     let (mut pos, mut nor, mut uv, mut col, mut idx) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::<u32>::new());
+    let offset = Vec3::new(hash(size * 1.7), hash(size * 2.3 + 1.), hash(size * 3.1 + 2.)) * 7.;
     for axis in 0..3 {
         for sign in [-1f32, 1.] {
             let (a, b) = ((axis + 1) % 3, (axis + 2) % 3);
@@ -4290,7 +4291,9 @@ fn dressed_stone(size: Vec3, repeats: Vec3, plaster: bool) -> Mesh {
                     let q = c + n * (r - bite + rise);
                     pos.push((q / size).to_array());
                     nor.push((n * size).normalize().to_array());
-                    let v = (p / size + Vec3::splat(0.5)) * repeats;
+                    // Each block cut from its own part of the quarry face: an
+                    // offset from its size, so neighbours do not repeat a blotch.
+                    let v = (p / size + Vec3::splat(0.5)) * repeats + offset;
                     let n0 = {
                         let mut f = Vec3::ZERO;
                         f[axis] = sign;
@@ -4316,7 +4319,12 @@ fn dressed_stone(size: Vec3, repeats: Vec3, plaster: bool) -> Mesh {
                         let stain = if axis == 1 { 0. } else { strip.powf(1.5) * (1. - below).clamp(0., 1.) };
                         let damp = 1. - ((p.y + h.y) / 0.6).clamp(0., 1.);
                         let patch = hash(Vec3::new((across / 0.9).floor() * 0.05, (p.y / 0.7).floor() * 0.05, sign));
-                        shade = (1. - 0.55 * stain) * (1. - 0.45 * damp * damp) * (0.84 + 0.26 * patch) * (1. - 0.12 * edge);
+                        shade = (1. - 0.68 * stain) * (1. - 0.5 * damp * damp) * (0.8 + 0.32 * patch) * (1. - 0.12 * edge);
+                        // Runs and damp carry dirt and algae: browner and
+                        // greener than the bare render.
+                        let dirt = (stain + damp).min(1.);
+                        col.push([shade * (1. - 0.04 * dirt), shade, shade * (1. - 0.16 * dirt), 1.]);
+                        continue;
                     }
                     col.push([shade, shade, shade, 1.]);
                 }

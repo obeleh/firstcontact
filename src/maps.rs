@@ -6915,8 +6915,9 @@ mod temple_tests {
         assert!(trunks >= 16, "{trunks} trunks");
         // The budget it frees leaves room under the decoration cap, which
         // also carries the coursed ruins, the lane cover and the vision
-        // blockers, the deck screens, the perches, the shrine room and the lane walls.
-        assert!(file.decorations.len() <= 9600, "{}", file.decorations.len());
+        // blockers, the deck screens, the perches, the shrine room, the lane
+        // walls, the stream weirs and the respawn screens.
+        assert!(file.decorations.len() <= 9900, "{}", file.decorations.len());
     }
 
     #[test]
@@ -6985,7 +6986,8 @@ mod temple_tests {
         let (file, map) = temple();
         // The bed is shallow water from the north edge to the south edge.
         for v in (-72..=72).step_by(4).map(|v| v as f32) {
-            if (v.abs() - 25.).abs() < 2. {
+            // The bridges, and the stone weirs that break the bed into reaches.
+            if (v.abs() - 25.).abs() < 2. || [10., 40.].contains(&v.abs()) {
                 continue;
             }
             let (x, z) = plan(stream_u(v), v);
