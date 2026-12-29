@@ -2172,7 +2172,8 @@ parapet(-53, 44.3, -36.3, 44.3, HIGH)
 parapet(-31.7, 44.3, -3.5, 44.3, HIGH)
 parapet(3.5, 44.3, 30.3, 44.3, HIGH)
 parapet(30.3, 44, 30.3, 20, HIGH)
-parapet(30.3, 16, 30.3, 4.3, HIGH)
+parapet(30.3, 16, 30.3, 14.3, HIGH)
+parapet(30.3, 12.5, 30.3, 4.3, HIGH)  # pass 9: open over the L3 ladder from the east street
 parapet(30.3, 4.3, 51.6, 4.3, HIGH)  # open over the L1 ladder (gameplay pass 4)
 parapet(53.2, 4.3, 66, 4.3, HIGH)
 parapet(72, 4.3, HALF, 4.3, HIGH)
@@ -2755,7 +2756,7 @@ signs.append({"pos": [mx, 2.6, mz], "yaw": r4(math.pi), "size": [2.8, 0.45], "te
 # Town hall cafe (enterable, bombsite A).
 th = enterable(-33, -24, 0, 18, 12, CREAM, MID, {
     "-b": [(-4.0, 1.4, 0.0, 2.4, "door"), (1.0, 1.6, 1.0, 2.4, "glass"), (5.0, 1.6, 1.0, 2.4, "glass")],
-    "+b": [(-5.0, 1.6, 1.0, 2.4, "glass"), (0.0, 1.4, 0.0, 2.4, "door"), (5.0, 1.6, 1.0, 2.4, "glass")],
+    "+b": [(-5.0, 1.6, 1.0, 2.4, "glass"), (0.0, 1.6, 1.0, 2.4, "glass"), (5.0, 1.6, 1.0, 2.4, "glass")],
     "+a": [(1.5, 1.4, 0.0, 2.4, "door")],
     "-a": [(0.0, 1.3, 0.0, 2.4, "open")],  # pass 5: the west-edge rotation's way in
 }, H=8.4, shutter=SHUTTERS[1], roof=0xFFAA7D,
@@ -2914,7 +2915,7 @@ fdeco(wf, "cylinder", 0, 1.24, 0.14, 0.38, 0.36, 0.38, 0xB08C61, texture="planks
 fdeco(wf, "cylinder", 0, 1.423, 0.14, 0.32, 0.01, 0.32, 0x392F29)
 for u, v in ((-12, 48), (24, 50), (-14, 66), (30, 66)):
     lamp(u, v, HIGH, light=True)
-for i, (u, v) in ((0, (-8, 64)), (1, (22, 62)), (3, (14, 48))):  # the spawn Zwinger stands at (-18, 50)
+for i, (u, v) in ((3, (14, 48)),):  # pass 9: (-8, 64) and (22, 62) went for budget  # the spawn Zwinger stands at (-18, 50)
     crate_stack(u, v, HIGH, i + 11)
 
 # Winery cellar (enterable, bombsite B).
@@ -3308,14 +3309,17 @@ wall_ladder(L1U, 4.0 - 0.12, LOW, HIGH - LOW, (0, -1))
 
 # Risky shortcut L2: a 3 m ladder from the promenade straight up to the
 # town hall (site A). It is the attackers' only short way onto A: one
-# climber at a time, its head 9 m from the cafe's south door and windows.
+# climber at a time, its head 9 m from the cafe's south windows (pass 9:
+# the south door is a window now; the hall is entered east, west or north).
 wall_ladder(-27.5, -40.0 - 0.06, LOW, MID - LOW, (0, -1))
 
 # Cover rhythm on the main lanes: carts and stacks every 10-15 m.
-cart(18.0, 50.0, HIGH, -12, "barrels")
-crate_stack(44.0, -30.0, LOW, 39)          # river lane (pass 6: crates, the cart went to budget)
-crate_stack(62.0, -24.0, LOW, 35)
-crate_stack(12.0, -58.0, LOW, 37)
+# (Pass 9: the courtyard cart went to the pass 9 budget; it blocked no line.)
+# River lane crates (pass 9: staggered at v -36, -21 and -9 under the
+# terrace parapet, so a runner up the lane has a waist-high box every ~12 m).
+crate_stack(45.6, -21.0, LOW, 39)
+crate_stack(44.5, -8.6, LOW, 35)
+crate_stack(51.0, -35.5, LOW, 37)
 
 # ---- Gameplay pass 2: walls, sheds and the risky routes ----
 
@@ -3603,7 +3607,7 @@ barrel_rack(59.2, 2.8, LOW, 0, 2)  # took over from the river lane crates at (52
 crate_stack(61.0, 31.0, HIGH, 41)
 # Full-height cover in the river lane: a woodshed and a log pile.
 shed(61.5, -2.5, 0, 4.0, 3.0, 2.6, 0x8C6A4A, front_open=True)
-woodpile(44.0, -13.5, LOW, 0, 4.6)  # pass 6: across the lane's west half, closing its 72 m line south
+woodpile(45.0, -17.3, LOW, 0, 6.4)  # pass 6: across the lane's west half, closing its 72 m line south; pass 9: the whole west channel, so B runners take the inn or the east channel
 
 # Priority 2: the defenders' spawn Zwinger is built in gameplay pass 3.
 # The promenade is broken into short fights: kiosks, shelters and
@@ -3614,11 +3618,12 @@ woodpile(44.0, -13.5, LOW, 0, 4.6)  # pass 6: across the lane's west half, closi
 for (u, v, phi, L, D, sign) in ((33.0, -56.5, 0, 5.0, 4.0, "KIOSK"), (44.5, -58.0, 0, 5.0, 4.0, "FAHRKARTEN"),
                                 (-44.0, -59.25, 90, 8.5, 4.0, "EIS"), (-17.0, -59.25, 90, 8.5, 4.0, "ZEITUNGEN"),
                                 (37.5, -59.25, 90, 8.5, 4.0, "KIOSK"), (-38.0, -66.8, 90, 6.4, 3.0, None),
-                                (10.5, -67.6, 90, 6.4, 3.0, None), (55.0, -59.5, 90, 6.4, 3.0, None)):  # pass 6: 55 (was 56)
+                                (10.5, -67.6, 90, 6.4, 3.0, None)):  # pass 9: the shelter at (55, -59.5) became a log stack
     shed(u, v, phi, L, D, 3.1, (0x4F7A5A, 0x6A8EA0, 0xB8645A)[int(abs(u)) % 3], ROOF, sign)
 # (Pass 4 drew the boat-hire shed up onto the promenade between the R1
 # foot and the west attacker spawn, which it now hides from the R1 head.)
-for (u, v) in ((-64.0, -72.3), (-22.0, -72.3), (23.0, -62.6), (58.0, -72.3)):
+woodpile(55.5, -59.5, LOW, 90, 5.0, h=2.4)  # hides the east spawn from the quay edge (74, -40)
+for (u, v) in ((-22.0, -72.3), (23.0, -62.6), (58.0, -72.3)):  # pass 9: (-64, -72.3) went; it closed no line
     shed(u, v, 0, 6.0, 5.4, 3.4, 0x7E6448, ROOF_OLD, "BOOTSVERLEIH" if u == 23.0 else None,
          front_open=True)
 
@@ -3684,7 +3689,7 @@ fdeco(MH, "box", -5.7, 1.12, 0, 0.62, 0.1, 5.92, 0xC8BCA6, 0.9, texture="sandsto
 signs.append({"pos": [r4(c) for c in MH.vec(0, 3.75, 3.62)], "yaw": r4(MH.yaw + math.pi), "size": [3.4, 0.4],
               "text": "SCHRANNE", "paper": 0xF2E6C8, "ink": 0x3A2A1A})
 # (Gameplay pass 5: the four closed booths are folded into the two rows.)
-cart(-23.0, 8.0, MID, 75, "hay")
+# (Pass 9: the hay cart off the Schranne went to the pass 9 budget.)
 # An advertising column breaks the promenade west of the boat-hire shed.
 lx_, lz_ = W(14.5, -61.4)
 solid("wood", (lx_, LOW + 1.6, lz_), (1.25, 3.2, 1.25), collision_only=True)
@@ -4028,17 +4033,22 @@ shed(4.0, 9.0, 90, 3.6, 2.1, 3.4, 0x8C6A4A, front_open=True)
 # The defenders spawn west of centre, by the rose house, and the attackers
 # on the east promenade, so each team is about as far from the town hall
 # (A) as from the winery (B), the defenders arrive a few seconds first at
-# both and the two teams reach the fork together.
-DEF_SPAWNS = [(-27.0, 52.0, -1.0, -0.12), (-15.0, 52.0, -1.0, -0.08)]  # (u, v, facing du, dv)
-ATT_SPAWNS = [(32.0, -67.0, -0.35, 1.0), (48.0, -67.0, 0.05, 1.0)]
+# both and the two teams reach the fork together. (Pass 9: both teams sit
+# deeper, the defenders at the Zwinger's west and east ends and the attackers
+# 3.5 m further back on the promenade, so the defenders lead by ~1.25x at
+# each site and the fork stays even.)
+DEF_SPAWNS = [(-30.0, 51.0, 1.0, 0.0), (-11.0, 49.3, -1.0, 0.0)]  # (u, v, facing du, dv)
+ATT_SPAWNS = [(32.0, -70.5, -0.1, 1.0), (48.0, -70.5, 0.05, 1.0)]
 
 # The spawn Zwinger: a walled yard against the rose house. Its south wall
 # hides both spawns from the gate arch and the S5 head; the defenders
-# leave west through a timber gate towards S5 (the A route) or north round
-# the well towards R4 and the winery.
+# leave west through a timber gate towards S5 (the A route), north round
+# the well towards R4, or (pass 9) east through a screened gap at the east
+# wall's south end towards the winery.
 wall_box(-31.6, -10.0, 47.0, 47.6, HIGH, 2.6)
 wall_box(-31.6, -31.0, 47.6, 51.0, HIGH, 2.6)
-wall_box(-10.6, -10.0, 47.6, 55.5, HIGH, 2.6)
+wall_box(-10.6, -10.0, 49.8, 55.5, HIGH, 2.6)  # pass 9: a gap at its south end, the B way out
+woodpile(-8.2, 49.0, HIGH, 90, 2.6)  # its screen: the yard does not see out through the gap
 zg = Frame(-31.3, 53.0, 0, HIGH)
 for b in (-1.95, 1.95):
     beam(zg, 0, 0.0, b, 0, 3.05, b, 0.22, 0x6A4A30, 0.24, plane="a")
@@ -4118,10 +4128,9 @@ def hay_rick(u, v, phi, L=3.2, D=2.0, h=2.4):
 
 # The west courtyard is broken up: ricks in the alley between the cream
 # and rose houses, west of the cream house and behind the rose house.
-hay_rick(-37.5, 56.5, 85)
-hay_rick(-67.5, 52.0, 10)
-hay_rick(-27.0, 69.0, 0)
-hay_rick(-47.0, 48.7, 0, L=3.0, D=1.8)  # also closes the S2 head's line into the west spawn
+# pass 9: the ricks at (-37.5, 56.5), (-67.5, 52) and (-27, 69) went; they
+# closed no line, and their budget pays for the market log piles.
+hay_rick(-47.0, 47.0, 0, L=3.0, D=1.8)  # also closes the S2 head's line into the west spawn; pass 9: 1.7 m south, mid-strip, so the edge's 75 m line west ends at it
 # A group of market lindens west of the fountain: trunks to fight from,
 # crowns that break the long lines across the west market.
 for k, (u, v, sc) in enumerate(((-57.0, 5.0, 1.7), (-59.5, -1.5, 1.9), (-55.0, -6.5, 1.6), (-53.5, 1.0, 1.5))):
@@ -4571,8 +4580,8 @@ for (u, v, phi, c, goods) in ((-25.0, -55.0, 90, 0xC8402E, "fish"), (19.0, -70.4
 # The river lane loses its 72 m diagonal from the spawn quay to the R3
 # foot: boats laid up across it and at the east quay edge.
 boat_stack(48.0, -26.0, 20, seed=0)
-boat_stack(55.5, -27.5, 0, seed=1)
-boat_stack(72.0, -41.0, 40, seed=2)
+crate_stack(55.5, -27.5, LOW, 44)  # pass 9: crates in place of the second boat stack
+# (Pass 9: the quay-edge boats gave way to a boathouse and a net loft, see pass 9.)
 
 # The Wehrgang rests on a deep oak bearer over the R4 ramp, carried on two
 # short braces from the gate tower's jambs. Its boarded face closes the 110 m
@@ -4692,7 +4701,11 @@ woodpile(-47.0, 21.6, MID, 0, 3.2, h=1.9)
 barrel_rack(-59.3, 31.4, MID, 12, 2)  # flour casks at the bakery's back door
 # The fork streets.
 woodpile(-2.9, -18.2, MID, 0, 3.0, h=1.3)  # a low log pile, crouch cover
-crate_stack(-12.0, -21.0, MID, 16)  # with the logs below: a chicane on R1's street to A
+# pass 9: the A street is an S-bend of two log piles (it was a crate stack),
+# entered at its north side and left at its south side, so attackers off R1
+# lose about two seconds to the hall and no longer see down the street.
+woodpile(-7.3, -24.7, MID, 90, 4.6)
+woodpile(-11.5, -22.3, MID, 90, 4.6)
 # The fork kink, north of where R1's street to A turns west: a log wall
 # off the east house closes the street's east side, then a second one off
 # the low pile above closes its west side 6 m on, so a player coming up
@@ -4700,13 +4713,14 @@ crate_stack(-12.0, -21.0, MID, 16)  # with the logs below: a chicane on R1's str
 # both waist-high (they were a head-high store and a cart, casks, crates
 # and a stand): the kink costs the walk, not the view.
 woodpile(5.95, -23.0, MID, 0, 10.5, h=1.0)
-woodpile(3.2, -17.3, MID, 0, 9.6, h=1.0)
+woodpile(2.2, -17.3, MID, 0, 7.6, h=1.0)  # pass 9: 2 m shorter, so the kink costs less
 # The courtyard's back band (v 64-70) ran 136 m from the west houses to the
 # river: a log pile off the west house's corner, a log pile and a rick
-# across the middle and a stack against the east house break it.
+# across the middle and a stack against the east house break it. (Pass 9:
+# the rick is a tall log stack.)
 woodpile(-15.6, 67.9, HIGH, 90, 6.2, h=2.2)
 woodpile(12.0, 63.0, HIGH, 90, 6.4, h=2.0)
-hay_rick(12.0, 68.3, 90)
+woodpile(12.0, 68.3, HIGH, 90, 3.2, h=2.4)
 woodpile(39.4, 69.4, HIGH, 90, 5.6, h=2.2)
 # Low cover on the winery terrace, pulled back to 7.7 m from the L1 head
 # (pass 8): a climber tops out in the open.
@@ -4728,22 +4742,31 @@ hay_rick(6.15, 13.0, 90)
 # The Schranne's east bay is boarded up for the grain store: the hall no
 # longer frames an 88 m line from the R3 head through the fork to the west
 # market, and the street splits into a ~40 m fight each side of it.
-MH8 = Frame(-28.0, -1.0, 0, MID)
-fbox(MH8, "wood", 5.7, 1.3, 0, 0.24, 2.6, 5.8, 0x9C8368, "planks")
+# (Pass 9 opened the bay again: the market hall's lane is back, and the
+# long line through it is cut at the tithe barn in the fork plaza.)
 # The courtyard's south edge ran 93-115 m from the vineyard to the west
 # houses: a rick by the R4 head and one by the vineyard gate split it
 # into ~40 m lanes.
 hay_rick(-7.0, 46.15, 90)
 hay_rick(27.0, 50.6, 90)
+# pass 9: log piles break the courtyard's east-west band (78-88 m from the
+# spawn Zwinger to the north-east corner): mid-yard, at its east end, and a
+# pair before the west vineyard gate, which they screen without closing.
+woodpile(9.5, 56.5, HIGH, 90, 6.4)
+woodpile(66.0, 53.0, HIGH, 90, 8.6, h=2.4)
+woodpile(36.4, 50.7, HIGH, 0, 3.2, h=2.4)
+woodpile(39.5, 53.5, HIGH, 90, 4.4, h=2.4)
+woodpile(12.0, 51.0, HIGH, 0, 6.0, h=2.4)
+woodpile(20.0, 47.6, HIGH, 0, 3.6, h=2.4)
 # The courtyard edge no longer looks 84 m down over S5 along the alley north
 # of the west street house: the house's east wall runs on beside the stair
 # as a high garden wall to the tier wall.
 wall_box(-36.75, -36.25, 37.2, 44.05, MID, 5.5)
 # The east street (80 m from the courtyard corner to the R1 street's end)
-# kinks between a shut stand and a hay rick, one off each wall, 4 m
-# apart, at the narrow beside the fork house.
+# kinks between a shut stand and a log stack (pass 9: it was a hay rick),
+# one off each wall, 4 m apart, at the narrow beside the fork house.
 stand(29.15, 6.6, 90, 0x5A7EA8, L=2.4, D=1.85, H=2.6)
-hay_rick(27.6, 10.8, 90)
+woodpile(27.4, 10.8, MID, 90, 3.2, h=2.4)
 # The terrace no longer looks straight down the Winery Stairs and the river
 # lane (75 m): casks at the stair head, and a chest-high log stack on the
 # terrace's south-east corner leaves one peek spot by the stairs.
@@ -4756,7 +4779,7 @@ woodpile(73.65, 5.55, HIGH, 0, 2.9, h=1.6)
 woodpile(7.0, 30.2, MID, 0, 1.8, h=2.2)
 # A shut stand takes over from round 7's log pile across the fork-market
 # street (with the pile low, its line ran 88 m).
-stand(-9.5, -0.5, 90, 0x6A8EA0, L=4.4, D=2.2, H=2.6)
+stand(-9.5, 0.75, 90, 0x6A8EA0, L=4.4, D=2.2, H=2.6)  # pass 9: 1.25 m north, closing the street's north side
 # The A lane: from the square at the town hall's west door a sniper looks
 # through the hall's two doors and down the A street (45-56 m) to a shut
 # stand on the R1 street's west side.
@@ -4769,6 +4792,66 @@ for (u, v, seed) in ((-46.0, 10.6, 4), (-51.5, 11.0, 10), (-57.5, -9.5, 6), (-46
 # outside of the mid tier's south parapet from one ramp head to the other.
 for (u0, u1) in ((-0.55, -0.05), (-55.95, -55.45)):
     pbox("stone", u0, u1, -41.4, -40.3, MID - 0.2, MID + 2.1, WALLTEX, WALLSTONE)
+
+# ---- Gameplay pass 9: an exhaustive sightline scan, a defenders' lead and a second way onto B ----
+# Round 8 checked six named lines and the judges found others through the
+# gaps. Pass 9 scans every standing eye the walker reaches on a 3 m grid
+# over the whole map against every other (tmp/waldau/r9/scan.py) and cuts
+# the longest lines towards ~55 m on the mid tier, ~60 m on the high tier
+# and ~45 m from high to mid outside the deliberate lanes.
+# The north band: a vineyard wall head on the terrace's west edge, over the
+# east street. The courtyard's south edge no longer looks 140 m east along
+# the tier wall to the winery terrace.
+wall_box(30.6, 31.2, 20.4, 40.7, HIGH, 3.8)
+# The fork plaza: a tall barn (the town's tithe barn) in the middle of the
+# plaza between the fork and the R3 head, against the house on its north
+# side. The street from the river lane up R3, across the plaza and on past
+# the Schranne to the west market was one 85-135 m axis at every height;
+# now a player walks round the barn's south end.
+shed(23.0, -2.2, 90, 13.6, 5.0, 5.4, 0x8C6A4A)
+# A tall log store against the fork house's north wall: with the barn it
+# turns the plaza into an S, so the winery terrace's south edge no longer
+# looks 70-100 m down across the plaza into the fork and the A street.
+woodpile(15.75, -14.15, MID, 0, 5.5, h=4.3)
+# The north street: a second room across it between the bakery and the
+# gate-tower house, so the winery's west door no longer looks 117 m west
+# down the street to the town's edge.
+overbau(15.5, 19.5, 15.35, 21.15, 2.7, 6.3, OCHRE, 4, light=True)
+# The fork street: a narrow timber gallery over it where the shed slot
+# meets the north street. The R1 lane runs on under it at eye height to
+# the rick, but the Wehrgang no longer looks 70 m over the fork down to
+# the R1 head: it covers the R4 foot and the north street.
+overbau(-5.65, 6.9, 11.0, 12.8, 2.7, 5.9, CHALK, 1, light=True)
+# L3, the second way onto B from the east street: a 4.5 m ladder up the
+# terrace wall at the street's dead north end, behind the stand and the
+# rick, through a gap in the terrace parapet. Its head is in view of the
+# winery's south door and the terrace's west half.
+wall_ladder(30.0 - 0.06, 13.4, MID, HIGH - MID, (-1, 0))
+# The market: log piles where the scan found the square's last long
+# lines (65-83 m) running out through its side streets.
+woodpile(-52.2, -6.0, MID, 90, 4.2, h=3.4)  # a tall one: it also closes the clocktower lookout's view into the square
+woodpile(-58.0, 16.8, MID, 90, 4.4)
+woodpile(-45.0, 17.0, MID, 60, 3.4)
+woodpile(-55.5, -26.0, MID, 0, 5.4)
+woodpile(-2.8, 13.4, MID, 0, 5.4)
+woodpile(-51.0, 6.0, MID, 75, 3.4)
+woodpile(-33.0, 7.0, MID, 90, 3.6)  # across the diagonal from the west entry (-74, -14) to the S5 foot (-7, 18), 74 m
+# The fork street: two piles across its middle, so the square no longer
+# sees down it into the plaza (75-78 m).
+woodpile(-3.0, -4.0, MID, 90, 3.0)
+woodpile(-16.0, 0.0, MID, 90, 3.4)
+# The town hall's bar: a tall dresser on the counter facing the east door.
+# The A lane from the west square ends at it (~25 m) instead of running on
+# through both doors and down the A street (70 m).
+fbox(th, "wood", 6.75, 1.75, -1.5, 0.35, 1.3, 2.8, 0x6A4426, "planks")
+# The east quay: a tall open boathouse on the river edge off the inn. The
+# terrace's east end no longer looks 104 m down the quay to the lake, nor
+# the R3 head 81 m across the lane to it.
+shed(72.0, -21.0, 90, 4.0, 3.4, 5.5, 0x7E6448, ROOF_OLD, front_open=True)
+# A net loft off the house at (48, -50): it shuts the
+# quay's long diagonal from the promenade's east end to the plaza (93 m),
+# leaving a 10 m quay passage to its east.
+shed(59.1, -43.0, 0, 9.0, 4.0, 4.4, 0x7E6448, ROOF_OLD, front_open=True)
 
 # --- Bounds ----------------------------------------------------------------------------------
 
