@@ -8,6 +8,12 @@ First Contact aims for high-quality, grounded realism. For new maps and models a
 
 Use three-dimensional shrubs with branches and leaves that hold their shape from every angle. Flat panels, crossed textures and billboards are not allowed for bushes, including in generated maps and distant levels of detail. Reuse the bundled privet meshes where they fit. Check the silhouette from the side and while walking past.
 
+## Instancing repeated scenery
+
+Prefer instancing for repeated trees, shrubs, rocks and props. Reuse the same mesh and material handles for each model and level of detail so Bevy can batch compatible draws. Vary position, rotation and scale per placement. Use a small set of shared variants when the silhouettes need more variety.
+
+Keep those references intact when generating or exporting maps. For example, place the same fir model many times and keep each tree independently cullable. Check a dense view in the running game to confirm that repeated meshes batch together. Compare frame times and shadows while moving and aiming through a scope.
+
 ## New surface textures
 
 Every tiled surface texture needs a parallax decision in `src/parallax.rs`. The test `every_relief_surface_on_the_bundled_maps_gets_its_depth_map` in `src/scene.rs` fails until it has one.
