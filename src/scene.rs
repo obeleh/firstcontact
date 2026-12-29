@@ -79,6 +79,33 @@ pub(super) struct HiddenScenery {
     pub cull: bool,
 }
 
+fn direct_output() -> bool {
+    !std::env::var("FC_STOCK_RENDERER").is_ok_and(|v| v == "1")
+}
+
+/// Keep GPU instancing but issue the draws directly on Apple silicon.
+/// A camera-only override misses the six independent views of each point
+/// light shadow. Limit the mode after Bevy has detected GPU capabilities.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub(super) fn configure_draws(app: &mut App, hidden: HiddenScenery) {
+    use bevy::render::{
+        RenderApp, RenderStartup,
+        batching::gpu_preprocessing::{GpuPreprocessingMode, GpuPreprocessingSupport},
+        init_gpu_resource,
+    };
+    // Occlusion culling uses the GPU-generated indirect draw counts.
+    if hidden.cull || !direct_output() {
+        return;
+    }
+    app.sub_app_mut(RenderApp).add_systems(
+        RenderStartup,
+        (|mut support: ResMut<GpuPreprocessingSupport>| {
+            support.max_supported_mode = support.min(GpuPreprocessingMode::PreprocessingOnly);
+        })
+        .after(init_gpu_resource::<GpuPreprocessingSupport>),
+    );
+}
+
 /// Puts Bevy's GPU occlusion culling on the world camera when
 /// [`HiddenScenery`] asks for it. Meshes that last frame's depth proves
 /// hidden are skipped, and any that turn out visible are still drawn in the
@@ -762,7 +789,6 @@ pub fn setup(
     window: Single<&Window>,
     detail: Res<Detail>,
     (wardrobe, assets): (Res<garment::Wardrobe>, Res<AssetServer>),
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))] hidden: Res<HiddenScenery>,
     mut images: ResMut<Assets<Image>>,
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -842,7 +868,7 @@ pub fn setup(
     // These cameras own separate targets. Keep the stock path available for
     // comparison and let Bevy fall back when a pass needs intermediate data.
     use bevy::core_pipeline::direct_output::DirectOutput;
-    let direct = !std::env::var("FC_STOCK_RENDERER").is_ok_and(|v| v == "1");
+    let direct = direct_output();
     let mut ui = commands.spawn((
         Camera2d,
         IsDefaultUiCamera,
@@ -896,13 +922,6 @@ pub fn setup(
     ));
     if direct {
         camera.insert(DirectOutput);
-        // On Apple silicon, building indirect draws for the world and its
-        // shadow views costs more than issuing them directly. GPU occlusion
-        // culling needs indirect draws to drop hidden meshes.
-        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-        if !hidden.cull {
-            camera.insert(bevy::render::view::NoIndirectDrawing);
-        }
     }
     camera.with_children(|cam| {
         muzzle_flash::prewarm(cam, &flash_assets);

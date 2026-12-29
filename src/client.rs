@@ -1470,6 +1470,8 @@ fn launch(
         );
     debug_geometry::configure(&mut app);
     watch::configure(&mut app);
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    scene::configure_draws(&mut app, hidden_scenery);
     frame_log::install(&mut app, offscreen);
     frame_log::heartbeat(&mut app);
     warn_if_translated(&mut app);
