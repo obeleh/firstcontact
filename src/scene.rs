@@ -2978,7 +2978,8 @@ fn spawn_map_visuals(
                         * (z * 0.053 - (x * 0.029).cos() * 1.7).cos();
                     let dry = drift.max(0.);
                     let lush = (-drift).max(0.);
-                    let light = (1.0 + 0.37 * fleck + 0.43 * patch - 0.38 * damp) * (1. - 0.16 * lush);
+                    let light =
+                        (1.0 + 0.37 * fleck + 0.43 * patch - 0.38 * damp) * (1. - 0.16 * lush);
                     // Cool the moss away from the ochre carpet it read as:
                     // living moss is green, browning only in the dry drifts.
                     let mut rgb = [
@@ -3003,7 +3004,8 @@ fn spawn_map_visuals(
                         .petals
                         .iter()
                         .map(|f| {
-                            let d = Vec2::new(x - f.pos[0], z - f.pos[2] + 0.6).length() / (f.radius * 1.35);
+                            let d = Vec2::new(x - f.pos[0], z - f.pos[2] + 0.6).length()
+                                / (f.radius * 1.35);
                             (1. - d * d).max(0.)
                         })
                         .fold(0f32, f32::max)
@@ -3039,7 +3041,10 @@ fn spawn_map_visuals(
                 .map(|&[x, _, z]| {
                     let a = (x * 0.173 + z * 0.12 + (z * 0.41).sin()).sin();
                     let b = (z * 0.23 - x * 0.13 + (x * 0.33).cos()).cos();
-                    [(x + b * 0.9) / terrain.uv_scale, (z + a * 1.1) / terrain.uv_scale]
+                    [
+                        (x + b * 0.9) / terrain.uv_scale,
+                        (z + a * 1.1) / terrain.uv_scale,
+                    ]
                 })
                 .collect();
             mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uv);
@@ -3500,7 +3505,10 @@ fn spawn_details(
             }
             Shape::Box
                 if visuals.name == "temple"
-                    && matches!(m.texture, Some(Texture::Concrete | Texture::Granite | Texture::Limewash)) =>
+                    && matches!(
+                        m.texture,
+                        Some(Texture::Concrete | Texture::Granite | Texture::Limewash)
+                    ) =>
             {
                 let plaster = m.texture == Some(Texture::Limewash);
                 let r = prop.texture_repeats.unwrap_or([1.; 3]);
@@ -3509,9 +3517,13 @@ fn spawn_details(
                     .entry([
                         r[0].to_bits(),
                         r[1].to_bits() ^ size.x.to_bits().rotate_left(7),
-                        r[2].to_bits() ^ size.y.to_bits().rotate_left(13) ^ size.z.to_bits().rotate_left(19),
+                        r[2].to_bits()
+                            ^ size.y.to_bits().rotate_left(13)
+                            ^ size.z.to_bits().rotate_left(19),
                     ])
-                    .or_insert_with(|| meshes.add(dressed_stone(size, Vec3::from_array(r), plaster)))
+                    .or_insert_with(|| {
+                        meshes.add(dressed_stone(size, Vec3::from_array(r), plaster))
+                    })
                     .clone()
             }
             Shape::Box => prop.texture_repeats.map_or_else(
@@ -4258,7 +4270,11 @@ fn dressed_stone(size: Vec3, repeats: Vec3, plaster: bool) -> Mesh {
     };
     // Lines along one face axis: the rounding at each end, then about
     // every 0.3 m for the uneven face.
-    let offset = Vec3::new(hash(size * 1.7), hash(size * 2.3 + 1.), hash(size * 3.1 + 2.)) * 7.;
+    let offset = Vec3::new(
+        hash(size * 1.7),
+        hash(size * 2.3 + 1.),
+        hash(size * 3.1 + 2.),
+    ) * 7.;
     // A block reads as coursed rubble of smaller stones: a false bed joint
     // splits a deep block into two rows, and false joints across the long
     // axis, staggered between the rows, split each row into stones about
@@ -4277,23 +4293,40 @@ fn dressed_stone(size: Vec3, repeats: Vec3, plaster: bool) -> Mesh {
         (0..=n)
             .filter_map(|k| {
                 let f = (k as f32 + shift) / n as f32;
-                let jitter = (hash(offset + Vec3::new(k as f32 * 0.37, row as f32 * 0.91, 0.)) - 0.5) * 0.35 / n as f32;
+                let jitter =
+                    (hash(offset + Vec3::new(k as f32 * 0.37, row as f32 * 0.91, 0.)) - 0.5) * 0.35
+                        / n as f32;
                 let t = -h[long] + size[long] * (f + jitter);
                 (t > -h[long] + 0.18 && t < h[long] - 0.18).then_some(t)
             })
             .collect()
     };
-    let cuts = [row_cuts(0), if bed.is_some() { row_cuts(1) } else { Vec::new() }];
+    let cuts = [
+        row_cuts(0),
+        if bed.is_some() {
+            row_cuts(1)
+        } else {
+            Vec::new()
+        },
+    ];
     let lines = |half: f32, ax: usize| {
         let inner = half - r;
         let n = ((2. * inner) / step).ceil().max(1.) as usize;
         let mut v = vec![-half];
         v.extend((0..=n).map(|k| -inner + 2. * inner * k as f32 / n as f32));
-        let mut add = |c: f32| v.extend([c - GROOVE, c, c + GROOVE].into_iter().filter(|t| t.abs() < inner));
+        let mut add = |c: f32| {
+            v.extend(
+                [c - GROOVE, c, c + GROOVE]
+                    .into_iter()
+                    .filter(|t| t.abs() < inner),
+            )
+        };
         if ax == long {
             cuts.iter().flatten().for_each(|&c| add(c));
         }
-        if ax == 1 && let Some(c) = bed {
+        if ax == 1
+            && let Some(c) = bed
+        {
             add(c);
         }
         v.push(half);
@@ -4317,15 +4350,33 @@ fn dressed_stone(size: Vec3, repeats: Vec3, plaster: bool) -> Mesh {
         let hi = cs.get(k).copied().unwrap_or(h[long]);
         let local = 2. * (t - lo) / (hi - lo).max(1e-3) - 1.;
         let ty = 2. * (y - ylo) / (yhi - ylo).max(1e-3) - 1.;
-        let near = cs.iter().map(|c| t - c).fold(f32::MAX, |a, x| if x.abs() < a.abs() { x } else { a });
+        let near = cs
+            .iter()
+            .map(|c| t - c)
+            .fold(f32::MAX, |a, x| if x.abs() < a.abs() { x } else { a });
         let gl = (1. - near.abs() / GROOVE).max(0.);
         let ny = bed.map_or(f32::MAX, |c| y - c);
         let gy = (1. - ny.abs() / GROOVE).max(0.);
         let id = k + 31 * row;
-        (id, local, ty, (hi - lo) * 0.5, (yhi - ylo) * 0.5, gl, near.signum(), gy, ny.signum())
+        (
+            id,
+            local,
+            ty,
+            (hi - lo) * 0.5,
+            (yhi - ylo) * 0.5,
+            gl,
+            near.signum(),
+            gy,
+            ny.signum(),
+        )
     };
-    let (mut pos, mut nor, mut uv, mut col, mut idx) =
-        (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::<u32>::new());
+    let (mut pos, mut nor, mut uv, mut col, mut idx) = (
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        Vec::<u32>::new(),
+    );
     for axis in 0..3 {
         for sign in [-1f32, 1.] {
             let (a, b) = ((axis + 1) % 3, (axis + 2) % 3);
@@ -4354,7 +4405,12 @@ fn dressed_stone(size: Vec3, repeats: Vec3, plaster: bool) -> Mesh {
                         0
                     };
                     let bite = if edge > 0.01 && !plaster {
-                        0.035 * hash(p).powi(2) + if corner >= 2 { 0.05 * hash(p * 0.7 + 3.) } else { 0. }
+                        0.035 * hash(p).powi(2)
+                            + if corner >= 2 {
+                                0.05 * hash(p * 0.7 + 3.)
+                            } else {
+                                0.
+                            }
                     } else {
                         0.
                     };
@@ -4375,7 +4431,8 @@ fn dressed_stone(size: Vec3, repeats: Vec3, plaster: bool) -> Mesh {
                     let mut tilt = Vec3::ZERO;
                     if rough && !(axis == 1 && sign < 0.) && edge < 0.5 {
                         let id = offset + Vec3::splat(k as f32 + 0.5);
-                        let amp = 0.01 * half_l.min(half_y * 1.5).min(0.5) / 0.5 * (0.6 + 0.8 * hash(id));
+                        let amp =
+                            0.01 * half_l.min(half_y * 1.5).min(0.5) / 0.5 * (0.6 + 0.8 * hash(id));
                         let proud = 0.025 * (hash(id * 1.9 + 0.3) - 0.5);
                         // Along the block and across the face: up the row on
                         // the sides, across the block on the top.
@@ -4385,9 +4442,17 @@ fn dressed_stone(size: Vec3, repeats: Vec3, plaster: bool) -> Mesh {
                         } else {
                             (1, ty.clamp(-1., 1.), half_y)
                         };
-                        let (tl, ta) = if axis == long { (0., to) } else { (tl.clamp(-1., 1.), to) };
+                        let (tl, ta) = if axis == long {
+                            (0., to)
+                        } else {
+                            (tl.clamp(-1., 1.), to)
+                        };
                         let pil = amp * (1. - tl * tl) * (1. - ta * ta);
-                        let mut dl = if axis == long { 0. } else { -2. * tl * amp * (1. - ta * ta) / half_l };
+                        let mut dl = if axis == long {
+                            0.
+                        } else {
+                            -2. * tl * amp * (1. - ta * ta) / half_l
+                        };
                         let mut dn = -2. * ta * amp * (1. - tl * tl) / half_o;
                         if axis != long {
                             dl += sl * 0.03 / GROOVE * (gl > 0.) as u8 as f32;
@@ -4401,7 +4466,11 @@ fn dressed_stone(size: Vec3, repeats: Vec3, plaster: bool) -> Mesh {
                         }
                         tilt[o] = dn;
                     }
-                    let n = if tilt == Vec3::ZERO { n } else { (n - tilt * (1. - edge)).normalize() };
+                    let n = if tilt == Vec3::ZERO {
+                        n
+                    } else {
+                        (n - tilt * (1. - edge)).normalize()
+                    };
                     let q = c + n * (r - bite + rise) + push;
                     pos.push((q / size).to_array());
                     nor.push((n * size).normalize().to_array());
@@ -4429,7 +4498,9 @@ fn dressed_stone(size: Vec3, repeats: Vec3, plaster: bool) -> Mesh {
                     let mut shade = (1. - 0.22 * edge - 0.18 * low) * (1.0 + 0.06 * drift);
                     if rough {
                         // Each false stone its own shade; dirt packed in the joints.
-                        shade *= (0.78 + 0.4 * hash(offset * 1.3 + Vec3::splat(k as f32 * 0.71 + 0.2))) * (1. - 0.6 * groove);
+                        shade *= (0.78
+                            + 0.4 * hash(offset * 1.3 + Vec3::splat(k as f32 * 0.71 + 0.2)))
+                            * (1. - 0.6 * groove);
                     }
                     if plaster {
                         // Rain stains from the coping, one per 10 cm strip,
@@ -4439,14 +4510,30 @@ fn dressed_stone(size: Vec3, repeats: Vec3, plaster: bool) -> Mesh {
                         let strip = hash(Vec3::new((across / 0.1).floor() * 0.027, 3.1, sign));
                         let run = 0.25 + 1.6 * strip * strip;
                         let below = (h.y - p.y) / run;
-                        let stain = if axis == 1 { 0. } else { strip.powf(1.5) * (1. - below).clamp(0., 1.) };
+                        let stain = if axis == 1 {
+                            0.
+                        } else {
+                            strip.powf(1.5) * (1. - below).clamp(0., 1.)
+                        };
                         let damp = 1. - ((p.y + h.y) / 0.6).clamp(0., 1.);
-                        let patch = hash(Vec3::new((across / 0.9).floor() * 0.05, (p.y / 0.7).floor() * 0.05, sign));
-                        shade = (1. - 0.68 * stain) * (1. - 0.5 * damp * damp) * (0.8 + 0.32 * patch) * (1. - 0.12 * edge);
+                        let patch = hash(Vec3::new(
+                            (across / 0.9).floor() * 0.05,
+                            (p.y / 0.7).floor() * 0.05,
+                            sign,
+                        ));
+                        shade = (1. - 0.68 * stain)
+                            * (1. - 0.5 * damp * damp)
+                            * (0.8 + 0.32 * patch)
+                            * (1. - 0.12 * edge);
                         // Runs and damp carry dirt and algae: browner and
                         // greener than the bare render.
                         let dirt = (stain + damp).min(1.);
-                        col.push([shade * (1. - 0.04 * dirt), shade, shade * (1. - 0.16 * dirt), 1.]);
+                        col.push([
+                            shade * (1. - 0.04 * dirt),
+                            shade,
+                            shade * (1. - 0.16 * dirt),
+                            1.,
+                        ]);
                         continue;
                     }
                     if rough {
@@ -4454,8 +4541,14 @@ fn dressed_stone(size: Vec3, repeats: Vec3, plaster: bool) -> Mesh {
                         // upward faces and in the joints, and greening the
                         // damp foot.
                         let up = n.y.max(0.);
-                        let patch = ((w.x * 1.3 + (w.z * 0.9).sin() * 1.7).sin() * (w.z * 1.1 - (w.x * 0.7).cos()).cos() * 0.5 + 0.5).powf(1.5);
-                        let moss = (up * up * (0.35 + 0.65 * patch) + 0.5 * groove * patch + 0.6 * low).min(0.9);
+                        let patch = ((w.x * 1.3 + (w.z * 0.9).sin() * 1.7).sin()
+                            * (w.z * 1.1 - (w.x * 0.7).cos()).cos()
+                            * 0.5
+                            + 0.5)
+                            .powf(1.5);
+                        let moss =
+                            (up * up * (0.35 + 0.65 * patch) + 0.5 * groove * patch + 0.6 * low)
+                                .min(0.9);
                         let tint = [0.74, 0.9, 0.52];
                         col.push([
                             shade * (1. - moss * (1. - tint[0])),
@@ -4471,7 +4564,12 @@ fn dressed_stone(size: Vec3, repeats: Vec3, plaster: bool) -> Mesh {
             let w = la.len() as u32;
             for j in 0..lb.len() as u32 - 1 {
                 for i in 0..w - 1 {
-                    let (p0, p1, p2, p3) = (base + j * w + i, base + j * w + i + 1, base + (j + 1) * w + i, base + (j + 1) * w + i + 1);
+                    let (p0, p1, p2, p3) = (
+                        base + j * w + i,
+                        base + j * w + i + 1,
+                        base + (j + 1) * w + i,
+                        base + (j + 1) * w + i + 1,
+                    );
                     // Wind each face outward.
                     if sign > 0. {
                         idx.extend([p0, p1, p3, p0, p3, p2]);
@@ -5747,8 +5845,16 @@ mod tests {
             assert!(inwards < 0.05 * outwards, "{foot}: the bark winds inwards");
             if log {
                 // Low enough to vault, and a smooth tube along its length.
-                assert!(hi.y < 0.9 && lo.y > -0.3, "{foot}: log from {} to {}", lo.y, hi.y);
-                assert!(hi.x - lo.x > 3. || hi.z - lo.z > 3., "{foot}: a log, not a stump");
+                assert!(
+                    hi.y < 0.9 && lo.y > -0.3,
+                    "{foot}: log from {} to {}",
+                    lo.y,
+                    hi.y
+                );
+                assert!(
+                    hi.x - lo.x > 3. || hi.z - lo.z > 3.,
+                    "{foot}: a log, not a stump"
+                );
                 assert!(vertices > 150, "{foot}: {vertices} vertices");
                 continue;
             }

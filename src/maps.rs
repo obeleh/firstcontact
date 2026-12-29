@@ -6924,7 +6924,11 @@ mod temple_tests {
         // blockers, the deck screens, the perches, the shrine room, the lane
         // walls, the stream weirs (including the compound walls' weir ends)
         // and the respawn screens.
-        assert!(file.decorations.len() <= 11300, "{}", file.decorations.len());
+        assert!(
+            file.decorations.len() <= 11300,
+            "{}",
+            file.decorations.len()
+        );
     }
 
     #[test]
