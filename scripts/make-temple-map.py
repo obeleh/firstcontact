@@ -128,10 +128,14 @@ def deco(shape, pos, size, color, rough=0.9, metal=0.0, rot=None, texture=None, 
     if texture:
         mat["texture"] = texture
         if "repeats" in extra:
-            d["texture_repeats"] = [r4(v) for v in extra["repeats"]]
+            rep = list(extra["repeats"])
         else:
-            p = PERIOD[texture]
-            d["texture_repeats"] = [r4(max(v / p, 0.05)) for v in size]
+            rep = [max(v / PERIOD[texture], 0.05) for v in size]
+        # A cylinder's cap takes its UVs from the round and height repeats
+        # alike: a flat disc keeps them equal or its top smears.
+        if shape == "cylinder" and size[1] < 0.25 * min(size[0], size[2]):
+            rep[1] = rep[0]
+        d["texture_repeats"] = [r4(v) for v in rep]
     if "sway" in extra:
         # Soft growth a passing round sets swaying (#758).
         d["sway"] = extra["sway"]
@@ -400,13 +404,23 @@ def fallen_log(u, v, phi, length, d=0.62):
     HARD.append((u, v, length / 2))
     r = rand_stream(int(abs(u * 31 + v * 17)) + 7)
     along = lambda t, dy=0.0: (x + math.cos(psi) * t, y + dy, z - math.sin(psi) * t)  # noqa: E731
-    # The trunk tapers from the root end to the broken crown in three
-    # lengths, settled a little into the moss, the bark grain running along it.
-    for (t0, t1, k) in ((-0.5, -0.24, 1.0), (-0.27, 0.0, 0.95), (-0.03, 0.24, 0.89), (0.21, 0.5, 0.82)):
-        dk = d * k
-        seg = (t1 - t0) * length + 0.04
-        deco("cylinder", along((t0 + t1) / 2 * length, -(d - dk) / 2 - 0.03), (dk, seg, dk), (0x4A433A, 0x524A3F, 0x463F37, 0x4E463C)[int(k * 20) % 4], 0.95, rot=rot,
-             texture="wood", repeats=(dk * 3.14 / 1.4, seg / 2.2, dk * 3.14 / 1.4))
+    # One continuous barked trunk tapering from the root end to the broken
+    # crown, bowed a little and settled into the moss where it sags.
+    wood = ([], [], [], [], [])
+    LOG_ORIGINS.add(len(cherry_wood))
+    cherry_wood.append(((x, g, z),) + wood)
+    bow = (r() - 0.5) * 0.3
+    pts, radii = [], []
+    for k in range(6):
+        f = k / 5
+        t = (f - 0.5) * length
+        rk = d / 2 * (1.0 - 0.18 * f)
+        sag = -0.05 * math.sin(math.pi * f)
+        cx, cy, cz = along(t, -(d / 2 - rk) - 0.03 + sag)
+        side = bow * math.sin(math.pi * f)
+        pts.append((cx + math.sin(psi) * side, cy, cz + math.cos(psi) * side))
+        radii.append(rk)
+    bark_tube(wood, pts, radii, 12, furrows=0.06)
     # A root plate at the base and a splintered, paler break at the crown.
     # The torn root end: a dark, earth-caked stump of broken roots, not a
     # sawn face.
@@ -442,39 +456,51 @@ LANTERN_REP = (0.4, 0.3, 0.4)
 
 
 def lantern(u, v, light=False, y=None):
-    """A stone toro lantern."""
+    """A square stone kaku-doro, its blocks dressed and weathered."""
     x, z = W(u, v)
     y = ground(u, v) if y is None else y
+    q = rand_stream(int(abs(u) * 31 + abs(v) * 17) + 5)
+    turn = yaw_q((q() - 0.5) * 0.5)  # each set a little off square
+    lean = lambda: q_mul(turn, yaw_q((q() - 0.5) * 0.06))  # noqa: E731
+
+    def block(h, w, t, tone=STONE):
+        deco("box", (x, y + h, z), (w, t, w), tone, 0.96, rot=lean(), texture="concrete",
+             repeats=(w / 1.3, t / 1.3, w / 1.3))
+
     # Kiso foot, sunk into the moss with a damp dark collar.
     deco("sphere", (x, y - 0.03, z), (1.0, 0.09, 1.0), 0x5A6236, 1.0, texture="soil", repeats=(0.2, 0.05, 0.2),
          opacity=0.7)
-    deco("cylinder", (x, y + 0.08, z), (0.86, 0.26, 0.86), STONE, 0.96, texture="paving", repeats=LANTERN_REP)
-    deco("cylinder", (x, y + 0.24, z), (0.7, 0.08, 0.7), STONE_MOSS, 1.0, texture="paving", repeats=LANTERN_REP)
-    # Sao shaft with a mid ring, then the chudai platform.
-    deco("cylinder", (x, y + 0.72, z), (0.3, 0.9, 0.3), STONE, 0.96, texture="paving", repeats=LANTERN_REP)
-    deco("cylinder", (x, y + 0.74, z), (0.36, 0.08, 0.36), STONE, 0.96, texture="paving", repeats=LANTERN_REP)
-    deco("cylinder", (x, y + 1.2, z), (0.62, 0.1, 0.62), STONE, 0.96, texture="paving", repeats=LANTERN_REP)
-    deco("cone", (x, y + 1.14, z), (0.62, 0.1, 0.62), STONE, 0.96, rot=ROT_X(math.pi), texture="paving", repeats=LANTERN_REP)
+    block(0.07, 0.84, 0.24)
+    block(0.23, 0.62, 0.1, STONE_MOSS)
+    # Sao shaft with a mid band, then the chudai platform and its bevel.
+    block(0.72, 0.28, 0.9)
+    block(0.74, 0.34, 0.07)
+    block(1.21, 0.62, 0.1)
+    block(1.13, 0.46, 0.08)
     # Hibukuro fire box: four stone posts round a warm paper screen, open
     # windows on two sides so the dark interior and the flame show through.
     for a, b in ((-1, -1), (1, -1), (1, 1), (-1, 1)):
-        deco("box", (x + a * 0.19, y + 1.48, z + b * 0.19), (0.09, 0.44, 0.09), STONE, 0.96, texture="paving", repeats=LANTERN_REP)
-    deco("box", (x, y + 1.48, z), (0.34, 0.4, 0.34), 0x1E1A14, 1.0)
-    deco("box", (x, y + 1.48, z), (0.36, 0.3, 0.2), 0xE8D2A6, 0.85, opacity=0.5, emissive=[0.35, 0.2, 0.08])
-    deco("box", (x, y + 1.48, z), (0.2, 0.3, 0.36), 0xE8D2A6, 0.85, opacity=0.5, emissive=[0.35, 0.2, 0.08])
+        deco("box", (x + a * 0.19, y + 1.48, z + b * 0.19), (0.09, 0.44, 0.09), STONE, 0.96, rot=turn,
+             texture="concrete", repeats=(0.1, 0.34, 0.1))
+    deco("box", (x, y + 1.48, z), (0.34, 0.4, 0.34), 0x1E1A14, 1.0, rot=turn)
+    deco("box", (x, y + 1.48, z), (0.36, 0.3, 0.2), 0xE8D2A6, 0.85, rot=turn, opacity=0.5, emissive=[0.35, 0.2, 0.08])
+    deco("box", (x, y + 1.48, z), (0.2, 0.3, 0.36), 0xE8D2A6, 0.85, rot=turn, opacity=0.5, emissive=[0.35, 0.2, 0.08])
     # Dark timber lattice over the paper: a cross on every face and a rail.
-    deco("box", (x, y + 1.48, z), (0.025, 0.3, 0.375), 0x2A241C, 0.9)
-    deco("box", (x, y + 1.48, z), (0.375, 0.3, 0.025), 0x2A241C, 0.9)
-    deco("box", (x, y + 1.48, z), (0.375, 0.025, 0.375), 0x2A241C, 0.9)
-    deco("box", (x, y + 1.72, z), (0.5, 0.06, 0.5), STONE, 0.96, texture="paving", repeats=LANTERN_REP)
-    # Kasa roof: a low, wide pyramid whose corners curl up, lichen on top.
-    deco("cone", (x, y + 1.86, z), (1.0, 0.26, 1.0), STONE, 0.96, rot=yaw_q(math.pi / 4), texture="paving", repeats=LANTERN_REP)
-    deco("cone", (x, y + 1.875, z), (0.94, 0.25, 0.94), STONE_MOSS, 1.0, rot=yaw_q(math.pi / 4),
-         texture="soil", repeats=(0.3, 0.1, 0.3), opacity=0.55)
+    deco("box", (x, y + 1.48, z), (0.025, 0.3, 0.375), 0x2A241C, 0.9, rot=turn)
+    deco("box", (x, y + 1.48, z), (0.375, 0.3, 0.025), 0x2A241C, 0.9, rot=turn)
+    deco("box", (x, y + 1.48, z), (0.375, 0.025, 0.375), 0x2A241C, 0.9, rot=turn)
+    block(1.72, 0.5, 0.06)
+    # Kasa roof: a broad eave slab stepped up to a ridge block, corners
+    # turned up in warabite, lichen and moss settled on the treads.
+    block(1.8, 0.98, 0.1)
+    block(1.9, 0.72, 0.1)
+    deco("box", (x, y + 1.856, z), (0.9, 0.012, 0.9), STONE_MOSS, 1.0, rot=turn, texture="soil",
+         repeats=(0.3, 0.1, 0.3), opacity=0.55)
     for a, b in ((-1, -1), (1, -1), (1, 1), (-1, 1)):
-        deco("sphere", (x + a * 0.33, y + 1.76, z + b * 0.33), (0.1, 0.09, 0.1), STONE, 0.96, texture="paving", repeats=LANTERN_REP)
-    deco("sphere", (x, y + 2.02, z), (0.16, 0.2, 0.16), STONE, 0.96, texture="paving", repeats=LANTERN_REP)  # hoju jewel
-    deco("cylinder", (x, y + 1.95, z), (0.12, 0.06, 0.12), STONE, 0.96, texture="paving", repeats=LANTERN_REP)
+        c = q_rot(turn, (a * 0.45, 0, b * 0.45))
+        deco("sphere", (x + c[0], y + 1.85, z + c[2]), (0.14, 0.06, 0.14), STONE, 0.96, texture="paving", repeats=LANTERN_REP)
+    deco("sphere", (x, y + 2.11, z), (0.13, 0.17, 0.13), STONE, 0.96, texture="paving", repeats=LANTERN_REP)  # hoju jewel
+    block(2.0, 0.34, 0.1)
     solid("stone", (x, y + 0.08, z), (0.86, 0.36, 0.86), collision_only=True)
     solid("stone", (x, y + 0.98, z), (0.34, 1.5, 0.34), collision_only=True)
     solid("stone", (x, y + 1.72, z), (0.6, 0.6, 0.6), collision_only=True)
@@ -514,6 +540,7 @@ def _lerp(p, q, t):
 # culled one by one. The model's origin is the world origin.
 CHERRY_WOOD = Path("assets/temple-cherry-wood.glb")
 cherry_wood = []  # per tree: (origin, positions, normals, colours, indices)
+LOG_ORIGINS = set()  # indices of cherry_wood entries that are fallen logs
 
 
 def _catmull(points, per):
@@ -689,8 +716,9 @@ def write_cherry_wood():
             "COLOR_0": add([c for v in col for c in v], "B", "VEC4", 5121, 34962, normalized=True),
             "TEXCOORD_0": add([round(c, 4) for v in uv for c in v], "f", "VEC2", 5126, 34962),
         }
-        meshes.append({"name": f"Cherry {n}", "primitives": [{"attributes": attrs, "indices": add(idx, "I", "SCALAR", 5125, 34963), "material": 0}]})
-        nodes.append({"name": f"Cherry {n}", "mesh": n, "translation": [r4(c) for c in origin]})
+        name = f"Log {n}" if n in LOG_ORIGINS else f"Cherry {n}"
+        meshes.append({"name": name, "primitives": [{"attributes": attrs, "indices": add(idx, "I", "SCALAR", 5125, 34963), "material": 0}]})
+        nodes.append({"name": name, "mesh": n, "translation": [r4(c) for c in origin]})
     png = bark_png()
     while len(blob) % 4:
         blob.append(0)
@@ -1542,6 +1570,15 @@ def footbridge(v, seed):
             px, pz = W(pu, v + side)
             deco("box", (px, rail_y - 0.2, pz), (0.16, 2.0, 0.16), 0x86735A, 0.9, texture="wood")
             solid("timber", (px, rail_y - 0.2, pz), (0.16, 2.0, 0.16), collision_only=True)
+    # A boarded screen on the mid-span rail facing the enemy half: chest
+    # cover for whoever is caught crossing.
+    sv_ = 1 if v > 0 else -1
+    mid = gw + (ge - gw) * 0.5 + 0.45 + 0.08
+    sx_, sz_ = W(uc, v - 0.95 * sv_)
+    solid("timber", (sx_, mid + 0.5, sz_), (0.12, 1.0, 1.8), collision_only=True)
+    deco("box", (sx_, mid + 0.5, sz_), (0.1, 0.96, 1.78), 0x7F6E55, 0.92, texture="wood", repeats=(0.1, 0.7, 1.3))
+    for dz in (-0.9, 0.9):
+        deco("box", (sx_, mid + 0.55, sz_ + dz), (0.14, 1.1, 0.12), 0x6E5F48, 0.9, texture="wood", repeats=(0.1, 0.8, 0.1))
     for k in range(3):
         boulder(uc + (-1) ** k * (STREAM_HALF + 5.0), v + math.copysign(3.5 - 3.5 * k, v), 1.1, seed + k)
 
@@ -1644,7 +1681,7 @@ def ruin_wall(u0, v0, u1, v1, h, seed, min_frac=0.55):
                              q_mul(ROT_Z((r() - 0.5) * 0.05), ROT_X((r() - 0.5) * 0.06)))
                 deco("box", (cx + ex * mid + nx * face, y - 0.3 + cys[c] + bh / 2 + 0.015, cz + ez * mid + nz * face),
                      (t1 - t0 - 0.03, bh, 0.68 + 0.04 * r()), tone, 0.96, rot=tilt, texture="concrete",
-                     repeats=((t1 - t0) / 3.4, bh / 3.4, 0.2))
+                     repeats=((t1 - t0) / 1.4, bh / 1.4, 0.5))
         # Mortar-dark core behind the joints, so gaps read as depth, not sky.
         core_top = y - 0.3 + cys[-1] - 0.16
 
@@ -1655,7 +1692,7 @@ def ruin_wall(u0, v0, u1, v1, h, seed, min_frac=0.55):
         deco("sphere", (cx, y - 0.12, cz), (seg_len + 0.5, 0.55, 1.35), 0x5C6E3E, 1.0, rot=yaw_q(psi),
              texture="soil", repeats=(seg_len / 2.5, 0.2, 0.4))
         if k % 3 == seed % 3:  # moss and lichen holding the damp on the broken top
-            deco("box", (cx, y - 0.3 + cys[-1] - 0.03, cz), (seg_len * (0.5 + 0.4 * r()), 0.07, 0.74),
+            deco("sphere", (cx, y - 0.3 + cys[-1] - 0.01, cz), (seg_len * (0.5 + 0.4 * r()), 0.11, 0.6),
                  STONE_MOSS, 1.0, rot=yaw_q(psi + (r() - 0.5) * 0.05), texture="soil",
                  repeats=(seg_len / 2.5, 0.05, 0.3))
         # Fallen spalls and weathered stones half sunk at the foot, so the
@@ -1913,9 +1950,14 @@ def masonry(cx, y0, cz, psi, length, height, depth, seed, tone=None):
             # scan: the paler set burnt to sandstone in the morning sun.
             col = tone or (0x8A9090, 0x808786, 0x969A98, 0x777E7C, 0x8B9492)[int(r() * 5)]
             bh = ch - 0.03
-            deco("box", (cx + ex * mid, y0 + c * ch + bh / 2 + 0.015, cz + ez * mid),
-                 (t1 - t0 - 0.03, bh, depth + 0.03 * r()), col, 0.96, rot=yaw_q(psi + (r() - 0.5) * 0.03),
-                 texture="concrete", repeats=((t1 - t0) / 2.6, bh / 2.6, 0.26))
+            # Each block has slumped a little out of line: pushed in or out
+            # of the face and leaning off true.
+            out = 0.05 * (r() - 0.5)
+            deco("box", (cx + ex * mid - ez * out, y0 + c * ch + bh / 2 + 0.015, cz + ez * mid + ex * out),
+                 (t1 - t0 - 0.03, bh, depth + 0.03 * r()), col, 0.96,
+                 rot=q_mul(yaw_q(psi + (r() - 0.5) * 0.05), ROT_X((r() - 0.5) * 0.05)),
+                 # At 1.3 m a tile the scan's pits shrink to granite grain.
+                 texture="concrete", repeats=((t1 - t0) / 1.3, bh / 1.3, 0.5))
 
 
 def plinth(u0, u1, v0, v1, top, seed, name="stone"):
@@ -1969,7 +2011,7 @@ def steps(u, v, du, dv, width, top, rise=0.3, run=0.42):
             sx, sz = width, run
         solid("stair", (x, (yb + yt) / 2, z), (sx, yt - yb, sz), collision_only=True)
         deco("box", (x, (yb + yt) / 2, z), (sx, yt - yb, sz), (0xB2B6A2, 0xA4AA94)[k % 2], 0.96, texture="concrete",
-             repeats=(sx / 2.6, 0.12, sz / 2.6))
+             repeats=(sx / 2.6, (yt - yb) / 2.6, sz / 2.6))
         deco("box", (x, yt + 0.006, z), (sx * 0.98, 0.012, sz * 0.4), 0x7E8A5A, 1.0, texture="soil",
              repeats=(0.2, 0.05, 0.1), opacity=0.5)
 
@@ -2260,7 +2302,12 @@ def shrine_room(u0, u1, v0, v1, seed):
     return top
 
 
-shrine_room(-28.0, -22.0, -3.0, 3.0, 642)
+_roof = shrine_room(-28.0, -22.0, -3.0, 3.0, 642)
+# A weathered hokora on the roof's centre: something to fight round up there.
+_hx, _hz = W(-25.0, 0.0)
+solid("stone", (_hx, _roof + 0.55, _hz), (1.2, 1.1, 1.0), collision_only=True)
+deco("box", (_hx, _roof + 0.45, _hz), (1.2, 0.9, 1.0), 0x8A9090, 0.96, texture="concrete", repeats=(0.9, 0.7, 0.8))
+deco("box", (_hx, _roof + 1.0, _hz), (1.45, 0.2, 1.25), 0x7E8584, 0.96, texture="concrete", repeats=(1.1, 0.15, 1.0))
 # Broken gate tower in the middle of the east stair wall: it cuts the lines
 # from the gatehouse straight through the open pavilion to the far west.
 report_overlap("tower", 25, -4.5, 25, 4.5, pad=0.3)
@@ -2328,21 +2375,30 @@ for sv in (1, -1):
     boulder(20.0, 37.0 * sv, 1.9, 1705)
     boulder(3.0, 37.5 * sv, 1.8, 1706)
 boulder(73.0, 0.0, 2.0, 1703)
+# A broken stub east of the pavilion's stair cuts the spawn-exit diagonal
+# that ran past the deck's east face, and an offset wall closes the u 49
+# rifle lane at the midline so one rifle cannot hold both reserve pockets.
+report_overlap("east diag", 14.5, -2.2, 14.5, 2.2)
+ruin_wall(14.5, -2.2, 14.5, 2.2, 2.4, 380, 0.95)
+report_overlap("u49 break", 46.5, 0, 50.0, 0)
+ruin_wall(46.5, 0.0, 50.0, 0.0, 2.6, 381, 0.95)
 # A ruined yagura base on each team's east quarter: the one real height on
-# the map, 4.2 m up, reached by a single exposed flight from the inner lane.
-# Its parapets stand just above a crouching head, so a defender can drop
-# out of sight but must stand to shoot.
+# the map, 3 m up, reached by a single exposed flight from the inner lane.
+# Towards the deck and the lane its parapets stand just above a crouching
+# head, so a defender can drop out of sight but must stand to shoot; the
+# face towards the enemy half is a standing wall, so the tower never looks
+# into the far spawn exits or at its twin.
 for sv in (1, -1):
     t0, t1 = 29.5 * sv, 34.0 * sv
     report_overlap("yagura", 40.25, min(t0, t1), 40.25, max(t0, t1), pad=1.0)
-    top = plinth(38.0, 42.5, min(t0, t1), max(t0, t1), 4.2, 370 + (sv < 0))
+    top = plinth(38.0, 42.5, min(t0, t1), max(t0, t1), 3.0, 370 + (sv < 0))
     steps(38.0, 31.75 * sv, -1, 0, 1.8, top)
     vm = 31.75 * sv
     parapet(38.2, t0, 38.2, vm - 1.0 * sv, top, 1.3, 372)
     parapet(38.2, vm + 1.0 * sv, 38.2, t1, top, 1.3, 373)
     parapet(42.3, t0, 42.3, t1, top, 1.3, 374)
-    for vv in (t0 + 0.2 * sv, t1 - 0.2 * sv):
-        parapet(38.6, vv, 41.9, vv, top, 1.3, 375 + int(abs(vv)))
+    parapet(38.6, t0 + 0.2 * sv, 41.9, t0 + 0.2 * sv, top, 1.9, 375)
+    parapet(38.6, t1 - 0.2 * sv, 41.9, t1 - 0.2 * sv, top, 1.3, 376)
 
 
 def deck_screen(x0, x1, z):
@@ -2469,7 +2525,7 @@ r = rand_stream(7790)
 patches = 0
 _placed_patches = []
 _tries = 0
-while patches < 32 and _tries < 9000:
+while patches < 60 and _tries < 9000:
     _tries += 1
     if patches % 2 == 0:
         gu, gv, gr = GROVES_FOR_LITTER[(patches // 2) % len(GROVES_FOR_LITTER)]
@@ -2801,9 +2857,9 @@ for side in range(4):
 
 # High, fine branches filter the morning sun in the gaps between groves.
 # Keep the approach clear on all four sides.
-for i, (u, v) in enumerate(((12, 8), (10, -13), (-11, -9), (-14, 11),
-                            (19, -6), (-16, -16), (20, 13), (-21, 5),
-                            (-38, 6), (-37, -10), (-42, -19), (-53, 4))):
+# Mirrored pairs, so both teams fight round the same trunks.
+for i, (u, v) in enumerate((u, v * sv) for (u, v) in ((12, 8), (-14, 11), (20, 13), (-21, 5), (-38, 6), (-53, 4))
+                           for sv in (1, -1)):
     # Keep the trunk and the whole root planting out of the stream.
     bank = stream_u(v)
     if abs(u - bank) < STREAM_HALF + 3.0:
@@ -2920,6 +2976,16 @@ def _inside(p):
     return False
 
 
+# South-half stones copy the turn and size of their north twins, so the
+# visual and its collision box mirror exactly.
+_north = {(round(-mo["pos"][0], 2), round(mo["pos"][2], 2)): mo for mo in models
+          if mo["name"] == "temple_rock" and mo["pos"][0] < -0.05}
+for mo in models:
+    if mo["name"] == "temple_rock" and mo["pos"][0] > 0.05:
+        tw = _north.get((round(mo["pos"][0], 2), round(mo["pos"][2], 2)))
+        if tw:
+            qx, qy, qz, qw = tw["rot"]
+            mo["rot"], mo["scale"] = [qx, -qy, -qz, qw], list(tw["scale"])
 _rock_boxes = 0
 for mo in [mo for mo in models if mo["name"] == "temple_rock"]:
     sc, q, (px, py, pz) = mo["scale"], mo["rot"], mo["pos"]

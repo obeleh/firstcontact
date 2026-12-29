@@ -3364,7 +3364,7 @@ fn spawn_details(
                 // The temple's dressed stone carries its own shape; the
                 // concrete scan's full pitting read as orange peel on it.
                 if visuals.name == "temple" && m.texture == Some(Texture::Concrete) {
-                    prop_texture_period(prop) * 2.5
+                    prop_texture_period(prop) * 6.
                 } else {
                     prop_texture_period(prop)
                 },
@@ -4216,7 +4216,7 @@ pub(super) fn tiled_cylinder(mut mesh: Mesh, repeats: Vec2) -> Mesh {
 fn dressed_stone(size: Vec3, repeats: Vec3, plaster: bool) -> Mesh {
     use bevy::mesh::{Indices, PrimitiveTopology};
     let h = size * 0.5;
-    let r = (if plaster { 0.015f32 } else { 0.045 }).min(h.min_element() * 0.45);
+    let r = (if plaster { 0.015f32 } else { 0.08 }).min(h.min_element() * 0.45);
     let step = if plaster { 0.1 } else { 0.3 };
     let hash = |p: Vec3| {
         let q = (p * 37.).floor();
@@ -4251,8 +4251,8 @@ fn dressed_stone(size: Vec3, repeats: Vec3, plaster: bool) -> Mesh {
                     let edge = 1. - n[axis].abs();
                     // Chips bite into the arrises; the face itself only
                     // undulates by millimetres.
-                    let bite = if edge > 0.01 && !plaster { 0.028 * hash(p).powi(2) } else { 0. };
-                    let rise = 0.006 * (hash(p * 0.31 + 5.) - 0.5);
+                    let bite = if edge > 0.01 && !plaster { 0.045 * hash(p).powi(2) } else { 0. };
+                    let rise = if plaster { 0.006 } else { 0.016 } * (hash(p * 0.31 + 5.) - 0.5);
                     let q = c + n * (r - bite + rise);
                     pos.push((q / size).to_array());
                     nor.push((n * size).normalize().to_array());
@@ -5498,9 +5498,15 @@ mod tests {
         let bytes = std::fs::read("assets/maps/temple.map.json").unwrap();
         let map: MapFile = serde_json::from_slice(&bytes).unwrap();
         let glb = gltf::Gltf::open(format!("assets/{}", Model::CherryWood.file())).unwrap();
-        let mut trees = 0;
+        let (mut trees, mut logs) = (0, 0);
         for node in glb.scenes().next().unwrap().nodes() {
-            trees += 1;
+            // Fallen logs share the bark: one tapered tube lying on the moss.
+            let log = node.name().is_some_and(|n| n.starts_with("Log"));
+            if log {
+                logs += 1;
+            } else {
+                trees += 1;
+            }
             let (t, _, _) = node.transform().decomposed();
             let foot = Vec3::from_array(t);
             // Every rooted tree still has its bullet-stopping trunk box.
@@ -5558,6 +5564,13 @@ mod tests {
                 }
             }
             assert!(inwards < 0.05 * outwards, "{foot}: the bark winds inwards");
+            if log {
+                // Low enough to vault, and a smooth tube along its length.
+                assert!(hi.y < 0.9 && lo.y > -0.3, "{foot}: log from {} to {}", lo.y, hi.y);
+                assert!(hi.x - lo.x > 3. || hi.z - lo.z > 3., "{foot}: a log, not a stump");
+                assert!(vertices > 150, "{foot}: {vertices} vertices");
+                continue;
+            }
             // Rooted below the moss, so no seam shows at the foot, and as tall
             // as the trunk and its spreading limbs.
             assert!(lo.y < -0.2, "{foot}: foot at {}", lo.y);
@@ -5566,6 +5579,7 @@ mod tests {
             assert!(vertices > 800, "{foot}: {vertices} vertices");
         }
         assert_eq!(trees, 16);
+        assert!(logs >= 10, "{logs} logs");
     }
 
     #[test]
