@@ -652,6 +652,8 @@ pub enum Model {
     Pagoda5,
     Pagoda3,
     Portico,
+    /// The Embassy's wallpaper and panelling (#814), at the world origin.
+    Interior,
 }
 
 impl Model {
@@ -685,6 +687,7 @@ impl Model {
             Self::Pagoda5 => "temple-pagoda-5.glb",
             Self::Pagoda3 => "temple-pagoda-3.glb",
             Self::Portico => "embassy-portico.glb",
+            Self::Interior => "embassy-interior.glb",
         }
     }
 }
@@ -2483,6 +2486,22 @@ mod tests {
                 "a planter still stands on the lawn at x {x}"
             );
         }
+        // Behind the front wall, lawn flanks a cobbled forecourt that runs on
+        // between the portico's columns and counts as stone, not earth.
+        let world = map.to_range(Level::Embassy).expect("embassy validates");
+        for (x, z, name) in [
+            (-12., -11.5, "lawn"),
+            (12., -11.5, "lawn"),
+            (-8.5, -14.2, "lawn"),
+            (8.5, -14.2, "lawn"),
+            (-7.9, -12.5, "cobble"),
+            (7.9, -12.5, "cobble"),
+            (0., -11.5, "cobble"),
+            (-4., -16., "cobble"),
+        ] {
+            let hit = world.ray(Vec3::new(x, 0.5, z), Vec3::NEG_Y, 1.).unwrap();
+            assert_eq!(hit.name, name, "at ({x}, {z})");
+        }
         // The front wall's inner ends against the gate's stone piers.
         let pier = map
             .solids
@@ -3000,6 +3019,27 @@ mod tests {
             });
             assert!(!covered, "cladding over the window at {:?}", pane.pos);
         }
+    }
+
+    /// Wallpaper and white panelling line the main building (#814). Both lie
+    /// closer to the plaster than a bullet hole is drawn, so holes still show.
+    #[test]
+    fn embassy_interior_is_papered_and_panelled() {
+        let map = fixture(Level::Embassy);
+        let lining: Vec<_> = map
+            .models
+            .iter()
+            .filter(|m| m.name == Model::Interior)
+            .collect();
+        assert_eq!(lining.len(), 1);
+        assert_eq!(lining[0].pos, [0.; 3], "modelled in world space");
+        // The dark boards and marble skirting it replaces are gone.
+        let old = map.decorations.iter().any(|d| {
+            d.size[0].max(d.size[2]) > 4.
+                && d.pos[1] < 0.95
+                && ((d.pos[0].abs() - 12.75).abs() < 0.04 || (d.pos[2] + 31.8).abs() < 0.04)
+        });
+        assert!(!old, "old boarding still stands before the panels");
     }
 
     /// The whisky bond's north block is a still room off the passage (#837):
@@ -4779,7 +4819,7 @@ mod tests {
     /// Embassy's courtyard, the yard between the building and the compound
     /// wall, is a mown lawn (#466). Flagstone paths cross it from each side
     /// and back door to the courtyard entrance facing it; the entrance
-    /// forecourt stays paved.
+    /// forecourt stays cobbled, with lawn on both sides (#814).
     #[test]
     fn embassy_courtyard_is_a_lawn_with_flagstone_paths() {
         let world = fixture(Level::Embassy)
@@ -4800,9 +4840,9 @@ mod tests {
         ] {
             assert_eq!(floor(x, z), Some("lawn"), "at ({x}, {z})");
         }
-        // The entrance forecourt and the portico stay paved.
-        assert_eq!(floor(8., -12.), Some("stone"));
-        assert_eq!(floor(0., -16.), Some("ground"));
+        // The entrance forecourt and the portico share one cobbled floor.
+        assert_eq!(floor(8., -12.), Some("cobble"));
+        assert_eq!(floor(0., -16.), Some("cobble"));
         // Door to gate (at the back, to the plaza paving that runs out
         // through the gate): a stone underfoot somewhere across the path at
         // almost every step, with only narrow lawn seams between rows.
