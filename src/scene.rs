@@ -599,6 +599,38 @@ fn is_ground(name: &str) -> bool {
 #[derive(Component)]
 pub struct ConvertedScenery;
 
+/// Root of a named, removable object in the map's own GLB.
+#[derive(Component)]
+pub(super) struct SceneObjectNode(String);
+
+fn object_visibility(removed: bool) -> Visibility {
+    if removed {
+        Visibility::Hidden
+    } else {
+        Visibility::Inherited
+    }
+}
+
+fn bind_scene_objects(
+    ready: On<bevy::world_serialization::WorldInstanceReady>,
+    children: Query<&Children>,
+    names: Query<&Name>,
+    map: Res<Range>,
+    mut commands: Commands,
+) {
+    for entity in children.iter_descendants(ready.entity) {
+        let Ok(name) = names.get(entity) else {
+            continue;
+        };
+        if let Some(object) = map.5.scene_objects.get(name.as_str()) {
+            commands.entity(entity).insert((
+                SceneObjectNode(name.as_str().to_owned()),
+                object_visibility(object.removed),
+            ));
+        }
+    }
+}
+
 /// Makes the materials of converted map scenery matte as their meshes
 /// appear. Drops any roughness map that was derived from the colour texture:
 /// the converter writes none, and a derived map would make the flat
@@ -1661,13 +1693,14 @@ pub struct SkyTexture {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn scenery(
+pub(super) fn scenery(
     mut commands: Commands,
     camera: Query<Entity, With<Camera3d>>,
     current: Query<(Entity, &Scenery)>,
     mut details: Query<(Entity, &mut DetailLayer, &ChildOf)>,
     solids: Query<Entity, With<SolidLayer>>,
     growth: Query<(Entity, &Growth)>,
+    mut objects: Query<(&SceneObjectNode, &mut Visibility)>,
     mut visibility: Query<&mut super::wall_visibility::Cells>,
     map: Res<Range>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -1722,6 +1755,13 @@ pub fn scenery(
                             Some(ids),
                         );
                     });
+                }
+                VisualChange::SceneObjects => {
+                    for (node, mut visibility) in &mut objects {
+                        if let Some(object) = map.5.scene_objects.get(&node.0) {
+                            *visibility = object_visibility(object.removed);
+                        }
+                    }
                 }
                 VisualChange::Solids => {
                     commands
@@ -3168,6 +3208,9 @@ fn spawn_map_visuals(
             Transform::default(),
             ConvertedScenery,
         ));
+        if !visuals.scene_objects.is_empty() {
+            scene.observe(bind_scene_objects);
+        }
         if cfg!(all(target_os = "macos", target_arch = "aarch64")) && visuals.terrain.is_some() {
             scene.observe(super::scenery_tiles::partition);
         }
@@ -6969,6 +7012,97 @@ mod tests {
             drawn.iter().any(|m| m.reflectance == 0.5),
             "{name}: built surfaces lost their default reflectance"
         );
+    }
+
+    #[test]
+    fn country_log_piles_each_have_a_rendered_node_and_collision_box() {
+        let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../server-maps/the-country/assets");
+        let file: crate::sim::maps::MapFile = serde_json::from_slice(
+            &std::fs::read(assets.join("maps/the-country.map.json")).unwrap(),
+        )
+        .unwrap();
+        assert!(!file.scene_objects.is_empty());
+        file.validate(Level::Castle).unwrap();
+        let glb = gltf::Gltf::open(assets.join(file.visual_scene.as_ref().unwrap())).unwrap();
+        let scene = glb.scenes().next().unwrap();
+        for (id, object) in file.scene_objects {
+            assert!(id.starts_with("woodpile-"));
+            assert!(!object.removed);
+            assert_eq!(file.solids[object.solid].name, "wood");
+            let mut matching = scene.nodes().filter(|n| n.name() == Some(id.as_str()));
+            let node = matching.next().expect("a root node for each pile");
+            assert!(matching.next().is_none());
+            let mesh = node.mesh().unwrap();
+            let materials: Vec<_> = mesh
+                .primitives()
+                .filter_map(|p| p.material().name())
+                .collect();
+            assert!(materials.contains(&"board"), "{id} needs sides and stakes");
+            assert!(materials.contains(&"end"), "{id} needs cut faces");
+        }
+    }
+
+    #[test]
+    fn scene_object_visibility_updates_in_place_and_applies_to_late_nodes() {
+        use crate::sim::maps::{SceneObject, VisualChange};
+        use bevy::ecs::system::RunSystemOnce;
+        use bevy::world_serialization::{WorldInstanceReady, WorldInstanceSpawner};
+        let id = "woodpile-100";
+        let mut map = Level::Range.build();
+        map.5.scene_objects.insert(
+            id.into(),
+            SceneObject {
+                solid: 0,
+                label: "Log pile".into(),
+                removed: false,
+            },
+        );
+        let mut world = spawned(&map);
+        let root = world
+            .query_filtered::<Entity, With<SolidLayer>>()
+            .single(&world)
+            .unwrap();
+        let map_root = world.get::<ChildOf>(root).unwrap().parent();
+        world.entity_mut(map_root).insert(Scenery(map.3, map.4));
+        let scene = world
+            .spawn(ChildOf(map_root))
+            .observe(bind_scene_objects)
+            .id();
+        let object = world.spawn((Name::new(id), ChildOf(scene))).id();
+        let neighbour = world.spawn((Name::new("other"), ChildOf(scene))).id();
+        let ready = || WorldInstanceReady {
+            entity: scene,
+            instance_id: WorldInstanceSpawner::default().spawn(Handle::<WorldAsset>::default()),
+        };
+        world.insert_resource(SkyTexture {
+            active: Handle::default(),
+            fallback: Handle::default(),
+        });
+        world.insert_resource(map);
+        world.trigger(ready());
+        world.flush();
+        assert_eq!(
+            world.get::<Visibility>(object),
+            Some(&Visibility::Inherited)
+        );
+        for removed in [true, false, true] {
+            let mut map = world.resource_mut::<Range>();
+            let prior = map.4;
+            map.4 = Some([u8::from(removed); 32]);
+            map.5.scene_objects.get_mut(id).unwrap().removed = removed;
+            map.5.live_edit = Some((prior, VisualChange::SceneObjects));
+            world.run_system_once(scenery).unwrap();
+            assert_eq!(
+                world.get::<Visibility>(object),
+                Some(&object_visibility(removed))
+            );
+            assert!(world.entities().contains(neighbour));
+        }
+        let late = world.spawn((Name::new(id), ChildOf(scene))).id();
+        world.trigger(ready());
+        world.flush();
+        assert_eq!(world.get::<Visibility>(late), Some(&Visibility::Hidden));
     }
 
     /// Converted maps draw their whole scene from one GLB with only diffuse

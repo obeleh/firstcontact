@@ -83,7 +83,7 @@ fn draw(
     if !controls.debug || !authorized(link.as_deref()) {
         return;
     }
-    for solid in &map.0 {
+    for solid in map.0.iter().filter(|solid| !solid.disabled) {
         collision.cube(solid.pose.with_scale(solid.size), scene::color(0x66eac5));
     }
     near_collision_triangles(&map, player.eye(), |[a, b, c]| {

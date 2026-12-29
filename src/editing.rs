@@ -16,6 +16,7 @@ pub use vicinity::{Action, Plan, movable};
 pub enum UndoEntry {
     Patch(usize, SolidData, Option<String>),
     Tile(usize, Option<String>),
+    SceneObject(String, bool),
     Group(usize, usize),
     Appearance(Vec<(usize, Decoration)>),
     Transform(Vec<(usize, SolidData)>),
@@ -165,6 +166,9 @@ impl EditorSession {
                 }
             }
             UndoEntry::Tile(i, old) => set_tile(&mut self.file, i, old),
+            UndoEntry::SceneObject(id, removed) => {
+                self.file.scene_objects.get_mut(&id).unwrap().removed = removed;
+            }
             UndoEntry::Group(i, _) => self.file.solids.truncate(i),
             UndoEntry::Transform(old) => {
                 for (i, part) in old {
@@ -231,6 +235,8 @@ pub fn stamp(map: &mut Range, file: &MapFile) {
 #[serde(deny_unknown_fields)]
 pub struct Patch {
     pub action: Option<Action>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remove_object: Option<String>,
     pub site: Option<Vec3>,
     pub tile: Option<String>,
     pub texture_index: Option<usize>,
@@ -720,6 +726,30 @@ pub(super) struct Request {
     pub patch: Option<String>,
 }
 
+/// Resolve an opted-in scene object against both the requested ID and the
+/// current ray. A collision-only hit alone cannot authorize removal.
+pub fn removal_target<'a>(
+    file: &'a MapFile,
+    world: &Range,
+    id: &str,
+    eye: Vec3,
+    forward: Vec3,
+    surface: usize,
+) -> Result<&'a crate::sim::maps::SceneObject, String> {
+    let object = file
+        .scene_objects
+        .get(id)
+        .filter(|o| !o.removed && o.solid == surface)
+        .ok_or("Pin the scene object you want to remove.")?;
+    if !world
+        .ray(eye, forward, 18.)
+        .is_some_and(|hit| hit.surface == surface)
+    {
+        return Err("The object must be the nearest hit within 18 m. Pin again.".into());
+    }
+    Ok(object)
+}
+
 pub fn texture_target(
     file: &MapFile,
     eye: Vec3,
@@ -756,6 +786,8 @@ struct Change {
     group: Option<(usize, usize, Vec<SolidData>)>,
     tile: Option<(usize, Option<String>)>,
     solid: Option<(usize, SolidData)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scene_object: Option<(String, bool)>,
     plants: usize,
     details: usize,
     rename: Vec<(usize, String)>,
@@ -771,6 +803,7 @@ impl Change {
             group: None,
             tile: None,
             solid: None,
+            scene_object: None,
             plants: file.scenery.len(),
             details: file.decorations.len(),
             rename: vec![],
@@ -783,6 +816,9 @@ impl Change {
                     .iter()
                     .map(|(i, _)| (*i, file.decorations[*i].clone()))
                     .collect()
+            }
+            UndoEntry::SceneObject(id, _) => {
+                out.scene_object = Some((id.clone(), file.scene_objects[id].removed));
             }
             UndoEntry::Tile(i, _) => out.tile = Some((*i, file.surface_tiles.get(i).cloned())),
             UndoEntry::Group(i, n) => {
@@ -825,6 +861,8 @@ pub(super) fn preserve(before: &Range, after: &mut Range) {
         VisualChange::Growth(changed)
     } else if before.5.decorations != after.5.decorations {
         VisualChange::Details
+    } else if before.5.scene_objects != after.5.scene_objects {
+        VisualChange::SceneObjects
     } else {
         VisualChange::Solids
     };
@@ -875,6 +913,9 @@ impl Change {
         }
         if let Some((i, solid)) = change.solid {
             *file.solids.get_mut(i).ok_or_else(bad)? = solid;
+        }
+        if let Some((id, removed)) = change.scene_object {
+            file.scene_objects.get_mut(&id).ok_or_else(bad)?.removed = removed;
         }
         for (i, part) in change.decorations {
             *file.decorations.get_mut(i).ok_or_else(bad)? = part;
@@ -957,7 +998,12 @@ impl Timeline {
             return Ok((built, prev, transition));
         }
         let patch = patch.unwrap();
-        let built = if let Some(action) = patch.action {
+        let built = if let Some(id) = patch.remove_object {
+            removal_target(&s.file, world, &id, req.eye, req.forward, req.surface)?;
+            s.file.scene_objects.get_mut(&id).unwrap().removed = true;
+            s.history.push(UndoEntry::SceneObject(id, false));
+            s.file.to_range(s.level).map_err(|e| e.to_string())?
+        } else if let Some(action) = patch.action {
             let site = patch.site.ok_or("Preview the site first")?;
             let plan = s.plan(world, req.eye, req.forward, &action, Some(site))?;
             if plan.site.distance(site) > 0.01 {
@@ -1060,6 +1106,10 @@ impl Timeline {
                 UndoEntry::Tile(..) => {
                     let i = c.tile.as_ref().ok_or(dependent)?.0;
                     UndoEntry::Tile(i, replay.surface_tiles.get(&i).cloned())
+                }
+                UndoEntry::SceneObject(id, _) => {
+                    let old = replay.scene_objects.get(id).ok_or(dependent)?.removed;
+                    UndoEntry::SceneObject(id.clone(), old)
                 }
                 UndoEntry::Patch(..) => {
                     let (i, _) = c.solid.as_mut().ok_or(dependent)?;
@@ -1258,9 +1308,19 @@ impl Live {
         } else {
             0..0
         };
-        if (!affected.is_empty() || !change.updates.is_empty()) && occupants.chain(std::iter::once(player.feet)).any(
-            |p|matches!(built.blocker(p,1.75),Some(crate::sim::Blocker::Solid(j,_)) if affected.contains(&j)||change.updates.iter().any(|(i,_)|*i==j))
-        ){return Err("That would block a player.".into())}
+        let restored = change
+            .scene_object
+            .as_ref()
+            .and_then(|(id, removed)| (!removed).then(|| s.file.scene_objects[id].solid));
+        if (!affected.is_empty() || !change.updates.is_empty() || restored.is_some())
+            && occupants.chain(std::iter::once(player.feet)).any(|p| {
+                restored.is_some_and(|i| built.solid_overlaps(i, p, 1.75))
+                    || matches!(built.blocker(p, 1.75), Some(crate::sim::Blocker::Solid(j, _))
+                        if affected.contains(&j) || change.updates.iter().any(|(i, _)| *i == j))
+            })
+        {
+            return Err("That would block a player.".into());
+        }
         let data = serde_json::to_vec(&change).map_err(|e| e.to_string())?;
         let layout = serde_json::to_vec(&s.file).map_err(|e| e.to_string())?;
         if (self.active() && data.len() > 30000) || layout.len() > super::map_join::MAX_BYTES {
@@ -1352,6 +1412,118 @@ mod tests {
 
     fn prop(pos: Vec3, size: [f32; 3], rot: Quat) -> Decoration {
         detail(Shape::Box, pos, size, 0x808080, None, rot)
+    }
+
+    #[test]
+    fn live_removal_preserves_solid_indices_and_replays_for_late_joiners() {
+        let level = Level::Range;
+        let mut file = crate::sim::maps::fixture(level);
+        let solid = file.solids.len();
+        let id = "woodpile-100";
+        let other_id = "woodpile-101";
+        file.visual_scene = Some("country.glb".into());
+        for (i, key) in [id, other_id].into_iter().enumerate() {
+            file.solids.push(SolidData {
+                name: "wood".into(),
+                pos: [i as f32 * 2., 0.675, -3.],
+                rot: Quat::IDENTITY.to_array(),
+                size: [1., 1.35, 1.],
+                color: 0x594937,
+                collision_only: true,
+            });
+            file.scene_objects.insert(
+                key.into(),
+                crate::sim::maps::SceneObject {
+                    solid: solid + i,
+                    label: "Log pile".into(),
+                    removed: false,
+                },
+            );
+        }
+        let mut world = file.to_range(level).unwrap();
+        let solid_count = world.0.len();
+        let mut bytes: std::sync::Arc<[u8]> = serde_json::to_vec(&file).unwrap().into();
+        stamp(&mut world, &file);
+        let mut revision = world.4.unwrap();
+        let original = revision;
+        let player = Player::default();
+        let eye = vec3(0., 1.1, 0.);
+        let aim = Vec3::NEG_Z;
+        let feet = vec3(0., 0.04, -3.);
+        let solid_hit = |map: &Range| map.ray(eye, aim, 18.).is_some_and(|h| h.surface == solid);
+        assert!(solid_hit(&world));
+        assert!(world.solid_overlaps(solid, feet, 1.75));
+        let mut live = Live::default();
+        live.toggle(true, 7, "/edit on").unwrap();
+        let mut apply = |patch: Patch, occupants: Option<Vec3>| {
+            live.last.clear();
+            let req = Request {
+                base: revision,
+                eye,
+                forward: aim,
+                surface: solid,
+                patch: Some(serde_json::to_string(&patch).unwrap()),
+            };
+            let (delta, step) = live.apply(
+                7,
+                req,
+                &mut world,
+                &mut revision,
+                &mut bytes,
+                &player,
+                occupants.into_iter(),
+            )?;
+            let observed = serde_json::from_slice::<Change>(&delta)
+                .unwrap()
+                .install(&mut file, level)
+                .unwrap();
+            let late_map: MapFile = serde_json::from_slice(&bytes).unwrap();
+            let late = late_map.to_range(level).unwrap();
+            assert_eq!(observed.4, Some(revision));
+            assert_eq!(late.5.scene_objects, observed.5.scene_objects);
+            assert_eq!(observed.5.scene_objects, world.5.scene_objects);
+            assert!(matches!(
+                world.5.live_edit,
+                Some((_, crate::sim::maps::VisualChange::SceneObjects))
+            ));
+            for map in [&world, &observed, &late] {
+                assert_eq!(map.0.len(), solid_count);
+                assert!(!map.0[solid + 1].disabled);
+                let present = matches!(step, -1 | DELETE_STEP);
+                assert_eq!(solid_hit(map), present);
+                assert_eq!(map.solid_overlaps(solid, feet, 1.75), present);
+                assert_eq!(map.overlaps(feet, 1.75), present);
+                assert_eq!(map.0[solid].disabled, !present);
+            }
+            Ok::<_, String>(revision)
+        };
+        let remove = |key: &str| Patch {
+            remove_object: Some(key.into()),
+            ..default()
+        };
+        let step = |direction| Patch {
+            step: Some(direction),
+            ..default()
+        };
+        assert!(
+            apply(remove(other_id), None)
+                .unwrap_err()
+                .contains("Pin the scene object")
+        );
+        assert_ne!(apply(remove(id), None).unwrap(), original);
+        assert!(
+            apply(remove(id), None)
+                .unwrap_err()
+                .contains("Pin the scene object")
+        );
+        assert!(
+            apply(step(-1), Some(feet))
+                .unwrap_err()
+                .contains("block a player")
+        );
+        assert_eq!(apply(step(-1), None).unwrap(), original);
+        assert_ne!(apply(step(1), None).unwrap(), original);
+        assert_eq!(apply(step(DELETE_STEP), None).unwrap(), original);
     }
 
     #[test]

@@ -96,6 +96,7 @@ impl Range {
             color: d.color,
             // The client draws the leaf itself, as it moves.
             collision_only: true,
+            disabled: false,
             collider: Collider::cuboid(size.x, size.y, size.z),
         });
         self.5.doors.push(door);
@@ -167,6 +168,7 @@ impl Range {
                 size: solid.size,
                 color: solid.color,
                 collision_only: true,
+                disabled: false,
                 collider: solid.collider.clone(),
             };
             let blocked = bodies.iter().any(|&(feet, height)| {

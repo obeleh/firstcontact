@@ -119,9 +119,9 @@ The edit stack tracks applied changes separately.
    the first new ID of each kind.
 3. Call `preview_edit` with the selection number and one edit. Use `create`
    for colliding boxes, `transform` for one or more movable solids, `surface`
-   for the pinned wall, `planting` for vegetation or `details` for decorative
-   shapes. Creations and transforms show a wire outline. Other MCP edits
-   are staged as data until confirmed.
+   for the pinned wall, `planting` for vegetation, `details` for decorative
+   shapes or `remove` for a named scene object. Creations, transforms and
+   removals show a wire outline. Other MCP edits are staged as data until confirmed.
 4. Review the proposal. Use `commit_preview` with the returned selection
    or press Enter in F7. Esc cancels. Always use the newest selection and
    refresh IDs after changes.
@@ -158,6 +158,31 @@ This example creates a low timber beam.
 ```json
 {"selection": 123, "edit": {"kind": "create", "boxes": [{"center": [2, 0.2, -3], "size": [3, 0.4, 0.3], "material": "wood"}]}}
 ```
+
+## Remove an existing log pile
+
+In The Country, aim at a log pile within 18 m, press F7 and enter
+“Remove this log pile”. Review the red outline and press Enter to apply.
+Esc discards the preview. In multiplayer, use the same flow after a server
+admin enables `/edit on` for their session.
+
+For MCP, use the current pin's `scene_object.id` from `inspect_selection`.
+The nearby list helps distinguish piles. Aim and pin at the intended one
+before staging.
+
+```json
+{"selection": 123, "edit": {"kind": "remove", "object_id": "woodpile-100"}}
+```
+
+The server checks the pin again on confirmation. Applying the change removes
+the pile's log meshes and collision for everyone in the match, including
+players who join later. Shift+Down restores it if no player occupies the
+space. Shift+Up reapplies the removal. The layout can save the result using
+the normal F7 save controls.
+
+This edit requires a map package with named scene objects. Rebuild and upload
+the current Country package to enable it on a server that still uses an older
+package. See [Rebuilding from source](../server-maps/README.md#rebuilding-from-source).
 
 ## Modify existing visible parts
 
@@ -283,7 +308,7 @@ the stdio companion can instead own a game using `start_design`.
 
 ## Multiplayer
 
-Use matching FC73 builds for the server and every player. Set
+Use matching FC74 builds for the server and every player. Set
 `FC_DESIGN_SERVER=host:port` when starting the bridge to join through the
 normal client connection. Sign in as an admin. Use **F5 → Toggle Edit (F7)**
 or `/edit on`, then close the menu. Several admins can edit at the same time.

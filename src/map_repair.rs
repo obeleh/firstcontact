@@ -190,11 +190,7 @@ fn le_u32(bytes: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
 }
 
-/// Reads the triangle primitives of a binary glTF scene as the converter
-/// writes it: untransformed nodes, float positions and integer indices.
-/// Returns `None` for anything else, so an unexpected scene leaves the
-/// collision mesh alone.
-fn read_scene_primitives(glb: &[u8]) -> Option<Vec<ScenePrimitive>> {
+fn glb_chunks(glb: &[u8]) -> Option<(&[u8], &[u8])> {
     if le_u32(glb, 0)? != GLB_MAGIC || le_u32(glb, 4)? != 2 {
         return None;
     }
@@ -211,8 +207,56 @@ fn read_scene_primitives(glb: &[u8]) -> Option<Vec<ScenePrimitive>> {
         }
         at += 8 + len;
     }
-    let doc: serde_json::Value = serde_json::from_slice(json?).ok()?;
-    let bin = bin.unwrap_or(&[]);
+    Some((json?, bin.unwrap_or(&[])))
+}
+
+/// Check that each opted-in object is its own rendered root of scene 0.
+pub(super) fn check_scene_objects(map: &MapFile, glb: &[u8]) -> std::io::Result<()> {
+    if map.scene_objects.is_empty() {
+        return Ok(());
+    }
+    let invalid = |message| std::io::Error::new(std::io::ErrorKind::InvalidData, message);
+    let doc: serde_json::Value = glb_chunks(glb)
+        .and_then(|(json, _)| serde_json::from_slice(json).ok())
+        .ok_or_else(|| invalid("invalid editable visual_scene".to_owned()))?;
+    let roots = doc["scenes"][0]["nodes"]
+        .as_array()
+        .ok_or_else(|| invalid("editable visual_scene has no root nodes".to_owned()))?;
+    let nodes = doc["nodes"]
+        .as_array()
+        .ok_or_else(|| invalid("editable visual_scene has no nodes".to_owned()))?;
+    for id in map.scene_objects.keys() {
+        let mut matches = nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, node)| node["name"] == id.as_str());
+        let Some((index, node)) = matches.next() else {
+            return Err(invalid(format!("visual_scene is missing '{id}' node")));
+        };
+        let mesh = node["mesh"]
+            .as_u64()
+            .and_then(|i| doc["meshes"].get(i as usize));
+        if matches.next().is_some()
+            || !roots.iter().any(|root| root.as_u64() == Some(index as u64))
+            || !mesh
+                .and_then(|m| m["primitives"].as_array())
+                .is_some_and(|p| !p.is_empty())
+        {
+            return Err(invalid(format!(
+                "visual_scene node '{id}' must be a unique rendered root"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Reads the triangle primitives of a binary glTF scene as the converter
+/// writes it: untransformed nodes, float positions and integer indices.
+/// Returns `None` for anything else, so an unexpected scene leaves the
+/// collision mesh alone.
+fn read_scene_primitives(glb: &[u8]) -> Option<Vec<ScenePrimitive>> {
+    let (json, bin) = glb_chunks(glb)?;
+    let doc: serde_json::Value = serde_json::from_slice(json).ok()?;
     let transformed = ["matrix", "translation", "rotation", "scale"];
     if doc["nodes"].as_array().is_some_and(|nodes| {
         nodes
