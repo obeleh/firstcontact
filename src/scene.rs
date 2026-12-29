@@ -118,6 +118,13 @@ pub(super) struct ShadowBudget {
 }
 
 impl ShadowBudget {
+    // Bevy's PCSS light size controls the blocker search and penumbra width.
+    // A wider search produces visible grain on sunlit walls with MSAA.
+    // Keep the cheaper fixed filter whenever we reduce shadow resolution.
+    fn sun_soft_shadow_size(&self, detail: Detail) -> Option<f32> {
+        (!self.reduced && detail != Detail::Performance).then_some(3.0)
+    }
+
     fn update(&mut self, target: Option<u16>, dt: f32) {
         let Some(fps) = target else {
             *self = Self::default();
@@ -148,7 +155,7 @@ pub(super) fn shadow_quality(
     time: Res<Time<Real>>,
     cap: Res<super::frame_cap::FrameCap>,
     mut budget: Local<ShadowBudget>,
-    mut lights: Query<&mut bevy::light::CascadeShadowConfig, With<DirectionalLight>>,
+    mut lights: Query<(&mut bevy::light::CascadeShadowConfig, &mut DirectionalLight)>,
     mut map: ResMut<bevy::light::DirectionalLightShadowMap>,
 ) {
     let target = if matches!(*detail, Detail::Native) {
@@ -164,7 +171,11 @@ pub(super) fn shadow_quality(
     if map.size != size {
         map.size = size;
     }
-    for mut config in &mut lights {
+    let soft_shadow_size = budget.sun_soft_shadow_size(*detail);
+    for (mut config, mut sun) in &mut lights {
+        if sun.soft_shadow_size != soft_shadow_size {
+            sun.soft_shadow_size = soft_shadow_size;
+        }
         if config.bounds.len() != if budget.reduced { 3 } else { 4 } {
             *config = cascade_config(budget.reduced);
         }
@@ -174,12 +185,15 @@ pub(super) fn shadow_quality(
 #[test]
 fn shadow_budget_ignores_hitches_and_requires_sustained_headroom() {
     let mut budget = ShadowBudget::default();
+    assert!(budget.sun_soft_shadow_size(Detail::Native).is_some());
+    assert_eq!(budget.sun_soft_shadow_size(Detail::Performance), None);
     budget.update(Some(60), 3.);
     assert!(!budget.reduced);
     for _ in 0..90 {
         budget.update(Some(60), 0.025);
     }
     assert!(budget.reduced);
+    assert_eq!(budget.sun_soft_shadow_size(Detail::High), None);
     for _ in 0..200 {
         budget.update(Some(60), 0.01);
     }
@@ -188,6 +202,7 @@ fn shadow_budget_ignores_hitches_and_requires_sustained_headroom() {
         budget.update(Some(60), 0.01);
     }
     assert!(!budget.reduced);
+    assert!(budget.sun_soft_shadow_size(Detail::High).is_some());
     assert_eq!(
         cascade_config(true).bounds[0],
         shadow_cascade_config().bounds[0]
@@ -866,6 +881,7 @@ pub fn setup(
             illuminance: 76500.,
             color: color(0xffefd9),
             shadow_maps_enabled: true,
+            soft_shadow_size: ShadowBudget::default().sun_soft_shadow_size(*detail),
             shadow_depth_bias: SHADOW_DEPTH_BIAS,
             shadow_normal_bias: SHADOW_NORMAL_BIAS,
             ..default()
@@ -1983,6 +1999,7 @@ fn spawn_solids(
             path = "embassy-stucco.png".into();
         }
         let bundled = path == file || stucco;
+        let stochastic_tiling = anti_tile(&path);
         let texture = assets
             .load_builder()
             .with_settings(|settings: &mut ImageLoaderSettings| {
@@ -2007,6 +2024,7 @@ fn spawn_solids(
             _ => vec2(9., 12.),
         };
         let material = materials.add(StandardMaterial {
+            stochastic_tiling,
             base_color_texture: Some(texture.clone()),
             base_color: match rgb {
                 0x2b2d2a => color(0xbcc0c5),
@@ -2091,6 +2109,7 @@ fn spawn_solids(
                     let texture = load_repeating_texture(assets, tex_path);
                     let material = materials.add(StandardMaterial {
                         base_color_texture: Some(texture),
+                        stochastic_tiling: anti_tile(tex_path),
                         base_color: soft_surface_tint(s.color),
                         perceptual_roughness: roughness,
                         metallic: if matches!(
@@ -2260,6 +2279,7 @@ fn spawn_solids(
             let mesh = meshes.add(build_batched_surface_mesh(&group, period, map));
             let mat = materials.add(StandardMaterial {
                 base_color: Color::WHITE,
+                stochastic_tiling: anti_tile(tex_path),
                 base_color_texture: Some(load_repeating_texture(assets, tex_path)),
                 perceptual_roughness: roughness,
                 metallic: if matches!(name, "metal" | "rail" | "rail support" | "moving plate") {
@@ -3087,6 +3107,7 @@ fn spawn_map_visuals(
         let mat = materials.add(StandardMaterial {
             normal_map_texture,
             base_color: color(terrain.color),
+            stochastic_tiling: anti_tile(tex_path),
             base_color_texture: Some(load_repeating_texture(assets, tex_path)),
             perceptual_roughness: 0.94,
             reflectance: MATTE_REFLECTANCE,
@@ -3355,6 +3376,7 @@ fn spawn_details(
                 } else {
                     AlphaMode::Opaque
                 },
+                stochastic_tiling: m.opacity.is_none() && texture.is_some_and(anti_tile),
                 base_color_texture: texture.map(|path| load_repeating_texture(assets, path)),
                 normal_map_texture: if pantile {
                     Some(load_tiled_image(assets, "pantile-normal.png", false))
@@ -3674,6 +3696,21 @@ fn terrain_wear(terrain: &crate::sim::maps::TerrainMesh, x: f32, z: f32) -> f32 
     let c = (c.max(0.) as usize).min(terrain.cols - 1);
     let r = (r.max(0.) as usize).min(terrain.rows - 1);
     f32::from(terrain.wear[r * terrain.cols + c]) / 255.
+}
+
+// Random translations would break mortar courses, planks and authored UVs.
+fn anti_tile(path: &str) -> bool {
+    matches!(
+        path,
+        "fc-ground.jpg"
+            | "fc-track.jpg"
+            | "gravel.png"
+            | "asphalt_02.jpg"
+            | "sand.jpg"
+            | "clay_plaster.jpg"
+            | "embassy-lime.jpg"
+            | "embassy-stucco.png"
+    ) && std::env::var("FC_ANTI_TILING").as_deref() != Ok("0")
 }
 
 fn load_repeating_texture(assets: &AssetServer, path: &'static str) -> Handle<Image> {
