@@ -2149,7 +2149,7 @@ impl Bot {
             .5
             .spawns
             .iter()
-            .map(|&[x, z]| Vec3::new(x, map.surface_height(x, z).unwrap_or(me.feet.y), z))
+            .map(|&[x, z]| map.spawn_point(x, z).unwrap_or(Vec3::new(x, me.feet.y, z)))
             .filter(|s| (*s - me.feet).with_y(0.).length() >= PATROL_MIN)
             .collect();
         if let Some(loss) = self.squad.loss

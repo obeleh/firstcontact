@@ -951,12 +951,12 @@ impl Level {
                 maps::path(self).display()
             )
         });
-        let y = maps::load(self)
+        let feet = maps::load(self)
             .ok()
-            .and_then(|map| map.surface_height(x, z))
-            .unwrap_or(0.);
+            .and_then(|map| map.spawn_point(x, z))
+            .unwrap_or(vec3(x, 0., z));
         Player {
-            feet: vec3(x, y, z),
+            feet,
             yaw,
             ..default()
         }
@@ -1179,6 +1179,58 @@ impl Range {
         }
         false
     }
+    /// On converted maps a ray from the sky can hit a roof. Start a
+    /// standing height below it to skip the roof slab. Never descend to
+    /// the distant support plane below the playable map.
+    fn indoor_floor(&self, roof: Vec3) -> Option<Vec3> {
+        let hit = self.ray(
+            roof - Vec3::Y * STAND_HEIGHT,
+            Vec3::NEG_Y,
+            ROOF_SPAN - STAND_HEIGHT,
+        )?;
+        (hit.normal.y > WALKABLE_NORMAL_Y && self.fits(hit.point, STAND_HEIGHT))
+            .then_some(hit.point)
+    }
+
+    /// Ring sites stay at their own coordinates. Skip a roof even when
+    /// it is level with the original spawn.
+    pub fn spawn_height(&self, x: f32, z: f32) -> Option<f32> {
+        let y = self.surface_height(x, z)?;
+        if self.5.collision_trimesh.is_some()
+            && let Some(floor) = self.indoor_floor(vec3(x, y, z))
+        {
+            return Some(floor.y);
+        }
+        Some(y)
+    }
+
+    /// Docks has a spawn directly over a solid part of a warehouse (#873).
+    /// Try the first respawn ring under the same flat roof before using
+    /// the top. An adjacent street or a different roof cannot move a spawn.
+    pub fn spawn_point(&self, x: f32, z: f32) -> Option<Vec3> {
+        let top = vec3(x, self.surface_height(x, z)?, z);
+        if self.5.collision_trimesh.is_none() {
+            return Some(top);
+        }
+        if let Some(floor) = self.indoor_floor(top) {
+            return Some(floor);
+        }
+        // A crate can be walkable too. Prefer the lowest clear landing.
+        let mut best = top;
+        for step in 0..8 {
+            let angle = step as f32 * std::f32::consts::FRAC_PI_4;
+            let near = top + vec3(angle.cos(), 0., angle.sin()) * 8.;
+            if let Some(y) = self.surface_height(near.x, near.z)
+                && (y - top.y).abs() < 0.05
+                && let Some(floor) = self.indoor_floor(near.with_y(y))
+                && floor.y < best.y
+            {
+                best = floor;
+            }
+        }
+        Some(best)
+    }
+
     #[allow(dead_code)]
     pub fn surface_height(&self, x: f32, z: f32) -> Option<f32> {
         self.ray(
@@ -1688,6 +1740,8 @@ pub const SHUFFLE_HUSH: f32 = 0.1;
 /// Minimum upward normal Y for a walkable slope (~49.5°; allows 45° stone aprons
 /// while blocking >= 50° steep slopes and vertical walls).
 pub const WALKABLE_NORMAL_Y: f32 = 0.65;
+/// Maximum roof-to-floor distance for a converted building, in metres.
+const ROOF_SPAN: f32 = 12.;
 /// Longest move between two overlap checks. It is shorter than
 /// [`PLAYER_RADIUS`], so a moving player cannot skip a wall however
 /// thin it is (#165).
