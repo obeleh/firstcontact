@@ -1335,23 +1335,27 @@ mod tests {
         let shown = |seen: bool| {
             let mut intel = Contacts::default();
             intel.observe(0., &[Vec3::ZERO], &[enemy(feet, 3., 0)], |_| seen);
-            EnemyMap::ALL.map(|mode| {
-                intel.mode = mode;
+            ["all", "los+noise", "los", "noise", "sensor", "off"].map(|words| {
+                intel.mode = EnemyMap::parse(words).unwrap();
                 intel.marks(0.1).len()
             })
         };
-        // Default, line of sight + noise, line of sight, sensors only, off.
-        assert_eq!(shown(true), [1, 1, 1, 0, 0], "walking in plain view");
-        assert_eq!(shown(false), [1, 1, 0, 0, 0], "heard behind a wall");
-        assert_eq!(
-            EnemyMap::ALL.map(EnemyMap::sensors),
-            [true, false, false, true, false]
-        );
-        for mode in EnemyMap::ALL {
-            assert_eq!(EnemyMap::parse(mode.slug()), Some(mode));
-            assert_eq!(EnemyMap::parse(mode.label()), Some(mode));
+        assert_eq!(shown(true), [1, 1, 1, 1, 0, 0], "walking in plain view");
+        assert_eq!(shown(false), [1, 1, 0, 1, 0, 0], "heard behind a wall");
+        // Every combination survives its command and its label.
+        for bits in 0..8 {
+            let mode = radar::Sense::ALL
+                .into_iter()
+                .enumerate()
+                .filter(|(i, _)| bits >> i & 1 == 1)
+                .fold(EnemyMap::OFF, |map, (_, sense)| map.toggled(sense));
+            assert_eq!(EnemyMap::parse(&mode.slug()), Some(mode));
+            assert_eq!(EnemyMap::parse(&mode.label()), Some(mode));
+            assert_eq!(mode.sensors(), bits & 4 != 0);
         }
+        assert_eq!(EnemyMap::parse("sensors only"), EnemyMap::parse("sensor"));
         assert_eq!(EnemyMap::parse("radar"), None);
+        assert_eq!(EnemyMap::parse(""), None);
     }
 
     #[test]

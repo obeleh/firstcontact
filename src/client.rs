@@ -1025,6 +1025,10 @@ impl Impact {
 }
 #[path = "browser.rs"]
 pub mod browser;
+#[path = "host.rs"]
+mod host;
+#[path = "pick_list.rs"]
+mod pick_list;
 /// `menu` opens the main menu over the offline range (#339).
 pub fn run(link: Option<net::Client>, lobby: bool, latency: u64, level: Level, menu: bool) {
     launch(link, lobby, latency, level, menu, false);
@@ -1133,11 +1137,13 @@ fn launch(
         app.insert_resource(link);
     }
     app.insert_resource(browser::Browser::new(lobby, latency))
+        .init_resource::<host::HostMenu>()
         .add_systems(
             Startup,
             (
                 chat_label,
                 browser::setup,
+                host::setup,
                 console::setup,
                 main_menu::setup,
                 escape_menu::setup,
@@ -1295,6 +1301,7 @@ fn launch(
                 feedback::edit,
                 browser::browse,
                 main_menu::update,
+                host::update,
                 input,
                 scene::scenery,
             )
@@ -1320,7 +1327,7 @@ fn launch(
             Update,
             (
                 dev_shot::update,
-                dev_shot::open_f5,
+                (dev_shot::open_f5, dev_shot::open_menu),
                 dev_shot::goggles.before(dev_shot::update),
                 dev_shot::rustle.before(dev_shot::update),
                 fullscreen::toggle,
@@ -1384,6 +1391,7 @@ fn launch(
                     freeze::hud,
                     (match_lobby::update, match_lobby::map_combo),
                     (
+                        pick_list::scroll,
                         server_controls::update,
                         server_controls::clock,
                         server_controls::diagnostics,
@@ -3854,7 +3862,7 @@ mod tests {
     #[test]
     fn steel_knocks_vary_at_the_point_of_impact() {
         let map = Level::Embassy.build();
-        let eye = vec3(27.2, 1.6, 0.);
+        let eye = vec3(30.8, 1.6, 4.1);
         let shot = map.shoot(eye, Quat::from_rotation_y(std::f32::consts::PI), MUZZLE);
         let hit = shot.hit.unwrap();
         assert_eq!(hit.name, "metal", "fire engine body");

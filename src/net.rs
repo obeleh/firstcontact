@@ -26,6 +26,8 @@ pub mod radar;
 const INPUT_GRACE: u8 = 6;
 #[path = "game_log.rs"]
 pub mod game_log;
+#[path = "hosting.rs"]
+pub mod hosting;
 #[path = "kill_view.rs"]
 pub(crate) mod kill_view;
 #[cfg(feature = "client")]
@@ -2283,7 +2285,7 @@ Admins only:
   /map <name> [mode]  switch map, and mode in the same restart
   /map next           switch to the next map in the server's rotation
   /iff names|los|reticle|off   set teammate name visibility
-  /minimap default|los+noise|los|sensors|off   set which enemies the minimap shows
+  /minimap all|off|los+noise+sensor   set which enemies the minimap shows; name any of the three
   /time default|dawn|day|sunset|night|<hh:mm>   set the time of day at once
   /weather default|clear|clouded|drizzle|rain|lightfog|densefog|storm|snow
   /tune <knob>=<value>  try another speed, height, throw or smoke; /tune reset
@@ -2429,6 +2431,15 @@ impl AdminPassword {
             hash: saved.unwrap_or_else(|| Self::digest(&initial)),
             file: Some(file),
         }
+    }
+
+    /// For a game a player hosts: nobody knows it, so nobody on the network
+    /// takes over by the default. The host is admin without it, and may set
+    /// one for others with `/password`.
+    fn unknown() -> io::Result<Self> {
+        let mut hash = [0; 32];
+        getrandom::fill(&mut hash).map_err(|e| io::Error::other(e.to_string()))?;
+        Ok(Self { hash, file: None })
     }
 
     fn is_default(&self) -> bool {
@@ -2744,6 +2755,8 @@ impl Peer {
                 break;
             };
             match request {
+                // Only the door asks for proof, before a player has a seat.
+                transport::Request::Unlock(_) => {}
                 transport::Request::Movement(clip) => self.clips.push(clip),
                 transport::Request::Inputs(batch) => {
                     if let Some(stats) = &mut self.stats {
@@ -3793,15 +3806,30 @@ pub fn serve(listener: TcpListener, level: Level, skills: &[u8], mode: GameMode)
 /// matches finish; empty keeps the map until an admin switches it (#335).
 pub fn serve_with_art(
     listener: TcpListener,
+    level: Level,
+    skills: &[u8],
+    mode: GameMode,
+    art: Vec<Option<Vec<u8>>>,
+    rotation: &[String],
+) -> io::Result<()> {
+    serve_hosted(listener, level, skills, mode, art, rotation, None)
+}
+/// [`serve_with_art`], for a game a player hosts when `hosting` is set.
+fn serve_hosted(
+    listener: TcpListener,
     mut level: Level,
     skills: &[u8],
     mode: GameMode,
     mut art: Vec<Option<Vec<u8>>>,
     rotation: &[String],
+    hosting: Option<&hosting::Hosting>,
 ) -> io::Result<()> {
+    let rules = hosting.map(|h| &h.rules);
+    // Players and bots together never take more seats than this.
+    let seats = hosting.map_or(MAX_PLAYERS, |h| h.max_players.into());
     // The admin's time of day and weather; each map starts at its own (#491).
-    let mut environment = crate::weather::Environment::default();
-    let mut enemy_map = radar::EnemyMap::default();
+    let mut environment = rules.map_or_else(default, |r| r.environment);
+    let mut enemy_map = rules.map_or_else(default, |r| r.enemy_map);
     // Values an admin is trying out; they outlast a map switch.
     let mut tuning = Tuning::default();
     let mut iff = match std::env::var("FC_IFF") {
@@ -3813,6 +3841,9 @@ pub fn serve_with_art(
         })?,
         Err(_) => Iff::default(),
     };
+    if let Some(rules) = rules {
+        iff = rules.iff;
+    }
     let mut freeze = match std::env::var("FC_FREEZE") {
         Ok(value) => value
             .parse()
@@ -3826,6 +3857,9 @@ pub fn serve_with_art(
             })?,
         Err(_) => FREEZE_SECONDS,
     };
+    if let Some(rules) = rules {
+        freeze = rules.freeze;
+    }
     let mut revision = level.revision().map_err(|e| {
         io::Error::other(format!(
             "cannot load map {level:?} revision: {e}. Deploy assets/maps/{}.map.json alongside the server binary.",
@@ -3854,7 +3888,7 @@ pub fn serve_with_art(
     publish_bots(bots.len());
     // The heartbeat reports this as the server's capacity.
     if let Some(path) = std::env::var_os("FC_CAPACITY_FILE")
-        && let Err(e) = std::fs::write(path, MAX_PLAYERS.to_string())
+        && let Err(e) = std::fs::write(path, seats.to_string())
     {
         println!("cannot publish capacity: {e}");
     }
@@ -3875,8 +3909,22 @@ pub fn serve_with_art(
     let mut tickets = identity::Tickets::from_env();
     // Without lobby tickets this is a local or development server, so whoever
     // runs it on this machine controls it.
-    let local_admins = !tickets.configured();
-    let mut password = AdminPassword::from_env();
+    let local_admins = hosting.is_some() || !tickets.configured();
+    let mut password = match hosting {
+        Some(_) => AdminPassword::unknown()?,
+        None => AdminPassword::from_env(),
+    };
+    let mut door = hosting.and_then(|h| hosting::Door::new(&h.access));
+    let mut beacon = match hosting {
+        Some(h) => match hosting::Beacon::open(h, listener.local_addr()?.port()) {
+            Ok(beacon) => Some(beacon),
+            Err(e) => {
+                println!("players cannot find this game on the network: {e}");
+                None
+            }
+        },
+        None => None,
+    };
     if password.is_default() {
         println!(
             "admin password is the default; change it from the F5 menu or set FC_ADMIN_PASSWORD"
@@ -3885,10 +3933,16 @@ pub fn serve_with_art(
     let mut peers = Vec::<Peer>::new();
     let mut scores = Vec::new();
     let mut previous_supplies = Vec::new();
-    let mut team_limits = TeamLimits::default();
+    let mut team_limits = rules.map_or_else(TeamLimits::default, |r| TeamLimits {
+        minutes: r.team_minutes,
+        kills: r.team_kills as i32,
+    });
     let mut game = match mode {
         GameMode::Deathmatch => None,
-        GameMode::Team => Some(Game::new(false)),
+        GameMode::Team => Some(Game {
+            team_limits,
+            ..Game::new(false)
+        }),
         GameMode::Elimination => Some(Game::new(true)),
         GameMode::Capture => Some(Game::new_capture()),
         GameMode::SearchAndDestroy => Some(Game::new_snd()),
@@ -3927,7 +3981,7 @@ pub fn serve_with_art(
     // commands are done (#335).
     let mut switch_to: Option<MapSwitch> = None;
     // The deathmatch time limit in minutes, and when the running one ends (#360).
-    let mut time_limit: Option<u32> = None;
+    let mut time_limit: Option<u32> = rules.and_then(|r| r.time_limit);
     let mut deathmatch_until = deathmatch_end(time_limit, 0);
     let mut waiting = None;
     let mut trace = net_trace::Server::open(level);
@@ -4481,10 +4535,10 @@ pub fn serve_with_art(
                         enemy_map = mode;
                         Ok(format!("set enemies on the minimap to {}", mode.label()))
                     }
-                    _ => Err(format!(
-                        "Usage: /minimap {}",
-                        radar::EnemyMap::ALL.map(radar::EnemyMap::slug).join(" | ")
-                    )),
+                    _ => Err(
+                        "Usage: /minimap all | off | any of los, noise and sensor, as los+noise"
+                            .into(),
+                    ),
                 }
             } else if first == Some("/tune") {
                 let wanted = text.trim().trim_start_matches("/tune");
@@ -4926,10 +4980,14 @@ pub fn serve_with_art(
                     }),
                 }
             } else if admin {
-                let taken = |slot| {
-                    peers.iter().any(|p| p.slot == slot) || joining.iter().any(|j| j.slot == slot)
-                };
                 let seated = bots.len();
+                let people = peers.len() + joining.len();
+                // Bots leave the last seat to a human.
+                let full = seated + 1 >= seats || seated + people >= seats;
+                let taken = |slot| {
+                    full || peers.iter().any(|p| p.slot == slot)
+                        || joining.iter().any(|j| j.slot == slot)
+                };
                 let done = bot_command(&text, &mut bots, taken, level, tick);
                 if bots.len() > seated {
                     spread_new_bot(&map, &peers, &mut bots, tick);
@@ -5854,29 +5912,47 @@ pub fn serve_with_art(
         // Let a retiring connection release its slot before admitting its replacement.
         if waiting.is_none()
             && let Ok((socket, _)) = listener.accept()
+            && let Ok(wire) = Wire::new(socket)
         {
-            waiting = Some((socket, tick));
+            match &mut door {
+                Some(door) => {
+                    closing.extend(door.knock(wire).map(|wire| (wire, Instant::now())));
+                }
+                None => waiting = Some((wire, tick)),
+            }
         }
-        if let Some((socket, arrived)) = waiting.take() {
+        if waiting.is_none()
+            && let Some(door) = &mut door
+        {
+            waiting = door.admit(&mut closing).map(|wire| (wire, tick));
+        }
+        if let Some((mut wire, arrived)) = waiting.take() {
+            let taken = bots.len() + peers.len() + joining.len();
             if let Some(slot) = (0..MAX_PLAYERS).find(|s| {
-                !bots.iter().any(|b| bot_seat(b.index) == *s)
+                taken < seats
+                    && !bots.iter().any(|b| bot_seat(b.index) == *s)
                     && !peers.iter().any(|p| p.slot == *s)
                     && !joining.iter().any(|p| p.slot == *s)
             }) {
-                if let Ok(mut wire) = Wire::new(socket)
-                    && wire
-                        .send(&transport::Reply::Welcome(level, slot as u8, revision))
-                        .is_ok()
+                if wire
+                    .send(&transport::Reply::Welcome(level, slot as u8, revision))
+                    .is_ok()
                 {
                     joining.push(map_join::Joining::new(wire, slot));
                 }
             } else if tick - arrived < 16 {
-                waiting = Some((socket, arrived));
-            } else if let Ok(mut wire) = Wire::new(socket) {
+                waiting = Some((wire, arrived));
+            } else {
                 // Tell the excess player why before closing.
-                let full = format!("The server is full ({MAX_PLAYERS}/{MAX_PLAYERS} players).");
+                let full = format!("The server is full ({seats}/{seats} players).");
                 let _ = wire.send(&transport::Reply::Notice(full));
             }
+        }
+        if let Some(beacon) = &mut beacon {
+            let mode = game
+                .as_ref()
+                .map_or(GameMode::Deathmatch, |g| g.state(tick).mode);
+            beacon.answer(bots.len() + peers.len(), &current_slug, mode);
         }
         // A downloading player reserves a slot but cannot be shot or spawn
         // until its client has validated the exact layout used for simulation.
@@ -5915,6 +5991,11 @@ pub fn serve_with_art(
             }
             if let Some(ref name) = restored_name {
                 let _ = wire.send(&transport::Reply::Identity(name.clone()));
+            }
+            if let Some(hosting) = hosting
+                && peer_ip.is_some_and(|ip| ip.is_loopback())
+            {
+                let _ = wire.send(&transport::Reply::Notice(hosting.welcome()));
             }
             id += 1;
             let mut player = level.spawn(slot);
@@ -6042,6 +6123,8 @@ mod prediction {
         pub slot: usize,
         channel: transport::Channel,
         pub latency_ms: u64,
+        /// The password or join code this server asked for, to rejoin with.
+        secret: Option<String>,
         authoritative_tick: u64,
         wire: Wire,
         address: String,
@@ -6130,18 +6213,19 @@ mod prediction {
             (self.channel.deltas, self.channel.delta_misses)
         }
         pub fn with_latency(address: &str, latency_ms: u64) -> io::Result<Self> {
-            Self::join(address, latency_ms, |_| {})
+            Self::join(address, latency_ms, None, |_| {})
         }
         pub fn join(
             address: &str,
             latency_ms: u64,
+            secret: Option<String>,
             mut progress: impl FnMut(Progress),
         ) -> io::Result<Self> {
             progress(Progress::default());
             let stream = TcpStream::connect(address)?;
             let mut channel = transport::Channel::open(stream.peer_addr()?, latency_ms);
             let mut wire = Wire::new(stream)?;
-            let (level, slot, server_revision) = channel.welcome(&mut wire)?;
+            let (level, slot, server_revision) = channel.welcome(&mut wire, secret.as_deref())?;
             let file = map_join::prepare(&mut wire, level, server_revision, progress)?;
             Ok(Self {
                 file,
@@ -6149,6 +6233,7 @@ mod prediction {
                 level,
                 slot,
                 latency_ms,
+                secret,
                 channel,
                 authoritative_tick: 0,
                 wire,
@@ -6524,6 +6609,7 @@ mod prediction {
                 self.retry_at = None;
                 let address = self.address.clone();
                 let ms = self.latency_ms;
+                let secret = self.secret.clone();
                 let saved = self
                     .channel
                     .rejoin_name()
@@ -6532,7 +6618,7 @@ mod prediction {
                 let progress = std::sync::Arc::new(std::sync::Mutex::new(Progress::default()));
                 self.retry_progress = progress.clone();
                 self.retry = Some(std::thread::spawn(move || {
-                    let mut client = Self::join(&address, ms, |p| {
+                    let mut client = Self::join(&address, ms, secret, |p| {
                         *progress.lock().unwrap_or_else(|e| e.into_inner()) = p;
                     })?;
                     if let Some(name) = saved {
@@ -7971,11 +8057,13 @@ mod tests {
             intel.scan(&map, 13., Team::Gold, &pair, &shots, &[ours]);
             intel.blips.len()
         };
-        assert_eq!(blips(radar::EnemyMap::Default), 2);
-        assert_eq!(blips(radar::EnemyMap::SightAndNoise), 1);
-        assert_eq!(blips(radar::EnemyMap::Sight), 0);
-        assert_eq!(blips(radar::EnemyMap::Sensors), 1);
-        assert_eq!(blips(radar::EnemyMap::Off), 0);
+        let only = |words| radar::EnemyMap::parse(words).unwrap();
+        assert_eq!(blips(radar::EnemyMap::ON), 2);
+        assert_eq!(blips(only("los+noise")), 1);
+        assert_eq!(blips(only("los")), 0);
+        assert_eq!(blips(only("noise+sensor")), 2);
+        assert_eq!(blips(only("sensor")), 1);
+        assert_eq!(blips(radar::EnemyMap::OFF), 0);
     }
 
     #[cfg(feature = "client")]
@@ -8114,7 +8202,8 @@ mod tests {
     #[cfg(feature = "client")]
     #[test]
     fn admins_set_the_enemy_minimap_for_current_and_joining_players() {
-        use radar::EnemyMap;
+        let sensor = radar::EnemyMap::parse("sensor").unwrap();
+        let los_noise = radar::EnemyMap::parse("los+noise").unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap().to_string();
         std::thread::spawn(move || {
@@ -8143,10 +8232,10 @@ mod tests {
         };
         let both =
             |mode| move |h: &Client, g: &Client| h.enemy_map() == mode && g.enemy_map() == mode;
-        step(true, "/minimap los+noise", &both(EnemyMap::SightAndNoise));
-        step(true, "/minimap Sensors only", &both(EnemyMap::Sensors));
+        step(true, "/minimap los+noise", &both(los_noise));
+        step(true, "/minimap Sensors only", &both(sensor));
         step(false, "/minimap default", &|h, g| {
-            both(EnemyMap::Sensors)(h, g)
+            both(sensor)(h, g)
                 && g.console()
                     .iter()
                     .any(|s| s.contains("Only server admins can change the minimap"))
@@ -8155,7 +8244,7 @@ mod tests {
         let (mut third, mut newcomer) = late.world();
         for _ in 0..160 {
             late.update(default(), &mut newcomer, &mut third).unwrap();
-            if late.enemy_map() == EnemyMap::Sensors {
+            if late.enemy_map() == sensor {
                 return;
             }
             std::thread::sleep(Duration::from_secs_f32(DT));
@@ -10707,8 +10796,8 @@ mod tests {
         let encoded =
             transport::encode(&transport::Reply::Welcome(Level::Embassy, 3, revision)).unwrap();
         assert!(
-            encoded.starts_with(b"FC71"),
-            "expected FC71 tag, got {:?}",
+            encoded.starts_with(b"FC72"),
+            "expected FC72 tag, got {:?}",
             &encoded[..4.min(encoded.len())]
         );
         match transport::decode::<transport::Reply>(&encoded).unwrap() {

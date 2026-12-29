@@ -305,8 +305,9 @@ fn is_glass_retention(retention: &f32) -> bool {
 }
 
 /// Most window panes a map may have. Their states pack four to a byte, so
-/// a full map adds 8 bytes to every snapshot.
-pub const MAX_WINDOWS: usize = 32;
+/// a full map adds 16 bytes to a replay frame, and to the reply the server
+/// sends when a pane changes.
+pub const MAX_WINDOWS: usize = 64;
 
 /// Most flags a map may have.
 pub const MAX_FLAGS: usize = 8;
@@ -670,6 +671,24 @@ pub enum Model {
     Pagoda5,
     Pagoda3,
     Portico,
+    /// The Embassy's wallpaper and panelling (#814), at the world origin.
+    Interior,
+    /// The vintage wrecker by Joe's Garage and the armoured SUV at the
+    /// Embassy's gate (#814).
+    RecoveryTruck,
+    EscortSuv,
+    /// The Dunmore Distillery's electric delivery truck (#814).
+    DistilleryTruck,
+    /// The saw-tooth roof over the distillery's hall (#814).
+    DistilleryRoof,
+    /// What the larger Embassy park adds to its playground (#814), at the
+    /// world origin.
+    Park,
+    /// The signboard and fascia over Luigi's Pizza (#814).
+    PizzeriaSign,
+    /// The signs over Ghillie & Grill, Sue Yoo & Associates, Loaf at First
+    /// Sight, Folio and Joe's Garage on Main Street (#814).
+    ShopSigns,
     /// The Temple's boulders: the Rock 07 scan in lichened grey-green granite.
     TempleRock,
 }
@@ -709,6 +728,14 @@ impl Model {
             Self::Pagoda5 => "temple-pagoda-5.glb",
             Self::Pagoda3 => "temple-pagoda-3.glb",
             Self::Portico => "embassy-portico.glb",
+            Self::Interior => "embassy-interior.glb",
+            Self::RecoveryTruck => "embassy-recovery-truck.glb",
+            Self::EscortSuv => "embassy-escort-suv.glb",
+            Self::DistilleryTruck => "embassy-distillery-truck.glb",
+            Self::DistilleryRoof => "embassy-distillery-roof.glb",
+            Self::Park => "embassy-park.glb",
+            Self::PizzeriaSign => "embassy-pizzeria-sign.glb",
+            Self::ShopSigns => "embassy-shop-signs.glb",
             Self::TempleRock => "temple-rock.glb",
         }
     }
@@ -2512,6 +2539,22 @@ mod tests {
                 "a planter still stands on the lawn at x {x}"
             );
         }
+        // Behind the front wall, lawn flanks a cobbled forecourt that runs on
+        // between the portico's columns and counts as stone, not earth.
+        let world = map.to_range(Level::Embassy).expect("embassy validates");
+        for (x, z, name) in [
+            (-12., -11.5, "lawn"),
+            (12., -11.5, "lawn"),
+            (-8.5, -14.2, "lawn"),
+            (8.5, -14.2, "lawn"),
+            (-7.9, -12.5, "cobble"),
+            (7.9, -12.5, "cobble"),
+            (0., -11.5, "cobble"),
+            (-4., -16., "cobble"),
+        ] {
+            let hit = world.ray(Vec3::new(x, 0.5, z), Vec3::NEG_Y, 1.).unwrap();
+            assert_eq!(hit.name, name, "at ({x}, {z})");
+        }
         // The front wall's inner ends against the gate's stone piers.
         let pier = map
             .solids
@@ -2656,8 +2699,18 @@ mod tests {
             );
             sign.pos[0]
         };
-        assert!((1.0..10.).contains(&facing_street("LOAF AT FIRST SIGHT")));
-        assert!((-6.0..1.).contains(&facing_street("SUE YOO & ASSOCIATES")));
+        assert!((-6.0..1.).contains(&facing_street("ATTORNEYS")));
+        // Their signboards are modelled, with Ghillie & Grill's and Folio's.
+        let boards: Vec<_> = map
+            .models
+            .iter()
+            .filter(|m| m.name == Model::ShopSigns)
+            .collect();
+        assert_eq!(boards.len(), 1);
+        assert_eq!(boards[0].pos, [0., 0., 11.78]);
+        for text in ["LOAF AT FIRST SIGHT", "SUE YOO & ASSOCIATES"] {
+            assert!(!map.signs.iter().any(|s| s.text == text), "{text} twice");
+        }
 
         let range = map.to_range(Level::Embassy).unwrap();
         // A wall now divides the hall: a shot across it from the law office
@@ -2817,17 +2870,8 @@ mod tests {
     fn embassy_empty_store_is_the_ghillie_and_grill_camping_store() {
         let map = fixture(Level::Embassy);
         let range = map.to_range(Level::Embassy).unwrap();
-        let on_front = |text: &str| {
-            map.signs.iter().any(|s| {
-                s.text == text
-                    && (-31.8..=-22.2).contains(&s.pos[0])
-                    && (s.pos[2] - 11.7).abs() < 0.05
-                    && (s.yaw - std::f32::consts::PI).abs() < 1e-3
-            })
-        };
-        for text in ["GHILLIE & GRILL", "TENTS", "OUTDOOR GEAR"] {
-            assert!(on_front(text), "{text} faces the street");
-        }
+        // Its signboard and fascia are part of the modelled shop signs.
+        assert!(map.models.iter().any(|m| m.name == Model::ShopSigns));
         // The blank ground-floor windows are real panes now: a shot from
         // the street meets glass in the opening, not brick.
         for x in [-30.6, -23.4] {
@@ -2868,13 +2912,24 @@ mod tests {
             |s: &SolidData, p: [f32; 3]| (0..3).all(|i| (p[i] - s.pos[i]).abs() < s.size[i] / 2.);
         // The manhole is open: no road, ground or box over the shaft (#836),
         // and a floor at its foot so nobody drops out of the world.
-        for y in [0.001, -0.3, -0.8] {
+        for y in [0.001, -0.3, -0.8, -2., -4., -4.8] {
             assert!(
                 !map.solids.iter().any(|s| inside(s, [cx, y, cz])),
                 "something fills the shaft at y = {y}"
             );
         }
-        assert!(map.solids.iter().any(|s| inside(s, [cx, -0.92, cz])));
+        assert!(map.solids.iter().any(|s| inside(s, [cx, -4.95, cz])));
+        // It is round, like its cover: the road fills the corners of the
+        // square, and nothing reaches inside the iron frame.
+        for step in 0..32 {
+            let (dz, dx) = (step as f32 * std::f32::consts::TAU / 32.).sin_cos();
+            let road = |r: f32| {
+                let p = [cx + dx * r, 0.001, cz + dz * r];
+                map.solids.iter().any(|s| inside(s, p))
+            };
+            assert!(!road(0.4), "the road covers the hole at step {step}");
+            assert!(road(0.48), "a gap beside the frame at step {step}");
+        }
         // The road and the ground round it are whole.
         for (dx, dz) in [(0.6, 0.), (-0.6, 0.), (0., 0.6), (0., -0.6)] {
             let p = [cx + dx, -0.001, cz + dz];
@@ -2892,20 +2947,14 @@ mod tests {
                 "{p:?}"
             );
         }
-        // The ladder climbs out of the shaft, not out of the road.
-        let stiles = map
-            .decorations
+        // A ladder that can be climbed runs from the foot to the road.
+        let ladder = map
+            .ladders
             .iter()
-            .filter(|d| {
-                d.shape == Shape::Cylinder
-                    && (d.pos[0] - cx).abs() < 0.3
-                    && (d.pos[2] - cz).abs() < 0.45
-                    && d.size[1] > 1.5
-                    && d.size[0] > 0.03
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(stiles.len(), 2);
-        assert!(stiles.iter().all(|d| d.pos[1] - d.size[1] / 2. < -0.8));
+            .find(|l| (l.pos[0] - cx).abs() < 0.3 && (l.pos[2] - cz).abs() < 0.3)
+            .expect("a ladder in the manhole");
+        assert!((ladder.pos[1] + 4.9).abs() < 1e-3);
+        assert!((ladder.pos[1] + ladder.height).abs() < 1e-3);
         // No cones or warning triangles on the street any more.
         assert!(!map.decorations.iter().any(|d| d.material.color == 0xe8561a));
         assert!(
@@ -3026,7 +3075,7 @@ mod tests {
                         && (d.pos[1] - 4.1).abs() < 0.01)
             })
             .collect();
-        assert!(panes.len() >= 8, "{} panes", panes.len());
+        assert!(panes.len() >= 7, "{} panes", panes.len());
         for pane in panes {
             let covered = map.decorations.iter().any(|d| {
                 (d.pos[2] - 11.788).abs() < 0.005
@@ -3035,6 +3084,27 @@ mod tests {
             });
             assert!(!covered, "cladding over the window at {:?}", pane.pos);
         }
+    }
+
+    /// Wallpaper and white panelling line the main building (#814). Both lie
+    /// closer to the plaster than a bullet hole is drawn, so holes still show.
+    #[test]
+    fn embassy_interior_is_papered_and_panelled() {
+        let map = fixture(Level::Embassy);
+        let lining: Vec<_> = map
+            .models
+            .iter()
+            .filter(|m| m.name == Model::Interior)
+            .collect();
+        assert_eq!(lining.len(), 1);
+        assert_eq!(lining[0].pos, [0.; 3], "modelled in world space");
+        // The dark boards and marble skirting it replaces are gone.
+        let old = map.decorations.iter().any(|d| {
+            d.size[0].max(d.size[2]) > 4.
+                && d.pos[1] < 0.95
+                && ((d.pos[0].abs() - 12.75).abs() < 0.04 || (d.pos[2] + 31.8).abs() < 0.04)
+        });
+        assert!(!old, "old boarding still stands before the panels");
     }
 
     /// The whisky bond's north block is a still room off the passage (#837):
@@ -3123,7 +3193,7 @@ mod tests {
             .iter()
             .filter(|d| d.shape == Shape::Sphere && on_roof(d.pos))
             .collect();
-        assert!(pebbles.len() >= 200, "{} pebbles", pebbles.len());
+        assert!(pebbles.len() >= 180, "{} pebbles", pebbles.len());
         for p in &pebbles {
             let rise = p.pos[1] + p.size[1] / 2. - top;
             assert!((0.01..0.06).contains(&rise), "{p:?}");
@@ -3200,19 +3270,117 @@ mod tests {
         assert!(map.doors.iter().any(|d| d.style.is_none()));
     }
 
+    /// The distillery's hall (#814): empty under a saw-tooth roof of panes
+    /// that break, with double doors from the passage and an open loading gate.
+    #[test]
+    fn embassy_distillery_hall_is_open_under_a_breakable_sawtooth_roof() {
+        let file = fixture(Level::Embassy);
+        assert_eq!(
+            file.models
+                .iter()
+                .filter(|m| m.name == Model::DistilleryRoof)
+                .count(),
+            1
+        );
+        let mut map = file.to_range(Level::Embassy).unwrap();
+        // Nothing stands on the floor or hangs below the girders.
+        for x in [-39., -37., -35., -33., -31.] {
+            let along = map.ray(Vec3::new(x, 1.2, -28.2), -Vec3::Z, 30.).unwrap();
+            assert!((along.point.z + 47.6).abs() < 0.02, "{}", along.point);
+            for z in [-29., -33., -37., -41., -46.] {
+                let floor = map.ray(Vec3::new(x, 7., z), -Vec3::Y, 8.).unwrap();
+                assert!(floor.point.y < 0.05, "{} at {x}, {z}", floor.point);
+            }
+        }
+        // Shut doors close the passage; opened, a player walks through.
+        let from = Vec3::new(-35.5, 1.2, -25.);
+        let shut = map.ray(from, -Vec3::Z, 5.).unwrap();
+        assert_eq!(shut.name, "door");
+        let leaves: Vec<_> = file
+            .doors
+            .iter()
+            .filter(|d| (d.hinge[2] + 27.1).abs() < 0.01)
+            .collect();
+        assert_eq!(leaves.len(), 2);
+        for i in 0..map.doors().len() {
+            if (map.doors()[i].hinge.z + 27.1).abs() < 0.01 {
+                map.use_door(i);
+            }
+        }
+        for _ in 0..120 {
+            map.swing_doors(&[]);
+        }
+        let through = map.ray(from, -Vec3::Z, 40.).unwrap();
+        assert!((through.point.z + 47.6).abs() < 0.02, "{}", through.point);
+        // The loading gate over the alley stands open.
+        let gate = map.ray(Vec3::new(-26., 5.7, -37.), -Vec3::X, 8.);
+        assert!(gate.is_none(), "{gate:?}");
+        // Every roof pane stops a shot until it breaks. The slopes hold.
+        let roof: Vec<_> = map
+            .panes()
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.pose.translation.y > 7.9)
+            .map(|(i, p)| (i, p.pose))
+            .collect();
+        assert_eq!(roof.len(), 25);
+        for (i, pose) in roof {
+            let out = pose.rotation * Vec3::Z;
+            let start = pose.translation + out * 0.4;
+            let hit = map.ray(start, -out, 0.8).unwrap();
+            assert_eq!(hit.name, super::super::glass::NAME, "{pose:?}");
+            assert!(map.strike_pane(i, -out));
+            let past = map.ray(start, -out, 0.8);
+            assert!(past.is_none(), "{pose:?}: {past:?}");
+        }
+        for z in [-29.5, -33.5, -37.5, -42., -46.] {
+            let slope = map.ray(Vec3::new(-35., 14., z), -Vec3::Y, 14.).unwrap();
+            assert!(slope.point.y > 7.9, "{}", slope.point);
+        }
+    }
+
+    #[test]
+    fn embassy_cleared_trees_and_crates_leave_nothing_behind() {
+        let map = fixture(Level::Embassy);
+        for (x, z, r) in [
+            (-49., -4., 1.2),
+            (-20., -6.5, 0.8),
+            (26., -6.5, 0.8),
+            (49., -4., 1.2),
+            (43., 9., 0.5),
+            (26.5, -30., 0.6),
+            (28.5, -36., 0.5),
+            (-19.2, -13., 0.1),
+            (19.2, -13., 0.1),
+        ] {
+            let there = |p: [f32; 3]| (p[0] - x).abs() < r && (p[2] - z).abs() < r;
+            let above = |p: [f32; 3]| there(p) && p[1] > 0.3;
+            assert!(!map.scenery.iter().any(|s| above(s.pos)), "{x}, {z}");
+            assert!(
+                !map.solids
+                    .iter()
+                    .any(|s| above(s.pos) && s.size[0] < 4. && s.size[2] < 4.),
+                "{x}, {z}"
+            );
+            // Only the garden wall's own rail may pass over a post's place.
+            assert!(
+                !map.decorations
+                    .iter()
+                    .any(|d| above(d.pos) && d.size[0].max(d.size[2]) < 4.),
+                "{x}, {z}"
+            );
+        }
+    }
+
     #[test]
     fn embassy_shop_fascias_are_signwritten_and_street_plates_are_not() {
         use super::SignStyle::*;
         let map = fixture(Level::Embassy);
         let style = |text: &str| map.signs.iter().find(|s| s.text == text).unwrap().style;
         for (text, want) in [
-            ("LUIGI'S PIZZA", Script),
-            ("LOAF AT FIRST SIGHT", Script),
-            ("SUE YOO & ASSOCIATES", Serif),
+            ("FRESH", Script),
+            ("ATTORNEYS", Serif),
             ("FIRE STATION", Serif),
-            ("GHILLIE & GRILL", Serif),
-            ("JOE'S GARAGE", Sans),
-            ("OUTDOOR GEAR", Sans),
         ] {
             assert_eq!(style(text), Some(want), "{text}");
         }
@@ -3289,14 +3457,21 @@ mod tests {
         let pane = terrace_piece([1.5, 1.5, 0.01]);
         let back = terrace_piece([1.9, 0.09, 0.035]);
         assert!(back.pos[2] + back.size[2] / 2. < pane.pos[2] - pane.size[2] / 2.);
-        // The fascia's name board, in cream on Italian green.
-        let name = map
-            .signs
+        // The signboard is a model in the middle of the front (#814). It
+        // takes the place of the middle window, whose cladding is closed.
+        let sign = map
+            .models
             .iter()
-            .find(|s| s.text == "LUIGI'S PIZZA")
+            .find(|m| m.name == Model::PizzeriaSign)
             .unwrap();
-        assert_eq!(name.paper, Some(0x10301b));
-        assert!(name.pos[2] < 12. && (name.pos[0] + 14.).abs() < 0.01);
+        assert_eq!(sign.pos, [-14., 0., 11.78]);
+        for d in &map.decorations {
+            let glass = d.material.color == 0x7a97a0;
+            let behind = (d.pos[0] + 14.).abs() < 3.4 && (d.pos[1] - 4.1).abs() < 0.7;
+            assert!(!(glass && behind && (d.pos[2] - 11.8).abs() < 0.1));
+        }
+        let board = range.ray(Vec3::new(-14., 4.1, 8.), Vec3::Z, 5.).unwrap();
+        assert_eq!(board.name, "wood");
         // Every terrace table has a bud vase with a red flower in it.
         for x in [-18., -14., -10.] {
             let on_table = |d: &&Decoration| {
@@ -3316,8 +3491,14 @@ mod tests {
     fn embassy_west_garage_is_joes_workshop_with_a_port_a_side_door_and_a_lift() {
         use super::super::{DT, doors};
         let map = fixture(Level::Embassy);
-        assert!(map.signs.iter().any(|s| s.text == "JOE'S GARAGE"));
-        let joes: Vec<_> = map.doors.iter().filter(|d| d.hinge[0] < -30.).collect();
+        // Its signboard is part of the modelled shop signs.
+        assert!(map.models.iter().any(|m| m.name == Model::ShopSigns));
+        assert!(!map.signs.iter().any(|s| s.text == "JOE'S GARAGE"));
+        let joes: Vec<_> = map
+            .doors
+            .iter()
+            .filter(|d| d.hinge[0] < -30. && d.hinge[2] > 0.)
+            .collect();
         assert_eq!(joes.len(), 3, "two port leaves and a side door");
         assert!(joes.iter().all(|d| d.painted), "painted, not stained wood");
         let mut range = map.to_range(Level::Embassy).unwrap();
@@ -3573,29 +3754,55 @@ mod tests {
         // The old collection of boxes and overlapping wheel cylinders
         // cannot be left underneath the model.
         assert!(!map.decorations.iter().any(|d| {
-            (21.8..30.4).contains(&d.pos[0]) && (2.0..4.8).contains(&d.pos[2]) && d.pos[1] > 0.1
+            (25.4..34.0).contains(&d.pos[0]) && (6.1..8.9).contains(&d.pos[2]) && d.pos[1] > 0.1
         }));
         // The body's collision box ends at its deck, not the old box roof.
         let range = map.to_range(Level::Embassy).unwrap();
         let hit = range
-            .ray(Vec3::new(27.2, 2.6, 0.), Vec3::Z, 6.)
+            .ray(Vec3::new(30.8, 2.6, 4.1), Vec3::Z, 6.)
             .map(|h| h.name);
         assert_ne!(hit, Some("metal"), "a shot over the deck should pass");
         let hit = range
-            .ray(Vec3::new(27.2, 1.6, 0.), Vec3::Z, 6.)
+            .ray(Vec3::new(30.8, 1.6, 4.1), Vec3::Z, 6.)
             .expect("the body stops shots");
         assert_eq!(hit.name, "metal");
-        // Glass must still stop shots at the front and both sides of the cab.
-        for (start, dir) in [
-            (Vec3::new(20., 1.65, 3.4), Vec3::X),
-            (Vec3::new(23., 1.65, 1.), Vec3::Z),
-            (Vec3::new(23., 1.65, 6.), -Vec3::Z),
-        ] {
-            assert_eq!(range.ray(start, dir, 3.).unwrap().name, "glass");
+        // Each of the cab's eight panes breaks and leaves a clear opening.
+        let mut range = range;
+        let cab: Vec<_> = range
+            .panes()
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| (p.pose.translation - Vec3::new(26.8, 1.73, 7.5)).length() < 1.9)
+            .map(|(i, p)| (i, p.pose))
+            .collect();
+        assert_eq!(cab.len(), 8);
+        for &(i, pose) in &cab {
+            let out = pose.rotation * Vec3::Z;
+            let start = pose.translation + out * 0.4;
+            let hit = range.ray(start, -out, 0.5).unwrap();
+            assert_eq!(hit.name, super::super::glass::NAME, "{pose:?}");
+            assert!((hit.point - pose.translation).length() < 0.02);
+            assert!(range.strike_pane(i, -out));
+            assert!(range.ray(start, -out, 0.5).is_none(), "{pose:?}");
         }
-        for (x, y) in [(23., 2.36), (25., 2.09), (29., 2.09)] {
-            let roof = range.ray(Vec3::new(x, 3., 3.4), -Vec3::Y, 2.).unwrap();
+        // A shot then crosses the cab, or hits the seat, post or dash.
+        let across = range.ray(Vec3::new(26.5, 1.75, 5.1), Vec3::Z, 4.8);
+        assert!(across.is_none(), "{across:?}");
+        for (from, name) in [
+            (Vec3::new(23.6, 1.65, 7.), "wood"),
+            (Vec3::new(23.6, 1.65, 7.5), "metal"),
+            (Vec3::new(23.6, 1.38, 7.), "metal"),
+        ] {
+            assert_eq!(range.ray(from, Vec3::X, 4.).unwrap().name, name, "{from}");
+        }
+        for (x, y) in [(26.6, 2.36), (28.6, 2.09), (32.6, 2.09)] {
+            let roof = range.ray(Vec3::new(x, 3., 7.5), -Vec3::Y, 2.).unwrap();
             assert!((roof.point.y - y).abs() < 0.01);
+        }
+        // The crate that stood in its parking place is gone, and so is
+        // everything where it used to park.
+        for (x, z) in [(21., 6.5), (23., 3.4), (27., 3.4)] {
+            assert!(range.ray(Vec3::new(x, 3., z), -Vec3::Y, 2.8).is_none());
         }
     }
 
@@ -4369,7 +4576,7 @@ mod tests {
         assert!(!range.overlaps(Vec3::new(-4., 0.015, 4.), 1.75));
     }
 
-    /// Embassy's car, taxi, truck, bus and van bodies are drawn by rounded
+    /// Embassy's vehicle bodies are drawn by rounded
     /// painted pieces instead of their collision boxes (#239). The pieces
     /// must reach every face of the box, so no invisible part of a body
     /// blocks players or shots, and must not stick out of it.
@@ -4390,21 +4597,18 @@ mod tests {
                     && !((-40. ..-30.).contains(&s.pos[0]) && (-23. ..-10.).contains(&s.pos[2]))
             })
             .collect();
-        assert!(bodies.len() >= 7, "{} vehicle bodies", bodies.len());
+        assert!(bodies.len() >= 6, "{} vehicle bodies", bodies.len());
         // Bodies and glass under a vehicle model are drawn by its mesh. The
         // client tests check those meshes' wheels and bounds.
         let meshed = |s: &SolidData| {
             map.models.iter().any(|m| {
-                matches!(
-                    m.name,
-                    Model::Sedan | Model::Taxi | Model::Bus | Model::Van | Model::ParcelVan
-                ) && Vec2::new(m.pos[0] - s.pos[0], m.pos[2] - s.pos[2]).length() < 5.5
+                matches!(m.name, Model::Taxi | Model::ParcelVan)
+                    && Vec2::new(m.pos[0] - s.pos[0], m.pos[2] - s.pos[2]).length() < 5.5
             })
         };
         for body in bodies {
-            // The fire engine uses a mesh too, and the substation kiosk is
-            // not a vehicle.
-            if matches!(body.color, 0xb3241c | 0x3a4a30) || meshed(body) {
+            // The client tests check the custom truck and SUV meshes.
+            if matches!(body.color, 0xb3241c | 0x644117 | 0x050608 | 0x17402c) || meshed(body) {
                 continue;
             }
             let (lo, hi) = (
@@ -4446,11 +4650,10 @@ mod tests {
             .iter()
             .filter(|s| s.name == "glass" && s.collision_only)
             .collect();
-        // The sedan's, taxi's and bus's glass plus the engine's windscreen
-        // and side glass.
-        assert!(windows.len() >= 6, "{} vehicle windows", windows.len());
+        // Taxi, recovery truck, escort SUV and distillery truck glazing.
+        assert!(windows.len() >= 14, "{} vehicle windows", windows.len());
         for w in windows {
-            if w.color == 0xb3241c || meshed(w) {
+            if matches!(w.color, 0xb3241c | 0x17507d | 0x050608 | 0x17402c) || meshed(w) {
                 continue; // Part of a vehicle mesh.
             }
             assert!(
@@ -4470,7 +4673,7 @@ mod tests {
     #[test]
     fn embassy_street_cars_are_meshes_on_their_collision() {
         let map = fixture(Level::Embassy);
-        for car in [Model::Sedan, Model::Taxi, Model::Bus, Model::Van] {
+        for car in [Model::Taxi, Model::EscortSuv, Model::DistilleryTruck] {
             let placed: Vec<_> = map.models.iter().filter(|m| m.name == car).collect();
             let [model] = placed[..] else {
                 panic!("{car:?} placed {} times", placed.len());
@@ -4479,7 +4682,7 @@ mod tests {
                 map.solids.iter().any(|s| s.name == "metal"
                     && s.collision_only
                     && (s.pos[0] - model.pos[0]).abs() < 0.5
-                    && (s.pos[2] - model.pos[2]).abs() < 0.5),
+                    && (s.pos[2] - model.pos[2]).abs() < s.size[2] / 2.),
                 "{car:?} has no collision body"
             );
         }
@@ -4528,6 +4731,51 @@ mod tests {
         assert!(many.validate(Level::Embassy).is_err());
     }
 
+    /// The wrecker stands at the kerb between Ghillie & Grill and Joe's
+    /// Garage, and the armoured SUV by the main gate (#814). Both replace
+    /// box-built vehicles in the middle of the road, and neither blocks the
+    /// garage port, the gate or the pavement.
+    #[test]
+    fn embassy_wrecker_and_suv_are_parked_at_the_kerb() {
+        let map = fixture(Level::Embassy);
+        let world = map.to_range(Level::Embassy).unwrap();
+        let hit = |from: Vec3, dir: Vec3| world.ray(from, dir, 4.).map(|h| h.name);
+        // Bonnet, door and bed, then the SUV's door.
+        for x in [-29.8, -31.1, -33.2] {
+            assert_eq!(hit(Vec3::new(x, 1.2, 5.), Vec3::Z), Some("metal"), "{x}");
+        }
+        assert_eq!(hit(Vec3::new(-8., 0.8, -2.), Vec3::NEG_Z), Some("metal"));
+        // The distillery's electric truck stands in the alley beside it.
+        assert!(map.models.iter().any(|m| m.name == Model::DistilleryTruck));
+        assert_eq!(hit(Vec3::new(-24., 1.5, -15.2), Vec3::NEG_X), Some("metal"));
+        assert_eq!(
+            hit(Vec3::new(-27.1, 1.5, -10.6), Vec3::NEG_Z),
+            Some("glass")
+        );
+        // Its windows are glass over a solid core: no shot goes through.
+        let through = Vec3::new(-7.4, 1.5, -2.);
+        assert_eq!(hit(through, Vec3::NEG_Z), Some("glass"));
+        let core = world
+            .ray(Vec3::new(-7.4, 1.5, -3.75), Vec3::NEG_Z, 1.)
+            .unwrap();
+        assert_eq!(core.name, "metal");
+        // The old bus and sedan have left the road, the port is clear and
+        // both kerbs can be walked. So can the alley beside the bakery.
+        for (x, z) in [
+            (-30., 4.),
+            (-34., 4.),
+            (-14., 3.4),
+            (-37., 8.),
+            (-32., 10.2),
+            (-8., -6.6),
+            (0., -6.),
+            (11., 18.),
+        ] {
+            let feet = Vec3::new(x, 0.15, z);
+            assert!(!world.overlaps(feet, 1.75), "blocked at {feet:?}");
+        }
+    }
+
     #[test]
     fn embassy_playground_replaces_the_statues_and_garden_walls() {
         let map = fixture(Level::Embassy);
@@ -4540,7 +4788,7 @@ mod tests {
             (4.5, -43.8),
             (-17., -53.),
             (17., -53.),
-            (0., -57.),
+            (0., -59.9),
             (0., -46.),
         ] {
             let feet = Vec3::new(x, 0.015, z);
@@ -4549,21 +4797,43 @@ mod tests {
         for (x, z) in [
             (-4.5, -43.8),
             (4.5, -43.8),
-            (-9., -48.),
-            (9., -48.),
-            (0., -57.),
+            (-17.8, -50.),
+            (17.8, -50.),
+            (0., -58.),
+            (3., -64.3),
         ] {
             let lawn = world.ray(Vec3::new(x, 0.5, z), Vec3::NEG_Y, 1.).unwrap();
             assert_eq!(lawn.name, "lawn", "at ({x}, {z})");
         }
+        // Cobbles run along the whole rear fence (#814), and the garden's
+        // flagstones reach them through the gate.
+        for x in [-19.5, -14., -9., 0., 9., 14., 19.5] {
+            for z in [-45.5, -48.6] {
+                let hit = world.ray(Vec3::new(x, 0.3, z), Vec3::NEG_Y, 1.).unwrap();
+                assert_eq!(hit.name, "ground", "at ({x}, {z})");
+            }
+        }
+        let mut stones: Vec<_> = map
+            .solids
+            .iter()
+            .filter(|s| s.name == "platform" && s.pos[0].abs() < 1.5 && s.pos[2] < -40.)
+            .map(|s| (s.pos[2] - s.size[2] / 2., s.pos[2] + s.size[2] / 2.))
+            .collect();
+        stones.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let mut reach = -40.;
+        for (back, front) in stones {
+            assert!(reach - front < 0.2, "a gap in the path at z {reach}");
+            reach = f32::min(reach, back);
+        }
+        assert!(reach <= -45., "the path stops at z {reach}");
         // Shots can pass through the swing frame above the seats. Its
         // crossbar and the sandbox rim are physical parts of the play set.
         assert!(
             world
-                .ray(Vec3::new(-3.067, 1.4, -55.6), Vec3::Z, 3.2)
+                .ray(Vec3::new(-3.067, 1.4, -58.5), Vec3::Z, 3.2)
                 .is_none()
         );
-        for (x, y, z, material) in [(-3.067, 2.74, -55.6, "metal"), (-8.37, 0.12, -55.6, "wood")] {
+        for (x, y, z, material) in [(-3.067, 2.74, -58.5, "metal"), (-8.37, 0.12, -58.5, "wood")] {
             assert_eq!(
                 world.ray(Vec3::new(x, y, z), Vec3::Z, 3.2).unwrap().name,
                 material
@@ -4646,16 +4916,23 @@ mod tests {
     #[test]
     fn embassy_noughts_and_crosses_blocks_rest_turned_with_open_cracks() {
         // Board-space rows and columns of the block axles.
-        const ROWS: [f32; 3] = [0.708, 1.12, 1.532];
+        const ROWS: [f32; 3] = [0.708, 1.17, 1.632];
         const COLS: [f32; 3] = [-0.44, 0.0, 0.44];
         let map = fixture(Level::Embassy);
         let world = map.to_range(Level::Embassy).expect("embassy validates");
+        // Corners clear the rows above and below as a block spins.
+        let block = map.solids.iter().find(|s| {
+            Vec3::from_array(s.pos).distance(Vec3::new(4.615, ROWS[1], -50.9)) < 0.01
+                && s.size[1] > 0.3
+        });
+        let [w, h, _] = block.unwrap().size;
+        assert!(ROWS.windows(2).all(|r| r[1] - r[0] > w.hypot(h) + 0.02));
         for x in [-4.615_f32, 4.615] {
             let face = x.signum() * 0.6;
             let mut angles = Vec::new();
             for y in ROWS {
                 for z in COLS {
-                    let centre = Vec3::new(x, y, -48. + z);
+                    let centre = Vec3::new(x, y, -50.9 + z);
                     let block = map
                         .solids
                         .iter()
@@ -4685,7 +4962,7 @@ mod tests {
             for i in 0..40 {
                 for k in 0..40 {
                     let y = 0.55 + 1.15 * i as f32 / 39.;
-                    let z = -48. - 0.62 + 1.24 * k as f32 / 39.;
+                    let z = -50.9 - 0.62 + 1.24 * k as f32 / 39.;
                     let from = Vec3::new(x + face, y, z);
                     open += usize::from(world.ray(from, -Vec3::X * face.signum(), 1.2).is_none());
                 }
@@ -4738,16 +5015,16 @@ mod tests {
                 }
             }
         }
-        assert!(planted > 68, "{planted} shrubs on planters");
+        assert!(planted > 58, "{planted} shrubs on planters");
     }
 
     /// The generator is gone (#421). The furniture moved to the western
-    /// edge of the playground, with the original advertising column.
+    /// end of the cobbles behind the embassy, with the original advertising column.
     #[test]
-    fn embassy_generator_housing_gives_way_to_sidewalk_furniture() {
+    fn embassy_generator_housing_gives_way_to_open_sidewalk() {
         let map = fixture(Level::Embassy);
         let spot =
-            |p: [f32; 3]| (-20.05..-16.35).contains(&p[0]) && (-51.22..-48.22).contains(&p[2]);
+            |p: [f32; 3]| (-20.05..-16.35).contains(&p[0]) && (-48.57..-45.57).contains(&p[2]);
         // The noughts-and-crosses board now stands there, on metal axles (#813).
         let board = |p: [f32; 3]| (p[0] + 4.615).abs() < 0.01;
         let old = |p: [f32; 3]| {
@@ -4760,17 +5037,7 @@ mod tests {
         );
         assert!(!map.lights.iter().any(|l| old(l.pos)));
         let solids: Vec<_> = map.solids.iter().filter(|s| spot(s.pos)).collect();
-        for s in &solids {
-            let bottom = s.pos[1] - s.size[1] / 2.;
-            assert!(
-                s.collision_only && bottom < 0.05 && s.size[0] >= 0.4 && s.size[2] >= 0.4,
-                "{} {:?} at {:?} is a wall, roof or generator",
-                s.name,
-                s.size,
-                s.pos
-            );
-        }
-        assert_eq!(solids.len(), 4, "bench, bin, mail box and column");
+        assert!(solids.is_empty(), "the bench, bin and mail box are gone");
         assert!(
             !map.lights.iter().any(|l| spot(l.pos)),
             "the housing lamp still shines"
@@ -4781,29 +5048,17 @@ mod tests {
                 .any(|d| spot(d.pos) && d.material.emissive.is_some()),
             "generator lamps remain"
         );
-        // Each piece of furniture is dressed, not a bare collider.
-        for s in solids {
-            let dressed = map
-                .decorations
-                .iter()
-                .filter(|d| {
-                    (d.pos[0] - s.pos[0]).abs() <= s.size[0] / 2.
-                        && (d.pos[2] - s.pos[2]).abs() <= s.size[2] / 2. + 0.05
-                })
-                .count();
-            assert!(
-                dressed >= 4,
-                "{} at {:?} has {dressed} parts",
-                s.name,
-                s.pos
-            );
-        }
+        // The advertising column stands by the distillery's corner instead.
+        let near = |p: [f32; 3]| (p[0] + 25.15).abs() < 0.8 && (p[2] + 44.3).abs() < 0.8;
+        assert_eq!(map.solids.iter().filter(|s| near(s.pos)).count(), 1);
+        assert_eq!(map.signs.iter().filter(|s| near(s.pos)).count(), 9);
+        assert!(map.decorations.iter().filter(|d| near(d.pos)).count() >= 4);
     }
 
     /// Embassy's courtyard, the yard between the building and the compound
     /// wall, is a mown lawn (#466). Flagstone paths cross it from each side
     /// and back door to the courtyard entrance facing it; the entrance
-    /// forecourt stays paved.
+    /// forecourt stays cobbled, with lawn on both sides (#814).
     #[test]
     fn embassy_courtyard_is_a_lawn_with_flagstone_paths() {
         let world = fixture(Level::Embassy)
@@ -4824,9 +5079,9 @@ mod tests {
         ] {
             assert_eq!(floor(x, z), Some("lawn"), "at ({x}, {z})");
         }
-        // The entrance forecourt and the portico stay paved.
-        assert_eq!(floor(8., -12.), Some("stone"));
-        assert_eq!(floor(0., -16.), Some("ground"));
+        // The entrance forecourt and the portico share one cobbled floor.
+        assert_eq!(floor(8., -12.), Some("cobble"));
+        assert_eq!(floor(0., -16.), Some("cobble"));
         // Door to gate (at the back, to the plaza paving that runs out
         // through the gate): a stone underfoot somewhere across the path at
         // almost every step, with only narrow lawn seams between rows.
@@ -4892,15 +5147,15 @@ mod tests {
                 "seat at {}",
                 seat.point.y
             );
-            // Looking at the bench from the street over the seat, the first
+            // Looking at the bench from the kerb over the seat, the first
             // thing met is the backrest, behind the seat.
             let back = world
-                .ray(Vec3::new(x, 0.72, -5.), Vec3::NEG_Z, 5.)
+                .ray(Vec3::new(x, 0.72, -6.), Vec3::NEG_Z, 5.)
                 .expect("a backrest");
             assert_eq!(back.name, "wood", "bench at x={x}");
             assert!(back.point.z < -8.45, "backrest at z={}", back.point.z);
             // Under the seat a shot passes between the legs to the wall.
-            let low = world.ray(Vec3::new(x, 0.2, -5.), Vec3::NEG_Z, 10.);
+            let low = world.ray(Vec3::new(x, 0.2, -6.), Vec3::NEG_Z, 10.);
             assert!(
                 low.is_none_or(|h| h.point.z < -9.),
                 "low shot stops at {:?}",
@@ -4909,51 +5164,43 @@ mod tests {
         }
     }
 
-    /// The bare metal boxes in Embassy's west alley are planters now (#350):
-    /// stone boxes of the same size and cover, with soil and shrubs on top.
-    /// Every metal box of that size left on the map is dressed as a unit
-    /// (lid, grilles or panels), never a bare block.
+    /// The two planters in the west alley are gone (#814), with their soil and
+    /// shrubs, and the distillery's truck stands in the first one's place.
+    /// Every metal box of their size left on the map is dressed as a unit
+    /// (lid, grilles or panels), never a bare block (#350).
     #[test]
-    fn embassy_alley_boxes_are_planted() {
+    fn embassy_alley_planters_made_way_for_the_delivery_truck() {
         const SIZE: [f32; 3] = [1.8, 1.1, 1.2];
         let map = fixture(Level::Embassy);
-        let on_top = |s: &SolidData, top: f32| {
-            map.decorations
-                .iter()
-                .filter(|d| {
-                    (d.pos[0] - s.pos[0]).abs() < s.size[0] / 2.
-                        && (d.pos[2] - s.pos[2]).abs() < s.size[2] / 2.
-                        && (d.pos[1] - top).abs() < 0.1
-                })
-                .count()
-        };
-        for s in map
-            .solids
-            .iter()
-            .filter(|s| s.name == "metal" && s.size == SIZE)
-        {
+        for s in map.solids.iter().filter(|s| s.size == SIZE) {
+            assert_eq!(s.name, "metal", "a planter is left at {:?}", s.pos);
             let top = s.pos[1] + s.size[1] / 2.;
-            assert!(on_top(s, top) > 0, "bare metal box at {:?}", s.pos);
+            let dressed = map.decorations.iter().any(|d| {
+                (d.pos[0] - s.pos[0]).abs() < s.size[0] / 2.
+                    && (d.pos[2] - s.pos[2]).abs() < s.size[2] / 2.
+                    && (d.pos[1] - top).abs() < 0.1
+            });
+            assert!(dressed, "bare metal box at {:?}", s.pos);
         }
-        let planters: Vec<_> = map
-            .solids
+        // No soil or shrub hangs in the air where they stood.
+        let floating = |p: [f32; 3]| {
+            (p[0] + 27.).abs() < 1.
+                && (p[2] + 16.).abs().min((p[2] + 30.).abs()) < 0.65
+                && (1. ..1.3).contains(&p[1])
+        };
+        assert!(!map.decorations.iter().any(|d| floating(d.pos)));
+        assert!(!map.scenery.iter().any(|t| floating(t.pos)));
+        let truck = map
+            .models
             .iter()
-            .filter(|s| s.name == "stone" && s.size == SIZE)
-            .collect();
-        assert_eq!(planters.len(), 2);
-        for s in planters {
-            let top = s.pos[1] + s.size[1] / 2.;
-            assert!(on_top(s, top) >= 2, "planter at {:?} has no soil", s.pos);
-            let shrubs = map
-                .scenery
-                .iter()
-                .filter(|t| t.name == "shrub" && (t.pos[1] - top).abs() < 0.01)
-                .filter(|t| {
-                    (t.pos[0] - s.pos[0]).abs() < s.size[0] / 2.
-                        && (t.pos[2] - s.pos[2]).abs() < s.size[2] / 2.
-                })
-                .count();
-            assert!(shrubs >= 2, "planter at {:?} has {shrubs} shrubs", s.pos);
+            .find(|m| m.name == Model::DistilleryTruck)
+            .unwrap();
+        assert_eq!(truck.pos, [-27.1, 0., -14.8]);
+        // The alley can be walked on both sides of it, and where it used to be.
+        let world = map.to_range(Level::Embassy).unwrap();
+        for (x, z) in [(-28.9, -14.8), (-25.2, -14.8), (-26., -8.2), (-27., -30.)] {
+            let feet = Vec3::new(x, 0.15, z);
+            assert!(!world.overlaps(feet, 1.75), "blocked at {feet:?}");
         }
     }
 
@@ -4971,10 +5218,12 @@ mod tests {
             .iter()
             .filter(|d| PANES.contains(&d.material.color))
             .map(|d| (d.pos, d.size))
-            // The phone booth, shop fronts and van have their own frames.
+            // The phone booth, shop fronts, van and distillery roof have
+            // their own frames.
             .chain(
                 map.windows
                     .iter()
+                    .filter(|w| w.pos[1] < 7.9)
                     .filter(|w| ![0x3b5760, 0x88b4bf, 0x7d6856, 0x84a9bb].contains(&w.color))
                     .map(|w| {
                         // A pane's world-aligned extent, whichever way it is turned.
@@ -5346,10 +5595,15 @@ mod tests {
     #[test]
     fn embassy_glass_opens_into_the_building() {
         let file = fixture(Level::Embassy);
-        assert_eq!(file.windows.len(), 28);
+        // The fire engine and the distillery roof have their own tests.
+        assert_eq!(file.windows.len(), 27 + 8 + 25);
         let mut map = file.to_range(Level::Embassy).unwrap();
         for i in 0..map.panes().len() {
             let pane = map.panes()[i].clone();
+            let at = pane.pose.translation;
+            if at.y > 7.9 || (at - Vec3::new(26.8, 1.73, 7.5)).length() < 1.9 {
+                continue;
+            }
             // From outside the reveal, looking in.
             let normal = pane.normal();
             let flat = |v: Vec3| Vec2::new(v.x, v.z).length();

@@ -266,8 +266,21 @@ pub(super) fn goggles(
     }
 }
 
+/// Opens HOST GAME, for `FC_SHOT_MENU=host`, or its `host-world` page.
+pub(super) fn open_menu(shots: Option<Res<Shots>>, mut host: ResMut<super::host::HostMenu>) {
+    if shots.is_some()
+        && std::env::var("FC_SHOT_MENU").is_ok_and(|m| m.starts_with("host"))
+        && !host.open
+    {
+        host.show();
+        if std::env::var("FC_SHOT_MENU").is_ok_and(|m| m == "host-world") {
+            host.page = super::host::Page::World;
+        }
+    }
+}
+
 /// Signs in and holds the F5 server controls open, for `FC_SHOT_F5`, on the
-/// tab `FC_SHOT_F5_TAB=diagnostics` names. A
+/// tab `FC_SHOT_F5_TAB=diagnostics` or `world` names. A
 /// software renderer can stall long enough to drop the connection while it
 /// starts, so a dropped session reconnects and signs in again.
 pub(super) fn open_f5(
@@ -295,8 +308,10 @@ pub(super) fn open_f5(
         return;
     }
     browser.open = false;
-    if std::env::var("FC_SHOT_F5_TAB").is_ok_and(|tab| tab == "diagnostics") {
-        state.tab = super::server_controls::Tab::Diagnostics;
+    match std::env::var("FC_SHOT_F5_TAB").as_deref() {
+        Ok("diagnostics") => state.tab = super::server_controls::Tab::Diagnostics,
+        Ok("world") => state.tab = super::server_controls::Tab::World,
+        _ => {}
     }
     if !shots.signed_in {
         link.say(format!("/login {password}"));

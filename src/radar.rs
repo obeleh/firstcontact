@@ -10,70 +10,148 @@ pub struct Blip {
     pub alpha: f32,
     pub exact: bool,
 }
-/// Which enemies the minimap shows. An admin sets it for everyone.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum EnemyMap {
-    /// Enemies seen, heard or picked up by a motion sensor.
-    #[default]
-    Default,
-    /// Enemies seen or heard.
-    SightAndNoise,
-    /// Only enemies you or a teammate see.
+/// A way the minimap learns where an enemy is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sense {
+    /// You or a teammate see them.
     Sight,
-    /// Only enemies your side's motion sensors pick up.
-    Sensors,
-    /// No enemies at all.
-    Off,
+    /// You or a teammate hear them.
+    Noise,
+    /// One of your side's motion sensors picks them up.
+    Sensor,
 }
 
-impl EnemyMap {
-    pub const ALL: [Self; 5] = [
-        Self::Default,
-        Self::SightAndNoise,
-        Self::Sight,
-        Self::Sensors,
-        Self::Off,
-    ];
+impl Sense {
+    pub const ALL: [Self; 3] = [Self::Sight, Self::Noise, Self::Sensor];
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Default => "Default",
-            Self::SightAndNoise => "Line of Sight + Noise",
             Self::Sight => "Line of Sight",
-            Self::Sensors => "Sensors only",
-            Self::Off => "Off",
+            Self::Noise => "Noise",
+            Self::Sensor => "Sensor",
         }
     }
 
-    /// The command word for this mode.
-    pub fn slug(self) -> &'static str {
+    fn slug(self) -> &'static str {
         match self {
-            Self::Default => "default",
-            Self::SightAndNoise => "los+noise",
             Self::Sight => "los",
-            Self::Sensors => "sensors",
-            Self::Off => "off",
+            Self::Noise => "noise",
+            Self::Sensor => "sensor",
         }
     }
 
-    /// Accepts the command word or the label, in any case.
-    pub fn parse(word: &str) -> Option<Self> {
-        let word = word.trim();
-        Self::ALL.into_iter().find(|mode| {
-            mode.slug().eq_ignore_ascii_case(word) || mode.label().eq_ignore_ascii_case(word)
+    fn parse(word: &str) -> Option<Self> {
+        match word {
+            "los" | "sight" | "line of sight" => Some(Self::Sight),
+            "noise" => Some(Self::Noise),
+            "sensor" | "sensors" => Some(Self::Sensor),
+            _ => None,
+        }
+    }
+}
+
+/// Which enemies the minimap shows. An admin sets it for everyone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EnemyMap {
+    sight: bool,
+    noise: bool,
+    sensor: bool,
+}
+
+impl Default for EnemyMap {
+    fn default() -> Self {
+        Self::ON
+    }
+}
+
+impl EnemyMap {
+    /// Enemies seen, heard or picked up by a motion sensor.
+    pub const ON: Self = Self {
+        sight: true,
+        noise: true,
+        sensor: true,
+    };
+    /// No enemies at all.
+    pub const OFF: Self = Self {
+        sight: false,
+        noise: false,
+        sensor: false,
+    };
+
+    pub fn has(self, sense: Sense) -> bool {
+        match sense {
+            Sense::Sight => self.sight,
+            Sense::Noise => self.noise,
+            Sense::Sensor => self.sensor,
+        }
+    }
+
+    /// With `sense` switched to the other state.
+    pub fn toggled(mut self, sense: Sense) -> Self {
+        let on = match sense {
+            Sense::Sight => &mut self.sight,
+            Sense::Noise => &mut self.noise,
+            Sense::Sensor => &mut self.sensor,
+        };
+        *on = !*on;
+        self
+    }
+
+    /// What `/minimap` takes for this, such as `los+noise`.
+    pub fn slug(self) -> String {
+        match self {
+            Self::ON => "all".into(),
+            Self::OFF => "off".into(),
+            _ => self.join("+", Sense::slug),
+        }
+    }
+
+    pub fn label(self) -> String {
+        match self {
+            Self::OFF => "Off".into(),
+            _ => self.join(" + ", Sense::label),
+        }
+    }
+
+    fn join(self, between: &str, name: fn(Sense) -> &'static str) -> String {
+        let on: Vec<_> = Sense::ALL
+            .into_iter()
+            .filter(|s| self.has(*s))
+            .map(name)
+            .collect();
+        on.join(between)
+    }
+
+    /// Accepts the command words or the label, in any case, and the names
+    /// the fixed modes had before each sense had its own switch.
+    pub fn parse(words: &str) -> Option<Self> {
+        let words = words.trim().to_ascii_lowercase();
+        match words.as_str() {
+            "all" | "on" | "default" => return Some(Self::ON),
+            "off" | "none" => return Some(Self::OFF),
+            _ => {}
+        }
+        let words = words.trim_end_matches("only");
+        words.split('+').try_fold(Self::OFF, |map, word| {
+            let sense = Sense::parse(word.trim())?;
+            Some(if map.has(sense) {
+                map
+            } else {
+                map.toggled(sense)
+            })
         })
     }
 
     pub fn sight(self) -> bool {
-        matches!(self, Self::Default | Self::SightAndNoise | Self::Sight)
+        self.sight
     }
 
     pub fn noise(self) -> bool {
-        matches!(self, Self::Default | Self::SightAndNoise)
+        self.noise
     }
 
     pub fn sensors(self) -> bool {
-        matches!(self, Self::Default | Self::Sensors)
+        self.sensor
     }
 }
 

@@ -1,5 +1,5 @@
 //! Main menu shown when the client starts without a server (#339): Join Game
-//! opens the server browser, Shooting Range drops into the offline range,
+//! opens the server browser, Host Game sets up a server, Shooting Range drops into the offline range,
 //! Replays opens the recordings list (F10), Settings opens the F1 panel and
 //! Quit closes the game. Leaving the browser, the recordings or the settings
 //! returns here until a match, the range or a recording starts.
@@ -35,6 +35,7 @@ pub(super) fn hide_hud(
             Without<browser::ServerPanel>,
             Without<settings::Root>,
             Without<theater::Root>,
+            Without<host::Root>,
         ),
     >,
     mut hidden: Local<Vec<Entity>>,
@@ -69,6 +70,7 @@ pub(super) struct MenuPanel;
 #[derive(Component, Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Choice {
     Join,
+    Host,
     Range,
     Replays,
     Settings,
@@ -77,8 +79,9 @@ pub(super) enum Choice {
 }
 
 impl Choice {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Join,
+        Self::Host,
         Self::Range,
         Self::Replays,
         Self::Settings,
@@ -89,6 +92,7 @@ impl Choice {
     fn label(self) -> &'static str {
         match self {
             Self::Join => "JOIN GAME",
+            Self::Host => "HOST GAME",
             Self::Range => "SHOOTING RANGE",
             Self::Replays => "REPLAYS",
             Self::Settings => "SETTINGS",
@@ -312,7 +316,11 @@ pub(super) fn update(
     mut commands: Commands,
     mut browser: ResMut<browser::Browser>,
     mut prefs: ResMut<settings::Settings>,
-    (mut theater, watch): (ResMut<theater::Theater>, Res<watch::Watch>),
+    (mut theater, watch, mut hosting): (
+        ResMut<theater::Theater>,
+        Res<watch::Watch>,
+        ResMut<host::HostMenu>,
+    ),
     link: Option<Res<net::Client>>,
     mut panel: Single<&mut Node, With<MenuPanel>>,
     mut notes_panel: Single<&mut Node, (With<NotesPanel>, Without<MenuPanel>)>,
@@ -328,7 +336,7 @@ pub(super) fn update(
     if link.is_some() || watch.open {
         menu.open = false;
     }
-    let available = menu.open && !browser.open && !prefs.open && !theater.open;
+    let available = menu.open && !browser.open && !prefs.open && !theater.open && !hosting.open;
     let (notes, text) = &mut *notes_line;
     if !available {
         notes.current = None;
@@ -395,6 +403,7 @@ pub(super) fn update(
         }
         match choice {
             Choice::Join => browser.refresh(),
+            Choice::Host => hosting.show(),
             Choice::Range => {
                 commands.insert_resource(Level::Range.build());
                 commands.insert_resource(Level::Range.spawn(0));
@@ -555,6 +564,7 @@ mod tests {
             .insert_resource(browser::Browser::new(false, 0))
             .insert_resource(settings::Settings::default())
             .init_resource::<theater::Theater>()
+            .init_resource::<host::HostMenu>()
             .init_resource::<watch::Watch>()
             .init_resource::<Controls>()
             .add_systems(

@@ -4105,17 +4105,17 @@ mod tests {
     fn embassy_playground_is_walkable_up_the_steps_across_the_bridge_and_down_the_slide() {
         let map = Level::Embassy.build();
         let mut p = Player {
-            feet: Vec3::new(2.85, 0.008, -56.3),
+            feet: Vec3::new(2.85, 0.008, -59.2),
             ..default()
         };
         for _ in 0..110 {
             p.walk(&map, Vec2::Y, false, crate::net::DT);
-            if p.feet.z >= -52.28 {
+            if p.feet.z >= -55.18 {
                 break;
             }
         }
         assert!(
-            (p.feet.y - 1.556).abs() < 0.03 && p.feet.z >= -52.28,
+            (p.feet.y - 1.556).abs() < 0.03 && p.feet.z >= -55.18,
             "steps {:?}",
             p.feet
         );
@@ -4133,7 +4133,7 @@ mod tests {
             p.walk(&map, Vec2::Y, false, crate::net::DT);
         }
         assert!(
-            p.feet.z > -47.7 && p.feet.y < 0.035 && p.grounded(&map),
+            p.feet.z > -50.6 && p.feet.y < 0.035 && p.grounded(&map),
             "slide {:?}",
             p.feet
         );
@@ -4144,7 +4144,7 @@ mod tests {
     fn embassy_fire_engine_can_be_climbed_from_the_street() {
         let map = Level::Embassy.build();
         let mut p = Player {
-            feet: Vec3::new(30.65, 0., 3.4),
+            feet: Vec3::new(34.25, 0., 7.5),
             yaw: std::f32::consts::FRAC_PI_2,
             ..default()
         };
@@ -4159,7 +4159,7 @@ mod tests {
             "landed on the deck: {:?}",
             p.feet
         );
-        assert!((24.5..29.9).contains(&p.feet.x));
+        assert!((28.1..33.5).contains(&p.feet.x));
         assert!((p.feet.y - 2.09).abs() < 0.02, "{:?}", p.feet);
     }
 
@@ -4217,6 +4217,54 @@ mod tests {
             p.health.hp, 100,
             "descending ladder must not cause fall damage"
         );
+    }
+
+    /// The Embassy's open manhole is 4.9 m deep. Its ladder catches a
+    /// player who steps in, and leads down and back up to the road.
+    #[test]
+    fn a_player_climbs_down_the_embassy_manhole_and_out_again() {
+        let map = Level::Embassy.build();
+        let mut p = Player {
+            feet: vec3(-21., 0.01, 6.4),
+            yaw: std::f32::consts::FRAC_PI_2,
+            ..default()
+        };
+        let go = |p: &mut Player, movement: Vec2, done: &dyn Fn(Vec3) -> bool| {
+            for _ in 0..900 {
+                p.walk(&map, movement, false, crate::net::DT);
+                if done(p.feet) {
+                    return;
+                }
+            }
+            panic!("stuck at {:?}", p.feet);
+        };
+        for _ in 0..60 {
+            p.walk(&map, Vec2::ZERO, false, crate::net::DT);
+        }
+        assert!(p.feet.y > -0.3, "the ladder holds: {:?}", p.feet);
+        go(&mut p, Vec2::Y, &|feet| feet.y < -4.85);
+        assert!(p.feet.y > -4.95, "the foot is solid: {:?}", p.feet);
+        go(&mut p, Vec2::NEG_Y, &|feet| {
+            feet.y > -0.02 && feet.x < -21.55
+        });
+        assert_eq!(p.health.hp, 100, "the ladder does no harm");
+        assert!(
+            map.fits(p.feet, p.height),
+            "steps off clear of the barrier: {:?}",
+            p.feet
+        );
+
+        // Letting go inside the shaft never leaves a player stuck.
+        p.feet = vec3(-21., -1., 6.4);
+        p.walk(&map, Vec2::ZERO, false, crate::net::DT);
+        p.try_jump(&map, Vec2::ZERO);
+        for _ in 0..180 {
+            p.walk(&map, Vec2::ZERO, false, crate::net::DT);
+        }
+        assert!(p.feet.y > -4.95 && p.health.hp > 0, "{:?}", p.feet);
+        go(&mut p, Vec2::NEG_Y, &|feet| {
+            feet.y > -0.02 && feet.x < -21.55
+        });
     }
 
     /// Jump lets go of a ladder whether the player is climbing, descending
