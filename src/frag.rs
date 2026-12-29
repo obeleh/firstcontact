@@ -364,6 +364,7 @@ enum Motion {
 }
 
 #[derive(Component)]
+#[cfg_attr(test, derive(Default))]
 pub struct SmokeVolume(Vec3);
 
 const FIRE_LUMENS: f32 = 5_000_000.;

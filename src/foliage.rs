@@ -487,8 +487,57 @@ impl MaterialExtension for HedgeWind {
 
 pub(super) type Hedge = ExtendedMaterial<StandardMaterial, HedgeWind>;
 
+// The depth and normal prepass shades every leaf again for SSAO. Keep
+// that detail up close. At a distance draw the same wind-bent leaves once
+// for the camera, with their ordinary shadow and lighting passes.
+#[derive(Asset, TypePath, AsBindGroup, Clone)]
+pub(super) struct FarWind {}
+
+impl MaterialExtension for FarWind {
+    fn enable_prepass() -> bool {
+        false
+    }
+
+    fn vertex_shader() -> ShaderRef {
+        WIND.into()
+    }
+
+    fn prepass_vertex_shader() -> ShaderRef {
+        // Directional and point shadow maps also use this shader.
+        WIND.into()
+    }
+
+    fn specialize(
+        _pipeline: &bevy::pbr::MaterialExtensionPipeline,
+        descriptor: &mut bevy::render::render_resource::RenderPipelineDescriptor,
+        _layout: &bevy::mesh::MeshVertexBufferLayoutRef,
+        _key: bevy::pbr::MaterialExtensionKey<Self>,
+    ) -> Result<(), bevy::render::render_resource::SpecializedMeshPipelineError> {
+        if let Some(fragment) = &mut descriptor.fragment {
+            // The prepass textures contain the surface behind this leaf.
+            // Shade with the leaf's own normal and direct shadows.
+            fragment.shader_defs.retain(|d| {
+                d != &"LOAD_PREPASS_NORMALS".into() && d != &"SCREEN_SPACE_AMBIENT_OCCLUSION".into()
+            });
+        }
+        Ok(())
+    }
+}
+
+pub(super) type FarHedge = ExtendedMaterial<StandardMaterial, FarWind>;
+
+pub(super) fn far_hedge_material() -> FarHedge {
+    ExtendedMaterial {
+        base: hedge_material().base,
+        extension: FarWind {},
+    }
+}
+
 pub(super) fn wind_plugin(app: &mut App) {
     app.add_plugins(MaterialPlugin::<Hedge>::default());
+    if scene::Detail::High.apple_high() {
+        app.add_plugins(MaterialPlugin::<FarHedge>::default());
+    }
     app.world_mut()
         .resource_mut::<Assets<Shader>>()
         .insert(
@@ -498,7 +547,7 @@ pub(super) fn wind_plugin(app: &mut App) {
         .expect("static shader UUID");
 }
 
-// Both bundled privet LODs have the same double-sided vertex-colour finish.
+// All bundled privet LODs have the same double-sided vertex-colour finish.
 pub(super) fn hedge_material() -> Hedge {
     ExtendedMaterial {
         base: StandardMaterial {

@@ -3913,6 +3913,7 @@ fn serve_hosted(
     let udp = transport::bind(listener.local_addr()?).ok();
     println!("UDP enabled: {}", udp.is_some());
     let mut map = level.build();
+    let mut visibility = crate::bot::Visibility::new(&map, environment);
     // Bots' walkable navigation of the map (#177), learned as they route.
     let mut nav = crate::nav::Nav::default();
     for seated in 1..=bots.len() {
@@ -4515,6 +4516,7 @@ fn serve_hosted(
                     "/time" => match TimeOfDay::parse(&word) {
                         Some(time) => {
                             environment.time = time;
+                            visibility = crate::bot::Visibility::new(&map, environment);
                             Ok(format!("set the time of day to {}", time.name()))
                         }
                         None => Err(format!("Usage: /time {} | hh:mm", times.join(" | "))),
@@ -4522,6 +4524,7 @@ fn serve_hosted(
                     _ => match Weather::parse(&word) {
                         Some(weather) => {
                             environment.weather = weather;
+                            visibility = crate::bot::Visibility::new(&map, environment);
                             Ok(format!("set the weather to {}", weather.label()))
                         }
                         None => Err(format!("Usage: /weather {}", skies.join(" | "))),
@@ -5056,6 +5059,7 @@ fn serve_hosted(
             revision = new_rev;
             bytes = new_bytes;
             map = level.build();
+            visibility = crate::bot::Visibility::new(&map, environment);
             nav = crate::nav::Nav::default();
             combat.reset();
             deathmatch_until = deathmatch_end(time_limit, tick);
@@ -5161,7 +5165,7 @@ fn serve_hosted(
                                 .map(|b| (b.id, &b.player)),
                         ),
                 );
-                bot.brain.see_smoke(&combat.smokes);
+                bot.brain.see_conditions(visibility, &combat.smokes);
                 // Teammates, and the enemies their bots can see (#179).
                 let friend = |team: Option<Team>| side.is_some() && team == side;
                 mates.clear();

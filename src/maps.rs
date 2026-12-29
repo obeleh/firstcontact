@@ -2488,6 +2488,11 @@ pub fn bytes(level: Level) -> io::Result<Arc<[u8]>> {
     cached(level).map(|c| c.bytes.clone())
 }
 
+/// Get the selected layout's scene without building another simulation world.
+pub fn visual_scene(level: Level) -> io::Result<Option<String>> {
+    Ok(cached(level)?.map.visual_scene.clone())
+}
+
 /// Build a `Range` from the cached parsed data.
 pub fn load(level: Level) -> io::Result<Range> {
     cached(level)?.map.to_range(level)
@@ -5223,6 +5228,19 @@ mod temple_tests {
             let end = walk(&map, uc + 7.5, v, (-1., 0.), 4.);
             // World z is minus plan east: the walker reached the west bank dry.
             assert!(-end.z < uc - 5. && end.y > 0., "crossed at {v}: {end}");
+        }
+    }
+
+    #[test]
+    fn temple_paths_cross_the_old_stone_lines_without_a_jump() {
+        let (_, map) = temple();
+        // Leave the east stair straight ahead and cross the stream bank
+        // on either side of the old narrow gap.
+        let east = walk(&map, 13.4, 1.4, (1., 0.), 0.92);
+        assert!(-east.z > 15.2, "east stair blocked at {east}");
+        for v in [-2.3, 2.3] {
+            let bank = walk(&map, -37.1, v, (1., 0.), 0.92);
+            assert!(-bank.z > -35.3, "bank blocked at {bank}");
         }
     }
 

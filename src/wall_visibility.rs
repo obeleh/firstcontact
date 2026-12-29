@@ -230,6 +230,24 @@ impl Cells {
         }
     }
 
+    // A tall wall can hide a tree's trunk while the wind moves its crown
+    // above the roof. Treat that as a shadow LOD, never as a visibility
+    // test for the tree itself. Leave room to peek around a jamb before
+    // the trunk appears, and don't change the decision as the eye turns.
+    fn hides_trunk(&self, eye: Vec3, root: Vec3) -> bool {
+        let viewer = Bounds {
+            lo: eye - Vec3::splat(0.25),
+            hi: eye + Vec3::splat(0.25),
+        };
+        let trunk = Bounds {
+            lo: root - vec3(1., 0., 1.),
+            hi: root + vec3(1., 6., 1.),
+        };
+        self.walls
+            .iter()
+            .any(|wall| wall.hi.y - wall.lo.y >= 4. && wall.hides(viewer, trunk))
+    }
+
     fn shadow_mask(&mut self, sun: Vec3) -> &[bool] {
         if self.shadow.as_ref().is_none_or(|(dir, _)| *dir != sun) {
             self.shadow = Some((
@@ -322,6 +340,79 @@ pub(super) fn cull(
             .get(e)
             .is_ok_and(|g| hidden(g.index) || g.diameter < slope * (g.center - eye).dot(forward))
     });
+}
+
+type CullablePlant = (With<super::scene::TerrainPlant>, Without<NoFrustumCulling>);
+
+/// Only trim the camera list. A plant behind a hill can still cast a visible
+/// shadow, and the simulation must keep all cover and collision data.
+pub(super) fn cull_ground_plants(
+    map: Res<crate::sim::Range>,
+    mut camera: Single<(&GlobalTransform, &mut VisibleEntities), With<Camera3d>>,
+    plants: Query<(&Aabb, &GlobalTransform), CullablePlant>,
+) {
+    let Some(terrain) = &map.5.terrain else {
+        return;
+    };
+    let eye = camera.0.translation();
+    camera.1.get_mut(TypeId::of::<Mesh3d>()).retain(|&entity| {
+        !plants
+            .get(entity)
+            .is_ok_and(|(bounds, pose)| terrain_hides(terrain, eye, world_bounds(bounds, pose)))
+    });
+}
+
+/// Test up to twelve cross sections of the opaque terrain mesh between the
+/// eye and the near face of a plant. A single row must hide the whole box.
+/// Grid edges are linear, so checking every vertex bracketing the projected
+/// interval also covers the spaces between them. Skipping rows is conservative.
+fn terrain_hides(terrain: &crate::sim::maps::TerrainMesh, eye: Vec3, target: Aabb) -> bool {
+    let offset = Vec3::from(target.center) - eye;
+    let extent = Vec3::from(target.half_extents) + Vec3::splat(SWAY_MARGIN);
+    let cell = terrain.cell_size;
+    let grid = (eye.xz() - Vec2::from_array(terrain.origin)) / cell;
+    let (depth, side, lines, width, start, across) = if offset.z.abs() > offset.x.abs() {
+        (2, 0, terrain.rows, terrain.cols, grid.y, grid.x)
+    } else {
+        (0, 2, terrain.cols, terrain.rows, grid.x, grid.y)
+    };
+    let near = offset[depth].abs() - extent[depth];
+    if near < 5. || extent[side] > 4. {
+        return false;
+    }
+
+    // On either side of the eye the silhouette can be on the near or far
+    // face. Use the outermost slopes through all eight corners.
+    let far = offset[depth].abs() + extent[depth];
+    let left = offset[side] - extent[side];
+    let right = offset[side] + extent[side];
+    let top = offset.y + extent.y;
+    let left = left / if left < 0. { near } else { far };
+    let right = right / if right < 0. { far } else { near };
+    let top = top / if top < 0. { far } else { near };
+    let step = offset[depth].signum() * (near / (cell * 12.)).max(1.);
+    for i in 1..=12 {
+        let line = (start + step * i as f32).round();
+        let distance = (line - start).abs();
+        let metres = distance * cell;
+        if line < 0. || line >= lines as f32 || metres > near - 0.1 || metres < 0.5 {
+            continue;
+        }
+        let first = (across + distance * left).floor();
+        let last = (across + distance * right).ceil();
+        if first < 0. || last >= width as f32 {
+            continue;
+        }
+        let limit = eye.y + metres * top + 0.05;
+        let line = line as usize;
+        if (first as usize..=last as usize).all(|j| {
+            let (x, z) = if depth == 2 { (j, line) } else { (line, j) };
+            terrain.heights[z * terrain.cols + x] > limit
+        }) {
+            return true;
+        }
+    }
+    false
 }
 
 fn minimum_projection(corners: &[Vec3A; 8], normal: Vec3A) -> f32 {
@@ -497,8 +588,37 @@ type Lookups<'w, 's> = (
     Query<'w, 's, (), With<super::shafts::WorldHaze>>,
 );
 
-// Filter Bevy's per-camera shadow lists. The near cascades retain
-// their original detail policy, including moving actors.
+/// Static groups and tree meshes share a shadow decision across cascades.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(super) struct SceneryCasters<'w, 's> {
+    groups: Query<'w, 's, &'static Group>,
+    trees: Query<'w, 's, (Entity, &'static GlobalTransform), With<super::scene::TreeLod>>,
+    tree_meshes: Query<'w, 's, &'static super::scene::TreeCaster>,
+    hidden: Local<'s, bevy::ecs::entity::EntityHashSet>,
+}
+
+impl SceneryCasters<'_, '_> {
+    fn for_view(&mut self, cells: Option<&Cells>, eye: Option<Vec3>) {
+        self.hidden.clear();
+        if let (Some(cells), Some(eye)) = (cells, eye) {
+            for (id, root) in &self.trees {
+                if cells.hides_trunk(eye, root.translation()) {
+                    self.hidden.insert(id);
+                }
+            }
+        }
+    }
+
+    fn hidden_tree(&self, mesh: Entity) -> bool {
+        !self.hidden.is_empty()
+            && self
+                .tree_meshes
+                .get(mesh)
+                .is_ok_and(|tree| self.hidden.contains(&tree.0))
+    }
+}
+
+// Filter Bevy's per-camera shadow lists. Keep nearby moving actors.
 pub(super) fn shadow_detail(
     mut planes: Local<Vec<HalfSpace>>,
     cameras: Query<(&GlobalTransform, &Projection, &Frustum, &VisibleEntities), With<Camera3d>>,
@@ -511,18 +631,24 @@ pub(super) fn shadow_detail(
         &bevy::light::CascadeShadowConfig,
         &mut bevy::camera::visibility::CascadesVisibleEntities,
     )>,
-    groups: Query<&Group>,
+    mut scenery: SceneryCasters,
 ) {
-    let Ok(mut cells) = maps.single_mut() else {
-        return;
-    };
+    // Only Embassy has wall cells. The camera and sun still bound the
+    // possible shadow receivers on maps without any buildings.
+    let mut cells = maps.single_mut().ok();
     for (sun, cascades, config, mut visible) in &mut lights {
-        let shaded = cells.shadow_mask(*sun.back());
         for (camera, views) in &mut visible.entities {
             let Some(levels) = cascades.cascades.get(camera) else {
                 continue;
             };
             let receiver = cameras.get(*camera).ok();
+            scenery.for_view(
+                cells.as_deref(),
+                receiver.map(|(eye, ..)| eye.translation()),
+            );
+            let shaded = cells
+                .as_deref_mut()
+                .map(|cells| cells.shadow_mask(*sun.back()));
             // Smoke also receives shadows between mesh surfaces. The world
             // haze only does so along view rays, which never dip below both
             // the eye and the surface they end on.
@@ -540,12 +666,15 @@ pub(super) fn shadow_detail(
             };
             for (i, (view, level)) in views.iter_mut().zip(levels).enumerate() {
                 planes.clear();
-                if i >= 2
-                    && let Some(&far) = config.bounds.get(i)
+                if let Some(&far) = config.bounds.get(i)
                     && let Some((eye, Projection::Perspective(lens), frustum, _)) = receiver
                 {
                     // The previous slice already samples this cascade in its blend band.
-                    let near = config.bounds[i - 1] * (1. - config.overlap_proportion);
+                    let near = if i == 0 {
+                        0.
+                    } else {
+                        config.bounds[i - 1] * (1. - config.overlap_proportion)
+                    };
                     let corners = lens
                         .get_frustum_corners(-near, -far)
                         .map(|p| eye.affine().transform_point3a(p));
@@ -565,15 +694,21 @@ pub(super) fn shadow_detail(
                     add_caster_planes(&mut planes, corners, to_sun, frustum, padding);
                 }
                 view.entities.retain(|&e| {
+                    if scenery.hidden_tree(e) {
+                        return false;
+                    }
                     if !planes.is_empty()
                         && let Ok((aabb, transform)) = bounds.get(e)
                         && misses_receivers(&planes, aabb, transform)
                     {
                         return false;
                     }
-                    !groups
-                        .get(e)
-                        .is_ok_and(|g| shaded[g.index] || g.diameter < level.texel_size)
+                    !shaded.is_some_and(|mask| {
+                        scenery
+                            .groups
+                            .get(e)
+                            .is_ok_and(|g| mask[g.index] || g.diameter < level.texel_size)
+                    })
                 });
             }
         }
@@ -583,6 +718,32 @@ pub(super) fn shadow_detail(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_ridge_must_cover_both_sides_and_the_top_of_the_plant() {
+        let mut terrain = crate::sim::maps::TerrainMesh {
+            origin: [-16., -3.],
+            cell_size: 1.,
+            cols: 33,
+            rows: 7,
+            heights: vec![0.; 33 * 7],
+            texture: crate::sim::maps::Texture::Soil,
+            color: 0xffffff,
+            uv_scale: 1.,
+            wear: vec![],
+        };
+        let plant = Aabb::from_min_max(vec3(13.5, 0., -1.), vec3(14.5, 2., 1.));
+        let eye = vec3(0., 1.6, 0.);
+        for z in 0..7 {
+            terrain.heights[z * 33 + 22] = 3.;
+        }
+        assert!(terrain_hides(&terrain, eye, plant));
+        assert!(!terrain_hides(&terrain, eye + 4. * Vec3::Y, plant));
+        assert!(!terrain_hides(&terrain, eye + 7. * Vec3::X, plant));
+        // The centre ray is still blocked, but leaves can show through a gap.
+        terrain.heights[2 * 33 + 22] = 0.;
+        assert!(!terrain_hides(&terrain, eye, plant));
+    }
 
     #[test]
     fn only_the_2d_compositor_loses_its_shadow_views() {
@@ -713,6 +874,19 @@ mod tests {
             },
             group
         ));
+    }
+
+    #[test]
+    fn distillery_shelters_the_eye_from_the_firs_but_the_street_does_not() {
+        let map = crate::sim::Level::Embassy.build();
+        let mut cells = Cells::new(&map.0);
+        let room = vec3(-35.55, 1.65, -37.57);
+        let fir = vec3(-18.7, -0.1, -39.2);
+        assert!(cells.hides_trunk(room, fir));
+        assert!(!cells.hides_trunk(vec3(-29., 1.65, -37.57), fir));
+        assert!(!cells.hides_trunk(room + Vec3::Y * 4., fir));
+        cells.refresh_walls(&[]);
+        assert!(!cells.hides_trunk(room, fir));
     }
 
     #[test]

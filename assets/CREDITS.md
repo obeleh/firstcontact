@@ -93,6 +93,7 @@ The sprint breathing loop `breath.ogg` is cut from mikeask's [breathing tired](h
 
 - `privet.glb` — Original First Contact procedural wild privet. Solid-color folded leaf geometry and tapered branches, no third-party textures.
 - `privet-far.glb` — Reduced distant mesh derived from the same original privet, with simplified branches and larger leaf clusters.
+- `privet-distant.glb` — First Contact's own `privet-far.glb` with eight larger folded leaf clusters per branch for distant shrubs.
 - `bamboo.png` and `bamboo-leaf.png` — Original First Contact procedural bamboo culm and leaf-spray textures for Temple (#767), drawn by `scripts/make-bamboo-textures.py`. No third-party source art.
 
 The weighted jacket and trouser meshes (near and far), twill and brushed-metal

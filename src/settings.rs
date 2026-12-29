@@ -727,8 +727,8 @@ fn read_occlusion<'de, D: serde::Deserializer<'de>>(
 }
 
 /// The light shaft choice: how finely the haze around the camera is
-/// raymarched. `Auto` follows the graphics preset: High in High and Native,
-/// off in Performance. The haze is thin enough never to hide a player, so
+/// raymarched. `Auto` adapts to the light in High, uses full quality in
+/// Native and turns off in Performance. The haze never hides a player, so
 /// a player without it sees no further.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -741,16 +741,6 @@ pub(super) enum Shafts {
 }
 
 impl Shafts {
-    /// Raymarch steps with `detail`, or `None` while off.
-    pub fn steps(self, detail: Detail) -> Option<u32> {
-        match self {
-            Self::Auto if detail == Detail::Performance => None,
-            Self::Auto | Self::High => Some(32),
-            Self::Low => Some(16),
-            Self::Off => None,
-        }
-    }
-
     pub(super) fn token(self) -> &'static str {
         match self {
             Self::Auto => "auto",
@@ -888,7 +878,7 @@ fn to_text(cfg: &SavedConfig) -> String {
         cfg.ambient_occlusion.token()
     );
     out += &format!(
-        "# light shafts: auto (high in High and Native), high, low or off\nlight_shafts = {}\n",
+        "# light shafts: auto (adaptive in High, high in Native, off in Performance), high, low or off\nlight_shafts = {}\n",
         cfg.light_shafts.token()
     );
     out += &format!(
@@ -2206,7 +2196,11 @@ fn build_graphics(panel: &mut ChildSpawnerCommands) {
             for (detail, description) in [
                 (
                     Detail::High,
-                    "3D resolution capped at 4.6 megapixels; full 4096 px shadows.",
+                    if Detail::High.apple_high() {
+                        "Up to 4.6 megapixels with 2048 px shadows at full range."
+                    } else {
+                        "Up to 4.6 megapixels with 4096 px shadows."
+                    },
                 ),
                 (
                     Detail::Native,
@@ -2288,9 +2282,9 @@ fn build_graphics(panel: &mut ChildSpawnerCommands) {
             });
             body.spawn(text_small("Light shafts", pal::AMBER, 17.));
             body.spawn(text_small(
-                "Sunlight shows as shafts through trees, windows and archways, strongest \
-                 at dawn and sunset. The haze never hides a player. Auto uses High in High \
-                 and Native and turns it off in Performance. Costs GPU time.",
+                "Sunlight shines through trees, windows and archways, strongest at dawn \
+                 and sunset. The haze never hides a player. Auto adapts to the light in High, \
+                 uses full quality in Native and turns shafts off in Performance.",
                 pal::TEXT_MUTED,
                 13.,
             ));
@@ -3205,8 +3199,7 @@ type PointerTuple<'a> = (
     Option<&'a RowButton>,
     Option<&'a CategoryTab>,
     Option<&'a DefaultsBtn>,
-    Option<&'a CancelBtn>,
-    Option<&'a ApplyBtn>,
+    (Entity, Option<&'a CancelBtn>, Option<&'a ApplyBtn>),
     Option<&'a SensMinus>,
     Option<&'a SensPlus>,
     // Nested: a query tuple holds at most 15 items.
@@ -3312,10 +3305,11 @@ fn shafts_controls(
         s.draft_light_shafts = s.draft_light_shafts.next();
     }
     let label = match s.draft_light_shafts {
-        Shafts::Auto if Shafts::Auto.steps(s.draft_graphics).is_some() => {
-            "Light shafts: Auto (high)"
-        }
-        Shafts::Auto => "Light shafts: Auto (off)",
+        Shafts::Auto => match s.draft_graphics {
+            Detail::High => "Light shafts: Auto (adaptive)",
+            Detail::Native => "Light shafts: Auto (high)",
+            Detail::Performance => "Light shafts: Auto (off)",
+        },
         Shafts::High => "Light shafts: High",
         Shafts::Low => "Light shafts: Low",
         Shafts::Off => "Light shafts: Off",
@@ -3356,6 +3350,7 @@ fn occlusion_controls(
 }
 #[allow(clippy::too_many_arguments)]
 fn menu(
+    mut commands: Commands,
     mut s: ResMut<Settings>,
     mut detail: ResMut<Detail>,
     keys: Res<ButtonInput<KeyCode>>,
@@ -3495,8 +3490,7 @@ fn menu(
         row,
         tab,
         def,
-        cancel,
-        apply,
+        (entity, cancel, apply),
         dec,
         inc,
         (invert, toggle),
@@ -3508,7 +3502,7 @@ fn menu(
     ) in interactions.iter()
     {
         let pressed =
-            !consumed_mouse && interaction.pressed() && mouse.just_pressed(MouseButton::Left);
+            !consumed_mouse && interaction.just_pressed() && mouse.just_pressed(MouseButton::Left);
         let hovered_or_pressed = interaction.engaged();
         if let Some(sb) = slot {
             if hovered_or_pressed && right_just_pressed {
@@ -3532,11 +3526,15 @@ fn menu(
         if def.is_some() && pressed {
             action = Action::Defaults;
         }
-        if cancel.is_some() && pressed {
-            action = Action::Cancel;
-        }
-        if apply.is_some() && pressed {
-            action = Action::Apply;
+        if pressed && (cancel.is_some() || apply.is_some()) {
+            // Closing hides the button before Bevy can deliver its pointer release.
+            // Re-arm it so it can be clicked again when settings reopen.
+            commands.entity(entity).remove::<Pressed>();
+            action = if cancel.is_some() {
+                Action::Cancel
+            } else {
+                Action::Apply
+            };
         }
         if dec.is_some() && pressed {
             action = Action::Sensitivity(-0.05);
@@ -4200,7 +4198,27 @@ mod tests {
             mouse.release(MouseButton::Left);
             mouse.clear();
         };
+        // Cancel disappears on press. The release lands outside the hidden menu.
+        let cancel = app
+            .world_mut()
+            .query_filtered::<Entity, With<CancelBtn>>()
+            .single(app.world())
+            .unwrap();
+        app.world_mut().entity_mut(cancel).insert(Pressed);
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .press(MouseButton::Left);
+        app.update();
+        assert!(!app.world().resource::<Settings>().open);
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .reset_all();
+        app.update();
+        app.world_mut().resource_mut::<Settings>().open = true;
+        app.update();
         click(&mut app, tab);
+        assert!(app.world().resource::<Settings>().open);
+        assert!(app.world().get::<Pressed>(cancel).is_none());
         assert_eq!(app.world().resource::<Settings>().tab, Tab::Graphics);
         click(&mut app, preset);
         assert_eq!(

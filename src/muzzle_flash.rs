@@ -437,11 +437,32 @@ pub fn local_scale(intensity: f32, ads: f32) -> Vec3 {
     vec3(s, s, s * 1.05)
 }
 
+// In bright daylight the flash is visible but the difference its moving
+// shadow makes is tiny. Save the six cubemap passes on Apple silicon High.
+// Keep them when exposure increases or the scene uses HDR lighting.
+fn flash_shadows(
+    detail: scene::Detail,
+    sky: &atmosphere::Sky,
+    enhanced: bool,
+    vision: Option<&night_vision::NightVision>,
+) -> bool {
+    !detail.apple_high()
+        || enhanced
+        || sky.now.ambient_brightness < crate::weather::AMBIENT_BRIGHTNESS
+        || sky.now.sun_illuminance < 0.5 * crate::weather::SUN_ILLUMINANCE
+        || vision.is_some_and(|v| v.enabled || v.indoor_factor() > 0.5)
+}
+
 #[allow(clippy::type_complexity)]
 #[allow(clippy::too_many_arguments)]
 pub fn update(
     time: Res<Time>,
     map: Res<Range>,
+    (detail, sky, enhanced): (
+        Res<scene::Detail>,
+        Res<atmosphere::Sky>,
+        Res<indirect::Enhanced>,
+    ),
     camera: Single<(&GlobalTransform, &Projection), With<Camera3d>>,
     p: Res<Player>,
     watch: Option<Res<watch::Watch>>,
@@ -465,6 +486,7 @@ pub fn update(
     mut remote_lights: Query<(&RemoteFlashLight, &mut PointLight), Without<LocalFlashLight>>,
 ) {
     flashes.step(time.delta_secs());
+    let shadows = flash_shadows(*detail, &sky, enhanced.0, nvg.as_deref());
     let lumens = if nvg.is_some_and(|n| n.enabled) {
         NIGHT_VISION_LIGHT
     } else {
@@ -500,6 +522,7 @@ pub fn update(
         };
         let base_s = local_scale(local_intensity, ads);
         local_flash.1.scale = vec3(base_s.x * v_xy, base_s.y * v_xy, base_s.z * v_z);
+        local_light.shadow_maps_enabled = shadows;
         local_light.intensity = LOCAL_LIGHT_LUMENS * local_intensity * v_light * lumens;
     } else {
         *local_flash.0 = Visibility::Hidden;
@@ -530,6 +553,7 @@ pub fn update(
     }
     for (remote, mut light) in &mut remote_lights {
         let intensity = visible_intensity.get(&remote.0).copied().unwrap_or(0.);
+        light.shadow_maps_enabled = shadows;
         light.intensity = REMOTE_LIGHT_LUMENS * intensity * lumens;
     }
     flashes.glare = glare;
@@ -624,6 +648,9 @@ mod tests {
         time.advance_by(std::time::Duration::from_secs_f32(0.01));
         app.insert_resource(time)
             .insert_resource(Range::layout())
+            .init_resource::<scene::Detail>()
+            .init_resource::<atmosphere::Sky>()
+            .insert_resource(indirect::Enhanced(false))
             .insert_resource(Player {
                 feet: vec3(8., 0., -1.5),
                 height: 1.4, // eye at y = 1.2 behind the 1.52 m wall at z = -4
@@ -750,14 +777,15 @@ mod tests {
             .query_filtered::<&Visibility, With<scene::Flash>>()
             .single(app.world())
             .unwrap();
-        let local_lumens = app
+        let local_light = app
             .world_mut()
             .query_filtered::<&PointLight, With<LocalFlashLight>>()
             .single(app.world())
-            .unwrap()
-            .intensity;
+            .unwrap();
         assert_eq!(local_vis, Visibility::Visible);
-        assert!(local_lumens > 0.);
+        assert!(local_light.intensity > 0.);
+        let daylight = !scene::Detail::High.apple_high();
+        assert_eq!(local_light.shadow_maps_enabled, daylight);
 
         for (remote, vis) in app
             .world_mut()
@@ -778,6 +806,22 @@ mod tests {
                 );
             }
         }
+        let world = app.world_mut();
+        for (remote, light) in world
+            .query::<(&RemoteFlashLight, &PointLight)>()
+            .iter(world)
+        {
+            assert_eq!(light.intensity > 0., remote.0 == 2);
+            assert_eq!(light.shadow_maps_enabled, daylight);
+        }
+
+        // Changing the light must restore shadows even during a shot.
+        world.resource_mut::<atmosphere::Sky>().now.sun_illuminance = 0.;
+        app.update();
+        let world = app.world_mut();
+        let mut lights = world.query::<&PointLight>();
+        assert_eq!(lights.iter(world).filter(|l| l.intensity > 0.).count(), 2);
+        assert!(lights.iter(world).all(|l| l.shadow_maps_enabled));
     }
 
     #[test]
