@@ -7045,7 +7045,7 @@ mod tests {
     fn scene_object_visibility_updates_in_place_and_applies_to_late_nodes() {
         use crate::sim::maps::{SceneObject, VisualChange};
         use bevy::ecs::system::RunSystemOnce;
-        use bevy::world_serialization::{WorldAssetSpawner, WorldInstanceReady};
+        use bevy::world_serialization::{WorldInstanceReady, WorldInstanceSpawner};
         let id = "woodpile-100";
         let mut map = Level::Range.build();
         map.5.scene_objects.insert(
@@ -7071,7 +7071,7 @@ mod tests {
         let neighbour = world.spawn((Name::new("other"), ChildOf(scene))).id();
         let ready = || WorldInstanceReady {
             entity: scene,
-            instance_id: WorldAssetSpawner::default().spawn(Handle::<WorldAsset>::default()),
+            instance_id: WorldInstanceSpawner::default().spawn(Handle::<WorldAsset>::default()),
         };
         world.insert_resource(SkyTexture {
             active: Handle::default(),

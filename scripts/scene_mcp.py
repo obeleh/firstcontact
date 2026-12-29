@@ -330,7 +330,7 @@ def select_target() -> dict:
 
 @app.tool()
 def inspect_selection(include_nearby: bool = False) -> dict:
-    """Read the existing F7 selection, request and history without changing the target. aimed_detail is the decoration under the crosshair at pin time (details never stop the collision ray). Set include_nearby for up to 24 solids, 24 GLB anchors and 24 plants within 18 m, up to 128 decorations modify can reach (within 6 m of the aimed detail or hit) and 64 read-only other_details (foliage, out-of-reach details) within 18 m. Every entry has added=true when created in this editing session; added_this_session counts them. Solid, decoration and plant indices are separate."""
+    """Read the existing F7 selection, request and history without changing the target. scene_object identifies a removable object at the pin. aimed_detail is the decoration under the crosshair at pin time (details never stop the collision ray). Set include_nearby for up to 24 solids, 24 GLB anchors and 24 plants within 18 m, up to 128 decorations modify can reach (within 6 m of the aimed detail or hit) and 64 read-only other_details (foliage, out-of-reach details) within 18 m. Every entry has added=true when created in this editing session; added_this_session counts them. Solid, decoration and plant indices are separate."""
     return rpc("nearby" if include_nearby else "inspect")
 
 
