@@ -28,7 +28,7 @@ struct Cut {
 }
 
 #[derive(Resource)]
-struct Wardrobe {
+pub(super) struct Wardrobe {
     hair: Handle<Mesh>,
     strips: Handle<Mesh>,
     strap: Handle<Mesh>,
@@ -128,6 +128,26 @@ impl FromWorld for Wardrobe {
 pub(super) fn plugin(app: &mut App) {
     app.init_resource::<Wardrobe>()
         .add_systems(Update, (dress, detail, swing, skin));
+}
+
+// A close opponent adds the dithered variant of each uniform material.
+impl Wardrobe {
+    pub(super) fn prewarm(&self, camera: &mut ChildSpawnerCommands) {
+        for (mesh, material) in [(&self.hair, &self.brown), (&self.strap, &self.cloth)] {
+            camera.spawn((
+                scene::warmup(mesh.clone(), material.clone()),
+                uniform_range(),
+            ));
+        }
+    }
+}
+
+fn uniform_range() -> bevy::camera::visibility::VisibilityRange {
+    bevy::camera::visibility::VisibilityRange {
+        start_margin: 0.0..0.0,
+        end_margin: 8.0..10.0,
+        use_aabb: false,
+    }
 }
 
 fn far_lod(distance_squared: f32, was_far: bool) -> bool {
@@ -356,11 +376,7 @@ fn detail(
     kit: Res<Wardrobe>,
 ) {
     for (parent, joint, ghillie) in &joints {
-        let range = bevy::camera::visibility::VisibilityRange {
-            start_margin: 0.0..0.0,
-            end_margin: 8.0..10.0,
-            use_aabb: false,
-        };
+        let range = uniform_range();
         match joint {
             kit::Joint::Head => {
                 if ghillie {

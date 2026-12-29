@@ -48,11 +48,12 @@ pub(super) fn stream(
     mut commands: Commands,
     (map, detail): (Res<Range>, Res<scene::Detail>),
     root: Single<Entity, With<scene::Scenery>>,
-    camera: Single<&Transform, With<Camera3d>>,
+    camera: Single<(Entity, &Transform), With<Camera3d>>,
     mut state: Local<Meadow>,
     (mut winds, mut meshes): (ResMut<Assets<foliage::Hedge>>, ResMut<Assets<Mesh>>),
     (mut materials, mut images): (ResMut<Assets<StandardMaterial>>, ResMut<Assets<Image>>),
 ) {
+    let (eye, camera) = camera.into_inner();
     if state.root != Some(*root) {
         // Scenery owns the old tile entities and despawns them on map change.
         *state = Meadow {
@@ -71,6 +72,17 @@ pub(super) fn stream(
         }
         state.ground = Ground::new(&map);
         state.material = Some(materials.add(blade_material(images.add(blades()))));
+        if cfg!(target_os = "macos") && *detail != scene::Detail::Performance {
+            // The first close grass patch can arrive long after the map
+            // loads. Compile its wind shader with the same vertex layout.
+            let sample = Mesh::from(Rectangle::new(0.01, 0.01))
+                .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, vec![[1.; 4]; 4]);
+            let material = winds.add(close_material());
+            commands
+                .entity(eye)
+                .with_child(scene::warmup(meshes.add(sample), material.clone()));
+            state.blades = Some(material);
+        }
     }
     let Some(material) = state.material.clone() else {
         return;
@@ -129,13 +141,9 @@ pub(super) fn stream(
         if let Some(p) = nearest {
             let mesh = patch::<true>(&map, p, &state.ground);
             let entity = mesh.map(|mesh| {
-                let mat = state.blades.get_or_insert_with(|| {
-                    let mut mat = foliage::hedge_material();
-                    mat.base.double_sided = false;
-                    mat.base.reflectance = GRASS_REFLECTANCE;
-                    mat.base.perceptual_roughness = 1.;
-                    winds.add(mat)
-                });
+                let mat = state
+                    .blades
+                    .get_or_insert_with(|| winds.add(close_material()));
                 commands
                     .spawn((
                         Mesh3d(meshes.add(mesh)),
@@ -169,6 +177,14 @@ pub(super) fn stream(
         });
         state.tiles.insert(p, entity);
     }
+}
+
+fn close_material() -> foliage::Hedge {
+    let mut mat = foliage::hedge_material();
+    mat.base.double_sided = false;
+    mat.base.reflectance = GRASS_REFLECTANCE;
+    mat.base.perceptual_roughness = 1.;
+    mat
 }
 
 /// Cut-out grass blades: fully rough, with the matte reflectance, so a

@@ -761,12 +761,12 @@ fn hit_direction_tracks_view_rotation() {
 pub fn setup(
     window: Single<&Window>,
     detail: Res<Detail>,
+    (wardrobe, assets): (Res<garment::Wardrobe>, Res<AssetServer>),
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))] hidden: Res<HiddenScenery>,
     mut images: ResMut<Assets<Image>>,
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
-    assets: Res<AssetServer>,
 ) {
     // Diagnostics sit centred along the bottom edge.
     commands
@@ -866,11 +866,7 @@ pub fn setup(
     ));
     let flash_assets = muzzle_flash::init_assets(&mut meshes, &mut materials, &mut images);
     commands.insert_resource(flash_assets.clone());
-    commands.insert_resource(wounds::init_assets(
-        &mut meshes,
-        &mut materials,
-        &mut images,
-    ));
+    let wounds = wounds::init_assets(&mut meshes, &mut materials, &mut images);
     let mut camera = commands.spawn((
         Camera3d::default(),
         bevy::light::VolumetricFog {
@@ -910,6 +906,20 @@ pub fn setup(
     }
     camera.with_children(|cam| {
         muzzle_flash::prewarm(cam, &flash_assets);
+        if cfg!(target_os = "macos") {
+            // Both depth biases of the wound decals need a Metal pipeline.
+            cam.spawn(warmup(
+                wounds.quad.clone(),
+                wounds.fabric_materials[0].clone(),
+            ));
+            cam.spawn(warmup(
+                wounds.soak_quad.clone(),
+                wounds.soak_materials[0].clone(),
+            ));
+            impacts::prewarm(cam, &mut meshes, &mut materials);
+            wardrobe.prewarm(cam);
+            cam.spawn(warm_flash_shadows());
+        }
         cam.spawn((Rifle, Transform::default(), Visibility::default()))
             .with_children(|gun| {
                 kit::view(gun, &assets);
@@ -922,6 +932,7 @@ pub fn setup(
         ))
         .with_children(|pair| binoculars::model(pair, &assets, true));
     });
+    commands.insert_resource(wounds);
     commands.spawn((
         cascade_config(*detail, false),
         bevy::light::VolumetricLight,
@@ -1543,9 +1554,28 @@ fn warm_embassy(
 #[derive(Component)]
 pub(super) struct Warmup(u8);
 
+/// A point light requires six shadow views. Let Metal compile their mesh
+/// variants while loading. Reach beyond the muzzle so nearby scenery and
+/// players contribute, but emit no light and retire it with the samples.
+fn warm_flash_shadows() -> impl Bundle {
+    (
+        Warmup(8),
+        PointLight {
+            intensity: 0.,
+            range: 28.,
+            shadow_maps_enabled: true,
+            ..default()
+        },
+        Transform::from_xyz(0., 0., -1.),
+    )
+}
+
 /// The sample stays behind the camera. It must reach the render queue
 /// without casting a shadow or putting a pixel on screen.
-pub(super) fn warmup(mesh: Handle<Mesh>, material: Handle<StandardMaterial>) -> impl Bundle {
+pub(super) fn warmup<M: bevy::pbr::Material>(
+    mesh: Handle<Mesh>,
+    material: Handle<M>,
+) -> impl Bundle {
     (
         Warmup(8),
         Mesh3d(mesh),
@@ -6197,7 +6227,7 @@ mod tests {
     }
 
     #[test]
-    fn embassy_warmup_stays_behind_the_camera_and_leaves_no_draws() {
+    fn warmup_meshes_stay_behind_the_camera_and_no_light_or_draws_remain() {
         use bevy::camera::visibility::{NoFrustumCulling, VisibilityRange};
         use bevy::ecs::system::RunSystemOnce;
         use bevy::light::NotShadowCaster;
@@ -6210,13 +6240,21 @@ mod tests {
             .spawn(Camera3d::default())
             .with_children(|cam| {
                 warm_embassy(cam, &mut meshes, &mut materials);
+                cam.spawn(warm_flash_shadows());
             })
             .id();
         world.flush();
         let samples = world.get::<Children>(camera).unwrap();
-        assert_eq!(samples.len(), 3);
+        assert_eq!(samples.len(), 4);
+        let mut lights = 0;
         for id in samples.iter() {
             let sample = world.entity(id);
+            if let Some(light) = sample.get::<PointLight>() {
+                assert_eq!(light.intensity, 0.);
+                assert!(light.shadow_maps_enabled);
+                lights += 1;
+                continue;
+            }
             assert!(sample.contains::<NoFrustumCulling>());
             assert!(sample.contains::<NotShadowCaster>());
             assert!(sample.get::<Transform>().unwrap().translation.z > 0.);
@@ -6235,6 +6273,7 @@ mod tests {
                 );
             }
         }
+        assert_eq!(lights, 1);
         for _ in 0..8 {
             world.run_system_once(finish_warmup).unwrap();
         }

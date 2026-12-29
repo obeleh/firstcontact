@@ -116,6 +116,26 @@ pub(super) struct Scars {
     slots: Vec<Entity>,
 }
 
+fn scar_material() -> StandardMaterial {
+    StandardMaterial {
+        perceptual_roughness: 1.,
+        depth_bias: 1.,
+        ..default()
+    }
+}
+
+pub(super) fn prewarm(
+    camera: &mut ChildSpawnerCommands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+) {
+    // All surfaces share this vertex layout and depth bias.
+    camera.spawn(scene::warmup(
+        meshes.add(Surface::Stone.scar()),
+        materials.add(scar_material()),
+    ));
+}
+
 pub(super) fn draw(
     mut commands: Commands,
     c: Res<Controls>,
@@ -168,13 +188,7 @@ pub(super) fn draw(
                 .clone();
             let material = scars
                 .material
-                .get_or_insert_with(|| {
-                    materials.add(StandardMaterial {
-                        perceptual_roughness: 1.,
-                        depth_bias: 1.,
-                        ..default()
-                    })
-                })
+                .get_or_insert_with(|| materials.add(scar_material()))
                 .clone();
             (mesh, material)
         };
