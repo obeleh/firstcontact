@@ -147,6 +147,9 @@ fn main() -> std::io::Result<()> {
             )
         }
         #[cfg(feature = "client")]
+        // Started by the menu to run a game the player hosts.
+        Some("--host") => net::hosting::main(),
+        #[cfg(feature = "client")]
         Some("--connect") => {
             client::run(
                 Some(net::Client::with_latency(&address, latency)?),

@@ -701,7 +701,8 @@ mod tests {
                     fs::remove_dir_all("cache").unwrap();
                 }
                 let mut seen = Vec::<Progress>::new();
-                let mut client = crate::net::Client::join(&address, 0, |p| seen.push(p)).unwrap();
+                let mut client =
+                    crate::net::Client::join(&address, 0, None, |p| seen.push(p)).unwrap();
                 let last = *seen.last().unwrap();
                 assert_eq!(last.percent, if expected { 100 } else { 0 });
                 // #183: each join reports its stages in order, and a

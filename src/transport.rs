@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const VERSION: &[u8] = b"FC71";
+pub(super) const VERSION: &[u8] = b"FC72";
 /// Most map slugs a client keeps from one map list.
 pub(super) const MAX_MAPS: usize = 256;
 /// Largest snapshot sent as one datagram; bigger ones go over TCP.
@@ -78,6 +78,8 @@ pub(super) enum Request {
     Maps,
     Edit(super::editing::Request),
     Movement(super::kill_view::Clip),
+    /// Proof of knowing a private game's password or join code.
+    Unlock([u8; 32]),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -123,6 +125,10 @@ pub(super) enum Reply {
     /// Every spinner's state, when a shot, a body or a new round changes it
     /// in a way the client cannot foresee (#851).
     Spins(crate::sim::spinners::SpinStates),
+    /// A private game asks for proof over this nonce before any map.
+    Locked(super::hosting::Nonce),
+    /// The password or join code was wrong.
+    Refused(String),
     Editing(bool),
     EditDenied(String),
     Edited([u8; 32], Vec<u8>),
@@ -367,7 +373,14 @@ impl Channel {
     }
     // FC07 requires Welcome as the first message so the client can validate
     // the shared map revision before any gameplay state arrives.
-    pub fn welcome(&mut self, wire: &mut Wire) -> io::Result<(super::Level, usize, [u8; 32])> {
+    /// Waits for the map handshake, answering a private game with `secret`.
+    /// Without the right one the error is a `PermissionDenied`.
+    pub fn welcome(
+        &mut self,
+        wire: &mut Wire,
+        secret: Option<&str>,
+    ) -> io::Result<(super::Level, usize, [u8; 32])> {
+        let denied = |text| io::Error::new(io::ErrorKind::PermissionDenied, text);
         loop {
             match wire.receive::<Reply>(32768)? {
                 Some(Reply::Welcome(level, slot, revision))
@@ -378,6 +391,12 @@ impl Channel {
                 Some(Reply::Welcome(..)) => return Err(io::Error::other("invalid spawn slot")),
                 // A full server says so instead of seating the player.
                 Some(Reply::Notice(text)) => return Err(io::Error::other(text)),
+                Some(Reply::Locked(nonce)) => {
+                    let secret =
+                        secret.ok_or_else(|| denied("This server needs a password.".to_owned()))?;
+                    wire.send(&Request::Unlock(super::hosting::answer(secret, &nonce)))?;
+                }
+                Some(Reply::Refused(text)) => return Err(denied(text)),
                 Some(_) => {
                     return Err(io::Error::other(
                         "server did not send a map handshake; update the client preview",

@@ -4,7 +4,7 @@
 //! admin rights it asks for the admin password (default `admin`) and sends
 //! `/login`. Admins see the current map, mode, match phase and player counts,
 //! with buttons to force start/restart/end the match (#35), add or remove
-//! bots (#59), pick a map from a dropdown (#92), kick players and change the
+//! bots (#59), pick a map from a list (#92), kick players and change the
 //! admin password. Disruptive actions need a second click. Every server action
 //! is a server command, so the server enforces permissions.
 //!
@@ -12,9 +12,9 @@
 //! requires password verification on the current connection. Offline, F5
 //! offers reveal, calibration and range reset.
 
-use super::{Controls, browser, hud_style, scene, settings};
+use super::{Controls, browser, hud_style, pick_list, scene, settings};
 use crate::client::hud_style::Button;
-use crate::net::radar::EnemyMap;
+use crate::net::radar::{EnemyMap, Sense};
 use crate::net::{self, Match, Phase, Score};
 use crate::sim::tuning::{Knob, Tuning};
 use crate::sim::{Player, Range};
@@ -23,7 +23,6 @@ use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::prelude::*;
 use std::time::{Duration, Instant};
 
-const MAP_PAGE: usize = 4;
 const MODES: [(&str, &str); 5] = [
     ("deathmatch", "Deathmatch"),
     ("team", "Team Deathmatch"),
@@ -48,11 +47,13 @@ const ORDER_GAP: Duration = Duration::from_millis(1100);
 /// Times a time of day or a tuning is sent before the menu gives up on it.
 const TIME_SENDS: u8 = 3;
 
-/// The menu's pages: running the match, and testing the game.
+/// The menu's pages: running the match, where and when it is played, and
+/// testing the game.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tab {
     #[default]
     Match,
+    World,
     Diagnostics,
 }
 
@@ -72,8 +73,10 @@ pub enum AdminAction {
     Heal,
     MatchStart,
     Iff(net::Iff),
-    /// Which enemies the minimap shows.
-    EnemyMap(EnemyMap),
+    /// Tick or clear one way the minimap learns of enemies.
+    Sense(Sense),
+    /// Tick or clear them all.
+    Senses(bool),
     TimeOfDay(TimeOfDay),
     /// Move the clock one step back or on through the day.
     Earlier,
@@ -96,14 +99,8 @@ pub enum AdminAction {
     Skill(u8),
     RemoveBot,
     RemoveAllBots,
-    /// Open or close the mode dropdown.
-    Modes,
     PickMode(&'static str),
-    /// Open or close the map dropdown.
-    Maps,
     Pick(usize),
-    PreviousMaps,
-    NextMaps,
     /// Go to the picked map, mode or both, in one restart.
     Switch,
     EditMap,
@@ -243,6 +240,7 @@ impl AdminAction {
     pub fn label(self) -> &'static str {
         match self {
             Self::Tab(Tab::Match) => "Match",
+            Self::Tab(Tab::World) => "Map, Mode & Environment",
             Self::Tab(Tab::Diagnostics) => "Diagnostics",
             Self::Type(knob) => knob.label(),
             Self::ResetTuning => "Reset to Defaults",
@@ -255,7 +253,9 @@ impl AdminAction {
             Self::Clock => "Clock",
             Self::Weather(weather) => weather.label(),
             Self::Iff(mode) => mode.label(),
-            Self::EnemyMap(mode) => mode.label(),
+            Self::Sense(sense) => sense.label(),
+            Self::Senses(true) => "All ON",
+            Self::Senses(false) => "All OFF",
             Self::Freeze(0) => "Off",
             Self::Freeze(5) => "5s",
             Self::Freeze(10) => "10s",
@@ -282,15 +282,11 @@ impl AdminAction {
             Self::Skill(_) => "5",
             Self::RemoveBot => "- Remove Bot",
             Self::RemoveAllBots => "Remove All Bots",
-            Self::Modes => "Mode",
             Self::PickMode(slug) => MODES
                 .iter()
                 .find(|(s, _)| *s == slug)
                 .map_or(slug, |(_, label)| *label),
-            Self::Maps => "Map",
             Self::Pick(_) => "Pick map",
-            Self::NextMaps => "Next",
-            Self::PreviousMaps => "Prev",
             Self::Switch => "Apply Map & Mode",
             Self::EditMap => "Toggle Edit (F7)",
             Self::Kick(_) => "Kick",
@@ -355,6 +351,12 @@ enum TestOrder {
     Heal,
 }
 
+/// What the minimap should show, on its way to the server.
+struct PendingMinimap {
+    shown: EnemyMap,
+    sends: u8,
+}
+
 /// A time of day on its way to the server.
 struct PendingTime {
     time: TimeOfDay,
@@ -367,14 +369,11 @@ pub(super) struct ServerControls {
     pub tab: Tab,
     pub pending_confirm: Option<AdminAction>,
     pub feedback: String,
-    /// The mode picked in the dropdown, if it differs from the current one.
+    /// The mode picked in the list, if it differs from the current one.
     pub mode_choice: Option<&'static str>,
-    pub modes_open: bool,
-    /// The map picked in the dropdown, if it differs from the current one.
+    /// The map picked in the list, if it differs from the current one.
     pub choice: Option<String>,
     maps: Vec<String>,
-    map_start: usize,
-    pub maps_open: bool,
     /// Player ids behind the kick rows, top to bottom.
     pub roster: Vec<(u64, String)>,
     /// Whether the new-password field is showing.
@@ -386,6 +385,9 @@ pub(super) struct ServerControls {
     /// The server's time of day, and the one asked of it.
     live_time: TimeOfDay,
     pending_time: Option<PendingTime>,
+    /// What the server's minimap shows, and what was asked of it.
+    live_minimap: EnemyMap,
+    pending_minimap: Option<PendingMinimap>,
     /// The tuned value being typed.
     tuned: Option<Knob>,
     /// The tuning and endless ammunition in force, and what was asked.
@@ -414,17 +416,19 @@ impl ServerControls {
             .as_ref()
             .is_some_and(|s| s == current || !maps.contains(s))
         {
-            self.choice = None;
+            let running = self.choice.take().as_deref() == Some(current);
             if self.pending_confirm == Some(AdminAction::Switch) {
                 self.pending_confirm = None;
                 self.feedback.clear();
+            }
+            if running {
+                self.describe_running(&super::match_lobby::map_label(current));
             }
         }
         if self.maps == maps {
             return false;
         }
         self.maps = maps.to_vec();
-        self.map_start = 0;
         true
     }
 
@@ -435,6 +439,15 @@ impl ServerControls {
         self.timing = false;
         self.tuned = None;
         self.typed.clear();
+    }
+
+    /// The picked map or mode, `name`, is the one in force.
+    fn describe_running(&mut self, name: &str) {
+        if self.choice.is_some() || self.mode_choice.is_some() {
+            self.describe_switch();
+        } else {
+            self.feedback = format!("{name} is running.");
+        }
     }
 
     /// Say what `Apply Map & Mode` would now do.
@@ -468,23 +481,13 @@ impl ServerControls {
                 self.open = false;
                 return None;
             }
-            AdminAction::Modes => {
-                self.modes_open = !self.modes_open;
-                if self.modes_open {
-                    self.maps_open = false;
-                }
-                return None;
-            }
             AdminAction::PickMode(slug) => {
                 self.mode_choice = Some(slug);
-                self.modes_open = false;
                 self.describe_switch();
                 return None;
             }
             AdminAction::Tab(tab) => {
                 self.tab = tab;
-                self.modes_open = false;
-                self.maps_open = false;
                 self.stop_typing();
                 return None;
             }
@@ -535,26 +538,8 @@ impl ServerControls {
                 self.feedback = "Restoring your health.".into();
                 return None;
             }
-            AdminAction::Maps => {
-                self.maps_open = !self.maps_open;
-                if self.maps_open {
-                    self.modes_open = false;
-                }
-                return None;
-            }
-            AdminAction::PreviousMaps => {
-                self.map_start = self.map_start.saturating_sub(MAP_PAGE);
-                return None;
-            }
-            AdminAction::NextMaps => {
-                if self.map_start + MAP_PAGE < self.maps.len() {
-                    self.map_start += MAP_PAGE;
-                }
-                return None;
-            }
             AdminAction::Pick(index) => {
                 self.choice = Some(self.maps.get(index)?.clone());
-                self.maps_open = false;
                 self.describe_switch();
                 return None;
             }
@@ -583,7 +568,7 @@ impl ServerControls {
                 (Some(map), None) => format!("/map {map}"),
                 (None, Some(mode)) => format!("/mode {mode}"),
                 (None, None) => {
-                    self.feedback = "Pick another map or mode in the dropdowns first.".into();
+                    self.feedback = "Pick another map or mode in the lists first.".into();
                     return None;
                 }
             },
@@ -621,7 +606,14 @@ impl ServerControls {
             }
             AdminAction::Weather(weather) => format!("/weather {}", weather.slug()),
             AdminAction::Iff(mode) => format!("/iff {}", mode.label()),
-            AdminAction::EnemyMap(mode) => format!("/minimap {}", mode.slug()),
+            AdminAction::Sense(sense) => {
+                self.ask_minimap(self.shown_minimap().toggled(sense));
+                return None;
+            }
+            AdminAction::Senses(on) => {
+                self.ask_minimap(if on { EnemyMap::ON } else { EnemyMap::OFF });
+                return None;
+            }
             AdminAction::Freeze(seconds) => format!("/freeze {seconds}"),
             AdminAction::TimeLimit(0) => "/timelimit off".into(),
             AdminAction::TimeLimit(minutes) => format!("/timelimit {minutes}"),
@@ -691,6 +683,43 @@ impl ServerControls {
             "/time {}",
             pending.time.name().to_ascii_lowercase()
         ))
+    }
+
+    /// What the minimap boxes show: what was asked for, else the server's.
+    fn shown_minimap(&self) -> EnemyMap {
+        self.pending_minimap
+            .as_ref()
+            .map_or(self.live_minimap, |pending| pending.shown)
+    }
+
+    fn ask_minimap(&mut self, shown: EnemyMap) {
+        self.feedback = format!("Enemies on the minimap: {}", shown.label());
+        self.pending_minimap = Some(PendingMinimap { shown, sends: 0 });
+    }
+
+    /// Follow what the server's minimap shows. Returns the command that asks
+    /// for the pending change, once the server will take another command.
+    fn due_minimap(&mut self, live: EnemyMap, now: Instant) -> Option<String> {
+        self.live_minimap = live;
+        let pending = self.pending_minimap.as_mut()?;
+        if self
+            .last_order
+            .is_some_and(|last| now.duration_since(last) < ORDER_GAP)
+        {
+            return None;
+        }
+        if pending.shown == live {
+            self.pending_minimap = None;
+            return None;
+        }
+        if pending.sends == TIME_SENDS {
+            self.pending_minimap = None;
+            self.feedback = "The server did not change the minimap.".into();
+            return None;
+        }
+        pending.sends += 1;
+        self.last_order = Some(now);
+        Some(format!("/minimap {}", pending.shown.slug()))
     }
 
     /// The tuned values the menu shows: those asked for, else the server's.
@@ -953,13 +982,9 @@ pub(super) struct StatusDetail;
 pub(super) struct FeedbackText;
 #[derive(Component)]
 pub(super) struct FieldText(Field);
+/// A page of the admin view.
 #[derive(Component)]
-pub(super) enum DropdownLabel {
-    Mode,
-    Map,
-}
-#[derive(Component)]
-pub(super) struct ModeList;
+pub(super) struct Page(Tab);
 #[derive(Component)]
 pub(super) struct MapList;
 #[derive(Component)]
@@ -1026,7 +1051,7 @@ fn selected(
         AdminAction::Weather(weather) => weather == environment.weather,
         AdminAction::Skill(level) => level == skill,
         AdminAction::Iff(mode) => mode == iff,
-        AdminAction::EnemyMap(mode) => mode == enemy_map,
+        AdminAction::Sense(sense) => enemy_map.has(sense),
         AdminAction::Freeze(seconds) => game.is_some_and(|g| g.freeze == seconds),
         AdminAction::TeamKills(kills) => {
             game.is_some_and(|g| g.mode == net::GameMode::Team && g.limit == i32::from(kills))
@@ -1054,7 +1079,7 @@ fn roster_name(name: &str, id: u64) -> String {
     format!("{name}  (id {id})")
 }
 
-fn label(text: &str, size: f32, color: Color) -> impl Bundle {
+pub(super) fn label(text: &str, size: f32, color: Color) -> impl Bundle {
     (
         Text::new(text),
         TextFont {
@@ -1100,18 +1125,10 @@ fn btn(action: AdminAction, accent: Color) -> impl Bundle {
 
 /// A smaller button for one choice among several.
 fn chip(action: AdminAction, accent: Color) -> impl Bundle {
-    named_chip(action, accent, action.label())
-}
-
-fn named_chip(action: AdminAction, accent: Color, name: &str) -> impl Bundle {
     // Keep these choices on as few lines as they fit, beside their label.
     let inset = if matches!(
         action,
-        AdminAction::Iff(_)
-            | AdminAction::EnemyMap(_)
-            | AdminAction::TimeOfDay(_)
-            | AdminAction::TeamKills(_)
-            | AdminAction::CustomKills
+        AdminAction::Iff(_) | AdminAction::TeamKills(_) | AdminAction::CustomKills
     ) {
         5
     } else {
@@ -1127,7 +1144,7 @@ fn named_chip(action: AdminAction, accent: Color, name: &str) -> impl Bundle {
         },
         BackgroundColor(BUTTON_BACKGROUND),
         BorderColor::all(accent),
-        children![label(name, 12., hud_style::MENU_TEXT)],
+        children![label(action.label(), 12., hud_style::MENU_TEXT)],
     )
 }
 
@@ -1252,23 +1269,29 @@ fn knob_row(parent: &mut ChildSpawnerCommands, knob: Knob, muted: Color, accent:
 
 /// An option with a box to tick.
 fn check(action: AdminAction, accent: Color) -> impl Bundle {
+    // The minimap's three boxes share one line beside their label.
+    let (inset, size) = if matches!(action, AdminAction::Sense(_)) {
+        (UiRect::axes(px(5), px(4)), 11.)
+    } else {
+        (UiRect::axes(px(10), px(6)), 13.)
+    };
     (
         Button,
         ControlBtn(action),
         Node {
-            padding: UiRect::axes(px(10), px(6)),
+            padding: inset,
             border: UiRect::all(px(1.)),
             flex_shrink: 0.,
             ..default()
         },
         BackgroundColor(BUTTON_BACKGROUND),
         BorderColor::all(accent),
-        children![(CheckText(action), label("", 13., hud_style::MENU_TEXT))],
+        children![(CheckText(action), label("", size, hud_style::MENU_TEXT))],
     )
 }
 
 /// A section title with a rule under it.
-fn heading(text: &str, color: Color) -> impl Bundle {
+pub(super) fn heading(text: &str, color: Color) -> impl Bundle {
     (
         label(text, 12., color),
         Node {
@@ -1282,7 +1305,7 @@ fn heading(text: &str, color: Color) -> impl Bundle {
 }
 
 /// A labelled row of choices that wraps rather than overflow its column.
-fn setting(
+pub(super) fn setting(
     parent: &mut ChildSpawnerCommands,
     name: &str,
     muted: Color,
@@ -1309,7 +1332,7 @@ fn setting(
 }
 
 /// One of the admin view's two columns.
-fn column() -> Node {
+pub(super) fn column() -> Node {
     Node {
         flex_direction: FlexDirection::Column,
         // The tallest mode, Team Deathmatch, still fits 720 px.
@@ -1321,7 +1344,7 @@ fn column() -> Node {
     }
 }
 
-fn row() -> Node {
+pub(super) fn row() -> Node {
     Node {
         column_gap: px(8),
         align_items: AlignItems::Center,
@@ -1380,7 +1403,7 @@ pub(super) fn setup(mut commands: Commands) {
                 row.spawn(chip(AdminAction::Close, calm));
             });
             root.spawn((TabBar, row())).with_children(|row| {
-                for tab in [Tab::Match, Tab::Diagnostics] {
+                for tab in [Tab::Match, Tab::World, Tab::Diagnostics] {
                     row.spawn(btn(AdminAction::Tab(tab), amber));
                 }
             });
@@ -1431,11 +1454,14 @@ pub(super) fn setup(mut commands: Commands) {
                         header.spawn((StatusDetail, label("", 12., muted)));
                     });
                 admin
-                    .spawn(Node {
-                        column_gap: px(24),
-                        align_items: AlignItems::FlexStart,
-                        ..default()
-                    })
+                    .spawn((
+                        Page(Tab::Match),
+                        Node {
+                            column_gap: px(24),
+                            align_items: AlignItems::FlexStart,
+                            ..default()
+                        },
+                    ))
                     .with_children(|columns| {
                         columns.spawn(column()).with_children(|left| {
                             left.spawn(heading("MATCH", amber));
@@ -1459,9 +1485,13 @@ pub(super) fn setup(mut commands: Commands) {
                                 }
                             });
                             setting(left, "ENEMY MINIMAP APPEARANCE", muted, |row| {
-                                for mode in EnemyMap::ALL {
-                                    row.spawn(chip(AdminAction::EnemyMap(mode), calm));
+                                for sense in Sense::ALL {
+                                    row.spawn(check(AdminAction::Sense(sense), calm));
                                 }
+                            });
+                            setting(left, "", muted, |row| {
+                                row.spawn(chip(AdminAction::Senses(true), calm));
+                                row.spawn(chip(AdminAction::Senses(false), calm));
                             });
                             setting(left, "FREEZE TIME", muted, |row| {
                                 for seconds in FREEZE_CHOICES {
@@ -1542,42 +1572,6 @@ pub(super) fn setup(mut commands: Commands) {
                             });
                         });
                         columns.spawn(column()).with_children(|right| {
-                            right.spawn(heading("MAPS & MODE", amber));
-                            // Mode and map dropdowns, applied together
-                            right.spawn(row()).with_children(|row| {
-                                row.spawn(btn(AdminAction::Modes, calm))
-                                    .with_child((DropdownLabel::Mode, label("", 13., amber)));
-                            });
-                            right.spawn((ModeList, dropdown())).with_children(|list| {
-                                for (slug, _) in MODES {
-                                    list.spawn(chip(AdminAction::PickMode(slug), calm));
-                                }
-                            });
-                            // Map dropdown (#92, #109)
-                            right.spawn(row()).with_children(|row| {
-                                row.spawn(btn(AdminAction::Maps, calm))
-                                    .with_child((DropdownLabel::Map, label("", 13., amber)));
-                                row.spawn(btn(AdminAction::EditMap, calm));
-                            });
-                            right.spawn((MapList, dropdown()));
-                            right.spawn(row()).with_children(|row| {
-                                row.spawn(btn(AdminAction::Switch, warn));
-                            });
-                            setting(right, "TIME OF DAY", muted, |row| {
-                                for time in TimeOfDay::ALL {
-                                    row.spawn(chip(AdminAction::TimeOfDay(time), calm));
-                                }
-                            });
-                            setting(right, "CLOCK", muted, |row| {
-                                row.spawn(chip(AdminAction::Earlier, calm));
-                                row.spawn(clock_field(calm));
-                                row.spawn(chip(AdminAction::Later, calm));
-                            });
-                            setting(right, "WEATHER", muted, |row| {
-                                for weather in Weather::ALL {
-                                    row.spawn(chip(AdminAction::Weather(weather), calm));
-                                }
-                            });
                             // Players (#109): each Kick sits in line with its name.
                             right.spawn((PlayersLabel, heading("PLAYERS", amber)));
                             // Rows sit close, so a full server still fits 720 px.
@@ -1609,6 +1603,75 @@ pub(super) fn setup(mut commands: Commands) {
                                             ));
                                             row.spawn(chip(AdminAction::Kick(i), warn));
                                         });
+                                }
+                            });
+                        });
+                    });
+                admin
+                    .spawn((
+                        Page(Tab::World),
+                        Node {
+                            column_gap: px(16),
+                            align_items: AlignItems::FlexStart,
+                            ..default()
+                        },
+                    ))
+                    .with_children(|columns| {
+                        // Map and mode wait for one Apply: they share a restart.
+                        columns
+                            .spawn(Node {
+                                flex_grow: 2.,
+                                ..column()
+                            })
+                            .with_children(|pair| {
+                                pair.spawn(Node {
+                                    column_gap: px(16),
+                                    ..default()
+                                })
+                                .with_children(|lists| {
+                                    lists.spawn(column()).with_children(|side| {
+                                        side.spawn(heading("MODE", amber));
+                                        pick_list::list(side, (), |list| {
+                                            for (slug, name) in MODES {
+                                                let act = AdminAction::PickMode(slug);
+                                                list.spawn((
+                                                    ControlBtn(act),
+                                                    pick_list::item(name),
+                                                ));
+                                            }
+                                        });
+                                    });
+                                    lists.spawn(column()).with_children(|side| {
+                                        side.spawn(heading("MAP", amber));
+                                        pick_list::list(side, MapList, |_| {});
+                                    });
+                                });
+                                pair.spawn(row()).with_children(|row| {
+                                    row.spawn(btn(AdminAction::Switch, warn));
+                                    row.spawn(btn(AdminAction::EditMap, calm));
+                                });
+                            });
+                        columns.spawn(column()).with_children(|side| {
+                            side.spawn(heading("TIME OF DAY", amber));
+                            pick_list::list(side, (), |list| {
+                                for time in TimeOfDay::ALL {
+                                    let act = AdminAction::TimeOfDay(time);
+                                    list.spawn((ControlBtn(act), pick_list::item(act.label())));
+                                }
+                            });
+                            side.spawn(row()).with_children(|row| {
+                                row.spawn(label("CLOCK", 11., muted));
+                                row.spawn(chip(AdminAction::Earlier, calm));
+                                row.spawn(clock_field(calm));
+                                row.spawn(chip(AdminAction::Later, calm));
+                            });
+                        });
+                        columns.spawn(column()).with_children(|side| {
+                            side.spawn(heading("WEATHER", amber));
+                            pick_list::list(side, (), |list| {
+                                for weather in Weather::ALL {
+                                    let act = AdminAction::Weather(weather);
+                                    list.spawn((ControlBtn(act), pick_list::item(act.label())));
                                 }
                             });
                         });
@@ -1682,18 +1745,6 @@ pub(super) fn setup(mut commands: Commands) {
         });
 }
 
-/// A dropdown's list of choices, closed until its button opens it.
-fn dropdown() -> Node {
-    Node {
-        flex_wrap: FlexWrap::Wrap,
-        column_gap: px(6),
-        row_gap: px(6),
-        margin: UiRect::left(px(12)),
-        display: Display::None,
-        ..default()
-    }
-}
-
 /// Type into the active field. Returns true when Enter submits it.
 fn type_into(
     typed: &mut String,
@@ -1737,8 +1788,8 @@ pub(super) fn update(
         Single<&mut Node, With<Root>>,
         Single<&mut Node, With<LoginView>>,
         Single<&mut Node, With<AdminView>>,
-        Single<&mut Node, With<ModeList>>,
-        Single<(Entity, &mut Node), With<MapList>>,
+        Query<(&Page, &mut Node)>,
+        Single<Entity, With<MapList>>,
         Query<(&PlayerRow, &mut Node)>,
         Query<&mut Node>,
         Query<(&LimitsView, &mut Node)>,
@@ -1746,7 +1797,6 @@ pub(super) fn update(
     mut texts: ParamSet<(
         Query<(&mut Text, Has<StatusDetail>), Or<(With<StatusText>, With<StatusDetail>)>>,
         Single<&mut Text, With<FeedbackText>>,
-        Query<(&DropdownLabel, &mut Text)>,
         Query<(&FieldText, &mut Text, &ChildOf)>,
         Query<(&PlayerName, &mut Text)>,
         Single<&mut Text, With<PlayersLabel>>,
@@ -1792,8 +1842,6 @@ pub(super) fn update(
     }
     if state.open != was_open {
         state.pending_confirm = None;
-        state.modes_open = false;
-        state.maps_open = false;
         state.stop_typing();
     }
 
@@ -1823,7 +1871,6 @@ pub(super) fn update(
         .and_then(net::Client::maps)
         .unwrap_or((&[], crate::sim::maps::id(map.3)));
     let changed = state.sync_maps(maps, current_slug);
-    let start = state.map_start;
     let mut orders = vec![];
     let field = if offline {
         state.tuned.map(Field::Knob)
@@ -1877,11 +1924,18 @@ pub(super) fn update(
     } else {
         Display::Flex
     };
-    nodes.p2().display = if admin && state.tab == Tab::Match {
+    nodes.p2().display = if admin && state.tab != Tab::Diagnostics {
         Display::Flex
     } else {
         Display::None
     };
+    for (page, mut node) in &mut nodes.p3() {
+        node.display = if page.0 == state.tab {
+            Display::Flex
+        } else {
+            Display::None
+        };
+    }
     let Some(link) = link.as_deref_mut() else {
         nodes.p0().display = if state.open {
             Display::Flex
@@ -1909,24 +1963,17 @@ pub(super) fn update(
     let current_mode_slug = mode.slug();
     if state.mode_choice == Some(current_mode_slug) {
         state.mode_choice = None;
+        state.describe_running(mode.label());
     }
-    if changed || start != state.map_start {
-        let entity = nodes.p4().0;
-        let start = state.map_start;
+    if changed {
+        let entity = *nodes.p4();
         commands
             .entity(entity)
             .despawn_related::<Children>()
             .with_children(|list| {
-                let calm = hud_style::BORDER_NORMAL;
-                if start > 0 {
-                    list.spawn(chip(AdminAction::PreviousMaps, calm));
-                }
-                for (index, slug) in state.maps.iter().enumerate().skip(start).take(MAP_PAGE) {
+                for (index, slug) in state.maps.iter().enumerate() {
                     let name = super::match_lobby::map_label(slug);
-                    list.spawn(named_chip(AdminAction::Pick(index), calm, &name));
-                }
-                if start + MAP_PAGE < state.maps.len() {
-                    list.spawn(chip(AdminAction::NextMaps, calm));
+                    list.spawn((ControlBtn(AdminAction::Pick(index)), pick_list::item(&name)));
                 }
             });
     }
@@ -1934,16 +1981,6 @@ pub(super) fn update(
         .maps()
         .map_or(crate::sim::maps::id(map.3), |(_, current)| current);
 
-    nodes.p3().display = if state.modes_open {
-        Display::Flex
-    } else {
-        Display::None
-    };
-    nodes.p4().1.display = if state.maps_open {
-        Display::Flex
-    } else {
-        Display::None
-    };
     for (row, mut node) in &mut nodes.p5() {
         node.display = if row.0 < state.roster.len() {
             Display::Flex
@@ -1962,16 +1999,10 @@ pub(super) fn update(
     }
     let picked_mode = state.mode_choice.unwrap_or(current_mode_slug);
     let picked_map = state.choice.as_deref().unwrap_or(current_slug);
-    for (kind, mut text) in &mut texts.p2() {
-        text.0 = match kind {
-            DropdownLabel::Mode => format!(": {}  [v]", AdminAction::PickMode(picked_mode).label()),
-            DropdownLabel::Map => format!(": {}  [v]", super::match_lobby::map_label(picked_map)),
-        };
-    }
     let active = state.field(admin);
     let masked = format!("{}_", "*".repeat(state.typed.len()));
     let mut boxes = vec![];
-    for (FieldText(kind), mut text, parent) in &mut texts.p3() {
+    for (FieldText(kind), mut text, parent) in &mut texts.p2() {
         text.0 = match active {
             // A score is not secret: it shows as typed.
             Some(Field::WinningScore) if *kind == Field::WinningScore => {
@@ -1992,8 +2023,8 @@ pub(super) fn update(
         }
     }
     let skill = state.bot_skill();
-    texts.p6().0 = format!("next bot: {skill}  (1 easiest, 5 hardest)");
-    texts.p7().0 = login_hint(link.lobby_account()).into();
+    texts.p5().0 = format!("next bot: {skill}  (1 easiest, 5 hardest)");
+    texts.p6().0 = login_hint(link.lobby_account()).into();
     let game = link.game();
     for (ControlBtn(action), mut colour) in &mut buttons {
         let shade = if state.pending_confirm == Some(*action) {
@@ -2003,10 +2034,15 @@ pub(super) fn update(
                 *action,
                 game.as_ref(),
                 link.iff(),
-                link.enemy_map(),
+                state.shown_minimap(),
                 skill,
                 link.environment(),
             )
+            || match *action {
+                AdminAction::PickMode(slug) => slug == picked_mode,
+                AdminAction::Pick(i) => state.maps.get(i).is_some_and(|m| m == picked_map),
+                _ => false,
+            }
         {
             LIT
         } else if *action == AdminAction::Switch
@@ -2023,20 +2059,20 @@ pub(super) fn update(
             colour.0 = shade;
         }
     }
-    texts.p5().0 = if state.roster.is_empty() {
+    texts.p4().0 = if state.roster.is_empty() {
         "PLAYERS: nobody else is connected".into()
     } else {
         "PLAYERS".into()
     };
-    for (PlayerName(i), mut text) in &mut texts.p4() {
+    for (PlayerName(i), mut text) in &mut texts.p3() {
         if let Some((id, name)) = state.roster.get(*i) {
             text.0 = roster_name(name, *id);
         }
     }
 }
 
-/// Sends the time the admin stepped or typed, also just after the menu closes,
-/// and shows it on the clock.
+/// Sends the time the admin stepped or typed and the minimap boxes ticked,
+/// also just after the menu closes, and shows the time on the clock.
 pub(super) fn clock(
     mut link: Option<ResMut<net::Client>>,
     mut state: ResMut<ServerControls>,
@@ -2045,9 +2081,14 @@ pub(super) fn clock(
     let admin = |l: &&mut ResMut<net::Client>| l.error.is_none() && !l.retrying() && l.admin();
     let Some(link) = link.as_mut().filter(admin) else {
         state.pending_time = None;
+        state.pending_minimap = None;
         return;
     };
-    if let Some(order) = state.due_time(link.environment().time, Instant::now()) {
+    let now = Instant::now();
+    if let Some(order) = state.due_time(link.environment().time, now) {
+        link.say(order);
+    }
+    if let Some(order) = state.due_minimap(link.enemy_map(), now) {
         link.say(order);
     }
     let shown = state.clock_text();
@@ -2092,6 +2133,7 @@ pub(super) fn diagnostics(
         let on = match action {
             AdminAction::RedImpacts => controls.red_impacts,
             AdminAction::Endless => state.live_endless,
+            AdminAction::Sense(sense) => state.shown_minimap().has(*sense),
             // Ticked at full health; a wound clears it, a click heals again.
             _ => player.health.hp > 0 && !player.health.needs_treatment(),
         };
@@ -2165,18 +2207,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn open_map_pages_follow_updates_and_confirm_by_slug() {
+    fn the_map_list_follows_updates_and_confirms_by_slug() {
         let mut ctrl = ServerControls::default();
-        ctrl.trigger(AdminAction::Maps);
         let mut maps = ["castle", "docks", "embassy", "range", "river"]
             .map(String::from)
             .to_vec();
         assert!(ctrl.sync_maps(&maps, "range"));
-        ctrl.trigger(AdminAction::NextMaps);
-        assert_eq!(ctrl.map_start, 4);
         maps.insert(0, "alley".into());
         assert!(ctrl.sync_maps(&maps, "range"));
-        assert!(ctrl.maps_open);
         ctrl.trigger(AdminAction::Pick(0));
         assert_eq!(ctrl.trigger(AdminAction::Switch), None);
         maps.insert(0, "abbey".into());
@@ -2190,6 +2228,11 @@ mod tests {
         ctrl.sync_maps(&maps, "range");
         assert_eq!(ctrl.choice, None);
         assert_eq!(ctrl.pending_confirm, None);
+        // Picking the map that runs leaves nothing to apply, and says so.
+        ctrl.choice = Some("range".into());
+        ctrl.sync_maps(&maps, "range");
+        assert_eq!(ctrl.choice, None);
+        assert!(ctrl.feedback.ends_with("is running."), "{}", ctrl.feedback);
     }
 
     #[test]
@@ -2203,11 +2246,8 @@ mod tests {
             ctrl.trigger(AdminAction::AddBot).as_deref(),
             Some("/bots add 3")
         );
-        // Switching mode needs a pick from the dropdown, then two clicks.
-        ctrl.trigger(AdminAction::Modes);
-        assert!(ctrl.modes_open);
+        // Switching mode needs a pick from the list, then two clicks.
         ctrl.trigger(AdminAction::PickMode("team"));
-        assert!(!ctrl.modes_open);
         assert_eq!(ctrl.trigger(AdminAction::Switch), None);
         assert_eq!(ctrl.pending_confirm, Some(AdminAction::Switch));
         assert_eq!(
@@ -2217,11 +2257,8 @@ mod tests {
         assert_eq!(ctrl.pending_confirm, None);
 
         // With a map picked as well, one restart changes both.
-        ctrl.trigger(AdminAction::Maps);
-        assert!(ctrl.maps_open);
         ctrl.sync_maps(&["castle".into()], "range");
         ctrl.trigger(AdminAction::Pick(0));
-        assert!(!ctrl.maps_open);
         assert_eq!(ctrl.trigger(AdminAction::Switch), None);
         assert_eq!(ctrl.pending_confirm, Some(AdminAction::Switch));
         assert_eq!(
@@ -2503,19 +2540,34 @@ mod tests {
     }
 
     #[test]
-    fn enemy_minimap_buttons_send_their_mode_and_light_the_live_one() {
-        let mut controls = ServerControls::default();
-        for live in EnemyMap::ALL {
-            let action = AdminAction::EnemyMap(live);
-            let command = controls.trigger(action).unwrap();
-            let word = command.strip_prefix("/minimap ").unwrap();
-            assert_eq!(EnemyMap::parse(word), Some(live));
-            for mode in EnemyMap::ALL {
-                let button = AdminAction::EnemyMap(mode);
-                let lit = selected(button, None, net::Iff::Off, live, 3, default());
-                assert_eq!(lit, mode == live);
-            }
+    fn minimap_boxes_add_up_and_go_out_as_one_command() {
+        let start = Instant::now();
+        let ms = |n| start + Duration::from_millis(n);
+        let mut ctrl = ServerControls::default();
+        assert_eq!(ctrl.due_minimap(EnemyMap::ON, ms(0)), None);
+        ctrl.trigger(AdminAction::Sense(Sense::Noise));
+        let sent = ctrl.due_minimap(EnemyMap::ON, ms(0)).unwrap();
+        assert_eq!(sent, "/minimap los+sensor");
+        let live = EnemyMap::parse("los+sensor").unwrap();
+        // Two more boxes within the second show at once and are not lost.
+        ctrl.trigger(AdminAction::Sense(Sense::Sight));
+        ctrl.trigger(AdminAction::Sense(Sense::Noise));
+        assert_eq!(ctrl.due_minimap(live, ms(500)), None);
+        let shown = ctrl.shown_minimap();
+        assert_eq!(Sense::ALL.map(|s| shown.has(s)), [false, true, true]);
+        for sense in Sense::ALL {
+            let action = AdminAction::Sense(sense);
+            let lit = selected(action, None, net::Iff::Off, shown, 3, default());
+            assert_eq!(lit, shown.has(sense));
         }
+        let sent = ctrl.due_minimap(live, ms(1100));
+        assert_eq!(sent.as_deref(), Some("/minimap noise+sensor"));
+        for (on, want, at) in [(false, "/minimap off", 2200), (true, "/minimap all", 3300)] {
+            ctrl.trigger(AdminAction::Senses(on));
+            assert_eq!(ctrl.due_minimap(shown, ms(at)).as_deref(), Some(want));
+        }
+        assert_eq!(ctrl.due_minimap(EnemyMap::ON, ms(4400)), None);
+        assert!(ctrl.pending_minimap.is_none());
     }
 
     #[test]
