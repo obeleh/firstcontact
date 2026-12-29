@@ -3361,7 +3361,13 @@ fn spawn_details(
                 commands.commands_mut(),
                 material.id(),
                 texture,
-                prop_texture_period(prop),
+                // The temple's dressed stone carries its own shape; the
+                // concrete scan's full pitting read as orange peel on it.
+                if visuals.name == "temple" && m.texture == Some(Texture::Concrete) {
+                    prop_texture_period(prop) * 2.5
+                } else {
+                    prop_texture_period(prop)
+                },
             );
         }
         if cells.is_some() && prop.sway.is_none() && groups.surface(prop, &material) {
@@ -3459,7 +3465,11 @@ fn spawn_details(
                 water.generate_tangents().expect("projected box has UVs");
                 meshes.add(water)
             }
-            Shape::Box if visuals.name == "temple" && m.texture == Some(Texture::Concrete) => {
+            Shape::Box
+                if visuals.name == "temple"
+                    && matches!(m.texture, Some(Texture::Concrete | Texture::Limewash)) =>
+            {
+                let plaster = m.texture == Some(Texture::Limewash);
                 let r = prop.texture_repeats.unwrap_or([1.; 3]);
                 let size = Vec3::from_array(prop.size).abs();
                 tiled
@@ -3468,7 +3478,7 @@ fn spawn_details(
                         r[1].to_bits() ^ size.x.to_bits().rotate_left(7),
                         r[2].to_bits() ^ size.y.to_bits().rotate_left(13) ^ size.z.to_bits().rotate_left(19),
                     ])
-                    .or_insert_with(|| meshes.add(dressed_stone(size, Vec3::from_array(r))))
+                    .or_insert_with(|| meshes.add(dressed_stone(size, Vec3::from_array(r), plaster)))
                     .clone()
             }
             Shape::Box => prop.texture_repeats.map_or_else(
@@ -4200,10 +4210,14 @@ pub(super) fn tiled_cylinder(mut mesh: Mesh, repeats: Vec2) -> Mesh {
 /// rounded arrises, chipped edges and a slightly uneven face, with darker
 /// grime in the arrises and on the lower edge. Faces are mapped like
 /// [`tiled_box`] so the texture scale is unchanged.
-fn dressed_stone(size: Vec3, repeats: Vec3) -> Mesh {
+///
+/// A `plaster` wall instead keeps crisp arrises and a fine grid, so rain
+/// stains can run down from its coping and damp can rise at its foot.
+fn dressed_stone(size: Vec3, repeats: Vec3, plaster: bool) -> Mesh {
     use bevy::mesh::{Indices, PrimitiveTopology};
     let h = size * 0.5;
-    let r = (0.045f32).min(h.min_element() * 0.45);
+    let r = (if plaster { 0.015f32 } else { 0.045 }).min(h.min_element() * 0.45);
+    let step = if plaster { 0.1 } else { 0.3 };
     let hash = |p: Vec3| {
         let q = (p * 37.).floor();
         let n = (q.x * 127.1 + q.y * 311.7 + q.z * 74.7).sin() * 43758.547;
@@ -4213,7 +4227,7 @@ fn dressed_stone(size: Vec3, repeats: Vec3) -> Mesh {
     // every 0.3 m for the uneven face.
     let lines = |half: f32| {
         let inner = half - r;
-        let n = ((2. * inner) / 0.3).ceil().max(1.) as usize;
+        let n = ((2. * inner) / step).ceil().max(1.) as usize;
         let mut v = vec![-half];
         v.extend((0..=n).map(|k| -inner + 2. * inner * k as f32 / n as f32));
         v.push(half);
@@ -4237,7 +4251,7 @@ fn dressed_stone(size: Vec3, repeats: Vec3) -> Mesh {
                     let edge = 1. - n[axis].abs();
                     // Chips bite into the arrises; the face itself only
                     // undulates by millimetres.
-                    let bite = if edge > 0.01 { 0.028 * hash(p).powi(2) } else { 0. };
+                    let bite = if edge > 0.01 && !plaster { 0.028 * hash(p).powi(2) } else { 0. };
                     let rise = 0.006 * (hash(p * 0.31 + 5.) - 0.5);
                     let q = c + n * (r - bite + rise);
                     pos.push((q / size).to_array());
@@ -4256,7 +4270,20 @@ fn dressed_stone(size: Vec3, repeats: Vec3) -> Mesh {
                         [n0.z * v.x, -v.y]
                     });
                     let low = 1. - ((p.y + h.y) / 0.18).clamp(0., 1.);
-                    let shade = (1. - 0.22 * edge - 0.18 * low) * (0.93 + 0.14 * hash(p * 0.13 + 2.));
+                    let mut shade = (1. - 0.22 * edge - 0.18 * low) * (0.93 + 0.14 * hash(p * 0.13 + 2.));
+                    if plaster {
+                        // Rain stains from the coping, one per 10 cm strip,
+                        // each running its own way down; damp at the foot;
+                        // broad patches where the render was renewed.
+                        let across = if axis == 0 { p.z } else { p.x };
+                        let strip = hash(Vec3::new((across / 0.1).floor() * 0.027, 3.1, sign));
+                        let run = 0.25 + 1.6 * strip * strip;
+                        let below = (h.y - p.y) / run;
+                        let stain = if axis == 1 { 0. } else { strip.powf(1.5) * (1. - below).clamp(0., 1.) };
+                        let damp = 1. - ((p.y + h.y) / 0.6).clamp(0., 1.);
+                        let patch = hash(Vec3::new((across / 0.9).floor() * 0.05, (p.y / 0.7).floor() * 0.05, sign));
+                        shade = (1. - 0.55 * stain) * (1. - 0.45 * damp * damp) * (0.84 + 0.26 * patch) * (1. - 0.12 * edge);
+                    }
                     col.push([shade, shade, shade, 1.]);
                 }
             }

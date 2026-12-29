@@ -6942,14 +6942,15 @@ mod temple_tests {
             assert_eq!(map.ground_surface(end), Some("wood"), "{end}");
         }
         // No outer walls: level shots across the deck leave through every
-        // side. Only the sanctum screens north and south of the altar stop
-        // a shot down the centre line, so no line runs the map's length.
+        // side. Only the sanctum screens north and south of the altar, and
+        // the altar's backboard to the east, stop a shot down a centre line,
+        // so no line runs the map's length or perch to perch.
         for along in [-4.675, 0., 4.675] {
             for heading in [(1., 0.), (-1., 0.), (0., 1.), (0., -1.)] {
                 let (u, v): (f32, f32) = (along * f32::abs(heading.1), along * f32::abs(heading.0));
                 let hit = shot(&map, u, v, DECK_TOP + 1.4, heading, 13.);
-                if along == 0. && heading.0 == 0. {
-                    assert!(hit.is_some(), "the sanctum screens stop ({u}, {v}) {heading:?}");
+                if along == 0. && heading != (-1., 0.) {
+                    assert!(hit.is_some(), "the sanctum stops ({u}, {v}) {heading:?}");
                 } else {
                     assert_eq!(hit, None, "({u}, {v}) {heading:?}");
                 }

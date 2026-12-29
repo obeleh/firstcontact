@@ -40,7 +40,7 @@ FOOT = []  # plan points at wall feet: scuffed, bare earth for the terrain tint
 HALF = 75.0  # playable half-width
 EDGE = 175.0  # terrain half-width: a 100 m backdrop beyond the bounds
 
-MOSS = 0x86A664  # mossy ground (soil texture): saturated spring moss, yellow-green in the sun (ref01)
+MOSS = 0x82966C  # mossy ground (soil texture): spring moss, a muted yellow-green (ref01); brighter read acid in the sun
 STONE = 0xADB39C  # grey-green weathered stone (paving texture): damp and lichened, never pale grey
 STONE_MOSS = 0x86A45C
 CEDAR = 0x86735F  # dark, rain-weathered cedar (wood texture): brown-grey, no fresh lacquer
@@ -300,7 +300,7 @@ def slope_height(u, v):
 
 SPAWN_PLAN = [(-8.0, 67.0), (14.0, 67.0), (-8.0, -67.0), (14.0, -67.0)]
 # Reserve pockets: Gold's in the north half, Blue's in the south half.
-POCKET_PLAN = [(62.0, 30.0), (-67.0, 30.0), (62.0, -30.0), (-67.0, -30.0)]
+POCKET_PLAN = [(60.0, 46.0), (-67.0, 46.0), (60.0, -46.0), (-67.0, -46.0)]
 
 
 def ground(u, v):
@@ -1332,6 +1332,20 @@ deco("cylinder", (0, DECK_TOP + 1.33, 0), (0.42, 0.012, 0.42), 0xB1A794, 0.95)
 for k in (-1, 0, 1):
     cylinder_between((k * 0.05, DECK_TOP + 1.32, 0), (k * 0.13, DECK_TOP + 1.64 + 0.03*k, 0),
                      0.018, 0x572F26)
+# A tall cedar backboard stands on the altar behind the censer, with the
+# shrine's bronze mirror on it: it closes the east-west line through the
+# sanctum between the two perches.
+BRONZE_MIRROR = 0x6A5A3A
+_bz = -0.47  # plan u 0.47, the altar's east half
+solid("wood", (0, DECK_TOP + 1.0 + 0.9, _bz), (1.7, 1.8, 0.14), collision_only=True)
+deco("box", (0, DECK_TOP + 1.9, _bz), (1.62, 1.72, 0.1), 0x6E5442, 0.9, texture="wood", repeats=(1.2, 1.3, 0.1))
+for dx in (-0.83, 0.83):
+    deco("box", (dx, DECK_TOP + 1.9, _bz), (0.1, 1.82, 0.16), CEDAR_DARK, 0.9, texture="wood", repeats=(0.1, 1.4, 0.1))
+for dy in (1.02, 2.78):
+    deco("box", (0, DECK_TOP + dy, _bz), (1.78, 0.1, 0.16), CEDAR_DARK, 0.9, texture="wood", repeats=(1.3, 0.1, 0.1))
+deco("box", (0, DECK_TOP + 2.92, _bz), (1.95, 0.08, 0.3), CEDAR_DARK, 0.9, texture="wood", repeats=(1.4, 0.1, 0.2))
+deco("cylinder", (0, DECK_TOP + 2.05, _bz + 0.06), (0.62, 0.03, 0.62), BRONZE_MIRROR, 0.32, 0.85, rot=ROT_X(math.pi / 2))
+deco("cylinder", (0, DECK_TOP + 2.05, _bz + 0.075), (0.5, 0.012, 0.5), 0xB39A6A, 0.22, 0.95, rot=ROT_X(math.pi / 2))
 # The bonsho: a patinated bronze temple bell under its own beam, with a
 # dragon loop, domed crown, cast bands, a lip and a striking boss, and the
 # roped log that rings it.
@@ -1417,7 +1431,7 @@ for k in range(64):
         peb()
         peb()
         continue
-    deco("sphere", (x, WATER_SURFACE - 0.3 * s, z), (s * (1.1 + 0.4 * peb()), s * 0.7, s),
+    deco("sphere", (x, WATER_SURFACE - 0.42 * s, z), (s * (1.1 + 0.4 * peb()), s * 0.7, s),
          tone, 0.5, rot=yaw_q(peb() * 6.28), texture="concrete", repeats=(0.3, 0.2, 0.3))
 # Low shelves of wet, fractured rock alternate between banks. Set the
 # inner stones in the shallows and embed the larger ones into the slope.
@@ -1655,7 +1669,7 @@ def ruin_wall(u0, v0, u1, v1, h, seed, min_frac=0.55):
                            "scale": [r4(2.4 * k_), r4(2.0 * k_), r4(1.6 * k_)]})
 
 
-PLASTER_TONES = (0xCDBFA2, 0xC4B699, 0xD2C5AA, 0xBEB094, 0xC9BB9E)  # earthen ochre, greyed by weather
+PLASTER_TONES = (0xCDAE84, 0xC4A57C, 0xD2B58C, 0xBEA076, 0xC9AA80)  # earthen ochre, greyed by weather
 
 
 def tsuiji(u0, v0, u1, v1, seed, h=2.4):
@@ -1687,10 +1701,10 @@ def tsuiji(u0, v0, u1, v1, seed, h=2.4):
              rot=yaw, texture="concrete", repeats=(seg / 1.6, 0.5, 0.4))
         # The plastered clay body, its tone drifting from bay to bay.
         body_h = top - (y + 0.4)
-        # Cracked, weathered render over the clay, its tone drifting from
-        # bay to bay; the texture's own relief carries the wear.
+        # Weathered lime render over the clay, its tone drifting from bay
+        # to bay: a fine mottle (the cracked-concrete scan read as camouflage).
         deco("box", (cx, y + 0.4 + body_h / 2, cz), (seg, body_h, 0.74), PLASTER_TONES[int(r() * 5)], 0.97,
-             rot=yaw, texture="concrete", repeats=(seg / 1.4, body_h / 1.4, 0.25))
+             rot=yaw, texture="limewash", repeats=(seg / 1.3, body_h / 1.3, 0.5))
         # Coping: two tiled slopes and a ridge, overhanging both faces.
         for side in (1, -1):
             deco("box", (cx + nx * side * 0.34, top + 0.12, cz + nz * side * 0.34), (seg + 0.06, 0.09, 0.8),
@@ -1882,12 +1896,14 @@ def masonry(cx, y0, cz, psi, length, height, depth, seed, tone=None):
     """Visual dry-laid block courses on a box face run along heading psi."""
     r = rand_stream(seed)
     ex, ez = math.cos(psi), -math.sin(psi)
-    courses = max(1, round(height / 0.55))
+    # Tall faces are laid in heavier blocks, like a castle base's ishigaki.
+    big = 1.0 if height < 3.0 else 1.45
+    courses = max(1, round(height / (0.55 * big)))
     ch = height / courses
     for c in range(courses):
-        t = -length / 2 - (0.0 if c % 2 == 0 else 0.35)
+        t = -length / 2 - (0.0 if c % 2 == 0 else 0.35 * big)
         while t < length / 2:
-            bl = 1.4 + 0.8 * r()
+            bl = (1.4 + 0.8 * r()) * big
             t0, t1 = max(t, -length / 2), min(t + bl, length / 2)
             t += bl
             if t1 - t0 < 0.12:
@@ -1910,7 +1926,7 @@ def plinth(u0, u1, v0, v1, top, seed, name="stone"):
     cx, cz = (x0 + x1) / 2, (z0 + z1) / 2
     su, sv = u1 - u0, v1 - v0
     solid(name, (cx, (yb + yt) / 2, cz), (sv, yt - yb, su), collision_only=True)
-    deco("box", (cx, (yb + yt) / 2, cz), (sv - 0.1, yt - yb - 0.02, su - 0.1), 0x3C3E34, 1.0)
+    deco("box", (cx, (yb + yt) / 2, cz), (sv - 0.1, yt - yb - 0.02, su - 0.1), 0x6A6C60, 1.0)
     # Faces: along plan u (heading east, psi=pi/2 in world) and along plan v.
     for vv in (v0, v1):
         fx, fz = W((u0 + u1) / 2, vv)
@@ -1965,7 +1981,7 @@ def parapet(u0, v0, u1, v1, y, h, seed):
     L = math.hypot(xb - xa, zb - za)
     cx, cz = (xa + xb) / 2, (za + zb) / 2
     solid("stone", (cx, y + h / 2, cz), (L, h, 0.45), yaw_q(psi), collision_only=True)
-    deco("box", (cx, y + h / 2, cz), (L - 0.06, h - 0.04, 0.36), 0x3C3E34, 1.0, rot=yaw_q(psi))
+    deco("box", (cx, y + h / 2, cz), (L - 0.06, h - 0.04, 0.36), 0x6A6C60, 1.0, rot=yaw_q(psi))
     masonry(cx, y, cz, psi, L, h, 0.45, seed)
 
 
@@ -2312,6 +2328,21 @@ for sv in (1, -1):
     boulder(20.0, 37.0 * sv, 1.9, 1705)
     boulder(3.0, 37.5 * sv, 1.8, 1706)
 boulder(73.0, 0.0, 2.0, 1703)
+# A ruined yagura base on each team's east quarter: the one real height on
+# the map, 4.2 m up, reached by a single exposed flight from the inner lane.
+# Its parapets stand just above a crouching head, so a defender can drop
+# out of sight but must stand to shoot.
+for sv in (1, -1):
+    t0, t1 = 29.5 * sv, 34.0 * sv
+    report_overlap("yagura", 40.25, min(t0, t1), 40.25, max(t0, t1), pad=1.0)
+    top = plinth(38.0, 42.5, min(t0, t1), max(t0, t1), 4.2, 370 + (sv < 0))
+    steps(38.0, 31.75 * sv, -1, 0, 1.8, top)
+    vm = 31.75 * sv
+    parapet(38.2, t0, 38.2, vm - 1.0 * sv, top, 1.3, 372)
+    parapet(38.2, vm + 1.0 * sv, 38.2, t1, top, 1.3, 373)
+    parapet(42.3, t0, 42.3, t1, top, 1.3, 374)
+    for vv in (t0 + 0.2 * sv, t1 - 0.2 * sv):
+        parapet(38.6, vv, 41.9, vv, top, 1.3, 375 + int(abs(vv)))
 
 
 def deck_screen(x0, x1, z):
@@ -2869,6 +2900,56 @@ for (pu, pv) in FOOT:
             w = 1 - smoothstep(0.6 + fray, 2.4 + fray, math.hypot(xx - px, zz - pz))
             i = row * N + col
             wear[i] = max(wear[i], int(150 * w))
+
+# Every rock that stands above a crouching head stops rounds: any scanned
+# stone taller than 0.6 m whose body is not already inside a cover box gets
+# its own collision box, fitted to its turned footprint.
+ROCK_LO, ROCK_HI = (-0.0876, -0.0019, -0.178), (0.0813, 0.1418, 0.142)
+
+
+def _inside(p):
+    for s_ in solids:
+        sx, sy, sz = s_["size"]
+        dx, dy, dz = p[0] - s_["pos"][0], p[1] - s_["pos"][1], p[2] - s_["pos"][2]
+        if dx * dx + dz * dz > (sx * sx + sz * sz) / 4 + 0.01 or abs(dy) > sy / 2:
+            continue
+        qx, qy, qz, qw = s_["rot"]
+        lx, ly, lz = q_rot((-qx, -qy, -qz, qw), (dx, dy, dz))
+        if abs(lx) <= sx / 2 and abs(ly) <= sy / 2 and abs(lz) <= sz / 2:
+            return True
+    return False
+
+
+_rock_boxes = 0
+for mo in [mo for mo in models if mo["name"] == "temple_rock"]:
+    sc, q, (px, py, pz) = mo["scale"], mo["rot"], mo["pos"]
+    pts = [q_rot(q, (a * sc[0], b * sc[1], c * sc[2])) for a in (ROCK_LO[0], ROCK_HI[0])
+           for b in (ROCK_LO[1], ROCK_HI[1]) for c in (ROCK_LO[2], ROCK_HI[2])]
+    pts = [(px + a, py + b, pz + c) for a, b, c in pts]
+    gy = ground(-pz, -px)
+    top = max(p[1] for p in pts)
+    if top - gy < 0.6:
+        continue
+    # The rock's long horizontal axis sets the box's heading.
+    ax = q_rot(q, (0, 0, 1))
+    psi = math.atan2(ax[0], ax[2]) if abs(ax[0]) + abs(ax[2]) > 1e-3 else 0.0
+    ca, sa = math.cos(psi), math.sin(psi)
+    loc = [((p[0] - px) * sa + (p[2] - pz) * ca, (p[0] - px) * ca - (p[2] - pz) * sa) for p in pts]
+    la0, la1 = min(a for a, _ in loc), max(a for a, _ in loc)
+    lb0, lb1 = min(b for _, b in loc), max(b for _, b in loc)
+    cl, cb = (la0 + la1) / 2, (lb0 + lb1) / 2
+    cx, cz = px + cl * sa + cb * ca, pz + cl * ca - cb * sa
+    h_ = gy + 0.6 * (top - gy)
+    probes = [(cx, h_, cz)] + [(cx + f * ((la1 - la0) * 0.3) * sa + g * ((lb1 - lb0) * 0.3) * ca, h_,
+                                cz + f * ((la1 - la0) * 0.3) * ca - g * ((lb1 - lb0) * 0.3) * sa)
+                               for f, g in ((1, 0), (-1, 0), (0, 1), (0, -1))]
+    if sum(_inside(p) for p in probes) >= 4:
+        continue
+    yt = gy + 0.92 * (top - gy)
+    solid("stone", (cx, (gy - 0.2 + yt) / 2, cz), ((lb1 - lb0) * 0.78, yt - gy + 0.2, (la1 - la0) * 0.78),
+          yaw_q(psi), collision_only=True)
+    _rock_boxes += 1
+print("rock collision boxes", _rock_boxes)
 
 # Every near cherry's wood is one bundled model placed at the origin (#841).
 models.append({"name": "cherry_wood", "pos": [0, 0, 0], "rot": IDENTITY, "scale": [1, 1, 1]})
