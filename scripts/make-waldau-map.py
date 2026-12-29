@@ -3302,10 +3302,8 @@ wall_ladder(L1U, 4.0 - 0.12, LOW, HIGH - LOW, (0, -1))
 wall_ladder(-27.5, -40.0 - 0.06, LOW, MID - LOW, (0, -1))
 
 # Cover rhythm on the main lanes: carts and stacks every 10-15 m.
-cart(0.6, -17.0, MID, 180, "barrels")     # pass 7: the fork kink's north arm
 cart(18.0, 50.0, HIGH, -12, "barrels")
 crate_stack(44.0, -30.0, LOW, 39)          # river lane (pass 6: crates, the cart went to budget)
-crate_stack(52.0, -2.0, LOW, 33)
 crate_stack(62.0, -24.0, LOW, 35)
 crate_stack(12.0, -58.0, LOW, 37)
 
@@ -3587,7 +3585,10 @@ for k, u in enumerate((33.0, 42.5, 47.5, 53.0, 62.5, 68.0, 73.0)):  # ivy over t
 # so attackers climbing S4 or L1 have something to fight from.
 barrel_rack(35.0, 9.0, HIGH, 90, 3)
 barrel_rack(46.0, 7.5, HIGH, 0, 3)
-woodpile(63.0, 9.0, HIGH, 90, 3.0)
+# Pass 8: the same wine casks lie by the light-shaft hatch as by the cellar
+# mouth on the river lane below, so the two ends read as one cellar loop.
+barrel_rack(63.0, 9.0, HIGH, 90, 2)
+barrel_rack(59.2, 2.8, LOW, 0, 2)  # took over from the river lane crates at (52, -2)
 crate_stack(61.0, 31.0, HIGH, 41)
 # Full-height cover in the river lane: a woodshed and a log pile.
 shed(61.5, -2.5, 0, 4.0, 3.0, 2.6, 0x8C6A4A, front_open=True)
@@ -3959,7 +3960,7 @@ for a0 in (GW0, GW1 - 0.16):
         x, z = W(a0 + 0.08 + (0.097 if a0 > 0 else -0.097), (GB0 + GB1) / 2)
         deco("box", (x, HIGH + 0.19 + r * 0.25, z), (GB1 - GB0 - 0.02, 0.215, 0.03), shade(WB, 0.9), 0.9,
              texture="wood", period=1.4)
-for (a0, a1) in ((GW0, -6.0), (6.0, GW1)):  # the back rail past the tower's corners
+for (a0, a1) in ((GW0, -6.0), (7.0, GW1)):  # the back rail past the tower's corners (pass 8: open by the east one)
     pbox("wood", a0, a1, GB1 - 0.16, GB1, HIGH, HIGH + 1.1, "wood", 0xC8AA82)
 # The cap rail sags between the posts, in lengths scarfed over each stud.
 for k in range(5):
@@ -4471,29 +4472,26 @@ def boat_stack(u, v, phi, L=4.6, seed=0):
 
 
 # The two rows. North row: counters facing south over the fountain.
+# (Pass 8: two stands in the north row, one in the south row and both in
+# the south entry gave way to crates
+# a man shoots over; see the pass 8 section.)
 # South row: counters facing north. The diagonal lane runs from the SW
 # entry (-56, -13) through the fountain to the S5 alley mouth (-38, 17).
 for (u, v, phi, c, L, H, goods) in (
         (-55.1, 10.5, 180, 0xC8402E, 3.8, 2.45, "apples"),  # pass 7: longer, 1.9 m east, on the west street's line
-        (-51.5, 11.0, 180, 0x2F5A44, 3.2, 2.7, None),
-        (-46.0, 10.6, 180, 0xE2A93C, 2.8, 2.35, "bread"),
         (-37.5, 10.2, 180, 0x5A7EA8, 3.0, 2.6, "pots"),
         (-34.8, 14.4, 180, 0xB8645A, 3.0, 2.8, None),  # breaks the S5 foot's line down the west street
-        (-57.5, -9.5, 0, 0x2F5A44, 3.0, 2.55, "cabbage"),
         (-48.5, -8.0, 0, 0xE2A93C, 3.2, 2.4, "cheese"),
         (-42.0, -8.6, 0, 0xC8402E, 2.8, 2.7, None),
         (-37.2, -8.0, 0, 0x6A8EA0, 3.0, 2.5, "flowers")):
     stand(u, v, phi, c, L=L, H=H, goods=goods)
-# Off the square: two stands staggered on the street to the fork, one on
-# the town hall's north side, two in the south
-# entry between the town hall and the sage house, two at the R1 head.
+# Off the square: two stands staggered on the street to the fork and one on
+# the town hall's north side. (Pass 8: the two at the R1 head and the two
+# in the south entry between the town hall and the sage house gave way to
+# low cover, see the pass 8 section.)
 for (u, v, phi, c, L, H, goods) in (
         (-19.0, -3.0, 90, 0x5A7EA8, 3.0, 2.5, None),
-        (-21.3, -6.0, 90, 0x6E8A2E, 3.0, 2.8, "bread"),
-        (-46.5, -21.0, 90, 0x2F5A44, 3.0, 2.6, None),
-        (-55.2, -21.0, 270, 0xE2A93C, 2.8, 2.4, "apples"),
-        (7.05, -17.0, 0, 0xE2A93C, 2.4, 2.5, None),  # pass 7: the fork kink's east end
-        (4.8, -32.5, 0, 0x5A7EA8, 3.0, 2.6, "pots")):
+        (-21.3, -6.0, 90, 0x6E8A2E, 3.0, 2.8, "bread")):
     stand(u, v, phi, c, L=L, H=H, goods=goods)
 stand(-26.6, -11.3, 90, 0xB8402E, L=4.6, D=2.4, H=2.7, goods="cabbage")
 
@@ -4515,7 +4513,6 @@ fdeco(dk, "box", 3.2, 3.85, 0.2, 0.14, 0.14, 1.9, OAK, 0.85, texture="wood", loc
 
 # A log store against the house on the fork-market street breaks the
 # 100 m mid-tier line from the R3 head across the fork to the west gate.
-woodpile(-11.5, 0.6, MID, 90, 5.2, h=2.6)  # pass 7: a log pile run out from the house wall
 # A second log store fills the back alley behind the house east of the
 # town hall: R1 now reaches A round the house to the north door, and the
 # L2 ladder is the attackers' only way in at the hall's back.
@@ -4644,7 +4641,7 @@ hay_rick(0.0, 62.6, 90)
 # Two log piles staggered up the R4 ramp: a kink, not a wall. A climber
 # weaves between them; the arch no longer frames the fork from the courtyard.
 R4Y = lambda v: HIGH * (v - 20.0) / 24.2  # the ramp's surface
-woodpile(1.75, 42.65, R4Y(42.0), 0, 3.5)
+woodpile(1.75, 42.65, R4Y(42.0), 0, 3.5, h=1.0)  # pass 8: waist-high, the lit courtyard shows over it
 woodpile(-1.75, 38.15, R4Y(37.5), 0, 3.5)
 # The attackers' east spawn no longer looks up the R1 ramp into the mid
 # tier: a tall closed stand between the boat-hire shed and the kiosk.
@@ -4657,7 +4654,7 @@ stand(15.0, -56.0, 90, 0x5A7EA8, LOW, goods="fish")
 # against the facades where the line allows.
 # Market and its edges.
 woodpile(-56.0, -2.6, MID, 45, 4.0, h=2.3)  # the west houses' winter logs
-woodpile(-39.3, 3.2, MID, 90, 4.0, h=2.2)  # firewood stacked by the Schranne's west steps
+woodpile(-40.5, 6.5, MID, 0, 5.0, h=2.2)  # pass 8: firewood off the Schranne's west steps, across both market diagonals
 woodpile(-37.3, -16.25, MID, 0, 5.0, h=2.2)  # against the town hall's north wall
 woodpile(-60.9, 7.0, MID, 90, 3.4, h=2.0)  # against the west house
 barrel_rack(-50.6, -24.0, MID, 90, 2)  # the cafe's casks by the hall's west door
@@ -4669,14 +4666,14 @@ barrel_rack(-59.3, 31.4, MID, 12, 2)  # flour casks at the bakery's back door
 # The fork streets.
 woodpile(-2.9, -18.2, MID, 0, 3.0, h=1.3)  # a low log pile, crouch cover
 crate_stack(-12.0, -21.0, MID, 16)  # with the logs below: a chicane on R1's street to A
-woodpile(-8.0, -26.0, MID, 0, 3.2, h=2.0)
-# The fork kink, north of where R1's street to A turns west: a log store
-# off the east house closes the street's east side, then the barrel cart,
-# casks, a crate stack and a shut stand close its west side 6 m on, so a player coming
-# up from R1 snakes west, then east, into the fork (about 2 s).
-woodpile(6.75, -23.0, MID, 0, 9.5, h=2.2)
-barrel_rack(3.2, -17.0, MID, 0, 2)
-crate_stack(4.95, -17.0, MID, 0)
+# The fork kink, north of where R1's street to A turns west: a log wall
+# off the east house closes the street's east side, then a second one off
+# the low pile above closes its west side 6 m on, so a player coming up
+# from R1 snakes west, then east, into the fork (about 2 s). Pass 8 made
+# both waist-high (they were a head-high store and a cart, casks, crates
+# and a stand): the kink costs the walk, not the view.
+woodpile(5.95, -23.0, MID, 0, 10.5, h=1.0)
+woodpile(3.2, -17.3, MID, 0, 9.6, h=1.0)
 # The courtyard's back band (v 64-70) ran 136 m from the west houses to the
 # river: a log pile off the west house's corner, a log pile and a rick
 # across the middle and a stack against the east house break it.
@@ -4684,8 +4681,67 @@ woodpile(-15.6, 67.9, HIGH, 90, 6.2, h=2.2)
 woodpile(12.0, 63.0, HIGH, 90, 6.4, h=2.0)
 hay_rick(12.0, 68.3, 90)
 woodpile(39.4, 69.4, HIGH, 90, 5.6, h=2.2)
-# Low cover on the winery terrace, 4 m from the L1 head.
-crate_stack(50.2, 8.6, HIGH, 42)
+# Low cover on the winery terrace, pulled back to 7.7 m from the L1 head
+# (pass 8): a climber tops out in the open.
+crate_stack(47.6, 10.0, HIGH, 42)
+
+# ---- Gameplay pass 8: readable cover heights, sniper lanes and the risky routes ----
+# Round 7 left the mid tier a forest of head-high boxes of one footprint:
+# only 1 in 300 eye pairs 50 m apart was clear and nothing told a player
+# which box he could shoot over. Pass 8 thins it by a third, makes most of
+# what is left waist-high (log walls, crates, casks) and keeps head-high
+# blocks only where they break a line. Measured with tmp/waldau/sight.py.
+# The R1 lane: from the R1 head the fork street is one deliberate ~45 m
+# lane north to a shut stand in the shed slot, broken only by low cover
+# (crates, the low log wall, a crate stack) a defender at the fork can
+# shoot over and an attacker can crouch behind. A hay rick in the shed
+# slot ends it.
+crate_stack(8.0, -34.0, MID, 2)
+hay_rick(6.15, 13.0, 90)
+# The Schranne's east bay is boarded up for the grain store: the hall no
+# longer frames an 88 m line from the R3 head through the fork to the west
+# market, and the street splits into a ~40 m fight each side of it.
+MH8 = Frame(-28.0, -1.0, 0, MID)
+fbox(MH8, "wood", 5.7, 1.3, 0, 0.24, 2.6, 5.8, 0x9C8368, "planks")
+# The courtyard's south edge ran 93-115 m from the vineyard to the west
+# houses: a rick by the R4 head and one by the vineyard gate split it
+# into ~40 m lanes.
+hay_rick(-7.0, 46.15, 90)
+hay_rick(27.0, 50.6, 90)
+# The courtyard edge no longer looks 84 m down over S5 along the alley north
+# of the west street house: the house's east wall runs on beside the stair
+# as a high garden wall to the tier wall.
+wall_box(-36.75, -36.25, 37.2, 44.05, MID, 5.5)
+# The east street (80 m from the courtyard corner to the R1 street's end)
+# kinks between a shut stand and a hay rick, one off each wall, 4 m
+# apart, at the narrow beside the fork house.
+stand(29.15, 6.6, 90, 0x5A7EA8, L=2.4, D=1.85, H=2.6)
+hay_rick(27.6, 10.8, 90)
+# The terrace no longer looks straight down the Winery Stairs and the river
+# lane (75 m): casks at the stair head, and a chest-high log stack on the
+# terrace's south-east corner leaves one peek spot by the stairs.
+barrel_rack(70.6, 13.4, HIGH, 90, 2)
+woodpile(73.65, 5.55, HIGH, 0, 2.9, h=1.6)
+# The Wehrgang's second exit: its back rail is open for a metre by the
+# tower's east corner (not in line with the ladder) and a log pile stands
+# under it in the slot behind the gate tower, a 2.3 m drop
+# and then another, into the north street (towards S3 and the winery).
+woodpile(7.0, 30.2, MID, 0, 1.8, h=2.2)
+# A shut stand takes over from round 7's log pile across the fork-market
+# street (with the pile low, its line ran 88 m).
+stand(-9.5, -0.5, 90, 0x6A8EA0, L=4.4, D=2.2, H=2.6)
+# The A lane: from the square at the town hall's west door a sniper looks
+# through the hall's two doors and down the A street (45-56 m) to a shut
+# stand on the R1 street's west side.
+stand(3.5, -21.5, 90, 0x2F5A44, L=2.4, D=2.0, H=2.5)
+# The market thins out: five of its shut stands are now waist-high crate
+# stacks, so the square reads as low cover with head-high stands between.
+for (u, v, seed) in ((-46.0, 10.6, 4), (-51.5, 11.0, 10), (-57.5, -9.5, 6), (-46.5, -21.0, 8), (-55.2, -21.0, 12)):
+    crate_stack(u, v, MID, seed)
+# Stone piers at the heads of R1 and R2 stop the 68 m line along the
+# outside of the mid tier's south parapet from one ramp head to the other.
+for (u0, u1) in ((-0.55, -0.05), (-55.95, -55.45)):
+    pbox("stone", u0, u1, -41.4, -40.3, MID - 0.2, MID + 2.1, WALLTEX, WALLSTONE)
 
 # --- Bounds ----------------------------------------------------------------------------------
 
