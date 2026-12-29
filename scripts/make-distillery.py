@@ -305,7 +305,9 @@ def jitter(c, amount):
 
 # ---------------------------------------------------------------- materials
 MATERIALS = {
-    "copper": dict(color=(0.80, 0.44, 0.27), metallic=0.55, roughness=0.36),
+    # Worn copper on the stills and condensers. A polished finish picks up
+    # a blue rim from the sky even inside the still room.
+    "copper": dict(color=(0.80, 0.44, 0.27), metallic=0.55, roughness=0.78),
     "patina": dict(color=(0.42, 0.63, 0.56), metallic=0.1, roughness=0.7),
     "steel": dict(color=(0.66, 0.68, 0.70), metallic=0.85, roughness=0.26),
     "brass": dict(color=(0.86, 0.70, 0.38), metallic=0.75, roughness=0.32),
