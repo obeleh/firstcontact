@@ -599,9 +599,9 @@ pub(super) struct SceneryCasters<'w, 's> {
 }
 
 impl SceneryCasters<'_, '_> {
-    fn for_view(&mut self, cells: &Cells, eye: Option<Vec3>) {
+    fn for_view(&mut self, cells: Option<&Cells>, eye: Option<Vec3>) {
         self.hidden.clear();
-        if let Some(eye) = eye {
+        if let (Some(cells), Some(eye)) = (cells, eye) {
             for (id, root) in &self.trees {
                 if cells.hides_trunk(eye, root.translation()) {
                     self.hidden.insert(id);
@@ -634,17 +634,22 @@ pub(super) fn shadow_detail(
     )>,
     mut scenery: SceneryCasters,
 ) {
-    let Ok(mut cells) = maps.single_mut() else {
-        return;
-    };
+    // Only Embassy has wall cells. The camera and sun still bound the
+    // possible shadow receivers on maps without any buildings.
+    let mut cells = maps.single_mut().ok();
     for (sun, cascades, config, mut visible) in &mut lights {
         for (camera, views) in &mut visible.entities {
             let Some(levels) = cascades.cascades.get(camera) else {
                 continue;
             };
             let receiver = cameras.get(*camera).ok();
-            scenery.for_view(&cells, receiver.map(|(eye, ..)| eye.translation()));
-            let shaded = cells.shadow_mask(*sun.back());
+            scenery.for_view(
+                cells.as_deref(),
+                receiver.map(|(eye, ..)| eye.translation()),
+            );
+            let shaded = cells
+                .as_deref_mut()
+                .map(|cells| cells.shadow_mask(*sun.back()));
             // Smoke also receives shadows between mesh surfaces. The world
             // haze only does so along view rays, which never dip below both
             // the eye and the surface they end on.
@@ -662,12 +667,15 @@ pub(super) fn shadow_detail(
             };
             for (i, (view, level)) in views.iter_mut().zip(levels).enumerate() {
                 planes.clear();
-                if i >= 2
-                    && let Some(&far) = config.bounds.get(i)
+                if let Some(&far) = config.bounds.get(i)
                     && let Some((eye, Projection::Perspective(lens), frustum, _)) = receiver
                 {
                     // The previous slice already samples this cascade in its blend band.
-                    let near = config.bounds[i - 1] * (1. - config.overlap_proportion);
+                    let near = if i == 0 {
+                        0.
+                    } else {
+                        config.bounds[i - 1] * (1. - config.overlap_proportion)
+                    };
                     let corners = lens
                         .get_frustum_corners(-near, -far)
                         .map(|p| eye.affine().transform_point3a(p));
@@ -696,10 +704,12 @@ pub(super) fn shadow_detail(
                     {
                         return false;
                     }
-                    !scenery
-                        .groups
-                        .get(e)
-                        .is_ok_and(|g| shaded[g.index] || g.diameter < level.texel_size)
+                    !shaded.is_some_and(|mask| {
+                        scenery
+                            .groups
+                            .get(e)
+                            .is_ok_and(|g| mask[g.index] || g.diameter < level.texel_size)
+                    })
                 });
             }
         }
