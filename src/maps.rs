@@ -549,6 +549,11 @@ pub enum Texture {
     Limewash,
     Casement,
     Shopfront,
+    /// The face of a stack of split firewood: rounds, halves and wedges
+    /// in uneven courses, with a matching normal map.
+    LogEnds,
+    /// Coursed sandstone rubble in lime mortar, with a matching normal map.
+    Rubble,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -5750,6 +5755,8 @@ mod tests {
             Texture::Limewash,
             Texture::Casement,
             Texture::Shopfront,
+            Texture::LogEnds,
+            Texture::Rubble,
         ];
         for t in &textures {
             let json = serde_json::to_string(t).unwrap();
@@ -6392,7 +6399,7 @@ mod waldau_tests {
     #[test]
     fn waldau_plays_inside_a_150_m_square_with_a_100_m_backdrop() {
         let (file, map) = waldau();
-        for (u, v) in [(-74.5, -20.), (73.5, -20.), (6., -73.5), (6., 74.5)] {
+        for (u, v) in [(-74.5, -20.), (73.5, -12.), (6., -73.5), (6., 74.5)] {
             let (x, z) = plan(u, v);
             let feet = vec3(x, map.surface_height(x, z).unwrap(), z);
             assert!(map.fits(feet, STAND_HEIGHT), "({u}, {v}) at {feet}");
@@ -6433,9 +6440,53 @@ mod waldau_tests {
             let tier = if x < 0. { HIGH } else { LOW };
             assert!((y - tier).abs() < 0.05, "spawn {s:?} at {y}");
             assert!(map.fits(vec3(x, y, z), STAND_HEIGHT));
+            // Each spawn faces its way out, never back into its own end,
+            // with a clear view of at least 10 m at eye height.
             let facing = vec3(-s.yaw.sin(), 0., -s.yaw.cos());
-            assert!(facing.x * -x.signum() > 0.99, "{s:?}");
+            assert!(facing.x * -x.signum() > -0.2, "{s:?}");
+            let eye = vec3(x, y + 1.6, z);
+            let view = map.ray(eye, facing, 10.).map(|h| h.name);
+            assert!(view.is_none(), "{s:?} looks into {view:?}");
         }
+    }
+
+    #[test]
+    fn the_defenders_leave_their_zwinger_west_to_s5_and_north_round_the_well() {
+        let (_, map) = waldau();
+        // West through the timber gate and down S5 towards the town hall.
+        let out = walk(&map, -27., 53., (-1., 0.), 2.);
+        assert!(
+            -out.z < -32. && (out.y - HIGH).abs() < 0.1,
+            "west gate: {out}"
+        );
+        let s5 = walk(&map, -34., 46., (0., -1.), 4.);
+        assert!((s5.y - MID).abs() < 0.1, "S5: {s5}");
+        // North past the well, then east towards the gate arch.
+        let north = walk(&map, -15., 52., (0., 1.), 2.);
+        assert!(-north.x > 55.5, "north exit: {north}");
+        // The south wall stops a walker heading for the gate arch.
+        let south = walk(&map, -20., 52., (0., -1.), 3.);
+        assert!(-south.x > 47.5, "walked through the south wall: {south}");
+    }
+
+    #[test]
+    fn the_wehrgang_west_ladder_and_the_l1_ladder_reach_the_high_tier() {
+        let (_, map) = waldau();
+        let top = walk(&map, -8., 26.8, (0., 1.), 4.);
+        assert!((top.y - HIGH).abs() < 0.1, "west ladder ended at {top}");
+        // L1 climbs from the river lane to the winery terrace, 9 m short
+        // of the winery's south door.
+        let l1 = walk(&map, 52.4, 1.5, (0., 1.), 5.);
+        assert!((l1.y - HIGH).abs() < 0.1 && -l1.x > 4., "L1 ended at {l1}");
+        // The R3 ramp's north wall is whole again: no drop into a slot.
+        let ramp = walk(&map, 41.5, -1., (0., 1.), 2.);
+        assert!(
+            -ramp.x < 2. && ramp.y > LOW + 0.5,
+            "left the ramp at {ramp}"
+        );
+        // The cellar passage has a side niche east of the stair foot.
+        let (x, z) = plan(58.6, 8.5);
+        assert!(map.fits(vec3(x, LOW, z), STAND_HEIGHT));
     }
 
     #[test]
@@ -6512,13 +6563,13 @@ mod waldau_tests {
         }
         // Every route climbs or descends to the next tier on foot.
         for (u, v, heading, seconds, tier) in [
-            (5., -62., (0., 1.), 8., MID),    // promenade ramp up to the fork
-            (-27.5, -47., (0., 1.), 6., MID), // stone steps up to the town hall
-            (0., 14., (0., 1.), 12., HIGH),   // the north road through the gate
-            (-55.5, 34., (0., 1.), 4., HIGH), // market steps up to the courtyard
-            (22., 18., (1., 0.), 4., HIGH),   // fork steps up to the winery
-            (69., 0., (0., 1.), 5., HIGH),    // the steep Winery Stairs
-            (20., -2., (1., 0.), 11., LOW),   // the lower road down to the river
+            (5., -62., (0., 1.), 8., MID),     // promenade ramp up to the fork
+            (-27.5, -47., (0., 1.), 6., MID),  // the L2 ladder up to the town hall
+            (-1.75, 39.5, (0., 1.), 3., HIGH), // the north road past its log piles (pass six)
+            (-55.5, 34., (0., 1.), 4., HIGH),  // market steps up to the courtyard
+            (22., 18., (1., 0.), 4., HIGH),    // fork steps up to the winery
+            (69., 0., (0., 1.), 5., HIGH),     // the steep Winery Stairs
+            (26.5, -2., (1., 0.), 9., LOW), // the lower road down to the river, past the tithe barn
             (-60., -36., (0., -1.), 9., LOW), // the west lane down to the lake
         ] {
             let end = walk(&map, u, v, heading, seconds);
@@ -6602,6 +6653,521 @@ mod waldau_tests {
     }
 
     #[test]
+    fn the_cellar_passage_climbs_from_the_river_lane_into_the_winery() {
+        let (file, map) = waldau();
+        // A cross wall closes the straight way north under the terrace, but
+        // for a shoulder-wide slot along the west lining (pass 7).
+        let blocked = walk(&map, 56.4, 1., (0., 1.), 4.);
+        assert!(
+            (blocked.y - LOW).abs() < 0.1 && -blocked.x < 7.1,
+            "ended at {blocked}"
+        );
+        let slot = walk(&map, 55.5, 1., (0., 1.), 4.);
+        assert!(
+            -slot.x > 10. && slot.y > LOW - 0.05,
+            "the slot is shut: ended at {slot}"
+        );
+        // The way on is a door east into the vaulted gallery, round its
+        // cross wall and back west through the old niche to the stair foot.
+        let (dx, dz) = plan(58.1, 6.8);
+        assert!(
+            file.doors
+                .iter()
+                .any(|d| vec2(d.hinge[0] - dx, d.hinge[2] - dz).length() < 0.3),
+            "no gallery door"
+        );
+        let (x, z) = plan(60., 5.8);
+        let mut player = Player {
+            feet: vec3(x, LOW, z),
+            ..Default::default()
+        };
+        for (u, v, y) in [
+            (64.5, 5.8, LOW),
+            (64.5, 8.6, LOW),
+            (56.4, 8.6, LOW),
+            (56.4, 18.5, HIGH),
+        ] {
+            let (x, z) = plan(u, v);
+            let target = vec3(x, y, z);
+            for _ in 0..(5. / crate::net::DT) as usize {
+                let delta = target - player.feet;
+                player.yaw = (-delta.x).atan2(-delta.z);
+                player.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
+                if vec2(delta.x, delta.z).length() < 0.15 {
+                    break;
+                }
+            }
+            let at = player.feet;
+            assert!(
+                vec2(at.x - x, at.z - z).length() < 0.3 && (at.y - y).abs() < 0.1,
+                "stuck at {at} heading to ({u}, {v})"
+            );
+        }
+        // Defenders on the terrace look down the light shaft into the gallery.
+        let (sx, sz) = plan(61., 5.8);
+        let shaft = map.ray(vec3(sx, HIGH + 1.6, sz), Vec3::NEG_Y, HIGH - LOW + 2.5);
+        assert!(shaft.is_some_and(|h| h.point.y < LOW + 0.1), "{shaft:?}");
+        // And back down from the winery floor (the roof is the top surface there).
+        let (x, z) = plan(56.4, 22.);
+        let mut p = Player {
+            feet: vec3(x, HIGH + 0.03, z),
+            yaw: (-1f32).atan2(0.),
+            ..Default::default()
+        };
+        for _ in 0..(7. / crate::net::DT) as usize {
+            p.walk(&map, vec2(0., -1.), false, crate::net::DT);
+        }
+        assert!(
+            (p.feet.y - LOW).abs() < 0.1 && -p.feet.x < 10.,
+            "ended at {}",
+            p.feet
+        );
+    }
+
+    #[test]
+    fn the_wehrgang_joins_a_ladder_and_the_clocktower_lookout() {
+        let (_, map) = waldau();
+        // Up the ladder from the fork onto the gallery over the gate arch.
+        let top = walk(&map, 7.5, 26., (0., 1.), 4.);
+        assert!((top.y - HIGH).abs() < 0.1, "ended at {top}");
+        // Across the plank bridge into the clocktower lookout.
+        let lookout = walk(&map, -10., 28.7, (0., -1.), 3.);
+        assert!(
+            (lookout.y - HIGH).abs() < 0.1 && -lookout.x < 25.,
+            "ended at {lookout}"
+        );
+    }
+
+    #[test]
+    fn the_vineyard_wall_has_two_gates_from_the_courtyard() {
+        let (_, map) = waldau();
+        for u in [33., 41., 49., 56., 64., 72.] {
+            let end = walk(&map, u, 52., (0., -1.), 3.);
+            assert!(-end.x > 47.9, "walked through the wall at u {u}: {end}");
+        }
+        // The second gate opens on the headland that crosses the vine rows
+        // to the head of the Winery Stairs.
+        // (Pass nine: log piles screen the first gate from the yard, so a
+        // walker steps round them to it.)
+        for (u, v) in [(37.7, 49.6), (44.5, 52.)] {
+            let gate = walk(&map, u, v, (0., -1.), 3.);
+            assert!(-gate.x < 46., "the gate at u {u} is closed: {gate}");
+        }
+        let across = walk(&map, 34., 39.2, (1., 0.), 9.);
+        assert!(
+            -across.z > 58. && (across.y - HIGH).abs() < 0.1,
+            "headland ended at {across}"
+        );
+    }
+
+    #[test]
+    fn pass_four_cover_closes_the_long_lines() {
+        let (_, map) = waldau();
+        let eye = |u: f32, v: f32, floor: f32| {
+            let (x, z) = plan(u, v);
+            vec3(x, floor + 1.6, z)
+        };
+        // (from, to): the S5 head into the market and A, the R1 head and
+        // foot onto the attacker spawns, the R3 head across the fork to the
+        // west gate, the promenade and the river lane end to end.
+        for (a, b) in [
+            (eye(-32., 45., HIGH), eye(-49., -31., MID)),
+            (eye(5., -45., MID), eye(32., -67., LOW)),
+            (eye(5., -56., LOW + 1.4), eye(48., -67., LOW)),
+            (eye(32., -10., MID), eye(-74., 16., MID)),
+            (eye(28., -6., MID), eye(-72., 14., MID)),
+            (eye(-16., -60., LOW), eye(72., -70., LOW)),
+            (eye(34., -6., LOW), eye(74., -66., LOW)),
+        ] {
+            let d = b - a;
+            assert!(
+                map.ray(a, d.normalize(), d.length()).is_some(),
+                "{a} sees {b}"
+            );
+        }
+        // The S5 head's alley runs on under the bridging room.
+        let s5 = walk(&map, -34., 46., (0., -1.), 6.);
+        assert!(
+            (s5.y - MID).abs() < 0.1 && -s5.x < 33.,
+            "S5 alley ended at {s5}"
+        );
+        // A log store closes the back alley east of the town hall, so the
+        // L2 ladder is the attackers' only way to the hall's south door.
+        let alley = walk(&map, -12., -38.8, (-1., 0.), 3.);
+        assert!(-alley.z > -17., "walked through the back alley: {alley}");
+    }
+
+    #[test]
+    fn pass_five_cover_closes_the_sniper_lanes() {
+        let (_, map) = waldau();
+        let eye = |u: f32, v: f32, floor: f32| {
+            let (x, z) = plan(u, v);
+            vec3(x, floor + 1.6, z)
+        };
+        // (from, to): the NW plateau into the town hall square, the
+        // defenders' courtyard down the east street, the S5 foot through
+        // the Schranne, the north courtyard under the Wehrgang to the fork,
+        // the terrace along the tier edge to the west street, and the
+        // market's diagonal from the town hall's east side.
+        for (a, b) in [
+            (eye(-71., 51., HIGH), eye(-22., -18., MID)),
+            (eye(-74., 54., HIGH), eye(-14., -26., MID)),
+            (eye(24., 49., HIGH), eye(30., -21., MID)),
+            (eye(-34.5, 36., MID), eye(-27., -36., MID)),
+            (eye(6., 74., HIGH), eye(-6., -36., MID)),
+            (eye(36., 44., HIGH), eye(-72., 39., MID)),
+            (eye(-12., -24., MID), eye(-66., 14., MID)),
+        ] {
+            let d = b - a;
+            assert!(
+                map.ray(a, d.normalize(), d.length()).is_some(),
+                "{a} sees {b}"
+            );
+        }
+        // The bearer under the Wehrgang still clears a standing walker on the R4 ramp.
+        let ramp = walk(&map, 0., 24., (0., 1.), 4.);
+        assert!(-ramp.x > 33., "stopped under the Wehrgang at {ramp}");
+    }
+
+    #[test]
+    fn pass_five_opens_lofts_a_cellar_hatch_and_a_winery_side_door() {
+        let (file, map) = waldau();
+        // Three houses open a loft over a lane: a ladder from the room up
+        // onto the boards, 3.9 m over the floor.
+        for (u, v, tier) in [(19., -20., MID), (-44., 32., MID), (37., -27., LOW)] {
+            let (hx, hz) = plan(u, v);
+            let ladder = file
+                .ladders
+                .iter()
+                .find(|l| {
+                    vec2(l.pos[0] - hx, l.pos[2] - hz).length() < 9.
+                        && (l.height - 3.9).abs() < 0.05
+                })
+                .unwrap_or_else(|| panic!("no loft ladder at ({u}, {v})"));
+            let n = vec2(ladder.normal[0], ladder.normal[1]);
+            let mut p = Player {
+                feet: vec3(
+                    ladder.pos[0] + n.x * 0.45,
+                    tier + 0.03,
+                    ladder.pos[2] + n.y * 0.45,
+                ),
+                yaw: n.x.atan2(n.y),
+                ..Default::default()
+            };
+            for _ in 0..(4. / crate::net::DT) as usize {
+                p.walk(&map, vec2(0., -1.), false, crate::net::DT);
+            }
+            assert!(
+                (p.feet.y - (tier + 3.9)).abs() < 0.1,
+                "loft at ({u}, {v}) ended at {}",
+                p.feet
+            );
+            assert!(
+                map.fits(p.feet, STAND_HEIGHT),
+                "no headroom on the loft at ({u}, {v})"
+            );
+        }
+        // The cellar gallery's light shaft is a hatch: from the step under
+        // it a ladder climbs onto the terrace.
+        let (x, z) = plan(61., 6.4);
+        let mut p = Player {
+            feet: vec3(x, LOW + 0.33, z),
+            yaw: (1f32).atan2(0.),
+            ..Default::default()
+        };
+        for _ in 0..(5. / crate::net::DT) as usize {
+            p.walk(&map, vec2(0., -1.), false, crate::net::DT);
+        }
+        assert!(
+            p.feet.y > HIGH - 0.05 && -p.feet.x > 7.,
+            "shaft ladder ended at {}",
+            p.feet
+        );
+        // From the hatch the winery's new east doorway is a short walk.
+        let door = walk(&map, 61., 21., (-1., 0.), 3.);
+        assert!(
+            -door.z < 56.5 && door.y > HIGH - 0.1,
+            "the east doorway is closed: {door}"
+        );
+        // The laid-up boats stand no higher than a crouching man. (Pass nine
+        // left one stack; crates and a boathouse took the other two places.)
+        for (u, v) in [(48., -26.)] {
+            let (bx, bz) = plan(u, v);
+            let hull: Vec<_> = file
+                .solids
+                .iter()
+                .filter(|s| {
+                    vec2(s.pos[0] - bx, s.pos[2] - bz).length() < 2.6 && s.pos[1] < LOW + 2.
+                })
+                .collect();
+            assert!(hull.len() >= 3, "{} boat solids at ({u}, {v})", hull.len());
+            for s in hull {
+                let top = s.pos[1] + s.size[1] / 2.;
+                assert!(top <= LOW + 1.76, "boat top {top} at ({u}, {v})");
+            }
+        }
+    }
+
+    #[test]
+    fn pass_six_screens_the_spawns_and_shortens_the_diagonals() {
+        let (_, map) = waldau();
+        let eye = |u: f32, v: f32, floor: f32| {
+            let (x, z) = plan(u, v);
+            vec3(x, floor + 1.6, z)
+        };
+        let sees = |a: Vec3, b: Vec3| {
+            let d = b - a;
+            map.ray(a, d.normalize(), d.length()).is_none()
+        };
+        // (from, to): the far courtyard and the vineyard into the
+        // defenders' spawn, the east spawn up R1 into the mid tier, the river
+        // lane down onto the spawn quay, the Wehrgang's courtyard down R4 to
+        // the fork, the west street and the market diagonals, the promenade.
+        for (a, b) in [
+            (eye(72., 74., HIGH), eye(-28., 52., HIGH)),
+            (eye(30., 71., HIGH), eye(-28., 50., HIGH)),
+            (eye(53., -72., LOW), eye(-16., -39., MID)),
+            (eye(45., 3., LOW), eye(40., -69., LOW)),
+            (eye(0., 60., HIGH), eye(0., 1., MID)),
+            (eye(0., 67., HIGH), eye(0., 5., MID)),
+            (eye(-52., 39., MID), eye(-58., -42., MID)),
+            (eye(-45., 35., MID), eye(-55., -35., MID)),
+            (eye(-17., -18., MID), eye(-69., 39., MID)),
+            (eye(0., -25., MID), eye(-65., -5., MID)),
+            (eye(38., -51., LOW), eye(-38., -71., LOW)),
+        ] {
+            assert!(!sees(a, b), "{a} sees {b}");
+        }
+        // Two log piles kink the R4 ramp: each closes half its width, and
+        // the climber weaves between them onto the high tier.
+        let blocked = walk(&map, 1.75, 39.5, (0., 1.), 3.);
+        assert!(
+            -blocked.x < 42.,
+            "walked through the upper log pile: {blocked}"
+        );
+        let past_low = walk(&map, 1.75, 14., (0., 1.), 8.);
+        assert!(
+            -past_low.x > 39. && past_low.y < HIGH,
+            "the lower log pile closes the ramp: {past_low}"
+        );
+        let top = walk(&map, -1.75, 39.5, (0., 1.), 3.);
+        assert!(
+            top.y > HIGH - 0.05 && -top.x > 44.5,
+            "the ramp's west half ends at {top}"
+        );
+    }
+
+    #[test]
+    fn pass_seven_breaks_the_back_band_and_kinks_the_fork() {
+        let (file, map) = waldau();
+        let eye = |u: f32, v: f32, floor: f32| {
+            let (x, z) = plan(u, v);
+            vec3(x, floor + 1.6, z)
+        };
+        // (from, to): the courtyard's back band end to end (was 136 m) and
+        // its longest remaining diagonals.
+        for (a, b) in [
+            (eye(-62., 64., HIGH), eye(74., 70., HIGH)),
+            (eye(-62., 66., HIGH), eye(72., 70., HIGH)),
+            (eye(40., 62., HIGH), eye(-62., 68., HIGH)),
+            (eye(8., 64., HIGH), eye(-62., 68., HIGH)),
+            (eye(14., 68., HIGH), eye(74., 72., HIGH)),
+        ] {
+            let d = b - a;
+            assert!(
+                map.ray(a, d.normalize(), d.length()).is_some(),
+                "{a} sees {b}"
+            );
+        }
+        // The fork kink: a log wall closes the street's east side, then a
+        // second one its west side; each lane stays open.
+        let east = walk(&map, 8., -30., (0., 1.), 3.);
+        assert!(-east.x < -23.5, "walked through the log store: {east}");
+        let west = walk(&map, 0., -30., (0., 1.), 4.);
+        assert!(
+            -west.x > -22. && -west.x < -17.5,
+            "the west lane ends at {west}"
+        );
+        let through = walk(&map, 10., -21., (0., 1.), 3.);
+        assert!(
+            -through.x > -13.,
+            "the east lane into the fork is shut: {through}"
+        );
+        // Crouch-high cover off the L1 ladder's head, but (pass 8) pulled
+        // back so a climber tops out in the open: none closer than 6 m.
+        let (lx, lz) = plan(52.4, 4.5);
+        let low_cover: Vec<f32> = file
+            .solids
+            .iter()
+            .filter(|s| {
+                let top = s.pos[1] + s.size[1] / 2.;
+                s.name == "wood" && s.pos[1] > HIGH && top < HIGH + 1.2
+            })
+            .map(|s| vec2(s.pos[0] - lx, s.pos[2] - lz).length())
+            .collect();
+        let nearest = low_cover.iter().copied().fold(f32::INFINITY, f32::min);
+        assert!(
+            (6. ..7.5).contains(&nearest),
+            "the nearest low cover is {nearest} m from the L1 head"
+        );
+    }
+
+    #[test]
+    fn pass_eight_opens_two_lanes_and_breaks_the_long_ones() {
+        let (file, map) = waldau();
+        let eye = |u: f32, v: f32, floor: f32| {
+            let (x, z) = plan(u, v);
+            vec3(x, floor + 1.6, z)
+        };
+        let sees = |a: Vec3, b: Vec3| {
+            let d = b - a;
+            map.ray(a, d.normalize(), d.length()).is_none()
+        };
+        // (from, to): the courtyard's south edge to the west houses (93 and
+        // 115 m), the courtyard edge down over S5 (84 m), the market
+        // diagonal (71 m), the east street (80 m) and the terrace down the
+        // Winery Stairs into the river lane (75 m).
+        for (a, b) in [
+            (eye(38., 49., HIGH), eye(-55., 45., HIGH)),
+            (eye(60., 50., HIGH), eye(-55., 45., HIGH)),
+            (eye(12., 45., HIGH), eye(-72., 39., MID)),
+            (eye(-32., 39., MID), eye(-52., -29., MID)),
+            (eye(25., 40., MID), eye(30., -40., MID)),
+            (eye(70., 20., HIGH), eye(72., -55., LOW)),
+        ] {
+            assert!(!sees(a, b), "{a} sees {b}");
+        }
+        // Two deliberate mid-tier lanes stay open: from the R1 head up the
+        // fork street over its waist-high cover, and from the square at the
+        // town hall's west door into the hall to its bar. (Pass nine: the
+        // dresser behind the bar ends the second lane there; it no longer
+        // runs on through the east door down the A street.) From the L2
+        // ladder's ledge a keyhole looks through the hall's glass and out
+        // of its west door into the same square.
+        assert!(
+            !sees(eye(-50., -24., MID), eye(-3., -22., MID)),
+            "the A lane runs down the A street"
+        );
+        for (a, b) in [
+            (eye(6., -40., MID), eye(6., 11., MID)),
+            (eye(-50., -24., MID), eye(-28., -23.6, MID)),
+            (eye(-30., -40., MID), eye(-48., -16., MID)),
+        ] {
+            let d = b - a;
+            let hit = map.ray(a, d.normalize(), d.length()).map(|h| h.name);
+            assert!(
+                matches!(hit, None | Some("door" | "window")),
+                "{a} no longer sees {b}: {hit:?}"
+            );
+        }
+        // The fork's two log walls are waist-high: they stop a walker, not a look.
+        for (u, v) in [(5.95, -23.), (2.2, -17.3)] {
+            let (x, z) = plan(u, v);
+            let pile = file
+                .solids
+                .iter()
+                .find(|s| s.name == "wood" && vec2(s.pos[0] - x, s.pos[2] - z).length() < 0.1)
+                .unwrap_or_else(|| panic!("no log wall at ({u}, {v})"));
+            assert!(
+                pile.pos[1] + pile.size[1] / 2. < MID + 1.1,
+                "the log wall at ({u}, {v}) is head-high"
+            );
+        }
+        // The east street kinks: neither side walks straight through, but a
+        // walker weaves west of the stand, east past the log stack and on.
+        let east = walk(&map, 29.5, 2., (0., 1.), 3.);
+        assert!(-east.x < 5.5, "walked through the stand: {east}");
+        let west = walk(&map, 27.4, 2., (0., 1.), 3.);
+        assert!(
+            -west.x > 8. && -west.x < 9.2,
+            "the west side ends at {west}"
+        );
+        let across = walk(&map, 27.4, 8.5, (1., 0.), 1.);
+        assert!(-across.z > 29., "the kink is shut: {across}");
+        let on = walk(&map, 29.4, 8.5, (0., 1.), 2.);
+        assert!(
+            -on.x > 13.,
+            "the east side past the log stack is shut: {on}"
+        );
+        // The Wehrgang's second exit: off the deck by the tower's east
+        // corner, onto the log pile and down into the north street.
+        let drop = walk(&map, 6.5, 29.0, (0., 1.), 3.);
+        assert!(
+            (drop.y - MID).abs() < 0.1 && -drop.x > 31.,
+            "the Wehrgang drop ended at {drop}"
+        );
+    }
+
+    /// Pass nine: every standing eye on a coarse grid against every other.
+    /// Doors and windows count as open, so a line through a doorway is a
+    /// line. Each pair of tiers keeps its longest clear line under a cap.
+    #[test]
+    fn pass_nine_caps_every_clear_line_by_tier() {
+        let (_, map) = waldau();
+        let tiers = [LOW, MID, HIGH];
+        let mut eyes = Vec::new();
+        for i in 0..30 {
+            for j in 0..30 {
+                let (u, v) = (-72.5 + 5. * i as f32, -72.5 + 5. * j as f32);
+                let (x, z) = plan(u, v);
+                let Some(y) = map.surface_height(x, z) else {
+                    continue;
+                };
+                let Some(t) = tiers.iter().position(|t| (y - t).abs() < 0.05) else {
+                    continue;
+                };
+                if map.fits(vec3(x, y, z), STAND_HEIGHT) {
+                    eyes.push((t, u, v, vec3(x, y + 1.6, z)));
+                }
+            }
+        }
+        assert!(eyes.len() > 300, "only {} eyes", eyes.len());
+        let clear = |a: Vec3, b: Vec3| {
+            let mut o = a;
+            loop {
+                let d = b - o;
+                let len = d.length();
+                if len < 0.5 {
+                    return true;
+                }
+                let dir = d / len;
+                match map.ray(o, dir, len - 0.25) {
+                    None => return true,
+                    Some(h) if matches!(h.name, "door" | "window") => o = h.point + dir * 0.3,
+                    Some(_) => return false,
+                }
+            }
+        };
+        let mut longest = [[(0f32, (0f32, 0f32), (0f32, 0f32)); 3]; 3];
+        for (n, &(ta, ua, va, a)) in eyes.iter().enumerate() {
+            for &(tb, ub, vb, b) in &eyes[n + 1..] {
+                let (lo, hi) = (ta.min(tb), ta.max(tb));
+                let d = a.distance(b);
+                if d > longest[lo][hi].0 && clear(a, b) {
+                    longest[lo][hi] = (d, (ua, va), (ub, vb));
+                }
+            }
+        }
+        // Caps in metres for (low, mid, high) pairs: a coarse guard over the
+        // 3 m walker-reachable scan (tmp/waldau/r9/scan.py), whose targets
+        // are ~55 m on the mid tier, ~60 m on the high tier and ~45 m from
+        // high to mid outside the deliberate lanes; the caps stop a change
+        // from opening a line longer than today's. The R1 lane (51 m) fits.
+        // The promenade runs 150 m along the lake, so low-low stays long.
+        let caps = [[82., 66., 68.], [0., 62., 54.], [0., 0., 70.]];
+        for lo in 0..3 {
+            for hi in lo..3 {
+                let (d, a, b) = longest[lo][hi];
+                println!("tiers {lo}-{hi}: {d:.1} m {a:?} -> {b:?}");
+                assert!(
+                    d <= caps[lo][hi],
+                    "tiers {lo}-{hi}: {d:.1} m clear from {a:?} to {b:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn the_winery_stairs_are_the_steep_shortcut() {
         let (file, _) = waldau();
         // Find the longest single flight: its steps rise 0.3 m on 0.32 m treads.
@@ -6654,8 +7220,8 @@ mod waldau_tests {
         // Solid houses: a closed body and a pitched roof over it.
         let roofs = file.solids.iter().filter(|s| s.name == "roof").count();
         assert!(roofs >= 25, "{roofs} roofs");
-        let (x, z) = plan(19., -20.);
-        assert!(!map.fits(vec3(x, MID, z), STAND_HEIGHT));
+        let (x, z) = plan(-68., 2.);
+        assert!(!map.fits(vec3(x, MID + 0.5, z), STAND_HEIGHT));
     }
 
     #[test]
