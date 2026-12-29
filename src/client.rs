@@ -119,6 +119,8 @@ mod parallax;
 mod raw_mouse;
 #[path = "scene.rs"]
 mod scene;
+#[path = "scenery_tiles.rs"]
+mod scenery_tiles;
 #[path = "scoreboard.rs"]
 mod scoreboard;
 #[path = "server_controls.rs"]

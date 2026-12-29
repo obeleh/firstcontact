@@ -3055,13 +3055,16 @@ fn spawn_map_visuals(
     let cube = meshes.add(Cuboid::default());
     let mut cells = (map.3 == Level::Embassy).then(|| super::wall_visibility::Cells::new(&map.0));
     if let Some(scene_path) = &visuals.visual_scene {
-        commands.spawn((
+        let mut scene = commands.spawn((
             WorldAssetRoot(
                 assets.load(GltfAssetLabel::Scene(0).from_asset(crate::map_art::path(scene_path))),
             ),
             Transform::default(),
             ConvertedScenery,
         ));
+        if cfg!(all(target_os = "macos", target_arch = "aarch64")) && visuals.terrain.is_some() {
+            scene.observe(super::scenery_tiles::partition);
+        }
     }
     if let Some(terrain) = &visuals.terrain {
         let tex_path = texture_asset_path(&terrain.texture);
