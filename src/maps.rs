@@ -6916,8 +6916,9 @@ mod temple_tests {
         // The budget it frees leaves room under the decoration cap, which
         // also carries the coursed ruins, the lane cover and the vision
         // blockers, the deck screens, the perches, the shrine room, the lane
-        // walls, the stream weirs and the respawn screens.
-        assert!(file.decorations.len() <= 9900, "{}", file.decorations.len());
+        // walls, the stream weirs (including the compound walls' weir ends)
+        // and the respawn screens.
+        assert!(file.decorations.len() <= 10000, "{}", file.decorations.len());
     }
 
     #[test]
