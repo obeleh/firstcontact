@@ -6547,7 +6547,7 @@ mod waldau_tests {
         for (u, v, heading, seconds, tier) in [
             (5., -62., (0., 1.), 8., MID),    // promenade ramp up to the fork
             (-27.5, -47., (0., 1.), 6., MID), // the L2 ladder up to the town hall
-            (0., 14., (0., 1.), 12., HIGH),   // the north road through the gate
+            (-1.75, 39.5, (0., 1.), 3., HIGH), // the north road past its log piles (pass six)
             (-55.5, 34., (0., 1.), 4., HIGH), // market steps up to the courtyard
             (22., 18., (1., 0.), 4., HIGH),   // fork steps up to the winery
             (69., 0., (0., 1.), 5., HIGH),    // the steep Winery Stairs
@@ -6827,6 +6827,46 @@ mod waldau_tests {
                 assert!(top <= LOW + 1.76, "boat top {top} at ({u}, {v})");
             }
         }
+    }
+
+    #[test]
+    fn pass_six_screens_the_spawns_and_shortens_the_diagonals() {
+        let (_, map) = waldau();
+        let eye = |u: f32, v: f32, floor: f32| {
+            let (x, z) = plan(u, v);
+            vec3(x, floor + 1.6, z)
+        };
+        let sees = |a: Vec3, b: Vec3| {
+            let d = b - a;
+            map.ray(a, d.normalize(), d.length()).is_none()
+        };
+        // (from, to): the far courtyard and the vineyard into the
+        // defenders' spawn, the east spawn up R1 into the mid tier, the river
+        // lane down onto the spawn quay, the Wehrgang's courtyard down R4 to
+        // the fork, the west street and the market diagonals, the promenade.
+        for (a, b) in [
+            (eye(72., 74., HIGH), eye(-28., 52., HIGH)),
+            (eye(30., 71., HIGH), eye(-28., 50., HIGH)),
+            (eye(53., -72., LOW), eye(-16., -39., MID)),
+            (eye(45., 3., LOW), eye(40., -69., LOW)),
+            (eye(0., 60., HIGH), eye(0., 1., MID)),
+            (eye(0., 67., HIGH), eye(0., 5., MID)),
+            (eye(-52., 39., MID), eye(-58., -42., MID)),
+            (eye(-45., 35., MID), eye(-55., -35., MID)),
+            (eye(-17., -18., MID), eye(-69., 39., MID)),
+            (eye(0., -25., MID), eye(-65., -5., MID)),
+            (eye(38., -51., LOW), eye(-38., -71., LOW)),
+        ] {
+            assert!(!sees(a, b), "{a} sees {b}");
+        }
+        // Two log piles kink the R4 ramp: each closes half its width, and
+        // the climber weaves between them onto the high tier.
+        let blocked = walk(&map, 1.75, 39.5, (0., 1.), 3.);
+        assert!(-blocked.x < 42., "walked through the upper log pile: {blocked}");
+        let past_low = walk(&map, 1.75, 14., (0., 1.), 8.);
+        assert!(-past_low.x > 39. && past_low.y < HIGH, "the lower log pile closes the ramp: {past_low}");
+        let top = walk(&map, -1.75, 39.5, (0., 1.), 3.);
+        assert!(top.y > HIGH - 0.05 && -top.x > 44.5, "the ramp's west half ends at {top}");
     }
 
     #[test]
