@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(super) const VERSION: &[u8] = b"FC72";
+pub(super) const VERSION: &[u8] = b"FC73";
 /// Most map slugs a client keeps from one map list.
 pub(super) const MAX_MAPS: usize = 256;
 /// Largest snapshot sent as one datagram; bigger ones go over TCP.
@@ -131,7 +131,9 @@ pub(super) enum Reply {
     Refused(String),
     Editing(bool),
     EditDenied(String),
-    Edited([u8; 32], Vec<u8>),
+    /// A live edit: the new revision, the change, its editor and how it
+    /// moved the shared timeline (`editing::NEW_STEP`, 1, -1 or `DELETE_STEP`).
+    Edited([u8; 32], Vec<u8>, u64, i8),
     Capture(u64),
     Movement(u64, super::kill_view::Clip),
 }
@@ -311,7 +313,9 @@ pub(super) struct Channel {
     pub printed: u64,
     pub admin: bool,
     pub editing: bool,
-    pub edits: Vec<([u8; 32], Vec<u8>)>,
+    pub edits: Vec<([u8; 32], Vec<u8>, u64, i8)>,
+    /// Editor and timeline step of each applied edit, for the F7 history.
+    pub landed: Vec<(u64, i8)>,
     pub edit_error: Option<String>,
     pub save_result: Option<String>,
     pub password_verified: bool,
@@ -463,7 +467,9 @@ impl Channel {
         {
             match self.incoming.pop_front().unwrap() {
                 (_, false, Reply::Editing(enabled)) => self.editing = enabled,
-                (_, false, Reply::Edited(rev, data)) => self.edits.push((rev, data)),
+                (_, false, Reply::Edited(rev, data, editor, step)) => {
+                    self.edits.push((rev, data, editor, step))
+                }
                 (_, false, Reply::EditDenied(reason)) => self.edit_error = Some(reason),
                 (_, false, Reply::Chat(id, text)) => {
                     let sender = self
