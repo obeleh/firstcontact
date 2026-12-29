@@ -3855,7 +3855,7 @@ mod tests {
     #[test]
     fn steel_knocks_vary_at_the_point_of_impact() {
         let map = Level::Embassy.build();
-        let eye = vec3(27.2, 1.6, 0.);
+        let eye = vec3(30.8, 1.6, 4.1);
         let shot = map.shoot(eye, Quat::from_rotation_y(std::f32::consts::PI), MUZZLE);
         let hit = shot.hit.unwrap();
         assert_eq!(hit.name, "metal", "fire engine body");

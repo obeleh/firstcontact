@@ -4105,17 +4105,17 @@ mod tests {
     fn embassy_playground_is_walkable_up_the_steps_across_the_bridge_and_down_the_slide() {
         let map = Level::Embassy.build();
         let mut p = Player {
-            feet: Vec3::new(2.85, 0.008, -56.3),
+            feet: Vec3::new(2.85, 0.008, -59.2),
             ..default()
         };
         for _ in 0..110 {
             p.walk(&map, Vec2::Y, false, crate::net::DT);
-            if p.feet.z >= -52.28 {
+            if p.feet.z >= -55.18 {
                 break;
             }
         }
         assert!(
-            (p.feet.y - 1.556).abs() < 0.03 && p.feet.z >= -52.28,
+            (p.feet.y - 1.556).abs() < 0.03 && p.feet.z >= -55.18,
             "steps {:?}",
             p.feet
         );
@@ -4133,7 +4133,7 @@ mod tests {
             p.walk(&map, Vec2::Y, false, crate::net::DT);
         }
         assert!(
-            p.feet.z > -47.7 && p.feet.y < 0.035 && p.grounded(&map),
+            p.feet.z > -50.6 && p.feet.y < 0.035 && p.grounded(&map),
             "slide {:?}",
             p.feet
         );
@@ -4144,7 +4144,7 @@ mod tests {
     fn embassy_fire_engine_can_be_climbed_from_the_street() {
         let map = Level::Embassy.build();
         let mut p = Player {
-            feet: Vec3::new(30.65, 0., 3.4),
+            feet: Vec3::new(34.25, 0., 7.5),
             yaw: std::f32::consts::FRAC_PI_2,
             ..default()
         };
@@ -4159,7 +4159,7 @@ mod tests {
             "landed on the deck: {:?}",
             p.feet
         );
-        assert!((24.5..29.9).contains(&p.feet.x));
+        assert!((28.1..33.5).contains(&p.feet.x));
         assert!((p.feet.y - 2.09).abs() < 0.02, "{:?}", p.feet);
     }
 
