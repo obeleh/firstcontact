@@ -134,24 +134,20 @@ smeared = smear[np.clip((cen[:, 1] % 1) * sh, 0, sh - 1).astype(int), np.clip((c
 # So many faces stretch or land in smears that the scan's layout is beyond
 # repair: map every face anew.
 bad = np.arange(len(tris))
-# Map them round the rock's long (z) axis: one continuous cylindrical
-# projection, its circumference a whole number of tiles so the wrap line
-# meets itself, onto a seamless tile cut from the scan's best grain.
+# Box-map every face: project it along the axis it faces most, so the
+# tile's density is even and nothing fans out round a pole.
 CY, RADIUS, TILES = 0.07, 0.09, 6
 D = TILES / (2 * math.pi * RADIUS)
 rows = {k: [] for k in layout}
 for t in bad:
     p3 = pos[tris[t]]
-    ang = np.arctan2(p3[:, 1] - CY, p3[:, 0])
-    if np.ptp(ang) > math.pi:
-        ang = np.where(ang < 0, ang + 2 * math.pi, ang)
     n = np.cross(p3[1] - p3[0], p3[2] - p3[0])
-    cap = abs(n[2]) > 0.8 * np.linalg.norm(n)  # the ends: a flat projection
+    axis = int(np.argmax(np.abs(n)))
+    a, b = [(1, 2), (0, 2), (0, 1)][axis]
     for c in range(3):
         for k in layout:
             rows[k].append(cols[k][tris[t, c]])
-        rows["TEXCOORD_0"][-1] = (np.float32((p3[c, 0] * D, p3[c, 1] * D)) if cap
-                                  else np.float32((ang[c] * RADIUS * D, p3[c, 2] * D)))
+        rows["TEXCOORD_0"][-1] = np.float32((p3[c, a] * D, p3[c, b] * D))
         tris[t, c] = len(uv) + len(rows["POSITION"]) - 1
 for k in layout:
     cols[k] = np.vstack([cols[k], np.array(rows[k], cols[k].dtype)])

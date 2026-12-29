@@ -2994,12 +2994,13 @@ fn spawn_map_visuals(
                         + 0.12 * fleck;
                     // Trodden earth along the old paths, its edges frayed.
                     let worn = terrain_wear(terrain, x, z) * (0.8 + 0.2 * fleck);
-                    // Trodden paths are grey-brown earth: an orange tint
-                    // over the soil's grain read as planks.
+                    // Trodden paths are grey-brown earth: the moss texture is
+                    // yellow-green, so the path keeps its blue and loses
+                    // green (an orange tint over the grain read as planks).
                     for (c, (f, r, e)) in rgb.iter_mut().zip([
-                        (0.42, 0.46, 0.86),
-                        (0.5, 0.43, 0.72),
-                        (0.46, 0.5, 0.62),
+                        (0.42, 0.46, 0.9),
+                        (0.5, 0.43, 0.66),
+                        (0.46, 0.5, 0.95),
                     ]) {
                         *c *= 1. + forest * (f - 1.);
                         *c = *c * (1. - steep) + r * strata * steep;
@@ -3457,6 +3458,18 @@ fn spawn_details(
                 };
                 water.generate_tangents().expect("projected box has UVs");
                 meshes.add(water)
+            }
+            Shape::Box if visuals.name == "temple" && m.texture == Some(Texture::Concrete) => {
+                let r = prop.texture_repeats.unwrap_or([1.; 3]);
+                let size = Vec3::from_array(prop.size).abs();
+                tiled
+                    .entry([
+                        r[0].to_bits(),
+                        r[1].to_bits() ^ size.x.to_bits().rotate_left(7),
+                        r[2].to_bits() ^ size.y.to_bits().rotate_left(13) ^ size.z.to_bits().rotate_left(19),
+                    ])
+                    .or_insert_with(|| meshes.add(dressed_stone(size, Vec3::from_array(r))))
+                    .clone()
             }
             Shape::Box => prop.texture_repeats.map_or_else(
                 || cube.clone(),
@@ -4180,6 +4193,95 @@ pub(super) fn tiled_cylinder(mut mesh: Mesh, repeats: Vec2) -> Mesh {
             *v *= repeats.y;
         }
     }
+    mesh
+}
+
+/// A dressed stone block of `size` metres for a unit-cube transform: worn,
+/// rounded arrises, chipped edges and a slightly uneven face, with darker
+/// grime in the arrises and on the lower edge. Faces are mapped like
+/// [`tiled_box`] so the texture scale is unchanged.
+fn dressed_stone(size: Vec3, repeats: Vec3) -> Mesh {
+    use bevy::mesh::{Indices, PrimitiveTopology};
+    let h = size * 0.5;
+    let r = (0.045f32).min(h.min_element() * 0.45);
+    let hash = |p: Vec3| {
+        let q = (p * 37.).floor();
+        let n = (q.x * 127.1 + q.y * 311.7 + q.z * 74.7).sin() * 43758.547;
+        n - n.floor()
+    };
+    // Lines along one face axis: the rounding at each end, then about
+    // every 0.3 m for the uneven face.
+    let lines = |half: f32| {
+        let inner = half - r;
+        let n = ((2. * inner) / 0.3).ceil().max(1.) as usize;
+        let mut v = vec![-half];
+        v.extend((0..=n).map(|k| -inner + 2. * inner * k as f32 / n as f32));
+        v.push(half);
+        v
+    };
+    let (mut pos, mut nor, mut uv, mut col, mut idx) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::<u32>::new());
+    for axis in 0..3 {
+        for sign in [-1f32, 1.] {
+            let (a, b) = ((axis + 1) % 3, (axis + 2) % 3);
+            let (la, lb) = (lines(h[a]), lines(h[b]));
+            let base = pos.len() as u32;
+            for &tb in &lb {
+                for &ta in &la {
+                    let mut p = Vec3::ZERO;
+                    p[axis] = sign * h[axis];
+                    p[a] = ta;
+                    p[b] = tb;
+                    let c = p.clamp(-h + r, h - r);
+                    let n = (p - c).normalize();
+                    let edge = 1. - n[axis].abs();
+                    // Chips bite into the arrises; the face itself only
+                    // undulates by millimetres.
+                    let bite = if edge > 0.01 { 0.028 * hash(p).powi(2) } else { 0. };
+                    let rise = 0.006 * (hash(p * 0.31 + 5.) - 0.5);
+                    let q = c + n * (r - bite + rise);
+                    pos.push((q / size).to_array());
+                    nor.push((n * size).normalize().to_array());
+                    let v = (p / size + Vec3::splat(0.5)) * repeats;
+                    let n0 = {
+                        let mut f = Vec3::ZERO;
+                        f[axis] = sign;
+                        f
+                    };
+                    uv.push(if n0.y != 0. {
+                        [v.x, v.z]
+                    } else if n0.x != 0. {
+                        [-n0.x * v.z, -v.y]
+                    } else {
+                        [n0.z * v.x, -v.y]
+                    });
+                    let low = 1. - ((p.y + h.y) / 0.18).clamp(0., 1.);
+                    let shade = (1. - 0.22 * edge - 0.18 * low) * (0.93 + 0.14 * hash(p * 0.13 + 2.));
+                    col.push([shade, shade, shade, 1.]);
+                }
+            }
+            let w = la.len() as u32;
+            for j in 0..lb.len() as u32 - 1 {
+                for i in 0..w - 1 {
+                    let (p0, p1, p2, p3) = (base + j * w + i, base + j * w + i + 1, base + (j + 1) * w + i, base + (j + 1) * w + i + 1);
+                    // Wind each face outward.
+                    if sign > 0. {
+                        idx.extend([p0, p1, p3, p0, p3, p2]);
+                    } else {
+                        idx.extend([p0, p3, p1, p0, p2, p3]);
+                    }
+                }
+            }
+        }
+    }
+    let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, default())
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, pos)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, nor)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uv)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, col)
+        .with_inserted_indices(Indices::U32(idx));
+    mesh.generate_tangents()
+        .expect("a dressed stone has positions, normals and UVs");
     mesh
 }
 
@@ -5385,12 +5487,16 @@ mod tests {
             let mut vertices = 0;
             let (mut outwards, mut inwards) = (0., 0.);
             for part in node.mesh().unwrap().primitives() {
-                assert!(
-                    part.material()
-                        .pbr_metallic_roughness()
-                        .base_color_texture()
-                        .is_none()
-                );
+                // The bark's detail map ships inside the model.
+                let bark = part
+                    .material()
+                    .pbr_metallic_roughness()
+                    .base_color_texture()
+                    .expect("bark detail map");
+                assert!(matches!(
+                    bark.texture().source().source(),
+                    gltf::image::Source::View { .. }
+                ));
                 assert!(!part.material().double_sided());
                 let reader = part.reader(|_| glb.blob.as_deref());
                 assert!(reader.read_colors(0).is_some(), "vertex-coloured bark");

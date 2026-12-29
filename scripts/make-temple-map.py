@@ -28,6 +28,7 @@ world x = -v and z = -u.
 import json
 import math
 import struct
+import zlib
 from pathlib import Path
 
 OUT = Path("assets/maps/temple.map.json")
@@ -419,10 +420,9 @@ def fallen_log(u, v, phi, length, d=0.62):
     # Pale end grain where the crown snapped off: a weathered disc on the
     # trunk's broken face.
     dk = d * 0.82
-    deco("cylinder", along(length / 2 + 0.03, -(d - dk) / 2 - 0.03), (dk * 0.9, 0.05, dk * 0.9), 0x8E7B5E, 0.95,
+    # Weathered round, not sawn flat: a low dome of grey end grain.
+    deco("sphere", along(length / 2 - 0.01, -(d - dk) / 2 - 0.03), (dk * 0.97, 0.16, dk * 0.97), 0x6E6250, 0.95,
          rot=rot, texture="wood", repeats=(0.3, 0.05, 0.3))
-    deco("cylinder", along(length / 2 + 0.045, -(d - dk) / 2 - 0.03), (dk * 0.35, 0.03, dk * 0.35), 0x6A5A44, 0.95,
-         rot=rot, texture="wood", repeats=(0.2, 0.05, 0.2))
     for k in range(3):  # (the old splinters' draws keep the moss placement stable)
         r(), r(), r()
     # Irregular moss patches on the upper side, and damp litter where it
@@ -532,7 +532,7 @@ def _catmull(points, per):
 
 
 # The bark's dark grey-brown, in sRGB.
-BARK_SRGB = (80, 66, 60)
+BARK_SRGB = (74, 66, 60)
 
 
 def _lin(c):
@@ -553,7 +553,7 @@ def bark_tube(mesh, points, radii, sides, ground_y=None, furrows=0.0):
     """Sweep a ring of `sides` along the smoothed path through `points`,
     its radius eased through `radii` (one per point), closed at the tip.
     Near `ground_y` the foot flares into roots."""
-    pos, nor, col, idx = mesh
+    pos, nor, col, idx, uv = mesh
     path = _catmull(points, 4)
     seg = [math.dist(path[i], path[i + 1]) for i in range(len(path) - 1)]
     total = sum(seg) or 1.0
@@ -589,6 +589,8 @@ def bark_tube(mesh, points, radii, sides, ground_y=None, furrows=0.0):
             bump = 1 + furrows * math.sin(7 * a + 2.3 * along[i])
             pos.append(tuple(p[j] + ring[j] * r * bump for j in range(3)))
             nor.append(ring)
+            # Round the stem twice, a repeat every 0.6 m along it.
+            uv.append((2 * k / sides, along[i] / 0.6))
             # Dark furrows, with the cherry's pale horizontal lenticels.
             shade = 0.82 + 0.18 * math.sin(7 * a + 2.3 * along[i]) if furrows else 0.95
             band = 1.28 if (along[i] / 0.17) % 1 < 0.14 and r > 0.05 else 1.0
@@ -606,10 +608,54 @@ def bark_tube(mesh, points, radii, sides, ground_y=None, furrows=0.0):
     pos.append(tuple(end[j] + tip_dir[j] * radius(1.0) for j in range(3)))
     nor.append(tip_dir)
     col.append(col[-1])
+    uv.append(uv[-1])
     apex = len(pos) - 1
     last = first + (rings - 1) * sides
     for k in range(sides):
         idx.extend((last + k, last + (k + 1) % sides, apex))
+
+
+def bark_png(n=256):
+    """A seamless cherry-bark detail map, multiplied over the vertex tint:
+    pale horizontal lenticels round the stem, darker fissures and peeling
+    bands along it. Neutral grey, so the bark keeps its baked colour."""
+    rng = rand_stream(4471)
+    def lattice(cells):
+        g = [[rng() for _ in range(cells)] for _ in range(cells)]
+        def at(x, y):
+            fx, fy = x * cells / n, y * cells / n
+            i, j = int(fx), int(fy)
+            tx, ty = fx - i, fy - j
+            tx, ty = tx * tx * (3 - 2 * tx), ty * ty * (3 - 2 * ty)
+            a, b = g[j % cells][i % cells], g[j % cells][(i + 1) % cells]
+            c, d = g[(j + 1) % cells][i % cells], g[(j + 1) % cells][(i + 1) % cells]
+            return (a + (b - a) * tx) * (1 - ty) + (c + (d - c) * tx) * ty
+        return at
+    coarse, fine, streak = lattice(8), lattice(32), lattice(64)
+    lent = []
+    for _ in range(260):  # (x, y, half-length, half-height)
+        lent.append((rng() * n, rng() * n, 4 + 9 * rng(), 1.0 + 1.2 * rng()))
+    rows = []
+    for y in range(n):
+        row = bytearray([0])
+        band = 0.9 + 0.12 * math.sin(math.tau * y / n * 6 + 3 * coarse(0, y))
+        for x in range(n):
+            # Fissures run along the stem (v), stretched streak noise.
+            fis = streak(x, (y * 0.25) % n)
+            g = 170 * band * (0.7 + 0.45 * coarse(x, y) + 0.3 * fine(x, y)) * (0.5 if fis > 0.74 else 1.0)
+            r, gg, b = g, g * 0.97, g * 0.95
+            for (lx, ly, hl, hh) in lent:
+                dx = (x - lx + n / 2) % n - n / 2
+                dy = (y - ly + n / 2) % n - n / 2
+                if abs(dy) < hh and abs(dx) < hl:
+                    r, gg, b = 245, 215, 180
+                    break
+            row.extend(bytes((min(255, int(r)), min(255, int(gg)), min(255, int(b)))))
+        rows.append(bytes(row))
+    def chunk(tag, data):
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", n, n, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(b"".join(rows), 9)) + chunk(b"IEND", b""))
 
 
 def write_cherry_wood():
@@ -623,7 +669,7 @@ def write_cherry_wood():
         offset = len(blob)
         blob.extend(struct.pack("<%d%s" % (len(values), fmt), *values))
         views.append({"buffer": 0, "byteOffset": offset, "byteLength": len(blob) - offset, "target": target})
-        width = {"SCALAR": 1, "VEC3": 3, "VEC4": 4}[kind]
+        width = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4}[kind]
         acc = {"bufferView": len(views) - 1, "componentType": comp, "count": len(values) // width, "type": kind}
         if minmax:
             acc["min"], acc["max"] = minmax
@@ -632,7 +678,7 @@ def write_cherry_wood():
         accessors.append(acc)
         return len(accessors) - 1
 
-    for n, (origin, pos, nor, col, idx) in enumerate(cherry_wood):
+    for n, (origin, pos, nor, col, idx, uv) in enumerate(cherry_wood):
         local = [tuple(p[j] - origin[j] for j in range(3)) for p in pos]
         flat = [round(c, 4) for p in local for c in p]
         lo = [min(p[j] for p in local) for j in range(3)]
@@ -641,16 +687,27 @@ def write_cherry_wood():
             "POSITION": add(flat, "f", "VEC3", 5126, 34962, (lo, hi)),
             "NORMAL": add([round(c, 4) for v in nor for c in v], "f", "VEC3", 5126, 34962),
             "COLOR_0": add([c for v in col for c in v], "B", "VEC4", 5121, 34962, normalized=True),
+            "TEXCOORD_0": add([round(c, 4) for v in uv for c in v], "f", "VEC2", 5126, 34962),
         }
         meshes.append({"name": f"Cherry {n}", "primitives": [{"attributes": attrs, "indices": add(idx, "I", "SCALAR", 5125, 34963), "material": 0}]})
         nodes.append({"name": f"Cherry {n}", "mesh": n, "translation": [r4(c) for c in origin]})
+    png = bark_png()
+    while len(blob) % 4:
+        blob.append(0)
+    views.append({"buffer": 0, "byteOffset": len(blob), "byteLength": len(png)})
+    blob.extend(png)
+    image = len(views) - 1
     doc = {
         "asset": {"version": "2.0", "generator": "First Contact original scene models"},
         "scene": 0,
         "scenes": [{"nodes": list(range(len(nodes)))}],
         "nodes": nodes,
         "meshes": meshes,
-        "materials": [{"name": "Cherry bark", "pbrMetallicRoughness": {"baseColorFactor": [1, 1, 1, 1], "metallicFactor": 0.0, "roughnessFactor": 0.93}}],
+        "materials": [{"name": "Cherry bark", "pbrMetallicRoughness": {"baseColorFactor": [1.25, 1.25, 1.25, 1], "baseColorTexture": {"index": 0},
+                                                                     "metallicFactor": 0.0, "roughnessFactor": 0.93}}],
+        "textures": [{"sampler": 0, "source": 0}],
+        "samplers": [{"wrapS": 10497, "wrapT": 10497}],
+        "images": [{"bufferView": image, "mimeType": "image/png"}],
         "accessors": accessors,
         "bufferViews": views,
         "buffers": [{"byteLength": len(blob)}],
@@ -706,7 +763,7 @@ def cherry(u, v, seed, scale=1.0, weeping=False, collide=True, petals=True, far=
     if not far:
         # One smooth trunk from a flared, rooted foot through the lean to
         # the fork, running on a little so the limbs grow out of it (#841).
-        wood = ([], [], [], [])
+        wood = ([], [], [], [], [])
         cherry_wood.append(((x, y, z),) + wood)
         crown = _lerp(mid, top, 1.12)
         bark_tube(wood, [(x, y - 0.3, z), _lerp((x, y, z), mid, 0.5), mid, top, crown],
@@ -1565,7 +1622,7 @@ def ruin_wall(u0, v0, u1, v1, h, seed, min_frac=0.55):
                     continue
                 mid = (t0 + t1) / 2
                 face = (r() - 0.5) * 0.1
-                tone = (0x8E9088, 0x84877C, 0x9A9A8E, 0x7A7E72, 0x8F9488)[int(r() * 5)]
+                tone = (0x8A9090, 0x808786, 0x969A98, 0x777E7C, 0x8B9492)[int(r() * 5)]
                 bh = ch - 0.02 - (0.14 * r() if c == courses - 1 else 0)
                 # Each stone settled its own way: a slight roll and pitch,
                 # and turned end for end so the grain never repeats.
@@ -1670,7 +1727,10 @@ for k, (a0, b0, a1, b1, hh) in enumerate(COURT_WALLS):
 # axis; the courts open round its ends. Long compound walls flank them.
 for sv in (1, -1):
     tsuiji(-12, 62.5 * sv, 18, 62.5 * sv, 20 + (sv < 0))
-    tsuiji(-30, 44 * sv, -30, 74.5 * sv, 22 + (sv < 0))
+    # A gate from the stream lane into the rear alley, so the west flank
+    # is a lane rather than a detour.
+    tsuiji(-30, 44 * sv, -30, 54.0 * sv, 22 + (sv < 0))
+    tsuiji(-30, 56.8 * sv, -30, 74.5 * sv, 28 + (sv < 0))
     # A breach two-thirds up lets the corner field loop back to the rear court.
     tsuiji(36, 46 * sv, 36, 59.5 * sv, 24 + (sv < 0))
     tsuiji(36, 63.5 * sv, 36, 74.5 * sv, 26 + (sv < 0))
@@ -1833,9 +1893,9 @@ def masonry(cx, y0, cz, psi, length, height, depth, seed, tone=None):
             if t1 - t0 < 0.12:
                 continue
             mid = (t0 + t1) / 2
-            # Weathered granite, the ruin walls' tones: the paler set burnt
-            # to sandstone in the morning sun.
-            col = tone or (0x8E9088, 0x84877C, 0x9A9A8E, 0x7A7E72, 0x8F9488)[int(r() * 5)]
+            # Weathered granite, cool enough to cancel the warm concrete
+            # scan: the paler set burnt to sandstone in the morning sun.
+            col = tone or (0x8A9090, 0x808786, 0x969A98, 0x777E7C, 0x8B9492)[int(r() * 5)]
             bh = ch - 0.03
             deco("box", (cx + ex * mid, y0 + c * ch + bh / 2 + 0.015, cz + ez * mid),
                  (t1 - t0 - 0.03, bh, depth + 0.03 * r()), col, 0.96, rot=yaw_q(psi + (r() - 0.5) * 0.03),
@@ -2221,6 +2281,8 @@ for sv in (1, -1):
         ruin_wall(a, (b - 1.1) * sv, a, (b + 1.1) * sv, 1.2, 360 + k, 1.0)
     # Steles cut the spawn-exit diagonals past the pavilion's flanks.
     boulder(-12.0, 22.0 * sv, 2.2, 1715)
+    boulder(23.0, 23.0 * sv, 1.3, 1719)  # the east inner lane's open sprint
+    boulder(-48.5, 36.5 * sv, 1.4, 1720)  # cover at the ford
     boulder(13.5, 19.8 * sv, 2.2, 1716)
     # Cover down the inner west corridor and the east midline.
     boulder(-25.0, 25.5 * sv, 1.6, 1717)
@@ -2794,7 +2856,7 @@ for (pu, pv) in WORN:
             if math.hypot(-zz, -xx) < 13:
                 w *= 0.45
             i = row * N + col
-            wear[i] = max(wear[i], int(175 * w))
+            wear[i] = max(wear[i], int(235 * w))
 
 # Bare, scuffed earth along every wall foot, fainter than the paths.
 for (pu, pv) in FOOT:
@@ -2806,7 +2868,7 @@ for (pu, pv) in FOOT:
             fray = 0.4 * math.sin(xx * 1.3 + zz * 1.1) * math.cos(zz * 0.9 - xx * 1.4)
             w = 1 - smoothstep(0.6 + fray, 2.4 + fray, math.hypot(xx - px, zz - pz))
             i = row * N + col
-            wear[i] = max(wear[i], int(115 * w))
+            wear[i] = max(wear[i], int(150 * w))
 
 # Every near cherry's wood is one bundled model placed at the origin (#841).
 models.append({"name": "cherry_wood", "pos": [0, 0, 0], "rot": IDENTITY, "scale": [1, 1, 1]})
