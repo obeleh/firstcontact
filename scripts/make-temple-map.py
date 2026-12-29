@@ -898,10 +898,15 @@ def cherry(u, v, seed, scale=1.0, weeping=False, collide=True, petals=True, far=
                 # trailing twig, leaving the final few petals in motion.
                 puffs.append((tuple(c + 0.75 * d for c, d in zip(p3, down)), 0.44 * s))
     # A few clusters fill the crown over the fork.
+    # Each is two smaller sprays: one large card shows its straight edge.
     for k in range(2 if far else 3):
         a = r() * 6.28
-        puffs.append(((top[0] + 0.9 * s * math.cos(a), top[1] + (0.6 if weeping else 1.1) * s + 0.5 * r() * s,
-                       top[2] + 0.9 * s * math.sin(a)), (1.0 + 0.3 * r()) * s))
+        c0 = (top[0] + 0.9 * s * math.cos(a), top[1] + (0.6 if weeping else 1.1) * s + 0.5 * r() * s,
+              top[2] + 0.9 * s * math.sin(a))
+        for half in (-1, 1):
+            b = a + half * 1.2
+            puffs.append(((c0[0] + 0.3 * s * math.cos(b), c0[1] + 0.12 * half * s, c0[2] + 0.3 * s * math.sin(b)),
+                          (0.7 + 0.2 * r()) * s))
     lo = min(p[1] for p, _ in puffs)
     hi = max(p[1] for p, _ in puffs)
     for p, size in puffs:
@@ -997,7 +1002,7 @@ def flowers(u, v, seed, n=5):
         # Small open blooms held low among the grass blades, which stand in
         # for their stems, rather than big balls floating over the moss.
         s = 0.08 + 0.06 * r()
-        deco("sphere", (x, ground(fu, fv) + 0.14 + 0.2 * r(), z), (s, s * 0.42, s * (0.8 + 0.3 * r())), c, 0.97,
+        deco("sphere", (x, ground(fu, fv) + 0.07 + 0.12 * r(), z), (s, s * 0.42, s * (0.8 + 0.3 * r())), c, 0.97,
              rot=yaw_q(r() * 6.28), sway="stem")
 
 
@@ -1387,7 +1392,8 @@ for side in (-1, 1):
     # iron shoe wraps the foot. Nothing here is fresh paint or green metal.
     for z in (-2.35, 2.35):
         for h, tall in ((DECK_TOP + 0.36, 0.16), (4.54, 0.12)):
-            deco("cylinder", (side * 2.35, h, z), (0.765, tall, 0.765), FITTING, 0.82, 0.15)
+            deco("cylinder", (side * 2.35, h, z), (0.765, tall, 0.765), FITTING, 0.82, 0.15,
+                 texture="wood", repeats=(2, 0.2, 2))
         deco("box", (side * 2.35, 4.78, z), (0.92, 0.28, 0.92), 0x6E4C40, 0.95, texture="wood")
         deco("box", (side * 2.35, 4.97, z), (1.22, 0.12, 1.22), CEDAR_DARK, 0.95, texture="wood",
              repeats=(1, 0.2, 1))
@@ -2234,7 +2240,7 @@ for sv in (1, -1):
     for k, (a0, b0, a1, b1) in enumerate((
             (-61, 3.5, -58.3, 3.5), (-56.3, 3.5, -46.5, 3.5), (-62, 16, -50.5, 16), (-51.2, 44, -33, 44), (-69, 62, -59.3, 62),
             (38, 38, 47.4, 38), (50.6, 38, 58, 38), (60, 12, 75.3, 12), (56, 52, 75.3, 52),
-            (-20, 9.0, -20, 28), (28, 17, 28, 27), (-30, 5, -30, 13), (48, 4, 48, 17.5))):
+            (-20, 9.0, -20, 28), (28, 17, 28, 27), (48, 4, 48, 17.5))):
         tsuiji(a0, b0 * sv, a1, b1 * sv, 400 + 2 * k + (sv < 0))
 # The far-west strip beyond the stream: a fourth route of low ruins.
 ruin_wall(-68, -9, -61, -7, 1.6, 341, 0.9)
@@ -2267,20 +2273,21 @@ for sv in (1, -1):
         tsuiji(a0, b0 * sv, a1, b0 * sv, 600 + (a0 > 0), h=2.6)
         tsuiji(c0, d0 * sv, c1, d0 * sv, 602 + (a0 > 0), h=2.6)
     # Staggered ruins halfway down each alley.
-    for (a0, a1, b, seed) in ((-29, -22, 14, 610), (28, 35, 11.5, 611)):
+    # The west one stands chest high: a rifle line down the west alley.
+    for (a0, a1, b, seed, hh) in ((-29, -22, 14, 610, 1.15), (28, 35, 11.5, 611, 2.4)):
         report_overlap("alley2", a0, b * sv, a1, b * sv)
-        ruin_wall(a0, b * sv, a1, b * sv, 2.4, seed, 0.95)
+        ruin_wall(a0, b * sv, a1, b * sv, hh, seed, 0.95)
     # Standing ruins across the full-width lines at v ~ 38.
     # Inside the rifle court (u -20..22, v 28..42) they stand only chest
     # high: cover to crouch behind, open to a standing rifle at 35-55 m.
-    for (a, seed, hh) in ((14, 612, 1.15), (-12, 613, 1.15), (-42, 614, 2.3)):
+    for (a, seed, hh) in ((14, 612, 1.15), (-12, 613, 1.15), (-42, 614, 1.15)):
         report_overlap("v38", a, 34.5 * sv, a, 41.5 * sv)
         ruin_wall(a, 34.5 * sv, a, 41.5 * sv, hh, seed, 0.95)
     # Cross walls either side of the centre lane cut the north-south runs
     # past the pavilion; others break the east-west runs across the field.
     for (a0, b0, a1, b1, seed, hh) in ((-17, 31, -12, 31, 650, 1.15), (-12, 31, -7.5, 31, 649, 2.3),
                                    (-7.5, 31, -2.5, 31, 648, 1.15), (8.5, 31, 22, 31, 651, 1.15),
-                                   (50, 26, 50, 37.5, 652, 2.3), (48, 41.5, 48, 48.5, 653, 2.3),
+                                   (50, 26, 50, 37.5, 652, 1.15), (48, 41.5, 48, 48.5, 653, 1.15),
                                    (-75, 24, -66, 24, 654, 2.3), (-46, 21, -37, 21, 655, 2.3), (26, 7, 33, 7, 656, 2.3),
                                    (-22, 27, -22, 34, 657, 2.3), (-35, 30, -31.5, 30, 658, 2.3), (-32.5, 33, -28, 33, 659, 2.3),
                                    (-35, 58, -30.4, 58, 660, 2.3), (65, 33, 65, 45, 662, 2.3), (-62, 16.4, -62, 23, 664, 2.3)):
@@ -2364,7 +2371,7 @@ def perch(u0, u1, v0, v1, h, seed, inner, window=1.0, inner_jambs=False):
 report_overlap("gatehouse", 53, -3, 53, 3, pad=3.0)
 report_overlap("weir", -64, -2, -64, 2, pad=2.0)
 perch(50.0, 56.0, -3.0, 3.0, 2.5, 640, inner=0.0, inner_jambs=True)
-perch(-66.5, -61.5, -2.5, 2.5, 2.5, 641, inner=0.0, window=0.25)
+perch(-66.5, -61.5, -2.5, 2.5, 1.5, 641, inner=0.0, window=0.25)
 # A raised shrine on the west midline, the counter-height to the gatehouse:
 # it overlooks the deck's west stair and the inner stream bank.
 report_overlap("shrine", -25, -3, -25, 3, pad=3.0)
@@ -2412,10 +2419,11 @@ def shrine_room(u0, u1, v0, v1, seed):
             for vv in (vm - 0.95, vm + 0.95):
                 parapet(a, vv, b, vv, yb_, tread + 1.8 - yb_, seed + 20 + k)
     for vv in (v0 + 0.25, v1 - 0.25):
-        # Crouch height on the faces towards each half: the roof covers the
-        # inner west alleys; the standing stair-head jambs keep the spawns
-        # out of sight.
-        parapet(u0 + 0.2, vv, u1 - 0.2, vv, top, 1.0, seed + 8 + int(vv))
+        # Standing on the faces towards each half, with a 2 m crouch slot
+        # at the middle: the roof covers one inner alley, not the far field.
+        parapet(u0 + 0.2, vv, um - 1.0, vv, top, 1.8, seed + 8 + int(vv))
+        parapet(um - 1.0, vv, um + 1.0, vv, top, 1.0, seed + 12 + int(vv))
+        parapet(um + 1.0, vv, u1 - 0.2, vv, top, 1.8, seed + 14 + int(vv))
     for uu in (u0 + 0.25, u1 - 0.25):
         parapet(uu, v0 + 0.5, uu, vm - 0.9, top, 1.8, seed + 10)
         parapet(uu, vm + 0.9, uu, v1 - 0.5, top, 1.8, seed + 10)
@@ -2432,9 +2440,8 @@ _hx, _hz = W(-25.0, 0.0)
 solid("stone", (_hx, _roof + 0.55, _hz), (1.2, 1.1, 1.0), collision_only=True)
 deco("box", (_hx, _roof + 0.45, _hz), (1.2, 0.9, 1.0), 0x8A9090, 0.96, texture="concrete", repeats=(0.9, 0.7, 0.8))
 deco("box", (_hx, _roof + 1.0, _hz), (1.45, 0.2, 1.25), 0x7E8584, 0.96, texture="concrete", repeats=(1.1, 0.15, 1.0))
-# Broken gate tower in the middle of the east stair wall: it cuts the lines
-# from the gatehouse straight through the open pavilion to the far west.
-report_overlap("tower", 25, -4.5, 25, 4.5, pad=0.3)
+# A tall ruin across the inner stream bank on the midline: it ends the
+# gatehouse's lines straight through the open pavilion to the far west.
 ruin_wall(-53.5, -6, -53.5, 6, 3.0, 344, 1.0)
 # More ways onto the hill: corner flights on the north and south faces too.
 for su in (1, -1):
@@ -2469,7 +2476,7 @@ for sv in (1, -1):
     # Standing stones on the hill's final approaches.
     for k, (a, b) in enumerate(((15.5, 21.8), (-8.5, 20.5), (9.5, 14.0))):
         report_overlap("approach", a - 0.9, b * sv, a + 0.9, b * sv)
-        ruin_wall(a - 0.9, b * sv, a + 0.9, b * sv, 2.2, 393 + k, 0.95)
+        ruin_wall(a - 0.9, b * sv, a + 0.9, b * sv, 3.2 if k == 0 else 2.2, 393 + k, 0.95)
     # Standing walls every 10-15 m on the runs into the hill: they stand
     # across the north-south lines from the deck, end-on to the court's
     # east-west lines.
@@ -2484,9 +2491,20 @@ for sv in (1, -1):
     # Standing ruins on the centre approach and between the deck and the
     # east inner lane, and a stub on the far-east midline run.
     for k, (a0, b0, a1, b1) in enumerate(((-14, 44, -10, 44), (-8.5, 37.6, -5, 37.6), (18, 12.7, 18, 16.2),
-                                          (18, 20.8, 18, 24.3), (60, 6, 63, 6))):
+                                          (60, 6, 63, 6))):
         report_overlap("approach2", a0, b0 * sv, a1, b1 * sv)
         ruin_wall(a0, b0 * sv, a1, b1 * sv, 2.3, 404 + k, 0.95)
+    # Taller where the deck's long line to the far reserve field skims them.
+    ruin_wall(18, 20.8 * sv, 18, 24.3 * sv, 3.2, 412, 0.95)
+    # The u -30 lane wall stands taller: the yagura stair head's line over it
+    # into the far bridge field is closed.
+    tsuiji(-30, 5 * sv, -30, 13 * sv, 420 + (sv < 0), h=3.6)
+    # Standing stones across the centre stair axis and the east inner lane's
+    # last run into the deck.
+    report_overlap("axis stone", -0.1, 30 * sv, 1.1, 30 * sv)
+    ruin_wall(-0.1, 30.0 * sv, 1.1, 30.0 * sv, 1.8, 410, 0.95)
+    report_overlap("inner stub", 9, 17 * sv, 11, 15 * sv)
+    ruin_wall(9.0, 17.0 * sv, 11.0, 15.0 * sv, 1.2, 411, 0.95)
     report_overlap("strip leg", -60, 10 * sv, -56, 10 * sv)
     ruin_wall(-60.0, 10.0 * sv, -56.0, 10.0 * sv, 2.3, 402, 0.95)
     # The pocket's L-wall returns east, closing the deck's line to it.

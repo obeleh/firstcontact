@@ -4288,8 +4288,25 @@ fn dressed_stone(size: Vec3, repeats: Vec3, plaster: bool) -> Mesh {
                     let edge = 1. - n[axis].abs();
                     // Chips bite into the arrises; the face itself only
                     // undulates by millimetres.
-                    let bite = if edge > 0.01 && !plaster { 0.045 * hash(p).powi(2) } else { 0. };
-                    let rise = if plaster { 0.006 } else { 0.016 } * (hash(p * 0.31 + 5.) - 0.5);
+                    // Where two arrises meet the corner has broken away.
+                    let corner = if !plaster && (p - c).length() > 0. {
+                        let off = (p.abs() - (h - r)).max(Vec3::ZERO);
+                        (off.x > 0.) as u8 + (off.y > 0.) as u8 + (off.z > 0.) as u8
+                    } else {
+                        0
+                    };
+                    let bite = if edge > 0.01 && !plaster {
+                        0.07 * hash(p).powi(2) + if corner >= 2 { 0.1 * hash(p * 0.7 + 3.) } else { 0. }
+                    } else {
+                        0.
+                    };
+                    let rise = if plaster {
+                        0.006 * (hash(p * 0.31 + 5.) - 0.5)
+                    } else {
+                        // A broad undulation of the dressed face over the
+                        // tooling's millimetre grain.
+                        0.03 * (hash(p * 0.09 + 5.) - 0.5) + 0.012 * (hash(p * 0.31 + 5.) - 0.5)
+                    };
                     let q = c + n * (r - bite + rise);
                     pos.push((q / size).to_array());
                     nor.push((n * size).normalize().to_array());
