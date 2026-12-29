@@ -3205,8 +3205,7 @@ type PointerTuple<'a> = (
     Option<&'a RowButton>,
     Option<&'a CategoryTab>,
     Option<&'a DefaultsBtn>,
-    Option<&'a CancelBtn>,
-    Option<&'a ApplyBtn>,
+    (Entity, Option<&'a CancelBtn>, Option<&'a ApplyBtn>),
     Option<&'a SensMinus>,
     Option<&'a SensPlus>,
     // Nested: a query tuple holds at most 15 items.
@@ -3356,6 +3355,7 @@ fn occlusion_controls(
 }
 #[allow(clippy::too_many_arguments)]
 fn menu(
+    mut commands: Commands,
     mut s: ResMut<Settings>,
     mut detail: ResMut<Detail>,
     keys: Res<ButtonInput<KeyCode>>,
@@ -3495,8 +3495,7 @@ fn menu(
         row,
         tab,
         def,
-        cancel,
-        apply,
+        (entity, cancel, apply),
         dec,
         inc,
         (invert, toggle),
@@ -3508,7 +3507,7 @@ fn menu(
     ) in interactions.iter()
     {
         let pressed =
-            !consumed_mouse && interaction.pressed() && mouse.just_pressed(MouseButton::Left);
+            !consumed_mouse && interaction.just_pressed() && mouse.just_pressed(MouseButton::Left);
         let hovered_or_pressed = interaction.engaged();
         if let Some(sb) = slot {
             if hovered_or_pressed && right_just_pressed {
@@ -3532,11 +3531,15 @@ fn menu(
         if def.is_some() && pressed {
             action = Action::Defaults;
         }
-        if cancel.is_some() && pressed {
-            action = Action::Cancel;
-        }
-        if apply.is_some() && pressed {
-            action = Action::Apply;
+        if pressed && (cancel.is_some() || apply.is_some()) {
+            // Closing hides the button before Bevy can deliver its pointer release.
+            // Re-arm it so it can be clicked again when settings reopen.
+            commands.entity(entity).remove::<Pressed>();
+            action = if cancel.is_some() {
+                Action::Cancel
+            } else {
+                Action::Apply
+            };
         }
         if dec.is_some() && pressed {
             action = Action::Sensitivity(-0.05);
@@ -4200,7 +4203,27 @@ mod tests {
             mouse.release(MouseButton::Left);
             mouse.clear();
         };
+        // Cancel disappears on press. The release lands outside the hidden menu.
+        let cancel = app
+            .world_mut()
+            .query_filtered::<Entity, With<CancelBtn>>()
+            .single(app.world())
+            .unwrap();
+        app.world_mut().entity_mut(cancel).insert(Pressed);
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .press(MouseButton::Left);
+        app.update();
+        assert!(!app.world().resource::<Settings>().open);
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .reset_all();
+        app.update();
+        app.world_mut().resource_mut::<Settings>().open = true;
+        app.update();
         click(&mut app, tab);
+        assert!(app.world().resource::<Settings>().open);
+        assert!(app.world().get::<Pressed>(cancel).is_none());
         assert_eq!(app.world().resource::<Settings>().tab, Tab::Graphics);
         click(&mut app, preset);
         assert_eq!(
