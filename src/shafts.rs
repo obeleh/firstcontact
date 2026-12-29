@@ -133,7 +133,7 @@ fn steps(choice: Shafts, detail: Detail, glow: f32, smoke: bool) -> Option<u32> 
         Shafts::Low => Some(16),
         Shafts::Auto if detail == Detail::Performance => None,
         Shafts::Auto if detail == Detail::High && !smoke && glow < 0.8 * LOW_SUN_GLOW * DENSITY => {
-            Some(if detail.apple_high() { 8 } else { 12 })
+            Some(if detail.apple_high() { 4 } else { 12 })
         }
         Shafts::High | Shafts::Auto => Some(SMOKE_STEPS),
     }
@@ -305,7 +305,7 @@ mod tests {
         let day = glow(TimeOfDay::Default);
         assert_eq!(
             steps(Shafts::Auto, Detail::High, day, false),
-            Some(if Detail::High.apple_high() { 8 } else { 12 })
+            Some(if Detail::High.apple_high() { 4 } else { 12 })
         );
         assert_eq!(steps(Shafts::Auto, Detail::High, day, true), Some(32));
         for time in [TimeOfDay::Dawn, TimeOfDay::Sunset] {
