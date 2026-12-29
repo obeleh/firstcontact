@@ -498,7 +498,7 @@ pub(super) fn wind_plugin(app: &mut App) {
         .expect("static shader UUID");
 }
 
-// Both bundled privet LODs have the same double-sided vertex-colour finish.
+// All bundled privet LODs have the same double-sided vertex-colour finish.
 pub(super) fn hedge_material() -> Hedge {
     ExtendedMaterial {
         base: StandardMaterial {

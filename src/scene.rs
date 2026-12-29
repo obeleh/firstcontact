@@ -627,6 +627,10 @@ pub(super) enum Detail {
 impl Detail {
     pub const ALL: [Self; 3] = [Self::High, Self::Native, Self::Performance];
 
+    pub(super) fn apple_high(self) -> bool {
+        cfg!(all(target_os = "macos", target_arch = "aarch64")) && self == Self::High
+    }
+
     pub fn parse(name: &str) -> Option<Self> {
         Self::ALL
             .into_iter()
@@ -2746,25 +2750,51 @@ impl MeshDetail {
         let threshold = if was_far { 0.8 } else { 1. };
         distance_squared > (threshold * self.switch_distance).powi(2)
     }
+
+    fn at_distance<'a>(
+        &'a self,
+        d2: f32,
+        current: &Handle<Mesh>,
+        privet: Option<&'a DistantPrivet>,
+    ) -> &'a Handle<Mesh> {
+        if let Some(plant) = privet {
+            // At 1440p a 1.65 m shrub is around 90 px tall at the first
+            // transition and 50 px at the second. Hold each tier on approach.
+            let near = 22. * if current == &self.near { 1. } else { 0.8 };
+            let far = 40. * if current == &plant.mesh { 0.86 } else { 1. };
+            if d2 > (plant.scale * far).powi(2) {
+                &plant.mesh
+            } else if d2 > (plant.scale * near).powi(2) {
+                &self.far
+            } else {
+                &self.near
+            }
+        } else if self.distant(d2, current != &self.near) {
+            &self.far
+        } else {
+            &self.near
+        }
+    }
+}
+
+#[derive(Component)]
+pub(super) struct DistantPrivet {
+    mesh: Handle<Mesh>,
+    scale: f32,
 }
 
 pub(super) fn mesh_details(
     meshes: Res<Assets<Mesh>>,
+    preset: Res<Detail>,
     camera: Single<(&Transform, &Projection), With<Camera3d>>,
-    mut parts: Query<(&Transform, &MeshDetail, &mut Mesh3d)>,
+    mut parts: Query<(&Transform, &MeshDetail, &mut Mesh3d, Option<&DistantPrivet>)>,
 ) {
     let scale = distance_scale(camera.1).powi(2);
-    for (pose, detail, mut mesh) in &mut parts {
+    for (pose, detail, mut mesh, plant) in &mut parts {
         let d2 = pose.translation.distance_squared(camera.0.translation) * scale;
-        let far = mesh.0 == detail.far;
-        if detail.distant(d2, far) != far
-            && meshes.contains(if far { &detail.near } else { &detail.far })
-        {
-            mesh.0 = if far {
-                detail.near.clone()
-            } else {
-                detail.far.clone()
-            };
+        let wanted = detail.at_distance(d2, &mesh.0, plant.filter(|_| preset.apple_high()));
+        if &mesh.0 != wanted && meshes.contains(wanted) {
+            mesh.0 = wanted.clone();
         }
     }
 }
@@ -3221,8 +3251,8 @@ fn spawn_map_visuals(
         }
         if model.name == Model::Privet {
             // The bundled privet is a single vertex-coloured primitive. Share
-            // both meshes and the original material across all hedge plants.
-            let (near, far, material) = privet.get_or_insert_with(|| {
+            // the meshes and the original material across all hedge plants.
+            let (near, far, distant, material) = privet.get_or_insert_with(|| {
                 let mesh = |path| {
                     assets.load::<Mesh>(
                         GltfAssetLabel::Primitive {
@@ -3235,9 +3265,19 @@ fn spawn_map_visuals(
                 (
                     mesh(asset),
                     mesh("privet-far.glb"),
+                    Detail::High
+                        .apple_high()
+                        .then(|| mesh("privet-distant.glb")),
                     assets.add(super::foliage::hedge_material()),
                 )
             });
+            let scale = pose.scale.abs().max_element();
+            if let Some(mesh) = distant {
+                entity.insert(DistantPrivet {
+                    mesh: mesh.clone(),
+                    scale,
+                });
+            }
             entity.insert((
                 Mesh3d(near.clone()),
                 MeshMaterial3d(material.clone()),
@@ -3246,7 +3286,7 @@ fn spawn_map_visuals(
                     near: near.clone(),
                     far: far.clone(),
                     // Switch when a 1.65 m plant spans about 60 px at 1440p.
-                    switch_distance: pose.scale.abs().max_element() * 35.,
+                    switch_distance: scale * 35.,
                 },
             ));
         } else {
@@ -6110,6 +6150,39 @@ mod tests {
             ..default()
         });
         assert!(!detail.distant((21. * distance_scale(&scope)).powi(2), true));
+    }
+
+    #[test]
+    fn distant_privet_restores_fine_leaves_in_a_scope_and_on_preset_change() {
+        let meshes = Assets::<Mesh>::default();
+        let detail = MeshDetail {
+            near: meshes.reserve_handle(),
+            far: meshes.reserve_handle(),
+            switch_distance: 35.,
+        };
+        let plant = DistantPrivet {
+            mesh: meshes.reserve_handle(),
+            scale: 1.,
+        };
+        let level = |distance: f32, current: &Handle<Mesh>| {
+            detail.at_distance(distance.powi(2), current, Some(&plant))
+        };
+        assert_eq!(level(25., &detail.near), &detail.far);
+        assert_eq!(level(45., &detail.far), &plant.mesh);
+        assert_eq!(level(39., &plant.mesh), &plant.mesh);
+        assert_eq!(level(32., &plant.mesh), &detail.far);
+        let scope = Projection::Perspective(PerspectiveProjection {
+            fov: 0.3,
+            ..default()
+        });
+        assert_eq!(
+            level(45. * distance_scale(&scope), &plant.mesh),
+            &detail.near
+        );
+        assert_eq!(
+            detail.at_distance(45. * 45., &plant.mesh, None),
+            &detail.far
+        );
     }
 
     #[test]
