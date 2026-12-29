@@ -1642,14 +1642,14 @@ mod tests {
     }
 
     #[test]
-    fn embassy_kiosk_pin_can_edit_visible_parts_without_replacing_collision() {
+    fn embassy_bin_pin_can_edit_visible_parts_without_replacing_collision() {
         use crate::sim::maps::Shape;
         let level = Level::Embassy;
         let mut s = EditorSession::open(level, crate::sim::maps::path(level)).unwrap();
         let mut map = s.file.to_range(level).unwrap();
-        // The Main Street substation kiosk is dressed over a collision-only box.
-        let eye = vec3(23.5, 1.557, 6.0);
-        let dir = (vec3(21.7, 1.2, 6.3) - eye).normalize();
+        // The Main Street bin is dressed over a collision-only box.
+        let eye = vec3(18.55, 1.557, 9.5);
+        let dir = (vec3(18.55, 0.5, 11.3) - eye).normalize();
         let player = Player {
             feet: eye - Vec3::Y * 1.55,
             ..default()
@@ -1662,18 +1662,18 @@ mod tests {
             .unwrap()
             .iter()
             .find(|p| {
-                p["shape"] == "cylinder" && (p["size"][1].as_f64().unwrap() - 1.78).abs() < 0.001
+                p["shape"] == "cylinder" && (p["pos"][0].as_f64().unwrap() - 18.55).abs() < 0.01
             })
             .unwrap();
         let i = post["index"].as_u64().unwrap() as usize;
         let before = s.file.decorations.clone();
         let mut live = Live::default();
-        // Repaint all matching body panels, including the far corners, without touching louvres or trim.
+        // Repaint the rim and slats without touching the liner.
         let mut painted = before.clone();
         let mut edits = Vec::new();
         for (id, prop) in painted.iter_mut().enumerate() {
-            if prop.material.color == 0x3b5638
-                && Vec3::from_array(prop.pos).distance(vec3(21., 1., 6.5)) < 2.
+            if prop.material.color == 0x004225
+                && Vec3::from_array(prop.pos).distance(vec3(18.55, 0.43, 11.3)) < 0.5
             {
                 assert!(
                     context["decorations"]
@@ -1686,7 +1686,7 @@ mod tests {
                 edits.push(json!({"index":id,"color":0xff0000}));
             }
         }
-        assert_eq!(edits.len(), 10);
+        assert_eq!(edits.len(), 18);
         for (patch, expected) in [
             (json!({"decorations":edits}), &painted),
             (json!({"step":-1}), &before),

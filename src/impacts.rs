@@ -105,7 +105,7 @@ impl Surface {
 
 /// The diagnostic mark, wide enough to find across a room.
 const RED: Color = Color::srgb(1., 0.05, 0.03);
-const RED_RADIUS: f32 = 0.05;
+const RED_RADIUS: f32 = 0.03;
 
 #[derive(Default)]
 pub(super) struct Scars {
@@ -188,9 +188,15 @@ pub(super) fn draw(
         } else {
             0.0015
         };
+        // Holes vary in size; the diagnostic marks are all alike.
+        let size = if c.red_impacts {
+            1.
+        } else {
+            1. + 0.16 * seed.sin()
+        };
         let pose = Transform::from_translation(pos + normal * lift)
             .with_rotation(rotation)
-            .with_scale(Vec3::splat(1. + 0.16 * seed.sin()));
+            .with_scale(Vec3::splat(size));
         if let Some(&id) = scars.slots.get(used)
             && let Ok((mut geometry, mut finish, mut transform)) = existing.get_mut(id)
         {

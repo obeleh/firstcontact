@@ -16,10 +16,13 @@ pub(super) fn embassy(feet: Vec3) -> &'static str {
             "Inside Embassy"
         };
     }
-    if side <= 14. && (-52. ..-40.).contains(&z) {
+    if (-40. ..=-30.).contains(&x) && (-48. ..-27.).contains(&z) && y < 7.9 {
+        return "Distillery Hall";
+    }
+    if side <= 14. && (-49. ..-40.).contains(&z) {
         return "Terrace";
     }
-    if z < -52. {
+    if z < -49. {
         return "Gardens";
     }
     if z >= 28. {
@@ -40,12 +43,18 @@ pub(super) fn embassy(feet: Vec3) -> &'static str {
             _ => "Shop Alley",
         };
     }
+    if (-37.0..=-27.).contains(&x) && z >= 5. {
+        return "Recovery Truck";
+    }
+    if (24.5..=35.).contains(&x) && z >= 5.5 {
+        return "Fire Engine";
+    }
+    if (-12.5..=-4.).contains(&x) && (-6. ..=-2.).contains(&z) {
+        return "SUV";
+    }
     if (0. ..=7.).contains(&z) {
         match x {
-            -37.0..=-23. => return "Bus",
-            -18.0..=-10. => return "Sedan",
             2.0..=10. => return "Taxi",
-            20.0..=32. => return "Fire Engine",
             _ => {}
         }
     }
@@ -118,8 +127,16 @@ mod tests {
             (-25., -25., "West Alley"),
             (25., -25., "East Alley"),
             (0., 3., "Main Street"),
+            (0., -46., "Terrace"),
+            (0., -50., "Gardens"),
             (6., 5., "Taxi"),
-            (27., 5., "Fire Engine"),
+            (-32., 6.3, "Recovery Truck"),
+            (-32., 3., "Main Street"),
+            (-8., -3., "SUV"),
+            (-14., 3.4, "Main Street"),
+            (30., 7., "Fire Engine"),
+            (24., 3., "Main Street"),
+            (-35., -37., "Distillery Hall"),
             (-14., 12., "Luigi's Pizza"),
             (-3., 14., "Law Office"),
             (6., 14., "Bakery"),
@@ -131,5 +148,6 @@ mod tests {
         }
         assert_eq!(embassy(vec3(0., 3.4, -33.)), "Inside Embassy");
         assert_eq!(embassy(vec3(0., 6.4, -33.)), "Embassy Roof");
+        assert_eq!(embassy(vec3(-35., 9., -37.)), "West Alley");
     }
 }

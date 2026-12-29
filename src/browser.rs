@@ -1,8 +1,9 @@
 //! Discovery runs off the render thread. A successful selection hands the live
 //! connection to the same prediction code as a direct --connect launch.
-use super::{Controls, Player, Range, hud_style, muzzle_flash, net};
+use super::{Controls, Player, Range, host::type_text, hud_style, muzzle_flash, net};
 use crate::client::hud_style::Button;
-use bevy::{prelude::*, window::CursorOptions};
+use crate::net::hosting;
+use bevy::{input::keyboard::KeyboardInput, prelude::*, window::CursorOptions};
 use serde::Deserialize;
 use std::{
     io,
@@ -20,6 +21,53 @@ struct Server {
     address: String,
     players: u8,
     capacity: u8,
+    /// Set for a game a player hosts on this network.
+    #[serde(skip)]
+    lan: Option<Lan>,
+}
+
+#[derive(Clone, Debug)]
+struct Lan {
+    mode: net::GameMode,
+    map: String,
+    password: bool,
+    /// Runs the same version of the game.
+    joinable: bool,
+}
+
+impl From<hosting::Found> for Server {
+    fn from(found: hosting::Found) -> Self {
+        let lan = Some(Lan {
+            mode: found.listing.mode,
+            map: found.listing.map.clone(),
+            password: found.listing.password,
+            joinable: found.joinable(),
+        });
+        Self {
+            name: found.listing.name,
+            address: found.address,
+            players: found.listing.players,
+            capacity: found.listing.capacity,
+            lan,
+        }
+    }
+}
+
+/// Games on this network, then the online ones. One list still shows when
+/// the other cannot be had.
+fn search() -> io::Result<Vec<Server>> {
+    let online = thread::spawn(discover);
+    let mut servers: Vec<Server> = hosting::find(None)
+        .unwrap_or_default()
+        .into_iter()
+        .map(Server::from)
+        .collect();
+    match online.join() {
+        Ok(Ok(more)) => servers.extend(more),
+        _ if servers.is_empty() => return Err(io::Error::other("Directory unavailable")),
+        _ => {}
+    }
+    Ok(servers)
 }
 
 fn discover() -> io::Result<Vec<Server>> {
@@ -47,8 +95,19 @@ fn discover() -> io::Result<Vec<Server>> {
     Ok(list)
 }
 
+/// What the player is typing: a join code, or the password of a server.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Entry {
+    Code,
+    Password(String),
+}
+
 #[derive(Resource, Default)]
 pub(super) struct Browser {
+    entry: Option<Entry>,
+    typed: String,
+    /// Where the running join goes, to ask for its password.
+    target: String,
     pub open: bool,
     latency: u64,
     servers: Vec<Server>,
@@ -71,12 +130,68 @@ impl Browser {
     }
     pub(super) fn refresh(&mut self) {
         self.open = true;
+        self.entry = None;
         self.selected = 0;
         self.servers.clear();
         self.status = "Looking for servers…".into();
-        self.lookup = Some(thread::spawn(discover));
+        self.lookup = Some(thread::spawn(search));
+    }
+
+    fn ask(&mut self, entry: Entry, why: &str) {
+        self.typed.clear();
+        self.entry = Some(entry);
+        self.status = why.into();
+    }
+
+    /// Joins `address`, or the game with a code when there is none.
+    fn join(&mut self, address: Option<String>, secret: Option<String>) {
+        let latency = self.latency;
+        self.status = "Joining...".into();
+        self.target = address.clone().unwrap_or_default();
+        self.progress = default();
+        let progress = self.progress.clone();
+        self.joining = Some(thread::spawn(move || {
+            let address = match (address, &secret) {
+                (Some(address), _) => address,
+                (None, Some(code)) => {
+                    let found = hosting::find(Some(code))?;
+                    let game = found.into_iter().next().ok_or_else(|| {
+                        io::Error::other("No game on this network has that code.")
+                    })?;
+                    if !game.joinable() {
+                        return Err(io::Error::other(OTHER_VERSION));
+                    }
+                    game.address
+                }
+                (None, None) => return Err(io::Error::other("No server to join.")),
+            };
+            let mut client = net::Client::join(&address, latency, secret, |p| {
+                *progress.lock().unwrap_or_else(|e| e.into_inner()) = Some(p);
+            })?;
+            if let Some(name) = net::saved_nickname() {
+                let _ = client.identify(format!("name:{name}"));
+            }
+            Ok(client)
+        }));
+    }
+
+    /// Submits what was typed.
+    fn submit(&mut self) {
+        match self.entry.take() {
+            Some(Entry::Code) => match hosting::read_code(&self.typed) {
+                Some(code) => self.join(None, Some(code)),
+                None => self.ask(Entry::Code, "A join code has 8 letters and digits."),
+            },
+            Some(Entry::Password(address)) => {
+                let word = std::mem::take(&mut self.typed);
+                self.join(Some(address), Some(word));
+            }
+            None => {}
+        }
     }
 }
+const OTHER_VERSION: &str = "That game runs another version. Update both games.";
+
 #[derive(Component)]
 pub(super) struct ServerPanel;
 #[derive(Component)]
@@ -231,7 +346,7 @@ pub(super) fn browse(
     prefs: Res<super::settings::Settings>,
     mut commands: Commands,
     mut b: ResMut<Browser>,
-    keys: Res<ButtonInput<KeyCode>>,
+    (keys, mut keyboard): (Res<ButtonInput<KeyCode>>, MessageReader<KeyboardInput>),
     window: Single<&Window>,
     mut layout_nodes: Query<
         (&mut Node, Option<&ServerPanel>, Option<&Card>),
@@ -309,7 +424,25 @@ pub(super) fn browse(
         if b.open { Display::Flex } else { Display::None },
     );
     if !b.open {
+        keyboard.clear();
         return;
+    }
+    // While typing, letters are not shortcuts and Escape only stops it.
+    let mut typing = b.entry.is_some();
+    if typing {
+        let limit = match b.entry {
+            // Room for the dash and spaces of a code read out in groups.
+            Some(Entry::Code) => hosting::CODE_LENGTH + 4,
+            _ => hosting::PASSWORD_LIMIT,
+        };
+        if type_text(&mut b.typed, limit, |c| !c.is_control(), &mut keyboard) {
+            b.submit();
+        } else if keys.just_pressed(Escape) {
+            b.entry = None;
+            b.status.clear();
+        }
+    } else {
+        keyboard.clear();
     }
     let (pad, gap, list_font, max_cols) = browser_layout(window.width(), window.height());
     for (mut node, _, card_tag) in layout_nodes.iter_mut() {
@@ -325,7 +458,7 @@ pub(super) fn browse(
             b.status = format!("Joining: {}", progress.label());
         }
     }
-    if keys.just_pressed(Escape) && (link.is_some() || !map.0.is_empty()) {
+    if !typing && keys.just_pressed(Escape) && (link.is_some() || !map.0.is_empty()) {
         b.open = false;
         b.joining = None;
         b.lookup = None;
@@ -358,7 +491,18 @@ pub(super) fn browse(
             // Surface the underlying message — a revision mismatch tells
             // the player to update, which they cannot do if the UI just
             // says "retry".
-            Ok(Err(err)) => b.status = err.to_string(),
+            Ok(Err(err)) => {
+                let why = err.to_string();
+                if err.kind() != io::ErrorKind::PermissionDenied {
+                    b.status = why;
+                } else if b.target.is_empty() {
+                    b.ask(Entry::Code, &why);
+                } else {
+                    let entry = Entry::Password(b.target.clone());
+                    b.ask(entry, &why);
+                }
+                typing = true;
+            }
             Err(_) => b.status = "Could not connect. Refresh and retry.".into(),
         }
     }
@@ -376,11 +520,18 @@ pub(super) fn browse(
         Color::srgb(0.45, 0.16, 0.15)
     };
     hint.0 = if connected {
-        "Up/Down Select   R Refresh   D Disconnect   Esc Close".into()
+        "Up/Down Select   R Refresh   C Join code   D Disconnect   Esc Close".into()
     } else {
-        "Up/Down Select   R Refresh   Esc Close".into()
+        "Up/Down Select   R Refresh   C Join code   Esc Close".into()
     };
-    if connected && b.joining.is_none() && (keys.just_pressed(KeyD) || disconnect.0.pressed()) {
+    if b.entry.is_some() {
+        hint.0 = "Enter Join   Esc Cancel".into();
+    }
+    if connected
+        && !typing
+        && b.joining.is_none()
+        && (keys.just_pressed(KeyD) || disconnect.0.pressed())
+    {
         // Disconnect directly to the in-game lobby (#67): release cursor, clear
         // match controls/HUD, and refresh the server list without spawning into
         // the offline range.
@@ -396,7 +547,12 @@ pub(super) fn browse(
         b.status = "Disconnected. Choose a server or press Esc for offline play.".into();
         return;
     }
-    let idle = b.joining.is_none() && b.lookup.is_none();
+    let idle = !typing && b.joining.is_none() && b.lookup.is_none();
+    // A code needs no list, so it need not wait for the search.
+    if !typing && b.joining.is_none() && keys.just_pressed(KeyC) {
+        b.ask(Entry::Code, "");
+        keyboard.clear();
+    }
     if idle && keys.just_pressed(KeyR) {
         b.refresh()
     }
@@ -412,7 +568,7 @@ pub(super) fn browse(
     let available = idle
         && b.servers
             .get(b.selected)
-            .is_some_and(|s| s.players < s.capacity);
+            .is_some_and(|s| s.players < s.capacity && s.lan.as_ref().is_none_or(|l| l.joinable));
     join.1.0 = if !available {
         Color::srgb(0.32, 0.36, 0.32)
     } else if join.0.hovered() {
@@ -421,25 +577,19 @@ pub(super) fn browse(
         hud_style::MENU_TITLE
     };
     if available && (keys.just_pressed(Enter) || join.0.pressed()) {
-        let addr = b.servers[b.selected].address.clone();
+        let server = &b.servers[b.selected];
+        let addr = server.address.clone();
+        let password = server.lan.as_ref().is_some_and(|l| l.password);
         if link.as_ref().is_some_and(|l| l.connected_to(&addr)) {
             b.open = false;
             set_panel(&mut layout_nodes, Display::None);
             return;
         }
-        let latency = b.latency;
-        b.status = "Joining...".into();
-        b.progress = default();
-        let progress = b.progress.clone();
-        b.joining = Some(thread::spawn(move || {
-            let mut client = net::Client::join(&addr, latency, |p| {
-                *progress.lock().unwrap_or_else(|e| e.into_inner()) = Some(p);
-            })?;
-            if let Some(name) = net::saved_nickname() {
-                let _ = client.identify(format!("name:{name}"));
-            }
-            Ok(client)
-        }));
+        if password {
+            b.ask(Entry::Password(addr), "");
+        } else {
+            b.join(Some(addr), None);
+        }
     }
     let mut lines = vec![];
     for (i, s) in b
@@ -451,10 +601,23 @@ pub(super) fn browse(
     {
         let tag = if link.as_ref().is_some_and(|l| l.connected_to(&s.address)) {
             "CONNECTED"
+        } else if s.lan.as_ref().is_some_and(|l| !l.joinable) {
+            "LAN OTHER VERSION"
         } else if s.players >= s.capacity {
             "FULL"
         } else {
-            ""
+            match &s.lan {
+                Some(Lan { password: true, .. }) => "LAN LOCKED",
+                Some(_) => "LAN",
+                None => "",
+            }
+        };
+        let place = match &s.lan {
+            Some(l) => {
+                let map = super::match_lobby::map_label(&l.map);
+                format!("{}   {} on {map}", s.address, l.mode.label())
+            }
+            None => s.address.clone(),
         };
         lines.push(format_server_row(
             i == b.selected,
@@ -462,9 +625,15 @@ pub(super) fn browse(
             s.players,
             s.capacity,
             tag,
-            &s.address,
+            &place,
             max_cols,
         ));
+    }
+    if let Some(entry) = &b.entry {
+        lines.push(match entry {
+            Entry::Code => format!("JOIN CODE: {}_", b.typed.to_uppercase()),
+            Entry::Password(_) => format!("PASSWORD: {}_", b.typed),
+        });
     }
     if !b.status.is_empty() {
         lines.push(b.status.clone())
@@ -527,6 +696,7 @@ fn web_join_only_accepts_a_listed_open_server() {
         address: "range.example:4762".into(),
         players: 1,
         capacity: 4,
+        lan: None,
     }];
     let link = "firstcontact://join/range.example:4762";
     assert!(listed(link, &list).is_ok());
@@ -534,6 +704,28 @@ fn web_join_only_accepts_a_listed_open_server() {
     assert!(listed(&format!("{link}?launch=true"), &list).is_err());
     list[0].players = 4;
     assert!(listed(link, &list).is_err());
+}
+
+#[test]
+fn typed_codes_and_passwords_lead_to_a_join() {
+    let mut b = Browser::default();
+    b.ask(Entry::Code, "");
+    b.typed = "abc".into();
+    b.submit();
+    assert_eq!(
+        b.entry,
+        Some(Entry::Code),
+        "a short code is asked for again"
+    );
+    assert!(b.joining.is_none() && b.status.contains("8 letters"));
+    // Nothing listens here, so the join itself fails.
+    let closed = "127.0.0.1:1".to_owned();
+    b.ask(Entry::Password(closed.clone()), "Wrong password.");
+    assert!(b.typed.is_empty() && b.status == "Wrong password.");
+    b.typed = "sesame".into();
+    b.submit();
+    assert!(b.entry.is_none() && b.typed.is_empty() && b.target == closed);
+    assert!(b.joining.take().unwrap().join().unwrap().is_err());
 }
 
 #[test]
@@ -576,6 +768,7 @@ fn disconnect_returns_to_in_game_lobby_and_dropped_connection_shows_reason() {
     })
     .insert_resource(super::settings::Settings::default())
     .insert_resource(ButtonInput::<KeyCode>::default())
+    .add_message::<KeyboardInput>()
     .insert_resource(Controls::default())
     .insert_resource(Player::default())
     .insert_resource(Range::layout())
