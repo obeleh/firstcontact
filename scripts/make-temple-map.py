@@ -2510,7 +2510,8 @@ def shrine_room(u0, u1, v0, v1, seed):
         # Standing on the faces towards each half, with a 2 m crouch slot
         # at the middle: the roof covers one inner alley, not the far field.
         parapet(u0 + 0.2, vv, um - 1.0, vv, top, 1.8, seed + 8 + int(vv))
-        parapet(um - 1.0, vv, um + 1.0, vv, top, 1.0, seed + 12 + int(vv))
+        # Closed: the crouch slot raked the enemy's rear west corner at 100 m.
+        parapet(um - 1.0, vv, um + 1.0, vv, top, 1.8, seed + 12 + int(vv))
         parapet(um + 1.0, vv, u1 - 0.2, vv, top, 1.8, seed + 14 + int(vv))
     for uu in (u0 + 0.25, u1 - 0.25):
         parapet(uu, v0 + 0.5, uu, vm - 0.9, top, 1.8, seed + 10)
@@ -2519,6 +2520,14 @@ def shrine_room(u0, u1, v0, v1, seed):
 
 
 _roof = shrine_room(-28.0, -22.0, -3.0, 3.0, 642)
+# A standing stele beside the pavilion's west stair breaks the 90 m line
+# between the two spawn exit fields.
+report_overlap("exit stele", -14.5, 0.0, -11.5, 0.0, pad=0.8)
+ruin_wall(-14.8, 0.0, -11.5, 0.0, 3.4, 748, 0.97, thin=False)
+# Standing cheeks along the west stair: the lines ran over its low treads.
+for sv in (1, -1):
+    report_overlap("west stair cheek", -11.8, 3.75 * sv, -8.9, 3.75 * sv, pad=0.3)
+    ruin_wall(-11.8, 3.75 * sv, -8.9, 3.75 * sv, 3.0, 750, 0.97, thin=False)
 # A broken wall runs out from the east stair foot to the stub, a T on the
 # axis: it cuts the spawn-exit-to-spawn-exit lines that cross v 0 there.
 report_overlap("east T", 11.4, 0, 14.2, 0)
