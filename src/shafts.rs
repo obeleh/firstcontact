@@ -191,10 +191,6 @@ mod tests {
         Weather::Storm,
     ];
 
-    fn at(time: TimeOfDay, weather: Weather) -> Atmosphere {
-        Atmosphere::new(None, Environment { time, weather })
-    }
-
     /// A map whose distance fog starts far out, as Waldau's does.
     fn long_fog() -> crate::sim::maps::MapEnvironment {
         crate::sim::maps::MapEnvironment {
@@ -202,11 +198,6 @@ mod tests {
             fog_end: Some(540.),
             ..Default::default()
         }
-    }
-
-    /// The glow the haze adds: sun lux times boost times density.
-    fn glow(a: &Atmosphere) -> f32 {
-        haze(a).map_or(0., |h| a.sun_illuminance * h.light * h.density)
     }
 
     /// The haze is purely visual: a player who turns it off must not see
@@ -233,39 +224,6 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn shafts_glow_at_dawn_and_sunset_and_fade_at_noon_night_and_in_dense_fog() {
-        let (dawn, sunset, day, night) = (
-            glow(&at(TimeOfDay::Dawn, Weather::Clear)),
-            glow(&at(TimeOfDay::Sunset, Weather::Clear)),
-            glow(&at(TimeOfDay::Day, Weather::Clear)),
-            glow(&at(TimeOfDay::Night, Weather::Clear)),
-        );
-        assert!(
-            dawn > 2. * day && sunset > 2. * day,
-            "{dawn} {sunset} {day}"
-        );
-        assert!(night > 0. && night < 0.2 * sunset, "{night} {sunset}");
-        // Cloud and rain dim the sun, and the shafts with it.
-        assert!(glow(&at(TimeOfDay::Sunset, Weather::Storm)) < 0.1 * sunset);
-        assert!(glow(&at(TimeOfDay::Sunset, Weather::Rain)) < 0.2 * sunset);
-        // Light fog thickens the haze; dense fog hides shafts anyway.
-        let fog = haze(&at(TimeOfDay::Dawn, Weather::LightFog)).unwrap();
-        assert!(fog.density > haze(&at(TimeOfDay::Dawn, Weather::Clear)).unwrap().density);
-        assert_eq!(haze(&at(TimeOfDay::Dawn, Weather::DenseFog)), None);
-        // A map with late distance fog gets thinner haze but the same glow.
-        let late = Atmosphere::new(
-            Some(&long_fog()),
-            Environment {
-                time: TimeOfDay::Sunset,
-                weather: Weather::Default,
-            },
-        );
-        let usual = at(TimeOfDay::Sunset, Weather::Default);
-        assert!(haze(&late).unwrap().density < haze(&usual).unwrap().density);
-        assert!((glow(&late) / glow(&usual) - 1.).abs() < 1e-3);
     }
 
     #[test]

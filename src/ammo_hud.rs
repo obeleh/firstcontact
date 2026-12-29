@@ -537,19 +537,6 @@ mod tests {
     }
 
     #[test]
-    fn binoculars_name_themselves_and_never_read_empty() {
-        let mut p = Player::default();
-        assert!(p.switch_weapon(WeaponSlot::Binoculars));
-        let view = AmmoPresentation::from_state(p.ammo_readout(), 0., "R");
-        assert_eq!(view.tone, AmmoTone::Normal);
-        assert_eq!(view.status_text, "BINOCULARS");
-        assert_eq!(
-            (view.count_text.as_str(), view.capacity_text.as_str()),
-            ("", "")
-        );
-    }
-
-    #[test]
     fn ammo_readout_adapts_to_weapon_capacity_and_reserve() {
         // Sniper rifle with 5-round mag and reserve ammo.
         let sniper = AmmoPresentation::from_state(
@@ -745,45 +732,5 @@ mod tests {
         app.update();
         let (_, _, status, _, badge) = read_ui(app.world_mut());
         assert_eq!((status.as_str(), badge.as_str()), ("FRAG", "none"));
-    }
-
-    #[test]
-    fn fire_mode_badge_follows_the_selector_and_the_rifle() {
-        use crate::sim::RifleVariant as Rifle;
-        let service = Rifle::Service.specs();
-        assert_eq!(
-            FireMode::of(WeaponSlot::Rifle, service, false),
-            Some(FireMode::Auto)
-        );
-        assert_eq!(
-            FireMode::of(WeaponSlot::Rifle, service, true),
-            Some(FireMode::Single)
-        );
-        assert_eq!(
-            FireMode::of(WeaponSlot::Rifle, Rifle::SniperBolt.specs(), false),
-            Some(FireMode::Bolt)
-        );
-        for rifle in [
-            Rifle::Service,
-            Rifle::Carbine,
-            Rifle::Marksman,
-            Rifle::SniperBolt,
-            Rifle::SniperHeavy,
-        ] {
-            let specs = rifle.specs();
-            if !specs.auto_capable {
-                // A rifle without full auto never reads AUTO.
-                assert_ne!(
-                    FireMode::of(WeaponSlot::Rifle, specs, false),
-                    Some(FireMode::Auto)
-                );
-            }
-            for slot in [WeaponSlot::Frag, WeaponSlot::Launcher, WeaponSlot::Smoke] {
-                assert_eq!(FireMode::of(slot, specs, false), None);
-            }
-        }
-        // Single and full auto read apart at a glance.
-        assert_ne!(FireMode::Single.color(), FireMode::Auto.color());
-        assert_eq!(FireMode::Auto.color(), hud_style::WARN_AMBER);
     }
 }

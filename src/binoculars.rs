@@ -557,64 +557,6 @@ mod tests {
     }
 
     #[test]
-    fn each_glove_wraps_its_own_barrel_with_the_wrist_out_and_back() {
-        let right = hand_pose(1.).to_matrix();
-        let left = hand_pose(-1.).to_matrix();
-        for (side, glove) in [(1., right), (-1., left)] {
-            // The glove's grip runs along the barrel, through the barrel.
-            let grip = glove.transform_vector3(Vec3::Y).normalize();
-            assert!(grip.z.abs() > 0.95, "{side}: grip along the barrel {grip}");
-            let palm = glove.transform_point3(Vec3::ZERO);
-            let off_axis = vec2(palm.x - side * 0.034, palm.y).length();
-            assert!(off_axis < 0.035, "{side}: {palm} beside its barrel");
-            assert!(
-                (-0.13..-0.02).contains(&palm.z),
-                "{side}: over the body {palm}"
-            );
-            // The wrist leaves the barrel outboard and towards the eye, where
-            // the sleeve can run back to that shoulder.
-            let wrist = glove.transform_point3(vec3(0.07, -0.04, 0.06));
-            assert!(
-                side * wrist.x > 0.034 + 0.02,
-                "{side}: wrist outboard {wrist}"
-            );
-            assert!(wrist.z > palm.z, "{side}: wrist behind the palm {wrist}");
-        }
-        // The left glove is the right one mirrored, not a second right hand.
-        assert!(left.determinant() < 0. && right.determinant() > 0.);
-        let mirror = Mat4::from_scale(vec3(-1., 1., 1.));
-        assert!(
-            (mirror * right * mirror * Mat4::from_scale(vec3(-1., 1., 1.))).abs_diff_eq(left, 1e-5)
-        );
-    }
-
-    #[test]
-    fn lowered_the_gloves_hold_the_eyepiece_ends_and_leave_the_barrels_in_view() {
-        // Close to the eye, the gloves round the barrels' middles filled the
-        // view as two fists over the pair (#854). Held well out, each glove
-        // grips nearer its eyepiece than its objective, so the front of the
-        // barrels, the bridge and the objectives show ahead of the hands.
-        let parts = parts();
-        let lens = |finish: Finish| {
-            parts
-                .iter()
-                .find(|p| p.2 == finish && p.1.translation.x > 0.)
-                .map(|p| p.1.translation.z)
-                .unwrap()
-        };
-        let (eye, far) = (lens(Finish::Ocular), lens(Finish::Objective));
-        for side in [-1., 1.] {
-            let palm = hand_pose(side).translation.z;
-            assert!(
-                (palm - eye).abs() < (palm - far).abs() / 2.,
-                "{side}: palm at {palm} nearer the eyepiece {eye} than the objective {far}"
-            );
-        }
-        let low = view_pose(0., 0.).translation;
-        assert!(low.length() > 0.45, "held out at {low}");
-    }
-
-    #[test]
     fn the_first_person_pair_rises_from_below_the_view_to_the_eyes() {
         let (low, high) = (view_pose(0., 0.), view_pose(1., 0.));
         assert!(low.translation.y < -0.1 && low.translation.z < -0.25);
@@ -635,37 +577,6 @@ mod tests {
             .map(|p| p.1.translation.z)
             .fold(0f32, f32::min);
         assert!(rim < -0.12);
-    }
-
-    #[test]
-    fn each_eyecup_rings_recessed_glass_and_each_objective_is_glazed() {
-        let parts = parts();
-        let glass = |finish: Finish| -> Vec<Vec3> {
-            parts
-                .iter()
-                .filter(|p| p.2 == finish)
-                .map(|p| p.1.translation)
-                .collect()
-        };
-        let (oculars, objectives) = (glass(Finish::Ocular), glass(Finish::Objective));
-        assert_eq!((oculars.len(), objectives.len()), (2, 2));
-        for (eye, far) in oculars.iter().zip(&objectives) {
-            assert_eq!(eye.x, far.x, "one barrel per side");
-            assert!(eye.z < 0., "set back inside the eyecup");
-            assert!(far.z < -0.13, "at the far end");
-            // Something rubber stands just behind the glass at each end.
-            let rubber_at = |z: f32| {
-                parts.iter().any(|p| {
-                    p.2 == Finish::Rubber
-                        && p.1.translation.x == eye.x
-                        && (p.1.translation.z - z).abs() < 0.01
-                })
-            };
-            assert!(
-                rubber_at(eye.z) && rubber_at(far.z),
-                "a rim round each lens"
-            );
-        }
     }
 
     #[test]

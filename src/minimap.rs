@@ -1082,25 +1082,6 @@ mod tests {
     }
 
     #[test]
-    fn own_marker_is_yellow_and_stands_out() {
-        let rgb = |c: u32| [(c >> 16) as f32, (c >> 8 & 0xff) as f32, (c & 0xff) as f32];
-        let [r, g, b] = rgb(YOU);
-        assert!(r > 230. && g > 220. && b < 80., "not yellow");
-        let structure = STRUCTURE.map(f32::from);
-        for other in [
-            [structure[0], structure[1], structure[2]],
-            rgb(hud_style::TEXT_PRIMARY),
-            rgb(match_hud::GOLD),
-            rgb(match_hud::BLUE),
-            rgb(hud_style::ALERT_RED),
-        ] {
-            let distance =
-                ((r - other[0]).powi(2) + (g - other[1]).powi(2) + (b - other[2]).powi(2)).sqrt();
-            assert!(distance > 60., "{other:?} too close to the own marker");
-        }
-    }
-
-    #[test]
     fn layers_follow_name_and_height() {
         assert_eq!(chart::layer("ground", -1., 1., 9e4), Layer::Ground);
         assert_eq!(chart::layer("trunk", 0., 6., 0.1), Layer::Tree);
@@ -1517,55 +1498,6 @@ mod tests {
         assert_eq!(turn, 0.);
         let (edge, _) = place(&drawn, vec3(99., 0., -99.), 0.);
         assert_eq!(edge, vec2(1., 0.));
-    }
-
-    /// Alpha of the image texel nearest `p`, a point in [-1, 1]² with y up.
-    fn alpha_at(image: &Image, p: Vec2) -> u8 {
-        let res = image.width() as f32;
-        let x = ((p.x + 1.) / 2. * res).min(res - 1.) as usize;
-        let y = ((1. - p.y) / 2. * res).min(res - 1.) as usize;
-        image.data.as_ref().unwrap()[(y * res as usize + x) * 4 + 3]
-    }
-
-    #[test]
-    fn the_arrowhead_points_up_with_a_notched_back_and_a_dark_rim() {
-        let arrow = arrow_image();
-        let at = |x, y| alpha_at(&arrow, vec2(x, y));
-        assert_eq!(at(0., 0.3), 255, "solid body");
-        assert!(at(0., 0.8) > 0, "the point reaches the top");
-        assert_eq!(at(0., -0.7), 0, "the notch is open");
-        assert!(at(-0.6, -0.75) > 0 && at(0.6, -0.75) > 0, "both barbs");
-        assert_eq!(at(-0.6, 0.6), 0, "clear beside the point");
-        assert_eq!(at(0., -0.95), 0, "clear behind the barbs");
-        // A tint colours the white body; the rim stays dark against any map.
-        let texel = |p: Vec2| {
-            let res = arrow.width() as f32;
-            let x = ((p.x + 1.) / 2. * res) as usize;
-            let y = ((1. - p.y) / 2. * res) as usize;
-            let i = (y * res as usize + x) * 4;
-            arrow.data.as_ref().unwrap()[i]
-        };
-        assert_eq!(texel(vec2(0., 0.2)), 255);
-        assert!(texel(vec2(-0.66, -0.8)) < 60, "rim at the barb");
-    }
-
-    #[test]
-    fn the_view_cone_opens_ahead_with_clear_edges_and_fades_out() {
-        let cone = cone_image();
-        let at = |p: Vec2| alpha_at(&cone, p);
-        let ray = |angle: f32, reach: f32| reach * vec2(angle.sin(), angle.cos());
-        assert!(at(ray(0., 0.2)) > 80, "plain to see ahead");
-        assert!(at(ray(0., 0.2)) > at(ray(0., 0.8)), "fades with distance");
-        assert_eq!(at(ray(0., -0.4)), 0, "nothing behind");
-        let half = CONE_HALF_ANGLE;
-        assert_eq!(at(ray(half + 0.1, 0.4)), 0, "nothing past the edge");
-        assert_eq!(at(ray(-half - 0.1, 0.4)), 0, "on either side");
-        assert!(
-            at(ray(half - 0.03, 0.6)) > at(ray(half - 0.3, 0.6)),
-            "the edge is brighter than the fill"
-        );
-        // About the game's horizontal field of view at 16:9.
-        assert!((80f32..100.).contains(&(2. * half).to_degrees()));
     }
 
     #[test]

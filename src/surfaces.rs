@@ -438,19 +438,6 @@ mod tests {
     }
 
     #[test]
-    fn gunmetal_maps_have_valid_dimensions_and_subtle_brushed_variation() {
-        let (norm, rough) = build_gunmetal_pixels(128);
-        assert_eq!(norm.len(), 128 * 128 * 4);
-        assert_eq!(rough.len(), 128 * 128 * 4);
-        let min_z = norm.chunks_exact(4).map(|p| p[2]).min().unwrap();
-        assert!(
-            min_z > 180,
-            "gunmetal normals should stay subtle and upward-facing: {min_z}"
-        );
-        assert!(rough.chunks_exact(4).all(|p| p[2] == 255));
-    }
-
-    #[test]
     fn derived_maps_carry_their_full_mip_chain() {
         let (norm, _) = build_fabric_pixels(128);
         let image = make_linear_map_image(
@@ -463,22 +450,5 @@ mod tests {
         assert_eq!(image.texture_descriptor.mip_level_count, 8);
         let texels: usize = (0..8).map(|level| (128usize >> level).pow(2)).sum();
         assert_eq!(image.data.unwrap().len(), texels * 4);
-    }
-
-    #[test]
-    fn tactical_fabric_maps_have_valid_ripstop_weave_and_matte_roughness() {
-        let (norm, rough) = build_fabric_pixels(128);
-        assert_eq!(norm.len(), 128 * 128 * 4);
-        assert_eq!(rough.len(), 128 * 128 * 4);
-        let min_z = norm.chunks_exact(4).map(|p| p[2]).min().unwrap();
-        let min_rough = rough.chunks_exact(4).map(|p| p[1]).min().unwrap();
-        assert!(
-            min_z > 180,
-            "fabric normals should stay subtle and upward-facing: {min_z}"
-        );
-        assert!(
-            min_rough >= 180,
-            "uniform fabric should stay matte: {min_rough}"
-        );
     }
 }

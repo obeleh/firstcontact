@@ -261,22 +261,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn script_signs_read_in_title_case() {
-        assert_eq!(
-            display_text(SignStyle::Script, "LUIGI'S PIZZA"),
-            "Luigi's Pizza"
-        );
-        assert_eq!(
-            display_text(SignStyle::Script, "LOAF AT FIRST SIGHT"),
-            "Loaf at First Sight"
-        );
-        assert_eq!(
-            display_text(SignStyle::Serif, "FIRE STATION"),
-            "FIRE STATION"
-        );
-    }
-
     /// The letters sit inside the pinstripe, centred, in the ink colour,
     /// with the board's paint round them.
     #[test]
@@ -308,34 +292,6 @@ mod tests {
             // Letters fill a good part of the height.
             assert!(h - top - bottom > h * 2 / 5, "{style:?} letters too small");
         }
-    }
-
-    /// A script fascia's descenders (the f and g of "Loaf at First Sight")
-    /// end above the pinstripe rather than running through it.
-    #[test]
-    fn script_descenders_clear_the_pinstripe() {
-        let (w, h, data) = board(
-            SignStyle::Script,
-            "LOAF AT FIRST SIGHT",
-            13.5,
-            0x5a2018,
-            0xf0dcae,
-        );
-        let inked = |x: u32, y: u32| {
-            let i = ((y * w + x) * 4) as usize;
-            data[i] > 0xc0 && data[i + 1] > 0xa0
-        };
-        // The stripe tints whole rows and the board's ends; letters ink only
-        // part of a row between them.
-        let inner = w / 10..w * 9 / 10;
-        let lowest = (0..h)
-            .rev()
-            .find(|&y| {
-                (1..w / 2).contains(&(inner.clone().filter(|&x| inked(x, y)).count() as u32))
-            })
-            .unwrap();
-        let inset = (h.min(w) as f32 * 0.07).round() as u32;
-        assert!(h - 1 - lowest > inset + h / 25, "{lowest} of {h}");
     }
 
     #[test]

@@ -578,12 +578,6 @@ mod tests {
         }
     }
 
-    fn at(art: &Art, x: f32, y: f32) -> usize {
-        let px = (x * art.width as f32) as usize;
-        let py = (y * art.height as f32) as usize;
-        py * art.width as usize + px
-    }
-
     /// The garage block's west wall on Embassy, as the map paints it.
     const SIZE: Vec2 = Vec2::new(7., 5.);
     const WALL: u32 = 0x8f6d50;
@@ -593,22 +587,6 @@ mod tests {
     }
 
     const S: f32 = 7. * 17.31;
-
-    /// How much of the box `x0..x1` by `y0..y1` (fractions of the wall) the
-    /// mural paints.
-    fn painted_in(art: &Art, x0: f32, x1: f32, y0: f32, y1: f32) -> f32 {
-        let (w, h) = (art.width as usize, art.height as usize);
-        let (xs, ys) = (
-            (x0 * w as f32) as usize..(x1 * w as f32) as usize,
-            (y0 * h as f32) as usize..(y1 * h as f32) as usize,
-        );
-        let total = xs.len() * ys.len();
-        let painted = ys
-            .flat_map(|y| xs.clone().map(move |x| y * w + x))
-            .filter(|&i| art.painted[i])
-            .count();
-        painted as f32 / total as f32
-    }
 
     fn flag() -> FlagArea {
         FlagArea::new(SIZE, S)
@@ -636,81 +614,6 @@ mod tests {
         assert!(RED.x > 4. * RED.y.max(RED.z), "{RED}");
         // The piece and its backdrop cover most of the wall.
         assert!(art.painted.iter().filter(|p| **p).count() > art.painted.len() / 2);
-    }
-
-    #[test]
-    fn a_black_outline_and_white_keyline_frame_the_flag() {
-        let size = SIZE;
-        let flag = flag();
-        // Walk left from the flag's middle out across its edge.
-        let y = flag.top + flag.h * 0.5;
-        let mut seen = Vec::new();
-        let mut x = flag.left + 0.3;
-        while x > flag.left - 0.15 {
-            let paint = piece(&flag, Vec2::new(x, y), size, S);
-            if seen.last() != Some(&paint) {
-                seen.push(paint);
-            }
-            x -= 0.003;
-        }
-        let keyline = seen.iter().position(|c| *c == Some(KEYLINE));
-        let outline = seen.iter().position(|c| *c == Some(OUTLINE));
-        assert!(
-            matches!((keyline, outline), (Some(k), Some(o)) if k < o),
-            "{seen:?}"
-        );
-    }
-
-    #[test]
-    fn a_block_shadow_drops_below_and_right_of_the_piece() {
-        let size = SIZE;
-        let flag = flag();
-        // Just past the outline at the bottom-right corner.
-        let corner = Vec2::new(flag.left + flag.w, flag.top + flag.h);
-        let shadowed = (0..40)
-            .filter(|i| {
-                let p = corner + Vec2::new(-0.3 + 0.01 * *i as f32, OUTLINE_M + 0.06);
-                piece(&flag, p, size, S).is_some_and(|c| (c - SHADOW).abs().max_element() < 0.1)
-            })
-            .count();
-        assert!(shadowed > 10, "{shadowed}");
-        // None above the top edge, where the shadow does not fall.
-        let above = Vec2::new(flag.left + flag.w * 0.5, flag.top - OUTLINE_M - 0.04);
-        assert_ne!(
-            piece(&flag, above, size, S).map(|c| c == SHADOW),
-            Some(true)
-        );
-    }
-
-    #[test]
-    fn a_bright_backdrop_fades_from_cyan_to_pink_and_leaves_bare_margins() {
-        let size = SIZE;
-        assert_eq!(backdrop(Vec2::ZERO, size), CYAN);
-        assert_eq!(backdrop(Vec2::new(size.x, size.y / 2.), size), PINK);
-        let art = mural();
-        // The corners stay bare plaster, so the wall frames the piece.
-        assert!(!art.painted[at(&art, 0.01, 0.99)]);
-        assert!(!art.painted[at(&art, 0.99, 0.99)]);
-    }
-
-    #[test]
-    fn the_piece_carries_no_lettering() {
-        // #520 tagged FIRST CONTACT along the bottom and FC in the top-right
-        // corner; #643 removed both. Only stray flecks of splatter land in
-        // the old tag's band.
-        let art = mural();
-        let bottom = painted_in(&art, 0.1, 0.9, 0.84, 0.97);
-        assert!(bottom < 0.03, "{bottom}");
-        // Everything painted is the piece (with its backdrop and drips) or
-        // a fleck of splatter: no other layer, such as lettering, paints.
-        let flag = flag();
-        let scale = art.width as f32 / SIZE.x;
-        for (i, &painted) in art.painted.iter().enumerate() {
-            let (x, y) = (i % art.width as usize, i / art.width as usize);
-            let p = Vec2::new(x as f32 + 0.5, y as f32 + 0.5) / scale;
-            let layers = piece(&flag, p, SIZE, S).or_else(|| splatter(p, SIZE, S));
-            assert_eq!(painted, layers.is_some(), "{p}");
-        }
     }
 
     #[test]

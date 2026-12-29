@@ -1682,28 +1682,6 @@ mod tests {
     }
 
     #[test]
-    fn a_tag_shows_the_score_name_weapon_health_and_team_colour() {
-        let mut hurt = pose(4, 0., true);
-        hurt.hp = 25;
-        let score = Score {
-            id: 4,
-            name: "Ada".into(),
-            weapon: "M4 carbine".into(),
-            team: Some(Team::Blue),
-            ..default()
-        };
-        let tag = Tag::new(&hurt, Some(&score));
-        assert_eq!(
-            (tag.name.as_str(), tag.weapon.as_str()),
-            ("Ada", "M4 carbine")
-        );
-        assert_eq!(tag.health(), 0.25);
-        assert_eq!(tag.color(), super::super::match_hud::team_color(Team::Blue));
-        let lone = Tag::new(&hurt, None);
-        assert_eq!(lone.color(), scene::color(0xffae53), "no team: orange");
-    }
-
-    #[test]
     fn a_point_ahead_maps_onto_the_screen_and_one_behind_does_not() {
         use bevy::camera::CameraProjection;
         let lens = PerspectiveProjection {

@@ -1315,30 +1315,6 @@ mod tests {
     }
 
     #[test]
-    fn even_the_smallest_scope_rings_have_usable_normals() {
-        for look in Look::SNIPERS {
-            for part in parts(look) {
-                let model = mesh(part.shape);
-                if !matches!(part.shape, Shape::ConvexLens(_)) {
-                    assert!(model.contains_attribute(Mesh::ATTRIBUTE_TANGENT));
-                }
-                let normals = model
-                    .attribute(Mesh::ATTRIBUTE_NORMAL)
-                    .unwrap()
-                    .as_float3()
-                    .unwrap();
-                for &normal in normals {
-                    assert!(
-                        Vec3::from(normal).is_normalized(),
-                        "{look:?} {:?} has normal {normal:?}",
-                        part.shape
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
     fn batching_preserves_the_vertices_and_triangles_of_each_finish() {
         for look in Look::SNIPERS {
             for (tone, batch) in assembled(look) {

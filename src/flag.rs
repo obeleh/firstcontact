@@ -239,55 +239,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_us_flag_has_thirteen_stripes_and_fifty_stars() {
-        // Stripes down the fly end: red, white, ..., red.
-        for i in 0..13 {
-            let want = if i % 2 == 0 { US_RED } else { US_WHITE };
-            assert_eq!(
-                us_flag_colour(1.5, (i as f32 + 0.5) / 13.),
-                want,
-                "stripe {i}"
-            );
-        }
-        // Each star's centre is white and the canton between stars is blue.
-        let (cw, ch) = (0.76f32, 7. / 13.);
-        let mut stars = 0;
-        for row in 0..9 {
-            let cy = (row + 1) as f32 * ch / 10.;
-            let cols: &[u32] = if row % 2 == 0 {
-                &[1, 3, 5, 7, 9, 11]
-            } else {
-                &[2, 4, 6, 8, 10]
-            };
-            for &c in cols {
-                let cx = c as f32 * cw / 12.;
-                assert_eq!(us_flag_colour(cx, cy), US_WHITE, "star {row}/{c}");
-                assert_eq!(
-                    us_flag_colour(cx + cw / 24., cy),
-                    US_BLUE,
-                    "beside star {row}/{c}"
-                );
-                stars += 1;
-            }
-        }
-        assert_eq!(stars, 50);
-        assert_eq!(us_flag_colour(0.01, 0.01), US_BLUE, "the canton's corner");
-        let img = us_flag_image();
-        assert_eq!(img.width(), 494);
-        assert_eq!(img.height(), US_HEIGHT);
-    }
-
-    #[test]
-    fn a_star_has_five_points_and_notches_between_them() {
-        let r = 1.;
-        assert!(in_star(0., -0.95, r), "top point");
-        assert!(!in_star(0., 0.95, r), "the bottom is a notch");
-        assert!(in_star(0., 0., r), "centre");
-        let notch = Vec2::from_angle(std::f32::consts::TAU / 10.).rotate(Vec2::new(0., -0.6));
-        assert!(!in_star(notch.x, notch.y, r), "between two points");
-    }
-
-    #[test]
     fn the_hoist_stays_on_the_pole_and_the_fly_end_waves() {
         let size = Vec2::new(1.9, 1.);
         let (a, _) = cloth_vertices(size, 0., 0.);

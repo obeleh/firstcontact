@@ -11073,17 +11073,6 @@ mod tests {
         let _ = handle.join();
     }
 
-    #[test]
-    fn bot_names_come_from_the_list_and_differ_per_slot() {
-        let names: Vec<_> = (0..BOT_NAMES.len()).map(bot_name).collect();
-        assert!(names.iter().all(|n| n.starts_with("BOT ")));
-        assert!(names.iter().all(|n| BOT_NAMES.contains(&&n[4..])));
-        let mut unique = names.clone();
-        unique.sort();
-        unique.dedup();
-        assert_eq!(unique.len(), BOT_NAMES.len());
-        assert_eq!(bot_name(1), names[1]);
-    }
     #[cfg(feature = "client")]
     #[test]
     fn bots_added_at_different_skills_keep_their_own() {

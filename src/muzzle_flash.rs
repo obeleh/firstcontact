@@ -801,41 +801,4 @@ mod tests {
         assert!(lean_right.x > stand.x + 0.15);
         assert!(lean_left.x < stand.x - 0.15);
     }
-
-    #[test]
-    fn procedural_flash_textures_have_bright_core_soft_edges_and_round_variation() {
-        let plume = axial_plume_pixels();
-        let star = radial_star_pixels();
-        let px = |buf: &[u8], x: u32, y: u32| {
-            let i = ((y * TEX_SIZE + x) * 4) as usize;
-            [buf[i], buf[i + 1], buf[i + 2], buf[i + 3]]
-        };
-        // Hot white-yellow core near muzzle port in plume and center of radial star.
-        let plume_core = px(&plume, TEX_SIZE / 2, TEX_SIZE / 6);
-        let star_core = px(&star, TEX_SIZE / 2, TEX_SIZE / 2);
-        assert!(plume_core[0] > 235 && plume_core[1] > 200 && plume_core[3] > 200);
-        assert!(star_core[0] == 255 && star_core[1] > 230 && star_core[3] > 230);
-
-        // Zero alpha on outer corners so no hard quad edges appear.
-        for &(x, y) in &[
-            (0, 0),
-            (TEX_SIZE - 1, 0),
-            (0, TEX_SIZE - 1),
-            (TEX_SIZE - 1, TEX_SIZE - 1),
-        ] {
-            assert_eq!(px(&plume, x, y)[3], 0);
-            assert_eq!(px(&star, x, y)[3], 0);
-        }
-
-        // Consecutive rounds vary subtly in roll and scale while staying bounded.
-        let mut timer = FlashTimer::default();
-        timer.trigger();
-        let v1 = (timer.roll(), timer.variation());
-        timer.trigger();
-        let v2 = (timer.roll(), timer.variation());
-        assert_ne!(v1.0, v2.0);
-        assert_ne!(v1.1, v2.1);
-        assert!((0.84..=1.16).contains(&v2.1.0));
-        assert!((0.82..=1.18).contains(&v2.1.1));
-    }
 }

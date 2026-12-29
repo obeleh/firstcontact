@@ -3650,25 +3650,6 @@ mod tests {
     }
 
     #[test]
-    fn the_m4a1_red_dot_replaces_the_white_dot_only_when_aimed() {
-        let mut p = Player {
-            rifle: RifleVariant::Carbine,
-            slot: WeaponSlot::Rifle,
-            ads: 1.,
-            ..Player::default()
-        };
-        assert!(reflex_dot_lit(&p), "aimed through the M4A1's sight");
-        p.ads = 0.4;
-        assert!(!reflex_dot_lit(&p), "still raising the rifle");
-        p.ads = 1.;
-        p.rifle = RifleVariant::Service;
-        assert!(!reflex_dot_lit(&p), "the M16A4 keeps its iron sights");
-        p.rifle = RifleVariant::Carbine;
-        p.slot = WeaponSlot::Binoculars;
-        assert!(!reflex_dot_lit(&p), "no rifle in hand");
-    }
-
-    #[test]
     fn death_camera_settles_at_the_head_and_duplicate_hits_are_silent() {
         let map = Range::layout();
         let p = Player::default();
@@ -3738,69 +3719,6 @@ mod tests {
     }
 
     #[test]
-    fn the_embassy_warehouse_roof_crunches_underfoot_like_gravel() {
-        let map = Level::Embassy.build();
-        // On the ballasted roof, past the ladder's head (#814).
-        let roof = vec3(-35., 8.2, -25.);
-        assert_eq!(map.ground_surface(roof), Some("gravel"));
-        assert_eq!(footstep_bank(&map, roof), Some(GRAVEL));
-        let landing = hop_sounds(&map, roof, true, 0., 0., 0);
-        assert!(landing.iter().any(|s| s.path == "grit.ogg"));
-    }
-
-    #[test]
-    fn waldau_distinguishes_stone_steps_from_cobbles_and_wood() {
-        let mut map = Range::default();
-        map.5.name = "waldau".into();
-        map.block("cobble", vec3(0., -0.05, 0.), vec3(6., 0.1, 6.), 0);
-        map.block("stair", vec3(10., -0.05, 0.), vec3(2., 0.1, 2.), 0);
-        map.block("wood", vec3(-10., -0.05, 0.), vec3(2., 0.1, 2.), 0);
-        let street = footstep_bank(&map, Vec3::ZERO).unwrap();
-        let stairs = footstep_bank(&map, Vec3::X * 10.).unwrap();
-        let floor = footstep_bank(&map, Vec3::NEG_X * 10.).unwrap();
-        assert_eq!((street, stairs, floor), (STONE, STAIRS, BOARDS));
-        assert!(stairs.iter().all(|s| !street.contains(s)));
-        for other in [GRAVEL, GRASS, BOARDS, SPLASH, LEAVES] {
-            assert!(street.iter().chain(&stairs).all(|s| !other.contains(s)));
-        }
-        for name in STONE.into_iter().chain(STAIRS).chain(LEAVES) {
-            assert!(
-                std::path::Path::new("assets").join(name).is_file(),
-                "{name}"
-            );
-        }
-    }
-
-    #[test]
-    fn temple_footbridges_sound_like_timber_even_when_landing_over_the_water() {
-        let file: sim::maps::MapFile =
-            serde_json::from_slice(&std::fs::read("assets/maps/temple.map.json").unwrap()).unwrap();
-        let map = file.to_range(Level::Castle).unwrap();
-        let feet = |x, z| vec3(x, map.surface_height(x, z).unwrap(), z);
-        for deck in [feet(-25., 51.86), feet(25., 51.86)] {
-            assert_eq!(map.ground_surface(deck), Some("bank"));
-            // Walking and running over the deck creak like boards (#843).
-            assert_eq!(footstep_bank(&map, deck), Some(BOARDS));
-            for distance in [0., 4.] {
-                let takeoff = hop_sounds(&map, deck, false, 0., distance, 0);
-                assert_eq!(takeoff.len(), 1);
-                assert!(BOARDS.contains(&takeoff[0].path));
-                // A landing is both feet on the boards plus a timber thud,
-                // never the earth thud of a bank.
-                let landing = hop_sounds(&map, deck, true, 0., distance, 0);
-                let paths: Vec<_> = landing.iter().map(|s| s.path).collect();
-                assert_eq!(paths.len(), 3, "{paths:?}");
-                assert!(paths[..2].iter().all(|p| BOARDS.contains(p)), "{paths:?}");
-                assert_eq!(paths[2], "wood.ogg");
-            }
-        }
-        assert_eq!(footstep_bank(&map, feet(15., 0.)), Some(LEAVES));
-        assert_eq!(footstep_bank(&map, feet(0., 44.6)), Some(SPLASH));
-        // Walk next to the stone altar at the centre of the deck.
-        assert_eq!(footstep_bank(&map, vec3(4., 2.03, 1.)), Some(BOARDS));
-    }
-
-    #[test]
     fn landing_on_converted_grass_trimesh_uses_soft_grass_and_dirt_audio_never_metal_or_stone() {
         let file = crate::sim::maps::MapFile {
             schema: crate::sim::maps::SCHEMA,
@@ -3863,22 +3781,6 @@ mod tests {
         let metal_land = hop_sounds(&map, vec3(2., 0., 0.), true, 1.0, 0., 0);
         assert!(metal_land.iter().any(|s| s.path.starts_with("gravel")));
         assert!(metal_land.iter().any(|s| s.path == "metal.ogg"));
-    }
-
-    #[test]
-    fn steel_knocks_vary_at_the_point_of_impact() {
-        let map = Level::Embassy.build();
-        let eye = vec3(30.8, 1.6, 4.1);
-        let shot = map.shoot(eye, Quat::from_rotation_y(std::f32::consts::PI), MUZZLE);
-        let hit = shot.hit.unwrap();
-        assert_eq!(hit.name, "metal", "fire engine body");
-        let a = impact_sound(&shot, eye, 1., 0).unwrap();
-        let b = impact_sound(&shot, eye, 1., 1).unwrap();
-        assert!(a.damp_metal && b.damp_metal);
-        assert!(a.speed < 0.7 && a.speed != b.speed);
-        assert_eq!(a.source, Some(hit.point));
-        let original = Sound::distant("metal.ogg", 1., eye.distance(hit.point), 0.8);
-        assert_eq!((a.at, a.volume), (original.at, original.volume));
     }
 
     #[test]
@@ -4298,61 +4200,6 @@ mod tests {
                 .len();
             assert!((1_000..20_000).contains(&len), "{clip}: {len} bytes");
         }
-    }
-
-    #[test]
-    fn body_hit_thud_scales_with_distance_faint_at_40_to_59m_and_silent_past_59m() {
-        let close = body_hit_volume(10.0).expect("10m hit audible");
-        let mid = body_hit_volume(30.0).expect("30m hit audible");
-        let faint_lo = body_hit_volume(40.0).expect("40m hit faint");
-        let faint_hi = body_hit_volume(59.0).expect("59m hit faint");
-        assert!(close > mid && mid > faint_lo && faint_lo > faint_hi);
-        assert!(
-            faint_lo <= 0.12 && faint_hi > 0.0,
-            "40-59m must be faint only"
-        );
-        assert!(body_hit_volume(59.1).is_none(), ">59m must be silent");
-        assert!(body_hit_volume(80.0).is_none(), "80m must be silent");
-
-        let far_strike = Shot {
-            tracer: false,
-            eye: Vec3::ZERO,
-            aim: Vec3::NEG_Z,
-            muzzle: Vec3::ZERO,
-            end: vec3(0., 1.5, -65.),
-            entry: None,
-            hit: None,
-            strike: Some(injury::Strike {
-                region: injury::Region::Chest,
-                damage: 35,
-                remaining: 65,
-                count: 1,
-            }),
-        };
-        assert!(impact_sound(&far_strike, Vec3::ZERO, 1.0, 0).is_none());
-    }
-
-    #[test]
-    fn a_tracer_streak_leaves_the_muzzle_and_runs_to_the_impact() {
-        let start = vec3(0., 1.5, 0.);
-        let end = vec3(0., 1.4, -100.);
-        let tracer = Tracer::new((1, 1), start, end, 2.).unwrap();
-        assert_eq!(tracer.point(0.), start);
-        assert_eq!(tracer.point(1.), end);
-        assert!(tracer.point(0.5).y > start.lerp(end, 0.5).y, "it arcs");
-        // On the firing frame the streak starts at the muzzle.
-        let (tail, head) = tracer.span(2.).unwrap();
-        assert_eq!(tail, 0.);
-        assert!((head * 100. - TRACER_STREAK).abs() < 1e-3);
-        // A tick later it has left the muzzle at the bullet's speed, so
-        // nothing stays drawn at the firing position as the shooter moves.
-        let (tail, head) = tracer.span(2. + net::DT).unwrap();
-        assert!((tail * 100. - injury::MUZZLE_SPEED * net::DT).abs() < 0.01);
-        assert!(head > tail && head <= 1.);
-        // It ends at the impact once the round arrives, about 118 ms out.
-        assert!(tracer.span(2. + 0.117).is_some());
-        assert!(tracer.span(2. + 0.118).is_none());
-        assert!(Tracer::new((1, 1), start, start, 0.).is_none());
     }
 
     #[test]

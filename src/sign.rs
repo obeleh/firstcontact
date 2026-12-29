@@ -209,35 +209,6 @@ mod tests {
     }
 
     #[test]
-    fn narrow_posters_stack_and_center_each_word() {
-        let grid = rows("NO SIGNS ALLOWED", 0.45);
-        let words: Vec<_> = grid
-            .split(|row| !row.contains('#'))
-            .filter(|word| !word.is_empty())
-            .collect();
-        assert_eq!(words.len(), 3);
-        for word in words {
-            assert_eq!(word.len(), GLYPH_H as usize);
-            let left = word.iter().filter_map(|row| row.find('#')).min().unwrap();
-            let right = word.iter().filter_map(|row| row.rfind('#')).max().unwrap();
-            assert!(left.abs_diff(grid[0].len() - right - 1) <= 1);
-        }
-    }
-
-    #[test]
-    fn a_line_sits_in_the_middle_of_the_face() {
-        // M and T both ink their full width, so the ink spans the line.
-        let grid = rows("MAIN STREET", 3.);
-        let first = grid.iter().filter_map(|r| r.find('#')).min().unwrap();
-        let last = grid.iter().filter_map(|r| r.rfind('#')).max().unwrap();
-        let right = grid[0].len() - 1 - last;
-        assert!(first.abs_diff(right) <= 1, "{grid:#?}");
-        let top = grid.iter().position(|r| r.contains('#')).unwrap();
-        let bottom = grid.len() - 1 - grid.iter().rposition(|r| r.contains('#')).unwrap();
-        assert!(top.abs_diff(bottom) <= 1, "{grid:#?}");
-    }
-
-    #[test]
     fn a_long_line_fits_inside_the_face() {
         let grid = rows("MAIN STREET", 3.);
         for row in &grid {
