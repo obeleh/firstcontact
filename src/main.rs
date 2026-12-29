@@ -164,8 +164,16 @@ fn main() -> std::io::Result<()> {
         None if !skills.is_empty() => {
             let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
             let local = listener.local_addr()?.to_string();
+            // Practice uses the same scene handshake as a dedicated server,
+            // even when the joining client already has the GLB cached.
+            let assets = std::path::Path::new("assets");
+            let scene = sim::maps::visual_scene(level)?
+                .map(|name| map_art::read_scene(assets, &name))
+                .transpose()?;
             std::thread::spawn(move || {
-                if let Err(e) = net::serve(listener, level, &skills, game_mode) {
+                let mut art = map_art::preload(assets);
+                art.push(scene);
+                if let Err(e) = net::serve_with_art(listener, level, &skills, game_mode, art, &[]) {
                     eprintln!("Practice server stopped: {e}");
                 }
             });
