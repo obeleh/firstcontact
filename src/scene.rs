@@ -2833,20 +2833,56 @@ impl MeshDetail {
 pub(super) struct DistantPrivet {
     mesh: Handle<Mesh>,
     scale: f32,
+    full: Handle<foliage::Hedge>,
+    single_pass: Handle<foliage::FarHedge>,
 }
+
+type DetailMesh = (
+    Entity,
+    &'static Transform,
+    &'static MeshDetail,
+    &'static mut Mesh3d,
+    Option<&'static DistantPrivet>,
+    Has<MeshMaterial3d<foliage::FarHedge>>,
+);
 
 pub(super) fn mesh_details(
     meshes: Res<Assets<Mesh>>,
     preset: Res<Detail>,
+    (aa, hidden, settings): (
+        Res<AntiAliasing>,
+        Res<HiddenScenery>,
+        Res<settings::Settings>,
+    ),
     camera: Single<(&Transform, &Projection), With<Camera3d>>,
-    mut parts: Query<(&Transform, &MeshDetail, &mut Mesh3d, Option<&DistantPrivet>)>,
+    mut parts: Query<DetailMesh>,
+    mut commands: Commands,
 ) {
     let scale = distance_scale(camera.1).powi(2);
-    for (pose, detail, mut mesh, plant) in &mut parts {
+    // Temporal AA and GPU occlusion need the complete depth prepass.
+    let single_pass = preset.apple_high()
+        && *aa == AntiAliasing::Msaa
+        && !hidden.cull
+        && settings.ambient_occlusion() == settings::Occlusion::Auto;
+    for (entity, pose, detail, mut mesh, plant, single) in &mut parts {
         let d2 = pose.translation.distance_squared(camera.0.translation) * scale;
         let wanted = detail.at_distance(d2, &mesh.0, plant.filter(|_| preset.apple_high()));
         if &mesh.0 != wanted && meshes.contains(wanted) {
             mesh.0 = wanted.clone();
+        }
+        if let Some(plant) = plant {
+            let use_single = single_pass && mesh.0 != detail.near;
+            if use_single && !single {
+                commands
+                    .entity(entity)
+                    .remove::<MeshMaterial3d<foliage::Hedge>>()
+                    .insert(MeshMaterial3d(plant.single_pass.clone()));
+            } else if !use_single && single {
+                commands
+                    .entity(entity)
+                    .remove::<MeshMaterial3d<foliage::FarHedge>>()
+                    .insert(MeshMaterial3d(plant.full.clone()));
+            }
         }
     }
 }
@@ -3320,17 +3356,22 @@ fn spawn_map_visuals(
                 (
                     mesh(asset),
                     mesh("privet-far.glb"),
-                    Detail::High
-                        .apple_high()
-                        .then(|| mesh("privet-distant.glb")),
+                    Detail::High.apple_high().then(|| {
+                        (
+                            mesh("privet-distant.glb"),
+                            assets.add(foliage::far_hedge_material()),
+                        )
+                    }),
                     assets.add(super::foliage::hedge_material()),
                 )
             });
             let scale = pose.scale.abs().max_element();
-            if let Some(mesh) = distant {
+            if let Some((mesh, single_pass)) = distant {
                 entity.insert(DistantPrivet {
                     mesh: mesh.clone(),
                     scale,
+                    full: material.clone(),
+                    single_pass: single_pass.clone(),
                 });
             }
             entity.insert((
@@ -6226,6 +6267,8 @@ mod tests {
         let plant = DistantPrivet {
             mesh: meshes.reserve_handle(),
             scale: 1.,
+            full: default(),
+            single_pass: default(),
         };
         let level = |distance: f32, current: &Handle<Mesh>| {
             detail.at_distance(distance.powi(2), current, Some(&plant))
@@ -6246,6 +6289,70 @@ mod tests {
             detail.at_distance(45. * 45., &plant.mesh, None),
             &detail.far
         );
+    }
+
+    #[test]
+    fn distant_privet_restores_the_prepass_for_zoom_taa_and_occlusion() {
+        let mut app = App::new();
+        let mut meshes = Assets::<Mesh>::default();
+        let detail = MeshDetail {
+            near: meshes.add(Cuboid::default()),
+            far: meshes.add(Cuboid::default()),
+            switch_distance: 35.,
+        };
+        let plant = DistantPrivet {
+            mesh: meshes.add(Cuboid::default()),
+            scale: 1.,
+            full: default(),
+            single_pass: default(),
+        };
+        app.insert_resource(meshes)
+            .insert_resource(Detail::High)
+            .insert_resource(settings::Settings::fresh())
+            .init_resource::<AntiAliasing>()
+            .init_resource::<HiddenScenery>()
+            .add_systems(Update, mesh_details);
+        let camera = app.world_mut().spawn(Camera3d::default()).id();
+        let shrub = app
+            .world_mut()
+            .spawn((
+                Mesh3d(detail.near.clone()),
+                MeshMaterial3d(plant.full.clone()),
+                Transform::from_xyz(0., 0., -45.),
+                plant,
+                detail,
+            ))
+            .id();
+        let check = |app: &mut App, single_pass| {
+            app.update();
+            let entity = app.world().entity(shrub);
+            assert_eq!(
+                entity.contains::<MeshMaterial3d<foliage::FarHedge>>(),
+                single_pass
+            );
+            assert_ne!(
+                entity.contains::<MeshMaterial3d<foliage::Hedge>>(),
+                single_pass
+            );
+        };
+        check(&mut app, Detail::High.apple_high());
+        app.world_mut()
+            .entity_mut(camera)
+            .insert(Projection::Perspective(PerspectiveProjection {
+                fov: 0.3,
+                ..default()
+            }));
+        check(&mut app, false);
+        app.world_mut()
+            .entity_mut(camera)
+            .insert(Projection::default());
+        check(&mut app, Detail::High.apple_high());
+        app.insert_resource(AntiAliasing::Taa);
+        check(&mut app, false);
+        app.insert_resource(AntiAliasing::Msaa);
+        check(&mut app, Detail::High.apple_high());
+        app.insert_resource(HiddenScenery { cull: true });
+        check(&mut app, false);
     }
 
     #[test]
@@ -6433,6 +6540,7 @@ mod tests {
             .init_asset::<Mesh>()
             .init_asset::<StandardMaterial>()
             .init_asset::<super::super::foliage::Hedge>()
+            .init_asset::<super::super::foliage::FarHedge>()
             .init_asset::<Image>()
             .init_asset::<WorldAsset>()
             .init_asset::<bevy::gltf::Gltf>();
