@@ -1813,7 +1813,7 @@ def _tsuiji(u0, v0, u1, v1, seed, h=2.4):
         FOOT.append((um, vm))
         # Footing of dressed stone, buried at the foot.
         deco("box", (cx, y - 0.1, cz), (seg + 0.02, 1.0, 0.96), (0x8E8C7E, 0x85857A, 0x96927F)[k % 3], 0.95,
-             rot=yaw, texture="concrete", repeats=(seg / 1.6, 0.5, 0.4))
+             rot=yaw, texture="concrete", repeats=(seg / 0.7, 1.4, 1.4))
         # The plastered clay body, its tone drifting from bay to bay.
         body_h = top - (y + 0.4)
         # Weathered lime render over the clay, its tone drifting from bay
@@ -1875,7 +1875,7 @@ for (u, v) in ((TU - 3.0, -TV), (TU + 3.0, -TV)):  # the broken gate posts, wher
     x, z = W(u, v)
     y = ground(u, v)
     solid("column", (x, y + 1.6, z), (0.55, 3.2, 0.55), collision_only=True)
-    deco("box", (x, y + 1.6, z), (0.55, 3.2, 0.55), STONE, 0.95, texture="concrete", repeats=(0.2, 1.0, 0.2))
+    deco("box", (x, y + 1.6, z), (0.55, 3.2, 0.55), STONE, 0.95, texture="concrete", repeats=(0.8, 4.5, 0.8))
     deco("box", (x, y + 3.25, z), (0.75, 0.2, 0.75), STONE_MOSS, 1.0, texture="soil")
 for sv in (1, -1):
     fallen_pillar(16, 54 * sv, 20 * sv, 4.5)
@@ -2098,7 +2098,7 @@ def steps(u, v, du, dv, width, top, rise=0.3, run=0.42):
             sx, sz = width, run
         solid("stair", (x, (yb + yt) / 2, z), (sx, yt - yb, sz), collision_only=True)
         deco("box", (x, (yb + yt) / 2, z), (sx, yt - yb, sz), (0xB2B6A2, 0xA4AA94)[k % 2], 0.96, texture="concrete",
-             repeats=(sx / 2.6, (yt - yb) / 2.6, sz / 2.6))
+             repeats=(sx / 0.7, (yt - yb) / 0.7, sz / 0.7))
         deco("box", (x, yt + 0.006, z), (sx * 0.98, 0.012, sz * 0.4), 0x7E8A5A, 1.0, texture="soil",
              repeats=(0.2, 0.05, 0.1), opacity=0.5)
 
@@ -2221,7 +2221,7 @@ ruin_wall(25, -4.5, 25, -1.5, 4.2, 343, 1.0)
 ruin_wall(25, 1.5, 25, 4.5, 4.2, 343, 1.0)
 # Its broken middle stands only to 3 m: a gatehouse rifle sees over it
 # onto the deck's east face, a player on the ground does not.
-ruin_wall(25, -1.5, 25, 1.5, 3.0, 352, 1.0)
+ruin_wall(25, -1.5, 25, 1.5, 2.45, 352, 1.0)
 # Standing-height cover where the review found the longest open runs.
 for k, (a, b) in enumerate(((30, 42), (-28, 42), (36, 34), (22, 5), (0, 21), (17, 28), (-16, 29), (12, 40))):
     if not any(math.hypot(a - hu, b - abs(hv)) < hr + 1.0 for hu, hv, hr in HARD):
@@ -2278,7 +2278,8 @@ for sv in (1, -1):
         ruin_wall(a, 34.5 * sv, a, 41.5 * sv, hh, seed, 0.95)
     # Cross walls either side of the centre lane cut the north-south runs
     # past the pavilion; others break the east-west runs across the field.
-    for (a0, b0, a1, b1, seed, hh) in ((-17, 31, -2.5, 31, 650, 1.15), (8.5, 31, 22, 31, 651, 1.15),
+    for (a0, b0, a1, b1, seed, hh) in ((-17, 31, -12, 31, 650, 1.15), (-12, 31, -7.5, 31, 649, 2.3),
+                                   (-7.5, 31, -2.5, 31, 648, 1.15), (8.5, 31, 22, 31, 651, 1.15),
                                    (50, 26, 50, 37.5, 652, 2.3), (48, 41.5, 48, 48.5, 653, 2.3),
                                    (-75, 24, -66, 24, 654, 2.3), (-46, 21, -37, 21, 655, 2.3), (26, 7, 33, 7, 656, 2.3),
                                    (-22, 27, -22, 34, 657, 2.3), (-35, 30, -31.5, 30, 658, 2.3), (-32.5, 33, -28, 33, 659, 2.3),
@@ -2321,7 +2322,7 @@ for (a, b) in ((24, 12), (12, 24)):
             ruin_wall(u - 2.5 * tu, v - 2.5 * tv, u + 2.5 * tu, v + 2.5 * tv, 1.2, 630 + int(a), 1.0)
 
 
-def perch(u0, u1, v0, v1, h, seed, inner, window=1.0):
+def perch(u0, u1, v0, v1, h, seed, inner, window=1.0, inner_jambs=False):
     """A broken gatehouse: stairs from both halves, a crouch-high parapet
     towards the deck and a standing wall at its back, so it overlooks its
     flank and one face of the deck but not the far side of the map."""
@@ -2350,6 +2351,11 @@ def perch(u0, u1, v0, v1, h, seed, inner, window=1.0):
     for vv in (v0 + 0.25, v1 - 0.25):
         for (a0, a1) in (back,):
             parapet(a0, vv, a1, vv, top, 1.8, seed + 3 + int(a0))
+        # Half-jambs over the inner side of each stair head: a player at the
+        # head sees down the field, not across to the spawn aprons.
+        if inner_jambs:
+            a0, a1 = (um - 1.0, um) if inner < um else (um, um + 1.0)
+            parapet(a0, v0 + 0.2 if vv < vm else v1 - 0.2, a1, v0 + 0.2 if vv < vm else v1 - 0.2, top, 1.8, seed + 9)
     return top
 
 
@@ -2357,7 +2363,7 @@ def perch(u0, u1, v0, v1, h, seed, inner, window=1.0):
 # east face and both east fields, and a raised weir walk on the far west.
 report_overlap("gatehouse", 53, -3, 53, 3, pad=3.0)
 report_overlap("weir", -64, -2, -64, 2, pad=2.0)
-perch(50.0, 56.0, -3.0, 3.0, 3.0, 640, inner=0.0)
+perch(50.0, 56.0, -3.0, 3.0, 2.5, 640, inner=0.0, inner_jambs=True)
 perch(-66.5, -61.5, -2.5, 2.5, 2.5, 641, inner=0.0, window=0.25)
 # A raised shrine on the west midline, the counter-height to the gatehouse:
 # it overlooks the deck's west stair and the inner stream bank.
@@ -2383,7 +2389,7 @@ def shrine_room(u0, u1, v0, v1, seed):
     top = yt + 0.35
     solid("stone", (cx, yt + 0.175, cz), (v1 - v0 + 0.2, 0.35, u1 - u0 + 0.2), collision_only=True)
     deco("box", (cx, yt + 0.175, cz), (v1 - v0 + 0.2, 0.35, u1 - u0 + 0.2), 0x8E9086, 0.96, texture="concrete",
-         repeats=((v1 - v0) / 2.6, 0.1, (u1 - u0) / 2.6))
+         repeats=((v1 - v0) / 0.7, 0.5, (u1 - u0) / 0.7))
     deco("box", (cx, top + 0.01, cz), (v1 - v0, 0.03, u1 - u0), 0xA8AC96, 0.95, texture="paving",
          repeats=((v1 - v0) / 2.6, 0.02, (u1 - u0) / 2.6))
     deco("box", (cx, yt - 0.02, cz), (v1 - v0 - 0.8, 0.05, u1 - u0 - 0.8), CEDAR_DARK, 0.9, texture="wood",
@@ -2475,6 +2481,12 @@ for sv in (1, -1):
     # last leg into the stream.
     report_overlap("L-return", -43, 21 * sv, -43, 25 * sv)
     ruin_wall(-43.0, 21.3 * sv, -43.0, 25.0 * sv, 3.0, 401, 0.95)
+    # Standing ruins on the centre approach and between the deck and the
+    # east inner lane, and a stub on the far-east midline run.
+    for k, (a0, b0, a1, b1) in enumerate(((-14, 44, -10, 44), (-8.5, 37.6, -5, 37.6), (18, 12.7, 18, 16.2),
+                                          (18, 20.8, 18, 24.3), (60, 6, 63, 6))):
+        report_overlap("approach2", a0, b0 * sv, a1, b1 * sv)
+        ruin_wall(a0, b0 * sv, a1, b1 * sv, 2.3, 404 + k, 0.95)
     report_overlap("strip leg", -60, 10 * sv, -56, 10 * sv)
     ruin_wall(-60.0, 10.0 * sv, -56.0, 10.0 * sv, 2.3, 402, 0.95)
     # The pocket's L-wall returns east, closing the deck's line to it.
@@ -2547,7 +2559,6 @@ for sv in (1, -1):
     boulder(55.0, 10.0 * sv, 1.9, 1702)
     boulder(41.0, 26.0 * sv, 1.9, 1704)
     boulder(20.0, 37.0 * sv, 1.9, 1705)
-    boulder(3.0, 37.5 * sv, 1.8, 1706)
 boulder(73.0, 0.0, 2.0, 1703)
 # A broken stub east of the pavilion's stair cuts the spawn-exit diagonal
 # that ran past the deck's east face, and an offset wall closes the u 49
@@ -3168,6 +3179,7 @@ for mo in models:
             qx, qy, qz, qw = tw["rot"]
             mo["rot"], mo["scale"] = [qx, -qy, -qz, qw], list(tw["scale"])
 _rock_boxes = 0
+_rocks = []
 for mo in [mo for mo in models if mo["name"] == "temple_rock"]:
     sc, q, (px, py, pz) = mo["scale"], mo["rot"], mo["pos"]
     pts = [q_rot(q, (a * sc[0], b * sc[1], c * sc[2])) for a in (ROCK_LO[0], ROCK_HI[0])
@@ -3193,8 +3205,20 @@ for mo in [mo for mo in models if mo["name"] == "temple_rock"]:
     if sum(_inside(p) for p in probes) >= 4:
         continue
     yt = gy + 0.92 * (top - gy)
-    solid("stone", (cx, (gy - 0.2 + yt) / 2, cz), ((lb1 - lb0) * 0.78, yt - gy + 0.2, (la1 - la0) * 0.78),
-          yaw_q(psi), collision_only=True)
+    _rocks.append([cx, cz, gy, yt, (lb1 - lb0) * 0.78, (la1 - la0) * 0.78, psi])
+# A boulder pile is no staircase: a lower box beside a taller one stays
+# more than a ledge climb below it, so the tall rock's top is reached only
+# if it stands within a climb of the ground.
+_rocks.sort(key=lambda r_: -r_[3])
+for i, hi in enumerate(_rocks):
+    for lo in _rocks[i + 1:]:
+        reach = (math.hypot(hi[4], hi[5]) + math.hypot(lo[4], lo[5])) / 2 + 1.0
+        if math.hypot(hi[0] - lo[0], hi[1] - lo[1]) < reach and lo[3] > hi[3] - 1.05:
+            lo[3] = hi[3] - 1.05
+for cx, cz, gy, yt, sx_, sz_, psi in _rocks:
+    if yt < gy + 0.3:
+        continue
+    solid("stone", (cx, (gy - 0.2 + yt) / 2, cz), (sx_, yt - gy + 0.2, sz_), yaw_q(psi), collision_only=True)
     _rock_boxes += 1
 print("rock collision boxes", _rock_boxes)
 

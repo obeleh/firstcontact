@@ -46,6 +46,14 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
         let shore = mix(bank, far.rgb, horizon);
         let open = smoothstep(far.w, far.w + 0.45, ray.y);
         sky = mix(sky, mix(shore, vec3(0.53, 0.73, 0.9), open), daylight);
+        if enclosed {
+            // The canopy over a valley brook is broken: bright sky shows in
+            // its gaps, mirrored as pale patches that ripple with the water.
+            let proj = ray.xz / max(ray.y, 0.08) + slope * 9.0;
+            let leaves = sin(proj.x * 2.3 + sin(proj.y * 1.7)) * sin(proj.y * 2.9 + sin(proj.x * 1.3));
+            let gaps = smoothstep(0.25, 0.8, leaves) * smoothstep(0.1, 0.45, ray.y);
+            sky = mix(sky, vec3(0.6, 0.72, 0.8), gaps * daylight * 0.8);
+        }
         let glint = saturate(dot(ray, lights.directional_lights[0].direction_to_light));
         // A brook under trees catches only a narrow, broken sun path.
         let calm = select(1.0, 0.15, enclosed);
