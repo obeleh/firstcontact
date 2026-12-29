@@ -213,18 +213,28 @@ fn shadow_budget_ignores_hitches_and_requires_sustained_headroom() {
 #[derive(Component)]
 pub struct CastsNoShadow;
 
-pub(super) fn shadowless_meshes(
+/// All the meshes of a tree share one shadow decision, including its
+/// trunk and wind-blown branches and either of its two model tiers.
+#[derive(Component)]
+pub(super) struct TreeCaster(pub Entity);
+
+pub(super) fn plant_shadow_meshes(
     mut commands: Commands,
     added: Query<Entity, Added<Mesh3d>>,
     parents: Query<&ChildOf>,
     shadowless: Query<(), With<CastsNoShadow>>,
+    trees: Query<(), With<TreeLod>>,
 ) {
     for entity in &added {
-        if parents
-            .iter_ancestors(entity)
-            .any(|ancestor| shadowless.contains(ancestor))
-        {
-            commands.entity(entity).insert(bevy::light::NotShadowCaster);
+        for ancestor in parents.iter_ancestors(entity) {
+            if shadowless.contains(ancestor) {
+                commands.entity(entity).insert(bevy::light::NotShadowCaster);
+                break;
+            }
+            if trees.contains(ancestor) {
+                commands.entity(entity).insert(TreeCaster(ancestor));
+                break;
+            }
         }
     }
 }

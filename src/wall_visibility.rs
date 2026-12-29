@@ -230,6 +230,24 @@ impl Cells {
         }
     }
 
+    // A tall wall can hide a tree's trunk while the wind moves its crown
+    // above the roof. Treat that as a shadow LOD, never as a visibility
+    // test for the tree itself. Leave room to peek around a jamb before
+    // the trunk appears, and don't change the decision as the eye turns.
+    fn hides_trunk(&self, eye: Vec3, root: Vec3) -> bool {
+        let viewer = Bounds {
+            lo: eye - Vec3::splat(0.25),
+            hi: eye + Vec3::splat(0.25),
+        };
+        let trunk = Bounds {
+            lo: root - vec3(1., 0., 1.),
+            hi: root + vec3(1., 6., 1.),
+        };
+        self.walls
+            .iter()
+            .any(|wall| wall.hi.y - wall.lo.y >= 4. && wall.hides(viewer, trunk))
+    }
+
     fn shadow_mask(&mut self, sun: Vec3) -> &[bool] {
         if self.shadow.as_ref().is_none_or(|(dir, _)| *dir != sun) {
             self.shadow = Some((
@@ -497,8 +515,37 @@ type Lookups<'w, 's> = (
     Query<'w, 's, (), With<super::shafts::WorldHaze>>,
 );
 
-// Filter Bevy's per-camera shadow lists. The near cascades retain
-// their original detail policy, including moving actors.
+/// Static groups and tree meshes share a shadow decision across cascades.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(super) struct SceneryCasters<'w, 's> {
+    groups: Query<'w, 's, &'static Group>,
+    trees: Query<'w, 's, (Entity, &'static GlobalTransform), With<super::scene::TreeLod>>,
+    tree_meshes: Query<'w, 's, &'static super::scene::TreeCaster>,
+    hidden: Local<'s, bevy::ecs::entity::EntityHashSet>,
+}
+
+impl SceneryCasters<'_, '_> {
+    fn for_view(&mut self, cells: &Cells, eye: Option<Vec3>) {
+        self.hidden.clear();
+        if let Some(eye) = eye {
+            for (id, root) in &self.trees {
+                if cells.hides_trunk(eye, root.translation()) {
+                    self.hidden.insert(id);
+                }
+            }
+        }
+    }
+
+    fn hidden_tree(&self, mesh: Entity) -> bool {
+        !self.hidden.is_empty()
+            && self
+                .tree_meshes
+                .get(mesh)
+                .is_ok_and(|tree| self.hidden.contains(&tree.0))
+    }
+}
+
+// Filter Bevy's per-camera shadow lists. Keep nearby moving actors.
 pub(super) fn shadow_detail(
     mut planes: Local<Vec<HalfSpace>>,
     cameras: Query<(&GlobalTransform, &Projection, &Frustum, &VisibleEntities), With<Camera3d>>,
@@ -511,18 +558,19 @@ pub(super) fn shadow_detail(
         &bevy::light::CascadeShadowConfig,
         &mut bevy::camera::visibility::CascadesVisibleEntities,
     )>,
-    groups: Query<&Group>,
+    mut scenery: SceneryCasters,
 ) {
     let Ok(mut cells) = maps.single_mut() else {
         return;
     };
     for (sun, cascades, config, mut visible) in &mut lights {
-        let shaded = cells.shadow_mask(*sun.back());
         for (camera, views) in &mut visible.entities {
             let Some(levels) = cascades.cascades.get(camera) else {
                 continue;
             };
             let receiver = cameras.get(*camera).ok();
+            scenery.for_view(&cells, receiver.map(|(eye, ..)| eye.translation()));
+            let shaded = cells.shadow_mask(*sun.back());
             // Smoke also receives shadows between mesh surfaces. The world
             // haze only does so along view rays, which never dip below both
             // the eye and the surface they end on.
@@ -565,13 +613,17 @@ pub(super) fn shadow_detail(
                     add_caster_planes(&mut planes, corners, to_sun, frustum, padding);
                 }
                 view.entities.retain(|&e| {
+                    if scenery.hidden_tree(e) {
+                        return false;
+                    }
                     if !planes.is_empty()
                         && let Ok((aabb, transform)) = bounds.get(e)
                         && misses_receivers(&planes, aabb, transform)
                     {
                         return false;
                     }
-                    !groups
+                    !scenery
+                        .groups
                         .get(e)
                         .is_ok_and(|g| shaded[g.index] || g.diameter < level.texel_size)
                 });
@@ -713,6 +765,19 @@ mod tests {
             },
             group
         ));
+    }
+
+    #[test]
+    fn distillery_shelters_the_eye_from_the_firs_but_the_street_does_not() {
+        let map = crate::sim::Level::Embassy.build();
+        let mut cells = Cells::new(&map.0);
+        let room = vec3(-35.55, 1.65, -37.57);
+        let fir = vec3(-18.7, -0.1, -39.2);
+        assert!(cells.hides_trunk(room, fir));
+        assert!(!cells.hides_trunk(vec3(-29., 1.65, -37.57), fir));
+        assert!(!cells.hides_trunk(room + Vec3::Y * 4., fir));
+        cells.refresh_walls(&[]);
+        assert!(!cells.hides_trunk(room, fir));
     }
 
     #[test]

@@ -1454,7 +1454,7 @@ fn launch(
                 scene::tree_lods.after(display),
                 scene::mesh_details.after(display),
                 meadow::stream.after(scene::scenery).after(display),
-                scene::shadowless_meshes,
+                scene::plant_shadow_meshes,
                 scene::shadow_quality,
                 ambient_occlusion::apply.after(scene::apply_occlusion_culling),
                 (
