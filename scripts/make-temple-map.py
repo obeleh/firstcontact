@@ -402,20 +402,24 @@ def fallen_log(u, v, phi, length, d=0.62):
     for (t0, t1, k) in ((-0.5, -0.24, 1.0), (-0.27, 0.0, 0.95), (-0.03, 0.24, 0.89), (0.21, 0.5, 0.82)):
         dk = d * k
         seg = (t1 - t0) * length + 0.04
-        deco("cylinder", along((t0 + t1) / 2 * length, -(d - dk) / 2 - 0.03), (dk, seg, dk), (0x413C35, 0x48423A, 0x3C3832, 0x45403A)[int(k * 20) % 4], 0.95, rot=rot,
+        deco("cylinder", along((t0 + t1) / 2 * length, -(d - dk) / 2 - 0.03), (dk, seg, dk), (0x2E2C28, 0x34312C, 0x2A2926, 0x312F2B)[int(k * 20) % 4], 0.95, rot=rot,
              texture="wood", repeats=(dk * 3.14 / 1.4, seg / 2.2, dk * 3.14 / 1.4))
     # A root plate at the base and a splintered, paler break at the crown.
     # The torn root end: a dark, earth-caked stump of broken roots, not a
     # sawn face.
-    deco("sphere", along(-length / 2 - 0.12, d * 0.22), (0.55, d * 1.75, d * 1.85), 0x3F362A, 1.0,
-         rot=yaw_q(psi), texture="soil", repeats=(0.2, 0.5, 0.5))
-    for k in range(4):
-        ang = k * 1.57 + r()
+    deco("sphere", along(-length / 2 - 0.1, -d / 2 + 0.02), (1.3, 0.34, d * 1.9), 0x3F3A2C, 1.0,
+         rot=yaw_q(psi), texture="soil", repeats=(0.3, 0.1, 0.4))
+    for k in range(6):
+        ang = k * 1.05 + r()
         deco("cone", along(-length / 2 - 0.05, d * 0.3 * math.sin(ang)), (0.18, 0.7 + 0.3 * r(), 0.18), 0x54463A, 1.0,
              rot=q_mul(yaw_q(psi + 0.6 * math.cos(ang)), ROT_Z(math.pi / 2 + 0.5 * math.sin(ang))), texture="wood",
              repeats=(0.2, 0.3, 0.2))
-    deco("cone", along(length / 2 + 0.2, -(d - d * 0.82) / 2 - 0.03), (d * 0.82, 0.45, d * 0.8), 0x9C8A70, 0.95,
-         rot=q_mul(yaw_q(psi), ROT_Z(-math.pi / 2)), texture="wood", repeats=(0.3, 0.3, 0.3))
+    for k in range(3):
+        ang = k * 2.1 + r()
+        lean = 0.12 * math.sin(ang)
+        deco("cone", along(length / 2 + 0.12, -(d - d * 0.82) / 2 - 0.03 + 0.22 * d * math.cos(ang)),
+             (0.16 + 0.08 * r(), 0.35 + 0.3 * r(), 0.1), 0x8A7A62, 0.95,
+             rot=q_mul(yaw_q(psi + lean), ROT_Z(-math.pi / 2)), texture="wood", repeats=(0.2, 0.3, 0.2))
     # Irregular moss patches on the upper side, and damp litter where it
     # presses into the ground.
     for k in range(3):
@@ -1033,6 +1037,10 @@ for s in (-7.0, 7.0):
     deco("box", (s, PILLAR_TOP - 0.25, 0), (0.45, 0.5, 14.9), CEDAR_DARK, 0.85, texture="wood")
     deco("box", (0, PILLAR_TOP - 0.25, s), (14.9, 0.5, 0.45), CEDAR_DARK, 0.85, texture="wood")
     deco("box", (s, PILLAR_TOP - 1.0, 0), (0.3, 0.3, 14.4), FADED_RED, 0.93, texture="wood")
+    # Plastered frieze boards close the bracket course, so the low sun
+    # does not spill blocky patches across the floor.
+    deco("box", (s, PILLAR_TOP - 0.65, 0), (0.1, 0.46, 14.4), 0xCFC4A8, 0.97, texture="plaster")
+    deco("box", (0, PILLAR_TOP - 0.65, s), (14.4, 0.46, 0.1), 0xCFC4A8, 0.97, texture="plaster")
     deco("box", (0, PILLAR_TOP - 1.0, s), (14.4, 0.3, 0.3), FADED_RED, 0.93, texture="wood")
     # Moss and lichen settled along the top of the old beams.
     deco("box", (s, PILLAR_TOP - 0.84, 0), (0.26, 0.035, 13.2), 0x739F48, 1.0, texture="soil")
@@ -1531,7 +1539,7 @@ def ruin_wall(u0, v0, u1, v1, h, seed, min_frac=0.55):
         # Mortar-dark core behind the joints, so gaps read as depth, not sky.
         core_top = y - 0.3 + cys[-1] - 0.16
 
-        deco("box", (cx, (y - 0.3 + core_top) / 2, cz), (seg_len - 0.04, core_top - y + 0.3, 0.62), 0x66747A, 1.0,
+        deco("box", (cx, (y - 0.3 + core_top) / 2, cz), (seg_len - 0.04, core_top - y + 0.3, 0.46), 0x4A4E48, 1.0,
              rot=yaw_q(psi), texture="concrete", repeats=(seg_len / 3.4, 0.6, 0.2))
         # Moss along the broken top and a damp, mossy grime band at the foot.
         # Earth and moss washed against the foot, burying the lowest joint.
@@ -1592,7 +1600,7 @@ def tsuiji(u0, v0, u1, v1, seed, h=2.4):
                  repeats=(seg / 1.6, 0.1, 0.5))
         deco("box", (cx, top + 0.3, cz), (seg + 0.08, 0.16, 0.24), 0x41464A, 0.75, rot=yaw, texture="roof_tile",
              repeats=(seg / 1.6, 0.1, 0.15))
-        if r() < 0.4:  # moss where the coping holds the damp
+        if r() < 0.0:  # moss where the coping holds the damp
             side = 1 if r() < 0.5 else -1
             deco("box", (cx + nx * side * 0.36, top + 0.175, cz + nz * side * 0.36), (seg * (0.4 + 0.4 * r()), 0.02, 0.5),
                  STONE_MOSS, 1.0, rot=q_mul(yaw, ROT_X(side * 0.42)), texture="soil", repeats=(0.3, 0.05, 0.2),
@@ -1946,7 +1954,9 @@ for k, (a, b) in enumerate(extra):
     if not any(math.hypot(a - hu, b - abs(hv)) < hr + 1.2 for hu, hv, hr in HARD):
         for sb in (1, -1):
             boulder(a, b * sb, 1.8, 1300 + 2 * k)
-ruin_wall(25, -6, 25, 6, 2.2, 340, 1.0)
+ruin_wall(25, -2, 25, -6, 2.2, 340, 1.0)
+ruin_wall(25, 2, 25, 6, 2.2, 340, 1.0)
+ruin_wall(25, -2, 25, 2, 4.2, 343, 1.0)
 # Standing-height cover where the review found the longest open runs.
 for k, (a, b) in enumerate(((30, 42), (-28, 42), (36, 34), (22, 5), (0, 21), (17, 28), (-16, 29), (12, 40))):
     if not any(math.hypot(a - hu, b - abs(hv)) < hr + 1.0 for hu, hv, hr in HARD):
@@ -2010,7 +2020,11 @@ for sv in (1, -1):
         ruin_wall(a0, b0 * sv, a1, b1 * sv, 2.3, seed, 0.95)
     # Seal the dead-end NE/SE corner fields behind the compound walls.
     report_overlap("corner", 36.4, 52 * sv, 56, 52 * sv)
-    tsuiji(36.4, 52 * sv, 56, 52 * sv, 620)
+    tsuiji(35.6, 52 * sv, 43.5, 52 * sv, 620, h=3.2)
+    tsuiji(46.5, 52 * sv, 56, 52 * sv, 621, h=3.2)
+    boulder(49.0, 61.0 * sv, 1.9, 1708)
+    boulder(62.0, 67.0 * sv, 1.9, 1709)
+    boulder(58.0, 57.0 * sv, 1.7, 1710)
 # Cover on the centre approach: a standing stone off the stair axis and a
 # low ruin stub, so a runner breaks from the line the deck watches.
 for sv in (1, -1):
@@ -2065,7 +2079,58 @@ perch(-66.5, -61.5, -2.5, 2.5, 1.3, 641, inner=0.0)
 # A raised shrine on the west midline, the counter-height to the gatehouse:
 # it overlooks the deck's west stair and the inner stream bank.
 report_overlap("shrine", -25, -3, -25, 3, pad=3.0)
-perch(-28.0, -22.0, -3.0, 3.0, 3.0, 642, inner=0.0)
+
+
+def shrine_room(u0, u1, v0, v1, seed):
+    """A small stone oratory: a dim room with a door to each half, and a
+    flat roof walk reached by a stair from the stream side and the deck side."""
+    um, vm = (u0 + u1) / 2, (v0 + v1) / 2
+    g = max(ground(u, v) for u in (u0, u1) for v in (v0, v1))
+    yb, yt = g - 0.3, g + 2.7
+    t = 0.2  # half the wall thickness
+    parapet(u0 + t, v0, u0 + t, v1, yb, yt - yb, seed)
+    parapet(u1 - t, v0, u1 - t, v1, yb, yt - yb, seed + 1)
+    for k, vv in enumerate((v0 + t, v1 - t)):
+        parapet(u0 + 2 * t, vv, um - 0.8, vv, yb, yt - yb, seed + 2 + k)
+        parapet(um + 0.8, vv, u1 - 2 * t, vv, yb, yt - yb, seed + 4 + k)
+        parapet(um - 0.8, vv, um + 0.8, vv, g + 2.2, yt - g - 2.2, seed + 6 + k)  # the lintel
+    # The roof slab, paved on top and boarded underneath.
+    (x0, z0), (x1, z1) = W(u0, v0), W(u1, v1)
+    cx, cz = (x0 + x1) / 2, (z0 + z1) / 2
+    top = yt + 0.35
+    solid("stone", (cx, yt + 0.175, cz), (v1 - v0 + 0.2, 0.35, u1 - u0 + 0.2), collision_only=True)
+    deco("box", (cx, yt + 0.175, cz), (v1 - v0 + 0.2, 0.35, u1 - u0 + 0.2), 0x8E9086, 0.96, texture="concrete",
+         repeats=((v1 - v0) / 2.6, 0.1, (u1 - u0) / 2.6))
+    deco("box", (cx, top + 0.01, cz), (v1 - v0, 0.03, u1 - u0), 0xA8AC96, 0.95, texture="paving",
+         repeats=((v1 - v0) / 2.6, 0.02, (u1 - u0) / 2.6))
+    deco("box", (cx, yt - 0.02, cz), (v1 - v0 - 0.8, 0.05, u1 - u0 - 0.8), CEDAR_DARK, 0.9, texture="wood",
+         repeats=((v1 - v0) / 1.4, 0.05, (u1 - u0) / 1.4))
+    deco("box", (cx, g + 0.01, cz), (v1 - v0 - 0.8, 0.02, u1 - u0 - 0.8), 0x4A4436, 1.0, texture="soil",
+         repeats=(0.5, 0.05, 0.5))
+    # Stairs up to the roof from both lanes, the roof edged with a crouch
+    # parapet towards each half and standing jambs at the stair heads.
+    steps(u1, vm, 1, 0, 1.6, top)
+    steps(u0, vm, -1, 0, 1.6, top)
+    for vv in (v0 + 0.25, v1 - 0.25):
+        parapet(u0 + 0.2, vv, u1 - 0.2, vv, top, 1.0, seed + 8 + int(vv))
+    for uu in (u0 + 0.25, u1 - 0.25):
+        parapet(uu, v0 + 0.5, uu, vm - 0.9, top, 1.8, seed + 10)
+        parapet(uu, vm + 0.9, uu, v1 - 0.5, top, 1.8, seed + 10)
+    return top
+
+
+shrine_room(-28.0, -22.0, -3.0, 3.0, 642)
+# Broken gate tower in the middle of the east stair wall: it cuts the lines
+# from the gatehouse straight through the open pavilion to the far west.
+report_overlap("tower", 25, -2, 25, 2, pad=0.3)
+ruin_wall(-53.5, -3, -53.5, 3, 2.5, 344, 1.0)
+# More ways onto the hill: corner flights on the north and south faces too.
+for su in (1, -1):
+    for sv in (1, -1):
+        steps(7.6 * su, BASE_HALF * sv, 0, sv, 1.4, BASE_H)
+for sv in (1, -1):
+    boulder(18.0, 46.0 * sv, 1.8, 1707)
+    ruin_wall(45.0, 6.0 * sv, 45.0, 10.0 * sv, 1.2, 345, 1.0)
 # The lane walls: one long compound wall each side of the centre, with two
 # gates per half, so the map reads as the stream lane, the centre and the
 # east field. In the west gate a short baffle splits the gap in two.
@@ -2093,11 +2158,12 @@ def deck_screen(x0, x1, z):
     deco("box", (xc, DECK_TOP + 0.55, z), (L, 1.1, 0.14), CEDAR, 0.9, texture="wood", repeats=(L / 1.6, 0.7, 0.2))
     deco("box", (xc, DECK_TOP + 1.12, z), (L + 0.04, 0.08, 0.2), CEDAR_DARK, 0.88, texture="wood")
     deco("box", (xc, DECK_TOP + 2.25, z), (L + 0.04, 0.1, 0.18), CEDAR_DARK, 0.88, texture="wood")
-    n = int(L / 0.32)
+    # A close-set lattice: its sunlight falls as a fine, even grid.
+    n = int(L / 0.15)
     for k in range(n + 1):
-        deco("box", (xc - L / 2 + k * L / n, DECK_TOP + 1.7, z), (0.05, 1.05, 0.06), CEDAR_DARK, 0.9, texture="wood")
-    for k in range(3):
-        deco("box", (xc, DECK_TOP + 1.42 + k * 0.28, z), (L, 0.04, 0.05), CEDAR_DARK, 0.9, texture="wood")
+        deco("box", (xc - L / 2 + k * L / n, DECK_TOP + 1.7, z), (0.04, 1.05, 0.06), CEDAR_DARK, 0.9, texture="wood")
+    for k in range(6):
+        deco("box", (xc, DECK_TOP + 1.3 + k * 0.15, z), (L, 0.035, 0.05), CEDAR_DARK, 0.9, texture="wood")
 
 
 # West (plan u < 0, world +z) and east faces, in the side bays only: the
@@ -2424,6 +2490,11 @@ def pagoda(u, v, tiers, s):
     yaw = round(math.atan2(-x, -z) / (math.pi / 2)) * (math.pi / 2)
     models.append({"name": f"pagoda{tiers}", "pos": [r4(x), r4(ground(u, v)), r4(z)], "rot": yaw_q(yaw),
                    "scale": [r4(s)] * 3})
+    # A dressed-stone retaining wall under the terrace, so the pagoda stands
+    # on a built platform where the slope falls away, not on a hidden ledge.
+    w = 2 * TERRACE_HALF * s * 0.82
+    deco("box", (x, ground(u, v) - 3.6, z), (w, 7.2, w), 0x7E8076, 0.97, rot=yaw_q(yaw), texture="concrete",
+         repeats=(w / 2.6, 7.2 / 2.6, w / 2.6))
 
 
 def on_terrace(u, v, margin=2.0):
@@ -2450,7 +2521,7 @@ while placed < 13:
     scale = 1.4 + r()
     # Every fourth slope tree is left out (the sequence is kept so the far
     # forest is unchanged): its budget goes to the stream bed and litter.
-    if placed % 4 != 3:
+    if placed % 4 != 3 and e <= 22:  # far ones read as pink blobs in the conifers
         cherry(u, v, 5000 + placed, scale, collide=False, petals=False, far=e > 22)
     placed += 1
 placed = 0
@@ -2521,7 +2592,7 @@ for i, (u, v) in enumerate(((12, 8), (10, -13), (-11, -9), (-14, 11),
     if abs(u - bank) < STREAM_HALF + 3.0:
         u = bank + math.copysign(STREAM_HALF + 3.0, u - bank)
     s = 1.25 + 0.22 * (i % 3)
-    grass("birch", u, v, s, 78 + i)
+    grass("pine", u, v, s, 78 + i)
     # The stock birch is a clean white pole that reads as a post (or, beside
     # a dark cherry, as a figure). Sheathe the lower trunk in lichen-grey,
     # bark like ref02's old maples; the ferns below foot it. Its collider is unchanged.
@@ -2530,7 +2601,7 @@ for i, (u, v) in enumerate(((12, 8), (10, -13), (-11, -9), (-14, 11),
     q = yaw_q((78 + i) * 0.91)
     ring = [q_rot(q, (px * s, py * s * 1.2, pz * s)) for px, py, pz in
             ((0.0, -0.15, 0.0), (0.02, 1.3, -0.01), (0.05, 2.7, 0.02), (0.03, 3.6, 0.04))]
-    for (p0, p1, rad) in ((ring[0], ring[1], 0.145), (ring[1], ring[2], 0.125), (ring[2], ring[3], 0.105)):
+    for (p0, p1, rad) in ():
         cylinder_between((bx + p0[0], by + p0[1], bz + p0[2]), (bx + p1[0], by + p1[1], bz + p1[2]),
                          2 * rad * s + 0.07, (0x9A9682, 0x8C8A78, 0xA29C88)[i % 3], 0.95, texture="wood",
                          repeats=(1, 2.5, 1))
