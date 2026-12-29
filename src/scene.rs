@@ -2989,15 +2989,15 @@ fn spawn_map_visuals(
                     let forest = outside * ((y - 6.) / 14.).clamp(0., 1.);
                     let steep = 0.8 * ((0.93 - n[1]) / 0.2).clamp(0., 1.) * outside;
                     // Bedding planes and lichen streaks break the faces.
-                    let strata = 0.72
-                        + 0.18 * (y * 0.9 + (x * 0.07).sin() * 2.3 + (z * 0.06).cos() * 1.9).sin()
+                    let strata = 0.7
+                        + 0.26 * (y * 0.9 + (x * 0.07).sin() * 2.3 + (z * 0.06).cos() * 1.9).sin()
                         + 0.12 * fleck;
                     // Trodden earth along the old paths, its edges frayed.
                     let worn = terrain_wear(terrain, x, z) * (0.8 + 0.2 * fleck);
                     for (c, (f, r, e)) in rgb.iter_mut().zip([
-                        (0.42, 0.62, 1.0),
-                        (0.5, 0.56, 0.6),
-                        (0.46, 0.7, 0.55),
+                        (0.42, 0.46, 1.0),
+                        (0.5, 0.43, 0.6),
+                        (0.46, 0.5, 0.55),
                     ]) {
                         *c *= 1. + forest * (f - 1.);
                         *c = *c * (1. - steep) + r * strata * steep;
@@ -3329,7 +3329,7 @@ fn spawn_details(
                 },
                 // Keep grazing reflections from washing out the shallow bed.
                 reflectance: if brook {
-                    0.2
+                    0.1
                 } else if visuals.name == "oasis" && m.texture == Some(Texture::Pool) {
                     0.28
                 } else if matches!(m.texture, Some(Texture::Soil | Texture::Sand)) {
@@ -3570,6 +3570,7 @@ fn spawn_details(
             entity.insert(super::lagoon::Lagoon::new(
                 &visuals.lights,
                 Vec3::from_array(prop.pos),
+                visuals.name == "temple",
             ));
         } else if m.texture == Some(Texture::Pool) {
             entity.insert(Flowing(0.06));

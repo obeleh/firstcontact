@@ -6712,7 +6712,7 @@ mod temple_tests {
     use crate::sim::{Player, STAND_HEIGHT};
     use bevy::math::{Quat, Vec3, vec2, vec3};
 
-    const DECK_TOP: f32 = 1.23;
+    const DECK_TOP: f32 = 2.03;
 
     fn temple() -> (MapFile, Range) {
         let bytes = std::fs::read(bundled("assets/maps/temple.map.json")).expect("temple map");

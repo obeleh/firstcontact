@@ -39,7 +39,7 @@ FOOT = []  # plan points at wall feet: scuffed, bare earth for the terrain tint
 HALF = 75.0  # playable half-width
 EDGE = 175.0  # terrain half-width: a 100 m backdrop beyond the bounds
 
-MOSS = 0x8AB462  # mossy ground (soil texture): saturated spring moss, yellow-green in the sun (ref01)
+MOSS = 0x86A664  # mossy ground (soil texture): saturated spring moss, yellow-green in the sun (ref01)
 STONE = 0xADB39C  # grey-green weathered stone (paving texture): damp and lichened, never pale grey
 STONE_MOSS = 0x86A45C
 CEDAR = 0x86735F  # dark, rain-weathered cedar (wood texture): brown-grey, no fresh lacquer
@@ -243,7 +243,7 @@ def ridge(u, v):
 PAGODAS = ((-40, 150, 5, 1.4), (120, 110, 3, 1.2), (130, -120, 5, 1.3), (-150, -60, 3, 1.3),
            (-120, 135, 3, 1.1), (40, -160, 3, 1.2))
 TERRACE_HALF = 8.6  # level square round a pagoda (podium, steps and a margin), at scale 1
-TERRACE_BLEND = 10.0  # metres over which the terrace eases back into the slope
+TERRACE_BLEND = 16.0  # metres over which the terrace eases back into the slope
 
 
 def terrace(u, v):
@@ -402,7 +402,7 @@ def fallen_log(u, v, phi, length, d=0.62):
     for (t0, t1, k) in ((-0.5, -0.24, 1.0), (-0.27, 0.0, 0.95), (-0.03, 0.24, 0.89), (0.21, 0.5, 0.82)):
         dk = d * k
         seg = (t1 - t0) * length + 0.04
-        deco("cylinder", along((t0 + t1) / 2 * length, -(d - dk) / 2 - 0.03), (dk, seg, dk), (0x2E2C28, 0x34312C, 0x2A2926, 0x312F2B)[int(k * 20) % 4], 0.95, rot=rot,
+        deco("cylinder", along((t0 + t1) / 2 * length, -(d - dk) / 2 - 0.03), (dk, seg, dk), (0x4A433A, 0x524A3F, 0x463F37, 0x4E463C)[int(k * 20) % 4], 0.95, rot=rot,
              texture="wood", repeats=(dk * 3.14 / 1.4, seg / 2.2, dk * 3.14 / 1.4))
     # A root plate at the base and a splintered, paler break at the crown.
     # The torn root end: a dark, earth-caked stump of broken roots, not a
@@ -414,6 +414,13 @@ def fallen_log(u, v, phi, length, d=0.62):
         deco("cone", along(-length / 2 - 0.05, d * 0.3 * math.sin(ang)), (0.18, 0.7 + 0.3 * r(), 0.18), 0x54463A, 1.0,
              rot=q_mul(yaw_q(psi + 0.6 * math.cos(ang)), ROT_Z(math.pi / 2 + 0.5 * math.sin(ang))), texture="wood",
              repeats=(0.2, 0.3, 0.2))
+    # Pale end grain where the crown snapped off: a weathered disc on the
+    # trunk's broken face, then a few torn splinters standing proud of it.
+    dk = d * 0.82
+    deco("cylinder", along(length / 2 + 0.03, -(d - dk) / 2 - 0.03), (dk * 0.9, 0.05, dk * 0.9), 0x8E7B5E, 0.95,
+         rot=rot, texture="wood", repeats=(0.3, 0.05, 0.3))
+    deco("cylinder", along(length / 2 + 0.045, -(d - dk) / 2 - 0.03), (dk * 0.35, 0.03, dk * 0.35), 0x6A5A44, 0.95,
+         rot=rot, texture="wood", repeats=(0.2, 0.05, 0.2))
     for k in range(3):
         ang = k * 2.1 + r()
         lean = 0.12 * math.sin(ang)
@@ -424,7 +431,10 @@ def fallen_log(u, v, phi, length, d=0.62):
     # presses into the ground.
     for k in range(3):
         t = (r() - 0.5) * length * 0.7
-        deco("sphere", along(t, d * 0.36), (length * (0.15 + 0.12 * r()), 0.12, d * 0.6), (0x6E8A44, 0x7A9648)[k % 2],
+        # Hugging the bark: seated on the trunk's crown where it has tapered.
+        kt = 1.0 - 0.18 * (t / length + 0.5)
+        top = d * kt - d / 2 - 0.03
+        deco("sphere", along(t, top - 0.035), (length * (0.15 + 0.12 * r()), 0.1, d * kt * 0.8), (0x5E7A3C, 0x6A8640)[k % 2],
              1.0, rot=yaw_q(psi), texture="soil", repeats=(0.3, 0.05, 0.2))
     deco("sphere", along(0, -d / 2 + 0.04), (length * 1.05, 0.1, d * 1.6), 0x4C4A32, 1.0, rot=yaw_q(psi),
          texture="soil", repeats=(0.6, 0.05, 0.2))
@@ -892,16 +902,18 @@ def stepping_stone(u, v, seed):
 
 # --- The pavilion (exact centre: the Hamburger Hill zone) ------------------------------------
 
-BASE_H = 1.2
+BASE_H = 2.0  # the pavilion's hill: high enough to command the ring, under the roof's beams
 BASE_HALF = 9.0
 DECK_HALF = 8.2
+NST = math.ceil(BASE_H / 0.3 - 1e-6)  # treads in each main flight
+RISE = BASE_H / NST
 DECK_TOP = BASE_H + 0.03  # planks sit proud of the stone rim
 PILLAR_TOP = 5.4
 PILLAR_GRID = (-7.0, -2.35, 2.35, 7.0)
 
 # Raised stone foundation, with a mossy skirt.
 solid("stone", (0, BASE_H / 2 - 0.25, 0), (2 * BASE_HALF, BASE_H + 0.5, 2 * BASE_HALF), collision_only=True)
-deco("box", (0, BASE_H / 2 - 0.25, 0), (2 * BASE_HALF, BASE_H + 0.5, 2 * BASE_HALF), 0x8C957A, 0.98, texture="cobblestone", repeats=(4.5, 0.47, 4.5))
+deco("box", (0, BASE_H / 2 - 0.25, 0), (2 * BASE_HALF, BASE_H + 0.5, 2 * BASE_HALF), 0x8C957A, 0.98, texture="cobblestone", repeats=(4.5, (BASE_H + 0.5) / 3.6, 4.5))
 # Moss creeping over the rim of the foundation and spilling down its faces
 # in uneven cushions; the stair mouths stay clear.
 _rm = rand_stream(9311)
@@ -952,11 +964,11 @@ for _i in range(int(2 * DECK_HALF / _BW)):
              0.94 + 0.05 * _rd(), texture="wood", rot=yaw_q(math.pi * (_i % 2)),
              repeats=(_len / (1.3 + 0.2 * (_i % 4)), 1, _BW / 1.4))
         _x += _len
-# Steps up on all four sides (rises of 0.3 under the 0.36 m step height).
+# Steps up on all four sides (rises of at most 0.3 under the 0.36 m step height).
 for side in range(4):
-    for i in range(4):
-        top = 0.3 * (i + 1)
-        depth = 0.36 * (4 - i)
+    for i in range(NST):
+        top = RISE * (i + 1)
+        depth = 0.36 * (NST - i)
         out = BASE_HALF + depth / 2
         if side < 2:  # world +-x
             sx = 1 if side == 0 else -1
@@ -968,14 +980,14 @@ for side in range(4):
 _rs = rand_stream(5150)
 _STEP_STONE = (0xC2BCA4, 0xA5A28A, 0xBAB8A2, 0x9C9C84, 0xB6AF96, 0xC4BEA4)
 for side in range(4):
-    for i in range(4):
+    for i in range(NST):
         # Each tread is laid from two to four old blocks of uneven length,
         # not one cast slab: the joints never line up from step to step,
         # every block has settled or been lifted a little out of true, and
         # the middle of the flight is worn hollow where centuries of feet
         # climbed. The collision under them stays the plain stair.
-        top = 0.3 * (i + 1)
-        depth = 0.36 * (4 - i)
+        top = RISE * (i + 1)
+        depth = 0.36 * (NST - i)
         cuts = [-3.0]
         while cuts[-1] < 3.0 - 1.1:
             cuts.append(min(cuts[-1] + 1.0 + 1.7 * _rs(), 3.0))
@@ -1125,14 +1137,14 @@ for sgn in (-1, 1):
                 u += w + 0.25 * _rc()  # gaps of bare stone, never overlaps that flicker
 # Moss on the worn step ends, and soft mounds at their feet.
 for side in range(4):
-    for i in range(4):
-        top = 0.3 * (i + 1)
-        depth = 0.36 * (4 - i)
+    for i in range(NST):
+        top = RISE * (i + 1)
+        depth = 0.36 * (NST - i)
         # Moss gathers where feet never fall: in the back corner of each
         # tread, against the riser above and round the open end of the step.
         # Half of each cushion is buried in the riser and its end overhangs
         # the step's edge, so only a soft wedge shows, not a disc.
-        out = BASE_HALF + depth - 0.36 + (0.08 if i == 3 else 0.0)
+        out = BASE_HALF + depth - 0.36 + (0.08 if i == NST - 1 else 0.0)
         for end in (-1, 1):
             w = 0.78 + 0.21 * ((side + i + end) % 3)
             along = end * (3.0 - w * 0.41)
@@ -1145,8 +1157,8 @@ for side in range(4):
                  rot=yaw_q(0.25 * end * (1 if side % 2 else -1)), repeats=(0.25, 0.1, 0.25))
     for end in (-1, 1):
         sx, sz = ((1, 0), (-1, 0), (0, 1), (0, -1))[side]
-        px = sx * (BASE_HALF + 1.2) + (sz != 0) * end * 3.9
-        pz = sz * (BASE_HALF + 1.2) + (sx != 0) * end * 3.9
+        px = sx * (BASE_HALF + 0.36 * NST - 0.24) + (sz != 0) * end * 3.9
+        pz = sz * (BASE_HALF + 0.36 * NST - 0.24) + (sx != 0) * end * 3.9
         deco("sphere", (px, 0.0, pz), (2.2, 0.7, 1.6), 0x6A9A3C, 1.0, rot=yaw_q(side + end), texture="soil")
 # The two tile courses, their joined hips, the eaves and the finial all
 # share one roof model. Its origin is the centre of the pavilion ceiling.
@@ -1630,7 +1642,9 @@ for k, (a0, b0, a1, b1, hh) in enumerate(COURT_WALLS):
 for sv in (1, -1):
     tsuiji(-12, 62.5 * sv, 18, 62.5 * sv, 20 + (sv < 0))
     tsuiji(-30, 44 * sv, -30, 74.5 * sv, 22 + (sv < 0))
-    tsuiji(36, 46 * sv, 36, 74.5 * sv, 24 + (sv < 0))
+    # A breach two-thirds up lets the corner field loop back to the rear court.
+    tsuiji(36, 46 * sv, 36, 59.5 * sv, 24 + (sv < 0))
+    tsuiji(36, 63.5 * sv, 36, 74.5 * sv, 26 + (sv < 0))
 for (u, v) in ((TU - 3.0, -TV), (TU + 3.0, -TV)):  # the broken gate posts, where Blue's torii stands
     x, z = W(u, v)
     y = ground(u, v)
@@ -2015,7 +2029,7 @@ for sv in (1, -1):
                                    (50, 26, 50, 37.5, 652), (48, 41.5, 48, 48.5, 653),
                                    (-75, 24, -66, 24, 654), (-46, 21, -37, 21, 655), (27, 7, 33, 7, 656),
                                    (-22, 27, -22, 34, 657), (-35, 30, -31.5, 30, 658), (-32.5, 33, -28, 33, 659),
-                                   (-35, 58, -30.4, 58, 660), (65, 33, 65, 45, 662), (-60.5, 62.4, -60.5, 74.5, 663), (-62, 16.4, -62, 23, 664)):
+                                   (-35, 58, -30.4, 58, 660), (65, 33, 65, 45, 662), (-62, 16.4, -62, 23, 664)):
         report_overlap("cross", a0, b0 * sv, a1, b1 * sv)
         ruin_wall(a0, b0 * sv, a1, b1 * sv, 2.3, seed, 0.95)
     # Seal the dead-end NE/SE corner fields behind the compound walls.
@@ -2131,6 +2145,12 @@ for su in (1, -1):
 for sv in (1, -1):
     boulder(18.0, 46.0 * sv, 1.8, 1707)
     ruin_wall(45.0, 6.0 * sv, 45.0, 10.0 * sv, 1.2, 345, 1.0)
+    # An offset ruin west of the pavilion cuts the rear-court-to-rear-court
+    # line down u -18.5, and a stele breaks the long rear diagonal.
+    report_overlap("u18", -19.4, 26 * sv, -14, 26 * sv)
+    ruin_wall(-19.4, 26.0 * sv, -14.0, 26.0 * sv, 2.2, 346, 0.9)
+    report_overlap("stele", 10, 44 * sv, 10, 46 * sv)
+    boulder(10.0, 45.0 * sv, 1.9, 1711)
 # The lane walls: one long compound wall each side of the centre, with two
 # gates per half, so the map reads as the stream lane, the centre and the
 # east field. In the west gate a short baffle splits the gap in two.
@@ -2492,9 +2512,16 @@ def pagoda(u, v, tiers, s):
                    "scale": [r4(s)] * 3})
     # A dressed-stone retaining wall under the terrace, so the pagoda stands
     # on a built platform where the slope falls away, not on a hidden ledge.
-    w = 2 * TERRACE_HALF * s * 0.82
-    deco("box", (x, ground(u, v) - 3.6, z), (w, 7.2, w), 0x7E8076, 0.97, rot=yaw_q(yaw), texture="concrete",
-         repeats=(w / 2.6, 7.2 / 2.6, w / 2.6))
+    # Battered like castle ishigaki: three courses, each stepped out from
+    # the one above, of dark, lichened stone that the haze greys softly.
+    g = ground(u, v)
+    for k, tone in enumerate((0x5E6156, 0x585B50, 0x52564B)):
+        w = 2 * TERRACE_HALF * s * (0.82 + 0.07 * k)
+        deco("box", (x, g - 1.25 - 2.4 * k, z), (w, 2.5, w), tone, 0.98, rot=yaw_q(yaw), texture="concrete",
+             repeats=(w / 3.4, 2.5 / 3.4, w / 3.4))
+        # Moss and fern along each ledge.
+        deco("box", (x, g - 2.4 * k + 0.02 - (0.0 if k == 0 else 0.0), z), (w + 0.1, 0.06, w + 0.1), 0x4E6232,
+             1.0, rot=yaw_q(yaw), texture="soil", repeats=(w / 3, 0.05, w / 3)) if k else None
 
 
 def on_terrace(u, v, margin=2.0):
@@ -2592,7 +2619,7 @@ for i, (u, v) in enumerate(((12, 8), (10, -13), (-11, -9), (-14, 11),
     if abs(u - bank) < STREAM_HALF + 3.0:
         u = bank + math.copysign(STREAM_HALF + 3.0, u - bank)
     s = 1.25 + 0.22 * (i % 3)
-    grass("pine", u, v, s, 78 + i)
+    grass("fir", u, v, s, 78 + i)
     # The stock birch is a clean white pole that reads as a post (or, beside
     # a dark cherry, as a figure). Sheathe the lower trunk in lichen-grey,
     # bark like ref02's old maples; the ferns below foot it. Its collider is unchanged.

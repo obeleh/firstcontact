@@ -6,6 +6,7 @@ import bevy_pbr::render::{
 };
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> lamps: array<vec4<f32>, 8>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(101) var<uniform> far: vec4<f32>;
 
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOutput {
@@ -33,7 +34,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
         let sun = lights.directional_lights[0].color.rgb;
         daylight = smoothstep(0.83, 1.04, sun.r / max(0.001, sun.b));
         let bank = vec3(0.06, 0.11, 0.045) * (1.0 + 0.4 * sin(ray.x * 32.0 + ray.z * 28.0));
-        sky = mix(sky, mix(bank, vec3(0.53, 0.73, 0.9), horizon), daylight);
+        let shore = mix(bank, far.rgb, horizon);
+        let open = smoothstep(far.w, far.w + 0.45, ray.y);
+        sky = mix(sky, mix(shore, vec3(0.53, 0.73, 0.9), open), daylight);
         let glint = saturate(dot(ray, lights.directional_lights[0].direction_to_light));
         sky += vec3(0.57, 0.76, 1.0) * (pow(glint, 90.0) + 6.0 * pow(glint, 600.0));
     }

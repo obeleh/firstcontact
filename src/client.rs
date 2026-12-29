@@ -3780,7 +3780,7 @@ mod tests {
         assert_eq!(footstep_bank(&map, feet(15., 0.)), Some(LEAVES));
         assert_eq!(footstep_bank(&map, feet(0., 44.6)), Some(SPLASH));
         // Walk next to the stone altar at the centre of the deck.
-        assert_eq!(footstep_bank(&map, vec3(4., 1.23, 1.)), Some(BOARDS));
+        assert_eq!(footstep_bank(&map, vec3(4., 2.03, 1.)), Some(BOARDS));
     }
 
     #[test]

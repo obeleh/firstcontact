@@ -12,17 +12,28 @@ const SHADER: Handle<Shader> = bevy::asset::uuid_handle!("4e21db2a-c20c-4bd3-99a
 pub(super) struct Lagoon {
     #[uniform(100)]
     lamps: [Vec4; 8],
+    /// What the water mirrors between its near bank and the open sky by
+    /// day (rgb), and the reflected ray height where the sky takes over (w).
+    #[uniform(101)]
+    far: Vec4,
 }
 
 impl Lagoon {
-    pub fn new(lights: &[crate::sim::maps::MapLight], center: Vec3) -> Self {
+    pub fn new(lights: &[crate::sim::maps::MapLight], center: Vec3, enclosed: bool) -> Self {
         let mut lamps = [Vec4::ZERO; 8];
         let mut bank: Vec<_> = lights.iter().filter(|l| l.intensity >= 400_000.).collect();
         bank.sort_by_key(|l| Vec3::from_array(l.pos).distance_squared(center).to_bits());
         for (slot, light) in lamps.iter_mut().zip(bank) {
             *slot = Vec3::from_array(light.pos).extend(light.intensity / 1_000_000.);
         }
-        Self { lamps }
+        // An open shore mirrors the sky down to the horizon; a valley brook
+        // mirrors its forested banks and only the sky straight overhead.
+        let far = if enclosed {
+            Vec4::new(0.07, 0.095, 0.05, 0.32)
+        } else {
+            Vec4::new(0.53, 0.73, 0.9, 10.)
+        };
+        Self { lamps, far }
     }
 }
 
