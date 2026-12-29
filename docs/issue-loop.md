@@ -4,13 +4,17 @@ This guide is for an agent asked to "solve the GitHub issues one by one". The ag
 
 ## Keep working during builds, tests, CI and review
 
-**Keep at most two issues claimed per agent, including waiting issues.** Count by session claim token because agents may share a GitHub login. Work on one issue at a time until only an unattended step remains.
+**Keep at most three active issues per agent.** Count by session claim token because agents may share a GitHub login. Work on one issue at a time until only an unattended step remains.
+
+- Count issues in development and those waiting for builds, tests, visual verification or CI.
+- Exclude an issue once its PR is ready for merge except for approval or the merge itself. All applicable checks must have passed and no changes, conflicts or feedback may be outstanding. Keep monitoring the PR through merge and issue closure. The one-hour inactivity rule still applies.
+- If a finished PR needs work again, count its issue again and prioritize it. If that brings the total to three or more, claim nothing new until the count drops below three.
 
 1. Run long local builds, test suites and scripted game checks in the background. Keep the task ID, exit status and log in the issue worktree’s `tmp/`. Arrange a completion notification when available. Leave the tested files unchanged until the job finishes.
 2. When only a local check, CI or review is pending, record what passed and what remains on the issue. Link the PR if one exists. Keep the claim, branch and worktree. The one-hour inactivity rule still applies.
 3. Immediately claim the next independent issue from fresh `origin/main` if you have a free slot. Use its own worktree and Cargo target directory. If another build would compete for resources or skew a benchmark, use the time for investigation or code review instead. Leave dependent work until the prerequisite merges.
 4. On completion, at each iteration boundary and before ending the session, revisit pending jobs and open PRs. Verify ownership before resuming. Reclaim expired issues only if still available. Inspect results, fix failures, address feedback and merge ready PRs first. A background launch alone never counts as a pass.
-5. If both slots are occupied, finish existing work before claiming more. If nothing actionable remains, wait for a running local job to finish or report pending PRs and their blockers. Avoid repeated polling. Never abandon a running job or release a claim just to free a slot.
+5. If all three slots are occupied, finish existing work before claiming more. If nothing actionable remains, wait for a running local job to finish or report pending PRs and their blockers. Avoid repeated polling. Never abandon a running job or release a claim just to free a slot.
 
 ## Return inactive issues to To Do
 
