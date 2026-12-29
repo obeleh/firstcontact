@@ -1119,13 +1119,14 @@ fn launch(
     app.add_systems(
         PostUpdate,
         (
-            wall_visibility::cull
+            (wall_visibility::cull, wall_visibility::cull_ground_plants)
+                .chain()
                 .after(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
             wall_visibility::fit_shadows
                 .after(bevy::light::SimulationLightSystems::UpdateLightFrusta)
                 .before(bevy::light::SimulationLightSystems::CheckLightVisibility),
             wall_visibility::shadow_detail
-                .after(wall_visibility::cull)
+                .after(wall_visibility::cull_ground_plants)
                 .after(bevy::light::SimulationLightSystems::CheckLightVisibility),
         ),
     );

@@ -342,6 +342,80 @@ pub(super) fn cull(
     });
 }
 
+/// Only trim the camera list. A plant behind a hill can still cast a visible
+/// shadow, and the simulation must keep all cover and collision data.
+pub(super) fn cull_ground_plants(
+    map: Res<crate::sim::Range>,
+    mut camera: Single<(&GlobalTransform, &mut VisibleEntities), With<Camera3d>>,
+    plants: Query<
+        (&Aabb, &GlobalTransform),
+        (With<super::scene::TerrainPlant>, Without<NoFrustumCulling>),
+    >,
+) {
+    let Some(terrain) = &map.5.terrain else {
+        return;
+    };
+    let eye = camera.0.translation();
+    camera.1.get_mut(TypeId::of::<Mesh3d>()).retain(|&entity| {
+        !plants
+            .get(entity)
+            .is_ok_and(|(bounds, pose)| terrain_hides(terrain, eye, world_bounds(bounds, pose)))
+    });
+}
+
+/// Test up to twelve cross sections of the opaque terrain mesh between the
+/// eye and the near face of a plant. A single row must hide the whole box.
+/// Grid edges are linear, so checking every vertex bracketing the projected
+/// interval also covers the spaces between them. Skipping rows is conservative.
+fn terrain_hides(terrain: &crate::sim::maps::TerrainMesh, eye: Vec3, target: Aabb) -> bool {
+    let offset = Vec3::from(target.center) - eye;
+    let extent = Vec3::from(target.half_extents) + Vec3::splat(SWAY_MARGIN);
+    let cell = terrain.cell_size;
+    let grid = (eye.xz() - Vec2::from_array(terrain.origin)) / cell;
+    let (depth, side, lines, width, start, across) = if offset.z.abs() > offset.x.abs() {
+        (2, 0, terrain.rows, terrain.cols, grid.y, grid.x)
+    } else {
+        (0, 2, terrain.cols, terrain.rows, grid.x, grid.y)
+    };
+    let near = offset[depth].abs() - extent[depth];
+    if near < 5. || extent[side] > 4. {
+        return false;
+    }
+
+    // On either side of the eye the silhouette can be on the near or far
+    // face. Use the outermost slopes through all eight corners.
+    let far = offset[depth].abs() + extent[depth];
+    let left = offset[side] - extent[side];
+    let right = offset[side] + extent[side];
+    let top = offset.y + extent.y;
+    let left = left / if left < 0. { near } else { far };
+    let right = right / if right < 0. { far } else { near };
+    let top = top / if top < 0. { far } else { near };
+    let step = offset[depth].signum() * (near / (cell * 12.)).max(1.);
+    for i in 1..=12 {
+        let line = (start + step * i as f32).round();
+        let distance = (line - start).abs();
+        let metres = distance * cell;
+        if line < 0. || line >= lines as f32 || metres > near - 0.1 || metres < 0.5 {
+            continue;
+        }
+        let first = (across + distance * left).floor();
+        let last = (across + distance * right).ceil();
+        if first < 0. || last >= width as f32 {
+            continue;
+        }
+        let limit = eye.y + metres * top + 0.05;
+        let line = line as usize;
+        if (first as usize..=last as usize).all(|j| {
+            let (x, z) = if depth == 2 { (j, line) } else { (line, j) };
+            terrain.heights[z * terrain.cols + x] > limit
+        }) {
+            return true;
+        }
+    }
+    false
+}
+
 fn minimum_projection(corners: &[Vec3A; 8], normal: Vec3A) -> f32 {
     corners
         .iter()
@@ -635,6 +709,32 @@ pub(super) fn shadow_detail(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_ridge_must_cover_both_sides_and_the_top_of_the_plant() {
+        let mut terrain = crate::sim::maps::TerrainMesh {
+            origin: [-16., -3.],
+            cell_size: 1.,
+            cols: 33,
+            rows: 7,
+            heights: vec![0.; 33 * 7],
+            texture: crate::sim::maps::Texture::Soil,
+            color: 0xffffff,
+            uv_scale: 1.,
+            wear: vec![],
+        };
+        let plant = Aabb::from_min_max(vec3(13.5, 0., -1.), vec3(14.5, 2., 1.));
+        let eye = vec3(0., 1.6, 0.);
+        for z in 0..7 {
+            terrain.heights[z * 33 + 22] = 3.;
+        }
+        assert!(terrain_hides(&terrain, eye, plant));
+        assert!(!terrain_hides(&terrain, eye + 4. * Vec3::Y, plant));
+        assert!(!terrain_hides(&terrain, eye + 7. * Vec3::X, plant));
+        // The centre ray is still blocked, but leaves can show through a gap.
+        terrain.heights[2 * 33 + 22] = 0.;
+        assert!(!terrain_hides(&terrain, eye, plant));
+    }
 
     #[test]
     fn only_the_2d_compositor_loses_its_shadow_views() {

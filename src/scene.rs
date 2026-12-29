@@ -213,6 +213,10 @@ fn shadow_budget_ignores_hitches_and_requires_sustained_headroom() {
 #[derive(Component)]
 pub struct CastsNoShadow;
 
+/// Static planting with bounded wind motion, suitable for terrain occlusion.
+#[derive(Component)]
+pub(super) struct TerrainPlant;
+
 /// All the meshes of a tree share one shadow decision, including its
 /// trunk and wind-blown branches and either of its two model tiers.
 #[derive(Component)]
@@ -228,7 +232,9 @@ pub(super) fn plant_shadow_meshes(
     for entity in &added {
         for ancestor in parents.iter_ancestors(entity) {
             if shadowless.contains(ancestor) {
-                commands.entity(entity).insert(bevy::light::NotShadowCaster);
+                commands
+                    .entity(entity)
+                    .insert((bevy::light::NotShadowCaster, TerrainPlant));
                 break;
             }
             if trees.contains(ancestor) {
@@ -3235,6 +3241,7 @@ fn spawn_map_visuals(
             entity.insert((
                 Mesh3d(near.clone()),
                 MeshMaterial3d(material.clone()),
+                TerrainPlant,
                 MeshDetail {
                     near: near.clone(),
                     far: far.clone(),
