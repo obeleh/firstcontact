@@ -38,7 +38,7 @@ def paints(body):
         "rubber": m("Road rubber", 0x17181A, 0.01, 0.83),
         "seal": m("Window gaskets", 0x101113, 0.01, 0.74),
         "trim": m("Padded seat vinyl", 0x18191C, 0.05, 0.55),
-        "glass": m("Reflective cab glass", 0x1A2A33, 0.54, 0.04, 0.5),
+        "glass": m("Reflective cab glass", 0x1A2A33, 0.24, 0.04, 0.5),
         "lens": m("Lamp lenses", 0xE6ECEF, 0.27, 0.15, glow=(0.2, 0.19, 0.16)),
         "amber": m("Amber lens", 0xE07A12, 0.15, 0.2, glow=(0.148, 0.047, 0.003)),
         "ruby": m("Ruby lens", 0x8E1512, 0.17, 0.2, glow=(0.092, 0.003, 0.001)),

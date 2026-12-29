@@ -94,6 +94,8 @@ use crate::{net, sim};
 mod bamboo;
 #[path = "cache_settings.rs"]
 mod cache_settings;
+#[path = "creek.rs"]
+mod creek;
 #[path = "embassy_light.rs"]
 mod embassy_light;
 #[path = "facade_batches.rs"]
@@ -1262,6 +1264,7 @@ fn launch(
             garment::plugin,
             foliage::wind_plugin,
             lagoon::plugin,
+            creek::plugin,
         ))
         // Needs the mesh and material assets of the default plugins.
         .init_resource::<rifle_models::RifleModels>()
@@ -1444,7 +1447,11 @@ fn launch(
                 scene::shadowless_meshes,
                 scene::shadow_quality,
                 ambient_occlusion::apply.after(scene::apply_occlusion_culling),
-                (scene::find_flowing_water, scene::matte_converted_scenery),
+                (
+                    scene::find_flowing_water,
+                    scene::hide_loose_tree_parts,
+                    scene::matte_converted_scenery,
+                ),
                 scene::flow_water,
                 texture_stream::update.after(foliage::enhance_foliage),
                 surfaces::enhance_surfaces.after(texture_stream::update),

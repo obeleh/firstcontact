@@ -118,6 +118,13 @@ pub(super) struct ShadowBudget {
 }
 
 impl ShadowBudget {
+    // Bevy's PCSS light size controls the blocker search and penumbra width.
+    // A wider search produces visible grain on sunlit walls with MSAA.
+    // Keep the cheaper fixed filter whenever we reduce shadow resolution.
+    fn sun_soft_shadow_size(&self, detail: Detail) -> Option<f32> {
+        (!self.reduced && detail != Detail::Performance).then_some(3.0)
+    }
+
     fn update(&mut self, target: Option<u16>, dt: f32) {
         let Some(fps) = target else {
             *self = Self::default();
@@ -148,7 +155,7 @@ pub(super) fn shadow_quality(
     time: Res<Time<Real>>,
     cap: Res<super::frame_cap::FrameCap>,
     mut budget: Local<ShadowBudget>,
-    mut lights: Query<&mut bevy::light::CascadeShadowConfig, With<DirectionalLight>>,
+    mut lights: Query<(&mut bevy::light::CascadeShadowConfig, &mut DirectionalLight)>,
     mut map: ResMut<bevy::light::DirectionalLightShadowMap>,
 ) {
     let target = if matches!(*detail, Detail::Native) {
@@ -164,7 +171,11 @@ pub(super) fn shadow_quality(
     if map.size != size {
         map.size = size;
     }
-    for mut config in &mut lights {
+    let soft_shadow_size = budget.sun_soft_shadow_size(*detail);
+    for (mut config, mut sun) in &mut lights {
+        if sun.soft_shadow_size != soft_shadow_size {
+            sun.soft_shadow_size = soft_shadow_size;
+        }
         if config.bounds.len() != if budget.reduced { 3 } else { 4 } {
             *config = cascade_config(budget.reduced);
         }
@@ -174,12 +185,15 @@ pub(super) fn shadow_quality(
 #[test]
 fn shadow_budget_ignores_hitches_and_requires_sustained_headroom() {
     let mut budget = ShadowBudget::default();
+    assert!(budget.sun_soft_shadow_size(Detail::Native).is_some());
+    assert_eq!(budget.sun_soft_shadow_size(Detail::Performance), None);
     budget.update(Some(60), 3.);
     assert!(!budget.reduced);
     for _ in 0..90 {
         budget.update(Some(60), 0.025);
     }
     assert!(budget.reduced);
+    assert_eq!(budget.sun_soft_shadow_size(Detail::High), None);
     for _ in 0..200 {
         budget.update(Some(60), 0.01);
     }
@@ -188,6 +202,7 @@ fn shadow_budget_ignores_hitches_and_requires_sustained_headroom() {
         budget.update(Some(60), 0.01);
     }
     assert!(!budget.reduced);
+    assert!(budget.sun_soft_shadow_size(Detail::High).is_some());
     assert_eq!(
         cascade_config(true).bounds[0],
         shadow_cascade_config().bounds[0]
@@ -242,6 +257,21 @@ pub(super) fn find_flowing_water(
     }
 }
 
+/// The fir's dead-branch cards hang loose beside its bare lower trunk, so they
+/// read as slivers floating in the air; the tree is drawn without them.
+const LOOSE_TREE_PARTS: [&str; 1] = ["fir_tree_01_dead_branches"];
+
+pub(super) fn hide_loose_tree_parts(
+    mut commands: Commands,
+    added: Query<(Entity, &bevy::gltf::GltfMaterialName), Added<bevy::gltf::GltfMaterialName>>,
+) {
+    for (entity, name) in &added {
+        if LOOSE_TREE_PARTS.contains(&name.0.as_str()) {
+            commands.entity(entity).insert(Visibility::Hidden);
+        }
+    }
+}
+
 pub(super) fn flow_water(
     time: Res<Time>,
     water: Query<(&Flowing, &MeshMaterial3d<StandardMaterial>)>,
@@ -255,46 +285,121 @@ pub(super) fn flow_water(
 }
 
 /// Camera distances where a fir or pine switches to the distant model, and
-/// where that model stops casting a shadow (#139).
+/// where a shadowless impostor replaces that model (#139).
 pub const NEAR_TREE: f32 = 32.;
 pub const SHADOWED_TREE: f32 = 50.;
 const TREE_HYSTERESIS: f32 = 2.;
 
-/// A tree's three models (full, distant, distant without shadow); only
-/// `shown` is visible.
+/// The two mesh tiers and a shadowless octahedral impostor. Backdrop
+/// trees have only the second mesh tier, even when approached in the editor.
 #[derive(Component)]
 pub struct TreeLod {
-    levels: [Entity; 3],
+    levels: [Option<Entity>; 3],
     shown: usize,
+    frame: Option<usize>,
 }
 
 fn spawn_tree_lods<'a>(
     commands: &'a mut ChildSpawnerCommands,
     pose: Transform,
-    near: &Handle<WorldAsset>,
+    near: Option<&Handle<WorldAsset>>,
     distant: &Handle<WorldAsset>,
 ) -> EntityCommands<'a> {
     let mut tree = commands.spawn((pose, Visibility::default()));
-    let mut levels = [Entity::PLACEHOLDER; 3];
+    let mut levels = [None; 3];
     tree.with_children(|models| {
-        levels = [
-            models
-                .spawn((WorldAssetRoot(near.clone()), Visibility::Inherited))
-                .id(),
-            models
-                .spawn((WorldAssetRoot(distant.clone()), Visibility::Hidden))
-                .id(),
+        levels[0] = near.map(|asset| models.spawn(WorldAssetRoot(asset.clone())).id());
+        let mut mid = models.spawn(WorldAssetRoot(distant.clone()));
+        if near.is_some() {
+            mid.insert(Visibility::Hidden);
+        } else {
+            mid.insert(CastsNoShadow);
+        }
+        levels[1] = Some(mid.id());
+        levels[2] = Some(
             models
                 .spawn((
-                    WorldAssetRoot(distant.clone()),
+                    Transform::default(),
                     Visibility::Hidden,
-                    CastsNoShadow,
+                    bevy::light::NotShadowCaster,
                 ))
                 .id(),
-        ];
+        );
     });
-    tree.insert(TreeLod { levels, shown: 0 });
+    tree.insert(TreeLod {
+        levels,
+        shown: usize::from(near.is_none()),
+        frame: None,
+    });
     tree
+}
+
+// Full sphere, Y up. The lower hemisphere folds over the four edges
+// of the equatorial diamond. Quantize to the nearest texel centre.
+const GRID: usize = 16;
+fn fir_frame(direction: Vec3) -> usize {
+    let p = direction / direction.abs().element_sum().max(f32::EPSILON);
+    let mut uv = vec2(p.x, p.z);
+    if p.y < 0. {
+        uv = (Vec2::ONE - vec2(p.z.abs(), p.x.abs())) * uv.signum();
+    }
+    let tile = ((uv + Vec2::ONE) * (GRID as f32 * 0.5))
+        .as_uvec2()
+        .min(UVec2::splat(GRID as u32 - 1));
+    tile.y as usize * GRID + tile.x as usize
+}
+
+fn fir_view(frame: usize) -> Vec3 {
+    let uv = (vec2((frame % GRID) as f32, (frame / GRID) as f32) + 0.5) * (2. / GRID as f32) - 1.;
+    let y = 1. - uv.abs().element_sum();
+    let xz = if y < 0. {
+        (Vec2::ONE - vec2(uv.y.abs(), uv.x.abs())) * uv.signum()
+    } else {
+        uv
+    };
+    vec3(xz.x, y, xz.y).normalize()
+}
+
+pub(super) struct FirAtlas {
+    material: Handle<StandardMaterial>,
+    cards: Vec<Handle<Mesh>>,
+}
+
+impl FirAtlas {
+    fn new(
+        meshes: &mut Assets<Mesh>,
+        materials: &mut Assets<StandardMaterial>,
+        images: &mut Assets<Image>,
+    ) -> Self {
+        let atlas = image::load_from_memory(include_bytes!("../assets/kit/fir-octa.png"))
+            .expect("bundled fir atlas");
+        let texture = images.add(Image::from_dynamic(atlas, true, default()));
+        let material = materials.add(StandardMaterial {
+            base_color_texture: Some(texture),
+            alpha_mode: AlphaMode::Mask(0.18),
+            perceptual_roughness: 0.95,
+            ..default()
+        });
+        let cards = (0..GRID * GRID)
+            .map(|frame| {
+                let mut card = Mesh::from(Rectangle::new(10., 20.));
+                let offset = vec2((frame % GRID) as f32, (frame / GRID) as f32);
+                if let Some(bevy::mesh::VertexAttributeValues::Float32x2(uvs)) =
+                    card.attribute_mut(Mesh::ATTRIBUTE_UV_0)
+                {
+                    for uv in uvs {
+                        *uv = ((Vec2::from(*uv) + offset) / GRID as f32).to_array();
+                    }
+                }
+                // Keep the canopy lit from above regardless of viewing azimuth.
+                let view = fir_view(frame);
+                let normal = [0., view.xz().length(), view.y];
+                card.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![normal; 4]);
+                meshes.add(card)
+            })
+            .collect();
+        Self { material, cards }
+    }
 }
 
 fn tree_level(distance: f32, shown: usize) -> usize {
@@ -309,19 +414,43 @@ fn tree_level(distance: f32, shown: usize) -> usize {
     level
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn tree_lods(
-    player: Res<Player>,
+    camera: Single<&Transform, With<Camera3d>>,
     mut trees: Query<(&Transform, &mut TreeLod)>,
     mut visibility: Query<&mut Visibility>,
+    mut commands: Commands,
+    mut atlas: Local<Option<FirAtlas>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut images: ResMut<Assets<Image>>,
 ) {
-    let eye = player.eye();
+    let eye = camera.translation;
     for (pose, mut tree) in &mut trees {
-        let level = tree_level(eye.distance(pose.translation), tree.shown);
+        let level = tree_level(eye.distance(pose.translation), tree.shown)
+            .max(usize::from(tree.levels[0].is_none()));
+        if level == 2 {
+            let center = Vec3::Y * 9.5;
+            let local_eye = (pose.rotation.inverse() * (eye - pose.translation)) / pose.scale;
+            let frame = fir_frame(local_eye - center);
+            if tree.frame != Some(frame) {
+                let atlas = atlas
+                    .get_or_insert_with(|| FirAtlas::new(&mut meshes, &mut materials, &mut images));
+                commands.entity(tree.levels[2].unwrap()).insert((
+                    Mesh3d(atlas.cards[frame].clone()),
+                    MeshMaterial3d(atlas.material.clone()),
+                    Transform::from_translation(center).looking_to(-fir_view(frame), Vec3::Y),
+                ));
+                tree.frame = Some(frame);
+            }
+        }
         if level == tree.shown {
             continue;
         }
         for (index, &model) in tree.levels.iter().enumerate() {
-            if let Ok(mut shown) = visibility.get_mut(model) {
+            if let Some(model) = model
+                && let Ok(mut shown) = visibility.get_mut(model)
+            {
                 shown.set_if_neq(if index == level {
                     Visibility::Inherited
                 } else {
@@ -752,6 +881,7 @@ pub fn setup(
             illuminance: 76500.,
             color: color(0xffefd9),
             shadow_maps_enabled: true,
+            soft_shadow_size: ShadowBudget::default().sun_soft_shadow_size(*detail),
             shadow_depth_bias: SHADOW_DEPTH_BIAS,
             shadow_normal_bias: SHADOW_NORMAL_BIAS,
             ..default()
@@ -1789,15 +1919,18 @@ fn spawn_growth(
         };
         let mut adjusted = *pose;
         adjusted.scale *= scale_mul;
-        let mut plant = if matches!(*name, "fir" | "pine") && asset == &fir {
-            spawn_tree_lods(commands, adjusted, &fir, &distant)
+        let mut plant = if matches!(*name, "fir" | "pine") {
+            spawn_tree_lods(
+                commands,
+                adjusted,
+                (asset == &fir).then_some(&fir),
+                &distant,
+            )
         } else {
             commands.spawn((WorldAssetRoot(asset.clone()), adjusted))
         };
         plant.insert(Growth(i));
-        if matches!(*name, "grass" | "tall_grass" | "fern" | "ground_cover")
-            || (*name == "fir" && pose.translation.z < -108.)
-        {
+        if matches!(*name, "grass" | "tall_grass" | "fern" | "ground_cover") {
             plant.insert(CastsNoShadow);
         }
         let motion = match *name {
@@ -1859,7 +1992,14 @@ fn spawn_solids(
         {
             path = "embassy-lime.jpg".into();
         }
-        let bundled = path == file;
+        // Trowelled render with visible marks for the plastered shops and
+        // warehouses (scripts/make-stucco-texture.py).
+        let stucco = map.5.name == "embassy" && matches!(rgb, 0xd6b997 | 0xc39f7c);
+        if stucco {
+            path = "embassy-stucco.png".into();
+        }
+        let bundled = path == file || stucco;
+        let stochastic_tiling = anti_tile(&path);
         let texture = assets
             .load_builder()
             .with_settings(|settings: &mut ImageLoaderSettings| {
@@ -1884,9 +2024,12 @@ fn spawn_solids(
             _ => vec2(9., 12.),
         };
         let material = materials.add(StandardMaterial {
+            stochastic_tiling,
             base_color_texture: Some(texture.clone()),
             base_color: match rgb {
                 0x2b2d2a => color(0xbcc0c5),
+                0xd6b997 if stucco => color(0xd2b08c),
+                0xc39f7c if stucco => color(0xc98c68),
                 0xc39f7c => color(0xe4b48c),
                 0xbfa987 => color(0xe4ddcf),
                 0x5e3523 => color(0xc9bab1),
@@ -1932,7 +2075,7 @@ fn spawn_solids(
             super::parallax::register(
                 commands.commands_mut(),
                 material.id(),
-                file,
+                if stucco { "embassy-stucco.png" } else { file },
                 embassy_texture_period(rgb, name),
             );
         }
@@ -1951,10 +2094,22 @@ fn spawn_solids(
             fallback_palette
                 .entry((s.name, s.color))
                 .or_insert_with(|| {
+                    // Embassy's upper panes are painted on the wall. A glossy
+                    // untextured pane reflects the sky like glass, where the
+                    // tiled fallback reads as stone.
+                    if map.3 == Level::Embassy && s.name == "glass" {
+                        return materials.add(StandardMaterial {
+                            base_color: color(s.color).darker(0.08),
+                            perceptual_roughness: 0.08,
+                            reflectance: 0.6,
+                            ..default()
+                        });
+                    }
                     let (tex_path, _period, roughness) = fallback_surface(s.name);
                     let texture = load_repeating_texture(assets, tex_path);
                     let material = materials.add(StandardMaterial {
                         base_color_texture: Some(texture),
+                        stochastic_tiling: anti_tile(tex_path),
                         base_color: soft_surface_tint(s.color),
                         perceptual_roughness: roughness,
                         metallic: if matches!(
@@ -2124,6 +2279,7 @@ fn spawn_solids(
             let mesh = meshes.add(build_batched_surface_mesh(&group, period, map));
             let mat = materials.add(StandardMaterial {
                 base_color: Color::WHITE,
+                stochastic_tiling: anti_tile(tex_path),
                 base_color_texture: Some(load_repeating_texture(assets, tex_path)),
                 perceptual_roughness: roughness,
                 metallic: if matches!(name, "metal" | "rail" | "rail support" | "moving plate") {
@@ -2290,6 +2446,13 @@ fn spawn_solids(
     }
 }
 
+/// Spheres at least this wide (m) get the fine mesh: a hand-span lamp globe
+/// seen from below already shows the coarse mesh's facets.
+const SMOOTH_SPHERE: f32 = 0.15;
+
+/// Smaller spheres keep their near mesh out to this many of their own widths.
+const SMALL_SPHERE_DETAIL_WIDTHS: f32 = 300.;
+
 // Crop the three stacked gallery prints inside their borders to avoid bleed.
 fn painting_uv(row: f32) -> bevy::math::Affine2 {
     bevy::math::Affine2::from_scale_angle_translation(
@@ -2331,6 +2494,8 @@ fn texture_asset_path(tex: &crate::sim::maps::Texture) -> &'static str {
         Texture::Limewash => "limewash.png",
         Texture::Casement => "casement.png",
         Texture::Shopfront => "shopfront.png",
+        Texture::LogEnds => "log-ends.png",
+        Texture::Rubble => "rubble.png",
         Texture::Hills | Texture::Canal | Texture::Alps => "gallery.jpg",
     }
 }
@@ -2396,7 +2561,16 @@ fn spawn_doors(
                 let pose = Transform::from_translation(p.centre)
                     .with_rotation(Quat::from_rotation_z(p.tilt))
                     .with_scale(p.size);
-                (finish(p.finish), pose)
+                let wooden = !door.painted && matches!(p.finish, super::door_art::Finish::Paint(_));
+                let material = finish(p.finish);
+                // Bare wood carries the grain's relief, which needs tangents.
+                let mesh = if wooden {
+                    super::parallax::register(commands.commands_mut(), material.id(), path, period);
+                    meshes.add(tiled_box(p.size / period))
+                } else {
+                    cube.clone()
+                };
+                (mesh, material, pose)
             })
             .collect();
         // The leaf stands unscaled so the parts keep their shape; the slab
@@ -2409,8 +2583,8 @@ fn spawn_doors(
                     MeshMaterial3d(slab),
                     Transform::from_scale(leaf.size),
                 ));
-                for (material, pose) in parts {
-                    leaf_parts.spawn((Mesh3d(cube.clone()), MeshMaterial3d(material), pose));
+                for (mesh, material, pose) in parts {
+                    leaf_parts.spawn((Mesh3d(mesh), MeshMaterial3d(material), pose));
                 }
             });
     }
@@ -2477,6 +2651,21 @@ fn ladder_parts(ladder: &crate::sim::maps::Ladder) -> Vec<(Transform, u32)> {
                     0x848786,
                 ));
             }
+        }
+        if !ladder.vehicle {
+            // Above the roof the rail bends over the edge and down onto the
+            // deck, so it does not stand free past the eaves.
+            let over = 0.55;
+            parts.push(part(
+                foot + Vec3::Y * top - out * (over * 0.5),
+                vec3(gauge, gauge, over),
+                rail_color,
+            ));
+            parts.push(part(
+                foot - out * over + Vec3::Y * ((ladder.height + top) * 0.5),
+                vec3(gauge, top - ladder.height, gauge),
+                rail_color,
+            ));
         }
     }
     let spacing = if ladder.vehicle { 0.26 } else { 0.32 };
@@ -2845,6 +3034,7 @@ fn spawn_map_visuals(
         let mat = materials.add(StandardMaterial {
             normal_map_texture,
             base_color: color(terrain.color),
+            stochastic_tiling: anti_tile(tex_path),
             base_color_texture: Some(load_repeating_texture(assets, tex_path)),
             perceptual_roughness: 0.94,
             reflectance: MATTE_REFLECTANCE,
@@ -2886,7 +3076,7 @@ fn spawn_map_visuals(
         let wind = match model.name {
             Model::Shrub02 | Model::Shrub03 | Model::Shrub04 | Model::Shrub => Some(0.010),
             Model::Fern02 | Model::Grass => Some(0.045),
-            Model::DistantFir => Some(0.006),
+            Model::DistantFir | Model::Fir => Some(0.006),
             _ => None,
         };
         let pose = Transform::from_translation(Vec3::from_array(model.pos))
@@ -2897,7 +3087,14 @@ fn spawn_map_visuals(
         // individual meshes rather than hiding them by their pivot.
         if matches!(
             model.name,
-            Model::Privet | Model::GarageCar | Model::BistroTable | Model::Bookcase
+            Model::Privet
+                | Model::GarageCar
+                | Model::Sedan
+                | Model::Taxi
+                | Model::Bus
+                | Model::Van
+                | Model::BistroTable
+                | Model::Bookcase
         ) && let Some(cells) = &mut cells
         {
             cells.add(
@@ -2945,7 +3142,7 @@ fn spawn_map_visuals(
         }
         if matches!(
             model.name,
-            Model::DistantFir | Model::Fern02 | Model::Grass | Model::Shrub04
+            Model::DistantFir | Model::Fir | Model::Fern02 | Model::Grass | Model::Shrub04
         ) {
             entity.insert(CastsNoShadow);
         }
@@ -3023,6 +3220,7 @@ fn spawn_details(
     let mut cone = None;
     let mut wedge = None;
     let mut rounded = None;
+    let mut staved = None;
     let far_cylinder = meshes.add(Cylinder::new(0.5, 1.).mesh().resolution(10));
     let far_sphere = meshes.add(Sphere::new(0.5).mesh().uv(8, 6));
     let mut tiled = std::collections::HashMap::new();
@@ -3101,9 +3299,14 @@ fn spawn_details(
                 } else {
                     AlphaMode::Opaque
                 },
+                stochastic_tiling: m.opacity.is_none() && texture.is_some_and(anti_tile),
                 base_color_texture: texture.map(|path| load_repeating_texture(assets, path)),
                 normal_map_texture: if pantile {
                     Some(load_tiled_image(assets, "pantile-normal.png", false))
+                } else if m.texture == Some(Texture::LogEnds) {
+                    Some(load_tiled_image(assets, "log-ends-normal.png", false))
+                } else if m.texture == Some(Texture::Rubble) {
+                    Some(load_tiled_image(assets, "rubble-normal.png", false))
                 } else {
                     (m.texture == Some(Texture::Pool))
                         .then(|| load_tiled_image(assets, "pool-normal.png", false))
@@ -3265,6 +3468,21 @@ fn spawn_details(
                 })
                 .clone(),
             Shape::Half { source, face } => meshes.add(half_mesh(source, face)),
+            // A planked rounded cylinder is a cask: its boards run along
+            // the axis as staves instead of round it as hoops.
+            Shape::RoundedCylinder if m.texture == Some(Texture::Planks) => staved
+                .get_or_insert_with(|| {
+                    let mut cask = rounded_cylinder();
+                    if let Some(bevy::mesh::VertexAttributeValues::Float32x2(uv)) =
+                        cask.attribute_mut(Mesh::ATTRIBUTE_UV_0)
+                    {
+                        for point in uv.iter_mut() {
+                            *point = [point[1], point[0] * 1.4];
+                        }
+                    }
+                    meshes.add(cask)
+                })
+                .clone(),
             Shape::RoundedCylinder => rounded
                 .get_or_insert_with(|| meshes.add(rounded_cylinder()))
                 .clone(),
@@ -3280,7 +3498,9 @@ fn spawn_details(
             Shape::Sphere if dune => ridge
                 .get_or_insert_with(|| meshes.add(dune_crest()))
                 .clone(),
-            Shape::Sphere if Vec3::from_array(prop.size).max_element() >= 0.25 => smooth.clone(),
+            Shape::Sphere if Vec3::from_array(prop.size).max_element() >= SMOOTH_SPHERE => {
+                smooth.clone()
+            }
             Shape::Sphere => sphere.clone(),
             Shape::Culm => culm.as_ref().expect("culm meshes").0.clone(),
         };
@@ -3318,13 +3538,21 @@ fn spawn_details(
                     &mut tiled_cylinders,
                     meshes,
                 );
-                Some((near, far, size.x.max(size.z)))
+                Some((near, far, size.x.max(size.z) * 100.))
             }
             Shape::Sphere if dune => None,
-            Shape::Sphere if size.max_element() >= 0.25 => {
-                Some((smooth.clone(), far_sphere.clone(), size.max_element()))
-            }
-            Shape::Sphere => Some((sphere.clone(), far_sphere.clone(), size.max_element())),
+            Shape::Sphere if size.max_element() >= SMOOTH_SPHERE => Some((
+                smooth.clone(),
+                far_sphere.clone(),
+                size.max_element() * 100.,
+            )),
+            // Florets and berries hold their mesh longer: at 100 widths a
+            // flower head is still close enough to show the coarse facets.
+            Shape::Sphere => Some((
+                sphere.clone(),
+                far_sphere.clone(),
+                size.max_element() * SMALL_SPHERE_DETAIL_WIDTHS,
+            )),
             Shape::Box
             | Shape::Cone
             | Shape::Wedge
@@ -3332,13 +3560,13 @@ fn spawn_details(
             | Shape::Half { .. } => None,
             Shape::Culm => culm
                 .as_ref()
-                .map(|(near, far, _)| (near.clone(), far.clone(), size.x)),
+                .map(|(near, far, _)| (near.clone(), far.clone(), size.x * 100.)),
         };
-        if let Some((near, far, diameter)) = levels {
+        if let Some((near, far, switch_distance)) = levels {
             entity.insert(MeshDetail {
                 near,
                 far,
-                switch_distance: diameter * 100.,
+                switch_distance,
             });
         }
         if reflection {
@@ -3367,6 +3595,22 @@ fn spawn_details(
         commands.spawn(cells);
     }
 }
+
+// Random translations would break mortar courses, planks and authored UVs.
+fn anti_tile(path: &str) -> bool {
+    matches!(
+        path,
+        "fc-ground.jpg"
+            | "fc-track.jpg"
+            | "gravel.png"
+            | "asphalt_02.jpg"
+            | "sand.jpg"
+            | "clay_plaster.jpg"
+            | "embassy-lime.jpg"
+            | "embassy-stucco.png"
+    ) && std::env::var("FC_ANTI_TILING").as_deref() != Ok("0")
+}
+
 fn load_repeating_texture(assets: &AssetServer, path: &'static str) -> Handle<Image> {
     load_tiled_image(assets, path, true)
 }
@@ -3408,11 +3652,18 @@ fn embassy_texture_period(color: u32, name: &str) -> f32 {
         0xb06a4e => 1.,
         // old_sandstone_02.jpg has five courses of blocks about 1 m long.
         crate::map_art::PALE_STONE => 2.,
+        // The terrace parapets are seen from arm's length: smaller blocks.
+        0xa99a7b => 1.6,
         0x999890 => 2.4,
         0x909090 => 3.2,
         0x74734b => 5.,
         0x2b2d2a => 6.,
-        0xbfa987 | 0xa99a7b => 3.,
+        0xbfa987 => 3.,
+        // embassy-stucco.png: trowel sweeps about half a metre across.
+        0xd6b997 | 0xc39f7c => 3.,
+        // The terrace fronts tint large_red_bricks.jpg too; at its generic
+        // period the courses come out twice the height of the brick beside.
+        _ if name == "facade" => 1.,
         _ => fallback_surface(name).1,
     }
 }
@@ -3515,7 +3766,7 @@ fn build_batched_surface_mesh(solids: &[&crate::sim::Solid], period: f32, map: &
     let mut indices = Vec::with_capacity(icap);
 
     // Bound the extra vertices and footprint passes even on custom maps.
-    let mut streets = 7;
+    let mut streets = 10;
     for s in solids {
         let tint = soft_surface_tint(s.color).to_linear();
         let inv_period = 1. / period.max(0.25);
@@ -3567,11 +3818,24 @@ fn build_batched_surface_mesh(solids: &[&crate::sim::Solid], period: f32, map: &
                     let point = origin + vec3(c as f32, 0., r as f32);
                     let patina = (point.x * 0.49 + (point.z * 0.73).sin()).cos()
                         * (point.z * 0.83 + point.x * 0.21).sin();
-                    let shade = contact * (0.87 + patina * 0.21);
+                    // Broad patches tens of metres across where the setts
+                    // were relaid from another quarry or worn by traffic:
+                    // warmer and lighter, or cooler and darker.
+                    let relaid = (point.x * 0.071 + 1.3).sin() * (point.z * 0.053).cos()
+                        + 0.6 * ((point.x + point.z) * 0.031 + 0.4).sin();
+                    let shade = contact * (0.86 + patina * 0.15 + relaid * 0.07);
+                    let warm = 0.035 * relaid;
+                    // Moss and silt in the joints along the walls' feet.
+                    let moss = ((1. - contact) / 0.3).clamp(0., 1.);
                     positions.push(point.to_array());
                     normals.push(Vec3::Y.to_array());
                     uvs.push((point.xz() * inv_period).to_array());
-                    colors.push([shade * tint.red, shade * tint.green, shade * tint.blue, 1.]);
+                    colors.push([
+                        shade * tint.red * (1. + warm) * (1. - 0.1 * moss),
+                        shade * tint.green * (1. + 0.04 * moss),
+                        shade * tint.blue * (1. - warm) * (1. - 0.14 * moss),
+                        1.,
+                    ]);
                     if c + 1 < cols && r + 1 < rows {
                         let a = base + idx as u32;
                         let b = a + cols as u32;
@@ -4756,6 +5020,83 @@ fn river_and_waterfall_textures_flow_but_banks_and_spray_stay_still() {
 }
 
 #[test]
+fn octahedral_fir_views_round_trip_across_both_hemispheres() {
+    for frame in 0..GRID * GRID {
+        let view = fir_view(frame);
+        assert_eq!(fir_frame(view * 70.), frame);
+    }
+    for axis in [
+        Vec3::X,
+        Vec3::Y,
+        Vec3::Z,
+        Vec3::NEG_X,
+        Vec3::NEG_Y,
+        Vec3::NEG_Z,
+    ] {
+        assert!(fir_view(fir_frame(axis)).dot(axis) > 0.99);
+    }
+}
+
+#[test]
+fn trees_switch_impostor_views_without_changing_distance_tier() {
+    let mut app = App::new();
+    app.init_resource::<Assets<Mesh>>()
+        .init_resource::<Assets<StandardMaterial>>()
+        .init_resource::<Assets<Image>>()
+        .add_systems(Update, tree_lods);
+    let world = app.world_mut();
+    let camera = world
+        .spawn((Camera3d::default(), Transform::from_xyz(0., 10., 80.)))
+        .id();
+    let mut tree = Entity::PLACEHOLDER;
+    world.commands().spawn_empty().with_children(|children| {
+        tree = spawn_tree_lods(
+            children,
+            Transform::from_rotation(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2)),
+            Some(&default()),
+            &default(),
+        )
+        .id();
+    });
+    world.flush();
+    app.update();
+    let lod = app.world().get::<TreeLod>(tree).unwrap();
+    let far = lod.levels[2].unwrap();
+    assert_eq!(lod.shown, 2);
+    assert!(fir_view(lod.frame.unwrap()).dot(Vec3::NEG_X) > 0.98);
+    let card = app.world().get::<Mesh3d>(far).unwrap().clone();
+    assert_eq!(
+        app.world()
+            .resource::<Assets<Mesh>>()
+            .get(&card.0)
+            .unwrap()
+            .count_vertices(),
+        4
+    );
+    assert!(
+        app.world()
+            .get::<bevy::light::NotShadowCaster>(far)
+            .is_some()
+    );
+    app.world_mut()
+        .get_mut::<Transform>(camera)
+        .unwrap()
+        .translation = vec3(0., 80., 5.);
+    app.update();
+    assert_ne!(app.world().get::<Mesh3d>(far).unwrap().0, card.0);
+    app.world_mut()
+        .get_mut::<Transform>(camera)
+        .unwrap()
+        .translation = Vec3::Z * 20.;
+    app.update();
+    assert_eq!(
+        app.world().get::<Visibility>(far),
+        Some(&Visibility::Hidden)
+    );
+    assert_eq!(app.world().get::<TreeLod>(tree).unwrap().shown, 0);
+}
+
+#[test]
 fn trees_switch_models_by_distance_without_flickering_at_a_boundary() {
     assert_eq!(tree_level(5., 0), 0);
     assert_eq!(tree_level(40., 0), 1);
@@ -5254,6 +5595,7 @@ mod tests {
             (Model::RecoveryTruck, &[-2.0, 2.0][..]),
             (Model::EscortSuv, &[-1.5, 1.56][..]),
             (Model::DistilleryTruck, &[-0.88, 1.39][..]),
+            (Model::Van, &[-1.4, 1.456][..]),
         ] {
             // The wrecker's rear axle has two tyres a side.
             let duals = |axle: usize| i32::from(model == Model::RecoveryTruck && axle == 0);
@@ -5272,7 +5614,8 @@ mod tests {
                     lights |= mat.emissive_factor()[0] > 0.1;
                     glass |= mat.alpha_mode() == gltf::material::AlphaMode::Blend
                         && pbr.roughness_factor() <= 0.05
-                        && pbr.metallic_factor() >= 0.5;
+                        // From 0.35 up, surfaces.rs gives it the brushed kit finish.
+                        && pbr.metallic_factor() < 0.35;
                     let reader = part.reader(|_| truck.blob.as_deref());
                     let mut lo = Vec3::MAX;
                     let mut hi = Vec3::MIN;
@@ -5336,7 +5679,7 @@ mod tests {
                 // The cab's breakable panes are on the map (#814).
                 assert!(!glass);
                 assert_eq!(deck, 1);
-            } else if model != Model::ParcelVan {
+            } else if !matches!(model, Model::ParcelVan | Model::Van) {
                 // The SUV's armoured glass is opaque.
                 assert!(glass || model == Model::EscortSuv);
             } else {
@@ -5564,12 +5907,15 @@ mod tests {
             .expect("Embassy rooftop ladder");
         let parts = ladder_parts(ladder);
         let rungs = (ladder.height / 0.32).floor() as usize;
-        assert_eq!(parts.len(), 2 + rungs + 6);
+        assert_eq!(parts.len(), 2 + rungs + 6 + 4);
         let out = Vec3::new(ladder.normal.x, 0., ladder.normal.y);
         let right = Vec3::Y.cross(out);
 
         // The rails run from the ground past the top step-off.
-        let rails: Vec<_> = parts.iter().filter(|(_, rgb)| *rgb == 0x30342f).collect();
+        let rails: Vec<_> = parts
+            .iter()
+            .filter(|(pose, rgb)| *rgb == 0x30342f && pose.scale.y > ladder.height)
+            .collect();
         assert_eq!(rails.len(), 2);
         for (pose, _) in &rails {
             assert!(pose.translation.y - pose.scale.y * 0.5 <= ladder.base.y + 0.01);
@@ -5588,6 +5934,9 @@ mod tests {
         for (pose, rgb) in &parts {
             if *rgb == 0x252928 {
                 continue; // Brackets reach back to the wall.
+            }
+            if pose.translation.y - pose.scale.y * 0.5 >= ladder.base.y + ladder.height - 0.01 {
+                continue; // The rail returns over the roof edge.
             }
             let gap = map
                 .ray(pose.translation, -out, 2.)
@@ -5693,6 +6042,8 @@ mod tests {
             "limewash.png",
             "casement.png",
             "shopfront.png",
+            "log-ends.png",
+            "rubble.png",
             "pantile.png",
         ];
         let mut missing = std::collections::BTreeSet::new();
