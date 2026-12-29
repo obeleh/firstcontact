@@ -911,6 +911,8 @@ pub struct Solid {
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
     pub collision_only: bool,
     pub collider: Collider,
+    /// Retains the index of a removed map object's collision box.
+    pub disabled: bool,
 }
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Level {
@@ -1004,6 +1006,7 @@ impl Range {
             size,
             color,
             collision_only: false,
+            disabled: false,
             collider: Collider::cuboid(size.x, size.y, size.z),
         });
     }
@@ -1257,6 +1260,9 @@ impl Range {
     /// Where a ray meets one solid within `best`, after a world-space AABB
     /// slab reject that saves the Parry3D cuboid cast.
     fn ray_solid(s: &Solid, origin: Vec3, dir: Vec3, inv: Vec3, best: f32) -> Option<(f32, Vec3)> {
+        if s.disabled {
+            return None;
+        }
         solid_index::tested();
         let extent = if s.pose.rotation == Quat::IDENTITY {
             s.size * 0.5
@@ -1460,9 +1466,21 @@ impl Range {
         let index = index?;
         Some(Blocker::Solid(index, self.0[index].name))
     }
+    /// Test one solid even if terrain or another solid also blocks the body.
+    pub fn solid_overlaps(&self, index: usize, feet: Vec3, height: f32) -> bool {
+        let body = Collider::capsule(PLAYER_RADIUS, height - 2. * PLAYER_RADIUS);
+        let center = feet + Vec3::Y * height * 0.5;
+        self.0
+            .get(index)
+            .is_some_and(|s| Self::body_touches(s, &body, center, height))
+    }
+
     /// Whether a standing body of `height` centred at `center` meets solid
     /// `s`, after a bounding-box reject.
     fn body_touches(s: &Solid, body: &Collider, center: Vec3, height: f32) -> bool {
+        if s.disabled {
+            return false;
+        }
         solid_index::tested();
         let relative = s.pose.translation - center;
         let extent = Mat3::from_quat(s.pose.rotation).abs() * (s.size * 0.5);
@@ -2375,7 +2393,7 @@ impl Player {
         let body = Collider::capsule(PLAYER_RADIUS, self.height - 2. * PLAYER_RADIUS);
         let center = self.feet + clearance + Vec3::Y * self.height * 0.5;
         let mut best: Option<(f32, Vec3)> = None;
-        for s in &map.0 {
+        for s in map.0.iter().filter(|s| !s.disabled) {
             if let Ok(Some(contact)) = avian3d::collision::collider::contact_query::contact(
                 &body,
                 center,
@@ -5602,6 +5620,7 @@ mod tests {
             size,
             color: 0xa99a7b,
             collision_only: false,
+            disabled: false,
             collider: Collider::cuboid(size.x, size.y, size.z),
         });
 
@@ -5674,6 +5693,7 @@ mod tests {
             size,
             color: 0xa99a7b,
             collision_only: false,
+            disabled: false,
             collider: Collider::cuboid(size.x, size.y, size.z),
         });
 

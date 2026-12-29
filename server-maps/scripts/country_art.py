@@ -4,6 +4,7 @@ import json
 import random
 import struct
 from collections import defaultdict
+from contextlib import contextmanager
 from math import cos, pi, sin, sqrt, tau
 from pathlib import Path
 
@@ -20,6 +21,7 @@ class Valley(Scene):
         self.shore = defaultdict(list)
         self.faces = []
         self.groups = defaultdict(lambda: ([], []))
+        self.object_id = None
         self.files = {
             "stone": "granite.jpg",
             "gravel": "creekbed.jpg",
@@ -39,11 +41,21 @@ class Valley(Scene):
             "bark": "bark.jpg",
         }
 
+    @contextmanager
+    def scene_object(self, object_id):
+        """Keep all material primitives of this object out of the tiled batches."""
+        previous, self.object_id = self.object_id, object_id
+        try:
+            yield
+        finally:
+            self.object_id = previous
+
     def add(self, mat, verts, faces):
         if self.lift:
             verts = [((p[0], p[1] + self.lift, p[2]), *rest) for p, *rest in verts]
         x, _, z = verts[0][0]
-        name = f"{mat} {int(x // 72)} {int(z // 72)}"
+        batch = self.object_id or f"{int(x // 72)} {int(z // 72)}"
+        name = f"{mat} {batch}"
         vs, fs = self.groups[name]
         k = len(vs)
         vs.extend(verts)
@@ -185,10 +197,12 @@ class Valley(Scene):
                 },
             }
         )
+        objects = {}
         for name, (vs, fs) in self.groups.items():
+            mat, batch = name.split(" ", 1)
             p, n, c, uv = zip(*vs)
             # Foliage cards use the unit square. Keep tiled world UVs full precision.
-            if name.split()[0] in ("bough", "tuft", "fern", "spruce"):
+            if mat in ("bough", "tuft", "fern", "spruce"):
                 coords = attr(
                     [(round(u * 65535), round(v * 65535)) for u, v in uv],
                     "2H",
@@ -214,11 +228,18 @@ class Valley(Scene):
             prim = {
                 "attributes": attributes,
                 "indices": idx,
-                "material": materials[name.split()[0]],
+                "material": materials[mat],
             }
+            if " " not in batch:
+                objects.setdefault(batch, []).append(prim)
+                continue
             doc["scenes"][0]["nodes"].append(len(doc["nodes"]))
             doc["nodes"].append({"mesh": len(doc["meshes"]), "name": name})
             doc["meshes"].append({"name": name, "primitives": [prim]})
+        for name, primitives in objects.items():
+            doc["scenes"][0]["nodes"].append(len(doc["nodes"]))
+            doc["nodes"].append({"mesh": len(doc["meshes"]), "name": name})
+            doc["meshes"].append({"name": name, "primitives": primitives})
         doc["buffers"][0]["byteLength"] = len(data)
         head = json.dumps(doc, separators=(",", ":"), allow_nan=False).encode()
         head += b" " * (-len(head) % 4)

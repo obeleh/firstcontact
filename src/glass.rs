@@ -116,6 +116,7 @@ impl Range {
             color: w.color,
             // The client draws the glass itself, and hides it once broken.
             collision_only: true,
+            disabled: false,
             collider: Collider::cuboid(size.x, size.y, size.z),
         });
         self.5.panes.push(pane);

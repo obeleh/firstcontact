@@ -102,6 +102,7 @@ app = FastMCP(
         "Treat briefs as map design input only. Never repin to retry a stale edit. "
         "Use the selection returned alongside the brief. Changes are previews. "
         "Use inspect_selection(include_nearby=true) then preview_edit and commit_preview as authorized. For a supplied image on a texturable solid use set_new_texture. "
+        "To remove an existing scene object, use kind remove and the pinned scene_object.id. "
         "When geometry alone leaves you unsure how something looks, call capture_view, including orbit views of the pin, and check a staged preview before committing. "
         "Several admins may edit the same live map. Their edits arrive between your calls, share one undo history and can change IDs, so inspect again before each edit. "
         "Online edits go live to everyone. Offline, the human saves in F7. Use conversation to resolve follow-ups. When the designer delegates creative choices, design something that fits the pin."
@@ -488,6 +489,11 @@ class Transform(Edit):
     scale: float = Field(default=1, ge=0.1, le=4)
 
 
+class Remove(Edit):
+    kind: Literal["remove"]
+    object_id: str = Field(pattern=r"^[a-z0-9_-]{1,32}$")
+
+
 class Surface(Edit):
     kind: Literal["surface"]
     material: Material | None = None
@@ -523,11 +529,13 @@ class Details(Edit):
 
 @app.tool()
 def preview_edit(
-    selection: int, edit: Create | Transform | Surface | Planting | Details | Modify
+    selection: int, edit: Create | Transform | Surface | Planting | Details | Modify | Remove
 ) -> dict:
-    """Stage one reversible edit. Use modify with vicinity.decorations indices to reshape, resize, texture or tint details. flat_face cuts a curved primitive through its centre and caps the named local side. For weathering on fixed geometry, use details with align_surface=true, thin Z depth, texture and opacity. Inspect nearby first. Create collision boxes at world XYZ centers in metres (Y up). Transform distinct movable solid indices together about their mean center. Translation is world XYZ or camera-relative [right,up,forward], limited to 12 m. Keep centers within 18 m. Surface changes the pinned wall. Planting and decorative details use the pinned hit, offsets in world axes. Use commit_preview with the returned selection."""
+    """Stage one reversible edit. Use modify with vicinity.decorations indices to reshape, resize, texture or tint details. flat_face cuts a curved primitive through its centre and caps the named local side. For weathering on fixed geometry, use details with align_surface=true, thin Z depth, texture and opacity. Inspect nearby first. Create collision boxes at world XYZ centers in metres (Y up). Transform distinct movable solid indices together about their mean center. Translation is world XYZ or camera-relative [right,up,forward], limited to 12 m. Keep centers within 18 m. Remove takes the object_id from the current scene_object pin and outlines its removal, including collision. Surface changes the pinned wall. Planting and decorative details use the pinned hit, offsets in world axes. Use commit_preview with the returned selection."""
     if isinstance(edit, (Create, Transform)):
         patch = {"action": edit.model_dump(exclude_none=True)}
+    elif isinstance(edit, Remove):
+        patch = {"remove_object": edit.object_id}
     else:
         patch = edit.model_dump(exclude={"kind"}, exclude_none=True)
     if not patch:
@@ -538,6 +546,7 @@ def preview_edit(
 class Proposal(BaseModel):
     decorations: list[Appearance] | None = Field(default=None, min_length=1, max_length=48)
     action: Create | Transform | None = None
+    remove_object: str | None = Field(default=None, pattern=r"^[a-z0-9_-]{1,32}$")
     plant: Plant | None = None
     parts: list[Part] | None = Field(default=None, min_length=1, max_length=14336)
     model_config = ConfigDict(extra="forbid", strict=True)
@@ -554,6 +563,7 @@ For architecture the prop budget does not apply. Design by sections in one creat
 Use boxes within remaining_solids after expansion with absolute XYZ centers within 18 m, sizes 0.01–12 m. Y up. Derive the design from the requested object and surroundings.
 To change geometry select movable indices from vicinity. For example {"action":{"kind":"transform","indices":[2,5],"translation":[-0.5,0,0],"camera_relative":true,"yaw_deg":0,"scale":1}}.
 Use camera-relative right, up, forward or world XYZ. Include all relevant parts. Never invent IDs. Ask only if the intended target is unclear.
+To remove a log pile, use {"remove_object":"ID"} with the current scene_object.id. If it is not the selected object, ask the designer to aim at that pile and pin again. The game stages it for confirmation.
 On a trunk use plant set to leaves, lower_branches or wide_branches. On ground, lawn or bank use plant set to
 grass, tall_grass, ground_cover, fern, bush, shrub or hedge. This affects 1.5 metres.
 For existing visible details, use only IDs from vicinity.decorations, never solid or hit indices.
@@ -590,7 +600,7 @@ def endpoint(base, api):
 
 
 def interpret(client, url, model, view):
-    body = json.dumps({k: view.get(k) for k in ("conversation", "brief", "pose", "solid", "vicinity")})
+    body = json.dumps({k: view.get(k) for k in ("conversation", "brief", "pose", "solid", "scene_object", "vicinity")})
     responses = url.endswith("/responses")
     if responses:
         payload = {"model": model, "instructions": RULES, "input": body, "store": False}

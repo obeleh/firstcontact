@@ -107,7 +107,15 @@ impl Range {
             .flat_map(|s| s.solids.iter().map(|&(i, _)| i))
             .collect();
         let solids: Vec<(usize, Transform)> = (self.0.iter().enumerate())
-            .filter(|&(i, s)| claimed(s) && !taken.contains(&i))
+            .filter(|&(i, s)| {
+                claimed(s)
+                    && !taken.contains(&i)
+                    && !self
+                        .5
+                        .scene_objects
+                        .values()
+                        .any(|object| object.solid == i)
+            })
             .map(|(i, s)| (i, s.pose))
             .collect();
         let radius = solids

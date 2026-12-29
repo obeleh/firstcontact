@@ -92,6 +92,9 @@ pub struct MapFile {
     pub terrain: Option<TerrainMesh>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub visual_scene: Option<String>,
+    /// Editable objects in the scene, keyed by their unique glTF node name.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub scene_objects: std::collections::BTreeMap<String, SceneObject>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub environment: Option<MapEnvironment>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -436,6 +439,16 @@ pub struct SpawnData {
     pub pos: [f32; 2],
     /// Facing yaw in radians.
     pub yaw: f32,
+}
+
+/// One named visual node and its static collision box. Keep the box slot
+/// while removed so map and hit IDs stay stable across live edits.
+#[derive(Serialize, Deserialize, PartialEq, Debug, Clone)]
+pub struct SceneObject {
+    pub solid: usize,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub removed: bool,
 }
 
 #[derive(Serialize, Deserialize, PartialEq, Debug, Clone)]
@@ -1115,6 +1128,7 @@ pub struct MinimapData {
 pub enum VisualChange {
     Details,
     Growth(Vec<usize>),
+    SceneObjects,
     Solids,
 }
 
@@ -1138,6 +1152,7 @@ pub struct MapDetails {
     pub stations: Vec<[f32; 2]>,
     pub terrain: Option<TerrainMesh>,
     pub visual_scene: Option<String>,
+    pub scene_objects: std::collections::BTreeMap<String, SceneObject>,
     pub environment: Option<MapEnvironment>,
     pub collision_trimesh: Option<Collider>,
     pub collision_tri_materials: Vec<&'static str>,
@@ -1707,6 +1722,28 @@ impl MapFile {
                 "invalid visual_scene path '{scene}' (must be a safe relative .glb path)"
             )));
         }
+        if !self.scene_objects.is_empty() && self.visual_scene.is_none() {
+            return Err(invalid("scene objects require a visual_scene"));
+        }
+        let mut object_solids = BTreeSet::new();
+        for (node, object) in &self.scene_objects {
+            if !valid_slug(node)
+                || object.label.trim().is_empty()
+                || object.label.len() > 64
+                || object.label.chars().any(char::is_control)
+            {
+                return Err(invalid(format!("invalid scene object '{node}'")));
+            }
+            if !object_solids.insert(object.solid)
+                || !self.solids.get(object.solid).is_some_and(|s| {
+                    s.collision_only && !matches!(s.name.as_str(), "moving plate" | "trunk")
+                })
+            {
+                return Err(invalid(format!(
+                    "scene object '{node}' requires its own collision-only box"
+                )));
+            }
+        }
         if let Some(env) = &self.environment
             && ([env.fog_color, env.sun_color, env.ambient_tint, env.sky_tint]
                 .iter()
@@ -1909,6 +1946,7 @@ impl MapFile {
             stations: self.stations.clone(),
             terrain: self.terrain.clone(),
             visual_scene: self.visual_scene.clone(),
+            scene_objects: self.scene_objects.clone(),
             environment: self.environment.clone(),
             collision_trimesh,
             collision_tri_materials,
@@ -1947,8 +1985,12 @@ impl MapFile {
                 size,
                 color: s.color,
                 collision_only: s.collision_only,
+                disabled: false,
                 collider: Collider::cuboid(size.x, size.y, size.z),
             });
+        }
+        for object in self.scene_objects.values().filter(|object| object.removed) {
+            range.0[object.solid].disabled = true;
         }
         for p in &self.scenery {
             let name = intern_scenery(&p.name).unwrap();
@@ -1976,6 +2018,7 @@ impl MapFile {
                         size: scaled_size,
                         color: rgb,
                         collision_only: true,
+                        disabled: false,
                         collider: Collider::cuboid(scaled_size.x, scaled_size.y, scaled_size.z),
                     });
                 }
@@ -2009,6 +2052,7 @@ impl MapFile {
                         size,
                         color: 0x574231,
                         collision_only: true,
+                        disabled: false,
                         collider: Collider::cuboid(size.x, size.y, size.z),
                     });
                 }
@@ -2171,6 +2215,7 @@ fn read_package(
     // Packages converted before per-triangle materials get them from their
     // scene, as every client does after download (#228).
     if let Some(scene) = &scene {
+        super::map_repair::check_scene_objects(&map, scene).map_err(|e| reject(e.to_string()))?;
         super::map_repair::repair_legacy_collision(&mut map, scene);
     }
     check_spawns(&map, level).map_err(|e| reject(e.to_string()))?;

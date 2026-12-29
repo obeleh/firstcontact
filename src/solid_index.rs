@@ -61,7 +61,7 @@ impl Grid {
         let mut boxes = Vec::with_capacity(solids.len());
         let mut always = Vec::new();
         let (mut lo, mut hi) = (Vec2::splat(f32::INFINITY), Vec2::splat(f32::NEG_INFINITY));
-        for (i, s) in solids.iter().enumerate() {
+        for (i, s) in solids.iter().enumerate().filter(|(_, s)| !s.disabled) {
             let e = extent(s);
             let (min, max) = (s.pose.translation - e - PAD, s.pose.translation + e + PAD);
             if MOVING.contains(&s.name)

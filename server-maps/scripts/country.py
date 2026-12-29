@@ -21,6 +21,7 @@ m = {
     "id": "the-country",
     "spawns": [],
     "solids": [],
+    "scene_objects": {},
     "decorations": [],
     "models": [],
     "scenery": [],
@@ -2165,28 +2166,32 @@ def woodpile(x, z, along_z, seed, cols=11):
     # (1.25 m) while leaving room under the standing sight line (1.55 m).
     height = rows * 0.27
     width, depth = (1.15, w) if along_z else (w, 1.15)
+    object_id = f"woodpile-{seed}"
+    assert object_id not in m["scene_objects"], object_id
+    m["scene_objects"][object_id] = {"solid": len(m["solids"]), "label": "Log pile"}
     solid("wood", x, y + height / 2, z, width, height, depth, hide=True)
-    pile = random.Random(seed)
-    for j in range(rows):
-        for k in range(cols - (j == rows - 1) * pile.randrange(0, 2)):
-            o = -w / 2 + 0.15 + 0.3 * k + 0.13 * (j % 2) - 0.065
-            if o > w / 2 - 0.1:
-                continue
-            h = y + 0.13 + 0.27 * j
-            near = -0.55 - pile.uniform(0, 0.08)
-            far = 0.55 + pile.uniform(0, 0.08)
-            shade = pile.choice([0xC8B496, 0xB09878, 0xBCA888])
-            # Two halves from the middle, so both faces of the cord show end grain.
-            for end, e in ((far, -1), (near, 1)):
-                if along_z:
-                    art.log(x, x + end, h, z + o, e, shade)
-                else:
-                    art.log(z, z + end, h, x + o, e, shade, along_z=True)
-    for e in (-1, 1):
-        if along_z:
-            art.timber(x, y + height / 2, z + e * (w / 2 + 0.06), 0.09, height + 0.2, 0.09, 0x7E6C55)
-        else:
-            art.timber(x + e * (w / 2 + 0.06), y + height / 2, z, 0.09, height + 0.2, 0.09, 0x7E6C55)
+    with art.scene_object(object_id):
+        pile = random.Random(seed)
+        for j in range(rows):
+            for k in range(cols - (j == rows - 1) * pile.randrange(0, 2)):
+                o = -w / 2 + 0.15 + 0.3 * k + 0.13 * (j % 2) - 0.065
+                if o > w / 2 - 0.1:
+                    continue
+                h = y + 0.13 + 0.27 * j
+                near = -0.55 - pile.uniform(0, 0.08)
+                far = 0.55 + pile.uniform(0, 0.08)
+                shade = pile.choice([0xC8B496, 0xB09878, 0xBCA888])
+                # Two halves from the middle, so both faces of the cord show end grain.
+                for end, e in ((far, -1), (near, 1)):
+                    if along_z:
+                        art.log(x, x + end, h, z + o, e, shade)
+                    else:
+                        art.log(z, z + end, h, x + o, e, shade, along_z=True)
+        for e in (-1, 1):
+            if along_z:
+                art.timber(x, y + height / 2, z + e * (w / 2 + 0.06), 0.09, height + 0.2, 0.09, 0x7E6C55)
+            else:
+                art.timber(x + e * (w / 2 + 0.06), y + height / 2, z, 0.09, height + 0.2, 0.09, 0x7E6C55)
 
 
 def shed(x, z, seed, pile_offset):

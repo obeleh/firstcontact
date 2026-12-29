@@ -297,7 +297,7 @@ impl EditorSession {
             {
                 return false;
             }
-            if world.0.iter().any(|s| {
+            if world.0.iter().filter(|s| !s.disabled).any(|s| {
                 let extent = Mat3::from_quat(s.pose.rotation).abs() * s.size * 0.5;
                 let d = (s.pose.translation - (p + Vec3::Y * (height + 0.025) * 0.5)).abs();
                 d.cmplt(extent + vec3(radius, (height - 0.025) * 0.5, radius))

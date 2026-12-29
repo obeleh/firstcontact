@@ -5,9 +5,15 @@ use super::{EditorSession, LevelEditor, Player, Range};
 use crate::client::hud_style::Button;
 use crate::net::{
     Client,
-    editing::{Action, DELETE_STEP, Live, Patch, Plan, counts, editable, keeps_ids, movable},
+    editing::{
+        Action, DELETE_STEP, Live, Patch, Plan, counts, editable, keeps_ids, movable,
+        removal_target,
+    },
 };
-use crate::sim::Hit;
+use crate::sim::{
+    Hit,
+    maps::{MapFile, SceneObject},
+};
 use bevy::{input::keyboard::KeyboardInput, prelude::*};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -603,6 +609,27 @@ impl Studio {
         fs::write(&tmp, json!({"id":id,"result":result}).to_string())?;
         fs::rename(tmp, dir.join("reply"))
     }
+    fn stage_removal(&mut self, patch: Patch, file: &MapFile, map: &Range) -> Result<(), String> {
+        let id = patch
+            .remove_object
+            .as_deref()
+            .ok_or("Choose a scene object")?;
+        let eye = serde_json::from_value(self.pose["eye"].clone()).map_err(|e| e.to_string())?;
+        let dir =
+            serde_json::from_value(self.pose["forward"].clone()).map_err(|e| e.to_string())?;
+        let surface = self.hit.ok_or("Pin the scene object first")?.surface;
+        let object = removal_target(file, map, id, eye, dir, surface)?;
+        self.status = format!("Remove {} ({id}) / Enter apply / Esc cancel", object.label);
+        let removal = Patch {
+            remove_object: patch.remove_object,
+            ..default()
+        };
+        self.preview = Some((removal, None));
+        self.brief.clear();
+        self.ticket += 1;
+        Ok(())
+    }
+
     fn submit(
         &mut self,
         client: Option<&mut Client>,
@@ -641,6 +668,9 @@ impl Studio {
                     self.ticket += 1;
                     return Ok(());
                 }
+            } else if let Some(id) = &patch.remove_object {
+                let object = removal_target(&s.file, map, id, eye, dir, surface)?;
+                label = format!("Remove {} ({id})", object.label);
             } else if patch.tile.is_some() {
                 label = format!("Texture solid #{}", patch.texture_index.unwrap_or(surface));
             } else if let Some(plant) = &patch.plant {
@@ -727,6 +757,10 @@ impl Studio {
     fn finish(&mut self, map: &Range, s: &EditorSession) {
         self.revision = map.4;
         self.pose["revision"] = json!(map.4);
+        self.pose["scene_object"] = json!(
+            pinned_object(&s.file.scene_objects, self.hit)
+                .map(|(id, object)| json!({"id":id,"label":object.label}))
+        );
         self.target = self
             .target
             .filter(|&i| s.file.solids.get(i).is_some_and(editable));
@@ -833,6 +867,17 @@ fn relative_move(line: &str, s: &EditorSession, eye: Vec3, hit: Option<usize>) -
 /// the hit, the point `modify` measures its 6 m from. `baseline` holds the
 /// solid, detail and plant counts when this editing session began, so
 /// additions made since can be told apart.
+fn pinned_object(
+    objects: &std::collections::BTreeMap<String, SceneObject>,
+    hit: Option<Hit>,
+) -> Option<(&str, &SceneObject)> {
+    let surface = hit?.surface;
+    objects
+        .iter()
+        .find(|(_, object)| !object.removed && object.solid == surface)
+        .map(|(id, object)| (id.as_str(), object))
+}
+
 fn nearby(
     file: &crate::sim::maps::MapFile,
     eye: Vec3,
@@ -887,6 +932,16 @@ fn nearby(
             models.push((d,json!({"model":m.name,"glb":m.name.file(),"pos":m.pos,"rot":m.rot,"scale":m.scale,"movable":false})));
         }
     }
+    let scene_objects = file
+        .scene_objects
+        .iter()
+        .filter(|(_, object)| !object.removed)
+        .filter_map(|(id, object)| {
+            let solid = &file.solids[object.solid];
+            let distance = solid.distance_to(eye);
+            (distance <= 18.).then(|| (distance, json!({"id":id,"label":object.label,"pos":solid.pos,"size":solid.size,"distance_m":distance})))
+        })
+        .collect();
     let nearest = |mut entries: Vec<(f32, Value)>| {
         entries.sort_by(|a, b| a.0.total_cmp(&b.0));
         entries
@@ -895,7 +950,7 @@ fn nearby(
             .map(|(_, v)| v)
             .collect::<Vec<_>>()
     };
-    json!({"remaining_solids":crate::sim::maps::MAX_SOLIDS.saturating_sub(file.solids.len()),"remaining_decorations":crate::sim::maps::MAX_DECORATIONS.saturating_sub(file.decorations.len()),"decorations":decorations,"other_details":other_details,"plants":plants,"added_this_session":added,"radius_m":18,"objects":nearest(objects),"models":nearest(models),"visual_scene":file.visual_scene})
+    json!({"remaining_solids":crate::sim::maps::MAX_SOLIDS.saturating_sub(file.solids.len()),"remaining_decorations":crate::sim::maps::MAX_DECORATIONS.saturating_sub(file.decorations.len()),"decorations":decorations,"other_details":other_details,"plants":plants,"added_this_session":added,"radius_m":18,"objects":nearest(objects),"models":nearest(models),"scene_objects":nearest(scene_objects),"visual_scene":file.visual_scene})
 }
 
 #[derive(Component)]
@@ -1092,7 +1147,9 @@ pub(in super::super) fn setup(mut commands: Commands) {
         });
 }
 fn view(map: &Range, player: &Player, origin: Vec3, dir: Vec3, hit: Option<Hit>) -> Value {
-    json!({"hit_index":hit.map(|h|h.surface),"map":map.5.name,"revision":map.4.or_else(||crate::sim::maps::revision(map.3).ok()),"feet":player.feet.to_array(),"eye":origin.to_array(),
+    let object = pinned_object(&map.5.scene_objects, hit)
+        .map(|(id, object)| json!({"id":id,"label":object.label}));
+    json!({"scene_object":object,"hit_index":hit.map(|h|h.surface),"map":map.5.name,"revision":map.4.or_else(||crate::sim::maps::revision(map.3).ok()),"feet":player.feet.to_array(),"eye":origin.to_array(),
                 "forward":dir.to_array(),"hit":hit.map(|h|json!({"point":h.point.to_array(),"normal":h.normal.to_array(),"surface":h.name,"distance_m":origin.distance(h.point)}))})
 }
 
@@ -1616,7 +1673,32 @@ pub(in super::super) fn update(
             }
         } else if keys.just_pressed(Enter) && !studio.line.trim().is_empty() {
             studio.preview = None;
-            if let Some(edit) = quick(
+            if matches!(
+                studio
+                    .line
+                    .trim()
+                    .trim_end_matches('.')
+                    .to_ascii_lowercase()
+                    .as_str(),
+                "remove this log pile"
+                    | "remove the log pile"
+                    | "remove this woodpile"
+                    | "remove this object"
+            ) {
+                let result = pinned_object(&s.file.scene_objects, studio.hit)
+                    .ok_or_else(|| "Pin a removable scene object first".to_owned())
+                    .and_then(|(id, _)| {
+                        let patch = Patch {
+                            remove_object: Some(id.to_owned()),
+                            ..default()
+                        };
+                        studio.stage_removal(patch, &s.file, &map)
+                    });
+                match result {
+                    Ok(()) => studio.line.clear(),
+                    Err(error) => studio.status = error,
+                }
+            } else if let Some(edit) = quick(
                 &studio.line,
                 studio.target.map_or(0., |i| s.file.solids[i].size[1]),
             )
@@ -1663,6 +1745,9 @@ pub(in super::super) fn update(
                     .collect();
                 studio.brief.clear();
                 Ok(())
+            }
+            "stage" | "edit" if r.patch.as_ref().is_some_and(|p| p.remove_object.is_some()) => {
+                studio.stage_removal(r.patch.unwrap(), &s.file, &map)
             }
             "stage" if r.patch.as_ref().is_some_and(|p| p.tile.is_some()) => (|| {
                 let patch = r.patch.unwrap();
@@ -1759,14 +1844,18 @@ pub(in super::super) fn update(
                             plan.indices.clone()
                         };
                         json!({"site":plan.site,"parts":plan.parts.len(),"indices":indices})
+                    } else if let Some(id) = &patch.remove_object {
+                        json!({"kind":"remove","object_id":id})
                     } else if patch.tile.is_some() {
                         json!({"kind":"texture","index":patch.texture_index.or(studio.hit.map(|h|h.surface))})
                     } else {
                         json!(patch)
                     }
                 });
+                let scene_object = pinned_object(&s.file.scene_objects, studio.hit)
+                    .map(|(id, object)| json!({"id":id,"label":object.label}));
                 let mut result = json!({
-                   "selection":studio.ticket, "conversation":studio.conversation, "timeline":{"steps":studio.log,"cursor":studio.cursor},
+                   "selection":studio.ticket, "scene_object":scene_object, "conversation":studio.conversation, "timeline":{"steps":studio.log,"cursor":studio.cursor},
                    "preview":preview, "pose":studio.pose, "profile":studio.profile,"auto_apply":!agent.review,
                    "index":studio.target, "solid":studio.target.and_then(|i|s.file.solids.get(i)), "brief":studio.brief,
                    "aimed_detail":studio.aimed
@@ -1803,6 +1892,20 @@ pub(in super::super) fn update(
     }
     if let Some((patch, None)) = &studio.preview {
         let green = Color::srgb(0.35, 1., 0.65);
+        if let Some(id) = &patch.remove_object
+            && let Some(object) = s.file.scene_objects.get(id)
+            && !object.removed
+        {
+            let solid = &s.file.solids[object.solid];
+            gizmos.cube(
+                Transform {
+                    translation: solid.pos.into(),
+                    rotation: Quat::from_array(solid.rot),
+                    scale: Vec3::from_array(solid.size) + Vec3::splat(0.06),
+                },
+                Color::srgb(1., 0.25, 0.15),
+            );
+        }
         if let Some(hit) = studio.hit {
             for part in &patch.parts {
                 if let Ok((center, rotation)) = part.pose(hit.point, hit.normal) {
@@ -1885,6 +1988,9 @@ pub(in super::super) fn update(
                     "LOCAL INPUT"
                 }
             ),
+            1 if let Some((id, object)) = pinned_object(&s.file.scene_objects, studio.hit) => {
+                format!("{}   /   {id}", object.label)
+            }
             1 => match studio.target {
                 Some(i) => {
                     let b = &s.file.solids[i];
@@ -1903,6 +2009,9 @@ pub(in super::super) fn update(
             }
             2 if !studio.line.is_empty() => format!("{}_", studio.line),
             2 if !studio.brief.is_empty() => studio.brief.clone(),
+            2 if pinned_object(&s.file.scene_objects, studio.hit).is_some() => {
+                "Remove this object".into()
+            }
             2 if studio.target.is_some() => "Make this brick and 3 m tall".into(),
             2 if studio.hit.is_some_and(|h| h.name == "trunk") => "More leaves".into(),
             2 => "Describe a change here...".into(),
