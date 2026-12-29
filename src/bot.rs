@@ -1,6 +1,5 @@
-//! Conventional AI opponents for First Contact. No LLM at runtime. Only
-//! `crate::sim`, `crate::net` and `crate::nav` types cross this module's
-//! boundary. `Bot::think` is called once per 64 Hz server tick and returns
+//! Conventional AI opponents for First Contact. No LLM at runtime.
+//! `Bot::think` is called once per 64 Hz server tick and returns
 //! the same `Input` a human client would produce.
 //! Each bot is re-created on respawn, so no cross-life state is kept.
 //!
@@ -14,6 +13,7 @@ use crate::net::{DT, Input};
 use crate::sim::{
     KNEEL_HEIGHT, PLAYER_RADIUS, Player, Range, STAND_HEIGHT, Smoke, WALKABLE_NORMAL_Y,
 };
+use crate::weather::{Atmosphere, Environment};
 use bevy::math::{Quat, Vec2, Vec3, Vec3Swizzles};
 
 const MEMORY_CAP: usize = 8;
@@ -286,6 +286,7 @@ pub struct Bot {
     last_feet: Vec3,
     /// Smoke clouds that hide opponents behind or inside them.
     smoke: Vec<Smoke>,
+    visibility: Visibility,
     trip: Option<Trip>,
     /// Current patrol waypoint. Team patrols never seek empty spawns.
     patrol_to: Option<Vec3>,
@@ -331,6 +332,45 @@ struct Memory {
     aim_at: Option<f32>,
 }
 
+/// Distances shared by the whole match until the map or weather changes.
+#[derive(Clone, Copy)]
+pub(crate) struct Visibility {
+    clear: f32,
+    limit: f32,
+}
+
+impl Visibility {
+    pub(crate) fn new(map: &Range, environment: Environment) -> Self {
+        let sky = Atmosphere::new(map.5.environment.as_ref(), environment);
+        let clear = sky.fog_start;
+        // Lose the silhouette at 35% remaining contrast. Invert the renderer's
+        // green channel once, keeping the per-opponent check free of exponentials.
+        let limit = if let Some(curve) = sky.fog_curve() {
+            let (mut near, mut far) = (clear, sky.fog_end);
+            for _ in 0..16 {
+                let mid = (near + far) * 0.5;
+                if curve.haze(mid)[1] < 0.65 {
+                    near = mid;
+                } else {
+                    far = mid;
+                }
+            }
+            far
+        } else {
+            clear + 0.65 * (sky.fog_end - clear)
+        };
+        Self { clear, limit }
+    }
+
+    fn delay(self, distance: f32) -> Option<f32> {
+        if distance >= self.limit {
+            return None;
+        }
+        let fraction = (distance - self.clear).max(0.) / (self.limit - self.clear).max(0.01);
+        Some(0.42 * fraction * fraction)
+    }
+}
+
 struct Params {
     reaction: f32,
     reassess_per_rad: f32,
@@ -363,13 +403,13 @@ fn params_for(skill: u8) -> Params {
             hear_delay: 0.22,
             track_lag: 0.14,
             aim_noise: 0.035,
-            turn_rate: 1.6,
+            turn_rate: 80_f32.to_radians(),
             burst: (10, 20),
             rest: (30, 55),
             fire_cone: 0.055,
             engage_range: 30.0,
             desired_distance: 18.0,
-            recoil_control: 8.0,
+            recoil_control: 7.0,
         },
         2 => Params {
             reaction: 0.48,
@@ -380,13 +420,13 @@ fn params_for(skill: u8) -> Params {
             hear_delay: 0.17,
             track_lag: 0.11,
             aim_noise: 0.022,
-            turn_rate: 2.6,
+            turn_rate: 105_f32.to_radians(),
             burst: (14, 28),
             rest: (22, 40),
             fire_cone: 0.035,
             engage_range: 45.0,
             desired_distance: 22.0,
-            recoil_control: 10.0,
+            recoil_control: 8.5,
         },
         3 => Params {
             reaction: 0.38,
@@ -397,13 +437,13 @@ fn params_for(skill: u8) -> Params {
             hear_delay: 0.16,
             track_lag: 0.09,
             aim_noise: 0.013,
-            turn_rate: 3.8,
+            turn_rate: 130_f32.to_radians(),
             burst: (18, 32),
             rest: (16, 28),
             fire_cone: 0.022,
             engage_range: 60.0,
             desired_distance: 26.0,
-            recoil_control: 12.0,
+            recoil_control: 10.0,
         },
         4 => Params {
             reaction: 0.31,
@@ -414,13 +454,13 @@ fn params_for(skill: u8) -> Params {
             hear_delay: 0.14,
             track_lag: 0.078,
             aim_noise: 0.008,
-            turn_rate: 4.5,
+            turn_rate: 155_f32.to_radians(),
             burst: (22, 40),
             rest: (10, 18),
             fire_cone: 0.014,
             engage_range: 75.0,
             desired_distance: 30.0,
-            recoil_control: 14.0,
+            recoil_control: 11.0,
         },
         _ => Params {
             reaction: 0.25,
@@ -431,13 +471,13 @@ fn params_for(skill: u8) -> Params {
             hear_delay: 0.12,
             track_lag: 0.068,
             aim_noise: 0.0045,
-            turn_rate: 5.25,
+            turn_rate: 180_f32.to_radians(),
             burst: (26, 48),
             rest: (6, 12),
             fire_cone: 0.009,
             engage_range: 90.0,
             desired_distance: 34.0,
-            recoil_control: 16.0,
+            recoil_control: 12.0,
         },
     }
 }
@@ -510,8 +550,7 @@ fn range_aim_scale(dist: f32, params: &Params) -> f32 {
 
 fn yaw_offset(from_yaw: f32, to_vec: Vec3) -> f32 {
     let target_yaw = (-to_vec.x).atan2(-to_vec.z);
-    let pi = std::f32::consts::PI;
-    ((target_yaw - from_yaw + pi).rem_euclid(std::f32::consts::TAU) - pi).abs()
+    angle_delta(from_yaw, target_yaw).abs()
 }
 
 impl Bot {
@@ -563,6 +602,10 @@ impl Bot {
             stuck_ticks: 0,
             last_feet: Vec3::ZERO,
             smoke: Vec::new(),
+            visibility: Visibility {
+                clear: crate::weather::FOG_START,
+                limit: f32::INFINITY,
+            },
             trip: None,
             patrol_to: None,
             nav_failures: 0,
@@ -582,8 +625,9 @@ impl Bot {
         }
     }
 
-    /// Sets the smoke clouds the next [`Bot::think`] cannot see through.
-    pub fn see_smoke(&mut self, clouds: &[Smoke]) {
+    /// Use the same weather and smoke as the players for the next tick.
+    pub(crate) fn see_conditions(&mut self, visibility: Visibility, clouds: &[Smoke]) {
+        self.visibility = visibility;
         self.smoke.clear();
         self.smoke.extend_from_slice(clouds);
     }
@@ -1115,6 +1159,12 @@ impl Bot {
         self.move_unsettle = settle_toward(self.move_unsettle, gait_unsteadiness(me));
         let (desired_yaw, desired_pitch, aim_point, los, dist) =
             self.aim_target(me, target.as_ref(), &params);
+        // An explicit squad mark may be on the wall itself.
+        let (desired_yaw, desired_pitch) = if los || (target.is_none() && self.attack.is_some()) {
+            (desired_yaw, desired_pitch)
+        } else {
+            open_sightline(map, me, desired_yaw, desired_pitch)
+        };
         // Each step sways the muzzle, whatever the bot's skill (#540). Like
         // recoil climb, the sway is not something the bot waits out: it
         // fires on its sense of the aim, so rounds leave mid-sway.
@@ -1129,15 +1179,14 @@ impl Bot {
             (me.yaw, me.pitch)
         } else {
             self.turn_delay = 0.0;
-            let yaw = step_angle(me.yaw, desired_yaw, max_delta);
-            let pitch_delta = (desired_pitch - me.pitch).clamp(-max_delta, max_delta);
-            let pitch = (me.pitch + pitch_delta).clamp(-1.47, 1.47);
+            // Looking up while turning shares the same angular speed budget.
+            let delta = Vec2::new(angle_delta(me.yaw, desired_yaw), desired_pitch - me.pitch)
+                .clamp_length_max(max_delta);
+            let yaw = me.yaw + delta.x;
+            let pitch = (me.pitch + delta.y).clamp(-1.47, 1.47);
             (yaw, pitch)
         };
-        let yaw_step = {
-            let pi = std::f32::consts::PI;
-            ((yaw - me.yaw + pi).rem_euclid(std::f32::consts::TAU) - pi).abs()
-        };
+        let yaw_step = angle_delta(me.yaw, yaw).abs();
         self.turn_unsettle = (self.turn_unsettle * (-3.2 * DT).exp() + yaw_step * 0.45).min(0.65);
 
         let forward = forward_vec(yaw, pitch);
@@ -1460,6 +1509,9 @@ impl Bot {
             if view_dot < 0.42 {
                 continue;
             }
+            let Some(fog_delay) = self.visibility.delay(dist) else {
+                continue;
+            };
             let Some(screen) = foliage_screen(map, &self.smoke, eye, opp) else {
                 continue;
             };
@@ -1472,7 +1524,8 @@ impl Bot {
                 .is_none_or(|seen| now.wrapping_sub(seen) > 5);
             if fresh {
                 // Distant or low-profile opponents require continuous visual detection time (#125).
-                let spot_secs = spot_time_secs(&params, dist, view_dot, opp) + 0.45 * screen;
+                let spot_secs =
+                    spot_time_secs(&params, dist, view_dot, opp) + 0.45 * screen + fog_delay;
                 if spot_secs > 0.0 {
                     let step = DT / spot_secs;
                     let progress = if let Some(s) = self.spotting.iter_mut().find(|s| s.id == *id) {
@@ -2312,11 +2365,7 @@ impl Bot {
     /// ones stay on (#320).
     fn recoil_climb(&mut self, me: &Player, params: &Params) -> Vec2 {
         if let Some(last) = self.last_aim.take() {
-            let pi = std::f32::consts::PI;
-            let push = Vec2::new(
-                (me.yaw - last.x + pi).rem_euclid(std::f32::consts::TAU) - pi,
-                me.pitch - last.y,
-            );
+            let push = Vec2::new(angle_delta(last.x, me.yaw), me.pitch - last.y);
             // A respawn or a scripted turn is not recoil.
             if push.length() < 0.05 {
                 self.climb += push;
@@ -2325,11 +2374,12 @@ impl Bot {
         if me.health.hp == 0 {
             self.climb = Vec2::ZERO;
         }
-        // Off the trigger the bot settles its aim twice as fast. The first
-        // rounds of a burst are held down well; from 0.1 s to 0.6 s of held
-        // trigger (rounds 2 to 7 or so) the control fades to a fifth.
+        // Give the first kick time to register before correcting it.
+        // Control fades to a fifth between 0.1 and 0.6 s of sustained fire.
         let control = if self.held <= 0. {
             2. * params.recoil_control
+        } else if self.held < 0.04 {
+            0.
         } else {
             let fade = ((self.held - 0.1) / 0.5).clamp(0., 1.);
             params.recoil_control * (1. - 0.8 * fade * fade * (3. - 2. * fade))
@@ -2638,15 +2688,47 @@ fn forward_vec(yaw: f32, pitch: f32) -> Vec3 {
     Quat::from_rotation_y(yaw) * Quat::from_rotation_x(pitch) * Vec3::NEG_Z
 }
 
-fn step_angle(current: f32, target: f32, max_delta: f32) -> f32 {
+/// A patrol order or sound can point straight into a nearby wall (#965).
+/// Keep the destination, but watch the approach around it while travelling.
+fn open_sightline(map: &Range, me: &Player, yaw: f32, pitch: f32) -> (f32, f32) {
+    let eye = me.eye();
+    let Some(hit) = map.ray(eye, forward_vec(yaw, pitch), 4.) else {
+        return (yaw, pitch);
+    };
+    if map.doors().iter().any(|door| door.solid == hit.surface) {
+        return (yaw, pitch);
+    }
+    // Prefer the direction of travel, then scan both sides of the obstruction.
+    let moving = me.speed.xz();
+    if moving.length_squared() > 0.25 {
+        let heading = (-moving.x).atan2(-moving.y);
+        if map.ray(eye, forward_vec(heading, 0.), 6.).is_none() {
+            return (heading, 0.);
+        }
+    }
+    // A small room may have no six-metre view. Keep the longest one there.
+    let mut best = (eye.distance_squared(hit.point), yaw);
+    for offset in [45_f32, -45., 90., -90., 135., -135., 180.] {
+        let heading = yaw + offset.to_radians();
+        let Some(wall) = map.ray(eye, forward_vec(heading, 0.), 6.) else {
+            return (heading, 0.);
+        };
+        let distance = eye.distance_squared(wall.point);
+        if distance > best.0 {
+            best = (distance, heading);
+        }
+    }
+    (best.1, 0.)
+}
+
+fn angle_delta(current: f32, target: f32) -> f32 {
     let tau = std::f32::consts::TAU;
     let pi = std::f32::consts::PI;
     let raw = target - current;
     if !raw.is_finite() {
-        return current;
+        return 0.;
     }
-    let wrapped = (raw + pi).rem_euclid(tau) - pi;
-    current + wrapped.clamp(-max_delta, max_delta)
+    (raw + pi).rem_euclid(tau) - pi
 }
 
 /// Whether covering fire from `eye` at where `target` was last seen lands
@@ -3942,6 +4024,21 @@ mod tests {
     }
 
     #[test]
+    fn even_an_expert_needs_time_to_correct_the_first_kick() {
+        let mut bot = fresh(5);
+        let me = Player {
+            pitch: 0.012,
+            ..default()
+        };
+        bot.last_aim = Some(Vec2::ZERO);
+        bot.held = DT;
+        assert_eq!(bot.recoil_climb(&me, &params_for(5)).y, me.pitch);
+        bot.held = 0.1;
+        let corrected = bot.recoil_climb(&me, &params_for(5)).y;
+        assert!(corrected > me.pitch * 0.8 && corrected < me.pitch);
+    }
+
+    #[test]
     fn sustained_fire_climbs_off_the_target_but_short_bursts_stay_on() {
         // Bots used to cancel every round's climb within a tick, so the
         // eighth round of a burst landed as tight as the second (#320).
@@ -4048,7 +4145,8 @@ mod tests {
             ..Default::default()
         };
         bot.hear(&map, &me, 9, vec3(-2., 1.5, 25.));
-        for _ in 0..64 {
+        // Allow for the hearing delay plus a 180° turn at 130°/s.
+        for _ in 0..108 {
             let out = bot.think(&map, &mut Nav::default(), &me, &[]);
             assert!(!out.fire && !out.aim);
             me.yaw = out.yaw;
@@ -4065,7 +4163,8 @@ mod tests {
         let mut bot = fresh(3);
         bot.hear_step(&map, &me, 9, vec3(0., 0.2, 8.), 12.);
         let mut nav = Nav::default();
-        for _ in 0..64 {
+        // Allow for the hearing delay plus a 180° turn at 130°/s.
+        for _ in 0..108 {
             let cmd = bot.think(&map, &mut nav, &me, &[]);
             assert!(!cmd.fire && !cmd.aim);
             me.yaw = cmd.yaw;
@@ -4182,15 +4281,90 @@ mod tests {
         let mut cloud = crate::sim::Smoke::new(vec3(-2., 0., -12.));
         let mut bot = fresh(5);
         cloud.age = 5.;
-        bot.see_smoke(&[cloud]);
+        bot.see_conditions(Visibility::new(&map, Environment::default()), &[cloud]);
         for _ in 0..64 {
             let out = bot.think(&map, &mut Nav::default(), &me, &[(1, &target)]);
             assert!(!out.aim && !out.fire, "the bot saw through the smoke");
         }
         cloud.age = crate::sim::SMOKE_SECONDS - 0.5;
-        bot.see_smoke(&[cloud]);
+        bot.see_conditions(Visibility::new(&map, Environment::default()), &[cloud]);
         let out = bot.think(&map, &mut Nav::default(), &me, &[(1, &target)]);
         assert!(out.aim, "thin smoke no longer hides the target");
+    }
+
+    #[test]
+    fn a_bot_holding_a_corner_watches_the_open_approach() {
+        let mut map = open_field();
+        map.block("wall", vec3(0., 2., -1.), vec3(20., 4., 0.2), 0);
+        map.block("wall", vec3(1., 2., 0.), vec3(0.2, 4., 20.), 0);
+        let mut me = Player::default();
+        let mut bot = fresh(3);
+        // A persistent radar cue beyond the corner must not pin the gaze.
+        bot.map_cue = Some(Vec2::new(8., -8.));
+        let mut nav = Nav::default();
+        for _ in 0..128 {
+            let cmd = bot.think(&map, &mut nav, &me, &[]);
+            assert!(!cmd.fire);
+            me.yaw = cmd.yaw;
+            me.pitch = cmd.pitch;
+        }
+        assert!(
+            map.ray(me.eye(), forward_vec(me.yaw, me.pitch), 6.)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn spotting_distance_follows_the_maps_rendered_fog() {
+        let mut map = open_field();
+        map.5.environment = Some(crate::sim::maps::MapEnvironment {
+            fog_start: Some(19.),
+            fog_end: Some(130.),
+            ..default()
+        });
+        let vis = Visibility::new(&map, Environment::default());
+        let curve = Atmosphere::of_map(map.5.environment.as_ref())
+            .fog_curve()
+            .unwrap();
+        assert_eq!(vis.delay(19.), Some(0.));
+        assert!(vis.delay(55.).unwrap() > 0.);
+        assert!((curve.haze(vis.limit)[1] - 0.65).abs() < 0.001);
+        assert!(vis.delay(74.).is_none());
+    }
+
+    #[test]
+    fn dense_fog_breaks_visual_contact_until_the_weather_clears() {
+        let map = open_field();
+        let me = Player::default();
+        let target = Player {
+            feet: vec3(0., 0., -32.),
+            ..default()
+        };
+        let mut bot = fresh(5);
+        let mut nav = Nav::default();
+        for (weather, visible) in [
+            (crate::weather::Weather::Clear, true),
+            (crate::weather::Weather::DenseFog, false),
+            (crate::weather::Weather::Clear, true),
+        ] {
+            bot.see_conditions(
+                Visibility::new(
+                    &map,
+                    Environment {
+                        weather,
+                        ..default()
+                    },
+                ),
+                &[],
+            );
+            for _ in 0..128 {
+                let cmd = bot.think(&map, &mut nav, &me, &[(1, &target)]);
+                if !visible {
+                    assert!(!cmd.aim && !cmd.fire && bot.callouts().next().is_none());
+                }
+            }
+            assert_eq!(bot.engaging().is_some(), visible);
+        }
     }
 
     #[test]
@@ -4214,6 +4388,8 @@ mod tests {
             let pi = std::f32::consts::PI;
             ((to - me.yaw + pi).rem_euclid(std::f32::consts::TAU) - pi).abs()
         };
+        let rotation = Vec2::new(delta(b.yaw), b.pitch - me.pitch).length();
+        assert!(rotation <= std::f32::consts::PI * DT + 1e-6);
         assert!(
             delta(b.yaw) > delta(a.yaw),
             "expert {} vs rookie {}",
