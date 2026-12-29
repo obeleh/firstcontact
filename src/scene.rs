@@ -7033,11 +7033,13 @@ mod tests {
             let mut matching = scene.nodes().filter(|n| n.name() == Some(id.as_str()));
             let node = matching.next().expect("a root node for each pile");
             assert!(matching.next().is_none());
-            let primitive_count = node.mesh().unwrap().primitives().count();
-            assert!(
-                primitive_count >= 3,
-                "{id} needs log faces, bark and stakes"
-            );
+            let mesh = node.mesh().unwrap();
+            let materials: Vec<_> = mesh
+                .primitives()
+                .filter_map(|p| p.material().name())
+                .collect();
+            assert!(materials.contains(&"board"), "{id} needs sides and stakes");
+            assert!(materials.contains(&"end"), "{id} needs cut faces");
         }
     }
 
