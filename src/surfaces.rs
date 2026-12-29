@@ -189,6 +189,7 @@ pub struct SurfaceMaps {
     fabric: Option<(Handle<Image>, Handle<Image>)>,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn enhance_surfaces(
     mut state: ResMut<SurfaceMaps>,
     stream: Res<texture_stream::Stream>,
@@ -196,6 +197,8 @@ pub fn enhance_surfaces(
     mut images: ResMut<Assets<Image>>,
     mut mat_events: MessageReader<AssetEvent<StandardMaterial>>,
     mut img_events: MessageReader<AssetEvent<Image>>,
+    map_details: Query<(&MeshMaterial3d<StandardMaterial>, &ChildOf)>,
+    detail_layers: Query<(), With<scene::DetailLayer>>,
 ) {
     // Reattach the cached maps if a second scene replaced the material.
     let mut dirty = foliage::asset_changes(&mut mat_events, &mut state.processed_materials);
@@ -262,6 +265,14 @@ pub fn enhance_surfaces(
         })
         .map(|(id, _)| id)
         .collect();
+    // Map decorations are sized by scaling a unit mesh, so a kit finish
+    // would stretch across the whole part: brushed metal turned car glass
+    // into rippling water and ripstop striped stone plinths.
+    let decorations: HashSet<AssetId<StandardMaterial>> = map_details
+        .iter()
+        .filter(|(_, parent)| detail_layers.contains(parent.parent()))
+        .map(|(material, _)| material.id())
+        .collect();
 
     for mat_id in candidates {
         let (base_tex, metallic, roughness) = match materials.get(mat_id) {
@@ -276,7 +287,9 @@ pub fn enhance_surfaces(
         // 1. Untextured kit materials: metallic rifle hardware gets brushed gunmetal;
         // matte soldier uniforms/vests/gloves get ripstop fabric weave.
         if base_tex.is_none() {
-            if let Some(mut mat) = materials.get_mut(mat_id) {
+            if !decorations.contains(&mat_id)
+                && let Some(mut mat) = materials.get_mut(mat_id)
+            {
                 if metallic >= 0.35 {
                     mat.normal_map_texture = Some(gunmetal.0.clone());
                     if mat.metallic_roughness_texture.is_none() {
