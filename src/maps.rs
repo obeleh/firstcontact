@@ -6746,6 +6746,90 @@ mod waldau_tests {
     }
 
     #[test]
+    fn pass_five_cover_closes_the_sniper_lanes() {
+        let (_, map) = waldau();
+        let eye = |u: f32, v: f32, floor: f32| {
+            let (x, z) = plan(u, v);
+            vec3(x, floor + 1.6, z)
+        };
+        // (from, to): the NW plateau into the town hall square, the
+        // defenders' courtyard down the east street, the S5 foot through
+        // the Schranne, the north courtyard under the Wehrgang to the fork,
+        // the terrace along the tier edge to the west street, and the
+        // market's diagonal from the town hall's east side.
+        for (a, b) in [
+            (eye(-71., 51., HIGH), eye(-22., -18., MID)),
+            (eye(-74., 54., HIGH), eye(-14., -26., MID)),
+            (eye(24., 49., HIGH), eye(30., -21., MID)),
+            (eye(-34.5, 36., MID), eye(-27., -36., MID)),
+            (eye(6., 74., HIGH), eye(-6., -36., MID)),
+            (eye(36., 44., HIGH), eye(-72., 39., MID)),
+            (eye(-12., -24., MID), eye(-66., 14., MID)),
+        ] {
+            let d = b - a;
+            assert!(map.ray(a, d.normalize(), d.length()).is_some(), "{a} sees {b}");
+        }
+        // The bearer under the Wehrgang still clears a standing walker on the R4 ramp.
+        let ramp = walk(&map, 0., 24., (0., 1.), 4.);
+        assert!(-ramp.x > 33., "stopped under the Wehrgang at {ramp}");
+    }
+
+    #[test]
+    fn pass_five_opens_lofts_a_cellar_hatch_and_a_winery_side_door() {
+        let (file, map) = waldau();
+        // Three houses open a loft over a lane: a ladder from the room up
+        // onto the boards, 3.9 m over the floor.
+        for (u, v, tier) in [(19., -20., MID), (-44., 32., MID), (37., -27., LOW)] {
+            let (hx, hz) = plan(u, v);
+            let ladder = file
+                .ladders
+                .iter()
+                .find(|l| vec2(l.pos[0] - hx, l.pos[2] - hz).length() < 9. && (l.height - 3.9).abs() < 0.05)
+                .unwrap_or_else(|| panic!("no loft ladder at ({u}, {v})"));
+            let n = vec2(ladder.normal[0], ladder.normal[1]);
+            let mut p = Player {
+                feet: vec3(ladder.pos[0] + n.x * 0.45, tier + 0.03, ladder.pos[2] + n.y * 0.45),
+                yaw: n.x.atan2(n.y),
+                ..Default::default()
+            };
+            for _ in 0..(4. / crate::net::DT) as usize {
+                p.walk(&map, vec2(0., -1.), false, crate::net::DT);
+            }
+            assert!((p.feet.y - (tier + 3.9)).abs() < 0.1, "loft at ({u}, {v}) ended at {}", p.feet);
+            assert!(map.fits(p.feet, STAND_HEIGHT), "no headroom on the loft at ({u}, {v})");
+        }
+        // The cellar gallery's light shaft is a hatch: from the step under
+        // it a ladder climbs onto the terrace.
+        let (x, z) = plan(61., 6.4);
+        let mut p = Player {
+            feet: vec3(x, LOW + 0.33, z),
+            yaw: (1f32).atan2(0.),
+            ..Default::default()
+        };
+        for _ in 0..(5. / crate::net::DT) as usize {
+            p.walk(&map, vec2(0., -1.), false, crate::net::DT);
+        }
+        assert!(p.feet.y > HIGH - 0.05 && -p.feet.x > 7., "shaft ladder ended at {}", p.feet);
+        // From the hatch the winery's new east doorway is a short walk.
+        let door = walk(&map, 61., 21., (-1., 0.), 3.);
+        assert!(-door.z < 56.5 && door.y > HIGH - 0.1, "the east doorway is closed: {door}");
+        // The laid-up boats stand no higher than a crouching man.
+        for (u, v) in [(48., -26.), (55.5, -27.5), (72., -41.)] {
+            let (bx, bz) = plan(u, v);
+            let hull: Vec<_> = file
+                .solids
+                .iter()
+                .filter(|s| vec2(s.pos[0] - bx, s.pos[2] - bz).length() < 2.6 && s.pos[1] < LOW + 2.)
+                .collect();
+            assert!(hull.len() >= 3, "{} boat solids at ({u}, {v})", hull.len());
+            for s in hull {
+                let top = s.pos[1] + s.size[1] / 2.;
+                assert!(top <= LOW + 1.76, "boat top {top} at ({u}, {v})");
+            }
+        }
+    }
+
+    #[test]
     fn the_winery_stairs_are_the_steep_shortcut() {
         let (file, _) = waldau();
         // Find the longest single flight: its steps rise 0.3 m on 0.32 m treads.
@@ -6798,8 +6882,8 @@ mod waldau_tests {
         // Solid houses: a closed body and a pitched roof over it.
         let roofs = file.solids.iter().filter(|s| s.name == "roof").count();
         assert!(roofs >= 25, "{roofs} roofs");
-        let (x, z) = plan(19., -20.);
-        assert!(!map.fits(vec3(x, MID, z), STAND_HEIGHT));
+        let (x, z) = plan(-68., 2.);
+        assert!(!map.fits(vec3(x, MID + 0.5, z), STAND_HEIGHT));
     }
 
     #[test]
