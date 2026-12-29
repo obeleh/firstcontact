@@ -6839,6 +6839,9 @@ mod temple_tests {
             .models
             .iter()
             .filter(|m| matches!(m.name, Model::Pagoda5 | Model::Pagoda3))
+            // The defenders' landmark behind the north court sits on the
+            // hillside, not on a ridge terrace.
+            .filter(|m| m.pos[0].abs().max(m.pos[2].abs()) > 100.)
             .collect();
         assert_eq!(pagodas.len(), 6);
         for name in [Model::Pagoda5, Model::Pagoda3] {

@@ -23,12 +23,17 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
         dot(xz, vec2(-5.3, 3.8)) + drift.y * 1.8,
         dot(xz, vec2(1.9, 12.3)) + drift.x + drift.y
     ) + globals.time * vec3(1.75, -1.32, 2.54));
-    let slope = wavefronts.xy * 0.044 + wavefronts.z * vec2(0.012, 0.027);
+    let slope = (wavefronts.xy * 0.044 + wavefronts.z * vec2(0.012, 0.027)) * select(1.0, 0.55, far.w < 1.0);
     let enclosed = far.w < 1.0;
     // Under trees the fine normal texture lit the brook as grey gravel at
     // grazing angles: light it through the long waves only.
     if enclosed {
         pbr.N = normalize(vec3(slope.x, 1., slope.y));
+        // The tiled caustics read as white squiggles painted on the brook:
+        // seen through the water the bed is a dim olive-brown, broken only
+        // into broad patches of stone and silt.
+        let bed = 0.5 + 0.5 * sin(xz.x * 0.9 + sin(xz.y * 0.7) * 1.6) * sin(xz.y * 1.1 - xz.x * 0.4);
+        pbr.material.base_color = vec4(mix(vec3(0.11, 0.115, 0.075), vec3(0.2, 0.19, 0.13), bed), pbr.material.base_color.a);
     }
     let lit = apply_pbr_lighting(pbr);
     let surface = normalize(pbr.N + vec3(slope.x, 0., slope.y));
@@ -49,10 +54,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
         if enclosed {
             // The canopy over a valley brook is broken: bright sky shows in
             // its gaps, mirrored as pale patches that ripple with the water.
-            let proj = ray.xz / max(ray.y, 0.08) + slope * 9.0;
+            let proj = ray.xz / max(ray.y, 0.08) + slope * 3.0;
             let leaves = sin(proj.x * 2.3 + sin(proj.y * 1.7)) * sin(proj.y * 2.9 + sin(proj.x * 1.3));
             let gaps = smoothstep(0.25, 0.8, leaves) * smoothstep(0.1, 0.45, ray.y);
-            sky = mix(sky, vec3(0.6, 0.72, 0.8), gaps * daylight * 0.8);
+            sky = mix(sky, vec3(0.6, 0.72, 0.8), gaps * daylight * 0.4);
         }
         let glint = saturate(dot(ray, lights.directional_lights[0].direction_to_light));
         // A brook under trees catches only a narrow, broken sun path.

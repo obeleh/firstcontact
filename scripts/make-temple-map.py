@@ -108,7 +108,7 @@ def W(u, v):
 IDENTITY = [0.0, 0.0, 0.0, 1.0]
 # Weathered granite blocks (granite texture, regraded to pale grey): each
 # block its own shade of lichened grey.
-GRANITE_TONES = (0x98A0A2, 0x86907F, 0x9EA09C, 0x8A908E, 0x949DA0)
+GRANITE_TONES = (0x868C88, 0x737A6C, 0x92948A, 0x7A807E, 0x8A8E84)
 PERIOD = {"concrete": 3.0, "plaster": 2.6, "roof_tile": 1.6, "wood": 1.4, "planks": 2.0, "sandstone": 2.6,
           "cobblestone": 2.4, "soil": 6.0, "paving": 2.6, "marble": 2.0, "granite": 1.5}
 
@@ -361,6 +361,14 @@ def boulder(u, v, s, seed, heading=None):
             u, v = cu + nu * need, cv + nv * need
     r = rand_stream(seed)
     y = ground(u, v)
+    # No mantle perch: a top within a ledge climb of the ground beside it
+    # stands clear of the climb instead, a head-high stone.
+    for _ in range(3):
+        ring_ = [ground(u + d_ * math.cos(a_), v + d_ * math.sin(a_))
+                 for d_ in (0.55 * s + 0.2, 0.68 * s + 0.5) for a_ in [k_ * math.pi / 8 for k_ in range(16)]]
+        lo_, hi_ = min(ring_), max(ring_)
+        if y + 0.74 * s - lo_ > 0.7 and y + 0.74 * s - hi_ < 1.22:
+            s = (hi_ + 1.22 - y) / 0.74
     x, z = W(u, v)
     # Each stone sits a little askew in the moss, its own proportions and
     # shade of weathered grey, and wears a thick, draped cap of moss that
@@ -1791,8 +1799,8 @@ def ruin_wall(u0, v0, u1, v1, h, seed, min_frac=0.55, thin=True):
         core_top = y - 0.3 + cys[-1] - 0.16
 
         # Thin enough that no block's face, slumped and turned, dips behind it.
-        deco("box", (cx, (y - 0.3 + core_top) / 2, cz), (seg_len - 0.04, core_top - y + 0.3, 0.42), 0x666A62, 1.0,
-             rot=yaw_q(psi), texture="concrete", repeats=(seg_len / 0.7, 1.5, 0.2))
+        deco("box", (cx, (y - 0.3 + core_top) / 2, cz), (seg_len - 0.04, core_top - y + 0.3, 0.42), 0x45473F, 1.0,
+             rot=yaw_q(psi), texture="granite", repeats=(seg_len / 1.0, 1.5, 0.2))
         # Moss along the broken top and a damp, mossy grime band at the foot.
         # Earth and moss washed against the foot, burying the lowest joint.
         deco("sphere", (cx, y - 0.08, cz), (seg_len + 0.5, 0.3, 1.2), 0x5C6E3E, 1.0, rot=yaw_q(psi),
@@ -1855,13 +1863,14 @@ def _tsuiji(u0, v0, u1, v1, seed, h=2.4):
         seg = math.hypot(xb - xa, zb - za) + 0.03
         nx, nz = math.sin(psi), math.cos(psi)  # across the wall
         top = y + h
-        solid("stone", (cx, (y - 0.6 + top + 0.2) / 2, cz), (seg, top + 0.2 - y + 0.6, 0.8), yaw,
+        # Up to the ridge tiles: no head shows over a coping a round passes through.
+        solid("stone", (cx, (y - 0.6 + top + 0.38) / 2, cz), (seg, top + 0.38 - y + 0.6, 0.8), yaw,
               collision_only=True)
         HARD.append((um, vm, seg / 2 + 0.4))
         FOOT.append((um, vm))
         # Footing of dressed stone, buried at the foot.
         deco("box", (cx, y - 0.1, cz), (seg + 0.02, 1.0, 0.96), (0x8E8C7E, 0x85857A, 0x96927F)[k % 3], 0.95,
-             rot=yaw, texture="concrete", repeats=(seg / 0.7, 1.4, 1.4))
+             rot=yaw, texture="granite", repeats=(seg / 1.0, 1.0, 1.0))
         # The plastered clay body, its tone drifting from bay to bay.
         body_h = top - (y + 0.4)
         # Weathered lime render over the clay, its tone drifting from bay
@@ -2116,8 +2125,8 @@ def plinth(u0, u1, v0, v1, top, seed, name="stone"):
     cx, cz = (x0 + x1) / 2, (z0 + z1) / 2
     su, sv = u1 - u0, v1 - v0
     solid(name, (cx, (yb + yt) / 2, cz), (sv, yt - yb, su), collision_only=True)
-    deco("box", (cx, (yb + yt) / 2, cz), (sv - 0.08, yt - yb - 0.02, su - 0.08), 0x666A62, 1.0,
-         texture="concrete", repeats=(sv / 0.7, (yt - yb) / 0.7, su / 0.7))
+    deco("box", (cx, (yb + yt) / 2, cz), (sv - 0.08, yt - yb - 0.02, su - 0.08), 0x45473F, 1.0,
+         texture="granite", repeats=(sv / 1.0, (yt - yb) / 1.0, su / 1.0))
     # Faces: along plan u (heading east, psi=pi/2 in world) and along plan v.
     for vv in (v0, v1):
         fx, fz = W((u0 + u1) / 2, vv)
@@ -2159,8 +2168,8 @@ def steps(u, v, du, dv, width, top, rise=0.3, run=0.42):
         if du:
             sx, sz = width, run
         solid("stair", (x, (yb + yt) / 2, z), (sx, yt - yb, sz), collision_only=True)
-        deco("box", (x, (yb + yt) / 2, z), (sx, yt - yb, sz), (0xB2B6A2, 0xA4AA94)[k % 2], 0.96, texture="concrete",
-             repeats=(sx / 0.7, (yt - yb) / 0.7, sz / 0.7))
+        deco("box", (x, (yb + yt) / 2, z), (sx, yt - yb, sz), GRANITE_TONES[k % 5], 0.96, texture="granite",
+             repeats=(sx / 1.0, (yt - yb) / 1.0, sz / 1.0))
         deco("box", (x, yt + 0.006, z), (sx * 0.98, 0.012, sz * 0.4), 0x7E8A5A, 1.0, texture="soil",
              repeats=(0.2, 0.05, 0.1), opacity=0.5)
 
@@ -2178,8 +2187,8 @@ def parapet(u0, v0, u1, v1, y, h, seed):
     solid("stone", (cx, y + h / 2, cz), (L, h, 0.45), yaw_q(psi), collision_only=True)
     # The core only fills the joints: kept under the top course, so no flat
     # grey strip shows along the coping.
-    deco("box", (cx, y + (h - 0.2) / 2, cz), (L - 0.06, h - 0.2, 0.3), 0x666A62, 1.0, rot=yaw_q(psi),
-         texture="concrete", repeats=(L / 0.7, (h - 0.2) / 0.7, 0.5))
+    deco("box", (cx, y + (h - 0.2) / 2, cz), (L - 0.06, h - 0.2, 0.3), 0x45473F, 1.0, rot=yaw_q(psi),
+         texture="granite", repeats=(L / 1.0, (h - 0.2) / 1.0, 0.5))
     masonry(cx, y, cz, psi, L, h, 0.45, seed)
 
 
@@ -2474,8 +2483,8 @@ def shrine_room(u0, u1, v0, v1, seed):
     cx, cz = (x0 + x1) / 2, (z0 + z1) / 2
     top = yt + 0.35
     solid("stone", (cx, yt + 0.175, cz), (v1 - v0 + 0.2, 0.35, u1 - u0 + 0.2), collision_only=True)
-    deco("box", (cx, yt + 0.175, cz), (v1 - v0 + 0.2, 0.35, u1 - u0 + 0.2), 0x8E9086, 0.96, texture="concrete",
-         repeats=((v1 - v0) / 0.7, 0.5, (u1 - u0) / 0.7))
+    deco("box", (cx, yt + 0.175, cz), (v1 - v0 + 0.2, 0.35, u1 - u0 + 0.2), 0x868C88, 0.96, texture="granite",
+         repeats=((v1 - v0) / 1.0, 0.35, (u1 - u0) / 1.0))
     deco("box", (cx, top + 0.01, cz), (v1 - v0, 0.03, u1 - u0), 0xA8AC96, 0.95, texture="paving",
          repeats=((v1 - v0) / 2.6, 0.02, (u1 - u0) / 2.6))
     deco("box", (cx, yt - 0.02, cz), (v1 - v0 - 0.8, 0.05, u1 - u0 - 0.8), CEDAR_DARK, 0.9, texture="wood",
@@ -2663,6 +2672,16 @@ for sv in (1, -1):
     ruin_wall(43.2, 14.0 * sv, 45.8, 14.0 * sv, 2.3, 732 + (sv < 0), 0.95, thin=False)
     ruin_wall(44.2, 7.0 * sv, 46.8, 7.0 * sv, 2.3, 734 + (sv < 0), 0.95, thin=False)
     boulder(-40.0, 35.0 * sv, 1.7, 1706)
+    # The weir gaps lined up into a 130 m line down the stream valley.
+    ruin_wall(-50.0, 6.0 * sv, -47.5, 6.0 * sv, 2.6, 746 + (sv < 0), 0.97, thin=False)
+    # Standing cover halfway up the centre approach.
+    _sx, _sz = W(-7.0, 38.0 * sv)
+    _sy = ground(-7.0, 38.0 * sv)
+    solid("stone", (_sx, _sy + 0.7, _sz), (0.9, 1.8, 0.5), yaw_q(0.0), collision_only=True)
+    HARD.append((-7.0, 38.0 * sv, 0.9))
+    deco("box", (_sx, _sy + 0.75, _sz), (0.86, 1.6, 0.46), GRANITE_TONES[1], 0.96, texture="granite", repeats=(0.9, 1.6, 0.5))
+    deco("box", (_sx, _sy + 1.6, _sz), (1.0, 0.12, 0.6), GRANITE_TONES[3], 0.96, texture="granite", repeats=(1.0, 0.1, 0.6))
+    deco("sphere", (_sx, _sy - 0.03, _sz), (1.4, 0.09, 1.0), 0x5A6236, 1.0, texture="soil", repeats=(0.3, 0.05, 0.3), opacity=0.7)
     ruin_wall(-41.5, 31.0 * sv, -39.0, 31.0 * sv, 2.2, 738 + (sv < 0), 0.97, thin=False)
     ruin_wall(-9.7, 27.0 * sv, -7.3, 27.0 * sv, 2.2, 740 + (sv < 0), 0.97, thin=False)
     # The rear zones fired on the hill through the bamboo past the court
@@ -2735,24 +2754,13 @@ for zf in (7.0, -7.0):
 # north court, outside the playable ground, its roofs above every wall so
 # a player in the middle can tell north from south (the torii marks the
 # south). Visual only.
-_pu, _pv = 3.0, 82.0
+# The same detailed three-storey model as the ridge pagodas, smaller and
+# set on the highest ground of its footprint. Visual only.
+_pu, _pv = 3.0, 84.0
 _px, _pz = W(_pu, _pv)
-_py = ground(_pu, _pv) - 0.3
-deco("box", (_px, _py + 0.7, _pz), (7.0, 1.4, 7.0), 0x8E8C7E, 0.95, texture="concrete", repeats=(10, 2, 10))
-_y = _py + 1.4
-for _k, (_half, _h) in enumerate(((2.6, 3.0), (2.2, 2.6), (1.8, 2.3))):
-    # Aged vermilion timber walls, the lacquer gone brown, under deep eaves.
-    deco("box", (_px, _y + _h / 2, _pz), (2 * _half, _h, 2 * _half), (0x7A4232, 0x74402F, 0x7A4232)[_k], 0.9,
-         texture="wood", repeats=(2 * _half / 1.4, _h / 1.4, 2 * _half / 1.4))
-    _y += _h
-    # Each roof a stepped stack of tiled slabs: a wide, thin eave and a
-    # narrower, heavier hip above it.
-    deco("box", (_px, _y + 0.1, _pz), (2 * _half + 2.8, 0.2, 2 * _half + 2.8), 0x3E4245, 0.8, texture="roof_tile",
-         repeats=((2 * _half + 2.8) / 1.6, 0.1, (2 * _half + 2.8) / 1.6))
-    deco("box", (_px, _y + 0.38, _pz), (2 * _half + 1.2, 0.36, 2 * _half + 1.2), 0x4A4F52, 0.8, texture="roof_tile",
-         repeats=((2 * _half + 1.2) / 1.6, 0.2, (2 * _half + 1.2) / 1.6))
-    _y += 0.56
-deco("cylinder", (_px, _y + 2.0, _pz), (0.22, 4.0, 0.22), 0x6B5A3A, 0.5, 0.6)  # the sorin spire, bronze gone brown
+_py = max(ground(_pu + a, _pv + b) for a in (-5, 0, 5) for b in (-5, 0, 5))
+models.append({"name": "pagoda3", "pos": [r4(_px), r4(_py), r4(_pz)], "rot": yaw_q(round(math.atan2(-_px, -_pz) / (math.pi / 2)) * (math.pi / 2)),
+               "scale": [0.8] * 3})
 
 print("overlaps:", OVERLAPS)
 
@@ -3398,9 +3406,9 @@ m = {
     # touch more green bounce so defenders under the roof stay readable.
     # The morning sun stands due east, 35 degrees up: across the north-south
     # mirror, so neither team attacks into it.
-    "environment": {"fog_color": 0xB7C4C6, "sky_tint": 0xFFE2B8, "fog_start": 110.0, "fog_end": 560.0,
+    "environment": {"fog_color": 0xB4C4D0, "sky_tint": 0xFFF0DC, "fog_start": 150.0, "fog_end": 720.0,
                     "ambient_brightness": 12200.0, "sun_illuminance": 96000.0,
-                    "sun_direction": [0.0, 0.57, -0.82], "sun_color": 0xFFD39A, "ambient_tint": 0xB6D4B8},
+                    "sun_direction": [0.0, 0.57, -0.82], "sun_color": 0xFFE0B4, "ambient_tint": 0xB2C4D8},
 }
 assert len(falls) <= 64, len(falls)
 # Mirror the art budgets the map tests hold the garden to.

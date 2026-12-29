@@ -4249,7 +4249,7 @@ pub(super) fn tiled_cylinder(mut mesh: Mesh, repeats: Vec2) -> Mesh {
 fn dressed_stone(size: Vec3, repeats: Vec3, plaster: bool) -> Mesh {
     use bevy::mesh::{Indices, PrimitiveTopology};
     let h = size * 0.5;
-    let r = (if plaster { 0.015f32 } else { 0.05 }).min(h.min_element() * 0.45);
+    let r = (if plaster { 0.015f32 } else { 0.022 }).min(h.min_element() * 0.45);
     let step = if plaster { 0.1 } else { 0.3 };
     let hash = |p: Vec3| {
         let q = (p * 37.).floor();
@@ -4266,20 +4266,20 @@ fn dressed_stone(size: Vec3, repeats: Vec3, plaster: bool) -> Mesh {
     let long = if size.x >= size.z { 0 } else { 2 };
     const GROOVE: f32 = 0.035;
     let rough = !plaster && size.y >= 0.25;
-    let bed: Option<f32> = (rough && size.y >= 0.55)
+    let bed: Option<f32> = (rough && size.y >= 0.42)
         .then(|| -h.y + size.y * (0.4 + 0.2 * hash(offset * 0.9 + Vec3::splat(4.1))));
     let row_cuts = |row: usize| -> Vec<f32> {
         if !rough {
             return Vec::new();
         }
-        let n = (size[long] / 0.8).round().max(1.) as usize;
+        let n = (size[long] / 0.55).round().max(1.) as usize;
         let shift = if row == 1 { 0.5 } else { 0. };
         (0..=n)
             .filter_map(|k| {
                 let f = (k as f32 + shift) / n as f32;
                 let jitter = (hash(offset + Vec3::new(k as f32 * 0.37, row as f32 * 0.91, 0.)) - 0.5) * 0.35 / n as f32;
                 let t = -h[long] + size[long] * (f + jitter);
-                (t > -h[long] + 0.25 && t < h[long] - 0.25).then_some(t)
+                (t > -h[long] + 0.18 && t < h[long] - 0.18).then_some(t)
             })
             .collect()
     };
@@ -4354,7 +4354,7 @@ fn dressed_stone(size: Vec3, repeats: Vec3, plaster: bool) -> Mesh {
                         0
                     };
                     let bite = if edge > 0.01 && !plaster {
-                        0.07 * hash(p).powi(2) + if corner >= 2 { 0.1 * hash(p * 0.7 + 3.) } else { 0. }
+                        0.035 * hash(p).powi(2) + if corner >= 2 { 0.05 * hash(p * 0.7 + 3.) } else { 0. }
                     } else {
                         0.
                     };
@@ -4375,7 +4375,7 @@ fn dressed_stone(size: Vec3, repeats: Vec3, plaster: bool) -> Mesh {
                     let mut tilt = Vec3::ZERO;
                     if rough && !(axis == 1 && sign < 0.) && edge < 0.5 {
                         let id = offset + Vec3::splat(k as f32 + 0.5);
-                        let amp = 0.04 * half_l.min(half_y * 1.5).min(0.5) / 0.5 * (0.6 + 0.8 * hash(id));
+                        let amp = 0.01 * half_l.min(half_y * 1.5).min(0.5) / 0.5 * (0.6 + 0.8 * hash(id));
                         let proud = 0.025 * (hash(id * 1.9 + 0.3) - 0.5);
                         // Along the block and across the face: up the row on
                         // the sides, across the block on the top.
@@ -4429,7 +4429,7 @@ fn dressed_stone(size: Vec3, repeats: Vec3, plaster: bool) -> Mesh {
                     let mut shade = (1. - 0.22 * edge - 0.18 * low) * (1.0 + 0.06 * drift);
                     if rough {
                         // Each false stone its own shade; dirt packed in the joints.
-                        shade *= (0.88 + 0.24 * hash(offset * 1.3 + Vec3::splat(k as f32 * 0.71 + 0.2))) * (1. - 0.45 * groove);
+                        shade *= (0.78 + 0.4 * hash(offset * 1.3 + Vec3::splat(k as f32 * 0.71 + 0.2))) * (1. - 0.6 * groove);
                     }
                     if plaster {
                         // Rain stains from the coping, one per 10 cm strip,
