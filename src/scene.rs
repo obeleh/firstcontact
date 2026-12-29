@@ -4305,7 +4305,9 @@ fn dressed_stone(size: Vec3, repeats: Vec3, plaster: bool) -> Mesh {
                     } else {
                         // A broad undulation of the dressed face over the
                         // tooling's millimetre grain.
-                        0.03 * (hash(p * 0.09 + 5.) - 0.5) + 0.012 * (hash(p * 0.31 + 5.) - 0.5)
+                        // Smooth, so no facet tilts into its own shadow.
+                        let w = p + offset;
+                        0.012 * (w.x * 3.7 + w.z * 2.3).sin() * (w.y * 3.1 - w.x * 1.9).sin()
                     };
                     let q = c + n * (r - bite + rise);
                     pos.push((q / size).to_array());
@@ -4326,7 +4328,12 @@ fn dressed_stone(size: Vec3, repeats: Vec3, plaster: bool) -> Mesh {
                         [n0.z * v.x, -v.y]
                     });
                     let low = 1. - ((p.y + h.y) / 0.18).clamp(0., 1.);
-                    let mut shade = (1. - 0.22 * edge - 0.18 * low) * (0.93 + 0.14 * hash(p * 0.13 + 2.));
+                    // A smooth drift of tone across the face: a per-vertex
+                    // random value, blended over the triangles, printed
+                    // hard-edged polygons on the stone.
+                    let w = p + offset;
+                    let drift = (w.x * 2.1 + w.y * 1.3).sin() * (w.z * 1.7 - w.y * 0.9).sin();
+                    let mut shade = (1. - 0.22 * edge - 0.18 * low) * (1.0 + 0.06 * drift);
                     if plaster {
                         // Rain stains from the coping, one per 10 cm strip,
                         // each running its own way down; damp at the foot;

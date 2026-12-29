@@ -400,7 +400,10 @@ def boulder(u, v, s, seed, heading=None):
         fx, fz = x + math.cos(ang) * 0.55 * s, z + math.sin(ang) * 0.48 * s
         cushion(fx, y - 0.05, fz, 0.9 + 0.5 * r(), 0.55 + 0.3 * r(), seed * 7 + k)
     solid("stone", (x, y + 0.37 * s - 0.2, z), (1.06 * s, 0.74 * s + 0.4, 0.84 * s), yaw, collision_only=True)
-    solid("stone", (x + ox, y - 0.05, z + oz), (0.62 * s, 0.6, 0.5 * s), yaw, collision_only=True)
+    # The flank rock's box is a step: beside a boulder too tall to climb
+    # from the ground it would make a perch, so only small stones keep it.
+    if 0.74 * s <= 1.0:
+        solid("stone", (x + ox, y - 0.05, z + oz), (0.62 * s, 0.6, 0.5 * s), yaw, collision_only=True)
     HARD.append((u, v, 0.75 * s))
 
 
@@ -1738,12 +1741,12 @@ def ruin_wall(u0, v0, u1, v1, h, seed, min_frac=0.55):
                 mid = (t0 + t1) / 2
                 face = (r() - 0.5) * 0.1
                 tone = (0x8A9090, 0x808786, 0x969A98, 0x777E7C, 0x8B9492)[int(r() * 5)]
-                bh = ch - 0.02 - (0.14 * r() if c == courses - 1 else 0)
+                bh = ch - 0.008 - (0.14 * r() if c == courses - 1 else 0)
                 # Each stone settled its own way: a slight roll and pitch,
                 # and turned end for end so the grain never repeats.
                 tilt = q_mul(yaw_q(psi + (r() - 0.5) * 0.08 + math.pi * (r() < 0.5)),
                              q_mul(ROT_Z((r() - 0.5) * 0.05), ROT_X((r() - 0.5) * 0.06)))
-                deco("box", (cx + ex * mid + nx * face, y - 0.3 + cys[c] + bh / 2 + 0.015, cz + ez * mid + nz * face),
+                deco("box", (cx + ex * mid + nx * face, y - 0.3 + cys[c] + bh / 2 + 0.004, cz + ez * mid + nz * face),
                      (t1 - t0 - 0.03, bh, 0.68 + 0.04 * r()), tone, 0.96, rot=tilt, texture="concrete",
                      repeats=((t1 - t0) / 0.7, bh / 0.7, 0.5))
         # Mortar-dark core behind the joints, so gaps read as depth, not sky.
@@ -1833,6 +1836,14 @@ def _tsuiji(u0, v0, u1, v1, seed, h=2.4):
                  repeats=(seg / 1.6, 0.1, 0.5))
         deco("box", (cx, top + 0.3, cz), (seg + 0.08, 0.16, 0.24), 0x41464A, 0.75, rot=yaw, texture="roof_tile",
              repeats=(seg / 1.6, 0.1, 0.15))
+        # A row of round eave tiles along each edge, so the coping ends in
+        # fired clay rather than the cut edge of a slab.
+        for side in (1, -1):
+            deco("cylinder", (cx + nx * side * 0.7, top - 0.035, cz + nz * side * 0.7), (0.15, seg + 0.06, 0.15),
+                 0x4C5153, 0.7, rot=q_mul(yaw, ROT_Z(math.pi / 2)), texture="roof_tile", repeats=(0.5, seg / 0.3, 0.5))
+        # Rain splash and rising damp darken the plaster's foot.
+        deco("box", (cx, y + 0.4 + 0.28, cz), (seg + 0.002, 0.56, 0.76), 0x5E4E38, 1.0, rot=yaw, texture="soil",
+             repeats=(seg / 1.2, 0.45, 0.5), opacity=0.38)
         # A cedar post closes each end of the run, so the plaster never
         # ends in a bare cut face.
         for end, t in ((k == 0, -1), (k == n - 1, 1)):
@@ -2041,11 +2052,13 @@ def masonry(cx, y0, cz, psi, length, height, depth, seed, tone=None):
             # Weathered granite, cool enough to cancel the warm concrete
             # scan: the paler set burnt to sandstone in the morning sun.
             col = tone or (0x8A9090, 0x808786, 0x969A98, 0x777E7C, 0x8B9492)[int(r() * 5)]
-            bh = ch - 0.03
+            # Hairline joints: a wide open bed joint reads as a black slit,
+            # and seen from above as a dark strip lying on the course below.
+            bh = ch - 0.008
             # Each block has slumped a little out of line: pushed in or out
             # of the face and leaning off true.
             out = 0.05 * (r() - 0.5)
-            deco("box", (cx + ex * mid - ez * out, y0 + c * ch + bh / 2 + 0.015, cz + ez * mid + ex * out),
+            deco("box", (cx + ex * mid - ez * out, y0 + c * ch + bh / 2 + 0.004, cz + ez * mid + ex * out),
                  (t1 - t0 - 0.03, bh, depth + 0.03 * r()), col, 0.96,
                  rot=q_mul(yaw_q(psi + (r() - 0.5) * 0.05), ROT_X((r() - 0.5) * 0.05)),
                  # At 0.7 m a tile the scan's pits read as granite grain, not blotches.
@@ -2190,8 +2203,13 @@ for sv in (1, -1):
     parapet(35.2, 18 * sv + 2.8 * sv, 38.0, 18 * sv + 2.8 * sv, top, 1.7, 314 + sv)
     # A standing-height screen on the edge facing the enemy half, so the
     # platform covers its own lane and the deck, never the far spawn.
-    parapet(35.2, 18 * sv - 2.8 * sv, 38.0, 18 * sv - 2.8 * sv, top, 1.7, 320 + sv)
-    parapet(38.0, 18 * sv - 2.8 * sv, 40.8, 18 * sv - 2.8 * sv, top, 0.9, 325 + sv)
+    # Its top stays above 3.9 m and runs past the platform's west end on a
+    # pier: rays leaving over the corner reached the far spawn exit.
+    sh = max(1.7, 3.9 - top)
+    parapet(35.2, 18 * sv - 2.8 * sv, 38.0, 18 * sv - 2.8 * sv, top, sh, 320 + sv)
+    parapet(38.0, 18 * sv - 2.8 * sv, 40.8, 18 * sv - 2.8 * sv, top, sh, 325 + sv)
+    _g = ground(34.6, 15.2 * sv) - 0.3
+    parapet(34.3, 15.2 * sv, 34.95, 15.2 * sv, _g, 3.9 - _g, 327 + sv)
 for sv in (1, -1):
     top = plinth(-38.5, -33.5, 7 * sv - 2.5, 7 * sv + 2.5, 1.0, 330 + sv)
     steps(-33.5, 7 * sv, 1, 0, 1.6, top)
@@ -2239,7 +2257,7 @@ for k, (a, b) in enumerate(((30, 42), (-28, 42), (36, 34), (22, 5), (0, 21), (17
 for sv in (1, -1):
     for k, (a0, b0, a1, b1) in enumerate((
             (-61, 3.5, -58.3, 3.5), (-56.3, 3.5, -46.5, 3.5), (-62, 16, -50.5, 16), (-51.2, 44, -33, 44), (-69, 62, -59.3, 62),
-            (38, 38, 47.4, 38), (50.6, 38, 58, 38), (60, 12, 75.3, 12), (56, 52, 75.3, 52),
+            (38, 38, 47.4, 38), (50.6, 38, 58, 38), (60, 12, 75.3, 12), (59.9, 52, 75.3, 52),
             (-20, 9.0, -20, 28), (28, 17, 28, 27), (48, 4, 48, 17.5))):
         tsuiji(a0, b0 * sv, a1, b1 * sv, 400 + 2 * k + (sv < 0))
 # The far-west strip beyond the stream: a fourth route of low ruins.
@@ -2297,6 +2315,17 @@ for sv in (1, -1):
     report_overlap("corner", 36.4, 52 * sv, 56, 52 * sv)
     tsuiji(35.6, 52 * sv, 43.5, 52 * sv, 620, h=3.2)
     tsuiji(46.5, 52 * sv, 56, 52 * sv, 621, h=3.2)
+    # The east reserve pocket gets a second way out (the gap at u 56-59.9
+    # into the slot behind the v 49 wall), and two walls screen its front
+    # from the east midline field.
+    for (a0, a1, seed) in ((50.5, 56.5, 622), (61.5, 67.5, 624)):
+        report_overlap("pocket screen", a0, 46 * sv, a1, 46 * sv)
+        ruin_wall(a0, 46.0 * sv, a1, 46.0 * sv, 2.6, seed + (sv < 0), 1.0)
+    # A baffle inside the door in the u -30 compound wall: the deck's lines
+    # through it reached the west reserve pocket.
+    report_overlap("door baffle", -28.2, 16.4 * sv, -28.2, 19.6 * sv)
+    _g = ground(-28.2, 18.0 * sv) - 0.3
+    parapet(-28.2, 16.4 * sv, -28.2, 19.6 * sv, _g, 3.5, 626 + (sv < 0))
     boulder(49.0, 61.0 * sv, 1.9, 1708)
     boulder(62.0, 67.0 * sv, 1.9, 1709)
     boulder(58.0, 57.0 * sv, 1.7, 1710)
@@ -2443,10 +2472,15 @@ deco("box", (_hx, _roof + 1.0, _hz), (1.45, 0.2, 1.25), 0x7E8584, 0.96, texture=
 # A tall ruin across the inner stream bank on the midline: it ends the
 # gatehouse's lines straight through the open pavilion to the far west.
 ruin_wall(-53.5, -6, -53.5, 6, 3.0, 344, 1.0)
-# More ways onto the hill: corner flights on the north and south faces too.
-for su in (1, -1):
-    for sv in (1, -1):
-        steps(7.6 * su, BASE_HALF * sv, 0, sv, 1.4, BASE_H)
+# The north and south faces, towards the spawns, keep only their main
+# flights, and a chest-high cedar rail gives the defenders a lip to hold.
+for sv in (1, -1):
+    for (a0, a1) in ((2.75, 6.65), (-6.65, -2.75)):
+        (xa, za), (xb, zb) = W(a0, 7.0 * sv), W(a1, 7.0 * sv)
+        xc, zc, L = (xa + xb) / 2, (za + zb) / 2, abs(zb - za)
+        solid("timber", (xc, DECK_TOP + 0.55, zc), (0.16, 1.1, L), collision_only=True)
+        deco("box", (xc, DECK_TOP + 0.55, zc), (0.14, 1.1, L), CEDAR, 0.9, texture="wood", repeats=(0.2, 0.7, L / 1.6))
+        deco("box", (xc, DECK_TOP + 1.12, zc), (0.2, 0.08, L + 0.04), CEDAR_DARK, 0.88, texture="wood")
 for sv in (1, -1):
     boulder(18.0, 46.0 * sv, 1.8, 1707)
     ruin_wall(45.0, 6.0 * sv, 45.0, 10.0 * sv, 1.2, 345, 1.0)
@@ -2632,6 +2666,23 @@ def deck_screen(x0, x1, z):
 for zf in (7.0, -7.0):
     for (x0, x1) in ((2.35, 7.0), (-7.0, -2.35)):
         deck_screen(x0, x1, zf)
+# A landmark for the defenders' half: a three-storey pagoda behind the
+# north court, outside the playable ground, its roofs above every wall so
+# a player in the middle can tell north from south (the torii marks the
+# south). Visual only.
+_pu, _pv = 3.0, 82.0
+_px, _pz = W(_pu, _pv)
+_py = ground(_pu, _pv) - 0.3
+deco("box", (_px, _py + 0.7, _pz), (7.0, 1.4, 7.0), 0x8E8C7E, 0.95, texture="concrete", repeats=(10, 2, 10))
+_y = _py + 1.4
+for _k, (_half, _h) in enumerate(((2.6, 3.0), (2.2, 2.6), (1.8, 2.3))):
+    deco("box", (_px, _y + _h / 2, _pz), (2 * _half, _h, 2 * _half), (0xCFC6B0, 0xC8BEA6, 0xCFC6B0)[_k], 0.95,
+         texture="limewash", repeats=(2 * _half / 1.3, _h / 1.3, 2 * _half / 1.3))
+    _y += _h
+    hip_tier(_px, _pz, _y - 0.1, _half + 1.5, _y + 0.9, _half - 0.4, 0x4A4F52, thick=0.25)
+    _y += 0.6
+deco("cylinder", (_px, _y + 2.0, _pz), (0.22, 4.0, 0.22), 0x6B5A3A, 0.5, 0.6)  # the sorin spire, bronze gone brown
+
 print("overlaps:", OVERLAPS)
 
 # Ground cover: ferns and shrubs under the trees, grass in the open.
