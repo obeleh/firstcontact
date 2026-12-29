@@ -3908,8 +3908,12 @@ def hay_rick(u, v, phi, L=3.2, D=2.0, h=2.4):
     """A head-high straw rick under a thatched cap: soft-looking, but solid cover."""
     f = Frame(u, v, phi, HIGH if v > 44 else MID)
     fsolid(f, "wood", 0, h / 2, 0, L, h, D)
-    fdeco(f, "box", 0, h / 2, 0, L + 0.06, h, D + 0.06, 0xD8B866, 0.98, texture="reed_bed", period=0.7)
-    fdeco(f, "sphere", 0, h, 0, L + 0.4, 0.9, D + 0.4, 0xC8A85C, 0.98, texture="reed_bed", period=0.6)
+    # An opaque stack of pressed straw (the reed_bed texture is a see-through
+    # grass cutout, so it must never skin a solid), leaning a hair off true,
+    # under a rounded thatched cap that sits down over the stack's top.
+    fdeco(f, "box", 0, h / 2 - 0.02, 0, L + 0.06, h - 0.04, D + 0.06, 0xC4C27E, 0.98, texture="sand", period=0.5,
+          local=ROT_Z(0.012 * hash1(u, v, 3.0)))
+    fdeco(f, "sphere", 0, h - 0.05, 0, L + 0.36, 0.95, D + 0.36, 0x9E9A62, 0.98, texture="sand", period=0.4)
 
 
 # The west courtyard is broken up: ricks in the alley between the cream
@@ -4334,8 +4338,8 @@ fdeco(dk, "box", 0, 1.17, 0, 7.12, 0.08, 2.72, 0xB4A48A, 0.9, texture="paving", 
 steps(-34.78, -33.5, 2.9, 5.1, MID, "e", 4)
 steps(-26.5, -25.22, 2.9, 5.1, MID, "w", 4)
 fsolid(dk, "wood", -2.15, 1.7, -0.45, 1.7, 1.0, 1.5)  # the sacks (breaks the S5 foot's line south)
-fdeco(dk, "rounded_cylinder", -2.15, 1.68, -0.45, 1.78, 1.04, 1.56, 0xCDB98E, 0.95, texture="reed_bed", period=0.5)
-fdeco(dk, "rounded_cylinder", -1.9, 2.32, -0.5, 1.1, 0.5, 1.0, 0xD8C69C, 0.95, texture="reed_bed", period=0.45)
+fdeco(dk, "rounded_cylinder", -2.15, 1.68, -0.45, 1.78, 1.04, 1.56, 0xD6C8A8, 0.95, texture="plaster", period=0.6)
+fdeco(dk, "rounded_cylinder", -1.9, 2.32, -0.5, 1.1, 0.5, 1.0, 0xE0D4B6, 0.95, texture="plaster", period=0.5)
 # The hoist: a post at the stage's corner and a jib under the hall's eaves.
 fsolid(dk, "post", 3.2, 2.6, 1.05, 0.2, 2.8, 0.2)
 fdeco(dk, "box", 3.2, 2.6, 1.05, 0.2, 2.8, 0.2, OAK, 0.85, texture="wood", local=ROT_Z(0.02))
