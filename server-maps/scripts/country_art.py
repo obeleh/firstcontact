@@ -219,8 +219,9 @@ class Valley(Scene):
         for name, (vs, fs) in self.groups.items():
             mat, batch = name.split(" ", 1)
             p, n, c, uv = zip(*vs)
-            # Foliage cards use the unit square. Keep tiled world UVs full precision.
-            if mat in ("bough", "spruce", "laurel", "hazel"):
+            # Pack foliage UVs in the unit square. Keep tiled world UVs full precision.
+            compact_uv = mat == "foliage" and all(0 <= min(t) <= max(t) <= 1 for t in uv)
+            if compact_uv or mat in ("bough", "spruce", "laurel", "hazel"):
                 coords = attr(
                     [(round(u * 65535), round(v * 65535)) for u, v in uv],
                     "2H",

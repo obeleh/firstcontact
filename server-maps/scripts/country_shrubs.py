@@ -3,7 +3,7 @@
 import random
 from math import cos, sin, tau
 
-from kestrel_art import cross, minus, tint, unit
+from kestrel_art import cross, tint, unit
 
 
 def grow(art, species, seed):
@@ -23,14 +23,6 @@ def grow(art, species, seed):
     }[species]
     verts, faces = [], []
     blades, indices = [], []
-
-    def facet(a, b, c, color):
-        normal = unit(cross(minus(b, a), minus(c, a)))
-        if normal[1] < 0:
-            b, c = c, b
-            normal = tuple(-n for n in normal)
-        faces.extend(range(len(verts), len(verts)+3))
-        verts.extend((p, normal, color, (0, 0)) for p in (a, b, c))
 
     def leaf(p, angle, lift, light):
         x, y, z = p
@@ -64,25 +56,33 @@ def grow(art, species, seed):
                     indices.extend((i, i+1, i+3, i+1, i+4, i+3))
 
     def bloom(p):
-        # Tapered ivory spires, or small clusters of pale pink cups.
+        # Narrow ivory plumes by the river, rounded flower heads on the
+        # ninebark, and larger pink cups on the evergreen laurel.
         plume = species == "meadowsweet"
+        ninebark = species == "diablo"
         if plume:
             art.tube(p, (p[0],p[1]+.135,p[2]), .007, .002, 0xA6A467, 4, False, "foliage", exact=True)
         for j in range(16):
             a = j * 2.4
             r = (.042*(1-j/17) if plume else .071) * rng.uniform(.45, 1)
             u = .016 if plume else .024
-            x, y, z = p[0]+r*cos(a), p[1]+(j*.009 if plume else .07-r*.7), p[2]+r*sin(a)
+            rise = j*.009 if plume else .07-r*.7
+            if ninebark:
+                r = .073*((j+.5)/16)**.5
+                rise = .025 + .066*(1-(r/.077)**2)**.5
+                u = .021
+            x, y, z = p[0]+r*cos(a), p[1]+rise, p[2]+r*sin(a)
             root = (p[0], y, p[2]) if plume else p
-            art.tube(root, (x,y,z), .0025, .0015, 0x998956, 3, False, "foliage", exact=True)
+            lean = 1.24-j*.06 if plume else r*13
+            axis = (sin(lean)*cos(a), cos(lean), sin(lean)*sin(a))
+            tangent = (-sin(a), 0, cos(a))
+            across = cross(axis, tangent)
+            end = (x,y,z)
+            if species == "laurel":
+                end = tuple(q+u*.64*n for q,n in zip(end,axis))
+            art.tube(root, end, .0025, .0015, 0x998956, 3, False, "foliage", exact=True)
             col = tint(0xFFF3CF if plume else rng.choice([0xF9D8D2, 0xDD909B]), rng.uniform(.7, 1))
-            if not plume:
-                # Tilt each cup away from the stem. Five scallops surround
-                # a ring of darker nectar guides and a pale raised centre.
-                lean = r*13
-                axis = (sin(lean)*cos(a), cos(lean), sin(lean)*sin(a))
-                tangent = (-sin(a), 0, cos(a))
-                across = cross(axis, tangent)
+            if species == "laurel":
                 base = len(verts)
                 for radius, rise, pigment in ((.09,.61,0xF5CE7A), (.26,.34,0xA03B58),
                                                (.66,.57,0xF9DCD6), (1,.81,0xFFF1E3)):
@@ -104,9 +104,22 @@ def grow(art, species, seed):
                         faces.extend((b+k,b+k+15,b+nxt,b+nxt,b+k+15,b+nxt+15))
                 verts.append((tuple(q+u*.68*n for q,n in zip((x,y,z),axis)),axis,tint(0xFFE194),(0,0)))
                 continue
-            ring = [(x+u*cos(k*tau/5), y+u*(1+.5*sin(k*tau/5)), z+u*sin(k*tau/5)) for k in range(5)]
-            for k in range(5):
-                facet((x,y,z), ring[k-1], ring[k], col)
+            # Five curled petals around an amber centre. Shared rim vertices
+            # keep the smaller flowers inexpensive across the entire stand.
+            base = len(verts)
+            verts.append(((x,y,z),axis,tint(0xE2A740),(0,0)))
+            if ninebark:
+                col = tint(0xFFE7DC, .82+.16*sin(a))
+            for k in range(15):
+                theta = tau*k/15 + a
+                notch = k%3 == 0
+                radius = .43 if notch else 1
+                height = .08 if notch else .38+.12*sin(2*theta)
+                ray = tuple(cos(theta)*t+sin(theta)*b for t,b in zip(tangent,across))
+                pos = tuple(q+u*(radius*d+height*n) for q,d,n in zip((x,y,z),ray,axis))
+                normal = unit(tuple(n-.32*d for n,d in zip(axis,ray)))
+                verts.append((pos,normal,tint(0xD6B08D) if notch else col,(0,0)))
+                faces.extend((base,base+1+k,base+1+(k+1)%15))
 
     for i in range(count):
         a = i*2.4 + rng.uniform(-.25,.25)
@@ -131,7 +144,7 @@ def grow(art, species, seed):
             for k in range(4):
                 t_leaf = k/3
                 leaf(twig(t_leaf), angle + (-1)**k * (1.3-t_leaf*1.1), rng.uniform(-.45,.85), .54+.56*t)
-        if species == "meadowsweet" or (species == "laurel" and i%4 == 0):
+        if species == "meadowsweet" or (species == "laurel" and i%4 == 0) or (species == "diablo" and i%5 == 0):
             bloom(shoot(1))
     if blades:
         art.add("hazel" if species == "hazel" else "laurel", blades, indices)
