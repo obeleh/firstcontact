@@ -1436,7 +1436,11 @@ fn launch(
                 scene::shadowless_meshes,
                 scene::shadow_quality,
                 ambient_occlusion::apply.after(scene::apply_occlusion_culling),
-                (scene::find_flowing_water, scene::matte_converted_scenery),
+                (
+                    scene::find_flowing_water,
+                    scene::hide_loose_tree_parts,
+                    scene::matte_converted_scenery,
+                ),
                 scene::flow_water,
                 texture_stream::update.after(foliage::enhance_foliage),
                 surfaces::enhance_surfaces.after(texture_stream::update),

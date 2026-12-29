@@ -1642,13 +1642,14 @@ mod tests {
     }
 
     #[test]
-    fn embassy_body_pin_can_edit_visible_wheel_without_replacing_collision() {
+    fn embassy_kiosk_pin_can_edit_visible_parts_without_replacing_collision() {
         use crate::sim::maps::Shape;
         let level = Level::Embassy;
         let mut s = EditorSession::open(level, crate::sim::maps::path(level)).unwrap();
         let mut map = s.file.to_range(level).unwrap();
-        let eye = vec3(-19.94136, 1.557, 0.9561);
-        let dir = vec3(0.9191336, -0.2061576, 0.3356969).normalize();
+        // The Main Street substation kiosk is dressed over a collision-only box.
+        let eye = vec3(23.5, 1.557, 6.0);
+        let dir = (vec3(21.7, 1.2, 6.3) - eye).normalize();
         let player = Player {
             feet: eye - Vec3::Y * 1.55,
             ..default()
@@ -1656,23 +1657,23 @@ mod tests {
         let hit = map.ray(eye, dir, 10.).unwrap();
         assert!(s.file.solids[hit.surface].collision_only);
         let context = nearby(&s.file, eye, Some(hit.point));
-        let wheel = context["decorations"]
+        let post = context["decorations"]
             .as_array()
             .unwrap()
             .iter()
             .find(|p| {
-                p["shape"] == "cylinder" && (p["size"][0].as_f64().unwrap() - 0.7).abs() < 0.001
+                p["shape"] == "cylinder" && (p["size"][1].as_f64().unwrap() - 1.78).abs() < 0.001
             })
             .unwrap();
-        let i = wheel["index"].as_u64().unwrap() as usize;
+        let i = post["index"].as_u64().unwrap() as usize;
         let before = s.file.decorations.clone();
         let mut live = Live::default();
-        // Repaint all matching body panels, including the far corners, without touching glass or trim.
+        // Repaint all matching body panels, including the far corners, without touching louvres or trim.
         let mut painted = before.clone();
         let mut edits = Vec::new();
         for (id, prop) in painted.iter_mut().enumerate() {
-            if prop.material.color == 0x24282a
-                && Vec3::from_array(prop.pos).distance(vec3(-14., 0.6, 3.4)) < 2.4
+            if prop.material.color == 0x3b5638
+                && Vec3::from_array(prop.pos).distance(vec3(21., 1., 6.5)) < 2.
             {
                 assert!(
                     context["decorations"]
@@ -1685,7 +1686,7 @@ mod tests {
                 edits.push(json!({"index":id,"color":0xff0000}));
             }
         }
-        assert_eq!(edits.len(), 25);
+        assert_eq!(edits.len(), 10);
         for (patch, expected) in [
             (json!({"decorations":edits}), &painted),
             (json!({"step":-1}), &before),
@@ -1910,7 +1911,7 @@ mod tests {
         );
         let remaining = crate::sim::maps::MAX_DECORATIONS - s.file.decorations.len();
         s.paint(ground, group(remaining), &map).unwrap();
-        assert_eq!(s.file.decorations.len(), 13_312);
+        assert_eq!(s.file.decorations.len(), crate::sim::maps::MAX_DECORATIONS);
         let tip = Quat::from_array(s.file.decorations.last().unwrap().rot) * Vec3::Y;
         assert!(tip.distance(Vec3::NEG_X) < 1e-5);
         s.undo().unwrap();
