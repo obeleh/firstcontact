@@ -32,9 +32,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
         let fine = sin(vec3(
             dot(xz, vec2(23.0, 31.0)) + drift.y * 3.0,
             dot(xz, vec2(-37.0, 19.0)) + drift.x * 2.5,
-            dot(xz, vec2(11.0, -43.0))
+            dot(xz, vec2(11.0, -43.0)) + drift.x + 2.0 * drift.y
         ) + globals.time * vec3(4.1, -3.3, 5.2));
-        slope += near * (fine.xy * 0.03 + fine.z * vec2(0.02, -0.015));
+        slope += near * (fine.xy * 0.009 + fine.z * vec2(0.006, -0.005));
     }
     // Under trees the fine normal texture lit the brook as grey gravel at
     // grazing angles: light it through the long waves only.
@@ -47,7 +47,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
         pbr.material.base_color = vec4(mix(vec3(0.11, 0.115, 0.075), vec3(0.2, 0.19, 0.13), bed), pbr.material.base_color.a);
     }
     let lit = apply_pbr_lighting(pbr);
-    let surface = normalize(pbr.N + vec3(slope.x, 0., slope.y));
+    // The brook already uses the wave slope as its lighting normal.
+    let surface = select(normalize(pbr.N + vec3(slope.x, 0., slope.y)), pbr.N, enclosed);
     let ray = reflect(-pbr.V, surface);
     let horizon = smoothstep(-0.15, 0.3, ray.y);
     var sky = mix(vec3(0.006, 0.014, 0.022), vec3(0.24, 0.52, 0.85), horizon);
