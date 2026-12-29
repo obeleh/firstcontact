@@ -16,10 +16,13 @@ pub(super) struct Lagoon {
     /// day (rgb), and the reflected ray height where the sky takes over (w).
     #[uniform(101)]
     far: Vec4,
+    /// A deep lake reflects the scene lighting without a visible bed.
+    #[uniform(102)]
+    lake: u32,
 }
 
 impl Lagoon {
-    pub fn new(lights: &[crate::sim::maps::MapLight], center: Vec3, enclosed: bool) -> Self {
+    pub fn new(lights: &[crate::sim::maps::MapLight], center: Vec3, map: &str) -> Self {
         let mut lamps = [Vec4::ZERO; 8];
         let mut bank: Vec<_> = lights.iter().filter(|l| l.intensity >= 400_000.).collect();
         bank.sort_by_key(|l| Vec3::from_array(l.pos).distance_squared(center).to_bits());
@@ -28,12 +31,16 @@ impl Lagoon {
         }
         // An open shore mirrors the sky down to the horizon; a valley brook
         // mirrors its forested banks and only the sky straight overhead.
-        let far = if enclosed {
+        let far = if map == "temple" {
             Vec4::new(0.07, 0.095, 0.05, 0.62)
         } else {
             Vec4::new(0.53, 0.73, 0.9, 10.)
         };
-        Self { lamps, far }
+        Self {
+            lamps,
+            far,
+            lake: u32::from(map == "waldau"),
+        }
     }
 }
 
