@@ -45,8 +45,10 @@ const LOW_SUN_GLOW: f32 = 16_500. * LOW_SUN_LIGHT;
 const NIGHT_GLOW: f32 = 0.1 * LOW_SUN_GLOW;
 /// The camera's raymarch steps without the haze, as smoke always had.
 const SMOKE_STEPS: u32 = 32;
-/// Forward scattering: shafts show best looking toward the light.
-const ASYMMETRY: f32 = 0.75;
+/// Keep shafts directional without bleaching the canopy when looking
+/// into the sun. The forward phase peak relative to isotropic scattering
+/// is (1 + g) / (1 - g)^2, about 4.8 here versus 28 at g = 0.75.
+const ASYMMETRY: f32 = 0.45;
 
 /// The haze an atmosphere asks for.
 #[derive(Clone, Copy, Debug, PartialEq)]
