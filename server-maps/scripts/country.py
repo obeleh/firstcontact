@@ -3,7 +3,6 @@
 import hashlib
 import json
 import random
-import random
 import subprocess
 import sys
 import zipfile
@@ -11,17 +10,22 @@ from math import acos, atan2, cos, pi, sin, sqrt, tau
 from pathlib import Path
 
 from country_art import Valley
+from country_fish import build as build_fish
+from country_shrubs import plant
+from country_landmarks import build as build_landmarks
 from kestrel_art import tint
 
 R = random.Random(701)
+# Density changes must not move nearby trees, terrain or spawn cover.
+understory = random.Random(978)
 root = Path(__file__).resolve().parents[1] / "the-country" / "assets"
 (root / "maps").mkdir(parents=True, exist_ok=True)
 m = {
     "schema": 2,
+    "scene_objects": {},
     "id": "the-country",
     "spawns": [],
     "solids": [],
-    "scene_objects": {},
     "decorations": [],
     "models": [],
     "scenery": [],
@@ -49,13 +53,13 @@ def rot(angle=0, axis=1):
     return v(*q)
 
 
-def solid(name, x, y, z, w, h, d, c=0x594937, a=0, hide=False):
+def solid(name, x, y, z, w, h, d, c=0x594937, a=0, hide=False, axis=1):
     m["solids"].append(
         {
             "name": name,
             "pos": v(x, y + art.lift, z),
             "size": v(w, h, d),
-            "rot": rot(a),
+            "rot": rot(a, axis),
             "color": c,
             "collision_only": hide,
         }
@@ -113,7 +117,10 @@ def spin(cx, cz, A, build):
 
 def deco(x, y, z, w, h, d, c, tex=None, a=0, axis=1, opacity=None, shape="box"):
     mat = {"color": c, "roughness": 0.84, "metallic": 0.0}
-    if not tex and not opacity:
+    if tex == "cast_iron":
+        mat.update(roughness=0.76, metallic=0.47)
+        tex = None
+    elif not tex and not opacity:
         # No flat-tinted primitives: paint sits on grained wood, iron and
         # enamel on a fine cast grain.
         r, g, b = (c >> 16) & 255, (c >> 8) & 255, c & 255
@@ -149,6 +156,8 @@ def bush(x, y, z, height):
     art.r.randrange(4)
     for _ in range(26):
         art.r.random()
+    if understory.random() < 1 / 3 or on_path(x, z, radius * 0.6):
+        return
     m["models"].append({
         "name": "privet",
         "pos": v(x, y, z),
@@ -164,13 +173,21 @@ def model(name, x, y, z, s):
         bush(x, y - 0.16, z, s * (0.63 if abs(x - river(z)) < 9 else 1.18))
         return
     if name == "fern02" and R.random() > 0.13:
-        art.grove("tuft", x, y - 0.07, z, s * 0.53)
+        # Advance the former grass-card stream without placing a billboard.
+        art.r.random()
+        art.r.random()
+        art.r.randrange(4)
+        for _ in range(3):
+            art.r.random()
+        return
+    angle = R.uniform(0, tau)
+    if name != "distant_fir" and understory.random() < (2 / 3 if name == "fern02" else 1 / 3):
         return
     m["models"].append(
         {
             "name": name,
             "pos": v(x, y, z),
-            "rot": rot(R.uniform(0, tau)),
+            "rot": rot(angle),
             "scale": v(s, s, s),
         }
     )
@@ -321,6 +338,11 @@ def ground(x, z):
             near.append((1 - smooth((r - 6.6) / 8.4), slope(a, b)))
     for w, flat in sorted(near):
         y = y + (flat - y) * w
+    # Level the banks where the last boards meet the turf at each landing.
+    for bridge in BRIDGES:
+        dx = abs(x - river(bridge))
+        weight = smooth((3 - abs(z - bridge)) / 1.5) * smooth((dx - 3) / 2) * smooth((9 - dx) / 3)
+        y += (BANK + 0.205 - y) * weight
     return y
 
 
@@ -464,6 +486,20 @@ for j in range(-96, 99, 3):
                 art.froth(u, t + 0.22, 2.25 * r, sin(t) * 0.43)
 art.r.setstate(saved)
 art.floor(ground, river, huts, [door(i) for i in range(len(huts))])
+
+
+def on_path(x, z, radius=0.0):
+    """Test a footprint against the worn centre of the painted trails."""
+    # The terrain grid is one metre across. A three-quarter metre margin
+    # covers the diagonal between samples without clearing the faded verge.
+    reach = radius + 0.75
+    return any(
+        art.tracks.get((i, j), 0) >= 0.5 and (x-i)**2 + (z-j)**2 <= reach**2
+        for i in range(round(x-reach), round(x+reach)+1)
+        for j in range(round(z-reach), round(z+reach)+1)
+    )
+
+
 # Alternating open spans and single-sided rope rails. The decks span the
 # cut channel at bank height.
 art.lift = BANK
@@ -471,6 +507,7 @@ for j, z in enumerate(BRIDGES):
     x = river(z)
     solid("wood", x, 0.154, z, 10.8, 0.17, 2.5, hide=True)
     for side in (-1, 1):
+        art.timber(x + side * 5.51, 0.145, z, 0.21, 0.17, 2.65, 0x866B53)
         # Sawn bearer and bank sill logs carry each deck end. Bed them in
         # the turf below the planks so their rings show past the deck edge.
         for reach, height in ((4.32, 0.03), (5.08, 0.035)):
@@ -595,6 +632,19 @@ for j, z in enumerate(BRIDGES):
             for dy in [1.04, 1.36]:
                 art.block(x + k, dy, z + side * 1.27, 0.172, 0.037, 0.179, 0x484539)
 
+# A strapped freight crate beside the mill-side footbridge rail.
+x, z = river(-67), -67 + 0.74
+solid("wood", x, 0.69, z, 1.24, 0.9, 0.84, hide=True)
+for j in range(6):
+    art.timber(x, 0.315 + 0.15 * j, z, 1.14, 0.148, 0.74, (0xC69761, 0xBA8956)[j % 2])
+for side in (-1, 1):
+    for h in (0.3, 1.08):
+        art.timber(x, h, z + side * 0.395, 1.24, 0.12, 0.05, 0x926545)
+        art.timber(x + side * 0.595, h, z, 0.05, 0.12, 0.74, 0x926545)
+    art.block(x + side * 0.39, 1.146, z, 0.055, 0.012, 0.86, 0x464544)
+    for end in (-1, 1):
+        art.block(x + side * 0.39, 0.69, z + end * 0.425, 0.055, 0.9, 0.01, 0x464544)
+
 # The centre crossing is a covered bridge: a landmark from either bank and
 # a roofed fight across the creek, open between the parapet and the eaves.
 z = 0
@@ -629,6 +679,9 @@ for side in (-1, 1):
             )
 ridge = 3.65
 for f in (-1, 1):
+    # Match the pitched sheets so shot marks land on the metal at the eaves.
+    solid("metal", x, ridge - 0.415, z + f * 0.925, 11.4, 0.065, sqrt(1.85**2 + 0.79**2),
+          a=f * atan2(0.79, 1.85), axis=0, hide=True)
     pts = [(x - 5.7, ridge, z), (x + 5.7, ridge, z), (x + 5.7, 2.86, z + f * 1.85), (x - 5.7, 2.86, z + f * 1.85)]
     art.panel("tin", pts[::-1] if f > 0 else pts, tint(0x8C8076), [(0, 0), (4.4, 0), (4.4, 0.75), (0, 0.75)])
     under = [(p[0], p[1] - 0.03, p[2]) for p in pts]
@@ -640,7 +693,6 @@ for e in (-1, 1):
     for k in range(5):
         hz = 1.25 - k * 0.27
         art.timber(x + e * 5.45, 3.0 + k * 0.13, z, 0.05, 0.16, 2 * hz, 0xB3A08A)
-solid("wood", x, 3.2, z, 11.4, 0.16, 3.4, hide=True)
 art.lift = 0.0
 # Dry-stone abutments seat each deck end in its cut bank.
 for z in BRIDGES:
@@ -823,6 +875,9 @@ def cabin(idx, x, z):
                         pts.reverse()
                     art.panel("board", pts, tint(grade, shake.uniform(0.62,1.28)),
                               [(0,0),(0,0.27),(0.5,0.27),(0.5,0)], (0.32*f,0.947,0))
+                    # Close the exposed lip so daylight cannot show between courses.
+                    art.panel("board", [(*low,a), (*low,b), (low[0],low[1]-0.048,b),
+                                        (low[0],low[1]-0.048,a)], tint(grade, 0.52))
                     a = b
         for t in [-4.77, 4.77]:
             deco(
@@ -1234,7 +1289,7 @@ def cabin(idx, x, z):
             # Keep the existing cover collider but enclose the firebox
             # in iron instead of rendering a slatted crate inside it.
             solid("wood", x + u, y + h / 2, z + t, 1.14, h, 1.04, hide=True)
-            deco(x + u, y + 0.65, Z, 1.16, 1.3, 1.18, 0x37362F)
+            deco(x + u, y + 0.64, Z, 1.16, 1.28, 1.16, 0x373936, tex="cast_iron")
             continue
         panel(u, h / 2, t, 1.14, h, 1.04, 0xA29B75 if idx % 2 else 0xBA9B63)
         for f in [-1, 1]:
@@ -1496,19 +1551,24 @@ def cabin(idx, x, z):
                 a=end * 0.68,
                 axis=0,
             )
-    # The tall chest under the stovepipe is clad in riveted cast iron.
-    # Stay on its existing footprint and leave room for the lower chest.
-    detail(-2.6, 0.66, 2.194, 1.165, 1.315, 0.077, iron)
-    detail(-2.6, 1.308, 2.81, 1.263, 0.056, 1.279, 0x535550)
-    detail(-2.595, 0.791, 2.138, 0.861, 0.598, 0.052, 0x615B4C)
-    detail(-2.595, 0.791, 2.104, 0.744, 0.48, 0.042, 0x262625)
-    detail(-2.552, 0.31, 2.139, 0.655, 0.208, 0.056, 0x594F40)
+    # Cast iron stove with a raised door, slotted ash drawer and brass latch.
+    def casting(u, h, t, w, height, depth, color, shape="box"):
+        detail(u, h, t, w, height, depth, color, tex="cast_iron", shape=shape)
+
+    casting(-2.6, .64, 2.2, 1.16, 1.28, .068, 0x434440)
+    casting(-2.6, 1.308, 2.81, 1.263, .056, 1.279, 0x535550)
+    casting(-2.6, .08, 2.79, 1.22, .15, 1.25, 0x242724)
+    casting(-2.6, .791, 2.138, .861, .598, .06, 0x73706A)
+    casting(-2.6, .791, 2.104, .744, .48, .042, 0x252623)
+    casting(-2.6, .31, 2.139, .655, .208, .056, 0x575955)
     for k in range(6):
-        detail(-2.775 + 0.089 * k, 0.318, 2.104, 0.041, 0.085, 0.017, 0x211E1C)
+        casting(-2.825 + .09*k, .318, 2.104, .041, .085, .017, 0x161715)
     for k in (-1, 1):
-        detail(-2.985, 0.785 + k * 0.188, 2.081, 0.141, 0.069, 0.07, iron)
-    detail(-2.208, 0.78, 2.062, 0.092, 0.092, 0.123, brass, shape="sphere")
-    detail(-2.208, 0.708, 2.024, 0.039, 0.185, 0.04, brass)
+        casting(-2.985, .785 + k*.188, 2.081, .141, .069, .07, 0x343632)
+        for t in (-1,1):
+            casting(-2.6 + k*.51, .68+t*.48, 2.16, .046, .046, .03, 0x88867E, "sphere")
+    casting(-2.208, .78, 2.062, .092, .092, .123, brass, "sphere")
+    casting(-2.208, .708, 2.024, .039, .185, .04, brass)
     # Suspended brass lamp corresponding to the existing point light.
     detail(0, 2.944, 0.4, 0.119, 0.131, 2.802, 0xA17D56, tex="wood")
     detail(0, 2.862, 0, 0.152, 0.041, 0.152, iron, shape="cylinder")
@@ -1543,11 +1603,16 @@ def lookout(cx, cz, face):
     risers = 11
     deck = base + 0.29 * risers
     wood = [0xB9AC98, 0xAA9C86, 0xC2B49C]
-    # Corner posts run on up to carry the roof.
+    # Seat the ties below the lowest point of the tin across their span.
+    ridge = deck + 2.75
+    run, drop = 2.7, 0.75
+    half_span, depth = 2.05, 0.18
+    tie_top = ridge - drop * half_span / run - 0.025
+    # Corner posts stop at the underside of each tie.
     for i in (-1.9, 1.9):
         for k in (-1.9, 1.9):
             g = ground(cx + i, cz + k)
-            top = deck + 2.35
+            top = tie_top - depth
             solid("post", cx + i, (g + top) / 2, cz + k, 0.26, top - g, 0.26, hide=True)
             art.timber(cx + i, (g + top) / 2, cz + k, 0.26, top - g, 0.26, rng.choice(wood))
             # Diagonal braces between the posts below the deck.
@@ -1600,29 +1665,62 @@ def lookout(cx, cz, face):
         top = base + 0.29 * n
         if top <= g + 0.05:
             continue
-        solid("wood", sx, (g + top) / 2, cz, 0.35, top - g, 1.0, hide=True)
-        art.timber(sx, top - 0.03, cz, 0.36, 0.06, 1.0, rng.choice(wood))
+        solid("wood", sx, top-.145, cz, .35, .29, 1.0, hide=True)
+        art.timber(sx, top - 0.04, cz, 0.365, 0.08, 1.1, rng.choice(wood))
+        art.timber(sx + face * 0.14, top - 0.185, cz, 0.05, 0.21, 1.0, 0x947656)
         for e in (-0.52, 0.52):
-            art.timber(sx, (g + top) / 2, cz + e, 0.36, top - g, 0.05, 0x8F806B)
+            if n == 6:
+                low = ground(sx, cz+e)-.1
+                height = top-.22-low
+                art.timber(sx, low+height/2, cz+e, .13, height, .13, 0x816143)
+                solid("post", sx, low+height/2, cz+e, .13, height, .13, hide=True)
+            if n in (1, 6, risers):
+                art.timber(sx, top + 0.44, cz + e, 0.075, 0.88, 0.075, 0x816143)
+                solid("post", sx, top + 0.44, cz + e, 0.075, 0.88, 0.075, hide=True)
+    for e in (-0.52, 0.52):
+        # Exposed stringers carry the tread ends, with open space underneath.
+        a = (cx + face*5.95, base-.12, cz+e)
+        b = (cx + face*2.1, deck-.12, cz+e)
+        art.tube(a,b,.122,.122,0x957653,8,mat="board",exact=True)
+        solid("wood", (a[0]+b[0])/2, (a[1]+b[1])/2, cz+e, sqrt(3.85**2+3.19**2), .21, .19,
+              a=-face*atan2(3.19,3.85), axis=2, hide=True)
+        a = (cx + face * 5.775, base + 1.17, cz + e)
+        b = (cx + face * 2.275, deck + 0.88, cz + e)
+        art.tube(a, b, 0.045, 0.045, 0xB39368, 10)
+        solid("wood", (a[0]+b[0])/2, (a[1]+b[1])/2, cz+e, sqrt(3.5**2+2.9**2), 0.08, 0.08,
+              a=-face*atan2(2.9, 3.5), axis=2, hide=True)
     # Shallow pitched tin roof, open on all sides for the view.
-    ridge = deck + 2.75
     for f in (-1, 1):
         art.panel(
             "tin",
             [
                 (cx - 2.6, ridge, cz),
                 (cx + 2.6, ridge, cz),
-                (cx + 2.6, ridge - 0.75, cz + f * 2.7),
-                (cx - 2.6, ridge - 0.75, cz + f * 2.7),
+                (cx + 2.6, ridge - drop, cz + f * run),
+                (cx - 2.6, ridge - drop, cz + f * run),
             ],
             tint(0x9D8E80),
             [(0, 0), (2.6, 0), (2.6, 1.35), (0, 1.35)],
             (0, 0.964, 0.268 * f),
         )
-        art.timber(cx, ridge - 0.75 - 0.03, cz + f * 2.68, 5.3, 0.06, 0.12, 0x6E604E)
+        art.timber(cx, ridge - drop - 0.05, cz + f * (run - 0.02), 5.3, 0.06, 0.12, 0x6E604E)
     for i in (-1.9, 1.9):
-        art.timber(cx + i, deck + 2.38, cz, 0.18, 0.18, 4.1, 0x84745F)
+        art.timber(cx + i, tie_top - depth / 2, cz, depth, depth, 2 * half_span, 0x84745F)
+        # A central strut carries the ridge beam above the lowered tie.
+        strut = ridge - 0.11 - tie_top
+        art.timber(cx + i, tie_top + strut / 2, cz, 0.14, strut, 0.14, 0x84745F)
     art.timber(cx, ridge - 0.05, cz, 5.2, 0.12, 0.14, 0x84745F)
+
+
+def trail_tree(x, z, h, width=0.4, sink=0.65, crown=1.0, gnawed=False):
+    # Consume the same profile when skipping a tree so unrelated stands
+    # keep their silhouettes. A skipped tree never gets a collision box.
+    if on_path(x, z, width / 2):
+        art.spruce_profile(h)
+        return
+    y = ground(x, z)
+    art.spruce(x, y - sink, z, h, crown=crown, gnawed=gnawed)
+    solid("trunk", x, y + 3, z, width, 7, width, hide=True)
 
 
 for cx, cz in towers:
@@ -1630,8 +1728,7 @@ for cx, cz in towers:
     lookout(cx, cz, face)
     # Two spruce screen the deck from the far bank.
     for X, Z in ((cx - 6, cz + 4 * face), (cx + 6, cz + 4 * face), (cx - 12 * face, cz - 3), (cx - 12 * face, cz + 3)):
-        art.spruce(X, ground(X, Z) - 0.65, Z, 13)
-        solid("trunk", X, ground(X, Z) + 3, Z, 0.4, 7, 0.4, hide=True)
+        trail_tree(X, Z, 13)
 
 
 def clear(x, z):
@@ -1643,6 +1740,19 @@ def clear(x, z):
 # Retain the cover layout. Use a separate art seed so each stone can
 # change its silhouette without re-rolling subsequent placements.
 rocks = []
+# Keep the original coarse layout for later placement decisions. Discard
+# only the rocks that reach a trail, including their talus and soil decals.
+cleared_rocks = set()
+
+
+def loose_stone(x, y, z, r, h, removed):
+    # Crags draw from the shared scenery stream. A throwaway batch avoids
+    # re-rolling all later stands while leaving no visible loose stones.
+    target = art
+    if removed or on_path(x, z, r):
+        target = Valley()
+        target.r = art.r
+    target.crag(x, y, z, r, h, True)
 
 
 RING = [
@@ -1669,7 +1779,10 @@ def rock(x, z, r, h):
                 x, z = ax + (x - ax) * f, az + (z - az) * f
     y = ground(x, z)
     rocks.append((x, z, r))
-    if h > 1.5 * r:
+    removed = on_path(x, z, r * 1.35)
+    if removed:
+        cleared_rocks.add((x, z, r))
+    elif h > 1.5 * r:
         # A tor, not a standing stone: a broad seated block with a capstone.
         art.boulder(x, y, z, min(2.65, r * 1.2), h * 0.6, ground)
         top = y + h * 0.51
@@ -1677,7 +1790,7 @@ def rock(x, z, r, h):
         art.boulder(x + r * 0.22 * cos(t), top, z + r * 0.22 * sin(t), r * 0.8, h * 0.49, lambda a, b: top)
     else:
         art.boulder(x, y, z, r, h, ground)
-    if abs(x - river(z)) < r + 2.9:
+    if not removed and abs(x - river(z)) < r + 2.9:
         for j in range(9):
             a = tau * j / 9
             u = x + cos(a) * r
@@ -1691,7 +1804,7 @@ def rock(x, z, r, h):
         size = r * art.r.uniform(0.09, 0.31)
         if any((u - a) ** 2 + (v - b) ** 2 < (size + 1.2) ** 2 for a, b in RING):
             continue
-        art.crag(u, ground(u, v) - 0.04, v, size, size * 0.84, True)
+        loose_stone(u, ground(u, v) - 0.04, v, size, size * 0.84, removed)
 
 
 # Fixed x, z, radius and height from the original cover layout.
@@ -1701,6 +1814,8 @@ west = [
     q
     for q in json.loads((Path(__file__).parent / "country/cover.json").read_bytes())
     if q[0] < river(q[1])
+    # Thin the smaller companions in paired outcrops by the outer cabins.
+    and not (32 < abs(q[0]) < 82 and abs(q[1]) < 65 and q[2] < 1.6)
 ]
 for x, z, r, h in west + [(-x, -z, r, h) for x, z, r, h in west]:
     if all((x - a) ** 2 + (z - b) ** 2 > (r + 6) ** 2 for a, b in towers):
@@ -1716,6 +1831,10 @@ for x, z, r, h in [(38, 7, 1.4, 1.5), (41, 50, 1.6, 1.7), (-30, -18, 1.35, 1.4)]
         rock(k * x, k * z, r, h)
 def crib_wall(x, z, length, height, along_z, seed, backing=0, trunks=0):
     """A stacked round-log crib wall; optional trunks `backing` metres behind."""
+    # Keep tall lane screens and spawn protection. Leave the low meadow
+    # and bridge approaches open, without detached collision boxes.
+    if height <= 1.6:
+        return
     ends = ((x, z - length / 2), (x, z + length / 2)) if along_z else ((x - length / 2, z), (x + length / 2, z))
     # Seat the bottom log on the lowest ground so no end hangs over a slope.
     y = min(ground(x, z), *(ground(a, b) for a, b in ends)) - 0.05
@@ -1756,8 +1875,7 @@ def crib_wall(x, z, length, height, along_z, seed, backing=0, trunks=0):
     for e in range(trunks):
         t = (e - (trunks - 1) / 2) * min(2.6, length / max(1, trunks - 1))
         X, Z = (x + backing, z + t) if along_z else (x + t, z + backing)
-        art.spruce(X, ground(X, Z) - 0.65, Z, rng.uniform(9, 14))
-        solid("trunk", X, ground(X, Z) + 3, Z, 0.4, 7, 0.4, hide=True)
+        trail_tree(X, Z, rng.uniform(9, 14))
 
 
 # Close the bench-to-bench lanes: cribs on the creek side of each crest.
@@ -1772,8 +1890,7 @@ for k in (1, -1):
     corner = random.Random(950)
     for j in range(5):
         X, Z = k * (56 + corner.uniform(-3, 3)), k * (80 + corner.uniform(-3, 3))
-        art.spruce(X, ground(X, Z) - 0.65, Z, corner.uniform(10, 16))
-        solid("trunk", X, ground(X, Z) + 3, Z, 0.4, 7, 0.4, hide=True)
+        trail_tree(X, Z, corner.uniform(10, 16))
 # Close the 185 m diagonal between the spawns at (-87,32) and (87,-32).
 for k in (1, -1):
     crib_wall(-63.3 * k, 23.3 * k, 5.0, 2.5, True, 940 + k)
@@ -1822,19 +1939,16 @@ for n, (x, z) in enumerate(holes):
             rock(X, Z, 1.4, 1.5)
         else:
             crib_wall(X, Z, 3.2, 1.25, n % 4 == 0, 1130 + n * 2 + k)
-# Baffles off the covered-bridge portals close its 128 m axis lane.
+# Keep the inner banks clear. Cover resumes 30 m from the bridge.
 for k in (1, -1):
-    crib_wall(river(0) + 9.5 * k, 1.0 * k, 3.0, 2.2, True, 1150 + k)
     crib_wall(30 * k, 4 * k, 4.0, 1.8, True, 1152 + k)
-# Valley ends: tors and a crib break the 150-175 m cross-valley lanes.
+# Keep the rocks and paired spruces beyond the footbridges.
 for k in (1, -1):
     rock(-22 * k, -82 * k, 2.5, 3.0)
     rock(-38 * k, -88 * k, 2.5, 3.0)
-    crib_wall(-12 * k, -77 * k, 6.0, 2.0, False, 1160 + k, backing=-2.6 * k, trunks=2)
-# A log screen off each footbridge head, beside the deck axis.
-for bz in (-67, 67):
-    for side in (-1, 1):
-        crib_wall(river(bz) + side * 14, bz + side * 1.2, 4.0, 2.4, True, 1170 + bz + side)
+    for offset in (-1.3, 1.3):
+        x, z = -12 * k + offset, -79.6 * k
+        trail_tree(x, z, 12)
 # Creek-bed blocks break the 70 m crouched gallery under the covered bridge.
 for zz in (-18, 18):
     rock(river(zz) + (0.9 if zz > 0 else -0.9), zz, 1.3, 1.3)
@@ -1857,15 +1971,13 @@ def clump(X, Z, seed, n=3, spread=2.5):
     rng = random.Random(seed)
     for _ in range(n):
         U, V = X + rng.uniform(-spread, spread), Z + rng.uniform(-spread, spread)
-        art.spruce(U, ground(U, V) - 0.65, V, rng.uniform(10, 15))
-        solid("trunk", U, ground(U, V) + 3, V, 0.4, 7, 0.4, hide=True)
+        trail_tree(U, V, rng.uniform(10, 15))
 
 
 # Cycle 11: close the boundary strips, the rear E-W lanes and the ridge lines.
 for k in (1, -1):
     for n, z in enumerate((-62, -10, 44)):
         crib_wall(94.8 * k, z * k, 10.0, 2.6, False, 1300 + n * 2 + k)
-    crib_wall(68 * k, 0, 6.0, 2.5, True, 1310 + k)
     crib_wall(-82 * k, -52 * k, 5.0, 1.8, False, 1312 + k)
     rock(96 * k, -17 * k, 1.5, 2.2)
     for n, (x, z) in enumerate(((-67, 88), (68, -82), (65, -94))):
@@ -1873,7 +1985,7 @@ for k in (1, -1):
     # Knoll perch: a creek-side crib and a spruce clump cut its overwatch.
     crib_wall(-36 * k, -36 * k, 4.0, 1.4, True, 1330 + k)
     clump(-33.5 * k, -41.5 * k, 1332 + k, 3, 1.8)
-    # Creek-bed stone between the footbridge and the next jam.
+    # Creek-bed stone between the footbridge and the next bend.
     rock(river(60 * k), 60 * k, 1.1, 2.0)
 for a in (1, -1):
     for b in (1, -1):
@@ -1944,20 +2056,22 @@ for k in (1, -1):
     stand = random.Random(1214 + k)
     for X, Z in ((-40, 27), (-43, 31), (-41, 34)):
         X, Z = X * k + stand.uniform(-0.5, 0.5), Z * k + stand.uniform(-0.5, 0.5)
-        art.spruce(X, ground(X, Z) - 0.65, Z, stand.uniform(10, 15))
-        solid("trunk", X, ground(X, Z) + 3, Z, 0.4, 7, 0.4, hide=True)
-# Rear rocks behind the spawn flanks, a shield for the inner ring sites,
-# and two cribs on the north-west approach to the jam.
+        h = stand.uniform(10, 15)
+        # Keep the outer fir at each cabin overlook. Consume the same
+        # profiles so thinning this stand cannot move other vegetation.
+        if abs(X) < 42:
+            art.spruce_profile(h)
+            continue
+        trail_tree(X, Z, h)
+# Rocks behind the spawn flanks. Keep the route forward from the cribs open.
 for k in (1, -1):
     rock(70 * k, -56 * k, 1.8, 2.6)
     rock(64 * k, -68 * k, 1.8, 2.6)
-    crib_wall(-79 * k, 22 * k, 8.0, 1.8, False, 1220 + k)
     crib_wall(-48 * k, 38 * k, 4.0, 1.4, False, 1222 + k)
     crib_wall(-32 * k, 40 * k, 4.0, 1.4, False, 1224 + k)
     # A spruce on the exposed creek-side ring site retires it.
     X, Z = -66 * k, -32 * k
-    art.spruce(X, ground(X, Z) - 0.65, Z, 13)
-    solid("trunk", X, ground(X, Z) + 3, Z, 0.4, 7, 0.4, hide=True)
+    trail_tree(X, Z, 13)
     crib_wall(-63.2 * k, -34 * k, 4.0, 1.8, True, 1226 + k)
 # Rim-to-rim screens at u 30-46 on the long cross-valley lines.
 for n, (x, z) in enumerate([(36, -66), (42, -78), (34, -90), (44, -86), (40, -40), (30, -30)]):
@@ -1969,41 +2083,12 @@ for n, (x, z) in enumerate([(36, -66), (42, -78), (34, -90), (44, -86), (40, -40
             screen = random.Random(1240 + n * 2 + k)
             for j in range(2):
                 U, V = X + screen.uniform(-2.5, 2.5), Z + screen.uniform(-2.5, 2.5)
-                art.spruce(U, ground(U, V) - 0.65, V, screen.uniform(10, 16))
-                solid("trunk", U, ground(U, V) + 3, V, 0.4, 7, 0.4, hide=True)
+                trail_tree(U, V, screen.uniform(10, 16))
         else:
             crib_wall(X, Z, 5.0, 2.0, True, 1250 + n * 2 + k)
 # A ring-site screen on the 85 m lines from the far inner bank.
 for k in (1, -1):
     crib_wall(-67 * k, -19 * k, 6.0, 2.0, True, 1262 + k)
-# Half-channel log jams: the creek bed becomes a covered but broken route.
-for n, zz in enumerate((15, 30, 45, 80)):
-    for k in (1, -1):
-        Z = zz * k
-        bank = k * (1 if n % 2 else -1)
-        X = river(Z) + bank * 0.6
-        y0 = min(ground(X + e, Z) for e in (-2, 0, 2)) - 0.05
-        # A dam to eye height across the bed, one 1.2 m gap at the far bank.
-        H = 2.2 if n in (0, 2) else 1.8
-        solid("timber", X, y0 + H / 2, Z, 4.9, H, 0.9, hide=True)
-        tangle = random.Random(1270 + n * 2 + k)
-        # Flood-stranded logs: crossed, tilted, one end up on the bank.
-        for j in range(7 if H > 2 else 6):
-            yaw = tangle.uniform(-0.45, 0.45)
-            L = tangle.uniform(4.6, 6.2)
-            cx, cz = X + tangle.uniform(-0.5, 0.5), Z + tangle.uniform(-0.45, 0.45)
-            dx, dz = cos(yaw) * L / 2, sin(yaw) * L / 2
-            ax, az, bx2, bz2 = cx - dx, cz - dz, cx + dx, cz + dz
-            ya = min(y0 + H - 0.2, max(ground(ax, az), y0) + 0.18 + 0.32 * j * (0.6 + 0.4 * tangle.random()))
-            yb = min(y0 + H - 0.2, max(ground(bx2, bz2), y0) + 0.18 + 0.32 * j * (0.6 + 0.4 * tangle.random()))
-            r = tangle.uniform(0.15, 0.24)
-            art.roundlog((ax, ya, az), (bx2, yb, bz2), r, tangle.choice([0xA89C8A, 0x968A7A, 0xB0A492, 0x8A8070]), tangle, tangle.uniform(0.7, 0.9), mat="bark")
-        for j in range(6):
-            a = (X + tangle.uniform(-2, 2), y0 + tangle.uniform(0.2, 1.2), Z + tangle.uniform(-0.8, 0.8))
-            t = tangle.uniform(0, tau)
-            ln = tangle.uniform(0.8, 2.0)
-            b = (a[0] + cos(t) * ln, a[1] + tangle.uniform(-0.3, 0.6), a[2] + sin(t) * ln * 0.6)
-            art.tube(a, b, tangle.uniform(0.04, 0.08), 0.02, 0x6A6052, 6, exact=True)
 # Cycle 12: cover on the outer knolls and the near-bank overlook, screens in
 # the berm gaps, and stubs at the open spawn-flank bins.
 for k in (1, -1):
@@ -2031,6 +2116,17 @@ for n, (x, z) in enumerate([(44, 4), (54, -76), (-45, 64), (-45, 55), (35, -60),
         else:
             rock(X, Z, 1.3, 2.0)
             rock(X + 2.6 * k, Z + 1.8 * k, 1.1, 1.6)
+def cabin_clearance_tree(x, z, h, width):
+    # Leave room for branches around the roof and windows. Consume the same
+    # profile when skipping a tree so later stands keep their silhouettes.
+    for i, (hx, hz) in enumerate(huts):
+        dx, dz = hut_box(i, 6.25, 6)
+        if abs(x-hx) < dx and abs(z-hz) < dz:
+            art.spruce_profile(h)
+            return
+    trail_tree(x, z, h, width)
+
+
 # Rim clumps break the corner-to-corner lanes where they leave the rim.
 for n, (x, z) in enumerate([(70, 62), (60, 82), (40, 84)]):
     for k in (1, -1):
@@ -2040,25 +2136,7 @@ for n, (x, z) in enumerate([(70, 62), (60, 82), (40, 84)]):
         for e in range(2):
             a = pi * e + stand.uniform(0, 1)
             TX, TZ = X + 3.4 * cos(a), Z + 3.4 * sin(a)
-            art.spruce(TX, ground(TX, TZ) - 0.65, TZ, stand.uniform(11, 15))
-            solid("trunk", TX, ground(TX, TZ) + 3, TZ, 0.6, 7, 0.6, hide=True)
-# A crouch lip at the top of every climb-out, off the ramp axis.
-for z0 in RAMPS:
-    if z0 in BRIDGES:
-        continue
-    for side in (-1, 1):
-        Z = z0 + 2 * side
-        X = river(Z) + side * 10.5
-        g = ground(X, Z)
-        solid("timber", X, g + 0.55, Z, 0.7, 1.1, 4.0, hide=True)
-        lip = random.Random(2300 + z0 * 3 + side)
-        for j in range(3):
-            r = lip.uniform(0.17, 0.21)
-            h = g - 0.04 + r + j * 0.36
-            art.roundlog((X, h, Z - 2.1), (X + lip.uniform(-0.06, 0.06), h, Z + 2.1), r, lip.choice([0xC8BCAC, 0xB8AE9E, 0xB0A492]), lip, mat="bark")
-# Break the 64 m lane between the two spawns of a bank.
-for k in (1, -1):
-    crib_wall(86 * k, 0, 6.0, 2.0, False, 960 + k)
+            cabin_clearance_tree(TX, TZ, stand.uniform(11, 15), 0.6)
 # Fill the open patches that are far from any cover.
 for n, (x, z) in enumerate([(-82, -55), (-62, 72), (-38, 62), (-16, -72), (-54, -9)]):
     for k in (1, -1):
@@ -2077,36 +2155,30 @@ for j, bz in enumerate(BRIDGES):
     for dz in (-4.5, 4.5):
         Z = bz + dz
         rock(river(Z) + 0.6 * (1 if dz > 0 else -1), Z, 0.95, 1.4)
-# A broken screen along the spawn bench crest: outcrops alternate with log
-# cribs backed by a few spruce, so the two benches cannot duel end to end.
+# Retain the trees on the spawn bench without a continuous barricade.
 for n, zz in enumerate(range(-54, 55, 6)):
-    if abs(zz) < 6:
+    if not zz:
         continue
     for side in (-1, 1):
         z = zz * side
-        u = 64 + 1.5 * (-1) ** n
-        x = river(z) + side * u
+        x = river(z) + side * (64 + 1.5 * (-1) ** n)
         if n % 2:
-            rock(x, z, 1.8, 2.6)
+            if abs(zz) in (12, 36):
+                rock(x, z, 1.8, 2.6)
             continue
-        y = ground(x, z)
-        solid("timber", x, y + 1.1, z, 0.7, 2.2, 4.5, hide=True)
         crib = random.Random(n * 31 + side)
-        for j in range(7):
-            col = crib.choice([0xC8BCAC, 0xB8AE9E, 0xD0C2AE, 0xB0A492]) if j else crib.choice([0x9CAA78, 0x94A27C])
-            art.roundlog(
-                (x, y + 0.1 + 0.31 * j, z - 2.25 - crib.uniform(0, 0.3)),
-                (x, y + 0.1 + 0.31 * j, z + 2.25 + crib.uniform(0, 0.3)),
-                0.165, col, crib, mat="bark",
-            )
         for e in (-1.4, 1.4):
             X, Z = x + side * 2.6, z + e + crib.uniform(-0.5, 0.5)
             for a, b in RING:
                 d = sqrt((X - a) ** 2 + (Z - b) ** 2)
                 if d < 1.8:
                     X, Z = (a + (X - a) * 1.8 / d, b + (Z - b) * 1.8 / d) if d > 0.05 else (a + side * 1.8, b)
-            art.spruce(X, ground(X, Z) - 0.65, Z, crib.uniform(9, 14))
-            solid("trunk", X, ground(X, Z) + 3, Z, 0.4, 7, 0.4, hide=True)
+            h = crib.uniform(9, 14)
+            # Thin three pairs on the ridge behind the west green-roof cabin.
+            if side < 0 and z in (-6, 6, 18) and e < 0:
+                art.spruce_profile(h)
+                continue
+            cabin_clearance_tree(X, Z, h, 0.4)
 
 # The middle berm is the grandstand row: break its crest with alternating
 # outcrops and log cribs, each crib backed by two trunks.
@@ -2141,20 +2213,27 @@ for n, zz in enumerate(range(-94, 95, 7)):
                 d = sqrt((X - a) ** 2 + (Z - b) ** 2)
                 if d < 1.8:
                     X, Z = (a + (X - a) * 1.8 / d, b + (Z - b) * 1.8 / d) if d > 0.05 else (a + side * 1.8, b)
-            art.spruce(X, ground(X, Z) - 0.65, Z, crib.uniform(9, 14))
-            solid("trunk", X, ground(X, Z) + 3, Z, 0.4, 7, 0.4, hide=True)
+            h = crib.uniform(9, 14)
+            # Clear the nearer of the paired trees along the same sightline.
+            if (zz == -38 and e == -1.3 * side) or (side < 0 and z == 10 and e > 0):
+                art.spruce_profile(h)
+                continue
+            cabin_clearance_tree(X, Z, h, 0.4)
 # Small trunk stands on the slope ramparts the berm screen does not reach.
 for i, (x, z) in enumerate([(45, 42), (39, 42), (36, -3), (18, 42)]):
     stand_rng = random.Random(700 + i)
     spots = [(stand_rng.uniform(-3, 3), stand_rng.uniform(-3, 3)) for _ in range(3)]
     heights = [stand_rng.uniform(10, 16) for _ in spots]
     for k in (1, -1):
-        for (dx, dz), h in zip(spots, heights):
+        for index, ((dx, dz), h) in enumerate(zip(spots, heights)):
+            # Open the foreground where two stems nearly coincide.
+            if (x, z) == (36, -3) and k < 0 and index == 2:
+                art.spruce_profile(h)
+                continue
             X, Z = k * (x + dx), k * (z + dz)
             if any(abs(X - a) < 7 and abs(Z - b) < 7 for a, b in huts):
                 continue
-            art.spruce(X, ground(X, Z) - 0.65, Z, h)
-            solid("trunk", X, ground(X, Z) + 3, Z, 0.4, 7, 0.4, hide=True)
+            cabin_clearance_tree(X, Z, h, 0.4)
 
 
 def woodpile(x, z, along_z, seed, cols=11):
@@ -2194,131 +2273,159 @@ def woodpile(x, z, along_z, seed, cols=11):
                 art.timber(x + e * (w / 2 + 0.06), y + height / 2, z, 0.09, height + 0.2, 0.09, 0x7E6C55)
 
 
-def shed(x, z, seed, pile_offset):
+def shed(x, z, seed, pile_offset=None):
     """A small plank woodshed, 3 x 4 m, with a lean-to tin roof."""
     y = ground(x, z)
     side = 1 if x > 0 else -1
     solid("wood", x, y + 1.2, z, 3.0, 2.4, 4.0, hide=True)
     rng = random.Random(seed)
+    def plank(u, t, w, d):
+        # Extend every plank up into the sloped fascia, including the high end.
+        height = 2.55 + (side * u - w / 2) * 0.4 / 3.5
+        art.timber(x + u, y + height / 2, z + t, w, height, d, rng.choice([0xBDA88C, 0xAE9A80, 0xC4B49A]))
+
     for u in (-1.45, 1.45):
         for k in range(8):
             t = -1.75 + k * 0.5
-            art.timber(x + u, y + 1.15, z + t, 0.06, 2.3 + 0.2 * u * side, 0.49, rng.choice([0xBDA88C, 0xAE9A80, 0xC4B49A]))
+            plank(u, t, 0.06, 0.5)
     for t in (-1.95, 1.95):
         for k in range(6):
-            u = -1.25 + k * 0.5
-            art.timber(x + u, y + 1.2, z + t, 0.49, 2.4, 0.06, rng.choice([0xBDA88C, 0xAE9A80, 0xC4B49A]))
+            plank(-1.25 + k * 0.5, t, 0.5, 0.06)
     lo, hi = y + 2.35, y + 2.75
     pts = [(x - 1.75, lo if side > 0 else hi, z - 2.25), (x - 1.75, lo if side > 0 else hi, z + 2.25),
            (x + 1.75, hi if side > 0 else lo, z + 2.25), (x + 1.75, hi if side > 0 else lo, z - 2.25)]
-    art.panel("tin", pts if side > 0 else pts[::-1], tint(0x8C8076), [(0, 0), (4.5, 0), (4.5, 3.5), (0, 3.5)])
-    art.panel("board", pts[::-1] if side > 0 else pts, tint(0x9C8A72), [(0, 0), (4.5, 0), (4.5, 3.5), (0, 3.5)])
+    underside = [(px, py - 0.09, pz) for px, py, pz in pts]
+    art.panel("tin", pts, tint(0x8C8076), [(0, 0), (4.5, 0), (4.5, 3.5), (0, 3.5)])
+    art.panel("board", underside[::-1], tint(0x9C8A72))
+    for k in range(4):
+        art.panel("board", [pts[k-1], pts[k], underside[k], underside[k-1]], tint(0x92755A))
     # Freestanding on the flatter end of each shed, with room to fire
     # from the gap between the wall and the stack.
-    dx, dz = pile_offset
-    woodpile(x + side * dx, z + side * dz, False, seed + 1, cols=7)
-
-
-def fence(x, z, a, seed):
-    """A 6 m stacked-log fence, 1.2 m high, turned by a radians."""
-    y = ground(x, z)
-    solid("timber", x, y + 0.6, z, 6, 1.2, 0.4, a=a, hide=True)
-    ca, sa = cos(a), sin(a)
-    rng = random.Random(seed)
-    for j in range(4):
-        h = y + 0.16 + 0.3 * j
-        art.roundlog(
-            (x - 3.1 * ca, h, z + 3.1 * sa),
-            (x + 3.1 * ca, h, z - 3.1 * sa),
-            0.155, rng.choice([0xC8BCAC, 0xB8AE9E, 0xD0C2AE, 0xB0A492]), rng, mat="bark",
-        )
-    for e in (-2.6, 2.6):
-        art.timber(x + e * ca, y + 0.75, z - e * sa, 0.14, 1.5, 0.14, 0x7E6C55)
+    if pile_offset is not None:
+        dx, dz = pile_offset
+        woodpile(x + side * dx, z + side * dz, False, seed + 1, cols=7)
 
 
 def wheel(z):
-    """NE landmark: an overshot water wheel on the east bank with its flume."""
-    cx, cy, R = river(z) + 2.4, 1.6, 1.9
-    solid("wood", cx, cy, z, 0.9, 2 * R, 2 * R, hide=True)
-    rim = [0x8E7A64, 0x7F6C58]
-    for e in (-0.36, 0.36):
-        pts = [(cx + e, cy + R * cos(tau * k / 20), z + R * sin(tau * k / 20)) for k in range(21)]
-        for a, b in zip(pts, pts[1:]):
-            art.tube(a, b, 0.07, 0.07, rim[0], 6)
-        for k in range(8):
-            t = tau * k / 8 + 0.2
-            art.tube((cx + e, cy, z), (cx + e, cy + R * cos(t), z + R * sin(t)), 0.06, 0.05, rim[1], 6)
-    for k in range(20):
-        t = tau * (k + 0.5) / 20
-        c, s = cos(t), sin(t)
-        quad = [
-            (cx - 0.4, cy + (R - 0.55) * c, z + (R - 0.55) * s),
-            (cx + 0.4, cy + (R - 0.55) * c, z + (R - 0.55) * s),
-            (cx + 0.4, cy + (R + 0.05) * c, z + (R + 0.05) * s),
-            (cx - 0.4, cy + (R + 0.05) * c, z + (R + 0.05) * s),
-        ]
-        shade = tint(0xA08C74, 0.8 + 0.25 * sin(k * 2.3))
-        art.panel("board", quad, shade, [(0, 0), (0.3, 0), (0.3, 0.25), (0, 0.25)])
-        art.panel("board", quad[::-1], shade, [(0, 0), (0.3, 0), (0.3, 0.25), (0, 0.25)])
-    art.tube((cx - 0.8, cy, z), (cx + 3.4, cy, z), 0.11, 0.11, 0x4A4440, 10)
-    bank = river(z) + 5.6
-    by = min(ground(bank, z), cy - 0.2)
-    for t in (-0.5, 0.5):
-        art.timber(bank - 0.6, (by + cy + 0.2) / 2, z + t, 0.3, cy + 0.2 - by + 0.4, 0.3, 0x7E6C55)
-    art.timber(bank - 0.6, cy + 0.25, z, 0.5, 0.3, 1.4, 0x6E5C48)
-    solid("wood", bank - 0.6, (by + cy) / 2, z, 0.5, cy - by + 0.6, 1.4, hide=True)
-    # The flume feeds the top of the wheel from upstream on trestles.
-    top = cy + R + 0.25
-    a, b = z + 0.3, z + 10
-    art.timber(cx, top, (a + b) / 2, 0.9, 0.08, b - a, 0x8A765E)
-    for e in (-0.45, 0.45):
-        art.timber(cx + e, top + 0.22, (a + b) / 2, 0.08, 0.45, b - a, 0x927E66)
-    for zz in (z + 4, z + 7, z + 10):
-        for e in (-0.5, 0.5):
-            art.tube((cx + e, -0.1, zz), (cx + e, top - 0.05, zz), 0.09, 0.08, 0x7A6852, 8)
-            solid("trunk", cx + e, top / 2, zz, 0.18, top, 0.18, hide=True)
-        art.tube((cx - 0.5, 0.4, zz), (cx + 0.5, top - 0.4, zz), 0.05, 0.05, 0x7A6852, 6)
+    """Undershot wheel with its bottom paddles in the current."""
+    cx, cy, radius = river(z) + 2.4, 1.65, 1.84
+    solid("wood", cx, cy, z, 0.9, 2 * radius, 2 * radius, hide=True)
+
+    def point(u, r, a, t=0):
+        return cx + u, cy + r * cos(a) - t * sin(a), z + r * sin(a) + t * cos(a)
+
+    def board(corners, color, mat="board"):
+        def length(a, b):
+            return sqrt(sum((x - y) ** 2 for x, y in zip(a, b)))
+        width = length(corners[0], corners[1]) / 1.5
+        height = length(corners[0], corners[3]) / 1.5
+        art.panel(mat, corners, tint(color), [(0, 0), (width, 0), (width, height), (0, height)])
+
+    def radial_box(x0, x1, r0, r1, t0, t1, angle, color):
+        v = [point(x, r, angle, t) for t in (t0, t1) for r in (r0, r1) for x in (x0, x1)]
+        for face in [(0, 2, 3, 1), (4, 5, 7, 6), (0, 1, 5, 4),
+                     (2, 6, 7, 3), (0, 4, 6, 2), (1, 3, 7, 5)]:
+            board([v[i] for i in face], color)
+
+    with art.scene_object("waterwheel"):
+        # Two closed wooden rings, with their inner, outer and side faces
+        # meeting edge to edge. Segment tones follow the actual joints.
+        for side in (-1, 1):
+            u0, u1 = side * 0.36 - 0.038, side * 0.36 + 0.038
+            for k in range(24):
+                a, b = tau * k / 24, tau * (k + 1) / 24
+                inner = radius - 0.115
+                shade = (0x8B765F, 0x7F6B56, 0x907B62, 0x85705B)[k % 4]
+                board([point(u0, radius, b), point(u1, radius, b),
+                       point(u1, radius, a), point(u0, radius, a)], shade)
+                board([point(u1, inner, b), point(u0, inner, b),
+                       point(u0, inner, a), point(u1, inner, a)], 0x645544)
+                for u, t, p in ((u0, b, a), (u1, a, b)):
+                    board([point(u, inner, t), point(u, radius, t),
+                           point(u, radius, p), point(u, inner, p)], shade)
+            for k in range(8):
+                a = tau * k / 8 + tau / 48
+                radial_box(u0 + 0.006, u1 - 0.006, 0.17, radius - 0.09,
+                           -0.045, 0.045, a, 0x776451)
+                # Recessed rim fasteners on the visible faces.
+                x0 = u1 if side > 0 else u0
+                x1 = x0 + side * 0.018
+                art.tube(point(x0, radius - 0.06, a), point(x1, radius - 0.06, a),
+                         0.025, 0.022, 0x504840, 8, mat="tin")
+        for k in range(20):
+            a = tau * (k + 0.5) / 20
+            shade = (0x968069, 0x897761, 0x9B8469, 0x806D5B)[k % 4]
+            # Narrow flat blades catch the stream below the axle.
+            radial_box(-0.355, 0.355, radius - 0.32, radius - 0.012,
+                       -0.016, 0.016, a, shade)
+        art.tube((cx - 0.465, cy, z), (cx + 0.465, cy, z),
+                 0.235, 0.235, 0x665747, 16, mat="board")
+
+    # The axle and its bearings are stationary. A framed bank-side seat and
+    # a shorter pier on the stream side keep the shaft supported at both ends.
+    art.tube((cx - 0.75, cy, z), (cx + 3.40, cy, z), 0.085, 0.085, 0x484441, 12, mat="tin")
+    for x, width in ((cx - 0.65, 0.27), (cx + 3.10, 0.46)):
+        for t in (-0.47, 0.47):
+            y = ground(x, z + t) - 0.10
+            art.timber(x, (y + cy - 0.08) / 2, z + t, width, cy - 0.08 - y, 0.25, 0x776451)
+            solid("wood", x, (y + cy - 0.08) / 2, z + t, width, cy - 0.08 - y, 0.25, hide=True)
+        art.timber(x, cy - 0.15, z, width + 0.07, 0.18, 1.25, 0x685544)
+        art.timber(x, cy, z, 0.21, 0.20, 0.27, 0x534B43, mat="tin")
 
 
 def sawmill(z):
-    """SW landmark: a log deck in the shallows under a circular-saw frame."""
-    cx = river(z) - 2.4
-    solid("timber", cx, 0.8, z, 1.3, 1.6, 4.4, hide=True)
+    """SW landmark: a circular saw and timber carriage on the dry bank."""
     deck = random.Random(611)
-    for j, (dx, dy) in enumerate([(-0.33, 0.3), (0.33, 0.3), (0, 0.85), (-0.33, 1.38), (0.33, 1.38)]):
-        art.roundlog(
-            (cx + dx, dy, z - 2.2 - deck.uniform(0, 0.4)),
-            (cx + dx, dy + 0.05, z + 2.2 + deck.uniform(0, 0.4)),
-            0.31, deck.choice([0x9C8E7C, 0xA89A88, 0x8E8170]), deck, 0.85,
-        )
     bank = river(z) - 6.2
     by = ground(bank, z)
-    # Carriage rails, two frame posts with a header and the blade.
-    for e in (-0.6, 0.6):
-        art.timber(bank + e, by + 0.12, z, 0.2, 0.24, 9, 0x6E5C48)
-    for t in (-0.9, 0.9):
-        art.timber(bank - 1.1, by + 1.6, z + t, 0.28, 3.2, 0.28, 0x7E6C55)
-        solid("trunk", bank - 1.1, by + 1.6, z + t, 0.28, 3.2, 0.28, hide=True)
-    art.timber(bank - 1.1, by + 3.3, z, 0.34, 0.3, 2.4, 0x6E5C48)
-    art.tube((bank - 0.15, by + 1.05, z), (bank + 0.15, by + 1.05, z), 0.78, 0.78, 0x5E5A56, 28, mat="tin")
-    art.tube((bank - 0.35, by + 1.05, z), (bank - 1.1, by + 1.05, z), 0.07, 0.07, 0x3E3A36, 8, mat="tin")
-    woodpile(bank - 5.2, z - 0.5, False, 612, cols=8)
-    solid("timber", bank, by + 0.55, z, 1.6, 1.1, 2.2, hide=True)
-    art.roundlog((bank, by + 0.55, z - 2.6), (bank, by + 0.6, z + 2.6), 0.42, 0x9A8C78, deck, 0.9)
+    # Trestle bed and a narrow feed slot beneath the saw.
+    for side in (-1, 1):
+        for end in (-1, 1):
+            u, v = bank + side * 0.6, z + end * 1.7
+            low = ground(u, v) - 0.18
+            art.timber(u, (low + by + 0.7)/2, v, 0.19, by + 0.7 - low, 0.19, 0x795639)
+            solid("wood", u, (low + by + 0.7)/2, v, 0.19, by + 0.7 - low, 0.19, hide=True)
+        art.timber(bank + side * 0.41, by + 0.78, z, 0.75, 0.16, 4.6, 0xBD955D)
+    solid("wood", bank, by + 0.78, z, 1.57, 0.16, 4.6, hide=True)
+    # Thin steel disc with hooked teeth, bearing and spindle.
+    h = by + 0.89
+    art.tube((bank - .022, h, z), (bank + .022, h, z), .73, .73, 0xCDCFD0, 48, mat="stone")
+    for i in range(36):
+        def tooth(a, r):
+            return (bank, h + r*cos(a), z + r*sin(a))
+        a = tau*i/36
+        corners = [tooth(a, .71), tooth(a+.085, .82), tooth(a+.11, .815), tooth(a+.15, .71)]
+        art.panel("stone", corners, tint(0xE2E5E5))
+        art.panel("stone", corners[::-1], tint(0xE2E5E5))
+    art.tube((bank - .8, h, z), (bank + .095, h, z), .075, .075, 0x595655, 12)
+    art.tube((bank - .08, h, z), (bank + .08, h, z), .17, .17, 0x994221, 20, mat="stone")
+    art.block(bank - .64, by + .94, z, .22, .21, .29, 0x555454)
+    solid("metal", bank, h + .4, z, .075, .82, 1.47, hide=True)
+    art.roundlog((bank, by + 1.13, z - 2.55), (bank, by + 1.13, z - .84), .27, 0xA58964, deck, .98)
+    solid("timber", bank, by + 1.13, z - 1.695, .54, .54, 1.71, hide=True)
 
 
 def belfry(x, z):
     """NW landmark: a tall timber bell frame with a corrugated metal cap."""
     y = ground(x, z)
     H = 7.0
-    for dx in (-1.1, 1.1):
-        for dz in (-1.1, 1.1):
-            art.tube((x + dx * 1.25, y - 0.2, z + dz * 1.25), (x + dx, y + H, z + dz), 0.13, 0.11, 0x7A6852, 8)
-            solid("trunk", x + dx * 1.1, y + H / 2, z + dz * 1.1, 0.26, H, 0.26, hide=True)
-    for h in (2.4, 4.8):
-        for a, b in [((-1, -1), (1, -1)), ((1, -1), (1, 1)), ((1, 1), (-1, 1)), ((-1, 1), (-1, -1))]:
-            k = 1.25 - 0.15 * h / H
-            art.tube((x + a[0] * k, y + h, z + a[1] * k), (x + b[0] * k, y + h + 1.1, z + b[1] * k), 0.06, 0.06, 0x7A6852, 6)
+    # Square posts follow the collision axes. Each shoe beds into the slope.
+    for dx in (-1.21, 1.21):
+        for dz in (-1.21, 1.21):
+            u, v = x + dx, z + dz
+            low = ground(u, v) - 0.16
+            height = y + H - low
+            art.timber(u, low + height/2, v, 0.26, height, 0.26, 0x997853, upright=True)
+            solid("trunk", u, low + height/2, v, 0.26, height, 0.26, hide=True)
+            for h in (low + 0.36, y + 2.45, y + 4.65, y + 6.65):
+                art.block(u, h, v, 0.28, 0.105, 0.28, 0x504C44)
+    # Keep the bell visible above the upper tier of crossed struts.
+    for side in (-1, 1):
+        for lo, hi in ((0.35, 2.35), (2.55, 4.55)):
+            for d in (-1, 1):
+                a, b = 1.21*d, side*(1.21 + 0.055*d)
+                art.tube((x+a, y+lo, z+b), (x-a, y+hi, z+b), .068, .068, 0x967555)
+                art.tube((x+b, y+lo, z+a), (x+b, y+hi, z-a), .068, .068, 0x967555)
     art.timber(x, y + H - 0.1, z, 2.6, 0.24, 2.6, 0x6E5C48)
     # Both materials are double-sided. Separate the decking from the
     # corrugated skin and close the exposed edges so they never fight.
@@ -2336,12 +2443,55 @@ def belfry(x, z):
             art.panel("board", edge[::f], tint(0x776047), [(0, 0), (0, 0.1), (2, 0.1), (2, 0)])
         # Wall plates carry the slopes at the edge of the bell platform.
         art.timber(x, base + 0.15, z + f * 1.2, 2.58, 0.3, 0.18, 0x735A40)
-        art.timber(x + f * 1.15, base + 0.64, z, 0.15, 1.28, 0.15, 0x775E45)
+        # Horizontal gable boards trimmed to the underside of both slopes.
+        u = x + f * 1.29
+        for row in range(8):
+            lo, hi = row * 0.16, (row + 1) * 0.16
+            w, t = (1.26-lo)*1.6/1.3, max(0.001, (1.26-hi)*1.6/1.3)
+            art.panel("board", [(u, base+lo, z-w), (u, base+hi, z-t),
+                                (u, base+hi, z+t), (u, base+lo, z+w)][::f],
+                      tint((0xBA9065, 0xA97E54)[row % 2]),
+                      [(-w, 0), (-t, .16), (t, .16), (w, 0)][::f])
+        art.timber(u + f*.05, base + .59, z, .095, 1.18, .13, 0x785337)
+        art.timber(u, base + .04, z, .14, .14, 3.04, 0x775638)
     art.tube((x - 1.64, base + 1.39, z), (x + 1.64, base + 1.39, z),
              0.055, 0.055, 0x805241, 12, mat="tin")
-    art.timber(x, y + H - 0.55, z, 2.4, 0.18, 0.2, 0x5E4C3A)
-    art.tube((x, y + H - 0.65, z), (x, y + H - 1.55, z), 0.22, 0.48, 0x6A5A3A, 20, mat="tin")
-    art.tube((x, y + H - 1.6, z), (x, y + 1.0, z), 0.015, 0.015, 0xB8A47C, 5)
+    # Suspended oak yoke, iron straps and a hollow bronze bell.
+    art.timber(x, base-.52, z, 2.36, .24, .26, 0xAA784C)
+    for side in (-1, 1):
+        u = x + side*.94
+        art.block(u, base-.39, z, .11, .58, .29, 0x534E46)
+        art.tube((u, base-.52, z-.17), (u, base-.52, z+.17), .055, .055, 0x858078)
+    profile = [(.61,.10), (.72,.10), (.74,.24), (.83,.32), (1.12,.36),
+               (1.38,.44), (1.55,.59), (1.62,.62), (1.66,.61), (1.655,.55),
+               (1.51,.44), (1.23,.32), (.83,.23), (.81,.01)]
+    # Verdigris pools below the mouldings. Rubbed edges retain yellow brass.
+    for i, ((a,r), (b,t)) in enumerate(zip(profile, profile[1:])):
+        band = i in (1, 7, 8)
+        verts, faces = [], []
+        for k in range(49):
+            angle = tau*k/48
+            ca, sa = cos(angle), sin(angle)
+            slope = (t-r)/(b-a)
+            norm = sqrt(1+slope*slope)
+            sign = 1 if i < 9 else -1
+            normal = (sign*ca/norm, sign*slope/norm, sign*sa/norm)
+            for h, radius in ((a,r),(b,t)):
+                wear = .5+.25*sin(7*angle+11*h)+.25*sin(13*angle-5*h)
+                color = 0xD6B663 if band else 0x40584B if i>=9 else 0x66AB91 if wear>.33 else 0x91A06C
+                verts.append(((x+radius*ca,base-h,z+radius*sa), normal,
+                              tint(color,.8+.2*wear), (0,0)))
+            if k:
+                n = k*2
+                faces.extend((n-2,n,n-1,n-1,n,n+1))
+        art.add("brass", verts, faces)
+    for h, r in ((.89,.34), (1.33,.44), (1.39,.46)):
+        art.tube((x, base-h, z), (x, base-h-.03, z), r, r+.01, 0xD6B666, 48, False, "brass")
+    art.tube((x, base-.78, z), (x, base-1.83, z), .035, .035, 0x49453C)
+    for a,b,r,t in ((1.67,1.77,.045,.112), (1.77,1.87,.112,.045)):
+        art.tube((x, base-a, z), (x, base-b, z), r, t, 0xAB9049, 16, mat="brass")
+    art.tube((x, base-1.86, z), (x, y+1, z), .021, .021, 0xCDB483, 8)
+    art.tube((x, y+1.12, z), (x, y+.96, z), .055, .065, 0xB58856, 10)
 
 
 def tank(x, z):
@@ -2376,35 +2526,27 @@ for name, (x, z) in [("belfry", (-34, 63)), ("tank", (34, -63))]:
     print(name, x, z, "clear", clear(x, z), "ground", round(ground(x, z), 2), "dh", round(ground(x + 2, z) - ground(x - 2, z), 2), round(ground(x, z + 2) - ground(x, z - 2), 2))
 belfry(-34, 63)
 tank(34, -63)
+build_landmarks(art, ground, solid)
+build_fish(art, ground, solid)
 
 
 # Close cover where the covered bridge unloads onto each bank.
 for k in (1, -1):
-    shed(k * 14, -k * 2, 70 + k, (-2, -4))
-    fence(k * 22, -k * 8, 0.52, 80 + k)
-    fence(k * 26, k * 6, -0.52, 90 + k)
+    if k > 0:
+        shed(k * 14, -k * 2, 70 + k)
     rock(k * 30, -k * 1, 1.6, 1.8)
-    # A grove, two rocks and a fence fill the bowl at each exit.
+    # A grove and two rocks fill the bowl at each exit.
     exit_rng = random.Random(90 + k)
     for dz in (-5, -2.5, 0, 2.5, 5):
         X, Z = k * (25 + exit_rng.uniform(-1, 1)), k * dz
-        art.spruce(X, ground(X, Z) - 0.65, Z, exit_rng.uniform(9, 15))
-        solid("trunk", X, ground(X, Z) + 3, Z, 0.4, 7, 0.4, hide=True)
+        trail_tree(X, Z, exit_rng.uniform(9, 15))
     rock(k * 21, k * 5, 1.3, 1.5)
     rock(k * 28, -k * 4, 1.4, 1.6)
-    fence(k * 31, k * 9.5, 0.0, 95 + k)
-# A cord of firewood in front of every cabin screens the cabin-to-cabin lanes.
-# The cord shields the approach; the creek-facing cabins also get a shed off
-# a window wall so their fronts do not rake the neighbouring cabins.
+# Store firewood beside sheds rather than across each cabin approach.
 for idx, (hx, hz) in enumerate(huts):
     side = 1 if hx > 0 else -1
-    dx, dz = door(idx)
-    # Offset toward the window to clear the porch posts and leave the
-    # entrance open. Rotate this offset with the cabin, like its porch.
-    yaw = HUT_YAW.get(idx, 0)
-    woodpile(hx + dx * 7.1 + 1.5 * sin(yaw), hz + dz * 7.1 + 1.5 * cos(yaw), abs(dx) > 0.5, 100 + idx)
-    if idx not in HUT_YAW:
-        offset = (2, 3.45) if abs(hx) > 60 else (0, -3.6)
+    if abs(hx) > 60:
+        offset = (2, 3.45)
         shed(hx - side * 1.5, hz + 9.5 * side * (1 if idx % 2 else -1), 120 + idx, offset)
 # Fractured talus caught at the feet of the largest outcrops.
 saved = art.r.getstate()
@@ -2420,7 +2562,7 @@ for x, z, r in rocks:
         if any(abs(u - i) < hut_box(n, 6.8, 4.8)[0] and abs(t - k) < hut_box(n, 6.8, 4.8)[1] for n, (i, k) in enumerate(huts)):
             continue
         q = art.r.uniform(0.13, 0.32)
-        art.crag(u, ground(u, t) - 0.015, t, q, q * 0.74, True)
+        loose_stone(u, ground(u, t) - 0.015, t, q, q * 0.74, (x, z, r) in cleared_rocks)
 art.r.setstate(saved)
 m["collision_mesh"] = {
     "vertices": list(art.positions),
@@ -2428,21 +2570,6 @@ m["collision_mesh"] = {
     "materials": ["stone"],
     "tri_materials": [0] * len(art.faces),
 }
-# Two log jams lie across the creek, mirrored, waist high in the channel.
-jam = random.Random(40)
-for z in (40, -40):
-    x = river(z)
-    for j, (dy, dz, r) in enumerate([(0.32, 0, 0.36), (0.86, 0.18, 0.3), (0.5, -0.62, 0.27)]):
-        lean = jam.uniform(-0.35, 0.35)
-        art.roundlog((x - 4.2, dy, z + dz + lean), (x + 4.2, dy + 0.12, z + dz - lean), r, jam.choice([0xB0A492, 0xA09482, 0xB8AC9A]), jam, 0.7, mat="bark")
-    # Snagged branches and drift wedged against the logs.
-    for k in range(9):
-        a = (x + jam.uniform(-3.8, 3.8), jam.uniform(0.1, 0.9), z + jam.uniform(-1.2, 1.0))
-        t = jam.uniform(0, tau)
-        n = jam.uniform(0.9, 2.4)
-        b = (a[0] + cos(t) * n, a[1] + jam.uniform(-0.3, 0.5), a[2] + sin(t) * n * 0.5)
-        art.tube(a, b, jam.uniform(0.05, 0.09), 0.025, 0x766C5E, 7, exact=True)
-    solid("timber", x, 0.6, z, 8.4, 1.2, 1.1, hide=True)
 # Cap tree draws at 96. Keep large trunks at the limits of play.
 for i in [-1, 1]:
     for j in range(24):
@@ -2504,8 +2631,13 @@ for x, z in stand:
         continue
     y = ground(x, z)
     h = art.r.uniform(8, 17)
-    art.spruce(x, y - 0.65, z, h)
-    solid("trunk", x, y + 3, z, 0.38, 7, 0.38, hide=True)
+    # Do not refill the cleared cabin view with a second tree next to
+    # a retained trunk. Keep the following plants on the same random stream.
+    if any(q["name"] == "trunk" and (q["pos"][0] - x)**2 + (q["pos"][2] - z)**2 < 1.1**2
+           for q in m["solids"]):
+        art.spruce_profile(h)
+    else:
+        trail_tree(x, z, h, width=0.38)
     for j in range(6):
         dx = x + art.r.uniform(-2.2, 2.2)
         dz = z + art.r.uniform(-2.2, 2.2)
@@ -2556,6 +2688,7 @@ for i in range(9):
         Z = z + art.r.uniform(-5, 5)
         X = river(Z) + side * art.r.uniform(11, 24)
         groves += [(X, Z), (-X, -Z)]
+gnawed_bends = set()
 for X, Z in groves:
     if abs(Z) > 98 or not clear(X, Z) or min(abs(Z - b) for b in BRIDGES) < 5:
         continue
@@ -2572,107 +2705,91 @@ for X, Z in groves:
     h = art.r.uniform(10, 21)
     Y = ground(X, Z)
     # Use slender spruce crowns by the ford to open the view to the far bank.
-    art.spruce(X, Y - 0.49, Z, h, crown=0.59)
-    solid("trunk", X, Y + 3, Z, 0.40, 7, 0.40, hide=True)
+    # Only the nearest tree on three separate bends shows beaver activity.
+    bend = round(Z / 22)
+    gnawed = abs(X - river(Z)) < 16 and bend not in gnawed_bends and len(gnawed_bends) < 3
+    if gnawed:
+        gnawed_bends.add(bend)
+    trail_tree(X, Z, h, sink=0.49, crown=0.59, gnawed=gnawed)
     for k in range(5):
         a = art.r.uniform(0, tau)
         u = X + 1.93 * cos(a)
         bank_z = Z + 1.93 * sin(a)
         bush(u, ground(u, bank_z) - 0.24, bank_z, art.r.uniform(0.67, 1.58))
 art.r.setstate(grove_seed)
-# Grassy banks, with short worn approaches at the bridges.
-for meadow_i in range(11900):
-    z = art.r.uniform(-99, 99)
-    x = art.r.uniform(-99, 99)
-    if abs(x - river(z)) < 3.25 or any(
-        abs(x - u) < hut_box(n, 6.2, 4.4)[0] and abs(z - v) < hut_box(n, 6.2, 4.4)[1] for n, (u, v) in enumerate(huts)
-    ):
-        continue
-    if abs(x - river(z)) < 11 and min(abs(z - q) for q in BRIDGES) < 1.6:
-        continue
-    for k in range(2):
-        X = x + art.r.uniform(-0.42, 0.42)
-        Z = z + art.r.uniform(-0.42, 0.42)
-        size = art.r.uniform(0.26, 0.65)
-        # The engine's own wind grass covers the meadow; keep every third pair.
-        if (k and meadow_i % 5) or (not k and meadow_i % 3):
-            continue
-        art.grove("tuft", X, ground(X, Z) - 0.11, Z, size)
-# Drifts of tall grass and broad leaves at the edge of the forest.
-seed = art.r.getstate()
-for i in range(650):
-    x = art.r.uniform(-96, 96)
-    z = art.r.uniform(-96, 96)
-    for j in range(10):
-        u = x + art.r.uniform(-2.2, 2.2)
-        t = z + art.r.uniform(-1.3, 1.3)
-        if abs(u - river(t)) < 3.6 or not clear(u, t) or j > 2:
-            continue
-        art.grove(
-            "fern" if j == 0 else "tuft",
-            u,
-            ground(u, t) - 0.062,
-            t,
-            art.r.uniform(0.37, 0.83),
-        )
-art.r.setstate(seed)
-# Patches of reeds take root just above the wet line, clear of the decks.
-seed = art.r.getstate()
-for i in range(190):
-    z = art.r.uniform(-98, 98)
-    if min(abs(z - j) for j in BRIDGES) < 2:
-        continue
-    side = art.r.choice((-1, 1))
-    for j in range(11):
-        Z = z + art.r.uniform(-0.85, 0.85)
-        X = river(Z) + side * art.r.uniform(3.14, 4.52)
-        art.grove("tuft", X, ground(X, Z) - 0.02, Z, art.r.uniform(0.37, 0.84))
-art.r.setstate(seed)
-# Sedges grow in irregular clumps on either side of the waterline.
-for k in range(175):
-    t = art.r.uniform(-97, 97)
-    if min(abs(t - j) for j in BRIDGES) < 3:
-        continue
-    sign = art.r.choice((-1, 1))
-    for j in range(7):
-        z = t + art.r.uniform(-1.05, 1.05)
-        x = river(z) + sign * art.r.uniform(2.61, 3.98)
-        art.grove("tuft" if j else "fern", x, 0.055, z, art.r.uniform(0.16, 0.51))
-art.r.setstate(seed)
-# Bracken and scree accumulate at the shaded foot of cover, leaving
-# open lanes between the groups. Do not change the terrain or trunk seed.
-for x, z, r in rocks:
-    start = art.r.uniform(0, tau)
-    for j in range(12):
-        t = start + art.r.uniform(-1.3, 1.3)
-        u = x + cos(t) * (r + art.r.uniform(-0.13, 1.22))
-        bank = z + sin(t) * (0.79 * r + art.r.uniform(0, 1.14))
-        if abs(u - river(bank)) < 3.12 or not clear(u, bank):
-            continue
-        art.grove(
-            "fern" if j % 3 else "tuft",
-            u,
-            ground(u, bank) - 0.075,
-            bank,
-            art.r.uniform(0.37, 0.99),
-        )
-def hut_ferns(x, z):
-    for side in (-1, 1):
-        for j in range(26):
-            u = x + art.r.uniform(-4.42, 4.42)
-            bank = z + side * art.r.uniform(4.28, 5.35)
-            art.grove(
-                "fern" if j % 2 else "tuft",
-                u,
-                ground(u, bank) - 0.07,
-                bank,
-                art.r.uniform(0.28, 0.78),
-            )
+# Broken fir spanning the ford south of the covered bridge. The worn crown
+# meets both banks just above grade. Keep branch stubs off the walking line.
+def fallen_fir():
+    rng = random.Random(7731)
+    rings = []
+
+    def centre(i):
+        return -37 - .92*sin(pi*i/20) + .28*sin(tau*i/20)
+
+    for i in range(21):
+        x, z = i-11, centre(i)
+        top = 3.28 + .36*sin(pi*i/20) + .09*sin(tau*i/10)
+        radius = .88 - .011*i + .13*max(0, 1-i/4)**2 + .022*sin(i*1.6)
+        angle = acos(.56/radius)
+        ring = []
+        for j in range(21):
+            a = angle + (tau - 2*angle)*j/20
+            r = radius + .032*sin(5*a+i*.27)*sin(pi*j/20)
+            ring.append((x, top-radius*cos(angle)+r*cos(a), z+r*sin(a)))
+        if rings:
+            prev = rings[-1]
+            for j in range(21):
+                k = (j+1)%21
+                # Bark grain follows the fall. A lighter strip marks the worn path.
+                v = j*.19
+                w = v + (.82 if j == 20 else .19)
+                art.panel("log" if j == 20 else "bark",
+                          [prev[k], ring[k], ring[j], prev[j]],
+                          tint(0xB49B73 if j == 20 else 0x8B7054),
+                          [(i*.42, w), ((i+1)*.42, w), ((i+1)*.42, v), (i*.42, v)])
+        rings.append(ring)
+        if i in (0, 20):
+            verts = [((x, top-radius*cos(angle), z), (1 if i else -1,0,0), tint(0xC19A69), (.5,.5))]
+            for p in ring:
+                verts.append((p, verts[0][1], tint(0x947651), (.5+(p[1]-verts[0][0][1])*.58, .5+(p[2]-z)*.58)))
+            faces = []
+            for j in range(21):
+                faces.extend([0, j+1, (j+1)%21+1][::1 if i else -1])
+            art.add("end", verts, faces)
+    # Follow the same bend with overlapping collision segments. The
+    # slight arch keeps headroom above the stream and both ends at grade.
+    for i in range(0,20,2):
+        a,b = rings[i],rings[i+2]
+        dz = centre(i+2)-centre(i)
+        length = sqrt(4+dz*dz)+.16
+        high = (a[0][1]+b[0][1])/2
+        depth = high - (a[10][1]+b[10][1])/2
+        for offset, height, width in ((.33, .66, 1.12), ((depth+.66)/2,depth-.66,.83)):
+            solid("timber", i-10, high-offset, (centre(i)+centre(i+2))/2,
+                  length, height, width, a=-atan2(dz,2), hide=True)
+
+    for i, side, reach in [(3,1,1.35), (5,-1,1.6), (9,1,1.12), (14,-1,1.35), (16,1,1.23)]:
+        x = i-11
+        z = centre(i)
+        top = rings[i][0][1]
+        joint = (x+.34, top-rng.uniform(.36,.6), z+side*.92)
+        tip = (x+rng.uniform(.5,1.2), top-rng.uniform(.14,.79), z+side*reach)
+        art.tube((x,top-.56,z+side*.44), joint, .22,.12,0x806344,10,False,"bark")
+        art.roundlog(joint, tip, .125, 0x907455, rng, .47, mat="bark")
 
 
-for i, (x, z) in enumerate(huts):
-    spin(x, z, HUT_YAW.get(i, 0), lambda: hut_ferns(x, z))
-art.r.setstate(seed)
+fallen_fir()
+# Stagger the trees on the two banks so there are gaps to watch and cross.
+for x, z, height in [
+    (-3,-83,9), (9,-81,12), (7,-57,10),
+    (-9,-40,12), (5,-40,9), (-8,-34,9), (4,-34,11),
+    (-10,-20,9), (-2,21,10), (10,21,12),
+    (-4,34,11), (8,34,9), (-5,39,9), (9,40,12),
+    (-9,56,11), (8,52,10), (-9,84,12), (5,84,9),
+]:
+    trail_tree(x, z, height, sink=0.55, crown=0.78)
+art.r.setstate(grove_seed)
+
 # Mark the existing invisible perimeter with an open pasture fence.
 # Use integer heightfield samples and shorten spans on broken ground.
 def meadow_fence():
@@ -2734,8 +2851,7 @@ for fir in [k for k in m["models"] if k["name"] == "distant_fir"]:
             continue
         if j < 3:
             bush(u, ground(u, t) - 0.2, t, size * (1.1 - 0.12 * depth))
-        else:
-            art.grove("fern" if j % 2 else "tuft", u, ground(u, t) - 0.07, t, size)
+
 art.r.setstate(saved)
 # Distant folded hills, with the low notch at each end of the stream.
 art.batch = "Watershed"
@@ -2760,7 +2876,7 @@ for k in range(9):
                 continue
             if abs(x) < 5 and k < 3:
                 continue
-            art.spruce(x, y - 2, z, art.r.uniform(10, 24), True)
+            art.spruce(x, y - 2, z, art.r.uniform(10, 24), far=k > 3, tiers={1: 8, 2: 6, 3: 5}.get(k, 13))
     if last:
         for i in range(len(row)):
             c = 0x354736 if k < 5 else 0x565D56 if k < 10 else 0x838579
@@ -2873,6 +2989,7 @@ for i, (x, z) in enumerate(huts):
     spin(x, z, HUT_YAW.get(i, 0), lambda: footings(x, z))
 art.r.setstate(saved)
 trunks = [(q["pos"][0], q["pos"][2]) for q in m["solids"] if q["name"] == "trunk"]
+rocks = [rock for rock in rocks if rock not in cleared_rocks]
 art.forest_floor(ground, river, huts, rocks, trunks)
 # Sun-cured dry patches break the meadow into olive, straw and green.
 drypick = random.Random(777)
@@ -2885,69 +3002,29 @@ while len(art.dry) < 44:
         continue
     art.dry.append((x, z, drypick.uniform(2.6, 4.6)))
 art.contact(rocks, huts, trunks)
-# Needle duff under the conifers: buried track slabs stop the engine's
-# meadow blades there, so the stand floor shows instead of a lime carpet.
-def bury(x, z, half):
-    e = 0.5
-    nx = (ground(x - e, z) - ground(x + e, z)) / (2 * e)
-    nz = (ground(x, z - e) - ground(x, z + e)) / (2 * e)
-    n = (nx, 1.0, nz)
-    ln = sqrt(sum(q * q for q in n))
-    n = tuple(q / ln for q in n)
-    g = ground(x, z)
-    dev = max(
-        abs(ground(x + i * half, z + k * half) - (g - (nx * i * half + nz * k * half)))
-        for i in (-1, 0, 1)
-        for k in (-1, 0, 1)
-    )
-    if dev > 0.16:
-        if half > 0.9:
-            for i in (-0.5, 0.5):
-                for k in (-0.5, 0.5):
-                    bury(x + i * half, z + k * half, half / 2)
-        return
-    ang = acos(max(-1.0, min(1.0, n[1])))
-    ax = (n[2], 0.0, -n[0])
-    al = sqrt(ax[0] ** 2 + ax[2] ** 2)
-    q = [0.0, 0.0, 0.0, 1.0] if al < 1e-6 else [ax[0] / al * sin(ang / 2), 0.0, ax[2] / al * sin(ang / 2), cos(ang / 2)]
-    d = 0.11
-    m["decorations"].append(
-        {
-            "shape": "box",
-            "material": {"color": 0x6B5A40, "roughness": 1.0, "metallic": 0.0, "texture": "track"},
-            "pos": v(x - n[0] * d, g - n[1] * d, z - n[2] * d),
-            "size": v(2 * half - 0.5, 0.08, 2 * half - 0.5),
-            "rot": [round(c, 5) for c in q],
-            "texture_repeats": [1.0, 0.04, 1.0],
-        }
-    )
-
-
-duff_cells = set()
-for x, z in trunks:
-    if abs(x) > 96 or abs(z) > 96 or abs(x - river(z)) < 6:
-        continue
-    if any(abs(x - a) < 7 and abs(z - b) < 7 for a, b in huts):
-        continue
-    for i in (-3, 0, 3):
-        for k in (-3, 0, 3):
-            if i * i + k * k <= 18:
-                X, Z = round((x + i) / 3) * 3, round((z + k) / 3) * 3
-                if abs(X - river(Z)) > 5.5 and not any(abs(X - a) < 6.5 and abs(Z - b) < 6.5 for a, b in huts):
-                    duff_cells.add((X, Z))
-for x, z, r in art.dry:
-    for i in range(-2, 3):
-        for k in range(-2, 3):
-            if (i * 1.5) ** 2 + (k * 1.5) ** 2 <= (r - 0.6) ** 2:
-                duff_cells.add((round(x + i * 1.5, 1), round(z + k * 1.5, 1)))
-for cx, cz in sorted(duff_cells):
-    bury(cx, cz, 1.6)
 windows = []
 for i, (hx, hz) in enumerate(huts):
     A = HUT_YAW.get(i, 0)
     for u, t in [(-1.9, 4.18), (1.9, 4.18), (-1.9, -4.18), (1.9, -4.18), (4.52, 0.51), (-4.52, 0.51)]:
         windows.append((hx + u * cos(A) + t * sin(A), ground(hx, hz) + 1.55, hz - u * sin(A) + t * cos(A)))
 art.weather(ground, river, [(hx, hz, *hut_box(i, 4.4, 4.1)) for i, (hx, hz) in enumerate(huts)], windows)
+plant(art, m["models"], ground, on_path, rocks, trunks, huts)
+# Count the perimeter models too. Share a single silver fir mesh across
+# their existing transforms, leaving all collision and ground cover intact.
+perimeter = []
+for item in m["models"]:
+    if item["name"] == "distant_fir":
+        art.firs += 1
+        if art.firs % 3 == 2:
+            perimeter.append({"translation": item["pos"], "rotation": item["rot"], "scale": item["scale"]})
+m["models"] = [item for item in m["models"] if item["name"] != "distant_fir"
+               or not any(t["translation"] == item["pos"] for t in perimeter)]
+if perimeter:
+    art.instances["silver-fir"] = perimeter
+    with art.scene_object("silver-fir"):
+        art.pine(0, 0, 0, 17.4, .4, 4.65, tint(0xB6D7D1), 13, False, True)
+print("Silver firs", (art.firs+1)//3, "of", art.firs)
+print("Instances", {name: len(sites) for name, sites in art.instances.items()})
 data = art.encode()
 scene = "fc-" + hashlib.sha256(data).hexdigest() + ".glb"
 (root / scene).write_bytes(data)

@@ -22,8 +22,13 @@ class Valley(Scene):
         self.faces = []
         self.groups = defaultdict(lambda: ([], []))
         self.object_id = None
+        self.instances = {}
+        self.firs = 0
         self.files = {
             "stone": "granite.jpg",
+            "laurel": "laurel.png",
+            "hazel": "hazel.png",
+            "labels": "bottles.jpg",
             "gravel": "creekbed.jpg",
             "moss": "moss.jpg",
             "grass": "meadow.jpg",
@@ -32,8 +37,6 @@ class Valley(Scene):
             "bough": "bough.png",
             "water": "stream.jpg",
             "foam": "foam.png",
-            "tuft": "tuft.png",
-            "fern": "fern.png",
             "tin": "roof.jpg",
             "board": "siding.jpg",
             "end": "rings.jpg",
@@ -64,7 +67,7 @@ class Valley(Scene):
     def panel(self, mat, points, col, uv=((0, 1), (1, 1), (1, 0), (0, 0)), n=None):
         a, b, c, _ = points
         n = n or unit(cross(minus(b, a), minus(c, a)))
-        foliage = mat in ("spruce", "tuft", "bough", "fern")
+        foliage = mat in ("spruce", "bough")
         indices = [0, 1, 2, 0, 2, 3]
 
         self.add(
@@ -137,16 +140,12 @@ class Valley(Scene):
                     "roughnessFactor": 0.94,
                 },
             }
-            if mat in ("spruce", "tuft", "bough", "fern"):
+            if mat in ("spruce", "bough"):
                 item.update(
                     alphaMode="MASK",
                     alphaCutoff=0.4,
                     doubleSided=True,
                 )
-            if mat == "fern":
-                # Sunlight through thin fronds: shaded undersides stay green.
-                item["emissiveTexture"] = item["pbrMetallicRoughness"]["baseColorTexture"]
-                item["emissiveFactor"] = [0.05, 0.065, 0.04]
             if mat in ("spruce", "bough"):
                 # Keep the underside of layered branches readable in shadow.
                 item["emissiveTexture"] = item["pbrMetallicRoughness"][
@@ -155,6 +154,10 @@ class Valley(Scene):
                 item["emissiveFactor"] = (
                     [0.04, 0.05, 0.032] if mat == "bough" else [0.07, 0.09, 0.08]
                 )
+            if mat == "hazel":
+                item.update(alphaMode="MASK", alphaCutoff=.45)
+            if mat == "laurel":
+                item["pbrMetallicRoughness"]["roughnessFactor"] = .52
             if mat == "alpine":
                 doc["extensionsUsed"] = ["KHR_materials_unlit"]
                 item.update(alphaMode="MASK", alphaCutoff=0.53)
@@ -197,12 +200,28 @@ class Valley(Scene):
                 },
             }
         )
+        materials["brass"] = len(doc["materials"])
+        doc["materials"].append({
+            "name": "Patinated brass", "doubleSided": True,
+            "pbrMetallicRoughness": {"metallicFactor": .67, "roughnessFactor": .36},
+        })
+        materials["glass"] = len(doc["materials"])
+        doc["materials"].append({
+            "name": "Bottle glaze", "doubleSided": True,
+            "pbrMetallicRoughness": {"metallicFactor": .1, "roughnessFactor": .22},
+        })
+        materials["foliage"] = len(doc["materials"])
+        doc["materials"].append({
+            "name": "Shrub leaves and stems", "doubleSided": True,
+            "pbrMetallicRoughness": {"metallicFactor": 0, "roughnessFactor": 0.83},
+        })
         objects = {}
         for name, (vs, fs) in self.groups.items():
             mat, batch = name.split(" ", 1)
             p, n, c, uv = zip(*vs)
-            # Foliage cards use the unit square. Keep tiled world UVs full precision.
-            if mat in ("bough", "tuft", "fern", "spruce"):
+            # Pack foliage UVs in the unit square. Keep tiled world UVs full precision.
+            compact_uv = mat == "foliage" and all(0 <= min(t) <= max(t) <= 1 for t in uv)
+            if compact_uv or mat in ("bough", "spruce", "laurel", "hazel"):
                 coords = attr(
                     [(round(u * 65535), round(v * 65535)) for u, v in uv],
                     "2H",
@@ -237,8 +256,9 @@ class Valley(Scene):
             doc["nodes"].append({"mesh": len(doc["meshes"]), "name": name})
             doc["meshes"].append({"name": name, "primitives": [prim]})
         for name, primitives in objects.items():
-            doc["scenes"][0]["nodes"].append(len(doc["nodes"]))
-            doc["nodes"].append({"mesh": len(doc["meshes"]), "name": name})
+            for i, transform in enumerate(self.instances.get(name, [{}])):
+                doc["scenes"][0]["nodes"].append(len(doc["nodes"]))
+                doc["nodes"].append({"mesh": len(doc["meshes"]), "name": name if not i else f"{name}-{i}", **transform})
             doc["meshes"].append({"name": name, "primitives": primitives})
         doc["buffers"][0]["byteLength"] = len(data)
         head = json.dumps(doc, separators=(",", ":"), allow_nan=False).encode()
@@ -629,11 +649,9 @@ class Valley(Scene):
                     normals[m][c] += fn[c]
         normals = [unit(n) for n in normals]
         verts = []
-        buried = []
         for p, n in zip(out, normals):
             px, py, pz = p
             above = py - (ground(px, pz) if ground else y)
-            buried.append(above < -0.2)
             wet = 0.18 + 0.82 * min(1, max(0, (py - 0.125) / 0.11)) if y < 0.22 else 1
             # Dark damp contact band and soil splash low down.
             foot = 0.5 + 0.5 * min(1, max(0, above / 0.35))
@@ -668,9 +686,6 @@ class Valley(Scene):
         verts = [(p, n, c, project(p, ax)) for (p, n, c, _), ax in zip(verts, axes)]
         fs = []
         for tri in tris:
-            # Faces wholly under the soil are never seen.
-            if buried[tri[0]] and buried[tri[1]] and buried[tri[2]]:
-                continue
             if axes[tri[0]] == axes[tri[1]] == axes[tri[2]]:
                 fs.extend(tri)
                 continue
@@ -687,15 +702,23 @@ class Valley(Scene):
         index = {i: k for k, i in enumerate(live)}
         self.add("stone", [verts[i] for i in live], [index[i] for i in fs])
 
-    def spruce(self, x, y, z, h, far=False, crown=1.0):
+    def spruce_profile(self, h):
         a = self.r.uniform(0, pi)
         col = tint(
             self.r.choice([0xB4C7A9, 0xD6DDBA, 0xC4D7B5, 0xA9C6AE, 0xBCC9B8, 0xC9CFA6]),
             self.r.uniform(0.72, 1.14),
         )
         w = h * self.r.uniform(0.33, 0.55)
+        return a, col, w
+
+    def spruce(self, x, y, z, h, far=False, crown=1.0, tiers=13, gnawed=False):
+        a, col, w = self.spruce_profile(h)
+        self.firs += 1
+        silver = self.firs % 3 == 2
+        if silver:
+            col = tint(0xB6D7D1)
         if not far:
-            self.pine(x, y, z, h, a, w * crown, col)
+            self.pine(x, y, z, h, a, w * crown, col, tiers, gnawed, silver)
             return
         # Fold the canopy around the trunk. Recessed seams keep the
         # branches connected as the crown twists and tapers upward.
@@ -705,7 +728,8 @@ class Valley(Scene):
         col = tuple(round(q * f) for q, f in zip(col, (0.62, 0.70, 0.68))) + (255,)
         verts, faces = [], []
         sides = 14
-        for level, taper in enumerate((1, 1, 0.91, 0.75, 0.38)):
+        profile = (.8, .97, .86, .55, .19) if silver else (1, 1, .91, .75, .38)
+        for level, taper in enumerate(profile):
             for j in range(sides):
                 theta = a + level * 0.29 + tau * (j + rng.uniform(-0.15, 0.15)) / sides
                 dx, dz = cos(theta), sin(theta)
@@ -723,27 +747,37 @@ class Valley(Scene):
                     faces.extend((i - sides, i, k, i - sides, k, k - sides))
         self.add("spruce", verts, faces)
 
-    def pine(self, x, y, z, h, a, w, col):
+    def pine(self, x, y, z, h, a, w, col, tiers, gnawed, silver):
         # Tapered, fluted trunk with a buttressed base. Use the fissured
         # granite texture lengthwise, tinted to match the lower limbs.
         rng = random.Random(x * 27 + z)
         verts, faces = [], []
-        for height, radius in [
-            (0, 0.45),
-            (0.09, 0.225),
-            (0.53, 0.135),
-            (0.87, 0.067),
-            (1, 0.015),
-        ]:
+        rings = [(0, 0.45), (0.09, 0.225), (0.53, 0.135), (0.87, 0.067), (1, 0.015)]
+        if gnawed:
+            # Meadow trunks start 49 cm below grade. Cut a scalloped waist
+            # 40 cm above the soil, using a separate seed for the tooth marks.
+            cuts = random.Random(round(x * 47 + z * 101))
+            for level in (0.72, 0.9, 1.07):
+                t = level / h
+                rings.append((t, 0.45 - min(t, 0.09) * 2.5 - max(t - 0.09, 0) * 0.09 / 0.44))
+            rings = sorted((t, r) for t, r in rings if t != 0.09 or t * h > 1.12)
+        for height, radius in rings:
+            seam = len(verts)
             for j in range(11):
                 angle = a + tau * j / 10
                 r = radius * (1 + 0.11 * cos(5 * angle))
-                pos = (x + r * cos(angle), y + h * height, z + r * sin(angle))
-                color = tint(0x986F50, 0.76 + 0.19 * cos(angle * 5))
+                level = h * height
+                color = tint(0xA99E87 if silver else 0x986F50, 0.76 + 0.19 * cos(angle * 5))
+                if gnawed and 0.71 < level < 1.08:
+                    if abs(level - 0.9) < 0.01:
+                        r *= 0.75 + 0.19 * cos(angle)
+                        color = tint(0xFFE0A0, cuts.uniform(0.82, 1.08))
+                    level += cuts.uniform(-0.04, 0.04)
+                pos = (x + r * cos(angle), y + level, z + r * sin(angle))
+                if j == 10:
+                    pos, _, color, _ = verts[seam]
                 i = len(verts)
-                verts.append(
-                    (pos, (cos(angle), 0, sin(angle)), color, (j / 10, height * h / 3))
-                )
+                verts.append((pos, (cos(angle), 0, sin(angle)), color, (j / 10, height * h / 3)))
                 if height and j:
                     faces.extend((i - 12, i - 1, i, i - 12, i, i - 11))
         self.add("bark", verts, faces)
@@ -752,9 +786,14 @@ class Valley(Scene):
         tone = rng.uniform(0.23, 0.39)
         taper = rng.uniform(1.25, 1.68)
         sweep = rng.uniform(-0.25, 0.02)
+        # Silver fir has horizontal whorls, upward tips and flatter sprays.
+        if silver:
+            start = rng.uniform(.22, .31)
+            tone, taper, sweep = .44, 1.05, .09
+        needle = (.72, .9, .88) if silver else (.60, .90, .58)
         wind = rng.uniform(0, tau)
-        for tier in range(13):
-            v = tier / 13
+        for tier in range(tiers):
+            v = tier / tiers
             top = y + h * (start + (1 - start) * v)
             count = rng.choice((5, 5, 6))
             spread = w * (0.074 + 0.44 * (1 - v**taper)) * rng.uniform(0.84, 1.1)
@@ -764,10 +803,10 @@ class Valley(Scene):
                 r = spread * rng.uniform(0.72, 1.14) * (1 + 0.12 * cos(angle - wind))
                 base = top + h * rng.uniform(-0.012, 0.012)
                 slope = sweep + rng.uniform(-0.15, 0.14) + 0.81 * v**4
-                sag = 0.12 * (1 - v)
+                sag = (.045 if silver else .12) * (1 - v)
                 light = tone * rng.uniform(0.78, 1.12) * (0.84 + 0.3 * v)
                 leaf = tuple(
-                    round(q * light * f) for q, f in zip(col, (0.60, 0.90, 0.58))
+                    round(q * light * f) for q, f in zip(col, needle)
                 ) + (255,)
 
                 # Bend the central spray at midspan. All side shoots start on
@@ -776,7 +815,7 @@ class Valley(Scene):
                     drop = sag * (1 - abs(2 * t - 1))
                     return x + dx * t * r, base + r * (slope * t - drop), z + dz * t * r
 
-                if tier < 5:
+                if tier < (5 if tiers == 13 else 2):
                     # Exposed, tapered timber beneath the lower canopy.
                     thick = min(0.052, r * 0.023)
                     limb = []
@@ -788,8 +827,8 @@ class Valley(Scene):
                     limb.append((spine(0.5), (0, 1, 0), tint(0x604636), (0.5, r / 3)))
                     self.add("bark", limb, (0, 1, 3, 1, 2, 3, 2, 0, 3))
 
-                roll = rng.uniform(-0.55, 0.55)
-                width = rng.uniform(0.28, 0.36) * r
+                roll = rng.uniform(-0.55, 0.55) * (.44 if silver else 1)
+                width = rng.uniform(0.28, 0.36) * r * (1.3 if tiers < 13 else 1)
                 spray = []
                 normal = unit((dx, 1.34, dz))
                 for t in (0, 0.5, 1):
@@ -829,6 +868,8 @@ class Valley(Scene):
                         )
                     self.panel("bough", upright, leaf, n=normal)
 
+                if tiers < 13:
+                    continue
                 # Short pendant fans split away on independent axes. Vary their
                 # pitch and roll so the full limb has depth from below as well.
                 for side in (-1, 1):
@@ -836,7 +877,7 @@ class Valley(Scene):
                     turn = angle + side * rng.uniform(0.38, 0.93)
                     length = r * rng.uniform(0.52, 0.74)
                     vx, vz = length * cos(turn), length * sin(turn)
-                    pitch = slope + rng.uniform(-0.48, 0.04)
+                    pitch = slope + (rng.uniform(-.12, .14) if silver else rng.uniform(-.48, .04))
                     tilt = side * rng.uniform(0.58, 1.27)
                     fan = []
                     for edge, t in ((-1, 0), (1, 0), (1, 1), (-1, 1)):
@@ -1133,6 +1174,7 @@ class Valley(Scene):
                             ),
                         )
 
+        self.tracks = tracks
         vs = []
         fs = []
         for z in range(-100, 101):
@@ -1407,31 +1449,6 @@ class Valley(Scene):
                     a, b = 3 * j + k, 3 * n + k
                     indices.extend((a, a + 1, b, b, a + 1, b + 1))
             self.add("foam", verts, indices)
-
-    def grove(self, mat, x, y, z, h):
-        a = self.r.uniform(0, pi)
-        w = h * self.r.uniform(0.57, 1.03)
-        col = tint(
-            self.r.choice([0x8AA88A, 0x6E9E7C, 0x9AA47E, 0x7FA286]),
-            self.r.uniform(0.55, 0.88),
-        )
-        count = 2
-        for j in range(count):
-            t = a + j * pi / count
-            dx = w * cos(t)
-            dz = w * sin(t)
-            q = self.r.uniform(0.85, 1.1) * h
-            self.panel(
-                mat,
-                [
-                    (x - dx, y, z - dz),
-                    (x + dx, y, z + dz),
-                    (x + dx, y + q, z + dz),
-                    (x - dx, y + q, z - dz),
-                ],
-                col,
-                n=(0, 1, 0),
-            )
 
     def wall_shading(self, x, y, z):
         for name, (vertices, _) in self.groups.items():

@@ -1,5 +1,5 @@
 //! Low-level environmental beds and occasional positional outdoor cues.
-use super::{browser::Browser, directional, volume};
+use super::{browser::Browser, directional, scene::Waterwheel, volume};
 use crate::sim::{Level, Player, Range};
 use crate::weather::Atmosphere;
 use bevy::{
@@ -27,6 +27,7 @@ struct OutdoorCue {
 struct Ambience {
     cues: [Handle<AudioSource>; 3],
     creak: Handle<AudioSource>,
+    wheel_splash: [Handle<AudioSource>; 2],
     room: f32,
     shelter: f32,
     next_sample: f32,
@@ -37,7 +38,8 @@ struct Ambience {
 }
 
 pub(super) fn install(app: &mut App) {
-    app.add_systems(Startup, setup).add_systems(Update, update);
+    app.add_systems(Startup, setup)
+        .add_systems(Update, (update, waterwheel_cues));
 }
 
 fn setup(mut commands: Commands, assets: Res<AssetServer>) {
@@ -61,6 +63,7 @@ fn setup(mut commands: Commands, assets: Res<AssetServer>) {
             assets.load("amb-range-rustle.ogg"),
         ],
         creak: assets.load("amb-tree-creak.ogg"),
+        wheel_splash: [assets.load("plunge0.ogg"), assets.load("plunge1.ogg")],
         room: 0.,
         shelter: 0.,
         next_sample: 0.,
@@ -173,7 +176,8 @@ fn update(
         };
         sink.set_volume(Volume::Linear(ambience.levels[i] * master.audible()));
     }
-    if browser.open || !matches!(map.3, Level::Range | Level::Embassy) {
+    let outdoor = matches!(map.3, Level::Range | Level::Embassy);
+    if browser.open || !(outdoor || map.5.name == "the-country") {
         for (_, _, sink) in &mut cues {
             if let Some(mut sink) = sink {
                 sink.set_volume(Volume::SILENT);
@@ -192,6 +196,9 @@ fn update(
                 cue_volume(cue.gain, eye.distance(cue.position)) * indoor_atten * master.audible(),
             ));
         }
+    }
+    if !outdoor {
+        return;
     }
     ambience.next_cue -= dt;
     if ambience.next_cue > 0. {
@@ -265,6 +272,66 @@ fn update(
             emitter,
             OutdoorCue { position, gain },
         ));
+    }
+}
+
+/// Paddle splashes and occasional bearing creaks follow the wheel's
+/// animation phase. Each voice uses the normal directional ambience mixer.
+#[allow(clippy::too_many_arguments)]
+fn waterwheel_cues(
+    mut commands: Commands,
+    time: Res<Time>,
+    player: Res<Player>,
+    browser: Res<Browser>,
+    master: Res<volume::MasterVolume>,
+    ambience: Res<Ambience>,
+    clips: Res<Assets<AudioSource>>,
+    mut voices: ResMut<Assets<directional::Voice>>,
+    wheels: Query<(Entity, &Waterwheel)>,
+    mut last: Local<Option<(Entity, u64)>>,
+) {
+    let Some((entity, wheel)) = wheels.iter().next() else {
+        *last = None;
+        return;
+    };
+    let bucket = wheel.bucket(time.elapsed_secs_f64());
+    let previous = last.replace((entity, bucket));
+    if browser.open
+        || !previous.is_some_and(|(previous, index)| previous == entity && index != bucket)
+    {
+        return;
+    }
+    let mut play = |source: &Handle<AudioSource>, position, gain, speed| {
+        let volume = cue_volume(gain, player.eye().distance(position)) * master.audible();
+        if volume <= 0. {
+            return;
+        }
+        let Some(clip) = clips.get(source) else {
+            return;
+        };
+        let (voice, emitter) = directional::Voice::new(clip.clone(), position, &player, 0.);
+        commands.entity(entity).with_child((
+            AudioPlayer(voices.add(voice)),
+            PlaybackSettings::DESPAWN
+                .with_speed(speed)
+                .with_volume(Volume::Linear(volume)),
+            emitter,
+            OutdoorCue { position, gain },
+        ));
+    };
+    play(
+        &ambience.wheel_splash[bucket as usize % 2],
+        wheel.pivot - Vec3::Y * (wheel.radius - 0.27) + Vec3::Z * 0.55,
+        0.25,
+        [1.09, 1.23, 1.16][bucket as usize % 3],
+    );
+    if bucket.is_multiple_of(5) {
+        play(
+            &ambience.creak,
+            wheel.pivot + Vec3::X * 0.55,
+            0.31,
+            [0.83, 0.97, 0.90][bucket as usize % 3],
+        );
     }
 }
 
