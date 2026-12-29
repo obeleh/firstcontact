@@ -661,7 +661,24 @@ pub(super) fn resize_world(
     detail: Res<Detail>,
     dynamic: Res<dynamic_res::DynamicRes>,
     mut images: ResMut<Assets<Image>>,
+    #[cfg(target_os = "macos")] camera: Single<Entity, With<Camera3d>>,
+    #[cfg(target_os = "macos")] mut commands: Commands,
+    #[cfg(target_os = "macos")] mut was_performance: Local<Option<bool>>,
 ) {
+    #[cfg(target_os = "macos")]
+    {
+        let performance = *detail == Detail::Performance;
+        if was_performance
+            .replace(performance)
+            .is_some_and(|was| was != performance)
+        {
+            // The direct MSAA resolve can corrupt geometry on Metal when a
+            // live preset switch changes the world's render path.
+            commands
+                .entity(*camera)
+                .remove::<bevy::core_pipeline::direct_output::DirectOutput>();
+        }
+    }
     let size = world_size(window.physical_size(), *detail, dynamic.scale);
     if images.get(&target.0).is_some_and(|im| im.size() != size) {
         *images.get_mut(&target.0).unwrap() = world_texture(size);
