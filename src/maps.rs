@@ -549,6 +549,11 @@ pub enum Texture {
     Limewash,
     Casement,
     Shopfront,
+    /// The face of a stack of split firewood: rounds, halves and wedges
+    /// in uneven courses, with a matching normal map.
+    LogEnds,
+    /// Coursed sandstone rubble in lime mortar, with a matching normal map.
+    Rubble,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -5745,6 +5750,8 @@ mod tests {
             Texture::Limewash,
             Texture::Casement,
             Texture::Shopfront,
+            Texture::LogEnds,
+            Texture::Rubble,
         ];
         for t in &textures {
             let json = serde_json::to_string(t).unwrap();

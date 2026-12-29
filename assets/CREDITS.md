@@ -154,8 +154,9 @@ The four `leaves*.ogg` steps and the heel contacts for `stairs*.ogg` are origina
 Original procedural artwork created for First Contact. Run the scripts from the repository root with Pillow.
 
 - `scripts/make-garden-textures.py` draws `cherry-spray.png`, `cherry-trail.png`, `geranium.png` and `reed-bed.png`.
-- `scripts/make-window-textures.py` paints `limewash.png`, `casement.png` and `shopfront.png`.
+- `scripts/make-window-textures.py` paints `limewash.png` and `shopfront.png`.
 - `scripts/make-ripple-normals.py` generates `dune-normal.png` and `pool-normal.png` as linear tangent-space normals.
+- `scripts/make-log-textures.py` generates the firewood stack face `log-ends.png`, the coursed rubble walling `rubble.png`, the two closed casements in `casement.png` and their normal maps `log-ends-normal.png` and `rubble-normal.png` with NumPy and Pillow.
 - `scripts/make-map-surfaces.py` generates `cedar-post.png`, `pantile.png` and `pantile-normal.png` with NumPy and Pillow.
 - `scripts/make-gravel-texture.py` draws the Embassy warehouse's roof ballast, `gravel.png`, and its parallax depth map `gravel-depth.png` in pure Python.
 - `scripts/make-date-leaf.py` draws the individual leaflets and midrib in `date-leaf.png` with Pillow.

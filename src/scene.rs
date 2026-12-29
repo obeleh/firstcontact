@@ -2331,6 +2331,8 @@ fn texture_asset_path(tex: &crate::sim::maps::Texture) -> &'static str {
         Texture::Limewash => "limewash.png",
         Texture::Casement => "casement.png",
         Texture::Shopfront => "shopfront.png",
+        Texture::LogEnds => "log-ends.png",
+        Texture::Rubble => "rubble.png",
         Texture::Hills | Texture::Canal | Texture::Alps => "gallery.jpg",
     }
 }
@@ -3104,6 +3106,10 @@ fn spawn_details(
                 base_color_texture: texture.map(|path| load_repeating_texture(assets, path)),
                 normal_map_texture: if pantile {
                     Some(load_tiled_image(assets, "pantile-normal.png", false))
+                } else if m.texture == Some(Texture::LogEnds) {
+                    Some(load_tiled_image(assets, "log-ends-normal.png", false))
+                } else if m.texture == Some(Texture::Rubble) {
+                    Some(load_tiled_image(assets, "rubble-normal.png", false))
                 } else {
                     (m.texture == Some(Texture::Pool))
                         .then(|| load_tiled_image(assets, "pool-normal.png", false))
@@ -5676,6 +5682,8 @@ mod tests {
             "limewash.png",
             "casement.png",
             "shopfront.png",
+            "log-ends.png",
+            "rubble.png",
             "pantile.png",
         ];
         let mut missing = std::collections::BTreeSet::new();
