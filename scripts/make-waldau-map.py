@@ -3225,7 +3225,7 @@ wall_ladder(-27.5, -40.0 - 0.06, LOW, MID - LOW, (0, -1))
 # Cover rhythm on the main lanes: carts and stacks every 10-15 m.
 cart(6.5, -27.0, MID, 18, "barrels")      # head of R1
 cart(18.0, 50.0, HIGH, -12, "barrels")
-cart(44.0, -30.0, LOW, 80, "barrels")     # river lane
+crate_stack(44.0, -30.0, LOW, 39)          # river lane (pass 6: crates, the cart went to budget)
 crate_stack(52.0, -2.0, LOW, 33)
 crate_stack(62.0, -24.0, LOW, 35)
 crate_stack(12.0, -58.0, LOW, 37)
@@ -3499,7 +3499,7 @@ woodpile(63.0, 9.0, HIGH, 90, 3.0)
 crate_stack(61.0, 31.0, HIGH, 41)
 # Full-height cover in the river lane: a woodshed and a log pile.
 shed(61.5, -2.5, 0, 4.0, 3.0, 2.6, 0x8C6A4A, front_open=True)
-woodpile(45.0, -13.5, LOW, 90, 4.6)
+woodpile(44.0, -13.5, LOW, 0, 4.6)  # pass 6: across the lane's west half, closing its 72 m line south
 
 # Priority 2: the defenders' spawn Zwinger is built in gameplay pass 3.
 # The promenade is broken into short fights: kiosks, shelters and
@@ -3510,7 +3510,7 @@ woodpile(45.0, -13.5, LOW, 90, 4.6)
 for (u, v, phi, L, D, sign) in ((33.0, -56.5, 0, 5.0, 4.0, "KIOSK"), (44.5, -58.0, 0, 5.0, 4.0, "FAHRKARTEN"),
                                 (-44.0, -59.25, 90, 8.5, 4.0, "EIS"), (-17.0, -59.25, 90, 8.5, 4.0, "ZEITUNGEN"),
                                 (37.5, -59.25, 90, 8.5, 4.0, "KIOSK"), (-38.0, -66.8, 90, 6.4, 3.0, None),
-                                (10.5, -67.6, 90, 6.4, 3.0, None), (56.0, -58.5, 90, 6.4, 3.0, None)):
+                                (10.5, -67.6, 90, 6.4, 3.0, None), (55.0, -59.5, 90, 6.4, 3.0, None)):  # pass 6: 55 (was 56)
     shed(u, v, phi, L, D, 3.1, (0x4F7A5A, 0x6A8EA0, 0xB8645A)[int(abs(u)) % 3], ROOF, sign)
 # (Pass 4 drew the boat-hire shed up onto the promenade between the R1
 # foot and the west attacker spawn, which it now hides from the R1 head.)
@@ -4368,8 +4368,9 @@ hay_rick(-6.0, 16.0, 90, L=4.6)
 # Promenade stalls: shut fish and ferry stands staggered between the
 # kiosks and the boat-hire shed, so lines along the promenade stop at
 # about 60 m instead of running its whole length.
-for (u, v, phi, c, goods) in ((-28.0, -61.6, 0, 0xC8402E, "fish"), (19.0, -70.4, 180, 0x6A8EA0, None),
-                              (27.0, -73.0, 0, 0xB8645A, None), (-3.0, -66.3, 90, 0xE2A93C, None),
+for (u, v, phi, c, goods) in ((-25.0, -55.0, 90, 0xC8402E, "fish"), (19.0, -70.4, 180, 0x6A8EA0, None),
+                              (16.0, -72.0, 0, 0xB8645A, None),  # pass 6: 16,-72 (was 27,-73)
+                              (-3.0, -66.3, 90, 0xE2A93C, None),
                               (5.0, -61.7, 270, 0x5A7EA8, "fish"), (64.0, -66.3, 90, 0x2F5A44, None)):
     stand(u, v, phi, c, LOW, goods=goods)
 
@@ -4386,8 +4387,10 @@ hay_rick(-59.3, 31.4, 12)
 # The Wehrgang rests on a deep oak bearer over the R4 ramp, carried on two
 # short braces from the gate tower's jambs. Its painted band closes the 110 m
 # slot under the gallery from the north courtyard to the fork's south end.
-pbox("wood", -3.6, 3.6, 28.75, 29.5, 3.62, HIGH - 0.22, "wood", visible=False)
-hewn(-3.6, 3.6, 28.75, 29.5, 3.62, HIGH - 0.22, 0x8E6E4C, n=3, amp=0.055)
+# (Pass 6 runs the bearer the gallery's whole length: the open slots under its
+# wings let the courtyard edge see 55 m down both fork streets.)
+pbox("wood", -10.5, 8.6, 28.75, 29.5, 3.62, HIGH - 0.22, "wood", visible=False)
+hewn(-10.5, 8.6, 28.75, 29.5, 3.62, HIGH - 0.22, 0x8E6E4C, n=5, amp=0.055)
 pdeco("box", 0.0, 28.72, 3.94, 6.6, 0.42, 0.04, 0x7A3A2E, 0.8, texture="planks", period=2.0)  # the painted band
 for k, u_ in enumerate((-2.4, -0.8, 0.8, 2.4)):  # the band's pale lettering panels
     pdeco("box", u_, 28.695, 3.94, 1.1, 0.2, 0.02, 0xE8D8B0, 0.85)
@@ -4448,6 +4451,37 @@ for a_ in (-0.5, 0.5):
 _lid_a[0] = 0.0
 lid(0.06, 0.95, 0.16, 0.16, 0.015, 0x3A3530, 0.5, 0.6)  # the ring plate
 fdeco(hf, "box", 0, 0.24, 0.02, SHU1 - SHU0 + 0.1, 0.03, 0.06, 0x2E2A26, 0.6, 0.4)  # the iron rebate on the sill
+
+# ---- Gameplay pass 6: spawn screens, the R4 kink and the long diagonals ----
+# Measured with tmp/waldau/sight.py: no line from the far courtyard into the
+# defenders' spawn (was 102 m), none from the river lane's north end to the
+# attackers' spawn quay (was 72 m) and none from the east spawn into the mid
+# tier (was 76 m); the R4 axis from the courtyard to the fork tops out at
+# ~40 m (was 67 m), the Wehrgang keeping its view; the west street and the
+# market diagonals stop at ~60 m (were 70-81 m).
+# Ricks outside the Zwinger's north-east gap: the far courtyard and the
+# vineyard no longer look through it at the spawns.
+hay_rick(-6.0, 57.2, 90)
+hay_rick(0.0, 62.6, 90)
+# Two log piles staggered up the R4 ramp: a kink, not a wall. A climber
+# weaves between them; the arch no longer frames the fork from the courtyard.
+R4Y = lambda v: HIGH * (v - 20.0) / 24.2  # the ramp's surface
+woodpile(1.75, 42.65, R4Y(42.0), 0, 3.5)
+woodpile(-1.75, 38.15, R4Y(37.5), 0, 3.5)
+# The attackers' east spawn no longer looks up the R1 ramp into the mid
+# tier: a tall closed stand between the boat-hire shed and the kiosk.
+stand(28.0, -61.0, 0, 0x6A8EA0, LOW, H=2.9)
+# The promenade's north band and south edge stop at ~65 m (were 88 m).
+stand(15.0, -56.0, 90, 0x5A7EA8, LOW, goods="fish")
+# Staggered ricks on the west street, the market's edges and the fork
+# streets, the R1-head plaza and the street under the high tier's west
+# wall: each cuts a 60-80 m diagonal and leaves the lanes open.
+for (u, v, phi) in ((-53.0, 24.0, 0), (-47.0, 21.0, 0), (-56.0, -3.0, 90), (-39.0, 3.0, 0), (-50.0, -24.0, 90),
+                    (-2.9, -18.0, 0), (24.5, 33.2, 0), (6.0, 16.0, 0), (-3.0, 18.0, 0),
+                    (-12.0, -21.0, 0), (-8.0, -26.0, 0),  # these two: a chicane on R1's street to A
+                    (13.0, -38.8, 0), (-62.0, 39.0, 90), (-48.0, 40.4, 0),
+                    (-37.0, -16.0, 0), (-59.0, 8.0, 0), (-43.0, 15.0, 0), (-55.0, 14.0, 0), (-20.0, -17.0, 90)):
+    hay_rick(u, v, phi)
 
 # --- Bounds ----------------------------------------------------------------------------------
 
