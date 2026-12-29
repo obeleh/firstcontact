@@ -6891,23 +6891,94 @@ mod waldau_tests {
             let d = b - a;
             assert!(map.ray(a, d.normalize(), d.length()).is_some(), "{a} sees {b}");
         }
-        // The fork kink: a log store closes the street's east side, then the
-        // cart, casks, crates and a stand its west side; each lane stays open.
+        // The fork kink: a log wall closes the street's east side, then a
+        // second one its west side; each lane stays open.
         let east = walk(&map, 8., -30., (0., 1.), 3.);
         assert!(-east.x < -23.5, "walked through the log store: {east}");
         let west = walk(&map, 0., -30., (0., 1.), 4.);
         assert!(-west.x > -22. && -west.x < -17.5, "the west lane ends at {west}");
         let through = walk(&map, 10., -21., (0., 1.), 3.);
         assert!(-through.x > -13., "the east lane into the fork is shut: {through}");
-        // Crouch-high cover a few metres off the L1 ladder's head.
+        // Crouch-high cover off the L1 ladder's head, but (pass 8) pulled
+        // back so a climber tops out in the open: none closer than 6 m.
         let (lx, lz) = plan(52.4, 4.5);
-        assert!(
-            file.solids.iter().any(|s| {
+        let low_cover: Vec<f32> = file
+            .solids
+            .iter()
+            .filter(|s| {
                 let top = s.pos[1] + s.size[1] / 2.;
-                vec2(s.pos[0] - lx, s.pos[2] - lz).length() < 5.5 && s.pos[1] > HIGH && top < HIGH + 1.2
-            }),
-            "no low cover near the L1 head"
-        );
+                s.name == "wood" && s.pos[1] > HIGH && top < HIGH + 1.2
+            })
+            .map(|s| vec2(s.pos[0] - lx, s.pos[2] - lz).length())
+            .collect();
+        let nearest = low_cover.iter().copied().fold(f32::INFINITY, f32::min);
+        assert!((6. ..7.5).contains(&nearest), "the nearest low cover is {nearest} m from the L1 head");
+    }
+
+    #[test]
+    fn pass_eight_opens_two_lanes_and_breaks_the_long_ones() {
+        let (file, map) = waldau();
+        let eye = |u: f32, v: f32, floor: f32| {
+            let (x, z) = plan(u, v);
+            vec3(x, floor + 1.6, z)
+        };
+        let sees = |a: Vec3, b: Vec3| {
+            let d = b - a;
+            map.ray(a, d.normalize(), d.length()).is_none()
+        };
+        // (from, to): the courtyard's south edge to the west houses (93 and
+        // 115 m), the courtyard edge down over S5 (84 m), the market
+        // diagonal (71 m), the east street (80 m) and the terrace down the
+        // Winery Stairs into the river lane (75 m).
+        for (a, b) in [
+            (eye(38., 49., HIGH), eye(-55., 45., HIGH)),
+            (eye(60., 50., HIGH), eye(-55., 45., HIGH)),
+            (eye(12., 45., HIGH), eye(-72., 39., MID)),
+            (eye(-32., 39., MID), eye(-52., -29., MID)),
+            (eye(25., 40., MID), eye(30., -40., MID)),
+            (eye(70., 20., HIGH), eye(72., -55., LOW)),
+        ] {
+            assert!(!sees(a, b), "{a} sees {b}");
+        }
+        // Two deliberate mid-tier lanes stay open: from the R1 head up the
+        // fork street over its waist-high cover, and from the square at the
+        // town hall's west door through both hall doors down the A street.
+        // (The hall's east door shuts the second lane until someone opens
+        // it.) From the L2 ladder's ledge a keyhole looks through the hall's
+        // glass and out of its west door into the same square.
+        for (a, b) in [
+            (eye(6., -40., MID), eye(6., 11., MID)),
+            (eye(-50., -24., MID), eye(-3., -22., MID)),
+            (eye(-30., -40., MID), eye(-48., -16., MID)),
+        ] {
+            let d = b - a;
+            let hit = map.ray(a, d.normalize(), d.length()).map(|h| h.name);
+            assert!(matches!(hit, None | Some("door" | "window")), "{a} no longer sees {b}: {hit:?}");
+        }
+        // The fork's two log walls are waist-high: they stop a walker, not a look.
+        for (u, v) in [(5.95, -23.), (3.2, -17.3)] {
+            let (x, z) = plan(u, v);
+            let pile = file
+                .solids
+                .iter()
+                .find(|s| s.name == "wood" && vec2(s.pos[0] - x, s.pos[2] - z).length() < 0.1)
+                .unwrap_or_else(|| panic!("no log wall at ({u}, {v})"));
+            assert!(pile.pos[1] + pile.size[1] / 2. < MID + 1.1, "the log wall at ({u}, {v}) is head-high");
+        }
+        // The east street kinks: neither side walks straight through, but a
+        // walker weaves west of the stand, east under the rick and on.
+        let east = walk(&map, 29.5, 2., (0., 1.), 3.);
+        assert!(-east.x < 5.5, "walked through the stand: {east}");
+        let west = walk(&map, 27.4, 2., (0., 1.), 3.);
+        assert!(-west.x > 8. && -west.x < 9.2, "the west side ends at {west}");
+        let across = walk(&map, 27.4, 8.5, (1., 0.), 1.);
+        assert!(-across.z > 29., "the kink is shut: {across}");
+        let on = walk(&map, 29.4, 8.5, (0., 1.), 2.);
+        assert!(-on.x > 13., "the east side past the rick is shut: {on}");
+        // The Wehrgang's second exit: off the deck by the tower's east
+        // corner, onto the log pile and down into the north street.
+        let drop = walk(&map, 6.5, 29.0, (0., 1.), 3.);
+        assert!((drop.y - MID).abs() < 0.1 && -drop.x > 31., "the Wehrgang drop ended at {drop}");
     }
 
     #[test]
