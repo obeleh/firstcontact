@@ -6941,15 +6941,18 @@ mod temple_tests {
             assert!((end.y - DECK_TOP).abs() < 0.05, "from {start:?}: {end}");
             assert_eq!(map.ground_surface(end), Some("wood"), "{end}");
         }
-        // No walls: level shots across the deck leave through every side.
+        // No outer walls: level shots across the deck leave through every
+        // side. Only the sanctum screens north and south of the altar stop
+        // a shot down the centre line, so no line runs the map's length.
         for along in [-4.675, 0., 4.675] {
             for heading in [(1., 0.), (-1., 0.), (0., 1.), (0., -1.)] {
                 let (u, v): (f32, f32) = (along * f32::abs(heading.1), along * f32::abs(heading.0));
-                assert_eq!(
-                    shot(&map, u, v, DECK_TOP + 1.4, heading, 13.),
-                    None,
-                    "({u}, {v}) {heading:?}"
-                );
+                let hit = shot(&map, u, v, DECK_TOP + 1.4, heading, 13.);
+                if along == 0. && heading.0 == 0. {
+                    assert!(hit.is_some(), "the sanctum screens stop ({u}, {v}) {heading:?}");
+                } else {
+                    assert_eq!(hit, None, "({u}, {v}) {heading:?}");
+                }
             }
         }
         // Cedar pillars and the base are hard cover; the tiled roof stops

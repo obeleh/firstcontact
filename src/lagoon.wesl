@@ -15,7 +15,6 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
     wave.uv += 0.018 * sin(in.world_position.zx * vec2(1.7, 2.4) + globals.time * 0.7);
     wave.uv.x += globals.time * 0.06;
     var pbr = pbr_input_from_standard_material(wave, front);
-    let lit = apply_pbr_lighting(pbr);
     // Long wind waves survive minification of the fine normal texture.
     let xz = in.world_position.xz;
     let drift = sin(xz.yx * vec2(1.38, 2.21) + globals.time * 0.63);
@@ -25,6 +24,13 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
         dot(xz, vec2(1.9, 12.3)) + drift.x + drift.y
     ) + globals.time * vec3(1.75, -1.32, 2.54));
     let slope = wavefronts.xy * 0.044 + wavefronts.z * vec2(0.012, 0.027);
+    let enclosed = far.w < 1.0;
+    // Under trees the fine normal texture lit the brook as grey gravel at
+    // grazing angles: light it through the long waves only.
+    if enclosed {
+        pbr.N = normalize(vec3(slope.x, 1., slope.y));
+    }
+    let lit = apply_pbr_lighting(pbr);
     let surface = normalize(pbr.N + vec3(slope.x, 0., slope.y));
     let ray = reflect(-pbr.V, surface);
     let horizon = smoothstep(-0.15, 0.3, ray.y);
@@ -39,7 +45,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
         sky = mix(sky, mix(shore, vec3(0.53, 0.73, 0.9), open), daylight);
         let glint = saturate(dot(ray, lights.directional_lights[0].direction_to_light));
         // A brook under trees catches only a narrow, broken sun path.
-        let calm = select(1.0, 0.15, far.w < 1.0);
+        let calm = select(1.0, 0.15, enclosed);
         sky += calm * vec3(0.57, 0.76, 1.0) * (pow(glint, 90.0 / calm) + 6.0 * pow(glint, 600.0));
     }
     // Separate the broad reflection from the fine caustic normals. At a

@@ -2994,10 +2994,12 @@ fn spawn_map_visuals(
                         + 0.12 * fleck;
                     // Trodden earth along the old paths, its edges frayed.
                     let worn = terrain_wear(terrain, x, z) * (0.8 + 0.2 * fleck);
+                    // Trodden paths are grey-brown earth: an orange tint
+                    // over the soil's grain read as planks.
                     for (c, (f, r, e)) in rgb.iter_mut().zip([
-                        (0.42, 0.46, 1.0),
-                        (0.5, 0.43, 0.6),
-                        (0.46, 0.5, 0.55),
+                        (0.42, 0.46, 0.86),
+                        (0.5, 0.43, 0.72),
+                        (0.46, 0.5, 0.62),
                     ]) {
                         *c *= 1. + forest * (f - 1.);
                         *c = *c * (1. - steep) + r * strata * steep;

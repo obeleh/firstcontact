@@ -880,6 +880,17 @@ def plant(name, u, v, s, seed):
                    "scale": [r4(s)] * 3})
 
 
+def moss_clump(x, y, z, sx, sy, sz, seed, tones, n=3):
+    """Moss as a ragged cluster of small, overlapping cushions within an
+    sx by sz footprint, not one smooth oval that reads as a pasted disc."""
+    r = rand_stream(int(abs(seed * 977 + x * 31 + z * 17)) + 3)
+    for k in range(n):
+        f = 0.38 + 0.3 * r()
+        ox, oz = (r() - 0.5) * sx * (1 - f), (r() - 0.5) * sz * (1 - f)
+        deco("sphere", (x + ox, y - sy * 0.15 * r(), z + oz), (sx * f, sy * (0.6 + 0.4 * r()), sz * f * (0.7 + 0.5 * r())),
+             tones[k % len(tones)], 1.0, rot=yaw_q(r() * 6.28), texture="soil", repeats=(0.2, 0.1, 0.2))
+
+
 def cushion(x, y, z, width, height, seed):
     """Low, spreading leaf clusters rooted in ledges and moss hummocks."""
     # Small bank ferns have roughly the same spread and height after
@@ -935,8 +946,7 @@ for _side in range(4):
         _pz = _sz * (BASE_HALF + 0.27) + (_sx != 0) * _along
         _t = 0.24 + 0.16 * _rm()
         _size = (0.2, _t, _w) if _sx else (_w, _t, 0.2)
-        deco("sphere", (_px, BASE_H - 0.04 - 0.05 * _rm(), _pz), _size, (0x6A9A3A, 0x7DAA44, 0x5C8834)[_k % 3], 1.0,
-             texture="soil", repeats=(0.3, 0.2, 0.3))
+        moss_clump(_px, BASE_H - 0.04 - 0.05 * _rm(), _pz, *_size, _k + 11 * _side, (0x5E8638, 0x6A9040, 0x527832))
 deco("box", (0, BASE_H + 0.005, 0), (2 * BASE_HALF + 0.12, 0.02, 2 * BASE_HALF + 0.12), STONE_MOSS, 1.0,
      texture="soil")
 # The creaking plank deck.
@@ -1045,8 +1055,7 @@ for a in PILLAR_GRID:
         if outer:
             # Damp moss on the weather (outer) side of the plinth stone.
             oa, ob = 0.14 * (abs(a) == 7.0) * math.copysign(1, a), 0.14 * (abs(b) == 7.0) * math.copysign(1, b)
-            deco("sphere", (a + oa, DECK_TOP + 0.17, b + ob), (0.92, 0.16, 0.86), 0x5F8C38, 1.0, texture="soil",
-                 rot=yaw_q(a * 1.3 + b), repeats=(0.3, 0.1, 0.3))
+            moss_clump(a + 2.2 * oa, DECK_TOP + 0.2, b + 2.2 * ob, 0.7, 0.12, 0.7, a * 3 + b, (0x4E6A30, 0x587436, 0x46602C), n=2)
 # Tie beams and the bracket course under the eaves.
 for s in (-7.0, 7.0):
     deco("box", (s, PILLAR_TOP - 0.25, 0), (0.45, 0.5, 14.9), CEDAR_DARK, 0.85, texture="wood")
@@ -1156,8 +1165,7 @@ for side in range(4):
                 pos = (-pos[0], pos[1], pos[2]) if side < 2 else (pos[0], pos[1], -pos[2])
             cushion(*pos, 0.63 + 0.09 * i, 0.55 + 0.18 * end, i + side)
             size = (0.59, 0.19, w) if side < 2 else (w, 0.19, 0.59)
-            deco("sphere", pos, size, (0x6A8A3E, 0x5E7C38, 0x76944A)[(side + i + end) % 3], 1.0, texture="soil",
-                 rot=yaw_q(0.25 * end * (1 if side % 2 else -1)), repeats=(0.25, 0.1, 0.25))
+            moss_clump(*pos, *size, side * 7 + i * 3 + end, (0x5E7C38, 0x587434, 0x66843E), n=2)
     for end in (-1, 1):
         sx, sz = ((1, 0), (-1, 0), (0, 1), (0, -1))[side]
         px = sx * (BASE_HALF + 0.36 * NST - 0.24) + (sz != 0) * end * 3.9
@@ -1251,6 +1259,19 @@ for side in (-1, 1):
 lights.append({"pos": [0, 4.2, 0], "color": [1., 0.73, 0.45], "intensity": 1000000.,
                "range": 10., "radius": 1.})
 
+# Panelled cedar screens close the north and south bays between the inner
+# columns: the altar becomes a sanctum to fight round, and no line runs
+# the length of the map over the deck.
+for sv in (1, -1):
+    x, z = W(0, 2.35 * sv)
+    solid("wood", (x, DECK_TOP + 1.0, z), (0.14, 2.0, 3.95), collision_only=True)
+    for (h, t, tone) in ((0.16, 0.32, CEDAR_DARK), (1.04, 1.44, 0x7A6652), (1.89, 0.22, CEDAR_DARK)):
+        deco("box", (x, DECK_TOP + h, z), (0.14, t, 3.95), tone, 0.9, texture="wood", repeats=(1, t / 1.2, 3.2))
+    for k in range(5):  # stiles framing four tall panels
+        deco("box", (x, DECK_TOP + 1.0, z - 1.92 + k * 0.96), (0.18, 2.0, 0.09), CEDAR_DARK, 0.9, texture="wood",
+             repeats=(0.2, 1.6, 0.1))
+    deco("box", (x, DECK_TOP + 0.31, z), (0.17, 0.04, 3.95), 0x3E352C, 0.9)  # a dark kick-rail shadow line
+
 # Round bronze censer, with a foot, rolled lip and pale ash inside.
 deco("cylinder", (0, DECK_TOP + 1.06, 0), (0.35, 0.09, 0.35), 0x5D503E, 0.61, 0.4)
 deco("sphere", (0, DECK_TOP + 1.19, 0), (0.59, 0.25, 0.59), 0x61705A, 0.47, 0.52)
@@ -1263,22 +1284,22 @@ for k in (-1, 0, 1):
 # dragon loop, domed crown, cast bands, a lip and a striking boss, and the
 # roped log that rings it.
 BX, BZ, BY = -4.7, 4.7, PILLAR_TOP - 1.6  # bell centre: its lip clears a standing head
-BRONZE, BRONZE_DARK = 0x3E4434, 0x262A20  # dark bronze under a green patina
+BRONZE, BRONZE_DARK = 0x4A4636, 0x2C2A22  # old bronze, browned, a faint green bloom in the hollows
 deco("box", (BX, PILLAR_TOP - 0.42, BZ), (0.34, 0.4, 4.6), CEDAR_DARK, 0.88, texture="wood")
-deco("box", (BX, BY + 0.98, BZ), (0.12, 0.42, 0.34), BRONZE_DARK, 0.5, 0.6)
+deco("box", (BX, BY + 0.98, BZ), (0.12, 0.42, 0.34), BRONZE_DARK, 0.45, 0.8)
 deco("cylinder", (BX, PILLAR_TOP - 0.85, BZ), (0.07, 0.5, 0.07), 0x2E2A26, 0.6, 0.5)
-deco("sphere", (BX, BY + 0.58, BZ), (0.86, 0.62, 0.86), BRONZE, 0.5, 0.65)
-deco("cylinder", (BX, BY, BZ), (0.86, 1.2, 0.86), BRONZE, 0.5, 0.65)
+deco("sphere", (BX, BY + 0.58, BZ), (0.86, 0.62, 0.86), BRONZE, 0.42, 0.85)
+deco("cylinder", (BX, BY, BZ), (0.86, 1.2, 0.86), BRONZE, 0.42, 0.85)
 for (dy, d, h) in ((0.5, 0.9, 0.06), (0.05, 0.9, 0.05), (-0.25, 0.9, 0.05), (-0.58, 0.96, 0.14)):
-    deco("cylinder", (BX, BY + dy, BZ), (d, h, d), BRONZE_DARK, 0.5, 0.6)
+    deco("cylinder", (BX, BY + dy, BZ), (d, h, d), BRONZE_DARK, 0.45, 0.8)
 for yaw in (0.0, math.pi / 2):
-    deco("box", (BX, BY + 0.25, BZ), (0.9, 0.5, 0.05), BRONZE_DARK, 0.5, 0.6, rot=yaw_q(yaw))
+    deco("box", (BX, BY + 0.25, BZ), (0.9, 0.5, 0.05), BRONZE_DARK, 0.45, 0.8, rot=yaw_q(yaw))
 for ka in range(4):  # rows of cast bosses in the upper panels
     for kb in range(3):
         ang = math.pi / 4 + ka * math.pi / 2
         deco("sphere", (BX + 0.44 * math.cos(ang) + 0.06 * (kb - 1) * math.sin(ang), BY + 0.38 - 0.13 * kb,
                         BZ + 0.44 * math.sin(ang) - 0.06 * (kb - 1) * math.cos(ang)), (0.07, 0.07, 0.07),
-             BRONZE_DARK, 0.5, 0.6)
+             BRONZE_DARK, 0.45, 0.8)
 deco("cylinder", (BX + 0.44, BY - 0.35, BZ), (0.2, 0.04, 0.2), 0x8A7A4E, 0.45, 0.7, rot=ROT_Z(math.pi / 2))
 deco("cylinder", (BX + 1.45, BY - 0.35, BZ), (0.22, 1.7, 0.22), 0x8E7556, 0.9, rot=ROT_Z(math.pi / 2),
      texture="wood")
@@ -1941,7 +1962,11 @@ for sa in (-1, 1):
 for sv in (1, -1):
     top = plinth(35, 41, 18 * sv - 3, 18 * sv + 3, 1.4, 300 + sv)
     steps(41, 18 * sv, 1, 0, 2.2, top)
-    parapet(35.2, 18 * sv - 2.8, 35.2, 18 * sv + 2.8, top, 0.9, 310 + sv)
+    parapet(35.2, 18 * sv - 2.8 * sv, 35.2, 18 * sv, top, 0.9, 310 + sv)
+    # Standing height on the spawn-side quarter: it watches the lane and
+    # the deck, not the court exits behind it.
+    parapet(35.2, 18 * sv, 35.2, 18 * sv + 2.8 * sv, top, 1.7, 312 + sv)
+    parapet(35.2, 18 * sv + 2.8 * sv, 38.0, 18 * sv + 2.8 * sv, top, 1.7, 314 + sv)
     # A standing-height screen on the edge facing the enemy half, so the
     # platform covers its own lane and the deck, never the far spawn.
     parapet(35.2, 18 * sv - 2.8 * sv, 38.0, 18 * sv - 2.8 * sv, top, 1.7, 320 + sv)
@@ -1977,7 +2002,11 @@ for k, (a, b) in enumerate(extra):
             boulder(a, b * sb, 1.8, 1300 + 2 * k)
 ruin_wall(25, -4.5, 25, -7, 2.2, 340, 1.0)
 ruin_wall(25, 4.5, 25, 7, 2.2, 340, 1.0)
-ruin_wall(25, -4.5, 25, 4.5, 4.2, 343, 1.0)
+ruin_wall(25, -4.5, 25, -1.5, 4.2, 343, 1.0)
+ruin_wall(25, 1.5, 25, 4.5, 4.2, 343, 1.0)
+# Its broken middle stands only to 3 m: a gatehouse rifle sees over it
+# onto the deck's east face, a player on the ground does not.
+ruin_wall(25, -1.5, 25, 1.5, 3.0, 352, 1.0)
 # Standing-height cover where the review found the longest open runs.
 for k, (a, b) in enumerate(((30, 42), (-28, 42), (36, 34), (22, 5), (0, 21), (17, 28), (-16, 29), (12, 40))):
     if not any(math.hypot(a - hu, b - abs(hv)) < hr + 1.0 for hu, hv, hr in HARD):
@@ -2172,6 +2201,13 @@ for sv in (1, -1):
                                              (-20.5, 4, -18, 4, 2.2, 351, "west axis")):
         report_overlap(tag, a0, b0 * sv, a1, b1 * sv)
         ruin_wall(a0, b0 * sv, a1, b1 * sv, hh, seed, 0.9)
+    # Court-exit screens: the deck and the shrine roof no longer see a team
+    # leaving its spawn court to the east.
+    report_overlap("court", 26.6, 57 * sv, 31, 57 * sv)
+    ruin_wall(26.6, 57 * sv, 31, 57 * sv, 2.6, 353, 0.9)
+    # Standing cover on the far-west strip by the stream.
+    boulder(-56.0, 38.0 * sv, 2.3, 1713)
+    boulder(-61.0, 33.0 * sv, 2.2, 1714)
     report_overlap("pocket E", 52, 22 * sv, 62, 22 * sv)
     tsuiji(52, 22 * sv, 62, 22 * sv, 720 + (sv < 0), h=3.2)
     report_overlap("pocket W", -74, 22 * sv, -63.8, 22 * sv)
@@ -2780,9 +2816,11 @@ m = {
     # Round 40: a paler, warmer valley haze and a slightly warmer sky so the
     # distance reads as morning mist rather than a flat blue (ref01), and a
     # touch more green bounce so defenders under the roof stay readable.
+    # The morning sun stands due east, 35 degrees up: across the north-south
+    # mirror, so neither team attacks into it.
     "environment": {"fog_color": 0xB7C4C6, "sky_tint": 0xFFE2B8, "fog_start": 110.0, "fog_end": 560.0,
                     "ambient_brightness": 12200.0, "sun_illuminance": 96000.0,
-                    "sun_direction": [0.52, 0.42, 0.63], "sun_color": 0xFFD39A, "ambient_tint": 0xB6D4B8},
+                    "sun_direction": [0.0, 0.57, -0.82], "sun_color": 0xFFD39A, "ambient_tint": 0xB6D4B8},
 }
 assert len(falls) <= 64, len(falls)
 # Mirror the art budgets the map tests hold the garden to.
