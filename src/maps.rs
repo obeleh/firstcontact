@@ -2282,8 +2282,8 @@ fn check_spawns(map: &MapFile, level: Level) -> io::Result<()> {
     let world = map.to_range(level)?;
     for (i, spawn) in map.spawns.iter().enumerate() {
         let [x, z] = spawn.pos;
-        let y = world.surface_height(x, z).unwrap_or(0.);
-        if let Some(blocker) = world.blocker(Vec3::new(x, y + 0.015, z), 1.75) {
+        let feet = world.spawn_point(x, z).unwrap_or(Vec3::new(x, 0., z));
+        if let Some(blocker) = world.blocker(feet + Vec3::Y * 0.015, 1.75) {
             let at = match blocker {
                 crate::sim::Blocker::Solid(index, _) => {
                     let c = world.0[index].pose.translation;
