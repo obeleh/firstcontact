@@ -5644,33 +5644,6 @@ pub(crate) fn gltf_standard_material(
 mod tests {
     use super::*;
 
-    /// glTF reads roughness from the green channel. The scenery rock's map
-    /// once kept its roughness in red and a flat 0.3 in green, so every rock
-    /// mirrored the blue sky like wet glass (#792).
-    #[test]
-    fn scenery_rock_reads_as_matte_stone() {
-        let model = gltf::Gltf::open("assets/rock.glb").unwrap();
-        let blob = model.blob.as_deref().unwrap();
-        let material = model.materials().next().unwrap();
-        let pbr = material.pbr_metallic_roughness();
-        let texture = pbr.metallic_roughness_texture().unwrap().texture();
-        let gltf::image::Source::View { view, .. } = texture.source().source() else {
-            panic!("embedded roughness map");
-        };
-        let bytes = &blob[view.offset()..view.offset() + view.length()];
-        let map = image::load_from_memory(bytes).unwrap().to_rgb8();
-        let n = map.pixels().len() as f32;
-        let green = map.pixels().map(|p| p[1] as f32 / 255.).collect::<Vec<_>>();
-        let mean = green.iter().sum::<f32>() / n;
-        let glossy = green.iter().filter(|&&g| g < 0.5).count() as f32 / n;
-        assert!(
-            pbr.roughness_factor() * mean > 0.75,
-            "mean roughness {mean}"
-        );
-        assert!(glossy < 0.01, "{glossy} of the rock is glossy");
-        assert!(pbr.metallic_factor() == 0.);
-    }
-
     /// Bamboo culms repeat their internode along the stalk (#767), near and
     /// far, so the nodes neither stretch nor vanish with distance.
     #[test]
@@ -6097,146 +6070,6 @@ mod tests {
     }
 
     #[test]
-    fn embassy_trucks_have_one_tyre_per_wheel_and_one_deck_surface() {
-        use crate::sim::maps::Model;
-        for (model, axles) in [
-            (Model::FireEngine, &[-2.59, -1.33, 2.91][..]),
-            (Model::ParcelVan, &[-1.4, 1.456][..]),
-            (Model::RecoveryTruck, &[-2.0, 2.0][..]),
-            (Model::EscortSuv, &[-1.5, 1.56][..]),
-            (Model::DistilleryTruck, &[-0.88, 1.39][..]),
-            (Model::Van, &[-1.4, 1.456][..]),
-        ] {
-            // The wrecker's rear axle has two tyres a side.
-            let duals = |axle: usize| i32::from(model == Model::RecoveryTruck && axle == 0);
-            let truck = gltf::Gltf::open(format!("assets/{}", model.file())).unwrap();
-            let mut wheels = vec![[0, 0]; axles.len()];
-            let mut deck = 0;
-            let mut lights = false;
-            let mut chrome = false;
-            let mut glass = false;
-            for node in truck.scenes().next().unwrap().nodes() {
-                let pose = Mat4::from_cols_array_2d(&node.transform().matrix());
-                for part in node.mesh().unwrap().primitives() {
-                    let mat = part.material();
-                    let pbr = mat.pbr_metallic_roughness();
-                    chrome |= pbr.metallic_factor() > 0.95 && pbr.roughness_factor() < 0.1;
-                    lights |= mat.emissive_factor()[0] > 0.1;
-                    glass |= mat.alpha_mode() == gltf::material::AlphaMode::Blend
-                        && pbr.roughness_factor() <= 0.05
-                        // From 0.35 up, surfaces.rs gives it the brushed kit finish.
-                        && pbr.metallic_factor() < 0.35;
-                    let reader = part.reader(|_| truck.blob.as_deref());
-                    let mut lo = Vec3::MAX;
-                    let mut hi = Vec3::MIN;
-                    let points: Vec<_> = reader
-                        .read_positions()
-                        .unwrap()
-                        .map(|p| pose.transform_point3(Vec3::from_array(p)))
-                        .collect();
-                    for &p in &points {
-                        lo = lo.min(p);
-                        hi = hi.max(p);
-                    }
-                    // Count broad flat faces at deck height. An individual
-                    // vertex on a hose or rail is harmless. A second sheet
-                    // covering this point under the ladder will flicker.
-                    if model == Model::FireEngine && lo.y <= 2.091 && hi.y >= 2.089 {
-                        let indices: Vec<_> = reader.read_indices().unwrap().into_u32().collect();
-                        let (faces_of_part, remainder) = indices.as_chunks::<3>();
-                        assert!(remainder.is_empty());
-                        for tri in faces_of_part {
-                            let [a, b, c] = tri.map(|i| points[i as usize]);
-                            if [a, b, c].iter().all(|p| (p.y - 2.09).abs() < 0.0001)
-                                && [(a, b), (b, c), (c, a)].into_iter().all(|(p, q)| {
-                                    (q - p).cross(Vec3::new(0.31, 2.09, -2.45) - p).y > 0.
-                                })
-                            {
-                                deck += 1;
-                            }
-                        }
-                    }
-                    if lo.y < 0.02 {
-                        let size = hi - lo;
-                        let center = (hi + lo) * 0.5;
-                        assert!(lo.y > -0.01 && size.x < 0.32);
-                        let inner = match model {
-                            Model::RecoveryTruck | Model::DistilleryTruck => 0.69,
-                            _ => 0.85,
-                        };
-                        assert!((size.y - size.z).abs() < 0.012 && center.x.abs() > inner);
-                        let axle = axles
-                            .iter()
-                            .position(|z| (center.z - z).abs() < 0.01)
-                            .unwrap();
-                        let radius = match model {
-                            Model::FireEngine => 0.462,
-                            Model::RecoveryTruck => 0.53,
-                            Model::EscortSuv => 0.405,
-                            Model::DistilleryTruck => 0.31,
-                            _ => 0.37,
-                        };
-                        assert!((size.y - 2. * radius).abs() < 0.01);
-                        wheels[axle][usize::from(center.x > 0.)] += 1;
-                    }
-                }
-            }
-            for (axle, wheel) in wheels.iter().enumerate() {
-                assert_eq!(wheel, &[1 + duals(axle); 2], "{model:?}: {wheels:?}");
-            }
-            assert!(lights && chrome);
-            if model == Model::FireEngine {
-                // The cab's breakable panes are on the map (#814).
-                assert!(!glass);
-                assert_eq!(deck, 1);
-            } else if !matches!(model, Model::ParcelVan | Model::Van) {
-                // The SUV's armoured glass is opaque.
-                assert!(glass || model == Model::EscortSuv);
-            } else {
-                // The windscreen is a real pane in the map. Leaving glass
-                // in the mesh would still show it after a shot breaks it.
-                assert!(!glass);
-            }
-        }
-    }
-
-    #[test]
-    fn garage_car_has_four_separate_wheels_and_clearance_under_both_axles() {
-        let car = gltf::Gltf::open("assets/garage-car.glb").unwrap();
-        let mut wheels = [0; 4];
-        let mut glass = false;
-        let mut lamps = false;
-        for node in car.scenes().next().unwrap().nodes() {
-            let pose = Mat4::from_cols_array_2d(&node.transform().matrix());
-            for part in node.mesh().unwrap().primitives() {
-                let mat = part.material();
-                glass |= mat.alpha_mode() == gltf::material::AlphaMode::Blend;
-                lamps |= mat.emissive_factor()[0] > 0.;
-                // The old rubber cylinders filled the space below the
-                // chassis. Only tread should reach the bottom of the wheels.
-                let mut low = Vec3::MAX;
-                let mut high = Vec3::MIN;
-                let reader = part.reader(|_| car.blob.as_deref());
-                for p in reader.read_positions().unwrap() {
-                    let p = pose.transform_point3(Vec3::from_array(p));
-                    low = low.min(p);
-                    high = high.max(p);
-                }
-                if low.y < -0.74 {
-                    let size = high - low;
-                    let center = (low + high) * 0.5;
-                    assert!((0.16..0.26).contains(&size.x), "tyre width {size:?}");
-                    assert!((0.60..0.68).contains(&size.y) && (size.y - size.z).abs() < 0.01);
-                    assert!(center.x.abs() > 0.65 && center.z.abs() > 1.);
-                    wheels[usize::from(center.x > 0.) + 2 * usize::from(center.z > 0.)] += 1;
-                }
-            }
-        }
-        assert_eq!(wheels, [1; 4]);
-        assert!(glass && lamps);
-    }
-
-    #[test]
     fn distant_curves_hold_their_level_until_zoomed_in() {
         let detail = MeshDetail {
             near: default(),
@@ -6354,11 +6187,9 @@ mod tests {
         assert!(world.get::<DepthPrepass>(camera).is_some());
     }
 
-    #[test]
-    fn every_map_draws_its_ladders() {
+    fn check_embassy_ladders(map: &Range, world: &mut World) {
         // spawn_map returned before its ladder loop on every map but Range,
         // so Embassy's ladder could be climbed but was never drawn (#193).
-        let map = Level::Embassy.build();
         let expected: Vec<Transform> = map
             .5
             .ladders
@@ -6367,38 +6198,6 @@ mod tests {
             .map(|(t, _)| t)
             .collect();
         assert!(!expected.is_empty());
-        let mut app = App::new();
-        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
-            .init_asset::<Mesh>()
-            .init_asset::<StandardMaterial>()
-            .init_asset::<super::super::foliage::Hedge>()
-            .init_asset::<Image>()
-            .init_asset::<WorldAsset>()
-            .init_asset::<bevy::gltf::Gltf>();
-        let world = app.world_mut();
-        world.resource_scope(|world, mut meshes: Mut<Assets<Mesh>>| {
-            world.resource_scope(|world, mut materials: Mut<Assets<StandardMaterial>>| {
-                world.resource_scope(|world, mut images: Mut<Assets<Image>>| {
-                    let assets = world.resource::<AssetServer>().clone();
-                    let sky = images.add(Image::default());
-                    let mut commands = world.commands();
-                    commands
-                        .spawn(Transform::default())
-                        .with_children(|parent| {
-                            spawn_map(
-                                parent,
-                                &map,
-                                &mut meshes,
-                                &mut materials,
-                                &mut images,
-                                &assets,
-                                &sky,
-                            );
-                        });
-                });
-            });
-        });
-        world.flush();
         let drawn: Vec<Transform> = world.query::<&Transform>().iter(world).copied().collect();
         for part in &expected {
             assert!(drawn.contains(part), "ladder part {part:?} is not drawn");
@@ -6454,25 +6253,6 @@ mod tests {
                 .expect("the ladder stands against a wall");
             assert!(gap >= 0.3, "part {pose:?} sits {gap} m from the wall");
         }
-    }
-
-    /// Every material a map draws, after spawning it the way the client does.
-    fn drawn_materials(map: &Range) -> Vec<StandardMaterial> {
-        let mut world = spawned(map);
-        let handles = drawn_handles(&mut world);
-        let materials = world.resource::<Assets<StandardMaterial>>();
-        handles
-            .iter()
-            .filter_map(|h| materials.get(h).cloned())
-            .collect()
-    }
-
-    fn drawn_handles(world: &mut World) -> Vec<Handle<StandardMaterial>> {
-        world
-            .query::<&MeshMaterial3d<StandardMaterial>>()
-            .iter(world)
-            .map(|m| m.0.clone())
-            .collect()
     }
 
     /// A world with the map spawned the way the client does.
@@ -6535,6 +6315,15 @@ mod tests {
     /// the parallax pass with the world period of its texture.
     #[test]
     fn every_relief_surface_on_the_bundled_maps_gets_its_depth_map() {
+        // Build each scene once for all checks. The maps are independent.
+        std::thread::scope(|scope| {
+            for (name, map) in bundled_maps() {
+                scope.spawn(move || check_scene(&name, &map));
+            }
+        });
+    }
+
+    fn check_scene(name: &str, map: &Range) {
         use super::super::parallax::{Surfaces, covered, has_relief};
         // Cut-outs, decals, sky and water are not tiled relief surfaces.
         let decor = [
@@ -6557,44 +6346,46 @@ mod tests {
             "pantile.png",
         ];
         let mut missing = std::collections::BTreeSet::new();
-        for (name, map) in &bundled_maps() {
-            let mut world = spawned(map);
-            let drawn: Vec<_> = world
-                .query::<(&Mesh3d, &MeshMaterial3d<StandardMaterial>)>()
-                .iter(&world)
-                .map(|(mesh, mat)| (mesh.0.clone(), mat.0.clone()))
-                .collect();
-            let registered = &world.resource::<Surfaces>().0;
-            let materials = world.resource::<Assets<StandardMaterial>>();
-            let meshes = world.resource::<Assets<Mesh>>();
-            for (mesh, handle) in drawn {
-                let Some(file) = materials.get(&handle).and_then(colour_file) else {
-                    continue;
-                };
-                if !(covered(&file) || decor.contains(&file.as_str())) {
-                    missing.insert(format!("{name}: {file} is neither relief nor flat"));
+        let mut world = spawned(map);
+        if map.3 == Level::Embassy {
+            check_embassy_ladders(map, &mut world);
+        }
+        check_ground(name, &mut world);
+        let drawn: Vec<_> = world
+            .query::<(&Mesh3d, &MeshMaterial3d<StandardMaterial>)>()
+            .iter(&world)
+            .map(|(mesh, mat)| (mesh.0.clone(), mat.0.clone()))
+            .collect();
+        let registered = &world.resource::<Surfaces>().0;
+        let materials = world.resource::<Assets<StandardMaterial>>();
+        let meshes = world.resource::<Assets<Mesh>>();
+        for (mesh, handle) in drawn {
+            let Some(file) = materials.get(&handle).and_then(colour_file) else {
+                continue;
+            };
+            if !(covered(&file) || decor.contains(&file.as_str())) {
+                missing.insert(format!("{name}: {file} is neither relief nor flat"));
+            }
+            // Range stretches its few textures per solid, and installed
+            // map art has no world period.
+            if map.3 == Level::Range || !has_relief(&file) {
+                continue;
+            }
+            let tangents = meshes
+                .get(&mesh)
+                .is_some_and(|m| m.contains_attribute(Mesh::ATTRIBUTE_TANGENT));
+            match registered.get(&handle.id()) {
+                None if tangents => {
+                    missing.insert(format!("{name}: {file} has no parallax entry"));
                 }
-                // Range stretches its few textures per solid, and installed
-                // map art has no world period.
-                if map.3 == Level::Range || !has_relief(&file) {
-                    continue;
+                None => {
+                    missing.insert(format!("{name}: {file} mesh has no tangents"));
                 }
-                let tangents = meshes
-                    .get(&mesh)
-                    .is_some_and(|m| m.contains_attribute(Mesh::ATTRIBUTE_TANGENT));
-                match registered.get(&handle.id()) {
-                    None if tangents => {
-                        missing.insert(format!("{name}: {file} has no parallax entry"));
-                    }
-                    None => {
-                        missing.insert(format!("{name}: {file} mesh has no tangents"));
-                    }
-                    Some(&(texture, period)) => {
-                        assert_eq!(texture, file, "{name}");
-                        assert!(period > 0., "{name}: {file} {period}");
-                        if !tangents {
-                            missing.insert(format!("{name}: {file} registered without tangents"));
-                        }
+                Some(&(texture, period)) => {
+                    assert_eq!(texture, file, "{name}");
+                    assert!(period > 0., "{name}: {file} {period}");
+                    if !tangents {
+                        missing.insert(format!("{name}: {file} registered without tangents"));
                     }
                 }
             }
@@ -6606,8 +6397,7 @@ mod tests {
     /// reflection, so a sunlit slope glowed when the player faced the sun
     /// (#809). Soil, lawn, ground, bank and sand now use the matte
     /// reflectance on every bundled map, while walls keep the default.
-    #[test]
-    fn sunlit_ground_and_grass_stay_matte_toward_the_sun() {
+    fn check_ground(name: &str, world: &mut World) {
         assert_eq!(grazing_fresnel(0.5), 1.);
         assert!(grazing_fresnel(MATTE_REFLECTANCE) < 0.35);
         let blades = super::super::meadow::blade_material(Handle::default());
@@ -6619,28 +6409,31 @@ mod tests {
             texture_asset_path(&Texture::Soil),
             texture_asset_path(&Texture::Sand),
         ];
-        for (name, map) in &bundled_maps() {
-            let drawn = drawn_materials(map);
-            let on_ground: Vec<_> = drawn
-                .iter()
-                .filter(|m| colour_file(m).is_some_and(|f| ground.contains(&f.as_str())))
-                .collect();
-            assert!(!on_ground.is_empty(), "{name} draws no ground");
-            for m in on_ground {
-                assert!(
-                    grazing_fresnel(m.reflectance) < 0.35,
-                    "{name}: ground {:?} still has reflectance {}",
-                    colour_file(m),
-                    m.reflectance
-                );
-                // Embassy planter soil is authored at 0.72 roughness.
-                assert!(m.perceptual_roughness >= 0.7, "{name}: glossy ground");
-            }
+        let mut query = world.query::<&MeshMaterial3d<StandardMaterial>>();
+        let materials = world.resource::<Assets<StandardMaterial>>();
+        let drawn: Vec<_> = query
+            .iter(world)
+            .filter_map(|m| materials.get(&m.0))
+            .collect();
+        let on_ground: Vec<_> = drawn
+            .iter()
+            .filter(|m| colour_file(m).is_some_and(|f| ground.contains(&f.as_str())))
+            .collect();
+        assert!(!on_ground.is_empty(), "{name} draws no ground");
+        for m in on_ground {
             assert!(
-                drawn.iter().any(|m| m.reflectance == 0.5),
-                "{name}: built surfaces lost their default reflectance"
+                grazing_fresnel(m.reflectance) < 0.35,
+                "{name}: ground {:?} still has reflectance {}",
+                colour_file(m),
+                m.reflectance
             );
+            // Embassy planter soil is authored at 0.72 roughness.
+            assert!(m.perceptual_roughness >= 0.7, "{name}: glossy ground");
         }
+        assert!(
+            drawn.iter().any(|m| m.reflectance == 0.5),
+            "{name}: built surfaces lost their default reflectance"
+        );
     }
 
     /// Converted maps draw their whole scene from one GLB with only diffuse

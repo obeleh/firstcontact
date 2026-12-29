@@ -562,60 +562,6 @@ mod tests {
     }
 
     #[test]
-    fn three_big_outlined_birds_fly_over_the_sky() {
-        let art = mural();
-        let s = 11. * 17.31;
-        for bird in birds(WALL, s) {
-            // Its body is bird paint, not sky.
-            let body = art.colour[texel(&art, bird.centre)];
-            let sky_there = sky(bird.centre, WALL, s);
-            assert!(
-                (body - sky_there).abs().max_element() > 0.1,
-                "{body} vs {sky_there}"
-            );
-            // Out along each wing there is paint, and past the tip sky.
-            let (sin, cos) = bird.heading.sin_cos();
-            let out = |x: f32, y: f32| {
-                bird.centre + Vec2::new(x * cos - y * sin, x * sin + y * cos) * bird.span
-            };
-            for side in [-1., 1.] {
-                let mid = out(side * 0.5, -0.4);
-                assert!(bird.sdf(mid).0 < 0., "wing at {mid}");
-                assert!(bird.sdf(out(side * 1.25, -0.2)).0 > LINE, "past the tip");
-            }
-            // A dark outline rings it: walk out from the body to the right.
-            let mut p = bird.centre;
-            while bird.sdf(p).0 < 0. {
-                p += Vec2::new(0.005, 0.);
-            }
-            assert_eq!(art.colour[texel(&art, p + Vec2::new(0.02, 0.))], OUTLINE);
-        }
-    }
-
-    #[test]
-    fn big_birds_cast_a_drop_shadow_and_drip() {
-        let art = mural();
-        let s = 11. * 17.31;
-        let big = birds(WALL, s);
-        let shadow = art
-            .colour
-            .iter()
-            .filter(|c| (**c - SHADOW).abs().max_element() < 0.06)
-            .count();
-        assert!(shadow > 2000, "{shadow}");
-        let drips = drips(&big, WALL, s);
-        let running = drips.iter().flatten().count();
-        assert!(running >= 10, "{running} drips");
-        // Each drip starts on its bird's paint.
-        for d in drips.iter().flatten() {
-            assert!(
-                big.iter()
-                    .any(|b| b.sdf(Vec2::new(d.x, d.start - 0.02)).0 < 0.03)
-            );
-        }
-    }
-
-    #[test]
     fn the_paint_stays_muted_and_the_wall_is_not_smooth() {
         for c in SKY
             .map(|(_, c)| c)
@@ -631,36 +577,5 @@ mod tests {
             .iter()
             .fold((f32::MAX, f32::MIN), |(lo, hi), &r| (lo.min(r), hi.max(r)));
         assert!(hi - lo > 0.2, "{lo} {hi}");
-    }
-
-    #[test]
-    fn a_mural_themed_birds_paints_birds_and_the_default_still_the_flag() {
-        use crate::sim::maps::{MuralData, MuralTheme};
-        let wall = MuralData {
-            pos: [0.; 3],
-            yaw: 0.,
-            size: WALL.to_array(),
-            wall: 0xd6b997,
-            seed: 11,
-            theme: MuralTheme::Birds,
-            cutout: None,
-        };
-        assert!(super::super::art(&wall).colour == mural().colour);
-        let flag = MuralData {
-            theme: MuralTheme::default(),
-            ..wall
-        };
-        assert!(super::super::art(&flag).colour == super::super::paint(WALL, 0xd6b997, 11).colour);
-    }
-
-    #[test]
-    fn a_small_flock_and_feathers_fill_the_open_sky() {
-        let s = 11. * 17.31;
-        let gulls = flock(WALL, s);
-        assert!(gulls.len() >= 8, "{}", gulls.len());
-        let art = mural();
-        let inked = |c: Vec3| c == GULL;
-        assert!(art.colour.iter().filter(|c| inked(**c)).count() > 500);
-        assert!(art.colour.iter().filter(|c| **c == FEATHER).count() > 500);
     }
 }

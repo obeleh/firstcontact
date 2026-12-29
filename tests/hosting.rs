@@ -34,7 +34,8 @@ fn a_hosted_game_runs_until_its_host_drops_it() {
         client
             .update(Input::default(), &mut player, &mut map)
             .unwrap();
-        if client.admin() && client.scores().len() == 3 {
+        // The scoreboard and match state arrive in separate replies.
+        if client.admin() && client.scores().len() == 3 && client.game().is_some() {
             break;
         }
         std::thread::sleep(Duration::from_millis(15));

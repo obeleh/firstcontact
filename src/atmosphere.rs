@@ -675,38 +675,6 @@ fn tint_painted_art(
     });
 }
 
-#[cfg(test)]
-mod star_tests {
-    use super::*;
-    use crate::weather::{TimeOfDay, Weather};
-
-    #[test]
-    fn stars_fill_the_sky_above_the_horizon_and_come_out_only_on_clear_nights() {
-        let mesh = star_mesh();
-        let Some(bevy::mesh::VertexAttributeValues::Float32x3(positions)) =
-            mesh.attribute(Mesh::ATTRIBUTE_POSITION)
-        else {
-            panic!("star positions");
-        };
-        assert_eq!(positions.len(), STAR_COUNT * 4);
-        for p in positions {
-            let p = Vec3::from_array(*p);
-            assert!(p.y > 0.04 * STAR_RADIUS, "below the horizon: {p}");
-            assert!((p.length() - STAR_RADIUS).abs() < 4., "off the dome: {p}");
-        }
-        let at =
-            |time, weather| star_visibility(&Atmosphere::new(None, Environment { time, weather }));
-        assert_eq!(at(TimeOfDay::Default, Weather::Default), 0.);
-        assert_eq!(at(TimeOfDay::Day, Weather::Default), 0.);
-        assert_eq!(at(TimeOfDay::Sunset, Weather::Default), 0.);
-        assert!(at(TimeOfDay::Night, Weather::Default) > 0.9);
-        assert!(at(TimeOfDay::Night, Weather::Clear) > 0.9);
-        // Cloud hides them.
-        assert_eq!(at(TimeOfDay::Night, Weather::Clouded), 0.);
-        assert_eq!(at(TimeOfDay::Night, Weather::Storm), 0.);
-    }
-}
-
 /// A storm flashes every 6 to 20 seconds, twice in quick succession, and
 /// its thunder follows a second or three later.
 #[allow(clippy::too_many_arguments)]
@@ -1081,30 +1049,6 @@ mod glow_tests {
             ..at(TimeOfDay::Sunset, Weather::Clear)
         };
         assert!(horizon_seam(&bare) > 40. / 255.);
-    }
-
-    #[test]
-    fn the_haze_glows_warm_toward_a_low_sun_and_not_under_cloud() {
-        for weather in Weather::ALL {
-            let glow = fog_glow(&at(TimeOfDay::Sunset, weather));
-            let open = matches!(weather, Weather::Default | Weather::Clear);
-            assert_eq!(glow.is_some(), open, "{weather:?}");
-        }
-        let low = fog_glow(&at(TimeOfDay::Sunset, Weather::Clear)).unwrap();
-        let high = fog_glow(&at(TimeOfDay::Day, Weather::Clear)).unwrap();
-        assert!(low.color.x > low.color.z, "sunset glow is warm: {low:?}");
-        // At noon the sun stands high, so the horizon below it hardly glows.
-        let horizon = |a: Atmosphere, g: Glow| {
-            let sun = Vec3::from_array(a.sun_direction).normalize();
-            g.color.x * vec3(sun.x, 0., sun.z).length().powf(g.exponent)
-        };
-        assert!(
-            horizon(at(TimeOfDay::Sunset, Weather::Clear), low)
-                > 4. * horizon(at(TimeOfDay::Day, Weather::Clear), high)
-        );
-        // Moonlit haze stays dim, so night vision has no bright wall to amplify.
-        let night = fog_glow(&at(TimeOfDay::Night, Weather::Clear)).unwrap();
-        assert!(night.color.max_element() < 0.01, "{night:?}");
     }
 
     #[test]

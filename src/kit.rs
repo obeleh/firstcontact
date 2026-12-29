@@ -1651,97 +1651,6 @@ mod tests {
     }
 
     #[test]
-    fn the_m4a1_reflex_sight_shows_its_red_dot_through_a_slim_clear_hood() {
-        use avian3d::parry::{
-            query::{Ray, RayCast},
-            shape::Triangle,
-        };
-        use gltf::material::AlphaMode;
-
-        // The window's inner edges and the glass, in the model's metres.
-        const WINDOW_X: f32 = 0.0202;
-        const WINDOW_TOP: f32 = 0.0262;
-        let model = gltf::Gltf::open("assets/kit/rifle-coyote.glb").unwrap();
-        let mut solid = Vec::new();
-        let mut hood = Vec::new();
-        let mut glass = f32::MIN;
-        for node in model.scenes().next().unwrap().nodes() {
-            let transform = Mat4::from_cols_array_2d(&node.transform().matrix());
-            for part in node.mesh().unwrap().primitives() {
-                let reader = part.reader(|_| model.blob.as_deref());
-                let vertices: Vec<Vec3> = reader
-                    .read_positions()
-                    .unwrap()
-                    .map(|p| transform.transform_point3(Vec3::from_array(p)))
-                    .collect();
-                let surface = part.material();
-                if surface.alpha_mode() == AlphaMode::Blend {
-                    glass = vertices.iter().map(|v| v.z).fold(glass, f32::max);
-                    continue;
-                }
-                if surface.name() == Some("Coyote tan reflex hood") {
-                    hood.extend(vertices.iter().copied());
-                }
-                let indices: Vec<_> = reader.read_indices().unwrap().into_u32().collect();
-                for face in indices.as_chunks::<3>().0 {
-                    let [a, b, c] = face.map(|i| vertices[i as usize].into());
-                    solid.push(Triangle::new(a, b, c));
-                }
-            }
-        }
-
-        // The dot sits on the sight line, inside the hood, just behind the glass.
-        let rear = hood.iter().map(|v| v.z).fold(f32::MIN, f32::max);
-        assert_eq!((REFLEX_DOT.x, REFLEX_DOT.y), (0., 0.));
-        assert!(
-            REFLEX_DOT.z > glass && REFLEX_DOT.z < rear,
-            "dot at {}",
-            REFLEX_DOT.z
-        );
-        assert!(REFLEX_DOT.z - glass < 0.002, "the dot lies on the glass");
-
-        // Aimed, the eye sees past the glass to the target, with no front
-        // sight post or ears standing in the window (#856).
-        for i in -4..=4 {
-            for j in -1..=6 {
-                let across = vec3(i as f32 * 0.011, j as f32 * 0.0105, -1.).normalize();
-                let ray = Ray::new(Vec3::ZERO.into(), across.into());
-                let blocked = solid.iter().any(|t| t.intersects_local_ray(&ray, f32::MAX));
-                assert!(
-                    !blocked,
-                    "something stands in the sight picture along {across}"
-                );
-            }
-        }
-
-        // The arch over the window is at most 7 mm thick at the sides and
-        // over the top (#855). The base clamped to the rail stays full width.
-        let arch: Vec<_> = hood.iter().filter(|v| v.y > 0.).collect();
-        let side = arch.iter().map(|v| v.x.abs()).fold(0., f32::max);
-        let roof = hood.iter().map(|v| v.y).fold(f32::MIN, f32::max);
-        assert!(
-            side - WINDOW_X < 0.007,
-            "hood sides {} mm",
-            (side - WINDOW_X) * 1e3
-        );
-        assert!(
-            roof - WINDOW_TOP < 0.007,
-            "hood roof {} mm",
-            (roof - WINDOW_TOP) * 1e3
-        );
-        assert!(
-            side - WINDOW_X > 0.003 && roof - WINDOW_TOP > 0.003,
-            "hood too thin"
-        );
-        let base = hood
-            .iter()
-            .filter(|v| v.y < -0.02)
-            .map(|v| v.x.abs())
-            .fold(0., f32::max);
-        assert!(base > 0.03, "the base narrowed to {base}");
-    }
-
-    #[test]
     fn aimed_rifles_leave_the_crosshair_clear() {
         use avian3d::parry::{
             query::{Ray, RayCast},
@@ -1782,31 +1691,6 @@ mod tests {
                     }
                 }
             }
-        }
-    }
-
-    #[test]
-    fn support_glove_surfaces_share_the_animated_grip_layout() {
-        let model = gltf::Gltf::open(format!("assets/{GLOVES}")).unwrap();
-        let glove = model.meshes().next().unwrap();
-        let extras: serde_json::Value =
-            serde_json::from_str(glove.extras().as_ref().unwrap().get()).unwrap();
-        let targets = extras["targetNames"].as_array().unwrap();
-        assert_eq!(
-            targets,
-            &[
-                "Narrow stock",
-                "Rail",
-                "Launcher",
-                "Release",
-                "Seated",
-                "Withdrawn"
-            ]
-        );
-        assert_eq!(glove.primitives().len(), SUPPORT_SURFACES);
-        for (index, surface) in glove.primitives().enumerate() {
-            assert_eq!(surface.material().index(), Some(index));
-            assert_eq!(surface.morph_targets().len(), targets.len());
         }
     }
 

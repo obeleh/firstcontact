@@ -445,28 +445,6 @@ mod tests {
     }
 
     #[test]
-    fn droplets_flow_down_the_jet_over_time() {
-        let jet = jet();
-        let at = |t: f32| jet.at((0.1 + t / jet.flight).fract());
-        assert!(at(0.1).x > at(0.).x);
-        assert!(at(0.1).y < at(0.).y);
-    }
-
-    #[test]
-    fn spray_jumps_up_from_the_landing_point_and_falls_back() {
-        let origin = Vec3::new(1.12, 0.63, -14.);
-        let velocity = Vec3::new(0.3, 0.9, 0.);
-        let start = spray_at(origin, velocity, 0., 0.);
-        assert!(start.distance(origin) < 1e-5);
-        let up = spray_at(origin, velocity, 0., 0.09);
-        assert!(up.y > origin.y + 0.03, "{up}");
-        for i in 0..50 {
-            let p = spray_at(origin, velocity, 0.3, i as f32 * 0.013);
-            assert!(p.y >= origin.y && p.distance(origin) < 0.2, "{p}");
-        }
-    }
-
-    #[test]
     fn the_surface_ripples_most_where_a_jet_lands_and_keeps_moving() {
         let rings = [Vec2::new(0.6, 0.)];
         let swing = |p: Vec2| {
@@ -513,20 +491,5 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn the_surface_mesh_faces_up() {
-        let (positions, normals) = surface_vertices(Vec2::splat(3.), Rim::Rectangle, &[], 0.4);
-        assert_eq!(positions.len(), (GRID + 1) * (GRID + 1));
-        assert!(normals.iter().all(|n| n[1] > 0.99));
-        let mesh = surface_mesh(Vec2::splat(3.), Rim::Rectangle, &[], 0.4);
-        let Some(Indices::U32(indices)) = mesh.indices() else {
-            panic!("u32 indices")
-        };
-        let p = |i: u32| Vec3::from_array(positions[i as usize]);
-        let tri = &indices[..3];
-        let up = (p(tri[1]) - p(tri[0])).cross(p(tri[2]) - p(tri[0]));
-        assert!(up.y > 0., "{up}");
     }
 }

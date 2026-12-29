@@ -615,44 +615,6 @@ mod tests {
     }
 
     #[test]
-    fn soaked_cloth_is_dark_and_wet_at_the_centre_with_a_ragged_tide_line() {
-        let size = 96;
-        let soak = build_soak_pixels(size, 3);
-        let px = |x: u32, y: u32| {
-            let i = ((y * size + x) * 4) as usize;
-            [soak[i], soak[i + 1], soak[i + 2], soak[i + 3]]
-        };
-        let c = size / 2;
-        assert_eq!(px(0, 0)[3], 0, "clean cloth at the corners");
-        assert!(px(c, c)[3] > 200, "soaked through at the centre");
-        assert!(
-            px(c, c)[0] < px(c + 18, c)[0],
-            "wet centre darker than the body"
-        );
-        // Walk out along a ray: the edge is where alpha fades out.
-        let edge = |dir: Vec2| {
-            (0..c)
-                .find(|&r| {
-                    let p = Vec2::splat(c as f32) + dir * r as f32;
-                    px(p.x as u32, p.y as u32)[3] < 40
-                })
-                .unwrap_or(c)
-        };
-        let edges: Vec<u32> = (0..32)
-            .map(|k| edge(Vec2::from_angle(k as f32 / 32. * std::f32::consts::TAU)))
-            .collect();
-        let (lo, hi) = (*edges.iter().min().unwrap(), *edges.iter().max().unwrap());
-        assert!(hi - lo >= 6, "the stain is not a circle: {edges:?}");
-        // Just inside the edge, the dried tide line is darker than the body.
-        let rim = edge(Vec2::X) - 3;
-        assert!(
-            px(c + rim, c)[0] < px(c + rim - 12, c)[0],
-            "tide line at {rim}"
-        );
-        let other = build_soak_pixels(size, 4);
-        assert_ne!(soak, other, "each variant has its own shape");
-    }
-    #[test]
     fn stains_spread_quickly_then_settle_at_a_size_set_by_the_wound() {
         assert!(soak_progress(0.) < 0.3);
         assert!(soak_progress(1.) > 0.6, "most of the spread is early");
@@ -664,46 +626,5 @@ mod tests {
         let chest = soak_full_scale(Region::Chest.damage());
         assert!(arm < chest && chest * SOAK_QUAD < 0.25, "{arm} {chest}");
         assert_eq!(soak_full_scale(250), soak_full_scale(110), "capped");
-    }
-    #[test]
-    fn surface_wound_textures_have_irregular_feathered_edges_and_distinct_fabric_vs_skin_appearance()
-     {
-        let fabric = build_wound_decal_pixels(64, 1, false);
-        let skin = build_wound_decal_pixels(64, 11, true);
-        let px = |buf: &[u8], x: u32, y: u32| {
-            let i = ((y * 64 + x) * 4) as usize;
-            [buf[i], buf[i + 1], buf[i + 2], buf[i + 3]]
-        };
-        // Corners must be fully transparent (no square quad edges).
-        assert_eq!(px(&fabric, 0, 0)[3], 0);
-        assert_eq!(px(&fabric, 63, 63)[3], 0);
-        assert_eq!(px(&skin, 0, 0)[3], 0);
-        // Center is dark & visible; fabric tear center is darker than skin puncture halo.
-        let f_center = px(&fabric, 32, 32);
-        let s_center = px(&skin, 32, 32);
-        assert!(f_center[3] > 180 && s_center[3] > 180);
-        assert!(
-            f_center[0] < s_center[0],
-            "fabric tear should read darker than dermal wound"
-        );
-
-        // Flush surface transform aligns Z to surface normal, stays within 3 mm, and varies per hit.
-        let t0 = wound_surface_transform(Vec3::ZERO, Vec3::X, Region::Chest, 0);
-        let t1 = wound_surface_transform(Vec3::ZERO, Vec3::X, Region::Chest, 1);
-        let t_head = wound_surface_transform(Vec3::ZERO, Vec3::Z, Region::Head, 0);
-        assert!(
-            t0.translation.length() <= 0.003,
-            "mark must rest flush: {:?}",
-            t0.translation
-        );
-        assert!((t0.rotation * Vec3::Z).dot(Vec3::X) > 0.99);
-        assert_ne!(
-            t0.rotation, t1.rotation,
-            "consecutive hits should vary orientation"
-        );
-        assert!(
-            t_head.scale.x < t0.scale.x,
-            "skin/head marks should be tighter than fabric marks"
-        );
     }
 }

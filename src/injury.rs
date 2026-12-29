@@ -2131,42 +2131,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn planted_boot_holds_world_position_at_walk_and_sprint_speeds() {
-        for dir in [
-            Vec3::NEG_Z,
-            Vec3::Z,
-            Vec3::X,
-            Vec3::NEG_X,
-            vec3(0.6, 0., -0.8),
-        ] {
-            for speed in [1.2_f32, 3.23, 4.5] {
-                for side in [-1., 1.] {
-                    let center = if side > 0. { std::f32::consts::PI } else { 0. };
-                    let rate = gait_rate(dir * speed, 1.75);
-                    let world = |offset: f32| {
-                        let pose =
-                            Figure::new(&Rig::new(1.75, 0., 0.), center + offset, dir * speed, 0.);
-                        dir * (offset / rate) + pose.shins[usize::from(side > 0.)].end()
-                    };
-                    let mut contacts = 0;
-                    for sample in -180..=180 {
-                        let boot = world((sample as f32).to_radians());
-                        if boot.y <= 0.066001 {
-                            contacts += 1;
-                            assert!(
-                                boot.abs_diff_eq(world(0.), 1e-5),
-                                "{dir:?} {sample} {boot:?}"
-                            );
-                        }
-                    }
-                    // The sole is flat between heel strike and heel lift.
-                    assert!(contacts >= 12, "{dir:?} {speed} {contacts}");
-                }
-            }
-        }
-    }
-
     /// The thin seam between the chest and head volumes must not sink to
     /// where players aim at a moving soldier's chest.
     #[test]

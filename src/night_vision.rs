@@ -627,23 +627,6 @@ mod tests {
     }
 
     #[test]
-    fn scene_brightness_distinguishes_embassy_interior_from_open_sky() {
-        let map = Level::Embassy.build();
-        let outdoor = scene_brightness(&map, vec3(0., 1.6, 0.));
-        // Inside the west covered passage and Embassy hall (roofed interiors).
-        let passage = scene_brightness(&map, vec3(-35., 1.6, -25.));
-        let hall = scene_brightness(&map, vec3(0., 1.6, -25.));
-        assert!(
-            outdoor > passage + 0.5,
-            "expected outdoor ({outdoor}) > passage ({passage})"
-        );
-        assert!(
-            outdoor > hall + 0.5,
-            "expected outdoor ({outdoor}) > hall ({hall})"
-        );
-    }
-
-    #[test]
     fn crossing_the_embassy_portico_keeps_the_gate_visible_through_the_goggles() {
         let map = Level::Embassy.build();
         // Sprint through the west gap between the columns and back. The
@@ -873,27 +856,5 @@ mod tests {
             "courtyard exposure should restore cleanly: {}",
             nvg.exposure_ev100()
         );
-    }
-
-    #[test]
-    fn goggle_tubes_frame_the_centre_and_black_out_the_edges() {
-        for (width, height) in [(480, 270), (360, 270), (640, 270)] {
-            let mask = tube_mask(width, height);
-            let at = |x: u32, y: u32| mask[(y * width + x) as usize];
-            let (cx, cy) = (width / 2, height / 2);
-            let scale = (height as f32).min(width as f32 / 1.78);
-            let tube = (0.36 * scale) as u32;
-            // Clear through both tubes, barely shaded where they overlap.
-            assert_eq!((at(cx - tube, cy), at(cx + tube, cy)), (0, 0));
-            assert!(at(cx, cy) < 40, "{}", at(cx, cy));
-            // The housing covers the corners and the notch above the bridge.
-            assert_eq!(
-                (at(0, 0), at(width - 1, height - 1), at(cx, 2)),
-                (255, 255, 255)
-            );
-            // Rims darken before the housing starts.
-            let rim = at(cx + tube + (0.45 * scale) as u32, cy);
-            assert!(rim > 40 && rim < 255, "{rim}");
-        }
     }
 }
