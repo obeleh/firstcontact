@@ -100,6 +100,8 @@ mod embassy_light;
 mod facade_batches;
 #[path = "indirect.rs"]
 mod indirect;
+#[path = "creek.rs"]
+mod creek;
 #[path = "lagoon.rs"]
 mod lagoon;
 #[path = "level_editor.rs"]
@@ -1256,6 +1258,7 @@ fn launch(
             garment::plugin,
             foliage::wind_plugin,
             lagoon::plugin,
+            creek::plugin,
         ))
         // Needs the mesh and material assets of the default plugins.
         .init_resource::<rifle_models::RifleModels>()
