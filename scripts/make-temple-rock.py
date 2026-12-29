@@ -31,7 +31,7 @@ src = Image.open(io.BytesIO(view(diff_img["bufferView"]))).convert("RGB")
 # Keep the scan's light and shade, drop its hue: luminance, slightly
 # flattened so the stone stays matte, then a cool grey-green granite tint.
 lum = src.convert("L").point(lambda p: int(58 + p * 0.78))
-grey = Image.merge("RGB", [lum.point(lambda p, k=k: min(255, int(p * k))) for k in (0.88, 0.94, 0.92)])
+grey = Image.merge("RGB", [lum.point(lambda p, k=k: min(255, int(p * k))) for k in (0.9, 0.94, 0.9)])
 # Lichen and moss in the scan's crevices: a blurred cavity mask (dark
 # areas of the scan) tinted olive and laid in softly.
 cavity = ImageChops.invert(lum).filter(ImageFilter.GaussianBlur(6)).point(lambda p: max(0, min(255, (p - 120) * 3)))
@@ -40,6 +40,19 @@ out = Image.composite(moss, grey, cavity.point(lambda p: int(p * 0.6)))
 buf = io.BytesIO()
 out.save(buf, "JPEG", quality=90)
 new = buf.getvalue()
+
+# The scan's vertex colours are a dark, faintly red occlusion bake that
+# multiplies the albedo: grey it and lift it, so only the cavities darken.
+prim = gltf["meshes"][0]["primitives"][0]["attributes"]
+acc = gltf["accessors"][prim["COLOR_0"]]
+cv = gltf["bufferViews"][acc["bufferView"]]
+start = cv.get("byteOffset", 0) + acc.get("byteOffset", 0)
+stride = cv.get("byteStride", 4)
+for i in range(acc["count"]):
+    o = start + i * stride
+    r_, g_, b_ = blob[o], blob[o + 1], blob[o + 2]
+    ao = int(150 + 105 * (0.3 * r_ + 0.59 * g_ + 0.11 * b_) / 255)
+    blob[o], blob[o + 1], blob[o + 2] = ao, ao, ao
 
 # Rebuild the binary chunk with the new diffuse in place of the old.
 chunks, offset = [], 0

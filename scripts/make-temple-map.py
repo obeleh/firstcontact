@@ -290,7 +290,9 @@ def slope_height(u, v):
     e = max(0.0, abs(v) - HALF)
     valley = STREAM_HALF + 2.4 + 0.5 * e
     c = 1 - smoothstep(STREAM_HALF - 0.2, valley, d)
-    bed = WATER_FLOOR - 0.45
+    # Beyond the bounds the bed climbs into the mountains, so the gorge
+    # closes on a wooded slope instead of opening onto the void at the edge.
+    bed = WATER_FLOOR - 0.45 + 42.0 * smoothstep(18.0, 105.0, e) ** 1.6
     h = h * (1 - c) + bed * c
     return h
 
@@ -424,9 +426,10 @@ def fallen_log(u, v, phi, length, d=0.62):
     for k in range(3):
         ang = k * 2.1 + r()
         lean = 0.12 * math.sin(ang)
-        deco("cone", along(length / 2 + 0.12, -(d - d * 0.82) / 2 - 0.03 + 0.22 * d * math.cos(ang)),
-             (0.16 + 0.08 * r(), 0.35 + 0.3 * r(), 0.1), 0x8A7A62, 0.95,
-             rot=q_mul(yaw_q(psi + lean), ROT_Z(-math.pi / 2)), texture="wood", repeats=(0.2, 0.3, 0.2))
+        # Short flat shards of torn wood along the grain, not spikes.
+        deco("box", along(length / 2 + 0.06, -(d - d * 0.82) / 2 - 0.03 + 0.22 * d * math.cos(ang)),
+             (0.07 + 0.06 * r(), 0.14 + 0.14 * r(), 0.04 + 0.02 * math.sin(ang + lean)), 0x7E6E56, 0.95,
+             rot=rot, texture="wood", repeats=(0.1, 0.3, 0.1))
     # Irregular moss patches on the upper side, and damp litter where it
     # presses into the ground.
     for k in range(3):
@@ -1153,13 +1156,14 @@ for side in range(4):
                 pos = (-pos[0], pos[1], pos[2]) if side < 2 else (pos[0], pos[1], -pos[2])
             cushion(*pos, 0.63 + 0.09 * i, 0.55 + 0.18 * end, i + side)
             size = (0.59, 0.19, w) if side < 2 else (w, 0.19, 0.59)
-            deco("sphere", pos, size, (0x82AC44, 0x6E9A3C, 0x94B856)[(side + i + end) % 3], 1.0, texture="soil",
+            deco("sphere", pos, size, (0x6A8A3E, 0x5E7C38, 0x76944A)[(side + i + end) % 3], 1.0, texture="soil",
                  rot=yaw_q(0.25 * end * (1 if side % 2 else -1)), repeats=(0.25, 0.1, 0.25))
     for end in (-1, 1):
         sx, sz = ((1, 0), (-1, 0), (0, 1), (0, -1))[side]
         px = sx * (BASE_HALF + 0.36 * NST - 0.24) + (sz != 0) * end * 3.9
         pz = sz * (BASE_HALF + 0.36 * NST - 0.24) + (sx != 0) * end * 3.9
-        deco("sphere", (px, 0.0, pz), (2.2, 0.7, 1.6), 0x6A9A3C, 1.0, rot=yaw_q(side + end), texture="soil")
+        deco("sphere", (px, 0.0, pz), (2.4, 0.34, 1.7), 0x587E36, 1.0, rot=yaw_q(side + end), texture="soil",
+             repeats=(0.5, 0.1, 0.4))
 # The two tile courses, their joined hips, the eaves and the finial all
 # share one roof model. Its origin is the centre of the pavilion ceiling.
 models.append({"name": "pavilion_roof", "pos": [0, PILLAR_TOP, 0],
@@ -1313,7 +1317,7 @@ x1, z1 = W(WU1, EDGE)
 # The sky sheen is blended at the sheet's opacity, so a thinner sheet
 # reads as clear water over its stones (ref03) rather than a pale
 # grey-blue plane with stones floating on it (#750 r39).
-deco("box", ((x0 + x1) / 2, WATER_SURFACE, (z0 + z1) / 2), (abs(x1 - x0), 0.04, abs(z1 - z0)), 0x1C2A22, 0.2,
+deco("box", ((x0 + x1) / 2, WATER_SURFACE, (z0 + z1) / 2), (abs(x1 - x0), 0.04, abs(z1 - z0)), 0x1C2A22, 0.34,
      0.0, opacity=0.6, texture="pool", repeats=(24, 1, 1.5))
 # Wet shingle just above the wading floor: a warm grey-brown gravel that
 # shows through the clear water. The terrain masks both sides.
@@ -1551,7 +1555,7 @@ def ruin_wall(u0, v0, u1, v1, h, seed, min_frac=0.55):
         # Mortar-dark core behind the joints, so gaps read as depth, not sky.
         core_top = y - 0.3 + cys[-1] - 0.16
 
-        deco("box", (cx, (y - 0.3 + core_top) / 2, cz), (seg_len - 0.04, core_top - y + 0.3, 0.46), 0x4A4E48, 1.0,
+        deco("box", (cx, (y - 0.3 + core_top) / 2, cz), (seg_len - 0.04, core_top - y + 0.3, 0.46), 0x5C6058, 1.0,
              rot=yaw_q(psi), texture="concrete", repeats=(seg_len / 3.4, 0.6, 0.2))
         # Moss along the broken top and a damp, mossy grime band at the foot.
         # Earth and moss washed against the foot, burying the lowest joint.
@@ -1561,12 +1565,15 @@ def ruin_wall(u0, v0, u1, v1, h, seed, min_frac=0.55):
             deco("box", (cx, y - 0.3 + cys[-1] - 0.03, cz), (seg_len * (0.5 + 0.4 * r()), 0.07, 0.74),
                  STONE_MOSS, 1.0, rot=yaw_q(psi + (r() - 0.5) * 0.05), texture="soil",
                  repeats=(seg_len / 2.5, 0.05, 0.3))
-        if r() < 0.25:  # rubble at the foot
-            for _ in range(2):
-                o, sd = (r() - 0.5) * seg_len, (0.6 if r() < 0.5 else -0.6)
-                deco("box", (cx + ex * o + nx * sd, y + 0.08, cz + ez * o + nz * sd), (0.4 + 0.2 * r(), 0.22, 0.35), 0x7D8E96, 0.96,
-                     rot=q_mul(yaw_q(r() * 6.28), ROT_Z((r() - 0.5) * 0.5)), texture="concrete",
-                     repeats=(0.15, 0.1, 0.15))
+        # Fallen spalls and weathered stones half sunk at the foot, so the
+        # wall stands in its own rubble rather than on clean turf.
+        for _ in range(1 if r() < 0.6 else 0):
+            o, sd = (r() - 0.5) * seg_len, (0.62 + 0.25 * r()) * (1 if r() < 0.5 else -1)
+            k_ = 0.7 + 0.8 * r()
+            models.append({"name": "temple_rock",
+                           "pos": [r4(cx + ex * o + nx * sd), r4(ground(um + (r() - 0.5) * 0.01, vm) - 0.08), r4(cz + ez * o + nz * sd)],
+                           "rot": q_mul(yaw_q(r() * 6.28), ROT_X((r() - 0.5) * 0.6)),
+                           "scale": [r4(2.4 * k_), r4(2.0 * k_), r4(1.6 * k_)]})
 
 
 PLASTER_TONES = (0xCDBFA2, 0xC4B699, 0xD2C5AA, 0xBEB094, 0xC9BB9E)  # earthen ochre, greyed by weather
@@ -1968,9 +1975,9 @@ for k, (a, b) in enumerate(extra):
     if not any(math.hypot(a - hu, b - abs(hv)) < hr + 1.2 for hu, hv, hr in HARD):
         for sb in (1, -1):
             boulder(a, b * sb, 1.8, 1300 + 2 * k)
-ruin_wall(25, -2, 25, -6, 2.2, 340, 1.0)
-ruin_wall(25, 2, 25, 6, 2.2, 340, 1.0)
-ruin_wall(25, -2, 25, 2, 4.2, 343, 1.0)
+ruin_wall(25, -4.5, 25, -7, 2.2, 340, 1.0)
+ruin_wall(25, 4.5, 25, 7, 2.2, 340, 1.0)
+ruin_wall(25, -4.5, 25, 4.5, 4.2, 343, 1.0)
 # Standing-height cover where the review found the longest open runs.
 for k, (a, b) in enumerate(((30, 42), (-28, 42), (36, 34), (22, 5), (0, 21), (17, 28), (-16, 29), (12, 40))):
     if not any(math.hypot(a - hu, b - abs(hv)) < hr + 1.0 for hu, hv, hr in HARD):
@@ -2043,6 +2050,7 @@ for sv in (1, -1):
 # low ruin stub, so a runner breaks from the line the deck watches.
 for sv in (1, -1):
     boulder(-3.5, 42 * sv, 2.0, 1600)
+    boulder(3.0, 37.5 * sv, 2.5, 1712)
     boulder(-32.0, 41.5 * sv, 2.0, 1601)
     ruin_wall(2.0, 26 * sv, 5.5, 26 * sv, 1.2, 661, 1.0)
     # The stream flank's alley gets hard cover every ~8 m.
@@ -2074,7 +2082,12 @@ def perch(u0, u1, v0, v1, h, seed, inner):
     steps(um, v1, 0, 1, 2.0, top)
     steps(um, v0, 0, -1, 2.0, top)
     near, far = (u0 + 0.2, u1 - 0.2) if inner < um else (u1 - 0.2, u0 + 0.2)
-    parapet(near, v0 + 0.3, near, v1 - 0.3, top, 1.0, seed + 1)
+    # Standing height towards the deck too, but for a 2 m crouch window on
+    # the midline: it watches one deck face, not the whole far map.
+    vm = (v0 + v1) / 2
+    parapet(near, v0 + 0.3, near, vm - 1.0, top, 1.8, seed + 1)
+    parapet(near, vm + 1.0, near, v1 - 0.3, top, 1.8, seed + 5)
+    parapet(near, vm - 1.0, near, vm + 1.0, top, 1.0, seed + 6)
     parapet(far, v0 + 0.3, far, v1 - 0.3, top, 1.8, seed + 2)
     # Broken standing jambs at the stair heads: cover from the enemy half's
     # long lines, with the stair gap between them.
@@ -2126,7 +2139,8 @@ def shrine_room(u0, u1, v0, v1, seed):
     steps(u1, vm, 1, 0, 1.6, top)
     steps(u0, vm, -1, 0, 1.6, top)
     for vv in (v0 + 0.25, v1 - 0.25):
-        parapet(u0 + 0.2, vv, u1 - 0.2, vv, top, 1.0, seed + 8 + int(vv))
+        parapet(u0 + 0.2, vv, u1 - 1.6, vv, top, 1.8, seed + 8 + int(vv))
+        parapet(u1 - 1.6, vv, u1 - 0.2, vv, top, 1.0, seed + 12 + int(vv))
     for uu in (u0 + 0.25, u1 - 0.25):
         parapet(uu, v0 + 0.5, uu, vm - 0.9, top, 1.8, seed + 10)
         parapet(uu, vm + 0.9, uu, v1 - 0.5, top, 1.8, seed + 10)
@@ -2136,8 +2150,8 @@ def shrine_room(u0, u1, v0, v1, seed):
 shrine_room(-28.0, -22.0, -3.0, 3.0, 642)
 # Broken gate tower in the middle of the east stair wall: it cuts the lines
 # from the gatehouse straight through the open pavilion to the far west.
-report_overlap("tower", 25, -2, 25, 2, pad=0.3)
-ruin_wall(-53.5, -3, -53.5, 3, 2.5, 344, 1.0)
+report_overlap("tower", 25, -4.5, 25, 4.5, pad=0.3)
+ruin_wall(-53.5, -6, -53.5, 6, 3.0, 344, 1.0)
 # More ways onto the hill: corner flights on the north and south faces too.
 for su in (1, -1):
     for sv in (1, -1):
@@ -2150,7 +2164,18 @@ for sv in (1, -1):
     report_overlap("u18", -19.4, 26 * sv, -14, 26 * sv)
     ruin_wall(-19.4, 26.0 * sv, -14.0, 26.0 * sv, 2.2, 346, 0.9)
     report_overlap("stele", 10, 44 * sv, 10, 46 * sv)
-    boulder(10.0, 45.0 * sv, 1.9, 1711)
+    boulder(10.0, 45.0 * sv, 2.5, 1711)
+    # Standing cover on the rear diagonals, the east lane and the centre's
+    # final approach, and a wall screening each reserve pocket from the midline.
+    for (a0, b0, a1, b1, hh, seed, tag) in ((23, 42, 26, 42, 2.5, 347, "diag"), (35, 22.5, 37.5, 25.5, 2.3, 348, "east lane"),
+                                             (-5.5, 19, -2.5, 19, 2.2, 349, "centre"), (18, 4, 20.5, 4, 2.2, 350, "east axis"),
+                                             (-20.5, 4, -18, 4, 2.2, 351, "west axis")):
+        report_overlap(tag, a0, b0 * sv, a1, b1 * sv)
+        ruin_wall(a0, b0 * sv, a1, b1 * sv, hh, seed, 0.9)
+    report_overlap("pocket E", 52, 22 * sv, 62, 22 * sv)
+    tsuiji(52, 22 * sv, 62, 22 * sv, 720 + (sv < 0), h=3.2)
+    report_overlap("pocket W", -74, 22 * sv, -63.8, 22 * sv)
+    tsuiji(-74, 22 * sv, -63.8, 22 * sv, 722 + (sv < 0), h=3.0)
 # The lane walls: one long compound wall each side of the centre, with two
 # gates per half, so the map reads as the stream lane, the centre and the
 # east field. In the west gate a short baffle splits the gap in two.
@@ -2596,6 +2621,21 @@ while placed < 320:
     if math.hypot(gu, gv) > 2.2 or crest() < 0.6 * smoothstep(70, 97, e):
         continue
     plant("distant_fir", u, v, 1.15 * s, 6000 + placed)
+    placed += 1
+# The stream's valley walls beyond the bounds: forest down to the water,
+# so the cut through the ridges reads as a wooded gorge, not a bare wedge.
+gorge = rand_stream(4407)
+placed = 0
+while placed < 150:
+    e = 6 + 94 * gorge() ** 0.8
+    v = math.copysign(HALF + e, gorge() - 0.5)
+    valley = STREAM_HALF + 2.4 + 0.5 * e
+    d = valley * (0.35 + 0.9 * gorge())
+    u = stream_u(v) + math.copysign(d, gorge() - 0.5)
+    s = 1.0 + 1.0 * gorge()
+    if d < STREAM_HALF + 3.0 or abs(u) > EDGE - 6 or abs(v) > EDGE - 6:
+        continue
+    plant("distant_fir", u, v, 1.15 * s, 7000 + placed)
     placed += 1
 # Valley mist comes from the scene fog alone (see "environment"): the old
 # translucent mist volumes had hard rims that read as grey walls behind

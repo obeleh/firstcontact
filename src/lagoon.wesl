@@ -38,7 +38,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
         let open = smoothstep(far.w, far.w + 0.45, ray.y);
         sky = mix(sky, mix(shore, vec3(0.53, 0.73, 0.9), open), daylight);
         let glint = saturate(dot(ray, lights.directional_lights[0].direction_to_light));
-        sky += vec3(0.57, 0.76, 1.0) * (pow(glint, 90.0) + 6.0 * pow(glint, 600.0));
+        // A brook under trees catches only a narrow, broken sun path.
+        let calm = select(1.0, 0.15, far.w < 1.0);
+        sky += calm * vec3(0.57, 0.76, 1.0) * (pow(glint, 90.0 / calm) + 6.0 * pow(glint, 600.0));
     }
     // Separate the broad reflection from the fine caustic normals. At a
     // grazing angle a single normal-map texel can otherwise erase a lamp.

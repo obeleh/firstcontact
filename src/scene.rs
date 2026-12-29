@@ -3327,9 +3327,10 @@ fn spawn_details(
                     Some(Texture::Alps) => painting_uv(2.),
                     _ => default(),
                 },
-                // Keep grazing reflections from washing out the shallow bed.
+                // The brook's shader draws its own reflections; the sun's
+                // specular lobe on its ripples read as grey static.
                 reflectance: if brook {
-                    0.1
+                    0.0
                 } else if visuals.name == "oasis" && m.texture == Some(Texture::Pool) {
                     0.28
                 } else if matches!(m.texture, Some(Texture::Soil | Texture::Sand)) {

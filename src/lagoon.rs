@@ -29,7 +29,7 @@ impl Lagoon {
         // An open shore mirrors the sky down to the horizon; a valley brook
         // mirrors its forested banks and only the sky straight overhead.
         let far = if enclosed {
-            Vec4::new(0.07, 0.095, 0.05, 0.32)
+            Vec4::new(0.07, 0.095, 0.05, 0.62)
         } else {
             Vec4::new(0.53, 0.73, 0.9, 10.)
         };
