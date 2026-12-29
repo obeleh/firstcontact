@@ -4259,60 +4259,77 @@ fn dressed_stone(size: Vec3, repeats: Vec3, plaster: bool) -> Mesh {
     // Lines along one face axis: the rounding at each end, then about
     // every 0.3 m for the uneven face.
     let offset = Vec3::new(hash(size * 1.7), hash(size * 2.3 + 1.), hash(size * 3.1 + 2.)) * 7.;
-    // A long block reads as a run of smaller stones: false joints across
-    // its long axis, each stone pillowed proud between them.
+    // A block reads as coursed rubble of smaller stones: a false bed joint
+    // splits a deep block into two rows, and false joints across the long
+    // axis, staggered between the rows, split each row into stones about
+    // 0.8 m long. Each stone sits a little proud or shy and pillows out.
     let long = if size.x >= size.z { 0 } else { 2 };
     const GROOVE: f32 = 0.035;
-    let cuts: Vec<f32> = if plaster || size.y < 0.25 {
-        Vec::new()
-    } else {
-        let n = (size[long] / 0.95).round().max(1.) as usize;
-        (1..n)
-            .map(|k| {
-                let jitter = (hash(offset + Vec3::splat(k as f32 * 0.37)) - 0.5) * 0.3 * size[long] / n as f32;
-                -h[long] + size[long] * k as f32 / n as f32 + jitter
+    let rough = !plaster && size.y >= 0.25;
+    let bed: Option<f32> = (rough && size.y >= 0.55)
+        .then(|| -h.y + size.y * (0.4 + 0.2 * hash(offset * 0.9 + Vec3::splat(4.1))));
+    let row_cuts = |row: usize| -> Vec<f32> {
+        if !rough {
+            return Vec::new();
+        }
+        let n = (size[long] / 0.8).round().max(1.) as usize;
+        let shift = if row == 1 { 0.5 } else { 0. };
+        (0..=n)
+            .filter_map(|k| {
+                let f = (k as f32 + shift) / n as f32;
+                let jitter = (hash(offset + Vec3::new(k as f32 * 0.37, row as f32 * 0.91, 0.)) - 0.5) * 0.35 / n as f32;
+                let t = -h[long] + size[long] * (f + jitter);
+                (t > -h[long] + 0.25 && t < h[long] - 0.25).then_some(t)
             })
             .collect()
     };
-    let lines = |half: f32, along: bool| {
+    let cuts = [row_cuts(0), if bed.is_some() { row_cuts(1) } else { Vec::new() }];
+    let lines = |half: f32, ax: usize| {
         let inner = half - r;
         let n = ((2. * inner) / step).ceil().max(1.) as usize;
         let mut v = vec![-half];
         v.extend((0..=n).map(|k| -inner + 2. * inner * k as f32 / n as f32));
-        if along {
-            for &c in &cuts {
-                v.extend([c - GROOVE, c, c + GROOVE].into_iter().filter(|t| t.abs() < inner));
-            }
+        let mut add = |c: f32| v.extend([c - GROOVE, c, c + GROOVE].into_iter().filter(|t| t.abs() < inner));
+        if ax == long {
+            cuts.iter().flatten().for_each(|&c| add(c));
+        }
+        if ax == 1 && let Some(c) = bed {
+            add(c);
         }
         v.push(half);
         v.sort_by(f32::total_cmp);
         v.dedup_by(|x, y| (*x - *y).abs() < 0.004);
         v
     };
-    // Which false stone a point along the long axis lies in, the stone's
-    // local -1..1 coordinate, and the depth of any joint it sits in.
-    let stone = |t: f32| {
-        let mut lo = -h[long];
-        let mut k = 0usize;
-        for &c in &cuts {
-            if t >= c {
-                lo = c;
-                k += 1;
-            }
-        }
-        let hi = cuts.get(k).copied().unwrap_or(h[long]);
+    // The false stone a point lies in: its id, its local -1..1 coordinates
+    // along the block and up the row, their half extents, and the depth
+    // and slope (along, up) of any joint the point sits in.
+    let stone = |t: f32, y: f32| {
+        let row = bed.map_or(0, |c| (y >= c) as usize);
+        let (ylo, yhi) = match (bed, row) {
+            (Some(c), 0) => (-h.y, c),
+            (Some(c), _) => (c, h.y),
+            _ => (-h.y, h.y),
+        };
+        let cs = &cuts[row];
+        let k = cs.iter().filter(|&&c| t >= c).count();
+        let lo = if k == 0 { -h[long] } else { cs[k - 1] };
+        let hi = cs.get(k).copied().unwrap_or(h[long]);
         let local = 2. * (t - lo) / (hi - lo).max(1e-3) - 1.;
-        let d = cuts.iter().map(|c| (t - c).abs()).fold(f32::MAX, f32::min);
-        let groove = (1. - d / GROOVE).max(0.);
-        let slope = if groove > 0. { cuts.iter().map(|c| t - c).fold(0., |a: f32, x| if x.abs() < a.abs() || a == 0. { x } else { a }).signum() } else { 0. };
-        (k, local, (hi - lo) * 0.5, groove, slope)
+        let ty = 2. * (y - ylo) / (yhi - ylo).max(1e-3) - 1.;
+        let near = cs.iter().map(|c| t - c).fold(f32::MAX, |a, x| if x.abs() < a.abs() { x } else { a });
+        let gl = (1. - near.abs() / GROOVE).max(0.);
+        let ny = bed.map_or(f32::MAX, |c| y - c);
+        let gy = (1. - ny.abs() / GROOVE).max(0.);
+        let id = k + 31 * row;
+        (id, local, ty, (hi - lo) * 0.5, (yhi - ylo) * 0.5, gl, near.signum(), gy, ny.signum())
     };
     let (mut pos, mut nor, mut uv, mut col, mut idx) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::<u32>::new());
     for axis in 0..3 {
         for sign in [-1f32, 1.] {
             let (a, b) = ((axis + 1) % 3, (axis + 2) % 3);
-            let (la, lb) = (lines(h[a], a == long), lines(h[b], b == long));
+            let (la, lb) = (lines(h[a], a), lines(h[b], b));
             let base = pos.len() as u32;
             for &tb in &lb {
                 for &ta in &la {
@@ -4352,21 +4369,36 @@ fn dressed_stone(size: Vec3, repeats: Vec3, plaster: bool) -> Mesh {
                     };
                     // Pillow each false stone and sink its joints; tilt the
                     // normal by the same slopes so the light finds them.
-                    let (k, local, half_l, groove, gslope) = stone(p[long]);
+                    let (k, tl, ty, half_l, half_y, gl, sl, gy, sy) = stone(p[long], p.y);
+                    let groove = gl.max(gy);
                     let mut push = Vec3::ZERO;
                     let mut tilt = Vec3::ZERO;
-                    if !plaster && axis != long && !(axis == 1 && sign < 0.) && edge < 0.5 {
-                        let amp = 0.045 * half_l.min(0.6) / 0.6 * (0.7 + 0.6 * hash(offset + Vec3::splat(k as f32 + 0.5)));
-                        let o = if a == long { b } else { a };
-                        let to = (p[o] / h[o]).clamp(-1., 1.);
-                        let tl = local.clamp(-1., 1.);
-                        let pil = amp * (1. - tl * tl) * (1. - to * to);
-                        let mut dl = -2. * tl * amp * (1. - to * to) / half_l;
-                        let dn = -2. * to * amp * (1. - tl * tl) / h[o];
-                        let sink = 0.03 * groove;
-                        dl += gslope * 0.03 / GROOVE * (groove > 0.) as u8 as f32;
-                        push[axis] = sign * (pil - sink);
-                        tilt[long] = dl;
+                    if rough && !(axis == 1 && sign < 0.) && edge < 0.5 {
+                        let id = offset + Vec3::splat(k as f32 + 0.5);
+                        let amp = 0.04 * half_l.min(half_y * 1.5).min(0.5) / 0.5 * (0.6 + 0.8 * hash(id));
+                        let proud = 0.025 * (hash(id * 1.9 + 0.3) - 0.5);
+                        // Along the block and across the face: up the row on
+                        // the sides, across the block on the top.
+                        let (o, to, half_o) = if axis == 1 {
+                            let o = if long == 0 { 2 } else { 0 };
+                            (o, (p[o] / h[o]).clamp(-1., 1.), h[o])
+                        } else {
+                            (1, ty.clamp(-1., 1.), half_y)
+                        };
+                        let (tl, ta) = if axis == long { (0., to) } else { (tl.clamp(-1., 1.), to) };
+                        let pil = amp * (1. - tl * tl) * (1. - ta * ta);
+                        let mut dl = if axis == long { 0. } else { -2. * tl * amp * (1. - ta * ta) / half_l };
+                        let mut dn = -2. * ta * amp * (1. - tl * tl) / half_o;
+                        if axis != long {
+                            dl += sl * 0.03 / GROOVE * (gl > 0.) as u8 as f32;
+                        }
+                        if o == 1 {
+                            dn += sy * 0.03 / GROOVE * (gy > 0.) as u8 as f32;
+                        }
+                        push[axis] = sign * (pil + proud * (1. - groove) - 0.03 * groove);
+                        if axis != long {
+                            tilt[long] = dl;
+                        }
                         tilt[o] = dn;
                     }
                     let n = if tilt == Vec3::ZERO { n } else { (n - tilt * (1. - edge)).normalize() };
@@ -4395,9 +4427,9 @@ fn dressed_stone(size: Vec3, repeats: Vec3, plaster: bool) -> Mesh {
                     let w = p + offset;
                     let drift = (w.x * 2.1 + w.y * 1.3).sin() * (w.z * 1.7 - w.y * 0.9).sin();
                     let mut shade = (1. - 0.22 * edge - 0.18 * low) * (1.0 + 0.06 * drift);
-                    if !plaster {
+                    if rough {
                         // Each false stone its own shade; dirt packed in the joints.
-                        shade *= (0.9 + 0.2 * hash(offset * 1.3 + Vec3::splat(k as f32 * 0.71 + 0.2))) * (1. - 0.45 * groove);
+                        shade *= (0.88 + 0.24 * hash(offset * 1.3 + Vec3::splat(k as f32 * 0.71 + 0.2))) * (1. - 0.45 * groove);
                     }
                     if plaster {
                         // Rain stains from the coping, one per 10 cm strip,
@@ -4415,6 +4447,22 @@ fn dressed_stone(size: Vec3, repeats: Vec3, plaster: bool) -> Mesh {
                         // greener than the bare render.
                         let dirt = (stain + damp).min(1.);
                         col.push([shade * (1. - 0.04 * dirt), shade, shade * (1. - 0.16 * dirt), 1.]);
+                        continue;
+                    }
+                    if rough {
+                        // Moss and lichen where rain sits: patchy on the
+                        // upward faces and in the joints, and greening the
+                        // damp foot.
+                        let up = n.y.max(0.);
+                        let patch = ((w.x * 1.3 + (w.z * 0.9).sin() * 1.7).sin() * (w.z * 1.1 - (w.x * 0.7).cos()).cos() * 0.5 + 0.5).powf(1.5);
+                        let moss = (up * up * (0.35 + 0.65 * patch) + 0.5 * groove * patch + 0.6 * low).min(0.9);
+                        let tint = [0.74, 0.9, 0.52];
+                        col.push([
+                            shade * (1. - moss * (1. - tint[0])),
+                            shade * (1. - moss * (1. - tint[1])),
+                            shade * (1. - moss * (1. - tint[2])),
+                            1.,
+                        ]);
                         continue;
                     }
                     col.push([shade, shade, shade, 1.]);
