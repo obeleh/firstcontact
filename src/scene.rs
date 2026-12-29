@@ -748,6 +748,7 @@ fn hit_direction_tracks_view_rotation() {
 pub fn setup(
     window: Single<&Window>,
     detail: Res<Detail>,
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))] hidden: Res<HiddenScenery>,
     mut images: ResMut<Assets<Image>>,
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -886,6 +887,13 @@ pub fn setup(
     ));
     if direct {
         camera.insert(DirectOutput);
+        // On Apple silicon, building indirect draws for the world and its
+        // shadow views costs more than issuing them directly. GPU occlusion
+        // culling needs indirect draws to drop hidden meshes.
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        if !hidden.cull {
+            camera.insert(bevy::render::view::NoIndirectDrawing);
+        }
     }
     camera.with_children(|cam| {
         muzzle_flash::prewarm(cam, &flash_assets);
