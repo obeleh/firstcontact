@@ -2,12 +2,14 @@
 //! (`Shape::Culm`) is drawn as one smoothly curved stalk that tapers from
 //! its foot to a fine tip and arches outwards over its upper half, with
 //! the nodes of its texture every internode, and as a child mesh of
-//! leaf sprays hung from it all the way up the arch. Both are built in
-//! metres, so the leaves keep their proportions whatever the culm's
-//! height, and the pair sways about the culm's foot as one decoration.
+//! leaf sprays hung from it all the way up the arch. The vertex shader
+//! fits a shared curve and sprays to each plant's dimensions in metres.
+//! The pair sways about the culm's foot as one decoration.
+use super::instances::Instances;
 use super::*;
 use crate::sim::maps::Decoration;
 use bevy::asset::RenderAssetUsages;
+use bevy::camera::primitives::Aabb;
 use bevy::mesh::{Indices, PrimitiveTopology};
 
 /// The leaf spray tints (make-temple-map.py's `BAMBOO_LEAF`), multiplied
@@ -16,6 +18,8 @@ const LEAF_TINTS: [u32; 3] = [0xDBE9BE, 0xB9D2AD, 0xF4E8B4];
 /// Distinct curves and leaf layouts. Each culm takes one by its position,
 /// so neighbours differ while the meshes stay shared.
 const VARIANTS: u32 = 6;
+const REFERENCE_HEIGHT: f32 = 10.;
+const REFERENCE_DIAMETER: f32 = 0.1;
 
 /// How one culm decoration is drawn.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -42,14 +46,32 @@ impl Culm {
         }
     }
 
-    /// The cache key: culms of one height class share their meshes.
-    pub fn key(&self) -> [u32; 4] {
-        [
-            (self.height * 4.).round() as u32,
-            (self.diameter * 100.).round() as u32,
-            self.internodes,
-            self.variant,
-        ]
+    /// The shader scales the arch by height, the tube by diameter, and
+    /// the length of the sprays by the square root of the height.
+    pub fn placement(&self) -> Vec4 {
+        let scale = self.height / REFERENCE_HEIGHT;
+        Vec4::new(
+            scale,
+            self.diameter / REFERENCE_DIAMETER,
+            self.internodes as f32,
+            scale.sqrt(),
+        )
+    }
+
+    /// Keep culling tied to the plant in metres, not the reference mesh.
+    /// The near and far tubes both fit within a radius of the same arch.
+    pub fn stalk_bounds(&self) -> Aabb {
+        let margin = Vec3::splat(self.diameter * 0.5);
+        Aabb::from_min_max(self.spine(0.) - margin, self.spine(1.) + margin)
+    }
+
+    pub fn leaf_bounds(&self) -> Aabb {
+        Aabb::enclosing(
+            self.cards()
+                .flat_map(|spray| spray.sides)
+                .flat_map(|(_, corners)| corners),
+        )
+        .expect("a culm always has sprays")
     }
 
     /// How far the tip bows out from the line of the foot, as a fraction
@@ -91,6 +113,7 @@ impl Culm {
         }
         let length = *along.last().unwrap();
         let (mut positions, mut normals, mut uvs) = (vec![], vec![], vec![]);
+        let mut centres = Vec::new();
         for (&t, &s) in ts.iter().zip(&along) {
             let tangent = self.tangent(t);
             let side = Vec3::Z;
@@ -99,6 +122,7 @@ impl Culm {
                 let a = std::f32::consts::TAU * k as f32 / sides as f32;
                 let normal = out * a.cos() + side * a.sin();
                 positions.push((self.spine(t) + normal * self.radius(t)).to_array());
+                centres.push(self.spine(t).xy().to_array());
                 normals.push(normal.to_array());
                 // Bevy's cylinders run v down the stalk; keep the node
                 // ring at the bottom of each internode.
@@ -123,6 +147,7 @@ impl Culm {
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
         .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
         .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, centres)
         .with_inserted_indices(Indices::U32(indices))
     }
 
@@ -141,7 +166,9 @@ impl Culm {
                 let round = phase + j as f32 * 2.4;
                 let around = round.sin() * 2.2;
                 let wobble = ((j as f32 * 3.7 + phase).sin() + 1.) * 0.5;
-                let length = (1.25 + 0.45 * wobble) * (1. - 0.3 * t) * (self.height / 10.).sqrt();
+                let length = (1.25 + 0.45 * wobble)
+                    * (1. - 0.3 * t)
+                    * (self.height / REFERENCE_HEIGHT).sqrt();
                 // Low sprays droop, high ones fan out into the crown.
                 let tilt = 0.55 + 0.75 * t * t + 0.2 * wobble;
                 (t, around, length, tilt)
@@ -149,14 +176,9 @@ impl Culm {
             .collect()
     }
 
-    /// The leaf sprays: two crossed cut-out cards each, their twig ends at
-    /// the culm. The normals lean up, as on the other foliage cards, so a
-    /// sunlit canopy seen from beneath reads as leaves rather than as
-    /// dark cut-outs against the sky.
-    pub fn leaves(&self) -> Mesh {
-        let (mut positions, mut normals, mut uvs, mut colors, mut indices) =
-            (vec![], vec![], vec![], vec![], vec![]);
-        for (j, (t, around, length, tilt)) in self.sprays().into_iter().enumerate() {
+    /// The same corners drive the reference mesh and per-plant bounds.
+    fn cards(&self) -> impl Iterator<Item = LeafSpray> {
+        self.sprays().into_iter().map(|(t, around, length, tilt)| {
             let tangent = self.tangent(t);
             let out_dir = Vec3::Z.cross(tangent);
             let radial = (out_dir * around.cos() + Vec3::Z * around.sin()).normalize();
@@ -165,23 +187,48 @@ impl Culm {
             let hang = (flat * tilt.sin() - Vec3::Y * tilt.cos()).normalize();
             let root = self.spine(t) + radial * (self.radius(t) + 0.03);
             let across = Vec3::Y.cross(flat).normalize();
+            let sides = [-0.55f32, 0.55].map(|turn| {
+                let side = Quat::from_axis_angle(hang, turn) * across;
+                let half = side * length * 0.45;
+                let normal = (side.cross(hang).normalize() * 0.35 + Vec3::Y).normalize();
+                (
+                    normal,
+                    [
+                        root - half,
+                        root + half,
+                        root - half + hang * length,
+                        root + half + hang * length,
+                    ],
+                )
+            });
+            LeafSpray { t, radial, sides }
+        })
+    }
+
+    /// The leaf sprays: two crossed cut-out cards each, their twig ends at
+    /// the culm. The normals lean up, as on the other foliage cards, so a
+    /// sunlit canopy seen from beneath reads as leaves rather than as
+    /// dark cut-outs against the sky.
+    pub fn leaves(&self, instances: &mut Instances) -> Mesh {
+        let (mut positions, mut normals, mut uvs, mut colors, mut indices) =
+            (vec![], vec![], vec![], vec![], vec![]);
+        let mut anchors = Vec::new();
+        for (j, LeafSpray { t, radial, sides }) in self.cards().enumerate() {
+            let anchor = instances.spray(self.spine(t), radial, self.radius(t));
             let tint = super::scene::color(LEAF_TINTS[(self.variant as usize + j) % 3])
                 .to_linear()
                 .to_f32_array();
             let shade = 0.78 + 0.22 * t;
             let rgba = [tint[0] * shade, tint[1] * shade, tint[2] * shade, 1.];
-            for turn in [-0.55f32, 0.55] {
-                let side = Quat::from_axis_angle(hang, turn) * across;
-                let normal = (side.cross(hang).normalize() * 0.35 + Vec3::Y).normalize();
+            for (normal, corners) in sides {
                 let base = positions.len() as u32;
-                let half = side * length * 0.45;
-                for (corner, uv) in [
-                    (root - half, [0., 0.]),
-                    (root + half, [1., 0.]),
-                    (root - half + hang * length, [0., 1.]),
-                    (root + half + hang * length, [1., 1.]),
-                ] {
+                for (corner, uv) in
+                    corners
+                        .into_iter()
+                        .zip([[0., 0.], [1., 0.], [0., 1.], [1., 1.]])
+                {
                     positions.push(corner.to_array());
+                    anchors.push([anchor, 0.]);
                     normals.push(normal.to_array());
                     uvs.push(uv);
                     colors.push(rgba);
@@ -196,30 +243,47 @@ impl Culm {
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
         .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
         .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, anchors)
         .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
         .with_inserted_indices(Indices::U32(indices))
     }
 }
 
-/// The meshes of one culm class: near and far stalks and the leaves.
+struct LeafSpray {
+    t: f32,
+    radial: Vec3,
+    sides: [(Vec3, [Vec3; 4]); 2],
+}
+
+/// The meshes of one curve: near and far stalks and the leaves.
 pub(super) type CulmMeshes = (Handle<Mesh>, Handle<Mesh>, Handle<Mesh>);
 
 /// Shared meshes for every culm of a map, and the one leaf material.
 #[derive(Default)]
 pub(super) struct Culms {
-    meshes: std::collections::HashMap<[u32; 4], CulmMeshes>,
+    meshes: [Option<CulmMeshes>; VARIANTS as usize],
     leaf: Option<Handle<StandardMaterial>>,
 }
 
 impl Culms {
-    pub fn meshes(&mut self, culm: &Culm, meshes: &mut Assets<Mesh>) -> CulmMeshes {
-        self.meshes
-            .entry(culm.key())
-            .or_insert_with(|| {
+    pub fn meshes(
+        &mut self,
+        variant: u32,
+        meshes: &mut Assets<Mesh>,
+        instances: &mut Instances,
+    ) -> CulmMeshes {
+        self.meshes[variant as usize]
+            .get_or_insert_with(|| {
+                let culm = Culm {
+                    height: REFERENCE_HEIGHT,
+                    diameter: REFERENCE_DIAMETER,
+                    internodes: 1,
+                    variant,
+                };
                 (
-                    meshes.add(culm.stalk(NEAR)),
-                    meshes.add(culm.stalk(FAR)),
-                    meshes.add(culm.leaves()),
+                    meshes.add(super::instances::tinted(culm.stalk(NEAR))),
+                    meshes.add(super::instances::tinted(culm.stalk(FAR))),
+                    meshes.add(culm.leaves(instances)),
                 )
             })
             .clone()
@@ -326,7 +390,7 @@ mod tests {
             .iter()
             .fold((1f32, 0f32), |(lo, hi), s| (lo.min(s.0), hi.max(s.0)));
         assert!(low < 0.45 && high > 0.9, "leaves from {low} to {high}");
-        let points = positions(&culm.leaves());
+        let points = positions(&culm.leaves(&mut Instances::default()));
         assert_eq!(points.len(), sprays.len() * 8);
         for (j, &(t, ..)) in sprays.iter().enumerate() {
             // The top edge's centre of each card is its twig's root.

@@ -488,9 +488,32 @@ pub struct Moving;
 /// The leaf of the map's door with this index, drawn where it stands (#270).
 #[derive(Component)]
 pub struct DoorLeaf(pub usize);
-/// The glass of the map's window pane with this index (#366).
+/// Each pane switches between immutable finishes shared by its tint (#366).
 #[derive(Component)]
-pub struct WindowPane(pub usize);
+pub struct WindowPane {
+    pub index: usize,
+    whole: Handle<StandardMaterial>,
+    cracked: Handle<StandardMaterial>,
+}
+
+impl WindowPane {
+    pub fn appearance(
+        &self,
+        state: sim::glass::State,
+    ) -> (MeshMaterial3d<StandardMaterial>, Visibility) {
+        let glass = if state == sim::glass::State::Cracked {
+            &self.cracked
+        } else {
+            &self.whole
+        };
+        let visible = if state.broken() {
+            Visibility::Hidden
+        } else {
+            Visibility::Inherited
+        };
+        (MeshMaterial3d(glass.clone()), visible)
+    }
+}
 
 /// Specular reflectance of ground, grass and converted map scenery (#809).
 /// Bevy's default of 0.5 gives f0 = 0.04, but a grazing reflectance of 1
@@ -2533,11 +2556,25 @@ fn spawn_doors(
     let (path, period, roughness) = crate::map_art::fallback_surface("wood");
     let texture = load_repeating_texture(assets, path);
     let cube = meshes.add(Cuboid::default());
+    // The hinges move independently, but the joinery on both faces and
+    // across doors can use the same grain and finishes.
+    let mut wood = std::collections::HashMap::new();
+    let mut grain = |size: Vec3| {
+        wood.entry(size.to_array().map(f32::to_bits))
+            .or_insert_with(|| meshes.add(tiled_box(size / period)))
+            .clone()
+    };
+    let mut finishes = Vec::new();
     for (i, door) in map.doors().iter().enumerate() {
         let leaf = &map.0[door.solid];
         let mut finish = |f: super::door_art::Finish| {
             use super::door_art::Finish;
-            materials.add(match f {
+            let paint = matches!(f, Finish::Paint(_)).then_some((leaf.color, door.painted));
+            let key = (f, paint);
+            if let Some((_, handle)) = finishes.iter().find(|(k, _)| *k == key) {
+                return Handle::clone(handle);
+            }
+            let handle = materials.add(match f {
                 Finish::Paint(k) => StandardMaterial {
                     // Shaded joinery: lighter fields, darker stiles.
                     base_color: (color(leaf.color).to_linear() * k).with_alpha(1.).into(),
@@ -2564,12 +2601,14 @@ fn spawn_doors(
                     metallic: 1.,
                     ..default()
                 },
-            })
+            });
+            if matches!(paint, Some((_, false))) {
+                super::parallax::register(commands.commands_mut(), handle.id(), path, period);
+            }
+            finishes.push((key, handle.clone()));
+            handle
         };
         let slab = finish(super::door_art::Finish::Paint(1.));
-        if !door.painted {
-            super::parallax::register(commands.commands_mut(), slab.id(), path, period);
-        }
         let parts: Vec<_> = door
             .style
             .map(|style| super::door_art::parts(style, leaf.size))
@@ -2582,12 +2621,7 @@ fn spawn_doors(
                 let wooden = !door.painted && matches!(p.finish, super::door_art::Finish::Paint(_));
                 let material = finish(p.finish);
                 // Bare wood carries the grain's relief, which needs tangents.
-                let mesh = if wooden {
-                    super::parallax::register(commands.commands_mut(), material.id(), path, period);
-                    meshes.add(tiled_box(p.size / period))
-                } else {
-                    cube.clone()
-                };
+                let mesh = if wooden { grain(p.size) } else { cube.clone() };
                 (mesh, material, pose)
             })
             .collect();
@@ -2597,7 +2631,7 @@ fn spawn_doors(
             .spawn((DoorLeaf(i), leaf.pose, Visibility::default()))
             .with_children(|leaf_parts| {
                 leaf_parts.spawn((
-                    Mesh3d(meshes.add(tiled_box(leaf.size / period))),
+                    Mesh3d(grain(leaf.size)),
                     MeshMaterial3d(slab),
                     Transform::from_scale(leaf.size),
                 ));
@@ -2608,7 +2642,7 @@ fn spawn_doors(
     }
 }
 
-/// Draws each window pane as glass; [`WindowPane`] hides it once broken.
+/// Each window pane hides independently when broken.
 fn spawn_panes(
     commands: &mut ChildSpawnerCommands,
     map: &Range,
@@ -2619,11 +2653,23 @@ fn spawn_panes(
         return;
     }
     let cube = meshes.add(Cuboid::default());
+    let mut tints = std::collections::HashMap::new();
     for (i, pane) in map.panes().iter().enumerate() {
+        let (whole, cracked) = tints.entry(pane.color).or_insert_with(|| {
+            (
+                materials.add(glass_material(pane.color, false)),
+                materials.add(glass_material(pane.color, true)),
+            )
+        });
+        let window = WindowPane {
+            index: i,
+            whole: whole.clone(),
+            cracked: cracked.clone(),
+        };
         commands.spawn((
-            WindowPane(i),
+            window.appearance(pane.state),
+            window,
             Mesh3d(cube.clone()),
-            MeshMaterial3d(materials.add(glass_material(pane.color, false))),
             pane.pose.with_scale(pane.size),
             // Glass lets the daylight into the room behind it.
             bevy::light::NotShadowCaster,
@@ -3306,16 +3352,22 @@ fn spawn_details(
     use crate::sim::maps::Shape;
 
     let cube = meshes.add(Cuboid::default());
-    let cylinder = meshes.add(Cylinder::new(0.5, 1.0));
+    let cylinder = meshes.add(super::instances::tinted(Mesh::from(Cylinder::new(
+        0.5, 1.0,
+    ))));
     let smooth = meshes.add(Sphere::new(0.5).mesh().uv(32, 20));
     let sphere = meshes.add(Sphere::new(0.5).mesh().uv(14, 10));
     let mut cone = None;
     let mut wedge = None;
     let mut rounded = None;
     let mut staved = None;
-    let far_cylinder = meshes.add(Cylinder::new(0.5, 1.).mesh().resolution(10));
+    let far_cylinder = meshes.add(super::instances::tinted(
+        Cylinder::new(0.5, 1.).mesh().resolution(10).build(),
+    ));
     let far_sphere = meshes.add(Sphere::new(0.5).mesh().uv(8, 6));
     let mut tiled = std::collections::HashMap::new();
+    let mut instances = super::instances::Instances::default();
+    let mut projected = None;
     // Textured cylinders (bamboo culms, #767) repeat their texture along the
     // length, at both levels of detail, so distant stalks keep their nodes.
     let mut tiled_cylinders = std::collections::HashMap::new();
@@ -3458,13 +3510,23 @@ fn spawn_details(
         if cells.is_some() && prop.sway.is_none() && groups.surface(prop, &material) {
             continue;
         }
+        // Transparent and cut-out surfaces may sample UVs in depth-only passes.
+        // Leave those and bespoke geometry on their original material path.
+        let opaque = m.texture.is_some()
+            && m.texture != Some(Texture::Pool)
+            && matches!(
+                materials.get(&material).unwrap().alpha_mode,
+                AlphaMode::Opaque
+            );
+        let size = Vec3::from_array(prop.size).abs();
+        let mut placement = None;
+        let mut distant = None;
+        let mut foliage = None;
         let mut reflection = false;
         let dune = visuals.name == "oasis"
             && m.texture == Some(Texture::Sand)
             && prop.size[0] > 30.
             && prop.size[2] > 20.;
-        let culm = (prop.shape == Shape::Culm)
-            .then(|| culms.meshes(&super::bamboo::Culm::new(prop), meshes));
         let mesh = match prop.shape {
             Shape::Box if hall => {
                 let size = Vec3::from_array(prop.size);
@@ -3512,6 +3574,12 @@ fn spawn_details(
                 let (x, z) = ((rot * Vec3::X).y, (rot * Vec3::Z).y);
                 let across = x.abs() > z.abs();
                 let uphill = if across { x } else { z } > 0.;
+                let r = if opaque {
+                    placement = Some(Vec3::from_array(r).extend(if across { 1. } else { 0. }));
+                    [1.; 3]
+                } else {
+                    r
+                };
                 roofs
                     .entry((r.map(f32::to_bits), across, uphill))
                     .or_insert_with(|| {
@@ -3529,7 +3597,7 @@ fn spawn_details(
                             }
                         }
                         tile.generate_tangents().expect("projected roof has UVs");
-                        meshes.add(tile)
+                        meshes.add(super::instances::tinted(tile))
                     })
                     .clone()
             }
@@ -3576,6 +3644,14 @@ fn spawn_details(
             Shape::Box => prop.texture_repeats.map_or_else(
                 || cube.clone(),
                 |r| {
+                    if opaque {
+                        placement = Some(Vec3::from_array(r).extend(0.));
+                        return projected
+                            .get_or_insert_with(|| {
+                                meshes.add(super::instances::tinted(tiled_box(Vec3::ONE)))
+                            })
+                            .clone();
+                    }
                     tiled
                         .entry(r.map(f32::to_bits))
                         .or_insert_with(|| meshes.add(tiled_box(Vec3::from_array(r))))
@@ -3617,87 +3693,91 @@ fn spawn_details(
                 .get_or_insert_with(|| meshes.add(rounded_cylinder()))
                 .clone(),
             Shape::Cylinder => {
-                cylinder_levels(
-                    prop.texture_repeats,
+                let repeats = if let Some(r) = prop.texture_repeats
+                    && opaque
+                {
+                    placement = Some(Vec3::from_array(r).extend(2.));
+                    None
+                } else {
+                    prop.texture_repeats
+                };
+                let (near, far) = cylinder_levels(
+                    repeats,
                     (&cylinder, &far_cylinder),
                     &mut tiled_cylinders,
                     meshes,
-                )
-                .0
+                );
+                distant = Some((far, size.x.max(size.z) * 100.));
+                near
             }
             Shape::Sphere if dune => ridge
                 .get_or_insert_with(|| meshes.add(dune_crest()))
                 .clone(),
             Shape::Sphere if Vec3::from_array(prop.size).max_element() >= SMOOTH_SPHERE => {
+                distant = Some((far_sphere.clone(), size.max_element() * 100.));
                 smooth.clone()
             }
-            Shape::Sphere => sphere.clone(),
-            Shape::Culm => culm.as_ref().expect("culm meshes").0.clone(),
+            Shape::Sphere => {
+                // Florets and berries hold their mesh longer: at 100 widths a
+                // flower head is still close enough to show the coarse facets.
+                distant = Some((
+                    far_sphere.clone(),
+                    size.max_element() * SMALL_SPHERE_DETAIL_WIDTHS,
+                ));
+                sphere.clone()
+            }
+            Shape::Culm => {
+                let plant = super::bamboo::Culm::new(prop);
+                let (near, far, leaves) = culms.meshes(plant.variant, meshes, &mut instances);
+                placement = Some(plant.placement());
+                distant = Some((far, size.x * 100.));
+                foliage = Some((plant, leaves));
+                near
+            }
         };
         // Shared shapes gain tangents once, the first time a relief
         // texture lands on them.
         if relief_texture.is_some()
+            && meshes
+                .get(&mesh)
+                .is_some_and(|shape| !shape.contains_attribute(Mesh::ATTRIBUTE_TANGENT))
             && let Some(mut shape) = meshes.get_mut(&mesh)
-            && !shape.contains_attribute(Mesh::ATTRIBUTE_TANGENT)
         {
             let _ = shape.generate_tangents();
         }
+        let detail = distant.map(|(far, switch_distance)| MeshDetail {
+            near: mesh.clone(),
+            far,
+            switch_distance,
+        });
         let mut entity = commands.spawn((
             Mesh3d(mesh),
-            MeshMaterial3d(material),
             Transform::from_translation(Vec3::from_array(prop.pos))
                 .with_rotation(Quat::from_array(prop.rot))
                 .with_scale(Vec3::from_array(prop.mesh_scale())),
         ));
-        if let Some((_, _, leaves)) = &culm {
+        if let Some(value) = placement {
+            instances.add(&mut entity, material, value, Some(m));
+        } else {
+            entity.insert(MeshMaterial3d(material));
+        }
+        if let Some((plant, leaves)) = foliage {
+            use bevy::camera::visibility::NoAutoAabb;
+            entity.insert((plant.stalk_bounds(), NoAutoAabb));
             // The leaves ride on the culm, so they sway with it.
             let leaf = culms.leaf(materials, || {
                 load_repeating_texture(assets, texture_asset_path(&Texture::BambooLeaf))
             });
-            entity.with_child((Mesh3d(leaves.clone()), MeshMaterial3d(leaf)));
+            entity.with_children(|children| {
+                let mut spray = children.spawn((Mesh3d(leaves), plant.leaf_bounds(), NoAutoAabb));
+                instances.add(&mut spray, leaf, plant.placement().with_z(0.), None);
+            });
         }
-        let size = Vec3::from_array(prop.size).abs();
         if let Some(cells) = &mut cells {
             cells.add(&mut entity, Vec3::from_array(prop.pos), size.length() * 0.5);
         }
-        let levels = match prop.shape {
-            Shape::Cylinder => {
-                let (near, far) = cylinder_levels(
-                    prop.texture_repeats,
-                    (&cylinder, &far_cylinder),
-                    &mut tiled_cylinders,
-                    meshes,
-                );
-                Some((near, far, size.x.max(size.z) * 100.))
-            }
-            Shape::Sphere if dune => None,
-            Shape::Sphere if size.max_element() >= SMOOTH_SPHERE => Some((
-                smooth.clone(),
-                far_sphere.clone(),
-                size.max_element() * 100.,
-            )),
-            // Florets and berries hold their mesh longer: at 100 widths a
-            // flower head is still close enough to show the coarse facets.
-            Shape::Sphere => Some((
-                sphere.clone(),
-                far_sphere.clone(),
-                size.max_element() * SMALL_SPHERE_DETAIL_WIDTHS,
-            )),
-            Shape::Box
-            | Shape::Cone
-            | Shape::Wedge
-            | Shape::RoundedCylinder
-            | Shape::Half { .. } => None,
-            Shape::Culm => culm
-                .as_ref()
-                .map(|(near, far, _)| (near.clone(), far.clone(), size.x * 100.)),
-        };
-        if let Some((near, far, switch_distance)) = levels {
-            entity.insert(MeshDetail {
-                near,
-                far,
-                switch_distance,
-            });
+        if let Some(detail) = detail {
+            entity.insert(detail);
         }
         if reflection || lake {
             entity.insert(super::lagoon::Lagoon::new(
@@ -3712,6 +3792,7 @@ fn spawn_details(
             entity.insert(super::rustle::Rustle::new(prop, sway));
         }
     }
+    instances.finish(commands.commands_mut(), materials);
     if let Some(cells) = &mut cells {
         groups.spawn(
             commands,
@@ -6262,6 +6343,8 @@ mod tests {
         app.add_plugins((MinimalPlugins, AssetPlugin::default()))
             .init_asset::<Mesh>()
             .init_asset::<StandardMaterial>()
+            .init_asset::<super::super::instances::Instanced>()
+            .init_asset::<bevy::render::storage::ShaderBuffer>()
             .init_asset::<super::super::foliage::Hedge>()
             .init_asset::<Image>()
             .init_asset::<WorldAsset>()
@@ -6291,6 +6374,114 @@ mod tests {
         });
         world.flush();
         std::mem::take(world)
+    }
+
+    #[test]
+    fn tiled_beams_share_geometry_and_keep_their_grain_and_tint() {
+        use crate::sim::maps::{Decoration, DecorationMaterial, Shape, Texture};
+        use bevy::{mesh::MeshTag, render::storage::ShaderBuffer};
+        let mut map = Range::default();
+        for (x, length, repeats, color) in [
+            (0., 2., 1., 0xff0000),
+            (1., 6., 3., 0x00ff00),
+            (2., 6., 1., 0x0000ff),
+        ] {
+            map.5.decorations.push(Decoration {
+                shape: Shape::Box,
+                material: DecorationMaterial {
+                    texture: Some(Texture::Wood),
+                    color,
+                    roughness: 0.7,
+                    metallic: 0.,
+                    opacity: None,
+                    emissive: None,
+                },
+                pos: [x, 1., 0.],
+                rot: Quat::IDENTITY.to_array(),
+                size: [0.2, 0.2, length],
+                texture_repeats: Some([0.1, 0.1, repeats]),
+                sway: None,
+            });
+        }
+        let mut world = spawned(&map);
+        let mut beams: Vec<_> = world
+            .query::<(
+                &Transform,
+                &Mesh3d,
+                &MeshMaterial3d<instances::Instanced>,
+                &MeshTag,
+            )>()
+            .iter(&world)
+            .collect();
+        beams.sort_by_key(|(pose, ..)| pose.translation.x as usize);
+        assert_eq!(beams.len(), 3);
+        let (_, mesh, material, _) = beams[0];
+        assert!(beams.iter().all(|(_, m, ..)| *m == mesh));
+        assert_eq!(beams[1].2.id(), material.id());
+        assert_ne!(
+            beams[2].2.id(),
+            material.id(),
+            "different metres per repeat need distinct relief scales"
+        );
+        let surface = world
+            .resource::<Assets<instances::Instanced>>()
+            .get(material.id())
+            .unwrap();
+        let data = world
+            .resource::<Assets<ShaderBuffer>>()
+            .get(&surface.extension.data)
+            .unwrap()
+            .cast_slice::<Vec4>()
+            .unwrap();
+        for ((pose, _, _, tag), prop) in beams.into_iter().zip(&map.5.decorations) {
+            assert_eq!(pose.scale.to_array(), prop.size);
+            assert_eq!(
+                data[tag.value as usize].truncate().to_array(),
+                prop.texture_repeats.unwrap()
+            );
+            assert_eq!(
+                data[tag.value as usize + 1].to_array(),
+                color(prop.material.color).to_linear().to_f32_array()
+            );
+        }
+    }
+
+    #[test]
+    fn cracking_one_window_does_not_cloud_another_with_the_same_tint() {
+        use crate::sim::{glass::State, maps::WindowData};
+        let mut map = Range::default();
+        for x in [0., 2.] {
+            map.add_window(&WindowData {
+                pos: [x, 1., 0.],
+                rot: Quat::IDENTITY.to_array(),
+                size: [1., 1., 0.02],
+                color: 0x476677,
+                health: 2,
+                retention: 0.8,
+            });
+        }
+        let mut world = spawned(&map);
+        world.insert_resource(map);
+        world.init_resource::<Player>();
+        world.init_resource::<Controls>();
+        let update = world.register_system(super::super::panes);
+        let mut query = world.query::<(&WindowPane, &MeshMaterial3d<StandardMaterial>)>();
+        let mut glass = |world: &mut World| {
+            world.run_system(update).unwrap();
+            let mut ids = [AssetId::default(); 2];
+            for (pane, material) in query.iter(world) {
+                ids[pane.index] = material.id();
+            }
+            ids
+        };
+        let [left, right] = glass(&mut world);
+        assert_eq!(left, right);
+        world.resource_mut::<Range>().5.panes[0].state = State::Cracked;
+        let [cracked, other] = glass(&mut world);
+        assert_ne!(cracked, left);
+        assert_eq!(other, right);
+        world.resource_mut::<Range>().5.panes[0].state = State::Whole;
+        assert_eq!(glass(&mut world), [left, right]);
     }
 
     fn colour_file(material: &StandardMaterial) -> Option<String> {
@@ -6351,6 +6542,27 @@ mod tests {
         if map.3 == Level::Embassy {
             check_embassy_ladders(map, &mut world);
         }
+        if name == "temple" {
+            // Stalks retain separate sway pivots and leaf children, while
+            // both levels of detail are shared across heights and diameters.
+            let mut stalks = world.query_filtered::<(&MeshDetail, &Children),
+                (With<rustle::Rustle>, With<instances::Source>)>();
+            let plants = map
+                .5
+                .decorations
+                .iter()
+                .filter(|p| p.shape == sim::maps::Shape::Culm)
+                .count();
+            assert_eq!(stalks.iter(&world).count(), plants);
+            let variants: std::collections::HashSet<_> = stalks
+                .iter(&world)
+                .map(|(detail, leaves)| {
+                    let leaf = world.get::<Mesh3d>(leaves[0]).unwrap();
+                    (detail.near.id(), detail.far.id(), leaf.0.id())
+                })
+                .collect();
+            assert_eq!(variants.len(), 6);
+        }
         check_ground(name, &mut world);
         if name == "waldau" {
             // Neither the caustics nor the pool normal should tile the lake (#940).
@@ -6366,9 +6578,9 @@ mod tests {
             assert!(material.normal_map_texture.is_none());
         }
         let drawn: Vec<_> = world
-            .query::<(&Mesh3d, &MeshMaterial3d<StandardMaterial>)>()
+            .query::<(&Mesh3d, instances::Surface)>()
             .iter(&world)
-            .map(|(mesh, mat)| (mesh.0.clone(), mat.0.clone()))
+            .map(|(mesh, mat)| (mesh.0.clone(), instances::surface(mat).clone()))
             .collect();
         let registered = &world.resource::<Surfaces>().0;
         let materials = world.resource::<Assets<StandardMaterial>>();
@@ -6423,11 +6635,11 @@ mod tests {
             texture_asset_path(&Texture::Soil),
             texture_asset_path(&Texture::Sand),
         ];
-        let mut query = world.query::<&MeshMaterial3d<StandardMaterial>>();
+        let mut query = world.query::<instances::Surface>();
         let materials = world.resource::<Assets<StandardMaterial>>();
         let drawn: Vec<_> = query
             .iter(world)
-            .filter_map(|m| materials.get(&m.0))
+            .filter_map(|m| materials.get(instances::surface(m)))
             .collect();
         let on_ground: Vec<_> = drawn
             .iter()

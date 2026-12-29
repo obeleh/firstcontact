@@ -102,6 +102,8 @@ mod embassy_light;
 mod facade_batches;
 #[path = "indirect.rs"]
 mod indirect;
+#[path = "instances.rs"]
+mod instances;
 #[path = "lagoon.rs"]
 mod lagoon;
 #[path = "level_editor.rs"]
@@ -1273,6 +1275,7 @@ fn launch(
             view_finish::plugin,
             garment::plugin,
             foliage::wind_plugin,
+            instances::plugin,
             lagoon::plugin,
             creek::plugin,
         ))
@@ -3130,7 +3133,7 @@ fn panes(
     mut glass: Query<(
         &scene::WindowPane,
         &mut Visibility,
-        &MeshMaterial3d<StandardMaterial>,
+        &mut MeshMaterial3d<StandardMaterial>,
     )>,
     mut last: Local<Vec<sim::glass::State>>,
     mut looks: Local<Option<(Handle<Mesh>, Handle<StandardMaterial>)>>,
@@ -3141,19 +3144,12 @@ fn panes(
     if fresh {
         *last = vec![State::Whole; panes.len()];
     }
-    for (pane, mut visible, material) in &mut glass {
-        let (Some(now), Some(was)) = (panes.get(pane.0), last.get(pane.0)) else {
+    for (pane, mut visible, mut material) in &mut glass {
+        let (Some(now), Some(was)) = (panes.get(pane.index), last.get(pane.index)) else {
             continue;
         };
         if fresh || now.state != *was {
-            *visible = if now.state.broken() {
-                Visibility::Hidden
-            } else {
-                Visibility::Inherited
-            };
-            if let Some(mut m) = materials.get_mut(&material.0) {
-                *m = scene::glass_material(now.color, now.state == State::Cracked);
-            }
+            (*material, *visible) = pane.appearance(now.state);
         }
     }
     let (mesh, material) = looks
