@@ -6,6 +6,7 @@ grey-green granite. Geometry, normals and roughness are unchanged.
 Run from the repository root: uv run --with pillow --with numpy --with scipy python scripts/make-temple-rock.py
 """
 import io
+import math
 import json
 import struct
 from pathlib import Path
@@ -127,17 +128,30 @@ iacc = gltf["accessors"][prim["indices"]]
 tris = read(iacc, np.uint16, 1).reshape(-1, 3).astype(np.int64)
 uv, pos = cols["TEXCOORD_0"], cols["POSITION"]
 span = np.ptp(uv[tris], axis=1).max(axis=1)
-bad = np.nonzero(span > 0.12)[0]
-PATCH, SCALE = np.float32((0.44, 0.72)), 0.55
+cen = uv[tris].mean(axis=1)
+sh, sw = smear.shape[:2]
+smeared = smear[np.clip((cen[:, 1] % 1) * sh, 0, sh - 1).astype(int), np.clip((cen[:, 0] % 1) * sw, 0, sw - 1).astype(int), 0]
+# So many faces stretch or land in smears that the scan's layout is beyond
+# repair: map every face anew.
+bad = np.arange(len(tris))
+# Map them round the rock's long (z) axis: one continuous cylindrical
+# projection, its circumference a whole number of tiles so the wrap line
+# meets itself, onto a seamless tile cut from the scan's best grain.
+CY, RADIUS, TILES = 0.07, 0.09, 6
+D = TILES / (2 * math.pi * RADIUS)
 rows = {k: [] for k in layout}
 for t in bad:
     p3 = pos[tris[t]]
+    ang = np.arctan2(p3[:, 1] - CY, p3[:, 0])
+    if np.ptp(ang) > math.pi:
+        ang = np.where(ang < 0, ang + 2 * math.pi, ang)
     n = np.cross(p3[1] - p3[0], p3[2] - p3[0])
-    a, b_ = [k for k in range(3) if k != int(np.argmax(np.abs(n)))]
+    cap = abs(n[2]) > 0.8 * np.linalg.norm(n)  # the ends: a flat projection
     for c in range(3):
         for k in layout:
             rows[k].append(cols[k][tris[t, c]])
-        rows["TEXCOORD_0"][-1] = PATCH + SCALE * np.float32((p3[c, a], p3[c, b_]))
+        rows["TEXCOORD_0"][-1] = (np.float32((p3[c, 0] * D, p3[c, 1] * D)) if cap
+                                  else np.float32((ang[c] * RADIUS * D, p3[c, 2] * D)))
         tris[t, c] = len(uv) + len(rows["POSITION"]) - 1
 for k in layout:
     cols[k] = np.vstack([cols[k], np.array(rows[k], cols[k].dtype)])
@@ -148,7 +162,64 @@ for k in layout:
     mesh_views[attrs[k]["bufferView"]] = cols[k].tobytes()
 pos = cols["POSITION"]
 attrs["POSITION"]["min"], attrs["POSITION"]["max"] = pos.min(0).tolist(), pos.max(0).tolist()
-mesh_views[iacc["bufferView"]] = tris.astype(np.uint16).tobytes()
+# The reprojected faces get their own primitive and a material without the
+# normal map: its tangent-space bumps belong to the scan's own UV layout,
+# and on the new projection they lit each face as a hard facet.
+keep = np.ones(len(tris), bool)
+keep[bad] = False
+mesh_views[iacc["bufferView"]] = tris[keep].astype(np.uint16).tobytes()
+iacc["count"] = int(keep.sum()) * 3
+gltf["bufferViews"].append({"buffer": 0, "byteOffset": 0, "byteLength": 0, "target": 34963})
+mesh_views[len(gltf["bufferViews"]) - 1] = tris[bad].astype(np.uint16).tobytes()
+gltf["accessors"].append({"bufferView": len(gltf["bufferViews"]) - 1, "componentType": 5123,
+                          "count": len(bad) * 3, "type": "SCALAR"})
+smooth = json.loads(json.dumps({k: v for k, v in gltf["materials"][prim.get("material", 0)].items() if k != "normalTexture"}))
+# Its own albedo and relief: weathered granite grown from periodic noise,
+# so the tile meets itself on every edge and nothing of the scan's baked
+# facets comes along.
+grain = np.random.default_rng(7)
+N_ = 512
+def octave(sigma, amp):
+    return amp * gaussian_filter(grain.standard_normal((N_, N_)), sigma, mode="wrap") * sigma
+height = octave(48, 1.0) + octave(16, 0.7) + octave(5, 0.45) + octave(1.6, 0.35)
+height = (height - height.mean()) / height.std()
+speck = gaussian_filter(grain.standard_normal((N_, N_)), 0.7, mode="wrap")
+speck = (speck - speck.mean()) / speck.std()
+mean = np.asarray(out.convert("RGB"), np.float32).reshape(-1, 3).mean(0)
+lichen = np.clip(gaussian_filter(grain.standard_normal((N_, N_)), 22, mode="wrap") * 22 - 0.9, 0, 1)[..., None]
+alb = mean * (1 + 0.1 * height[..., None] + 0.07 * speck[..., None])
+alb += (speck > 1.9)[..., None] * 38 - (speck < -2.1)[..., None] * 30  # quartz and mica
+alb = alb * (1 - 0.35 * lichen) + lichen * 0.35 * np.array([150, 148, 118])
+tile = Image.fromarray(np.clip(alb, 0, 255).astype(np.uint8))
+relief = height * 0.6 + speck * 0.15
+gx = sobel(relief, 1, mode="wrap") * 0.5
+gy = sobel(relief, 0, mode="wrap") * 0.5
+nz = 1 / np.sqrt(1 + gx * gx + gy * gy)
+nrm = np.stack([-gx * nz, gy * nz, nz], -1) * 127.5 + 127.5
+def embed(img, name, fmt):
+    buf = io.BytesIO()
+    img.save(buf, fmt, quality=90)
+    gltf["bufferViews"].append({"buffer": 0, "byteOffset": 0, "byteLength": 0})
+    mesh_views[len(gltf["bufferViews"]) - 1] = buf.getvalue()
+    gltf["images"].append({"name": name, "bufferView": len(gltf["bufferViews"]) - 1,
+                           "mimeType": "image/" + fmt.lower()})
+    gltf["textures"].append({"sampler": 0, "source": len(gltf["images"]) - 1})
+    return len(gltf["textures"]) - 1
+smooth["normalTexture"] = {"index": embed(Image.fromarray(nrm.astype(np.uint8)), "rock_07_tile_nor", "PNG"), "scale": 0.8}
+smooth["pbrMetallicRoughness"].pop("metallicRoughnessTexture", None)
+smooth["pbrMetallicRoughness"]["roughnessFactor"] = 0.9
+smooth["pbrMetallicRoughness"]["baseColorTexture"] = {"index": embed(tile, "rock_07_tile", "JPEG")}
+gltf["materials"].append(smooth)
+prim2 = dict(prim, indices=len(gltf["accessors"]) - 1, material=len(gltf["materials"]) - 1)
+prim.setdefault("material", 0)
+gltf["meshes"][0]["primitives"] = [prim2]
+# The scan's own maps are no longer sampled by any face: keep them as a
+# texel each, so the indices hold and nothing large is loaded.
+for im in gltf["images"][:3]:
+    buf = io.BytesIO()
+    Image.new("RGB", (1, 1), (128, 128, 255)).save(buf, "PNG")
+    mesh_views[im["bufferView"]] = buf.getvalue()
+    im["mimeType"] = "image/png"
 new.update(mesh_views)
 
 # Rebuild the binary chunk with the new diffuse in place of the old.

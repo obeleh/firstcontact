@@ -39,7 +39,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
     if lights.n_directional_lights > 0u {
         let sun = lights.directional_lights[0].color.rgb;
         daylight = smoothstep(0.83, 1.04, sun.r / max(0.001, sun.b));
-        let bank = vec3(0.06, 0.11, 0.045) * (1.0 + 0.4 * sin(ray.x * 32.0 + ray.z * 28.0));
+        // Sunlit bamboo on the far bank, mirrored as broken vertical
+        // streaks of light green between darker stems.
+        let stems = sin(ray.x * 23.0 + ray.z * 31.0 + 2.0 * slope.x * 40.0) * sin(ray.x * 57.0 - ray.z * 41.0);
+        let bank = mix(vec3(0.05, 0.08, 0.035), vec3(0.2, 0.27, 0.1), smoothstep(-0.3, 0.6, stems));
         let shore = mix(bank, far.rgb, horizon);
         let open = smoothstep(far.w, far.w + 0.45, ray.y);
         sky = mix(sky, mix(shore, vec3(0.53, 0.73, 0.9), open), daylight);

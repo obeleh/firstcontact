@@ -417,19 +417,14 @@ def fallen_log(u, v, phi, length, d=0.62):
              rot=q_mul(yaw_q(psi + 0.6 * math.cos(ang)), ROT_Z(math.pi / 2 + 0.5 * math.sin(ang))), texture="wood",
              repeats=(0.2, 0.3, 0.2))
     # Pale end grain where the crown snapped off: a weathered disc on the
-    # trunk's broken face, then a few torn splinters standing proud of it.
+    # trunk's broken face.
     dk = d * 0.82
     deco("cylinder", along(length / 2 + 0.03, -(d - dk) / 2 - 0.03), (dk * 0.9, 0.05, dk * 0.9), 0x8E7B5E, 0.95,
          rot=rot, texture="wood", repeats=(0.3, 0.05, 0.3))
     deco("cylinder", along(length / 2 + 0.045, -(d - dk) / 2 - 0.03), (dk * 0.35, 0.03, dk * 0.35), 0x6A5A44, 0.95,
          rot=rot, texture="wood", repeats=(0.2, 0.05, 0.2))
-    for k in range(3):
-        ang = k * 2.1 + r()
-        lean = 0.12 * math.sin(ang)
-        # Short flat shards of torn wood along the grain, not spikes.
-        deco("box", along(length / 2 + 0.06, -(d - d * 0.82) / 2 - 0.03 + 0.22 * d * math.cos(ang)),
-             (0.07 + 0.06 * r(), 0.14 + 0.14 * r(), 0.04 + 0.02 * math.sin(ang + lean)), 0x7E6E56, 0.95,
-             rot=rot, texture="wood", repeats=(0.1, 0.3, 0.1))
+    for k in range(3):  # (the old splinters' draws keep the moss placement stable)
+        r(), r(), r()
     # Irregular moss patches on the upper side, and damp litter where it
     # presses into the ground.
     for k in range(3):
@@ -1339,7 +1334,7 @@ x1, z1 = W(WU1, EDGE)
 # reads as clear water over its stones (ref03) rather than a pale
 # grey-blue plane with stones floating on it (#750 r39).
 deco("box", ((x0 + x1) / 2, WATER_SURFACE, (z0 + z1) / 2), (abs(x1 - x0), 0.04, abs(z1 - z0)), 0x1C2A22, 0.34,
-     0.0, opacity=0.6, texture="pool", repeats=(24, 1, 1.5))
+     0.0, opacity=0.5, texture="pool", repeats=(24, 1, 1.5))
 # Wet shingle just above the wading floor: a warm grey-brown gravel that
 # shows through the clear water. The terrain masks both sides.
 for reach in range(5):
@@ -1348,6 +1343,8 @@ for reach in range(5):
 # Pale, rounded river stones scattered over the bed (ref03): flattened
 # pebbles a hand to a forearm across, sunk to the waterline so they break
 # the surface here and there. Decoration only; the wading floor is flat.
+# Only the big ones lie high enough to show, and those break the surface
+# with a low wet crown rather than standing proud of it like bubbles.
 peb = rand_stream(7031)
 for k in range(64):
     pv = -73 + k * 2.3 + 1.2 * peb()
@@ -1359,7 +1356,11 @@ for k in range(64):
     # Wet stones, a shade darker than dry ones, bedded in the gravel: only
     # the largest crowns break the surface, the rest lie under the water.
     tone = (0x8E8B7A, 0x7C7A6A, 0x9A9583, 0x666A5C)[k % 4]
-    deco("sphere", (x, WATER_FLOOR + 0.02 + 0.18 * s, z), (s * (1.1 + 0.4 * peb()), s * 0.8, s),
+    if s < 0.42:
+        peb()
+        peb()
+        continue
+    deco("sphere", (x, WATER_SURFACE - 0.3 * s, z), (s * (1.1 + 0.4 * peb()), s * 0.7, s),
          tone, 0.5, rot=yaw_q(peb() * 6.28), texture="concrete", repeats=(0.3, 0.2, 0.3))
 # Low shelves of wet, fractured rock alternate between banks. Set the
 # inner stones in the shallows and embed the larger ones into the slope.
@@ -1576,7 +1577,7 @@ def ruin_wall(u0, v0, u1, v1, h, seed, min_frac=0.55):
         # Mortar-dark core behind the joints, so gaps read as depth, not sky.
         core_top = y - 0.3 + cys[-1] - 0.16
 
-        deco("box", (cx, (y - 0.3 + core_top) / 2, cz), (seg_len - 0.04, core_top - y + 0.3, 0.46), 0x5C6058, 1.0,
+        deco("box", (cx, (y - 0.3 + core_top) / 2, cz), (seg_len - 0.04, core_top - y + 0.3, 0.6), 0x6E7064, 1.0,
              rot=yaw_q(psi), texture="concrete", repeats=(seg_len / 3.4, 0.6, 0.2))
         # Moss along the broken top and a damp, mossy grime band at the foot.
         # Earth and moss washed against the foot, burying the lowest joint.
@@ -1832,7 +1833,9 @@ def masonry(cx, y0, cz, psi, length, height, depth, seed, tone=None):
             if t1 - t0 < 0.12:
                 continue
             mid = (t0 + t1) / 2
-            col = tone or (0xB6BAA8, 0xA6AC98, 0xC2C3B0, 0x9DA390, 0xAEB49A)[int(r() * 5)]
+            # Weathered granite, the ruin walls' tones: the paler set burnt
+            # to sandstone in the morning sun.
+            col = tone or (0x8E9088, 0x84877C, 0x9A9A8E, 0x7A7E72, 0x8F9488)[int(r() * 5)]
             bh = ch - 0.03
             deco("box", (cx + ex * mid, y0 + c * ch + bh / 2 + 0.015, cz + ez * mid),
                  (t1 - t0 - 0.03, bh, depth + 0.03 * r()), col, 0.96, rot=yaw_q(psi + (r() - 0.5) * 0.03),
@@ -1855,7 +1858,7 @@ def plinth(u0, u1, v0, v1, top, seed, name="stone"):
     for uu in (u0, u1):
         fx, fz = W(uu, (v0 + v1) / 2)
         masonry(fx, yb, fz, 0.0, sv, yt - yb, 0.3, seed + 7 + int(uu))
-    deco("box", (cx, yt + 0.01, cz), (sv, 0.04, su), 0xA8AC96, 0.95, texture="paving", repeats=(sv / 2.6, 0.02, su / 2.6))
+    deco("box", (cx, yt + 0.01, cz), (sv, 0.04, su), 0x8C9080, 0.95, texture="paving", repeats=(sv / 2.6, 0.02, su / 2.6))
     deco("sphere", (cx, yt + 0.03, cz), (sv * 0.6, 0.05, su * 0.5), STONE_MOSS, 1.0, texture="soil",
          repeats=(0.4, 0.05, 0.4), opacity=0.7)
     for (u, v) in ((u0, v0), (u1, v0), (u0, v1), (u1, v1)):
@@ -2017,8 +2020,8 @@ for k, (a, b) in enumerate(((30, 42), (-28, 42), (36, 34), (22, 5), (0, 21), (17
 # out into the shallows as old weirs, leaving a wading gap.
 for sv in (1, -1):
     for k, (a0, b0, a1, b1) in enumerate((
-            (-61, 3.5, -46.5, 3.5), (-62, 16, -50.5, 16), (-51.2, 44, -33, 44), (-69, 62, -59.3, 62),
-            (38, 38, 58, 38), (60, 12, 74.5, 12), (56, 52, 74.5, 52),
+            (-61, 3.5, -58.3, 3.5), (-56.3, 3.5, -46.5, 3.5), (-62, 16, -50.5, 16), (-51.2, 44, -33, 44), (-69, 62, -59.3, 62),
+            (38, 38, 47.4, 38), (50.6, 38, 58, 38), (60, 12, 74.5, 12), (56, 52, 74.5, 52),
             (-20, 12.5, -20, 28), (28, 17, 28, 27), (-30, 5, -30, 13), (48, 4, 48, 17.5))):
         tsuiji(a0, b0 * sv, a1, b1 * sv, 400 + 2 * k + (sv < 0))
 # The far-west strip beyond the stream: a fourth route of low ruins.
@@ -2089,7 +2092,9 @@ for sv in (1, -1):
 # A stone bank on the stream's east lip, so the wading line no longer
 # overlooks the deck.
 report_overlap("bank", -36, -3.8, -36, 3.8)
-ruin_wall(-36, -3.8, -36, 3.8, 1.6, 621, 1.0)
+# Broken in the middle: the room behind it has a second way out.
+ruin_wall(-36, -3.8, -36, -0.8, 1.6, 621, 1.0)
+ruin_wall(-36, 0.8, -36, 3.8, 1.6, 623, 1.0)
 # Low garden walls give the inner groves a hard edge rounds cannot pass.
 for (a, b) in ((24, 12), (12, 24)):
     for su in (1, -1):  # the west groves already have the compound walls
@@ -2120,8 +2125,11 @@ def perch(u0, u1, v0, v1, h, seed, inner):
     parapet(far, v0 + 0.3, far, v1 - 0.3, top, 1.8, seed + 2)
     # Broken standing jambs at the stair heads: cover from the enemy half's
     # long lines, with the stair gap between them.
+    # Only on the back half: the deck-side stair heads lie open to the east
+    # platforms, so the gatehouse can be fought from 25 m.
+    back = (um + 1.1, u1 - 0.2) if inner < um else (u0 + 0.2, um - 1.1)
     for vv in (v0 + 0.25, v1 - 0.25):
-        for (a0, a1) in ((u0 + 0.2, um - 1.1), (um + 1.1, u1 - 0.2)):
+        for (a0, a1) in (back,):
             parapet(a0, vv, a1, vv, top, 1.8, seed + 3 + int(a0))
     return top
 
@@ -2205,6 +2213,19 @@ for sv in (1, -1):
     # leaving its spawn court to the east.
     report_overlap("court", 26.6, 57 * sv, 31, 57 * sv)
     ruin_wall(26.6, 57 * sv, 31, 57 * sv, 2.6, 353, 0.9)
+    # The rifle lane down u 49, through a gate in the v 38 wall: court wall
+    # to court wall, 104 m, with chest-high ruins along it every 12-15 m so
+    # it can be crossed and held.
+    for k, (a, b) in enumerate(((51.4, 17.5), (46.4, 30.0), (51.4, 44.5))):
+        report_overlap("rifle", a, (b - 1.1) * sv, a, (b + 1.1) * sv)
+        ruin_wall(a, (b - 1.1) * sv, a, (b + 1.1) * sv, 1.2, 360 + k, 1.0)
+    # Steles cut the spawn-exit diagonals past the pavilion's flanks.
+    boulder(-12.0, 22.0 * sv, 2.2, 1715)
+    boulder(13.5, 19.8 * sv, 2.2, 1716)
+    # Cover down the inner west corridor and the east midline.
+    boulder(-25.0, 25.5 * sv, 1.6, 1717)
+    boulder(-24.5, 37.5 * sv, 1.7, 1718)
+    ruin_wall(36.0, 1.3 * sv, 36.0, 3.3 * sv, 1.2, 364, 1.0)
     # Standing cover on the far-west strip by the stream.
     boulder(-56.0, 38.0 * sv, 2.3, 1713)
     boulder(-61.0, 33.0 * sv, 2.2, 1714)
