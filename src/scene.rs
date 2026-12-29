@@ -3329,6 +3329,7 @@ fn spawn_details(
             continue;
         }
         let m = &prop.material;
+        let lake = visuals.name == "waldau" && m.texture == Some(Texture::Pool);
         let pantile = m.texture == Some(Texture::RoofTile) && visuals.name == "waldau";
         let cedar = visuals.name == "temple"
             && prop.shape == Shape::Cylinder
@@ -3368,7 +3369,7 @@ fn spawn_details(
             let brook = visuals.name == "temple" && m.texture == Some(Texture::Pool);
             let texture = if cedar {
                 Some("cedar-post.png")
-            } else if brook {
+            } else if brook || lake {
                 None
             } else if pantile {
                 Some("pantile.png")
@@ -3405,7 +3406,7 @@ fn spawn_details(
                 } else if m.texture == Some(Texture::Rubble) {
                     Some(load_tiled_image(assets, "rubble-normal.png", false))
                 } else {
-                    (m.texture == Some(Texture::Pool))
+                    (m.texture == Some(Texture::Pool) && !lake)
                         .then(|| load_tiled_image(assets, "pool-normal.png", false))
                 },
                 uv_transform: match m.texture {
@@ -3698,11 +3699,11 @@ fn spawn_details(
                 switch_distance,
             });
         }
-        if reflection {
+        if reflection || lake {
             entity.insert(super::lagoon::Lagoon::new(
                 &visuals.lights,
                 Vec3::from_array(prop.pos),
-                visuals.name == "temple",
+                &visuals.name,
             ));
         } else if m.texture == Some(Texture::Pool) {
             entity.insert(Flowing(0.06));
@@ -6351,6 +6352,19 @@ mod tests {
             check_embassy_ladders(map, &mut world);
         }
         check_ground(name, &mut world);
+        if name == "waldau" {
+            // Neither the caustics nor the pool normal should tile the lake (#940).
+            let lake = world
+                .query_filtered::<&MeshMaterial3d<StandardMaterial>, With<super::super::lagoon::Lagoon>>()
+                .single(&world)
+                .expect("one continuous lake and river surface");
+            let material = world
+                .resource::<Assets<StandardMaterial>>()
+                .get(&lake.0)
+                .unwrap();
+            assert!(material.base_color_texture.is_none());
+            assert!(material.normal_map_texture.is_none());
+        }
         let drawn: Vec<_> = world
             .query::<(&Mesh3d, &MeshMaterial3d<StandardMaterial>)>()
             .iter(&world)

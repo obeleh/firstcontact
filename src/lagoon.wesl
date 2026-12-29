@@ -7,6 +7,24 @@ import bevy_pbr::render::{
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> lamps: array<vec4<f32>, 8>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(101) var<uniform> far: vec4<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(102) var<uniform> lake: u32;
+
+// Analytic gradient of smooth noise. Four corner heights per cell give a
+// continuous surface without scrolling or repeating a texture.
+fn lake_slope(p: vec2<f32>) -> vec2<f32> {
+    // Give each row a stride wider than the whole lake at the finest scale.
+    // Mix the two coordinates before converting the heights to floats.
+    let ij = vec2<u32>(vec2<i32>(floor(p)));
+    let corner = ij.x + ij.y * 65536u + vec4<u32>(0u, 1u, 65536u, 65537u);
+    let a = (corner ^ (corner >> vec4<u32>(16u))) * 0x7feb352du;
+    let b = (a ^ (a >> vec4<u32>(15u))) * 0x846ca68bu;
+    let h = vec4<f32>(b) * (1. / 4294967296.);
+    let f = fract(p);
+    let w = f * f * (3. - 2. * f);
+    let dx = mix(h.y - h.x, h.w - h.z, w.y);
+    let dz = mix(h.z - h.x, h.w - h.y, w.x);
+    return 6. * f * (1. - f) * vec2(dx, dz);
+}
 
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOutput {
@@ -15,6 +33,23 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
     wave.uv += 0.018 * sin(in.world_position.zx * vec2(1.7, 2.4) + globals.time * 0.7);
     wave.uv.x += globals.time * 0.06;
     var pbr = pbr_input_from_standard_material(wave, front);
+    if lake != 0u {
+        // A broad swell and two shorter wind ripples travel at different
+        // speeds and angles. Fade fine detail before it shimmers at the horizon.
+        let xz = in.world_position.xz;
+        let t = globals.time;
+        let dist = distance(in.world_position.xyz, view.world_position);
+        let wind = mat2x2(vec2(0.8, 0.6), vec2(-0.6, 0.8));
+        let swell = lake_slope(xz * 1.3 + t * vec2(-0.64, 0.15));
+        let chop = lake_slope(wind * xz * vec2(5.3, 2.4) + t * vec2(-1.25, 0.2));
+        let fine = lake_slope(xz * vec2(4.5, 9.7) + t * vec2(-0.8, 1.6));
+        let slope = (0.023 * swell + 0.058 * (transpose(wind) * chop)
+                   + 0.044 * fine * (1. - smoothstep(8., 34., dist))) / (1. + dist * 0.031);
+        pbr.N = normalize(vec3(slope.x, 1., slope.y));
+        var water: FragmentOutput;
+        water.color = main_pass_post_lighting_processing(pbr, apply_pbr_lighting(pbr));
+        return water;
+    }
     // Long wind waves survive minification of the fine normal texture.
     let xz = in.world_position.xz;
     let drift = sin(xz.yx * vec2(1.38, 2.21) + globals.time * 0.63);
