@@ -27,6 +27,7 @@ class Valley(Scene):
         self.files = {
             "stone": "granite.jpg",
             "laurel": "laurel.png",
+            "hazel": "hazel.png",
             "labels": "bottles.jpg",
             "gravel": "creekbed.jpg",
             "moss": "moss.jpg",
@@ -153,6 +154,8 @@ class Valley(Scene):
                 item["emissiveFactor"] = (
                     [0.04, 0.05, 0.032] if mat == "bough" else [0.07, 0.09, 0.08]
                 )
+            if mat == "hazel":
+                item.update(alphaMode="MASK", alphaCutoff=.45)
             if mat == "laurel":
                 item["pbrMetallicRoughness"]["roughnessFactor"] = .52
             if mat == "alpine":
@@ -217,7 +220,7 @@ class Valley(Scene):
             mat, batch = name.split(" ", 1)
             p, n, c, uv = zip(*vs)
             # Foliage cards use the unit square. Keep tiled world UVs full precision.
-            if mat in ("bough", "spruce"):
+            if mat in ("bough", "spruce", "laurel", "hazel"):
                 coords = attr(
                     [(round(u * 65535), round(v * 65535)) for u, v in uv],
                     "2H",

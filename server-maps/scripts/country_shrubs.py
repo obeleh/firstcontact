@@ -10,10 +10,16 @@ def grow(art, species, seed):
     rng = random.Random(seed)
     # Leaf length, half-width, mature colours, shoot count.
     length, width, colors, count = {
-        "hazel": (.16, .075, (0x628239, 0x80983B, 0x456629), 14),
+        "hazel": (.134, .057, (0x507433, 0x70913F, 0x405E2E), 14),
         "laurel": (.15, .034, (0x305B35, 0x476634, 0x557A43), 20),
         "meadowsweet": (.12, .024, (0x698537, 0x809940, 0x50772E), 19),
         "diablo": (.15, .064, (0x672C40, 0x84384A, 0x502536), 20),
+    }[species]
+    profile = {
+        "hazel": (.29,.72,.92,1,.985,.91,.80,.65,.49,.28,.13,.018),
+        "laurel": (.025,.48,.81,1,.95,.72,.4,.012),
+        "meadowsweet": (.02,.61,.98,.85,.42,.015),
+        "diablo": (.05,.55,.95,.68,1,.43,.57,.29,.012),
     }[species]
     verts, faces = [], []
     blades, indices = [], []
@@ -36,40 +42,26 @@ def grow(art, species, seed):
             a, b = length*t*size, width*side*size
             return x+a*ca-b*sa, y+a*lift+fold*size, z+a*sa+b*ca
 
-        if species == "laurel":
-            # Broad evergreen blades curl across the vein and droop at the tip.
-            # Smooth normals follow the bend instead of outlining each triangle.
-            first = len(blades)
-            for row, span in enumerate((.025, .48, .81, 1, .95, .72, .4, .012)):
-                t = row/7
-                slope = lift + .28*cos(t*tau/2) - .31*t
-                bend = .013*sin(t*tau/2) - .023*t*t
-                for side in (-1, 0, 1):
-                    roll = side*.29 + .14*sin(angle+4*t)
-                    normal = unit((-slope*ca-roll*sa, 1, -slope*sa+roll*ca))
-                    pos = at(t, side*span, bend-.009*span*abs(side))
-                    shade = .74 + .26*t + (.11 if not side else 0)
-                    pigment = tuple(round(q*shade) for q in color[:3]) + (255,)
-                    blades.append((pos, normal, pigment, (.5+.48*side*span, .02+.96*t)))
-                if row:
-                    for k in (0, 1):
-                        i = first + (row-1)*3 + k
-                        indices.extend((i, i+1, i+3, i+1, i+4, i+3))
-            return
-
-        tip = at(1, 0, -.015)
-        mid = at(.46, 0, .016)
-        for side in (-1, 1):
-            edge = at(.33 if species == "hazel" else .48, side, 0)
-            facet(p, mid, edge, color)
-            if species == "diablo":
-                lobe = at(.76, side*1.14, -.008)
-                notch = at(.66, side*.43, .002)
-                facet(mid, edge, lobe, color)
-                facet(mid, lobe, notch, color)
-                facet(mid, notch, tip, color)
-            else:
-                facet(mid, edge, tip, color)
+        # Follow the central vein with curved sections. Twist the edges
+        # independently of the droop so the tips do not all catch the same light.
+        first = len(blades)
+        twist = .21*sin(angle+4*size)
+        for row, span in enumerate(profile):
+            t = row/(len(profile)-1)
+            slope = lift + (.042*cos(t*tau/2) - .046*t)/length
+            bend = .013*sin(t*tau/2) - .023*t*t
+            for side in (-1, 0, 1):
+                roll = side*.24 + twist*(2*t-1)
+                normal = unit((-slope*ca-roll*sa, 1, -slope*sa+roll*ca))
+                fold = bend-width*span*(.14*abs(side)+twist*side*(2*t-1))
+                pos = at(t, side*span, fold)
+                shade = .72 + .26*t + (.11 if not side else 0)
+                pigment = tuple(round(q*shade) for q in color[:3]) + (255,)
+                blades.append((pos, normal, pigment, (.5+.48*side*span, t)))
+            if row:
+                for k in (0, 1):
+                    i = first + (row-1)*3 + k
+                    indices.extend((i, i+1, i+3, i+1, i+4, i+3))
 
     def bloom(p):
         # Tapered ivory spires, or small clusters of pale pink cups.
@@ -136,15 +128,15 @@ def grow(art, species, seed):
             def twig(q):
                 return (start[0]+q*extent*cos(angle), start[1]+q*.09, start[2]+q*extent*sin(angle))
             art.tube(start, twig(1), .006, .002, 0x716437, 4, False, "foliage", exact=True)
-            pairs = 4 if species == "laurel" else 6
-            for k in range(pairs):
-                t_leaf = k/(pairs-1)
+            for k in range(4):
+                t_leaf = k/3
                 leaf(twig(t_leaf), angle + (-1)**k * (1.3-t_leaf*1.1), rng.uniform(-.45,.85), .54+.56*t)
         if species == "meadowsweet" or (species == "laurel" and i%4 == 0):
             bloom(shoot(1))
     if blades:
-        art.add("laurel", blades, indices)
-    art.add("foliage", verts, faces)
+        art.add("hazel" if species == "hazel" else "laurel", blades, indices)
+    if verts:
+        art.add("foliage", verts, faces)
 
 
 def plant(art, models, ground, on_path, rocks, trunks, huts):
