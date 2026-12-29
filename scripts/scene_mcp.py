@@ -470,7 +470,7 @@ class Modify(Edit):
 
 class Details(Edit):
     kind: Literal["details"]
-    parts: list[Part] = Field(min_length=1, max_length=13312)
+    parts: list[Part] = Field(min_length=1, max_length=14336)
 
 
 @app.tool()
@@ -491,7 +491,7 @@ class Proposal(BaseModel):
     decorations: list[Appearance] | None = Field(default=None, min_length=1, max_length=48)
     action: Create | Transform | None = None
     plant: Plant | None = None
-    parts: list[Part] | None = Field(default=None, min_length=1, max_length=13312)
+    parts: list[Part] | None = Field(default=None, min_length=1, max_length=14336)
     model_config = ConfigDict(extra="forbid", strict=True)
     material: Literal["wood", "brick", "stone", "metal", "concrete"] | None = None
     height_m: float | None = Field(default=None, ge=0.25, le=12, allow_inf_nan=False)
