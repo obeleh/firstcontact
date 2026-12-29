@@ -22,16 +22,19 @@ pub(super) fn embassy(feet: Vec3) -> &'static str {
     if side <= 14. && (-49. ..-40.).contains(&z) {
         return "Terrace";
     }
+    if z < -57.5 && (18.5..=27.5).contains(&x) {
+        return "Brew & Chew";
+    }
     if z < -49. {
         return "Gardens";
     }
-    if z >= 28. {
+    if z >= 25. {
         return "Back Street";
     }
     if side >= 40. {
         return if x < 0. { "West Road" } else { "East Road" };
     }
-    if z >= 9.5 {
+    if z >= 6.5 {
         return match x {
             -32.0..-22. => "Ghillie & Grill",
             -22.0..-6. => "Luigi's Pizza",
@@ -43,16 +46,16 @@ pub(super) fn embassy(feet: Vec3) -> &'static str {
             _ => "Shop Alley",
         };
     }
-    if (-37.0..=-27.).contains(&x) && z >= 5. {
+    if (-37.0..=-27.).contains(&x) && z >= 2. {
         return "Recovery Truck";
     }
-    if (24.5..=35.).contains(&x) && z >= 5.5 {
+    if (24.5..=35.).contains(&x) && z >= 2.5 {
         return "Fire Engine";
     }
     if (-12.5..=-4.).contains(&x) && (-6. ..=-2.).contains(&z) {
         return "SUV";
     }
-    if (0. ..=7.).contains(&z) {
+    if (-3. ..=4.).contains(&z) {
         match x {
             2.0..=10. => return "Taxi",
             _ => {}
@@ -126,23 +129,25 @@ mod tests {
             (0., -41., "Terrace"),
             (-25., -25., "West Alley"),
             (25., -25., "East Alley"),
-            (0., 3., "Main Street"),
+            (0., 0., "Main Street"),
             (0., -46., "Terrace"),
             (0., -50., "Gardens"),
-            (6., 5., "Taxi"),
-            (-32., 6.3, "Recovery Truck"),
-            (-32., 3., "Main Street"),
+            (23., -60., "Brew & Chew"),
+            (23., -55., "Gardens"),
+            (6., 2., "Taxi"),
+            (-32., 3.3, "Recovery Truck"),
+            (-32., 0., "Main Street"),
             (-8., -3., "SUV"),
-            (-14., 3.4, "Main Street"),
-            (30., 7., "Fire Engine"),
-            (24., 3., "Main Street"),
+            (-14., 0.4, "Main Street"),
+            (30., 4., "Fire Engine"),
+            (24., 0., "Main Street"),
             (-35., -37., "Distillery Hall"),
-            (-14., 12., "Luigi's Pizza"),
-            (-3., 14., "Law Office"),
-            (6., 14., "Bakery"),
-            (37., 14., "Fire Station"),
-            (-37., 14., "Joe's Garage"),
-            (21., 12., "Bookstore"),
+            (-14., 9., "Luigi's Pizza"),
+            (-3., 11., "Law Office"),
+            (6., 11., "Bakery"),
+            (37., 11., "Fire Station"),
+            (-37., 11., "Joe's Garage"),
+            (21., 9., "Bookstore"),
         ] {
             assert_eq!(embassy(vec3(x, 0., z)), name, "{x}, {z}");
         }

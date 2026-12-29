@@ -30,11 +30,18 @@ pub struct Part {
     pub finish: Finish,
 }
 
+/// The model that draws a whole leaf of this style in place of a slab and
+/// its parts, in the same frame.
+pub fn model(style: DoorStyle) -> Option<&'static str> {
+    (style == DoorStyle::Firehouse).then_some("embassy-fire-door.glb")
+}
+
 /// The parts that dress a leaf of `size` in `style`, on both faces.
 pub fn parts(style: DoorStyle, size: Vec3) -> Vec<Part> {
     let front = match style {
         DoorStyle::Panelled => panelled(size),
         DoorStyle::Boarded => boarded(size),
+        DoorStyle::Firehouse => return vec![], // drawn from `model`
     };
     front
         .iter()
@@ -301,6 +308,23 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The modelled leaf fills the frame the simulation gives it.
+    #[test]
+    fn the_firehouse_model_fits_its_leaf() {
+        let path = model(DoorStyle::Firehouse).unwrap();
+        let glb = gltf::Gltf::open(format!("assets/{path}")).unwrap();
+        let (mut lo, mut hi) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
+        for part in glb.meshes().flat_map(|m| m.primitives()) {
+            let b = part.bounding_box();
+            lo = lo.min(b.min.into());
+            hi = hi.max(b.max.into());
+        }
+        let half = LEAF / 2.;
+        assert!((lo.truncate() + half.truncate()).length() < 1e-3, "{lo}");
+        assert!((hi.truncate() - half.truncate()).length() < 1e-3, "{hi}");
+        assert!((0.04..0.11).contains(&hi.z) && (lo.z + hi.z).abs() < 1e-3);
     }
 
     #[test]

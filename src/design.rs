@@ -2128,8 +2128,8 @@ mod tests {
         let mut s = EditorSession::open(level, crate::sim::maps::path(level)).unwrap();
         let mut map = s.file.to_range(level).unwrap();
         // The Main Street bin is dressed over a collision-only box.
-        let eye = vec3(18.55, 1.557, 9.5);
-        let dir = (vec3(18.55, 0.5, 11.3) - eye).normalize();
+        let eye = vec3(18.55, 1.557, 6.5);
+        let dir = (vec3(18.55, 0.5, 8.3) - eye).normalize();
         let player = Player {
             feet: eye - Vec3::Y * 1.55,
             ..default()
@@ -2154,7 +2154,7 @@ mod tests {
         let mut edits = Vec::new();
         for (id, prop) in painted.iter_mut().enumerate() {
             if prop.material.color == 0x004225
-                && Vec3::from_array(prop.pos).distance(vec3(18.55, 0.43, 11.3)) < 0.5
+                && Vec3::from_array(prop.pos).distance(vec3(18.55, 0.332, 8.3)) < 0.5
             {
                 assert!(
                     context["decorations"]

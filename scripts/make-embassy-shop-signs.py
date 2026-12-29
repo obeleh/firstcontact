@@ -434,7 +434,7 @@ def garage_sign(p, brush, slab):
     word = at(GARAGE - 0.55, y + 0.24)
     lettering("Joe's", 1.25, lambda u, v, d: word(u + 0.030, v - 0.032, 0.0635 + d), p["navy"], brush, fit=1.95)
     raised("Joe's", 1.25, word, p["white"], p["red"], brush, 0.063, 0.040, fit=1.95)
-    band = ribbon(tinted(p, deep="blood", gold="white"), GARAGE - 0.55, y - 0.50, 0.88, 0.29, 0.064)
+    band = ribbon(tinted(p, deep="blood", gold="white"), GARAGE - 0.55, y - 0.40, 0.88, 0.29, 0.064)
     lettering("GARAGE", 0.20, band, p["white"], slab, spacing=1.35, fit=1.15, depth=0.006)
     fascia(GARAGE, 3.76, 4.06, 0.42, ((-1.36, "REPAIRS", 0.95), (0.0, "TYRES", 0.75), (1.36, "TOWING", 0.95)), p["blue"], p["white"],
            p["white"], 0.21, slab, 0.055, (-0.63, 0.63))

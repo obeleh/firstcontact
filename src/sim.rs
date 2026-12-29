@@ -2989,6 +2989,23 @@ impl Player {
     }
 }
 
+/// The heading that follows the Embassy's quarter-turn staircase at `radius`
+/// metres from the turn's centre, up to the gallery or down to the hall.
+#[cfg(test)]
+fn embassy_stair_yaw(feet: Vec3, radius: f32, up: bool) -> f32 {
+    let from = feet.xz() - vec2(-5.1, -26.1);
+    let out = if from.x > 0. {
+        Vec2::Y
+    } else if from.y < 0. {
+        Vec2::NEG_X
+    } else {
+        from.normalize()
+    };
+    let along = vec2(-out.y, out.x) * if up { 1. } else { -1. };
+    let way = along + out * (radius - from.dot(out)) * 2.;
+    (-way.x).atan2(-way.y)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4206,7 +4223,7 @@ mod tests {
     fn embassy_fire_engine_can_be_climbed_from_the_street() {
         let map = Level::Embassy.build();
         let mut p = Player {
-            feet: Vec3::new(34.25, 0., 7.5),
+            feet: Vec3::new(34.25, -0.093, 4.5),
             yaw: std::f32::consts::FRAC_PI_2,
             ..default()
         };
@@ -4222,7 +4239,7 @@ mod tests {
             p.feet
         );
         assert!((28.1..33.5).contains(&p.feet.x));
-        assert!((p.feet.y - 2.09).abs() < 0.02, "{:?}", p.feet);
+        assert!((p.feet.y - 1.99).abs() < 0.02, "{:?}", p.feet);
     }
 
     #[test]
@@ -4281,13 +4298,13 @@ mod tests {
         );
     }
 
-    /// The Embassy's open manhole is 4.9 m deep. Its ladder catches a
+    /// The Embassy's open manhole is 4.8 m deep. Its ladder catches a
     /// player who steps in, and leads down and back up to the road.
     #[test]
     fn a_player_climbs_down_the_embassy_manhole_and_out_again() {
         let map = Level::Embassy.build();
         let mut p = Player {
-            feet: vec3(-21., 0.01, 6.4),
+            feet: vec3(-21., -0.09, 3.4),
             yaw: std::f32::consts::FRAC_PI_2,
             ..default()
         };
@@ -4303,11 +4320,11 @@ mod tests {
         for _ in 0..60 {
             p.walk(&map, Vec2::ZERO, false, crate::net::DT);
         }
-        assert!(p.feet.y > -0.3, "the ladder holds: {:?}", p.feet);
+        assert!(p.feet.y > -0.4, "the ladder holds: {:?}", p.feet);
         go(&mut p, Vec2::Y, &|feet| feet.y < -4.85);
         assert!(p.feet.y > -4.95, "the foot is solid: {:?}", p.feet);
         go(&mut p, Vec2::NEG_Y, &|feet| {
-            feet.y > -0.02 && feet.x < -21.55
+            feet.y > -0.12 && feet.x < -21.55
         });
         assert_eq!(p.health.hp, 100, "the ladder does no harm");
         assert!(
@@ -4317,7 +4334,7 @@ mod tests {
         );
 
         // Letting go inside the shaft never leaves a player stuck.
-        p.feet = vec3(-21., -1., 6.4);
+        p.feet = vec3(-21., -1., 3.4);
         p.walk(&map, Vec2::ZERO, false, crate::net::DT);
         p.try_jump(&map, Vec2::ZERO);
         for _ in 0..180 {
@@ -4325,7 +4342,7 @@ mod tests {
         }
         assert!(p.feet.y > -4.95 && p.health.hp > 0, "{:?}", p.feet);
         go(&mut p, Vec2::NEG_Y, &|feet| {
-            feet.y > -0.02 && feet.x < -21.55
+            feet.y > -0.12 && feet.x < -21.55
         });
     }
 
@@ -4709,10 +4726,10 @@ mod tests {
     #[test]
     fn embassy_planter_jump_from_standstill_and_approach() {
         let map = Level::Embassy.build();
-        for x in [-42., 42.] {
+        for (x, z) in [(-32., -56.), (32., -56.)] {
             for (gap, speed) in [(0.26, 0.), (1., 3.8)] {
                 let mut p = Player {
-                    feet: vec3(x, 0.007, -17. + 1.2 + gap),
+                    feet: vec3(x, 0.007, z + 1.2 + gap),
                     speed: Vec3::NEG_Z * speed,
                     ..default()
                 };
@@ -5343,6 +5360,69 @@ mod tests {
         }
     }
     #[test]
+    fn embassy_distillery_stair_leads_to_the_loading_gate() {
+        let map = Level::Embassy.build();
+        // From just inside the hall's doors, up the flight along the wall.
+        let mut p = Player {
+            feet: vec3(-31.1, 0.02, -27.85),
+            ..default()
+        };
+        for _ in 0..400 {
+            if p.feet.z > -37. {
+                p.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
+            }
+        }
+        assert!(p.grounded(&map), "{:?}", p.feet);
+        assert!((p.feet.y - 4.18).abs() < 0.02, "{:?}", p.feet);
+        assert!((p.feet.z + 37.).abs() < 0.3, "{:?}", p.feet);
+        assert_eq!(p.health.hp, 100);
+        // The platform lifts a player at the gate well clear of the sill:
+        // only their legs are behind the brick.
+        let out = |y: f32| map.ray(vec3(-31.1, p.feet.y + y, -37.), Vec3::X, 5.);
+        assert!(out(1.6).is_none(), "{:?}", out(1.6));
+        assert!(out(0.8).is_none(), "{:?}", out(0.8));
+        assert_eq!(out(0.5).unwrap().name, "brick");
+        // The rail keeps them on the gantry.
+        for _ in 0..200 {
+            p.walk(&map, Vec2::NEG_X, false, crate::net::DT);
+        }
+        assert!((p.feet.y - 4.18).abs() < 0.02, "{:?}", p.feet);
+        // And the way on along the wall leads into the store loft.
+        p.feet = vec3(-31.1, 4.18, -38.);
+        for _ in 0..200 {
+            p.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
+        }
+        assert!((p.feet.y - 4.18).abs() < 0.02, "{:?}", p.feet);
+        assert!(p.feet.z < -46., "{:?}", p.feet);
+    }
+
+    /// The benches before the wall are walked up like steps: the seat, then
+    /// the back rest, from where a player looks over the fence.
+    #[test]
+    fn embassy_benches_are_climbed_to_look_over_the_fence() {
+        let map = Level::Embassy.build();
+        for x in [-9., 9.] {
+            let mut p = Player {
+                feet: vec3(x, 0.008, -8.2),
+                ..default()
+            };
+            let (mut seat, mut back) = (false, false);
+            for _ in 0..200 {
+                p.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
+                seat |= (p.feet.y - 0.3495).abs() < 0.02;
+                back |= (p.feet.y - 0.8195).abs() < 0.03;
+            }
+            assert!(seat && back, "{:?}", p.feet);
+            // The fence holds.
+            assert!((0.78..1.2).contains(&p.feet.y), "{:?}", p.feet);
+            assert!(p.feet.z > -10., "{:?}", p.feet);
+            assert!(p.grounded(&map), "{:?}", p.feet);
+            let over = map.ray(p.eye(), Vec3::NEG_Z, 3.);
+            assert!(over.is_none(), "{over:?}");
+        }
+    }
+
+    #[test]
     fn embassy_stairs_safe_gallery_fall_injures() {
         let map = Level::Embassy.build();
         for (x, injured) in [(-9., false), (5., true)] {
@@ -5350,8 +5430,12 @@ mod tests {
                 feet: vec3(x, 3.4, -27.),
                 ..default()
             };
-            for _ in 0..156 {
-                p.walk(&map, Vec2::Y, false, crate::net::DT);
+            for _ in 0..200 {
+                if !injured {
+                    p.yaw = embassy_stair_yaw(p.feet, 3.9, false);
+                }
+                let ahead = if injured { Vec2::Y } else { Vec2::NEG_Y };
+                p.walk(&map, ahead, false, crate::net::DT);
             }
             assert!(p.feet.y < 0.1, "{:?}", p.feet);
             assert_eq!(p.health.legs, u8::from(injured), "{:?}", p.feet);
@@ -5434,8 +5518,9 @@ mod tests {
             feet: vec3(-9., 3.4, -27.),
             ..default()
         };
-        for _ in 0..156 {
-            p.walk(&map, Vec2::Y, false, crate::net::DT);
+        for _ in 0..200 {
+            p.yaw = embassy_stair_yaw(p.feet, 3.9, false);
+            p.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
             assert_eq!(p.recovery, 0.);
         }
         assert!(p.feet.y < 0.1, "{:?}", p.feet);
@@ -5804,7 +5889,7 @@ mod level_tests {
     fn embassy_avenue_curb_is_walkable_from_the_road() {
         let map = Level::Embassy.build();
         let mut player = Player {
-            feet: vec3(1.15, 0.007, -5.3),
+            feet: vec3(1.15, -0.093, -5.3),
             ..default()
         };
         let mut highest = player.feet.y;
@@ -5812,7 +5897,8 @@ mod level_tests {
             player.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
             highest = highest.max(player.feet.y);
         }
-        assert!((0.11..0.13).contains(&highest), "curb height {highest}");
+        // The road lies 0.1 m below the pavement, which is flush with the rest.
+        assert!((0.01..0.03).contains(&highest), "curb height {highest}");
         assert!(player.feet.z < -10.5, "gate approach blocked");
     }
 
@@ -5872,11 +5958,7 @@ mod level_tests {
                 p.feet
             );
         }
-        for (x, z, steps, end, y) in [
-            (-22., -2., 965, -46., 0.),
-            (22., -2., 965, -46., 0.),
-            (-9., -18.55, 250, -27., 3.35),
-        ] {
+        for (x, z, steps, end, y) in [(-22., -2., 965, -46., 0.), (22., -2., 965, -46., 0.)] {
             let mut p = Player {
                 feet: vec3(x, 0., z),
                 ..default()
@@ -5889,6 +5971,41 @@ mod level_tests {
                 "blocked at {:?}",
                 p.feet
             );
+        }
+    }
+
+    /// The staircase carries players up its whole width, and its handrails
+    /// keep them from walking off the sides.
+    #[test]
+    fn embassy_staircase_climbs_along_the_curve_and_its_rails_hold() {
+        let map = Level::Embassy.build();
+        for radius in [3.35, 3.9, 4.45] {
+            let mut p = Player {
+                feet: vec3(-3.4, 0., -26.1 + radius),
+                ..default()
+            };
+            for _ in 0..260 {
+                p.yaw = embassy_stair_yaw(p.feet, radius, true);
+                p.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
+            }
+            assert!(
+                p.feet.z < -27. && p.feet.y > 3.38,
+                "blocked at {:?} on radius {radius}",
+                p.feet
+            );
+        }
+        // Half way up, heading straight for either rail.
+        for yaw in [135_f32, -45.] {
+            let half = std::f32::consts::FRAC_PI_4;
+            let mut p = Player {
+                feet: vec3(-5.1 - 3.9 * half.sin(), 1.75, -26.1 + 3.9 * half.cos()),
+                yaw: yaw.to_radians(),
+                ..default()
+            };
+            for _ in 0..90 {
+                p.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
+            }
+            assert!(p.feet.y > 1., "over the rail at {:?}, yaw {yaw}", p.feet);
         }
     }
 
@@ -6136,7 +6253,8 @@ mod level_tests {
                 jog,
                 ..default()
             };
-            for tick in 0..150 {
+            for tick in 0..200 {
+                p.yaw = embassy_stair_yaw(p.feet, 3.9, false);
                 p.walk(&map, Vec2::NEG_Y, false, crate::net::DT);
                 assert_eq!(
                     p.velocity, 0.,
