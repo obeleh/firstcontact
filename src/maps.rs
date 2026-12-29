@@ -6637,9 +6637,12 @@ mod waldau_tests {
     #[test]
     fn the_cellar_passage_climbs_from_the_river_lane_into_the_winery() {
         let (file, map) = waldau();
-        // A cross wall closes the straight way north under the terrace.
+        // A cross wall closes the straight way north under the terrace, but
+        // for a shoulder-wide slot along the west lining (pass 7).
         let blocked = walk(&map, 56.4, 1., (0., 1.), 4.);
         assert!((blocked.y - LOW).abs() < 0.1 && -blocked.x < 7.1, "ended at {blocked}");
+        let slot = walk(&map, 55.5, 1., (0., 1.), 4.);
+        assert!(-slot.x > 10. && slot.y > LOW - 0.05, "the slot is shut: ended at {slot}");
         // The way on is a door east into the vaulted gallery, round its
         // cross wall and back west through the old niche to the stair foot.
         let (dx, dz) = plan(58.1, 6.8);
@@ -6867,6 +6870,44 @@ mod waldau_tests {
         assert!(-past_low.x > 39. && past_low.y < HIGH, "the lower log pile closes the ramp: {past_low}");
         let top = walk(&map, -1.75, 39.5, (0., 1.), 3.);
         assert!(top.y > HIGH - 0.05 && -top.x > 44.5, "the ramp's west half ends at {top}");
+    }
+
+    #[test]
+    fn pass_seven_breaks_the_back_band_and_kinks_the_fork() {
+        let (file, map) = waldau();
+        let eye = |u: f32, v: f32, floor: f32| {
+            let (x, z) = plan(u, v);
+            vec3(x, floor + 1.6, z)
+        };
+        // (from, to): the courtyard's back band end to end (was 136 m) and
+        // its longest remaining diagonals.
+        for (a, b) in [
+            (eye(-62., 64., HIGH), eye(74., 70., HIGH)),
+            (eye(-62., 66., HIGH), eye(72., 70., HIGH)),
+            (eye(40., 62., HIGH), eye(-62., 68., HIGH)),
+            (eye(8., 64., HIGH), eye(-62., 68., HIGH)),
+            (eye(14., 68., HIGH), eye(74., 72., HIGH)),
+        ] {
+            let d = b - a;
+            assert!(map.ray(a, d.normalize(), d.length()).is_some(), "{a} sees {b}");
+        }
+        // The fork kink: a log store closes the street's east side, then the
+        // cart, casks, crates and a stand its west side; each lane stays open.
+        let east = walk(&map, 8., -30., (0., 1.), 3.);
+        assert!(-east.x < -23.5, "walked through the log store: {east}");
+        let west = walk(&map, 0., -30., (0., 1.), 4.);
+        assert!(-west.x > -22. && -west.x < -17.5, "the west lane ends at {west}");
+        let through = walk(&map, 10., -21., (0., 1.), 3.);
+        assert!(-through.x > -13., "the east lane into the fork is shut: {through}");
+        // Crouch-high cover a few metres off the L1 ladder's head.
+        let (lx, lz) = plan(52.4, 4.5);
+        assert!(
+            file.solids.iter().any(|s| {
+                let top = s.pos[1] + s.size[1] / 2.;
+                vec2(s.pos[0] - lx, s.pos[2] - lz).length() < 5.5 && s.pos[1] > HIGH && top < HIGH + 1.2
+            }),
+            "no low cover near the L1 head"
+        );
     }
 
     #[test]
