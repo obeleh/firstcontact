@@ -5,7 +5,9 @@
 //! rings that spread out from where each jet lands. Along each jet, bright
 //! droplets flow from the spout to the water, and at the landing point a
 //! little spray jumps up and falls back. All of it is visual: nothing here
-//! touches collision or the simulation.
+//! touches collision or the simulation. A clear tapering stream carries each
+//! jet in one piece, so the droplets read as glints on it rather than as
+//! separate blobs.
 
 use crate::sim::Player;
 use crate::sim::maps::{FountainData, JetData};
@@ -23,6 +25,11 @@ const SPRAY: usize = 10;
 const GRAVITY: f32 = 9.81;
 /// How long one spray drop flies before it drops back in, in seconds.
 const SPRAY_FLIGHT: f32 = 0.22;
+/// Rings along a stream, and sides around it.
+const STREAM_RINGS: usize = 24;
+const STREAM_SIDES: usize = 10;
+/// Stream radius at the spout and where it meets the water, in metres.
+const STREAM_RADIUS: (f32, f32) = (0.013, 0.007);
 
 #[derive(Clone, Copy)]
 enum Rim {
@@ -133,7 +140,7 @@ pub(super) fn spawn(
     if fountain.jets.is_empty() {
         return;
     }
-    let drop = meshes.add(Sphere::new(1.).mesh().ico(1).unwrap());
+    let drop = meshes.add(Sphere::new(1.).mesh().ico(3).unwrap());
     let shine = materials.add(StandardMaterial {
         base_color: Color::srgba(0.86, 0.96, 1., 0.8),
         emissive: LinearRgba::rgb(0.12, 0.16, 0.18),
@@ -141,8 +148,21 @@ pub(super) fn spawn(
         perceptual_roughness: 0.1,
         ..default()
     });
+    let stream = materials.add(StandardMaterial {
+        base_color: Color::srgba(0.82, 0.93, 0.98, 0.5),
+        emissive: LinearRgba::rgb(0.05, 0.07, 0.08),
+        alpha_mode: AlphaMode::Blend,
+        perceptual_roughness: 0.05,
+        reflectance: 0.6,
+        ..default()
+    });
     for (j, data) in fountain.jets.iter().enumerate() {
         let jet = Jet::new(data);
+        commands.spawn((
+            Mesh3d(meshes.add(stream_mesh(&jet))),
+            MeshMaterial3d(stream.clone()),
+            Transform::default(),
+        ));
         for i in 0..DROPLETS {
             let k = (j * DROPLETS + i) as f32;
             commands.spawn((
@@ -163,7 +183,7 @@ pub(super) fn spawn(
             commands.spawn((
                 Mesh3d(drop.clone()),
                 MeshMaterial3d(shine.clone()),
-                Transform::from_translation(jet.land).with_scale(Vec3::splat(0.011)),
+                Transform::from_translation(jet.land).with_scale(Vec3::splat(0.006)),
                 Spray {
                     origin: jet.land,
                     velocity: Vec3::new(
@@ -218,7 +238,10 @@ pub(super) fn animate(
         let mut tangent = drop.jet.land - drop.jet.spout;
         tangent.y *= 2. * s;
         transform.rotation = Quat::from_rotation_arc(Vec3::Y, tangent.normalize_or(Vec3::NEG_Y));
-        transform.scale.y = 0.016 + 0.026 * (1. - s * s);
+        // Thinner than the stream round them, so they glint inside the
+        // water instead of standing out of it as beads.
+        let r = 0.85 * (STREAM_RADIUS.0 + (STREAM_RADIUS.1 - STREAM_RADIUS.0) * s);
+        transform.scale = Vec3::new(r, 0.02 + 0.03 * (1. - s * s), r);
         transform.translation = drop.jet.at(s) + drop.offset * s;
     }
     for (mut transform, drop) in &mut spray {
@@ -326,6 +349,44 @@ fn surface_mesh(size: Vec2, rim: Rim, rings: &[Vec2], t: f32) -> Mesh {
     .with_inserted_indices(Indices::U32(indices))
 }
 
+/// A tapering tube along `jet`'s parabola, in world space.
+fn stream_mesh(jet: &Jet) -> Mesh {
+    let mut positions = Vec::with_capacity((STREAM_RINGS + 1) * STREAM_SIDES);
+    let mut normals = Vec::with_capacity(positions.capacity());
+    for i in 0..=STREAM_RINGS {
+        let s = i as f32 / STREAM_RINGS as f32;
+        let centre = jet.at(s);
+        let mut tangent = jet.land - jet.spout;
+        tangent.y = -(jet.spout.y - jet.land.y) * 2. * s;
+        let tangent = tangent.normalize_or(Vec3::NEG_Y);
+        let side = tangent.cross(Vec3::Y).normalize_or(Vec3::X);
+        let up = side.cross(tangent);
+        let radius = STREAM_RADIUS.0 + (STREAM_RADIUS.1 - STREAM_RADIUS.0) * s;
+        for k in 0..STREAM_SIDES {
+            let a = k as f32 / STREAM_SIDES as f32 * std::f32::consts::TAU;
+            let n = side * a.cos() + up * a.sin();
+            positions.push((centre + n * radius).to_array());
+            normals.push(n.to_array());
+        }
+    }
+    let mut indices = Vec::with_capacity(STREAM_RINGS * STREAM_SIDES * 6);
+    for i in 0..STREAM_RINGS {
+        for k in 0..STREAM_SIDES {
+            let a = (i * STREAM_SIDES + k) as u32;
+            let b = (i * STREAM_SIDES + (k + 1) % STREAM_SIDES) as u32;
+            let (c, d) = (a + STREAM_SIDES as u32, b + STREAM_SIDES as u32);
+            indices.extend_from_slice(&[a, c, b, b, c, d]);
+        }
+    }
+    Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::default(),
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+    .with_inserted_indices(Indices::U32(indices))
+}
+
 /// A fixed pseudo-random value in `-1..1` for `k`.
 fn hash(k: f32) -> f32 {
     ((k * 12.9898).sin() * 43_758.547).fract() * 2. - 1.
@@ -353,6 +414,34 @@ mod tests {
         assert!(mid.y > (jet.spout.y + jet.land.y) / 2., "{mid}");
         // A 0.37 m fall takes about 0.27 s.
         assert!((jet.flight - 0.275).abs() < 0.01, "{}", jet.flight);
+    }
+
+    #[test]
+    fn the_stream_joins_the_spout_to_the_water_with_outward_faces() {
+        let jet = jet();
+        let mesh = stream_mesh(&jet);
+        let Some(VertexAttributeValues::Float32x3(p)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+        else {
+            panic!("positions");
+        };
+        let Some(Indices::U32(indices)) = mesh.indices() else {
+            panic!("indices");
+        };
+        let ring = |i: usize| {
+            p[i * STREAM_SIDES..(i + 1) * STREAM_SIDES]
+                .iter()
+                .map(|v| Vec3::from_array(*v))
+                .sum::<Vec3>()
+                / STREAM_SIDES as f32
+        };
+        assert!(ring(0).distance(jet.spout) < 1e-4);
+        assert!(ring(STREAM_RINGS).distance(jet.land) < 1e-4);
+        // Every triangle faces away from the stream's centre line.
+        for t in indices.chunks(3) {
+            let [a, b, c] = [t[0], t[1], t[2]].map(|i| Vec3::from_array(p[i as usize]));
+            let centre = ring(t[0] as usize / STREAM_SIDES);
+            assert!((b - a).cross(c - a).dot(a - centre) > 0.);
+        }
     }
 
     #[test]

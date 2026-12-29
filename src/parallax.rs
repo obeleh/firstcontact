@@ -82,6 +82,8 @@ const RELIEF: &[(&str, &str, f32)] = &[
     // The 1K diffuse of Red Brick 03 (assets/CREDITS.md).
     ("brick.jpg", "red_brick_03-depth.png", 0.012),
     ("gravel.png", "gravel-depth.png", 0.015),
+    // Trowel ridges and hairline cracks (scripts/make-stucco-texture.py).
+    ("embassy-stucco.png", "embassy-stucco-depth.png", 0.004),
     ("fc-track.jpg", "fc-track-depth.png", 0.02),
     ("fc-ground.jpg", "fc-ground-depth.png", 0.015),
 ];
