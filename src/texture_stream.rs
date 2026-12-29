@@ -213,7 +213,7 @@ pub(super) fn update(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut maps: ResMut<surfaces::SurfaceMaps>,
     camera: Single<(&GlobalTransform, &VisibleEntities), With<Camera3d>>,
-    objects: Query<(&MeshMaterial3d<StandardMaterial>, &GlobalTransform, &Aabb)>,
+    objects: Query<(instances::Surface, &GlobalTransform, &Aabb)>,
 ) {
     if stream.entries.is_empty() {
         return;
@@ -233,7 +233,7 @@ pub(super) fn update(
                 continue;
             };
             let Some(tex) = materials
-                .get(&mat.0)
+                .get(instances::surface(mat))
                 .and_then(|m| m.base_color_texture.as_ref())
             else {
                 continue;

@@ -197,7 +197,7 @@ pub fn enhance_surfaces(
     mut images: ResMut<Assets<Image>>,
     mut mat_events: MessageReader<AssetEvent<StandardMaterial>>,
     mut img_events: MessageReader<AssetEvent<Image>>,
-    map_details: Query<(&MeshMaterial3d<StandardMaterial>, &ChildOf)>,
+    map_details: Query<(instances::Surface, &ChildOf)>,
     detail_layers: Query<(), With<scene::DetailLayer>>,
 ) {
     // Reattach the cached maps if a second scene replaced the material.
@@ -271,7 +271,7 @@ pub fn enhance_surfaces(
     let decorations: HashSet<AssetId<StandardMaterial>> = map_details
         .iter()
         .filter(|(_, parent)| detail_layers.contains(parent.parent()))
-        .map(|(material, _)| material.id())
+        .map(|(material, _)| instances::surface(material).id())
         .collect();
 
     for mat_id in candidates {
