@@ -342,8 +342,19 @@ def cylinder_between(p0, p1, d, color, rough=0.85, texture=None, **extra):
     deco("cylinder", mid, (d, length, d), color, rough, rot=rot, texture=texture, **extra)
 
 
+LOGS = []  # (u, v, unit direction in plan, half length) of each fallen trunk
+
+
 def boulder(u, v, s, seed, heading=None):
     """A mossy boulder: hard cover."""
+    # Never through a fallen trunk: step clear of any log it would meet.
+    for (lu, lv, (du, dv), half) in LOGS:
+        t = max(-half, min(half, (u - lu) * du + (v - lv) * dv))
+        cu, cv = lu + t * du, lv + t * dv
+        d, need = math.hypot(u - cu, v - cv), 0.9 * s + 0.5
+        if d < need:
+            nu, nv = ((u - cu) / d, (v - cv) / d) if d > 1e-3 else (-dv, du)
+            u, v = cu + nu * need, cv + nv * need
     r = rand_stream(seed)
     y = ground(u, v)
     x, z = W(u, v)
@@ -402,6 +413,8 @@ def fallen_log(u, v, phi, length, d=0.62):
     g = ground(u, v)
     solid("trunk", (x, g + 0.21, z), (length, 0.62, d * 0.92), yaw_q(psi), collision_only=True)
     HARD.append((u, v, length / 2))
+    # Plan direction of the trunk: world (cos psi, -sin psi) is plan (sin psi, -cos psi).
+    LOGS.append((u, v, (math.sin(psi), -math.cos(psi)), length / 2))
     r = rand_stream(int(abs(u * 31 + v * 17)) + 7)
     along = lambda t, dy=0.0: (x + math.cos(psi) * t, y + dy, z - math.sin(psi) * t)  # noqa: E731
     # One continuous barked trunk tapering from the root end to the broken
@@ -2198,8 +2211,8 @@ for k, (a, b) in enumerate(((30, 42), (-28, 42), (36, 34), (22, 5), (0, 21), (17
 for sv in (1, -1):
     for k, (a0, b0, a1, b1) in enumerate((
             (-61, 3.5, -58.3, 3.5), (-56.3, 3.5, -46.5, 3.5), (-62, 16, -50.5, 16), (-51.2, 44, -33, 44), (-69, 62, -59.3, 62),
-            (38, 38, 47.4, 38), (50.6, 38, 58, 38), (60, 12, 74.5, 12), (56, 52, 74.5, 52),
-            (-20, 12.5, -20, 28), (28, 17, 28, 27), (-30, 5, -30, 13), (48, 4, 48, 17.5))):
+            (38, 38, 47.4, 38), (50.6, 38, 58, 38), (60, 12, 75.3, 12), (56, 52, 75.3, 52),
+            (-20, 9.0, -20, 28), (28, 17, 28, 27), (-30, 5, -30, 13), (48, 4, 48, 17.5))):
         tsuiji(a0, b0 * sv, a1, b1 * sv, 400 + 2 * k + (sv < 0))
 # The far-west strip beyond the stream: a fourth route of low ruins.
 ruin_wall(-68, -9, -61, -7, 1.6, 341, 0.9)
@@ -2243,7 +2256,7 @@ for sv in (1, -1):
     # past the pavilion; others break the east-west runs across the field.
     for (a0, b0, a1, b1, seed) in ((-17, 31, -2.5, 31, 650), (8.5, 31, 22, 31, 651),
                                    (50, 26, 50, 37.5, 652), (48, 41.5, 48, 48.5, 653),
-                                   (-75, 24, -66, 24, 654), (-46, 21, -37, 21, 655), (27, 7, 33, 7, 656),
+                                   (-75, 24, -66, 24, 654), (-46, 21, -37, 21, 655), (26, 7, 33, 7, 656),
                                    (-22, 27, -22, 34, 657), (-35, 30, -31.5, 30, 658), (-32.5, 33, -28, 33, 659),
                                    (-35, 58, -30.4, 58, 660), (65, 33, 65, 45, 662), (-62, 16.4, -62, 23, 664)):
         report_overlap("cross", a0, b0 * sv, a1, b1 * sv)
@@ -2296,9 +2309,9 @@ def perch(u0, u1, v0, v1, h, seed, inner):
     # Standing height towards the deck too, but for a 2 m crouch window on
     # the midline: it watches one deck face, not the whole far map.
     vm = (v0 + v1) / 2
-    parapet(near, v0 + 0.3, near, vm - 2.0, top, 1.8, seed + 1)
-    parapet(near, vm + 2.0, near, v1 - 0.3, top, 1.8, seed + 5)
-    parapet(near, vm - 2.0, near, vm + 2.0, top, 1.0, seed + 6)
+    parapet(near, v0 + 0.3, near, vm - 1.0, top, 1.8, seed + 1)
+    parapet(near, vm + 1.0, near, v1 - 0.3, top, 1.8, seed + 5)
+    parapet(near, vm - 1.0, near, vm + 1.0, top, 1.0, seed + 6)
     parapet(far, v0 + 0.3, far, v1 - 0.3, top, 1.8, seed + 2)
     # Broken standing jambs at the stair heads: cover from the enemy half's
     # long lines, with the stair gap between them.
@@ -2316,7 +2329,7 @@ def perch(u0, u1, v0, v1, h, seed, inner):
 report_overlap("gatehouse", 53, -3, 53, 3, pad=3.0)
 report_overlap("weir", -64, -2, -64, 2, pad=2.0)
 perch(50.0, 56.0, -3.0, 3.0, 3.0, 640, inner=0.0)
-perch(-66.5, -61.5, -2.5, 2.5, 1.3, 641, inner=0.0)
+perch(-66.5, -61.5, -2.5, 2.5, 2.5, 641, inner=0.0)
 # A raised shrine on the west midline, the counter-height to the gatehouse:
 # it overlooks the deck's west stair and the inner stream bank.
 report_overlap("shrine", -25, -3, -25, 3, pad=3.0)
@@ -2397,6 +2410,15 @@ for sv in (1, -1):
                                              (-20.5, 4, -18, 4, 2.2, 351, "west axis")):
         report_overlap(tag, a0, b0 * sv, a1, b1 * sv)
         ruin_wall(a0, b0 * sv, a1, b1 * sv, hh, seed, 0.9)
+    # Cover on the long open runs: the east lane, the west field and the
+    # shrine axis.
+    for (a, b, seed) in ((32, 29, 390), (33.2, 21.0, 391)):
+        report_overlap("east run", a - 1.2, b * sv, a + 1.2, b * sv)
+        ruin_wall(a - 1.2, b * sv, a + 1.2, b * sv, 1.3, seed, 0.9)
+    report_overlap("west run", -35, 12 * sv, -32.3, 12 * sv)
+    ruin_wall(-35, 12.0 * sv, -32.3, 12.0 * sv, 2.3, 388, 0.9)
+    report_overlap("shrine axis", -15.2, 1.7 * sv, -12.8, 1.7 * sv)
+    ruin_wall(-15.2, 1.7 * sv, -12.8, 1.7 * sv, 1.2, 389, 0.9)
     # A rain-shelter wall shields each reserve pocket's ring from the far
     # half's boulder tops across the west field.
     report_overlap("pocket wall", -66, 37 * sv, -50, 37 * sv)
@@ -2410,8 +2432,8 @@ for sv in (1, -1):
         report_overlap("weir", a0, wv * sv, a1, wv * sv)
         ruin_wall(a0, wv * sv, a1, wv * sv, 2.4, 383 + int(wv), 0.95)
     # A broken stub across the far-east edge lane.
-    report_overlap("edge stub", 67.5, 30 * sv, 74.5, 30 * sv)
-    ruin_wall(67.5, 30.0 * sv, 74.5, 30.0 * sv, 2.4, 385, 0.95)
+    report_overlap("edge stub", 67.5, 30 * sv, 75.3, 30 * sv)
+    ruin_wall(67.5, 30.0 * sv, 75.3, 30.0 * sv, 2.4, 385, 0.95)
     # Screens in front of the court walls, so the outer respawn ring
     # sites are not seen from mid-map.
     report_overlap("ring screen W", -10.5, 48.5 * sv, -5, 48.5 * sv)
@@ -2485,6 +2507,9 @@ for sv in (1, -1):
     parapet(38.2, t0, 38.2, vm - 1.0 * sv, top, 1.9, 372)
     # The deck shows only through the stair head, a narrow angle to hold.
     parapet(38.2, vm + 1.0 * sv, 38.2, t1, top, 1.9, 373)
+    # A jamb on the enemy side of the stair head: standing in the notch,
+    # the court across the midline is out of sight.
+    parapet(37.1, vm - 1.05 * sv, 38.2, vm - 1.05 * sv, top - 0.4, 2.3, 378)
     parapet(42.3, t0, 42.3, t0 + 1.8 * sv, top, 1.9, 374)
     parapet(42.3, t0 + 1.8 * sv, 42.3, t1, top, 1.3, 377)
     parapet(38.6, t0 + 0.2 * sv, 41.9, t0 + 0.2 * sv, top, 1.9, 375)
@@ -2615,7 +2640,7 @@ r = rand_stream(7790)
 patches = 0
 _placed_patches = []
 _tries = 0
-while patches < 36 and _tries < 9000:
+while patches < 0 and _tries < 9000:  # (flat tone plates read as discs; the terrain tint carries this)
     _tries += 1
     if patches % 2 == 0:
         gu, gv, gr = GROVES_FOR_LITTER[(patches // 2) % len(GROVES_FOR_LITTER)]

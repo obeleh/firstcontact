@@ -2978,10 +2978,12 @@ fn spawn_map_visuals(
                     let dry = drift.max(0.);
                     let lush = (-drift).max(0.);
                     let light = (1.0 + 0.37 * fleck + 0.43 * patch - 0.38 * damp) * (1. - 0.16 * lush);
+                    // Cool the moss away from the ochre carpet it read as:
+                    // living moss is green, browning only in the dry drifts.
                     let mut rgb = [
-                        light * (1. + 0.16 * patch + 0.2 * dry),
-                        light * (1. - 0.04 * dry),
-                        light * (0.89 - 0.18 * patch - 0.1 * dry),
+                        light * (0.86 + 0.14 * patch + 0.2 * dry),
+                        light * (1.02 - 0.04 * dry),
+                        light * (0.84 - 0.16 * patch - 0.1 * dry),
                     ];
                     // Beyond the garden the slopes climb into dark conifer
                     // forest, with grey rock on the steep faces and spurs.
