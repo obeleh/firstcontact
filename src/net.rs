@@ -3343,6 +3343,11 @@ fn respawn_site(
                 .map(|p| (spawn_danger(map, p, &enemies), p)),
         );
     }
+    // A wall protects a spawn better than a few extra metres in plain
+    // sight. Keep the existing clearance and fallback rules on full maps.
+    if scored.iter().any(|((_, seen, _), _)| !seen) {
+        scored.retain(|((_, seen, _), _)| !seen);
+    }
     let safest = |sites: &[((usize, bool, u32), Vec3)], keep: &dyn Fn(&Vec3) -> bool| {
         sites
             .iter()
@@ -3436,14 +3441,16 @@ fn crowded(feet: Vec3, occupied: &[Occupant]) -> bool {
         .any(|(other, _)| other.distance(feet) < SPAWN_CLEARANCE)
 }
 
-/// Moves the newest bot off a seat spawn someone already stands on. Maps
-/// have fewer spawns than seats, so seats share them.
+/// Move the newest bot off a crowded seat or one in enemy sight.
 fn spread_new_bot(map: &Range, peers: &[Peer], bots: &mut [Computer], tick: u64) {
     let Some((bot, others)) = bots.split_last_mut() else {
         return;
     };
     let occupied = alive_feet(peers, others);
-    if crowded(bot.player.feet, &occupied)
+    let exposed = occupied.iter().any(|&(feet, team)| {
+        (bot.team.is_none() || bot.team != team) && spawn_danger(map, bot.player.feet, &[feet]).1
+    });
+    if (exposed || crowded(bot.player.feet, &occupied))
         && let Some(feet) = respawn_site(
             map,
             bot.player.feet,
@@ -9946,6 +9953,24 @@ mod tests {
         assert!(board.iter().any(|r| r.id == 2 && r.name == "Viper"));
         assert!(board.iter().any(|r| r.id == 3 && r.name == "Guest P3"));
     }
+    #[test]
+    fn new_embassy_bot_avoids_an_exposed_but_uncrowded_seat() {
+        let map = Level::Embassy.build();
+        let (_, mut watcher) = connected_peer();
+        watcher.player.feet = vec3(26.64, 0., -35.57);
+        let eyes = [watcher.player.feet];
+        let mut bot = Computer::new(Level::Embassy, 0, 3, 0);
+        bot.player.feet = EMBASSY_STARTS
+            .iter()
+            .map(|&(x, z)| vec3(x, 0., z))
+            .find(|&site| {
+                site.distance(eyes[0]) > SPAWN_CLEARANCE && spawn_danger(&map, site, &eyes).1
+            })
+            .expect("an exposed seat outside the crowd radius");
+        spread_new_bot(&map, &[watcher], std::slice::from_mut(&mut bot), 1);
+        assert!(!spawn_danger(&map, bot.player.feet, &eyes).1);
+    }
+
     #[test]
     fn embassy_respawn_sites_fit_a_standing_player() {
         let map = Level::Embassy.build();
