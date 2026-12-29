@@ -6394,7 +6394,7 @@ mod waldau_tests {
     #[test]
     fn waldau_plays_inside_a_150_m_square_with_a_100_m_backdrop() {
         let (file, map) = waldau();
-        for (u, v) in [(-74.5, -20.), (73.5, -20.), (6., -73.5), (6., 74.5)] {
+        for (u, v) in [(-74.5, -20.), (73.5, -12.), (6., -73.5), (6., 74.5)] {
             let (x, z) = plan(u, v);
             let feet = vec3(x, map.surface_height(x, z).unwrap(), z);
             assert!(map.fits(feet, STAND_HEIGHT), "({u}, {v}) at {feet}");
@@ -6558,7 +6558,7 @@ mod waldau_tests {
             (-55.5, 34., (0., 1.), 4., HIGH), // market steps up to the courtyard
             (22., 18., (1., 0.), 4., HIGH),   // fork steps up to the winery
             (69., 0., (0., 1.), 5., HIGH),    // the steep Winery Stairs
-            (20., -2., (1., 0.), 11., LOW),   // the lower road down to the river
+            (26.5, -2., (1., 0.), 9., LOW),   // the lower road down to the river, past the tithe barn
             (-60., -36., (0., -1.), 9., LOW), // the west lane down to the lake
         ] {
             let end = walk(&map, u, v, heading, seconds);
@@ -6716,8 +6716,10 @@ mod waldau_tests {
         }
         // The second gate opens on the headland that crosses the vine rows
         // to the head of the Winery Stairs.
-        for u in [37.7, 44.5] {
-            let gate = walk(&map, u, 52., (0., -1.), 3.);
+        // (Pass nine: log piles screen the first gate from the yard, so a
+        // walker steps round them to it.)
+        for (u, v) in [(37.7, 49.6), (44.5, 52.)] {
+            let gate = walk(&map, u, v, (0., -1.), 3.);
             assert!(-gate.x < 46., "the gate at u {u} is closed: {gate}");
         }
         let across = walk(&map, 34., 39.2, (1., 0.), 9.);
@@ -6823,8 +6825,9 @@ mod waldau_tests {
         // From the hatch the winery's new east doorway is a short walk.
         let door = walk(&map, 61., 21., (-1., 0.), 3.);
         assert!(-door.z < 56.5 && door.y > HIGH - 0.1, "the east doorway is closed: {door}");
-        // The laid-up boats stand no higher than a crouching man.
-        for (u, v) in [(48., -26.), (55.5, -27.5), (72., -41.)] {
+        // The laid-up boats stand no higher than a crouching man. (Pass nine
+        // left one stack; crates and a boathouse took the other two places.)
+        for (u, v) in [(48., -26.)] {
             let (bx, bz) = plan(u, v);
             let hull: Vec<_> = file
                 .solids
@@ -6949,13 +6952,15 @@ mod waldau_tests {
         }
         // Two deliberate mid-tier lanes stay open: from the R1 head up the
         // fork street over its waist-high cover, and from the square at the
-        // town hall's west door through both hall doors down the A street.
-        // (The hall's east door shuts the second lane until someone opens
-        // it.) From the L2 ladder's ledge a keyhole looks through the hall's
-        // glass and out of its west door into the same square.
+        // town hall's west door into the hall to its bar. (Pass nine: the
+        // dresser behind the bar ends the second lane there; it no longer
+        // runs on through the east door down the A street.) From the L2
+        // ladder's ledge a keyhole looks through the hall's glass and out
+        // of its west door into the same square.
+        assert!(!sees(eye(-50., -24., MID), eye(-3., -22., MID)), "the A lane runs down the A street");
         for (a, b) in [
             (eye(6., -40., MID), eye(6., 11., MID)),
-            (eye(-50., -24., MID), eye(-3., -22., MID)),
+            (eye(-50., -24., MID), eye(-28., -23.6, MID)),
             (eye(-30., -40., MID), eye(-48., -16., MID)),
         ] {
             let d = b - a;
@@ -6963,7 +6968,7 @@ mod waldau_tests {
             assert!(matches!(hit, None | Some("door" | "window")), "{a} no longer sees {b}: {hit:?}");
         }
         // The fork's two log walls are waist-high: they stop a walker, not a look.
-        for (u, v) in [(5.95, -23.), (3.2, -17.3)] {
+        for (u, v) in [(5.95, -23.), (2.2, -17.3)] {
             let (x, z) = plan(u, v);
             let pile = file
                 .solids
@@ -6973,7 +6978,7 @@ mod waldau_tests {
             assert!(pile.pos[1] + pile.size[1] / 2. < MID + 1.1, "the log wall at ({u}, {v}) is head-high");
         }
         // The east street kinks: neither side walks straight through, but a
-        // walker weaves west of the stand, east under the rick and on.
+        // walker weaves west of the stand, east past the log stack and on.
         let east = walk(&map, 29.5, 2., (0., 1.), 3.);
         assert!(-east.x < 5.5, "walked through the stand: {east}");
         let west = walk(&map, 27.4, 2., (0., 1.), 3.);
@@ -6981,11 +6986,73 @@ mod waldau_tests {
         let across = walk(&map, 27.4, 8.5, (1., 0.), 1.);
         assert!(-across.z > 29., "the kink is shut: {across}");
         let on = walk(&map, 29.4, 8.5, (0., 1.), 2.);
-        assert!(-on.x > 13., "the east side past the rick is shut: {on}");
+        assert!(-on.x > 13., "the east side past the log stack is shut: {on}");
         // The Wehrgang's second exit: off the deck by the tower's east
         // corner, onto the log pile and down into the north street.
         let drop = walk(&map, 6.5, 29.0, (0., 1.), 3.);
         assert!((drop.y - MID).abs() < 0.1 && -drop.x > 31., "the Wehrgang drop ended at {drop}");
+    }
+
+    /// Pass nine: every standing eye on a coarse grid against every other.
+    /// Doors and windows count as open, so a line through a doorway is a
+    /// line. Each pair of tiers keeps its longest clear line under a cap.
+    #[test]
+    fn pass_nine_caps_every_clear_line_by_tier() {
+        let (_, map) = waldau();
+        let tiers = [LOW, MID, HIGH];
+        let mut eyes = Vec::new();
+        for i in 0..30 {
+            for j in 0..30 {
+                let (u, v) = (-72.5 + 5. * i as f32, -72.5 + 5. * j as f32);
+                let (x, z) = plan(u, v);
+                let Some(y) = map.surface_height(x, z) else { continue };
+                let Some(t) = tiers.iter().position(|t| (y - t).abs() < 0.05) else { continue };
+                if map.fits(vec3(x, y, z), STAND_HEIGHT) {
+                    eyes.push((t, u, v, vec3(x, y + 1.6, z)));
+                }
+            }
+        }
+        assert!(eyes.len() > 300, "only {} eyes", eyes.len());
+        let clear = |a: Vec3, b: Vec3| {
+            let mut o = a;
+            loop {
+                let d = b - o;
+                let len = d.length();
+                if len < 0.5 {
+                    return true;
+                }
+                let dir = d / len;
+                match map.ray(o, dir, len - 0.25) {
+                    None => return true,
+                    Some(h) if matches!(h.name, "door" | "window") => o = h.point + dir * 0.3,
+                    Some(_) => return false,
+                }
+            }
+        };
+        let mut longest = [[(0f32, (0f32, 0f32), (0f32, 0f32)); 3]; 3];
+        for (n, &(ta, ua, va, a)) in eyes.iter().enumerate() {
+            for &(tb, ub, vb, b) in &eyes[n + 1..] {
+                let (lo, hi) = (ta.min(tb), ta.max(tb));
+                let d = a.distance(b);
+                if d > longest[lo][hi].0 && clear(a, b) {
+                    longest[lo][hi] = (d, (ua, va), (ub, vb));
+                }
+            }
+        }
+        // Caps in metres for (low, mid, high) pairs: a coarse guard over the
+        // 3 m walker-reachable scan (tmp/waldau/r9/scan.py), whose targets
+        // are ~55 m on the mid tier, ~60 m on the high tier and ~45 m from
+        // high to mid outside the deliberate lanes; the caps stop a change
+        // from opening a line longer than today's. The R1 lane (51 m) fits.
+        // The promenade runs 150 m along the lake, so low-low stays long.
+        let caps = [[82., 66., 68.], [0., 62., 54.], [0., 0., 70.]];
+        for lo in 0..3 {
+            for hi in lo..3 {
+                let (d, a, b) = longest[lo][hi];
+                println!("tiers {lo}-{hi}: {d:.1} m {a:?} -> {b:?}");
+                assert!(d <= caps[lo][hi], "tiers {lo}-{hi}: {d:.1} m clear from {a:?} to {b:?}");
+            }
+        }
     }
 
     #[test]
