@@ -2987,16 +2987,20 @@ fn spawn_map_visuals(
                     // forest, with grey rock on the steep faces and spurs.
                     let outside = ((x.abs().max(z.abs()) - 80.) / 25.).clamp(0., 1.);
                     let forest = outside * ((y - 6.) / 14.).clamp(0., 1.);
-                    let steep = ((0.93 - n[1]) / 0.2).clamp(0., 1.) * outside;
+                    let steep = 0.8 * ((0.93 - n[1]) / 0.2).clamp(0., 1.) * outside;
+                    // Bedding planes and lichen streaks break the faces.
+                    let strata = 0.72
+                        + 0.18 * (y * 0.9 + (x * 0.07).sin() * 2.3 + (z * 0.06).cos() * 1.9).sin()
+                        + 0.12 * fleck;
                     // Trodden earth along the old paths, its edges frayed.
                     let worn = terrain_wear(terrain, x, z) * (0.8 + 0.2 * fleck);
                     for (c, (f, r, e)) in rgb.iter_mut().zip([
-                        (0.42, 0.96, 1.0),
-                        (0.5, 0.72, 0.6),
-                        (0.46, 1.35, 0.55),
+                        (0.42, 0.62, 1.0),
+                        (0.5, 0.56, 0.6),
+                        (0.46, 0.7, 0.55),
                     ]) {
                         *c *= 1. + forest * (f - 1.);
-                        *c = *c * (1. - steep) + r * (0.75 + 0.25 * fleck) * steep;
+                        *c = *c * (1. - steep) + r * strata * steep;
                         *c *= 1. + worn * (e - 1.);
                     }
                     [rgb[0], rgb[1], rgb[2], 1.]
@@ -3277,8 +3281,13 @@ fn spawn_details(
         } else if let Some((_, handle)) = palette.iter().find(|(key, _)| *key == m) {
             Handle::clone(handle)
         } else {
+            // The temple brook keeps only the ripple normals: its albedo
+            // speckle read as grey gravel noise on the surface.
+            let brook = visuals.name == "temple" && m.texture == Some(Texture::Pool);
             let texture = if cedar {
                 Some("cedar-post.png")
+            } else if brook {
+                None
             } else if pantile {
                 Some("pantile.png")
             } else {
@@ -3319,7 +3328,9 @@ fn spawn_details(
                     _ => default(),
                 },
                 // Keep grazing reflections from washing out the shallow bed.
-                reflectance: if visuals.name == "oasis" && m.texture == Some(Texture::Pool) {
+                reflectance: if brook {
+                    0.2
+                } else if visuals.name == "oasis" && m.texture == Some(Texture::Pool) {
                     0.28
                 } else if matches!(m.texture, Some(Texture::Soil | Texture::Sand)) {
                     MATTE_REFLECTANCE

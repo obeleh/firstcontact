@@ -386,34 +386,35 @@ def boulder(u, v, s, seed, heading=None):
     HARD.append((u, v, 0.75 * s))
 
 
-def fallen_log(u, v, phi, length, d=1.05):
-    """A fallen trunk lying on the moss: hard cover to crouch behind."""
+def fallen_log(u, v, phi, length, d=0.62):
+    """A slim fallen trunk lying on the moss: low enough to jump over."""
     x, z = W(u, v)
     y = ground(u, v) + d / 2 - 0.08
     psi = math.radians(90.0 + phi)
     rot = q_mul(yaw_q(psi), ROT_Z(math.pi / 2))
-    solid("trunk", (x, y - 0.03, z), (length, d * 0.95, d * 0.92), yaw_q(psi), collision_only=True)
+    g = ground(u, v)
+    solid("trunk", (x, g + 0.21, z), (length, 0.62, d * 0.92), yaw_q(psi), collision_only=True)
     HARD.append((u, v, length / 2))
     r = rand_stream(int(abs(u * 31 + v * 17)) + 7)
     along = lambda t, dy=0.0: (x + math.cos(psi) * t, y + dy, z - math.sin(psi) * t)  # noqa: E731
     # The trunk tapers from the root end to the broken crown in three
     # lengths, settled a little into the moss, the bark grain running along it.
-    for (t0, t1, k) in ((-0.5, -0.12, 1.0), (-0.12, 0.24, 0.9), (0.24, 0.5, 0.78)):
+    for (t0, t1, k) in ((-0.5, -0.24, 1.0), (-0.27, 0.0, 0.95), (-0.03, 0.24, 0.89), (0.21, 0.5, 0.82)):
         dk = d * k
         seg = (t1 - t0) * length + 0.04
-        deco("cylinder", along((t0 + t1) / 2 * length, -(d - dk) / 2 - 0.03), (dk, seg, dk), BARK, 0.95, rot=rot,
+        deco("cylinder", along((t0 + t1) / 2 * length, -(d - dk) / 2 - 0.03), (dk, seg, dk), (0x413C35, 0x48423A, 0x3C3832, 0x45403A)[int(k * 20) % 4], 0.95, rot=rot,
              texture="wood", repeats=(dk * 3.14 / 1.4, seg / 2.2, dk * 3.14 / 1.4))
     # A root plate at the base and a splintered, paler break at the crown.
     # The torn root end: a dark, earth-caked stump of broken roots, not a
     # sawn face.
-    deco("cone", along(-length / 2 - 0.14, 0.0), (d * 1.08, 0.34, d * 1.08), 0x4A3E30, 1.0,
-         rot=q_mul(yaw_q(psi), ROT_Z(math.pi / 2)), texture="soil", repeats=(0.3, 0.2, 0.3))
+    deco("sphere", along(-length / 2 - 0.12, d * 0.22), (0.55, d * 1.75, d * 1.85), 0x3F362A, 1.0,
+         rot=yaw_q(psi), texture="soil", repeats=(0.2, 0.5, 0.5))
     for k in range(4):
         ang = k * 1.57 + r()
         deco("cone", along(-length / 2 - 0.05, d * 0.3 * math.sin(ang)), (0.18, 0.7 + 0.3 * r(), 0.18), 0x54463A, 1.0,
              rot=q_mul(yaw_q(psi + 0.6 * math.cos(ang)), ROT_Z(math.pi / 2 + 0.5 * math.sin(ang))), texture="wood",
              repeats=(0.2, 0.3, 0.2))
-    deco("cone", along(length / 2 + 0.2, -(d - d * 0.78) / 2 - 0.03), (d * 0.8, 0.45, d * 0.8), 0x9C8A70, 0.95,
+    deco("cone", along(length / 2 + 0.2, -(d - d * 0.82) / 2 - 0.03), (d * 0.82, 0.45, d * 0.8), 0x9C8A70, 0.95,
          rot=q_mul(yaw_q(psi), ROT_Z(-math.pi / 2)), texture="wood", repeats=(0.3, 0.3, 0.3))
     # Irregular moss patches on the upper side, and damp litter where it
     # presses into the ground.
@@ -944,8 +945,8 @@ for _i in range(int(2 * DECK_HALF / _BW)):
             _c = (0x8C9160, 0x9C9468)[_i % 2]  # moss-stained where the eaves drip
         # Every board is matte: no sheen that could read as grey strips.
         deco("box", (_x + _len / 2, DECK_TOP - 0.012 + _ry, _z), (_len - 0.018, 0.03, _BW - 0.019), _c,
-             0.94 + 0.05 * _rd(), texture="planks", rot=yaw_q(math.pi * (_i % 2)),
-             repeats=(_len / (2.1 + 0.42 * (_i % 4)), 1, 0.12 + 0.027 * (_i % 4)))
+             0.94 + 0.05 * _rd(), texture="wood", rot=yaw_q(math.pi * (_i % 2)),
+             repeats=(_len / (1.3 + 0.2 * (_i % 4)), 1, _BW / 1.4))
         _x += _len
 # Steps up on all four sides (rises of 0.3 under the 0.36 m step height).
 for side in range(4):
@@ -1292,13 +1293,13 @@ x1, z1 = W(WU1, EDGE)
 # The sky sheen is blended at the sheet's opacity, so a thinner sheet
 # reads as clear water over its stones (ref03) rather than a pale
 # grey-blue plane with stones floating on it (#750 r39).
-deco("box", ((x0 + x1) / 2, WATER_SURFACE, (z0 + z1) / 2), (abs(x1 - x0), 0.04, abs(z1 - z0)), 0x141C16, 0.32,
-     0.0, opacity=0.62, texture="pool", repeats=(67, 1, 4.3))
+deco("box", ((x0 + x1) / 2, WATER_SURFACE, (z0 + z1) / 2), (abs(x1 - x0), 0.04, abs(z1 - z0)), 0x1C2A22, 0.2,
+     0.0, opacity=0.6, texture="pool", repeats=(24, 1, 1.5))
 # Wet shingle just above the wading floor: a warm grey-brown gravel that
 # shows through the clear water. The terrain masks both sides.
 for reach in range(5):
     deco("box", (-140 + reach * 70, WATER_FLOOR + 0.005, (z0 + z1) / 2),
-         (70, 0.02, abs(z1 - z0)), 0x3E3A2E, 0.98, texture="soil", repeats=(24, 1, 11))
+         (70, 0.02, abs(z1 - z0)), 0x2C2A22, 0.98, texture="soil", repeats=(24, 1, 11))
 # Pale, rounded river stones scattered over the bed (ref03): flattened
 # pebbles a hand to a forearm across, sunk to the waterline so they break
 # the surface here and there. Decoration only; the wading floor is flat.
@@ -1312,47 +1313,51 @@ for k in range(64):
     s = 0.22 + 0.42 * peb() ** 1.6
     # Wet stones, a shade darker than dry ones, bedded in the gravel: only
     # the largest crowns break the surface, the rest lie under the water.
-    tone = (0xB7B4A2, 0xA6A392, 0xC2BDAA, 0x8A8B7C)[k % 4]
+    tone = (0x8E8B7A, 0x7C7A6A, 0x9A9583, 0x666A5C)[k % 4]
     deco("sphere", (x, WATER_FLOOR + 0.02 + 0.18 * s, z), (s * (1.1 + 0.4 * peb()), s * 0.8, s),
          tone, 0.5, rot=yaw_q(peb() * 6.28), texture="concrete", repeats=(0.3, 0.2, 0.3))
 # Low shelves of wet, fractured rock alternate between banks. Set the
 # inner stones in the shallows and embed the larger ones into the slope.
-bank_rng = rand_stream(799)
-for n in range(44):
-    v = -70 + n * 3.25 + bank_rng()
-    if abs(abs(v) - BRIDGE_V) < 3:
-        continue
-    side = (-1) ** n
-    for j in range(3):
-        pv = v + 1.45 * (j - 1) + bank_rng() * 0.6
-        pu = stream_u(pv) + side * (STREAM_HALF + 0.45 + bank_rng() - 0.56 * j)
-        x, z = W(pu, pv)
-        w = 1.94 + 0.69 * bank_rng() - 0.62 * j
-        h = (1.36, 0.86, 0.48)[j] + bank_rng() * 0.24
-        y = max(WATER_SURFACE - 0.12, ground(pu, pv) - 0.15)
-        rock = (0x485253, 0x89908C, 0x465059, 0x6B7370)[(n+j) % 4]
-        deco("sphere", (x, y, z), (w, h, w * 0.58), rock, 0.58, texture="concrete",
-             rot=q_mul(yaw_q(2.4 * n + j), ROT_X(side * (0.22 + 0.14*j))), repeats=(0.8, 0.6, 0.8))
-        if j == 0:
-            deco("sphere", (x + 0.07, y + h * 0.32, z), (w * 0.88, h * 0.46, w * 0.68),
-                 (0x839E47, 0x5D803E, 0x98B755)[n % 3], 1.0, texture="soil",
-                 rot=q_mul(yaw_q(2.4*n), ROT_X(side * 0.21)), repeats=(0.4, 0.2, 0.4))
-            cushion(x, y + h * 0.5, z, 1.65, 1.17, n)
-            plant("fern02", pu + side * 0.94, pv, 1.32, n)
-        if j == 2 and n % 2 == 0:
-            # Small broken pieces at the waterline beside the parent rock,
-            # wet and dark, on every other shoal (pale ones read as floating).
-            # Leave patches of exposed gravel between the shoals.
-            deco("sphere", (x + 0.46, WATER_SURFACE - 0.1, z + side * 0.31),
-                 (0.56, 0.39, 0.41), 0x8E948A if n % 3 else 0x5E6A6C, 0.54, texture="concrete",
-                 rot=q_mul(yaw_q(n), ROT_X(0.54)), repeats=(0.44, 0.3, 0.38))
-        if j == 1:
-            deco("box", (x + 0.92, WATER_SURFACE + 0.28, z), (1.36, 0.82, 1.06),
-                 0xCFDA94, 0.93, texture="reed_bed", rot=yaw_q(n * 1.32), repeats=(1, 1, 1))
-    for j in range(6):
-        pv = v + 4.7 * (bank_rng() - 0.5)
-        pu = stream_u(pv) + side * (STREAM_HALF + 1.14 + 0.85 * bank_rng())
-        plant(("fern02", "shrub04", "grass")[j % 3], pu, pv, 1.05 + bank_rng(), n*6+j)
+# Mirrored in v like the rest of the cover: the larger shelves collide.
+for n in range(22):
+    for sv in (1, -1):
+        bank_rng = rand_stream(79900 + n)
+        v = 1.2 + n * 3.25 + bank_rng()
+        if abs(v - BRIDGE_V) < 3:
+            continue
+        side = (-1) ** n
+        for j in range(3):
+            pv = sv * (v + 1.45 * (j - 1) + bank_rng() * 0.6)
+            pu = stream_u(pv) + side * (STREAM_HALF + 0.45 + bank_rng() - 0.56 * j)
+            x, z = W(pu, pv)
+            w = 1.94 + 0.69 * bank_rng() - 0.62 * j
+            h = (1.36, 0.86, 0.48)[j] + bank_rng() * 0.24
+            y = max(WATER_SURFACE - 0.12, ground(pu, pv) - 0.15)
+            rock = (0x485253, 0x89908C, 0x465059, 0x6B7370)[(n+j) % 4]
+            deco("sphere", (x, y, z), (w, h, w * 0.58), rock, 0.58, texture="concrete",
+                 rot=q_mul(yaw_q(sv * (2.4 * n + j)), ROT_X(side * (0.22 + 0.14*j))), repeats=(0.8, 0.6, 0.8))
+            if y + h / 2 - WATER_FLOOR > 0.55 and abs(pv) > 2.0:  # cover that looks like cover is; v=0 stays a ford
+                solid("stone", (x, y, z), (w * 0.66, h * 0.8, w * 0.4), yaw_q(sv * (2.4 * n + j)), collision_only=True)
+            if j == 0:
+                deco("sphere", (x + 0.07 * sv, y + h * 0.32, z), (w * 0.88, h * 0.46, w * 0.68),
+                     (0x839E47, 0x5D803E, 0x98B755)[n % 3], 1.0, texture="soil",
+                     rot=q_mul(yaw_q(sv * (2.4*n)), ROT_X(side * 0.21)), repeats=(0.4, 0.2, 0.4))
+                cushion(x, y + h * 0.5, z, 1.65, 1.17, n)
+                plant("fern02", pu + side * 0.94, pv, 1.32, n)
+            if j == 2 and n % 2 == 0:
+                # Small broken pieces at the waterline beside the parent rock,
+                # wet and dark, on every other shoal (pale ones read as floating).
+                # Leave patches of exposed gravel between the shoals.
+                deco("sphere", (x + 0.46 * sv, WATER_SURFACE - 0.1, z + side * 0.31),
+                     (0.56, 0.39, 0.41), 0x8E948A if n % 3 else 0x5E6A6C, 0.54, texture="concrete",
+                     rot=q_mul(yaw_q(sv * (n)), ROT_X(0.54)), repeats=(0.44, 0.3, 0.38))
+            if j == 1:
+                deco("box", (x + 0.92 * sv, WATER_SURFACE + 0.28, z), (1.36, 0.82, 1.06),
+                     0xCFDA94, 0.93, texture="reed_bed", rot=yaw_q(sv * (n * 1.32)), repeats=(1, 1, 1))
+        for j in range(6):
+            pv = sv * (v + 4.7 * (bank_rng() - 0.5))
+            pu = stream_u(pv) + side * (STREAM_HALF + 1.14 + 0.85 * bank_rng())
+            plant(("fern02", "shrub04", "grass")[j % 3], pu, pv, 1.05 + bank_rng(), n*6+j)
 # The cut bank itself: low moss cushions and grass tussocks along the lip
 # and down the slope to the waterline, so the terrain's facets are hidden
 # under a soft, overhanging green edge as in ref03. Knee high at most and
@@ -1514,7 +1519,7 @@ def ruin_wall(u0, v0, u1, v1, h, seed, min_frac=0.55):
                     continue
                 mid = (t0 + t1) / 2
                 face = (r() - 0.5) * 0.1
-                tone = (0x8698A0, 0x7D8E96, 0x90A1A8, 0x76878E, 0x8A9BA0)[int(r() * 5)]
+                tone = (0x8E9088, 0x84877C, 0x9A9A8E, 0x7A7E72, 0x8F9488)[int(r() * 5)]
                 bh = ch - 0.02 - (0.14 * r() if c == courses - 1 else 0)
                 # Each stone settled its own way: a slight roll and pitch,
                 # and turned end for end so the grain never repeats.
@@ -1532,6 +1537,10 @@ def ruin_wall(u0, v0, u1, v1, h, seed, min_frac=0.55):
         # Earth and moss washed against the foot, burying the lowest joint.
         deco("sphere", (cx, y - 0.12, cz), (seg_len + 0.5, 0.55, 1.35), 0x5C6E3E, 1.0, rot=yaw_q(psi),
              texture="soil", repeats=(seg_len / 2.5, 0.2, 0.4))
+        if k % 3 == seed % 3:  # moss and lichen holding the damp on the broken top
+            deco("box", (cx, y - 0.3 + cys[-1] - 0.03, cz), (seg_len * (0.5 + 0.4 * r()), 0.07, 0.74),
+                 STONE_MOSS, 1.0, rot=yaw_q(psi + (r() - 0.5) * 0.05), texture="soil",
+                 repeats=(seg_len / 2.5, 0.05, 0.3))
         if r() < 0.25:  # rubble at the foot
             for _ in range(2):
                 o, sd = (r() - 0.5) * seg_len, (0.6 if r() < 0.5 else -0.6)
@@ -1575,7 +1584,7 @@ def tsuiji(u0, v0, u1, v1, seed, h=2.4):
         # Cracked, weathered render over the clay, its tone drifting from
         # bay to bay; the texture's own relief carries the wear.
         deco("box", (cx, y + 0.4 + body_h / 2, cz), (seg, body_h, 0.74), PLASTER_TONES[int(r() * 5)], 0.97,
-             rot=yaw, texture="concrete", repeats=(seg / 2.8, body_h / 2.8, 0.25))
+             rot=yaw, texture="concrete", repeats=(seg / 1.4, body_h / 1.4, 0.25))
         # Coping: two tiled slopes and a ridge, overhanging both faces.
         for side in (1, -1):
             deco("box", (cx + nx * side * 0.34, top + 0.12, cz + nz * side * 0.34), (seg + 0.06, 0.09, 0.8),
@@ -1816,6 +1825,9 @@ def steps(u, v, du, dv, width, top, rise=0.3, run=0.42):
         if math.ceil((top - foot) / rise) <= n:
             break
         n = math.ceil((top - foot) / rise)
+    foot = min(foot, ground(u + du * (n - 0.5) * run, v + dv * (n - 0.5) * run),
+               ground(u + du * (n - 1) * run, v + dv * (n - 1) * run))
+    n = max(n, math.ceil((top - foot) / rise))
     h = (top - foot) / n
     for k in range(n):
         a = n - 1 - k  # the highest tread sits against the platform
@@ -1934,7 +1946,6 @@ for k, (a, b) in enumerate(extra):
     if not any(math.hypot(a - hu, b - abs(hv)) < hr + 1.2 for hu, hv, hr in HARD):
         for sb in (1, -1):
             boulder(a, b * sb, 1.8, 1300 + 2 * k)
-ruin_wall(-23, -6, -23, 6, 2.6, 340, 1.0)
 ruin_wall(25, -6, 25, 6, 2.2, 340, 1.0)
 # Standing-height cover where the review found the longest open runs.
 for k, (a, b) in enumerate(((30, 42), (-28, 42), (36, 34), (22, 5), (0, 21), (17, 28), (-16, 29), (12, 40))):
@@ -2049,8 +2060,29 @@ def perch(u0, u1, v0, v1, h, seed, inner):
 # east face and both east fields, and a raised weir walk on the far west.
 report_overlap("gatehouse", 53, -3, 53, 3, pad=3.0)
 report_overlap("weir", -64, -2, -64, 2, pad=2.0)
-perch(50.0, 56.0, -3.0, 3.0, 2.2, 640, inner=0.0)
+perch(50.0, 56.0, -3.0, 3.0, 3.0, 640, inner=0.0)
 perch(-66.5, -61.5, -2.5, 2.5, 1.3, 641, inner=0.0)
+# A raised shrine on the west midline, the counter-height to the gatehouse:
+# it overlooks the deck's west stair and the inner stream bank.
+report_overlap("shrine", -25, -3, -25, 3, pad=3.0)
+perch(-28.0, -22.0, -3.0, 3.0, 3.0, 642, inner=0.0)
+# The lane walls: one long compound wall each side of the centre, with two
+# gates per half, so the map reads as the stream lane, the centre and the
+# east field. In the west gate a short baffle splits the gap in two.
+for sv in (1, -1):
+    for k, (a0, b0, a1, b1) in enumerate(((-30, 13, -30, 18), (-30, 21, -30, 30.5), (-30, 35.5, -30, 44),
+                                          (28, 27, 28, 34), (28, 37, 28, 42), (28, 45, 28, 48.5),
+                                          (25.5, 33, 25.5, 38))):
+        report_overlap("lane wall", a0, b0 * sv, a1, b1 * sv, pad=0.5)
+        tsuiji(a0, b0 * sv, a1, b1 * sv, 700 + 2 * k + (sv < 0))
+    # Standing cover on the open stretches the review measured.
+    boulder(-42.0, 12.0 * sv, 1.9, 1700)
+    boulder(17.0, 18.0 * sv, 1.9, 1701)
+    boulder(55.0, 10.0 * sv, 1.9, 1702)
+    boulder(41.0, 26.0 * sv, 1.9, 1704)
+    boulder(20.0, 37.0 * sv, 1.9, 1705)
+    boulder(3.0, 37.5 * sv, 1.8, 1706)
+boulder(73.0, 0.0, 2.0, 1703)
 
 
 def deck_screen(x0, x1, z):
@@ -2450,6 +2482,23 @@ for side in range(4):
             u, v = ((d, t), (-d, t), (t, d), (t, -d))[side]
             if abs(u - stream_u(v)) > 13:
                 plant("distant_fir", u, v, 0.54 + 0.84 * woods(), side * 85 + stand * 5 + i)
+# A conifer belt over the upper slopes, thinning to bare rock on the
+# crests and the steep faces, so the ridges read as forested mountain
+# instead of bare grey planes through the haze.
+crest = rand_stream(4321)
+placed = 0
+while placed < 320:
+    u, v = -EDGE + 4 + (2 * EDGE - 8) * crest(), -EDGE + 4 + (2 * EDGE - 8) * crest()
+    e = max(abs(u), abs(v)) - HALF
+    s = 1.3 + 1.1 * crest()
+    if not (44 < e < 97) or abs(u - stream_u(v)) < 14 or on_terrace(u, v):
+        continue
+    gu = (height(u + 3, v) - height(u - 3, v)) / 6
+    gv = (height(u, v + 3) - height(u, v - 3)) / 6
+    if math.hypot(gu, gv) > 2.2 or crest() < 0.6 * smoothstep(70, 97, e):
+        continue
+    plant("distant_fir", u, v, 1.15 * s, 6000 + placed)
+    placed += 1
 # Valley mist comes from the scene fog alone (see "environment"): the old
 # translucent mist volumes had hard rims that read as grey walls behind
 # the trees, against the brief's "no artificial boundary walls".
@@ -2593,7 +2642,7 @@ m = {
     # Round 40: a paler, warmer valley haze and a slightly warmer sky so the
     # distance reads as morning mist rather than a flat blue (ref01), and a
     # touch more green bounce so defenders under the roof stay readable.
-    "environment": {"fog_color": 0xB7C4C6, "sky_tint": 0xFFE2B8, "fog_start": 80.0, "fog_end": 404.0,
+    "environment": {"fog_color": 0xB7C4C6, "sky_tint": 0xFFE2B8, "fog_start": 110.0, "fog_end": 560.0,
                     "ambient_brightness": 12200.0, "sun_illuminance": 96000.0,
                     "sun_direction": [0.52, 0.42, 0.63], "sun_color": 0xFFD39A, "ambient_tint": 0xB6D4B8},
 }
