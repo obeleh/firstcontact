@@ -1246,6 +1246,10 @@ fn launch(
                 })
                 .set(WindowPlugin {
                     primary_window: Some(Window {
+                        // Offscreen shots still use the window for sizing. Keep it
+                        // hidden from creation so winit never requests focus.
+                        visible: !offscreen,
+                        focused: !offscreen,
                         present_mode: bevy::window::PresentMode::AutoNoVsync,
                         title: format!("First Contact v{}", crate::version()),
                         mode: window_mode,
