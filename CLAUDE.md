@@ -6,6 +6,8 @@ Read AGENTS.md and plan.md before changing the project.
 
 First Contact aims for high-quality, grounded realism. For new maps and models and changes to existing ones, follow the [visual quality requirements](AGENTS.md#visual-quality) and the [art review guide](.agents/skills/first-contact-art/SKILL.md). Review actual gameplay footage and iterate until every required view scores at least 8/10.
 
+Use three-dimensional shrubs with branches and leaves that hold their shape from every angle. Flat panels, crossed textures and billboards are not allowed for bushes, including in generated maps and distant levels of detail. Reuse the bundled privet meshes where they fit. Check the silhouette from the side and while walking past.
+
 ## New surface textures
 
 Every tiled surface texture needs a parallax decision in `src/parallax.rs`. The test `every_relief_surface_on_the_bundled_maps_gets_its_depth_map` in `src/scene.rs` fails until it has one.
