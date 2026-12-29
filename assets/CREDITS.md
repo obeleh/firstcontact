@@ -66,7 +66,6 @@ Poly Haven CC0, 1K diffuse maps
 - [Clay Plaster](https://polyhaven.com/a/clay_plaster) by Amal Kumar
 - [Marble Tiles](https://polyhaven.com/a/marble_tiles) by Charlotte Baglioni
 - [Old Sandstone 02](https://polyhaven.com/a/old_sandstone_02) by Dimitrios Savva
-- [Rock 01](https://polyhaven.com/a/rock_01) by Rob Tuytel. `rock_01.jpg` is its 1K diffuse, desaturated to 30% and lifted to a pale grey mean so map tints set each block's shade.
 - [Large Red Bricks](https://polyhaven.com/a/large_red_bricks) by Rob Tuytel (2K)
 - [Red Brick 03](https://polyhaven.com/a/red_brick_03) by Rob Tuytel (2K)
 - [Wood Plank Wall](https://polyhaven.com/a/wood_plank_wall) by Dimitrios Savva (2K)

@@ -2455,7 +2455,7 @@ fn texture_asset_path(tex: &crate::sim::maps::Texture) -> &'static str {
         Texture::RedBrick => "red_brick_03.jpg",
         Texture::Sandstone => "old_sandstone_02.jpg",
         Texture::Concrete => "cracked_concrete_wall.jpg",
-        Texture::Granite => "rock_01.jpg",
+        Texture::Granite => "temple-granite.jpg",
         Texture::Plaster => "clay_plaster.jpg",
         Texture::Wood => "wood.jpg",
         Texture::Planks => "wood_plank_wall.jpg",

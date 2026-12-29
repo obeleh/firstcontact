@@ -1,6 +1,6 @@
 import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
-    mesh_view_bindings::{lights, globals},
+    mesh_view_bindings::{lights, globals, view},
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
 };
@@ -23,8 +23,19 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
         dot(xz, vec2(-5.3, 3.8)) + drift.y * 1.8,
         dot(xz, vec2(1.9, 12.3)) + drift.x + drift.y
     ) + globals.time * vec3(1.75, -1.32, 2.54));
-    let slope = (wavefronts.xy * 0.044 + wavefronts.z * vec2(0.012, 0.027)) * select(1.0, 0.55, far.w < 1.0);
+    var slope = (wavefronts.xy * 0.044 + wavefronts.z * vec2(0.012, 0.027)) * select(1.0, 0.55, far.w < 1.0);
     let enclosed = far.w < 1.0;
+    if enclosed {
+        // Close to the player the current wrinkles round every stone: fine
+        // ripples that fade out before they could shimmer at a distance.
+        let near = 1. - smoothstep(4.0, 14.0, distance(in.world_position.xyz, view.world_position));
+        let fine = sin(vec3(
+            dot(xz, vec2(23.0, 31.0)) + drift.y * 3.0,
+            dot(xz, vec2(-37.0, 19.0)) + drift.x * 2.5,
+            dot(xz, vec2(11.0, -43.0))
+        ) + globals.time * vec3(4.1, -3.3, 5.2));
+        slope += near * (fine.xy * 0.03 + fine.z * vec2(0.02, -0.015));
+    }
     // Under trees the fine normal texture lit the brook as grey gravel at
     // grazing angles: light it through the long waves only.
     if enclosed {

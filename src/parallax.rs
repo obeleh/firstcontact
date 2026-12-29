@@ -98,7 +98,7 @@ const FLAT: &[&str] = &[
     "embassy-lime.jpg", // Smooth limewash; derived normal map.
     "sand.jpg",         // Dune terrain; dune-normal.png.
     "cedar-post.png",   // Fine bark grain on round temple posts.
-    "rock_01.jpg",      // Temple stone: its pits at arm's length read as foam.
+    "temple-granite.jpg", // Temple stone: a fine crystal grain, no relief worth a depth map.
 ];
 
 /// Whether a base colour texture gets a depth map.

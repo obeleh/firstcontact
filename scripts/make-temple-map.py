@@ -2134,7 +2134,7 @@ def plinth(u0, u1, v0, v1, top, seed, name="stone"):
     for uu in (u0, u1):
         fx, fz = W(uu, (v0 + v1) / 2)
         masonry(fx, yb, fz, 0.0, sv, yt - yb, 0.3, seed + 7 + int(uu))
-    deco("box", (cx, yt + 0.01, cz), (sv, 0.04, su), 0x8C9080, 0.95, texture="paving", repeats=(sv / 2.6, 0.02, su / 2.6))
+    deco("box", (cx, yt + 0.01, cz), (sv, 0.04, su), 0x8C9080, 0.95, texture="paving", repeats=(sv / 1.3, 0.02, su / 1.3))
     deco("sphere", (cx, yt + 0.03, cz), (sv * 0.6, 0.05, su * 0.5), STONE_MOSS, 1.0, texture="soil",
          repeats=(0.4, 0.05, 0.4), opacity=0.7)
     for (u, v) in ((u0, v0), (u1, v0), (u0, v1), (u1, v1)):
