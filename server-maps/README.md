@@ -41,4 +41,4 @@ pile's existing collision-only solid. Keep both files from the same run.
 When combining generator changes from separate branches, rebuild the
 layout and scene together with the updated converter. Use the resulting
 `server-maps/the-country.zip` for the lobby upload. The rebuilt package
-enables log pile removal with matching FC74 clients and server.
+enables log pile removal with matching FC77 clients and server.

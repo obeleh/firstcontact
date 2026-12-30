@@ -137,6 +137,8 @@ mod settings;
 mod shafts;
 #[path = "sky.rs"]
 mod sky;
+#[path = "surface_pick.rs"]
+mod surface_pick;
 #[path = "surfaces.rs"]
 mod surfaces;
 #[path = "texture_stream.rs"]

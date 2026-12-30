@@ -1,0 +1,489 @@
+//! Compound edits are planned on a private map. Only changed slots travel
+//! over the wire, and the same slot format is used for the inverse.
+use super::*;
+use crate::sim::maps::{
+    DecalData, DecalTarget,
+    design_data::{Assembly, Finish, valid_id},
+};
+use std::collections::BTreeMap;
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Operation {
+    Restore {
+        delta: Box<Delta>,
+    },
+    Group {
+        id: String,
+        members: Assembly,
+    },
+    Ungroup {
+        id: String,
+    },
+    Delete {
+        id: String,
+    },
+    Create {
+        id: String,
+        #[serde(default)]
+        solids: Vec<SolidData>,
+        #[serde(default)]
+        decorations: Vec<Decoration>,
+    },
+    Replace {
+        id: String,
+        #[serde(default)]
+        solids: Vec<SolidData>,
+        #[serde(default)]
+        decorations: Vec<Decoration>,
+    },
+    Transform {
+        id: String,
+        translation: [f32; 3],
+        yaw_deg: f32,
+        scale: f32,
+        duplicate_as: Option<String>,
+    },
+    Decal {
+        index: Option<usize>,
+        value: Option<DecalData>,
+    },
+    Finish {
+        id: String,
+        value: Option<Finish>,
+    },
+}
+
+pub fn object(file: &MapFile, id: &str) -> Result<Assembly, String> {
+    if let Some(group) = file.design.objects.get(id) {
+        return Ok(group.clone());
+    }
+    let mut group = Assembly::default();
+    let index = |prefix| {
+        id.strip_prefix(prefix)
+            .and_then(|v| v.parse::<usize>().ok())
+            .ok_or("Unknown object")
+    };
+    let target = if id.starts_with("solid-") {
+        let i = index("solid-")?;
+        group.solids.insert(i);
+        DecalTarget::Solid(i)
+    } else {
+        let i = index("detail-")?;
+        group.decorations.insert(i);
+        DecalTarget::Decoration(i)
+    };
+    if file.design.removed.contains(target)
+        || file.design.objects.values().any(|g| g.contains(target))
+    {
+        return Err("Object removed or already grouped".into());
+    }
+    Ok(group)
+}
+
+fn check(file: &MapFile, g: &Assembly) -> Result<(), String> {
+    if g.solids.len() + g.decorations.len() == 0 {
+        return Err("Empty object".into());
+    }
+    if g.solids.iter().any(|&i| {
+        !file.solids.get(i).is_some_and(movable) || file.design.removed.solids.contains(&i)
+    }) || g.decorations.iter().any(|&i| {
+        !file.decorations.get(i).is_some_and(static_detail)
+            || file.design.removed.decorations.contains(&i)
+    }) {
+        return Err("Use existing movable solids and static decorations".into());
+    }
+    Ok(())
+}
+
+fn register(file: &mut MapFile, id: String, g: Assembly) -> Result<(), String> {
+    if !valid_id(&id)
+        || file.design.objects.contains_key(&id)
+        || file.scene_objects.get(&id).is_some_and(|o| !o.removed)
+    {
+        return Err("Choose a new object ID".into());
+    }
+    check(file, &g)?;
+    file.design.objects.insert(id, g);
+    Ok(())
+}
+
+fn append(
+    file: &mut MapFile,
+    solids: Vec<SolidData>,
+    details: Vec<Decoration>,
+) -> Result<Assembly, String> {
+    if !solids.iter().all(movable) || !details.iter().all(static_detail) {
+        return Err("Use static primitives".into());
+    }
+    let a = file.solids.len();
+    let b = file.decorations.len();
+    file.solids.extend(solids);
+    file.decorations.extend(details);
+    Ok(Assembly {
+        solids: (a..file.solids.len()).collect(),
+        decorations: (b..file.decorations.len()).collect(),
+    })
+}
+
+impl Operation {
+    pub fn edit(self, f: &mut MapFile) -> Result<(), String> {
+        match self {
+            Self::Restore { delta } => {
+                if delta
+                    .solids
+                    .put
+                    .iter()
+                    .any(|(i, s)| !movable(s) || f.solids.get(*i).is_some_and(|s| !movable(s)))
+                    || f.solids.iter().skip(delta.solids.len).any(|s| !movable(s))
+                    || delta.details.put.iter().any(|(i, d)| {
+                        !static_detail(d)
+                            || f.decorations.get(*i).is_some_and(|d| !static_detail(d))
+                    })
+                    || f.decorations
+                        .iter()
+                        .skip(delta.details.len)
+                        .any(|d| !static_detail(d))
+                {
+                    return Err("Checkpoint would change protected geometry".into());
+                }
+                delta.apply(f).map_err(|e| e.to_string())?;
+                if f.design
+                    .removed
+                    .solids
+                    .iter()
+                    .any(|&i| !f.solids.get(i).is_some_and(movable))
+                {
+                    return Err("Checkpoint hides protected geometry".into());
+                }
+            }
+            Self::Group { id, members } => register(f, id, members)?,
+            Self::Ungroup { id } => {
+                f.design.objects.remove(&id).ok_or("Unknown assembly")?;
+            }
+            Self::Delete { id } => {
+                remove(f, &id)?;
+            }
+            Self::Create {
+                id,
+                solids,
+                decorations,
+            } => {
+                let group = append(f, solids, decorations)?;
+                register(f, id, group)?;
+            }
+            Self::Replace {
+                id,
+                solids,
+                decorations,
+            } => {
+                let name = if let Some(scene) = f.scene_objects.get_mut(&id).filter(|s| !s.removed)
+                {
+                    // The timeline has verified the named collision hit.
+                    scene.removed = true;
+                    id.clone()
+                } else if f.design.objects.contains_key(&id) {
+                    remove(f, &id)?;
+                    id.clone()
+                } else {
+                    remove(f, &id)?;
+                    format!("replacement-{id}")
+                };
+                let group = append(f, solids, decorations)?;
+                register(f, name, group)?;
+            }
+            Self::Transform {
+                id,
+                translation,
+                yaw_deg,
+                scale,
+                duplicate_as,
+            } => {
+                let g = object(f, &id)?;
+                check(f, &g)?;
+                if !(0.1..=4.).contains(&scale) || !yaw_deg.is_finite() {
+                    return Err("Invalid rotation or scale".into());
+                }
+                let pivot = g
+                    .solids
+                    .iter()
+                    .map(|&i| Vec3::from(f.solids[i].pos))
+                    .chain(
+                        g.decorations
+                            .iter()
+                            .map(|&i| Vec3::from(f.decorations[i].pos)),
+                    )
+                    .sum::<Vec3>()
+                    / (g.solids.len() + g.decorations.len()) as f32;
+                let turn = Quat::from_rotation_y(yaw_deg.to_radians());
+                let pose = |p: &mut [f32; 3], r: &mut [f32; 4], size: &mut [f32; 3]| {
+                    *p =
+                        (pivot + Vec3::from(translation) + turn * (Vec3::from(*p) - pivot) * scale)
+                            .into();
+                    *r = (turn * Quat::from_array(*r)).normalize().to_array();
+                    *size = size.map(|v| v * scale);
+                };
+                let group = if let Some(name) = duplicate_as {
+                    let solids = g.solids.iter().map(|&i| f.solids[i].clone()).collect();
+                    let details = g
+                        .decorations
+                        .iter()
+                        .map(|&i| f.decorations[i].clone())
+                        .collect();
+                    let copy = append(f, solids, details)?;
+                    let mut marks = Vec::new();
+                    for d in &f.decals {
+                        let mut mark = d.clone();
+                        mark.target = match d.target {
+                            DecalTarget::Solid(i) => {
+                                let Some((_, &j)) =
+                                    g.solids.iter().zip(&copy.solids).find(|(a, _)| **a == i)
+                                else {
+                                    continue;
+                                };
+                                DecalTarget::Solid(j)
+                            }
+                            DecalTarget::Decoration(i) => {
+                                let Some((_, &j)) = g
+                                    .decorations
+                                    .iter()
+                                    .zip(&copy.decorations)
+                                    .find(|(a, _)| **a == i)
+                                else {
+                                    continue;
+                                };
+                                DecalTarget::Decoration(j)
+                            }
+                        };
+                        marks.push(mark);
+                    }
+                    f.decals.extend(marks);
+                    for (&a, &b) in g.solids.iter().zip(&copy.solids) {
+                        if let Some(tile) = f.surface_tiles.get(&a).cloned() {
+                            f.surface_tiles.insert(b, tile);
+                        }
+                    }
+                    register(f, name, copy.clone())?;
+                    copy
+                } else {
+                    g
+                };
+                for &i in &group.solids {
+                    let s = &mut f.solids[i];
+                    pose(&mut s.pos, &mut s.rot, &mut s.size);
+                }
+                for &i in &group.decorations {
+                    let d = &mut f.decorations[i];
+                    pose(&mut d.pos, &mut d.rot, &mut d.size);
+                }
+                for d in &mut f.decals {
+                    if group.contains(d.target) {
+                        d.size = d.size.map(|v| v * scale);
+                        d.offset = d.offset.map(|v| v * scale);
+                    }
+                }
+            }
+            Self::Decal { index, value } => match (index, value) {
+                (None, Some(d)) => f.decals.push(d),
+                (Some(i), Some(d)) => *f.decals.get_mut(i).ok_or("Unknown decal")? = d,
+                (Some(i), None) if i < f.decals.len() => {
+                    f.decals.remove(i);
+                }
+                _ => return Err("Unknown decal".into()),
+            },
+            Self::Finish { id, value } => {
+                if let Some(finish) = value {
+                    f.design.finishes.insert(id, finish);
+                } else {
+                    f.design.finishes.remove(&id).ok_or("Unknown finish")?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn remove(f: &mut MapFile, id: &str) -> Result<(), String> {
+    let group = object(f, id)?;
+    check(f, &group)?;
+    f.design.objects.remove(id);
+    f.decals.retain(|d| !group.contains(d.target));
+    f.surface_tiles.retain(|i, _| !group.solids.contains(i));
+    f.design.removed.solids.extend(group.solids);
+    f.design.removed.decorations.extend(group.decorations);
+    Ok(())
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Slots<T> {
+    len: usize,
+    put: Vec<(usize, T)>,
+}
+impl<T: Clone + PartialEq> Slots<T> {
+    fn between(a: &[T], b: &[T]) -> Self {
+        Self {
+            len: b.len(),
+            put: b
+                .iter()
+                .enumerate()
+                .filter(|(i, v)| a.get(*i) != Some(*v))
+                .map(|(i, v)| (i, v.clone()))
+                .collect(),
+        }
+    }
+    fn apply(self, to: &mut Vec<T>) -> io::Result<()> {
+        to.truncate(self.len);
+        for (i, v) in self.put {
+            if i == to.len() {
+                to.push(v);
+            } else {
+                *to.get_mut(i)
+                    .ok_or_else(|| io::Error::other("Missing edit slot"))? = v;
+            }
+        }
+        if to.len() != self.len {
+            return Err(io::Error::other("Missing edit slot"));
+        }
+        Ok(())
+    }
+}
+fn diff<K: Ord + Clone, V: PartialEq + Clone>(
+    a: &BTreeMap<K, V>,
+    b: &BTreeMap<K, V>,
+) -> BTreeMap<K, Option<V>> {
+    a.keys()
+        .chain(b.keys())
+        .filter(|k| a.get(*k) != b.get(*k))
+        .map(|k| (k.clone(), b.get(k).cloned()))
+        .collect()
+}
+fn update<K: Ord, V>(map: &mut BTreeMap<K, V>, values: BTreeMap<K, Option<V>>) {
+    for (k, v) in values {
+        if let Some(v) = v {
+            map.insert(k, v);
+        } else {
+            map.remove(&k);
+        }
+    }
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Delta {
+    solids: Slots<SolidData>,
+    details: Slots<Decoration>,
+    marks: Slots<DecalData>,
+    objects: BTreeMap<String, Option<Assembly>>,
+    removed: Option<Assembly>,
+    finishes: BTreeMap<String, Option<Finish>>,
+    tiles: BTreeMap<usize, Option<String>>,
+    plants: Slots<crate::sim::maps::SceneryData>,
+    visibility: BTreeMap<String, bool>,
+}
+impl Delta {
+    pub fn between(a: &MapFile, b: &MapFile) -> Self {
+        Self {
+            plants: Slots::between(&a.scenery, &b.scenery),
+            visibility: b
+                .scene_objects
+                .iter()
+                .filter(|(k, v)| {
+                    a.scene_objects
+                        .get(*k)
+                        .is_some_and(|o| o.removed != v.removed)
+                })
+                .map(|(k, v)| (k.clone(), v.removed))
+                .collect(),
+            solids: Slots::between(&a.solids, &b.solids),
+            details: Slots::between(&a.decorations, &b.decorations),
+            marks: Slots::between(&a.decals, &b.decals),
+            objects: diff(&a.design.objects, &b.design.objects),
+            removed: (a.design.removed != b.design.removed).then(|| b.design.removed.clone()),
+            finishes: diff(&a.design.finishes, &b.design.finishes),
+            tiles: diff(&a.surface_tiles, &b.surface_tiles),
+        }
+    }
+    pub fn apply(self, f: &mut MapFile) -> io::Result<()> {
+        self.plants.apply(&mut f.scenery)?;
+        for (id, removed) in self.visibility {
+            f.scene_objects
+                .get_mut(&id)
+                .ok_or_else(|| io::Error::other("Missing named object"))?
+                .removed = removed;
+        }
+        self.solids.apply(&mut f.solids)?;
+        self.details.apply(&mut f.decorations)?;
+        self.marks.apply(&mut f.decals)?;
+        update(&mut f.design.objects, self.objects);
+        if let Some(removed) = self.removed {
+            f.design.removed = removed;
+        }
+        update(&mut f.design.finishes, self.finishes);
+        update(&mut f.surface_tiles, self.tiles);
+        Ok(())
+    }
+}
+
+// A checkpoint can restore the editable fields, never replace the package,
+// spawn list, scene path or other server configuration.
+pub fn restore(now: &MapFile, old: &MapFile) -> Result<Operation, String> {
+    if now.id != old.id || now.visual_scene != old.visual_scene {
+        return Err("Wrong map for checkpoint".into());
+    }
+    let delta = Delta::between(now, old);
+    let mut copy: MapFile =
+        serde_json::from_slice(&serde_json::to_vec(now).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+    delta.clone().apply(&mut copy).map_err(|e| e.to_string())?;
+    if &copy != old {
+        return Err("Checkpoint includes changes outside the editable layers".into());
+    }
+    Ok(Operation::Restore {
+        delta: Box::new(delta),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn copied_marks_follow_their_assembly_and_checkpoint_restore_reverses_the_copy() {
+        let mut file = crate::sim::maps::fixture(Level::Range);
+        let id = file.solids.iter().position(movable).unwrap();
+        let apply = |file: &mut MapFile, value| {
+            let op: Operation = serde_json::from_value(value).unwrap();
+            op.edit(file).unwrap();
+            file.validate(Level::Range).unwrap();
+        };
+        apply(
+            &mut file,
+            json!({"kind":"group","id":"gate","members":{"solids":[id]}}),
+        );
+        apply(
+            &mut file,
+            json!({"kind":"decal","value":{"target":{"solid":id},"face":"front","pattern":"grime","offset":[0,0],"size":[1,1],"color":123,"opacity":0.5}}),
+        );
+        let original: MapFile =
+            serde_json::from_slice(&serde_json::to_vec(&file).unwrap()).unwrap();
+        let second = file.solids.len();
+        apply(
+            &mut file,
+            json!({"kind":"transform","id":"gate","duplicate_as":"copy","translation":[1,0,0],"yaw_deg":30,"scale":0.5}),
+        );
+        assert_eq!(
+            file.decals.last().unwrap().target,
+            DecalTarget::Solid(second)
+        );
+        assert_eq!(file.decals.last().unwrap().size, [0.5, 0.5]);
+        apply(&mut file, json!({"kind":"delete","id":"gate"}));
+        assert!(file.to_range(Level::Range).unwrap().0[id].disabled);
+        assert_eq!(file.decals.len(), 1);
+        let op = restore(&file, &original).unwrap();
+        let wire = serde_json::to_vec(&op).unwrap();
+        serde_json::from_slice::<Operation>(&wire)
+            .unwrap()
+            .edit(&mut file)
+            .unwrap();
+        assert_eq!(file, original);
+    }
+}

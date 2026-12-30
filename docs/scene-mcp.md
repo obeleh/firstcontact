@@ -217,16 +217,113 @@ parts use yaw alone. Ask for the subject, scale, pose and defining features.
 The design guide asks agents to check the silhouette and connections from two
 directions with `capture_view`.
 
+## Edit complete objects with an agent
+
+Use the stdio companion on the designer's machine. With a companion-owned
+client, set `FC_DESIGN_SERVER` before launch. A bridge running in attach mode
+uses the game already open. Sign in through the game. `editing_session`
+reports access. With permission, an already signed-in admin can request
+`on` or `off`. Wait for a status response with `editing: true`.
+
+1. Use the F7 selection or call `design_view(eye, look_at)` with two world
+   positions in metres. This replaces any draft. It keeps the player in place
+   and gives the agent a separate camera for selecting, inspecting and
+   capturing surfaces. Use `inspect_selection(include_nearby=true)` around
+   that point. The server requires active admin editing for remote work.
+2. Read `pose.surface` for the nearest supported visual, its world point,
+   normal, local face, face size, offset, target and assembly ID. The
+   collision hit in `pose` remains separate. Picking uses the box faces of
+   static solids and the rendered triangles of individual static props.
+   Batched boxes fall back to their box bounds. Imported scene triangles,
+   animated geometry, shader displacement and alpha holes are outside this
+   picker. Check the image before changing an obscured target.
+3. Call `preview_object(selection, operation)`. Use the ticket it returns
+   for `commit_preview` or `discard_preview`. A screenshot with `capture_view`
+   renders the proposed world on this client while simulation and other
+   players keep the current world. Capture again after confirmation.
+4. Use `design_catalog(offset)` for up to 16 assemblies and 16 decals per
+   page and the list of finishes. Assembly summaries show the first 128
+   indices of each kind. Read the new selection after every operation.
+
+### Group, move and replace
+
+Singletons have IDs such as `solid-17` and `detail-4`. Existing maps do not
+infer which pieces form a car or a building. Inspect their geometry and group
+the pieces that belong together. Each solid or decoration may belong to one
+assembly. Use 1–48 ASCII letters, digits, hyphens or underscores for names.
+The prefixes `solid-` and `detail-` are reserved.
+
+Each example is the `operation` argument of one preview. Confirm each step
+separately. Replace the indices and coordinates with the selected map's data.
+
+```json
+{"kind":"group","id":"gate","members":{"solids":[17,23],"decorations":[4,5]}}
+```
+
+```json
+{"kind":"transform","id":"gate","translation":[3,0,0],"yaw_deg":90,"scale":1,"duplicate_as":"east-gate"}
+```
+
+Omit `duplicate_as` to move the original. The pivot is the mean of member
+centres. Attached marks and custom tiles follow copies.
+
+```json
+{"kind":"replace","id":"gate","solids":[{"name":"wood","pos":[2,1,-3],"size":[3,2,0.2],"color":8943456}],"decorations":[{"shape":"cylinder","pos":[2,2,-3],"size":[0.3,0.2,0.3],"material":{"color":6710886}}]}
+```
+
+Use `create` with a fresh ID for a new assembly, `ungroup` to keep its parts,
+or `delete` to remove them. Replacement accepts a pinned named scene object
+or a static primitive assembly. A named assembly keeps its ID. Replacing a
+singleton creates `replacement-<old-id>`. Removal reserves the old slots to
+keep other IDs stable. Those slots still count against map limits. Group
+replacement is one undo step. The server rejects edits that trap players.
+
+### Set a finish or add wear
+
+```json
+{"kind":"finish","id":"old-brick","value":{"texture":"brick","roughness":0.86,"metallic":0}}
+```
+
+Or register a JPEG tile with `set_new_texture` and `finish_id` instead of
+`index`. A map supports 32 shared finishes. Updating one changes every face
+using it. To paint a whole face, use its `face_size` as `size` and centre the
+mark at [0, 0]. The UV offset is measured in tile periods.
+
+```json
+{"kind":"decal","value":{"target":{"solid":17},"face":"front","size":[4,2],"pattern":"solid","finish":"old-brick","repeat":[2,1],"rotation_deg":0,"uv_offset":[0,0]}}
+```
+
+```json
+{"kind":"decal","value":{"target":{"decoration":4},"face":"right","offset":[0,0.2],"size":[0.8,1.2],"pattern":"runoff","opacity":0.55,"color":3745815}}
+```
+
+Use `grime` or `runoff` without a finish. Supply a decal `index` and a new
+`value` to change it, or only an index to remove it. Refresh the catalog
+after removal. Omit a finish's value to remove it once unused.
+
+### Save and restore
+
+`map_checkpoint` takes the current selection and an action.
+
+- `checkpoint` saves a new named local layout under
+  `map-saves/checkpoints/<map>/<name>.json`. Keep the original map assets.
+- `restore` stages the differences from that copy for review. It restores
+  editable layers of the same map. Changes to package data or protected
+  slots require a map reload. The same multiplayer transfer limit applies
+  to both the forward and undo changes. Large restores may be refused.
+- `save` persists the live revision through the server's ordinary admin save
+  path or writes the offline layout. Wait for the confirmation. A checkpoint
+  or a successful live edit alone does not replace the server save.
+
 ## Look at the result
 
 `capture_view` returns a screenshot of the rendered world. The HUD and the F7
-panel are left out. The pin marker and the outline of a staged preview are
-drawn, so the agent can review a proposal before `commit_preview`. Without
+panel are left out. Staged geometry and materials render privately before `commit_preview`. Without
 arguments it shows the player's view. To orbit the pin, pass `orbit_yaw_deg`,
 `orbit_pitch_deg` and `distance_m`. Yaw turns around world Y from the player's
 side, positive is counterclockwise seen from above. Pass `look_at` to orbit
 another point. Alternatively, give an `eye` position with an optional
-`look_at`. Use world metres within 40 m of the player.
+`look_at`. Use world metres within 40 m of the player or independent camera.
 
 ```json
 {"orbit_yaw_deg": 90, "orbit_pitch_deg": 25, "distance_m": 6}
@@ -308,7 +405,7 @@ the stdio companion can instead own a game using `start_design`.
 
 ## Multiplayer
 
-Use matching FC76 builds for the server and every player. Set
+Use matching FC77 builds for the server and every player. Set
 `FC_DESIGN_SERVER=host:port` when starting the bridge to join through the
 normal client connection. Sign in as an admin. Use **F5 → Toggle Edit (F7)**
 or `/edit on`, then close the menu. Several admins can edit at the same time.
@@ -318,12 +415,10 @@ or map switch.
 
 Admins who edit together share one history. Undo and redo step through
 everyone's changes in order. The F7 list names other admins' steps from the
-moment you joined. Another admin's edit keeps your pin, your draft and your
-agent's selection, because most edits add objects or change them in place. If
-an edit removed solids, decorations or plants, for example by an undo, IDs
-can change meaning. Your selection is then replaced. Inspect again. The server
-accepts an edit from a pin made just before another admin's change as long as
-nothing was removed in between. Undo and redo must see the newest step. If
+moment you joined. Another admin's edit invalidates your ticket and pending preview.
+Inspect again before editing. A primitive edit already in flight can use a
+recent base while IDs remain stable. Assembly operations and independent
+camera requests require the latest revision. Undo and redo must see the newest step. If
 another admin's edit arrives first, check the history and retry.
 
 **Accepted edits immediately affect everyone.** The server receives a
