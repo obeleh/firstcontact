@@ -152,9 +152,7 @@ pub fn edit(f: &mut MapFile, components: Vec<Component>, top: Option<f32>) -> Re
             }
         }
     } else {
-        f.decals.retain(|d| !members.contains(d.target));
-        f.design.removed.solids.extend(members.solids);
-        f.design.removed.decorations.extend(members.decorations);
+        assembly::remove_members(f, members);
     }
     Ok(())
 }

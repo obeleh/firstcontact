@@ -377,11 +377,15 @@ fn remove(f: &mut MapFile, id: &str) -> Result<(), String> {
     let group = object(f, id)?;
     check(f, &group)?;
     f.design.objects.remove(id);
+    remove_members(f, group);
+    Ok(())
+}
+
+pub(super) fn remove_members(f: &mut MapFile, group: Assembly) {
     f.decals.retain(|d| !group.contains(d.target));
     f.surface_tiles.retain(|i, _| !group.solids.contains(i));
     f.design.removed.solids.extend(group.solids);
     f.design.removed.decorations.extend(group.decorations);
-    Ok(())
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
