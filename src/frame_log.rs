@@ -324,7 +324,7 @@ fn report(
         let on_time = frame_ms.iter().filter(|&&ms| ms <= 5.).count();
         out += &format!("frames within 5 ms (200 FPS): {on_time} / {}\n", f.count);
         // A single hitch and sustained low FPS can have the same maximum.
-        for target in [120, 110, 100] {
+        for target in [150, 120, 110, 100] {
             let budget_ms = 1000. / f64::from(target);
             let mut slow = 0;
             let mut streak = 0;
@@ -460,6 +460,8 @@ mod tests {
         let text = report(
             "test",
             &[
+                6.667,
+                1000. / 150.,
                 8.334,
                 1000. / 120.,
                 11.,
@@ -475,9 +477,10 @@ mod tests {
             &BTreeMap::new(),
             &[],
         );
-        assert!(text.contains("frames below 120 FPS (>8.33 ms): 7 / 8, longest streak 6 frames"));
-        assert!(text.contains("frames below 110 FPS (>9.09 ms): 5 / 8, longest streak 3 frames"));
-        assert!(text.contains("frames below 100 FPS (>10.00 ms): 3 / 8, longest streak 2 frames"));
+        assert!(text.contains("frames below 150 FPS (>6.67 ms): 9 / 10, longest streak 8 frames"));
+        assert!(text.contains("frames below 120 FPS (>8.33 ms): 7 / 10, longest streak 6 frames"));
+        assert!(text.contains("frames below 110 FPS (>9.09 ms): 5 / 10, longest streak 3 frames"));
+        assert!(text.contains("frames below 100 FPS (>10.00 ms): 3 / 10, longest streak 2 frames"));
     }
 
     #[test]

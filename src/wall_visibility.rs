@@ -128,6 +128,49 @@ impl Wall {
     }
 }
 
+/// Imported buildings span many cells and their roots need not be near the
+/// visible geometry. Test each renderable part, using its current world box.
+#[derive(Component, Default)]
+pub(super) enum ModelVisibility {
+    #[default]
+    Unchecked,
+    Visible(Vec3),
+    Behind(usize),
+}
+
+impl ModelVisibility {
+    fn hidden(&mut self, walls: &[Wall], eye: Vec3, local: &Aabb, pose: &GlobalTransform) -> bool {
+        // A stale visible result only costs an extra draw. A stale hidden
+        // result would cause pop-in, so recheck that wall on every frame,
+        // including after a wall edit, a change of mesh tier or wind sway.
+        if let Self::Visible(from) = *self
+            && from.distance_squared(eye) < 1.
+        {
+            return false;
+        }
+        let world = world_bounds(local, pose);
+        // The hedge shader bends tips by 1% of their height after culling.
+        let pad = Vec3::splat(0.08);
+        let target = Bounds {
+            lo: Vec3::from(world.center - world.half_extents) - pad,
+            hi: Vec3::from(world.center + world.half_extents) + pad,
+        };
+        let viewer = Bounds { lo: eye, hi: eye };
+        if let Self::Behind(i) = *self
+            && walls.get(i).is_some_and(|wall| wall.hides(viewer, target))
+        {
+            return true;
+        }
+        if let Some(i) = walls.iter().position(|wall| wall.hides(viewer, target)) {
+            *self = Self::Behind(i);
+            true
+        } else {
+            *self = Self::Visible(eye);
+            false
+        }
+    }
+}
+
 #[derive(Component)]
 pub(super) struct Group {
     index: usize,
@@ -320,11 +363,17 @@ pub(super) fn cull(
         With<Camera3d>,
     >,
     groups: Query<&Group>,
+    mut parts: Query<(&Aabb, &GlobalTransform, &mut ModelVisibility), Without<NoFrustumCulling>>,
 ) {
     let Ok(mut cells) = maps.single_mut() else {
         return;
     };
     let eye = camera.0.translation();
+    camera.1.get_mut(TypeId::of::<Mesh3d>()).retain(|&e| {
+        !parts
+            .get_mut(e)
+            .is_ok_and(|(bounds, pose, mut part)| part.hidden(&cells.walls, eye, bounds, pose))
+    });
     let mut hidden = cells.mask(eye);
     // Only trim subpixel decorations. View depth (rather than Euclidean
     // distance) protects off-centre silhouettes and zoomed-in views.
@@ -718,6 +767,30 @@ pub(super) fn shadow_detail(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_model_part_reappears_immediately_when_a_corner_clears_the_wall() {
+        let walls = [Wall {
+            axis: 0,
+            plane: 0.,
+            lo: vec2(-2., 0.),
+            hi: vec2(2., 3.),
+        }];
+        let eye = vec3(-4., 1.5, 0.);
+        let mesh = Aabb::from_min_max(Vec3::splat(-0.5), Vec3::splat(0.5));
+        let pose = GlobalTransform::from_translation(vec3(4., 1.5, 3.));
+        let mut part = ModelVisibility::default();
+        assert!(part.hidden(&walls, eye, &mesh, &pose));
+        // The centre is still behind brick, but the far edge can now be seen.
+        assert!(!part.hidden(&walls, eye + 0.5 * Vec3::Z, &mesh, &pose));
+        let mut part = ModelVisibility::default();
+        assert!(part.hidden(&walls, eye, &mesh, &pose));
+        let turned = GlobalTransform::from_translation(vec3(4., 1.5, 3.5));
+        assert!(!part.hidden(&walls, eye, &mesh, &turned));
+        let mut part = ModelVisibility::default();
+        assert!(part.hidden(&walls, eye, &mesh, &pose));
+        assert!(!part.hidden(&[], eye, &mesh, &pose));
+    }
 
     #[test]
     fn a_ridge_must_cover_both_sides_and_the_top_of_the_plant() {
