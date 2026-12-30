@@ -191,8 +191,8 @@ def lobby(e, p, lot, rng):
     x0, x1, z0, z1 = GLASS_W, SLATE[1], GLASS_N, SLATE[3]
     top = SOFFIT
     lot.box((x0, GROUND - 0.02, z0), (x1, GROUND, z1), p["floor"])
-    lot.box((104.5, GROUND, z0), (x1, top, z1), p["plaster"])
-    lot.box((x0, GROUND, z1 - 0.3), (x1, top, z1), p["plaster"])
+    lot.box((104.5, GROUND, z0 + 0.06), (x1 - 0.05, top, z1), p["plaster"])
+    lot.box((x0 + 0.06, GROUND, z1 - 0.3), (x1 - 0.05, top, z1), p["plaster"])
     lot.box((SLATE[0], top - 0.05, SLATE[2]), (x1, top + 0.02, z1), p["plaster"])
     # Tall sheets of glass between slim fins, in from both open sides.
     west, north = Wall(lot, "x", x0, -1), Wall(lot, "z", z0, -1)
@@ -330,7 +330,7 @@ def glass(wall, p, rng, u0, u1, y0, y1, d):
 
 def slate(e, p, lot, rng):
     x0, x1, z0, z1 = SLATE
-    lot.box((x0 + 0.2, SOFFIT, z0 + 0.2), (x1, PARAPET - 0.5, z1 - 0.2), p["gravel"], ("-x", "-z"))
+    lot.box((x0 + 0.2, SOFFIT, z0 + 0.2), (x1 - 0.1, PARAPET - 0.5, z1 - 0.1), p["gravel"], ("-x", "-z"))
     y0, y1 = 5.95, 12.6
     for wall, a, b, fields in (
         (Wall(lot, "x", x0, -1), z0, z1, ((-37.0, -21.6, 11), (-19.6, -4.2, 11), (-2.2, 8.4, 8), (10.4, 21.6, 8))),
@@ -350,7 +350,7 @@ def slate(e, p, lot, rng):
         cladding(wall, p, rng, a, b, SOFFIT + 0.06, PARAPET - 0.02, holes)
         for u0, u1, bays in fields:
             field(wall, p, rng, u0, u1, y0, y1, bays)
-        wall.box(a, b, SOFFIT - 0.06, SOFFIT + 0.05, -0.3, 0.05, p["frame"])
+        wall.box(a, b - 0.05, SOFFIT - 0.06, SOFFIT + 0.05, -0.3, 0.05, p["frame"])
     # The other two sides are plain panels; a white coping runs round the top.
     lot.box((x0 + 0.02, SOFFIT, z1 - 0.2), (x1, PARAPET, z1), p["tiles"][0])
     lot.box((x1 - 0.2, SOFFIT, z0 + 0.02), (x1, PARAPET, z1), p["tiles"][0])
@@ -373,7 +373,7 @@ def slate(e, p, lot, rng):
 def louvres(e, p, lot):
     x0, x1, z0, z1 = LOUVRES
     top = 9.0
-    lot.box((x0 + 0.9, GROUND, z0 + 0.9), (x1, top - 0.2, z1 - 0.9), p["green2"])
+    lot.box((x0 + 0.9, GROUND, z0 + 0.9), (x1 - 0.1, top - 0.2, z1 - 0.9), p["green2"])
     lot.box((x0 - 0.35, top, z0 - 0.35), (x1 + 0.2, top + 0.4, z1 + 0.35), p["white"])
     lot.box((x0 - 0.1, top - 0.22, z0 - 0.1), (x1, top, z1 + 0.1), p["shade"])
     sides = ((Wall(lot, "x", x0, -1), z0, z1), (Wall(lot, "z", z0, -1), x0, x1), (Wall(lot, "z", z1, 1), x0, x1))
@@ -382,14 +382,17 @@ def louvres(e, p, lot):
         for i in range(n + 1):
             u = a + (b - a) * i / n
             wall.box(u - 0.06, u + 0.06, GROUND, top - 0.1, -0.94, -0.72, p["white"])
+            u = min(max(u, a + 0.1), b - 0.1)
             wall.box(u - 0.025, u + 0.025, 3.5, top - 0.1, -0.72, -0.16, p["steel"])
             if i < n:
-                wall.box(u + (b - a) / n / 2 - 0.03, u + (b - a) / n / 2 + 0.03, GROUND, 3.5, -0.93, -0.84, p["steel"])
+                u = a + (b - a) * (i + 0.5) / n
+                wall.box(u - 0.03, u + 0.03, GROUND, 3.5, -0.93, -0.84, p["steel"])
         for y in (GROUND + 0.05, 3.42):
             wall.box(a, b, y, y + 0.16, -0.94, -0.76, p["white"])
         for k in range(12):  # blades, tipped down towards the street
             y = 3.85 + k * 0.42
-            v = [wall.at(u, y + dy, d) for u in (a - (0.0 if wall.axis == "x" else 0.02), b) for dy, d in ((0.0, 0.0), (0.045, 0.0), (0.225, -0.34), (0.18, -0.34))]
+            # Mitred where two sides meet, so the blades close at the corners.
+            v = [wall.at(u - d * turn, y + dy, d) for u, turn in ((a, 1), (b, -1 if wall.axis == "x" else 0)) for dy, d in ((0.0, 0.0), (0.045, 0.0), (0.225, -0.34), (0.18, -0.34))]
             f = [(0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7), (3, 2, 1, 0), (4, 5, 6, 7)]
             if (wall.axis == "z") == (wall.out > 0):
                 f = [tuple(reversed(q)) for q in f]
@@ -435,8 +438,8 @@ def tower(p, lot, rng):
     for (x0, x1, z0, z1, floors), bays, ends in ((SOUTH_SLAB, 19, (4.0, 1.2)), (NORTH_SLAB, 8, (2.4, 1.0))):
         top = GROUND + floors * STOREY
         roof = top + 1.3
-        lot.box((x0 + 0.6, GROUND, z0 + 0.05), (x1 - 0.05, top + 0.5, z1 - 0.05), p["gravel"], ("-y",))
-        west, east = Wall(lot, "x", x0, -1), Wall(lot, "x", x1, 1)
+        lot.box((x0 + 0.6, GROUND, z0 + 0.6), (x1 - 0.05, top + 0.5, z1 - 0.05), p["gravel"], ("-y",))
+        west, east = Wall(lot, "x", x0, -1), Wall(lot, "x", x1 + 0.03, 1)
         a, b = z0 + ends[0], z1 - ends[1]
         first = 2  # the lower floors hide behind the front building
         grid(west, p, rng, a, b, GROUND + first * STOREY, floors - first, bays)
@@ -452,7 +455,7 @@ def tower(p, lot, rng):
             for i in range(bays):
                 u = a + (b - a) * (i + 0.5) / bays
                 east.pane(u - 0.6, u + 0.6, y, y + 1.6, 0.03, p["night"])
-        south, north = Wall(lot, "z", z1, 1), Wall(lot, "z", z0, -1)
+        south, north = Wall(lot, "z", z1 + 0.03, 1), Wall(lot, "z", z0, -1)
         south.pane(x0, x1, GROUND, roof, 0.0, p["concrete3"][2])
         # The north end shows from the station: blind panels round one column of windows.
         mid = x0 + (x1 - x0) * 0.36
@@ -503,8 +506,8 @@ def tower(p, lot, rng):
 def ribbed(e, p, lot):
     """The silver wing: ribbed sheet between dark ribbons of windows."""
     x0, x1, z0, z1, top = RIBBED
-    lot.box((x0 + 0.2, GROUND, z0 + 0.2), (x1 - 0.02, top - 0.1, z1), p["gravel"], ("-y",))
-    lot.box((x1 - 0.1, GROUND, z0 + 0.02), (x1, top, z1), p["silver"][0])
+    lot.box((x0 + 0.2, GROUND, z0 + 0.4), (x1 - 0.02, top - 0.1, z1 - 0.05), p["gravel"], ("-y",))
+    lot.box((x1 - 0.1, GROUND, z0 + 0.07), (x1 + 0.03, top, z1), p["silver"][0])
     door = (109.6, 118.4)  # the ambulance bay
     for wall, a, b in ((Wall(lot, "z", z0, -1), x0, x1), (Wall(lot, "x", x0, -1), z0, SLATE[2] + 0.1)):
         for band in range(3):
@@ -531,7 +534,7 @@ def ribbed(e, p, lot):
                 for i in range(n + 1):
                     u = u0 + (u1 - u0) * i / n
                     w = 0.2 if i % 3 == 0 else 0.03
-                    wall.box(max(a, u - w), min(b, u + w), sill, head, -0.12, -0.02, p["frame"])
+                    wall.box(max(a, u - w), min(b - 0.02, u + w), sill, head, -0.12, -0.02, p["frame"])
         wall.box(a, b, top, top + 0.16, -0.3, 0.09, p["shade"])
     # The bay: a deep canopy on two posts, lit doors and yellow guards.
     wall = Wall(lot, "z", z0, -1)
@@ -539,7 +542,10 @@ def ribbed(e, p, lot):
     for i in range(4):
         u = door[0] + 0.5 + i * 2.0
         wall.box(u, u + 1.8, GROUND, 3.0, -0.25, -0.2, p["steel"])
-        wall.pane(u + 0.12, u + 1.68, 1.1, 2.8, -0.19, p["lit"])
+        wall.pane(u + 0.12, u + 1.68, 1.1, 2.8, -0.19, p["night"])
+        wall.pane(u + 0.3, u + 1.5, 2.5, 2.58, -0.18, p["tube"])
+        wall.pane(u + 0.12, u + 1.68, 1.1, 1.62, -0.18, p["drape"])
+        wall.box(u + 0.885, u + 0.915, GROUND, 3.0, -0.2, -0.17, p["frame"])
     lot.box((door[0] - 0.6, 3.6, z0 - 1.44), (door[1] + 0.6, 4.45, z0 + 0.2), p["cross"])
     lot.box((door[0] - 0.6, 3.6, z0 - 3.0), (door[1] + 0.6, 4.45, z0 - 1.44), p["cross"])
     for x in (door[0] - 0.3, door[1] + 0.3):
