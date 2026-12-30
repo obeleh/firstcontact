@@ -90,49 +90,9 @@ pub(super) fn bind(
 #[derive(Component)]
 pub(crate) struct DetailIndex(pub usize);
 
-pub fn id(file: &MapFile, t: DecalTarget) -> String {
-    file.design
-        .objects
-        .iter()
-        .find(|(_, g)| g.contains(t))
-        .map(|(k, _)| k.clone())
-        .unwrap_or_else(|| match t {
-            DecalTarget::Mesh {
-                model, primitive, ..
-            } => model.map_or_else(
-                || format!("scene-{primitive}"),
-                |i| format!("model-{i}-{primitive}"),
-            ),
-            DecalTarget::Solid(i) => format!("solid-{i}"),
-            DecalTarget::Decoration(i) => format!("detail-{i}"),
-        })
-}
+use crate::net::editing::inspection::surface_id as id;
 
-// Inverse-transform the ray, without normalizing, to retain world distances.
-fn bounds(origin: Vec3, dir: Vec3, half: Vec3, max: f32) -> Option<(f32, Vec3)> {
-    let (mut near, mut far) = (0., max);
-    let mut normal = Vec3::ZERO;
-    for axis in 0..3 {
-        if dir[axis].abs() < 1e-8 {
-            if origin[axis].abs() > half[axis] {
-                return None;
-            }
-            continue;
-        }
-        let a = (-half[axis] - origin[axis]) / dir[axis];
-        let b = (half[axis] - origin[axis]) / dir[axis];
-        if a.min(b) > near {
-            near = a.min(b);
-            normal = Vec3::ZERO;
-            normal[axis] = -dir[axis].signum();
-        }
-        far = far.min(a.max(b));
-        if far < near {
-            return None;
-        }
-    }
-    Some((near, normal))
-}
+use crate::net::editing::inspection::{bounds, mesh_target, triangle_hit};
 fn triangles(
     mesh: &Mesh,
     eye: Vec3,
@@ -144,22 +104,9 @@ fn triangles(
     let mut hit = None;
     let mut test = |a: usize, b: usize, c: usize| {
         let [a, b, c] = [a, b, c].map(|i| Vec3::from(pos[i]));
-        let n = (b - a).cross(c - a);
-        let denom = n.dot(dir);
-        if denom.abs() < 1e-10 || (!two_sided && denom > 0.) {
-            return;
-        }
-        let t = n.dot(a - eye) / denom;
-        if t < 0. || t >= best {
-            return;
-        }
-        let p = eye + t * dir;
-        if [(a, b), (b, c), (c, a)]
-            .into_iter()
-            .all(|(x, y)| (y - x).cross(p - x).dot(n) >= -1e-10)
-        {
+        if let Some((t, n)) = triangle_hit([a, b, c], eye, dir, best, two_sided) {
+            hit = Some((t, n));
             best = t;
-            hit = Some((t, -denom.signum() * n.normalize()));
         }
     };
     if let Some(idx) = mesh.indices() {
@@ -283,21 +230,7 @@ pub fn pick(
             let normal =
                 Vec3::from(inv.matrix3.transpose() * bevy::math::Vec3A::from(n)).normalize();
             let point = eye + t * dir;
-            // A rounded board can slope sharply at a seam. Use the backing
-            // plane for projection while keeping the actual visual hit point.
-            let axis = collision
-                .filter(|h| {
-                    h.point.distance(point) < 0.08
-                        && h.normal.dot(normal) > 0.75
-                        && file.solids.get(h.surface).is_some_and(|s| s.collision_only)
-                })
-                .map_or(normal, |h| h.normal);
-            let target = DecalTarget::Mesh {
-                model: part.model,
-                primitive: part.primitive,
-                point: point.into(),
-                normal: axis.into(),
-            };
+            let target = mesh_target(file, part.model, part.primitive, point, normal, collision);
             result = Some(
                 json!({"target":target,"face":"front","offset":[0.,0.],"point":point,"normal":normal,"distance_m":t,"id":id(file,target)}),
             );

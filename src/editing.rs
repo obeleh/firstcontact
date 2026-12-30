@@ -11,6 +11,9 @@ use std::{
 };
 #[path = "assembly.rs"]
 pub mod assembly;
+#[cfg(feature = "client")]
+#[path = "inspection.rs"]
+pub mod inspection;
 #[path = "vicinity.rs"]
 mod vicinity;
 pub use vicinity::{Action, Plan, movable};
@@ -1521,6 +1524,19 @@ pub fn preview(
     surface: usize,
     patch: &Patch,
 ) -> Result<Range, String> {
+    preview_map(session, world, player, eye, dir, surface, patch).map(|(range, _)| range)
+}
+
+#[cfg(feature = "client")]
+pub fn preview_map(
+    session: &EditorSession,
+    world: &Range,
+    player: &Player,
+    eye: Vec3,
+    dir: Vec3,
+    surface: usize,
+    patch: &Patch,
+) -> Result<(Range, MapFile), String> {
     let bytes = serde_json::to_vec(&session.file).map_err(|e| e.to_string())?;
     let mut copy = EditorSession::from_map_file(
         session.level,
@@ -1538,7 +1554,7 @@ pub fn preview(
     let (mut preview, _, _) = Timeline::default().stage(&mut copy, world, player, &req)?;
     stamp(&mut preview, &copy.file);
     preserve(world, &mut preview);
-    Ok(preview)
+    Ok((preview, copy.file))
 }
 
 impl Live {

@@ -18,11 +18,14 @@ test = false
 
 [features]
 default = ["client"]
+designer = ["fc-server/client", "dep:gltf", "dep:image"]
+client = ["designer", "dep:fc-client", "fc-sim/client", "fc-server/client"]
 # Compile the developer-only recorder. Captures also need an explicit runtime opt-in.
 fps-profile = ["client", "fc-client/fps-profile"]
-client = ["dep:fc-client", "fc-sim/client", "fc-server/client"]
 
 [dependencies]
+gltf = { version = "1.4", default-features = false, features = ["utils", "names"], optional = true }
+image = { version = "0.25", default-features = false, features = ["jpeg"], optional = true }
 fc-sim = { path = "crates/fc-sim" }
 fc-server = { path = "crates/fc-server" }
 fc-map-convert = { path = "crates/fc-map-convert" }
