@@ -1137,20 +1137,27 @@ pub fn setup(
         .with_children(|pair| binoculars::model(pair, &assets, true));
     });
     commands.insert_resource(wounds);
-    commands.spawn((
-        cascade_config(*detail, false),
-        bevy::light::VolumetricLight,
-        DirectionalLight {
-            illuminance: 76500.,
-            color: color(0xffefd9),
-            shadow_maps_enabled: true,
-            soft_shadow_size: ShadowBudget::default().sun_soft_shadow_size(*detail),
-            shadow_depth_bias: SHADOW_DEPTH_BIAS,
-            shadow_normal_bias: SHADOW_NORMAL_BIAS,
-            ..default()
-        },
-        Transform::from_xyz(8., 6., 3.).looking_at(Vec3::ZERO, Vec3::Y),
-    ));
+    commands
+        .spawn((
+            cascade_config(*detail, false),
+            bevy::light::VolumetricLight,
+            DirectionalLight {
+                illuminance: 76500.,
+                color: color(0xffefd9),
+                shadow_maps_enabled: true,
+                soft_shadow_size: ShadowBudget::default().sun_soft_shadow_size(*detail),
+                shadow_depth_bias: SHADOW_DEPTH_BIAS,
+                shadow_normal_bias: SHADOW_NORMAL_BIAS,
+                ..default()
+            },
+            Transform::from_xyz(8., 6., 3.).looking_at(Vec3::ZERO, Vec3::Y),
+        ))
+        .insert_if(
+            // `far_shadow::fit` sizes the region once the scenery loads.
+            // With fewer cascades the last one would also hold near shadows.
+            bevy::light::FixedFarCascade::new(Vec3::ZERO, 1., super::far_shadow::refresh_frames()),
+            || super::far_shadow::enabled() && cascade_config(*detail, false).bounds.len() >= 3,
+        );
     commands
         .spawn((
             kit::LocalShadowBody::default(),

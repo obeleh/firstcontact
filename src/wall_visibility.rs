@@ -498,11 +498,12 @@ pub(super) fn fit_shadows(
         &bevy::light::CascadeShadowConfig,
         &bevy::light::Cascades,
         &mut bevy::camera::primitives::CascadesFrusta,
+        Has<bevy::light::FixedFarCascade>,
     )>,
     cameras: Query<(&GlobalTransform, &Projection), With<Camera3d>>,
     hud: Query<(), (With<Camera2d>, Without<Camera3d>)>,
 ) {
-    for (config, cascades, mut frusta) in &mut lights {
+    for (config, cascades, mut frusta, fixed_far) in &mut lights {
         // Bevy builds cascades for all cameras, but prepares lights only
         // for 3D views. Avoid testing every 3D caster again for the HUD.
         frusta.frusta.retain(|camera, _| !hud.contains(*camera));
@@ -513,7 +514,13 @@ pub(super) fn fit_shadows(
                 continue;
             };
             let mut near: f32 = 0.;
-            for ((view, level), &far) in views.iter_mut().zip(levels).zip(&config.bounds) {
+            let fitted = views.len() - usize::from(fixed_far);
+            for ((view, level), &far) in views
+                .iter_mut()
+                .zip(levels)
+                .zip(&config.bounds)
+                .take(fitted)
+            {
                 let corners = lens
                     .get_frustum_corners(-near, -far)
                     .map(|p| eye.affine().transform_point3a(p));

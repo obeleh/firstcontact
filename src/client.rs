@@ -6,6 +6,8 @@ mod ambient_occlusion;
 mod ammo_hud;
 #[path = "atmosphere.rs"]
 mod atmosphere;
+#[path = "auto_lod.rs"]
+mod auto_lod;
 #[path = "binoculars.rs"]
 mod binoculars;
 #[path = "callout.rs"]
@@ -22,6 +24,8 @@ mod dev_shot;
 mod door_art;
 #[path = "dynamic_res.rs"]
 mod dynamic_res;
+#[path = "far_shadow.rs"]
+mod far_shadow;
 #[path = "feedback.rs"]
 mod feedback;
 #[path = "flag.rs"]
@@ -1169,7 +1173,8 @@ fn launch(
     );
     app.add_systems(Update, scene::finish_warmup);
     app.add_systems(Last, decals::resolve_imported);
-    app.init_resource::<escape_menu::EscapeMenu>()
+    app.init_resource::<auto_lod::LodCache>()
+        .init_resource::<escape_menu::EscapeMenu>()
         .init_resource::<level_editor::design::CapturedKeys>()
         .init_resource::<level_editor::design::Capture>()
         .add_systems(First, level_editor::design::release_capture)
@@ -1515,6 +1520,13 @@ fn launch(
                 fountain::animate.after(display),
                 scene::tree_lods.after(display),
                 scene::mesh_details.after(display),
+                (
+                    far_shadow::fit,
+                    (auto_lod::build, auto_lod::select)
+                        .chain()
+                        .after(display)
+                        .run_if(auto_lod::enabled),
+                ),
                 meadow::stream.after(scene::scenery).after(display),
                 scene::mark_scenery_meshes,
                 scene::shadow_quality,
